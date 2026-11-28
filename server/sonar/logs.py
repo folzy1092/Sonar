@@ -18,7 +18,7 @@ import sqlite3
 import tempfile
 import time
 import zipfile
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from html import escape
 
 from aiogram import Bot
@@ -35,6 +35,17 @@ RETRY_S = 300
 GONE = ("thread not found", "topic_deleted", "topic_id_invalid")
 ICONS = {TOPIC: ("🎵", "🎧", "🎶"), ERROR_TOPIC: ("❗", "‼", "🔥")}
 BACKUP_EVERY_S = 86400
+BACKUP_HOUR_MSK = 4  # одновременно с бэкапами lengubot и selfbot
+MSK = timezone(timedelta(hours=3))
+
+
+def last_backup_slot(now: float, hour: int = BACKUP_HOUR_MSK) -> float:
+    """Timestamp последнего наступившего слота hour:00 МСК (не позже now)."""
+    local = datetime.fromtimestamp(now, MSK)
+    slot = local.replace(hour=hour, minute=0, second=0, microsecond=0)
+    if slot > local:
+        slot -= timedelta(days=1)
+    return slot.timestamp()
 
 
 def person(u: TgUser | None, owner_id: int | None = None) -> str:
@@ -183,8 +194,11 @@ class LogGroup:
             return False
 
     async def backup_loop(self, db_path: str, check_every_s: int = 600) -> None:
+        """Каждый день в BACKUP_HOUR_MSK:00 МСК; пропущенный слот догоняется после старта.
+        До слота спим ровно, а не опросом, чтобы бэкапы трёх проектов ушли в одну секунду."""
         while True:
             last = float(kv_get(self.con, "backup:last") or 0)
-            if time.time() - last >= BACKUP_EVERY_S and await self.backup(db_path):
+            if last < last_backup_slot(time.time()) and await self.backup(db_path):
                 kv_set(self.con, "backup:last", str(time.time()))
-            await asyncio.sleep(check_every_s)
+            until_slot = last_backup_slot(time.time()) + BACKUP_EVERY_S - time.time()
+            await asyncio.sleep(max(0.05, min(check_every_s, until_slot)))
