@@ -415,6 +415,11 @@
   .art {
     position: relative;
     display: grid;
+    /* размер обложки — жёстко: в узком окне сетка мини-плеера сжимала кнопку, и круг становился овалом */
+    flex: none;
+    width: 46px;
+    height: 46px;
+    align-self: center;
     border-radius: calc(50% * var(--cover-k, 1));
     overflow: hidden;
     /* «Монолит»: свечение цвета обложки за обложкой */

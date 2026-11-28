@@ -106,7 +106,7 @@
   .ctl.close:hover {
     color: var(--danger);
   }
-  /* macOS: три кружка 12 px, знаки проступают при наведении на группу */
+  /* macOS: три серых кружка 12 px; цвет и знак проступают только у кнопки под курсором (решение владельца 2026-11-28) */
   .lights {
     display: flex;
     gap: 8px;
@@ -118,17 +118,22 @@
     width: 12px;
     height: 12px;
     border-radius: 50%;
+    background: color-mix(in srgb, var(--text) 22%, transparent);
     transition:
       transform var(--fast) var(--ease),
-      filter var(--fast) var(--ease);
+      filter var(--fast) var(--ease),
+      background-color var(--fast) var(--ease);
   }
-  .light.close {
+  .light.close:hover,
+  .light.close:focus-visible {
     background: #ff5f57;
   }
-  .light.min {
+  .light.min:hover,
+  .light.min:focus-visible {
     background: #febc2e;
   }
-  .light.max {
+  .light.max:hover,
+  .light.max:focus-visible {
     background: #28c840;
   }
   .light:active {
@@ -145,7 +150,8 @@
     opacity: 0;
     transition: opacity var(--fast) var(--ease);
   }
-  .lights:hover .light svg {
+  .light:hover svg,
+  .light:focus-visible svg {
     opacity: 1;
   }
   .ctl:disabled {
