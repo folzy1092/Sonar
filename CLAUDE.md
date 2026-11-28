@@ -4,7 +4,7 @@
 > 4) навыки под задачу — список и «когда какой» в `.claude/skills/README.md`, читать только нужные (UI —
 > `frontend-ui-engineering`, `antislop-ui`, `ux-audit`; спек — `spec-driven-development`; баг —
 > `debugging-and-error-recovery`; перед пушем — `ponytail-review`). Открытые задания: `docs/IOS_COMPACT.md` (iPhone,
-> макет `design/ios-compact/`), `docs/TASTE_AUTO.md` (вкус из статистики), `docs/ANDROID.md`, `docs/PC_POLISH.md`.
+> макет `design/ios-compact/`), `docs/TASTE_AUTO.md` (вкус из статистики), `docs/ANDROID.md`, `docs/PC_POLISH.md`, `docs/SITE_PROFILE.md` (профиль на сайте, 404, друзья).
 
 Свой музыкальный плеер владельца (Folzy): SoundCloud + Яндекс Музыка, свои лайки и смешанные
 плейлисты, «Моя волна», статистика, синхронизация. Пользователи — владелец и несколько друзей.
