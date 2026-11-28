@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { clearFx } from './lib/fx-layer'
   import SidePane from './app/SidePane.svelte'
   import { sidePane } from './app/side-pane.svelte'
   import Rail from './app/Rail.svelte'
@@ -181,6 +182,10 @@
   const shutter = $derived(isShutter(openMode(settings.get('tabs.position'), settings.get('tabs.style'))))
   const away = $derived(settingsPanel.open && !shutter)
   const veiled = $derived(settingsPanel.open && shutter)
+  // настройки открылись посреди смены трека — эффекты слоя (кольца, дуга) не остаются поверх панели
+  $effect(() => {
+    if (settingsPanel.open) clearFx()
+  })
   function slotAlive(node: HTMLElement) {
     slotUp = true
     // высота мини-плеера — для «Скрытия элементов»: карточка растягивается ровно на его место
