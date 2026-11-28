@@ -85,3 +85,12 @@ def test_backup_only_to_data(con):
     bot = FakeBot()
     assert not run(LogGroup(bot, con, -100, data_thread_id=None).backup(":memory:"))
     assert not bot.docs and not bot.topics
+
+
+def test_backup_slot_is_0400_msk():
+    from datetime import datetime
+    from sonar.logs import MSK, last_backup_slot
+    at = lambda *a: datetime(*a, tzinfo=MSK).timestamp()
+    assert last_backup_slot(at(2026, 11, 28, 3, 59, 59)) == at(2026, 11, 27, 4)
+    assert last_backup_slot(at(2026, 11, 28, 4)) == at(2026, 11, 28, 4)
+    assert last_backup_slot(at(2026, 11, 28, 23)) == at(2026, 11, 28, 4)
