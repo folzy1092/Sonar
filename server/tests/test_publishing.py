@@ -51,13 +51,21 @@ def buttons(screen):
     return [b.cb for row in screen.kb for b in row]
 
 
-def test_list_shows_latest_builds_and_what_is_already_out(ctx, con, tmp_path):
+def test_list_starts_with_platforms_and_each_shows_only_its_builds(ctx, con, tmp_path):
     press(ctx, "bld:list")
+    menu = ctx.shower.shown[-1]
+    assert buttons(menu)[:3] == ["bld:list:windows", "bld:list:ios", "bld:list:android"]
+    assert "windows-v0.3.0" not in menu.html                                  # сначала — только платформы
+    press(ctx, "bld:list:windows")
     screen = ctx.shower.shown[-1]
-    assert "windows-v0.3.0" in screen.html and "ios-build-776" in screen.html and "не выпущена" in screen.html
-    assert "bld:pub:windows-v0.3.0" in buttons(screen) and "bld:pub:ios-build-776" in buttons(screen)
+    assert "windows-v0.3.0" in screen.html and "ios-build-776" not in screen.html and "не выпущена" in screen.html
+    assert "bld:pub:windows-v0.3.0" in buttons(screen) and "bld:pub:ios-build-776" not in buttons(screen)
+    press(ctx, "bld:list:ios")
+    assert "bld:pub:ios-build-776" in buttons(ctx.shower.shown[-1]) and "windows" not in ctx.shower.shown[-1].html
+    press(ctx, "bld:list:android")
+    assert "в разработке" in ctx.shower.shown[-1].html
     asyncio.run(builds.publish(con, tmp_path, ctx.github, "windows-v0.3.0", "release", {"ru": "а", "en": "b"}, "x"))
-    press(ctx, "bld:list")
+    press(ctx, "bld:list:windows")
     again = ctx.shower.shown[-1]
     assert "на сайте" in again.html and "bld:pub:windows-v0.3.0" not in buttons(again)      # выпущенную второй раз не предлагаем
     assert "bld:pub:windows-v0.2.9" in buttons(again)
@@ -130,12 +138,12 @@ def test_versions_screen_reflects_published_builds(ctx, con, tmp_path):
 def test_callbacks_fit_telegram_limit():
     rows = [{"tag": "windows-v0.3.12345", "platform": "windows", "version": "x", "state": "new"},
             {"tag": "ios-build-123456789", "platform": "ios", "version": "y", "state": "new"}]
-    assert all(len((b.cb or "").encode()) <= 64 for row in S.builds_list(rows).kb for b in row)
+    assert all(len((b.cb or "").encode()) <= 64 for row in S.builds_list(rows, "windows").kb for b in row)
 
 
 def test_revoke_and_restore_a_published_build(ctx, con):
     press(ctx, "bld:pub:ios-build-776")
-    press(ctx, "bld:list")
+    press(ctx, "bld:list:ios")
     assert "bld:rev:ios-build-776" in buttons(ctx.shower.shown[-1])
     press(ctx, "bld:rev:ios-build-776")
     assert builds.current(con, "ios", "release") is None                 # клиенты сборку больше не видят
