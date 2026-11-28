@@ -172,6 +172,8 @@
     font-size: calc(46px * var(--fs, 1));
     font-weight: 800;
     line-height: 1.08;
+    /* overflow: hidden режет хвосты g, y, р при плотной строке — запас снизу под хвосты */
+    padding-bottom: 0.12em;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;

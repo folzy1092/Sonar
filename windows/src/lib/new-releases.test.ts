@@ -7,7 +7,7 @@ vi.mock('./i18n.svelte', () => ({ t: (s: string) => s }))
 vi.mock('../app/router.svelte', () => ({ openRef: () => {} }))
 vi.mock('../player/player.svelte', () => ({ player: {} }))
 
-import { isFresh, unseenFresh } from './new-releases.svelte'
+import { isFresh, toastPick, unseenFresh } from './new-releases.svelte'
 import type { ReleaseItem } from './api'
 
 const NOW = Date.parse('2026-11-22T12:00:00')
@@ -26,5 +26,12 @@ describe('новинки исполнителей', () => {
     const feed = [item('a', '2026-11-21'), item('b', '2026-11-20'), item('c', '2026-11-01')]
     expect(unseenFresh(feed, new Set(['a']), NOW).map((i) => i.ref)).toEqual(['b'])
     expect(unseenFresh(feed, new Set(), NOW).map((i) => i.ref)).toEqual(['a', 'b'])
+  })
+
+  it('тост — один раз на релиз, даже если колокольчик не открывали', () => {
+    const unseen = [item('a', '2026-11-21'), item('b', '2026-11-20')]
+    expect(toastPick(unseen, new Set())?.ref).toBe('a')
+    expect(toastPick(unseen, new Set(['a']))).toBeUndefined()
+    expect(toastPick([], new Set())).toBeUndefined()
   })
 })

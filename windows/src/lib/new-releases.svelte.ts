@@ -13,6 +13,8 @@ import { player } from '../player/player.svelte'
 
 const WEEK = 7 * 24 * 60 * 60 * 1000
 const SEEN_KEY = 'sonar.releases.seen'
+/** О каких релизах уже был тост — второй раз не показываем, даже если колокольчик не открывали. */
+const TOASTED_KEY = 'sonar.releases.toasted'
 const SEEN_MAX = 600
 const FIRST_DELAY = 30_000
 const EVERY = 3 * 60 * 60 * 1000
@@ -28,9 +30,15 @@ export function unseenFresh(items: readonly ReleaseItem[], seen: ReadonlySet<str
   return items.filter((i) => isFresh(i.released, now) && !seen.has(i.ref))
 }
 
-function readSeen(): Set<string> {
+/** Про что показать тост: самый свежий непросмотренный, если тоста о нём ещё не было. */
+export function toastPick(unseen: readonly ReleaseItem[], toasted: ReadonlySet<string>): ReleaseItem | undefined {
+  const top = unseen[0]
+  return top && !toasted.has(top.ref) ? top : undefined
+}
+
+function readSeen(key = SEEN_KEY): Set<string> {
   try {
-    const raw = JSON.parse(localStorage.getItem(SEEN_KEY) ?? '[]')
+    const raw = JSON.parse(localStorage.getItem(key) ?? '[]')
     return new Set(Array.isArray(raw) ? raw.filter((x): x is string => typeof x === 'string') : [])
   } catch {
     return new Set()
@@ -43,6 +51,7 @@ class NewReleases {
   /** Ещё не открытые — число на колокольчике. */
   unread = $state(0)
   private seen = readSeen()
+  private toasted = readSeen(TOASTED_KEY)
   private timer: ReturnType<typeof setInterval> | null = null
 
   start() {
@@ -58,8 +67,16 @@ class NewReleases {
     this.fresh = items.filter((i) => isFresh(i.released))
     const unseen = unseenFresh(items, this.seen)
     this.unread = unseen.length
-    const top = unseen[0]
+    const top = toastPick(unseen, this.toasted)
     if (top) {
+      // тост — один раз на релиз; число на колокольчике остаётся, пока его не открыли
+      for (const i of unseen) this.toasted.add(i.ref)
+      this.toasted = new Set([...this.toasted].slice(-SEEN_MAX))
+      try {
+        localStorage.setItem(TOASTED_KEY, JSON.stringify([...this.toasted]))
+      } catch {
+        // хранилище недоступно — тост может повториться, не беда
+      }
       toast.show(t('У {artist} вышел «{title}»', { artist: top.artist, title: top.title }), 6000, {
         label: t('Открыть'),
         run: () => this.open(top),
