@@ -189,6 +189,10 @@ body.guides .phone.player::after { inset: 0 28px; }
 .p-bottom button svg { width: 22px; height: 22px; }
 .p-next { position: absolute; left: 28px; right: 28px; bottom: 100px; text-align: center; font-size: var(--fs-meta); color: var(--text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
+.sheet { position: absolute; left: 0; right: 0; bottom: 0; height: 70%; background: var(--surface-1); border-radius: 22px 22px 0 0; translate: 0 102%; transition: translate .42s var(--ease-out); z-index: 30; padding-top: 8px; overflow-y: auto; }
+.sheet.on { translate: 0 0; }
+.sheet .grab { width: 36px; height: 5px; border-radius: 3px; background: var(--text-3); margin: 0 auto 12px; }
+.sheet .sh-h { font-size: var(--fs-sub); font-weight: 650; padding: 0 var(--gutter) 8px; }
 /* --- экран блокировки (рисует iOS — для понимания, где звезда) ----------- */
 .lock { background: linear-gradient(180deg, #5c5f54, #3a3d36 70%, #2b2d29); }
 .lock .clock { position: absolute; top: 90px; left: 0; right: 0; text-align: center; font-size: 22px; font-weight: 600; color: oklch(1 0 0 / .9); }
@@ -230,6 +234,7 @@ body.guides .phone.player::after { inset: 0 28px; }
   <symbol id="settings" viewBox="0 0 24 24"><path d="M4 7h9M18 7h2M4 17h3M12 17h8"/><circle cx="15.5" cy="7" r="2.2"/><circle cx="9.5" cy="17" r="2.2"/></symbol>
   <symbol id="eq" viewBox="0 0 24 24"><path d="M6 4.5v15M12 4.5v15M18 4.5v15"/><circle fill="currentColor" stroke="none" cx="6" cy="14" r="2.3"/><circle fill="currentColor" stroke="none" cx="12" cy="8" r="2.3"/><circle fill="currentColor" stroke="none" cx="18" cy="12.5" r="2.3"/></symbol>
   <symbol id="star" viewBox="0 0 24 24"><path d="m12 3.8 2.5 5.2 5.7.8-4.1 4 1 5.6-5.1-2.7-5.1 2.7 1-5.6-4.1-4 5.7-.8z"/></symbol>
+  <symbol id="lyrics-t" viewBox="0 0 24 24"><path d="M6 6h12M12 6v13"/></symbol>
   <symbol id="airplay" viewBox="0 0 24 24"><path d="M6.3 16.5a8 8 0 1 1 11.4 0M8.8 14a4.6 4.6 0 1 1 6.4 0"/><path fill="currentColor" stroke="none" d="m12 14.5 4.5 5.5h-9z"/></symbol>
 </svg>
 
@@ -298,7 +303,7 @@ body.guides .phone.player::after { inset: 0 28px; }
       <div class="island"></div><div class="status"><span>18:06</span><span>• • •</span></div>
       <div class="scroll">
         <div class="nav"><button aria-label="Назад"><svg class="i"><use href="#chev-l"/></svg></button><button aria-label="Ещё"><svg class="i"><use href="#more"/></svg></button></div>
-        <div class="hero round"><div class="cv" style="--g:radial-gradient(circle at 50% 40%,#eee 0 30%,#222 31% 45%,#ddd 46% 60%,#111 61%)"></div><h1>ONDA ANDAR</h1><div class="sub">109 004 слушателя · SoundCloud</div></div>
+        <div class="hero"><div class="cv" style="--g:radial-gradient(circle at 50% 40%,#eee 0 30%,#222 31% 45%,#ddd 46% 60%,#111 61%)"></div><h1>ONDA ANDAR</h1><div class="sub">71,6 тыс. слушателей · 109,3 тыс. подписчиков</div></div>
         <div class="actions">
           <button class="btn-play"><svg class="i"><use href="#play"/></svg>Слушать</button>
           <button class="btn-round" aria-label="Перемешать"><svg class="i"><use href="#shuffle"/></svg></button>
@@ -309,11 +314,15 @@ body.guides .phone.player::after { inset: 0 28px; }
         <div class="sect"><h2>Все треки</h2><a href="#">214 ›</a></div>
         <div class="sect" style="padding-top:8px"><h2>Альбомы и синглы</h2><a href="#">Все ›</a></div>
         <div class="shelf" id="shelf"></div>
+        <div class="sect"><h2>Репосты</h2><a href="#">Все ›</a></div>
+        <div data-tracks-from="7" data-n="2"></div>
+        <div class="sect"><h2>Похожие</h2></div>
+        <div class="shelf" id="similar"></div>
       </div>
       <div class="chrome inner"><div class="mini" data-mini></div></div>
       <div class="home-ind"></div>
     </div>
-    <figcaption><b>Артист</b>Аватар 160, имя 28, кнопки 48. «Популярное» — 5 строк, ниже «Все треки · 214» (как на ПК). Число по языку Sonar: «109 004».</figcaption>
+    <figcaption><b>Артист</b>Аватар квадратный 200 (как есть у сервиса), имя 28, кнопки 48. «Популярное» — 5 строк, ниже «Все треки · 214» (как на ПК). Под репостами — «Похожие»: сначала те, с кем есть совместные треки, потом похожие по звучанию. Числа — до одной цифры после запятой: «71,6 тыс. слушателей · 109,3 тыс. подписчиков», на любом сервисе.</figcaption>
   </figure>
 
   <!-- 4. Плеер -->
@@ -322,7 +331,7 @@ body.guides .phone.player::after { inset: 0 28px; }
       <div class="island"></div><div class="status"><span>18:06</span><span>• • •</span></div>
       <div class="p-top">
         <button class="ic" aria-label="Свернуть"><svg class="i"><use href="#chev-d"/></svg></button>
-        <button class="ctx"><svg class="i"><use href="#heart-fill"/></svg>Любимые</button>
+        <button class="ctx" id="ctx" aria-label="Очередь"><svg class="i"><use href="#heart-fill"/></svg>Любимые<svg class="i" style="width:13px;height:13px;opacity:.7"><use href="#chev-d"/></svg></button>
         <button class="ic" aria-label="Меню трека"><svg class="i"><use href="#more"/></svg></button>
       </div>
       <div class="carousel" id="carousel"><div class="ping" id="ping"></div></div>
@@ -340,14 +349,13 @@ body.guides .phone.player::after { inset: 0 28px; }
       </div>
       <div class="p-next" id="pnext"></div>
       <div class="p-bottom">
-        <button aria-label="Текст"><svg class="i"><use href="#lyrics"/></svg></button>
-        <button aria-label="Где играть"><svg class="i"><use href="#monitor"/></svg></button>
+        <button aria-label="Текст"><svg class="i"><use href="#lyrics-t"/></svg></button>
         <button aria-label="Звук"><svg class="i"><use href="#eq"/></svg></button>
-        <button aria-label="Очередь"><svg class="i"><use href="#queue"/></svg></button>
       </div>
+      <div class="sheet" id="sheet"><div class="grab"></div><div class="sh-h">Любимые · очередь</div><div id="sheetList"></div></div>
       <div class="home-ind"></div>
     </div>
-    <figcaption><b>Плеер</b>Поля 28 у всего, что внизу: полоска и «0:32» больше не уходят под рамку стекла. Название — до двух строк. Лайк — у названия, «+» и «Скачать» — в «⋯». Кнопки без подложек, обложка — как сейчас, не на весь фон. Переход — лента обложек: тянется за пальцем 1:1, соседние видны по краям, отпустил дальше трети — уезжает, иначе мягко встаёт обратно. Один «пинг» по контуру на смене трека.</figcaption>
+    <figcaption><b>Плеер</b>Поля 28 у полоски и времени. Название до двух строк, лайк рядом. Внизу только «Т» (текст) и «Звук»; «Где играть» (пульт ПК) и «+», «Скачать» — в «⋯». Тап по чипу сверху («Любимые», «Sonar Mix», имя плейлиста) — очередь этого списка. Смена трека — без анимации: новый просто встаёт. Свайп по обложке: она идёт за пальцем, отпустил дальше трети — сразу следующий трек, иначе обложка возвращается.</figcaption>
   </figure>
 
   <!-- 5. Экран блокировки -->
@@ -396,6 +404,8 @@ document.querySelectorAll('[data-tracks]').forEach(el => {
 });
 const libs = [['Любимые', '248 треков', tracks[0][3]], ['Ночь', 'Sonar · 64 трека', tracks[3][3]], ['ONDA ANDAR — всё', '41 трек', tracks[4][3]], ['Для пробежки', 'смешанный · 37', tracks[6][3]], ['SoundCloud · лайки', 'фантомный', tracks[7][3]], ['Яндекс · Мне нравится', 'фантомный', tracks[9][3]], ['Spotify · Liked', 'фантомный', tracks[8][3]], ['Сведение — вечеринка', '22 трека', tracks[5][3]], ['Старое', '120 треков', tracks[10][3]], ['Сон', '18 треков', tracks[11][3]], ['Дорога', '55 треков', tracks[2][3]], ['Скачанное', '312 треков', tracks[1][3]]];
 document.getElementById('libList').innerHTML = libs.map(l => `<div class="lib-item"><div class="cv" style="--g:${l[2]}"></div><div><div class="n">${l[0]}</div><div class="a">${l[1]}</div></div></div>`).join('');
+document.querySelectorAll('[data-tracks-from]').forEach(el => { const a = +el.dataset.tracksFrom; el.innerHTML = tracks.slice(a, a + +el.dataset.n).map((t, i) => row(t, i, false)).join(''); });
+document.getElementById('similar').innerHTML = [['cowboyclicker', 'на одном треке', tracks[6][3]], ['#keyoo', 'на одном треке', tracks[7][3]], ['MR', 'похожий звук', tracks[8][3]], ['type_0', 'похожий звук', tracks[9][3]], ['Lil Peep', 'похожий звук', tracks[11][3]]].map(a => `<div class="card"><div class="cv" style="--g:${a[2]}"></div><div class="n">${a[0]}</div><div class="a">${a[1]}</div></div>`).join('');
 document.getElementById('shelf').innerHTML = tracks.slice(3, 9).map(t => `<div class="card"><div class="cv" style="--g:${t[3]}"></div><div class="n">${t[0]}</div><div class="a">2025 · сингл</div></div>`).join('');
 
 let cur = 4, liked = new Set([4]);
@@ -457,7 +467,6 @@ function go(dir) {
     paint(); place(0, false);
     tt.style.setProperty('--dir', `${dir * 12}px`);
     requestAnimationFrame(() => { tt.classList.remove('out'); });
-    ping.classList.remove('go'); void ping.offsetWidth; ping.classList.add('go');
     anim = false;
   }, 420);
 }
@@ -468,13 +477,19 @@ car.addEventListener('pointerup', () => {
   if (startX === null) return;
   const v = drag / Math.max(1, performance.now() - startT);
   startX = null;
-  if (Math.abs(drag) > W / 3 || Math.abs(v) > 0.6) go(drag < 0 ? 1 : -1); else place(0, true);
+  if (Math.abs(drag) > W / 3 || Math.abs(v) > 0.6) swap(drag < 0 ? 1 : -1); else place(0, true);
   drag = 0;
 });
-document.getElementById('btnNext').onclick = () => go(1);
-document.getElementById('btnPrev').onclick = () => go(-1);
+function swap(dir) { cur = (cur + dir + tracks.length) % tracks.length; paint(); place(0, false); }
+document.getElementById('btnNext').onclick = () => swap(1);
+document.getElementById('btnPrev').onclick = () => swap(-1);
 document.getElementById('like').onclick = () => { liked.has(cur) ? liked.delete(cur) : liked.add(cur); paint(); };
 document.getElementById('lockStar').onclick = () => { liked.has(cur) ? liked.delete(cur) : liked.add(cur); paint(); };
+document.getElementById('ctx').onclick = () => {
+  document.getElementById('sheetList').innerHTML = tracks.map((t, i) => row(t, i, i === cur)).join('');
+  document.getElementById('sheet').classList.add('on');
+};
+document.getElementById('sheet').onclick = e => { if (e.target.closest('.grab, .sh-h')) e.currentTarget.classList.remove('on'); };
 let playing = true;
 document.getElementById('pp').onclick = e => { playing = !playing; e.currentTarget.innerHTML = icon(playing ? 'pause' : 'play'); };
 
