@@ -10,7 +10,8 @@
   import Choice from '../../components/settings/Choice.svelte'
   import Select from '../../components/settings/Select.svelte'
   import Card from '../../components/settings/Card.svelte'
-  import Soon from '../../components/settings/Soon.svelte'
+  import { account } from '../../lib/account.svelte'
+  import { toast } from '../../lib/toast.svelte'
   import { settings } from '../../lib/settings.svelte'
   import { api } from '../../lib/api'
   import { ACCOUNT_SERVICES, byId, type ServiceId, type ServiceKey } from '../../lib/services'
@@ -36,6 +37,20 @@
   }
 
   // автозапуск — реальное состояние из реестра Windows, а не только настройка
+  let syncing = $state(false)
+  /** Синк с сервером прямо сейчас (фоновый и так идёт раз в 2 минуты, sync.rs). */
+  async function syncNow() {
+    syncing = true
+    try {
+      const r = await api.syncNow()
+      toast.show(r.pushed || r.pulled ? t('Синхронизировано: отправлено {a}, получено {b}', { a: r.pushed, b: r.pulled }) : t('Всё уже синхронизировано'))
+    } catch (e) {
+      toast.show(String(e))
+    } finally {
+      syncing = false
+    }
+  }
+
   let autostart = $state(false)
   onMount(() => {
     api
@@ -141,10 +156,12 @@
   />
   <div class="row">
     <span class="txt">
-      <b>{t('Синхронизировать')} <Soon /></b>
-      <small>{t('Лайки и плейлисты между устройствами — когда появится сервер Sonar')}</small>
+      <b>{t('Синхронизировать')}</b>
+      <small>{account.signedIn ? t('Лайки и плейлисты между устройствами — сами раз в 2 минуты, кнопкой — сейчас') : t('Войди в аккаунт Sonar — лайки и плейлисты будут на всех устройствах')}</small>
     </span>
-    <button class="sync" disabled aria-label={t('Синхронизировать')}><Icon name="refresh" size={16} /></button>
+    <button class="sync" class:busy={syncing} disabled={!account.signedIn || offline.on || syncing} aria-label={t('Синхронизировать')} title={t('Синхронизировать')} onclick={syncNow}>
+      <Icon name="refresh" size={16} />
+    </button>
   </div>
 </Card>
 
@@ -207,7 +224,22 @@
     background: var(--surface-3);
     color: var(--text-3);
   }
+  .sync:not(:disabled) {
+    color: var(--text);
+  }
+  .sync:not(:disabled):hover {
+    background: var(--hover);
+  }
   .sync:disabled {
     cursor: default;
+    opacity: 0.5;
+  }
+  .sync.busy :global(svg) {
+    animation: sync-spin 0.9s linear infinite;
+  }
+  @keyframes sync-spin {
+    to {
+      rotate: 360deg;
+    }
   }
 </style>

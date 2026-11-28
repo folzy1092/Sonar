@@ -182,4 +182,8 @@ export default {
   'Esc или клик мимо — закрыть': 'Esc o clic fuera — cerrar',
   'Закрыть оверлей': 'Cerrar overlay',
   'Плашка с треком поверх игр и других программ': 'Barra con la pista sobre los juegos y otros programas',
+  'Лайки и плейлисты между устройствами — сами раз в 2 минуты, кнопкой — сейчас': 'Me gusta y playlists entre dispositivos: solos cada 2 minutos, con el botón, ahora',
+  'Войди в аккаунт Sonar — лайки и плейлисты будут на всех устройствах': 'Inicia sesión en Sonar: tus me gusta y playlists estarán en todos tus dispositivos',
+  'Синхронизировано: отправлено {a}, получено {b}': 'Sincronizado: enviados {a}, recibidos {b}',
+  'Всё уже синхронизировано': 'Todo ya está sincronizado',
 } satisfies Record<string, string>
