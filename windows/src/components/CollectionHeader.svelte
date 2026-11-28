@@ -136,6 +136,7 @@
   }
   .bar {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 8px;
     margin-bottom: 12px;
@@ -149,9 +150,12 @@
     align-items: center;
     justify-content: center;
     gap: 8px;
+    flex: none;
     height: 34px;
     border-radius: 999px;
     font-weight: 600;
+    /* текст кнопки — всегда одной строкой: не влезает ряд — кнопка уходит на следующую строку целиком */
+    white-space: nowrap;
     transition:
       transform var(--fast) var(--ease),
       background var(--fast) var(--ease);
@@ -178,19 +182,27 @@
     opacity: 0.4;
     cursor: default;
   }
+  /* кнопки страницы (перенос, импорт…) — как «В очередь»: одна высота, одни поля, текст в одну строку */
   .bar :global(.tool) {
     display: inline-flex;
+    flex: none;
     align-items: center;
     justify-content: center;
     gap: 8px;
     min-width: 34px;
     height: 34px;
-    padding: 0 8px;
+    padding: 0 16px;
     border-radius: 999px;
     border: 1px solid var(--border-strong);
-    color: var(--text-2);
+    color: var(--text);
     font-weight: 600;
+    white-space: nowrap;
     transition: background var(--fast) var(--ease);
+  }
+  /* значки справа (переименовать, скрыть, сортировка…) — без рамки и с узкими полями, как раньше */
+  .bar :global(.tool.plain) {
+    padding: 0 8px;
+    color: var(--text-2);
   }
   .bar :global(.tool:hover) {
     background: var(--hover);
