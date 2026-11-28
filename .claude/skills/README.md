@@ -68,7 +68,8 @@ UX — [VectorLabAU/skills](https://github.com/VectorLabAU/skills), MIT. При�
 `orchestra` — крупная задача из `docs/*.md` по ролям: главная сессия (Opus, high) планирует и коммитит,
 `sonar-coder` (Sonnet) пишет код, `sonar-reviewer` (Opus, high) проверяет каждый шаг, `sonar-scout` (Haiku) ищет,
 `sonar-advisor` (Fable) — только перед фиксацией плана, при повторной ошибке и перед сдачей. Агенты —
-`.claude/agents/sonar-*.md`. Запуск — `/orchestra` или «делай оркестром».
+`.claude/agents/sonar-*.md`. Запуск — только по просьбе владельца: `/orchestra` или «делай оркестром»; по умолчанию задания делает один агент
++ `sonar-reviewer` в конце этапа.
 
 ## Другие агенты
 

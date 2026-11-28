@@ -1,7 +1,7 @@
 # Что делать дальше — сводка заданий (2026-11-28)
 
-Одна точка входа для агента. Каждое задание — отдельный файл с этапами, файлами, тестами и приёмкой. Работать навыком
-`orchestra` (`CLAUDE.md`, начало). Платформы делать **разными сессиями параллельно можно** — они трогают разные папки;
+Одна точка входа для агента. Каждое задание — отдельный файл с этапами, файлами, тестами и приёмкой. Работает один агент
+(Opus 5.5 High) + `sonar-reviewer` в конце каждого этапа (`CLAUDE.md`, начало); оркестр — только по просьбе. Платформы делать **разными сессиями параллельно можно** — они трогают разные папки;
 два агента на одну платформу — нельзя.
 
 ## ПК и iPhone
@@ -17,7 +17,7 @@
 Промпт для старта (одна сессия на ПК и iPhone вместе, решение владельца 2026-11-28):
 
 ```
-Прочитай CLAUDE.md, docs/NEXT.md, docs/IOS_COMPACT.md и docs/PC_POLISH.md, открой design/ios-compact/index.html. Навыком orchestra делай ПК и iPhone вместе: iPhone — IOS_COMPACT Э1–Э9 по порядку, ПК — PC_POLISH §2.2а, 2.2б, 2.2в, потом §4 IOS_COMPACT (общее с iPhone — сразу на обеих платформах), потом PC_POLISH 2.1. Кодеры на iOS и на Windows могут идти параллельно — папки разные. Каждый шаг — коммит в main, проверки зелёные, уведомление мне. После Э2 остановись — проверю звезду на телефоне. Android не трогай.
+Прочитай CLAUDE.md, docs/NEXT.md, docs/IOS_COMPACT.md и docs/PC_POLISH.md, открой design/ios-compact/index.html. Делай ПК и iPhone вместе сам (без оркестра), в конце каждого этапа — sonar-reviewer на дифф этапа: iPhone — IOS_COMPACT Э1–Э9 по порядку, ПК — PC_POLISH §2.2а, 2.2б, 2.2в, потом §4 IOS_COMPACT (общее с iPhone — сразу на обеих платформах), потом PC_POLISH 2.1. Каждый шаг — коммит в main, проверки зелёные, уведомление мне. После Э2 остановись — проверю звезду на телефоне. Android не трогай.
 ```
 
 ## Android — отдельно, после iPhone (решение владельца: «завтра»)
@@ -26,7 +26,7 @@
 чего нельзя). Вид — сразу компактный, как iPhone после IOS_COMPACT.
 
 ```
-Android: Прочитай CLAUDE.md, docs/NEXT.md, docs/ANDROID.md, docs/ANDROID_PARITY.md, docs/PLATFORMS.md и docs/IOS_COMPACT.md. Навыком orchestra начни с A0: каркас android/ и CI android.yml. iOS и ПК не трогай.
+Android: Прочитай CLAUDE.md, docs/NEXT.md, docs/ANDROID.md, docs/ANDROID_PARITY.md, docs/PLATFORMS.md и docs/IOS_COMPACT.md. Начни с A0 (сам, в конце этапа — sonar-reviewer): каркас android/ и CI android.yml. iOS и ПК не трогай.
 ```
 
 ## Общие правила
