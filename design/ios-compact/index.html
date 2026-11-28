@@ -1,0 +1,491 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sonar · iPhone · компактный вид (макет)</title>
+<style>
+:root {
+  /* шкала — та же, что у ПК (windows/src/theme/tokens.css) */
+  --sp-1: 4px; --sp-2: 8px; --sp-3: 12px; --sp-4: 16px; --sp-5: 24px; --sp-6: 32px; --sp-7: 48px;
+  --fs-meta: 12px; --fs-2: 14px; --fs-1: 16px; --fs-sub: 20px; --fs-h2: 24px; --fs-display: 28px;
+  --ctl-s: 32px; --ctl-m: 40px; --ctl-l: 48px;
+  --ease-out: cubic-bezier(.16, 1, .3, 1);
+  --font: -apple-system, "SF Pro Text", "SF Pro Display", system-ui, "Segoe UI", sans-serif;
+
+  /* тема под обложку (формулы «Классики», design/classic/css/tokens.css) */
+  --cover: oklch(0.62 0.15 55);
+  --bg:        oklch(from var(--cover) 0.17 min(calc(c * 0.42), 0.035) h);
+  --surface-1: oklch(from var(--cover) 0.21 min(calc(c * 0.42), 0.04) h);
+  --surface-2: oklch(from var(--cover) 0.26 min(calc(c * 0.42), 0.045) h);
+  --text-1: oklch(0.97 0 0);
+  --text-2: oklch(0.97 0 0 / 0.64);
+  --text-3: oklch(0.97 0 0 / 0.42);
+  --line:   oklch(1 0 0 / 0.08);
+  --press:  oklch(1 0 0 / 0.1);
+  --accent: oklch(from var(--cover) clamp(0.74, l, 0.86) min(calc(c * 1.5), 0.2) h);
+  --gutter: 20px;
+  --phone-w: 402px; --phone-h: 874px;  /* iPhone 16 Pro, pt */
+  --safe-top: 62px; --safe-bottom: 34px;
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body { background: #0a0a0b; color: #e8e8ec; font-family: var(--font); -webkit-font-smoothing: antialiased; }
+button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; }
+svg.i { width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+
+/* --- сцена ------------------------------------------------------------- */
+.stage-head { padding: 24px 32px 8px; display: flex; flex-wrap: wrap; gap: 16px 32px; align-items: baseline; }
+.stage-head h1 { font-size: 20px; font-weight: 700; }
+.stage-head p { color: #9a9aa3; font-size: 14px; max-width: 760px; line-height: 1.45; }
+.tools { display: flex; gap: 8px; padding: 0 32px 16px; flex-wrap: wrap; }
+.tools button { padding: 6px 12px; border-radius: 8px; background: #1b1b1f; color: #d6d6dc; font-size: 13px; }
+.tools button[aria-pressed="true"] { background: #e8e8ec; color: #111; }
+.row { display: flex; gap: 40px; padding: 8px 32px 48px; overflow-x: auto; align-items: flex-start; }
+figure { flex: none; display: flex; flex-direction: column; gap: 12px; }
+figcaption { font-size: 13px; color: #9a9aa3; max-width: var(--phone-w); line-height: 1.45; }
+figcaption b { color: #e8e8ec; font-weight: 600; display: block; margin-bottom: 2px; font-size: 14px; }
+
+.phone {
+  position: relative; width: var(--phone-w); height: var(--phone-h); border-radius: 54px; overflow: hidden;
+  background: var(--bg); box-shadow: 0 0 0 10px #1c1c1f, 0 0 0 11px #2a2a2e;
+  transition: background .45s var(--ease-out);
+}
+.phone .island { position: absolute; top: 11px; left: 50%; translate: -50% 0; width: 124px; height: 36px; border-radius: 20px; background: #000; z-index: 50; }
+.phone .status { position: absolute; top: 0; left: 0; right: 0; height: 54px; display: flex; align-items: center; justify-content: space-between; padding: 0 34px 0 46px; font-size: 16px; font-weight: 600; z-index: 49; pointer-events: none; }
+.phone .home-ind { position: absolute; bottom: 8px; left: 50%; translate: -50% 0; width: 140px; height: 5px; border-radius: 3px; background: oklch(1 0 0 / .85); z-index: 50; pointer-events: none; }
+.scroll { position: absolute; inset: 0; overflow-y: auto; scrollbar-width: none; padding-top: var(--safe-top); padding-bottom: 150px; }
+.scroll::-webkit-scrollbar { display: none; }
+body.guides .phone::after {
+  content: ""; position: absolute; inset: 0 var(--gutter); border-left: 1px dashed oklch(0.75 0.18 25 / .7); border-right: 1px dashed oklch(0.75 0.18 25 / .7); pointer-events: none; z-index: 60;
+}
+body.guides .phone.player::after { inset: 0 28px; }
+
+/* --- обложки-заглушки ---------------------------------------------------- */
+.cv { border-radius: 6px; flex: none; background: var(--g); position: relative; overflow: hidden; }
+.cv::after { content: ""; position: absolute; inset: 0; background: radial-gradient(120% 80% at 30% 20%, oklch(1 0 0 / .18), transparent 60%); }
+
+/* --- заголовки и строки -------------------------------------------------- */
+.nav { height: 44px; display: flex; align-items: center; justify-content: space-between; padding: 0 12px; }
+.nav button { width: 40px; height: 40px; display: grid; place-items: center; border-radius: 50%; }
+.nav button:active { background: var(--press); }
+.page-title { font-size: var(--fs-display); font-weight: 700; letter-spacing: -0.02em; padding: var(--sp-2) var(--gutter) 0; }
+.sect { display: flex; align-items: baseline; justify-content: space-between; padding: var(--sp-5) var(--gutter) var(--sp-2); }
+.sect h2 { font-size: var(--fs-sub); font-weight: 650; letter-spacing: -0.01em; }
+.sect a { font-size: var(--fs-2); color: var(--text-2); text-decoration: none; }
+
+.track { display: flex; align-items: center; gap: var(--sp-3); height: 56px; padding: 0 var(--sp-2) 0 var(--gutter); }
+.track:active { background: var(--press); }
+.track .cv { width: 44px; height: 44px; }
+.track .t { flex: 1; min-width: 0; }
+.track .n { font-size: var(--fs-1); font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.track .a { font-size: var(--fs-2); color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 1px; }
+.track .d { font-size: var(--fs-meta); color: var(--text-3); font-variant-numeric: tabular-nums; }
+.track .m { width: 36px; height: 44px; display: grid; place-items: center; color: var(--text-2); }
+.track .m svg { width: 20px; height: 20px; }
+.track.playing .n { color: var(--accent); }
+
+.hero { display: flex; flex-direction: column; align-items: center; padding: var(--sp-2) var(--gutter) 0; text-align: center; }
+.hero .cv { width: 200px; height: 200px; border-radius: 12px; box-shadow: 0 16px 40px oklch(0 0 0 / .4); }
+.hero.round .cv { width: 160px; height: 160px; border-radius: 50%; }
+.hero h1 { font-size: var(--fs-display); font-weight: 750; letter-spacing: -0.02em; margin-top: var(--sp-4); line-height: 1.1; }
+.hero .sub { font-size: var(--fs-2); color: var(--text-2); margin-top: var(--sp-1); }
+.actions { display: flex; gap: var(--sp-2); padding: var(--sp-4) var(--gutter) 0; }
+.btn-play { flex: 1; height: var(--ctl-l); border-radius: 24px; background: var(--text-1); color: #111; display: flex; align-items: center; justify-content: center; gap: var(--sp-2); font-size: var(--fs-1); font-weight: 650; }
+.btn-play svg { width: 20px; height: 20px; }
+.btn-round { width: var(--ctl-l); height: var(--ctl-l); border-radius: 50%; background: var(--surface-2); display: grid; place-items: center; }
+.btn-round svg { width: 22px; height: 22px; }
+.btn-round.on { color: var(--accent); }
+
+.shelf { display: flex; gap: var(--sp-3); overflow-x: auto; padding: 0 var(--gutter); scrollbar-width: none; }
+.shelf .card { width: 132px; flex: none; }
+.shelf .card .cv { width: 132px; height: 132px; border-radius: 8px; }
+.shelf .card .n { font-size: var(--fs-2); font-weight: 500; margin-top: var(--sp-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.shelf .card .a { font-size: var(--fs-meta); color: var(--text-2); margin-top: 2px; }
+
+.lib-item { display: flex; align-items: center; gap: var(--sp-3); height: 64px; padding: 0 var(--gutter); }
+.lib-item .cv { width: 52px; height: 52px; border-radius: 8px; }
+.lib-item .n { font-size: var(--fs-1); font-weight: 500; }
+.lib-item .a { font-size: var(--fs-2); color: var(--text-2); margin-top: 1px; }
+.chips { display: flex; gap: var(--sp-2); padding: var(--sp-3) var(--gutter) var(--sp-2); }
+.chips span { height: 32px; padding: 0 14px; border-radius: 16px; background: var(--surface-2); display: inline-flex; align-items: center; font-size: var(--fs-2); }
+.chips span.on { background: var(--text-1); color: #111; }
+
+/* --- низ экрана: таб-бар + мини-плеер ----------------------------------- */
+.chrome { position: absolute; left: 0; right: 0; bottom: 0; height: 160px; z-index: 40; pointer-events: none; }
+.chrome::before { content: ""; position: absolute; inset: 0; background: linear-gradient(to top, var(--bg) 35%, transparent); pointer-events: none; }
+.mini, .tabbar, .circle { position: absolute; pointer-events: auto; transition: all .42s var(--ease-out); }
+.mini {
+  height: 56px; border-radius: 16px; display: flex; align-items: center; gap: var(--sp-3); padding: 0 var(--sp-2) 0 var(--sp-2);
+  background: oklch(from var(--surface-2) l c h / .94); backdrop-filter: blur(24px) saturate(1.4); -webkit-backdrop-filter: blur(24px) saturate(1.4);
+  box-shadow: 0 8px 24px oklch(0 0 0 / .35), inset 0 0 0 1px var(--line); overflow: hidden;
+}
+.mini .cv { width: 40px; height: 40px; border-radius: 8px; }
+.mini .t { flex: 1; min-width: 0; }
+.mini .n { font-size: 15px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mini .a { font-size: 13px; color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mini button { width: 40px; height: 40px; display: grid; place-items: center; border-radius: 50%; }
+.mini button svg { width: 24px; height: 24px; }
+.mini .heart.on { color: var(--accent); }
+.mini .prog { position: absolute; left: 12px; right: 12px; bottom: 0; height: 2px; border-radius: 1px; background: var(--line); }
+.mini .prog i { display: block; height: 100%; width: 34%; background: var(--text-1); border-radius: 1px; }
+.tabbar {
+  height: 52px; border-radius: 26px; display: flex; justify-content: space-around; align-items: center;
+  background: oklch(from var(--surface-1) l c h / .94); backdrop-filter: blur(24px); -webkit-backdrop-filter: blur(24px);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+.tabbar button { width: 72px; height: 44px; display: grid; place-items: center; color: var(--text-3); border-radius: 22px; }
+.tabbar button.on { color: var(--text-1); background: var(--press); }
+.circle { width: 52px; height: 52px; border-radius: 50%; display: grid; place-items: center; background: oklch(from var(--surface-1) l c h / .94); backdrop-filter: blur(24px); box-shadow: inset 0 0 0 1px var(--line); }
+
+/* развёрнуто (корень вкладки) */
+.chrome.open .tabbar { left: 16px; right: 16px; bottom: 30px; opacity: 1; scale: 1; }
+.chrome.open .mini { left: 16px; right: 16px; bottom: 88px; }
+.chrome.open .circle { bottom: 30px; opacity: 0; scale: .6; pointer-events: none; }
+.chrome.open .circle.l { left: 16px; } .chrome.open .circle.r { right: 16px; }
+/* свёрнуто (корень вкладки, прокрутили вниз) */
+.chrome.folded .tabbar { left: 16px; right: 16px; bottom: 30px; opacity: 0; scale: .9; pointer-events: none; }
+.chrome.folded .mini { left: 76px; right: 76px; bottom: 28px; }
+.chrome.folded .circle { bottom: 30px; opacity: 1; scale: 1; }
+.chrome.folded .circle.l { left: 16px; } .chrome.folded .circle.r { right: 16px; }
+/* вложенный экран: только мини-плеер на всю ширину */
+.chrome.inner .tabbar, .chrome.inner .circle { opacity: 0; pointer-events: none; bottom: 30px; left: 16px; right: 16px; }
+.chrome.inner .circle { width: 52px; }
+.chrome.inner .mini { left: 12px; right: 12px; bottom: 28px; }
+
+/* --- плеер ---------------------------------------------------------------- */
+.player { background: radial-gradient(120% 70% at 50% 25%, oklch(from var(--cover) 0.34 min(c, 0.08) h), var(--bg) 70%); }
+.p-top { position: absolute; top: 58px; left: 0; right: 0; height: 44px; display: flex; align-items: center; justify-content: space-between; padding: 0 16px; z-index: 5; }
+.p-top button.ic { width: 40px; height: 40px; display: grid; place-items: center; border-radius: 50%; }
+.ctx { height: 32px; padding: 0 14px; border-radius: 16px; background: oklch(1 0 0 / .1); display: flex; align-items: center; gap: 6px; font-size: var(--fs-2); font-weight: 600; }
+.ctx svg { width: 15px; height: 15px; }
+.carousel { position: absolute; top: 132px; left: 0; right: 0; height: 346px; touch-action: pan-y; cursor: grab; user-select: none; }
+.carousel:active { cursor: grabbing; }
+.slide { position: absolute; top: 0; left: 50%; width: 346px; height: 346px; margin-left: -173px; border-radius: 16px; will-change: transform; }
+.slide .cv { width: 100%; height: 100%; border-radius: 16px; box-shadow: 0 24px 48px oklch(0 0 0 / .45); }
+.ping { position: absolute; left: 50%; top: 50%; width: 346px; height: 346px; margin: -173px 0 0 -173px; border-radius: 20px; border: 1.5px solid var(--accent); opacity: 0; pointer-events: none; }
+.ping.go { animation: ping .7s var(--ease-out); }
+@keyframes ping { 0% { opacity: .55; scale: 1; } 100% { opacity: 0; scale: 1.12; } }
+
+.p-title { position: absolute; left: 28px; right: 28px; top: 500px; min-height: 76px; display: flex; align-items: center; gap: var(--sp-3); }
+.p-title .tt { flex: 1; min-width: 0; transition: opacity .25s, translate .35s var(--ease-out); }
+.p-title .tt.out { opacity: 0; translate: var(--dir, -12px) 0; }
+.p-title .n { font-size: 22px; line-height: 1.18; font-weight: 700; letter-spacing: -0.01em; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.p-title .a { font-size: var(--fs-1); color: var(--text-2); margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.p-title button { width: 40px; height: 40px; display: grid; place-items: center; border-radius: 50%; background: oklch(1 0 0 / .1); }
+.p-title button.on { color: var(--accent); }
+.p-title button svg { width: 22px; height: 22px; }
+.scrub { position: absolute; left: 28px; right: 28px; top: 590px; }
+.scrub .bar { height: 4px; border-radius: 2px; background: oklch(1 0 0 / .18); position: relative; }
+.scrub .bar i { position: absolute; left: 0; top: 0; bottom: 0; width: 34%; border-radius: 2px; background: var(--text-1); }
+.scrub .times { display: flex; justify-content: space-between; margin-top: 8px; font-size: var(--fs-meta); color: var(--text-2); font-variant-numeric: tabular-nums; }
+.ctrls { position: absolute; left: 28px; right: 28px; top: 650px; height: 80px; display: flex; align-items: center; justify-content: space-between; }
+.ctrls button { display: grid; place-items: center; border-radius: 50%; }
+.ctrls .sm { width: 44px; height: 44px; color: var(--text-2); } .ctrls .sm svg { width: 22px; height: 22px; }
+.ctrls .sm.on { color: var(--accent); }
+.ctrls .md { width: 56px; height: 56px; } .ctrls .md svg { width: 34px; height: 34px; }
+.ctrls .pp { width: 72px; height: 72px; background: var(--text-1); color: #111; } .ctrls .pp svg { width: 32px; height: 32px; }
+.p-bottom { position: absolute; left: 28px; right: 28px; bottom: 44px; display: flex; justify-content: space-between; align-items: center; }
+.p-bottom button { width: 44px; height: 44px; display: grid; place-items: center; color: var(--text-2); border-radius: 50%; }
+.p-bottom button svg { width: 22px; height: 22px; }
+.p-next { position: absolute; left: 28px; right: 28px; bottom: 100px; text-align: center; font-size: var(--fs-meta); color: var(--text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* --- экран блокировки (рисует iOS — для понимания, где звезда) ----------- */
+.lock { background: linear-gradient(180deg, #5c5f54, #3a3d36 70%, #2b2d29); }
+.lock .clock { position: absolute; top: 90px; left: 0; right: 0; text-align: center; font-size: 22px; font-weight: 600; color: oklch(1 0 0 / .9); }
+.lock .clock span { color: oklch(1 0 0 / .65); margin-left: 16px; }
+.lock .art { position: absolute; top: 175px; left: 16px; right: 16px; height: 370px; border-radius: 22px; }
+.np { position: absolute; left: 16px; right: 16px; top: 588px; height: 156px; border-radius: 28px; background: oklch(0.42 0.01 120 / .72); backdrop-filter: blur(30px); box-shadow: inset 0 0 0 1px oklch(1 0 0 / .14); padding: 16px 22px 0; color: #fff; }
+.np .n { text-align: center; font-size: 15px; font-weight: 600; } .np .a { text-align: center; font-size: 15px; color: oklch(1 0 0 / .6); }
+.np .bar { display: flex; align-items: center; gap: 10px; margin-top: 12px; font-size: 12px; color: oklch(1 0 0 / .6); font-variant-numeric: tabular-nums; }
+.np .bar div { flex: 1; height: 5px; border-radius: 3px; background: oklch(1 0 0 / .25); } .np .bar div i { display: block; width: 18%; height: 100%; border-radius: 3px; background: oklch(1 0 0 / .75); }
+.np .cc { display: flex; justify-content: space-between; align-items: center; margin-top: 12px; }
+.np .cc svg { width: 30px; height: 30px; } .np .cc .big svg { width: 38px; height: 38px; } .np .cc .side svg { width: 26px; height: 26px; color: oklch(1 0 0 / .75); }
+.np .cc .star.on svg { color: #fff; fill: #fff; }
+.callout { position: absolute; left: 12px; top: 760px; right: 12px; font-size: 12px; color: oklch(1 0 0 / .75); line-height: 1.4; text-align: center; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition-duration: .01ms !important; animation: none !important; }
+}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute">
+  <symbol id="chev-d" viewBox="0 0 24 24"><path d="m6 9.5 6 6 6-6"/></symbol>
+  <symbol id="chev-l" viewBox="0 0 24 24"><path d="m14.5 6-6 6 6 6"/></symbol>
+  <symbol id="more" viewBox="0 0 24 24"><circle fill="currentColor" stroke="none" cx="5.5" cy="12" r="1.6"/><circle fill="currentColor" stroke="none" cx="12" cy="12" r="1.6"/><circle fill="currentColor" stroke="none" cx="18.5" cy="12" r="1.6"/></symbol>
+  <symbol id="heart" viewBox="0 0 24 24"><path d="M12 19.5s-7.5-4.6-7.5-10.2A4.3 4.3 0 0 1 12 6.6a4.3 4.3 0 0 1 7.5 2.7c0 5.6-7.5 10.2-7.5 10.2z"/></symbol>
+  <symbol id="heart-fill" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M12 19.5s-7.5-4.6-7.5-10.2A4.3 4.3 0 0 1 12 6.6a4.3 4.3 0 0 1 7.5 2.7c0 5.6-7.5 10.2-7.5 10.2z"/></symbol>
+  <symbol id="play" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M8 5.6v12.8a1 1 0 0 0 1.52.85l10.4-6.4a1 1 0 0 0 0-1.7L9.52 4.75A1 1 0 0 0 8 5.6z"/></symbol>
+  <symbol id="pause" viewBox="0 0 24 24"><rect fill="currentColor" stroke="none" x="6.5" y="5" width="4" height="14" rx="1.2"/><rect fill="currentColor" stroke="none" x="13.5" y="5" width="4" height="14" rx="1.2"/></symbol>
+  <symbol id="prev" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M19.5 6.6v10.8a.9.9 0 0 1-1.4.75l-8-5.4a.9.9 0 0 1 0-1.5l8-5.4a.9.9 0 0 1 1.4.75z"/><rect fill="currentColor" stroke="none" x="4.5" y="5.5" width="3" height="13" rx="1"/></symbol>
+  <symbol id="next" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M4.5 6.6v10.8a.9.9 0 0 0 1.4.75l8-5.4a.9.9 0 0 0 0-1.5l-8-5.4a.9.9 0 0 0-1.4.75z"/><rect fill="currentColor" stroke="none" x="16.5" y="5.5" width="3" height="13" rx="1"/></symbol>
+  <symbol id="repeat" viewBox="0 0 24 24"><path d="M5 11.5V9.5A2.5 2.5 0 0 1 7.5 7H19M16.6 4.6 19 7l-2.4 2.4M19 12.5v2A2.5 2.5 0 0 1 16.5 17H5M7.4 19.4 5 17l2.4-2.4"/></symbol>
+  <symbol id="shuffle" viewBox="0 0 24 24"><path d="M4 7h3.2c4.8 0 4.8 10 9.6 10H20M4 17h3.2c1.6 0 2.6-1.2 3.4-3M20 7h-3.2c-1.6 0-2.6 1.2-3.4 3M17.6 4.6 20 7l-2.4 2.4M17.6 14.6 20 17l-2.4 2.4"/></symbol>
+  <symbol id="lyrics" viewBox="0 0 24 24"><path d="M5 5.5h14a1.5 1.5 0 0 1 1.5 1.5v8.5A1.5 1.5 0 0 1 19 17h-8l-4.5 3.2V17H5a1.5 1.5 0 0 1-1.5-1.5V7A1.5 1.5 0 0 1 5 5.5z"/><path d="M8 10h8M8 13h5"/></symbol>
+  <symbol id="queue" viewBox="0 0 24 24"><path d="M4 6h16M4 11h16M4 16h8.5"/><path fill="currentColor" stroke="none" d="M16 13.7v5.6a.5.5 0 0 0 .77.42l4.2-2.8a.5.5 0 0 0 0-.84l-4.2-2.8a.5.5 0 0 0-.77.42z"/></symbol>
+  <symbol id="monitor" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="11.5" rx="1.8"/><path d="M9 20h6M12 16v4"/></symbol>
+  <symbol id="search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4 4"/></symbol>
+  <symbol id="home" viewBox="0 0 24 24"><path d="M4 10.2 12 4l8 6.2V19a1 1 0 0 1-1 1h-4.5v-5.5h-5V20H5a1 1 0 0 1-1-1z"/></symbol>
+  <symbol id="folder" viewBox="0 0 24 24"><path d="M3.5 7.5a2 2 0 0 1 2-2h3.8l2 2h7.2a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/></symbol>
+  <symbol id="settings" viewBox="0 0 24 24"><path d="M4 7h9M18 7h2M4 17h3M12 17h8"/><circle cx="15.5" cy="7" r="2.2"/><circle cx="9.5" cy="17" r="2.2"/></symbol>
+  <symbol id="eq" viewBox="0 0 24 24"><path d="M6 4.5v15M12 4.5v15M18 4.5v15"/><circle fill="currentColor" stroke="none" cx="6" cy="14" r="2.3"/><circle fill="currentColor" stroke="none" cx="12" cy="8" r="2.3"/><circle fill="currentColor" stroke="none" cx="18" cy="12.5" r="2.3"/></symbol>
+  <symbol id="star" viewBox="0 0 24 24"><path d="m12 3.8 2.5 5.2 5.7.8-4.1 4 1 5.6-5.1-2.7-5.1 2.7 1-5.6-4.1-4 5.7-.8z"/></symbol>
+  <symbol id="airplay" viewBox="0 0 24 24"><path d="M6.3 16.5a8 8 0 1 1 11.4 0M8.8 14a4.6 4.6 0 1 1 6.4 0"/><path fill="currentColor" stroke="none" d="m12 14.5 4.5 5.5h-9z"/></symbol>
+</svg>
+
+<header class="stage-head">
+  <h1>Sonar · iPhone · компактный вид</h1>
+  <p>Макет для утверждения. Размеры в pt (рамка 402×874, iPhone 16 Pro), шкала та же, что у ПК. Прокрути «Медиатеку», чтобы панель свернулась, и нажми левый круг. В плеере обложку можно тянуть мышью, ⏮ и ⏭ работают. Обложки — заглушки по цвету.</p>
+</header>
+<div class="tools">
+  <button id="guides" aria-pressed="false">Показать поля</button>
+  <button data-cover="oklch(0.62 0.15 55)" aria-pressed="true">Обложка: тёплая</button>
+  <button data-cover="oklch(0.6 0.03 120)" aria-pressed="false">серая</button>
+  <button data-cover="oklch(0.6 0.14 250)" aria-pressed="false">синяя</button>
+</div>
+
+<div class="row">
+
+  <!-- 1. Корень вкладки -->
+  <figure>
+    <div class="phone" id="lib">
+      <div class="island"></div><div class="status"><span>18:06</span><span>• • •</span></div>
+      <div class="scroll">
+        <div class="page-title">Медиатека</div>
+        <div class="chips"><span class="on">Плейлисты</span><span>Альбомы</span><span>Исполнители</span></div>
+        <div id="libList"></div>
+      </div>
+      <div class="chrome open" id="libChrome">
+        <button class="circle l" aria-label="Развернуть панель"><svg class="i"><use href="#folder"/></svg></button>
+        <div class="mini" data-mini></div>
+        <div class="tabbar">
+          <button aria-label="Главная"><svg class="i"><use href="#home"/></svg></button>
+          <button class="on" aria-label="Медиатека"><svg class="i"><use href="#folder"/></svg></button>
+          <button aria-label="Поиск"><svg class="i"><use href="#search"/></svg></button>
+          <button aria-label="Настройки"><svg class="i"><use href="#settings"/></svg></button>
+        </div>
+        <button class="circle r" aria-label="Поиск"><svg class="i"><use href="#search"/></svg></button>
+      </div>
+      <div class="home-ind"></div>
+    </div>
+    <figcaption><b>Корень вкладки</b>Таб-бар 52 + мини-плеер 56, вместе 114 вместо 136. Прокрутка вниз — свёртка в «круг · мини · поиск». <b style="display:inline">Тап по левому кругу только разворачивает панель</b>, никуда не переходит.</figcaption>
+  </figure>
+
+  <!-- 2. Плейлист -->
+  <figure>
+    <div class="phone">
+      <div class="island"></div><div class="status"><span>18:06</span><span>• • •</span></div>
+      <div class="scroll">
+        <div class="nav"><button aria-label="Назад"><svg class="i"><use href="#chev-l"/></svg></button><button aria-label="Ещё"><svg class="i"><use href="#more"/></svg></button></div>
+        <div class="hero"><div class="cv" style="--g:linear-gradient(135deg,oklch(0.55 0.2 15),oklch(0.3 0.1 350))"></div><h1>Любимые</h1><div class="sub">248 треков · 11 ч 40 мин</div></div>
+        <div class="actions">
+          <button class="btn-play"><svg class="i"><use href="#play"/></svg>Слушать</button>
+          <button class="btn-round" aria-label="Перемешать"><svg class="i"><use href="#shuffle"/></svg></button>
+          <button class="btn-round" aria-label="Скачать"><svg class="i"><use href="#queue"/></svg></button>
+        </div>
+        <div style="height:16px"></div>
+        <div data-tracks="12"></div>
+      </div>
+      <div class="chrome inner"><div class="mini" data-mini></div></div>
+      <div class="home-ind"></div>
+    </div>
+    <figcaption><b>Вложенный экран (плейлист, Любимые, альбом)</b>Никаких кругов: мини-плеер на всю ширину. Строка 56: обложка 44, название 16, артист 14, длительность простым текстом, без рамки.</figcaption>
+  </figure>
+
+  <!-- 3. Артист -->
+  <figure>
+    <div class="phone">
+      <div class="island"></div><div class="status"><span>18:06</span><span>• • •</span></div>
+      <div class="scroll">
+        <div class="nav"><button aria-label="Назад"><svg class="i"><use href="#chev-l"/></svg></button><button aria-label="Ещё"><svg class="i"><use href="#more"/></svg></button></div>
+        <div class="hero round"><div class="cv" style="--g:radial-gradient(circle at 50% 40%,#eee 0 30%,#222 31% 45%,#ddd 46% 60%,#111 61%)"></div><h1>ONDA ANDAR</h1><div class="sub">109 004 слушателя · SoundCloud</div></div>
+        <div class="actions">
+          <button class="btn-play"><svg class="i"><use href="#play"/></svg>Слушать</button>
+          <button class="btn-round" aria-label="Перемешать"><svg class="i"><use href="#shuffle"/></svg></button>
+          <button class="btn-round on" aria-label="Подписан"><svg class="i"><use href="#heart-fill"/></svg></button>
+        </div>
+        <div class="sect"><h2>Популярное</h2></div>
+        <div data-tracks="5"></div>
+        <div class="sect"><h2>Все треки</h2><a href="#">214 ›</a></div>
+        <div class="sect" style="padding-top:8px"><h2>Альбомы и синглы</h2><a href="#">Все ›</a></div>
+        <div class="shelf" id="shelf"></div>
+      </div>
+      <div class="chrome inner"><div class="mini" data-mini></div></div>
+      <div class="home-ind"></div>
+    </div>
+    <figcaption><b>Артист</b>Аватар 160, имя 28, кнопки 48. «Популярное» — 5 строк, ниже «Все треки · 214» (как на ПК). Число по языку Sonar: «109 004».</figcaption>
+  </figure>
+
+  <!-- 4. Плеер -->
+  <figure>
+    <div class="phone player" id="player">
+      <div class="island"></div><div class="status"><span>18:06</span><span>• • •</span></div>
+      <div class="p-top">
+        <button class="ic" aria-label="Свернуть"><svg class="i"><use href="#chev-d"/></svg></button>
+        <button class="ctx"><svg class="i"><use href="#heart-fill"/></svg>Любимые</button>
+        <button class="ic" aria-label="Меню трека"><svg class="i"><use href="#more"/></svg></button>
+      </div>
+      <div class="carousel" id="carousel"><div class="ping" id="ping"></div></div>
+      <div class="p-title">
+        <div class="tt" id="tt"><div class="n" id="pt"></div><div class="a" id="pa"></div></div>
+        <button id="like" aria-label="Нравится"><svg class="i"><use href="#heart"/></svg></button>
+      </div>
+      <div class="scrub"><div class="bar"><i></i></div><div class="times"><span>0:32</span><span>−1:03</span></div></div>
+      <div class="ctrls">
+        <button class="sm" aria-label="Перемешать"><svg class="i"><use href="#shuffle"/></svg></button>
+        <button class="md" id="btnPrev" aria-label="Предыдущий"><svg class="i"><use href="#prev"/></svg></button>
+        <button class="pp" id="pp" aria-label="Пауза"><svg class="i"><use href="#pause"/></svg></button>
+        <button class="md" id="btnNext" aria-label="Следующий"><svg class="i"><use href="#next"/></svg></button>
+        <button class="sm on" aria-label="Повтор"><svg class="i"><use href="#repeat"/></svg></button>
+      </div>
+      <div class="p-next" id="pnext"></div>
+      <div class="p-bottom">
+        <button aria-label="Текст"><svg class="i"><use href="#lyrics"/></svg></button>
+        <button aria-label="Где играть"><svg class="i"><use href="#monitor"/></svg></button>
+        <button aria-label="Звук"><svg class="i"><use href="#eq"/></svg></button>
+        <button aria-label="Очередь"><svg class="i"><use href="#queue"/></svg></button>
+      </div>
+      <div class="home-ind"></div>
+    </div>
+    <figcaption><b>Плеер</b>Поля 28 у всего, что внизу: полоска и «0:32» больше не уходят под рамку стекла. Название — до двух строк. Лайк — у названия, «+» и «Скачать» — в «⋯». Кнопки без подложек, обложка — как сейчас, не на весь фон. Переход — лента обложек: тянется за пальцем 1:1, соседние видны по краям, отпустил дальше трети — уезжает, иначе мягко встаёт обратно. Один «пинг» по контуру на смене трека.</figcaption>
+  </figure>
+
+  <!-- 5. Экран блокировки -->
+  <figure>
+    <div class="phone lock">
+      <div class="status"><span>MegaFon</span><span>• • •</span></div>
+      <div class="clock">18:19<span>Сб 28 нояб.</span></div>
+      <div class="art cv" style="--g:linear-gradient(160deg,oklch(0.72 0.12 60),oklch(0.32 0.09 30))"></div>
+      <div class="np">
+        <div class="n">FIRE</div><div class="a">ONDA ANDAR</div>
+        <div class="bar"><span>0:10</span><div><i></i></div><span>−1:04</span></div>
+        <div class="cc">
+          <button class="side star" id="lockStar" aria-label="Нравится"><svg class="i"><use href="#star"/></svg></button>
+          <span><svg class="i" style="fill:#fff;stroke:none"><use href="#prev"/></svg></span>
+          <span class="big"><svg class="i"><use href="#pause"/></svg></span>
+          <span><svg class="i"><use href="#next"/></svg></span>
+          <span class="side"><svg class="i"><use href="#airplay"/></svg></span>
+        </div>
+      </div>
+      <div class="callout">Карточку рисует iOS. Sonar включает команду «нравится» — звезда слева, ⏮ ⏭ остаются. Звезда закрашена, когда трек в Любимых.</div>
+      <div class="home-ind"></div>
+    </div>
+    <figcaption><b>Экран блокировки и «Пункт управления»</b>Как в плеере со скрина: ☆ слева, AirPlay справа. Нажатие — лайк или снятие лайка, синк как у обычного лайка.</figcaption>
+  </figure>
+</div>
+
+<script>
+const tracks = [
+  ['cachalot #2016 [prod. mythic]', 'ONDA ANDAR', '2:00', 'linear-gradient(135deg,#c9c3b8,#5a3d32)'],
+  ['type london [prod. vxlious]', 'ONDA ANDAR', '1:43', 'linear-gradient(135deg,#e7dfcf,#8b7d66)'],
+  ['one way ticket', 'ONDA ANDAR', '2:20', 'linear-gradient(135deg,#b8b2a6,#3c3a36)'],
+  ['sleep mode [prod. cxld]', 'ONDA ANDAR', '2:53', 'linear-gradient(135deg,#3f8ed8,#0b2c4d)'],
+  ['FIRE', 'ONDA ANDAR', '1:14', 'linear-gradient(160deg,oklch(0.72 0.12 60),oklch(0.32 0.09 30))'],
+  ['+ ptrckparker Kings day++Devils night #freeptrck', 'ONDA ANDAR', '1:35', 'linear-gradient(150deg,oklch(0.6 0.13 45),oklch(0.25 0.06 20))'],
+  ['death of the lord', 'ONDA ANDAR', '2:11', 'linear-gradient(140deg,oklch(0.55 0.08 150),oklch(0.22 0.05 200))'],
+  ['#stranna + onda andar', '#keyoo', '2:27', 'linear-gradient(140deg,oklch(0.7 0.05 90),oklch(0.35 0.08 250))'],
+  ['китайская гирлянда', 'MR', '2:38', 'linear-gradient(140deg,oklch(0.65 0.15 25),oklch(0.3 0.08 330))'],
+  ['Доктор А+', 'type_0', '4:43', 'linear-gradient(140deg,oklch(0.8 0.1 95),oklch(0.45 0.12 140))'],
+  ['Дарк Бриллиант Корсес - Anniversary', 'blissful overdose', '2:06', 'linear-gradient(140deg,#e9e7e0,#7d7f6e)'],
+  ['ShutUp', 'MainMail', '2:31', 'linear-gradient(140deg,oklch(0.45 0.16 15),oklch(0.15 0.03 15))'],
+];
+const icon = id => `<svg class="i"><use href="#${id}"/></svg>`;
+const row = (t, i, playing) => `<div class="track${playing ? ' playing' : ''}"><div class="cv" style="--g:${t[3]}"></div><div class="t"><div class="n">${t[0]}</div><div class="a">${t[1]}</div></div><span class="d">${t[2]}</span><button class="m" aria-label="Меню">${icon('more')}</button></div>`;
+document.querySelectorAll('[data-tracks]').forEach(el => {
+  el.innerHTML = tracks.slice(0, +el.dataset.tracks).map((t, i) => row(t, i, i === 4)).join('');
+});
+const libs = [['Любимые', '248 треков', tracks[0][3]], ['Ночь', 'Sonar · 64 трека', tracks[3][3]], ['ONDA ANDAR — всё', '41 трек', tracks[4][3]], ['Для пробежки', 'смешанный · 37', tracks[6][3]], ['SoundCloud · лайки', 'фантомный', tracks[7][3]], ['Яндекс · Мне нравится', 'фантомный', tracks[9][3]], ['Spotify · Liked', 'фантомный', tracks[8][3]], ['Сведение — вечеринка', '22 трека', tracks[5][3]], ['Старое', '120 треков', tracks[10][3]], ['Сон', '18 треков', tracks[11][3]], ['Дорога', '55 треков', tracks[2][3]], ['Скачанное', '312 треков', tracks[1][3]]];
+document.getElementById('libList').innerHTML = libs.map(l => `<div class="lib-item"><div class="cv" style="--g:${l[2]}"></div><div><div class="n">${l[0]}</div><div class="a">${l[1]}</div></div></div>`).join('');
+document.getElementById('shelf').innerHTML = tracks.slice(3, 9).map(t => `<div class="card"><div class="cv" style="--g:${t[3]}"></div><div class="n">${t[0]}</div><div class="a">2025 · сингл</div></div>`).join('');
+
+let cur = 4, liked = new Set([4]);
+function fillMini() {
+  const t = tracks[cur];
+  document.querySelectorAll('[data-mini]').forEach(m => {
+    m.innerHTML = `<div class="cv" style="--g:${t[3]}"></div><div class="t"><div class="n">${t[0]}</div><div class="a">${t[1]}</div></div><button class="heart${liked.has(cur) ? ' on' : ''}" aria-label="Нравится">${icon(liked.has(cur) ? 'heart-fill' : 'heart')}</button><button aria-label="Пауза">${icon('pause')}</button><div class="prog"><i></i></div>`;
+  });
+}
+
+/* свёртка панели в корне вкладки */
+const libScroll = document.querySelector('#lib .scroll'), libChrome = document.getElementById('libChrome');
+let anchor = 0;
+libScroll.addEventListener('scroll', () => {
+  const y = libScroll.scrollTop, folded = libChrome.classList.contains('folded');
+  if (y <= 0) { libChrome.className = 'chrome open'; anchor = 0; return; }
+  const d = y - anchor;
+  if (!folded && d > 24) { libChrome.className = 'chrome folded'; anchor = y; }
+  else if (folded && d < -24) { libChrome.className = 'chrome open'; anchor = y; }
+  else if (folded ? y > anchor : y < anchor) anchor = y;
+});
+libChrome.querySelector('.circle.l').addEventListener('click', () => { libChrome.className = 'chrome open'; anchor = libScroll.scrollTop; });
+
+/* плеер: лента обложек */
+const car = document.getElementById('carousel'), ping = document.getElementById('ping');
+const W = 346, GAP = 22, STEP = W + GAP;
+const slides = [-1, 0, 1].map(() => { const s = document.createElement('div'); s.className = 'slide'; s.innerHTML = '<div class="cv"></div>'; car.appendChild(s); return s; });
+let drag = 0, anim = false;
+function place(dx, smooth) {
+  slides.forEach((s, k) => {
+    const off = (k - 1) * STEP + dx, near = Math.min(1, Math.abs(off) / STEP);
+    s.style.transition = smooth ? 'transform .42s var(--ease-out), opacity .42s var(--ease-out)' : 'none';
+    s.style.transform = `translateX(${off}px) scale(${1 - near * 0.12})`;
+    s.style.opacity = 1 - near * 0.62;
+  });
+}
+function paint() {
+  [-1, 0, 1].forEach((d, k) => { const t = tracks[(cur + d + tracks.length) % tracks.length]; slides[k].firstChild.style.setProperty('--g', t[3]); });
+  const t = tracks[cur];
+  document.getElementById('pt').textContent = t[0];
+  document.getElementById('pa').textContent = t[1];
+  const n = tracks[(cur + 1) % tracks.length];
+  document.getElementById('pnext').textContent = `Далее · ${n[0]}`;
+  const like = document.getElementById('like');
+  like.classList.toggle('on', liked.has(cur));
+  like.innerHTML = icon(liked.has(cur) ? 'heart-fill' : 'heart');
+  document.getElementById('lockStar').classList.toggle('on', liked.has(cur));
+  fillMini();
+}
+function go(dir) {
+  if (anim) return;
+  anim = true;
+  const tt = document.getElementById('tt');
+  tt.style.setProperty('--dir', `${-dir * 12}px`);
+  tt.classList.add('out');
+  place(-dir * STEP, true);
+  setTimeout(() => {
+    cur = (cur + dir + tracks.length) % tracks.length;
+    paint(); place(0, false);
+    tt.style.setProperty('--dir', `${dir * 12}px`);
+    requestAnimationFrame(() => { tt.classList.remove('out'); });
+    ping.classList.remove('go'); void ping.offsetWidth; ping.classList.add('go');
+    anim = false;
+  }, 420);
+}
+let startX = null, startT = 0, lastX = 0;
+car.addEventListener('pointerdown', e => { if (anim) return; startX = e.clientX; lastX = e.clientX; startT = performance.now(); car.setPointerCapture(e.pointerId); });
+car.addEventListener('pointermove', e => { if (startX === null) return; lastX = e.clientX; drag = e.clientX - startX; place(drag, false); });
+car.addEventListener('pointerup', () => {
+  if (startX === null) return;
+  const v = drag / Math.max(1, performance.now() - startT);
+  startX = null;
+  if (Math.abs(drag) > W / 3 || Math.abs(v) > 0.6) go(drag < 0 ? 1 : -1); else place(0, true);
+  drag = 0;
+});
+document.getElementById('btnNext').onclick = () => go(1);
+document.getElementById('btnPrev').onclick = () => go(-1);
+document.getElementById('like').onclick = () => { liked.has(cur) ? liked.delete(cur) : liked.add(cur); paint(); };
+document.getElementById('lockStar').onclick = () => { liked.has(cur) ? liked.delete(cur) : liked.add(cur); paint(); };
+let playing = true;
+document.getElementById('pp').onclick = e => { playing = !playing; e.currentTarget.innerHTML = icon(playing ? 'pause' : 'play'); };
+
+/* панель инструментов */
+document.getElementById('guides').onclick = e => { const on = document.body.classList.toggle('guides'); e.currentTarget.setAttribute('aria-pressed', on); };
+document.querySelectorAll('[data-cover]').forEach(b => b.onclick = () => {
+  document.documentElement.style.setProperty('--cover', b.dataset.cover);
+  document.querySelectorAll('[data-cover]').forEach(x => x.setAttribute('aria-pressed', x === b));
+});
+
+paint(); place(0, false);
+</script>
+</body>
+</html>
