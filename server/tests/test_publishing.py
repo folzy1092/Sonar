@@ -54,7 +54,7 @@ def buttons(screen):
 def test_list_starts_with_platforms_and_each_shows_only_its_builds(ctx, con, tmp_path):
     press(ctx, "bld:list")
     menu = ctx.shower.shown[-1]
-    assert buttons(menu)[:3] == ["bld:list:windows", "bld:list:ios", "bld:list:android"]
+    assert buttons(menu)[1:4] == ["bld:list:windows", "bld:list:ios", "bld:list:android"]   # [0] — «свежие везде»
     assert "windows-v0.3.0" not in menu.html                                  # сначала — только платформы
     press(ctx, "bld:list:windows")
     screen = ctx.shower.shown[-1]
@@ -141,17 +141,41 @@ def test_callbacks_fit_telegram_limit():
     assert all(len((b.cb or "").encode()) <= 64 for row in S.builds_list(rows, "windows").kb for b in row)
 
 
-def test_revoke_and_restore_a_published_build(ctx, con):
+def test_remove_deletes_the_build_and_its_files(ctx, con):
     press(ctx, "bld:pub:ios-build-776")
+    b = builds.current(con, "ios", "release")
+    path = builds.file_path(ctx.settings.data_dir, b)
     press(ctx, "bld:list:ios")
-    assert "bld:rev:ios-build-776" in buttons(ctx.shower.shown[-1])
-    press(ctx, "bld:rev:ios-build-776")
-    assert builds.current(con, "ios", "release") is None                 # клиенты сборку больше не видят
-    assert "bld:res:ios-build-776" in buttons(ctx.shower.shown[-1])
-    press(ctx, "bld:res:ios-build-776")
-    assert builds.current(con, "ios", "release").tag == "ios-build-776"
+    assert "bld:del:ios-build-776" in buttons(ctx.shower.shown[-1]) and not any("res:" in (c or "") for c in buttons(ctx.shower.shown[-1]))
+    press(ctx, "bld:del:ios-build-776")
+    assert builds.current(con, "ios", "release") is None and builds.listing(con) == [] and not path.exists()
+    assert "bld:pub:ios-build-776" in buttons(ctx.shower.shown[-1])        # снова «не выпущена» — можно выпустить заново
     actions = [r["action"] for r in con.execute("SELECT action FROM admin_audit ORDER BY id")]
-    assert actions[-2:] == ["revoke_build", "restore_build"]
+    assert actions[-1] == "delete_build"
+
+
+def test_fresh_button_publishes_the_newest_build_of_a_platform(ctx, con):
+    press(ctx, "bld:list:windows")
+    top = ctx.shower.shown[-1].kb[0][0]
+    assert (top.cb, top.style) == ("bld:fresh:windows", "success") and "windows-v0.3.0" in top.text
+    press(ctx, "bld:fresh:windows")
+    assert builds.current(con, "windows", "release").tag == "windows-v0.3.0"
+    assert builds.current(con, "ios", "release") is None
+    press(ctx, "bld:list:windows")
+    assert ctx.shower.shown[-1].kb[0][0].cb != "bld:fresh:windows"            # свежая уже на сайте — зелёной нет
+
+
+def test_fresh_everywhere_publishes_newest_of_each_platform(ctx, con):
+    press(ctx, "bld:list")
+    top = ctx.shower.shown[-1].kb[0][0]
+    assert (top.cb, top.style) == ("bld:fresh:all", "success")
+    press(ctx, "bld:fresh:all")
+    assert builds.current(con, "windows", "release").tag == "windows-v0.3.0"
+    assert builds.current(con, "ios", "release").tag == "ios-build-776"
+    assert "Выпущено" in ctx.shower.shown[-1].html
+    assert {b.tag for b in builds.listing(con)} == {"windows-v0.3.0", "ios-build-776"}   # старую 0.2.9 не трогали
+    press(ctx, "bld:list")
+    assert ctx.shower.shown[-1].kb[0][0].cb != "bld:fresh:all"
 
 
 def test_revoke_unknown_build_is_explained(ctx):

@@ -25,9 +25,12 @@ class Btn:
     cb: str | None = None
     url: str | None = None
     copy: str | None = None
+    style: str | None = None       # цвет кнопки Bot API 9.4: "success" (зелёная) · "danger" · "primary"
 
     def build(self) -> InlineKeyboardButton:
         kw = {"text": self.text, "icon_custom_emoji_id": icon(self.icon)}
+        if self.style and "style" in InlineKeyboardButton.model_fields:   # старый aiogram — просто без цвета
+            kw["style"] = self.style
         if self.url:
             kw["url"] = self.url
         elif self.copy is not None:

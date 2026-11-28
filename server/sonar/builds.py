@@ -357,6 +357,18 @@ async def publish(con: sqlite3.Connection, data_dir: Path, gh: GitHub, tag: str,
     return b
 
 
+def remove(con: sqlite3.Connection, data_dir: Path, build_id: int) -> Build:
+    """Удалить сборку совсем: строку и файлы на диске (бот, «Убрать с сайта» — решение владельца 2026-11-28:
+    без «Вернуть», место не занимает)."""
+    b = get(con, build_id)
+    if b is None:
+        raise BuildError("no_build")
+    with tx(con):
+        con.execute("DELETE FROM builds WHERE id = ?", (build_id,))
+    shutil.rmtree(build_dir(data_dir, b.channel, b.platform, b.tag), ignore_errors=True)
+    return b
+
+
 def set_revoked(con: sqlite3.Connection, build_id: int, revoked: bool) -> Build:
     """Отозвать (клиенты перестают её видеть, файлы остаются) или вернуть."""
     with tx(con):

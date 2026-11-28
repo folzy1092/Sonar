@@ -2,7 +2,8 @@
 
 То же, что «Сборки» в админке (`builds.publish`): сервер скачивает файлы к себе, клиенты обновляются с сайта, а кнопки
 «Скачать» отдают файл с try-sonar.ru. Описание берётся из заметок сборки (русское и английское — один текст; тонкая правка —
-в админке). Кнопка «Убрать с сайта» отзывает релиз (`builds.set_revoked`: клиенты не видят, файл остаётся). Только канал «релиз»: бета идёт с GitHub напрямую и только владельцу (`api/updates.py`).
+в админке). Кнопка «Убрать с сайта» удаляет сборку с сервера целиком (`builds.remove`, без «Вернуть»). Зелёные кнопки — выпустить самую свежую
+сборку платформы или сразу всех платформ. Только канал «релиз»: бета идёт с GitHub напрямую и только владельцу (`api/updates.py`).
 Роутер подключается раньше основного, как у `moderation.py`.
 """
 from __future__ import annotations
@@ -50,7 +51,8 @@ async def _list(ctx, platform: str):
         msg = MESSAGES.get(err.code, err.code)
         return S.builds_list([], platform, msg) if platform else S.builds_platforms({}, msg)
     if not platform:
-        return S.builds_platforms({p: sum(1 for r in rows if r["platform"] == p and r["state"] == "new") for p in PLATFORMS})
+        return S.builds_platforms({p: sum(1 for r in rows if r["platform"] == p and r["state"] == "new") for p in PLATFORMS},
+                                  fresh=_freshest(rows, PLATFORMS))
     return S.builds_list([r for r in rows if r["platform"] == platform], platform)
 
 
@@ -58,6 +60,25 @@ def _notes(release: dict, tag: str) -> dict[str, str]:
     """Заметки сборки CI (для Windows — из changelog, для iPhone — список коммитов); русский и английский — один текст."""
     body = (release.get("body") or "").strip() or f"Сборка {tag}"
     return {"ru": body[:builds.NOTES_MAX], "en": body[:builds.NOTES_MAX]}
+
+
+def _freshest(rows: list[dict], platforms) -> list[str]:
+    """Самая свежая сборка CI каждой платформы, если она ещё не выпущена (ряды уже идут от новых к старым)."""
+    out = []
+    for p in platforms:
+        top = next((r for r in rows if r["platform"] == p), None)
+        if top and top["state"] == "new":
+            out.append(top["tag"])
+    return out
+
+
+async def _publish(ctx, q, tag: str) -> builds.Build:
+    who = f"telegram:{q.from_user.id}"
+    release = await ctx.github.release(tag)
+    b = await builds.publish(ctx.accounts.con, ctx.settings.data_dir, ctx.github, tag, "release", _notes(release, tag), who)
+    admin_users.audit(ctx.accounts.con, who, "publish_build", b.tag, channel=b.channel, version=b.version, size=b.size,
+                      sha256=b.sha256, via="bot")
+    return b
 
 
 @router.callback_query(F.data.startswith("bld:"))
@@ -71,25 +92,40 @@ async def bld_button(q: CallbackQuery, ctx):
     act, _, arg = (q.data or "")[4:].partition(":")
     if act == "list":
         return await edit(await _list(ctx, arg if arg in PLATFORMS else ""))
-    if act in ("rev", "res") and builds.TAG_RE.match(arg):
+    if act in ("rev", "del") and builds.TAG_RE.match(arg):
+        # «Убрать с сайта» — сразу удалить сборку с сервера (без «Вернуть»); старый `rev` из открытых экранов — то же
         found = builds.pinned(ctx.accounts.con, builds.platform_of(arg), "release", arg, any_state=True)
         if found is None:
             return await edit(S.build_failed("Такой сборки нет в релизе на сайте."))
         who = f"telegram:{q.from_user.id}"
-        builds.set_revoked(ctx.accounts.con, found.id, act == "rev")
-        admin_users.audit(ctx.accounts.con, who, "revoke_build" if act == "rev" else "restore_build", found.tag,
-                          channel=found.channel, via="bot")
+        builds.remove(ctx.accounts.con, ctx.settings.data_dir, found.id)
+        admin_users.audit(ctx.accounts.con, who, "delete_build", found.tag, channel=found.channel, via="bot")
         return await edit(await _list(ctx, found.platform))
+    if act == "fresh":
+        # самая свежая сборка: одной платформы (`fresh:<платформа>`) или всех сразу (`fresh:all`)
+        try:
+            rows = await _rows(ctx)
+        except builds.BuildError as err:
+            return await edit(S.build_failed(MESSAGES.get(err.code, err.code)))
+        targets = _freshest(rows, PLATFORMS if arg == "all" else (arg,) if arg in PLATFORMS else ())
+        if not targets:
+            return await edit(await _list(ctx, arg if arg in PLATFORMS else ""))
+        done, failed = [], []
+        for tag in targets:
+            await edit(S.build_publishing(tag))
+            try:
+                b = await _publish(ctx, q, tag)
+                done.append(b)
+            except builds.BuildError as err:
+                log.warning("выпуск %s из бота не вышел: %s", tag, err.code)
+                failed.append((tag, MESSAGES.get(err.code, err.code)))
+        return await edit(S.builds_fresh_done(done, failed))
     if act == "pub" and builds.TAG_RE.match(arg):
         await edit(S.build_publishing(arg))
-        who = f"telegram:{q.from_user.id}"
         try:
-            release = await ctx.github.release(arg)
-            b = await builds.publish(ctx.accounts.con, ctx.settings.data_dir, ctx.github, arg, "release", _notes(release, arg), who)
+            b = await _publish(ctx, q, arg)
         except builds.BuildError as err:
             log.warning("выпуск %s из бота не вышел: %s", arg, err.code)
             return await edit(S.build_failed(MESSAGES.get(err.code, err.code)))
-        admin_users.audit(ctx.accounts.con, who, "publish_build", b.tag, channel=b.channel, version=b.version, size=b.size,
-                          sha256=b.sha256, via="bot")
         return await edit(S.build_published(b))
     return None
