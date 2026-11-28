@@ -29,6 +29,8 @@
 | Картинки | Coil | кэш обложек, офлайн — локальные файлы |
 | Сборка | Gradle (Kotlin DSL), minSdk 26, targetSdk — последний | Android 8+ покрывает почти всех |
 
+Полная сверка «что с iPhone и ПК переносится, что переделывать, чего нельзя» — `docs/ANDROID_PARITY.md`.
+
 Tauri для Android не берём: фоновое аудио в WebView ненадёжно, нет нормальной `MediaSession`.
 
 ## 2. Расхождения с iOS (записать в `PLATFORMS.md`)
