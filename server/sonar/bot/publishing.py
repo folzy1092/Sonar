@@ -19,7 +19,8 @@ from . import screens as S
 
 router = Router()
 log = logging.getLogger("sonar.publishing")
-SHOWN = 3        # последних сборок на платформу
+SHOWN = 5        # последних сборок на платформу
+PLATFORMS = ("windows", "ios", "android")   # Android — в разработке (docs/ANDROID.md): сборок CI пока нет
 
 
 def _state(published: dict[str, builds.Build], tag: str) -> str:
@@ -28,17 +29,29 @@ def _state(published: dict[str, builds.Build], tag: str) -> str:
 
 
 async def _rows(ctx) -> list[dict]:
-    """Последние сборки CI (Windows и iPhone) с отметкой, какие уже выпущены в релиз."""
+    """Последние сборки CI по платформам с отметкой, какие уже выпущены в релиз."""
     published = {b.tag: b for b in builds.listing(ctx.accounts.con) if b.channel == "release"}
-    rows, count = [], {"windows": 0, "ios": 0}
+    rows, count = [], dict.fromkeys(PLATFORMS, 0)
     for rel in await ctx.github.releases():
         tag = rel.get("tag_name", "")
         platform = builds.platform_of(tag)
-        if count[platform] >= SHOWN:
+        if count.get(platform, SHOWN) >= SHOWN:
             continue
         count[platform] += 1
         rows.append({"tag": tag, "platform": platform, "version": rel.get("name", ""), "state": _state(published, tag)})
     return rows
+
+
+async def _list(ctx, platform: str):
+    """Список сборок одной платформы; без платформы — выбор платформы (сколько не выпущено у каждой)."""
+    try:
+        rows = await _rows(ctx)
+    except builds.BuildError as err:
+        msg = MESSAGES.get(err.code, err.code)
+        return S.builds_list([], platform, msg) if platform else S.builds_platforms({}, msg)
+    if not platform:
+        return S.builds_platforms({p: sum(1 for r in rows if r["platform"] == p and r["state"] == "new") for p in PLATFORMS})
+    return S.builds_list([r for r in rows if r["platform"] == platform], platform)
 
 
 def _notes(release: dict, tag: str) -> dict[str, str]:
@@ -57,10 +70,7 @@ async def bld_button(q: CallbackQuery, ctx):
         return await edit(S.build_failed("Выпуск недоступен: нет связи с GitHub у этого сервера."))
     act, _, arg = (q.data or "")[4:].partition(":")
     if act == "list":
-        try:
-            return await edit(S.builds_list(await _rows(ctx)))
-        except builds.BuildError as err:
-            return await edit(S.builds_list([], MESSAGES.get(err.code, err.code)))
+        return await edit(await _list(ctx, arg if arg in PLATFORMS else ""))
     if act in ("rev", "res") and builds.TAG_RE.match(arg):
         found = builds.pinned(ctx.accounts.con, builds.platform_of(arg), "release", arg, any_state=True)
         if found is None:
@@ -69,10 +79,7 @@ async def bld_button(q: CallbackQuery, ctx):
         builds.set_revoked(ctx.accounts.con, found.id, act == "rev")
         admin_users.audit(ctx.accounts.con, who, "revoke_build" if act == "rev" else "restore_build", found.tag,
                           channel=found.channel, via="bot")
-        try:
-            return await edit(S.builds_list(await _rows(ctx)))
-        except builds.BuildError as err:
-            return await edit(S.builds_list([], MESSAGES.get(err.code, err.code)))
+        return await edit(await _list(ctx, found.platform))
     if act == "pub" and builds.TAG_RE.match(arg):
         await edit(S.build_publishing(arg))
         who = f"telegram:{q.from_user.id}"

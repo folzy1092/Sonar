@@ -262,14 +262,33 @@ def versions(s: Settings, current: dict | None = None, owner: bool = False) -> S
 
 # ---- выпуск сборок из бота (только владелец, bot/publishing.py) ----
 
-def builds_list(rows: list[dict], error: str | None = None) -> Screen:
-    """rows: {tag, platform, version, state} — state: `release` (выпущена), `revoked`, `new` (ещё нет на сайте)."""
-    names = {"windows": "Windows", "ios": "iPhone"}
+BUILD_PLATFORMS = {"windows": ("Windows", "logo_windows"), "ios": ("iPhone", "logo_apple"), "android": ("Android", "logo_android")}
+
+
+def builds_platforms(new: dict[str, int], error: str | None = None) -> Screen:
+    """Выпуск сборок, шаг 1: платформа. `new` — сколько сборок CI ещё не выпущено у каждой."""
+    lines = []
+    for p, (name, _) in BUILD_PLATFORMS.items():
+        n = new.get(p, 0)
+        lines.append(f"{name}: " + (f"{e('new')} не выпущено — {n}" if n else "всё выпущено или сборок нет"))
+    body = "\n".join(lines)
+    if error:
+        body = f"{e('warning')} {h(error)}\n" + body
+    kb = [[Btn(name, icon, f"bld:list:{p}") for p, (name, icon) in BUILD_PLATFORMS.items()],
+          [Btn("Обновить", "refresh", "bld:list"), Btn("Назад", "back", "adm:menu")]]
+    return Screen(html=f"{e('versions')} <b>Выпуск сборок</b>\n" + quote(body, "Выбери платформу"), kb=kb)
+
+
+def builds_list(rows: list[dict], platform: str, error: str | None = None) -> Screen:
+    """Выпуск сборок, шаг 2: сборки одной платформы.
+    rows: {tag, platform, version, state} — state: `release` (выпущена), `revoked`, `new` (ещё нет на сайте)."""
+    name, _ = BUILD_PLATFORMS.get(platform, (platform, ""))
     lines = []
     for r in rows:
         mark = {"release": f"{e('ok')} на сайте", "revoked": f"{e('warning')} отозвана", "new": f"{e('new')} не выпущена"}[r["state"]]
-        lines.append(f"<code>{h(r['tag'])}</code> · {names.get(r['platform'], r['platform'])} · {mark}")
-    body = "\n".join(lines) or "Сборок CI на GitHub не нашлось."
+        lines.append(f"<code>{h(r['tag'])}</code> · {mark}")
+    empty = "Android-версия в разработке — сборок пока нет." if platform == "android" else "Сборок CI на GitHub не нашлось."
+    body = "\n".join(lines) or empty
     if error:
         body = f"{e('warning')} {h(error)}\n" + body
     kb = []
@@ -281,8 +300,8 @@ def builds_list(rows: list[dict], error: str | None = None) -> Screen:
             kb.append([Btn(f"Вернуть {tag}", "refresh", f"bld:res:{tag}")])
         else:
             kb.append([Btn(f"Убрать с сайта {tag}", "cancel", f"bld:rev:{tag}")])
-    kb += [[Btn("Обновить список", "refresh", "bld:list")], [Btn("Назад", "back", "adm:menu")]]
-    return Screen(html=f"{e('versions')} <b>Выпуск сборок</b>\n"
+    kb += [[Btn("Обновить список", "refresh", f"bld:list:{platform}")], [Btn("Назад", "back", "bld:list")]]
+    return Screen(html=f"{e('versions')} <b>Выпуск сборок · {h(name)}</b>\n"
                        + quote(body, "Последние сборки CI") +
                   quote("«Выпустить» скачивает сборку с GitHub на сервер и делает её релизом: приложения обновятся с сайта, "
                         "кнопки «Скачать» отдадут файл с try-sonar.ru. Описание берётся из заметок сборки. "
@@ -299,7 +318,7 @@ def build_published(b) -> Screen:
     return Screen(html=f"{e('success')} <b>Выпущено</b>\n" + quote(
         f"{name} <b>{h(b.version)}</b>" + (f" ({b.build})" if b.build else "") + f" · {size}\n"
         "Канал: релиз. Приложения увидят обновление при следующей проверке, файл — на try-sonar.ru."),
-        kb=[[Btn("К сборкам", "back", "bld:list")]])
+        kb=[[Btn("К сборкам", "back", f"bld:list:{b.platform}")]])
 
 
 def build_failed(text: str) -> Screen:
