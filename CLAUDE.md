@@ -1,6 +1,7 @@
 # Sonar — инструкции для агента
 
 > **Начало каждой сессии:** 1) этот файл целиком; 2) `docs/HANDOFF.md`; 3) задание, о котором просят (`docs/*.md`);
+> 3а) сводка заданий и порядок — `docs/NEXT.md`;
 > 4) навыки под задачу — список и «когда какой» в `.claude/skills/README.md`, читать только нужные (UI —
 > `frontend-ui-engineering`, `antislop-ui`, `ux-audit`; спек — `spec-driven-development`; баг —
 > `debugging-and-error-recovery`; перед пушем — `ponytail-review`; крупное задание по этапам — `orchestra`,
