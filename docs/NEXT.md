@@ -14,14 +14,10 @@
 | 3 | `docs/TASTE_AUTO.md` | ПК → iPhone | «Вкус» сам из статистики: оттенки, «Чаще · Средне · Реже · Нет», подсказки |
 | 4 | `docs/SITE_PROFILE.md` | сайт | профиль `/@username`, 404, заготовки под друзей |
 
-Промпты для старта:
+Промпт для старта (одна сессия на ПК и iPhone вместе, решение владельца 2026-11-28):
 
 ```
-iPhone: Прочитай CLAUDE.md, docs/NEXT.md и docs/IOS_COMPACT.md, открой design/ios-compact/index.html. Навыком orchestra делай Э1–Э9 по порядку; после Э2 остановись — проверю звезду на телефоне. Android и ПК не трогай.
-```
-
-```
-ПК: Прочитай CLAUDE.md, docs/NEXT.md, docs/PC_POLISH.md и §4 docs/IOS_COMPACT.md. Навыком orchestra сделай PC_POLISH §2.2а, 2.2б, 2.2в, потом §4 IOS_COMPACT, потом 2.1. iOS не трогай.
+Прочитай CLAUDE.md, docs/NEXT.md, docs/IOS_COMPACT.md и docs/PC_POLISH.md, открой design/ios-compact/index.html. Навыком orchestra делай ПК и iPhone вместе: iPhone — IOS_COMPACT Э1–Э9 по порядку, ПК — PC_POLISH §2.2а, 2.2б, 2.2в, потом §4 IOS_COMPACT (общее с iPhone — сразу на обеих платформах), потом PC_POLISH 2.1. Кодеры на iOS и на Windows могут идти параллельно — папки разные. Каждый шаг — коммит в main, проверки зелёные, уведомление мне. После Э2 остановись — проверю звезду на телефоне. Android не трогай.
 ```
 
 ## Android — отдельно, после iPhone (решение владельца: «завтра»)
