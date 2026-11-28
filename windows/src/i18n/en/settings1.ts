@@ -100,6 +100,8 @@ export default {
   'Порт 53119 занят другой программой — закрой её и перезапусти Sonar.': 'Port 53119 is taken by another program — close it and restart Sonar.',
   'Скопировано': 'Copied',
   'Скопировать': 'Copy',
+  'Показать токен': 'Show token',
+  'Скрыть токен': 'Hide token',
   'Новая ссылка': 'New link',
   'Новая ссылка (старая перестанет работать)': 'New link (the old one will stop working)',
   'Выключить плашку': 'Turn off overlay',

@@ -6,7 +6,6 @@
   import Icon from '../../components/Icon.svelte'
   import Card from '../../components/settings/Card.svelte'
   import Switch from '../../components/settings/Switch.svelte'
-  import Soon from '../../components/settings/Soon.svelte'
   import logo from '../../assets/logo-mark.svg'
   import { api } from '../../lib/api'
   import { settings } from '../../lib/settings.svelte'
@@ -117,24 +116,16 @@
   </button>
 </Card>
 
-<Card>
-  <div class="row">
-    <span class="ic"><Icon name="user2" size={16} /></span>
-    <span class="txt"><b>{t('Приглашения')} <Soon /></b><small>{t('Позови друзей в Sonar — когда появится сервер')}</small></span>
-  </div>
-  {#if betaAllowed(account.user?.login)}
+{#if betaAllowed(account.user?.login)}
+  <Card>
     <Switch
       title={t('Бета-версии')}
       hint={t('Получать обновления раньше всех — они могут быть сырыми')}
       on={settings.get('update.channel') === 'beta'}
       onchange={(on) => settings.set('update.channel', on ? 'beta' : 'stable')}
     />
-  {/if}
-  <div class="row">
-    <span class="ic"><Icon name="clock" size={16} /></span>
-    <span class="txt"><b>{t('Платежи')} <Soon /></b><small>{t('История оплат Sonar Deep — когда появится сервер')}</small></span>
-  </div>
-</Card>
+  </Card>
+{/if}
 
 <Card>
   {#each LINKS as l (l.label)}

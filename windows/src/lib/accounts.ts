@@ -38,3 +38,8 @@ export function maskKey(key: string): string {
   const rest = key.slice(prefix.length)
   return rest.length <= 8 ? '•'.repeat(rest.length) : `${prefix}${'•'.repeat(8)}${rest.slice(-4)}`
 }
+
+/** Ссылка с токеном на экране (плашка OBS): значение `token=` — точками, адрес и порт видны. Без токена — как есть. */
+export function maskTokenUrl(url: string): string {
+  return url.replace(/([?&]token=)[^&#]*/, (_, head: string) => `${head}${'•'.repeat(12)}`)
+}

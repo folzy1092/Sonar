@@ -182,4 +182,8 @@ export default {
   "Esc или клик мимо — закрыть": "Press Esc or click outside to close",
   "Закрыть оверлей": "Close overlay",
   "Плашка с треком поверх игр и других программ": "A track bar on top of games and other apps",
+  'Лайки и плейлисты между устройствами — сами раз в 2 минуты, кнопкой — сейчас': 'Likes and playlists across devices — automatically every 2 minutes, or now with the button',
+  'Войди в аккаунт Sonar — лайки и плейлисты будут на всех устройствах': 'Sign in to Sonar — your likes and playlists will be on every device',
+  'Синхронизировано: отправлено {a}, получено {b}': 'Synced: sent {a}, received {b}',
+  'Всё уже синхронизировано': 'Everything is already in sync',
 }

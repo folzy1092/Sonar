@@ -15,11 +15,13 @@
   import { onMount } from 'svelte'
   import { t } from '../../lib/i18n.svelte'
   import { account, type ApiKey } from '../../lib/account.svelte'
-  import { maskKey } from '../../lib/accounts'
+  import { maskKey, maskTokenUrl } from '../../lib/accounts'
   import { offline } from '../../lib/offline.svelte'
 
   let obs = $state<{ url: string; ok: boolean }>({ url: '', ok: true })
   let copied = $state(false)
+  /** Токен в ссылке OBS виден только по «глазу» — чтобы не засветить его на стриме или скриншоте. */
+  let obsShown = $state(false)
   let discord = $state<{ enabled: boolean; connected: boolean } | null>(null)
   let tokenSpin = $state(0)
 
@@ -138,7 +140,13 @@
 
 <Group title="OBS Studio" icon={obsIcon}>
   {#if obs.url}
-    <div class="link selectable">{obs.url}</div>
+    <div class="secret">
+      <div class="link selectable">{obsShown ? obs.url : maskTokenUrl(obs.url)}</div>
+      <button class="sq" aria-label={obsShown ? t('Скрыть токен') : t('Показать токен')} title={obsShown ? t('Скрыть токен') : t('Показать токен')}
+        aria-pressed={obsShown} onclick={() => (obsShown = !obsShown)}>
+        <Icon name={obsShown ? 'eyeOff' : 'eye'} size={15} />
+      </button>
+    </div>
   {:else}
     <div class="link off">{t('Плашка выключена — нажми ↻, чтобы получить ссылку')}</div>
   {/if}
@@ -298,6 +306,15 @@
   .spin {
     display: grid;
     transition: rotate 0.6s var(--ease);
+  }
+  .secret {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .secret .link {
+    flex: 1;
+    min-width: 0;
   }
   .link {
     padding: 11px 14px;

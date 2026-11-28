@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { accountRows, maskKey, safeProfileUrl } from './accounts'
+import { accountRows, maskKey, maskTokenUrl, safeProfileUrl } from './accounts'
 import type { ServiceStatus, ServicesStatus } from './api'
 
 const off: ServiceStatus = { connected: false, name: null, avatar_url: null }
@@ -50,5 +50,13 @@ describe('maskKey', () => {
     expect(maskKey('snr_AbCdEfGhIjKlMnOp')).toBe('snr_••••••••MnOp')
     expect(maskKey('snr_abc')).toBe('•••')
     expect(maskKey('')).toBe('')
+  })
+})
+
+describe('maskTokenUrl', () => {
+  it('прячет только значение токена', () => {
+    expect(maskTokenUrl('http://127.0.0.1:53119/obs?token=01abcDEF&size=x')).toBe('http://127.0.0.1:53119/obs?token=••••••••••••&size=x')
+    expect(maskTokenUrl('http://127.0.0.1:53119/obs?token=abc')).toBe('http://127.0.0.1:53119/obs?token=••••••••••••')
+    expect(maskTokenUrl('http://127.0.0.1:53119/obs')).toBe('http://127.0.0.1:53119/obs')
   })
 })
