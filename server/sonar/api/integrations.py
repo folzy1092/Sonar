@@ -10,6 +10,7 @@ import json
 
 from fastapi import APIRouter, Depends, Request, Response
 
+from .. import shares
 from ..db import now_ms
 from ..sessions import Session
 from .deps import bearer, session
@@ -127,3 +128,20 @@ async def oauth_now(request: Request, response: Response, token: str | None = No
 async def oauth_profile(request: Request, token: str | None = None):
     user = _key_user(request, token)
     return {"username": user.username, "display_name": user.display_name, "avatar_url": None}
+
+
+@router.post("/oauth/share")
+async def oauth_share(request: Request, token: str | None = None):
+    """Короткая ссылка по ключу API (для selfbot): то же тело и тот же код, что `POST /share` из приложения."""
+    user = _key_user(request, token)
+    if int(request.headers.get("content-length") or 0) > shares.BODY_MAX:
+        raise ApiError(413, "too_large", "Слишком большое тело")
+    try:
+        body = await request.json()
+    except ValueError:
+        raise ApiError(400, "bad_json", "Тело — JSON") from None
+    try:
+        code = shares.create(request.app.state.con, user.id, body)
+    except shares.ShareError as err:
+        raise ApiError(400, "bad_share", str(err)) from None
+    return {"code": code, "url": shares.url(code)}
