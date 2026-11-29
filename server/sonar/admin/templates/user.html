@@ -75,6 +75,22 @@
   </div>
 </div>
 
+<div class="panel gap-top">
+  <h2>Его треки</h2>
+  {% if tracks %}
+  <div class="table-wrap"><table>
+    <thead><tr><th>Трек</th><th class="n">раз</th><th>Текст</th><th></th></tr></thead>
+    <tbody>{% for r in tracks %}<tr>
+      <td>{{ r.title }}{% if r.artist %}<br><span class="muted">{{ r.artist }}</span>{% endif %}</td>
+      <td class="n">{{ r.plays | num }}</td>
+      <td>{% if r.lyrics == 'own' %}<span class="tag deep">свой</span>{% elif r.lyrics == 'miss' %}<span class="tag bad">нет</span>{% else %}<span class="muted">есть или не искали</span>{% endif %}</td>
+      <td><a class="btn" href="{{ BASE }}/lyrics/{{ r.ref | urlencode }}">{{ 'Изменить текст' if r.lyrics == 'own' else 'Добавить текст' }}</a></td>
+    </tr>{% endfor %}</tbody>
+  </table></div>
+  {% else %}<div class="empty">Прослушиваний ещё нет</div>{% endif %}
+  <p class="note">Топ по прослушиваниям из синка</p>
+</div>
+
 {% if 'owner' in perms or 'moderation' in perms %}
 <h2 class="section-title">Действия</h2>
 <div class="actions">

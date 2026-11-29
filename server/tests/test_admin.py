@@ -191,7 +191,8 @@ def test_security_headers(client):
 def test_empty_dashboard_is_honest_zeroes(client):
     logged_in(client)
     html = client.get("/admin/").text
-    assert "Событий ещё нет" in html and "Нет данных для оценки" in html
+    assert "За период никто не открывал Sonar" in html and "Нет данных для оценки" in html
+    assert "клиенты начнут слать" not in html and "Прямо сейчас никто не играет" in html
 
 
 def test_dashboard_users_card_and_actions(client, con):
@@ -203,6 +204,8 @@ def test_dashboard_users_card_and_actions(client, con):
     now = now_ms()
     assert events.record(con, dev, [{"kind": "open", "at": now - 1000},
                                     {"kind": "play", "at": now, "ref": "sc:1", "artist": "kyle", "title": "cold room"}]) == 2
+    con.execute("INSERT INTO plays (user_id, ref, artist, played_at, listened_ms) VALUES (?, 'sc:1', 'kyle', ?, 1000)", (uid, now))
+    con.execute("INSERT INTO tracks (ref, title, artist, updated_at) VALUES ('sc:1', 'cold room', 'kyle', 0)")
     assert "cold room" in client.get("/admin/?p=today").text
     assert client.get("/admin/?p=custom&from=2026-01-01&to=bad").status_code == 200
     users_html = client.get("/admin/users?q=mir").text

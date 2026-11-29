@@ -7,9 +7,11 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import sqlite3
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from functools import lru_cache
 
 from .db import now_ms, tx
 
@@ -25,8 +27,11 @@ TEXT_MAX = 200
 
 def tz():
     """Часовой пояс дней дашборда: SONAR_ADMIN_TZ, по умолчанию Europe/Riga (владелец в Латвии)."""
-    import os
-    name = os.getenv("SONAR_ADMIN_TZ", "Europe/Riga")
+    return _zone(os.getenv("SONAR_ADMIN_TZ", "Europe/Riga"))
+
+
+@lru_cache(maxsize=8)
+def _zone(name: str):
     try:
         from zoneinfo import ZoneInfo
         return ZoneInfo(name)

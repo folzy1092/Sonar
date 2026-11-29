@@ -1,0 +1,89 @@
+{% extends "base.html" %}
+{% block title %}Текст · {{ title or ref }}{% endblock %}
+{% block main %}
+<div class="head">
+  <div><h1>{{ title or ref }}</h1><p>{% if artist %}{{ artist }} · {% endif %}<span class="mono">{{ ref }}</span>{% if miss %} · клиенты искали и не нашли текст (запросов: {{ miss.count | num }}){% endif %}</p></div>
+  <a class="btn ghost" href="{{ BASE }}/lyrics">К текстам</a>
+</div>
+{% if error %}<div class="flash err">{{ error }}</div>{% endif %}
+
+<div class="grid g-main">
+  <div class="stack">
+    <form method="post" action="{{ BASE }}/lyrics/{{ ref | urlencode }}" enctype="multipart/form-data" class="panel stack">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      {% if source and draft %}<input type="hidden" name="source" value="{{ source }}">{% endif %}
+      <h2>Свой текст</h2>
+      <div class="field">
+        <label for="text">Вставить текст</label>
+        <textarea id="text" name="text" rows="12" maxlength="262144" placeholder="[00:12.50]Первая строка">{{ draft or '' }}</textarea>
+        <span class="hint">LRC с таймкодами <span class="mono">[мм:сс.xx]</span> или обычный текст</span>
+      </div>
+      <div class="field">
+        <label for="file">Или файл</label>
+        <input id="file" name="file" type="file" accept=".lrc,.txt,text/plain">
+        <span class="hint">.lrc или .txt, до 256 КБ, UTF-8</span>
+      </div>
+      <div class="field">
+        <label for="lrclib_id">Или ID трека на lrclib</label>
+        <input id="lrclib_id" name="lrclib_id" type="text" inputmode="numeric" maxlength="12">
+        <span class="hint">Сервер сам скачает текст и сохранит</span>
+      </div>
+      <fieldset class="row">
+        <legend class="hint">Кому</legend>
+        <label class="toggle"><input type="radio" name="scope" value="all" {{ 'checked' if scope != 'self' }}><span>Всем</span></label>
+        <label class="toggle"><input type="radio" name="scope" value="self" {{ 'checked' if scope == 'self' }} {{ 'disabled' if not self_id }}><span>Только себе{% if not self_id %} <span class="muted">— аккаунт не найден по Telegram владельца</span>{% endif %}</span></label>
+      </fieldset>
+      <div class="row">
+        <button class="btn" name="action" value="preview">Предпросмотр</button>
+        <button class="btn primary" name="action" value="save">Сохранить</button>
+      </div>
+    </form>
+
+    {% if preview %}
+    <div class="panel">
+      <h2>Предпросмотр · {{ 'с таймкодами' if preview.synced else 'обычный текст' }}{% if preview.offset_ms %} · сдвиг {{ preview.offset_ms }} мс{% endif %}</h2>
+      {% if preview.errors %}
+      <ul class="live-list">{% for n, why in preview.errors %}<li><span class="down">Строка {{ n }}</span><span>{{ why }}</span></li>{% endfor %}</ul>
+      {% else %}
+      {% if preview.warnings %}<ul class="live-list">{% for n, why in preview.warnings[:20] %}<li><span class="muted">Строка {{ n }}</span><span class="muted">{{ why }}</span></li>{% endfor %}</ul>{% endif %}
+      <ol class="live-list">{% for at, line in preview.lines[:200] %}<li><span class="mono muted">{% if at is not none %}{{ '%02d:%05.2f' | format((at // 60) | int, at % 60) }}{% endif %}</span><span>{{ line or '· · ·' }}</span></li>{% endfor %}</ol>
+      {% if preview.lines | length > 200 %}<p class="note">И ещё {{ preview.lines | length - 200 }} строк</p>{% endif %}
+      {% endif %}
+    </div>
+    {% endif %}
+  </div>
+
+  <div class="stack">
+    <div class="panel">
+      <h2>Сейчас</h2>
+      {% if overrides %}
+      <ul class="live-list">
+        {% for o in overrides %}
+        <li><span>{{ 'Всем' if o.scope == 'all' else ('Только себе' if o.scope == self_id else 'Только @' ~ (o.username or '?')) }}
+          <small>{{ 'с таймкодами' if o.synced else 'обычный' }} · {{ o.source }} · {{ o.set_by }}, {{ o.set_at | dt }}</small></span>
+          {% if o.scope == 'all' or o.scope == self_id %}
+          <form class="inline" method="post" action="{{ BASE }}/lyrics/{{ ref | urlencode }}/remove">
+            <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="scope" value="{{ o.scope }}">
+            <button class="btn ghost">Снять</button>
+          </form>{% endif %}</li>
+        {% endfor %}
+      </ul>
+      {% else %}<div class="empty">Своего текста нет — трек ищет текст как обычно</div>{% endif %}
+    </div>
+    <form method="post" action="{{ BASE }}/lyrics/{{ ref | urlencode }}/pair" class="panel stack">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <h2>Это перезалив</h2>
+      <div class="field"><label for="artist">Исполнитель</label><input id="artist" name="artist" type="text" maxlength="300" value="{{ pair.artist if pair else '' }}"></div>
+      <div class="field"><label for="ptitle">Название</label><input id="ptitle" name="title" type="text" maxlength="300" value="{{ pair.title if pair else '' }}"></div>
+      <p class="note">Клиенты будут искать текст только по этой паре. Пустые поля — убрать пару</p>
+      <div><button class="btn">Сохранить для всех</button></div>
+    </form>
+    <form method="post" action="{{ BASE }}/lyrics/{{ ref | urlencode }}/instrumental" class="panel">
+      <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="on" value="{{ '0' if instrumental else '1' }}">
+      <h2>Инструментал</h2>
+      <p class="note">{{ 'Отмечен: клиенты не ищут текст' if instrumental else 'Текста у трека нет вовсе — клиенты перестанут искать' }}</p>
+      <button class="btn ghost">{{ 'Снять отметку' if instrumental else 'Отметить' }}</button>
+    </form>
+  </div>
+</div>
+{% endblock %}

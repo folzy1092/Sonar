@@ -50,6 +50,8 @@ CREATE TABLE IF NOT EXISTS sync_rows (
   PRIMARY KEY (user_id, type, key)
 );
 CREATE INDEX IF NOT EXISTS sync_rows_rev ON sync_rows(user_id, rev);
+-- лайк по ref у всех пользователей — названия треков в админке (track_meta.py)
+CREATE INDEX IF NOT EXISTS sync_rows_type_key ON sync_rows(type, key);
 CREATE TABLE IF NOT EXISTS sync_ops (
   user_id       TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   op_id         TEXT NOT NULL,
@@ -70,6 +72,8 @@ CREATE TABLE IF NOT EXISTS plays (
   UNIQUE (user_id, ref, played_at)
 );
 CREATE INDEX IF NOT EXISTS plays_user_time ON plays(user_id, played_at);
+-- дашборд админки читает прослушивания всех за период (admin/dashboard.py)
+CREATE INDEX IF NOT EXISTS plays_time ON plays(played_at, user_id);
 CREATE TABLE IF NOT EXISTS player_state (
   user_id       TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
   is_playing    INTEGER NOT NULL DEFAULT 0,
@@ -219,6 +223,35 @@ CREATE TABLE IF NOT EXISTS staff (
   perms         TEXT NOT NULL,
   granted_at    INTEGER NOT NULL,
   granted_by    TEXT NOT NULL
+);
+-- Короткие ссылки «Поделиться» (shares.py, PACK_1 §2): код → данные трека как в хэше длинной ссылки.
+CREATE TABLE IF NOT EXISTS shares (
+  code        TEXT PRIMARY KEY,
+  user_id     TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  track_key   TEXT NOT NULL,              -- сервис и id трека: тот же трек от того же человека — тот же код
+  data_json   TEXT NOT NULL,
+  created_at  INTEGER NOT NULL,
+  UNIQUE (user_id, track_key)
+);
+-- Свои тексты на трек и промахи клиентов (lyrics.py, PACK_1 §5).
+CREATE TABLE IF NOT EXISTS lyrics_overrides (
+  ref     TEXT NOT NULL,
+  scope   TEXT NOT NULL,              -- 'all' или user_id: только для этого пользователя
+  synced  INTEGER NOT NULL,
+  text    TEXT NOT NULL,
+  source  TEXT NOT NULL,              -- paste | file | lrclib:<id>
+  set_by  TEXT NOT NULL,
+  set_at  INTEGER NOT NULL,
+  PRIMARY KEY (ref, scope)
+);
+CREATE TABLE IF NOT EXISTS lyrics_misses (
+  ref      TEXT PRIMARY KEY,
+  artist   TEXT,
+  title    TEXT,
+  count    INTEGER NOT NULL DEFAULT 1,
+  first_at INTEGER NOT NULL,
+  last_at  INTEGER NOT NULL,
+  ignored  INTEGER NOT NULL DEFAULT 0
 );
 -- Сборки, выпущенные из админки (builds.py, SERVER_PROMPT этап 7): файлы — data/builds/<file>.
 CREATE TABLE IF NOT EXISTS builds (
