@@ -69,18 +69,18 @@ struct LibraryView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 topBar
-                    .padding(.horizontal, Theme.gutter)
+                    .padding(.horizontal, Sp.gutter)
                     .padding(.top, 8)
                 if searching {
                     searchField
-                        .padding(.horizontal, Theme.gutter)
+                        .padding(.horizontal, Sp.gutter)
                         .padding(.top, 12)
                         .transition(.move(edge: .top).combined(with: .opacity))
                 }
                 tabs
                     .padding(.top, 16)
                 grid
-                    .padding(.horizontal, Theme.gutter)
+                    .padding(.horizontal, Sp.gutter)
                     .padding(.top, 14)
                     .id(section)
                     .transition(.opacity.combined(with: .offset(y: 10)))
@@ -98,7 +98,7 @@ struct LibraryView: View {
                     .transition(.opacity.combined(with: .offset(y: 10)))
                 }
             }
-            .padding(.bottom, 170)
+            .padding(.bottom, BottomChrome.rootListInset)
         }
         .scrollIndicators(.hidden)
         .scrollDismissesKeyboard(.immediately)
@@ -219,7 +219,7 @@ struct LibraryView: View {
                             withAnimation(Motion.spring) { proxy.scrollTo(item, anchor: .center) }
                         } label: {
                             Text(item.rawValue)
-                                .font(.system(size: 34, weight: .semibold))
+                                .sonarFont(.display, weight: .semibold)
                                 .foregroundStyle(section == item ? Theme.text : Theme.textTertiary.opacity(0.55))
                                 .scaleEffect(section == item ? 1 : 0.97, anchor: .bottomLeading)
                         }
@@ -227,7 +227,7 @@ struct LibraryView: View {
                         .id(item)
                     }
                 }
-                .padding(.horizontal, Theme.gutter)
+                .padding(.horizontal, Sp.gutter)
             }
             .scrollIndicators(.hidden)
         }
@@ -350,8 +350,10 @@ struct LibraryView: View {
                     }
                     .cascade(0)
                 }
-                if matches("Скачанные") {
-                    LibraryTile(title: "Скачанные", subtitle: tracksCount(downloads.downloaded.count), icon: .download) {
+                // «Скачанное» (IOS_COMPACT Э7): скачан хоть один трек — сразу под Любимыми, коллажем; иначе пункта нет
+                if !downloads.downloaded.isEmpty, matches(t("Скачанное")) {
+                    LibraryTile(title: t("Скачанное"), subtitle: tracksCount(downloads.downloaded.count),
+                                covers: Covers.collage(downloads.downloaded)) {
                         router.push(.downloaded, on: .library, chrome: chrome)
                     }
                     .cascade(1)
@@ -476,11 +478,11 @@ struct LibraryTile: View {
                     }
                     .padding(.bottom, 9)
                 Text(title)
-                    .font(.system(size: 17, weight: .medium))
+                    .sonarFont(.body, weight: .medium)
                     .foregroundStyle(Theme.text)
                     .lineLimit(1)
                 Text(subtitle)
-                    .font(.system(size: 15))
+                    .sonarFont(.small)
                     .foregroundStyle(Theme.textSecondary)
                     .lineLimit(1)
             }

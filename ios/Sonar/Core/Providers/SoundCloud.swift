@@ -59,6 +59,28 @@ struct SoundCloud: Sendable {
         try await get("\(Self.api)/users/\(id)/toptracks", [("limit", "\(limit)")])["collection"].items
     }
 
+    /// Все треки пользователя (до max) страницами по `next_href` — порт `user_tracks` ПК (`soundcloud.rs`).
+    func allUserTracks(_ id: String, max: Int) async throws -> [JSONValue] {
+        var out: [JSONValue] = []
+        var page = try await get("\(Self.api)/users/\(id)/tracks", [("limit", "200"), ("linked_partitioning", "true")])
+        while true {
+            out += page["collection"].items
+            guard out.count < max, let next = page["next_href"].string else { break }
+            page = try await get(next)
+        }
+        return Array(out.prefix(max))
+    }
+
+    /// Похожие исполнители (`/users/{id}/relatedartists`).
+    func relatedArtists(_ id: String) async throws -> [Artist] {
+        try await get("\(Self.api)/users/\(id)/relatedartists", [("limit", "20")])["collection"].items.compactMap(Self.parseArtist)
+    }
+
+    /// Дата выхода трека SoundCloud: релиз, показанная или загрузки — `YYYY-MM-DD`.
+    static func releaseDate(_ json: JSONValue) -> String? {
+        (json["release_date"].string ?? json["display_date"].string ?? json["created_at"].string).map { String($0.prefix(10)) }
+    }
+
     /// Последние заливы пользователя, новые первыми — для «Новинок» (`release_feed`).
     func userTracks(_ id: String, limit: Int) async throws -> [JSONValue] {
         try await get("\(Self.api)/users/\(id)/tracks", [("limit", "\(limit)")])["collection"].items

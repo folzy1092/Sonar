@@ -1,12 +1,13 @@
 import SwiftUI
 import UIKit
 
-/// Шапка страниц артиста и альбома: ‹ слева, крупная обложка (у артиста — круг), заголовок, подпись,
-/// «▶ Слушать / ⏸ Пауза», ⤮, в очередь, сохранить (альбом — в медиатеку, артист — подписка; как на ПК)
-/// и поделиться.
+/// Шапка страниц артиста и альбома: ‹ слева, крупная обложка, заголовок, подпись, «▶ Слушать / ⏸ Пауза», ⤮ и
+/// поделиться. Альбом — ещё «в очередь» и закладка сверху; исполнитель (IOS_COMPACT Э6) — аватар **квадратный** 200, как
+/// у сервиса, имя `display`, в ряду кнопок — капсула «＋ Подписаться» / «✓ Вы подписаны» (PACK_1 §1), всё по 48.
 private struct PageHeader: View {
     let cover: String?
-    var round = false
+    /// Шапка исполнителя (аватар, подписка в ряду кнопок).
+    var avatar = false
     let title: String
     let subtitle: String
     let tracks: [Track]
@@ -19,6 +20,7 @@ private struct PageHeader: View {
     var onSave: (@MainActor () -> Void)?
     var shareURL: URL?
     @Environment(PlaybackEngine.self) private var engine
+    @Environment(OfflineMode.self) private var offline
     @Environment(Router.self) private var router
     @Environment(\.dismiss) private var dismiss
 
@@ -32,12 +34,29 @@ private struct PageHeader: View {
             HStack(spacing: 12) {
                 CircleButton(icon: .back, label: "Назад") { dismiss() }
                 Spacer()
-                if let saved, let onSave {
+                if !avatar, let saved, let onSave {
                     CircleButton(icon: saved ? savedIcon : saveIcon, filled: saved, label: saveLabel) {
                         withAnimation(Motion.spring) { onSave() }
                         Haptics.select()
                     }
                     .transition(.scale.combined(with: .opacity))
+                }
+                // «⋯»: картинка шапки в «Фото» — обложка альбома или аватар исполнителя (`docs/COVER_SAVE.md`)
+                if !offline.isOn, CoverSaveAction.available(cover) {
+                    Menu {
+                        Button {
+                            let url = cover
+                            CoverSaveAction.run({ url }) { router.say($0) }
+                        } label: {
+                            Label(avatar ? t("Скачать аватар") : t("Скачать обложку"), systemImage: "photo")
+                        }
+                    } label: {
+                        SonarIcon(.more, size: 22)
+                            .foregroundStyle(Theme.text)
+                            .frame(width: 52, height: 52)
+                            .background(Theme.raised.opacity(0.92), in: Circle())
+                    }
+                    .accessibilityLabel(t("Ещё"))
                 }
                 if let shareURL {
                     ShareLink(item: shareURL) {
@@ -51,25 +70,27 @@ private struct PageHeader: View {
             }
             .padding(.top, 8)
             .animation(Motion.spring, value: saved)
-            CoverImage(url: cover, cornerRadius: round ? 120 : 24)
-                .frame(width: 220, height: 220)
+            CoverImage(url: cover, cornerRadius: avatar ? 12 : 24)
+                .frame(width: avatar ? 200 : 220, height: avatar ? 200 : 220)
                 .shadow(color: Theme.glow.opacity(0.35), radius: 24, y: 10)
                 .frame(maxWidth: .infinity)
-                .padding(.top, 20)
+                .padding(.top, Sp.s5)
             Text(title)
-                .font(.system(size: 38, weight: .bold))
+                .sonarFont(.display)
                 .foregroundStyle(Theme.text)
                 .lineLimit(2)
-                .minimumScaleFactor(0.6)
+                .minimumScaleFactor(0.7)
                 .textSelection(.enabled)
-                .padding(.top, 28)
-            Text(subtitle)
-                .font(.system(size: 17))
-                .foregroundStyle(Theme.textSecondary)
-                .lineLimit(1)
-                .padding(.top, 2)
-            HStack(spacing: 12) {
-                ListenCapsuleButton(playing: listen.showsPause) {
+                .padding(.top, Sp.s5)
+            if !subtitle.isEmpty {
+                Text(subtitle)
+                    .sonarFont(.small)
+                    .foregroundStyle(Theme.textSecondary)
+                    .lineLimit(1)
+                    .padding(.top, Sp.s1)
+            }
+            HStack(spacing: Sp.s3) {
+                ListenCapsuleButton(playing: listen.showsPause, height: Ctl.l) {
                     switch listen {
                     case .pause: engine.pause()
                     case .resume: engine.resume()
@@ -80,35 +101,79 @@ private struct PageHeader: View {
                     }
                 }
                 .disabled(tracks.isEmpty)
-                CircleButton(icon: .shuffle, label: "Перемешать") {
+                CircleButton(icon: .shuffle, size: Ctl.l, label: t("Перемешать")) {
                     guard !tracks.isEmpty else { return }
                     if !engine.shuffle { engine.toggleShuffle() }
                     engine.play(tracks, at: Int.random(in: 0 ..< tracks.count), context: context)
                 }
                 .disabled(tracks.isEmpty)
-                CircleButton(icon: .queue, label: t("В очередь")) {
-                    for track in tracks { engine.enqueue(track, next: false) }
-                    router.say(t("Треки добавлены в очередь"))
+                if avatar {
+                    if let saved, let onSave {
+                        FollowCapsule(followed: saved) {
+                            withAnimation(Motion.spring) { onSave() }
+                            Haptics.select()
+                        }
+                        .transition(.scale.combined(with: .opacity))
+                    }
+                } else {
+                    CircleButton(icon: .queue, size: Ctl.l, label: t("В очередь")) {
+                        for track in tracks { engine.enqueue(track, next: false) }
+                        router.say(t("Треки добавлены в очередь"))
+                    }
+                    .disabled(tracks.isEmpty)
                 }
-                .disabled(tracks.isEmpty)
             }
-            .padding(.top, 20)
+            .padding(.top, Sp.s5)
+            .animation(Motion.spring, value: saved)
         }
     }
 }
 
-/// Страница артиста: шапка, популярные треки, альбомы и синглы.
+/// «＋ Подписаться» / «✓ Вы подписаны» — капсула по тексту, высота 48 (PACK_1 §1, вместо круга с сердцем).
+private struct FollowCapsule: View {
+    let followed: Bool
+    let action: @MainActor () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: Sp.s2) {
+                SonarIcon(followed ? .check : .plus, size: 18)
+                Text(followed ? t("Вы подписаны") : t("Подписаться"))
+                    .sonarFont(.body, weight: .semibold)
+                    .lineLimit(1)
+                    .fixedSize()
+            }
+            .foregroundStyle(Theme.text)
+            .padding(.horizontal, Sp.s4)
+            .frame(height: Ctl.l)
+            .background(Theme.raised.opacity(0.92), in: Capsule())
+            .overlay(Capsule().strokeBorder(Theme.line, lineWidth: 1))
+            .contentTransition(.opacity)
+        }
+        .buttonStyle(PressableStyle(scale: 0.96))
+    }
+}
+
+/// Страница артиста (IOS_COMPACT Э6): шапка с квадратным аватаром и строкой чисел, «Популярное» — 5 строк и «Все треки ·
+/// N ›», альбомы и синглы, «Репосты» — 3 строки и «Все», «Похожие» — аватары с подписчиками.
 struct ArtistScreen: View {
     let ref: String
     let name: String
     @Environment(PlaybackEngine.self) private var engine
     @Environment(ChromeState.self) private var chrome
     @Environment(Router.self) private var router
+    @Environment(LibraryStore.self) private var library
     @State private var page: (artist: Artist, tracks: [Track], albums: [Album])?
     @State private var failed: String?
     /// Что исполнитель репостнул (только SoundCloud) — раздел под альбомами.
     @State private var reposts: [Track] = []
+    @State private var repostsOpen = false
+    /// Все треки — ради числа в «Все треки · N»; грузятся после шапки.
+    @State private var allTracks: [ArtistTrack]?
+    @State private var serviceSimilar: [Artist] = []
     private static let repostsLimit = 50
+    private static let popularRows = 5
+    private static let repostRows = 3
     private var collections: PlaylistStore { PlaylistStore.shared }
 
     var body: some View {
@@ -116,15 +181,12 @@ struct ArtistScreen: View {
             VStack(alignment: .leading, spacing: 0) {
                 PageHeader(
                     cover: page?.artist.avatarURL,
-                    round: true,
+                    avatar: true,
                     title: page?.artist.name ?? name,
-                    subtitle: followers,
+                    subtitle: stats,
                     tracks: page?.tracks ?? [],
                     context: page?.artist.name ?? name,
                     saved: page.map { collections.isFollowed(artist: $0.artist.ref) },
-                    saveIcon: .userAdd,
-                    savedIcon: .check,
-                    saveLabel: page.map { collections.isFollowed(artist: $0.artist.ref) } == true ? t("Вы подписаны") : t("Подписаться"),
                     onSave: {
                         guard let artist = page?.artist else { return }
                         let now = collections.toggleFollow(artist)
@@ -134,26 +196,19 @@ struct ArtistScreen: View {
                 )
                 if let page {
                     if !page.tracks.isEmpty {
-                        Text("Популярное")
-                            .font(.system(size: 26, weight: .semibold))
-                            .foregroundStyle(Theme.text)
-                            .padding(.top, 30)
-                            .padding(.bottom, 8)
-                        LazyVStack(spacing: 4) {
-                            ForEach(Array(page.tracks.enumerated()), id: \.element.ref) { index, track in
+                        SectionTitle(t("Популярное"))
+                        LazyVStack(spacing: 0) {
+                            ForEach(Array(page.tracks.prefix(Self.popularRows).enumerated()), id: \.element.ref) { index, track in
                                 TrackRow(track: track, playing: engine.current?.ref == track.ref) {
                                     engine.play(page.tracks, at: index, context: page.artist.name, tapped: true)
                                 }
                                 .cascade(index)
                             }
                         }
+                        if MusicCore.hasAllTracks(page.artist.ref) { allTracksLink(page.artist) }
                     }
                     if !page.albums.isEmpty {
-                        Text("Альбомы и синглы")
-                            .font(.system(size: 26, weight: .semibold))
-                            .foregroundStyle(Theme.text)
-                            .padding(.top, 30)
-                            .padding(.bottom, 14)
+                        SectionTitle(t("Альбомы и синглы"))
                         ScrollView(.horizontal) {
                             HStack(alignment: .top, spacing: 16) {
                                 ForEach(Array(page.albums.enumerated()), id: \.element.ref) { index, album in
@@ -172,6 +227,10 @@ struct ArtistScreen: View {
                     if !reposts.isEmpty {
                         repostsSection(artist: page.artist)
                     }
+                    let similar = similarArtists(page.artist)
+                    if !similar.isEmpty {
+                        similarSection(similar)
+                    }
                 } else if let failed {
                     HintCard(icon: .info, text: failed).padding(.top, 30)
                 } else {
@@ -179,7 +238,7 @@ struct ArtistScreen: View {
                 }
             }
             .padding(.horizontal, Theme.gutter)
-            .padding(.bottom, 170)
+            .padding(.bottom, BottomChrome.nestedListInset)
         }
         .scrollIndicators(.hidden)
         .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y + $0.contentInsets.top } action: { _, offset in
@@ -188,6 +247,7 @@ struct ArtistScreen: View {
         .pageBackground()
         .animation(Motion.spring, value: page?.tracks.count)
         .animation(Motion.spring, value: reposts.count)
+        .animation(Motion.spring, value: repostsOpen)
         .task(id: ref) {
             do {
                 page = try await MusicCore.shared.artist(ref)
@@ -200,42 +260,215 @@ struct ArtistScreen: View {
             // репосты — дополнение: не открылись — раздела просто нет
             reposts = (try? await MusicCore.shared.artistReposts(ref, limit: Self.repostsLimit)) ?? []
         }
+        .task(id: ref) {
+            guard MusicCore.hasAllTracks(ref) else { return }
+            allTracks = try? await MusicCore.shared.artistTracks(ref)
+        }
+        .task(id: ref) {
+            serviceSimilar = await MusicCore.shared.similarArtists(ref)
+        }
     }
 
-    /// «Репосты» и рядом значок репоста с ником исполнителя, ниже — обычные строки треков.
+    /// «Все треки · N ›» — свой экран со всеми треками и сортировкой.
+    private func allTracksLink(_ artist: Artist) -> some View {
+        Button {
+            router.push(.artistTracks(ref: artist.ref, name: artist.name), on: chrome.tab, chrome: chrome)
+        } label: {
+            HStack(spacing: Sp.s2) {
+                Text(allTracks.map { t("Все треки · {n}", ["n": "\($0.count)"]) } ?? t("Все треки"))
+                    .sonarFont(.body, weight: .medium)
+                    .contentTransition(.numericText())
+                SonarIcon(.chevronRight, size: 14)
+                Spacer()
+            }
+            .foregroundStyle(Theme.textSecondary)
+            .frame(height: Ctl.l)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PressableStyle(scale: 0.98, haptic: false))
+        .animation(Motion.spring, value: allTracks?.count)
+    }
+
+    /// «Репосты» и рядом значок репоста с ником исполнителя; 3 строки и «Все».
     private func repostsSection(artist: Artist) -> some View {
         let title = t("Репосты {name}", ["name": artist.name])
+        let shown = repostsOpen ? reposts : Array(reposts.prefix(Self.repostRows))
         return VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .firstTextBaseline, spacing: 10) {
                 Text(t("Репосты"))
-                    .font(.system(size: 26, weight: .semibold))
+                    .sonarFont(.sub)
                     .foregroundStyle(Theme.text)
                 Label {
                     Text(artist.name).lineLimit(1)
                 } icon: {
                     SonarIcon(.repeatAll, size: 13)
                 }
-                .font(.system(size: 13, weight: .semibold))
+                .sonarFont(.meta, weight: .semibold)
                 .foregroundStyle(Theme.textSecondary)
                 .accessibilityLabel(title)
+                Spacer(minLength: Sp.s2)
+                if reposts.count > Self.repostRows {
+                    Button { repostsOpen.toggle() } label: {
+                        Text(repostsOpen ? t("Свернуть") : t("Все"))
+                            .sonarFont(.small)
+                            .foregroundStyle(Theme.textSecondary)
+                    }
+                    .buttonStyle(PressableStyle(scale: 0.95, haptic: false))
+                }
             }
-            .padding(.top, 30)
-            .padding(.bottom, 8)
-            LazyVStack(spacing: 4) {
-                ForEach(Array(reposts.enumerated()), id: \.element.ref) { index, track in
+            .padding(.top, Sp.s5)
+            .padding(.bottom, Sp.s2)
+            LazyVStack(spacing: 0) {
+                ForEach(Array(shown.enumerated()), id: \.element.ref) { index, track in
                     TrackRow(track: track, playing: engine.current?.ref == track.ref) {
                         engine.play(reposts, at: index, context: title, tapped: true)
                     }
-                    .cascade(index)
+                    .cascade(min(index, 20))
                 }
             }
         }
         .transition(.opacity.combined(with: .move(edge: .bottom)))
     }
 
-    private var followers: String {
-        guard let count = page?.artist.followers, count > 0 else { return Service(ref: ref)?.title ?? "Яндекс Музыка" }
-        return "\(count.formatted()) " + ruPlural(count, "слушатель", "слушателя", "слушателей")
+    /// Свои связи (общие треки в Любимых и истории), потом похожие от сервиса.
+    private func similarArtists(_ artist: Artist) -> [Artist] {
+        let own = SimilarArtists.fromTracks(library.liked + PlayHistory.shared.recent, artistRef: artist.ref).map(\.artist)
+        return SimilarArtists.merge(own: own, service: serviceSimilar, artistRef: artist.ref)
+    }
+
+    /// «Похожие» — полка квадратных аватаров 132, под каждым ник и число подписчиков.
+    private func similarSection(_ list: [Artist]) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            SectionTitle(t("Похожие"))
+            ScrollView(.horizontal) {
+                HStack(alignment: .top, spacing: Sp.s4) {
+                    ForEach(Array(list.enumerated()), id: \.element.ref) { index, other in
+                        Button {
+                            router.push(.artist(ref: other.ref, name: other.name), on: chrome.tab, chrome: chrome)
+                        } label: {
+                            VStack(alignment: .leading, spacing: 2) {
+                                CoverImage(url: other.avatarURL, cornerRadius: 12)
+                                    .frame(width: 132, height: 132)
+                                Text(other.name)
+                                    .sonarFont(.small, weight: .medium)
+                                    .foregroundStyle(Theme.text)
+                                    .lineLimit(1)
+                                    .padding(.top, Sp.s2)
+                                if let followers = other.followers, followers > 0 {
+                                    Text("\(CompactNumber.format(followers, lang: currentLang())) \(tn(followers, "подписчик", "подписчика", "подписчиков"))")
+                                        .sonarFont(.meta)
+                                        .foregroundStyle(Theme.textSecondary)
+                                        .lineLimit(1)
+                                }
+                            }
+                            .frame(width: 132, alignment: .leading)
+                        }
+                        .buttonStyle(PressableStyle(scale: 0.96))
+                        .cascade(index)
+                    }
+                }
+                .scrollTargetLayout()
+            }
+            .scrollIndicators(.hidden)
+            .scrollClipDisabled()
+            .scrollTargetBehavior(.viewAligned)
+        }
+        .transition(.opacity)
+    }
+
+    /// Под именем — одна строка чисел на языке Sonar: «71,6 тыс. слушателей · 109,3 тыс. подписчиков»; чего у сервиса
+    /// нет — не показываем; совсем ничего — название сервиса.
+    private var stats: String {
+        let lang = currentLang()
+        var parts: [String] = []
+        if let n = page?.artist.listeners, n > 0 {
+            parts.append("\(CompactNumber.format(n, lang: lang)) \(tn(n, "слушатель", "слушателя", "слушателей"))")
+        }
+        if let n = page?.artist.followers, n > 0 {
+            parts.append("\(CompactNumber.format(n, lang: lang)) \(tn(n, "подписчик", "подписчика", "подписчиков"))")
+        }
+        return parts.isEmpty ? t(Service(ref: ref)?.title ?? "") : parts.joined(separator: " · ")
+    }
+}
+
+/// «Все треки» исполнителя (IOS_COMPACT Э6, порт вкладки «Треки» ПК): до 1000, сортировка популярные · новые · название ·
+/// длительность; список — `LazyVStack`, каскад только у первых 20 строк.
+struct ArtistTracksScreen: View {
+    let ref: String
+    let name: String
+    @Environment(PlaybackEngine.self) private var engine
+    @Environment(\.dismiss) private var dismiss
+    @State private var tracks: [ArtistTrack]?
+    @State private var failed: String?
+    @State private var sort: ArtistTrackSort = .popular
+    /// Отсортированный список — пересчитывается по смене сортировки и загрузке, а не в каждом `body`.
+    @State private var list: [Track] = []
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(spacing: Sp.s3) {
+                    CircleButton(icon: .back, size: Ctl.m, label: t("Назад")) { dismiss() }
+                    Spacer()
+                }
+                .padding(.top, Sp.s2)
+                Text(name)
+                    .sonarFont(.display)
+                    .foregroundStyle(Theme.text)
+                    .lineLimit(2)
+                    .padding(.top, Sp.s4)
+                Text(tracks.map { t("Все треки · {n}", ["n": "\($0.count)"]) } ?? t("Все треки"))
+                    .sonarFont(.small)
+                    .foregroundStyle(Theme.textSecondary)
+                    .padding(.top, Sp.s1)
+                ScrollView(.horizontal) {
+                    HStack(spacing: Sp.s2) {
+                        ForEach(ArtistTrackSort.allCases, id: \.self) { option in
+                            Button { withAnimation(Motion.spring) { sort = option } } label: {
+                                Text(t(option.label))
+                                    .sonarFont(.small, weight: sort == option ? .semibold : .regular)
+                                    .foregroundStyle(sort == option ? Theme.accentInk : Theme.text)
+                                    .padding(.horizontal, 14)
+                                    .frame(height: Ctl.s)
+                                    .background(sort == option ? Theme.accent : Theme.raised, in: Capsule())
+                            }
+                            .buttonStyle(PressableStyle(scale: 0.95))
+                        }
+                    }
+                }
+                .scrollIndicators(.hidden)
+                .padding(.top, Sp.s4)
+                if let failed {
+                    HintCard(icon: .info, text: failed).padding(.top, 30)
+                } else if tracks == nil {
+                    ProgressView().tint(Theme.textSecondary).frame(maxWidth: .infinity).padding(.top, 40)
+                } else {
+                    LazyVStack(spacing: 0) {
+                        ForEach(Array(list.enumerated()), id: \.element.ref) { index, track in
+                            TrackRow(track: track, playing: engine.current?.ref == track.ref) {
+                                engine.play(list, at: index, context: name, tapped: true)
+                            }
+                            .cascade(index < 20 ? index : 0)
+                        }
+                    }
+                    .padding(.top, Sp.s3)
+                }
+            }
+            .padding(.horizontal, Theme.gutter)
+            .padding(.bottom, BottomChrome.nestedListInset)
+        }
+        .scrollIndicators(.hidden)
+        .pageBackground()
+        .onChange(of: sort) { _, value in list = value.apply(tracks ?? []).map(\.track) }
+        .task(id: ref) {
+            do {
+                let loaded = try await MusicCore.shared.artistTracks(ref)
+                tracks = loaded
+                list = sort.apply(loaded).map(\.track)
+            } catch {
+                failed = error.localizedDescription
+            }
+        }
     }
 }
 
@@ -285,7 +518,7 @@ struct AlbumScreen: View {
                 }
             }
             .padding(.horizontal, Theme.gutter)
-            .padding(.bottom, 170)
+            .padding(.bottom, BottomChrome.nestedListInset)
         }
         .scrollIndicators(.hidden)
         .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y + $0.contentInsets.top } action: { _, offset in

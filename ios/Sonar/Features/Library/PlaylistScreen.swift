@@ -34,6 +34,8 @@ struct PlaylistScreen: View {
     @State private var showMenu = false
     @State private var showConvert = false
     @State private var showExport = false
+    /// «Удалить скачанное» — подтверждение с числом треков и местом.
+    @State private var confirmClearDownloads = false
     @State private var renaming = false
     @State private var nameDraft = ""
     @State private var confirmDelete = false
@@ -64,7 +66,7 @@ struct PlaylistScreen: View {
     private var title: String {
         switch source {
         case .liked: "Любимые"
-        case .downloaded: "Скачанные"
+        case .downloaded: t("Скачанное")
         case .recent: "Недавнее"
         case let .service(playlist): playlist.title
         case .sonar: own?.name ?? t("Плейлист Sonar")
@@ -163,7 +165,7 @@ struct PlaylistScreen: View {
                     .padding(.top, editing ? 18 : 22)
             }
             .padding(.horizontal, Theme.gutter)
-            .padding(.bottom, 170)
+            .padding(.bottom, BottomChrome.nestedListInset)
         }
         .scrollIndicators(.hidden)
         .scrollDismissesKeyboard(.immediately)
@@ -194,6 +196,20 @@ struct PlaylistScreen: View {
             Button(t("Сохранить")) {
                 if case let .sonar(id) = source { store.rename(id, to: nameDraft) }
             }
+        }
+        .confirmationDialog(
+            t("Удалить {tracks} с телефона? Освободится {size}.", [
+                "tracks": tracksCount(DownloadStore.shared.downloaded.count),
+                "size": DownloadPlan.bytesText(DownloadStore.shared.totalBytes),
+            ]),
+            isPresented: $confirmClearDownloads, titleVisibility: .visible
+        ) {
+            Button(t("Удалить скачанное"), role: .destructive) {
+                DownloadStore.shared.removeAll()
+                router.say(t("Скачанное удалено"))
+                dismiss()
+            }
+            Button(t("Отмена"), role: .cancel) {}
         }
         .alert(t("Скачать всё?"), isPresented: Binding(get: { batch != nil }, set: { if !$0 { batch = nil } }), presenting: batch) { batch in
             Button(t("Отмена"), role: .cancel) {}
@@ -680,6 +696,23 @@ struct PlaylistScreen: View {
         if !list.isEmpty {
             rows.append(.init(icon: .share, title: t("Экспорт"), subtitle: "M3U8, CSV, JSON") {
                 showExport = true
+            })
+        }
+        // обложка плейлиста в «Фото» (`docs/COVER_SAVE.md`): у плейлиста сервиса — его, у своего — первая из коллажа
+        let cover: String? = switch source {
+        case let .service(playlist): playlist.coverURL
+        case .sonar: own?.covers.first
+        default: nil
+        }
+        if CoverSaveAction.available(cover) {
+            rows.append(.init(icon: .pic, title: t("Скачать обложку"), subtitle: t("В «Фото»")) {
+                CoverSaveAction.run({ cover }) { router.say($0) }
+            })
+        }
+        if source == .downloaded, !list.isEmpty {
+            rows.append(.init(icon: .trash, title: t("Удалить скачанное"), subtitle: DownloadPlan.bytesText(DownloadStore.shared.totalBytes),
+                              tint: Theme.danger) {
+                confirmClearDownloads = true
             })
         }
         switch source {

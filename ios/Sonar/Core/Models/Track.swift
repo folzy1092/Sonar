@@ -78,9 +78,11 @@ struct Artist: Codable, Hashable, Sendable {
     var avatarURL: String?
     var followers: Int?
     var url: String?
+    /// Слушатели за месяц — у Яндекса (`stats.lastMonthListeners`) и Spotify (`stats.monthlyListeners`); как ПК.
+    var listeners: Int? = nil
 
     enum CodingKeys: String, CodingKey {
-        case ref, name, followers, url
+        case ref, name, followers, url, listeners
         case avatarURL = "avatar_url"
     }
 }
