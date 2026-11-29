@@ -20,7 +20,9 @@ export function readCache(storage: Pick<Storage, 'getItem'> | undefined = global
   try {
     const raw = storage?.getItem(KEY)
     const v = raw ? JSON.parse(raw) : null
-    return v && typeof v === 'object' && !Array.isArray(v) ? v : {}
+    if (!v || typeof v !== 'object' || Array.isArray(v)) return {}
+    // только списки: битая запись не должна уронить страницу
+    return Object.fromEntries(Object.entries(v).filter(([, list]) => Array.isArray(list))) as Record<string, ServicePlaylist[]>
   } catch {
     return {}
   }

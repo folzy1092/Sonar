@@ -186,26 +186,49 @@
     }
   }
 
+  /** Номер захода: ответ старого захода (после «Повторить») не перетирает свежий. */
+  let svcRun = 0
+
   async function loadServices() {
+    const run = ++svcRun
     phantomError = null
+    // повтор — снова скелет, а не висящая строка ошибки
+    phantomLoaded = {}
+    phantomFailed = {}
     try {
       const st = await api.servicesStatus()
+      if (run !== svcRun) return
       status = st
+      // отключённые сервисы — вон из списков и кэша: иначе висели бы плейлисты прошлого аккаунта
+      const live = Object.fromEntries(
+        Object.entries(phantom).filter(([id]) => {
+          const svc = byId(id as ServiceId)
+          return !!svc && !!statusOf(st, svc)?.connected
+        }),
+      )
+      if (Object.keys(live).length !== Object.keys(phantom).length) {
+        phantom = live
+        writeCache(phantom as Record<string, ServicePlaylist[]>)
+      }
       // сервисы — параллельно, каждый подменяет свою полку, как только ответил
       await Promise.all(
         ACCOUNT_SERVICES.filter((s) => statusOf(st, s)?.connected).map((s) =>
           api
             .servicePlaylists(s.key)
             .then((list) => {
+              if (run !== svcRun) return
               phantom = { ...phantom, [s.id]: list }
               phantomFailed = { ...phantomFailed, [s.id]: false }
               writeCache(phantom as Record<string, ServicePlaylist[]>)
             })
             .catch((e) => {
+              if (run !== svcRun) return
               phantomError = String(e)
               phantomFailed = { ...phantomFailed, [s.id]: true }
             })
-            .finally(() => (phantomLoaded = { ...phantomLoaded, [s.id]: true })),
+            .finally(() => {
+              if (run === svcRun) phantomLoaded = { ...phantomLoaded, [s.id]: true }
+            }),
         ),
       )
     } catch {
@@ -425,7 +448,7 @@
           {#if shelf === 'loading'}
             <div class="row" aria-label={t('Загрузка…')}><div class="sk-tile skel"></div><div class="sk-tile skel"></div><div class="sk-tile skel"></div><div class="sk-tile skel"></div></div>
           {:else if shelf === 'error'}
-            <p class="hint">{t('{service} не ответил', { service: svcName })} — <button class="link" onclick={() => void loadServices()}>{t('Повторить')}</button></p>
+            <p class="hint">{svcInfo.gender === 'f' ? t('{service} не ответила', { service: svcName }) : t('{service} не ответил', { service: svcName })} — <button class="link" onclick={() => void loadServices()}>{t('Повторить')}</button></p>
           {:else if shelf === 'off'}
             <p class="hint">{svcInfo.gender === 'f' ? t('{service} не подключена', { service: svcName }) : t('{service} не подключён', { service: svcName })} — <button class="link" onclick={openServices}>{t('Настройки → Сервисы')}</button></p>
           {:else if shelf === 'list'}

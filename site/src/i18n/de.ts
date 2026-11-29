@@ -495,9 +495,9 @@ const de: Dict = {
   "Ключ можно передать и параметром: ?token=snr_… — как у Dotify.": "Den Schlüssel kannst du auch als Parameter übergeben: ?token=snr_… — wie bei Dotify.",
   "Ответ": "Antwort",
   "Лимиты": "Limits",
-  "Состояние приходит с устройства раз в несколько секунд — чаще раза в 5 секунд спрашивать незачем. Ответ не кэшируется. Нет ключа или он неверный — 401.": "Das Gerät sendet seinen Zustand alle paar Sekunden — öfter als alle 5 Sekunden zu fragen bringt nichts. Die Antwort wird nicht zwischengespeichert. Kein oder falscher Schlüssel — 401.",
   "Хостингу Velt — на нём работают сайт, сервер и обновления приложения; он хранит данные сервера и видит IP-адрес, как любой хостинг.": "Dem Hoster Velt — auf ihm laufen die Website, der Server und die App-Updates; er speichert die Serverdaten und sieht deine IP-Adresse wie jeder Hoster.",
   "Сайт не ставит cookie, не подключает аналитику, счётчики и чужие шрифты — поэтому баннера cookie здесь нет. Язык и выбранный тариф хранятся только в адресе страницы. Блок «Скачать» и страница статуса спрашивают номер версии и состояние сервисов у нашего же сервера — больше сайт никуда не обращается.": "Die Website setzt keine Cookies und lädt keine Analytics, Zähler oder fremden Schriften — deshalb gibt es kein Cookie-Banner. Sprache und gewählter Tarif stehen nur in der Seitenadresse. Der Block „Herunterladen“ und die Statusseite fragen Version und Dienststatus bei unserem eigenen Server ab — sonst kontaktiert die Website niemanden.",
+  "Состояние приходит с устройства раз в несколько секунд — чаще раза в 5 секунд спрашивать незачем. Ответ не кэшируется. Предел — 300 запросов в минуту с одного IP на весь API, дальше 429 с заголовком Retry-After. Нет ключа или он неверный — 401.": "Das Gerät sendet seinen Zustand alle paar Sekunden — öfter als alle 5 Sekunden zu fragen bringt nichts. Die Antwort wird nicht zwischengespeichert. Das Limit liegt bei 300 Anfragen pro Minute und IP für die ganze API, danach 429 mit Retry-After-Header. Kein oder falscher Schlüssel — 401.",
 }
 
 export default de

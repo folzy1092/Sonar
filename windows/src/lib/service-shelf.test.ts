@@ -23,5 +23,7 @@ describe('полка плейлистов сервиса (PACK_1 §7)', () => {
     expect(readCache(st).sc[0].ref).toBe('scpl:1')
     mem.set('sonar.service_playlists', '{oops')
     expect(readCache(st)).toEqual({})
+    mem.set('sonar.service_playlists', '{"sc": 1, "ym": []}')
+    expect(readCache(st)).toEqual({ ym: [] })
   })
 })

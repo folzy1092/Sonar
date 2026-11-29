@@ -495,9 +495,9 @@ const es: Dict = {
   "Ключ можно передать и параметром: ?token=snr_… — как у Dotify.": "También puedes pasar la clave como parámetro: ?token=snr_… — como en Dotify.",
   "Ответ": "Respuesta",
   "Лимиты": "Límites",
-  "Состояние приходит с устройства раз в несколько секунд — чаще раза в 5 секунд спрашивать незачем. Ответ не кэшируется. Нет ключа или он неверный — 401.": "El dispositivo envía su estado cada pocos segundos: no tiene sentido preguntar más de una vez cada 5 segundos. La respuesta no se almacena en caché. Sin clave o con una incorrecta — 401.",
   "Хостингу Velt — на нём работают сайт, сервер и обновления приложения; он хранит данные сервера и видит IP-адрес, как любой хостинг.": "Al hosting Velt: en él funcionan el sitio, el servidor y las actualizaciones de la app; guarda los datos del servidor y ve tu dirección IP, como cualquier hosting.",
   "Сайт не ставит cookie, не подключает аналитику, счётчики и чужие шрифты — поэтому баннера cookie здесь нет. Язык и выбранный тариф хранятся только в адресе страницы. Блок «Скачать» и страница статуса спрашивают номер версии и состояние сервисов у нашего же сервера — больше сайт никуда не обращается.": "El sitio no usa cookies ni carga analítica, contadores o fuentes de terceros; por eso no hay banner de cookies. El idioma y el plan elegido viven solo en la dirección de la página. El bloque «Descargar» y la página de estado piden la versión y el estado de los servicios a nuestro propio servidor; el sitio no se comunica con nadie más.",
+  "Состояние приходит с устройства раз в несколько секунд — чаще раза в 5 секунд спрашивать незачем. Ответ не кэшируется. Предел — 300 запросов в минуту с одного IP на весь API, дальше 429 с заголовком Retry-After. Нет ключа или он неверный — 401.": "El dispositivo envía su estado cada pocos segundos: no tiene sentido preguntar más de una vez cada 5 segundos. La respuesta no se almacena en caché. El límite es de 300 solicitudes por minuto por IP para toda la API; después, 429 con la cabecera Retry-After. Sin clave o con una incorrecta — 401.",
 }
 
 export default es
