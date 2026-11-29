@@ -36,14 +36,44 @@ fn stamp() -> String {
   format!("{:02}:{:02}:{:02}.{:03}", (s / 3600) % 24, (s / 60) % 60, s % 60, ms % 1000)
 }
 
-/// Дописать строку в журнал сессии (UTC-время, уровень, текст).
+/// Значения секретов в строке журнала — звёздочками: журнал уезжает владельцу файлом, а ошибки сети часто
+/// несут адрес запроса целиком (`…?client_id=…`, `oauth_token=…`). Короткое значение (`token=None`) не трогаем.
+pub fn mask(msg: &str) -> String {
+  const KEYS: [&str; 8] = ["client_id=", "token=", "secret=", "password=", "api_key=", "bearer ", "oauth ", "y0_"];
+  const MIN_SECRET: usize = 8;
+  // ASCII-регистр не меняет длину в байтах — индексы у `lower` и `msg` общие
+  let lower = msg.to_ascii_lowercase();
+  let mut out = String::with_capacity(msg.len());
+  let mut i = 0;
+  while i < msg.len() {
+    if let Some(key) = KEYS.iter().find(|k| lower[i..].starts_with(**k)) {
+      let from = i + key.len();
+      let len = msg[from..].find(|c: char| c.is_whitespace() || "&\"')]},;<>".contains(c)).unwrap_or(msg.len() - from);
+      let value = &msg[from..from + len];
+      // секрет — латиница с цифрами; после «OAuth » и «Bearer » бывает и обычное слово («OAuth authorization failed»)
+      let wordy = key.ends_with(' ') && !value.bytes().any(|b| b.is_ascii_digit());
+      if len >= MIN_SECRET && value.is_ascii() && !wordy {
+        out.push_str(&msg[i..from]);
+        out.push_str("***");
+        i = from + len;
+        continue;
+      }
+    }
+    let Some(ch) = msg[i..].chars().next() else { break };
+    out.push(ch);
+    i += ch.len_utf8();
+  }
+  out
+}
+
+/// Дописать строку в журнал сессии (UTC-время, уровень, текст). Секреты в тексте закрываются (`mask`).
 pub fn write(level: &str, msg: &str) {
   let mut g = FILE.lock().unwrap_or_else(|e| e.into_inner());
   let Some(f) = g.as_mut() else { return };
   if f.metadata().map(|m| m.len()).unwrap_or(0) > MAX_LOG {
     return;
   }
-  let _ = writeln!(f, "{} {level:<5} {}", stamp(), msg.replace('\n', "\n      "));
+  let _ = writeln!(f, "{} {level:<5} {}", stamp(), mask(msg).replace('\n', "\n      "));
 }
 
 /// `log` → журнал сессии: предупреждения и ошибки (информационное не нужно).
@@ -185,7 +215,11 @@ pub fn log_tail(body: &[u8], max: usize) -> String {
     from += 1;
   }
   let cut = &text[from..];
-  cut.find('\n').map_or(cut, |i| &cut[i + 1..]).to_owned()
+  // обрывок первой строки отбрасываем; если дальше пусто (одна длинная строка) — оставляем как есть
+  match cut.find('\n') {
+    Some(i) if i + 1 < cut.len() => cut[i + 1..].to_owned(),
+    _ => cut.to_owned(),
+  }
 }
 
 /// Тело `POST /reports` (API.md «Отчёты об ошибках»).
@@ -372,6 +406,21 @@ fn save_report(caption: &str, name: &str, body: &[u8]) -> Result<Sent> {
 
 #[cfg(test)]
 mod tests {
+  use super::*;
+
+  #[test]
+  fn secrets_in_log_lines_are_masked() {
+    let url = "error sending request for url (https://api-v2.soundcloud.com/tracks?ids=1&client_id=AbCdEf0123456789xyz&limit=5)";
+    assert_eq!(mask(url), "error sending request for url (https://api-v2.soundcloud.com/tracks?ids=1&client_id=***&limit=5)");
+    assert_eq!(mask("oauth_token=2-290000-11111-zzzzzzzz ок"), "oauth_token=*** ок");
+    assert_eq!(mask("Authorization: OAuth y0_AgAAAAAbcdefgh123"), "Authorization: OAuth ***");
+    assert_eq!(mask("токен y0_AgAAAAAbcdefgh123, дальше"), "токен y0_***, дальше");
+    assert_eq!(mask("Bearer abcdefgh12345678"), "Bearer ***");
+    // обычный текст и короткие значения не трогаем
+    for plain in ["OAuth вход не удался", "OAuth authorization failed", "token=None", "сеть: таймаут", "PANIC боль (src/x.rs:1)", ""] {
+      assert_eq!(mask(plain), plain);
+    }
+  }
 
   #[test]
   fn server_body_has_caption_name_and_log() {
@@ -386,10 +435,10 @@ mod tests {
     assert!(tail.len() <= 200 && tail.ends_with("строка 999"), "конец журнала на месте");
     assert!(tail.starts_with("строка "), "обрезано по началу строки: {tail:?}");
     assert_eq!(log_tail(b"short", 200), "short");
+    assert_eq!(log_tail(format!("{}\n", "a".repeat(300)).as_bytes(), 100).len(), 100, "одна длинная строка — не пусто");
     // обрезка не рвёт букву посреди байтов
     assert!(log_tail("я".repeat(300).as_bytes(), 101).chars().all(|c| c == 'я'));
   }
-  use super::*;
 
   #[test]
   fn caption_has_version_style_and_queue() {

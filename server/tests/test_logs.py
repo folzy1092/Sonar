@@ -1,9 +1,9 @@
 import asyncio
 import sqlite3
 import zipfile
+from types import SimpleNamespace
 
 import pytest
-from types import SimpleNamespace
 
 from sonar.logs import ERROR_TOPIC, TOPIC, LogGroup
 
