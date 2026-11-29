@@ -174,5 +174,6 @@ def test_api_page_of_site_is_served_but_api_stays_api(con, tmp_path):
     app = create_app(con, Settings(data_dir=tmp_path / "data"), site=site, updater=FakeUpdater())
     client = TestClient(app)
     assert "<h1>API</h1>" in client.get("/api/").text
+    assert client.get("/api", follow_redirects=False).headers["location"] == "/api/"
     assert client.get("/api/health").status_code == 200
     assert client.get("/api/nope").json()["error"]["code"]

@@ -9,17 +9,22 @@ export const getStaticPaths = langPaths
 const lang = langParam(Astro.params.lang)
 const { t } = useT(lang)
 
-const curl = 'curl -H "Authorization: Bearer snr_ваш_ключ" https://try-sonar.ru/api/oauth/now'
+const curl = 'curl -H "Authorization: Bearer snr_YOUR_KEY" https://try-sonar.ru/api/oauth/now'
 const sample = `{
   "is_playing": true,
   "position_ms": 61000,
   "state": "playing",
   "track": {
-    "artist": "Исполнитель",
-    "title": "Название трека",
+    "artist": "Artist",
+    "context": "favorites",
     "cover_art": "https://…/cover.jpg",
+    "duration": 183,
     "duration_ms": 183000,
+    "id": "2296053116",
+    "is_playing": true,
+    "position_ms": 61000,
     "source": "soundcloud",
+    "title": "Track title",
     "track_id": "2296053116",
     "updated_at": 1800000000000
   },
@@ -58,7 +63,7 @@ const fields = [
     </dl>
 
     <h2>{t('Лимиты')}</h2>
-    <p>{t('Состояние приходит с устройства раз в несколько секунд — чаще раза в 5 секунд спрашивать незачем. Ответ не кэшируется. Нет ключа или он неверный — 401.')}</p>
+    <p>{t('Состояние приходит с устройства раз в несколько секунд — чаще раза в 5 секунд спрашивать незачем. Ответ не кэшируется. Предел — 300 запросов в минуту с одного IP на весь API, дальше 429 с заголовком Retry-After. Нет ключа или он неверный — 401.')}</p>
   </article>
 </Base>
 

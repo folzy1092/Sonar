@@ -495,9 +495,9 @@ const en: Dict = {
   "Ключ можно передать и параметром: ?token=snr_… — как у Dotify.": "You can also pass the key as a parameter: ?token=snr_… — like Dotify.",
   "Ответ": "Response",
   "Лимиты": "Limits",
-  "Состояние приходит с устройства раз в несколько секунд — чаще раза в 5 секунд спрашивать незачем. Ответ не кэшируется. Нет ключа или он неверный — 401.": "The device sends its state every few seconds — no point asking more often than every 5 seconds. The response isn’t cached. No key or a wrong one — 401.",
   "Хостингу Velt — на нём работают сайт, сервер и обновления приложения; он хранит данные сервера и видит IP-адрес, как любой хостинг.": "Velt hosting — the site, the server and app updates run on it; it stores the server’s data and sees your IP address, like any host.",
   "Сайт не ставит cookie, не подключает аналитику, счётчики и чужие шрифты — поэтому баннера cookie здесь нет. Язык и выбранный тариф хранятся только в адресе страницы. Блок «Скачать» и страница статуса спрашивают номер версии и состояние сервисов у нашего же сервера — больше сайт никуда не обращается.": "The site sets no cookies and loads no analytics, counters or third-party fonts — that’s why there’s no cookie banner. Your language and chosen plan live only in the page address. The “Download” block and the status page ask our own server for the latest version and the state of services — the site talks to nothing else.",
+  "Состояние приходит с устройства раз в несколько секунд — чаще раза в 5 секунд спрашивать незачем. Ответ не кэшируется. Предел — 300 запросов в минуту с одного IP на весь API, дальше 429 с заголовком Retry-After. Нет ключа или он неверный — 401.": "The device sends its state every few seconds — no point asking more often than every 5 seconds. The response isn’t cached. The limit is 300 requests a minute per IP across the whole API, then 429 with a Retry-After header. No key or a wrong one — 401.",
 }
 
 export default en

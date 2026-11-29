@@ -63,6 +63,9 @@ export async function coverInfo(url: string): Promise<CoverInfo | null> {
   return info
 }
 
+/** Сколько ждать цвет новой обложки, прежде чем уйти в нейтральную. */
+const NEUTRAL_AFTER_MS = 180
+
 /** Цвет этой обложки ещё не считали (PACK_1 §7а): тема сразу уходит в нейтральную, а не держит цвет прошлого трека,
  *  пока картинка качается и считается. */
 export function coverPending(cover: boolean, url: string | null, known: (u: string) => boolean = (u) => cache.has(u)): boolean {
@@ -297,10 +300,20 @@ class Theme {
     return mode === 'light' || (mode === 'system' && this.systemLight)
   }
 
-  private async apply(input: ApplyInput) {
-    // трек сменился, цвет новой обложки ещё не готов — сразу нейтральная (переходы цветов плавные, tokens.css),
-    // а не застревание на прошлом треке на всё время загрузки картинки
-    if (coverPending(input.cover, input.url)) await this.apply({ ...input, url: null })
+  private req = 0
+
+  private async apply(input: ApplyInput, nested = false) {
+    // трек сменился, цвет новой обложки не готов за 180 мс — нейтральная (переходы цветов плавные, tokens.css), а не
+    // застревание на прошлом треке на всё время загрузки картинки; быстрая обложка — без серого «пульса»
+    const ticket = nested ? this.req : ++this.req
+    if (!nested && coverPending(input.cover, input.url)) {
+      const ready = await Promise.race([
+        coverInfo(input.url!).then(() => true),
+        new Promise<boolean>((r) => setTimeout(() => r(false), NEUTRAL_AFTER_MS)),
+      ])
+      if (ticket !== this.req) return
+      if (!ready) await this.apply({ ...input, url: null }, true)
+    }
     const { cover, url, preset, surface, light, glass, strength, tint } = input
     const my = ++this.seq
     const p = PRESETS.find((x) => x.id === preset) ?? PRESETS[0]

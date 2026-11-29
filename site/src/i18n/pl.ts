@@ -495,9 +495,9 @@ const pl: Dict = {
   "Ключ можно передать и параметром: ?token=snr_… — как у Dotify.": "Klucz można też przekazać parametrem: ?token=snr_… — jak w Dotify.",
   "Ответ": "Odpowiedź",
   "Лимиты": "Limity",
-  "Состояние приходит с устройства раз в несколько секунд — чаще раза в 5 секунд спрашивать незачем. Ответ не кэшируется. Нет ключа или он неверный — 401.": "Urządzenie wysyła stan co kilka sekund — nie ma sensu pytać częściej niż co 5 sekund. Odpowiedź nie jest buforowana. Brak klucza lub zły klucz — 401.",
   "Хостингу Velt — на нём работают сайт, сервер и обновления приложения; он хранит данные сервера и видит IP-адрес, как любой хостинг.": "Hostingowi Velt — działa na nim strona, serwer i aktualizacje aplikacji; przechowuje dane serwera i widzi adres IP, jak każdy hosting.",
   "Сайт не ставит cookie, не подключает аналитику, счётчики и чужие шрифты — поэтому баннера cookie здесь нет. Язык и выбранный тариф хранятся только в адресе страницы. Блок «Скачать» и страница статуса спрашивают номер версии и состояние сервисов у нашего же сервера — больше сайт никуда не обращается.": "Strona nie ustawia cookie, nie ładuje analityki, liczników ani cudzych czcionek — dlatego nie ma tu banera cookie. Język i wybrany plan są tylko w adresie strony. Blok „Pobierz” i strona statusu pytają o wersję i stan serwisów nasz własny serwer — poza tym strona z nikim się nie łączy.",
+  "Состояние приходит с устройства раз в несколько секунд — чаще раза в 5 секунд спрашивать незачем. Ответ не кэшируется. Предел — 300 запросов в минуту с одного IP на весь API, дальше 429 с заголовком Retry-After. Нет ключа или он неверный — 401.": "Urządzenie wysyła stan co kilka sekund — nie ma sensu pytać częściej niż co 5 sekund. Odpowiedź nie jest buforowana. Limit to 300 zapytań na minutę z jednego IP na całe API, potem 429 z nagłówkiem Retry-After. Brak klucza lub zły klucz — 401.",
 }
 
 export default pl
