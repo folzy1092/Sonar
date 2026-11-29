@@ -13,7 +13,7 @@ interface Props {
 const { lang } = Astro.props
 const { t } = useT(lang)
 
-const SERVICES: readonly ServiceId[] = ['sc', 'ym', 'yt', 'vk', 'sp']
+const SERVICES: readonly ServiceId[] = ['sc', 'ym', 'yt', 'sp']
 const LOGO_PATH = logoRaw.match(/\sd="([^"]+)"/)?.[1] ?? ''
 const LOGO_VIEWBOX = logoRaw.match(/viewBox="([^"]+)"/)?.[1] ?? '0 0 100 100'
 ---
@@ -26,7 +26,7 @@ const LOGO_VIEWBOX = logoRaw.match(/viewBox="([^"]+)"/)?.[1] ?? '0 0 100 100'
         {t('Вся твоя музыка — в одном плеере')}
       </h1>
       <p class="lead hero__lead" data-reveal style="--i: 2">
-        {t('SoundCloud, Яндекс Музыка, YouTube Music, VK Музыка и Spotify — в одном поиске, а лайки и плейлисты свои: треки из разных сервисов в одном списке.')}
+        {t('SoundCloud, Яндекс Музыка, YouTube Music и Spotify — в одном поиске, а лайки и плейлисты свои: треки из разных сервисов в одном списке.')}
       </p>
 
       <div class="hero__cta" data-reveal style="--i: 3">

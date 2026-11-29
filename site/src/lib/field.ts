@@ -29,6 +29,18 @@ export interface Offset {
 /** Сколько шевелятся точки после касания, с. */
 export const POKE_LIFE = 1.3
 const POKE_SPEED = 420
+/** Больше живых тычков не держим: новый вытесняет самый старый (PACK_1 §6.4 — иначе клики множили работу кадра). */
+export const POKE_MAX = 3
+
+/** Докуда дошла волна тычка к моменту t: дальше точки он ещё не трогает (`play` там вернёт ноль). */
+export function pokeReach(poke: Poke, t: number): number {
+  return Math.max(0, (t - poke.time) * POKE_SPEED)
+}
+
+/** Добавить тычок, оставив не больше `POKE_MAX` самых свежих. */
+export function addPoke(pokes: readonly Poke[], poke: Poke, max = POKE_MAX): Poke[] {
+  return [...pokes, poke].slice(-max)
+}
 const HOLD = 6.5
 const MORPH = 2.5
 const SHAPES = 3

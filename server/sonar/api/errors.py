@@ -28,7 +28,8 @@ def error(status: int, code: str, message: str, headers: dict[str, str] | None =
 
 
 def is_api(path: str) -> bool:
-    return path == PREFIX or path.startswith(PREFIX + "/")
+    """`/api` и `/api/` — страница сайта про ключ API (PACK_1 §4), корня у самого API нет; всё глубже — API."""
+    return path.startswith(PREFIX + "/") and len(path) > len(PREFIX) + 1
 
 
 def install(app: FastAPI) -> None:

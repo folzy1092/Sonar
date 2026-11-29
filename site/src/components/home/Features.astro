@@ -58,7 +58,7 @@ const FEATURES: readonly Feature[] = [
   {
     art: 'import',
     title: t('Импорт по ссылке'),
-    text: t('Ссылка на плейлист Spotify, YouTube Music, VK, Яндекса, SoundCloud или Apple Music — и он уже в Sonar.'),
+    text: t('Ссылка на плейлист Spotify, YouTube Music, Яндекса, SoundCloud или Apple Music — и он уже в Sonar.'),
   },
   {
     art: 'offline',
@@ -177,7 +177,7 @@ const STAT_BARS = [34, 52, 41, 68, 59, 86, 72, 48, 64, 92, 77, 58]
                     <span class="imp__url">open.spotify.com/playlist/…</span>
                   </div>
                   <div class="imp__icons">
-                    {(['sp', 'yt', 'vk', 'ym', 'sc', 'am'] as const).map((id, i) => (
+                    {(['sp', 'yt', 'ym', 'sc', 'am'] as const).map((id, i) => (
                       <span style={`--k: ${i}`}>
                         <ServiceIcon id={id} size={20} />
                       </span>

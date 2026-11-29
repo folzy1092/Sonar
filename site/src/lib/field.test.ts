@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest'
-import { blurMask, drift, makeGrid, orb, play, POKE_LIFE, smooth, value, waves } from './field'
+import { addPoke, blurMask, drift, makeGrid, orb, play, pokeReach, POKE_LIFE, smooth, value, waves } from './field'
 
 describe('поле точек героя', () => {
   test('сетка ровно по центру области', () => {
@@ -58,5 +58,23 @@ describe('поле точек героя', () => {
     expect(out[12]).toBeCloseTo(Math.min(1, (4 / 12) * 1.25))
     expect(out[11]).toBeGreaterThan(0)
     expect(out[0]).toBe(0)
+  })
+})
+
+describe('тычки героя не множат работу кадра (PACK_1 §6.4)', () => {
+  const poke = (time: number) => ({ x: 0, y: 0, time, kind: 0 })
+
+  test('живых не больше трёх — новый вытесняет самый старый', () => {
+    let list = [poke(0)]
+    for (let i = 1; i < 6; i++) list = addPoke(list, poke(i))
+    expect(list.map((p) => p.time)).toEqual([3, 4, 5])
+  })
+
+  test('волна растёт со временем; за её краем тычок точку не трогает', () => {
+    const p = poke(1)
+    expect(pokeReach(p, 1)).toBe(0)
+    const r = pokeReach(p, 1.5)
+    expect(r).toBeGreaterThan(0)
+    expect(play(p, r + 50, 0, 1.5)).toEqual(play(p, 10_000, 0, 1.5))
   })
 })
