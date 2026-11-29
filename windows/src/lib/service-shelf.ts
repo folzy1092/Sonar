@@ -1,0 +1,35 @@
+// Полка плейлистов сервиса в Медиатеке (PACK_1 §7): «грузится» ≠ «пусто». Пустое состояние «Все плейлисты … уже
+// перенесены» — только когда ответ пришёл и после вычета перенесённых пусто; пока ждём — скелет; ошибка — своя строка.
+// Списки кэшируются (память + localStorage): при следующем входе показываем сохранённое сразу и тихо обновляем.
+import type { ServicePlaylist } from './api'
+
+export type ShelfState = 'loading' | 'off' | 'list' | 'empty' | 'error'
+
+export function shelfState(o: { statusKnown: boolean; connected: boolean; loaded: boolean; shown: number; failed: boolean }): ShelfState {
+  if (!o.statusKnown) return 'loading'
+  if (!o.connected) return 'off'
+  if (o.shown > 0) return 'list'
+  if (!o.loaded) return 'loading'
+  return o.failed ? 'error' : 'empty'
+}
+
+const KEY = 'sonar.service_playlists'
+
+/** Сохранённые списки по сервисам (битое или нет хранилища — пусто). */
+export function readCache(storage: Pick<Storage, 'getItem'> | undefined = globalThis.localStorage): Record<string, ServicePlaylist[]> {
+  try {
+    const raw = storage?.getItem(KEY)
+    const v = raw ? JSON.parse(raw) : null
+    return v && typeof v === 'object' && !Array.isArray(v) ? v : {}
+  } catch {
+    return {}
+  }
+}
+
+export function writeCache(lists: Record<string, ServicePlaylist[]>, storage: Pick<Storage, 'setItem'> | undefined = globalThis.localStorage) {
+  try {
+    storage?.setItem(KEY, JSON.stringify(lists))
+  } catch {
+    // нет места или приватный режим — просто без кэша
+  }
+}

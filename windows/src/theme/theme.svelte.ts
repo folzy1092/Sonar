@@ -63,6 +63,12 @@ export async function coverInfo(url: string): Promise<CoverInfo | null> {
   return info
 }
 
+/** Цвет этой обложки ещё не считали (PACK_1 §7а): тема сразу уходит в нейтральную, а не держит цвет прошлого трека,
+ *  пока картинка качается и считается. */
+export function coverPending(cover: boolean, url: string | null, known: (u: string) => boolean = (u) => cache.has(u)): boolean {
+  return cover && !!url && !known(url)
+}
+
 /** Акцентный цвет картинки (кэш в памяти). */
 export async function colorOf(url: string): Promise<RGB | null> {
   return (await coverInfo(url))?.accent ?? null
@@ -291,7 +297,11 @@ class Theme {
     return mode === 'light' || (mode === 'system' && this.systemLight)
   }
 
-  private async apply({ cover, url, preset, surface, light, glass, strength, tint }: ApplyInput) {
+  private async apply(input: ApplyInput) {
+    // трек сменился, цвет новой обложки ещё не готов — сразу нейтральная (переходы цветов плавные, tokens.css),
+    // а не застревание на прошлом треке на всё время загрузки картинки
+    if (coverPending(input.cover, input.url)) await this.apply({ ...input, url: null })
+    const { cover, url, preset, surface, light, glass, strength, tint } = input
     const my = ++this.seq
     const p = PRESETS.find((x) => x.id === preset) ?? PRESETS[0]
     const info = cover && url ? await coverInfo(url) : null

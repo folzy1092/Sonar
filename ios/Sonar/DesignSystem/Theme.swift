@@ -83,6 +83,8 @@ final class ThemeStore {
             setCover(known)
             return
         }
+        // цвет новой обложки ещё считается — сразу нейтральная, а не цвет прошлого трека (PACK_1 §7а, как ПК)
+        setCover(nil)
         task = Task { [weak self] in
             let sample = await Self.sample(of: link)
             guard !Task.isCancelled, let self else { return }
