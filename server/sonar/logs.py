@@ -31,9 +31,10 @@ log = logging.getLogger("sonar.logs")
 
 TOPIC = "Sonar"
 ERROR_TOPIC = f"{TOPIC} · Ошибки"
+REPORT_TOPIC = f"{TOPIC} · Отчёты"
 RETRY_S = 300
 GONE = ("thread not found", "topic_deleted", "topic_id_invalid")
-ICONS = {TOPIC: ("🎵", "🎧", "🎶"), ERROR_TOPIC: ("❗", "‼", "🔥")}
+ICONS = {TOPIC: ("🎵", "🎧", "🎶"), ERROR_TOPIC: ("❗", "‼", "🔥"), REPORT_TOPIC: ("📝", "📄", "📎")}
 BACKUP_EVERY_S = 86400
 BACKUP_HOUR_MSK = 4  # одновременно с бэкапами lengubot и selfbot
 MSK = timezone(timedelta(hours=3))
@@ -129,6 +130,20 @@ class LogGroup:
                 raise
         self._forget(name)
         return await method(chat_id=self.chat_id, message_thread_id=await self.thread(name), **kw)
+
+    # ---- отчёты приложений («Отправить лог», api/reports.py) ----
+
+    async def report(self, caption: str, name: str, body: bytes) -> None:
+        """Журнал ошибок из приложения — файлом в тему отчётов; лог-группы нет — владельцу в личку.
+        Не дошло — исключение: клиент должен узнать и отправить другим путём."""
+        from aiogram.types import BufferedInputFile
+        file = BufferedInputFile(body, filename=name)
+        if self.chat_id:
+            await self._send(REPORT_TOPIC, self.bot.send_document, document=file, caption=caption[:1000])
+        elif self.owner_id:
+            await self.bot.send_document(chat_id=self.owner_id, document=file, caption=caption[:1000])
+        else:
+            raise RuntimeError("некуда слать отчёт: нет ни лог-группы, ни владельца")
 
     # ---- события ----
 

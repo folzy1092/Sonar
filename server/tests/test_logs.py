@@ -1,6 +1,8 @@
 import asyncio
 import sqlite3
 import zipfile
+
+import pytest
 from types import SimpleNamespace
 
 from sonar.logs import ERROR_TOPIC, TOPIC, LogGroup
@@ -94,3 +96,19 @@ def test_backup_slot_is_0400_msk():
     assert last_backup_slot(at(2026, 11, 28, 3, 59, 59)) == at(2026, 11, 27, 4)
     assert last_backup_slot(at(2026, 11, 28, 4)) == at(2026, 11, 28, 4)
     assert last_backup_slot(at(2026, 11, 28, 23)) == at(2026, 11, 28, 4)
+
+
+def test_report_goes_to_reports_topic_or_owner(con):
+    """«Отправить лог» из приложения: файл в тему отчётов; без лог-группы — владельцу; некуда — ошибка клиенту."""
+    class ReportBot(FakeBot):
+        async def send_document(self, chat_id, document, caption, message_thread_id=None, **kw):
+            self.docs.append((chat_id, message_thread_id, document.filename, caption))
+
+    bot = ReportBot()
+    asyncio.run(LogGroup(bot, con, -100, owner_id=7).report("сбой", "sonar.log", b"PANIC"))
+    chat, thread, name, caption = bot.docs[-1]
+    assert chat == -100 and bot.topics[thread] == "Sonar · Отчёты" and (name, caption) == ("sonar.log", "сбой")
+    asyncio.run(LogGroup(bot, con, None, owner_id=7).report("сбой", "sonar.log", b"PANIC"))
+    assert bot.docs[-1][:2] == (7, None)
+    with pytest.raises(RuntimeError):
+        asyncio.run(LogGroup(bot, con, None).report("сбой", "sonar.log", b"PANIC"))

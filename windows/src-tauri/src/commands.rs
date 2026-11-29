@@ -1010,12 +1010,17 @@ pub fn report_pending() -> Option<crate::crashlog::Pending> {
   crate::crashlog::pending()
 }
 
-/// «Отправить лог»: в Telegram ботом отчётов (или в «Загрузки», если бот не вшит в сборку).
+/// «Отправить лог»: через сервер Sonar, не вышло — прямо в Telegram ботом отчётов, не вышло — в «Загрузки».
 #[tauri::command]
 pub async fn report_send(core: State<'_, Arc<Core>>, db: State<'_, Db>, context: Option<crate::crashlog::Context>) -> Res<crate::crashlog::Sent> {
   crate::offline::guard()?;
   let device = db.0.lock().unwrap().device_id().map_err(err)?;
-  let sent = crate::crashlog::send(&core.http(), &device, &context.unwrap_or_default()).await.map_err(err)?;
+  // сначала через сервер Sonar: он пересылает лог ботом, а прямой Telegram у многих закрыт
+  let server = crate::crashlog::Server {
+    base: crate::account::base(&db.0),
+    token: crate::sync::configured(&db.0).map(|(_, token)| token),
+  };
+  let sent = crate::crashlog::send(&core.http(), Some(&server), &device, &context.unwrap_or_default()).await.map_err(err)?;
   if let crate::crashlog::Sent::Saved { path } = &sent {
     // показать файл в Проводнике — его останется переслать
     let _ = std::process::Command::new("explorer").arg(format!("/select,{path}")).spawn();

@@ -1,7 +1,7 @@
 <script lang="ts">
   // Плашка после сбоя (решение владельца 2026-11-16): прошлый запуск упал или ловил ошибки —
   // при открытии справа внизу «Sonar закрылся с ошибкой» и «Отправить лог». Лог уходит в Telegram
-  // ботом отчётов (crashlog.rs); в сборке без бота сохраняется в «Загрузки». Закрывается только кликом.
+  // через сервер Sonar или ботом отчётов (crashlog.rs); не вышло — лог в «Загрузках». Закрывается только кликом.
   import { onMount } from 'svelte'
   import Icon from '../components/Icon.svelte'
   import { pop } from '../lib/motion'
@@ -38,7 +38,8 @@
       // стиль и размер очереди — в подпись отчёта (версию добавляет Rust)
       const r = await api.reportSend({ style: settings.get('appearance.style'), queue: player.tracks.length })
       phase = r.kind === 'telegram' ? 'sent' : 'saved'
-      setTimeout(() => (report = null), 2200)
+      // «отправлено» гаснет само; «сохранён» — нет: человеку ещё пересылать файл, пусть успеет прочитать куда
+      if (phase === 'sent') setTimeout(() => (report = null), 2200)
     } catch (e) {
       error = errorText(e)
       phase = 'error'
@@ -54,24 +55,25 @@
 {#if report}
   <div class="pop" class:lift={updater.popup} role="dialog" aria-label={t('Отчёт об ошибке')} in:pop={{ y: 16, scale: 0.94, duration: 280 }} out:pop={{ y: 16, scale: 0.94, duration: 240 }}>
     <div class="top">
-      <span class="ic" class:ok={phase === 'sent' || phase === 'saved'}>
-        {#key phase === 'sent' || phase === 'saved'}
-          <span class="glyph"><Icon name={phase === 'sent' || phase === 'saved' ? 'check' : 'bolt'} size={18} /></span>
+      <!-- галочка — только когда лог реально ушёл; «сохранён в Загрузки» — это не успех -->
+      <span class="ic" class:ok={phase === 'sent'}>
+        {#key phase === 'sent'}
+          <span class="glyph"><Icon name={phase === 'sent' ? 'check' : 'bolt'} size={18} /></span>
         {/key}
       </span>
       <div class="txt">
         <b>
-          {#if phase === 'sent'}{t('Отправлено, спасибо')}{:else if phase === 'saved'}{t('Лог сохранён')}{:else if report.crashed}{t('Sonar закрылся с ошибкой')}{:else}{t('В прошлый раз были ошибки')}{/if}
+          {#if phase === 'sent'}{t('Отправлено, спасибо')}{:else if phase === 'saved'}{t('Отправить не получилось')}{:else if report.crashed}{t('Sonar закрылся с ошибкой')}{:else}{t('В прошлый раз были ошибки')}{/if}
         </b>
         <small>
           {#if phase === 'sent'}{t('Разберёмся и починим')}
-          {:else if phase === 'saved'}{t('Файл в «Загрузках» — перешли его Folzy')}
+          {:else if phase === 'saved'}{t('Лог лежит в «Загрузках». Перешли файл в бот @SonarMusicApp — кнопка «Баг / Идея»')}
           {:else if phase === 'error'}{error}
           {:else}{t('Отправь лог — так быстрее найдём причину')}{/if}
         </small>
       </div>
-      {#if phase !== 'sent' && phase !== 'saved'}
-        <button class="x" aria-label={t('Закрыть')} onclick={close}><Icon name="x" size={16} /></button>
+      {#if phase !== 'sent'}
+        <button class="x" aria-label={t('Закрыть')} onclick={phase === 'saved' ? () => (report = null) : close}><Icon name="x" size={16} /></button>
       {/if}
     </div>
     {#if report.last && phase !== 'sent' && phase !== 'saved'}
