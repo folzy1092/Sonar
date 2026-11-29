@@ -59,7 +59,9 @@ fn toggle_window<R: Runtime>(app: &AppHandle<R>) {
   let shown = w.is_visible().unwrap_or(false) && !w.is_minimized().unwrap_or(false);
   if shown && w.is_focused().unwrap_or(false) {
     let _ = w.hide();
+    crate::background::sync(&w);
   } else {
+    crate::background::wake(&w);
     let _ = w.unminimize();
     let _ = w.show();
     let _ = w.set_focus();

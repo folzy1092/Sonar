@@ -3,6 +3,7 @@ mod app_icon;
 mod app_open;
 mod artist_graph;
 mod autostart;
+mod background;
 mod blend;
 mod commands;
 mod crashlog;
@@ -129,6 +130,11 @@ pub fn run() {
       if let Ok(Some(v)) = db.setting("system.tray") {
         tray::HIDE_ON_CLOSE.store(v.as_bool().unwrap_or(true), std::sync::atomic::Ordering::Relaxed);
       }
+      // Sonar в фоне: не рисовать и ужать память (background.rs); «Экономия ресурсов → Выключено» — не трогать
+      background::init(background::enabled_from_setting(db.setting("system.power_saving").ok().flatten().as_ref()));
+      if let Some(w) = app.get_webview_window("main") {
+        background::watch(&w);
+      }
       tray::setup(app)?;
       // значок приложения (`appearance.app_icon`): основной уже в exe, другой ставим сразу, до показа окна
       app_icon::apply_saved(app.handle(), db.setting(app_icon::KEY).ok().flatten().as_ref());
@@ -151,7 +157,15 @@ pub fn run() {
         tray::START_HIDDEN.store(true, std::sync::atomic::Ordering::Relaxed);
         if let Some(w) = app.get_webview_window("main") {
           let _ = w.hide();
+          background::sync(&w);
         }
+        // автозапуск в трей: заставка не сообщила о первом кадре за 15 с (у невидимого окна кадров может не быть) —
+        // считаем, что страница готова, и перестаём её рисовать
+        let handle = app.handle().clone();
+        std::thread::spawn(move || {
+          std::thread::sleep(std::time::Duration::from_secs(15));
+          background::painted(handle.get_webview_window("main").as_ref());
+        });
       } else {
         // страховка: заставка не дала знать о первом кадре — всё равно показать окно
         let handle = app.handle().clone();

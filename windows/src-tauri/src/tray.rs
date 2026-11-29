@@ -39,6 +39,8 @@ pub fn show_first(app: &AppHandle) {
 pub fn show_main(app: &AppHandle) {
   FIRST_SHOWN.store(true, Ordering::Relaxed);
   if let Some(w) = app.get_webview_window("main") {
+    // сначала страница снова рисуется, потом окно на экран — иначе первый кадр пустой
+    crate::background::wake(&w);
     let _ = w.unminimize();
     let _ = w.show();
     let _ = w.set_focus();
@@ -93,6 +95,7 @@ pub fn setup(app: &tauri::App) -> tauri::Result<()> {
         api.prevent_close();
         if HIDE_ON_CLOSE.load(Ordering::Relaxed) {
           let _ = win.hide();
+          crate::background::sync(&win);
         } else {
           handle.exit(0);
         }
