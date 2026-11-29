@@ -24,6 +24,7 @@ const SRC_ALLOWED: Record<string, string> = {
   './recap-draw.ts': 'адрес из `proxied`',
   './cover-hash.ts': 'адрес из `proxied`',
   './artist-map/avatars.ts': 'в офлайне не грузит вовсе',
+  './cover-size.ts': 'адрес из `offline.src` — исходная обложка вместо уменьшенной, которой у сервиса нет',
   '../player/player.svelte.ts': 'звук — с локального аудио-сервера',
   '../player/art-field.ts': 'адрес из `proxied` (ArtBackdrop)',
 }

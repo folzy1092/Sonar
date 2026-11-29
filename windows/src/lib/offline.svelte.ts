@@ -1,6 +1,7 @@
 // Офлайн-режим в интерфейсе (`docs/OFFLINE.md`): зеркало флага из Rust (`offline.rs`, событие `offline-changed`)
 // и набор ref'ов, которые играют без сети (`offline_refs`, обновляется по `offline-index-changed` и смене папок).
 // Экраны фильтруют списки через `offline.allows` / `offline.only`; включают и выключают — через настройку.
+import { neededPx } from './cover-size'
 import { api, onLocalFilesChanged, onOfflineChanged, onOfflineIndexChanged, type Track } from './api'
 import { settings } from './settings.svelte'
 import { availableOnly, imageSrc, isAvailable, suggestOnNetwork, uniqueByRef } from './offline-core'
@@ -65,7 +66,9 @@ class Offline {
   }
 
   /** Адрес для `<img src>`: в офлайне чужие картинки — только из кэша на диске, без сети. */
-  src = (url: string | null | undefined): string | undefined => imageSrc(url, this.on, this.port)
+  /** `cssPx` — сторона блока в CSS-пикселях: в сети берём обложку этого размера, а не самую крупную (`cover-size.ts`). */
+  src = (url: string | null | undefined, cssPx = 0): string | undefined =>
+    imageSrc(url, this.on, this.port, cssPx > 0 ? neededPx(cssPx) : 0)
 
   /** Подпись списка в офлайне: «12 из 40 · офлайн». */
   countText(n: number, total: number): string {

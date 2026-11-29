@@ -11,15 +11,20 @@ import { setAnimations } from '../lib/motion'
 import { CUSTOM_PREFIX, fontStack, RADII, WIDE_FONTS } from './look'
 import { AXES, axisKey, CUSTOM_STYLE_PREFIX, DISPLAY_TUNING, matchStyle, newCustom, styleAxes, WDTH_FONTS, type StyleAxes } from './style'
 import { loadCustomFont } from './custom-font'
+import { offline } from '../lib/offline.svelte'
+import { sizedCover } from '../lib/cover-size'
 
 let port: number | null = null
+let portAsk: Promise<number> | null = null
 
 const SURFACE_IDS = { classic: 1, echo: 1, signal: 1, edge: 1, tactile: 1, monolith: 1 }
 
 /** Адрес обложки через локальный сервер (для canvas нужен CORS). */
 export async function proxied(url: string): Promise<string> {
   if (!isTauri) return url
-  port ??= await api.streamPort()
+  // один запрос порта на всех: при запуске обложек десятки, и каждая спрашивала бы порт сама
+  portAsk ??= api.streamPort()
+  port ??= await portAsk
   return `http://127.0.0.1:${port}/cover?u=${encodeURIComponent(url)}`
 }
 
@@ -38,7 +43,9 @@ const SAMPLE = 64
 /** Акцент и светлота картинки (кэш в памяти); не загрузилась — null. */
 export async function coverInfo(url: string): Promise<CoverInfo | null> {
   if (cache.has(url)) return cache.get(url)!
-  const src = await proxied(url)
+  // цвет считается по картинке 64×64 — качать и декодировать ради него 500×500 незачем; в офлайне на диске лежит
+  // только исходная
+  const src = await proxied(offline.on ? url : sizedCover(url, 100))
   const info = await new Promise<CoverInfo | null>((resolve) => {
     const img = new Image()
     img.crossOrigin = 'anonymous'

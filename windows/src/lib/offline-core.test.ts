@@ -59,6 +59,9 @@ describe('офлайн: картинки', () => {
 
   test('в сети адрес не трогаем', () => {
     expect(imageSrc(cdn, false, 4242)).toBe(cdn)
+    // в сети — под размер блока, в офлайне — исходная (она и лежит на диске)
+    expect(imageSrc('https://i1.sndcdn.com/a-t500x500.jpg', false, 4242, 46)).toBe('https://i1.sndcdn.com/a-large.jpg')
+    expect(imageSrc('https://i1.sndcdn.com/a-t500x500.jpg', true, 4242, 46)).toBe(`http://127.0.0.1:4242/cover?u=${encodeURIComponent('https://i1.sndcdn.com/a-t500x500.jpg')}`)
   })
 
   test('в офлайне чужой адрес идёт через локальный /cover', () => {

@@ -9,6 +9,8 @@ interface TrackLike {
 }
 
 /** Трек играет без сети. Режим выключен — играет всё. */
+import { sizedCover } from './cover-size'
+
 export function isAvailable(ref: string, on: boolean, refs: ReadonlySet<string>): boolean {
   return !on || refs.has(ref)
 }
@@ -63,11 +65,12 @@ const LOCAL_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]'])
  * Адрес картинки для `<img>`: в офлайне чужой адрес (CDN обложек, аватары) уходит на локальный `/cover`
  * (`stream.rs`) — он отдаёт файл из кэша на диске, а без кэша отвечает ошибкой, не выходя в сеть.
  * Порт ещё не известен — `undefined`: картинки нет, запроса тоже. Локальное, `data:`, `blob:` и ресурсы
- * сборки — как есть.
+ * сборки — как есть. `px` — сколько пикселей картинки нужно блоку (0 — исходная).
  */
-export function imageSrc(url: string | null | undefined, on: boolean, port: number | null): string | undefined {
+export function imageSrc(url: string | null | undefined, on: boolean, port: number | null, px = 0): string | undefined {
   if (!url) return undefined
-  if (!on) return url
+  // в сети — обложка под размер блока (`cover-size.ts`); в офлайне на диске лежит исходная, её и берём
+  if (!on) return px > 0 ? sizedCover(url, px) : url
   let parsed: URL
   try {
     parsed = new URL(url)

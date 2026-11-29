@@ -3,6 +3,7 @@
   import { formatTime, player } from './player.svelte'
   import { settings } from '../lib/settings.svelte'
   import { t } from '../lib/i18n.svelte'
+  import { progressStepper, watchWidth } from '../lib/progress-step'
 
   interface Props {
     times?: boolean
@@ -33,8 +34,21 @@
     })
   })
 
+  // заливку пишем в DOM, только когда она сдвинулась на полпикселя (`progressStepper`): от `--fill` зависят стили
+  // всех столбиков «волны», а позиция приходит каждый кадр
+  let boxWidth = 0
+  let step = progressStepper(() => boxWidth)
+  $effect(() => {
+    if (!box) return
+    const size = watchWidth(box)
+    boxWidth = 0
+    step = progressStepper(size.width)
+    return size.stop
+  })
   const paint = (ms: number) => {
-    const v = `${duration ? Math.min(100, (ms / duration) * 100) : 0}%`
+    const p = step(duration ? ms / duration : 0)
+    if (p === null) return
+    const v = `${p * 100}%`
     input?.style.setProperty('--fill', v)
     box?.style.setProperty('--fill', v)
   }
