@@ -245,7 +245,6 @@ function show(root: HTMLElement, s: Strings, data: ShareData): void {
 
   // кто поделился (если вошёл в аккаунт); аватара до сервера нет — первая буква ника
   if (data.by) {
-    $(root, '[data-eyebrow]')!.hidden = true
     $(root, '[data-by-av]')!.textContent = data.by[0]
     $(root, '[data-by-text]')!.textContent = s.by.replace('{nick}', `@${data.by}`)
     $(root, '[data-by]')!.hidden = false

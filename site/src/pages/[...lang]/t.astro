@@ -64,7 +64,6 @@ const strings = {
         </div>
         <div class="meta">
           <p class="eyebrow" data-eyebrow>{t('Трек в Sonar')}</p>
-          <p class="by" data-by hidden><span class="by__av" data-by-av aria-hidden="true"></span><span data-by-text></span></p>
           <h1 class="title" data-title></h1>
           <p class="artist" data-artist></p>
           <p class="dur muted" data-dur></p>
@@ -120,18 +119,21 @@ const strings = {
             LINK_ORDER.map((s) => (
               <li data-service={s}>
                 <a class="link" href="#" target="_blank" rel="noopener noreferrer">
-                  <ServiceIcon id={s} size={32} />
-                  <span class="link__text">
-                    <span class="link__name">{t(SERVICE_NAMES[s])}</span>
-                    <span class="link__kind fine muted" data-kind />
-                  </span>
-                  <Icon name="mc:arrow-right-up-line" size={18} class="link__arrow" />
+                  <ServiceIcon id={s} size={22} />
+                  <span class="link__name">{t(SERVICE_NAMES[s])}</span>
+                  <span class="link__kind" data-kind hidden />
+                  <Icon name="mc:arrow-right-up-line" size={16} class="link__arrow link__arrow--direct" />
+                  <Icon name="mc:search-line" size={15} class="link__arrow link__arrow--search" />
                 </a>
               </li>
             ))
           }
         </ul>
+        <p class="fine muted where__hint">{t('Стрелка — трек открывается сразу, лупа — поиск в сервисе.')}</p>
       </section>
+
+      <!-- кто поделился — тихо внизу, а не над названием (PACK_1 §2 п. 3) -->
+      <p class="by" data-by hidden><span class="by__av" data-by-av aria-hidden="true"></span><span data-by-text></span></p>
 
       <section class="app card" data-reveal>
         <div class="app__text">
@@ -209,7 +211,7 @@ const strings = {
   .title { font-size: clamp(28px, 5vw, 52px); line-height: 1.05; overflow-wrap: anywhere; }
   .artist { font-size: clamp(17px, 2vw, 21px); color: var(--text-2); overflow-wrap: anywhere; }
   .dur { font-variant-numeric: tabular-nums; }
-  .by { display: flex; align-items: center; gap: 8px; color: var(--text-2); font-size: 14px; }
+  .by { display: flex; align-items: center; justify-content: center; gap: 8px; margin: 8px 0 0; color: var(--text-3); font-size: 13px; }
   .by__av {
     width: 24px;
     height: 24px;
@@ -290,26 +292,32 @@ const strings = {
   .credit { margin-top: 14px; }
 
   .where { display: grid; gap: 14px; }
-  .links { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 10px; }
+  /* сервисы — одним рядом кнопок со значками (переносится на узком экране) */
+  .links { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 8px; }
   .link {
-    display: flex;
+    display: inline-flex;
     align-items: center;
-    gap: 14px;
-    padding: 14px 16px;
-    border-radius: var(--r-lg);
+    gap: 8px;
+    height: 44px;
+    padding: 0 14px 0 10px;
+    border-radius: 999px;
     background: var(--surface-0);
     border: 1px solid var(--border);
-    color: var(--text);
+    color: var(--text-2);
     text-decoration: none;
-    transition: background-color var(--t) var(--ease), border-color var(--t) var(--ease), transform var(--t-fast) var(--ease);
+    font-size: 15px;
+    transition: background-color var(--t) var(--ease), border-color var(--t) var(--ease), color var(--t) var(--ease), transform var(--t-fast) var(--ease);
   }
-  .link:hover { background: var(--surface-1); border-color: var(--border-strong); }
-  .link:active { transform: scale(0.98); }
-  .link__text { display: grid; flex: 1; min-width: 0; }
-  .link__name { font-weight: 600; }
+  .link:hover { background: var(--surface-1); border-color: var(--border-strong); color: var(--text); }
+  .link:active { transform: scale(0.97); }
+  .link__name { font-weight: 600; white-space: nowrap; }
   .link :global(.link__arrow) { color: var(--text-3); transition: transform var(--t) var(--ease), color var(--t) var(--ease); }
-  .link:hover :global(.link__arrow) { color: var(--text); transform: translate(2px, -2px); }
-  .links :global(li.is-direct) .link { border-color: var(--border-strong); }
+  .link :global(.link__arrow--direct) { display: none; }
+  .links :global(li.is-direct) .link { border-color: var(--border-strong); color: var(--text); }
+  .links :global(li.is-direct) .link :global(.link__arrow--direct) { display: inline-block; }
+  .links :global(li.is-direct) .link :global(.link__arrow--search) { display: none; }
+  .link:hover :global(.link__arrow--direct) { color: var(--text); transform: translate(2px, -2px); }
+  .where__hint { margin: 0; }
 
   .app { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 18px; }
   .app__text { display: grid; gap: 6px; max-width: 48ch; }
