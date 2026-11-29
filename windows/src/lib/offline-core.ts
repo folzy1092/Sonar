@@ -1,6 +1,8 @@
 // Офлайн-режим (`docs/OFFLINE.md`): чистые помощники для экранов и плеера — без Tauri, проверяются тестами.
 // Что доступно, знает Rust (`offline_refs`: кэш треков, локальные файлы, двойники из кэша); здесь только фильтры.
 
+import { sizedCover } from './cover-size'
+
 interface TrackLike {
   ref: string
   title: string
@@ -9,8 +11,6 @@ interface TrackLike {
 }
 
 /** Трек играет без сети. Режим выключен — играет всё. */
-import { sizedCover } from './cover-size'
-
 export function isAvailable(ref: string, on: boolean, refs: ReadonlySet<string>): boolean {
   return !on || refs.has(ref)
 }

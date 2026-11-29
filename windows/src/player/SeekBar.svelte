@@ -36,12 +36,10 @@
 
   // заливку пишем в DOM, только когда она сдвинулась на полпикселя (`progressStepper`): от `--fill` зависят стили
   // всех столбиков «волны», а позиция приходит каждый кадр
-  let boxWidth = 0
-  let step = progressStepper(() => boxWidth)
+  let step = progressStepper(() => 0)
   $effect(() => {
     if (!box) return
     const size = watchWidth(box)
-    boxWidth = 0
     step = progressStepper(size.width)
     return size.stop
   })
