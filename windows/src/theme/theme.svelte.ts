@@ -11,8 +11,6 @@ import { setAnimations } from '../lib/motion'
 import { CUSTOM_PREFIX, fontStack, RADII, WIDE_FONTS } from './look'
 import { AXES, axisKey, CUSTOM_STYLE_PREFIX, DISPLAY_TUNING, matchStyle, newCustom, styleAxes, WDTH_FONTS, type StyleAxes } from './style'
 import { loadCustomFont } from './custom-font'
-import { offline } from '../lib/offline.svelte'
-import { sizedCover } from '../lib/cover-size'
 
 let port: number | null = null
 let portAsk: Promise<number> | null = null
@@ -43,9 +41,9 @@ const SAMPLE = 64
 /** Акцент и светлота картинки (кэш в памяти); не загрузилась — null. */
 export async function coverInfo(url: string): Promise<CoverInfo | null> {
   if (cache.has(url)) return cache.get(url)!
-  // цвет считается по картинке 64×64 — качать и декодировать ради него 500×500 незачем; в офлайне на диске лежит
-  // только исходная
-  const src = await proxied(offline.on ? url : sizedCover(url, 100))
+  // именно исходная ссылка: этот запрос через локальный `/cover` заодно кладёт обложку в кэш на диске, и в
+  // офлайне списки, мини-плеер и тема берут её оттуда (`offline.src`). Уменьшенная оставила бы офлайн без обложек
+  const src = await proxied(url)
   const info = await new Promise<CoverInfo | null>((resolve) => {
     const img = new Image()
     img.crossOrigin = 'anonymous'
