@@ -30,6 +30,8 @@
   import { saveExport } from '../lib/export-save'
   import { downloads } from '../lib/downloads.svelte'
   import { pins } from '../lib/pins.svelte'
+  import { saveCover } from '../lib/cover-save'
+  import { offline } from '../lib/offline.svelte'
 
   const W = 260
   let el: HTMLElement | undefined = $state()
@@ -399,6 +401,13 @@
         </button>
         {@render item('cloudDown', t('Скачать плейлист'), () => withOwn((list) => downloads.download(list)))}
         {@render pinEntry(own.id, () => pins.toggleOwn(own))}
+        {#if own.covers[0]?.startsWith('https://') && !offline.on}
+          {@const cover = own.covers[0]}
+          {@render item('photo', t('Скачать обложку'), () => {
+            playlistMenu.close()
+            void saveCover(cover, own.name)
+          })}
+        {/if}
         {@render exportEntry()}
         <hr />
         {@render item(own.hidden ? 'eye' : 'eyeOff', own.hidden ? t('Показать плейлист') : t('Скрыть плейлист'), toggleHidden)}
@@ -458,6 +467,13 @@
         {@render item('cloudDown', t('Скачать плейлист'), () => withTracks((list) => downloads.download(list)))}
         {#if pins.canPin(p.ref)}
           {@render pinEntry(p.ref, () => pins.toggle({ ref: p.ref, title: p.title, cover: p.cover_url }))}
+        {/if}
+        {#if p.cover_url?.startsWith('https://') && !offline.on}
+          {@const cover = p.cover_url}
+          {@render item('photo', t('Скачать обложку'), () => {
+            playlistMenu.close()
+            void saveCover(cover, p.title)
+          })}
         {/if}
         {@render exportEntry()}
         {#if webUrl}

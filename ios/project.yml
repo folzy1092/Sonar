@@ -70,6 +70,8 @@ targets:
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
         UIUserInterfaceStyle: Dark
+        # «Скачать обложку» / «Скачать аватар» — только добавить в «Фото» (docs/COVER_SAVE.md)
+        NSPhotoLibraryAddUsageDescription: Sonar сохраняет обложки и аватары исполнителей, которые ты скачиваешь.
         # музыка играет в фоне и на экране блокировки; fetch — фоновая проверка «Новинок исполнителей»
         # (App/ReleaseNotifier.swift, BGAppRefreshTask раз в несколько часов, когда решит iOS)
         UIBackgroundModes:

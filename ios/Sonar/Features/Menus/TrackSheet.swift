@@ -17,6 +17,8 @@ struct TrackSheet: View {
     @State private var addToPlaylist = false
     @State private var showDevices = false
     @State private var showSleep = false
+    /// «Сведение» — из «⋯» играющего трека (в плеере внизу только «Т» и «Звук», IOS_COMPACT Э5).
+    @State private var showBlend = false
     /// «Играть из» — свой лист: двойники ищутся при открытии.
     @State private var showSource = false
     /// «Поделиться»: ищем двойников (≤ 4 с), потом системный лист со ссылкой на сайт.
@@ -77,6 +79,7 @@ struct TrackSheet: View {
                             }
                         }
                         downloadRow
+                        coverRows
                         if canPickSource {
                             SheetMenuRow(icon: .transfer, title: t("Играть из"), subtitle: sourceSubtitle) {
                                 showSource = true
@@ -85,6 +88,9 @@ struct TrackSheet: View {
                         if isCurrent {
                             SheetMenuRow(icon: .computer, title: t("Устройства"), subtitle: t("Выбрать, где играет музыка")) {
                                 showDevices = true
+                            }
+                            SheetMenuRow(icon: .crossfade, title: t("Сведение"), subtitle: t("Сведение и вечеринка")) {
+                                showBlend = true
                             }
                             if settings.bool("player.sleep_button") {
                                 SheetMenuRow(icon: .moon, title: t("Таймер сна"),
@@ -155,6 +161,11 @@ struct TrackSheet: View {
             .presentationDragIndicator(.visible)
             .presentationCornerRadius(30)
             .presentationBackground(Theme.background)
+        }
+        .sheet(isPresented: $showBlend) {
+            BlendSheet()
+                .presentationDetents([.fraction(0.8), .large])
+                .presentationBackground(.ultraThinMaterial)
         }
         .sheet(isPresented: $showSleep) {
             SleepTimerSection()
@@ -331,6 +342,33 @@ struct TrackSheet: View {
             sharing = false
             if let url = data.flatMap({ ShareLinkCodec.url($0, lang: lang) }) { shareItem = ShareItem(url: url) }
         }
+    }
+
+    /// «Скачать обложку» и аватары исполнителей (до трёх) — в «Фото» (`docs/COVER_SAVE.md`); в офлайне — нет.
+    @ViewBuilder
+    private var coverRows: some View {
+        if CoverSaveAction.available(track.coverURL) {
+            SheetMenuRow(icon: .pic, title: t("Скачать обложку"), subtitle: t("В «Фото»")) {
+                let url = track.coverURL
+                saveImage { url }
+            }
+        }
+        if !OfflineFlag.isOn {
+            let artists = Array(track.artists.filter { !$0.ref.isEmpty }.prefix(3))
+            ForEach(artists, id: \.ref) { artist in
+                SheetMenuRow(icon: .user,
+                             title: artists.count > 1 ? t("Скачать аватар: {name}", ["name": artist.name]) : t("Скачать аватар исполнителя"),
+                             subtitle: t("В «Фото»")) {
+                    saveImage { await CoverSaveAction.avatarURL(artist) }
+                }
+            }
+        }
+    }
+
+    private func saveImage(_ url: @escaping @MainActor () async -> String?) {
+        let router = self.router
+        dismiss()
+        CoverSaveAction.run(url) { router.say($0) }
     }
 
     private func done(_ message: String?) {
