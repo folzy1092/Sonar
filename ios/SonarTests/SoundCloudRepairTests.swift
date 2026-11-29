@@ -114,13 +114,6 @@ final class SoundCloudRepairTests: XCTestCase {
             XCTAssertNotEqual(I18n.translate(key, lang: .uk), key)
         }
     }
-}
-
-private extension Result {
-    var failure: Failure? {
-        if case .failure(let error) = self { return error }
-        return nil
-    }
 
     // MARK: - Вход с сервера (IOS_COMPACT Э9)
 
@@ -160,5 +153,13 @@ private extension Result {
         XCTAssertEqual(calls, [], "тот же токен с сервера не пробуем второй раз")
         XCTAssertEqual(out.notes, [SoundCloudRepair.SilentNote.noCookie.rawValue, SoundCloudRepair.journalServerNone])
     }
+}
+
+private extension Result {
+    var failure: Failure? {
+        if case .failure(let error) = self { return error }
+        return nil
+    }
+
 }
 
