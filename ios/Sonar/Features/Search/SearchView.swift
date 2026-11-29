@@ -97,7 +97,7 @@ struct SearchView: View {
                     CircleButton(icon: .link, label: "Вставить ссылку") { pasteLink() }
                 }
             }
-            .padding(.horizontal, Theme.gutter)
+            .padding(.horizontal, Sp.gutter)
             .padding(.top, 8)
 
             suggestionChip
@@ -124,9 +124,9 @@ struct SearchView: View {
                         results
                     }
                 }
-                .padding(.horizontal, Theme.gutter)
+                .padding(.horizontal, Sp.gutter)
                 .padding(.top, 10)
-                .padding(.bottom, 170)
+                .padding(.bottom, BottomChrome.rootListInset)
             }
             .scrollIndicators(.hidden)
             .scrollDismissesKeyboard(.immediately)
@@ -162,7 +162,7 @@ struct SearchView: View {
         HStack(spacing: 12) {
             SonarIcon(.search, size: 22).foregroundStyle(Theme.text)
             TextField("Поиск", text: $query)
-                .font(.system(size: 18))
+                .sonarFont(.body)
                 .foregroundStyle(Theme.text)
                 .focused($focused)
                 .submitLabel(.search)
@@ -207,7 +207,7 @@ struct SearchView: View {
                         .truncationMode(.head)
                     Text("↗").foregroundStyle(Theme.textSecondary)
                 }
-                .font(.system(size: 16, weight: .medium))
+                .sonarFont(.body, weight: .medium)
                 .padding(.horizontal, 16)
                 .frame(height: 36)
                 .background(Theme.raised.opacity(0.7), in: Capsule())
@@ -215,7 +215,7 @@ struct SearchView: View {
             .buttonStyle(PressableStyle(scale: 0.95))
             .accessibilityLabel(t("Дописать: {text}", ["text": suggestion.full]))
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, Theme.gutter)
+            .padding(.horizontal, Sp.gutter)
             .padding(.top, 10)
             .transition(.opacity.combined(with: .move(edge: .top)))
         }
@@ -235,7 +235,7 @@ struct SearchView: View {
                         kind = item
                     } label: {
                         Text(item.rawValue)
-                            .font(.system(size: 17, weight: .medium))
+                            .sonarFont(.body, weight: .medium)
                             .foregroundStyle(kind == item ? Theme.background : Theme.text)
                             .padding(.horizontal, 20)
                             .frame(height: 40)
@@ -250,7 +250,7 @@ struct SearchView: View {
                     .buttonStyle(PressableStyle(scale: 0.94))
                 }
             }
-            .padding(.horizontal, Theme.gutter)
+            .padding(.horizontal, Sp.gutter)
         }
         .scrollIndicators(.hidden)
     }
@@ -267,11 +267,11 @@ struct SearchView: View {
         } else {
             HStack {
                 Text("Недавнее")
-                    .font(.system(size: 15))
+                    .sonarFont(.small)
                     .foregroundStyle(Theme.textSecondary)
                 Spacer()
                 Button("Очистить") { historyRaw = "" }
-                    .font(.system(size: 15))
+                    .sonarFont(.small)
                     .foregroundStyle(Theme.textSecondary)
             }
             .padding(.bottom, 4)
@@ -279,7 +279,7 @@ struct SearchView: View {
                 HStack(spacing: 18) {
                     SonarIcon(.history, size: 24).foregroundStyle(Theme.textSecondary)
                     Text(item)
-                        .font(.system(size: 17))
+                        .sonarFont(.body)
                         .foregroundStyle(Theme.text)
                         .lineLimit(1)
                     Spacer(minLength: 8)
@@ -359,7 +359,7 @@ struct SearchView: View {
 
     private var nothing: some View {
         Text("Ничего не нашлось")
-            .font(.system(size: 15))
+            .sonarFont(.small)
             .foregroundStyle(Theme.textSecondary)
             .frame(maxWidth: .infinity)
             .padding(.top, 30)
@@ -367,7 +367,7 @@ struct SearchView: View {
 
     private func sectionTitle(_ text: String) -> some View {
         Text(text)
-            .font(.system(size: 24, weight: .semibold))
+            .sonarFont(.sub, weight: .semibold)
             .foregroundStyle(Theme.text)
             .padding(.top, 22)
             .padding(.bottom, 8)
@@ -398,7 +398,7 @@ struct SearchView: View {
                                 CoverImage(url: artist.avatarURL, cornerRadius: 60)
                                     .frame(width: 104, height: 104)
                                 Text(artist.name)
-                                    .font(.system(size: 15, weight: .medium))
+                                    .sonarFont(.small, weight: .medium)
                                     .foregroundStyle(Theme.text)
                                     .lineLimit(1)
                             }
@@ -583,8 +583,8 @@ private struct LinkCard: View {
             HStack(spacing: 14) {
                 CoverImage(url: cover, cornerRadius: 14).frame(width: 64, height: 64)
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(title).font(.system(size: 17, weight: .semibold)).foregroundStyle(Theme.text).lineLimit(1)
-                    Text(subtitle).font(.system(size: 14)).foregroundStyle(Theme.textSecondary).lineLimit(1)
+                    Text(title).sonarFont(.body, weight: .semibold).foregroundStyle(Theme.text).lineLimit(1)
+                    Text(subtitle).sonarFont(.small).foregroundStyle(Theme.textSecondary).lineLimit(1)
                 }
                 Spacer()
                 SonarIcon(.chevronRight, size: 20).foregroundStyle(Theme.textSecondary)

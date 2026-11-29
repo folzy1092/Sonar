@@ -25,7 +25,7 @@ struct HomeView: View {
                 header
                 SonarField(active: active && !showModes, playing: myWavePlaying && !offline.isOn, color: Theme.accent)
                     .frame(height: 290)
-                    .padding(.horizontal, -Theme.gutter)
+                    .padding(.horizontal, -Sp.gutter)
                     .padding(.top, 4)
                 if offline.isOn {
                     // офлайн: без Sonar Mix, подборок и релизов — только то, что играет без сети
@@ -37,8 +37,8 @@ struct HomeView: View {
                         .transition(.opacity)
                 }
             }
-            .padding(.horizontal, Theme.gutter)
-            .padding(.bottom, 170)
+            .padding(.horizontal, Sp.gutter)
+            .padding(.bottom, BottomChrome.rootListInset)
         }
         .scrollIndicators(.hidden)
         .scrollPosition($scroll)
@@ -115,12 +115,12 @@ struct HomeView: View {
         HStack(alignment: .center, spacing: 12) {
             VStack(alignment: .leading, spacing: 6) {
                 Text("Sonar Mix")
-                    .font(.system(size: 42, weight: .black).width(.expanded))
+                    .sonarFont(.display, weight: .black)
                     .foregroundStyle(Theme.text)
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)
                 Text(Self.question(Date()))
-                    .font(.system(size: 17))
+                    .sonarFont(.body)
                     .foregroundStyle(Theme.textSecondary)
                     .lineSpacing(2)
                 if engine.waveMode != .own {
@@ -128,7 +128,7 @@ struct HomeView: View {
                         HStack(spacing: 6) {
                             SonarIcon(WaveModeSheet.icon(engine.waveMode), filled: true, size: 15)
                             Text(t(engine.waveMode.title))
-                                .font(.system(size: 14, weight: .semibold))
+                                .sonarFont(.small, weight: .semibold)
                         }
                         .foregroundStyle(Theme.accent)
                         .padding(.horizontal, 12)
@@ -245,7 +245,7 @@ struct HomeView: View {
         if !feed.releases.isEmpty {
             VStack(alignment: .leading, spacing: 14) {
                 Text("Релизы")
-                    .font(.system(size: 30, weight: .semibold))
+                    .sonarFont(.sub, weight: .semibold)
                     .foregroundStyle(Theme.text)
                 ScrollView(.horizontal) {
                     HStack(alignment: .top, spacing: 16) {
@@ -282,11 +282,11 @@ struct MosaicCard: View {
                     .frame(width: Self.side, height: Self.side)
                     .padding(.bottom, 8)
                 Text(title)
-                    .font(.system(size: 19, weight: .heavy).width(.expanded))
+                    .sonarFont(.sub, weight: .heavy)
                     .foregroundStyle(Theme.text)
                     .lineLimit(1)
                 Text(subtitle)
-                    .font(.system(size: 15))
+                    .sonarFont(.small)
                     .foregroundStyle(Theme.textSecondary)
                     .lineLimit(1)
             }
@@ -326,7 +326,7 @@ struct HintCard: View {
             SonarIcon(icon, filled: true, size: 26)
                 .foregroundStyle(Theme.accent)
             Text(text)
-                .font(.system(size: 15))
+                .sonarFont(.small)
                 .foregroundStyle(Theme.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
@@ -354,7 +354,7 @@ struct RecentPager: View {
                 Button(action: openAll) {
                     HStack(spacing: 8) {
                         Text("Недавнее")
-                            .font(.system(size: 30, weight: .semibold))
+                            .sonarFont(.sub, weight: .semibold)
                         SonarIcon(.chevronRight, size: 22)
                             .foregroundStyle(Theme.textSecondary)
                     }
@@ -378,7 +378,7 @@ struct RecentPager: View {
                             }
                             Spacer(minLength: 0)
                         }
-                        .padding(.horizontal, Theme.gutter)
+                        .padding(.horizontal, Sp.gutter)
                         .containerRelativeFrame(.horizontal)
                         .id(index)
                     }
@@ -388,7 +388,7 @@ struct RecentPager: View {
             .scrollIndicators(.hidden)
             .scrollTargetBehavior(.paging)
             .scrollPosition(id: $page)
-            .padding(.horizontal, -Theme.gutter)
+            .padding(.horizontal, -Sp.gutter)
         }
     }
 }
@@ -422,11 +422,11 @@ struct ReleaseCard: View {
                     .frame(width: MosaicCard.side, height: MosaicCard.side)
                     .padding(.bottom, 6)
                 Text(album.title)
-                    .font(.system(size: 16, weight: .semibold))
+                    .sonarFont(.body, weight: .semibold)
                     .foregroundStyle(Theme.text)
                     .lineLimit(1)
                 Text(album.artist)
-                    .font(.system(size: 14))
+                    .sonarFont(.small)
                     .foregroundStyle(Theme.textSecondary)
                     .lineLimit(1)
             }

@@ -17,7 +17,7 @@ struct PlayerSettingsPage<Content: View>: View {
                 HStack(spacing: 12) {
                     CircleButton(icon: .back, label: "Назад") { dismiss() }
                     Text(title)
-                        .font(.system(size: 19, weight: .semibold))
+                        .sonarFont(.sub, weight: .semibold)
                         .foregroundStyle(Theme.textSecondary)
                         .frame(maxWidth: .infinity)
                         .frame(height: 52)
@@ -27,7 +27,7 @@ struct PlayerSettingsPage<Content: View>: View {
                 content
             }
             .padding(.horizontal, Theme.gutter)
-            .padding(.bottom, 170)
+            .padding(.bottom, BottomChrome.rootListInset)
         }
         .scrollIndicators(.hidden)
         .background(Theme.background.ignoresSafeArea())
@@ -45,7 +45,7 @@ struct PlayerCard<Content: View>: View {
         VStack(alignment: .leading, spacing: 8) {
             if let title {
                 Text(title)
-                    .font(.system(size: 14, weight: .medium))
+                    .sonarFont(.small, weight: .medium)
                     .foregroundStyle(Theme.textSecondary)
                     .padding(.leading, 6)
             }
@@ -56,7 +56,7 @@ struct PlayerCard<Content: View>: View {
             .background(Theme.raised.opacity(0.6), in: RoundedRectangle(cornerRadius: 26, style: .continuous))
             if let footer {
                 Text(footer)
-                    .font(.system(size: 13))
+                    .sonarFont(.meta)
                     .foregroundStyle(Theme.textTertiary)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal, 6)
@@ -83,11 +83,11 @@ struct PlayerToggleRow: View {
                     .frame(width: 30)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(title)
-                        .font(.system(size: 17))
+                        .sonarFont(.body)
                         .foregroundStyle(Theme.text)
                     if let subtitle {
                         Text(subtitle)
-                            .font(.system(size: 13))
+                            .sonarFont(.meta)
                             .foregroundStyle(Theme.textSecondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
@@ -113,10 +113,10 @@ struct PlayerPickRow: View {
             HStack(spacing: 14) {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(title)
-                        .font(.system(size: 17))
+                        .sonarFont(.body)
                         .foregroundStyle(Theme.text)
                     Text(value)
-                        .font(.system(size: 15))
+                        .sonarFont(.small)
                         .foregroundStyle(Theme.textSecondary)
                         .lineLimit(1)
                         .contentTransition(.opacity)
@@ -165,7 +165,7 @@ struct ChoiceSheet: View {
         VStack(alignment: .leading, spacing: 14) {
             if let title {
                 Text(title)
-                    .font(.system(size: 20, weight: .semibold))
+                    .sonarFont(.sub, weight: .semibold)
                     .foregroundStyle(Theme.text)
                     .padding(.horizontal, 8)
             }
@@ -200,11 +200,11 @@ struct ChoiceSheet: View {
                     .frame(width: 34)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(item.title)
-                        .font(.system(size: 18, weight: .medium))
+                        .sonarFont(.body, weight: .medium)
                         .foregroundStyle(Theme.text)
                     if let subtitle = item.subtitle {
                         Text(subtitle)
-                            .font(.system(size: 14))
+                            .sonarFont(.small)
                             .foregroundStyle(Theme.textSecondary)
                             .lineLimit(2)
                     }
@@ -256,12 +256,12 @@ struct ChoiceTiles: View {
                     VStack(spacing: 8) {
                         SonarIcon(item.icon, filled: on, size: 28)
                         Text(item.title)
-                            .font(.system(size: 15, weight: .semibold))
+                            .sonarFont(.small, weight: .semibold)
                             .lineLimit(1)
                             .minimumScaleFactor(0.75)
                         if let subtitle = item.subtitle {
                             Text(subtitle)
-                                .font(.system(size: 12))
+                                .sonarFont(.meta)
                                 .foregroundStyle(Theme.textSecondary)
                                 .lineLimit(1)
                                 .minimumScaleFactor(0.7)
