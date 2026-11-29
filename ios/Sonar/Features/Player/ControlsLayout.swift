@@ -1,10 +1,10 @@
 import CoreGraphics
 
-/// Размеры ряда кнопок полного плеера. С открытым текстом песни ряд компактный: капсула ⟲ ⏮ ▶ ⏭ ⤨ мельче,
-/// а по бокам — круглые кнопки: слева ♥ (в Любимые), справа T (закрыть текст). Должно влезать и на iPhone SE
-/// (ширина 375 минус поля плеера 2 × 18).
+/// Размеры ряда кнопок полного плеера (IOS_COMPACT Э5: без капсулы-подложки, ⤮ 44 · ⏮ 56 · ⏯ 72 · ⏭ 56 · 🔁 44).
+/// С открытым текстом песни ряд компактный и мельче, а по бокам — круглые кнопки: слева ♥ (в Любимые), справа T
+/// (закрыть текст). Должно влезать и на iPhone SE: обычный ряд — в 375 минус поля 2 × 28, компактный (текст) — 2 × 18.
 struct PlayerControlsLayout: Equatable {
-    /// Высота капсулы.
+    /// Высота ряда.
     let rowHeight: CGFloat
     /// Сторона кнопки «Играть».
     let playSide: CGFloat
@@ -19,10 +19,10 @@ struct PlayerControlsLayout: Equatable {
     /// Зазор между капсулой и боковыми кнопками.
     let gap: CGFloat
 
-    static let regular = PlayerControlsLayout(rowHeight: 88, playSide: 72, skipIcon: 30, toggleIcon: 26,
-                                              capsulePadding: 22, sideButton: 0, gap: 0)
-    static let compact = PlayerControlsLayout(rowHeight: 60, playSide: 50, skipIcon: 22, toggleIcon: 18,
-                                              capsulePadding: 12, sideButton: 46, gap: 6)
+    static let regular = PlayerControlsLayout(rowHeight: 72, playSide: 72, skipIcon: 32, toggleIcon: 26,
+                                              capsulePadding: 0, sideButton: 0, gap: 0)
+    static let compact = PlayerControlsLayout(rowHeight: 56, playSide: 50, skipIcon: 22, toggleIcon: 18,
+                                              capsulePadding: 0, sideButton: 46, gap: 6)
 
     static func current(lyricsOpen: Bool) -> Self { lyricsOpen ? .compact : .regular }
 
@@ -42,7 +42,7 @@ struct PlayerControlsLayout: Equatable {
 
     /// Кружок вокруг значка повтора / перемешивания (`PlayerToggleIcon.pad`).
     static let togglePad: CGFloat = 18
-    /// Место вокруг ⏮ / ⏭ под палец.
-    static let skipPad: CGFloat = 8
+    /// Место вокруг ⏮ / ⏭ под палец: у обычного ряда кнопка 56.
+    static let skipPad: CGFloat = 24
     static let minSpacing: CGFloat = 4
 }
