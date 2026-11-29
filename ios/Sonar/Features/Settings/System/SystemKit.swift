@@ -17,7 +17,7 @@ struct SystemScreen<Content: View>: View {
             HStack(spacing: 12) {
                 CircleButton(icon: .back, label: t("навигация::Назад")) { dismiss() }
                 Text(title)
-                    .font(.system(size: 19, weight: .semibold))
+                    .sonarFont(.sub, weight: .semibold)
                     .foregroundStyle(Theme.textSecondary)
                     .lineLimit(1)
                     .contentTransition(.opacity)
@@ -33,7 +33,7 @@ struct SystemScreen<Content: View>: View {
                 }
                 .padding(.horizontal, Theme.gutter)
                 .padding(.top, 16)
-                .padding(.bottom, 170)
+                .padding(.bottom, BottomChrome.rootListInset)
             }
             .scrollIndicators(.hidden)
             .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y + $0.contentInsets.top } action: { _, offset in
@@ -55,7 +55,7 @@ struct SystemSection<Content: View>: View {
         VStack(alignment: .leading, spacing: 8) {
             if let title {
                 Text(title)
-                    .font(.system(size: 14, weight: .medium))
+                    .sonarFont(.small, weight: .medium)
                     .foregroundStyle(Theme.textSecondary)
                     .padding(.leading, 4)
             }
@@ -66,7 +66,7 @@ struct SystemSection<Content: View>: View {
             .overlay(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous).strokeBorder(Theme.line))
             if let footer {
                 Text(footer)
-                    .font(.system(size: 13))
+                    .sonarFont(.meta)
                     .foregroundStyle(Theme.textTertiary)
                     .padding(.horizontal, 4)
             }
@@ -92,11 +92,11 @@ struct SystemRow: View {
             }
             VStack(alignment: .leading, spacing: 3) {
                 Text(title)
-                    .font(.system(size: 16, weight: .medium))
+                    .sonarFont(.body, weight: .medium)
                     .foregroundStyle(tint ?? Theme.text)
                 if let subtitle {
                     Text(subtitle)
-                        .font(.system(size: 13))
+                        .sonarFont(.meta)
                         .foregroundStyle(Theme.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -104,7 +104,7 @@ struct SystemRow: View {
             Spacer(minLength: 8)
             if let value {
                 Text(value)
-                    .font(.system(size: 14).monospacedDigit())
+                    .sonarFont(.small, mono: true)
                     .foregroundStyle(Theme.textTertiary)
                     .lineLimit(1)
                     .contentTransition(.numericText())
@@ -159,11 +159,11 @@ struct SystemToggle: View {
                 }
                 VStack(alignment: .leading, spacing: 3) {
                     Text(title)
-                        .font(.system(size: 16, weight: .medium))
+                        .sonarFont(.body, weight: .medium)
                         .foregroundStyle(Theme.text)
                     if let subtitle {
                         Text(subtitle)
-                            .font(.system(size: 13))
+                            .sonarFont(.meta)
                             .foregroundStyle(Theme.textSecondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
@@ -198,7 +198,7 @@ struct SystemSegments<ID: Hashable>: View {
                     Haptics.select()
                 } label: {
                     Text(option.title)
-                        .font(.system(size: 15, weight: .semibold))
+                        .sonarFont(.small, weight: .semibold)
                         .lineLimit(1)
                         .minimumScaleFactor(0.75)
                         .foregroundStyle(on ? Theme.accentInk : Theme.textSecondary)

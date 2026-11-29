@@ -11,7 +11,7 @@ struct ScreenHeader: View {
                 dismiss()
             } label: {
                 Image(systemName: "chevron.left")
-                    .font(.system(size: 18, weight: .semibold))
+                    .sonarFont(.body, weight: .semibold)
                     .foregroundStyle(Theme.text)
                     .frame(width: 50, height: 50)
                     .background(.ultraThinMaterial, in: Circle())
@@ -20,7 +20,7 @@ struct ScreenHeader: View {
             .buttonStyle(PressableStyle(scale: 0.92))
             .accessibilityLabel("Назад")
             Text(title)
-                .font(.system(size: 17, weight: .semibold))
+                .sonarFont(.body, weight: .semibold)
                 .foregroundStyle(Theme.text)
                 .lineLimit(1)
                 .frame(maxWidth: .infinity, minHeight: 50)
@@ -69,7 +69,7 @@ struct SettingsSection<Content: View>: View {
         VStack(alignment: .leading, spacing: 8) {
             if let title {
                 Text(title)
-                    .font(.system(size: 14, weight: .medium))
+                    .sonarFont(.small, weight: .medium)
                     .foregroundStyle(Theme.textSecondary)
                     .padding(.leading, 4)
             }
@@ -80,7 +80,7 @@ struct SettingsSection<Content: View>: View {
             .overlay(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous).strokeBorder(Theme.line))
             if let footer {
                 Text(footer)
-                    .font(.system(size: 13))
+                    .sonarFont(.meta)
                     .foregroundStyle(Theme.textTertiary)
                     .padding(.horizontal, 4)
             }
@@ -102,12 +102,12 @@ struct SettingsRowLabel: View {
         HStack(spacing: 14) {
             if let icon {
                 Image(systemName: icon)
-                    .font(.system(size: 18, weight: .regular))
+                    .sonarFont(.body)
                     .foregroundStyle(Theme.textSecondary)
                     .frame(width: 26)
             }
             Text(title)
-                .font(.system(size: 16))
+                .sonarFont(.body)
                 .foregroundStyle(Theme.text)
             Spacer(minLength: 8)
             if badge {
@@ -118,17 +118,17 @@ struct SettingsRowLabel: View {
             }
             if let value {
                 Text(value)
-                    .font(.system(size: 14))
+                    .sonarFont(.small)
                     .foregroundStyle(Theme.textTertiary)
                     .lineLimit(1)
             }
             if locked {
                 Image(systemName: "lock.fill")
-                    .font(.system(size: 13))
+                    .sonarFont(.meta)
                     .foregroundStyle(Theme.textTertiary)
             } else if chevron {
                 Image(systemName: "chevron.right")
-                    .font(.system(size: 14, weight: .semibold))
+                    .sonarFont(.small, weight: .semibold)
                     .foregroundStyle(Theme.textTertiary)
             }
         }
@@ -149,11 +149,11 @@ struct SettingsToggle: View {
         Toggle(isOn: Binding(get: { isOn }, set: { isOn = $0; Haptics.tap() }).animation(Motion.spring)) {
             VStack(alignment: .leading, spacing: 3) {
                 Text(title)
-                    .font(.system(size: 16, weight: .medium))
+                    .sonarFont(.body, weight: .medium)
                     .foregroundStyle(Theme.text)
                 if let subtitle {
                     Text(subtitle)
-                        .font(.system(size: 13))
+                        .sonarFont(.meta)
                         .foregroundStyle(Theme.textSecondary)
                 }
             }
@@ -178,15 +178,15 @@ struct OptionTile: View {
         Button(action: action) {
             VStack(spacing: 6) {
                 Image(systemName: icon)
-                    .font(.system(size: 22, weight: .light))
+                    .sonarFont(.sub, weight: .light)
                     .foregroundStyle(selected ? Theme.accent : Theme.text)
                     .symbolEffect(.bounce, value: selected)
                 Text(title)
-                    .font(.system(size: 15, weight: .semibold))
+                    .sonarFont(.small, weight: .semibold)
                     .foregroundStyle(Theme.text)
                 if let subtitle {
                     Text(subtitle)
-                        .font(.system(size: 12))
+                        .sonarFont(.meta)
                         .foregroundStyle(Theme.textSecondary)
                         .multilineTextAlignment(.center)
                 }
@@ -226,7 +226,7 @@ struct PrimaryButton: View {
                 if let icon { Image(systemName: icon) }
                 Text(title).contentTransition(.opacity)
             }
-            .font(.system(size: 16, weight: .semibold))
+            .sonarFont(.body, weight: .semibold)
             .foregroundStyle(Theme.accentInk)
             .frame(maxWidth: .infinity, minHeight: 52)
             .background(Theme.accent, in: Capsule())
@@ -250,7 +250,7 @@ struct SecondaryButton: View {
                 if let icon { Image(systemName: icon) }
                 Text(title)
             }
-            .font(.system(size: 15, weight: .medium))
+            .sonarFont(.small, weight: .medium)
             .foregroundStyle(role == .destructive ? Theme.danger : Theme.text)
             .frame(maxWidth: .infinity, minHeight: 46)
             .background(Theme.card, in: Capsule())

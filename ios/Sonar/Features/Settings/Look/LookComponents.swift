@@ -18,7 +18,7 @@ struct LookScreen<Content: View>: View {
                 HStack(spacing: 12) {
                     CircleButton(icon: .back, label: "Назад") { dismiss() }
                     Text(title)
-                        .font(.system(size: 19, weight: .semibold))
+                        .sonarFont(.sub, weight: .semibold)
                         .foregroundStyle(Theme.textSecondary)
                         .frame(maxWidth: .infinity)
                         .frame(height: 52)
@@ -28,7 +28,7 @@ struct LookScreen<Content: View>: View {
                 content
             }
             .padding(.horizontal, Theme.gutter)
-            .padding(.bottom, 170)
+            .padding(.bottom, BottomChrome.rootListInset)
         }
         .scrollIndicators(.hidden)
         .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y + $0.contentInsets.top } action: { _, offset in
@@ -45,7 +45,7 @@ struct LookCaption: View {
 
     var body: some View {
         Text(text)
-            .font(.system(size: 15, weight: .semibold))
+            .sonarFont(.small, weight: .semibold)
             .foregroundStyle(Theme.textSecondary)
             .padding(.leading, 6)
             .padding(.top, 4)
@@ -87,10 +87,10 @@ struct LookRowLabel: View {
         HStack(spacing: 14) {
             VStack(alignment: .leading, spacing: 3) {
                 Text(title)
-                    .font(.system(size: 17))
+                    .sonarFont(.body)
                     .foregroundStyle(Theme.text)
                 Text(value)
-                    .font(.system(size: 15))
+                    .sonarFont(.small)
                     .foregroundStyle(Theme.textSecondary)
                     .lineLimit(1)
                     .contentTransition(.opacity)
@@ -114,10 +114,10 @@ struct LookToggle: View {
         Toggle(isOn: $isOn.animation(Motion.spring)) {
             VStack(alignment: .leading, spacing: 3) {
                 Text(title)
-                    .font(.system(size: 17))
+                    .sonarFont(.body)
                     .foregroundStyle(Theme.text)
                 Text(value)
-                    .font(.system(size: 15))
+                    .sonarFont(.small)
                     .foregroundStyle(Theme.textSecondary)
                     .contentTransition(.opacity)
             }
@@ -140,11 +140,11 @@ struct LookSlider: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
                 Text(title)
-                    .font(.system(size: 17))
+                    .sonarFont(.body)
                     .foregroundStyle(Theme.text)
                 Spacer()
                 Text("\(Int(value.rounded()))\(unit)")
-                    .font(.system(size: 15, weight: .medium).monospacedDigit())
+                    .sonarFont(.small, weight: .medium, mono: true)
                     .foregroundStyle(Theme.textSecondary)
                     .contentTransition(.numericText(value: value))
                     .animation(Motion.quick, value: value)
@@ -171,12 +171,12 @@ struct LookTile: View {
             VStack(spacing: 8) {
                 SonarIcon(icon, filled: selected, size: 28)
                 Text(title)
-                    .font(.system(size: 15, weight: .semibold))
+                    .sonarFont(.small, weight: .semibold)
                     .lineLimit(1)
                     .minimumScaleFactor(0.75)
                 if let subtitle {
                     Text(subtitle)
-                        .font(.system(size: 12))
+                        .sonarFont(.meta)
                         .foregroundStyle(Theme.textTertiary)
                         .multilineTextAlignment(.center)
                         .lineLimit(2)
@@ -230,11 +230,11 @@ struct LookChoiceSheet: View {
                             .frame(width: 34)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(item.title)
-                                .font(.system(size: 18, weight: .medium))
+                                .sonarFont(.body, weight: .medium)
                                 .foregroundStyle(Theme.text)
                             if let subtitle = item.subtitle {
                                 Text(subtitle)
-                                    .font(.system(size: 14))
+                                    .sonarFont(.small)
                                     .foregroundStyle(Theme.textSecondary)
                                     .lineLimit(1)
                             }
