@@ -49,7 +49,9 @@ struct FileLogger;
 
 impl log::Log for FileLogger {
   fn enabled(&self, m: &log::Metadata) -> bool {
-    m.level() <= log::Level::Warn
+    // платформенная проверка сертификатов пишет ошибку без хоста, даже когда встроенные корни потом сертификат
+    // приняли, — пока её зовёт `tls.rs`, строку глушим, своё (с хостом и итогом) он пишет сам
+    m.level() <= log::Level::Warn && !crate::tls::muted(m.target())
   }
   fn log(&self, r: &log::Record) {
     if self.enabled(r.metadata()) {

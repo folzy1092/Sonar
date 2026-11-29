@@ -2,4 +2,5 @@
 export default {
   '{service} не ответил': '{service} no respondió',
   '{service} не ответила': '{service} no respondió',
+  'Ошибка сертификата — проверь VPN или антивирус: они могут подменять сертификаты': 'Error de certificado: revisa tu VPN o antivirus, pueden sustituir los certificados',
 }

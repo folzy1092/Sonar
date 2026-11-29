@@ -37,6 +37,9 @@ Telegram/Discord — общее превью сайта (главная), не �
 
 ## 3. Ошибка TLS `UnknownIssuer` на ПК
 
+> ✅ сделано 2026-11-29: `windows/src-tauri/src/tls.rs` (`FallbackVerifier`), `net.rs`, `ServiceCheck.cert`, FAQ `#certificate`.
+> Не покрыт обновлятор: JS `check()` плагина строит свой reqwest-клиент, подменить его нельзя.
+
 Владелец иногда видит в журнале:
 `ERROR [rustls_platform_verifier::verification::windows] failed to verify TLS certificate: invalid peer certificate: UnknownIssuer`.
 Причины, по вероятности: (а) VPN-клиент владельца (Happ) или антивирус подменяет сертификат — тогда Windows не знает

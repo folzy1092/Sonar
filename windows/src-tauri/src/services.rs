@@ -68,6 +68,8 @@ pub struct ServiceCheck {
   pub ok: bool,
   pub ms: u64,
   pub error: Option<String>,
+  /// Не прошёл сертификат — интерфейс подсказывает про VPN / антивирус (`tls.rs`, PACK_1 §3).
+  pub cert: bool,
 }
 
 /// Ошибка убранного сервиса (VK, решение владельца 2026-11-25): «недоступен», чтобы резерв нашёл трек в другом.
@@ -366,12 +368,12 @@ impl Core {
     let jobs = REGISTRY.iter().filter(|i| i.implemented && connected(i.id)).map(|info| async move {
       let started = Instant::now();
       let res = tokio::time::timeout(CHECK_TIMEOUT, self.search(CHECK_QUERY, info.id.as_str(), 1)).await;
-      let error = match res {
-        Ok(Ok(_)) => None,
-        Ok(Err(e)) => Some(e.to_string()),
-        Err(_) => Some(format!("{}: не ответил за {} с", info.name, CHECK_TIMEOUT.as_secs())),
+      let (error, cert) = match res {
+        Ok(Ok(_)) => (None, false),
+        Ok(Err(e)) => (Some(e.to_string()), crate::tls::is_cert_error(&e)),
+        Err(_) => (Some(format!("{}: не ответил за {} с", info.name, CHECK_TIMEOUT.as_secs())), false),
       };
-      ServiceCheck { service: info.key, ok: error.is_none(), ms: started.elapsed().as_millis() as u64, error }
+      ServiceCheck { service: info.key, ok: error.is_none(), ms: started.elapsed().as_millis() as u64, error, cert }
     });
     futures_util::future::join_all(jobs).await
   }
