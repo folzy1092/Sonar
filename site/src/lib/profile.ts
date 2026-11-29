@@ -2,6 +2,8 @@
 // Сервер отдаёт только открытые гостю разделы; пустой раздел — `null`, скрытый — `null` и имя в `private`.
 // Разбор недоверчивый: кривое поле — раздел пропадает, страница не ломается.
 
+import { encodeShare, isShareService, validCover, validId, type ShareData } from './share-link'
+
 export const SECTIONS = ['now_playing', 'stats', 'likes', 'playlists'] as const
 export type Section = (typeof SECTIONS)[number]
 
@@ -11,6 +13,18 @@ export interface PublicTrack {
   readonly artist: string
   readonly coverUrl: string | null
   readonly durationMs: number | null
+}
+
+/** «Сейчас слушает»: позиция на момент снимка `updatedAt` (часы сервера) — дальше досчитывает страница. */
+export interface LiveTrack extends PublicTrack {
+  readonly positionMs: number
+  readonly updatedAt: number
+}
+
+export interface LastPlayed {
+  readonly track: PublicTrack
+  /** Когда плеер последний раз о нём сообщал (часы сервера, мс). */
+  readonly at: number
 }
 
 export interface ProfileStats {
@@ -24,6 +38,8 @@ export interface ProfileStats {
 export interface TopArtist {
   readonly name: string
   readonly plays: number
+  /** Обложка его самого слушаемого трека. */
+  readonly coverUrl: string | null
 }
 
 export interface PublicPlaylist {
@@ -47,7 +63,11 @@ export interface PublicProfile {
   readonly displayName: string
   readonly number: number | null
   readonly createdAt: number | null
-  readonly nowPlaying: PublicTrack | null
+  readonly avatarUrl: string | null
+  /** Часы сервера на момент ответа, мс: от них считаются позиция трека и «2 часа назад». */
+  readonly now: number
+  readonly nowPlaying: LiveTrack | null
+  readonly lastPlayed: LastPlayed | null
   readonly stats: ProfileStats | null
   readonly topArtists: readonly TopArtist[]
   readonly likes: { readonly count: number; readonly tracks: readonly PublicTrack[] } | null
@@ -85,6 +105,17 @@ function track(v: unknown): PublicTrack | null {
     coverUrl: safeImage(v.cover_url),
     durationMs: count(v.duration_ms) || null,
   }
+}
+
+function liveTrack(v: unknown): LiveTrack | null {
+  const t = track(v)
+  if (!t || !isObj(v)) return null
+  return { ...t, positionMs: count(v.position_ms), updatedAt: count(v.updated_at) }
+}
+
+function lastPlayed(v: unknown): LastPlayed | null {
+  const t = isObj(v) ? track(v.track) : null
+  return t && isObj(v) && count(v.at) ? { track: t, at: count(v.at) } : null
 }
 
 function stats(v: unknown): ProfileStats | null {
@@ -126,7 +157,7 @@ function showcaseItem(v: unknown): ShowcaseItem | null {
 }
 
 function topArtist(v: unknown): TopArtist | null {
-  return isObj(v) && text(v.name) ? { name: text(v.name), plays: count(v.plays) } : null
+  return isObj(v) && text(v.name) ? { name: text(v.name), plays: count(v.plays), coverUrl: safeImage(v.cover_url) } : null
 }
 
 /** Ответ сервера → что показать. 404 — такого профиля нет; кривой ответ — ошибка, а не пустая страница. */
@@ -143,7 +174,10 @@ export function readProfile(status: number, body: unknown, username: string): Pr
       displayName: text(b.display_name) || name,
       number: Number.isInteger(b.number) && (b.number as number) > 0 ? (b.number as number) : null,
       createdAt: count(b.created_at) || null,
-      nowPlaying: track(b.now_playing),
+      avatarUrl: safeImage(b.avatar_url),
+      now: count(b.now),
+      nowPlaying: liveTrack(b.now_playing),
+      lastPlayed: lastPlayed(b.last_played),
       stats: stats(b.stats),
       topArtists: compact(list(b.top_artists).map(topArtist)),
       likes: likes(b.likes),
@@ -162,7 +196,57 @@ export function profileHandle(p: PublicProfile): string {
 
 /** Есть ли что показать, кроме шапки. Нет — сайт рисует «пока тихо», а не ряд нулей. */
 export function hasContent(p: PublicProfile): boolean {
-  return !!(p.nowPlaying || p.stats || p.topArtists.length || p.likes || p.playlists || p.showcase.length)
+  return !!(p.nowPlaying || p.lastPlayed || p.stats || p.topArtists.length || p.likes || p.playlists || p.showcase.length)
+}
+
+/** Обложки, по которым профиль узнаётся: что играет, топ исполнителей, Любимые, витрина — без повторов. */
+export function profileCovers(p: PublicProfile, max = 4): string[] {
+  const all = [
+    p.nowPlaying?.coverUrl,
+    p.lastPlayed?.track.coverUrl,
+    ...p.topArtists.map((a) => a.coverUrl),
+    ...(p.likes?.tracks.map((t) => t.coverUrl) ?? []),
+    ...p.showcase.map((s) => s.coverUrl),
+  ]
+  return [...new Set(all.filter((u): u is string => !!u))].slice(0, max)
+}
+
+/** Что играет (или играло последним) — по этому страница решает, перерисовываться ли после тихого обновления. */
+export function liveKey(p: PublicProfile): string {
+  return p.nowPlaying ? `now:${p.nowPlaying.ref}:${p.nowPlaying.title}` : p.lastPlayed ? `last:${p.lastPlayed.track.ref}` : ''
+}
+
+/** Где сейчас трек: позиция снимка + сколько прошло с него (по часам сервера) + сколько страница уже открыта. */
+export function livePosition(t: LiveTrack, serverNow: number, openMs: number): number {
+  const since = t.updatedAt && serverNow >= t.updatedAt ? serverNow - t.updatedAt : 0
+  const pos = t.positionMs + since + Math.max(0, openMs)
+  return t.durationMs ? Math.min(pos, t.durationMs) : pos
+}
+
+/** Давность для «Последнее · 2 часа назад»: число и единица для `Intl.RelativeTimeFormat`; меньше минуты — null. */
+export function agoParts(ms: number): { readonly n: number; readonly unit: 'minute' | 'hour' | 'day' } | null {
+  const min = Math.floor(ms / 60_000)
+  if (min < 1) return null
+  if (min < 60) return { n: min, unit: 'minute' }
+  const hours = Math.floor(min / 60)
+  return hours < 24 ? { n: hours, unit: 'hour' } : { n: Math.floor(hours / 24), unit: 'day' }
+}
+
+/** Ссылка на страницу трека (`page` — `/t/` нужного языка, дальше `#…` из `share-link.ts`) по ref вида `sc:123`;
+ *  неизвестный сервис или id — null. */
+export function trackHref(t: PublicTrack, page: string): string | null {
+  const cut = t.ref.indexOf(':')
+  const src = t.ref.slice(0, cut)
+  const id = t.ref.slice(cut + 1)
+  if (cut < 1 || !isShareService(src) || !validId(src, id)) return null
+  const data: ShareData = { t: t.title, a: t.artist, src, ids: { [src]: id } }
+  if (t.durationMs) data.d = Math.round(t.durationMs / 1000)
+  if (validCover(t.coverUrl)) data.c = t.coverUrl
+  try {
+    return `${page}#${encodeShare(data)}`
+  } catch {
+    return null
+  }
 }
 
 /** Длина трека `3:07`, час и больше — `1:02:05`. */

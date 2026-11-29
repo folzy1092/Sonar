@@ -1,8 +1,24 @@
 import { describe, expect, it } from 'vitest'
-import { formatDuration, hasContent, listenParts, profileHandle, readProfile, safeImage } from './profile'
+import {
+  agoParts,
+  formatDuration,
+  hasContent,
+  listenParts,
+  liveKey,
+  livePosition,
+  profileCovers,
+  profileHandle,
+  readProfile,
+  safeImage,
+  trackHref,
+} from './profile'
+import { decodeShare } from './share-link'
 
 const EMPTY = {
+  avatarUrl: null,
+  now: 0,
   nowPlaying: null,
+  lastPlayed: null,
   stats: null,
   topArtists: [],
   likes: null,
@@ -30,9 +46,11 @@ describe('readProfile', () => {
       200,
       {
         username: 'nika',
-        now_playing: { ref: 'sc:2', title: 'новый', artist: 'одиссея', cover_url: null, duration_ms: 93000 },
+        avatar_url: 'https://try-sonar.ru/api/public/users/nika/avatar?v=ab12',
+        now: 1_000_500,
+        now_playing: { ref: 'sc:2', title: 'новый', artist: 'одиссея', cover_url: null, duration_ms: 93000, position_ms: 1000, updated_at: 1_000_000 },
         stats: { plays: 5, total_ms: 300_000, tracks: 3, artists: 2, streak_days: 3 },
-        top_artists: [{ name: 'одиссея', plays: 3 }, { name: '' }],
+        top_artists: [{ name: 'одиссея', plays: 3, cover_url: 'https://c/0' }, { name: '' }],
         likes: { count: 2, tracks: [{ ref: 'sc:2', title: 'новый', cover_url: 'https://i1.sndcdn.com/a.jpg' }, { title: '' }] },
         playlists: [{ id: 'pl_a', name: 'Ночь', track_count: 3, duration_ms: 3000, covers: ['https://c/1', 'javascript:x'] }],
         playlist_count: 1,
@@ -43,9 +61,13 @@ describe('readProfile', () => {
     )
     if (r.kind !== 'found') throw new Error(r.kind)
     const p = r.profile
-    expect(p.nowPlaying).toEqual({ ref: 'sc:2', title: 'новый', artist: 'одиссея', coverUrl: null, durationMs: 93000 })
+    expect(p.nowPlaying).toEqual({
+      ref: 'sc:2', title: 'новый', artist: 'одиссея', coverUrl: null, durationMs: 93000, positionMs: 1000, updatedAt: 1_000_000,
+    })
+    expect(p.avatarUrl).toBe('https://try-sonar.ru/api/public/users/nika/avatar?v=ab12')
+    expect(p.now).toBe(1_000_500)
     expect(p.stats?.streakDays).toBe(3)
-    expect(p.topArtists).toEqual([{ name: 'одиссея', plays: 3 }])
+    expect(p.topArtists).toEqual([{ name: 'одиссея', plays: 3, coverUrl: 'https://c/0' }])
     expect(p.likes?.count).toBe(2)
     expect(p.likes?.tracks.map((t) => t.coverUrl)).toEqual(['https://i1.sndcdn.com/a.jpg'])
     expect(p.playlists?.[0].covers).toEqual(['https://c/1'])
@@ -99,5 +121,54 @@ describe('helpers', () => {
     expect(listenParts(300_000)).toEqual({ unit: 'min', n: 5 })
     expect(listenParts(10_000)).toEqual({ unit: 'min', n: 1 })
     expect(listenParts(7_300_000)).toEqual({ unit: 'h', n: 2 })
+  })
+
+  const found = (body: Record<string, unknown>) => {
+    const r = readProfile(200, body, 'mira')
+    if (r.kind !== 'found') throw new Error(r.kind)
+    return r.profile
+  }
+
+  it('counts the live position from the server snapshot and the time the page is open', () => {
+    const t = found({ now_playing: { ref: 'sc:1', title: 'x', duration_ms: 60_000, position_ms: 10_000, updated_at: 5_000 } }).nowPlaying!
+    expect(livePosition(t, 8_000, 0)).toBe(13_000)
+    expect(livePosition(t, 8_000, 2_500)).toBe(15_500)
+    expect(livePosition(t, 8_000, 999_000)).toBe(60_000) // дальше конца трека полоска не идёт
+    expect(livePosition(t, 1_000, 0)).toBe(10_000) // часы сервера «раньше» снимка — ничего не прибавляем
+  })
+
+  it('reads the last played track and tells how long ago', () => {
+    const p = found({ now: 7_500_000, last_played: { at: 300_000, track: { ref: 'ym:5', title: 'вчера' } } })
+    expect(p.lastPlayed?.track.title).toBe('вчера')
+    expect(hasContent(p)).toBe(true)
+    expect(liveKey(p)).toBe('last:ym:5')
+    expect(agoParts(p.now - p.lastPlayed!.at)).toEqual({ n: 2, unit: 'hour' })
+    expect(agoParts(30_000)).toBeNull()
+    expect(agoParts(5 * 60_000)).toEqual({ n: 5, unit: 'minute' })
+    expect(agoParts(50 * 3_600_000)).toEqual({ n: 2, unit: 'day' })
+    expect(found({ last_played: { at: 0, track: { title: 'x' } } }).lastPlayed).toBeNull()
+  })
+
+  it('picks the covers a profile is recognised by, without repeats', () => {
+    const p = found({
+      now_playing: { ref: 'sc:1', title: 'a', cover_url: 'https://c/now' },
+      top_artists: [{ name: 'x', cover_url: 'https://c/now' }, { name: 'y', cover_url: 'https://c/y' }, { name: 'z' }],
+      likes: { count: 1, tracks: [{ ref: 'sc:2', title: 'b', cover_url: 'https://c/like' }] },
+    })
+    expect(profileCovers(p)).toEqual(['https://c/now', 'https://c/y', 'https://c/like'])
+    expect(profileCovers(p, 1)).toEqual(['https://c/now'])
+    expect(liveKey(p)).toBe('now:sc:1:a')
+  })
+
+  it('links a track to its page only when the service and id are known', () => {
+    const track = { ref: 'sc:123', title: 'новый', artist: 'одиссея', coverUrl: 'https://i1.sndcdn.com/a.jpg', durationMs: 93_400 }
+    const link = trackHref(track, '/en/t/')
+    expect(link?.startsWith('/en/t/#')).toBe(true)
+    expect(decodeShare(link!.split('#')[1])).toMatchObject({ t: 'новый', a: 'одиссея', src: 'sc', ids: { sc: '123' }, d: 93, c: track.coverUrl })
+    expect(trackHref({ ...track, ref: 'local:1' }, '/t/')).toBeNull()
+    expect(trackHref({ ...track, ref: 'sc:abc' }, '/t/')).toBeNull()
+    expect(trackHref({ ...track, ref: '' }, '/t/')).toBeNull()
+    // чужая обложка в ссылку не попадает, сама ссылка остаётся
+    expect(decodeShare(trackHref({ ...track, coverUrl: 'https://evil.example/x.png' }, '/t/')!.split('#')[1])?.c).toBeUndefined()
   })
 })

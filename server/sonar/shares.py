@@ -153,12 +153,11 @@ _HEAD_OG = re.compile(r'\s*<meta (?:property="og:[^"]+"|name="twitter:[^"]+"|nam
 _TITLE = re.compile(r"<title>[^<]*</title>")
 
 
-def page(html: str, d: dict, code: str, lang: str) -> str:
-    """Страница трека сайта с Open Graph этого трека (данные страница всё равно берёт из `/api/share/<код>`)."""
-    m = og(d, code, lang)
+def inject(html: str, m: dict, lang: str, kind: str = "music.song") -> str:
+    """Страница сайта с Open Graph из `m` (`title`, `description`, `url`, `image`, `square`) вместо своего."""
     e = lambda s: escape(s, quote=True)  # noqa: E731
     tags = (f'<meta name="description" content="{e(m["description"])}" />'
-            f'<meta property="og:type" content="music.song" /><meta property="og:site_name" content="Sonar" />'
+            f'<meta property="og:type" content="{kind}" /><meta property="og:site_name" content="Sonar" />'
             f'<meta property="og:locale" content="{LOCALES.get(lang, "ru_RU")}" />'
             f'<meta property="og:title" content="{e(m["title"])}" />'
             f'<meta property="og:description" content="{e(m["description"])}" />'
@@ -169,3 +168,8 @@ def page(html: str, d: dict, code: str, lang: str) -> str:
     title = f"<title>{e(m['title'])} · Sonar</title>"
     html = _TITLE.sub(lambda _: title, html, count=1)   # функцией: «\» в названии — не шаблон замены
     return html.replace("</head>", tags + "</head>", 1)
+
+
+def page(html: str, d: dict, code: str, lang: str) -> str:
+    """Страница трека сайта с Open Graph этого трека (данные страница всё равно берёт из `/api/share/<код>`)."""
+    return inject(html, og(d, code, lang), lang)

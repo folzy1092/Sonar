@@ -270,3 +270,17 @@ def build(con: sqlite3.Connection, user: sqlite3.Row, now: int) -> dict:
         "showcase": showcase(settings),
         "private": private,
     }
+
+
+OG_TEXT = {"ru": "Профиль слушателя в Sonar", "en": "A listener’s profile on Sonar", "uk": "Профіль слухача в Sonar",
+           "es": "Perfil de oyente en Sonar", "de": "Hörerprofil bei Sonar", "pl": "Profil słuchacza w Sonar"}
+
+
+def og(con: sqlite3.Connection, user: sqlite3.Row, lang: str) -> dict:
+    """Open Graph страницы профиля (`shares.inject`): «Имя (@ник)», аватар или карточка сайта — ссылка в Telegram
+    выглядит карточкой. Цифр и треков тут нет: превью не должно показывать больше, чем открыто приватностью."""
+    name, nick = _text(user["display_name"]) or user["username"], user["username"]
+    image = avatar_url(nick, avatar(con, user["id"]))
+    return {"title": f"{name} (@{nick})", "description": OG_TEXT.get(lang, OG_TEXT["en"]),
+            "url": f"{SITE}{'' if lang == 'ru' else '/' + lang}/@{nick}",
+            "image": image or f"{SITE}/og/{lang}/home.png", "square": bool(image)}
