@@ -73,10 +73,13 @@ protocol LyricsProviding: Sendable {
     func translate(_ lines: [String], to language: String) async throws -> (lines: [String], source: String)
     /// «Найти заново»: забыть промахи по треку (варианты перезалива пробовать снова).
     func recheck(_ key: String) async
+    /// Текст из кэша против своего текста Sonar на сервере (`ServerFirstLyrics`): nil — оставить как есть.
+    func recheckOwn(_ query: LyricsQuery, cached: Lyrics) async -> Lyrics?
 }
 
 extension LyricsProviding {
     func recheck(_ key: String) async {}
+    func recheckOwn(_ query: LyricsQuery, cached: Lyrics) async -> Lyrics? { nil }
 }
 
 /// Поиск текста: порт `lyrics/search.rs`, сам порядок — `LyricsSearch.swift`.

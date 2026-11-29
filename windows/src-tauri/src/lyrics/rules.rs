@@ -1,6 +1,7 @@
 //! Правила поиска текста (docs/POLISH_PROMPT.md п. 7, docs/TITLE_SPLIT.md): словарь «артист-трек»,
 //! перезаливщики, ручные пары на трек и игнор. До сервера — файл `updates/lyrics-rules.json` из репо:
-//! вшит в сборку и перечитывается с GitHub раз в сутки (не вышло — через час). С сервером — `GET /lyrics/rules`.
+//! вшит в сборку и перечитывается раз в сутки (не вышло — через час): сначала с сервера Sonar `GET /lyrics/rules`
+//! (когда вошли, правила правит админка «Тексты»), не ответил — файл с GitHub.
 //!
 //! Здесь же — память промахов по вариантам перезалива (`VariantMisses`): не нашлось ни по одному —
 //! `VARIANT_RECHECK` lrclib не спрашиваем снова; сетевой сбой промахом не считается.
@@ -145,8 +146,26 @@ pub fn refresh_in_background(http: &reqwest::Client) {
   });
 }
 
+/// Адрес сервера Sonar, когда вошли (`server.rs`); `None` — только файл с GitHub.
+static SERVER: RwLock<Option<String>> = RwLock::new(None);
+
+pub fn use_server(base: Option<String>) {
+  *SERVER.write().unwrap() = base;
+}
+
 async fn fetch(http: &reqwest::Client) -> anyhow::Result<Rules> {
-  let r = http.get(REMOTE).timeout(FETCH_TIMEOUT).send().await?;
+  let server = SERVER.read().unwrap().clone();
+  if let Some(base) = server {
+    match fetch_from(http, &format!("{base}/lyrics/rules")).await {
+      Ok(r) => return Ok(r),
+      Err(e) => log::debug!("правила текстов с сервера: {e}, беру файл"),
+    }
+  }
+  fetch_from(http, REMOTE).await
+}
+
+async fn fetch_from(http: &reqwest::Client, url: &str) -> anyhow::Result<Rules> {
+  let r = http.get(url).timeout(FETCH_TIMEOUT).send().await?;
   let status = r.status();
   anyhow::ensure!(status.is_success(), "HTTP {status}");
   let text = r.text().await?;

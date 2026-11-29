@@ -13,6 +13,14 @@ describe('полка плейлистов сервиса (PACK_1 §7)', () => {
     expect(shelfState({ ...base, failed: true })).toBe('error')
     expect(shelfState({ ...base, connected: false })).toBe('off')
   })
+  it('у сервиса нет плейлистов вовсе — не «всё перенесено»', () => {
+    expect(shelfState({ ...base, total: 0 })).toBe('none')
+    expect(shelfState({ ...base, total: 2 })).toBe('empty')
+  })
+  it('пока свои плейлисты не загружены — скелет, а не мелькание перенесённых', () => {
+    expect(shelfState({ ...base, shown: 3, libraryReady: false })).toBe('loading')
+    expect(shelfState({ ...base, shown: 3, libraryReady: true })).toBe('list')
+  })
   it('кэш показывается сразу, пока свежий список грузится', () => {
     expect(shelfState({ ...base, loaded: false, shown: 3 })).toBe('list')
   })

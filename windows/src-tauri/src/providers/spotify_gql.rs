@@ -469,6 +469,21 @@ pub fn album_page(data: &Value) -> Option<(Album, Vec<Track>, usize, Option<u64>
 
 #[cfg(test)]
 mod tests {
+
+  #[test]
+  fn artist_reads_monthly_listeners() {
+    let v = serde_json::json!({
+      "__typename": "Artist", "uri": "spotify:artist:4oUHIQIBe0LHzYfvXNW4QM",
+      "profile": {"name": "Lil Peep"}, "visuals": {"avatarImage": {"sources": []}},
+      "stats": {"followers": 10, "monthlyListeners": 12_345_678}
+    });
+    let a = artist(&v).unwrap();
+    assert_eq!(a.listeners, Some(12_345_678));
+    assert_eq!(a.followers, Some(10));
+    let mut bare = v.clone();
+    bare["stats"] = serde_json::json!({});
+    assert_eq!(artist(&bare).unwrap().listeners, None);
+  }
   use super::*;
 
   fn fx(name: &str) -> Value {

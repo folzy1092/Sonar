@@ -1,7 +1,7 @@
 // «Поделиться» треком: ссылка на страницу сайта `try-sonar.ru/t/#…` (docs/SPACE_SHARE_PROMPT.md §3).
 // Формат — `share-link.ts` (копия файла сайта, байт в байт); здесь — сборка данных из трека и двойников.
 import type { ShareTwins, Track } from './api'
-import { isShareService, pickPlay, scPath, shareUrl, validCover, validId, type ShareData, type ShareService } from './share-link'
+import { isShareService, pickPlay, scPath, shareBody, shareUrl, shortUrl, validCover, validId, type ShareData, type ShareService } from './share-link'
 
 const ref = (r: string) => {
   const i = r.indexOf(':')
@@ -35,6 +35,29 @@ export function shareData(track: Track, twins?: ShareTwins | null): ShareData | 
 export function shareLink(track: Track, twins: ShareTwins | null | undefined, lang: string): string | null {
   const data = shareData(track, twins)
   return data ? shareUrl(data, lang) : null
+}
+
+/** Сколько ждём код короткой ссылки от сервера, потом — длинная. */
+export const SHORT_WAIT_MS = 4000
+
+/** Короткая ссылка `try-sonar.ru/t/<код>` (docs/PACK_1.md §2): код спрашиваем у сервера (`getCode`), не вошли,
+ *  офлайн, ошибка или дольше `SHORT_WAIT_MS` — длинная ссылка с данными в хэше (она тоже работает). */
+export async function shareLinkShort(
+  track: Track,
+  twins: ShareTwins | null | undefined,
+  lang: string,
+  getCode: ((body: Record<string, unknown>) => Promise<string>) | null,
+  wait = SHORT_WAIT_MS,
+): Promise<string | null> {
+  const data = shareData(track, twins)
+  if (!data) return null
+  if (getCode) {
+    const timeout = new Promise<null>((ok) => setTimeout(() => ok(null), wait))
+    const code = await Promise.race([getCode(shareBody(data)).catch(() => null), timeout])
+    const short = code ? shortUrl(code, lang) : null
+    if (short) return short
+  }
+  return shareUrl(data, lang)
 }
 
 /** Можно ли делиться треком (кнопка в меню): локальным файлом — нет. */

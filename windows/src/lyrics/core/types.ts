@@ -19,6 +19,6 @@ export interface Line {
 
 export interface Lyrics {
   isSynced: boolean
-  source: 'lrclib' | 'netease' | 'genius' | 'server'
+  source: 'lrclib' | 'netease' | 'genius' | 'server' | 'sonar'
   lines: Line[]
 }

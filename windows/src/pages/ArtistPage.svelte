@@ -23,8 +23,8 @@
   import { pins } from '../lib/pins.svelte'
   import { saveCover } from '../lib/cover-save'
   import { offline } from '../lib/offline.svelte'
-  import { mapApi, type MapGraph } from '../lib/artist-map/api'
-  import { graphNeighbors, mergeSimilar } from '../lib/artist-similar'
+  import { mapApi, type Neighbor } from '../lib/artist-map/api'
+  import { mergeSimilar, neighborArtists } from '../lib/artist-similar'
 
   const ref = router.param ?? ''
   /** Сервис исполнителя по ref (lib/services); не распознан — Яндекс, как раньше. */
@@ -139,13 +139,18 @@
     .then((l) => (all = l))
     .catch(() => (allFailed = true))
   // «Похожие» (IOS_COMPACT §4): общие треки по карте исполнителей, потом похожие сервиса; не вышло — раздела нет
-  let graph = $state<MapGraph | null>(null)
+  // соседи этого исполнителя, а не вся карта (её разбор — секунды на большой медиатеке)
+  let neighbors = $state<Neighbor[]>([])
   let serviceSimilar = $state<Artist[]>([])
-  if (!offline.on) {
-    mapApi.graph().then((g) => (graph = g)).catch(() => {})
-    api.artistSimilar(ref).then((l) => (serviceSimilar = l)).catch(() => {})
-  }
-  const similar = $derived(mergeSimilar(graph && artist ? graphNeighbors(graph, artist.name, ref) : [], serviceSimilar, ref))
+  let neighborsFor = ''
+  $effect(() => {
+    const name = artist?.name
+    if (!name || offline.on || neighborsFor === name) return
+    neighborsFor = name
+    mapApi.neighbors(name, 50).then((l) => (neighbors = l)).catch(() => {})
+  })
+  if (!offline.on) api.artistSimilar(ref).then((l) => (serviceSimilar = l)).catch(() => {})
+  const similar = $derived(mergeSimilar(neighborArtists(neighbors, ref), serviceSimilar, ref))
   if (svc.id === 'sc')
     api
       .artistReposts(ref)
@@ -291,20 +296,21 @@
     align-items: baseline;
     justify-content: space-between;
   }
+  /* заголовки разделов — как полки Главной (20 / 700): главный на странице — имя исполнителя, а не каждый раздел */
   h2 {
-    margin-bottom: 10px;
-    font-size: calc(24px * var(--fs, 1));
-    font-weight: 800;
+    margin-bottom: var(--sp-3);
+    font-size: calc(var(--fs-sub) * var(--fs, 1));
+    font-weight: 700;
   }
   .count {
     margin-left: 10px;
-    font-size: calc(15px * var(--fs, 1));
+    font-size: calc(var(--fs-2) * var(--fs, 1));
     font-weight: 600;
     color: var(--text-3);
     font-variant-numeric: tabular-nums;
   }
   .wait {
-    font-size: calc(12px * var(--fs, 1));
+    font-size: calc(var(--fs-meta) * var(--fs, 1));
     color: var(--text-3);
     animation: wait-pulse 1.4s var(--ease) infinite alternate;
   }
@@ -319,8 +325,8 @@
     display: inline-flex;
     flex-wrap: wrap;
     gap: 2px;
-    margin-bottom: 12px;
-    padding: 3px;
+    margin-bottom: var(--sp-3);
+    padding: var(--sp-1);
     border-radius: 999px;
     background: var(--plate);
     border: 1px solid var(--card-line);
@@ -331,12 +337,12 @@
     z-index: 1;
     display: inline-flex;
     align-items: center;
-    gap: 4px;
+    gap: var(--sp-1);
     height: 28px;
-    padding: 0 13px;
+    padding: 0 var(--sp-3);
     border-radius: 999px;
     color: var(--text-2);
-    font-size: calc(13px * var(--fs, 1));
+    font-size: calc(var(--fs-meta) * var(--fs, 1));
     font-weight: 600;
     transition:
       color var(--fast) var(--ease),
@@ -354,7 +360,7 @@
   }
   .dir {
     display: inline-flex;
-    margin-right: -4px;
+    margin-right: calc(-1 * var(--sp-1));
     color: var(--accent);
     transition: transform 0.35s cubic-bezier(0.32, 0.72, 0, 1);
     animation: dir-in 0.3s var(--ease);
@@ -380,10 +386,10 @@
   }
   .all {
     display: block;
-    margin: 8px auto 0;
+    margin: var(--sp-2) auto 0;
     padding: 6px 14px;
     border-radius: 999px;
-    font-size: calc(12px * var(--fs, 1));
+    font-size: calc(var(--fs-meta) * var(--fs, 1));
     font-weight: 600;
     color: var(--text-2);
     transition:
@@ -409,14 +415,14 @@
   .rh {
     display: flex;
     align-items: baseline;
-    gap: 12px;
+    gap: var(--sp-3);
   }
   .by {
     display: inline-flex;
     align-items: center;
-    gap: 5px;
+    gap: var(--sp-1);
     min-width: 0;
-    font-size: calc(13px * var(--fs, 1));
+    font-size: calc(var(--fs-meta) * var(--fs, 1));
     font-weight: 600;
     color: var(--text-3);
     white-space: nowrap;
@@ -445,7 +451,7 @@
     display: flex;
     align-items: center;
     gap: 26px;
-    padding: 8px 0;
+    padding: var(--sp-2) 0;
   }
   .sk {
     background: linear-gradient(90deg, var(--plate), var(--hover), var(--plate));

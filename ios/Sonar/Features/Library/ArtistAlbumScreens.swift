@@ -138,10 +138,12 @@ private struct FollowCapsule: View {
         Button(action: action) {
             HStack(spacing: Sp.s2) {
                 SonarIcon(followed ? .check : .plus, size: 18)
+                // на узком SE и в длинных переводах — ужимается, а не вылезает за капсулу
                 Text(followed ? t("Вы подписаны") : t("Подписаться"))
                     .sonarFont(.body, weight: .semibold)
                     .lineLimit(1)
-                    .fixedSize()
+                    .minimumScaleFactor(0.75)
+                    .layoutPriority(1)
             }
             .foregroundStyle(Theme.text)
             .padding(.horizontal, Sp.s4)

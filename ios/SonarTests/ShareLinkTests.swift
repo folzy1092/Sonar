@@ -22,7 +22,14 @@ final class ShareLinkTests: XCTestCase {
             let encoded: String
             let url: String
         }
+        struct Short: Decodable {
+            let code: String
+            let lang: String
+            let url: String
+            let path: String
+        }
         let cases: [Case]
+        let short: [Short]
     }
 
     /// `site/src/lib/share-link.fixture.json` рядом с репо (на CI — тот же чекаут).
@@ -41,6 +48,22 @@ final class ShareLinkTests: XCTestCase {
             XCTAssertEqual(ShareLinkCodec.encode(share), c.encoded, c.name)
             XCTAssertEqual(ShareLinkCodec.url(share, lang: c.lang)?.absoluteString, c.url, c.name)
         }
+    }
+
+    func testShortLinksMatchSiteAndPC() throws {
+        let f = try fixture()
+        for c in f.short {
+            XCTAssertEqual(ShareLinkCodec.shortURL(c.code, lang: c.lang)?.absoluteString, c.url, c.code)
+        }
+        XCTAssertNil(ShareLinkCodec.shortURL("short"))
+        let d = f.cases[1].data
+        let share = ShareData(t: d.t, a: d.a, d: d.d, c: d.c, src: d.src, ids: d.ids, sl: d.sl, play: d.play, by: d.by)
+        XCTAssertEqual(ShareLinkCodec.link(share, lang: "ru", code: "aB3dE9z")?.absoluteString, "https://try-sonar.ru/t/aB3dE9z")
+        XCTAssertEqual(ShareLinkCodec.link(share, lang: "en", code: nil)?.absoluteString, f.cases[1].url, "без кода — длинная")
+        let body = try XCTUnwrap(ShareLinkCodec.body(share).flatMap { try JSONSerialization.jsonObject(with: $0) as? [String: Any] })
+        XCTAssertNil(body["by"], "ник ставит сервер")
+        XCTAssertEqual(body["t"] as? String, d.t)
+        XCTAssertEqual(body["v"] as? Int, 1)
     }
 
     func testFromTrackWithTwins() throws {

@@ -261,7 +261,14 @@ pub async fn account_logout(core: State<'_, std::sync::Arc<Core>>, db: State<'_,
   // Выйти локально нужно в любом случае — даже без сети; сервер забудет сессию, если дозвонимся.
   let _ = call(&core, &db.0, reqwest::Method::POST, "auth/logout", None, true).await;
   forget();
+  let _ = db.0.lock().unwrap().clear_app_opens(); // открытия этого аккаунта не уйдут от имени следующего
   Ok(())
+}
+
+/// Короткая ссылка «Поделиться» (docs/PACK_1.md §2, API.md «Ссылки»): код у сервера; ошибка — фронт делает длинную.
+#[tauri::command]
+pub async fn account_share(core: State<'_, std::sync::Arc<Core>>, db: State<'_, Db>, body: Value) -> Res<Value> {
+  call(&core, &db.0, reqwest::Method::POST, "share", Some(body), true).await
 }
 
 #[tauri::command]

@@ -287,7 +287,7 @@
     position: relative;
     display: flex;
     align-items: center;
-    padding: 4px 6px;
+    padding: var(--sp-1) 6px;
     background: var(--nb);
     backdrop-filter: blur(18px);
     -webkit-backdrop-filter: blur(18px);
@@ -357,7 +357,7 @@
     gap: 10px;
     max-width: 420px;
     margin-top: 2px;
-    padding: 5px 16px 5px 5px;
+    padding: var(--sp-1) var(--sp-4) var(--sp-1) var(--sp-1);
     border-radius: 999px;
     background: rgba(0, 0, 0, 0.22);
     backdrop-filter: blur(16px);
@@ -375,10 +375,10 @@
     text-overflow: ellipsis;
   }
   .pill b {
-    font-size: calc(14px * var(--fs, 1));
+    font-size: calc(var(--fs-2) * var(--fs, 1));
   }
   .pill small {
-    font-size: calc(12px * var(--fs, 1));
+    font-size: calc(var(--fs-meta) * var(--fs, 1));
     color: rgba(255, 255, 255, 0.65);
   }
 
@@ -388,8 +388,8 @@
     justify-items: center;
     align-items: center;
     min-height: 0;
-    padding: 0 48px;
-    gap: 64px;
+    padding: 0 var(--sp-7);
+    gap: var(--sp-8);
   }
   /* обложка и текст — одна пара по центру окна (владелец 2026-11-25): колонка текста чуть шире обложки,
      а не половина окна — иначе короткие строки жмутся к середине, а справа пусто */
@@ -456,7 +456,7 @@
     display: grid;
     place-items: center;
     width: 40px;
-    height: 40px;
+    height: var(--ctl-m);
     border-radius: 50%;
     background: rgba(0, 0, 0, 0.45);
     backdrop-filter: blur(12px);
@@ -505,7 +505,7 @@
     gap: 6px;
     max-width: 100%;
     margin: 6px 0 0;
-    font-size: calc(14px * var(--fs, 1));
+    font-size: calc(var(--fs-2) * var(--fs, 1));
     color: rgba(255, 255, 255, 0.6);
     white-space: nowrap;
     overflow: hidden;
@@ -540,7 +540,7 @@
     display: flex;
     align-items: center;
     gap: 22px;
-    margin-top: 16px;
+    margin-top: var(--sp-4);
   }
   .controls :global(.icon-btn) {
     color: rgba(255, 255, 255, 0.85);
@@ -556,7 +556,7 @@
     display: grid;
     place-items: center;
     width: 48px;
-    height: 48px;
+    height: var(--ctl-l);
     color: #fff;
     transition: transform var(--fast) var(--ease);
   }
@@ -578,20 +578,20 @@
   .err {
     margin: 10px 0 0;
     color: var(--danger);
-    font-size: calc(13px * var(--fs, 1));
+    font-size: calc(var(--fs-meta) * var(--fs, 1));
   }
 
   footer {
     display: grid;
     grid-template-columns: 1fr auto 1fr;
     align-items: center;
-    padding: 6px 16px 14px;
+    padding: 6px var(--sp-4) 14px;
   }
   /* кнопка скорости на тёмном фоне — светлая, всплывашка остаётся в теме приложения */
   .speed-slot {
     justify-self: end;
     display: flex;
-    gap: 4px;
+    gap: var(--sp-1);
   }
   .speed-slot :global(:is(.speed, .blend)) {
     color: rgba(255, 255, 255, 0.6);

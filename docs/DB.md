@@ -190,6 +190,7 @@ CREATE TABLE plays (
   UNIQUE (user_id, ref, played_at)              -- повторная отправка пачки не дублирует
 );
 CREATE INDEX plays_user_time ON plays(user_id, played_at);
+CREATE INDEX plays_time ON plays(played_at, user_id);  -- сервер: дашборд админки читает прослушивания всех за период
 
 CREATE TABLE api_keys (
   user_id       TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
@@ -485,6 +486,45 @@ CREATE TABLE status_daily (                     -- свёртка по дням,
 | `revoked` | INTEGER | 1 — отозвана (не отдаётся, `/downloads/…/<тег>/…` → 404) |
 
 `UNIQUE (platform, channel, tag)`: повторный выпуск той же сборки обновляет тексты и снимает отзыв.
+
+## Короткие ссылки (сервер, PACK_1 §2, 2026-11-29)
+
+```sql
+CREATE TABLE shares (
+  code        TEXT PRIMARY KEY,                -- 7 знаков base62
+  user_id     TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  track_key   TEXT NOT NULL,                   -- сервис + id: тот же трек от того же человека — тот же код
+  data_json   TEXT NOT NULL,                   -- данные как в хэше длинной ссылки, by — из сессии
+  created_at  INTEGER NOT NULL,
+  UNIQUE (user_id, track_key)
+);
+CREATE INDEX sync_rows_type_key ON sync_rows(type, key);   -- названия треков в админке (track_meta.py)
+```
+
+## Свои тексты и промахи (сервер, PACK_1 §5, 2026-11-29)
+
+```sql
+CREATE TABLE lyrics_overrides (                 -- свой текст на трек из админки «Тексты»
+  ref     TEXT NOT NULL,
+  scope   TEXT NOT NULL,                        -- 'all' — всем; user_id — только этому пользователю
+  synced  INTEGER NOT NULL,                     -- есть таймкоды [мм:сс.xx]
+  text    TEXT NOT NULL,                        -- LRC или обычный текст как есть, до 256 КБ
+  source  TEXT NOT NULL,                        -- paste | file | lrclib:<id>
+  set_by  TEXT NOT NULL,                        -- логин админа
+  set_at  INTEGER NOT NULL,
+  PRIMARY KEY (ref, scope)
+);
+CREATE TABLE lyrics_misses (                    -- «текст не нашёлся» от клиентов (POST /lyrics/misses), без пользователя
+  ref      TEXT PRIMARY KEY,
+  artist   TEXT,
+  title    TEXT,
+  count    INTEGER NOT NULL DEFAULT 1,
+  first_at INTEGER NOT NULL,
+  last_at  INTEGER NOT NULL,
+  ignored  INTEGER NOT NULL DEFAULT 0           -- «Игнорировать» в админке: из списка вон
+);
+```
+Правила разбора перезаливов (`GET /lyrics/rules`) — kv `lyrics_rules`, формат `updates/lyrics-rules.json`.
 
 ## Админка и дашборд (сервер, 2026-11-22)
 

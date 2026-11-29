@@ -1,5 +1,6 @@
 mod account;
 mod app_icon;
+mod app_open;
 mod artist_graph;
 mod autostart;
 mod blend;
@@ -242,6 +243,7 @@ pub fn run() {
       account::account_link_poll,
       account::account_link_info,
       account::account_link_decide,
+      account::account_share,
       blend::blend_source,
       blend::blend_release,
       blend::blend_get,

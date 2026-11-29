@@ -4,6 +4,7 @@ import Foundation
 /// Порт сборки из `site/src/lib/share-link.ts` — **строка должна выйти байт в байт той же**: JSON с тем же
 /// порядком ключей и теми же экранированиями, что `JSON.stringify`, → UTF-8 → base64url. Общий пример —
 /// `site/src/lib/share-link.fixture.json` (его читают тесты сайта, ПК и iPhone). Формат менять во всех трёх местах.
+/// Короткая ссылка `try-sonar.ru/t/<код>` — код выдаёт сервер (`ShareLinkClient.swift`).
 struct ShareData: Equatable, Sendable {
     /// Название, артист, длительность (с), обложка (https с хостов сервисов).
     var t: String
@@ -147,6 +148,32 @@ enum ShareLinkCodec {
         guard let enc = encode(data) else { return nil }
         let prefix = lang == "ru" || lang.isEmpty ? "" : "/\(lang)"
         return URL(string: "\(site)\(prefix)/t/#\(enc)")
+    }
+
+    // ——— короткая ссылка `try-sonar.ru/t/<код>` (docs/PACK_1.md §2) ———
+    // Код выдаёт сервер (`POST /api/share`, тело — `body`); без входа или без ответа сервера — длинная ссылка выше.
+
+    /// Тело `POST /api/share`: тот же JSON, что в хэше длинной ссылки, без ника (его сервер ставит сам).
+    static func body(_ data: ShareData) -> Data? {
+        guard var clean = normalize(data) else { return nil }
+        clean.by = nil
+        return Data(serialize(clean).utf8)
+    }
+
+    static func validCode(_ code: String) -> Bool {
+        code.count == 7 && code.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber) }
+    }
+
+    /// Короткая ссылка по коду сервера; не русский — `/en/t/<код>`. Битый код — nil.
+    static func shortURL(_ code: String, lang: String = "ru") -> URL? {
+        guard validCode(code) else { return nil }
+        let prefix = lang == "ru" || lang.isEmpty ? "" : "/\(lang)"
+        return URL(string: "\(site)\(prefix)/t/\(code)")
+    }
+
+    /// Короткая ссылка с сервера (`ShareLinkClient`) или длинная, если сервер не ответил / не вошли.
+    static func link(_ data: ShareData, lang: String, code: String?) -> URL? {
+        code.flatMap { shortURL($0, lang: lang) } ?? url(data, lang: lang)
     }
 
     // ——— из трека ———

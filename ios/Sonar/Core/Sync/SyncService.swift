@@ -75,6 +75,7 @@ final class SyncService {
         stop()
         engine?.reset()
         engine = nil
+        AppOpen.clear()
         Task { await CredentialSyncer.shared.reset() }
     }
 
@@ -106,6 +107,7 @@ final class SyncService {
                 let client = APIClient(base: base, token: token)
                 lastReport = try await engine.syncOnce(HTTPSyncTransport(client: client))
                 await syncCredentials(client)
+                await AppOpen.flush(client: client)
             case let .lan(pcID):
                 guard let key = RemoteControl.key(for: pcID) else { return }
                 let transport = LANSyncTransport(pcID: pcID, key: key, device: RemoteControl.device,

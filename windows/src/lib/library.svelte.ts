@@ -16,6 +16,8 @@ class Library {
   playlists = $state<Playlist[]>([])
   /** Меняется после каждой правки — страницы медиатеки перезагружают данные. */
   version = $state(0)
+  /** Лайки и свои плейлисты уже пришли (Медиатека вычитает перенесённые плейлисты сервисов только после этого). */
+  ready = $state(false)
   private loaded = false
 
   async load(force = false) {
@@ -25,6 +27,7 @@ class Library {
       const [liked, playlists] = await Promise.all([api.likedRefs(), api.playlists()])
       this.liked = new Set(liked)
       this.playlists = playlists
+      this.ready = true
     } catch {
       this.loaded = false // вне приложения — пусто
     }

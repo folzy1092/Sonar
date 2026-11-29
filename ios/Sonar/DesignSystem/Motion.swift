@@ -14,18 +14,25 @@ enum Motion {
     static let settle = Animation.timingCurve(0.4, 0, 0.2, 1, duration: 0.45)
 }
 
-/// Каскад: элементы списка проявляются по очереди с небольшим подъёмом.
+/// Каскад: элементы списка проявляются по очереди с небольшим подъёмом. Только первые `Cascade.limit` строк: дальше
+/// строки появляются при прокрутке, и анимация на каждой выглядела бы как дёрганье, а не как появление экрана.
 struct Cascade: ViewModifier {
+    nonisolated static let limit = 20
+
     let index: Int
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var shown = false
 
+    nonisolated static func animates(_ index: Int) -> Bool { index < limit }
+
     func body(content: Content) -> some View {
+        let visible = shown || !Self.animates(index)
         content
-            .opacity(shown ? 1 : 0)
-            .offset(y: shown || reduceMotion ? 0 : 10)
-            .scaleEffect(shown || reduceMotion ? 1 : 0.98, anchor: .top)
+            .opacity(visible ? 1 : 0)
+            .offset(y: visible || reduceMotion ? 0 : 10)
+            .scaleEffect(visible || reduceMotion ? 1 : 0.98, anchor: .top)
             .onAppear {
+                guard Self.animates(index), !shown else { return }
                 withAnimation(Motion.spring.delay(Double(min(index, 12)) * 0.035)) { shown = true }
             }
     }

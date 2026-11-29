@@ -168,3 +168,29 @@ export function shareUrl(data: ShareData, lang = 'ru', site = 'https://try-sonar
   const prefix = lang && lang !== 'ru' ? `/${lang}` : ''
   return `${site}${prefix}/t/#${encodeShare(data)}`
 }
+
+// ——— короткая ссылка `try-sonar.ru/t/<код>` (docs/PACK_1.md §2) ———
+// Код выдаёт сервер (`POST /api/share`, тело — `shareBody`); без входа или без ответа сервера — длинная ссылка выше.
+
+/** Код короткой ссылки: 7 знаков base62. */
+export const SHORT_CODE_RE = /^[0-9A-Za-z]{7}$/
+
+/** Тело `POST /api/share`: тот же объект, что в хэше длинной ссылки (`by` сервер ставит сам). */
+export function shareBody(data: ShareData): Record<string, unknown> {
+  const clean = normalize({ ...data, v: SHARE_VERSION })
+  if (!clean) throw new Error('share: нечем делиться')
+  return JSON.parse(serialize({ ...clean, by: undefined }))
+}
+
+/** Короткая ссылка по коду сервера; не русский — `/en/t/<код>`. Битый код — null. */
+export function shortUrl(code: string, lang = 'ru', site = 'https://try-sonar.ru'): string | null {
+  if (!SHORT_CODE_RE.test(code)) return null
+  const prefix = lang && lang !== 'ru' ? `/${lang}` : ''
+  return `${site}${prefix}/t/${code}`
+}
+
+/** Код из пути страницы: `/t/<код>`, `/en/t/<код>` (со слешем в конце или без); иначе null. */
+export function shortCode(pathname: string): string | null {
+  const m = /^(?:\/[a-z]{2})?\/t\/([0-9A-Za-z]{7})\/?$/.exec(pathname)
+  return m ? m[1] : null
+}

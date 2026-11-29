@@ -93,6 +93,8 @@ actor LyricsRules {
     static let variantRecheck: Duration = .seconds(6 * 3600)
 
     private let remote: URL?
+    /// Адрес API Sonar, когда вошли (`ServerFirstLyrics`): правила спрашиваем у него раньше файла на GitHub.
+    private var server: URL?
     private(set) var current: LyricsRuleSet
     /// Когда перечитывать файл; `nil` — ещё ни разу.
     private var nextCheck: ContinuousClock.Instant?
@@ -105,24 +107,35 @@ actor LyricsRules {
         current = rules
     }
 
-    /// Перечитать файл правил, если пора. Сбой — в журнал, правила остаются прежними.
+    func use(server: URL?) {
+        self.server = server
+    }
+
+    /// Перечитать правила, если пора: сначала с сервера Sonar (`GET /lyrics/rules`), не ответил — файл с GitHub.
+    /// Сбой — в журнал, правила остаются прежними.
     func refreshIfDue(transport: LyricsTransport) async {
         guard let remote else { return }
         let now = ContinuousClock.now
         if let nextCheck, now < nextCheck { return }
         nextCheck = now + Self.retryAfter // пока идёт запрос, второй не начинаем
-        var request = URLRequest(url: remote, timeoutInterval: Self.fetchTimeout)
-        request.cachePolicy = .reloadIgnoringLocalCacheData
-        do {
-            let response = try await transport.send(request)
-            guard (200 ..< 300).contains(response.status) else { throw LyricsSourceError(status: response.status, message: "HTTP \(response.status)") }
-            guard let rules = LyricsRuleSet.parse(response.body) else { throw LyricsSourceError(status: response.status, message: "файл не разобрать") }
-            current = rules
-            nextCheck = ContinuousClock.now + Self.refreshEvery
-        } catch {
-            CrashLog.warn("тексты: файл правил недоступен — \(error.localizedDescription)")
-            nextCheck = ContinuousClock.now + Self.retryAfter
+        let sources = [server?.appending(path: "lyrics/rules"), remote].compactMap { $0 }
+        var lastError: Error?
+        for url in sources {
+            var request = URLRequest(url: url, timeoutInterval: Self.fetchTimeout)
+            request.cachePolicy = .reloadIgnoringLocalCacheData
+            do {
+                let response = try await transport.send(request)
+                guard (200 ..< 300).contains(response.status) else { throw LyricsSourceError(status: response.status, message: "HTTP \(response.status)") }
+                guard let rules = LyricsRuleSet.parse(response.body) else { throw LyricsSourceError(status: response.status, message: "файл не разобрать") }
+                current = rules
+                nextCheck = ContinuousClock.now + Self.refreshEvery
+                return
+            } catch {
+                lastError = error
+            }
         }
+        CrashLog.warn("тексты: правила недоступны — \(lastError?.localizedDescription ?? "")")
+        nextCheck = ContinuousClock.now + Self.retryAfter
     }
 
     /// Промах ещё помнится.

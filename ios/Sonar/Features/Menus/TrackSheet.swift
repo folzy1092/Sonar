@@ -329,7 +329,7 @@ struct TrackSheet: View {
         }
     }
 
-    /// Ссылка на страницу трека `try-sonar.ru/t/#…` (docs/SPACE_SHARE_PROMPT.md §3): сначала тот же трек
+    /// Ссылка на страницу трека `try-sonar.ru/t/<код>` или `/t/#…` (docs/SPACE_SHARE_PROMPT.md §3, PACK_1 §2): сначала тот же трек
     /// в YouTube, SoundCloud и Яндексе (`MusicCore+Share.swift`), не нашли за 4 с — делимся тем, что есть.
     private func share() {
         sharing = true
@@ -339,8 +339,11 @@ struct TrackSheet: View {
             let twins = await MusicCore.shared.shareTwins(for: track)
             let data = ShareLinkCodec.data(track, refs: twins.refs, urls: twins.urls, scFull: twins.scFull,
                                             by: AccountStore.shared.signedIn ? AccountStore.shared.user?.username : nil)
+            // короткая `try-sonar.ru/t/<код>` от сервера; не вышло — длинная с данными в хэше
+            var code: String?
+            if let data { code = await ShareLinkClient.code(for: data) }
             sharing = false
-            if let url = data.flatMap({ ShareLinkCodec.url($0, lang: lang) }) { shareItem = ShareItem(url: url) }
+            if let url = data.flatMap({ ShareLinkCodec.link($0, lang: lang, code: code) }) { shareItem = ShareItem(url: url) }
         }
     }
 

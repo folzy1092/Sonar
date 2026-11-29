@@ -110,6 +110,9 @@ pub struct Neighbor {
   pub name: String,
   pub weight: f64,
   pub discovered: bool,
+  /// Ссылки соседа в сервисах и аватар — «Похожие» на странице исполнителя без всей карты.
+  pub refs: Vec<String>,
+  pub avatar_url: Option<String>,
 }
 
 #[derive(Default)]
@@ -446,6 +449,8 @@ pub fn neighbors(g: &Graph, name: &str, limit: usize) -> Vec<Neighbor> {
         name: n.name.clone(),
         weight: e.weight,
         discovered: n.discovered,
+        refs: n.refs.clone(),
+        avatar_url: n.avatar_url.clone(),
       })
     })
     .collect();

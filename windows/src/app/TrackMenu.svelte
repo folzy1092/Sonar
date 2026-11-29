@@ -24,7 +24,8 @@
   import { mainArtist } from '../lib/artist-prefs-core'
   import { api, type Track } from '../lib/api'
   import { offline } from '../lib/offline.svelte'
-  import { canShare, shareLink } from '../lib/share'
+  import { account } from '../lib/account.svelte'
+  import { canShare, shareLinkShort } from '../lib/share'
   import { isChosen, sourceChoices, sourceName, sourceValue, type SourceChoice } from '../lib/track-source'
   import type { TrackSources } from '../lib/api'
   import { saveArtistAvatar, saveCover, trackCoverName } from '../lib/cover-save'
@@ -99,7 +100,7 @@
   async function shareTrack(track: Track) {
     toast.show(t('Готовим ссылку…'), 5000)
     const twins = offline.on ? null : await api.shareTwins(track.ref, track).catch(() => null)
-    const link = shareLink(track, twins, lang())
+    const link = await shareLinkShort(track, twins, lang(), offline.on ? null : (body) => account.shareCode(body))
     if (link) await copy(link, t('Ссылка на трек скопирована'))
   }
 

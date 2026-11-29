@@ -664,6 +664,8 @@ struct FullPlayerView: View {
         let liked = library.isLiked(track)
         // слева название и артист, справа ♥ 40 (выравнивание названия — из настроек, `TitleAlign`)
         return HStack(alignment: .top, spacing: Sp.s3) {
+        // по центру — пустое место шириной с ♥ слева, иначе название стоит центром левее середины экрана
+        if align == .center { Color.clear.frame(width: 40, height: 40).accessibilityHidden(true) }
         VStack(alignment: horizontal, spacing: Sp.s1) {
             // С открытым текстом песни блока нет — там своя строка трека
             Text(track.title)

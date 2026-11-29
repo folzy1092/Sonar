@@ -35,4 +35,10 @@ final class TokensTests: XCTestCase {
         }
         XCTAssertEqual(offenders, [], "в переведённых файлах — только TypeScale (.sonarFont)")
     }
+
+    func testCascadeOnlyForFirstRows() {
+        XCTAssertTrue(Cascade.animates(0))
+        XCTAssertTrue(Cascade.animates(Cascade.limit - 1))
+        XCTAssertFalse(Cascade.animates(Cascade.limit), "строки дальше 20-й появляются без каскада")
+    }
 }

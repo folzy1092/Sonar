@@ -3,4 +3,6 @@ export default {
   '{service} не ответил': '{service} nie odpowiada',
   '{service} не ответила': '{service} nie odpowiada',
   'Ошибка сертификата — проверь VPN или антивирус: они могут подменять сертификаты': 'Błąd certyfikatu — sprawdź VPN lub antywirus: mogą podmieniać certyfikaty',
+  'Текст добавлен в Sonar': 'Tekst dodany w Sonar',
+  'В {service} пока нет плейлистов.': 'W {service} nie ma jeszcze playlist.',
 }

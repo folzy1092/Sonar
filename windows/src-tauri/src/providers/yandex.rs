@@ -132,11 +132,7 @@ impl Yandex<'_> {
   /// Артист: шапка, популярные треки, альбомы (`brief-info`).
   pub async fn artist(&self, id: &str) -> Result<(Artist, Vec<Track>, Vec<Album>)> {
     let v = self.get(&format!("{API}/artists/{id}/brief-info"), &[]).await?;
-    let mut artist = artist_from_json(&v["artist"]).ok_or_else(|| anyhow!("Яндекс Музыка: артист не найден"))?;
-    artist.listeners = v["stats"]["lastMonthListeners"].as_u64();
-    let top = v["popularTracks"].as_array().map(|a| a.iter().filter_map(track_from_json).collect()).unwrap_or_default();
-    let albums = v["albums"].as_array().map(|a| a.iter().filter_map(album_from_json).collect()).unwrap_or_default();
-    Ok((artist, top, albums))
+    artist_page(&v).ok_or_else(|| anyhow!("Яндекс Музыка: артист не найден"))
   }
 
   pub async fn album(&self, id: &str) -> Result<(Album, Vec<Track>)> {
@@ -370,6 +366,15 @@ fn artist_refs(v: &Value) -> Vec<ArtistRef> {
     .unwrap_or_default()
 }
 
+/// Ответ `brief-info` → артист (со слушателями за месяц), популярные треки, альбомы.
+pub fn artist_page(v: &Value) -> Option<(Artist, Vec<Track>, Vec<Album>)> {
+  let mut artist = artist_from_json(&v["artist"])?;
+  artist.listeners = v["stats"]["lastMonthListeners"].as_u64();
+  let top = v["popularTracks"].as_array().map(|a| a.iter().filter_map(track_from_json).collect()).unwrap_or_default();
+  let albums = v["albums"].as_array().map(|a| a.iter().filter_map(album_from_json).collect()).unwrap_or_default();
+  Some((artist, top, albums))
+}
+
 pub fn artist_from_json(a: &Value) -> Option<Artist> {
   let id = id_str(&a["id"])?;
   Some(Artist {
@@ -444,6 +449,21 @@ pub fn track_from_json(j: &Value) -> Option<Track> {
 
 #[cfg(test)]
 mod tests {
+
+  #[test]
+  fn artist_page_reads_monthly_listeners() {
+    let v = serde_json::json!({
+      "artist": {"id": 41191, "name": "Земфира", "cover": {"uri": "avatars.yandex.net/get-music-content/1/a/%%"}},
+      "stats": {"lastMonthListeners": 109_300},
+      "popularTracks": [], "albums": []
+    });
+    let (artist, top, albums) = artist_page(&v).unwrap();
+    assert_eq!(artist.listeners, Some(109_300));
+    assert!(top.is_empty() && albums.is_empty());
+    let none = serde_json::json!({"artist": {"id": 1, "name": "x"}});
+    assert_eq!(artist_page(&none).unwrap().0.listeners, None, "нет статистики — без числа, а не 0");
+    assert!(artist_page(&serde_json::json!({})).is_none());
+  }
   use super::*;
   use serde_json::json;
 

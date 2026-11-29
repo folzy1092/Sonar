@@ -250,6 +250,13 @@ class Account {
   decideLink(code: string, approve: boolean) {
     return call<void>('account_link_decide', { code, approve }).catch(this.guard)
   }
+
+  /** Код короткой ссылки «Поделиться» (`POST /api/share`); без входа — сразу ошибка, фронт делает длинную. */
+  shareCode(body: Record<string, unknown>) {
+    if (!this.signedIn) return Promise.reject(new Error('signed_out'))
+    // отозванная сессия или бан — guard выводит из аккаунта; ссылка всё равно уходит длинной (shareLinkShort)
+    return call<{ code: string }>('account_share', { body }).catch(this.guard).then((r) => r.code)
+  }
 }
 
 export const account = new Account()

@@ -84,16 +84,16 @@
   }
   .set-ctl {
     align-items: center;
-    gap: 8px;
+    gap: var(--sp-2);
     justify-content: flex-end;
   }
   .find {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: var(--sp-2);
     height: 34px;
-    margin: 6px 0 4px;
-    padding: 0 12px;
+    margin: 6px 0 var(--sp-1);
+    padding: 0 var(--sp-3);
     border-radius: 999px;
     border: 1px solid var(--border-strong);
     color: var(--text-3);
@@ -112,8 +112,8 @@
   }
   .none,
   .count {
-    margin: 8px 0;
-    font-size: calc(13px * var(--fs, 1));
+    margin: var(--sp-2) 0;
+    font-size: calc(var(--fs-meta) * var(--fs, 1));
     color: var(--text-3);
   }
   .count {
@@ -137,7 +137,7 @@
   .track {
     display: flex;
     align-items: center;
-    gap: 12px;
+    gap: var(--sp-3);
     padding: 6px 0;
   }
   .meta {
@@ -153,7 +153,7 @@
     text-overflow: ellipsis;
   }
   .meta small {
-    font-size: calc(12px * var(--fs, 1));
+    font-size: calc(var(--fs-meta) * var(--fs, 1));
     color: var(--text-3);
   }
   .back {
