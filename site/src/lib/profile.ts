@@ -189,11 +189,6 @@ export function readProfile(status: number, body: unknown, username: string): Pr
   }
 }
 
-/** `@mira · #7` */
-export function profileHandle(p: PublicProfile): string {
-  return p.number ? `@${p.username} · #${p.number}` : `@${p.username}`
-}
-
 /** Есть ли что показать, кроме шапки. Нет — сайт рисует «пока тихо», а не ряд нулей. */
 export function hasContent(p: PublicProfile): boolean {
   return !!(p.nowPlaying || p.lastPlayed || p.stats || p.topArtists.length || p.likes || p.playlists || p.showcase.length)

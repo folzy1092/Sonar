@@ -9,7 +9,7 @@ export default {
   // Аккаунт → Приватность
   'Что видят другие в твоём профиле по ссылке': 'What others see on your profile link',
   'Что играет сейчас': 'Now playing',
-  'Трек, который звучит прямо сейчас': 'The track playing right now',
+  'Трек, который звучит сейчас, а на паузе — последний': 'The track playing now — or the last one when paused',
   'Прослушивания, часы и любимые артисты': 'Plays, hours and top artists',
   'Треки с лайком': 'Liked tracks',
   // Строка поиска: серая подсказка-дописывание

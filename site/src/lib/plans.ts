@@ -26,8 +26,8 @@ export const PAYMENT_PROVIDERS: readonly string[] = data.payment_providers
 export const DEFAULT_PLAN: PlanId = 'ping'
 export const DEFAULT_PERIOD: PeriodId = '1m'
 
-/** Как в приложении (`avatar.ts`): латиница в нижнем регистре, цифры и «_», 3–32 знака. */
-export const USERNAME_RE = /^[a-z0-9_]{3,32}$/
+/** Как на сервере (`accounts.LOGIN_RE`): латиница в нижнем регистре, цифры, «_» и точка, 3–32 знака. */
+export const USERNAME_RE = /^[a-z0-9_.]{3,32}$/
 
 const ROUND_TO = 5
 

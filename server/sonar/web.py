@@ -65,7 +65,8 @@ SHORT_PATH = re.compile(r"^/(?:(en|uk|es|de|pl)/)?t/([0-9A-Za-z]{7})/?$")
 
 
 # профиль: /@username, /en/@username — страницу рисует 404.html сайта (`scripts/notfound.ts`)
-PROFILE_PATH = re.compile(r"^/(?:(en|uk|es|de|pl)/)?@([A-Za-z0-9_]{3,32})/?$")
+# знаки ника — как при регистрации и смене (`accounts.LOGIN_RE`: латиница, цифры, «_» и точка)
+PROFILE_PATH = re.compile(r"^/(?:(en|uk|es|de|pl)/)?@([A-Za-z0-9_.]{3,32})/?$")
 
 
 def _missing_html(directory: Path, lang: str) -> str | None:

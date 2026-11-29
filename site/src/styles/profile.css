@@ -61,6 +61,7 @@
   background: var(--surface-3);
   box-shadow: 0 24px 60px -24px rgba(0, 0, 0, 0.85);
 }
+.pf-avatar--photo { border-radius: 50%; }
 .pf-avatar > .pf-cover__ph { font-size: clamp(34px, 7vw, 60px); }
 .pf-id__text { min-width: 0; display: grid; gap: 8px; padding-bottom: 4px; }
 .pf-name {
@@ -317,9 +318,6 @@ a.pf-track__row:active { background: var(--press); }
   from { transform: scaleY(0.25); }
   to { transform: scaleY(1); }
 }
-/* «Сейчас слушает» сменилось, пока страница открыта: перерисовка без повторного выезда */
-.pf--still :is(.pf-id, .pf-live, .pf-sec, .pf-artist, .pf-card, .pf-track),
-.pf--still .pf-artist__bar::after { animation: none; }
 @media (prefers-reduced-motion: reduce) {
   .pf-id, .pf-live, .pf-sec, .pf-artist, .pf-card, .pf-track { animation-name: pf-fade; animation-delay: 0ms; }
   .pf-artist__bar::after { animation: none; }

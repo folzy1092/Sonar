@@ -114,6 +114,19 @@ def test_public_profile_full(client, con):
     assert p["private"] == []
 
 
+def test_artist_cover_does_not_leak_hidden_sections(client, con):
+    """Обложка исполнителя — только из открытого гостю: скрытые Любимые и спрятанный плейлист в неё не попадают."""
+    uid = user_id(con, "shy")
+    fill_profile(con, uid)
+    put_row(con, uid, "setting", "privacy.hidden_playlists", ["pl_a"])
+    top = client.get("/api/public/users/shy").json()["top_artists"]
+    assert [a["cover_url"] for a in top] == [None, "https://i1.sndcdn.com/a.jpg"], "остался только лайк sc:2 у «ссш»"
+    put_row(con, uid, "setting", "privacy.likes", "friends")
+    assert [a["cover_url"] for a in client.get("/api/public/users/shy").json()["top_artists"]] == [None, None]
+    con.execute("INSERT INTO tracks (ref, title, artist, artwork_url) VALUES ('sc:0', 'т', 'одиссея', 'https://c/pub')")
+    assert client.get("/api/public/users/shy").json()["top_artists"][0]["cover_url"] == "https://c/pub", "общая таблица треков"
+
+
 def test_public_profile_respects_privacy(client, con):
     uid = user_id(con, "ghosty")
     fill_profile(con, uid)
@@ -199,6 +212,8 @@ def test_profile_page_is_200_with_open_graph(client, con, site):
     en = client.get("/en/@pic/")
     assert en.status_code == 200 and "english" in en.text and "/en/@pic" in en.text
     assert 'og:image" content="https://try-sonar.ru/api/public/users/pic/avatar?v=' in en.text
+    add_user(con, "ivan.p")
+    assert client.get("/@ivan.p").status_code == 200, "точка в нике разрешена при регистрации — профиль открывается"
     # нет такого, забанен, не ник — обычная 404 сайта
     con.execute("UPDATE users SET banned = 1 WHERE id = ?", (uid,))
     for path in ("/@pic", "/@nobody", "/en/@nobody"):

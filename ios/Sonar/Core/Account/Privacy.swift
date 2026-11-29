@@ -80,7 +80,7 @@ enum PrivacyKey {
     static let rows: [Row] = [
         Row(key: "privacy.playlists", title: "Плейлисты", hint: "Все плейлисты разом"),
         Row(key: "privacy.likes", title: "Любимые", hint: "Треки с лайком"),
-        Row(key: "privacy.now_playing", title: "Что играет сейчас", hint: "Трек, который звучит прямо сейчас"),
+        Row(key: "privacy.now_playing", title: "Что играет сейчас", hint: "Трек, который звучит сейчас, а на паузе — последний"),
         Row(key: "privacy.stats", title: "Статистика", hint: "Прослушивания, часы и любимые артисты"),
     ]
 

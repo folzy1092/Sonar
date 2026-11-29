@@ -12,6 +12,7 @@ import {
   listenParts,
   livePosition,
   profileCovers,
+  SECTIONS,
   trackHref,
   type LastPlayed,
   type LiveTrack,
@@ -100,7 +101,8 @@ function identity(t: T, lang: Lang, p: PublicProfile): HTMLElement {
   const box = el('div', 'pf-id')
   let avatar: HTMLElement
   if (p.avatarUrl) {
-    avatar = el('div', 'pf-avatar')
+    // свой аватар — круг: ПК кладёт его уже обрезанным в круг с прозрачными углами, квадрат смотрелся бы плиткой
+    avatar = el('div', 'pf-avatar pf-avatar--photo')
     avatar.append(el('span', 'pf-cover__ph', p.displayName[0]?.toUpperCase() ?? ''), image(p.avatarUrl, 'pf-cover__img'))
   } else {
     // нет аватара — человека показывают его обложки, а не буква в кружке
@@ -276,34 +278,65 @@ function showcase(t: T, items: readonly ShowcaseItem[]): HTMLElement {
 
 let stopLive: () => void = () => {}
 
-/** Собрать профиль в `host` (старое содержимое заменяется, таймер прежней полоски останавливается).
- *  `still` — перерисовка открытой страницы (сменился трек): без повторного выезда блоков. */
-export function renderProfile(host: HTMLElement, lang: Lang, p: PublicProfile, still = false): void {
-  host.classList.toggle('pf--still', still)
+/** Фон шапки — обложка того, что играет (нет — первая узнаваемая обложка профиля или аватар). Тот же адрес — не трогаем. */
+function setBackdrop(hero: HTMLElement, p: PublicProfile): void {
+  const back = profileCovers(p, 1)[0] ?? p.avatarUrl
+  let bg = hero.querySelector<HTMLElement>('.pf-hero__bg')
+  if (!back) {
+    bg?.remove()
+    return
+  }
+  if (bg?.dataset.src === back) return
+  if (!bg) {
+    bg = el('div', 'pf-hero__bg')
+    bg.setAttribute('aria-hidden', 'true')
+    hero.prepend(bg)
+  }
+  bg.dataset.src = back
+  bg.replaceChildren(image(back, 'pf-hero__img'))
+}
+
+/** Карточка трека в шапке: «Сейчас слушает» с полоской или «Последнее»; прежняя снимается вместе с таймером. */
+function setLive(hero: HTMLElement, lang: Lang, p: PublicProfile): void {
   stopLive()
   stopLive = () => {}
+  const t = useT(lang)
+  const page = href(lang, '/t/')
+  let card: HTMLElement | null = null
+  if (p.nowPlaying) {
+    const made = live(t, p.nowPlaying, p.now, page)
+    stopLive = made.stop
+    card = made.node
+  } else if (p.lastPlayed && p.now) {
+    card = last(t, lang, p.lastPlayed, p.now, page)
+  }
+  const old = hero.querySelector('.pf-live')
+  if (card && old) old.replaceWith(card)
+  else if (card) hero.append(card)
+  else old?.remove()
+  // вторая колонка — только под карточку трека: без неё имя занимает всю ширину
+  hero.classList.toggle('pf-hero--live', card !== null)
+}
+
+/** Страница уже открыта, а трек сменился: меняются только карточка трека и фон шапки — остальное не мигает,
+ *  фокус и прокрутка на месте. Цифры и списки обновятся при следующем открытии страницы. */
+export function updateLive(host: HTMLElement, lang: Lang, p: PublicProfile): void {
+  const hero = host.querySelector<HTMLElement>('.pf-hero')
+  if (!hero) return
+  setBackdrop(hero, p)
+  setLive(hero, lang, p)
+}
+
+/** Собрать профиль в `host` (старое содержимое заменяется, таймер прежней полоски останавливается). */
+export function renderProfile(host: HTMLElement, lang: Lang, p: PublicProfile): void {
   const t = useT(lang)
   const nf = new Intl.NumberFormat(lang)
   const page = href(lang, '/t/')
 
   const hero = el('header', 'pf-hero')
-  const back = profileCovers(p, 1)[0] ?? p.avatarUrl
-  if (back) {
-    const bg = el('div', 'pf-hero__bg')
-    bg.setAttribute('aria-hidden', 'true')
-    bg.append(image(back, 'pf-hero__img'))
-    hero.append(bg)
-  }
+  setBackdrop(hero, p)
   hero.append(identity(t, lang, p))
-  if (p.nowPlaying) {
-    const card = live(t, p.nowPlaying, p.now, page)
-    stopLive = card.stop
-    hero.append(card.node)
-  } else if (p.lastPlayed && p.now) {
-    hero.append(last(t, lang, p.lastPlayed, p.now, page))
-  }
-  // вторая колонка — только под карточку трека: без неё имя занимает всю ширину
-  hero.classList.toggle('pf-hero--live', hero.querySelector('.pf-live') !== null)
+  setLive(hero, lang, p)
 
   const blocks: HTMLElement[] = []
   if (p.stats) blocks.push(figure(t, nf, p.stats))
@@ -312,8 +345,8 @@ export function renderProfile(host: HTMLElement, lang: Lang, p: PublicProfile, s
   if (p.playlists) blocks.push(playlists(t, p.playlists, p.playlistCount))
   if (p.likes) blocks.push(likes(t, p.likes, page))
   if (!hasContent(p)) {
-    // скрытые разделы не перечисляем; одна строка — только когда показать нечего совсем
-    const closed = p.private.length > 0
+    // скрытые разделы не перечисляем; «закрыт» — только когда скрыто всё, иначе человек просто ещё ничего не слушал
+    const closed = SECTIONS.every((s) => p.private.includes(s))
     blocks.push(
       el(
         'p',

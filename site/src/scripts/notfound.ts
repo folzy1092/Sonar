@@ -3,7 +3,7 @@ import { API_URL } from '../config'
 import { href, splitLang, LANGS, type Lang } from '../i18n'
 import { liveKey, readProfile, type ProfileResult } from '../lib/profile'
 import { parseMissingRoute, restorePath } from '../lib/route'
-import { renderProfile } from './profile-view'
+import { renderProfile, updateLive } from './profile-view'
 
 interface Strings {
   readonly profileTitle: string
@@ -49,7 +49,7 @@ export function initNotFound(root: HTMLElement): void {
 }
 
 /** Страница открыта — «Сейчас слушает» идёт за плеером: раз в минуту (только на видимой вкладке) спрашиваем профиль
- *  и перерисовываем, если трек сменился. Сбой — молча ждём следующего раза. */
+ *  и меняем карточку трека и фон шапки, если трек сменился (остальная страница не трогается — без мигания). Сбой — молча ждём следующего раза. */
 function keepLive(root: HTMLElement, lang: Lang, api: string, username: string, first: string): void {
   let key = first
   setInterval(() => {
@@ -58,7 +58,7 @@ function keepLive(root: HTMLElement, lang: Lang, api: string, username: string, 
       const host = root.querySelector<HTMLElement>('[data-pf]')
       if (result.kind !== 'found' || !host || liveKey(result.profile) === key) return
       key = liveKey(result.profile)
-      renderProfile(host, lang, result.profile, true)
+      updateLive(host, lang, result.profile)
     })
   }, REFRESH_MS)
 }
@@ -67,6 +67,8 @@ async function loadProfile(api: string, username: string): Promise<ProfileResult
   try {
     const res = await fetch(`${api}/public/users/${encodeURIComponent(username)}`, {
       signal: AbortSignal.timeout(TIMEOUT_MS),
+      // позиция трека считается от часов сервера в ответе: ответ из кэша браузера дал бы отставшую полоску
+      cache: 'no-store',
       headers: { Accept: 'application/json' },
     })
     const body: unknown = res.status === 200 ? await res.json() : null

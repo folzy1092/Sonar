@@ -337,6 +337,8 @@ function mirrorSplashSound(on: boolean) {
 class Settings {
   private values = $state<Record<string, unknown>>({})
   loaded = $state(false)
+  /** База не отдала настройки: значения — по умолчанию. Кто хранит в настройках память (новинки), писать её не должен. */
+  loadFailed = false
   private loading: Promise<void> | null = null
   /** Поменяли до того, как база дочиталась, — после загрузки эти значения не перетираются. */
   private early: Record<string, unknown> = {}
@@ -349,7 +351,9 @@ class Settings {
         this.early = {}
         mirrorSplashSound(this.get('audio.splash_sound'))
       })
-      .catch(() => {})
+      .catch(() => {
+        this.loadFailed = true
+      })
       .finally(() => (this.loaded = true))
     return this.loading
   }
