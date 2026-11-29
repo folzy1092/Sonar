@@ -37,7 +37,7 @@ struct ProfileView: View {
             }
             .padding(.horizontal, Theme.gutter)
             .padding(.top, 8)
-            .padding(.bottom, 170)
+            .padding(.bottom, BottomChrome.rootListInset)
         }
         .scrollIndicators(.hidden)
         .scrollDismissesKeyboard(.interactively)

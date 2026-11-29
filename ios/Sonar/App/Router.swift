@@ -12,6 +12,8 @@ enum Route: Hashable {
     /// Умный плейлист (`SmartPlaylistStore`, `sm_…`).
     case smartPlaylist(id: String)
     case artist(ref: String, name: String)
+    /// «Все треки» исполнителя с сортировкой (IOS_COMPACT Э6).
+    case artistTracks(ref: String, name: String)
     case album(ref: String, title: String)
     /// Подборка Главной целиком («Для вас», «Открытия») — с причиной у треков «Открытий».
     case homeMix(HomeMix)
@@ -68,6 +70,17 @@ final class Router {
         case .profile:
             chrome.select(.library)
             library.append(route)
+        }
+    }
+
+    /// Сколько экранов открыто поверх корня вкладки: больше нуля — вложенный экран (внизу только мини-плеер).
+    /// Профиль сюда не входит — его экраны настроек открываются ссылками-видами со своей раскладкой.
+    func depth(_ tab: Tab) -> Int {
+        switch tab {
+        case .home: home.count
+        case .library: library.count
+        case .search: search.count
+        case .profile: 0
         }
     }
 

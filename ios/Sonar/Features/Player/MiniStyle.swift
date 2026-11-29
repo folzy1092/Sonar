@@ -152,8 +152,11 @@ struct MiniStyle: Equatable {
 /// затемнённая) или стандартный (поверхность темы). Форма — по скруглению. Стекло — то же, что у панели и
 /// кругов вкладок (`GlassFill`): при «Ультра» под свёрнутым мини-плеером видно, что под ним, как под
 /// кнопками рядом (владелец 2026-11-22: раньше плотная заливка акцентом не пропускала ничего).
+/// Компактный вид (IOS_COMPACT Э4, Б5 п. 2): под стеклом — плотная подложка (не меньше 0,94), список под мини-плеером
+/// больше не просвечивает сквозь название.
 struct MiniPlayerSurface: View {
-    var height: CGFloat = 64
+    var height: CGFloat = BottomChrome.miniHeight
+    static let minAlpha = 0.94
     @Environment(SettingsStore.self) private var settings
     @Environment(PlaybackEngine.self) private var engine
 
@@ -161,6 +164,8 @@ struct MiniPlayerSurface: View {
         let style = MiniStyle.current(settings)
         let shape = RoundedRectangle(cornerRadius: style.corners.radius(height: height), style: .continuous)
         ZStack {
+            shape.fill(.regularMaterial)
+            shape.fill(Theme.raised.opacity(Self.minAlpha))
             switch style.background {
             case .coverColor:
                 GlassFill(shape: shape, tint: Theme.raised.mix(with: Theme.accent, by: ThemeStore.shared.isMono ? 0.35 : 0.6))
@@ -170,7 +175,7 @@ struct MiniPlayerSurface: View {
                     .blur(radius: 6)
                     .overlay(Color.black.opacity(0.42))
                     .clipShape(shape)
-                    .opacity(GlassFill<RoundedRectangle>.alpha(settings))
+                    .opacity(max(Self.minAlpha, GlassFill<RoundedRectangle>.alpha(settings)))
                     .id(engine.current?.ref)
                     .transition(.opacity)
             case .theme:

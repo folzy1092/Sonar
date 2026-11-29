@@ -61,7 +61,7 @@ struct RootView: View {
                     showUpdate = true
                 }
                 .padding(.horizontal, Theme.gutter)
-                .padding(.bottom, BottomChrome.visibleHeight(hasMini: engine.current != nil || RemoteControl.shared.isActive, collapsed: chrome.collapsed) + 10)
+                .padding(.bottom, BottomChrome.visibleHeight(hasMini: engine.current != nil || RemoteControl.shared.isActive, collapsed: chrome.collapsed, nested: router.depth(chrome.tab) > 0) + 10)
                 .transition(.move(edge: .bottom).combined(with: .opacity).combined(with: .scale(scale: 0.96, anchor: .bottom)))
             }
 
@@ -70,7 +70,7 @@ struct RootView: View {
                 OfflinePill(offline: offline)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, Theme.gutter)
-                    .padding(.bottom, BottomChrome.visibleHeight(hasMini: engine.current != nil || RemoteControl.shared.isActive, collapsed: chrome.collapsed) + 10)
+                    .padding(.bottom, BottomChrome.visibleHeight(hasMini: engine.current != nil || RemoteControl.shared.isActive, collapsed: chrome.collapsed, nested: router.depth(chrome.tab) > 0) + 10)
                     .offset(y: chrome.barHidden ? 190 : 0)
                     .opacity(chrome.barHidden ? 0 : 1)
                     .transition(.opacity.combined(with: .scale(scale: 0.9, anchor: .bottomLeading)))
@@ -242,6 +242,7 @@ struct RouteScreen: View {
         case let .sonarPlaylist(id): PlaylistScreen(source: .sonar(id))
         case let .smartPlaylist(id): SmartPlaylistScreen(id: id)
         case let .artist(ref, name): ArtistScreen(ref: ref, name: name)
+        case let .artistTracks(ref, name): ArtistTracksScreen(ref: ref, name: name)
         case let .album(ref, title): AlbumScreen(ref: ref, title: title)
         case let .homeMix(mix): PlaylistScreen(source: .mix(mix))
         }
@@ -265,8 +266,9 @@ extension UINavigationController: @retroactive UIGestureRecognizerDelegate {
 /// Таб-бар и мини-плеер — одни и те же элементы в двух раскладках, поэтому переход плавный: панель
 /// вкладок сжимается в круг текущей вкладки, лупа уезжает вправо в свой круг, мини-плеер опускается
 /// между ними, сужается и прячет лайк; прочие значки растворяются в левом круге. Пружина ~0,4 с.
-/// Прокрутка вверх — обратно (как список чатов в Shadow). Тап по левому кругу ведёт в корень вкладки и к её
-/// началу, как тап по значку в развёрнутой панели, но панель не разворачивает (`TabTap`, `holdCollapsed`).
+/// Прокрутка вверх — обратно (как список чатов в Shadow). Тап по левому кругу только разворачивает панель (`TabTap`).
+/// На вложенном экране (плейлист, альбом, артист, «Все треки») — ни кругов, ни таб-бара: мини-плеер на всю ширину
+/// (IOS_COMPACT Э4, размеры — макет `design/ios-compact/`: таб-бар 52, мини-плеер 56, зазор 6, круги 52, поля 16).
 /// Стиль панели — Интерфейс → Вкладки (`appearance.tab_style`): плавающая капсула (умолчание),
 /// стандартная во всю ширину у края, закруглённая сверху, компактная узкая капсула. Сворачивается — во всех.
 struct BottomChrome: View {
@@ -278,16 +280,25 @@ struct BottomChrome: View {
     @Environment(SettingsStore.self) private var settings
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    static let barHeight: CGFloat = 64
-    static let circle: CGFloat = 56
-    static let miniHeight: CGFloat = 64
-    static let gap: CGFloat = 8
+    static let barHeight: CGFloat = 52
+    static let circle: CGFloat = 52
+    static let miniHeight: CGFloat = 56
+    static let gap: CGFloat = 6
+    /// Поля панели от краёв экрана; на вложенном экране мини-плеер — с полями `nestedEdge`.
+    static let edge: CGFloat = 16
+    static let nestedEdge: CGFloat = 12
     /// Отступ панели от нижней границы безопасной зоны.
     static let edgePadding: CGFloat = 2
     static let morph = Animation.spring(response: 0.42, dampingFraction: 0.84)
 
     /// Сколько панель занимает снизу (для отступов списков и всплывашек).
-    static func visibleHeight(hasMini: Bool, collapsed: Bool) -> CGFloat {
+    /// Нижний отступ прокручиваемых экранов: корень вкладки — под таб-бар и мини-плеер, вложенный — под один мини-плеер
+    /// (с запасом, чтобы последняя строка не пряталась под панелью).
+    static let rootListInset: CGFloat = barHeight + gap + miniHeight + 30
+    static let nestedListInset: CGFloat = miniHeight + 36
+
+    static func visibleHeight(hasMini: Bool, collapsed: Bool, nested: Bool = false) -> CGFloat {
+        if nested { return hasMini ? miniHeight : 0 }
         if !hasMini { return barHeight }
         return collapsed ? circle : barHeight + gap + miniHeight
     }
@@ -295,12 +306,13 @@ struct BottomChrome: View {
     var body: some View {
         let style = TabBarStyle(rawValue: settings.string(LookKey.tabStyle)) ?? .floating
         let hasMini = engine.current != nil || RemoteControl.shared.isActive
-        let collapsed = chrome.collapsed && hasMini && settings.bool(LookKey.tabsCollapse)
+        let nested = router.depth(chrome.tab) > 0
+        let collapsed = chrome.collapsed && hasMini && settings.bool(LookKey.tabsCollapse) && !nested
         let tint: Color? = settings.bool(LookKey.tabsAdapt) ? Theme.tint : nil
         GeometryReader { geo in
             let w = geo.size.width
             let h = geo.size.height
-            let g = Theme.gutter
+            let g = Self.edge
             let tabs = Tab.allCases
             let barH = CGFloat(style.barHeight)
             let barW = CGFloat(style.barWidth(screen: Double(w), gutter: Double(g), tabs: tabs.count))
@@ -312,10 +324,11 @@ struct BottomChrome: View {
             let barCenterY = h - barH / 2
             let rowCenterY = h - r
             let searchCircle = collapsed && chrome.tab != .search
-            let miniLeft: CGFloat = collapsed ? g + Self.circle + 10 : g
-            let miniRight: CGFloat = collapsed ? (searchCircle ? w - g - Self.circle - 10 : w - g) : w - g
+            let miniLeft: CGFloat = nested ? Self.nestedEdge : collapsed ? g + Self.circle + Self.gap : g
+            let miniRight: CGFloat = nested ? w - Self.nestedEdge
+                : collapsed ? (searchCircle ? w - g - Self.circle - Self.gap : w - g) : w - g
             let miniHeight = collapsed ? Self.circle : Self.miniHeight
-            let miniY = collapsed ? rowCenterY : h - barH - Self.gap - Self.miniHeight / 2
+            let miniY = nested ? h - Self.miniHeight / 2 : collapsed ? rowCenterY : h - barH - Self.gap - Self.miniHeight / 2
             // панель во всю ширину уходит под полоску «домой» до края экрана
             let extra: CGFloat = style.fullWidth && !collapsed ? bottomInset + Self.edgePadding : 0
             let corners = style.radii(height: Double(barH))
@@ -326,6 +339,8 @@ struct BottomChrome: View {
             let searchIndex = tabs.firstIndex(of: .search) ?? 2
 
             ZStack(alignment: .topLeading) {
+                // вкладки и круги; на вложенном экране уходят вниз, остаётся мини-плеер
+                Group {
                 // панель вкладок ⇄ круг текущей вкладки
                 BarSurface(top: top, bottom: bottom, tint: tint, edge: style.fullWidth && !collapsed)
                     .frame(width: collapsed ? Self.circle : barW, height: collapsed ? Self.circle : barH + extra)
@@ -369,6 +384,11 @@ struct BottomChrome: View {
                         .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
                         .zIndex(selected ? 2 : 1)
                 }
+                }
+                .opacity(nested ? 0 : 1)
+                .offset(y: nested ? 40 : 0)
+                .allowsHitTesting(!nested)
+                .accessibilityHidden(nested)
 
                 if hasMini {
                     MiniPlayer(compact: collapsed, open: openPlayer)
@@ -384,6 +404,8 @@ struct BottomChrome: View {
         .animation(reduceMotion ? .easeInOut(duration: 0.2) : Self.morph, value: collapsed)
         .animation(Self.morph, value: chrome.tab)
         .animation(Self.morph, value: hasMini)
+        .animation(reduceMotion ? .easeInOut(duration: 0.2) : Self.morph, value: nested)
+        .onChange(of: nested, initial: true) { _, value in chrome.nested = value }
         .animation(reduceMotion ? .easeInOut(duration: 0.2) : Self.morph, value: style)
     }
 
@@ -394,10 +416,9 @@ struct BottomChrome: View {
             chrome.select(tab)
         case .toTop:
             withAnimation(Motion.spring) { router.goToTop(tab) }
-        case .toTopCollapsed:
-            // левый круг свёрнутой панели — та же вкладка: в корень и к началу, а панель остаётся свёрнутой
-            chrome.holdCollapsed()
-            withAnimation(Motion.spring) { router.goToTop(tab) }
+        case .expand:
+            // левый круг свёрнутой панели — только развернуть, без перехода и прокрутки
+            chrome.expand()
         }
     }
 }
