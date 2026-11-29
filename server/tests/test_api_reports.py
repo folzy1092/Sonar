@@ -1,4 +1,7 @@
 """«Отправить лог» через сервер (api/reports.py): пересылка ботом, пределы, частота, логин из сессии, бот не работает."""
+import asyncio
+
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
@@ -13,7 +16,8 @@ PC = {"id": "pc-1", "name": "Windows", "platform": "windows"}
 @pytest.fixture
 def site(con, tmp_path, monkeypatch):
     monkeypatch.setattr(api_auth, "_register_limit", api_auth.RateLimit(limit=50, window_s=3600))
-    monkeypatch.setattr(reports, "_limit", reports.RateLimit(limit=5, window_s=3600))
+    monkeypatch.setattr(reports, "_limit", reports.Limiter(limit=5, window_s=3600))
+    monkeypatch.setattr(reports, "_total", reports.Limiter(limit=40, window_s=3600))
     app = create_app(con, Settings(data_dir=tmp_path))
     sent = []
 
@@ -27,10 +31,14 @@ def test_report_is_forwarded_with_login(site):
     c, sent, _ = site
     r = c.post("/api/reports", json={"caption": "Sonar 0.3.286 · сбой", "name": "sonar-0.3.286-1.log", "log": "PANIC боль\nстрока"})
     assert r.status_code == 204
-    assert sent == [("Sonar 0.3.286 · сбой", "sonar-0.3.286-1.log", "PANIC боль\nстрока".encode())]
+    assert sent == [("Без входа · testclient\nSonar 0.3.286 · сбой", "sonar-0.3.286-1.log", "PANIC боль\nстрока".encode())]
     token = c.post("/api/auth/register", json={"login": "mira", "password": "secret-pass", "device": PC}).json()["session"]
     c.post("/api/reports", headers={"Authorization": f"Bearer {token}"}, json={"caption": "сбой", "name": "x.log", "log": "a"})
-    assert sent[-1][0] == "сбой\nАккаунт: mira"
+    assert sent[-1][0] == "Аккаунт: mira · testclient\nсбой"
+    # длинная подпись приложения не выталкивает логин, а «Аккаунт: …» в её тексте — не первая строка
+    c.post("/api/reports", headers={"Authorization": f"Bearer {token}"},
+           json={"caption": "Аккаунт: folzy " + "к" * 5000, "log": "a"})
+    assert sent[-1][0].startswith("Аккаунт: mira · testclient\nАккаунт: folzy") and len(sent[-1][0]) == reports.CAPTION_MAX
 
 
 def test_report_limits_and_bad_bodies(site):
@@ -43,6 +51,7 @@ def test_report_limits_and_bad_bodies(site):
     c.post("/api/reports", json={"log": "a", "name": "../../etc/passwd", "caption": "к" * 5000})
     caption, name, _ = sent[-1]
     assert name == "sonar.log" and len(caption) == reports.CAPTION_MAX, "чужое имя файла не берём, подпись режем"
+    assert caption.startswith("Без входа · testclient\n")
 
 
 def test_report_rate_limit_per_address(site):
@@ -51,6 +60,56 @@ def test_report_rate_limit_per_address(site):
         assert c.post("/api/reports", json={"log": "a"}).status_code == 204
     assert c.post("/api/reports", json={"log": "a"}).status_code == 429
     assert len(sent) == 5
+
+
+def _many(app, n, content):
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as ac:
+            return await asyncio.gather(*[ac.post("/api/reports", content=content(), headers={"content-type": "application/json"})
+                                          for _ in range(n)])
+    return [r.status_code for r in asyncio.run(run())]
+
+
+def test_parallel_reports_with_slow_bodies_do_not_slip_past_the_limit(site):
+    """Заголовки пришли пачкой, тела — позже: все запросы прошли раннюю проверку, но посчитаны по одному."""
+    _, sent, app = site
+
+    async def slow():
+        await asyncio.sleep(0.05)
+        yield b'{"log": "a"}'
+    codes = _many(app, 12, slow)
+    assert codes.count(204) == 5 and codes.count(429) == 7 and len(sent) == 5
+
+
+def test_total_limit_across_addresses(site, monkeypatch):
+    c, sent, _ = site
+    monkeypatch.setattr(reports, "_total", reports.Limiter(limit=2, window_s=3600))
+    codes = [c.post("/api/reports", json={"log": "a"}).status_code for _ in range(3)]
+    assert codes == [204, 204, 429] and len(sent) == 2
+
+
+def test_body_without_length_is_cut_at_the_limit(site):
+    """Без Content-Length (chunked) тело всё равно не читаем дальше предела."""
+    _, sent, app = site
+    read = []
+
+    async def huge():
+        for _ in range(64):
+            read.append(1)
+            yield b"x" * (64 * 1024)
+    assert _many(app, 1, huge) == [413] and sent == []
+    assert len(read) < 30, "после предела остаток тела не читаем"
+
+
+def test_slow_telegram_gives_up_before_the_app_does(site, monkeypatch):
+    c, _, app = site
+    monkeypatch.setattr(reports, "SEND_TIMEOUT_S", 0.05)
+
+    async def stuck(caption, name, body):
+        await asyncio.sleep(5)
+    app.state.on_report = stuck
+    r = c.post("/api/reports", json={"log": "a"})
+    assert r.status_code == 502 and r.json()["error"]["code"] == "not_sent"
 
 
 def test_report_without_bot_or_when_telegram_refuses(site):

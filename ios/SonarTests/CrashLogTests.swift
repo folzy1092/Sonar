@@ -385,4 +385,91 @@ final class CrashLogTests: XCTestCase {
         XCTAssertEqual(center.phase, .sent)
         XCTAssertEqual(dismissed, 1)
     }
+
+    // MARK: - Через сервер Sonar
+
+    @MainActor
+    func testCenterSendsThroughServerFirst() async {
+        var dismissed = 0
+        var viaServer = 0
+        let center = CrashReportCenter(bot: ReportBot(token: "t", chat: "c", thread: nil),
+                                       server: { _ in viaServer += 1 }, report: sampleReport(),
+                                       sender: { _, _ in XCTFail("сервер принял — бот не нужен") },
+                                       dismiss: { dismissed += 1 }, exporter: { _ in URL(fileURLWithPath: "/tmp/x") })
+        await center.send()
+        XCTAssertEqual(center.phase, .sent)
+        XCTAssertEqual(viaServer, 1)
+        XCTAssertEqual(dismissed, 1)
+    }
+
+    @MainActor
+    func testCenterFallsBackToBotWhenServerFails() async {
+        var dismissed = 0
+        let viaBot = Counter()
+        let center = CrashReportCenter(bot: ReportBot(token: "t", chat: "c", thread: nil),
+                                       server: { _ in throw APIError.serverOff }, report: sampleReport(),
+                                       sender: { _, _ in viaBot.add() },
+                                       dismiss: { dismissed += 1 }, exporter: { _ in URL(fileURLWithPath: "/tmp/x") })
+        await center.send()
+        XCTAssertEqual(center.phase, .sent)
+        XCTAssertEqual(viaBot.value, 1)
+        XCTAssertEqual(dismissed, 1)
+    }
+
+    @MainActor
+    func testCenterSharesWhenServerFailsAndNoBot() async {
+        let center = CrashReportCenter(bot: nil, server: { _ in throw APIError.serverOff }, report: sampleReport(),
+                                       sender: { _, _ in XCTFail("бота нет") },
+                                       dismiss: {}, exporter: { _ in URL(fileURLWithPath: "/tmp/r.log") })
+        await center.send()
+        XCTAssertEqual(center.shareFile, URL(fileURLWithPath: "/tmp/r.log"))
+        XCTAssertEqual(center.phase, .idle)
+    }
+
+    func testReportServerRequest() throws {
+        let server = ReportServer(client: APIClient(base: URL(string: "https://try-sonar.ru/api")!, token: "sess"))
+        let request = try server.request(caption: "💥 Падение", fileName: "sonar.log", text: "PANIC боль")
+        XCTAssertEqual(request.url?.absoluteString, "https://try-sonar.ru/api/reports")
+        XCTAssertEqual(request.httpMethod, "POST")
+        XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer sess")
+        XCTAssertEqual(request.timeoutInterval, ReportServer.timeout)
+        let body = try XCTUnwrap(request.httpBody)
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: String])
+        XCTAssertEqual(json, ["caption": "💥 Падение", "name": "sonar.log", "log": "PANIC боль"])
+        // без входа — без заголовка сессии
+        let anonymous = ReportServer(client: APIClient(base: URL(string: "https://try-sonar.ru/api")!))
+        XCTAssertNil(try anonymous.request(caption: "", fileName: "a.log", text: "x").value(forHTTPHeaderField: "Authorization"))
+    }
+
+    func testReportServerSendChecksStatus() async throws {
+        let ok = ReportServer(client: APIClient(base: URL(string: "https://x.test/api")!, fetch: { _ in (Data(), 204) }))
+        try await ok.send(caption: "c", fileName: "a.log", text: "x")
+        let busy = ReportServer(client: APIClient(base: URL(string: "https://x.test/api")!, fetch: { _ in
+            (Data(#"{"error":{"code":"too_many","message":"Слишком много отчётов"}}"#.utf8), 429)
+        }))
+        do {
+            try await busy.send(caption: "c", fileName: "a.log", text: "x")
+            XCTFail("429 — это ошибка, отчёт должен уйти запасным путём")
+        } catch let error as APIError {
+            XCTAssertEqual(error.code, "too_many")
+        }
+    }
+
+    func testReportServerTail() {
+        let text = (0 ..< 1000).map { "строка \($0)" }.joined(separator: "\n")
+        let tail = ReportServer.tail(text, max: 200)
+        XCTAssertLessThanOrEqual(tail.utf8.count, 200)
+        XCTAssertTrue(tail.hasSuffix("строка 999"), "конец журнала на месте")
+        XCTAssertTrue(tail.hasPrefix("строка "), "обрезано по началу строки: \(tail)")
+        XCTAssertEqual(ReportServer.tail("short", max: 200), "short")
+        XCTAssertTrue(ReportServer.tail(String(repeating: "я", count: 300), max: 101).allSatisfy { $0 == "я" }, "букву не рвём")
+    }
+}
+
+/// Счётчик для `@Sendable`-замыканий тестов.
+private final class Counter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+    var value: Int { lock.lock(); defer { lock.unlock() }; return count }
+    func add() { lock.lock(); count += 1; lock.unlock() }
 }
