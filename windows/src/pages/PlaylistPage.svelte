@@ -482,10 +482,10 @@
   .find {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: var(--sp-2);
     width: 200px;
     height: 34px;
-    padding: 0 12px;
+    padding: 0 var(--sp-3);
     border-radius: 999px;
     background: var(--plate);
     border: 1px solid var(--card-line);
@@ -511,7 +511,7 @@
   .rename input {
     width: 200px;
     height: 34px;
-    padding: 0 12px;
+    padding: 0 var(--sp-3);
     border-radius: 999px;
     background: var(--plate);
     border: 1px solid var(--border-strong);
@@ -522,8 +522,8 @@
   .tracks {
     flex: 1;
     min-height: 0;
-    margin: 4px 0 0;
-    padding: 0 0 24px;
+    margin: var(--sp-1) 0 0;
+    padding: 0 0 var(--sp-5);
     overflow-y: auto;
     scrollbar-width: none;
   }
@@ -546,7 +546,7 @@
     height: 1px;
   }
   .collab {
-    padding: 1px 8px;
+    padding: 1px var(--sp-2);
     border-radius: 999px;
     background: var(--accent-soft);
     color: var(--accent);
@@ -558,7 +558,7 @@
   .skeleton {
     display: flex;
     flex-direction: column;
-    gap: 8px;
+    gap: var(--sp-2);
   }
   .sk {
     height: 56px;

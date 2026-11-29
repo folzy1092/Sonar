@@ -107,6 +107,35 @@ impl Store {
     Ok(self.state(key)?.and_then(|v| v.parse().ok()).unwrap_or(0))
   }
 
+  /// Отметить «открыл плеер» (`app_open.rs`): при запуске и раз в час, пока работает.
+  pub fn note_app_open(&self, now: i64) -> Result<()> {
+    let last = self.state_i64("app_open_last")?;
+    let list = crate::app_open::parse(self.state(crate::app_open::KEY)?.as_deref());
+    if let Some(list) = crate::app_open::note(list, last, now) {
+      self.set_state(crate::app_open::KEY, &serde_json::to_string(&list)?)?;
+      self.set_state("app_open_last", &now.to_string())?;
+    }
+    Ok(())
+  }
+
+  /// Неотправленные отметки, которые сервер ещё примет.
+  pub fn app_opens(&self, now: i64) -> Vec<i64> {
+    let raw = self.state(crate::app_open::KEY).ok().flatten();
+    crate::app_open::fresh(crate::app_open::parse(raw.as_deref()), now)
+  }
+
+  /// Вышли из аккаунта: чужие открытия не должны уйти от имени следующего.
+  pub fn clear_app_opens(&self) -> Result<()> {
+    self.set_state(crate::app_open::KEY, "[]")
+  }
+
+  /// Ушли на сервер — убрать (добавленные за время отправки остаются).
+  pub fn drop_app_opens(&self, sent: &[i64]) -> Result<()> {
+    let mut list = crate::app_open::parse(self.state(crate::app_open::KEY)?.as_deref());
+    list.retain(|at| !sent.contains(at));
+    self.set_state(crate::app_open::KEY, &serde_json::to_string(&list)?)
+  }
+
   /// Id этого устройства (`d_…`), создаётся при первом запуске.
   pub fn device_id(&self) -> Result<String> {
     if let Some(id) = self.state("device_id")? {
@@ -537,5 +566,25 @@ impl Store {
       self.set_state("plays_uploaded_id", &upto_id.to_string())?;
     }
     Ok(())
+  }
+}
+
+#[cfg(test)]
+mod app_open_tests {
+  use super::*;
+
+  #[test]
+  fn opens_pile_up_and_leave_after_send() {
+    let s = Store::memory().unwrap();
+    let now = 1_795_000_000_000;
+    s.note_app_open(now).unwrap();
+    s.note_app_open(now + 60_000).unwrap(); // через минуту — та же отметка
+    assert_eq!(s.app_opens(now + 60_000), vec![now]);
+    let later = now + crate::app_open::EVERY_MS;
+    s.note_app_open(later).unwrap();
+    s.drop_app_opens(&[now]).unwrap();
+    assert_eq!(s.app_opens(later), vec![later], "ушедшие убраны, новые остались");
+    s.clear_app_opens().unwrap();
+    assert!(s.app_opens(later).is_empty());
   }
 }

@@ -3,14 +3,27 @@
 // Списки кэшируются (память + localStorage): при следующем входе показываем сохранённое сразу и тихо обновляем.
 import type { ServicePlaylist } from './api'
 
-export type ShelfState = 'loading' | 'off' | 'list' | 'empty' | 'error'
+/** `empty` — всё перенесено в Sonar; `none` — у сервиса плейлистов нет вовсе. */
+export type ShelfState = 'loading' | 'off' | 'list' | 'empty' | 'none' | 'error'
 
-export function shelfState(o: { statusKnown: boolean; connected: boolean; loaded: boolean; shown: number; failed: boolean }): ShelfState {
+/** `total` — сколько плейлистов у сервиса до вычета перенесённых; `libraryReady` — свои плейлисты Sonar уже загружены
+ *  (до этого вычитать нечего — перенесённые мелькнули бы и пропали). */
+export function shelfState(o: {
+  statusKnown: boolean
+  connected: boolean
+  loaded: boolean
+  shown: number
+  failed: boolean
+  total?: number
+  libraryReady?: boolean
+}): ShelfState {
   if (!o.statusKnown) return 'loading'
   if (!o.connected) return 'off'
+  if (o.libraryReady === false) return 'loading'
   if (o.shown > 0) return 'list'
   if (!o.loaded) return 'loading'
-  return o.failed ? 'error' : 'empty'
+  if (o.failed) return 'error'
+  return o.total === 0 ? 'none' : 'empty'
 }
 
 const KEY = 'sonar.service_playlists'

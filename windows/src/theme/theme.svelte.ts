@@ -72,6 +72,26 @@ export function coverPending(cover: boolean, url: string | null, known: (u: stri
   return cover && !!url && !known(url)
 }
 
+/** Дождаться цвета новой обложки, но не дольше `wait`: `stale` — за это время трек сменился ещё раз (эту тему уже
+ *  не применять), `ready` — цвет посчитан, `neutral` — не успели, пока нейтральная. */
+export async function settleCover(
+  url: string,
+  ticket: number,
+  current: () => number,
+  load: (u: string) => Promise<unknown>,
+  wait = NEUTRAL_AFTER_MS,
+): Promise<'stale' | 'ready' | 'neutral'> {
+  const ready = await Promise.race([
+    load(url).then(
+      () => true,
+      () => true,
+    ),
+    new Promise<boolean>((r) => setTimeout(() => r(false), wait)),
+  ])
+  if (ticket !== current()) return 'stale'
+  return ready ? 'ready' : 'neutral'
+}
+
 /** Акцентный цвет картинки (кэш в памяти). */
 export async function colorOf(url: string): Promise<RGB | null> {
   return (await coverInfo(url))?.accent ?? null
@@ -307,12 +327,9 @@ class Theme {
     // застревание на прошлом треке на всё время загрузки картинки; быстрая обложка — без серого «пульса»
     const ticket = nested ? this.req : ++this.req
     if (!nested && coverPending(input.cover, input.url)) {
-      const ready = await Promise.race([
-        coverInfo(input.url!).then(() => true),
-        new Promise<boolean>((r) => setTimeout(() => r(false), NEUTRAL_AFTER_MS)),
-      ])
-      if (ticket !== this.req) return
-      if (!ready) await this.apply({ ...input, url: null }, true)
+      const state = await settleCover(input.url!, ticket, () => this.req, coverInfo)
+      if (state === 'stale') return
+      if (state === 'neutral') await this.apply({ ...input, url: null }, true)
     }
     const { cover, url, preset, surface, light, glass, strength, tint } = input
     const my = ++this.seq

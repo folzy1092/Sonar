@@ -7,6 +7,7 @@ pub mod lrclib;
 pub mod netease;
 pub mod rules;
 mod search;
+pub mod server;
 pub mod title_split;
 pub mod translate;
 
@@ -23,8 +24,9 @@ pub const RECHECK_TTL_MS: i64 = 30 * 60 * 1000;
 pub const UPGRADE_TTL_MS: i64 = 3 * 24 * 3600 * 1000;
 
 /// Пора ли искать синхронную замену тексту из кэша, которому `age_ms`.
+/// Свой текст из Sonar (`server.rs`) не меняем на lrclib: его выбрал владелец.
 pub fn wants_synced_upgrade(l: &Lyrics, age_ms: i64) -> bool {
-  !l.is_synced && age_ms >= UPGRADE_TTL_MS
+  !l.is_synced && l.source != server::SOURCE && age_ms >= UPGRADE_TTL_MS
 }
 /// Последняя строка длится до конца трека, но не дольше 10 с.
 const LAST_LINE_MAX: f64 = 10.0;
@@ -352,6 +354,8 @@ mod tests {
     assert!(wants_synced_upgrade(&plain, UPGRADE_TTL_MS));
     // синхронный не трогаем никогда
     assert!(!wants_synced_upgrade(&synced, UPGRADE_TTL_MS * 10));
+    let own = Lyrics { is_synced: false, source: server::SOURCE.into(), lines: vec![] };
+    assert!(!wants_synced_upgrade(&own, UPGRADE_TTL_MS * 10), "свой текст Sonar не подменяем");
   }
 
   #[test]

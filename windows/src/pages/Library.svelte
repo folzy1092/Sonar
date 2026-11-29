@@ -132,6 +132,8 @@
       loaded: !!phantomLoaded[svc],
       shown: services.length,
       failed: !!phantomFailed[svc],
+      total: (phantom[svc] ?? []).length,
+      libraryReady: library.ready,
     }),
   )
 
@@ -455,6 +457,8 @@
             <div class:row={tab === 'Все'} class:grid={tab !== 'Все'} use:cascade={svc} use:hscroll use:edges>
               {#each services as p (p.ref)}{@render phantomTile(p)}{/each}
             </div>
+          {:else if shelf === 'none'}
+            <p class="hint">{t('В {service} пока нет плейлистов.', { service: t(svcInfo.nameIn ?? svcInfo.name) })}</p>
           {:else}
             <p class="hint">{t('Все плейлисты {service} уже перенесены в Sonar.', { service: svcName })}</p>
           {/if}

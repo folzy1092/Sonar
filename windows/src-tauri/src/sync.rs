@@ -185,6 +185,8 @@ pub async fn background(app: tauri::AppHandle) {
     let (Some(core), Some(db)) = (app.try_state::<std::sync::Arc<crate::services::Core>>(), app.try_state::<crate::commands::Db>()) else {
       continue;
     };
+    // «открыл плеер» копится и без сети и входа — уйдёт после удачного обмена (app_open.rs)
+    let _ = db.0.lock().unwrap().note_app_open(crate::store::now_ms());
     if configured(&db.0).is_none() {
       continue;
     }
@@ -198,10 +200,12 @@ pub async fn background(app: tauri::AppHandle) {
       crate::account::report_yandex(&core, &db.0).await;
     }
     match sync_now(&core.http(), &db.0).await {
-      Ok(r) if r.pulled > 0 => {
-        let _ = app.emit("sync-applied", r.pulled);
+      Ok(r) => {
+        if r.pulled > 0 {
+          let _ = app.emit("sync-applied", r.pulled);
+        }
+        crate::app_open::flush(&core, &db.0).await;
       }
-      Ok(_) => {}
       Err(e) => {
         log::warn!("синхронизация: {e}");
         // Обмен упал: если сервер говорит «заблокирован» или «сессии нет» — выйти и сказать окну (`account-ended`).

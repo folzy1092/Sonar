@@ -2,7 +2,7 @@ import Foundation
 import Observation
 
 /// Текст текущего трека (порт `windows/src/lyrics/lyrics.svelte.ts`): память на ~100 треков → кэш на
-/// телефоне (`LyricsCache`) → поиск (`LyricsFinder`: lrclib → NetEase → Genius), предзагрузка следующего,
+/// телефоне (`LyricsCache`) → поиск (`ServerFirstLyrics`: свой текст Sonar → lrclib → NetEase → Genius), предзагрузка следующего,
 /// сдвиг синхронизации на трек, аннотации Genius, перевод и настройки вида `lyrics.*`.
 @MainActor
 @Observable
@@ -45,13 +45,15 @@ final class LyricsStore {
     @ObservationIgnored private var memory: [String: Lyrics?] = [:]
     @ObservationIgnored private var memoryOrder: [String] = []
     @ObservationIgnored private var inflight: [String: Task<Lyrics?, Error>] = [:]
+    /// ref → когда сверяли текст из кэша со своим текстом на сервере (раз в `LyricsServer.recheck`).
+    @ObservationIgnored private var ownChecked: [String: Date] = [:]
     @ObservationIgnored private var notesCache: [String: [LyricsAnnotation]] = [:]
     @ObservationIgnored private var translationCache: [String: [Int: String]] = [:]
     /// Растёт при каждой смене трека — устаревшие ответы не применяются.
     @ObservationIgnored private var generation = 0
 
     /// `isLiked` — трек в Любимых (кэш у них живёт две недели). Без аргументов — общие хранилища приложения.
-    init(provider: LyricsProviding = LyricsFinder(), cache: LyricsCache = LyricsCache(), pinned: LyricsCache? = nil,
+    init(provider: LyricsProviding = ServerFirstLyrics(), cache: LyricsCache = LyricsCache(), pinned: LyricsCache? = nil,
          offsetsFile: URL? = nil, settings: SettingsStore? = nil, isLiked: ((String) -> Bool)? = nil) {
         self.provider = provider
         self.cache = cache
@@ -141,10 +143,12 @@ final class LyricsStore {
         let ref = track.ref
         if let hit = memory[ref] {
             touch(ref)
+            if let hit { recheckOwn(track, cached: hit) }
             return hit
         }
         if let hit = cache.lookup(ref) {
             remember(ref, hit)
+            if let hit { recheckOwn(track, cached: hit) }
             return hit
         }
         // скачанный трек: текст рядом; без сети годится и «не найдено» любой давности
@@ -169,6 +173,22 @@ final class LyricsStore {
         if FileManager.default.fileExists(atPath: pinned.file(for: ref).path) { pinned.put(ref, saved) }
         remember(ref, saved)
         return saved
+    }
+
+    /// Свой текст могли добавить, поменять или снять в админке (PACK_1 §5): кэш показываем сразу, сверяем фоном.
+    private func recheckOwn(_ track: Track, cached: Lyrics) {
+        let ref = track.ref
+        guard !OfflineFlag.isOn, LyricsServer.recheckDue(last: ownChecked[ref], now: Date()) else { return }
+        ownChecked[ref] = Date()
+        let provider = provider
+        let query = LyricsQuery(track)
+        Task {
+            guard let fresh = await provider.recheckOwn(query, cached: cached) else { return }
+            let saved = fresh.lines.isEmpty ? nil : fresh
+            cache.put(ref, saved)
+            remember(ref, saved)
+            if trackRef == ref, let saved { lyrics = saved }
+        }
     }
 
     /// Трек скачан — текст рядом с ним. Текста нет — пустая запись: найдётся позже — `fetch` её обновит.

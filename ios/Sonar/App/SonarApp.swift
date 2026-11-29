@@ -52,6 +52,7 @@ struct SonarApp: App {
                     StorageUsage.applyCoverLimit(settings)
                     // Last.fm убран (docs/LASTFM_EXIT.md): прежний вход и очередь стираются один раз
                     RetiredIntegrations.forgetOnDevice()
+                    AppOpen.record(now: AppOpen.nowMs())
                     // офлайн: ни входа в SoundCloud, ни синка — включат сеть, синк стартует сам (OfflineMode.set)
                     if !offline.isOn {
                         // SoundCloud: тихий вход и плашка «Войди заново», если ключи перестали работать
@@ -71,6 +72,8 @@ struct SonarApp: App {
                     if phase == .inactive, !offline.isOn {
                         Task { await MusicCore.shared.refreshSoundCloudIfOld(maxAge: 3 * 3600) }
                     }
+                    // «открыл плеер» для дашборда — копится и в офлайне, уйдёт после обмена (AppOpen)
+                    if phase == .active { AppOpen.record(now: AppOpen.nowMs()) }
                     if phase == .active, !offline.isOn {
                         checker.checkIfStale(settings: settings)
                         // SoundCloud: освежить вход заранее, пока Sonar на экране (в фоне тихий вход ненадёжен)

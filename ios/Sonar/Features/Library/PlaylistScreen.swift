@@ -201,7 +201,7 @@ struct PlaylistScreen: View {
             t("Удалить {tracks} с телефона? Освободится {size}.", [
                 "tracks": tracksCount(DownloadStore.shared.downloaded.count),
                 "size": DownloadPlan.bytesText(DownloadStore.shared.totalBytes),
-            ]),
+            ]) + (DownloadStore.shared.progress.isEmpty ? "" : " " + t("Загрузки в очереди тоже отменятся.")),
             isPresented: $confirmClearDownloads, titleVisibility: .visible
         ) {
             Button(t("Удалить скачанное"), role: .destructive) {

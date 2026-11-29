@@ -50,6 +50,9 @@ export interface Neighbor {
   name: string
   weight: number
   discovered: boolean
+  /** Ссылки соседа в сервисах и аватар (`artist_neighbors`). */
+  refs: string[]
+  avatar_url: string | null
 }
 
 /** Ход фоновой подкачки подписок SoundCloud. */

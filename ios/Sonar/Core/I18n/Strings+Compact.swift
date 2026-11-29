@@ -2,6 +2,8 @@
 
 extension I18n {
     static let compactEN: [String: String] = [
+        "Загрузки в очереди тоже отменятся.": "Queued downloads will be cancelled too.",
+        "Текст добавлен в Sonar": "Lyrics added in Sonar",
         "Удалить скачанное": "Delete downloads",
         "Удалить {tracks} с телефона? Освободится {size}.": "Delete {tracks} from the phone? This frees {size}.",
         "Скачанное удалено": "Downloads deleted",
@@ -34,6 +36,8 @@ extension I18n {
     ]
 
     static let compactUK: [String: String] = [
+        "Загрузки в очереди тоже отменятся.": "Завантаження в черзі теж скасуються.",
+        "Текст добавлен в Sonar": "Текст додано в Sonar",
         "Удалить скачанное": "Видалити завантажене",
         "Удалить {tracks} с телефона? Освободится {size}.": "Видалити {tracks} з телефона? Звільниться {size}.",
         "Скачанное удалено": "Завантажене видалено",
@@ -66,6 +70,8 @@ extension I18n {
     ]
 
     static let compactES: [String: String] = [
+        "Загрузки в очереди тоже отменятся.": "Las descargas en cola también se cancelarán.",
+        "Текст добавлен в Sonar": "Letra añadida en Sonar",
         "Удалить скачанное": "Borrar descargas",
         "Удалить {tracks} с телефона? Освободится {size}.": "¿Borrar {tracks} del teléfono? Se liberarán {size}.",
         "Скачанное удалено": "Descargas borradas",
@@ -98,6 +104,8 @@ extension I18n {
     ]
 
     static let compactDE: [String: String] = [
+        "Загрузки в очереди тоже отменятся.": "Wartende Downloads werden ebenfalls abgebrochen.",
+        "Текст добавлен в Sonar": "Text in Sonar hinzugefügt",
         "Удалить скачанное": "Downloads löschen",
         "Удалить {tracks} с телефона? Освободится {size}.": "{tracks} vom Telefon löschen? Das gibt {size} frei.",
         "Скачанное удалено": "Downloads gelöscht",
@@ -130,6 +138,8 @@ extension I18n {
     ]
 
     static let compactPL: [String: String] = [
+        "Загрузки в очереди тоже отменятся.": "Pobieranie w kolejce też zostanie anulowane.",
+        "Текст добавлен в Sonar": "Tekst dodany w Sonar",
         "Удалить скачанное": "Usuń pobrane",
         "Удалить {tracks} с телефона? Освободится {size}.": "Usunąć {tracks} z telefonu? Zwolni się {size}.",
         "Скачанное удалено": "Pobrane usunięte",

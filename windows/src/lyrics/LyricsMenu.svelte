@@ -152,9 +152,16 @@
   <button class="wide" onclick={() => lyrics.reload()} title={t('Искать текст заново, мимо кэша')}>
     <Icon name="refresh" size={14} /> {t('Найти текст заново')}
   </button>
+  {#if lyrics.data?.source === 'sonar'}<p class="src">{t('Текст добавлен в Sonar')}</p>{/if}
 </div>
 
 <style>
+  .src {
+    margin: 6px 0 0;
+    text-align: center;
+    font-size: 11px;
+    color: rgba(255, 255, 255, 0.45);
+  }
   .menu {
     position: fixed;
     z-index: 60;

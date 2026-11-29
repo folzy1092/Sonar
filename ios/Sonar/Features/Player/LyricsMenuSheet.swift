@@ -82,6 +82,14 @@ struct LyricsMenuSheet: View {
             }
             .buttonStyle(PressableStyle())
             .padding(.top, 8)
+
+            if store.lyrics?.source == LyricsServer.source, store.trackRef == track.ref {
+                Text(t("Текст добавлен в Sonar"))
+                    .font(.system(size: 13))
+                    .foregroundStyle(Theme.textSecondary)
+                    .frame(maxWidth: .infinity)
+                    .padding(.top, 4)
+            }
         }
         .padding(.horizontal, Theme.gutter)
         .padding(.top, 30)
