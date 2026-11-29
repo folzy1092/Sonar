@@ -71,10 +71,10 @@ struct StatsView: View {
         VStack(spacing: 14) {
             SystemBadgeIcon(icon: .headphone, size: 64)
             Text(t("Пока пусто"))
-                .font(.system(size: 20, weight: .bold))
+                .sonarFont(.sub, weight: .bold)
                 .foregroundStyle(Theme.text)
             Text(t("Слушай музыку — засчитывается трек, прослушанный хотя бы наполовину (или 30 секунд)."))
-                .font(.system(size: 14))
+                .sonarFont(.small)
                 .foregroundStyle(Theme.textSecondary)
                 .multilineTextAlignment(.center)
             if period != .all, !log.rows.isEmpty {
@@ -82,7 +82,7 @@ struct StatsView: View {
                     periodBinding.wrappedValue = .all
                 } label: {
                     Text(t("Показать за всё время"))
-                        .font(.system(size: 15, weight: .semibold))
+                        .sonarFont(.small, weight: .semibold)
                         .foregroundStyle(Theme.accentInk)
                         .padding(.horizontal, 20)
                         .frame(height: 44)
@@ -132,7 +132,7 @@ struct StatsView: View {
                 CountUpText(value: value, size: 56, weight: .heavy)
                     .foregroundStyle(Theme.text)
                 Text(hours ? tn(value, "час", "часа", "часов") : tn(value, "минута", "минуты", "минут"))
-                    .font(.system(size: 20, weight: .semibold))
+                    .sonarFont(.sub)
                     .foregroundStyle(Theme.textSecondary)
                 Spacer(minLength: 0)
                 if let delta = s.deltaPct {
@@ -159,7 +159,7 @@ struct StatsView: View {
             CountUpText(value: value, size: 22, weight: .bold)
                 .foregroundStyle(Theme.text)
             Text(label)
-                .font(.system(size: 12))
+                .sonarFont(.meta)
                 .foregroundStyle(Theme.textSecondary)
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
@@ -189,7 +189,7 @@ struct StatsView: View {
         return VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Text(selected.map { bucketTitle($0) } ?? t("Время прослушивания"))
-                    .font(.system(size: 15, weight: .semibold))
+                    .sonarFont(.small, weight: .semibold)
                     .foregroundStyle(Theme.text)
                     .contentTransition(.opacity)
                 Spacer()
@@ -257,12 +257,12 @@ struct StatsView: View {
                             .foregroundStyle(Theme.text)
                             .contentTransition(.numericText())
                         Text(t("пик"))
-                            .font(.system(size: 11))
+                            .sonarFont(.meta)
                             .foregroundStyle(Theme.textTertiary)
                     }
                 }
             Text(t("По часам"))
-                .font(.system(size: 13, weight: .medium))
+                .sonarFont(.meta, weight: .medium)
                 .foregroundStyle(Theme.textSecondary)
         }
         .frame(maxWidth: .infinity)
@@ -288,7 +288,7 @@ struct StatsView: View {
             }
             .frame(height: 128)
             Text(t("По дням недели"))
-                .font(.system(size: 13, weight: .medium))
+                .sonarFont(.meta, weight: .medium)
                 .foregroundStyle(Theme.textSecondary)
         }
         .padding(.horizontal, 14)
@@ -309,7 +309,7 @@ struct StatsView: View {
                     .font(.system(size: 22, weight: .bold, design: .rounded))
                     .foregroundStyle(Theme.text)
                 Text(t("любимый день недели"))
-                    .font(.system(size: 12))
+                    .sonarFont(.meta)
                     .foregroundStyle(Theme.textSecondary)
                     .lineLimit(2)
             }
@@ -325,7 +325,7 @@ struct StatsView: View {
             CountUpText(value: value, size: 22, weight: .bold)
                 .foregroundStyle(Theme.text)
             Text(label)
-                .font(.system(size: 12))
+                .sonarFont(.meta)
                 .foregroundStyle(Theme.textSecondary)
                 .lineLimit(2)
         }
@@ -352,7 +352,7 @@ struct StatsView: View {
                                         .clipShape(Circle())
                                     if index < 3 {
                                         Text(verbatim: "\(index + 1)")
-                                            .font(.system(size: 13, weight: .heavy))
+                                            .sonarFont(.meta, weight: .heavy)
                                             .foregroundStyle(Theme.accentInk)
                                             .frame(width: 26, height: 26)
                                             .background(Theme.accent, in: Circle())
@@ -360,14 +360,14 @@ struct StatsView: View {
                                     }
                                 }
                                 Text(artist.name)
-                                    .font(.system(size: 14, weight: .semibold))
+                                    .sonarFont(.small, weight: .semibold)
                                     .foregroundStyle(Theme.text)
                                     .lineLimit(1)
                                 Text(durationText(artist.ms))
-                                    .font(.system(size: 12))
+                                    .sonarFont(.meta)
                                     .foregroundStyle(Theme.textSecondary)
                                 Text(verbatim: "\(artist.plays) \(tn(artist.plays, "раз", "раза", "раз"))")
-                                    .font(.system(size: 11))
+                                    .sonarFont(.meta)
                                     .foregroundStyle(Theme.textTertiary)
                             }
                             .frame(width: 104)
@@ -404,11 +404,11 @@ struct StatsView: View {
                                 .frame(width: 44, height: 44)
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(item.track.title)
-                                    .font(.system(size: 15, weight: .semibold))
+                                    .sonarFont(.small, weight: .semibold)
                                     .foregroundStyle(engine.current?.ref == item.track.ref ? Theme.accent : Theme.text)
                                     .lineLimit(1)
                                 Text(item.track.artist)
-                                    .font(.system(size: 13))
+                                    .sonarFont(.meta)
                                     .foregroundStyle(Theme.textSecondary)
                                     .lineLimit(1)
                                 GeometryReader { proxy in

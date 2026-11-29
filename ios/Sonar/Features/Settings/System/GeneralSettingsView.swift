@@ -162,7 +162,7 @@ private struct LanguageSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text(t("Язык интерфейса"))
-                .font(.system(size: 20, weight: .bold))
+                .sonarFont(.sub, weight: .bold)
                 .foregroundStyle(Theme.text)
                 .padding(.top, 26)
             VStack(spacing: 0) {
@@ -197,7 +197,7 @@ private struct LanguageSheet: View {
             }
             .background(Theme.card, in: RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
             Text(t("Не выбран — как в системе"))
-                .font(.system(size: 13))
+                .sonarFont(.meta)
                 .foregroundStyle(Theme.textTertiary)
                 .padding(.horizontal, 4)
             Spacer(minLength: 0)

@@ -20,7 +20,7 @@ struct ArtistTasteChips: View {
                     onPick?(ArtistPrefs.level(settings.artistPrefs, name: name))
                 } label: {
                     Text(t(item.title))
-                        .font(.system(size: 14, weight: .semibold))
+                        .sonarFont(.small, weight: .semibold)
                         .lineLimit(1)
                         .minimumScaleFactor(0.8)
                         .foregroundStyle(on ? (item == .never ? Theme.danger : Theme.text) : Theme.textSecondary)
@@ -72,7 +72,7 @@ struct TasteSettingsView: View {
                         VStack(alignment: .leading, spacing: 8) {
                             HStack {
                                 Text(item.pref.name)
-                                    .font(.system(size: 16, weight: .medium))
+                                    .sonarFont(.body, weight: .medium)
                                     .foregroundStyle(Theme.text)
                                     .lineLimit(1)
                                 Spacer(minLength: 8)
@@ -103,7 +103,7 @@ struct TasteSettingsView: View {
                     note(t("Таких треков нет"))
                 } else {
                     Text("\(library.disliked.count) \(tn(library.disliked.count, "трек", "трека", "треков"))")
-                        .font(.system(size: 16, weight: .medium))
+                        .sonarFont(.body, weight: .medium)
                         .foregroundStyle(Theme.text)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, 18)
@@ -116,7 +116,7 @@ struct TasteSettingsView: View {
 
     private func note(_ text: String) -> some View {
         Text(text)
-            .font(.system(size: 14))
+            .sonarFont(.small)
             .foregroundStyle(Theme.textSecondary)
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)

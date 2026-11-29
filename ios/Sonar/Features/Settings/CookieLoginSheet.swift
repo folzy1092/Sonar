@@ -25,7 +25,7 @@ struct CookieLoginSheet: View {
         VStack(spacing: 0) {
             HStack {
                 Text(title)
-                    .font(.system(size: 17, weight: .semibold))
+                    .sonarFont(.body, weight: .semibold)
                     .foregroundStyle(Theme.text)
                 Spacer()
                 Button(t("Отмена")) { dismiss() }

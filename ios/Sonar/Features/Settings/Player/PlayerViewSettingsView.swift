@@ -127,7 +127,7 @@ private struct PlayerPreview: View {
             VStack(alignment: horizontal, spacing: 8) {
                 VStack(alignment: horizontal, spacing: 2) {
                     Text(track?.title ?? "Название трека")
-                        .font(.system(size: 17, weight: .bold))
+                        .sonarFont(.body, weight: .bold)
                         .foregroundStyle(Theme.text)
                         .lineLimit(1)
                     HStack(spacing: 5) {
@@ -141,7 +141,7 @@ private struct PlayerPreview: View {
                                 .transition(.scale.combined(with: .opacity))
                         }
                         Text(track?.artist ?? "Исполнитель")
-                            .font(.system(size: 14))
+                            .sonarFont(.small)
                             .foregroundStyle(Theme.textSecondary)
                             .lineLimit(1)
                     }

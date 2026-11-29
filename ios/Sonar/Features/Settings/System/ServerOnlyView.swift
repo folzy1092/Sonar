@@ -76,14 +76,14 @@ struct ServerOnlyView: View {
                 HStack(spacing: 6) {
                     SonarIcon(kind == .privacy ? .lock : .server, size: 14)
                     Text(t(kind.badge))
-                        .font(.system(size: 13, weight: .semibold))
+                        .sonarFont(.meta, weight: .semibold)
                 }
                 .foregroundStyle(Theme.textSecondary)
                 .padding(.horizontal, 12)
                 .frame(height: 30)
                 .background(Theme.raised.opacity(0.8), in: Capsule())
                 Text(t(kind.summary))
-                    .font(.system(size: 16))
+                    .sonarFont(.body)
                     .foregroundStyle(Theme.text)
                     .multilineTextAlignment(.center)
                     .padding(.horizontal, 12)

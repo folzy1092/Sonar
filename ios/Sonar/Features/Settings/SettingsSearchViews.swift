@@ -81,11 +81,11 @@ struct SettingsHitRow: View {
                     .frame(width: 28)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(highlighted(I18n.translate(item.title, lang: lang)))
-                        .font(.system(size: 17))
+                        .sonarFont(.body)
                         .foregroundStyle(Theme.text)
                         .lineLimit(2)
                     Text(item.path.map { I18n.translate($0, lang: lang) }.joined(separator: " → "))
-                        .font(.system(size: 13))
+                        .sonarFont(.meta)
                         .foregroundStyle(Theme.textTertiary)
                         .lineLimit(1)
                 }

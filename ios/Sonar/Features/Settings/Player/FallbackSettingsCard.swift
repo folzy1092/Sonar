@@ -38,7 +38,7 @@ struct FallbackSettingsCard: View {
                 .foregroundStyle(Theme.text)
                 .accessibilityHidden(true)
             Text(t(ServiceRegistry.info(id).name))
-                .font(.system(size: 17))
+                .sonarFont(.body)
                 .foregroundStyle(Theme.text)
             Spacer(minLength: 8)
             arrow(.arrowUp, label: t("Выше"), index: index, offset: -1)

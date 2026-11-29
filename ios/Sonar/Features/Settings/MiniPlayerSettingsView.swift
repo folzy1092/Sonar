@@ -66,7 +66,7 @@ struct MiniPlayerSettingsView: View {
                 HStack(spacing: 12) {
                     CircleButton(icon: .back, label: "Назад") { dismiss() }
                     Text("Мини-плеер")
-                        .font(.system(size: 19, weight: .semibold))
+                        .sonarFont(.sub)
                         .foregroundStyle(Theme.textSecondary)
                         .frame(maxWidth: .infinity)
                         .frame(height: 52)
@@ -137,7 +137,7 @@ struct MiniPlayerSettingsView: View {
                     VStack(spacing: 10) {
                         SonarIcon(preset.icon, filled: on, size: 30)
                         Text(preset.title)
-                            .font(.system(size: 16, weight: .semibold))
+                            .sonarFont(.body, weight: .semibold)
                             .lineLimit(1)
                             .minimumScaleFactor(0.8)
                     }
@@ -158,10 +158,10 @@ struct MiniPlayerSettingsView: View {
             HStack(spacing: 14) {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(title)
-                        .font(.system(size: 17))
+                        .sonarFont(.body)
                         .foregroundStyle(Theme.text)
                     Text(value)
-                        .font(.system(size: 15))
+                        .sonarFont(.small)
                         .foregroundStyle(Theme.textSecondary)
                         .lineLimit(1)
                         .contentTransition(.opacity)

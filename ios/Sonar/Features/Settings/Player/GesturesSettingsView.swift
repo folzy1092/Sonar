@@ -87,10 +87,10 @@ struct GesturesSettingsView: View {
                     .frame(width: 28)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(label)
-                        .font(.system(size: 17))
+                        .sonarFont(.body)
                         .foregroundStyle(Theme.text)
                     Text(title(current, slot: slot))
-                        .font(.system(size: 15))
+                        .sonarFont(.small)
                         .foregroundStyle(current == .off ? Theme.textTertiary : Theme.textSecondary)
                         .contentTransition(.opacity)
                 }

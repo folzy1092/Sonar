@@ -87,7 +87,7 @@ struct BlendSettingsCard: View {
 
     private func hint(_ text: String) -> some View {
         Text(text)
-            .font(.system(size: 13))
+            .sonarFont(.meta)
             .foregroundStyle(Theme.textTertiary)
             .fixedSize(horizontal: false, vertical: true)
             .padding(.horizontal, 22)
@@ -100,7 +100,7 @@ struct BlendSettingsCard: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
                 Text(title)
-                    .font(.system(size: 17))
+                    .sonarFont(.body)
                     .foregroundStyle(Theme.text)
                 Spacer()
                 Text("\(Int(value)) \(unit)")
@@ -113,7 +113,7 @@ struct BlendSettingsCard: View {
                 .tint(Theme.accent)
                 .accessibilityLabel(title)
             Text(text)
-                .font(.system(size: 13))
+                .sonarFont(.meta)
                 .foregroundStyle(Theme.textTertiary)
                 .fixedSize(horizontal: false, vertical: true)
         }

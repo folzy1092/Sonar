@@ -102,7 +102,7 @@ struct AudioSettingsView: View {
             .cascade(5)
 
             Text("Звонок, Siri и будильник ставят музыку на паузу сами — так устроен iPhone. Здесь — что делать, когда они закончатся.")
-                .font(.system(size: 13))
+                .sonarFont(.meta)
                 .foregroundStyle(Theme.textTertiary)
                 .padding(.horizontal, 6)
                 .cascade(6)
@@ -132,7 +132,7 @@ struct AudioSettingsView: View {
     private var transitionPicker: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(t("Переход между треками"))
-                .font(.system(size: 17))
+                .sonarFont(.body)
                 .foregroundStyle(Theme.text)
             ChoiceTiles(items: [
                 ChoiceItem(id: TransitionMode.normal.rawValue, icon: .music, title: t("Обычный")),
@@ -145,7 +145,7 @@ struct AudioSettingsView: View {
                 settings.set("audio.crossfade", .int(Int(next.crossfade)))
             }
             Text(t("Обычный — трек за треком, кроссфейд — затухание, сведение — переход по долям, как у диджея"))
-                .font(.system(size: 13))
+                .sonarFont(.meta)
                 .foregroundStyle(Theme.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
@@ -157,7 +157,7 @@ struct AudioSettingsView: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
                 Text("Длительность")
-                    .font(.system(size: 15))
+                    .sonarFont(.small)
                     .foregroundStyle(Theme.textSecondary)
                 Spacer()
                 Text("\(crossfade) с")
@@ -406,7 +406,7 @@ struct EqualizerSheet: View {
 
     private func chipLabel(_ preset: Equalizer.Preset, on: Bool, builtin: Bool) -> some View {
         Text(builtin ? t(preset.name) : preset.name)
-            .font(.system(size: 15, weight: .semibold))
+            .sonarFont(.small, weight: .semibold)
             .foregroundStyle(on ? Theme.accentInk : Theme.text)
             .padding(.horizontal, 16)
             .frame(height: 40)

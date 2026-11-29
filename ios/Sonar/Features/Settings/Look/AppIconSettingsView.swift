@@ -15,7 +15,7 @@ struct AppIconSettingsView: View {
         LookScreen(title: t("Значок приложения")) {
             Text(supported ? t("Меняет значок на экране «Домой». iOS сама покажет уведомление о смене — это нормально")
                 : t("На этом устройстве значок сменить нельзя"))
-                .font(.system(size: 14))
+                .sonarFont(.small)
                 .foregroundStyle(Theme.textSecondary)
                 .padding(.horizontal, 6)
                 .cascade(0)
@@ -47,7 +47,7 @@ struct AppIconSettingsView: View {
                     .clipShape(RoundedRectangle(cornerRadius: 16.1, style: .continuous))
                     .scaleEffect(on ? 1.04 : 1)
                 Text(t(icon.title))
-                    .font(.system(size: 13, weight: .semibold))
+                    .sonarFont(.meta, weight: .semibold)
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
             }

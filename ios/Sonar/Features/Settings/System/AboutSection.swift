@@ -60,7 +60,7 @@ struct AboutSection: View {
                     .foregroundStyle(Theme.textSecondary)
                     .textSelection(.enabled)
                 Text(t("Дважды нажми на знак — проверю обновления"))
-                    .font(.system(size: 12))
+                    .sonarFont(.meta)
                     .foregroundStyle(Theme.textTertiary)
                     .padding(.top, 2)
             }
@@ -73,7 +73,7 @@ struct AboutSection: View {
                         HStack(spacing: 8) {
                             SonarIcon(link.icon, size: 18)
                             Text(t(link.title))
-                                .font(.system(size: 14, weight: .semibold))
+                                .sonarFont(.small, weight: .semibold)
                                 .lineLimit(1)
                                 .minimumScaleFactor(0.8)
                         }
@@ -92,7 +92,7 @@ struct AboutSection: View {
                 HStack(spacing: 8) {
                     SonarIcon(.refresh, size: 18)
                     Text(t("Сбросить настройки"))
-                        .font(.system(size: 15, weight: .semibold))
+                        .sonarFont(.small, weight: .semibold)
                 }
                 .foregroundStyle(Theme.danger)
                 .frame(maxWidth: .infinity, minHeight: 46)

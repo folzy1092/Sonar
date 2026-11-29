@@ -60,7 +60,7 @@ struct ServicesView: View {
                             }
                         } label: {
                             Text(t("Войти заново"))
-                                .font(.system(size: 16, weight: .semibold))
+                                .sonarFont(.body, weight: .semibold)
                                 .foregroundStyle(Theme.accent)
                                 .frame(maxWidth: .infinity, minHeight: 52)
                         }
@@ -70,7 +70,7 @@ struct ServicesView: View {
                 } else {
                     Button { error = nil; showSoundCloudLogin = true } label: {
                         Label("Войти в SoundCloud", systemImage: "person.badge.key")
-                            .font(.system(size: 16, weight: .semibold))
+                            .sonarFont(.body, weight: .semibold)
                             .foregroundStyle(Theme.accent)
                             .frame(maxWidth: .infinity, minHeight: 52)
                     }
@@ -100,7 +100,7 @@ struct ServicesView: View {
                 } else {
                     Button(action: startYandexLogin) {
                         Label("Войти через Яндекс", systemImage: "person.badge.key")
-                            .font(.system(size: 16, weight: .semibold))
+                            .sonarFont(.body, weight: .semibold)
                             .foregroundStyle(Theme.accent)
                             .frame(maxWidth: .infinity, minHeight: 52)
                     }
@@ -125,7 +125,7 @@ struct ServicesView: View {
                 } else {
                     Button { error = nil; showYouTubeLogin = true } label: {
                         Label(t("Войти в YouTube Music"), systemImage: "person.badge.key")
-                            .font(.system(size: 16, weight: .semibold))
+                            .sonarFont(.body, weight: .semibold)
                             .foregroundStyle(Theme.accent)
                             .frame(maxWidth: .infinity, minHeight: 52)
                     }
@@ -148,7 +148,7 @@ struct ServicesView: View {
 
             if let error {
                 Label(t(error), systemImage: "exclamationmark.triangle")
-                    .font(.system(size: 14))
+                    .sonarFont(.small)
                     .foregroundStyle(Theme.danger)
                     .padding(.horizontal, 4)
                     .transition(.opacity)
@@ -277,7 +277,7 @@ struct ServicesView: View {
     private func codeView(_ code: YandexLogin.DeviceCode) -> some View {
         VStack(spacing: 12) {
             Text("Введи код на ya.ru/device")
-                .font(.system(size: 14))
+                .sonarFont(.small)
                 .foregroundStyle(Theme.textSecondary)
             Text(code.userCode)
                 .font(.system(size: 34, weight: .heavy, design: .monospaced))
@@ -292,7 +292,7 @@ struct ServicesView: View {
                 Text("Жду подтверждения…").font(.system(size: 13)).foregroundStyle(Theme.textSecondary)
                 Spacer()
                 Button("Отмена") { login?.cancel() }
-                    .font(.system(size: 14, weight: .semibold))
+                    .sonarFont(.small, weight: .semibold)
                     .foregroundStyle(Theme.danger)
             }
         }
@@ -339,7 +339,7 @@ struct ServicesView: View {
             HStack {
                 if busy == service { ProgressView().tint(Theme.accent) }
                 Text(busy == service ? "Проверяю…" : "Подключить")
-                    .font(.system(size: 16, weight: .semibold))
+                    .sonarFont(.body, weight: .semibold)
                     .foregroundStyle(enabled ? Theme.accent : Theme.textTertiary)
             }
             .frame(maxWidth: .infinity, minHeight: 52)
@@ -352,7 +352,7 @@ struct ServicesView: View {
             CoverImage(url: account.avatarURL, cornerRadius: 18).frame(width: 36, height: 36)
             VStack(alignment: .leading, spacing: 2) {
                 Text(account.name ?? "Подключено")
-                    .font(.system(size: 16, weight: .medium))
+                    .sonarFont(.body, weight: .medium)
                     .foregroundStyle(Theme.text)
                 Text(stale ? t("Вход устарел") : t("Подключено")).font(.system(size: 13))
                     .foregroundStyle(stale ? Theme.danger : Theme.success)
@@ -366,7 +366,7 @@ struct ServicesView: View {
                     status = await MusicCore.shared.status()
                 }
             }
-            .font(.system(size: 14, weight: .semibold))
+            .sonarFont(.small, weight: .semibold)
             .foregroundStyle(Theme.danger)
         }
         .padding(16)
