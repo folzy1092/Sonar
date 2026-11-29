@@ -34,6 +34,7 @@
   import MapBanner from '../app/artist-map/MapBanner.svelte'
   import { collage } from '../lib/covers'
   import { offline } from '../lib/offline.svelte'
+  import { downloads } from '../lib/downloads.svelte'
   import { groupAlbums, groupArtists, groupId, type OfflineGroup } from '../lib/offline-groups'
 
   const allTabs = ['Все', 'Плейлисты', 'Альбомы', 'Исполнители'] as const
@@ -209,6 +210,17 @@
     }
   }
   void loadLocal()
+
+  // «Скачанное» — коллажем из обложек скачанных; перечитать, когда скачали или удалили
+  let downloadCovers = $state<string[]>([])
+  $effect(() => {
+    const have = downloads.refs
+    if (!have.size) return
+    api
+      .offlineTracks()
+      .then((list) => (downloadCovers = collage(list.filter((x) => have.has(x.ref)))))
+      .catch(() => {})
+  })
   onDestroy(onLocalFilesChanged(() => void loadLocal()))
   onDestroy(onServicesChanged(() => { if (!offline.on) void loadServices() }))
 
@@ -308,6 +320,17 @@
           playlistMenu.openFav(e.clientX, e.clientY)
         }}
       />
+      <!-- «Скачанное» (IOS_COMPACT §4, В8): скачан хоть один трек — сразу после Любимых; иначе плитки нет -->
+      {#if downloads.refs.size > 0}
+        <Tile
+          title={t('Скачанное')}
+          subtitle={t('На этом компьютере, без сети')}
+          meta={tracksText(downloads.refs.size)}
+          covers={downloadCovers}
+          icon="cloudDown"
+          onclick={() => router.go('playlist', 'downloads')}
+        />
+      {/if}
       {#each own as p (p.id)}
         <Tile
           title={p.name}

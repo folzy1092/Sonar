@@ -114,6 +114,8 @@ export interface Artist {
   avatar_url: string | null
   followers: number | null
   url: string | null
+  /** Слушатели за месяц — у Яндекса и Spotify; у остальных нет. */
+  listeners?: number | null
 }
 
 /** Плейлист сервиса (фантомный): scpl:<id>, scpl:likes, ympl:<uid>:<kind>, ympl:likes. */
@@ -531,6 +533,8 @@ export const api = {
    *  закрыли, иначе имя сохранённого файла. */
   exportPlaylist: (name: string, format: 'm3u8' | 'csv' | 'json', title: string, contents: string) =>
     call<string | null>('export_playlist', { name, format, title, contents }),
+  /** Обложка / аватар с сервиса — в файл (export.rs `save_cover`, Rust качает сам, ссылки по порядку). `null` — окно закрыли. */
+  saveCover: (urls: string[], name: string, title: string) => call<string | null>('save_cover', { urls, name, title }),
   /** Карточка итогов картинкой (export.rs `save_image`): PNG в base64 → окно «Сохранить как». */
   saveImage: (name: string, title: string, pngBase64: string) =>
     call<string | null>('save_image', { name, title, pngBase64 }),
@@ -550,6 +554,8 @@ export const api = {
   artistTracks: (artistRef: string) => call<ArtistTrack[]>('artist_tracks', { artistRef }),
   /** Репосты исполнителя SoundCloud; у других сервисов — пусто. */
   artistReposts: (artistRef: string) => call<Track[]>('artist_reposts', { artistRef }),
+  /** Похожие исполнители от сервиса (Яндекс, SoundCloud); у остальных и при ошибке — пусто. */
+  artistSimilar: (artistRef: string) => call<Artist[]>('artist_similar', { artistRef }),
   albumPage: (albumRef: string) => call<{ album: Album; tracks: Track[] }>('album_page', { albumRef }),
   servicePlaylists: (service: Service) => call<ServicePlaylist[]>('service_playlists', { service }),
   servicePlaylist: (plRef: string) => call<{ playlist: ServicePlaylist; tracks: Track[] }>('service_playlist', { plRef }),

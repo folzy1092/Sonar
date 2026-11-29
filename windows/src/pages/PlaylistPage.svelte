@@ -27,6 +27,7 @@
   import { onDestroy, untrack } from 'svelte'
   import { PixelCollage } from '../lib/pixel-collage.svelte'
   import { offline } from '../lib/offline.svelte'
+  import { downloads } from '../lib/downloads.svelte'
   import { findGroup, parseGroupId } from '../lib/offline-groups'
   import { trackBackfill } from '../lib/track-backfill-run'
   import { mergeMissing } from '../lib/track-backfill'
@@ -34,19 +35,24 @@
   const id = router.param ?? 'favorites'
   /** `offline` — альбом или исполнитель из доступного без сети (lib/offline-groups.ts): локальный список, без сети. */
   const group = parseGroupId(id)
-  const kind: 'favorites' | 'own' | 'service' | 'local' | 'offline' = group
+  /** `downloads` — «Скачанное» (IOS_COMPACT §4): скачанные треки из `pinned`, играют без сети. */
+  const kind: 'favorites' | 'own' | 'service' | 'local' | 'offline' | 'downloads' = group
     ? 'offline'
     : id === 'favorites'
       ? 'favorites'
       : id === 'local'
         ? 'local'
-        : id.startsWith('pl_')
-          ? 'own'
-          : 'service'
+        : id === 'downloads'
+          ? 'downloads'
+          : id.startsWith('pl_')
+            ? 'own'
+            : 'service'
 
   let title = $state('')
   /** Заголовок на экране: «Любимые» и «На этом компьютере» переводятся на лету, остальное — как есть. */
-  const heading = $derived(kind === 'favorites' ? t('Любимые') : kind === 'local' ? t('На этом компьютере') : title)
+  const heading = $derived(
+    kind === 'favorites' ? t('Любимые') : kind === 'local' ? t('На этом компьютере') : kind === 'downloads' ? t('Скачанное') : title,
+  )
   let owner = $state('')
   const pc = new PixelCollage()
   const covers = $derived(pc.covers)
@@ -92,10 +98,15 @@
   const shown = $derived(visible.length > limit ? visible.slice(0, limit) : visible)
   const total = $derived(avail.reduce((s, t) => s + t.duration_ms, 0))
   const countMeta = $derived(offline.on ? offline.countText(avail.length, items.length) : tracksText(items.length))
-  const context = kind === 'favorites' ? 'favorites' : kind === 'local' ? 'local' : kind === 'offline' ? 'offline' : `playlist:${id}`
-  const headIcon = kind === 'favorites' ? 'heart' : kind === 'local' ? 'monitor' : kind === 'offline' ? (group?.kind === 'artist' ? 'user' : 'disc') : 'music'
+  const context = kind === 'favorites' ? 'favorites' : kind === 'local' ? 'local' : kind === 'offline' ? 'offline' : kind === 'downloads' ? 'downloads' : `playlist:${id}`
+  const headIcon = kind === 'favorites' ? 'heart' : kind === 'local' ? 'monitor' : kind === 'downloads' ? 'cloudDown' : kind === 'offline' ? (group?.kind === 'artist' ? 'user' : 'disc') : 'music'
   // в офлайне часть треков скрыта — индексы на экране не совпадают с плейлистом, порядок не трогаем
   const canReorder = $derived(kind === 'own' && sort.id === 'custom' && !filter.trim() && !offline.on)
+
+  async function clearDownloads() {
+    const usage = await api.storageUsage().catch(() => null)
+    if (usage && (await downloads.clear(usage.downloaded, usage.downloaded_bytes))) router.back()
+  }
 
   async function load() {
     error = null
@@ -112,6 +123,10 @@
         trackBackfill.enqueue(items)
       } else if (kind === 'local') {
         items = await api.localTracks()
+        pc.set(items)
+      } else if (kind === 'downloads') {
+        const have = downloads.refs
+        items = (await api.offlineTracks()).filter((x) => have.has(x.ref))
         pc.set(items)
       } else if (kind === 'offline') {
         const found = findGroup(await offline.pool(), id)
@@ -147,6 +162,8 @@
     library.version
     // офлайн-группа — заново, когда кэш докачал или вытеснил трек
     if (kind === 'offline') void offline.refs
+    // «Скачанное» — заново, когда трек докачался или удалён
+    if (kind === 'downloads') void downloads.refs
     void load()
   })
   $effect(() => {
@@ -333,11 +350,16 @@
   {#snippet subtitle()}
     {#if kind === 'favorites'}{t('Лайкнутые треки')}
     {:else if kind === 'local'}{t('Папки с музыкой')}
+    {:else if kind === 'downloads'}{t('На этом компьютере, без сети')}
     {:else if kind === 'offline'}{owner ? `${owner} · ` : ''}{group?.kind === 'artist' ? t('Исполнитель · офлайн') : t('Альбом · офлайн')}
     {:else if kind === 'own'}{t('Плейлист Sonar')}{#if isCollab(members)} · <span class="collab" title={[members.owner, ...members.collaborators].map((m) => m?.display_name || m?.username).filter(Boolean).join(', ')}>{t('Совместный')}</span>{/if}{#if hidden} · {t('скрыт')}{/if}
     {:else}{owner ? `${owner} · ` : ''}{t(byId(serviceOf(id))?.name ?? 'Яндекс Музыка')}{/if}
   {/snippet}
   {#snippet actions()}
+    {#if kind === 'downloads' && items.length}
+      <!-- «Удалить скачанное» (IOS_COMPACT §4 = Э7): подтверждение со счётом треков и местом -->
+      <button class="tool" onclick={clearDownloads}><Icon name="trash" size={16} /> {t('Удалить скачанное')}</button>
+    {/if}
     {#if kind === 'service'}
       <button class="tool" disabled={importing || !items.length} onclick={importToSonar}>
         <Icon name="download" size={16} /> {importing ? t('Переношу…') : t('Перенести в Sonar')}
@@ -408,7 +430,9 @@
         ? t('Нажми на сердце у трека — он появится здесь.')
         : kind === 'local'
           ? t('Добавь папку с музыкой в Настройках → Хранилище — mp3, flac, m4a, ogg, opus и wav появятся здесь.')
-          : t('Добавляй треки через меню трека: «Добавить в плейлист».')}
+          : kind === 'downloads'
+            ? t('Скачай трек из его меню — он появится здесь и будет играть без сети.')
+            : t('Добавляй треки через меню трека: «Добавить в плейлист».')}
     />
   {:else if !avail.length}
     <EmptyState icon="wifiOff" title={t('Офлайн: здесь ничего нет')} text={t('Ни одного трека из «{title}» нет на этом компьютере.', { title: heading })} />

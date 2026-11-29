@@ -16,10 +16,15 @@ describe('format', () => {
     expect(durationText(2 * 3_600_000)).toBe('2 часа')
   })
   it('коротко числа', () => {
-    expect(compact(337)).toBe('337')
-    expect(compact(9400)).toBe('9.4K')
-    expect(compact(773_600)).toBe('774K')
-    expect(compact(1_600_000)).toBe('1.6M')
+    expect(compact(337, 'en')).toBe('337')
+    expect(compact(9400, 'en')).toBe('9.4K')
+    expect(compact(109_300, 'en')).toBe('109.3K')
+    expect(compact(1_600_000, 'en')).toBe('1.6M')
+    // язык Sonar, а не регион: «109,3 тыс.», до одной цифры после запятой (IOS_COMPACT §4)
+    const plain = (s: string) => s.replace(/\u00a0/g, ' ') // между числом и «тыс.» — неразрывный пробел
+    expect(plain(compact(109_300, 'ru'))).toBe('109,3 тыс.')
+    expect(plain(compact(71_640, 'ru'))).toBe('71,6 тыс.')
+    expect(plain(compact(1_234_000, 'uk'))).toBe('1,2 млн')
   })
 
   it('альбом: длительность и дата', () => {

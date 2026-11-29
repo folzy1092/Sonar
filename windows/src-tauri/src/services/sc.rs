@@ -23,6 +23,12 @@ impl ScProvider<'_> {
       self.core.with_sc(|c| async move { soundcloud::SoundCloud { http, creds: &c }.user_reposts(id, limit).await }).await?;
     Ok(self.core.sc_keep(raw))
   }
+
+  /// Похожие исполнители от SoundCloud.
+  pub(super) async fn similar_artists(&self, id: &str) -> Result<Vec<crate::providers::Artist>> {
+    let http = &self.core.http();
+    self.core.with_sc(|c| async move { soundcloud::SoundCloud { http, creds: &c }.related_artists(id).await }).await
+  }
 }
 
 impl Provider for ScProvider<'_> {

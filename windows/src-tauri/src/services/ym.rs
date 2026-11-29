@@ -16,6 +16,14 @@ pub struct YmProvider<'a> {
   pub(super) core: &'a Core,
 }
 
+impl YmProvider<'_> {
+  /// Похожие исполнители от Яндекса.
+  pub(super) async fn similar_artists(&self, id: &str) -> Result<Vec<crate::providers::Artist>> {
+    let s = self.core.ym_creds().await?;
+    yandex::Yandex { http: &self.core.http(), creds: &s.creds }.similar_artists(id).await
+  }
+}
+
 impl Provider for YmProvider<'_> {
   fn id(&self) -> ServiceId {
     ServiceId::Ym

@@ -122,9 +122,10 @@
       transform: scale(1.06);
     }
   }
+  /* заглушка без обложки — тихим цветом, акцент оставлен действиям (PC_POLISH 2.1) */
   .ph {
     display: grid;
-    color: var(--accent);
+    color: var(--text-3);
     transition: color 0.6s var(--ease);
   }
   .loading .art {

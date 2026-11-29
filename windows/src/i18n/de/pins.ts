@@ -11,4 +11,7 @@ export default {
   'Закреплено в панели': 'An die Leiste angeheftet',
   'Закрепить Sonar Mix в панели': 'Sonar Mix an die Leiste anheften',
   'Скачанные треки': 'Heruntergeladene Titel',
+  'На этом компьютере, без сети': 'Auf diesem Computer, offline',
+  'Скачай трек из его меню — он появится здесь и будет играть без сети.': 'Lade einen Titel über sein Menü herunter – er erscheint hier und läuft offline.',
+  'Удалить скачанное': 'Downloads löschen',
 }

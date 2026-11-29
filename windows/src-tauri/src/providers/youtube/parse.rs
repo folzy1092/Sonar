@@ -342,6 +342,7 @@ pub fn search_artists(v: &Value) -> Vec<Artist> {
         avatar_url: best_thumb(&item["thumbnail"]),
         followers: None,
         url: Some(artist_url(id)),
+        listeners: None,
       })
     })
     .collect()
@@ -444,7 +445,7 @@ pub fn artist_page(v: &Value, channel_id: &str) -> Result<ArtistParsed> {
       }
     }
   }
-  let artist = Artist { ref_: me.ref_.clone(), name, avatar_url: avatar, followers: None, url: Some(artist_url(channel_id)) };
+  let artist = Artist { ref_: me.ref_.clone(), name, avatar_url: avatar, followers: None, url: Some(artist_url(channel_id)), listeners: None };
   Ok(ArtistParsed { artist, top, albums, all_tracks })
 }
 

@@ -123,10 +123,17 @@ impl Yandex<'_> {
     Ok(out)
   }
 
+  /// Похожие исполнители (`/artists/{id}/similar` → `similarArtists`) — «Похожие» на странице исполнителя.
+  pub async fn similar_artists(&self, id: &str) -> Result<Vec<Artist>> {
+    let v = self.get(&format!("{API}/artists/{id}/similar"), &[]).await?;
+    Ok(v["similarArtists"].as_array().map(|a| a.iter().filter_map(artist_from_json).collect()).unwrap_or_default())
+  }
+
   /// Артист: шапка, популярные треки, альбомы (`brief-info`).
   pub async fn artist(&self, id: &str) -> Result<(Artist, Vec<Track>, Vec<Album>)> {
     let v = self.get(&format!("{API}/artists/{id}/brief-info"), &[]).await?;
-    let artist = artist_from_json(&v["artist"]).ok_or_else(|| anyhow!("Яндекс Музыка: артист не найден"))?;
+    let mut artist = artist_from_json(&v["artist"]).ok_or_else(|| anyhow!("Яндекс Музыка: артист не найден"))?;
+    artist.listeners = v["stats"]["lastMonthListeners"].as_u64();
     let top = v["popularTracks"].as_array().map(|a| a.iter().filter_map(track_from_json).collect()).unwrap_or_default();
     let albums = v["albums"].as_array().map(|a| a.iter().filter_map(album_from_json).collect()).unwrap_or_default();
     Ok((artist, top, albums))
@@ -371,6 +378,7 @@ pub fn artist_from_json(a: &Value) -> Option<Artist> {
     avatar_url: a["cover"]["uri"].as_str().or(a["ogImage"].as_str()).map(cover),
     followers: a["likesCount"].as_u64(),
     url: Some(format!("https://music.yandex.ru/artist/{id}")),
+    listeners: None,
   })
 }
 

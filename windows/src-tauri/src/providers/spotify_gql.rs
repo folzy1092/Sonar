@@ -349,6 +349,7 @@ pub fn artist(v: &Value) -> Option<Artist> {
     avatar_url: best_source(&v["visuals"]["avatarImage"]["sources"]),
     followers: v["stats"]["followers"].as_u64(),
     url: Some(web_url("artist", id)),
+    listeners: v["stats"]["monthlyListeners"].as_u64(),
   })
 }
 

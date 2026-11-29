@@ -111,6 +111,12 @@ impl SoundCloud<'_> {
     Ok(out)
   }
 
+  /// Похожие исполнители (`/users/{id}/relatedartists`) — «Похожие» на странице исполнителя (IOS_COMPACT §4).
+  pub async fn related_artists(&self, id: &str) -> Result<Vec<Artist>> {
+    let v = self.get(&format!("{API}/users/{id}/relatedartists"), &[("limit", "20")]).await?;
+    Ok(v["collection"].as_array().into_iter().flatten().filter_map(artist_from_json).collect())
+  }
+
   pub async fn top_tracks(&self, id: &str, limit: u32) -> Result<Vec<Value>> {
     let limit = limit.to_string();
     let v = self.get(&format!("{API}/users/{id}/toptracks"), &[("limit", &limit)]).await?;
@@ -359,6 +365,7 @@ pub fn artist_from_json(u: &Value) -> Option<Artist> {
     avatar_url: u["avatar_url"].as_str().map(big_artwork),
     followers: u["followers_count"].as_u64(),
     url: u["permalink_url"].as_str().map(str::to_owned),
+    listeners: None,
   })
 }
 
