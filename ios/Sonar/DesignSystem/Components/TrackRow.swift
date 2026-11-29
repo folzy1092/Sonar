@@ -49,9 +49,9 @@ struct EqualizerBars: View {
     }
 }
 
-/// Строка трека (`IMG_6764`, `IMG_6770`): обложка, название и исполнитель, длительность в плашке, ⋮.
-/// Играющий — название цветом темы, в плашке столбики. ⋮ и долгое нажатие — лист трека, свайп вбок —
-/// действие из «Жестов» (`gestures.library.*`).
+/// Строка трека, компактный вид (IOS_COMPACT Э3, макет `design/ios-compact/`): высота 56, обложка 44, название `body`
+/// medium, исполнитель `small`, длительность `meta` простым текстом, «⋯» 36×44. Играющий — название акцентом, вместо
+/// длительности — столбики. «⋯» и долгое нажатие — лист трека, свайп вбок — действие из «Жестов» (`gestures.library.*`).
 struct TrackRow: View {
     let track: Track
     var playing = false
@@ -66,21 +66,21 @@ struct TrackRow: View {
     @Environment(Router.self) private var router
 
     var body: some View {
-        HStack(spacing: 14) {
+        HStack(spacing: Sp.s3) {
             Button(action: action) {
-                HStack(spacing: 14) {
-                    CoverImage(url: track.coverURL, cornerRadius: 10)
-                        .frame(width: 50, height: 50)
-                    VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: Sp.s3) {
+                    CoverImage(url: track.coverURL, cornerRadius: 6)
+                        .frame(width: 44, height: 44)
+                    VStack(alignment: .leading, spacing: 1) {
                         TrackTitle(track: track, playing: playing)
                         if !note.isEmpty {
                             Text(note)
-                                .font(.system(size: 12))
+                                .sonarFont(.meta)
                                 .foregroundStyle(Theme.textTertiary)
                                 .lineLimit(1)
                         }
                     }
-                    Spacer(minLength: 6)
+                    Spacer(minLength: Sp.s1)
                 }
                 .contentShape(Rectangle())
             }
@@ -89,7 +89,7 @@ struct TrackRow: View {
 
             if LibraryStore.shared.sound(for: track.ref) != nil {
                 // свой звук трека («Для этого трека»): скорость, тон, реверб или эквалайзер только у него
-                SonarIcon(.sliders, size: 15)
+                SonarIcon(.sliders, size: 14)
                     .foregroundStyle(Theme.accent.opacity(0.85))
                     .transition(.scale(scale: 0.6).combined(with: .opacity))
                     .accessibilityLabel(t("Свой звук трека"))
@@ -98,15 +98,15 @@ struct TrackRow: View {
             DurationPill(ms: track.durationMs, playing: playing, isPlaying: engine.isPlaying)
 
             Button(action: open) {
-                SonarIcon(.more, size: 22)
+                SonarIcon(.more, size: 20)
                     .foregroundStyle(Theme.textSecondary)
-                    .frame(width: 28, height: 44)
+                    .frame(width: 36, height: 44)
                     .contentShape(Rectangle())
             }
             .buttonStyle(PressableStyle(scale: 0.85))
-            .accessibilityLabel("Меню трека")
+            .accessibilityLabel(t("Меню трека"))
         }
-        .padding(.vertical, 5)
+        .frame(minHeight: 56)
         // свайпы из Профиль → Жесты → Медиатека (по умолчанию — «Играть следующим»)
         .modifier(OptionalTrackSwipe(on: swipes, track: track, remove: remove))
         .opacity(track.available ? 1 : 0.4)
@@ -131,33 +131,33 @@ struct TrackTitle: View {
     private var removed: Bool { RemovedTracks.shared.refs.contains(track.ref) }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            HStack(spacing: 6) {
+        VStack(alignment: .leading, spacing: 1) {
+            HStack(spacing: Sp.s1 + 2) {
                 if removed {
-                    SonarIcon(.close, size: 16)
+                    SonarIcon(.close, size: 14)
                         .foregroundStyle(Theme.danger)
                         .accessibilityLabel(t("Трек удалён с SoundCloud — возможно, по жалобе правообладателя. Это не ошибка Sonar"))
                 }
                 if downloads.isDownloaded(track.ref) {
-                    SonarIcon(.download, size: 16)
+                    SonarIcon(.download, size: 14)
                         .foregroundStyle(Theme.textTertiary)
                         .transition(.scale.combined(with: .opacity))
                 }
                 Text(track.title)
-                    .font(.system(size: 17))
+                    .sonarFont(.body, weight: .medium)
                     .foregroundStyle(playing ? Theme.accent : Theme.text)
                     .lineLimit(1)
             }
             HStack(spacing: 5) {
                 if track.explicit {
-                    Text("E")
-                        .font(.system(size: 9, weight: .bold))
+                    Text(verbatim: "E")
+                        .font(Font.system(size: 9, weight: .bold))
                         .foregroundStyle(Theme.background)
                         .frame(width: 13, height: 13)
                         .background(Theme.textSecondary, in: RoundedRectangle(cornerRadius: 3))
                 }
                 Text(track.artist)
-                    .font(.system(size: 15))
+                    .sonarFont(.small)
                     .foregroundStyle(Theme.textSecondary)
                     .lineLimit(1)
             }
@@ -166,7 +166,7 @@ struct TrackTitle: View {
     }
 }
 
-/// Длительность в обводке; у играющего — столбики.
+/// Длительность простым текстом (компактный вид — без рамки); у играющего — столбики.
 struct DurationPill: View {
     let ms: Int
     var playing = false
@@ -179,13 +179,12 @@ struct DurationPill: View {
                     .transition(.scale(scale: 0.6).combined(with: .opacity))
             } else {
                 Text(TrackRow.time(ms))
-                    .font(.system(size: 15).monospacedDigit())
-                    .foregroundStyle(Theme.textSecondary)
+                    .sonarFont(.meta, mono: true)
+                    .foregroundStyle(Theme.textTertiary)
                     .transition(.opacity)
             }
         }
-        .frame(width: 52, height: 28)
-        .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(Theme.line, lineWidth: 1.2))
+        .frame(minWidth: 32, alignment: .trailing)
         .animation(Motion.spring, value: playing)
     }
 }
