@@ -1,13 +1,21 @@
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-vi.mock('./api', () => ({ api: {} }))
-vi.mock('./settings.svelte', () => ({ settings: { get: () => true } }))
-vi.mock('./toast.svelte', () => ({ toast: { show: () => {} } }))
+// «база Sonar»: настройки переживают перезапуск (новый экземпляр NewReleases), в отличие от памяти объекта
+const h = vi.hoisted(() => ({ store: {} as Record<string, unknown>, feed: [] as unknown[], toasts: [] as string[] }))
+vi.mock('./api', () => ({ api: { releaseFeed: async () => h.feed } }))
+vi.mock('./settings.svelte', () => ({
+  settings: {
+    load: async () => {},
+    get: (k: string) => h.store[k] ?? (k === 'notify.releases' ? true : []),
+    set: (k: string, v: unknown) => void (h.store[k] = v),
+  },
+}))
+vi.mock('./toast.svelte', () => ({ toast: { show: (text: string) => void h.toasts.push(text) } }))
 vi.mock('./i18n.svelte', () => ({ t: (s: string) => s }))
 vi.mock('../app/router.svelte', () => ({ openRef: () => {} }))
 vi.mock('../player/player.svelte', () => ({ player: {} }))
 
-import { isFresh, toastPick, unseenFresh } from './new-releases.svelte'
+import { isFresh, NewReleases, remember, toastPick, unseenFresh } from './new-releases.svelte'
 import type { ReleaseItem } from './api'
 
 const NOW = Date.parse('2026-11-22T12:00:00')
@@ -33,5 +41,85 @@ describe('новинки исполнителей', () => {
     expect(toastPick(unseen, new Set())?.ref).toBe('a')
     expect(toastPick(unseen, new Set(['a']))).toBeUndefined()
     expect(toastPick([], new Set())).toBeUndefined()
+  })
+
+  it('память: без повторов, мусор отбрасывается, выпадают самые старые', () => {
+    expect(remember(['a', 'b'], ['b', 'c'])).toEqual(['a', 'b', 'c'])
+    expect(remember(['a', 1, null, 'b'], 'мусор')).toEqual(['a', 'b'])
+    expect(remember(undefined, ['a'])).toEqual(['a'])
+    expect(remember(['a', 'b', 'c'], ['d'], 3)).toEqual(['b', 'c', 'd'])
+  })
+})
+
+describe('новинки между запусками', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+    vi.setSystemTime(NOW)
+    h.store = {}
+    h.toasts = []
+    h.feed = [item('a', '2026-11-21'), item('b', '2026-11-20')]
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+  })
+
+  it('тост о релизе — один раз, и после перезапуска тоже', async () => {
+    const first = new NewReleases()
+    await first.check()
+    expect(h.toasts).toHaveLength(1)
+    expect(first.unread).toBe(2)
+    await first.check()
+    const again = new NewReleases() // перезапуск Sonar
+    await again.check()
+    expect(h.toasts).toHaveLength(1)
+    expect(again.unread).toBe(2) // колокольчик не открывали — число остаётся
+  })
+
+  it('открыл колокольчик — после перезапуска ничего «нового», новый релиз — один тост', async () => {
+    const first = new NewReleases()
+    await first.check()
+    first.markSeen()
+    expect(first.unread).toBe(0)
+    expect([...first.marked]).toEqual(['a', 'b']) // точка у тех, что были новыми
+    first.markSeen()
+    expect(first.marked.size).toBe(0) // второй раз открыл — уже не новые
+
+    const again = new NewReleases()
+    await again.check()
+    expect(again.unread).toBe(0)
+    expect(h.toasts).toHaveLength(1)
+
+    h.feed = [item('c', '2026-11-22'), ...(h.feed as ReleaseItem[])]
+    await again.check()
+    expect(again.unread).toBe(1)
+    expect(h.toasts).toHaveLength(2)
+    await new NewReleases().check()
+    expect(h.toasts).toHaveLength(2)
+  })
+
+  it('увидел в колокольчике до тоста — тоста о нём уже не будет', async () => {
+    h.store['notify.releases_toasted'] = ['a', 'b']
+    const r = new NewReleases()
+    await r.check()
+    h.feed = [item('c', '2026-11-22'), ...(h.feed as ReleaseItem[])]
+    h.store['notify.releases'] = false // тосты выключены, пока «c» появился
+    r.fresh = h.feed as ReleaseItem[]
+    r.markSeen()
+    h.store['notify.releases'] = true
+    await new NewReleases().check()
+    expect(h.toasts).toHaveLength(0)
+  })
+
+  it('память из прежнего localStorage переезжает в базу', async () => {
+    vi.stubGlobal('localStorage', {
+      getItem: (k: string) => (k === 'sonar.releases.seen' ? '["a"]' : k === 'sonar.releases.toasted' ? '["a","b"]' : null),
+    })
+    const r = new NewReleases()
+    await r.check()
+    expect(r.unread).toBe(1)
+    expect(h.toasts).toHaveLength(0)
+    r.markSeen()
+    expect(h.store['notify.releases_seen']).toEqual(['a', 'b'])
   })
 })

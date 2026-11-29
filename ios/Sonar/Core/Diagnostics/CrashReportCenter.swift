@@ -8,10 +8,18 @@ final class CrashReportCenter {
     /// Отправка через сервер Sonar; ошибка — отчёт уходит ботом отчётов.
     typealias ServerSend = @MainActor (CrashReport) async throws -> Void
 
-    static let shared = CrashReportCenter(server: { report in
+    static let shared = CrashReportCenter.live()
+
+    /// Центр приложения: с отправкой через сервер Sonar. Отдельной функцией, а не замыканием в `shared`:
+    /// замыкание главного актора в начальном значении свойства Swift 6 не собирает.
+    private static func live() -> CrashReportCenter {
+        CrashReportCenter(server: sendThroughServer)
+    }
+
+    private static func sendThroughServer(_ report: CrashReport) async throws {
         guard let server = ReportServer.live else { throw APIError.serverOff }
         try await server.send(caption: report.caption, fileName: report.fileName, text: report.text)
-    })
+    }
 
     enum Phase: Equatable {
         case idle

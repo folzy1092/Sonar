@@ -1,4 +1,5 @@
 """Этап 6 (SERVER_PROMPT): сайт из корня сервера, профиль `/@username` и история статуса для сайта."""
+import base64
 import itertools
 import json
 import time
@@ -46,7 +47,8 @@ def test_public_profile_header(client, con):
     r = client.get("/api/public/users/@mira")
     assert r.status_code == 200 and r.headers["cache-control"].startswith("public")
     assert r.json() == {"username": "mira", "display_name": "Mira", "number": r.json()["number"],
-                        "avatar_url": None, "created_at": 1700000000000, "now_playing": None, "stats": None,
+                        "avatar_url": None, "created_at": 1700000000000, "now": r.json()["now"],
+                        "now_playing": None, "last_played": None, "stats": None,
                         "top_artists": [], "likes": None, "playlists": None, "playlist_count": 0, "showcase": [],
                         "private": []}, "пустой профиль — пустые разделы, а не нули"
     for nope in ("evil", "ghost"):
@@ -93,10 +95,16 @@ def fill_profile(con, uid):
 def test_public_profile_full(client, con):
     fill_profile(con, user_id(con, "nika"))
     p = client.get("/api/public/users/nika").json()
-    assert p["now_playing"] == {"ref": "sc:2", "title": "новый", "artist": "одиссея", "cover_url": None,
-                                "duration_ms": 93000}
+    playing = p["now_playing"]
+    assert {k: playing[k] for k in ("ref", "title", "artist", "cover_url", "duration_ms", "position_ms")} == {
+        "ref": "sc:2", "title": "новый", "artist": "одиссея", "cover_url": None, "duration_ms": 93000, "position_ms": 1000}
+    assert abs(p["now"] - playing["updated_at"]) < 5000, "позицию сайт досчитывает от времени снимка по часам сервера"
+    assert p["last_played"] is None and p["avatar_url"] is None
     assert p["stats"] == {"plays": 5, "total_ms": 300_000, "tracks": 3, "artists": 2, "streak_days": 3}
-    assert p["top_artists"][0] == {"name": "одиссея", "plays": 3, "avatar_url": None, "ref": None}
+    assert p["top_artists"] == [
+        {"name": "одиссея", "plays": 3, "avatar_url": None, "cover_url": "https://c/0", "ref": None},
+        {"name": "ссш", "plays": 2, "avatar_url": None, "cover_url": "https://c/1", "ref": None},
+    ], "обложка исполнителя — от его самого слушаемого трека с известной обложкой"
     assert p["likes"]["count"] == 2, "артист и удалённый лайк не считаются"
     assert [t["title"] for t in p["likes"]["tracks"]] == ["новый", "старый"]
     assert p["likes"]["tracks"][1]["cover_url"] is None and p["likes"]["tracks"][0]["duration_ms"] is None
@@ -116,6 +124,7 @@ def test_public_profile_respects_privacy(client, con):
     p = client.get("/api/public/users/ghosty").json()
     assert p["private"] == ["now_playing", "stats", "likes", "playlists"]
     assert p["now_playing"] is None and p["stats"] is None and p["likes"] is None and p["playlists"] is None
+    assert p["last_played"] is None, "«последнее» прячется вместе с «сейчас слушает»"
     assert p["top_artists"] == [] and p["playlist_count"] == 0
     assert [s["ref"] for s in p["showcase"]] == ["sc:2"], "плейлист в витрине прячется вместе с плейлистами"
 
@@ -125,7 +134,53 @@ def test_public_profile_stale_player_is_not_now_playing(client, con):
     old = now_ms() - 10 * 60_000
     con.execute("INSERT INTO player_state (user_id, is_playing, heartbeat_at, state_json) VALUES (?,1,?,?)",
                 (uid, old, json.dumps({"ref": "sc:1", "is_playing": True, "client_ts": old, "track": {"title": "x"}})))
-    assert client.get("/api/public/users/sleepy").json()["now_playing"] is None
+    p = client.get("/api/public/users/sleepy").json()
+    assert p["now_playing"] is None
+    assert p["last_played"] == {"at": old, "track": {"ref": "sc:1", "title": "x", "artist": "", "cover_url": None,
+                                                     "duration_ms": None}}
+
+
+PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 40
+
+
+def data_url(kind, raw):
+    return f"data:image/{kind};base64,{base64.b64encode(raw).decode()}"
+
+
+def test_public_avatar_from_profile_setting(client, con):
+    uid = user_id(con, "pic")
+    assert client.get("/api/public/users/pic").json()["avatar_url"] is None
+    assert client.get("/api/public/users/pic/avatar").status_code == 404
+    put_row(con, uid, "setting", "profile.avatar", data_url("png", PNG))
+    url = client.get("/api/public/users/pic").json()["avatar_url"]
+    assert url.startswith("https://try-sonar.ru/api/public/users/pic/avatar?v=")
+    r = client.get(url.removeprefix("https://try-sonar.ru"))
+    assert r.status_code == 200 and r.content == PNG and r.headers["content-type"] == "image/png"
+    assert "immutable" in r.headers["cache-control"] and r.headers["x-content-type-options"] == "nosniff"
+    # без отпечатка (или со старым) — короткий кэш: сменил аватар — старый адрес не залипает на год
+    assert "immutable" not in client.get("/api/public/users/pic/avatar?v=old").headers["cache-control"]
+    webp = b"RIFF\x10\x00\x00\x00WEBPVP8 " + b"\x00" * 16
+    put_row(con, uid, "setting", "profile.avatar", data_url("webp", webp))
+    new = client.get("/api/public/users/pic").json()["avatar_url"]
+    assert new != url and client.get("/api/public/users/@pic/avatar").headers["content-type"] == "image/webp"
+
+
+@pytest.mark.parametrize("value", [
+    "", "https://evil.example/a.png", "data:text/html;base64,PGI+", "data:image/svg+xml;base64,PHN2Zz4=",
+    "data:image/png;base64,PGh0bWw+", "data:image/png;base64,###", 5, None,
+    "data:image/png;base64," + base64.b64encode(PNG + b"\x00" * (400 * 1024)).decode(),
+])
+def test_public_avatar_rejects_what_is_not_a_small_image(client, con, value):
+    """Под видом аватара не раздаётся ни HTML, ни SVG, ни чужой адрес, ни большой файл."""
+    put_row(con, user_id(con, "pic"), "setting", "profile.avatar", value)
+    assert client.get("/api/public/users/pic").json()["avatar_url"] is None
+    assert client.get("/api/public/users/pic/avatar").status_code == 404
+
+
+def test_public_avatar_of_banned_user_is_hidden(client, con):
+    put_row(con, user_id(con, "pic"), "setting", "profile.avatar", data_url("png", PNG))
+    con.execute("UPDATE users SET banned = 1 WHERE username = 'pic'")
+    assert client.get("/api/public/users/pic/avatar").status_code == 404
 
 
 def test_status_history_per_day(client, con):
