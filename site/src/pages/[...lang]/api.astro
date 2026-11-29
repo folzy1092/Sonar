@@ -1,0 +1,116 @@
+---
+// /api — для кого ключ API и как читать «сейчас играет» (PACK_1 §4, docs/API.md §7). Без настоящих ключей в примерах.
+import { LINKS } from '../../config'
+import { langParam, langPaths, useT } from '../../i18n'
+import Base from '../../layouts/Base.astro'
+
+export const getStaticPaths = langPaths
+
+const lang = langParam(Astro.params.lang)
+const { t } = useT(lang)
+
+const curl = 'curl -H "Authorization: Bearer snr_ваш_ключ" https://try-sonar.ru/api/oauth/now'
+const sample = `{
+  "is_playing": true,
+  "position_ms": 61000,
+  "state": "playing",
+  "track": {
+    "artist": "Исполнитель",
+    "title": "Название трека",
+    "cover_art": "https://…/cover.jpg",
+    "duration_ms": 183000,
+    "source": "soundcloud",
+    "track_id": "2296053116",
+    "updated_at": 1800000000000
+  },
+  "updated_at": 1800000000000
+}`
+const fields = [
+  ['is_playing', t('играет ли сейчас')],
+  ['state', t('playing · paused · stopped')],
+  ['position_ms', t('позиция в треке, мс')],
+  ['track', t('трек: название, исполнитель, обложка, длина, сервис; ничего не играет — null')],
+  ['updated_at', t('когда плеер присылал состояние в последний раз, мс')],
+]
+---
+
+<Base lang={lang} path="/api" title={t('API — «сейчас играет»')} description={t('Ключ API Sonar: что играет у тебя прямо сейчас — для selfbot, своих скриптов и OBS.')}>
+  <article class="wrap api">
+    <h1>{t('API — «сейчас играет»')}</h1>
+    <p class="lead">{t('Ключ API отдаёт то, что играет у тебя прямо сейчас, в формате Dotify. Для selfbot, своих скриптов и плашки в OBS.')}</p>
+
+    <h2>{t('Как получить ключ')}</h2>
+    <ul>
+      <li>{t('В боте')} <a href={LINKS.bot} target="_blank" rel="noopener">@SonarMusicApp</a> — {t('кнопка «Ключ API»')}</li>
+      <li>{t('На компьютере — Настройки → Интеграции → «Ключ API»')}</li>
+      <li>{t('На iPhone — Профиль → Система → «Ключ API»')}</li>
+    </ul>
+    <p class="warn">{t('Ключ — как пароль: не показывай его другим. Утёк — перевыпусти, старый сразу перестанет работать.')}</p>
+
+    <h2>{t('Запрос')}</h2>
+    <pre><code>{curl}</code></pre>
+    <p class="muted">{t('Ключ можно передать и параметром: ?token=snr_… — как у Dotify.')}</p>
+
+    <h2>{t('Ответ')}</h2>
+    <pre><code>{sample}</code></pre>
+    <dl>
+      {fields.map(([k, v]) => (<><dt><code>{k}</code></dt><dd>{v}</dd></>))}
+    </dl>
+
+    <h2>{t('Лимиты')}</h2>
+    <p>{t('Состояние приходит с устройства раз в несколько секунд — чаще раза в 5 секунд спрашивать незачем. Ответ не кэшируется. Нет ключа или он неверный — 401.')}</p>
+  </article>
+</Base>
+
+<style>
+  .api {
+    max-width: 760px;
+    padding-block: 48px 72px;
+  }
+  .api h1 {
+    font-family: var(--font-display);
+    font-size: clamp(28px, 5vw, 40px);
+    margin-bottom: 12px;
+  }
+  .api h2 {
+    margin: 36px 0 12px;
+    font-size: 20px;
+  }
+  .api .lead {
+    color: var(--text-2);
+    font-size: 17px;
+  }
+  .api ul {
+    padding-left: 20px;
+    line-height: 1.7;
+  }
+  .api pre {
+    overflow-x: auto;
+    padding: 16px;
+    border-radius: 12px;
+    background: var(--surface-1);
+    border: 1px solid var(--border);
+    font-size: 13px;
+    line-height: 1.55;
+  }
+  .api .warn {
+    margin-top: 12px;
+    padding: 12px 14px;
+    border-radius: 12px;
+    background: color-mix(in srgb, var(--accent) 12%, transparent);
+  }
+  .api .muted {
+    color: var(--text-3);
+    font-size: 14px;
+  }
+  .api dl {
+    display: grid;
+    grid-template-columns: max-content 1fr;
+    gap: 8px 16px;
+    margin-top: 16px;
+  }
+  .api dd {
+    margin: 0;
+    color: var(--text-2);
+  }
+</style>

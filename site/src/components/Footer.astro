@@ -1,6 +1,6 @@
 ---
-// Подвал (SITE.md §2): скачивание, «Условия использования» (все юр-страницы, cookie и возврат — якорями),
-// «Полезное» (вопросы, новости, бот, баг или идея, статус, лицензии).
+// Подвал (SITE.md §2, PACK_1 §4): «Скачать», «Документы» (юр-страницы, cookie и возврат — якорями), «Аккаунт»
+// (удаление данных, API, статус), «Полезное» (вопросы, новости, бот, баг или идея, лицензии).
 import { LINKS } from '../config'
 import { href, useT, type Lang } from '../i18n'
 import Icon from './Icon.astro'
@@ -22,14 +22,21 @@ const COLUMNS = [
     ],
   },
   {
-    title: t('Условия использования'),
+    title: t('Документы'),
     links: [
       { label: t('Пользовательское соглашение'), url: href(lang, '/terms') },
       { label: t('Политика конфиденциальности'), url: href(lang, '/privacy') },
       { label: t('Политика cookie'), url: href(lang, '/privacy#cookies') },
       { label: t('Условия подписки'), url: href(lang, '/subscription') },
-      { label: t('Политика возврата средств'), url: href(lang, '/subscription#refund') },
-      { label: t('Удаление данных'), url: href(lang, '/delete') },
+      { label: t('Возврат средств'), url: href(lang, '/subscription#refund') },
+    ],
+  },
+  {
+    title: t('Аккаунт'),
+    links: [
+      { label: t('Удаление данных'), url: href(lang, '/delete'), icon: 'mc:delete-2-line' },
+      { label: 'API', url: href(lang, '/api'), icon: 'mc:code-line' },
+      { label: t('Статус'), url: href(lang, '/status'), icon: 'mc:wave-line' },
     ],
   },
   {
@@ -39,7 +46,6 @@ const COLUMNS = [
       { label: t('Новости'), url: LINKS.channel, icon: 'mc:news-line', external: true },
       { label: t('Бот'), url: LINKS.bot, icon: 'mc:telegram-fill', external: true },
       { label: t('Баг или идея'), url: LINKS.botReport, icon: 'mc:bug-line', external: true },
-      { label: t('Статус'), url: href(lang, '/status'), icon: 'mc:wave-line' },
       { label: t('Лицензии'), url: href(lang, '/licenses'), icon: 'mc:certificate-line' },
     ],
   },
@@ -53,7 +59,7 @@ const COLUMNS = [
         <Logo size={30} />
         <span>Sonar</span>
       </a>
-      <p class="muted">{t('Свой плеер для SoundCloud, Яндекс Музыки, YouTube Music, VK Музыки и Spotify.')}</p>
+      <p class="muted">{t('Свой плеер для SoundCloud, Яндекс Музыки, YouTube Music и Spotify.')}</p>
     </div>
     {
       COLUMNS.map((col) => (
@@ -79,7 +85,7 @@ const COLUMNS = [
   </div>
   <div class="wrap ftr__bottom">
     <span>© 2026 Sonar</span>
-    <span class="muted">{t('Sonar не связан с SoundCloud, Яндексом, YouTube, VK, Spotify и Apple. Названия и знаки принадлежат их владельцам.')}</span>
+    <span class="muted">{t('Sonar не связан с SoundCloud, Яндексом, YouTube, Spotify и Apple. Названия и знаки принадлежат их владельцам.')}</span>
   </div>
 </footer>
 
@@ -94,7 +100,7 @@ const COLUMNS = [
 
   .ftr__grid {
     display: grid;
-    grid-template-columns: 1.4fr repeat(3, 1fr);
+    grid-template-columns: 1.4fr repeat(4, 1fr);
     gap: 40px 32px;
   }
 

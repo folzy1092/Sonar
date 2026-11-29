@@ -163,3 +163,16 @@ def test_access_log_sees_site_pages_as_200(con, tmp_path, caplog):
     lines = [r.getMessage() for r in caplog.records if r.name == "sonar.web"]
     assert any("/faq/ -> 200" in line for line in lines)
     assert not any("/faq/ -> 404" in line for line in lines)
+
+
+def test_api_page_of_site_is_served_but_api_stays_api(con, tmp_path):
+    """PACK_1 §4: страница сайта /api (про ключ API) открывается, а /api/… — по-прежнему API."""
+    site = tmp_path / "site"
+    (site / "api").mkdir(parents=True)
+    (site / "index.html").write_text("<h1>Sonar</h1>")
+    (site / "api" / "index.html").write_text("<h1>API</h1>")
+    app = create_app(con, Settings(data_dir=tmp_path / "data"), site=site, updater=FakeUpdater())
+    client = TestClient(app)
+    assert "<h1>API</h1>" in client.get("/api/").text
+    assert client.get("/api/health").status_code == 200
+    assert client.get("/api/nope").json()["error"]["code"]

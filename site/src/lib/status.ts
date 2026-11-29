@@ -60,7 +60,6 @@ export const SERVICE_GROUPS: readonly StatusGroup[] = [
       { id: 'soundcloud', name: 'SoundCloud', icon: 'svc:sc' },
       { id: 'yandex', name: 'Яндекс Музыка', icon: 'svc:ym' },
       { id: 'youtube', name: 'YouTube Music', icon: 'svc:yt' },
-      { id: 'vk', name: 'VK Музыка', icon: 'svc:vk' },
       { id: 'spotify', name: 'Spotify', icon: 'svc:sp' },
     ],
   },

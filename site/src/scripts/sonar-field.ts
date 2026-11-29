@@ -1,6 +1,6 @@
 // Рисует поле точек героя на canvas (математика — `lib/field.ts`). 30 кадров/с, одним путём; вне экрана,
 // во фоновой вкладке и при «Меньше движения» — стоит (при «Меньше движения» — один неподвижный кадр).
-import { blurMask, cellCenter, drift, makeGrid, play, POKE_LIFE, value, type Grid, type Poke } from '../lib/field'
+import { addPoke, blurMask, cellCenter, drift, makeGrid, play, pokeReach, POKE_LIFE, value, type Grid, type Poke } from '../lib/field'
 
 const STEP = 8
 const FRAME_MS = 1000 / 30
@@ -89,18 +89,29 @@ export function mountField(canvas: HTMLCanvasElement): void {
     ctx.clearRect(0, 0, grid.width, grid.height)
     if (grid.cols === 0 || grid.rows === 0) return
     pokes = pokes.filter((p) => t - p.time < POKE_LIFE)
+    // радиус волны каждого тычка (с запасом на дрейф точки): за ним тычок точку ещё не трогает
+    const reach = pokes.map((p) => (pokeReach(p, t) + STEP) ** 2)
     const maxR = STEP * 0.5
     ctx.beginPath()
     for (let row = 0; row < grid.rows; row++) {
       for (let col = 0; col < grid.cols; col++) {
         const c = cellCenter(grid, col, row)
         let v = value(col, row, grid, logo, t)
-        if (v <= 0 && pokes.length === 0) continue
+        // дёшево: квадрат расстояния до каждого тычка; точка вне всех волн и пустая — как без тычков
+        let near = 0
+        for (let i = 0; i < pokes.length; i++) {
+          const dx = c.x - pokes[i].x
+          const dy = c.y - pokes[i].y
+          if (dx * dx + dy * dy <= reach[i]) near |= 1 << i
+        }
+        if (v <= 0 && near === 0) continue
         const dr = drift(col, row, t)
         let x = c.x + dr.dx
         let y = c.y + dr.dy
         v *= dr.scale
-        for (const poke of pokes) {
+        for (let i = 0; i < pokes.length; i++) {
+          if (!(near & (1 << i))) continue
+          const poke = pokes[i]
           const fx = play(poke, x, y, t)
           x += fx.dx
           y += fx.dy
@@ -136,7 +147,7 @@ export function mountField(canvas: HTMLCanvasElement): void {
     if (reduce.matches) return
     const rect = canvas.getBoundingClientRect()
     kindCounter += 1
-    pokes = [...pokes, { x: e.clientX - rect.left, y: e.clientY - rect.top, time: now(), kind: kindCounter % POKE_KINDS }]
+    pokes = addPoke(pokes, { x: e.clientX - rect.left, y: e.clientY - rect.top, time: now(), kind: kindCounter % POKE_KINDS })
   })
 
   new ResizeObserver(resize).observe(canvas)
