@@ -178,6 +178,15 @@ async fn apply_here(core: &Core, steps: &[Step], remote: &BTreeMap<String, Field
 }
 
 /// Один обмен. → true, если здесь что-то подключилось или отключилось (окну — `services-changed`).
+/// Вход SoundCloud с сервера (шаг починки 401 перед плашкой, IOS_COMPACT Э9): нет входа в Sonar, сети или там пусто — None.
+pub async fn soundcloud_from_server(core: &Core, db: &Mutex<Store>) -> Option<crate::providers::soundcloud::Creds> {
+  let v = crate::account::call(core, db, reqwest::Method::GET, "services/credentials", None, true).await.ok()?;
+  let remote = parse_remote(&v);
+  let f = remote.get("soundcloud")?;
+  let token = f.get("oauth_token").filter(|t| !t.is_empty())?.clone();
+  Some(crate::providers::soundcloud::Creds { client_id: f.get("client_id").cloned().unwrap_or_default(), oauth_token: Some(token) })
+}
+
 pub async fn run(core: &Core, db: &Mutex<Store>) -> Result<bool, String> {
   let _guard = RUNNING.lock().await;
   let local_full = core.cred_snapshot().await;

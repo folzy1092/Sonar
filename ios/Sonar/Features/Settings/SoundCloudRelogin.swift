@@ -79,12 +79,15 @@ enum SoundCloudSilentLogin {
         let store = SoundCloudWebStore.shared
         let config = WKWebViewConfiguration()
         config.websiteDataStore = store
-        let view = WKWebView(frame: CGRect(x: 0, y: 0, width: 1, height: 1), configuration: config)
+        // во весь экран под содержимым и почти прозрачное (IOS_COMPACT Э9): окно 1×1 с alpha 0 WebKit считает невидимым
+        // и придерживает скрипты страницы — сайт не успевал обновить cookie за 20 с
+        let window = keyWindow()
+        let view = WKWebView(frame: window?.bounds ?? CGRect(x: 0, y: 0, width: 390, height: 844), configuration: config)
         view.customUserAgent = HTTP.browserAgent
-        view.alpha = 0
+        view.alpha = 0.01
         view.isUserInteractionEnabled = false
-        // вне окна WebKit может не выполнять скрипты страницы — вешаем невидимым в окно приложения
-        keyWindow()?.addSubview(view)
+        // вне окна WebKit может не выполнять скрипты страницы — вешаем в окно приложения под всё содержимое
+        window?.insertSubview(view, at: 0)
         defer {
             view.stopLoading()
             view.removeFromSuperview()

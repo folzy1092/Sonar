@@ -148,10 +148,14 @@ pub struct Core {
 /// Тихий вход SoundCloud: на вход — прежний `oauth_token`, на выход — новый или None.
 pub type ScRelogin = Box<dyn Fn(Option<String>) -> futures_util::future::BoxFuture<'static, Option<String>> + Send + Sync>;
 
+/// Вход SoundCloud с сервера Sonar (`GET /services/credentials`) — шаг починки перед плашкой (IOS_COMPACT Э9).
+pub type ScServer = Box<dyn Fn() -> futures_util::future::BoxFuture<'static, Option<soundcloud::Creds>> + Send + Sync>;
+
 pub struct ScHooks {
   pub relogin: ScRelogin,
   /// Показать плашку «Войди в SoundCloud заново».
   pub notice: Box<dyn Fn() + Send + Sync>,
+  pub server: ScServer,
 }
 
 fn status<C>(s: &Option<Stored<C>>) -> ServiceStatus {
@@ -567,13 +571,28 @@ impl Core {
     }
     let hooks = self.sc_hooks.get();
     let old_token = failed.oauth_token.clone();
-    let out = sc_repair::repair(&failed, err, f, || soundcloud::public_client_id(&self.http()), || async move {
-      match hooks {
-        Some(h) => (h.relogin)(old_token).await,
-        None => None,
-      }
-    })
+    let out = sc_repair::repair(
+      &failed,
+      err,
+      f,
+      || soundcloud::public_client_id(&self.http()),
+      || async move {
+        match hooks {
+          Some(h) => (h.relogin)(old_token).await,
+          None => None,
+        }
+      },
+      || async move {
+        match hooks {
+          Some(h) => (h.server)().await,
+          None => None,
+        }
+      },
+    )
     .await;
+    for note in &out.notes {
+      crate::crashlog::write("info", note);
+    }
     if let Some((creds, fix)) = out.save {
       crate::crashlog::write("info", fix.journal());
       if let Err(e) = self.save_sc_creds(creds).await {
@@ -627,6 +646,16 @@ impl Core {
     let (p, id) = self.route(artist_ref, RefKind::Artist, "неизвестный исполнитель")?;
     match p {
       AnyProvider::Sc(sc) => sc.artist_reposts(id, limit).await,
+      _ => Ok(Vec::new()),
+    }
+  }
+
+  /// Похожие исполнители от сервиса (IOS_COMPACT §4): SoundCloud и Яндекс; у остальных — пусто.
+  pub async fn artist_similar(&self, artist_ref: &str) -> Result<Vec<Artist>> {
+    let (p, id) = self.route(artist_ref, RefKind::Artist, "неизвестный исполнитель")?;
+    match p {
+      AnyProvider::Sc(sc) => sc.similar_artists(id).await,
+      AnyProvider::Ym(ym) => ym.similar_artists(id).await,
       _ => Ok(Vec::new()),
     }
   }

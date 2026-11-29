@@ -67,6 +67,10 @@ struct SonarApp: App {
                                                                                 saved: settings.string(FallbackPlan.orderKey)))
                 }
                 .onChange(of: scenePhase) { _, phase in
+                    // уходим в фон — пока процесс ещё на экране, освежить вход SoundCloud, если не освежали дольше 3 ч (Б3)
+                    if phase == .inactive, !offline.isOn {
+                        Task { await MusicCore.shared.refreshSoundCloudIfOld(maxAge: 3 * 3600) }
+                    }
                     if phase == .active, !offline.isOn {
                         checker.checkIfStale(settings: settings)
                         // SoundCloud: освежить вход заранее, пока Sonar на экране (в фоне тихий вход ненадёжен)
