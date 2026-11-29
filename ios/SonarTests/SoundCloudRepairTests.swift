@@ -121,4 +121,44 @@ private extension Result {
         if case .failure(let error) = self { return error }
         return nil
     }
+
+    // MARK: - Вход с сервера (IOS_COMPACT Э9)
+
+    func testServerTokenBeforeRelogin() async throws {
+        let seen = Seen()
+        let out = await SoundCloudRepair.repair(old: creds("old", "tok"), error: Self.unauthorized,
+                                                call: server("old", "pc", seen),
+                                                freshId: { "old" }, relogin: { _ in "tok" },
+                                                server: { SoundCloudCreds(clientId: "old", oauthToken: "pc") })
+        XCTAssertEqual(try out.result.get(), 7)
+        XCTAssertEqual(out.save?.fix, .server)
+        XCTAssertEqual(out.save?.creds, creds("old", "pc"))
+        XCTAssertFalse(out.relogin, "плашки нет — помог вход с сервера")
+        XCTAssertEqual(out.notes, [SoundCloudRepair.SilentNote.sameCookie.rawValue])
+    }
+
+    func testPlaqueOnlyAfterServerToo() async throws {
+        let seen = Seen()
+        let out = await SoundCloudRepair.repair(old: creds("old", "tok"), error: Self.unauthorized,
+                                                call: server("x", "never", seen),
+                                                freshId: { "old" }, relogin: { _ in "fresh" },
+                                                server: { SoundCloudCreds(clientId: "old", oauthToken: "pc") })
+        XCTAssertTrue(out.relogin)
+        let calls = await seen.calls
+        XCTAssertEqual(calls, ["old/fresh", "old/pc"], "порядок: тихий вход, потом сервер")
+        XCTAssertEqual(out.notes, [SoundCloudRepair.SilentNote.newCookieStill401.rawValue, SoundCloudRepair.journalServerStill401])
+    }
+
+    func testServerWithSameTokenIsSkipped() async throws {
+        let seen = Seen()
+        let out = await SoundCloudRepair.repair(old: creds("old", "tok"), error: Self.unauthorized,
+                                                call: server("x", "never", seen),
+                                                freshId: { "old" }, relogin: { _ in nil },
+                                                server: { SoundCloudCreds(clientId: "old", oauthToken: "tok") })
+        XCTAssertTrue(out.relogin)
+        let calls = await seen.calls
+        XCTAssertEqual(calls, [], "тот же токен с сервера не пробуем второй раз")
+        XCTAssertEqual(out.notes, [SoundCloudRepair.SilentNote.noCookie.rawValue, SoundCloudRepair.journalServerNone])
+    }
 }
+
