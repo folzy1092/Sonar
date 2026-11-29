@@ -100,7 +100,7 @@ struct OfflineHome: View {
             } label: {
                 HStack(spacing: 8) {
                     Text(shelf.title)
-                        .font(.system(size: 26, weight: .semibold))
+                        .sonarFont(.sub)
                     SonarIcon(.chevronRight, size: 20)
                         .foregroundStyle(Theme.textSecondary)
                 }
