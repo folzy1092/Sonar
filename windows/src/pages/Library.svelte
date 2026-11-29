@@ -35,6 +35,7 @@
   import { collage } from '../lib/covers'
   import { offline } from '../lib/offline.svelte'
   import { downloads } from '../lib/downloads.svelte'
+  import { readCache, shelfState, writeCache } from '../lib/service-shelf'
   import { groupAlbums, groupArtists, groupId, type OfflineGroup } from '../lib/offline-groups'
 
   const allTabs = ['Все', 'Плейлисты', 'Альбомы', 'Исполнители'] as const
@@ -56,7 +57,11 @@
   let status = $state<ServicesStatus | null>(null)
   let albums = $state<Album[]>([])
   let artists = $state<Artist[]>([])
-  let phantom = $state<Partial<Record<ServiceId, ServicePlaylist[]>>>({})
+  // списки сервисов: сохранённые с прошлого раза — сразу, свежие подменяют их по приходе (PACK_1 §7)
+  let phantom = $state<Partial<Record<ServiceId, ServicePlaylist[]>>>(readCache() as Partial<Record<ServiceId, ServicePlaylist[]>>)
+  /** Какие сервисы уже ответили в этот заход, и какие — ошибкой. */
+  let phantomLoaded = $state<Partial<Record<ServiceId, boolean>>>({})
+  let phantomFailed = $state<Partial<Record<ServiceId, boolean>>>({})
   let phantomError = $state<string | null>(null)
   /** Статус сервисов уже запрошен (успешно или нет) — дальше не скелет, а ответ. */
   let servicesTried = $state(false)
@@ -120,6 +125,15 @@
   const svcConnected = $derived(!!statusOf(status, svcInfo)?.connected)
   /** Плейлисты выбранного сервиса, ещё не перенесённые в Sonar (перенесённые уже есть среди своих). */
   const services = $derived((phantom[svc] ?? []).filter((p) => !imported.has(p.ref)))
+  const shelf = $derived(
+    shelfState({
+      statusKnown: !!status || servicesTried,
+      connected: svcConnected,
+      loaded: !!phantomLoaded[svc],
+      shown: services.length,
+      failed: !!phantomFailed[svc],
+    }),
+  )
 
   // ширина текущего названия сервиса: последнее появившееся название задаёт ширину кнопки
   let faceW = $state(0)
@@ -177,12 +191,23 @@
     try {
       const st = await api.servicesStatus()
       status = st
-      const lists = await Promise.all(
-        ACCOUNT_SERVICES.map((s): Promise<ServicePlaylist[]> | ServicePlaylist[] =>
-          statusOf(st, s)?.connected ? api.servicePlaylists(s.key).catch((e) => ((phantomError = String(e)), [])) : [],
+      // сервисы — параллельно, каждый подменяет свою полку, как только ответил
+      await Promise.all(
+        ACCOUNT_SERVICES.filter((s) => statusOf(st, s)?.connected).map((s) =>
+          api
+            .servicePlaylists(s.key)
+            .then((list) => {
+              phantom = { ...phantom, [s.id]: list }
+              phantomFailed = { ...phantomFailed, [s.id]: false }
+              writeCache(phantom as Record<string, ServicePlaylist[]>)
+            })
+            .catch((e) => {
+              phantomError = String(e)
+              phantomFailed = { ...phantomFailed, [s.id]: true }
+            })
+            .finally(() => (phantomLoaded = { ...phantomLoaded, [s.id]: true })),
         ),
       )
-      phantom = Object.fromEntries(ACCOUNT_SERVICES.map((s, i) => [s.id, lists[i]]))
     } catch {
       status = null
     } finally {
@@ -397,11 +422,13 @@
     <div class="svc-stage">
       {#key svc}
         <div class="svc-slide" in:swipe out:swipe={{ out: true }}>
-          {#if !status && !servicesTried}
-            <div class="row"><div class="sk-tile skel"></div><div class="sk-tile skel"></div><div class="sk-tile skel"></div></div>
-          {:else if !svcConnected}
+          {#if shelf === 'loading'}
+            <div class="row" aria-label={t('Загрузка…')}><div class="sk-tile skel"></div><div class="sk-tile skel"></div><div class="sk-tile skel"></div><div class="sk-tile skel"></div></div>
+          {:else if shelf === 'error'}
+            <p class="hint">{t('{service} не ответил', { service: svcName })} — <button class="link" onclick={() => void loadServices()}>{t('Повторить')}</button></p>
+          {:else if shelf === 'off'}
             <p class="hint">{svcInfo.gender === 'f' ? t('{service} не подключена', { service: svcName }) : t('{service} не подключён', { service: svcName })} — <button class="link" onclick={openServices}>{t('Настройки → Сервисы')}</button></p>
-          {:else if services.length}
+          {:else if shelf === 'list'}
             <div class:row={tab === 'Все'} class:grid={tab !== 'Все'} use:cascade={svc} use:hscroll use:edges>
               {#each services as p (p.ref)}{@render phantomTile(p)}{/each}
             </div>
