@@ -53,6 +53,7 @@ struct AccentCapsuleButton: View {
 /// «Уменьшение движения» — только прозрачность.
 struct ListenCapsuleButton: View {
     let playing: Bool
+    var height: CGFloat = 52
     let action: @MainActor () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -70,7 +71,7 @@ struct ListenCapsuleButton: View {
             }
             .foregroundStyle(Theme.accentInk)
             .frame(maxWidth: .infinity)
-            .frame(height: 52)
+            .frame(height: height)
             .background(Theme.accent, in: Capsule())
             .contentShape(Capsule())
             .animation(reduceMotion ? Motion.quick : Motion.spring, value: playing)

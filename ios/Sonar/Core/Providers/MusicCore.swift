@@ -33,6 +33,8 @@ enum LinkItem: Sendable {
 /// трек SoundCloud → тот же на Яндексе ради FLAC / 320. Экраны и плеер ходят в сервисы
 /// только через него. Сервера пока нет — всё прямо с телефона (SPEC §9).
 actor MusicCore {
+    /// «Все треки» исполнителей, открытых последними (IOS_COMPACT Э6).
+    var artistTracksCache: [String: [ArtistTrack]] = [:]
     static let shared = MusicCore()
 
     /// Ссылки SoundCloud и Яндекса живут минуты — держим чуть меньше, при 403 берём заново.
@@ -230,7 +232,9 @@ actor MusicCore {
             old: failed, error: error,
             call: { try await call(SoundCloud(clientId: $0.clientId, oauthToken: $0.oauthToken)) },
             freshId: { try await SoundCloud.publicClientId() },
-            relogin: { await self.silentSoundCloudLogin($0) })
+            relogin: { await self.silentSoundCloudLogin($0) },
+            server: { await Self.soundCloudFromServer() })
+        for note in out.notes { CrashLog.note(note) }
         if let save = out.save, let account = soundCloud?.account {
             CrashLog.note(save.fix.journal)
             let stored = StoredService(creds: save.creds, account: account)
@@ -249,6 +253,17 @@ actor MusicCore {
             NotificationCenter.default.post(name: SoundCloudRepair.reloginNeeded, object: nil)
         }
         return try out.result.get()
+    }
+
+    /// Вход SoundCloud с сервера Sonar (`GET /services/credentials`) — шаг починки перед плашкой (Э9). Нет входа в аккаунт,
+    /// сервера, сети или там пусто — nil.
+    static func soundCloudFromServer() async -> SoundCloudCreds? {
+        let (base, token) = await MainActor.run { (AccountStore.shared.apiBaseURL, AccountStore.shared.sessionToken) }
+        guard !OfflineFlag.isOn, let base, let token else { return nil }
+        let client = APIClient(base: base, token: token)
+        guard let all = try? await client.send("GET", "services/credentials", as: [String: CredentialSync.Fields].self),
+              let fields = all["soundcloud"], let oauth = fields["oauth_token"], !oauth.isEmpty else { return nil }
+        return SoundCloudCreds(clientId: fields["client_id"] ?? "", oauthToken: oauth)
     }
 
     /// Когда последний раз тихо освежали вход (UserDefaults, переживает перезапуск).
@@ -727,5 +742,50 @@ enum ServiceVault {
 
     static func delete(_ account: String) {
         Keychain.set(nil, service: keychainService, account: account)
+    }
+}
+
+// MARK: - Исполнитель: все треки и похожие (IOS_COMPACT Э6)
+
+extension MusicCore {
+    /// Сколько треков исполнителя тянем для «Все треки» — как ПК (`services.rs` `MAX`).
+    static let artistTracksMax = 1000
+
+    /// Есть ли у сервиса полный список треков исполнителя («Все треки · N»): SoundCloud и Яндекс.
+    nonisolated static func hasAllTracks(_ ref: String) -> Bool {
+        ref.hasPrefix("sca:") || ref.hasPrefix("yma:")
+    }
+
+    /// Все треки исполнителя (до 1000), сначала самые прослушиваемые — порт `artist_tracks` ПК (SoundCloud, Яндекс).
+    /// Последние несколько — в памяти: страница исполнителя и «Все треки» не качают одно и то же дважды.
+    func artistTracks(_ ref: String) async throws -> [ArtistTrack] {
+        if let cached = artistTracksCache[ref] { return cached }
+        let (kind, id) = try Self.split(ref)
+        let list: [ArtistTrack]
+        switch kind {
+        case "sca":
+            let raw = try await withSoundCloud { try await $0.allUserTracks(id, max: Self.artistTracksMax) }
+            // в `soundCloudRaw` не складываем: тысяча сырых ответов вытеснила бы JSON треков очереди
+            list = ArtistTrackSort.popular.apply(raw.compactMap { json in
+                SoundCloud.parseTrack(json).map { ArtistTrack(track: $0, released: SoundCloud.releaseDate(json)) }
+            })
+        case "yma":
+            list = try await yandexClient().artistTracks(id, max: Self.artistTracksMax)
+        default:
+            list = try await artist(ref).tracks.map { ArtistTrack(track: $0, released: nil) }
+        }
+        if artistTracksCache.count >= 4 { artistTracksCache.removeAll() }
+        artistTracksCache[ref] = list
+        return list
+    }
+
+    /// Похожие исполнители от сервиса: Яндекс — `/artists/{id}/similar`, SoundCloud — `relatedartists`; у остальных — нет.
+    func similarArtists(_ ref: String) async -> [Artist] {
+        guard let (kind, id) = try? Self.split(ref) else { return [] }
+        switch kind {
+        case "sca": return (try? await withSoundCloud { try await $0.relatedArtists(id) }) ?? []
+        case "yma": return (try? await yandexClient().similarArtists(id)) ?? []
+        default: return []
+        }
     }
 }

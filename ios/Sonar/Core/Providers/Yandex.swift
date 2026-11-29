@@ -75,8 +75,40 @@ struct Yandex: Sendable {
     /// Артист: шапка, популярные треки, альбомы (`brief-info`).
     func artist(_ id: String) async throws -> (artist: Artist, top: [Track], albums: [Album]) {
         let data = try await get("/artists/\(id)/brief-info")
-        guard let artist = Self.parseArtist(data["artist"]) else { throw ServiceError(message: "Яндекс Музыка: артист не найден") }
+        guard var artist = Self.parseArtist(data["artist"]) else { throw ServiceError(message: "Яндекс Музыка: артист не найден") }
+        artist.listeners = data["stats"]["lastMonthListeners"].int
         return (artist, data["popularTracks"].items.compactMap(Self.parseTrack), data["albums"].items.compactMap(Self.parseAlbum))
+    }
+
+    /// Все треки артиста страницами по 100 (до max) с датой выхода альбома — порт `artist_tracks` ПК (`yandex.rs`).
+    func artistTracks(_ id: String, max: Int) async throws -> [ArtistTrack] {
+        var out: [ArtistTrack] = []
+        var page = 0
+        while true {
+            let data = try await get("/artists/\(id)/tracks", [("page", "\(page)"), ("page-size", "100")])
+            let list = data["tracks"].items
+            if list.isEmpty { break }
+            out += Self.artistTracksPage(list)
+            page += 1
+            let total = data["pager"]["total"].int ?? 0
+            if out.count >= max || out.count >= total { break }
+        }
+        return Array(out.prefix(max))
+    }
+
+    /// Страница `/artists/{id}/tracks` → треки с датой выхода (альбом: `releaseDate` или год).
+    static func artistTracksPage(_ list: [JSONValue]) -> [ArtistTrack] {
+        list.compactMap { json in
+            guard let track = parseTrack(json) else { return nil }
+            let album = json["albums"][0]
+            let released = album["releaseDate"].string.map { String($0.prefix(10)) } ?? album["year"].int.map { "\($0)-01-01" }
+            return ArtistTrack(track: track, released: released)
+        }
+    }
+
+    /// Похожие исполнители (`/artists/{id}/similar` → `similarArtists`).
+    func similarArtists(_ id: String) async throws -> [Artist] {
+        try await get("/artists/\(id)/similar")["similarArtists"].items.compactMap(Self.parseArtist)
     }
 
     func album(_ id: String) async throws -> (album: Album, tracks: [Track]) {

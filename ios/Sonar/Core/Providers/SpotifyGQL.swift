@@ -189,7 +189,8 @@ enum SpotifyGQL {
     static func artist(_ v: JSONValue) -> Artist? {
         guard isType(v, "Artist"), let id = id(v["uri"].string, "artist"), let name = v["profile"]["name"].string else { return nil }
         return Artist(ref: "spa:\(id)", name: name, avatarURL: bestSource(v["visuals"]["avatarImage"]["sources"]),
-                      followers: v["stats"]["followers"].int, url: webURL("artist", id))
+                      followers: v["stats"]["followers"].int, url: webURL("artist", id),
+                      listeners: v["stats"]["monthlyListeners"].int)
     }
 
     static func playlist(_ v: JSONValue) -> ServicePlaylist? {
