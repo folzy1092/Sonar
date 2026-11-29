@@ -18,7 +18,7 @@
   const rows = [
     { key: 'privacy.playlists', title: 'Плейлисты', hint: 'Все плейлисты разом; один — «Скрыть от других» в его меню' },
     { key: 'privacy.likes', title: 'Любимые', hint: 'Треки с лайком' },
-    { key: 'privacy.now_playing', title: 'Что играет сейчас', hint: 'Трек, который звучит прямо сейчас' },
+    { key: 'privacy.now_playing', title: 'Что играет сейчас', hint: 'Трек, который звучит сейчас, а на паузе — последний' },
     { key: 'privacy.stats', title: 'Статистика', hint: 'Прослушивания, часы и любимые артисты' },
   ] as const
   const social = [

@@ -1,11 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 // «база Sonar»: настройки переживают перезапуск (новый экземпляр NewReleases), в отличие от памяти объекта
-const h = vi.hoisted(() => ({ store: {} as Record<string, unknown>, feed: [] as unknown[], toasts: [] as string[] }))
+const h = vi.hoisted(() => ({ store: {} as Record<string, unknown>, feed: [] as unknown[], toasts: [] as string[], failed: false }))
 vi.mock('./api', () => ({ api: { releaseFeed: async () => h.feed } }))
 vi.mock('./settings.svelte', () => ({
   settings: {
     load: async () => {},
+    get loadFailed() {
+      return h.failed
+    },
     get: (k: string) => h.store[k] ?? (k === 'notify.releases' ? true : []),
     set: (k: string, v: unknown) => void (h.store[k] = v),
   },
@@ -57,6 +60,7 @@ describe('новинки между запусками', () => {
     vi.setSystemTime(NOW)
     h.store = {}
     h.toasts = []
+    h.failed = false
     h.feed = [item('a', '2026-11-21'), item('b', '2026-11-20')]
   })
   afterEach(() => {
@@ -109,6 +113,22 @@ describe('новинки между запусками', () => {
     h.store['notify.releases'] = true
     await new NewReleases().check()
     expect(h.toasts).toHaveLength(0)
+  })
+
+  it('две проверки разом — один тост', async () => {
+    const r = new NewReleases()
+    await Promise.all([r.check(), r.check()])
+    expect(h.toasts).toHaveLength(1)
+  })
+
+  it('настройки не прочитались — молчим и память не трогаем', async () => {
+    h.failed = true
+    const r = new NewReleases()
+    await r.check()
+    r.fresh = h.feed as ReleaseItem[]
+    r.markSeen()
+    expect(h.toasts).toHaveLength(0)
+    expect(h.store).toEqual({})
   })
 
   it('память из прежнего localStorage переезжает в базу', async () => {

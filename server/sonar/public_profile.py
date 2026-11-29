@@ -30,6 +30,7 @@ DAY_MS = 86400_000
 SITE = "https://try-sonar.ru"
 # Аватар приложения — 256×256, десятки КБ; больше — не аватар, а чья-то попытка раздать файл через профиль.
 AVATAR_MAX = 400 * 1024
+TRACKS_LOOKUP_MAX = 2000
 _AVATAR_RE = re.compile(r"data:image/(webp|jpeg|png);base64,([A-Za-z0-9+/=]+)", re.ASCII)
 
 
@@ -139,37 +140,50 @@ def now_playing(con: sqlite3.Connection, user_id: str, now: int) -> dict | None:
     return player(con, user_id, now)[0]
 
 
-def _covers(con: sqlite3.Connection, user_id: str) -> dict[str, str]:
-    """ref → обложка из карточек самого пользователя (лайки, плейлисты): у прослушиваний обложек нет."""
+def _covers(con: sqlite3.Connection, user_id: str, settings: dict) -> dict[str, str]:
+    """ref → обложка из карточек самого пользователя: у прослушиваний обложек нет. Только из того, что гостю и так
+    открыто: Любимые — если открыты, плейлисты — открытые и не спрятанные; скрытое обложкой не просвечивает."""
     out: dict[str, str] = {}
-    for kind in ("like", "playlist_item"):
-        for key, v in _rows(con, user_id, kind):
-            card = v.get("track")
-            if not isinstance(card, dict):
-                continue
-            ref, cover = _text(card.get("ref")) or (key if kind == "like" else ""), _text(card.get("cover_url"))
-            if ref and cover.startswith("https://"):
-                out.setdefault(ref, cover)
+
+    def take(card, fallback: str = "") -> None:
+        if not isinstance(card, dict):
+            return
+        ref, cover = _text(card.get("ref")) or fallback, _text(card.get("cover_url"))
+        if ref and cover.startswith("https://"):
+            out.setdefault(ref, cover)
+
+    if _open(settings, "likes"):
+        for key, v in _rows(con, user_id, "like"):
+            take(v.get("track"), key)
+    if _open(settings, "playlists"):
+        hidden_ids = settings.get("privacy.hidden_playlists")
+        hidden = set(hidden_ids) if isinstance(hidden_ids, list) else set()
+        shown = {pid for pid, v in _rows(con, user_id, "playlist") if not v.get("hidden") and pid not in hidden}
+        for _, v in _rows(con, user_id, "playlist_item"):
+            if v.get("playlist_id") in shown:
+                take(v.get("track"))
     return out
 
 
-def _artist_covers(con: sqlite3.Connection, user_id: str, names: list[str]) -> dict[str, str]:
+def _artist_covers(con: sqlite3.Connection, user_id: str, names: list[str], settings: dict) -> dict[str, str]:
     """Исполнитель → обложка его самого слушаемого трека, у которого обложка известна."""
     if not names:
         return {}
-    known = _covers(con, user_id)
+    known = _covers(con, user_id, settings)
     marks = ",".join("?" * len(names))
+    plays = con.execute(f"SELECT artist, ref, COUNT(*) n FROM plays WHERE user_id = ? AND artist IN ({marks})"
+                        " GROUP BY artist, ref ORDER BY n DESC, ref", (user_id, *names)).fetchall()
+    # чего нет в карточках — одним запросом из общей таблицы треков, а не по запросу на трек
+    missing = list({r["ref"] for r in plays if r["ref"] not in known})[:TRACKS_LOOKUP_MAX]
+    for at in range(0, len(missing), 400):
+        part = missing[at:at + 400]
+        for t in con.execute(f"SELECT ref, artwork_url FROM tracks WHERE ref IN ({','.join('?' * len(part))})", part):
+            if _text(t["artwork_url"]).startswith("https://"):
+                known[t["ref"]] = t["artwork_url"]
     out: dict[str, str] = {}
-    for r in con.execute(f"SELECT artist, ref, COUNT(*) n FROM plays WHERE user_id = ? AND artist IN ({marks})"
-                         " GROUP BY artist, ref ORDER BY n DESC, ref", (user_id, *names)):
-        if r["artist"] in out:
-            continue
-        cover = known.get(r["ref"])
-        if cover is None:
-            t = con.execute("SELECT artwork_url FROM tracks WHERE ref = ?", (r["ref"],)).fetchone()
-            cover = t["artwork_url"] if t and _text(t["artwork_url"]).startswith("https://") else None
-        if cover:
-            out[r["artist"]] = cover
+    for r in plays:
+        if r["artist"] not in out and r["ref"] in known:
+            out[r["artist"]] = known[r["ref"]]
     return out
 
 
@@ -183,7 +197,7 @@ def _streak(days: set[int], today: int) -> int:
     return n
 
 
-def stats(con: sqlite3.Connection, user_id: str, now: int) -> tuple[dict | None, list[dict]]:
+def stats(con: sqlite3.Connection, user_id: str, now: int, settings: dict | None = None) -> tuple[dict | None, list[dict]]:
     r = con.execute("SELECT COUNT(*) n, COALESCE(SUM(listened_ms), 0) ms, COUNT(DISTINCT ref) tracks,"
                     " COUNT(DISTINCT artist) artists FROM plays WHERE user_id = ?", (user_id,)).fetchone()
     if not r["n"]:
@@ -192,7 +206,7 @@ def stats(con: sqlite3.Connection, user_id: str, now: int) -> tuple[dict | None,
     top = [{"name": a["artist"], "plays": a["n"], "avatar_url": None, "cover_url": None, "ref": None} for a in con.execute(
         "SELECT artist, COUNT(*) n FROM plays WHERE user_id = ? AND artist != '' GROUP BY artist"
         " ORDER BY n DESC, artist LIMIT ?", (user_id, TOP_ARTISTS))]
-    covers = _artist_covers(con, user_id, [a["name"] for a in top])
+    covers = _artist_covers(con, user_id, [a["name"] for a in top], settings or {})
     for a in top:
         a["cover_url"] = covers.get(a["name"])
     return ({"plays": r["n"], "total_ms": r["ms"], "tracks": r["tracks"], "artists": r["artists"],
@@ -256,7 +270,7 @@ def build(con: sqlite3.Connection, user: sqlite3.Row, now: int) -> dict:
     uid = user["id"]
     settings = _settings(con, uid)
     private = [s for s in SECTIONS if not _open(settings, s)]
-    stat, top = stats(con, uid, now) if "stats" not in private else (None, [])
+    stat, top = stats(con, uid, now, settings) if "stats" not in private else (None, [])
     pls, pl_count = (playlists(con, uid, settings.get("privacy.hidden_playlists"))
                      if "playlists" not in private else (None, 0))
     playing, last = player(con, uid, now) if "now_playing" not in private else (None, None)

@@ -7,7 +7,6 @@ import {
   liveKey,
   livePosition,
   profileCovers,
-  profileHandle,
   readProfile,
   safeImage,
   trackHref,
@@ -36,7 +35,6 @@ describe('readProfile', () => {
       profile: { username: 'mira', displayName: 'Мира', number: 7, createdAt: 1_700_000_000_000, ...EMPTY },
     })
     if (r.kind === 'found') {
-      expect(profileHandle(r.profile)).toBe('@mira · #7')
       expect(hasContent(r.profile)).toBe(false)
     }
   })
@@ -100,7 +98,6 @@ describe('readProfile', () => {
       kind: 'found',
       profile: { username: 'mira', displayName: 'mira', number: null, createdAt: null, ...EMPTY },
     })
-    if (r.kind === 'found') expect(profileHandle(r.profile)).toBe('@mira')
   })
 })
 

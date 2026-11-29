@@ -40,7 +40,7 @@
           {#each newReleases.fresh as r (r.ref)}
             <button class="row" onclick={() => ((open = false), newReleases.open(r))}>
               <Cover url={r.cover_url} size={36} source={r.ref} />
-              <span class="txt"><span class="t">{#if newReleases.marked.has(r.ref)}<i class="new" aria-label={t('Новое')}></i>{/if}{r.title}</span><span class="a">{r.artist} · {releaseLabel(r.released) ?? r.released}</span></span>
+              <span class="txt"><span class="t">{#if newReleases.marked.has(r.ref)}<i class="new" role="img" aria-label={t('Новое')}></i>{/if}{r.title}</span><span class="a">{r.artist} · {releaseLabel(r.released) ?? r.released}</span></span>
               <Icon name={r.kind === 'track' ? 'play' : 'disc'} size={14} />
             </button>
           {/each}

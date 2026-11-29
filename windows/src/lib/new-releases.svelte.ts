@@ -14,7 +14,8 @@ import { openRef } from '../app/router.svelte'
 import { player } from '../player/player.svelte'
 
 const WEEK = 7 * 24 * 60 * 60 * 1000
-/** Прежнее место (до 2026-11-29) — забираем оттуда один раз, чтобы после обновления не показать всё заново. */
+/** Прежнее место (до 2026-11-29): читается при запуске и объединяется с памятью из базы, чтобы после обновления
+ *  не показать всё заново. Не стирается — объединение без повторов, вреда нет. */
 const LEGACY_SEEN = 'sonar.releases.seen'
 const LEGACY_TOASTED = 'sonar.releases.toasted'
 const SEEN_SETTING = 'notify.releases_seen'
@@ -66,6 +67,7 @@ export class NewReleases {
   private seen: string[] = []
   private toasted: string[] = []
   private restored: Promise<void> | null = null
+  private checking: Promise<void> | null = null
   private timer: ReturnType<typeof setInterval> | null = null
 
   start() {
@@ -83,9 +85,16 @@ export class NewReleases {
     return this.restored
   }
 
-  async check() {
+  /** Проверить ленту. Вторая проверка, пока идёт первая, ждёт её же: иначе обе решат, что тоста ещё не было. */
+  check(): Promise<void> {
+    this.checking ??= this.run().finally(() => (this.checking = null))
+    return this.checking
+  }
+
+  private async run() {
     await this.restore()
-    if (!settings.get('notify.releases')) return
+    // настройки не прочитались — память неизвестна: молчим и ничего в неё не пишем (иначе затрём её пустой)
+    if (settings.loadFailed || !settings.get('notify.releases')) return
     const items = await api.releaseFeed().catch(() => null)
     if (!items) return
     this.fresh = items.filter((i) => isFresh(i.released))
@@ -110,7 +119,7 @@ export class NewReleases {
     const refs = this.fresh.map((i) => i.ref)
     this.marked = new Set(refs.filter((r) => !known.has(r)))
     this.unread = 0
-    if (!this.marked.size) return
+    if (!this.marked.size || settings.loadFailed) return
     this.seen = remember(this.seen, refs)
     this.toasted = remember(this.toasted, refs)
     settings.set(SEEN_SETTING, this.seen)

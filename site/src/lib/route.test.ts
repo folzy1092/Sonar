@@ -7,6 +7,10 @@ describe('parseMissingRoute', () => {
     expect(parseMissingRoute('/@folzy_92/')).toEqual({ kind: 'profile', username: 'folzy_92' })
   })
 
+  test('accepts a dot in the name, as the server does at sign-up', () => {
+    expect(parseMissingRoute('/@ivan.p')).toEqual({ kind: 'profile', username: 'ivan.p' })
+  })
+
   test('decodes an encoded @', () => {
     expect(parseMissingRoute('/%40folzy')).toEqual({ kind: 'missing' })
     expect(parseMissingRoute('/@fo%6Czy')).toEqual({ kind: 'profile', username: 'folzy' })

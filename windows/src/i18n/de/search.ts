@@ -7,7 +7,7 @@ export default {
   'Чьи результаты единого поиска стоят сверху': 'Wessen Ergebnisse in der einheitlichen Suche oben stehen',
   'Что видят другие в твоём профиле по ссылке': 'Was andere über den Link in deinem Profil sehen',
   'Что играет сейчас': 'Was gerade läuft',
-  'Трек, который звучит прямо сейчас': 'Der Titel, der gerade läuft',
+  'Трек, который звучит сейчас, а на паузе — последний': 'Der Titel, der gerade läuft – bei Pause der letzte',
   'Прослушивания, часы и любимые артисты': 'Wiedergaben, Stunden und Lieblingskünstler',
   'Треки с лайком': 'Gelikte Titel',
   'Подсказка: {text}. Tab — дописать': 'Vorschlag: {text}. Tab zum Vervollständigen',
