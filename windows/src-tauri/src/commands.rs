@@ -461,6 +461,9 @@ pub fn set_setting(
       discord.refresh();
     }
     "system.tray" => crate::tray::HIDE_ON_CLOSE.store(value.as_bool().unwrap_or(true), Ordering::Relaxed),
+    "system.power_saving" => {
+      crate::background::set_enabled(crate::background::enabled_from_setting(Some(&value)), app.get_webview_window("main").as_ref())
+    }
     "appearance.app_icon" => crate::app_icon::apply(&app, value.as_str().unwrap_or(crate::app_icon::DEFAULT)),
     "obs.token" => *obs.token.write().unwrap() = value.as_str().unwrap_or_default().to_owned(),
     "obs.size" => *obs.size.write().unwrap() = value.as_str().unwrap_or("standard").to_owned(),
@@ -1570,6 +1573,8 @@ pub fn reset_settings(app: tauri::AppHandle, core: State<'_, Arc<Core>>, db: Sta
       store.set_setting(crate::offline::KEY, &serde_json::json!(true)).map_err(err)?;
     }
   }
+  // «Экономия ресурсов» — снова по умолчанию (включена)
+  crate::background::set_enabled(true, app.get_webview_window("main").as_ref());
   core.sc_via_yandex.store(false, Ordering::Relaxed);
   core.fallback.enabled.store(true, Ordering::Relaxed);
   core.fallback.set_order(crate::services::fallback::default_order());
@@ -1772,6 +1777,8 @@ pub fn set_zoom(window: tauri::WebviewWindow, kind: String, percent: f64) {
 #[tauri::command]
 pub fn first_paint(app: tauri::AppHandle) {
   crate::tray::show_first(&app);
+  // с этого кадра спрятанную страницу можно не рисовать (background.rs); автозапуск в трей — сразу и прячем
+  crate::background::painted(app.get_webview_window("main").as_ref());
 }
 
 /// Автозапуск с Windows (`system.autostart`): `HKCU…\Run\Sonar` = `"<exe>" --autostart` (autostart.rs).
