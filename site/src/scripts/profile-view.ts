@@ -1,11 +1,20 @@
-// Разделы публичного профиля (`/@username`) под шапкой: сейчас играет, статистика, витрина, частые
-// исполнители, Любимые, плейлисты. Пустой раздел не рисуется вовсе — никаких рядов нулей. Всё из сервера
-// кладётся через textContent и https-картинки (`safeImage` в lib/profile.ts), разметку из данных не собираем.
-import { useT, type Lang } from '../i18n'
+// Публичный профиль `/@username` (docs/SITE_PROFILE.md §2): страница слушателя, главное в ней — музыка.
+// Шапка слева (аватар-квадрат или коллаж его обложек, имя, строка `@ник · в Sonar с …`) на размытой обложке
+// того, что играет; справа — «Сейчас слушает» с бегущей полоской. Ниже — одна главная цифра (часы музыки),
+// исполнители обложками, витрина, плейлисты, Любимые. Пустой или скрытый раздел не рисуется вовсе; «Скачать» и
+// слоган — в подвале сайта, на чужом профиле их не повторяем.
+// Всё из сервера кладётся через textContent и https-картинки (`safeImage` в lib/profile.ts), разметку из данных не собираем.
+import { href, useT, type Lang } from '../i18n'
 import {
+  agoParts,
   formatDuration,
   hasContent,
   listenParts,
+  livePosition,
+  profileCovers,
+  trackHref,
+  type LastPlayed,
+  type LiveTrack,
   type ProfileStats,
   type PublicPlaylist,
   type PublicProfile,
@@ -18,6 +27,7 @@ type T = ReturnType<typeof useT>
 const STREAK_MIN = 2
 const EQ_BARS = 4
 const COLLAGE = 4
+const TICK_MS = 1000
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls: string, text?: string): HTMLElementTagNameMap[K] {
   const node = document.createElement(tag)
@@ -26,21 +36,42 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls: string, text?: s
   return node
 }
 
-/** Обложка или заглушка с первой буквой; битая картинка сама уходит — остаётся заглушка. */
-function cover(url: string | null, label: string, cls = 'pf-cover'): HTMLElement {
-  const box = el('div', cls)
-  box.append(el('span', 'pf-cover__ph', (label.trim()[0] ?? '♪').toUpperCase()))
-  if (!url) return box
-  const img = el('img', 'pf-cover__img')
+function image(url: string, cls: string): HTMLImageElement {
+  const img = el('img', cls)
   img.alt = ''
-  img.loading = 'lazy'
   img.decoding = 'async'
   img.referrerPolicy = 'no-referrer'
   img.addEventListener('error', () => img.remove(), { once: true })
   img.addEventListener('load', () => img.classList.add('is-loaded'), { once: true })
   img.src = url
+  return img
+}
+
+/** Обложка или заглушка с первой буквой; битая картинка сама уходит — остаётся заглушка. */
+function cover(url: string | null, label: string, cls = 'pf-cover'): HTMLElement {
+  const box = el('div', cls)
+  box.append(el('span', 'pf-cover__ph', (label.trim()[0] ?? '♪').toUpperCase()))
+  if (!url) return box
+  const img = image(url, 'pf-cover__img')
+  img.loading = 'lazy'
   box.append(img)
   return box
+}
+
+function collageOf(urls: readonly string[], label: string, cls: string): HTMLElement {
+  if (urls.length < COLLAGE) return cover(urls[0] ?? null, label, cls)
+  const box = el('div', `${cls} pf-collage`)
+  for (const url of urls.slice(0, COLLAGE)) box.append(cover(url, label, 'pf-cover pf-cover--cell'))
+  return box
+}
+
+/** Строка трека ведёт на его страницу (`/t/#…`), если сервис и id известны; иначе — просто блок. */
+function linkOrBox(cls: string, link: string | null, title: string): HTMLElement {
+  if (!link) return el('div', cls)
+  const a = el('a', cls)
+  a.href = link
+  a.title = title
+  return a
 }
 
 function section(title: string, meta?: string): HTMLElement {
@@ -52,63 +83,133 @@ function section(title: string, meta?: string): HTMLElement {
   return sec
 }
 
-function nowPlaying(t: T, track: PublicTrack): HTMLElement {
-  const card = el('section', 'pf-sec pf-now')
-  const eq = el('span', 'pf-eq')
-  eq.setAttribute('aria-hidden', 'true')
-  for (let i = 0; i < EQ_BARS; i++) eq.append(el('span', 'pf-eq__bar'))
-  const info = el('div', 'pf-now__info')
-  const label = el('p', 'pf-now__label')
-  label.append(eq, document.createTextNode(t.t('Сейчас слушает')))
-  info.append(label, el('p', 'pf-now__title', track.title))
-  if (track.artist) info.append(el('p', 'pf-now__artist', track.artist))
-  card.append(cover(track.coverUrl, track.title, 'pf-cover pf-cover--lg'), info)
-  if (track.durationMs) card.append(el('span', 'pf-now__time', formatDuration(track.durationMs)))
-  return card
+// ——— шапка ———
+
+function sinceText(t: T, lang: Lang, p: PublicProfile): string {
+  if (!p.createdAt) return ''
+  const date = new Intl.DateTimeFormat(lang, { dateStyle: 'long' }).format(new Date(p.createdAt))
+  return t.t('В Sonar с {date}', { date }).replace(/^./, (c) => c.toLowerCase())
 }
 
-function tile(value: string, label: string): HTMLElement {
-  const box = el('div', 'pf-tile')
-  box.append(el('span', 'pf-tile__value', value), el('span', 'pf-tile__label', label))
+function nameSize(name: string): 'short' | 'mid' | 'long' {
+  const n = [...name].length
+  return n <= 12 ? 'short' : n <= 22 ? 'mid' : 'long'
+}
+
+function identity(t: T, lang: Lang, p: PublicProfile): HTMLElement {
+  const box = el('div', 'pf-id')
+  let avatar: HTMLElement
+  if (p.avatarUrl) {
+    avatar = el('div', 'pf-avatar')
+    avatar.append(el('span', 'pf-cover__ph', p.displayName[0]?.toUpperCase() ?? ''), image(p.avatarUrl, 'pf-cover__img'))
+  } else {
+    // нет аватара — человека показывают его обложки, а не буква в кружке
+    avatar = collageOf(profileCovers(p), p.displayName, 'pf-avatar')
+  }
+  const text = el('div', 'pf-id__text')
+  const line = [`@${p.username}`]
+  if (p.number) line.push(`#${p.number}`)
+  const since = sinceText(t, lang, p)
+  if (since) line.push(since)
+  const name = el('h1', 'pf-name', p.displayName)
+  // длинное имя (до 40 знаков) не должно съедать экран: кегль ступенями по длине
+  name.dataset.len = nameSize(p.displayName)
+  text.append(name, el('p', 'pf-handle', line.join(' · ')))
+  box.append(avatar, text)
   return box
 }
 
-function stats(t: T, nf: Intl.NumberFormat, s: ProfileStats): HTMLElement {
-  const sec = section(t.t('Статистика'))
-  const grid = el('div', 'pf-tiles')
+function eq(): HTMLElement {
+  const box = el('span', 'pf-eq')
+  box.setAttribute('aria-hidden', 'true')
+  for (let i = 0; i < EQ_BARS; i++) box.append(el('span', 'pf-eq__bar'))
+  return box
+}
+
+/** «Сейчас слушает»: полоска и время досчитываются на странице от снимка сервера. Возвращает ещё и остановку таймера. */
+function live(t: T, track: LiveTrack, serverNow: number, page: string): { node: HTMLElement; stop: () => void } {
+  const card = linkOrBox('pf-live', trackHref(track, page), t.t('Открыть страницу трека'))
+  const info = el('div', 'pf-live__info')
+  const label = el('p', 'pf-live__label')
+  label.append(eq(), document.createTextNode(t.t('Сейчас слушает')))
+  info.append(label, el('p', 'pf-live__title', track.title))
+  if (track.artist) info.append(el('p', 'pf-live__artist', track.artist))
+  card.append(cover(track.coverUrl, track.title, 'pf-cover pf-cover--live'), info)
+  if (!track.durationMs) return { node: card, stop: () => {} }
+
+  const duration = track.durationMs
+  const bar = el('div', 'pf-live__bar')
+  const fill = el('span', 'pf-live__fill')
+  const at = el('span', 'pf-live__time')
+  bar.append(fill)
+  const times = el('div', 'pf-live__times')
+  times.append(at, el('span', 'pf-live__time', formatDuration(duration)))
+  info.append(bar, times)
+  const opened = performance.now()
+  const paint = () => {
+    const pos = livePosition(track, serverNow, performance.now() - opened)
+    fill.style.transform = `scaleX(${pos / duration})`
+    at.textContent = formatDuration(pos)
+    if (pos >= duration) clearInterval(timer)
+  }
+  const timer = setInterval(paint, TICK_MS)
+  paint()
+  return { node: card, stop: () => clearInterval(timer) }
+}
+
+function last(t: T, lang: Lang, lp: LastPlayed, serverNow: number, page: string): HTMLElement {
+  const card = linkOrBox('pf-live pf-live--last', trackHref(lp.track, page), t.t('Открыть страницу трека'))
+  const info = el('div', 'pf-live__info')
+  const ago = agoParts(serverNow - lp.at)
+  const when = ago ? new Intl.RelativeTimeFormat(lang, { numeric: 'auto' }).format(-ago.n, ago.unit) : ''
+  info.append(el('p', 'pf-live__label', when ? `${t.t('Последнее')} · ${when}` : t.t('Последнее')), el('p', 'pf-live__title', lp.track.title))
+  if (lp.track.artist) info.append(el('p', 'pf-live__artist', lp.track.artist))
+  card.append(cover(lp.track.coverUrl, lp.track.title, 'pf-cover pf-cover--live'), info)
+  return card
+}
+
+// ——— разделы ———
+
+/** Главная цифра — сколько музыки; остальное одной строкой. Нули не пишем: серия в один день — не серия. */
+function figure(t: T, nf: Intl.NumberFormat, s: ProfileStats): HTMLElement {
+  const sec = el('section', 'pf-sec pf-figure')
   const listen = listenParts(s.totalMs)
-  // Нули не рисуем: старые прослушивания без длины не дают «1 минуту», серия в один день — не серия.
-  const time: [number, string] =
-    listen.unit === 'h'
-      ? [listen.n, t.tn(listen.n, 'час музыки|часа музыки|часов музыки')]
-      : [listen.n, t.tn(listen.n, 'минута музыки|минуты музыки|минут музыки')]
-  const tiles: [number, string][] = [
+  const rest: string[] = []
+  if (s.totalMs > 0) {
+    const unit =
+      listen.unit === 'h'
+        ? t.tn(listen.n, 'час музыки|часа музыки|часов музыки')
+        : t.tn(listen.n, 'минута музыки|минуты музыки|минут музыки')
+    const big = el('p', 'pf-figure__big')
+    big.append(el('span', 'pf-figure__n', nf.format(listen.n)), el('span', 'pf-figure__unit', unit))
+    sec.append(big)
+  }
+  const parts: [number, string][] = [
     [s.plays, t.tn(s.plays, 'прослушивание|прослушивания|прослушиваний')],
-    [s.totalMs > 0 ? time[0] : 0, time[1]],
     [s.tracks, t.tn(s.tracks, 'трек|трека|треков')],
     [s.artists, t.tn(s.artists, 'исполнитель|исполнителя|исполнителей')],
     [s.streakDays >= STREAK_MIN ? s.streakDays : 0, t.tn(s.streakDays, 'день подряд|дня подряд|дней подряд')],
   ]
-  tiles
-    .filter(([n]) => n > 0)
-    .forEach(([n, label], j) => {
-      const box = tile(nf.format(n), label)
-      box.style.setProperty('--j', String(j))
-      grid.append(box)
-    })
-  sec.append(grid)
+  for (const [n, label] of parts) if (n > 0) rest.push(`${nf.format(n)} ${label}`)
+  if (rest.length) {
+    // каждая пара «число — слово» переносится целиком, точка-разделитель — в стилях
+    const line = el('p', 'pf-figure__rest')
+    for (const part of rest) line.append(el('span', 'pf-figure__part', part))
+    sec.append(line)
+  }
   return sec
 }
 
+/** Исполнители — полоса обложек, первый крупнее; под именем — сколько раз и доля от первого. */
 function topArtists(t: T, artists: readonly TopArtist[]): HTMLElement {
   const sec = section(t.t('Чаще всего слушает'))
   const ol = el('ol', 'pf-artists')
   const max = Math.max(1, ...artists.map((a) => a.plays))
   artists.forEach((a, i) => {
-    const li = el('li', 'pf-artist')
+    const li = el('li', `pf-artist${i === 0 ? ' pf-artist--top' : ''}`)
     li.style.setProperty('--j', String(i))
     li.style.setProperty('--share', String(a.plays / max))
-    li.append(el('span', 'pf-artist__rank', String(i + 1)), el('span', 'pf-artist__name', a.name))
+    li.append(cover(a.coverUrl, a.name, 'pf-cover pf-cover--sq'), el('span', 'pf-artist__name', a.name))
     if (a.plays) li.append(el('span', 'pf-artist__plays', t.tn(a.plays, '{n} раз|{n} раза|{n} раз')))
     li.append(el('span', 'pf-artist__bar'))
     ol.append(li)
@@ -117,32 +218,27 @@ function topArtists(t: T, artists: readonly TopArtist[]): HTMLElement {
   return sec
 }
 
-function trackRow(track: PublicTrack, i: number): HTMLElement {
+function trackRow(t: T, track: PublicTrack, i: number, page: string): HTMLElement {
   const li = el('li', 'pf-track')
   li.style.setProperty('--j', String(i))
+  const row = linkOrBox('pf-track__row', trackHref(track, page), t.t('Открыть страницу трека'))
   const text = el('div', 'pf-track__text')
   text.append(el('span', 'pf-track__title', track.title))
   if (track.artist) text.append(el('span', 'pf-track__artist', track.artist))
-  li.append(cover(track.coverUrl, track.title), text)
-  if (track.durationMs) li.append(el('span', 'pf-track__time', formatDuration(track.durationMs)))
+  row.append(cover(track.coverUrl, track.title), text)
+  if (track.durationMs) row.append(el('span', 'pf-track__time', formatDuration(track.durationMs)))
+  li.append(row)
   return li
 }
 
-function likes(t: T, likes: NonNullable<PublicProfile['likes']>): HTMLElement {
+function likes(t: T, likes: NonNullable<PublicProfile['likes']>, page: string): HTMLElement {
   const sec = section(t.t('Любимые'), t.tn(likes.count, '{n} трек|{n} трека|{n} треков'))
   if (likes.tracks.length) {
     const ul = el('ul', 'pf-tracks')
-    likes.tracks.forEach((track, i) => ul.append(trackRow(track, i)))
+    likes.tracks.forEach((track, i) => ul.append(trackRow(t, track, i, page)))
     sec.append(ul)
   }
   return sec
-}
-
-function collage(p: PublicPlaylist): HTMLElement {
-  if (p.covers.length < COLLAGE) return cover(p.covers[0] ?? null, p.name, 'pf-cover pf-cover--sq')
-  const box = el('div', 'pf-collage')
-  for (const url of p.covers.slice(0, COLLAGE)) box.append(cover(url, p.name, 'pf-cover pf-cover--cell'))
-  return box
 }
 
 function playlists(t: T, lists: readonly PublicPlaylist[], total: number): HTMLElement {
@@ -153,7 +249,11 @@ function playlists(t: T, lists: readonly PublicPlaylist[], total: number): HTMLE
     li.style.setProperty('--j', String(i))
     const meta = [t.tn(p.trackCount, '{n} трек|{n} трека|{n} треков')]
     if (p.durationMs) meta.push(formatDuration(p.durationMs))
-    li.append(collage(p), el('span', 'pf-card__title', p.name || t.t('Плейлист')), el('span', 'pf-card__meta', meta.join(' · ')))
+    li.append(
+      collageOf(p.covers, p.name, 'pf-cover pf-cover--sq'),
+      el('span', 'pf-card__title', p.name || t.t('Плейлист')),
+      el('span', 'pf-card__meta', meta.join(' · ')),
+    )
     grid.append(li)
   })
   sec.append(grid)
@@ -162,7 +262,7 @@ function playlists(t: T, lists: readonly PublicPlaylist[], total: number): HTMLE
 
 function showcase(t: T, items: readonly ShowcaseItem[]): HTMLElement {
   const sec = section(t.t('Витрина'))
-  const grid = el('ul', 'pf-cards')
+  const grid = el('ul', 'pf-cards pf-cards--show')
   items.forEach((s, i) => {
     const li = el('li', 'pf-card')
     li.style.setProperty('--j', String(i))
@@ -174,32 +274,55 @@ function showcase(t: T, items: readonly ShowcaseItem[]): HTMLElement {
   return sec
 }
 
-function note(cls: string, text: string): HTMLElement {
-  return el('p', `pf-sec pf-note ${cls}`, text)
-}
+let stopLive: () => void = () => {}
 
-/** Собрать разделы профиля в `host` (старое содержимое заменяется). */
-export function renderProfileSections(host: HTMLElement, lang: Lang, p: PublicProfile): void {
+/** Собрать профиль в `host` (старое содержимое заменяется, таймер прежней полоски останавливается).
+ *  `still` — перерисовка открытой страницы (сменился трек): без повторного выезда блоков. */
+export function renderProfile(host: HTMLElement, lang: Lang, p: PublicProfile, still = false): void {
+  host.classList.toggle('pf--still', still)
+  stopLive()
+  stopLive = () => {}
   const t = useT(lang)
   const nf = new Intl.NumberFormat(lang)
+  const page = href(lang, '/t/')
+
+  const hero = el('header', 'pf-hero')
+  const back = profileCovers(p, 1)[0] ?? p.avatarUrl
+  if (back) {
+    const bg = el('div', 'pf-hero__bg')
+    bg.setAttribute('aria-hidden', 'true')
+    bg.append(image(back, 'pf-hero__img'))
+    hero.append(bg)
+  }
+  hero.append(identity(t, lang, p))
+  if (p.nowPlaying) {
+    const card = live(t, p.nowPlaying, p.now, page)
+    stopLive = card.stop
+    hero.append(card.node)
+  } else if (p.lastPlayed && p.now) {
+    hero.append(last(t, lang, p.lastPlayed, p.now, page))
+  }
+  // вторая колонка — только под карточку трека: без неё имя занимает всю ширину
+  hero.classList.toggle('pf-hero--live', hero.querySelector('.pf-live') !== null)
+
   const blocks: HTMLElement[] = []
-  if (p.nowPlaying) blocks.push(nowPlaying(t, p.nowPlaying))
-  if (p.stats) blocks.push(stats(t, nf, p.stats))
+  if (p.stats) blocks.push(figure(t, nf, p.stats))
+  if (p.topArtists.length) blocks.push(topArtists(t, p.topArtists))
   if (p.showcase.length) blocks.push(showcase(t, p.showcase))
-  const pair: HTMLElement[] = []
-  if (p.likes) pair.push(likes(t, p.likes))
-  if (p.topArtists.length) pair.push(topArtists(t, p.topArtists))
-  if (pair.length) {
-    const row = el('div', `pf-pair${pair.length === 2 ? ' pf-pair--two' : ''}`)
-    row.append(...pair)
-    blocks.push(row)
-  }
   if (p.playlists) blocks.push(playlists(t, p.playlists, p.playlistCount))
-  if (!hasContent(p) && !p.private.length) {
-    blocks.push(note('pf-note--empty', t.t('Тут пока тихо: прослушиваний, лайков и плейлистов ещё нет.')))
+  if (p.likes) blocks.push(likes(t, p.likes, page))
+  if (!hasContent(p)) {
+    // скрытые разделы не перечисляем; одна строка — только когда показать нечего совсем
+    const closed = p.private.length > 0
+    blocks.push(
+      el(
+        'p',
+        'pf-sec pf-note',
+        closed ? t.t('Профиль закрыт настройками приватности.') : t.t('Тут пока тихо: прослушиваний, лайков и плейлистов ещё нет.'),
+      ),
+    )
   }
-  if (p.private.length) blocks.push(note('pf-note--private', t.t('Часть профиля скрыта настройками приватности.')))
-  blocks.forEach((b, i) => b.style.setProperty('--i', String(i)))
-  host.replaceChildren(...blocks)
-  host.hidden = blocks.length === 0
+  blocks.forEach((b, i) => b.style.setProperty('--i', String(i + 1)))
+  host.replaceChildren(hero, ...blocks)
+  host.hidden = false
 }

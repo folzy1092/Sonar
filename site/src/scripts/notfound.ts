@@ -1,19 +1,20 @@
 // Роутер 404: `/@username` → публичный профиль с сервера, остальное — обычная 404.
 import { API_URL } from '../config'
 import { href, splitLang, LANGS, type Lang } from '../i18n'
-import { profileHandle, readProfile, type ProfileResult, type PublicProfile } from '../lib/profile'
+import { liveKey, readProfile, type ProfileResult } from '../lib/profile'
 import { parseMissingRoute, restorePath } from '../lib/route'
-import { renderProfileSections } from './profile-view'
+import { renderProfile } from './profile-view'
 
 interface Strings {
   readonly profileTitle: string
   readonly loading: string
-  readonly since: string
   readonly errorTitle: string
   readonly errorLead: string
 }
 
 const TIMEOUT_MS = 8_000
+/** Как часто тихо спрашивать, что играет (сервер кэширует профиль на минуту — чаще незачем). */
+const REFRESH_MS = 60_000
 
 export function initNotFound(root: HTMLElement): void {
   const lang = document.documentElement.lang as Lang
@@ -25,10 +26,8 @@ export function initNotFound(root: HTMLElement): void {
 
   const strings = JSON.parse(root.querySelector('[data-nf-strings]')?.textContent ?? '{}') as Strings
   const missingTitle = document.title
-  root.dataset.state = 'profile'
-  show(root, 'profile')
+  show(root, 'wait')
   setText(root, '[data-nf-handle]', `@${route.username}`)
-  setText(root, '[data-nf-initial]', route.username[0])
   if (strings.profileTitle) document.title = `${strings.profileTitle.replace('{name}', route.username)} — Sonar`
 
   // флаг языка ведёт на этот же профиль на другом языке
@@ -42,7 +41,26 @@ export function initNotFound(root: HTMLElement): void {
   if (!API_URL) return
   setText(root, '[data-nf-name]', strings.loading)
   setText(root, '[data-nf-lead]', '')
-  void loadProfile(API_URL, route.username).then((result) => render(root, strings, lang, result, missingTitle))
+  const api = API_URL
+  void loadProfile(api, route.username).then((result) => {
+    const shown = render(root, strings, lang, result, missingTitle)
+    if (shown !== null) keepLive(root, lang, api, route.username, shown)
+  })
+}
+
+/** Страница открыта — «Сейчас слушает» идёт за плеером: раз в минуту (только на видимой вкладке) спрашиваем профиль
+ *  и перерисовываем, если трек сменился. Сбой — молча ждём следующего раза. */
+function keepLive(root: HTMLElement, lang: Lang, api: string, username: string, first: string): void {
+  let key = first
+  setInterval(() => {
+    if (document.visibilityState !== 'visible') return
+    void loadProfile(api, username).then((result) => {
+      const host = root.querySelector<HTMLElement>('[data-pf]')
+      if (result.kind !== 'found' || !host || liveKey(result.profile) === key) return
+      key = liveKey(result.profile)
+      renderProfile(host, lang, result.profile, true)
+    })
+  }, REFRESH_MS)
 }
 
 async function loadProfile(api: string, username: string): Promise<ProfileResult> {
@@ -58,38 +76,34 @@ async function loadProfile(api: string, username: string): Promise<ProfileResult
   }
 }
 
-function render(root: HTMLElement, strings: Strings, lang: Lang, result: ProfileResult, missingTitle: string): void {
+/** Показать ответ сервера; профиль нарисован — ключ того, что играет (`liveKey`), иначе null. */
+function render(root: HTMLElement, strings: Strings, lang: Lang, result: ProfileResult, missingTitle: string): string | null {
   if (result.kind === 'missing') {
-    root.dataset.state = 'missing'
     show(root, 'missing')
     document.title = missingTitle
-    return
+    return null
   }
   if (result.kind === 'error') {
     setText(root, '[data-nf-name]', strings.errorTitle)
     setText(root, '[data-nf-lead]', strings.errorLead)
-    return
+    return null
   }
   const p = result.profile
-  setText(root, '[data-nf-name]', p.displayName)
-  setText(root, '[data-nf-handle]', profileHandle(p))
-  setText(root, '[data-nf-initial]', p.displayName[0])
-  setText(root, '[data-nf-lead]', sinceText(strings, lang, p))
-  root.querySelectorAll<HTMLElement>('[data-nf-lead]').forEach((el) => (el.hidden = !p.createdAt))
   document.title = `${p.displayName} (@${p.username}) — Sonar`
   const host = root.querySelector<HTMLElement>('[data-pf]')
-  if (host) renderProfileSections(host, lang, p)
+  if (!host) return null
+  renderProfile(host, lang, p)
+  show(root, 'profile')
+  return liveKey(p)
 }
 
-function sinceText(strings: Strings, lang: Lang, p: PublicProfile): string {
-  if (!p.createdAt) return ''
-  const date = new Intl.DateTimeFormat(lang, { dateStyle: 'long' }).format(new Date(p.createdAt))
-  return strings.since.replace('{date}', date)
-}
+type View = 'missing' | 'wait' | 'profile'
 
-function show(root: HTMLElement, view: 'profile' | 'missing'): void {
+function show(root: HTMLElement, view: View): void {
+  root.dataset.state = view
   root.querySelectorAll<HTMLElement>('[data-nf-missing]').forEach((el) => (el.hidden = view !== 'missing'))
-  root.querySelectorAll<HTMLElement>('[data-nf-profile]').forEach((el) => (el.hidden = view !== 'profile'))
+  root.querySelectorAll<HTMLElement>('[data-nf-wait]').forEach((el) => (el.hidden = view !== 'wait'))
+  root.querySelectorAll<HTMLElement>('[data-pf]').forEach((el) => (el.hidden = view !== 'profile'))
 }
 
 function setText(root: HTMLElement, selector: string, text: string): void {

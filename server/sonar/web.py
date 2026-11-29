@@ -23,7 +23,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException
 
-from . import api, builds, config, diag, shares
+from . import api, builds, config, diag, public_profile, shares
 from .accounts import Accounts
 from .admin import prefs
 from .admin.auth import FACTORY_LOGIN, AdminAuth
@@ -64,15 +64,42 @@ def _cache_control(path: str, media_type: str | None) -> str:
 SHORT_PATH = re.compile(r"^/(?:(en|uk|es|de|pl)/)?t/([0-9A-Za-z]{7})/?$")
 
 
+# профиль: /@username, /en/@username — страницу рисует 404.html сайта (`scripts/notfound.ts`)
+PROFILE_PATH = re.compile(r"^/(?:(en|uk|es|de|pl)/)?@([A-Za-z0-9_]{3,32})/?$")
+
+
+def _missing_html(directory: Path, lang: str) -> str | None:
+    """404-страница сайта на нужном языке: `404.html` в корне, у остальных языков — `<язык>/404/index.html`."""
+    names = ["404.html"] if lang == "ru" else [f"{lang}/404/index.html", f"{lang}/404.html", "404.html"]
+    for name in names:
+        if (directory / name).is_file():
+            return (directory / name).read_text("utf-8")
+    return None
+
+
+def _missing_page(directory: Path, lang: str) -> Response:
+    return HTMLResponse(_missing_html(directory, lang) or "Not found", status_code=404, headers={"Cache-Control": NO_CACHE})
+
+
 def _short_page(request: Request, directory: Path, lang: str, code: str) -> Response:
     """Страница трека сайта с Open Graph этого трека; нет такой ссылки — 404 сайта."""
     data = shares.get(request.app.state.con, code)
     page = directory / ("t" if lang == "ru" else f"{lang}/t") / "index.html"
     if data is None or not page.is_file():
-        missing = directory / ("404.html" if lang == "ru" else f"{lang}/404.html")
-        body = missing.read_text("utf-8") if missing.is_file() else "Not found"
-        return HTMLResponse(body, status_code=404, headers={"Cache-Control": NO_CACHE})
+        return _missing_page(directory, lang)
     html = shares.page(page.read_text("utf-8"), data, code, lang)
+    return HTMLResponse(html, headers={"Cache-Control": NO_CACHE})
+
+
+def _profile_page(request: Request, directory: Path, lang: str, username: str) -> Response:
+    """Страница профиля: та же 404.html сайта (профиль в ней рисует скрипт), но с ответом 200 и Open Graph этого
+    человека — иначе ссылка в Telegram остаётся голой. Нет такого или забанен — обычная 404."""
+    user = request.app.state.con.execute(
+        "SELECT id, username, display_name FROM users WHERE username = ? AND banned = 0", (username,)).fetchone()
+    html = _missing_html(directory, lang)
+    if user is None or html is None:
+        return _missing_page(directory, lang)
+    html = shares.inject(html, public_profile.og(request.app.state.con, user, lang), lang, kind="profile")
     return HTMLResponse(html, headers={"Cache-Control": NO_CACHE})
 
 
@@ -97,6 +124,9 @@ def install_site(app: FastAPI, directory: Path) -> None:
         short = SHORT_PATH.match(path) if mine else None
         if short:
             return _short_page(request, directory, short.group(1) or "ru", short.group(2))
+        profile = PROFILE_PATH.match(path) if mine else None
+        if profile:
+            return _profile_page(request, directory, profile.group(1) or "ru", profile.group(2))
         response = await call_next(request)
         if not mine or response.status_code != 404:
             return response

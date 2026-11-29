@@ -177,6 +177,35 @@ def test_public_avatar_rejects_what_is_not_a_small_image(client, con, value):
     assert client.get("/api/public/users/pic/avatar").status_code == 404
 
 
+HEAD = ('<html><head><title>Страница не найдена — Sonar</title><meta name="description" content="нет">'
+        '<meta property="og:title" content="Страница не найдена"><meta property="og:image" content="x"></head>'
+        '<body>{}</body></html>')
+
+
+def test_profile_page_is_200_with_open_graph(client, con, site):
+    """`/@ник` существующего человека — страница сайта с ответом 200 и его превью (карточка в Telegram)."""
+    (site / "404.html").write_text(HEAD.format("корень"))
+    (site / "en" / "404").mkdir(parents=True)
+    (site / "en" / "404" / "index.html").write_text(HEAD.format("english"))
+    uid = user_id(con, "pic")
+    con.execute("UPDATE users SET display_name = ? WHERE id = ?", ('Пик <b>"x"', uid))
+    r = client.get("/@pic")
+    assert r.status_code == 200 and "корень" in r.text and r.headers["cache-control"] == NO_CACHE
+    assert '<title>Пик &lt;b&gt;&quot;x&quot; (@pic) · Sonar</title>' in r.text, "имя экранируется"
+    assert 'property="og:type" content="profile"' in r.text and "Страница не найдена" not in r.text
+    assert 'property="og:url" content="https://try-sonar.ru/@pic"' in r.text
+    assert 'property="og:image" content="https://try-sonar.ru/og/ru/home.png"' in r.text, "нет аватара — карточка сайта"
+    put_row(con, uid, "setting", "profile.avatar", data_url("png", PNG))
+    en = client.get("/en/@pic/")
+    assert en.status_code == 200 and "english" in en.text and "/en/@pic" in en.text
+    assert 'og:image" content="https://try-sonar.ru/api/public/users/pic/avatar?v=' in en.text
+    # нет такого, забанен, не ник — обычная 404 сайта
+    con.execute("UPDATE users SET banned = 1 WHERE id = ?", (uid,))
+    for path in ("/@pic", "/@nobody", "/en/@nobody"):
+        assert client.get(path).status_code == 404, path
+    assert "og:type" not in client.get("/@nobody").text
+
+
 def test_public_avatar_of_banned_user_is_hidden(client, con):
     put_row(con, user_id(con, "pic"), "setting", "profile.avatar", data_url("png", PNG))
     con.execute("UPDATE users SET banned = 1 WHERE username = 'pic'")
