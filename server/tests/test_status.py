@@ -30,7 +30,7 @@ def test_never_ok_items(con, tmp_path):
 
 def test_extra_platforms_checked():
     from sonar.status import EXTRA_PLATFORMS
-    assert set(EXTRA_PLATFORMS) == {"youtube", "vk", "spotify", "apple"}
+    assert set(EXTRA_PLATFORMS) == {"youtube", "spotify", "apple"}
 
 
 def test_storage_counts_own_files_against_quota(con, tmp_path, monkeypatch):

@@ -617,8 +617,8 @@ def _tree(lines: list[str]) -> str:
 
 
 STATUS_PLATFORMS = [("soundcloud", "SoundCloud", "logo_soundcloud"), ("yandex", "Яндекс Музыка", "logo_yandex_music"),
-                    ("youtube", "YouTube Music", "logo_youtube"), ("vk", "VK Музыка", "logo_vk_music"),
-                    ("spotify", "Spotify", "logo_spotify"), ("apple", "Apple Music", "logo_apple_music")]
+                    ("youtube", "YouTube Music", "logo_youtube"), ("spotify", "Spotify", "logo_spotify"),
+                    ("apple", "Apple Music", "logo_apple_music")]
 
 
 def status(items: dict[str, Item], online: int, users: int, uptime: float | None, owner: bool,

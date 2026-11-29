@@ -12,7 +12,8 @@ from ..db import now_ms
 from ..events import day_of, tz
 from ..subs import DAY_MS, PLAN_ORDER
 
-SERVICE_ORDER = ["soundcloud", "yandex", "youtube", "vk", "spotify", "local"]
+# VK убран (2026-11-25): старые прослушивания `vk` встанут в конец, как любой незнакомый сервис
+SERVICE_ORDER = ["soundcloud", "yandex", "youtube", "spotify", "local"]
 
 
 
