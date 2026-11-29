@@ -30,8 +30,6 @@ struct FullPlayerView: View {
     @State private var scrubbing: Double?
     @State private var showQueue = false
     @State private var showSpeed = false
-    /// Шторка «Сведение» (docs/BLEND.md §10.1).
-    @State private var showBlend = false
     @State private var dragDown: CGFloat = 0
     /// Текст песни на весь экран (`IMG_6787..6790`); держится между открытиями плеера.
     @AppStorage("player.lyrics_open") private var showLyrics = false
@@ -110,24 +108,26 @@ struct FullPlayerView: View {
                 } else {
                     coverArea
                 }
+                // смена трека — без анимации (IOS_COMPACT Э5): новое название просто встаёт на место
                 if let track = engine.current, !showLyrics {
                     titleBlock(track)
-                        .id(track.ref)
-                        .transition(.opacity.combined(with: .offset(y: 8)))
+                        .padding(.horizontal, Self.belowCoverInset)
                 }
                 VStack(spacing: 0) {
                     slider
-                        .padding(.top, 22)
+                        .padding(.top, 20)
                     timeRow
-                        .padding(.top, 8)
+                        .padding(.top, Sp.s2)
                     controls
-                        .padding(.top, 18)
+                        .padding(.top, Sp.s4)
                     if !showLyrics {
                         bottomRow
-                            .padding(.top, 14)
+                            .padding(.top, Sp.s3)
                             .transition(.opacity.combined(with: .offset(y: 10)))
                     }
                 }
+                // ниже обложки — 28 от края: полоска и «0:00» не уходят под рамку защитного стекла
+                .padding(.horizontal, showLyrics ? 0 : Self.belowCoverInset)
                 .opacity(chromeHidden ? 0 : 1)
                 .offset(y: chromeHidden ? 24 : 0)
                 .allowsHitTesting(!chromeHidden)
@@ -144,8 +144,9 @@ struct FullPlayerView: View {
                 .onChanged { value in
                     let dx = value.translation.width, dy = value.translation.height
                     if onCover(value.startLocation), abs(dx) > abs(dy), !showLyrics {
+                        // обложка идёт за пальцем 1:1; жест в эту сторону выключен — лишь чуть поддаётся
                         let direction: SwipeDirection = dx < 0 ? .left : .right
-                        coverShift = dx * (Gestures.action(settings, .player, direction) == .off ? 0.08 : 0.35)
+                        coverShift = dx * (Gestures.action(settings, .player, direction) == .off ? 0.08 : 1)
                         dragDown = 0
                     } else {
                         dragDown = dy
@@ -153,12 +154,25 @@ struct FullPlayerView: View {
                 }
                 .onEnded { value in
                     let dx = value.translation.width, dy = value.translation.height
-                    if onCover(value.startLocation), !showLyrics,
-                       let action = Gestures.resolve(settings, .player, dx: dx, dy: dy) {
+                    if onCover(value.startLocation), !showLyrics, abs(dx) > abs(dy),
+                       let action = CoverSwipe.action(dx: dx, predicted: value.predictedEndTranslation.width,
+                                                      width: coverFrame.width, settings: settings) {
+                        // дотянули (дальше трети или быстро) — сразу следующий / предыдущий: новая обложка на месте, без сдвига
+                        if action == .next || action == .previous {
+                            var still = Transaction()
+                            still.disablesAnimations = true
+                            withTransaction(still) { coverShift = 0 }
+                        } else {
+                            withAnimation(Motion.spring) { coverShift = 0 }
+                        }
                         GestureRunner.perform(action, track: engine.current)
-                    } else if dy > 140, abs(dy) > abs(dx) {
+                        withAnimation(Motion.spring) { dragDown = 0 }
+                        return
+                    }
+                    if dy > 140, abs(dy) > abs(dx) {
                         close()
                     }
+                    // не дотянули — обложка возвращается пружиной (единственная анимация здесь)
                     withAnimation(Motion.spring) {
                         dragDown = 0
                         coverShift = 0
@@ -204,7 +218,6 @@ struct FullPlayerView: View {
                     .presentationBackground(Theme.background)
             }
         }
-        .animation(Motion.spring, value: engine.current?.ref)
         .sheet(item: $trackMenu) { item in
             TrackSheet(item: item)
                 .presentationDetents([.fraction(0.86), .large])
@@ -223,11 +236,6 @@ struct FullPlayerView: View {
                 .presentationDetents([.height(settings.bool("player.sleep_button") ? 700 : 600), .large])
                 .presentationBackground(.ultraThinMaterial)
         }
-        .sheet(isPresented: $showBlend) {
-            BlendSheet()
-                .presentationDetents([.fraction(0.8), .large])
-                .presentationBackground(.ultraThinMaterial)
-        }
         .playerToast()
         .animation(.easeInOut(duration: 0.45), value: style)
         .onChange(of: engine.isPlaying, initial: true) { _, playing in
@@ -244,6 +252,8 @@ struct FullPlayerView: View {
     // MARK: - Обложка: стили, жесты
 
     nonisolated private static let space = "player"
+    /// Всё ниже обложки — 28 от края экрана (поля плеера 18 + 10).
+    private static let belowCoverInset: CGFloat = 10
     /// Градусов в секунду: оборот за 24 с — спокойно, как на ПК (`Player.svelte` `vinyl-spin`).
     private static let spinSpeed = 15.0
 
@@ -260,13 +270,11 @@ struct FullPlayerView: View {
                 Color.clear
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             case .standard:
+                // смена трека и пауза — без «отскока» и затухания (IOS_COMPACT Э5)
                 CoverImage(url: engine.current?.coverURL, cornerRadius: 22)
                     .aspectRatio(1, contentMode: .fit)
                     .shadow(color: .black.opacity(0.45), radius: 24, y: 12)
-                    .scaleEffect(engine.isPlaying ? 1 : 0.92)
-                    .animation(Motion.spring, value: engine.isPlaying)
                     .id(engine.current?.ref)
-                    .transition(.opacity.combined(with: .scale(scale: 0.96)))
                     .padding(.horizontal, 10)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             case .vinyl:
@@ -281,7 +289,6 @@ struct FullPlayerView: View {
         .gesture(coverTaps)
         .overlay { likeBurstView }
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.space)) } action: { coverFrame = $0 }
-        .animation(.easeInOut(duration: 0.45), value: engine.current?.ref)
     }
 
     /// «Пластинка»: просто круглая обложка во всю площадь, медленно вращается, пока играет — без диска,
@@ -295,7 +302,6 @@ struct FullPlayerView: View {
                     .frame(width: side, height: side)
                     .clipShape(Circle())
                     .id(engine.current?.ref)
-                    .transition(.opacity)
                     .rotationEffect(.degrees(angle))
                     .shadow(color: .black.opacity(0.45), radius: 24, y: 12)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -547,7 +553,7 @@ struct FullPlayerView: View {
     /// Простой в тексте: ~2,5 с без касаний, музыка играет, никаких листов и жестов — прячем всё, кроме текста.
     private func idleCheck() {
         guard showLyrics, !chromeHidden, engine.isPlaying, !showLyricsMenu, trackMenu == nil, !showQueue,
-              !showSpeed, !showBlend, !showDevices, dragDown == 0, scrubbing == nil else { return }
+              !showSpeed, !showDevices, dragDown == 0, scrubbing == nil else { return }
         if Date().timeIntervalSince(lastTouch) > 2.5 { chromeHidden = true }
     }
 
@@ -579,14 +585,13 @@ struct FullPlayerView: View {
                 CoverImage(url: engine.current?.coverURL, cornerRadius: 0)
                     .frame(width: proxy.size.width, height: proxy.size.height * 0.72)
                     .frame(maxHeight: .infinity, alignment: .top)
-                    .offset(x: coverShift * 0.6)
+                    // фон «Большой» и есть обложка: при свайпе едет чуть-чуть, а смена трека — сразу, без затухания (Э5)
+                    .offset(x: coverShift * 0.2)
                     .id(engine.current?.ref)
-                    .transition(.opacity)
                 LinearGradient(colors: [.clear, .black.opacity(0.6), .black], startPoint: .init(x: 0.5, y: 0.35), endPoint: .init(x: 0.5, y: 0.78))
             }
         }
         .ignoresSafeArea()
-        .animation(.easeInOut(duration: 0.45), value: engine.current?.ref)
     }
 
     private var topBar: some View {
@@ -598,12 +603,15 @@ struct FullPlayerView: View {
             }
             .buttonStyle(PressableStyle(scale: 0.88))
             Spacer()
+            // чип: откуда играет («Любимые», «Sonar Mix», плейлист, альбом, артист) и ⌄; тап — очередь на текущем
             Button { showQueue = true } label: {
-                HStack(spacing: 8) {
-                    SonarIcon(.heart, filled: true, size: 15)
+                HStack(spacing: 6) {
+                    SonarIcon(PlayerContextIcon.of(context: engine.contextTitle, isWave: engine.isWave), filled: true, size: 14)
                     Text(engine.contextLabel)
-                        .font(.system(size: 15, weight: .semibold))
+                        .sonarFont(.small, weight: .semibold)
                         .lineLimit(1)
+                    SonarIcon(.chevronDown, size: 12)
+                        .foregroundStyle(Theme.textSecondary)
                     if engine.shuffle {
                         SonarIcon(.shuffle, size: 12)
                             .foregroundStyle(Theme.accentInk)
@@ -613,8 +621,8 @@ struct FullPlayerView: View {
                     }
                 }
                 .foregroundStyle(Theme.text)
-                .padding(.horizontal, 16)
-                .frame(height: 40)
+                .padding(.horizontal, 14)
+                .frame(height: Ctl.s)
                 .background(.ultraThinMaterial, in: Capsule())
             }
             .buttonStyle(PressableStyle())
@@ -626,27 +634,40 @@ struct FullPlayerView: View {
                 SonarIcon(.more, size: 26)
                     .foregroundStyle(Theme.text)
                     .frame(width: 44, height: 44)
+                    // ждёт оценка перехода сведения — точка на «⋯» (сама оценка — «⋯» → «Сведение»)
+                    .overlay(alignment: .topTrailing) {
+                        if BlendRatings.shared.ask != nil && BlendRatings.shared.answer == nil {
+                            Circle()
+                                .fill(Theme.accent)
+                                .frame(width: 7, height: 7)
+                                .offset(x: -8, y: 8)
+                                .transition(.scale.combined(with: .opacity))
+                        }
+                    }
                     .contentShape(Rectangle())
             }
             .buttonStyle(PressableStyle(scale: 0.88))
             .disabled(engine.current == nil)
-            .accessibilityLabel("Меню трека")
+            .accessibilityLabel(t("Меню трека"))
         }
     }
 
-    private static let titleLines = 4
-    private static let titleMinScale: CGFloat = 0.74
+    /// Название — 22 bold до двух строк; не влезло — мельче до 18, потом многоточие (IOS_COMPACT Э5).
+    private static let titleLines = 2
+    private static let titleMinScale: CGFloat = 18 / 22
 
     private func titleBlock(_ track: Track) -> some View {
         let align = TitleAlign.current(settings)
         let horizontal: HorizontalAlignment = align == .left ? .leading : align == .right ? .trailing : .center
         let frameAlign: Alignment = align == .left ? .leading : align == .right ? .trailing : .center
         let text: TextAlignment = align == .left ? .leading : align == .right ? .trailing : .center
-        return VStack(alignment: horizontal, spacing: 6) {
-            // до 4 строк; не влезло — шрифт мельче (до ~18 pt), многоточие только после этого
-            // (POLISH_PROMPT п. 6). С открытым текстом песни блока нет — там своя строка трека
+        let liked = library.isLiked(track)
+        // слева название и артист, справа ♥ 40 (выравнивание названия — из настроек, `TitleAlign`)
+        return HStack(alignment: .top, spacing: Sp.s3) {
+        VStack(alignment: horizontal, spacing: Sp.s1) {
+            // С открытым текстом песни блока нет — там своя строка трека
             Text(track.title)
-                .font(.system(size: 24, weight: .bold))
+                .font(.system(size: 22, weight: .bold))
                 .foregroundStyle(Theme.text)
                 .multilineTextAlignment(text)
                 .lineLimit(Self.titleLines)
@@ -680,6 +701,16 @@ struct FullPlayerView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: frameAlign)
+            Button { withAnimation(Motion.spring) { library.toggleLike(track) } } label: {
+                SonarIcon(.heart, filled: liked, size: 26)
+                    .foregroundStyle(liked ? Theme.accent : Theme.text)
+                    .scaleEffect(liked ? 1.08 : 1)
+                    .frame(width: 40, height: 40)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(PressableStyle(scale: 0.85))
+            .accessibilityLabel(liked ? t("Убрать из Любимых") : t("В Любимые"))
+        }
         .animation(Motion.spring, value: engine.quality)
         .animation(Motion.spring, value: engine.ownSoundParts)
         .animation(Motion.spring, value: align)
@@ -695,7 +726,7 @@ struct FullPlayerView: View {
                     .frame(width: 20, height: 20)
             }
             Text(track.artist)
-                .font(.system(size: 16))
+                .sonarFont(.body)
                 .foregroundStyle(Theme.textSecondary)
                 .lineLimit(1)
         }
@@ -754,9 +785,8 @@ struct FullPlayerView: View {
                     HStack(spacing: 6) {
                         CoverImage(url: next.coverURL, cornerRadius: 4).frame(width: 20, height: 20)
                         Text(next.title).lineLimit(1).frame(maxWidth: 110)
-                        Text(soon ? "через \(Int(left.rounded(.up))) с" : "Далее")
+                        Text(soon ? t("через {n} с", ["n": "\(Int(left.rounded(.up)))"]) : t("Далее"))
                             .foregroundStyle(soon ? Theme.text : Theme.textSecondary)
-                            .contentTransition(.numericText())
                     }
                     .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(Theme.text)
@@ -764,16 +794,13 @@ struct FullPlayerView: View {
                     .frame(height: 30)
                     .background(.ultraThinMaterial, in: Capsule())
                     .background(Theme.accent.opacity(soon ? 0.35 : 0), in: Capsule())
-                    .scaleEffect(soon ? 1.04 : 1)
-                    .animation(Motion.spring, value: soon)
                 }
                 .buttonStyle(PressableStyle())
-                .transition(.opacity)
             }
             Spacer()
             Text(Self.time(engine.duration))
         }
-        .font(.system(size: 13).monospacedDigit())
+        .sonarFont(.meta, mono: true)
         .foregroundStyle(Theme.textSecondary)
     }
 
@@ -796,19 +823,15 @@ struct FullPlayerView: View {
         .buttonStyle(PressableStyle(scale: 0.88))
     }
 
-    /// Капсула ⟲ ⏮ ▶ ⏭ ⤨.
+    /// Ряд ⤮ ⏮ ▶ ⏭ ⟲ без подложки.
     private func transport(_ layout: PlayerControlsLayout) -> some View {
         HStack(spacing: 0) {
-            Button { engine.cycleRepeat() } label: {
-                PlayerToggleIcon(
-                    icon: RepeatUI.icon(engine.repeatMode),
-                    active: engine.repeatMode != .off,
-                    stateKey: engine.repeatMode.rawValue,
-                    size: layout.toggleIcon
-                )
+            Button { engine.toggleShuffle() } label: {
+                PlayerToggleIcon(icon: .shuffle, active: engine.shuffle, stateKey: "\(engine.shuffle)",
+                                 size: layout.toggleIcon)
             }
-            .accessibilityLabel(t("Повтор"))
-            .accessibilityValue(RepeatUI.value(of: t(RepeatUI.labelKey(engine.repeatMode))))
+            .accessibilityLabel(t("Перемешивание"))
+            .accessibilityValue(RepeatUI.value(of: t(RepeatUI.shuffleKey(engine.shuffle))))
             Spacer(minLength: PlayerControlsLayout.minSpacing)
             Button { engine.previous() } label: { skipIcon(.prev, layout) }
             Spacer(minLength: PlayerControlsLayout.minSpacing)
@@ -820,18 +843,20 @@ struct FullPlayerView: View {
             Spacer(minLength: PlayerControlsLayout.minSpacing)
             Button { engine.next() } label: { skipIcon(.next, layout) }
             Spacer(minLength: PlayerControlsLayout.minSpacing)
-            Button { engine.toggleShuffle() } label: {
-                PlayerToggleIcon(icon: .shuffle, active: engine.shuffle, stateKey: "\(engine.shuffle)",
-                                 size: layout.toggleIcon)
+            Button { engine.cycleRepeat() } label: {
+                PlayerToggleIcon(
+                    icon: RepeatUI.icon(engine.repeatMode),
+                    active: engine.repeatMode != .off,
+                    stateKey: engine.repeatMode.rawValue,
+                    size: layout.toggleIcon
+                )
             }
-            .accessibilityLabel(t("Перемешивание"))
-            .accessibilityValue(RepeatUI.value(of: t(RepeatUI.shuffleKey(engine.shuffle))))
+            .accessibilityLabel(t("Повтор"))
+            .accessibilityValue(RepeatUI.value(of: t(RepeatUI.labelKey(engine.repeatMode))))
         }
-        .font(.system(size: 22))
         .padding(.horizontal, layout.capsulePadding)
         .frame(height: layout.rowHeight)
         .frame(maxWidth: .infinity)
-        .background(.ultraThinMaterial, in: Capsule())
     }
 
     private func skipIcon(_ icon: IconName, _ layout: PlayerControlsLayout) -> some View {
@@ -882,11 +907,12 @@ struct FullPlayerView: View {
         let icon = SonarIcon(engine.isPlaying ? .pause : .play, filled: true, size: 34).contentTransition(.opacity)
         switch PlayButtonStyle.current(settings) {
         case .circle:
+            // компактный вид: белый круг (IOS_COMPACT Э5)
             icon
-                .foregroundStyle(Theme.accentInk)
+                .foregroundStyle(Theme.isLight ? Theme.text : Color.black)
                 .frame(width: 72, height: 72)
-                .background(Theme.accent, in: Circle())
-                .shadow(color: Theme.glow.opacity(0.4), radius: 16, y: 4)
+                .background(Theme.isLight ? Color.black.opacity(0.08) : Color.white, in: Circle())
+                .shadow(color: .black.opacity(0.25), radius: 12, y: 4)
                 .transition(.scale(scale: 0.8).combined(with: .opacity))
         case .square:
             icon
@@ -904,122 +930,46 @@ struct FullPlayerView: View {
         }
     }
 
-    /// Сведение (`BlendButton.svelte`): включено или идёт вечеринка — значок акцентом; ждёт оценка — точка в углу.
-    private var blendButton: some View {
-        let ratings = BlendRatings.shared
-        let asking = ratings.ask != nil && ratings.answer == nil
-        return Button { showBlend = true } label: {
-            SonarIcon(.crossfade, size: 26)
-                .foregroundStyle(engine.blendOn ? Theme.accent : Theme.text)
-                .overlay(alignment: .topTrailing) {
-                    if asking {
-                        Circle()
-                            .fill(Theme.accent)
-                            .frame(width: 7, height: 7)
-                            .offset(x: 4, y: -3)
-                            .transition(.scale.combined(with: .opacity))
-                    }
-                }
-                .animation(Motion.spring, value: asking)
-        }
-        .accessibilityLabel(engine.blendOn
-            ? t("Сведение") + " · " + t(BlendView.buttonLabel(on: true, type: engine.settings().type))
-            : t("Сведение"))
-    }
-
-    /// Низ (`player.jpg`): слева капсула ♥ · + · ⤓, справа — T (текст) и ползунки (скорость).
+    /// Низ (IOS_COMPACT Э5): слева «Т» — текст песни (тап — текст, зажать — меню текста), справа «Звук» — скорость,
+    /// тон, эффекты и таймер сна. «Где играть», «+», «Скачать» и «Сведение» — в «⋯» сверху.
     private var bottomRow: some View {
         HStack {
-            if let track = engine.current {
-                HStack(spacing: 26) {
-                    Button { withAnimation(Motion.spring) { library.toggleLike(track) } } label: {
-                        SonarIcon(.heart, filled: library.isLiked(track), size: 26)
-                            .foregroundStyle(library.isLiked(track) ? Theme.accent : Theme.text)
-                            .scaleEffect(library.isLiked(track) ? 1.08 : 1)
-                    }
-                    .accessibilityLabel(library.isLiked(track) ? "Убрать из Любимых" : "В Любимые")
-                    Button {
-                        engine.message = "Свои плейлисты Sonar появятся вместе с сервером"
-                    } label: { SonarIcon(.plus, size: 26) }
-                        .accessibilityLabel("В плейлист")
-                    downloadButton(track)
+            SonarIcon(.letterT, size: 24)
+                .foregroundStyle(lyricsStore.lyrics != nil && lyricsStore.trackRef == engine.current?.ref
+                    ? Theme.text : Theme.textTertiary)
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+                .onTapGesture { Haptics.tap(); showLyrics = true }
+                .onLongPressGesture(minimumDuration: 0.45) {
+                    Haptics.hold()
+                    showLyricsMenu = true
                 }
-                .padding(.horizontal, 22)
-                .frame(height: 52)
-                .background(.ultraThinMaterial, in: Capsule())
-            }
+                .accessibilityElement()
+                .accessibilityAddTraits(.isButton)
+                .accessibilityLabel(t("Текст песни"))
+                .accessibilityAction(named: t("Меню текста")) { showLyricsMenu = true }
             Spacer()
-            HStack(spacing: 20) {
-                Button { showDevices = true } label: {
-                    SonarIcon(.computer, size: 26)
-                        .foregroundStyle(Theme.text)
-                }
-                .accessibilityLabel(t("Где играть"))
-                // T: тап — текст, зажать — меню текста
-                SonarIcon(.letterT, size: 26)
-                    .foregroundStyle(lyricsStore.lyrics != nil && lyricsStore.trackRef == engine.current?.ref
-                        ? Theme.text : Theme.textTertiary)
-                    .frame(width: 26, height: 44)
-                    .contentShape(Rectangle())
-                    .onTapGesture { Haptics.tap(); showLyrics = true }
-                    .onLongPressGesture(minimumDuration: 0.45) {
-                        Haptics.hold()
-                        showLyricsMenu = true
-                    }
-                    .accessibilityElement()
-                    .accessibilityAddTraits(.isButton)
-                    .accessibilityLabel("Текст песни")
-                    .accessibilityAction(named: "Меню текста") { showLyricsMenu = true }
-                blendButton
-                Button { showSpeed = true } label: {
-                    SonarIcon(.sliders, size: 26)
-                        .foregroundStyle(engine.rate == 1 && engine.sleep == nil ? Theme.text : Theme.accent)
-                        // включён таймер сна — луна в углу
-                        .overlay(alignment: .topTrailing) {
-                            if engine.sleep != nil {
-                                SonarIcon(.moon, filled: true, size: 12)
-                                    .foregroundStyle(Theme.accent)
-                                    .offset(x: 7, y: -6)
-                                    .transition(.scale.combined(with: .opacity))
-                            }
+            Button { showSpeed = true } label: {
+                SonarIcon(.sliders, size: 24)
+                    .foregroundStyle(engine.rate == 1 && engine.sleep == nil ? Theme.text : Theme.accent)
+                    // включён таймер сна — луна в углу
+                    .overlay(alignment: .topTrailing) {
+                        if engine.sleep != nil {
+                            SonarIcon(.moon, filled: true, size: 12)
+                                .foregroundStyle(Theme.accent)
+                                .offset(x: 7, y: -6)
+                                .transition(.scale.combined(with: .opacity))
                         }
-                        .animation(Motion.spring, value: engine.sleep != nil)
-                }
-                .accessibilityLabel(engine.rate == 1 ? "Скорость и таймер сна" : "Скорость \(String(format: "%g", engine.rate))×, таймер сна")
+                    }
+                    .animation(Motion.spring, value: engine.sleep != nil)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
             }
-            .padding(.horizontal, 22)
-            .frame(height: 52)
-            .background(.ultraThinMaterial, in: Capsule())
+            .accessibilityLabel(t("Звук"))
+            .accessibilityValue(engine.rate == 1 ? "" : "\(String(format: "%g", engine.rate))×")
         }
         .foregroundStyle(Theme.text)
         .buttonStyle(PressableStyle(scale: 0.9))
-    }
-
-    /// ⤓: скачать / качается (кольцо) / скачан (заливка, тап — удалить).
-    private func downloadButton(_ track: Track) -> some View {
-        let downloads = DownloadStore.shared
-        return Button {
-            if downloads.isDownloaded(track.ref) {
-                downloads.remove(track.ref)
-                engine.message = "Загрузка удалена"
-            } else if downloads.progress[track.ref] == nil {
-                downloads.download(track)
-            }
-        } label: {
-            ZStack {
-                if let progress = downloads.progress[track.ref] {
-                    Circle().stroke(Theme.text.opacity(0.2), lineWidth: 2.5)
-                    Circle().trim(from: 0, to: progress)
-                        .stroke(Theme.accent, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
-                        .rotationEffect(.degrees(-90))
-                } else {
-                    SonarIcon(.download, filled: downloads.isDownloaded(track.ref), size: 26)
-                        .foregroundStyle(downloads.isDownloaded(track.ref) ? Theme.accent : Theme.text)
-                }
-            }
-            .frame(width: 26, height: 26)
-        }
-        .accessibilityLabel(downloads.isDownloaded(track.ref) ? "Удалить загрузку" : "Скачать")
     }
 
     static func time(_ seconds: Double) -> String {

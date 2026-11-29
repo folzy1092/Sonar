@@ -4,8 +4,9 @@ import XCTest
 /// Ряд кнопок полного плеера (`Features/Player/ControlsLayout.swift`): с открытым текстом — компактный,
 /// с ♥ слева и T справа, и влезает даже на iPhone SE.
 final class PlayerControlsLayoutTests: XCTestCase {
-    /// iPhone SE / mini: 375 pt минус поля плеера 2 × 18.
-    private let narrowestRow: CGFloat = 375 - 36
+    /// iPhone SE / mini: 375 pt минус поля плеера — 2 × 28 под обложкой (IOS_COMPACT Э5), 2 × 18 в тексте.
+    private let narrowestRow: CGFloat = 375 - 56
+    private let narrowestLyricsRow: CGFloat = 375 - 36
 
     func testLyricsOpenPicksCompactRow() {
         XCTAssertEqual(PlayerControlsLayout.current(lyricsOpen: true), .compact)
@@ -28,8 +29,10 @@ final class PlayerControlsLayoutTests: XCTestCase {
     }
 
     func testBothRowsFitNarrowestPhone() {
-        XCTAssertLessThanOrEqual(PlayerControlsLayout.compact.minimumWidth, narrowestRow)
+        XCTAssertLessThanOrEqual(PlayerControlsLayout.compact.minimumWidth, narrowestLyricsRow)
         XCTAssertLessThanOrEqual(PlayerControlsLayout.regular.minimumWidth, narrowestRow)
+        XCTAssertEqual(PlayerControlsLayout.regular.skipIcon + PlayerControlsLayout.skipPad, 56, "⏮ ⏭ — 56")
+        XCTAssertEqual(PlayerControlsLayout.regular.toggleIcon + PlayerControlsLayout.togglePad, 44, "⤮ 🔁 — 44")
     }
 
     func testSideButtonsStayTappable() {
