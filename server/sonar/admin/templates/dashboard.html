@@ -23,8 +23,8 @@
   </div>
 </div>
 
-{% if not d.has_events %}
-<div class="flash">Событий ещё нет: клиенты начнут слать их в <span class="mono">POST /events</span>, когда появится API. Пока здесь честные нули</div>
+{% if not p.openers %}
+<div class="flash">За период никто не открывал Sonar: ни прослушиваний, ни заходов с устройств. Нули здесь честные</div>
 {% endif %}
 
 <h2 class="section-title live"><span class="echo" aria-hidden="true"></span>Сегодня, {{ d.today | day }}</h2>
@@ -34,6 +34,19 @@
   <div class="stat"><div class="label">Зашли просто так</div><div class="figure">{{ t.idle | num }}</div><div class="cmp">открыли, но ни одного трека</div></div>
   <div class="stat"><div class="label">Треков прослушано</div><div class="figure">{{ t.plays | num }}</div><div class="cmp">{% if t.per_listener %}{{ t.per_listener | num }} на слушателя{% else %}—{% endif %}</div></div>
   <div class="stat"><div class="label">Новых регистраций</div><div class="figure">{{ t.registrations | num }}</div><div class="cmp">за сегодня</div></div>
+</div>
+
+<div class="panel gap-top">
+  <h2>Сейчас слушают</h2>
+  {% if d.now_listening %}
+  <ul class="live-list">
+    {% for x in d.now_listening %}
+    <li>{% if x.hidden %}<span class="muted">Кто-то · скрыл, что слушает</span>
+      {% else %}<span>{{ x.title }}{% if x.artist %}<small>{{ x.artist }}</small>{% endif %}</span>
+      <a href="{{ BASE }}/users/{{ x.user_id }}">@{{ x.username }}</a>{% endif %}</li>
+    {% endfor %}
+  </ul>
+  {% else %}<div class="empty">Прямо сейчас никто не играет</div>{% endif %}
 </div>
 
 <h2 class="section-title">За период</h2>
@@ -124,10 +137,40 @@
   <div class="panel"><h2>Платформы</h2>{{ rank(d.platforms, 'key', 'users', 'чел.', names=PLATFORM_NAMES, extra_key='listeners', extra_unit='слушали') }}<p class="note">Кто открывал Sonar на платформе; один человек может быть на двух</p></div>
 </div>
 
+<div class="grid g-2 gap-top">
+  <div class="panel"><h2>Подключили сервис</h2>{{ rank(d.connected, 'key', 'users', 'чел.', names=SERVICE_NAMES) }}<p class="note">По сохранённым входам в сервисы, сами входы не читаем</p></div>
+  <div class="panel">
+    <h2>Версии</h2>
+    {% if d.versions %}
+    <table class="plain">
+      <thead><tr><th>Платформа</th><th>Версия</th><th class="n">людей</th></tr></thead>
+      <tbody>{% for v in d.versions %}<tr><td>{{ PLATFORM_NAMES.get(v.platform, v.platform) }}</td><td class="mono">{{ v.version or '—' }}</td><td class="n">{{ v.users | num }}</td></tr>{% endfor %}</tbody>
+    </table>
+    {% else %}<div class="empty">За 30 дней ни одно устройство не заходило</div>{% endif %}
+    <p class="note">Устройства, заходившие за 30 дней: видно, все ли обновились после выпуска</p>
+  </div>
+</div>
+
+<div class="panel gap-top">
+  <h2>Когда слушают</h2>
+  {% if p.plays %}{{ heat_chart }}<p class="note">Треки за период по дням недели и часам, время — пояс админки</p>
+  {% else %}<div class="empty">За период никто не слушал</div>{% endif %}
+</div>
+
 <div class="grid g-3 gap-top">
   <div class="panel"><h2>Треки дня</h2>{{ rank(d.top_tracks, 'title', 'users', 'чел.', sub_key='artist', extra_key='plays', extra_unit='раз') }}</div>
   <div class="panel"><h2>Исполнители дня</h2>{{ rank(d.top_artists, 'artist', 'users', 'чел.', extra_key='plays', extra_unit='раз') }}</div>
   <div class="panel"><h2>Треки периода</h2>{{ rank(d.period_tracks, 'title', 'users', 'чел.', sub_key='artist', extra_key='plays', extra_unit='раз') }}</div>
+</div>
+<div class="grid g-2 gap-top">
+  <div class="panel"><h2>Исполнители периода</h2>{{ rank(d.period_artists, 'artist', 'users', 'чел.', extra_key='plays', extra_unit='раз') }}</div>
+  <div class="panel">
+    <h2>Добавить текст к популярному</h2>
+    {% if d.period_tracks %}
+    <ul class="live-list">{% for x in (d.period_tracks | rejectattr('service', 'equalto', 'local') | list)[:6] %}<li><span>{{ x.title }}{% if x.artist %}<small>{{ x.artist }}</small>{% endif %}</span><a href="{{ BASE }}/lyrics/{{ x.ref | urlencode }}">Текст</a></li>{% endfor %}</ul>
+    {% else %}<div class="empty">За период никто не слушал</div>{% endif %}
+    <p class="note">Свой текст увидят все — полный список в «Текстах»</p>
+  </div>
 </div>
 
 {% set s = d.subs %}{% set f = d.forecast %}

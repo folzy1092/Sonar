@@ -27,10 +27,10 @@ def test_open_vs_listen_counts_people_not_events(con):
     today = day_of(NOW)
     ev(con, "a", "open", NOW)
     ev(con, "a", "open", NOW + 1)              # второе открытие того же — всё равно один человек
-    ev(con, "a", "play", NOW + 2, ref="sc:1")
-    ev(con, "a", "play", NOW + 3, ref="sc:2")
+    play(con, "a", "sc:1", NOW + 2)
+    play(con, "a", "sc:2", NOW + 3)
     ev(con, "b", "open", NOW)                  # открыл и ушёл
-    ev(con, "c", "play", NOW, ref="ym:1")      # play без open тоже значит «открыл»
+    play(con, "c", "ym:1", NOW)                # прослушивание без open тоже значит «открыл»
     s = D.summary(con, today, today)
     assert (s["openers"], s["listeners"], s["idle"], s["plays"]) == (3, 2, 1, 3)
     assert s["per_listener"] == 1.5 and s["listen_share"] == 67
@@ -39,7 +39,7 @@ def test_open_vs_listen_counts_people_not_events(con):
 def test_period_uniques_not_sum_of_days(con):
     user(con, "a")
     for d in range(5):
-        ev(con, "a", "play", NOW - d * DAY, ref="sc:1")
+        play(con, "a", "sc:1", NOW - d * DAY)
     end = day_of(NOW)
     assert D.summary(con, D.shift(end, -4), end)["listeners"] == 1
     days = D.series(con, D.shift(end, -6), end)
@@ -61,15 +61,17 @@ def test_services_platforms_and_tops(con):
     for u in ("a", "b"):
         user(con, u)
     t = day_of(NOW)
-    ev(con, "a", "play", NOW, ref="sc:1", artist="Kyle")
-    ev(con, "a", "play", NOW + 1, ref="sc:1", artist="kyle")
-    ev(con, "b", "play", NOW + 2, platform="ios", ref="sc:1", artist="Kyle")
-    ev(con, "b", "play", NOW + 3, platform="ios", ref="ym:9", artist="Zemfira")
+    play(con, "a", "sc:1", NOW, artist="Kyle")
+    play(con, "a", "sc:1", NOW + 1, artist="kyle")
+    play(con, "b", "sc:1", NOW + 2, artist="Kyle")
+    play(con, "b", "ym:9", NOW + 3, artist="Zemfira")
+    ev(con, "a", "open", NOW, platform="windows")
     ev(con, "b", "open", NOW + 4, platform="windows")
+    ev(con, "b", "open", NOW + 5, platform="ios")
     sv = {s["key"]: (s["users"], s["plays"]) for s in D.by_service(con, t, t)}
     assert sv["soundcloud"] == (2, 3) and sv["yandex"] == (1, 1) and sv["spotify"] == (0, 0)
-    pl = {p["key"]: (p["users"], p["listeners"], p["plays"]) for p in D.by_platform(con, t, t)}
-    assert pl["windows"] == (2, 1, 2) and pl["ios"] == (1, 1, 2)
+    pl = {p["key"]: (p["users"], p["listeners"]) for p in D.by_platform(con, t, t)}
+    assert pl["windows"] == (2, 2) and pl["ios"] == (1, 1)
     assert D.top_tracks(con, t, t)[0]["ref"] == "sc:1" and D.top_tracks(con, t, t)[0]["users"] == 2
     top = D.top_artists(con, t, t)
     assert top[0]["users"] == 2 and top[0]["plays"] == 3  # «Kyle» и «kyle» — один исполнитель
@@ -87,7 +89,7 @@ def test_empty_db_gives_zeroes_and_no_forecast(con):
     t = day_of(NOW)
     d = D.build(con, D.shift(t, -29), t, now=NOW)
     assert d["period"]["openers"] == 0 and d["period"]["per_listener"] is None
-    assert d["top_tracks"] == [] and d["forecast"] is None and d["has_events"] is False
+    assert d["top_tracks"] == [] and d["forecast"] is None
     assert d["subs"]["active"] == 0 and d["subs"]["revenue"] == {}
 
 
@@ -167,9 +169,9 @@ def test_compare_with_previous_period(con):
     for u in ("a", "b", "c"):
         user(con, u)
     end = day_of(NOW)
-    ev(con, "a", "play", NOW - 10 * DAY, ref="sc:1")          # прошлые 7 дней: 1 слушатель
+    play(con, "a", "sc:1", NOW - 10 * DAY)                    # прошлые 7 дней: 1 слушатель
     for u in ("a", "b", "c"):
-        ev(con, u, "play", NOW - DAY, ref="sc:1")             # эти 7 дней: 3
+        play(con, u, "sc:1", NOW - DAY)                       # эти 7 дней: 3
     rows = {r["key"]: r for r in D.compare(con, D.shift(end, -6), end)["rows"]}
     assert (rows["listeners"]["now"], rows["listeners"]["before"], rows["listeners"]["delta"]) == (3, 1, 200)
     assert rows["registrations"]["delta"] is None             # прошлого не было — не «+∞%»
@@ -193,3 +195,145 @@ def test_milestone_date_and_progress(con):
     assert m["per_day"] == 2.0 and m["days"] == 3 and m["date"] == day_of(NOW + 3 * DAY)
     quiet = D.milestone(con, D.shift(end, -40), D.shift(end, -30), now=NOW)
     assert quiet["date"] is None
+
+
+# ---- §5а: дашборд из того, что сервер уже знает (plays, сессии, снимки плеера) ----
+
+def play(con, uid, ref, at, artist="Kyle"):
+    con.execute("INSERT INTO plays (user_id, ref, artist, played_at, listened_ms) VALUES (?,?,?,?,?)", (uid, ref, artist, at, 1000))
+
+
+def session(con, uid, platform, seen, version="0.3.12"):
+    con.execute("INSERT INTO sessions (id, user_id, token_hash, device_id, device_name, platform, app_version, created_at,"
+                " last_seen_at) VALUES (?,?,?,?,?,?,?,?,?)",
+                (f"s_{uid}_{platform}", uid, f"h_{uid}_{platform}", f"d_{uid}_{platform}", "dev", platform, version, seen, seen))
+
+
+def setting(con, uid, key, value):
+    import json
+    con.execute("INSERT INTO sync_rows (user_id, type, key, value_json, rev, client_ts) VALUES (?, 'setting', ?, ?, 1, 0)",
+                (uid, key, json.dumps(value)))
+
+
+def test_without_events_plays_and_sessions_fill_the_dashboard(con):
+    for u in ("a", "b", "c"):
+        user(con, u)
+    t = day_of(NOW)
+    play(con, "a", "sc:1", NOW)
+    play(con, "a", "sc:1", NOW + 1)
+    play(con, "b", "ym:2", NOW - 3 * DAY, artist="Zemfira")
+    session(con, "a", "windows", NOW)
+    session(con, "c", "ios", NOW)                      # зашёл, ничего не слушал
+    s = D.summary(con, t, t)
+    assert (s["openers"], s["listeners"], s["idle"], s["plays"]) == (2, 1, 1, 2)
+    a = D.active(con, t)
+    assert (a["dau"], a["wau"]) == (2, 3)
+    days = D.series(con, D.shift(t, -6), t)
+    assert days[-1]["plays"] == 2 and days[-4]["listeners"] == 1
+    pl = {p["key"]: (p["users"], p["listeners"]) for p in D.by_platform(con, t, t)}
+    assert pl["windows"] == (1, 1) and pl["ios"] == (1, 0)
+    assert D.by_service(con, D.shift(t, -6), t)[0] == {"key": "soundcloud", "users": 1, "plays": 2}
+
+
+def test_play_events_do_not_count_as_plays(con):
+    user(con, "a")
+    t = day_of(NOW)
+    ev(con, "a", "play", NOW, ref="sc:1")      # клиенты play не шлют; старое событие — только «открыл»
+    play(con, "a", "sc:1", NOW)
+    s = D.summary(con, t, t)
+    assert (s["openers"], s["plays"]) == (1, 1)
+
+
+def test_compare_ignores_last_seen_snapshots(con):
+    """Пять человек каждый день открывают, трое слушают: последний заход в сессиях не должен давать «рост»."""
+    for u in "abcde":
+        user(con, u)
+        for d in range(60):
+            ev(con, u, "open", NOW - d * DAY)
+        session(con, u, "windows", NOW)
+    for u in "abc":
+        for d in range(60):
+            play(con, u, "sc:1", NOW - d * DAY)
+    t = day_of(NOW)
+    rows = {r["key"]: r for r in D.compare(con, D.shift(t, -29), t)["rows"]}
+    assert rows["openers"]["now"] == rows["openers"]["before"] == 5 and rows["openers"]["delta"] == 0
+    days = D.series(con, D.shift(t, -6), t)
+    assert {d["openers"] for d in days} == {5}, "без скачка в последний день"
+
+
+def test_versions_sort_numerically(con):
+    for u in ("a", "b"):
+        user(con, u)
+    session(con, "a", "windows", NOW, "0.3.9")
+    session(con, "b", "windows", NOW, "0.3.12")
+    assert [v["version"] for v in D.versions(con, NOW)] == ["0.3.12", "0.3.9"]
+
+
+def test_top_tracks_take_titles_from_library(con):
+    import json
+    user(con, "a")
+    t = day_of(NOW)
+    play(con, "a", "sc:7", NOW)
+    con.execute("INSERT INTO sync_rows (user_id, type, key, value_json, rev, client_ts) VALUES ('a', 'like', 'sc:7', ?, 1, 0)",
+                (json.dumps({"track": {"ref": "sc:7", "title": "cold room", "artist": "kyle"}}),))
+    top = D.top_tracks(con, t, t)
+    assert top[0]["title"] == "cold room" and top[0]["users"] == 1
+    play(con, "a", "ym:404", NOW + 1, artist="")
+    assert {x["ref"]: x["title"] for x in D.top_tracks(con, t, t)}["ym:404"] == "ym:404"   # нечего показать — ссылка
+    assert [x["artist"] for x in D.top_artists(con, t, t)] == ["Kyle"]                      # без исполнителя — мимо
+
+
+def test_heatmap_by_weekday_and_hour(con):
+    from datetime import datetime
+    from sonar.events import tz
+    user(con, "a")
+    play(con, "a", "sc:1", NOW)
+    play(con, "a", "sc:2", NOW + 60_000)
+    t = day_of(NOW)
+    when = datetime.fromtimestamp(NOW / 1000, tz())
+    grid = D.heatmap(con, t, t)
+    assert grid[when.weekday()][when.hour] == 2 and sum(map(sum, grid)) == 2
+
+
+def test_now_listening_respects_privacy(con):
+    import json
+    for u in ("a", "b"):
+        user(con, u)
+    state = json.dumps({"ref": "sc:1", "is_playing": True, "track": {"title": "zombie", "artist": "cowboyclicker"}})
+    for u in ("a", "b"):
+        con.execute("INSERT INTO player_state (user_id, is_playing, heartbeat_at, state_json) VALUES (?, 1, ?, ?)",
+                    (u, NOW - 10_000, state))
+    setting(con, "b", "privacy.now_playing", "nobody")
+    live = D.now_listening(con, NOW)
+    shown = [x for x in live if not x["hidden"]]
+    assert len(live) == 2 and [x["username"] for x in shown] == ["a"] and shown[0]["title"] == "zombie"
+    hidden = [x for x in live if x["hidden"]][0]
+    assert hidden["username"] is None and hidden["title"] is None
+    assert D.now_listening(con, NOW + D.LIVE_MS + 60_000) == []          # снимок устарел — уже не слушает
+    setting(con, "a", "privacy.now_playing", "friends")
+    assert [x["username"] for x in D.now_listening(con, NOW) if not x["hidden"]] == ["a"]
+    assert all(x["hidden"] for x in D.now_listening(con, NOW, owner=False)), "помощнику — только «всем»"
+
+
+def test_versions_and_connected_services(con):
+    for u in ("a", "b", "c"):
+        user(con, u)
+    session(con, "a", "windows", NOW, "0.3.12")
+    session(con, "b", "windows", NOW, "0.3.9")
+    session(con, "c", "windows", NOW - 40 * DAY, "0.2.0")          # давно не заходил — не в счёт
+    v = {(x["platform"], x["version"]): x["users"] for x in D.versions(con, NOW)}
+    assert v == {("windows", "0.3.12"): 1, ("windows", "0.3.9"): 1}
+    con.execute("INSERT INTO service_accounts (user_id, service, credentials, connected_at) VALUES ('a', 'yandex', x'00', 0)")
+    conn = {x["key"]: x["users"] for x in D.connected_services(con)}
+    assert conn["yandex"] == 1 and conn["soundcloud"] == 0
+
+
+def test_dashboard_page_renders_new_panels(con):
+    t = day_of(NOW)
+    d = D.build(con, t, t, now=NOW)
+    assert d["now_listening"] == [] and d["heatmap"] == [[0] * 24 for _ in range(7)] and d["period_artists"] == []
+
+
+def test_live_window_matches_oauth_now():
+    from sonar.api.integrations import STALE_MS
+    assert D.LIVE_MS == STALE_MS

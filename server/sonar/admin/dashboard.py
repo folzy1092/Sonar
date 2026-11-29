@@ -1,20 +1,29 @@
-"""Дашборд админки: всё в уникальных пользователях, считается запросами по индексам `events(kind, day, user_id)`.
+"""Дашборд админки: всё в уникальных пользователях (docs/ADMIN.md, PACK_1 §5а).
 
-«Открыл плеер» — любое событие за день (включил трек — значит, и открыл), «слушал» — хотя бы один play.
-Пустая база даёт нули и пустые списки — шаблон показывает «нет данных», ничего не выдумываем.
+Источники — что сервер уже знает, даже без событий клиентов: «открыл плеер» — событие (`open` от ПК и iPhone),
+прослушивание из синка (`plays`), запрос устройства (`sessions.last_seen_at`) или снимок плеера
+(`player_state.heartbeat_at`) за день; «слушал» и все счёты треков — только `plays` (события `play` клиенты не шлют).
+В `sessions` и `player_state` лежит только последний заход: для окна «по сегодня» это точно, для прошлых дней — нижняя
+граница, поэтому сравнение периодов и график по дням их не берут. Прослушивания группируются в SQL по часам (индекс
+`plays_time`), день по поясу админки — на час, а не на строку. Пустая база даёт нули и пустые списки.
 """
 from __future__ import annotations
 
+import json
 import sqlite3
+from collections import defaultdict
 from datetime import date, datetime, time, timedelta
+from functools import lru_cache
 
 from ..db import now_ms
-from ..events import day_of, tz
+from ..track_meta import track_titles
+from ..events import day_of, service_of, tz
 from ..subs import DAY_MS, PLAN_ORDER
 
 # VK убран (2026-11-25): старые прослушивания `vk` встанут в конец, как любой незнакомый сервис
 SERVICE_ORDER = ["soundcloud", "yandex", "youtube", "spotify", "local"]
-
+# «Сейчас слушают»: снимок плеера свежее этого — как `api/integrations.py` STALE_MS у `/oauth/now` и бота (тест сверяет)
+LIVE_MS = 90_000
 
 
 def today(now: int | None = None) -> str:
@@ -40,59 +49,127 @@ def _one(con, sql, args=()) -> int:
 
 # ---- активность ----
 
-def summary(con: sqlite3.Connection, start: str, end: str) -> dict:
-    a = (start, end)
-    openers = _one(con, "SELECT COUNT(DISTINCT user_id) FROM events WHERE day BETWEEN ? AND ?", a)
-    listeners = _one(con, "SELECT COUNT(DISTINCT user_id) FROM events WHERE kind = 'play' AND day BETWEEN ? AND ?", a)
-    plays = _one(con, "SELECT COUNT(*) FROM events WHERE kind = 'play' AND day BETWEEN ? AND ?", a)
-    regs = _one(con, "SELECT COUNT(*) FROM users WHERE created_at >= ? AND created_at < ?",
-                (day_start_ms(start), day_start_ms(shift(end, 1))))
+HOUR_MS = 3_600_000
+
+
+def _span(start: str, end: str) -> tuple[int, int]:
+    return day_start_ms(start), day_start_ms(shift(end, 1))
+
+
+@lru_cache(maxsize=50_000)
+def _hour_day(hour: int, zone: str) -> str:
+    """День по поясу админки для часа с начала эпохи: прослушивания группируем по часам в SQL, а не по строкам
+    (у поясов с целым часовым сдвигом — точно)."""
+    return day_of(hour * HOUR_MS)
+
+
+def _zone_key() -> str:
+    return str(tz())
+
+
+def _seen(con: sqlite3.Connection, start: str, end: str, live: bool = True) -> set[tuple[str, str]]:
+    """(день, пользователь) — кто открывал Sonar: события и прослушивания; `live` — ещё запросы устройств и снимки
+    плеера. Там хранится только последний заход, поэтому для сравнения периодов и графика по дням `live=False`
+    (иначе прошлые дни без них, а последний — с ними: выглядит как рост)."""
+    lo, hi = _span(start, end)
+    z = _zone_key()
+    out = {(r[0], r[1]) for r in con.execute("SELECT DISTINCT day, user_id FROM events WHERE day BETWEEN ? AND ?",
+                                              (start, end))}
+    out |= _listeners(con, start, end)
+    if live:
+        for sql in ("SELECT DISTINCT last_seen_at / 3600000, user_id FROM sessions WHERE last_seen_at >= ? AND last_seen_at < ?",
+                    "SELECT DISTINCT heartbeat_at / 3600000, user_id FROM player_state WHERE heartbeat_at >= ? AND heartbeat_at < ?"):
+            out |= {(_hour_day(r[0], z), r[1]) for r in con.execute(sql, (lo, hi))}
+    return out
+
+
+def _listeners(con: sqlite3.Connection, start: str, end: str) -> set[tuple[str, str]]:
+    lo, hi = _span(start, end)
+    z = _zone_key()
+    return {(_hour_day(r[0], z), r[1]) for r in con.execute(
+        "SELECT DISTINCT played_at / 3600000, user_id FROM plays WHERE played_at >= ? AND played_at < ?", (lo, hi))}
+
+
+def _per_ref(con: sqlite3.Connection, start: str, end: str) -> list[sqlite3.Row]:
+    """Прослушивания за период по (трек, человек): сколько раз и исполнитель."""
+    return con.execute("SELECT ref, user_id, COUNT(*) AS n, MAX(artist) AS artist FROM plays"
+                       " WHERE played_at >= ? AND played_at < ? GROUP BY ref, user_id", _span(start, end)).fetchall()
+
+
+def _per_hour(con: sqlite3.Connection, start: str, end: str) -> list[sqlite3.Row]:
+    return con.execute("SELECT played_at / 3600000 AS h, COUNT(*) AS n FROM plays WHERE played_at >= ? AND played_at < ?"
+                       " GROUP BY h", _span(start, end)).fetchall()
+
+
+def _registrations(con: sqlite3.Connection, start: str, end: str) -> int:
+    return _one(con, "SELECT COUNT(*) FROM users WHERE created_at >= ? AND created_at < ?", _span(start, end))
+
+
+def summary(con: sqlite3.Connection, start: str, end: str, live: bool = True) -> dict:
+    openers = len({u for _, u in _seen(con, start, end, live)})
+    listeners = len({u for _, u in _listeners(con, start, end)})
+    plays = _one(con, "SELECT COUNT(*) FROM plays WHERE played_at >= ? AND played_at < ?", _span(start, end))
     return {"openers": openers, "listeners": listeners, "idle": openers - listeners, "plays": plays,
             "per_listener": round(plays / listeners, 1) if listeners else None,
-            "listen_share": round(listeners * 100 / openers) if openers else None, "registrations": regs}
+            "listen_share": round(listeners * 100 / openers) if openers else None,
+            "registrations": _registrations(con, start, end)}
 
 
 def active(con: sqlite3.Connection, end: str) -> dict:
-    q = "SELECT COUNT(DISTINCT user_id) FROM events WHERE day BETWEEN ? AND ?"
-    dau, wau, mau = (_one(con, q, (shift(end, 1 - n), end)) for n in (1, 7, 30))
+    dau, wau, mau = (len({u for _, u in _seen(con, shift(end, 1 - n), end)}) for n in (1, 7, 30))
     return {"dau": dau, "wau": wau, "mau": mau, "stickiness": round(dau * 100 / mau) if mau else None}
 
 
 def by_service(con: sqlite3.Connection, start: str, end: str) -> list[dict]:
-    rows = {r["service"]: r for r in con.execute(
-        "SELECT service, COUNT(DISTINCT user_id) AS users, COUNT(*) AS plays FROM events"
-        " WHERE kind = 'play' AND day BETWEEN ? AND ? GROUP BY service", (start, end))}
-    keys = SERVICE_ORDER + sorted(k for k in rows if k not in SERVICE_ORDER and k)
-    out = [{"key": k, "users": rows[k]["users"] if k in rows else 0, "plays": rows[k]["plays"] if k in rows else 0}
-           for k in keys if k != "local" or k in rows]
-    if None in rows:
-        out.append({"key": None, "users": rows[None]["users"], "plays": rows[None]["plays"]})
+    users: dict = defaultdict(set)
+    plays: dict = defaultdict(int)
+    for r in _per_ref(con, start, end):
+        k = service_of(r["ref"])
+        users[k].add(r["user_id"])
+        plays[k] += r["n"]
+    keys = SERVICE_ORDER + sorted(k for k in users if k not in SERVICE_ORDER and k)
+    out = [{"key": k, "users": len(users.get(k, ())), "plays": plays.get(k, 0)}
+           for k in keys if k != "local" or k in users]
+    if None in users:
+        out.append({"key": None, "users": len(users[None]), "plays": plays[None]})
     return out
 
 
 def by_platform(con: sqlite3.Connection, start: str, end: str) -> list[dict]:
-    rows = {r["platform"]: r for r in con.execute(
-        "SELECT platform, COUNT(DISTINCT user_id) AS users,"
-        " COUNT(DISTINCT CASE WHEN kind = 'play' THEN user_id END) AS listeners,"
-        " SUM(kind = 'play') AS plays FROM events WHERE day BETWEEN ? AND ? GROUP BY platform", (start, end))}
-    keys = ["windows", "ios"] + sorted(k for k in rows if k not in ("windows", "ios"))
-    out = []
-    for k in keys:
-        r = rows.get(k)
-        out.append({"key": k, "users": r["users"] if r else 0, "listeners": r["listeners"] if r else 0,
-                    "plays": r["plays"] if r else 0})
-    return out
+    """Кто открывал на платформе (события + устройства, заходившие за период) и сколько из них слушали."""
+    lo, hi = _span(start, end)
+    users: dict = defaultdict(set)
+    for r in con.execute("SELECT DISTINCT platform, user_id FROM events WHERE day BETWEEN ? AND ?", (start, end)):
+        users[r[0]].add(r[1])
+    for r in con.execute("SELECT DISTINCT platform, user_id FROM sessions WHERE last_seen_at >= ? AND last_seen_at < ?",
+                         (lo, hi)):
+        users[r[0]].add(r[1])
+    # у прослушиваний из синка платформы нет: слушатель засчитан платформам, где он открывал Sonar за период
+    heard = {r[0] for r in con.execute("SELECT DISTINCT user_id FROM plays WHERE played_at >= ? AND played_at < ?", (lo, hi))}
+    keys = ["windows", "ios"] + sorted(k for k in users if k not in ("windows", "ios"))
+    return [{"key": k, "users": len(users.get(k, ())), "listeners": len(users.get(k, set()) & heard)} for k in keys]
 
 
 def series(con: sqlite3.Connection, start: str, end: str) -> list[dict]:
-    """По дням: открыли, слушали, треков, регистраций, новых подписок. Пустые дни — нули."""
+    """По дням: открыли, слушали, треков, регистраций, новых подписок. Пустые дни — нули. «Открыли» — без снимков
+    последнего захода (`_seen(live=False)`), иначе последний день выглядит скачком."""
     days = days_between(start, end)
     out = {d: {"day": d, "openers": 0, "listeners": 0, "plays": 0, "registrations": 0, "subs": 0} for d in days}
-    for r in con.execute(
-            "SELECT day, COUNT(DISTINCT user_id) AS o, COUNT(DISTINCT CASE WHEN kind = 'play' THEN user_id END) AS l,"
-            " SUM(kind = 'play') AS p FROM events WHERE day BETWEEN ? AND ? GROUP BY day", (start, end)):
-        out[r["day"]].update(openers=r["o"], listeners=r["l"], plays=r["p"] or 0)
-    lo, hi = day_start_ms(start), day_start_ms(shift(end, 1))
+    seen: dict = defaultdict(set)
+    heard: dict = defaultdict(set)
+    for d, u in _seen(con, start, end, live=False):
+        seen[d].add(u)
+    for d, u in _listeners(con, start, end):
+        heard[d].add(u)
+    for d in days:
+        out[d]["openers"] = len(seen[d])
+        out[d]["listeners"] = len(heard[d])
+    z = _zone_key()
+    for r in _per_hour(con, start, end):
+        d = _hour_day(r["h"], z)
+        if d in out:
+            out[d]["plays"] += r["n"]
+    lo, hi = _span(start, end)
     # Регистраций и подписок — единицы в день, день по местному поясу считаем здесь (SQLite не знает переходов на летнее время).
     for r in con.execute("SELECT created_at FROM users WHERE created_at >= ? AND created_at < ?", (lo, hi)):
         d = day_of(r["created_at"])
@@ -106,17 +183,96 @@ def series(con: sqlite3.Connection, start: str, end: str) -> list[dict]:
 
 
 def top_tracks(con: sqlite3.Connection, start: str, end: str, n: int = 10) -> list[dict]:
-    return [dict(r) for r in con.execute(
-        "SELECT ref, MAX(title) AS title, MAX(artist) AS artist, service, COUNT(DISTINCT user_id) AS users, COUNT(*) AS plays"
-        " FROM events WHERE kind = 'play' AND day BETWEEN ? AND ? GROUP BY ref ORDER BY users DESC, plays DESC LIMIT ?",
-        (start, end, n))]
+    acc: dict[str, dict] = {}
+    for r in _per_ref(con, start, end):
+        a = acc.setdefault(r["ref"], {"ref": r["ref"], "title": None, "artist": None, "service": service_of(r["ref"]),
+                                      "users": set(), "plays": 0})
+        a["users"].add(r["user_id"])
+        a["plays"] += r["n"]
+        a["artist"] = a["artist"] or r["artist"] or None
+    rows = sorted(acc.values(), key=lambda a: (-len(a["users"]), -a["plays"], a["ref"]))[:n]
+    names = track_titles(con, [a["ref"] for a in rows], {a["ref"]: a["users"] for a in rows})
+    for a in rows:
+        a["users"] = len(a["users"])
+        title, artist = names.get(a["ref"], (None, None))
+        a["title"] = title or a["ref"]
+        a["artist"] = a["artist"] or artist
+    return rows
 
 
 def top_artists(con: sqlite3.Connection, start: str, end: str, n: int = 10) -> list[dict]:
-    return [dict(r) for r in con.execute(
-        "SELECT MAX(artist) AS artist, COUNT(DISTINCT user_id) AS users, COUNT(*) AS plays FROM events"
-        " WHERE kind = 'play' AND day BETWEEN ? AND ? AND artist IS NOT NULL GROUP BY lower(artist)"
-        " ORDER BY users DESC, plays DESC LIMIT ?", (start, end, n))]
+    acc: dict[str, dict] = {}
+    for r in con.execute("SELECT MAX(artist) AS artist, user_id, COUNT(*) AS n FROM plays WHERE played_at >= ?"
+                         " AND played_at < ? AND artist != '' GROUP BY lower(artist), user_id", _span(start, end)):
+        name = r["artist"].strip()
+        a = acc.setdefault(name.lower(), {"artist": name, "users": set(), "plays": 0})
+        a["users"].add(r["user_id"])
+        a["plays"] += r["n"]
+    rows = sorted(acc.values(), key=lambda a: (-len(a["users"]), -a["plays"], a["artist"].lower()))[:n]
+    return [{"artist": a["artist"], "users": len(a["users"]), "plays": a["plays"]} for a in rows]
+
+
+def heatmap(con: sqlite3.Connection, start: str, end: str) -> list[list[int]]:
+    """Прослушивания по дням недели (0 = пн) и часам в поясе админки — 7 × 24."""
+    grid = [[0] * 24 for _ in range(7)]
+    zone = tz()
+    for r in _per_hour(con, start, end):
+        t = datetime.fromtimestamp(r["h"] * HOUR_MS / 1000, zone)
+        grid[t.weekday()][t.hour] += r["n"]
+    return grid
+
+
+def _privacy(con: sqlite3.Connection, user_id: str, key: str) -> str:
+    r = con.execute("SELECT value_json FROM sync_rows WHERE user_id = ? AND type = 'setting' AND key = ?",
+                    (user_id, key)).fetchone()
+    try:
+        v = json.loads(r["value_json"]) if r and r["value_json"] else None
+    except ValueError:
+        v = None
+    return v if isinstance(v, str) else "everyone"
+
+
+def now_listening(con: sqlite3.Connection, now: int | None = None, owner: bool = True) -> list[dict]:
+    """Кто играет прямо сейчас (свежий снимок плеера). Скрывший «Сейчас играет» от всех — без имени и трека;
+    помощнику (`owner=False`) — так же и «только друзьям»."""
+    now = now or now_ms()
+    out = []
+    for r in con.execute(
+            "SELECT p.user_id, p.state_json, p.heartbeat_at, u.username FROM player_state p JOIN users u ON u.id = p.user_id"
+            " WHERE p.is_playing = 1 AND p.heartbeat_at >= ? ORDER BY p.heartbeat_at DESC LIMIT 50", (now - LIVE_MS,)):
+        seen_by = _privacy(con, r["user_id"], "privacy.now_playing")
+        if seen_by == "nobody" or (not owner and seen_by != "everyone"):
+            out.append({"user_id": None, "username": None, "title": None, "artist": None, "ref": None, "hidden": True})
+            continue
+        try:
+            st = json.loads(r["state_json"] or "{}")
+        except ValueError:
+            st = {}
+        meta = st.get("track") if isinstance(st.get("track"), dict) else {}
+        ref = st.get("ref") if isinstance(st.get("ref"), str) else None
+        out.append({"user_id": r["user_id"], "username": r["username"], "ref": ref, "hidden": False,
+                    "title": str(meta.get("title") or "")[:300] or ref, "artist": str(meta.get("artist") or "")[:300] or None})
+    return out
+
+
+def versions(con: sqlite3.Connection, now: int | None = None, days: int = 30) -> list[dict]:
+    """Платформа и версия по устройствам, заходившим за 30 дней: видно, все ли обновились после выпуска."""
+    now = now or now_ms()
+    rows = [dict(r) for r in con.execute(
+        "SELECT platform, COALESCE(app_version, '') AS version, COUNT(DISTINCT user_id) AS users FROM sessions"
+        " WHERE last_seen_at >= ? GROUP BY platform, version", (now - days * DAY_MS,))]
+
+    def ver(v: str) -> tuple:   # «0.3.12» новее «0.3.9»
+        return tuple(int(x) if x.isdigit() else -1 for x in v.split("."))
+    return sorted(rows, key=lambda r: (r["platform"], -r["users"], tuple(-x for x in ver(r["version"]))))
+
+
+def connected_services(con: sqlite3.Connection) -> list[dict]:
+    """Сколько человек подключили сервис (по сохранённым входам, сами входы не читаем)."""
+    rows = {r["service"]: r["n"] for r in con.execute(
+        "SELECT service, COUNT(DISTINCT user_id) AS n FROM service_accounts GROUP BY service")}
+    keys = [k for k in SERVICE_ORDER if k != "local"] + sorted(k for k in rows if k not in SERVICE_ORDER)
+    return [{"key": k, "users": rows.get(k, 0)} for k in keys if k in rows or k in SERVICE_ORDER]
 
 
 # ---- динамика: к прошлому периоду, темп, ближайший рубеж ----
@@ -132,8 +288,9 @@ def pct(now: float, before: float) -> int | None:
 def compare(con: sqlite3.Connection, start: str, end: str) -> dict:
     """Этот период против прошлого такой же длины (сразу перед ним)."""
     n = len(days_between(start, end))
-    prev = summary(con, shift(start, -n), shift(start, -1))
-    cur = summary(con, start, end)
+    # без снимков последнего захода: в прошлом периоде их нет, сравнение показало бы рост, которого не было
+    prev = summary(con, shift(start, -n), shift(start, -1), live=False)
+    cur = summary(con, start, end, live=False)
     rows = [(k, cur[k], prev[k], pct(cur[k] or 0, prev[k] or 0))
             for k in ("openers", "listeners", "plays", "per_listener", "registrations")]
     return {"prev_start": shift(start, -n), "prev_end": shift(start, -1),
@@ -170,7 +327,7 @@ def milestone(con: sqlite3.Connection, start: str, end: str, now: int | None = N
     if target is None:
         return None
     prev = max([0] + [m for m in MILESTONES if m <= total])
-    regs = summary(con, start, end)["registrations"]
+    regs = _registrations(con, start, end)
     per_day = regs / len(days_between(start, end))
     days = None if per_day <= 0 else -(-(target - total) // per_day)
     return {"total": total, "target": target, "per_day": round(per_day, 2),
@@ -257,7 +414,7 @@ def forecast(con: sqlite3.Connection, now: int | None = None, horizon_days: int 
             "revenue": round(paying * avg) if avg else None}
 
 
-def build(con: sqlite3.Connection, start: str, end: str, now: int | None = None) -> dict:
+def build(con: sqlite3.Connection, start: str, end: str, now: int | None = None, owner: bool = True) -> dict:
     now = now or now_ms()
     day = today(now)
     series_ = series(con, start, end)
@@ -270,4 +427,6 @@ def build(con: sqlite3.Connection, start: str, end: str, now: int | None = None)
             "compare": compare(con, start, end), "milestone": milestone(con, start, end, now),
             # сегодняшний день ещё идёт — в темп не берём, иначе он тянет среднее и тренд вниз
             "pace": {k: pace(series_[:-1] if end == day else series_, k) for k in ("openers", "listeners", "plays")},
-            "has_events": con.execute("SELECT 1 FROM events LIMIT 1").fetchone() is not None}
+            "now_listening": now_listening(con, now, owner), "versions": versions(con, now),
+            "connected": connected_services(con), "heatmap": heatmap(con, start, end),
+            "period_artists": top_artists(con, start, end)}

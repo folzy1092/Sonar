@@ -63,3 +63,25 @@ def bars(series: list[dict], key: str, name: str, h: int = 96) -> Markup:
                    f' height="{bh:.1f}" rx="2"><title>{_label(d["day"])} · {escape(name)}: {d[key]}</title></rect>')
     out.append(f'<text class="axis" x="{w - 4}" y="12" text-anchor="end">шкала до {top}</text></svg>')
     return Markup("".join(out))
+
+
+WEEKDAYS = ["пн", "вт", "ср", "чт", "пт", "сб", "вс"]
+
+
+def heat(grid: list[list[int]]) -> Markup:
+    """Тепловая карта 7 × 24 (дни недели × часы): насыщенность клетки — доля от самой жаркой."""
+    top = max((v for row in grid for v in row), default=0)
+    cell, gap, left, head = 26, 3, 28, 16
+    w, h = left + 24 * (cell + gap), head + 7 * (cell + gap)
+    out = [f'<svg class="chart heat" viewBox="0 0 {w} {h}" role="img" aria-label="Прослушивания по дням недели и часам">']
+    for hour in range(0, 24, 3):
+        out.append(f'<text class="axis" x="{left + hour * (cell + gap) + cell / 2:.1f}" y="11" text-anchor="middle">{hour:02d}</text>')
+    for d, row in enumerate(grid):
+        y = head + d * (cell + gap)
+        out.append(f'<text class="axis" x="{left - 6}" y="{y + cell / 2 + 4:.1f}" text-anchor="end">{WEEKDAYS[d]}</text>')
+        for hour, v in enumerate(row):
+            alpha = 0 if not top or not v else 0.15 + 0.85 * v / top
+            out.append(f'<rect class="cell" x="{left + hour * (cell + gap)}" y="{y}" width="{cell}" height="{cell}" rx="4"'
+                       f' style="fill-opacity: {alpha:.2f}"><title>{WEEKDAYS[d]}, {hour:02d}:00 · треков: {v}</title></rect>')
+    out.append("</svg>")
+    return Markup("".join(out))

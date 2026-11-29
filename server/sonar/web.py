@@ -12,6 +12,7 @@ import argparse
 import asyncio
 import logging
 import os
+import re
 import sqlite3
 import time
 from pathlib import Path
@@ -22,7 +23,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException
 
-from . import api, builds, config, diag
+from . import api, builds, config, diag, shares
 from .accounts import Accounts
 from .admin import prefs
 from .admin.auth import FACTORY_LOGIN, AdminAuth
@@ -59,6 +60,22 @@ def _cache_control(path: str, media_type: str | None) -> str:
     return NO_CACHE if (media_type or "").startswith("text/html") else ASSET_CACHE
 
 
+# короткая ссылка «Поделиться»: /t/<код>, /en/t/<код> (shares.py)
+SHORT_PATH = re.compile(r"^/(?:(en|uk|es|de|pl)/)?t/([0-9A-Za-z]{7})/?$")
+
+
+def _short_page(request: Request, directory: Path, lang: str, code: str) -> Response:
+    """Страница трека сайта с Open Graph этого трека; нет такой ссылки — 404 сайта."""
+    data = shares.get(request.app.state.con, code)
+    page = directory / ("t" if lang == "ru" else f"{lang}/t") / "index.html"
+    if data is None or not page.is_file():
+        missing = directory / ("404.html" if lang == "ru" else f"{lang}/404.html")
+        body = missing.read_text("utf-8") if missing.is_file() else "Not found"
+        return HTMLResponse(body, status_code=404, headers={"Cache-Control": NO_CACHE})
+    html = shares.page(page.read_text("utf-8"), data, code, lang)
+    return HTMLResponse(html, headers={"Cache-Control": NO_CACHE})
+
+
 def install_site(app: FastAPI, directory: Path) -> None:
     """Сайт из корня: www → без www, неизвестный приложению GET — файл сайта (или его 404.html).
 
@@ -77,6 +94,9 @@ def install_site(app: FastAPI, directory: Path) -> None:
         if mine and host.startswith("www."):
             query = f"?{request.url.query}" if request.url.query else ""
             return RedirectResponse(f"https://{host.removeprefix('www.')}{path}{query}", status_code=301)
+        short = SHORT_PATH.match(path) if mine else None
+        if short:
+            return _short_page(request, directory, short.group(1) or "ru", short.group(2))
         response = await call_next(request)
         if not mine or response.status_code != 404:
             return response

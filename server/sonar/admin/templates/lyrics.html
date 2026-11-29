@@ -1,0 +1,84 @@
+{% extends "base.html" %}
+{% block title %}Тексты{% endblock %}
+{% block main %}
+<div class="head">
+  <div><h1>Тексты</h1><p>Свой текст на трек увидят все (или только ты), клиенты спрашивают его раньше lrclib и Genius</p></div>
+  <form class="row" method="get" action="{{ BASE }}/lyrics/go">
+    <input type="text" name="ref" placeholder="sc:123 или ym:456" aria-label="Ссылка на трек" maxlength="200">
+    <button class="btn">Открыть трек</button>
+  </form>
+</div>
+<nav class="seg" aria-label="Раздел">
+  {% for k, name in tabs.items() %}<a href="{{ BASE }}/lyrics?tab={{ k }}" class="{{ 'on' if tab == k }}">{{ name }}</a>{% endfor %}
+</nav>
+
+{% if tab == 'popular' %}
+<div class="panel gap-top">
+  <div class="row between">
+    <h2>Популярное без своего текста</h2>
+    <nav class="seg" aria-label="Период">
+      <a href="{{ BASE }}/lyrics?tab=popular&days=7" class="{{ 'on' if days == 7 }}">7 дней</a>
+      <a href="{{ BASE }}/lyrics?tab=popular&days=30" class="{{ 'on' if days == 30 }}">30 дней</a>
+    </nav>
+  </div>
+  {% if rows %}
+  <div class="table-wrap"><table>
+    <thead><tr><th>Трек</th><th class="n">людей</th><th class="n">раз</th><th>Текст</th><th></th></tr></thead>
+    <tbody>{% for r in rows %}<tr>
+      <td>{{ r.title }}{% if r.artist %}<br><span class="muted">{{ r.artist }}</span>{% endif %}</td>
+      <td class="n">{{ r.users | num }}</td><td class="n">{{ r.plays | num }}</td>
+      <td>{% if r.lyrics == 'miss' %}<span class="tag bad">не нашёлся</span>{% else %}<span class="muted">неизвестно</span>{% endif %}</td>
+      <td><a class="btn" href="{{ BASE }}/lyrics/{{ r.ref | urlencode }}">Добавить текст</a></td>
+    </tr>{% endfor %}</tbody>
+  </table></div>
+  {% else %}<div class="empty">За {{ days }} дней никто не слушал треков без своего текста</div>{% endif %}
+  <p class="note">По прослушиваниям всех пользователей. «Не нашёлся» — клиент искал и не нашёл (промахи приходят в <span class="mono">POST /lyrics/misses</span>)</p>
+</div>
+
+{% elif tab in ('misses', 'ignored') %}
+<div class="panel gap-top">
+  <h2>{{ tabs[tab] }} · {{ total | num }}</h2>
+  {% if rows %}
+  <div class="table-wrap"><table>
+    <thead><tr><th>Трек</th><th class="n">промахов</th><th>Последний</th><th></th></tr></thead>
+    <tbody>{% for r in rows %}<tr>
+      <td>{{ r.title or r.ref }}{% if r.artist %}<br><span class="muted">{{ r.artist }}</span>{% endif %}</td>
+      <td class="n">{{ r.count | num }}</td><td class="num">{{ r.last_at | dt }}</td>
+      <td class="row">
+        <a class="btn" href="{{ BASE }}/lyrics/{{ r.ref | urlencode }}">Текст</a>
+        <form class="inline" method="post" action="{{ BASE }}/lyrics/miss/{{ 'unignore' if tab == 'ignored' else 'ignore' }}">
+          <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="ref" value="{{ r.ref }}"><input type="hidden" name="back" value="{{ tab }}">
+          <button class="btn ghost">{{ 'Вернуть' if tab == 'ignored' else 'Игнорировать' }}</button>
+        </form>
+      </td>
+    </tr>{% endfor %}</tbody>
+  </table></div>
+  {% if pages > 1 %}
+  <div class="pager">
+    {% if page > 1 %}<a class="btn" href="{{ BASE }}/lyrics?tab={{ tab }}&page={{ page - 1 }}">Назад</a>{% endif %}
+    <span class="num">{{ page }} из {{ pages }}</span>
+    {% if page < pages %}<a class="btn" href="{{ BASE }}/lyrics?tab={{ tab }}&page={{ page + 1 }}">Дальше</a>{% endif %}
+  </div>
+  {% endif %}
+  {% else %}<div class="empty">{{ 'Ничего не игнорируется' if tab == 'ignored' else 'Клиенты пока не присылали промахов' }}</div>{% endif %}
+</div>
+
+{% else %}
+<form method="post" action="{{ BASE }}/lyrics/rules" class="panel gap-top stack">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <h2>Словарь и перезаливщики</h2>
+  <div class="field">
+    <label for="dash_artists">Словарь «артист-трек»</label>
+    <textarea id="dash_artists" name="dash_artists" maxlength="5000">{{ rules.dash_artists | join('\n') }}</textarea>
+    <span class="hint">Имена, у которых «артист-трек» без пробелов режется по дефису. Через запятую или с новой строки</span>
+  </div>
+  <div class="field">
+    <label for="reuploaders">Перезаливщики</label>
+    <textarea id="reuploaders" name="reuploaders" maxlength="5000">{{ rules.reuploaders | join('\n') }}</textarea>
+    <span class="hint">Ники залививших, у которых исполнитель всегда не настоящий: разбор «артист - трек» идёт первым</span>
+  </div>
+  <p class="note">Ручных пар «это перезалив» — {{ rules.pairs | length }}, инструменталов — {{ rules.ignore | length }}; правятся в карточке трека. Клиенты читают правила из <span class="mono">GET /lyrics/rules</span></p>
+  <div><button class="btn primary">Сохранить</button></div>
+</form>
+{% endif %}
+{% endblock %}

@@ -23,7 +23,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
 
-from .. import bans, builds, staff, subs
+from .. import bans, builds, lyrics, staff, subs
 from ..events import tz
 from . import charts, dashboard, prefs, users
 from .auth import PASSWORD_MIN, AdminAuth, AuthError, Session
@@ -43,6 +43,10 @@ SERVICE_NAMES = {"soundcloud": "SoundCloud", "yandex": "Яндекс Музык�
                  "spotify": "Spotify", "local": "Локальные файлы", None: "Без сервиса"}
 PLATFORM_NAMES = {"windows": "Windows", "ios": "iPhone", "android": "Android", "other": "Другое"}
 MESSAGES = {
+    "lyrics_saved": "Текст сохранён — клиенты возьмут его при следующем открытии трека (у кого текст уже в кэше — в течение нескольких часов)",
+    "lyrics_removed": "Свой текст снят — трек снова ищет текст как обычно", "lyrics_rules": "Правила сохранены",
+    "bad_ref": "Ссылка на трек — вида sc:123 или ym:456",
+    "no_self": "Не нашёл твой аккаунт Sonar — «только себе» недоступно",
     "bad": "Неверный логин или пароль", "too_many": "Слишком много попыток. Подожди 15 минут",
     "csrf": "Форма устарела — открой страницу заново", "bad_old": "Текущий пароль неверный",
     "mismatch": "Новые пароли не совпадают", "short": f"Новый пароль — от {PASSWORD_MIN} символов",
@@ -82,7 +86,8 @@ ACTIONS = {"login": "Вход в админку", "password": "Смена пар
            "publish_build": "Выпуск сборки", "revoke_build": "Отзыв сборки", "restore_build": "Возврат сборки",
            "reset_admin_password": "Сброс пароля админки из бота", "ban_expired": "Срок бана вышел",
            "report_block": "Закрыты обращения", "report_unblock": "Открыты обращения", "update_site": "Обновление сайта", "update_server": "Обновление сервера", "restart_server": "Перезапуск сервера", "restart_bot": "Перезапуск бота", "restart_api": "Перезапуск API",
-           "grant_staff": "Выданы права", "revoke_staff": "Забраны права"}
+           "grant_staff": "Выданы права", "revoke_staff": "Забраны права",
+           "lyrics_set": "Свой текст на трек", "lyrics_removed": "Снят свой текст", "lyrics_rules": "Правила текстов"}
 PERIODS = {"today": 1, "7": 7, "30": 30, "90": 90}
 PAGE_MAX = 1_000_000  # дальше страниц всё равно нет, а огромный OFFSET роняет SQLite
 
@@ -412,12 +417,12 @@ async def dashboard_page(request: Request):
     if not isinstance(s, Session):
         return s
     key, start, end = _period(request)
-    d = dashboard.build(_state(request).con, start, end)
+    d = dashboard.build(_state(request).con, start, end, owner=staff.OWNER in _perms(request, s))
     return _page(request, "dashboard.html", s, d=d, period=key, nav="dash",
                  main_chart=charts.lines(d["series"], [("openers", "открыли", "muted"), ("listeners", "слушали", "accent")]),
                  plays_chart=charts.bars(d["series"], "plays", "треков"),
                  regs_chart=charts.bars(d["series"], "registrations", "регистраций"),
-                 subs_chart=charts.bars(d["series"], "subs", "подписок"))
+                 subs_chart=charts.bars(d["series"], "subs", "подписок"), heat_chart=charts.heat(d["heatmap"]))
 
 
 # ---- пользователи ----
@@ -446,7 +451,7 @@ async def user_page(request: Request, user_id: str):
     c = users.card(_state(request).con, user_id)
     if c is None:
         return _page(request, "404.html", s, status=404, nav="users")
-    return _page(request, "user.html", s, c=c, nav="users")
+    return _page(request, "user.html", s, c=c, nav="users", tracks=lyrics.user_tracks(_state(request).con, user_id, 20))
 
 
 # Действия в карточке пользователя, доступные помощнику с правом moderation; остальные (логин, подписка) — владельцу.
@@ -755,3 +760,181 @@ async def access_revoke(request: Request):
     except staff.StaffError as err:
         return _go("/access", e=err.code)
     return _go("/access", m="staff_revoked")
+
+
+# ---- тексты (PACK_1 §5) ----
+
+LYRICS_BODY_MAX = lyrics.MAX_BYTES * 2 + 64 * 1024   # текст + файл + поля формы
+LYRICS_TABS = {"popular": "Популярное без текста", "misses": "Треки без текста", "ignored": "Игнорируемые",
+               "rules": "Словарь и перезаливщики"}
+
+
+def _self_user(request: Request, s: Session) -> str | None:
+    """Аккаунт Sonar того, кто в админке: у помощника — его, у владельца — по Telegram из настроек (`SONAR_OWNER_TG_ID`)."""
+    if s.admin.user_id:
+        return s.admin.user_id
+    st = _state(request)
+    if st.settings.owner_tg_id:   # по логину не ищем: регистрация открыта, «folzy» может оказаться кто угодно
+        r = st.con.execute("SELECT id FROM users WHERE tg_id = ?", (st.settings.owner_tg_id,)).fetchone()
+        if r:
+            return r["id"]
+    return None
+
+
+@router.get("/lyrics", response_class=HTMLResponse)
+async def lyrics_page(request: Request):
+    s = _guard(request)
+    if not isinstance(s, Session):
+        return s
+    con = _state(request).con
+    qp = request.query_params
+    tab = qp.get("tab", "popular") if qp.get("tab", "popular") in LYRICS_TABS else "popular"
+    days = 30 if qp.get("days") == "30" else 7
+    page = _int(qp.get("page", "1"))
+    ctx = {"tab": tab, "tabs": LYRICS_TABS, "days": days, "page": page, "pages": 1, "rows": [], "total": 0}
+    if tab == "popular":
+        ctx["rows"] = lyrics.popular(con, days)
+    elif tab in ("misses", "ignored"):
+        rows, total = lyrics.misses(con, ignored=tab == "ignored", page=page, per=25 if tab == "misses" else 10)
+        ctx.update(rows=rows, total=total, pages=max(1, -(-total // (25 if tab == "misses" else 10))))
+    else:
+        ctx["rules"] = lyrics.rules(con)
+    return _page(request, "lyrics.html", s, nav="lyrics", **ctx)
+
+
+@router.post("/lyrics/rules")
+async def lyrics_rules_submit(request: Request):
+    s = _guard(request)
+    if not isinstance(s, Session):
+        return s
+    form = await _form(request)
+    if not _csrf_ok(s, form):
+        return _go("/lyrics", tab="rules", e="csrf")
+    con = _state(request).con
+    r = lyrics.rules(con)
+    r["dash_artists"] = lyrics.split_names(form.get("dash_artists", ""))
+    r["reuploaders"] = lyrics.split_names(form.get("reuploaders", ""))
+    lyrics.save_rules(con, r)
+    users.audit(con, s.admin.login, "lyrics_rules", None, dash=len(r["dash_artists"]), reuploaders=len(r["reuploaders"]))
+    return _go("/lyrics", tab="rules", m="lyrics_rules")
+
+
+@router.post("/lyrics/miss/{action}")
+async def lyrics_miss_action(request: Request, action: str):
+    s = _guard(request)
+    if not isinstance(s, Session):
+        return s
+    form = await _form(request)
+    back = form.get("back", "misses") if form.get("back") in LYRICS_TABS else "misses"
+    if not _csrf_ok(s, form):
+        return _go("/lyrics", tab=back, e="csrf")
+    if action not in ("ignore", "unignore", "forget"):
+        return _go("/lyrics", tab=back)
+    con = _state(request).con
+    ref = form.get("ref", "")
+    if action == "forget":
+        con.execute("DELETE FROM lyrics_misses WHERE ref = ?", (ref,))
+    else:
+        lyrics.set_ignored(con, ref, action == "ignore")
+    return _go("/lyrics", tab=back)
+
+
+def _lyrics_card(request: Request, s: Session, ref: str, status: int = 200, **ctx) -> HTMLResponse:
+    con = _state(request).con
+    title, artist = lyrics.meta(con, ref)
+    r = lyrics.rules(con)
+    return _page(request, "lyrics_track.html", s, status=status, nav="lyrics", ref=ref, title=title, artist=artist,
+                 overrides=lyrics.overrides(con, ref), self_id=_self_user(request, s), pair=r["pairs"].get(ref),
+                 instrumental=ref in r["ignore"], miss=con.execute("SELECT * FROM lyrics_misses WHERE ref = ?", (ref,)).fetchone(),
+                 **ctx)
+
+
+@router.get("/lyrics/go")
+async def lyrics_go(request: Request):
+    s = _guard(request)
+    if not isinstance(s, Session):
+        return s
+    ref = request.query_params.get("ref", "").strip()
+    return _go("/lyrics/" + ref) if lyrics.valid_ref(ref) else _go("/lyrics", e="bad_ref")
+
+
+@router.get("/lyrics/{ref}", response_class=HTMLResponse)
+async def lyrics_track(request: Request, ref: str):
+    s = _guard(request)
+    if not isinstance(s, Session):
+        return s
+    if not lyrics.valid_ref(ref):
+        return _page(request, "404.html", s, status=404, nav="lyrics")
+    return _lyrics_card(request, s, ref)
+
+
+@router.post("/lyrics/{ref}", response_class=HTMLResponse)
+async def lyrics_track_submit(request: Request, ref: str):
+    """Предпросмотр или сохранение: вставленный текст, файл .lrc/.txt или ID на lrclib; кому — всем или себе."""
+    s = _guard(request)
+    if not isinstance(s, Session):
+        return s
+    if not lyrics.valid_ref(ref):
+        return _page(request, "404.html", s, status=404, nav="lyrics")
+    # файл Starlette пишет на диск целиком ещё до нашей проверки — огромное тело отбиваем по заголовку
+    if int(request.headers.get("content-length") or 0) > LYRICS_BODY_MAX:
+        return _lyrics_card(request, s, ref, status=413, error="Файл больше 256 КБ")
+    raw = await request.form()
+    form = {k: v for k, v in raw.items() if isinstance(v, str)}
+    if not _csrf_ok(s, form):
+        return _go("/lyrics/" + ref, e="csrf")
+    con = _state(request).con
+    scope = "self" if form.get("scope") == "self" else "all"
+    # источник после предпросмотра файла или lrclib едет скрытым полем, иначе при сохранении стал бы «paste»
+    kept = form.get("source", "")
+    text, source = form.get("text", ""), kept if kept in ("paste", "file") or kept.startswith("lrclib:") else "paste"
+    try:
+        upload = raw.get("file")
+        if upload is not None and not isinstance(upload, str) and getattr(upload, "filename", ""):
+            data = await upload.read(lyrics.MAX_BYTES + 1)
+            text, source = lyrics.read_upload(data, upload.filename), "file"
+        elif form.get("lrclib_id", "").strip():
+            lid = form["lrclib_id"].strip()
+            text, source = await lyrics.fetch_lrclib(lid), f"lrclib:{lid}"
+        text = lyrics.clean_text(text)
+    except lyrics.LyricsError as err:
+        return _lyrics_card(request, s, ref, status=400, error=str(err), draft=text, scope=scope)
+    parsed = lyrics.parse(text)
+    if form.get("action") != "save" or parsed.errors:
+        return _lyrics_card(request, s, ref, status=400 if parsed.errors else 200, preview=parsed, draft=text,
+                            scope=scope, source=source)
+    who = _self_user(request, s) if scope == "self" else "all"
+    if who is None:
+        return _go("/lyrics/" + ref, e="no_self")
+    lyrics.set_override(con, ref, who, text, source, s.admin.login)
+    users.audit(con, s.admin.login, "lyrics_set", ref, scope=scope, source=source, synced=parsed.synced)
+    return _go("/lyrics/" + ref, m="lyrics_saved")
+
+
+@router.post("/lyrics/{ref}/{action}")
+async def lyrics_track_action(request: Request, ref: str, action: str):
+    s = _guard(request)
+    if not isinstance(s, Session):
+        return s
+    form = await _form(request)
+    if not lyrics.valid_ref(ref):
+        return _go("/lyrics", e="bad_ref")
+    if not _csrf_ok(s, form):
+        return _go("/lyrics/" + ref, e="csrf")
+    con = _state(request).con
+    if action == "remove":
+        scope = form.get("scope", "all")
+        if scope != "all" and scope != _self_user(request, s):
+            return _go("/lyrics/" + ref)   # чужой «только себе» снимает только он сам
+        if lyrics.remove_override(con, ref, scope):
+            users.audit(con, s.admin.login, "lyrics_removed", ref, scope="all" if scope == "all" else "self")
+        return _go("/lyrics/" + ref, m="lyrics_removed")
+    if action == "pair":
+        lyrics.set_pair(con, ref, form.get("artist", ""), form.get("title", ""))
+        users.audit(con, s.admin.login, "lyrics_rules", ref, pair=bool(form.get("artist") and form.get("title")))
+        return _go("/lyrics/" + ref, m="lyrics_rules")
+    if action == "instrumental":
+        lyrics.set_instrumental(con, ref, form.get("on") == "1")
+        users.audit(con, s.admin.login, "lyrics_rules", ref, instrumental=form.get("on") == "1")
+        return _go("/lyrics/" + ref, m="lyrics_rules")
+    return _go("/lyrics/" + ref)

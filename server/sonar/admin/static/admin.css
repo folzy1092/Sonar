@@ -100,6 +100,11 @@ section + section { margin-top: 16px; }
 .chart .bar { fill: var(--surface-3); }
 .chart .bar.last { fill: var(--text-2); }
 .chart rect:hover, .chart circle:hover { fill: var(--text); }
+.chart .cell { fill: var(--deep); stroke: var(--border); stroke-width: 1; }
+.chart .cell:hover { fill: var(--deep); fill-opacity: 1 !important; }
+.live-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.live-list li { display: flex; justify-content: space-between; gap: 12px; }
+.live-list small { display: block; color: var(--text-3); }
 
 /* рейтинги со шкалой */
 .rank { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
