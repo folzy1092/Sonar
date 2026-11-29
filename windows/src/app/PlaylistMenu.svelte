@@ -29,6 +29,7 @@
   import type { ExportFormat } from '../lib/export'
   import { saveExport } from '../lib/export-save'
   import { downloads } from '../lib/downloads.svelte'
+  import { pins } from '../lib/pins.svelte'
 
   const W = 260
   let el: HTMLElement | undefined = $state()
@@ -264,6 +265,22 @@
   </button>
 {/snippet}
 
+<!-- «Закрепить в панели» / «Открепить» (PC_POLISH 2.2в) — у Любимых, своих плейлистов и плейлистов сервисов -->
+{#snippet pinEntry(ref: string, toggle: () => void)}
+  {@const on = pins.has(ref)}
+  <button
+    class="item"
+    role="menuitem"
+    onclick={() => {
+      playlistMenu.close()
+      toggle()
+    }}
+  >
+    <Icon name="pin" size={17} filled={on} />
+    <span>{on ? t('Открепить от панели') : t('Закрепить в панели')}</span>
+  </button>
+{/snippet}
+
 {#snippet item(icon: IconName, label: string, fn: () => unknown)}
   <button class="item" role="menuitem" onclick={fn}>
     <Icon name={icon} size={17} />
@@ -311,6 +328,7 @@
           router.go('dupes', 'favorites')
         })}
         {@render item('cloudDown', t('Скачать все Любимые'), () => withFav((list) => downloads.download(list)))}
+        {@render pinEntry('liked', () => pins.toggle({ ref: 'liked', title: '', cover: null }))}
         {@render exportEntry()}
         <hr />
         <button class="item danger" role="menuitem" onclick={clearFav}>
@@ -380,6 +398,7 @@
           <span>{t('Пригласить друга')}</span>
         </button>
         {@render item('cloudDown', t('Скачать плейлист'), () => withOwn((list) => downloads.download(list)))}
+        {@render pinEntry(own.id, () => pins.toggleOwn(own))}
         {@render exportEntry()}
         <hr />
         {@render item(own.hidden ? 'eye' : 'eyeOff', own.hidden ? t('Показать плейлист') : t('Скрыть плейлист'), toggleHidden)}
@@ -437,6 +456,9 @@
           {@render item('share', t('Поделиться'), () => shareService(shareUrl))}
         {/if}
         {@render item('cloudDown', t('Скачать плейлист'), () => withTracks((list) => downloads.download(list)))}
+        {#if pins.canPin(p.ref)}
+          {@render pinEntry(p.ref, () => pins.toggle({ ref: p.ref, title: p.title, cover: p.cover_url }))}
+        {/if}
         {@render exportEntry()}
         {#if webUrl}
           {@const url = webUrl}

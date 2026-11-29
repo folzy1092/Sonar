@@ -9,6 +9,7 @@ import type { NickEffect, NickFont, ProfileColor, ProfileLayout, ProfileLink, Sh
 import type { AppIconId } from './app-icons'
 import type { AnimLike, AnimNav, AnimTrack, CustomStyle, IconStroke, LoadingLook, ProgressLook, TitleStyle } from '../theme/style'
 import type { ArtistPrefs } from './artist-prefs-core'
+import type { PinItem } from '../app/rail-pins'
 
 export type MiniStyle = 'off' | 'full' | 'rounded' | 'hybrid' | 'deck'
 
@@ -135,6 +136,9 @@ export const DEFAULTS = {
   'tabs.style': 'sonar' as 'sonar' | 'default' | 'compact' | 'full' | 'round' | 'floating',
   /** Панель Sonar раскрыта в полку (клик по знаку); только слева и справа. */
   'tabs.expanded': false as boolean,
+  /** Закрепы в боковой панели (PC_POLISH 2.2в, `app/rail-pins.ts`): по порядку, в любом стиле. `null` — ещё не заполняли:
+   *  при первом запуске кладём Любимые и свежие свои плейлисты, дальше — только руками. */
+  'tabs.pins': null as PinItem[] | null,
   /** Панель Sonar стала основной (2026-11-25): один раз переключаем на неё тех, у кого была прежняя. */
   'tabs.sonar_switched': false as boolean,
   /** Плавающая панель вкладок — центр в долях окна (перетаскивается куда угодно). */

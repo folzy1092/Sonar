@@ -115,6 +115,8 @@ export const icons = {
   group: ['M9 7m-4 0a4 4 0 1 0 8 0a4 4 0 1 0 -8 0', 'M3 21v-2a4 4 0 0 1 4 -4h4a4 4 0 0 1 4 4v2', 'M16 3.13a4 4 0 0 1 0 7.75', 'M21 21v-2a4 4 0 0 0 -3 -3.85'],
   crown: ['M12 6l4 6l5 -4l-2 10h-14l-2 -10l5 4z'],
   reply: ['M9 14l-4 -4l4 -4', 'M5 10h11a4 4 0 1 1 0 8h-1'],
+  // закрепы в панели (PC_POLISH 2.2в): Tabler — запасной контур, рисует MingCute
+  pin: ['M15 4.5l-4 4l-4 1.5l-1.5 1.5l7 7l1.5 -1.5l1.5 -4l4 -4', 'M9 15l-4.5 4.5', 'M14.5 4l5.5 5.5'],
 } as const
 
 export type IconName = keyof typeof icons
