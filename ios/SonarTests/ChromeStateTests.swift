@@ -45,10 +45,10 @@ final class TabTapTests: XCTestCase {
         XCTAssertEqual(TabTap.of(.profile, current: .profile, collapsed: false), .toTop)
     }
 
-    func testCollapsedCircleGoesToTopWithoutExpanding() {
+    func testCollapsedCircleOnlyExpands() {
         for tab in Tab.allCases {
-            XCTAssertEqual(TabTap.of(tab, current: tab, collapsed: true), .toTopCollapsed,
-                           "левый круг свёрнутой панели ведёт к началу вкладки, панель не разворачивает")
+            XCTAssertEqual(TabTap.of(tab, current: tab, collapsed: true), .expand,
+                           "левый круг свёрнутой панели только разворачивает её (IOS_COMPACT Э4)")
         }
     }
 }
@@ -72,41 +72,16 @@ final class ChromeExpandTests: XCTestCase {
 }
 
 @MainActor
-final class ChromeHoldTests: XCTestCase {
-    func testScrollToTopKeepsBarCollapsed() {
+final class ChromeNestedTests: XCTestCase {
+    func testNestedScreenIgnoresScroll() {
         let chrome = ChromeState()
-        chrome.scrolled(to: 800)
+        chrome.nested = true
+        chrome.scrolled(to: 500)
+        XCTAssertFalse(chrome.collapsed, "на вложенном экране прокрутка панель не трогает")
+        chrome.nested = false
+        chrome.scrolled(to: 510)
+        XCTAssertFalse(chrome.collapsed, "вернулись в корень — опора с нового места, мелочь не сворачивает")
+        chrome.scrolled(to: 560)
         XCTAssertTrue(chrome.collapsed)
-        chrome.holdCollapsed()
-        for offset in stride(from: CGFloat(700), through: 0, by: -100) { chrome.scrolled(to: offset) }
-        XCTAssertTrue(chrome.collapsed, "экран сам доехал до начала — панель осталась свёрнутой")
-    }
-
-    func testFingerReleasesHold() {
-        let chrome = ChromeState()
-        chrome.scrolled(to: 800)
-        chrome.holdCollapsed()
-        chrome.scrolled(to: 0)
-        chrome.scrolled(to: 10)
-        chrome.scrolled(to: 40)
-        XCTAssertTrue(chrome.collapsed, "палец повёл вниз — панель свёрнута, дальше обычные правила")
-        chrome.scrolled(to: 10)
-        XCTAssertFalse(chrome.collapsed, "вверх больше порога — развернулась")
-    }
-
-    func testPullAtTopExpands() {
-        let chrome = ChromeState()
-        chrome.scrolled(to: 800)
-        chrome.holdCollapsed()
-        chrome.scrolled(to: 0)
-        chrome.scrolled(to: -20)
-        XCTAssertFalse(chrome.collapsed, "потянули за верх — разворачиваем")
-    }
-
-    func testHoldNeedsCollapsedBar() {
-        let chrome = ChromeState()
-        chrome.holdCollapsed()
-        chrome.scrolled(to: 100)
-        XCTAssertTrue(chrome.collapsed, "развёрнутую панель удержание не трогает — обычная прокрутка сворачивает")
     }
 }

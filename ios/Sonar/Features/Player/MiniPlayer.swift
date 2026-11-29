@@ -44,9 +44,10 @@ struct MiniPlayer: View {
     @ViewBuilder
     private var localBody: some View {
         if let track = engine.current {
-            HStack(spacing: compact ? 10 : 12) {
+            // компактный вид (IOS_COMPACT Э4): обложка 40, название 15 semibold, исполнитель 13, ♥ и ⏯ по 40
+            HStack(spacing: compact ? Sp.s2 : 10) {
                 if style.cover != .hidden {
-                    CoverRing(url: track.coverURL, progress: progress, side: compact ? 42 : 48, ring: indicators.contains(.ring),
+                    CoverRing(url: track.coverURL, progress: progress, side: 40, ring: indicators.contains(.ring),
                               round: style.cover == .circle, loading: engine.isLoading)
                         .id(track.ref)
                         .transition(.scale(scale: 0.7).combined(with: .opacity))
@@ -55,7 +56,7 @@ struct MiniPlayer: View {
                 }
                 VStack(alignment: .leading, spacing: 1) {
                     HStack(spacing: 6) {
-                        MarqueeText(text: track.title, font: .system(size: compact ? 16 : 17, weight: .medium), color: Theme.text)
+                        MarqueeText(text: track.title, font: .system(size: 15, weight: .semibold), color: Theme.text)
                         if let parts = engine.ownSoundParts {
                             // в капсуле тесно — без слов «Свой звук», только что отличается (полностью — в плеере)
                             OwnSoundChip(parts: parts, short: true) { showSpeed = true }
@@ -64,10 +65,10 @@ struct MiniPlayer: View {
                     .animation(Motion.spring, value: engine.ownSoundParts)
                     Group {
                         if let next = previewNext {
-                            MarqueeText(text: "Дальше · \(next.title)", font: .system(size: compact ? 14 : 15, weight: .medium), color: Theme.accent)
+                            MarqueeText(text: "\(t("Дальше")) · \(next.title)", font: .system(size: 13, weight: .medium), color: Theme.accent)
                                 .id("next-\(next.ref)")
                         } else {
-                            MarqueeText(text: track.artist, font: .system(size: compact ? 14 : 15), color: Theme.text.opacity(0.7))
+                            MarqueeText(text: track.artist, font: .system(size: 13), color: Theme.textSecondary)
                                 .id("artist")
                         }
                     }
@@ -80,30 +81,30 @@ struct MiniPlayer: View {
                     Button {
                         withAnimation(Motion.spring) { library.toggleLike(track) }
                     } label: {
-                        SonarIcon(.heart, filled: library.isLiked(track), size: 26)
+                        SonarIcon(.heart, filled: library.isLiked(track), size: 22)
                             .foregroundStyle(library.isLiked(track) ? Theme.accent : Theme.text)
                             .scaleEffect(library.isLiked(track) ? 1.06 : 1)
-                            .frame(width: 44, height: 48)
+                            .frame(width: 40, height: 40)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(PressableStyle(scale: 0.82))
                     .transition(.scale(scale: 0.4).combined(with: .opacity))
-                    .accessibilityLabel(library.isLiked(track) ? "Убрать из Любимых" : "В Любимые")
+                    .accessibilityLabel(library.isLiked(track) ? t("Убрать из Любимых") : t("В Любимые"))
                 }
                 Button {
                     engine.toggle()
                 } label: {
-                    SonarIcon(engine.isPlaying ? .pause : .play, filled: true, size: 26)
+                    SonarIcon(engine.isPlaying ? .pause : .play, filled: true, size: 22)
                         .foregroundStyle(Theme.text)
                         .contentTransition(.opacity)
-                        .frame(width: 44, height: 48)
+                        .frame(width: 40, height: 40)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(PressableStyle(scale: 0.82))
-                .accessibilityLabel(engine.isPlaying ? "Пауза" : "Играть")
+                .accessibilityLabel(engine.isPlaying ? t("Пауза") : t("Играть"))
             }
-            .padding(.leading, style.cover == .hidden ? 12 : (compact ? 7 : 9))
-            .padding(.trailing, compact ? 6 : 10)
+            .padding(.leading, style.cover == .hidden ? Sp.s3 : (compact ? 6 : Sp.s2))
+            .padding(.trailing, compact ? Sp.s1 : 6)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(alignment: .leading) {
                 // «Заливка фона»: пройденная часть капсулы светлее
@@ -114,7 +115,7 @@ struct MiniPlayer: View {
                             .frame(width: proxy.size.width * progress)
                             .animation(.linear(duration: 0.25), value: progress)
                     }
-                    .clipShape(RoundedRectangle(cornerRadius: style.corners.radius(height: compact ? 56 : 64), style: .continuous))
+                    .clipShape(RoundedRectangle(cornerRadius: style.corners.radius(height: compact ? BottomChrome.circle : BottomChrome.miniHeight), style: .continuous))
                     .transition(.opacity)
                 }
             }
@@ -124,18 +125,18 @@ struct MiniPlayer: View {
                     GeometryReader { proxy in
                         Capsule()
                             .fill(Theme.accent)
-                            .frame(width: proxy.size.width * progress, height: 2.5)
+                            .frame(width: proxy.size.width * progress, height: 2)
                             .animation(.linear(duration: 0.25), value: progress)
                     }
-                    .frame(height: 2.5)
-                    .padding(.horizontal, compact ? 20 : 28)
-                    .padding(.bottom, 3)
+                    .frame(height: 2)
+                    .padding(.horizontal, compact ? 16 : 20)
+                    .padding(.bottom, 2)
                     .transition(.opacity)
                 }
             }
             .animation(Motion.spring, value: style)
             .offset(x: drag)
-            .clipShape(RoundedRectangle(cornerRadius: style.corners.radius(height: compact ? 56 : 64), style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: style.corners.radius(height: compact ? BottomChrome.circle : BottomChrome.miniHeight), style: .continuous))
             .contentShape(Rectangle())
             .onTapGesture(perform: open)
             .sheet(isPresented: $showSpeed) {
@@ -167,7 +168,7 @@ struct MiniPlayer: View {
 struct CoverRing: View {
     /// Контур кольца: круг или закруглённый квадрат (начало — сверху по центру у круга).
     private var outline: AnyShape {
-        round ? AnyShape(Circle()) : AnyShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        round ? AnyShape(Circle()) : AnyShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
     }
 
     let url: String?
@@ -192,7 +193,7 @@ struct CoverRing: View {
                     .animation(.linear(duration: 0.25), value: progress)
                     .transition(.opacity)
             }
-            CoverImage(url: url, cornerRadius: round ? side : (ring ? 7 : 10))
+            CoverImage(url: url, cornerRadius: round ? side : (ring ? 5 : 8))
                 .padding(ring ? 4.5 : 0)
                 .overlay {
                     if loading {

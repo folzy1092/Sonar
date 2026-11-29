@@ -316,22 +316,23 @@ struct RemoteMiniPlayer: View {
     var body: some View {
         let state = remote.state
         let playing = state?.playing ?? false
-        HStack(spacing: compact ? 10 : 12) {
+        // размеры — как у локального мини-плеера (IOS_COMPACT Э4): обложка 40, 15/13, ⏯ 40
+        HStack(spacing: compact ? Sp.s2 : 10) {
             TimelineView(.periodic(from: .now, by: 1)) { context in
                 CoverRing(url: state?.track?.coverURL, progress: fraction(state, now: context.date),
-                          side: compact ? 42 : 48, loading: !remote.isConnected)
+                          side: 40, loading: !remote.isConnected)
             }
             .id(state?.track?.ref)
             .transition(.scale(scale: 0.7).combined(with: .opacity))
             VStack(alignment: .leading, spacing: 1) {
                 MarqueeText(text: state?.track?.title ?? t("На ПК ничего не играет"),
-                            font: .system(size: compact ? 16 : 17, weight: .medium), color: Theme.text)
+                            font: .system(size: 15, weight: .semibold), color: Theme.text)
                 HStack(spacing: 5) {
-                    SonarIcon(.computer, size: compact ? 12 : 13)
+                    SonarIcon(.computer, size: 12)
                     Text(t("Играет на {name}", ["name": remote.pcName]))
                         .lineLimit(1)
                 }
-                .font(.system(size: compact ? 13 : 14, weight: .medium))
+                .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(Theme.accent)
             }
             .id(state?.track?.ref)
@@ -340,10 +341,10 @@ struct RemoteMiniPlayer: View {
             Button {
                 remote.send(.toggle)
             } label: {
-                SonarIcon(playing ? .pause : .play, filled: true, size: 26)
+                SonarIcon(playing ? .pause : .play, filled: true, size: 22)
                     .foregroundStyle(Theme.text)
                     .contentTransition(.opacity)
-                    .frame(width: 44, height: 48)
+                    .frame(width: 40, height: 40)
                     .contentShape(Rectangle())
             }
             .buttonStyle(PressableStyle(scale: 0.82))

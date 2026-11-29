@@ -117,7 +117,8 @@ enum TabBarStyle: String, CaseIterable, Identifiable, Sendable {
     /// Подписи под значками.
     var showsTitles: Bool { fullWidth }
 
-    var barHeight: Double { self == .compact ? 56 : 64 }
+    /// Компактный вид (IOS_COMPACT Э4): таб-бар 52 во всех стилях.
+    var barHeight: Double { 52 }
 
     /// Ширина панели в развёрнутом виде при ширине экрана `width` и боковом отступе `gutter`.
     func barWidth(screen width: Double, gutter: Double, tabs: Int) -> Double {

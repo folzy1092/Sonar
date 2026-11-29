@@ -95,7 +95,7 @@ struct MiniPlayerSettingsView: View {
                 .background(Theme.raised.opacity(0.6), in: RoundedRectangle(cornerRadius: 26, style: .continuous))
             }
             .padding(.horizontal, Theme.gutter)
-            .padding(.bottom, 170)
+            .padding(.bottom, BottomChrome.rootListInset)
         }
         .scrollIndicators(.hidden)
         .pageBackground()

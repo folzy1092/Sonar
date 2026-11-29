@@ -87,7 +87,7 @@ struct SmartPlaylistScreen: View {
                     .padding(.top, 22)
             }
             .padding(.horizontal, Theme.gutter)
-            .padding(.bottom, 170)
+            .padding(.bottom, BottomChrome.nestedListInset)
         }
         .scrollIndicators(.hidden)
         .scrollDismissesKeyboard(.immediately)
