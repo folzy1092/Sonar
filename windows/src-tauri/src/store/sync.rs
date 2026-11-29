@@ -39,6 +39,9 @@ const LOCAL_SETTINGS: &[&str] = &[
   "audio.space",
   "obs.token",
   "lyrics.view",
+  // память колокольчика «Новинки»: у каждого устройства своя лента и свои тосты
+  "notify.releases_seen",
+  "notify.releases_toasted",
 ];
 const LOCAL_PREFIXES: &[&str] = &["system.", "update.", "storage.", "sync.", "remote."];
 

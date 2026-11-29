@@ -4,10 +4,17 @@
 `everyone`, как в SETTINGS.md). Скрытый раздел — `null` и его имя в `private`; пустой (ничего не прослушано, лайков
 нет) — тоже `null`, но без `private`: сайт прячет блок, а не рисует нули. Сервер ничего не спрашивает у сервисов —
 только то, что устройства уже прислали синком, `POST /plays` и `PUT /player/state`.
+
+Аватар — настройка `profile.avatar` (data URL 256×256, её синкают ПК и iPhone): сайту отдаём адрес картинки
+`/api/public/users/<ник>/avatar?v=<отпечаток>`, саму картинку — `avatar()`.
 """
 from __future__ import annotations
 
+import base64
+import binascii
+import hashlib
 import json
+import re
 import sqlite3
 from collections import defaultdict
 
@@ -20,6 +27,10 @@ COVERS_MAX = 4
 TOP_ARTISTS = 6
 SHOWCASE_MAX = 6
 DAY_MS = 86400_000
+SITE = "https://try-sonar.ru"
+# Аватар приложения — 256×256, десятки КБ; больше — не аватар, а чья-то попытка раздать файл через профиль.
+AVATAR_MAX = 400 * 1024
+_AVATAR_RE = re.compile(r"data:image/(webp|jpeg|png);base64,([A-Za-z0-9+/=]+)", re.ASCII)
 
 
 def _settings(con: sqlite3.Connection, user_id: str) -> dict:
@@ -69,19 +80,97 @@ def _rows(con: sqlite3.Connection, user_id: str, kind: str):
             yield r["key"], value
 
 
-def now_playing(con: sqlite3.Connection, user_id: str, now: int) -> dict | None:
+def _is_image(kind: str, data: bytes) -> bool:
+    if kind == "png":
+        return data.startswith(b"\x89PNG\r\n\x1a\n")
+    if kind == "jpeg":
+        return data.startswith(b"\xff\xd8\xff")
+    return data[:4] == b"RIFF" and data[8:12] == b"WEBP"
+
+
+def avatar(con: sqlite3.Connection, user_id: str) -> tuple[bytes, str, str] | None:
+    """Аватар из настройки `profile.avatar`: (байты, тип, отпечаток). Не картинка или слишком большая — нет аватара."""
+    r = con.execute("SELECT value_json FROM sync_rows WHERE user_id = ? AND type = 'setting' AND key = 'profile.avatar'"
+                    " AND value_json IS NOT NULL", (user_id,)).fetchone()
+    if r is None:
+        return None
+    try:
+        value = json.loads(r["value_json"])
+    except ValueError:
+        return None
+    m = _AVATAR_RE.fullmatch(value) if isinstance(value, str) and len(value) < AVATAR_MAX * 2 else None
+    if m is None:
+        return None
+    try:
+        data = base64.b64decode(m.group(2), validate=True)
+    except (binascii.Error, ValueError):
+        return None
+    if not data or len(data) > AVATAR_MAX or not _is_image(m.group(1), data):
+        return None
+    return data, f"image/{m.group(1)}", hashlib.sha256(data).hexdigest()[:12]
+
+
+def avatar_url(username: str | None, found: tuple[bytes, str, str] | None) -> str | None:
+    return f"{SITE}/api/public/users/{username}/avatar?v={found[2]}" if found and username else None
+
+
+def player(con: sqlite3.Connection, user_id: str, now: int) -> tuple[dict | None, dict | None]:
+    """(сейчас слушает, последнее): играет — трек с позицией на момент снимка (`updated_at`, досчитывает сайт, как
+    `/oauth/now`); не играет — последний трек плеера и когда о нём слышали."""
     r = con.execute("SELECT state_json, heartbeat_at FROM player_state WHERE user_id = ?", (user_id,)).fetchone()
     if r is None or not r["state_json"]:
-        return None
+        return None, None
     try:
         state = json.loads(r["state_json"])
     except ValueError:
-        return None
+        return None, None
     if not isinstance(state, dict):
-        return None
-    if not now_json(state, r["heartbeat_at"], now)["is_playing"]:
-        return None
-    return public_track(state.get("track"), state.get("ref"))
+        return None, None
+    track = public_track(state.get("track"), state.get("ref"))
+    if track is None:
+        return None, None
+    live = now_json(state, r["heartbeat_at"], now)
+    if live["is_playing"]:
+        return {**track, "position_ms": live["position_ms"], "updated_at": live["updated_at"]}, None
+    return None, ({"track": track, "at": r["heartbeat_at"]} if r["heartbeat_at"] else None)
+
+
+def now_playing(con: sqlite3.Connection, user_id: str, now: int) -> dict | None:
+    return player(con, user_id, now)[0]
+
+
+def _covers(con: sqlite3.Connection, user_id: str) -> dict[str, str]:
+    """ref → обложка из карточек самого пользователя (лайки, плейлисты): у прослушиваний обложек нет."""
+    out: dict[str, str] = {}
+    for kind in ("like", "playlist_item"):
+        for key, v in _rows(con, user_id, kind):
+            card = v.get("track")
+            if not isinstance(card, dict):
+                continue
+            ref, cover = _text(card.get("ref")) or (key if kind == "like" else ""), _text(card.get("cover_url"))
+            if ref and cover.startswith("https://"):
+                out.setdefault(ref, cover)
+    return out
+
+
+def _artist_covers(con: sqlite3.Connection, user_id: str, names: list[str]) -> dict[str, str]:
+    """Исполнитель → обложка его самого слушаемого трека, у которого обложка известна."""
+    if not names:
+        return {}
+    known = _covers(con, user_id)
+    marks = ",".join("?" * len(names))
+    out: dict[str, str] = {}
+    for r in con.execute(f"SELECT artist, ref, COUNT(*) n FROM plays WHERE user_id = ? AND artist IN ({marks})"
+                         " GROUP BY artist, ref ORDER BY n DESC, ref", (user_id, *names)):
+        if r["artist"] in out:
+            continue
+        cover = known.get(r["ref"])
+        if cover is None:
+            t = con.execute("SELECT artwork_url FROM tracks WHERE ref = ?", (r["ref"],)).fetchone()
+            cover = t["artwork_url"] if t and _text(t["artwork_url"]).startswith("https://") else None
+        if cover:
+            out[r["artist"]] = cover
+    return out
 
 
 def _streak(days: set[int], today: int) -> int:
@@ -100,9 +189,12 @@ def stats(con: sqlite3.Connection, user_id: str, now: int) -> tuple[dict | None,
     if not r["n"]:
         return None, []
     days = {row[0] for row in con.execute("SELECT DISTINCT played_at / ? FROM plays WHERE user_id = ?", (DAY_MS, user_id))}
-    top = [{"name": a["artist"], "plays": a["n"], "avatar_url": None, "ref": None} for a in con.execute(
+    top = [{"name": a["artist"], "plays": a["n"], "avatar_url": None, "cover_url": None, "ref": None} for a in con.execute(
         "SELECT artist, COUNT(*) n FROM plays WHERE user_id = ? AND artist != '' GROUP BY artist"
         " ORDER BY n DESC, artist LIMIT ?", (user_id, TOP_ARTISTS))]
+    covers = _artist_covers(con, user_id, [a["name"] for a in top])
+    for a in top:
+        a["cover_url"] = covers.get(a["name"])
     return ({"plays": r["n"], "total_ms": r["ms"], "tracks": r["tracks"], "artists": r["artists"],
              "streak_days": _streak(days, now // DAY_MS)}, top)
 
@@ -167,10 +259,11 @@ def build(con: sqlite3.Connection, user: sqlite3.Row, now: int) -> dict:
     stat, top = stats(con, uid, now) if "stats" not in private else (None, [])
     pls, pl_count = (playlists(con, uid, settings.get("privacy.hidden_playlists"))
                      if "playlists" not in private else (None, 0))
+    playing, last = player(con, uid, now) if "now_playing" not in private else (None, None)
     return {
         "username": user["username"], "display_name": user["display_name"], "number": user["number"],
-        "avatar_url": None, "created_at": user["created_at"],
-        "now_playing": None if "now_playing" in private else now_playing(con, uid, now),
+        "avatar_url": avatar_url(user["username"], avatar(con, uid)), "created_at": user["created_at"],
+        "now": now, "now_playing": playing, "last_played": last,
         "stats": stat, "top_artists": top,
         "likes": None if "likes" in private else likes(con, uid),
         "playlists": pls, "playlist_count": pl_count,

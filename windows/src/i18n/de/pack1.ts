@@ -7,4 +7,5 @@ export default {
   'В {service} пока нет плейлистов.': 'In {service} gibt es noch keine Playlists.',
   'Отправить не получилось': 'Senden fehlgeschlagen',
   'Лог лежит в «Загрузках». Перешли файл в бот @SonarMusicApp — кнопка «Баг / Идея»': 'Das Protokoll liegt in „Downloads“. Schick die Datei an den Bot @SonarMusicApp — Schaltfläche „Fehler / Idee“',
+  'Новое': 'Neu',
 }

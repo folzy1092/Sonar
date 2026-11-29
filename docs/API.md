@@ -78,9 +78,11 @@ CORS — только сайт (`https://try-sonar.ru`, `https://www.try-sonar.r
 
 ```
 {username, display_name, number, avatar_url, created_at,
- now_playing: PublicTrack | null,
+ now,                                                              // часы сервера, мс — от них сайт считает позицию и «2 ч назад»
+ now_playing: PublicTrack + {position_ms, updated_at} | null,     // позиция на момент снимка updated_at, досчитывает сайт
+ last_played: {track: PublicTrack, at} | null,                    // не играет — последний трек плеера; прячется с now_playing
  stats: {plays, total_ms, tracks, artists, streak_days} | null,   // null — ещё ничего не прослушано
- top_artists: [{name, avatar_url, ref, plays}],                    // до 6
+ top_artists: [{name, avatar_url, cover_url, ref, plays}],         // до 6; cover_url — обложка его самого слушаемого трека
  likes: {count, tracks: [PublicTrack]},                            // треков до 8, count — все
  playlists: [{id, name, track_count, duration_ms, covers}],        // свои плейлисты Sonar, до 12, обложек до 4
  playlist_count,
@@ -88,6 +90,11 @@ CORS — только сайт (`https://try-sonar.ru`, `https://www.try-sonar.r
  private: ["now_playing" | "stats" | "likes" | "playlists"]}      // какие разделы скрыты от гостя
 PublicTrack = {ref, title, artist, cover_url | null, duration_ms | null}
 ```
+
+`avatar_url` — `https://try-sonar.ru/api/public/users/<ник>/avatar?v=<отпечаток>` (2026-11-29): картинка из настройки
+`profile.avatar` (её синкают ПК и iPhone), `GET /public/users/{username}/avatar` отдаёт её байтами (`webp` / `jpeg` / `png`,
+до 400 КБ, с верным `v` — кэш на год, иначе 5 минут; не картинка, слишком большая, нет или забанен — `404`). Нет аватара —
+`null`, сайт рисует коллаж из обложек топа.
 
 Только публичные поля: ни `item_id`, ни токенов, ни устройств; имя и аватар — только профиля Sonar
 (`PATCH /me`), не аккаунта SoundCloud / Яндекса. `now_playing` — только пока трек играет (пауза — `null`).

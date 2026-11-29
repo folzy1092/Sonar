@@ -2,7 +2,9 @@
 // сингл или альбом — Sonar сам это замечает. Без сервера: при запуске (через полминуты, чтобы не мешать
 // загрузке) и дальше раз в 3 часа ядро собирает ленту (`release_feed`), здесь из неё берутся релизы
 // за последнюю неделю, которых пользователь ещё не видел. Про самый свежий — тост «У … вышел …».
-// Что уже видели — localStorage (`sonar.releases.seen`), выключатель — Уведомления → «Новинки исполнителей».
+// Что уже видели и о чём уже был тост — в базе Sonar (настройки `notify.releases_seen` / `notify.releases_toasted`,
+// остаются на устройстве): localStorage WebView их не удерживал, и одна и та же плашка вылезала при каждом запуске.
+// Выключатель — Уведомления → «Новинки исполнителей».
 // С сервером — настоящие пуши в ночь релиза (docs/ROADMAP.md).
 import { api, type ReleaseItem } from './api'
 import { settings } from './settings.svelte'
@@ -12,10 +14,14 @@ import { openRef } from '../app/router.svelte'
 import { player } from '../player/player.svelte'
 
 const WEEK = 7 * 24 * 60 * 60 * 1000
-const SEEN_KEY = 'sonar.releases.seen'
+/** Прежнее место (до 2026-11-29) — забираем оттуда один раз, чтобы после обновления не показать всё заново. */
+const LEGACY_SEEN = 'sonar.releases.seen'
+const LEGACY_TOASTED = 'sonar.releases.toasted'
+const SEEN_SETTING = 'notify.releases_seen'
 /** О каких релизах уже был тост — второй раз не показываем, даже если колокольчик не открывали. */
-const TOASTED_KEY = 'sonar.releases.toasted'
-const SEEN_MAX = 600
+const TOASTED_SETTING = 'notify.releases_toasted'
+/** Лента — до 60 релизов, свежее недели: трёх сотен хватает с запасом. */
+export const SEEN_MAX = 300
 const FIRST_DELAY = 30_000
 const EVERY = 3 * 60 * 60 * 1000
 
@@ -36,22 +42,30 @@ export function toastPick(unseen: readonly ReleaseItem[], toasted: ReadonlySet<s
   return top && !toasted.has(top.ref) ? top : undefined
 }
 
-function readSeen(key = SEEN_KEY): Set<string> {
+/** Запомнить ещё `add`: без повторов, не длиннее `max` — выпадают самые старые. Мусор (не строки) отбрасывается. */
+export function remember(known: unknown, add: unknown, max = SEEN_MAX): string[] {
+  const strings = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [])
+  return [...new Set([...strings(known), ...strings(add)])].slice(-max)
+}
+
+function readLegacy(key: string): string[] {
   try {
-    const raw = JSON.parse(localStorage.getItem(key) ?? '[]')
-    return new Set(Array.isArray(raw) ? raw.filter((x): x is string => typeof x === 'string') : [])
+    return remember(JSON.parse(localStorage.getItem(key) ?? '[]'), [])
   } catch {
-    return new Set()
+    return []
   }
 }
 
-class NewReleases {
+export class NewReleases {
   /** Свежие за неделю — список во всплывашке колокольчика. */
   fresh = $state<ReleaseItem[]>([])
   /** Ещё не открытые — число на колокольчике. */
   unread = $state(0)
-  private seen = readSeen()
-  private toasted = readSeen(TOASTED_KEY)
+  /** Что было новым, когда колокольчик открыли, — эти строки отмечены точкой до следующего открытия. */
+  marked = $state<ReadonlySet<string>>(new Set())
+  private seen: string[] = []
+  private toasted: string[] = []
+  private restored: Promise<void> | null = null
   private timer: ReturnType<typeof setInterval> | null = null
 
   start() {
@@ -60,23 +74,28 @@ class NewReleases {
     this.timer = setInterval(() => void this.check(), EVERY)
   }
 
+  /** Память из базы (и разово — из прежнего localStorage); до неё ничего не показываем и не затираем. */
+  private restore(): Promise<void> {
+    this.restored ??= settings.load().then(() => {
+      this.seen = remember(readLegacy(LEGACY_SEEN), settings.get(SEEN_SETTING))
+      this.toasted = remember(readLegacy(LEGACY_TOASTED), settings.get(TOASTED_SETTING))
+    })
+    return this.restored
+  }
+
   async check() {
+    await this.restore()
     if (!settings.get('notify.releases')) return
     const items = await api.releaseFeed().catch(() => null)
     if (!items) return
     this.fresh = items.filter((i) => isFresh(i.released))
-    const unseen = unseenFresh(items, this.seen)
+    const unseen = unseenFresh(items, new Set(this.seen))
     this.unread = unseen.length
-    const top = toastPick(unseen, this.toasted)
+    const top = toastPick(unseen, new Set(this.toasted))
     if (top) {
       // тост — один раз на релиз; число на колокольчике остаётся, пока его не открыли
-      for (const i of unseen) this.toasted.add(i.ref)
-      this.toasted = new Set([...this.toasted].slice(-SEEN_MAX))
-      try {
-        localStorage.setItem(TOASTED_KEY, JSON.stringify([...this.toasted]))
-      } catch {
-        // хранилище недоступно — тост может повториться, не беда
-      }
+      this.toasted = remember(this.toasted, unseen.map((i) => i.ref))
+      settings.set(TOASTED_SETTING, this.toasted)
       toast.show(t('У {artist} вышел «{title}»', { artist: top.artist, title: top.title }), 6000, {
         label: t('Открыть'),
         run: () => this.open(top),
@@ -84,17 +103,18 @@ class NewReleases {
     }
   }
 
-  /** Колокольчик открыли — всё, что в нём, считается увиденным. */
+  /** Колокольчик открыли — всё, что в нём, считается увиденным (и тост о нём уже не нужен). */
   markSeen() {
-    for (const i of this.fresh) this.seen.add(i.ref)
-    const all = [...this.seen].slice(-SEEN_MAX)
-    this.seen = new Set(all)
-    try {
-      localStorage.setItem(SEEN_KEY, JSON.stringify(all))
-    } catch {
-      // хранилище недоступно — в следующий раз покажем снова, не беда
-    }
+    if (!this.fresh.length) return
+    const known = new Set(this.seen)
+    const refs = this.fresh.map((i) => i.ref)
+    this.marked = new Set(refs.filter((r) => !known.has(r)))
     this.unread = 0
+    if (!this.marked.size) return
+    this.seen = remember(this.seen, refs)
+    this.toasted = remember(this.toasted, refs)
+    settings.set(SEEN_SETTING, this.seen)
+    settings.set(TOASTED_SETTING, this.toasted)
   }
 
   /** Альбом — его страница; трек SoundCloud — сразу играет. */

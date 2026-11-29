@@ -300,6 +300,9 @@ export const DEFAULTS = {
   'system.tray': true,
   /** Новинки исполнителей: колокольчик справа сверху и тост «У … вышел …» (lib/new-releases.svelte.ts). */
   'notify.releases': true,
+  /** Память колокольчика «Новинки»: что уже открывали и о чём уже был тост (ссылки релизов, остаются на устройстве). */
+  'notify.releases_seen': [] as string[],
+  'notify.releases_toasted': [] as string[],
   'system.power_saving': 'background' as 'off' | 'minimized' | 'background',
   /** Настроение Sonar Mix (`WAVE_MODES`); старое `new` («Незнакомое») читается как `own` — `settings-migrate.ts`. */
   'wave.mode': 'own' as 'own' | 'fun' | 'calm' | 'sad' | 'hard' | 'night' | 'sleep' | 'popular' | 'focus',
