@@ -1,5 +1,5 @@
 // Подписи с числами на языке интерфейса (lib/i18n.svelte.ts): «217 треков, 6 часов 51 мин», «9.4K подписчиков».
-import { t, tn } from './i18n.svelte'
+import { lang, t, tn } from './i18n.svelte'
 
 /** Форма слова для числа: plural(5, ['трек', 'трека', 'треков']) → 'треков' (на английском — «tracks»). */
 export function plural(n: number, forms: [string, string, string]): string {
@@ -40,9 +40,15 @@ export function dateLong(iso: string): string {
   return t('{d} {month} {y}', { d, month, y })
 }
 
-/** 9400 → «9.4K», 1600000 → «1.6M». */
-export function compact(n: number): string {
-  if (n < 1000) return String(n)
-  if (n < 1_000_000) return `${+(n / 1000).toFixed(n < 10_000 ? 1 : 0)}K`
-  return `${+(n / 1_000_000).toFixed(1)}M`
+const compactFormats = new Map<string, Intl.NumberFormat>()
+
+/** Число коротко, до одной цифры после запятой, на языке Sonar (IOS_COMPACT §4): ru «109,3 тыс.», en «109.3K».
+ *  На iPhone то же — `CompactNumber` (`ios/Sonar/Core/Library/ArtistPageCore.swift`). Формат — один на язык. */
+export function compact(n: number, l: string = lang()): string {
+  let f = compactFormats.get(l)
+  if (!f) {
+    f = new Intl.NumberFormat(l, { notation: 'compact', maximumFractionDigits: 1 })
+    compactFormats.set(l, f)
+  }
+  return f.format(n)
 }

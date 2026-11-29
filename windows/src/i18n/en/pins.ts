@@ -11,4 +11,7 @@ export default {
   'Закреплено в панели': 'Pinned to the panel',
   'Закрепить Sonar Mix в панели': 'Pin Sonar Mix to the panel',
   'Скачанные треки': 'Downloaded tracks',
+  'На этом компьютере, без сети': 'On this computer, offline',
+  'Скачай трек из его меню — он появится здесь и будет играть без сети.': 'Download a track from its menu — it shows up here and plays offline.',
+  'Удалить скачанное': 'Delete downloads',
 }

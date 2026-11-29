@@ -152,7 +152,8 @@
 <RecapInvite />
 
 <!-- «Для тебя»: подборки-карточки; клик открывает страницу подборки (MixPage), а не очередь -->
-<section class="block">
+<!-- «Для тебя» — главное на странице (PC_POLISH 2.1): заголовок крупнее остальных, карточки шире релизов -->
+<section class="block lead">
   <h2>{t('Для тебя')}</h2>
   {#if forYou.length}
     <Shelf wheel key={forYou.length}>
@@ -429,13 +430,21 @@
   .block {
     margin-top: var(--section-gap);
   }
+  /* заголовки полок — 20 / 700, главный («Для тебя») — 24 / 800: раньше все были одинаково жирными */
   h2 {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: var(--sp-2);
+    font-size: calc(var(--fs-sub) * var(--fs, 1));
+    font-weight: 700;
+    margin-bottom: var(--head-gap);
+  }
+  .lead h2 {
     font-size: calc(var(--fs-h2) * var(--fs, 1));
     font-weight: 800;
-    margin-bottom: var(--head-gap);
+  }
+  .lead :global(.mix) {
+    --card-w: calc(var(--card-w-base, 176px) * 1.25);
   }
   .row {
     display: flex;

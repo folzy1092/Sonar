@@ -163,7 +163,7 @@ mod tests {
   }
 
   fn artist(r: &str, name: &str) -> Artist {
-    Artist { ref_: r.into(), name: name.into(), avatar_url: None, followers: None, url: None }
+    Artist { ref_: r.into(), name: name.into(), avatar_url: None, followers: None, url: None, listeners: None }
   }
 
   #[test]

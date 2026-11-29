@@ -946,6 +946,14 @@ pub async fn artist_reposts(core: State<'_, Arc<Core>>, db: State<'_, Db>, artis
   Ok(list)
 }
 
+/// Похожие исполнители от сервиса — «Похожие» под «Репостами» (IOS_COMPACT §4); свои связи по общим трекам
+/// интерфейс берёт из карты исполнителей (`artist_graph`). Не ответил сервис — пусто, страница без раздела.
+#[tauri::command]
+pub async fn artist_similar(core: State<'_, Arc<Core>>, artist_ref: String) -> Res<Vec<crate::providers::Artist>> {
+  crate::offline::guard()?;
+  Ok(core.artist_similar(&artist_ref).await.unwrap_or_default())
+}
+
 /// Сколько репостов берём для страницы исполнителя (свёрнуто видно 5, остальное — «Показать все»).
 const REPOSTS_LIMIT: u32 = 50;
 

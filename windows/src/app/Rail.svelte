@@ -85,7 +85,7 @@
     pinMenu = null
     switch (pinKind(p.ref)) {
       case 'liked': return go('playlist', 'favorites')
-      case 'downloads': return void settingsPanel.show('system', 'storage')
+      case 'downloads': return go('playlist', 'downloads')
       case 'wave': return void wave.toggle()
       case 'own': return go('playlist', p.ref)
       default:

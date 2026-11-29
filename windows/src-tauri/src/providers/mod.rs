@@ -77,6 +77,9 @@ pub struct Artist {
   pub avatar_url: Option<String>,
   pub followers: Option<u64>,
   pub url: Option<String>,
+  /// Слушатели за месяц (Яндекс — `stats.lastMonthListeners` в `brief-info`); у остальных — нет (IOS_COMPACT §4).
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub listeners: Option<u64>,
 }
 
 /// Плейлист сервиса (`scpl:<id>`, `ympl:<uid>:<kind>`) — «фантомный», виден, пока не перенесён.

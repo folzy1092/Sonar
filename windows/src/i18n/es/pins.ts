@@ -11,4 +11,7 @@ export default {
   'Закреплено в панели': 'Anclado al panel',
   'Закрепить Sonar Mix в панели': 'Anclar Sonar Mix al panel',
   'Скачанные треки': 'Pistas descargadas',
+  'На этом компьютере, без сети': 'En este ordenador, sin conexión',
+  'Скачай трек из его меню — он появится здесь и будет играть без сети.': 'Descarga una pista desde su menú: aparecerá aquí y sonará sin conexión.',
+  'Удалить скачанное': 'Borrar descargas',
 }

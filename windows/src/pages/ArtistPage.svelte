@@ -21,11 +21,23 @@
   import { colorOf } from '../theme/theme.svelte'
   import { css, themeFrom } from '../theme/palette'
   import { pins } from '../lib/pins.svelte'
+  import { saveCover } from '../lib/cover-save'
+  import { offline } from '../lib/offline.svelte'
+  import { mapApi, type MapGraph } from '../lib/artist-map/api'
+  import { graphNeighbors, mergeSimilar } from '../lib/artist-similar'
 
   const ref = router.param ?? ''
   /** Сервис исполнителя по ref (lib/services); не распознан — Яндекс, как раньше. */
   const svc = byId(serviceOf(ref)) ?? byId('ym')!
   let artist = $state<Artist | null>(null)
+  /** Под именем — одна строка чисел (IOS_COMPACT §4): «71,6 тыс. слушателей · 109,3 тыс. подписчиков»; чего у
+   *  сервиса нет — не показываем. Аватар — квадратный, как у сервиса. */
+  function artistStats(x: Artist): string {
+    const parts: string[] = []
+    if (x.listeners) parts.push(`${compact(x.listeners)} ${tn(x.listeners, ['слушатель', 'слушателя', 'слушателей'])}`)
+    if (x.followers) parts.push(`${compact(x.followers)} ${tn(x.followers, ['подписчик', 'подписчика', 'подписчиков'])}`)
+    return parts.join(' · ')
+  }
   // закреплён в панели — имя и аватар там обновляются с открытой страницы
   $effect(() => {
     if (artist) pins.refresh({ ref: artist.ref, title: artist.name, cover: artist.avatar_url })
@@ -126,6 +138,14 @@
     .artistTracks(ref)
     .then((l) => (all = l))
     .catch(() => (allFailed = true))
+  // «Похожие» (IOS_COMPACT §4): общие треки по карте исполнителей, потом похожие сервиса; не вышло — раздела нет
+  let graph = $state<MapGraph | null>(null)
+  let serviceSimilar = $state<Artist[]>([])
+  if (!offline.on) {
+    mapApi.graph().then((g) => (graph = g)).catch(() => {})
+    api.artistSimilar(ref).then((l) => (serviceSimilar = l)).catch(() => {})
+  }
+  const similar = $derived(mergeSimilar(graph && artist ? graphNeighbors(graph, artist.name, ref) : [], serviceSimilar, ref))
   if (svc.id === 'sc')
     api
       .artistReposts(ref)
@@ -145,8 +165,7 @@
     title={a.name}
     image={a.avatar_url}
     icon="user"
-    round
-    meta={a.followers != null ? `${compact(a.followers)} ${tn(a.followers, ['подписчик', 'подписчика', 'подписчиков'])}` : undefined}
+    meta={artistStats(a) || undefined}
     {context}
     disabled={!sorted.length}
     onplay={() => player.playList(sorted, 0, context, a.name)}
@@ -156,7 +175,7 @@
     {#snippet subtitle()}<span class="svc">{t(svc.name)}<SourceIcon service={svc.id} size={15} plain /></span>{/snippet}
     {#snippet actions()}
       <button class="tool" class:on={followed} onclick={() => library.toggleLike(a)}>
-        <Icon name="heart" size={15} filled={followed} /> {followed ? t('Вы подписаны') : t('Подписаться')}
+        <Icon name={followed ? 'check' : 'plus'} size={15} /> {followed ? t('Вы подписаны') : t('Подписаться')}
       </button>
       <ArtistTasteSeg name={a.name} />
       <button
@@ -167,6 +186,11 @@
       >
         <Icon name="pin" size={16} filled={pins.has(a.ref)} />
       </button>
+      {#if a.avatar_url?.startsWith('https://') && !offline.on}
+        <button class="tool plain" aria-label={t('Скачать аватар')} title={t('Скачать аватар')} onclick={() => saveCover(a.avatar_url, a.name, t('Сохранить аватар'))}>
+          <Icon name="photo" size={16} />
+        </button>
+      {/if}
     {/snippet}
   </CollectionHeader>
 
@@ -237,6 +261,23 @@
           {repostsOpen ? t('список::Свернуть') : t('Показать все {n}', { n: reposts.length })}
         </button>
       {/if}
+    </section>
+  {/if}
+
+  {#if similar.length}
+    <section>
+      <h2>{t('Похожие')}</h2>
+      <div class="grid" use:cascade={similar.length}>
+        {#each similar as s (s.ref)}
+          <Tile
+            title={s.name}
+            subtitle={s.followers != null ? `${compact(s.followers)} ${tn(s.followers, ['подписчик', 'подписчика', 'подписчиков'])}` : t('Исполнитель')}
+            image={s.avatar_url}
+            icon="user"
+            onclick={() => openRef(s.ref)}
+          />
+        {/each}
+      </div>
     </section>
   {/if}
 {/if}

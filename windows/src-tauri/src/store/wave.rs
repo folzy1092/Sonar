@@ -446,38 +446,15 @@ impl Store {
     Ok(out)
   }
 
-  /// Исполнители для «Релизов недели»: на кого стоят лайки — лайкнутые исполнители, потом авторы
-  /// лайкнутых треков (свежие лайки первыми), потом самые слушаемые. Только `sca:`/`yma:`.
+  /// Чьи новинки показывать (IOS_COMPACT §4 п. 4, общий список с `docs/TASTE_AUTO.md`): подписки и те, кого слушаешь чаще
+  /// всего (`plays`), — не первые исполнители всех Любимых (иначе лента забита случайными лайками). Только сервисы, где
+  /// есть страница исполнителя.
   pub fn release_artist_refs(&self, n: usize) -> Result<Vec<String>> {
-    let mut out: Vec<String> = self.refs(
-      "SELECT ref FROM likes WHERE user_id = ?1 AND kind = 'artist' AND deleted = 0 ORDER BY added_at DESC LIMIT ?2",
-      params![LOCAL_USER, n as i64],
-    )?;
-    let mut st = self.db.prepare(
-      "SELECT t.artists_json FROM likes l JOIN tracks t ON t.ref = l.ref
-       WHERE l.user_id = ?1 AND l.kind = 'track' AND l.deleted = 0 ORDER BY l.added_at DESC LIMIT 300",
-    )?;
-    let rows = st.query_map([LOCAL_USER], |r| r.get::<_, Option<String>>(0))?;
-    for json in rows.flatten().flatten() {
-      if out.len() >= n {
-        break;
-      }
-      let Ok(list) = serde_json::from_str::<Vec<crate::providers::ArtistRef>>(&json) else { continue };
-      if let Some(a) = list.first() {
-        let artist = matches!(parse_ref(&a.ref_), Some((s, RefKind::Artist)) if s.implemented);
-        if artist && !out.contains(&a.ref_) {
-          out.push(a.ref_.clone());
-        }
-      }
-    }
-    for r in self.favorite_artist_refs(n)? {
-      if out.len() >= n {
-        break;
-      }
-      if !out.contains(&r) {
-        out.push(r);
-      }
-    }
+    let mut out: Vec<String> = self
+      .favorite_artist_refs(n * 2)?
+      .into_iter()
+      .filter(|r| matches!(parse_ref(r), Some((s, RefKind::Artist)) if s.implemented))
+      .collect();
     out.truncate(n);
     Ok(out)
   }
@@ -740,4 +717,26 @@ mod tests {
     assert!(s.cached_similar("sc:1", -1).unwrap().is_none(), "старше срока — нет");
     assert!(s.liked_catalog("similar").unwrap().is_empty(), "кэш не путается с лайкнутым каталогом");
   }
+
+  #[test]
+  fn releases_come_from_follows_and_most_played_not_all_likes() {
+    let s = Store::memory().unwrap();
+    s.db
+      .execute_batch(
+        "INSERT INTO tracks (ref, title, artist, artists_json, duration_ms, fetched_at) VALUES
+           ('sc:1', 't1', 'Liked', '[{\"ref\":\"sca:10\",\"name\":\"Liked\",\"avatar_url\":null}]', 1, 1),
+           ('sc:2', 't2', 'Played', '[{\"ref\":\"sca:20\",\"name\":\"Played\",\"avatar_url\":null}]', 1, 1);",
+      )
+      .unwrap();
+    s.db
+      .execute("INSERT INTO likes (user_id, ref, kind, added_at, deleted, rev) VALUES (?1, 'sc:1', 'track', 1, 0, 1)", params![LOCAL_USER])
+      .unwrap();
+    s.db
+      .execute("INSERT INTO likes (user_id, ref, kind, added_at, deleted, rev) VALUES (?1, 'sca:30', 'artist', 2, 0, 2)", params![LOCAL_USER])
+      .unwrap();
+    s.add_play(&Play { ref_: "sc:2".into(), artist: "Played".into(), context: None, played_at: now_ms(), listened_ms: 60_000 }).unwrap();
+    let got = s.release_artist_refs(10).unwrap();
+    assert_eq!(got, vec!["sca:30".to_string(), "sca:20".to_string()], "подписка и самый слушаемый, без исполнителя случайного лайка");
+  }
 }
+
