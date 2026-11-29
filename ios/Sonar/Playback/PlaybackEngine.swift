@@ -1703,6 +1703,37 @@ final class NowPlaying {
             MainActor.assumeIsolated { engine?.seek(to: time) }
             return .success
         }
+        // Звезда «Нравится» в карточке экрана блокировки и «Пункта управления» (IOS_COMPACT Э2): слева, ⏮ ⏭ и AirPlay
+        // остаются. Тап — лайк текущего трека (дальше в синк, на ПК), закрашена — трек в Любимых.
+        let like = commands.likeCommand
+        like.isEnabled = true
+        like.addTarget { [weak engine] _ in
+            MainActor.assumeIsolated {
+                guard let track = engine?.current else { return }
+                LibraryStore.shared.toggleLike(track)
+            }
+            return .success
+        }
+        commands.dislikeCommand.isEnabled = false
+        commands.bookmarkCommand.isEnabled = false
+        observeLike()
+    }
+
+    /// Состояние звезды — от Любимых, а не только от плеера: лайк с мини-плеера, из списка, из синка — сразу на
+    /// экране блокировки. Подписи — на языке Sonar.
+    private func observeLike() {
+        withObservationTracking {
+            applyLike()
+        } onChange: { [weak self] in
+            Task { @MainActor in self?.observeLike() }
+        }
+    }
+
+    private func applyLike() {
+        let like = MPRemoteCommandCenter.shared().likeCommand
+        like.localizedTitle = t("Нравится")
+        like.localizedShortTitle = t("Нравится")
+        like.isActive = engine.current.map { LibraryStore.shared.isLiked($0) } ?? false
     }
 
     func update() {
