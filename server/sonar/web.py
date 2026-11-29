@@ -136,8 +136,34 @@ def create_app(con: sqlite3.Connection, settings: Settings, status: Status | Non
     return app
 
 
+# `PUT /player/state` по устройству (IOS_COMPACT Б2): каждый запрос в лог не пишем (раз в 10 с от каждого плеера),
+# а раз в минуту — сколько дошло. Пропавшие строки = до сервера ничего не доходило; сравнить с журналом телефона.
+STATE_LOG_S = 60
+_state_seen: dict[str, tuple[float, int]] = {}
+
+
+def _log_player_state(request: Request, status: int) -> None:
+    device = getattr(request.state, "device", None)
+    if not device or request.method != "PUT":
+        return
+    now = time.monotonic()
+    seen = _state_seen.get(device)
+    first, count = seen if seen else (now - STATE_LOG_S, 0)   # новое устройство — строка сразу
+    count += 1
+    if now - first < STATE_LOG_S:
+        _state_seen[device] = (first, count)
+        return
+    _state_seen[device] = (now, 0)
+    if len(_state_seen) > 1000:          # устройства, что пропали, не копятся вечно
+        _state_seen.clear()
+    log.info("HTTP %s PUT /api/player/state -> %s dev=%s: дошло %d%s", _ip(request), status, device, count,
+             f" за {int(now - first)} с" if seen else " (первое)")
+
+
 def _log_request(request: Request, status: int, started: float, sent: int, finished: bool) -> None:
     if request.url.path in QUIET:
+        if request.url.path == "/api/player/state":
+            _log_player_state(request, status)
         return
     ua = (request.headers.get("user-agent") or "-")[:UA_MAX]
     log.info("HTTP %s %s %s -> %s %d мс %d Б%s ua=%s", _ip(request), request.method, request.url.path[:120], status,

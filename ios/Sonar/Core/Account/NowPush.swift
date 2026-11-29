@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 
 /// «Сейчас играет» на сервере (SERVER_PROMPT этап 5, API.md §5 и §7) — порт `now_push.rs` ПК: снимок плеера уходит
 /// `PUT /player/state` вместе с названием трека, из этого сервер собирает `GET /oauth/now` для selfbot.
@@ -75,28 +76,189 @@ enum NowPush {
     }
 }
 
+/// Как уходит «сейчас играет» — для «Системы» и журнала (IOS_COMPACT Б2): когда ушло в последний раз и что мешает.
+/// Ни токена, ни тела здесь нет.
+struct NowPushStatus: Equatable, Sendable {
+    var lastOK: Date?
+    var lastError: String?
+    var lastErrorAt: Date?
+    /// Сколько попыток подряд не ушло (0 — всё ушло).
+    var failures = 0
+
+    /// Подпись для «Общее → Синхронизация»; ничего не отправляли — nil (строки нет).
+    @MainActor
+    func line(time: (Date) -> String) -> String? {
+        if failures > 0, let reason = lastError {
+            guard let ok = lastOK else { return t("Не уходит: {reason}", ["reason": t(reason)]) }
+            return t("Не уходит: {reason} · последний раз в {time}", ["reason": t(reason), "time": time(ok)])
+        }
+        return lastOK.map { t("Отправлено в {time}", ["time": time($0)]) }
+    }
+}
+
+/// Состояние отправки на главном акторе — его показывает «Общее → Синхронизация».
+@MainActor
+@Observable
+final class NowPushMonitor {
+    static let shared = NowPushMonitor()
+    var status = NowPushStatus()
+}
+
 /// Отправка по одной: пока идёт запрос, новые состояния копятся, и уходит только последнее — старое не перетрёт новое.
+/// Не ушло (нет сети, 429, 5xx) — повтор того же, самого свежего состояния через 5 / 15 / 30 / 60 с, пока не уйдёт
+/// или не придёт новое: на паузе снимков нет, и без повтора сервер держал бы прошлое состояние часами (Б2). Ожидание
+/// повтора — под фоновой задачей (в фоне iOS даёт ~30 с, дальше задача закрывается сама). Новое состояние уходит сразу,
+/// не дожидаясь повтора. Офлайн-режим и состояние старше `staleMs` не повторяются: старое перетёрло бы живое состояние
+/// с другого устройства.
 actor NowPusher {
     static let shared = NowPusher()
+    static let retryDelays: [Double] = [5, 15, 30, 60]
+    /// Состояние старше этого не повторяем (мс).
+    static let staleMs = 5 * 60 * 1000
 
-    private var pending: (NowPush.State, APIClient)?
+    typealias Send = @Sendable (NowPush.State) async throws -> Void
+    /// Ждать секунды; отменили — бросить.
+    typealias Sleep = @Sendable (Double) async throws -> Void
+    /// Открыть фоновую задачу, вернуть «закрыть».
+    typealias Hold = @Sendable () async -> @Sendable () async -> Void
+
+    private let sleep: Sleep
+    private let hold: Hold
+    private let clock: @Sendable () -> Date
+    private let publish: @Sendable (NowPushStatus) -> Void
+    private let offline: @Sendable () -> Bool
+
+    private var pending: (NowPush.State, Send)?
     private var sending = false
+    private var attempt = 0
+    private var retry: Task<Void, Never>?
+    /// Номер ждущего повтора: проснулся не тот (его уже сменили) — молчит.
+    private var retryId = 0
+    private(set) var status = NowPushStatus()
+
+    init(sleep: @escaping Sleep = { try await Task.sleep(nanoseconds: UInt64($0 * 1_000_000_000)) },
+         hold: @escaping Hold = NowPusher.backgroundHold,
+         clock: @escaping @Sendable () -> Date = { Date() },
+         publish: @escaping @Sendable (NowPushStatus) -> Void = { status in
+             Task { @MainActor in NowPushMonitor.shared.status = status }
+         },
+         offline: @escaping @Sendable () -> Bool = { OfflineFlag.isOn }) {
+        self.sleep = sleep
+        self.hold = hold
+        self.clock = clock
+        self.publish = publish
+        self.offline = offline
+    }
+
+    static let backgroundHold: Hold = {
+        let token = await MainActor.run { BackgroundHold.shared.begin("now push") }
+        return { await MainActor.run { BackgroundHold.shared.end(token) } }
+    }
 
     func submit(_ state: NowPush.State, client: APIClient) async {
-        pending = (state, client)
+        await submit(state) { try await client.call("PUT", "player/state", body: $0) }
+    }
+
+    func submit(_ state: NowPush.State, send: @escaping Send) async {
+        pending = (state, send)
+        // новое состояние — сразу, ждущий повтор больше не нужен
+        retry?.cancel()
+        retry = nil
+        await drain()
+    }
+
+    /// Ждёт ли повтор — для тестов.
+    var isRetrying: Bool { retry != nil }
+
+    private func drain() async {
         guard !sending else { return }
         sending = true
         defer { sending = false }
-        while let (next, client) = pending {
+        while let (next, send) = pending {
             pending = nil
             do {
-                try await client.call("PUT", "player/state", body: next)
-            } catch let error as APIError where error.code == "network" {
-                continue // нет сети — следующий снимок через 10 с, журнал не засоряем
+                try await send(next)
+                succeeded()
             } catch {
-                // 401 и прочее: выход из аккаунта ловит синк, значений в журнал не пишем
-                CrashLog.warn("«сейчас играет» на сервер не ушло")
+                failed(error)
+                guard Self.retryable(error) else { continue }
+                // пока шёл запрос, пришло новое — уйдёт следующим шагом цикла; нет — повтор этого же
+                guard pending == nil else { continue }
+                // офлайн или состояние уже старое — не повторяем: новое придёт само со следующим снимком
+                guard !offline(), !isStale(next) else { continue }
+                pending = (next, send)
+                scheduleRetry()
+                return
             }
         }
+    }
+
+    private func scheduleRetry() {
+        let delay = Self.retryDelays[min(attempt, Self.retryDelays.count - 1)]
+        attempt += 1
+        retryId += 1
+        let id = retryId
+        retry = Task { [sleep, hold] in
+            let release = await hold()
+            do {
+                try await sleep(delay)
+            } catch {
+                await release()
+                return
+            }
+            await self.retryNow(id)
+            await release()
+        }
+    }
+
+    private func retryNow(_ id: Int) async {
+        // отменённый или сменённый другим повтор не шлёт: его состояние уже ушло или ушло новое
+        guard id == retryId, retry?.isCancelled == false else { return }
+        retry = nil
+        if offline() || pending.map({ isStale($0.0) }) == true {
+            pending = nil
+            return
+        }
+        await drain()
+    }
+
+    private func isStale(_ state: NowPush.State) -> Bool {
+        Int(clock().timeIntervalSince1970 * 1000) - state.clientTs > Self.staleMs
+    }
+
+    private func succeeded() {
+        if status.failures > 0 {
+            CrashLog.note("«сейчас играет» ушло после \(status.failures + 1) попыток")
+        }
+        attempt = 0
+        status.lastOK = clock()
+        status.failures = 0
+        publish(status)
+    }
+
+    private func failed(_ error: Error) {
+        let reason = Self.describe(error)
+        // первая неудача подряд и смена причины — в журнал; каждую попытку не пишем
+        if status.failures == 0 || status.lastError != reason {
+            let next = Self.retryable(error) ? Self.retryDelays[min(attempt, Self.retryDelays.count - 1)] : nil
+            CrashLog.warn("«сейчас играет» не ушло: \(reason)" + (next.map { ", повтор через \(Int($0)) с" } ?? ""))
+        }
+        status.failures += 1
+        status.lastError = reason
+        status.lastErrorAt = clock()
+        publish(status)
+    }
+
+    /// Повторять ли: нет сети, лимит, сервер лёг. 401 и прочие отказы — нет (выход из аккаунта ловит синк).
+    static func retryable(_ error: Error) -> Bool {
+        guard let api = error as? APIError else { return true }
+        return api.code == "network" || api.status == 429 || api.status >= 500
+    }
+
+    /// Причина коротко: «таймаут, -1001», «HTTP 429» — без адреса, токена и тела.
+    static func describe(_ error: Error) -> String {
+        guard let api = error as? APIError else { return String(describing: type(of: error)) }
+        if api.code == "network" { return api.detail ?? "нет связи" }
+        return "HTTP \(api.status)"
     }
 }

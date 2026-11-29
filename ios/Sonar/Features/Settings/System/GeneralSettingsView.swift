@@ -12,6 +12,7 @@ struct GeneralSettingsView: View {
     @State private var quickSheet = false
     @State private var account = AccountStore.shared
     @State private var sync = SyncService.shared
+    @State private var nowPush = NowPushMonitor.shared
     @State private var showSignIn = false
 
     private var lang: Lang { currentLang() }
@@ -30,6 +31,11 @@ struct GeneralSettingsView: View {
             SystemRow(icon: state == .signedOut ? .cloud : .cloudSync, title: syncTitle(state), subtitle: syncSubtitle(state),
                       value: syncSummary(state))
             RowDivider()
+            // «сейчас играет» для selfbot: видно, уходит ли и что мешает (IOS_COMPACT Б2)
+            if state != .signedOut, let line = nowPush.status.line(time: { $0.formatted(.dateTime.hour().minute()) }) {
+                SystemRow(icon: .wave, title: t("«Сейчас играет» на сервере"), subtitle: line)
+                RowDivider()
+            }
             if state == .signedOut {
                 SystemButtonRow(icon: .user, title: t("Войти или создать аккаунт"), chevron: true) { showSignIn = true }
             } else {

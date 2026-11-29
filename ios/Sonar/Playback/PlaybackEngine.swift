@@ -5,8 +5,8 @@ import MediaPlayer
 import Observation
 import UIKit
 
-/// Плеер (SPEC §4.3): `AVQueuePlayer`, следующий трек подгружается за 15 с до конца — переход без
-/// паузы; ссылка на поток берётся у `MusicCore` перед загрузкой; ошибка потока — ещё раз со свежей
+/// Плеер (SPEC §4.3): `AVQueuePlayer`, следующий трек подгружается за 30 с до конца — переход без
+/// паузы (мобильной сети нужен запас больше, чем ПК); ссылка на поток берётся у `MusicCore` перед загрузкой; ошибка потока — ещё раз со свежей
 /// ссылкой (протухла), потом пропуск с сообщением. Очередь — как Windows `player.svelte.ts`:
 /// список треков + порядок (перемешанный или нет) + позиция в порядке.
 ///
@@ -29,8 +29,8 @@ import UIKit
 final class PlaybackEngine {
     static let shared = PlaybackEngine()
 
-    /// За сколько секунд до конца подгрузить следующий трек.
-    static let preloadLead: Double = 15
+    /// За сколько секунд до конца подгрузить следующий трек (IOS_COMPACT Б1: на мобильной сети 15 с бывает мало).
+    static let preloadLead: Double = 30
 
     private(set) var tracks: [Track] = []
     /// Индексы в `tracks` в порядке воспроизведения.
@@ -134,6 +134,14 @@ final class PlaybackEngine {
     }
     @ObservationIgnored private var preloaded: Preloaded?
     @ObservationIgnored private var preloading = false
+    /// Подгрузка следующего не удалась: какой трек и почему — для строки «следующий не подгружен заранее».
+    @ObservationIgnored private var preloadFailure: (ref: String, reason: String)?
+    /// Фоновая задача на время загрузки трека (Б1): iOS не заморозит процесс, пока ссылка и буфер не готовы.
+    @ObservationIgnored private var loadHold: BackgroundHold.Token?
+    /// «Авто похожие» / волна не дописались (сеть) — следующая попытка не раньше этого.
+    @ObservationIgnored private var topUpRetryAt = Date.distantPast
+    /// Подгрузка следующего упала и со свежей ссылкой — следующая попытка не раньше этого (не каждый тик).
+    @ObservationIgnored private var preloadRetryAt = Date.distantPast
     /// Кроссфейд идёт: уходящая дека затихает, текущая нарастает.
     @ObservationIgnored private var outgoing: (deck: AVQueuePlayer, start: Date, span: Double, gain: Double)?
     @ObservationIgnored private var fadeIn: (start: Date, span: Double)?
@@ -368,7 +376,8 @@ final class PlaybackEngine {
             return
         }
         player.defaultRate = rate
-        if isPlaying { player.rate = rate }
+        // элемента нет (идёт загрузка, а прежний ещё лежит в деке до ссылки) — rate запустил бы старый трек
+        if isPlaying, currentItem != nil { player.rate = rate }
         nowPlaying.update()
     }
 
@@ -669,8 +678,13 @@ final class PlaybackEngine {
         dropPreload()
         stopOutgoing()
         fadeIn = nil
+        // звук — стоп сразу, но сам элемент снимаем, только когда есть ссылка на новый (Б1): пока ссылки нет,
+        // на экране блокировки — прежняя обложка, а фоновая задача держит процесс, пока идёт запрос
         player.pause()
-        player.removeAllItems()
+        isPlaying = false
+        preloadFailure = nil
+        BackgroundHold.shared.end(&loadHold)
+        loadHold = BackgroundHold.shared.begin("track")
         currentItem = nil
         itemStatus = nil
         position = 0
@@ -689,6 +703,7 @@ final class PlaybackEngine {
                 let item = self.makeItem(source)
                 self.quality = Self.label(source)
                 self.isHLS = Self.streamsHLS(source)
+                self.player.removeAllItems()
                 self.attach(item)
                 self.player.insert(item, after: nil)
                 if start > 1 {
@@ -710,6 +725,8 @@ final class PlaybackEngine {
             } catch {
                 guard token == self.loadToken else { return }
                 self.isLoading = false
+                self.player.removeAllItems()
+                BackgroundHold.shared.end(&self.loadHold)
                 self.failed(track, error)
             }
         }
@@ -726,6 +743,8 @@ final class PlaybackEngine {
                     switch status {
                     case .readyToPlay:
                         self.failStreak = 0
+                        // ссылка и буфер есть, звук пошёл — фоновую задачу дальше держит сам звук
+                        BackgroundHold.shared.end(&self.loadHold)
                         let seconds = item.duration.seconds
                         if seconds.isFinite, seconds > 0 { self.duration = seconds }
                         // эквалайзер и выравниватель — у файла (HLS их не пропускает)
@@ -749,6 +768,7 @@ final class PlaybackEngine {
                             self.brokenNext = true
                             self.load(autoplay: true, fresh: true)
                         } else {
+                            BackgroundHold.shared.end(&self.loadHold)
                             self.failed(track, item.error ?? ServiceError(message: "поток не открылся"))
                         }
                     default:
@@ -818,6 +838,11 @@ final class PlaybackEngine {
         if duration - seconds < max(Self.preloadLead, crossfade + 10) {
             preloadNext()
         }
+        // последний трек очереди, до конца ≤ 60 с, а похожие / волна так и не дописались — ещё попытка (Б1)
+        if Autoplay.needsLastCall(left: order.count - pos - 1, remaining: duration - seconds), Date() >= topUpRetryAt {
+            topUpRetryAt = Date().addingTimeInterval(Autoplay.retrySec)
+            topUpAutoplay()
+        }
         // кроссфейд: следующий готов во второй деке — за N секунд (реальных, со скоростью) до конца он
         // начинает играть поверх
         if crossfade > 0, outgoing == nil, sleep?.isEndOfTrack != true, let preloaded, preloaded.onStandby,
@@ -837,6 +862,7 @@ final class PlaybackEngine {
     private func preloadNext() {
         let crossfade = overlapSec
         guard gapless || crossfade > 0, preloaded == nil, !preloading, outgoing == nil, repeatMode != .one,
+              Date() >= preloadRetryAt,
               sleep?.isEndOfTrack != true, let currentItem,
               let target = QueueMath.nextPos(pos, length: order.count, repeat: repeatMode, manual: false), target != pos else { return }
         let track = tracks[order[target]]
@@ -845,8 +871,25 @@ final class PlaybackEngine {
         preloading = true
         Task {
             defer { if token == self.loadToken { self.preloading = false } }
-            guard let playable = try? await Self.source(for: track, fresh: false, blend: self.blendOn),
-                  token == self.loadToken, self.currentItem === currentItem, self.preloaded == nil, self.outgoing == nil else { return }
+            let playable: MusicCore.Playable
+            do {
+                playable = try await Self.source(for: track, fresh: false, blend: self.blendOn)
+            } catch {
+                // ссылка не получена — строка в журнал (раз на трек, без ссылок) и вторая попытка со свежей
+                let reason = PreloadMiss.describe(error)
+                if self.preloadFailure?.ref != track.ref {
+                    CrashLog.warn("подгрузка следующего не удалась: \(reason), пробую со свежей ссылкой")
+                }
+                self.preloadFailure = (track.ref, reason)
+                guard token == self.loadToken else { return }
+                guard let again = try? await Self.source(for: track, fresh: true, blend: self.blendOn) else {
+                    if token == self.loadToken { self.preloadRetryAt = Date().addingTimeInterval(5) }
+                    return
+                }
+                playable = again
+            }
+            guard token == self.loadToken, self.currentItem === currentItem, self.preloaded == nil, self.outgoing == nil else { return }
+            self.preloadFailure = nil
             let source = playable.source
             let item = self.makeItem(source)
             if overlap {
@@ -970,7 +1013,15 @@ final class PlaybackEngine {
             updateFades()
             return
         }
-        guard let target = QueueMath.nextPos(pos, length: order.count, repeat: repeatMode, manual: false) else {
+        let target = QueueMath.nextPos(pos, length: order.count, repeat: repeatMode, manual: false)
+        let nextRef = target.map { tracks[order[$0]].ref }
+        if let reason = PreloadMiss.reason(PreloadMiss.Facts(
+            hasNext: target != nil, gapless: gapless || overlapSec > 0, preloading: preloading,
+            failure: preloadFailure.flatMap { $0.ref == nextRef ? $0.reason : nil },
+            blend: blendOn, durationKnown: duration > 0, topUpPending: autoplayLoading || waveMoreLoading)) {
+            CrashLog.warn("следующий не подгружен заранее: \(reason)")
+        }
+        guard let target else {
             // очередь кончилась
             player.pause()
             seek(to: 0)
@@ -1004,6 +1055,8 @@ final class PlaybackEngine {
                 if let list = try? await MusicCore.shared.similar(to: seed.ref) { lists.append(list) }
             }
             guard id == self.queueId else { return }
+            // ни один сид не ответил — это сеть, а не «похожих нет»: очередь не хороним, повтор — с тика
+            guard !lists.isEmpty else { return }
             let prefs = SettingsStore.shared.artistPrefs
             let fresh = Autoplay.freshSimilar(lists, inQueue: Set(self.tracks.map(\.ref)), disliked: { LibraryStore.shared.isDisliked($0) },
                                               limit: Autoplay.batch, never: { ArtistPrefs.level(prefs, track: $0) == .never })
@@ -1197,6 +1250,8 @@ final class PlaybackEngine {
             case .none:
                 rampStart = nil
             }
+            // трек сменили во время звонка и он ещё грузится — в деке прежний элемент; запустит сама загрузка
+            guard currentItem != nil else { return }
             player.playImmediately(atRate: rate)
             updateFades()
         default:
@@ -1664,22 +1719,29 @@ final class NowPlaying {
             MPNowPlayingInfoPropertyDefaultPlaybackRate: Double(engine.rate),
         ]
         if let album = track.album?.title { info[MPMediaItemPropertyAlbumTitle] = album }
-        if artworkRef == track.ref, let artwork { info[MPMediaItemPropertyArtwork] = artwork }
+        // обложка нового трека ещё качается — пусть стоит прежняя, а не пустота (IOS_COMPACT Б1)
+        if let artwork { info[MPMediaItemPropertyArtwork] = artwork }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
     }
 
-    /// Обложка для экрана блокировки — качается один раз на трек.
+    /// Обложка для экрана блокировки — качается один раз на трек, под фоновой задачей: в фоне без неё iOS заморозит
+    /// процесс посреди загрузки и на экране блокировки останется пусто (Б1).
     /// force — обложку только что добили (`TrackBackfill`), скачать заново.
     func update(artworkFor track: Track, force: Bool = false) {
         update()
         guard force || artworkRef != track.ref else { return }
         artworkRef = track.ref
-        artwork = nil
-        guard let url = track.coverURL.flatMap(URL.init(string:)) else { return }
+        guard let url = track.coverURL.flatMap(URL.init(string:)) else {
+            artwork = nil
+            update()
+            return
+        }
+        let hold = BackgroundHold.shared.begin("artwork")
         Task {
-            guard let (data, _) = try? await URLSession.shared.data(from: url), let image = UIImage(data: data),
-                  self.artworkRef == track.ref else { return }
-            self.artwork = Self.artwork(image)
+            defer { BackgroundHold.shared.end(hold) }
+            let data = try? await URLSession.shared.data(from: url).0
+            guard self.artworkRef == track.ref else { return }
+            self.artwork = data.flatMap(UIImage.init(data:)).map(Self.artwork)
             self.update()
         }
     }

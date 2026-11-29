@@ -744,7 +744,8 @@ iPhone: `Core/Export/PlaylistExport.swift` (те же правила; ключи
 
 Все пути — под `/api` (`https://try-sonar.ru/api/oauth/now`). Авторизация: ключ API — `Authorization: Bearer snr_…`
 или `?token=snr_…` (как у Dotify); нет ключа или неверный — `401 unauthorized`. Ответ собирается из последнего
-`PUT /player/state` (§5, метаданные — `state.track`). Тот же JSON, что у Dotify, чтобы selfbot переключился сменой адреса:
+`PUT /player/state` (§5, метаданные — `state.track`). Ответ — с `Cache-Control: no-store` (прокси не держит старое).
+Тот же JSON, что у Dotify, чтобы selfbot переключился сменой адреса:
 
 ```json
 {

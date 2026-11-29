@@ -79,6 +79,7 @@ async def plays(request: Request, s: Session = Depends(session)):
 
 @router.put("/player/state", status_code=204)
 async def put_state(request: Request, s: Session = Depends(session)):
+    request.state.device = s.device_id[:8]   # в access-лог — чьё состояние пришло
     try:
         sync.put_player_state(request.app.state.con, s.user_id, s.device_id, await small_body(request))
     except sync.SyncError as err:
