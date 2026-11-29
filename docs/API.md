@@ -744,6 +744,7 @@ iPhone: `Core/Export/PlaylistExport.swift` (те же правила; ключи
 | GET | `/obs?token=snr_…` (без авт., токен в адресе) | страница плашки OBS с сервера — та же, что локальная в Windows (`obs.html`) |
 | GET | `/config` (без авт.) | → `Config` (ниже) — общие настройки клиентов: ID приложения Discord для RPC пользователь не вводит, клиент берёт отсюда (до сервера — вшит в сборку); флаги и ссылки правятся в админке без деплоя (`server/sonar/admin/prefs.py`). Сделано 2026-11-22 |
 | GET | `/oauth/profile` (ключ API) | → `{username, display_name, avatar_url}` — для selfbot и «Интеграции» в боте (BOT.md §2.6а) |
+| POST | `/oauth/share` (ключ API) | тело — как у `POST /share` → `{code, url}`: короткая ссылка `try-sonar.ru/t/<код>` на трек для selfbot (тот же трек — тот же код) |
 
 ### `GET /oauth/now` — формат Dotify
 

@@ -119,3 +119,16 @@ def test_access_log_names_device_of_player_state(client, sess, caplog):
     lines = [r.getMessage() for r in caplog.records if "PUT /api/player/state" in r.getMessage()]
     assert len(lines) == 1, "первый — сразу, остальные копятся до минуты"
     assert " dev=" in lines[0] and "дошло 1" in lines[0]
+
+
+def test_oauth_share_by_key_reuses_code(client, sess):
+    key = client.post("/api/integrations/api-key", headers=h(sess)).json()["key"]
+    body = {"v": 1, "t": "море стало моим домом.", "a": "одиссея", "src": "sc", "ids": {"sc": "2296053116"}, "d": 123}
+    assert client.post("/api/oauth/share", json=body).status_code == 401
+    assert client.post("/api/oauth/share", json=body, headers=h(sess)).status_code == 401, "сессия — не ключ API"
+    first = client.post("/api/oauth/share", json=body, headers=h(key)).json()
+    again = client.post("/api/oauth/share", json={**body, "d": 124}, headers=h(key)).json()
+    assert first["code"] == again["code"] and first["url"].endswith(f"/t/{first['code']}")
+    assert client.get(f"/api/share/{first['code']}").json()["t"] == "море стало моим домом."
+    assert client.post("/api/oauth/share", json={"v": 1, "t": "", "src": "sc"}, headers=h(key)).status_code == 400
+
