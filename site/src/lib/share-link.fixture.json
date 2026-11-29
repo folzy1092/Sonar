@@ -1,5 +1,5 @@
 {
-  "comment": "Общий пример ссылки «Поделиться» (site/src/lib/share-link.ts). Его читают тесты сайта, ПК и iPhone — форматы не должны разъехаться.",
+  "comment": "Общий пример ссылки «Поделиться» (site/src/lib/share-link.ts): длинные (cases) и короткие по коду сервера (short). Его читают тесты сайта, ПК и iPhone — форматы не должны разъехаться.",
   "cases": [
     {
       "name": "soundcloud-with-twins",
@@ -36,6 +36,20 @@
       "lang": "en",
       "encoded": "eyJ2IjoxLCJ0Ijoi0JrQuNC90L4g4oCUINCT0YDRg9C_0L_QsCDQutGA0L7QstC4IiwiYSI6ItCa0LjQvdC-IiwiZCI6Mjg1LCJzcmMiOiJ5bSIsImlkcyI6eyJ5bSI6IjE2OTUifSwiYnkiOiJmb2x6eSJ9",
       "url": "https://try-sonar.ru/en/t/#eyJ2IjoxLCJ0Ijoi0JrQuNC90L4g4oCUINCT0YDRg9C_0L_QsCDQutGA0L7QstC4IiwiYSI6ItCa0LjQvdC-IiwiZCI6Mjg1LCJzcmMiOiJ5bSIsImlkcyI6eyJ5bSI6IjE2OTUifSwiYnkiOiJmb2x6eSJ9"
+    }
+  ],
+  "short": [
+    {
+      "code": "aB3dE9z",
+      "lang": "ru",
+      "url": "https://try-sonar.ru/t/aB3dE9z",
+      "path": "/t/aB3dE9z"
+    },
+    {
+      "code": "0Zz9Kq1",
+      "lang": "en",
+      "url": "https://try-sonar.ru/en/t/0Zz9Kq1",
+      "path": "/en/t/0Zz9Kq1/"
     }
   ]
 }

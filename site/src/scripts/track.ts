@@ -1,6 +1,6 @@
 // Живая часть /t/#…: разбор хэша, шапка, кнопки сервисов, текст lrclib, плеер по «Слушать».
 // Встройки YouTube и SoundCloud ведём их собственным протоколом postMessage — без их JS API на странице.
-import { decodeShare, type ShareData, type SharePlayer } from '../lib/share-link'
+import { SHARE_VERSION, decodeShare, normalize, shortCode, type ShareData, type SharePlayer } from '../lib/share-link'
 import {
   appLink,
   bestHit,
@@ -196,13 +196,29 @@ export function initTrackPage(): void {
   const raw = root && $(root, 'script[data-track-strings]')?.textContent
   if (!root || !raw) return
   const s = JSON.parse(raw) as Strings
-  const data = decodeShare(location.hash)
-  if (!data) {
+  const bad = () => {
     $(root, '[data-bad]')!.hidden = false
-    return
   }
+  // длинная ссылка — данные в хэше; короткая `/t/<код>` — у сервера (docs/PACK_1.md §2)
+  const fromHash = decodeShare(location.hash)
+  if (fromHash) return show(root, s, fromHash)
+  const code = shortCode(location.pathname)
+  if (!code) return bad()
+  loadShort(code)
+    .then((data) => (data ? show(root, s, data) : bad()))
+    .catch(bad)
+}
+
+/** Данные короткой ссылки с сервера; нет такой — null. */
+async function loadShort(code: string): Promise<ShareData | null> {
+  const r = await fetch(`/api/share/${code}`, { credentials: 'omit', referrerPolicy: 'no-referrer' })
+  if (!r.ok) return null
+  return normalize({ ...(await r.json()), v: SHARE_VERSION })
+}
+
+function show(root: HTMLElement, s: Strings, data: ShareData): void {
   $(root, '[data-body]')!.hidden = false
-  document.title = `${data.a ? `${data.a} — ` : ''}${data.t} · Sonar`
+  document.title = `${data.t}${data.a ? ` — ${data.a}` : ''} · Sonar`
 
   // шапка
   $(root, '[data-title]')!.textContent = data.t
