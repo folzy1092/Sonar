@@ -3,7 +3,6 @@
 import RichText from '../../components/RichText.astro'
 import DocHeader from '../../components/legal/DocHeader.astro'
 import DocNav from '../../components/legal/DocNav.astro'
-import { LINKS } from '../../config'
 import { LEGAL_UPDATED } from '../../content/legal'
 import { LICENSE_GROUPS } from '../../content/licenses'
 import { langParam, langPaths, useT } from '../../i18n'
@@ -36,7 +35,7 @@ const { t } = useT(lang)
         <h2 class="lic__own-title">{t('Сам Sonar')}</h2>
         <RichText
           lang={lang}
-          text={t('Код Sonar открыт для чтения, но лицензия закрытая: копировать, изменять и распространять его нельзя. Текст — в [LICENSE]({url}).', { url: `${LINKS.repo}/blob/main/LICENSE` })}
+          text={t('Лицензия Sonar закрытая: копировать, изменять и распространять приложение и его код нельзя. Все права защищены.')}
         />
       </div>
     </section>
@@ -66,7 +65,7 @@ const { t } = useT(lang)
     </div>
 
     <p class="lic__more muted" data-reveal>
-      {t('Здесь — главное. Полный список зависимостей — в файлах Cargo.lock и package-lock.json репозитория.')}
+      {t('Здесь — главное. Полный список зависимостей пришлём по запросу — напиши в бота.')}
     </p>
 
     <DocNav lang={lang} current="licenses" />

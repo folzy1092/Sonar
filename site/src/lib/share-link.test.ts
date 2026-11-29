@@ -7,7 +7,10 @@ import {
   encodeShare,
   pickPlay,
   scPath,
+  shareBody,
   shareUrl,
+  shortCode,
+  shortUrl,
   validCover,
   type ShareData,
 } from './share-link'
@@ -21,6 +24,23 @@ describe('ссылка «Поделиться»', () => {
       expect(encodeShare(data), c.name).toBe(c.encoded)
       expect(shareUrl(data, c.lang), c.name).toBe(c.url)
       expect(decodeShare(`#${c.encoded}`), c.name).toEqual(data)
+    }
+  })
+
+  it('короткая ссылка: та же, что у ПК и iPhone, код из пути', () => {
+    for (const c of fixture.short) {
+      expect(shortUrl(c.code, c.lang), c.code).toBe(c.url)
+      expect(shortCode(c.path), c.code).toBe(c.code)
+    }
+    expect(shortUrl('short', 'ru')).toBeNull()
+    for (const p of ['/t/', '/t/abc', '/t/aB3dE9z0', '/xx/yy/t/aB3dE9z', '/t/aB3dE9z/x']) expect(shortCode(p), p).toBeNull()
+  })
+
+  it('тело для сервера — объект из хэша длинной ссылки, без ника', () => {
+    for (const c of fixture.cases) {
+      const fromHash = JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(c.encoded.replace(/-/g, '+').replace(/_/g, '/')), (ch) => ch.charCodeAt(0))))
+      delete fromHash.by
+      expect(shareBody(c.data as ShareData), c.name).toEqual(fromHash)
     }
   })
 

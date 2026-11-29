@@ -19,6 +19,7 @@
     "@iconify-json/mingcute": "1.2.10",
     "@iconify-json/simple-icons": "1.2.102",
     "@types/node": "24.19.2",
+    "sharp": "0.34.5",
     "typescript": "5.9.3",
     "vitest": "5.1.1"
   }
