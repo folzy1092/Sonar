@@ -100,3 +100,22 @@ def test_now_json_rules():
     assert (bare["track"]["source"], bare["track"]["title"], bare["track"]["duration"]) == ("yandex", "", 0)
     junk = now_json({**STATE, "track": {"title": 5, "duration_ms": "x", "cover_url": 1}}, base, base)["track"]
     assert (junk["title"], junk["duration_ms"], junk["cover_art"]) == ("", 0, None)
+
+
+def test_now_is_never_cached(client, sess):
+    """IOS_COMPACT Б2: прокси хостинга не должен отдавать старое «сейчас играет»."""
+    key = client.post("/api/integrations/api-key", headers=h(sess)).json()["key"]
+    assert client.get("/api/oauth/now", headers=h(key)).headers["cache-control"] == "no-store"
+
+
+def test_access_log_names_device_of_player_state(client, sess, caplog):
+    """IOS_COMPACT Б2: в access-логе видно, от какого устройства дошёл `PUT /player/state`."""
+    import logging
+    from sonar import web
+    web._state_seen.clear()
+    with caplog.at_level(logging.INFO, logger="sonar.web"):
+        for _ in range(3):
+            client.put("/api/player/state", headers=h(sess), json=STATE)
+    lines = [r.getMessage() for r in caplog.records if "PUT /api/player/state" in r.getMessage()]
+    assert len(lines) == 1, "первый — сразу, остальные копятся до минуты"
+    assert " dev=" in lines[0] and "дошло 1" in lines[0]

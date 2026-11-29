@@ -73,38 +73,19 @@ enum Lang: String, CaseIterable, Identifiable, Sendable {
 enum I18n {
     /// Словарь языка: Windows + iOS (iOS главнее), затем свои словари экранов (`Strings+Library`, `Strings+Export`,
     /// `Strings+YouTube`, `Strings+Spotify`, `Strings+Fallback`, `Strings+Smart`, `Strings+Remote`, `Strings+SonarDeep`, `Strings+Search`, `Strings+Offline`, `Strings+Blend`, `Strings+Share`, `Strings+TrackSource`, `Strings+Ban`, `Strings+SettingsSearch`).
+    /// Словари по языкам: каждый следующий главнее предыдущего (строки экранов перебивают сгенерированные из ПК).
+    /// Списком, а не цепочкой `.merging` — длинная цепочка упирается в «expression too complex» у компилятора.
     static let dictionaries: [Lang: [String: String]] = [
-        .en: windowsEN.merging(iosEN) { _, ios in ios }.merging(accountEN) { _, a in a }.merging(libraryEN) { _, l in l }
-            .merging(exportEN) { _, e in e }.merging(youtubeEN) { _, y in y }.merging(spotifyEN) { _, s in s }.merging(fallbackEN) { _, f in f }
-            .merging(smartEN) { _, s in s }
-            .merging(remoteEN) { _, r in r }
-            .merging(sonarDeepEN) { _, d in d }
-            .merging(searchEN) { _, s in s }
-            .merging(offlineEN) { _, o in o }
-            .merging(blendEN) { _, b in b }
-            .merging(shareEN) { _, s in s }
-            .merging(trackSourceEN) { _, s in s }
-            .merging(banEN) { _, b in b }
-            .merging(settingsSearchEN) { _, s in s },
-        .uk: windowsUK.merging(iosUK) { _, ios in ios }.merging(accountUK) { _, a in a }.merging(libraryUK) { _, l in l }
-            .merging(exportUK) { _, e in e }.merging(youtubeUK) { _, y in y }.merging(spotifyUK) { _, s in s }.merging(fallbackUK) { _, f in f }
-            .merging(smartUK) { _, s in s }
-            .merging(remoteUK) { _, r in r }
-            .merging(sonarDeepUK) { _, d in d }
-            .merging(searchUK) { _, s in s }
-            .merging(offlineUK) { _, o in o }
-            .merging(blendUK) { _, b in b }
-            .merging(shareUK) { _, s in s }
-            .merging(trackSourceUK) { _, s in s }
-            .merging(banUK) { _, b in b }
-            .merging(settingsSearchUK) { _, s in s },
-        .es: windowsES.merging(appES) { _, a in a }.merging(shareES) { _, s in s }.merging(trackSourceES) { _, s in s }.merging(banES) { _, b in b }
-            .merging(settingsSearchES) { _, s in s },
-        .de: windowsDE.merging(appDE) { _, a in a }.merging(shareDE) { _, s in s }.merging(trackSourceDE) { _, s in s }.merging(banDE) { _, b in b }
-            .merging(settingsSearchDE) { _, s in s },
-        .pl: windowsPL.merging(appPL) { _, a in a }.merging(sharePL) { _, s in s }.merging(trackSourcePL) { _, s in s }.merging(banPL) { _, b in b }
-            .merging(settingsSearchPL) { _, s in s },
+        .en: merged([windowsEN, iosEN, accountEN, libraryEN, exportEN, youtubeEN, spotifyEN, fallbackEN, smartEN, remoteEN, sonarDeepEN, searchEN, offlineEN, blendEN, shareEN, trackSourceEN, banEN, settingsSearchEN, compactEN]),
+        .uk: merged([windowsUK, iosUK, accountUK, libraryUK, exportUK, youtubeUK, spotifyUK, fallbackUK, smartUK, remoteUK, sonarDeepUK, searchUK, offlineUK, blendUK, shareUK, trackSourceUK, banUK, settingsSearchUK, compactUK]),
+        .es: merged([windowsES, appES, shareES, trackSourceES, banES, settingsSearchES, compactES]),
+        .de: merged([windowsDE, appDE, shareDE, trackSourceDE, banDE, settingsSearchDE, compactDE]),
+        .pl: merged([windowsPL, appPL, sharePL, trackSourcePL, banPL, settingsSearchPL, compactPL]),
     ]
+
+    private static func merged(_ parts: [[String: String]]) -> [String: String] {
+        parts.reduce(into: [:]) { out, part in out.merge(part) { _, later in later } }
+    }
 
     /// Своя строка языка или, у es / de / pl, английская.
     static func lookup(_ key: String, lang: Lang) -> (text: String, lang: Lang)? {

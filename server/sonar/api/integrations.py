@@ -107,7 +107,9 @@ def now_json(state: dict | None, heartbeat_at: int | None, now: int) -> dict:
 
 
 @router.get("/oauth/now")
-async def oauth_now(request: Request, token: str | None = None):
+async def oauth_now(request: Request, response: Response, token: str | None = None):
+    # «сейчас играет» меняется каждые 10 с: ни прокси хостинга, ни бот не должны держать старый ответ (IOS_COMPACT Б2)
+    response.headers["Cache-Control"] = "no-store"
     user = _key_user(request, token)
     r = request.app.state.con.execute("SELECT state_json, heartbeat_at FROM player_state WHERE user_id = ?",
                                       (user.id,)).fetchone()

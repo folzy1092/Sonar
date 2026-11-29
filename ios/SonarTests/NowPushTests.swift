@@ -71,4 +71,107 @@ final class NowPushTests: XCTestCase {
         XCTAssertEqual(o["ref"], .string("sc:0"))
         XCTAssertEqual(o["device_id"], .string("d1"))
     }
+
+    // MARK: - Повторы (IOS_COMPACT Б2)
+
+    private actor Recorder {
+        var sent: [String?] = []
+        var delays: [Double] = []
+        var failLeft: Int
+        init(failLeft: Int) { self.failLeft = failLeft }
+        func send(_ state: NowPush.State) throws {
+            sent.append(state.ref)
+            if failLeft > 0 {
+                failLeft -= 1
+                throw APIError(status: 0, code: "network", message: "нет связи", detail: "таймаут, -1001")
+            }
+        }
+        func slept(_ seconds: Double) { delays.append(seconds) }
+        func setFail(_ n: Int) { failLeft = n }
+    }
+
+    private func state(_ pos: Int) -> NowPush.State {
+        NowPush.state(snap(3, pos: pos), isPlaying: false, deviceId: "d1", now: now)
+    }
+
+    private func pusher(_ rec: Recorder, sleep: NowPusher.Sleep? = nil, offline: Bool = false,
+                        clock: Date = Date(timeIntervalSince1970: 1_800_000_000)) -> NowPusher {
+        NowPusher(sleep: sleep ?? { seconds in await rec.slept(seconds) },
+                  hold: { { } }, clock: { clock }, publish: { _ in }, offline: { offline })
+    }
+
+    /// Ждать, пока условие не станет истинным (повтор идёт в своей задаче).
+    private func waitFor(_ check: @escaping () async -> Bool) async {
+        for _ in 0 ..< 200 {
+            if await check() { return }
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTFail("не дождались")
+    }
+
+    func testFailedPushRetriesWithBackoffUntilSent() async {
+        let rec = Recorder(failLeft: 3)
+        let pusher = pusher(rec)
+        await pusher.submit(state(1)) { try await rec.send($0) }
+        await waitFor { await rec.sent.count == 4 }
+        let delays = await rec.delays
+        XCTAssertEqual(delays, [5, 15, 30])
+        let sent = await rec.sent
+        XCTAssertEqual(sent, ["sc:1", "sc:1", "sc:1", "sc:1"], "повтор — то же состояние")
+        let status = await pusher.status
+        XCTAssertEqual(status.failures, 0)
+        XCTAssertNotNil(status.lastOK)
+        XCTAssertEqual(status.lastError, "таймаут, -1001", "последняя ошибка остаётся видна")
+        let retrying = await pusher.isRetrying
+        XCTAssertFalse(retrying)
+    }
+
+    func testNewStateDuringRetryReplacesOldAndGoesAtOnce() async {
+        let rec = Recorder(failLeft: 1)
+        // повтор «ждёт» до отмены — новое состояние должно уйти, не дожидаясь его
+        let pusher = pusher(rec, sleep: { _ in try await Task.sleep(nanoseconds: 60_000_000_000) })
+        await pusher.submit(state(0)) { try await rec.send($0) }
+        let retrying = await pusher.isRetrying
+        XCTAssertTrue(retrying)
+        await pusher.submit(state(2)) { try await rec.send($0) }
+        let sent = await rec.sent
+        XCTAssertEqual(sent, ["sc:0", "sc:2"], "старое не повторяется, новое ушло сразу")
+        let still = await pusher.isRetrying
+        XCTAssertFalse(still)
+    }
+
+    func testUnauthorizedIsNotRetried() async {
+        let rec = Recorder(failLeft: 0)
+        let pusher = pusher(rec)
+        await pusher.submit(state(0)) { _ in throw APIError(status: 401, code: "unauthorized", message: "нет") }
+        let retrying = await pusher.isRetrying
+        XCTAssertFalse(retrying)
+        let status = await pusher.status
+        XCTAssertEqual(status.lastError, "HTTP 401")
+        XCTAssertTrue(NowPusher.retryable(APIError(status: 429, code: "http_429", message: "")))
+        XCTAssertTrue(NowPusher.retryable(APIError(status: 502, code: "http_502", message: "")))
+        XCTAssertFalse(NowPusher.retryable(APIError(status: 400, code: "bad", message: "")))
+    }
+
+    func testBackoffStopsGrowingAtSixtySeconds() async {
+        let rec = Recorder(failLeft: 6)
+        let pusher = pusher(rec)
+        await pusher.submit(state(1)) { try await rec.send($0) }
+        await waitFor { await rec.sent.count == 7 }
+        let delays = await rec.delays
+        XCTAssertEqual(delays, [5, 15, 30, 60, 60, 60])
+    }
+
+    func testOfflineAndStaleStatesAreNotRetried() async {
+        let rec = Recorder(failLeft: 5)
+        let off = pusher(rec, offline: true)
+        await off.submit(state(0)) { try await rec.send($0) }
+        let offRetrying = await off.isRetrying
+        XCTAssertFalse(offRetrying, "в офлайне — без повторов")
+        // снимок сделан 10 минут назад (часы ушли вперёд) — старое не повторяем
+        let late = pusher(rec, clock: Date(timeIntervalSince1970: 1_800_000_600))
+        await late.submit(state(1)) { try await rec.send($0) }
+        let lateRetrying = await late.isRetrying
+        XCTAssertFalse(lateRetrying, "старое состояние перетёрло бы живое с другого устройства")
+    }
 }
