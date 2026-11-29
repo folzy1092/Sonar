@@ -14,6 +14,17 @@ final class TokensTests: XCTestCase {
         "DesignSystem/Components/SettingsKit.swift",
         "Features/Settings/Player/PlayerSettingsKit.swift",
         "Features/Settings/Look/LookComponents.swift",
+        "Features/Settings/CookieLoginSheet.swift",
+        "Features/Settings/Look/AppIconSettingsView.swift",
+        "Features/Settings/Look/LookSettingsView.swift",
+        "Features/Settings/Player/ArtistTasteChips.swift",
+        "Features/Settings/Player/GesturesSettingsView.swift",
+        "Features/Settings/ServiceCheckCard.swift",
+        "Features/Settings/SettingsSearchViews.swift",
+        "Features/Settings/SoundCloudRelogin.swift",
+        "Features/Settings/System/ApiKeyView.swift",
+        "Features/Settings/System/ServerOnlyView.swift",
+        "Features/Settings/YouTubeLoginSheet.swift",
     ]
 
     func testScaleMatchesDesktop() {

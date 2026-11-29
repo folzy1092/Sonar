@@ -16,7 +16,7 @@ struct ServiceCheckCard: View {
             if let results {
                 if results.isEmpty {
                     Text(t("Ни один сервис не подключён"))
-                        .font(.system(size: 14))
+                        .sonarFont(.small)
                         .foregroundStyle(Theme.textSecondary)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(16)
@@ -35,7 +35,7 @@ struct ServiceCheckCard: View {
                     Text(running ? t("Проверяю…") : t("Проверить"))
                         .contentTransition(.opacity)
                 }
-                .font(.system(size: 16, weight: .semibold))
+                .sonarFont(.body, weight: .semibold)
                 .foregroundStyle(Theme.accent)
                 .frame(maxWidth: .infinity, minHeight: 52)
             }
@@ -54,11 +54,11 @@ struct ServiceCheckCard: View {
                 .frame(width: 8, height: 8)
                 .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 5 }
             Text(t(ServiceRegistry.info(check.service).name))
-                .font(.system(size: 16, weight: .medium))
+                .sonarFont(.body, weight: .medium)
                 .foregroundStyle(Theme.text)
             Spacer(minLength: 12)
             Text(verdict(check))
-                .font(.system(size: 14))
+                .sonarFont(.small)
                 .foregroundStyle(check.ok ? Theme.textSecondary : Theme.danger)
                 .multilineTextAlignment(.trailing)
                 .lineLimit(3)

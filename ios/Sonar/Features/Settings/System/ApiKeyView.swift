@@ -24,7 +24,7 @@ struct ApiKeyView: View {
                     SonarIcon(.key, filled: true, size: 34).foregroundStyle(Theme.accent)
                 }
                 Text(t("Ключ, по которому твои боты и сервисы берут из Sonar то, что ты сейчас слушаешь."))
-                    .font(.system(size: 16))
+                    .sonarFont(.body)
                     .foregroundStyle(Theme.text)
                     .multilineTextAlignment(.center)
                     .padding(.horizontal, 12)
@@ -74,7 +74,7 @@ struct ApiKeyView: View {
             if let error { AccountError(text: error) }
             if let notice {
                 Text(notice)
-                    .font(.system(size: 14))
+                    .sonarFont(.small)
                     .foregroundStyle(Theme.success)
                     .padding(.horizontal, 4)
                     .transition(.opacity)

@@ -123,12 +123,12 @@ struct SoundCloudReloginBanner: View {
     var body: some View {
         HStack(spacing: 12) {
             Text(t("Войди в SoundCloud заново"))
-                .font(.system(size: 14, weight: .medium))
+                .sonarFont(.small, weight: .medium)
                 .foregroundStyle(Theme.text)
                 .lineLimit(2)
             Spacer(minLength: 4)
             Button(t("Войти заново")) { relogin.signIn() }
-                .font(.system(size: 14, weight: .semibold))
+                .sonarFont(.small, weight: .semibold)
                 .foregroundStyle(Theme.accent)
                 .buttonStyle(PressableStyle(scale: 0.95))
             Button { relogin.dismiss() } label: {

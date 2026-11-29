@@ -13,7 +13,7 @@ struct YouTubeLoginSheet: View {
         VStack(spacing: 0) {
             HStack {
                 Text(t("Вход в YouTube Music"))
-                    .font(.system(size: 17, weight: .semibold))
+                    .sonarFont(.body, weight: .semibold)
                     .foregroundStyle(Theme.text)
                 Spacer()
                 Button(t("Отмена")) { dismiss() }

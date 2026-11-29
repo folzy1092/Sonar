@@ -33,7 +33,7 @@ struct QuickPlaylistSheet: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 Text(t("Быстрый плейлист"))
-                    .font(.system(size: 20, weight: .bold))
+                    .sonarFont(.sub, weight: .bold)
                     .foregroundStyle(Theme.text)
                     .padding(.top, 26)
                 VStack(spacing: 0) {
@@ -44,7 +44,7 @@ struct QuickPlaylistSheet: View {
                 .background(Theme.card, in: RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
 
                 Text(t("Плейлисты сервисов"))
-                    .font(.system(size: 14, weight: .medium))
+                    .sonarFont(.small, weight: .medium)
                     .foregroundStyle(Theme.textSecondary)
                     .padding(.leading, 4)
                 if loading {
@@ -55,7 +55,7 @@ struct QuickPlaylistSheet: View {
                         .transition(.opacity)
                 } else if playlists.isEmpty {
                     Text(t("Подключи SoundCloud или Яндекс Музыку в Сервисах — здесь появятся их плейлисты"))
-                        .font(.system(size: 13))
+                        .sonarFont(.meta)
                         .foregroundStyle(Theme.textTertiary)
                         .padding(.horizontal, 4)
                         .transition(.opacity)
@@ -71,7 +71,7 @@ struct QuickPlaylistSheet: View {
                 }
                 if Features.widgetsVisible {
                     Text(t("Играет кнопка «Быстрый плейлист» в виджете и команда Siri"))
-                        .font(.system(size: 13))
+                        .sonarFont(.meta)
                         .foregroundStyle(Theme.textTertiary)
                         .padding(.horizontal, 4)
                 }

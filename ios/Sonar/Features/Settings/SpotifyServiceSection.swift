@@ -27,7 +27,7 @@ struct SpotifyServiceSection: View {
                 } icon: {
                     SonarIcon(.info, size: 16)
                 }
-                .font(.system(size: 14))
+                .sonarFont(.small)
                 .foregroundStyle(Theme.danger)
                 .padding(.horizontal, 4)
                 .transition(.opacity)
@@ -54,7 +54,7 @@ struct SpotifyServiceSection: View {
                 SonarIcon(.enterDoor, size: 20)
                 Text(t("Войти в Spotify"))
             }
-            .font(.system(size: 16, weight: .semibold))
+            .sonarFont(.body, weight: .semibold)
             .foregroundStyle(Theme.accent)
             .frame(maxWidth: .infinity, minHeight: 52)
         }
@@ -72,7 +72,7 @@ struct SpotifyServiceSection: View {
             HStack {
                 if busy { ProgressView().tint(Theme.accent) }
                 Text(busy ? t("Проверяю…") : t("Подключить"))
-                    .font(.system(size: 16, weight: .semibold))
+                    .sonarFont(.body, weight: .semibold)
                     .foregroundStyle(spDc.isEmpty ? Theme.textTertiary : Theme.accent)
             }
             .frame(maxWidth: .infinity, minHeight: 52)
@@ -85,10 +85,10 @@ struct SpotifyServiceSection: View {
             CoverImage(url: account.avatarURL, cornerRadius: 18).frame(width: 36, height: 36)
             VStack(alignment: .leading, spacing: 2) {
                 Text(account.name ?? t("Подключено"))
-                    .font(.system(size: 16, weight: .medium))
+                    .sonarFont(.body, weight: .medium)
                     .foregroundStyle(Theme.text)
                 Text(account.premium == true ? t("Подключено · Premium") : t("Подключено"))
-                    .font(.system(size: 13))
+                    .sonarFont(.meta)
                     .foregroundStyle(Theme.success)
             }
             Spacer()
@@ -98,7 +98,7 @@ struct SpotifyServiceSection: View {
                     self.account = nil
                 }
             }
-            .font(.system(size: 14, weight: .semibold))
+            .sonarFont(.small, weight: .semibold)
             .foregroundStyle(Theme.danger)
         }
         .padding(16)

@@ -129,7 +129,7 @@ struct SigningPairView: View {
     var body: some View {
         SettingsScreen(title: "Сертификат") {
             Text("Sonar подписывает обновления твоей парой — той же, которой ты ставил его через ESign или Feather. Файлы и пароль остаются только на этом iPhone.")
-                .font(.system(size: 14))
+                .sonarFont(.small)
                 .foregroundStyle(Theme.textSecondary)
                 .padding(.horizontal, 4)
                 .cascade(0)
@@ -153,7 +153,7 @@ struct SigningPairView: View {
                         .onSubmit(savePassword)
                     if !password.isEmpty {
                         Button("Сохранить", action: savePassword)
-                            .font(.system(size: 15, weight: .semibold))
+                            .sonarFont(.small, weight: .semibold)
                             .foregroundStyle(Theme.accent)
                             .transition(.opacity.combined(with: .scale(scale: 0.9)))
                     }
@@ -180,7 +180,7 @@ struct SigningPairView: View {
 
             if let error = model.importError {
                 Label(error, systemImage: "exclamationmark.triangle")
-                    .font(.system(size: 14))
+                    .sonarFont(.small)
                     .foregroundStyle(Theme.danger)
                     .padding(.horizontal, 4)
                     .transition(.opacity.combined(with: .move(edge: .top)))
@@ -246,7 +246,7 @@ private struct ProfileFacts: View {
             fact("Устройства", profile.provisionsAllDevices ? "все" : "\(profile.deviceCount)")
             if !installedId.isEmpty, !profile.allows(bundleId: installedId) {
                 Label("Профиль не подходит к установленному Sonar (\(installedId)) — iOS не примет обновление.", systemImage: "exclamationmark.triangle")
-                    .font(.system(size: 13))
+                    .sonarFont(.meta)
                     .foregroundStyle(Theme.danger)
             }
         }
@@ -256,11 +256,11 @@ private struct ProfileFacts: View {
     private func fact(_ title: String, _ value: String, color: Color? = nil) -> some View {
         HStack(alignment: .firstTextBaseline) {
             Text(title)
-                .font(.system(size: 14))
+                .sonarFont(.small)
                 .foregroundStyle(Theme.textSecondary)
             Spacer(minLength: 12)
             Text(value)
-                .font(.system(size: 14, weight: .medium))
+                .sonarFont(.small, weight: .medium)
                 .foregroundStyle(color ?? Theme.text)
                 .multilineTextAlignment(.trailing)
                 .textSelection(.enabled)
@@ -283,24 +283,24 @@ private struct CheckRow: View {
                 case .idle: Image(systemName: "seal").foregroundStyle(Theme.textSecondary)
                 }
             }
-            .font(.system(size: 20))
+            .sonarFont(.sub, weight: .regular)
             .frame(width: 26)
             .transition(.scale.combined(with: .opacity))
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
-                    .font(.system(size: 16, weight: .medium))
+                    .sonarFont(.body, weight: .medium)
                     .foregroundStyle(Theme.text)
                     .contentTransition(.opacity)
                 if case let .failed(reason) = state {
                     Text(reason)
-                        .font(.system(size: 13))
+                        .sonarFont(.meta)
                         .foregroundStyle(Theme.textSecondary)
                 }
             }
             Spacer()
             if state != .checking {
                 Button("Проверить", action: recheck)
-                    .font(.system(size: 14, weight: .semibold))
+                    .sonarFont(.small, weight: .semibold)
                     .foregroundStyle(Theme.accent)
             }
         }

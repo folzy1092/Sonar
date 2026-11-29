@@ -177,7 +177,7 @@ struct LookSettingsView: View {
                         .overlay(Circle().strokeBorder(Theme.line))
                 }
                 Text(title)
-                    .font(.system(size: 11, weight: .semibold))
+                    .sonarFont(.meta, weight: .semibold)
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
             }

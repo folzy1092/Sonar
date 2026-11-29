@@ -249,7 +249,7 @@ struct StorageSettingsView: View {
                     .foregroundStyle(Theme.text)
                     .contentTransition(.numericText())
                 Text(t("Занято"))
-                    .font(.system(size: 16, weight: .medium))
+                    .sonarFont(.body, weight: .medium)
                     .foregroundStyle(Theme.textSecondary)
             }
             GeometryReader { proxy in
@@ -281,7 +281,7 @@ struct StorageSettingsView: View {
                 .foregroundStyle(Theme.textSecondary)
             VStack(alignment: .leading, spacing: 3) {
                 Text(title)
-                    .font(.system(size: 16, weight: .medium))
+                    .sonarFont(.body, weight: .medium)
                     .foregroundStyle(Theme.text)
                 Text(detail)
                     .font(.system(size: 13).monospacedDigit())
@@ -293,7 +293,7 @@ struct StorageSettingsView: View {
                 clear()
             } label: {
                 Text(t("Очистить"))
-                    .font(.system(size: 14, weight: .semibold))
+                    .sonarFont(.small, weight: .semibold)
                     .foregroundStyle(enabled ? Theme.text : Theme.textTertiary)
                     .padding(.horizontal, 14)
                     .frame(height: 34)
@@ -348,7 +348,7 @@ private struct FlowLegend: View {
                 HStack(spacing: 8) {
                     Circle().fill(part.2).frame(width: 8, height: 8)
                     Text(part.0)
-                        .font(.system(size: 13, weight: .medium))
+                        .sonarFont(.meta, weight: .medium)
                         .foregroundStyle(Theme.textSecondary)
                     Text(part.1)
                         .font(.system(size: 13).monospacedDigit())

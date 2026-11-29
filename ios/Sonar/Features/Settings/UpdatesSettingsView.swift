@@ -14,7 +14,7 @@ struct UpdatesSettingsView: View {
             VStack(alignment: .leading, spacing: 14) {
                 HStack(spacing: 14) {
                     Image(systemName: "waveform")
-                        .font(.system(size: 24, weight: .bold))
+                        .sonarFont(.h2, weight: .bold)
                         .foregroundStyle(Theme.accentInk)
                         .frame(width: 52, height: 52)
                         .background(Theme.accent, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
@@ -24,7 +24,7 @@ struct UpdatesSettingsView: View {
                             .foregroundStyle(Theme.text)
                             .textSelection(.enabled)
                         Text("для iPhone")
-                            .font(.system(size: 13))
+                            .sonarFont(.meta)
                             .foregroundStyle(Theme.textSecondary)
                     }
                 }
@@ -39,10 +39,10 @@ struct UpdatesSettingsView: View {
                         HStack {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("Доступно обновление")
-                                    .font(.system(size: 16, weight: .semibold))
+                                    .sonarFont(.body, weight: .semibold)
                                     .foregroundStyle(Theme.text)
                                 Text("\(release.label) · \(UpdateCounts(release).text)")
-                                    .font(.system(size: 13))
+                                    .sonarFont(.meta)
                                     .foregroundStyle(Theme.textSecondary)
                             }
                             Spacer()
@@ -70,7 +70,7 @@ struct UpdatesSettingsView: View {
 
             VStack(alignment: .leading, spacing: 8) {
                 Text("Канал")
-                    .font(.system(size: 14, weight: .medium))
+                    .sonarFont(.small, weight: .medium)
                     .foregroundStyle(Theme.textSecondary)
                     .padding(.leading, 4)
                 HStack(spacing: 10) {

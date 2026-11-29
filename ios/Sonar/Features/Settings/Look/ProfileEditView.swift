@@ -107,7 +107,7 @@ struct ProfileEditView: View {
             share.cascade(2)
 
             Text("Сейчас профиль хранится на этом телефоне. С сервером Sonar он станет общим для всех устройств и друзей.")
-                .font(.system(size: 13))
+                .sonarFont(.meta)
                 .foregroundStyle(Theme.textTertiary)
                 .padding(.horizontal, 6)
                 .cascade(3)
@@ -171,7 +171,7 @@ struct ProfileEditView: View {
             }
             .animation(Motion.spring, value: SonarDeep.subscriptionOf(username: username).tier)
             Text(LocalProfile.cleanUsername(username).isEmpty ? "без @username" : "@\(LocalProfile.cleanUsername(username))")
-                .font(.system(size: 15))
+                .sonarFont(.small)
                 .foregroundStyle(Theme.textSecondary)
                 .contentTransition(.opacity)
             if hasAvatar {
@@ -179,7 +179,7 @@ struct ProfileEditView: View {
                     settings.set(LookKey.profileAvatar, .string(""))
                     Haptics.select()
                 }
-                .font(.system(size: 14, weight: .medium))
+                .sonarFont(.small, weight: .medium)
                 .foregroundStyle(Theme.accent)
                 .buttonStyle(PressableStyle())
                 .transition(.opacity.combined(with: .scale(scale: 0.9)))
@@ -211,7 +211,7 @@ struct ProfileEditView: View {
                     Text(copied ? t("Ссылка скопирована") : t("Копировать ссылку на профиль"))
                         .contentTransition(.opacity)
                 }
-                .font(.system(size: 15, weight: .medium))
+                .sonarFont(.small, weight: .medium)
                 .foregroundStyle(copied ? Theme.accent : Theme.text)
                 .frame(maxWidth: .infinity, minHeight: 46)
                 .background(Theme.card, in: Capsule())
@@ -222,13 +222,13 @@ struct ProfileEditView: View {
             .opacity(url == nil ? 0.45 : 1)
 
             Text(url ?? t("Задай @username — тогда появится ссылка"))
-                .font(.system(size: 13))
+                .sonarFont(.meta)
                 .foregroundStyle(Theme.textSecondary)
                 .lineLimit(1)
                 .truncationMode(.middle)
                 .contentTransition(.opacity)
             Text(t("Страница по ссылке заработает, когда у Sonar появится сервер."))
-                .font(.system(size: 13))
+                .sonarFont(.meta)
                 .foregroundStyle(Theme.textTertiary)
                 .multilineTextAlignment(.center)
         }
@@ -240,7 +240,7 @@ struct ProfileEditView: View {
                        prefix: String? = nil, bad: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(title)
-                .font(.system(size: 17))
+                .sonarFont(.body)
                 .foregroundStyle(Theme.text)
             HStack(spacing: 4) {
                 if let prefix {
@@ -257,7 +257,7 @@ struct ProfileEditView: View {
                         if value.count > limit { text.wrappedValue = String(value.prefix(limit)) }
                     }
             }
-            .font(.system(size: 17))
+            .sonarFont(.body)
             .foregroundStyle(Theme.text)
             .padding(.horizontal, 14)
             .frame(height: 46)
@@ -265,7 +265,7 @@ struct ProfileEditView: View {
             .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .strokeBorder(bad ? Theme.danger : (focus == field ? Theme.accent.opacity(0.7) : Theme.line), lineWidth: 1))
             Text(hint)
-                .font(.system(size: 13))
+                .sonarFont(.meta)
                 .foregroundStyle(bad ? Theme.danger : Theme.textTertiary)
                 .contentTransition(.opacity)
         }
