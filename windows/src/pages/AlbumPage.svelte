@@ -23,6 +23,7 @@
   import { offline } from '../lib/offline.svelte'
   import { downloads } from '../lib/downloads.svelte'
   import { pins } from '../lib/pins.svelte'
+  import { saveCover } from '../lib/cover-save'
 
   const ref = router.param ?? ''
   let album = $state<Album | null>(null)
@@ -114,6 +115,11 @@
       title={pins.has(al.ref) ? t('Открепить от панели') : t('Закрепить в панели')}
       onclick={() => pins.toggle({ ref: al.ref, title: al.title, cover: al.cover_url })}
     ><Icon name="pin" size={16} filled={pins.has(al.ref)} /></button>
+    {#if al.cover_url?.startsWith('https://') && !offline.on}
+      <button class="round" aria-label={t('Скачать обложку')} title={t('Скачать обложку')} onclick={() => saveCover(al.cover_url, al.artist ? `${al.artist} — ${al.title}` : al.title)}>
+        <Icon name="photo" size={16} />
+      </button>
+    {/if}
     {#if al.url}
       <button class="round" aria-label={t('Поделиться')} title={t('Скопировать ссылку')} onclick={share}><Icon name="share" size={16} /></button>
     {/if}

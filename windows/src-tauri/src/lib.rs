@@ -267,6 +267,7 @@ pub fn run() {
       remote::remote_state,
       export::export_playlist,
       export::save_image,
+      export::save_cover,
       commands::prefetch_tracks,
       commands::set_track_cache,
       commands::add_search_history,
@@ -280,6 +281,7 @@ pub fn run() {
       commands::sync_now,
       commands::artist_tracks,
       commands::artist_reposts,
+      commands::artist_similar,
       commands::mini_window,
       commands::overlay_window,
       commands::list_monitors,
@@ -413,10 +415,20 @@ fn local_cover_response(path: &str) -> tauri::http::Response<Vec<u8>> {
 fn set_sc_hooks(core: &Core, app: &tauri::AppHandle) {
   let relogin_app = app.clone();
   let notice_app = app.clone();
+  let server_app = app.clone();
   let _ = core.sc_hooks.set(services::ScHooks {
     relogin: Box::new(move |old| Box::pin(login::soundcloud_silent(relogin_app.clone(), old))),
     notice: Box::new(move || {
       let _ = tauri::Emitter::emit(&notice_app, "soundcloud:relogin", ());
+    }),
+    // вход SoundCloud с сервера Sonar (IOS_COMPACT Э9): ядро и база уже в состоянии приложения к первой починке
+    server: Box::new(move || {
+      let app = server_app.clone();
+      Box::pin(async move {
+        let core = app.try_state::<Arc<Core>>()?.inner().clone();
+        let db = app.try_state::<Db>()?;
+        cred_sync::soundcloud_from_server(&core, &db.0).await
+      })
     }),
   });
 }

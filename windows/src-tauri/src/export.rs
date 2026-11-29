@@ -3,6 +3,8 @@
 //! Окно открывает Rust, а не JS: у интерфейса нет права писать файлы куда угодно, он
 //! передаёт готовый текст, а путь выбирает сам пользователь в системном окне.
 //! Так же сохраняются карточки итогов (этап 11): PNG рисует canvas, сюда приходит base64.
+//! И обложки / аватары (`save_cover`, 2026-11-29): картинку с сервиса качает Rust (через сторож офлайна), формат —
+//! по первым байтам, дальше то же окно «Сохранить как».
 
 use base64::Engine;
 use std::io::Write;
@@ -37,6 +39,9 @@ pub enum Format {
   Json,
   /// Картинка карточки итогов — только через `save_image`, в `parse` её нет.
   Png,
+  /// Обложка или аватар с сервиса — только через `save_cover`.
+  Jpeg,
+  Webp,
 }
 
 impl Format {
@@ -56,6 +61,8 @@ impl Format {
       Self::Csv => "csv",
       Self::Json => "json",
       Self::Png => "png",
+      Self::Jpeg => "jpg",
+      Self::Webp => "webp",
     }
   }
 
@@ -66,6 +73,8 @@ impl Format {
       Self::Csv => "CSV",
       Self::Json => "JSON",
       Self::Png => "PNG",
+      Self::Jpeg => "JPEG",
+      Self::Webp => "WebP",
     }
   }
 }
@@ -95,10 +104,11 @@ pub fn sanitize_file_name(name: &str) -> String {
 /// Окно сохранения на некоторых системах отдаёт путь без нужного расширения — дописываем.
 /// Второе значение — `true`, если расширение дописано: такого пути пользователь в окне не подтверждал.
 fn with_extension(path: PathBuf, format: Format) -> (PathBuf, bool) {
+  // «cover.jpeg» у JPEG — тоже правильное расширение, второе не дописываем
   let has_ext = path
     .extension()
     .and_then(|e| e.to_str())
-    .is_some_and(|e| e.eq_ignore_ascii_case(format.ext()));
+    .is_some_and(|e| e.eq_ignore_ascii_case(format.ext()) || (format == Format::Jpeg && e.eq_ignore_ascii_case("jpeg")));
   if has_ext {
     return (path, false);
   }
@@ -166,6 +176,98 @@ fn decode_png(b64: &str) -> Result<Vec<u8>, String> {
   Ok(bytes)
 }
 
+/// Ссылок на обложку больше не пробуем (крупная → исходная → запасная).
+const MAX_COVER_URLS: usize = 4;
+/// Обложка оригинального размера у SoundCloud — до нескольких МБ; больше — не картинка обложки.
+const MAX_COVER_BYTES: usize = 25 * 1024 * 1024;
+const COVER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Формат картинки по первым байтам: JPEG, PNG, WebP; остальное (HTML с ошибкой, SVG) — не сохраняем.
+pub fn image_format(bytes: &[u8]) -> Option<Format> {
+  if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+    Some(Format::Jpeg)
+  } else if bytes.starts_with(&PNG_MAGIC) {
+    Some(Format::Png)
+  } else if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+    Some(Format::Webp)
+  } else {
+    None
+  }
+}
+
+/// Какие ссылки пробовать: только https, не длиннее 2048, без повторов, не больше `MAX_COVER_URLS`.
+pub fn cover_urls(urls: &[String]) -> Vec<String> {
+  let mut out: Vec<String> = Vec::new();
+  for u in urls {
+    let u = u.trim();
+    if u.len() <= 2048 && u.starts_with("https://") && !out.iter().any(|x| x == u) {
+      out.push(u.to_string());
+    }
+    if out.len() >= MAX_COVER_URLS {
+      break;
+    }
+  }
+  out
+}
+
+/// Обложка трека / плейлиста / альбома или аватар исполнителя — в файл. `urls` — по порядку (сначала крупная копия,
+/// потом исходная ссылка), первая, что ответила картинкой, и сохраняется. `None` — окно закрыли.
+#[tauri::command]
+pub async fn save_cover(
+  window: tauri::WebviewWindow,
+  core: tauri::State<'_, std::sync::Arc<crate::services::Core>>,
+  urls: Vec<String>,
+  name: String,
+  title: String,
+) -> Result<Option<String>, String> {
+  crate::offline::guard()?;
+  let list = cover_urls(&urls);
+  if list.is_empty() {
+    return Err("У этого нет картинки".into());
+  }
+  let http = core.http().clone();
+  let mut found: Option<(Vec<u8>, Format)> = None;
+  for url in &list {
+    let Ok(resp) = http.get(url).timeout(COVER_TIMEOUT).send().await else { continue };
+    if !resp.status().is_success() || resp.content_length().is_some_and(|n| n as usize > MAX_COVER_BYTES) {
+      continue;
+    }
+    // по кускам: без Content-Length (chunked) больше предела в память не берём
+    let mut resp = resp;
+    let mut body: Vec<u8> = Vec::new();
+    let mut too_big = false;
+    loop {
+      match resp.chunk().await {
+        Ok(Some(chunk)) => {
+          if body.len() + chunk.len() > MAX_COVER_BYTES {
+            too_big = true;
+            break;
+          }
+          body.extend_from_slice(&chunk);
+        }
+        Ok(None) => break,
+        Err(_) => {
+          too_big = true;
+          break;
+        }
+      }
+    }
+    if too_big {
+      continue;
+    }
+    if let Some(format) = image_format(&body) {
+      found = Some((body, format));
+      break;
+    }
+  }
+  // ссылки в журнал не пишем: в них бывают подписи доступа
+  let Some((bytes, format)) = found else {
+    log::warn!("обложка: ни одна из {} ссылок не ответила картинкой", list.len());
+    return Err("Не удалось скачать картинку".into());
+  };
+  save_with_dialog(window, &name, format, &title, bytes).await
+}
+
 /// Окно сохранения с именем `name.<ext>` и запись `bytes` по выбранному пути.
 async fn save_with_dialog(
   window: tauri::WebviewWindow,
@@ -221,6 +323,30 @@ mod tests {
     assert_eq!(Format::parse("CSV"), None);
     assert_eq!(Format::parse("png"), None); // картинка — только через save_image
     assert_eq!(Format::parse(""), None);
+  }
+
+  #[test]
+  fn image_format_by_magic_bytes() {
+    assert_eq!(image_format(&[0xFF, 0xD8, 0xFF, 0xE0, 0, 0]), Some(Format::Jpeg));
+    assert_eq!(image_format(&PNG_MAGIC), Some(Format::Png));
+    assert_eq!(image_format(b"RIFF\x10\0\0\0WEBPVP8 "), Some(Format::Webp));
+    assert_eq!(image_format(b"<html>404</html>"), None);
+    assert_eq!(image_format(b"RIFF\x10\0\0\0WAVE"), None);
+    assert_eq!(image_format(&[]), None);
+    assert_eq!(Format::Jpeg.ext(), "jpg");
+    assert_eq!(Format::parse("jpg"), None); // обложка — только через save_cover
+  }
+
+  #[test]
+  fn cover_urls_only_https_without_repeats() {
+    let urls = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    assert_eq!(
+      cover_urls(&urls(&["https://a/x.jpg", "http://a/x.jpg", "https://a/x.jpg", " https://b/y.png ", "file:///c"])),
+      urls(&["https://a/x.jpg", "https://b/y.png"])
+    );
+    let many: Vec<String> = (0..10).map(|i| format!("https://a/{i}.jpg")).collect();
+    assert_eq!(cover_urls(&many).len(), MAX_COVER_URLS);
+    assert!(cover_urls(&[format!("https://a/{}", "x".repeat(3000))]).is_empty());
   }
 
   #[test]

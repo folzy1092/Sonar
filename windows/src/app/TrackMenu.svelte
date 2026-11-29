@@ -27,6 +27,7 @@
   import { canShare, shareLink } from '../lib/share'
   import { isChosen, sourceChoices, sourceName, sourceValue, type SourceChoice } from '../lib/track-source'
   import type { TrackSources } from '../lib/api'
+  import { saveArtistAvatar, saveCover, trackCoverName } from '../lib/cover-save'
 
   const W = 280
   let el: HTMLElement | undefined = $state()
@@ -235,6 +236,21 @@
         </div>
       {:else if dl !== undefined}
         {@render item('cloudDown', t('Скачать'), () => downloads.download([target.track]))}
+      {/if}
+      <!-- картинки в файл (2026-11-29, docs/COVER_SAVE.md): обложка и аватар исполнителя; в офлайне — нечем качать -->
+      {#if !offline.on}
+        {#if target.track.cover_url?.startsWith('https://')}
+          {@const tr = target.track}
+          {@render item('photo', t('Скачать обложку'), () => saveCover(tr.cover_url, trackCoverName(tr)))}
+        {/if}
+        {@const withRef = target.track.artists.filter((a) => a.ref).slice(0, 3)}
+        {#each withRef as a (a.ref)}
+          {@render item(
+            'user2',
+            withRef.length > 1 ? t('Скачать аватар: {name}', { name: a.name }) : t('Скачать аватар исполнителя'),
+            () => saveArtistAvatar(a.ref, a.name, a.avatar_url),
+          )}
+        {/each}
       {/if}
       <hr />
       {#each target.track.artists.slice(0, 3) as a (a.ref)}
