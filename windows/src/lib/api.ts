@@ -477,6 +477,8 @@ export interface ServiceCheck {
   ok: boolean
   ms: number
   error: string | null
+  /** Не прошёл сертификат (tls.rs) — подсказка про VPN / антивирус. */
+  cert?: boolean
 }
 
 export const api = {

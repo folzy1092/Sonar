@@ -39,6 +39,7 @@ mod stream;
 mod sync;
 #[cfg(windows)]
 mod thumbbar;
+mod tls;
 mod tray;
 mod wave;
 mod zoom;

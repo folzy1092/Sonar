@@ -115,6 +115,9 @@
             <span>{t('Работает · {sec} с', { sec: secText(c.ms) })}</span>
           {:else}
             <span class="err">{c.error}</span>
+            {#if c.cert}
+              <span class="hint">{t('Ошибка сертификата — проверь VPN или антивирус: они могут подменять сертификаты')}</span>
+            {/if}
           {/if}
         </li>
       {/each}
@@ -244,6 +247,11 @@
   .check li span {
     color: var(--text-2);
     font-variant-numeric: tabular-nums;
+  }
+  /* подсказка под ошибкой — во второй строке, под текстом ошибки */
+  .check .hint {
+    grid-column: 3;
+    color: var(--text-3);
   }
   .check .err,
   .bad {

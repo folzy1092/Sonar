@@ -15,11 +15,30 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Клиент Sonar. `no_pool` — без keep-alive (клиент офлайна).
 pub fn client(no_pool: bool) -> reqwest::Client {
-  let mut b = reqwest::Client::builder().connect_timeout(CONNECT_TIMEOUT).gzip(true).connector_layer(OfflineLayer);
-  if no_pool {
-    b = b.pool_max_idle_per_host(0);
+  let base = || {
+    let b = reqwest::Client::builder().connect_timeout(CONNECT_TIMEOUT).gzip(true).connector_layer(OfflineLayer);
+    if no_pool { b.pool_max_idle_per_host(0) } else { b }
+  };
+  // своя проверка сертификатов (`tls.rs`: UnknownIssuer → встроенные корни); не собралась или reqwest её не принял
+  // (разошлись версии rustls) — клиент с проверкой reqwest, как было
+  if let Some(cfg) = tls_config() {
+    match base().tls_backend_preconfigured(cfg).build() {
+      Ok(c) => return c,
+      Err(e) => log::warn!("своя проверка сертификатов не подошла reqwest, остаётся обычная: {e}"),
+    }
   }
-  b.build().expect("http client")
+  base().build().expect("http client")
+}
+
+fn tls_config() -> Option<rustls::ClientConfig> {
+  static CFG: std::sync::OnceLock<Option<rustls::ClientConfig>> = std::sync::OnceLock::new();
+  CFG
+    .get_or_init(|| {
+      crate::tls::client_config()
+        .map_err(|e| log::warn!("своя проверка сертификатов не собралась, остаётся обычная: {e}"))
+        .ok()
+    })
+    .clone()
 }
 
 #[derive(Debug)]
