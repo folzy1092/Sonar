@@ -13,7 +13,14 @@
   import { library } from '../lib/library.svelte'
   import { isTrackRef } from '../lib/services'
   import { tracksText } from '../lib/format'
-  import { railPins } from './rail-pins'
+  import { fitPins, pinKind, type PinItem } from './rail-pins'
+  import { pins as pinStore } from '../lib/pins.svelte'
+  import SourceIcon from '../components/SourceIcon.svelte'
+  import { byId, serviceOf } from '../lib/services'
+  import { openRef } from './router.svelte'
+  import { wave } from '../player/my-wave.svelte'
+  import { pop } from '../lib/motion'
+  import { flip } from 'svelte/animate'
 
   // «Плавающий» стиль: панель — капсула над окном, её тянут куда угодно (lib/floating); за неё окно
   // не таскается. Лежит вдоль, если в «Позиции» выбрано сверху / снизу.
@@ -26,8 +33,24 @@
   // Сверху и снизу — как обычная полоса значков.
   const sonar = $derived(settings.get('tabs.style') === 'sonar' && ['left', 'right'].includes(settings.get('tabs.position')))
   const open = $derived(sonar && settings.get('tabs.expanded'))
-  const pins = $derived(sonar ? railPins(library.playlists) : [])
-  const likedCount = $derived(sonar ? [...library.liked].filter(isTrackRef).length : 0)
+  // Закрепы (PC_POLISH 2.2в): в любом стиле. Вдоль колонки — обложки под значками, сверху / снизу — кружки после
+  // вкладок; не влезли — последние в «⋯». У панели Sonar колонка листается, как раньше.
+  const vertical = $derived(!flat && !['top', 'bottom'].includes(settings.get('tabs.position')))
+  const shownPins = $derived(pinStore.shown)
+  const pinSize = $derived(sonar ? 40 : vertical ? 36 : 28)
+  let pinsRoom = $state(0)
+  /** Сверху и снизу панель — островок по ширине содержимого: мерить нечего, держим до шести кружков. */
+  /** Мерить можно только обычную колонку во всю высоту (минус поля 12 + 8); плавающая капсула растёт по содержимому —
+   *  ей, как и полосе сверху / снизу, — до шести штук. */
+  const fixedRoom = $derived(6 * (pinSize + 8) - 8)
+  const fit = $derived(
+    sonar
+      ? { shown: shownPins.length, more: false }
+      : fitPins(shownPins.length, vertical && !float ? Math.max(0, pinsRoom - 20) : fixedRoom, pinSize, 8),
+  )
+  const visiblePins = $derived(shownPins.slice(0, fit.shown))
+  const restPins = $derived(shownPins.slice(fit.shown))
+  const likedCount = $derived([...library.liked].filter(isTrackRef).length)
   const name = $derived(settings.get('profile.name') || settings.get('profile.username') || t('Профиль'))
 
   // подписи — ключи перевода, t() — при выводе
@@ -42,9 +65,137 @@
     router.go(page, param)
   }
   const isOpenList = (id: string) => router.page === 'playlist' && router.param === id
-  /** Открыт плейлист из панели — подсвечен он сам, «Медиатека» не загорается второй. */
-  const pinOpen = $derived(sonar && (isOpenList('favorites') || pins.some((p) => isOpenList(p.id))))
+
+  /** Открыт ли сейчас этот закреп. */
+  function pinOn(p: PinItem): boolean {
+    switch (pinKind(p.ref)) {
+      case 'liked': return isOpenList('favorites')
+      case 'downloads': return isOpenList('downloads')
+      case 'album': return router.page === 'album' && router.param === p.ref
+      case 'artist': return router.page === 'artist' && router.param === p.ref
+      case 'wave': return false
+      default: return isOpenList(p.ref)
+    }
+  }
+  /** Открыт закреп из панели — подсвечен он сам, «Медиатека» не загорается второй. */
+  const pinOpen = $derived(shownPins.some(pinOn))
+
+  function openPin(p: PinItem) {
+    morePins = false
+    pinMenu = null
+    switch (pinKind(p.ref)) {
+      case 'liked': return go('playlist', 'favorites')
+      case 'downloads': return void settingsPanel.show('system', 'storage')
+      case 'wave': return void wave.toggle()
+      case 'own': return go('playlist', p.ref)
+      default:
+        settingsPanel.close()
+        openRef(p.ref)
+    }
+  }
+
+  function pinTitle(p: PinItem): string {
+    switch (pinKind(p.ref)) {
+      case 'liked': return t('Любимые')
+      case 'downloads': return t('Скачанное')
+      case 'wave': return t('Sonar Mix')
+      default: return p.title
+    }
+  }
+
+  function pinSub(p: PinItem): string {
+    const kind = pinKind(p.ref)
+    if (kind === 'liked') return tracksText(likedCount)
+    if (kind === 'wave') return t('Своя волна')
+    if (kind === 'own') return tracksText(library.playlists.find((x) => x.id === p.ref)?.track_count ?? 0)
+    if (kind === 'album') return t('Альбом')
+    if (kind === 'artist') return t('Исполнитель')
+    if (kind === 'downloads') return t('Скачанные треки')
+    const name = byId(serviceOf(p.ref))?.name
+    return name ? t(name) : ''
+  }
+
+  // Перетаскивание закрепов — на pointer-событиях (HTML5 drag-n-drop в WebView2 под Tauri не работает): зажал и
+  // повёл — закреп едет, отпустил над другим — встаёт на его место. Короткий клик — открыть.
+  let press: { ref: string; x: number; y: number } | null = null
+  let dragRef = $state<string | null>(null)
+  let dropRef = $state<string | null>(null)
+  let dragged = false
+
+  function pinDown(e: PointerEvent, ref: string) {
+    if (e.button !== 0) return
+    press = { ref, x: e.clientX, y: e.clientY }
+    dragged = false
+  }
+
+  function pinUnder(e: PointerEvent): string | null {
+    const el = document.elementFromPoint(e.clientX, e.clientY)?.closest<HTMLElement>('[data-pin]')
+    return el?.dataset.pin ?? null
+  }
+
+  function onPointerMove(e: PointerEvent) {
+    if (!press) return
+    if (!dragRef && Math.hypot(e.clientX - press.x, e.clientY - press.y) < 6) return
+    dragRef = press.ref
+    dragged = true
+    const under = pinUnder(e)
+    dropRef = under && under !== dragRef ? under : null
+  }
+
+  function onPointerUp() {
+    if (dragRef && dropRef) pinStore.move(dragRef, dropRef)
+    press = null
+    dragRef = null
+    dropRef = null
+    // клик после перетаскивания приходит в этом же кадре; потом флаг не должен глотать следующий клик или Enter
+    if (dragged) requestAnimationFrame(() => (dragged = false))
+  }
+
+  function pinClick(p: PinItem) {
+    // отпустили после перетаскивания — это не клик
+    if (dragged) {
+      dragged = false
+      return
+    }
+    openPin(p)
+  }
+
+  // «⋯» — то, что не влезло; правый клик по закрепу — «Открепить». Открываются и закрываются только кликом.
+  let morePins = $state(false)
+  /** Где открыть список «⋯»: у самой кнопки, с той стороны, где есть место. */
+  let morePos = $state<{ left: number; top?: number; bottom?: number }>({ left: 0 })
+  function toggleMore(e: MouseEvent) {
+    if (morePins) {
+      morePins = false
+      return
+    }
+    const r = (e.currentTarget as HTMLElement).getBoundingClientRect()
+    const W = 240
+    const left = vertical
+      ? settings.get('tabs.position') === 'right' ? r.left - W - 10 : r.right + 10
+      : Math.min(Math.max(8, r.left + r.width / 2 - W / 2), innerWidth - W - 8)
+    morePos = vertical
+      ? r.top > innerHeight / 2 ? { left, bottom: innerHeight - r.bottom } : { left, top: r.top }
+      : settings.get('tabs.position') === 'top' ? { left, top: r.bottom + 10 } : { left, bottom: innerHeight - r.top + 10 }
+    morePins = true
+  }
+  let pinMenu = $state<{ pin: PinItem; x: number; y: number } | null>(null)
+  let moreEl: HTMLElement | undefined = $state()
+  let menuEl: HTMLElement | undefined = $state()
+
+  function onWindowDown(e: PointerEvent) {
+    const target = e.target as Node
+    if (morePins && moreEl && !moreEl.contains(target) && !(target as HTMLElement).closest?.('.more-pins')) morePins = false
+    if (pinMenu && menuEl && !menuEl.contains(target)) pinMenu = null
+  }
+
+  function unpin(p: PinItem) {
+    pinMenu = null
+    pinStore.toggle(p)
+  }
 </script>
+
+<svelte:window onpointermove={onPointerMove} onpointerup={onPointerUp} onpointercancel={onPointerUp} onpointerdown={onWindowDown} />
 
 {#snippet item(page: Page, icon: NavIconName, label: string)}
   {@const on = router.page === page || (page === 'home' && router.page === 'mix') || (page === 'library' && ['playlist', 'artist', 'album', 'import'].includes(router.page) && !pinOpen)}
@@ -61,21 +212,72 @@
   </button>
 {/snippet}
 
-{#snippet pin(id: string, title: string, sub: string, cover: string | null, liked = false)}
-  {@const on = isOpenList(id)}
-  <button class="pin" class:on aria-label={title} title={open ? null : title} aria-current={on ? 'page' : undefined} onclick={() => go('playlist', id)}>
-    {#if liked}
-      <span class="liked"><NavIcon name="heart" active size={18} /></span>
+{#snippet pinArt(p: PinItem, size: number)}
+  {@const kind = pinKind(p.ref)}
+  <span class="pin-art" style:--pin={`${size}px`}>
+    {#if kind === 'liked'}
+      <span class="liked"><NavIcon name="heart" active size={Math.round(size * 0.45)} /></span>
+    {:else if kind === 'downloads'}
+      <span class="liked"><Icon name="cloudDown" size={Math.round(size * 0.45)} /></span>
+    {:else if kind === 'wave'}
+      <span class="liked wave" class:on={wave.active}><Icon name="waveform" size={Math.round(size * 0.45)} /></span>
     {:else}
-      <Cover url={cover} size={40} radius="10px" />
+      <Cover url={p.cover} {size} radius={kind === 'artist' || (!vertical && !sonar) ? '50%' : size >= 36 ? '10px' : '8px'} />
+      {#if kind !== 'own' && serviceOf(p.ref) && size >= 36}
+        <span class="pin-svc"><SourceIcon service={serviceOf(p.ref)!} size={14} /></span>
+      {/if}
     {/if}
+  </span>
+{/snippet}
+
+{#snippet pin(p: PinItem)}
+  {@const on = pinOn(p)}
+  {@const title = pinTitle(p)}
+  <button
+    class="pin"
+    class:on
+    class:dragging={dragRef === p.ref}
+    class:drop={dropRef === p.ref}
+    data-pin={p.ref}
+    aria-label={title}
+    title={open ? null : title}
+    aria-current={on ? 'page' : undefined}
+    onpointerdown={(e) => pinDown(e, p.ref)}
+    onclick={() => pinClick(p)}
+    oncontextmenu={(e) => {
+      e.preventDefault()
+      pinMenu = { pin: p, x: e.clientX, y: e.clientY }
+    }}
+  >
+    {@render pinArt(p, pinSize)}
     {#if open}
       <span class="pin-text">
         <b>{title}</b>
-        <i>{sub}</i>
+        <i>{pinSub(p)}</i>
       </span>
     {/if}
   </button>
+{/snippet}
+
+{#snippet pinList()}
+  {#each visiblePins as p (p.ref)}
+    <!-- закрепили, открепили, переставили — обложки съезжаются и проявляются, а не прыгают -->
+    <div class="pin-slot" animate:flip={{ duration: 260 }} in:pop={{ y: 0 }} out:pop={{ y: 0 }}>
+      {@render pin(p)}
+    </div>
+  {/each}
+  {#if fit.more}
+    <button
+      class="pin more-pins"
+      class:on={morePins}
+      aria-label={t('Ещё закрепы')}
+      title={t('Ещё закрепы')}
+      aria-expanded={morePins}
+      onclick={toggleMore}
+    >
+      <span class="liked" style:width="{pinSize}px" style:height="{pinSize}px"><Icon name="dots" size={18} /></span>
+    </button>
+  {/if}
 {/snippet}
 
 <nav class="rail" class:float class:flat class:sonar class:open data-tauri-drag-region={drag} use:floating={{ on: float, key: 'tabs', grabButtons: true }}>
@@ -109,11 +311,8 @@
 
   {#if sonar}
     <div class="pins">
-      {#if open}<span class="cap">{t('Плейлисты')}</span>{:else}<span class="rule" aria-hidden="true"></span>{/if}
-      {@render pin('favorites', t('Любимые'), tracksText(likedCount), null, true)}
-      {#each pins as p (p.id)}
-        {@render pin(p.id, p.name, tracksText(p.track_count), p.covers[0] ?? null)}
-      {/each}
+      {#if open}<span class="cap">{t('Закреплённое')}</span>{:else}<span class="rule" aria-hidden="true"></span>{/if}
+      {@render pinList()}
     </div>
   {:else}
     <div class="group" data-tauri-drag-region={drag}>
@@ -121,6 +320,11 @@
         {@render item(m.page, m.icon, t(m.label))}
       {/each}
     </div>
+    {#if shownPins.length}
+      <div class="pins plain" class:row={!vertical} bind:clientHeight={pinsRoom} data-tauri-drag-region={drag}>
+        {@render pinList()}
+      </div>
+    {/if}
   {/if}
 
   <div class="group foot" data-tauri-drag-region={drag}>
@@ -147,6 +351,42 @@
     </button>
   </div>
 </nav>
+
+{#if morePins && restPins.length}
+  <div
+    class="pin-pop"
+    bind:this={moreEl}
+    role="menu"
+    style:left="{morePos.left}px"
+    style:top={morePos.top != null ? `${morePos.top}px` : null}
+    style:bottom={morePos.bottom != null ? `${morePos.bottom}px` : null}
+    transition:pop={{ y: -6 }}
+  >
+    {#each restPins as p (p.ref)}
+      <button
+        class="pop-row"
+        role="menuitem"
+        onclick={() => openPin(p)}
+        oncontextmenu={(e) => {
+          e.preventDefault()
+          pinMenu = { pin: p, x: e.clientX, y: e.clientY }
+        }}
+      >
+        {@render pinArt(p, 32)}
+        <span class="pin-text"><b>{pinTitle(p)}</b><i>{pinSub(p)}</i></span>
+      </button>
+    {/each}
+  </div>
+{/if}
+
+{#if pinMenu}
+  <div class="pin-menu" bind:this={menuEl} role="menu" style:left="{Math.min(pinMenu.x, innerWidth - 220)}px" style:top="{Math.min(pinMenu.y, innerHeight - 60)}px" transition:pop={{ y: -6 }}>
+    <button class="pop-row" role="menuitem" onclick={() => pinMenu && unpin(pinMenu.pin)}>
+      <Icon name="pin" size={17} />
+      <span>{t('Открепить')}</span>
+    </button>
+  </div>
+{/if}
 
 <style>
   /* панель — капсула, как мини-плеер: та же поверхность, рамка и скругление концов (--cap-k) */
@@ -240,19 +480,18 @@
   :global(:root[data-nav='capsule']) .item.active :global(.ni) {
     --accent: var(--accent-ink);
   }
+  /* «плашка» и «утопленная» — без граней и теней (PC_POLISH 2.2а: никаких искусственных впадин): выбранный пункт
+     — ровная подложка нажатия, у «утопленной» — с каплей акцента */
   :global(:root[data-nav='plate']) .item.active {
-    background-color: var(--surface-2);
-    box-shadow:
-      inset 0 0 0 1px var(--border),
-      inset 0 1px 0 oklch(1 0 0 / 0.07);
+    background-color: var(--press);
     --knob-fill: var(--surface-2);
   }
   :global(:root[data-nav='inset']) .item.active {
-    background-color: color-mix(in oklch, var(--accent) 8%, var(--surface-1));
-    box-shadow:
-      inset 0 1px 3px oklch(0 0 0 / 0.45),
-      inset 0 -1px 0 oklch(1 0 0 / 0.05);
+    background-color: color-mix(in oklch, var(--accent) 14%, transparent);
     --knob-fill: color-mix(in oklch, var(--accent) 8%, var(--surface-1));
+  }
+  :global(:root:is([data-nav='plate'], [data-nav='inset'], [data-nav='dot'])) .item:not(.active):hover {
+    background-color: var(--hover);
   }
   .item:active {
     transform: scale(0.9);
@@ -376,9 +615,10 @@
     border-width: 1px 0 0;
   }
   /* круглый — каждая вкладка в круге */
+  /* круглый: каждая вкладка в мягком круге без грани (не выпуклая плашка) */
   :global(.shell.tstyle-round) .item {
     border-radius: 50%;
-    background-color: var(--surface-2);
+    background-color: var(--plate);
   }
   :global(.shell.tstyle-round) .item.active {
     border-radius: 50%;
@@ -545,7 +785,7 @@
   .pin:active {
     transform: scale(0.94);
   }
-  /* открытый плейлист — полоска у края панели и рамка вокруг обложки */
+  /* открытый плейлист — полоска у края панели (только колонка Sonar) и рамка вокруг обложки */
   .pin::before {
     content: '';
     position: absolute;
@@ -558,7 +798,7 @@
     translate: 0 -50%;
     transition: height 0.32s cubic-bezier(0.22, 1, 0.36, 1);
   }
-  .pin.on::before {
+  .rail.sonar .pin.on::before {
     height: 24px;
   }
   .pin :global(.cover),
@@ -574,8 +814,8 @@
     flex: none;
     display: grid;
     place-items: center;
-    width: 40px;
-    height: 40px;
+    width: var(--pin, 40px);
+    height: var(--pin, 40px);
     border-radius: 10px;
     background: linear-gradient(135deg, var(--surface-3), var(--surface-2));
     color: var(--text);
@@ -628,9 +868,11 @@
     padding: 5px 6px;
     text-align: left;
   }
-  .rail.open .pin:hover,
+  .rail.open .pin:hover {
+    background-color: var(--hover);
+  }
   .rail.open .pin.on {
-    background-color: var(--surface-2);
+    background-color: var(--press);
   }
   .rail.open .pin::before {
     display: none;
@@ -710,5 +952,104 @@
     left: auto;
     right: -21px;
     border-radius: 4px 0 0 4px;
+  }
+
+  /* ---- закрепы в любом стиле (PC_POLISH 2.2в) ---- */
+  .pin-slot {
+    flex: none;
+    display: flex;
+    flex-direction: column;
+  }
+  .pins.row .pin-slot {
+    flex-direction: row;
+  }
+  .pin-art {
+    position: relative;
+    flex: none;
+    display: grid;
+  }
+  .pin-svc {
+    position: absolute;
+    right: -4px;
+    bottom: -4px;
+    display: grid;
+    place-items: center;
+    width: 20px;
+    height: 20px;
+    border-radius: 50%;
+    background: var(--surface-1);
+  }
+  .liked.wave {
+    background: color-mix(in oklch, var(--accent) 18%, var(--surface-2));
+  }
+  .liked.wave.on {
+    color: var(--accent);
+  }
+  /* сверху и снизу и у кружков — круглые заглушки, как обложки */
+  .pins.row .liked {
+    border-radius: 50%;
+  }
+  .pin.dragging {
+    opacity: 0.45;
+  }
+  .pin.drop :global(.cover),
+  .pin.drop .liked {
+    box-shadow: 0 0 0 2px var(--bg), 0 0 0 3.5px var(--accent);
+  }
+  /* обычная колонка: закрепы под значками, без подписей; не влезли — «⋯» */
+  .pins.plain {
+    flex: 1;
+    min-height: 0;
+    width: 100%;
+    padding: 12px 0 8px;
+    overflow: hidden;
+    mask-image: none;
+  }
+  .pins.plain.row {
+    flex: none;
+    flex-direction: row;
+    width: auto;
+    height: auto;
+    padding: 0 0 0 4px;
+    gap: 8px;
+  }
+  .rail.float:not(.flat) .pins.plain {
+    flex: none;
+  }
+  .pin-pop,
+  .pin-menu {
+    position: fixed;
+    z-index: 60;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 220px;
+    max-height: min(420px, 70vh);
+    padding: 6px;
+    overflow-y: auto;
+    border-radius: var(--radius-l);
+    background: var(--surface-2);
+    border: 1px solid var(--card-line);
+    box-shadow: 0 18px 40px oklch(0 0 0 / 0.4);
+  }
+  .pin-pop {
+    width: 240px;
+  }
+  .pop-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 6px 8px;
+    border-radius: var(--radius-m);
+    color: var(--text);
+    text-align: left;
+    transition: background-color var(--fast) var(--ease);
+  }
+  .pop-row:hover {
+    background-color: var(--hover);
+  }
+  .pin-pop .pin-text b,
+  .pin-pop .pin-text i {
+    max-width: 200px;
   }
 </style>

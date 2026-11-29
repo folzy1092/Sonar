@@ -20,11 +20,16 @@
   import { player } from '../player/player.svelte'
   import { colorOf } from '../theme/theme.svelte'
   import { css, themeFrom } from '../theme/palette'
+  import { pins } from '../lib/pins.svelte'
 
   const ref = router.param ?? ''
   /** Сервис исполнителя по ref (lib/services); не распознан — Яндекс, как раньше. */
   const svc = byId(serviceOf(ref)) ?? byId('ym')!
   let artist = $state<Artist | null>(null)
+  // закреплён в панели — имя и аватар там обновляются с открытой страницы
+  $effect(() => {
+    if (artist) pins.refresh({ ref: artist.ref, title: artist.name, cover: artist.avatar_url })
+  })
   let top = $state<Track[]>([])
   /** Все треки (решение владельца 2026-11-16: вместо «Популярных» — все, сортировка на выбор). */
   let all = $state.raw<ArtistTrack[] | null>(null)
@@ -154,6 +159,14 @@
         <Icon name="heart" size={15} filled={followed} /> {followed ? t('Вы подписаны') : t('Подписаться')}
       </button>
       <ArtistTasteSeg name={a.name} />
+      <button
+        class="tool plain"
+        aria-label={pins.has(a.ref) ? t('Открепить от панели') : t('Закрепить в панели')}
+        title={pins.has(a.ref) ? t('Открепить от панели') : t('Закрепить в панели')}
+        onclick={() => pins.toggle({ ref: a.ref, title: a.name, cover: a.avatar_url })}
+      >
+        <Icon name="pin" size={16} filled={pins.has(a.ref)} />
+      </button>
     {/snippet}
   </CollectionHeader>
 

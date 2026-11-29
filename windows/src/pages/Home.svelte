@@ -20,9 +20,9 @@
   import { WAVE_MODES } from '../player/my-wave.svelte'
   import { reducedMotion } from '../lib/motion'
   import { cubicOut } from 'svelte/easing'
+  import { pins } from '../lib/pins.svelte'
   import { wave } from '../player/my-wave.svelte'
   import { DAYPART_TEXT, daypart, home, releaseLabel, weekReleases } from './home-data.svelte'
-  import { indicator } from '../lib/indicator'
   import { cascade } from '../lib/cascade'
   import { t } from '../lib/i18n.svelte'
   import SonarField from '../components/SonarField.svelte'
@@ -59,14 +59,6 @@
   // «Релизы недели»; за неделю у любимых ничего — показываем самые свежие под другим заголовком
   const week = $derived(weekReleases(home.releases))
   const releases = $derived(week.length ? week : home.releases)
-
-  // Чарты Sonar (SPEC §4.7): период переключается капсулой; данные — с сервера
-  const CHART_PERIODS = [
-    { id: 'week', label: 'Неделя' },
-    { id: 'month', label: 'Месяц' },
-    { id: 'all', label: 'Всё время' },
-  ] as const
-  let chartPeriod = $state<(typeof CHART_PERIODS)[number]['id']>('week')
 
   /** Значок пустой мозаики подборки. */
   const MIX_ICON: Record<MixId, IconName> = { daypart: 'clock', recent: 'history', new: 'disc', fresh: 'trending', like: 'music' }
@@ -146,6 +138,10 @@
               </button>
             {/each}
           </div>
+          <button class="pin-wave press" onclick={() => pins.toggle({ ref: 'wave', title: '', cover: null })}>
+            <Icon name="pin" size={15} filled={pins.has('wave')} />
+            {pins.has('wave') ? t('Открепить от панели') : t('Закрепить Sonar Mix в панели')}
+          </button>
         </div>
       {/if}
     </div>
@@ -221,36 +217,9 @@
   </section>
 {/if}
 
-<!-- Что слушают в Sonar: с сервера (API.md §5а). Пока его нет — ряды с заготовкой, без выдумок. -->
-<section class="block">
-  <h2>{t('Тренды Sonar')}<small>{t('что слушают в приложении')}</small></h2>
-  {@render soon('trending', t('Появятся вместе с сервером Sonar: треки, которые чаще всего слушают все.'))}
-</section>
-
-<section class="block">
-  <h2>{t('Плейлисты пользователей')}<small>{t('по популярности')}</small></h2>
-  {@render soon('playlist', t('Плейлисты других пользователей — самые слушаемые и сохраняемые. Ждут сервер.'))}
-</section>
-
-<section class="block">
-  <div class="head">
-    <h2>{t('Чарты Sonar')}</h2>
-    <div class="periods" use:indicator={{ key: chartPeriod, kind: 'pill' }}>
-      {#each CHART_PERIODS as p (p.id)}
-        <button class="period press" class:on={chartPeriod === p.id} onclick={() => (chartPeriod = p.id)}>{t(p.label)}</button>
-      {/each}
-    </div>
-  </div>
-  {@render soon('chart', t('Треки, исполнители, альбомы и плейлисты, которые чаще всего слушают в Sonar.'))}
-</section>
+<!-- Тренды, плейлисты пользователей и чарты Sonar (SPEC §4.7, API.md §5а) — только когда сервер начнёт их отдавать
+     (`GET /charts` и т. п.). До тех пор полок нет вовсе: заглушки «Скоро» владелец не хочет (PC_POLISH 2.2б). -->
 {/if}
-
-{#snippet soon(icon: 'trending' | 'playlist' | 'chart', text: string)}
-  <div class="soon">
-    <span class="soon-ic"><Icon name={icon} size={18} /></span>
-    <p>{text}</p>
-  </div>
-{/snippet}
 
 {#snippet skeleton()}
   <div class="row" aria-label={t('Загрузка…')}>
@@ -389,6 +358,25 @@
   .moods b {
     font-size: calc(13px * var(--fs, 1));
   }
+  .pin-wave {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-2);
+    align-self: flex-start;
+    height: var(--ctl-s);
+    padding: 0 var(--sp-3);
+    margin-left: calc(-1 * var(--sp-3));
+    border-radius: 999px;
+    color: var(--text-2);
+    font-size: calc(13px * var(--fs, 1));
+    transition:
+      background var(--fast) var(--ease),
+      color var(--fast) var(--ease);
+  }
+  .pin-wave:hover {
+    background: var(--hover);
+    color: var(--text);
+  }
   .chips {
     display: flex;
     flex-wrap: wrap;
@@ -448,14 +436,6 @@
     font-size: calc(var(--fs-h2) * var(--fs, 1));
     font-weight: 800;
     margin-bottom: var(--head-gap);
-  }
-  h2 small {
-    font-size: calc(15px * var(--fs, 1));
-    font-weight: 600;
-    color: var(--text-3);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
   }
   .row {
     display: flex;
@@ -553,73 +533,5 @@
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
-  }
-  .head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--sp-4);
-    margin-bottom: var(--head-gap);
-  }
-  .head h2 {
-    margin-bottom: 0;
-  }
-  .periods {
-    position: relative;
-    display: flex;
-    gap: 2px;
-    padding: 3px;
-    border-radius: 999px;
-    background: var(--plate);
-    border: 1px solid var(--card-line);
-    box-shadow: var(--sheen);
-  }
-  .period {
-    position: relative;
-    z-index: 1;
-    height: 28px;
-    padding: 0 14px;
-    border-radius: 999px;
-    color: var(--text-2);
-    font-size: calc(13px * var(--fs, 1));
-    font-weight: 600;
-    transition: color var(--fast) var(--ease);
-  }
-  .period:hover,
-  .period.on {
-    color: var(--text);
-  }
-  .periods :global(.tab-ind.pill) {
-    background: var(--hover);
-  }
-  .soon {
-    display: flex;
-    align-items: center;
-    gap: 14px;
-    padding: 16px 18px;
-    border-radius: var(--radius-l);
-    background: var(--plate);
-    border: 1px dashed var(--border);
-    color: var(--text-3);
-    animation: soon-in var(--normal) var(--ease) both;
-  }
-  .soon p {
-    margin: 0;
-  }
-  .soon-ic {
-    display: grid;
-    place-items: center;
-    flex: none;
-    width: 36px;
-    height: 36px;
-    border-radius: 50%;
-    background: var(--hover);
-    color: var(--text-2);
-  }
-  @keyframes soon-in {
-    from {
-      opacity: 0;
-      transform: translateY(6px);
-    }
   }
 </style>

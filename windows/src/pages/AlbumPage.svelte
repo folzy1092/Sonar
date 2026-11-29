@@ -22,9 +22,14 @@
   import { t } from '../lib/i18n.svelte'
   import { offline } from '../lib/offline.svelte'
   import { downloads } from '../lib/downloads.svelte'
+  import { pins } from '../lib/pins.svelte'
 
   const ref = router.param ?? ''
   let album = $state<Album | null>(null)
+  // закреплён в панели — название и обложка там обновляются с открытой страницы
+  $effect(() => {
+    if (album) pins.refresh({ ref: album.ref, title: album.title, cover: album.cover_url })
+  })
   let tracks = $state<Track[]>([])
   let error = $state<string | null>(null)
   let glow = $state<string | null>(null)
@@ -103,6 +108,12 @@
       </button>
     </span>
     <button class="round" aria-label={t('Скачать альбом')} title={t('Скачать альбом')} disabled={!tracks.length} onclick={() => downloads.download(tracks)}><Icon name="cloudDown" size={16} /></button>
+    <button
+      class="round"
+      aria-label={pins.has(al.ref) ? t('Открепить от панели') : t('Закрепить в панели')}
+      title={pins.has(al.ref) ? t('Открепить от панели') : t('Закрепить в панели')}
+      onclick={() => pins.toggle({ ref: al.ref, title: al.title, cover: al.cover_url })}
+    ><Icon name="pin" size={16} filled={pins.has(al.ref)} /></button>
     {#if al.url}
       <button class="round" aria-label={t('Поделиться')} title={t('Скопировать ссылку')} onclick={share}><Icon name="share" size={16} /></button>
     {/if}

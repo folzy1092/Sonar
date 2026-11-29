@@ -106,15 +106,12 @@
     background: var(--accent);
     color: var(--accent-ink);
   }
+  /* как в панели (Rail.svelte): ровные подложки, без граней и теней */
   .n-plate .nav.on {
-    background: var(--surface-2);
-    box-shadow:
-      inset 0 0 0 1px var(--border),
-      inset 0 1px 0 oklch(1 0 0 / 0.07);
+    background: var(--press);
   }
   .n-inset .nav.on {
-    background: color-mix(in oklch, var(--surface-1) 70%, #000);
-    box-shadow: inset 0 2px 3px oklch(0 0 0 / 0.5);
+    background: color-mix(in oklch, var(--accent) 14%, transparent);
   }
   .mini {
     position: relative;

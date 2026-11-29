@@ -370,24 +370,21 @@
     padding: 14px 10px 12px 14px;
     border-right: 1px solid var(--border);
   }
+  /* без «колодцев» (PC_POLISH 2.2а): профиль и пункты лежат прямо на фоне, подложка — у выбранного и под мышью */
   .me {
     display: flex;
     align-items: center;
     gap: 10px;
     padding: 10px;
     border-radius: 14px;
-    background: var(--plate);
-    border: 1px solid var(--card-line);
     text-align: left;
-    transition:
-      background var(--fast) var(--ease),
-      border-color var(--fast) var(--ease);
+    transition: background var(--fast) var(--ease);
   }
   .me:hover {
     background: var(--hover);
   }
   .me.on {
-    border-color: color-mix(in srgb, var(--accent) 50%, transparent);
+    background: var(--press);
   }
   .ava {
     display: grid;
@@ -490,10 +487,6 @@
   .items {
     display: flex;
     flex-direction: column;
-    padding: 4px;
-    border-radius: 14px;
-    background: var(--plate);
-    border: 1px solid var(--card-line);
   }
   .item {
     display: flex;
@@ -518,8 +511,9 @@
     background: var(--hover);
     color: var(--text);
   }
-  .item.on {
-    background: var(--hover);
+  .item.on,
+  .item.on:hover:not(:disabled) {
+    background: var(--press);
     color: var(--text);
     font-weight: 700;
   }

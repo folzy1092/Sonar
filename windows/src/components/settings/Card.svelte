@@ -36,10 +36,8 @@
     line-height: 1.45;
     color: var(--text-3);
   }
+  /* строки лежат прямо на фоне, без плашки-колодца (PC_POLISH 2.2а); поля — вровень с заголовком */
   .plate {
-    padding: 4px 16px;
-    border-radius: var(--radius-xl, 18px);
-    background: var(--plate);
-    transition: background var(--fast) var(--ease);
+    padding: 0 4px;
   }
 </style>

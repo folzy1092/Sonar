@@ -42,6 +42,8 @@ export function floating(node: HTMLElement, arg: boolean | FloatOpts) {
     if (!o.on || e.button !== 0) return
     const onControl = (e.target as Element).closest('button, input, a, [role="slider"], .seek')
     if (onControl && !o.grabButtons) return
+    // закреп панели перетаскивается сам (меняет порядок), капсулу за него не таскаем
+    if ((e.target as Element).closest('[data-pin]')) return
     const r = node.getBoundingClientRect()
     start = { x: e.clientX, y: e.clientY, left: r.left, top: r.top, id: e.pointerId }
     dragging = false
