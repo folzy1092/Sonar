@@ -644,7 +644,9 @@ SoundCloud — `/resolve`, короткие on.soundcloud.com тоже), ком�
     журнал, «следующий не подгружен заранее: <причина>» (`PreloadMiss.swift`), дописывание очереди на последнем треке за 60 с
     (`Autoplay.needsLastCall`), `NowPusher` — повторы 5 / 15 / 30 / 60 с, статус в «Общее → Синхронизация» и в журнале; сервер —
     `Cache-Control: no-store` у `/oauth/now`, `PUT /player/state` по устройству в access-логе раз в минуту. Только CI.
-  - [ ] Э2. Звезда на экране блокировки
+  - [x] Э2. Звезда на экране блокировки ✅ сделано 2026-11-29: `likeCommand` в `NowPlaying` (`PlaybackEngine.swift`), закрашена —
+    трек в Любимых (подписка на `LibraryStore`, не только плеер), `dislike` / `bookmark` выключены. Ждёт проверки владельцем на
+    телефоне: если iOS нарисует не там — вторая попытка через `bookmarkCommand`.
   - [ ] Э3–Э9
 - [ ] **ПК: доводка вида** — `docs/PC_POLISH.md` §2.2а–в, потом `IOS_COMPACT.md` §4, PC_POLISH 2.1, `docs/PACK_1.md`.
 - [ ] **Вкус из статистики** — `docs/TASTE_AUTO.md` (ПК и iPhone, 2026-11-28).

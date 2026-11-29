@@ -2,6 +2,7 @@
 
 extension I18n {
     static let compactEN: [String: String] = [
+        "Нравится": "Like",
         "«Сейчас играет» на сервере": "“Now playing” on the server",
         "Отправлено в {time}": "Sent at {time}",
         "Не уходит: {reason}": "Not getting through: {reason}",
@@ -9,6 +10,7 @@ extension I18n {
     ]
 
     static let compactUK: [String: String] = [
+        "Нравится": "Подобається",
         "«Сейчас играет» на сервере": "«Зараз грає» на сервері",
         "Отправлено в {time}": "Надіслано о {time}",
         "Не уходит: {reason}": "Не надсилається: {reason}",
@@ -16,6 +18,7 @@ extension I18n {
     ]
 
     static let compactES: [String: String] = [
+        "Нравится": "Me gusta",
         "«Сейчас играет» на сервере": "«Sonando ahora» en el servidor",
         "Отправлено в {time}": "Enviado a las {time}",
         "Не уходит: {reason}": "No se envía: {reason}",
@@ -23,6 +26,7 @@ extension I18n {
     ]
 
     static let compactDE: [String: String] = [
+        "Нравится": "Gefällt mir",
         "«Сейчас играет» на сервере": "„Läuft gerade“ auf dem Server",
         "Отправлено в {time}": "Gesendet um {time}",
         "Не уходит: {reason}": "Wird nicht gesendet: {reason}",
@@ -30,6 +34,7 @@ extension I18n {
     ]
 
     static let compactPL: [String: String] = [
+        "Нравится": "Lubię to",
         "«Сейчас играет» на сервере": "„Teraz gra” na serwerze",
         "Отправлено в {time}": "Wysłano o {time}",
         "Не уходит: {reason}": "Nie wysyła się: {reason}",
