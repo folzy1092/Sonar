@@ -498,6 +498,7 @@ const pl: Dict = {
   "Лицензия Sonar закрытая: копировать, изменять и распространять приложение и его код нельзя. Все права защищены.": "Licencja Sonar jest zamknięta: nie wolno kopiować, modyfikować ani rozpowszechniać aplikacji ani jej kodu. Wszelkie prawa zastrzeżone.",
   "Ссылки «Поделиться»: трек и твой @username — их видит любой, у кого есть ссылка; удаляются вместе с аккаунтом.": "Linki „Udostępnij”: utwór i twój @username — widzi je każdy, kto ma link; usuwane razem z kontem.",
   "Здесь — главное. Полный список зависимостей пришлём по запросу — напиши в бота.": "Tu są najważniejsze. Pełną listę zależności wyślemy na prośbę — napisz do bota.",
+  "Стрелка — трек открывается сразу, лупа — поиск в сервисе.": "Strzałka — utwór otwiera się od razu, lupa — wyszukiwanie w serwisie.",
 }
 
 export default pl
