@@ -3,10 +3,12 @@
 //! Каждый запуск пишет свой `session.log` в папку логов приложения: предупреждения и ошибки Rust
 //! (`log::warn!` / `log::error!`), ошибки интерфейса (`log_frontend`) и падения (panic-хук).
 //! При следующем запуске прошлый журнал смотрится: было падение или ошибки — он становится
-//! отчётом `report.log`, и интерфейс показывает плашку с кнопкой «Отправить лог». Отправка — в
-//! Telegram ботом отчётов (токен, чат и тему вшивает CI из секретов: `SONAR_REPORT_BOT_TOKEN`,
-//! `SONAR_REPORT_CHAT`, `SONAR_REPORT_THREAD`; в репозитории их нет). Сборка без них сохраняет лог
-//! в «Загрузки» и показывает его в Проводнике — прислать вручную.
+//! отчётом `report.log`, и интерфейс показывает плашку с кнопкой «Отправить лог». Отправка — сначала
+//! через сервер Sonar (`POST /reports`, пересылает бот): он доступен там же, где работает приложение.
+//! Сервер не ответил — прямо в Telegram ботом отчётов (токен, чат и тему вшивает CI из секретов:
+//! `SONAR_REPORT_BOT_TOKEN`, `SONAR_REPORT_CHAT`, `SONAR_REPORT_THREAD`; в репозитории их нет): у многих
+//! `api.telegram.org` закрыт провайдером, VPN или антивирусом. Не вышло ни там, ни там — лог в «Загрузки»,
+//! показываем его в Проводнике: прислать вручную.
 
 use anyhow::{anyhow, Result};
 use serde::{Deserialize, Serialize};
@@ -156,9 +158,50 @@ pub fn dismiss() {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "snake_case", tag = "kind")]
 pub enum Sent {
+  /// Ушёл владельцу: через сервер Sonar (бот пересылает) или прямо ботом отчётов.
   Telegram,
-  /// Бот отчётов не вшит в эту сборку или Telegram недоступен — лог сохранён, путь показан в Проводнике.
+  /// Ни сервер Sonar, ни Telegram не ответили — лог сохранён, путь показан в Проводнике.
   Saved { path: String },
+}
+
+/// Куда слать на сервере Sonar: адрес API и сессия, если вошли (в подписи тогда будет логин).
+pub struct Server {
+  pub base: String,
+  pub token: Option<String>,
+}
+
+/// Больше сервер не примет (`api/reports.py` `LOG_MAX` — 512 КБ): шлём конец журнала, сбой — там.
+const SERVER_LOG_MAX: usize = 480 * 1024;
+const SERVER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// Конец журнала не длиннее `max` байт, с начала строки.
+pub fn log_tail(body: &[u8], max: usize) -> String {
+  let text = String::from_utf8_lossy(body);
+  if text.len() <= max {
+    return text.into_owned();
+  }
+  let mut from = text.len() - max;
+  while !text.is_char_boundary(from) {
+    from += 1;
+  }
+  let cut = &text[from..];
+  cut.find('\n').map_or(cut, |i| &cut[i + 1..]).to_owned()
+}
+
+/// Тело `POST /reports` (API.md «Отчёты об ошибках»).
+pub fn server_body(caption: &str, name: &str, body: &[u8]) -> serde_json::Value {
+  serde_json::json!({ "caption": caption, "name": name, "log": log_tail(body, SERVER_LOG_MAX) })
+}
+
+/// Через сервер Sonar: он доступен там же, где работает приложение, а `api.telegram.org` у многих закрыт.
+async fn send_server(http: &reqwest::Client, server: &Server, caption: &str, name: &str, body: &[u8]) -> Result<()> {
+  let mut req = http.post(format!("{}/reports", server.base)).timeout(SERVER_TIMEOUT).json(&server_body(caption, name, body));
+  if let Some(token) = &server.token {
+    req = req.bearer_auth(token);
+  }
+  let r = req.send().await.map_err(reqwest::Error::without_url)?;
+  anyhow::ensure!(r.status().is_success(), "HTTP {}", r.status().as_u16());
+  Ok(())
 }
 
 /// Что было в интерфейсе в момент отправки — помогает повторить ошибку.
@@ -274,13 +317,22 @@ async fn send_document(
   Ok(Err(Rejected { status: status.as_u16(), description }))
 }
 
-/// Отправить отчёт: в Telegram ботом отчётов, а в сборке без него или без связи с Telegram — сохранить в «Загрузки».
-pub async fn send(http: &reqwest::Client, device: &str, ctx: &Context) -> Result<Sent> {
+/// Отправить отчёт: через сервер Sonar → прямо в Telegram ботом отчётов → не вышло ни там, ни там — в «Загрузки».
+pub async fn send(http: &reqwest::Client, server: Option<&Server>, device: &str, ctx: &Context) -> Result<Sent> {
   let report = path("report.log").ok_or_else(|| anyhow!("журнал не запущен"))?;
   let body = std::fs::read(&report).map_err(|_| anyhow!("Отчёт уже отправлен или удалён"))?;
   let p = summarize(&String::from_utf8_lossy(&body));
   let caption = caption(&p, device, ctx);
   let name = format!("sonar-{}-{}.log", env!("CARGO_PKG_VERSION"), crate::store::now_ms());
+  if let Some(server) = server {
+    match send_server(http, server, &caption, &name, &body).await {
+      Ok(()) => {
+        dismiss();
+        return Ok(Sent::Telegram);
+      }
+      Err(e) => write("WARN", &format!("отчёт: сервер Sonar не принял, пробую Telegram — {e:#}")),
+    }
+  }
   match report_bot() {
     Some(bot) => match send_telegram(http, &bot, &caption, &name, &body).await {
       Ok(()) => {
@@ -320,6 +372,23 @@ fn save_report(caption: &str, name: &str, body: &[u8]) -> Result<Sent> {
 
 #[cfg(test)]
 mod tests {
+
+  #[test]
+  fn server_body_has_caption_name_and_log() {
+    let b = server_body("Sonar 0.3 · сбой", "sonar.log", "PANIC боль".as_bytes());
+    assert_eq!(b, serde_json::json!({"caption": "Sonar 0.3 · сбой", "name": "sonar.log", "log": "PANIC боль"}));
+  }
+
+  #[test]
+  fn long_log_is_cut_to_its_tail_from_a_line_start() {
+    let text = (0..1000).map(|i| format!("строка {i}")).collect::<Vec<_>>().join("\n");
+    let tail = log_tail(text.as_bytes(), 200);
+    assert!(tail.len() <= 200 && tail.ends_with("строка 999"), "конец журнала на месте");
+    assert!(tail.starts_with("строка "), "обрезано по началу строки: {tail:?}");
+    assert_eq!(log_tail(b"short", 200), "short");
+    // обрезка не рвёт букву посреди байтов
+    assert!(log_tail("я".repeat(300).as_bytes(), 101).chars().all(|c| c == 'я'));
+  }
   use super::*;
 
   #[test]

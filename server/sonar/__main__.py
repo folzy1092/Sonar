@@ -39,6 +39,8 @@ async def serve_web(con, settings, status, ctx) -> None:
     app = create_app(con, settings, status, accounts=ctx.accounts, bot_username=ctx.bot_username,
                      updater=ctx.updater)
     app.state.on_telegram_linked = lambda tg_id, user: telegram_linked(ctx, tg_id, user)
+    logs = getattr(ctx, "logs", None)
+    app.state.on_report = logs.report if logs is not None else None
     updater = ctx.updater
     log.info("HTTP: http://%s:%s/admin/", host, settings.port)
     tries = 0

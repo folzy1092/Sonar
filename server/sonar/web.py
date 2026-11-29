@@ -126,6 +126,7 @@ def create_app(con: sqlite3.Connection, settings: Settings, status: Status | Non
     app.state.accounts = accounts or Accounts(con, settings.fernet_key or Fernet.generate_key().decode())
     app.state.bot_username = bot_username
     app.state.on_telegram_linked = None  # бот ставит: «Успешно! Аккаунт привязан» после «Разрешить» в приложении
+    app.state.on_report = None           # бот ставит: переслать «Отправить лог» владельцу (logs.LogGroup.report)
     app.state.admin_auth = AdminAuth(con)
     app.state.github = builds.GitHub(os.getenv("GITHUB_TOKEN"))  # «Сборки» в админке
     app.state.updater = updater or Updater(settings.data_dir)       # «Сервер» в админке; без бота перезапуска нет
