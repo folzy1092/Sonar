@@ -4,6 +4,7 @@
   import { xfade } from '../lib/motion'
   import { refKind, serviceOf } from '../lib/services'
   import { offline } from '../lib/offline.svelte'
+  import { retryFullCover } from '../lib/cover-size'
 
   interface Props {
     url: string | null | undefined
@@ -28,12 +29,15 @@
   {#key url && !failed ? url : ''}
     {#if url && !failed}
       <img
-        src={offline.src(url)}
+        src={offline.src(url, size)}
         alt=""
         loading="lazy"
         draggable="false"
         onload={(e) => e.currentTarget.classList.add('loaded')}
-        onerror={() => (failed = true)}
+        onerror={(e) => {
+          // уменьшенной копии у сервиса нет — пробуем исходную, и только потом заглушка
+          if (!retryFullCover(e.currentTarget, offline.src(url))) failed = true
+        }}
         out:xfade={{ duration: 380 }}
       />
     {:else}

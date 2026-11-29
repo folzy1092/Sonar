@@ -39,7 +39,9 @@ const BLEND_FALLBACK_MS = 6000
 /** Поток в <audio> без старта: HLS — через hls.js, файл — прямо в элемент. */
 function mountStream(el: HTMLAudioElement, s: StreamUrl, atSec: number): Hls | null {
   if (s.kind === 'hls' && Hls.isSupported()) {
-    const hls = new Hls({ startPosition: atSec })
+    // сыгранное держим полминуты (перемотка назад рядом — без сети), а не весь трек: по умолчанию hls.js не
+    // выбрасывает из памяти ничего до конца трека
+    const hls = new Hls({ startPosition: atSec, backBufferLength: 30 })
     hls.loadSource(s.url)
     hls.attachMedia(el)
     return hls

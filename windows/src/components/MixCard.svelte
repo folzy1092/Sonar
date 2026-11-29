@@ -8,6 +8,7 @@
   import { PixelCollage } from '../lib/pixel-collage.svelte'
   import { t } from '../lib/i18n.svelte'
   import { offline } from '../lib/offline.svelte'
+  import { retryFullCover } from '../lib/cover-size'
 
   interface Props {
     title: string
@@ -32,10 +33,10 @@
   <span class="art">
     {#if covers.length >= 4}
       <span class="grid">
-        {#each covers as c, i (c)}<img src={offline.src(c)} alt="" loading="lazy" draggable="false" style:--i={i} />{/each}
+        {#each covers as c, i (c)}<img src={offline.src(c, 110)} alt="" loading="lazy" draggable="false" style:--i={i} onerror={(e) => retryFullCover(e.currentTarget, offline.src(c))} />{/each}
       </span>
     {:else if covers.length}
-      <img class="one" src={offline.src(covers[0])} alt="" loading="lazy" draggable="false" />
+      <img class="one" src={offline.src(covers[0], 220)} alt="" loading="lazy" draggable="false" onerror={(e) => retryFullCover(e.currentTarget, offline.src(covers[0]))} />
     {:else}
       <span class="ph"><Icon name={icon} size={40} /></span>
     {/if}

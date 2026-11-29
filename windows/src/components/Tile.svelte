@@ -7,6 +7,7 @@
   import type { Snippet } from 'svelte'
   import { byId, serviceOf } from '../lib/services'
   import { offline } from '../lib/offline.svelte'
+  import { retryFullCover } from '../lib/cover-size'
 
   interface Props {
     title: string
@@ -50,13 +51,13 @@
 <button class="tile" class:ghost class:dim {onclick} {oncontextmenu} title={title}>
   <span class="cover" class:round class:empty={!(image && !failed) && !covers.length}>
     {#if image && !failed}
-      <img src={offline.src(image)} alt="" loading="lazy" draggable="false" class="fade-img" onload={(e) => e.currentTarget.classList.add('loaded')} onerror={() => (failed = true)} />
+      <img src={offline.src(image, 176)} alt="" loading="lazy" draggable="false" class="fade-img" onload={(e) => e.currentTarget.classList.add('loaded')} onerror={(e) => !retryFullCover(e.currentTarget, offline.src(image)) && (failed = true)} />
     {:else if covers.length >= 4}
       <span class="collage">
-        {#each covers.slice(0, 4) as c, i (i)}<img src={offline.src(c)} alt="" loading="lazy" draggable="false" />{/each}
+        {#each covers.slice(0, 4) as c, i (i)}<img src={offline.src(c, 88)} alt="" loading="lazy" draggable="false" onerror={(e) => retryFullCover(e.currentTarget, offline.src(c))} />{/each}
       </span>
     {:else if covers.length}
-      <img src={offline.src(covers[0])} alt="" loading="lazy" draggable="false" />
+      <img src={offline.src(covers[0], 176)} alt="" loading="lazy" draggable="false" onerror={(e) => retryFullCover(e.currentTarget, offline.src(covers[0]))} />
     {:else if art}
       {@render art()}
     {:else}

@@ -16,6 +16,7 @@
   import { QUICK_HINTS } from '../lib/quick-catalog'
   import { quick, type QuickItem } from '../lib/quick.svelte'
   import { offline } from '../lib/offline.svelte'
+  import { retryFullCover } from '../lib/cover-size'
 
   let input: HTMLInputElement | undefined = $state()
   let list: HTMLElement | undefined = $state()
@@ -108,7 +109,7 @@
   >
     <span class="art" class:round={item.group === 'artists'}>
       {#if item.cover}
-        <img src={offline.src(item.cover)} alt="" loading="lazy" draggable="false" />
+        <img src={offline.src(item.cover, 40)} alt="" loading="lazy" draggable="false" onerror={(e) => retryFullCover(e.currentTarget, offline.src(item.cover))} />
       {:else}
         <Icon name={item.icon} size={18} />
       {/if}

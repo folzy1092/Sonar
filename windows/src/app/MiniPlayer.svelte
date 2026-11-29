@@ -27,6 +27,7 @@
   import { lyrics } from '../lyrics/lyrics.svelte'
   import { t } from '../lib/i18n.svelte'
   import { offline } from '../lib/offline.svelte'
+  import { progressStepper, watchWidth } from '../lib/progress-step'
 
   /** `preview` — живой пример в настройках (MiniPreview.svelte): без всплывашки «Дальше». */
   let { preview = false }: { preview?: boolean } = $props()
@@ -44,18 +45,31 @@
   /** Кнопка скорости — плашка «Свой звук» открывает её всплывашку. */
   let speed: SpeedButton | undefined = $state()
 
-  // Прогресс рисуется каждый кадр мимо Svelte: `--p` (0…1) на фоне-полосе через transform, кольцу —
-  // stroke-dasharray. Позицию плавно ведут часы плеера (player.onFrame), а не шаги timeupdate.
+  // Прогресс рисуется мимо Svelte: `--p` (0…1) на слое полос (`.clip`) через transform, кольцу —
+  // stroke-dasharray. Позицию ведут часы плеера (player.onFrame), а не шаги timeupdate. Переменная — на слое
+  // полос, а не на корне плеера (её наследовали бы все ~165 элементов, и стили считались бы заново каждый кадр),
+  // и пишется, только когда полоса сдвинулась на полпикселя (`progressStepper`).
+  let clip: HTMLElement | undefined = $state()
   $effect(() => {
-    const el = bar
+    const el = clip
     const circle = ring
     const d = duration
     if (!el) return
-    return player.onFrame((ms) => {
-      const p = d ? Math.min(1, Math.max(0, ms / d)) : 0
-      el.style.setProperty('--p', String(p))
-      circle?.setAttribute('stroke-dasharray', `${p * 100} 100`)
+    const size = watchWidth(el)
+    const step = progressStepper(size.width)
+    // кольцо вокруг обложки — ~154 px по окружности
+    const ringStep = progressStepper(() => 154)
+    const off = player.onFrame((ms) => {
+      const raw = d ? ms / d : 0
+      const p = step(raw)
+      if (p !== null) el.style.setProperty('--p', String(p))
+      const r = circle ? ringStep(raw) : null
+      if (r !== null) circle?.setAttribute('stroke-dasharray', `${r * 100} 100`)
     })
+    return () => {
+      off()
+      size.stop()
+    }
   })
   let press: { x: number; y: number } | null = null
   const isControl = (target: EventTarget | null) =>
@@ -101,7 +115,7 @@
 >
   <!-- фон и полоса прогресса обрезаются по скруглению отдельным слоем: сам плеер не обрезает
        содержимое, иначе всплывашки эквалайзера и скорости прятались бы под страницей -->
-  <div class="clip" aria-hidden="true">
+  <div class="clip" aria-hidden="true" bind:this={clip}>
     <!-- мягкое свечение цвета обложки слева (тема под обложку): появляется и гаснет прозрачностью -->
     <span class="cover-glow" class:on={!!track && settings.get('appearance.cover_theme') && settings.get('mini.background') !== 'cover'}></span>
     {#if settings.get('mini.background') === 'cover' && track?.cover_url}
@@ -152,7 +166,7 @@
             <!-- мини-аватарка главного артиста перед именем (решение владельца 2026-11-16) -->
             {#if track.artists[0]?.avatar_url}
               {#key track.artists[0].avatar_url}
-                <img class="ava" src={offline.src(track.artists[0].avatar_url)} alt="" draggable="false" />
+                <img class="ava" src={offline.src(track.artists[0].avatar_url, 24)} alt="" draggable="false" />
               {/key}
             {/if}
             {#each track.artists as a, i (a.ref + i)}{#if i},&nbsp;{/if}<span
