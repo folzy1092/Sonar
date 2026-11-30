@@ -11,6 +11,8 @@ import Observation
 @Observable
 final class HomeFeed {
     static let ttl: TimeInterval = 6 * 3600
+    /// Ряд не добрал до `HomeMath.minFill` — пробуем снова через столько.
+    static let thinTtl: TimeInterval = 30 * 60
 
     /// «Для вас».
     var forYou: [Track] { snapshot.forYou.filter { !library.isDisliked($0.ref) } }
@@ -83,7 +85,10 @@ final class HomeFeed {
     /// пустые ряды (не ошибка). Сеть не ответила совсем — остаётся старое.
     func refresh(force: Bool = false) async {
         guard !loading else { return }
-        if !force, let at = snapshot.at, now().timeIntervalSince(at) < Self.ttl, !snapshot.isEmpty { return }
+        // недобранные ряды (меньше `HomeMath.minFill`) освежаем чаще: старый снимок с 3 треками не держим 6 часов
+        let thin = snapshot.forYou.count < HomeMath.minFill || snapshot.discoveries.count < HomeMath.minFill
+        let ttl = thin ? Self.thinTtl : Self.ttl
+        if !force, let at = snapshot.at, now().timeIntervalSince(at) < ttl, !snapshot.isEmpty { return }
         let liked = library.liked
         let recent = history.recent
         guard !liked.isEmpty || !recent.isEmpty else {
@@ -95,11 +100,11 @@ final class HomeFeed {
         defer { loading = false }
 
         let seeds = HomeMath.seeds(liked: liked, recent: recent, random: random)
-        let artists = WaveMath.favoriteArtistRefs(liked: liked, recent: recent, limit: 4)
+        let artists = WaveMath.favoriteArtistRefs(liked: liked, recent: recent, limit: HomeMath.topArtists)
         let releaseArtists = WaveMath.favoriteArtistRefs(liked: liked, recent: recent, limit: 12)
         let source = source
-        async let similarLists = concurrentMap(seeds) { try await source.similar(to: $0, limit: 20) }
-        async let topLists = concurrentMap(artists) { try await source.artistTop($0, limit: 10) }
+        async let similarLists = concurrentMap(seeds) { try await source.similar(to: $0, limit: HomeMath.similarPerSeed) }
+        async let topLists = concurrentMap(artists) { try await source.artistTop($0, limit: HomeMath.topPerArtist) }
         async let albumLists = concurrentMap(releaseArtists) { try await source.artistAlbums($0) }
         let (rawSimilar, tops, albums) = await (similarLists, topLists, albumLists)
         // хвост выдачи (перезаливы, треки на десяток прослушиваний) — не вкус, чистим до отбора
@@ -137,18 +142,27 @@ final class HomeFeed {
 
 /// Чистая часть Главной — тесты гоняют на Linux.
 enum HomeMath {
-    static let rowLimit = 20
+    /// Сколько треков в подборке («Для вас», «Открытия») — её страница, а не только полка Главной.
+    static let rowLimit = 50
+    /// Меньше стольких — подборка добирается ступенями послабления (просьба владельца 2026-11-30: «минимум 30»).
+    static let minFill = 30
+    /// Затравок из Любимых и из истории, похожих на затравку, артистов для популярного и треков у каждого.
+    static let likedSeeds = 8
+    static let recentSeeds = 4
+    static let similarPerSeed = 30
+    static let topArtists = 8
+    static let topPerArtist = 20
     /// Свежий релиз — не старше стольких дней.
     static let releaseDays = 90
     /// Незнакомые артисты SoundCloud с меньшим числом прослушиваний — случайные заливы, не «Открытия».
     static let minPlaysUnknown = 1000
 
-    /// Сиды подборок: 4 случайных из 20 свежих Любимых и 2 последних из истории, без повторов.
+    /// Сиды подборок: `likedSeeds` случайных из 40 свежих Любимых и `recentSeeds` последних из истории, без повторов.
     static func seeds(liked: [Track], recent: [Track], random: () -> Double) -> [String] {
-        var out = WaveMath.sample(Array(liked.prefix(20).map(\.ref)), 4, random: random)
-        for track in recent where out.count < 6 && !out.contains(track.ref) {
+        var out = WaveMath.sample(Array(liked.prefix(40).map(\.ref)), likedSeeds, random: random)
+        let total = out.count + recentSeeds
+        for track in recent where out.count < total && !out.contains(track.ref) {
             out.append(track.ref)
-            if out.count >= 6 { break }
         }
         return out
     }
@@ -163,14 +177,17 @@ enum HomeMath {
         return out
     }
 
-    /// Похожее и популярное → «Для вас» (знакомые артисты, ≤ 2 трека на артиста) и «Открытия»
-    /// (незнакомые, по одному треку на артиста). Без exclude, недоступных и повторов. В «Открытия» —
-    /// только артисты, которых советуют хотя бы две затравки: одиночный совет SoundCloud — случайный трек
-    /// жанра (как ПК `pickWithReasons` с `fill: false`). Мало — значит мало, без добора.
+    /// Похожее и популярное → «Для вас» и «Открытия». Без exclude, недоступных и повторов, не два трека
+    /// одного артиста подряд. Каждая подборка набирается ступенями: строгая выборка, и если в ней меньше
+    /// `minFill` — следующая ступень, мягче (до 2026-11-30 добора не было, и выходило 1–3 трека):
+    /// - «Открытия» (незнакомые артисты): советуют ≥ 2 затравки и ≥ 1000 прослушиваний, по треку на артиста →
+    ///   хватит и одной затравки → не хвост (≥ `minPlaysTail` или Яндекс без счётчика), до 2 треков артиста;
+    /// - «Для вас»: знакомые артисты и их популярное, до 2 треков артиста → до 4 → незнакомое, что не ушло
+    ///   в «Открытия», до 2 треков артиста.
     /// `reasons` — ref «Открытия» → подписи затравок (`seedLabels`, по индексу списка `similar`).
     static func split(similar: [[Track]], tops: [[Track]], taste: Taste, exclude: Set<String>,
-                      seedLabels: [String] = [],
-                      limit: Int = rowLimit) -> (forYou: [Track], discoveries: [Track], reasons: [String: [String]]) {
+                      seedLabels: [String] = [], limit: Int = rowLimit,
+                      minimum: Int = minFill) -> (forYou: [Track], discoveries: [Track], reasons: [String: [String]]) {
         let pool = interleave(similar)
         // какие затравки (по индексу) советуют исполнителя
         var support: [String: Set<Int>] = [:]
@@ -180,36 +197,49 @@ enum HomeMath {
         func seedsOf(_ track: Track) -> [Int] {
             Array(track.artistKeys.reduce(into: Set<Int>()) { $0.formUnion(support[$1] ?? []) }).sorted()
         }
+        func notTail(_ track: Track) -> Bool { (track.plays ?? Int.max) >= minPlaysTail }
         let known = pool.filter { taste.isKnown($0) }
-        let unknown = pool.filter { !taste.isKnown($0) && ($0.plays ?? Int.max) >= minPlaysUnknown && seedsOf($0).count >= 2 }
+        let unknown = pool.filter { !taste.isKnown($0) }
+        let popular = unknown.filter { ($0.plays ?? Int.max) >= minPlaysUnknown }
         var seen = exclude
-        // не два трека артиста подряд: неподходящий ждёт следующего шанса, а не теряется
-        func take(_ list: [Track], perArtist cap: Int) -> [Track] {
+        // ступени: пока набрано меньше `minimum`, берём из следующей; лимит на артиста — общий для всех ступеней
+        func fill(_ stages: [(list: [Track], cap: Int)]) -> [Track] {
             var counts: [String: Int] = [:]
             var out: [Track] = []
-            var pending: [Track] = []
-            for track in list where track.available && !seen.contains(track.ref) {
-                seen.insert(track.ref)
-                pending.append(track)
-                while out.count < limit, let i = pending.firstIndex(where: { t in
-                    (counts[t.artistKey] ?? 0) < cap && out.last?.artistKey != t.artistKey
-                }) {
-                    let t = pending.remove(at: i)
-                    counts[t.artistKey, default: 0] += 1
-                    out.append(t)
+            for stage in stages where out.count < minimum {
+                var pending: [Track] = []
+                for track in stage.list where track.available && !seen.contains(track.ref) {
+                    seen.insert(track.ref)
+                    pending.append(track)
+                    while out.count < limit, let i = pending.firstIndex(where: { t in
+                        (counts[t.artistKey] ?? 0) < stage.cap && out.last?.artistKey != t.artistKey
+                    }) {
+                        let t = pending.remove(at: i)
+                        counts[t.artistKey, default: 0] += 1
+                        out.append(t)
+                    }
                 }
+                // что не встало, снова доступно следующей ступени и другой подборке
+                for track in pending { seen.remove(track.ref) }
             }
-            // что не встало, снова доступно другому ряду
-            for track in pending { seen.remove(track.ref) }
             return out
         }
-        let forYou = take(interleave([known, interleave(tops)]), perArtist: 2)
-        let discoveries = take(unknown, perArtist: 1)
+        let discoveries = fill([
+            (list: popular.filter { seedsOf($0).count >= 2 }, cap: 1),
+            (list: popular, cap: 1),
+            (list: unknown.filter(notTail), cap: 2),
+        ])
+        let familiar = interleave([known, interleave(tops)])
+        let forYou = fill([
+            (list: familiar, cap: 2),
+            (list: familiar, cap: 4),
+            (list: unknown.filter(notTail), cap: 2),
+        ])
         var reasons: [String: [String]] = [:]
         for track in discoveries {
-            var seen = Set<String>()
+            var labelsSeen = Set<String>()
             let labels = seedsOf(track).compactMap { $0 < seedLabels.count ? seedLabels[$0] : nil }
-                .filter { !$0.isEmpty && seen.insert($0.lowercased()).inserted }
+                .filter { !$0.isEmpty && labelsSeen.insert($0.lowercased()).inserted }
             if !labels.isEmpty { reasons[track.ref] = labels }
         }
         return (forYou, discoveries, reasons)

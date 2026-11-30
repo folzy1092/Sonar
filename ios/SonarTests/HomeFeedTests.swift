@@ -20,10 +20,10 @@ final class HomeFeedTests: XCTestCase {
                         makeTrack("sc:liked", "Fav"), makeTrack("sc:7", "New2", plays: nil, available: false)]]
         let tops = [[makeTrack("sc:t1", "Fav"), makeTrack("sc:t2", "Fav")]]
         let split = HomeMath.split(similar: similar, tops: tops, taste: taste, exclude: ["sc:liked"])
-        XCTAssertTrue(split.forYou.allSatisfy { taste.isKnown($0) })
-        XCTAssertLessThanOrEqual(split.forYou.count, 2, "≤ 2 трека артиста")
+        XCTAssertTrue(taste.isKnown(split.forYou[0]), "сначала знакомые артисты")
+        XCTAssertEqual(split.forYou.map(\.ref), ["sc:1", "sc:2"], "знакомых не хватило — добор незнакомым, не два артиста подряд")
         XCTAssertFalse(split.forYou.contains { $0.ref == "sc:liked" })
-        XCTAssertEqual(split.discoveries.map(\.ref), ["sc:4"], "по треку на артиста, без случайных заливов и недоступных")
+        XCTAssertEqual(split.discoveries.map(\.ref), ["sc:4"], "без хвоста, недоступных и одного артиста подряд")
     }
 
     func testDiscoveriesOnlyWhenTwoSeedsAgreeWithReasons() {
@@ -31,8 +31,27 @@ final class HomeFeedTests: XCTestCase {
         let similar = [[makeTrack("sc:1", "Once", plays: 5000), makeTrack("sc:2", "Shared", plays: 5000)],
                        [makeTrack("sc:3", "Shared", plays: 7000), makeTrack("sc:4", "Twice", plays: 5000)]]
         let split = HomeMath.split(similar: similar, tops: [], taste: taste, exclude: [], seedLabels: ["Seed A", "Seed B"])
-        XCTAssertEqual(split.discoveries.map(\.artist), ["Shared"], "одиночный совет — не «Открытия», добора нет")
+        XCTAssertEqual(split.discoveries.first?.artist, "Shared", "сначала те, кого советуют обе затравки")
+        XCTAssertEqual(Set(split.discoveries.map(\.artist)), ["Shared", "Once", "Twice"], "мало — добор одиночными советами")
         XCTAssertEqual(split.reasons[split.discoveries[0].ref], ["Seed A", "Seed B"])
+        XCTAssertEqual(split.reasons["sc:1"], ["Seed A"])
+    }
+
+    func testRowsFillToMinimum() {
+        var taste = Taste()
+        taste.likedArtists = ["fav"]
+        // строго (≥ 2 затравки) прошёл бы один артист — подборка всё равно добирает до minFill
+        let lists = (0 ..< 2).map { seed in
+            (0 ..< 40).map { i in makeTrack("sc:\(seed)-\(i)", "Artist\(seed)-\(i)", plays: 5000) }
+        }
+        let tops = [(0 ..< 20).map { makeTrack("sc:t\($0)", "Fav") }]
+        let split = HomeMath.split(similar: lists, tops: tops, taste: taste, exclude: [])
+        XCTAssertGreaterThanOrEqual(split.discoveries.count, HomeMath.minFill)
+        XCTAssertGreaterThanOrEqual(split.forYou.count, HomeMath.minFill)
+        XCTAssertTrue(Set(split.forYou.map(\.ref)).isDisjoint(with: split.discoveries.map(\.ref)), "без повторов между подборками")
+        for row in [split.forYou, split.discoveries] {
+            XCTAssertFalse(zip(row, row.dropFirst()).contains { $0.artistKey == $1.artistKey }, "не два трека артиста подряд")
+        }
     }
 
     func testCleanPoolDropsTailAndReuploads() {
@@ -92,7 +111,8 @@ final class HomeFeedTests: XCTestCase {
         await home.refresh()
         XCTAssertFalse(home.forYou.isEmpty)
         XCTAssertTrue(home.forYou.allSatisfy { ["fav", "old"].contains($0.artistKey) })
-        XCTAssertEqual(Set(home.discoveries.map(\.ref)), ["sc:u1", "ym:u2"])
+        XCTAssertEqual(Set(home.discoveries.prefix(2).map(\.ref)), ["sc:u1", "ym:u2"], "сначала советы обеих затравок")
+        XCTAssertEqual(Set(home.discoveries.map(\.ref)), ["sc:u1", "ym:u2", "sc:u1b", "ym:u2b"], "мало — добор")
         XCTAssertFalse(home.reason(for: "sc:u1").isEmpty, "у «Открытий» есть причина")
         XCTAssertEqual(home.releases.first?.ref, "scalb:1")
         XCTAssertEqual(home.releases.count, 3, "мало своих релизов — дополнили новинками")
@@ -100,11 +120,11 @@ final class HomeFeedTests: XCTestCase {
 
         // 👎 убирает трек из рядов сразу
         library.toggleDislike(makeTrack("sc:u1", "Stranger"))
-        XCTAssertEqual(home.discoveries.map(\.ref), ["ym:u2"])
+        XCTAssertFalse(home.discoveries.contains { $0.ref == "sc:u1" })
 
-        // кэш: 6 часов без force в сеть не ходим
+        // кэш: недобранные ряды — 30 минут без force в сеть не ходим (полные — 6 часов)
         let calls = source.calls("similar")
-        now += 3600
+        now += 600
         await home.refresh()
         XCTAssertEqual(source.calls("similar"), calls)
         await home.refresh(force: true)
