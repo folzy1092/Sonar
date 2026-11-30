@@ -122,7 +122,7 @@ final class HomeFeedTests: XCTestCase {
         library.toggleDislike(makeTrack("sc:u1", "Stranger"))
         XCTAssertFalse(home.discoveries.contains { $0.ref == "sc:u1" })
 
-        // кэш: недобранные ряды — 30 минут без force в сеть не ходим (полные — 6 часов)
+        // кэш: 6 часов без force в сеть не ходим
         let calls = source.calls("similar")
         now += 600
         await home.refresh()

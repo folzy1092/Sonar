@@ -26,8 +26,8 @@ private struct PageHeader: View {
     @Environment(\.dismiss) private var dismiss
 
     private var canSaveCover: Bool { !offline.isOn && CoverSaveAction.available(cover) }
-    /// «⋯» сверху: «В очередь» (альбом) и картинка шапки в «Фото».
-    private var hasMenu: Bool { canSaveCover || (!avatar && !tracks.isEmpty) }
+    /// «⋯» сверху: «В очередь» (альбом), «Поделиться» (исполнитель) и картинка шапки в «Фото».
+    private var hasMenu: Bool { canSaveCover || (!avatar && !tracks.isEmpty) || (avatar && shareURL != nil) }
 
     /// «Слушать» ⇄ «Пауза»: играет эта подборка — пауза, на паузе — продолжить с места.
     private var listen: ListenAction {
@@ -50,6 +50,11 @@ private struct PageHeader: View {
                                 Label(t("В очередь"), systemImage: "text.line.last.and.arrowtriangle.forward")
                             }
                         }
+                        if avatar, let shareURL {
+                            ShareLink(item: shareURL) {
+                                Label(t("Поделиться"), systemImage: "square.and.arrow.up")
+                            }
+                        }
                         // картинка шапки в «Фото» — обложка альбома или аватар исполнителя (`docs/COVER_SAVE.md`)
                         if canSaveCover {
                             Button {
@@ -69,7 +74,6 @@ private struct PageHeader: View {
                 }
             }
             .padding(.top, 8)
-            .animation(Motion.spring, value: saved)
             CoverImage(url: cover, cornerRadius: avatar ? 12 : 24)
                 .frame(width: avatar ? 200 : 220, height: avatar ? 200 : 220)
                 .shadow(color: Theme.glow.opacity(0.35), radius: 24, y: 10)
@@ -122,7 +126,8 @@ private struct PageHeader: View {
                         .transition(.scale.combined(with: .opacity))
                     }
                 }
-                if let shareURL {
+                // у исполнителя ряд и так полон (капсула подписки) — «Поделиться» в «⋯» сверху
+                if !avatar, let shareURL {
                     ShareLink(item: shareURL) {
                         SonarIcon(.share, size: 22)
                             .foregroundStyle(Theme.text)

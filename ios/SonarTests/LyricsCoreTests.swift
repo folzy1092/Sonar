@@ -8,6 +8,16 @@ final class LyricsCoreTests: XCTestCase {
         LyricLine(id: id, start: start, end: start + duration, text: text ?? String(start), words: [])
     }
 
+    // MARK: строка под названием в плеере
+
+    func testPeekLineCurrentOrNext() {
+        let lines = [line(5, 2, "первая", id: 0), line(7, 3, "", id: 1), line(10, 2, "вторая", id: 2)]
+        XCTAssertEqual(LyricsClock.peekLine(lines, at: 1), "первая", "до первой строки — она же")
+        XCTAssertEqual(LyricsClock.peekLine(lines, at: 6), "первая")
+        XCTAssertEqual(LyricsClock.peekLine(lines, at: 8), "вторая", "в проигрыше — следующая")
+        XCTAssertNil(LyricsClock.peekLine(lines, at: 30), "после последней — ничего")
+    }
+
     // MARK: часы (clock.ts)
 
     func testClockRunsSmoothlyBetweenRareUpdates() {

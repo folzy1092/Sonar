@@ -387,11 +387,14 @@ struct PlaylistScreen: View {
 
     /// «В медиатеку»: nil — кнопки нет (Любимые, Скачанное, свой плейлист уже в медиатеке, офлайн);
     /// true — плейлист сервиса уже перенесён (тап открывает его копию в Sonar).
+    /// Копия подборки или «Недавнего», сохранённая с этого экрана.
+    @State private var savedCopyID: String?
+
     private var librarySaved: Bool? {
         guard !offline.isOn else { return nil }
         switch source {
         case let .service(playlist): return store.playlist(source: playlist.ref) != nil
-        case .mix, .recent: return false
+        case .mix, .recent: return savedCopyID != nil
         default: return nil
         }
     }
@@ -407,8 +410,17 @@ struct PlaylistScreen: View {
                 transfer(playlist, tracks: tracks)
             }
         case .mix, .recent:
+            // двойной тап не создаёт два плейлиста: второй раз — открыть уже сохранённый
+            if let id = savedCopyID {
+                router.push(.sonarPlaylist(id: id), on: chrome.tab, chrome: chrome)
+                return
+            }
             let name = "\(t(title)) · \(Date().formatted(.dateTime.day().month(.abbreviated)))"
-            guard let id = store.create(name: name, tracks: tracks) else { return }
+            guard let id = store.create(name: name, tracks: tracks) else {
+                router.say(t("Не удалось сохранить плейлист"))
+                return
+            }
+            savedCopyID = id
             router.say(t("Плейлист сохранён в медиатеку"))
             router.push(.sonarPlaylist(id: id), on: chrome.tab, chrome: chrome)
         default:

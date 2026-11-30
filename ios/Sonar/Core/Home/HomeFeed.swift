@@ -11,8 +11,6 @@ import Observation
 @Observable
 final class HomeFeed {
     static let ttl: TimeInterval = 6 * 3600
-    /// Ряд не добрал до `HomeMath.minFill` — пробуем снова через столько.
-    static let thinTtl: TimeInterval = 30 * 60
 
     /// «Для вас».
     var forYou: [Track] { snapshot.forYou.filter { !library.isDisliked($0.ref) } }
@@ -36,6 +34,8 @@ final class HomeFeed {
         /// «Открытия»: ref → исполнители затравок, которые его советуют.
         var reasons: [String: [String]] = [:]
         var at: Date?
+        /// Под какие правила собран (`HomeMath.rulesVersion`): старый снимок (подборки по 20, без добора) освежается сразу.
+        var version: Int?
 
         init(forYou: [Track] = [], discoveries: [Track] = [], releases: [Album] = [], reasons: [String: [String]] = [:], at: Date? = nil) {
             self.forYou = forYou
@@ -85,10 +85,10 @@ final class HomeFeed {
     /// пустые ряды (не ошибка). Сеть не ответила совсем — остаётся старое.
     func refresh(force: Bool = false) async {
         guard !loading else { return }
-        // недобранные ряды (меньше `HomeMath.minFill`) освежаем чаще: старый снимок с 3 треками не держим 6 часов
-        let thin = snapshot.forYou.count < HomeMath.minFill || snapshot.discoveries.count < HomeMath.minFill
-        let ttl = thin ? Self.thinTtl : Self.ttl
-        if !force, let at = snapshot.at, now().timeIntervalSince(at) < ttl, !snapshot.isEmpty { return }
+        // снимок по старым правилам (1–3 трека без добора) не держим 6 часов — освежаем при первом открытии;
+        // недобор по новым правилам — честный (медиатека маленькая), его не перезапрашиваем чаще обычного
+        let outdated = (snapshot.version ?? 0) < HomeMath.rulesVersion
+        if !force, !outdated, let at = snapshot.at, now().timeIntervalSince(at) < Self.ttl, !snapshot.isEmpty { return }
         let liked = library.liked
         let recent = history.recent
         guard !liked.isEmpty || !recent.isEmpty else {
@@ -103,9 +103,10 @@ final class HomeFeed {
         let artists = WaveMath.favoriteArtistRefs(liked: liked, recent: recent, limit: HomeMath.topArtists)
         let releaseArtists = WaveMath.favoriteArtistRefs(liked: liked, recent: recent, limit: 12)
         let source = source
-        async let similarLists = concurrentMap(seeds) { try await source.similar(to: $0, limit: HomeMath.similarPerSeed) }
-        async let topLists = concurrentMap(artists) { try await source.artistTop($0, limit: HomeMath.topPerArtist) }
-        async let albumLists = concurrentMap(releaseArtists) { try await source.artistAlbums($0) }
+        // запросов теперь больше (12 + 8 + 12) — не больше 6 разом, у сервисов лимиты
+        async let similarLists = concurrentMap(seeds, limit: HomeMath.parallel) { try await source.similar(to: $0, limit: HomeMath.similarPerSeed) }
+        async let topLists = concurrentMap(artists, limit: HomeMath.parallel) { try await source.artistTop($0, limit: HomeMath.topPerArtist) }
+        async let albumLists = concurrentMap(releaseArtists, limit: HomeMath.parallel) { try await source.artistAlbums($0) }
         let (rawSimilar, tops, albums) = await (similarLists, topLists, albumLists)
         // хвост выдачи (перезаливы, треки на десяток прослушиваний) — не вкус, чистим до отбора
         let similar = rawSimilar.map { $0.map(HomeMath.cleanPool) }
@@ -125,6 +126,7 @@ final class HomeFeed {
             fresh = HomeMath.mergeReleases(fresh, more)
         }
         snapshot = Snapshot(forYou: split.forYou, discoveries: split.discoveries, releases: fresh, reasons: split.reasons, at: now())
+        snapshot.version = HomeMath.rulesVersion
         save()
     }
 
@@ -146,6 +148,12 @@ enum HomeMath {
     static let rowLimit = 50
     /// Меньше стольких — подборка добирается ступенями послабления (просьба владельца 2026-11-30: «минимум 30»).
     static let minFill = 30
+    /// Версия правил подборок: сменилась — снимок с диска освежается при первом открытии (2 — добор до `minFill`).
+    static let rulesVersion = 2
+    /// Сколько запросов к сервисам разом при сборке Главной.
+    static let parallel = 6
+    /// Сколько релизов в полке «Релизы».
+    static let releaseLimit = 20
     /// Затравок из Любимых и из истории, похожих на затравку, артистов для популярного и треков у каждого.
     static let likedSeeds = 8
     static let recentSeeds = 4
@@ -288,7 +296,7 @@ enum HomeMath {
 
     /// Свежие релизы: вышли за последние 90 дней (не в будущем), без точной даты — в этом году;
     /// без повторов (по ref и по «артист + название»), новые первыми, до 20.
-    static func freshReleases(_ albums: [Album], now: Date, days: Int = releaseDays, limit: Int = rowLimit) -> [Album] {
+    static func freshReleases(_ albums: [Album], now: Date, days: Int = releaseDays, limit: Int = releaseLimit) -> [Album] {
         let today = dayString(now)
         let cutoff = dayString(now.addingTimeInterval(-Double(days) * 86_400))
         let year = Int(today.prefix(4)) ?? 0
@@ -300,7 +308,7 @@ enum HomeMath {
     }
 
     /// Склеить два списка релизов без повторов, порядок сохраняется.
-    static func mergeReleases(_ first: [Album], _ second: [Album], limit: Int = rowLimit) -> [Album] {
+    static func mergeReleases(_ first: [Album], _ second: [Album], limit: Int = releaseLimit) -> [Album] {
         var refs = Set<String>()
         var names = Set<String>()
         var out: [Album] = []

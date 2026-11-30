@@ -43,13 +43,25 @@ extension Spotify: MusicProvider {
 }
 
 /// Параллельно позвать сервис для каждого элемента, ответы — в том же порядке; ошибка — nil.
-func concurrentMap<T: Sendable, R: Sendable>(_ items: [T], _ call: @escaping @Sendable (T) async throws -> R) async -> [R?] {
+func concurrentMap<T: Sendable, R: Sendable>(_ items: [T], limit: Int = .max,
+                                             _ call: @escaping @Sendable (T) async throws -> R) async -> [R?] {
     await withTaskGroup(of: (Int, R?).self) { group in
-        for (i, item) in items.enumerated() {
-            group.addTask { (i, try? await call(item)) }
-        }
         var out = [R?](repeating: nil, count: items.count)
-        for await (i, value) in group { out[i] = value }
+        var next = 0
+        // не больше `limit` запросов разом: следующий стартует, когда закончился один из идущих
+        while next < items.count, next < max(1, limit) {
+            let (i, item) = (next, items[next])
+            group.addTask { (i, try? await call(item)) }
+            next += 1
+        }
+        for await (i, value) in group {
+            out[i] = value
+            if next < items.count {
+                let (j, item) = (next, items[next])
+                group.addTask { (j, try? await call(item)) }
+                next += 1
+            }
+        }
         return out
     }
 }
