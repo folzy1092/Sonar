@@ -11,6 +11,8 @@ final class RecapModel {
     private(set) var colors = RecapColors.from(cover: nil)
     private(set) var images: RecapImages = [:]
     private(set) var loading = true
+    /// Топ треков периода — из него берётся музыка итогов.
+    private(set) var topTracks: [TrackStat] = []
 
     /// Смена цветов под обложку — плавно.
     private static let tintDuration = 0.6
@@ -27,6 +29,7 @@ final class RecapModel {
             RecapEngine.compute(rows: rows, tracks: tracks, ref: ref)
         }.value
         cards = RecapEngine.cards(recap)
+        topTracks = recap.topTracks
         loading = false
         guard !cards.isEmpty else { return }
 
@@ -80,6 +83,7 @@ struct RecapView: View {
     @State private var forward = true
     @State private var shot: RecapShot?
     @State private var toast: String?
+    private let music = RecapMusicSession.shared
     @FocusState private var focused: Bool
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -132,7 +136,11 @@ struct RecapView: View {
             let seen = SettingsStore.shared.string("stats.recap_seen")
             SettingsStore.shared.set("stats.recap_seen", .string(RecapEngine.markSeen(seen, ref.id)))
             await model.load()
+            // музыка стартует один раз, когда итоги собраны; листание её не перезапускает
+            guard !Task.isCancelled else { return }
+            if !model.cards.isEmpty { music.start(top: model.topTracks) }
         }
+        .onDisappear { Task { await music.stop() } }
         .task(id: ShotKey(index: index, colors: model.colors, images: model.images.count, cards: model.cards.count)) {
             shot = nil
             try? await Task.sleep(for: Self.shotDelay)
@@ -162,6 +170,10 @@ struct RecapView: View {
                     .foregroundStyle(ink)
             }
             Spacer()
+            roundButton(SettingsStore.shared.bool("stats.recap_music") ? .volume : .volumeOff,
+                        label: SettingsStore.shared.bool("stats.recap_music") ? t("Выключить музыку итогов") : t("Включить музыку итогов")) {
+                music.toggle(top: model.topTracks)
+            }
             roundButton(.close, label: t("Закрыть")) { dismiss() }
         }
         .padding(.horizontal, Theme.gutter)

@@ -3,7 +3,7 @@
   // первого трека топа. Листают стрелками на экране, колесом и клавишами (← → ↑ ↓, PageUp/PageDown,
   // пробел, Home/End), Esc или крестик — закрыть. Карточка въезжает со стороны листания; «Меньше
   // движения» — только прозрачность. У каждой карточки — «Сохранить картинкой» и «Скопировать».
-  import { tick } from 'svelte'
+  import { tick, untrack } from 'svelte'
   import { fade } from 'svelte/transition'
   import { cubicIn } from 'svelte/easing'
   import Icon from '../components/Icon.svelte'
@@ -16,6 +16,7 @@
   import { copyCard, saveCard } from '../lib/recap-share'
   import { recap } from '../lib/recap.svelte'
   import { quick } from '../lib/quick.svelte'
+  import { recapMusic } from '../lib/recap-music-run.svelte'
 
   const SLIDE_PX = 64
 
@@ -41,6 +42,15 @@
     before = document.activeElement instanceof HTMLElement ? document.activeElement : null
     void tick().then(() => box?.focus())
     return () => before?.focus?.()
+  })
+
+  // музыка итогов: стартует один раз, когда данные пришли (листание не перезапускает), гаснет при закрытии
+  $effect(() => {
+    const data = recap.data
+    if (recap.isOpen && data && recapMusic.enabled) untrack(() => void recapMusic.start(data))
+  })
+  $effect(() => {
+    if (!recap.isOpen) untrack(() => void recapMusic.stop())
   })
 
   /** Карточка въезжает со стороны листания и уезжает в другую; «Меньше движения» — только прозрачность. */
@@ -110,6 +120,15 @@
     <header>
       <span class="brand">SONAR</span>
       <span class="period">{recapKindTitle(ref)} · {periodTitle(ref)}</span>
+      <button
+        class="round"
+        onclick={() => recapMusic.toggle()}
+        aria-pressed={recapMusic.enabled}
+        aria-label={recapMusic.enabled ? t('Выключить музыку итогов') : t('Включить музыку итогов')}
+        title={recapMusic.enabled ? t('Выключить музыку итогов') : t('Включить музыку итогов')}
+      >
+        <Icon name={recapMusic.enabled ? 'volume' : 'volumeOff'} size={20} />
+      </button>
       <button class="round" onclick={() => recap.close()} aria-label={t('Закрыть')} title={t('Закрыть')}>
         <Icon name="x" size={20} />
       </button>

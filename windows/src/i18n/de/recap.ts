@@ -35,4 +35,6 @@ export default {
   'Картинка повреждена': 'Das Bild ist beschädigt',
   'неверный год': 'ungültiges Jahr',
   'неверный период итогов': 'ungültiger Rückblick-Zeitraum',
+  'Выключить музыку итогов': 'Rückblick-Musik ausschalten',
+  'Включить музыку итогов': 'Rückblick-Musik einschalten',
 } satisfies Record<string, string>

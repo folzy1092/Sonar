@@ -19,6 +19,7 @@ import { artistKey, reward } from './reward'
 import { freshShort } from '../lib/wave-why'
 import { SkipSeries } from './skip-series'
 import { offline } from '../lib/offline.svelte'
+import { RECAP_CONTEXT } from '../lib/recap-music'
 
 export const WAVE_CONTEXT = 'wave'
 
@@ -114,7 +115,7 @@ class Wave {
     // «Похожие после очереди» (`general.similar_autoplay`): очередь кончилась — волна по последнему треку
     player.onQueueEnd = (last) => {
       // в офлайне волны нет — продолжение из скачанного дописывает автоплей (autoplay.svelte.ts)
-      if (offline.on || player.context === WAVE_CONTEXT || player.repeat !== 'off' || !settings.get('general.similar_autoplay')) return false
+      if (offline.on || player.context === WAVE_CONTEXT || player.context === RECAP_CONTEXT || player.repeat !== 'off' || !settings.get('general.similar_autoplay')) return false
       void this.start(last, false)
       return true
     }
