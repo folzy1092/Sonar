@@ -201,6 +201,22 @@ def test_live_socket_rejects_binary_frames(client, tok):
             ws.receive_json()
 
 
+def test_first_push_right_after_boot(client, con, tok, monkeypatch):
+    """monotonic() от загрузки машины: на свежем раннере / контейнере он меньше PUSH_GAP_S — первый пуш всё равно уходит."""
+    from sonar.api import dm as api_dm
+    monkeypatch.setattr(api_dm.time, "monotonic", lambda: 5.0)
+    calls = []
+
+    async def hook(tg_id, username, display, msg):
+        calls.append(msg["text"])
+
+    client.app.state.on_dm = hook
+    con.execute("UPDATE users SET tg_id = 77 WHERE username = 'kostya'")
+    send(client, tok, "mira", thread(client, tok), text="рано")
+    settle(client, lambda: calls)
+    assert calls == ["рано"]
+
+
 def test_bot_push_respects_notify_setting(client, con, tok):
     calls = []
 
