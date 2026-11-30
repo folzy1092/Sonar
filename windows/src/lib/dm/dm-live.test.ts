@@ -1,0 +1,38 @@
+import { describe, expect, it, vi } from 'vitest'
+
+vi.mock('@tauri-apps/api/event', () => ({ listen: async () => () => {} }))
+vi.mock('@tauri-apps/api/core', () => ({ invoke: async () => false }))
+vi.mock('../server-api', () => ({ serverApi: async () => null, nick: (s: string) => s }))
+vi.mock('../account.svelte', () => ({ account: { signedIn: true, user: { username: 'me' } } }))
+vi.mock('../offline.svelte', () => ({ offline: { on: false } }))
+vi.mock('../toast.svelte', () => ({ toast: { show: () => {} } }))
+vi.mock('../api', () => ({ errorText: (e: unknown) => String(e) }))
+vi.mock('../i18n.svelte', () => ({ t: (s: string) => s }))
+
+import { clientId, upsert } from './dm-live.svelte'
+import type { DMMessage } from './dm-core'
+
+const msg = (id: string, text = 't'): DMMessage => ({ id, thread_id: 't1', from: 'me', text, attachments: [], reply_to: null, sent_at: 1, edited_at: null, deleted: false })
+
+describe('ЛС с сервером', () => {
+  it('клиентский id — в формате сервера m_…', () => {
+    expect(clientId()).toMatch(/^m_[a-z0-9]{6,40}$/)
+    expect(clientId()).not.toBe(clientId())
+  })
+
+  it('тот же id — замена (повтор после обрыва, правка), новый — в конец', () => {
+    const a = upsert([msg('m_1')], msg('m_1', 'правка'))
+    expect(a).toEqual([msg('m_1', 'правка')])
+    expect(upsert(a, msg('m_2')).map((m) => m.id)).toEqual(['m_1', 'm_2'])
+  })
+})
+
+describe('тост о новом сообщении', () => {
+  it('имя и начало текста; без текста — что приложено', async () => {
+    const { noticeText } = await import('./dm-live.svelte')
+    const labels = { track: '🎵 Track', other: 'Attachment' }
+    expect(noticeText(msg('m_1', 'привет'), 'Миша', labels)).toBe('Миша: привет')
+    expect(noticeText({ ...msg('m_2', ''), attachments: [{ kind: 'track', ref: 'sc:1', title: 'x', artist: 'y', cover_url: null }] }, 'Миша', labels)).toBe('Миша: 🎵 Track')
+    expect(noticeText(msg('m_3', 'я'.repeat(100)), 'М', labels)).toHaveLength(3 + 80 + 1)
+  })
+})

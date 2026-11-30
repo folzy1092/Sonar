@@ -226,6 +226,58 @@ async def friend_button(q: CallbackQuery, ctx: Ctx):
         await ctx.shower.send(q.from_user.id, screen)
 
 
+async def dm_notice(ctx: Ctx, tg_id: int, username: str, display: str, msg: dict) -> None:
+    """Новое личное сообщение, а Sonar у получателя закрыт (`app.state.on_dm`). Сбой — молча."""
+    try:
+        await ctx.shower.send(tg_id, S.dm_message(username, display, msg))
+    except Exception:  # noqa: BLE001
+        pass
+
+
+async def dm_button(q: CallbackQuery, ctx: Ctx):
+    """«Пожаловаться» (сообщение уходит в группу поддержки) и «Заблокировать» под пушем о сообщении."""
+    from .. import dm
+    from .. import friends as F
+    parts = (q.data or "").split(":", 2)
+    action, value = (parts[1], parts[2]) if len(parts) == 3 else ("", "")
+    user = ctx.accounts.by_tg(q.from_user.id)
+    if user is None:
+        return await q.answer("Сначала войди в Sonar", show_alert=True)
+    con = ctx.accounts.con
+    await q.answer()
+    if action == "rep":
+        msg = dm.get_message(con, value)
+        # жаловаться можно только на сообщение из своего треда
+        if msg is None or user.id not in dm.members(con, msg["thread_id"]):
+            return
+        chat = ctx.settings.support_group_id or ctx.settings.owner_tg_id
+        if chat:
+            try:
+                await ctx.bot.send_message(chat, S.dm_report_card(user.username, msg["from"] or "?", msg["text"]), parse_mode="HTML")
+            except Exception:  # noqa: BLE001
+                pass
+        screen = S.dm_reported()
+    elif action == "blk":
+        # по id сообщения, а не по нику: ник могли сменить, а старый — занять другой
+        row = con.execute("SELECT thread_id, from_id FROM dm_messages WHERE id = ?", (value,)).fetchone()
+        if row is None or user.id not in dm.members(con, row["thread_id"]) or row["from_id"] == user.id:
+            return
+        sender = F.user_row(con, row["from_id"])
+        if sender is None:
+            return
+        try:
+            F.block(con, user.id, sender["username"])
+        except F.FriendError:
+            return
+        screen = S.dm_blocked(sender["username"])
+    else:
+        return
+    try:
+        await ctx.shower.edit(q.message, screen)
+    except Exception:  # noqa: BLE001
+        await ctx.shower.send(q.from_user.id, screen)
+
+
 async def telegram_linked(ctx: Ctx, tg_id: int, user: User) -> None:
     """В приложении нажали «Разрешить» на быстрой ссылке из бота — сказать об этом в боте."""
     try:
@@ -471,6 +523,8 @@ async def on_button(q: CallbackQuery, state: FSMContext, ctx: Ctx):
         return await admin_button(q, ctx)
     if data.startswith("fr:"):
         return await friend_button(q, ctx)
+    if data.startswith("dm:"):
+        return await dm_button(q, ctx)
     user = ctx.accounts.by_tg(q.from_user.id)
     head, _, rest = data.partition(":")
     if user is None and head not in GUEST_OK:

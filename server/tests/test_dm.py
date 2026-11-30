@@ -1,0 +1,203 @@
+"""Личные сообщения (docs/DM.md, API.md «Личные сообщения»): только друзья, правила ядра, живые события, 30 дней."""
+import pytest
+from fastapi.testclient import TestClient
+
+from sonar import dm
+from sonar.api import auth as api_auth
+from sonar.config import Settings
+from sonar.db import now_ms
+from sonar.web import create_app
+
+DEV = {"id": "d1", "name": "PC", "platform": "windows"}
+
+
+@pytest.fixture(autouse=True)
+def fresh_limits(monkeypatch):
+    monkeypatch.setattr(api_auth, "_register_limit", api_auth.RateLimit(limit=100, window_s=3600))
+
+
+@pytest.fixture
+def client(con, tmp_path):
+    return TestClient(create_app(con, Settings(data_dir=tmp_path)), base_url="http://testserver")
+
+
+def h(tok):
+    return {"Authorization": f"Bearer {tok}"}
+
+
+@pytest.fixture
+def tok(client):
+    out = {}
+    for name in ("mira", "kostya", "lev"):
+        out[name] = client.post("/api/auth/register", json={"login": name, "password": "secret-pass", "device": {**DEV, "id": name}}).json()["session"]
+    rid = client.post("/api/friends/requests", headers=h(out["mira"]), json={"username": "kostya"}).json()["request_id"]
+    client.post(f"/api/friends/requests/{rid}/accept", headers=h(out["kostya"]))
+    return out
+
+
+def thread(client, tok, a="mira", b="kostya"):
+    return client.post("/api/dm/threads", headers=h(tok[a]), json={"username": b}).json()["id"]
+
+
+def send(client, tok, who, tid, **body):
+    return client.post(f"/api/dm/threads/{tid}/messages", headers=h(tok[who]), json=body)
+
+
+def test_only_friends_can_write(client, con, tok):
+    r = client.post("/api/dm/threads", headers=h(tok["mira"]), json={"username": "lev"})
+    assert r.status_code == 403 and r.json()["error"]["code"] == "not_allowed"
+    tid = thread(client, tok)
+    assert thread(client, tok, "kostya", "mira") == tid   # тот же тред с обеих сторон
+    # друг закрыл сообщения — следующее не уходит
+    uid = con.execute("SELECT id FROM users WHERE username = 'kostya'").fetchone()["id"]
+    con.execute("INSERT INTO sync_rows (user_id, type, key, value_json, rev, client_ts) VALUES (?, 'setting', 'privacy.messages', '\"nobody\"', 1, 0)", (uid,))
+    assert send(client, tok, "mira", tid, text="привет").json()["error"]["code"] == "not_allowed"
+
+
+def test_text_rules_and_attachments(client, tok):
+    tid = thread(client, tok)
+    assert send(client, tok, "mira", tid, text="   ").json()["error"]["code"] == "empty"
+    assert send(client, tok, "mira", tid, text="я" * 2001).json()["error"]["code"] == "too_long"
+    assert send(client, tok, "mira", tid, attachments=[{"kind": "track", "ref": "sc:1", "title": "t"}] * 5).json()["error"]["code"] == "too_many_attachments"
+    r = send(client, tok, "mira", tid, text="  лови  ", attachments=[{"kind": "track", "ref": "sc:1", "title": "zombie", "artist": "A", "evil": 1}, {"kind": "junk"}])
+    assert r.status_code == 201
+    m = r.json()
+    assert m["text"] == "лови" and m["attachments"] == [{"kind": "track", "ref": "sc:1", "title": "zombie", "artist": "A", "cover_url": None}]
+    assert m["from"] == "mira"
+
+
+def test_same_client_id_not_duplicated(client, tok):
+    tid = thread(client, tok)
+    a = send(client, tok, "mira", tid, id="m_abcdef12", text="раз")
+    b = send(client, tok, "mira", tid, id="m_abcdef12", text="раз")
+    assert a.status_code == 201 and b.status_code == 200 and a.json()["id"] == b.json()["id"] == "m_abcdef12"
+    assert len(client.get(f"/api/dm/threads/{tid}/messages", headers=h(tok["mira"])).json()["messages"]) == 1
+
+
+def test_edit_delete_read_and_list(client, con, tok):
+    tid = thread(client, tok)
+    m = send(client, tok, "mira", tid, text="раз").json()
+    assert client.patch(f"/api/dm/messages/{m['id']}", headers=h(tok["kostya"]), json={"text": "чужое"}).status_code == 404
+    e = client.patch(f"/api/dm/messages/{m['id']}", headers=h(tok["mira"]), json={"text": "два"}).json()
+    assert e["text"] == "два" and e["edited_at"]
+    con.execute("UPDATE dm_messages SET sent_at = ? WHERE id = ?", (now_ms() - dm.EDIT_MS - 1, m["id"]))
+    assert client.patch(f"/api/dm/messages/{m['id']}", headers=h(tok["mira"]), json={"text": "три"}).json()["error"]["code"] == "too_old"
+    th = client.get("/api/dm/threads", headers=h(tok["kostya"])).json()["threads"][0]
+    assert th["peer"]["username"] == "mira" and th["unread"] == 1
+    client.post(f"/api/dm/threads/{tid}/read", headers=h(tok["kostya"]), json={"at": now_ms()})
+    assert client.get("/api/dm/threads", headers=h(tok["kostya"])).json()["threads"][0]["unread"] == 0
+    d = client.delete(f"/api/dm/messages/{m['id']}", headers=h(tok["mira"])).json()
+    assert d["deleted"] and d["text"] == "" and d["attachments"] == []
+    assert client.get(f"/api/dm/threads/{tid}/messages", headers=h(tok["lev"])).status_code == 404
+
+
+def test_retention_30_days(con, client, tok):
+    tid = thread(client, tok)
+    m = send(client, tok, "mira", tid, text="старое").json()
+    con.execute("UPDATE dm_messages SET sent_at = ? WHERE id = ?", (now_ms() - dm.RETENTION_MS - 1, m["id"]))
+    send(client, tok, "mira", tid, text="новое")
+    assert dm.prune(con) == 1
+    texts = [x["text"] for x in client.get(f"/api/dm/threads/{tid}/messages", headers=h(tok["mira"])).json()["messages"]]
+    assert texts == ["новое"]
+
+
+def test_live_socket_gets_new_message(client, tok):
+    tid = thread(client, tok)
+    with client.websocket_connect("/api/live", headers=h(tok["kostya"])) as ws:
+        assert ws.receive_json()["type"] == "hello"
+        ws.send_json({"type": "ping", "t0": 5})
+        pong = ws.receive_json()
+        assert pong["type"] == "pong" and pong["t0"] == 5 and pong["server_ts"] > 0
+        send(client, tok, "mira", tid, text="живое")
+        ev = ws.receive_json()
+        assert ev["type"] == "dm.message" and ev["message"]["text"] == "живое"
+
+
+def test_live_socket_auth_by_first_message_and_reject(client, tok):
+    with client.websocket_connect("/api/live") as ws:
+        ws.send_json({"type": "auth", "token": tok["mira"]})
+        assert ws.receive_json()["type"] == "hello"
+    with client.websocket_connect("/api/live") as ws:
+        ws.send_json({"type": "auth", "token": "nope"})
+        with pytest.raises(Exception):
+            ws.receive_json()
+
+
+def test_push_by_bot_when_offline(client, con, tok):
+    calls = []
+
+    async def hook(tg_id, username, display, msg):
+        calls.append((tg_id, username, msg["text"]))
+
+    client.app.state.on_dm = hook
+    con.execute("UPDATE users SET tg_id = 77 WHERE username = 'kostya'")
+    tid = thread(client, tok)
+    send(client, tok, "mira", tid, text="эй")
+    send(client, tok, "mira", tid, text="эй2")   # второй — не чаще раза в 10 минут
+    assert calls == [(77, "mira", "эй")]
+
+
+def test_block_or_unfriend_closes_writing_and_editing(client, con, tok):
+    tid = thread(client, tok)
+    mid = send(client, tok, "kostya", tid, text="старое").json()["id"]
+    assert client.post("/api/users/kostya/block", headers=h(tok["mira"])).status_code == 204
+    assert send(client, tok, "kostya", tid, text="ещё").status_code == 403
+    r = client.patch(f"/api/dm/messages/{mid}", headers=h(tok["kostya"]), json={"text": "гадость"})
+    assert r.status_code == 403 and r.json()["error"]["code"] == "not_allowed"
+
+
+def test_unfriended_cannot_write(client, con, tok):
+    tid = thread(client, tok)
+    client.delete("/api/friends/kostya", headers=h(tok["mira"]))
+    assert send(client, tok, "mira", tid, text="эй").status_code == 403
+
+
+def test_cursor_keeps_messages_with_same_millisecond(client, con, tok):
+    tid = thread(client, tok)
+    mira = con.execute("SELECT id FROM users WHERE username = 'mira'").fetchone()["id"]
+    for i in range(3):
+        dm.send(con, mira, tid, {"id": f"m_same{i:04d}", "text": str(i)}, now=1_000)
+    first = dm.messages(con, mira, tid, limit=2)
+    rest = dm.messages(con, mira, tid, before=first[0]["sent_at"], before_id=first[0]["id"], limit=2)
+    assert [m["text"] for m in rest + first] == ["0", "1", "2"]
+
+
+def test_live_socket_closes_when_session_revoked(client, con, tok):
+    with client.websocket_connect("/api/live", headers=h(tok["kostya"])) as ws:
+        assert ws.receive_json()["type"] == "hello"
+        con.execute("UPDATE users SET banned = 1 WHERE username = 'kostya'")
+        ws.send_json({"type": "ping", "t0": 1})
+        with pytest.raises(Exception):
+            ws.receive_json()
+
+
+def test_live_socket_limit_per_user(client, tok, monkeypatch):
+    from sonar import live
+    monkeypatch.setattr(live, "PER_USER", 1)
+    with client.websocket_connect("/api/live", headers=h(tok["mira"])) as ws:
+        assert ws.receive_json()["type"] == "hello"
+        with client.websocket_connect("/api/live", headers=h(tok["mira"])) as ws2:
+            with pytest.raises(Exception):
+                ws2.receive_json()
+
+
+def test_live_socket_rejects_binary_frames(client, tok):
+    with client.websocket_connect("/api/live", headers=h(tok["mira"])) as ws:
+        assert ws.receive_json()["type"] == "hello"
+        ws.send_bytes(b"\x00\x01")
+        with pytest.raises(Exception):
+            ws.receive_json()
+
+
+def test_bot_push_respects_notify_setting(client, con, tok):
+    calls = []
+
+    async def hook(tg_id, username, display, msg):
+        calls.append(msg["text"])
+
+    client.app.state.on_dm = hook
+    con.execute("UPDATE users SET tg_id = 77 WHERE username = 'kostya'")
+    uid = con.execute("SELECT id FROM users WHERE username = 'kostya'").fetchone()["id"]
+    con.execute("INSERT INTO sync_rows (user_id, type, key, value_json, rev, client_ts) VALUES (?, 'setting', 'notify.messages', 'false', 1, 0)", (uid,))
+    send(client, tok, "mira", thread(client, tok), text="тихо")
+    assert calls == []

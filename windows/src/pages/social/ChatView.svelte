@@ -9,7 +9,7 @@
   import { t } from '../../lib/i18n.svelte'
   import { player } from '../../player/player.svelte'
   import { toast } from '../../lib/toast.svelte'
-  import type { ListTrack } from '../../lib/api'
+  import type { ListTrack, Track } from '../../lib/api'
   import {
     canDelete, canEdit, checkDraft, deleteMessage, editMessage, groupRuns, parseSonarLinks, replyPreview, seenByPeer, timeline,
     unreadCount, type DMAttachment, type DMMessage,
@@ -25,10 +25,11 @@
     onreplace: (m: DMMessage) => void
     onread: (threadId: string) => void
     onopenroom: () => void
+    /** Открытый тред; снаружи — чтобы «Написать» в профиле открывал нужный чат и опрос не сбрасывал выбор. */
+    active?: string
   }
-  let { chat, me, names, byRef, onsend, onreplace, onread, onopenroom }: Props = $props()
-
-  let active = $state(untrack(() => chat.threads[0]?.id ?? ''))
+  let { chat, me, names, byRef, onsend, onreplace, onread, onopenroom, active = $bindable(untrack(() => chat.threads[0]?.id ?? '')) }: Props =
+    $props()
   let draft = $state('')
   let attached = $state<DMAttachment[]>([])
   let replyTo = $state<string | null>(null)
@@ -49,6 +50,14 @@
   $effect(() => {
     const id = active
     if (id) untrack(() => onread(id))
+  })
+  // пришло новое от собеседника в открытый чат — тоже прочитано (у друга появится «прочитано»)
+  $effect(() => {
+    const last = line.at(-1)
+    if (!last || last.from === me) return
+    untrack(() => {
+      if (thread && last.sent_at > thread.my_read_at) onread(active)
+    })
   })
   $effect(() => {
     line.length
@@ -131,14 +140,25 @@
     if (next) onreplace(next)
   }
 
+  /** Трек из карточки: из медиатеки, а нет его там — по данным карточки (сыграет сервис или резерв из другого). */
+  function trackOf(ref: string): ListTrack | Track | null {
+    const own = byRef.get(ref)
+    if (own) return own
+    for (const m of chat.messages)
+      for (const a of m.attachments)
+        if (a.kind === 'track' && a.ref === ref)
+          return { ref, title: a.title, artist: a.artist, artists: [], album: null, duration_ms: 0, cover_url: a.cover_url, url: null, explicit: false, available: true }
+    return null
+  }
+
   function playTrack(ref: string) {
-    const tr = byRef.get(ref)
+    const tr = trackOf(ref)
     if (tr) void player.playList([tr], 0, null, t('Из сообщений'))
     else toast.show(t('Этого трека нет в твоей медиатеке — с сервером найдём через резерв'))
   }
 
   function queueTrack(ref: string) {
-    const tr = byRef.get(ref)
+    const tr = trackOf(ref)
     if (!tr) return toast.show(t('Этого трека нет в твоей медиатеке — с сервером найдём через резерв'))
     void player.addToQueue([tr], false)
     toast.show(t('Добавлено в очередь'))

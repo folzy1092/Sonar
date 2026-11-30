@@ -8,7 +8,8 @@ from __future__ import annotations
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 
-from . import auth, diag, eq, errors, friends, integrations, lyrics, me, misc, playlists, public, reports, services, share, status, sync, updates
+from . import auth, diag, dm, eq, errors, friends, integrations, lyrics, me, misc, playlists, public, reports, services, share, status, sync, updates
+from .. import live
 from .deps import API_PER_IP, AUTH_PER_IP, WINDOW_S, Limiter, client_ip
 from .errors import PREFIX, error, is_api
 
@@ -40,7 +41,7 @@ def install(app: FastAPI) -> None:
 
     for router in (misc.router, status.router, auth.router, me.router, sync.router, services.router,
                    integrations.router, public.router, updates.router, diag.router, lyrics.router, share.router, reports.router,
-                   eq.router, friends.router, playlists.router):
+                   eq.router, friends.router, playlists.router, dm.router, live.router):
         app.include_router(router, prefix=PREFIX)
     app.include_router(misc.router, include_in_schema=False)  # старые пути в корне — алиасы
     app.include_router(updates.downloads)  # файлы сборок — /downloads, вне /api и его лимита

@@ -45,7 +45,7 @@
   import { mini } from './lib/mini.svelte'
   import { startThumbbar } from './lib/thumbbar.svelte'
   import { library } from './lib/library.svelte'
-  import { onMount } from 'svelte'
+  import { onMount, untrack } from 'svelte'
   import { initScRelogin } from './lib/sc-relogin'
   import { player } from './player/player.svelte'
   import FullPlayer from './player/FullPlayer.svelte'
@@ -67,6 +67,7 @@
   import { floating } from './lib/floating'
   import { offline } from './lib/offline.svelte'
   import { downloads } from './lib/downloads.svelte'
+  import { dmLive } from './lib/dm/dm-live.svelte'
 
   const pages = {
     home: Home,
@@ -99,10 +100,16 @@
   let scroller: HTMLElement | undefined = $state()
   let island: HTMLElement | undefined = $state()
 
+  // ЛС: вошли / вышли из офлайна — свежий список тредов и счётчик непрочитанных (dm-live.svelte.ts)
+  $effect(() => {
+    if (account.signedIn && !offline.on) untrack(() => void dmLive.load())
+  })
+
   onMount(() => {
     void settings.load()
     offline.init()
     void account.init()
+    void dmLive.listenGlobal()
     downloads.init()
     player.init()
     wave.init()

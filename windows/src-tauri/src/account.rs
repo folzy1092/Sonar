@@ -171,7 +171,7 @@ pub fn device(db: &Mutex<Store>) -> Value {
   })
 }
 
-fn token() -> Option<String> {
+pub(crate) fn token() -> Option<String> {
   crate::secrets::load::<String>(SESSION).filter(|t| !t.is_empty())
 }
 
@@ -179,6 +179,7 @@ fn signed_in(session: &str, user: &Value) -> Res<()> {
   crate::secrets::save(SESSION, &session.to_owned()).map_err(|e| e.to_string())?;
   crate::cred_sync::reset(); // другой аккаунт — прошлый обмен входами ни о чём не говорит
   let _ = crate::secrets::save(USER, user);
+  crate::live::wake(); // живые события — сразу с новой сессией
   Ok(())
 }
 
@@ -186,6 +187,7 @@ fn forget() {
   let _ = crate::secrets::delete(SESSION);
   let _ = crate::secrets::delete(USER);
   crate::cred_sync::reset();
+  crate::live::wake(); // вышли — живое соединение рвём сразу
 }
 
 pub(crate) async fn call(core: &Core, db: &Mutex<Store>, method: reqwest::Method, path: &str, body: Option<Value>, auth: bool) -> Res<Value> {

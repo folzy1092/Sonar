@@ -113,6 +113,38 @@ CREATE TABLE IF NOT EXISTS playlist_collab (
   added_at      INTEGER NOT NULL,
   PRIMARY KEY (playlist_id, user_id)
 ) WITHOUT ROWID;
+-- личные сообщения (dm.py, docs/DM.md): хранение 30 дней, без сквозного шифрования
+CREATE TABLE IF NOT EXISTS dm_threads (
+  id            TEXT PRIMARY KEY,
+  room_id       TEXT,                           -- чат комнаты; NULL — личный
+  created_at    INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS dm_members (
+  thread_id     TEXT NOT NULL REFERENCES dm_threads(id) ON DELETE CASCADE,
+  user_id       TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  read_at       INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (thread_id, user_id)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS dm_members_user ON dm_members(user_id);
+CREATE TABLE IF NOT EXISTS dm_messages (
+  id            TEXT PRIMARY KEY,
+  thread_id     TEXT NOT NULL REFERENCES dm_threads(id) ON DELETE CASCADE,
+  from_id       TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  text          TEXT NOT NULL DEFAULT '',
+  reply_to      TEXT,
+  sent_at       INTEGER NOT NULL,
+  edited_at     INTEGER,
+  deleted       INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS dm_messages_thread ON dm_messages(thread_id, sent_at);
+CREATE INDEX IF NOT EXISTS dm_messages_time ON dm_messages(sent_at);
+CREATE TABLE IF NOT EXISTS dm_attachments (
+  message_id    TEXT NOT NULL REFERENCES dm_messages(id) ON DELETE CASCADE,
+  idx           INTEGER NOT NULL,
+  kind          TEXT NOT NULL,
+  data          TEXT NOT NULL,
+  PRIMARY KEY (message_id, idx)
+) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS player_state (
   user_id       TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
   is_playing    INTEGER NOT NULL DEFAULT 0,

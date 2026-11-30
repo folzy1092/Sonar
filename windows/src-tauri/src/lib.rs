@@ -12,6 +12,7 @@ mod discord;
 mod downloads;
 mod dupes;
 mod export;
+mod live;
 mod login;
 mod local;
 mod lyrics;
@@ -228,6 +229,7 @@ pub fn run() {
       offline_index::init(app.handle());
       // синхронизация аккаунта: молчит, пока не подключён сервер Sonar
       tauri::async_runtime::spawn(sync::background(app.handle().clone()));
+      tauri::async_runtime::spawn(live::run(app.handle().clone()));
       // карта исполнителей: лайки сервисов и подписки SoundCloud — в фоне, пачками
       tauri::async_runtime::spawn(artist_graph::follows::background(app.handle().clone()));
       Ok(())
@@ -391,6 +393,7 @@ pub fn run() {
       commands::release_feed,
       commands::taste_sources,
       account::account_api,
+      live::live_connected,
       commands::daypart_mix,
       commands::stats,
       commands::recap,

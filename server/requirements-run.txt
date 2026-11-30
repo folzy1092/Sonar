@@ -6,6 +6,8 @@ python-dotenv>=1.0
 # HTTP: админка /admin и API (sonar/web.py)
 fastapi>=0.115
 uvicorn>=0.30
+# WebSocket живых сообщений и комнат (sonar/live.py): uvicorn без него WS не принимает
+websockets>=12
 jinja2>=3.1
 python-multipart>=0.0.9
 # значки наборов эмодзи в боте (sonar/bot/packimg.py)

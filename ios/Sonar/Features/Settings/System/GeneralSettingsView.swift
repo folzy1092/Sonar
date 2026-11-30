@@ -113,6 +113,10 @@ struct GeneralSettingsView: View {
                              subtitle: t("Вышел трек, сингл или альбом у исполнителя, на которого ты подписан или чьи треки лайкаешь, — покажем при запуске и раз в 3 часа"),
                              isOn: Binding(get: { settings.bool(ReleaseNotifier.key) },
                                            set: { on in Task { await ReleaseNotifier.shared.setEnabled(on) } }))
+                // пуш ботом о новом ЛС, когда Sonar закрыт: сервер читает настройку из синка (api/dm.py)
+                SystemToggle(icon: .bell, title: t("Сообщения в Telegram, когда Sonar закрыт"),
+                             subtitle: t("Бот пришлёт начало сообщения друга. Выключи — останутся только сообщения в самом Sonar."),
+                             isOn: Binding(get: { settings.bool("notify.messages") }, set: { settings.set("notify.messages", $0) }))
             }
             .cascade(2)
 
