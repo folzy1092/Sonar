@@ -15,6 +15,7 @@ from . import config
 from .accounts import Accounts
 from . import bans, builds, live
 from .bot.handlers import Ctx, announce_part, announce_update, router
+from .bot.inline import router as inline_router
 from .bot.moderation import router as moderation_router
 from .bot.people import broadcast, build_notice
 from .bot.people import router as people_router
@@ -117,6 +118,7 @@ async def main() -> Updater:
     dp.include_router(moderation_router)   # раньше основного: там есть «поймать всё» для личных сообщений
     dp.include_router(publishing_router)
     dp.include_router(people_router)
+    dp.include_router(inline_router)
     dp.include_router(router)
 
     gate = AlertGate(con)
