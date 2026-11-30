@@ -63,4 +63,11 @@ export default {
   'Выбери до четырёх строк — получится картинка, как у Genius': 'Wybierz do czterech wersów — powstanie obraz w stylu Genius',
   'Выбрано {n} из {max}': 'Wybrano {n} z {max}',
   'Сделать карточку': 'Utwórz kartę',
+  // OBS: стиль плашки и строка текста (PACK_2 §6)
+  'Стиль плашки': 'Styl paska',
+  'Как оверлей: карточка с обложкой, капсула или тонкая строка': 'Jak nakładka: karta z okładką, kapsuła lub cienki pasek',
+  'Полоска': 'Pasek',
+  'Строка текста': 'Wiersz tekstu',
+  'Текущая строка синхронного текста под названием, как караоке': 'Bieżący wiersz zsynchronizowanego tekstu pod tytułem, jak karaoke',
+  'Только когда играет': 'Tylko podczas odtwarzania',
 }

@@ -251,6 +251,13 @@ class Player {
       tick(() => (a.paused ? this.clock.hold(a.currentTime) : this.clock.play(a.currentTime, now(), a.playbackRate))),
     )
     addEventListener('ratechange', tick(() => this.clock.setRate(a.playbackRate, a.currentTime, now())))
+    // плашка OBS досчитывает позицию сама — сверяем её, когда звук пошёл, встал, перемотан или сменил скорость
+    const obs = (playing: () => boolean) =>
+      tick(() => void api.obsClock(Math.round(a.currentTime * 1000), playing(), a.playbackRate).catch(() => {}))
+    addEventListener('playing', obs(() => true))
+    addEventListener('waiting', obs(() => false))
+    addEventListener('seeked', obs(() => !a.paused))
+    addEventListener('ratechange', obs(() => !a.paused && a.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA))
     addEventListener('ended', () => this.onEnded())
     // мимо own(): ошибку второго дека разбирает сведение (пока B грузится — сама загрузка в player-host)
     a.addEventListener('error', () => {
@@ -1026,6 +1033,7 @@ class Player {
               duration_ms: Math.round(this.durationMs),
               playing: this.playing,
               position_ms: Math.round(this.positionMs),
+              rate: this.audio?.playbackRate ?? 1,
             }
           : { active: false, playing: false },
       )

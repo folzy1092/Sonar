@@ -747,6 +747,9 @@ SoundCloud — `/resolve`, короткие on.soundcloud.com тоже), ком�
     размытой обложке, подвал с обложкой, знаком и короткой ссылкой); ПК `lib/lyric-card-layout.ts` + `lyric-card-draw.ts` +
     `lyrics/LyricCardDialog.svelte`, iPhone `LyricCardLayout.swift` + `LyricCardArt.swift` + `LyricCardSheet.swift`; общий
     пример `lyric-card.fixture.json`. iPhone — только CI.
+  - [x] §6 OBS: строка караоке и стили ✅ сделано 2026-11-30: `obs.style` (Карточка · Остров · Полоска, прежний `obs.size`
+    переезжает сам), `obs.lyrics` — текущая строка синхронного текста с цветом обложки, позиция сверяется с часами плеера
+    (`obs_clock`, учёт Slowed/Sped up). ПК `obs.rs` + `obs.html` + `lib/obs-feed*.ts`. Rust — только CI.
 - [ ] **Пакет 3** — `docs/PACK_3.md` (жалобы владельца 2026-11-30), порядок §1 → §6.
   - [x] §1 Illegal invocation ✅ сделано 2026-11-30: `HoldGate` по умолчанию зовёт `setTimeout` / `clearTimeout` обёртками
     (`lib/hold-preview.ts`) — удержание пресета эквалайзера и «Наушников» снова звучит; тест со строгими таймерами.

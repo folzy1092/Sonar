@@ -44,6 +44,7 @@
   import { isTauri } from './lib/tauri'
   import { mini } from './lib/mini.svelte'
   import { startThumbbar } from './lib/thumbbar.svelte'
+  import { startObsFeed } from './lib/obs-feed.svelte'
   import { library } from './lib/library.svelte'
   import { onMount, untrack } from 'svelte'
   import { initScRelogin } from './lib/sc-relogin'
@@ -131,6 +132,8 @@
     if (isTauri) void listen<boolean>('call:active', (e) => player.setCall(e.payload))
     // кнопки в превью на панели задач — когда окно уже показано
     setTimeout(() => void startThumbbar(), 1500)
+    // плашка OBS: строка караоке и акцент обложки
+    startObsFeed()
   })
 
   /** Боковые кнопки мыши: «назад» (button 3) и «вперёд» (button 4). В полноэкранном

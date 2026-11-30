@@ -3,13 +3,15 @@
   <head>
     <meta charset="utf-8" />
     <title>Sonar — сейчас играет</title>
-    <!-- Плашка для OBS (src-tauri/src/obs.rs). Фон страницы прозрачный, карточка — размытая обложка
-         под тёмным стеклом. Смена трека — новая строка выезжает снизу, обложка проявляется;
-         пауза при «Скрывать при паузе» — карточка плавно уходит вниз и тает. -->
+    <!-- Плашка для OBS (src-tauri/src/obs.rs). Фон страницы прозрачный, плашка — размытая обложка под тёмным
+         стеклом. Стили как у оверлея: Карточка · Остров · Полоска (`style`). Строка караоке (`line`) меняется сама
+         по `next_in_ms`, опрос — раз в секунду. Ни одного внешнего запроса: обложка идёт через Sonar (`cover`),
+         шрифты — системные. Смена трека — строка выезжает снизу; пауза при «Только когда играет» — плашка тает. -->
     <style>
       :root {
         --ease: cubic-bezier(0.22, 1, 0.36, 1);
         --font: 'Inter Variable', 'Inter', 'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif;
+        --accent: #fff;
       }
       html,
       body {
@@ -32,24 +34,38 @@
         box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
         transition:
           opacity 0.5s var(--ease),
-          transform 0.6s var(--ease);
+          transform 0.6s var(--ease),
+          height 0.45s var(--ease);
       }
       .card.gone {
         opacity: 0;
         transform: translateY(14px) scale(0.97);
       }
-      .standard .card {
+      /* Карточка: 450×130 в источнике, со строкой текста — 450×156 */
+      .card-style .card {
         width: 434px;
         height: 114px;
         gap: 14px;
         padding: 12px 18px 12px 12px;
       }
-      .compact .card {
-        width: 304px;
+      .card-style.lyrics .card {
+        height: 140px;
+      }
+      /* Остров: капсула 360×72 */
+      .island .card {
+        width: 344px;
         height: 56px;
         gap: 10px;
-        padding: 6px 14px 6px 6px;
-        border-radius: 14px;
+        padding: 6px 20px 6px 6px;
+        border-radius: 999px;
+      }
+      /* Полоска: одна строка 720×52 */
+      .strip .card {
+        width: 704px;
+        height: 36px;
+        gap: 10px;
+        padding: 4px 14px 4px 4px;
+        border-radius: 10px;
       }
       /* фон — та же обложка, размыта и затемнена */
       .bg {
@@ -73,16 +89,28 @@
         flex: none;
         overflow: hidden;
         background: rgba(255, 255, 255, 0.08);
+        transition:
+          width 0.45s var(--ease),
+          height 0.45s var(--ease);
       }
-      .standard .cover {
+      .card-style .cover {
         width: 90px;
         height: 90px;
         border-radius: 12px;
       }
-      .compact .cover {
+      .card-style.lyrics .cover {
+        width: 116px;
+        height: 116px;
+      }
+      .island .cover {
         width: 44px;
         height: 44px;
-        border-radius: 9px;
+        border-radius: 50%;
+      }
+      .strip .cover {
+        width: 28px;
+        height: 28px;
+        border-radius: 6px;
       }
       .cover img {
         position: absolute;
@@ -103,20 +131,32 @@
         flex: 1;
         min-width: 0;
       }
-      .compact .info {
+      .island .info,
+      .strip .info {
         position: static;
+      }
+      .strip .info {
+        display: flex;
+        align-items: center;
+        gap: 14px;
       }
       /* старая и новая строка стоят в одной клетке, пока одна уходит, другая выезжает */
       .stack {
         display: grid;
         min-width: 0;
       }
-      .text {
+      .strip .stack {
+        flex: 0 1 auto;
+        max-width: 46%;
+      }
+      .text,
+      .ln {
         grid-area: 1 / 1;
         min-width: 0;
         animation: text-in 0.6s var(--ease) both;
       }
-      .text.out {
+      .text.out,
+      .ln.out {
         animation: text-out 0.35s var(--ease) both;
       }
       @keyframes text-in {
@@ -132,7 +172,8 @@
         }
       }
       .title,
-      .artist {
+      .artist,
+      .ln {
         overflow: hidden;
         white-space: nowrap;
         text-overflow: ellipsis;
@@ -145,18 +186,56 @@
       .artist {
         color: rgba(255, 255, 255, 0.72);
       }
-      .standard .title {
+      .card-style .title {
         font-size: 19px;
       }
-      .standard .artist {
+      .card-style .artist {
         margin-top: 2px;
         font-size: 14px;
       }
-      .compact .title {
+      .island .title {
         font-size: 14px;
       }
-      .compact .artist {
+      .island .artist {
         font-size: 12px;
+      }
+      .strip .text {
+        display: flex;
+        align-items: baseline;
+        gap: 8px;
+      }
+      .strip .title {
+        font-size: 13px;
+      }
+      .strip .artist {
+        font-size: 12px;
+      }
+      /* строка караоке: под названием; у острова — вместо исполнителя */
+      .lyric {
+        display: none;
+        min-width: 0;
+        font-weight: 600;
+        color: var(--accent);
+      }
+      .lyrics .lyric {
+        display: grid;
+      }
+      .card-style .lyric {
+        margin-top: 8px;
+        font-size: 16px;
+      }
+      .island .lyric {
+        font-size: 12px;
+      }
+      .island.lyrics:not(.has-line) .lyric {
+        display: none;
+      }
+      .island.lyrics.has-line .artist {
+        display: none;
+      }
+      .strip .lyric {
+        flex: 1;
+        font-size: 13px;
       }
       .progress {
         position: relative;
@@ -167,6 +246,9 @@
         font-size: 11px;
         font-variant-numeric: tabular-nums;
         color: rgba(255, 255, 255, 0.6);
+      }
+      .card-style.lyrics .progress {
+        margin-top: 10px;
       }
       .bar {
         flex: 1;
@@ -179,33 +261,72 @@
         display: block;
         height: 100%;
         border-radius: 2px;
-        background: #fff;
+        background: var(--accent);
         transform-origin: left;
+        transition: background 0.8s var(--ease);
       }
-      /* компактная: только тонкая полоса по низу карточки */
-      .compact .progress {
+      /* остров и полоска: только тонкая полоса по низу */
+      .island .progress,
+      .strip .progress {
         position: absolute;
         left: 0;
         right: 0;
         bottom: 0;
         margin: 0;
       }
-      .compact .progress span {
+      .island .progress span,
+      .strip .progress span {
         display: none;
       }
-      .compact .bar {
+      .island .bar,
+      .strip .bar {
         height: 2px;
         border-radius: 0;
         background: rgba(255, 255, 255, 0.12);
       }
+      .island .progress {
+        left: 28px;
+        right: 28px;
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .text,
+        .ln,
+        .cover img {
+          animation-name: fade-in;
+        }
+        .text.out,
+        .ln.out {
+          animation-name: fade-out;
+        }
+        .card {
+          transition: opacity 0.5s var(--ease);
+        }
+        .card.gone {
+          transform: none;
+        }
+        .cover {
+          transition: none;
+        }
+        @keyframes fade-in {
+          from {
+            opacity: 0;
+          }
+        }
+        @keyframes fade-out {
+          to {
+            opacity: 0;
+          }
+        }
+      }
     </style>
   </head>
-  <body class="standard">
+  <body class="card-style">
     <div class="card gone" id="card">
       <div class="bg" id="bg"></div>
       <div class="cover" id="cover"></div>
       <div class="info">
         <div class="stack" id="info"></div>
+        <div class="lyric" id="lyric"></div>
         <div class="progress" id="progress">
           <span id="pos">0:00</span>
           <div class="bar"><i id="fill"></i></div>
@@ -216,9 +337,12 @@
     <script>
       const $ = (id) => document.getElementById(id)
       const card = $('card')
+      const STYLES = { card: 'card-style', island: 'island', strip: 'strip' }
       let key = ''
+      let line = null
       let state = null
       let at = 0
+      let nextTimer = 0
 
       const fmt = (ms) => {
         const s = Math.max(0, Math.floor(ms / 1000))
@@ -226,38 +350,72 @@
       }
       const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c])
 
-      function show(s) {
-        document.body.className = s.size === 'compact' ? 'compact' : 'standard'
+      // уходящий элемент — вверх и тает, новый — снизу
+      function swap(box, cls, html) {
+        const old = box.querySelector(`.${cls}:not(.out)`)
+        if (old) {
+          old.classList.add('out')
+          setTimeout(() => old.remove(), 360)
+        }
+        if (html === null) return
+        const el = document.createElement('div')
+        el.className = cls
+        el.innerHTML = html
+        box.appendChild(el)
+      }
+
+      function setLine(text) {
+        if (text === line) return
+        line = text
+        // у острова строка встаёт вместо исполнителя, только пока она не пустая
+        document.body.classList.toggle('has-line', !!text)
+        swap($('lyric'), 'ln', text ? esc(text) : null)
+      }
+
+      function show(s, waited) {
+        const lyrics = !!(s.active && s.lyrics)
+        document.body.className = `${STYLES[s.style] || STYLES.card}${lyrics ? ' lyrics' : ''}${line ? ' has-line' : ''}`
+        document.body.style.setProperty('--accent', s.accent || '#fff')
         const hidden = !s.active || (s.hide_paused && !s.playing)
         card.classList.toggle('gone', hidden)
+        clearTimeout(nextTimer)
         if (!s.active) return
-        const k = `${s.title}\u0000${s.artist}\u0000${s.cover_url}`
+        const k = `${s.title}\u0000${s.artist}\u0000${s.cover}`
         if (k !== key) {
           key = k
-          // старая строка уходит вверх, новая выезжает снизу
-          const old = $('info').querySelector('.text:not(.out)')
-          if (old) {
-            old.classList.add('out')
-            setTimeout(() => old.remove(), 360)
-          }
-          const t = document.createElement('div')
-          t.className = 'text'
-          t.innerHTML = `<div class="title">${esc(s.title)}</div><div class="artist">${esc(s.artist)}</div>`
-          $('info').appendChild(t)
-          $('cover').innerHTML = s.cover_url ? `<img src="${esc(s.cover_url)}" alt="" />` : ''
-          $('bg').style.backgroundImage = s.cover_url ? `url("${s.cover_url.replace(/"/g, '%22')}")` : 'none'
+          swap($('info'), 'text', `<div class="title">${esc(s.title)}</div><div class="artist">${esc(s.artist)}</div>`)
+          $('cover').innerHTML = s.cover ? `<img src="${esc(s.cover)}" alt="" />` : ''
+          $('bg').style.backgroundImage = s.cover ? `url("${s.cover.replace(/"/g, '%22')}")` : 'none'
         }
+        // следующая строка — по таймеру, не дожидаясь опроса; ответ шёл дольше, чем до неё, — сразу следующую
+        if (lyrics && s.playing && s.next_in_ms != null) {
+          const next = s.next_line || ''
+          const left = s.next_in_ms - waited
+          if (left <= 0) {
+            setLine(next)
+            return
+          }
+          setLine(s.line || '')
+          const k = key
+          nextTimer = setTimeout(() => {
+            if (k === key) setLine(next)
+          }, left)
+          return
+        }
+        setLine(lyrics ? s.line || '' : '')
       }
 
       async function poll() {
         try {
+          const sent = performance.now()
           const r = await fetch('/obs/now' + location.search, { cache: 'no-store' })
           state = await r.json()
           at = performance.now()
-          show(state)
+          show(state, at - sent)
         } catch {
           // Sonar закрыт — плашку прячем
           card.classList.add('gone')
+          clearTimeout(nextTimer)
           state = null
         }
         setTimeout(poll, 1000)

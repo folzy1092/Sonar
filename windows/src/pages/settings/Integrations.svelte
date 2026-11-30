@@ -17,6 +17,7 @@
   import { account, type ApiKey } from '../../lib/account.svelte'
   import { maskKey, maskTokenUrl } from '../../lib/accounts'
   import { offline } from '../../lib/offline.svelte'
+  import { obsSourceSize } from '../../lib/obs-feed'
 
   let obs = $state<{ url: string; ok: boolean }>({ url: '', ok: true })
   let copied = $state(false)
@@ -165,18 +166,25 @@
     </button>
   </div>
   <Choice
-    title={t('Размер плашки')}
-    hint={t('Габариты на экране стрима')}
+    title={t('Стиль плашки')}
+    hint={t('Как оверлей: карточка с обложкой, капсула или тонкая строка')}
     wide
-    value={settings.get('obs.size')}
+    value={settings.get('obs.style')}
     options={[
-      { id: 'standard', label: t('Стандартный') },
-      { id: 'compact', label: t('Компактный') },
+      { id: 'card', label: t('Карточка') },
+      { id: 'island', label: t('Остров') },
+      { id: 'strip', label: t('Полоска') },
     ]}
-    onchange={(v) => settings.set('obs.size', v)}
+    onchange={(v) => settings.set('obs.style', v)}
   />
   <Switch
-    title={t('Скрывать при паузе')}
+    title={t('Строка текста')}
+    hint={t('Текущая строка синхронного текста под названием, как караоке')}
+    on={settings.get('obs.lyrics')}
+    onchange={(v) => settings.set('obs.lyrics', v)}
+  />
+  <Switch
+    title={t('Только когда играет')}
     hint={t('Плавно убирать плашку со стрима, когда трек остановлен')}
     on={settings.get('obs.hide_paused')}
     onchange={(v) => settings.set('obs.hide_paused', v)}
@@ -187,7 +195,7 @@
   <ol>
     <li><i>1</i> {t('В OBS добавьте источник «Браузер»')}</li>
     <li><i>2</i> {t('Вставьте скопированную ссылку в поле «URL»')}</li>
-    <li><i>3</i> {t('Укажите размер: ширина {w}, высота {h}', settings.get('obs.size') === 'compact' ? { w: 320, h: 72 } : { w: 450, h: 130 })}</li>
+    <li><i>3</i> {t('Укажите размер: ширина {w}, высота {h}', obsSourceSize(settings.get('obs.style'), settings.get('obs.lyrics')))}</li>
   </ol>
 </Group>
 

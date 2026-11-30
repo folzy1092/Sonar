@@ -203,11 +203,14 @@ pub fn run() {
           t
         }
       };
-      let obs = obs::Obs::new(
-        db.setting("obs.size").ok().flatten().and_then(|v| v.as_str().map(str::to_owned)),
-        flag("obs.hide_paused"),
-        obs_token,
-      );
+      // стиль: прежний `obs.size = compact` один раз переезжает в `obs.style = island`
+      let text = |k: &str| db.setting(k).ok().flatten().and_then(|v| v.as_str().map(str::to_owned));
+      let saved_style = text("obs.style");
+      let obs_style = obs::style_from(saved_style.as_deref(), text("obs.size").as_deref());
+      if saved_style.as_deref() != Some(obs_style.as_str()) {
+        let _ = db.set_setting("obs.style", &serde_json::json!(obs_style));
+      }
+      let obs = obs::Obs::new(obs_style, flag("obs.hide_paused"), off("obs.lyrics"), obs_token, port);
       tauri::async_runtime::spawn(obs::start(obs.clone()));
       app.manage(obs);
 
@@ -321,6 +324,8 @@ pub fn run() {
       commands::connect_yandex,
       commands::connect_service_key,
       commands::obs_status,
+      commands::obs_feed,
+      commands::obs_clock,
       commands::login_service,
       commands::disconnect_service,
       commands::search,

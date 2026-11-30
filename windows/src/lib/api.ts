@@ -423,6 +423,8 @@ export interface MediaInfo {
   duration_ms?: number
   playing: boolean
   position_ms?: number
+  /** Скорость воспроизведения — плашка OBS досчитывает позицию с ней. */
+  rate?: number
   active: boolean
 }
 
@@ -506,6 +508,9 @@ export const api = {
   /** Плашка OBS: адрес источника «Браузер» и работает ли сервер плашки. */
   obsStatus: () => call<{ url: string; ok: boolean }>('obs_status'),
   obsNewToken: () => call<{ url: string; ok: boolean }>('obs_new_token'),
+  obsFeed: (feed: import('./obs-feed').ObsFeed) => call<void>('obs_feed', { feed }),
+  obsClock: (positionMs: number, playing: boolean, rate: number) =>
+    isTauri ? invoke<void>('obs_clock', { positionMs, playing, rate }) : Promise.resolve(),
   discordStatus: () => call<{ enabled: boolean; connected: boolean }>('discord_status'),
   loginService: (service: Service) => call<ServiceStatus>('login_service', { service }),
   /** Отменить ожидание входа через браузер (Яндекс по коду). */
