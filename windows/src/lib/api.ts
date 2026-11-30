@@ -78,7 +78,7 @@ export interface Track {
  *  артиста, `explore` — разведка, `session` — похож на зашедшее сейчас, `seed` — волна по треку,
  *  `similar` — похож на твой лайк или дослушанный. `title` / `artist` — сид (у `artist` — имя). */
 export interface WaveWhy {
-  kind: 'liked' | 'artist' | 'explore' | 'session' | 'seed' | 'similar'
+  kind: 'liked' | 'artist' | 'explore' | 'session' | 'seed' | 'similar' | 'fresh'
   title?: string
   artist?: string
 }

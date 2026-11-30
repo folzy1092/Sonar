@@ -65,6 +65,23 @@ pub fn scene_for(store: &Store) -> anyhow::Result<HashMap<String, f64>> {
   Ok(build::scene(&graph_for(store)?))
 }
 
+/// Соседи по карте со ссылкой в сервисе (`sca:` / `yma:`), самые близкие по сцене первыми, не больше `limit` —
+/// чьи новинки смотреть в «Свежем» Sonar Mix (docs/PACK_2.md §4).
+pub fn neighbor_refs(store: &Store, limit: usize) -> anyhow::Result<Vec<String>> {
+  use crate::providers::registry::{parse_ref, RefKind};
+  let g = graph_for(store)?;
+  let scene = build::scene(&g);
+  let mut near: Vec<(f64, &build::Node)> = g.nodes.iter().filter_map(|n| scene.get(&n.key).map(|w| (*w, n))).filter(|(w, _)| *w > 0.0).collect();
+  near.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal).then_with(|| a.1.key.cmp(&b.1.key)));
+  Ok(
+    near
+      .into_iter()
+      .filter_map(|(_, n)| n.refs.iter().find(|r| matches!(parse_ref(r), Some((s, RefKind::Artist)) if s.implemented)).cloned())
+      .take(limit)
+      .collect(),
+  )
+}
+
 /// Треки медиатеки с кем-то из `names`: по кругу от каждого исполнителя (в порядке `names`),
 /// у каждого — самые слушаемые первыми. Трек достаётся первому подходящему исполнителю.
 pub fn cluster_refs(tracks: &[GraphTrack], names: &[String], limit: usize) -> Vec<String> {
