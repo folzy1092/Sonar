@@ -601,6 +601,9 @@ export const api = {
   setSetting: (key: string, value: unknown) => call<void>('set_setting', { key, value }),
 
   lyrics: (track: Track, refresh = false) => call<Lyrics | null>('lyrics', { track, refresh }),
+  /** Перевод и транслитерация с сервера Sonar (PACK_2 §3); ответ хранится вместе с текстом. */
+  lyricsTranslateServer: (trackRef: string, lang: string, lines: string[]) =>
+    call<import('../lyrics/core/translate').ServerTranslation>('lyrics_translate_server', { trackRef, lang, lines }),
   lyricsTranslate: (lines: string[], to: string) => call<{ lines: string[]; source: string }>('lyrics_translate', { lines, to }),
   lyricsAnnotations: (track: Track) =>
     call<{ lines: string[]; body: string; reviewed: boolean }[]>('lyrics_annotations', { track }),

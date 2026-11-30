@@ -271,6 +271,20 @@ CREATE TABLE IF NOT EXISTS builds (
   revoked       INTEGER NOT NULL DEFAULT 0,
   UNIQUE (platform, channel, tag)
 );
+-- Перевод текстов песен (PACK_2 §3): кэш по нормализованному тексту (у ремиксов тот же текст), сутки — 30 новых на пользователя.
+CREATE TABLE IF NOT EXISTS lyrics_translations (
+  text_hash     TEXT NOT NULL,
+  lang          TEXT NOT NULL,
+  json          TEXT NOT NULL,           -- [{"tr": "…", "translit": "…" | null}, …] по строкам запроса
+  at            INTEGER NOT NULL,
+  PRIMARY KEY (text_hash, lang)
+);
+CREATE TABLE IF NOT EXISTS lyrics_translate_usage (
+  user_id       TEXT NOT NULL,
+  day           TEXT NOT NULL,           -- YYYY-MM-DD (UTC)
+  n             INTEGER NOT NULL,
+  PRIMARY KEY (user_id, day)
+);
 """
 
 

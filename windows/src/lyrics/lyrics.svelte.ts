@@ -11,6 +11,8 @@ import { isTauri } from '../lib/tauri'
 import { offline } from '../lib/offline.svelte'
 import { clampOffset, fromMs, toMs } from './core/offset'
 import type { Lyrics } from './core/types'
+import { compact, expand, hasTranslit, type ServerTranslation } from './core/translate'
+import { account } from '../lib/account.svelte'
 
 export const lyricsSizes = ['S', 'M', 'L', 'XL'] as const
 export type LyricsSize = (typeof lyricsSizes)[number]
@@ -63,6 +65,14 @@ class LyricsStore {
   translation = $state<string[] | null>(null)
   translating = $state(false)
   private trCache = new Map<string, string[]>()
+  /** Транслитерация строк (CJK, хангыль, арабский, кириллица для не-русских) — только с сервера Sonar (PACK_2 §3). */
+  transliteration = $state<(string | null)[] | null>(null)
+  /** Показывать транслитерацию под строкой (меню текста → «Транслитерация»). */
+  translitOn = $state(false)
+  readonly hasTranslit = $derived(hasTranslit(this.transliteration ? { tr: [], translit: this.transliteration } : null))
+  private tlCache = new Map<string, (string | null)[]>()
+  /** Сервер ответил «перевод выключен» (нет ключа Groq) — до перезапуска переводит Google, как раньше. */
+  private serverOff = false
 
   mode = $state<LyricsMode>('words')
   size = $state<LyricsSize>('L')
@@ -154,6 +164,7 @@ class LyricsStore {
     this.status = 'ready'
     this.notes = new Map()
     this.translation = null
+    this.transliteration = null
     void this.loadNotes(t, l)
     if (this.translateOn) void this.translate(true)
   }
@@ -177,6 +188,7 @@ class LyricsStore {
     this.data = null
     this.notes = new Map()
     this.translation = null
+    this.transliteration = null
     this.offset = 0
     this.status = 'loading'
     void api
@@ -233,6 +245,27 @@ class LyricsStore {
     const hit = this.trCache.get(key)
     if (hit) {
       this.translation = hit
+      this.transliteration = this.tlCache.get(key) ?? null
+      return
+    }
+    // сначала сервер Sonar (перевод + транслитерация, кэш вместе с текстом — работает и в офлайне), не вышло — Google
+    const own = await this.fromServer(ref, to, lines.map((x) => x.text))
+    if (this.ref !== ref) return
+    if (own) {
+      if (own === 'same') {
+        this.translation = null
+        if (!quiet) toast.show(t('Текст уже на этом языке'))
+        return
+      }
+      this.trCache.set(key, own.tr)
+      this.tlCache.set(key, own.translit)
+      if (this.trCache.size > 30) {
+        const old = this.trCache.keys().next().value!
+        this.trCache.delete(old)
+        this.tlCache.delete(old)
+      }
+      this.translation = own.tr
+      this.transliteration = own.translit
       return
     }
     // перевод ходит в сеть; офлайн — не пытаемся
@@ -261,6 +294,28 @@ class LyricsStore {
     } finally {
       if (this.ref === ref) this.translating = false
     }
+  }
+
+  /** Перевод с сервера Sonar; null — сервер недоступен (не вошли, выключен, сеть), `same` — переводить нечего. */
+  private async fromServer(ref: string, to: string, texts: string[]) {
+    if (this.serverOff || !account.signedIn || !isTauri) return null
+    const { sent, at } = compact(texts)
+    if (!sent.length) return null
+    this.translating = true
+    try {
+      const r = await api.lyricsTranslateServer(ref, to, sent)
+      if (r.same) return 'same' as const
+      return expand(r, at, texts.length)
+    } catch (e) {
+      if (String(e).includes('translate_off') || String(e).includes('Перевод на сервере выключен')) this.serverOff = true
+      return null
+    } finally {
+      if (this.ref === ref) this.translating = false
+    }
+  }
+
+  toggleTranslit() {
+    this.translitOn = !this.translitOn
   }
 
   /** Искать текст заново, мимо кэша. */

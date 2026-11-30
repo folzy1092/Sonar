@@ -225,7 +225,9 @@ CREATE TABLE lyrics_cache (                     -- только на клиен�
   json          TEXT,                           -- Lyrics (docs/LYRICS.md §1); NULL = «не найдено»
   source        TEXT,                           -- lrclib | genius
   fetched_at    INTEGER NOT NULL,
-  used_at       INTEGER                         -- последнее прослушивание; хранится 7 дней, у Любимых 14
+  used_at       INTEGER,                        -- последнее прослушивание; хранится 7 дней, у Любимых 14
+  translations  TEXT                            -- ПК, миграция № 20 (PACK_2 §3): {язык: ответ POST /lyrics/translate};
+                                                -- новый текст стирает; iPhone — файлы Caches/lyrics-translations
 );
 
 CREATE TABLE dislikes (                         -- 👎 своей волны (SPEC §3.7): трек больше не ставится
@@ -504,6 +506,19 @@ CREATE INDEX sync_rows_type_key ON sync_rows(type, key);   -- названия �
 ## Свои тексты и промахи (сервер, PACK_1 §5, 2026-11-29)
 
 ```sql
+CREATE TABLE lyrics_translations (              -- перевод текстов (PACK_2 §3), кэш по тексту, а не по ref
+  text_hash TEXT NOT NULL,                      -- sha256 нормализованного текста (строчные, пробелы схлопнуты), 32 знака
+  lang      TEXT NOT NULL,                      -- ru | en | uk | es | de | pl
+  json      TEXT NOT NULL,                      -- [{tr, translit|null}] по строкам запроса
+  at        INTEGER NOT NULL,
+  PRIMARY KEY (text_hash, lang)
+);
+CREATE TABLE lyrics_translate_usage (           -- новых переводов (не из кэша) в сутки на пользователя, до 30
+  user_id TEXT NOT NULL,
+  day     TEXT NOT NULL,                        -- YYYY-MM-DD, UTC
+  n       INTEGER NOT NULL,
+  PRIMARY KEY (user_id, day)
+);
 CREATE TABLE lyrics_overrides (                 -- свой текст на трек из админки «Тексты»
   ref     TEXT NOT NULL,
   scope   TEXT NOT NULL,                        -- 'all' — всем; user_id — только этому пользователю

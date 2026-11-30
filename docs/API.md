@@ -1027,6 +1027,7 @@ Sonar). Телефон шлёт `pair` с кодом → ПК отвечает `
 | GET | `/lyrics/{ref}` | свой текст трека: `{ref, synced, text, source: "sonar", updated_at}` или `404 not_found` |
 | POST | `/lyrics/misses` | `{misses: [{ref, artist, title}]}` (до 50) → `{accepted: n}` |
 | GET | `/lyrics/rules` | правила разбора перезаливов, без входа: `{dash_artists, reuploaders, pairs, ignore}` |
+| POST | `/lyrics/translate` | `{ref, lang, lines[]}` → `{lines: [{tr, translit\|null}], same, cached}` (PACK_2 §3, 2026-11-30) |
 
 - Свой текст ставит владелец в админке «Тексты» — **всем** (`scope = all`) или **только себе**; для пользователя его
   собственный важнее общего. `text` — как сохранили (LRC с таймкодами или обычный), клиент разбирает своим парсером
@@ -1039,6 +1040,14 @@ Sonar). Телефон шлёт `pair` с кодом → ПК отвечает `
 - Правила — тот же формат, что `updates/lyrics-rules.json` (файл у клиентов — запасной, если сервер не ответил).
 - Клиенты: ПК `src-tauri/src/lyrics/server.rs` (+ `rules.rs`), iPhone `Core/Lyrics/LyricsServer.swift`
   (`ServerFirstLyrics`, `LyricsRules.use(server:)`) — **менять в обоих местах**.
+- Перевод (`server/sonar/lyrics_translate.py`, модели — цепочка `llm.py` `MODELS`, 404/400 → следующая): вход обязателен,
+  `lang` — ru/en/uk/es/de/pl, до 200 строк по 300 знаков. Один запрос Groq на весь текст; пустые строки, заголовки
+  «[Припев]» и русские строки при `lang = ru` не уходят (у них `tr = ""`); `same: true` — переводить нечего. `translit` —
+  только CJK / кана / хангыль / арабский и кириллица при `lang` ≠ ru, uk. Кэш — по хэшу нормализованного текста; новых
+  (не из кэша) — 30 в сутки на пользователя, дальше `429 translate_limit`. Нет `SONAR_GROQ_KEY` — `503 translate_off`
+  (клиент до перезапуска переводит прежним путём — Google с устройства), Groq не ответил — `502 translate_failed`.
+  Клиенты шлют только непустые строки: ПК `lyrics/core/translate.ts` (`compact` / `expand`) + `lyrics_translate_server`
+  (ответ — в `lyrics_cache.translations`), iPhone `Core/Lyrics/LyricsTranslate.swift` (+ файлы на телефоне).
 
 ## 5в. Ссылки «Поделиться» (сделано 2026-11-29, PACK_1 §2)
 

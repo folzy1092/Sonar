@@ -5,7 +5,7 @@
   // Закрывается только кликом мимо.
   import { onMount } from 'svelte'
   import Icon from '../components/Icon.svelte'
-  import { pop } from '../lib/motion'
+  import { pop, slide } from '../lib/motion'
   import type { IconName } from '../components/icons'
   import { t } from '../lib/i18n.svelte'
   import { toMs } from './core/offset'
@@ -149,6 +149,17 @@
   >
     <Icon name="language" size={14} /> {lyrics.translating ? t('Перевожу…') : lyrics.translateOn ? t('Без перевода') : t('Перевести')}
   </button>
+  {#if lyrics.hasTranslit}
+    <button
+      class="wide"
+      class:on={lyrics.translitOn}
+      title={t('Как читается строка — латиницей')}
+      onclick={() => lyrics.toggleTranslit()}
+      transition:slide={{ duration: 200 }}
+    >
+      <Icon name="letterT" size={14} /> {lyrics.translitOn ? t('Без транслитерации') : t('Транслитерация')}
+    </button>
+  {/if}
   <button class="wide" onclick={() => lyrics.reload()} title={t('Искать текст заново, мимо кэша')}>
     <Icon name="refresh" size={14} /> {t('Найти текст заново')}
   </button>

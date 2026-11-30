@@ -48,4 +48,9 @@ export default {
   'Не выбраны': 'Nie wybrano',
   '{name} · выключена': '{name} · wyłączona',
   'Сервер Sonar не отвечает — попробуй позже': 'Serwer Sonar nie odpowiada — spróbuj później',
+  // перевод и транслитерация текста
+  'Как читается строка — латиницей': 'Jak czyta się wers — alfabetem łacińskim',
+  'Транслитерация': 'Transliteracja',
+  'Без транслитерации': 'Bez transliteracji',
+  'Перевод на сервере выключен': 'Tłumaczenie jest wyłączone na serwerze',
 }

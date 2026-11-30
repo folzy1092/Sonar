@@ -723,6 +723,9 @@ SoundCloud — `/resolve`, короткие on.soundcloud.com тоже), ком�
   - [x] §2 коррекция наушников AutoEq ✅ сделано 2026-11-30: сервер `autoeq.py` + `GET /api/eq/headphones…` (указатель из
     `results/README.md` через raw.githubusercontent, не GitHub API), ПК `player/headphones.ts` + Звук → «Наушники»,
     iPhone `HeadphoneEQ.swift` в `AudioTap` + `HeadphonesSheet`; общий пример `headphones.fixture.json`. Rust/Swift — только CI.
+  - [x] §3 перевод и транслитерация ✅ сделано 2026-11-30: сервер `POST /api/lyrics/translate` (Groq, `llm.py`, кэш по тексту,
+    30 в сутки), ПК и iPhone — сервер первым, без входа / без ключа — прежний Google; «Транслитерация» в меню текста.
+    Нужен `SONAR_GROQ_KEY` в `.env` сервера. Rust/Swift — только CI.
 - [ ] **Вкус из статистики** — `docs/TASTE_AUTO.md` (ПК и iPhone, 2026-11-28).
 - [ ] **Android** — `docs/ANDROID.md` (этапы A0–A9, 2026-11-28).
 

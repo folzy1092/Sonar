@@ -841,6 +841,23 @@ pub async fn lyrics_translate(core: State<'_, Arc<Core>>, lines: Vec<String>, to
   lyrics::translate::translate(&core.http(), &lines, &to).await.map_err(err)
 }
 
+/// Перевод и транслитерация с сервера Sonar (PACK_2 §3, `POST /lyrics/translate`, вход обязателен). Ответ хранится вместе
+/// с текстом (`lyrics_cache.translations`): тот же трек и язык — без сети, в офлайне — сохранённый. Нет сохранённого и
+/// нет сети / входа — ошибка (фронт берёт прежний перевод Google).
+#[tauri::command]
+pub async fn lyrics_translate_server(core: State<'_, Arc<Core>>, db: State<'_, Db>, track_ref: String, lang: String, lines: Vec<String>) -> Res<serde_json::Value> {
+  let saved = db.0.lock().unwrap().lyrics_translation(&track_ref, &lang).map_err(err)?;
+  if let Some(v) = saved.filter(|v| v["lines"].as_array().is_some_and(|a| a.len() == lines.len())) {
+    return Ok(v);
+  }
+  let body = serde_json::json!({ "ref": track_ref, "lang": lang, "lines": lines });
+  let v = crate::account::call(&core, &db.0, reqwest::Method::POST, "lyrics/translate", Some(body), true).await?;
+  if v["lines"].as_array().is_some_and(|a| a.len() == lines.len()) {
+    let _ = db.0.lock().unwrap().put_lyrics_translation(&track_ref, &lang, &v);
+  }
+  Ok(v)
+}
+
 #[tauri::command]
 pub fn lyrics_offset(db: State<'_, Db>, track_ref: String) -> Res<i64> {
   db.0.lock().unwrap().lyrics_offset(&track_ref).map_err(err)
