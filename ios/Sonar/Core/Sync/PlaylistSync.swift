@@ -125,6 +125,10 @@ final class PlaylistSyncAdapter: SyncAdapter {
                 "source_ref": playlist.sourceRef.map { JSONValue.string($0) } ?? .null,
                 "created_at": .int(playlist.createdAt),
                 "updated_at": .int(playlist.updatedAt),
+                // состав совместного плейлиста ведёт сервер, но в снимке журнала он нужен: иначе следующий пересбор
+                // по одному `playlist_item` возьмёт строку без него и плейлист «станет обычным» (ревью этапа 5)
+                "owner": playlist.owner.map { JSONValue.object(["username": .string($0)]) } ?? .null,
+                "collaborators": .array((playlist.collaborators ?? []).map { .object(["username": .string($0)]) }),
             ])
             // id элемента по ref: своё (уже отправленное) важнее «чужого» дубля
             var byRef: [String: Item] = [:]

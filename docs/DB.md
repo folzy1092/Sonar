@@ -655,7 +655,25 @@ CREATE TABLE user_blocks (                      -- кто кого заблок�
 ) WITHOUT ROWID;
 ```
 
-## Комнаты и личные сообщения (черновик, 2026-11-25; сервера нет)
+## Совместные плейлисты (сервер, 2026-11-30, `server/sonar/collab.py`)
+
+```sql
+CREATE TABLE playlist_collab (                  -- кто в составе; строки плейлиста — у каждого в sync_rows
+  playlist_id   TEXT NOT NULL,
+  user_id       TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  role          TEXT NOT NULL,                  -- owner | member
+  added_at      INTEGER NOT NULL,
+  PRIMARY KEY (playlist_id, user_id)
+) WITHOUT ROWID;
+```
+
+## Личные сообщения (сервер, 2026-11-30, `server/sonar/dm.py`)
+
+Таблицы `dm_threads`, `dm_members`, `dm_messages`, `dm_attachments` — как в черновике ниже, с `ON DELETE CASCADE` от
+`users` и индексом `dm_messages_time(sent_at)` для чистки старше 30 дней; `dm_threads.room_id` пока без внешнего ключа
+(комнат на сервере ещё нет).
+
+## Комнаты и личные сообщения (черновик, 2026-11-25; ЛС — сделаны, см. выше)
 
 Модель — `docs/ROOMS.md` §1 и `docs/DM.md` §1, ядра клиентов — `lib/rooms/`, `lib/dm/` (ПК), `Core/Rooms/`, `Core/DM/`
 (iPhone). Схема — набросок под сервер, миграции нет.

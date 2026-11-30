@@ -13,7 +13,8 @@
   import SelectBar from '../components/SelectBar.svelte'
   import TrackRow from '../components/TrackRow.svelte'
   import { api, errorText, onLocalFilesChanged, type ListTrack, type Playlist, type Track } from '../lib/api'
-  import { adderOf, isCollab } from '../lib/collab'
+  import { adderOf, isCollab, isOwner } from '../lib/collab'
+  import { account } from '../lib/account.svelte'
   import { durationText, tracksText } from '../lib/format'
   import { library } from '../lib/library.svelte'
   import { openImport } from '../lib/import.svelte'
@@ -377,7 +378,8 @@
     {/if}
   {/snippet}
   {#snippet tools()}
-    {#if kind === 'own'}
+    <!-- участник совместного: переименовать, скрыть, удалить — только владелец (сервер откатит правку участника) -->
+    {#if kind === 'own' && isOwner(members, account.user?.username)}
       {#if editing}
         <form class="rename" onsubmit={(e) => (e.preventDefault(), rename())}>
           <!-- svelte-ignore a11y_autofocus -->

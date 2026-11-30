@@ -105,6 +105,14 @@ CREATE TABLE IF NOT EXISTS user_blocks (
   created_at    INTEGER NOT NULL,
   PRIMARY KEY (user_id, blocked_id)
 ) WITHOUT ROWID;
+-- совместные плейлисты (collab.py): кто в составе; строки плейлиста — у каждого в sync_rows
+CREATE TABLE IF NOT EXISTS playlist_collab (
+  playlist_id   TEXT NOT NULL,
+  user_id       TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  role          TEXT NOT NULL,                  -- owner | member
+  added_at      INTEGER NOT NULL,
+  PRIMARY KEY (playlist_id, user_id)
+) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS player_state (
   user_id       TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
   is_playing    INTEGER NOT NULL DEFAULT 0,
