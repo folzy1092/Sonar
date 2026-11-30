@@ -14,9 +14,11 @@
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import re
+import secrets
 import time
 from datetime import UTC, datetime
 from urllib.parse import urlsplit
@@ -51,12 +53,29 @@ def beta_users() -> set[str]:
     return {x.strip().lower() for x in raw.split(",") if x.strip()}
 
 
-def _beta_ok(request: Request) -> bool:
-    """Запрос с сессией (`Authorization: Bearer`) пользователя из списка беты. Забаненный и чужой — нет."""
-    token = bearer(request)
+_NO = object()
+
+
+def _viewer(request: Request):
+    """Пользователь по необязательной сессии запроса (`Authorization: Bearer`) — для беты и аудитории сборок."""
+    cached = getattr(request.state, "viewer", _NO)
+    if cached is not _NO:
+        return cached
     st = request.app.state
+    token = bearer(request)
     s = sessions.by_token(st.con, token) if token else None
-    user = st.accounts.by_id(s.user_id) if s else None
+    request.state.viewer = st.accounts.by_id(s.user_id) if s else None
+    return request.state.viewer
+
+
+def _viewer_id(request: Request) -> str | None:
+    user = _viewer(request)
+    return user.id if user is not None else None
+
+
+def _beta_ok(request: Request) -> bool:
+    """Запрос с сессией пользователя из списка беты. Забаненный и чужой — нет."""
+    user = _viewer(request)
     return user is not None and user.login.lower() in beta_users()
 
 
@@ -105,7 +124,7 @@ def _lang(request: Request) -> str:
 
 
 def _current(request: Request, platform: str, chan: str) -> Build:
-    b = builds.current(request.app.state.con, platform, chan)
+    b = builds.current(request.app.state.con, platform, chan, _viewer_id(request))
     if b is None:
         raise ApiError(404, "not_found", "Сборок в этом канале пока нет")
     return b
@@ -119,25 +138,47 @@ def _iso(ms: int) -> str:
     return datetime.fromtimestamp(ms / 1000, UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
 
 
+def _feed_newer(platform: str, feed: dict, b: Build | None) -> bool:
+    """Бета: лента GitHub новее сборки на сервере? (CI объявляет сборки и сюда — `POST /updates/ci`.)"""
+    if b is None:
+        return True
+    if platform == "windows":
+        nums = lambda v: tuple(int(n) for n in re.findall(r"\d+", v or "")[:3])  # noqa: E731
+        return nums(feed.get("version")) > nums(b.version)
+    return int(feed.get("build") or 0) > int(b.build or 0)
+
+
+async def _beta_feed(request: Request, platform: str, chan: str) -> dict | None:
+    if chan != "beta":
+        return None
+    feed = await _github_feed(request, platform)
+    if feed is None:
+        return None
+    b = builds.current(request.app.state.con, platform, chan, _viewer_id(request))
+    return feed if _feed_newer(platform, feed, b) else None
+
+
 @router.get("/windows/{channel}.json")
 async def windows_update(request: Request, channel: str):
     chan = _channel(request, channel)
-    if chan == "beta" and (feed := await _github_feed(request, "windows")):
+    if feed := await _beta_feed(request, "windows", chan):
         return JSONResponse(feed, headers=NO_CACHE)
     b = _current(request, "windows", chan)
     body = {"version": b.version, "notes": b.notes_for(_lang(request)), "pub_date": _iso(b.published_at),
             "platforms": {"windows-x86_64": {"signature": b.signature, "url": file_url(request, b)}}}
+    if b.minimum:
+        body["minimum_version"] = b.minimum   # tauri-plugin-updater лишнее поле не трогает; ПК читает его из rawJson
     return JSONResponse(body, headers=NO_CACHE)
 
 
 @router.get("/ios/{channel}.json")
 async def ios_update(request: Request, channel: str):
     chan = _channel(request, channel)
-    if chan == "beta" and (feed := await _github_feed(request, "ios")):
+    if feed := await _beta_feed(request, "ios", chan):
         return JSONResponse(feed, headers=NO_CACHE)
     b = _current(request, "ios", chan)
     site = request.app.state.settings.site_url
-    body = {"enabled": True, "build": b.build, "version": b.version, "minimum_build": 0,
+    body = {"enabled": True, "build": b.build, "version": b.version, "minimum_build": int(b.minimum or 0),
             "title": f"Sonar {b.version}", "notes": b.notes_for(_lang(request)), "ipa_url": file_url(request, b),
             "url": f"{site}/#download"}
     return JSONResponse(body, headers=NO_CACHE)
@@ -193,7 +234,7 @@ async def download_current(request: Request, channel: str, name: str):
     platform, chan = _platform(name), builds.channel_of(channel)
     if chan is None:
         return Response(status_code=404)
-    b = builds.current(request.app.state.con, platform, chan)
+    b = builds.current(request.app.state.con, platform, chan)   # без сессии: кнопки «Скачать» — только сборки для всех
     if b is None:
         return RedirectResponse(builds.FALLBACK[platform], status_code=302, headers=NO_CACHE)
     return _send(request, b)
@@ -204,3 +245,64 @@ async def download_pinned(request: Request, channel: str, tag: str, name: str):
     platform, chan = _platform(name), builds.channel_of(channel)
     b = builds.pinned(request.app.state.con, platform, chan, tag) if chan and builds.TAG_RE.match(tag) else None
     return _send(request, b) if b else Response(status_code=404)
+
+
+# ---- CI объявляет сборку (SERVER_PROMPT этап 7 п. 4) ----
+
+CI_TOKEN_MIN = 32
+
+
+def _ci_token() -> str:
+    tok = os.environ.get("SONAR_CI_TOKEN", "")
+    return tok if len(tok) >= CI_TOKEN_MIN else ""
+
+
+@router.post("/ci", status_code=202)
+async def ci_announce(request: Request):
+    """CI после сборки: `{"tag": "windows-v0.3.12"}` с `Authorization: Bearer $SONAR_CI_TOKEN` — сервер сам скачает
+    релиз в **бету** (её видят только `SONAR_BETA_USERS`). В релиз всем — только владелец, кнопкой в админке. Без
+    `SONAR_CI_TOKEN` в окружении сервера — 404, как будто адреса нет."""
+    expected = _ci_token()
+    if not expected:
+        raise ApiError(404, "not_found", "Не найдено")
+    token = bearer(request) or ""
+    if not secrets.compare_digest(token.encode(), expected.encode()):
+        raise ApiError(401, "unauthorized", "Неверный токен CI")
+    try:
+        data = await request.json()
+    except ValueError:
+        data = None
+    tag = data.get("tag") if isinstance(data, dict) else None
+    if not isinstance(tag, str) or not builds.TAG_RE.match(tag):
+        raise ApiError(400, "bad_request", "tag: windows-v… или ios-build-…")
+    st = request.app.state
+    tasks = getattr(st, "ci_tasks", None)
+    if tasks is None:
+        tasks = st.ci_tasks = set()
+    if len(tasks) >= 2:
+        raise ApiError(429, "busy", "Уже качаю сборки, повтори позже")
+    task = asyncio.create_task(_ci_publish(st, tag))
+    tasks.add(task)
+    task.add_done_callback(tasks.discard)
+    return {"queued": True, "tag": tag, "channel": "beta"}
+
+
+async def _ci_publish(st, tag: str) -> None:
+    from ..admin import users as admin_users
+    try:
+        release = await st.github.release(tag)
+        b = await builds.publish(st.con, st.settings.data_dir, st.github, tag, "beta", builds.ci_notes(release), "ci")
+    except BuildError as err:
+        log.warning("CI %s: не выпущено в бету (%s)", tag, err.code)
+        return
+    except Exception:  # noqa: BLE001 — фоновая задача: ошибка только в журнал
+        log.exception("CI %s: сбой выпуска", tag)
+        return
+    admin_users.audit(st.con, "ci", "publish_build", b.tag, channel=b.channel, version=b.version, size=b.size,
+                      sha256=b.sha256)
+    hook = getattr(st, "on_build", None)
+    if hook is not None:
+        try:
+            await hook(b)
+        except Exception:  # noqa: BLE001
+            log.exception("CI %s: уведомление не ушло", tag)

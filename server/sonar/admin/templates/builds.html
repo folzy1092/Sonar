@@ -18,6 +18,16 @@
       </select>
       <span class="hint">Бета видит и релизы; релиз — только релизы.</span>
     </div>
+    <div class="field">
+      <label for="audience">Кому</label>
+      <input id="audience" name="audience" placeholder="все" autocomplete="off">
+      <span class="hint">Пусто — всем в канале. Логины или @username через пробел — только им (до 50).</span>
+    </div>
+    <div class="field">
+      <label for="minimum">Обязательно ниже</label>
+      <input id="minimum" name="minimum" placeholder="{{ '0.3.0' if chosen.tag_name.startswith('windows-') else '880' }}" autocomplete="off">
+      <span class="hint">Кто на версии (ПК) или сборке (iPhone) ниже — обновляется без «Позже». Пусто — не обязательно.</span>
+    </div>
     {% for lang in BUILD_LANGS %}
     <div class="field">
       <label for="notes_{{ lang }}">Что нового · {{ LANG_NAMES[lang] }}{% if lang not in REQUIRED_LANGS %} <span class="muted">(можно пусто — покажем английское)</span>{% endif %}</label>
@@ -25,6 +35,7 @@
     </div>
     {% endfor %}
   </div>
+  <label class="toggle" style="margin-top:12px"><input type="checkbox" name="notify" value="1"> Разослать в Telegram (только для релиза; кому — как в «Кому»)</label>
   <div class="row" style="margin-top:16px"><button class="btn primary">Скачать и выпустить</button><a class="btn ghost" href="{{ BASE }}/builds">Отмена</a></div>
 </form>
 {% endif %}
@@ -39,11 +50,29 @@
     {% for b in published %}
     <tr>
       <td><span class="mono">{{ b.tag }}</span> <span class="muted">{{ PLATFORM_NAMES.get(b.platform, b.platform) }}</span></td>
-      <td>{{ CHANNEL_NAMES[b.channel] }}{% if b.revoked %} <span class="tag bad">отозвана</span>{% endif %}</td>
+      <td>{{ CHANNEL_NAMES[b.channel] }}{% if b.revoked %} <span class="tag bad">отозвана</span>{% endif %}
+        {% if b.audience %}<span class="tag" title="{{ names.get(b.id, []) | join(', ') }}">кому: {{ b.audience | length }}</span>{% endif %}
+        {% if b.minimum %}<span class="tag">обязательно ниже {{ b.minimum }}</span>{% endif %}</td>
       <td class="num">{{ b.version }}{% if b.build %} ({{ b.build }}){% endif %}</td>
       <td class="num">{{ (b.size / 1048576) | round(1) }} МБ</td>
       <td class="num">{{ b.published_at | dt }} <span class="muted">{{ b.published_by }}</span></td>
-      <td><form class="inline" method="post" action="{{ BASE }}/builds/{{ b.id }}/{{ 'restore' if b.revoked else 'revoke' }}"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn ghost">{{ 'Вернуть' if b.revoked else 'Отозвать' }}</button></form></td>
+      <td>
+        <div class="row">
+        {% if b.channel == 'beta' and not b.revoked %}
+        <form class="inline" method="post" action="{{ BASE }}/builds/{{ b.id }}/promote"><input type="hidden" name="csrf" value="{{ csrf }}">
+          <label class="toggle"><input type="checkbox" name="notify" value="1"> разослать</label>
+          <button class="btn primary" title="Те же файлы и описание — в релиз всем">В релиз</button></form>
+        {% endif %}
+        <form class="inline" method="post" action="{{ BASE }}/builds/{{ b.id }}/{{ 'restore' if b.revoked else 'revoke' }}"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn ghost">{{ 'Вернуть' if b.revoked else 'Отозвать' }}</button></form>
+        </div>
+        <details><summary>Кому и обязательность</summary>
+          <form method="post" action="{{ BASE }}/builds/{{ b.id }}/configure" class="stack"><input type="hidden" name="csrf" value="{{ csrf }}">
+            <input name="audience" value="{{ names.get(b.id, []) | join(' ') }}" placeholder="все" aria-label="Кому">
+            <input name="minimum" value="{{ b.minimum or '' }}" placeholder="не обязательно" aria-label="Обязательно ниже">
+            <button class="btn ghost">Сохранить</button>
+          </form>
+        </details>
+      </td>
     </tr>
     {% endfor %}
     </tbody>

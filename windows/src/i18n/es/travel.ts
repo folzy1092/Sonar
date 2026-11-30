@@ -1,0 +1,8 @@
+// Испанский словарь (travel).
+export default {
+  'Набор в дорогу': 'Para el viaje',
+  'Скачать заранее музыку на поездку: половина — Sonar Mix, половина — Любимые': 'Descarga música para el viaje: la mitad de Sonar Mix y la mitad de Favoritos',
+  '{n} ч': '{n} h',
+  'Всё подходящее уже скачано': 'Todo lo que encaja ya está descargado',
+  'Качаю {n} — примерно {h} ч музыки': 'Descargando {n}: unas {h} h de música',
+} satisfies Record<string, string>

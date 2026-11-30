@@ -670,6 +670,7 @@ iPhone: `Core/Export/PlaylistExport.swift` (те же правила; ключи
 |---|---|---|
 | PUT | `/player/state` | `PlayerState` → `204` |
 | GET | `/player/state` | `PlayerState` (для восстановления на другом устройстве) |
+| GET | `/player/elsewhere` | «Продолжить с …»: `{state: PlayerState, updated_at, device: {id, name, platform}}` — если последним играло **другое** устройство и не раньше 7 дней назад; иначе `204` |
 | POST | `/plays` | `{plays: [{ref, played_at, listened_ms, context}]}` → `{accepted: n}` |
 | POST | `/plays/import` (сессия или ключ API) | тело — JSON Lines выгрузки ListenBrainz / Last.fm → `{read, added, matched, skipped, bad}` |
 | GET | `/stats?period=day\|week\|month\|half_year\|year\|all&metric=time\|tracks` | `Stats` |
@@ -780,6 +781,15 @@ iPhone: `Core/Export/PlaylistExport.swift` (те же правила; ключи
  "track": {"ref": "sc:1", "title": "zombie", "artist": "cowboyclicker", "cover_url": "..."}}
 // для kind=artists — "artist": Artist, albums — "album": Album, playlists — "playlist": PublicPlaylist
 ```
+
+**Сделано 2026-11-30 (этап 8)** — пока простая форма: `GET /charts` (сессия) → `{week, rising, fresh, updated_at}`,
+в каждом — до 10 `{ref, title, artist, cover_url, duration_ms, listeners, plays}`: `week` — больше
+всего слушателей за 7 дней, `rising` — прирост прослушиваний к прошлой неделе (от 3), `fresh` — впервые сыграно в Sonar за
+7 дней. Только треки сервисов (без `local:` / `ext:`), карточка — из кэша `tracks` или Любимых / плейлистов слушателей.
+Кэш 10 минут (`server/sonar/charts.py`). Клиенты: ПК `lib/home-server.svelte.ts` + `components/HomeServer.svelte` (Главная,
+ниже героя), iPhone `Core/Home/HomeServer.swift` + `Features/Home/HomeServerViews.swift`. Там же «Продолжить с …»
+(`GET /player/elsewhere`): кнопка возобновляет трек с позиции **на этом** устройстве и ничего не шлёт другому — пауза на
+одном не запускает другое. Через мост ПК `account_api` — только `charts` и `player/elsewhere`.
 
 ## 6. Синхронизация и настройки
 
@@ -956,6 +966,14 @@ iPhone: `Core/Export/PlaylistExport.swift` (те же правила; ключи
 | GET | `/updates/manifest.plist?fetchurl=&bundleid=&name=&version=` (без авт.) | `manifest.plist` для `itms-services` |
 | GET, HEAD | `/downloads/{канал}/{Sonar-setup.exe\|Sonar.ipa}` (без `/api`) | текущая сборка; нет — 302 на релизы GitHub |
 | GET, HEAD | `/downloads/{канал}/{тег}/{файл}` (без `/api`) | конкретная сборка (её адрес — в манифестах), отозвана — 404 |
+| POST | `/updates/ci` (`Authorization: Bearer $SONAR_CI_TOKEN`) | `{tag}` → `202 {queued, tag, channel: "beta"}`: CI объявляет сборку, сервер в фоне качает её в **бету**; без `SONAR_CI_TOKEN` (≥ 32 символов) в окружении — 404, чужой токен — 401, две загрузки уже идут — 429 |
+
+**Аудитория и обязательность (2026-11-30, ADMIN.md §2).** Клиенты шлют сессию (`Authorization: Bearer`) в запрос обновлений
+всегда, когда вошли (только нашему серверу). Сборка с аудиторией (`builds.audience_json`) видна только своим людям; без
+сессии и кнопкам «Скачать» (`/downloads/{канал}/{файл}`) — только сборки для всех. «Обязательно ниже»: в ответе iPhone —
+`minimum_build` (число), Windows — лишнее для `tauri-plugin-updater` поле `minimum_version` (ПК читает его из `rawJson`):
+ниже — всплывашка «Нужно обновиться» без «Позже», файл качается сам (`update-core.ts` `isMandatory`). Бета: ответ — то, что
+новее, из ленты GitHub и сборки беты на сервере (CI объявляет туда сам — `POST /updates/ci`).
 
 - Канал из пути перекрывает заголовок `X-Sonar-Channel: release|beta` (адрес в `tauri.conf.json` один, канал —
   настройка `update.channel`). Язык «Что нового» — `?lang=` или `X-Sonar-Lang` (`ru en uk es de pl`), нет текста

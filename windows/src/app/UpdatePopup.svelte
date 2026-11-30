@@ -26,13 +26,15 @@
     <div class="top">
       <span class="ic"><Icon name="download" size={18} /></span>
       <div class="txt">
-        <b>{t('Доступно обновление')}</b>
+        <b>{updater.mandatory ? t('Нужно обновиться') : t('Доступно обновление')}</b>
         <small>
           Sonar {updater.version}
           {#if p === 'downloading'}· {t('загрузка {percent}%', { percent: Math.round(updater.progress * 100) })}{:else if p === 'ready'}· {t('скачано')}{/if}
         </small>
       </div>
-      <button class="x" aria-label={t('Позже')} onclick={() => updater.later()}><Icon name="x" size={16} /></button>
+      {#if !updater.mandatory}
+        <button class="x" aria-label={t('Позже')} onclick={() => updater.later()}><Icon name="x" size={16} /></button>
+      {/if}
     </div>
 
     {#if updater.notes.length}

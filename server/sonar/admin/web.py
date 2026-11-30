@@ -62,6 +62,12 @@ MESSAGES = {
     "sessions_closed": "Остальные сессии админки закрыты",
     "published": "Сборка выпущена: файлы скачаны, клиенты увидят её при следующей проверке",
     "revoked": "Сборка отозвана — клиенты её больше не видят", "restored": "Сборка снова доступна",
+    "promoted": "Бета выпущена в релиз всем", "configured": "Аудитория и обязательность сохранены",
+    "not_beta": "В релиз переводится только сборка из беты", "no_file": "Файла сборки нет на диске — выпусти заново",
+    "bad_minimum": "«Обязательно ниже»: ПК — версия вида 0.3.0, iPhone — номер сборки",
+    "bad_audience": "В аудитории незнакомый логин или больше 50 человек",
+    "broadcast_sent": "Рассылка пошла", "broadcast_empty": "Пустой текст", "broadcast_none": "Получателей нет: ни у кого не привязан Telegram",
+    "no_bot": "Бот не запущен — рассылать некому",
     "bad_tag": "Нет такого тега сборки", "bad_channel": "Нет такого канала", "no_build": "Сборка не найдена",
     "no_release": "На GitHub нет такого релиза", "no_assets": "В релизе нет файлов сборки (exe с .sig или Sonar.ipa)",
     "no_version": "Не понял версию из названия релиза", "github": "GitHub не ответил или оборвал загрузку, попробуй ещё",
@@ -84,6 +90,8 @@ ACTIONS = {"login": "Вход в админку", "password": "Смена пар
            "end_device": "Завершена сессия устройства", "logout_all": "Выход на всех устройствах",
            "close_sessions": "Закрыты другие сессии админки", "login_failed": "Неудачный вход в админку",
            "publish_build": "Выпуск сборки", "revoke_build": "Отзыв сборки", "restore_build": "Возврат сборки",
+           "promote_build": "Бета → релиз", "configure_build": "Аудитория сборки", "delete_build": "Сборка убрана",
+           "broadcast": "Рассылка",
            "reset_admin_password": "Сброс пароля админки из бота", "ban_expired": "Срок бана вышел",
            "report_block": "Закрыты обращения", "report_unblock": "Открыты обращения", "update_site": "Обновление сайта", "update_server": "Обновление сервера", "restart_server": "Перезапуск сервера", "restart_bot": "Перезапуск бота", "restart_api": "Перезапуск API",
            "grant_staff": "Выданы права", "revoke_staff": "Забраны права",
@@ -620,8 +628,9 @@ async def builds_page(request: Request):
     tag = request.query_params.get("tag", "")
     if tag and builds.TAG_RE.match(tag):
         chosen = next((r for r in candidates if r.get("tag_name") == tag), None)
+    names = {b.id: builds.audience_names(st.con, b) for b in published if b.audience}
     return _page(request, "builds.html", s, published=published, candidates=candidates, gh_error=gh_error,
-                 chosen=chosen, out={b.tag for b in published}, nav="builds")
+                 chosen=chosen, out={b.tag for b in published}, names=names, nav="builds")
 
 
 @router.post("/builds/publish")
@@ -636,13 +645,84 @@ async def builds_publish(request: Request):
     st = _state(request)
     notes = {lang: form.get(f"notes_{lang}", "") for lang in builds.LANGS}
     try:
+        audience = builds.resolve_audience(st.con, form.get("audience", ""))
         b = await builds.publish(st.con, st.settings.data_dir, st.github, tag, form.get("channel", ""), notes,
-                                 s.admin.login)
+                                 s.admin.login, audience=audience, minimum=form.get("minimum", ""))
     except builds.BuildError as err:
         return _go("/builds", e=err.code, tag=tag if builds.TAG_RE.match(tag) else None)
     users.audit(st.con, s.admin.login, "publish_build", b.tag, channel=b.channel, version=b.version, size=b.size,
-                sha256=b.sha256)
+                sha256=b.sha256, audience=builds.audience_names(st.con, b) or None, minimum=b.minimum)
+    if form.get("notify") and b.channel == "release":
+        _broadcast(request, s, _bot_people().build_html(b), list(b.audience) if b.audience else None, b.tag)
     return _go("/builds", m="published")
+
+
+def _bot_people():
+    from ..bot import people   # бот подтягивает aiogram — админке он нужен только для текста и рассылки
+    return people
+
+
+def _broadcast(request: Request, s: Session, html: str, user_ids: list[str] | None, target: str | None) -> str:
+    """Рассылка через бота; → код сообщения для админки."""
+    st = _state(request)
+    hook = getattr(st, "on_broadcast", None)
+    if hook is None:
+        return "no_bot"
+    count = hook(html, user_ids)
+    users.audit(st.con, s.admin.login, "broadcast", target, recipients=count, audience=len(user_ids) if user_ids else "все")
+    return "broadcast_sent" if count else "broadcast_none"
+
+
+@router.post("/builds/{build_id}/configure")
+async def builds_configure(request: Request, build_id: int):
+    s = _guard(request, staff.OWNER)
+    if not isinstance(s, Session):
+        return s
+    form = await _form(request)
+    if not _csrf_ok(s, form):
+        return _go("/builds", e="csrf")
+    st = _state(request)
+    try:
+        b = builds.configure(st.con, build_id, builds.resolve_audience(st.con, form.get("audience", "")),
+                             form.get("minimum", ""))
+    except builds.BuildError as err:
+        return _go("/builds", e=err.code)
+    users.audit(st.con, s.admin.login, "configure_build", b.tag, channel=b.channel,
+                audience=builds.audience_names(st.con, b) or "все", minimum=b.minimum)
+    return _go("/builds", m="configured")
+
+
+@router.get("/broadcast", response_class=HTMLResponse)
+async def broadcast_page(request: Request):
+    s = _guard(request, staff.OWNER)
+    if not isinstance(s, Session):
+        return s
+    st = _state(request)
+    reach = st.con.execute("SELECT COUNT(*) FROM users WHERE tg_id IS NOT NULL AND banned = 0").fetchone()[0]
+    return _page(request, "broadcast.html", s, reach=reach, bot=getattr(st, "on_broadcast", None) is not None,
+                 nav="broadcast")
+
+
+@router.post("/broadcast")
+async def broadcast_send(request: Request):
+    s = _guard(request, staff.OWNER)
+    if not isinstance(s, Session):
+        return s
+    form = await _form(request)
+    if not _csrf_ok(s, form):
+        return _go("/broadcast", e="csrf")
+    text = (form.get("text") or "").strip()
+    if not text:
+        return _go("/broadcast", e="broadcast_empty")
+    if len(text) > 3000:
+        return _go("/broadcast", e="too_long")
+    st = _state(request)
+    try:
+        ids = builds.resolve_audience(st.con, form.get("audience", ""))
+    except builds.BuildError as err:
+        return _go("/broadcast", e=err.code)
+    code = _broadcast(request, s, _bot_people().broadcast_html(text), ids, None)
+    return _go("/broadcast", **({"m": code} if code == "broadcast_sent" else {"e": code}))
 
 
 @router.post("/builds/{build_id}/{action}")
@@ -653,14 +733,21 @@ async def builds_action(request: Request, build_id: int, action: str):
     form = await _form(request)
     if not _csrf_ok(s, form):
         return _go("/builds", e="csrf")
-    if action not in ("revoke", "restore"):
+    if action not in ("revoke", "restore", "promote"):
         return _go("/builds", e="no_build")
     st = _state(request)
     try:
-        b = builds.set_revoked(st.con, build_id, action == "revoke")
+        if action == "promote":
+            b = builds.promote(st.con, st.settings.data_dir, build_id, s.admin.login)
+        else:
+            b = builds.set_revoked(st.con, build_id, action == "revoke")
     except builds.BuildError as err:
         return _go("/builds", e=err.code)
     users.audit(st.con, s.admin.login, f"{action}_build", b.tag, channel=b.channel)
+    if action == "promote":
+        if form.get("notify"):
+            _broadcast(request, s, _bot_people().build_html(b), None, b.tag)
+        return _go("/builds", m="promoted")
     return _go("/builds", m="revoked" if action == "revoke" else "restored")
 
 

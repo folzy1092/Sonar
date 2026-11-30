@@ -494,6 +494,8 @@ CREATE TABLE status_daily (                     -- свёртка по дням,
 | `published_at` | INTEGER | мс |
 | `published_by` | TEXT | логин админа |
 | `revoked` | INTEGER | 1 — отозвана (не отдаётся, `/downloads/…/<тег>/…` → 404) |
+| `audience_json` | TEXT NULL | кому видна: JSON-список id пользователей; NULL — всем (2026-11-30) |
+| `minimum` | TEXT NULL | «обязательно ниже»: ПК — версия `0.3.0`, iPhone — номер сборки; NULL — не обязательное |
 
 `UNIQUE (platform, channel, tag)`: повторный выпуск той же сборки обновляет тексты и снимает отзыв.
 

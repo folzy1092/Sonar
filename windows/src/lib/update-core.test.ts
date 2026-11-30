@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { agoText, cleanChange, compareVersions, isBeta, mergeReleases, noteLines, parseChangelog, pendingEntries, releaseNotes, sizeText } from './update-core'
+import { agoText, cleanChange, compareVersions, isBeta, isMandatory, mergeReleases, noteLines, parseChangelog, pendingEntries, releaseNotes, sizeText } from './update-core'
 
 describe('compareVersions', () => {
   it('сравнивает Г.О.Ф по частям', () => {
@@ -96,5 +96,16 @@ describe('пункты для людей', () => {
   it('заметки релиза как на скрине владельца', () => {
     const body = '- feat: «Сведение» в составе Sonar Deep — ПК, iPhone, сайт\n- updates: iOS — объявлена сборка 0.1.0 (655) [skip ci]'
     expect(releaseNotes(body)).toEqual(['«Сведение» в составе Sonar Deep — ПК, iPhone, сайт'])
+  })
+})
+
+describe('обязательное обновление', () => {
+  it('ниже minimum_version — обязательно; нет поля или мусор — нет', () => {
+    expect(isMandatory('0.2.9', { minimum_version: '0.3.0' })).toBe(true)
+    expect(isMandatory('0.3.0', { minimum_version: '0.3.0' })).toBe(false)
+    expect(isMandatory('0.3.12', { minimum_version: '0.3.2' })).toBe(false)
+    expect(isMandatory('0.1.0', {})).toBe(false)
+    expect(isMandatory('0.1.0', { minimum_version: 'abc' })).toBe(false)
+    expect(isMandatory('0.1.0', null)).toBe(false)
   })
 })

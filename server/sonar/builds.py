@@ -75,6 +75,8 @@ class Build:
     published_at: int
     published_by: str
     revoked: bool
+    audience: tuple[str, ...] | None = None   # id пользователей; None — все
+    minimum: str | None = None                 # ниже — обновление обязательное (iPhone — номер сборки, ПК — версия)
 
     def notes_for(self, lang: str) -> str:
         """Описание на языке клиента; нет такого — английское, потом русское."""
@@ -250,15 +252,26 @@ def file_path(data_dir: Path, b: Build) -> Path:
     return build_dir(data_dir, b.channel, b.platform, b.tag) / FILES[b.platform]
 
 
+def _audience(raw: str | None) -> tuple[str, ...] | None:
+    try:
+        ids = json.loads(raw) if raw else None
+    except ValueError:
+        return None
+    return tuple(str(x) for x in ids) if isinstance(ids, list) and ids else None
+
+
 def _row(r: sqlite3.Row | tuple) -> Build:
     (id_, platform, channel, tag, version, build, notes_json, signature, file, size, sha256, published_at,
-     published_by, revoked) = r
+     published_by, revoked, audience_json, minimum) = r
     return Build(id_, platform, channel, tag, version, build, json.loads(notes_json), signature, file, size, sha256,
-                 published_at, published_by, bool(revoked))
+                 published_at, published_by, bool(revoked), _audience(audience_json), minimum or None)
 
 
 COLUMNS = ("id, platform, channel, tag, version, build, notes_json, signature, file, size, sha256, published_at, "
-           "published_by, revoked")
+           "published_by, revoked, audience_json, minimum")
+# Сборка с аудиторией видна только её людям (`audience_json` — список id); без сессии — только сборки для всех.
+_AUDIENCE_SQL = (" AND (audience_json IS NULL OR EXISTS (SELECT 1 FROM json_each(builds.audience_json)"
+                 " WHERE json_each.value = ?))")
 
 
 def listing(con: sqlite3.Connection) -> list[Build]:
@@ -271,9 +284,9 @@ def get(con: sqlite3.Connection, build_id: int) -> Build | None:
     return _row(r) if r else None
 
 
-def _latest(con: sqlite3.Connection, platform: str, channel: str) -> Build | None:
-    r = con.execute(f"SELECT {COLUMNS} FROM builds WHERE platform = ? AND channel = ? AND revoked = 0 "
-                    "ORDER BY published_at DESC, id DESC LIMIT 1", (platform, channel)).fetchone()
+def _latest(con: sqlite3.Connection, platform: str, channel: str, user_id: str | None = None) -> Build | None:
+    r = con.execute(f"SELECT {COLUMNS} FROM builds WHERE platform = ? AND channel = ? AND revoked = 0{_AUDIENCE_SQL} "
+                    "ORDER BY published_at DESC, id DESC LIMIT 1", (platform, channel, user_id or "")).fetchone()
     return _row(r) if r else None
 
 
@@ -284,13 +297,13 @@ def _version_key(b: Build) -> tuple[int, ...]:
     return tuple(int(n) for n in re.findall(r"\d+", b.version)[:3])
 
 
-def current(con: sqlite3.Connection, platform: str, channel: str) -> Build | None:
-    """Текущая сборка канала. Бета видит и релизы: берём ту, у которой версия выше, — хотфикс релиза
-    не перебивает более новую бету."""
-    release = _latest(con, platform, "release")
+def current(con: sqlite3.Connection, platform: str, channel: str, user_id: str | None = None) -> Build | None:
+    """Текущая сборка канала для пользователя (`user_id` — из сессии запроса; без неё — только сборки для всех).
+    Бета видит и релизы: берём ту, у которой версия выше, — хотфикс релиза не перебивает более новую бету."""
+    release = _latest(con, platform, "release", user_id)
     if channel != "beta":
         return release
-    beta = _latest(con, platform, "beta")
+    beta = _latest(con, platform, "beta", user_id)
     if release is None or beta is None:
         return beta or release
     return release if _version_key(release) > _version_key(beta) else beta
@@ -314,13 +327,14 @@ def prune(con: sqlite3.Connection, data_dir: Path, platform: str, channel: str, 
 
 
 async def publish(con: sqlite3.Connection, data_dir: Path, gh: GitHub, tag: str, channel: str,
-                  notes: dict[str, str], admin: str) -> Build:
+                  notes: dict[str, str], admin: str, audience: list[str] | None = None,
+                  minimum: str | None = None) -> Build:
     """Скачать сборку `tag` с GitHub и выпустить в канал. Повторный выпуск того же тега обновляет описание,
     перекачивает файлы и снимает отзыв; дата выпуска не меняется — старая сборка не становится «текущей»."""
     chan = channel_of(channel)
     if chan is None:
         raise BuildError("bad_channel")
-    platform_of(tag)
+    minimum = clean_minimum(platform_of(tag), minimum)
     clean = clean_notes(notes)
     p = plan(await gh.release(tag))
     d = build_dir(data_dir, chan, p.platform, tag)
@@ -345,12 +359,13 @@ async def publish(con: sqlite3.Connection, data_dir: Path, gh: GitHub, tag: str,
     with tx(con):
         con.execute(
             "INSERT INTO builds (platform, channel, tag, version, build, notes_json, signature, file, size, sha256, "
-            "published_at, published_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+            "published_at, published_by, audience_json, minimum) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
             "ON CONFLICT (platform, channel, tag) DO UPDATE SET version = excluded.version, build = excluded.build, "
             "notes_json = excluded.notes_json, signature = excluded.signature, file = excluded.file, "
-            "size = excluded.size, sha256 = excluded.sha256, published_by = excluded.published_by, revoked = 0",
+            "size = excluded.size, sha256 = excluded.sha256, published_by = excluded.published_by, revoked = 0, "
+            "audience_json = excluded.audience_json, minimum = excluded.minimum",
             (p.platform, chan, tag, p.version, p.build, json.dumps(clean, ensure_ascii=False), signature, rel, size,
-             sha256, now_ms(), admin))
+             sha256, now_ms(), admin, json.dumps(audience) if audience else None, minimum))
     prune(con, data_dir, p.platform, chan)
     b = pinned(con, p.platform, chan, tag)
     assert b is not None
@@ -378,3 +393,105 @@ def set_revoked(con: sqlite3.Connection, build_id: int, revoked: bool) -> Build:
     b = get(con, build_id)
     assert b is not None
     return b
+
+
+# ---- аудитория, обязательность, бета → релиз (ADMIN.md §2) ----
+
+WIN_MIN_RE = re.compile(r"^\d{1,4}\.\d{1,4}\.\d{1,6}$")
+IOS_MIN_RE = re.compile(r"^\d{1,9}$")
+AUDIENCE_MAX = 50
+
+
+def clean_minimum(platform: str, raw: str | None) -> str | None:
+    """«Обязательное»: ПК — версия `0.3.0`, iPhone — номер сборки. Пусто — не обязательное."""
+    raw = (raw or "").strip()
+    if not raw or raw == "0":
+        return None
+    if not (WIN_MIN_RE if platform == "windows" else IOS_MIN_RE).match(raw):
+        raise BuildError("bad_minimum")
+    return raw
+
+
+def resolve_audience(con: sqlite3.Connection, raw: str | None) -> list[str] | None:
+    """Аудитория из админки: логины или `@username` через пробел / запятую → id. Пусто — все. Незнакомый — ошибка,
+    а не молча «всем»: опечатка в нике не должна выпустить сборку на всех."""
+    names = [n.strip().lstrip("@").lower() for n in re.split(r"[\s,;]+", raw or "") if n.strip().lstrip("@")]
+    if not names:
+        return None
+    if len(names) > AUDIENCE_MAX:
+        raise BuildError("bad_audience")
+    ids: list[str] = []
+    for name in names:
+        r = con.execute("SELECT id FROM users WHERE lower(login) = ? OR lower(username) = ?", (name, name)).fetchone()
+        if r is None:
+            raise BuildError("bad_audience")
+        if r[0] not in ids:
+            ids.append(r[0])
+    return ids
+
+
+def audience_names(con: sqlite3.Connection, b: Build) -> list[str]:
+    if not b.audience:
+        return []
+    marks = ",".join("?" * len(b.audience))
+    by_id = {r[0]: r[1] for r in con.execute(f"SELECT id, login FROM users WHERE id IN ({marks})", b.audience)}
+    return [by_id.get(i, "?") for i in b.audience]
+
+
+def configure(con: sqlite3.Connection, build_id: int, audience: list[str] | None, minimum: str | None) -> Build:
+    b = get(con, build_id)
+    if b is None:
+        raise BuildError("no_build")
+    minimum = clean_minimum(b.platform, minimum)
+    with tx(con):
+        con.execute("UPDATE builds SET audience_json = ?, minimum = ? WHERE id = ?",
+                    (json.dumps(audience) if audience else None, minimum, build_id))
+    b = get(con, build_id)
+    assert b is not None
+    return b
+
+
+def _link_or_copy(src: Path, dst: Path) -> None:
+    """Жёсткая ссылка — тот же файл без второго места на диске (2 ГБ на всё); не вышло — копия."""
+    dst.unlink(missing_ok=True)
+    try:
+        os.link(src, dst)
+    except OSError:
+        shutil.copy2(src, dst)
+
+
+def promote(con: sqlite3.Connection, data_dir: Path, build_id: int, admin: str) -> Build:
+    """Бету — в релиз одной кнопкой: те же файлы, описание и «обязательность», аудитория — все."""
+    b = get(con, build_id)
+    if b is None or b.revoked:
+        raise BuildError("no_build")
+    if b.channel != "beta":
+        raise BuildError("not_beta")
+    src = build_dir(data_dir, "beta", b.platform, b.tag)
+    if not (src / FILES[b.platform]).is_file():
+        raise BuildError("no_file")
+    dst = build_dir(data_dir, "release", b.platform, b.tag)
+    dst.mkdir(parents=True, exist_ok=True)
+    for f in src.iterdir():
+        if f.is_file():
+            _link_or_copy(f, dst / f.name)
+    rel = f"release/{b.platform}/{b.tag}/{FILES[b.platform]}"
+    with tx(con):
+        con.execute(
+            "INSERT INTO builds (platform, channel, tag, version, build, notes_json, signature, file, size, sha256, "
+            "published_at, published_by, audience_json, minimum) VALUES (?, 'release', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?) "
+            "ON CONFLICT (platform, channel, tag) DO UPDATE SET notes_json = excluded.notes_json, "
+            "signature = excluded.signature, size = excluded.size, sha256 = excluded.sha256, "
+            "published_by = excluded.published_by, revoked = 0, audience_json = NULL, minimum = excluded.minimum",
+            (b.platform, b.tag, b.version, b.build, json.dumps(b.notes, ensure_ascii=False), b.signature, rel, b.size,
+             b.sha256, now_ms(), admin, b.minimum))
+    prune(con, data_dir, b.platform, "release")
+    out = pinned(con, b.platform, "release", b.tag)
+    assert out is not None
+    return out
+
+
+def ci_notes(release: dict) -> dict[str, str]:
+    """Описание сборки, объявленной CI: текст релиза GitHub (он и русский, и английский — правится в админке)."""
+    body = (release.get("body") or "").strip()[:NOTES_MAX] or (release.get("name") or release.get("tag_name") or "Sonar")
+    return {"ru": body, "en": body}
