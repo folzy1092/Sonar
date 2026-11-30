@@ -712,6 +712,10 @@ SoundCloud — `/resolve`, короткие on.soundcloud.com тоже), ком�
   `profile.avatar`, обложки топ-исполнителей, позицию «сейчас слушает» и «последнее»; `/@ник` отвечает 200 с превью для
   Telegram; страница — шапка слева на размытой обложке, главная цифра, исполнители обложками, без рамок-карточек.
   Осталось из SITE_PROFILE: 404 (§4), акцент из обложки, коллаж в превью, друзья (§3).
+- [ ] **Пакет 2** — `docs/PACK_2.md` (идеи владельца 2026-11-30), порядок 1 → 4 → 2 → 3 → 5 → 6 …
+  - [x] §1 сет-билдер ✅ сделано 2026-11-30: ПК `player/blend/set-builder.ts` + шторка `app/SetBuilder.svelte` (выбор треков,
+    меню плейлиста), iPhone `Core/Blend/SetBuilder.swift` + `Features/Player/SetBuilderSheet.swift` (меню плейлиста); общий
+    пример `set-builder.fixture.json`. Swift — только CI.
 - [ ] **Вкус из статистики** — `docs/TASTE_AUTO.md` (ПК и iPhone, 2026-11-28).
 - [ ] **Android** — `docs/ANDROID.md` (этапы A0–A9, 2026-11-28).
 

@@ -13,6 +13,7 @@
   import { toast } from '../lib/toast.svelte'
   import { router } from '../app/router.svelte'
   import { player } from '../player/player.svelte'
+  import { setBuilder } from '../player/blend/set-builder.svelte'
 
   interface Props {
     /** Отмеченные треки в порядке списка на экране. */
@@ -115,6 +116,8 @@
   <button class="tool plain" aria-label={t('Слушать')} title={t('Слушать')} disabled={!n} onclick={play}><Icon name="play" size={16} filled /></button>
   <button class="tool plain" aria-label={t('Следующими')} title={t('Следующими')} disabled={!n} onclick={() => queue(true)}><Icon name="playNext" size={16} /></button>
   <button class="tool plain" aria-label={t('В очередь')} title={t('В очередь')} disabled={!n} onclick={() => queue(false)}><Icon name="queue" size={16} /></button>
+
+  <button class="tool plain" aria-label={t('Собрать сет')} title={t('Собрать сет')} disabled={n < 2} onclick={() => setBuilder.start(tracks, title)}><Icon name="waveform" size={16} /></button>
 
   <span class="sep" aria-hidden="true"></span>
 

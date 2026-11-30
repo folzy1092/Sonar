@@ -48,7 +48,12 @@ enum BlendParty {
 
     /// Энергия трека 0…1 для сравнения между треками: громкость (~LUFS) и темп.
     static func trackEnergy(_ a: BlendAnalysis) -> Double {
-        0.6 * clamp01((a.loudness + 18) / 12) + 0.4 * clamp01((foldBpm(a.bpm) - 85) / 85)
+        trackEnergy(loudness: a.loudness, bpm: a.bpm)
+    }
+
+    /// То же по двум числам анализа (сет-билдер, `SetBuilder.swift`).
+    static func trackEnergy(loudness: Double, bpm: Double) -> Double {
+        0.6 * clamp01((loudness + 18) / 12) + 0.4 * clamp01((foldBpm(bpm) - 85) / 85)
     }
 
     /// Куда вести энергию следующим треком.
