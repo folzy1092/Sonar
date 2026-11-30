@@ -1,0 +1,169 @@
+// Входящие от друзей (docs/PACK_2.md §12–§13, API.md «Реакции и предложения»): реакции на «сейчас играет» и
+// «Предложить в очередь». Живые события — `live-event` с типом `inbox.item` (live.rs), подписка всё время работы Sonar
+// (`listenGlobal` из App); без живого соединения — опрос `GET /inbox?since=` раз в `POLL_MS`. Правила — `inbox-core.ts`.
+import { listen, type UnlistenFn } from '@tauri-apps/api/event'
+import { invoke } from '@tauri-apps/api/core'
+import { serverApi } from './server-api'
+import { isTauri } from './tauri'
+import { account } from './account.svelte'
+import { offline } from './offline.svelte'
+import { settings } from './settings.svelte'
+import { toast } from './toast.svelte'
+import { errorText, type Track } from './api'
+import { t } from './i18n.svelte'
+import { player } from '../player/player.svelte'
+import { canReact, cardTrack, cursor, mergeItems, newReactions, pending, trackCard, type InboxAnswer, type InboxItem } from './inbox-core'
+
+export const POLL_MS = 60_000
+const TOAST_MS = 4000
+
+/** Тост о реакции: «Костя 🔥 «Трек»». */
+export function reactionText(i: InboxItem): string {
+  const name = i.from.display_name || i.from.username
+  return `${name} ${i.emoji ?? ''} «${i.track?.title ?? ''}»`
+}
+
+class Inbox {
+  items = $state<InboxItem[]>([])
+  /** Когда я последний раз реагировал другу (ник → мс): гасим кнопки на 30 с, как сервер. */
+  sent = $state(new Map<string, number>())
+  /** Тикает раз в секунду, пока есть погашенные кнопки — `canReactTo` пересчитается сам. */
+  clock = $state(Date.now())
+  private owner = ''
+  private off: UnlistenFn | null = null
+  private timer: ReturnType<typeof setInterval> | null = null
+  private ticker: ReturnType<typeof setInterval> | null = null
+  private loading = false
+  /** Первая загрузка прошла: дальше новые реакции из опроса — тостом (до неё — старьё за неделю). */
+  private primed = false
+  /** Предложения, на которые ответ уже ушёл: второй клик не ставит трек в очередь ещё раз. */
+  answering = $state(new Set<string>())
+
+  get usable(): boolean {
+    return isTauri && account.signedIn && !offline.on
+  }
+
+  /** Предложения без ответа — карточки по одной, старые первыми. */
+  get waiting(): InboxItem[] {
+    return pending(this.items, this.clock)
+  }
+
+  private resetIfOtherAccount() {
+    const me = account.user?.username ?? ''
+    if (this.owner === me) return
+    this.owner = me
+    this.items = []
+    this.sent = new Map()
+    this.primed = false
+    this.answering = new Set()
+  }
+
+  async load() {
+    if (!this.usable || this.loading) return
+    this.resetIfOtherAccount()
+    this.loading = true
+    try {
+      const r = await serverApi<{ items: InboxItem[] }>('GET', `inbox?since=${cursor(this.items)}`).catch(() => null)
+      if (r) {
+        const fresh = newReactions(this.items, r.items)
+        this.items = mergeItems(this.items, r.items)
+        const last = fresh.at(-1)
+        if (this.primed && last) this.toastReaction(last)
+        this.primed = true
+      }
+    } finally {
+      this.loading = false
+    }
+  }
+
+  /** Живые события и запасной опрос — на всё время работы Sonar (вызывает App). */
+  async listenGlobal() {
+    if (!isTauri || this.off) return
+    const offEvent = await listen<Record<string, unknown>>('live-event', (e) => this.onLive(e.payload))
+    // сокет переподключился — пока его не было, события могли пройти мимо
+    const offState = await listen<boolean>('live-state', (e) => {
+      if (e.payload === true) void this.load()
+    })
+    this.off = () => {
+      offEvent()
+      offState()
+    }
+    this.timer = setInterval(async () => {
+      if (!this.usable) return
+      const live = await invoke<boolean>('live_connected').catch(() => false)
+      if (!live) void this.load()
+    }, POLL_MS)
+    void this.load()
+  }
+
+  private onLive(ev: Record<string, unknown>) {
+    if (!this.usable || ev.type !== 'inbox.item' || !ev.item || typeof ev.item !== 'object') return
+    this.resetIfOtherAccount()
+    const item = ev.item as InboxItem
+    const known = this.items.some((i) => i.id === item.id)
+    this.items = mergeItems(this.items, [item])
+    if (!known && item.kind === 'reaction') this.toastReaction(item)
+  }
+
+  private toastReaction(item: InboxItem) {
+    if (settings.get('notify.reactions')) toast.show(reactionText(item), TOAST_MS)
+  }
+
+  canReactTo(username: string): boolean {
+    return canReact(this.sent.get(username), this.clock)
+  }
+
+  private markSent(username: string) {
+    const now = Date.now()
+    this.sent = new Map(this.sent).set(username, now)
+    this.clock = now
+    this.ticker ??= setInterval(() => {
+      this.clock = Date.now()
+      if ([...this.sent.values()].every((at) => canReact(at, this.clock)) && this.ticker) {
+        clearInterval(this.ticker)
+        this.ticker = null
+      }
+    }, 1000)
+  }
+
+  async react(username: string, track: Pick<Track, 'ref' | 'title' | 'artist' | 'cover_url' | 'duration_ms'>, emoji: string) {
+    if (!this.usable || !this.canReactTo(username)) return
+    this.markSent(username)
+    try {
+      await serverApi('POST', 'reactions', { to: username, ref: track.ref, emoji, track: trackCard(track) })
+    } catch (e) {
+      toast.show(errorText(e))
+    }
+  }
+
+  async suggest(username: string, name: string, track: Track) {
+    if (!this.usable) return
+    try {
+      await serverApi('POST', 'suggestions', { to: username, track: { ...trackCard(track), kind: 'track' } })
+      toast.show(t('Предложили {name}: «{title}»', { name, title: track.title }))
+    } catch (e) {
+      toast.show(errorText(e))
+    }
+  }
+
+  /** Сначала ответ серверу (карточка гаснет на всех моих устройствах), потом — в очередь. Уже отвечено (здесь или с
+   *  другого устройства) — в очередь не ставим; ошибка (например, 409 «уже ответили») — список подтягиваем заново. */
+  async answer(item: InboxItem, action: InboxAnswer) {
+    if (!item.track || item.answer || this.answering.has(item.id)) return
+    this.answering = new Set(this.answering).add(item.id)
+    try {
+      const { repeat, ...saved } = await serverApi<InboxItem>('POST', `suggestions/${encodeURIComponent(item.id)}/answer`, { action })
+      this.items = mergeItems(this.items, [saved])
+      if (action !== 'no' && !repeat) await player.addToQueue([cardTrack(item.track)], action === 'next')
+    } catch (e) {
+      toast.show(errorText(e))
+      void this.load()
+    } finally {
+      const next = new Set(this.answering)
+      next.delete(item.id)
+      this.answering = next
+    }
+  }
+}
+
+export const inbox = new Inbox()

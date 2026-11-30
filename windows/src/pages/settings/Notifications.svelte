@@ -50,6 +50,12 @@
     on={settings.get('notify.messages')}
     onchange={(v) => settings.set('notify.messages', v)}
   />
+  <Switch
+    title={t('Реакции друзей на твой трек')}
+    hint={t('Тост в Sonar, а когда Sonar закрыт — сообщение бота в Telegram.')}
+    on={settings.get('notify.reactions')}
+    onchange={(v) => settings.set('notify.reactions', v)}
+  />
 </Group>
 
 <div class="chips" role="radiogroup" aria-label={t('Уведомления')} use:indicator={{ key: filter, kind: 'pill' }}>

@@ -59,6 +59,8 @@ struct SonarApp: App {
                         await SoundCloudRelogin.shared.start()
                         // сервер: синхронизация и версия устройства — без включённого сервера ничего не делают
                         SyncService.shared.start()
+                        // реакции и предложения друзей (PACK_2 §12–§13): раз в минуту, пока Sonar на экране
+                        InboxStore.shared.startPolling()
                         await AccountStore.shared.reportLaunch()
                     }
                     await MusicCore.shared.configure(maxKbps: MusicCore.qualityKbps(settings.string("audio.quality")),
@@ -76,6 +78,7 @@ struct SonarApp: App {
                     if phase == .active { AppOpen.record(now: AppOpen.nowMs()) }
                     // синк: свои лайки — на сервер до заморозки, чужие — сразу при возврате (а не через 2 минуты)
                     if phase == .background, !offline.isOn { SyncService.shared.appWillLeave() }
+                    if phase == .background { InboxStore.shared.stopPolling() }
                     if phase == .active, !offline.isOn { SyncService.shared.appBecameActive() }
                     if phase == .active, !offline.isOn {
                         checker.checkIfStale(settings: settings)
@@ -83,6 +86,7 @@ struct SonarApp: App {
                         Task { await MusicCore.shared.refreshSoundCloudIfOld() }
                         // новинки любимых исполнителей — не чаще раза в 3 ч (notify.releases)
                         Task { await releases.checkIfStale() }
+                        InboxStore.shared.startPolling()
                     }
                 }
                 // тап по уведомлению «Новинки»: альбом — открыть, трек — сыграть

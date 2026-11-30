@@ -93,6 +93,9 @@ CORS — только сайт (`https://try-sonar.ru`, `https://www.try-sonar.r
 PublicTrack = {ref, title, artist, cover_url | null, duration_ms | null}
 ```
 
+`now_playing.ref` и `likes.tracks[].ref` (2026-12-01) нужны другу: реакция на трек (§ «Реакции и предложения») и «Микс на
+двоих» (PACK_2 §11) — клиент смешивает свои Любимые с `likes.tracks` и `top_artists` друга, сервер микс не собирает.
+
 `avatar_url` — `https://try-sonar.ru/api/public/users/<ник>/avatar?v=<отпечаток>` (2026-11-29): картинка из настройки
 `profile.avatar` (её синкают ПК и iPhone), `GET /public/users/{username}/avatar` отдаёт её байтами (`webp` / `jpeg` / `png`,
 до 400 КБ, с верным `v` — кэш на год, иначе 5 минут; не картинка, слишком большая, нет или забанен — `404`). Нет аватара —
@@ -570,6 +573,28 @@ missing, truncated}`.
 ответа — соединение мёртвое, переподключиться. ПК — `src-tauri/src/live.rs` (событие `live-event` во фронт, подписка
 всё время работы — тост и счётчик непрочитанных, `lib/dm/dm-live.svelte.ts`), iPhone — `Core/DM/DMLive.swift`; офлайн и
 выход закрывают соединение сразу; нет соединения — опрос раз в 15 с (список тредов + лента открытого).
+
+### Реакции и предложения в очередь (сервер — 2026-12-01, PACK_2 §12–§13, `server/sonar/inbox.py`, `api/inbox.py`)
+
+Только между друзьями, без блокировок в любую сторону (иначе `403 not_friends`, нет ника — `400 bad_request`). Всё живёт 7
+дней. Элемент входящих: `InboxItem = {id, kind: "reaction" | "suggestion", from: {username, display_name}, track:
+{ref, title, artist, cover_url, duration_ms?}, emoji | null, answer: "next" | "queue" | "no" | null, created_at, updated_at}`.
+
+| Метод | Путь | Тело → ответ |
+|---|---|---|
+| POST | `/reactions` | `{to, ref, emoji, track?}` → `201 InboxItem`. `emoji` — 🔥 ❤️ 😂 😮 😢 👀 (иначе `400 bad_emoji`); `ref` — трек, который у друга играет сейчас или играл ≤ 10 мин назад, и его «сейчас играет» мне видно (`privacy.now_playing`), иначе `409 not_playing`; `track` — карточка на случай, если друг успел переключить (тогда трек ищется в его `plays`); одному другу не чаще раза в 30 с — `429 too_often` |
+| POST | `/suggestions` | `{to, track: {ref, title, artist, cover_url?, duration_ms?}}` → `201 InboxItem`. Плохая карточка — `400 bad_track`; у друга `privacy.queue_add = nobody` — `403 closed`; больше 20 за сутки от одного — `429 daily_limit` |
+| POST | `/suggestions/{id}/answer` | `{action: "next" \| "queue" \| "no"}` → `InboxItem`. Только получатель; нет — `404 not_found`, другой ответ уже стоит — `409 answered` (тот же — без изменений, в ответе `repeat: true`: клиент не ставит трек в очередь второй раз), плохой — `400 bad_action` |
+| GET | `/inbox?since=` | → `{items: [InboxItem], now}` — мне, изменённые после `since` (`updated_at`, по возрастанию, до 200), от заблокированных — нет; `since` вне `0…2^62` — `400 bad_request` |
+
+Доставка — событие `inbox.item {item}` по `WS /api/live` получателю (и ему же после ответа — карточка гаснет на других его
+устройствах); без соединения клиенты опрашивают `GET /inbox` раз в 60 с (курсор — максимальный `updated_at`). Реакцию,
+когда у получателя нет живого соединения и он не опрашивал `GET /inbox` последние 90 с, бот присылает в Telegram (не чаще раза в 10 минут на пару, выключается
+`notify.reactions`); предложения бот не шлёт. Клиенты: ПК `lib/inbox-core.ts` + `lib/inbox.svelte.ts`, карточка
+`app/InboxCard.svelte`, ряд эмодзи `components/ReactRow.svelte`; iPhone `Core/Account/Inbox.swift` (`InboxCore` —
+**правила в обоих местах**, тесты `inbox-core.test.ts` / `InboxCoreTests.swift`), `Features/Friends/SuggestionCard.swift`,
+`FriendSocial.swift`. «Играть следом» / «В очередь» ставит трек в очередь получателя на его устройстве — сервер очередь не
+трогает.
 
 ### Комнаты (черновик — `docs/ROOMS.md` §3)
 

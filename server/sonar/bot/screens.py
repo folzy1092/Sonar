@@ -886,6 +886,15 @@ def dm_message(username: str, display: str, msg: dict) -> Screen:
                                   Btn("Заблокировать", None, f"dm:blk:{msg.get('id', '')}", style="danger")]])
 
 
+def reaction(item: dict) -> Screen:
+    """Реакция друга на «сейчас играет» (PACK_2 §12), когда Sonar у получателя закрыт: «@ник: 🔥 на „Название“»."""
+    who, track = item.get("from") or {}, item.get("track") or {}
+    title = track.get("title") or "трек"
+    song = f"{title} — {track['artist']}" if track.get("artist") else title
+    return Screen(html=f"{h(item.get('emoji') or '')} <b>{h(who.get('display_name') or who.get('username') or '')}</b>"
+                       f" (@{h(who.get('username') or '')}) на «{h(song[:200])}»")
+
+
 def dm_reported() -> Screen:
     return Screen(html=f"{e('ok')} Жалоба отправлена. Спасибо — посмотрим.")
 

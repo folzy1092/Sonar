@@ -234,6 +234,14 @@ async def dm_notice(ctx: Ctx, tg_id: int, username: str, display: str, msg: dict
         pass
 
 
+async def reaction_notice(ctx: Ctx, tg_id: int, item: dict) -> None:
+    """Реакция друга, а Sonar у получателя закрыт (`app.state.on_reaction`). Сбой — молча."""
+    try:
+        await ctx.shower.send(tg_id, S.reaction(item))
+    except Exception:  # noqa: BLE001
+        pass
+
+
 async def dm_button(q: CallbackQuery, ctx: Ctx):
     """«Пожаловаться» (сообщение уходит в группу поддержки) и «Заблокировать» под пушем о сообщении."""
     from .. import dm

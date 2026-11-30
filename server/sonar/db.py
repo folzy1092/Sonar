@@ -381,6 +381,19 @@ CREATE TABLE IF NOT EXISTS lyrics_translations (
   at            INTEGER NOT NULL,
   PRIMARY KEY (text_hash, lang)
 );
+-- Входящие от друзей (inbox.py, PACK_2 §12–§13): реакции на «сейчас играет» и предложения в очередь, 7 дней.
+CREATE TABLE IF NOT EXISTS inbox (
+  id          TEXT PRIMARY KEY,
+  kind        TEXT NOT NULL,              -- reaction | suggestion
+  from_id     TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  to_id       TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  body_json   TEXT NOT NULL,              -- {track, emoji?}
+  answer      TEXT,                       -- предложение: next | queue | no
+  created_at  INTEGER NOT NULL,
+  updated_at  INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS inbox_to ON inbox(to_id, updated_at);
+CREATE INDEX IF NOT EXISTS inbox_from ON inbox(from_id, kind, created_at);
 CREATE TABLE IF NOT EXISTS lyrics_translate_usage (
   user_id       TEXT NOT NULL,
   day           TEXT NOT NULL,           -- YYYY-MM-DD (UTC)

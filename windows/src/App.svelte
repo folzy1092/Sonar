@@ -35,6 +35,7 @@
   import QuickOpen from './app/QuickOpen.svelte'
   import RecapViewer from './app/RecapViewer.svelte'
   import Toast from './app/Toast.svelte'
+  import InboxCard from './app/InboxCard.svelte'
   import Tooltip from './app/Tooltip.svelte'
   import UpdatePopup from './app/UpdatePopup.svelte'
   import CrashNotice from './app/CrashNotice.svelte'
@@ -70,6 +71,7 @@
   import { offline } from './lib/offline.svelte'
   import { downloads } from './lib/downloads.svelte'
   import { dmLive } from './lib/dm/dm-live.svelte'
+  import { inbox } from './lib/inbox.svelte'
 
   const pages = {
     home: Home,
@@ -103,9 +105,12 @@
   let scroller: HTMLElement | undefined = $state()
   let island: HTMLElement | undefined = $state()
 
-  // ЛС: вошли / вышли из офлайна — свежий список тредов и счётчик непрочитанных (dm-live.svelte.ts)
+  // ЛС и входящие от друзей: вошли / вышли из офлайна — свежие треды, счётчик и предложения (dm-live, inbox)
   $effect(() => {
-    if (account.signedIn && !offline.on) untrack(() => void dmLive.load())
+    if (account.signedIn && !offline.on) untrack(() => {
+      void dmLive.load()
+      void inbox.load()
+    })
   })
 
   onMount(() => {
@@ -113,6 +118,7 @@
     offline.init()
     void account.init()
     void dmLive.listenGlobal()
+    void inbox.listenGlobal()
     downloads.init()
     player.init()
     wave.init()
@@ -296,6 +302,7 @@
 <UpdatePopup />
 <CrashNotice />
 <AuthGate />
+<InboxCard />
 <Toast />
 <BlendDebug />
 <Tooltip />

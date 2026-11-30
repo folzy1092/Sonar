@@ -6,6 +6,7 @@ struct FriendsScreen: View {
     @Environment(ChromeState.self) private var chrome
     @Environment(\.dismiss) private var dismiss
     @State private var store = FriendsStore.shared
+    @State private var inbox = InboxStore.shared
     @State private var query = ""
     @State private var found: [FriendMember] = []
     @State private var searching = false
@@ -78,6 +79,10 @@ struct FriendsScreen: View {
                         ForEach(list) { f in row(f) { EmptyView() } }
                     } else {
                         note(t("Загружаю…"))
+                    }
+                    if !inbox.suggested.isEmpty {
+                        header(t("Предложили мне"), count: 0)
+                        ForEach(inbox.suggested) { suggestion($0) }
                     }
                     if !store.outgoing.isEmpty {
                         header(t("Отправленные"), count: store.outgoing.count)
@@ -155,6 +160,44 @@ struct FriendsScreen: View {
     private func note(_ text: String) -> some View {
         Text(text).sonarFont(.small).foregroundStyle(Theme.textSecondary).fixedSize(horizontal: false, vertical: true)
     }
+
+    /// «Предложили мне» за неделю (PACK_2 §13), как ПК `FriendsPage`: ответил — подпись, нет — кнопки.
+    @ViewBuilder
+    private func suggestion(_ i: InboxItem) -> some View {
+        if let card = i.track {
+            VStack(alignment: .leading, spacing: Sp.s2) {
+                HStack(spacing: Sp.s3) {
+                    CoverImage(url: card.coverURL, cornerRadius: 8).frame(width: Ctl.m, height: Ctl.m)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("\(card.title) — \(card.artist)").sonarFont(.body, weight: .medium).lineLimit(1)
+                        Text(t("{name} предлагает", ["name": i.name])).sonarFont(.meta).foregroundStyle(Theme.textSecondary).lineLimit(1)
+                    }
+                    Spacer(minLength: 0)
+                    if let answer = i.answer {
+                        Text(Self.answerText(answer)).sonarFont(.meta).foregroundStyle(Theme.textSecondary)
+                    }
+                }
+                if i.answer == nil {
+                    HStack(spacing: Sp.s2) {
+                        pill(t("Играть следом"), primary: true) { await act({ try await inbox.answer(i, .next) }) }
+                        pill(t("В очередь")) { await act({ try await inbox.answer(i, .queue) }) }
+                        pill(t("Не надо")) { await act({ try await inbox.answer(i, .no) }) }
+                    }
+                    .padding(.leading, Ctl.m + Sp.s3)
+                    .disabled(inbox.answering.contains(i.id))
+                }
+            }
+            .foregroundStyle(Theme.text)
+        }
+    }
+
+    static func answerText(_ a: String) -> String {
+        switch a {
+        case InboxAnswer.next.rawValue: t("Играет следом")
+        case InboxAnswer.queue.rawValue: t("В очереди")
+        default: t("Не надо")
+        }
+    }
 }
 
 /// Аватар друга: картинка по адресу сервера или первая буква.
@@ -183,6 +226,7 @@ struct UserProfileScreen: View {
     let username: String
     @Environment(Router.self) private var router
     @Environment(\.dismiss) private var dismiss
+    @Environment(OfflineMode.self) private var offline
     @State private var store = FriendsStore.shared
     @State private var relation: FriendRelation?
     @State private var profile: FriendProfile?
@@ -215,6 +259,9 @@ struct UserProfileScreen: View {
                             Text(np.artist).sonarFont(.meta).foregroundStyle(Theme.textSecondary).lineLimit(1)
                         }
                     }
+                    if relation?.relation == .friend, !offline.isOn, let track = np.track {
+                        FriendReactRow(username: username, track: track)
+                    }
                 }
                 if let failed {
                     Text(failed).sonarFont(.small).foregroundStyle(Theme.textSecondary)
@@ -241,6 +288,7 @@ struct UserProfileScreen: View {
                             .foregroundStyle(Theme.text).background(Theme.raised, in: Capsule())
                     }
                     .buttonStyle(PressableStyle(scale: 0.96))
+                    if !offline.isOn { DuoMixButton(username: username, profile: profile) }
                 }
                 if let mutual = relation?.mutual, mutual > 0 {
                     Text(tn(mutual, "{n} общий друг", "{n} общих друга", "{n} общих друзей").replacingOccurrences(of: "{n}", with: "\(mutual)"))

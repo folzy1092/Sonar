@@ -348,6 +348,8 @@ final class DMStore {
         }
     }
 
+    private struct InboxEvent: Decodable { var item: InboxItem }
+
     private func handle(_ data: Data) {
         guard let ev = try? JSONDecoder().decode(LiveEvent.self, from: data) else { return }
         switch ev.type {
@@ -360,6 +362,10 @@ final class DMStore {
         case "dm.read":
             guard let id = ev.threadID, ev.user != me, let at = ev.at else { return }
             threads = threads.map { var th = $0; if th.id == id { th.peerReadAt = max(th.peerReadAt, at) }; return th }
+        case "inbox.item":
+            // Реакции и предложения друзей едут по тому же сокету (PACK_2 §12–§13).
+            guard let ev = try? JSONDecoder().decode(InboxEvent.self, from: data) else { return }
+            InboxStore.shared.receive(ev.item)
         default:
             break
         }

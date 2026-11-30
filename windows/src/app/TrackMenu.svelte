@@ -29,10 +29,12 @@
   import { isChosen, sourceChoices, sourceName, sourceValue, type SourceChoice } from '../lib/track-source'
   import type { TrackSources } from '../lib/api'
   import { saveArtistAvatar, saveCover, trackCoverName } from '../lib/cover-save'
+  import { friends } from '../lib/friends.svelte'
+  import { inbox } from '../lib/inbox.svelte'
 
   const W = 280
   let el: HTMLElement | undefined = $state()
-  let view = $state<'main' | 'playlists' | 'share' | 'source'>('main')
+  let view = $state<'main' | 'playlists' | 'share' | 'source' | 'suggest'>('main')
   /** «Играть из»: где трек есть (null — ещё ищем) и для какого трека. */
   let sources = $state<TrackSources | null>(null)
   let sourcesFor = $state<string | null>(null)
@@ -272,6 +274,14 @@
           <Icon name="chevronRight" size={15} />
         </button>
       {/if}
+      {#if inbox.usable && !isLocalRef(target.track.ref)}
+        <!-- «Предложить в очередь» (docs/PACK_2.md §13): только друзьям и только с сервером -->
+        <button class="item" role="menuitem" onclick={() => ((view = 'suggest'), friends.list === null && void friends.refresh())}>
+          <Icon name="queue" size={17} />
+          <span>{t('Предложить другу')}</span>
+          <Icon name="chevronRight" size={15} />
+        </button>
+      {/if}
       {#if target.track.url}
         {@const url = target.track.url}
         {@const name = byId(serviceOf(target.track.ref))?.name ?? ''}
@@ -301,6 +311,23 @@
           </button>
         {/each}
       {/if}
+    {:else if view === 'suggest'}
+      {@const tr = target.track}
+      <button class="item back" onclick={() => (view = 'main')}>
+        <Icon name="chevronLeft" size={17} />
+        <span>{t('Предложить другу')}</span>
+      </button>
+      <div class="lists">
+        {#if friends.list === null}
+          <p class="none">{t('Загружаю…')}</p>
+        {:else}
+          {#each friends.list as f (f.username)}
+            {@render item('user', f.display_name || '@' + f.username, () => inbox.suggest(f.username, f.display_name || '@' + f.username, tr))}
+          {:else}
+            <p class="none">{t('Друзей пока нет')}</p>
+          {/each}
+        {/if}
+      </div>
     {:else if view === 'share'}
       {@const tr = target.track}
       <button class="item back" onclick={() => (view = 'main')}>

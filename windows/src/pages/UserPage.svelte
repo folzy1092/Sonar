@@ -16,6 +16,14 @@
   import { confirm } from '../lib/confirm.svelte'
   import { dmLive } from '../lib/dm/dm-live.svelte'
   import { t, tn } from '../lib/i18n.svelte'
+  import ReactRow from '../components/ReactRow.svelte'
+  import { duoMix, type DuoTrack } from '../lib/duo-mix'
+  import { cardTrack } from '../lib/inbox-core'
+  import { api } from '../lib/api'
+  import { mapApi, relatedLookup } from '../lib/artist-map/api'
+  import { artistTaste } from '../lib/artist-prefs.svelte'
+  import { prefList } from '../lib/artist-prefs-core'
+  import { player } from '../player/player.svelte'
 
   const username = $derived(router.param ?? '')
   let profile = $state<ReturnType<typeof fromServerProfile> | null>(null)
@@ -82,6 +90,45 @@
     }
   }
 
+  /** Сколько исполнителей с каждой стороны спрашиваем у карты — каждый запрос идёт в Rust. */
+  const DUO_NAMES = 12
+  const DUO_EXTRA = 40
+  let mixing = $state(false)
+
+  const duoTrack = (x: DuoTrack): DuoTrack => ({ ref: x.ref, title: x.title, artist: x.artist, cover_url: x.cover_url, duration_ms: x.duration_ms ?? 0 })
+  const today = () => {
+    const d = new Date()
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+  }
+  const topNames = (names: string[]) => [...new Set(names.filter(Boolean))].slice(0, DUO_NAMES)
+
+  /** «Микс на двоих» (docs/PACK_2.md §11): мои Любимые + что друг открыл в профиле + соседи по карте исполнителей. */
+  async function duo() {
+    if (!profile || mixing) return
+    mixing = true
+    try {
+      const mine = (await api.favorites()).map(duoTrack)
+      const theirs = profile.likes.tracks.map(duoTrack)
+      const theirArtists = profile.top_artists.map((a) => a.name)
+      const names = [...topNames(mine.map((x) => x.artist)), ...topNames([...theirArtists, ...theirs.map((x) => x.artist)])]
+      const lookup = await relatedLookup(names)
+      const near = Object.fromEntries(names.map((n) => [n, lookup(n)]))
+      const neighbors = [...new Set(Object.values(near).flat())]
+      const extra = neighbors.length ? (await mapApi.clusterTracks(neighbors, DUO_EXTRA).catch(() => [])).map(duoTrack) : []
+      const never = prefList(artistTaste.prefs).filter((p) => p.level === 'never').map((p) => p.name)
+      const mix = duoMix({ day: today(), me: account.user?.username ?? '', friend: username, mine, theirs, theirArtists, near, extra, never })
+      if (!mix.length) {
+        toast.show(t('Пока не из чего собрать — лайкни что-нибудь'))
+        return
+      }
+      void player.playList(mix.map(cardTrack), 0, `duo:${username}`, t('Микс на двоих'))
+    } catch (e) {
+      toast.show(errorText(e))
+    } finally {
+      mixing = false
+    }
+  }
+
   async function block() {
     if (busy) return
     const ok = await confirm.ask({
@@ -113,6 +160,9 @@
       {#if relation?.relation === 'friend'}
         <button class="pill" onclick={write}><Icon name="share" size={16} />{t('Написать')}</button>
       {/if}
+      {#if relation?.relation === 'friend' && !offline.on}
+        <button class="pill" disabled={mixing} onclick={duo}><Icon name="shuffle" size={16} />{t('Микс на двоих')}</button>
+      {/if}
       {#if relation?.mutual}
         <span class="mutual">{tn(relation.mutual, ['{n} общий друг', '{n} общих друга', '{n} общих друзей']).replace('{n}', String(relation.mutual))}</span>
       {/if}
@@ -120,6 +170,9 @@
         <button class="ghost" onclick={block}>{t('Заблокировать')}</button>
       {/if}
     </div>
+    {#if relation?.relation === 'friend' && profile.now_playing && !offline.on}
+      <ReactRow {username} track={profile.now_playing} />
+    {/if}
     <ProfileView {profile} loading={false} {taste} />
     {#if profile.friends?.users.length}
       <section class="friends">

@@ -287,19 +287,40 @@ enum CollabClient {
 
 /// Нужное iPhone из `PublicProfile` (API.md §1): шапка, что играет, друзья.
 struct FriendProfile: Decodable, Sendable {
-    struct Now: Decodable, Sendable { var title: String; var artist: String; var coverURL: String?
-        enum CodingKeys: String, CodingKey { case title, artist; case coverURL = "cover_url" } }
+    struct Now: Decodable, Sendable {
+        var ref: String?
+        var title: String
+        var artist: String
+        var coverURL: String?
+        var durationMs: Int?
+        enum CodingKeys: String, CodingKey {
+            case ref, title, artist
+            case coverURL = "cover_url"
+            case durationMs = "duration_ms"
+        }
+        /// Трек для реакции (PACK_2 §12) — только если сервер отдал ref.
+        var track: Track? {
+            guard let ref, !ref.isEmpty else { return nil }
+            return InboxCard(ref: ref, title: title, artist: artist, coverURL: coverURL, durationMs: durationMs).track
+        }
+    }
     struct Friends: Decodable, Sendable { var count: Int; var users: [FriendMember] }
+    struct TopArtist: Decodable, Sendable { var name: String }
+    /// Лайки — `InboxCard`: `duration_ms` у сервера бывает `null`.
+    struct Likes: Decodable, Sendable { var tracks: [InboxCard]? }
     var username: String
     var displayName: String
     var avatarURL: String?
     var nowPlaying: Now?
     var friends: Friends?
+    var topArtists: [TopArtist]?
+    var likes: Likes?
 
     enum CodingKeys: String, CodingKey {
-        case username, friends
+        case username, friends, likes
         case displayName = "display_name"
         case avatarURL = "avatar_url"
         case nowPlaying = "now_playing"
+        case topArtists = "top_artists"
     }
 }
