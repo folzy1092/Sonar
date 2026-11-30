@@ -18,7 +18,9 @@ def fresh_limits(monkeypatch):
 
 @pytest.fixture
 def client(con, tmp_path):
-    return TestClient(create_app(con, Settings(data_dir=tmp_path)), base_url="http://testserver")
+    # один цикл событий на весь тест: без `with` у каждого запроса свой цикл, и фоновые задачи (пуш ботом) пропадают
+    with TestClient(create_app(con, Settings(data_dir=tmp_path)), base_url="http://testserver") as c:
+        yield c
 
 
 def h(tok):
@@ -33,6 +35,15 @@ def tok(client):
     rid = client.post("/api/friends/requests", headers=h(out["mira"]), json={"username": "kostya"}).json()["request_id"]
     client.post(f"/api/friends/requests/{rid}/accept", headers=h(out["kostya"]))
     return out
+
+
+def settle(client, done, tries=50):
+    """Пуш ботом и живые события уходят фоновой задачей (api/dm.py `_keep`) — дать циклу TestClient их выполнить."""
+    import time
+    for _ in range(tries):
+        if done():
+            return
+        time.sleep(0.02)
 
 
 def thread(client, tok, a="mira", b="kostya"):
@@ -134,6 +145,7 @@ def test_push_by_bot_when_offline(client, con, tok):
     tid = thread(client, tok)
     send(client, tok, "mira", tid, text="эй")
     send(client, tok, "mira", tid, text="эй2")   # второй — не чаще раза в 10 минут
+    settle(client, lambda: calls)
     assert calls == [(77, "mira", "эй")]
 
 
@@ -200,4 +212,5 @@ def test_bot_push_respects_notify_setting(client, con, tok):
     uid = con.execute("SELECT id FROM users WHERE username = 'kostya'").fetchone()["id"]
     con.execute("INSERT INTO sync_rows (user_id, type, key, value_json, rev, client_ts) VALUES (?, 'setting', 'notify.messages', 'false', 1, 0)", (uid,))
     send(client, tok, "mira", thread(client, tok), text="тихо")
+    settle(client, lambda: calls, tries=10)
     assert calls == []
