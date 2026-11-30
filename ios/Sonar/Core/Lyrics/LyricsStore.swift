@@ -25,6 +25,12 @@ final class LyricsStore {
     private(set) var translationLanguage: String?
     /// Сообщение о переводе для тоста: «Текст уже на этом языке», «Перевод не удался — попробуй позже».
     var translationMessage: String?
+    /// id строки → транслитерация (только с сервера Sonar, PACK_2 §3: CJK, хангыль, арабский, кириллица не для ru/uk).
+    private(set) var transliteration: [Int: String] = [:]
+    /// Показывать транслитерацию под строкой (меню текста → «Транслитерация»).
+    var translitOn = false
+    /// Транслитерация, которую сейчас рисует экран текста.
+    var shownTransliteration: [Int: String] { translitOn ? transliteration : [:] }
 
     /// Аннотации Genius: id строки → пояснение. Грузятся в фоне после текста; нет на Genius — пусто.
     private(set) var notes: [Int: LyricsAnnotation] = [:]
@@ -49,6 +55,10 @@ final class LyricsStore {
     @ObservationIgnored private var ownChecked: [String: Date] = [:]
     @ObservationIgnored private var notesCache: [String: [LyricsAnnotation]] = [:]
     @ObservationIgnored private var translationCache: [String: [Int: String]] = [:]
+    @ObservationIgnored private var translitCache: [String: [Int: String]] = [:]
+    @ObservationIgnored private let translateFiles = LyricsTranslateCache()
+    /// Сервер ответил «перевод выключен» (нет ключа Groq) — до перезапуска переводит прежний путь.
+    @ObservationIgnored private var serverTranslateOff = false
     /// Растёт при каждой смене трека — устаревшие ответы не применяются.
     @ObservationIgnored private var generation = 0
 
@@ -103,6 +113,7 @@ final class LyricsStore {
         failed = nil
         notes = [:]
         translation = [:]
+        transliteration = [:]
     }
 
     private func show(_ track: Track, refresh: Bool) async {
@@ -113,6 +124,7 @@ final class LyricsStore {
         lyrics = nil
         failed = nil
         notes = [:]
+        transliteration = [:]
         translation = [:]
         loading = true
         let found: Lyrics?
@@ -271,11 +283,27 @@ final class LyricsStore {
         let key = "\(ref)|\(language)"
         if let hit = translationCache[key] {
             translation = hit
+            transliteration = translitCache[key] ?? [:]
             return
         }
         let token = generation
         translating = true
         defer { if token == generation { translating = false } }
+        // сначала сервер Sonar (перевод + транслитерация), не вышло — прежний путь
+        if let own = await fromServer(ref: ref, language: language, lines: lyrics.lines) {
+            guard token == generation, translationLanguage == language else { return }
+            if own.same {
+                translation = [:]
+                transliteration = [:]
+                if !quiet { translationMessage = "Текст уже на этом языке" }
+                return
+            }
+            translationCache[key] = own.tr
+            translitCache[key] = own.translit
+            translation = own.tr
+            transliteration = own.translit
+            return
+        }
         do {
             let result = try await provider.translate(lyrics.lines.map(\.text), to: language)
             guard token == generation, translationLanguage == language else { return }
@@ -298,10 +326,38 @@ final class LyricsStore {
         }
     }
 
+    /// Перевод с сервера: из файла на телефоне или запросом (вход обязателен). nil — сервер недоступен.
+    private func fromServer(ref: String, language: String, lines: [LyricLine]) async
+        -> (same: Bool, tr: [Int: String], translit: [Int: String])? {
+        let (sent, at) = LyricsTranslate.compact(lines.map(\.text))
+        guard !sent.isEmpty, !serverTranslateOff else { return nil }
+        var result = translateFiles.load(ref, language, count: sent.count)
+        if result == nil, let creds = LyricsServer.credentials() {
+            do {
+                let r = try await LyricsTranslate.request(base: creds.base, token: creds.token, ref: ref, lang: language, lines: sent)
+                translateFiles.save(r, ref, language)
+                result = r
+            } catch {
+                if (error as? ServiceError)?.message == "translate_off" { serverTranslateOff = true }
+            }
+        }
+        guard let result else { return nil }
+        if result.same { return (true, [:], [:]) }
+        guard let spread = LyricsTranslate.expand(result, at: at, total: lines.count) else { return nil }
+        var tr: [Int: String] = [:]
+        var tl: [Int: String] = [:]
+        for (i, line) in lines.enumerated() {
+            if !spread.tr[i].isEmpty { tr[line.id] = spread.tr[i] }
+            if let t = spread.translit[i] { tl[line.id] = t }
+        }
+        return (false, tr, tl)
+    }
+
     /// Выключить перевод (и для следующих треков).
     func clearTranslation() {
         translationLanguage = nil
         translation = [:]
+        transliteration = [:]
         translationMessage = nil
     }
 

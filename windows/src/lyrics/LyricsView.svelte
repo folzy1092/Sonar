@@ -344,6 +344,7 @@
           {:else}
             <span class="t">{line.text}</span>
           {/if}
+          {#if lyrics.translitOn && line.text && lyrics.transliteration?.[i]}<span class="tr tl" transition:fade={{ duration: 220 }}>{lyrics.transliteration[i]}</span>{/if}
           {#if lyrics.translateOn && line.text && lyrics.translation?.[i]}<span class="tr" transition:fade={{ duration: 220 }}>{lyrics.translation[i]}</span>{/if}
           {#if lyrics.notes.has(i)}<sup class="note-mark" class:on={noteOpen === i} aria-label={t('Есть аннотация Genius')}>”</sup>{/if}
         </button>
@@ -372,7 +373,7 @@
     {:else}
       <div class="plain selectable">
         {#each lines as line, i (i)}
-          {#if line.text}<p class:bg={line.isBackground}>{line.text}{#if lyrics.translateOn && lyrics.translation?.[i]}<span class="tr">{lyrics.translation[i]}</span>{/if}</p>{:else}<p class="gap"></p>{/if}
+          {#if line.text}<p class:bg={line.isBackground}>{line.text}{#if lyrics.translitOn && lyrics.transliteration?.[i]}<span class="tr tl">{lyrics.transliteration[i]}</span>{/if}{#if lyrics.translateOn && lyrics.translation?.[i]}<span class="tr">{lyrics.translation[i]}</span>{/if}</p>{:else}<p class="gap"></p>{/if}
         {/each}
         {#if data?.source === 'genius'}<p class="src">{t('Текст: Genius')}</p>{/if}
       </div>
@@ -414,6 +415,11 @@
     letter-spacing: 0;
     line-height: 1.3;
     opacity: 0.62;
+  }
+  /* транслитерация — как читается оригинал: курсивом, ближе к строке */
+  .tr.tl {
+    font-style: italic;
+    opacity: 0.5;
   }
   .line {
     display: block;

@@ -1,14 +1,14 @@
 """Тексты (API.md «Тексты», PACK_1 §5): свой текст на трек, промахи клиентов, правила разбора перезаливов.
 
 Клиент спрашивает `GET /lyrics/<ref>` до lrclib → Genius: есть свой текст (для него или общий) — берёт его, `404` —
-ищет как обычно. Промахи — `POST /lyrics/misses` (без пользователя в базе). Правила — `GET /lyrics/rules`
+ищет как обычно. Промахи — `POST /lyrics/misses` (без пользователя в базе). Перевод строк — `POST /lyrics/translate` (`lyrics_translate.py`). Правила — `GET /lyrics/rules`
 (формат `updates/lyrics-rules.json`; файл у клиентов — запасной).
 """
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, Request, Response
 
-from .. import lyrics
+from .. import llm, lyrics, lyrics_translate
 from ..events import Device
 from .deps import device
 from .errors import ApiError
@@ -34,6 +34,32 @@ async def lyrics_misses(request: Request, dev: Device = Depends(device)):
     if len(items) > lyrics.MISSES_MAX:
         raise ApiError(400, "too_many", f"Не больше {lyrics.MISSES_MAX} за раз")
     return {"accepted": lyrics.add_misses(request.app.state.con, items)}
+
+
+@router.post("/lyrics/translate")
+async def lyrics_translate_lines(request: Request, dev: Device = Depends(device)):
+    """Перевод и транслитерация строк (PACK_2 §3). Ключа Groq нет — 503 `translate_off` (клиент прячет кнопку)."""
+    if not llm.key():
+        raise ApiError(503, "translate_off", "Перевод на сервере выключен")
+    if int(request.headers.get("content-length") or 0) > 128 * 1024:
+        raise ApiError(413, "too_large", "Слишком большое тело")
+    try:
+        body = await request.json()
+    except ValueError:
+        raise ApiError(400, "bad_json", "Тело — JSON") from None
+    if not isinstance(body, dict):
+        raise ApiError(400, "bad_json", "Тело — объект")
+    try:
+        return await lyrics_translate.translate(request.app.state.con, dev.user_id, body.get("lines"), str(body.get("lang") or ""),
+                                                chat=getattr(request.app.state, "translate_chat", None))
+    except lyrics_translate.TranslateError as err:
+        raise ApiError(400, "bad_translate", str(err)) from None
+    except lyrics_translate.TranslateLimit:
+        raise ApiError(429, "translate_limit", f"Новых переводов на сегодня больше нет — до {lyrics_translate.DAILY_NEW} в сутки") from None
+    except llm.LlmOff:
+        raise ApiError(503, "translate_off", "Перевод на сервере выключен") from None
+    except llm.LlmError as err:
+        raise ApiError(502, "translate_failed", f"Перевод не удался: {err}") from None
 
 
 @router.get("/lyrics/{ref}")

@@ -146,6 +146,13 @@ struct LyricsView: View {
             .tracking(m.letterSpacing * look.size.points)
             .multilineTextAlignment(.leading)
             .fixedSize(horizontal: false, vertical: true)
+            // транслитерация с сервера Sonar (PACK_2 §3) — как читается строка, под ней перевод
+            if let spelled = LyricsStore.shared.shownTransliteration[line.id], !spelled.isEmpty {
+                Text(spelled)
+                    .font(.system(size: look.size.points * 0.5, weight: .medium).italic())
+                    .foregroundStyle(Color.white.opacity(0.6))
+                    .transition(.opacity)
+            }
             if let translated = translation[line.id], !translated.isEmpty {
                 Text(translated)
                     .font(.system(size: look.size.points * 0.55, weight: .semibold))

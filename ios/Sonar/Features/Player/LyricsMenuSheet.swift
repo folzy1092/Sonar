@@ -71,6 +71,24 @@ struct LyricsMenuSheet: View {
             .buttonStyle(PressableStyle(scale: 0.97))
             .padding(.top, 26)
 
+            if !store.transliteration.isEmpty {
+                Button {
+                    store.translitOn.toggle()
+                } label: {
+                    Text(t(store.translitOn ? "Без транслитерации" : "Транслитерация"))
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(store.translitOn ? Theme.accentInk : Theme.text)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 44)
+                        .background(store.translitOn ? AnyShapeStyle(Theme.text) : AnyShapeStyle(Color.clear), in: Capsule())
+                        .overlay(Capsule().strokeBorder(Theme.text.opacity(0.18), lineWidth: 1.2))
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(PressableStyle(scale: 0.97))
+                .padding(.top, 10)
+                .transition(.opacity.combined(with: .move(edge: .top)))
+            }
+
             Button {
                 Task { await store.reload(for: track) }
             } label: {
@@ -95,6 +113,8 @@ struct LyricsMenuSheet: View {
         .padding(.top, 30)
         .animation(Motion.spring, value: look)
         .animation(Motion.spring, value: store.translationLanguage == nil)
+        .animation(Motion.spring, value: store.transliteration.isEmpty)
+        .animation(Motion.spring, value: store.translitOn)
     }
 
     /// По словам / По строкам; без пословного времени «По словам» приглушено (закраска — по длительности строки).
