@@ -14,6 +14,7 @@ struct AudioSettingsView: View {
     @Environment(PlaybackEngine.self) private var engine
     @State private var picker: Pick?
     @State private var showEqualizer = false
+    @State private var showHeadphones = false
 
     private var quality: AudioQuality { .current(settings) }
 
@@ -96,6 +97,8 @@ struct AudioSettingsView: View {
             PlayerCard(title: "Звук") {
                 PlayerPickRow(title: "Эквалайзер", value: equalizerSummary, icon: .sliders) { showEqualizer = true }
                 PlayerRowDivider()
+                PlayerPickRow(title: t("Наушники"), value: headphonesSummary, icon: .headphone) { showHeadphones = true }
+                PlayerRowDivider()
                 PlayerPickRow(title: "После звонка и Siri", value: InterruptionMode.current(settings).title,
                               icon: InterruptionMode.current(settings).icon) { picker = .interruption }
             }
@@ -113,6 +116,13 @@ struct AudioSettingsView: View {
                         items: InterruptionMode.allCases.map { ChoiceItem(id: $0.rawValue, icon: $0.icon, title: $0.title, subtitle: $0.subtitle) },
                         selected: InterruptionMode.current(settings).rawValue) { InterruptionMode.from($0).save(settings) }
         }
+        .sheet(isPresented: $showHeadphones) {
+            HeadphonesSheet()
+                .presentationDetents([.large])
+                .presentationDragIndicator(.visible)
+                .presentationCornerRadius(30)
+                .presentationBackground(Theme.background)
+        }
         .sheet(isPresented: $showEqualizer) {
             EqualizerSheet()
                 .presentationDetents([.large])
@@ -120,6 +130,12 @@ struct AudioSettingsView: View {
                 .presentationCornerRadius(30)
                 .presentationBackground(Theme.background)
         }
+    }
+
+    /// Модель наушников с коррекцией AutoEq или «Не выбраны» (`HeadphoneEQ`).
+    private var headphonesSummary: String {
+        guard let p = HeadphoneEQ.stored(settings.string(HeadphoneEQ.key)) else { return t("Не выбраны") }
+        return settings.bool(HeadphoneEQ.onKey) ? p.name : t("{name} · выключена", ["name": p.name])
     }
 
     private var transitionsFooter: String {

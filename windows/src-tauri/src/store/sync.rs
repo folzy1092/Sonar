@@ -37,6 +37,9 @@ const LOCAL_SETTINGS: &[&str] = &[
   "player.speed_mode",
   "player.tempo",
   "audio.space",
+  // наушники у ПК и телефона обычно разные — коррекция AutoEq своя на каждом (PACK_2 §2)
+  "audio.headphones",
+  "audio.headphones_on",
   "obs.token",
   "lyrics.view",
   // память колокольчика «Новинки»: у каждого устройства своя лента и свои тосты
@@ -619,6 +622,7 @@ mod unpushed_tests {
     let s = Store::memory().unwrap();
     s.set_setting("player.volume", &serde_json::json!(0.4)).unwrap();
     assert!(!setting_syncs("player.volume"), "громкость — локальная настройка");
+    assert!(!setting_syncs("audio.headphones") && !setting_syncs("audio.headphones_on"), "наушники у каждого устройства свои");
     assert!(!s.has_unpushed().unwrap(), "локальная настройка на сервер не уходит — слать нечего");
     // состояние плеера пишется раз в 30 с, пока играет, и тоже поднимает общий счётчик — это не повод для обмена
     let st = crate::store::PlayerState {

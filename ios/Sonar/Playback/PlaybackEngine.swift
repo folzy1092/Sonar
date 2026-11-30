@@ -1278,6 +1278,7 @@ final class PlaybackEngine {
         AudioTap.params.update(gains: trackEq ?? Equalizer.parse(settings.string(Equalizer.gainsKey)),
                                eqEnabled: settings.bool(Equalizer.enabledKey),
                                normalize: settings.bool("audio.normalize"))
+        AudioTap.params.updateHeadphones(HeadphoneEQ.stored(settings.string(HeadphoneEQ.key)), on: settings.bool(HeadphoneEQ.onKey))
         let wasCrossfade = crossfade
         let wasNormalize = normalize
         crossfade = Double(PlayerPrefs.crossfade(settings))

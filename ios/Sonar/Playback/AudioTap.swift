@@ -87,6 +87,9 @@ final class AudioTapParams: Sendable {
         var reverb = 0.0
         /// Пространство 0…16 (0 — выключено, `Space.swift`).
         var space = 0
+        /// Коррекция наушников AutoEq (`HeadphoneEQ`), до своего эквалайзера; nil или выключена — без неё.
+        var headphone: HeadphoneProfile?
+        var headphoneOn = false
         var version = 0
     }
 
@@ -108,6 +111,16 @@ final class AudioTapParams: Sendable {
             values.pitchRatio = pitchRatio
             values.reverb = reverb
             values.space = space
+            values.version &+= 1
+        }
+    }
+
+    /// Коррекция наушников: профиль из настройки и включена ли (удержание «без коррекции» — выключена).
+    func updateHeadphones(_ profile: HeadphoneProfile?, on: Bool) {
+        lock.withLock { values in
+            guard values.headphone != profile || values.headphoneOn != on else { return }
+            values.headphone = profile
+            values.headphoneOn = on
             values.version &+= 1
         }
     }
@@ -143,6 +156,13 @@ private final class TapContext: @unchecked Sendable {
     private var reverbs: [Reverb] = []
     /// Пространство — на пару каналов 0 и 1 (моно — без него).
     private var spatializer: Spatializer?
+    /// Коррекция наушников: предусиление и до `HeadphoneEQ.maxFilters` полос (свои память и коэффициенты).
+    private static let hpBands = HeadphoneEQ.maxFilters
+    private var hpOn = false
+    private var hpCount = 0
+    private var hpGain: Float = 1
+    private let hpCoefficients = UnsafeMutablePointer<FloatBiquad>.allocate(capacity: TapContext.hpBands)
+    private let hpStates = UnsafeMutablePointer<BiquadState>.allocate(capacity: TapContext.hpBands * TapContext.maxChannels)
     private let coefficients = UnsafeMutablePointer<FloatBiquad>.allocate(capacity: TapContext.bands)
     private let active = UnsafeMutablePointer<Bool>.allocate(capacity: TapContext.bands)
     private let states = UnsafeMutablePointer<BiquadState>.allocate(capacity: TapContext.bands * TapContext.maxChannels)
@@ -154,9 +174,13 @@ private final class TapContext: @unchecked Sendable {
         coefficients.initialize(repeating: FloatBiquad(.identity), count: Self.bands)
         active.initialize(repeating: false, count: Self.bands)
         states.initialize(repeating: BiquadState(), count: Self.bands * Self.maxChannels)
+        hpCoefficients.initialize(repeating: FloatBiquad(.identity), count: Self.hpBands)
+        hpStates.initialize(repeating: BiquadState(), count: Self.hpBands * Self.maxChannels)
     }
 
     deinit {
+        hpCoefficients.deallocate()
+        hpStates.deallocate()
         coefficients.deallocate()
         active.deallocate()
         states.deallocate()
@@ -172,6 +196,7 @@ private final class TapContext: @unchecked Sendable {
         ready = isFloat && channels > 0 && channels <= Self.maxChannels
         version = -1
         states.update(repeating: BiquadState(), count: Self.bands * Self.maxChannels)
+        hpStates.update(repeating: BiquadState(), count: Self.hpBands * Self.maxChannels)
         let count = ready ? channels : 0
         shifters = (0 ..< count).map { _ in PitchShifter() }
         reverbs = (0 ..< count).map { Reverb(sampleRate: sampleRate, channel: $0) }
@@ -198,6 +223,15 @@ private final class TapContext: @unchecked Sendable {
         reverbOn = wantReverb
         reverbAmount = Float(min(1, values.reverb))
         spatializer?.set(on: values.space > 0, params: SpaceParams.of(values.space))
+        // коррекция наушников: только что включилась или сменилась модель — память полос с нуля
+        let hp = values.headphoneOn ? values.headphone : nil
+        let hpFilters = hp.map { HeadphoneEQ.biquads($0, sampleRate: sampleRate) } ?? []
+        let wasHp = hpOn
+        hpOn = !hpFilters.isEmpty
+        hpCount = min(hpFilters.count, Self.hpBands)
+        hpGain = hp.map { Float(HeadphoneEQ.preampGain($0)) } ?? 1
+        for i in 0 ..< hpCount { hpCoefficients[i] = FloatBiquad(hpFilters[i]) }
+        if hpOn, !wasHp { hpStates.update(repeating: BiquadState(), count: Self.hpBands * Self.maxChannels) }
         eqOn = values.eqEnabled && !Equalizer.isFlat(values.gains)
         let filters = Equalizer.filters(values.gains, sampleRate: sampleRate)
         for band in 0 ..< Self.bands {
@@ -219,7 +253,7 @@ private final class TapContext: @unchecked Sendable {
                                     frames: frames) == true
         let levelerBusy = normalize || abs(leveler.gain - 1) > 0.001
         let space = spatializer.flatMap { $0.idle ? nil : $0 }
-        let effectsOn = pitchOn || reverbOn || blending || space != nil
+        let effectsOn = pitchOn || reverbOn || blending || space != nil || hpOn
         guard eqOn || effectsOn || levelerBusy else { return }
         let buffers = UnsafeMutableAudioBufferListPointer(list)
         var sum: Double = 0
@@ -233,6 +267,9 @@ private final class TapContext: @unchecked Sendable {
             let length = min(frames, Int(buffer.mDataByteSize) / (MemoryLayout<Float>.size * stride))
             for c in 0 ..< stride where channelBase + c < Self.maxChannels {
                 let state = states + (channelBase + c) * Self.bands
+                let hpState = hpStates + (channelBase + c) * Self.hpBands
+                let hpN = hpOn ? hpCount : 0
+                let hpPre = hpGain
                 let channel = channelBase + c
                 let shifter = pitchOn && channel < shifters.count ? shifters[channel] : nil
                 let reverb = reverbOn && channel < reverbs.count ? reverbs[channel] : nil
@@ -243,6 +280,11 @@ private final class TapContext: @unchecked Sendable {
                 for frame in 0 ..< length {
                     var x = data[i]
                     if let deck { x = deck.process(x, channel: channel, frame: frame) }
+                    // 0. коррекция наушников — до своего эквалайзера (PACK_2 §2)
+                    if hpN > 0 {
+                        x *= hpPre
+                        for band in 0 ..< hpN { x = hpState[band].process(x, hpCoefficients[band]) }
+                    }
                     if eqOn {
                         for band in 0 ..< Self.bands where active[band] {
                             x = state[band].process(x, coefficients[band])

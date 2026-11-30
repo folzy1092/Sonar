@@ -1,0 +1,95 @@
+{
+  "about": "Общий пример коррекции наушников (docs/PACK_2.md §2): отклик в дБ при 48 кГц; читают headphones.test.ts (ПК) и HeadphoneEQTests.swift (iPhone). Профиль — oratory1990 / Sennheiser HD 650 из AutoEq.",
+  "sample_rate": 48000,
+  "profile": {
+    "id": "6c5e0a1d2f3b",
+    "name": "Sennheiser HD 650",
+    "source": "oratory1990",
+    "form": "over-ear",
+    "preamp_db": -6.1,
+    "filters": [
+      {
+        "type": "LSC",
+        "fc": 105,
+        "q": 0.7,
+        "gain_db": 6.4
+      },
+      {
+        "type": "PK",
+        "fc": 8800,
+        "q": 1.42,
+        "gain_db": 5.1
+      },
+      {
+        "type": "PK",
+        "fc": 118,
+        "q": 0.5,
+        "gain_db": -3.1
+      },
+      {
+        "type": "PK",
+        "fc": 37,
+        "q": 3.96,
+        "gain_db": 0.7
+      },
+      {
+        "type": "PK",
+        "fc": 3169,
+        "q": 3.89,
+        "gain_db": -1.7
+      },
+      {
+        "type": "HSC",
+        "fc": 10000,
+        "q": 0.7,
+        "gain_db": -2.1
+      },
+      {
+        "type": "PK",
+        "fc": 1227,
+        "q": 2.53,
+        "gain_db": -1.2
+      },
+      {
+        "type": "PK",
+        "fc": 2055,
+        "q": 3.23,
+        "gain_db": 1.2
+      },
+      {
+        "type": "PK",
+        "fc": 587,
+        "q": 1.19,
+        "gain_db": 0.4
+      },
+      {
+        "type": "PK",
+        "fc": 5332,
+        "q": 5.75,
+        "gain_db": -1.1
+      }
+    ]
+  },
+  "freqs": [
+    20,
+    50,
+    105,
+    250,
+    1000,
+    3169,
+    8800,
+    12000,
+    18000
+  ],
+  "expected_db": [
+    -0.025,
+    -1.533,
+    -5.942,
+    -7.676,
+    -6.641,
+    -7.43,
+    -1.748,
+    -5.69,
+    -7.966
+  ]
+}
