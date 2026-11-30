@@ -50,7 +50,9 @@ def _publish(request: Request, thread_id: str, event: dict, sender: str | None =
         if uid == sender or hub.online(uid):
             continue
         key = (thread_id, uid)
-        if time.monotonic() - _pushed.get(key, 0) < PUSH_GAP_S:
+        last = _pushed.get(key)
+        # не `get(key, 0)`: monotonic считается от загрузки машины, на свежем контейнере он меньше PUSH_GAP_S
+        if last is not None and time.monotonic() - last < PUSH_GAP_S:
             continue
         to = F.user_row(con, uid)
         if to is None or not to["tg_id"] or me is None or F.setting(con, uid, "notify.messages", True) is False:
