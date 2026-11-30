@@ -19,6 +19,8 @@ import Foundation
 /// Настроение Sonar Mix — долгое нажатие на поле точек Главной. Хранится в настройке `wave.mode`.
 enum WaveMode: String, CaseIterable, Sendable, Identifiable {
     case own, fun, calm, sad, hard, night, sleep, popular, focus
+    /// «Свежее» (docs/PACK_2.md §4): релизы за 30 дней, которых нет в прослушиваниях, — отбор по дате, не словарь.
+    case fresh
 
     var id: String { rawValue }
 
@@ -37,6 +39,7 @@ enum WaveMode: String, CaseIterable, Sendable, Identifiable {
         case .sleep: "Сон"
         case .popular: "Популярное"
         case .focus: "Концентрация"
+        case .fresh: "Свежее"
         }
     }
 
@@ -54,11 +57,12 @@ enum WaveMode: String, CaseIterable, Sendable, Identifiable {
         case .sleep: "эмбиент, тихо, без слов"
         case .popular: "хиты и тренды"
         case .focus: "инструментал, лоу-фай, классика"
+        case .fresh: "релизы за месяц, которых ты не слышал"
         }
     }
 
-    /// Настроение (подбор по словарю `moods`); «Обычное» — нет.
-    var isMood: Bool { self != .own }
+    /// Настроение (подбор по словарю `moods`); «Обычное» и «Свежее» — нет.
+    var isMood: Bool { self != .own && self != .fresh }
 
     /// Сон и Концентрация — музыка под дело: словарь важнее вкуса, подбор строже (`is_functional`).
     var isFunctional: Bool { self == .sleep || self == .focus }
@@ -104,7 +108,7 @@ struct WaveWeights: Sendable, Equatable {
             w.likedArtist = 1
             w.known = 0.4
             w.affinity = 0.6
-        case .own:
+        case .own, .fresh:
             w.likedArtist = 2
             w.known = 0.8
             w.affinity = 1
@@ -328,6 +332,8 @@ enum WaveMath {
         switch mode {
         case .own: return (share(0.3), 1000)
         case .popular: return (share(0.6), 50000)
+        // новинки соседей часто ещё без прослушиваний: ни доли, ни порога
+        case .fresh: return (nil, 0)
         default: return (share(0.4), 1000)
         }
     }
@@ -336,6 +342,55 @@ enum WaveMath {
     static func likedShare(_ mode: WaveMode, bySeed: Bool) -> Int {
         if bySeed { return 0 }
         return mode == .own ? 3 : mode.isMood ? 2 : 0
+    }
+
+    // MARK: «Свежее» — порт `wave.rs` (`day_number`, `is_fresh`, `fresh_pool`), менять в обоих местах
+
+    /// Релизы не старше стольких дней.
+    static let freshDays = 30
+    /// Свежих меньше — честная плашка «Свежего мало» и добор треками, которых нет в прослушиваниях.
+    static let freshMin = 10
+
+    /// Номер дня от 1970-01-01 по `YYYY-MM-DD` (время после даты не смотрим). Кривая строка — nil.
+    static func dayNumber(_ ymd: String) -> Int? {
+        let b = Array(ymd.utf8.prefix(10))
+        guard b.count == 10, b[4] == UInt8(ascii: "-"), b[7] == UInt8(ascii: "-") else { return nil }
+        func num(_ r: Range<Int>) -> Int? {
+            guard b[r].allSatisfy({ $0 >= UInt8(ascii: "0") && $0 <= UInt8(ascii: "9") }) else { return nil }
+            return b[r].reduce(0) { $0 * 10 + Int($1 - UInt8(ascii: "0")) }
+        }
+        guard var y = num(0 ..< 4), let m = num(5 ..< 7), let d = num(8 ..< 10), (1 ... 12).contains(m), (1 ... 31).contains(d) else {
+            return nil
+        }
+        // Говард Хиннант, days_from_civil
+        if m <= 2 { y -= 1 }
+        let era = (y >= 0 ? y : y - 399) / 400
+        let yoe = y - era * 400
+        let doy = (153 * (m > 2 ? m - 3 : m + 9) + 2) / 5 + d - 1
+        let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+        return era * 146_097 + doe - 719_468
+    }
+
+    /// Сегодняшний номер дня (UTC).
+    static func today(_ now: Date) -> Int {
+        Int((now.timeIntervalSince1970 / 86_400).rounded(.down))
+    }
+
+    /// Дата известна и не старше `freshDays` (на день вперёд — можно: часовые пояса сервисов).
+    static func isFresh(_ released: String?, today: Int) -> Bool {
+        guard let released, let day = dayNumber(released) else { return false }
+        return (-1 ... freshDays).contains(today - day)
+    }
+
+    /// Кандидаты «Свежего»: дата свежая, трек ни разу не играл, без 👎 и «Никогда», доступен; один ref — один раз.
+    static func freshPool(_ cands: [DatedTrack], today: Int, played: Set<String>, filter: WaveFilter) -> [Track] {
+        var seen = Set<String>()
+        return cands.compactMap { c in
+            let t = c.track
+            guard isFresh(c.released, today: today), t.available, !played.contains(t.ref), !filter.banned.contains(t.ref),
+                  !filter.isNever(t), seen.insert(t.ref).inserted else { return nil }
+            return t
+        }
     }
 
     /// Сиды порции (ref треков). Волна по треку — он и 2 последних зашедших; сессия уже идёт — 3
@@ -537,6 +592,11 @@ final class MyWave {
     private(set) var session = WaveSession()
     /// «Почему этот трек» — ref → одна строка (`WaveReason`), для выданных в этой сессии.
     private(set) var reasons: [String: String] = [:]
+    /// «Свежее»: новинки исполнителей держатся полчаса — не обходить всех на каждой порции.
+    private var freshCache: (at: Date, list: [DatedTrack])?
+    /// В последней порции «Свежего» есть добор не из новинок — плашку показать один раз за сессию.
+    private var freshShort = false
+    private var freshNoted = false
 
     init(source: MusicSource, library: LibraryStore, history: PlayHistory, random: @escaping () -> Double = { Double.random(in: 0 ..< 1) }) {
         self.source = source
@@ -549,6 +609,7 @@ final class MyWave {
     func start(seed: Track?, mode: WaveMode = .own) async throws -> [Track] {
         session = WaveSession(seed: seed, mode: mode)
         reasons = [:]
+        freshNoted = false
         var list = try await portion()
         if let seed {
             list.removeAll { $0.ref == seed.ref }
@@ -568,6 +629,26 @@ final class MyWave {
     /// Исход трека волны. true — пора пересобрать «Далее».
     func ended(_ track: Track, reward: Double, manualSkip: Bool, now: Date = Date()) -> Bool {
         session.ended(track, reward: reward, manualSkip: manualSkip, now: now)
+    }
+
+    /// «Свежего мало — добавил незнакомое»: true один раз за сессию, если в порции был добор.
+    func takeFreshNote() -> Bool {
+        guard freshShort, !freshNoted else { return false }
+        freshNoted = true
+        return true
+    }
+
+    /// Новинки исполнителей для «Свежего»: из кэша на полчаса или с сервисов.
+    private func freshCandidates(liked: [Track]) async -> [DatedTrack] {
+        if let cache = freshCache, Date().timeIntervalSince(cache.at) < 30 * 60 { return cache.list }
+        var artists = PlaylistStore.shared.artists.map(\.artist.ref)
+        for ref in WaveMath.favoriteArtistRefs(liked: liked, recent: history.recent, limit: MusicCore.releaseArtistLimit)
+            where !artists.contains(ref) {
+            artists.append(ref)
+        }
+        let list = await source.freshReleases(artists: artists)
+        freshCache = (Date(), list)
+        return list
     }
 
     /// Выданные треки так и не прозвучали — вернуть в пул.
@@ -598,15 +679,27 @@ final class MyWave {
     private func portion() async throws -> [Track] {
         let liked = library.liked
         let likeRefs = liked.map(\.ref)
-        let seedRefs = WaveMath.seeds(seed: session.seed, good: session.good, likes: likeRefs,
-                                      finished: history.finishedRefs(limit: 10), recent: history.recent.map(\.ref),
-                                      mode: session.mode, random: random)
-        guard !seedRefs.isEmpty else {
+        let mode = session.mode
+        let prefs = ArtistPrefs.split(SettingsStore.shared.artistPrefs)
+        // «Свежее» (docs/PACK_2.md §4): хватает новинок — только они; мало — добор похожими, которых нет в прослушиваниях
+        let played: Set<String> = mode == .fresh ? history.allPlayedRefs() : []
+        var fresh: [Track] = []
+        if mode == .fresh {
+            let dated = await freshCandidates(liked: liked)
+            fresh = WaveMath.freshPool(dated, today: WaveMath.today(Date()), played: played,
+                                       filter: WaveFilter(banned: library.disliked, neverArtists: prefs.never))
+        }
+        let freshOnly = fresh.count >= WaveMath.freshMin
+        let seedRefs = freshOnly ? [] : WaveMath.seeds(seed: session.seed, good: session.good, likes: likeRefs,
+                                                       finished: history.finishedRefs(limit: 10), recent: history.recent.map(\.ref),
+                                                       mode: session.mode, random: random)
+        guard !seedRefs.isEmpty || freshOnly else {
             throw ServiceError(message: "Волне пока не от чего оттолкнуться — лайкни или послушай пару треков.")
         }
-        let mode = session.mode
         // знакомое в котёл: популярное 1–2 привычных артистов (у волны по треку — его артиста)
-        let artists: [String] = if let seed = session.seed {
+        let artists: [String] = if freshOnly {
+            []
+        } else if let seed = session.seed {
             seed.mainArtistRef.map { [$0] } ?? []
         } else {
             WaveMath.sample(WaveMath.favoriteArtistRefs(liked: liked, recent: history.recent, limit: 15), mode == .own || mode == .popular ? 2 : 1, random: random)
@@ -630,11 +723,14 @@ final class MyWave {
             origin.addArtist(artist, list: list)
             candidates += list
         }
+        if mode == .fresh {
+            // добор — только то, чего нет в прослушиваниях; свежие — первыми
+            candidates = fresh + candidates.filter { !played.contains($0.ref) }
+        }
         guard !candidates.isEmpty else {
             throw ServiceError(message: "Похожих треков не нашлось — проверь сеть или лайкни что-нибудь ещё.")
         }
 
-        let prefs = ArtistPrefs.split(SettingsStore.shared.artistPrefs)
         var taste = history.taste(liked: liked)
         taste.artistPref = prefs.pref
         let bySeed = session.seed != nil
@@ -660,6 +756,13 @@ final class MyWave {
         }
         for track in out { session.serve(track) }
         explain(out, origin: origin, taste: taste, liked: liked, candidates: candidates, forgotten: forgotten)
+        if mode == .fresh {
+            let freshRefs = Set(fresh.map(\.ref))
+            for track in out where freshRefs.contains(track.ref) { reasons[track.ref] = "Свежий релиз — ты его ещё не слышал" }
+            freshShort = out.contains { !freshRefs.contains($0.ref) }
+        } else {
+            freshShort = false
+        }
         return out
     }
 }

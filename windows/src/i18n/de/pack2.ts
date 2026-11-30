@@ -19,4 +19,9 @@ export default {
   'Скачок по темпу или тональности': 'Sprung in Tempo oder Tonart',
   'Сохранить как плейлист': 'Als Playlist speichern',
   'Играть со сведением': 'Mit Übergängen abspielen',
+  // «Свежее» в Sonar Mix
+  'Свежее': 'Frisch',
+  'релизы за месяц, которых ты не слышал': 'Releases des Monats, die du nicht kennst',
+  'Свежего мало — добавил незнакомое': 'Wenig Neues – Unbekanntes ergänzt',
+  'Свежий релиз — ты его ещё не слышал': 'Neuer Release – du hast ihn noch nicht gehört',
 }

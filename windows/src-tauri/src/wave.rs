@@ -123,6 +123,8 @@ pub fn familiarity(mode: &str, by_seed: bool, n: usize) -> (Option<usize>, u64) 
     _ if by_seed => (share(0.5), 300),
     "own" => (share(0.3), 1000),
     "popular" => (share(0.6), 50_000),
+    // «Свежее» — новинки соседей по карте часто ещё без прослушиваний: ни доли, ни порога
+    "fresh" => (None, 0),
     _ => (share(0.4), 1000),
   }
 }
@@ -222,7 +224,59 @@ pub fn is_early_skip(listened_ms: u64, duration_ms: u64, manual_skip: bool) -> b
 /// MIREX (Hu & Downie, теги слушателей) плюс жанры, которые обычно туда ложатся. «Популярное» вдобавок
 /// тянет треки с большим числом прослушиваний (`popularity`). Старое `new` («Незнакомое») убрано —
 /// незнакомый режим приходит как `own` (commands.rs берёт `own` для всего, чего нет в `MODES`).
-pub const MODES: [&str; 9] = ["own", "fun", "calm", "sad", "hard", "night", "sleep", "popular", "focus"];
+/// «Свежее» (`fresh`, docs/PACK_2.md §4) — не настроение, а отбор по дате: [`fresh_pool`].
+pub const MODES: [&str; 10] = ["own", "fun", "calm", "sad", "hard", "night", "sleep", "popular", "focus", "fresh"];
+
+/// «Свежее»: релизы не старше стольких дней.
+pub const FRESH_DAYS: i64 = 30;
+/// Свежих кандидатов меньше — честная плашка «Свежего мало» и добор треками, которых нет в `plays`.
+pub const FRESH_MIN: usize = 10;
+const DAY_MS: i64 = 86_400_000;
+
+/// Номер дня от 1970-01-01 по `YYYY-MM-DD` (лишнее после даты — время — не смотрим). Кривая строка — `None`.
+pub fn day_number(ymd: &str) -> Option<i64> {
+  let d = ymd.get(..10)?;
+  let b = d.as_bytes();
+  if b[4] != b'-' || b[7] != b'-' {
+    return None;
+  }
+  let y: i64 = d[..4].parse().ok()?;
+  let m: i64 = d[5..7].parse().ok()?;
+  let day: i64 = d[8..10].parse().ok()?;
+  if !(1..=12).contains(&m) || !(1..=31).contains(&day) {
+    return None;
+  }
+  // Говард Хиннант, days_from_civil
+  let y = if m <= 2 { y - 1 } else { y };
+  let era = y.div_euclid(400);
+  let yoe = y - era * 400;
+  let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + day - 1;
+  let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+  Some(era * 146_097 + doe - 719_468)
+}
+
+/// Сегодняшний номер дня (UTC) по времени в мс.
+pub fn today(now_ms: i64) -> i64 {
+  now_ms.div_euclid(DAY_MS)
+}
+
+/// Релиз свежий: дата известна и не старше [`FRESH_DAYS`] (на день вперёд — можно: часовые пояса сервисов).
+pub fn is_fresh(released: Option<&str>, today: i64) -> bool {
+  released.and_then(day_number).is_some_and(|d| (-1..=FRESH_DAYS).contains(&(today - d)))
+}
+
+/// Кандидаты «Свежего»: дата выхода известна и свежая, трек ни разу не играл (`played` — все ref из `plays`),
+/// без 👎 и «Никогда», доступен; один ref — один раз, порядок сохраняется. Дата неизвестна — не берём.
+pub fn fresh_pool(cands: Vec<(Track, Option<String>)>, today: i64, played: &HashSet<String>, filter: &Filter) -> Vec<Track> {
+  let mut seen = HashSet::new();
+  cands
+    .into_iter()
+    .filter(|(t, released)| is_fresh(released.as_deref(), today) && t.available)
+    .map(|(t, _)| t)
+    .filter(|t| !played.contains(&t.ref_) && !filter.banned.contains(&t.ref_) && !filter.is_never(t))
+    .filter(|t| seen.insert(t.ref_.clone()))
+    .collect()
+}
 
 const MOODS: [(&str, &[&str]); 8] = [
   (
@@ -1382,6 +1436,7 @@ mod tests {
     let refs: Vec<&str> = out.iter().map(|x| x.ref_.as_str()).collect();
     assert!(!refs.contains(&"sc:1") && refs.contains(&"sc:2") && refs.contains(&"sc:3"));
     assert_eq!(familiarity("popular", false, 10), (Some(6), 50_000));
+    assert_eq!(familiarity("fresh", false, 10), (None, 0));
     assert_eq!(familiarity("own", false, 10), (Some(3), 1000));
   }
 
@@ -1717,10 +1772,12 @@ mod tests {
 
   #[test]
   fn nine_moods_without_discover() {
-    assert_eq!(MODES.len(), 9);
+    assert_eq!(MODES.len(), 10);
     assert!(!MODES.contains(&"new"), "«Незнакомое» убрано");
     assert!(!is_mood("own") && !is_mood("new"));
-    for m in MODES.iter().filter(|m| **m != "own") {
+    assert!(!is_mood("fresh"), "«Свежее» — отбор по дате, а не словарь настроения");
+    assert_eq!(liked_share("fresh", false), 0, "забытые лайки — не свежее");
+    for m in MODES.iter().filter(|m| **m != "own" && **m != "fresh") {
       assert!(is_mood(m), "{m} — настроение со своим словарём");
       assert!(weights(m).mood > 0.0 && weights(m).mode_profile > 0.0, "{m}");
     }
@@ -1773,5 +1830,52 @@ mod tests {
     cands.push(t("sc:99", "zz"));
     let out = pick(cands, &Taste::default(), &Origin::default(), &Session::default(), &Filter::default(), None, "sleep", 3, false, &mut Rng::new(1));
     assert!(out.iter().all(|x| x.ref_ != "sc:99"), "трек без признаков сна не попадает, когда подходящих хватает");
+  }
+
+  #[test]
+  fn day_number_matches_civil_calendar() {
+    assert_eq!(day_number("1970-01-01"), Some(0));
+    assert_eq!(day_number("2026-11-15"), Some(20_772));
+    assert_eq!(day_number("2024-03-01T10:00:00Z").zip(day_number("2024-02-01")).map(|(a, b)| a - b), Some(29));
+    assert_eq!(day_number("2026-13-01"), None);
+    assert_eq!(day_number("2026/11/15"), None);
+    assert_eq!(day_number("2026"), None);
+    assert_eq!(today(20_772 * DAY_MS + 5), 20_772);
+  }
+
+  #[test]
+  fn fresh_only_dated_recent_and_unplayed() {
+    let now = day_number("2026-11-30").unwrap();
+    let played: HashSet<String> = ["sc:played".to_string()].into_iter().collect();
+    let filter = Filter {
+      banned: ["sc:banned".to_string()].into_iter().collect(),
+      never_artists: ["nobody".to_string()].into_iter().collect(),
+      ..Default::default()
+    };
+    let d = |s: &str| Some(s.to_string());
+    let cands = vec![
+      (t("sc:new", "A"), d("2026-11-20")),
+      (t("sc:edge", "B"), d("2026-10-31")),
+      (t("sc:old", "C"), d("2026-10-30")),
+      (t("sc:nodate", "D"), None),
+      (t("sc:played", "E"), d("2026-11-29")),
+      (t("sc:banned", "F"), d("2026-11-29")),
+      (t("sc:never", "Nobody"), d("2026-11-29")),
+      (t("sc:tomorrow", "G"), d("2026-12-01")),
+      (t("sc:future", "H"), d("2026-12-05")),
+      (t("sc:new", "A"), d("2026-11-20")),
+      (t("sc:bad", "I"), d("вчера")),
+    ];
+    let refs: Vec<String> = fresh_pool(cands, now, &played, &filter).into_iter().map(|x| x.ref_).collect();
+    assert_eq!(refs, vec!["sc:new", "sc:edge", "sc:tomorrow"]);
+  }
+
+  #[test]
+  fn fresh_skips_unavailable() {
+    let now = day_number("2026-11-30").unwrap();
+    let mut gone = t("sc:gone", "A");
+    gone.available = false;
+    let out = fresh_pool(vec![(gone, Some("2026-11-29".into()))], now, &HashSet::new(), &Filter::default());
+    assert!(out.is_empty());
   }
 }
