@@ -34,12 +34,33 @@
   import { openRef } from '../app/router.svelte'
   import { t } from '../lib/i18n.svelte'
   import { offline } from '../lib/offline.svelte'
+  import { downloads } from '../lib/downloads.svelte'
+  import { trackMenu } from '../lib/menu.svelte'
+  import { isLocalRef } from '../lib/services'
+  import { screenGroup, trackGroup, transport, type ControlButton } from './controls-layout'
 
   const track = $derived(player.current)
   const liked = $derived(library.isLiked(track?.ref))
   const avatar = $derived(settings.get('player.artist_avatars') ? (track?.artists[0]?.avatar_url ?? null) : null)
   const withText = $derived(lyrics.shown)
   const withCover = $derived(lyrics.coverShown)
+  const dl = $derived(track && !isLocalRef(track.ref) ? downloads.stateOf(track.ref) : 'unsupported')
+  const dlBusy = $derived(dl === 'queued' || dl === 'active')
+  const dlTitle = $derived(
+    dl === 'queued' ? t('В очереди на скачивание') : dl === 'active' ? t('Скачивается') : dl === 'done' ? t('Скачано') : dl === 'failed' ? t('Не скачалось') : t('Скачать'),
+  )
+
+  /** ⬇: скачан — меню трека, не скачалось — ещё раз, качается — ничего. */
+  function onDownload(e: MouseEvent) {
+    if (!track || dlBusy || dl === 'unsupported') return
+    if (dl === 'done') trackMenu.openAt({ track }, e.currentTarget as HTMLElement)
+    else void downloads.download([track])
+  }
+
+  /** Т: текст рядом с обложкой ⇄ только обложка; «только текст» из меню текста тоже выключается в обложку. */
+  function toggleLyrics() {
+    lyrics.setView(lyrics.shown ? 'cover' : 'both')
+  }
 
   let menuAt = $state<{ x: number; y: number } | null>(null)
   /** Кнопка скорости в углу — плашка «Свой звук» открывает её всплывашку. */
@@ -131,15 +152,6 @@
         <Cover url={track?.cover_url} size={640} radius="14px" />
         {#if track}
           <button
-            class="on-cover left"
-            class:on={liked}
-            aria-label={liked ? t('Удалить из Любимых') : t('В Любимые')}
-            title={liked ? t('Удалить из Любимых') : t('В Любимые')}
-            onclick={() => track && library.toggleLike(track)}
-          >
-            <span class="ic" use:pulse={liked}><Icon name="heart" size={18} filled={liked} /></span>
-          </button>
-          <button
             class="on-cover right"
             class:on={wave.isDisliked(track.ref)}
             aria-label={t('Не нравится')}
@@ -174,29 +186,6 @@
 
       <div class="seek"><SeekBar /></div>
 
-      <div class="controls">
-        <IconButton
-          icon={repeatIcon(player.repeat)}
-          label={repeatLabel(player.repeat)}
-          active={player.repeat !== 'off'}
-      toggle
-          disabled={!track}
-          onclick={() => player.cycleRepeat()}
-        />
-        <IconButton icon="prev" label={t('Назад')} filled disabled={!track} onclick={() => player.prev()} />
-        <button
-          class="play"
-          class:loading={player.loading}
-          aria-label={player.playing ? t('Пауза') : t('Играть')}
-          title={player.playing ? t('Пауза') : t('Играть')}
-          disabled={!track}
-          onclick={() => player.toggle()}
-        >
-          <PlayPause playing={player.playing} size={30} />
-        </button>
-        <IconButton icon="next" label={t('Вперёд')} filled disabled={!track} onclick={() => player.next()} />
-        <IconButton icon="shuffle" label={shuffleLabel(player.shuffle)} toggle active={player.shuffle} disabled={!track} onclick={() => player.toggleShuffle()} />
-      </div>
       {#if player.error}<p class="err">{player.error}</p>{/if}
     </section>
     {/if}
@@ -211,27 +200,112 @@
     {/if}
   </div>
 
+  <!-- одна раскладка во всех видах (PACK_3 §3, порядок — controls-layout.ts): слева трек, по центру транспорт,
+       справа громкость, текст и звук; переключение Т ничего не двигает -->
   <footer>
-    <div></div>
-    <div
-      class="volume"
-      title={t('Громкость {n}%', { n: Math.round(player.volume * 100) })}
-      onwheel={(e) => player.setVolume(player.volume + (e.deltaY < 0 ? 0.05 : -0.05))}
-    >
-      <input
-        type="range"
-        min="0"
-        max="1"
-        step="0.01"
-        value={player.volume}
-        aria-label={t('Громкость')}
-        style:--fill="{player.volume * 100}%"
-        oninput={(e) => player.setVolume(Number(e.currentTarget.value))}
-      />
+    <div class="group left">
+      {#if track}{#each trackGroup as b (b)}{@render control(b)}{/each}{/if}
     </div>
-    <!-- сведение, скорость и звук трека: плашка «Свой звук» открывает всплывашку скорости -->
-    <div class="speed-slot"><BlendButton /><SpeedButton bind:this={speed} /></div>
+    <div class="transport">
+      {#each transport as b (b)}{@render control(b)}{/each}
+    </div>
+    <div class="right">
+      <div
+        class="volume"
+        title={t('Громкость {n}%', { n: Math.round(player.volume * 100) })}
+        onwheel={(e) => player.setVolume(player.volume + (e.deltaY < 0 ? 0.05 : -0.05))}
+      >
+        <input
+          type="range"
+          min="0"
+          max="1"
+          step="0.01"
+          value={player.volume}
+          aria-label={t('Громкость')}
+          style:--fill="{player.volume * 100}%"
+          oninput={(e) => player.setVolume(Number(e.currentTarget.value))}
+        />
+      </div>
+      <!-- сведение, скорость и звук трека: плашка «Свой звук» открывает всплывашку скорости -->
+      <div class="group speed-slot">{#each screenGroup as b (b)}{@render control(b)}{/each}</div>
+    </div>
   </footer>
+
+  {#snippet control(b: ControlButton)}
+    {#if b === 'repeat'}
+      <IconButton
+        icon={repeatIcon(player.repeat)}
+        label={repeatLabel(player.repeat)}
+        active={player.repeat !== 'off'}
+        toggle
+        disabled={!track}
+        onclick={() => player.cycleRepeat()}
+      />
+    {:else if b === 'previous'}
+      <IconButton icon="prev" label={t('Назад')} filled disabled={!track} onclick={() => player.prev()} />
+    {:else if b === 'play'}
+      <button
+        class="play"
+        class:loading={player.loading}
+        aria-label={player.playing ? t('Пауза') : t('Играть')}
+        title={player.playing ? t('Пауза') : t('Играть')}
+        disabled={!track}
+        onclick={() => player.toggle()}
+      >
+        <PlayPause playing={player.playing} size={30} />
+      </button>
+    {:else if b === 'next'}
+      <IconButton icon="next" label={t('Вперёд')} filled disabled={!track} onclick={() => player.next()} />
+    {:else if b === 'shuffle'}
+      <IconButton icon="shuffle" label={shuffleLabel(player.shuffle)} toggle active={player.shuffle} disabled={!track} onclick={() => player.toggleShuffle()} />
+    {:else if b === 'like' && track}
+      <button
+        class="g-btn"
+        class:on={liked}
+        aria-label={liked ? t('Удалить из Любимых') : t('В Любимые')}
+        aria-pressed={liked}
+        title={liked ? t('Удалить из Любимых') : t('В Любимые')}
+        onclick={() => track && library.toggleLike(track)}
+      >
+        <span class="ic" use:pulse={liked}><Icon name="heart" size={18} filled={liked} /></span>
+      </button>
+    {:else if b === 'add' && track}
+      <button
+        class="g-btn"
+        aria-label={t('Добавить в плейлист')}
+        title={t('Добавить в плейлист')}
+        onclick={(e) => track && trackMenu.openAt({ track }, e.currentTarget, 'playlists')}
+      >
+        <Icon name="plus" size={18} />
+      </button>
+    {:else if b === 'download' && track}
+      <button
+        class="g-btn"
+        class:on={dl === 'done'}
+        class:busy={dlBusy}
+        aria-label={dlTitle}
+        title={dlTitle}
+        disabled={dl === 'unsupported'}
+        onclick={onDownload}
+      >
+        <Icon name={dl === 'done' ? 'check' : dl === 'failed' ? 'x' : 'cloudDown'} size={18} />
+      </button>
+    {:else if b === 'lyrics'}
+      <button
+        class="g-btn"
+        class:on={lyrics.shown}
+        aria-label={t('Текст песни')}
+        aria-pressed={lyrics.shown}
+        title={t('Текст песни')}
+        disabled={!hasLyrics}
+        onclick={toggleLyrics}
+      >
+        <Icon name="lyrics" size={18} />
+      </button>
+    {:else if b === 'sound'}
+      <BlendButton /><SpeedButton bind:this={speed} />
+    {/if}
+  {/snippet}
 
   {#if menuAt}
     <LyricsMenu x={menuAt.x} y={menuAt.y} onclose={() => (menuAt = null)} />
@@ -467,9 +541,6 @@
       color var(--fast) var(--ease),
       opacity 0.35s var(--ease);
   }
-  .on-cover.left {
-    left: 12px;
-  }
   .on-cover.right {
     right: 12px;
   }
@@ -536,21 +607,72 @@
   .seek :global(input) {
     background: linear-gradient(to right, #fff var(--fill), rgba(255, 255, 255, 0.22) var(--fill));
   }
-  .controls {
+  /* транспорт — капсула по центру низа, как на iPhone (PACK_3 §3) */
+  .transport {
     display: flex;
     align-items: center;
     gap: 22px;
-    margin-top: var(--sp-4);
+    padding: var(--sp-1) var(--sp-5);
+    border-radius: 999px;
+    background: rgba(0, 0, 0, 0.22);
+    backdrop-filter: blur(16px);
+    border: 1px solid rgba(255, 255, 255, 0.08);
   }
-  .controls :global(.icon-btn) {
+  .transport :global(.icon-btn) {
     color: rgba(255, 255, 255, 0.85);
   }
   /* повтор и перемешивание: выкл — заметно тусклее, вкл — акцент с кружком и точкой (IconButton toggle) */
-  .controls :global(.icon-btn.toggle:not(.active)) {
+  .transport :global(.icon-btn.toggle:not(.active)) {
     color: rgba(255, 255, 255, 0.5);
   }
-  .controls :global(.icon-btn.toggle.active) {
+  .transport :global(.icon-btn.toggle.active) {
     color: var(--accent);
+  }
+  /* группы по краям: слева трек (♥ ＋ ⬇), справа текст и звук */
+  .group {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-1);
+    padding: var(--sp-1);
+    border-radius: 999px;
+    background: rgba(0, 0, 0, 0.22);
+    backdrop-filter: blur(16px);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+  }
+  .group:empty {
+    visibility: hidden;
+  }
+  .group.left {
+    justify-self: start;
+  }
+  .g-btn {
+    display: grid;
+    place-items: center;
+    width: var(--ctl-m);
+    height: var(--ctl-m);
+    border-radius: 50%;
+    color: rgba(255, 255, 255, 0.65);
+    transition:
+      transform var(--fast) var(--ease),
+      color var(--fast) var(--ease),
+      background var(--fast) var(--ease);
+  }
+  .g-btn:hover:not(:disabled) {
+    color: #fff;
+    background: rgba(255, 255, 255, 0.08);
+  }
+  .g-btn.on {
+    color: var(--accent);
+  }
+  .g-btn:active:not(:disabled) {
+    transform: scale(0.9);
+  }
+  .g-btn:disabled {
+    opacity: 0.35;
+    cursor: default;
+  }
+  .g-btn.busy {
+    animation: pulse 1s ease-in-out infinite;
   }
   .play {
     display: grid;
@@ -585,12 +707,17 @@
     display: grid;
     grid-template-columns: 1fr auto 1fr;
     align-items: center;
+    gap: var(--sp-4);
     padding: 6px var(--sp-4) 14px;
+  }
+  .right {
+    justify-self: end;
+    display: flex;
+    align-items: center;
+    gap: var(--sp-4);
   }
   /* кнопка скорости на тёмном фоне — светлая, всплывашка остаётся в теме приложения */
   .speed-slot {
-    justify-self: end;
-    display: flex;
     gap: var(--sp-1);
   }
   .speed-slot :global(:is(.speed, .blend)) {
@@ -611,7 +738,7 @@
   .volume {
     display: flex;
     align-items: center;
-    width: 200px;
+    width: min(200px, 14vw);
     height: 20px;
   }
   .volume input {
@@ -631,7 +758,8 @@
   @media (prefers-reduced-motion: reduce) {
     .col,
     .lyrics-col,
-    .play.loading {
+    .play.loading,
+    .g-btn.busy {
       animation: none;
     }
   }
@@ -642,9 +770,9 @@
   /* курсор вне окна — прячем управление (как в Dotify) */
   .win,
   .notch.left,
-  .controls,
-  .volume,
-  .speed-slot {
+  .transport,
+  .group,
+  .volume {
     transition:
       opacity 0.35s var(--ease),
       transform 0.35s var(--ease);
@@ -652,13 +780,17 @@
   .away .win,
   .away .notch.left,
   .away .on-cover,
-  .away .controls,
+  .away .transport,
+  .away .group.left,
   .away .volume,
-  .away .speed-slot:not(:has(.open)) {
+  .away .speed-slot:not(:has(:global(.open))) {
     opacity: 0;
     pointer-events: none;
   }
-  .away .controls {
+  .away :is(.transport, .group) {
     transform: translateY(6px);
+  }
+  .away .speed-slot:has(:global(.open)) {
+    transform: none;
   }
 </style>

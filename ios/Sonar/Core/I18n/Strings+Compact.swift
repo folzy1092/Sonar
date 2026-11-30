@@ -33,6 +33,8 @@ extension I18n {
         "Отправлено в {time}": "Sent at {time}",
         "Не уходит: {reason}": "Not getting through: {reason}",
         "Не уходит: {reason} · последний раз в {time}": "Not getting through: {reason} · last sent at {time}",
+        "Скачивается…": "Downloading…",
+        "Скачиваю «{title}»": "Downloading “{title}”",
     ]
 
     static let compactUK: [String: String] = [
@@ -67,6 +69,8 @@ extension I18n {
         "Отправлено в {time}": "Надіслано о {time}",
         "Не уходит: {reason}": "Не надсилається: {reason}",
         "Не уходит: {reason} · последний раз в {time}": "Не надсилається: {reason} · востаннє о {time}",
+        "Скачивается…": "Завантажується…",
+        "Скачиваю «{title}»": "Завантажую «{title}»",
     ]
 
     static let compactES: [String: String] = [
@@ -101,6 +105,8 @@ extension I18n {
         "Отправлено в {time}": "Enviado a las {time}",
         "Не уходит: {reason}": "No se envía: {reason}",
         "Не уходит: {reason} · последний раз в {time}": "No se envía: {reason} · último envío a las {time}",
+        "Скачивается…": "Descargando…",
+        "Скачиваю «{title}»": "Descargando «{title}»",
     ]
 
     static let compactDE: [String: String] = [
@@ -135,6 +141,8 @@ extension I18n {
         "Отправлено в {time}": "Gesendet um {time}",
         "Не уходит: {reason}": "Wird nicht gesendet: {reason}",
         "Не уходит: {reason} · последний раз в {time}": "Wird nicht gesendet: {reason} · zuletzt um {time}",
+        "Скачивается…": "Wird geladen…",
+        "Скачиваю «{title}»": "Lade „{title}“ herunter",
     ]
 
     static let compactPL: [String: String] = [
@@ -169,5 +177,7 @@ extension I18n {
         "Отправлено в {time}": "Wysłano o {time}",
         "Не уходит: {reason}": "Nie wysyła się: {reason}",
         "Не уходит: {reason} · последний раз в {time}": "Nie wysyła się: {reason} · ostatnio o {time}",
+        "Скачивается…": "Pobieranie…",
+        "Скачиваю «{title}»": "Pobieram „{title}”",
     ]
 }
