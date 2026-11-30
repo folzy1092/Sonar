@@ -43,6 +43,11 @@ final class BlendAnalysisHub {
         queue.request(ref, priority: .now, done: done)
     }
 
+    /// Сет-билдер: тот же низкий приоритет, что у вечеринки, и ответ по каждому треку (прогресс «7 из 23»).
+    func requestLow(_ ref: String, done: @escaping @MainActor (BlendAnalysis?) -> Void) {
+        queue.request(ref, priority: .party, done: done)
+    }
+
     /// Вечеринка: пул — с низким приоритетом, после текущего и следующего.
     func party(_ refs: [String]) {
         for ref in refs { queue.request(ref, priority: .party) }
