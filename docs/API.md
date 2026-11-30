@@ -1146,7 +1146,14 @@ Sonar). Телефон шлёт `pair` с кодом → ПК отвечает `
 | POST | `/lyrics/misses` | `{misses: [{ref, artist, title}]}` (до 50) → `{accepted: n}` |
 | GET | `/lyrics/rules` | правила разбора перезаливов, без входа: `{dash_artists, reuploaders, pairs, ignore}` |
 | POST | `/lyrics/translate` | `{ref, lang, lines[]}` → `{lines: [{tr, translit\|null}], same, cached}` (PACK_2 §3, 2026-11-30) |
+| GET | `/public/lyrics?a=&t=&ref=` | без входа (страница трека сайта, PACK_3 §4, 2026-11-30): `{source: "sonar"\|"genius", plain}` или `404 not_found`; `a`/`t` пустые или длиннее 200 — `400 bad_request`; 30 в минуту на IP — `429 too_many`; `Cache-Control: public, max-age=3600` |
 
+- `GET /public/lyrics` (`sonar/public_lyrics.py`): сначала свой текст «для всех» (`lyrics_overrides`, `scope = all`, LRC → без
+  таймкодов) — `source: "sonar"`; потом Genius с сервера, строго по исполнителю (как `genius.rs`) — `source: "genius"`.
+  Ответ и промах кэшируются в `public_lyrics_cache` (найдено — 30 дней, промах — сутки), к Genius — не больше одного запроса
+  за раз (очередь — до 6 с, сам поиск — до 12 с, всё внутри 20 с ожидания сайта); промахов кэша (походов в Genius) —
+  не больше 5 в минуту с одного IP, сверх — `404` без похода (весь запрос — 30 в минуту, сверх — `429`). Ответ Genius с защитой Cloudflare — `404`, строка `diag` в журнал и пауза Genius на 30 мин.
+  Сайт спрашивает сервер, только если lrclib текста не дал.
 - Свой текст ставит владелец в админке «Тексты» — **всем** (`scope = all`) или **только себе**; для пользователя его
   собственный важнее общего. `text` — как сохранили (LRC с таймкодами или обычный), клиент разбирает своим парсером
   (`docs/LYRICS.md`). Клиенты спрашивают его **до** lrclib → Genius (ждут не больше 2 с; сетевой сбой — 5 минут сервер про

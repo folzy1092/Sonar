@@ -1,6 +1,21 @@
 import { describe, expect, it } from 'vitest'
 import type { ShareData } from './share-link'
-import { appLink, bestHit, cleanTitle, coverUrl, embedUrl, lineAt, lyricsPairs, parseLrc, serviceLinks } from './track-page'
+import {
+  appLink,
+  bestHit,
+  cleanTitle,
+  coverUrl,
+  embedUrl,
+  fromServer,
+  lineAt,
+  lyricsInOrder,
+  lyricsPairs,
+  parseLrc,
+  serverPair,
+  serviceLinks,
+  uploaderOf,
+  type Lyrics,
+} from './track-page'
 
 const yt: ShareData = { t: 'Star Shopping', a: 'Lil Peep', d: 142, src: 'sc', ids: { sc: '247755542', yt: 'm8QQR-wQA0I' }, sl: 'lil_peep/star-shopping', play: 'yt' }
 const ymOnly: ShareData = { t: 'Группа крови', a: 'Кино', src: 'ym', ids: { ym: '1695' } }
@@ -72,6 +87,60 @@ describe('текст', () => {
       ['Lil Peep', 'Star Shopping'],
     ])
     expect(lyricsPairs({ a: 'Кино', t: 'Группа крови' })).toEqual([['Кино', 'Группа крови']])
+  })
+  it('залил → полное название: исполнитель из пути SoundCloud', () => {
+    const d = { a: 'Дарк Бриллиант Корсес', t: 'Anniversary', sl: 'blissful-overdose/anniversary' }
+    expect(uploaderOf(d.sl)).toBe('blissful overdose')
+    expect(lyricsPairs(d)).toEqual([
+      ['Дарк Бриллиант Корсес', 'Anniversary'],
+      ['blissful overdose', 'Дарк Бриллиант Корсес - Anniversary'],
+    ])
+    // свой трек — заливший и есть артист, лишней пары нет
+    expect(lyricsPairs({ a: 'lil peep', t: 'star shopping', sl: 'lil_peep/star-shopping' })).toEqual([['lil peep', 'star shopping']])
+    // безымянный путь «user-<число>» — не исполнитель
+    expect(uploaderOf('user-123456789/anniversary')).toBe('')
+    expect(lyricsPairs({ a: 'Кино', t: 'Группа крови', sl: 'user-42/gruppa' })).toEqual([['Кино', 'Группа крови']])
+  })
+  it('заливший слева в «АРТИСТ - ТРЕК» — артист трека, а не он', () => {
+    const d = { a: 'Kleyy', t: 'kleyy - doesnt matter (prod. gloro)', sl: 'kleyy/doesnt-matter' }
+    expect(lyricsPairs(d)).toEqual([
+      ['Kleyy', 'kleyy - doesnt matter'],
+      ['Kleyy', 'doesnt matter'],
+    ])
+    expect(serverPair({ a: 'Kleyy', t: 'cowboyclicker - doesnt matter (prod. gloro)', sl: 'kleyy/x' })).toEqual([
+      'cowboyclicker',
+      'doesnt matter',
+    ])
+    expect(serverPair({ a: 'Кино', t: 'Группа крови [Official Video]' })).toEqual(['Кино', 'Группа крови'])
+  })
+  it('ответ сервера: только своя форма', () => {
+    expect(fromServer({ source: 'genius', plain: ' a\nb ' })).toEqual({ kind: 'plain', text: 'a\nb', source: 'genius' })
+    expect(fromServer({ source: 'sonar', plain: 'x' })?.kind).toBe('plain')
+    expect(fromServer({ source: 'lrclib', plain: 'x' })).toBeNull()
+    expect(fromServer({ source: 'genius', plain: '  ' })).toBeNull()
+    expect(fromServer(null)).toBeNull()
+    expect(fromServer('x')).toBeNull()
+  })
+  it('порядок: lrclib → сервер, подпись по факту', async () => {
+    const synced: Lyrics = { kind: 'synced', lines: [{ at: 1, text: 'a' }], source: 'lrclib' }
+    const genius: Lyrics = { kind: 'plain', text: 'g', source: 'genius' }
+    let asked = 0
+    const server = async () => {
+      asked++
+      return genius
+    }
+    // lrclib нашёл — сервер не спрашиваем
+    expect(await lyricsInOrder(async () => synced, server)).toBe(synced)
+    expect(asked).toBe(0)
+    // lrclib пусто — текст с сервера
+    expect(await lyricsInOrder(async () => null, server)).toBe(genius)
+    // lrclib упал — сервер всё равно спрошен
+    expect(await lyricsInOrder(async () => Promise.reject(new Error('net')), server)).toBe(genius)
+    expect(asked).toBe(2)
+    // нигде нет — «не найден», не ошибка
+    expect(await lyricsInOrder(async () => null, async () => null)).toEqual({ kind: 'none' })
+    // никто не ответил — ошибка
+    await expect(lyricsInOrder(async () => Promise.reject(new Error('a')), async () => null)).rejects.toThrow('a')
   })
   it('чистка названия', () => {
     expect(cleanTitle('Track [Official Video]')).toBe('Track')

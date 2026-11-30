@@ -321,6 +321,12 @@ CREATE TABLE IF NOT EXISTS lyrics_misses (
   last_at  INTEGER NOT NULL,
   ignored  INTEGER NOT NULL DEFAULT 0
 );
+-- Текст для страницы трека сайта (public_lyrics.py, PACK_3 §4): Genius найден (plain) или промах (NULL, сутки).
+CREATE TABLE IF NOT EXISTS public_lyrics_cache (
+  key   TEXT PRIMARY KEY,                -- norm(первый исполнитель)|norm(название)
+  plain TEXT,
+  at    INTEGER NOT NULL
+);
 -- Сборки, выпущенные из админки (builds.py, SERVER_PROMPT этап 7): файлы — data/builds/<file>.
 CREATE TABLE IF NOT EXISTS builds (
   id            INTEGER PRIMARY KEY,

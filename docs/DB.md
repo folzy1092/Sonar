@@ -552,6 +552,11 @@ CREATE TABLE lyrics_misses (                    -- «текст не нашёл�
   last_at  INTEGER NOT NULL,
   ignored  INTEGER NOT NULL DEFAULT 0           -- «Игнорировать» в админке: из списка вон
 );
+CREATE TABLE public_lyrics_cache (               -- GET /public/lyrics (PACK_3 §4): ответ страницы трека сайта
+  key   TEXT PRIMARY KEY,                       -- «первый исполнитель|название», оба нормализованы (только ответы Genius)
+  plain TEXT,                                   -- текст без таймкодов (30 дней); NULL — промах (сутки)
+  at    INTEGER NOT NULL
+);                                              -- не больше 3000 строк: при чистке старые сверх предела удаляются
 ```
 Правила разбора перезаливов (`GET /lyrics/rules`) — kv `lyrics_rules`, формат `updates/lyrics-rules.json`.
 

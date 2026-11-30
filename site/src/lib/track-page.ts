@@ -1,4 +1,4 @@
-// Страница трека `/t/#…`: куда ведут кнопки сервисов, что встраивать, текст lrclib. Чистые функции —
+// Страница трека `/t/#…`: куда ведут кнопки сервисов, что встраивать, текст (lrclib → сервер Sonar). Чистые функции —
 // разметку и сеть делает `scripts/track.ts`.
 import type { ShareData, ShareService } from './share-link'
 
@@ -150,21 +150,82 @@ export function cleanTitle(title: string): string {
   return t || title.trim()
 }
 
+const norm = (s: string) => s.toLowerCase().replace(/[\s_-]+/g, ' ').trim()
+
+/** Кто залил на SoundCloud — первая часть пути `sl` (`blissful-overdose/anniversary` → «blissful overdose»). */
+export function uploaderOf(sl: string | undefined): string {
+  const slug = sl ? sl.split('/')[0] : ''
+  // «user-123456» — безымянный путь SoundCloud, не исполнитель
+  return slug && !/^user-\d+$/.test(slug) ? slug.replace(/[_-]+/g, ' ').trim() : ''
+}
+
+/** Разбор «АРТИСТ - ТРЕК» (облегчённый `title_split` приложений): слева заливший — артист трека, иначе левая часть. */
+function dashPair(d: Pick<ShareData, 't' | 'a' | 'sl'>): [string, string] | null {
+  const parts = d.t.split(DASH_SPLIT)
+  if (parts.length !== 2) return null
+  const left = parts[0].trim()
+  const isUploader = norm(left) === norm(d.a) || norm(left) === norm(uploaderOf(d.sl))
+  return [isUploader ? d.a : left, parts[1]]
+}
+
 /**
- * Пары (артист, название) для lrclib по очереди. Перезаливы «АРТИСТ - ТРЕК» на SoundCloud — облегчённый
- * разбор (полный — `lyrics/title_split.rs` в приложении): левая часть — артист, правая — название.
+ * Пары (артист, название) для lrclib по очереди (как `title_split` приложений, `docs/TITLE_SPLIT.md`): как есть →
+ * разбор «АРТИСТ - ТРЕК» в названии → «залил → полное название» (исполнитель — первая часть пути SoundCloud, название
+ * — «артист - трек»: так перезалив лежит в lrclib, когда приложение показало настоящего артиста).
  */
-export function lyricsPairs(d: Pick<ShareData, 't' | 'a'>): Array<[string, string]> {
+export function lyricsPairs(d: Pick<ShareData, 't' | 'a' | 'sl'>): Array<[string, string]> {
   const out: Array<[string, string]> = []
   const add = (a: string, t: string) => {
     const pair: [string, string] = [a.trim(), cleanTitle(t)]
-    if (pair[0] && pair[1] && !out.some((p) => p[0].toLowerCase() === pair[0].toLowerCase() && p[1].toLowerCase() === pair[1].toLowerCase()))
-      out.push(pair)
+    if (pair[0] && pair[1] && !out.some((p) => norm(p[0]) === norm(pair[0]) && norm(p[1]) === norm(pair[1]))) out.push(pair)
   }
   add(d.a, d.t)
-  const parts = d.t.split(DASH_SPLIT)
-  if (parts.length === 2) add(parts[0], parts[1])
+  const split = dashPair(d)
+  if (split) add(...split)
+  const uploader = uploaderOf(d.sl)
+  if (uploader && norm(uploader) !== norm(d.a) && !split) add(uploader, `${d.a} - ${d.t}`)
   return out
+}
+
+/** Одна пара для сервера (Genius ищет по настоящему артисту и чистому названию, как `search_pair`). */
+export function serverPair(d: Pick<ShareData, 't' | 'a' | 'sl'>): [string, string] {
+  const split = dashPair(d)
+  return split ? [split[0].trim(), cleanTitle(split[1])] : [d.a.trim(), cleanTitle(d.t)]
+}
+
+// ——— откуда текст ———
+
+export type LyricsSource = 'lrclib' | 'genius' | 'sonar'
+
+export type Lyrics =
+  | { kind: 'synced'; lines: LrcLine[]; source: LyricsSource }
+  | { kind: 'plain'; text: string; source: LyricsSource }
+  | { kind: 'none' }
+
+/** Ответ `GET /api/public/lyrics` → обычный текст; чужая форма — как «нет текста». */
+export function fromServer(json: unknown): Lyrics | null {
+  if (!json || typeof json !== 'object') return null
+  const { source, plain } = json as { source?: unknown; plain?: unknown }
+  if ((source !== 'genius' && source !== 'sonar') || typeof plain !== 'string' || !plain.trim()) return null
+  return { kind: 'plain', text: plain.trim(), source }
+}
+
+/**
+ * Порядок источников (PACK_3 §4): сначала lrclib (синхронный — караоке), не нашлось — сервер Sonar (свой текст
+ * «для всех» → Genius). Сбой одного не мешает другому; ошибка — только если не ответил ни один и текста нет.
+ */
+export async function lyricsInOrder(lrclib: () => Promise<Lyrics | null>, server: () => Promise<Lyrics | null>): Promise<Lyrics> {
+  let failed: unknown = null
+  for (const step of [lrclib, server]) {
+    try {
+      const got = await step()
+      if (got && got.kind !== 'none') return got
+    } catch (e) {
+      failed ??= e
+    }
+  }
+  if (failed) throw failed
+  return { kind: 'none' }
 }
 
 export interface LrclibHit {

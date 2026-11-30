@@ -1,4 +1,4 @@
-// Живая часть /t/#…: разбор хэша, шапка, кнопки сервисов, текст lrclib, плеер по «Слушать».
+// Живая часть /t/#…: разбор хэша, шапка, кнопки сервисов, текст (lrclib → сервер Sonar), плеер по «Слушать».
 // Встройки YouTube и SoundCloud ведём их собственным протоколом postMessage — без их JS API на странице.
 import { SHARE_VERSION, decodeShare, normalize, shortCode, type ShareData, type SharePlayer } from '../lib/share-link'
 import {
@@ -8,11 +8,16 @@ import {
   embedUrl,
   formatTime,
   lineAt,
+  fromServer,
+  lyricsInOrder,
   lyricsPairs,
   parseLrc,
+  serverPair,
   serviceLinks,
   type LrcLine,
   type LrclibHit,
+  type Lyrics,
+  type LyricsSource,
 } from '../lib/track-page'
 
 interface Strings {
@@ -27,6 +32,7 @@ interface Strings {
   lyricsNone: string
   lyricsPlain: string
   lyricsError: string
+  credit: Record<LyricsSource, string>
   direct: string
   search: string
   by: string
@@ -35,6 +41,7 @@ interface Strings {
 
 const LRCLIB = 'https://lrclib.net/api'
 const LYRICS_TIMEOUT_MS = 8000
+const SERVER_LYRICS_TIMEOUT_MS = 20000
 const YT_ORIGIN = 'https://www.youtube-nocookie.com'
 const SC_ORIGIN = 'https://w.soundcloud.com'
 
@@ -146,12 +153,10 @@ function soundcloud(frame: HTMLIFrameElement, clock: Clock, onChange: () => void
 
 // ——— текст ———
 
-type Lyrics = { kind: 'synced'; lines: LrcLine[] } | { kind: 'plain'; text: string } | { kind: 'none' }
-
 async function getJson<T>(url: string, signal: AbortSignal): Promise<T | null> {
   const r = await fetch(url, { signal, credentials: 'omit', referrerPolicy: 'no-referrer' })
   if (r.status === 404) return null
-  if (!r.ok) throw new Error(`lrclib ${r.status}`)
+  if (!r.ok) throw new Error(`${new URL(url, location.href).host} ${r.status}`)
   return (await r.json()) as T
 }
 
@@ -159,34 +164,59 @@ function toLyrics(hit: LrclibHit | null): Lyrics | null {
   if (!hit || hit.instrumental) return null
   if (hit.syncedLyrics) {
     const lines = parseLrc(hit.syncedLyrics)
-    if (lines.length) return { kind: 'synced', lines }
+    if (lines.length) return { kind: 'synced', lines, source: 'lrclib' }
   }
-  if (hit.plainLyrics?.trim()) return { kind: 'plain', text: hit.plainLyrics.trim() }
+  if (hit.plainLyrics?.trim()) return { kind: 'plain', text: hit.plainLyrics.trim(), source: 'lrclib' }
   return null
 }
 
 /** lrclib: точный `/api/get` по каждой паре, потом `/api/search` — лучший по длительности. */
-async function findLyrics(d: ShareData): Promise<Lyrics> {
+async function fromLrclib(d: ShareData, signal: AbortSignal): Promise<Lyrics | null> {
+  const pairs = lyricsPairs(d)
+  for (const [artist, title] of pairs) {
+    const p = new URLSearchParams({ artist_name: artist, track_name: title })
+    if (d.d) p.set('duration', String(d.d))
+    const got = toLyrics(await getJson<LrclibHit>(`${LRCLIB}/get?${p}`, signal))
+    if (got) return got
+  }
+  for (const [artist, title] of pairs) {
+    const p = new URLSearchParams({ track_name: title, artist_name: artist })
+    const hits = (await getJson<LrclibHit[]>(`${LRCLIB}/search?${p}`, signal)) ?? []
+    const got = toLyrics(bestHit(hits, d.d))
+    if (got) return got
+  }
+  return null
+}
+
+/** Сервер Sonar (тот же домен): свой текст «для всех» → Genius. 429 — как «нет», не долбим. */
+async function fromSonar(d: ShareData, signal: AbortSignal): Promise<Lyrics | null> {
+  const [a, t] = serverPair(d)
+  const p = new URLSearchParams({ a, t })
+  const id = d.ids[d.src]
+  if (id) p.set('ref', `${d.src}:${id}`)
+  const r = await fetch(`/api/public/lyrics?${p}`, { signal, credentials: 'omit' })
+  if (r.status === 404 || r.status === 429) return null
+  if (!r.ok) throw new Error(`sonar ${r.status}`)
+  return fromServer(await r.json())
+}
+
+/** Свой срок у каждого шага: сервер ходит в Genius (поиск + страница песни), ему нужно дольше. */
+async function withTimeout<T>(ms: number, run: (signal: AbortSignal) => Promise<T>): Promise<T> {
   const ctrl = new AbortController()
-  const timer = window.setTimeout(() => ctrl.abort(), LYRICS_TIMEOUT_MS)
+  const timer = window.setTimeout(() => ctrl.abort(), ms)
   try {
-    const pairs = lyricsPairs(d)
-    for (const [artist, title] of pairs) {
-      const p = new URLSearchParams({ artist_name: artist, track_name: title })
-      if (d.d) p.set('duration', String(d.d))
-      const got = toLyrics(await getJson<LrclibHit>(`${LRCLIB}/get?${p}`, ctrl.signal))
-      if (got) return got
-    }
-    for (const [artist, title] of pairs) {
-      const p = new URLSearchParams({ track_name: title, artist_name: artist })
-      const hits = (await getJson<LrclibHit[]>(`${LRCLIB}/search?${p}`, ctrl.signal)) ?? []
-      const got = toLyrics(bestHit(hits, d.d))
-      if (got) return got
-    }
-    return { kind: 'none' }
+    return await run(ctrl.signal)
   } finally {
     window.clearTimeout(timer)
   }
+}
+
+/** Порядок — `lyricsInOrder`: lrclib → сервер. */
+function findLyrics(d: ShareData): Promise<Lyrics> {
+  return lyricsInOrder(
+    () => withTimeout(LYRICS_TIMEOUT_MS, (signal) => fromLrclib(d, signal)),
+    () => withTimeout(SERVER_LYRICS_TIMEOUT_MS, (signal) => fromSonar(d, signal)),
+  )
 }
 
 // ——— страница ———
@@ -287,6 +317,7 @@ function show(root: HTMLElement, s: Strings, data: ShareData): void {
   // текст
   const state = $(root, '[data-lyrics-state]')!
   const linesEl = $<HTMLOListElement>(root, '[data-lines]')!
+  const credit = $(root, '[data-credit]')!
   let lines: LrcLine[] = []
   let current = -2
   let player: Player | null = null
@@ -314,6 +345,10 @@ function show(root: HTMLElement, s: Strings, data: ShareData): void {
         plain.textContent = ly.text
         plain.hidden = false
       } else state.textContent = s.lyricsNone
+      if (ly.kind !== 'none') {
+        credit.textContent = s.credit[ly.source]
+        credit.hidden = false
+      }
     })
     .catch(() => (state.textContent = s.lyricsError))
 
