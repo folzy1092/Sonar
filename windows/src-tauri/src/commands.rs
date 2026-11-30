@@ -1601,9 +1601,17 @@ pub struct ReleaseItem {
 /// синглы всех сервисов + свежие треки SoundCloud. Только с датой выхода, новые первыми; что из этого
 /// уже видели и что свежее недели — решает клиент.
 #[tauri::command]
-pub async fn release_feed(core: State<'_, Arc<Core>>, db: State<'_, Db>) -> Res<Vec<ReleaseItem>> {
+pub async fn release_feed(
+  core: State<'_, Arc<Core>>,
+  db: State<'_, Db>,
+  allow: Option<Vec<String>>,
+  block: Option<Vec<String>>,
+) -> Res<Vec<ReleaseItem>> {
   crate::offline::guard()?;
-  let artists = db.0.lock().unwrap().release_artist_refs(24).map_err(err)?;
+  // TASTE_AUTO §2.5: чьи новинки — считает фронт по оттенкам (`taste-shades.ts` `releaseArtistKeys`); нет списка — как раньше
+  let allow: Option<std::collections::HashSet<String>> = allow.map(|v| v.into_iter().map(|k| k.trim().to_lowercase()).collect());
+  let block: std::collections::HashSet<String> = block.unwrap_or_default().into_iter().map(|k| k.trim().to_lowercase()).collect();
+  let artists = db.0.lock().unwrap().release_artist_refs_for(24, allow.as_ref(), &block).map_err(err)?;
   let has_ym = core.has_yandex().await;
   let artists: Vec<String> = artists.into_iter().filter(|r| has_ym || is_kind(r, ServiceId::Sc, RefKind::Artist)).collect();
   let core = core.inner().clone();
@@ -1638,6 +1646,13 @@ pub async fn release_feed(core: State<'_, Arc<Core>>, db: State<'_, Db>) -> Res<
 /// Ключ сортировки релиза: `YYYY-MM-DD`, без даты — `YYYY-00-00`.
 fn release_key(a: &crate::providers::Album) -> String {
   a.released.clone().unwrap_or_else(|| format!("{:04}-00-00", a.year.unwrap_or(0)))
+}
+
+/// Сырьё «Вкуса» (TASTE_AUTO): артисты за 90 дней — прослушивания, лайки, ранние пропуски, обложки — и пары соавторов.
+#[tauri::command]
+pub async fn taste_sources(db: State<'_, Db>) -> Res<crate::store::TasteSources> {
+  // async — не на главном потоке: разбор 90 дней прослушиваний не должен подвешивать окно
+  db.0.lock().unwrap().taste_sources().map_err(err)
 }
 
 /// Статистика из локальной истории (`GET /stats` в API.md §5). `tz_min` — смещение часового пояса.

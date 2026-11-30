@@ -6,6 +6,7 @@
 // остаются на устройстве): localStorage WebView их не удерживал, и одна и та же плашка вылезала при каждом запуске.
 // Выключатель — Уведомления → «Новинки исполнителей».
 // С сервером — настоящие пуши в ночь релиза (docs/ROADMAP.md).
+import { tasteAuto } from './taste-auto.svelte'
 import { api, type ReleaseItem } from './api'
 import { settings } from './settings.svelte'
 import { toast } from './toast.svelte'
@@ -95,7 +96,9 @@ export class NewReleases {
     await this.restore()
     // настройки не прочитались — память неизвестна: молчим и ничего в неё не пишем (иначе затрём её пустой)
     if (settings.loadFailed || !settings.get('notify.releases')) return
-    const items = await api.releaseFeed().catch(() => null)
+    // чьи новинки — по оттенкам вкуса (TASTE_AUTO §2.5): один случайный лайк больше не зовёт артиста каждый день
+    const filter = await tasteAuto.releaseFilter().catch(() => null)
+    const items = await api.releaseFeed(filter ?? undefined).catch(() => null)
     if (!items) return
     this.fresh = items.filter((i) => isFresh(i.released))
     const unseen = unseenFresh(items, new Set(this.seen))

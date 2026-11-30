@@ -313,6 +313,9 @@ export const DEFAULTS = {
   /** Вкус по артистам (Плеер → Вкус, меню трека): ключ — имя в нижнем регистре, `never` — не ставить в Sonar Mix и
    *  похожие, `more` / `less` — признак оценки волны (`wave.rs` `artist_prefs`). Ядро — `lib/artist-prefs-core.ts`. */
   'wave.artist_prefs': {} as ArtistPrefs,
+  /** Закрытые крестиком подсказки «Может, чаще?» на экране «Вкус»: `<вид>:<ключ артиста>` → когда закрыли (мс);
+   *  не показываются 30 дней (`lib/taste-shades.ts` `tasteHints`). */
+  'wave.taste_hidden': {} as Record<string, number>,
   /** Итоги, которые уже открывали или закрыли на Главной: id через запятую (`month-2026-11,year-2026`), до 24 последних; пусто — никакие. */
   'stats.recap_seen': '' as string,
   /** Трек-затравка подборки «Похоже на трек» на Главной (`lib/home-mixes.ts` `SeedTrack`); пусто — последний прослушанный. */

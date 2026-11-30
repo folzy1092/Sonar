@@ -4,6 +4,7 @@ import { listen } from '@tauri-apps/api/event'
 import { isTauri } from './tauri'
 import { t } from './i18n.svelte'
 import type { Lyrics } from '../lyrics/core/types'
+import type { TasteArtist, TasteEdge } from './taste-shades'
 import type { SmartRules } from './smart'
 import type { ServiceId, ServiceKey, ServiceCaps, ServicePrefixes } from './services'
 import type { Via } from './fallback'
@@ -652,7 +653,9 @@ export const api = {
   recentTracks: (limit = 20) => call<Track[]>('recent_tracks', { limit }),
   homeReleases: () => call<Album[]>('home_releases'),
   /** Новинки любимых исполнителей для колокольчика (commands.rs `release_feed`). */
-  releaseFeed: () => call<ReleaseItem[]>('release_feed'),
+  releaseFeed: (filter?: { allow: string[]; block: string[] }) => call<ReleaseItem[]>('release_feed', filter ?? {}),
+  /** Сырьё «Вкуса» за 90 дней (commands.rs `taste_sources`, TASTE_AUTO). */
+  tasteSources: () => call<{ artists: TasteArtist[]; edges: TasteEdge[] }>('taste_sources'),
   /** Подборка под время суток на главной: что слушаешь в эти часы + лайки. */
   daypartMix: (limit = 24) => call<Track[]>('daypart_mix', { tzMin: new Date().getTimezoneOffset(), limit }),
   stats: (period: StatsPeriod) => call<Stats>('stats', { period, tzMin: -new Date().getTimezoneOffset() }),

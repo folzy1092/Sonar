@@ -41,9 +41,15 @@ class ArtistTaste {
 
   /** Убрать из «Далее» треки артиста, которые поставили волна или автоплей; играет такой — дальше. */
   private dropQueued(name: string) {
-    const key = name.trim().toLowerCase()
+    this.dropArtists([name.trim().toLowerCase()])
+  }
+
+  /** То же для нескольких артистов разом — «Нет» на оттенке (`taste-auto.svelte.ts`). Ключи — `artistKey`. */
+  dropArtists(keys: readonly string[]) {
+    const set = new Set(keys)
+    if (!set.size) return
     const auto = (tr: Track) => player.context === WAVE_CONTEXT || player.autoRefs.has(tr.ref)
-    const hit = (tr: Track) => auto(tr) && trackKeys(tr).includes(key)
+    const hit = (tr: Track) => auto(tr) && trackKeys(tr).some((k) => set.has(k))
     player.dropUpNext(0, hit)
     if (player.current && hit(player.current)) void player.next()
   }

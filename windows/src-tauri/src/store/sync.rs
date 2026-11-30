@@ -45,6 +45,8 @@ const LOCAL_SETTINGS: &[&str] = &[
   // память колокольчика «Новинки»: у каждого устройства своя лента и свои тосты
   "notify.releases_seen",
   "notify.releases_toasted",
+  // закрытые подсказки «Вкуса» — у каждого устройства свои (на iPhone — UserDefaults)
+  "wave.taste_hidden",
 ];
 const LOCAL_PREFIXES: &[&str] = &["system.", "update.", "storage.", "sync.", "remote."];
 
