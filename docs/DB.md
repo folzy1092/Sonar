@@ -627,6 +627,34 @@ CREATE TABLE staff (                            -- помощники владе
 в 2 ГБ Velt помещается; когда станет тесно — сворачивать старше года в дневные агрегаты.
 
 
+## Друзья (сервер, 2026-11-30, `server/sonar/friends.py`)
+
+```sql
+CREATE TABLE friend_requests (
+  id            TEXT PRIMARY KEY,                -- fr_…
+  from_id       TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  to_id         TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  state         TEXT NOT NULL,                  -- pending | declined | cancelled (отозвал отправитель)
+  created_at    INTEGER NOT NULL,
+  answered_at   INTEGER,                        -- отказ / отзыв: повтор через 7 дней / через сутки от него
+  UNIQUE (from_id, to_id)
+);
+CREATE INDEX friend_requests_to ON friend_requests(to_id, state);
+CREATE TABLE friends (                          -- одна строка на пару, a < b
+  a             TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  b             TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  since         INTEGER NOT NULL,
+  PRIMARY KEY (a, b)
+) WITHOUT ROWID;
+CREATE INDEX friends_b ON friends(b);
+CREATE TABLE user_blocks (                      -- кто кого заблокировал
+  user_id       TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  blocked_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  created_at    INTEGER NOT NULL,
+  PRIMARY KEY (user_id, blocked_id)
+) WITHOUT ROWID;
+```
+
 ## Комнаты и личные сообщения (черновик, 2026-11-25; сервера нет)
 
 Модель — `docs/ROOMS.md` §1 и `docs/DM.md` §1, ядра клиентов — `lib/rooms/`, `lib/dm/` (ПК), `Core/Rooms/`, `Core/DM/`

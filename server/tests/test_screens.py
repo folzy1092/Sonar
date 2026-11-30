@@ -27,6 +27,8 @@ def all_screens():
         S.services("sc"), S.services("yt"), S.services("sp"), S.report_kind(), S.report_platform("bug"), S.report_platform("idea"), S.report_prompt("bug"),
         S.ticket_opened("053d4a74"), S.status(items, 3, 12, 99.98, owner=True), S.status(items, 3, 12, None, owner=False),
         S.status(bad, 0, 1, 50.0, owner=True),
+        S.friend_request("mira", "Mira <b>", "fr_x"), S.friend_accepted("mira", ""), S.friend_answered(True, "mira"),
+        S.friend_answered(False, None), S.friend_gone(),
     ]
 
 

@@ -21,6 +21,8 @@ from collections import defaultdict
 from .api.integrations import now_json
 
 SECTIONS = ("now_playing", "stats", "likes", "playlists")
+# Раздел «Друзья» (до 8 аватаров, SITE_PROFILE §3) — своя аудитория `privacy.friends`, по умолчанию все.
+FRIENDS_SHOWN = 8
 LIKES_MAX = 8
 PLAYLISTS_MAX = 12
 COVERS_MAX = 4
@@ -44,6 +46,16 @@ def _settings(con: sqlite3.Connection, user_id: str) -> dict:
             out[r["key"]] = json.loads(r["value_json"])
         except ValueError:
             continue
+    return out
+
+
+def for_viewer(con: sqlite3.Connection, owner_id: str, viewer_id: str | None, settings: dict) -> dict:
+    """Настройки приватности глазами смотрящего: каждая аудитория → `everyone` (видно) или `nobody` (скрыто) по правилам
+    `friends.visible` (друг видит «только друзья», хозяин — всё). Дальше разделы проверяют только `everyone`."""
+    from . import friends
+    out = dict(settings)
+    for s in (*SECTIONS, "friends"):
+        out[f"privacy.{s}"] = "everyone" if friends.visible(con, owner_id, viewer_id, settings.get(f"privacy.{s}")) else "nobody"
     return out
 
 
@@ -266,10 +278,25 @@ def showcase(settings: dict) -> list[dict]:
     return out[:SHOWCASE_MAX]
 
 
-def build(con: sqlite3.Connection, user: sqlite3.Row, now: int) -> dict:
+def friends_block(con: sqlite3.Connection, uid: str, viewer_id: str | None = None) -> dict | None:
+    """Друзья профиля: сколько и первые 8 (свежие сверху), аватары разбираются только у этих восьми. Пусто — null."""
+    from . import friends
+    count = friends.listing_count(con, uid, viewer_id)
+    if not count:
+        return None
+    people = friends.listing(con, uid, viewer_id, FRIENDS_SHOWN)
+    return {"count": count, "users": [{k: p[k] for k in ("username", "display_name", "avatar_url")} for p in people]}
+
+
+def build(con: sqlite3.Connection, user: sqlite3.Row, now: int, viewer_id: str | None = None) -> dict:
+    """`viewer_id` — кто смотрит (сессия на сайте или в приложении), None — гость. Друг видит разделы «только друзья»."""
+    from . import friends
     uid = user["id"]
-    settings = _settings(con, uid)
+    settings = for_viewer(con, uid, viewer_id, _settings(con, uid))
     private = [s for s in SECTIONS if not _open(settings, s)]
+    friends_open = _open(settings, "friends")
+    if not friends_open:
+        private.append("friends")
     stat, top = stats(con, uid, now, settings) if "stats" not in private else (None, [])
     pls, pl_count = (playlists(con, uid, settings.get("privacy.hidden_playlists"))
                      if "playlists" not in private else (None, 0))
@@ -282,6 +309,9 @@ def build(con: sqlite3.Connection, user: sqlite3.Row, now: int) -> dict:
         "likes": None if "likes" in private else likes(con, uid),
         "playlists": pls, "playlist_count": pl_count,
         "showcase": showcase(settings),
+        "friends": friends_block(con, uid, viewer_id) if friends_open else None,
+        # общих друзей — только вошедшему, не себе и только если список друзей ему открыт
+        "mutual": friends.mutual_count(con, uid, viewer_id) if viewer_id and viewer_id != uid and friends_open else None,
         "private": private,
     }
 

@@ -840,3 +840,29 @@ def report_blocked(b) -> Screen:
         lines.append(f"Причина: {h(b.reason)}")
     return Screen(html=f"{e('warning')} <b>Обращения отключены</b>\n"
                        + quote("Отправка багов и идей для тебя закрыта.\n" + "\n".join(lines)))
+
+
+# ---- друзья (sonar/friends.py, API.md «Друзья») ----
+
+def friend_request(username: str, display: str, request_id: str) -> Screen:
+    """Новая заявка в друзья: принять или отклонить прямо здесь."""
+    who = h(display or username)
+    html = (f"{e('users')} <b>Заявка в друзья</b>\n"
+            + quote(f"<b>{who}</b> (@{h(username)}) хочет добавить тебя в друзья. Друзья видят то, что ты открыл им в "
+                    "приватности профиля, и могут кидать тебе треки."))
+    return Screen(html=html, kb=[[Btn("Принять", "ok", f"fr:acc:{request_id}", style="success"),
+                                  Btn("Отклонить", None, f"fr:dec:{request_id}")]])
+
+
+def friend_accepted(username: str, display: str) -> Screen:
+    return Screen(html=f"{e('users')} <b>{h(display or username)}</b> (@{h(username)}) теперь у тебя в друзьях.")
+
+
+def friend_answered(accepted: bool, username: str | None) -> Screen:
+    if accepted:
+        return Screen(html=f"{e('ok')} Готово: @{h(username or '')} теперь у тебя в друзьях.")
+    return Screen(html="Заявка отклонена. Этот человек сможет отправить новую не раньше чем через неделю.")
+
+
+def friend_gone() -> Screen:
+    return Screen(html="Этой заявки уже нет — её отозвали или ты уже ответил в приложении.")

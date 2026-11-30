@@ -81,6 +81,30 @@ CREATE TABLE IF NOT EXISTS plays_imported (
   key           TEXT NOT NULL,
   PRIMARY KEY (user_id, played_at, key)
 ) WITHOUT ROWID;
+-- друзья (friends.py, API.md «Друзья»): заявки, дружба одной строкой на пару (a < b), блокировки
+CREATE TABLE IF NOT EXISTS friend_requests (
+  id            TEXT PRIMARY KEY,
+  from_id       TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  to_id         TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  state         TEXT NOT NULL,                  -- pending | declined | cancelled (отозвал отправитель)
+  created_at    INTEGER NOT NULL,
+  answered_at   INTEGER,                        -- когда отклонили / отозвали: от него отсчёт повтора
+  UNIQUE (from_id, to_id)
+);
+CREATE INDEX IF NOT EXISTS friend_requests_to ON friend_requests(to_id, state);
+CREATE TABLE IF NOT EXISTS friends (
+  a             TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  b             TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  since         INTEGER NOT NULL,
+  PRIMARY KEY (a, b)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS friends_b ON friends(b);
+CREATE TABLE IF NOT EXISTS user_blocks (
+  user_id       TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  blocked_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  created_at    INTEGER NOT NULL,
+  PRIMARY KEY (user_id, blocked_id)
+) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS player_state (
   user_id       TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
   is_playing    INTEGER NOT NULL DEFAULT 0,

@@ -50,6 +50,7 @@ def test_public_profile_header(client, con):
                         "avatar_url": None, "created_at": 1700000000000, "now": r.json()["now"],
                         "now_playing": None, "last_played": None, "stats": None,
                         "top_artists": [], "likes": None, "playlists": None, "playlist_count": 0, "showcase": [],
+                        "friends": None, "mutual": None,
                         "private": []}, "пустой профиль — пустые разделы, а не нули"
     for nope in ("evil", "ghost"):
         r = client.get(f"/api/public/users/{nope}")

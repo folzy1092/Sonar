@@ -157,6 +157,7 @@ def create_app(con: sqlite3.Connection, settings: Settings, status: Status | Non
     app.state.accounts = accounts or Accounts(con, settings.fernet_key or Fernet.generate_key().decode())
     app.state.bot_username = bot_username
     app.state.on_telegram_linked = None  # бот ставит: «Успешно! Аккаунт привязан» после «Разрешить» в приложении
+    app.state.on_friend = None           # бот ставит: заявка в друзья / приняли (bot/handlers.py `friend_notice`)
     app.state.on_report = None           # бот ставит: переслать «Отправить лог» владельцу (logs.LogGroup.report)
     app.state.admin_auth = AdminAuth(con)
     app.state.github = builds.GitHub(os.getenv("GITHUB_TOKEN"))  # «Сборки» в админке

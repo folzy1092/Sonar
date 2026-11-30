@@ -67,7 +67,7 @@ CORS — только сайт (`https://try-sonar.ru`, `https://www.try-sonar.r
 | DELETE | `/me/avatar` | → `204` |
 | PUT | `/me/background` | multipart `file` (картинка ≤ 5 МБ или видео ≤ 10 с, ≤ 15 МБ) → `{id, kind: "image"\|"video", url}` |
 | DELETE | `/me/background` | → `204` |
-| GET | `/public/users/{username}` (без авт.; сайт на том же адресе — CORS не нужен; кэш 60 с) | → `PublicProfile` (ниже), нет или забанен — `404 not_found`; шапка — 2026-11-26 утром, разделы — 2026-11-26 (`sonar/public_profile.py`) |
+| GET | `/public/users/{username}` (авт. необязательна — друг видит больше; сайт на том же адресе — CORS не нужен; гостю кэш 60 с, со входом — `private, no-store`) | → `PublicProfile` (ниже), нет или забанен — `404 not_found`; шапка — 2026-11-26 утром, разделы — 2026-11-26 (`sonar/public_profile.py`) |
 | GET | `/notifications?since=` | → `[{id, title, text, created_at, read}]` |
 | POST | `/notifications/read` | `{ids: [id]}` → `204` |
 
@@ -87,7 +87,9 @@ CORS — только сайт (`https://try-sonar.ru`, `https://www.try-sonar.r
  playlists: [{id, name, track_count, duration_ms, covers}],        // свои плейлисты Sonar, до 12, обложек до 4
  playlist_count,
  showcase: [{kind, ref, title, subtitle, cover_url}],             // из настройки profile.showcase, до 6
- private: ["now_playing" | "stats" | "likes" | "playlists"]}      // какие разделы скрыты от гостя
+ friends: {count, users: [Member]} | null,                        // до 8, свежие сверху; privacy.friends (2026-11-30)
+ mutual: n | null,                                                 // общих друзей — вошедшему, не себе, если друзья ему открыты
+ private: ["now_playing" | "stats" | "likes" | "playlists" | "friends"]}  // какие разделы скрыты от смотрящего
 PublicTrack = {ref, title, artist, cover_url | null, duration_ms | null}
 ```
 
@@ -106,7 +108,45 @@ PublicTrack = {ref, title, artist, cover_url | null, duration_ms | null}
 Плейлисты со скрытием из «Все» и из `privacy.hidden_playlists` не отдаются; плейлист в витрине прячется вместе
 с плейлистами. Лайки — только треков (артисты и альбомы не считаются), свежие сверху.
 
-### «Схожесть» вкуса — `GET /users/{username}/taste` (договор, 2026-11-22)
+### Друзья (сервер — 2026-11-30, `server/sonar/friends.py`, `api/friends.py`)
+
+Все — с сессией (`Bearer`). `Member` = `{username, display_name, avatar_url}`.
+
+| Метод | Путь | Тело → ответ |
+|---|---|---|
+| GET | `/friends` | → `{friends: [Member + {since}]}` (свежие сверху) |
+| GET | `/friends/requests` | → `{incoming: [{id, user: Member, created_at}], outgoing: [...]}` (только ждущие) |
+| POST | `/friends/requests` | `{username}` (с `@` или без) → `201 {relation: "pending_out", request_id}`; встречная заявка уже была — `200 {relation: "friend"}` |
+| POST | `/friends/requests/{id}/accept` | только получатель → `{relation: "friend"}` |
+| POST | `/friends/requests/{id}/decline` | получатель — отклонить, отправитель — отозвать → `204` |
+| DELETE | `/friends/{username}` | → `204`; не друзья — `404 not_friends` |
+| GET | `/users/{username}/relation` | → `{relation: none \| pending_out \| pending_in \| friend \| self \| blocked, request_id, mutual, can_request?}` |
+| GET | `/users/search?q=` | от 2 знаков, по началу ника, точное первым, до 10 → `{users: [Member]}` |
+| POST / DELETE | `/users/{username}/block` | заблокировать / разблокировать → `204` |
+| GET | `/blocks` | → `{users: [Member]}` |
+
+Правила (одни для API и кнопок в боте):
+- заявку принимает правило получателя `privacy.friend_requests`: `everyone` / `fof` (есть общий друг) / `nobody` →
+  иначе `403 requests_closed`; тот же ответ, если кто-то из двоих заблокировал другого. Блокировку можно заподозрить
+  (вошедшему заблокированному профиль отвечает `404`, а гостю — `200`), прямо её не называем;
+- `400 self`, `404 not_found` (нет или забанен), `409 already_friends`, `409 already_sent`;
+- отклонённую заявку тот же человек повторит через 7 дней от отказа, отозванную сам — через сутки от отзыва (иначе
+  «отправил → отозвал» по кругу засыпал бы получателя сообщениями бота), раньше — `429 too_soon`; антиспам — до 20 заявок
+  в сутки (отозванные считаются) и до 100 ждущих (`429 too_many`), друзей — до 1000 у каждого из двоих (`409 too_many_friends`);
+- забаненные не считаются друзьями и общими друзьями, их заявку принять нельзя; дружбу и блок с забаненным снять можно;
+- `relation.mutual` — `null`, если хозяин закрыл от смотрящего список друзей (`privacy.friends`);
+- блокировка снимает дружбу и заявки в обе стороны; заблокированному чужой профиль (`/public/users/…`, `relation`)
+  отвечает `404`, в поиске его не видно;
+- новая заявка — сообщение ботом `@SonarMusicApp` с кнопками «Принять» / «Отклонить» (если Telegram привязан), приняли —
+  отправителю «… теперь у тебя в друзьях».
+
+**Приватность по-настоящему.** `GET /public/users/{username}` принимает необязательную сессию: аудитория раздела
+(`privacy.now_playing` / `stats` / `likes` / `playlists` / `friends`) `friends` открыта другу, `nobody` — никому, кроме
+хозяина, хозяин видит всё. Со входом ответ `Cache-Control: private, no-store`. Новые поля `PublicProfile`:
+`friends: {count, users: [Member]} | null` (до 8, свежие сверху; аудитория `privacy.friends`, по умолчанию все; скрыто —
+`"friends"` в `private`) и `mutual: n | null` (общих друзей — только вошедшему и не себе).
+
+### «Схожесть» вкуса — `GET /users/{username}/taste` (договор, 2026-11-22; сервер — 2026-11-30, `taste_match.py`)
 
 Блок «Схожесть» в профиле друга (docs/NEXT_FRIEND.md §2): насколько вкус того, кто смотрит, совпадает со вкусом
 владельца профиля. Только с авторизацией и **только друзьям** (друзья — с сервером): не друг → `403 not_friends`,
