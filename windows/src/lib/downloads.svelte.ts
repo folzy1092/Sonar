@@ -66,19 +66,23 @@ class Downloads {
   }
 
   /** Поставить в очередь. Большая пачка — сперва подтверждение с размером и свободным местом (§8.2). */
-  async download(tracks: readonly Track[]): Promise<void> {
+  /** В очередь скачивания; → сколько поставлено (0 — отменили подтверждение, всё уже есть или ошибка). `message` —
+   * свой текст тоста вместо «Скачивание: N» («Набор в дорогу»). */
+  async download(tracks: readonly Track[], message?: (n: number) => string): Promise<number> {
     const list = toDownload(tracks, this.refs)
     if (!list.length) {
       toast.show(tracks.length ? t('Уже скачано') : t('Нечего скачивать'))
-      return
+      return 0
     }
     const bytes = batchBytes(list, await this.quality())
-    if (needsConfirm(list.length, bytes) && !(await this.confirmBatch(list.length, bytes))) return
+    if (needsConfirm(list.length, bytes) && !(await this.confirmBatch(list.length, bytes))) return 0
     try {
       const n = await api.downloadTracks(list)
-      toast.show(n ? t('Скачивание: {n}', { n: `${n} ${tn(n, ['трек', 'трека', 'треков'])}` }) : t('Уже в очереди'))
+      toast.show(n ? (message?.(n) ?? t('Скачивание: {n}', { n: `${n} ${tn(n, ['трек', 'трека', 'треков'])}` })) : t('Уже в очереди'))
+      return n
     } catch (e) {
       toast.show(errorText(e))
+      return 0
     }
   }
 

@@ -19,6 +19,10 @@ CREATE TABLE sync_ops (user_id TEXT NOT NULL, op_id TEXT NOT NULL, at INTEGER NO
   PRIMARY KEY (user_id, op_id));
 CREATE TABLE sync_rev (id INTEGER PRIMARY KEY CHECK (id = 1), value INTEGER NOT NULL);   -- один счётчик на сервер
 -- tracks сервера: + artists_json, url (карточки из /dotify); player_state: + device_id, state_json (PUT /player/state)
+-- tracks сервера пополняет и PUT /player/state (state.track играющего трека, не чаще раза в сутки на ref — чарты, этап 8)
+-- player_state: + play_device, play_at, play_json — «где правда играло» для «Продолжить с …» (этап 8): играет — это
+--   устройство; пауза — только если играло оно же (восстановленный трек на паузе с другого устройства не перебивает)
+-- plays: + индекс plays_ref_time (ref, played_at) — «впервые сыграно за неделю» в чартах
 ```
 
 Префиксы `ref` — из реестра сервисов (полная таблица и правило разбора — `API.md` §2 «Префиксы ref»):

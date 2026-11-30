@@ -76,6 +76,9 @@ struct HomeView: View {
             // «Сейчас слушают друзья» — только когда кто-то из друзей играет (сам прячется)
             FriendsNowStrip()
                 .padding(.top, 24)
+            // «Продолжить с ПК» и чарты Sonar (этап 8) — сами прячутся без входа и в офлайне
+            HomeServerSection()
+                .padding(.top, 24)
             mixes
                 .padding(.top, 34)
             recent

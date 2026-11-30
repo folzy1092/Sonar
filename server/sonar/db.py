@@ -72,6 +72,8 @@ CREATE TABLE IF NOT EXISTS plays (
   UNIQUE (user_id, ref, played_at)
 );
 CREATE INDEX IF NOT EXISTS plays_user_time ON plays(user_id, played_at);
+-- чарты (charts.py): «впервые сыграно за неделю» — есть ли прослушивание трека раньше
+CREATE INDEX IF NOT EXISTS plays_ref_time ON plays(ref, played_at);
 -- дашборд админки читает прослушивания всех за период (admin/dashboard.py)
 CREATE INDEX IF NOT EXISTS plays_time ON plays(played_at, user_id);
 -- импорт истории (plays_import.py): что уже импортировано — ключ время + исполнитель + название, повтор не дублирует
@@ -401,6 +403,10 @@ COLUMNS = [
     # PUT /player/state: какое устройство играет и весь PlayerState (API.md §5)
     ("player_state", "device_id", "TEXT"),
     ("player_state", "state_json", "TEXT"),
+    # «Продолжить с …» (этап 8): последнее, что правда играло, — не перетирается паузой с другого устройства
+    ("player_state", "play_device", "TEXT"),
+    ("player_state", "play_at", "INTEGER"),
+    ("player_state", "play_json", "TEXT"),
     # вход в админку помощника (право panel): NULL — владелец, у помощника — его аккаунт Sonar (staff.py)
     ("admins", "user_id", "TEXT REFERENCES users(id) ON DELETE CASCADE"),
     # «Сборки» (ADMIN.md §2): кому видна (JSON-список id, NULL — всем) и ниже какой версии обновление обязательное

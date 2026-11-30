@@ -210,10 +210,39 @@ def put_player_state(con: sqlite3.Connection, user_id: str, device_id: str, stat
     if len(raw) > STATE_MAX:
         raise SyncError("PlayerState больше 64 КБ")
     now = now_ms()
+    playing = bool(state.get("is_playing"))
     con.execute("INSERT INTO player_state (user_id, is_playing, heartbeat_at, device_id, state_json) VALUES (?,?,?,?,?)"
                 " ON CONFLICT(user_id) DO UPDATE SET is_playing = excluded.is_playing, heartbeat_at = excluded.heartbeat_at,"
                 " device_id = excluded.device_id, state_json = excluded.state_json",
-                (user_id, int(bool(state.get("is_playing"))), now, device_id, raw))
+                (user_id, int(playing), now, device_id, raw))
+    # «где играло» для «Продолжить с …»: играет — это устройство; пауза — только если играло это же устройство
+    # (иначе запуск ПК с восстановленным треком на паузе перебивал бы то, что только что играло на iPhone)
+    con.execute("UPDATE player_state SET play_device = ?, play_at = ?, play_json = ? WHERE user_id = ?"
+                " AND (? OR play_device IS NULL OR play_device = ?)",
+                (device_id, now, raw, user_id, int(playing), device_id))
+    _remember_track(con, state.get("track"), state.get("ref"), now)
+
+
+TRACK_REFRESH_MS = 86_400_000
+
+
+def _remember_track(con: sqlite3.Connection, card, ref, now: int) -> None:
+    """Карточка играющего трека — в общий кэш `tracks` (чарты, дашборд): клиенты шлют её с каждым состоянием.
+    Обновляем не чаще раза в сутки, чтобы каждый PUT не писал."""
+    if not isinstance(card, dict) or not isinstance(ref, str) or card.get("ref", ref) != ref or ref.startswith(("local:", "ext:")):
+        return
+    title, artist = card.get("title"), card.get("artist")
+    if not isinstance(title, str) or not title.strip() or len(ref) > 200:
+        return
+    cover = card.get("cover_url") if isinstance(card.get("cover_url"), str) else None
+    dur = card.get("duration_ms") if isinstance(card.get("duration_ms"), int) and not isinstance(card.get("duration_ms"), bool) else None
+    con.execute("INSERT INTO tracks (ref, title, artist, duration_ms, artwork_url, updated_at) VALUES (?,?,?,?,?,?)"
+                " ON CONFLICT(ref) DO UPDATE SET title = excluded.title, artist = excluded.artist,"
+                " duration_ms = COALESCE(excluded.duration_ms, tracks.duration_ms),"
+                " artwork_url = COALESCE(excluded.artwork_url, tracks.artwork_url), updated_at = excluded.updated_at"
+                " WHERE tracks.updated_at < excluded.updated_at - ?",
+                (ref, title.strip()[:300], (artist if isinstance(artist, str) else "")[:300], dur,
+                 cover[:1000] if cover else None, now, TRACK_REFRESH_MS))
 
 
 def get_player_state(con: sqlite3.Connection, user_id: str) -> dict | None:

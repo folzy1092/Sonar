@@ -304,7 +304,7 @@ pub fn valid_eq_id(id: &str) -> bool {
 
 /// Первые сегменты путей сервера, куда фронт ходит одним мостом `account_api` (друзья, совместные плейлисты, ЛС).
 /// Остальное — своими командами: вход, сессии, ключ API, входы в сервисы не должны быть доступны из любого места фронта.
-pub const SOCIAL_ROOTS: [&str; 6] = ["friends", "users", "blocks", "public", "playlists", "dm"];
+pub const SOCIAL_ROOTS: [&str; 8] = ["friends", "users", "blocks", "public", "playlists", "dm", "charts", "player"];
 
 /// Путь допустим для моста. Проверка посегментно, а не подстрокой: `url` нормализует `%2e%2e` и `\` как `..` и `/`,
 /// поэтому в пути (до `?`) — только `[A-Za-z0-9_.-]`, без пустых сегментов, `.` и `..`; первый сегмент — из
@@ -324,7 +324,12 @@ pub fn social_path_ok(path: &str) -> bool {
   if !segs.iter().all(seg_ok) || !SOCIAL_ROOTS.contains(&segs[0]) {
     return false;
   }
-  segs[0] != "public" || segs.get(1) == Some(&"users")
+  // `player` — только чтение «где играло» (`player/elsewhere`): `PUT player/state` фронту через мост не нужен
+  match segs[0] {
+    "public" => segs.get(1) == Some(&"users"),
+    "player" => segs == ["player", "elsewhere"],
+    _ => true,
+  }
 }
 
 /// Общий мост к API для социальной части (API.md «Друзья», «Личные сообщения», «Комнаты»…): метод, путь, тело.
@@ -570,6 +575,8 @@ mod tests {
     assert!(social_path_ok("users/search?q=%40mi"));
     assert!(social_path_ok("public/users/dasha.k"));
     assert!(social_path_ok("users/a..b/relation"));
+    assert!(social_path_ok("player/elsewhere"));
+    assert!(social_path_ok("charts"));
     for bad in [
       "me",
       "auth/login",
@@ -584,6 +591,7 @@ mod tests {
       "friends/./me",
       "public/me",
       "player/state",
+      "player/elsewhere/x",
       "friendsX",
       "",
     ] {
