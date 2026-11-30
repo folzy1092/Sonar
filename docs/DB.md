@@ -530,6 +530,24 @@ CREATE TABLE list_shares (                     -- страница /p/<код> (
   UNIQUE (user_id, snap_key)
 );
 CREATE INDEX list_shares_user_at ON list_shares(user_id, created_at);   -- лимит 20 новых в сутки
+
+-- «Вместе» (community.py, API.md §5а-1): колонки добавляются миграцией `db.COLUMNS` (ALTER TABLE, если нет)
+ALTER TABLE list_shares ADD COLUMN opens INTEGER NOT NULL DEFAULT 0;   -- открытия GET /share/p/<код> не владельцем, раз в сутки на пару
+ALTER TABLE list_shares ADD COLUMN saves INTEGER NOT NULL DEFAULT 0;   -- «Сохранить к себе», раз на пользователя
+CREATE TABLE list_share_opens (                -- кто открывал: нужна для «раз в сутки» и счёта за неделю; строки старше 7 суток стираются
+  code TEXT NOT NULL REFERENCES list_shares(code) ON DELETE CASCADE,
+  who  TEXT NOT NULL,                          -- u:<user_id> или ip:<адрес>
+  day  INTEGER NOT NULL,                       -- дни с 1970-01-01 (UTC)
+  PRIMARY KEY (code, who, day)
+) WITHOUT ROWID;
+CREATE INDEX list_share_opens_day ON list_share_opens(day);
+CREATE TABLE list_share_saves (
+  code TEXT NOT NULL REFERENCES list_shares(code) ON DELETE CASCADE,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  at INTEGER NOT NULL,
+  PRIMARY KEY (code, user_id)
+) WITHOUT ROWID;
+CREATE INDEX list_share_saves_at ON list_share_saves(at);
 ```
 
 ## Вебхуки (сервер, PACK_2 §8, 2026-12-01)

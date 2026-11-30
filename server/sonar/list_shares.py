@@ -159,3 +159,32 @@ def og(d: dict, code: str, lang: str) -> dict:
 def page(html: str, d: dict, code: str, lang: str) -> str:
     kind = "music.album" if d["kind"] == "album" else "music.playlist"
     return shares.inject(html, og(d, code, lang), lang, kind=kind)
+
+
+def record_open(con: sqlite3.Connection, code: str, who: str, now: int | None = None) -> bool:
+    """Открытие снимка `who` (`u:<id>` или `ip:<адрес>`): `opens` растёт не чаще раза в сутки на пару (код, кто);
+    владелец своё не накручивает. → True, если засчитано. Строки старше 7 суток стираем: за неделю считаем по ним."""
+    now = now or now_ms()
+    r = con.execute("SELECT user_id FROM list_shares WHERE code = ?", (code,)).fetchone()
+    if r is None or who == f"u:{r['user_id']}":
+        return False
+    day = now // DAY_MS
+    if con.execute("INSERT OR IGNORE INTO list_share_opens (code, who, day) VALUES (?,?,?)", (code, who, day)).rowcount == 0:
+        return False
+    con.execute("UPDATE list_shares SET opens = opens + 1 WHERE code = ?", (code,))
+    con.execute("DELETE FROM list_share_opens WHERE day < ?", (day - 6,))
+    return True
+
+
+def record_save(con: sqlite3.Connection, code: str, user_id: str, now: int | None = None) -> bool | None:
+    """«Сохранить к себе»: раз на пользователя, свой снимок не считается. → None, если кода нет; True — засчитано."""
+    r = con.execute("SELECT user_id FROM list_shares WHERE code = ?", (code,)).fetchone()
+    if r is None:
+        return None
+    if r["user_id"] == user_id:
+        return False
+    if con.execute("INSERT OR IGNORE INTO list_share_saves (code, user_id, at) VALUES (?,?,?)",
+                   (code, user_id, now or now_ms())).rowcount == 0:
+        return False
+    con.execute("UPDATE list_shares SET saves = saves + 1 WHERE code = ?", (code,))
+    return True
