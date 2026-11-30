@@ -356,6 +356,33 @@ impl Store {
     Ok(())
   }
 
+  /// Есть ли что отправить — по тем же таблицам и фильтрам, что `pending_ops`. Глобальный `sync_rev` для этого не
+  /// годится: его поднимают и строки, которые на сервер не уходят (состояние плеера раз в 30 с, локальные настройки,
+  /// умные плейлисты), — «есть что слать» тогда не гасло бы никогда. `sync::background` спрашивает раз в 5 с.
+  pub fn has_unpushed(&self) -> Result<bool> {
+    let since = self.pushed_rev()?;
+    for sql in [
+      "SELECT EXISTS(SELECT 1 FROM likes WHERE user_id = ?1 AND rev > ?2)",
+      "SELECT EXISTS(SELECT 1 FROM playlists WHERE user_id = ?1 AND rev > ?2)",
+      "SELECT EXISTS(SELECT 1 FROM playlist_items i JOIN playlists p ON p.id = i.playlist_id WHERE p.user_id = ?1 AND i.rev > ?2)",
+      "SELECT EXISTS(SELECT 1 FROM dislikes WHERE user_id = ?1 AND rev > ?2)",
+      "SELECT EXISTS(SELECT 1 FROM track_prefs WHERE user_id = ?1 AND rev > ?2)",
+      "SELECT EXISTS(SELECT 1 FROM wave_events WHERE user_id = ?1 AND rev > ?2)",
+    ] {
+      if self.db.query_row(sql, params![LOCAL_USER, since], |r| r.get::<_, bool>(0))? {
+        return Ok(true);
+      }
+    }
+    let mut st = self.db.prepare("SELECT key FROM settings WHERE user_id = ?1 AND rev > ?2")?;
+    let keys = st.query_map(params![LOCAL_USER, since], |r| r.get::<_, String>(0))?;
+    for key in keys {
+      if setting_syncs(&key?) {
+        return Ok(true);
+      }
+    }
+    Ok(false)
+  }
+
   /// Есть ли у строки своё неотправленное изменение.
   fn local_pending(&self, sql: &str, key: &str) -> Result<bool> {
     let rev: Option<i64> = self.db.query_row(sql, params![LOCAL_USER, key], |r| r.get(0)).optional()?;
@@ -569,6 +596,45 @@ impl Store {
       self.set_state("plays_uploaded_id", &upto_id.to_string())?;
     }
     Ok(())
+  }
+}
+
+#[cfg(test)]
+mod unpushed_tests {
+  use super::*;
+
+  #[test]
+  fn like_is_unpushed_until_marked() {
+    let s = Store::memory().unwrap();
+    assert!(!s.has_unpushed().unwrap(), "пустая база — отправлять нечего");
+    s.set_like("sc:1", true).unwrap();
+    assert!(s.has_unpushed().unwrap(), "лайк ждёт отправки");
+    let plan = s.pending_ops(500).unwrap();
+    s.mark_pushed(plan.upto).unwrap();
+    assert!(!s.has_unpushed().unwrap(), "отправили — чисто");
+  }
+
+  #[test]
+  fn local_only_writes_are_not_unpushed() {
+    let s = Store::memory().unwrap();
+    s.set_setting("player.volume", &serde_json::json!(0.4)).unwrap();
+    assert!(!setting_syncs("player.volume"), "громкость — локальная настройка");
+    assert!(!s.has_unpushed().unwrap(), "локальная настройка на сервер не уходит — слать нечего");
+    // состояние плеера пишется раз в 30 с, пока играет, и тоже поднимает общий счётчик — это не повод для обмена
+    let st = crate::store::PlayerState {
+      device_id: None,
+      ref_: Some("sc:1".into()),
+      context: None,
+      is_playing: true,
+      position_ms: 1000,
+      queue: vec!["sc:1".into()],
+      queue_index: Some(0),
+      shuffle: false,
+      repeat: "off".into(),
+      client_ts: 0,
+    };
+    s.save_player_state(&st).unwrap();
+    assert!(!s.has_unpushed().unwrap(), "состояние плеера синком не отправляется");
   }
 }
 

@@ -133,6 +133,34 @@ final class SyncService {
         }
     }
 
+    /// Вернулись в приложение. В фоне iOS усыпляет цикл, и лайки с ПК ждали бы следующего круга (до 2 минут) —
+    /// меняемся сразу. Синка ещё нет (вошли, пока были в фоне) — `start` его поднимет.
+    func appBecameActive() {
+        start()
+        Task { await syncNow() }
+    }
+
+    /// Уходим в фон: своё неотправленное — сразу, под фоновой задачей, иначе оно ждёт следующего открытия Sonar.
+    /// Обмен уже идёт (отложенный после правки или круг цикла) — не обрываем его, а держим фоновую задачу, пока он не
+    /// кончится (до `leaveWait`), и досылаем, если что-то осталось.
+    func appWillLeave() {
+        guard engine != nil, pending > 0 || syncing else { return }
+        if !syncing { soon?.cancel() }
+        let hold = BackgroundHold.shared.begin("Sonar sync")
+        Task {
+            var waited: Duration = .zero
+            while syncing, waited < Self.leaveWait {
+                try? await Task.sleep(for: .milliseconds(200))
+                waited += .milliseconds(200)
+            }
+            if !syncing, pending > 0 { await syncNow() }
+            BackgroundHold.shared.end(hold)
+        }
+    }
+
+    /// Сколько ждать идущий обмен при уходе в фон (фоновой задаче iOS даёт ~30 с).
+    static let leaveWait: Duration = .seconds(15)
+
     /// Своя правка в хранилище: сразу в журнал (точное `client_ts`), отправка — через несколько секунд.
     func noteLocalChange() {
         guard let engine, !engine.isApplying else { return }
