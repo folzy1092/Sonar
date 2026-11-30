@@ -7,7 +7,7 @@ import { cardPng } from './recap-draw'
 import { toast } from './toast.svelte'
 
 /** Blob → base64 без префикса `data:`. */
-async function toBase64(blob: Blob): Promise<string> {
+export async function toBase64(blob: Blob): Promise<string> {
   const bytes = new Uint8Array(await blob.arrayBuffer())
   const CHUNK = 0x8000
   let bin = ''

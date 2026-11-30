@@ -96,7 +96,8 @@ struct LyricsView: View {
                 .onChange(of: current) { old, line in
                     active = line
                     onLineChange(line)
-                    guard let line, Date() > manualUntil else { return }
+                    // выбирают строки для карточки — список не уезжает из-под пальца
+                    guard let line, Date() > manualUntil, !LyricPick.shared.on else { return }
                     let anchor = UnitPoint(x: 0.5, y: LyricsMotion.anchor)
                     // открыли плеер на середине трека или пришёл текст — сразу на строку, без пути с самого верха
                     guard LyricsClock.scrollsSmoothly(from: old, to: line) else {
@@ -130,6 +131,8 @@ struct LyricsView: View {
         let m = LyricsMotion.lineLook(style: look.style, animation: look.animation, delta: delta,
                                       synced: lyrics.synced, reduced: reduceMotion)
         let isCurrent = delta == 0 && lyrics.synced
+        let picking = LyricPick.shared.on
+        let picked = picking && LyricPick.shared.picked.contains(index)
         VStack(alignment: .leading, spacing: 6) {
             Group {
                 if line.isPause, lyrics.synced {
@@ -161,8 +164,16 @@ struct LyricsView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .opacity(m.opacity)
-        .blur(radius: m.blur)
+        .background {
+            // выбранная для карточки строка — подложкой, без сдвига разметки
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(Color.white.opacity(picked ? 0.14 : 0))
+                .padding(.horizontal, -10)
+                .padding(.vertical, -6)
+                .animation(Motion.spring, value: picked)
+        }
+        .opacity(picking ? (picked ? 1 : 0.4) : m.opacity)
+        .blur(radius: picking ? 0 : m.blur)
         .scaleEffect(m.scale, anchor: .leading)
         .rotation3DEffect(.degrees(m.rotateX), axis: (x: 1, y: 0, z: 0), anchor: .center, perspective: 0.6)
         .rotationEffect(.degrees(m.rotateZ), anchor: .leading)
@@ -173,6 +184,13 @@ struct LyricsView: View {
         .contentShape(Rectangle())
         .onTapGesture {
             Haptics.select()
+            if picking {
+                // проигрыш и пустые строки в карточку не идут
+                if !line.isPause, !line.text.trimmingCharacters(in: .whitespaces).isEmpty {
+                    LyricPick.shared.toggle(index)
+                }
+                return
+            }
             if lyrics.synced { onSeek(max(0, line.start - offset + 0.01)) }
             onTouch()
         }

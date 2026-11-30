@@ -43,9 +43,13 @@ export function perMonth(plan: Plan, period: Period): number {
   return Math.ceil(price(plan, period) / period.months)
 }
 
-/** Самая низкая цена месяца по всем тарифам и срокам — для «от … в месяц при оплате за год». */
+const YEAR_MONTHS = 12
+
+/** Самая низкая цена месяца при оплате за год — для «от … в месяц при оплате за год». */
 export function lowestMonthly(): number {
-  return Math.min(...PLANS.flatMap((plan) => PERIODS.map((period) => perMonth(plan, period))))
+  const year = PERIODS.find((period) => period.months === YEAR_MONTHS)
+  if (!year) throw new Error('plans.json: нет срока на 12 месяцев')
+  return Math.min(...PLANS.map((plan) => perMonth(plan, year)))
 }
 
 /** Скидка в процентах от помесячной оплаты — по итоговой цене. */

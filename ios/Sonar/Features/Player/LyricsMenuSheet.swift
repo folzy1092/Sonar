@@ -6,6 +6,8 @@ import UIKit
 /// сброс), «Перевод», «Найти заново».
 struct LyricsMenuSheet: View {
     let track: Track
+    /// «Карточка со строками» (PACK_2 §5): закрыть меню и выбрать строки в тексте. nil — кнопки нет.
+    var onCard: (() -> Void)? = nil
     /// Что показывает переключатель «По словам / По строкам» — капсула едет сразу, а текст за листом
     /// перестраивается после неё (иначе тяжёлая перекладка текста дёргает анимацию). nil — как в настройке.
     @State private var shownWords: Bool?
@@ -87,6 +89,23 @@ struct LyricsMenuSheet: View {
                 .buttonStyle(PressableStyle(scale: 0.97))
                 .padding(.top, 10)
                 .transition(.opacity.combined(with: .move(edge: .top)))
+            }
+
+            if let onCard, store.lyrics?.lines.isEmpty == false {
+                Button(action: onCard) {
+                    HStack(spacing: 10) {
+                        SonarIcon(.imagePlus, size: 21)
+                        Text(t("Карточка со строками"))
+                            .font(.system(size: 16, weight: .semibold))
+                    }
+                    .foregroundStyle(Theme.text)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 50)
+                    .overlay(Capsule().strokeBorder(Theme.text.opacity(0.18), lineWidth: 1.2))
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(PressableStyle(scale: 0.97))
+                .padding(.top, 10)
             }
 
             Button {

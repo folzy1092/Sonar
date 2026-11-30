@@ -54,4 +54,13 @@ export default {
   'Без транслитерации': 'Bez transliteracji',
   'Перевод на сервере выключен': 'Tłumaczenie jest wyłączone na serwerze',
   'В сет берутся первые {max} треков, ещё {count} не вошли': 'Set bierze pierwsze {max} utworów, {count} kolejnych nie weszło',
+  // карточка строк «как Genius» (§5)
+  'Карточка со строками': 'Karta z tekstem',
+  'Лента': 'Feed',
+  'Сторис': 'Relacja',
+  'Копировать': 'Kopiuj',
+  'Не получилось нарисовать карточку': 'Nie udało się narysować karty',
+  'Выбери до четырёх строк — получится картинка, как у Genius': 'Wybierz do czterech wersów — powstanie obraz w stylu Genius',
+  'Выбрано {n} из {max}': 'Wybrano {n} z {max}',
+  'Сделать карточку': 'Utwórz kartę',
 }
