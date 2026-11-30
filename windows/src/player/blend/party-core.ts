@@ -39,7 +39,7 @@ function foldBpm(bpm: number): number {
 }
 
 /** Энергия трека 0…1 для сравнения между треками: громкость (~LUFS) и темп. */
-export function trackEnergy(a: BlendAnalysis): number {
+export function trackEnergy(a: Pick<BlendAnalysis, 'loudness' | 'bpm'>): number {
   return 0.6 * clamp01((a.loudness + 18) / 12) + 0.4 * clamp01((foldBpm(a.bpm) - 85) / 85)
 }
 

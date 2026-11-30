@@ -28,6 +28,7 @@
   import TrackMenu from './app/TrackMenu.svelte'
   import PlaylistMenu from './app/PlaylistMenu.svelte'
   import ConfirmDialog from './app/ConfirmDialog.svelte'
+  import SetBuilder from './app/SetBuilder.svelte'
   import QuickOpen from './app/QuickOpen.svelte'
   import RecapViewer from './app/RecapViewer.svelte'
   import Toast from './app/Toast.svelte'
@@ -272,6 +273,7 @@
 <TrackMenu />
 <PlaylistMenu />
 <ConfirmDialog />
+<SetBuilder />
 <SmartEditor />
 <QuickOpen />
 <RecapViewer />

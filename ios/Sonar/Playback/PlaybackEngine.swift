@@ -202,7 +202,7 @@ final class PlaybackEngine {
         restore()
         observeSettings()
         BlendAnalysisHub.shared.trackOf = { [weak self] ref in
-            self?.tracks.first { $0.ref == ref } ?? BlendPartyStore.shared.track(ref)
+            self?.tracks.first { $0.ref == ref } ?? BlendPartyStore.shared.track(ref) ?? BlendSetStore.shared.track(ref)
         }
         for (index, deck) in decks.enumerated() {
             deck.automaticallyWaitsToMinimizeStalling = true
