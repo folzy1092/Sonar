@@ -14,11 +14,24 @@
   import { lyrics, sizeRem } from './lyrics.svelte'
   import type { Word } from './core/types'
   import { t } from '../lib/i18n.svelte'
+  import { lyricPick } from './lyric-pick.svelte'
 
   interface Props {
     oncontextmenu?: (e: MouseEvent) => void
   }
   let { oncontextmenu }: Props = $props()
+
+  /** Правый клик по строке с текстом — она станет первой в «Карточке со строками» (PACK_2 §5). */
+  function onContext(e: MouseEvent) {
+    const el = (e.target as Element | null)?.closest?.('[data-line]')
+    const i = el ? Number(el.getAttribute('data-line')) : NaN
+    lyricPick.hint = Number.isInteger(i) && lines[i]?.text ? i : null
+    oncontextmenu?.(e)
+  }
+  function lineClick(i: number, time: number) {
+    if (!lyricPick.on) return seekTo(time)
+    if (lines[i]?.text) lyricPick.toggle(i)
+  }
 
   const data = $derived(lyrics.data)
   const lines = $derived(data?.lines ?? [])
@@ -83,7 +96,9 @@
     // открыт свиток аннотации — текст не уезжает из-под курсора; свиток закрыли — эффект перезапустится
     // (noteOpen читается всегда) и прокрутка «примагнитится» к текущей строке
     const follow = shouldAutoScroll({ synced, sinceUserScroll: performance.now() - userScrollAt, noteOpen })
-    if (!follow || !scroller) return
+    // выбирают строки для карточки — текст не уезжает из-под курсора
+    const picking = lyricPick.on
+    if (!follow || !scroller || picking) return
     const el = i >= 0 ? els[i] : null
     // конец песни (владелец 2026-11-18): прокрутка упирается, последняя строка встаёт на 80 % высоты,
     // а подсветка спускается по строкам вниз — под текстом не остаётся пустой полэкрана
@@ -305,10 +320,11 @@
   class:synced
   class:paused={!player.playing}
   class:words={wordsOn}
+  class:picking={lyricPick.on}
   style:--lyrics-size="{sizeRem[lyrics.size]}rem"
   role="region"
   aria-label={t('Текст песни')}
-  {oncontextmenu}
+  oncontextmenu={onContext}
 >
   <div class="scroller" bind:this={scroller} onwheel={() => ((userScrollAt = performance.now()), cancelAnimationFrame(glideRaf))}>
     {#if synced}
@@ -331,7 +347,10 @@
           style:letter-spacing={look.letterSpacing}
           style:transition={look.transition}
           bind:this={els[i]}
-          onclick={() => seekTo(line.time)}
+          data-line={i}
+          class:picked={lyricPick.picked.includes(i)}
+          aria-pressed={lyricPick.on && line.text ? lyricPick.picked.includes(i) : undefined}
+          onclick={() => lineClick(i, line.time)}
           class:noted={noteOpen === i && i <= active}
           onmouseenter={() => noteEnter(i)}
           onmouseleave={noteLeave}
@@ -373,7 +392,8 @@
     {:else}
       <div class="plain selectable">
         {#each lines as line, i (i)}
-          {#if line.text}<p class:bg={line.isBackground}>{line.text}{#if lyrics.translitOn && lyrics.transliteration?.[i]}<span class="tr tl">{lyrics.transliteration[i]}</span>{/if}{#if lyrics.translateOn && lyrics.translation?.[i]}<span class="tr">{lyrics.translation[i]}</span>{/if}</p>{:else}<p class="gap"></p>{/if}
+          {#if line.text && lyricPick.on}<button class="pick" class:bg={line.isBackground} class:picked={lyricPick.picked.includes(i)} aria-pressed={lyricPick.picked.includes(i)} onclick={() => lyricPick.toggle(i)}>{line.text}</button>
+          {:else if line.text}<p class:bg={line.isBackground} data-line={i}>{line.text}{#if lyrics.translitOn && lyrics.transliteration?.[i]}<span class="tr tl">{lyrics.transliteration[i]}</span>{/if}{#if lyrics.translateOn && lyrics.translation?.[i]}<span class="tr">{lyrics.translation[i]}</span>{/if}</p>{:else}<p class="gap"></p>{/if}
         {/each}
         {#if data?.source === 'genius'}<p class="src">{t('Текст: Genius')}</p>{/if}
       </div>
@@ -562,6 +582,39 @@
   }
   .plain p {
     margin: 0 0 0.28em;
+  }
+  /* выбор строк для карточки: размытие и приглушение снимаются, выбранные — на светлой подложке */
+  .plain .pick {
+    display: block;
+    width: 100%;
+    margin: 0 0 0.28em;
+    padding: 0.1em 0.3em;
+    border-radius: 8px;
+    font: inherit;
+    text-align: left;
+    color: rgba(var(--ink), 0.6);
+    cursor: pointer;
+    transition:
+      background var(--fast) var(--ease),
+      color var(--fast) var(--ease);
+  }
+  .picking .line:not(.pause) {
+    filter: none !important;
+    opacity: 0.55 !important;
+    border-radius: 10px;
+    transition:
+      background var(--fast) var(--ease),
+      opacity var(--fast) var(--ease) !important;
+  }
+  .plain .pick:hover,
+  .picking .line:not(.pause):hover {
+    background: rgba(var(--ink), 0.08);
+  }
+  .plain .pick.picked,
+  .picking .line.picked {
+    opacity: 1 !important;
+    color: rgb(var(--ink));
+    background: rgba(var(--ink), 0.16);
   }
   .plain .gap {
     height: 1.1em;

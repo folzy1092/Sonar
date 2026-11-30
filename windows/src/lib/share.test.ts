@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import type { Track } from './api'
-import { canShare, shareData, shareLink, shareLinkShort } from './share'
+import { canShare, shareData, shareLink, shareLinkShort, shortLinkOnly } from './share'
 import { decodeShare } from './share-link'
 
 const fixture = JSON.parse(readFileSync(new URL('../../../site/src/lib/share-link.fixture.json', import.meta.url), 'utf8'))
@@ -69,5 +69,15 @@ describe('ссылка «Поделиться» на ПК', () => {
     expect(await shareLinkShort(track(), twins, c.lang, () => Promise.resolve('bad'))).toBe(c.url)
     expect(await shareLinkShort(track(), twins, c.lang, () => new Promise(() => {}), 10)).toBe(c.url)
     expect(await shareLinkShort(track({ ref: 'local:abc' }), null, 'ru', ok)).toBeNull()
+  })
+
+  it('ссылка на карточке строк — только короткая: сервер молчит — без ссылки', async () => {
+    const short = fixture.short[0]
+    expect(await shortLinkOnly(track(), short.lang, () => Promise.resolve(short.code))).toBe(short.url)
+    expect(await shortLinkOnly(track(), short.lang, null)).toBeNull()
+    expect(await shortLinkOnly(track(), short.lang, () => Promise.reject(new Error('500')))).toBeNull()
+    expect(await shortLinkOnly(track(), short.lang, () => Promise.resolve('bad'))).toBeNull()
+    expect(await shortLinkOnly(track(), short.lang, () => new Promise(() => {}), 10)).toBeNull()
+    expect(await shortLinkOnly(track({ ref: 'local:abc' }), 'ru', () => Promise.resolve(short.code))).toBeNull()
   })
 })

@@ -37,6 +37,8 @@ struct FullPlayerView: View {
     @State private var chromeHidden = false
     @State private var lastTouch = Date()
     @State private var showLyricsMenu = false
+    /// Карточка строк «как Genius» (PACK_2 §5): выбранные строки ушли в лист.
+    @State private var cardItem: LyricCardRequest?
     /// Т зажата — кнопка чуть проседает, как остальные.
     @State private var lyricsPressed = false
     /// ＋ — свои плейлисты Sonar (`AddToPlaylistSheet`).
@@ -121,14 +123,25 @@ struct FullPlayerView: View {
                         .padding(.horizontal, Self.belowCoverInset)
                         .padding(.top, Sp.s2)
                 }
-                VStack(spacing: 0) {
-                    slider
-                        .padding(.top, 20)
-                    timeRow
-                        .padding(.top, Sp.s2)
-                    controls
-                        .padding(.top, Sp.s4)
+                Group {
+                    if showLyrics, LyricPick.shared.on {
+                        // выбор строк для карточки — вместо кнопок плеера
+                        pickBar
+                            .padding(.top, 20)
+                            .transition(.opacity.combined(with: .move(edge: .bottom)))
+                    } else {
+                        VStack(spacing: 0) {
+                            slider
+                                .padding(.top, 20)
+                            timeRow
+                                .padding(.top, Sp.s2)
+                            controls
+                                .padding(.top, Sp.s4)
+                        }
+                        .transition(.opacity)
+                    }
                 }
+                .animation(Motion.spring, value: LyricPick.shared.on)
                 // ниже обложки — 28 от края: полоска и «0:00» не уходят под рамку защитного стекла
                 .padding(.horizontal, Self.belowCoverInset)
                 .opacity(chromeHidden ? 0 : 1)
@@ -198,9 +211,15 @@ struct FullPlayerView: View {
             }
         }
         .onChange(of: showLyrics) { _, open in
-            if !open { chromeHidden = false }
+            if !open {
+                chromeHidden = false
+                LyricPick.shared.cancel()
+            }
             lastTouch = Date()
         }
+        // другой трек — выбранные строки уже не его
+        .onChange(of: engine.current?.ref) { _, _ in LyricPick.shared.cancel() }
+        .onDisappear { LyricPick.shared.cancel() }
         // простой ~2,5 с в тексте — по таймеру, а не только по смене строки: в проигрыше и у текста
         // без времени строки не меняются
         .task(id: showLyrics) {
@@ -214,12 +233,19 @@ struct FullPlayerView: View {
         .persistentSystemOverlays(showLyrics && chromeHidden ? .hidden : .automatic)
         .sheet(isPresented: $showLyricsMenu) {
             if let track = engine.current {
-                LyricsMenuSheet(track: track)
-                    .presentationDetents([.height(470)])
+                LyricsMenuSheet(track: track, onCard: startPick)
+                    .presentationDetents([.height(530)])
                     .presentationDragIndicator(.visible)
                     .presentationCornerRadius(30)
                     .presentationBackground(Theme.background)
             }
+        }
+        .sheet(item: $cardItem) { request in
+            LyricCardSheet(request: request)
+                .presentationDetents([.large])
+                .presentationDragIndicator(.visible)
+                .presentationCornerRadius(30)
+                .presentationBackground(Theme.background)
         }
         .sheet(item: $trackMenu) { item in
             TrackSheet(item: item)
@@ -467,6 +493,7 @@ struct FullPlayerView: View {
             .contentShape(Rectangle())
             .onTapGesture { touched() }
             .onLongPressGesture(minimumDuration: 0.45) {
+                guard !LyricPick.shared.on else { return }
                 Haptics.hold()
                 showLyricsMenu = true
             }
@@ -571,8 +598,70 @@ struct FullPlayerView: View {
     /// Простой в тексте: ~2,5 с без касаний, музыка играет, никаких листов и жестов — прячем всё, кроме текста.
     private func idleCheck() {
         guard showLyrics, !chromeHidden, engine.isPlaying, !showLyricsMenu, trackMenu == nil, !showQueue,
-              !addToPlaylist, !showSpeed, !showDevices, dragDown == 0, scrubbing == nil else { return }
+              !addToPlaylist, !showSpeed, !showDevices, dragDown == 0, scrubbing == nil,
+              !LyricPick.shared.on, cardItem == nil else { return }
         if Date().timeIntervalSince(lastTouch) > 2.5 { chromeHidden = true }
+    }
+
+    // MARK: - Карточка строк
+
+    /// Из меню текста: меню закрывается, кнопки возвращаются, тап по строке теперь её отмечает.
+    private func startPick() {
+        showLyricsMenu = false
+        chromeHidden = false
+        lastTouch = Date()
+        LyricPick.shared.start()
+    }
+
+    private func makeCard() {
+        guard let track = engine.current, let lyrics = lyricsStore.lyrics, lyricsStore.trackRef == track.ref else { return }
+        let lines = LyricPick.shared.texts(in: lyrics.lines)
+        guard !lines.isEmpty else { return }
+        LyricPick.shared.cancel()
+        cardItem = LyricCardRequest(lines: lines, track: track)
+    }
+
+    /// Низ плеера в выборе строк: сколько выбрано, «Отмена» и «Сделать карточку».
+    private var pickBar: some View {
+        let count = LyricPick.shared.picked.count
+        return VStack(spacing: Sp.s3) {
+            Text(count == 0
+                 ? t("Выбери до четырёх строк — получится картинка, как у Genius")
+                 : t("Выбрано {n} из {max}", ["n": String(count), "max": String(LyricCardLayout.maxLines)]))
+                .font(.system(size: 15, weight: .medium))
+                .foregroundStyle(Color.white.opacity(0.75))
+                .multilineTextAlignment(.center)
+                .contentTransition(.numericText())
+                .animation(Motion.spring, value: count)
+            HStack(spacing: Sp.s2) {
+                Button {
+                    LyricPick.shared.cancel()
+                } label: {
+                    Text(t("Отмена"))
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(Color.white)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 52)
+                        .background(Color.white.opacity(0.14), in: Capsule())
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(PressableStyle(scale: 0.97))
+                Button(action: makeCard) {
+                    Text(t("Сделать карточку"))
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(Color.black)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 52)
+                        .background(Color.white, in: Capsule())
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(PressableStyle(scale: 0.97))
+                .disabled(count == 0)
+                .opacity(count == 0 ? 0.45 : 1)
+                .animation(Motion.spring, value: count == 0)
+            }
+        }
+        .padding(.bottom, Sp.s4)
     }
 
     /// Высота полосы сверху, за которую плеер смахивается вниз.

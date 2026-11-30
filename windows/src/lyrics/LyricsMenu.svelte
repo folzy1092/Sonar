@@ -9,6 +9,7 @@
   import type { IconName } from '../components/icons'
   import { t } from '../lib/i18n.svelte'
   import { toMs } from './core/offset'
+  import { lyricPick } from './lyric-pick.svelte'
   import {
     lyrics,
     lyricsAnimations,
@@ -160,6 +161,17 @@
       <Icon name="letterT" size={14} /> {lyrics.translitOn ? t('Без транслитерации') : t('Транслитерация')}
     </button>
   {/if}
+  <button
+    class="wide"
+    disabled={!hasText}
+    title={t('Выбери до четырёх строк — получится картинка, как у Genius')}
+    onclick={() => {
+      lyricPick.start()
+      onclose()
+    }}
+  >
+    <Icon name="photo" size={14} /> {t('Карточка со строками')}
+  </button>
   <button class="wide" onclick={() => lyrics.reload()} title={t('Искать текст заново, мимо кэша')}>
     <Icon name="refresh" size={14} /> {t('Найти текст заново')}
   </button>

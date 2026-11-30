@@ -54,4 +54,13 @@ export default {
   'Без транслитерации': 'No transliteration',
   'Перевод на сервере выключен': 'Translation is turned off on the server',
   'В сет берутся первые {max} треков, ещё {count} не вошли': 'The set takes the first {max} tracks, {count} more left out',
+  // карточка строк «как Genius» (§5)
+  'Карточка со строками': 'Lyrics card',
+  'Лента': 'Feed',
+  'Сторис': 'Story',
+  'Копировать': 'Copy',
+  'Не получилось нарисовать карточку': 'Couldn’t draw the card',
+  'Выбери до четырёх строк — получится картинка, как у Genius': 'Pick up to four lines to get an image, Genius style',
+  'Выбрано {n} из {max}': '{n} of {max} selected',
+  'Сделать карточку': 'Make card',
 }

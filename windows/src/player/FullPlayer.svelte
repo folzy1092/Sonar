@@ -27,6 +27,11 @@
   import ArtBackdrop from './ArtBackdrop.svelte'
   import LyricsView from '../lyrics/LyricsView.svelte'
   import LyricsMenu from '../lyrics/LyricsMenu.svelte'
+  import LyricCardDialog from '../lyrics/LyricCardDialog.svelte'
+  import type { Track } from '../lib/api'
+  import { lyricPick } from '../lyrics/lyric-pick.svelte'
+  import { LYRIC_MAX_LINES } from '../lib/lyric-card-layout'
+  import { pop } from '../lib/motion'
   import { lyrics } from '../lyrics/lyrics.svelte'
   import { player } from './player.svelte'
   import { library } from '../lib/library.svelte'
@@ -86,6 +91,31 @@
   $effect(() => {
     if (!hasLyrics) menuAt = null
   })
+  // меню закрыли без выбора — строка под правым кликом больше не подсказка для «Выбрать строки»
+  $effect(() => {
+    if (!menuAt) lyricPick.hint = null
+  })
+
+  /** Карточка со строками (PACK_2 §5): выбранные строки текста, пока открыто окно превью. */
+  let card = $state<{ lines: string[]; track: Track } | null>(null)
+  // другой текст (сменился трек) — выбор и карточка прошлого трека не нужны
+  $effect(() => {
+    void lyrics.data
+    lyricPick.cancel()
+    card = null
+  })
+  // выбор начали, когда видна только обложка, — показать текст рядом
+  $effect(() => {
+    if (lyricPick.on && !withText && hasLyrics) lyrics.setView('both')
+  })
+  function makeCard() {
+    const all = lyrics.data?.lines ?? []
+    const picked = lyricPick.picked.map((i) => all[i]?.text ?? '').filter(Boolean)
+    if (!picked.length || !track) return
+    // трек — копией: смена трека не должна подменить название и обложку уже выбранных строк
+    card = { lines: picked, track: { ...track } }
+    lyricPick.cancel()
+  }
 
   /** Появление: лёгкое приближение + проявление. */
   function zoom(_node: Element, { duration = 280 } = {}) {
@@ -98,10 +128,15 @@
 
   onMount(() => {
     const key = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !menuAt) lyrics.close()
+      if (e.key !== 'Escape' || menuAt || card) return
+      if (lyricPick.on) lyricPick.cancel()
+      else lyrics.close()
     }
     window.addEventListener('keydown', key)
-    return () => window.removeEventListener('keydown', key)
+    return () => {
+      window.removeEventListener('keydown', key)
+      lyricPick.cancel()
+    }
   })
 
   // трек кончился и очереди нет — закрыть нечего показывать
@@ -196,6 +231,13 @@
         {#key lyrics.data}
           <div class="lyr-in"><LyricsView /></div>
         {/key}
+        {#if lyricPick.on}
+          <div class="pickbar" role="toolbar" aria-label={t('Карточка со строками')} transition:pop={{ y: 10 }}>
+            <span class="pick-n">{t('Выбрано {n} из {max}', { n: lyricPick.picked.length, max: LYRIC_MAX_LINES })}</span>
+            <button class="pick-btn" onclick={() => lyricPick.cancel()}>{t('Отмена')}</button>
+            <button class="pick-btn main" disabled={!lyricPick.picked.length} onclick={makeCard}>{t('Сделать карточку')}</button>
+          </div>
+        {/if}
       </section>
     {/if}
   </div>
@@ -309,6 +351,9 @@
 
   {#if menuAt}
     <LyricsMenu x={menuAt.x} y={menuAt.y} onclose={() => (menuAt = null)} />
+  {/if}
+  {#if card}
+    <LyricCardDialog lines={card.lines} track={card.track} onclose={() => (card = null)} />
   {/if}
 </div>
 
@@ -500,10 +545,61 @@
     }
   }
   .lyrics-col {
+    position: relative;
     height: 100%;
     min-height: 0;
     max-width: 720px;
     animation: text-in 0.5s var(--ease);
+  }
+  /* полоса выбора строк для карточки — внизу колонки текста */
+  .pickbar {
+    position: absolute;
+    left: 50%;
+    bottom: var(--sp-4);
+    translate: -50% 0;
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    padding: 6px 6px 6px var(--sp-4);
+    border-radius: 999px;
+    background: rgba(0, 0, 0, 0.55);
+    backdrop-filter: blur(18px) saturate(1.2);
+    -webkit-backdrop-filter: blur(18px) saturate(1.2);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    white-space: nowrap;
+    z-index: 2;
+  }
+  .pick-n {
+    color: rgba(255, 255, 255, 0.75);
+    font-size: var(--fs-2);
+    font-variant-numeric: tabular-nums;
+    margin-right: var(--sp-2);
+  }
+  .pick-btn {
+    height: var(--ctl-s);
+    padding: 0 var(--sp-4);
+    border-radius: 999px;
+    font-weight: 600;
+    color: #fff;
+    background: rgba(255, 255, 255, 0.1);
+    transition:
+      background var(--fast) var(--ease),
+      opacity var(--fast) var(--ease),
+      transform var(--fast) var(--ease);
+  }
+  .pick-btn:hover:not(:disabled) {
+    background: rgba(255, 255, 255, 0.18);
+  }
+  .pick-btn:active:not(:disabled) {
+    transform: scale(0.96);
+  }
+  .pick-btn.main {
+    background: #fff;
+    color: #000;
+  }
+  .pick-btn:disabled {
+    opacity: 0.45;
+    cursor: default;
   }
   @keyframes text-in {
     from {

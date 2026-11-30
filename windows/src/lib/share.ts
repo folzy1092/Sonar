@@ -51,13 +51,30 @@ export async function shareLinkShort(
 ): Promise<string | null> {
   const data = shareData(track, twins)
   if (!data) return null
-  if (getCode) {
-    const timeout = new Promise<null>((ok) => setTimeout(() => ok(null), wait))
-    const code = await Promise.race([getCode(shareBody(data)).catch(() => null), timeout])
-    const short = code ? shortUrl(code, lang) : null
-    if (short) return short
-  }
-  return shareUrl(data, lang)
+  return (await shortOf(data, lang, getCode, wait)) ?? shareUrl(data, lang)
+}
+
+async function shortOf(
+  data: ShareData,
+  lang: string,
+  getCode: ((body: Record<string, unknown>) => Promise<string>) | null,
+  wait: number,
+): Promise<string | null> {
+  if (!getCode) return null
+  const timeout = new Promise<null>((ok) => setTimeout(() => ok(null), wait))
+  const code = await Promise.race([getCode(shareBody(data)).catch(() => null), timeout])
+  return code ? shortUrl(code, lang) : null
+}
+
+/** Только короткая ссылка (карточка строк, PACK_2 §5): сервер не ответил — null, длинную на картинку не пишем. */
+export async function shortLinkOnly(
+  track: Track,
+  lang: string,
+  getCode: ((body: Record<string, unknown>) => Promise<string>) | null,
+  wait = SHORT_WAIT_MS,
+): Promise<string | null> {
+  const data = shareData(track)
+  return data ? shortOf(data, lang, getCode, wait) : null
 }
 
 /** Можно ли делиться треком (кнопка в меню): локальным файлом — нет. */

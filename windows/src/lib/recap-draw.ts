@@ -35,7 +35,7 @@ interface Scene {
   font: string
 }
 
-function fontFamily(): string {
+export function fontFamily(): string {
   const v = getComputedStyle(document.documentElement).getPropertyValue('--font-display').trim()
   return v || FALLBACK_FONT
 }
@@ -44,14 +44,14 @@ const setFont = (s: Scene, size: number, weight = 600) => (s.g.font = `${weight}
 const ink = (s: Scene, a = 1) => css(s.colors.ink, a)
 
 /** Начертания `WEIGHTS` с кириллицей; не загрузилось — рисуем тем, что есть (картинка важнее шрифта). */
-async function loadFonts(family: string): Promise<void> {
+export async function loadFonts(family: string): Promise<void> {
   const fonts = document.fonts
   if (!fonts?.load) return
   await Promise.all(WEIGHTS.map((w) => fonts.load(`${w} 40px ${family}`, 'Aa Яя').catch(() => [])))
   await fonts.ready
 }
 
-async function loadImage(url: string): Promise<HTMLImageElement | null> {
+export async function loadImage(url: string): Promise<HTMLImageElement | null> {
   const src = await proxied(url)
   return new Promise((resolve) => {
     const img = new Image()

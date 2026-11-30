@@ -83,19 +83,33 @@ enum CoverSave {
     static func saveToPhotos(_ url: String?) async -> Outcome {
         let urls = candidates(url)
         guard !urls.isEmpty else { return .noPicture }
-        let status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
-        guard status == .authorized || status == .limited else { return .denied }
+        guard await mayAdd() else { return .denied }
         guard let data = await download(urls) else {
             CrashLog.warn("обложка: ни одна из \(urls.count) ссылок не ответила картинкой")
             return .failed
         }
+        return await add(data)
+    }
+
+    /// Готовая картинка (карточка строк) — в «Фото», только добавление.
+    static func addToPhotos(_ data: Data) async -> Outcome {
+        guard await mayAdd() else { return .denied }
+        return await add(data)
+    }
+
+    private static func mayAdd() async -> Bool {
+        let status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
+        return status == .authorized || status == .limited
+    }
+
+    private static func add(_ data: Data) async -> Outcome {
         do {
             try await PHPhotoLibrary.shared().performChanges {
                 PHAssetCreationRequest.forAsset().addResource(with: .photo, data: data, options: nil)
             }
             return .saved
         } catch {
-            CrashLog.warn("обложка: «Фото» не приняли картинку")
+            CrashLog.warn("картинка: «Фото» не приняли её")
             return .failed
         }
     }
