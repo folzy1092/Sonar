@@ -117,6 +117,10 @@ struct GeneralSettingsView: View {
                 SystemToggle(icon: .bell, title: t("Сообщения в Telegram, когда Sonar закрыт"),
                              subtitle: t("Бот пришлёт начало сообщения друга. Выключи — останутся только сообщения в самом Sonar."),
                              isOn: Binding(get: { settings.bool("notify.messages") }, set: { settings.set("notify.messages", $0) }))
+                // реакции друзей (PACK_2 §12): тост здесь и пуш ботом, когда Sonar закрыт (сервер читает из синка)
+                SystemToggle(icon: .bell, title: t("Реакции друзей на твой трек"),
+                             subtitle: t("Тост в Sonar, а когда Sonar закрыт — сообщение бота в Telegram."),
+                             isOn: Binding(get: { settings.bool(InboxStore.notifyKey) }, set: { settings.set(InboxStore.notifyKey, $0) }))
             }
             .cascade(2)
 

@@ -76,6 +76,15 @@ struct RootView: View {
                     .transition(.opacity.combined(with: .scale(scale: 0.9, anchor: .bottomLeading)))
             }
 
+            // друг предложил трек — карточка над нижней панелью, по одной (PACK_2 §13, `SuggestionCard`)
+            if !offline.isOn, checker.popup == nil, let item = InboxStore.shared.waiting.first {
+                SuggestionCard(item: item, more: InboxStore.shared.waiting.count - 1)
+                    .id(item.id)
+                    .padding(.horizontal, Theme.gutter)
+                    .padding(.bottom, BottomChrome.visibleHeight(hasMini: engine.current != nil || RemoteControl.shared.isActive, collapsed: chrome.collapsed, nested: router.depth(chrome.tab) > 0) + 10)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+
             BottomChrome(bottomInset: bottomInset) { router.playerOpen = true }
                 .padding(.bottom, BottomChrome.edgePadding)
                 .offset(y: chrome.barHidden ? 190 : 0)
@@ -134,6 +143,7 @@ struct RootView: View {
         }
         .animation(.easeInOut(duration: 0.22), value: chrome.tab)
         .animation(Motion.spring, value: checker.popup)
+        .animation(Motion.spring, value: InboxStore.shared.waiting.first?.id)
         .onChange(of: engine.current?.coverURL, initial: true) { _, url in
             ThemeStore.shared.follow(cover: url)
         }
@@ -142,6 +152,13 @@ struct RootView: View {
             if let message, !router.playerOpen {
                 router.say(message, seconds: FallbackNotice.seconds(for: message, note: engine.fallbackNote))
                 engine.message = nil
+            }
+        }
+        .onChange(of: InboxStore.shared.toast?.id) { _, _ in
+            // реакция друга на мой трек (PACK_2 §12) — тостом; выключается «Реакции друзей на твой трек»
+            if let item = InboxStore.shared.toast {
+                router.say(InboxCore.reactionText(item))
+                InboxStore.shared.toast = nil
             }
         }
         .onChange(of: DownloadStore.shared.message) { _, message in

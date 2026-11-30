@@ -313,6 +313,8 @@ export const DEFAULTS = {
   'notify.releases': true,
   /** Новое личное сообщение, когда Sonar закрыт, — пуш ботом в Telegram (сервер читает из синка, api/dm.py). */
   'notify.messages': true,
+  /** Реакции друзей на «сейчас играет»: тост в Sonar и сообщение бота, когда Sonar закрыт (PACK_2 §12). */
+  'notify.reactions': true,
   /** Память колокольчика «Новинки»: что уже открывали и о чём уже был тост (ссылки релизов, остаются на устройстве). */
   'notify.releases_seen': [] as string[],
   'notify.releases_toasted': [] as string[],

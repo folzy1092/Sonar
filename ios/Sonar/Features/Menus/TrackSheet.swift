@@ -24,6 +24,8 @@ struct TrackSheet: View {
     /// «Поделиться»: ищем двойников (≤ 4 с), потом системный лист со ссылкой на сайт.
     @State private var sharing = false
     @State private var shareItem: ShareItem?
+    /// «Предложить другу» (PACK_2 §13) — свой лист со списком друзей.
+    @State private var suggest = false
 
     /// Трек в меню — тот, что играет: тогда есть «Устройства» и «Таймер сна».
     private var isCurrent: Bool { engine.current?.ref == track.ref }
@@ -38,6 +40,8 @@ struct TrackSheet: View {
     private var canPickSource: Bool {
         !OfflineFlag.isOn && ServiceRegistry.service(of: track.ref).map { $0 != .local } == true
     }
+    /// «Предложить другу» — с аккаунтом, не в офлайне и не файл с телефона (у друга его нет).
+    private var canSuggest: Bool { canPickSource && FriendsStore.shared.available }
     /// Что выбрано: «Авто» или сервис.
     private var sourceSubtitle: String {
         guard let id = library.source(for: track.ref) else { return t("Авто") + " · " + t("как решит Sonar") }
@@ -111,6 +115,11 @@ struct TrackSheet: View {
                             UIPasteboard.general.string = CopyText.track(track)
                             done(t("Название скопировано"))
                         }
+                        if canSuggest {
+                            SheetMenuRow(icon: .userHeart, title: t("Предложить другу")) {
+                                suggest = true
+                            }
+                        }
                         SheetMenuRow(icon: .dislike, title: library.isDisliked(track.ref) ? "Снова интересно" : "Не интересно",
                                      subtitle: library.isDisliked(track.ref) ? "Вернётся в подборки" : "Не попадётся в подборках") {
                             let was = library.isDisliked(track.ref)
@@ -158,6 +167,19 @@ struct TrackSheet: View {
             .padding(.top, 28)
             .frame(maxHeight: .infinity, alignment: .top)
             .presentationDetents([.height(360)])
+            .presentationDragIndicator(.visible)
+            .presentationCornerRadius(30)
+            .presentationBackground(Theme.background)
+        }
+        .sheet(isPresented: $suggest) {
+            SuggestToFriendSheet(track: track) { message in
+                suggest = false
+                done(message)
+            }
+            .padding(.horizontal, Theme.gutter)
+            .padding(.top, 28)
+            .frame(maxHeight: .infinity, alignment: .top)
+            .presentationDetents([.medium, .large])
             .presentationDragIndicator(.visible)
             .presentationCornerRadius(30)
             .presentationBackground(Theme.background)

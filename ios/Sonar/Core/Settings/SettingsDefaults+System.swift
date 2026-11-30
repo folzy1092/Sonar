@@ -24,6 +24,7 @@ extension SettingsDefaults {
         // Уведомления: новинки любимых исполнителей (ReleaseNotifier), общий ключ с ПК
         "notify.releases": .bool(true),
         "notify.messages": .bool(true),
+        "notify.reactions": .bool(true),
         // Хранилище (iOS): потолок кэша обложек на диске, МБ — 128 / 256 / 512 / 1024
         "storage.covers_limit_mb": .int(256),
         // Статистика: открытый период — week / month / year / all

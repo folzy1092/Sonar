@@ -712,6 +712,23 @@ CREATE TABLE playlist_collab (                  -- кто в составе; с�
 ) WITHOUT ROWID;
 ```
 
+## Реакции и предложения (сервер, PACK_2 §12–§13, 2026-12-01, `server/sonar/inbox.py`)
+
+```sql
+CREATE TABLE inbox (                             -- входящие от друзей, живут 7 дней (чистка раз в час при записи)
+  id          TEXT PRIMARY KEY,                  -- i_<random>
+  kind        TEXT NOT NULL,                     -- reaction | suggestion
+  from_id     TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  to_id       TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  body_json   TEXT NOT NULL,                     -- {track, emoji?}
+  answer      TEXT,                              -- предложение: next | queue | no
+  created_at  INTEGER NOT NULL,
+  updated_at  INTEGER NOT NULL                   -- курсор GET /inbox?since=
+);
+CREATE INDEX inbox_to ON inbox(to_id, updated_at);
+CREATE INDEX inbox_from ON inbox(from_id, kind, created_at);   -- лимиты: 30 с на реакцию, 20 предложений в сутки
+```
+
 ## Личные сообщения (сервер, 2026-11-30, `server/sonar/dm.py`)
 
 Таблицы `dm_threads`, `dm_members`, `dm_messages`, `dm_attachments` — как в черновике ниже, с `ON DELETE CASCADE` от

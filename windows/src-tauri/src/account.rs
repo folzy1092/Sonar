@@ -331,8 +331,10 @@ pub fn valid_eq_id(id: &str) -> bool {
 }
 
 /// Первые сегменты путей сервера, куда фронт ходит одним мостом `account_api` (друзья, совместные плейлисты, ЛС).
+/// `reactions`, `suggestions`, `inbox` — входящие от друзей (PACK_2 §12–§13).
 /// Остальное — своими командами: вход, сессии, ключ API, входы в сервисы не должны быть доступны из любого места фронта.
-pub const SOCIAL_ROOTS: [&str; 8] = ["friends", "users", "blocks", "public", "playlists", "dm", "charts", "player"];
+pub const SOCIAL_ROOTS: [&str; 11] =
+  ["friends", "users", "blocks", "public", "playlists", "dm", "charts", "player", "reactions", "suggestions", "inbox"];
 
 /// Путь допустим для моста. Проверка посегментно, а не подстрокой: `url` нормализует `%2e%2e` и `\` как `..` и `/`,
 /// поэтому в пути (до `?`) — только `[A-Za-z0-9_.-]`, без пустых сегментов, `.` и `..`; первый сегмент — из
@@ -646,6 +648,9 @@ mod tests {
     assert!(social_path_ok("users/a..b/relation"));
     assert!(social_path_ok("player/elsewhere"));
     assert!(social_path_ok("charts"));
+    assert!(social_path_ok("inbox?since=1795000000000"));
+    assert!(social_path_ok("suggestions/i_abc-DEF_12/answer"));
+    assert!(social_path_ok("reactions"));
     for bad in [
       "me",
       "auth/login",

@@ -1,0 +1,1215 @@
+{
+  "hash": [
+    {
+      "s": "",
+      "h": 2166136261
+    },
+    {
+      "s": "a",
+      "h": 3826002220
+    },
+    {
+      "s": "Sonar",
+      "h": 1951999284
+    },
+    {
+      "s": "2026-12-01|folzy|kostya",
+      "h": 3319324242
+    },
+    {
+      "s": "Привет",
+      "h": 869994847
+    }
+  ],
+  "rng": {
+    "seed": 42,
+    "first": [
+      0.6011037519201636,
+      0.44829055899754167,
+      0.8524657934904099,
+      0.6697340414393693,
+      0.17481389874592423
+    ]
+  },
+  "seed": {
+    "day": "2026-12-01",
+    "a": "Kostya",
+    "b": "Folzy",
+    "expect": "2026-12-01|folzy|kostya"
+  },
+  "cases": [
+    {
+      "name": "общее, вкус и соседи",
+      "input": {
+        "day": "2026-12-01",
+        "me": "Folzy",
+        "friend": "kostya",
+        "mine": [
+          {
+            "ref": "ym:1",
+            "title": "ym:1",
+            "artist": "Кино",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "ym:2",
+            "title": "ym:2",
+            "artist": "Земфира",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "sc:3",
+            "title": "sc:3",
+            "artist": "Burial",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "ym:4",
+            "title": "ym:4",
+            "artist": "Молчат Дома",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "ym:5",
+            "title": "ym:5",
+            "artist": "Aphex Twin",
+            "cover_url": null,
+            "duration_ms": 180000
+          }
+        ],
+        "theirs": [
+          {
+            "ref": "ym:1",
+            "title": "ym:1",
+            "artist": "Кино",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "ym:10",
+            "title": "ym:10",
+            "artist": "Кино",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "sc:11",
+            "title": "sc:11",
+            "artist": "Four Tet",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "ym:12",
+            "title": "ym:12",
+            "artist": "Агата Кристи",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "yt:13",
+            "title": "yt:13",
+            "artist": "Boards of Canada",
+            "cover_url": null,
+            "duration_ms": 180000
+          }
+        ],
+        "theirArtists": [
+          "Земфира",
+          "Four Tet"
+        ],
+        "near": {
+          "Burial": [
+            "Four Tet",
+            "Kode9"
+          ],
+          "Молчат Дома": [
+            "Агата Кристи"
+          ],
+          "Four Tet": [
+            "Burial"
+          ]
+        },
+        "extra": [
+          {
+            "ref": "ym:20",
+            "title": "ym:20",
+            "artist": "Kode9",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "ym:21",
+            "title": "ym:21",
+            "artist": "Агата Кристи",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "ym:22",
+            "title": "ym:22",
+            "artist": "Никто",
+            "cover_url": null,
+            "duration_ms": 180000
+          }
+        ],
+        "never": []
+      },
+      "expect": [
+        "ym:2",
+        "ym:1",
+        "ym:10",
+        "sc:11",
+        "sc:3",
+        "ym:12",
+        "ym:21",
+        "ym:20",
+        "ym:22",
+        "yt:13",
+        "ym:4",
+        "ym:5"
+      ]
+    },
+    {
+      "name": "никогда и регистр ников",
+      "input": {
+        "day": "2026-12-01",
+        "me": "KOSTYA",
+        "friend": "folzy",
+        "mine": [
+          {
+            "ref": "ym:1",
+            "title": "ym:1",
+            "artist": "Кино",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "ym:2",
+            "title": "ym:2",
+            "artist": "Земфира",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "sc:3",
+            "title": "sc:3",
+            "artist": "Burial",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "ym:4",
+            "title": "ym:4",
+            "artist": "Молчат Дома",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "ym:5",
+            "title": "ym:5",
+            "artist": "Aphex Twin",
+            "cover_url": null,
+            "duration_ms": 180000
+          }
+        ],
+        "theirs": [
+          {
+            "ref": "ym:1",
+            "title": "ym:1",
+            "artist": "Кино",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "ym:10",
+            "title": "ym:10",
+            "artist": "Кино",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "sc:11",
+            "title": "sc:11",
+            "artist": "Four Tet",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "ym:12",
+            "title": "ym:12",
+            "artist": "Агата Кристи",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "yt:13",
+            "title": "yt:13",
+            "artist": "Boards of Canada",
+            "cover_url": null,
+            "duration_ms": 180000
+          }
+        ],
+        "theirArtists": [
+          "Земфира",
+          "Four Tet"
+        ],
+        "near": {
+          "Burial": [
+            "Four Tet",
+            "Kode9"
+          ],
+          "Молчат Дома": [
+            "Агата Кристи"
+          ],
+          "Four Tet": [
+            "Burial"
+          ]
+        },
+        "extra": [
+          {
+            "ref": "ym:20",
+            "title": "ym:20",
+            "artist": "Kode9",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "ym:21",
+            "title": "ym:21",
+            "artist": "Агата Кристи",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "ym:22",
+            "title": "ym:22",
+            "artist": "Никто",
+            "cover_url": null,
+            "duration_ms": 180000
+          }
+        ],
+        "never": [
+          "кино",
+          "Aphex-Twin"
+        ]
+      },
+      "expect": [
+        "ym:2",
+        "sc:11",
+        "sc:3",
+        "ym:12",
+        "ym:21",
+        "ym:20",
+        "ym:22",
+        "ym:4",
+        "yt:13"
+      ]
+    },
+    {
+      "name": "лимит исполнителя и размер",
+      "input": {
+        "day": "2026-11-30",
+        "me": "a",
+        "friend": "b",
+        "mine": [
+          {
+            "ref": "ym:a0",
+            "title": "ym:a0",
+            "artist": "Один",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "ym:a1",
+            "title": "ym:a1",
+            "artist": "Один",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "ym:a2",
+            "title": "ym:a2",
+            "artist": "Один",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "ym:a3",
+            "title": "ym:a3",
+            "artist": "Один",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "ym:a4",
+            "title": "ym:a4",
+            "artist": "Один",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "ym:a5",
+            "title": "ym:a5",
+            "artist": "Один",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "ym:a6",
+            "title": "ym:a6",
+            "artist": "Один",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "ym:a7",
+            "title": "ym:a7",
+            "artist": "Один",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "ym:a8",
+            "title": "ym:a8",
+            "artist": "Один",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "ym:a9",
+            "title": "ym:a9",
+            "artist": "Один",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "sc:b0",
+            "title": "sc:b0",
+            "artist": "Два",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "sc:b1",
+            "title": "sc:b1",
+            "artist": "Два",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "sc:b2",
+            "title": "sc:b2",
+            "artist": "Два",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "sc:b3",
+            "title": "sc:b3",
+            "artist": "Два",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "sc:b4",
+            "title": "sc:b4",
+            "artist": "Два",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "sc:b5",
+            "title": "sc:b5",
+            "artist": "Два",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "sc:b6",
+            "title": "sc:b6",
+            "artist": "Два",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "sc:b7",
+            "title": "sc:b7",
+            "artist": "Два",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "sc:b8",
+            "title": "sc:b8",
+            "artist": "Два",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "sc:b9",
+            "title": "sc:b9",
+            "artist": "Два",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "sc:b10",
+            "title": "sc:b10",
+            "artist": "Два",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "sc:b11",
+            "title": "sc:b11",
+            "artist": "Два",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "sc:b12",
+            "title": "sc:b12",
+            "artist": "Два",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "sc:b13",
+            "title": "sc:b13",
+            "artist": "Два",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "sc:b14",
+            "title": "sc:b14",
+            "artist": "Два",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "sc:b15",
+            "title": "sc:b15",
+            "artist": "Два",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "sc:b16",
+            "title": "sc:b16",
+            "artist": "Два",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "sc:b17",
+            "title": "sc:b17",
+            "artist": "Два",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "sc:b18",
+            "title": "sc:b18",
+            "artist": "Два",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "sc:b19",
+            "title": "sc:b19",
+            "artist": "Два",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "sc:b20",
+            "title": "sc:b20",
+            "artist": "Два",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "sc:b21",
+            "title": "sc:b21",
+            "artist": "Два",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "sc:b22",
+            "title": "sc:b22",
+            "artist": "Два",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "sc:b23",
+            "title": "sc:b23",
+            "artist": "Два",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "sc:b24",
+            "title": "sc:b24",
+            "artist": "Два",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "sc:b25",
+            "title": "sc:b25",
+            "artist": "Два",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "sc:b26",
+            "title": "sc:b26",
+            "artist": "Два",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "sc:b27",
+            "title": "sc:b27",
+            "artist": "Два",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "sc:b28",
+            "title": "sc:b28",
+            "artist": "Два",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "sc:b29",
+            "title": "sc:b29",
+            "artist": "Два",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "yt:c0",
+            "title": "yt:c0",
+            "artist": "Три",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "yt:c1",
+            "title": "yt:c1",
+            "artist": "Три",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "yt:c2",
+            "title": "yt:c2",
+            "artist": "Три",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "yt:c3",
+            "title": "yt:c3",
+            "artist": "Три",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "yt:c4",
+            "title": "yt:c4",
+            "artist": "Три",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "yt:c5",
+            "title": "yt:c5",
+            "artist": "Три",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "yt:c6",
+            "title": "yt:c6",
+            "artist": "Три",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "yt:c7",
+            "title": "yt:c7",
+            "artist": "Три",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "yt:c8",
+            "title": "yt:c8",
+            "artist": "Три",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "yt:c9",
+            "title": "yt:c9",
+            "artist": "Три",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "yt:c10",
+            "title": "yt:c10",
+            "artist": "Три",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "yt:c11",
+            "title": "yt:c11",
+            "artist": "Три",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "yt:c12",
+            "title": "yt:c12",
+            "artist": "Три",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "yt:c13",
+            "title": "yt:c13",
+            "artist": "Три",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "yt:c14",
+            "title": "yt:c14",
+            "artist": "Три",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "yt:c15",
+            "title": "yt:c15",
+            "artist": "Три",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "yt:c16",
+            "title": "yt:c16",
+            "artist": "Три",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "yt:c17",
+            "title": "yt:c17",
+            "artist": "Три",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "yt:c18",
+            "title": "yt:c18",
+            "artist": "Три",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "yt:c19",
+            "title": "yt:c19",
+            "artist": "Три",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "yt:c20",
+            "title": "yt:c20",
+            "artist": "Три",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "yt:c21",
+            "title": "yt:c21",
+            "artist": "Три",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "yt:c22",
+            "title": "yt:c22",
+            "artist": "Три",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "yt:c23",
+            "title": "yt:c23",
+            "artist": "Три",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "yt:c24",
+            "title": "yt:c24",
+            "artist": "Три",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "yt:c25",
+            "title": "yt:c25",
+            "artist": "Три",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "yt:c26",
+            "title": "yt:c26",
+            "artist": "Три",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "yt:c27",
+            "title": "yt:c27",
+            "artist": "Три",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "yt:c28",
+            "title": "yt:c28",
+            "artist": "Три",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "yt:c29",
+            "title": "yt:c29",
+            "artist": "Три",
+            "cover_url": null,
+            "duration_ms": 180000
+          }
+        ],
+        "theirs": [
+          {
+            "ref": "ym:a0",
+            "title": "ym:a0",
+            "artist": "Один",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "ym:a1",
+            "title": "ym:a1",
+            "artist": "Один",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "ym:a2",
+            "title": "ym:a2",
+            "artist": "Один",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "ym:a3",
+            "title": "ym:a3",
+            "artist": "Один",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "ym:a4",
+            "title": "ym:a4",
+            "artist": "Один",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "ym:a5",
+            "title": "ym:a5",
+            "artist": "Один",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "ym:d0",
+            "title": "ym:d0",
+            "artist": "Четыре",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "ym:d1",
+            "title": "ym:d1",
+            "artist": "Четыре",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "ym:d2",
+            "title": "ym:d2",
+            "artist": "Четыре",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "ym:d3",
+            "title": "ym:d3",
+            "artist": "Четыре",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "ym:d4",
+            "title": "ym:d4",
+            "artist": "Четыре",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "ym:d5",
+            "title": "ym:d5",
+            "artist": "Четыре",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "ym:d6",
+            "title": "ym:d6",
+            "artist": "Четыре",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "ym:d7",
+            "title": "ym:d7",
+            "artist": "Четыре",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "ym:d8",
+            "title": "ym:d8",
+            "artist": "Четыре",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "ym:d9",
+            "title": "ym:d9",
+            "artist": "Четыре",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "ym:d10",
+            "title": "ym:d10",
+            "artist": "Четыре",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "ym:d11",
+            "title": "ym:d11",
+            "artist": "Четыре",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "ym:d12",
+            "title": "ym:d12",
+            "artist": "Четыре",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "ym:d13",
+            "title": "ym:d13",
+            "artist": "Четыре",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "ym:d14",
+            "title": "ym:d14",
+            "artist": "Четыре",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "ym:d15",
+            "title": "ym:d15",
+            "artist": "Четыре",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "ym:d16",
+            "title": "ym:d16",
+            "artist": "Четыре",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "ym:d17",
+            "title": "ym:d17",
+            "artist": "Четыре",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "ym:d18",
+            "title": "ym:d18",
+            "artist": "Четыре",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "ym:d19",
+            "title": "ym:d19",
+            "artist": "Четыре",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "ym:d20",
+            "title": "ym:d20",
+            "artist": "Четыре",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "ym:d21",
+            "title": "ym:d21",
+            "artist": "Четыре",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "ym:d22",
+            "title": "ym:d22",
+            "artist": "Четыре",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "ym:d23",
+            "title": "ym:d23",
+            "artist": "Четыре",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "ym:d24",
+            "title": "ym:d24",
+            "artist": "Четыре",
+            "cover_url": null,
+            "duration_ms": 180000
+          }
+        ],
+        "theirArtists": [],
+        "near": {},
+        "extra": [
+          {
+            "ref": "ym:e0",
+            "title": "ym:e0",
+            "artist": "Пять",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "ym:e1",
+            "title": "ym:e1",
+            "artist": "Пять",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "ym:e2",
+            "title": "ym:e2",
+            "artist": "Пять",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "ym:e3",
+            "title": "ym:e3",
+            "artist": "Пять",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "ym:e4",
+            "title": "ym:e4",
+            "artist": "Пять",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "ym:e5",
+            "title": "ym:e5",
+            "artist": "Пять",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "ym:e6",
+            "title": "ym:e6",
+            "artist": "Пять",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "ym:e7",
+            "title": "ym:e7",
+            "artist": "Пять",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "ym:e8",
+            "title": "ym:e8",
+            "artist": "Пять",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "ym:e9",
+            "title": "ym:e9",
+            "artist": "Пять",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "ym:e10",
+            "title": "ym:e10",
+            "artist": "Пять",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "ym:e11",
+            "title": "ym:e11",
+            "artist": "Пять",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "ym:e12",
+            "title": "ym:e12",
+            "artist": "Пять",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "ym:e13",
+            "title": "ym:e13",
+            "artist": "Пять",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "ym:e14",
+            "title": "ym:e14",
+            "artist": "Пять",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "ym:e15",
+            "title": "ym:e15",
+            "artist": "Пять",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "ym:e16",
+            "title": "ym:e16",
+            "artist": "Пять",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "ym:e17",
+            "title": "ym:e17",
+            "artist": "Пять",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "ym:e18",
+            "title": "ym:e18",
+            "artist": "Пять",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "ym:e19",
+            "title": "ym:e19",
+            "artist": "Пять",
+            "cover_url": null,
+            "duration_ms": 180000
+          }
+        ],
+        "never": []
+      },
+      "expect": [
+        "ym:a9",
+        "ym:a6",
+        "ym:a5",
+        "ym:a4",
+        "sc:b27",
+        "sc:b15",
+        "sc:b21",
+        "ym:d2",
+        "ym:e8",
+        "ym:e15",
+        "ym:d19",
+        "sc:b3",
+        "yt:c20",
+        "ym:d5",
+        "ym:e0",
+        "ym:e6",
+        "yt:c29",
+        "yt:c23",
+        "ym:d7",
+        "yt:c24"
+      ]
+    },
+    {
+      "name": "пусто",
+      "input": {
+        "day": "2026-12-01",
+        "me": "a",
+        "friend": "b",
+        "mine": [],
+        "theirs": [],
+        "theirArtists": [],
+        "near": {},
+        "extra": [],
+        "never": []
+      },
+      "expect": []
+    }
+  ]
+}

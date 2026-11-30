@@ -12,6 +12,11 @@
   import { cascade } from '../lib/cascade'
   import { offline } from '../lib/offline.svelte'
   import { t } from '../lib/i18n.svelte'
+  import Cover from '../components/Cover.svelte'
+  import ReactRow from '../components/ReactRow.svelte'
+  import { inbox } from '../lib/inbox.svelte'
+  import { recent, type InboxAnswer } from '../lib/inbox-core'
+  import { NOW_EVERY_MS } from '../lib/friends.svelte'
 
   let query = $state('')
   let found = $state<Member[]>([])
@@ -20,7 +25,21 @@
 
   $effect(() => {
     void friends.refresh()
+    void inbox.load()
   })
+
+  // что играет у друзей — для ряда реакций (PACK_2 §12); в офлайне и без входа не спрашиваем
+  $effect(() => {
+    if (!account.signedIn || offline.on) return
+    void friends.loadNow()
+    const id = setInterval(() => document.visibilityState === 'visible' && void friends.loadNow(), NOW_EVERY_MS)
+    return () => clearInterval(id)
+  })
+  const playing = $derived(new Map(friends.now.filter((f) => f.now_playing).map((f) => [f.user.username, f.now_playing!])))
+
+  /** «Предложили мне» за 7 дней (PACK_2 §13): новые сверху. */
+  const suggested = $derived(recent(inbox.items, inbox.clock).filter((i) => i.kind === 'suggestion'))
+  const answerText = (a: InboxAnswer) => (a === 'next' ? t('Играет следом') : a === 'queue' ? t('В очереди') : t('Не надо'))
 
   $effect(() => {
     const q = cleanNick(query)
@@ -131,7 +150,35 @@
     {:else}
       <ul class="list" use:cascade>
         {#each friends.list as f (f.username)}
-          <li>{@render person(f)}</li>
+          {@const np = playing.get(f.username)}
+          <li>
+            {@render person(f, np ? `♪ ${np.title} — ${np.artist}` : undefined)}
+            {#if np}<ReactRow username={f.username} track={np} />{/if}
+          </li>
+        {/each}
+      </ul>
+    {/if}
+
+    {#if suggested.length}
+      <h2>{t('Предложили мне')}</h2>
+      <ul class="list" use:cascade>
+        {#each suggested as i (i.id)}
+          {#if i.track}
+            <li>
+              <Cover url={i.track.cover_url} size={40} source={i.track.ref} />
+              <span class="name grow">
+                <b>{i.track.title} — {i.track.artist}</b>
+                <small>{t('{name} предлагает', { name: i.from.display_name || '@' + i.from.username })}</small>
+              </span>
+              {#if i.answer}
+                <span class="sent">{answerText(i.answer)}</span>
+              {:else}
+                <button class="pill primary" disabled={inbox.answering.has(i.id)} onclick={() => inbox.answer(i, 'next')}>{t('Играть следом')}</button>
+                <button class="pill" disabled={inbox.answering.has(i.id)} onclick={() => inbox.answer(i, 'queue')}>{t('В очередь')}</button>
+                <button class="pill" disabled={inbox.answering.has(i.id)} onclick={() => inbox.answer(i, 'no')}>{t('Не надо')}</button>
+              {/if}
+            </li>
+          {/if}
         {/each}
       </ul>
     {/if}
@@ -283,5 +330,8 @@
   }
   .pill:disabled {
     opacity: 0.6;
+  }
+  .grow {
+    flex: 1;
   }
 </style>
