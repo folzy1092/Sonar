@@ -42,7 +42,7 @@ const fields = [
 <Base lang={lang} path="/api" title={t('API — «сейчас играет»')} description={t('Ключ API Sonar: что играет у тебя прямо сейчас — для selfbot, своих скриптов и OBS.')}>
   <article class="wrap api">
     <h1>{t('API — «сейчас играет»')}</h1>
-    <p class="lead">{t('Ключ API отдаёт то, что играет у тебя прямо сейчас, в формате Dotify. Для selfbot, своих скриптов и плашки в OBS.')}</p>
+    <p class="lead">{t('Ключ API отдаёт то, что играет у тебя прямо сейчас, в простом JSON. Для selfbot, своих скриптов и плашки в OBS.')}</p>
 
     <h2>{t('Как получить ключ')}</h2>
     <ul>
@@ -54,7 +54,7 @@ const fields = [
 
     <h2>{t('Запрос')}</h2>
     <pre><code>{curl}</code></pre>
-    <p class="muted">{t('Ключ можно передать и параметром: ?token=snr_… — как у Dotify.')}</p>
+    <p class="muted">{t('Ключ можно передать и параметром: ?token=snr_…')}</p>
 
     <h2>{t('Ответ')}</h2>
     <pre><code>{sample}</code></pre>
