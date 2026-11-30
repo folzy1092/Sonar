@@ -10,6 +10,7 @@ use std::path::Path;
 
 mod alias;
 mod artist_graph;
+mod artist_saved;
 mod backfill;
 mod blend;
 pub mod covers;

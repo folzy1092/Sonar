@@ -46,14 +46,20 @@ actor MusicCore {
     /// Публичный client_id с soundcloud.com — когда своих ключей нет (поиск и открытые треки).
     private var publicClientId: String?
     /// Тихий вход SoundCloud (скрытый WKWebView, `SoundCloudSilentLogin`) — ставит приложение, у ядра
-    /// нет WebView. Прежний `oauth_token` → новый или nil.
-    private var soundCloudRelogin: (@Sendable (String?) async -> String?)?
+    /// нет WebView. Прежний `oauth_token` → исход (`SoundCloudRepair.Silent`).
+    private var soundCloudRelogin: (@Sendable (String?) async -> SoundCloudRepair.Silent)?
     /// Sonar на экране. Тихий вход пробуем всегда (в фоне музыка играет — процесс жив, раньше вход в фоне не
     /// пробовали вовсе, и SoundCloud на iPhone «отваливался» на заблокированном экране); но если в фоне он не
     /// вышел — «Войди заново» не показываем, а ждём, пока Sonar откроют.
     private var soundCloudReloginReady: (@Sendable () async -> Bool)?
     /// Тихий вход уже идёт — остальные 401 ждут его же, второе окно не открываем.
-    private var soundCloudReloginTask: Task<String?, Never>?
+    private var soundCloudReloginTask: Task<SoundCloudRepair.Silent, Never>?
+    /// Последний исход тихого входа: следующий 401 на том же токене в ближайшие `silentReuse` секунд берёт его же,
+    /// а не открывает окно ещё на 20 с (как ПК `login::soundcloud_silent`).
+    private var lastSilent: (at: Date, old: String?, outcome: SoundCloudRepair.Silent)?
+    private static let silentReuse: TimeInterval = 30
+    /// Отказы токена подряд — плашка только со второго (PACK_3 §2.4, `SoundCloudRepair.Strikes`).
+    private var soundCloudStrikes = SoundCloudRepair.Strikes()
     /// Починить не вышло — до нового входа плашку не повторяем и тихий вход не зовём.
     private var soundCloudStale = false
     /// Сырой JSON треков SoundCloud — в нём варианты потока.
@@ -131,6 +137,8 @@ actor MusicCore {
         ServiceVault.save("soundcloud", stored)
         soundCloud = stored
         soundCloudStale = false
+        soundCloudStrikes = SoundCloudRepair.Strikes()
+        lastSilent = nil
         streams.removeAll()
         return account
     }
@@ -147,7 +155,7 @@ actor MusicCore {
         }
     }
 
-    func setSoundCloudRelogin(_ hook: @escaping @Sendable (String?) async -> String?,
+    func setSoundCloudRelogin(_ hook: @escaping @Sendable (String?) async -> SoundCloudRepair.Silent,
                               ready: @escaping @Sendable () async -> Bool) {
         soundCloudRelogin = hook
         soundCloudReloginReady = ready
@@ -211,7 +219,9 @@ actor MusicCore {
         let stored = soundCloud?.creds
         let (client, isPublic) = try await soundCloudClient()
         do {
-            return try await call(client)
+            let value = try await call(client)
+            if !isPublic { soundCloudStrikes = SoundCloudRepair.Strikes() }
+            return value
         } catch let error where Self.isAuthError(error) {
             guard !isPublic, let stored else {
                 return try await call(try await soundCloudClient(renew: true).client)
@@ -227,6 +237,8 @@ actor MusicCore {
             return try await call(SoundCloud(clientId: current.clientId, oauthToken: current.oauthToken))
         }
         if soundCloudStale { throw ServiceError(message: SoundCloudRepair.reloginMessage) }
+        // остальные запросы той же страницы после отказа — не чиним заново и вторым отказом не считаем
+        if soundCloudStrikes.inBurst(Date()) { throw ServiceError(message: SoundCloudRepair.retryMessage) }
         let ready = await soundCloudReloginReady?() ?? true
         let out = await SoundCloudRepair.repair(
             old: failed, error: error,
@@ -240,18 +252,28 @@ actor MusicCore {
             let stored = StoredService(creds: save.creds, account: account)
             ServiceVault.save("soundcloud", stored)
             soundCloud = stored
+            soundCloudStrikes = SoundCloudRepair.Strikes()
             streams.removeAll()
         }
-        if out.relogin, !ready {
+        guard out.relogin else { return try out.result.get() }
+        if !ready {
             // в фоне тихий вход не пробовали — вход не «устарел», повторим, когда Sonar откроют
             CrashLog.note(SoundCloudRepair.journalDeferred)
             throw error
         }
-        if out.relogin, !soundCloudStale {
-            CrashLog.warn(SoundCloudRepair.journalRelogin)
-            soundCloudStale = true
-            NotificationCenter.default.post(name: SoundCloudRepair.reloginNeeded, object: nil)
+        let now = Date()
+        // актор реентерабельный: пока шла починка, отказ уже мог засчитать параллельный запрос той же пачки
+        if soundCloudStale { throw ServiceError(message: SoundCloudRepair.reloginMessage) }
+        if soundCloudStrikes.inBurst(now) { throw ServiceError(message: SoundCloudRepair.retryMessage) }
+        soundCloudStrikes = soundCloudStrikes.refused(now)
+        guard soundCloudStrikes.plaqueDue else {
+            // один отказ бывает случайным — плашку покажем, если откажет и следующий запрос
+            CrashLog.note(SoundCloudRepair.journalFirstStrike)
+            throw ServiceError(message: SoundCloudRepair.retryMessage)
         }
+        CrashLog.warn(SoundCloudRepair.journalRelogin)
+        soundCloudStale = true
+        NotificationCenter.default.post(name: SoundCloudRepair.reloginNeeded, object: nil)
         return try out.result.get()
     }
 
@@ -277,7 +299,7 @@ actor MusicCore {
         let last = UserDefaults.standard.double(forKey: Self.refreshedKey)
         guard Date().timeIntervalSince1970 - last > maxAge else { return }
         UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: Self.refreshedKey)
-        guard let token = await silentSoundCloudLogin(old), !token.isEmpty, token != old,
+        guard case .fresh(let token) = await silentSoundCloudLogin(old), !token.isEmpty, token != old,
               soundCloud?.creds.oauthToken == old else { return }
         let creds = SoundCloudCreds(clientId: stored.creds.clientId, oauthToken: token)
         // новый токен сохраняем, только если он рабочий
@@ -288,14 +310,16 @@ actor MusicCore {
         CrashLog.note("SoundCloud: вход освежён заранее при открытии Sonar")
     }
 
-    private func silentSoundCloudLogin(_ old: String?) async -> String? {
+    private func silentSoundCloudLogin(_ old: String?) async -> SoundCloudRepair.Silent {
         if let running = soundCloudReloginTask { return await running.value }
-        guard let hook = soundCloudRelogin else { return nil }
+        if let last = lastSilent, last.old == old, Date().timeIntervalSince(last.at) < Self.silentReuse { return last.outcome }
+        guard let hook = soundCloudRelogin else { return .windowFailed }
         let task = Task { await hook(old) }
         soundCloudReloginTask = task
-        let token = await task.value
+        let outcome = await task.value
         soundCloudReloginTask = nil
-        return token
+        lastSilent = (Date(), old, outcome)
+        return outcome
     }
 
     func yandexClient() throws -> Yandex {

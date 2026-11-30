@@ -31,7 +31,7 @@ final class SoundCloudRepairTests: XCTestCase {
         let seen = Seen()
         let out = await SoundCloudRepair.repair(old: creds("old", "tok"), error: Self.unauthorized,
                                                 call: server("new", "tok", seen),
-                                                freshId: { "new" }, relogin: { _ in XCTFail("тихий вход не нужен"); return nil })
+                                                freshId: { "new" }, relogin: { _ in XCTFail("тихий вход не нужен"); return .noCookie })
         XCTAssertEqual(try out.result.get(), 7)
         XCTAssertEqual(out.save?.creds.clientId, "new")
         XCTAssertEqual(out.save?.fix, .clientId)
@@ -44,7 +44,7 @@ final class SoundCloudRepairTests: XCTestCase {
         let seen = Seen()
         let out = await SoundCloudRepair.repair(old: creds("old", "tok"), error: Self.unauthorized,
                                                 call: server("new", "fresh", seen),
-                                                freshId: { "new" }, relogin: { _ in "fresh" })
+                                                freshId: { "new" }, relogin: { _ in .fresh("fresh") })
         XCTAssertEqual(try out.result.get(), 7)
         XCTAssertEqual(out.save?.creds, creds("new", "fresh"))
         XCTAssertEqual(out.save?.fix, .token)
@@ -56,7 +56,7 @@ final class SoundCloudRepairTests: XCTestCase {
         let seen = Seen()
         let out = await SoundCloudRepair.repair(old: creds("old", "tok"), error: Self.unauthorized,
                                                 call: server("old", "fresh", seen),
-                                                freshId: { "old" }, relogin: { old in old == "tok" ? "fresh" : nil })
+                                                freshId: { "old" }, relogin: { old in old == "tok" ? .fresh("fresh") : .noCookie })
         XCTAssertEqual(try out.result.get(), 7)
         let calls = await seen.calls
         XCTAssertEqual(calls, ["old/fresh"])
@@ -67,7 +67,7 @@ final class SoundCloudRepairTests: XCTestCase {
         // тихий вход вернул тот же токен — повторять нечего
         let out = await SoundCloudRepair.repair(old: creds("old", "tok"), error: Self.unauthorized,
                                                 call: server("x", "y", seen),
-                                                freshId: { "new" }, relogin: { _ in "tok" })
+                                                freshId: { "new" }, relogin: { _ in .fresh("tok") })
         XCTAssertTrue(out.relogin)
         XCTAssertNil(out.save)
         XCTAssertThrowsError(try out.result.get()) { error in
@@ -82,7 +82,7 @@ final class SoundCloudRepairTests: XCTestCase {
         let out = await SoundCloudRepair.repair(old: creds("own", nil), error: Self.unauthorized,
                                                 call: server("x", "y", seen),
                                                 freshId: { throw NoToken() },
-                                                relogin: { _ in XCTFail("без токена входить нечем"); return nil })
+                                                relogin: { _ in XCTFail("без токена входить нечем"); return .noCookie })
         XCTAssertFalse(out.relogin)
         XCTAssertNil(out.save)
         XCTAssertTrue(MusicCore.isAuthError(out.result.failure ?? NoToken()))
@@ -96,7 +96,7 @@ final class SoundCloudRepairTests: XCTestCase {
                                                 call: { creds -> Int in
                                                     throw creds.clientId == "new" ? ServiceError(message: "SoundCloud: HTTP 404") : Self.unauthorized
                                                 },
-                                                freshId: { "new" }, relogin: { _ in nil })
+                                                freshId: { "new" }, relogin: { _ in .noCookie })
         XCTAssertEqual((out.result.failure as? ServiceError)?.message, "SoundCloud: HTTP 404")
         XCTAssertEqual(out.save?.fix, .clientId)
     }
@@ -121,7 +121,7 @@ final class SoundCloudRepairTests: XCTestCase {
         let seen = Seen()
         let out = await SoundCloudRepair.repair(old: creds("old", "tok"), error: Self.unauthorized,
                                                 call: server("old", "pc", seen),
-                                                freshId: { "old" }, relogin: { _ in "tok" },
+                                                freshId: { "old" }, relogin: { _ in .same },
                                                 server: { SoundCloudCreds(clientId: "old", oauthToken: "pc") })
         XCTAssertEqual(try out.result.get(), 7)
         XCTAssertEqual(out.save?.fix, .server)
@@ -134,7 +134,7 @@ final class SoundCloudRepairTests: XCTestCase {
         let seen = Seen()
         let out = await SoundCloudRepair.repair(old: creds("old", "tok"), error: Self.unauthorized,
                                                 call: server("x", "never", seen),
-                                                freshId: { "old" }, relogin: { _ in "fresh" },
+                                                freshId: { "old" }, relogin: { _ in .fresh("fresh") },
                                                 server: { SoundCloudCreds(clientId: "old", oauthToken: "pc") })
         XCTAssertTrue(out.relogin)
         let calls = await seen.calls
@@ -146,12 +146,75 @@ final class SoundCloudRepairTests: XCTestCase {
         let seen = Seen()
         let out = await SoundCloudRepair.repair(old: creds("old", "tok"), error: Self.unauthorized,
                                                 call: server("x", "never", seen),
-                                                freshId: { "old" }, relogin: { _ in nil },
+                                                freshId: { "old" }, relogin: { _ in .noCookie },
                                                 server: { SoundCloudCreds(clientId: "old", oauthToken: "tok") })
         XCTAssertTrue(out.relogin)
         let calls = await seen.calls
         XCTAssertEqual(calls, [], "тот же токен с сервера не пробуем второй раз")
         XCTAssertEqual(out.notes, [SoundCloudRepair.SilentNote.noCookie.rawValue, SoundCloudRepair.journalServerNone])
+    }
+
+    // MARK: - Честный журнал и правило двух отказов (PACK_3 §2, как ПК `sc_repair.rs`)
+
+    private func silentNotes(after silent: SoundCloudRepair.Silent) async -> [String] {
+        let seen = Seen()
+        let out = await SoundCloudRepair.repair(old: creds("old", "tok"), error: Self.unauthorized,
+                                                call: server("x", "never", seen),
+                                                freshId: { "old" }, relogin: { _ in silent })
+        XCTAssertTrue(out.relogin)
+        return out.notes
+    }
+
+    func testDeviceCheckIsLoggedHonestly() async {
+        let notes = await silentNotes(after: .deviceCheck)
+        XCTAssertEqual(notes, [SoundCloudRepair.SilentNote.deviceCheck.rawValue, SoundCloudRepair.journalServerNone])
+        XCTAssertFalse(notes.contains(SoundCloudRepair.SilentNote.noCookie.rawValue))
+    }
+
+    func testWindowFailureIsNotCalledMissingCookie() async {
+        let notes = await silentNotes(after: .windowFailed)
+        XCTAssertEqual(notes, [SoundCloudRepair.SilentNote.windowFailed.rawValue, SoundCloudRepair.journalServerNone])
+    }
+
+    func testSameCookieReportedAsSame() async {
+        let notes = await silentNotes(after: .fresh("tok"))
+        XCTAssertEqual(notes, [SoundCloudRepair.SilentNote.sameCookie.rawValue, SoundCloudRepair.journalServerNone])
+        let empty = await silentNotes(after: .fresh(""))
+        XCTAssertEqual(empty.first, SoundCloudRepair.SilentNote.noCookie.rawValue)
+    }
+
+    func testSilentOutcomeIsHonest() {
+        typealias S = SoundCloudRepair.Silent
+        XCTAssertEqual(S.outcome(fresh: "new", deviceCheck: true, seenSame: true), .fresh("new"))
+        XCTAssertEqual(S.outcome(fresh: nil, deviceCheck: true, seenSame: true), .deviceCheck)
+        XCTAssertEqual(S.outcome(fresh: "", deviceCheck: false, seenSame: true), .same)
+        XCTAssertEqual(S.outcome(fresh: nil, deviceCheck: false, seenSame: false), .noCookie)
+    }
+
+    /// Как ПК `plaque_only_on_second_refusal_in_a_row`: те же точки времени.
+    func testPlaqueOnlyOnSecondRefusalInARow() {
+        typealias S = SoundCloudRepair.Strikes
+        let t0 = Date()
+        let first = S().refused(t0)
+        XCTAssertFalse(first.plaqueDue, "первый отказ — без плашки")
+        // остальные запросы той же страницы — та же пачка, вторым отказом не считаются
+        XCTAssertTrue(first.inBurst(t0.addingTimeInterval(1)))
+        XCTAssertTrue(first.inBurst(t0.addingTimeInterval(29)))
+        // следующий запрос позже — уже второй отказ
+        let later = t0.addingTimeInterval(SoundCloudRepair.burst)
+        XCTAssertFalse(first.inBurst(later))
+        XCTAssertTrue(first.refused(later).plaqueDue)
+        // между отказами прошёл запрос — счёт с нуля
+        XCTAssertFalse(S().inBurst(later))
+        XCTAssertFalse(S().refused(later).plaqueDue)
+        XCTAssertEqual(SoundCloudRepair.strikesToPlaque, 2)
+        XCTAssertEqual(SoundCloudRepair.burst, 30)
+    }
+
+    func testSilentNotesCarryNoValues() {
+        let all: [SoundCloudRepair.SilentNote] = [.noCookie, .deviceCheck, .windowFailed, .sameCookie, .newCookieStill401]
+        for note in all { XCTAssertTrue(note.rawValue.hasPrefix("SoundCloud: тихий вход — ")) }
+        XCTAssertTrue(SoundCloudRepair.journalFirstStrike.hasPrefix("SoundCloud: 401"))
     }
 }
 

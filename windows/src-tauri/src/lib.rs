@@ -342,6 +342,7 @@ pub fn run() {
       commands::media_update,
       commands::search_more,
       commands::artist_page,
+      commands::artist_page_saved,
       commands::album_page,
       commands::service_playlists,
       commands::service_playlist,

@@ -57,4 +57,25 @@ final class ArtistPageTests: XCTestCase {
         XCTAssertEqual(SimilarArtists.merge(own: own.map(\.artist), service: service, artistRef: "sca:1").map(\.ref),
                        ["sca:3", "sca:2", "sca:5"])
     }
+
+    /// Та же фикстура, что у ПК (`store/artist_saved.rs`): Любимые → чаще слушал → остальное, шапка из трека или подписки.
+    func testSavedPageOrderMatchesDesktop() {
+        // как ПК `liked_then_played_then_last_played_and_header_from_catalog`
+        let a1 = ["sca:1"], both = ["sca:2", "sca:1"], other = ["sca:2"]
+        let liked = [track("sc:3", artists: a1)]
+        let recent = [track("sc:6", artists: a1), track("sc:5", artists: a1), track("sc:4", artists: other),
+                      track("sc:2", artists: both)]
+        let play = { (ref: String) in PlaySignal(ref: ref, artists: [], kind: .play, weight: 1, at: Date()) }
+        let plays = SavedArtistPage.playCounts([
+            play("sc:2"), play("sc:2"), play("sc:5"), play("sc:6"),
+            PlaySignal(ref: "sc:6", artists: [], kind: .skip, weight: 1, at: Date()),
+        ])
+        let page = SavedArtistPage.build(artistRef: "sca:1", liked: liked, recent: recent, plays: plays, followed: nil)
+        XCTAssertEqual(page?.tracks.map(\.ref), ["sc:3", "sc:2", "sc:6", "sc:5"])
+        XCTAssertEqual(page?.artist.name, "Nsca:1")
+        let full = Artist(ref: "sca:1", name: "A full", avatarURL: nil, followers: 5, url: nil)
+        let followed = SavedArtistPage.build(artistRef: "sca:1", liked: liked, recent: recent, plays: plays, followed: full)
+        XCTAssertEqual(followed?.artist.followers, 5)
+        XCTAssertNil(SavedArtistPage.build(artistRef: "sca:9", liked: liked, recent: recent, plays: plays, followed: nil))
+    }
 }

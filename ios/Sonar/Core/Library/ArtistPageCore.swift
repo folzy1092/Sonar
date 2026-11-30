@@ -87,3 +87,38 @@ enum CompactNumber {
         n.formatted(.number.notation(.compactName).precision(.fractionLength(0 ... 1)).locale(Locale(identifier: lang.rawValue)))
     }
 }
+
+/// Страница исполнителя из сохранённого (PACK_3 §2.5): сервис не отвечает — треки исполнителя только из Любимых и
+/// истории. Порядок как у ПК (`store/artist_saved.rs`, **правило менять в обоих местах**): Любимые, потом что чаще
+/// слушал, при равенстве — что слушал позже, потом по ref; шапка — из подписки на исполнителя, иначе из самого трека.
+enum SavedArtistPage {
+    /// `recent` — новые первыми; `plays` — число прослушиваний по ref. Нет ни шапки, ни треков — nil.
+    static func build(artistRef: String, liked: [Track], recent: [Track], plays: [String: Int],
+                      followed: Artist?) -> (artist: Artist, tracks: [Track])? {
+        let likedRefs = Set(liked.map(\.ref))
+        var recency: [String: Int] = [:]
+        for (index, track) in recent.enumerated() where recency[track.ref] == nil { recency[track.ref] = index }
+        var seen = Set<String>()
+        let pool = (liked + recent).filter {
+            $0.artists.contains(where: { $0.ref == artistRef }) && seen.insert($0.ref).inserted
+        }
+        let tracks = pool.sorted { a, b in
+            let la = likedRefs.contains(a.ref), lb = likedRefs.contains(b.ref)
+            if la != lb { return la }
+            let pa = plays[a.ref] ?? 0, pb = plays[b.ref] ?? 0
+            if pa != pb { return pa > pb }
+            let ra = recency[a.ref] ?? .max, rb = recency[b.ref] ?? .max
+            if ra != rb { return ra < rb }
+            return a.ref < b.ref
+        }
+        let header = followed ?? tracks.lazy.flatMap(\.artists).first { $0.ref == artistRef }.map {
+            Artist(ref: $0.ref, name: $0.name, avatarURL: $0.avatarURL, followers: nil, url: nil)
+        }
+        return header.map { ($0, tracks) }
+    }
+
+    /// Число прослушиваний по ref из сигналов истории.
+    static func playCounts(_ signals: [PlaySignal]) -> [String: Int] {
+        signals.reduce(into: [:]) { counts, s in if s.kind == .play { counts[s.ref, default: 0] += 1 } }
+    }
+}

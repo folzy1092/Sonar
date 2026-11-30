@@ -24,6 +24,7 @@ mod local;
 mod provider;
 mod sc;
 mod sc_repair;
+pub use sc_repair::Silent as ScSilent;
 mod sp;
 mod ym;
 mod yt;
@@ -136,6 +137,8 @@ pub struct Core {
   sc_repair: tokio::sync::Mutex<()>,
   /// Починить не вышло — до нового входа плашку не повторяем и окно не открываем.
   sc_stale: AtomicBool,
+  /// Отказы токена подряд, которые не починились (плашка — со второго, PACK_3 §2.4).
+  sc_strikes: Mutex<sc_repair::Strikes>,
   streams: Mutex<HashMap<String, (Source, Instant)>>,
   /// Потолок битрейта Яндекса (`audio.quality`): 192 / 256 / 320 / 1411 (FLAC без потерь).
   pub max_kbps: AtomicU32,
@@ -148,7 +151,7 @@ pub struct Core {
 }
 
 /// Тихий вход SoundCloud: на вход — прежний `oauth_token`, на выход — новый или None.
-pub type ScRelogin = Box<dyn Fn(Option<String>) -> futures_util::future::BoxFuture<'static, Option<String>> + Send + Sync>;
+pub type ScRelogin = Box<dyn Fn(Option<String>) -> futures_util::future::BoxFuture<'static, sc_repair::Silent> + Send + Sync>;
 
 /// Вход SoundCloud с сервера Sonar (`GET /services/credentials`) — шаг починки перед плашкой (IOS_COMPACT Э9).
 pub type ScServer = Box<dyn Fn() -> futures_util::future::BoxFuture<'static, Option<soundcloud::Creds>> + Send + Sync>;
@@ -197,6 +200,7 @@ impl Core {
       sc_hooks: std::sync::OnceLock::new(),
       sc_repair: tokio::sync::Mutex::new(()),
       sc_stale: AtomicBool::new(false),
+      sc_strikes: Mutex::new(sc_repair::Strikes::default()),
       streams: Mutex::new(HashMap::new()),
       max_kbps: AtomicU32::new(crate::providers::yandex::LOSSLESS_KBPS),
       // по умолчанию выключено (решение владельца 2026-11-17): на Яндексе треки бывают заблюрены
@@ -283,6 +287,7 @@ impl Core {
       sc_hooks: std::sync::OnceLock::new(),
       sc_repair: tokio::sync::Mutex::new(()),
       sc_stale: AtomicBool::new(false),
+      sc_strikes: Mutex::new(sc_repair::Strikes::default()),
       streams: Mutex::new(HashMap::new()),
       max_kbps: AtomicU32::new(crate::providers::yandex::LOSSLESS_KBPS),
       sc_via_yandex: AtomicBool::new(false),
@@ -405,6 +410,7 @@ impl Core {
     secrets::save(ServiceId::Sc.key(), &stored)?;
     *self.sc.write().await = Some(stored.clone());
     self.sc_stale.store(false, Ordering::Relaxed);
+    *self.sc_strikes.lock().unwrap() = sc_repair::Strikes::default();
     self.streams.lock().unwrap().clear();
     Ok(status(&Some(stored)))
   }
@@ -549,7 +555,12 @@ impl Core {
     let (creds, public) = self.sc_creds(false).await?;
     let err = match f(creds.clone()).await {
       Err(e) if is_auth_error(&e) => e,
-      r => return r,
+      r => {
+        if r.is_ok() {
+          *self.sc_strikes.lock().unwrap() = sc_repair::Strikes::default();
+        }
+        return r;
+      }
     };
     if public {
       return f(self.sc_creds(true).await?.0).await;
@@ -571,6 +582,10 @@ impl Core {
     if self.sc_stale.load(Ordering::Relaxed) {
       return Err(sc_repair::relogin_error());
     }
+    // остальные запросы той же страницы после отказа — не чиним заново и вторым отказом не считаем
+    if self.sc_strikes.lock().unwrap().in_burst(Instant::now()) {
+      return Err(sc_repair::retry_error());
+    }
     let hooks = self.sc_hooks.get();
     let old_token = failed.oauth_token.clone();
     let out = sc_repair::repair(
@@ -581,7 +596,7 @@ impl Core {
       || async move {
         match hooks {
           Some(h) => (h.relogin)(old_token).await,
-          None => None,
+          None => sc_repair::Silent::WindowFailed,
         }
       },
       || async move {
@@ -597,11 +612,21 @@ impl Core {
     }
     if let Some((creds, fix)) = out.save {
       crate::crashlog::write("info", fix.journal());
+      *self.sc_strikes.lock().unwrap() = sc_repair::Strikes::default();
       if let Err(e) = self.save_sc_creds(creds).await {
         log::warn!("SoundCloud: новые ключи не сохранились: {e}");
       }
     }
     if out.relogin {
+      let strikes = {
+        let mut st = self.sc_strikes.lock().unwrap();
+        *st = st.refused(Instant::now());
+        *st
+      };
+      if !strikes.plaque_due() {
+        crate::crashlog::write("info", sc_repair::NOTE_FIRST_STRIKE);
+        return Err(sc_repair::retry_error());
+      }
       crate::crashlog::write("warn", sc_repair::JOURNAL_RELOGIN);
       self.sc_stale.store(true, Ordering::Relaxed);
       if let Some(h) = hooks {
