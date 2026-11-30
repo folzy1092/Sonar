@@ -23,6 +23,9 @@ extension SettingsDefaults {
             // эквалайзер: 12 чисел через запятую, пусто — ровно
             "audio.eq": .string(""),
             "audio.eq_enabled": .bool(true),
+            // коррекция наушников AutoEq (`Playback/HeadphoneEQ.swift`): профиль — строка JSON, пусто — нет; только этот телефон
+            HeadphoneEQ.key: .string(""),
+            HeadphoneEQ.onKey: .bool(true),
             // YouTube Music: normal (AAC 128) · high (AAC до 256), ключ как на ПК
             "audio.yt_quality": .string(YouTubeQuality.fallback.rawValue),
             // резервный сервис: включён; порядок — id через запятую, пусто — порядок реестра (FallbackPlan.order)

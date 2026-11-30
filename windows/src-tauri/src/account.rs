@@ -265,6 +265,28 @@ pub async fn account_logout(core: State<'_, std::sync::Arc<Core>>, db: State<'_,
   Ok(())
 }
 
+/// Коррекция наушников AutoEq (docs/PACK_2.md §2, API.md «Наушники»): поиск модели. Без входа — модель наушников не
+/// личное; в офлайне — ошибка сторожа, как у любого запроса.
+#[tauri::command]
+pub async fn eq_headphones(core: State<'_, std::sync::Arc<Core>>, db: State<'_, Db>, query: String) -> Res<Value> {
+  let q: String = query.chars().take(80).collect();
+  call(&core, &db.0, reqwest::Method::GET, &format!("eq/headphones?q={}", urlencoding::encode(q.trim())), None, false).await
+}
+
+/// Коррекция выбранной модели: предусиление и фильтры (`{preamp_db, filters}`). id — 12 шестнадцатеричных знаков.
+#[tauri::command]
+pub async fn eq_headphone(core: State<'_, std::sync::Arc<Core>>, db: State<'_, Db>, id: String) -> Res<Value> {
+  if !valid_eq_id(&id) {
+    return Err("Неверный id модели наушников".into());
+  }
+  call(&core, &db.0, reqwest::Method::GET, &format!("eq/headphones/{id}"), None, false).await
+}
+
+/// id модели в указателе AutoEq сервера — первые 12 знаков sha1 пути.
+pub fn valid_eq_id(id: &str) -> bool {
+  id.len() == 12 && id.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+}
+
 /// Короткая ссылка «Поделиться» (docs/PACK_1.md §2, API.md «Ссылки»): код у сервера; ошибка — фронт делает длинную.
 #[tauri::command]
 pub async fn account_share(core: State<'_, std::sync::Arc<Core>>, db: State<'_, Db>, body: Value) -> Res<Value> {
@@ -436,6 +458,14 @@ pub async fn account_link_decide(core: State<'_, std::sync::Arc<Core>>, db: Stat
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn eq_ids_are_short_lower_hex() {
+    assert!(valid_eq_id("0123456789ab"));
+    assert!(!valid_eq_id("0123456789AB"), "сервер отдаёт строчные — заглавные не наши");
+    assert!(!valid_eq_id("../etc/passw"));
+    assert!(!valid_eq_id("0123456789a"));
+  }
 
   #[test]
   fn names_windows_by_build() {

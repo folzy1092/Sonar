@@ -153,6 +153,9 @@ enum SyncPolicy {
         "player.pitch",
         "player.reverb",
         "audio.space",
+        // наушники у телефона и ПК обычно разные — коррекция AutoEq своя (PACK_2 §2)
+        "audio.headphones",
+        "audio.headphones_on",
         "obs.token",
         "lyrics.view",
     ]

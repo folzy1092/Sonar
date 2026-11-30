@@ -15,6 +15,8 @@ import { BlendController } from './blend/controller.svelte'
 import { createBlendHost, type PlayerDeck } from './blend/player-host'
 import { isPartyContext } from './blend/party-core'
 import { Effects } from './effects'
+import { HeadphoneStage } from './headphones'
+import { headphones } from './headphones.svelte'
 import { pitchRatio, tempo } from './tempo.svelte'
 import { settings } from '../lib/settings.svelte'
 import { isFallbackError, type ServiceId } from '../lib/services'
@@ -322,10 +324,14 @@ class Player {
       const analyser = ctx.createAnalyser()
       analyser.fftSize = 2048
       analyser.smoothingTimeConstant = 0.82
-      // микс → эквалайзер → выравниватель громкости → пространство и реверб → анализатор волны → выход
+      // микс → коррекция наушников (AutoEq) → эквалайзер → выравниватель громкости → пространство и реверб →
+      // анализатор волны → выход
       const leveler = new Leveler(ctx)
       const effects = new Effects(ctx)
-      eq.connect(ctx, mix, leveler.input)
+      const phones = new HeadphoneStage(ctx)
+      mix.connect(phones.input)
+      headphones.attach(phones)
+      eq.connect(ctx, phones.output, leveler.input)
       leveler.node.connect(effects.input)
       effects.output.connect(analyser)
       this.effects = effects
