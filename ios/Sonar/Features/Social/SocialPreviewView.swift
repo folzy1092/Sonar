@@ -93,6 +93,8 @@ struct SocialPreviewView: View {
             nowPlaying(room)
             membersCard(room)
             queueCard(room)
+            // замер точности до сетевой части комнат (ROOMS §4.1) — нужен ПК с пультом
+            if RemoteControl.shared.state != nil { RoomMeasureCard() }
         } else if room?.closed == true {
             SystemSection {
                 SystemRow(icon: .close, title: t("Комната закрыта"))

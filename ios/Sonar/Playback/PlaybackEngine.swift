@@ -1368,6 +1368,9 @@ final class PlaybackEngine {
         }
     }
 
+    /// Позиция прямо сейчас (а не `position`, который обновляется раз в 0,25 с) — для замера синхронизации комнат.
+    var exactPosition: Double { currentSeconds() }
+
     private func currentSeconds() -> Double {
         let time = player.currentTime().seconds
         return time.isFinite ? time : position

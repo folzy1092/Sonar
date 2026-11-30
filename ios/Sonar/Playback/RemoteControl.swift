@@ -32,7 +32,15 @@ final class RemoteControl {
     private(set) var browseFailed = false
 
     /// Режим пульта: плеер и мини-плеер показывают ПК, а не этот iPhone.
-    var isActive: Bool { target != nil && state != nil }
+    /// Замер синхронизации комнат (ROOMS §4.1): телефон играет сам, не пересылая на ПК.
+    /// Включили — пинг сразу раз в 2 с (RTT нужен с первой перемотки), выключили — снова раз в 20 с.
+    var measuring = false {
+        didSet { if measuring != oldValue, connection != nil { startPing() } }
+    }
+    var isActive: Bool { target != nil && state != nil && !measuring }
+    /// Последний замер «туда-обратно» до ПК по ping / pong, мс (для поправки на полпути).
+    private(set) var rttMs: Double?
+    @ObservationIgnored private var pingSentAt: Date?
     var isConnected: Bool { phase == .connected }
     var pcName: String { state?.device?.name ?? target?.name ?? "" }
 
@@ -197,6 +205,8 @@ final class RemoteControl {
     private func disconnect() {
         pingTask?.cancel()
         pingTask = nil
+        rttMs = nil
+        pingSentAt = nil
         connection?.cancel()
         connection = nil
         pending = nil
@@ -231,7 +241,12 @@ final class RemoteControl {
         case let .error(code):
             refused(code)
         case .pong:
-            break
+            if let sent = pingSentAt {
+                let rtt = Date().timeIntervalSince(sent) * 1000
+                // сглаживание с уклоном к меньшему: всплеск RTT — случайная задержка, а не длина пути
+                rttMs = rttMs.map { min($0, rtt) * 0.5 + rtt * 0.5 } ?? rtt
+                pingSentAt = nil
+            }
         case let .bye(reason):
             closedByPC(reason)
         }
@@ -319,9 +334,12 @@ final class RemoteControl {
     private func startPing() {
         pingTask?.cancel()
         pingTask = Task { [weak self] in
+            var first = self?.measuring == true   // замер: первый ping — сразу
             while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(RemoteProtocol.pingInterval))
+                if !first { try? await Task.sleep(for: .seconds(self?.measuring == true ? 2 : RemoteProtocol.pingInterval)) }
+                first = false
                 guard let self, !Task.isCancelled, let connection = self.connection else { return }
+                self.pingSentAt = Date()
                 connection.send(RemoteOutgoing.ping.encoded(id: self.messageID()))
             }
         }
