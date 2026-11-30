@@ -466,7 +466,8 @@ pub fn set_setting(
     }
     "appearance.app_icon" => crate::app_icon::apply(&app, value.as_str().unwrap_or(crate::app_icon::DEFAULT)),
     "obs.token" => *obs.token.write().unwrap() = value.as_str().unwrap_or_default().to_owned(),
-    "obs.size" => *obs.size.write().unwrap() = value.as_str().unwrap_or("standard").to_owned(),
+    "obs.style" => *obs.style.write().unwrap() = crate::obs::style_from(value.as_str(), None),
+    "obs.lyrics" => obs.lyrics.store(value.as_bool().unwrap_or(false), Ordering::Relaxed),
     "obs.hide_paused" => obs.hide_paused.store(value.as_bool().unwrap_or(true), Ordering::Relaxed),
     _ => {}
   }
@@ -694,6 +695,18 @@ pub fn media_update(
   media::update(&media, &info);
   discord.update(&info);
   obs.update(&info);
+}
+
+/// Плашка OBS: строки синхронного текста текущего трека и цвет акцента (lib/obs-feed.svelte.ts).
+#[tauri::command]
+pub fn obs_feed(obs: State<'_, Arc<crate::obs::Obs>>, feed: crate::obs::ObsFeed) {
+  obs.set_feed(feed);
+}
+
+/// Плашка OBS: сверка с часами плеера — звук пошёл, встал, перемотан или сменил скорость.
+#[tauri::command]
+pub fn obs_clock(obs: State<'_, Arc<crate::obs::Obs>>, position_ms: u64, playing: bool, rate: f64) {
+  obs.clock(position_ms, playing, rate);
 }
 
 /// Плашка OBS: адрес для источника «Браузер» и работает ли (порт мог быть занят).

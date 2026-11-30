@@ -63,4 +63,11 @@ export default {
   'Выбери до четырёх строк — получится картинка, как у Genius': 'Wähle bis zu vier Zeilen – daraus wird ein Bild im Genius-Stil',
   'Выбрано {n} из {max}': '{n} von {max} gewählt',
   'Сделать карточку': 'Karte erstellen',
+  // OBS: стиль плашки и строка текста (PACK_2 §6)
+  'Стиль плашки': 'Stil der Leiste',
+  'Как оверлей: карточка с обложкой, капсула или тонкая строка': 'Wie das Overlay: Karte mit Cover, Kapsel oder schmale Leiste',
+  'Полоска': 'Streifen',
+  'Строка текста': 'Textzeile',
+  'Текущая строка синхронного текста под названием, как караоке': 'Die aktuelle Zeile des synchronen Songtexts unter dem Titel, wie Karaoke',
+  'Только когда играет': 'Nur während der Wiedergabe',
 }

@@ -61,6 +61,13 @@ pub struct MediaInfo {
   /// Фото главного артиста — мини-значок в углу обложки в Discord.
   #[serde(default)]
   pub artist_avatar: Option<String>,
+  /// Скорость воспроизведения (Slowed / Sped up): плашка OBS досчитывает позицию с ней. Нет — 1.
+  #[serde(default = "one")]
+  pub rate: f64,
+}
+
+fn one() -> f64 {
+  1.0
 }
 
 /// Обложка для SMTC: система не откроет адрес `sonarcover` из WebView — локальному файлу отдаём

@@ -329,7 +329,8 @@ export const DEFAULTS = {
   'stats.recap_seen': '' as string,
   /** Трек-затравка подборки «Похоже на трек» на Главной (`lib/home-mixes.ts` `SeedTrack`); пусто — последний прослушанный. */
   'home.similar_seed': null as { ref: string; title: string; artist: string; cover_url: string | null } | null,
-  'obs.size': 'standard' as 'standard' | 'compact',
+  'obs.style': 'card' as 'card' | 'island' | 'strip',
+  'obs.lyrics': false,
   'obs.hide_paused': true,
   /** Токен ссылки плашки OBS; пусто — плашка выключена (первый создаёт Rust при запуске). */
   'obs.token': '' as string,
