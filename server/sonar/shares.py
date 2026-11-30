@@ -88,16 +88,18 @@ def _key(d: dict) -> str:
     return json.dumps({"src": d["src"], "ids": d["ids"], **who}, sort_keys=True, ensure_ascii=False)
 
 
-def create(con: sqlite3.Connection, user_id: str, raw, now: int | None = None) -> str:
-    """Код короткой ссылки: тот же трек от того же человека — прежний код (данные освежаются). Ник не храним: его
-    подставляет `get` из `users` — сменил @username, старые ссылки показывают новый."""
+def create(con: sqlite3.Connection, user_id: str, raw, now: int | None = None, refresh: bool = True) -> str:
+    """Код короткой ссылки: тот же трек от того же человека — прежний код (данные освежаются; `refresh=False` — не
+    трогать готовый: инлайн бота не должен затирать `sl` / `play` ссылки, которой хозяин поделился сам). Ник не храним:
+    его подставляет `get` из `users` — сменил @username, старые ссылки показывают новый."""
     d = normalize(raw)
     if d is None:
         raise ShareError("Нечем делиться")
     key, data = _key(d), json.dumps(d, ensure_ascii=False)
     row = con.execute("SELECT code FROM shares WHERE user_id = ? AND track_key = ?", (user_id, key)).fetchone()
     if row:
-        con.execute("UPDATE shares SET data_json = ? WHERE code = ?", (data, row["code"]))
+        if refresh:
+            con.execute("UPDATE shares SET data_json = ? WHERE code = ?", (data, row["code"]))
         return row["code"]
     for _ in range(8):
         code = "".join(secrets.choice(ALPHABET) for _ in range(CODE_LEN))
