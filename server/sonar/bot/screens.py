@@ -886,6 +886,19 @@ def dm_message(username: str, display: str, msg: dict) -> Screen:
                                   Btn("Заблокировать", None, f"dm:blk:{msg.get('id', '')}", style="danger")]])
 
 
+def group_message(chat: str, msg: dict, mention: bool) -> Screen:
+    """Групповой чат («Общий» / «Deep» / «Новости»), Sonar закрыт: упомянули (@ник) или включён `notify.group_chats`."""
+    title = {"public": "Общий", "deep": "Deep", "news": "Новости"}.get(chat, chat)
+    who = msg.get("author") or {}
+    text = (msg.get("text") or "").strip()
+    if not text and msg.get("attachments"):
+        text = "🎵 " + (msg["attachments"][0].get("title") or "трек")
+    preview = text if len(text) <= 300 else text[:300] + "…"
+    head = "упомянул тебя в чате" if mention else "пишет в чате"
+    return Screen(html=f"{e('users')} <b>{h(who.get('display_name') or who.get('username') or '')}</b>"
+                       f" (@{h(who.get('username') or '')}) {head} «{h(title)}»\n" + quote(h(preview) or "…"))
+
+
 def reaction(item: dict) -> Screen:
     """Реакция друга на «сейчас играет» (PACK_2 §12), когда Sonar у получателя закрыт: «@ник: 🔥 на „Название“»."""
     who, track = item.get("from") or {}, item.get("track") or {}

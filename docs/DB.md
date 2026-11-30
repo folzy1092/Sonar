@@ -753,6 +753,21 @@ CREATE INDEX inbox_from ON inbox(from_id, kind, created_at);   -- лимиты: 
 `users` и индексом `dm_messages_time(sent_at)` для чистки старше 30 дней; `dm_threads.room_id` пока без внешнего ключа
 (комнат на сервере ещё нет).
 
+## Групповые чаты (сервер, 2026-11-30, `server/sonar/groups.py`)
+
+```sql
+CREATE TABLE group_chats (id TEXT PRIMARY KEY, kind TEXT NOT NULL, created_at INTEGER NOT NULL);  -- public | deep | news, заводятся при старте
+CREATE TABLE group_messages (
+  id TEXT PRIMARY KEY, chat_id TEXT NOT NULL REFERENCES group_chats(id) ON DELETE CASCADE,
+  from_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, text TEXT NOT NULL DEFAULT '', reply_to TEXT,
+  attachments TEXT NOT NULL DEFAULT '[]',   -- JSON, только track
+  sent_at INTEGER NOT NULL, edited_at INTEGER, deleted INTEGER NOT NULL DEFAULT 0
+);  -- индексы (chat_id, sent_at) и (sent_at) для чистки старше 30 дней
+CREATE TABLE group_mutes (user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, until INTEGER /* NULL — навсегда */,
+  reason TEXT, by TEXT, created_at INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE group_reads (user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, chat_id TEXT NOT NULL REFERENCES group_chats(id) ON DELETE CASCADE, read_at INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (user_id, chat_id)) WITHOUT ROWID;
+```
+
 ## Комнаты и личные сообщения (черновик, 2026-11-25; ЛС — сделаны, см. выше)
 
 Модель — `docs/ROOMS.md` §1 и `docs/DM.md` §1, ядра клиентов — `lib/rooms/`, `lib/dm/` (ПК), `Core/Rooms/`, `Core/DM/`

@@ -177,6 +177,7 @@ def create_app(con: sqlite3.Connection, settings: Settings, status: Status | Non
     app.state.on_telegram_linked = None  # бот ставит: «Успешно! Аккаунт привязан» после «Разрешить» в приложении
     app.state.hub = live.Hub()           # живые события ЛС и комнат (sonar/live.py)
     app.state.on_dm = None               # бот ставит: «новое сообщение» тем, у кого Sonar закрыт
+    app.state.on_group = None            # бот ставит: пуш о групповом чате (упоминание / notify.group_chats)
     app.state.on_friend = None           # бот ставит: заявка в друзья / приняли (bot/handlers.py `friend_notice`)
     app.state.on_broadcast = None        # бот ставит: рассылка из админки (bot/people.py `broadcast`), → число получателей
     app.state.on_build = None            # бот ставит: CI выложил сборку в бету — владельцу кнопка «В релиз»

@@ -561,6 +561,36 @@ missing, truncated}`.
 автор, даже если сменил ник). Правка старого сообщения проходит те же проверки, что отправка: заблокировали или убрали из
 друзей — `403 not_allowed`.
 
+### Групповые чаты «Общий», «Deep», «Новости» (сервер — 2026-11-30, `server/sonar/groups.py`, `api/groups.py`, COMMUNITY.md Э4)
+
+Три чата с фиксированными id: `public` («Общий» — все вошедшие), `deep` (только с действующей подпиской Sonar Deep, а также
+владелец и любые помощники), `news` (читают все, пишут только владелец и помощники с правом `moderation`). **Без сквозного
+шифрования**, хранение 30 дней (чистка при отправке, не чаще раза в час). Подписка кончилась — `deep` пропадает из списка, история — `403 deep_required`.
+
+| Метод | Путь | Тело → ответ |
+|---|---|---|
+| GET | `/groups` | → `{chats: [{id, title, last: Message \| null, unread, my_read_at, can_write}], muted, muted_until}` — только доступные; первый заход в чат ставит «прочитано» (старое не считается непрочитанным) |
+| GET | `/groups/{chat}/messages?before=&before_id=&limit=` | → `{messages: [Message]}` (старые первыми, до 50; курсор как у ЛС) |
+| POST | `/groups/{chat}/messages` | `{id?, text, attachments, reply_to}` → `201 Message` (повтор того же `id` — `200`) |
+| PATCH | `/groups/{chat}/messages/{id}` | `{text}` → `Message` — своё, до 48 ч (`409 too_old`), правки идут через тот же лимит |
+| DELETE | `/groups/{chat}/messages/{id}` | → `Message` с `deleted: true` — своё или модератором (`403 not_allowed`) |
+| POST | `/groups/{chat}/read` | `{at?}` → `{at}` |
+| POST | `/groups/mute` | `{username, minutes (1…527040), reason?}` → `{username, until, reason}` — только модераторы; себя и владельца нельзя (`400 bad_target`) |
+| DELETE | `/groups/mute/{username}` | → `{ok: true}` — снять мут; не в муте — `404` |
+
+`Message` = `{id, chat_id, from (username), author: {username, display_name, avatar_url, deep}, text, attachments, reply_to,
+sent_at, edited_at, deleted}`; вложения — только `track {ref, title, artist, cover_url}` (до 4, остальные виды отбрасываются).
+Ошибки: `404` нет чата; `403 deep_required` · `403 read_only` («Новости») · `403 muted` (`error.until` — мс или `null` навсегда,
+`error.reason`); `429 too_fast` (`error.retry_after` секунд, заголовок `Retry-After`) — не чаще 1 сообщения в 2 с и 20 в минуту
+на человека; `400 link_not_allowed` — ссылки в тексте только на `try-sonar.ru`, `soundcloud.com`, `music.yandex.ru/.com`,
+`open.spotify.com`, `music.youtube.com`, `youtube.com`, `youtu.be`, `music.apple.com` (и поддомены); проверяется любой токен «хост.зона» и любой IP, схема не нужна; `cover_url` вложения — только CDN сервисов, иначе `null`; `400 empty` · `too_long` (2000) ·
+`too_many_attachments`; `409 id_taken`. Автора, которого получатель заблокировал, получатель не видит (лента, `last`,
+`unread`, живые события).
+
+Живые события (`WS /api/live`): `group.message` · `group.edit` · `group.delete` с `{message}` — только подключённым, у кого
+есть доступ к чату и кто не заблокировал автора. Пуш ботом (Sonar закрыт, не чаще раза в 10 минут на чат и человека):
+упомянутому `@ник`, если у него не выключен `notify.messages`; остальным — только с `notify.group_chats = true`.
+
 ### Живые события — `WS /api/live` (2026-11-30, `server/sonar/live.py`)
 
 Одно соединение на устройство — общее для ЛС и комнат. Сессия — заголовком `Authorization: Bearer` (или первым сообщением
