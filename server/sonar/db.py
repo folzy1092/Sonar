@@ -147,6 +147,39 @@ CREATE TABLE IF NOT EXISTS dm_attachments (
   data          TEXT NOT NULL,
   PRIMARY KEY (message_id, idx)
 ) WITHOUT ROWID;
+-- групповые чаты «Общий» / «Deep» / «Новости» (groups.py, docs/COMMUNITY.md Э4): хранение 30 дней
+CREATE TABLE IF NOT EXISTS group_chats (
+  id            TEXT PRIMARY KEY,                 -- public | deep | news
+  kind          TEXT NOT NULL,
+  created_at    INTEGER NOT NULL
+);
+INSERT OR IGNORE INTO group_chats (id, kind, created_at) VALUES ('public', 'public', 0), ('deep', 'deep', 0), ('news', 'news', 0);
+CREATE TABLE IF NOT EXISTS group_messages (
+  id            TEXT PRIMARY KEY,
+  chat_id       TEXT NOT NULL REFERENCES group_chats(id) ON DELETE CASCADE,
+  from_id       TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  text          TEXT NOT NULL DEFAULT '',
+  reply_to      TEXT,
+  attachments   TEXT NOT NULL DEFAULT '[]',       -- JSON: только track
+  sent_at       INTEGER NOT NULL,
+  edited_at     INTEGER,
+  deleted       INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS group_messages_chat ON group_messages(chat_id, sent_at);
+CREATE INDEX IF NOT EXISTS group_messages_time ON group_messages(sent_at);
+CREATE TABLE IF NOT EXISTS group_mutes (
+  user_id       TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  until         INTEGER,                          -- NULL — навсегда
+  reason        TEXT,
+  by            TEXT,
+  created_at    INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS group_reads (
+  user_id       TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  chat_id       TEXT NOT NULL REFERENCES group_chats(id) ON DELETE CASCADE,
+  read_at       INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (user_id, chat_id)
+) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS player_state (
   user_id       TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
   is_playing    INTEGER NOT NULL DEFAULT 0,

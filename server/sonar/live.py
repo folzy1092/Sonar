@@ -2,7 +2,7 @@
 
 Устройство держит одно соединение `WS /api/live` (сессия — заголовком `Authorization: Bearer` или первым сообщением
 `{"type": "auth", "token": …}`, чтобы токен не попадал в журнал адресов). Сервер шлёт события `{type, …}`:
-`dm.message`, `dm.edit`, `dm.delete`, `dm.read`, `friend.request`, `room.state`, `room.error`, `room.suggested`, `pong`.
+`dm.message`, `dm.edit`, `dm.delete`, `dm.read`, `group.message`, `group.edit`, `group.delete`, `friend.request`, `room.state`, `room.error`, `room.suggested`, `pong`.
 Клиент шлёт `ping {t0}` (часы для комнат: ответ `pong {t0, server_ts}`) и сообщения каналов (`room.*` — `rooms.py`).
 
 Хаб в памяти процесса: пользователь → соединения, канал (`room:<id>`) → соединения. На Velt один процесс, поэтому без

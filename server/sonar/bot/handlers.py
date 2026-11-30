@@ -234,6 +234,14 @@ async def dm_notice(ctx: Ctx, tg_id: int, username: str, display: str, msg: dict
         pass
 
 
+async def group_notice(ctx: Ctx, tg_id: int, chat: str, msg: dict, mention: bool) -> None:
+    """Пуш о групповом чате, а Sonar у получателя закрыт (`app.state.on_group`). Сбой — молча."""
+    try:
+        await ctx.shower.send(tg_id, S.group_message(chat, msg, mention))
+    except Exception:  # noqa: BLE001
+        pass
+
+
 async def reaction_notice(ctx: Ctx, tg_id: int, item: dict) -> None:
     """Реакция друга, а Sonar у получателя закрыт (`app.state.on_reaction`). Сбой — молча."""
     try:
