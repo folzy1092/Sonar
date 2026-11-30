@@ -10,6 +10,7 @@ import {
   PLANS,
   findPeriod,
   findPlan,
+  perMonth,
   price,
   rub,
   savedPercent,
@@ -94,7 +95,7 @@ const strings = {
                   {rub(total)}
                 </span>
                 <span class="period__per muted" data-period-per={p.id}>
-                  {strings.perMonth.replace('{price}', rub(Math.round(total / p.months)))}
+                  {strings.perMonth.replace('{price}', rub(perMonth(plan, p)))}
                 </span>
                 <span class="period__check" aria-hidden="true">
                   <Icon name="mc:check-line" size={14} />

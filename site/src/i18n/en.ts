@@ -35,7 +35,7 @@ const en: Dict = {
   "Музыка бесплатно. Deep — для тех, кто хочет больше": "Music is free. Deep is for those who want more",
   "Подписка открывает функции самого Sonar, а не доступ к музыке: слушать, искать, лайкать и скачивать можно и без неё.": "The subscription unlocks features of Sonar itself, not access to music: you can listen, search, like and download without it.",
   "Тарифы": "Plans",
-  "от {price} в месяц": "from {price} a month",
+  "от {price} в месяц при оплате за год": "from {price} a month, billed yearly",
   "Скачай Sonar.ipa по кнопке выше.": "Download Sonar.ipa with the button above.",
   "Подпиши его своим сертификатом: файл .p12 и профиль .mobileprovision — в любом приложении для подписи IPA.": "Sign it with your certificate: a .p12 file and a .mobileprovision profile — in any IPA signing app.",
   "Установи и разреши запуск: Настройки → Основные → VPN и управление устройством → «Доверять».": "Install it and allow it to run: Settings → General → VPN & Device Management → “Trust”.",

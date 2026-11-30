@@ -1,8 +1,8 @@
 import { describe, expect, test } from 'vitest'
 import * as app from '../../../windows/src/lib/subscription'
 import {
-  FREE_LIMITS, PERIODS, PERKS, PLANS, findPeriod, findPlan, normalizeUsername, parsePayQuery, payQuery, price, rub,
-  savedPercent,
+  FREE_LIMITS, PERIODS, PERKS, PLANS, findPeriod, findPlan, lowestMonthly, normalizeUsername, parsePayQuery, payQuery,
+  perMonth, price, rub, savedPercent,
 } from './plans'
 
 describe('plans.json совпадает с приложением (windows/src/lib/subscription.ts)', () => {
@@ -78,4 +78,14 @@ describe('normalizeUsername', () => {
 test('rub разделяет тысячи тонким пробелом', () => {
   expect(rub(100)).toBe('100 ₽')
   expect(rub(3420)).toBe('3 420 ₽')
+})
+
+describe('цена в месяц', () => {
+  test('Ping за год: 1350 ₽ / 12 = 112,5 → 113, вверх до рубля', () => {
+    expect(perMonth(findPlan('ping'), findPeriod('12m'))).toBe(113)
+  })
+
+  test('самая низкая — 113 ₽ (Ping за год)', () => {
+    expect(lowestMonthly()).toBe(113)
+  })
 })

@@ -1,7 +1,7 @@
 ---
 // Блок Sonar Deep на главной (SITE.md §3.4): коротко, без давления — музыка бесплатно, Deep — сверху.
 import { href, useT, type Lang } from '../../i18n'
-import { PERKS, PLANS, rub } from '../../lib/plans'
+import { PERKS, lowestMonthly, rub } from '../../lib/plans'
 import Icon from '../Icon.astro'
 
 interface Props {
@@ -13,7 +13,7 @@ const { t } = useT(lang)
 
 /** Главные плюсы для витрины — по номеру в `plans.json` (полный список — на /pay). */
 const TEASER_PERKS = [0, 1, 4, 9, 10].map((i) => PERKS[i]).filter(Boolean)
-const fromPrice = Math.min(...PLANS.map((p) => p.monthly))
+const fromPrice = lowestMonthly()
 ---
 
 <section class="section deep" aria-labelledby="deep-title">
@@ -31,7 +31,7 @@ const fromPrice = Math.min(...PLANS.map((p) => p.monthly))
             {t('Тарифы')}
             <Icon name="mc:arrow-right-line" />
           </a>
-          <span class="muted">{t('от {price} в месяц', { price: rub(fromPrice) })}</span>
+          <span class="muted">{t('от {price} в месяц при оплате за год', { price: rub(fromPrice) })}</span>
         </div>
       </div>
       <ul class="deep__perks" role="list" data-reveal-group>
