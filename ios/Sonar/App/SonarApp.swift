@@ -74,6 +74,9 @@ struct SonarApp: App {
                     }
                     // «открыл плеер» для дашборда — копится и в офлайне, уйдёт после обмена (AppOpen)
                     if phase == .active { AppOpen.record(now: AppOpen.nowMs()) }
+                    // синк: свои лайки — на сервер до заморозки, чужие — сразу при возврате (а не через 2 минуты)
+                    if phase == .background, !offline.isOn { SyncService.shared.appWillLeave() }
+                    if phase == .active, !offline.isOn { SyncService.shared.appBecameActive() }
                     if phase == .active, !offline.isOn {
                         checker.checkIfStale(settings: settings)
                         // SoundCloud: освежить вход заранее, пока Sonar на экране (в фоне тихий вход ненадёжен)

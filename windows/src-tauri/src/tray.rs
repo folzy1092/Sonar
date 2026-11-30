@@ -73,7 +73,8 @@ pub fn setup(app: &tauri::App) -> tauri::Result<()> {
         let _ = app.emit("media-control", "next");
       }
       "offline" => crate::offline::toggle(app),
-      "quit" => app.exit(0),
+      // сначала дослать неотправленное (лайк перед выходом), потом выйти — `sync::flush_and_exit`
+      "quit" => crate::sync::flush_and_exit(app),
       _ => {}
     })
     .on_tray_icon_event(|tray, e| {
@@ -97,7 +98,7 @@ pub fn setup(app: &tauri::App) -> tauri::Result<()> {
           let _ = win.hide();
           crate::background::sync(&win);
         } else {
-          handle.exit(0);
+          crate::sync::flush_and_exit(&handle);
         }
       }
     });

@@ -174,58 +174,128 @@ pub async fn sync_now(http: &reqwest::Client, db: &Mutex<Store>) -> Result<SyncR
 }
 
 /// Фоновый обмен: через 10 с после запуска, дальше раз в 2 минуты, когда вошли в аккаунт (`lib.rs`).
+/// Своя правка (лайк, плейлист, настройка) уходит быстрее: раз в `NUDGE_TICK` смотрим, есть ли неотправленное,
+/// и обмениваемся, если с прошлой попытки прошло `NUDGE_GAP` (после ошибки — `FULL_EVERY`). Раньше лайк ждал
+/// до 2 минут, а закрыл ноутбук или вышел из Sonar — до следующего запуска.
 /// Пришло чужое — окну `sync-applied`: Медиатека и настройки перечитываются.
 pub async fn background(app: tauri::AppHandle) {
-  use tauri::{Emitter, Manager};
-  let mut wait = 10;
+  use std::time::{Duration, Instant};
+  use tauri::Manager;
+  const NUDGE_TICK: Duration = Duration::from_secs(5);
+  const NUDGE_GAP: Duration = Duration::from_secs(15);
+  const FULL_EVERY: Duration = Duration::from_secs(120);
+  tokio::time::sleep(Duration::from_secs(10)).await;
+  // первый круг — сразу полный обмен
+  let mut last_full: Option<Instant> = None;
+  let mut last_try: Option<Instant> = None;
+  let mut failed = false;
   let mut tick: u32 = 0;
   loop {
-    tokio::time::sleep(std::time::Duration::from_secs(wait)).await;
-    wait = 120;
+    let due_full = last_full.map_or(true, |t| t.elapsed() >= FULL_EVERY);
     let (Some(core), Some(db)) = (app.try_state::<std::sync::Arc<crate::services::Core>>(), app.try_state::<crate::commands::Db>()) else {
+      tokio::time::sleep(NUDGE_TICK).await;
       continue;
     };
-    // «открыл плеер» копится и без сети и входа — уйдёт после удачного обмена (app_open.rs)
-    let _ = db.0.lock().unwrap().note_app_open(crate::store::now_ms());
-    if configured(&db.0).is_none() {
+    if due_full {
+      last_full = Some(Instant::now());
+      // «открыл плеер» копится и без сети и входа — уйдёт после удачного обмена (app_open.rs)
+      let _ = db.0.lock().unwrap().note_app_open(crate::store::now_ms());
+    } else {
+      // своя правка: офлайн — не трогаем ни базу, ни keyring; пауза между попытками — и без входа тоже
+      let gap = if failed { FULL_EVERY } else { NUDGE_GAP };
+      let nudge = !crate::offline::is_on()
+        && last_try.map_or(true, |t| t.elapsed() >= gap)
+        && db.0.lock().unwrap().has_unpushed().unwrap_or(false);
+      if !nudge {
+        tokio::time::sleep(NUDGE_TICK).await;
+        continue;
+      }
+    }
+    last_try = Some(Instant::now());
+    if crate::offline::is_on() || configured(&db.0).is_none() {
+      tokio::time::sleep(NUDGE_TICK).await;
       continue;
     }
-    if crate::offline::is_on() {
-      continue;
-    }
-    // Доступность Яндекса с этого устройства — серверу (статус судит по устройствам, с сервера Яндекс отвечает 451):
-    // сразу после запуска и дальше раз в ~6 минут, отчёт живёт на сервере 20.
-    tick = tick.wrapping_add(1);
-    if tick % 3 == 1 {
-      crate::account::report_yandex(&core, &db.0).await;
-    }
-    match sync_now(&core.http(), &db.0).await {
-      Ok(r) => {
-        if r.pulled > 0 {
-          let _ = app.emit("sync-applied", r.pulled);
-        }
-        crate::app_open::flush(&core, &db.0).await;
+    if due_full {
+      // Доступность Яндекса с этого устройства — серверу (статус судит по устройствам, с сервера Яндекс отвечает 451):
+      // сразу после запуска и дальше раз в ~6 минут, отчёт живёт на сервере 20.
+      tick = tick.wrapping_add(1);
+      if tick % 3 == 1 {
+        crate::account::report_yandex(&core, &db.0).await;
       }
-      Err(e) => {
-        log::warn!("синхронизация: {e}");
-        // Обмен упал: если сервер говорит «заблокирован» или «сессии нет» — выйти и сказать окну (`account-ended`).
-        crate::account::probe(&app).await;
-        if configured(&db.0).is_none() {
-          continue;
+    }
+    failed = !exchange(&app, &core, &db.0).await;
+    // входы в сервисы — на полном круге, как раньше: и после неудачного обмена, если сессия жива
+    if due_full && configured(&db.0).is_some() {
+      match crate::cred_sync::run(&core, &db.0).await {
+        Ok(true) => {
+          use tauri::Emitter;
+          let _ = app.emit("services-changed", ());
+        }
+        Ok(false) => {}
+        Err(e) => {
+          log::warn!("входы в сервисы: {e}");
+          crate::account::notify_ended(&app, &e.to_string());
         }
       }
     }
-    match crate::cred_sync::run(&core, &db.0).await {
-      Ok(true) => {
-        let _ = app.emit("services-changed", ());
+    tokio::time::sleep(NUDGE_TICK).await;
+  }
+}
+
+/// Один обмен с сервером. `false` — не вышло (журнал, проверка «заблокирован / сессии нет»).
+async fn exchange(app: &tauri::AppHandle, core: &crate::services::Core, db: &Mutex<Store>) -> bool {
+  use tauri::Emitter;
+  match sync_now(&core.http(), db).await {
+    Ok(r) => {
+      if r.pulled > 0 {
+        let _ = app.emit("sync-applied", r.pulled);
       }
-      Ok(false) => {}
-      Err(e) => {
-        log::warn!("входы в сервисы: {e}");
-        crate::account::notify_ended(&app, &e.to_string());
-      }
+      crate::app_open::flush(core, db).await;
+      true
+    }
+    Err(e) => {
+      log::warn!("синхронизация: {e}");
+      // Обмен упал: если сервер говорит «заблокирован» или «сессии нет» — выйти и сказать окну (`account-ended`).
+      crate::account::probe(app).await;
+      false
     }
   }
+}
+
+/// Выход из Sonar (трей «Выход», крестик без трея): неотправленное — на сервер, не дольше `EXIT_WAIT`, потом выход.
+/// Без входа, в офлайне и когда отправлять нечего — выход сразу. Выход случается при любом исходе: обмен идёт отдельной
+/// задачей (паника в ней или занятая база не держат выход дольше `EXIT_WAIT`), повторный вызов ничего не делает.
+pub fn flush_and_exit(app: &tauri::AppHandle) {
+  use std::sync::atomic::{AtomicBool, Ordering};
+  use tauri::Manager;
+  static EXITING: AtomicBool = AtomicBool::new(false);
+  const EXIT_WAIT: std::time::Duration = std::time::Duration::from_secs(4);
+  if EXITING.swap(true, Ordering::SeqCst) {
+    return;
+  }
+  if let Some(w) = app.get_webview_window("main") {
+    let _ = w.hide();
+  }
+  let app = app.clone();
+  tauri::async_runtime::spawn(async move {
+    let job = app.clone();
+    let send = tauri::async_runtime::spawn(async move {
+      let (Some(core), Some(db)) = (job.try_state::<std::sync::Arc<crate::services::Core>>(), job.try_state::<crate::commands::Db>()) else {
+        return;
+      };
+      let pending = db.0.lock().ok().and_then(|s| s.has_unpushed().ok()).unwrap_or(false);
+      if pending && !crate::offline::is_on() && configured(&db.0).is_some() {
+        if let Err(e) = sync_now(core.http(), &db.0).await {
+          log::warn!("синхронизация при выходе: {e}");
+        }
+      }
+    });
+    if tokio::time::timeout(EXIT_WAIT, send).await.is_err() {
+      log::warn!("синхронизация при выходе не успела за {} с", EXIT_WAIT.as_secs());
+    }
+    app.exit(0);
+  });
 }
 
 /// Сервер в памяти с той же логикой, что в API.md §6: глобальный `rev`, повтор `op_id` не
