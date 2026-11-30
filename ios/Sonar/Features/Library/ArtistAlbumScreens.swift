@@ -1,9 +1,10 @@
 import SwiftUI
 import UIKit
 
-/// Шапка страниц артиста и альбома: ‹ слева, крупная обложка, заголовок, подпись, «▶ Слушать / ⏸ Пауза», ⤮ и
-/// поделиться. Альбом — ещё «в очередь» и закладка сверху; исполнитель (IOS_COMPACT Э6) — аватар **квадратный** 200, как
-/// у сервиса, имя `display`, в ряду кнопок — капсула «＋ Подписаться» / «✓ Вы подписаны» (PACK_1 §1), всё по 48.
+/// Шапка страниц артиста и альбома: ‹ и «⋯» сверху («В очередь» у альбома, картинка шапки в «Фото»), крупная обложка,
+/// заголовок, подпись и один ряд: «▶ Слушать / ⏸ Пауза», ⤮, «В медиатеку» (папка; у исполнителя — капсула
+/// «＋ Подписаться» / «✓ Вы подписаны», PACK_1 §1) и «Поделиться» — всё по 48 (просьба владельца 2026-11-30).
+/// Исполнитель (IOS_COMPACT Э6) — аватар **квадратный** 200, как у сервиса, имя `display`.
 private struct PageHeader: View {
     let cover: String?
     /// Шапка исполнителя (аватар, подписка в ряду кнопок).
@@ -14,8 +15,8 @@ private struct PageHeader: View {
     let context: String
     /// Кнопка «сохранить»: nil — нет (страница ещё грузится).
     var saved: Bool?
-    var saveIcon: IconName = .heart
-    var savedIcon: IconName = .heart
+    var saveIcon: IconName = .library
+    var savedIcon: IconName = .library
     var saveLabel = ""
     var onSave: (@MainActor () -> Void)?
     var shareURL: URL?
@@ -24,6 +25,10 @@ private struct PageHeader: View {
     @Environment(Router.self) private var router
     @Environment(\.dismiss) private var dismiss
 
+    private var canSaveCover: Bool { !offline.isOn && CoverSaveAction.available(cover) }
+    /// «⋯» сверху: «В очередь» (альбом) и картинка шапки в «Фото».
+    private var hasMenu: Bool { canSaveCover || (!avatar && !tracks.isEmpty) }
+
     /// «Слушать» ⇄ «Пауза»: играет эта подборка — пауза, на паузе — продолжить с места.
     private var listen: ListenAction {
         .resolve(page: context, context: engine.contextTitle, isWave: engine.isWave, hasCurrent: engine.current != nil, isPlaying: engine.isPlaying, ended: engine.queueEnded)
@@ -31,24 +36,28 @@ private struct PageHeader: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
+            // сверху — только «‹» и «⋯»; «В медиатеку» и «Поделиться» — в ряду со «Слушать» (просьба владельца 2026-11-30)
             HStack(spacing: 12) {
                 CircleButton(icon: .back, label: "Назад") { dismiss() }
                 Spacer()
-                if !avatar, let saved, let onSave {
-                    CircleButton(icon: saved ? savedIcon : saveIcon, filled: saved, label: saveLabel) {
-                        withAnimation(Motion.spring) { onSave() }
-                        Haptics.select()
-                    }
-                    .transition(.scale.combined(with: .opacity))
-                }
-                // «⋯»: картинка шапки в «Фото» — обложка альбома или аватар исполнителя (`docs/COVER_SAVE.md`)
-                if !offline.isOn, CoverSaveAction.available(cover) {
+                if hasMenu {
                     Menu {
-                        Button {
-                            let url = cover
-                            CoverSaveAction.run({ url }) { router.say($0) }
-                        } label: {
-                            Label(avatar ? t("Скачать аватар") : t("Скачать обложку"), systemImage: "photo")
+                        if !avatar, !tracks.isEmpty {
+                            Button {
+                                for track in tracks { engine.enqueue(track, next: false) }
+                                router.say(t("Треки добавлены в очередь"))
+                            } label: {
+                                Label(t("В очередь"), systemImage: "text.line.last.and.arrowtriangle.forward")
+                            }
+                        }
+                        // картинка шапки в «Фото» — обложка альбома или аватар исполнителя (`docs/COVER_SAVE.md`)
+                        if canSaveCover {
+                            Button {
+                                let url = cover
+                                CoverSaveAction.run({ url }) { router.say($0) }
+                            } label: {
+                                Label(avatar ? t("Скачать аватар") : t("Скачать обложку"), systemImage: "photo")
+                            }
                         }
                     } label: {
                         SonarIcon(.more, size: 22)
@@ -57,15 +66,6 @@ private struct PageHeader: View {
                             .background(Theme.raised.opacity(0.92), in: Circle())
                     }
                     .accessibilityLabel(t("Ещё"))
-                }
-                if let shareURL {
-                    ShareLink(item: shareURL) {
-                        SonarIcon(.share, size: 22)
-                            .foregroundStyle(Theme.text)
-                            .frame(width: 52, height: 52)
-                            .background(Theme.raised.opacity(0.92), in: Circle())
-                    }
-                    .accessibilityLabel(t("Поделиться"))
                 }
             }
             .padding(.top, 8)
@@ -107,20 +107,30 @@ private struct PageHeader: View {
                     engine.play(tracks, at: Int.random(in: 0 ..< tracks.count), context: context)
                 }
                 .disabled(tracks.isEmpty)
-                if avatar {
-                    if let saved, let onSave {
+                if let saved, let onSave {
+                    if avatar {
                         FollowCapsule(followed: saved) {
                             withAnimation(Motion.spring) { onSave() }
                             Haptics.select()
                         }
                         .transition(.scale.combined(with: .opacity))
+                    } else {
+                        CircleButton(icon: saved ? savedIcon : saveIcon, size: Ctl.l, filled: saved, label: saveLabel) {
+                            withAnimation(Motion.spring) { onSave() }
+                            Haptics.select()
+                        }
+                        .transition(.scale.combined(with: .opacity))
                     }
-                } else {
-                    CircleButton(icon: .queue, size: Ctl.l, label: t("В очередь")) {
-                        for track in tracks { engine.enqueue(track, next: false) }
-                        router.say(t("Треки добавлены в очередь"))
+                }
+                if let shareURL {
+                    ShareLink(item: shareURL) {
+                        SonarIcon(.share, size: 22)
+                            .foregroundStyle(Theme.text)
+                            .frame(width: Ctl.l, height: Ctl.l)
+                            .background(Theme.raised.opacity(0.92), in: Circle())
                     }
-                    .disabled(tracks.isEmpty)
+                    .buttonStyle(PressableStyle(scale: 0.92))
+                    .accessibilityLabel(t("Поделиться"))
                 }
             }
             .padding(.top, Sp.s5)

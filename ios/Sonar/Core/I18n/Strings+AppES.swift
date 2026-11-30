@@ -4,6 +4,8 @@
 
 extension I18n {
     static let appES: [String: String] = [
+        "Плейлист сохранён в медиатеку": "Lista guardada en tu biblioteca",
+        "и ещё {count}": "y {count} más",
         // офлайн-режим
         "Играет только то, что есть на этом телефоне": "Solo suena lo que hay en este teléfono",
         "Не закрывай Sonar, пока качается": "No cierres Sonar mientras descarga",

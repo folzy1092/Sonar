@@ -4,6 +4,8 @@
 
 extension I18n {
     static let appDE: [String: String] = [
+        "Плейлист сохранён в медиатеку": "Playlist in der Mediathek gespeichert",
+        "и ещё {count}": "und {count} weitere",
         // офлайн-режим
         "Играет только то, что есть на этом телефоне": "Es spielt nur, was auf diesem Handy liegt",
         "Не закрывай Sonar, пока качается": "Schließ Sonar nicht, solange es lädt",
