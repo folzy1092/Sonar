@@ -162,3 +162,38 @@ async def get_state(request: Request, s: Session = Depends(session)):
     if state is None:
         raise ApiError(404, "not_found", "Ещё ничего не играло")
     return state
+
+
+# «Продолжить с другого устройства» (этап 8): последнее состояние плеера, если играло НЕ это устройство и не больше
+# `ELSEWHERE_MAX_AGE_MS` назад. Клиент только предлагает «Продолжить с …» — сам ничего не включает (пауза на одном
+# устройстве не запускает другое).
+ELSEWHERE_MAX_AGE_MS = 7 * 86_400_000
+
+
+# Другое устройство играет прямо сейчас (свежий пульс) — «Продолжить» дало бы звук на двух устройствах.
+PLAYING_NOW_MS = 90_000
+
+
+@router.get("/player/elsewhere")
+async def elsewhere(request: Request, s: Session = Depends(session)):
+    from ..db import now_ms
+    con = request.app.state.con
+    r = con.execute("SELECT play_json, play_at, play_device, is_playing, heartbeat_at, device_id FROM player_state"
+                    " WHERE user_id = ?", (s.user_id,)).fetchone()
+    if r is None or not r["play_json"] or not r["play_device"] or r["play_device"] == s.device_id:
+        return Response(status_code=204)
+    now = now_ms()
+    if now - (r["play_at"] or 0) > ELSEWHERE_MAX_AGE_MS:
+        return Response(status_code=204)
+    if r["is_playing"] and r["device_id"] == r["play_device"] and now - (r["heartbeat_at"] or 0) < PLAYING_NOW_MS:
+        return Response(status_code=204)
+    try:
+        state = json.loads(r["play_json"])
+    except ValueError:
+        return Response(status_code=204)
+    if not isinstance(state, dict) or not state.get("ref"):
+        return Response(status_code=204)
+    dev = con.execute("SELECT device_name, platform FROM sessions WHERE user_id = ? AND device_id = ? ORDER BY created_at DESC LIMIT 1",
+                      (s.user_id, r["play_device"])).fetchone()
+    return {"state": state, "updated_at": r["play_at"],
+            "device": {"id": r["play_device"], "name": dev["device_name"] if dev else None, "platform": dev["platform"] if dev else None}}

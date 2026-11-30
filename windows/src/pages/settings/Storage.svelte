@@ -19,6 +19,7 @@
   import { slide } from '../../lib/motion'
   import { t, tn } from '../../lib/i18n.svelte'
   import { toast } from '../../lib/toast.svelte'
+  import { setHours, travelSet, TRAVEL_HOURS } from '../../lib/travel-set'
 
   type Kind = 'tracks' | 'covers' | 'lyrics'
   const KINDS: Kind[] = ['tracks', 'covers', 'lyrics']
@@ -146,6 +147,34 @@
     toast.show(t('История поиска очищена'))
     await refresh()
   }
+
+  let packing = $state(false)
+
+  /** «Набор в дорогу»: порция волны (свежее) + Любимые, без уже скачанного, на `hours` часов — в очередь скачивания. */
+  async function pack(hours: number) {
+    packing = true
+    try {
+      const [wave, liked] = await Promise.all([
+        api.wavePortion({ n: Math.min(120, hours * 10), mode: settings.get('wave.mode') }).catch(() => []),
+        api.favorites().catch(() => []),
+      ])
+      if (!wave.length && !liked.length) {
+        toast.show(t('Не из чего собрать: Sonar Mix не ответил, а Любимых нет'))
+        return
+      }
+      const list = travelSet(wave, liked, hours, new Set(downloads.refs))
+      if (!list.length) {
+        toast.show(t('Всё подходящее уже скачано'))
+        return
+      }
+      // тост — один, и только если правда поставили (отмена подтверждения — тишина)
+      await downloads.download(list, (n) => t('Качаю {n} — примерно {h} ч музыки', { n: tracksWord(n), h: setHours(list) }))
+    } finally {
+      packing = false
+    }
+  }
+
+  const tracksWord = (n: number) => `${n} ${tn(n, ['трек', 'трека', 'треков'])}`
 </script>
 
 {#if usage}
@@ -225,6 +254,16 @@
       </span>
       <button class="pill" disabled={!usage.downloaded} onclick={downloads.reveal}>{t('Показать в папке')}</button>
       <button class="pill" disabled={!usage.downloaded} onclick={clearDownloads}>{t('Удалить все')}</button>
+    </div>
+    <!-- «Набор в дорогу» (идея 2026-11-22 №4): Sonar Mix + Любимые на N часов — заранее, пока есть сеть -->
+    <div class="row travel">
+      <span class="text">
+        <b>{t('Набор в дорогу')}</b>
+        <small>{t('Скачать заранее музыку на поездку: половина — Sonar Mix, половина — Любимые')}</small>
+      </span>
+      {#each TRAVEL_HOURS as h (h)}
+        <button class="pill" disabled={offline.on || packing} onclick={() => pack(h)}>{t('{n} ч', { n: h })}</button>
+      {/each}
     </div>
     {#if queueShown}
       <div class="queue" transition:slide>

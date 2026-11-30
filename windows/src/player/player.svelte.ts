@@ -352,7 +352,8 @@ class Player {
   // ——— очередь ———
 
   /** Играть список с трека `index`. `context` — откуда (search, favorites, playlist:<id>…). */
-  async playList(all: Track[], start: number, context: string | null, title: string | null = null) {
+  /** `startMs` — с какой секунды начать первый трек («Продолжить с …» — сразу с позиции, без начала трека). */
+  async playList(all: Track[], start: number, context: string | null, title: string | null = null, startMs = 0) {
     // пропавшие файлы с компьютера в очередь не идут — на них плеер встал бы с ошибкой; в офлайне — и то, чего нет на диске
     const { tracks, index } = playableQueue(all, start, offline.allows)
     if (!tracks.length) return
@@ -365,7 +366,7 @@ class Player {
     this.order = makeOrder(tracks.length, index, this.shuffle)
     this.pos = this.shuffle ? 0 : index
     void api.cacheTracks(tracks).catch(() => {})
-    await this.load(true)
+    await this.load(true, startMs)
   }
 
   /** «Перемешать»: включить перемешивание и начать со случайного трека. */

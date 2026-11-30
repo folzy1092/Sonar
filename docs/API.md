@@ -670,6 +670,7 @@ iPhone: `Core/Export/PlaylistExport.swift` (те же правила; ключи
 |---|---|---|
 | PUT | `/player/state` | `PlayerState` → `204` |
 | GET | `/player/state` | `PlayerState` (для восстановления на другом устройстве) |
+| GET | `/player/elsewhere` | «Продолжить с …»: `{state: PlayerState, updated_at, device: {id, name, platform}}` — если последним **играло** (не просто прислало состояние на паузе) **другое** устройство, не раньше 7 дней назад и не прямо сейчас (пульс свежее 90 с); иначе `204` |
 | POST | `/plays` | `{plays: [{ref, played_at, listened_ms, context}]}` → `{accepted: n}` |
 | POST | `/plays/import` (сессия или ключ API) | тело — JSON Lines выгрузки ListenBrainz / Last.fm → `{read, added, matched, skipped, bad}` |
 | GET | `/stats?period=day\|week\|month\|half_year\|year\|all&metric=time\|tracks` | `Stats` |
@@ -780,6 +781,16 @@ iPhone: `Core/Export/PlaylistExport.swift` (те же правила; ключи
  "track": {"ref": "sc:1", "title": "zombie", "artist": "cowboyclicker", "cover_url": "..."}}
 // для kind=artists — "artist": Artist, albums — "album": Album, playlists — "playlist": PublicPlaylist
 ```
+
+**Сделано 2026-11-30 (этап 8)** — пока простая форма: `GET /charts` (сессия) → `{week, rising, fresh, updated_at}`,
+в каждом — до 10 `{ref, title, artist, cover_url, duration_ms, listeners, plays}`: `week` — больше
+всего слушателей за 7 дней, `rising` — прирост прослушиваний к прошлой неделе (от 3), `fresh` — впервые сыграно в Sonar за
+7 дней. Только треки сервисов (без `local:` / `ext:`), **от двух слушателей**, и только прослушивания тех, у кого
+`privacy.stats` = всем и кто не забанен. Карточка — из кэша `tracks` (его пополняет `PUT /player/state`) или лайка по ключу.
+Кэш 10 минут (`server/sonar/charts.py`). Клиенты: ПК `lib/home-server.svelte.ts` + `components/HomeServer.svelte` (Главная,
+ниже героя), iPhone `Core/Home/HomeServer.swift` + `Features/Home/HomeServerViews.swift`. Там же «Продолжить с …»
+(`GET /player/elsewhere`): кнопка возобновляет трек с позиции **на этом** устройстве и ничего не шлёт другому — пауза на
+одном не запускает другое. Через мост ПК `account_api` — только `charts` и `player/elsewhere`.
 
 ## 6. Синхронизация и настройки
 

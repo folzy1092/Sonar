@@ -10,6 +10,7 @@
   import MixCard from '../components/MixCard.svelte'
   import RecapInvite from '../components/RecapInvite.svelte'
   import FriendsNow from '../components/FriendsNow.svelte'
+  import HomeServer from '../components/HomeServer.svelte'
   import PlayPause from '../components/PlayPause.svelte'
   import type { Album } from '../lib/api'
   import { openRef, router } from '../app/router.svelte'
@@ -153,6 +154,8 @@
 <RecapInvite />
 
 <FriendsNow />
+
+<HomeServer />
 
 <!-- «Для тебя»: подборки-карточки; клик открывает страницу подборки (MixPage), а не очередь -->
 <!-- «Для тебя» — главное на странице (PC_POLISH 2.1): заголовок крупнее остальных, карточки шире релизов -->

@@ -958,6 +958,7 @@ extension I18n {
         "Не встало: сочетание занято другой программой": "Nie zadziałało: skrót jest zajęty przez inny program",
         "Не выбраны": "Nie wybrano",
         "Не запустился: {error}": "Nie udało się uruchomić: {error}",
+        "Не из чего собрать: Sonar Mix не ответил, а Любимых нет": "Nie ma z czego złożyć: Sonar Mix nie odpowiedział, a Ulubionych brak",
         "Не назначена": "Nie przypisano",
         "Не нашлись": "Nie znaleziono",
         "Не нашёлся": "Nie znaleziono",
