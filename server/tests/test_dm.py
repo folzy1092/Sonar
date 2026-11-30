@@ -204,7 +204,9 @@ def test_live_socket_rejects_binary_frames(client, tok):
 def test_first_push_right_after_boot(client, con, tok, monkeypatch):
     """monotonic() от загрузки машины: на свежем раннере / контейнере он меньше PUSH_GAP_S — первый пуш всё равно уходит."""
     from sonar.api import dm as api_dm
-    monkeypatch.setattr(api_dm.time, "monotonic", lambda: 5.0)
+    from types import SimpleNamespace
+    # подменяем `time` только в модуле api/dm.py: глобальный time.monotonic нужен циклу событий
+    monkeypatch.setattr(api_dm, "time", SimpleNamespace(monotonic=lambda: 5.0))
     calls = []
 
     async def hook(tg_id, username, display, msg):
