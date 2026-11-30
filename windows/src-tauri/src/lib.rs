@@ -374,6 +374,7 @@ pub fn run() {
       commands::lyrics_offset,
       commands::lyrics_annotations,
       commands::lyrics_translate,
+      commands::lyrics_translate_server,
       commands::set_lyrics_offset,
       commands::track_sound,
       commands::set_track_sound,

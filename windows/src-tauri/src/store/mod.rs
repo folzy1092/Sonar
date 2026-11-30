@@ -205,6 +205,8 @@ CREATE TABLE hub_ops (op_id TEXT PRIMARY KEY);
 CREATE TABLE hub_peers (device_id TEXT PRIMARY KEY, last_sync INTEGER NOT NULL);
 "#, r#"
 ALTER TABLE track_prefs ADD COLUMN source TEXT;
+"#, r#"
+ALTER TABLE lyrics_cache ADD COLUMN translations TEXT;
 "#];
 
 pub fn now_ms() -> i64 {
@@ -847,9 +849,30 @@ impl Store {
   pub fn put_lyrics(&self, r: &str, json: Option<&str>, source: Option<&str>) -> Result<()> {
     self.db.execute(
       "INSERT INTO lyrics_cache (ref, json, source, fetched_at, used_at) VALUES (?1, ?2, ?3, ?4, ?4)
-       ON CONFLICT(ref) DO UPDATE SET json = ?2, source = ?3, fetched_at = ?4, used_at = ?4",
+       ON CONFLICT(ref) DO UPDATE SET
+         translations = CASE WHEN json IS ?2 THEN translations ELSE NULL END,
+         json = ?2, source = ?3, fetched_at = ?4, used_at = ?4",
       params![r, json, source, now_ms()],
     )?;
+    Ok(())
+  }
+
+  /// Перевод текста с сервера (PACK_2 §3), сохранённый вместе с текстом: `{язык: ответ}` в `lyrics_cache.translations`.
+  /// Текста в кэше нет — перевода тоже; новый текст стирает старые переводы (`put_lyrics`).
+  pub fn lyrics_translation(&self, r: &str, lang: &str) -> Result<Option<serde_json::Value>> {
+    let raw: Option<Option<String>> =
+      self.db.query_row("SELECT translations FROM lyrics_cache WHERE ref = ?1", [r], |row| row.get(0)).optional()?;
+    let map: serde_json::Value = raw.flatten().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or(serde_json::Value::Null);
+    Ok(map.get(lang).cloned())
+  }
+
+  pub fn put_lyrics_translation(&self, r: &str, lang: &str, value: &serde_json::Value) -> Result<()> {
+    let raw: Option<Option<String>> =
+      self.db.query_row("SELECT translations FROM lyrics_cache WHERE ref = ?1", [r], |row| row.get(0)).optional()?;
+    let Some(raw) = raw else { return Ok(()) };
+    let mut map: serde_json::Map<String, serde_json::Value> = raw.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+    map.insert(lang.to_owned(), value.clone());
+    self.db.execute("UPDATE lyrics_cache SET translations = ?2 WHERE ref = ?1", params![r, serde_json::Value::Object(map).to_string()])?;
     Ok(())
   }
 
@@ -1109,6 +1132,22 @@ mod tests {
     s.set_setting("player.volume", &serde_json::json!(0.5)).unwrap();
     s.set_setting("player.volume", &serde_json::json!(0.7)).unwrap();
     assert_eq!(s.setting("player.volume").unwrap(), Some(serde_json::json!(0.7)));
+  }
+
+  #[test]
+  fn lyrics_translation_lives_with_text() {
+    let s = Store::memory().unwrap();
+    let v = serde_json::json!({ "lines": [{ "tr": "Привет", "translit": null }], "same": false });
+    s.put_lyrics_translation("sc:1", "ru", &v).unwrap();
+    assert_eq!(s.lyrics_translation("sc:1", "ru").unwrap(), None, "текста в кэше нет — перевод не держим");
+    s.put_lyrics("sc:1", Some("{\"a\":1}"), Some("lrclib")).unwrap();
+    s.put_lyrics_translation("sc:1", "ru", &v).unwrap();
+    s.put_lyrics_translation("sc:1", "en", &serde_json::json!({ "lines": [], "same": true })).unwrap();
+    assert_eq!(s.lyrics_translation("sc:1", "ru").unwrap(), Some(v.clone()));
+    s.put_lyrics("sc:1", Some("{\"a\":1}"), Some("lrclib")).unwrap();
+    assert_eq!(s.lyrics_translation("sc:1", "ru").unwrap(), Some(v), "тот же текст — перевод остаётся");
+    s.put_lyrics("sc:1", Some("{\"a\":2}"), Some("lrclib")).unwrap();
+    assert_eq!(s.lyrics_translation("sc:1", "ru").unwrap(), None, "новый текст — старые переводы мимо");
   }
 
   #[test]
