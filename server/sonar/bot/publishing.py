@@ -120,6 +120,15 @@ async def bld_button(q: CallbackQuery, ctx):
                 log.warning("выпуск %s из бота не вышел: %s", tag, err.code)
                 failed.append((tag, MESSAGES.get(err.code, err.code)))
         return await edit(S.builds_fresh_done(done, failed))
+    if act == "prom" and arg.isdigit():
+        # «В релиз» под сообщением «CI выложил бету» (bot/people.py): те же файлы — в релиз всем
+        who = f"telegram:{q.from_user.id}"
+        try:
+            b = builds.promote(ctx.accounts.con, ctx.settings.data_dir, int(arg), who)
+        except builds.BuildError as err:
+            return await edit(S.build_failed(MESSAGES.get(err.code, err.code)))
+        admin_users.audit(ctx.accounts.con, who, "promote_build", b.tag, channel=b.channel, version=b.version, via="bot")
+        return await edit(S.build_published(b))
     if act == "pub" and builds.TAG_RE.match(arg):
         await edit(S.build_publishing(arg))
         try:

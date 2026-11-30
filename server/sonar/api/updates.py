@@ -14,12 +14,16 @@
 """
 from __future__ import annotations
 
+import asyncio
+import hashlib
+import hmac
 import logging
 import os
 import re
+import secrets
 import time
 from datetime import UTC, datetime
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit
 from xml.sax.saxutils import escape
 
 from fastapi import APIRouter, Request
@@ -27,6 +31,7 @@ from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Resp
 
 from .. import builds, sessions
 from ..builds import FILES, Build, BuildError
+from ..db import now_ms
 from .deps import bearer
 from .errors import ApiError
 
@@ -51,12 +56,29 @@ def beta_users() -> set[str]:
     return {x.strip().lower() for x in raw.split(",") if x.strip()}
 
 
-def _beta_ok(request: Request) -> bool:
-    """Запрос с сессией (`Authorization: Bearer`) пользователя из списка беты. Забаненный и чужой — нет."""
-    token = bearer(request)
+_NO = object()
+
+
+def _viewer(request: Request):
+    """Пользователь по необязательной сессии запроса (`Authorization: Bearer`) — для беты и аудитории сборок."""
+    cached = getattr(request.state, "viewer", _NO)
+    if cached is not _NO:
+        return cached
     st = request.app.state
+    token = bearer(request)
     s = sessions.by_token(st.con, token) if token else None
-    user = st.accounts.by_id(s.user_id) if s else None
+    request.state.viewer = st.accounts.by_id(s.user_id) if s else None
+    return request.state.viewer
+
+
+def _viewer_id(request: Request) -> str | None:
+    user = _viewer(request)
+    return user.id if user is not None else None
+
+
+def _beta_ok(request: Request) -> bool:
+    """Запрос с сессией пользователя из списка беты. Забаненный и чужой — нет."""
+    user = _viewer(request)
     return user is not None and user.login.lower() in beta_users()
 
 
@@ -105,39 +127,112 @@ def _lang(request: Request) -> str:
 
 
 def _current(request: Request, platform: str, chan: str) -> Build:
-    b = builds.current(request.app.state.con, platform, chan)
+    b = builds.current(request.app.state.con, platform, chan, _viewer_id(request))
     if b is None:
         raise ApiError(404, "not_found", "Сборок в этом канале пока нет")
     return b
 
 
+LINK_TTL_MS = 24 * 3600 * 1000   # подписанная ссылка на закрытую сборку живёт сутки
+
+
+def _closed(b: Build) -> bool:
+    """Файл не для всех: бета (её видят только SONAR_BETA_USERS) или сборка с аудиторией."""
+    return b.channel == "beta" or bool(b.audience)
+
+
+def _link_key(request: Request) -> bytes:
+    st = request.app.state
+    key = getattr(st, "download_key", None)
+    if key is None:
+        fernet = getattr(st.settings, "fernet_key", "")
+        # из ключа сервера — ссылки переживают перезапуск; нет ключа (тесты) — случайный на процесс
+        key = st.download_key = hashlib.sha256(b"sonar-downloads:" + fernet.encode()).digest() if fernet else secrets.token_bytes(32)
+    return key
+
+
+def _sign(request: Request, b: Build, user_id: str, exp: int) -> str:
+    msg = f"{b.channel}/{b.tag}/{user_id}/{exp}".encode()
+    return hmac.new(_link_key(request), msg, hashlib.sha256).hexdigest()[:32]
+
+
 def file_url(request: Request, b: Build) -> str:
-    return f"{request.app.state.settings.site_url}/downloads/{b.channel}/{b.tag}/{FILES[b.platform]}"
+    """Адрес файла для манифеста обновления. Закрытая сборка — с подписью на сутки (`?u=&e=&s=`): iPhone качает ipa без
+    сессии, а ссылка из ответа уходит только тому, кому сборка видна."""
+    url = f"{request.app.state.settings.site_url}/downloads/{b.channel}/{b.tag}/{FILES[b.platform]}"
+    uid = _viewer_id(request)
+    if not _closed(b) or uid is None:
+        return url
+    exp = now_ms() + LINK_TTL_MS
+    return f"{url}?{urlencode({'u': uid, 'e': exp, 's': _sign(request, b, uid, exp)})}"
+
+
+def _may_download(request: Request, b: Build) -> bool:
+    """Открытая сборка — всем; закрытая — по подписи из `file_url` или по сессии, если сборка этому пользователю видна."""
+    if not _closed(b):
+        return True
+    q = request.query_params
+    uid, exp, sig = q.get("u", ""), q.get("e", ""), q.get("s", "")
+    if uid and exp.isdigit() and int(exp) > now_ms() and hmac.compare_digest(sig, _sign(request, b, uid, int(exp))):
+        return _visible(request, b, uid)
+    viewer = _viewer_id(request)
+    return viewer is not None and _visible(request, b, viewer)
+
+
+def _visible(request: Request, b: Build, uid: str) -> bool:
+    user = request.app.state.accounts.by_id(uid)
+    if user is None:
+        return False
+    if b.audience:
+        return uid in b.audience
+    return user.login.lower() in beta_users()
 
 
 def _iso(ms: int) -> str:
     return datetime.fromtimestamp(ms / 1000, UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
 
 
+def _feed_newer(platform: str, feed: dict, b: Build | None) -> bool:
+    """Бета: лента GitHub новее сборки на сервере? (CI объявляет сборки и сюда — `POST /updates/ci`.)"""
+    if b is None:
+        return True
+    if platform == "windows":
+        nums = lambda v: tuple(int(n) for n in re.findall(r"\d+", v or "")[:3])  # noqa: E731
+        return nums(feed.get("version")) > nums(b.version)
+    return int(feed.get("build") or 0) > int(b.build or 0)
+
+
+async def _beta_feed(request: Request, platform: str, chan: str) -> dict | None:
+    if chan != "beta":
+        return None
+    feed = await _github_feed(request, platform)
+    if feed is None:
+        return None
+    b = builds.current(request.app.state.con, platform, chan, _viewer_id(request))
+    return feed if _feed_newer(platform, feed, b) else None
+
+
 @router.get("/windows/{channel}.json")
 async def windows_update(request: Request, channel: str):
     chan = _channel(request, channel)
-    if chan == "beta" and (feed := await _github_feed(request, "windows")):
+    if feed := await _beta_feed(request, "windows", chan):
         return JSONResponse(feed, headers=NO_CACHE)
     b = _current(request, "windows", chan)
     body = {"version": b.version, "notes": b.notes_for(_lang(request)), "pub_date": _iso(b.published_at),
             "platforms": {"windows-x86_64": {"signature": b.signature, "url": file_url(request, b)}}}
+    if b.minimum:
+        body["minimum_version"] = b.minimum   # tauri-plugin-updater лишнее поле не трогает; ПК читает его из rawJson
     return JSONResponse(body, headers=NO_CACHE)
 
 
 @router.get("/ios/{channel}.json")
 async def ios_update(request: Request, channel: str):
     chan = _channel(request, channel)
-    if chan == "beta" and (feed := await _github_feed(request, "ios")):
+    if feed := await _beta_feed(request, "ios", chan):
         return JSONResponse(feed, headers=NO_CACHE)
     b = _current(request, "ios", chan)
     site = request.app.state.settings.site_url
-    body = {"enabled": True, "build": b.build, "version": b.version, "minimum_build": 0,
+    body = {"enabled": True, "build": b.build, "version": b.version, "minimum_build": int(b.minimum or 0),
             "title": f"Sonar {b.version}", "notes": b.notes_for(_lang(request)), "ipa_url": file_url(request, b),
             "url": f"{site}/#download"}
     return JSONResponse(body, headers=NO_CACHE)
@@ -149,8 +244,10 @@ def _manifest_ipa_ok(request: Request, url: str) -> bool:
     if parts.scheme == "http" and parts.hostname == "127.0.0.1" and parts.port:
         return True
     site = urlsplit(request.app.state.settings.site_url)
+    # query — только подпись закрытой сборки (`u`, `e`, `s` из `file_url`)
+    query_ok = not parts.query or set(parse_qs(parts.query)) <= {"u", "e", "s"}
     return (parts.scheme == "https" and parts.netloc == site.netloc and parts.path.startswith("/downloads/")
-            and not parts.query and ".." not in parts.path)
+            and query_ok and ".." not in parts.path)
 
 
 @router.get("/manifest.plist")
@@ -193,7 +290,9 @@ async def download_current(request: Request, channel: str, name: str):
     platform, chan = _platform(name), builds.channel_of(channel)
     if chan is None:
         return Response(status_code=404)
-    b = builds.current(request.app.state.con, platform, chan)
+    if chan == "beta" and not _beta_ok(request):
+        chan = "release"            # бета — только своим, остальным (и кнопкам «Скачать» на сайте) — релиз
+    b = builds.current(request.app.state.con, platform, chan, _viewer_id(request))
     if b is None:
         return RedirectResponse(builds.FALLBACK[platform], status_code=302, headers=NO_CACHE)
     return _send(request, b)
@@ -203,4 +302,79 @@ async def download_current(request: Request, channel: str, name: str):
 async def download_pinned(request: Request, channel: str, tag: str, name: str):
     platform, chan = _platform(name), builds.channel_of(channel)
     b = builds.pinned(request.app.state.con, platform, chan, tag) if chan and builds.TAG_RE.match(tag) else None
-    return _send(request, b) if b else Response(status_code=404)
+    return _send(request, b) if b and _may_download(request, b) else Response(status_code=404)
+
+
+# ---- CI объявляет сборку (SERVER_PROMPT этап 7 п. 4) ----
+
+CI_TOKEN_MIN = 32
+
+
+def _ci_token() -> str:
+    tok = os.environ.get("SONAR_CI_TOKEN", "")
+    return tok if len(tok) >= CI_TOKEN_MIN else ""
+
+
+@router.post("/ci", status_code=202)
+async def ci_announce(request: Request):
+    """CI после сборки: `{"tag": "windows-v0.3.12"}` с `Authorization: Bearer $SONAR_CI_TOKEN` — сервер сам скачает
+    релиз в **бету** (её видят только `SONAR_BETA_USERS`). В релиз всем — только владелец, кнопкой в админке. Без
+    `SONAR_CI_TOKEN` в окружении сервера — 404, как будто адреса нет."""
+    expected = _ci_token()
+    if not expected:
+        raise ApiError(404, "not_found", "Не найдено")
+    token = bearer(request) or ""
+    if not secrets.compare_digest(token.encode(), expected.encode()):
+        raise ApiError(401, "unauthorized", "Неверный токен CI")
+    try:
+        data = await request.json()
+    except ValueError:
+        data = None
+    tag = data.get("tag") if isinstance(data, dict) else None
+    if not isinstance(tag, str) or not builds.TAG_RE.match(tag):
+        raise ApiError(400, "bad_request", "tag: windows-v… или ios-build-…")
+    st = request.app.state
+    tasks = getattr(st, "ci_tasks", None)
+    if tasks is None:
+        tasks = st.ci_tasks = set()
+    if len(tasks) >= 2:
+        raise ApiError(429, "busy", "Уже качаю сборки, повтори позже")
+    task = asyncio.create_task(_ci_publish(st, tag))
+    tasks.add(task)
+    task.add_done_callback(tasks.discard)
+    return {"queued": True, "tag": tag, "channel": "beta"}
+
+
+def _beta_ids(con) -> list[str]:
+    names = sorted(beta_users())
+    if not names:
+        return []
+    marks = ",".join("?" * len(names))
+    return [r[0] for r in con.execute(f"SELECT id FROM users WHERE lower(login) IN ({marks}) AND banned = 0", names)]
+
+
+async def _ci_publish(st, tag: str) -> None:
+    from ..admin import users as admin_users
+    if builds.pinned(st.con, builds.platform_of(tag), "beta", tag, any_state=True) is not None:
+        # перезапуск джобы CI: правки владельца (описание, аудитория, обязательность) не затираем
+        log.info("CI %s: уже в бете — пропускаю", tag)
+        return
+    try:
+        release = await st.github.release(tag)
+        # аудитория — логины беты: файл по ссылке без подписи не отдаётся, в релиз всем — только владелец
+        b = await builds.publish(st.con, st.settings.data_dir, st.github, tag, "beta", builds.ci_notes(release), "ci",
+                                 audience=_beta_ids(st.con) or None)
+    except BuildError as err:
+        log.warning("CI %s: не выпущено в бету (%s)", tag, err.code)
+        return
+    except Exception:  # noqa: BLE001 — фоновая задача: ошибка только в журнал
+        log.exception("CI %s: сбой выпуска", tag)
+        return
+    admin_users.audit(st.con, "ci", "publish_build", b.tag, channel=b.channel, version=b.version, size=b.size,
+                      sha256=b.sha256)
+    hook = getattr(st, "on_build", None)
+    if hook is not None:
+        try:
+            await hook(b)
+        except Exception:  # noqa: BLE001
+            log.exception("CI %s: уведомление не ушло", tag)

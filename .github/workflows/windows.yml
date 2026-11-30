@@ -148,8 +148,9 @@ jobs:
               if(!n)n=fs.readFileSync('../commit-notes.md','utf8').trim();
               process.stdout.write(n||'Sonar $V для Windows')" > notes.md
           fi
+          # релиз-кандидат: пользователям его выпускает владелец в админке («Сборки»), Latest на GitHub больше не ставим
           gh release create "$TAG" "${ASSETS[@]}" --target "$GITHUB_SHA" \
-            --title "Sonar $V для Windows" --notes-file notes.md --latest
+            --title "Sonar $V для Windows" --notes-file notes.md --latest=false
           if [ -n "$TAURI_SIGNING_PRIVATE_KEY" ]; then
             # постоянный адрес для автообновления: .../releases/download/windows-latest/latest.json
             gh release view windows-latest > /dev/null 2>&1 || \
@@ -157,3 +158,19 @@ jobs:
                 --notes "Служебный релиз: latest.json для автообновления Sonar. Установщик — в последнем релизе windows-v*."
             gh release upload windows-latest latest.json --clobber
           fi
+
+      - name: Объявить на сервере (бета)
+        # SERVER_PROMPT этап 7 п. 4: сервер сам скачает сборку в бету (видит только SONAR_BETA_USERS), владельцу в боте —
+        # кнопка «В релиз». Без секрета SONAR_CI_TOKEN шаг молча пропускается; сервер недоступен — предупреждение, не ошибка.
+        # Только из main: ручной запуск с dev тоже делает релиз-кандидат, но в бету его не объявляем.
+        if: steps.ver.outputs.release == 'true' && github.ref == 'refs/heads/main'
+        env:
+          SONAR_CI_TOKEN: ${{ secrets.SONAR_CI_TOKEN }}
+          TAG: ${{ steps.ver.outputs.tag }}
+        run: |
+          if [ -z "$SONAR_CI_TOKEN" ] || [ -z "$TAURI_SIGNING_PRIVATE_KEY" ]; then
+            echo "Нет SONAR_CI_TOKEN или ключа подписи — на сервер не объявляем"; exit 0
+          fi
+          curl -fsS --max-time 30 -X POST https://try-sonar.ru/api/updates/ci \
+            -H "Authorization: Bearer $SONAR_CI_TOKEN" -H 'Content-Type: application/json' \
+            --data "{\"tag\": \"$TAG\"}" || echo "::warning::Сервер не принял сборку $TAG — выпусти её в админке вручную"

@@ -335,6 +335,8 @@ CREATE TABLE IF NOT EXISTS builds (
   published_at  INTEGER NOT NULL,
   published_by  TEXT NOT NULL,
   revoked       INTEGER NOT NULL DEFAULT 0,
+  audience_json TEXT,                    -- ["<user id>", …] — кому видна; NULL — всем
+  minimum       TEXT,                    -- ниже — обязательное: ПК — версия, iPhone — номер сборки
   UNIQUE (platform, channel, tag)
 );
 -- Перевод текстов песен (PACK_2 §3): кэш по нормализованному тексту (у ремиксов тот же текст), сутки — 30 новых на пользователя.
@@ -401,6 +403,9 @@ COLUMNS = [
     ("player_state", "state_json", "TEXT"),
     # вход в админку помощника (право panel): NULL — владелец, у помощника — его аккаунт Sonar (staff.py)
     ("admins", "user_id", "TEXT REFERENCES users(id) ON DELETE CASCADE"),
+    # «Сборки» (ADMIN.md §2): кому видна (JSON-список id, NULL — всем) и ниже какой версии обновление обязательное
+    ("builds", "audience_json", "TEXT"),
+    ("builds", "minimum", "TEXT"),
 ]
 
 

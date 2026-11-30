@@ -23,6 +23,13 @@ export function compareVersions(a: string, b: string): number {
   return 0
 }
 
+/** «Обязательное» обновление (админка «Сборки» → «Обязательно ниже», поле `minimum_version` ответа сервера): текущая
+ * версия ниже минимальной. Нет поля или мусор — не обязательное. */
+export function isMandatory(current: string, raw: unknown): boolean {
+  const min = raw && typeof raw === 'object' ? (raw as Record<string, unknown>).minimum_version : null
+  return typeof min === 'string' && /^\d+\.\d+\.\d+$/.test(min) && compareVersions(current, min) < 0
+}
+
 /** Бета-сборка: «0.2.0-beta.1», «0.2.0-rc1» и т.п. Стабильный канал такие не предлагает. */
 export function isBeta(version: string): boolean {
   return /-(?:alpha|beta|rc|pre|dev)/i.test(version)

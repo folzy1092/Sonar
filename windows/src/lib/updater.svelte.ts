@@ -14,7 +14,7 @@ import { offline } from './offline.svelte'
 import { invoke } from '@tauri-apps/api/core'
 import { account } from './account.svelte'
 import { updateChannel } from './beta'
-import { compareVersions, isBeta, mergeReleases, parseChangelog, releaseNotes, type ChangelogEntry } from './update-core'
+import { compareVersions, isBeta, isMandatory, mergeReleases, parseChangelog, releaseNotes, type ChangelogEntry } from './update-core'
 
 export type UpdatePhase = 'idle' | 'checking' | 'none' | 'available' | 'downloading' | 'ready' | 'installing' | 'error'
 
@@ -36,6 +36,8 @@ class Updater {
   changelog = $state<ChangelogEntry[] | null>(null)
   /** Всплывашка «Доступно обновление»: показывается сама, закрывается только кликом. */
   popup = $state(false)
+  /** Обязательное обновление (версия ниже `minimum_version` сервера): без «Позже», скачивается само. */
+  mandatory = $state(false)
   /** Версия, которую пользователь отложил кнопкой «Позже» — всплывашка про неё больше не выскочит. */
   private snoozed = ''
   private failedAt: 'check' | 'download' | 'install' = 'check'
@@ -91,9 +93,11 @@ class Updater {
       this.version = u.version
       this.date = u.date
       this.notes = u.notes
+      this.mandatory = isMandatory(this.current, u.rawJson)
       this.phase = 'available'
-      if (settings.get('update.auto_download')) await this.download()
-      if (silent && this.version !== this.snoozed && (this.phase === 'available' || this.phase === 'ready')) this.popup = true
+      if (settings.get('update.auto_download') || this.mandatory) await this.download()
+      const shown = this.mandatory || (silent && this.version !== this.snoozed)
+      if (shown && (this.phase === 'available' || this.phase === 'ready')) this.popup = true
     } catch (e) {
       this.phase = silent ? 'idle' : 'error'
       this.failedAt = 'check'
@@ -145,6 +149,7 @@ class Updater {
   }
 
   later() {
+    if (this.mandatory) return
     this.snoozed = this.version
     this.popup = false
   }
@@ -174,6 +179,8 @@ class Updater {
 
 interface Found {
   raw: Update | null
+  /** Ответ сервера как есть — оттуда `minimum_version`. */
+  rawJson: unknown
   version: string
   date: string
   notes: string[]
@@ -181,19 +188,18 @@ interface Found {
 
 async function find(): Promise<Found | null> {
   if (isTauri) {
-    // Релиз — всем и только с сайта. Бета (сборки CI с GitHub) — только своему логину: сервер проверяет сессию, поэтому
-    // для беты и только для неё в запрос уходит `Authorization` (значение отдаёт Rust, токен в настройках не лежит).
+    // Релиз — всем и только с сайта. Бета (сборки CI) — только своему логину, а сборка с аудиторией — только её людям:
+    // сервер решает по сессии, поэтому `Authorization` уходит всегда, когда вошли (адрес в tauri.conf.json — только наш
+    // сервер; значение отдаёт Rust, токен в настройках не лежит).
     const channel = updateChannel(settings.get('update.channel'), account.user?.login)
     const headers: Record<string, string> = { 'X-Sonar-Channel': channel, 'X-Sonar-Lang': lang() }
-    if (channel === 'beta') {
-      const auth = await invoke<string | null>('account_session_header').catch(() => null)
-      if (auth) headers.Authorization = auth
-    }
+    const auth = await invoke<string | null>('account_session_header').catch(() => null)
+    if (auth) headers.Authorization = auth
     const u = await check({ timeout: 20_000, headers })
     if (!u) return null
     // бета-версии (с суффиксом) приходят только по каналу «Бета»; релизу — ничего не предлагаем
     if (isBeta(u.version) && channel !== 'beta') return null
-    return { raw: u, version: u.version, date: u.date ?? '', notes: releaseNotes(u.body) }
+    return { raw: u, rawJson: u.rawJson, version: u.version, date: u.date ?? '', notes: releaseNotes(u.body) }
   }
   // Превью интерфейса в браузере (npm run dev): показываем пример, чтобы видеть все состояния.
   if (!import.meta.env.DEV) return null
@@ -201,6 +207,7 @@ async function find(): Promise<Found | null> {
   if (compareVersions('0.1.1', updater.current) <= 0) return null
   return {
     raw: null,
+    rawJson: null,
     version: '0.1.1',
     date: new Date().toISOString(),
     notes: [t('Пример заметок к обновлению'), t('Видно только в превью интерфейса')],
