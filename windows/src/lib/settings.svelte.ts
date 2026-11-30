@@ -329,6 +329,8 @@ export const DEFAULTS = {
   'wave.taste_hidden': {} as Record<string, number>,
   /** Итоги, которые уже открывали или закрыли на Главной: id через запятую (`month-2026-11,year-2026`), до 24 последних; пусто — никакие. */
   'stats.recap_seen': '' as string,
+  /** Музыка итогов: с первого слайда играет трек №1 периода (`lib/recap-music-run.svelte.ts`). */
+  'stats.recap_music': true,
   /** Трек-затравка подборки «Похоже на трек» на Главной (`lib/home-mixes.ts` `SeedTrack`); пусто — последний прослушанный. */
   'home.similar_seed': null as { ref: string; title: string; artist: string; cover_url: string | null } | null,
   'obs.style': 'card' as 'card' | 'island' | 'strip',

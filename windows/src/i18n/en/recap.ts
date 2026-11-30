@@ -37,4 +37,6 @@ export default {
   'Картинка повреждена': 'The image is damaged',
   'неверный год': 'invalid year',
   'неверный период итогов': 'invalid recap period',
+  'Выключить музыку итогов': 'Turn off recap music',
+  'Включить музыку итогов': 'Turn on recap music',
 } satisfies Record<string, string>

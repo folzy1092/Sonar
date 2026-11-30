@@ -252,17 +252,20 @@ final class PlaybackEngine {
     /// Играть список с трека index. context — откуда («Поиск», «Любимые»…). tapped — нажали на трек в
     /// списке: с выключенным «Добавлять следующие» (`queue.add_following`) играет только он (дальше —
     /// «Авто похожие», если включены). Кнопки «Слушать» / «Перемешать» зовут без tapped — весь список.
-    func play(_ list: [Track], at index: Int, context: String, tapped: Bool = false) {
+    func play(_ list: [Track], at index: Int, context: String, tapped: Bool = false, recap: Bool = false) {
         guard list.indices.contains(index) else { return }
         if tapped, list.count > 1, !SettingsStore.shared.bool("queue.add_following") {
             play([list[index]], at: 0, context: context)
             return
         }
-        tapFeedback()
+        if !recap { tapFeedback() }
         // пульт: играет ПК — список уходит туда, этот iPhone молчит
         if RemoteControl.shared.forward(list, from: index) { return }
         // новая очередь — прошлая волна (если была) закончилась, её сессии исход уже не нужен
         finishPlay(skipped: true, toWave: false)
+        // флаг — до load: сохранение очереди и «Авто похожие» уже знают, что это итоги
+        isRecapQueue = recap
+        lastFailedRef = nil
         isWave = false
         waveSeed = nil
         waveReasons = [:]
@@ -788,14 +791,18 @@ final class PlaybackEngine {
     private func announce(_ via: FallbackVia?, ref: String) {
         let notice = FallbackNotice.next(via, ref: ref, shown: fallbackShown, lang: currentLang())
         fallbackShown = notice.shown
-        guard let text = notice.text else { return }
+        guard let text = notice.text, !isRecapQueue else { return }
         fallbackNote = text
         message = text
     }
 
     private func failed(_ track: Track, _ error: Error) {
+        lastFailedRef = track.ref
         if RemovedTracks.isRemoved(ref: track.ref, error: error) { RemovedTracks.shared.mark(track.ref, true) }
-        message = t("Не играет «{title}»: {reason}", ["title": track.title, "reason": t(error.localizedDescription)])
+        // в итогах молча: неоткрывшийся трек топа заменяет следующий
+        if !isRecapQueue {
+            message = t("Не играет «{title}»: {reason}", ["title": track.title, "reason": t(error.localizedDescription)])
+        }
         failStreak += 1
         // не открылась вся очередь подряд — стоп
         guard failStreak < order.count else {
@@ -1046,7 +1053,7 @@ final class PlaybackEngine {
             topUpWave()
             return
         }
-        guard SettingsStore.shared.bool("general.similar_autoplay"), repeatMode != .one, !autoplayLoading,
+        guard !isRecapQueue, SettingsStore.shared.bool("general.similar_autoplay"), repeatMode != .one, !autoplayLoading,
               order.count - pos - 1 < Autoplay.left else { return }
         let queue = order.map { tracks[$0] }
         let key = "\(queueId):\(queue.count)"
@@ -1097,13 +1104,18 @@ final class PlaybackEngine {
         if !counted, let track = current,
            QueueMath.countsAsPlay(listenedMs: Int(listenedMs), durationMs: track.durationMs > 0 ? track.durationMs : Int(duration * 1000)) {
             counted = true
-            PlayHistory.shared.record(track)
+            if !isRecapQueue { PlayHistory.shared.record(track) }
         }
     }
 
     /// Трек сменился: дослушан / пропущен — в историю, исход — волне. Вызывать до смены позиции.
     private func finishPlay(skipped: Bool, toWave: Bool = true) {
         guard let track = current, listenedMs > 0 else { return }
+        // прослушивание трека итогов в статистику не пишем — иначе итоги накручивают сами себя
+        if isRecapQueue {
+            resetListening()
+            return
+        }
         let library = LibraryStore.shared
         let reward = PlayHistory.shared.ended(track, listenedMs: Int(listenedMs), manualSkip: skipped,
                                               liked: library.isLiked(track), disliked: library.isDisliked(track.ref))
@@ -1357,7 +1369,7 @@ final class PlaybackEngine {
     private func applyVolumes() {
         let now = Date()
         let sleepFactor = sleep?.factor(now: now, position: currentSeconds(), duration: duration) ?? 1
-        let volume = fadeFactor(now: now) * sleepFactor
+        let volume = fadeFactor(now: now) * sleepFactor * recapGain
         // HLS в сведении: громкость кривых — у плеера, поверх обычной (`BlendPlayerDeck`)
         let deck = currentItem.flatMap { blendDecks[ObjectIdentifier($0)] }
         deck?.baseGain = volume
@@ -1444,6 +1456,85 @@ final class PlaybackEngine {
                                 enabled: SettingsStore.shared.bool("storage.wave_offline"))
     }
 
+    // MARK: - Музыка итогов
+
+    /// Играет очередь итогов (один трек №1 периода): «Авто похожие» в неё ничего не дописывают.
+    @ObservationIgnored private(set) var isRecapQueue = false
+    /// Трек, который не открылся в последний раз, — итоги по нему берут следующий из топа.
+    @ObservationIgnored private(set) var lastFailedRef: String?
+    /// Множитель громкости итогов: плавный вход и затухание, пользовательскую громкость не трогает.
+    @ObservationIgnored private var recapGain = 1.0
+    /// Что играло до итогов; держится, пока не возвращено (двойной клик, закрыть-открыть итоги).
+    @ObservationIgnored private var recapBefore: PlaybackSnapshot?
+    @ObservationIgnored private var recapHolding = false
+    /// Sonar Mix до итогов: в снимок очереди он не входит.
+    @ObservationIgnored private var recapWave: (seed: Track?, reasons: [String: String])?
+
+    func setRecapGain(_ gain: Double) {
+        recapGain = max(0, min(1, gain))
+        applyVolumes()
+    }
+
+    /// Что играет сейчас — чтобы вернуть после итогов. Пусто — nil.
+    func currentSnapshot() -> PlaybackSnapshot? {
+        guard current != nil else { return nil }
+        return PlaybackSnapshot(tracks: tracks, order: order, pos: pos, position: position, context: contextTitle,
+                                shuffle: shuffle, repeatMode: repeatMode, autoRefs: Array(autoRefs))
+    }
+
+    /// Запомнить, что играло до итогов (один раз, пока не вернули). Зовут до `playRecap`.
+    func beginRecap() {
+        guard !recapHolding else { return }
+        recapHolding = true
+        recapBefore = isRecapQueue ? nil : currentSnapshot()
+        recapWave = !isRecapQueue && isWave ? (waveSeed, waveReasons) : nil
+    }
+
+    /// Включить трек итогов одним треком. false — не вышло (играет пульт, ПК): итоги без музыки.
+    @discardableResult
+    func playRecap(_ track: Track, title: String) -> Bool {
+        guard !RemoteControl.shared.isActive else { return false }
+        play([track], at: 0, context: title, recap: true)
+        return current?.ref == track.ref
+    }
+
+    /// Итоги закрыли: вернуть прежнюю очередь на паузе, с той же секунды; ничего не играло — пауза.
+    /// Пока шли итоги, включили своё (`isRecapQueue` сброшен) — не трогаем.
+    func endRecap() {
+        defer { setRecapGain(1) }
+        let before = recapBefore
+        let wave = recapWave
+        recapBefore = nil
+        recapHolding = false
+        recapWave = nil
+        guard isRecapQueue else { return }
+        // трек итогов в историю не идёт (`isRecapQueue` ещё поднят), потом флаг снимаем
+        finishPlay(skipped: false, toWave: false)
+        isRecapQueue = false
+        guard let snapshot = before?.restored(.queue) else {
+            pause()
+            return
+        }
+        pause()
+        isWave = false
+        tracks = snapshot.tracks
+        order = snapshot.order
+        pos = snapshot.pos
+        contextTitle = snapshot.context
+        shuffle = snapshot.shuffle
+        repeatMode = snapshot.repeatMode
+        autoRefs = Set(snapshot.autoRefs)
+        queueId += 1
+        deadQueue = ""
+        if let track = current { pendingStart = (track.ref, snapshot.position) }
+        if let wave {
+            isWave = true
+            waveSeed = wave.seed
+            waveReasons = wave.reasons
+        }
+        load(autoplay: false)
+    }
+
     /// Вернуть очередь с прошлого запуска (`general.restore`) — на паузе, с той же секунды.
     private func restore() {
         guard let snapshot = snapshotFile.load()?.restored(RestoreMode.current(SettingsStore.shared)) else { return }
@@ -1470,8 +1561,14 @@ final class PlaybackEngine {
         let snapshot = current == nil ? nil : PlaybackSnapshot(tracks: tracks, order: order, pos: pos, position: position,
                                                                context: contextTitle, shuffle: shuffle,
                                                                repeatMode: repeatMode, autoRefs: Array(autoRefs))
-        snapshotFile.save(snapshot)
-        pushNowPlaying(snapshot)
+        // посреди итогов в файл идёт то, что играло до них, — закрыли приложение, вернётся оно
+        if isRecapQueue {
+            if let recapBefore { snapshotFile.save(recapBefore) }
+        } else {
+            snapshotFile.save(snapshot)
+        }
+        // в итогах на сервер ничего не уходит (как на ПК)
+        if !isRecapQueue { pushNowPlaying(snapshot) }
     }
 
     /// Трек без обложки или длины (перенос из Dotify) — добить у сервиса (`TrackBackfill`), обновить очередь,

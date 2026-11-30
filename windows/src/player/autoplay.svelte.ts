@@ -16,6 +16,7 @@ import { t } from '../lib/i18n.svelte'
 import { isLocalRef } from '../lib/services'
 import { offline } from '../lib/offline.svelte'
 import { autoplayFromPool } from '../lib/offline-core'
+import { RECAP_CONTEXT } from '../lib/recap-music'
 import { artistTaste } from '../lib/artist-prefs.svelte'
 
 /** Догружать, когда до конца очереди осталось меньше стольких треков. */
@@ -84,7 +85,7 @@ class Autoplay {
         // повтор очереди не мешает: при включённом тумблере после очереди идут похожие, а не круг
         // заново (жалоба владельца 2026-11-16); не трогаем только повтор одного трека
         // на вечеринке следующий подбирает сама вечеринка (blend/party.svelte.ts)
-        if (!this.on || player.context === WAVE_CONTEXT || isPartyContext(player.context)) return
+        if (!this.on || player.context === WAVE_CONTEXT || player.context === RECAP_CONTEXT || isPartyContext(player.context)) return
         if (player.repeat === 'one' || !player.current) return
         const left = player.order.length - 1 - player.pos
         if (left < LEFT) untrack(() => void this.fill())
@@ -109,7 +110,7 @@ class Autoplay {
       const lists = await Promise.all(seeds.map((s) => api.similarTracks(s.ref, PER_SEED).catch(() => [] as Track[])))
       // пока грузилось, включили другую очередь или выключили тумблер
       const now = player.order.map((i) => player.tracks[i])
-      if (!this.on || now.at(-1)?.ref !== queue.at(-1)?.ref || player.context === WAVE_CONTEXT) return
+      if (!this.on || now.at(-1)?.ref !== queue.at(-1)?.ref || player.context === WAVE_CONTEXT || player.context === RECAP_CONTEXT) return
       const next = freshSimilar(lists, new Set(player.tracks.map((t) => t.ref)), (r) => wave.isDisliked(r), BATCH, (t) => artistTaste.isNever(t))
       if (next.length) await player.addToQueue(next, false, true)
       else this.dead = key

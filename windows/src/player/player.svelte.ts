@@ -30,6 +30,7 @@ import { countsAsPlay, dropUpcoming, enqueue, enqueueAt, fallbackSkipPos, makeOr
 import { toast } from '../lib/toast.svelte'
 import { trackBackfill } from '../lib/track-backfill-run'
 import { mergeMissing } from '../lib/track-backfill'
+import { RECAP_CONTEXT } from '../lib/recap-music'
 
 
 const HEARTBEAT_MS = 30_000
@@ -51,6 +52,18 @@ function mountStream(el: HTMLAudioElement, s: StreamUrl, atSec: number): Hls | n
   el.src = s.url
   if (atSec) el.currentTime = atSec
   return null
+}
+
+/** Снимок очереди плеера (`snapshotQueue` / `restoreQueue`). */
+export interface QueueSnapshot {
+  tracks: Track[]
+  order: number[]
+  pos: number
+  entryIds: number[]
+  positionMs: number
+  context: string | null
+  contextTitle: string | null
+  autoRefs: Set<string>
 }
 
 class Player {
@@ -590,7 +603,7 @@ class Player {
 
   private applyVolume() {
     // квадрат — громкость на слух ровнее, чем линейная; duckK — приглушение на время звонка
-    for (const d of this.decks) d.volume = this.volume * this.volume * this.duckK * this.sleepK
+    for (const d of this.decks) d.volume = this.volume * this.volume * this.duckK * this.sleepK * this.recapK
   }
 
   /** Множитель громкости таймера сна (`sleep.svelte.ts`): плавно гасит звук перед паузой. */
@@ -599,6 +612,51 @@ class Player {
   setSleepFade(k: number) {
     this.sleepK = Math.max(0, Math.min(1, k))
     this.applyVolume()
+  }
+
+  /** Множитель громкости музыки итогов (`lib/recap-music-run.svelte.ts`): плавный вход и затухание. */
+  private recapK = 1
+
+  setRecapFade(k: number) {
+    this.recapK = Math.max(0, Math.min(1, k))
+    this.applyVolume()
+  }
+
+  /** Снимок очереди — чтобы после итогов вернуть то, что играло (`restoreQueue`). Пустой плеер — null. */
+  snapshotQueue(): QueueSnapshot | null {
+    if (!this.current) return null
+    return {
+      tracks: this.tracks.slice(),
+      order: this.order.slice(),
+      pos: this.pos,
+      entryIds: this.entryIds.slice(),
+      positionMs: this.positionMs,
+      context: this.context,
+      contextTitle: this.contextTitle,
+      autoRefs: new Set(this.autoRefs),
+    }
+  }
+
+  /** Записать состояние сразу (перед итогами — свежая позиция трека). */
+  saveNow() {
+    this.saveState()
+  }
+
+  /** Вернуть очередь из снимка: тот же трек, позиция и порядок, всегда на паузе. */
+  async restoreQueue(snap: QueueSnapshot) {
+    try {
+      this.finishPlay()
+      this.tracks = snap.tracks.slice()
+      this.entryIds = snap.entryIds.length === snap.tracks.length ? snap.entryIds.slice() : this.freshIds(snap.tracks.length)
+      this.order = snap.order.slice()
+      this.pos = snap.pos
+      this.context = snap.context
+      this.contextTitle = snap.contextTitle
+      this.autoRefs = new Set(snap.autoRefs)
+      await this.load(false, snap.positionMs)
+    } finally {
+      this.setRecapFade(1)
+    }
   }
 
   /** Множитель громкости на время звонка: плавно 1 ↔ 0.2 за ~0.8 с. */
@@ -723,7 +781,7 @@ class Player {
     this.source = s.source ?? null
     const notice = fallbackNotice(s.via, ref, this.fallbackShown)
     this.fallbackShown = notice.shown
-    if (notice.text) toast.show(notice.text, FALLBACK_TOAST_MS)
+    if (notice.text && this.context !== RECAP_CONTEXT) toast.show(notice.text, FALLBACK_TOAST_MS)
   }
 
   /** Загрузка, для которой резервный сервис уже пробовали: второй раз не ищем, а показываем ошибку. */
@@ -974,7 +1032,8 @@ class Player {
     if (!t || !this.startedAt) return
     const listened = Math.round(this.listenedMs)
     for (const cb of this.endHooks) cb(t, listened, skipped)
-    if (countsAsPlay(listened, t.duration_ms)) {
+    // прослушивание трека итогов в статистику не пишем — иначе итоги накручивают сами себя
+    if (this.context !== RECAP_CONTEXT && countsAsPlay(listened, t.duration_ms)) {
       void api
         .recordPlay({ ref: t.ref, artist: t.artist, context: this.context, played_at: this.startedAt, listened_ms: listened })
         .catch(() => {})
@@ -1000,7 +1059,8 @@ class Player {
   }
 
   private saveState() {
-    if (!this.current) return
+    // очередь итогов не сохраняем: закрыли приложение посреди итогов — вернётся то, что играло до них
+    if (!this.current || this.context === RECAP_CONTEXT) return
     // длительность плеера — для «сейчас играет», если в кэше трека 0
     void api.savePlayerState(this.state(), this.durationMs).catch(() => {})
     // порядок и отметки автоплея — локально, отдельной настройкой (на сервер не уходит); пишем, только если изменились

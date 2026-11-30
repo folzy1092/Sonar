@@ -31,6 +31,8 @@ extension SettingsDefaults {
         "stats.period": .string("month"),
         // Итоги месяца и года: какие уже открывали или скрыли на Главной (`month-2026-11` / `year-2026`)
         "stats.recap_seen": .string(""),
+        // Итоги: с первого слайда играет трек №1 периода (`RecapMusicSession`); кнопка звука у крестика
+        "stats.recap_music": .bool(true),
         // Виджет и Siri: что играет «Быстрый плейлист» (sonar://play/quick) — liked / downloaded / ref плейлиста
         // сервиса (`QuickPlaylist`); название плейлиста сервиса — для строки в настройках
         "widget.quick_playlist": .string("liked"),
