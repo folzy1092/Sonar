@@ -12,6 +12,7 @@ import json
 import sqlite3
 from dataclasses import dataclass, field
 
+from . import collab
 from .db import now_ms, tx
 
 TYPES = frozenset({"like", "playlist", "playlist_item", "setting", "player_state", "track_pref", "dislike", "wave_event"})
@@ -103,7 +104,10 @@ def push(con: sqlite3.Connection, user_id: str, ops: list[Op]) -> tuple[int, lis
                     con.execute("UPDATE sync_rows SET rev = ? WHERE user_id = ? AND type = ? AND key = ?",
                                 (next_rev(con), user_id, o.type, o.key))
                 else:
+                    before = collab.item_playlist(con, user_id, o.key) if o.type == "playlist_item" else None
                     put(con, user_id, o.type, o.key, o.value, o.client_ts)
+                    if o.type in ("playlist", "playlist_item"):
+                        collab.fanout(con, user_id, o.type, o.key, o.value, before)
             applied.append(o.op_id)
         con.execute("DELETE FROM sync_ops WHERE user_id = ? AND at < ?", (user_id, now - OPS_TTL_MS))
     return current_rev(con), applied
@@ -138,7 +142,8 @@ def snapshot(con: sqlite3.Connection, user_id: str) -> dict:
 
 
 def replace(con: sqlite3.Connection, user_id: str, items: list[Op]) -> int:
-    """Полный снимок с клиента: чего в нём нет — удалено (tombstone), остальное — как прислано."""
+    """Полный снимок с клиента: чего в нём нет — удалено (tombstone), остальное — как прислано.
+    Раздачу совместных плейлистов (`collab.fanout`) не делает — клиенты этот путь пока не зовут."""
     keep = {(o.type, o.key) for o in items}
     with tx(con):
         for r in con.execute("SELECT type, key FROM sync_rows WHERE user_id = ? AND value_json IS NOT NULL",

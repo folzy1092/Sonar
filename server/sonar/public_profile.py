@@ -261,7 +261,10 @@ def _position(item: dict) -> float:
 
 
 def playlists(con: sqlite3.Connection, user_id: str, hidden_ids) -> tuple[list[dict] | None, int]:
+    from .collab import member_playlists   # не наверху: collab → friends → public_profile
     hidden = set(hidden_ids) if isinstance(hidden_ids, list) else set()
+    # чужие совместные (где он участник) в его профиле не показываем: их приватность ведёт владелец
+    hidden |= member_playlists(con, user_id)
     lists = {pid: v for pid, v in _rows(con, user_id, "playlist") if not v.get("hidden") and pid not in hidden}
     if not lists:
         return None, 0

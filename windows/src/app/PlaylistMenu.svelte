@@ -34,6 +34,9 @@
   import { pins } from '../lib/pins.svelte'
   import { saveCover } from '../lib/cover-save'
   import { offline } from '../lib/offline.svelte'
+  import { account } from '../lib/account.svelte'
+  import { friends } from '../lib/friends.svelte'
+  import { invite, isOwner, leave } from '../lib/collab'
 
   const W = 260
   let el: HTMLElement | undefined = $state()
@@ -171,6 +174,37 @@
 
   // удаление — в два клика: первый превращает пункт в красное «Точно удалить?», второй удаляет
   let confirmDelete = $state(false)
+  /** Раскрыт список друзей «Пригласить друга». */
+  let inviting = $state(false)
+
+  function openInvite() {
+    inviting = !inviting
+    if (inviting) void friends.refresh()
+  }
+
+  async function inviteFriend(id: string, username: string) {
+    playlistMenu.close()
+    try {
+      await invite(id, username)
+      toast.show(t('@{name} теперь в плейлисте', { name: username }))
+    } catch (e) {
+      toast.show(errorText(e))
+    }
+  }
+
+  async function leaveOwn(id: string) {
+    const me = account.user?.username
+    if (!me) return
+    playlistMenu.close()
+    const ok = await confirm.ask({ title: t('Выйти из совместного плейлиста?'), text: t('Он пропадёт из твоей медиатеки, а твои треки в нём останутся у остальных.'), yes: t('Выйти'), no: t('Отмена') })
+    if (!ok) return
+    try {
+      await leave(id, me)
+      toast.show(t('Готово: тебя больше нет в этом плейлисте'))
+    } catch (e) {
+      toast.show(errorText(e))
+    }
+  }
   $effect(() => {
     own
     confirmDelete = false
@@ -398,11 +432,26 @@
           playlistMenu.close()
           router.go('dupes', own.id)
         })}
-        <!-- совместный плейлист (docs/API.md §4): приглашение — через сервер, до него пункт неактивен -->
-        <button class="item" role="menuitem" disabled title={t('Появится вместе с сервером Sonar')}>
-          <Icon name="user" size={17} />
-          <span>{t('Пригласить друга')}</span>
-        </button>
+        <!-- совместный плейлист (docs/API.md «Совместные плейлисты»): владелец зовёт друзей, участник может выйти -->
+        {#if isOwner(own, account.user?.username)}
+          <button class="item" role="menuitem" disabled={!account.signedIn || offline.on} onclick={openInvite}>
+            <Icon name="user" size={17} />
+            <span>{t('Пригласить друга')}</span>
+          </button>
+          {#if inviting}
+            <div class="invite" role="group" aria-label={t('Пригласить друга')}>
+              {#each (friends.list ?? []).filter((f) => !own.collaborators.some((c) => c.username === f.username)) as f (f.username)}
+                <button class="item sub" role="menuitem" onclick={() => inviteFriend(own.id, f.username)}>
+                  <span>{f.display_name || f.username}</span><small>@{f.username}</small>
+                </button>
+              {:else}
+                <p class="hint">{friends.list === null ? t('Загружаю…') : t('Некого звать: добавь друзей в «Друзьях»')}</p>
+              {/each}
+            </div>
+          {/if}
+        {:else}
+          {@render item('x', t('Выйти из совместного плейлиста'), () => leaveOwn(own.id))}
+        {/if}
         {@render item('cloudDown', t('Скачать плейлист'), () => withOwn((list) => downloads.download(list)))}
         {@render pinEntry(own.id, () => pins.toggleOwn(own))}
         {#if own.covers[0]?.startsWith('https://') && !offline.on}
@@ -413,13 +462,16 @@
           })}
         {/if}
         {@render exportEntry()}
-        <hr />
-        {@render item(own.hidden ? 'eye' : 'eyeOff', own.hidden ? t('Показать плейлист') : t('Скрыть плейлист'), toggleHidden)}
-        {@render item(privateIds.includes(own.id) ? 'eye' : 'lock', privateIds.includes(own.id) ? t('Показать другим') : t('Скрыть от других'), togglePrivate)}
-        <button class="item danger" class:sure={confirmDelete} role="menuitem" onclick={removeOwn}>
-          <Icon name="trash" size={17} />
-          <span>{confirmDelete ? t('Точно удалить?') : t('Удалить плейлист')}</span>
-        </button>
+        <!-- участник совместного: скрыть и удалить может только владелец (сервер откатит), у него — «Выйти» выше -->
+        {#if isOwner(own, account.user?.username)}
+          <hr />
+          {@render item(own.hidden ? 'eye' : 'eyeOff', own.hidden ? t('Показать плейлист') : t('Скрыть плейлист'), toggleHidden)}
+          {@render item(privateIds.includes(own.id) ? 'eye' : 'lock', privateIds.includes(own.id) ? t('Показать другим') : t('Скрыть от других'), togglePrivate)}
+          <button class="item danger" class:sure={confirmDelete} role="menuitem" onclick={removeOwn}>
+            <Icon name="trash" size={17} />
+            <span>{confirmDelete ? t('Точно удалить?') : t('Удалить плейлист')}</span>
+          </button>
+        {/if}
       </div>
     {/if}
   </div>
@@ -583,5 +635,21 @@
   }
   .item.danger.sure {
     background: color-mix(in oklch, var(--danger, #ff5b5b) 14%, transparent);
+  }
+  .invite {
+    display: grid;
+    max-height: 180px;
+    overflow-y: auto;
+    padding-left: var(--sp-5, 24px);
+  }
+  .item.sub small {
+    margin-left: auto;
+    color: var(--text-3);
+    font-size: calc(var(--fs-meta) * var(--fs, 1));
+  }
+  .hint {
+    margin: var(--sp-1) var(--sp-3);
+    color: var(--text-3);
+    font-size: calc(var(--fs-meta) * var(--fs, 1));
   }
 </style>

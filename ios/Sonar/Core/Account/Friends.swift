@@ -269,6 +269,8 @@ enum CollabClient {
         guard let base = AccountStore.shared.apiBaseURL, let token = AccountStore.shared.sessionToken else { return }
         let client = APIClient(base: base, token: token)
         let id = playlistID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? playlistID
+        // только что созданный плейлист должен быть на сервере, иначе «Такого плейлиста нет»
+        await SyncService.shared.syncNow()
         try await client.call("POST", "playlists/\(id)/collaborators", body: InviteBody(username: username))
         await SyncService.shared.syncNow()
     }

@@ -1,6 +1,8 @@
 // Совместный плейлист (docs/API.md §4 «Совместные плейлисты»): участники и кто добавил трек.
-// Состав ведёт сервер; до него плейлисты всегда обычные — `collaborators` пустой.
-import type { Playlist, PlaylistMember } from './api'
+// Состав ведёт сервер (`server/sonar/collab.py`): позвать друга, убрать участника, выйти — запросом, сам состав и треки
+// приезжают синком (`owner`, `collaborators`, `added_by`).
+import { api, type Playlist, type PlaylistMember } from './api'
+import { serverApi, nick } from './server-api'
 
 type Members = Pick<Playlist, 'owner' | 'collaborators'>
 
@@ -17,4 +19,23 @@ export function adderOf(p: Members, username: string | undefined): PlaylistMembe
   if (!username || !isCollab(p)) return null
   const known = [p.owner, ...p.collaborators].find((m) => m?.username === username)
   return known ?? { username, display_name: null, avatar_url: null }
+}
+
+/** Я — владелец (или плейлист обычный: тогда владелец тоже я). */
+export function isOwner(p: Members, me: string | null | undefined): boolean {
+  return !p.owner || (!!me && p.owner.username === me)
+}
+
+/** Позвать друга в свой плейлист; дальше — синк, чтобы состав приехал сразу. */
+export async function invite(playlistId: string, username: string): Promise<void> {
+  // только что созданный плейлист должен уже быть на сервере, иначе «Такого плейлиста нет»
+  await api.syncNow().catch(() => null)
+  await serverApi('POST', `playlists/${encodeURIComponent(playlistId)}/collaborators`, { username })
+  await api.syncNow().catch(() => null)
+}
+
+/** Убрать участника (владелец) или выйти самому (участник) — у него плейлист пропадёт синком. */
+export async function leave(playlistId: string, username: string): Promise<void> {
+  await serverApi('DELETE', `playlists/${encodeURIComponent(playlistId)}/collaborators/${nick(username)}`)
+  await api.syncNow().catch(() => null)
 }

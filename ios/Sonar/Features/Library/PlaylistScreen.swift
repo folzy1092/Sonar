@@ -32,6 +32,10 @@ struct PlaylistScreen: View {
     @State private var query = ""
     @State private var filter: LibraryView.SourceFilter = .all
     @State private var showMenu = false
+    /// Лист «Пригласить друга» для своего плейлиста (id).
+    @State private var inviteFor: String?
+    /// «Выйти из совместного плейлиста?» — подтверждение, как на ПК (id, мой ник).
+    @State private var leaveTarget: (id: String, me: String)?
     @State private var showConvert = false
     @State private var showExport = false
     @State private var showSet = false
@@ -244,6 +248,32 @@ struct PlaylistScreen: View {
                 rows: menuRows
             )
             .presentationDetents([.height(PlaylistSheet.height(rows: menuRows.count + (editable ? 2 : 1))), .large])
+            .presentationDragIndicator(.visible)
+            .presentationCornerRadius(30)
+            .presentationBackground(Theme.background)
+        }
+        .alert(t("Выйти из совместного плейлиста?"), isPresented: Binding(get: { leaveTarget != nil }, set: { if !$0 { leaveTarget = nil } })) {
+            Button(t("Выйти"), role: .destructive) {
+                guard let target = leaveTarget else { return }
+                Task {
+                    do {
+                        try await CollabClient.leave(target.id, username: target.me)
+                        router.say(t("Готово: тебя больше нет в этом плейлисте"))
+                    } catch {
+                        router.say(error.localizedDescription)
+                    }
+                }
+            }
+            Button(t("Отмена"), role: .cancel) {}
+        } message: {
+            Text(t("Он пропадёт из твоей медиатеки, а твои треки в нём останутся у остальных."))
+        }
+        .sheet(item: Binding(get: { inviteFor.map(InviteTarget.init) }, set: { inviteFor = $0?.id })) { target in
+            InviteFriendSheet(playlistID: target.id, already: Set(own?.collaborators ?? [])) { message in
+                inviteFor = nil
+                router.say(message)
+            }
+            .presentationDetents([.medium, .large])
             .presentationDragIndicator(.visible)
             .presentationCornerRadius(30)
             .presentationBackground(Theme.background)
@@ -774,6 +804,20 @@ struct PlaylistScreen: View {
                 })
             }
         }
+        // совместный плейлист: владелец зовёт друга, участник может выйти (API.md «Совместные плейлисты»)
+        if case let .sonar(id) = source, let own, AccountStore.shared.sessionToken != nil, !offline.isOn {
+            let me = AccountStore.shared.user?.username
+            if own.owned(by: me) {
+                rows.append(.init(icon: .userAdd, title: t("Пригласить друга"),
+                                  subtitle: own.isCollab ? t("Совместный") : t("Плейлист станет совместным")) {
+                    inviteFor = id
+                })
+            } else if let me {
+                rows.append(.init(icon: .close, title: t("Выйти из совместного плейлиста"), subtitle: own.owner.map { "@\($0)" } ?? "") {
+                    leaveTarget = (id, me)
+                })
+            }
+        }
         rows.append(.init(icon: .copy, title: t("Копировать название"), subtitle: title) {
             UIPasteboard.general.string = title
             router.say(t("Название скопировано"))
@@ -813,6 +857,8 @@ struct PlaylistScreen: View {
             }
         case let .sonar(id):
             let hidden = own?.hidden ?? false
+            // участник совместного плейлиста: переименовать, скрыть, удалить может только владелец (сервер откатит)
+            if let own, !own.owned(by: AccountStore.shared.user?.username) { break }
             rows.append(.init(icon: .edit, title: t("Переименовать"), subtitle: title) {
                 nameDraft = title
                 renaming = true

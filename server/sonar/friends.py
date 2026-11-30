@@ -241,6 +241,8 @@ def block(con: sqlite3.Connection, user_id: str, username: str, now: int | None 
         con.execute("DELETE FROM friends WHERE a = ? AND b = ?", (x, y))
         con.execute("DELETE FROM friend_requests WHERE (from_id = ? AND to_id = ?) OR (from_id = ? AND to_id = ?)",
                     (user_id, other, other, user_id))
+        from . import collab   # не наверху: collab сам импортирует этот модуль
+        collab.drop_shared(con, user_id, other)
 
 
 def unblock(con: sqlite3.Connection, user_id: str, username: str) -> None:
