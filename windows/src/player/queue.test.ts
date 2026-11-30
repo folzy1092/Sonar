@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { countsAsPlay, dropUpcoming, enqueue, enqueueAt, fallbackSkipPos, makeOrder, nextPos, nextRepeat, prevPos } from './queue'
+import { countsAsPlay, dropUpcoming, enqueue, enqueueAt, fallbackSkipPos, makeOrder, nextPos, nextRepeat, prevPos, queueExtra, restoreQueue } from './queue'
 
 describe('makeOrder', () => {
   it('без перемешивания — по порядку', () => {
@@ -48,7 +48,7 @@ describe('prevPos', () => {
   it('назад и упор в начало', () => {
     expect(prevPos(2, 3, 'off')).toBe(1)
     expect(prevPos(0, 3, 'off')).toBe(0)
-    expect(prevPos(0, 3, 'all')).toBe(2)
+    for (const r of ['off', 'all', 'one'] as const) expect(prevPos(0, 3, r)).toBe(0)
   })
 })
 
@@ -106,5 +106,46 @@ describe('enqueueAt и dropUpcoming (автоплей похожих)', () => {
     expect(out.tracks).toBe(tracks)
     expect(out.order).toBe(order)
     expect(out.dropped).toEqual([])
+  })
+})
+
+describe('restoreQueue', () => {
+  const tr = (...refs: string[]) => refs.map((ref) => ({ ref }))
+  const refs = ['a', 'b', 'c', 'd']
+  const tracks = tr(...refs)
+
+  it('сохранённый порядок и автоплей возвращаются как были', () => {
+    const extra = queueExtra([2, 0, 3, 1], ['d'])
+    const q = restoreQueue(tracks, refs, 2, true, extra)
+    expect(q.order).toEqual([2, 0, 3, 1])
+    expect(q.pos).toBe(0)
+    expect([...q.autoRefs]).toEqual(['d'])
+  })
+  it('без новых полей — как раньше', () => {
+    const q = restoreQueue(tracks, refs, 2, false, null)
+    expect(q.order).toEqual([0, 1, 2, 3])
+    expect(q.pos).toBe(2)
+    expect(q.autoRefs.size).toBe(0)
+  })
+  it('пропавший из кэша трек выпадает из порядка, текущий не сдвигается', () => {
+    const extra = queueExtra([1, 3, 0, 2], ['c'])
+    const left = tr('a', 'c', 'd') // b пропал
+    const q = restoreQueue(left, refs, 0, true, extra)
+    expect(q.order).toEqual([2, 0, 1])
+    expect(q.order[q.pos]).toBe(0)
+    expect(q.autoRefs.has('c')).toBe(true)
+  })
+  it('не сходится (длина, текущий выпал) — откат на makeOrder', () => {
+    expect(restoreQueue(tracks, refs, 0, false, queueExtra([2, 0, 3], [])).order).toEqual([0, 1, 2, 3])
+    expect(restoreQueue(tr('b', 'c', 'd'), refs, 0, false, queueExtra([2, 0, 3, 1], [])).order).toEqual([0, 1, 2])
+  })
+  it('повторы одного трека: текущий — именно тот, что играл', () => {
+    const dup = ['a', 'b', 'c', 'a']
+    const extra = queueExtra([0, 1, 2, 3], [])
+    const q = restoreQueue(tr(...dup), dup, 3, false, extra)
+    expect(q.pos).toBe(3)
+    const shuffled = restoreQueue(tr(...dup), dup, 3, true, queueExtra([3, 1, 0, 2], []))
+    expect(shuffled.order).toEqual([3, 1, 0, 2])
+    expect(shuffled.pos).toBe(0)
   })
 })

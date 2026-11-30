@@ -47,6 +47,8 @@ const LOCAL_SETTINGS: &[&str] = &[
   "notify.releases_toasted",
   // закрытые подсказки «Вкуса» — у каждого устройства свои (на iPhone — UserDefaults)
   "wave.taste_hidden",
+  // порядок очереди и отметки автоплея для восстановления после перезапуска — только на этом устройстве
+  "player.queue_extra",
 ];
 const LOCAL_PREFIXES: &[&str] = &["system.", "update.", "storage.", "sync.", "remote."];
 
@@ -624,6 +626,7 @@ mod unpushed_tests {
     let s = Store::memory().unwrap();
     s.set_setting("player.volume", &serde_json::json!(0.4)).unwrap();
     assert!(!setting_syncs("player.volume"), "громкость — локальная настройка");
+    assert!(!setting_syncs("player.queue_extra"), "порядок очереди — локальный");
     assert!(!setting_syncs("audio.headphones") && !setting_syncs("audio.headphones_on"), "наушники у каждого устройства свои");
     assert!(!s.has_unpushed().unwrap(), "локальная настройка на сервер не уходит — слать нечего");
     // состояние плеера пишется раз в 30 с, пока играет, и тоже поднимает общий счётчик — это не повод для обмена
