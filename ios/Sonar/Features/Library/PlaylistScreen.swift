@@ -363,7 +363,65 @@ struct PlaylistScreen: View {
                 CircleButton(icon: .edit, label: "Редактировать", action: startEditing)
                     .disabled(tracks.isEmpty)
             }
+            // «В медиатеку» и «Поделиться» — рядом со «Слушать» (просьба владельца 2026-11-30)
+            if let saved = librarySaved {
+                CircleButton(icon: .library, filled: saved, label: saved ? t("Открыть в Sonar") : t("В медиатеку")) {
+                    saveToLibrary()
+                    Haptics.select()
+                }
+                .disabled(tracks.isEmpty)
+                .transition(.scale.combined(with: .opacity))
+            }
+            if !tracks.isEmpty {
+                ShareLink(item: shareText) {
+                    SonarIcon(.share, size: 22)
+                        .foregroundStyle(Theme.text)
+                        .frame(width: 52, height: 52)
+                        .background(Theme.raised.opacity(0.92), in: Circle())
+                }
+                .buttonStyle(PressableStyle(scale: 0.92))
+                .accessibilityLabel(t("Поделиться"))
+            }
         }
+    }
+
+    /// «В медиатеку»: nil — кнопки нет (Любимые, Скачанное, свой плейлист уже в медиатеке, офлайн);
+    /// true — плейлист сервиса уже перенесён (тап открывает его копию в Sonar).
+    private var librarySaved: Bool? {
+        guard !offline.isOn else { return nil }
+        switch source {
+        case let .service(playlist): return store.playlist(source: playlist.ref) != nil
+        case .mix, .recent: return false
+        default: return nil
+        }
+    }
+
+    /// Плейлист сервиса — перенос в Sonar (уже перенесён — открыть копию); подборка и «Недавнее» — свой плейлист
+    /// из этих треков с датой в названии (подборки меняются каждые 6 часов — сохраняется снимок).
+    private func saveToLibrary() {
+        switch source {
+        case let .service(playlist):
+            if let existing = store.playlist(source: playlist.ref) {
+                router.push(.sonarPlaylist(id: existing.id), on: chrome.tab, chrome: chrome)
+            } else {
+                transfer(playlist, tracks: tracks)
+            }
+        case .mix, .recent:
+            let name = "\(t(title)) · \(Date().formatted(.dateTime.day().month(.abbreviated)))"
+            guard let id = store.create(name: name, tracks: tracks) else { return }
+            router.say(t("Плейлист сохранён в медиатеку"))
+            router.push(.sonarPlaylist(id: id), on: chrome.tab, chrome: chrome)
+        default:
+            break
+        }
+    }
+
+    /// «Поделиться»: название и треки строками «Исполнитель — Название» (до 50), пока у плейлистов нет своей
+    /// страницы на сайте (`docs/PACK_2.md` §7).
+    private var shareText: String {
+        let list = tracks.prefix(50).enumerated().map { "\($0.offset + 1). \($0.element.artist) — \($0.element.title)" }
+        let more = tracks.count > 50 ? ["… " + t("и ещё {count}", ["count": "\(tracks.count - 50)"])] : []
+        return ([exportName, ""] + list + more).joined(separator: "\n")
     }
 
     // MARK: - Список

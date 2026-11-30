@@ -4,6 +4,8 @@
 
 extension I18n {
     static let iosEN: [String: String] = [
+        "Плейлист сохранён в медиатеку": "Playlist saved to your library",
+        "и ещё {count}": "and {count} more",
         "Сдвиг текста": "Lyrics offset",
         // лист скорости: тон, связь со скоростью, звук трека
         "Тон": "Pitch",
@@ -107,6 +109,8 @@ extension I18n {
     ]
 
     static let iosUK: [String: String] = [
+        "Плейлист сохранён в медиатеку": "Плейлист збережено в медіатеку",
+        "и ещё {count}": "і ще {count}",
         "Сдвиг текста": "Зсув тексту",
         // лист скорости: тон, связь со скоростью, звук трека
         "Тон": "Тон",
