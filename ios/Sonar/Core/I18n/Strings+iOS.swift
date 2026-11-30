@@ -4,6 +4,7 @@
 
 extension I18n {
     static let iosEN: [String: String] = [
+        "Не удалось сохранить плейлист": "Couldn’t save the playlist",
         "Плейлист сохранён в медиатеку": "Playlist saved to your library",
         "и ещё {count}": "and {count} more",
         "Сдвиг текста": "Lyrics offset",
@@ -109,6 +110,7 @@ extension I18n {
     ]
 
     static let iosUK: [String: String] = [
+        "Не удалось сохранить плейлист": "Не вдалося зберегти плейлист",
         "Плейлист сохранён в медиатеку": "Плейлист збережено в медіатеку",
         "и ещё {count}": "і ще {count}",
         "Сдвиг текста": "Зсув тексту",

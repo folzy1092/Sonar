@@ -73,6 +73,8 @@ struct RemotePlayerView: View {
                 SonarIcon(.chevronDown, size: 28)
                     .foregroundStyle(Theme.text)
                     .frame(width: 44, height: 44)
+                    // без формы кнопка ловит тап только по линиям стрелки (как в FullPlayerView)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(PressableStyle(scale: 0.88))
             Spacer()

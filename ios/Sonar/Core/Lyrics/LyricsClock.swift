@@ -19,6 +19,13 @@ enum LyricsClock {
         activeLine(lines, at: time, previous: nil)
     }
 
+    /// Строка для подписи под названием в плеере: звучащая; в проигрыше (пауза) и до первой строки — ближайшая
+    /// следующая; после конца последней — nil (сама `activeLine` держит последнюю строку бесконечно).
+    static func peekLine(_ lines: [LyricLine], at time: Double) -> String? {
+        if let i = activeLine(lines, at: time), !lines[i].isPause, time < lines[i].end { return lines[i].text }
+        return lines.first { $0.start > time && !$0.isPause }?.text
+    }
+
     /// То же, но сначала смотрит рядом с прошлым индексом (±2) — обычный случай на каждом кадре,
     /// иначе бинарный поиск.
     static func activeLine(_ lines: [LyricLine], at time: Double, previous: Int?) -> Int? {

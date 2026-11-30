@@ -4,6 +4,7 @@
 
 extension I18n {
     static let appPL: [String: String] = [
+        "Не удалось сохранить плейлист": "Nie udało się zapisać playlisty",
         "Плейлист сохранён в медиатеку": "Playlista zapisana w bibliotece",
         "и ещё {count}": "i {count} więcej",
         // офлайн-режим

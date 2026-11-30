@@ -113,13 +113,11 @@ struct FullPlayerView: View {
                     titleBlock(track)
                         .padding(.horizontal, Self.belowCoverInset)
                     // строка текста, которая звучит сейчас, — тихо под названием; тап открывает текст (2026-11-30:
-                    // «интерфейс голодает» — внизу и между блоками было пусто)
-                    if let lines = peekLines {
-                        lyricPeek(lines, track: track)
-                            .padding(.horizontal, Self.belowCoverInset)
-                            .padding(.top, Sp.s3)
-                            .transition(.opacity)
-                    }
+                    // «интерфейс голодает»). Место под неё есть всегда: текст ещё грузится или его нет — строка пустая,
+                    // а раскладка при смене трека не прыгает
+                    lyricPeek(track)
+                        .padding(.horizontal, Self.belowCoverInset)
+                        .padding(.top, Sp.s2)
                 }
                 VStack(spacing: 0) {
                     slider
@@ -132,11 +130,6 @@ struct FullPlayerView: View {
                         bottomRow
                             .padding(.top, Sp.s3)
                             .transition(.opacity.combined(with: .offset(y: 10)))
-                        if let next = engine.upNext.first {
-                            upNextCard(next)
-                                .padding(.top, Sp.s3)
-                                .transition(.opacity)
-                        }
                     }
                 }
                 // ниже обложки — 28 от края: полоска и «0:00» не уходят под рамку защитного стекла
@@ -951,64 +944,33 @@ struct FullPlayerView: View {
 
     /// Низ (IOS_COMPACT Э5): слева «Т» — текст песни (тап — текст, зажать — меню текста), справа «Звук» — скорость,
     /// тон, эффекты и таймер сна. «Где играть», «+», «Скачать» и «Сведение» — в «⋯» сверху.
-    /// Строки текста текущего трека, если он синхронный и уже загружен (иначе строки под названием нет).
-    private var peekLines: [LyricLine]? {
-        guard let lyrics = lyricsStore.lyrics, lyrics.synced, lyricsStore.trackRef == engine.current?.ref,
-              lyrics.lines.contains(where: { !$0.isPause }) else { return nil }
-        return lyrics.lines
+    /// Строка под названием: звучащая строка синхронного текста (в проигрыше — ближайшая следующая), иначе пусто.
+    private func peekText(_ track: Track) -> String {
+        guard let lyrics = lyricsStore.lyrics, lyrics.synced, lyricsStore.trackRef == track.ref else { return "" }
+        return LyricsClock.peekLine(lyrics.lines, at: engine.position + lyricsStore.offset(for: track.ref)) ?? ""
     }
 
-    /// Звучащая строка (в проигрыше — ближайшая следующая), два ряда, мягкая смена.
-    private func lyricPeek(_ lines: [LyricLine], track: Track) -> some View {
-        let offset = lyricsStore.offset(for: track.ref)
-        return TimelineView(.periodic(from: .now, by: 0.25)) { _ in
-            let time = engine.position + offset
-            let index = LyricsClock.activeLine(lines, at: time).flatMap { lines[$0].isPause ? nil : $0 }
-                ?? lines.firstIndex { $0.start > time && !$0.isPause }
-            let text = index.map { lines[$0].text } ?? ""
-            Text(text)
-                .sonarFont(.body, weight: .semibold)
-                .foregroundStyle(Theme.textSecondary)
-                .lineLimit(2)
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: .infinity, minHeight: 44)
-                .contentTransition(.opacity)
-                .animation(.easeInOut(duration: 0.3), value: text)
-        }
-        .contentShape(Rectangle())
-        .onTapGesture { Haptics.tap(); showLyrics = true }
-        .accessibilityAddTraits(.isButton)
-        .accessibilityLabel(t("Текст песни"))
-    }
+    /// Высота строки под названием — постоянная (два ряда), чтобы плеер не прыгал, когда текст появляется.
+    private static let peekHeight: CGFloat = 44
 
-    /// «Дальше»: следующий трек очереди; тап — открыть очередь.
-    private func upNextCard(_ next: Track) -> some View {
-        Button { showQueue = true } label: {
-            HStack(spacing: Sp.s3) {
-                CoverImage(url: next.coverURL, cornerRadius: 8)
-                    .frame(width: 40, height: 40)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(t("Дальше"))
-                        .sonarFont(.small)
-                        .foregroundStyle(Theme.textTertiary)
-                    Text("\(next.title) · \(next.artist)")
-                        .sonarFont(.body, weight: .medium)
-                        .foregroundStyle(Theme.text)
-                        .lineLimit(1)
-                }
-                Spacer(minLength: 0)
-                SonarIcon(.queue, size: 20)
-                    .foregroundStyle(Theme.textSecondary)
-            }
-            .padding(.horizontal, Sp.s3)
-            .frame(height: 56)
-            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+    private func lyricPeek(_ track: Track) -> some View {
+        let text = peekText(track)
+        return Text(text)
+            .sonarFont(.body, weight: .semibold)
+            .foregroundStyle(Theme.textSecondary)
+            .lineLimit(2)
+            .multilineTextAlignment(.center)
+            .frame(maxWidth: .infinity)
+            .frame(height: Self.peekHeight)
+            .contentTransition(.opacity)
+            .animation(.easeInOut(duration: 0.3), value: text)
             .contentShape(Rectangle())
-        }
-        .buttonStyle(PressableStyle())
-        .accessibilityLabel(t("Дальше") + ": " + next.title)
+            .onTapGesture { Haptics.tap(); showLyrics = true }
+            .accessibilityAddTraits(.isButton)
+            .accessibilityHint(t("Текст песни"))
     }
 
+    /// Нижний ряд: «Т» (текст), «Где играть», очередь, «Звук».
     private var bottomRow: some View {
         HStack {
             SonarIcon(.letterT, size: 24)
