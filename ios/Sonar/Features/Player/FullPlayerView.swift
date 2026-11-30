@@ -37,8 +37,10 @@ struct FullPlayerView: View {
     @State private var chromeHidden = false
     @State private var lastTouch = Date()
     @State private var showLyricsMenu = false
-    /// T в тексте зажата — кнопка чуть проседает, как остальные.
-    @State private var lyricsCirclePressed = false
+    /// Т зажата — кнопка чуть проседает, как остальные.
+    @State private var lyricsPressed = false
+    /// ＋ — свои плейлисты Sonar (`AddToPlaylistSheet`).
+    @State private var addToPlaylist = false
     /// Меню трека (⋮). Своё: общий лист в RootView не показывается поверх полноэкранного плеера.
     @State private var trackMenu: TrackMenuItem?
     @Environment(ChromeState.self) private var chrome
@@ -126,14 +128,9 @@ struct FullPlayerView: View {
                         .padding(.top, Sp.s2)
                     controls
                         .padding(.top, Sp.s4)
-                    if !showLyrics {
-                        bottomRow
-                            .padding(.top, Sp.s3)
-                            .transition(.opacity.combined(with: .offset(y: 10)))
-                    }
                 }
                 // ниже обложки — 28 от края: полоска и «0:00» не уходят под рамку защитного стекла
-                .padding(.horizontal, showLyrics ? 0 : Self.belowCoverInset)
+                .padding(.horizontal, Self.belowCoverInset)
                 .opacity(chromeHidden ? 0 : 1)
                 .offset(y: chromeHidden ? 24 : 0)
                 .allowsHitTesting(!chromeHidden)
@@ -230,6 +227,19 @@ struct FullPlayerView: View {
                 .presentationDragIndicator(.hidden)
                 .presentationCornerRadius(30)
                 .presentationBackground(Theme.background)
+        }
+        .sheet(isPresented: $addToPlaylist) {
+            if let track = engine.current {
+                AddToPlaylistSheet(tracks: [track]) { message in
+                    addToPlaylist = false
+                    // тост Router рисуется под fullScreenCover — поверх плеера показывает только свой
+                    engine.message = message
+                }
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+                .presentationCornerRadius(30)
+                .presentationBackground(Theme.background)
+            }
         }
         .sheet(isPresented: $showQueue) {
             QueueSheet()
@@ -561,7 +571,7 @@ struct FullPlayerView: View {
     /// Простой в тексте: ~2,5 с без касаний, музыка играет, никаких листов и жестов — прячем всё, кроме текста.
     private func idleCheck() {
         guard showLyrics, !chromeHidden, engine.isPlaying, !showLyricsMenu, trackMenu == nil, !showQueue,
-              !showSpeed, !showDevices, dragDown == 0, scrubbing == nil else { return }
+              !addToPlaylist, !showSpeed, !showDevices, dragDown == 0, scrubbing == nil else { return }
         if Date().timeIntervalSince(lastTouch) > 2.5 { chromeHidden = true }
     }
 
@@ -671,12 +681,8 @@ struct FullPlayerView: View {
         let horizontal: HorizontalAlignment = align == .left ? .leading : align == .right ? .trailing : .center
         let frameAlign: Alignment = align == .left ? .leading : align == .right ? .trailing : .center
         let text: TextAlignment = align == .left ? .leading : align == .right ? .trailing : .center
-        let liked = library.isLiked(track)
-        // слева название и артист, справа ♥ 40 (выравнивание названия — из настроек, `TitleAlign`)
-        return HStack(alignment: .top, spacing: Sp.s3) {
-        // по центру — пустое место шириной с ♥ слева, иначе название стоит центром левее середины экрана
-        if align == .center { Color.clear.frame(width: 40, height: 40).accessibilityHidden(true) }
-        VStack(alignment: horizontal, spacing: Sp.s1) {
+        // название и артист без кнопок рядом (PACK_3 §3): ♥ — в капсуле «трек» под транспортом; выравнивание — `TitleAlign`
+        return VStack(alignment: horizontal, spacing: Sp.s1) {
             // С открытым текстом песни блока нет — там своя строка трека
             Text(track.title)
                 .font(.system(size: 22, weight: .bold))
@@ -713,16 +719,6 @@ struct FullPlayerView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: frameAlign)
-            Button { withAnimation(Motion.spring) { library.toggleLike(track) } } label: {
-                SonarIcon(.heart, filled: liked, size: 26)
-                    .foregroundStyle(liked ? Theme.accent : Theme.text)
-                    .scaleEffect(liked ? 1.08 : 1)
-                    .frame(width: 40, height: 40)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(PressableStyle(scale: 0.85))
-            .accessibilityLabel(liked ? t("Убрать из Любимых") : t("В Любимые"))
-        }
         .animation(Motion.spring, value: engine.quality)
         .animation(Motion.spring, value: engine.ownSoundParts)
         .animation(Motion.spring, value: align)
@@ -816,34 +812,171 @@ struct FullPlayerView: View {
         .foregroundStyle(Theme.textSecondary)
     }
 
-    /// Ряд кнопок. С открытым текстом — компактный (`PlayerControlsLayout.compact`): капсула мельче,
-    /// слева ♥, справа T — закрыть текст.
+    /// Кнопки (PACK_3 §3): капсула транспорта, под ней «трек» (♥ ＋ ⬇) слева и «экран и звук» (Т ⚙︎) справа. В тексте —
+    /// то же на тех же местах, только мельче (`PlayerControlsLayout.compact`). Порядок — `PlayerControlsLayout`, общий с ПК.
     private var controls: some View {
         let layout = PlayerControlsLayout.current(lyricsOpen: showLyrics)
-        return HStack(spacing: layout.gap) {
-            if layout.hasSideButtons, let track = engine.current {
-                likeCircle(track, side: layout.sideButton)
-                    .transition(.scale(scale: 0.6).combined(with: .opacity))
-            }
+        return VStack(spacing: Sp.s3) {
             transport(layout)
-            if layout.hasSideButtons {
-                lyricsCircle(side: layout.sideButton)
-                    .transition(.scale(scale: 0.6).combined(with: .opacity))
+                .background { glassCapsule }
+            HStack(spacing: PlayerControlsLayout.groupGap) {
+                if let track = engine.current {
+                    controlGroup { trackButtons(track, layout) }
+                }
+                Spacer(minLength: 0)
+                controlGroup { screenButtons(layout) }
             }
         }
         .foregroundStyle(Theme.text)
         .buttonStyle(PressableStyle(scale: 0.88))
     }
 
-    /// Ряд ⤮ ⏮ ▶ ⏭ ⟲ без подложки.
+    /// Стекло капсул — как у мини-плеера: `Theme.raised` под «Прозрачностью» из настроек вида и тонкая обводка.
+    private var glassCapsule: some View {
+        GlassFill(shape: Capsule(), tint: Theme.raised)
+            .overlay(Capsule().strokeBorder(Theme.line))
+    }
+
+    private func controlGroup<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        HStack(spacing: 0) { content() }
+            .padding(.horizontal, PlayerControlsLayout.groupPadding)
+            .background { glassCapsule }
+    }
+
+    /// Квадрат кнопки в капсуле-группе.
+    private func groupCell(_ layout: PlayerControlsLayout) -> CGSize {
+        CGSize(width: layout.groupHeight, height: layout.groupHeight)
+    }
+
+    /// ♥ · ＋ · ⬇.
+    @ViewBuilder
+    private func trackButtons(_ track: Track, _ layout: PlayerControlsLayout) -> some View {
+        let cell = groupCell(layout)
+        let liked = library.isLiked(track)
+        Button { withAnimation(Motion.spring) { library.toggleLike(track) } } label: {
+            SonarIcon(.heart, filled: liked, size: layout.groupIcon)
+                .foregroundStyle(liked ? Theme.accent : Theme.text)
+                .scaleEffect(liked ? 1.08 : 1)
+                .frame(width: cell.width, height: cell.height)
+                .contentShape(Rectangle())
+        }
+        .accessibilityLabel(t(liked ? "Убрать из Любимых" : "В Любимые"))
+        Button { touched(); addToPlaylist = true } label: {
+            SonarIcon(.plus, size: layout.groupIcon)
+                .frame(width: cell.width, height: cell.height)
+                .contentShape(Rectangle())
+        }
+        .accessibilityLabel(t("Добавить в плейлист"))
+        downloadButton(track, layout)
+    }
+
+    /// ⬇: не скачан — в очередь загрузок; качается — процент; скачан — галочка, тап открывает меню трека
+    /// («Удалить загрузку» там, чтобы не стереть файл случайным касанием).
+    @ViewBuilder
+    private func downloadButton(_ track: Track, _ layout: PlayerControlsLayout) -> some View {
+        let cell = groupCell(layout)
+        let downloads = DownloadStore.shared
+        if ServiceRegistry.service(of: track.ref) == .local || OfflineFlag.isOn {
+            // свой файл скачивать некуда, в офлайне очередь не стартует — место пустое, раскладка не прыгает
+            Color.clear.frame(width: cell.width, height: cell.height)
+        } else if let progress = downloads.progress[track.ref] {
+            Group {
+                if progress > 0 {
+                    Text("\(Int(progress * 100))%")
+                        .sonarFont(.meta, mono: true)
+                        .foregroundStyle(Theme.textSecondary)
+                } else {
+                    ProgressView().controlSize(.small).tint(Theme.textSecondary)
+                }
+            }
+            .frame(width: cell.width, height: cell.height)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(t("Скачивается…"))
+        } else if downloads.isDownloaded(track.ref) {
+            Button { touched(); trackMenu = TrackMenuItem(track: track) } label: {
+                SonarIcon(.check, size: layout.groupIcon)
+                    .foregroundStyle(Theme.accent)
+                    .frame(width: cell.width, height: cell.height)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityLabel(t("Скачано"))
+        } else {
+            Button {
+                touched()
+                downloads.download(track)
+                if downloads.progress[track.ref] != nil {
+                    engine.message = t("Скачиваю «{title}»", ["title": track.title])
+                } else if let error = downloads.message {
+                    engine.message = error
+                    downloads.message = nil
+                }
+            } label: {
+                SonarIcon(.download, size: layout.groupIcon)
+                    .frame(width: cell.width, height: cell.height)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityLabel(t("Скачать"))
+        }
+    }
+
+    /// Т · ⚙︎. Т всегда справа: тап — текст ⇄ обложка, зажать — меню текста; с открытым текстом подсвечена.
+    @ViewBuilder
+    private func screenButtons(_ layout: PlayerControlsLayout) -> some View {
+        let cell = groupCell(layout)
+        let hasLyrics = lyricsStore.lyrics != nil && lyricsStore.trackRef == engine.current?.ref
+        SonarIcon(.letterT, size: layout.groupIcon)
+            .foregroundStyle(showLyrics ? Theme.accentInk : hasLyrics ? Theme.text : Theme.textTertiary)
+            .frame(width: cell.width - Sp.s1, height: cell.height - Sp.s1)
+            .background { if showLyrics { Circle().fill(Theme.accent) } }
+            .frame(width: cell.width, height: cell.height)
+            .contentShape(Rectangle())
+            .scaleEffect(lyricsPressed ? 0.88 : 1)
+            .animation(Motion.spring, value: lyricsPressed)
+            .onTapGesture { Haptics.tap(); touched(); showLyrics.toggle() }
+            .onLongPressGesture(minimumDuration: 0.45) {
+                Haptics.hold()
+                touched()
+                showLyricsMenu = true
+            } onPressingChanged: { lyricsPressed = $0 }
+            .accessibilityElement()
+            .accessibilityAddTraits(showLyrics ? AccessibilityTraits([.isButton, .isSelected]) : .isButton)
+            .accessibilityLabel(t("Текст песни"))
+            .accessibilityAction(named: t("Меню текста")) { showLyricsMenu = true }
+        Button { touched(); showSpeed = true } label: {
+            SonarIcon(.sliders, size: layout.groupIcon)
+                .foregroundStyle(engine.rate == 1 && engine.sleep == nil ? Theme.text : Theme.accent)
+                // включён таймер сна — луна в углу
+                .overlay(alignment: .topTrailing) {
+                    if engine.sleep != nil {
+                        SonarIcon(.moon, filled: true, size: 11)
+                            .foregroundStyle(Theme.accent)
+                            .offset(x: 7, y: -6)
+                            .transition(.scale.combined(with: .opacity))
+                    }
+                }
+                .animation(Motion.spring, value: engine.sleep != nil)
+                .frame(width: cell.width, height: cell.height)
+                .contentShape(Rectangle())
+        }
+        .accessibilityLabel(t("Звук"))
+        .accessibilityValue(engine.rate == 1 ? "" : "\(String(format: "%g", engine.rate))×")
+    }
+
+    /// Капсула ⟲ ⏮ ▶ ⏭ ⤮: повтор и перемешивание по краям, «Играть» — круг в центре.
     private func transport(_ layout: PlayerControlsLayout) -> some View {
         HStack(spacing: 0) {
-            Button { engine.toggleShuffle() } label: {
-                PlayerToggleIcon(icon: .shuffle, active: engine.shuffle, stateKey: "\(engine.shuffle)",
-                                 size: layout.toggleIcon)
+            Button { engine.cycleRepeat() } label: {
+                PlayerToggleIcon(
+                    icon: RepeatUI.icon(engine.repeatMode),
+                    active: engine.repeatMode != .off,
+                    stateKey: engine.repeatMode.rawValue,
+                    size: layout.toggleIcon
+                )
+                .frame(minWidth: PlayerControlsLayout.toggleHit, minHeight: PlayerControlsLayout.toggleHit)
+                .contentShape(Rectangle())
             }
-            .accessibilityLabel(t("Перемешивание"))
-            .accessibilityValue(RepeatUI.value(of: t(RepeatUI.shuffleKey(engine.shuffle))))
+            .accessibilityLabel(t("Повтор"))
+            .accessibilityValue(RepeatUI.value(of: t(RepeatUI.labelKey(engine.repeatMode))))
             Spacer(minLength: PlayerControlsLayout.minSpacing)
             Button { engine.previous() } label: { skipIcon(.prev, layout) }
             Spacer(minLength: PlayerControlsLayout.minSpacing)
@@ -855,16 +988,14 @@ struct FullPlayerView: View {
             Spacer(minLength: PlayerControlsLayout.minSpacing)
             Button { engine.next() } label: { skipIcon(.next, layout) }
             Spacer(minLength: PlayerControlsLayout.minSpacing)
-            Button { engine.cycleRepeat() } label: {
-                PlayerToggleIcon(
-                    icon: RepeatUI.icon(engine.repeatMode),
-                    active: engine.repeatMode != .off,
-                    stateKey: engine.repeatMode.rawValue,
-                    size: layout.toggleIcon
-                )
+            Button { engine.toggleShuffle() } label: {
+                PlayerToggleIcon(icon: .shuffle, active: engine.shuffle, stateKey: "\(engine.shuffle)",
+                                 size: layout.toggleIcon)
+                    .frame(minWidth: PlayerControlsLayout.toggleHit, minHeight: PlayerControlsLayout.toggleHit)
+                    .contentShape(Rectangle())
             }
-            .accessibilityLabel(t("Повтор"))
-            .accessibilityValue(RepeatUI.value(of: t(RepeatUI.labelKey(engine.repeatMode))))
+            .accessibilityLabel(t("Перемешивание"))
+            .accessibilityValue(RepeatUI.value(of: t(RepeatUI.shuffleKey(engine.shuffle))))
         }
         .padding(.horizontal, layout.capsulePadding)
         .frame(height: layout.rowHeight)
@@ -876,41 +1007,6 @@ struct FullPlayerView: View {
             .frame(width: layout.skipIcon + PlayerControlsLayout.skipPad,
                    height: layout.skipIcon + PlayerControlsLayout.skipPad)
             .contentShape(Rectangle())
-    }
-
-    /// ♥ слева от капсулы, когда открыт текст.
-    private func likeCircle(_ track: Track, side: CGFloat) -> some View {
-        let liked = library.isLiked(track)
-        return Button { withAnimation(Motion.spring) { library.toggleLike(track) } } label: {
-            SonarIcon(.heart, filled: liked, size: 22)
-                .foregroundStyle(liked ? Theme.accent : Theme.text)
-                .scaleEffect(liked ? 1.08 : 1)
-                .frame(width: side, height: side)
-                .background(.ultraThinMaterial, in: Circle())
-        }
-        .accessibilityLabel(t(liked ? "Убрать из Любимых" : "В Любимые"))
-    }
-
-    /// T справа от капсулы, когда открыт текст: подсвечена. Тап — обратно к обложке, зажать — меню
-    /// текста (как зажать сам текст).
-    private func lyricsCircle(side: CGFloat) -> some View {
-        SonarIcon(.letterT, size: 22)
-            .foregroundStyle(Theme.accentInk)
-            .frame(width: side, height: side)
-            .background(Theme.accent, in: Circle())
-            .contentShape(Circle())
-            .scaleEffect(lyricsCirclePressed ? 0.88 : 1)
-            .animation(Motion.spring, value: lyricsCirclePressed)
-            .onTapGesture { Haptics.tap(); showLyrics = false }
-            .onLongPressGesture(minimumDuration: 0.45) {
-                Haptics.hold()
-                touched()
-                showLyricsMenu = true
-            } onPressingChanged: { lyricsCirclePressed = $0 }
-            .accessibilityElement()
-            .accessibilityAddTraits([.isButton, .isSelected])
-            .accessibilityLabel(t("Текст песни"))
-            .accessibilityAction(named: t("Меню текста")) { showLyricsMenu = true }
     }
 
     /// «Играть» в стиле `player.play_button`: круг, квадрат со скруглением или просто значок.
@@ -942,8 +1038,6 @@ struct FullPlayerView: View {
         }
     }
 
-    /// Низ (IOS_COMPACT Э5): слева «Т» — текст песни (тап — текст, зажать — меню текста), справа «Звук» — скорость,
-    /// тон, эффекты и таймер сна. «Где играть», «+», «Скачать» и «Сведение» — в «⋯» сверху.
     /// Строка под названием: звучащая строка синхронного текста (в проигрыше — ближайшая следующая), иначе пусто.
     private func peekText(_ track: Track) -> String {
         guard let lyrics = lyricsStore.lyrics, lyrics.synced, lyricsStore.trackRef == track.ref else { return "" }
@@ -968,62 +1062,6 @@ struct FullPlayerView: View {
             .onTapGesture { Haptics.tap(); showLyrics = true }
             .accessibilityAddTraits(.isButton)
             .accessibilityHint(t("Текст песни"))
-    }
-
-    /// Нижний ряд: «Т» (текст), «Где играть», очередь, «Звук».
-    private var bottomRow: some View {
-        HStack {
-            SonarIcon(.letterT, size: 24)
-                .foregroundStyle(lyricsStore.lyrics != nil && lyricsStore.trackRef == engine.current?.ref
-                    ? Theme.text : Theme.textTertiary)
-                .frame(width: 44, height: 44)
-                .contentShape(Rectangle())
-                .onTapGesture { Haptics.tap(); showLyrics = true }
-                .onLongPressGesture(minimumDuration: 0.45) {
-                    Haptics.hold()
-                    showLyricsMenu = true
-                }
-                .accessibilityElement()
-                .accessibilityAddTraits(.isButton)
-                .accessibilityLabel(t("Текст песни"))
-                .accessibilityAction(named: t("Меню текста")) { showLyricsMenu = true }
-            Spacer()
-            // «Где играть» и очередь — снова на виду (были только в «⋯» и в чипе сверху)
-            Button { showDevices = true } label: {
-                SonarIcon(.speaker, size: 24)
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
-            }
-            .accessibilityLabel(t("Где играть"))
-            Spacer()
-            Button { showQueue = true } label: {
-                SonarIcon(.queue, size: 24)
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
-            }
-            .accessibilityLabel(t("Очередь"))
-            Spacer()
-            Button { showSpeed = true } label: {
-                SonarIcon(.sliders, size: 24)
-                    .foregroundStyle(engine.rate == 1 && engine.sleep == nil ? Theme.text : Theme.accent)
-                    // включён таймер сна — луна в углу
-                    .overlay(alignment: .topTrailing) {
-                        if engine.sleep != nil {
-                            SonarIcon(.moon, filled: true, size: 12)
-                                .foregroundStyle(Theme.accent)
-                                .offset(x: 7, y: -6)
-                                .transition(.scale.combined(with: .opacity))
-                        }
-                    }
-                    .animation(Motion.spring, value: engine.sleep != nil)
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
-            }
-            .accessibilityLabel(t("Звук"))
-            .accessibilityValue(engine.rate == 1 ? "" : "\(String(format: "%g", engine.rate))×")
-        }
-        .foregroundStyle(Theme.text)
-        .buttonStyle(PressableStyle(scale: 0.9))
     }
 
     static func time(_ seconds: Double) -> String {

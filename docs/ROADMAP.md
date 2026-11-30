@@ -750,6 +750,9 @@ SoundCloud — `/resolve`, короткие on.soundcloud.com тоже), ком�
     задача тихого входа, журнал «проверка устройства», плашка «войди заново» только со второго отказа подряд (пачка 30 с —
     `sc_repair.rs` `Strikes` = iPhone `SoundCloudRepair.Strikes`); исполнитель без сервиса — из Любимых и истории
     (`store/artist_saved.rs` = `SavedArtistPage`, порядок менять в обоих). Rust и Swift — только CI.
+  - [x] §3 полноэкранный плеер ✅ сделано 2026-11-30: одна раскладка в обоих режимах — транспорт капсулой `⟲ ⏮ ⏯ ⏭ ⤮`,
+    слева ♥ ＋ ⬇, справа Т и звук (iPhone `ControlsLayout.swift` = ПК `player/controls-layout.ts`, порядок менять в обоих);
+    ♥ у названия убран. iPhone — только CI.
 - [ ] **Вкус из статистики** — `docs/TASTE_AUTO.md` (ПК и iPhone, 2026-11-28).
 - [ ] **Android** — `docs/ANDROID.md` (этапы A0–A9, 2026-11-28).
 

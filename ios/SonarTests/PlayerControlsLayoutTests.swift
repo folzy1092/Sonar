@@ -1,43 +1,55 @@
 import XCTest
 @testable import Sonar
 
-/// Ряд кнопок полного плеера (`Features/Player/ControlsLayout.swift`): с открытым текстом — компактный,
-/// с ♥ слева и T справа, и влезает даже на iPhone SE.
+/// Кнопки полного плеера (`Features/Player/ControlsLayout.swift`, PACK_3 §3): одна раскладка в обоих режимах,
+/// Т всегда справа, всё влезает даже на iPhone SE. Порядок — общий с ПК (`controls-layout.test.ts`).
 final class PlayerControlsLayoutTests: XCTestCase {
-    /// iPhone SE / mini: 375 pt минус поля плеера — 2 × 28 под обложкой (IOS_COMPACT Э5), 2 × 18 в тексте.
+    /// iPhone SE / mini: 375 pt минус поля плеера 2 × 28 — и под обложкой, и в тексте (кнопки не переезжают).
     private let narrowestRow: CGFloat = 375 - 56
-    private let narrowestLyricsRow: CGFloat = 375 - 36
 
     func testLyricsOpenPicksCompactRow() {
         XCTAssertEqual(PlayerControlsLayout.current(lyricsOpen: true), .compact)
         XCTAssertEqual(PlayerControlsLayout.current(lyricsOpen: false), .regular)
     }
 
-    func testOnlyCompactRowHasSideButtons() {
-        XCTAssertTrue(PlayerControlsLayout.compact.hasSideButtons)
-        XCTAssertFalse(PlayerControlsLayout.regular.hasSideButtons)
+    func testOrderMatchesDesktop() {
+        XCTAssertEqual(PlayerControlsLayout.transport.map(\.rawValue), ["repeat", "previous", "play", "next", "shuffle"])
+        XCTAssertEqual(PlayerControlsLayout.trackGroup.map(\.rawValue), ["like", "add", "download"])
+        XCTAssertEqual(PlayerControlsLayout.screenGroup.map(\.rawValue), ["lyrics", "sound"])
     }
 
-    func testCompactRowIsSmaller() {
+    func testEveryButtonHasOnePlace() {
+        let all = PlayerControlsLayout.transport + PlayerControlsLayout.trackGroup + PlayerControlsLayout.screenGroup
+        XCTAssertEqual(Set(all).count, all.count)
+        XCTAssertEqual(Set(all), Set(PlayerControlsLayout.Button.allCases))
+        XCTAssertEqual(PlayerControlsLayout.screenGroup.first, .lyrics, "Т — в правой группе")
+    }
+
+    func testCompactIsSmallerButTheSameShape() {
         let compact = PlayerControlsLayout.compact, regular = PlayerControlsLayout.regular
-        XCTAssertLessThan(compact.rowHeight, regular.rowHeight)
+        XCTAssertEqual(regular.rowHeight, 64)
+        XCTAssertEqual(compact.rowHeight, 52)
         XCTAssertLessThan(compact.playSide, regular.playSide)
-        XCTAssertLessThan(compact.skipIcon, regular.skipIcon)
-        XCTAssertLessThan(compact.toggleIcon, regular.toggleIcon)
-        XCTAssertEqual(regular.playScale, 1)
-        XCTAssertLessThan(compact.playScale, 1)
+        XCTAssertLessThan(compact.playScale, regular.playScale)
+        XCTAssertLessThanOrEqual(compact.groupHeight, regular.groupHeight)
+        XCTAssertLessThan(regular.playSide, regular.rowHeight, "⏯ — круг внутри капсулы")
     }
 
-    func testBothRowsFitNarrowestPhone() {
-        XCTAssertLessThanOrEqual(PlayerControlsLayout.compact.minimumWidth, narrowestLyricsRow)
-        XCTAssertLessThanOrEqual(PlayerControlsLayout.regular.minimumWidth, narrowestRow)
-        XCTAssertEqual(PlayerControlsLayout.regular.skipIcon + PlayerControlsLayout.skipPad, 56, "⏮ ⏭ — 56")
-        XCTAssertEqual(PlayerControlsLayout.regular.toggleIcon + PlayerControlsLayout.togglePad, 44, "⤮ 🔁 — 44")
+    func testBothModesFitNarrowestPhone() {
+        for layout in [PlayerControlsLayout.regular, .compact] {
+            XCTAssertLessThanOrEqual(layout.transportMinimumWidth, narrowestRow)
+            XCTAssertLessThanOrEqual(layout.groupsMinimumWidth, narrowestRow)
+        }
     }
 
-    func testSideButtonsStayTappable() {
+    func testButtonsStayTappable() {
         // Apple HIG: цель касания не меньше 44 pt
-        XCTAssertGreaterThanOrEqual(PlayerControlsLayout.compact.sideButton, 44)
-        XCTAssertGreaterThanOrEqual(PlayerControlsLayout.compact.playSide, 44)
+        for layout in [PlayerControlsLayout.regular, .compact] {
+            XCTAssertGreaterThanOrEqual(layout.groupHeight, 44)
+            XCTAssertGreaterThanOrEqual(layout.playSide, 44)
+            XCTAssertGreaterThanOrEqual(layout.skipIcon + PlayerControlsLayout.skipPad, 44)
+            XCTAssertGreaterThanOrEqual(max(layout.toggleIcon + PlayerControlsLayout.togglePad,
+                                            PlayerControlsLayout.toggleHit), 44)
+        }
     }
 }
