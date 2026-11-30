@@ -25,6 +25,12 @@ struct FriendsScreen: View {
                     Spacer()
                 }
                 SectionTitle(t("Друзья"))
+                NavigationLink {
+                    MessagesScreen().toolbar(.hidden, for: .navigationBar)
+                } label: {
+                    SystemRow(icon: .share, title: t("Сообщения"), chevron: true)
+                }
+                .buttonStyle(PressableStyle(scale: 0.99))
                 if OfflineFlag.isOn {
                     note(t("Друзья живут на сервере: выключи офлайн-режим, чтобы их увидеть."))
                 } else if !store.available {
@@ -185,6 +191,7 @@ struct UserProfileScreen: View {
     @State private var busy = false
     @State private var confirmRemove = false
     @State private var confirmBlock = false
+    @State private var openedThread: String?
 
     var body: some View {
         ScrollView {
@@ -223,6 +230,18 @@ struct UserProfileScreen: View {
                     .buttonStyle(PressableStyle(scale: 0.96))
                     .disabled(button.action == nil || busy)
                 }
+                if relation?.relation == .friend {
+                    Button {
+                        Task {
+                            do { openedThread = try await DMStore.shared.open(username) } catch { router.say(error.localizedDescription) }
+                        }
+                    } label: {
+                        Text(t("Написать")).sonarFont(.body, weight: .semibold)
+                            .padding(.horizontal, Sp.s5).frame(height: Ctl.l)
+                            .foregroundStyle(Theme.text).background(Theme.raised, in: Capsule())
+                    }
+                    .buttonStyle(PressableStyle(scale: 0.96))
+                }
                 if let mutual = relation?.mutual, mutual > 0 {
                     Text(tn(mutual, "{n} общий друг", "{n} общих друга", "{n} общих друзей").replacingOccurrences(of: "{n}", with: "\(mutual)"))
                         .sonarFont(.meta).foregroundStyle(Theme.textSecondary)
@@ -258,6 +277,9 @@ struct UserProfileScreen: View {
             .padding(.bottom, 120)
         }
         .task { await load() }
+        .navigationDestination(isPresented: Binding(get: { openedThread != nil }, set: { if !$0 { openedThread = nil } })) {
+            if let id = openedThread { ThreadScreen(threadID: id).toolbar(.hidden, for: .navigationBar) }
+        }
         .confirmationDialog(t("Убрать @{name} из друзей?", ["name": username]), isPresented: $confirmRemove, titleVisibility: .visible) {
             Button(t("Убрать"), role: .destructive) { Task { await run { try await store.remove(username) } } }
         }

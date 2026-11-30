@@ -23,7 +23,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException
 
-from . import api, builds, config, diag, public_profile, shares
+from . import api, builds, config, diag, live, public_profile, shares
 from .accounts import Accounts
 from .admin import prefs
 from .admin.auth import FACTORY_LOGIN, AdminAuth
@@ -157,6 +157,8 @@ def create_app(con: sqlite3.Connection, settings: Settings, status: Status | Non
     app.state.accounts = accounts or Accounts(con, settings.fernet_key or Fernet.generate_key().decode())
     app.state.bot_username = bot_username
     app.state.on_telegram_linked = None  # бот ставит: «Успешно! Аккаунт привязан» после «Разрешить» в приложении
+    app.state.hub = live.Hub()           # живые события ЛС и комнат (sonar/live.py)
+    app.state.on_dm = None               # бот ставит: «новое сообщение» тем, у кого Sonar закрыт
     app.state.on_friend = None           # бот ставит: заявка в друзья / приняли (bot/handlers.py `friend_notice`)
     app.state.on_report = None           # бот ставит: переслать «Отправить лог» владельцу (logs.LogGroup.report)
     app.state.admin_auth = AdminAuth(con)

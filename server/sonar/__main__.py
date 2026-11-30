@@ -13,7 +13,7 @@ from aiogram.types import BotCommand
 
 from . import config
 from .accounts import Accounts
-from . import bans, builds
+from . import bans, builds, live
 from .bot.handlers import Ctx, announce_part, announce_update, router
 from .bot.moderation import router as moderation_router
 from .bot.publishing import router as publishing_router
@@ -33,21 +33,23 @@ async def serve_web(con, settings, status, ctx) -> None:
     """Админка и API на PORT. Локально — 127.0.0.1; на хостинге deploy/sync.py ставит SONAR_HTTP_HOST=0.0.0.0."""
     import uvicorn
 
-    from .bot.handlers import friend_notice, telegram_linked
+    from .bot.handlers import dm_notice, friend_notice, telegram_linked
     from .web import create_app
     host = os.getenv("SONAR_HTTP_HOST", "127.0.0.1")
     app = create_app(con, settings, status, accounts=ctx.accounts, bot_username=ctx.bot_username,
                      updater=ctx.updater)
     app.state.on_telegram_linked = lambda tg_id, user: telegram_linked(ctx, tg_id, user)
     app.state.on_friend = lambda kind, tg_id, username, display, rid: friend_notice(ctx, kind, tg_id, username, display, rid)
+    app.state.on_dm = lambda tg_id, username, display, msg: dm_notice(ctx, tg_id, username, display, msg)
     logs = getattr(ctx, "logs", None)
     app.state.on_report = logs.report if logs is not None else None
     updater = ctx.updater
     log.info("HTTP: http://%s:%s/admin/", host, settings.port)
     tries = 0
     while True:
+        # ws_max_size: кадр WebSocket больше MSG_MAX uvicorn рвёт сам, а не держит 16 МБ в памяти (live.py)
         server = uvicorn.Server(uvicorn.Config(app, host=host, port=settings.port,
-                                               log_level="warning", proxy_headers=True))
+                                               log_level="warning", proxy_headers=True, ws_max_size=live.MSG_MAX))
         # Сигналы (Ctrl+C) ловит бот; uvicorn свои обработчики не ставит.
         server.capture_signals = contextlib.nullcontext
         updater.api = server

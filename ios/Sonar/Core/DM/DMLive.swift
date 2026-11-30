@@ -1,0 +1,367 @@
+import Foundation
+import Observation
+
+/// Настоящие личные сообщения (этап 6, API.md «Личные сообщения») — как ПК `lib/dm/dm-live.svelte.ts`: треды и ленты
+/// с сервера, отправка с клиентским id (`m_…`, повтор после обрыва не задваивает), правка, удаление, прочтение;
+/// живые события — WebSocket `/api/live`, без него — опрос. Сторож сети (`OfflineGuard`) WebSocket не видит, поэтому
+/// офлайн и выход из аккаунта проверяет сам цикл `run()` (и сразу — по `OfflineMode`): сокет закрывается. Мёртвый TCP
+/// (сменили сеть) ловит `sendPing` раз в 15 с. Список тредов — с последним сообщением каждого; ленту целиком тянем
+/// только у открытого (`openThread`). Сквозного шифрования нет — сервер видит текст.
+
+/// Сообщение в виде сервера.
+struct DMWireMessage: Codable, Sendable {
+    struct Attachment: Codable, Sendable {
+        var kind: String
+        var ref: String?
+        var title: String?
+        var artist: String?
+        var coverURL: String?
+        var id: String?
+        var count: Int?
+        var roomID: String?
+        var host: String?
+
+        enum CodingKeys: String, CodingKey {
+            case kind, ref, title, artist, id, count, host
+            case coverURL = "cover_url"
+            case roomID = "room_id"
+        }
+    }
+
+    var id: String
+    var threadID: String
+    var from: String?
+    var text: String
+    var attachments: [Attachment]
+    var replyTo: String?
+    var sentAt: Int
+    var editedAt: Int?
+    var deleted: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case id, from, text, attachments, deleted
+        case threadID = "thread_id"
+        case replyTo = "reply_to"
+        case sentAt = "sent_at"
+        case editedAt = "edited_at"
+    }
+
+    var model: DMMessage {
+        DMMessage(id: id, threadID: threadID, from: from ?? "", text: text,
+                  attachments: attachments.compactMap(DMWire.attachment), replyTo: replyTo,
+                  sentAt: sentAt, editedAt: editedAt, deleted: deleted)
+    }
+}
+
+enum DMWire {
+    static func attachment(_ a: DMWireMessage.Attachment) -> DMAttachment? {
+        switch a.kind {
+        case "track":
+            guard let ref = a.ref, let title = a.title else { return nil }
+            return .track(ref: ref, title: title, artist: a.artist ?? "", coverURL: a.coverURL)
+        case "playlist":
+            guard let id = a.id, let title = a.title else { return nil }
+            return .playlist(id: id, title: title, count: a.count ?? 0, coverURL: a.coverURL)
+        case "room":
+            guard let room = a.roomID else { return nil }
+            return .room(roomID: room, host: a.host ?? "", title: a.title ?? "")
+        default: return nil
+        }
+    }
+
+    static func wire(_ a: DMAttachment) -> DMWireMessage.Attachment {
+        switch a {
+        case let .track(ref, title, artist, cover):
+            .init(kind: "track", ref: ref, title: title, artist: artist, coverURL: cover)
+        case let .playlist(id, title, count, cover):
+            .init(kind: "playlist", title: title, coverURL: cover, id: id, count: count)
+        case let .room(room, host, title):
+            .init(kind: "room", title: title, roomID: room, host: host)
+        }
+    }
+
+    /// Клиентский id — формат сервера `m_[A-Za-z0-9_-]{6,40}`.
+    static func clientID() -> String {
+        let abc = Array("abcdefghijklmnopqrstuvwxyz0123456789")
+        return "m_" + String((0 ..< 20).map { _ in abc.randomElement()! })
+    }
+
+    /// Тот же id — замена (повтор, правка), новый — в конец. Как ПК `upsert`.
+    static func upsert(_ list: [DMMessage], _ m: DMMessage) -> [DMMessage] {
+        var out = list
+        if let i = out.firstIndex(where: { $0.id == m.id }) { out[i] = m } else { out.append(m) }
+        return out
+    }
+}
+
+@MainActor
+@Observable
+final class DMStore {
+    static let shared = DMStore()
+    static let pollEvery: TimeInterval = 15
+
+    private(set) var threads: [DMThread] = []
+    private(set) var messages: [DMMessage] = []
+    private(set) var names: [String: String] = [:]
+    private(set) var loaded = false
+    /// Непрочитанные по треду с сервера (ленты остальных тредов мы не тянем — локально видно не больше одного).
+    private(set) var serverUnread: [String: Int] = [:]
+    /// Последняя ошибка отправки — экран показывает и сбрасывает.
+    var lastError: String?
+    /// Открытый тред: его лента обновляется вместе со списком.
+    @ObservationIgnored var openThread: String?
+    @ObservationIgnored private var socket: URLSessionWebSocketTask?
+    @ObservationIgnored private var session: URLSession?
+    @ObservationIgnored private var leader: UUID?
+    @ObservationIgnored private var runners = 0
+    @ObservationIgnored private var owner = ""
+
+    private struct ThreadWire: Decodable {
+        var id: String
+        var roomID: String?
+        var peer: FriendMember?
+        var last: DMWireMessage?
+        var unread: Int?
+        var myReadAt: Int
+        var peerReadAt: Int
+        enum CodingKeys: String, CodingKey {
+            case id, peer, last, unread
+            case roomID = "room_id"
+            case myReadAt = "my_read_at"
+            case peerReadAt = "peer_read_at"
+        }
+    }
+
+    private struct ThreadsBody: Decodable { var threads: [ThreadWire] }
+    private struct MessagesBody: Decodable { var messages: [DMWireMessage] }
+    private struct OpenBody: Encodable { var username: String }
+    private struct OpenReply: Decodable { var id: String }
+    private struct SendBody: Encodable {
+        var id: String
+        var text: String
+        var attachments: [DMWireMessage.Attachment]
+        var replyTo: String?
+        enum CodingKeys: String, CodingKey { case id, text, attachments; case replyTo = "reply_to" }
+    }
+    private struct EditBody: Encodable { var text: String }
+    private struct ReadBody: Encodable { var at: Int }
+    private struct ReadReply: Decodable { var at: Int }
+
+    var me: String { AccountStore.shared.user?.username ?? "" }
+
+    private var client: APIClient? {
+        guard !OfflineFlag.isOn, let base = AccountStore.shared.apiBaseURL, let token = AccountStore.shared.sessionToken else { return nil }
+        return APIClient(base: base, token: token)
+    }
+
+    var available: Bool { client != nil }
+
+    private func path(_ id: String) -> String {
+        var allowed = CharacterSet.alphanumerics
+        allowed.insert(charactersIn: "_-")
+        return id.addingPercentEncoding(withAllowedCharacters: allowed) ?? ""
+    }
+
+    /// Другой аккаунт — ленты прошлого не показываем.
+    private func resetIfOtherAccount() {
+        guard owner != me else { return }
+        owner = me
+        threads = []
+        messages = []
+        names = [:]
+        serverUnread = [:]
+        loaded = false
+    }
+
+    func unread(_ th: DMThread) -> Int {
+        max(DMCore.unreadCount(th, messages, me: me), serverUnread[th.id] ?? 0)
+    }
+
+    /// Список тредов (с последним сообщением) и лента открытого — 2 запроса, а не 1 + N.
+    func load() async {
+        resetIfOtherAccount()
+        guard let client, let r = try? await client.send("GET", "dm/threads", as: ThreadsBody.self) else { return }
+        for th in r.threads { if let p = th.peer { names[p.username] = p.displayName.isEmpty ? p.username : p.displayName } }
+        threads = r.threads.map { DMThread(id: $0.id, peer: $0.peer?.username, roomID: $0.roomID, peerReadAt: $0.peerReadAt, myReadAt: $0.myReadAt) }
+        serverUnread = Dictionary(uniqueKeysWithValues: r.threads.map { ($0.id, $0.unread ?? 0) })
+        var all = messages
+        for th in r.threads { if let last = th.last { all = DMWire.upsert(all, last.model) } }
+        messages = all
+        if let open = openThread { await loadThread(open) }
+        loaded = true
+    }
+
+    /// Лента одного треда (последняя страница).
+    func loadThread(_ id: String) async {
+        guard let client, let page = try? await client.send("GET", "dm/threads/\(path(id))/messages", as: MessagesBody.self) else { return }
+        var all = messages
+        for m in page.messages { all = DMWire.upsert(all, m.model) }
+        messages = all
+    }
+
+    func open(_ username: String) async throws -> String {
+        guard let client else { throw APIError(status: 0, code: "signed_out", message: t("Войди в аккаунт Sonar")) }
+        let r = try await client.send("POST", "dm/threads", body: OpenBody(username: FriendsCore.cleanNick(username)), as: OpenReply.self)
+        openThread = r.id
+        await load()
+        return r.id
+    }
+
+    func send(thread: String, text: String, attachments: [DMAttachment], replyTo: String?) async {
+        guard let client else { return }
+        let draft = DMMessage(id: DMWire.clientID(), threadID: thread, from: me, text: text, attachments: attachments,
+                              replyTo: replyTo, sentAt: Int(Date().timeIntervalSince1970 * 1000), editedAt: nil, deleted: false)
+        messages = DMWire.upsert(messages, draft)
+        do {
+            let saved = try await client.send("POST", "dm/threads/\(path(thread))/messages",
+                                              body: SendBody(id: draft.id, text: text, attachments: attachments.map(DMWire.wire), replyTo: replyTo),
+                                              as: DMWireMessage.self)
+            messages = DMWire.upsert(messages, saved.model)
+        } catch {
+            messages.removeAll { $0.id == draft.id }
+            lastError = error.localizedDescription
+        }
+    }
+
+    func edit(_ msg: DMMessage, text: String) async {
+        guard let client else { return }
+        do {
+            let saved = try await client.send("PATCH", "dm/messages/\(path(msg.id))", body: EditBody(text: text), as: DMWireMessage.self)
+            messages = DMWire.upsert(messages, saved.model)
+        } catch {
+            lastError = error.localizedDescription
+        }
+    }
+
+    func delete(_ msg: DMMessage) async {
+        guard let client else { return }
+        do {
+            let saved = try await client.send("DELETE", "dm/messages/\(path(msg.id))", as: DMWireMessage.self)
+            messages = DMWire.upsert(messages, saved.model)
+        } catch {
+            lastError = error.localizedDescription
+        }
+    }
+
+    func read(_ thread: String) async {
+        guard let client else { return }
+        let at = max(Int(Date().timeIntervalSince1970 * 1000), DMCore.timeline(messages, thread: thread).last?.sentAt ?? 0)
+        threads = threads.map { var th = $0; if th.id == thread { th.myReadAt = at }; return th }
+        serverUnread[thread] = 0
+        _ = try? await client.send("POST", "dm/threads/\(path(thread))/read", body: ReadBody(at: at), as: ReadReply.self)
+    }
+
+    // MARK: живые события
+
+    /// Пока открыт любой экран сообщений (список, тред, тред из профиля): сокет `/api/live`, а не вышло — опрос раз
+    /// в 15 с. Экранов может быть несколько (список → тред): цикл ведёт один — «ведущий», остальные ждут; ушёл
+    /// ведущий — его место занимает следующий, ушли все — сокет закрываем.
+    func run() async {
+        let id = UUID()
+        runners += 1
+        defer {
+            runners -= 1
+            if leader == id { leader = nil }
+            if runners == 0 { disconnect() }
+        }
+        await load()
+        while !Task.isCancelled {
+            if leader == nil { leader = id }
+            if leader == id { await tick() }
+            try? await Task.sleep(nanoseconds: UInt64(Self.pollEvery * 1_000_000_000))
+        }
+    }
+
+    /// Вызывает `OfflineMode` при включении офлайна и аккаунт при выходе: «ни байта» — сразу, не через 15 с.
+    func disconnect() {
+        socket?.cancel(with: .goingAway, reason: nil)
+        socket = nil
+    }
+
+    private var shouldConnect: Bool {
+        !OfflineFlag.isOn && AccountStore.shared.sessionToken != nil
+    }
+
+    private func tick() async {
+        guard shouldConnect else {
+            disconnect()
+            return
+        }
+        guard let task = socket, task.state == .running else {
+            socket = nil
+            await load()
+            connect()
+            return
+        }
+        // мёртвый TCP (сменилась сеть) выглядит как `.running` — проверяем пингом
+        task.sendPing { [weak self] error in
+            guard error != nil else { return }
+            Task { @MainActor in
+                guard let self, self.socket === task else { return }
+                task.cancel(with: .goingAway, reason: nil)
+                self.socket = nil
+            }
+        }
+    }
+
+    private func connect() {
+        guard shouldConnect, let base = AccountStore.shared.apiBaseURL, let token = AccountStore.shared.sessionToken,
+              var parts = URLComponents(url: base.appendingPathComponent("live"), resolvingAgainstBaseURL: false) else { return }
+        parts.scheme = parts.scheme == "http" ? "ws" : "wss"
+        guard let url = parts.url else { return }
+        var request = URLRequest(url: url)
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        let session = self.session ?? URLSession(configuration: Net.configuration())
+        self.session = session
+        let task = session.webSocketTask(with: request)
+        socket = task
+        task.resume()
+        receive(task)
+    }
+
+    private func receive(_ task: URLSessionWebSocketTask) {
+        task.receive { [weak self] result in
+            Task { @MainActor in
+                guard let self, self.socket === task else { return }
+                switch result {
+                case let .success(.string(text)):
+                    self.handle(Data(text.utf8))
+                    self.receive(task)
+                case .success:
+                    self.receive(task)
+                case .failure:
+                    self.socket = nil
+                }
+            }
+        }
+    }
+
+    private struct LiveEvent: Decodable {
+        var type: String
+        var message: DMWireMessage?
+        var threadID: String?
+        var user: String?
+        var at: Int?
+        enum CodingKeys: String, CodingKey {
+            case type, message, user, at
+            case threadID = "thread_id"
+        }
+    }
+
+    private func handle(_ data: Data) {
+        guard let ev = try? JSONDecoder().decode(LiveEvent.self, from: data) else { return }
+        switch ev.type {
+        case "dm.message", "dm.edit", "dm.delete":
+            guard let m = ev.message?.model else { return }
+            let known = threads.contains(where: { $0.id == m.threadID })
+            messages = DMWire.upsert(messages, m)
+            if ev.type == "dm.message", m.from != me, openThread != m.threadID { serverUnread[m.threadID, default: 0] += 1 }
+            if !known { Task { await load() } }
+        case "dm.read":
+            guard let id = ev.threadID, ev.user != me, let at = ev.at else { return }
+            threads = threads.map { var th = $0; if th.id == id { th.peerReadAt = max(th.peerReadAt, at) }; return th }
+        default:
+            break
+        }
+    }
+}

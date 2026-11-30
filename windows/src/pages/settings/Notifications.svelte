@@ -43,6 +43,15 @@
   />
 </Group>
 
+<Group title={t('Сообщения')}>
+  <Switch
+    title={t('Сообщения в Telegram, когда Sonar закрыт')}
+    hint={t('Бот пришлёт начало сообщения друга. Выключи — останутся только сообщения в самом Sonar.')}
+    on={settings.get('notify.messages')}
+    onchange={(v) => settings.set('notify.messages', v)}
+  />
+</Group>
+
 <div class="chips" role="radiogroup" aria-label={t('Уведомления')} use:indicator={{ key: filter, kind: 'pill' }}>
   {#each FILTERS as f (f.id)}
     <button class:on={filter === f.id} role="radio" aria-checked={filter === f.id} onclick={() => (filter = f.id)}>

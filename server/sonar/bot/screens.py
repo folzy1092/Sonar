@@ -866,3 +866,34 @@ def friend_answered(accepted: bool, username: str | None) -> Screen:
 
 def friend_gone() -> Screen:
     return Screen(html="Этой заявки уже нет — её отозвали или ты уже ответил в приложении.")
+
+
+# ---- личные сообщения (sonar/dm.py): пуш тому, у кого Sonar закрыт ----
+
+def dm_message(username: str, display: str, msg: dict) -> Screen:
+    """«Новое сообщение»: кто и начало текста (или что приложено); пожаловаться и заблокировать — прямо здесь."""
+    text = (msg.get("text") or "").strip()
+    atts = msg.get("attachments") or []
+    if not text and atts:
+        a = atts[0]
+        text = {"track": "🎵 трек", "playlist": "плейлист", "room": "приглашение в комнату"}.get(a.get("kind"), "вложение")
+        if a.get("title"):
+            text += f": {a['title']}"
+    preview = text if len(text) <= 300 else text[:300] + "…"
+    html = (f"{e('users')} <b>{h(display or username)}</b> (@{h(username)}) пишет тебе в Sonar\n"
+            + quote(h(preview) or "…"))
+    return Screen(html=html, kb=[[Btn("Пожаловаться", None, f"dm:rep:{msg.get('id', '')}"),
+                                  Btn("Заблокировать", None, f"dm:blk:{msg.get('id', '')}", style="danger")]])
+
+
+def dm_reported() -> Screen:
+    return Screen(html=f"{e('ok')} Жалоба отправлена. Спасибо — посмотрим.")
+
+
+def dm_blocked(username: str) -> Screen:
+    return Screen(html=f"{e('ok')} Готово: @{h(username)} больше не сможет писать тебе и звать в друзья.")
+
+
+def dm_report_card(reporter: str, author: str, text: str) -> str:
+    return (f"⚠️ <b>Жалоба на сообщение</b>\nОт @{h(reporter)} на @{h(author)}\n"
+            + quote(h(text[:1500]) or "(без текста)"))

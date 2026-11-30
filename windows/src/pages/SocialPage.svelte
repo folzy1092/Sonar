@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from 'svelte'
   // «Вместе» — комнаты совместного прослушивания и личные сообщения (docs/ROOMS.md, docs/DM.md).
   // До сервера это предпросмотр: друзья выдуманы (pages/social/social-demo.ts), всё живёт в памяти страницы
   // и никуда не уходит. Правила настоящие — комнату двигает lib/rooms/room-core, чат — lib/dm/dm-core,
@@ -16,6 +17,7 @@
   import type { DMMessage } from '../lib/dm/dm-core'
   import { demoChat, demoMembers, demoRoom, FRIEND, FRIEND2, type DemoChat } from './social/social-demo'
   import { router } from '../app/router.svelte'
+  import { dmLive } from '../lib/dm/dm-live.svelte'
 
   type Tab = 'room' | 'chat'
   let tab = $state<Tab>(router.param === 'chat' ? 'chat' : 'room')
@@ -91,6 +93,17 @@
     chat = { ...chat, threads: chat.threads.map((th) => (th.id === threadId ? { ...th, my_read_at: now } : th)) }
   }
 
+  $effect(() => {
+    if (!dmLive.usable) return
+    void dmLive.start()
+    return () => dmLive.stop()
+  })
+  // выбрали другой тред — его ленту целиком (остальные держим последним сообщением)
+  $effect(() => {
+    const id = dmLive.active
+    if (id && dmLive.usable) untrack(() => void dmLive.loadThread(id))
+  })
+
   const viewers = $derived([
     { id: me.username, label: t('вместе::Я') },
     { id: FRIEND, label: t('Друг') },
@@ -136,6 +149,26 @@
       {/key}
     {:else}
       <EmptyState icon="heart" title={t('Нужны Любимые')} text={t('Поставь лайк паре треков — на них соберётся демо-комната.')} />
+    {/if}
+  {:else if dmLive.usable}
+    <!-- настоящие сообщения с сервера (этап 6); комнаты пока — предпросмотр -->
+    {#if !dmLive.loaded}
+      <p class="loading">{t('Загружаю…')}</p>
+    {:else if !dmLive.threads.length}
+      <EmptyState icon="group" title={t('Сообщений пока нет')} text={t('Открой профиль друга и нажми «Написать» — там же можно кинуть трек.')} />
+    {:else}
+      <ChatView
+        chat={{ threads: dmLive.threads, messages: dmLive.messages }}
+        me={dmLive.me}
+        names={dmLive.names}
+        {byRef}
+        bind:active={dmLive.active}
+        onsend={(m) => dmLive.send(m)}
+        onreplace={(m) => dmLive.replace(m)}
+        onread={(id) => dmLive.read(id)}
+        onopenroom={() => (tab = 'room')}
+      />
+      <p class="e2e">{t('Сообщения не защищены сквозным шифрованием: сервер видит текст и хранит его 30 дней.')}</p>
     {/if}
   {:else if chat}
     <ChatView {chat} me={me.username} {names} {byRef} onsend={send} onreplace={replace} onread={read} onopenroom={() => (tab = 'room')} />
@@ -254,5 +287,10 @@
   }
   .loading {
     color: var(--text-3);
+  }
+  .e2e {
+    margin: 0;
+    color: var(--text-3);
+    font-size: calc(var(--fs-meta) * var(--fs, 1));
   }
 </style>

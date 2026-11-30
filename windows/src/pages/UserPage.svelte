@@ -14,6 +14,7 @@
   import { router } from '../app/router.svelte'
   import { offline } from '../lib/offline.svelte'
   import { confirm } from '../lib/confirm.svelte'
+  import { dmLive } from '../lib/dm/dm-live.svelte'
   import { t, tn } from '../lib/i18n.svelte'
 
   const username = $derived(router.param ?? '')
@@ -71,6 +72,16 @@
     }
   }
 
+  /** Личный тред с другом и сразу «Вместе → Сообщения». */
+  async function write() {
+    try {
+      await dmLive.open(username)
+      router.go('social', 'chat')
+    } catch (e) {
+      toast.show(errorText(e))
+    }
+  }
+
   async function block() {
     if (busy) return
     const ok = await confirm.ask({
@@ -98,6 +109,9 @@
         <button class="pill" class:primary={button.primary} disabled={!button.action || busy} onclick={press}>
           <Icon name={relation?.relation === 'friend' ? 'check' : 'user'} size={16} />{t(button.label)}
         </button>
+      {/if}
+      {#if relation?.relation === 'friend'}
+        <button class="pill" onclick={write}><Icon name="share" size={16} />{t('Написать')}</button>
       {/if}
       {#if relation?.mutual}
         <span class="mutual">{tn(relation.mutual, ['{n} общий друг', '{n} общих друга', '{n} общих друзей']).replace('{n}', String(relation.mutual))}</span>

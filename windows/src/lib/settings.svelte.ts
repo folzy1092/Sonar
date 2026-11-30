@@ -311,6 +311,8 @@ export const DEFAULTS = {
   'system.tray': true,
   /** Новинки исполнителей: колокольчик справа сверху и тост «У … вышел …» (lib/new-releases.svelte.ts). */
   'notify.releases': true,
+  /** Новое личное сообщение, когда Sonar закрыт, — пуш ботом в Telegram (сервер читает из синка, api/dm.py). */
+  'notify.messages': true,
   /** Память колокольчика «Новинки»: что уже открывали и о чём уже был тост (ссылки релизов, остаются на устройстве). */
   'notify.releases_seen': [] as string[],
   'notify.releases_toasted': [] as string[],

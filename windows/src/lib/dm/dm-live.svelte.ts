@@ -1,0 +1,218 @@
+// Настоящие личные сообщения (этап 6, docs/DM.md, API.md «Личные сообщения»): треды и ленты с сервера, отправка с
+// клиентским id (повтор после обрыва не задваивает), правка, удаление, прочтение. Новые события — из живого соединения
+// Rust (`live.rs` → событие `live-event`), подписка держится всё время работы Sonar (`listenGlobal` из App): входящее
+// вне открытого чата — тост и счётчик `unread`. Нет соединения — опрос раз в `POLL_MS`, пока открыт экран «Вместе»;
+// тянем список тредов (с последним сообщением) и ленту только открытого треда.
+// Правила черновика и правки — `dm-core.ts` (те же проверит сервер). Без сквозного шифрования — сервер видит текст.
+import { listen, type UnlistenFn } from '@tauri-apps/api/event'
+import { invoke } from '@tauri-apps/api/core'
+import { serverApi, nick } from '../server-api'
+import { isTauri } from '../tauri'
+import { account } from '../account.svelte'
+import { offline } from '../offline.svelte'
+import { toast } from '../toast.svelte'
+import { errorText } from '../api'
+import { t } from '../i18n.svelte'
+import type { Member } from '../friends-core'
+import { timeline, type DMMessage, type DMThread } from './dm-core'
+
+export const POLL_MS = 15_000
+
+interface ServerThread {
+  id: string
+  room_id: string | null
+  peer: Member | null
+  last: DMMessage | null
+  unread: number
+  my_read_at: number
+  peer_read_at: number
+}
+
+/** Клиентский id сообщения — тот же формат, что принимает сервер (`m_…`). */
+export function clientId(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(12))
+  return 'm_' + [...bytes].map((b) => b.toString(36).padStart(2, '0')).join('').slice(0, 20)
+}
+
+/** Сообщение в ленту: тот же id — заменить (сервер прислал заново или правку), иначе добавить. */
+export function upsert(list: readonly DMMessage[], m: DMMessage): DMMessage[] {
+  const i = list.findIndex((x) => x.id === m.id)
+  if (i < 0) return [...list, m]
+  const next = [...list]
+  next[i] = m
+  return next
+}
+
+/** Новое входящее для тоста: от кого и начало текста (или что приложено). */
+export function noticeText(m: DMMessage, name: string, labels: { track: string; other: string }): string {
+  const text = m.text.trim() || (m.attachments[0]?.kind === 'track' ? labels.track : labels.other)
+  return `${name}: ${text.length > 80 ? text.slice(0, 80) + '…' : text}`
+}
+
+class DMLive {
+  threads = $state<DMThread[]>([])
+  messages = $state<DMMessage[]>([])
+  names = $state(new Map<string, string>())
+  loaded = $state(false)
+  /** Открытый тред: его ленту тянем целиком, остальные — последним сообщением из списка тредов. */
+  active = $state('')
+  /** Непрочитанные по всем тредам (с сервера + живые) — счётчик и тосты вне экрана «Вместе». */
+  unread = $state(0)
+  private perThread = new Map<string, number>()
+  private viewing = false
+  private gen = 0
+  private owner = ''
+  private globalOff: UnlistenFn | null = null
+  private timer: ReturnType<typeof setInterval> | null = null
+
+  get usable(): boolean {
+    return isTauri && account.signedIn && !offline.on
+  }
+
+  get me(): string {
+    return account.user?.username ?? ''
+  }
+
+  private resetIfOtherAccount() {
+    if (this.owner === this.me) return
+    this.owner = this.me
+    this.threads = []
+    this.messages = []
+    this.names = new Map()
+    this.active = ''
+    this.unread = 0
+    this.perThread = new Map()
+    this.loaded = false
+  }
+
+  /** Список тредов (с последним сообщением каждого) и лента открытого — 2 запроса, а не 1 + N. */
+  async load() {
+    if (!this.usable) return
+    this.resetIfOtherAccount()
+    const r = await serverApi<{ threads: ServerThread[] }>('GET', 'dm/threads').catch(() => null)
+    if (!r) return
+    const names = new Map(this.names)
+    this.threads = r.threads.map((th) => {
+      if (th.peer) names.set(th.peer.username, th.peer.display_name || th.peer.username)
+      return { id: th.id, peer: th.peer?.username ?? null, room_id: th.room_id, my_read_at: th.my_read_at, peer_read_at: th.peer_read_at }
+    })
+    this.names = names
+    this.perThread = new Map(r.threads.map((th) => [th.id, th.unread || 0]))
+    this.unread = r.threads.reduce((n, th) => n + (th.unread || 0), 0)
+    let all = this.messages
+    for (const th of r.threads) if (th.last) all = upsert(all, th.last)
+    this.messages = all
+    if (!this.active || !this.threads.some((th) => th.id === this.active)) this.active = this.threads[0]?.id ?? ''
+    if (this.active) await this.loadThread(this.active)
+    this.loaded = true
+  }
+
+  /** Лента одного треда (последняя страница). */
+  async loadThread(id: string) {
+    if (!this.usable || !id) return
+    const page = await serverApi<{ messages: DMMessage[] }>('GET', `dm/threads/${encodeURIComponent(id)}/messages`).catch(() => null)
+    if (!page) return
+    let all = this.messages
+    for (const m of page.messages) all = upsert(all, m)
+    this.messages = all
+  }
+
+  /** Живые события — всегда, пока Sonar запущен и вошли (вызывает App): ЛС вне экрана «Вместе» не теряются. */
+  async listenGlobal() {
+    if (!isTauri || this.globalOff) return
+    this.globalOff = await listen<Record<string, unknown>>('live-event', (e) => this.onLive(e.payload))
+    if (this.usable) void this.load()
+  }
+
+  /** Экран «Вместе» открыт: запасной опрос, пока нет живого соединения. */
+  async start() {
+    const gen = ++this.gen
+    this.viewing = true
+    await this.load()
+    if (gen !== this.gen) return // успели уйти со страницы, пока шла загрузка
+    this.timer ??= setInterval(async () => {
+      const live = await invoke<boolean>('live_connected').catch(() => false)
+      if (!live) void this.load()
+    }, POLL_MS)
+  }
+
+  stop() {
+    this.gen++
+    this.viewing = false
+    if (this.timer) clearInterval(this.timer)
+    this.timer = null
+  }
+
+  private onLive(ev: Record<string, unknown>) {
+    if (!this.usable) return
+    this.resetIfOtherAccount()
+    const type = ev.type
+    if ((type === 'dm.message' || type === 'dm.edit' || type === 'dm.delete') && ev.message) {
+      const m = ev.message as DMMessage
+      const known = this.threads.some((th) => th.id === m.thread_id)
+      this.messages = upsert(this.messages, m)
+      if (type === 'dm.message' && m.from !== this.me) {
+        const seen = this.viewing && this.active === m.thread_id
+        if (!seen) {
+          this.unread += 1
+          this.perThread.set(m.thread_id, (this.perThread.get(m.thread_id) ?? 0) + 1)
+          toast.show(noticeText(m, this.names.get(m.from) ?? m.from, { track: '🎵 ' + t('Трек'), other: t('Вложение') }), 4000)
+        }
+      }
+      if (!known) void this.load()
+    } else if (type === 'dm.read' && typeof ev.thread_id === 'string' && ev.user !== this.me) {
+      const at = Number(ev.at) || 0
+      this.threads = this.threads.map((th) => (th.id === ev.thread_id ? { ...th, peer_read_at: Math.max(th.peer_read_at, at) } : th))
+    }
+  }
+
+  /** Личный тред с другом: есть — тот же, нет — новый. → id. */
+  async open(username: string): Promise<string> {
+    const r = await serverApi<{ id: string }>('POST', 'dm/threads', { username: nick(username) })
+    this.active = r.id
+    await this.load()
+    return r.id
+  }
+
+  async send(draft: DMMessage) {
+    const m = { ...draft, id: draft.id.startsWith('m_') ? draft.id : clientId() }
+    this.messages = upsert(this.messages, m)
+    try {
+      const saved = await serverApi<DMMessage>('POST', `dm/threads/${encodeURIComponent(m.thread_id)}/messages`, {
+        id: m.id,
+        text: m.text,
+        attachments: m.attachments,
+        reply_to: m.reply_to,
+      })
+      this.messages = upsert(this.messages, saved)
+    } catch (e) {
+      this.messages = this.messages.filter((x) => x.id !== m.id)
+      toast.show(errorText(e))
+    }
+  }
+
+  async replace(m: DMMessage) {
+    const before = this.messages.find((x) => x.id === m.id)
+    this.messages = upsert(this.messages, m)
+    try {
+      const saved = m.deleted
+        ? await serverApi<DMMessage>('DELETE', `dm/messages/${encodeURIComponent(m.id)}`)
+        : await serverApi<DMMessage>('PATCH', `dm/messages/${encodeURIComponent(m.id)}`, { text: m.text })
+      this.messages = upsert(this.messages, saved)
+    } catch (e) {
+      if (before) this.messages = upsert(this.messages, before)
+      toast.show(errorText(e))
+    }
+  }
+
+  async read(threadId: string) {
+    const last = timeline(this.messages, threadId).at(-1)
+    const at = Math.max(Date.now(), last?.sent_at ?? 0)
+    this.unread = Math.max(0, this.unread - (this.perThread.get(threadId) ?? 0))
+    this.perThread.set(threadId, 0)
+    this.threads = this.threads.map((th) => (th.id === threadId ? { ...th, my_read_at: at } : th))
+    await serverApi('POST', `dm/threads/${encodeURIComponent(threadId)}/read`, { at }).catch(() => null)
+  }
+}
+
+export const dmLive = new DMLive()

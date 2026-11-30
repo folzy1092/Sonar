@@ -38,6 +38,7 @@ pub fn switch(app: &AppHandle, on: bool) {
     crate::downloads::pump(app);
   }
   crate::tray::set_offline_checked(on);
+  crate::live::wake(); // «ни байта»: живое соединение закрывается сразу, а не на следующем пинге
   if let Err(e) = app.emit(EVENT, on) {
     eprintln!("офлайн: событие {EVENT} не ушло — {e}");
   }

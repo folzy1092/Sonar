@@ -538,6 +538,12 @@ Last.fm убран из ПК и iPhone 2026-11-18 (`docs/LASTFM_EXIT.md`): кл�
 `system.autostart` (true), `system.tray` (true), `system.power_saving`
 (`off` / `minimized` / `background`, по умолч. `background`).
 
+### Сообщения в Telegram — `notify.messages` (ПК и iPhone, синк)
+
+`notify.messages` (true) — новое личное сообщение, когда Sonar закрыт (нет живого соединения `WS /api/live`): бот присылает
+начало текста с кнопками «Пожаловаться» / «Заблокировать». Выключено — только в самом Sonar. Сервер читает значение из синка
+(`api/dm.py`). ПК — Аккаунт → Уведомления, iPhone — Система → Общее → Уведомления.
+
 ### Новинки исполнителей — `notify.releases*` (только ПК)
 
 `notify.releases` (true) — колокольчик «Новинки» и тост «У … вышел …». `notify.releases_seen` / `notify.releases_toasted`

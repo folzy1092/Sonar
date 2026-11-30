@@ -544,7 +544,7 @@ missing, truncated}`.
 |---|---|---|
 | GET | `/dm/threads` | → `{threads: [{id, room_id, peer: Member \| null, last: Message \| null, unread, my_read_at, peer_read_at}]}` (свежие сверху) |
 | POST | `/dm/threads` | `{username}` → `{id}` — личный тред с другом (есть — тот же); не друг / закрыл — `403 not_allowed` |
-| GET | `/dm/threads/{id}/messages?before=&limit=` | → `{messages: [Message]}` (старые первыми, до 50) |
+| GET | `/dm/threads/{id}/messages?before=&before_id=&limit=` | → `{messages: [Message]}` (старые первыми, до 50); курсор — `sent_at` и `id` первого сообщения прошлой страницы |
 | POST | `/dm/threads/{id}/messages` | `{id?, text, attachments, reply_to}` → `201 Message`; тот же клиентский `id` (`m_[A-Za-z0-9_-]{6,40}`) повторно — `200` и то же сообщение |
 | PATCH | `/dm/messages/{id}` | `{text}` → `Message` — только своё, не удалённое, до 48 ч (`409 too_old`) |
 | DELETE | `/dm/messages/{id}` | → `Message` с `deleted: true`, текст и вложения стёрты |
@@ -553,17 +553,23 @@ missing, truncated}`.
 `Message` = `{id, thread_id, from, text, attachments, reply_to, sent_at, edited_at, deleted}`, вложения — до 4:
 `track {ref, title, artist, cover_url}` · `playlist {id, title, count, cover_url}` · `room {room_id, host, title}`. Текст —
 до 2000 символов (кодовых точек), пустое без вложений — `400 empty`. Пуш: у кого Sonar закрыт (нет живого соединения) —
-сообщение ботом `@SonarMusicApp` не чаще раза в 10 минут на тред, с кнопками «Пожаловаться» (уходит в группу поддержки) и
-«Заблокировать».
+сообщение ботом `@SonarMusicApp` не чаще раза в 10 минут на тред (выключается настройкой `notify.messages`, сервер читает её
+из синка), с кнопками «Пожаловаться» (уходит в группу поддержки) и «Заблокировать» (по id сообщения: блокируется его
+автор, даже если сменил ник). Правка старого сообщения проходит те же проверки, что отправка: заблокировали или убрали из
+друзей — `403 not_allowed`.
 
 ### Живые события — `WS /api/live` (2026-11-30, `server/sonar/live.py`)
 
 Одно соединение на устройство — общее для ЛС и комнат. Сессия — заголовком `Authorization: Bearer` (или первым сообщением
-`{"type": "auth", "token"}`); нет — закрытие `4401`, больше 5 соединений на аккаунт — `4429`. Сервер шлёт `hello {server_ts}`,
-потом события: `dm.message` / `dm.edit` / `dm.delete` `{message}`, `dm.read {thread_id, user, at}`. Клиент шлёт
-`ping {t0}` → `pong {t0, server_ts}` (часы комнат). Сообщение клиента — до 8 КБ, не чаще 20 в секунду. Клиенты: ПК —
-`src-tauri/src/live.rs` (событие `live-event` во фронт, `lib/dm/dm-live.svelte.ts`), iPhone — `Core/DM/DMLive.swift`; нет
-соединения — опрос раз в 15 с.
+`{"type": "auth", "token"}`); нет — закрытие `4401`, больше 5 соединений на аккаунт или 300 всего (вместе с ещё не
+вошедшими) — `4429`. Сервер шлёт `hello {server_ts}`, потом события: `dm.message` / `dm.edit` / `dm.delete` `{message}`,
+`dm.read {thread_id, user, at}`. Клиент шлёт `ping {t0}` → `pong {t0, server_ts}` (часы комнат) раз в 15–25 с. Сессия
+сверяется на каждом `ping` и раз в минуту: отозвали («выйти со всех устройств») или бан — `4401`. Кадр клиента — только
+текст (бинарный — `1003`), до 8 КБ (больше uvicorn не примет: `ws_max_size`), не чаще 20 в секунду (`1008`). Клиенты:
+4401 — не переподключаться с той же сессией, 4429 / 1008 / 1003 — пауза растёт (2…60 с); два интервала пинга без
+ответа — соединение мёртвое, переподключиться. ПК — `src-tauri/src/live.rs` (событие `live-event` во фронт, подписка
+всё время работы — тост и счётчик непрочитанных, `lib/dm/dm-live.svelte.ts`), iPhone — `Core/DM/DMLive.swift`; офлайн и
+выход закрывают соединение сразу; нет соединения — опрос раз в 15 с (список тредов + лента открытого).
 
 ### Комнаты (черновик — `docs/ROOMS.md` §3)
 
