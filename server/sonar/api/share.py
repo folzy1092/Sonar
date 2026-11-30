@@ -8,7 +8,9 @@ from fastapi import APIRouter, Depends, Request, Response
 
 from .. import list_shares, shares
 from ..events import Device
-from .deps import device
+from ..sessions import Session
+from .deps import client_ip, device, session
+from .public import viewer
 from .errors import ApiError
 
 router = APIRouter()
@@ -56,8 +58,22 @@ async def share_list_get(code: str, request: Request, response: Response):
     data = list_shares.get(request.app.state.con, code)
     if data is None:
         raise ApiError(404, "not_found", "Такой ссылки нет")
-    response.headers["Cache-Control"] = "public, max-age=300"
+    # открытие для «Вместе»: вошедший — по пользователю, гость — по IP; раз в сутки на пару, владелец не считается
+    con = request.app.state.con
+    who = viewer(request)
+    list_shares.record_open(con, code, f"u:{who}" if who else f"ip:{client_ip(request)}")
+    # private: общий кэш прокси не должен съедать открытия (и со входом ответ засчитывается этому пользователю)
+    response.headers["Cache-Control"] = "private, max-age=300"
     return {"v": shares.VERSION, **data}
+
+
+@router.post("/share/p/{code}/saved")
+async def share_list_saved(code: str, request: Request, s: Session = Depends(session)):
+    """Клиент говорит, что пользователь сохранил снимок к себе: раз на пользователя, свой снимок не считается."""
+    counted = list_shares.record_save(request.app.state.con, code, s.user_id)
+    if counted is None:
+        raise ApiError(404, "not_found", "Такой ссылки нет")
+    return {"ok": True, "counted": counted}
 
 
 @router.get("/share/{code}")

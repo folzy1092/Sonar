@@ -78,7 +78,7 @@ def _play(con, uid, ref, at):
     con.execute("INSERT INTO plays (user_id, ref, artist, played_at, listened_ms) VALUES (?, ?, 'A', ?, 1)", (uid, ref, at))
 
 
-def test_charts_columns_need_two_listeners(client, con):
+def test_charts_columns_one_listener_is_enough(client, con):
     pc = reg(client, "mira", "pc")
     a, b, c = _users(con, 3)
     con.execute("INSERT INTO tracks (ref, title, artist) VALUES ('sc:1', 'zombie', 'A'), ('sc:2', 'old', 'B'), ('sc:3', 'solo', 'C')")
@@ -89,13 +89,14 @@ def test_charts_columns_need_two_listeners(client, con):
     _play(con, a, "sc:2", now)
     _play(con, b, "sc:2", now - 5)
     for i in range(5):
-        _play(con, c, "sc:3", now - i)          # один слушатель — в чарты не попадает
+        _play(con, c, "sc:3", now - i)          # один слушатель — порог 1, в чарты попадает
     _play(con, a, "ext:aa", now)
     got = client.get("/api/charts", headers=h(pc)).json()
-    assert [t["ref"] for t in got["week"]] == ["sc:1", "sc:2"]
+    assert [t["ref"] for t in got["week"]] == ["sc:1", "sc:2", "sc:3"]
     assert got["week"][0]["listeners"] == 2 and got["week"][0]["plays"] == 4
-    assert [t["ref"] for t in got["rising"]] == ["sc:1"]
-    assert [t["ref"] for t in got["fresh"]] == ["sc:1"]                     # sc:2 играл и 10 дней назад
+    assert got["week"][2]["listeners"] == 1
+    assert [t["ref"] for t in got["rising"]] == ["sc:3", "sc:1"]            # sc:2 — всего 2 прослушивания за неделю
+    assert [t["ref"] for t in got["fresh"]] == ["sc:1", "sc:3"]             # sc:2 играл и 10 дней назад
     assert client.get("/api/charts").status_code == 401
 
 
@@ -107,7 +108,11 @@ def test_charts_skip_closed_stats_and_banned(con):
         _play(con, uid, "sc:1", now)
     con.execute("INSERT INTO sync_rows (user_id, type, key, value_json, rev, client_ts) VALUES (?, 'setting', 'privacy.stats', '\"nobody\"', 1, 0)", (b,))
     con.execute("UPDATE users SET banned = 1 WHERE id = ?", (c,))
-    assert charts.build(con)["week"] == []                                   # остался один открытый слушатель
+    only = charts.build(con)["week"]                                         # остался один открытый слушатель — порог 1
+    assert len(only) == 1 and only[0]["listeners"] == 1
+    con.execute("UPDATE users SET banned = 1 WHERE id = ?", (a,))
+    assert charts.build(con)["week"] == []                                   # забанены / закрыты все
+    con.execute("UPDATE users SET banned = 0 WHERE id = ?", (a,))
     con.execute("DELETE FROM sync_rows")
     assert charts.build(con)["week"][0]["listeners"] == 2
 

@@ -312,6 +312,22 @@ CREATE TABLE IF NOT EXISTS list_shares (
   UNIQUE (user_id, snap_key)
 );
 CREATE INDEX IF NOT EXISTS list_shares_user_at ON list_shares(user_id, created_at);
+-- «Вместе» (community.py): кто открывал снимок — раз в сутки на пару (код, кто, день); who = u:<id> или ip:<адрес>
+CREATE TABLE IF NOT EXISTS list_share_opens (
+  code        TEXT NOT NULL REFERENCES list_shares(code) ON DELETE CASCADE,
+  who         TEXT NOT NULL,
+  day         INTEGER NOT NULL,               -- дни с 1970-01-01 (UTC)
+  PRIMARY KEY (code, who, day)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS list_share_opens_day ON list_share_opens(day);
+-- «Сохранить к себе»: раз на пользователя (POST /share/p/<код>/saved)
+CREATE TABLE IF NOT EXISTS list_share_saves (
+  code        TEXT NOT NULL REFERENCES list_shares(code) ON DELETE CASCADE,
+  user_id     TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  at          INTEGER NOT NULL,
+  PRIMARY KEY (code, user_id)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS list_share_saves_at ON list_share_saves(at);
 -- Вебхуки пользователя (webhooks.py, PACK_2 §8): не больше 3 на человека, 20 неудач подряд — enabled = 0.
 CREATE TABLE IF NOT EXISTS webhooks (
   id          TEXT PRIMARY KEY,
@@ -459,6 +475,9 @@ COLUMNS = [
     # «Сборки» (ADMIN.md §2): кому видна (JSON-список id, NULL — всем) и ниже какой версии обновление обязательное
     ("builds", "audience_json", "TEXT"),
     ("builds", "minimum", "TEXT"),
+    # «Вместе»: счётчики снимков плейлистов за всё время (list_shares.record_open / record_save)
+    ("list_shares", "opens", "INTEGER NOT NULL DEFAULT 0"),
+    ("list_shares", "saves", "INTEGER NOT NULL DEFAULT 0"),
 ]
 
 
