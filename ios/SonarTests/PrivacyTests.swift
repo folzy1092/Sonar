@@ -64,7 +64,7 @@ final class PrivacyTests: XCTestCase {
 
     func testRowsMatchPcOrder() {
         XCTAssertEqual(PrivacyKey.rows.map(\.key),
-                       ["privacy.playlists", "privacy.likes", "privacy.now_playing", "privacy.stats"])
+                       ["privacy.playlists", "privacy.likes", "privacy.now_playing", "privacy.stats", "privacy.friends"])
     }
 
     func testScreenStringsTranslated() {
