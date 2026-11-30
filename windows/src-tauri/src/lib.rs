@@ -390,6 +390,7 @@ pub fn run() {
       commands::home_releases,
       commands::release_feed,
       commands::taste_sources,
+      account::account_api,
       commands::daypart_mix,
       commands::stats,
       commands::recap,

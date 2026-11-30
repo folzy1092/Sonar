@@ -20,6 +20,11 @@
     { key: 'privacy.likes', title: 'Любимые', hint: 'Треки с лайком' },
     { key: 'privacy.now_playing', title: 'Что играет сейчас', hint: 'Трек, который звучит сейчас, а на паузе — последний' },
     { key: 'privacy.stats', title: 'Статистика', hint: 'Прослушивания, часы и любимые артисты' },
+    { key: 'privacy.friends', title: 'Друзья', hint: 'Список друзей и сколько их' },
+  ] as const
+  const presence = [
+    { key: 'privacy.online', title: 'В сети', hint: 'Онлайн ли я и когда был в Sonar' },
+    { key: 'privacy.device', title: 'Устройство', hint: 'С компьютера или телефона играю' },
   ] as const
   const social = [
     // писать — только друзьям (антиспам, ROADMAP «Личные сообщения»): «Все» здесь нет
@@ -35,7 +40,7 @@
   }
 </script>
 
-<Group title={t('Друзья')} hint={t('Друзья и заявки заработают вместе с сервером')}>
+<Group title={t('Друзья')} hint={t('Кто может звать в друзья, что видят друзья в «Сейчас слушают друзья»')}>
   <Choice
     title={t('Кто может добавить в друзья')}
     hint={t('Остальные не смогут отправить заявку')}
@@ -47,9 +52,27 @@
     ]}
     onchange={(v) => settings.set('privacy.friend_requests', v)}
   />
+  {#each presence as r (r.key)}
+    <!-- видят только друзья (`/friends/now` отдаётся друзьям), поэтому «Все» = «Друзья» — его нет -->
+    <Choice
+      title={t(r.title)}
+      hint={t(r.hint)}
+      value={audienceOf(settings.get(r.key)) === 'nobody' ? 'nobody' : 'friends'}
+      options={audiences.filter((a) => a.id !== 'everyone')}
+      onchange={(v) => settings.set(r.key, v)}
+    />
+  {/each}
+  <Choice
+    title={t('Кто может кинуть трек в очередь')}
+    hint={t('В комнате и из сообщений')}
+    value={settings.get('privacy.queue_add') === 'nobody' ? 'nobody' : 'friends'}
+    options={audiences.filter((a) => a.id !== 'everyone')}
+    onchange={(v) => settings.set('privacy.queue_add', v)}
+  />
+  <button class="link-row" onclick={() => (settingsPanel.close(), router.go('friends'))}>{t('Открыть друзей')}</button>
 </Group>
 
-<Group title={t('Комнаты и сообщения')} hint={t('Заработают вместе с сервером и друзьями')}>
+<Group title={t('Комнаты и сообщения')} hint={t('Кто может писать, звать в комнату и видит её')}>
   {#each social as r (r.key)}
     <Choice
       title={t(r.title)}

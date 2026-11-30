@@ -1,0 +1,211 @@
+<script lang="ts">
+  // Профиль другого слушателя (этап 4): тот же вид, что «Как видят мой профиль» (`ProfileView`), но данные — с сервера
+  // глазами меня (друг видит «только друзья»). Сверху — кнопка отношения: «Добавить в друзья» / «Запрос отправлен» /
+  // «Принять заявку» / «В друзьях»; другу — «Схожесть» на настоящих данных (`GET /users/{u}/taste`).
+  import Icon from '../components/Icon.svelte'
+  import EmptyState from '../components/EmptyState.svelte'
+  import ProfileView from './profile/ProfileView.svelte'
+  import { friends } from '../lib/friends.svelte'
+  import { fromServerProfile, relationButton, type RelationInfo } from '../lib/friends-core'
+  import type { TasteBlock } from './profile/TasteMatch.svelte'
+  import { account } from '../lib/account.svelte'
+  import { errorText } from '../lib/api'
+  import { toast } from '../lib/toast.svelte'
+  import { router } from '../app/router.svelte'
+  import { offline } from '../lib/offline.svelte'
+  import { confirm } from '../lib/confirm.svelte'
+  import { t, tn } from '../lib/i18n.svelte'
+
+  const username = $derived(router.param ?? '')
+  let profile = $state<ReturnType<typeof fromServerProfile> | null>(null)
+  let relation = $state<RelationInfo | null>(null)
+  let taste = $state<TasteBlock | null>(null)
+  let failed = $state<string | null>(null)
+  let busy = $state(false)
+
+  async function load(u: string) {
+    failed = null
+    try {
+      const [p, r] = await Promise.all([friends.profile(u), friends.relation(u)])
+      profile = p
+      relation = r
+      taste = null
+      if (r.relation === 'friend') {
+        const m = await friends.taste(u).catch(() => null)
+        if (m)
+          taste = {
+            match: m,
+            owner: { name: p.display_name || p.username || u, avatar_url: p.avatar_url },
+            viewer: { name: account.user?.display_name || t('Я'), avatar_url: null },
+          }
+      }
+    } catch (e) {
+      failed = errorText(e)
+    }
+  }
+
+  $effect(() => {
+    if (!account.signedIn) failed = t('Войди в аккаунт Sonar, чтобы открыть профиль')
+    else if (username) void load(username)
+  })
+
+  const button = $derived(relationButton(relation))
+
+  async function press() {
+    if (!relation || !button?.action || busy) return
+    busy = true
+    try {
+      if (button.action === 'send') await friends.send(username)
+      else if (button.action === 'cancel' && relation.request_id) await friends.decline(relation.request_id)
+      else if (button.action === 'accept' && relation.request_id) await friends.accept(relation.request_id)
+      else if (button.action === 'remove') {
+        const ok = await confirm.ask({ title: t('Убрать @{name} из друзей?', { name: username }), yes: t('Убрать'), no: t('Отмена'), danger: true })
+        if (!ok) return
+        await friends.remove(username)
+      } else if (button.action === 'unblock') await friends.unblock(username)
+      await load(username)
+    } catch (e) {
+      toast.show(errorText(e))
+    } finally {
+      busy = false
+    }
+  }
+
+  async function block() {
+    if (busy) return
+    const ok = await confirm.ask({
+      title: t('Заблокировать @{name}? Этот человек не сможет писать тебе и звать в друзья.', { name: username }),
+      yes: t('Заблокировать'),
+      no: t('Отмена'),
+      danger: true,
+    })
+    if (!ok) return
+    try {
+      await friends.block(username)
+      await load(username)
+    } catch (e) {
+      toast.show(errorText(e))
+    }
+  }
+</script>
+
+<div class="page">
+  {#if failed}
+    <EmptyState icon="user" title={t('Профиль не открыть')} text={failed} />
+  {:else if profile}
+    <div class="bar">
+      {#if button}
+        <button class="pill" class:primary={button.primary} disabled={!button.action || busy} onclick={press}>
+          <Icon name={relation?.relation === 'friend' ? 'check' : 'user'} size={16} />{t(button.label)}
+        </button>
+      {/if}
+      {#if relation?.mutual}
+        <span class="mutual">{tn(relation.mutual, ['{n} общий друг', '{n} общих друга', '{n} общих друзей']).replace('{n}', String(relation.mutual))}</span>
+      {/if}
+      {#if relation && relation.relation !== 'blocked' && relation.relation !== 'self'}
+        <button class="ghost" onclick={block}>{t('Заблокировать')}</button>
+      {/if}
+    </div>
+    <ProfileView {profile} loading={false} {taste} />
+    {#if profile.friends?.users.length}
+      <section class="friends">
+        <h2>{t('Друзья')} <span>{profile.friends.count}</span></h2>
+        <div class="faces">
+          {#each profile.friends.users as f (f.username)}
+            <button class="face" title={f.display_name} onclick={() => router.go('user', f.username)}>
+              {#if f.avatar_url}<img src={offline.src(f.avatar_url, 48)} alt="" draggable="false" />{:else}<span>{(f.display_name || f.username)[0]?.toUpperCase()}</span>{/if}
+            </button>
+          {/each}
+        </div>
+      </section>
+    {/if}
+  {:else}
+    <p class="none">{t('Загружаю…')}</p>
+  {/if}
+</div>
+
+<style>
+  .page {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-5, 24px);
+    padding-top: 34px;
+  }
+  .bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-3);
+  }
+  .pill {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-2);
+    height: var(--ctl-m);
+    padding: 0 var(--sp-4);
+    border-radius: 999px;
+    border: 1px solid var(--border-strong);
+    color: var(--text);
+    font-weight: 600;
+    transition: background var(--fast) var(--ease);
+  }
+  .pill:hover:not(:disabled) {
+    background: var(--hover);
+  }
+  .pill.primary {
+    background: var(--accent);
+    border-color: transparent;
+    color: var(--accent-ink);
+  }
+  .pill:disabled {
+    opacity: 0.6;
+  }
+  .mutual {
+    color: var(--text-3);
+    font-size: calc(var(--fs-meta) * var(--fs, 1));
+  }
+  .ghost {
+    margin-left: auto;
+    color: var(--text-3);
+    font-size: calc(var(--fs-meta) * var(--fs, 1));
+    transition: color var(--fast) var(--ease);
+  }
+  .ghost:hover {
+    color: var(--danger);
+  }
+  .friends h2 {
+    display: flex;
+    gap: var(--sp-2);
+    align-items: baseline;
+    margin: 0 0 var(--sp-3);
+    font-size: calc(var(--fs-sub) * var(--fs, 1));
+  }
+  .friends h2 span {
+    color: var(--text-3);
+    font-size: calc(var(--fs-meta) * var(--fs, 1));
+  }
+  .faces {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--sp-2);
+  }
+  .face {
+    width: var(--ctl-l);
+    height: var(--ctl-l);
+    border-radius: 50%;
+    overflow: hidden;
+    background: var(--plate);
+    display: grid;
+    place-items: center;
+    font-weight: 700;
+    color: var(--text-2);
+  }
+  .face img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+  }
+  .none {
+    color: var(--text-3);
+  }
+</style>

@@ -1,0 +1,287 @@
+<script lang="ts">
+  // «Друзья» (этап 4, API.md «Друзья»): входящие заявки, поиск по @нику, список друзей, отправленные.
+  // Открывается из Ctrl+K, с Главной («Все друзья») и из Аккаунт → Приватность.
+  import Icon from '../components/Icon.svelte'
+  import EmptyState from '../components/EmptyState.svelte'
+  import { friends } from '../lib/friends.svelte'
+  import { cleanNick, type Member } from '../lib/friends-core'
+  import { account } from '../lib/account.svelte'
+  import { errorText } from '../lib/api'
+  import { toast } from '../lib/toast.svelte'
+  import { router } from '../app/router.svelte'
+  import { cascade } from '../lib/cascade'
+  import { offline } from '../lib/offline.svelte'
+  import { t } from '../lib/i18n.svelte'
+
+  let query = $state('')
+  let found = $state<Member[]>([])
+  let searching = $state(false)
+  let timer: ReturnType<typeof setTimeout> | undefined
+
+  $effect(() => {
+    void friends.refresh()
+  })
+
+  $effect(() => {
+    const q = cleanNick(query)
+    clearTimeout(timer)
+    if (q.length < 2) {
+      found = []
+      return
+    }
+    searching = true
+    timer = setTimeout(() => {
+      // ответ на устаревший запрос (дописали ник, пока шёл первый) не перетирает свежий
+      friends
+        .search(q)
+        .then((r) => cleanNick(query) === q && (found = r))
+        .catch(() => cleanNick(query) === q && (found = []))
+        .finally(() => cleanNick(query) === q && (searching = false))
+    }, 250)
+    return () => clearTimeout(timer)
+  })
+
+  /** Кому уже не нужна кнопка «Добавить»: друзья, отправленные, только что отправленные. */
+  let sent = $state<Set<string>>(new Set())
+  let busy = $state<Set<string>>(new Set())
+  const known = $derived(new Set([...(friends.list ?? []).map((f) => f.username), ...friends.outgoing.map((r) => r.user.username), ...sent]))
+
+  async function add(username: string) {
+    if (busy.has(username)) return
+    busy = new Set([...busy, username])
+    try {
+      await friends.send(username)
+      sent = new Set([...sent, username])
+      toast.show(t('Заявка отправлена'))
+    } catch (e) {
+      toast.show(errorText(e))
+    } finally {
+      busy = new Set([...busy].filter((u) => u !== username))
+    }
+  }
+
+  async function act(run: () => Promise<unknown>, done?: string) {
+    try {
+      await run()
+      if (done) toast.show(done)
+    } catch (e) {
+      toast.show(errorText(e))
+    }
+  }
+
+  const open = (u: string) => router.go('user', u)
+</script>
+
+{#snippet person(m: Member, meta?: string)}
+  <button class="who" onclick={() => open(m.username)}>
+    {#if m.avatar_url}<img src={offline.src(m.avatar_url, 40)} alt="" draggable="false" />{:else}<span class="ph">{(m.display_name || m.username)[0]?.toUpperCase()}</span>{/if}
+    <span class="name"><b>{m.display_name || m.username}</b><small>@{m.username}{meta ? ` · ${meta}` : ''}</small></span>
+  </button>
+{/snippet}
+
+<div class="page">
+  <h1>{t('Друзья')}</h1>
+
+  {#if offline.on}
+    <EmptyState icon="wifiOff" title={t('Офлайн-режим')} text={t('Друзья живут на сервере: выключи офлайн-режим, чтобы их увидеть.')} />
+  {:else if !account.signedIn}
+    <EmptyState icon="group" title={t('Войди в аккаунт Sonar')} text={t('Друзья живут на сервере: без входа их не увидеть.')} />
+  {:else}
+    <label class="find">
+      <Icon name="search" size={16} />
+      <input placeholder={t('Найти по @нику')} bind:value={query} spellcheck="false" />
+    </label>
+    {#if cleanNick(query).length >= 2}
+      <ul class="list" use:cascade={found.map((m) => m.username).join('|')}>
+        {#each found as m (m.username)}
+          <li>
+            {@render person(m)}
+            {#if known.has(m.username)}
+              <span class="sent">{(friends.list ?? []).some((f) => f.username === m.username) ? t('В друзьях') : t('Запрос отправлен')}</span>
+            {:else}
+              <button class="pill primary" disabled={busy.has(m.username)} onclick={() => add(m.username)}>{t('Добавить')}</button>
+            {/if}
+          </li>
+        {:else}
+          <li class="none">{searching ? t('Ищу…') : t('Никого не нашлось')}</li>
+        {/each}
+      </ul>
+    {/if}
+
+    {#if friends.incoming.length}
+      <h2>{t('Заявки')} <span class="count">{friends.incoming.length}</span></h2>
+      <ul class="list" use:cascade>
+        {#each friends.incoming as r (r.id)}
+          <li>
+            {@render person(r.user)}
+            <button class="pill primary" onclick={() => act(() => friends.accept(r.id), t('Теперь вы друзья'))}>{t('Принять')}</button>
+            <button class="pill" onclick={() => act(() => friends.decline(r.id))}>{t('Отклонить')}</button>
+          </li>
+        {/each}
+      </ul>
+    {/if}
+
+    <h2>{t('Мои друзья')} {#if friends.list?.length}<span class="count">{friends.list.length}</span>{/if}</h2>
+    {#if friends.list === null && friends.trouble === 'error'}
+      <p class="none">{t('Сервер Sonar не отвечает — попробуй позже')}</p>
+    {:else if friends.list === null}
+      <p class="none">{t('Загружаю…')}</p>
+    {:else if !friends.list.length}
+      <p class="none">{t('Пока никого. Найди друга по @нику выше — он получит заявку в боте.')}</p>
+    {:else}
+      <ul class="list" use:cascade>
+        {#each friends.list as f (f.username)}
+          <li>{@render person(f)}</li>
+        {/each}
+      </ul>
+    {/if}
+
+    {#if friends.outgoing.length}
+      <h2>{t('Отправленные')}</h2>
+      <ul class="list" use:cascade>
+        {#each friends.outgoing as r (r.id)}
+          <li>
+            {@render person(r.user, t('ждёт ответа'))}
+            <button class="pill" onclick={() => act(() => friends.decline(r.id))}>{t('Отозвать')}</button>
+          </li>
+        {/each}
+      </ul>
+    {/if}
+  {/if}
+</div>
+
+<style>
+  .page {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-3);
+    padding-top: 34px;
+    max-width: 760px;
+  }
+  h1 {
+    margin: 0 0 var(--sp-2);
+    font-size: calc(var(--fs-h2) * var(--fs, 1));
+  }
+  h2 {
+    margin: var(--sp-4) 0 0;
+    font-size: calc(var(--fs-sub) * var(--fs, 1));
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+  }
+  .count {
+    font-size: calc(var(--fs-meta) * var(--fs, 1));
+    color: var(--text-3);
+    font-variant-numeric: tabular-nums;
+  }
+  .find {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    height: var(--ctl-m);
+    padding: 0 var(--sp-3);
+    border-radius: 999px;
+    border: 1px solid var(--border-strong);
+    color: var(--text-3);
+  }
+  .find:focus-within {
+    border-color: var(--accent);
+  }
+  .find input {
+    flex: 1;
+    min-width: 0;
+    border: 0;
+    outline: 0;
+    background: none;
+    color: var(--text);
+    font: inherit;
+  }
+  .list {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    display: grid;
+    gap: var(--sp-1);
+  }
+  .list li {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    padding: var(--sp-1) 0;
+  }
+  .who {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: var(--sp-3);
+    padding: var(--sp-1);
+    border-radius: var(--radius-s);
+    text-align: left;
+    transition: background var(--fast) var(--ease);
+  }
+  .who:hover {
+    background: var(--hover);
+  }
+  .who img,
+  .ph {
+    width: var(--ctl-m);
+    height: var(--ctl-m);
+    border-radius: 50%;
+    object-fit: cover;
+    flex: none;
+  }
+  .ph {
+    display: grid;
+    place-items: center;
+    background: var(--plate);
+    color: var(--text-2);
+    font-weight: 700;
+  }
+  .name {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+  .name b,
+  .name small {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .name small {
+    color: var(--text-3);
+    font-size: calc(var(--fs-meta) * var(--fs, 1));
+  }
+  .pill {
+    height: var(--ctl-s);
+    padding: 0 var(--sp-3);
+    border-radius: 999px;
+    border: 1px solid var(--border-strong);
+    color: var(--text-2);
+    font-weight: 600;
+    white-space: nowrap;
+    transition: background var(--fast) var(--ease);
+  }
+  .pill:hover {
+    background: var(--hover);
+    color: var(--text);
+  }
+  .pill.primary {
+    background: var(--accent);
+    border-color: transparent;
+    color: var(--accent-ink);
+  }
+  .none {
+    color: var(--text-3);
+    font-size: calc(var(--fs-meta) * var(--fs, 1));
+    margin: 0;
+  }
+  .sent {
+    color: var(--text-3);
+    font-size: calc(var(--fs-meta) * var(--fs, 1));
+  }
+  .pill:disabled {
+    opacity: 0.6;
+  }
+</style>

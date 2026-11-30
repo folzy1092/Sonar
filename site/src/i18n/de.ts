@@ -424,7 +424,6 @@ const de: Dict = {
   "SoundCloud, Яндекс Музыка и другие сервисы в одном плеере: свои лайки, смешанные плейлисты и скачивание.": "SoundCloud, Yandex Music und weitere Dienste in einem Player: eigene Likes, gemischte Playlists und Downloads.",
   "Открыть в Sonar": "In Sonar öffnen",
   "Сервис не разрешает играть этот трек на сайте. Послушай его по кнопкам ниже.": "Der Dienst erlaubt nicht, diesen Track auf der Seite abzuspielen. Hör ihn über die Buttons unten.",
-  "Личные сообщения и комнаты (когда появятся): текст сообщений, ссылки на треки и кто с кем в комнате. Сообщения хранятся 30 дней и потом стираются сами.": "Direktnachrichten und Räume (sobald es sie gibt): Nachrichtentext, Links zu Titeln und wer in welchem Raum ist. Nachrichten werden 30 Tage gespeichert und danach automatisch gelöscht.",
   "Бот: Telegram ID, обращения в поддержку и, если ты зовёшь друзей, кто пришёл по твоей ссылке и твой внутренний баланс.": "Bot: deine Telegram-ID, Support-Anfragen und, wenn du Freunde einlädst, wer über deinen Link kam und dein internes Guthaben.",
   "Группе поддержки Sonar в Telegram — то, что ты пишешь через «Баг / Идея», и твой логин, чтобы тебе можно было ответить.": "Der Support-Gruppe von Sonar auf Telegram: was du über „Bug / Idee“ schreibst, und dein Login, damit wir dir antworten können.",
   "Личные сообщения — 30 дней с отправки, потом сервер стирает их сам, у обоих собеседников.": "Direktnachrichten: 30 Tage nach dem Senden, dann löscht der Server sie selbst, für beide Gesprächspartner.",
@@ -509,6 +508,12 @@ const de: Dict = {
   "Тут тишина": "Hier ist Stille",
   "По этому адресу ничего нет: ссылка устарела или в ней опечатка.": "Unter dieser Adresse gibt es nichts: Der Link ist veraltet oder enthält einen Tippfehler.",
   "Код ответа": "Antwortcode",
+  "Добавить в друзья": "Als Freund hinzufügen",
+  "Откроется Sonar на этом профиле": "Öffnet Sonar mit diesem Profil",
+  "Друзья": "Freunde",
+  "Личные сообщения и комнаты: текст сообщений, ссылки на треки и кто с кем в комнате. Сообщения хранятся 30 дней и потом стираются сами.": "Direktnachrichten und Räume: Nachrichtentext, Links zu Titeln und wer in welchem Raum ist. Nachrichten werden 30 Tage gespeichert und dann automatisch gelöscht.",
+  "Личные сообщения не защищены сквозным шифрованием: сервер видит их текст, пока хранит (30 дней). Не пиши в них пароли и то, что не готов показать.": "Direktnachrichten sind nicht Ende-zu-Ende-verschlüsselt: Der Server sieht ihren Text, solange er sie speichert (30 Tage). Schick keine Passwörter oder nichts, was du nicht zeigen würdest.",
+  "В друзья — в Sonar: «Друзья» → найти @{name}": "Hinzufügen in Sonar: „Freunde“ → @{name} suchen",
 }
 
 export default de

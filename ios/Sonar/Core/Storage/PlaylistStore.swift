@@ -14,13 +14,23 @@ struct SonarPlaylist: Codable, Hashable, Sendable, Identifiable {
     /// Миллисекунды с 1970 — как `created_at` / `updated_at` в DB.md.
     var createdAt: Int
     var updatedAt: Int
+    /// Совместный плейлист (API.md «Совместные плейлисты»): ник владельца и участников — состав ведёт сервер, приходит
+    /// синком. У обычного — `nil`.
+    var owner: String?
+    var collaborators: [String]?
 
     enum CodingKeys: String, CodingKey {
-        case id, name, tracks, hidden
+        case id, name, tracks, hidden, owner, collaborators
         case sourceRef = "source_ref"
         case createdAt = "created_at"
         case updatedAt = "updated_at"
     }
+
+    /// Совместный — есть хотя бы один участник кроме владельца.
+    var isCollab: Bool { !(collaborators ?? []).isEmpty }
+
+    /// Я владелец (или плейлист обычный — тогда тоже я).
+    func owned(by me: String?) -> Bool { owner == nil || owner == me }
 
     var durationMs: Int { tracks.reduce(0) { $0 + $1.durationMs } }
 

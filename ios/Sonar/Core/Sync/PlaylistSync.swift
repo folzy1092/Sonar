@@ -215,7 +215,9 @@ final class PlaylistSyncAdapter: SyncAdapter {
                 hidden: value["hidden"].bool ?? existing?.hidden ?? false,
                 sourceRef: value["source_ref"].string,
                 createdAt: value["created_at"].int ?? existing?.createdAt ?? stamp,
-                updatedAt: value["updated_at"].int ?? existing?.updatedAt ?? stamp))
+                updatedAt: value["updated_at"].int ?? existing?.updatedAt ?? stamp,
+                owner: value["owner"]["username"].string,
+                collaborators: value["collaborators"].array?.compactMap { $0["username"].string }))
         }
         // удалённые элементы — тоже приняты (их уже нет в пересобранном списке)
         for (key, row) in journal.rows where key.type == "playlist_item" && row.value.isNull && row.foreign {

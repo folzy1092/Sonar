@@ -300,6 +300,54 @@ pub fn valid_eq_id(id: &str) -> bool {
   id.len() == 12 && id.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
 }
 
+/// Первые сегменты путей сервера, куда фронт ходит одним мостом `account_api` (друзья, совместные плейлисты, ЛС).
+/// Остальное — своими командами: вход, сессии, ключ API, входы в сервисы не должны быть доступны из любого места фронта.
+pub const SOCIAL_ROOTS: [&str; 6] = ["friends", "users", "blocks", "public", "playlists", "dm"];
+
+/// Путь допустим для моста. Проверка посегментно, а не подстрокой: `url` нормализует `%2e%2e` и `\` как `..` и `/`,
+/// поэтому в пути (до `?`) — только `[A-Za-z0-9_.-]`, без пустых сегментов, `.` и `..`; первый сегмент — из
+/// `SOCIAL_ROOTS`, а `public` — только `public/users/…`. Запрос после `?` в путь не превращается — его не трогаем,
+/// кроме `\` и `#`.
+pub fn social_path_ok(path: &str) -> bool {
+  let p = path.strip_prefix('/').unwrap_or(path);
+  let (route, query) = match p.split_once('?') {
+    Some((r, q)) => (r, q),
+    None => (p, ""),
+  };
+  if query.contains('\\') || query.contains('#') || query.contains(char::is_whitespace) {
+    return false;
+  }
+  let segs: Vec<&str> = route.split('/').collect();
+  let seg_ok = |s: &&str| !s.is_empty() && *s != "." && *s != ".." && s.chars().all(|c| c.is_ascii_alphanumeric() || "_.-".contains(c));
+  if !segs.iter().all(seg_ok) || !SOCIAL_ROOTS.contains(&segs[0]) {
+    return false;
+  }
+  segs[0] != "public" || segs.get(1) == Some(&"users")
+}
+
+/// Общий мост к API для социальной части (API.md «Друзья», «Личные сообщения», «Комнаты»…): метод, путь, тело.
+#[tauri::command]
+pub async fn account_api(
+  core: State<'_, std::sync::Arc<Core>>,
+  db: State<'_, Db>,
+  method: String,
+  path: String,
+  body: Option<Value>,
+) -> Res<Value> {
+  if !social_path_ok(&path) {
+    return Err("bad_path".into());
+  }
+  let m = match method.to_ascii_uppercase().as_str() {
+    "GET" => reqwest::Method::GET,
+    "POST" => reqwest::Method::POST,
+    "PUT" => reqwest::Method::PUT,
+    "PATCH" => reqwest::Method::PATCH,
+    "DELETE" => reqwest::Method::DELETE,
+    _ => return Err("bad_method".into()),
+  };
+  call(&core, &db.0, m, &path, body, true).await
+}
+
 /// Короткая ссылка «Поделиться» (docs/PACK_1.md §2, API.md «Ссылки»): код у сервера; ошибка — фронт делает длинную.
 #[tauri::command]
 pub async fn account_share(core: State<'_, std::sync::Arc<Core>>, db: State<'_, Db>, body: Value) -> Res<Value> {
@@ -510,6 +558,35 @@ mod tests {
     assert_eq!(timed.to_front(), r#"banned:{"reason":null,"until":1795000000000}"#);
     // Обычный 403 (закрытая регистрация) — не бан: просто текст.
     assert!(!parse_error(403, r#"{"error":{"code":"registration_closed","message":"Закрыта"}}"#).is_banned());
+  }
+
+  #[test]
+  fn social_bridge_only_whitelisted_paths() {
+    assert!(social_path_ok("friends/requests"));
+    assert!(social_path_ok("/users/mira/relation"));
+    assert!(social_path_ok("dm/threads/t1/messages?before=5"));
+    assert!(social_path_ok("users/search?q=%40mi"));
+    assert!(social_path_ok("public/users/dasha.k"));
+    assert!(social_path_ok("users/a..b/relation"));
+    for bad in [
+      "me",
+      "auth/login",
+      "integrations/api-key",
+      "friends/../me",
+      "users//x",
+      "https://evil/friends",
+      "friends/%2e%2e/services/credentials",
+      "friends/.%2E/me",
+      "friends\\%2e%2e\\integrations/api-key",
+      "users/x/%2e%2e/%2e%2e/auth/sessions",
+      "friends/./me",
+      "public/me",
+      "player/state",
+      "friendsX",
+      "",
+    ] {
+      assert!(!social_path_ok(bad), "{bad}");
+    }
   }
 
   #[test]

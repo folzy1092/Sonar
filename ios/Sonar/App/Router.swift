@@ -17,6 +17,9 @@ enum Route: Hashable {
     case album(ref: String, title: String)
     /// Подборка Главной целиком («Для вас», «Открытия») — с причиной у треков «Открытий».
     case homeMix(HomeMix)
+    /// «Друзья» (этап 4) и профиль другого слушателя по @нику.
+    case friends
+    case user(username: String)
 }
 
 /// Подборки Главной (`HomeFeed`).

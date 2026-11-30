@@ -7,7 +7,7 @@ import Foundation
 /// - `sonar://album/<ref>` — уведомление «Новинки»: страница альбома;
 /// - `sonar://track/<ref>` — уведомление «Новинки» (трек из ленты, `ReleaseNotifier`) или «Открыть в Sonar» на
 ///   странице трека сайта (`try-sonar.ru/t/#…`): трек находится по ref и играет;
-/// - `sonar://user/<username>` — пока только узнаём вид ссылки;
+/// - `sonar://user/<username>` — профиль слушателя («Добавить в друзья» с сайта, этап 4);
 /// - `sonar://room/<id>` — приглашение в комнату из сообщений (docs/ROOMS.md); до сервера только узнаём.
 enum DeepLink: Equatable {
     case track(String)
@@ -64,6 +64,9 @@ enum DeepLink: Equatable {
             Task { await QuickPlay.start(target) }
         case let .remotePair(link):
             RemoteControl.shared.pair(link)
+        case let .user(name):
+            guard FriendsCore.validNick(name) else { return }
+            router.push(.user(username: FriendsCore.cleanNick(name)), on: chrome.tab, chrome: chrome)
         default:
             break
         }

@@ -424,7 +424,6 @@ const pl: Dict = {
   "SoundCloud, Яндекс Музыка и другие сервисы в одном плеере: свои лайки, смешанные плейлисты и скачивание.": "SoundCloud, Yandex Music i inne serwisy w jednym odtwarzaczu: własne polubienia, mieszane playlisty i pobieranie.",
   "Открыть в Sonar": "Otwórz w Sonar",
   "Сервис не разрешает играть этот трек на сайте. Послушай его по кнопкам ниже.": "Serwis nie pozwala odtwarzać tego utworu na stronie. Posłuchaj go przez przyciski poniżej.",
-  "Личные сообщения и комнаты (когда появятся): текст сообщений, ссылки на треки и кто с кем в комнате. Сообщения хранятся 30 дней и потом стираются сами.": "Wiadomości prywatne i pokoje (gdy się pojawią): treść wiadomości, linki do utworów i kto jest w którym pokoju. Wiadomości są przechowywane 30 dni, potem same się usuwają.",
   "Бот: Telegram ID, обращения в поддержку и, если ты зовёшь друзей, кто пришёл по твоей ссылке и твой внутренний баланс.": "Bot: Twój Telegram ID, zgłoszenia do wsparcia oraz — jeśli zapraszasz znajomych — kto dołączył z Twojego linku i Twoje saldo wewnętrzne.",
   "Группе поддержки Sonar в Telegram — то, что ты пишешь через «Баг / Идея», и твой логин, чтобы тебе можно было ответить.": "Grupie wsparcia Sonar w Telegramie — to, co piszesz przez „Błąd / Pomysł”, oraz Twój login, żeby można było Ci odpowiedzieć.",
   "Личные сообщения — 30 дней с отправки, потом сервер стирает их сам, у обоих собеседников.": "Wiadomości prywatne — 30 dni od wysłania, potem serwer sam je usuwa, u obu rozmówców.",
@@ -509,6 +508,12 @@ const pl: Dict = {
   "Тут тишина": "Tu cisza",
   "По этому адресу ничего нет: ссылка устарела или в ней опечатка.": "Pod tym adresem nic nie ma: link jest nieaktualny albo ma literówkę.",
   "Код ответа": "Kod odpowiedzi",
+  "Добавить в друзья": "Dodaj do znajomych",
+  "Откроется Sonar на этом профиле": "Otworzy Sonar na tym profilu",
+  "Друзья": "Znajomi",
+  "Личные сообщения и комнаты: текст сообщений, ссылки на треки и кто с кем в комнате. Сообщения хранятся 30 дней и потом стираются сами.": "Wiadomości prywatne i pokoje: treść wiadomości, linki do utworów i kto jest w którym pokoju. Wiadomości są przechowywane 30 dni, potem znikają same.",
+  "Личные сообщения не защищены сквозным шифрованием: сервер видит их текст, пока хранит (30 дней). Не пиши в них пароли и то, что не готов показать.": "Wiadomości prywatne nie są szyfrowane end-to-end: serwer widzi ich treść, dopóki je przechowuje (30 dni). Nie wysyłaj haseł ani niczego, czego nie chcesz pokazać.",
+  "В друзья — в Sonar: «Друзья» → найти @{name}": "Do znajomych — w Sonar: „Znajomi” → znajdź @{name}",
 }
 
 export default pl

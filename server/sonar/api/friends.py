@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, Request, Response
 
 from .. import friends as F
 from .. import public_profile, taste_match
+from ..db import now_ms
 from ..sessions import Session
 from .auth import body as small_body
 from .deps import session
@@ -43,6 +44,12 @@ def _notify(request: Request, kind: str, to_id: str, from_id: str, request_id: s
 @router.get("/friends")
 async def list_friends(request: Request, s: Session = Depends(session)):
     return {"friends": F.listing(request.app.state.con, s.user_id)}
+
+
+@router.get("/friends/now")
+async def friends_now(request: Request, s: Session = Depends(session)):
+    """Полоска «Сейчас слушают друзья»: трек с позицией (досчитывает клиент от `updated_at`), в сети ли, устройство."""
+    return {"now": now_ms(), "friends": F.now_listening(request.app.state.con, s.user_id)}
 
 
 @router.get("/friends/requests")

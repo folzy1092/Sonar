@@ -241,6 +241,9 @@ SoundCloud через Яндекс, прогрессивный mp3 SoundCloud, �
 | `privacy.room_invites` | аудитория — кто может позвать в комнату совместного прослушивания (docs/ROOMS.md) | `friends` | да |
 | `privacy.room_visible` | аудитория — кто видит мою открытую комнату и может зайти без приглашения | `friends` | да |
 | `privacy.friends` | аудитория — список друзей и их число в профиле (до 8 аватаров, SITE_PROFILE §3); сервер — `public_profile.friends_block` | `everyone` | да |
+| `privacy.online` | аудитория — в сети ли я и когда был (`GET /friends/now` `presence`) | `friends` | да |
+| `privacy.device` | аудитория — с какого устройства играю (ПК / телефон) | `friends` | да |
+| `privacy.queue_add` | `friends` / `nobody` — кто может кинуть трек в мою очередь (комнаты, ЛС) | `friends` | да |
 
 Старые значения (bool и `visible`, сборка 2026-11-18) читаются через `audienceOf`: `true` → все, `false` → никто.
 
