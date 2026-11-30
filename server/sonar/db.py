@@ -312,6 +312,21 @@ CREATE TABLE IF NOT EXISTS list_shares (
   UNIQUE (user_id, snap_key)
 );
 CREATE INDEX IF NOT EXISTS list_shares_user_at ON list_shares(user_id, created_at);
+-- Вебхуки пользователя (webhooks.py, PACK_2 §8): не больше 3 на человека, 20 неудач подряд — enabled = 0.
+CREATE TABLE IF NOT EXISTS webhooks (
+  id          TEXT PRIMARY KEY,
+  user_id     TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  url         TEXT NOT NULL,              -- только https://
+  secret_enc  TEXT NOT NULL,              -- секрет подписи, Fernet (для HMAC нужен целиком)
+  events      TEXT NOT NULL,              -- через запятую: track.started,track.liked
+  enabled     INTEGER NOT NULL DEFAULT 1,
+  fails       INTEGER NOT NULL DEFAULT 0, -- неудачных доставок подряд
+  last_status INTEGER,                    -- HTTP-код последней доставки, 0 — до ответа не дошло
+  last_error  TEXT,
+  last_at     INTEGER,
+  created_at  INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS webhooks_user ON webhooks(user_id);
 -- Свои тексты на трек и промахи клиентов (lyrics.py, PACK_1 §5).
 CREATE TABLE IF NOT EXISTS lyrics_overrides (
   ref     TEXT NOT NULL,
@@ -424,6 +439,8 @@ COLUMNS = [
     ("player_state", "play_device", "TEXT"),
     ("player_state", "play_at", "INTEGER"),
     ("player_state", "play_json", "TEXT"),
+    # вебхук track.started: какой трек уже «начался» — пауза и продолжение того же трека события не дают
+    ("player_state", "started_json", "TEXT"),
     # вход в админку помощника (право panel): NULL — владелец, у помощника — его аккаунт Sonar (staff.py)
     ("admins", "user_id", "TEXT REFERENCES users(id) ON DELETE CASCADE"),
     # «Сборки» (ADMIN.md §2): кому видна (JSON-список id, NULL — всем) и ниже какой версии обновление обязательное

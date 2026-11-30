@@ -88,8 +88,9 @@ def put(con: sqlite3.Connection, user_id: str, kind: str, key: str, value, clien
     return rev
 
 
-def push(con: sqlite3.Connection, user_id: str, ops: list[Op]) -> tuple[int, list[str]]:
-    """→ (rev, applied): подтверждаются все op_id — и новые, и повторы, и проигравшие настройки."""
+def push(con: sqlite3.Connection, user_id: str, ops: list[Op], liked: list | None = None) -> tuple[int, list[str]]:
+    """→ (rev, applied): подтверждаются все op_id — и новые, и повторы, и проигравшие настройки.
+    `liked` — сюда складываются карточки треков, которые только что попали в Любимые (вебхук `track.liked`)."""
     applied = []
     now = now_ms()
     with tx(con):
@@ -97,7 +98,7 @@ def push(con: sqlite3.Connection, user_id: str, ops: list[Op]) -> tuple[int, lis
             fresh = con.execute("INSERT OR IGNORE INTO sync_ops (user_id, op_id, at) VALUES (?,?,?)",
                                 (user_id, o.op_id, now)).rowcount == 1
             if fresh:
-                row = con.execute("SELECT client_ts FROM sync_rows WHERE user_id = ? AND type = ? AND key = ?",
+                row = con.execute("SELECT client_ts, value_json FROM sync_rows WHERE user_id = ? AND type = ? AND key = ?",
                                   (user_id, o.type, o.key)).fetchone()
                 if o.type == "setting" and row is not None and row["client_ts"] > o.client_ts:
                     # проигравший мог уже забрать победителя раньше — поднимаем rev, чтобы пришёл заново
@@ -106,11 +107,27 @@ def push(con: sqlite3.Connection, user_id: str, ops: list[Op]) -> tuple[int, lis
                 else:
                     before = collab.item_playlist(con, user_id, o.key) if o.type == "playlist_item" else None
                     put(con, user_id, o.type, o.key, o.value, o.client_ts)
+                    if liked is not None and len(liked) < LIKES_PER_PUSH and _new_like(o, row, now):
+                        liked.append({**o.value["track"], "ref": o.key})
                     if o.type in ("playlist", "playlist_item"):
                         collab.fanout(con, user_id, o.type, o.key, o.value, before)
             applied.append(o.op_id)
         con.execute("DELETE FROM sync_ops WHERE user_id = ? AND at < ?", (user_id, now - OPS_TTL_MS))
     return current_rev(con), applied
+
+
+LIKE_FRESH_MS = 10 * 60_000   # лайк старше — перенос со старого устройства, не событие вебхука
+LIKES_PER_PUSH = 5            # первый пуш нового устройства не превращается в лавину событий
+
+
+def _new_like(o: Op, before, now: int) -> bool:
+    """Трек только что лёг в Любимые: раньше строки не было или она была снята (повтор лайка — не событие), и
+    `added_at` свежий."""
+    if not (o.type == "like" and isinstance(o.value, dict) and o.value.get("kind") == "track"
+            and isinstance(o.value.get("track"), dict) and (before is None or before["value_json"] is None)):
+        return False
+    at = o.value.get("added_at")
+    return isinstance(at, (int, float)) and not isinstance(at, bool) and abs(now - at) <= LIKE_FRESH_MS
 
 
 def pull(con: sqlite3.Connection, user_id: str, since: int, budget: int = PULL_BUDGET) -> Pull:
@@ -203,7 +220,8 @@ def add_plays(con: sqlite3.Connection, user_id: str, plays) -> int:
 STATE_MAX = 64 * 1024
 
 
-def put_player_state(con: sqlite3.Connection, user_id: str, device_id: str, state) -> None:
+def put_player_state(con: sqlite3.Connection, user_id: str, device_id: str, state) -> dict | None:
+    """→ карточка трека, если он только что начал играть (сменился и играет) — для вебхука `track.started`."""
     if not isinstance(state, dict):
         raise SyncError("PlayerState — объект")
     raw = json.dumps(state, ensure_ascii=False)
@@ -220,7 +238,33 @@ def put_player_state(con: sqlite3.Connection, user_id: str, device_id: str, stat
     con.execute("UPDATE player_state SET play_device = ?, play_at = ?, play_json = ? WHERE user_id = ?"
                 " AND (? OR play_device IS NULL OR play_device = ?)",
                 (device_id, now, raw, user_id, int(playing), device_id))
-    _remember_track(con, state.get("track"), state.get("ref"), now)
+    ref, card = state.get("ref"), state.get("track")
+    _remember_track(con, card, ref, now)
+    if not playing or not isinstance(card, dict) or not isinstance(ref, str) or not ref:
+        return None
+    return {**card, "ref": ref} if _started(con, user_id, device_id, ref) else None
+
+
+STARTED_DEVICES = 5
+
+
+def _started(con: sqlite3.Connection, user_id: str, device_id: str, ref: str) -> bool:
+    """«Начался» = на этом устройстве заиграл трек, отличный от его прошлого начавшегося. Память — по устройствам
+    (`player_state.started_json`): два устройства с разными треками, перебивающие друг друга сигналами «жив», событий
+    не плодят. Код синхронный — между чтением и записью другой запрос не вклинится."""
+    r = con.execute("SELECT started_json FROM player_state WHERE user_id = ?", (user_id,)).fetchone()
+    try:
+        seen = json.loads(r["started_json"]) if r and r["started_json"] else {}
+    except ValueError:
+        seen = {}
+    if not isinstance(seen, dict):
+        seen = {}
+    if seen.get(device_id) == ref:
+        return False
+    rest = [(d, v) for d, v in seen.items() if d != device_id][-(STARTED_DEVICES - 1):]
+    con.execute("UPDATE player_state SET started_json = ? WHERE user_id = ?",
+                (json.dumps(dict(rest + [(device_id, ref)])), user_id))
+    return True
 
 
 TRACK_REFRESH_MS = 86_400_000

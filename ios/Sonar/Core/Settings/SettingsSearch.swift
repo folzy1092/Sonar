@@ -191,7 +191,7 @@ enum SettingsSearch {
         + items(.soundcloud, [("SoundCloud", "саундклауд client_id oauth токен вход")])
         + items(.yandex, [("Яндекс Музыка", "yandex токен вход y0")])
         + items(.youtube, [("YouTube Music", "ютуб youtube google cookie вход")])
-        + items(.apiKey, [("Ключ API", "selfbot токен now playing сейчас играет api key")])
+        + items(.apiKey, [("Ключ API", "selfbot токен now playing сейчас играет api key"), ("Вебхуки", "webhook home assistant discord хук post")])
         + items(.general, [
             ("Общее", "general"),
             ("Офлайн-режим", "без сети интернет offline"),

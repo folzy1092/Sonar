@@ -532,6 +532,25 @@ CREATE TABLE list_shares (                     -- страница /p/<код> (
 CREATE INDEX list_shares_user_at ON list_shares(user_id, created_at);   -- лимит 20 новых в сутки
 ```
 
+## Вебхуки (сервер, PACK_2 §8, 2026-12-01)
+
+```sql
+CREATE TABLE webhooks (                        -- webhooks.py; не больше 3 на пользователя
+  id          TEXT PRIMARY KEY,                -- 16 hex
+  user_id     TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  url         TEXT NOT NULL,                   -- только https, проверен check_url (внутренние адреса — нет)
+  secret_enc  TEXT NOT NULL,                   -- секрет подписи, Fernet ключом сервера (не хэш: HMAC нужен сам секрет)
+  events      TEXT NOT NULL,                   -- через запятую: track.started,track.liked
+  enabled     INTEGER NOT NULL DEFAULT 1,      -- 0 — выключен после 20 неудач подряд; «Проверить» с успехом включает
+  fails       INTEGER NOT NULL DEFAULT 0,      -- неудачных доставок подряд
+  last_status INTEGER, last_error TEXT, last_at INTEGER,   -- последний ответ: HTTP-код (0 — не соединился) и текст ошибки
+  created_at  INTEGER NOT NULL
+);
+CREATE INDEX webhooks_user ON webhooks(user_id);
+-- player_state: + started_json — {device_id: ref}, какой трек на каждом устройстве уже дал track.started (до 5 устройств;
+--   пауза и продолжение того же трека — не событие, два устройства с разными треками не перебивают друг друга)
+```
+
 ## Свои тексты и промахи (сервер, PACK_1 §5, 2026-11-29)
 
 ```sql

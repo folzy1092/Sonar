@@ -860,6 +860,50 @@ iPhone: `Core/Export/PlaylistExport.swift` (те же правила; ключи
 | GET | `/oauth/profile` (ключ API) | → `{username, display_name, avatar_url}` — для selfbot и «Интеграции» в боте (BOT.md §2.6а) |
 | POST | `/oauth/share` (ключ API) | тело — как у `POST /share` → `{code, url}`: короткая ссылка `try-sonar.ru/t/<код>` на трек для selfbot (тот же трек — тот же код) |
 
+### Вебхуки (сервер — 2026-12-01, PACK_2 §8, `server/sonar/webhooks.py`, `api/webhooks.py`)
+
+Пользователь вписывает адрес — сервер шлёт `POST` при событии (Home Assistant, Discord, свои скрипты).
+
+| Метод | Путь | Тело → ответ |
+|---|---|---|
+| GET | `/webhooks` | → `{items: [Webhook], max: 3, events: ["track.started", "track.liked"]}` — без секрета |
+| POST | `/webhooks` | `{url, events: [...]}` → `Webhook` + `secret: "whsec_…"` — **секрет только в этом ответе**; `400 bad_webhook` (адрес или события), `409 webhooks_limit` (уже 3) |
+| DELETE | `/webhooks/{id}` | → `204`; чужой или нет — `404 not_found` |
+| POST | `/webhooks/{id}/test` | разовая отправка события `test` → `{ok, status, error, webhook}`; удачная включает выключенный вебхук и обнуляет `fails`; не чаще раза в 10 с на вебхук и 6 раз в минуту на человека — иначе `429 too_many` |
+
+```json
+// Webhook
+{"id": "a1b2c3d4e5f60718", "url": "https://ha.example/api/webhook/sonar", "events": ["track.started"], "enabled": true,
+ "fails": 0, "last_status": 200, "last_error": null, "last_at": 1795000000000, "created_at": 1795000000000, "discord": false}
+```
+
+- **События.** `track.started` — `PUT /player/state` с `is_playing` и `state.ref`, отличным от последнего «начавшегося» на
+  этом устройстве (`player_state.started_json`, по устройствам): пауза и продолжение того же трека, позиция, повтор одного —
+  не события. `track.ref` в теле — это `state.ref` (клиенты кладут его в корень состояния, не в карточку). `track.liked` —
+  `sync/push` строки `like` с `kind: "track"` и карточкой `track`, если до этого лайка не было (повтор и синк того же — нет)
+  и `added_at` не старше 10 мин (первый синк нового устройства с историей Любимых — не событие); не больше 5 за пуш;
+  `ref` — ключ строки.
+  `test` — только из «Проверить».
+- **Тело** (≤ 4 КБ; не влезает — сначала без `cover_url` и `url`, потом без `track`):
+  `{"event": "track.started", "at": <мс>, "user": {"username": "…"}, "track": {"ref", "title", "artist", "cover_url", "duration_ms", "url"}}`.
+  `url` — страница трека в сервисе (SoundCloud — из карточки, Яндекс / YouTube / Spotify — по id), только `https`.
+- **Заголовки:** `Content-Type: application/json`, `User-Agent: Sonar-Webhook/1`, `X-Sonar-Event`, `X-Sonar-Signature:
+  sha256=<hex HMAC-SHA256 тела секретом>` — получатель считает HMAC от сырого тела и сравнивает за постоянное время.
+- **Discord** (`https://discord.com/api/webhooks/…`, также `discordapp.com`, `ptb.` / `canary.`): тело в формате Discord —
+  `{username: "Sonar", embeds: [{title, description, url, thumbnail, footer}]}`, `test` — `{content}`.
+- **Безопасность.** Только `https://`, без логина в адресе, не длиннее 500; хост — не `localhost`, не `.local` / `.internal` /
+  `.lan` / `.home.arpa`, с точкой. Запрещены адреса: loopback, частные, link-local (в т. ч. metadata `169.254.169.254`,
+  `fd00:ec2::254`), CGNAT `100.64/10`, multicast, зарезервированные, `0.0.0.0`; IPv6-обёртки IPv4 (mapped, 6to4, NAT64,
+  совместимые) проверяются по вложенному IPv4, Teredo — запрещён. DNS проверяется при создании и **заново при каждом
+  соединении** (свой резолвер aiohttp: хоть один внутренний адрес — отказ; соединяемся только с проверенными адресами —
+  DNS rebinding не проходит). Хосты-числа (`127.1`, `2130706433`, `0x7f.0.0.1`, `0177.0.0.1`) — отказ. Редиректы не
+  следуем (3xx — неудача). Таймаут 5 с, ответ читаем не больше 1 КБ и не распаковываем (`Accept-Encoding: identity`),
+  прокси из окружения не используем. Порт — любой; адрес Discord хранится открытым текстом (в нём токен Discord).
+- **Доставка:** фоном (очередь в памяти, до 200 одновременно и до 5 на один вебхук — лишнее пропускается), 3 повтора через
+  1 с, 10 с, 60 с; удаление или выключение вебхука обрывает повторы, повтор `track.started` бросается, если уже заиграл
+  следующий трек. Успех — `fails = 0`; 20 неудачных доставок подряд — `enabled = false`, клиент показывает плашку.
+- Перезапуск сервера теряет недоставленное (очередь в памяти) — для «сейчас играет» это неважно.
+
 ### `GET /oauth/now` — формат Dotify
 
 Все пути — под `/api` (`https://try-sonar.ru/api/oauth/now`). Авторизация: ключ API — `Authorization: Bearer snr_…`
