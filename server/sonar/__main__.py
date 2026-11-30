@@ -33,12 +33,13 @@ async def serve_web(con, settings, status, ctx) -> None:
     """Админка и API на PORT. Локально — 127.0.0.1; на хостинге deploy/sync.py ставит SONAR_HTTP_HOST=0.0.0.0."""
     import uvicorn
 
-    from .bot.handlers import telegram_linked
+    from .bot.handlers import friend_notice, telegram_linked
     from .web import create_app
     host = os.getenv("SONAR_HTTP_HOST", "127.0.0.1")
     app = create_app(con, settings, status, accounts=ctx.accounts, bot_username=ctx.bot_username,
                      updater=ctx.updater)
     app.state.on_telegram_linked = lambda tg_id, user: telegram_linked(ctx, tg_id, user)
+    app.state.on_friend = lambda kind, tg_id, username, display, rid: friend_notice(ctx, kind, tg_id, username, display, rid)
     logs = getattr(ctx, "logs", None)
     app.state.on_report = logs.report if logs is not None else None
     updater = ctx.updater

@@ -1,0 +1,162 @@
+"""Друзья (API.md «Друзья», `sonar/friends.py`): заявки, список, отношение, блокировка, поиск по нику, «Схожесть».
+Новая заявка и принятие — уведомление ботом `@SonarMusicApp` (`app.state.on_friend`)."""
+from __future__ import annotations
+
+import asyncio
+
+from fastapi import APIRouter, Depends, Request, Response
+
+from .. import friends as F
+from .. import public_profile, taste_match
+from ..sessions import Session
+from .auth import body as small_body
+from .deps import session
+from .errors import ApiError
+
+router = APIRouter()
+
+
+def _err(e: F.FriendError) -> ApiError:
+    return ApiError(e.status, e.code, e.message)
+
+
+def _notify(request: Request, kind: str, to_id: str, from_id: str, request_id: str | None = None) -> None:
+    """Сказать в боте (если Telegram привязан): `request` — новая заявка с кнопками, `accepted` — заявку приняли."""
+    hook = getattr(request.app.state, "on_friend", None)
+    con = request.app.state.con
+    to, who = F.user_row(con, to_id), F.user_row(con, from_id)
+    if hook is None or to is None or who is None or not to["tg_id"]:
+        return
+    task = asyncio.ensure_future(hook(kind, to["tg_id"], who["username"], who["display_name"], request_id))
+    # цикл держит задачу слабой ссылкой — храним до конца, иначе сборщик может прибить её до отправки
+    pending = request.app.state.__dict__.setdefault("friend_tasks", set())
+    pending.add(task)
+
+    def done(t: asyncio.Task) -> None:
+        pending.discard(t)
+        if not t.cancelled():
+            t.exception()  # бот не роняет ответ API, а исключение не висит в логе «never retrieved»
+
+    task.add_done_callback(done)
+
+
+@router.get("/friends")
+async def list_friends(request: Request, s: Session = Depends(session)):
+    return {"friends": F.listing(request.app.state.con, s.user_id)}
+
+
+@router.get("/friends/requests")
+async def list_requests(request: Request, s: Session = Depends(session)):
+    return F.requests(request.app.state.con, s.user_id)
+
+
+@router.post("/friends/requests", status_code=201)
+async def send_request(request: Request, response: Response, s: Session = Depends(session)):
+    data = await small_body(request)
+    name = data.get("username")
+    if not isinstance(name, str) or not name.strip():
+        raise ApiError(400, "bad_request", "Нужен username")
+    try:
+        sent = F.send(request.app.state.con, s.user_id, name)
+    except F.FriendError as e:
+        raise _err(e) from None
+    if sent.friends:
+        response.status_code = 200
+        _notify(request, "accepted", sent.to_id, s.user_id)
+        return {"relation": "friend", "request_id": None}
+    _notify(request, "request", sent.to_id, s.user_id, sent.request_id)
+    return {"relation": "pending_out", "request_id": sent.request_id}
+
+
+@router.post("/friends/requests/{request_id}/accept")
+async def accept(request_id: str, request: Request, s: Session = Depends(session)):
+    try:
+        who = F.accept(request.app.state.con, s.user_id, request_id)
+    except F.FriendError as e:
+        raise _err(e) from None
+    _notify(request, "accepted", who, s.user_id)
+    return {"relation": "friend"}
+
+
+@router.post("/friends/requests/{request_id}/decline", status_code=204)
+async def decline(request_id: str, request: Request, s: Session = Depends(session)):
+    try:
+        F.decline(request.app.state.con, s.user_id, request_id)
+    except F.FriendError as e:
+        raise _err(e) from None
+    return Response(status_code=204)
+
+
+@router.delete("/friends/{username}", status_code=204)
+async def unfriend(username: str, request: Request, s: Session = Depends(session)):
+    try:
+        F.remove(request.app.state.con, s.user_id, username)
+    except F.FriendError as e:
+        raise _err(e) from None
+    return Response(status_code=204)
+
+
+@router.get("/users/search")
+async def search(request: Request, q: str = "", s: Session = Depends(session)):
+    return {"users": F.search(request.app.state.con, s.user_id, q[:40])}
+
+
+@router.get("/users/{username}/relation")
+async def relation(username: str, request: Request, s: Session = Depends(session)):
+    try:
+        return F.relation(request.app.state.con, s.user_id, username)
+    except F.FriendError as e:
+        raise _err(e) from None
+
+
+@router.get("/blocks")
+async def list_blocks(request: Request, s: Session = Depends(session)):
+    return {"users": F.blocks(request.app.state.con, s.user_id)}
+
+
+@router.post("/users/{username}/block", status_code=204)
+async def block(username: str, request: Request, s: Session = Depends(session)):
+    try:
+        F.block(request.app.state.con, s.user_id, username)
+    except F.FriendError as e:
+        raise _err(e) from None
+    return Response(status_code=204)
+
+
+@router.delete("/users/{username}/block", status_code=204)
+async def unblock(username: str, request: Request, s: Session = Depends(session)):
+    try:
+        F.unblock(request.app.state.con, s.user_id, username)
+    except F.FriendError as e:
+        raise _err(e) from None
+    return Response(status_code=204)
+
+
+@router.get("/users/{username}/taste")
+async def taste(username: str, request: Request, s: Session = Depends(session)):
+    """«Схожесть»: только другу (`403 not_friends`), себе — `400 self`; учитывает приватность владельца профиля."""
+    con = request.app.state.con
+    try:
+        owner = F.user_by_name(con, username)
+    except F.FriendError as e:
+        raise _err(e) from None
+    if owner["id"] == s.user_id:
+        raise ApiError(400, "self", "Это твой профиль")
+    if not F.are_friends(con, s.user_id, owner["id"]):
+        raise ApiError(403, "not_friends", "Схожесть видят только друзья")
+    settings = public_profile._settings(con, owner["id"])
+    stats_open = F.visible(con, owner["id"], s.user_id, settings.get("privacy.stats"))
+    likes_open = F.visible(con, owner["id"], s.user_id, settings.get("privacy.likes"))
+    if not stats_open and not likes_open:
+        raise ApiError(403, "private", "Профиль закрыт")
+
+    def compute():
+        me = taste_match.side(con, s.user_id, True, True)
+        them = taste_match.side(con, owner["id"], stats_open, likes_open)
+        return taste_match.match(me, them)
+
+    # в ключе кэша — и что открыто: закрыл друг Любимые — старый ответ с общими лайками не отдаём
+    result = taste_match.cached((s.user_id, owner["id"], stats_open, likes_open), compute)
+    if result is None:
+        return Response(status_code=204)
+    return {**result, "user": F.member(con, owner)}

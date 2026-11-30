@@ -185,6 +185,47 @@ async def link_button(q: CallbackQuery, ctx: Ctx) -> None:
         return await ctx.shower.edit(q.message, S.success_linked(owner.login))
 
 
+async def friend_notice(ctx: Ctx, kind: str, tg_id: int, username: str, display: str, request_id: str | None) -> None:
+    """Сервер сообщает о друзьях (`app.state.on_friend`): новая заявка с кнопками или «приняли». Сбой — молча."""
+    try:
+        screen = (S.friend_request(username, display, request_id) if kind == "request" and request_id
+                  else S.friend_accepted(username, display))
+        await ctx.shower.send(tg_id, screen)
+    except Exception:  # noqa: BLE001 — бот не должен ронять ответ API
+        pass
+
+
+async def friend_button(q: CallbackQuery, ctx: Ctx):
+    """«Принять» / «Отклонить» под уведомлением о заявке: тот же `friends.accept` / `decline`, что у API."""
+    from .. import friends as F
+    parts = (q.data or "").split(":", 2)
+    action, rid = (parts[1], parts[2]) if len(parts) == 3 else ("", "")
+    user = ctx.accounts.by_tg(q.from_user.id)
+    if user is None:
+        return await q.answer("Сначала войди в Sonar", show_alert=True)
+    con = ctx.accounts.con
+    await q.answer()
+    try:
+        if action == "acc":
+            who = F.user_row(con, F.accept(con, user.id, rid))
+            me = F.user_row(con, user.id)
+            # сначала — отправителю «приняли»: правка старого или пересланного сообщения может не пройти
+            if who is not None and who["tg_id"] and me is not None:
+                await friend_notice(ctx, "accepted", who["tg_id"], me["username"], me["display_name"], None)
+            screen = S.friend_answered(True, who["username"] if who else None)
+        elif action == "dec":
+            F.decline(con, user.id, rid)
+            screen = S.friend_answered(False, None)
+        else:
+            return
+    except F.FriendError:
+        screen = S.friend_gone()
+    try:
+        await ctx.shower.edit(q.message, screen)
+    except Exception:  # noqa: BLE001 — сообщение старше 48 ч или переслано: дело уже сделано
+        await ctx.shower.send(q.from_user.id, screen)
+
+
 async def telegram_linked(ctx: Ctx, tg_id: int, user: User) -> None:
     """В приложении нажали «Разрешить» на быстрой ссылке из бота — сказать об этом в боте."""
     try:
@@ -428,6 +469,8 @@ async def on_button(q: CallbackQuery, state: FSMContext, ctx: Ctx):
         return await update_button(q, ctx)
     if data.startswith("adm:"):
         return await admin_button(q, ctx)
+    if data.startswith("fr:"):
+        return await friend_button(q, ctx)
     user = ctx.accounts.by_tg(q.from_user.id)
     head, _, rest = data.partition(":")
     if user is None and head not in GUEST_OK:

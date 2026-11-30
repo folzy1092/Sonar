@@ -240,6 +240,7 @@ SoundCloud через Яндекс, прогрессивный mp3 SoundCloud, �
 | `privacy.messages` | `friends` / `nobody` — кто может писать в личные сообщения (docs/DM.md); «Все» нет — только друзья, антиспам | `friends` | да |
 | `privacy.room_invites` | аудитория — кто может позвать в комнату совместного прослушивания (docs/ROOMS.md) | `friends` | да |
 | `privacy.room_visible` | аудитория — кто видит мою открытую комнату и может зайти без приглашения | `friends` | да |
+| `privacy.friends` | аудитория — список друзей и их число в профиле (до 8 аватаров, SITE_PROFILE §3); сервер — `public_profile.friends_block` | `everyone` | да |
 
 Старые значения (bool и `visible`, сборка 2026-11-18) читаются через `audienceOf`: `true` → все, `false` → никто.
 
