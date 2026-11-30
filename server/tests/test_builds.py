@@ -200,7 +200,8 @@ def test_windows_feed_tauri_format_channel_header_and_lang(client, con, tmp_path
     assert (j["version"], j["notes"]) == ("0.1.10", "Neu")
     assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", j["pub_date"])
     win = j["platforms"]["windows-x86_64"]
-    assert win["url"] == "https://try-sonar.ru/downloads/beta/windows-v0.1.10/Sonar-setup.exe"
+    # бета — закрытая сборка: адрес с подписью на сутки (?u=&e=&s=)
+    assert win["url"].startswith("https://try-sonar.ru/downloads/beta/windows-v0.1.10/Sonar-setup.exe?u=u_folzy&e=")
     assert win["signature"].startswith("SIGNATURE-")
     # язык без описания — английское; стабильный канал старым именем
     assert client.get("/api/updates/windows/beta.json?lang=pl", headers=beta_headers(con, token="b2")).json()["notes"] == "New"
@@ -380,3 +381,162 @@ def test_github_feed_hosts_are_whitelisted():
     assert builds.allowed(builds.BETA_FEEDS["windows"]) and builds.allowed(builds.BETA_FEEDS["ios"])
     assert not builds.allowed("https://raw.githubusercontent.com.evil.example/x.json")
     assert not builds.allowed("http://raw.githubusercontent.com/x.json")
+
+
+# ---- аудитория, обязательность, бета → релиз, CI (ADMIN.md §2, SERVER_PROMPT этап 7 п. 4) ----
+
+def test_audience_build_is_seen_only_by_its_people(client, con, tmp_path, gh):
+    pub(con, tmp_path, gh, "windows-v0.1.10")
+    lev = beta_headers(con, login="lev", token="l1")
+    mira = beta_headers(con, login="mira", token="m1")
+    ids = builds.resolve_audience(con, "@lev")
+    run(builds.publish(con, tmp_path, gh, "windows-v0.1.11", "release", NOTES, "folzy", audience=ids))
+    rel = lambda h=None: client.get("/api/updates/windows/release.json", headers={**(h or {}), "X-Sonar-Channel": "release"}).json()["version"]  # noqa: E731
+    assert rel(lev) == "0.1.11"
+    assert rel(mira) == "0.1.10" and rel() == "0.1.10"
+    # кнопка «Скачать» на сайте без сессии — только сборка для всех
+    r = client.get("/downloads/release/Sonar-setup.exe", follow_redirects=False)
+    assert r.status_code == 200
+    assert builds.current(con, "windows", "release").tag == "windows-v0.1.10"
+
+
+def test_resolve_audience_refuses_unknown_and_empty_means_everyone(con):
+    beta_headers(con, login="lev", token="l1")
+    assert builds.resolve_audience(con, "  ") is None
+    assert builds.resolve_audience(con, "lev, @LEV") == ["u_lev"]
+    with pytest.raises(BuildError, match="bad_audience"):
+        builds.resolve_audience(con, "lev ghost")
+
+
+def test_minimum_in_feeds_and_validated(client, con, tmp_path, gh):
+    run(builds.publish(con, tmp_path, gh, "windows-v0.1.12", "release", NOTES, "folzy", minimum="0.1.5"))
+    run(builds.publish(con, tmp_path, gh, "ios-build-751", "release", NOTES, "folzy", minimum="700"))
+    assert client.get("/api/updates/windows/release.json").json()["minimum_version"] == "0.1.5"
+    assert client.get("/api/updates/ios/release.json").json()["minimum_build"] == 700
+    with pytest.raises(BuildError, match="bad_minimum"):
+        run(builds.publish(con, tmp_path, gh, "ios-build-751", "release", NOTES, "folzy", minimum="0.2.0"))
+    b = builds.current(con, "ios", "release")
+    assert builds.configure(con, b.id, None, "").minimum is None
+    assert client.get("/api/updates/ios/release.json").json()["minimum_build"] == 0
+
+
+def test_promote_beta_to_release_shares_files(client, con, tmp_path, gh):
+    beta = pub(con, tmp_path, gh, "windows-v0.1.13", "beta")
+    builds.configure(con, beta.id, builds.resolve_audience(con, ""), "0.1.0")
+    rel = builds.promote(con, tmp_path, beta.id, "folzy")
+    assert rel.channel == "release" and rel.audience is None and rel.minimum == "0.1.0"
+    assert rel.signature == beta.signature and rel.notes == beta.notes
+    a, b = builds.file_path(tmp_path, beta), builds.file_path(tmp_path, rel)
+    assert b.read_bytes() == a.read_bytes()
+    assert client.get("/api/updates/windows/release.json").json()["version"] == "0.1.13"
+    with pytest.raises(BuildError, match="not_beta"):
+        builds.promote(con, tmp_path, rel.id, "folzy")
+
+
+def test_admin_promote_configure_and_broadcast(client, con, tmp_path, gh):
+    token = admin(client, con)
+    beta_headers(con, login="lev", token="l1")
+    con.execute("UPDATE users SET tg_id = 42 WHERE login = 'lev'")
+    sent = []
+    client.app.state.on_broadcast = lambda html, ids: sent.append((html, ids)) or 1
+    b = pub(con, tmp_path, gh, "windows-v0.1.13", "beta")
+    r = client.post(f"/admin/builds/{b.id}/configure", data={"csrf": token, "audience": "ghost", "minimum": ""},
+                    follow_redirects=False)
+    assert "e=bad_audience" in r.headers["location"]
+    r = client.post(f"/admin/builds/{b.id}/configure", data={"csrf": token, "audience": "lev", "minimum": "0.1.1"},
+                    follow_redirects=False)
+    assert "m=configured" in r.headers["location"]
+    assert builds.get(con, b.id).audience == ("u_lev",)
+    assert "кому: 1" in client.get("/admin/builds").text
+    r = client.post(f"/admin/builds/{b.id}/promote", data={"csrf": token, "notify": "1"}, follow_redirects=False)
+    assert "m=promoted" in r.headers["location"]
+    assert builds.current(con, "windows", "release").tag == "windows-v0.1.13"
+    assert sent and "0.1.13" in sent[0][0] and sent[0][1] is None
+    r = client.post("/admin/broadcast", data={"csrf": token, "text": "<b>привет</b>", "audience": "lev"},
+                    follow_redirects=False)
+    assert "m=broadcast_sent" in r.headers["location"]
+    assert "&lt;b&gt;привет" in sent[-1][0] and sent[-1][1] == ["u_lev"]
+    assert "e=broadcast_empty" in client.post("/admin/broadcast", data={"csrf": token, "text": " "},
+                                              follow_redirects=False).headers["location"]
+    actions = {r[0] for r in con.execute("SELECT action FROM admin_audit")}
+    assert {"promote_build", "configure_build", "broadcast"} <= actions
+
+
+def test_ci_announce_needs_token_and_publishes_to_beta(client, con, gh, monkeypatch):
+    assert client.post("/api/updates/ci", json={"tag": "windows-v0.1.13"}).status_code == 404   # токена нет — адреса нет
+    monkeypatch.setenv("SONAR_CI_TOKEN", "c" * 40)
+    assert client.post("/api/updates/ci", json={"tag": "windows-v0.1.13"},
+                       headers={"Authorization": "Bearer nope"}).status_code == 401
+    assert client.post("/api/updates/ci", json={"tag": "../x"},
+                       headers={"Authorization": "Bearer " + "c" * 40}).status_code == 400
+    notified = []
+
+    async def on_build(b):
+        notified.append(b.tag)
+    client.app.state.on_build = on_build
+    with client:   # фоновая задача живёт в цикле TestClient
+        r = client.post("/api/updates/ci", json={"tag": "windows-v0.1.13"}, headers={"Authorization": "Bearer " + "c" * 40})
+        assert r.status_code == 202
+        for _ in range(50):
+            if notified:
+                break
+            client.get("/api/updates/windows/release.json")
+    b = builds.current(con, "windows", "beta")
+    assert b is not None and b.tag == "windows-v0.1.13" and b.published_by == "ci"
+    assert b.notes == {"ru": "CI notes", "en": "CI notes"} and notified == ["windows-v0.1.13"]
+    assert builds.current(con, "windows", "release") is None       # в релиз — только владелец
+
+
+def test_beta_prefers_newer_server_build_over_stale_github_feed(client, con, tmp_path, gh):
+    gh.feeds[builds.BETA_FEEDS["windows"]] = {**LATEST, "version": "0.1.11"}
+    pub(con, tmp_path, gh, "windows-v0.1.13", "beta")
+    assert client.get("/api/updates/windows/beta.json", headers=beta_headers(con)).json()["version"] == "0.1.13"
+
+
+def test_promoted_release_survives_beta_prune(con, tmp_path, gh):
+    beta = pub(con, tmp_path, gh, "windows-v0.1.13", "beta")
+    rel = builds.promote(con, tmp_path, beta.id, "folzy")
+    builds.prune(con, tmp_path, "windows", "beta", keep=0)       # бету снесли — файл релиза (жёсткая ссылка) жив
+    assert builds.file_path(tmp_path, rel).read_bytes() == EXE
+
+
+def test_closed_build_files_need_signed_link_or_session(client, con, tmp_path, gh):
+    import urllib.parse
+    beta = pub(con, tmp_path, gh, "windows-v0.1.13", "beta")
+    path = "/downloads/beta/windows-v0.1.13/Sonar-setup.exe"
+    assert client.get(path).status_code == 404                                    # без подписи и сессии — нет
+    owner = beta_headers(con)
+    url = client.get("/api/updates/windows/beta.json", headers=owner).json()["platforms"]["windows-x86_64"]["url"]
+    parts = urllib.parse.urlsplit(url)
+    assert parts.path == path and "s=" in parts.query
+    assert client.get(f"{path}?{parts.query}").status_code == 200                 # ссылка из ответа работает без сессии
+    q = dict(urllib.parse.parse_qsl(parts.query))
+    assert client.get(f"{path}?{urllib.parse.urlencode({**q, 'u': 'u_mira'})}").status_code == 404   # чужой u — подпись не та
+    assert client.get(f"{path}?{urllib.parse.urlencode({**q, 'e': '1'})}").status_code == 404        # просрочена
+    # сессия беты тоже открывает; кнопка «Скачать» беты без сессии — релиз (его нет → GitHub)
+    assert client.get(path, headers={"Authorization": owner["Authorization"]}).status_code == 200
+    assert client.get("/downloads/beta/Sonar-setup.exe", follow_redirects=False).status_code == 302
+    # манифест принимает подписанную ссылку
+    r = client.get("/api/updates/manifest.plist", params={"fetchurl": url.replace("/Sonar-setup.exe", "/Sonar.ipa")})
+    assert r.status_code == 200
+    assert beta.channel == "beta"
+
+
+def test_ci_rerun_keeps_owner_edits(client, con, tmp_path, gh, monkeypatch):
+    monkeypatch.setenv("SONAR_CI_TOKEN", "c" * 40)
+    b = run(builds.publish(con, tmp_path, gh, "windows-v0.1.13", "beta", {"ru": "моё", "en": "mine"}, "folzy"))
+    with client:
+        assert client.post("/api/updates/ci", json={"tag": "windows-v0.1.13"},
+                           headers={"Authorization": "Bearer " + "c" * 40}).status_code == 202
+        client.get("/api/updates/windows/release.json")
+    assert builds.get(con, b.id).notes == {"ru": "моё", "en": "mine"}
+
+
+def test_broadcast_duplicate_is_refused(con):
+    from types import SimpleNamespace
+    from sonar.bot import people
+    people._recent.clear()
+    ctx = SimpleNamespace(accounts=SimpleNamespace(con=con))
+    assert people.broadcast(ctx, "<b>x</b>", None) == 0
+    assert people.broadcast(ctx, "<b>x</b>", None) is None
+    assert people.broadcast(ctx, "<b>x</b>", ["u1"]) == 0          # другим людям — можно

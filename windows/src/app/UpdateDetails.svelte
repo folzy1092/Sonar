@@ -28,7 +28,7 @@
 
   function allVersions() {
     onclose()
-    updater.popup = false
+    if (!updater.mandatory) updater.popup = false // обязательное не прячется
     settingsPanel.show('system', 'history')
   }
 </script>

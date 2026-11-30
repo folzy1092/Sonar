@@ -73,10 +73,11 @@ final class UpdateChecker {
         let installed = Self.installedBuild
         var result: UpdateStatus
         // Релиз — всем и только с сайта (что владелец выпустил в админке), GitHub не опрашиваем. Бета (сборки CI с GitHub)
-        // идёт через тот же сервер и только своему логину: сессия уходит в запрос беты и больше никуда.
+        // идёт через тот же сервер и только своему логину, сборка с аудиторией — только её людям: сессия уходит только
+        // нашему серверу.
         let account = AccountStore.shared
         let channel = UpdateFeed.channel(setting: SettingsStore.shared.string("update.channel"), login: account.user?.login)
-        let token = channel == "beta" ? account.sessionToken : nil
+        let token = account.sessionToken
         if let (data, code) = await Self.fetch(UpdateFeed.serverURL(channel: channel, lang: currentLang().rawValue), token: token) {
             if (200 ..< 300).contains(code), let manifest = UpdateManifest.parse(data) {
                 result = .from(manifest: manifest, installedBuild: installed)
@@ -121,7 +122,7 @@ final class UpdateChecker {
     }
 
     /// Параметр-метка мимо кэша CDN raw.githubusercontent (~5 мин): только что объявленная сборка видна сразу.
-    /// `token` — сессия Sonar, только для запроса беты на свой сервер (`Authorization: Bearer`); GitHub её не видит.
+    /// `token` — сессия Sonar, только своему серверу (`Authorization: Bearer`: бета и сборки с аудиторией); GitHub её не видит.
     private static func fetch(_ url: URL, token: String? = nil) async -> (Data, Int)? {
         var components = URLComponents(url: url, resolvingAgainstBaseURL: false)
         var items = components?.queryItems ?? []

@@ -129,4 +129,5 @@ export default {
   'За неделю у любимых исполнителей ничего нового. Подпишись на исполнителя или лайкни его треки — его релизы появятся здесь.': 'Nothing new from your favorite artists this week. Follow an artist or like their tracks — their releases will show up here.',
   'Колокольчик справа сверху': 'Bell in the top right',
   'Вышел трек, сингл или альбом у исполнителя, на которого ты подписан или чьи треки лайкаешь, — покажем при запуске и раз в 3 часа': 'A new track, single or album from an artist you follow or whose tracks you like — shown on launch and every 3 hours',
+  'Нужно обновиться': 'Update required',
 } satisfies Record<string, string>

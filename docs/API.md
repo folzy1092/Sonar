@@ -956,6 +956,19 @@ iPhone: `Core/Export/PlaylistExport.swift` (те же правила; ключи
 | GET | `/updates/manifest.plist?fetchurl=&bundleid=&name=&version=` (без авт.) | `manifest.plist` для `itms-services` |
 | GET, HEAD | `/downloads/{канал}/{Sonar-setup.exe\|Sonar.ipa}` (без `/api`) | текущая сборка; нет — 302 на релизы GitHub |
 | GET, HEAD | `/downloads/{канал}/{тег}/{файл}` (без `/api`) | конкретная сборка (её адрес — в манифестах), отозвана — 404 |
+| POST | `/updates/ci` (`Authorization: Bearer $SONAR_CI_TOKEN`) | `{tag}` → `202 {queued, tag, channel: "beta"}`: CI объявляет сборку, сервер в фоне качает её в **бету**; без `SONAR_CI_TOKEN` (≥ 32 символов) в окружении — 404, чужой токен — 401, две загрузки уже идут — 429 |
+
+**Аудитория и обязательность (2026-11-30, ADMIN.md §2).** Клиенты шлют сессию (`Authorization: Bearer`) в запрос обновлений
+всегда, когда вошли (только нашему серверу). Сборка с аудиторией (`builds.audience_json`) видна только своим людям; без
+сессии и кнопкам «Скачать» (`/downloads/{канал}/{файл}`) — только сборки для всех. «Обязательно ниже»: в ответе iPhone —
+`minimum_build` (число), Windows — лишнее для `tauri-plugin-updater` поле `minimum_version` (ПК читает его из `rawJson`):
+ниже — всплывашка «Нужно обновиться» без «Позже», файл качается сам (`update-core.ts` `isMandatory`). Бета: ответ — то, что
+новее, из ленты GitHub и сборки беты на сервере (CI объявляет туда сам — `POST /updates/ci`, с аудиторией = логины
+`SONAR_BETA_USERS`; повтор того же тега — пропуск, правки владельца не затираются).
+**Закрытые файлы.** Бета и сборка с аудиторией — «закрытые»: `/downloads/{канал}/{тег}/{файл}` отдаёт их только по подписи
+из ответа обновлений (`?u=<id>&e=<до, мс>&s=<HMAC>`, сутки; iPhone качает ipa без сессии) или по сессии того, кому сборка
+видна; иначе 404. `/downloads/beta/{файл}` без права беты — как релиз. `manifest.plist` принимает такую ссылку (query —
+только `u`, `e`, `s`).
 
 - Канал из пути перекрывает заголовок `X-Sonar-Channel: release|beta` (адрес в `tauri.conf.json` один, канал —
   настройка `update.channel`). Язык «Что нового» — `?lang=` или `X-Sonar-Lang` (`ru en uk es de pl`), нет текста

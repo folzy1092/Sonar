@@ -16,6 +16,8 @@ from .accounts import Accounts
 from . import bans, builds, live
 from .bot.handlers import Ctx, announce_part, announce_update, router
 from .bot.moderation import router as moderation_router
+from .bot.people import broadcast, build_notice
+from .bot.people import router as people_router
 from .bot.publishing import router as publishing_router
 from .bot.support import Support
 from .bot.ui import Shower
@@ -41,6 +43,8 @@ async def serve_web(con, settings, status, ctx) -> None:
     app.state.on_telegram_linked = lambda tg_id, user: telegram_linked(ctx, tg_id, user)
     app.state.on_friend = lambda kind, tg_id, username, display, rid: friend_notice(ctx, kind, tg_id, username, display, rid)
     app.state.on_dm = lambda tg_id, username, display, msg: dm_notice(ctx, tg_id, username, display, msg)
+    app.state.on_broadcast = lambda html, user_ids: broadcast(ctx, html, user_ids)
+    app.state.on_build = lambda b: build_notice(ctx, b)
     logs = getattr(ctx, "logs", None)
     app.state.on_report = logs.report if logs is not None else None
     updater = ctx.updater
@@ -112,6 +116,7 @@ async def main() -> Updater:
     dp["ctx"] = ctx
     dp.include_router(moderation_router)   # раньше основного: там есть «поймать всё» для личных сообщений
     dp.include_router(publishing_router)
+    dp.include_router(people_router)
     dp.include_router(router)
 
     gate = AlertGate(con)

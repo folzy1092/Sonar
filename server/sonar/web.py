@@ -160,6 +160,8 @@ def create_app(con: sqlite3.Connection, settings: Settings, status: Status | Non
     app.state.hub = live.Hub()           # живые события ЛС и комнат (sonar/live.py)
     app.state.on_dm = None               # бот ставит: «новое сообщение» тем, у кого Sonar закрыт
     app.state.on_friend = None           # бот ставит: заявка в друзья / приняли (bot/handlers.py `friend_notice`)
+    app.state.on_broadcast = None        # бот ставит: рассылка из админки (bot/people.py `broadcast`), → число получателей
+    app.state.on_build = None            # бот ставит: CI выложил сборку в бету — владельцу кнопка «В релиз»
     app.state.on_report = None           # бот ставит: переслать «Отправить лог» владельцу (logs.LogGroup.report)
     app.state.admin_auth = AdminAuth(con)
     app.state.github = builds.GitHub(os.getenv("GITHUB_TOKEN"))  # «Сборки» в админке
