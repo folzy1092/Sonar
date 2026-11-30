@@ -200,6 +200,11 @@ final class PlayHistory {
 
     // MARK: - Чтение
 
+    /// Все треки, которые хоть раз играли (то, что помнит история), — «Свежее» берёт только то, чего здесь нет.
+    func allPlayedRefs() -> Set<String> {
+        Set(signals.lazy.filter { $0.kind == .play }.map(\.ref))
+    }
+
     /// Слушали за последние days дней — волна их не повторяет.
     func playedRefs(withinDays days: Double) -> Set<String> {
         let cutoff = now().addingTimeInterval(-days * 86_400)

@@ -19,4 +19,9 @@ export default {
   'Скачок по темпу или тональности': 'Salto de tempo o tonalidad',
   'Сохранить как плейлист': 'Guardar como lista',
   'Играть со сведением': 'Reproducir con mezcla',
+  // «Свежее» в Sonar Mix
+  'Свежее': 'Novedades',
+  'релизы за месяц, которых ты не слышал': 'lanzamientos del mes que no has oído',
+  'Свежего мало — добавил незнакомое': 'Hay poco nuevo: añadí temas desconocidos',
+  'Свежий релиз — ты его ещё не слышал': 'Lanzamiento reciente: aún no lo has oído',
 }

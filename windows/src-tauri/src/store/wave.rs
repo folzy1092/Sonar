@@ -128,6 +128,11 @@ impl Store {
     )
   }
 
+  /// Все треки, которые хоть раз играли, — «Свежее» (docs/PACK_2.md §4) берёт только то, чего здесь нет.
+  pub fn played_refs_all(&self) -> Result<HashSet<String>> {
+    Ok(self.refs("SELECT DISTINCT ref FROM plays WHERE user_id = ?1", params![LOCAL_USER])?.into_iter().collect())
+  }
+
   /// Что слушали за последние `days` дней — волна это не повторяет.
   pub fn played_since_days(&self, days: i64) -> Result<HashSet<String>> {
     Ok(self

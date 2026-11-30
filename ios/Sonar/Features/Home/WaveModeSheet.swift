@@ -100,6 +100,7 @@ struct WaveModeSheet: View {
         case .sleep: .eyeClosed
         case .popular: .fire
         case .focus: .headphone
+        case .fresh: .leaf
         }
     }
 
@@ -115,6 +116,7 @@ struct WaveModeSheet: View {
         case .sleep: Color(red: 0.6, green: 0.72, blue: 0.98)
         case .popular: Color(red: 0.98, green: 0.6, blue: 0.35)
         case .focus: Color(red: 0.55, green: 0.88, blue: 0.62)
+        case .fresh: Color(red: 0.62, green: 0.9, blue: 0.48)
         }
     }
 }

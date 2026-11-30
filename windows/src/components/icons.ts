@@ -117,6 +117,8 @@ export const icons = {
   reply: ['M9 14l-4 -4l4 -4', 'M5 10h11a4 4 0 1 1 0 8h-1'],
   // закрепы в панели (PC_POLISH 2.2в): Tabler — запасной контур, рисует MingCute
   pin: ['M15 4.5l-4 4l-4 1.5l-1.5 1.5l7 7l1.5 -1.5l1.5 -4l4 -4', 'M9 15l-4.5 4.5', 'M14.5 4l5.5 5.5'],
+  // «Свежее» в Sonar Mix — рисуется MingCute `leaf` (mingcute.ts), здесь — запасной контур листа Tabler
+  fresh: ['M5 21c.5 -4.5 2.5 -8 7 -10', 'M9 18c6.218 0 10.5 -3.288 11 -12v-2h-4.014c-9 0 -11.986 4 -12 9c0 1 0 3 2 5h3z'],
 } as const
 
 export type IconName = keyof typeof icons
