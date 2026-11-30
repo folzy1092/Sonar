@@ -17,12 +17,12 @@
 //! «Отмена» (`cancel`) обрывает ожидание любого входа через браузер.
 
 use crate::providers::{soundcloud, yandex, youtube};
-use crate::services::{Core, ServiceStatus};
+use crate::services::{Core, ScSilent as Silent, ServiceStatus};
 use anyhow::{anyhow, bail, Result};
 use std::sync::Arc;
 use std::time::Duration;
 use tauri::webview::NewWindowResponse;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use tauri::{AppHandle, Emitter, Manager, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
 use tokio::sync::mpsc;
 
@@ -139,23 +139,18 @@ pub fn token_from_url(url: &Url) -> Option<String> {
     .map(|t| urlencoding::decode(t).map(|c| c.into_owned()).unwrap_or_else(|_| t.to_owned()))
 }
 
-/// Служебный адрес, на который уходит своя полоса окна входа: `…/close` — закрыть, `…/drag` — тащить окно.
+/// Служебный адрес, на который страница окна входа сообщает о себе: `…/close` — закрыть (Esc),
+/// `…/device-check` — SoundCloud показал «Проверку устройства».
 const CHROME_HOST: &str = "sonar-login.invalid";
 
-/// Своя «рамка» окна входа (решение владельца 2026-11-18: без системного заголовка «Вход в … — Sonar» и без
-/// полосы прокрутки): тонкая полоса сверху — за неё окно тащится, справа крестик; Esc — закрыть.
-/// Страница сервиса чужая, IPC Tauri в ней нет — полоса сообщает о себе переходом на служебный адрес,
-/// а `on_navigation` его перехватывает и отменяет (страница остаётся как была).
+/// Окно входа — с системной рамкой (владелец 2026-11-30, PACK_3 §7): своя полоса тащила окно через
+/// `start_dragging`, а на Windows это модальный цикл перемещения, который держал Win и Alt+Tab.
+/// Скрипт только прячет полосы прокрутки и закрывает окно по Esc. Страница сервиса чужая, IPC Tauri
+/// в ней нет — о себе она сообщает переходом на служебный адрес, `on_navigation` его отменяет.
 const CHROME_JS: &str = r#"(() => {
   if (window.top !== window) return;
-  const go = (what) => { location.href = 'https://sonar-login.invalid/' + what; };
-  const css = 'html,body{scrollbar-width:none!important}::-webkit-scrollbar{display:none!important}' +
-    '#sonar-bar{position:fixed;z-index:2147483647;top:0;left:0;right:0;height:30px;cursor:default;user-select:none}' +
-    '#sonar-x{position:absolute;top:6px;right:8px;width:22px;height:22px;border:0;border-radius:50%;' +
-    'background:rgba(127,127,127,.18);color:#bbb;font:16px/22px system-ui;cursor:pointer;padding:0;transition:background .15s,color .15s}' +
-    '#sonar-x:hover{background:rgba(127,127,127,.35);color:#fff}';
+  const css = 'html,body{scrollbar-width:none!important}::-webkit-scrollbar{display:none!important}';
   const mount = () => {
-    if (document.getElementById('sonar-bar')) return;
     // свой лист стилей через CSSOM: строгий CSP страницы (без 'unsafe-inline') не режет его, в отличие от <style>
     try {
       const sheet = new CSSStyleSheet();
@@ -166,70 +161,115 @@ const CHROME_JS: &str = r#"(() => {
       st.textContent = css;
       document.documentElement.appendChild(st);
     }
-    const bar = document.createElement('div');
-    bar.id = 'sonar-bar';
-    const x = document.createElement('button');
-    x.id = 'sonar-x';
-    x.type = 'button';
-    x.textContent = '×';
-    x.title = 'Close';
-    x.addEventListener('click', (e) => { e.stopPropagation(); go('close'); });
-    bar.addEventListener('mousedown', (e) => { if (e.button === 0 && e.target === bar) go('drag'); });
-    bar.appendChild(x);
-    document.documentElement.appendChild(bar);
   };
-  addEventListener('keydown', (e) => { if (e.key === 'Escape') go('close'); }, true);
+  addEventListener('keydown', (e) => { if (e.key === 'Escape') location.href = 'https://sonar-login.invalid/close'; }, true);
   if (document.readyState === 'loading') addEventListener('DOMContentLoaded', mount); else mount();
-  new MutationObserver(mount).observe(document.documentElement, { childList: true });
 })();"#;
 
-/// Что сделать со служебным адресом своей полосы: `Some(true)` — закрыть, `Some(false)` — тащить.
-fn chrome_action(url: &Url) -> Option<bool> {
+/// Только для скрытого окна тихого входа: «Проверка устройства» SoundCloud (антибот DataDome —
+/// кадр с captcha-delivery.com) в скрытом окне не проходится, о ней надо честно написать в журнал.
+const DEVICE_CHECK_JS: &str = r#"(() => {
+  if (window.top !== window) return;
+  const found = () => document.querySelector('[src*="captcha-delivery.com"]');
+  const report = () => { location.href = 'https://sonar-login.invalid/device-check'; };
+  const seen = new MutationObserver(() => {
+    if (!found()) return;
+    seen.disconnect();
+    report();
+  });
+  // кадр уже в разметке с сервера — наблюдатель его не увидит, проверяем сразу
+  const start = () => found() ? report() : seen.observe(document.documentElement, { childList: true, subtree: true });
+  if (document.documentElement) start(); else addEventListener('DOMContentLoaded', start);
+})();"#;
+
+#[derive(Debug, PartialEq, Eq)]
+enum ChromeAction {
+  Close,
+  DeviceCheck,
+}
+
+/// Служебный адрес страницы окна входа (или None — обычный переход).
+fn chrome_action(url: &Url) -> Option<ChromeAction> {
   if url.host_str() != Some(CHROME_HOST) {
     return None;
   }
-  Some(url.path() != "/drag")
+  Some(if url.path() == "/device-check" { ChromeAction::DeviceCheck } else { ChromeAction::Close })
+}
+
+/// Размер окна входа в логических пикселях.
+const LOGIN_W: f64 = 480.0;
+const LOGIN_H: f64 = 720.0;
+
+/// WebView2 на мониторе с масштабом не 100 % берёт границы от первого размера и рисует страницу
+/// в четверти окна до первого WM_SIZE (PACK_3 §2.2): после показа дёргаем размер ещё раз.
+fn settle_size(w: &WebviewWindow) {
+  let w = w.clone();
+  tokio::spawn(async move {
+    for (i, ms) in [60u64, 300].into_iter().enumerate() {
+      tokio::time::sleep(Duration::from_millis(ms)).await;
+      let _ = w.set_size(tauri::LogicalSize::new(LOGIN_W + 1.0, LOGIN_H));
+      let _ = w.set_size(tauri::LogicalSize::new(LOGIN_W, LOGIN_H));
+      if i == 0 {
+        let _ = w.center();
+      }
+    }
+  });
+}
+
+/// Сколько ждать, пока прежнее окно с тем же label закроется (закрытие асинхронное).
+const LABEL_FREE_WAIT: Duration = Duration::from_secs(3);
+
+/// Закрыть прежнее окно с этим label и дождаться, пока label освободится: иначе build падает
+/// с «a webview with label … already exists» (PACK_3 §2.3).
+async fn free_label(app: &AppHandle, label: &str) {
+  let Some(old) = app.get_webview_window(label) else { return };
+  let _ = old.destroy();
+  let deadline = tokio::time::Instant::now() + LABEL_FREE_WAIT;
+  while app.get_webview_window(label).is_some() && tokio::time::Instant::now() < deadline {
+    tokio::time::sleep(Duration::from_millis(100)).await;
+  }
 }
 
 /// Решение по переходу в окне входа: `Some(итог)` — вход закончен (значение или отмена), `None` — идём дальше.
 type NavOutcome = Box<dyn Fn(&Url) -> Option<Option<String>> + Send + 'static>;
 
-fn window<'a>(
+/// `device_check` — только у скрытого окна тихого входа: поднимается, если SoundCloud просит проверку устройства.
+async fn window<'a>(
   app: &'a AppHandle,
   label: &str,
   title: &str,
   url: &str,
   tx: mpsc::UnboundedSender<Option<String>>,
   outcome: Option<NavOutcome>,
+  device_check: Option<Arc<AtomicBool>>,
 ) -> Result<WebviewWindowBuilder<'a, tauri::Wry, AppHandle>> {
-  if let Some(old) = app.get_webview_window(label) {
-    let _ = old.close();
-  }
+  free_label(app, label).await;
   let url = Url::parse(url)?;
   // Своя папка данных WebView2: у главного окна свои флаги браузера, а два окна с разными флагами
   // на одной папке WebView2 не создаёт (HRESULT 0x8007139F). Вход сохраняется в этой папке.
   let dir = app.path().app_local_data_dir()?.join("login-webview");
-  let drag_app = app.clone();
-  let drag_label = label.to_owned();
-  let b = WebviewWindowBuilder::new(app, label, WebviewUrl::External(url))
+  let mut b = WebviewWindowBuilder::new(app, label, WebviewUrl::External(url))
     .data_directory(dir)
     .title(title)
-    .inner_size(480.0, 720.0)
+    .inner_size(LOGIN_W, LOGIN_H)
     .min_inner_size(400.0, 560.0)
     .center()
     .focused(true)
-    .decorations(false)
-    .shadow(true)
-    .initialization_script(CHROME_JS)
+    .decorations(true)
+    .initialization_script(CHROME_JS);
+  if device_check.is_some() {
+    b = b.initialization_script(DEVICE_CHECK_JS);
+  }
+  let b = b
     .on_navigation(move |u| {
       match chrome_action(u) {
-        Some(true) => {
+        Some(ChromeAction::Close) => {
           let _ = tx.send(None);
           return false;
         }
-        Some(false) => {
-          if let Some(w) = drag_app.get_webview_window(&drag_label) {
-            let _ = w.start_dragging();
+        Some(ChromeAction::DeviceCheck) => {
+          if let Some(flag) = &device_check {
+            flag.store(true, Ordering::Relaxed);
           }
           return false;
         }
@@ -273,7 +313,8 @@ pub async fn yandex(app: AppHandle, core: Arc<Core>) -> Result<ServiceStatus> {
   let url = format!("https://oauth.yandex.ru/authorize?response_type=token&client_id={YM_CLIENT_ID}");
   // токен в адресе — вход закончен, дальше на music.yandex.ru не идём
   let outcome: NavOutcome = Box::new(|u| token_from_url(u).map(Some));
-  let w = window(&app, "login-yandex", "Вход в Яндекс Музыку", &url, tx.clone(), Some(outcome))?.build()?;
+  let w = window(&app, "login-yandex", "Вход в Яндекс Музыку", &url, tx.clone(), Some(outcome), None).await?.build()?;
+  settle_size(&w);
   on_close(&w, tx.clone());
   // на случай, если адрес с токеном пришёл без события навигации — проверяем текущий адрес
   let poll_tx = tx.clone();
@@ -302,7 +343,8 @@ pub async fn yandex(app: AppHandle, core: Arc<Core>) -> Result<ServiceStatus> {
 /// Окно входа сервиса: ждём, пока на `cookie_url` появится cookie `name` (её значение и вернём).
 async fn wait_cookie(app: &AppHandle, label: &str, title: &str, url: &str, cookie_url: &str, name: &'static str) -> Result<String> {
   let (tx, mut rx) = mpsc::unbounded_channel::<Option<String>>();
-  let w = window(app, label, title, url, tx.clone(), None)?.build()?;
+  let w = window(app, label, title, url, tx.clone(), None, None).await?.build()?;
+  settle_size(&w);
   on_close(&w, tx.clone());
   let poll_w = w.clone();
   let cookie_url = Url::parse(cookie_url)?;
@@ -336,35 +378,80 @@ pub async fn soundcloud(app: AppHandle, core: Arc<Core>) -> Result<ServiceStatus
 
 /// Сколько скрытое окно ждёт обновлённую cookie входа SoundCloud.
 const SC_SILENT_WAIT: Duration = Duration::from_secs(20);
+const SC_SILENT_LABEL: &str = "login-soundcloud-silent";
+const SC_SITE: &str = "https://soundcloud.com/";
+/// Сколько отдавать готовый исход тихого входа следующим запросам с тем же отклонённым токеном.
+const SC_SILENT_REUSE: Duration = Duration::from_secs(30);
+
+type SilentMemo = Option<(tokio::time::Instant, Option<String>, Silent)>;
+
+/// Одна попытка тихого входа на всё приложение: пока идёт, остальные ждут и получают её исход.
+fn silent_gate() -> &'static tokio::sync::Mutex<SilentMemo> {
+  static GATE: std::sync::OnceLock<tokio::sync::Mutex<SilentMemo>> = std::sync::OnceLock::new();
+  GATE.get_or_init(|| tokio::sync::Mutex::new(None))
+}
 
 /// Тихий вход SoundCloud (services/sc_repair.rs): скрытое окно soundcloud.com с той же папкой
 /// WebView, где живёт вход, — сайт сам обновляет `oauth_token`. Ждём значение, отличное от
-/// прежнего; нет — None (тогда плашка «Войди заново»).
-pub async fn soundcloud_silent(app: AppHandle, old: Option<String>) -> Option<String> {
+/// прежнего; исход — честно, что увидели (`Silent`).
+pub async fn soundcloud_silent(app: AppHandle, old: Option<String>) -> Silent {
+  let mut memo = silent_gate().lock().await;
+  if let Some((at, prev_old, out)) = memo.as_ref() {
+    if *prev_old == old && at.elapsed() < SC_SILENT_REUSE {
+      return out.clone();
+    }
+  }
+  let out = silent_attempt(&app, old.as_deref()).await;
+  *memo = Some((tokio::time::Instant::now(), old, out.clone()));
+  out
+}
+
+async fn silent_attempt(app: &AppHandle, old: Option<&str>) -> Silent {
   let (tx, _rx) = mpsc::unbounded_channel::<Option<String>>();
-  let built = window(&app, "login-soundcloud-silent", "SoundCloud", "https://soundcloud.com/", tx, None)
-    .and_then(|b| Ok(b.visible(false).focused(false).skip_taskbar(true).build()?));
+  let check = Arc::new(AtomicBool::new(false));
+  let built = match window(app, SC_SILENT_LABEL, "SoundCloud", SC_SITE, tx, None, Some(check.clone())).await {
+    Ok(b) => b.visible(false).focused(false).skip_taskbar(true).build().map_err(anyhow::Error::from),
+    Err(e) => Err(e),
+  };
   let w = match built {
     Ok(w) => w,
     Err(e) => {
       log::warn!("SoundCloud: скрытое окно входа не открылось: {e}");
-      return None;
+      return Silent::WindowFailed;
     }
   };
-  let site = Url::parse("https://soundcloud.com/").ok()?;
+  let Ok(site) = Url::parse(SC_SITE) else {
+    let _ = w.destroy();
+    return Silent::WindowFailed;
+  };
   let deadline = tokio::time::Instant::now() + SC_SILENT_WAIT;
-  let mut token = None;
+  let mut seen_same = false;
+  let mut fresh = None;
+  // «Проверку устройства» не бросаем сразу: иногда она проходит сама за пару секунд
   while tokio::time::Instant::now() < deadline {
     tokio::time::sleep(Duration::from_secs(1)).await;
     let Ok(cookies) = w.cookies_for_url(site.clone()) else { break };
-    let fresh = cookies.iter().find(|c| c.name() == "oauth_token" && !c.value().is_empty() && Some(c.value()) != old.as_deref());
-    if let Some(c) = fresh {
-      token = Some(c.value().to_owned());
-      break;
+    match cookies.iter().find(|c| c.name() == "oauth_token" && !c.value().is_empty()) {
+      Some(c) if Some(c.value()) != old => {
+        fresh = Some(c.value().to_owned());
+        break;
+      }
+      Some(_) => seen_same = true,
+      None => {}
     }
   }
-  let _ = w.close();
-  token
+  let _ = w.destroy();
+  silent_outcome(fresh, check.load(Ordering::Relaxed), seen_same)
+}
+
+/// Итог скрытого окна: новый токен важнее всего, потом — проверка устройства, потом — та же cookie.
+fn silent_outcome(fresh: Option<String>, device_check: bool, seen_same: bool) -> Silent {
+  match fresh {
+    Some(t) => Silent::Fresh(t),
+    None if device_check => Silent::DeviceCheck,
+    None if seen_same => Silent::Same,
+    None => Silent::NoCookie,
+  }
 }
 
 /// Страница входа Google, после неё — music.youtube.com.
@@ -383,7 +470,8 @@ const YT_COOKIE_READ_FAILED: &str = "Не удалось прочитать cook
 
 pub async fn youtube(app: AppHandle, core: Arc<Core>) -> Result<ServiceStatus> {
   let (tx, mut rx) = mpsc::unbounded_channel::<Option<String>>();
-  let w = window(&app, "login-youtube", "Вход в YouTube Music", YT_LOGIN_URL, tx.clone(), None)?.build()?;
+  let w = window(&app, "login-youtube", "Вход в YouTube Music", YT_LOGIN_URL, tx.clone(), None, None).await?.build()?;
+  settle_size(&w);
   on_close(&w, tx.clone());
   let poll_w = w.clone();
   let read_failed = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -440,11 +528,30 @@ const SPOTIFY_LOGIN: &str = "https://accounts.spotify.com/login?continue=https%3
 #[cfg(test)]
 mod tests {
   #[test]
-  fn chrome_bar_addresses() {
+  fn chrome_addresses() {
+    use super::ChromeAction;
     let u = |s: &str| super::Url::parse(s).unwrap();
-    assert_eq!(super::chrome_action(&u("https://sonar-login.invalid/close")), Some(true));
-    assert_eq!(super::chrome_action(&u("https://sonar-login.invalid/drag")), Some(false));
-    assert_eq!(super::chrome_action(&u("https://accounts.spotify.com/drag")), None);
+    assert_eq!(super::chrome_action(&u("https://sonar-login.invalid/close")), Some(ChromeAction::Close));
+    assert_eq!(super::chrome_action(&u("https://sonar-login.invalid/device-check")), Some(ChromeAction::DeviceCheck));
+    // перетаскивания больше нет: старый адрес просто закрывает, но никогда не тащит окно
+    assert_eq!(super::chrome_action(&u("https://sonar-login.invalid/drag")), Some(ChromeAction::Close));
+    assert_eq!(super::chrome_action(&u("https://accounts.spotify.com/device-check")), None);
+  }
+
+  #[test]
+  fn no_drag_left_in_page_scripts() {
+    assert!(!super::CHROME_JS.contains("drag"));
+    assert!(!super::CHROME_JS.contains("captcha"));
+    assert!(super::DEVICE_CHECK_JS.contains("captcha-delivery.com"));
+  }
+
+  #[test]
+  fn silent_outcome_is_honest() {
+    use super::{silent_outcome, Silent};
+    assert_eq!(silent_outcome(Some("t".into()), true, true), Silent::Fresh("t".into()));
+    assert_eq!(silent_outcome(None, true, true), Silent::DeviceCheck);
+    assert_eq!(silent_outcome(None, false, true), Silent::Same);
+    assert_eq!(silent_outcome(None, false, false), Silent::NoCookie);
   }
 
   use super::*;

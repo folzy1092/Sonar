@@ -50,6 +50,14 @@ final class SoundCloudRelogin {
         signingIn = true
     }
 
+    /// «Войти заново» со страницы, собранной из сохранённого (PACK_3 §2.5), — окно входа сразу, без плашки.
+    func signInNow() {
+        Task {
+            staleToken = await MusicCore.shared.soundCloudToken()
+            signIn()
+        }
+    }
+
     /// Окно входа отдало новый `oauth_token`: свежий публичный client_id + токен → подключение.
     func connect(token: String, router: Router) {
         signingIn = false
@@ -73,32 +81,44 @@ enum SoundCloudSilentLogin {
     private static let wait: Duration = .seconds(20)
     private static let poll: Duration = .seconds(1)
 
-    static func run(ignore: String?) async -> String? {
+    /// Антибот SoundCloud (DataDome) рисует «Проверку устройства» во фрейме с этого хоста — как ПК `DEVICE_CHECK_JS`.
+    private static let deviceCheckJS = #"document.querySelector('[src*="captcha-delivery.com"]') !== null"#
+
+    static func run(ignore: String?) async -> SoundCloudRepair.Silent {
         // WKWebView ходит мимо сторожа URLSession — в офлайне не открываем вовсе
-        guard !OfflineFlag.isOn else { return nil }
+        guard !OfflineFlag.isOn else { return .windowFailed }
+        // вне окна WebKit может не выполнять скрипты страницы — без окна приложения вход не выйдет
+        guard let window = keyWindow() else { return .windowFailed }
         let store = SoundCloudWebStore.shared
         let config = WKWebViewConfiguration()
         config.websiteDataStore = store
         // во весь экран под содержимым и почти прозрачное (IOS_COMPACT Э9): окно 1×1 с alpha 0 WebKit считает невидимым
         // и придерживает скрипты страницы — сайт не успевал обновить cookie за 20 с
-        let window = keyWindow()
-        let view = WKWebView(frame: window?.bounds ?? CGRect(x: 0, y: 0, width: 390, height: 844), configuration: config)
+        let view = WKWebView(frame: window.bounds, configuration: config)
         view.customUserAgent = HTTP.browserAgent
         view.alpha = 0.01
         view.isUserInteractionEnabled = false
-        // вне окна WebKit может не выполнять скрипты страницы — вешаем в окно приложения под всё содержимое
-        window?.insertSubview(view, at: 0)
+        window.insertSubview(view, at: 0)
         defer {
             view.stopLoading()
             view.removeFromSuperview()
         }
         view.load(URLRequest(url: URL(string: "https://soundcloud.com/")!))
+        var fresh: String?
+        var deviceCheck = false
+        var seenSame = false
         let deadline = ContinuousClock.now + wait
         while ContinuousClock.now < deadline {
-            if let token = await SoundCloudWebStore.token(in: store, ignore: ignore) { return token }
+            if let token = await SoundCloudWebStore.token(in: store, ignore: ignore) {
+                fresh = token
+                break
+            }
+            if let ignore, await SoundCloudWebStore.token(in: store, ignore: nil) == ignore { seenSame = true }
+            // «Проверку устройства» скрыто не пройти, но сразу не сдаёмся: иногда она уходит сама
+            if !deviceCheck, (try? await view.evaluateJavaScript(deviceCheckJS)) as? Bool == true { deviceCheck = true }
             try? await Task.sleep(for: poll)
         }
-        return nil
+        return SoundCloudRepair.Silent.outcome(fresh: fresh, deviceCheck: deviceCheck, seenSame: seenSame)
     }
 
     private static func keyWindow() -> UIWindow? {

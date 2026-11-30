@@ -542,6 +542,12 @@ pub async fn artist_page(core: State<'_, Arc<Core>>, db: State<'_, Db>, artist_r
   Ok(page)
 }
 
+/// Страница исполнителя из сохранённого, когда сервис не отвечает (PACK_3 §2.5): без сети, `null` — ничего нет.
+#[tauri::command]
+pub async fn artist_page_saved(db: State<'_, Db>, artist_ref: String) -> Res<Option<ArtistPage>> {
+  db.0.lock().unwrap().saved_artist_page(&artist_ref).map_err(err)
+}
+
 #[tauri::command]
 pub async fn album_page(core: State<'_, Arc<Core>>, db: State<'_, Db>, album_ref: String) -> Res<AlbumPage> {
   crate::offline::guard()?;

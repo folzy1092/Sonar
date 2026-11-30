@@ -553,6 +553,9 @@ export const api = {
 
   searchMore: (q: string, src: Source, limit = 12) => call<SearchMore>('search_more', { q, src, limit }),
   artistPage: (artistRef: string) => call<{ artist: Artist; top: Track[]; albums: Album[] }>('artist_page', { artistRef }),
+  /** Из сохранённого (каталог + кэш треков), когда сервис не отвечает; без сети. */
+  artistPageSaved: (artistRef: string) =>
+    call<{ artist: Artist; top: Track[]; albums: Album[] } | null>('artist_page_saved', { artistRef }),
   /** Все треки исполнителя (до 1000) — сначала самые прослушиваемые; лайки есть только у SoundCloud. */
   artistTracks: (artistRef: string) => call<ArtistTrack[]>('artist_tracks', { artistRef }),
   /** Репосты исполнителя SoundCloud; у других сервисов — пусто. */

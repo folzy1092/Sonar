@@ -6,13 +6,16 @@
 //!    живёт вход, отдаёт свежий `oauth_token` (`login::soundcloud_silent`);
 //! 3. не помогло — взять вход с сервера Sonar (`GET /services/credentials`, IOS_COMPACT Э9): там вход другого
 //!    устройства (iPhone входил сам), он может быть свежим;
-//! 4. и это не помогло — одна плашка «Войди в SoundCloud заново» (событие `soundcloud:relogin`).
+//! 4. и это не помогло — запрос отклонён. Плашка «Войди в SoundCloud заново» (событие `soundcloud:relogin`) —
+//!    только когда токен отклонён так на двух разных запросах подряд (PACK_3 §2.4): один отказ бывает
+//!    случайным, а плашка зря пугает.
 //! Каждый шаг — строка в журнале сбоев, без значений ключей. **Порядок менять в обоих местах** (iPhone —
 //! `Core/Providers/SoundCloudRepair.swift`).
 
 use crate::providers::soundcloud::Creds;
 use anyhow::{anyhow, Result};
 use std::future::Future;
+use std::time::{Duration, Instant};
 
 /// Что обновили — для строки журнала.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,21 +38,88 @@ impl Fix {
 pub const JOURNAL_RELOGIN: &str = "SoundCloud: 401 — ни новый client_id, ни тихий вход, ни вход с сервера не помогли, нужен вход заново";
 /// Как прошёл тихий вход и шаг сервера — строками в журнал (как iPhone `SilentNote`).
 pub const NOTE_NO_COOKIE: &str = "SoundCloud: тихий вход — cookie нет";
+pub const NOTE_DEVICE_CHECK: &str = "SoundCloud: тихий вход — SoundCloud просит проверку устройства";
+pub const NOTE_WINDOW_FAILED: &str = "SoundCloud: тихий вход — скрытое окно не открылось";
 pub const NOTE_SAME_COOKIE: &str = "SoundCloud: тихий вход — cookie та же";
 pub const NOTE_NEW_COOKIE_401: &str = "SoundCloud: тихий вход — новая cookie, но 401";
 pub const NOTE_SERVER_NONE: &str = "SoundCloud: на сервере другого входа нет";
 pub const NOTE_SERVER_401: &str = "SoundCloud: вход с сервера тоже отвечает 401";
+/// Первый отказ токена: плашку ещё не показываем.
+pub const NOTE_FIRST_STRIKE: &str = "SoundCloud: 401 — токен отклонён, плашку покажу, если откажет и следующий запрос";
+
+/// Чем кончился тихий вход (`login::soundcloud_silent`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Silent {
+  /// Новый `oauth_token`, не тот, что отклонили.
+  Fresh(String),
+  /// На сайте та же cookie, что отклонили.
+  Same,
+  /// Cookie входа нет вовсе (вход в окне потерян).
+  NoCookie,
+  /// SoundCloud показал «Проверку устройства» (антибот) — в скрытом окне её не пройти.
+  DeviceCheck,
+  /// Скрытое окно не открылось.
+  WindowFailed,
+}
+
+impl Silent {
+  fn note(&self) -> Option<&'static str> {
+    match self {
+      Silent::Fresh(_) => None,
+      Silent::Same => Some(NOTE_SAME_COOKIE),
+      Silent::NoCookie => Some(NOTE_NO_COOKIE),
+      Silent::DeviceCheck => Some(NOTE_DEVICE_CHECK),
+      Silent::WindowFailed => Some(NOTE_WINDOW_FAILED),
+    }
+  }
+}
+
+/// Сколько отказов токена подряд (на разных запросах) нужно для плашки.
+pub const STRIKES_TO_PLAQUE: u8 = 2;
+
+/// Отказы ближе этого к прошлому — та же пачка запросов (страница исполнителя шлёт четыре разом): вторым отказом
+/// не считаются и починку заново не зовут.
+pub const BURST: Duration = Duration::from_secs(30);
+
+/// Отказы токена: сколько подряд и когда был последний.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Strikes {
+  pub count: u8,
+  pub last: Option<Instant>,
+}
+
+impl Strikes {
+  /// Этот 401 — из той же пачки, что прошлый отказ.
+  pub fn in_burst(&self, now: Instant) -> bool {
+    self.last.is_some_and(|t| now.saturating_duration_since(t) < BURST)
+  }
+
+  /// Ещё один отказ. Сброс — `Strikes::default()` (любой прошедший запрос).
+  pub fn refused(self, now: Instant) -> Self {
+    Strikes { count: self.count.saturating_add(1), last: Some(now) }
+  }
+
+  /// Пора ли показать плашку «Войди заново».
+  pub fn plaque_due(&self) -> bool {
+    self.count >= STRIKES_TO_PLAQUE
+  }
+}
 
 /// Текст ошибки, когда починить не вышло.
 pub fn relogin_error() -> anyhow::Error {
   anyhow!("SoundCloud: вход устарел — войди в SoundCloud заново")
 }
 
+/// Первый отказ (или та же пачка): плашки нет — и текст не зовёт перезаходить.
+pub fn retry_error() -> anyhow::Error {
+  anyhow!("SoundCloud не ответил — попробуй ещё раз")
+}
+
 pub struct Repaired<T> {
   pub result: Result<T>,
   /// Новые ключи, которые сработали, — сохранить.
   pub save: Option<(Creds, Fix)>,
-  /// Починить не вышло — показать плашку входа.
+  /// Починить не вышло — токен отклонён (плашка — по `plaque_due`).
   pub relogin: bool,
   /// Строки журнала по шагам.
   pub notes: Vec<&'static str>,
@@ -61,7 +131,7 @@ fn passed<T>(r: &Result<T>) -> bool {
 }
 
 /// Починка после 401/403 на ключах `old`. `call` — сам запрос; `fresh_id` — публичный client_id
-/// с сайта; `relogin` — тихий вход (свежий `oauth_token` или None); `server` — вход SoundCloud с сервера Sonar.
+/// с сайта; `relogin` — тихий вход (`Silent`); `server` — вход SoundCloud с сервера Sonar.
 pub async fn repair<T, F, Fut, I, IFut, R, RFut, S, SFut>(
   old: &Creds,
   err: anyhow::Error,
@@ -76,7 +146,7 @@ where
   I: FnOnce() -> IFut,
   IFut: Future<Output = Result<String>>,
   R: FnOnce() -> RFut,
-  RFut: Future<Output = Option<String>>,
+  RFut: Future<Output = Silent>,
   S: FnOnce() -> SFut,
   SFut: Future<Output = Option<Creds>>,
 {
@@ -94,18 +164,21 @@ where
     return Repaired { result: Err(err), save: None, relogin: false, notes };
   };
   let mut tried = vec![old_token.clone()];
-  match relogin().await.filter(|t| !t.is_empty()) {
-    Some(token) if token != old_token => {
-      tried.push(token.clone());
-      let creds = Creds { client_id: id.clone(), oauth_token: Some(token) };
-      let r = call(creds.clone()).await;
-      if passed(&r) {
-        return Repaired { result: r, save: Some((creds, Fix::Token)), relogin: false, notes };
-      }
-      notes.push(NOTE_NEW_COOKIE_401);
+  let silent = match relogin().await {
+    Silent::Fresh(t) if t.is_empty() => Silent::NoCookie,
+    Silent::Fresh(t) if t == old_token => Silent::Same,
+    other => other,
+  };
+  if let Silent::Fresh(token) = silent {
+    tried.push(token.clone());
+    let creds = Creds { client_id: id.clone(), oauth_token: Some(token) };
+    let r = call(creds.clone()).await;
+    if passed(&r) {
+      return Repaired { result: r, save: Some((creds, Fix::Token)), relogin: false, notes };
     }
-    Some(_) => notes.push(NOTE_SAME_COOKIE),
-    None => notes.push(NOTE_NO_COOKIE),
+    notes.push(NOTE_NEW_COOKIE_401);
+  } else if let Some(note) = silent.note() {
+    notes.push(note);
   }
   let remote = server().await.and_then(|c| c.oauth_token.clone().filter(|t| !t.is_empty() && !tried.contains(t)).map(|t| (c.client_id, t)));
   match remote {
@@ -164,9 +237,7 @@ mod tests {
   async fn falls_back_to_silent_relogin_with_new_id() {
     let seen = Mutex::new(vec![]);
     let call = server("new", "fresh", &seen);
-    let r = repair(&creds("old", Some("tok")), unauthorized(), &call, || async { Ok("new".to_string()) }, || async {
-      Some("fresh".to_string())
-    }, || async { None })
+    let r = repair(&creds("old", Some("tok")), unauthorized(), &call, || async { Ok("new".to_string()) }, || async { Silent::Fresh("fresh".to_string()) }, || async { None })
     .await;
     assert_eq!(r.result.unwrap(), 7);
     let (c, fix) = r.save.unwrap();
@@ -178,9 +249,7 @@ mod tests {
   async fn same_id_on_site_goes_straight_to_relogin() {
     let seen = Mutex::new(vec![]);
     let call = server("old", "fresh", &seen);
-    let r = repair(&creds("old", Some("tok")), unauthorized(), &call, || async { Ok("old".to_string()) }, || async {
-      Some("fresh".to_string())
-    }, || async { None })
+    let r = repair(&creds("old", Some("tok")), unauthorized(), &call, || async { Ok("old".to_string()) }, || async { Silent::Fresh("fresh".to_string()) }, || async { None })
     .await;
     assert!(r.result.is_ok());
     assert_eq!(*seen.lock().unwrap(), ["old/fresh"]);
@@ -191,9 +260,7 @@ mod tests {
     let seen = Mutex::new(vec![]);
     let call = server("x", "y", &seen);
     // тихий вход вернул тот же токен — повторять нечего
-    let r = repair(&creds("old", Some("tok")), unauthorized(), &call, || async { Ok("new".to_string()) }, || async {
-      Some("tok".to_string())
-    }, || async { None })
+    let r = repair(&creds("old", Some("tok")), unauthorized(), &call, || async { Ok("new".to_string()) }, || async { Silent::Fresh("tok".to_string()) }, || async { None })
     .await;
     assert!(r.relogin && r.save.is_none());
     assert!(r.result.unwrap_err().to_string().contains("войди в SoundCloud заново"));
@@ -217,7 +284,7 @@ mod tests {
   async fn other_error_with_new_id_still_saves_it() {
     // 404 на новом id: ключ подошёл, просто трека нет — id сохраняем, ошибку отдаём
     let call = |c: Creds| std::future::ready(if c.client_id == "new" { Err::<u32, _>(anyhow!("SoundCloud: HTTP 404")) } else { Err(unauthorized()) });
-    let r = repair(&creds("old", Some("tok")), unauthorized(), &call, || async { Ok("new".to_string()) }, || async { None }, || async { None }).await;
+    let r = repair(&creds("old", Some("tok")), unauthorized(), &call, || async { Ok("new".to_string()) }, || async { Silent::NoCookie }, || async { None }).await;
     assert!(r.result.unwrap_err().to_string().contains("404"));
     assert_eq!(r.save.map(|(_, f)| f), Some(Fix::ClientId));
   }
@@ -233,9 +300,7 @@ mod tests {
   async fn server_login_goes_before_plaque() {
     let seen = Mutex::new(vec![]);
     let call = server("old", "pc", &seen);
-    let r = repair(&creds("old", Some("tok")), unauthorized(), &call, || async { Ok("old".to_string()) }, || async {
-      Some("tok".to_string())
-    }, || async { Some(creds("old", Some("pc"))) })
+    let r = repair(&creds("old", Some("tok")), unauthorized(), &call, || async { Ok("old".to_string()) }, || async { Silent::Fresh("tok".to_string()) }, || async { Some(creds("old", Some("pc"))) })
     .await;
     assert_eq!(r.result.unwrap(), 7);
     assert_eq!(r.save.map(|(c, f)| (c.oauth_token, f)), Some((Some("pc".into()), Fix::Server)));
@@ -247,9 +312,7 @@ mod tests {
   async fn plaque_only_after_server_too() {
     let seen = Mutex::new(vec![]);
     let call = server("x", "never", &seen);
-    let r = repair(&creds("old", Some("tok")), unauthorized(), &call, || async { Ok("old".to_string()) }, || async {
-      Some("fresh".to_string())
-    }, || async { Some(creds("old", Some("pc"))) })
+    let r = repair(&creds("old", Some("tok")), unauthorized(), &call, || async { Ok("old".to_string()) }, || async { Silent::Fresh("fresh".to_string()) }, || async { Some(creds("old", Some("pc"))) })
     .await;
     assert!(r.relogin);
     assert_eq!(*seen.lock().unwrap(), ["old/fresh", "old/pc"]);
@@ -260,7 +323,7 @@ mod tests {
   async fn same_token_from_server_is_not_retried() {
     let seen = Mutex::new(vec![]);
     let call = server("x", "never", &seen);
-    let r = repair(&creds("old", Some("tok")), unauthorized(), &call, || async { Ok("old".to_string()) }, || async { None }, || async {
+    let r = repair(&creds("old", Some("tok")), unauthorized(), &call, || async { Ok("old".to_string()) }, || async { Silent::NoCookie }, || async {
       Some(creds("old", Some("tok")))
     })
     .await;
@@ -268,5 +331,58 @@ mod tests {
     assert!(seen.lock().unwrap().is_empty());
     assert_eq!(r.notes, [NOTE_NO_COOKIE, NOTE_SERVER_NONE]);
   }
-}
 
+  #[tokio::test]
+  async fn device_check_is_logged_honestly() {
+    let seen = Mutex::new(vec![]);
+    let call = server("x", "never", &seen);
+    let r = repair(&creds("old", Some("tok")), unauthorized(), &call, || async { Ok("old".to_string()) }, || async { Silent::DeviceCheck }, || async { None }).await;
+    assert!(r.relogin);
+    assert_eq!(r.notes, [NOTE_DEVICE_CHECK, NOTE_SERVER_NONE]);
+  }
+
+  #[tokio::test]
+  async fn window_failure_is_not_called_missing_cookie() {
+    let seen = Mutex::new(vec![]);
+    let call = server("x", "never", &seen);
+    let r = repair(&creds("old", Some("tok")), unauthorized(), &call, || async { Ok("old".to_string()) }, || async { Silent::WindowFailed }, || async { None }).await;
+    assert_eq!(r.notes, [NOTE_WINDOW_FAILED, NOTE_SERVER_NONE]);
+  }
+
+  #[tokio::test]
+  async fn same_cookie_reported_as_same() {
+    let seen = Mutex::new(vec![]);
+    let call = server("x", "never", &seen);
+    let r = repair(&creds("old", Some("tok")), unauthorized(), &call, || async { Ok("old".to_string()) }, || async { Silent::Same }, || async { None }).await;
+    assert_eq!(r.notes, [NOTE_SAME_COOKIE, NOTE_SERVER_NONE]);
+    assert!(seen.lock().unwrap().is_empty());
+  }
+
+  #[test]
+  fn plaque_only_on_second_refusal_in_a_row() {
+    let t0 = Instant::now();
+    let first = Strikes::default().refused(t0);
+    assert!(!first.plaque_due());
+    // остальные запросы той же страницы — та же пачка, вторым отказом не считаются
+    assert!(first.in_burst(t0 + Duration::from_secs(1)));
+    assert!(first.in_burst(t0 + Duration::from_secs(29)));
+    // следующий запрос позже — уже второй отказ
+    let later = t0 + BURST;
+    assert!(!first.in_burst(later));
+    let second = first.refused(later);
+    assert!(second.plaque_due());
+    // между отказами прошёл запрос — счёт с нуля
+    let reset = Strikes::default();
+    assert!(!reset.in_burst(later));
+    assert!(!reset.refused(later).plaque_due());
+    assert_eq!(Strikes { count: u8::MAX, last: None }.refused(later).count, u8::MAX);
+  }
+
+  #[test]
+  fn silent_notes_carry_no_values() {
+    for s in [Silent::Same, Silent::NoCookie, Silent::DeviceCheck, Silent::WindowFailed] {
+      assert!(s.note().unwrap().starts_with("SoundCloud: тихий вход"));
+    }
+    assert_eq!(Silent::Fresh("secret".into()).note(), None);
+  }
+}

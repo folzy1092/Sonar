@@ -25,6 +25,7 @@
   import { offline } from '../lib/offline.svelte'
   import { mapApi, type Neighbor } from '../lib/artist-map/api'
   import { mergeSimilar, neighborArtists } from '../lib/artist-similar'
+  import { relogin } from '../lib/sc-relogin'
 
   const ref = router.param ?? ''
   /** Сервис исполнителя по ref (lib/services); не распознан — Яндекс, как раньше. */
@@ -124,16 +125,26 @@
     return { destroy: () => io.disconnect() }
   }
 
+  type Page = { artist: Artist; top: Track[]; albums: Album[] }
+  function show(p: Page) {
+    artist = p.artist
+    top = p.top
+    albums = p.albums
+    if (p.artist.avatar_url)
+      void colorOf(p.artist.avatar_url).then((c) => (tint = c ? css(themeFrom(c).accent, 0.22) : null))
+  }
+  /** Сервис не ответил, страница — из сохранённого (PACK_3 §2.5): сверху тихая строка, у SoundCloud — «Войти заново». */
+  let saved = $state(false)
   api
     .artistPage(ref)
-    .then((p) => {
-      artist = p.artist
-      top = p.top
-      albums = p.albums
-      if (p.artist.avatar_url)
-        void colorOf(p.artist.avatar_url).then((c) => (tint = c ? css(themeFrom(c).accent, 0.22) : null))
+    .then(show)
+    .catch(async (e) => {
+      // в офлайне — прежнее поведение: сеть закрыта нарочно, «не отвечает» было бы враньём
+      const p = offline.on ? null : await api.artistPageSaved(ref).catch(() => null)
+      if (!p) return void (error = errorText(e))
+      saved = true
+      show(p)
     })
-    .catch((e) => (error = errorText(e)))
   api
     .artistTracks(ref)
     .then((l) => (all = l))
@@ -198,6 +209,13 @@
       {/if}
     {/snippet}
   </CollectionHeader>
+
+  {#if saved}
+    <p class="saved">
+      {t('{service} не отвечает — показываю сохранённое', { service: t(svc.name) })}
+      {#if svc.id === 'sc'}<button class="relog" onclick={() => relogin()}>{t('Войти заново')}</button>{/if}
+    </p>
+  {/if}
 
   <section>
     <div class="h">
@@ -410,6 +428,26 @@
   }
   .none {
     color: var(--text-3);
+  }
+  /* сервис не ответил — тихая строка над треками, без рамок и тревожного цвета */
+  .saved {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-3);
+    margin-top: var(--sp-4);
+    font-size: calc(var(--fs-meta) * var(--fs, 1));
+    color: var(--text-3);
+  }
+  .relog {
+    padding: 0;
+    font: inherit;
+    font-weight: 600;
+    color: var(--text-2);
+    transition: color var(--dur, 0.18s) var(--ease);
+  }
+  .relog:hover {
+    color: var(--text);
   }
   /* «Репосты» и рядом значок репоста с ником исполнителя (как вкладка Reposts в SoundCloud) */
   .rh {
