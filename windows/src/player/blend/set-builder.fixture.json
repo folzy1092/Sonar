@@ -1,0 +1,147 @@
+{
+  "about": "Общий пример сет-билдера (docs/PACK_2.md §1): читают set-builder.test.ts (ПК) и SetBuilderTests.swift (iPhone). Порядок на выходе обязан совпасть.",
+  "input": [
+    {
+      "ref": "sc:1",
+      "bpm": 124,
+      "key": 9,
+      "loudness": -11
+    },
+    {
+      "ref": "sc:2",
+      "bpm": 128,
+      "key": 21,
+      "loudness": -8
+    },
+    {
+      "ref": "ym:3",
+      "bpm": 64,
+      "key": 4,
+      "loudness": -14
+    },
+    {
+      "ref": "sc:4",
+      "bpm": null,
+      "key": null,
+      "loudness": null
+    },
+    {
+      "ref": "sc:5",
+      "bpm": 140,
+      "key": 7,
+      "loudness": -6.5
+    },
+    {
+      "ref": "sc:6",
+      "bpm": 122,
+      "key": null,
+      "loudness": -12
+    },
+    {
+      "ref": "ym:7",
+      "bpm": 126,
+      "key": 16,
+      "loudness": -9.5
+    },
+    {
+      "ref": "sc:8",
+      "bpm": 174,
+      "key": 2,
+      "loudness": -7
+    },
+    {
+      "ref": "sc:9",
+      "bpm": 100,
+      "key": 14,
+      "loudness": -13
+    },
+    {
+      "ref": "ym:10",
+      "bpm": null,
+      "key": null,
+      "loudness": null
+    },
+    {
+      "ref": "sc:11",
+      "bpm": 130,
+      "key": 0,
+      "loudness": -10
+    },
+    {
+      "ref": "sc:12",
+      "bpm": 118,
+      "key": 19,
+      "loudness": -15
+    }
+  ],
+  "expected": {
+    "flat": {
+      "order": [
+        "sc:1",
+        "sc:6",
+        "sc:2",
+        "sc:11",
+        "sc:5",
+        "ym:7",
+        "sc:12",
+        "sc:9",
+        "sc:8",
+        "ym:3",
+        "sc:4",
+        "ym:10"
+      ],
+      "jumps": 5
+    },
+    "rise": {
+      "order": [
+        "sc:12",
+        "sc:6",
+        "ym:3",
+        "sc:1",
+        "sc:11",
+        "sc:2",
+        "ym:7",
+        "sc:5",
+        "sc:8",
+        "sc:9",
+        "sc:4",
+        "ym:10"
+      ],
+      "jumps": 4
+    },
+    "wave": {
+      "order": [
+        "sc:12",
+        "sc:6",
+        "sc:11",
+        "sc:2",
+        "ym:7",
+        "sc:5",
+        "sc:1",
+        "ym:3",
+        "sc:8",
+        "sc:9",
+        "sc:4",
+        "ym:10"
+      ],
+      "jumps": 4
+    },
+    "fall": {
+      "order": [
+        "sc:5",
+        "sc:11",
+        "sc:2",
+        "ym:7",
+        "sc:6",
+        "sc:1",
+        "ym:3",
+        "sc:12",
+        "sc:9",
+        "sc:8",
+        "sc:4",
+        "ym:10"
+      ],
+      "jumps": 3
+    }
+  }
+}

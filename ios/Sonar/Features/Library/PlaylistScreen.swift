@@ -34,6 +34,7 @@ struct PlaylistScreen: View {
     @State private var showMenu = false
     @State private var showConvert = false
     @State private var showExport = false
+    @State private var showSet = false
     /// «Удалить скачанное» — подтверждение с числом треков и местом.
     @State private var confirmClearDownloads = false
     @State private var renaming = false
@@ -260,6 +261,13 @@ struct PlaylistScreen: View {
         .sheet(isPresented: $showConvert) {
             ConvertSheet(title: title, tracks: tracks)
                 .presentationDetents([.large])
+                .presentationCornerRadius(30)
+                .presentationBackground(Theme.background)
+        }
+        .sheet(isPresented: $showSet) {
+            SetBuilderSheet()
+                .presentationDetents([.large])
+                .presentationDragIndicator(.visible)
                 .presentationCornerRadius(30)
                 .presentationBackground(Theme.background)
         }
@@ -758,6 +766,13 @@ struct PlaylistScreen: View {
             rows.append(.init(icon: .listCheck, title: t("Добавить в плейлист"), subtitle: t("Все треки списка")) {
                 addAllToPlaylist = true
             })
+            if list.count >= 2 {
+                // сет-билдер (docs/PACK_2.md §1): порядок по темпу, тональности и энергии
+                rows.append(.init(icon: .crossfade, title: t("Собрать сет"), subtitle: t("Кривая энергии")) {
+                    BlendSetStore.shared.start(list, name: title)
+                    showSet = true
+                })
+            }
         }
         rows.append(.init(icon: .copy, title: t("Копировать название"), subtitle: title) {
             UIPasteboard.general.string = title
