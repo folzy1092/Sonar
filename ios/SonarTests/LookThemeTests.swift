@@ -205,7 +205,8 @@ final class LookThemeTests: XCTestCase {
         XCTAssertFalse(LocalProfile.usernameValid("ab"))
         XCTAssertFalse(LocalProfile.usernameValid("фолзи"))
         XCTAssertFalse(LocalProfile.usernameValid("with space"))
-        XCTAssertFalse(LocalProfile.usernameValid(String(repeating: "a", count: 33)))
+        XCTAssertTrue(LocalProfile.usernameValid("dasha.k"))   // ник с точкой — как логин на сервере
+        XCTAssertFalse(LocalProfile.usernameValid(String(repeating: "a", count: 25)))
         UserDefaults.standard.removePersistentDomain(forName: suite)
     }
 

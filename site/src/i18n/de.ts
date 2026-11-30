@@ -109,9 +109,6 @@ const de: Dict = {
   "В Sonar с {date}": "Bei Sonar seit {date}",
   "Профиль сейчас не загрузить": "Das Profil lässt sich gerade nicht laden",
   "Сервер Sonar не ответил. Обнови страницу чуть позже.": "Der Sonar-Server hat nicht geantwortet. Lade die Seite etwas später neu.",
-  "Ошибка 404": "Fehler 404",
-  "Здесь пусто": "Hier ist nichts",
-  "Такой страницы нет: возможно, ссылка устарела или в ней опечатка.": "Diese Seite gibt es nicht: Vielleicht ist der Link veraltet oder enthält einen Tippfehler.",
   "На главную": "Zur Startseite",
   "Частые вопросы": "Häufige Fragen",
   "Профили заработают вместе с сервером": "Profile funktionieren zusammen mit dem Server",
@@ -501,6 +498,17 @@ const de: Dict = {
   "Ссылки «Поделиться»: трек и твой @username — их видит любой, у кого есть ссылка; удаляются вместе с аккаунтом.": "„Teilen“-Links: der Titel und dein @username — sichtbar für alle, die den Link haben; werden mit dem Konto gelöscht.",
   "Здесь — главное. Полный список зависимостей пришлём по запросу — напиши в бота.": "Hier stehen die wichtigsten. Die vollständige Liste der Abhängigkeiten schicken wir auf Anfrage — schreib dem Bot.",
   "Стрелка — трек открывается сразу, лупа — поиск в сервисе.": "Pfeil — der Titel öffnet sich direkt, Lupe — Suche im Dienst.",
+  "Такого слушателя нет": "Diesen Hörer gibt es nicht",
+  "В Sonar нет @{name}. Возможно, ник сменился — попроси у владельца свежую ссылку.": "In Sonar gibt es kein @{name}. Vielleicht hat sich der Name geändert – frag nach einem neuen Link.",
+  "для Windows и iPhone": "für Windows und iPhone",
+  "как подключить сервисы, что умеет": "Dienste verbinden, was es kann",
+  "Статус сервиса": "Dienststatus",
+  "работает ли сервер и сервисы": "ob Server und Dienste laufen",
+  "Главная": "Startseite",
+  "что такое Sonar": "was Sonar ist",
+  "Тут тишина": "Hier ist Stille",
+  "По этому адресу ничего нет: ссылка устарела или в ней опечатка.": "Unter dieser Adresse gibt es nichts: Der Link ist veraltet oder enthält einen Tippfehler.",
+  "Код ответа": "Antwortcode",
 }
 
 export default de

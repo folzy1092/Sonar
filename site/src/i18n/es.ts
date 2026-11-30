@@ -109,9 +109,6 @@ const es: Dict = {
   "В Sonar с {date}": "En Sonar desde el {date}",
   "Профиль сейчас не загрузить": "No se puede cargar el perfil ahora",
   "Сервер Sonar не ответил. Обнови страницу чуть позже.": "El servidor de Sonar no respondió. Recarga la página un poco más tarde.",
-  "Ошибка 404": "Error 404",
-  "Здесь пусто": "Aquí no hay nada",
-  "Такой страницы нет: возможно, ссылка устарела или в ней опечатка.": "Esta página no existe: puede que el enlace esté desactualizado o tenga una errata.",
   "На главную": "Ir al inicio",
   "Частые вопросы": "Preguntas frecuentes",
   "Профили заработают вместе с сервером": "Los perfiles funcionarán junto con el servidor",
@@ -501,6 +498,17 @@ const es: Dict = {
   "Ссылки «Поделиться»: трек и твой @username — их видит любой, у кого есть ссылка; удаляются вместе с аккаунтом.": "Enlaces «Compartir»: la canción y tu @username; los ve cualquiera que tenga el enlace y se borran junto con la cuenta.",
   "Здесь — главное. Полный список зависимостей пришлём по запросу — напиши в бота.": "Aquí están las principales. Te enviamos la lista completa de dependencias si la pides: escribe al bot.",
   "Стрелка — трек открывается сразу, лупа — поиск в сервисе.": "Flecha: la canción se abre directamente; lupa: búsqueda en el servicio.",
+  "Такого слушателя нет": "No existe ese oyente",
+  "В Sonar нет @{name}. Возможно, ник сменился — попроси у владельца свежую ссылку.": "No hay ningún @{name} en Sonar. Puede que el nombre haya cambiado: pide al dueño un enlace nuevo.",
+  "для Windows и iPhone": "para Windows y iPhone",
+  "как подключить сервисы, что умеет": "cómo conectar servicios y qué hace",
+  "Статус сервиса": "Estado del servicio",
+  "работает ли сервер и сервисы": "si el servidor y los servicios funcionan",
+  "Главная": "Inicio",
+  "что такое Sonar": "qué es Sonar",
+  "Тут тишина": "Aquí hay silencio",
+  "По этому адресу ничего нет: ссылка устарела или в ней опечатка.": "No hay nada en esta dirección: el enlace está desactualizado o tiene una errata.",
+  "Код ответа": "Código de respuesta",
 }
 
 export default es

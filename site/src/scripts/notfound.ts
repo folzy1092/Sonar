@@ -10,6 +10,8 @@ interface Strings {
   readonly loading: string
   readonly errorTitle: string
   readonly errorLead: string
+  readonly noUserTitle: string
+  readonly noUserLead: string
 }
 
 const TIMEOUT_MS = 8_000
@@ -25,7 +27,6 @@ export function initNotFound(root: HTMLElement): void {
   if (route.kind !== 'profile') return
 
   const strings = JSON.parse(root.querySelector('[data-nf-strings]')?.textContent ?? '{}') as Strings
-  const missingTitle = document.title
   show(root, 'wait')
   setText(root, '[data-nf-handle]', `@${route.username}`)
   if (strings.profileTitle) document.title = `${strings.profileTitle.replace('{name}', route.username)} — Sonar`
@@ -43,7 +44,7 @@ export function initNotFound(root: HTMLElement): void {
   setText(root, '[data-nf-lead]', '')
   const api = API_URL
   void loadProfile(api, route.username).then((result) => {
-    const shown = render(root, strings, lang, result, missingTitle)
+    const shown = render(root, strings, lang, result, route.username)
     if (shown !== null) keepLive(root, lang, api, route.username, shown)
   })
 }
@@ -79,10 +80,13 @@ async function loadProfile(api: string, username: string): Promise<ProfileResult
 }
 
 /** Показать ответ сервера; профиль нарисован — ключ того, что играет (`liveKey`), иначе null. */
-function render(root: HTMLElement, strings: Strings, lang: Lang, result: ProfileResult, missingTitle: string): string | null {
+function render(root: HTMLElement, strings: Strings, lang: Lang, result: ProfileResult, username: string): string | null {
   if (result.kind === 'missing') {
+    // адрес похож на профиль, а слушателя нет — говорим именно это, а не «тут тишина»
     show(root, 'missing')
-    document.title = missingTitle
+    setText(root, '[data-nf-title]', strings.noUserTitle)
+    setText(root, '[data-nf-why]', strings.noUserLead.replace('{name}', username))
+    document.title = `${strings.noUserTitle} — Sonar`
     return null
   }
   if (result.kind === 'error') {

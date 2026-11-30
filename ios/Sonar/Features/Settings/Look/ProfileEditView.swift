@@ -99,7 +99,7 @@ struct ProfileEditView: View {
                       placeholder: "Как тебя называть", text: $name, field: .name)
                 Rectangle().fill(Theme.line).frame(height: 1).padding(.horizontal, 22)
                 field(title: "Имя пользователя",
-                      hint: userOK ? "Латиница, цифры и «_», 3–32 знака" : "Только латиница, цифры и «_», от 3 до 32 знаков",
+                      hint: userOK ? "Латиница, цифры, «_» и «.», 3–24 знака" : "Только латиница, цифры, «_» и «.», от 3 до 24 знаков",
                       placeholder: "username", text: $username, field: .username, prefix: "@", bad: !userOK)
             }
             .cascade(1)

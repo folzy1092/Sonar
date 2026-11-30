@@ -6,10 +6,10 @@ from sonar.bot.emoji import EMOJI
 from sonar.config import Settings
 from sonar.status import DOWN, OK, PARTIAL, Item
 
-SET = Settings(lastfm_api_key="x")
+SET = Settings()
 USER = User("u_1", 104633, "folzy", "folzy", "Folzy", True, 1, "ZTRMC6", 1794700000000)
 TAG = re.compile(r"<(/?)([a-z-]+)[^>]*>")
-KEYS = ["main", "media", "proxy", "bot", "site", "storage", "soundcloud", "yandex", "lrclib", "genius", "lastfm", "telegram"]
+KEYS = ["main", "media", "proxy", "bot", "site", "storage", "soundcloud", "yandex", "lrclib", "genius", "telegram"]
 
 
 def all_screens():
@@ -21,7 +21,7 @@ def all_screens():
         S.guest(), S.login_ask(), S.password_ask(), S.no_user(), S.quick("https://x/auth/1", "13:15"), S.quick_expired(),
         S.success_linked("folzy"), S.register_ask(), S.register_password("folzy"), S.register_again(),
         S.registered("folzy", SET), S.bye(), S.main(USER, SET),
-        S.profile(USER, {"soundcloud": True, "yandex": False, "lastfm": False}, (412, 96), SET),
+        S.profile(USER, {"soundcloud": True, "yandex": False}, (412, 96), SET),
         S.integration(None, SET), S.integration("snr_abc", SET), S.ask("?", "a", "b"), S.referral(USER, 2, "SonarMusicApp"),
         S.versions(SET), S.logout_ask(), S.stats("week", st), S.stats("day", empty), S.services(), S.services("ym"),
         S.services("sc"), S.services("yt"), S.services("sp"), S.report_kind(), S.report_platform("bug"), S.report_platform("idea"), S.report_prompt("bug"),
@@ -143,5 +143,5 @@ def test_quotes_never_glue_together():
     assert Screen(html=quote("a") + quote("b", "Заголовок")).html == "<blockquote>a</blockquote>\n<blockquote><b>Заголовок</b>\nb</blockquote>"
     one = Screen(html="Текст\n" + quote("a")).html
     assert one == "Текст\n<blockquote>a</blockquote>"          # вокруг одной цитаты ничего лишнего
-    for screen in (S.profile(USER, {"soundcloud": True, "yandex": False, "lastfm": False}, (1, 2), SET), S.services("ym")):
+    for screen in (S.profile(USER, {"soundcloud": True, "yandex": False}, (1, 2), SET), S.services("ym")):
         assert "</blockquote><blockquote" not in screen.html

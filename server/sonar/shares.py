@@ -26,7 +26,7 @@ SERVICES = ("ym", "sc", "yt", "sp")
 ID_RE = {"ym": re.compile(r"\d{1,12}", re.ASCII), "sc": re.compile(r"\d{1,14}", re.ASCII),
          "yt": re.compile(r"[\w-]{11}", re.ASCII), "sp": re.compile(r"[A-Za-z0-9]{22}", re.ASCII)}
 SC_PATH_RE = re.compile(r"[\w-]{1,80}/[\w-]{1,160}", re.ASCII)
-BY_RE = re.compile(r"[A-Za-z0-9_]{3,32}", re.ASCII)
+BY_RE = re.compile(r"[A-Za-z0-9_.]{3,32}", re.ASCII)  # ник — по правилам логина, с точкой
 COVER_HOST_RE = re.compile(r"(?:i\d?\.sndcdn\.com|avatars\.yandex\.net|i\d?\.ytimg\.com|(?:lh\d|yt\d)\.googleusercontent\.com"
                            r"|i\.scdn\.co|[\w-]+\.spotifycdn\.com)", re.ASCII)
 LANGS = ("ru", "en", "uk", "es", "de", "pl")

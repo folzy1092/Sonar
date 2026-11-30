@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest'
-import { addPoke, blurMask, drift, makeGrid, orb, play, pokeReach, POKE_LIFE, smooth, value, waves } from './field'
+import { addPoke, blurMask, drift, HOLE_INNER, HOLE_OUTER, makeGrid, orb, play, pokeReach, POKE_LIFE, silence, smooth, value, waves } from './field'
 
 describe('поле точек героя', () => {
   test('сетка ровно по центру области', () => {
@@ -76,5 +76,22 @@ describe('тычки героя не множат работу кадра (PACK_
     const r = pokeReach(p, 1.5)
     expect(r).toBeGreaterThan(0)
     expect(play(p, r + 50, 0, 1.5)).toEqual(play(p, 10_000, 0, 1.5))
+  })
+})
+
+describe('поле 404 «сигнал потерян»', () => {
+  const grid = makeGrid(800, 400, 8)
+  test('в центре дыра — точек нет', () => {
+    for (let t = 0; t < 10; t += 0.9) expect(silence(Math.floor(grid.cols / 2), Math.floor(grid.rows / 2), grid, t)).toBe(0)
+  })
+  test('снаружи дыры тихо: яркость 0…0.6, не ноль', () => {
+    for (let t = 0; t < 10; t += 0.9) {
+      const v = silence(2, 2, grid, t)
+      expect(v).toBeGreaterThan(0)
+      expect(v).toBeLessThanOrEqual(0.6)
+    }
+  })
+  test('радиусы дыры по порядку', () => {
+    expect(HOLE_INNER).toBeLessThan(HOLE_OUTER)
   })
 })

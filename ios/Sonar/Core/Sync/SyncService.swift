@@ -108,6 +108,7 @@ final class SyncService {
                 lastReport = try await engine.syncOnce(HTTPSyncTransport(client: client))
                 await syncCredentials(client)
                 await AppOpen.flush(client: client)
+                await YandexReport.runIfDue(client: client)
             case let .lan(pcID):
                 guard let key = RemoteControl.key(for: pcID) else { return }
                 let transport = LANSyncTransport(pcID: pcID, key: key, device: RemoteControl.device,

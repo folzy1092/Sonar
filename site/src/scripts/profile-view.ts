@@ -4,6 +4,7 @@
 // исполнители обложками, витрина, плейлисты, Любимые. Пустой или скрытый раздел не рисуется вовсе; «Скачать» и
 // слоган — в подвале сайта, на чужом профиле их не повторяем.
 // Всё из сервера кладётся через textContent и https-картинки (`safeImage` в lib/profile.ts), разметку из данных не собираем.
+import { accentCss, pickAccent } from '../lib/cover-accent'
 import { href, useT, type Lang } from '../i18n'
 import {
   agoParts,
@@ -284,6 +285,7 @@ function setBackdrop(hero: HTMLElement, p: PublicProfile): void {
   let bg = hero.querySelector<HTMLElement>('.pf-hero__bg')
   if (!back) {
     bg?.remove()
+    hero.closest<HTMLElement>('.pf')?.style.removeProperty('--pf-accent')
     return
   }
   if (bg?.dataset.src === back) return
@@ -294,6 +296,40 @@ function setBackdrop(hero: HTMLElement, p: PublicProfile): void {
   }
   bg.dataset.src = back
   bg.replaceChildren(image(back, 'pf-hero__img'))
+  tintFrom(hero, back)
+}
+
+/** Цвет акцента профиля из той же обложки (полоска, эквалайзер, доли исполнителей). Картинку CDN без CORS прочитать
+ *  нельзя — тогда акцент — цвет сайта. Отдельный запрос в режиме CORS (обычно из кэша браузера), чтобы фон не зависел от CORS. */
+function tintFrom(hero: HTMLElement, url: string): void {
+  const probe = new Image()
+  probe.crossOrigin = 'anonymous'
+  probe.referrerPolicy = 'no-referrer'
+  probe.decoding = 'async'
+  const host = () => hero.closest<HTMLElement>('.pf')
+  probe.addEventListener(
+    'load',
+    () => {
+      // шапку к этому времени уже вставили в `.pf` (renderProfile собирает её до вставки); обложка сменилась — не наша
+      const target = host()
+      if (!target || hero.querySelector<HTMLElement>('.pf-hero__bg')?.dataset.src !== url) return
+      try {
+        const c = document.createElement('canvas')
+        c.width = c.height = 32
+        const ctx = c.getContext('2d', { willReadFrequently: true })
+        if (!ctx) return
+        ctx.drawImage(probe, 0, 0, 32, 32)
+        const color = pickAccent(ctx.getImageData(0, 0, 32, 32).data)
+        if (color) target.style.setProperty('--pf-accent', accentCss(color))
+        else target.style.removeProperty('--pf-accent')
+      } catch {
+        target.style.removeProperty('--pf-accent') // холст «испачкан» чужой картинкой — без акцента
+      }
+    },
+    { once: true },
+  )
+  probe.addEventListener('error', () => host()?.style.removeProperty('--pf-accent'), { once: true })
+  probe.src = url
 }
 
 /** Карточка трека в шапке: «Сейчас слушает» с полоской или «Последнее»; прежняя снимается вместе с таймером. */

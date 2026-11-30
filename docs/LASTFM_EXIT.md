@@ -33,7 +33,7 @@
   журнал); с сервером уходит `POST /plays` (синк уже готов на клиенте — `store/sync.rs`).
 - ListenBrainz в Sonar **не делаем**, пока владелец не попросит: с сервером он не нужен.
 
-## 3. Сервер (`server/`, когда будет Velt) — в ROADMAP
+## 3. Сервер (`server/`, когда будет Velt) — в ROADMAP ✅ сделано 2026-11-30 (`POST /plays/import`, Last.fm вычищен)
 
 - Убрать `LASTFM_API_KEY` из `config.py`, `status.py` (пункт Last.fm на странице статуса), экрана бота
   (`bot/screens.py`), `env.example`, тестов. Пункт «Last.fm» в `GET /status`, `/status` бота и на сайте

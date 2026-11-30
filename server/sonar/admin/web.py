@@ -39,7 +39,7 @@ templates = Jinja2Templates(directory=str(HERE / "templates"))
 ADMIN_CSS = (HERE / "static" / "admin.css").read_text(encoding="utf-8")
 CSS_HASH = base64.b64encode(hashlib.sha256(ADMIN_CSS.encode("utf-8")).digest()).decode()
 
-SERVICE_NAMES = {"soundcloud": "SoundCloud", "yandex": "Яндекс Музыка", "youtube": "YouTube Music", "vk": "VK Музыка",
+SERVICE_NAMES = {"soundcloud": "SoundCloud", "yandex": "Яндекс Музыка", "youtube": "YouTube Music",
                  "spotify": "Spotify", "local": "Локальные файлы", None: "Без сервиса"}
 PLATFORM_NAMES = {"windows": "Windows", "ios": "iPhone", "android": "Android", "other": "Другое"}
 MESSAGES = {

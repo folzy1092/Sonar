@@ -15,27 +15,41 @@ const strings = {
   loading: t('Загружаем профиль…'),
   errorTitle: t('Профиль сейчас не загрузить'),
   errorLead: t('Сервер Sonar не ответил. Обнови страницу чуть позже.'),
+  noUserTitle: t('Такого слушателя нет'),
+  noUserLead: t('В Sonar нет @{name}. Возможно, ник сменился — попроси у владельца свежую ссылку.'),
 }
+const links = [
+  { href: href(lang, '/download'), label: t('Скачать Sonar'), note: t('для Windows и iPhone') },
+  { href: href(lang, '/faq'), label: t('Частые вопросы'), note: t('как подключить сервисы, что умеет') },
+  { href: href(lang, '/status'), label: t('Статус сервиса'), note: t('работает ли сервер и сервисы') },
+  { href: href(lang, '/'), label: t('Главная'), note: t('что такое Sonar') },
+]
 ---
 
-<section class="nf wrap" data-nf data-state="missing">
-  <div class="nf__sonar" aria-hidden="true" data-nf-missing>
-    <span class="nf__ring"></span><span class="nf__ring"></span><span class="nf__ring"></span>
-    <div class="nf__core"><span class="nf__code">404</span></div>
-  </div>
+<section class="nf" data-nf data-state="missing">
+  <!-- «Сигнал потерян»: то же поле точек, что в герое главной, тихое и с дырой в центре -->
+  <canvas class="nf__field" data-field data-mode="silence" aria-hidden="true" data-nf-missing></canvas>
 
-  <div class="nf__text" data-nf-missing>
-    <p class="eyebrow" data-reveal>{t('Ошибка 404')}</p>
-    <h1 class="nf__title" data-reveal>{t('Здесь пусто')}</h1>
-    <p class="lead" data-reveal>{t('Такой страницы нет: возможно, ссылка устарела или в ней опечатка.')}</p>
-    <div class="nf__actions" data-reveal>
-      <a class="btn btn--primary" href={href(lang, '/')}>{t('На главную')}</a>
-      <a class="btn btn--ghost" href={href(lang, '/faq')}>{t('Частые вопросы')}</a>
-    </div>
+  <div class="nf__text wrap" data-nf-missing>
+    <h1 class="nf__title" data-nf-title data-reveal>{t('Тут тишина')}</h1>
+    <p class="lead nf__why" data-nf-why data-reveal>{t('По этому адресу ничего нет: ссылка устарела или в ней опечатка.')}</p>
+    <ul class="nf__links" data-reveal>
+      {
+        links.map((l) => (
+          <li>
+            <a href={l.href}>
+              <span class="nf__link-label">{l.label}</span>
+              <span class="nf__link-note">{l.note}</span>
+            </a>
+          </li>
+        ))
+      }
+    </ul>
+    <p class="nf__code">{t('Код ответа')} 404</p>
   </div>
 
   <!-- профиль ещё грузится, сервер не ответил или его нет: одна строка, без героя -->
-  <div class="nf__text nf__text--wait" data-nf-wait hidden>
+  <div class="nf__text nf__text--wait wrap" data-nf-wait hidden>
     <p class="nf__handle" data-nf-handle></p>
     <h1 class="nf__title" data-nf-name>{t('Профили заработают вместе с сервером')}</h1>
     <p class="lead" data-nf-lead>
@@ -43,31 +57,73 @@ const strings = {
     </p>
   </div>
 
-  <article class="pf" data-pf hidden></article>
+  <article class="pf wrap" data-pf hidden></article>
 
   <script type="application/json" data-nf-strings set:html={JSON.stringify(strings)} />
 </section>
 
 <script>
   import { initNotFound } from '../../scripts/notfound'
+  import { mountField } from '../../scripts/sonar-field'
   const root = document.querySelector<HTMLElement>('[data-nf]')
   if (root) initNotFound(root)
+  // у профиля холст спрятан (нулевой размер — поле ничего не рисует); «слушателя нет» покажет его снова
+  const field = root?.querySelector<HTMLCanvasElement>('canvas[data-field]')
+  if (field) mountField(field)
 </script>
 
 <style>
   .nf {
+    position: relative;
+    isolation: isolate;
+    overflow: hidden;
     min-height: calc(100svh - var(--header-h) - 120px);
     display: grid;
     align-content: center;
-    justify-items: center;
-    gap: clamp(28px, 5vw, 44px);
     padding-block: clamp(48px, 8vw, 96px);
-    text-align: center;
   }
-  .nf__text { display: grid; justify-items: center; gap: 14px; max-width: 620px; }
-  .nf__title { font-size: clamp(30px, 5vw, 52px); text-wrap: balance; }
-  .nf .lead { text-wrap: pretty; }
-  .nf__actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; margin-top: 10px; }
+  .nf__field {
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    width: 100%;
+    height: 100%;
+    color: var(--text-3);
+    opacity: 0.55;
+    pointer-events: none;
+    /* текст слева: справа поле ярче, под текстом гаснет */
+    mask-image: linear-gradient(90deg, transparent 0%, #000 55%);
+  }
+  .nf__text { display: grid; justify-items: start; gap: 14px; max-width: 640px; margin-inline: 0; }
+  .nf__title {
+    font-size: clamp(40px, 8vw, 84px);
+    letter-spacing: -0.03em;
+    line-height: 0.98;
+    text-wrap: balance;
+  }
+  .nf__why { max-width: 46ch; text-wrap: pretty; }
+  .nf__links {
+    list-style: none;
+    margin: 18px 0 0;
+    padding: 0;
+    display: grid;
+    width: min(100%, 460px);
+    border-top: 1px solid var(--border);
+  }
+  .nf__links a {
+    display: grid;
+    gap: 2px;
+    padding: 12px 0;
+    border-bottom: 1px solid var(--border);
+    color: var(--text);
+    text-decoration: none;
+    transition: padding-left var(--dur, 180ms) var(--ease);
+  }
+  .nf__links a:hover,
+  .nf__links a:focus-visible { padding-left: 8px; }
+  .nf__link-label { font-weight: 600; }
+  .nf__link-note { color: var(--text-3); font-size: 14px; }
+  .nf__code { margin-top: 18px; color: var(--text-3); font-size: 13px; font-variant-numeric: tabular-nums; }
 
   .nf__handle { color: var(--text-3); font-weight: 600; overflow-wrap: anywhere; }
   /* профиль: страница слушателя, а не герой по центру */
@@ -75,61 +131,14 @@ const strings = {
     min-height: 0;
     display: block;
     padding-block: clamp(20px, 4vw, 40px) clamp(48px, 8vw, 88px);
-    text-align: left;
   }
   .nf[data-state='wait'] { align-content: start; padding-block: clamp(64px, 12vw, 140px); }
+  .nf[data-state='wait'] .nf__title { font-size: clamp(28px, 5vw, 44px); }
 
-  /* Сонар: кольца расходятся от центра, как пинг */
-  .nf__sonar {
-    position: relative;
-    width: clamp(168px, 34vw, 220px);
-    aspect-ratio: 1;
-    display: grid;
-    place-items: center;
-  }
-  .nf__ring {
-    position: absolute;
-    inset: 0;
-    border: 1px solid var(--border-strong);
-    border-radius: 50%;
-    animation: nf-ping 3.6s var(--ease) infinite;
-    opacity: 0;
-  }
-  .nf__ring:nth-child(2) { animation-delay: 1.2s; }
-  .nf__ring:nth-child(3) { animation-delay: 2.4s; }
-  @keyframes nf-ping {
-    0% { transform: scale(0.45); opacity: 0; }
-    20% { opacity: 0.9; }
-    100% { transform: scale(1.1); opacity: 0; }
-  }
-
-  .nf__core {
-    position: relative;
-    width: 58%;
-    aspect-ratio: 1;
-    display: grid;
-    place-items: center;
-    border-radius: 50%;
-    background: radial-gradient(circle at 30% 25%, var(--surface-3), var(--surface-1));
-    border: 1px solid var(--border-strong);
-    box-shadow: 0 30px 80px -30px rgba(0, 0, 0, 0.9);
-    animation: nf-in 700ms var(--ease) both;
-  }
-  @keyframes nf-in {
-    from { transform: scale(0.8); opacity: 0; }
-  }
-  .nf__code {
-    font-family: var(--font-display);
-    font-size: clamp(30px, 6vw, 40px);
-    font-weight: 600;
-    letter-spacing: -0.02em;
+  @media (max-width: 640px) {
+    .nf__field { mask-image: linear-gradient(180deg, transparent 0%, #000 70%); opacity: 0.4; }
   }
   @media (prefers-reduced-motion: reduce) {
-    .nf__ring { animation: nf-fade 3.6s linear infinite; transform: none; }
-    .nf__ring:nth-child(1) { inset: 22%; }
-    .nf__ring:nth-child(2) { inset: 10%; }
-    .nf__core { animation-name: nf-fade-in; }
-    @keyframes nf-fade { 0%, 100% { opacity: 0.15; } 50% { opacity: 0.8; } }
-    @keyframes nf-fade-in { from { opacity: 0; } }
+    .nf__links a { transition: none; }
   }
 </style>

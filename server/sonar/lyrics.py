@@ -224,7 +224,8 @@ def popular(con: sqlite3.Connection, days: int, now: int | None = None, n: int =
     rows = [dict(r) for r in con.execute(
         "SELECT ref, MAX(artist) AS artist, COUNT(*) AS plays, COUNT(DISTINCT user_id) AS users FROM plays"
         " WHERE played_at >= ? GROUP BY ref ORDER BY users DESC, plays DESC LIMIT ?", (now - days * 86_400_000, n * 3))]
-    rows = [r for r in rows if not r["ref"].startswith(LOCAL)]
+    # local: и ext: (импорт истории) клиенты в lrclib не ищут — текст им не нужен
+    rows = [r for r in rows if not r["ref"].startswith((LOCAL, "ext:"))]
     st = status_of(con, [r["ref"] for r in rows])
     ignored = {r["ref"] for r in con.execute("SELECT ref FROM lyrics_misses WHERE ignored = 1")} | set(rules(con)["ignore"])
     out = []
@@ -242,6 +243,7 @@ def user_tracks(con: sqlite3.Connection, user_id: str, n: int = 50) -> list[dict
     """Топ треков пользователя по прослушиваниям с отметкой «текст есть / нет / свой» (карточка «Его треки»)."""
     rows = [dict(r) for r in con.execute(
         "SELECT ref, MAX(artist) AS artist, COUNT(*) AS plays FROM plays WHERE user_id = ? AND ref NOT LIKE 'local:%'"
+        " AND ref NOT LIKE 'ext:%'"
         " GROUP BY ref ORDER BY plays DESC LIMIT ?", (user_id, n))]
     st = status_of(con, [r["ref"] for r in rows], user_id)
     for r in rows:

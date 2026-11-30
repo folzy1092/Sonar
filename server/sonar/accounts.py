@@ -324,7 +324,9 @@ class Accounts:
 
     def user_by_token(self, token: str) -> User | None:
         h = hashlib.sha256(token.encode()).hexdigest()
-        r = self.con.execute("SELECT u.* FROM users u JOIN api_keys k ON k.user_id = u.id WHERE k.key_hash = ?", (h,)).fetchone()
+        # у заблокированного ключ API не работает, как и сессия (`sessions.by_token`)
+        r = self.con.execute("SELECT u.* FROM users u JOIN api_keys k ON k.user_id = u.id WHERE k.key_hash = ? AND u.banned = 0",
+                             (h,)).fetchone()
         return User.of(r)
 
     # ---- сводки для профиля и статистики ----
@@ -332,8 +334,7 @@ class Accounts:
     def services(self, user: User) -> dict[str, bool]:
         rows = self.con.execute("SELECT service FROM service_accounts WHERE user_id = ?", (user.id,)).fetchall()
         have = {r["service"] for r in rows}
-        lastfm = self.con.execute("SELECT 1 FROM lastfm WHERE user_id = ?", (user.id,)).fetchone() is not None
-        return {"soundcloud": "soundcloud" in have, "yandex": "yandex" in have, "lastfm": lastfm}
+        return {"soundcloud": "soundcloud" in have, "yandex": "yandex" in have}
 
     def totals(self, user: User, since_ms: int, until_ms: int | None = None) -> tuple[int, int]:
         """(минуты, треки) за период."""

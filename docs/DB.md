@@ -191,6 +191,14 @@ CREATE TABLE plays (
 );
 CREATE INDEX plays_user_time ON plays(user_id, played_at);
 CREATE INDEX plays_time ON plays(played_at, user_id);  -- сервер: дашборд админки читает прослушивания всех за период
+-- сервер: что уже импортировано из выгрузки ListenBrainz / Last.fm (POST /plays/import) — повтор не дублирует
+CREATE TABLE plays_imported (
+  user_id       TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  played_at     INTEGER NOT NULL,
+  key           TEXT NOT NULL,                  -- sha1(исполнитель \0 название)[:16], нормализованные
+  PRIMARY KEY (user_id, played_at, key)
+) WITHOUT ROWID;
+-- таблица `lastfm` (сессии скробблинга) убрана 2026-11-30: сервер стирает её при запуске (`db.DROPPED`)
 
 CREATE TABLE api_keys (
   user_id       TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,

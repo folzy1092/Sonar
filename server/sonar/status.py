@@ -207,9 +207,6 @@ class Status:
                 self._telegram(),
                 *(self._remote(s, k, url, **q) for k, (url, q) in EXTRA_PLATFORMS.items()),
             ]
-            if self.settings.lastfm_api_key:
-                jobs.append(self._remote(s, "lastfm", "https://ws.audioscrobbler.com/2.0/", method="chart.gettoptracks",
-                                         api_key=self.settings.lastfm_api_key, format="json", limit=1))
             if self.settings.public_url:
                 jobs.append(self._remote(s, "proxy", f"{self.settings.public_url}/api/health"))
             items += await asyncio.gather(*jobs)

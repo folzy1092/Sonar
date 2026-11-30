@@ -18,6 +18,11 @@ import {
 const base: ShareData = { t: 'Star Shopping', a: 'Lil Peep', d: 142, src: 'sc', ids: { sc: '247755542' } }
 
 describe('ссылка «Поделиться»', () => {
+  it('ник с точкой в «by» остаётся (логин сервера допускает «.»), мусор — нет', () => {
+    expect(decodeShare(`#${encodeShare({ ...base, by: 'dasha.k' })}`)?.by).toBe('dasha.k')
+    expect(decodeShare(`#${encodeShare({ ...base, by: 'a b' })}`)?.by).toBeUndefined()
+  })
+
   it('общий пример: та же строка, что у ПК и iPhone', () => {
     for (const c of fixture.cases) {
       const data = c.data as ShareData

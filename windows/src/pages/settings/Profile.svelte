@@ -221,8 +221,8 @@
     <input maxlength={NAME_MAX} placeholder={fallback?.name ?? t('Как тебя называть')} bind:value={name} onblur={saveName} onkeydown={(e) => e.key === 'Enter' && saveName()} />
   </label>
   <label class="field" class:bad={!userOk}>
-    <span class="text"><b>{t('Имя пользователя')}</b><small>{userOk ? t('Латиница, цифры и «_», 3–32 знака') : t('Только латиница, цифры и «_», от 3 до 32 знаков')}</small></span>
-    <span class="at"><i>@</i><input maxlength="33" placeholder="username" bind:value={username} onblur={saveUser} onkeydown={(e) => e.key === 'Enter' && saveUser()} /></span>
+    <span class="text"><b>{t('Имя пользователя')}</b><small>{userOk ? t('Латиница, цифры, «_» и «.», 3–24 знака') : t('Только латиница, цифры, «_» и «.», от 3 до 24 знаков')}</small></span>
+    <span class="at"><i>@</i><input maxlength="25" placeholder="username" bind:value={username} onblur={saveUser} onkeydown={(e) => e.key === 'Enter' && saveUser()} /></span>
   </label>
   <label class="field">
     <span class="text"><b>{t('Статус')}</b><small>{t('Короткая строка под ником')}</small></span>
