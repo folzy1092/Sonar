@@ -60,3 +60,29 @@ describe('HoldGate', () => {
     expect(log).toEqual(['hold'])
   })
 })
+
+describe('HoldGate с таймерами по умолчанию', () => {
+  it('down() не бросает Illegal invocation: setTimeout зовётся без чужого this', () => {
+    // настоящие таймеры: в WebView2 `{ set: setTimeout }.set(…)` бросает TypeError
+    const realSet = globalThis.setTimeout
+    const strict = function (this: unknown, ...args: Parameters<typeof setTimeout>) {
+      if (this !== undefined && this !== globalThis) throw new TypeError('Illegal invocation')
+      return realSet(...args)
+    } as unknown as typeof setTimeout
+    const realClear = globalThis.clearTimeout
+    const strictClear = function (this: unknown, id?: ReturnType<typeof setTimeout>) {
+      if (this !== undefined && this !== globalThis) throw new TypeError('Illegal invocation')
+      return realClear(id)
+    } as typeof clearTimeout
+    globalThis.setTimeout = strict
+    globalThis.clearTimeout = strictClear
+    try {
+      const gate = new HoldGate({ onhold: () => {}, onrelease: () => {} })
+      expect(() => gate.down()).not.toThrow()
+      expect(() => gate.up()).not.toThrow()
+    } finally {
+      globalThis.setTimeout = realSet
+      globalThis.clearTimeout = realClear
+    }
+  })
+})

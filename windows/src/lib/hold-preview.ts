@@ -11,6 +11,16 @@ export interface HoldOptions {
 
 export const HOLD_DELAY = 350
 
+type Timers = {
+  set: (fn: () => void, ms: number) => ReturnType<typeof setTimeout>
+  clear: (id: ReturnType<typeof setTimeout>) => void
+}
+
+const defaultTimers: Timers = {
+  set: (fn, ms) => setTimeout(fn, ms),
+  clear: (id) => clearTimeout(id),
+}
+
 /** Ядро без DOM: таймеры подаются снаружи, чтобы проверять тестами. */
 export class HoldGate {
   /** Удержание состоялось — ближайший клик съедается. */
@@ -21,7 +31,9 @@ export class HoldGate {
 
   constructor(
     private opts: HoldOptions,
-    private timers: { set: typeof setTimeout; clear: typeof clearTimeout } = { set: setTimeout, clear: clearTimeout },
+    // Обёртки, а не `{ set: setTimeout }`: метод зовётся с `this` = объект таймеров, WebView2 на это бросает
+    // `TypeError: Illegal invocation`.
+    private timers: Timers = defaultTimers,
   ) {}
 
   update(opts: HoldOptions) {
