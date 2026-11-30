@@ -720,6 +720,9 @@ SoundCloud — `/resolve`, короткие on.soundcloud.com тоже), ком�
     на ПК ещё соседи по карте) не старше 30 дней и не из `plays`; ПК `wave.rs` `fresh_pool` + `commands.rs` `fresh_candidates`
     (кэш 30 мин), iPhone `WaveMath.freshPool` + `MusicCore.freshReleases`. «Похожие» сервисов даты не несут — в добор,
     а не в «Свежее». Rust и Swift — только CI.
+  - [x] §2 коррекция наушников AutoEq ✅ сделано 2026-11-30: сервер `autoeq.py` + `GET /api/eq/headphones…` (указатель из
+    `results/README.md` через raw.githubusercontent, не GitHub API), ПК `player/headphones.ts` + Звук → «Наушники»,
+    iPhone `HeadphoneEQ.swift` в `AudioTap` + `HeadphonesSheet`; общий пример `headphones.fixture.json`. Rust/Swift — только CI.
 - [ ] **Вкус из статистики** — `docs/TASTE_AUTO.md` (ПК и iPhone, 2026-11-28).
 - [ ] **Android** — `docs/ANDROID.md` (этапы A0–A9, 2026-11-28).
 

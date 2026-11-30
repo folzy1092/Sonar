@@ -2,7 +2,7 @@
   // Приложение → Аудио (SETTINGS_NEXT «Аудио»): «Куда выводить звук?» и «Какое качество?» — строками,
   // у качества справа крупно число и мелко kbps; YouTube Music — тем же видом; «Громкость и переходы» вместе
   // с «Тише во время звонков»; «Переход между треками» — обычный, кроссфейд или сведение (docs/BLEND.md §10.2); плюс своё — «Резервный сервис» (порядок перетаскиванием) и «SoundCloud
-  // в качестве Яндекса» (тот же механизм резерва, services/fallback.rs).
+  // в качестве Яндекса» (тот же механизм резерва, services/fallback.rs). «Наушники» — коррекция AutoEq (Headphones.svelte).
   import { onMount } from 'svelte'
   import { settingsPanel } from '../settings-section.svelte'
   import Rows from '../../components/settings/Rows.svelte'
@@ -14,6 +14,7 @@
   import FallbackOrder from '../../components/settings/FallbackOrder.svelte'
   import Choice from '../../components/settings/Choice.svelte'
   import BlendSettings from './BlendSettings.svelte'
+  import Headphones from './Headphones.svelte'
   import { applyMode, transitionMode, type TransitionMode } from '../../player/blend/settings'
   import { api } from '../../lib/api'
   import { settings } from '../../lib/settings.svelte'
@@ -130,6 +131,8 @@
   ]}
   onchange={(v) => settings.set('audio.yt_quality', v as 'normal' | 'high')}
 />
+
+<Headphones />
 
 <Group title={t('Громкость и переходы')} hint={t('Как звучат треки и стыки между ними')}>
   <Switch

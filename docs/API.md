@@ -1073,6 +1073,18 @@ Sonar). Телефон шлёт `pair` с кодом → ПК отвечает `
   (`crashlog.rs`), iPhone открывает «Поделиться» (`Core/Diagnostics/ReportServer.swift`, `CrashReportCenter.swift`).
 - Зачем: раньше клиент слал только напрямую в `api.telegram.org`, а он у многих закрыт — лог оставался в «Загрузках».
 
+## 5д. Наушники AutoEq (сделано 2026-11-30, PACK_2 §2)
+
+Без входа, лимит на IP — общий для `/api` и 20 коррекций в минуту. Источник — `results/README.md` репо
+`jaakkopasanen/AutoEq` (рекомендованный результат на модель, ≈ 6 тыс.), указатель обновляется раз в сутки
+(`server/sonar/autoeq.py`, `data/autoeq/index.json`), разобранные коррекции — кэш `data/autoeq/cache/` ≤ 2 МБ.
+
+- `GET /eq/headphones?q=hd 650` → `{items: [{id, name, source, form}]}` — до 30, все слова запроса в названии, без регистра;
+  `form` — `over-ear` · `in-ear` · `earbud`; `q` длиннее 80 — `400 bad_query`; указателя нет и GitHub не ответил —
+  `503 eq_unavailable`.
+- `GET /eq/headphones/{id}` (`id` — 12 hex) → `{id, name, source, form, preamp_db, filters: [{type: PK|LSC|HSC, fc, q, gain_db}]}`
+  (`Cache-Control: public, max-age=86400`); нет такой — `404`; файл не скачался или не разобрался — `502 eq_upstream`.
+
 ## 11. Админка (`/admin`, сделано 2026-11-22)
 
 Серверные HTML-страницы (FastAPI + Jinja, без JS), не JSON API: `GET /admin/` — дашборд (`?p=today|7|30|90` или

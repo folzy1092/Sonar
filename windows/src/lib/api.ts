@@ -665,6 +665,9 @@ export const api = {
   /** Сведение (`blend.rs`): файл трека для анализа, сохранённые анализы, оценки переходов. */
   blendSource: (trackRef: string) => call<BlendSource>('blend_source', { trackRef }),
   blendRelease: (trackRef: string) => call<void>('blend_release', { trackRef }),
+  /** Коррекция наушников AutoEq (сервер, без входа; PACK_2 §2): поиск модели и её фильтры. */
+  eqHeadphones: (query: string) => call<{ items: import('../player/headphones').HeadphoneHit[] }>('eq_headphones', { query }),
+  eqHeadphone: (id: string) => call<unknown>('eq_headphone', { id }),
   blendGet: (refs: string[]) => call<Record<string, { version: number; data: string }>>('blend_get', { refs }),
   blendPut: (trackRef: string, version: number, json: string) => call<void>('blend_put', { trackRef, version, json }),
   blendRate: (from: string, to: string, kind: string, score: 1 | -1) => call<void>('blend_rate', { from, to, kind, score }),
