@@ -67,20 +67,32 @@ struct LyricsTranslateCache: Sendable {
             .appendingPathComponent("lyrics-translations", isDirectory: true)
     }
 
-    private func file(_ ref: String, _ lang: String) -> URL {
+    /// Файл — трек, язык и отпечаток отправленных строк: текст сменился (даже той же длины) — другой файл, чужой
+    /// перевод не показывается (ПК стирает переводы при новом тексте — `put_lyrics`).
+    private func file(_ ref: String, _ lang: String, _ lines: [String]) -> URL {
         let safe = "\(ref)|\(lang)".unicodeScalars.map { CharacterSet.alphanumerics.contains($0) ? String($0) : "_" }.joined()
-        return dir.appendingPathComponent(safe + ".json")
+        return dir.appendingPathComponent("\(safe)-\(Self.fingerprint(lines)).json")
     }
 
-    /// Сохранённый ответ для текста из `count` отправленных строк; другой длины — nil (текст поменялся).
-    func load(_ ref: String, _ lang: String, count: Int) -> LyricsTranslate.ServerResult? {
-        guard let data = try? Data(contentsOf: file(ref, lang)),
-              let r = try? JSONDecoder().decode(LyricsTranslate.ServerResult.self, from: data), r.lines.count == count else { return nil }
+    /// FNV-1a 64 по строкам: стабилен между запусками (`hashValue` Swift — нет).
+    static func fingerprint(_ lines: [String]) -> String {
+        var h: UInt64 = 0xcbf2_9ce4_8422_2325
+        for byte in lines.joined(separator: "\n").utf8 {
+            h ^= UInt64(byte)
+            h = h &* 0x100_0000_01b3
+        }
+        return String(h, radix: 16)
+    }
+
+    /// Сохранённый ответ для этих отправленных строк; другого текста — nil.
+    func load(_ ref: String, _ lang: String, lines: [String]) -> LyricsTranslate.ServerResult? {
+        guard let data = try? Data(contentsOf: file(ref, lang, lines)),
+              let r = try? JSONDecoder().decode(LyricsTranslate.ServerResult.self, from: data), r.lines.count == lines.count else { return nil }
         return r
     }
 
-    func save(_ r: LyricsTranslate.ServerResult, _ ref: String, _ lang: String) {
+    func save(_ r: LyricsTranslate.ServerResult, _ ref: String, _ lang: String, lines: [String]) {
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        if let data = try? JSONEncoder().encode(r) { try? data.write(to: file(ref, lang), options: .atomic) }
+        if let data = try? JSONEncoder().encode(r) { try? data.write(to: file(ref, lang, lines), options: .atomic) }
     }
 }

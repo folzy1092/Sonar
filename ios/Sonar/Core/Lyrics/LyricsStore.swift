@@ -331,11 +331,11 @@ final class LyricsStore {
         -> (same: Bool, tr: [Int: String], translit: [Int: String])? {
         let (sent, at) = LyricsTranslate.compact(lines.map(\.text))
         guard !sent.isEmpty, !serverTranslateOff else { return nil }
-        var result = translateFiles.load(ref, language, count: sent.count)
+        var result = translateFiles.load(ref, language, lines: sent)
         if result == nil, let creds = LyricsServer.credentials() {
             do {
                 let r = try await LyricsTranslate.request(base: creds.base, token: creds.token, ref: ref, lang: language, lines: sent)
-                translateFiles.save(r, ref, language)
+                translateFiles.save(r, ref, language, lines: sent)
                 result = r
             } catch {
                 if (error as? ServiceError)?.message == "translate_off" { serverTranslateOff = true }

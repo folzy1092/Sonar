@@ -162,12 +162,23 @@ async def translate(con: sqlite3.Connection, user_id: str, lines: list[str], lan
     if not idx:
         return {"lines": [{"tr": "", "translit": None} for _ in lines], "same": True, "cached": False}
     t = now()
-    if used_today(con, user_id, t) >= DAILY_NEW:
+    day = _day(t)
+    # единица лимита занимается до запроса (иначе пачка одновременных запросов проходит вся) и возвращается при сбое
+    con.execute("INSERT OR IGNORE INTO lyrics_translate_usage (user_id, day, n) VALUES (?, ?, 0)", (user_id, day))
+    took = con.execute("UPDATE lyrics_translate_usage SET n = n + 1 WHERE user_id = ? AND day = ? AND n < ?",
+                       (user_id, day, DAILY_NEW)).rowcount
+    con.commit()
+    if not took:
         raise TranslateLimit()
-    reply = await (chat or (lambda m: llm.chat(m)))(prompt(lines, idx, lang))
-    got = parse_reply(reply, len(idx))
-    if not any(x["tr"] for x in got):
-        raise llm.LlmError("Модель не перевела ни строки")
+    try:
+        reply = await (chat or (lambda m: llm.chat(m)))(prompt(lines, idx, lang))
+        got = parse_reply(reply, len(idx))
+        if not any(x["tr"] for x in got):
+            raise llm.LlmError("Модель не перевела ни строки")
+    except BaseException:
+        con.execute("UPDATE lyrics_translate_usage SET n = n - 1 WHERE user_id = ? AND day = ? AND n > 0", (user_id, day))
+        con.commit()
+        raise
     items = [{"tr": "", "translit": None} for _ in lines]
     for n, i in enumerate(idx):
         tr = got[n]["tr"]
@@ -176,7 +187,5 @@ async def translate(con: sqlite3.Connection, user_id: str, lines: list[str], lan
         items[i] = {"tr": "" if same else tr, "translit": got[n]["translit"] if wants_translit(lines[i], lang) else None}
     con.execute("INSERT OR REPLACE INTO lyrics_translations (text_hash, lang, json, at) VALUES (?, ?, ?, ?)",
                 (h, lang, json.dumps(items, ensure_ascii=False), int(t * 1000)))
-    con.execute("""INSERT INTO lyrics_translate_usage (user_id, day, n) VALUES (?, ?, 1)
-                   ON CONFLICT(user_id, day) DO UPDATE SET n = n + 1""", (user_id, _day(t)))
     con.commit()
     return {"lines": items, "same": not any(x["tr"] for x in items), "cached": False}

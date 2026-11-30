@@ -26,12 +26,14 @@ final class LyricsTranslateTests: XCTestCase {
         XCTAssertNil(LyricsTranslate.expand(.init(lines: [.init(tr: "x", translit: nil)], same: false), at: [0, 2], total: 3))
     }
 
-    func testCacheKeepsAnswerForSameLineCount() {
+    func testCacheKeepsAnswerOnlyForSameText() {
         let cache = LyricsTranslateCache(dir: tempDirectory())
         let r = LyricsTranslate.ServerResult(lines: [.init(tr: "a", translit: nil)], same: false)
-        cache.save(r, "sc:1", "ru")
-        XCTAssertEqual(cache.load("sc:1", "ru", count: 1), r)
-        XCTAssertNil(cache.load("sc:1", "ru", count: 2), "текст поменялся — сохранённый не годится")
-        XCTAssertNil(cache.load("sc:1", "en", count: 1))
+        cache.save(r, "sc:1", "ru", lines: ["hello"])
+        XCTAssertEqual(cache.load("sc:1", "ru", lines: ["hello"]), r)
+        XCTAssertNil(cache.load("sc:1", "ru", lines: ["other"]), "новый текст той же длины — чужой перевод не годится")
+        XCTAssertNil(cache.load("sc:1", "ru", lines: ["hello", "x"]))
+        XCTAssertNil(cache.load("sc:1", "en", lines: ["hello"]))
+        XCTAssertEqual(LyricsTranslateCache.fingerprint(["a"]), LyricsTranslateCache.fingerprint(["a"]))
     }
 }

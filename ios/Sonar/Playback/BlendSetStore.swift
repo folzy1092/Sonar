@@ -14,8 +14,12 @@ final class BlendSetStore {
     private(set) var tracks: [Track] = []
     var curve: SetCurve = .wave
     private(set) var done = 0
+    /// Сколько треков не вошло в сет (больше `SetBuilder.maxTracks`).
+    private(set) var cut = 0
     /// Анализы по ref; значение nil — не вышло.
     private var found: [String: BlendAnalysis?] = [:]
+    /// Порядок под текущую кривую: шторка читает `result` несколько раз за кадр — считаем один раз.
+    @ObservationIgnored private var cached: (curve: SetCurve, result: SetResult)?
     @ObservationIgnored private var seq = 0
 
     private var hub: BlendAnalysisHub { .shared }
@@ -28,11 +32,14 @@ final class BlendSetStore {
 
     var result: SetResult? {
         guard !tracks.isEmpty, !analyzing else { return nil }
+        if let cached, cached.curve == curve { return cached.result }
         let input = tracks.map { tr -> SetInput in
             guard let a = found[tr.ref] ?? nil else { return SetInput(ref: tr.ref, bpm: nil, key: nil, loudness: nil) }
             return SetInput(ref: tr.ref, bpm: a.bpm, key: a.key, loudness: a.loudness)
         }
-        return SetBuilder.build(input, curve: curve)
+        let built = SetBuilder.build(input, curve: curve)
+        cached = (curve, built)
+        return built
     }
 
     /// Строка сета с треком.
@@ -50,8 +57,12 @@ final class BlendSetStore {
 
     func start(_ list: [Track], name: String) {
         var seen = Set<String>()
-        let unique = list.filter { seen.insert($0.ref).inserted }
-        guard !unique.isEmpty else { return }
+        let all = list.filter { seen.insert($0.ref).inserted }
+        guard !all.isEmpty else { return }
+        close()
+        // анализ качает каждый трек — сет не больше `maxTracks` (Любимые на 2000 — часы трафика)
+        let unique = Array(all.prefix(SetBuilder.maxTracks))
+        cut = all.count - unique.count
         seq += 1
         let mine = seq
         self.name = name
@@ -63,6 +74,7 @@ final class BlendSetStore {
             hub.requestLow(ref) { [weak self] a in
                 guard let self, mine == self.seq else { return }
                 self.found[ref] = .some(a)
+                self.cached = nil
                 self.done += 1
             }
         }
@@ -70,8 +82,11 @@ final class BlendSetStore {
 
     func close() {
         seq += 1
+        // ещё не начатые анализы этого сета больше не нужны (идущие доработают)
+        if !tracks.isEmpty { hub.cancel(tracks.map(\.ref)) }
         tracks = []
         found = [:]
+        cached = nil
         done = 0
     }
 

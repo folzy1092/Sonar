@@ -39,6 +39,7 @@ export const LICENSE_GROUPS: readonly LicenseGroup[] = [
       { name: 'mdns-sd', license: 'MIT / Apache-2.0', url: 'https://github.com/keepsimple1/mdns-sd' },
       { name: 'tokio-tungstenite', license: 'MIT', url: 'https://github.com/snapview/tokio-tungstenite' },
       { name: 'librespot', license: 'MIT', url: 'https://github.com/librespot-org/librespot' },
+      { name: 'AutoEq', license: 'MIT', url: 'https://github.com/jaakkopasanen/AutoEq', note: 'коррекция наушников (ПК и iPhone), © Jaakko Pasanen' },
     ],
   },
   {

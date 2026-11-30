@@ -28,12 +28,17 @@ export interface SetView {
   jump: boolean
 }
 
+/** Больше стольких треков сет не собирает: анализ качает каждый трек (Любимые на 2000 — часы трафика). */
+export const SET_MAX = 100
+
 const inputOf = (track: Track, a: BlendAnalysis | null): SetInput =>
   a ? { ref: track.ref, bpm: a.bpm, key: a.key, loudness: a.loudness } : { ref: track.ref, bpm: null, key: null, loudness: null }
 
 class SetBuilderStore {
   /** Открытая шторка: имя источника (плейлист, «Выбранное») и треки в порядке экрана. */
   open = $state<{ name: string; tracks: Track[] } | null>(null)
+  /** Сколько треков не вошло (больше `SET_MAX`) — шторка говорит об этом. */
+  cut = $state(0)
   curve = $state<SetCurve>('wave')
   done = $state(0)
   /** Анализы по ref; null — не вышло. */
@@ -63,8 +68,11 @@ class SetBuilderStore {
 
   /** Открыть по трекам; один трек ref — один раз. Анализ идёт за играющим и следующим (они важнее). */
   start(tracks: Track[], name: string) {
-    const unique = [...new Map(tracks.map((tr) => [tr.ref, tr])).values()]
-    if (!unique.length) return
+    const all = [...new Map(tracks.map((tr) => [tr.ref, tr])).values()]
+    if (!all.length) return
+    this.close()
+    const unique = all.slice(0, SET_MAX)
+    this.cut = all.length - unique.length
     const seq = ++this.#seq
     this.open = { name, tracks: unique }
     this.done = 0
@@ -80,6 +88,8 @@ class SetBuilderStore {
 
   close() {
     this.#seq++
+    // ещё не начатые анализы этого сета больше не нужны — снять из очереди (идущие доработают)
+    if (this.open) blendAnalysis.cancel(this.open.tracks.map((tr) => tr.ref))
     this.open = null
   }
 

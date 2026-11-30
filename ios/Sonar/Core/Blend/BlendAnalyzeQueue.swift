@@ -147,6 +147,15 @@ final class BlendAnalyzeQueue {
         onChange()
     }
 
+    /// Снять ещё не начатые фоновые (`party`) задачи по этим трекам — закрыли сет-билдер: не качать сотни треков зря
+    /// (трафик и батарея). Идущие доработают, поднятые до `now` остаются. Снятые получают nil. Как ПК `cancel`.
+    func cancel(_ refs: Set<String>) {
+        let dropped = waiting.filter { $0.priority == .party && refs.contains($0.ref) }
+        guard !dropped.isEmpty else { return }
+        waiting.removeAll { job in dropped.contains { $0 === job } }
+        for job in dropped { job.waiters.forEach { $0(nil) } }
+    }
+
     /// Хранилище очищено: память тоже. Идущие задачи доработают, но ничего не запишут.
     func reset() {
         generation += 1

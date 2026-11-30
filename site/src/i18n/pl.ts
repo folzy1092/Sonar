@@ -345,6 +345,7 @@ const pl: Dict = {
   "Sonar для iPhone": "Sonar dla iPhone’a",
   "с правками Sonar": "ze zmianami Sonar",
   "Значки": "Ikony",
+  "коррекция наушников (ПК и iPhone), © Jaakko Pasanen": "korekcja słuchawek (PC i iPhone), © Jaakko Pasanen",
   "знаки сервисов": "znaki serwisów",
   "Шрифты": "Czcionki",
   "основной шрифт сайта и приложения": "główna czcionka strony i aplikacji",

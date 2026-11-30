@@ -11,7 +11,7 @@
   import { pop } from '../lib/motion'
   import { camelotName } from '../player/blend/camelot'
   import { SET_CURVES } from '../player/blend/set-builder'
-  import { CURVE_TEXT, setBuilder } from '../player/blend/set-builder.svelte'
+  import { CURVE_TEXT, SET_MAX, setBuilder } from '../player/blend/set-builder.svelte'
 
   const open = $derived(setBuilder.open)
   const result = $derived(setBuilder.result)
@@ -44,6 +44,9 @@
         <button class="close" aria-label={t('Отмена')} title={t('Отмена')} onclick={() => setBuilder.close()}><Icon name="x" size={16} /></button>
       </header>
 
+      {#if setBuilder.cut > 0}
+        <p class="cut">{t('В сет берутся первые {max} треков, ещё {count} не вошли', { max: SET_MAX, count: setBuilder.cut })}</p>
+      {/if}
       <span class="label">{t('Кривая энергии')}</span>
       <div class="pills" use:indicator={{ key: setBuilder.curve, kind: 'pill' }}>
         {#each SET_CURVES as c (c)}
@@ -152,6 +155,11 @@
   .close:hover {
     background: var(--hover);
     color: var(--text);
+  }
+  .cut {
+    margin: 0 0 var(--sp-3);
+    font-size: var(--fs-meta);
+    color: var(--text-3);
   }
   .label {
     font-size: calc(var(--fs-meta) * var(--fs, 1));
