@@ -28,6 +28,25 @@ function manual(stored: Record<string, BlendAnalysis> = {}) {
 const tick = () => new Promise((r) => setTimeout(r, 0))
 
 describe('очередь анализа', () => {
+  it('cancel снимает только ждущие фоновые задачи этих треков', async () => {
+    const { deps, started } = manual()
+    const q = new AnalyzeQueue(deps)
+    q.request('p1', 'party')
+    q.request('p2', 'party')
+    const dropped = q.request('p3', 'party')
+    q.request('p4', 'party')
+    const kept = q.request('n1', 'now')
+    await tick()
+    q.cancel(['p1', 'p3', 'n1'])
+    expect(await dropped).toBeNull()
+    expect(q.pending('p1')).toBe(true) // уже идёт — доработает
+    expect(q.pending('p3')).toBe(false)
+    expect(q.pending('p4')).toBe(true) // не просили снять
+    expect(q.pending('n1')).toBe(true) // «сейчас» не снимается
+    expect(started).toEqual(['p1', 'p2'])
+    void kept
+  })
+
   it('не больше двух одновременно, «сейчас» раньше вечеринки', async () => {
     const { deps, started, finish } = manual()
     const q = new AnalyzeQueue(deps)

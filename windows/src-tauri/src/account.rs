@@ -189,9 +189,22 @@ fn forget() {
 }
 
 pub(crate) async fn call(core: &Core, db: &Mutex<Store>, method: reqwest::Method, path: &str, body: Option<Value>, auth: bool) -> Res<Value> {
+  call_with(core, db, method, path, body, auth, TIMEOUT).await
+}
+
+/// То же, что [`call`], со своим таймаутом — для долгих ответов (перевод текста: Groq на 200 строк не успевает за 15 с).
+pub(crate) async fn call_with(
+  core: &Core,
+  db: &Mutex<Store>,
+  method: reqwest::Method,
+  path: &str,
+  body: Option<Value>,
+  auth: bool,
+  timeout: Duration,
+) -> Res<Value> {
   crate::offline::guard()?;
   let url = format!("{}/{}", base(db), path.trim_start_matches('/'));
-  let mut req = core.http().request(method, &url).timeout(TIMEOUT);
+  let mut req = core.http().request(method, &url).timeout(timeout);
   if auth {
     let Some(tok) = token() else { return Err("signed_out".into()) };
     req = req.bearer_auth(tok);

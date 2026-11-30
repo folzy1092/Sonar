@@ -45,6 +45,8 @@ struct SetResult: Hashable, Sendable {
 }
 
 enum SetBuilder {
+    /// Больше стольких треков сет не собирает: анализ качает каждый трек (как ПК `SET_MAX`).
+    static let maxTracks = 100
     /// Цена шага по кругу Camelot.
     static let wKey = 1.0
     /// Цена 1 % разницы темпа.

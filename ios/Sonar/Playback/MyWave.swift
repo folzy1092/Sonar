@@ -640,6 +640,7 @@ final class MyWave {
 
     /// Новинки исполнителей для «Свежего»: из кэша на полчаса или с сервисов.
     private func freshCandidates(liked: [Track]) async -> [DatedTrack] {
+        // кэш — только непустой: моргнула сеть — не держим полчаса пустоту
         if let cache = freshCache, Date().timeIntervalSince(cache.at) < 30 * 60 { return cache.list }
         var artists = PlaylistStore.shared.artists.map(\.artist.ref)
         for ref in WaveMath.favoriteArtistRefs(liked: liked, recent: history.recent, limit: MusicCore.releaseArtistLimit)
@@ -647,7 +648,7 @@ final class MyWave {
             artists.append(ref)
         }
         let list = await source.freshReleases(artists: artists)
-        freshCache = (Date(), list)
+        if !list.isEmpty { freshCache = (Date(), list) }
         return list
     }
 
@@ -686,7 +687,9 @@ final class MyWave {
         var fresh: [Track] = []
         if mode == .fresh {
             let dated = await freshCandidates(liked: liked)
-            fresh = WaveMath.freshPool(dated, today: WaveMath.today(Date()), played: played,
+            // уже выданные в этой сессии — не «свежие кандидаты»: иначе, когда новинки кончились, порог `freshMin`
+            // всё равно проходил и волна вставала вместо добора незнакомым
+            fresh = WaveMath.freshPool(dated, today: WaveMath.today(Date()), played: played.union(session.served),
                                        filter: WaveFilter(banned: library.disliked, neverArtists: prefs.never))
         }
         let freshOnly = fresh.count >= WaveMath.freshMin

@@ -166,7 +166,7 @@ class LyricsStore {
     this.translation = null
     this.transliteration = null
     void this.loadNotes(t, l)
-    if (this.translateOn) void this.translate(true)
+    if (this.translateOn || this.translitOn) void this.translate(true)
   }
 
   private remember(ref: string, l: Lyrics | null) {
@@ -203,7 +203,8 @@ class LyricsStore {
       this.data = l
       this.status = l?.lines.length ? 'ready' : 'none'
       if (l?.lines.length) void this.loadNotes(t, l)
-      if (l?.lines.length && this.translateOn) void this.translate(true)
+      // транслитерация приходит тем же запросом, что и перевод — грузим и тогда, когда включена только она
+      if (l?.lines.length && (this.translateOn || this.translitOn)) void this.translate(true)
     } catch {
       // сеть не ответила — тихо «Текст не найден», без тостов (LYRICS.md §7)
       if (this.ref === ref) this.status = 'none'
@@ -287,7 +288,11 @@ class LyricsStore {
         return
       }
       this.trCache.set(key, r.lines)
-      if (this.trCache.size > 30) this.trCache.delete(this.trCache.keys().next().value!)
+      if (this.trCache.size > 30) {
+        const old = this.trCache.keys().next().value!
+        this.trCache.delete(old)
+        this.tlCache.delete(old)
+      }
       this.translation = r.lines
     } catch {
       if (this.ref === ref && !quiet) toast.show(t('Перевод не удался — попробуй позже'))
@@ -316,6 +321,7 @@ class LyricsStore {
 
   toggleTranslit() {
     this.translitOn = !this.translitOn
+    if (this.translitOn && !this.transliteration) void this.translate(true)
   }
 
   /** Искать текст заново, мимо кэша. */

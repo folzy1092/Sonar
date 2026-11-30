@@ -8,7 +8,8 @@ import os
 from typing import Awaitable, Callable
 
 URL = "https://api.groq.com/openai/v1/chat/completions"
-MODELS = ("llama-3.3-70b-versatile", "openai/gpt-oss-120b", "qwen/qwen3-32b", "llama-3.1-8b-instant")
+# та же цепочка, что живая у селфбота (`chat_digest.MODELS`, 2026-11-30): llama-3.x Groq уже снимал (404)
+MODELS = ("openai/gpt-oss-120b", "openai/gpt-oss-20b", "qwen/qwen3.8-27b")
 TIMEOUT_S = 40
 
 # (url, headers, body) → (HTTP-код, тело)

@@ -252,6 +252,7 @@ extension I18n {
         "В приложении": "In der App",
         "В прошлый раз были ошибки": "Beim letzten Mal gab es Fehler",
         "В разработке": "In Entwicklung",
+        "В сет берутся первые {max} треков, ещё {count} не вошли": "Das Set nimmt die ersten {max} Titel, {count} weitere bleiben draußen",
         "В сети": "Online",
         "В фоне": "Im Hintergrund",
         "В этой кучке нет треков из медиатеки": "Dieser Cluster hat keine Titel aus deiner Mediathek",

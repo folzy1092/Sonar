@@ -49,6 +49,11 @@ final class BlendAnalysisHub {
     }
 
     /// Вечеринка: пул — с низким приоритетом, после текущего и следующего.
+    /// Снять ждущие фоновые анализы этих треков (закрыли сет-билдер).
+    func cancel(_ refs: [String]) {
+        queue.cancel(Set(refs))
+    }
+
     func party(_ refs: [String]) {
         for ref in refs { queue.request(ref, priority: .party) }
     }
