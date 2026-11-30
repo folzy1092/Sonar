@@ -26,6 +26,7 @@ const strings = {
   lyricsNone: t('Текст не найден'),
   lyricsPlain: t('Текст без синхронизации'),
   lyricsError: t('Не получилось загрузить текст'),
+  credit: { lrclib: t('Текст — lrclib.net'), genius: t('Текст — Genius'), sonar: t('Текст — Sonar') },
   direct: t('Открыть трек'),
   search: t('Найти в сервисе'),
   seek: t('Перемотка'),
@@ -109,7 +110,7 @@ const strings = {
         </div>
         <ol class="lines" data-lines hidden></ol>
         <div class="plain" data-plain hidden></div>
-        <p class="fine muted credit">{t('Текст — lrclib.net')}</p>
+        <p class="fine muted credit" data-credit hidden></p>
       </section>
 
       <section class="where" data-reveal data-where aria-labelledby="where-h">

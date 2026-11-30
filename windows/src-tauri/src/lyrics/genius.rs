@@ -1,6 +1,7 @@
 //! Genius — обычный текст без таймкодов. Порт `_genius_text` / `_genius_queries` /
 //! `_genius_pick` из selfbot: песня берётся, только если её исполнитель совпадает с нашим
 //! (или с фитом из названия), а название похоже (≥ 0.8).
+//! Те же правила — в `ios/Sonar/Core/Lyrics/LyricsSources.swift` и `server/sonar/public_lyrics.py`: менять во всех трёх.
 
 use super::{first_artist, keyword_title, norm, similarity};
 use anyhow::{bail, Result};

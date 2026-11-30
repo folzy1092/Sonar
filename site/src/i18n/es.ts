@@ -419,6 +419,8 @@ const es: Dict = {
   "Плеер грузится только после нажатия: до этого — ни чужих скриптов, ни cookie.": "El reproductor solo se carga al pulsar el botón: hasta entonces, ni scripts de terceros ni cookies.",
   "Текст": "Letra",
   "Текст — lrclib.net": "Letra — lrclib.net",
+  "Текст — Genius": "Letra — Genius",
+  "Текст — Sonar": "Letra — Sonar",
   "Где послушать": "Dónde escuchar",
   "Слушай в Sonar": "Escucha en Sonar",
   "SoundCloud, Яндекс Музыка и другие сервисы в одном плеере: свои лайки, смешанные плейлисты и скачивание.": "SoundCloud, Yandex Music y otros servicios en un solo reproductor: tus me gusta, listas mixtas y descargas.",
