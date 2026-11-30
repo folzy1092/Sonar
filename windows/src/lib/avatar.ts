@@ -52,6 +52,6 @@ export async function coverFromFile(file: File, width: number, height: number, q
   }
 }
 
-/** @username: латиница, цифры и «_», 3–32 знака (как на сервере, API.md). */
-export const USERNAME_RE = /^[a-z0-9_]{3,32}$/
+/** @username: латиница, цифры, «_» и «.», 3–24 знака — как логин на сервере (`accounts.LOGIN_RE`). */
+export const USERNAME_RE = /^[a-z0-9_.]{3,24}$/
 export const cleanUsername = (s: string) => s.trim().replace(/^@/, '').toLowerCase()

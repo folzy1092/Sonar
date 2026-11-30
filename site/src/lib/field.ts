@@ -199,3 +199,23 @@ export function blurMask(hits: Float32Array, cols: number, rows: number): Float3
   }
   return out
 }
+
+/** Радиусы «дыры» 404 (в долях половины высоты): внутри точек нет, к внешнему краю — полная тишина-яркость. */
+export const HOLE_INNER = 0.38
+export const HOLE_OUTER = 0.95
+
+/**
+ * Поле 404 «сигнал потерян»: тихая рябь без фигур, в центре — дыра, где точки гаснут; у края дыры точки изредка
+ * вспыхивают, как пропадающий сигнал. Яркость 0…~0.55 — фон, а не герой.
+ */
+export function silence(col: number, row: number, grid: Grid, t: number): number {
+  const x = (col + 0.5 - grid.cols / 2) / (grid.rows / 2)
+  const y = (row + 0.5 - grid.rows / 2) / (grid.rows / 2)
+  const d = Math.hypot(x, y)
+  const hole = smooth((d - HOLE_INNER) / (HOLE_OUTER - HOLE_INNER))
+  if (hole <= 0) return 0
+  const ripple = 0.32 + 0.12 * Math.sin(d * 7 - t * 1.2) + 0.06 * Math.sin(x * 3.1 + y * 2.3 + t * 0.7)
+  // у края дыры — редкие вспышки: каждая точка «ловит сигнал» в свою долю секунды
+  const edge = hole < 1 ? (1 - hole) * Math.max(0, Math.sin(t * 2.3 + col * 1.7 + row * 2.9)) ** 8 * 0.6 : 0
+  return Math.min(1, Math.max(0, ripple * hole + edge))
+}

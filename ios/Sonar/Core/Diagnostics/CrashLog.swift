@@ -151,7 +151,8 @@ final class Journal: @unchecked Sendable {
     }
 
     func append(_ level: LogLevel, _ text: String) {
-        let line = LogLine(at: Date(), level: level, text: text)
+        // секреты закрываются до кольца и до файла сессии — отчёт после сбоя читает файл (`LogMask`, как ПК `crashlog::mask`)
+        let line = LogLine(at: Date(), level: level, text: LogMask.mask(text))
         queue.async { self.write(line) }
     }
 

@@ -89,9 +89,9 @@ enum ShareLinkCodec {
         return out
     }
 
-    /// @username — латиница, цифры и «_», 3–32 знака (как на сервере).
+    /// @username — латиница, цифры, «_» и «.», 3–32 знака (как на сервере).
     static func validBy(_ s: String) -> Bool {
-        (3...32).contains(s.count) && s.unicodeScalars.allSatisfy { $0.isASCII && (CharacterSet.alphanumerics.contains($0) || $0 == "_") }
+        (3...32).contains(s.count) && s.unicodeScalars.allSatisfy { $0.isASCII && (CharacterSet.alphanumerics.contains($0) || $0 == "_" || $0 == ".") }
     }
 
     // ——— JSON как у JSON.stringify ———

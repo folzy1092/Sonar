@@ -1,6 +1,6 @@
 // Рисует поле точек героя на canvas (математика — `lib/field.ts`). 30 кадров/с, одним путём; вне экрана,
 // во фоновой вкладке и при «Меньше движения» — стоит (при «Меньше движения» — один неподвижный кадр).
-import { addPoke, blurMask, cellCenter, drift, makeGrid, play, pokeReach, POKE_LIFE, value, type Grid, type Poke } from '../lib/field'
+import { addPoke, blurMask, cellCenter, drift, makeGrid, play, pokeReach, POKE_LIFE, silence, value, type Grid, type Poke } from '../lib/field'
 
 const STEP = 8
 const FRAME_MS = 1000 / 30
@@ -57,8 +57,10 @@ function logoMask(grid: Grid, path: Path2D, vb: ViewBox): Float32Array {
 export function mountField(canvas: HTMLCanvasElement): void {
   const ctx = canvas.getContext('2d')
   const d = canvas.dataset.logo
-  if (!ctx || !d) return
-  const path = new Path2D(d)
+  // `data-mode="silence"` — поле 404: без знака и фигур, тихое, с дырой в центре (`silence`)
+  const quiet = canvas.dataset.mode === 'silence'
+  if (!ctx || (!d && !quiet)) return
+  const path = new Path2D(d ?? '')
   const vb = parseViewBox(canvas.dataset.viewbox ?? '0 0 100 100')
   const color = getComputedStyle(canvas).color
   const reduce = window.matchMedia('(prefers-reduced-motion: reduce)')
@@ -81,7 +83,7 @@ export function mountField(canvas: HTMLCanvasElement): void {
     canvas.height = Math.round(rect.height * dpr)
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
     grid = makeGrid(rect.width, rect.height, STEP)
-    logo = logoMask(grid, path, vb)
+    logo = quiet ? logo : logoMask(grid, path, vb)
     draw(reduce.matches ? START_TIME : now())
   }
 
@@ -96,7 +98,7 @@ export function mountField(canvas: HTMLCanvasElement): void {
     for (let row = 0; row < grid.rows; row++) {
       for (let col = 0; col < grid.cols; col++) {
         const c = cellCenter(grid, col, row)
-        let v = value(col, row, grid, logo, t)
+        let v = quiet ? silence(col, row, grid, t) : value(col, row, grid, logo, t)
         // дёшево: квадрат расстояния до каждого тычка; точка вне всех волн и пустая — как без тычков
         let near = 0
         for (let i = 0; i < pokes.length; i++) {

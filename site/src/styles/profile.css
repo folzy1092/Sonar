@@ -2,6 +2,8 @@
    ответа сервера, поэтому стили глобальные, но только под `.pf`. Страница слушателя: шапка слева на размытой обложке,
    разделы без рамок-карточек — их держат отступы и обложки. Появление — каскадом: блок `--i`, строка `--j`. */
 .pf {
+  /* акцент — из обложки шапки (profile-view.ts `tintFrom`); серая обложка или CDN без CORS — цвет текста */
+  --pf-tint: var(--pf-accent, var(--text));
   width: 100%;
   display: grid;
   gap: clamp(36px, 6vw, 64px);
@@ -119,7 +121,7 @@ a.pf-live:active { background: color-mix(in srgb, var(--surface-3) 86%, transpar
   display: block;
   height: 100%;
   border-radius: inherit;
-  background: var(--text);
+  background: var(--pf-tint);
   transform: scaleX(0);
   transform-origin: left;
   transition: transform 1s linear;
@@ -128,7 +130,7 @@ a.pf-live:active { background: color-mix(in srgb, var(--surface-3) 86%, transpar
 .pf-live__time { color: var(--text-3); font-size: 12px; font-variant-numeric: tabular-nums; }
 .pf-live--last .pf-cover--live { filter: saturate(0.6); opacity: 0.85; }
 
-.pf-eq { display: inline-flex; align-items: flex-end; gap: 2px; height: 12px; }
+.pf-eq { display: inline-flex; align-items: flex-end; gap: 2px; height: 12px; color: var(--pf-tint); }
 .pf-eq__bar {
   width: 3px;
   height: 100%;
@@ -242,7 +244,7 @@ a.pf-live:active { background: color-mix(in srgb, var(--surface-3) 86%, transpar
   width: calc(var(--share, 0) * 100%);
   height: 100%;
   border-radius: inherit;
-  background: var(--text-2);
+  background: color-mix(in srgb, var(--pf-tint) 80%, transparent);
   transform-origin: left;
   animation: pf-grow 700ms var(--ease) both;
   animation-delay: calc(var(--i, 0) * 90ms + var(--j, 0) * 45ms + 160ms);

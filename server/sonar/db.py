@@ -74,15 +74,17 @@ CREATE TABLE IF NOT EXISTS plays (
 CREATE INDEX IF NOT EXISTS plays_user_time ON plays(user_id, played_at);
 -- дашборд админки читает прослушивания всех за период (admin/dashboard.py)
 CREATE INDEX IF NOT EXISTS plays_time ON plays(played_at, user_id);
+-- импорт истории (plays_import.py): что уже импортировано — ключ время + исполнитель + название, повтор не дублирует
+CREATE TABLE IF NOT EXISTS plays_imported (
+  user_id       TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  played_at     INTEGER NOT NULL,
+  key           TEXT NOT NULL,
+  PRIMARY KEY (user_id, played_at, key)
+) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS player_state (
   user_id       TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
   is_playing    INTEGER NOT NULL DEFAULT 0,
   heartbeat_at  INTEGER NOT NULL DEFAULT 0
-);
-CREATE TABLE IF NOT EXISTS lastfm (
-  user_id       TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
-  session_key   BLOB NOT NULL,
-  name          TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS api_keys (
   user_id       TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
@@ -338,7 +340,13 @@ COLUMNS = [
 ]
 
 
+# Таблицы убранных интеграций: на живой базе остались от первых запусков (Last.fm убран 2026-11-18).
+DROPPED = ["lastfm"]
+
+
 def _migrate(con: sqlite3.Connection) -> None:
+    for table in DROPPED:
+        con.execute(f"DROP TABLE IF EXISTS {table}")
     for table, col, decl in COLUMNS:
         have = {r["name"] for r in con.execute(f"PRAGMA table_info({table})")}
         if col not in have:

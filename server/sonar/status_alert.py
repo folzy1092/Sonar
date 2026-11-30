@@ -11,7 +11,7 @@ from .status import DOWN, OK, Change
 MARKS = {OK: "✅", "partial": "⚠️", DOWN: "❌"}
 NAMES = {"main": "Основной", "media": "Медиа", "proxy": "Прокси", "bot": "Бот", "site": "Сайт", "storage": "Хранилище",
          "soundcloud": "SoundCloud", "yandex": "Яндекс Музыка", "lrclib": "lrclib", "genius": "Genius",
-         "lastfm": "Last.fm", "telegram": "Telegram", "youtube": "YouTube Music", "vk": "VK", "spotify": "Spotify",
+         "telegram": "Telegram", "youtube": "YouTube Music", "spotify": "Spotify",
          "apple": "Apple Music"}
 
 

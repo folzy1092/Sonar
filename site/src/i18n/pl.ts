@@ -109,9 +109,6 @@ const pl: Dict = {
   "В Sonar с {date}": "W Sonar od {date}",
   "Профиль сейчас не загрузить": "Nie da się teraz wczytać profilu",
   "Сервер Sonar не ответил. Обнови страницу чуть позже.": "Serwer Sonar nie odpowiedział. Odśwież stronę trochę później.",
-  "Ошибка 404": "Błąd 404",
-  "Здесь пусто": "Tu pusto",
-  "Такой страницы нет: возможно, ссылка устарела или в ней опечатка.": "Nie ma takiej strony: być może link jest nieaktualny albo zawiera literówkę.",
   "На главную": "Na stronę główną",
   "Частые вопросы": "Częste pytania",
   "Профили заработают вместе с сервером": "Profile zadziałają razem z serwerem",
@@ -501,6 +498,17 @@ const pl: Dict = {
   "Ссылки «Поделиться»: трек и твой @username — их видит любой, у кого есть ссылка; удаляются вместе с аккаунтом.": "Linki „Udostępnij”: utwór i twój @username — widzi je każdy, kto ma link; usuwane razem z kontem.",
   "Здесь — главное. Полный список зависимостей пришлём по запросу — напиши в бота.": "Tu są najważniejsze. Pełną listę zależności wyślemy na prośbę — napisz do bota.",
   "Стрелка — трек открывается сразу, лупа — поиск в сервисе.": "Strzałka — utwór otwiera się od razu, lupa — wyszukiwanie w serwisie.",
+  "Такого слушателя нет": "Nie ma takiego słuchacza",
+  "В Sonar нет @{name}. Возможно, ник сменился — попроси у владельца свежую ссылку.": "W Sonar nie ma @{name}. Możliwe, że nick się zmienił — poproś właściciela o nowy link.",
+  "для Windows и iPhone": "na Windows i iPhone",
+  "как подключить сервисы, что умеет": "jak podłączyć serwisy, co potrafi",
+  "Статус сервиса": "Status usługi",
+  "работает ли сервер и сервисы": "czy serwer i serwisy działają",
+  "Главная": "Strona główna",
+  "что такое Sonar": "czym jest Sonar",
+  "Тут тишина": "Tu cisza",
+  "По этому адресу ничего нет: ссылка устарела или в ней опечатка.": "Pod tym adresem nic nie ma: link jest nieaktualny albo ma literówkę.",
+  "Код ответа": "Kod odpowiedzi",
 }
 
 export default pl

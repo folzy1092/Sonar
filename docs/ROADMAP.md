@@ -354,11 +354,13 @@ SoundCloud — `/resolve`, короткие on.soundcloud.com тоже), ком�
   без ключа — импорт на ListenBrainz (до 1 декабря) + `server/tools/export_listenbrainz.py` →
   `server/data/listenbrainz-export.jsonl`, с ключом — `export_lastfm.py`; Last.fm убран из ПК и iPhone
   (код, настройки, вход, переводы, секреты CI; сохранённый вход стирается при запуске), документы вычищены. ✅ сделано 2026-11-18
-  - [ ] С сервером (LASTFM_EXIT §3): убрать Last.fm из `config.py`, `status.py`, `db.py`, бота (`bot/screens.py`,
+  - [x] С сервером (LASTFM_EXIT §3): убрать Last.fm из `config.py`, `status.py`, `db.py`, бота (`bot/screens.py`,
     `bot/emoji.py`), `env.example` (`LASTFM_*`), макета бота и тестов; пункт Last.fm в `GET /status`, `/status` бота.
+    ✅ сделано 2026-11-30 (таблица `lastfm` стирается при запуске; заодно VK — из алертов, админки, `check_vk`).
   - [ ] С сервером: `GET /oauth/now` из последнего `player_state` (формат Dotify) — главный источник для селфбота.
-  - [ ] С сервером: `POST /plays/import` — `listenbrainz-export.jsonl` / `lastfm-export.jsonl` → `plays`, сопоставление
+  - [x] С сервером: `POST /plays/import` — `listenbrainz-export.jsonl` / `lastfm-export.jsonl` → `plays`, сопоставление
     с `sc:` / `ym:` / `yt:` через `track_alias`, не нашлось — `ext:`; повтор не дублирует; описать в API.md и DB.md.
+    ✅ сделано 2026-11-30 (`plays_import.py`; на сервере нет `track_alias` — ищем по карточкам синка и `tracks`).
 - [x] **Вкус по артистам «Чаще · Реже · Никогда»** (`docs/TASTE_ROOMS_PROMPT.md` §1, настройка `wave.artist_prefs`): ПК — меню трека,
   страница исполнителя, Плеер → Вкус (артисты и треки с 👎), «Никогда» мимо волны и автоплея похожих; iPhone — лист трека,
   Профиль → Вкус, волна и «Авто похожие», синк объекта ПК ⇄ строки телефона. ✅ сделано 2026-11-25 (ПК — cargo test волны,

@@ -45,8 +45,8 @@ const ID_RE: Record<ShareService, RegExp> = {
   sp: /^[A-Za-z0-9]{22}$/,
 }
 const SC_PATH_RE = /^[\w-]{1,80}\/[\w-]{1,160}$/
-/** @username — как на сервере (API.md): латиница, цифры и «_», 3–32 знака. */
-const BY_RE = /^[A-Za-z0-9_]{3,32}$/
+// ник — по правилам логина сервера (`accounts.LOGIN_RE`): латиница, цифры, «_» и «.»
+const BY_RE = /^[A-Za-z0-9_.]{3,32}$/
 /** Хосты обложек: SoundCloud, Яндекс, YouTube / Google, Spotify. */
 const COVER_HOST_RE =
   /^(?:i\d?\.sndcdn\.com|avatars\.yandex\.net|i\d?\.ytimg\.com|(?:lh\d|yt\d)\.googleusercontent\.com|i\.scdn\.co|[\w-]+\.spotifycdn\.com)$/

@@ -36,7 +36,6 @@ class Settings:
     support_group_id: int | None = None
     log_chat_id: int | None = None
     data_thread_id: int | None = None   # тема «Data» лог-группы (бэкапы), создана другим ботом
-    lastfm_api_key: str = ""
     port: int = 8080
     # Правятся в админке без деплоя (admin/prefs.py, kv `setting:*`), здесь — умолчания до первого чтения базы.
     registration_open: bool = True
@@ -61,7 +60,6 @@ def load(env_file: Path | None = None) -> Settings:
         support_group_id=_int("SUPPORT_GROUP_ID") or SUPPORT_GROUP_ID,
         log_chat_id=_int("SONAR_LOG_CHAT_ID") or LOG_CHAT_ID,
         data_thread_id=_int("SONAR_DATA_THREAD_ID") or DATA_THREAD_ID,
-        lastfm_api_key=os.getenv("LASTFM_API_KEY", "").strip(),
         port=_int("PORT") or 8080,
     )
     if os.getenv("SONAR_DATA_DIR"):

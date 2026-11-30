@@ -47,6 +47,41 @@ struct LogLine: Equatable, Sendable {
     }
 }
 
+/// Секреты в строках журнала → `***` (порт ПК `crashlog::mask`, **правила менять в обоих местах**): после `client_id=`,
+/// `…token=`, `secret=`, `password=`, `api_key=`, `Bearer `, `OAuth `, `y0_` — значение из латиницы не короче 8 знаков.
+/// После «OAuth » / «Bearer » без цифр — обычное слово («OAuth authorization failed»), его не трогаем.
+enum LogMask {
+    static let keys: [[Character]] = ["client_id=", "token=", "secret=", "password=", "api_key=", "bearer ", "oauth ", "y0_"].map { Array($0) }
+    static let minSecret = 8
+    private static let stops: Set<Character> = ["&", "\"", "'", ")", "]", "}", ",", ";", "<", ">"]
+
+    static func mask(_ msg: String) -> String {
+        let chars = Array(msg)
+        let lower = chars.map { $0.isASCII ? Character($0.lowercased()) : $0 }
+        var out = ""
+        out.reserveCapacity(msg.utf8.count)
+        var i = 0
+        while i < chars.count {
+            if let key = keys.first(where: { lower[i...].starts(with: $0) }) {
+                let from = i + key.count
+                var end = from
+                while end < chars.count, !chars[end].isWhitespace, !stops.contains(chars[end]) { end += 1 }
+                let value = chars[from ..< end]
+                let wordy = key.last == " " && !value.contains(where: { $0.isASCII && $0.isNumber })
+                if end - from >= minSecret && value.allSatisfy(\.isASCII) && !wordy {
+                    out.append(String(chars[i ..< from]))
+                    out.append("***")
+                    i = end
+                    continue
+                }
+            }
+            out.append(chars[i])
+            i += 1
+        }
+        return out
+    }
+}
+
 /// Кольцевой буфер строк фиксированной ёмкости. Не потокобезопасен — живёт на очереди `CrashLog`.
 struct LogRing: Sendable {
     static let defaultCapacity = 500

@@ -61,11 +61,9 @@ EMOJI: dict[str, tuple[str, str | None]] = {
     "proxy": ("🔄", "5463351395837062653"),  # Прокси
     "bot": ("🤖", "5465317253908051943"),  # Бот
     "lyrics": ("📰", "5463060257183934620"),  # Тексты: lrclib, Genius
-    "lastfm": ("📈", "5463395144373941338"),  # Last.fm
     "telegram": ("✈️", "5463321601648930523"),  # Telegram
     "logo_soundcloud": ("🎵", "5463036690698383054"),  # SoundCloud
     "logo_yandex_music": ("🎵", "5463378630224686320"),  # Яндекс Музыка
-    "logo_lastfm": ("🎵", "5463428310111401238"),  # Last.fm
     "logo_telegram": ("💬", "5462927572759260382"),  # Telegram
     "logo_windows": ("💻", "5463114674419575597"),  # Windows
     "logo_apple": ("📱", "5462887131347202230"),  # iPhone / iOS
@@ -75,7 +73,6 @@ EMOJI: dict[str, tuple[str, str | None]] = {
     "logo_spotify": ("🎵", "5462960562403064619"),  # Spotify (на будущее)
     "logo_youtube": ("📺", "5463422395941433601"),  # YouTube (на будущее)
     "logo_apple_music": ("🎵", "5462900304011897930"),  # Apple Music (на будущее)
-    "logo_vk_music": ("🎵", "5463260703307639195"),  # ВК Музыка (на будущее)
     # свой пак «Sonar» (brand/emoji/badges, t.me/addemoji/sonar_icons_by_SonarMusicApp), загружен 2026-11-15
     "logo_sonar": ("🎧", "5462881139867823408"),
     "badge_windows": ("💻", "5465359177083824196"),

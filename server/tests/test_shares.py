@@ -111,3 +111,8 @@ def test_open_graph_without_cover_uses_site_card_and_escapes():
     assert "<b>" not in html and "&lt;b&gt;&quot;x&quot;" in html
     assert shares.big_cover("https://i1.sndcdn.com/artworks-1-large.jpg").endswith("-t500x500.jpg")
     assert shares.big_cover("https://avatars.yandex.net/get-music-content/1/a/200x200").endswith("/600x600")
+
+
+def test_nick_with_dot_kept():
+    from sonar import shares
+    assert shares.BY_RE.fullmatch("dasha.k") and not shares.BY_RE.fullmatch("a b")

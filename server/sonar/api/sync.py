@@ -5,10 +5,12 @@ import json
 
 from fastapi import APIRouter, Depends, Request, Response
 
-from .. import sync
+import asyncio
+
+from .. import plays_import, sessions, sync
 from ..sessions import Session
 from .auth import body as small_body
-from .deps import session
+from .deps import bearer, session
 from .errors import ApiError
 
 router = APIRouter()
@@ -75,6 +77,73 @@ async def plays(request: Request, s: Session = Depends(session)):
     except sync.SyncError as err:
         raise _bad(err) from None
     return {"accepted": n}
+
+
+# Выгрузка истории за годы — десятки МБ (100 тыс. прослушиваний ≈ 12 МБ); читаем потоком и пишем пачками.
+IMPORT_MAX = 64 * 1024 * 1024
+# Строка выгрузки — сотни байт; длиннее — мусор, хвост не копим (иначе файл без «\n» склеивается квадратично)
+LINE_MAX = 64 * 1024
+_importing: set[str] = set()
+
+
+def _import_user(request: Request) -> str:
+    """Сессия приложения или ключ API (как у `/oauth/*`) — импорт можно запустить и скриптом с компьютера."""
+    token = bearer(request)
+    con = request.app.state.con
+    s = sessions.by_token(con, token) if token else None
+    if s is not None:
+        return s.user_id
+    user = request.app.state.accounts.user_by_token(token) if token else None
+    if user is None:
+        raise ApiError(401, "unauthorized", "Нужна сессия или ключ API")
+    return user.id
+
+
+@router.post("/plays/import")
+async def import_plays(request: Request):
+    """Тело — JSON Lines выгрузки ListenBrainz / Last.fm (`tools/export_*.py`). Пачками по 2000, между ними — отдаём цикл."""
+    user_id = _import_user(request)
+    try:
+        declared = int(request.headers.get("content-length") or 0)
+    except ValueError:
+        raise ApiError(400, "bad_request", "Неверный Content-Length") from None
+    if declared > IMPORT_MAX:
+        raise ApiError(413, "too_large", "Файл больше 64 МБ — раздели на части")
+    if user_id in _importing:
+        raise ApiError(409, "busy", "Импорт уже идёт — дождись конца")
+    _importing.add(user_id)
+    con = request.app.state.con
+    res = plays_import.Result()
+    try:
+        idx = plays_import.build_index(con, user_id)
+        size, tail, lines, skipping = 0, b"", [], False
+        async for chunk in request.stream():
+            size += len(chunk)
+            if size > IMPORT_MAX:
+                raise ApiError(413, "too_large", "Файл больше 64 МБ — раздели на части")
+            if skipping:
+                # дочитываем слишком длинную строку до её конца, не копя
+                cut = chunk.find(b"\n")
+                if cut < 0:
+                    continue
+                chunk, skipping = chunk[cut + 1:], False
+            parts = (tail + chunk).split(b"\n")
+            tail = parts.pop()
+            if len(tail) > LINE_MAX:
+                res.read += 1
+                res.bad += 1
+                tail, skipping = b"", True
+            lines += [p.decode("utf-8", "replace") for p in parts]
+            if len(lines) >= plays_import.BATCH:
+                plays_import.import_batch(con, user_id, lines, idx, res)
+                lines = []
+                await asyncio.sleep(0)
+        if tail:
+            lines.append(tail.decode("utf-8", "replace"))
+        plays_import.import_batch(con, user_id, lines, idx, res)
+    finally:
+        _importing.discard(user_id)
+    return res.json()
 
 
 @router.put("/player/state", status_code=204)

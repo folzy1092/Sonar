@@ -590,9 +590,22 @@ iPhone: `Core/Export/PlaylistExport.swift` (те же правила; ключи
 | PUT | `/player/state` | `PlayerState` → `204` |
 | GET | `/player/state` | `PlayerState` (для восстановления на другом устройстве) |
 | POST | `/plays` | `{plays: [{ref, played_at, listened_ms, context}]}` → `{accepted: n}` |
+| POST | `/plays/import` (сессия или ключ API) | тело — JSON Lines выгрузки ListenBrainz / Last.fm → `{read, added, matched, skipped, bad}` |
 | GET | `/stats?period=day\|week\|month\|half_year\|year\|all&metric=time\|tracks` | `Stats` |
 | GET | `/stats/recap?kind=month\|year&year=2026&month=11` | `Recap` — итоги месяца (`month` 1–12) или года (без `month`) |
 | GET | `/stats/recap/periods` | `RecapPeriods` — месяцы и годы, за которые есть прослушивания |
+
+**Импорт истории** (`POST /plays/import`, `server/sonar/plays_import.py`, LASTFM_EXIT §3, 2026-11-30): тело — файл
+`server/data/listenbrainz-export.jsonl` / `lastfm-export.jsonl` как есть (строки `{"ts", "artist", "title", "album", "mbid"}`,
+до 64 МБ, `Authorization: Bearer <сессия или ключ API>`), например
+`curl -X POST --data-binary @listenbrainz-export.jsonl -H "Authorization: Bearer $KEY" https://try-sonar.ru/api/plays/import`.
+Трек ищется по исполнителю и названию: сначала Любимые и плейлисты пользователя из синка, потом общий кэш `tracks`;
+из нескольких сервисов — `ym → sc → yt → sp`. Не нашлось — `ext:<16 hex>` (карточка с названием и исполнителем — в `tracks`,
+играть её нечем, только статистика). `listened_ms` — длина найденного трека, иначе 210 000 (оценка). `context` = `import`.
+Повтор не дублирует: ключ — время + исполнитель + название (`plays_imported`), а прослушивание, уже записанное самим Sonar
+в пределах ± 5 мин с тем же исполнителем и названием, пропускается. Пишется пачками по 2000; второй импорт того же
+пользователя, пока идёт первый, — `409 busy`; больше 64 МБ — `413 too_large`. Клиенты эти прослушивания не скачивают —
+их видят статистика сервера (бот, профиль на сайте, админка).
 
 ```json
 // PlayerState
@@ -816,7 +829,7 @@ iPhone: `Core/Export/PlaylistExport.swift` (те же правила; ключи
 
 **Яндекс судят по устройствам** (2026-11-26): с серверов Velt (Германия) он отвечает `451`, а музыку играет само устройство со
 своего IP, поэтому сервер Яндекс **не проверяет**. ПК раз в ~6 минут стучится в `api.music.yandex.net/search` и шлёт
-`POST /status/report` (`account.rs` `report_yandex`, цикл `sync.rs`); iPhone пока не шлёт. В `client_checks` одна запись на
+`POST /status/report` (`account.rs` `report_yandex`, цикл `sync.rs`); iPhone — `Core/Account/YandexReport.swift` после удачного обмена, тоже раз в ~6 мин. В `client_checks` одна запись на
 (пользователь, сервис); в статусе — отчёты за 20 минут: ✅ — у большинства работает, ⚠️ — есть и плохие, и хорошие или плох
 единственный, ❌ — ни у кого и плохих двое и больше (`Status.from_devices`). Отчётов нет — `unknown` («нет данных»), шапку и
 «Медиа» это не портит (медиа тогда по SoundCloud).

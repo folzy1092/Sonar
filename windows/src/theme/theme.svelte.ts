@@ -4,6 +4,7 @@
 // серая — монохромная.
 import { api } from '../lib/api'
 import { isTauri } from '../lib/tauri'
+import { offline } from '../lib/offline.svelte'
 import { player } from '../player/player.svelte'
 import { COVER_STRENGTH, coverLightness, DECOR_VARS, oklch, pickAccent, pickBase, themeFrom, TINTS, type CoverStrength, type RGB, type Surface, type Tint } from './palette'
 import { settings } from '../lib/settings.svelte'
@@ -38,15 +39,23 @@ const cache = new Map<string, CoverInfo | null>()
 const CACHE_MAX = 300
 const SAMPLE = 64
 
-/** Акцент и светлота картинки (кэш в памяти); не загрузилась — null. */
-export async function coverInfo(url: string): Promise<CoverInfo | null> {
-  if (cache.has(url)) return cache.get(url)!
-  // именно исходная ссылка: этот запрос через локальный `/cover` заодно кладёт обложку в кэш на диске, и в
-  // офлайне списки, мини-плеер и тема берут её оттуда (`offline.src`). Уменьшенная оставила бы офлайн без обложек
-  const src = await proxied(url)
-  const info = await new Promise<CoverInfo | null>((resolve) => {
+/**
+ * Откуда брать цвет (PACK_1 §7а). Корень «тема ~10 с на прошлом треке»: тема качала обложку **второй раз** — через
+ * локальный `/cover` и Rust-клиент (`net.rs`, `connect_timeout` = 10 с), хотя WebView уже показал ту же картинку в
+ * мини-плеере (`offline.src(cover_url)`). Подвисло соединение Rust-клиента к CDN — тема ждала ровно 10 с, получала 502 и
+ * уходила в серую. Теперь сначала — та же картинка, что показана (в сети — прямо с CDN, она уже в кэше WebView; CDN
+ * сервисов отдают `Access-Control-Allow-Origin: *`), и только если её не прочитать — через `/cover`.
+ */
+export function colorSources(shown: string | undefined, proxy: string): string[] {
+  return shown && shown !== proxy ? [shown, proxy] : [proxy]
+}
+
+/** Пробы 64×64 картинки → цвет; не загрузилась или холст «испорчен» (нет CORS) — undefined (пробуем следующий адрес). */
+function sample(src: string): Promise<CoverInfo | undefined> {
+  return new Promise((resolve) => {
     const img = new Image()
     img.crossOrigin = 'anonymous'
+    img.decoding = 'async'
     img.onload = () => {
       try {
         const c = document.createElement('canvas')
@@ -56,13 +65,33 @@ export async function coverInfo(url: string): Promise<CoverInfo | null> {
         const px = g.getImageData(0, 0, SAMPLE, SAMPLE).data
         resolve({ accent: pickAccent(px), lightness: coverLightness(px), base: pickBase(px) })
       } catch {
-        // картинка без CORS (canvas «испорчен») — тема как у серой обложки
-        resolve(null)
+        resolve(undefined)
       }
     }
-    img.onerror = () => resolve(null)
+    img.onerror = () => resolve(undefined)
     img.src = src
   })
+}
+
+/** Акцент и светлота картинки (кэш в памяти); не загрузилась ни так, ни через `/cover` — null. */
+export async function coverInfo(url: string): Promise<CoverInfo | null> {
+  if (cache.has(url)) return cache.get(url)!
+  const proxy = await proxied(url)
+  const shown = offline.src(url)
+  let info: CoverInfo | null = null
+  for (const src of colorSources(shown, proxy)) {
+    const got = await sample(src)
+    if (got) {
+      info = got
+      break
+    }
+  }
+  // запрос через локальный `/cover` кладёт обложку в кэш на диске: в офлайне списки, мини-плеер и тема берут её оттуда.
+  // Цвет его больше не ждёт — греем кэш в фоне
+  if (isTauri && shown !== proxy) {
+    const warm = new Image()
+    warm.src = proxy
+  }
   if (cache.size > CACHE_MAX) cache.clear()
   cache.set(url, info)
   return info

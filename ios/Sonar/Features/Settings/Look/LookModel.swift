@@ -292,12 +292,12 @@ enum LocalProfile {
         return s
     }
 
-    /// Латиница, цифры и «_», 3–32 знака (ПК `USERNAME_RE`). Пусто — можно (без @username).
+    /// Латиница, цифры, «_» и «.», 3–24 знака — как логин на сервере (ПК `USERNAME_RE`). Пусто — можно (без @username).
     static func usernameValid(_ raw: String) -> Bool {
         let s = cleanUsername(raw)
         if s.isEmpty { return true }
-        guard (3 ... 32).contains(s.count) else { return false }
-        let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_")
+        guard (3 ... 24).contains(s.count) else { return false }
+        let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.")
         return s.unicodeScalars.allSatisfy { allowed.contains($0) }
     }
 
