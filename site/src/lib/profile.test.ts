@@ -24,6 +24,7 @@ const EMPTY = {
   playlists: null,
   playlistCount: 0,
   showcase: [],
+  friends: null,
   private: [],
 }
 
@@ -79,6 +80,17 @@ describe('readProfile', () => {
     if (r.kind !== 'found') throw new Error(r.kind)
     expect([r.profile.stats, r.profile.likes, r.profile.playlists]).toEqual([null, null, null])
     expect(hasContent(r.profile)).toBe(false)
+  })
+
+  it('reads friends: up to 8, only valid nicks, https avatars', () => {
+    const users = Array.from({ length: 10 }, (_, i) => ({ username: `u${i}x`, display_name: '', avatar_url: 'javascript:x' }))
+    const r = readProfile(200, { username: 'mira', friends: { count: 12, users: [{ username: 'bad nick' }, ...users] } }, 'mira')
+    if (r.kind !== 'found') throw new Error(r.kind)
+    expect(r.profile.friends?.count).toBe(12)
+    expect(r.profile.friends?.users).toHaveLength(8)
+    expect(r.profile.friends?.users[0]).toEqual({ username: 'u0x', displayName: 'u0x', avatarUrl: null })
+    const none = readProfile(200, { username: 'mira', friends: null }, 'mira')
+    expect(none.kind === 'found' && none.profile.friends).toBeNull()
   })
 
   it('treats 404 as a missing profile', () => {

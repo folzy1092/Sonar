@@ -424,7 +424,6 @@ const en: Dict = {
   "SoundCloud, Яндекс Музыка и другие сервисы в одном плеере: свои лайки, смешанные плейлисты и скачивание.": "SoundCloud, Yandex Music and other services in one player: your own likes, mixed playlists and downloads.",
   "Открыть в Sonar": "Open in Sonar",
   "Сервис не разрешает играть этот трек на сайте. Послушай его по кнопкам ниже.": "The service doesn't allow playing this track on the site. Listen to it with the buttons below.",
-  "Личные сообщения и комнаты (когда появятся): текст сообщений, ссылки на треки и кто с кем в комнате. Сообщения хранятся 30 дней и потом стираются сами.": "Direct messages and rooms (once they launch): message text, track links and who is in which room. Messages are kept for 30 days and then erased automatically.",
   "Бот: Telegram ID, обращения в поддержку и, если ты зовёшь друзей, кто пришёл по твоей ссылке и твой внутренний баланс.": "Bot: your Telegram ID, support requests and, if you invite friends, who joined via your link and your internal balance.",
   "Группе поддержки Sonar в Telegram — то, что ты пишешь через «Баг / Идея», и твой логин, чтобы тебе можно было ответить.": "The Sonar support group on Telegram: what you send through “Bug / Idea” and your login, so we can reply to you.",
   "Личные сообщения — 30 дней с отправки, потом сервер стирает их сам, у обоих собеседников.": "Direct messages: 30 days after sending, then the server erases them by itself, for both people in the chat.",
@@ -509,6 +508,12 @@ const en: Dict = {
   "Тут тишина": "Silence here",
   "По этому адресу ничего нет: ссылка устарела или в ней опечатка.": "There’s nothing at this address: the link is outdated or has a typo.",
   "Код ответа": "Response code",
+  "Добавить в друзья": "Add friend",
+  "Откроется Sonar на этом профиле": "Opens Sonar on this profile",
+  "Друзья": "Friends",
+  "Личные сообщения и комнаты: текст сообщений, ссылки на треки и кто с кем в комнате. Сообщения хранятся 30 дней и потом стираются сами.": "Direct messages and rooms: message text, track links and who is in which room. Messages are kept for 30 days and then erased automatically.",
+  "Личные сообщения не защищены сквозным шифрованием: сервер видит их текст, пока хранит (30 дней). Не пиши в них пароли и то, что не готов показать.": "Direct messages are not end-to-end encrypted: the server can read their text while it stores them (30 days). Don’t send passwords or anything you wouldn’t show.",
+  "В друзья — в Sonar: «Друзья» → найти @{name}": "To add a friend, open Sonar: “Friends” → find @{name}",
 }
 
 export default en

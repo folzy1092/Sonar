@@ -7,7 +7,22 @@ import { refKind } from '../lib/services'
 // dupes — «Найти дубли» в 'favorites' | 'pl_…' (pages/DupesPage.svelte).
 // mix — подборка «Для тебя» с Главной: 'daypart' | 'recent' | 'new' | 'fresh' | 'like' (pages/MixPage.svelte).
 // social — «Вместе»: комнаты и сообщения, до сервера — демо (pages/SocialPage.svelte), параметр 'chat' — сразу чат.
-export type Page = 'home' | 'player' | 'search' | 'library' | 'playlist' | 'artist' | 'album' | 'profile' | 'import' | 'dupes' | 'mix' | 'social'
+// friends — «Друзья» (pages/FriendsPage.svelte); user — профиль другого слушателя, параметр — @ник (pages/UserPage.svelte).
+export type Page =
+  | 'home'
+  | 'player'
+  | 'search'
+  | 'library'
+  | 'playlist'
+  | 'artist'
+  | 'album'
+  | 'profile'
+  | 'import'
+  | 'dupes'
+  | 'mix'
+  | 'social'
+  | 'friends'
+  | 'user'
 
 interface Route {
   page: Page

@@ -118,8 +118,38 @@ function identity(t: T, lang: Lang, p: PublicProfile): HTMLElement {
   // длинное имя (до 40 знаков) не должно съедать экран: кегль ступенями по длине
   name.dataset.len = nameSize(p.displayName)
   text.append(name, el('p', 'pf-handle', line.join(' · ')))
+  // «Добавить в друзья»: друзья живут в приложении (входа на сайте нет) — ссылка открывает этот профиль в Sonar,
+  // там кнопка знает, друзья ли вы уже (SITE_PROFILE §3)
+  // ссылку `sonar://` понимает только Sonar на iPhone; на компьютере — подсказка, где найти человека в приложении
+  const ios = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
+  if (ios) {
+    const add = el('a', 'pf-add', t.t('Добавить в друзья'))
+    add.href = `sonar://user/${encodeURIComponent(p.username)}`
+    add.title = t.t('Откроется Sonar на этом профиле')
+    text.append(add)
+  } else {
+    text.append(el('p', 'pf-add-hint', t.t('В друзья — в Sonar: «Друзья» → найти @{name}').replace('{name}', p.username)))
+  }
   box.append(avatar, text)
   return box
+}
+
+/** Друзья — до 8 аватаров, ссылки на их профили (SITE_PROFILE §3). */
+function friendsSection(t: T, lang: Lang, f: NonNullable<PublicProfile['friends']>): HTMLElement {
+  const sec = section(t.t('Друзья'), new Intl.NumberFormat(lang).format(f.count))
+  const row = el('div', 'pf-friends')
+  f.users.forEach((u, j) => {
+    const a = el('a', 'pf-friend')
+    a.href = href(lang, `/@${u.username}`)
+    a.title = u.displayName
+    a.style.setProperty('--j', String(j))
+    if (u.avatarUrl) a.append(image(u.avatarUrl, 'pf-friend__img'))
+    else a.append(el('span', 'pf-friend__ph', u.displayName[0]?.toUpperCase() ?? ''))
+    a.append(el('span', 'pf-friend__name', u.displayName))
+    row.append(a)
+  })
+  sec.append(row)
+  return sec
 }
 
 function eq(): HTMLElement {
@@ -380,6 +410,7 @@ export function renderProfile(host: HTMLElement, lang: Lang, p: PublicProfile): 
   if (p.showcase.length) blocks.push(showcase(t, p.showcase))
   if (p.playlists) blocks.push(playlists(t, p.playlists, p.playlistCount))
   if (p.likes) blocks.push(likes(t, p.likes, page))
+  if (p.friends?.users.length) blocks.push(friendsSection(t, lang, p.friends))
   if (!hasContent(p)) {
     // скрытые разделы не перечисляем; «закрыт» — только когда скрыто всё, иначе человек просто ещё ничего не слушал
     const closed = SECTIONS.every((s) => p.private.includes(s))

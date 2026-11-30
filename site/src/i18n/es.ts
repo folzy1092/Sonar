@@ -424,7 +424,6 @@ const es: Dict = {
   "SoundCloud, Яндекс Музыка и другие сервисы в одном плеере: свои лайки, смешанные плейлисты и скачивание.": "SoundCloud, Yandex Music y otros servicios en un solo reproductor: tus me gusta, listas mixtas y descargas.",
   "Открыть в Sonar": "Abrir en Sonar",
   "Сервис не разрешает играть этот трек на сайте. Послушай его по кнопкам ниже.": "El servicio no permite reproducir este tema en la web. Escúchalo con los botones de abajo.",
-  "Личные сообщения и комнаты (когда появятся): текст сообщений, ссылки на треки и кто с кем в комнате. Сообщения хранятся 30 дней и потом стираются сами.": "Mensajes directos y salas (cuando lleguen): el texto de los mensajes, los enlaces a pistas y quién está en cada sala. Los mensajes se guardan 30 días y luego se borran solos.",
   "Бот: Telegram ID, обращения в поддержку и, если ты зовёшь друзей, кто пришёл по твоей ссылке и твой внутренний баланс.": "Bot: tu ID de Telegram, las solicitudes de soporte y, si invitas a amigos, quién llegó con tu enlace y tu saldo interno.",
   "Группе поддержки Sonar в Telegram — то, что ты пишешь через «Баг / Идея», и твой логин, чтобы тебе можно было ответить.": "Al grupo de soporte de Sonar en Telegram: lo que envías con «Error / Idea» y tu usuario, para poder responderte.",
   "Личные сообщения — 30 дней с отправки, потом сервер стирает их сам, у обоих собеседников.": "Mensajes directos: 30 días desde el envío; después el servidor los borra solo, para ambas personas.",
@@ -509,6 +508,12 @@ const es: Dict = {
   "Тут тишина": "Aquí hay silencio",
   "По этому адресу ничего нет: ссылка устарела или в ней опечатка.": "No hay nada en esta dirección: el enlace está desactualizado o tiene una errata.",
   "Код ответа": "Código de respuesta",
+  "Добавить в друзья": "Añadir amigo",
+  "Откроется Sonar на этом профиле": "Se abrirá Sonar en este perfil",
+  "Друзья": "Amigos",
+  "Личные сообщения и комнаты: текст сообщений, ссылки на треки и кто с кем в комнате. Сообщения хранятся 30 дней и потом стираются сами.": "Mensajes directos y salas: el texto de los mensajes, enlaces a pistas y quién está en cada sala. Los mensajes se guardan 30 días y luego se borran solos.",
+  "Личные сообщения не защищены сквозным шифрованием: сервер видит их текст, пока хранит (30 дней). Не пиши в них пароли и то, что не готов показать.": "Los mensajes directos no tienen cifrado de extremo a extremo: el servidor ve su texto mientras los guarda (30 días). No envíes contraseñas ni nada que no quieras mostrar.",
+  "В друзья — в Sonar: «Друзья» → найти @{name}": "Para añadir, en Sonar: «Amigos» → busca @{name}",
 }
 
 export default es

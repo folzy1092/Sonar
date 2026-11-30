@@ -333,3 +333,38 @@ def search(con: sqlite3.Connection, viewer_id: str, query: str) -> list[dict]:
         " ORDER BY username = ? DESC, length(username), username LIMIT ?",
         (viewer_id, like, viewer_id, q, SEARCH_MAX)).fetchall()
     return [member(con, r) for r in rows]
+
+
+# ---- «Сейчас слушают друзья» (полоска на Главной, API.md «Друзья» `GET /friends/now`) ----
+
+ONLINE_MS = 5 * 60_000   # слышали от устройства за 5 минут — «в сети»
+
+
+def now_listening(con: sqlite3.Connection, viewer_id: str, now: int | None = None) -> list[dict]:
+    """Друзья и что у них играет — каждое поле по приватности друга: `privacy.now_playing` (трек), `privacy.online`
+    (в сети / когда был), `privacy.device` (ПК или телефон). Играющие — первыми."""
+    from .public_profile import player
+    now = now or now_ms()
+    out = []
+    rows = con.execute(f"SELECT u.id, u.username, u.display_name, f.since {_LISTING} ORDER BY f.since DESC",
+                       (viewer_id, viewer_id, viewer_id, viewer_id)).fetchall()
+    for row in rows:
+        fid = row["id"]
+        f = member(con, row)
+        ps = con.execute("SELECT heartbeat_at, device_id FROM player_state WHERE user_id = ?", (fid,)).fetchone()
+        seen = ps["heartbeat_at"] if ps else None
+        track = None
+        if visible(con, fid, viewer_id, setting(con, fid, "privacy.now_playing", EVERYONE)):
+            track, _ = player(con, fid, now)
+        online = None
+        if visible(con, fid, viewer_id, setting(con, fid, "privacy.online", FRIENDS)) and seen:
+            online = {"online": now - seen < ONLINE_MS, "seen_at": seen}
+        device = None
+        if ps and ps["device_id"] and visible(con, fid, viewer_id, setting(con, fid, "privacy.device", FRIENDS)):
+            d = con.execute("SELECT platform FROM sessions WHERE user_id = ? AND device_id = ? ORDER BY created_at DESC LIMIT 1",
+                            (fid, ps["device_id"])).fetchone()
+            device = d["platform"] if d else None
+        out.append({"user": {k: f[k] for k in ("username", "display_name", "avatar_url")}, "now_playing": track,
+                    "presence": online, "device": device})
+    out.sort(key=lambda x: (x["now_playing"] is None, -(x["presence"] or {}).get("seen_at", 0)))
+    return out

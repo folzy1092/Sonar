@@ -1,0 +1,119 @@
+// Друзья на ПК (этап 4, API.md «Друзья»): список, заявки, поиск, отношение, профиль друга, «Сейчас слушают друзья».
+// Ядро — `friends-core.ts`; запросы — `server-api.ts`. Без входа в аккаунт и в офлайне всё пусто, без ошибок на экране.
+import { serverApi, nick } from './server-api'
+import { fromServerProfile, type Friend, type FriendRequest, type Member, type NowFriend, type RelationInfo } from './friends-core'
+import type { TasteMatch } from './taste-match'
+import type { Track } from './api'
+import { offline } from './offline.svelte'
+import { account } from './account.svelte'
+
+/** Как часто обновлять полоску «Сейчас слушают друзья», пока Главная открыта. */
+export const NOW_EVERY_MS = 30_000
+
+/** Почему списка нет: офлайн, без входа, сервер не ответил. */
+export type FriendsTrouble = 'offline' | 'signed_out' | 'error' | null
+
+class Friends {
+  list = $state<Friend[] | null>(null)
+  trouble = $state<FriendsTrouble>(null)
+  incoming = $state<FriendRequest[]>([])
+  outgoing = $state<FriendRequest[]>([])
+  now = $state<NowFriend[]>([])
+  /** Часы сервера в ответе `/friends/now` и наши часы в тот момент — для досчёта позиции. */
+  serverNow = $state(0)
+  receivedAt = $state(0)
+
+  /** Офлайн или выход из аккаунта: старые друзья и их треки не висят на экране. */
+  reset(trouble: FriendsTrouble) {
+    this.list = trouble === 'error' ? this.list : null
+    this.incoming = []
+    this.outgoing = []
+    this.now = []
+    this.trouble = trouble
+  }
+
+  private ready(): boolean {
+    if (offline.on) {
+      this.reset('offline')
+      return false
+    }
+    if (!account.signedIn) {
+      this.reset('signed_out')
+      return false
+    }
+    return true
+  }
+
+  async refresh() {
+    if (!this.ready()) return
+    let failed = false
+    const [list, req] = await Promise.all([
+      serverApi<{ friends: Friend[] }>('GET', 'friends').catch(() => ((failed = true), null)),
+      serverApi<{ incoming: FriendRequest[]; outgoing: FriendRequest[] }>('GET', 'friends/requests').catch(() => null),
+    ])
+    this.trouble = failed ? 'error' : null
+    if (list) this.list = list.friends
+    if (req) {
+      this.incoming = req.incoming
+      this.outgoing = req.outgoing
+    }
+  }
+
+  async loadNow() {
+    if (!this.ready()) return
+    const r = await serverApi<{ now: number; friends: NowFriend[] }>('GET', 'friends/now').catch(() => null)
+    if (!r) return
+    this.now = r.friends
+    this.serverNow = r.now
+    this.receivedAt = Date.now()
+  }
+
+  search(q: string): Promise<Member[]> {
+    return serverApi<{ users: Member[] }>('GET', `users/search?q=${encodeURIComponent(q)}`).then((r) => r.users)
+  }
+
+  relation(username: string): Promise<RelationInfo> {
+    return serverApi<RelationInfo>('GET', `users/${nick(username)}/relation`)
+  }
+
+  async send(username: string) {
+    const r = await serverApi<{ relation: string }>('POST', 'friends/requests', { username })
+    await this.refresh()
+    return r
+  }
+
+  async accept(id: string) {
+    await serverApi('POST', `friends/requests/${encodeURIComponent(id)}/accept`)
+    await this.refresh()
+  }
+
+  async decline(id: string) {
+    await serverApi('POST', `friends/requests/${encodeURIComponent(id)}/decline`)
+    await this.refresh()
+  }
+
+  async remove(username: string) {
+    await serverApi('DELETE', `friends/${nick(username)}`)
+    await this.refresh()
+  }
+
+  async block(username: string) {
+    await serverApi('POST', `users/${nick(username)}/block`)
+    await this.refresh()
+  }
+
+  async unblock(username: string) {
+    await serverApi('DELETE', `users/${nick(username)}/block`)
+  }
+
+  async profile(username: string) {
+    return fromServerProfile(await serverApi<Record<string, unknown>>('GET', `public/users/${nick(username)}`))
+  }
+
+  /** «Схожесть» с другом (только друзьям); `null` — сравнивать не с чем. */
+  taste(username: string): Promise<TasteMatch<Track> | null> {
+    return serverApi<TasteMatch<Track> | null>('GET', `users/${nick(username)}/taste`)
+  }
+}
+
+export const friends = new Friends()

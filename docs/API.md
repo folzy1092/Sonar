@@ -116,6 +116,7 @@ PublicTrack = {ref, title, artist, cover_url | null, duration_ms | null}
 |---|---|---|
 | GET | `/friends` | → `{friends: [Member + {since}]}` (свежие сверху) |
 | GET | `/friends/requests` | → `{incoming: [{id, user: Member, created_at}], outgoing: [...]}` (только ждущие) |
+| GET | `/friends/now` | «Сейчас слушают друзья» → `{now, friends: [{user: Member, now_playing: PublicTrack + {position_ms, updated_at} \| null, presence: {online, seen_at} \| null, device: "windows" \| "ios" \| "android" \| null}]}` — каждое поле по приватности друга: `privacy.now_playing`, `privacy.online`, `privacy.device` (по умолчанию «друзья»); играющие первыми |
 | POST | `/friends/requests` | `{username}` (с `@` или без) → `201 {relation: "pending_out", request_id}`; встречная заявка уже была — `200 {relation: "friend"}` |
 | POST | `/friends/requests/{id}/accept` | только получатель → `{relation: "friend"}` |
 | POST | `/friends/requests/{id}/decline` | получатель — отклонить, отправитель — отозвать → `204` |

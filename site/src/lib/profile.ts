@@ -74,7 +74,29 @@ export interface PublicProfile {
   readonly playlists: readonly PublicPlaylist[] | null
   readonly playlistCount: number
   readonly showcase: readonly ShowcaseItem[]
+  /** Друзья (до 8, свежие сверху) и сколько всего; скрыто приватностью или пусто — null (SITE_PROFILE §3). */
+  readonly friends: { readonly count: number; readonly users: readonly ProfileFriend[] } | null
   readonly private: readonly Section[]
+}
+
+export interface ProfileFriend {
+  readonly username: string
+  readonly displayName: string
+  readonly avatarUrl: string | null
+}
+
+/** Ник друга — только допустимые знаки (логин сервера), иначе ссылку на профиль не строим. */
+const NICK_RE = /^[a-z0-9_.]{3,32}$/
+
+function friendsBlock(v: unknown): PublicProfile['friends'] {
+  if (!isObj(v) || !count(v.count)) return null
+  const users = compact(
+    list(v.users).map((u) => {
+      if (!isObj(u) || !NICK_RE.test(text(u.username))) return null
+      return { username: text(u.username), displayName: text(u.display_name) || text(u.username), avatarUrl: safeImage(u.avatar_url) }
+    }),
+  ).slice(0, 8)
+  return { count: count(v.count), users }
 }
 
 export type ProfileResult =
@@ -184,6 +206,7 @@ export function readProfile(status: number, body: unknown, username: string): Pr
       playlists: playlists?.length ? playlists : null,
       playlistCount: Math.max(count(b.playlist_count), playlists?.length ?? 0),
       showcase: compact(list(b.showcase).map(showcaseItem)),
+      friends: friendsBlock(b.friends),
       private: SECTIONS.filter((s) => list(b.private).includes(s)),
     },
   }
@@ -191,7 +214,7 @@ export function readProfile(status: number, body: unknown, username: string): Pr
 
 /** Есть ли что показать, кроме шапки. Нет — сайт рисует «пока тихо», а не ряд нулей. */
 export function hasContent(p: PublicProfile): boolean {
-  return !!(p.nowPlaying || p.lastPlayed || p.stats || p.topArtists.length || p.likes || p.playlists || p.showcase.length)
+  return !!(p.nowPlaying || p.lastPlayed || p.stats || p.topArtists.length || p.likes || p.playlists || p.showcase.length || p.friends)
 }
 
 /** Обложки, по которым профиль узнаётся: что играет, топ исполнителей, Любимые, витрина — без повторов. */

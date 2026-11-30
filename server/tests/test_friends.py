@@ -378,3 +378,21 @@ def test_bot_buttons_accept_and_stranger(client, con, users):
     asyncio.run(friend_button(_Q(f"fr:acc:{rid}", 111), ctx))
     assert rel(client, users, "kostya", "mira")["relation"] == "friend"
     assert shower.sent and shower.sent[0][0] == 222
+
+
+def test_friends_now_respects_each_privacy(client, con, users):
+    befriend(client, users, "mira", "kostya")
+    k = uid(con, "kostya")
+    state = {"ref": "sc:1", "is_playing": True, "position_ms": 1000, "track": {"ref": "sc:1", "title": "zombie", "artist": "A"}}
+    client.put("/api/player/state", headers=h(users["kostya"][0]), json=state)
+    got = client.get("/api/friends/now", headers=h(users["mira"][0])).json()
+    f = got["friends"][0]
+    assert f["user"]["username"] == "kostya" and f["now_playing"]["title"] == "zombie"
+    assert f["presence"]["online"] is True and f["device"] == "windows"
+    put(con, k, "setting", "privacy.now_playing", "nobody")
+    put(con, k, "setting", "privacy.online", "nobody")
+    put(con, k, "setting", "privacy.device", "nobody")
+    f = client.get("/api/friends/now", headers=h(users["mira"][0])).json()["friends"][0]
+    assert f["now_playing"] is None and f["presence"] is None and f["device"] is None
+    # не друг — не видит вовсе
+    assert client.get("/api/friends/now", headers=h(users["lev"][0])).json()["friends"] == []

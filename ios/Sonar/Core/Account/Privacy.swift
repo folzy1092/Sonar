@@ -82,6 +82,15 @@ enum PrivacyKey {
         Row(key: "privacy.likes", title: "Любимые", hint: "Треки с лайком"),
         Row(key: "privacy.now_playing", title: "Что играет сейчас", hint: "Трек, который звучит сейчас, а на паузе — последний"),
         Row(key: "privacy.stats", title: "Статистика", hint: "Прослушивания, часы и любимые артисты"),
+        Row(key: "privacy.friends", title: "Друзья", hint: "Список друзей и сколько их"),
+    ]
+
+    /// Что видят друзья в «Сейчас слушают друзья» (по умолчанию «Друзья», как на ПК).
+    static let presence: [Row] = [
+        // видят только друзья (`/friends/now`), поэтому «Все» = «Друзья» — его нет
+        Row(key: "privacy.online", title: "В сети", hint: "Онлайн ли я и когда был в Sonar", friendsOnly: true),
+        Row(key: "privacy.device", title: "Устройство", hint: "С компьютера или телефона играю", friendsOnly: true),
+        Row(key: "privacy.queue_add", title: "Кто может кинуть трек в очередь", hint: "В комнате и из сообщений", friendsOnly: true),
     ]
 
     /// Комнаты и сообщения — по умолчанию «Друзья», порядок как на ПК.

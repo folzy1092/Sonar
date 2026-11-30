@@ -11,7 +11,7 @@ struct PrivacySettingsView: View {
 
     var body: some View {
         SystemScreen(title: t("Приватность")) {
-            SystemSection(title: t("Друзья"), footer: t("Друзья и заявки заработают вместе с сервером")) {
+            SystemSection(title: t("Друзья"), footer: t("Кто может звать в друзья, что видят друзья в «Сейчас слушают друзья»")) {
                 SystemChoiceRow(
                     icon: .userAdd,
                     title: t("Кто может добавить в друзья"),
@@ -19,6 +19,19 @@ struct PrivacySettingsView: View {
                     options: FriendRequests.allCases.map { .init(id: $0, title: t($0.title)) },
                     selection: friendRequests
                 )
+                ForEach(PrivacyKey.presence) { row in
+                    RowDivider()
+                    SystemChoiceRow(icon: icon(row.key), title: t(row.title), subtitle: t(row.hint),
+                                    options: row.audiences.map { .init(id: $0, title: t($0.title)) },
+                                    selection: audience(row.key, friendsOnly: row.friendsOnly, fallback: .friends))
+                }
+                RowDivider()
+                NavigationLink {
+                    FriendsScreen()
+                } label: {
+                    SystemRow(icon: .userHeart, title: t("Открыть друзей"), chevron: true)
+                }
+                .buttonStyle(PressableStyle(scale: 0.99))
             }
             .cascade(0)
             SystemSection(title: t("Профиль"), footer: t("Кто что видит по ссылке на твой профиль")) {
@@ -29,7 +42,7 @@ struct PrivacySettingsView: View {
                 }
             }
             .cascade(1)
-            SystemSection(title: t("Комнаты и сообщения"), footer: t("Заработают вместе с сервером и друзьями")) {
+            SystemSection(title: t("Комнаты и сообщения"), footer: t("Кто может писать, звать в комнату и видит её")) {
                 ForEach(Array(PrivacyKey.social.enumerated()), id: \.element.id) { index, row in
                     if index > 0 { RowDivider() }
                     SystemChoiceRow(icon: icon(row.key), title: t(row.title), subtitle: t(row.hint),
@@ -55,9 +68,11 @@ struct PrivacySettingsView: View {
         )
     }
 
-    private func audience(_ key: String, friendsOnly: Bool = false) -> Binding<Audience> {
+    /// `fallback` — у ключа ещё нет значения (онлайн и устройство по умолчанию «Друзья», как на ПК).
+    private func audience(_ key: String, friendsOnly: Bool = false, fallback: Audience = .everyone) -> Binding<Audience> {
         Binding(get: {
-            let value = Audience.of(settings.value(key))
+            let raw = settings.value(key)
+            let value = raw == nil ? fallback : Audience.of(raw)
             return friendsOnly && value == .everyone ? .friends : value
         }, set: { settings.set(key, .string($0.rawValue)) })
     }
@@ -70,6 +85,9 @@ struct PrivacySettingsView: View {
         case "privacy.messages": .share
         case "privacy.room_invites": .enterDoor
         case "privacy.room_visible": .globe
+        case "privacy.friends", "privacy.online": .userHeart
+        case "privacy.device": .cellphone
+        case "privacy.queue_add": .share
         default: .stats
         }
     }

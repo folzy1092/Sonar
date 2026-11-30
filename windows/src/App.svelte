@@ -25,6 +25,8 @@
   import DupesPage from './pages/DupesPage.svelte'
   import MixPage from './pages/MixPage.svelte'
   import SocialPage from './pages/SocialPage.svelte'
+  import FriendsPage from './pages/FriendsPage.svelte'
+  import UserPage from './pages/UserPage.svelte'
   import TrackMenu from './app/TrackMenu.svelte'
   import PlaylistMenu from './app/PlaylistMenu.svelte'
   import ConfirmDialog from './app/ConfirmDialog.svelte'
@@ -79,6 +81,8 @@
     dupes: DupesPage,
     mix: MixPage,
     social: SocialPage,
+    friends: FriendsPage,
+    user: UserPage,
   }
   /** Строка поиска — только на странице поиска (на главной её нет, решение владельца). */
   const withSearch: Page[] = ['search']

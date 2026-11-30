@@ -101,8 +101,28 @@ def _is_image(kind: str, data: bytes) -> bool:
     return data[:4] == b"RIFF" and data[8:12] == b"WEBP"
 
 
+_avatar_cache: dict[tuple, tuple[bytes, str, str] | None] = {}
+AVATAR_CACHE_MAX = 300
+
+
 def avatar(con: sqlite3.Connection, user_id: str) -> tuple[bytes, str, str] | None:
-    """Аватар из настройки `profile.avatar`: (байты, тип, отпечаток). Не картинка или слишком большая — нет аватара."""
+    """Аватар из настройки `profile.avatar`: (байты, тип, отпечаток). Не картинка или слишком большая — нет аватара.
+    Разбор (JSON, base64, sha256) — один раз на версию строки синка (`rev`): списки друзей зовут его на каждого."""
+    r = con.execute("SELECT rev, length(value_json) AS n, substr(value_json, -64) AS tail FROM sync_rows WHERE user_id = ?"
+                    " AND type = 'setting' AND key = 'profile.avatar' AND value_json IS NOT NULL", (user_id,)).fetchone()
+    if r is None:
+        return None
+    key = (user_id, r["rev"], r["n"], r["tail"])
+    if key in _avatar_cache:
+        return _avatar_cache[key]
+    found = _avatar_parse(con, user_id)
+    if len(_avatar_cache) >= AVATAR_CACHE_MAX:
+        _avatar_cache.clear()
+    _avatar_cache[key] = found
+    return found
+
+
+def _avatar_parse(con: sqlite3.Connection, user_id: str) -> tuple[bytes, str, str] | None:
     r = con.execute("SELECT value_json FROM sync_rows WHERE user_id = ? AND type = 'setting' AND key = 'profile.avatar'"
                     " AND value_json IS NOT NULL", (user_id,)).fetchone()
     if r is None:

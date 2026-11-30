@@ -73,6 +73,9 @@ struct HomeView: View {
             waveTitle
                 .padding(.top, 6)
             RecapInvite()
+            // «Сейчас слушают друзья» — только когда кто-то из друзей играет (сам прячется)
+            FriendsNowStrip()
+                .padding(.top, 24)
             mixes
                 .padding(.top, 34)
             recent

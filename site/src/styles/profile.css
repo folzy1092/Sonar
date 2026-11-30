@@ -321,10 +321,65 @@ a.pf-track__row:active { background: var(--press); }
   to { transform: scaleY(1); }
 }
 @media (prefers-reduced-motion: reduce) {
-  .pf-id, .pf-live, .pf-sec, .pf-artist, .pf-card, .pf-track { animation-name: pf-fade; animation-delay: 0ms; }
+  .pf-id, .pf-live, .pf-sec, .pf-artist, .pf-card, .pf-track, .pf-friend { animation-name: pf-fade; animation-delay: 0ms; }
   .pf-artist__bar::after { animation: none; }
   .pf-eq__bar { animation-name: pf-fade-eq; }
   .pf-live__fill { transition: none; }
   @keyframes pf-fade { from { opacity: 0; } }
   @keyframes pf-fade-eq { from { opacity: 0.4; } }
+}
+
+/* ——— «Добавить в друзья» и друзья (SITE_PROFILE §3) ——— */
+.pf-add {
+  justify-self: start;
+  display: inline-flex;
+  align-items: center;
+  height: 36px;
+  margin-top: 12px;
+  padding: 0 16px;
+  border-radius: var(--r-pill);
+  background: var(--pf-tint);
+  color: var(--bg, #000);
+  font-weight: 600;
+  text-decoration: none;
+  transition: opacity 160ms var(--ease);
+}
+.pf-add:hover { opacity: 0.88; }
+.pf-friends {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(76px, 1fr));
+  gap: 16px;
+}
+.pf-friend {
+  display: grid;
+  justify-items: center;
+  gap: 6px;
+  color: var(--text-2);
+  text-decoration: none;
+  font-size: 13px;
+  animation: pf-rise 420ms var(--ease) both;
+  animation-delay: calc(var(--i, 0) * 90ms + var(--j, 0) * 45ms);
+}
+.pf-friend:hover { color: var(--text); }
+.pf-friend__img,
+.pf-friend__ph {
+  width: 64px;
+  height: 64px;
+  border-radius: 50%;
+  object-fit: cover;
+  background: var(--surface-2);
+  display: grid;
+  place-items: center;
+  font-weight: 700;
+}
+.pf-friend__name {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pf-add-hint {
+  margin: 10px 0 0;
+  color: var(--text-3);
+  font-size: 14px;
 }

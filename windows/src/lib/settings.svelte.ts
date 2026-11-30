@@ -73,6 +73,13 @@ export const DEFAULTS = {
   'privacy.stats': 'everyone' as 'everyone' | 'friends' | 'nobody',
   'privacy.likes': 'everyone' as 'everyone' | 'friends' | 'nobody',
   'privacy.playlists': 'everyone' as 'everyone' | 'friends' | 'nobody',
+  /** Список друзей и их число в профиле (сервер — `public_profile.friends_block`). */
+  'privacy.friends': 'everyone' as 'everyone' | 'friends' | 'nobody',
+  /** Друзьям в «Сейчас слушают друзья»: в сети ли я и когда был, с какого устройства играю (`GET /friends/now`). */
+  'privacy.online': 'friends' as 'everyone' | 'friends' | 'nobody',
+  'privacy.device': 'friends' as 'everyone' | 'friends' | 'nobody',
+  /** Кто может кинуть трек мне в очередь (комнаты и ЛС, docs/ROOMS.md); «Все» нет. */
+  'privacy.queue_add': 'friends' as 'friends' | 'nobody',
   /** Комнаты и сообщения (docs/ROOMS.md, docs/DM.md): кто может писать, звать в комнату и видит мою комнату. */
   /** Писать — только друзьям (антиспам): `everyone` не бывает. */
   'privacy.messages': 'friends' as 'friends' | 'nobody',

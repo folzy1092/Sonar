@@ -245,6 +245,8 @@ struct RouteScreen: View {
         case let .artistTracks(ref, name): ArtistTracksScreen(ref: ref, name: name)
         case let .album(ref, title): AlbumScreen(ref: ref, title: title)
         case let .homeMix(mix): PlaylistScreen(source: .mix(mix))
+        case .friends: FriendsScreen()
+        case let .user(username): UserProfileScreen(username: username)
         }
     }
 }
