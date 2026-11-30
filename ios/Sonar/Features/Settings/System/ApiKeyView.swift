@@ -71,6 +71,16 @@ struct ApiKeyView: View {
                 .cascade(1)
             }
 
+            if account.signedIn {
+                SystemSection(footer: t("Вебхуков — не больше {n}", ["n": String(Webhooks.defaultMax)])) {
+                    NavigationLink { WebhooksView() } label: {
+                        SystemRow(icon: .bolt, title: t("Вебхуки"), chevron: true)
+                    }
+                    .buttonStyle(PressableStyle(scale: 0.99))
+                }
+                .cascade(3)
+            }
+
             if let error { AccountError(text: error) }
             if let notice {
                 Text(notice)

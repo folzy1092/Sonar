@@ -1,0 +1,33 @@
+{
+  "parse": [
+    {
+      "name": "неизвестные события выпадают",
+      "raw": { "id": "a1b2c3d4e5f60718", "url": "https://ha.example/api/webhook/sonar", "events": ["track.started", "nope"], "enabled": true, "fails": 0, "last_status": 200, "last_error": null, "last_at": 1, "discord": false },
+      "expect": { "id": "a1b2c3d4e5f60718", "events": ["track.started"], "enabled": true, "fails": 0, "discord": false }
+    },
+    {
+      "name": "выключенный Discord с неудачами",
+      "raw": { "id": "00000000000000ff", "url": "https://discord.com/api/webhooks/1/x", "events": ["track.liked", "track.started"], "enabled": false, "fails": 20, "last_status": 0, "last_error": "Не ответил за 5 с", "last_at": 9, "discord": true },
+      "expect": { "id": "00000000000000ff", "events": ["track.liked", "track.started"], "enabled": false, "fails": 20, "discord": true }
+    },
+    { "name": "кривой id", "raw": { "id": "x", "url": "https://a.example", "events": [] }, "expect": null },
+    { "name": "не https", "raw": { "id": "a1b2c3d4e5f60718", "url": "http://a.example", "events": [] }, "expect": null },
+    { "name": "не объект", "raw": "junk", "expect": null }
+  ],
+  "last": [
+    { "status": null, "error": null, "at": null, "expect": "never" },
+    { "status": 204, "error": null, "at": 5, "expect": "ok" },
+    { "status": 302, "error": "Редирект", "at": 5, "expect": "redirect" },
+    { "status": 500, "error": "Ответ 500", "at": 5, "expect": "http" },
+    { "status": 0, "error": "Не ответил за 5 с", "at": 5, "expect": "timeout" },
+    { "status": 0, "error": "Адрес ведёт во внутреннюю сеть", "at": 5, "expect": "blocked" },
+    { "status": 0, "error": "Не соединился: ClientConnectorError", "at": 5, "expect": "network" },
+    { "status": null, "error": null, "at": 5, "expect": "network" }
+  ],
+  "short": [
+    { "url": "https://discord.com/api/webhooks/123/SECRET", "expect": "discord.com/api/…" },
+    { "url": "https://hook.example", "expect": "hook.example" },
+    { "url": "https://hook.example/", "expect": "hook.example" },
+    { "url": "https://ha.example:8123/api/webhook/abc", "expect": "ha.example:8123/api/…" }
+  ]
+}

@@ -51,7 +51,10 @@ async def push(request: Request, s: Session = Depends(session)):
         ops = sync.parse_ops(await body(request))
     except sync.SyncError as err:
         raise _bad(err) from None
-    rev, applied = sync.push(request.app.state.con, s.user_id, ops)
+    liked: list = []
+    rev, applied = sync.push(request.app.state.con, s.user_id, ops, liked)
+    for card in liked:
+        request.app.state.webhooks.emit(s.user_id, "track.liked", card)
     return {"rev": rev, "applied": applied}
 
 
@@ -150,9 +153,11 @@ async def import_plays(request: Request):
 async def put_state(request: Request, s: Session = Depends(session)):
     request.state.device = s.device_id[:8]   # в access-лог — чьё состояние пришло
     try:
-        sync.put_player_state(request.app.state.con, s.user_id, s.device_id, await small_body(request))
+        started = sync.put_player_state(request.app.state.con, s.user_id, s.device_id, await small_body(request))
     except sync.SyncError as err:
         raise _bad(err) from None
+    if started:
+        request.app.state.webhooks.emit(s.user_id, "track.started", started)
     return Response(status_code=204)
 
 

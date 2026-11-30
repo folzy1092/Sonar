@@ -340,6 +340,24 @@ final class AccountStore {
         try await guarded { try await api().deleteApiKey() }
     }
 
+    // MARK: вебхуки (Интеграции)
+
+    func webhooks() async throws -> JSONValue {
+        try await guarded { try await api().webhooks() }
+    }
+
+    func addWebhook(url: String, events: [String]) async throws -> JSONValue {
+        try await guarded { try await api().addWebhook(url: url, events: events) }
+    }
+
+    func deleteWebhook(_ id: String) async throws {
+        try await guarded { try await api().deleteWebhook(id) }
+    }
+
+    func testWebhook(_ id: String) async throws -> JSONValue {
+        try await guarded { try await api().testWebhook(id) }
+    }
+
     /// При каждом запуске (если вошли): сообщить серверу версию Sonar, ОС и имя устройства.
     func reportLaunch() async {
         guard signedIn, enabled() else { return }

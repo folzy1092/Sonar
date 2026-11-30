@@ -479,6 +479,34 @@ pub async fn account_api_key_delete(core: State<'_, std::sync::Arc<Core>>, db: S
   call(&core, &db.0, reqwest::Method::DELETE, "integrations/api-key", None, true).await.map(|_| ())
 }
 
+/// Вебхуки (API.md §7 «Вебхуки»): `{items, max, events}`.
+#[tauri::command]
+pub async fn account_webhooks(core: State<'_, std::sync::Arc<Core>>, db: State<'_, Db>) -> Res<Value> {
+  call(&core, &db.0, reqwest::Method::GET, "webhooks", None, true).await
+}
+
+/// Новый вебхук — ответ с `secret`, который сервер больше никогда не покажет.
+#[tauri::command]
+pub async fn account_webhook_add(
+  core: State<'_, std::sync::Arc<Core>>,
+  db: State<'_, Db>,
+  url: String,
+  events: Vec<String>,
+) -> Res<Value> {
+  call(&core, &db.0, reqwest::Method::POST, "webhooks", Some(json!({"url": url, "events": events})), true).await
+}
+
+#[tauri::command]
+pub async fn account_webhook_delete(core: State<'_, std::sync::Arc<Core>>, db: State<'_, Db>, id: String) -> Res<()> {
+  call(&core, &db.0, reqwest::Method::DELETE, &format!("webhooks/{}", urlencoding::encode(&id)), None, true).await.map(|_| ())
+}
+
+/// «Проверить»: разовая отправка события `test` → `{ok, status, error, webhook}`.
+#[tauri::command]
+pub async fn account_webhook_test(core: State<'_, std::sync::Arc<Core>>, db: State<'_, Db>, id: String) -> Res<Value> {
+  call(&core, &db.0, reqwest::Method::POST, &format!("webhooks/{}/test", urlencoding::encode(&id)), None, true).await
+}
+
 /// Синк сразу после входа (не ждать фоновые 2 минуты): своё — на сервер, чужое — сюда; пришло — `sync-applied`.
 #[tauri::command]
 pub async fn account_sync(app: tauri::AppHandle, core: State<'_, std::sync::Arc<Core>>, db: State<'_, Db>) -> Res<usize> {

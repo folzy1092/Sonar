@@ -100,6 +100,31 @@ struct AccountAPI: Sendable {
         try await client.call("DELETE", "integrations/api-key")
     }
 
+    // MARK: вебхуки (API.md §7 «Вебхуки»)
+
+    func webhooks() async throws -> JSONValue {
+        try await client.send("GET", "webhooks")
+    }
+
+    private struct WebhookBody: Encodable {
+        var url: String
+        var events: [String]
+    }
+
+    /// Новый вебхук → он же и `secret` (показывается один раз).
+    func addWebhook(url: String, events: [String]) async throws -> JSONValue {
+        try await client.send("POST", "webhooks", body: WebhookBody(url: url, events: events))
+    }
+
+    func deleteWebhook(_ id: String) async throws {
+        try await client.call("DELETE", "webhooks/\(id)")
+    }
+
+    /// «Проверить»: тестовое событие → `{ok, status, error, webhook}`; удачная проверка включает вебхук обратно.
+    func testWebhook(_ id: String) async throws -> JSONValue {
+        try await client.send("POST", "webhooks/\(id)/test")
+    }
+
     // MARK: устройства
 
     func devices() async throws -> [AccountDevice] {

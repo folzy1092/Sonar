@@ -219,6 +219,24 @@ class Account {
     return call<void>('account_api_key_delete').catch(this.guard)
   }
 
+  /** Вебхуки (API.md «Вебхуки»): сырой ответ — разбирает `lib/webhooks.ts`. */
+  webhooks() {
+    return call<unknown>('account_webhooks').catch(this.guard)
+  }
+
+  /** Новый вебхук; в ответе один раз — `secret` для проверки подписи. */
+  addWebhook(url: string, events: readonly string[]) {
+    return call<Record<string, unknown>>('account_webhook_add', { url, events: [...events] }).catch(this.guard)
+  }
+
+  deleteWebhook(id: string) {
+    return call<void>('account_webhook_delete', { id }).catch(this.guard)
+  }
+
+  testWebhook(id: string) {
+    return call<{ ok: boolean; webhook: unknown }>('account_webhook_test', { id }).catch(this.guard)
+  }
+
   telegramStart(purpose: 'login' | 'link') {
     return call<TelegramStart>('account_tg_start', { purpose })
   }

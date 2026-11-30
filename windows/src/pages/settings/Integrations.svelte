@@ -9,6 +9,7 @@
   import Choice from '../../components/settings/Choice.svelte'
   import Select from '../../components/settings/Select.svelte'
   import Group from '../../components/settings/Group.svelte'
+  import Webhooks from '../../components/settings/Webhooks.svelte'
   import { settings } from '../../lib/settings.svelte'
   import { api, errorText } from '../../lib/api'
   import { toast } from '../../lib/toast.svelte'
@@ -230,6 +231,12 @@
       </button>
     </div>
   {/if}
+</Group>
+
+{#snippet hookIcon()}<span class="brand obs"><Icon name="link" size={18} /></span>{/snippet}
+
+<Group title={t('Вебхуки')} icon={hookIcon}>
+  <Webhooks />
 </Group>
 
 <style>
