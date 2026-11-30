@@ -254,12 +254,13 @@ final class WaveTests: XCTestCase {
 
     func testModesListLikeWindows() {
         XCTAssertEqual(WaveMode.allCases.map(\.rawValue),
-                       ["own", "fun", "calm", "sad", "hard", "night", "sleep", "popular", "focus"])
+                       ["own", "fun", "calm", "sad", "hard", "night", "sleep", "popular", "focus", "fresh"])
         XCTAssertEqual(WaveMode.allCases.map(\.label),
-                       ["Обычное", "Весёлое", "Спокойное", "Грустное", "Жёсткое", "Ночное", "Сон", "Популярное", "Концентрация"])
+                       ["Обычное", "Весёлое", "Спокойное", "Грустное", "Жёсткое", "Ночное", "Сон", "Популярное", "Концентрация", "Свежее"])
         XCTAssertEqual(WaveMode.own.title, "настроение::Обычное", "в стиле «Обычное» значит другое — ключ с контекстом")
         XCTAssertEqual(WaveMode.hard.subtitle, "фонк, рэйдж, рок")
-        XCTAssertEqual(WaveMode.focus.next, .own)
+        XCTAssertEqual(WaveMode.focus.next, .fresh)
+        XCTAssertEqual(WaveMode.fresh.next, .own)
         XCTAssertEqual(SettingsStore.defaults["wave.mode"], .string("own"))
     }
 
@@ -271,7 +272,10 @@ final class WaveTests: XCTestCase {
 
     func testNineMoodsHaveOwnDictionaries() {
         XCTAssertFalse(WaveMode.own.isMood)
-        for mode in WaveMode.allCases where mode != .own {
+        XCTAssertFalse(WaveMode.fresh.isMood, "«Свежее» — отбор по дате, а не словарь")
+        XCTAssertEqual(WaveMath.likedShare(.fresh, bySeed: false), 0, "забытые лайки — не свежее")
+        XCTAssertNil(WaveMath.familiarity(.fresh, bySeed: false).maxUnknown)
+        for mode in WaveMode.allCases where mode != .own && mode != .fresh {
             XCTAssertTrue(mode.isMood, mode.rawValue)
             XCTAssertTrue(WaveMath.moods.contains { $0.0 == mode }, "\(mode.rawValue) — свой словарь")
             XCTAssertGreaterThan(WaveWeights.of(mode).mood, 0, mode.rawValue)
@@ -372,5 +376,46 @@ final class WaveTests: XCTestCase {
         XCTAssertEqual(WaveMath.likedShare(.fun, bySeed: false), 2)
         XCTAssertEqual(WaveMath.likedShare(.night, bySeed: false), 2)
         XCTAssertEqual(WaveMath.likedShare(.own, bySeed: true), 0)
+    }
+
+    // MARK: «Свежее» — порт тестов `wave.rs` (`day_number_matches_civil_calendar`, `fresh_only_dated_recent_and_unplayed`)
+
+    func testDayNumberMatchesCivilCalendar() {
+        XCTAssertEqual(WaveMath.dayNumber("1970-01-01"), 0)
+        XCTAssertEqual(WaveMath.dayNumber("2026-11-15"), 20_772)
+        XCTAssertEqual(WaveMath.dayNumber("2024-03-01T10:00:00Z").map { $0 - WaveMath.dayNumber("2024-02-01")! }, 29)
+        XCTAssertNil(WaveMath.dayNumber("2026-13-01"))
+        XCTAssertNil(WaveMath.dayNumber("2026/11/15"))
+        XCTAssertNil(WaveMath.dayNumber("2026"))
+        XCTAssertEqual(WaveMath.today(Date(timeIntervalSince1970: 20_772 * 86_400 + 5)), 20_772)
+    }
+
+    func testFreshOnlyDatedRecentAndUnplayed() {
+        let now = WaveMath.dayNumber("2026-11-30")!
+        let filter = WaveFilter(banned: ["sc:banned"], neverArtists: ["nobody"])
+        let d = { (ref: String, artist: String, date: String?) in DatedTrack(track: makeTrack(ref, artist), released: date) }
+        let cands = [
+            d("sc:new", "A", "2026-11-20"),
+            d("sc:edge", "B", "2026-10-31"),
+            d("sc:old", "C", "2026-10-30"),
+            d("sc:nodate", "D", nil),
+            d("sc:played", "E", "2026-11-29"),
+            d("sc:banned", "F", "2026-11-29"),
+            d("sc:never", "Nobody", "2026-11-29"),
+            d("sc:tomorrow", "G", "2026-12-01"),
+            d("sc:future", "H", "2026-12-05"),
+            d("sc:new", "A", "2026-11-20"),
+            d("sc:bad", "I", "вчера"),
+        ]
+        let out = WaveMath.freshPool(cands, today: now, played: ["sc:played"], filter: filter)
+        XCTAssertEqual(out.map(\.ref), ["sc:new", "sc:edge", "sc:tomorrow"])
+    }
+
+    func testFreshSkipsUnavailable() {
+        var gone = makeTrack("sc:gone", "A")
+        gone.available = false
+        let out = WaveMath.freshPool([DatedTrack(track: gone, released: "2026-11-29")], today: WaveMath.dayNumber("2026-11-30")!,
+                                     played: [], filter: WaveFilter())
+        XCTAssertTrue(out.isEmpty)
     }
 }

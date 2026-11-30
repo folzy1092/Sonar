@@ -16,6 +16,7 @@ import { settings } from '../lib/settings.svelte'
 import { library } from '../lib/library.svelte'
 import { t } from '../lib/i18n.svelte'
 import { artistKey, reward } from './reward'
+import { freshShort } from '../lib/wave-why'
 import { SkipSeries } from './skip-series'
 import { offline } from '../lib/offline.svelte'
 
@@ -35,6 +36,8 @@ export const WAVE_MODES = [
   { id: 'sleep', title: 'Сон', sub: 'эмбиент, тихо, без слов', icon: 'eyeClosed' },
   { id: 'popular', title: 'Популярное', sub: 'хиты и тренды', icon: 'trending' },
   { id: 'focus', title: 'Концентрация', sub: 'инструментал, лоу-фай, классика', icon: 'headphones' },
+  // «Свежее» (docs/PACK_2.md §4): релизы за 30 дней, которых нет в твоих прослушиваниях (wave.rs `fresh_pool`)
+  { id: 'fresh', title: 'Свежее', sub: 'релизы за месяц, которых ты не слышал', icon: 'fresh' },
 ] as const
 export type WaveMode = (typeof WAVE_MODES)[number]['id']
 
@@ -97,6 +100,8 @@ class Wave {
   private offlineKey = ''
   /** Идущий запрос следующей порции — чтобы дождаться его после пересборки. */
   private moreRun: Promise<void> | null = null
+  /** «Свежего мало» уже сказали в этой сессии. */
+  private freshNoted = false
 
   init() {
     if (this.started) return
@@ -187,6 +192,7 @@ class Wave {
     this.series.reset()
     this.epoch++
     this.seed = seed ?? null
+    this.freshNoted = false
     let tracks: Track[]
     let sid: string
     if (!seed && this.preview.length) {
@@ -218,6 +224,7 @@ class Wave {
       return
     }
     for (const t of list) this.serve(t)
+    this.noteFresh(list)
     // обложки — только если их ещё нет: клик по обложке выбирает стиль, сами обложки остаются
     if (!this.covers.length) this.covers = list.slice(0, 3)
     player.shuffle = false
@@ -280,6 +287,7 @@ class Wave {
       if (player.context !== WAVE_CONTEXT || epoch !== this.epoch) return
       const fresh = tracks.filter((t) => !this.served.has(t.ref))
       for (const t of fresh) this.serve(t)
+      this.noteFresh(fresh)
       if (fresh.length) await player.addToQueue(fresh, false)
       this.error = null
     } catch (e) {
@@ -287,6 +295,13 @@ class Wave {
     } finally {
       this.loading = false
     }
+  }
+
+  /** «Свежее»: в порции есть добор не из новинок — честно сказать один раз за сессию. */
+  private noteFresh(tracks: Track[]) {
+    if (this.freshNoted || !freshShort(this.mode, tracks)) return
+    this.freshNoted = true
+    toast.show(t('Свежего мало — добавил незнакомое'))
   }
 
   /** Серия ранних пропусков: «Далее» подобрано под вкус, которого сейчас нет. Убираем ещё не

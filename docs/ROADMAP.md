@@ -716,6 +716,10 @@ SoundCloud — `/resolve`, короткие on.soundcloud.com тоже), ком�
   - [x] §1 сет-билдер ✅ сделано 2026-11-30: ПК `player/blend/set-builder.ts` + шторка `app/SetBuilder.svelte` (выбор треков,
     меню плейлиста), iPhone `Core/Blend/SetBuilder.swift` + `Features/Player/SetBuilderSheet.swift` (меню плейлиста); общий
     пример `set-builder.fixture.json`. Swift — только CI.
+  - [x] §4 «Свежее» в Sonar Mix ✅ сделано 2026-11-30: настроение `fresh` — новинки исполнителей (лайки, самые слушаемые,
+    на ПК ещё соседи по карте) не старше 30 дней и не из `plays`; ПК `wave.rs` `fresh_pool` + `commands.rs` `fresh_candidates`
+    (кэш 30 мин), iPhone `WaveMath.freshPool` + `MusicCore.freshReleases`. «Похожие» сервисов даты не несут — в добор,
+    а не в «Свежее». Rust и Swift — только CI.
 - [ ] **Вкус из статистики** — `docs/TASTE_AUTO.md` (ПК и iPhone, 2026-11-28).
 - [ ] **Android** — `docs/ANDROID.md` (этапы A0–A9, 2026-11-28).
 

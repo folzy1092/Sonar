@@ -12,6 +12,20 @@ protocol MusicSource: Sendable {
     /// Новинки Яндекса — когда у своих исполнителей свежего нет. Яндекс не подключён — пусто.
     func newReleases(limit: Int) async throws -> [Album]
     func search(_ query: String, in service: Service, limit: Int) async throws -> [Track]
+    /// «Свежее» Sonar Mix (docs/PACK_2.md §4): треки новинок исполнителей с датой выхода (`YYYY-MM-DD`).
+    func freshReleases(artists: [String]) async -> [DatedTrack]
+}
+
+/// Трек и дата его выхода — сырьё «Свежего» (`WaveMath.freshPool` отбирает по дате и прослушиваниям).
+struct DatedTrack: Sendable {
+    let track: Track
+    /// `YYYY-MM-DD`; nil — сервис даты не дал (такой трек «Свежее» не берёт).
+    let released: String?
+}
+
+extension MusicSource {
+    /// Источник без новинок (тестовые заглушки) — «Свежего» нет, волна доберёт похожими.
+    func freshReleases(artists: [String]) async -> [DatedTrack] { [] }
 }
 
 /// Один клиент стримингового сервиса: SoundCloud, Яндекс, YouTube Music, Spotify; новые сервисы реестра

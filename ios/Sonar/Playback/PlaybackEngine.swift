@@ -1157,6 +1157,7 @@ final class PlaybackEngine {
                 self.waveSeed = seed
                 self.waveReasons = self.wave.reasons
                 self.refreshWaveCache()
+                if self.wave.takeFreshNote() { self.message = t("Свежего мало — добавил незнакомое") }
             } catch {
                 self.message = error.localizedDescription
             }
@@ -1183,6 +1184,7 @@ final class PlaybackEngine {
                 self.order.append(self.tracks.count - 1)
             }
             self.waveReasons = self.wave.reasons
+            if self.wave.takeFreshNote() { self.message = t("Свежего мало — добавил незнакомое") }
             self.refreshWaveCache()
         }
     }
