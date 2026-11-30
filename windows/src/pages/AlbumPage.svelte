@@ -24,6 +24,9 @@
   import { downloads } from '../lib/downloads.svelte'
   import { pins } from '../lib/pins.svelte'
   import { saveCover } from '../lib/cover-save'
+  import { account } from '../lib/account.svelte'
+  import { listShareBody } from '../lib/list-share'
+  import { shareList } from '../lib/list-share-action'
 
   const ref = router.param ?? ''
   let album = $state<Album | null>(null)
@@ -53,8 +56,12 @@
     .catch((e) => (error = errorText(e)))
   void library.load()
 
+  /** «Поделиться»: страница альбома `try-sonar.ru/p/<код>` (PACK_2 §7); без входа или в офлайне — ссылка сервиса. */
   async function share() {
-    if (!album?.url) return
+    if (!album) return
+    if ((account.signedIn && !offline.on) || !album.url) {
+      return shareList(listShareBody('album', album.title, tracks, { artist: album.artist, cover: album.cover_url }))
+    }
     try {
       await navigator.clipboard.writeText(album.url)
       toast.show(t('Ссылка скопирована'))
@@ -120,9 +127,7 @@
         <Icon name="photo" size={16} />
       </button>
     {/if}
-    {#if al.url}
-      <button class="round" aria-label={t('Поделиться')} title={t('Скопировать ссылку')} onclick={share}><Icon name="share" size={16} /></button>
-    {/if}
+    <button class="round" aria-label={t('Поделиться')} title={t('Поделиться')} disabled={!tracks.length} onclick={share}><Icon name="share" size={16} /></button>
   </div>
 
   <div class="list" use:cascade>

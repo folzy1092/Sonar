@@ -37,6 +37,8 @@
   import { account } from '../lib/account.svelte'
   import { friends } from '../lib/friends.svelte'
   import { invite, isOwner, leave } from '../lib/collab'
+  import { listShareBody } from '../lib/list-share'
+  import { shareList } from '../lib/list-share-action'
 
   const W = 260
   let el: HTMLElement | undefined = $state()
@@ -366,6 +368,7 @@
           playlistMenu.close()
           router.go('dupes', 'favorites')
         })}
+        {@render item('share', t('Поделиться'), () => withFav((list) => shareList(listShareBody('playlist', t('Любимые'), list))))}
         {@render item('cloudDown', t('Скачать все Любимые'), () => withFav((list) => downloads.download(list)))}
         {@render pinEntry('liked', () => pins.toggle({ ref: 'liked', title: '', cover: null }))}
         {@render exportEntry()}
@@ -424,10 +427,7 @@
           }),
         )}
         {@render item('copy', t('Копировать название'), copyOwnTitle)}
-        <button class="item" role="menuitem" disabled title={t('Появится вместе с сервером Sonar')}>
-          <Icon name="share" size={17} />
-          <span>{t('Поделиться')}</span>
-        </button>
+        {@render item('share', t('Поделиться'), () => withOwn((list, pl) => shareList(listShareBody('playlist', pl.name, list))))}
         {@render item('stack', t('Найти дубли'), () => {
           playlistMenu.close()
           router.go('dupes', own.id)

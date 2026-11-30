@@ -1,0 +1,171 @@
+<script lang="ts">
+  // Открытая ссылка на плейлист или альбом `try-sonar.ru/p/<код>` / `sonar://playlist/<код>` (docs/PACK_2.md §7):
+  // снимок с сервера — шапка, треки строками, «Слушать» и «Сохранить к себе» (копия своим плейлистом; второй раз —
+  // дописать недостающее в ту же копию, `source_ref = sonar:p/<код>`). Параметр роутера — код.
+  import CollectionHeader from '../components/CollectionHeader.svelte'
+  import EmptyState from '../components/EmptyState.svelte'
+  import Icon from '../components/Icon.svelte'
+  import ScrollStick from '../components/ScrollStick.svelte'
+  import TrackRow from '../components/TrackRow.svelte'
+  import { cascade } from '../lib/cascade'
+  import { api, type Track } from '../lib/api'
+  import { account } from '../lib/account.svelte'
+  import { durationText, tracksText } from '../lib/format'
+  import { library } from '../lib/library.svelte'
+  import { listSource, parseSnapshot, snapshotTracks, type ListSnapshot } from '../lib/list-share'
+  import { PixelCollage } from '../lib/pixel-collage.svelte'
+  import { offline } from '../lib/offline.svelte'
+  import { toast } from '../lib/toast.svelte'
+  import { t } from '../lib/i18n.svelte'
+  import { router } from '../app/router.svelte'
+  import { player } from '../player/player.svelte'
+
+  const code = router.param ?? ''
+  const context = `shared:${code}`
+
+  let snap = $state<ListSnapshot | null>(null)
+  let tracks = $state<Track[]>([])
+  let status = $state<'loading' | 'ready' | 'missing' | 'offline' | 'error'>('loading')
+  let saving = $state(false)
+  let tracksEl: HTMLDivElement | undefined = $state()
+
+  const pc = new PixelCollage()
+  $effect(() => pc.set(tracks))
+  const total = $derived(tracks.reduce((s, x) => s + x.duration_ms, 0))
+  const title = $derived(snap ? (snap.kind === 'album' && snap.artist ? `${snap.name} — ${snap.artist}` : snap.name) : '')
+
+  async function load() {
+    if (offline.on) {
+      status = 'offline'
+      return
+    }
+    try {
+      const got = parseSnapshot(await account.sharedList(code))
+      if (!got) {
+        status = 'missing'
+        return
+      }
+      const raw = snapshotTracks(got)
+      // треки, что уже есть у нас, — полными: снимок не знает исполнителей по отдельности и альбом,
+      // а «Сохранить к себе» иначе затёр бы их в кэше
+      const known = await api.cachedTracks(raw.map((x) => x.ref)).catch(() => [] as Track[])
+      const byRef = new Map(known.map((x) => [x.ref, x]))
+      snap = got
+      tracks = raw.map((x) => byRef.get(x.ref) ?? x)
+      status = 'ready'
+    } catch (e) {
+      status = String(e) === 'not_found' || String(e) === 'bad_code' ? 'missing' : 'error'
+    }
+  }
+
+  void load()
+
+  const play = (i: number) => player.playList(tracks, i, context, title)
+
+  async function save() {
+    if (!snap || saving) return
+    saving = true
+    try {
+      const copy = await api.importCreate(snap.name, listSource(code), $state.snapshot(tracks) as Track[])
+      await library.refreshPlaylists()
+      toast.show(t('Сохранено к тебе в плейлисты'))
+      router.go('playlist', copy.id)
+    } catch (e) {
+      toast.show(t('Не получилось сохранить: {error}', { error: String(e) }))
+    } finally {
+      saving = false
+    }
+  }
+</script>
+
+{#if status === 'ready' && snap}
+  <CollectionHeader
+    title={snap.name}
+    titleIcon={snap.kind === 'album' ? 'disc' : 'playlist'}
+    image={snap.cover ?? null}
+    covers={pc.covers}
+    icon={snap.kind === 'album' ? 'disc' : 'playlist'}
+    meta={`${tracksText(snap.total ?? tracks.length)}, ${durationText(total)}`}
+    {context}
+    disabled={!tracks.length}
+    onplay={() => play(0)}
+    onshuffle={() => player.playShuffled(tracks, context, title)}
+    onqueue={() => player.addToQueue(tracks, false)}
+  >
+    {#snippet subtitle()}
+      {snap?.kind === 'album' ? t('Альбом по ссылке') : t('Плейлист по ссылке')}{#if snap?.artist}&nbsp;· {snap.artist}{/if}{#if snap?.by}&nbsp;· {t('поделился @{name}', { name: snap.by })}{/if}
+    {/snippet}
+    {#snippet actions()}
+      <button class="tool" disabled={saving} onclick={save}>
+        <Icon name="playlistAdd" size={16} /> {saving ? t('Сохраняю…') : t('Сохранить к себе')}
+      </button>
+    {/snippet}
+  </CollectionHeader>
+  {#if snap.total && snap.total > tracks.length}
+    <p class="cut">{t('В ссылке первые {shown} из {total} треков.', { shown: tracks.length, total: snap.total })}</p>
+  {/if}
+{/if}
+
+<ScrollStick target={tracksEl} />
+<div class="tracks" bind:this={tracksEl}>
+  {#if status === 'loading'}
+    <div class="skeleton">{#each { length: 8 } as _, i (i)}<div class="sk"></div>{/each}</div>
+  {:else if status === 'offline'}
+    <EmptyState icon="wifiOff" title={t('Нужна сеть')} text={t('Ссылку на плейлист открою, когда выключишь офлайн-режим.')} />
+  {:else if status === 'missing'}
+    <EmptyState icon="link" title={t('Такой ссылки нет')} text={t('Проверь адрес — или её автор удалил аккаунт.')} />
+  {:else if status === 'error'}
+    <EmptyState icon="link" title={t('Не получилось открыть ссылку')} text={t('Сервер Sonar не ответил. Попробуй ещё раз чуть позже.')} />
+  {:else}
+    <div class="list" use:cascade={tracks[0]?.ref}>
+      {#each tracks as x, i (x.ref)}
+        <TrackRow track={x} onplay={() => play(i)} />
+      {/each}
+    </div>
+  {/if}
+</div>
+
+<style>
+  .cut {
+    margin: 0 0 var(--sp-2);
+    color: var(--text-3);
+    font-size: var(--fs-meta);
+  }
+  .tracks {
+    flex: 1;
+    min-height: 0;
+    margin: 4px 0 0;
+    padding: 0 0 24px;
+    overflow-y: auto;
+    scrollbar-width: none;
+  }
+  .tracks::-webkit-scrollbar {
+    display: none;
+  }
+  .list {
+    display: flex;
+    flex-direction: column;
+  }
+  .skeleton {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .sk {
+    height: 56px;
+    border-radius: var(--radius-m);
+    background: linear-gradient(90deg, var(--plate), var(--hover), var(--plate));
+    background-size: 200% 100%;
+    animation: shimmer 1.2s linear infinite;
+  }
+  @keyframes shimmer {
+    to {
+      background-position: -200% 0;
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .sk {
+      animation: none;
+    }
+  }
+</style>

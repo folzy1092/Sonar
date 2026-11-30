@@ -1189,6 +1189,25 @@ Sonar). Телефон шлёт `pair` с кодом → ПК отвечает `
 - Клиенты (ПК `lib/share.ts` `shareLinkShort`, iPhone `Core/Share/ShareLinkClient.swift`) ждут код не больше 4 с; не
   вошли, офлайн, ошибка — длинная ссылка `/t/#…`, она тоже работает. Кодек — в трёх местах + `share-link.fixture.json`.
 
+### Плейлист и альбом по ссылке (PACK_2 §7, 2026-11-30)
+
+| Метод | Путь | Тело → ответ |
+|---|---|---|
+| POST | `/share` | `{kind: "playlist" \| "album", name, artist?, cover?, total?, tracks: [{ref, title, artist, duration_ms?, cover_url?}]}` → `{code, url}` |
+| GET | `/share/p/{code}` | снимок без входа: `{v: 1, kind, name, artist?, cover?, total?, by?, tracks}` или `404 not_found` |
+| GET | `/p/{code}`, `/<язык>/p/{code}` | не API: страница сайта с Open Graph снимка (`list_shares.page`, отдаёт `web.py`) |
+
+- Снимок, а не живая ссылка: до 200 треков, `total` — сколько было всего (больше 200). Треки — только сервисов страницы
+  трека (`shares.SERVICES`), остальное сервер выкидывает. Тот же снимок от того же человека — тот же код (в лимит не идёт),
+  новых — 20 в сутки на человека (`429 share_limit`), тело — до 256 КБ (`413 too_large`), пустой снимок — `400 bad_share`.
+  `by` ставит сервер из сессии; забанен автор — снимок без ника.
+- Превью: `og:title` — имя (у альбома «Альбом — Артист»), `og:description` — «N треков · @ник» на языке страницы,
+  `og:image` — обложка снимка или первого трека, без неё — `/og/<язык>/playlist.png`; `og:type` — `music.playlist` / `music.album`.
+- Клиенты: «Поделиться» в меню плейлиста и альбома (ПК `lib/list-share.ts` + `list-share-action.ts`, iPhone
+  `Core/Share/ListShare.swift` + `Features/Library/ListShareButton.swift`), правила снимка — **в обоих местах**, общий пример —
+  `site/src/lib/list-share.fixture.json`. Открыть — ПК `SharedListPage.svelte`, iPhone `sonar://playlist/<код>` →
+  `SharedListScreen`: предпросмотр, «Слушать», «Сохранить к себе» (свой плейлист с источником `sonar:p/<код>`; повтор — дописать в него).
+
 ## 5г. Отчёты об ошибках (сделано 2026-11-29)
 
 | Метод | Путь | Тело → ответ |

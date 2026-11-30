@@ -1,0 +1,346 @@
+{
+  "body": [
+    {
+      "name": "локальные и чужие треки выпадают, пробелы схлопываются",
+      "kind": "playlist",
+      "title": "  Ночь   в дороге ",
+      "artist": null,
+      "cover": null,
+      "tracks": [
+        {
+          "ref": "ym:123",
+          "title": "Трек  раз",
+          "artist": "Артист",
+          "duration_ms": 201500.4,
+          "cover_url": "https://avatars.yandex.net/get-music-content/1/a/400x400"
+        },
+        {
+          "ref": "local:abc",
+          "title": "Файл",
+          "artist": "",
+          "duration_ms": 1000,
+          "cover_url": null
+        },
+        {
+          "ref": "vk:1_2",
+          "title": "ВК",
+          "artist": "",
+          "duration_ms": 1000,
+          "cover_url": null
+        },
+        {
+          "ref": "sc:42",
+          "title": "",
+          "artist": "Без названия",
+          "duration_ms": 1000,
+          "cover_url": null
+        },
+        {
+          "ref": "yt:dQw4w9WgXcQ",
+          "title": "Видео",
+          "artist": "Кто-то",
+          "duration_ms": 0,
+          "cover_url": "http://insecure.example/x.jpg"
+        }
+      ],
+      "expect": {
+        "kind": "playlist",
+        "name": "Ночь в дороге",
+        "tracks": [
+          {
+            "ref": "ym:123",
+            "title": "Трек раз",
+            "artist": "Артист",
+            "duration_ms": 201500,
+            "cover_url": "https://avatars.yandex.net/get-music-content/1/a/400x400"
+          },
+          {
+            "ref": "yt:dQw4w9WgXcQ",
+            "title": "Видео",
+            "artist": "Кто-то"
+          }
+        ]
+      }
+    },
+    {
+      "name": "альбом: исполнитель и обложка",
+      "kind": "album",
+      "title": "Альбом",
+      "artist": "Группа",
+      "cover": "https://i1.sndcdn.com/artworks-xyz-t500x500.jpg",
+      "tracks": [
+        {
+          "ref": "sc:42",
+          "title": "Песня",
+          "artist": "Группа",
+          "duration_ms": 1000,
+          "cover_url": null
+        }
+      ],
+      "expect": {
+        "kind": "album",
+        "name": "Альбом",
+        "artist": "Группа",
+        "cover": "https://i1.sndcdn.com/artworks-xyz-t500x500.jpg",
+        "tracks": [
+          {
+            "ref": "sc:42",
+            "title": "Песня",
+            "artist": "Группа",
+            "duration_ms": 1000
+          }
+        ]
+      }
+    },
+    {
+      "name": "делиться нечем",
+      "kind": "playlist",
+      "title": "Только файлы",
+      "artist": null,
+      "cover": null,
+      "tracks": [
+        {
+          "ref": "local:abc",
+          "title": "Файл",
+          "artist": "",
+          "duration_ms": 1000,
+          "cover_url": null
+        }
+      ],
+      "expect": null
+    },
+    {
+      "name": "без имени — нечем",
+      "kind": "playlist",
+      "title": "   ",
+      "artist": null,
+      "cover": null,
+      "tracks": [
+        {
+          "ref": "ym:1",
+          "title": "Трек",
+          "artist": "",
+          "duration_ms": 1000,
+          "cover_url": null
+        }
+      ],
+      "expect": null
+    },
+    {
+      "name": "длинное имя — 160 с «…», повтор трека выпадает",
+      "kind": "playlist",
+      "title": "Очень Очень Очень Очень Очень Очень Очень Очень Очень Очень Очень Очень Очень Очень Очень Очень Очень Очень Очень Очень Очень Очень Очень Очень Очень Очень Очень Очень Очень Очень ",
+      "artist": null,
+      "cover": null,
+      "tracks": [
+        {
+          "ref": "sc:42",
+          "title": "Песня",
+          "artist": "А",
+          "duration_ms": 1000,
+          "cover_url": null
+        },
+        {
+          "ref": "ym:7",
+          "title": "Другая",
+          "artist": "Б",
+          "duration_ms": 2000,
+          "cover_url": null
+        },
+        {
+          "ref": "sc:42",
+          "title": "Песня (повтор)",
+          "artist": "А",
+          "duration_ms": 1000,
+          "cover_url": null
+        }
+      ],
+      "expect": {
+        "kind": "playlist",
+        "name": "Очень Очень Очень Очень Очень Очень Очень Очень Очень Очень Очень Очень Очень Очень Очень Очень Очень Очень Очень Очень Очень Очень Очень Очень Очень Очень Оче…",
+        "tracks": [
+          {
+            "ref": "sc:42",
+            "title": "Песня",
+            "artist": "А",
+            "duration_ms": 1000
+          },
+          {
+            "ref": "ym:7",
+            "title": "Другая",
+            "artist": "Б",
+            "duration_ms": 2000
+          }
+        ]
+      }
+    }
+  ],
+  "links": [
+    {
+      "input": "https://try-sonar.ru/p/Ab3xY9z",
+      "code": "Ab3xY9z"
+    },
+    {
+      "input": "try-sonar.ru/en/p/Ab3xY9z/",
+      "code": "Ab3xY9z"
+    },
+    {
+      "input": "https://www.try-sonar.ru/p/Ab3xY9z?utm=1",
+      "code": "Ab3xY9z"
+    },
+    {
+      "input": "  sonar://playlist/Ab3xY9z  ",
+      "code": "Ab3xY9z"
+    },
+    {
+      "input": "https://try-sonar.ru/t/Ab3xY9z",
+      "code": null
+    },
+    {
+      "input": "https://try-sonar.ru/p/Ab3xY9",
+      "code": null
+    },
+    {
+      "input": "https://evil.example/try-sonar.ru/p/Ab3xY9z",
+      "code": null
+    },
+    {
+      "input": "sonar://playlist/12345",
+      "code": null
+    }
+  ],
+  "urls": [
+    {
+      "code": "Ab3xY9z",
+      "lang": "ru",
+      "url": "https://try-sonar.ru/p/Ab3xY9z"
+    },
+    {
+      "code": "Ab3xY9z",
+      "lang": "en",
+      "url": "https://try-sonar.ru/en/p/Ab3xY9z"
+    }
+  ],
+  "snapshots": [
+    {
+      "name": "ответ сервера с ником и total",
+      "raw": {
+        "v": 1,
+        "kind": "playlist",
+        "name": "Микс",
+        "by": "folzy",
+        "total": 250,
+        "tracks": [
+          {
+            "ref": "ym:1",
+            "title": "Раз",
+            "artist": "А",
+            "duration_ms": 1000
+          },
+          {
+            "ref": "bad",
+            "title": "Мусор"
+          }
+        ]
+      },
+      "expect": {
+        "kind": "playlist",
+        "name": "Микс",
+        "by": "folzy",
+        "total": 250,
+        "tracks": [
+          {
+            "ref": "ym:1",
+            "title": "Раз",
+            "artist": "А",
+            "duration_ms": 1000
+          }
+        ]
+      }
+    },
+    {
+      "name": "кривой ник и total меньше треков отброшены",
+      "raw": {
+        "v": 1,
+        "kind": "album",
+        "name": "А",
+        "by": "<b>",
+        "total": 1,
+        "tracks": [
+          {
+            "ref": "sc:5",
+            "title": "Т",
+            "artist": ""
+          }
+        ]
+      },
+      "expect": {
+        "kind": "album",
+        "name": "А",
+        "tracks": [
+          {
+            "ref": "sc:5",
+            "title": "Т",
+            "artist": ""
+          }
+        ]
+      }
+    },
+    {
+      "name": "повтор трека в ответе выпадает",
+      "raw": {
+        "v": 1,
+        "kind": "playlist",
+        "name": "П",
+        "tracks": [
+          {
+            "ref": "ym:1",
+            "title": "Раз",
+            "artist": ""
+          },
+          {
+            "ref": "ym:1",
+            "title": "Раз ещё",
+            "artist": ""
+          }
+        ]
+      },
+      "expect": {
+        "kind": "playlist",
+        "name": "П",
+        "tracks": [
+          {
+            "ref": "ym:1",
+            "title": "Раз",
+            "artist": ""
+          }
+        ]
+      }
+    },
+    {
+      "name": "чужой вид",
+      "raw": {
+        "v": 1,
+        "kind": "user",
+        "name": "А",
+        "tracks": [
+          {
+            "ref": "sc:5",
+            "title": "Т"
+          }
+        ]
+      },
+      "expect": null
+    },
+    {
+      "name": "без треков",
+      "raw": {
+        "v": 1,
+        "kind": "playlist",
+        "name": "А",
+        "tracks": []
+      },
+      "expect": null
+    }
+  ]
+}

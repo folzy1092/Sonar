@@ -1,0 +1,152 @@
+"""Публичные страницы плейлиста и альбома (PACK_2 §7): снимок, тот же снимок — тот же код, лимит в сутки, чистка
+треков, ник из сессии, Open Graph страницы /p/<код>."""
+import json
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from sonar import list_shares
+from sonar.api import auth as api_auth
+from sonar.config import Settings
+from sonar.web import create_app
+
+PC = {"id": "pc-1", "name": "Windows", "platform": "windows"}
+HEAD = ('<html><head><title>Плейлист в Sonar — Sonar</title><meta name="description" content="общее" />'
+        '<meta property="og:title" content="Плейлист в Sonar — Sonar" /></head><body>страница плейлиста</body></html>')
+COVER = "https://avatars.yandex.net/get-music-content/1/a/200x200"
+
+
+def snap(**over):
+    raw = {"kind": "playlist", "name": "Вечер", "cover": COVER, "tracks": [
+        {"ref": "ym:123", "title": "Star Shopping", "artist": "Lil Peep", "duration_ms": 142000,
+         "cover_url": "https://i1.sndcdn.com/artworks-000-large.jpg"},
+        {"ref": "sc:456", "title": "Awful Things", "artist": "Lil Peep"},
+    ]}
+    raw.update(over)
+    return raw
+
+
+@pytest.fixture
+def site(tmp_path):
+    root = tmp_path / "site"
+    for d in ("p", "en/p"):
+        (root / d).mkdir(parents=True)
+        (root / d / "index.html").write_text(HEAD)
+    (root / "index.html").write_text("<h1>главная</h1>")
+    (root / "404.html").write_text("<h1>нет такой</h1>")
+    return root
+
+
+@pytest.fixture
+def api(con, tmp_path, site, monkeypatch):
+    monkeypatch.setattr(api_auth, "_register_limit", api_auth.RateLimit(limit=50, window_s=3600))
+    data = tmp_path / "data"
+    data.mkdir()
+    c = TestClient(create_app(con, Settings(data_dir=data), site=site), base_url="http://testserver")
+    token = c.post("/api/auth/register", json={"login": "mira", "password": "secret-pass", "device": PC}).json()["session"]
+    return c, {"Authorization": f"Bearer {token}"}
+
+
+def test_normalize_drops_foreign_tracks_and_junk():
+    d = list_shares.normalize(snap(tracks=[
+        {"ref": "local:C:/music/a.mp3", "title": "Локальный", "artist": "я"},
+        {"ref": "vk:1_2", "title": "ВК", "artist": "кто-то"},
+        {"ref": "ym:12a", "title": "битый id", "artist": "x"},
+        {"ref": "ym:7", "title": "", "artist": "без названия"},
+        {"ref": "yt:dQw4w9WgXcQ", "title": "  Never   Gonna ", "artist": "Rick", "duration_ms": True,
+         "cover_url": "http://i.ytimg.com/a.jpg", "token": "secret"},
+    ], by="impostor", total=3, cover="https://evil.example/a.jpg"))
+    assert d == {"kind": "playlist", "name": "Вечер", "tracks": [{"ref": "yt:dQw4w9WgXcQ", "title": "Never Gonna", "artist": "Rick"}], "total": 3}
+    assert list_shares.normalize(snap(kind="mix")) is None
+    assert list_shares.normalize(snap(name=" ")) is None
+    assert list_shares.normalize(snap(tracks=[{"ref": "local:x", "title": "a"}])) is None
+    many = list_shares.normalize(snap(tracks=[{"ref": f"ym:{i}", "title": f"t{i}", "artist": ""} for i in range(1, 260)], total=312))
+    assert len(many["tracks"]) == 200 and many["total"] == 312
+
+
+def test_same_snapshot_same_code_and_nick_from_session(api):
+    c, h = api
+    r = c.post("/api/share", headers=h, json=snap(by="impostor"))
+    assert r.status_code == 200
+    code = r.json()["code"]
+    assert r.json()["url"] == f"https://try-sonar.ru/p/{code}"
+    assert c.post("/api/share", headers=h, json=snap()).json()["code"] == code, "тот же снимок — тот же код"
+    other = c.post("/api/share", headers=h, json=snap(name="Утро")).json()["code"]
+    assert other != code, "поменялся плейлист — новый снимок"
+    got = c.get(f"/api/share/p/{code}").json()
+    assert got["by"] == "mira" and got["v"] == 1 and got["kind"] == "playlist" and len(got["tracks"]) == 2
+    assert c.get("/api/share/p/zzzzzzz").status_code == 404 and c.get("/api/share/p/bad").status_code == 404
+    assert c.post("/api/share", json=snap()).status_code == 401
+    assert c.post("/api/share", headers=h, json=snap(tracks=[])).status_code == 400
+
+
+def test_daily_limit_counts_only_new_snapshots(api, con):
+    c, h = api
+    codes = [c.post("/api/share", headers=h, json=snap(name=f"Плейлист {i}")).json()["code"] for i in range(list_shares.DAILY_NEW)]
+    assert len(set(codes)) == list_shares.DAILY_NEW
+    r = c.post("/api/share", headers=h, json=snap(name="лишний"))
+    assert r.status_code == 429 and r.json()["error"]["code"] == "share_limit"
+    assert c.post("/api/share", headers=h, json=snap(name="Плейлист 0")).json()["code"] == codes[0], "повтор снимка — не новый"
+    con.execute("UPDATE list_shares SET created_at = created_at - ?", (list_shares.DAY_MS + 1,))
+    assert c.post("/api/share", headers=h, json=snap(name="лишний")).status_code == 200, "через сутки — снова можно"
+
+
+def test_body_limits(api):
+    c, h = api
+    big = snap(tracks=[{"ref": f"ym:{i}", "title": "x" * 150, "artist": "y" * 150} for i in range(1, 200)])
+    assert c.post("/api/share", headers=h, json=big).status_code == 200, "200 треков влезают в 256 КБ"
+    huge = snap(tracks=[{"ref": f"ym:{i}", "title": "x" * 1000, "artist": "y"} for i in range(1, 300)])
+    assert c.post("/api/share", headers=h, json=huge).status_code == 413
+    bad = c.post("/api/share", headers={**h, "content-length": "lots", "content-type": "application/json"}, content=b"{}")
+    assert bad.status_code == 400 and bad.json()["error"]["code"] == "bad_length", "кривой Content-Length — 400, а не 500"
+
+
+def test_list_page_open_graph(api, con):
+    c, h = api
+    code = c.post("/api/share", headers=h, json=snap(total=312)).json()["code"]
+    r = c.get(f"/p/{code}")
+    assert r.status_code == 200 and "страница плейлиста" in r.text
+    assert '<meta property="og:title" content="Вечер" />' in r.text and 'og:type" content="music.playlist"' in r.text
+    assert "312 треков · @mira" in r.text
+    assert 'og:image" content="https://avatars.yandex.net/get-music-content/1/a/600x600"' in r.text
+    assert r.text.count('property="og:title"') == 1 and "общее" not in r.text
+    album = c.post("/api/share", headers=h, json=snap(kind="album", name="Hellboy", artist="Lil Peep", cover=None)).json()["code"]
+    en = c.get(f"/en/p/{album}/")
+    assert 'og:title" content="Hellboy — Lil Peep"' in en.text and "2 tracks · @mira" in en.text
+    assert 'og:type" content="music.album"' in en.text
+    assert "artworks-000-t500x500.jpg" in en.text, "нет обложки — обложка первого трека"
+    assert c.get("/p/zzzzzzz").status_code == 404
+    con.execute("UPDATE users SET banned = 1 WHERE login = 'mira'")
+    assert "by" not in c.get(f"/api/share/p/{code}").json(), "забанен — без ника"
+
+
+def test_tracks_word_plurals():
+    w = list_shares.tracks_word
+    assert [w(n, "ru") for n in (1, 2, 5, 11, 21, 22, 112)] == ["1 трек", "2 трека", "5 треков", "11 треков", "21 трек", "22 трека", "112 треков"]
+    assert [w(n, "pl") for n in (1, 2, 5, 21, 22)] == ["1 utwór", "2 utwory", "5 utworów", "21 utworów", "22 utwory"]
+    assert [w(n, "uk") for n in (1, 3, 7)] == ["1 трек", "3 треки", "7 треків"]
+    assert w(1, "en") == "1 track" and w(2, "de") == "2 Titel" and w(3, "es") == "3 canciones"
+
+
+FIXTURE = json.loads((Path(__file__).resolve().parents[2] / "site/src/lib/list-share.fixture.json").read_text("utf-8"))
+
+
+@pytest.mark.parametrize("case", FIXTURE["body"], ids=lambda c: c["name"])
+def test_normalize_matches_clients_body(case):
+    # тело, которое собрали бы ПК и iPhone, сервер чистит в то же самое
+    raw = {"kind": case["kind"], "name": case["title"], "tracks": case["tracks"]}
+    raw.update({k: case[k] for k in ("artist", "cover") if case[k] is not None})
+    assert list_shares.normalize(raw) == case["expect"]
+
+
+@pytest.mark.parametrize("case", FIXTURE["snapshots"], ids=lambda c: c["name"])
+def test_normalize_matches_clients_snapshot(case):
+    raw = {k: v for k, v in case["raw"].items() if k not in ("by", "v")}
+    want = case["expect"] and {k: v for k, v in case["expect"].items() if k != "by"}
+    assert list_shares.normalize(raw) == want
+
+
+@pytest.mark.parametrize("case", FIXTURE["urls"], ids=lambda c: c["lang"])
+def test_url_matches_clients(case):
+    assert list_shares.url(case["code"], case["lang"]) == case["url"]

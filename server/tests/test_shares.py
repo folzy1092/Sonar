@@ -101,7 +101,7 @@ def test_backslash_in_title_and_strict_ids(api, con):
     assert a != b, "без id — разные исполнители не склеиваются"
     con.execute("UPDATE users SET username = 'mira_new' WHERE login = 'mira'")
     assert c.get(f"/api/share/{code}").json()["by"] == "mira_new", "ник — текущий, а не на момент выдачи"
-    assert c.post("/api/share", headers={**h, "content-length": "100000"}, content=b"{}").status_code == 413
+    assert c.post("/api/share", headers=h, json=body(t="x" * 9000)).status_code == 413, "трек — до 8 КБ"
 
 
 def test_open_graph_without_cover_uses_site_card_and_escapes():

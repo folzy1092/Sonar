@@ -516,6 +516,17 @@ const es: Dict = {
   "Личные сообщения и комнаты: текст сообщений, ссылки на треки и кто с кем в комнате. Сообщения хранятся 30 дней и потом стираются сами.": "Mensajes directos y salas: el texto de los mensajes, enlaces a pistas y quién está en cada sala. Los mensajes se guardan 30 días y luego se borran solos.",
   "Личные сообщения не защищены сквозным шифрованием: сервер видит их текст, пока хранит (30 дней). Не пиши в них пароли и то, что не готов показать.": "Los mensajes directos no tienen cifrado de extremo a extremo: el servidor ve su texto mientras los guarda (30 días). No envíes contraseñas ni nada que no quieras mostrar.",
   "В друзья — в Sonar: «Друзья» → найти @{name}": "Para añadir, en Sonar: «Amigos» → busca @{name}",
+  "Плейлист в Sonar": "Playlist en Sonar",
+  "Альбом в Sonar": "Álbum en Sonar",
+  "{nick} делится плейлистом": "{nick} comparte una playlist",
+  "{nick} делится альбомом": "{nick} comparte un álbum",
+  "здесь первые {n}": "aquí las primeras {n}",
+  "Плейлист или альбом, которым с тобой поделились в Sonar: все треки, у каждого — плеер, текст и ссылки на сервисы.": "Una playlist o un álbum que te compartieron en Sonar: todas las canciones, cada una con reproductor, letra y enlaces a los servicios.",
+  "Плейлист не открылся": "La playlist no se abrió",
+  "Ссылку обрезали при копировании или её больше нет. Попроси прислать её ещё раз.": "El enlace se cortó al copiarlo o ya no existe. Pide que te lo envíen otra vez.",
+  "Страница плейлиста работает с включённым JavaScript.": "La página de la playlist necesita JavaScript activado.",
+  "Треки": "Canciones",
+  "Нажми на трек — откроется его страница: плеер, текст и ссылки на сервисы.": "Toca una canción para abrir su página: reproductor, letra y enlaces a los servicios.",
 }
 
 export default es

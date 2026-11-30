@@ -22,6 +22,7 @@
   import AlbumPage from './pages/AlbumPage.svelte'
   import ProfilePage from './pages/ProfilePage.svelte'
   import ImportPage from './pages/ImportPage.svelte'
+  import SharedListPage from './pages/SharedListPage.svelte'
   import DupesPage from './pages/DupesPage.svelte'
   import MixPage from './pages/MixPage.svelte'
   import SocialPage from './pages/SocialPage.svelte'
@@ -80,6 +81,7 @@
     album: AlbumPage,
     profile: ProfilePage,
     import: ImportPage,
+    shared: SharedListPage,
     dupes: DupesPage,
     mix: MixPage,
     social: SocialPage,

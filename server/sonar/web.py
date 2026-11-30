@@ -23,7 +23,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException
 
-from . import api, builds, config, diag, live, public_profile, shares
+from . import api, builds, config, diag, list_shares, live, public_profile, shares
 from .accounts import Accounts
 from .admin import prefs
 from .admin.auth import FACTORY_LOGIN, AdminAuth
@@ -64,6 +64,10 @@ def _cache_control(path: str, media_type: str | None) -> str:
 SHORT_PATH = re.compile(r"^/(?:(en|uk|es|de|pl)/)?t/([0-9A-Za-z]{7})/?$")
 
 
+# снимок плейлиста или альбома: /p/<код>, /en/p/<код> (list_shares.py)
+LIST_PATH = re.compile(r"^/(?:(en|uk|es|de|pl)/)?p/([0-9A-Za-z]{7})/?$")
+
+
 # профиль: /@username, /en/@username — страницу рисует 404.html сайта (`scripts/notfound.ts`)
 # знаки ника — как при регистрации и смене (`accounts.LOGIN_RE`: латиница, цифры, «_» и точка)
 PROFILE_PATH = re.compile(r"^/(?:(en|uk|es|de|pl)/)?@([A-Za-z0-9_.]{3,32})/?$")
@@ -89,6 +93,16 @@ def _short_page(request: Request, directory: Path, lang: str, code: str) -> Resp
     if data is None or not page.is_file():
         return _missing_page(directory, lang)
     html = shares.page(page.read_text("utf-8"), data, code, lang)
+    return HTMLResponse(html, headers={"Cache-Control": NO_CACHE})
+
+
+def _list_page(request: Request, directory: Path, lang: str, code: str) -> Response:
+    """Страница плейлиста сайта с Open Graph снимка; нет такого — 404 сайта."""
+    data = list_shares.get(request.app.state.con, code)
+    page = directory / ("p" if lang == "ru" else f"{lang}/p") / "index.html"
+    if data is None or not page.is_file():
+        return _missing_page(directory, lang)
+    html = list_shares.page(page.read_text("utf-8"), data, code, lang)
     return HTMLResponse(html, headers={"Cache-Control": NO_CACHE})
 
 
@@ -125,6 +139,9 @@ def install_site(app: FastAPI, directory: Path) -> None:
         short = SHORT_PATH.match(path) if mine else None
         if short:
             return _short_page(request, directory, short.group(1) or "ru", short.group(2))
+        listed = LIST_PATH.match(path) if mine else None
+        if listed:
+            return _list_page(request, directory, listed.group(1) or "ru", listed.group(2))
         profile = PROFILE_PATH.match(path) if mine else None
         if profile:
             return _profile_page(request, directory, profile.group(1) or "ru", profile.group(2))

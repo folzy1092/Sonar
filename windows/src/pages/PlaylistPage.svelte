@@ -24,6 +24,8 @@
   import { t } from '../lib/i18n.svelte'
   import { byId, playlistWebUrl, serviceOf } from '../lib/services'
   import { pickSelected, rangeKeys, selKey, shareText, toggleKey } from '../lib/track-select'
+  import { listShareBody } from '../lib/list-share'
+  import { shareList } from '../lib/list-share-action'
   import { settingsPanel } from './settings-section.svelte'
   import { onDestroy, untrack } from 'svelte'
   import { PixelCollage } from '../lib/pixel-collage.svelte'
@@ -306,8 +308,12 @@
     closeSelect()
   }
 
-  /** «Поделиться»: у плейлиста сервиса — его ссылка; у своего списка и Любимых публичной ссылки до сервера нет — копируем текст «Артист — Название». */
+  /** «Поделиться»: у плейлиста сервиса — его ссылка; свой и Любимые — страница `try-sonar.ru/p/<код>` (PACK_2 §7),
+   *  без входа или в офлайне — текст «Артист — Название». */
   async function share() {
+    if ((kind === 'own' || kind === 'favorites') && account.signedIn && !offline.on) {
+      return shareList(listShareBody('playlist', heading, items))
+    }
     const url = kind === 'service' ? playlistWebUrl(id) : null
     try {
       await navigator.clipboard.writeText(url ?? shareText(heading, avail))
