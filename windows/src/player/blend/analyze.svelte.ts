@@ -137,6 +137,11 @@ class BlendAnalysisStore {
     return this.queue.request(ref, priority)
   }
 
+  /** Снять ждущие фоновые анализы этих треков (закрыли сет-билдер). */
+  cancel(refs: Iterable<string>) {
+    this.queue.cancel(refs)
+  }
+
   /** Вечеринка: поднять готовое из базы, остальное — в хвост очереди. */
   async party(refs: string[]): Promise<void> {
     await this.queue.warm(refs)

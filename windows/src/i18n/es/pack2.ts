@@ -53,4 +53,5 @@ export default {
   'Транслитерация': 'Transliteración',
   'Без транслитерации': 'Sin transliteración',
   'Перевод на сервере выключен': 'La traducción está desactivada en el servidor',
+  'В сет берутся первые {max} треков, ещё {count} не вошли': 'El set toma las primeras {max} pistas, {count} más quedan fuera',
 }

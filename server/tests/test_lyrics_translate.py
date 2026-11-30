@@ -66,6 +66,27 @@ def test_translate_cache_limit_and_same(con):
         run(["x" * 400])
 
 
+def test_limit_holds_under_parallel_requests_and_refunds_failures(con, monkeypatch):
+    monkeypatch.setattr(lt, "DAILY_NEW", 2)
+
+    async def broken(messages):
+        raise llm.LlmError("Groq лёг")
+    with pytest.raises(llm.LlmError):
+        asyncio.run(lt.translate(con, "u2", ["boom"], "ru", chat=broken, now=lambda: 1_000_000.0))
+    assert lt.used_today(con, "u2", 1_000_000.0) == 0, "сбой Groq не съедает лимит"
+
+    async def slow(messages):
+        await asyncio.sleep(0)
+        return await fake_chat([])(messages)
+
+    async def burst():
+        return await asyncio.gather(*(lt.translate(con, "u2", [f"line {i}"], "ru", chat=slow, now=lambda: 1_000_000.0)
+                                      for i in range(5)), return_exceptions=True)
+    results = asyncio.run(burst())
+    assert sum(isinstance(r, dict) for r in results) == 2, "одновременные запросы не обходят лимит"
+    assert sum(isinstance(r, lt.TranslateLimit) for r in results) == 3
+
+
 def test_model_chain_skips_removed_models():
     seen = []
 

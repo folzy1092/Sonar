@@ -6,6 +6,8 @@
 """
 from __future__ import annotations
 
+import json
+
 from fastapi import APIRouter, Depends, Request, Response
 
 from .. import llm, lyrics, lyrics_translate
@@ -36,15 +38,22 @@ async def lyrics_misses(request: Request, dev: Device = Depends(device)):
     return {"accepted": lyrics.add_misses(request.app.state.con, items)}
 
 
+TRANSLATE_BODY_MAX = 128 * 1024
+
+
 @router.post("/lyrics/translate")
 async def lyrics_translate_lines(request: Request, dev: Device = Depends(device)):
     """Перевод и транслитерация строк (PACK_2 §3). Ключа Groq нет — 503 `translate_off` (клиент прячет кнопку)."""
     if not llm.key():
         raise ApiError(503, "translate_off", "Перевод на сервере выключен")
-    if int(request.headers.get("content-length") or 0) > 128 * 1024:
-        raise ApiError(413, "too_large", "Слишком большое тело")
+    # тело читаем сами и с пределом: кривой или пропущенный Content-Length не обходит проверку и не роняет 500
+    raw = bytearray()
+    async for chunk in request.stream():
+        raw += chunk
+        if len(raw) > TRANSLATE_BODY_MAX:
+            raise ApiError(413, "too_large", "Слишком большое тело")
     try:
-        body = await request.json()
+        body = json.loads(raw)
     except ValueError:
         raise ApiError(400, "bad_json", "Тело — JSON") from None
     if not isinstance(body, dict):

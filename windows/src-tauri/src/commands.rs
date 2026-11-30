@@ -851,7 +851,9 @@ pub async fn lyrics_translate_server(core: State<'_, Arc<Core>>, db: State<'_, D
     return Ok(v);
   }
   let body = serde_json::json!({ "ref": track_ref, "lang": lang, "lines": lines });
-  let v = crate::account::call(&core, &db.0, reqwest::Method::POST, "lyrics/translate", Some(body), true).await?;
+  // Groq на длинный текст отвечает дольше обычных 15 с — как на iPhone, 45 с
+  let wait = std::time::Duration::from_secs(45);
+  let v = crate::account::call_with(&core, &db.0, reqwest::Method::POST, "lyrics/translate", Some(body), true, wait).await?;
   if v["lines"].as_array().is_some_and(|a| a.len() == lines.len()) {
     let _ = db.0.lock().unwrap().put_lyrics_translation(&track_ref, &lang, &v);
   }
@@ -1414,7 +1416,8 @@ pub async fn wave_portion(core: State<'_, Arc<Core>>, db: State<'_, Db>, req: Wa
 
 /// Кандидаты «Свежего» держатся полчаса: каждая порция не должна заново обходить всех исполнителей.
 const FRESH_TTL: std::time::Duration = std::time::Duration::from_secs(30 * 60);
-type FreshMemo = Option<(std::time::Instant, Vec<(Track, Option<String>)>)>;
+/// (когда, был ли Яндекс, кандидаты): подключили или сняли Яндекс — набор другой, кэш не годится.
+type FreshMemo = Option<(std::time::Instant, bool, Vec<(Track, Option<String>)>)>;
 static FRESH_MEMO: Mutex<FreshMemo> = Mutex::new(None);
 
 /// Новинки для «Свежего» (docs/PACK_2.md §4): исполнители лайков и самые слушаемые (`release_artist_refs`) и соседи
@@ -1422,7 +1425,12 @@ static FRESH_MEMO: Mutex<FreshMemo> = Mutex::new(None);
 /// 30 дней — их треки. Отбор по дате и `plays` — `wave::fresh_pool`; дата неизвестна — не берём.
 async fn fresh_candidates(core: &Arc<Core>, db: &Db, has_ym: bool, played: &std::collections::HashSet<String>, filter: &crate::wave::Filter) -> Vec<Track> {
   let today = crate::wave::today(crate::store::now_ms());
-  let cached = FRESH_MEMO.lock().unwrap_or_else(|e| e.into_inner()).as_ref().filter(|(at, _)| at.elapsed() < FRESH_TTL).map(|(_, v)| v.clone());
+  let cached = FRESH_MEMO
+    .lock()
+    .unwrap_or_else(|e| e.into_inner())
+    .as_ref()
+    .filter(|(at, ym, _)| at.elapsed() < FRESH_TTL && *ym == has_ym)
+    .map(|(_, _, v)| v.clone());
   let all = match cached {
     Some(v) => v,
     None => {
@@ -1459,11 +1467,16 @@ async fn fresh_candidates(core: &Arc<Core>, db: &Db, has_ym: bool, played: &std:
       }))
       .await;
       let v: Vec<(Track, Option<String>)> = lists.into_iter().flatten().collect();
-      *FRESH_MEMO.lock().unwrap_or_else(|e| e.into_inner()) = Some((std::time::Instant::now(), v.clone()));
+      // пустой ответ (моргнула сеть) не держим полчаса
+      if !v.is_empty() {
+        *FRESH_MEMO.lock().unwrap_or_else(|e| e.into_inner()) = Some((std::time::Instant::now(), has_ym, v.clone()));
+      }
       v
     }
   };
-  crate::wave::fresh_pool(all, today, played, filter)
+  // уже выданные в этой сессии — не кандидаты: иначе, когда новинки кончились, порог `FRESH_MIN` всё равно
+  // проходил по выданным, и волна вставала вместо добора незнакомым
+  crate::wave::fresh_pool(all, today, played, filter).into_iter().filter(|t| !filter.exclude.contains(&t.ref_)).collect()
 }
 
 /// Сигнал волне: `dislike` / `undislike` (👎 и отмена), `skip` (ручной пропуск с оценкой < 0),

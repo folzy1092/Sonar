@@ -53,6 +53,12 @@ struct SetBuilderSheet: View {
     }
 
     @ViewBuilder private var content: some View {
+        if store.cut > 0 {
+            Text(t("В сет берутся первые {max} треков, ещё {count} не вошли",
+                   ["max": "\(SetBuilder.maxTracks)", "count": "\(store.cut)"]))
+                .sonarFont(.meta)
+                .foregroundStyle(Theme.textTertiary)
+        }
         if store.analyzing {
             VStack(alignment: .leading, spacing: Sp.s2) {
                 Text(t("Анализирую {done} из {total}", ["done": "\(store.done)", "total": "\(store.total)"]))

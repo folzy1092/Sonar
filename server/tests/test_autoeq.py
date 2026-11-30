@@ -146,6 +146,44 @@ def test_upstream_down_without_index(tmp_path):
         asyncio.run(eq.search("hd"))
 
 
+def test_upstream_down_pauses_retries(tmp_path):
+    net = FakeNet()
+    net.fail = True
+    now = [1_000_000.0]
+    eq = autoeq.AutoEq(tmp_path, fetch=net, clock=lambda: now[0])
+    for _ in range(3):
+        with pytest.raises(autoeq.EqError):
+            asyncio.run(eq.search("hd"))
+    assert net.calls.count(autoeq.INDEX_URL) == 1, "после сбоя GitHub не дёргаем на каждом запросе"
+    now[0] += autoeq.RETRY_S + 1
+    net.fail = False
+    assert asyncio.run(eq.search("hd 650"))
+
+
+def test_parallel_first_requests_fetch_index_once(tmp_path):
+    net = FakeNet()
+    eq = autoeq.AutoEq(tmp_path, fetch=net)
+
+    async def run():
+        await asyncio.gather(*(eq.search("hd 650") for _ in range(5)))
+    asyncio.run(run())
+    assert net.calls.count(autoeq.INDEX_URL) == 1
+
+
+def test_read_limited_reads_whole_body_in_chunks():
+    class Stream:
+        def __init__(self, parts):
+            self.parts = parts
+
+        async def iter_chunked(self, _n):
+            for part in self.parts:
+                yield part
+    parts = [b"x" * 70_000, b"y" * 70_000, b"z" * 10]
+    assert len(asyncio.run(autoeq.read_limited(Stream(parts), 200_000))) == 140_010, "не только первый буфер"
+    with pytest.raises(autoeq.EqError):
+        asyncio.run(autoeq.read_limited(Stream(parts), 100_000))
+
+
 @pytest.fixture
 def client(tmp_path, monkeypatch):
     app = create_app(__import__("sonar.db", fromlist=["connect"]).connect(":memory:"), Settings(data_dir=tmp_path))
@@ -178,6 +216,7 @@ def test_api_upstream_errors(client):
     r = c.get("/api/eq/headphones", params={"q": "hd"})
     assert r.status_code == 503 and r.json()["error"]["code"] == "eq_unavailable"
     net.fail = False
+    c.app.state.autoeq._failed_at = 0.0  # пауза после сбоя (RETRY_S) — проверена отдельно
     sony = c.get("/api/eq/headphones", params={"q": "sony"}).json()["items"][0]
     r = c.get(f"/api/eq/headphones/{sony['id']}")
     assert r.status_code == 502 and r.json()["error"]["code"] == "eq_upstream"

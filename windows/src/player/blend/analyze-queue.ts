@@ -107,6 +107,18 @@ export class AnalyzeQueue {
     this.onChange()
   }
 
+  /** Снять ещё не начатые задачи «в фоне» (`party`) по этим трекам — закрыли сет-билдер: не качать 2000 треков зря.
+   *  Идущие доработают; поднятые до `now` (играет / следующий) остаются. Снятые получают `null`. */
+  cancel(refs: Iterable<string>): void {
+    const drop = new Set(refs)
+    for (let i = this.waiting.length - 1; i >= 0; i--) {
+      const job = this.waiting[i]
+      if (job.priority !== 'party' || !drop.has(job.ref)) continue
+      this.waiting.splice(i, 1)
+      job.resolve(null)
+    }
+  }
+
   /** Хранилище очищено: память тоже. Идущие задачи доработают, но ничего не запишут. */
   reset(): void {
     this.generation++

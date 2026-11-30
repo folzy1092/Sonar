@@ -33,11 +33,13 @@ INDEX_MAX = 4 * 1024 * 1024
 FILE_MAX = 64 * 1024
 FILTERS_MAX = 20
 FETCH_TIMEOUT_S = 15
+# не обновился указатель — столько секунд не трогаем GitHub
+RETRY_S = 600
 FORMS = ("over-ear", "in-ear", "earbud")
 TYPES = {"PK": "PK", "PEQ": "PK", "LSC": "LSC", "LS": "LSC", "HSC": "HSC", "HS": "HSC"}
 
 _LINE = re.compile(r"^- \[(?P<name>.+)\]\(\./(?P<path>.+)\)\s*$")
-_ID = re.compile(r"^[0-9a-f]{12}$")
+_ID = re.compile(r"[0-9a-f]{12}")
 _PREAMP = re.compile(r"^Preamp:\s*(?P<db>[-+]?\d+(?:\.\d+)?)\s*dB", re.I)
 _FILTER = re.compile(
     r"^Filter\s+\d+:\s*(?P<on>ON|OFF)\s+(?P<type>[A-Z]+)\s+Fc\s+(?P<fc>\d+(?:\.\d+)?)\s*Hz"
@@ -140,6 +142,17 @@ def file_url(path: str) -> str:
     return RAW + quote(f"{path}/{name} ParametricEQ.txt")
 
 
+async def read_limited(stream, limit: int) -> bytes:
+    """Тело ответа целиком, но не больше `limit`. `StreamReader.read(n)` отдаёт только то, что уже в буфере
+    (указатель резался до 64 КБ — 799 моделей из 6 тыс.), поэтому читаем кусками до конца."""
+    body = bytearray()
+    async for chunk in stream.iter_chunked(64 * 1024):
+        body += chunk
+        if len(body) > limit:
+            raise EqError("Слишком большой файл")
+    return bytes(body)
+
+
 async def http_fetch(url: str) -> str:
     import aiohttp
     try:
@@ -151,10 +164,7 @@ async def http_fetch(url: str) -> str:
                 if r.status != 200:
                     raise EqError(f"GitHub ответил {r.status}")
                 limit = INDEX_MAX if url == INDEX_URL else FILE_MAX
-                body = await r.content.read(limit + 1)
-                if len(body) > limit:
-                    raise EqError("Слишком большой файл")
-                return body.decode("utf-8", errors="replace")
+                return (await read_limited(r.content, limit)).decode("utf-8", errors="replace")
     except (aiohttp.ClientError, TimeoutError):
         raise EqError("GitHub не ответил") from None
 
@@ -172,6 +182,9 @@ class AutoEq:
         self.built_at = 0.0
         self._refreshing: asyncio.Task | None = None
         self._loaded = False
+        # после неудачного обновления — пауза, а не GitHub на каждом запросе
+        self._failed_at = 0.0
+        self._last_error = "Указатель AutoEq пока не собран"
 
     def _set(self, index: list[dict], at: float) -> None:
         self.index = index
@@ -183,7 +196,7 @@ class AutoEq:
         try:
             data = json.loads((self.dir / "index.json").read_text("utf-8"))
             if isinstance(data, dict) and isinstance(data.get("items"), list):
-                self._set([h for h in data["items"] if isinstance(h, dict) and _ID.match(str(h.get("id", "")))],
+                self._set([h for h in data["items"] if isinstance(h, dict) and _ID.fullmatch(str(h.get("id", "")))],
                           float(data.get("at") or 0))
         except (OSError, ValueError):
             pass
@@ -206,23 +219,27 @@ class AutoEq:
         try:
             await self.refresh()
         except EqError as err:
+            self._failed_at = self.clock()
+            self._last_error = str(err)
             log.warning("AutoEq: указатель не обновился — %s", err)
 
     async def ensure_index(self) -> None:
-        """Указателя нет — дождаться (первый запрос); устарел на сутки — обновить фоном, отвечать старым."""
+        """Указателя нет — дождаться (первый запрос); устарел на сутки — обновить фоном, отвечать старым.
+        Обновление одно на всех (одновременные запросы ждут ту же задачу); не вышло — `RETRY_S` не пробуем снова."""
         if not self._loaded:
             self._load_disk()
-        stale = self.clock() - self.built_at > REFRESH_S
-        if self._refreshing is None or self._refreshing.done():
+        now = self.clock()
+        stale = now - self.built_at > REFRESH_S
+        cooling = now - self._failed_at < RETRY_S
+        running = self._refreshing is not None and not self._refreshing.done()
+        if not running and (not self.index or stale) and not cooling:
+            self._refreshing = asyncio.create_task(self._refresh_quietly())
+            running = True
+        if not self.index:
+            if running:
+                await asyncio.shield(self._refreshing)
             if not self.index:
-                await self.refresh()
-                return
-            if stale:
-                self._refreshing = asyncio.create_task(self._refresh_quietly())
-        elif not self.index:
-            await asyncio.shield(self._refreshing)
-            if not self.index:
-                raise EqError("Указатель AutoEq пока не собран")
+                raise EqError(self._last_error)
 
     async def search(self, q: str) -> list[dict]:
         await self.ensure_index()
@@ -230,7 +247,7 @@ class AutoEq:
 
     async def profile(self, hid: str) -> dict | None:
         """Коррекция модели: из кэша на диске или с GitHub. Неизвестный id — None."""
-        if not _ID.match(hid):
+        if not _ID.fullmatch(hid):
             return None
         await self.ensure_index()
         h = self.by_id.get(hid)

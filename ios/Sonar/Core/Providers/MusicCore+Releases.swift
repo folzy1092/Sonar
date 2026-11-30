@@ -21,7 +21,8 @@ extension MusicCore {
         let withYandex = hasYandex
         let refs = Array(artists.filter { withYandex || $0.hasPrefix("sca:") }.prefix(Self.releaseArtistLimit))
         let today = WaveMath.today(Date())
-        let lists = await concurrentMap(refs) { ref in await self.freshTracks(of: ref, today: today) }
+        // по артисту — до двух запросов; разом не больше 6, как на Главной (у сервисов лимиты)
+        let lists = await concurrentMap(refs, limit: 6) { ref in await self.freshTracks(of: ref, today: today) }
         return lists.compactMap { $0 }.flatMap { $0 }
     }
 
