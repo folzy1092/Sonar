@@ -8,6 +8,7 @@ import Foundation
 /// - `sonar://track/<ref>` — уведомление «Новинки» (трек из ленты, `ReleaseNotifier`) или «Открыть в Sonar» на
 ///   странице трека сайта (`try-sonar.ru/t/#…`): трек находится по ref и играет;
 /// - `sonar://user/<username>` — профиль слушателя («Добавить в друзья» с сайта, этап 4);
+/// - `sonar://playlist/<код>` — «Открыть в Sonar» на странице плейлиста или альбома сайта (`try-sonar.ru/p/<код>`);
 /// - `sonar://room/<id>` — приглашение в комнату из сообщений (docs/ROOMS.md); до сервера только узнаём.
 enum DeepLink: Equatable {
     case track(String)
@@ -15,6 +16,7 @@ enum DeepLink: Equatable {
     case auth(String)
     case user(String)
     case room(String)
+    case playlist(String)
     case play(PlayTarget)
     case remotePair(RemotePairLink)
 
@@ -28,6 +30,9 @@ enum DeepLink: Equatable {
         case "auth": self = .auth(value)
         case "user": self = .user(value)
         case "room": self = .room(value)
+        case "playlist":
+            guard ShareLinkCodec.validCode(value) else { return nil }
+            self = .playlist(value)
         case "remote":
             guard let link = RemotePairLink(url) else { return nil }
             self = .remotePair(link)
@@ -67,6 +72,8 @@ enum DeepLink: Equatable {
         case let .user(name):
             guard FriendsCore.validNick(name) else { return }
             router.push(.user(username: FriendsCore.cleanNick(name)), on: chrome.tab, chrome: chrome)
+        case let .playlist(code):
+            router.push(.sharedList(code: code), on: chrome.tab, chrome: chrome)
         default:
             break
         }

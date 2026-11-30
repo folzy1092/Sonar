@@ -1,3 +1,8 @@
+<script lang="ts" module>
+  // последний открытый из поиска код ссылки на плейлист — живёт дольше страницы поиска
+  let openedListCode: string | null = null
+</script>
+
 <script lang="ts">
   import type { Snippet } from 'svelte'
   import Shelf from '../components/Shelf.svelte'
@@ -13,6 +18,7 @@
   import { settingsPanel } from './settings-section.svelte'
   import { api, errorText, looksLikeLink, rawError, type SearchMore, type Track } from '../lib/api'
   import SearchLink from './SearchLink.svelte'
+  import { listShareCode } from '../lib/list-share'
   import { player } from '../player/player.svelte'
   import { playStation } from '../player/autoplay.svelte'
   import { settings } from '../lib/settings.svelte'
@@ -54,7 +60,18 @@
 
   /** Вставили ссылку — вместо поиска карточка того, что за ней (SearchLink). */
   // в офлайне ссылку не открыть — ищем её текст среди своего, как обычный запрос
-  const link = $derived(!offline.on && looksLikeLink(search.query) ? search.query.trim() : null)
+  // ссылка Sonar на плейлист / альбом — сразу на его страницу (один раз на код: «Назад» сюда не уводит снова)
+  const listCode = $derived(listShareCode(search.query))
+  $effect(() => {
+    if (!listCode) {
+      openedListCode = null
+      return
+    }
+    if (listCode === openedListCode) return
+    openedListCode = listCode
+    router.go('shared', listCode)
+  })
+  const link = $derived(!offline.on && !listCode && looksLikeLink(search.query) ? search.query.trim() : null)
 
   // Поиск с задержкой 350 мс после ввода; устаревшие ответы отбрасываются.
   $effect(() => {

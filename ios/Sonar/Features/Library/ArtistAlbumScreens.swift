@@ -5,7 +5,7 @@ import UIKit
 /// заголовок, подпись и один ряд: «▶ Слушать / ⏸ Пауза», ⤮, «В медиатеку» (папка; у исполнителя — капсула
 /// «＋ Подписаться» / «✓ Вы подписаны», PACK_1 §1) и «Поделиться» — всё по 48 (просьба владельца 2026-11-30).
 /// Исполнитель (IOS_COMPACT Э6) — аватар **квадратный** 200, как у сервиса, имя `display`.
-private struct PageHeader: View {
+struct PageHeader: View {
     let cover: String?
     /// Шапка исполнителя (аватар, подписка в ряду кнопок).
     var avatar = false
@@ -20,6 +20,9 @@ private struct PageHeader: View {
     var saveLabel = ""
     var onSave: (@MainActor () -> Void)?
     var shareURL: URL?
+    /// «Поделиться» ссылкой `/p/<код>` (`playlist` · `album`, PACK_2 §7); nil — прежний `ShareLink(shareURL)`.
+    var listKind: String?
+    var listArtist: String?
     @Environment(PlaybackEngine.self) private var engine
     @Environment(OfflineMode.self) private var offline
     @Environment(Router.self) private var router
@@ -127,7 +130,10 @@ private struct PageHeader: View {
                     }
                 }
                 // у исполнителя ряд и так полон (капсула подписки) — «Поделиться» в «⋯» сверху
-                if !avatar, let shareURL {
+                if !avatar, let listKind, !tracks.isEmpty {
+                    ListShareButton(kind: listKind, name: title, tracks: tracks, artist: listArtist, cover: cover,
+                                    fallback: shareURL?.absoluteString, size: Ctl.l)
+                } else if !avatar, let shareURL {
                     ShareLink(item: shareURL) {
                         SonarIcon(.share, size: 22)
                             .foregroundStyle(Theme.text)
@@ -555,7 +561,9 @@ struct AlbumScreen: View {
                         let now = collections.toggleSave(album)
                         router.say(now ? t("Альбом в медиатеке") : t("Альбом убран из медиатеки"))
                     },
-                    shareURL: page?.album.url.flatMap(URL.init(string:))
+                    shareURL: page?.album.url.flatMap(URL.init(string:)),
+                    listKind: "album",
+                    listArtist: page?.album.artist
                 )
                 if let page {
                     LazyVStack(spacing: 4) {

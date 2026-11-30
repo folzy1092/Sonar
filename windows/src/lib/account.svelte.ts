@@ -257,6 +257,11 @@ class Account {
     // отозванная сессия или бан — guard выводит из аккаунта; ссылка всё равно уходит длинной (shareLinkShort)
     return call<{ code: string }>('account_share', { body }).catch(this.guard).then((r) => r.code)
   }
+
+  /** Снимок плейлиста или альбома по коду ссылки `/p/<код>` — без входа тоже. */
+  sharedList(code: string) {
+    return call<unknown>('account_share_get', { code })
+  }
 }
 
 export const account = new Account()

@@ -204,17 +204,45 @@ pub(crate) async fn call_with(
   auth: bool,
   timeout: Duration,
 ) -> Res<Value> {
-  crate::offline::guard()?;
+  request(core, db, method, path, body, auth, timeout).await.map_err(CallError::into_front)
+}
+
+/// Ошибка запроса: ответ сервера с кодом — или сеть, офлайн, кривой ответ (уже текстом для фронта).
+pub(crate) enum CallError {
+  Api(ApiError),
+  Other(String),
+}
+
+impl CallError {
+  pub(crate) fn into_front(self) -> String {
+    match self {
+      CallError::Api(e) => e.to_front(),
+      CallError::Other(s) => s,
+    }
+  }
+}
+
+/// То же, что [`call_with`], но ошибку сервера отдаёт целиком — когда фронту нужен код, а не текст.
+pub(crate) async fn request(
+  core: &Core,
+  db: &Mutex<Store>,
+  method: reqwest::Method,
+  path: &str,
+  body: Option<Value>,
+  auth: bool,
+  timeout: Duration,
+) -> Result<Value, CallError> {
+  crate::offline::guard().map_err(CallError::Other)?;
   let url = format!("{}/{}", base(db), path.trim_start_matches('/'));
   let mut req = core.http().request(method, &url).timeout(timeout);
   if auth {
-    let Some(tok) = token() else { return Err("signed_out".into()) };
+    let Some(tok) = token() else { return Err(CallError::Other("signed_out".into())) };
     req = req.bearer_auth(tok);
   }
   if let Some(b) = body {
     req = req.json(&b);
   }
-  let r = req.send().await.map_err(|_| "Нет связи с сервером Sonar".to_string())?;
+  let r = req.send().await.map_err(|_| CallError::Other("Нет связи с сервером Sonar".into()))?;
   let status = r.status().as_u16();
   let text = r.text().await.unwrap_or_default();
   if !(200..300).contains(&status) {
@@ -222,12 +250,12 @@ pub(crate) async fn call_with(
     if auth && (e.status == 401 || e.is_banned()) {
       forget(); // сессию отозвали или аккаунт заблокирован — локально тоже выходим (при бане токен сервер хранит, но не пускает)
     }
-    return Err(e.to_front());
+    return Err(CallError::Api(e));
   }
   if text.is_empty() {
     return Ok(Value::Null);
   }
-  serde_json::from_str(&text).map_err(|_| "Сервер Sonar ответил не JSON".to_string())
+  serde_json::from_str(&text).map_err(|_| CallError::Other("Сервер Sonar ответил не JSON".into()))
 }
 
 #[derive(Serialize)]
@@ -359,6 +387,19 @@ pub async fn account_api(
 #[tauri::command]
 pub async fn account_share(core: State<'_, std::sync::Arc<Core>>, db: State<'_, Db>, body: Value) -> Res<Value> {
   call(&core, &db.0, reqwest::Method::POST, "share", Some(body), true).await
+}
+
+/// Снимок плейлиста или альбома по коду ссылки `/p/<код>` (docs/PACK_2.md §7): открыть можно и без входа.
+#[tauri::command]
+pub async fn account_share_get(core: State<'_, std::sync::Arc<Core>>, db: State<'_, Db>, code: String) -> Res<Value> {
+  if code.len() != 7 || !code.bytes().all(|b| b.is_ascii_alphanumeric()) {
+    return Err("bad_code".into());
+  }
+  // «нет такой ссылки» фронт узнаёт по коду, а не по тексту ошибки
+  match request(&core, &db.0, reqwest::Method::GET, &format!("share/p/{code}"), None, false, TIMEOUT).await {
+    Err(CallError::Api(e)) if e.status == 404 => Err("not_found".into()),
+    other => other.map_err(CallError::into_front),
+  }
 }
 
 #[tauri::command]

@@ -15,6 +15,7 @@
   import { tracksText } from '../lib/format'
   import { library } from '../lib/library.svelte'
   import { openImport } from '../lib/import.svelte'
+  import { listShareCode } from '../lib/list-share'
   import { smartLists } from '../lib/smart-lists.svelte'
   import { blankRules } from '../lib/smart'
   import { openRef, router } from '../app/router.svelte'
@@ -69,7 +70,8 @@
   /** Всплывашка «Перенести по ссылке» (этап 5): любая ссылка на плейлист или альбом → экран импорта. */
   let linking = $state(false)
   let linkText = $state('')
-  const linkOk = $derived(looksLikeLink(linkText))
+  // ссылка сервиса или Sonar на плейлист / альбом (`/p/<код>`, `sonar://playlist/<код>`)
+  const linkOk = $derived(looksLikeLink(linkText) || listShareCode(linkText) !== null)
   /** Файлы из «Папок с музыкой» (Система → Хранилище): сколько и первые обложки для плитки. */
   let localCount = $state(0)
   let localCovers = $state<string[]>([])
@@ -295,7 +297,9 @@
     const link = linkText.trim()
     linking = false
     linkText = ''
-    openImport(link)
+    const code = listShareCode(link)
+    if (code) router.go('shared', code)
+    else openImport(link)
   }
 
   /** «Умный плейлист» из окна создания: конструктор правил с уже введённым названием. */

@@ -6,6 +6,9 @@ import en from './en'
 import es from './es'
 import pl from './pl'
 import uk from './uk'
+import { pluralIndex } from './plural'
+
+export { pluralIndex }
 
 export const LANGS = ['ru', 'en', 'uk', 'es', 'de', 'pl'] as const
 export type Lang = (typeof LANGS)[number]
@@ -34,8 +37,6 @@ export const DICTS: Record<Exclude<Lang, 'ru'>, Dict> = { en, uk, es, de, pl }
 
 /** Языки, у которых недостающая строка берётся из английского. */
 const EN_FALLBACK: ReadonlySet<Lang> = new Set(['es', 'de', 'pl'])
-/** Языки с двумя формами множественного числа. */
-const TWO_FORMS: ReadonlySet<Lang> = new Set(['en', 'es', 'de'])
 
 const CONTEXT_SEP = '::'
 
@@ -60,26 +61,6 @@ function lookup(lang: Lang, key: string): { text: string; from: Lang } | undefin
 
 export function translate(lang: Lang, key: string, vars?: Record<string, string | number>): string {
   return fill(lookup(lang, key)?.text ?? stripContext(key), vars)
-}
-
-/**
- * Номер формы множественного числа: en / es / de — две формы, ru / uk — три (1 / 2–4 / 5+), pl — три по
- * польскому правилу (1 / 2–4 кроме 12–14 / остальное: 21, 31… — уже «5+»).
- */
-export function pluralIndex(lang: Lang, n: number): number {
-  const abs = Math.abs(n)
-  if (TWO_FORMS.has(lang)) return abs === 1 ? 0 : 1
-  if (lang === 'pl') {
-    if (abs === 1) return 0
-    const d = abs % 10
-    const h = abs % 100
-    return d >= 2 && d <= 4 && (h < 12 || h > 14) ? 1 : 2
-  }
-  const mod10 = abs % 10
-  const mod100 = abs % 100
-  if (mod10 === 1 && mod100 !== 11) return 0
-  if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) return 1
-  return 2
 }
 
 /** `tn(lang, n, 'трек|трека|треков')` — ключ из русских форм через «|», `{n}` подставляется. */

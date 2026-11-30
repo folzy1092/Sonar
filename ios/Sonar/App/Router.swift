@@ -20,6 +20,8 @@ enum Route: Hashable {
     /// «Друзья» (этап 4) и профиль другого слушателя по @нику.
     case friends
     case user(username: String)
+    /// Плейлист или альбом по ссылке `/p/<код>` (docs/PACK_2.md §7): предпросмотр и «Сохранить к себе».
+    case sharedList(code: String)
 }
 
 /// Подборки Главной (`HomeFeed`).

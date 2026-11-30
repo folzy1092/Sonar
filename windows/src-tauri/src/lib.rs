@@ -263,6 +263,7 @@ pub fn run() {
       account::account_link_info,
       account::account_link_decide,
       account::account_share,
+      account::account_share_get,
       account::eq_headphones,
       account::eq_headphone,
       blend::blend_source,

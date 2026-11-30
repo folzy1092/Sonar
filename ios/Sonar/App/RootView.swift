@@ -247,6 +247,7 @@ struct RouteScreen: View {
         case let .homeMix(mix): PlaylistScreen(source: .mix(mix))
         case .friends: FriendsScreen()
         case let .user(username): UserProfileScreen(username: username)
+        case let .sharedList(code): SharedListScreen(code: code)
         }
     }
 }

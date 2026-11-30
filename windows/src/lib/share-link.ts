@@ -68,7 +68,8 @@ export function validCover(url: unknown): url is string {
   }
 }
 
-const clip = (s: string) => {
+/** Пробелы схлопнуты; длиннее 160 — обрезаем с «…» (так же сервер `shares._clip`). */
+export const clip = (s: string) => {
   const one = s.replace(/\s+/g, ' ').trim()
   return one.length > TEXT_MAX ? `${one.slice(0, TEXT_MAX - 1)}…` : one
 }

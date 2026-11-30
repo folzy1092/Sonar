@@ -30,4 +30,63 @@ enum ShareLinkClient {
             return first
         }
     }
+
+    /// Плейлист или альбом (docs/PACK_2.md §7): у списка длинной ссылки нет, поэтому ошибку показываем, а не прячем.
+    enum ListFailure: Error, Equatable {
+        case offline, signedOut, timeout
+        case server(String)
+    }
+
+    static let listTimeout: Duration = .seconds(8)
+
+    /// Код снимка `POST /api/share` (`ListShare.body`).
+    @MainActor
+    static func listCode(body: JSONValue) async -> Result<String, ListFailure> {
+        let account = AccountStore.shared
+        if OfflineFlag.isOn { return .failure(.offline) }
+        guard let base = account.apiBaseURL, let token = account.sessionToken else { return .failure(.signedOut) }
+        let client = APIClient(base: base, token: token)
+        return await withTaskGroup(of: Result<String, ListFailure>?.self) { group in
+            group.addTask {
+                do {
+                    let answer = try await client.send("POST", "share", body: body, as: Answer.self)
+                    return ShareLinkCodec.validCode(answer.code) ? .success(answer.code) : .failure(.server("bad_code"))
+                } catch let e as APIError {
+                    return .failure(e.isUnauthorized ? .signedOut : .server(e.message))
+                } catch {
+                    return .failure(.server(error.localizedDescription))
+                }
+            }
+            group.addTask {
+                try? await Task.sleep(for: ShareLinkClient.listTimeout)
+                return nil
+            }
+            let first = await group.next() ?? nil
+            group.cancelAll()
+            return first ?? .failure(.timeout)
+        }
+    }
+
+    /// Чем кончилось открытие `/p/<код>`: снимок, такого кода нет или сервер не ответил.
+    enum Opened: Equatable {
+        case ready(ListShare.Snapshot)
+        case missing, offline, failed
+    }
+
+    /// Снимок `GET /api/share/p/<код>` — без входа, страница публичная.
+    @MainActor
+    static func openList(code: String) async -> Opened {
+        if OfflineFlag.isOn { return .offline }
+        guard ShareLinkCodec.validCode(code) else { return .missing }
+        guard let base = AccountStore.shared.apiBaseURL else { return .failed }
+        let client = APIClient(base: base, token: AccountStore.shared.sessionToken)
+        do {
+            let raw = try await client.send("GET", "share/p/\(code)", as: JSONValue.self)
+            return ListShare.snapshot(raw).map(Opened.ready) ?? .failed
+        } catch let e as APIError where e.status == 404 {
+            return .missing
+        } catch {
+            return .failed
+        }
+    }
 }

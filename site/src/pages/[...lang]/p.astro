@@ -1,0 +1,248 @@
+---
+// /p/<код> — плейлист или альбом, которым поделились из Sonar (docs/PACK_2.md §7). Снимок отдаёт сервер
+// (`GET /api/share/p/<код>`), Open Graph в эту же страницу вписывает он же (`web.py` `_list_page`). Живая часть —
+// scripts/list.ts: шапка с коллажем и строки треков, каждая — ссылка на страницу трека.
+import Icon from '../../components/Icon.astro'
+import { href, langParam, langPaths, useT } from '../../i18n'
+import Base from '../../layouts/Base.astro'
+
+export const getStaticPaths = langPaths
+
+const lang = langParam(Astro.params.lang)
+const { t } = useT(lang)
+
+const strings = {
+  lang,
+  eyebrow: { playlist: t('Плейлист в Sonar'), album: t('Альбом в Sonar') },
+  by: { playlist: t('{nick} делится плейлистом'), album: t('{nick} делится альбомом') },
+  tracksForms: t('трек|трека|треков'),
+  partial: t('здесь первые {n}'),
+}
+---
+
+<Base
+  lang={lang}
+  path="/p"
+  title={t('Плейлист в Sonar')}
+  description={t('Плейлист или альбом, которым с тобой поделились в Sonar: все треки, у каждого — плеер, текст и ссылки на сервисы.')}
+  noindex
+>
+  <div class="backdrop" aria-hidden="true"><img data-backdrop alt="" decoding="async" referrerpolicy="no-referrer" hidden /></div>
+  <div class="wrap list" data-list>
+    <script type="application/json" data-list-strings set:html={JSON.stringify(strings)} />
+
+    <section class="bad card" data-bad hidden>
+      <Icon name="mc:link-3-line" size={28} />
+      <h1 class="bad__title">{t('Плейлист не открылся')}</h1>
+      <p class="muted">{t('Ссылку обрезали при копировании или её больше нет. Попроси прислать её ещё раз.')}</p>
+      <a class="btn" href={href(lang, '/')}>{t('На главную')}</a>
+    </section>
+
+    <noscript>
+      <p class="card bad">{t('Страница плейлиста работает с включённым JavaScript.')}</p>
+    </noscript>
+
+    <div class="list__body" data-body hidden>
+      <header class="hero" data-reveal>
+        <div class="cover" data-cover-box>
+          <span class="cover__ph" aria-hidden="true"><Icon name="mc:playlist-2-line" size={56} /></span>
+        </div>
+        <div class="meta">
+          <p class="eyebrow" data-eyebrow></p>
+          <h1 class="title" data-title></h1>
+          <p class="artist" data-artist hidden></p>
+          <p class="count muted" data-count></p>
+          <div class="actions">
+            <a class="btn btn--primary btn--big" data-open hidden>{t('Открыть в Sonar')}</a>
+            <a class="btn btn--big" href={href(lang, '/download')}>
+              <Icon name="mc:download-2-line" size={20} />
+              <span>{t('Скачать')}</span>
+            </a>
+          </div>
+        </div>
+      </header>
+
+      <section class="tracks card" data-reveal aria-labelledby="tracks-h">
+        <h2 class="sec-title" id="tracks-h">{t('Треки')}</h2>
+        <ol class="rows" data-rows></ol>
+        <p class="fine muted">{t('Нажми на трек — откроется его страница: плеер, текст и ссылки на сервисы.')}</p>
+      </section>
+
+      <p class="by" data-by hidden><span class="by__av" data-by-av aria-hidden="true"></span><span data-by-text></span></p>
+
+      <section class="app card" data-reveal>
+        <div class="app__text">
+          <h2 class="sec-title">{t('Слушай в Sonar')}</h2>
+          <p class="muted">{t('SoundCloud, Яндекс Музыка и другие сервисы в одном плеере: свои лайки, смешанные плейлисты и скачивание.')}</p>
+        </div>
+        <div class="app__btns">
+          <a class="btn" href={href(lang, '/download')}>{t('Скачать Sonar')}</a>
+        </div>
+      </section>
+    </div>
+  </div>
+</Base>
+
+<script>
+  import { initListPage } from '../../scripts/list'
+  initListPage()
+</script>
+
+<style>
+  .backdrop {
+    position: absolute;
+    inset: 0 0 auto;
+    height: min(560px, 80vh);
+    overflow: hidden;
+    pointer-events: none;
+    z-index: 0;
+    mask-image: linear-gradient(#000 30%, transparent);
+  }
+  .backdrop img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    filter: blur(64px) saturate(1.3);
+    transform: scale(1.3);
+    opacity: 0;
+    transition: opacity 900ms var(--ease);
+  }
+  .backdrop img.is-loaded { opacity: 0.45; }
+  .list {
+    position: relative;
+    z-index: 1;
+    max-width: calc(820px + var(--gutter) * 2);
+    padding-block: clamp(28px, 6vw, 64px) clamp(56px, 9vw, 112px);
+  }
+  .list__body { display: grid; gap: 20px; }
+  .bad { display: grid; justify-items: start; gap: 14px; padding: clamp(24px, 4vw, 40px); }
+  .bad__title { font-size: clamp(28px, 4vw, 40px); }
+
+  .hero { display: grid; grid-template-columns: minmax(120px, 240px) 1fr; gap: clamp(18px, 4vw, 36px); align-items: end; }
+  .cover {
+    position: relative;
+    aspect-ratio: 1;
+    border-radius: var(--r-xl);
+    overflow: hidden;
+    background: var(--surface-1);
+    border: 1px solid var(--border);
+    display: grid;
+    place-items: center;
+  }
+  .cover__ph { grid-area: 1 / 1; color: var(--text-3); }
+  .cover :global(.cover__img) {
+    grid-area: 1 / 1;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    opacity: 0;
+    transform: scale(1.03);
+    transition: opacity 500ms var(--ease), transform 700ms var(--ease);
+  }
+  .cover :global(.cover__img.is-loaded) { opacity: 1; transform: none; }
+  /* коллаж из четырёх обложек треков */
+  .cover.is-grid { grid-template: 1fr 1fr / 1fr 1fr; place-items: stretch; }
+  .cover.is-grid .cover__ph { grid-area: 1 / 1 / 3 / 3; place-self: center; }
+  .cover.is-grid :global(.cover__img) { grid-area: auto; }
+  .meta { display: grid; gap: 6px; min-width: 0; }
+  .eyebrow { color: var(--text-3); font-size: 14px; }
+  .title { font-size: clamp(28px, 5vw, 52px); line-height: 1.05; overflow-wrap: anywhere; }
+  .artist { font-size: clamp(17px, 2vw, 21px); color: var(--text-2); overflow-wrap: anywhere; }
+  .count { font-variant-numeric: tabular-nums; }
+  .actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 12px; }
+  .btn--big { min-height: 48px; padding-inline: 22px; font-size: 16px; gap: 8px; }
+
+  .fine { font-size: 13px; margin: 0; }
+  .card { padding: clamp(18px, 3vw, 26px); }
+  .sec-title { font-size: clamp(20px, 2.4vw, 26px); }
+  .tracks { display: grid; gap: 12px; }
+  .rows { list-style: none; margin: 0 -10px; padding: 0; display: grid; }
+  .rows :global(li) { animation: row-in 420ms var(--ease) both; animation-delay: calc(var(--i, 0) * 30ms); }
+  .rows :global(li.is-late) { animation: none; }
+  @keyframes row-in { from { opacity: 0; transform: translateY(6px); } }
+  .rows :global(.row) {
+    display: grid;
+    grid-template-columns: 3ch 44px minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 12px;
+    padding: 8px 10px;
+    border-radius: var(--r-md);
+    color: var(--text);
+    text-decoration: none;
+    transition: background-color var(--t) var(--ease), transform var(--t-fast) var(--ease);
+  }
+  .rows :global(.row:hover) { background: var(--surface-1); }
+  .rows :global(.row:active) { transform: scale(0.99); }
+  .rows :global(.row__num) { color: var(--text-3); font-size: 14px; text-align: right; font-variant-numeric: tabular-nums; }
+  .rows :global(.row__art) {
+    width: 44px;
+    height: 44px;
+    border-radius: 8px;
+    overflow: hidden;
+    background: var(--surface-1);
+    border: 1px solid var(--border);
+  }
+  .rows :global(.row__img) {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    opacity: 0;
+    transition: opacity 400ms var(--ease);
+  }
+  .rows :global(.row__img.is-loaded) { opacity: 1; }
+  .rows :global(.row__meta) { display: grid; min-width: 0; }
+  .rows :global(.row__title),
+  .rows :global(.row__artist) { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .rows :global(.row__title) { font-weight: 600; }
+  .rows :global(.row__artist) { color: var(--text-2); font-size: 14px; }
+  .rows :global(.row__dur) { color: var(--text-3); font-size: 14px; font-variant-numeric: tabular-nums; }
+
+  .by { display: flex; align-items: center; justify-content: center; gap: 8px; margin: 8px 0 0; color: var(--text-3); font-size: 13px; }
+  .by__av {
+    width: 24px;
+    height: 24px;
+    border-radius: 50%;
+    display: grid;
+    place-items: center;
+    background: var(--surface-2, var(--surface-1));
+    border: 1px solid var(--border);
+    color: var(--text);
+    font-size: 12px;
+    font-weight: 700;
+    text-transform: uppercase;
+  }
+
+  .app { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 18px; }
+  .app__text { display: grid; gap: 6px; max-width: 48ch; }
+  .app__btns { display: flex; flex-wrap: wrap; gap: 10px; }
+
+  @media (max-width: 560px) {
+    .list { padding-bottom: calc(112px + env(safe-area-inset-bottom)); }
+    .hero { grid-template-columns: 1fr; }
+    .cover { max-width: 280px; }
+    .actions {
+      position: fixed;
+      inset: auto 0 0;
+      z-index: 20;
+      margin: 0;
+      padding: 14px var(--gutter) calc(14px + env(safe-area-inset-bottom));
+      flex-wrap: nowrap;
+      background: color-mix(in srgb, var(--bg) 82%, transparent);
+      backdrop-filter: blur(20px) saturate(1.4);
+      border-top: 1px solid var(--border);
+      border-radius: var(--r-xl) var(--r-xl) 0 0;
+      animation: sheet-in 420ms var(--ease) both;
+    }
+    .actions > * { flex: 1; justify-content: center; }
+    .rows :global(.row) { grid-template-columns: 44px minmax(0, 1fr) auto; }
+    .rows :global(.row__num) { display: none; }
+  }
+  @keyframes sheet-in { from { transform: translateY(100%); } }
+  @media (prefers-reduced-motion: reduce) {
+    .actions { animation: none; }
+    .rows :global(li) { animation-name: fade-in; }
+    .rows :global(.row), .cover :global(.cover__img) { transform: none !important; }
+    @keyframes fade-in { from { opacity: 0; } }
+  }
+</style>

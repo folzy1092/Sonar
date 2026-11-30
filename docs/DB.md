@@ -517,6 +517,21 @@ CREATE TABLE shares (
 CREATE INDEX sync_rows_type_key ON sync_rows(type, key);   -- названия треков в админке (track_meta.py)
 ```
 
+## Снимки плейлистов и альбомов (сервер, PACK_2 §7, 2026-11-30)
+
+```sql
+CREATE TABLE list_shares (                     -- страница /p/<код> (list_shares.py)
+  code        TEXT PRIMARY KEY,                -- 7 знаков base62, общий алфавит с shares
+  user_id     TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  snap_key    TEXT NOT NULL,                   -- sha256 нормализованного снимка: тот же снимок — тот же код
+  kind        TEXT NOT NULL,                   -- playlist | album
+  data_json   TEXT NOT NULL,                   -- {kind, name, artist?, cover?, total?, tracks}; by — при выдаче, из users
+  created_at  INTEGER NOT NULL,
+  UNIQUE (user_id, snap_key)
+);
+CREATE INDEX list_shares_user_at ON list_shares(user_id, created_at);   -- лимит 20 новых в сутки
+```
+
 ## Свои тексты и промахи (сервер, PACK_1 §5, 2026-11-29)
 
 ```sql

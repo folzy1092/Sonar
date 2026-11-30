@@ -411,14 +411,7 @@ struct PlaylistScreen: View {
                 .transition(.scale.combined(with: .opacity))
             }
             if !tracks.isEmpty {
-                ShareLink(item: shareText) {
-                    SonarIcon(.share, size: 22)
-                        .foregroundStyle(Theme.text)
-                        .frame(width: 52, height: 52)
-                        .background(Theme.raised.opacity(0.92), in: Circle())
-                }
-                .buttonStyle(PressableStyle(scale: 0.92))
-                .accessibilityLabel(t("Поделиться"))
+                ListShareButton(kind: "playlist", name: exportName, tracks: tracks, fallback: shareText)
             }
         }
     }
@@ -466,8 +459,8 @@ struct PlaylistScreen: View {
         }
     }
 
-    /// «Поделиться»: название и треки строками «Исполнитель — Название» (до 50), пока у плейлистов нет своей
-    /// страницы на сайте (`docs/PACK_2.md` §7).
+    /// «Поделиться» без входа или в офлайне: название и треки строками «Исполнитель — Название» (до 50); со входом —
+    /// ссылка `/p/<код>` (`ListShareButton`, `docs/PACK_2.md` §7).
     private var shareText: String {
         let list = tracks.prefix(50).enumerated().map { "\($0.offset + 1). \($0.element.artist) — \($0.element.title)" }
         let more = tracks.count > 50 ? ["… " + t("и ещё {count}", ["count": "\(tracks.count - 50)"])] : []

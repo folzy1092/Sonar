@@ -1,0 +1,161 @@
+"""Публичные страницы плейлиста и альбома (docs/PACK_2.md §7, API.md «Ссылки»): `try-sonar.ru/p/<код>`.
+
+Снимок, а не живая ссылка: имя, обложка и до 200 треков на момент «Поделиться». Тот же снимок от того же человека —
+тот же код, новых снимков — 20 в сутки на человека. Ник (`by`) ставит сервер из сессии, телу не верим. Треки — только
+сервисов, которые умеет страница трека (`shares.SERVICES`, id по `shares.ID_RE`): локальные файлы и прочее выкидываем.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import secrets
+import sqlite3
+
+from . import shares
+from .db import now_ms
+
+KINDS = ("playlist", "album")
+TRACKS_MAX = 200
+TOTAL_MAX = 100_000
+BODY_MAX = 256 * 1024
+DAILY_NEW = 20
+DAY_MS = 24 * 3600 * 1000
+
+# «N треков» на языках сайта: (одна, несколько, много) — для en/es/de две формы
+_TRACKS = {"ru": ("трек", "трека", "треков"), "uk": ("трек", "треки", "треків"), "pl": ("utwór", "utwory", "utworów"),
+           "en": ("track", "tracks", "tracks"), "es": ("canción", "canciones", "canciones"), "de": ("Titel", "Titel", "Titel")}
+_SLAVIC = ("ru", "uk", "pl")
+
+
+class ListShareLimit(Exception):
+    pass
+
+
+def tracks_word(n: int, lang: str) -> str:
+    one, few, many = _TRACKS.get(lang, _TRACKS["en"])
+    if lang not in _SLAVIC:
+        return f"{n} {one if n == 1 else many}"
+    if lang == "pl":
+        if n == 1:
+            return f"{n} {one}"
+        return f"{n} {few if n % 10 in (2, 3, 4) and n % 100 not in (12, 13, 14) else many}"
+    if n % 10 == 1 and n % 100 != 11:
+        return f"{n} {one}"
+    return f"{n} {few if n % 10 in (2, 3, 4) and n % 100 not in (12, 13, 14) else many}"
+
+
+def _track(raw) -> dict | None:
+    if not isinstance(raw, dict) or not isinstance(raw.get("ref"), str):
+        return None
+    service, _, ident = raw["ref"].partition(":")
+    if service not in shares.SERVICES or not shares.ID_RE[service].fullmatch(ident):
+        return None
+    title = shares._clip(raw.get("title"))
+    if not title:
+        return None
+    out: dict = {"ref": f"{service}:{ident}", "title": title, "artist": shares._clip(raw.get("artist"))}
+    d = raw.get("duration_ms")
+    if isinstance(d, (int, float)) and not isinstance(d, bool) and 0 < d < 6 * 3600 * 1000:
+        out["duration_ms"] = round(d)
+    if shares.valid_cover(raw.get("cover_url")):
+        out["cover_url"] = raw["cover_url"]
+    return out
+
+
+def normalize(raw) -> dict | None:
+    """Чистый снимок или None: вид, имя, хотя бы один годный трек."""
+    if not isinstance(raw, dict) or raw.get("kind") not in KINDS:
+        return None
+    name = shares._clip(raw.get("name"))
+    items = raw.get("tracks") if isinstance(raw.get("tracks"), list) else []
+    tracks, seen = [], set()
+    for t in (_track(x) for x in items[:TRACKS_MAX * 2]):
+        if t and t["ref"] not in seen:  # повтор того же трека выпадает, первый остаётся (как клиенты)
+            seen.add(t["ref"])
+            tracks.append(t)
+    tracks = tracks[:TRACKS_MAX]
+    if not name or not tracks:
+        return None
+    out: dict = {"kind": raw["kind"], "name": name, "tracks": tracks}
+    artist = shares._clip(raw.get("artist"))
+    if artist:
+        out["artist"] = artist
+    if shares.valid_cover(raw.get("cover")):
+        out["cover"] = raw["cover"]
+    total = raw.get("total")
+    # в плейлисте больше 200 — клиент шлёт первые 200 и сколько всего; меньше, чем пришло, не бывает
+    if isinstance(total, int) and not isinstance(total, bool) and len(tracks) < total <= TOTAL_MAX:
+        out["total"] = total
+    return out
+
+
+def _key(d: dict) -> str:
+    return hashlib.sha256(json.dumps(d, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+
+
+def create(con: sqlite3.Connection, user_id: str, raw, now: int | None = None) -> str:
+    """Код снимка: тот же снимок от того же человека — прежний код (в лимит не идёт); новых — `DAILY_NEW` в сутки."""
+    d = normalize(raw)
+    if d is None:
+        raise shares.ShareError("Нечем делиться")
+    now = now or now_ms()
+    key = _key(d)
+    row = con.execute("SELECT code FROM list_shares WHERE user_id = ? AND snap_key = ?", (user_id, key)).fetchone()
+    if row:
+        return row["code"]
+    made = con.execute("SELECT COUNT(*) FROM list_shares WHERE user_id = ? AND created_at > ?",
+                       (user_id, now - DAY_MS)).fetchone()[0]
+    if made >= DAILY_NEW:
+        raise ListShareLimit()
+    data = json.dumps(d, ensure_ascii=False)
+    for _ in range(8):
+        code = "".join(secrets.choice(shares.ALPHABET) for _ in range(shares.CODE_LEN))
+        try:
+            con.execute("INSERT INTO list_shares (code, user_id, snap_key, kind, data_json, created_at) VALUES (?,?,?,?,?,?)",
+                        (code, user_id, key, d["kind"], data, now))
+            return code
+        except sqlite3.IntegrityError:
+            # тот же снимок успел записать параллельный запрос — отдаём его код
+            row = con.execute("SELECT code FROM list_shares WHERE user_id = ? AND snap_key = ?", (user_id, key)).fetchone()
+            if row:
+                return row["code"]
+            continue
+    raise shares.ShareError("Не получилось выдать код, попробуй ещё раз")
+
+
+def get(con: sqlite3.Connection, code: str) -> dict | None:
+    if not shares.CODE_RE.fullmatch(code or ""):
+        return None
+    r = con.execute("SELECT l.data_json, u.username, u.banned FROM list_shares l JOIN users u ON u.id = l.user_id"
+                    " WHERE l.code = ?", (code,)).fetchone()
+    if r is None:
+        return None
+    try:
+        data = json.loads(r["data_json"])
+    except ValueError:
+        return None
+    data.pop("by", None)
+    # забанен — снимок открывается без ника, как короткая ссылка трека
+    if r["username"] and not r["banned"] and shares.BY_RE.fullmatch(r["username"]):
+        data["by"] = r["username"]
+    return data
+
+
+def url(code: str, lang: str = "ru") -> str:
+    return f"{shares.SITE}{'' if lang == 'ru' else '/' + lang}/p/{code}"
+
+
+def og(d: dict, code: str, lang: str) -> dict:
+    """Open Graph снимка: имя (у альбома — «Альбом — Артист»), «N треков · @ник», обложка или обложка первого трека."""
+    title = f"{d['name']} — {d['artist']}" if d.get("artist") else d["name"]
+    parts = [tracks_word(d.get("total") or len(d["tracks"]), lang)]
+    if d.get("by"):
+        parts.append(f"@{d['by']}")
+    cover = shares.big_cover(d.get("cover") or next((t["cover_url"] for t in d["tracks"] if t.get("cover_url")), None))
+    return {"title": title, "description": " · ".join(parts), "url": url(code, lang),
+            "image": cover or f"{shares.SITE}/og/{lang}/playlist.png", "square": bool(cover)}
+
+
+def page(html: str, d: dict, code: str, lang: str) -> str:
+    kind = "music.album" if d["kind"] == "album" else "music.playlist"
+    return shares.inject(html, og(d, code, lang), lang, kind=kind)

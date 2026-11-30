@@ -301,6 +301,17 @@ CREATE TABLE IF NOT EXISTS shares (
   created_at  INTEGER NOT NULL,
   UNIQUE (user_id, track_key)
 );
+-- Снимки плейлистов и альбомов для страницы /p/<код> (list_shares.py, PACK_2 §7): тот же снимок — тот же код.
+CREATE TABLE IF NOT EXISTS list_shares (
+  code        TEXT PRIMARY KEY,
+  user_id     TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  snap_key    TEXT NOT NULL,              -- sha256 нормализованного снимка
+  kind        TEXT NOT NULL,              -- playlist | album
+  data_json   TEXT NOT NULL,
+  created_at  INTEGER NOT NULL,
+  UNIQUE (user_id, snap_key)
+);
+CREATE INDEX IF NOT EXISTS list_shares_user_at ON list_shares(user_id, created_at);
 -- Свои тексты на трек и промахи клиентов (lyrics.py, PACK_1 §5).
 CREATE TABLE IF NOT EXISTS lyrics_overrides (
   ref     TEXT NOT NULL,
