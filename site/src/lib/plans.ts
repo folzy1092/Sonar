@@ -38,6 +38,16 @@ export function price(plan: Plan, period: Period): number {
   return Math.max(ROUND_TO, Math.floor(raw / ROUND_TO) * ROUND_TO)
 }
 
+/** Сколько выходит в месяц при оплате за срок, ₽ — вверх до рубля: не обещаем меньше, чем спишется. */
+export function perMonth(plan: Plan, period: Period): number {
+  return Math.ceil(price(plan, period) / period.months)
+}
+
+/** Самая низкая цена месяца по всем тарифам и срокам — для «от … в месяц при оплате за год». */
+export function lowestMonthly(): number {
+  return Math.min(...PLANS.flatMap((plan) => PERIODS.map((period) => perMonth(plan, period))))
+}
+
 /** Скидка в процентах от помесячной оплаты — по итоговой цене. */
 export function savedPercent(plan: Plan, period: Period): number {
   if (period.months === 1) return 0

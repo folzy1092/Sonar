@@ -7,6 +7,7 @@ import {
   normalizeUsername,
   parsePayQuery,
   payQuery,
+  perMonth,
   price,
   rub,
   savedPercent,
@@ -57,7 +58,7 @@ export function initPay(root: HTMLElement): void {
       const saved = savedPercent(plan, p)
       const priceEl = root.querySelector<HTMLElement>(`[data-period-price="${p.id}"]`)
       if (priceEl) tweenNumber(priceEl, total, rub)
-      setText(root, `[data-period-per="${p.id}"]`, strings.perMonth.replace('{price}', rub(Math.round(total / p.months))))
+      setText(root, `[data-period-per="${p.id}"]`, strings.perMonth.replace('{price}', rub(perMonth(plan, p))))
       const saveEl = root.querySelector<HTMLElement>(`[data-period-save="${p.id}"]`)
       if (saveEl) {
         saveEl.hidden = saved === 0
