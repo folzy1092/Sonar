@@ -34,9 +34,63 @@ export function fallbackSkipPos(pos: number, length: number, repeat: Repeat, ski
   return p === pos ? null : p
 }
 
-export function prevPos(pos: number, length: number, repeat: Repeat): number {
-  if (pos > 0) return pos - 1
-  return repeat === 'all' && length > 0 ? length - 1 : 0
+/** «Назад»: на первой позиции порядка остаёмся на ней (плеер лишь перематывает трек в начало) —
+ *  при любом повторе; на конец очереди (там похожие автоплея) не разворачиваемся. */
+export function prevPos(pos: number, _length: number, _repeat: Repeat): number {
+  return pos > 0 ? pos - 1 : 0
+}
+
+/** Что сохраняем рядом с состоянием плеера: порядок игры (индексы в `queue` сохранённого состояния) и отметки автоплея.
+ *  Позиция и текущий трек берутся из состояния (`queue_index`, `ref`), поэтому настройка пишется только при смене
+ *  порядка или отметок, а не на каждом треке. */
+export interface QueueExtra {
+  order: number[]
+  auto: string[]
+}
+
+export const QUEUE_EXTRA_KEY = 'player.queue_extra'
+
+export const queueExtra = (order: number[], autoRefs: Iterable<string>): QueueExtra => ({ order: [...order], auto: [...autoRefs] })
+
+/**
+ * Сохранённое → порядок, позиция и отметки автоплея для восстановленных `tracks`.
+ * `queue` / `queueIndex` — очередь и индекс текущего из сохранённого состояния; `tracks` — то, что из неё вернулось
+ * (часть могла выпасть: нет в кэше, офлайн). Нет сохранённого порядка или он не сходится (длина, индексы, выпал
+ * текущий) — как раньше: заново `makeOrder`, отметок нет.
+ */
+export function restoreQueue(
+  tracks: { ref: string }[],
+  queue: string[],
+  queueIndex: number | null,
+  shuffle: boolean,
+  extra: Partial<QueueExtra> | null | undefined,
+  rand = Math.random,
+): { order: number[]; pos: number; autoRefs: Set<string> } {
+  // индекс текущего трека в `tracks`: по сохранённому номеру, иначе первый с тем же ref
+  const saved = queueIndex === null ? undefined : queue[queueIndex]
+  const byRef = saved === undefined ? -1 : tracks.findIndex((t) => t.ref === saved)
+  const cur = Math.max(0, byRef)
+  const fallback = { order: makeOrder(tracks.length, cur, shuffle, rand), pos: shuffle ? 0 : cur, autoRefs: new Set<string>() }
+  if (!extra || !Array.isArray(extra.order) || extra.order.length !== queue.length || byRef < 0) return fallback
+  // индекс в `queue` → индекс в `tracks`: треки идут в том же порядке, выпавшие пропускаем
+  const map = new Map<number, number>()
+  let j = 0
+  queue.forEach((ref, i) => {
+    if (tracks[j]?.ref === ref) map.set(i, j++)
+  })
+  if (j !== tracks.length) return fallback
+  const order: number[] = []
+  for (const i of extra.order) {
+    const k = map.get(i)
+    if (k !== undefined) order.push(k) // выпавшие из кэша просто пропадают
+  }
+  if (order.length !== tracks.length || new Set(order).size !== order.length) return fallback
+  const current = map.get(queueIndex!) ?? byRef
+  const pos = order.indexOf(current)
+  if (pos < 0) return fallback
+  const have = new Set(tracks.map((t) => t.ref))
+  const autoRefs = new Set((Array.isArray(extra.auto) ? extra.auto : []).filter((r) => have.has(r)))
+  return { order, pos, autoRefs }
 }
 
 /** Засчитать прослушивание: дослушал хотя бы до min(30 с, половины трека) — SPEC §3.8. */

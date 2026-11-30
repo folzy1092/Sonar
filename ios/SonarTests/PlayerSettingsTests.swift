@@ -110,6 +110,8 @@ final class PlayerSettingsTests: XCTestCase {
         XCTAssertEqual(full.current?.ref, "sc:2")
         XCTAssertNil(full.restored(.none))
         XCTAssertEqual(full.restored(.queue), full)
+        XCTAssertEqual(full.restored(.queue)?.order, [4, 2, 0, 1, 3], "перемешанный порядок сохраняется")
+        XCTAssertEqual(full.restored(.queue)?.autoRefs, ["sc:3"], "отметки автоплея сохраняются")
         let single = full.restored(.track)
         XCTAssertEqual(single?.tracks.map(\.ref), ["sc:2"])
         XCTAssertEqual(single?.order, [0])

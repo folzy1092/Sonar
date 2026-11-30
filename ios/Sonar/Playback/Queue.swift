@@ -37,9 +37,10 @@ enum QueueMath {
         return mode == .off ? nil : 0
     }
 
+    /// «Назад»: на первой позиции остаёмся на ней (трек лишь перематывается в начало) — при любом повторе;
+    /// на конец очереди (там похожие автоплея) не разворачиваемся. Как `prevPos` на ПК.
     static func prevPos(_ pos: Int, length: Int, repeat mode: RepeatMode) -> Int {
-        if pos > 0 { return pos - 1 }
-        return mode == .all && length > 0 ? length - 1 : 0
+        pos > 0 ? pos - 1 : 0
     }
 
     /// Засчитать прослушивание: дослушал хотя бы до min(30 с, половины трека) — SPEC §3.8.

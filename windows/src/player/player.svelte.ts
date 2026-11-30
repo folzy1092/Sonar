@@ -26,7 +26,7 @@ import { playableQueue } from '../lib/local'
 import { offline } from '../lib/offline.svelte'
 import { isLocalRef } from '../lib/services'
 import { Clock } from '../lyrics/core/clock'
-import { countsAsPlay, dropUpcoming, enqueue, enqueueAt, fallbackSkipPos, makeOrder, nextPos, nextRepeat, prevPos } from './queue'
+import { countsAsPlay, dropUpcoming, enqueue, enqueueAt, fallbackSkipPos, makeOrder, nextPos, nextRepeat, prevPos, queueExtra, restoreQueue, QUEUE_EXTRA_KEY, type QueueExtra } from './queue'
 import { toast } from '../lib/toast.svelte'
 import { trackBackfill } from '../lib/track-backfill-run'
 import { mergeMissing } from '../lib/track-backfill'
@@ -503,6 +503,12 @@ class Player {
 
   async prev() {
     if (this.positionMs > 3000) return this.seek(0)
+    // на первой позиции — только в начало трека: без перезагрузки, «пропуска» и разворота на конец
+    if (this.pos <= 0) {
+      this.seek(0)
+      if (this.ended) void this.play() // после конца очереди «назад» снова играет первый трек
+      return
+    }
     this.finishPlay()
     this.pos = prevPos(this.pos, this.order.length, this.repeat)
     await this.load(true)
@@ -997,7 +1003,15 @@ class Player {
     if (!this.current) return
     // длительность плеера — для «сейчас играет», если в кэше трека 0
     void api.savePlayerState(this.state(), this.durationMs).catch(() => {})
+    // порядок и отметки автоплея — локально, отдельной настройкой (на сервер не уходит); пишем, только если изменились
+    const extra = JSON.stringify(queueExtra(this.order, this.autoRefs))
+    if (extra !== this.lastExtra) {
+      this.lastExtra = extra
+      void api.setSetting(QUEUE_EXTRA_KEY, JSON.parse(extra)).catch(() => {})
+    }
   }
+
+  private lastExtra = ''
 
   /** Свежие обложка и длительность (у треков из Dotify их нет) — в очередь; у текущего ещё карточка в
    *  медиа-сессии и состояние на сервер сразу, не дожидаясь следующего сохранения. */
@@ -1043,12 +1057,13 @@ class Player {
   /** Настройки и последнее состояние: тот же трек и позиция, на паузе (`general.restore`). */
   private async restore() {
     try {
-      const [volume, , saved, mode, output] = await Promise.all([
+      const [volume, , saved, mode, output, extra] = await Promise.all([
         api.getSetting<number>('player.volume'),
         tempo.load(),
         api.loadPlayerState(),
         api.getSetting<'none' | 'track' | 'queue'>('general.restore'),
         api.getSetting<string>('audio.output_device'),
+        api.getSetting<QueueExtra>(QUEUE_EXTRA_KEY),
       ])
       if (output) void this.setOutput(output)
       if (typeof volume === 'number') this.volume = volume
@@ -1069,8 +1084,11 @@ class Player {
       this.context = state.context
       this.repeat = state.repeat
       this.shuffle = state.shuffle
-      this.order = makeOrder(tracks.length, index, state.shuffle)
-      this.pos = state.shuffle ? 0 : index
+      const q = restoreQueue(tracks, state.queue, state.queue_index, state.shuffle, mode === 'track' ? null : extra)
+      this.order = q.order
+      this.pos = q.pos
+      this.autoRefs = q.autoRefs
+      this.lastExtra = JSON.stringify(queueExtra(this.order, this.autoRefs))
       this.durationMs = tracks[index].duration_ms
       this.place(found >= 0 ? state.position_ms : 0)
       this.updateMedia()

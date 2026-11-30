@@ -206,7 +206,8 @@ final class QueueTests: XCTestCase {
     func testPrevPos() {
         XCTAssertEqual(QueueMath.prevPos(2, length: 3, repeat: .off), 1)
         XCTAssertEqual(QueueMath.prevPos(0, length: 3, repeat: .off), 0)
-        XCTAssertEqual(QueueMath.prevPos(0, length: 3, repeat: .all), 2)
+        XCTAssertEqual(QueueMath.prevPos(0, length: 3, repeat: .all), 0, "на первой позиции не разворачиваемся на конец")
+        XCTAssertEqual(QueueMath.prevPos(0, length: 3, repeat: .one), 0)
     }
 
     func testCountsAsPlayAndEnqueue() {
