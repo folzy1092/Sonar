@@ -130,8 +130,25 @@ final class ReleaseNotifier {
 
     // MARK: - Внутри
 
-    /// Исполнители, как ПК `release_artist_refs`: сначала сохранённые в Медиатеку, потом артисты Любимых.
+    /// Исполнители, как ПК `release_artist_refs_for` (TASTE_AUTO §2.5): подписки + артисты оттенков с долей ≥ 2 % +
+    /// «Чаще»; «Реже» и «Никогда» — никогда. Так артист с одним случайным лайком не зовёт каждый день.
     private static func artistRefs() -> [String] {
+        let prefs = SettingsStore.shared.artistPrefs
+        let log = PlayLog.shared
+        let src = TasteSources.build(rows: log.rows, tracks: log.tracks, liked: LibraryStore.shared.liked,
+                                     signals: PlayHistory.shared.signals, now: Date())
+        let view = TasteShades.view(src.artists, src.edges, prefs: prefs)
+        if view.total >= TasteShades.minPlays {
+            let allow = TasteShades.releaseKeys(view, prefs: prefs, follows: [])
+            let block = Set(prefs.filter { $0.value.level == .less || $0.value.level == .never }.keys)
+            var counts: [String: Int] = [:]
+            for row in log.rows { counts[row.ref, default: 0] += 1 }
+            let heard = log.tracks.values.sorted { (counts[$0.ref] ?? 0) > (counts[$1.ref] ?? 0) }
+            return TasteShades.releaseRefs(saved: PlaylistStore.shared.artists.map { ($0.artist.ref, $0.artist.name) },
+                                           tracks: heard + LibraryStore.shared.liked, allow: allow, block: block,
+                                           limit: MusicCore.releaseArtistLimit)
+        }
+        // истории почти нет — как раньше: сохранённые и артисты Любимых
         var refs = PlaylistStore.shared.artists.map(\.artist.ref)
         let fromLiked = WaveMath.favoriteArtistRefs(liked: LibraryStore.shared.liked, recent: [],
                                                     limit: MusicCore.releaseArtistLimit)

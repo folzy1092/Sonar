@@ -389,6 +389,7 @@ pub fn run() {
       commands::recent_tracks,
       commands::home_releases,
       commands::release_feed,
+      commands::taste_sources,
       commands::daypart_mix,
       commands::stats,
       commands::recap,

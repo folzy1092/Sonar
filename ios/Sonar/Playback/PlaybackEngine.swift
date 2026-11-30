@@ -1219,8 +1219,16 @@ final class PlaybackEngine {
         let chosen = level == ArtistPrefs.level(prefs, name: name) ? nil : level
         settings.setArtistPrefs(ArtistPrefs.with(prefs, name: name, level: chosen))
         guard chosen == .never else { return }
-        let key = ArtistPrefs.key(name)
-        let hit = { (track: Track) in (self.isWave || self.autoRefs.contains(track.ref)) && track.artistKeys.contains(key) }
+        dropArtists([ArtistPrefs.key(name)])
+    }
+
+    /// Убрать из «Далее» треки этих артистов, поставленные волной или «Авто похожими»; играет такой — следующий.
+    /// «Никогда» в меню трека и «Нет» на оттенке «Вкуса» (TASTE_AUTO). Ключи — `ArtistPrefs.key`.
+    func dropArtists(_ keys: Set<String>) {
+        guard !keys.isEmpty else { return }
+        let hit = { (track: Track) in
+            (self.isWave || self.autoRefs.contains(track.ref)) && track.artistKeys.contains { keys.contains($0) }
+        }
         guard order.indices.contains(pos) else { return }
         let upcoming = order[(pos + 1)...].filter { hit(tracks[$0]) }
         if !upcoming.isEmpty {

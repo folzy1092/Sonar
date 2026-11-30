@@ -16,6 +16,9 @@
   iPhone `LookModel.usernameValid` и `ShareLinkCodec.validBy`.
 - iPhone: журнал закрывает секреты (`LogMask` в `LogRing.swift`, порт `crashlog::mask`), отчёт о Яндексе в статус
   (`Core/Account/YandexReport.swift`, раз в ~6 мин после удачного обмена). **Не проверено вживую — только CI.**
+**Этап 2 (TASTE_AUTO) сделан:** см. отметку в `docs/TASTE_AUTO.md`. Решения за владельца (§5) — рекомендацией: окно 90
+дней, подсказки нужны. Rust теперь гоняется в контейнере (поставил GTK/WebKit, `CARGO_TARGET_DIR=src-tauri/target-check`),
+`cargo test` — 580+ зелёных. iPhone — только CI, на устройстве не проверено.
 - PACK_1 §7а: корень «10 с» — тема качала обложку повторно через Rust-прокси `/cover` (`connect_timeout` 10 с); теперь
   цвет из уже показанной картинки (`colorSources`). **На Windows не воспроизводил** — гипотеза по совпадению 10 с и
   «потом серая»; если не пройдёт — смотреть журнал ПК на `/cover` 502.

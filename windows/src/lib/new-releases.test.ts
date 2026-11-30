@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 // «база Sonar»: настройки переживают перезапуск (новый экземпляр NewReleases), в отличие от памяти объекта
 const h = vi.hoisted(() => ({ store: {} as Record<string, unknown>, feed: [] as unknown[], toasts: [] as string[], failed: false }))
 vi.mock('./api', () => ({ api: { releaseFeed: async () => h.feed } }))
+vi.mock('./taste-auto.svelte', () => ({ tasteAuto: { releaseFilter: async () => null } }))
 vi.mock('./settings.svelte', () => ({
   settings: {
     load: async () => {},
