@@ -313,11 +313,11 @@ struct ArtistScreen: View {
             return
         }
         // дополнения — разом, параллельно; не открылось — остаётся прежнее
-        let ref = ref, limit = Self.repostsLimit, wantAll = MusicCore.hasAllTracks(ref)
+        let artistRef = ref, limit = Self.repostsLimit, wantAll = MusicCore.hasAllTracks(ref)
         let (reps, all, similar) = await HTTP.$fresh.withValue(true) { () async -> ([Track]?, [ArtistTrack]?, [Artist]) in
-            async let reps = MusicCore.shared.artistReposts(ref, limit: limit)
-            async let all = Self.freshAllTracks(ref, wanted: wantAll)
-            async let similar = MusicCore.shared.similarArtists(ref)
+            async let reps = MusicCore.shared.artistReposts(artistRef, limit: limit)
+            async let all = Self.freshAllTracks(artistRef, wanted: wantAll)
+            async let similar = MusicCore.shared.similarArtists(artistRef)
             return (try? await reps, await all, await similar)
         }
         if let reps { reposts = reps }
