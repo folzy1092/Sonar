@@ -29,6 +29,8 @@
   import { cubicOut } from 'svelte/easing'
   import { t } from '../lib/i18n.svelte'
   import { settings } from '../lib/settings.svelte'
+  import PinShelf from '../components/PinShelf.svelte'
+  import { isTopStyle } from '../app/top-nav'
   import { onDestroy } from 'svelte'
   import { indicator } from '../lib/indicator'
   import ArtistMap from '../app/artist-map/ArtistMap.svelte'
@@ -352,6 +354,9 @@
 {#snippet smartBadge()}<Icon name="adjustments" size={15} />{/snippet}
 
 {#snippet favArt()}<NavIcon name="heart" active size={44} />{/snippet}
+
+<!-- «Чёлка» и «Вкладки в заголовке»: закрепы — здесь и на Главной (в колонке их нет) -->
+{#if tab === 'Все' && isTopStyle(settings.get('tabs.style'))}<PinShelf />{/if}
 
 {#if !offline.on && (tab === 'Все' || (tab === 'Исполнители' && !showMap))}
   <MapBanner imported={imported.size > 0} onopen={openMap} />

@@ -12,7 +12,7 @@
   <span class="part page" style={place(d.page)}></span>
   {#if d.queue}<span class="part queue" style={place(d.queue)}></span>{/if}
   {#if d.mini}<span class="part mini" style={place(d.mini)}></span>{/if}
-  <span class="part rail" class:round={d.round} style={place(d.rail)}></span>
+  <span class="part rail" class:round={d.round} class:notch={d.notch} style={place(d.rail)}></span>
 </span>
 
 <style>
@@ -57,6 +57,23 @@
   .active .rail,
   .active .mini {
     background-color: var(--accent);
+  }
+  /* «Чёлка»: выемка цветом окна в верхнем крае страницы, в ней — полоска разделов */
+  .rail.notch,
+  .active .rail.notch {
+    background-color: var(--surface-0);
+    border-radius: 0 0 6px 6px;
+  }
+  .rail.notch::after {
+    content: '';
+    position: absolute;
+    inset: 22% 16% 30%;
+    border-radius: 999px;
+    background: var(--text-2);
+    transition: background-color var(--fast) var(--ease);
+  }
+  .active .rail.notch::after {
+    background: var(--accent);
   }
   .active .rail.round {
     background: radial-gradient(circle, var(--accent) 32%, transparent 36%) center / 100% 22% repeat-y;

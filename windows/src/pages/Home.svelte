@@ -10,6 +10,8 @@
   import MixCard from '../components/MixCard.svelte'
   import RecapInvite from '../components/RecapInvite.svelte'
   import FriendsNow from '../components/FriendsNow.svelte'
+  import PinShelf from '../components/PinShelf.svelte'
+  import { isTopStyle } from '../app/top-nav'
   import HomeServer from '../components/HomeServer.svelte'
   import PlayPause from '../components/PlayPause.svelte'
   import type { Album } from '../lib/api'
@@ -150,6 +152,9 @@
   </div>
   <div class="hero-field"><SonarField playing={playingWave} /></div>
 </section>
+
+<!-- «Чёлка» и «Вкладки в заголовке»: боковой панели нет — закрепы полкой первой на Главной -->
+{#if isTopStyle(settings.get('tabs.style'))}<PinShelf />{/if}
 
 <RecapInvite />
 

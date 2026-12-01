@@ -8,9 +8,16 @@ export type OpenMode = TabsPosition
 /** Длительность шторки: пружина около 350 мс. */
 export const SHUTTER_MS = 350
 
-/** Плавающая панель вкладок раскладывает окно как левая (App.svelte `tabs-left`). */
+/** Где на самом деле стоят вкладки: плавающая панель и «Чёлка» раскладывают окно как левая (колонка нулевой ширины),
+ *  «Вкладки в заголовке» — как верхняя полоса (App.svelte `tabs-left` / `tabs-top`); `tabs.position` им не указ. */
+export function placeTabs(position: TabsPosition, style: string): TabsPosition {
+  if (style === 'floating' || style === 'notch') return 'left'
+  if (style === 'titlebar') return 'top'
+  return position
+}
+
 export function openMode(position: TabsPosition, style: string): OpenMode {
-  return style === 'floating' ? 'left' : position
+  return placeTabs(position, style)
 }
 
 export const isShutter = (mode: OpenMode) => mode === 'top' || mode === 'bottom'

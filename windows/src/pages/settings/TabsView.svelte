@@ -8,17 +8,21 @@
   import Switch from '../../components/settings/Switch.svelte'
   import { settings } from '../../lib/settings.svelte'
   import { t } from '../../lib/i18n.svelte'
+  import { isTopStyle } from '../../app/top-nav'
 
   const position = $derived(settings.get('tabs.position'))
   const style = $derived(settings.get('tabs.style'))
   const mini = $derived(settings.get('mini.style') === 'off' ? 'none' : settings.get('mini.position'))
   // на схемах позиции плавающая панель не видна бы была — рисуем обычную
-  const shapeStyle = $derived(style === 'floating' ? 'default' : style)
+  const shapeStyle = $derived(style === 'floating' || isTopStyle(style) ? 'default' : style)
+  /** «Чёлке» и заголовку позиция не указ — плитки гаснут (COMMUNITY Э2). */
+  const fixedPlace = $derived(isTopStyle(style))
 </script>
 
+<div class="place" class:off={fixedPlace} inert={fixedPlace}>
 <Tiles
   title={t('Позиция вкладок')}
-  hint={t('Где стоит панель разделов')}
+  hint={fixedPlace ? t('Для этого стиля место фиксировано') : t('Где стоит панель разделов')}
   value={position}
   options={[
     { id: 'top' as const, label: t('Сверху') },
@@ -28,12 +32,15 @@
   ].map((o) => ({ ...o, diagram: { tabs: o.id, style: shapeStyle, mini } }))}
   onchange={(v) => settings.set('tabs.position', v)}
 />
+</div>
 
 <Tiles
   title={t('Стиль вкладок')}
   hint={t('Как выглядит панель разделов')}
   value={style}
   options={[
+    { id: 'notch' as const, label: t('Чёлка'), sub: t('Разделы в выемке сверху') },
+    { id: 'titlebar' as const, label: t('Вкладки в заголовке'), sub: t('Разделы словами и поиск') },
     { id: 'sonar' as const, label: 'Sonar', sub: t('Подписи и плейлисты') },
     { id: 'default' as const, label: t('Значки'), sub: t('Классическая панель') },
     { id: 'compact' as const, label: t('Компактный'), sub: t('Минимум места') },
@@ -56,3 +63,12 @@
     onchange={(v) => settings.set('tabs.autohide', v)}
   />
 
+
+<style>
+  .place {
+    transition: opacity var(--normal) var(--ease);
+  }
+  .place.off {
+    opacity: 0.45;
+  }
+</style>

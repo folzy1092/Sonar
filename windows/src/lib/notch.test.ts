@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { notchPath } from './notch'
+import { centerCutPath, notchPath } from './notch'
 
 describe('notchPath (чёлка как у Dotify)', () => {
   it('радиусы не больше 14 px, угол карточки — не меньше внутреннего', () => {
@@ -14,5 +14,22 @@ describe('notchPath (чёлка как у Dotify)', () => {
     const { w, d } = notchPath(20, 16, 0)
     expect(w).toBe(28)
     expect(d).toContain('A8.0,8.0')
+  })
+})
+
+describe('centerCutPath («Чёлка» по центру)', () => {
+  it('рисунок шире выемки на два обратных скругления, высота — глубина выемки', () => {
+    const { w, h, d } = centerCutPath(260, 48)
+    expect(w).toBe(260 + 2 * 12)
+    expect(h).toBe(48)
+    expect(d.startsWith('M0,0')).toBe(true)
+    expect(d.endsWith('Z')).toBe(true)
+    // вниз до глубины выемки и обратно к верхнему краю справа
+    expect(d).toContain('A12.0,12.0 0 0 1 284.0,0.0')
+  })
+
+  it('мелкая выемка не даёт радиусов больше половины глубины', () => {
+    const { d } = centerCutPath(40, 10)
+    expect(d).toContain('A5.0,5.0')
   })
 })

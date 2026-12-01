@@ -82,14 +82,16 @@
   }
 
   // Шторка: вкладки окна сверху или снизу (плавающие — как слева)
-  const shutter = $derived(isShutter(openMode(settings.get('tabs.position'), settings.get('tabs.style'))))
+  // сторона — по тому, где вкладки на деле («Вкладки в заголовке» — всегда сверху, позиция им не указ)
+  const mode = $derived(openMode(settings.get('tabs.position'), settings.get('tabs.style')))
+  const shutter = $derived(isShutter(mode))
   const easing = springEasing()
   /** Где панель вкладок окна: шторка выходит из-под неё, вуаль её не затемняет. */
   let rail = $state<Box | null>(null)
 
   $effect(() => {
     settingsPanel.open
-    settings.get('tabs.position')
+    void mode
     if (!shutter) return
     const el = document.querySelector<HTMLElement>('.shell .rail')
     if (!el) return
@@ -108,8 +110,8 @@
     }
   })
 
-  const edgeTop = $derived(rail && settings.get('tabs.position') === 'top' ? rail.bottom : 0)
-  const edgeBottom = $derived(rail && settings.get('tabs.position') === 'bottom' ? window.innerHeight - rail.top : 0)
+  const edgeTop = $derived(rail && mode === 'top' ? rail.bottom : 0)
+  const edgeBottom = $derived(rail && mode === 'bottom' ? window.innerHeight - rail.top : 0)
 </script>
 
 {#if shutter}
@@ -128,8 +130,8 @@
   class="panel"
   class:open={settingsPanel.open}
   class:shutter
-  class:from-top={shutter && settings.get('tabs.position') === 'top'}
-  class:from-bottom={shutter && settings.get('tabs.position') === 'bottom'}
+  class:from-top={shutter && mode === 'top'}
+  class:from-bottom={shutter && mode === 'bottom'}
   style:--edge-top="{edgeTop}px"
   style:--edge-bottom="{edgeBottom}px"
   style:--shutter-t="{SHUTTER_MS}ms"

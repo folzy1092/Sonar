@@ -73,3 +73,21 @@ describe('схема окна', () => {
         }
   })
 })
+
+describe('схемы «Чёлки» и заголовка', () => {
+  it('«Чёлка» — выемка по центру сверху поверх страницы, позиция не влияет', () => {
+    const a = windowDiagram({ tabs: 'right', style: 'notch', mini: 'bottom' })
+    const b = windowDiagram({ tabs: 'left', style: 'notch', mini: 'bottom' })
+    expect(a).toEqual(b)
+    expect(a.notch).toBe(true)
+    expect(a.rail.x + a.rail.w / 2).toBe(50)
+    expect(a.page.y).toBe(a.rail.y)
+  })
+
+  it('заголовок — полоса во всю ширину сверху, страница под ней', () => {
+    const d = windowDiagram({ tabs: 'bottom', style: 'titlebar', mini: 'none' })
+    expect(d.rail.y).toBeLessThan(d.page.y)
+    expect(d.rail.w).toBe(d.page.w)
+    expect(d.notch).toBe(false)
+  })
+})
