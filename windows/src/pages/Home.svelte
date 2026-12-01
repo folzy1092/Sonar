@@ -13,6 +13,8 @@
   import PinShelf from '../components/PinShelf.svelte'
   import { isTopStyle } from '../app/top-nav'
   import HomeServer from '../components/HomeServer.svelte'
+  import SonarCharts from '../components/SonarCharts.svelte'
+  import Cover from '../components/Cover.svelte'
   import PlayPause from '../components/PlayPause.svelte'
   import type { Album } from '../lib/api'
   import { openRef, router } from '../app/router.svelte'
@@ -88,6 +90,12 @@
 
   function playSimilar(i: number) {
     void player.playList(home.similar, i, 'similar', t('Похоже на'))
+  }
+  /** «Недавнее» — сетка 4×2 последних треков (ROADMAP «Главная ниже героя»). */
+  const RECENT_GRID = 8
+  const recentGrid = $derived(home.recent.slice(0, RECENT_GRID))
+  function playRecent(i: number) {
+    void player.playList(recentGrid, i, 'recent', t('Недавнее'))
   }
   function openAlbum(a: Album) {
     openRef(a.ref)
@@ -229,8 +237,25 @@
   </section>
 {/if}
 
-<!-- Чарты Sonar и «Продолжить с …» — `HomeServer` выше (`GET /charts`, API.md §5а); полок-заглушек «Скоро» нет
-     (PC_POLISH 2.2б). -->
+{#if recentGrid.length}
+  <section class="block">
+    <h2>{t('Недавнее')}</h2>
+    <ol class="recent" use:cascade={recentGrid.map((x) => x.ref).join("|")}>
+      {#each recentGrid as tr, i (tr.ref)}
+        <li>
+          <button class="recent-row press" title={`${tr.title} — ${tr.artist}`} onclick={() => playRecent(i)}>
+            <Cover url={tr.cover_url} size={48} source={tr.ref} />
+            <span class="recent-meta"><b>{tr.title}</b><small>{tr.artist}</small></span>
+          </button>
+        </li>
+      {/each}
+    </ol>
+  </section>
+{/if}
+
+<!-- Чарты по колонкам «Треки · Плейлисты · Исполнители · Альбомы» (`GET /charts` + `/community/playlists`, API.md §5а);
+     без входа и в офлайне блока нет. «Продолжить с …» — `HomeServer` выше. Полок-заглушек «Скоро» нет (PC_POLISH 2.2б). -->
+<SonarCharts home />
 {/if}
 
 {#snippet skeleton()}
@@ -467,6 +492,49 @@
   }
   .row::-webkit-scrollbar {
     display: none;
+  }
+  /* «Недавнее»: 4 колонки строк, на узком окне — 2 */
+  .recent {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: var(--sp-2);
+  }
+  @media (max-width: 1100px) {
+    .recent {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+  .recent-row {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    gap: var(--sp-3);
+    padding: var(--sp-2);
+    border-radius: var(--radius-l);
+    background: var(--plate);
+    text-align: left;
+    transition: background var(--fast) var(--ease);
+  }
+  .recent-row:hover {
+    background: var(--hover);
+  }
+  .recent-meta {
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+  }
+  .recent-meta b,
+  .recent-meta small {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .recent-meta small {
+    color: var(--text-3);
+    font-size: calc(var(--fs-meta) * var(--fs, 1));
   }
   .empty {
     margin: 0;

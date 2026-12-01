@@ -1,8 +1,7 @@
 <script lang="ts">
-  // Главная с сервером (этап 8): плашка «Продолжить с iPhone» (только предлагает — сама ничего не включает) и ряд
-  // «Топ недели» (полные чарты — на странице «Вместе», SonarCharts). Без входа и в офлайне блока нет.
+  // Главная с сервером (этап 8): плашка «Продолжить с iPhone» (только предлагает — сама ничего не включает). Чарты —
+  // внизу Главной (`SonarCharts home`). Без входа и в офлайне блока нет.
   import Cover from './Cover.svelte'
-  import SonarCharts from './SonarCharts.svelte'
   import Icon from './Icon.svelte'
   import { asTrack, homeServer, shouldOffer } from '../lib/home-server.svelte'
   import { player } from '../player/player.svelte'
@@ -52,8 +51,6 @@
   </div>
 {/if}
 
-<!-- на Главной — компактный ряд «Топ недели», три колонки чартов живут на странице «Вместе» (COMMUNITY Э3) -->
-<SonarCharts compact />
 
 <style>
   .resume {

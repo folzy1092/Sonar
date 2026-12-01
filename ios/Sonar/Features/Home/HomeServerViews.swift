@@ -1,10 +1,26 @@
 import SwiftUI
 
-/// «Продолжить с ПК» и «Чарты Sonar» на Главной (этап 8, как ПК `components/HomeServer.svelte`).
+/// Строка колонки чартов: трек, плейлист, исполнитель или альбом.
+private struct ChartRow: Identifiable {
+    var id: String
+    var title: String
+    var sub: String
+    var cover: String?
+    var round = false
+    var open: () -> Void
+}
+
+/// «Продолжить с ПК» и «Чарты Sonar» на Главной (этап 8, как ПК `components/HomeServer.svelte` + `SonarCharts.svelte`):
+/// колонки «Треки · Плейлисты · Исполнители · Альбомы», пустые не показываем.
 struct HomeServerSection: View {
     @Environment(PlaybackEngine.self) private var engine
+    @Environment(Router.self) private var router
+    @Environment(ChromeState.self) private var chrome
     @Environment(\.scenePhase) private var scenePhase
     @State private var store = HomeServerStore.shared
+    @State private var community = CommunityStore.shared
+    @State private var openingArtist = false
+    private static let perColumn = 5
 
     var body: some View {
         VStack(alignment: .leading, spacing: Sp.s5) {
@@ -12,21 +28,22 @@ struct HomeServerSection: View {
                HomeServerMath.shouldOffer(e, currentRef: engine.current?.ref, now: Int64(Date().timeIntervalSince1970 * 1000)) {
                 resume(e)
             }
-            if let charts = store.charts {
-                let cols: [(String, [ChartTrack])] = [("Топ недели", charts.week), ("Растут", charts.rising), ("Новое в Sonar", charts.fresh)]
-                    .filter { !$0.1.isEmpty }
-                if !cols.isEmpty {
-                    SectionTitle(t("Чарты Sonar"))
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(alignment: .top, spacing: Sp.s4) {
-                            ForEach(cols, id: \.0) { title, list in column(title, list) }
-                        }
+            let cols = columns
+            if !cols.isEmpty {
+                SectionTitle(t("Чарты Sonar"))
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(alignment: .top, spacing: Sp.s4) {
+                        ForEach(cols, id: \.0) { title, rows in column(title, rows) }
                     }
                 }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .task(id: scenePhase) { if scenePhase == .active { await store.load() } }
+        .task(id: scenePhase) {
+            guard scenePhase == .active else { return }
+            await store.load()
+            if store.charts != nil { await community.loadPlaylists() }
+        }
     }
 
     private func resume(_ e: Elsewhere) -> some View {
@@ -71,19 +88,70 @@ struct HomeServerSection: View {
         .background(Theme.raised, in: RoundedRectangle(cornerRadius: Sp.s4, style: .continuous))
     }
 
-    private func column(_ title: String, _ list: [ChartTrack]) -> some View {
+    private func listeners(_ n: Int) -> String { "\(n) \(tn(n, "слушатель", "слушателя", "слушателей"))" }
+
+    private var columns: [(String, [ChartRow])] {
+        guard let charts = store.charts else { return [] }
+        // как ПК: в очередь — вся неделя, контекст «Топ недели»
+        let week = charts.week
+        let tracks = week.prefix(Self.perColumn).enumerated().map { i, tr in
+            ChartRow(id: tr.ref, title: tr.title, sub: "\(tr.artist) · \(listeners(tr.listeners))", cover: tr.coverURL) { [engine] in
+                engine.play(week.map(\.track), at: i, context: t("Топ недели"), tapped: true)
+            }
+        }
+        let playlists = (community.playlists ?? []).prefix(Self.perColumn).map { p in
+            let owner = p.owner.map { $0.displayName.isEmpty ? $0.username : $0.displayName } ?? "Sonar"
+            return ChartRow(id: p.code, title: p.title,
+                            sub: "\(owner) · \(p.trackCount) \(tn(p.trackCount, "трек", "трека", "треков"))", cover: p.covers.first) {
+                router.push(.sharedList(code: p.code), on: chrome.tab, chrome: chrome)
+            }
+        }
+        // карточку трека iPhone достаёт только у SoundCloud и Яндекса (`MusicCore.track(ref:)`) — прочих не показываем
+        let artists = charts.artists.filter { a in
+            guard let ref = a.trackRef else { return false }
+            let service = ServiceRegistry.service(of: ref)
+            return service == .sc || service == .ym
+        }.prefix(Self.perColumn).map { a in
+            ChartRow(id: a.name, title: a.name, sub: listeners(a.listeners), cover: a.coverURL, round: true) { openArtist(a) }
+        }
+        let albums = charts.albums.prefix(Self.perColumn).map { a in
+            ChartRow(id: a.ref, title: a.title, sub: a.artist, cover: a.coverURL) {
+                router.push(.album(ref: a.ref, title: a.title), on: chrome.tab, chrome: chrome)
+            }
+        }
+        return [(t("Треки"), tracks), (t("Плейлисты"), Array(playlists)), (t("Исполнители"), Array(artists)), (t("Альбомы"), Array(albums))]
+            .filter { !$0.1.isEmpty }
+    }
+
+    /// Страница исполнителя — по артисту его самого слушаемого трека; не узнали — играем этот трек.
+    private func openArtist(_ a: ChartArtist) {
+        guard let trackRef = a.trackRef, !openingArtist else { return }  // повторный тап на медленной сети — не стопка экранов
+        openingArtist = true
+        Task { @MainActor in
+            defer { openingArtist = false }
+            let track = await MusicCore.shared.track(ref: trackRef)
+            if let ref = HomeServerMath.artistRef(track, name: a.name) {
+                router.push(.artist(ref: ref, name: a.name), on: chrome.tab, chrome: chrome)
+            } else if let track {
+                engine.play([track], at: 0, context: a.name, tapped: true)
+            } else {
+                router.say(t("Не получилось открыть исполнителя"))
+            }
+        }
+    }
+
+    private func column(_ title: String, _ rows: [ChartRow]) -> some View {
         VStack(alignment: .leading, spacing: Sp.s2) {
-            Text(t(title)).sonarFont(.small, weight: .semibold).foregroundStyle(Theme.textSecondary)
-            ForEach(Array(list.prefix(5).enumerated()), id: \.element.ref) { i, tr in
-                Button {
-                    engine.play(list.map(\.track), at: i, context: t(title))
-                } label: {
+            Text(title).sonarFont(.small, weight: .semibold).foregroundStyle(Theme.textSecondary)
+            ForEach(Array(rows.enumerated()), id: \.element.id) { i, row in
+                Button(action: row.open) {
                     HStack(spacing: Sp.s2) {
                         Text("\(i + 1)").sonarFont(.meta).monospacedDigit().foregroundStyle(Theme.textTertiary).frame(width: 16)
-                        CoverImage(url: tr.coverURL, cornerRadius: Sp.s1 + 2).frame(width: Ctl.s + Sp.s1, height: Ctl.s + Sp.s1)
+                        CoverImage(url: row.cover, cornerRadius: row.round ? (Ctl.s + Sp.s1) / 2 : Sp.s1 + 2)
+                            .frame(width: Ctl.s + Sp.s1, height: Ctl.s + Sp.s1)
                         VStack(alignment: .leading, spacing: 1) {
-                            Text(tr.title).sonarFont(.small, weight: .medium).lineLimit(1)
-                            Text(tr.artist).sonarFont(.meta).foregroundStyle(Theme.textSecondary).lineLimit(1)
+                            Text(row.title).sonarFont(.small, weight: .medium).lineLimit(1)
+                            Text(row.sub).sonarFont(.meta).foregroundStyle(Theme.textSecondary).lineLimit(1)
                         }
                     }
                     .frame(width: Ctl.l * 5 - Sp.s2, alignment: .leading)

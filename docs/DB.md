@@ -98,6 +98,8 @@ CREATE TABLE service_accounts (
   PRIMARY KEY (user_id, service)
 );
 
+-- На сервере (server/sonar/db.py) `tracks` проще: ref, title, artist, duration_ms, artwork_url, artists_json, url,
+-- album_ref, album_title (2026-12-02: альбом из карточки PUT /player/state — чарт альбомов), updated_at.
 CREATE TABLE tracks (                           -- кэш метаданных
   ref           TEXT PRIMARY KEY,               -- ref трека по таблице префиксов: sc:123 | ym:456
   title         TEXT NOT NULL,

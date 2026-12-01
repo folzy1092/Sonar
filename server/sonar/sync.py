@@ -280,13 +280,37 @@ def _remember_track(con: sqlite3.Connection, card, ref, now: int) -> None:
         return
     cover = card.get("cover_url") if isinstance(card.get("cover_url"), str) else None
     dur = card.get("duration_ms") if isinstance(card.get("duration_ms"), int) and not isinstance(card.get("duration_ms"), bool) else None
-    con.execute("INSERT INTO tracks (ref, title, artist, duration_ms, artwork_url, updated_at) VALUES (?,?,?,?,?,?)"
+    album_ref, album_title = _album(card.get("album"))
+    con.execute("INSERT INTO tracks (ref, title, artist, duration_ms, artwork_url, album_ref, album_title, updated_at)"
+                " VALUES (?,?,?,?,?,?,?,?)"
                 " ON CONFLICT(ref) DO UPDATE SET title = excluded.title, artist = excluded.artist,"
                 " duration_ms = COALESCE(excluded.duration_ms, tracks.duration_ms),"
-                " artwork_url = COALESCE(excluded.artwork_url, tracks.artwork_url), updated_at = excluded.updated_at"
+                " artwork_url = COALESCE(excluded.artwork_url, tracks.artwork_url),"
+                " album_ref = COALESCE(excluded.album_ref, tracks.album_ref),"
+                " album_title = COALESCE(excluded.album_title, tracks.album_title), updated_at = excluded.updated_at"
                 " WHERE tracks.updated_at < excluded.updated_at - ?",
                 (ref, title.strip()[:300], (artist if isinstance(artist, str) else "")[:300], dur,
-                 cover[:1000] if cover else None, now, TRACK_REFRESH_MS))
+                 cover[:1000] if cover else None, album_ref, album_title, now, TRACK_REFRESH_MS))
+    if album_ref:
+        # карточка свежая, а альбом пришёл впервые — дописать только альбом, не дожидаясь суток (название и артист
+        # остаются под суточным пределом: иначе любой PUT с альбомом переписал бы чужую карточку в чартах)
+        con.execute("UPDATE tracks SET album_ref = ?, album_title = ? WHERE ref = ? AND album_ref IS NULL",
+                    (album_ref, album_title, ref))
+
+
+ALBUM_PREFIXES = ("scalb:", "ymalb:", "ytalb:", "spalb:", "amalb:")
+
+
+def _album(value) -> tuple[str | None, str | None]:
+    """`album: {ref, title}` из карточки трека → (ref, название) или (None, None): чужие префиксы и мусор не берём."""
+    if not isinstance(value, dict):
+        return None, None
+    ref, title = value.get("ref"), value.get("title")
+    if not isinstance(ref, str) or not ref.startswith(ALBUM_PREFIXES) or len(ref) > 200:
+        return None, None
+    if not isinstance(title, str) or not title.strip():
+        return None, None
+    return ref, title.strip()[:300]
 
 
 def get_player_state(con: sqlite3.Connection, user_id: str) -> dict | None:

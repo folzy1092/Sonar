@@ -16,9 +16,11 @@ enum NowPush {
         var artist: String
         var coverURL: String?
         var durationMs: Int?
+        /// Альбом — для чарта альбомов на сервере (charts.py); пустой не шлём.
+        var album: AlbumRef? = nil
 
         enum CodingKeys: String, CodingKey {
-            case title, artist
+            case title, artist, album
             case coverURL = "cover_url"
             case durationMs = "duration_ms"
         }
@@ -72,7 +74,11 @@ enum NowPush {
     static func meta(_ track: Track, playerDurationMs: Int) -> Meta {
         let duration = track.durationMs > 0 ? track.durationMs : playerDurationMs
         let cover = track.coverURL.flatMap { $0.isEmpty ? nil : $0 }
-        return Meta(title: track.title, artist: track.artist, coverURL: cover, durationMs: duration > 0 ? duration : nil)
+        let album = track.album.flatMap { a in
+            a.ref.isEmpty || a.title.trimmingCharacters(in: .whitespaces).isEmpty ? nil : a
+        }
+        return Meta(title: track.title, artist: track.artist, coverURL: cover, durationMs: duration > 0 ? duration : nil,
+                    album: album)
     }
 }
 

@@ -1,8 +1,9 @@
-"""Чарты Sonar (`GET /charts`, этап 8): что слушают все пользователи Sonar — три колонки на Главной.
+"""Чарты Sonar (`GET /charts`, этап 8): что слушают все пользователи Sonar — колонки на Главной и «Вместе».
 
 - `week` — топ недели: больше всего слушателей за 7 дней, при равенстве — прослушиваний;
 - `rising` — растут: прослушиваний за эту неделю больше, чем за прошлую (по приросту, от 3 прослушиваний);
-- `fresh` — новое в Sonar: впервые сыграно за 7 дней.
+- `fresh` — новое в Sonar: впервые сыграно за 7 дней;
+- `artists` — исполнители недели, `albums` — альбомы недели (по слушателям). Плейлисты недели — `GET /community/playlists`.
 Приватность: считаются только прослушивания тех, у кого статистика открыта всем (`privacy.stats`, по умолчанию
 `everyone`) и кто не забанен. Порог — `MIN_LISTENERS = 1`: пользователей единицы, треки почти не пересекаются, и
 с порогом «от двух слушателей» чарты были пустыми; раскрывать при этом нечего — в чарт идут только те, у кого статистика
@@ -79,7 +80,44 @@ def build(con: sqlite3.Connection, now: int | None = None) -> dict:
         SELECT ref, COUNT(*) plays, COUNT(DISTINCT user_id) users FROM plays p WHERE played_at >= ? AND {where}
           AND NOT EXISTS (SELECT 1 FROM plays e WHERE e.ref = p.ref AND e.played_at < ?)
         GROUP BY ref HAVING users >= ? ORDER BY users DESC, plays DESC LIMIT 60""", (week, week, MIN_LISTENERS))
-    return {"updated_at": now, "week": top, "rising": rising, "fresh": fresh}
+    return {"updated_at": now, "week": top, "rising": rising, "fresh": fresh,
+            "artists": _artists(con, week, where), "albums": _albums(con, week, where)}
+
+
+def _artists(con: sqlite3.Connection, since: int, where: str) -> list[dict]:
+    """Исполнители недели: по слушателям, потом по прослушиваниям. Аватаров у сервера нет — обложка самого слушаемого
+    трека исполнителя за неделю (`track_ref` — им клиент открывает страницу исполнителя через карточку трека)."""
+    out = []
+    for r in con.execute(f"SELECT artist, COUNT(*) plays, COUNT(DISTINCT user_id) users FROM plays"
+                         f" WHERE played_at >= ? AND artist != '' AND {where} GROUP BY artist"
+                         " HAVING users >= ? ORDER BY users DESC, plays DESC, artist LIMIT ?",
+                         (since, MIN_LISTENERS, LIMIT)):
+        card = None
+        for t in con.execute(f"SELECT ref, COUNT(*) n FROM plays WHERE played_at >= ? AND artist = ? AND {where}"
+                             " GROUP BY ref ORDER BY n DESC, ref LIMIT 5", (since, r["artist"])):
+            card = _card(con, t["ref"])
+            if card and card.get("cover_url"):
+                break
+        if not card:  # ни одной карточки трека — открыть исполнителя нечем, в колонку не берём
+            continue
+        out.append({"name": r["artist"], "plays": r["plays"], "listeners": r["users"],
+                    "cover_url": card.get("cover_url"), "track_ref": card["ref"]})
+    return out
+
+
+def _albums(con: sqlite3.Connection, since: int, where: str) -> list[dict]:
+    """Альбомы недели: прослушивания треков, у которых известен альбом (`tracks.album_ref` — из карточки
+    `PUT /player/state`), из любого контекста, а не только со страницы альбома."""
+    rows = con.execute(f"""
+        SELECT t.album_ref ref, MAX(t.album_title) title, MAX(t.artist) artist, MAX(t.artwork_url) cover_url,
+               COUNT(*) plays, COUNT(DISTINCT p.user_id) users
+        FROM (SELECT ref, user_id FROM plays WHERE played_at >= ? AND {where}) p
+        JOIN tracks t ON t.ref = p.ref
+        WHERE t.album_ref IS NOT NULL AND t.album_title IS NOT NULL
+        GROUP BY t.album_ref HAVING users >= ? ORDER BY users DESC, plays DESC, t.album_ref LIMIT ?""",
+                       (since, MIN_LISTENERS, LIMIT))
+    return [{"ref": r["ref"], "title": r["title"], "artist": r["artist"], "cover_url": r["cover_url"],
+             "plays": r["plays"], "listeners": r["users"]} for r in rows]
 
 
 def cached(con: sqlite3.Connection) -> dict:
