@@ -28,7 +28,7 @@ enum SettingValue: Codable, Equatable, Sendable {
 }
 
 /// Настройки приложения: ключи и умолчания — те же, что в Windows (`windows/src/lib/settings.svelte.ts`,
-/// `docs/SETTINGS.md`). Пока сервера нет — в UserDefaults одним JSON; с синком уйдут на сервер.
+/// `docs/SETTINGS.md`). Лежат в UserDefaults одним JSON, синк — `Core/Sync/`.
 /// Сюда попадает только то, что можно синхронизировать: пара для подписи — в `SigningStore`.
 @MainActor
 @Observable

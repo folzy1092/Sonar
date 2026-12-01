@@ -314,7 +314,7 @@ struct GlassFill<S: Shape>: View {
 // MARK: - Фон приложения
 
 /// Свой фон (`appearance.background = custom`): картинка из галереи, хранится на телефоне
-/// (Application Support/Look/backdrop.jpg, сторона до 1600 px). С сервером — `appearance.bg_custom`.
+/// (Application Support/Look/backdrop.jpg, сторона до 1600 px). В синк не уходит.
 @MainActor
 @Observable
 final class BackdropStore {

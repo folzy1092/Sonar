@@ -1,8 +1,8 @@
 import SwiftUI
 
-/// «Вместе» — комнаты и сообщения, предпросмотр до сервера (как ПК `pages/SocialPage.svelte`). Друзья выдуманы
+/// «Вместе» — предпросмотр комнат и сообщений (как ПК `pages/SocialPage.svelte`). Друзья выдуманы
 /// (`SocialDemo`), треки — из Любимых, всё в памяти экрана. Кнопки работают по правам роли того, чьими глазами
-/// смотрим (`RoomCore`); чат — `DMCore`. «Создать комнату» и «Пригласить» неактивны до сервера.
+/// смотрим (`RoomCore`); чат — `DMCore`. «Создать комнату» и «Пригласить» неактивны, пока комнаты в работе.
 struct SocialPreviewView: View {
     @Environment(SettingsStore.self) private var settings
     @Environment(LibraryStore.self) private var library
@@ -72,12 +72,12 @@ struct SocialPreviewView: View {
     // MARK: — шапка
 
     private var banner: some View {
-        SystemSection(footer: t("Заработает вместе с сервером и друзьями. Сейчас друзья выдуманы, а треки — из твоих Любимых; никуда ничего не уходит.")) {
+        SystemSection(footer: t("Комнаты ещё в работе. Здесь друзья выдуманы, а треки — из твоих Любимых; никуда ничего не уходит.")) {
             SystemRow(icon: .userHeart, title: t("Комнаты и сообщения — предпросмотр"))
             RowDivider()
-            SystemButtonRow(icon: .plus, title: t("Создать комнату"), subtitle: t("Появится с сервером"), enabled: false) {}
+            SystemButtonRow(icon: .plus, title: t("Создать комнату"), subtitle: t("Комнаты ещё в работе"), enabled: false) {}
             RowDivider()
-            SystemButtonRow(icon: .share, title: t("Пригласить"), subtitle: t("Появится с сервером"), enabled: false) {}
+            SystemButtonRow(icon: .share, title: t("Пригласить"), subtitle: t("Комнаты ещё в работе"), enabled: false) {}
         }
     }
 
@@ -403,7 +403,7 @@ struct SocialPreviewView: View {
             Haptics.select()
         case let .failure(error):
             if let key = error.message { flash(t(key)) }
-            else if case .suggest = op { flash(t("Предложение увидят лидер и диджеи, когда у Sonar появится сервер")) }
+            else if case .suggest = op { flash(t("В предпросмотре предложение никуда не уходит")) }
         }
     }
 
@@ -435,12 +435,12 @@ struct SocialPreviewView: View {
     }
 
     private func play(_ ref: String) {
-        guard let track = byRef[ref] else { return flash(t("Этого трека нет в твоей медиатеке — с сервером найдём через резерв")) }
+        guard let track = byRef[ref] else { return flash(t("Трек не найден")) }
         engine.play([track], at: 0, context: t("Из сообщений"), tapped: true)
     }
 
     private func enqueue(_ ref: String) {
-        guard let track = byRef[ref] else { return flash(t("Этого трека нет в твоей медиатеке — с сервером найдём через резерв")) }
+        guard let track = byRef[ref] else { return flash(t("Трек не найден")) }
         engine.enqueue(track, next: false)
         flash(t("Добавлено в очередь"))
     }

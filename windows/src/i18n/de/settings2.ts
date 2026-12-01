@@ -13,7 +13,6 @@ export default {
   'Имя пользователя': 'Benutzername',
   'Латиница, цифры, «_» и «.», 3–24 знака': 'Lateinische Buchstaben, Ziffern, „_“ und „.“, 3–24 Zeichen',
   'Только латиница, цифры, «_» и «.», от 3 до 24 знаков': 'Nur lateinische Buchstaben, Ziffern, „_“ und „.“, 3 bis 24 Zeichen',
-  'Сейчас профиль хранится на этом компьютере и в синхронизации настроек. С сервером Sonar он станет общим для всех устройств и друзей.': 'Derzeit wird dein Profil auf diesem Computer und in der Einstellungs-Synchronisierung gespeichert. Mit dem Sonar-Server gilt es für alle deine Geräte und Freunde.',
   'Продолжить с прошлого раза': 'Dort weitermachen, wo du aufgehört hast',
   'Что вернуть при открытии приложения': 'Was beim Öffnen der App wiederhergestellt wird',
   'Ничего': 'Nichts',

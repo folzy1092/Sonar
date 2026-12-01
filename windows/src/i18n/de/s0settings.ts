@@ -36,7 +36,6 @@ export default {
   'При запуске и раз в 6 часов': 'Beim Start und alle 6 Stunden',
   'Следующие 15 треков Sonar Mix заранее скачиваются в кэш': 'Die nächsten 15 Sonar-Mix-Titel werden vorab in den Cache geladen',
   'Имя, @username и аватар — как тебя видят друзья': 'Name, @username und Avatar — wie deine Freunde dich sehen',
-  'Вход в аккаунт Sonar — появится вместе с сервером': 'Anmeldung bei deinem Sonar-Konto — kommt zusammen mit dem Server',
   'Сколько и что ты слушаешь на этом компьютере': 'Wie viel und was du auf diesem Computer hörst',
   'Характер интерфейса: поверхности, шрифты и анимации — целиком или по частям': 'Der Charakter der Oberfläche: Flächen, Schriften und Animationen — komplett oder einzeln',
   'Цвета, прозрачность, шрифт и масштаб окна': 'Farben, Transparenz, Schrift und Fenstergröße',

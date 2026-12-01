@@ -124,7 +124,7 @@ pub struct Core {
   sp: RwLock<Option<Stored<spotify::Creds>>>,
   /// Токен веб-плеера Spotify (живёт около часа) — общий для всех запросов.
   sp_token: tokio::sync::Mutex<Option<spotify::WebToken>>,
-  /// Шифр TOTP для токена Spotify; потом — с сервера (`GET /config`).
+  /// Шифр TOTP для токена Spotify (`updates/spotify-totp.json`).
   sp_totp: spotify::TotpStore,
   /// Сырой JSON треков SoundCloud из поиска — в нём `transcodings` для потока.
   sc_raw: Mutex<HashMap<String, Value>>,

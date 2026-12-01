@@ -272,14 +272,53 @@ pub fn account_status(db: State<'_, Db>) -> AccountStatus {
   AccountStatus { server: base(&db.0), signed_in: signed, user: if signed { crate::secrets::load(USER) } else { None } }
 }
 
-/// Сервер отвечает? Ворота входа на ПК — только когда да (иначе пускаем как раньше).
+/// Сервер отвечает? Ворота входа на ПК — только когда да (иначе пускаем как раньше). Ответил —
+/// заодно берём `GET /config` (API.md §7): ID приложения Discord приходит оттуда.
 #[tauri::command]
-pub async fn account_ping(core: State<'_, std::sync::Arc<Core>>, db: State<'_, Db>) -> Res<bool> {
+pub async fn account_ping(
+  core: State<'_, std::sync::Arc<Core>>,
+  db: State<'_, Db>,
+  discord: State<'_, std::sync::Arc<crate::discord::Discord>>,
+) -> Res<bool> {
   if crate::offline::is_on() {
     return Ok(false);
   }
-  let url = format!("{}/health", base(&db.0));
-  Ok(matches!(core.http().get(url).timeout(Duration::from_secs(5)).send().await, Ok(r) if r.status().is_success()))
+  let root = base(&db.0);
+  let alive = matches!(core.http().get(format!("{root}/health")).timeout(Duration::from_secs(5)).send().await, Ok(r) if r.status().is_success());
+  // конфиг — фоном и раз за запуск: ворота входа ждут только `/health`, «Повторить» конфиг не перечитывает
+  if alive && !CONFIG_ASKED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+    let (core, discord) = (core.inner().clone(), discord.inner().clone());
+    tauri::async_runtime::spawn(async move {
+      match server_config(&core, &root).await {
+        Some(config) => {
+          if let Some(id) = discord_app_id(&config) {
+            discord.set_app_id(id);
+          }
+        }
+        // не вышло — спросим при следующей проверке
+        None => CONFIG_ASKED.store(false, std::sync::atomic::Ordering::Relaxed),
+      }
+    });
+  }
+  Ok(alive)
+}
+
+/// `GET /config` за этот запуск уже спрошен (или спрашивается).
+static CONFIG_ASKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// `GET /config`; не ответил или не JSON — `None`, вшитые значения остаются.
+async fn server_config(core: &Core, root: &str) -> Option<Value> {
+  let r = core.http().get(format!("{root}/config")).timeout(Duration::from_secs(5)).send().await.ok()?;
+  if !r.status().is_success() {
+    return None;
+  }
+  r.json().await.ok()
+}
+
+/// ID приложения Discord из конфига: только цифры (снежинка Discord), иначе не трогаем вшитый.
+fn discord_app_id(config: &Value) -> Option<String> {
+  let id = config["discord_app_id"].as_str()?.trim();
+  (!id.is_empty() && id.len() <= 24 && id.bytes().all(|b| b.is_ascii_digit())).then(|| id.to_owned())
 }
 
 async fn auth_with_password(core: &Core, db: &Mutex<Store>, path: &str, login: &str, password: &str) -> Res<Value> {
@@ -609,6 +648,14 @@ mod tests {
     assert!(!valid_eq_id("0123456789AB"), "сервер отдаёт строчные — заглавные не наши");
     assert!(!valid_eq_id("../etc/passw"));
     assert!(!valid_eq_id("0123456789a"));
+  }
+
+  #[test]
+  fn discord_id_from_config_only_digits() {
+    assert_eq!(discord_app_id(&json!({"discord_app_id": " 1571615944449466510 "})).as_deref(), Some("1571615944449466510"));
+    assert_eq!(discord_app_id(&json!({"discord_app_id": ""})), None);
+    assert_eq!(discord_app_id(&json!({"discord_app_id": "12ab"})), None);
+    assert_eq!(discord_app_id(&json!({})), None);
   }
 
   #[test]

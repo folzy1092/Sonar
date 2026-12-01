@@ -80,7 +80,6 @@ export default {
   'Отчёт уже отправлен или удалён': 'Der Bericht wurde bereits gesendet oder gelöscht',
   'журнал не запущен': 'Das Protokoll läuft nicht',
   'некуда сохранить': 'Kein Speicherort',
-  'Сервер Sonar ещё не подключён — синхронизация включится вместе с ним': 'Der Sonar-Server ist noch nicht verbunden — die Synchronisierung wird zusammen mit ihm aktiviert',
   'не удалось воспроизвести': 'Wiedergabe nicht möglich',
   'по твоим лайкам': 'nach deinen Likes',
   'Жёсткое': 'Hart',

@@ -1,9 +1,9 @@
 import Foundation
 
-/// Синк с ПК по Wi‑Fi, пока нет сервера: отдельная короткая связь пульта (`RemoteConnection`) на один обмен.
+/// Синк с ПК по Wi‑Fi, пока не вошли в аккаунт Sonar: отдельная короткая связь пульта (`RemoteConnection`) на один обмен.
 /// Находит ПК по id через Bonjour (или берёт адрес, по которому уже подключён пульт), входит ключом пульта
 /// (`hello` → `welcome`) и шлёт `sync_push` / `sync_pull` (docs/API.md «Синк по Wi‑Fi»). Прослушивания не
-/// шлёт: телефон держит их для будущего сервера, иначе они уехали бы туда дважды. После обмена — `close()`.
+/// шлёт: телефон отдаёт их только серверу Sonar, иначе они попали бы туда дважды. После обмена — `close()`.
 @MainActor
 final class LANSyncTransport: SyncTransport {
     static let findTimeout: Duration = .seconds(6)

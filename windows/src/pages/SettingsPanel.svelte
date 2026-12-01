@@ -183,7 +183,7 @@
                   class:on={!searching && settingsPanel.tab === it.tab && sub === it.sub}
                   class:off={info.soon || info.lock}
                   disabled={info.soon || info.lock}
-                  title={info.soon ? t('{title} — скоро, вместе с сервером', { title: t(info.title) }) : t(info.title)}
+                  title={info.soon ? t('{label} — скоро', { label: t(info.title) }) : t(info.title)}
                   onclick={() => go(it.tab, it.sub)}
                 >
                   <Icon name={info.icon} size={17} />

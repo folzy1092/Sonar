@@ -8,7 +8,7 @@ export const JS_CLASS = "document.documentElement.classList.add('js')"
 /** Языки с префиксом в адресе — как `LANGS` без `ru` (тест `csp.test.ts` сверяет). */
 export const PREFIXED_LANGS = ['en', 'uk', 'es', 'de', 'pl']
 
-/** 404: GitHub Pages отдаёт корневую (русскую) страницу и на `/en/…` — переводим на копию нужного языка. */
+/** 404: если корневая (русская) страница открылась на `/en/…` — переводим на копию нужного языка. */
 export const NOT_FOUND_LANG =
   `var p='${PREFIXED_LANGS.join('|')}',l=location.pathname;` +
   "var m=l.match(new RegExp('^/('+p+')(?=/|$)')),want=m?m[1]:'ru';" +

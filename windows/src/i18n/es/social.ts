@@ -1,4 +1,4 @@
-// Испанский словарь (social): «Вместе» — комнаты и сообщения, предпросмотр до сервера, приватность комнат и ЛС.
+// Испанский словарь (social): «Вместе» — комнаты и сообщения, предпросмотр комнат, приватность комнат и ЛС.
 export default {
   'вместе::Я': 'Yo',
   'Вместе': 'Juntos',
@@ -15,8 +15,6 @@ export default {
   'Добавлено в очередь': 'Añadido a la cola',
   'Закрыть комнату': 'Cerrar sala',
   'Залетай, включил свои любимые': 'Entra, he puesto mis favoritas',
-  'Заработает вместе с сервером и друзьями. Сейчас друзья выдуманы, а треки — из твоих Любимых; никуда ничего не уходит.': 'Funcionará cuando Sonar tenga servidor y amigos. Por ahora los amigos son inventados y las canciones vienen de tus Favoritos; nada sale de tu equipo.',
-  'Заработают вместе с сервером и друзьями': 'Funcionarán cuando Sonar tenga servidor y amigos',
   'Звук у каждого свой: эквалайзер и эффекты не синхронизируются, скорость в комнате — всегда 1×.': 'Cada uno tiene su propio sonido: el ecualizador y los efectos no se sincronizan, la velocidad en la sala es siempre 1×.',
   'Из сообщений': 'De los mensajes',
   'Изменить': 'Editar',
@@ -33,9 +31,7 @@ export default {
   'Отправить': 'Enviar',
   'Очередь комнаты': 'Cola de la sala',
   'Поставь лайк паре треков — на них соберётся демо-комната.': 'Dale me gusta a un par de canciones: con ellas se montará la sala de demostración.',
-  'Появится с сервером': 'Llegará con el servidor',
   'Правка сообщения': 'Editando mensaje',
-  'Предложение увидят лидер и диджеи, когда у Sonar появится сервер': 'El líder y los DJ verán la sugerencia cuando Sonar tenga servidor',
   'Пригласить': 'Invitar',
   'Приглашение в комнату': 'Invitación a la sala',
   'Прикрепить, что играет': 'Adjuntar lo que suena',
@@ -51,7 +47,6 @@ export default {
   'Ты': 'Tú',
   'Участники': 'Participantes',
   'Чат комнаты': 'Chat de la sala',
-  'Этого трека нет в твоей медиатеке — с сервером найдём через резерв': 'Esta canción no está en tu biblioteca: con el servidor la buscaremos en otra fuente',
   'Я тут, слышу всё синхронно': 'Aquí estoy, lo oigo todo sincronizado',
   'Кто добавил': 'Quién la añadió',
   'Моя комната': 'Mi sala',

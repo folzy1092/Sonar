@@ -2,7 +2,6 @@
 export default {
   'Открепить от панели': 'Desanclar del panel',
   'Закрепить в панели': 'Anclar al panel',
-  'Своя волна': 'Tu propia ola',
   'Ещё закрепы': 'Más anclados',
   'Закреплённое': 'Anclado',
   'Открепить': 'Desanclar',

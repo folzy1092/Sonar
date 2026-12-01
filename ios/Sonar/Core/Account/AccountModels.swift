@@ -1,7 +1,7 @@
 import Foundation
 
-// Модели аккаунта Sonar — тот же JSON, что в docs/API.md §1 (snake_case, время — мс Unix). Сервера пока
-// нет: всё это включается флагом `AccountStore.serverEnabled`.
+// Модели аккаунта Sonar — тот же JSON, что в docs/API.md §1 (snake_case, время — мс Unix). Запросы идут, только
+// пока включён `AccountStore.serverEnabled`.
 
 /// Пользователь (`GET /me`, ответ входа и регистрации).
 struct AccountUser: Codable, Equatable, Sendable {

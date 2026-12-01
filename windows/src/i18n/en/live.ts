@@ -1,0 +1,23 @@
+// Английский словарь (live): живые строки аккаунта, друзей и уведомлений.
+export default {
+  'Под твой вкус': 'To your taste',
+  'Отправлено: {name}': 'Sent: {name}',
+  'В предпросмотре предложение никуда не уходит': 'In the preview, a suggestion goes nowhere',
+  'Комнаты ещё в работе. Здесь друзья выдуманы, а треки — из твоих Любимых; никуда ничего не уходит.': 'Rooms are still in the works. The friends here are made up and the tracks come from your Liked; nothing leaves your computer.',
+  'Комнаты ещё в работе': 'Rooms are still in the works',
+  'В офлайне уведомления не приходят': 'Notifications don’t arrive in offline mode',
+  'Войди в аккаунт Sonar — сюда придут заявки в друзья, реакции и треки от друзей': 'Sign in to Sonar — friend requests, reactions and tracks from friends will show up here',
+  'Здесь появятся заявки в друзья, реакции и треки, которые тебе предложили друзья': 'Friend requests, reactions and tracks your friends suggested will show up here',
+  'Хочет добавить тебя в друзья': 'Wants to add you as a friend',
+  'Реакция на «{title}»': 'Reacted to “{title}”',
+  'Предложил «{title}»': 'Suggested “{title}”',
+  'Профиль уходит на сервер вместе с настройками — страница по ссылке обновится после синхронизации.': 'Your profile goes to the server along with your settings — the public page updates after sync.',
+  'Войди в аккаунт Sonar — тогда профиль появится на странице по ссылке.': 'Sign in to Sonar — then your profile will appear on the public page.',
+  'Пока ты не вошёл в аккаунт Sonar, лайки, плейлисты и настройки ездят между этим компьютером и привязанными телефонами по Wi-Fi, когда оба в одной сети.': 'Until you sign in to Sonar, likes, playlists and settings travel between this computer and paired phones over Wi‑Fi when both are on the same network.',
+  'Трек не найден': 'Track not found',
+  'Войди в аккаунт Sonar — тогда синхронизация включится': 'Sign in to Sonar — then sync turns on',
+  'Заявки в друзья, реакции и треки от друзей': 'Friend requests, reactions and tracks from friends',
+  'Лайки и плейлисты между устройствами через аккаунт Sonar': 'Likes and playlists across devices through your Sonar account',
+  'Вход в аккаунт Sonar, пароль, Telegram и устройства': 'Sonar sign-in, password, Telegram and devices',
+  'Заявки, реакции и треки от друзей — в одном списке': 'Requests, reactions and tracks from friends — in one list',
+}

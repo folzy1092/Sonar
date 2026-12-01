@@ -1,8 +1,8 @@
 // Подписка Sonar Deep (решение владельца 2026-11-18): в приложении выбирают тариф и срок, оплата — на сайте
-// (`try-sonar.ru/pay`, будущая платёжка). Тарифы по числу мест, по теме глубины: Ping (только ты) ·
+// (`try-sonar.ru/pay`). Тарифы по числу мест, по теме глубины: Ping (только ты) ·
 // Echo (ты + 1) · Pod (ты + 2, «стая») · Fleet (ты + 3, «флотилия»).
 // Платно — только функции Sonar, не доступ к музыке (CLAUDE.md). Цены — ЧЕРНОВИК: владелец их ещё не
-// утверждал; с сервером придут из `GET /config`, тогда эта таблица — запасная.
+// утверждал; зеркало — `site/src/data/plans.json` (тест сайта сверяет).
 // Помесячные цены утвердил владелец 2026-11-18; скидки за срок — черновик.
 import { SITE_URL } from './site'
 
@@ -59,7 +59,7 @@ export const FREE_LIMITS = {
 export const LIMITS_ENFORCED = false
 
 /** Чья подписка: `free` — бесплатный Sonar, `dev` — разработчик (всё Sonar Deep, без срока и пределов).
- *  С сервером добавятся тарифы (`PlanId`) из `GET /me`. */
+ *  С оплатой добавятся тарифы (`PlanId`) из `GET /me`. */
 export type SubscriptionTier = 'free' | 'dev'
 
 export interface Subscription {
@@ -72,7 +72,7 @@ export interface Subscription {
   until: string | null
 }
 
-/** Ники разработчиков (без «@», строчными): статус «Dev» до сервера. */
+/** Ники разработчиков (без «@», строчными): статус «Dev», пока подписку не отдаёт `GET /me`. */
 export const DEV_USERNAMES: readonly string[] = ['folzy']
 
 export const FREE_SUBSCRIPTION: Readonly<Subscription> = Object.freeze({ tier: 'free', deep: false, unlimited: false, until: null })
@@ -82,8 +82,8 @@ export const DEV_SUBSCRIPTION: Readonly<Subscription> = Object.freeze({ tier: 'd
 export const normalizeUsername = (raw: string | null | undefined): string => (raw ?? '').trim().replace(/^@+/, '').trim().toLowerCase()
 
 /** Подписка профиля — ЕДИНСТВЕННОЕ место, где это решается; все проверки Sonar Deep и пределов идут
- *  через неё. До сервера это ЛОКАЛЬНАЯ проверка по нику: владелец (`@folzy`) — «Dev», остальные —
- *  бесплатный Sonar. С сервером её заменит ответ `GET /me` (поле подписки), а ник решать перестанет. */
+ *  через неё. Пока оплаты нет, это ЛОКАЛЬНАЯ проверка по нику: владелец (`@folzy`) — «Dev», остальные —
+ *  бесплатный Sonar. С оплатой её заменит ответ `GET /me` (поле подписки), а ник решать перестанет. */
 export function subscriptionOf(profile: { username?: string | null } | null | undefined): Readonly<Subscription> {
   const nick = normalizeUsername(profile?.username)
   return nick && DEV_USERNAMES.includes(nick) ? DEV_SUBSCRIPTION : FREE_SUBSCRIPTION
@@ -132,7 +132,7 @@ export function savedPercent(plan: Plan, period: Period): number {
   return Math.round((1 - price(plan, period) / (plan.monthly * period.months)) * 100)
 }
 
-/** Ссылка на оплату на сайте; аккаунт сайт возьмёт из входа (с сервером), до него — по @username. */
+/** Ссылка на оплату на сайте; аккаунт сайт берёт по @username. */
 export function payUrl(plan: PlanId, period: PeriodId, username?: string | null): string {
   const q = new URLSearchParams({ plan, period })
   if (username) q.set('u', username)

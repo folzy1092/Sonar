@@ -40,7 +40,7 @@
   function sub(p: PinItem): string {
     switch (pinKind(p.ref)) {
       case 'liked': return tracksText(likedCount)
-      case 'wave': return t('Своя волна')
+      case 'wave': return t('Под твой вкус')
       case 'own': return tracksText(library.playlists.find((x) => x.id === p.ref)?.track_count ?? 0)
       case 'album': return t('Альбом')
       case 'artist': return t('Исполнитель')

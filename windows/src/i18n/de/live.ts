@@ -1,0 +1,23 @@
+// Немецкий словарь (live): живые строки аккаунта, друзей и уведомлений.
+export default {
+  'Под твой вкус': 'Nach deinem Geschmack',
+  'Отправлено: {name}': 'Gesendet: {name}',
+  'В предпросмотре предложение никуда не уходит': 'In der Vorschau wird der Vorschlag nicht gesendet',
+  'Комнаты ещё в работе. Здесь друзья выдуманы, а треки — из твоих Любимых; никуда ничего не уходит.': 'Räume sind noch in Arbeit. Die Freunde hier sind erfunden, die Titel stammen aus deinen Lieblingssongs; nichts verlässt deinen Computer.',
+  'Комнаты ещё в работе': 'Räume sind noch in Arbeit',
+  'В офлайне уведомления не приходят': 'Offline kommen keine Benachrichtigungen an',
+  'Войди в аккаунт Sonar — сюда придут заявки в друзья, реакции и треки от друзей': 'Melde dich bei Sonar an — hier landen Freundschaftsanfragen, Reaktionen und Titel von Freunden',
+  'Здесь появятся заявки в друзья, реакции и треки, которые тебе предложили друзья': 'Hier erscheinen Freundschaftsanfragen, Reaktionen und Titel, die dir Freunde vorgeschlagen haben',
+  'Хочет добавить тебя в друзья': 'Möchte dich als Freund hinzufügen',
+  'Реакция на «{title}»': 'Reaktion auf „{title}“',
+  'Предложил «{title}»': 'Hat „{title}“ vorgeschlagen',
+  'Профиль уходит на сервер вместе с настройками — страница по ссылке обновится после синхронизации.': 'Dein Profil geht mit den Einstellungen an den Server — die öffentliche Seite aktualisiert sich nach der Synchronisierung.',
+  'Войди в аккаунт Sonar — тогда профиль появится на странице по ссылке.': 'Melde dich bei Sonar an — dann erscheint dein Profil auf der öffentlichen Seite.',
+  'Пока ты не вошёл в аккаунт Sonar, лайки, плейлисты и настройки ездят между этим компьютером и привязанными телефонами по Wi-Fi, когда оба в одной сети.': 'Solange du nicht bei Sonar angemeldet bist, wandern Likes, Playlists und Einstellungen per WLAN zwischen diesem Computer und gekoppelten Telefonen, wenn beide im selben Netz sind.',
+  'Трек не найден': 'Titel nicht gefunden',
+  'Войди в аккаунт Sonar — тогда синхронизация включится': 'Melde dich bei Sonar an — dann startet die Synchronisierung',
+  'Заявки в друзья, реакции и треки от друзей': 'Freundschaftsanfragen, Reaktionen und Titel von Freunden',
+  'Лайки и плейлисты между устройствами через аккаунт Sonar': 'Likes und Playlists auf allen Geräten über dein Sonar-Konto',
+  'Вход в аккаунт Sonar, пароль, Telegram и устройства': 'Sonar-Anmeldung, Passwort, Telegram und Geräte',
+  'Заявки, реакции и треки от друзей — в одном списке': 'Anfragen, Reaktionen und Titel von Freunden — in einer Liste',
+}

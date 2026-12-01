@@ -2,7 +2,6 @@
 export default {
   'Открепить от панели': 'Unpin from panel',
   'Закрепить в панели': 'Pin to panel',
-  'Своя волна': 'Your own wave',
   'Ещё закрепы': 'More pins',
   'Закреплённое': 'Pinned',
   'Открепить': 'Unpin',

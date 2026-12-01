@@ -187,7 +187,7 @@ const IOS_STEPS = [
         versionEls.forEach((el) => {
           el.textContent = (el.dataset.template ?? '{v}').replace('{v}', version)
         })
-        // размер — из заголовков самого файла; пока сборки нет, сервер отправляет на GitHub — это не наш ответ, пропускаем
+        // размер — из заголовков самого файла; пока сборки нет, сервер отвечает 302 на сборку CI — это не наш файл, пропускаем
         return fetch(LINKS.windowsExe, { method: 'HEAD', redirect: 'manual' }).then((head) => {
           const bytes = head.type === 'basic' && head.ok ? Number(head.headers.get('content-length')) : 0
           if (!bytes) return

@@ -1,36 +1,50 @@
 <script lang="ts">
-  // Аккаунт → Уведомления (SETTINGS_NEXT «Уведомления», с сервером). Пока сервера нет — честная заглушка:
-  // фильтры уже работают и показывают, что сюда придёт; сам список (по дням, точка «не прочитано»,
-  // «Принять / Отклонить» у заявки) появится вместе с API Sonar.
+  // Аккаунт → Уведомления (SETTINGS_NEXT «Уведомления»): живая лента — заявки в друзья с «Принять / Отклонить»,
+  // реакции друзей и предложенные треки за неделю (`friends.incoming`, `inbox.items`). Без входа и в офлайне — пусто.
+  import { untrack } from 'svelte'
   import Icon from '../../components/Icon.svelte'
-  import type { IconName } from '../../components/icons'
-  import { indicator } from '../../lib/indicator'
   import { cascade } from '../../lib/cascade'
   import { t } from '../../lib/i18n.svelte'
   import Group from '../../components/settings/Group.svelte'
   import Switch from '../../components/settings/Switch.svelte'
   import { settings } from '../../lib/settings.svelte'
   import { newReleases } from '../../lib/new-releases.svelte'
+  import { account } from '../../lib/account.svelte'
+  import { offline } from '../../lib/offline.svelte'
+  import { friends } from '../../lib/friends.svelte'
+  import { inbox } from '../../lib/inbox.svelte'
+  import { recent } from '../../lib/inbox-core'
+  import { agoText } from '../../lib/update-core'
+  import { errorText } from '../../lib/api'
+  import { toast } from '../../lib/toast.svelte'
+  import { router } from '../../app/router.svelte'
 
-  type Filter = 'all' | 'friends' | 'other'
-  const FILTERS: { id: Filter; label: string }[] = [
-    { id: 'all', label: 'Все' },
-    { id: 'friends', label: 'Друзья' },
-    { id: 'other', label: 'Другое' },
-  ]
-  /** Какие уведомления придут — по SETTINGS_NEXT; `group` — в какой фильтр попадают. */
-  const KINDS: { icon: IconName; title: string; text: string; group: Exclude<Filter, 'all'> }[] = [
-    { icon: 'user2', title: 'Заявки в друзья', text: 'Принять или отклонить — прямо здесь', group: 'friends' },
-    { icon: 'music', title: 'Треки от друзей', text: 'Что тебе скинули в личные сообщения', group: 'friends' },
-    { icon: 'waveform', title: 'Sonar Deep', text: 'Подписка включилась или скоро закончится', group: 'other' },
-    { icon: 'download', title: 'Обновления Sonar', text: 'Что нового в свежей версии', group: 'other' },
-  ]
+  const live = $derived(account.signedIn && !offline.on)
+  const events = $derived(live ? recent(inbox.items, inbox.clock) : [])
+  const quiet = $derived(!friends.incoming.length && !events.length)
 
-  let filter = $state<Filter>('all')
-  const shown = $derived(filter === 'all' ? KINDS : KINDS.filter((k) => k.group === filter))
+  // `untrack`: `inbox.load` читает и пишет `inbox.items` — без него эффект перезапускается на каждый ответ
+  $effect(() => {
+    if (!live) return
+    untrack(() => {
+      void friends.refresh()
+      void inbox.load()
+    })
+  })
+
+  async function act(run: () => Promise<unknown>, done?: string) {
+    try {
+      await run()
+      if (done) toast.show(done)
+    } catch (e) {
+      toast.show(errorText(e))
+    }
+  }
+
+  const who = (u: { username: string; display_name: string }) => u.display_name || u.username
 </script>
 
-<!-- работает уже без сервера: ядро само проверяет любимых исполнителей -->
+<!-- ядро само проверяет любимых исполнителей, вход не нужен -->
 <Group title={t('Новинки исполнителей')} hint={t('Колокольчик справа сверху')}>
   <Switch
     title={t('Новинки исполнителей')}
@@ -58,67 +72,45 @@
   />
 </Group>
 
-<div class="chips" role="radiogroup" aria-label={t('Уведомления')} use:indicator={{ key: filter, kind: 'pill' }}>
-  {#each FILTERS as f (f.id)}
-    <button class:on={filter === f.id} role="radio" aria-checked={filter === f.id} onclick={() => (filter = f.id)}>
-      {t(f.label)}
-    </button>
-  {/each}
-</div>
-
-<div class="empty">
-  <span class="bell" aria-hidden="true"><Icon name="bell" size={26} /></span>
-  <b>{t('Пока тихо')}</b>
-  <small>{t('Уведомления появятся вместе с сервером Sonar — здесь, по дням, с точкой у непрочитанных')}</small>
-</div>
-
-<p class="what">{t('Что сюда придёт')}</p>
-{#key filter}
-  <div class="kinds" use:cascade>
-    {#each shown as k (k.title)}
-      <div class="kind">
-        <span class="ic"><Icon name={k.icon} size={17} /></span>
-        <span class="txt">
-          <b>{t(k.title)}</b>
-          <small>{t(k.text)}</small>
-        </span>
-      </div>
-    {/each}
+{#if quiet}
+  <div class="empty">
+    <span class="bell" aria-hidden="true"><Icon name="bell" size={26} /></span>
+    <b>{t('Пока тихо')}</b>
+    <small>
+      {#if offline.on}{t('В офлайне уведомления не приходят')}
+      {:else if !account.signedIn}{t('Войди в аккаунт Sonar — сюда придут заявки в друзья, реакции и треки от друзей')}
+      {:else}{t('Здесь появятся заявки в друзья, реакции и треки, которые тебе предложили друзья')}{/if}
+    </small>
   </div>
-{/key}
+{:else}
+  <ul class="feed" use:cascade>
+    {#each friends.incoming as r (r.id)}
+      <li>
+        <span class="ic"><Icon name="user2" size={17} /></span>
+        <span class="txt">
+          <b><button class="name" onclick={() => router.go('user', r.user.username)}>{who(r.user)}</button></b>
+          <small>{t('Хочет добавить тебя в друзья')} · {agoText(r.created_at)}</small>
+        </span>
+        <button class="pill primary" onclick={() => act(() => friends.accept(r.id), t('Теперь вы друзья'))}>{t('Принять')}</button>
+        <button class="pill" onclick={() => act(() => friends.decline(r.id))}>{t('Отклонить')}</button>
+      </li>
+    {/each}
+    {#each events as i (i.id)}
+      <li>
+        <span class="ic">{#if i.kind === 'reaction'}{i.emoji}{:else}<Icon name="music" size={17} />{/if}</span>
+        <span class="txt">
+          <b><button class="name" onclick={() => router.go('user', i.from.username)}>{who(i.from)}</button></b>
+          <small>
+            {i.kind === 'reaction' ? t('Реакция на «{title}»', { title: i.track?.title ?? '' }) : t('Предложил «{title}»', { title: i.track?.title ?? '' })}
+            · {agoText(i.created_at)}
+          </small>
+        </span>
+      </li>
+    {/each}
+  </ul>
+{/if}
 
 <style>
-  .chips {
-    position: relative;
-    display: flex;
-    gap: 4px;
-    width: fit-content;
-    padding: 3px;
-    border-radius: 999px;
-    border: 1px solid var(--card-line);
-    box-shadow: var(--sheen);
-  }
-  .chips :global(.tab-ind.pill) {
-    border-radius: 999px;
-    background: var(--surface-3);
-  }
-  .chips button {
-    position: relative;
-    z-index: 1;
-    height: 28px;
-    padding: 0 14px;
-    border-radius: 999px;
-    font-size: calc(12px * var(--fs, 1));
-    color: var(--text-3);
-    transition: color var(--fast) var(--ease);
-  }
-  .chips button:hover {
-    color: var(--text-2);
-  }
-  .chips button.on {
-    color: var(--text);
-    font-weight: 600;
-  }
   .empty {
     display: flex;
     flex-direction: column;
@@ -150,19 +142,15 @@
     line-height: 1.45;
     color: var(--text-3);
   }
-  .what {
-    margin: 18px 0 8px;
-    font-size: calc(12px * var(--fs, 1));
-    font-weight: 600;
-    color: var(--text-3);
+  .feed {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-2);
+    margin: 18px 0 0;
+    padding: 0;
+    list-style: none;
   }
-  .kinds {
-    display: grid;
-    /* две колонки, в узкой панели — одна */
-    grid-template-columns: repeat(auto-fill, minmax(min(100%, max(210px, (100% - 1 * 8px) / 2)), 1fr));
-    gap: 8px;
-  }
-  .kind {
+  .feed li {
     display: flex;
     align-items: center;
     gap: 11px;
@@ -170,10 +158,33 @@
     padding: 11px 12px;
     border-radius: 12px;
     background: var(--surface-2);
+  }
+  .name {
+    font: inherit;
+    color: inherit;
+  }
+  .name:hover {
+    text-decoration: underline;
+  }
+  .pill {
+    flex: none;
+    height: var(--ctl-s);
+    padding: 0 var(--sp-3);
+    border-radius: 999px;
+    border: 1px solid var(--border-strong);
+    color: var(--text-2);
+    font-weight: 600;
+    white-space: nowrap;
     transition: background var(--fast) var(--ease);
   }
-  .kind:hover {
+  .pill:hover {
     background: var(--hover);
+    color: var(--text);
+  }
+  .pill.primary {
+    background: var(--accent);
+    border-color: transparent;
+    color: var(--accent-ink);
   }
   .ic {
     display: grid;
@@ -186,6 +197,7 @@
     color: var(--text-2);
   }
   .txt {
+    flex: 1;
     display: flex;
     flex-direction: column;
     gap: 2px;

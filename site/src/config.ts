@@ -4,7 +4,7 @@ export const SITE_URL = 'https://try-sonar.ru'
 export const API_URL: string | null = '/api'
 
 export const LINKS = {
-  // выпущенная в админке сборка; пока её нет, сервер отвечает 302 на релизы GitHub (api/updates.py)
+  // выпущенная в админке сборка; пока её нет, сервер отвечает 302 на сборку CI (api/updates.py)
   windowsExe: `${SITE_URL}/downloads/release/Sonar-setup.exe`,
   iosIpa: `${SITE_URL}/downloads/release/Sonar.ipa`,
   channel: 'https://t.me/SonarUpdates',

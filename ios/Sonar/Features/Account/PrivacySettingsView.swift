@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// Аккаунт → Приватность (как ПК `pages/settings/Privacy.svelte`): кто может позвать в друзья и кто что
-/// видит по ссылке на профиль, кто может писать и звать в комнату. До сервера — только настройки `privacy.*`; правила — `Core/Account/Privacy.swift`.
+/// видит по ссылке на профиль, кто может писать и звать в комнату. Это настройки `privacy.*`; правила — `Core/Account/Privacy.swift`.
 struct PrivacySettingsView: View {
     @Environment(SettingsStore.self) private var settings
 

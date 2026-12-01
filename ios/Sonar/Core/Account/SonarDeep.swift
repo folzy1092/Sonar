@@ -94,7 +94,7 @@ enum SonarDeep {
         return Int(((1 - Double(price(plan, period)) / full) * 100).rounded())
     }
 
-    /// Ссылка на оплату: аккаунт сайт возьмёт из входа (с сервером), до него — по @username.
+    /// Ссылка на оплату: аккаунт сайт берёт из входа на сайте, а @username — подсказка, чей аккаунт оплачивается.
     static func payURL(plan: String, period: String, username: String?) -> URL? {
         var parts = URLComponents(string: "\(LocalProfile.siteURL)/pay")
         var query = [URLQueryItem(name: "plan", value: plan), URLQueryItem(name: "period", value: period)]
@@ -106,7 +106,7 @@ enum SonarDeep {
 
     // MARK: Статус подписки аккаунта
 
-    /// Уровень: бесплатный или разработчик Sonar (всё открыто). С сервером добавятся оплаченные тарифы.
+    /// Уровень: бесплатный или разработчик Sonar (всё открыто); оплаченные тарифы — с платёжкой (docs/DEEP.md).
     enum Tier: String, Equatable, Sendable {
         case free
         case dev
@@ -134,7 +134,7 @@ enum SonarDeep {
         LocalProfile.cleanUsername(raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     }
 
-    /// Подписка аккаунта — ЕДИНСТВЕННОЕ место, где она решается (порт ПК `subscriptionOf`). До сервера это
+    /// Подписка аккаунта — ЕДИНСТВЕННОЕ место, где она решается (порт ПК `subscriptionOf`). Пока это
     /// ЛОКАЛЬНАЯ проверка по нику из `profile.username`: разработчику (`folzy`) открыто всё, без лимитов и срока.
     /// С сервером её заменит ответ `GET /me` — экраны менять не придётся, они спрашивают только эту функцию.
     static func subscriptionOf(username: String?) -> Subscription {

@@ -6,7 +6,7 @@ import { refKind } from '../lib/services'
 // import — перенос плейлиста по ссылке с подбором пар (параметр — ссылка или ref, lib/import.svelte).
 // dupes — «Найти дубли» в 'favorites' | 'pl_…' (pages/DupesPage.svelte).
 // mix — подборка «Для тебя» с Главной: 'daypart' | 'recent' | 'new' | 'fresh' | 'like' (pages/MixPage.svelte).
-// social — «Вместе»: комнаты и сообщения, до сервера — демо (pages/SocialPage.svelte), параметр 'chat' — сразу чат.
+// social — «Вместе»: комнаты и сообщения, пока комнат нет — демо (pages/SocialPage.svelte), параметр 'chat' — сразу чат.
 // friends — «Друзья» (pages/FriendsPage.svelte); user — профиль другого слушателя, параметр — @ник (pages/UserPage.svelte).
 // shared — плейлист или альбом по ссылке `/p/<код>` / `sonar://playlist/<код>`, параметр — код (pages/SharedListPage.svelte).
 export type Page =

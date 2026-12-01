@@ -2,6 +2,7 @@
 //! NetEase (пословный YRC) → Genius. Порт `selfbot/code/lyrics.py` + Genius-часть `ai_lyrics.py`, те же шаги и имена
 //! (`fetch_any`, `fetch`, `genius_text`, `genius_queries`). На выходе всегда `Lyrics` из §1.
 
+pub mod display;
 pub mod genius;
 pub mod lrclib;
 pub mod netease;

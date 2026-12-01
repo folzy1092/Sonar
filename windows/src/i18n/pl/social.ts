@@ -1,4 +1,4 @@
-// Польский словарь (social): «Вместе» — комнаты и сообщения, предпросмотр до сервера, приватность комнат и ЛС.
+// Польский словарь (social): «Вместе» — комнаты и сообщения, предпросмотр комнат, приватность комнат и ЛС.
 export default {
   'вместе::Я': 'Ja',
   'Вместе': 'Razem',
@@ -15,8 +15,6 @@ export default {
   'Добавлено в очередь': 'Dodano do kolejki',
   'Закрыть комнату': 'Zamknij pokój',
   'Залетай, включил свои любимые': 'Wbijaj, puściłem swoje ulubione',
-  'Заработает вместе с сервером и друзьями. Сейчас друзья выдуманы, а треки — из твоих Любимых; никуда ничего не уходит.': 'Zadziała, gdy Sonar będzie miał serwer i znajomych. Na razie znajomi są zmyśleni, a utwory pochodzą z twoich Ulubionych; nic nie wychodzi z urządzenia.',
-  'Заработают вместе с сервером и друзьями': 'Zadziałają, gdy Sonar będzie miał serwer i znajomych',
   'Звук у каждого свой: эквалайзер и эффекты не синхронизируются, скорость в комнате — всегда 1×.': 'Każdy ma swój dźwięk: korektor i efekty się nie synchronizują, prędkość w pokoju to zawsze 1×.',
   'Из сообщений': 'Z wiadomości',
   'Изменить': 'Edytuj',
@@ -33,9 +31,7 @@ export default {
   'Отправить': 'Wyślij',
   'Очередь комнаты': 'Kolejka pokoju',
   'Поставь лайк паре треков — на них соберётся демо-комната.': 'Polub kilka utworów — z nich powstanie pokój demo.',
-  'Появится с сервером': 'Pojawi się z serwerem',
   'Правка сообщения': 'Edycja wiadomości',
-  'Предложение увидят лидер и диджеи, когда у Sonar появится сервер': 'Lider i DJ-e zobaczą propozycję, gdy Sonar będzie miał serwer',
   'Пригласить': 'Zaproś',
   'Приглашение в комнату': 'Zaproszenie do pokoju',
   'Прикрепить, что играет': 'Załącz to, co gra',
@@ -51,7 +47,6 @@ export default {
   'Ты': 'Ty',
   'Участники': 'Uczestnicy',
   'Чат комнаты': 'Czat pokoju',
-  'Этого трека нет в твоей медиатеке — с сервером найдём через резерв': 'Tego utworu nie ma w twojej bibliotece — z serwerem znajdziemy go w innym źródle',
   'Я тут, слышу всё синхронно': 'Jestem, słyszę wszystko synchronicznie',
   'Кто добавил': 'Kto dodał',
   'Моя комната': 'Mój pokój',

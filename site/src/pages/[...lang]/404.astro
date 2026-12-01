@@ -1,5 +1,5 @@
 ---
-// 404.html (и /en/404/, /uk/404/, /es/404/ …). На корневую 404 GitHub Pages попадают и `/en/…`, `/de/…` — встроенный
+// 404.html (и /en/404/, /uk/404/, /es/404/ …). Сервер (`web.py`) сам отдаёт 404 нужного языка; если на корневую всё же попал `/en/…`, `/de/…` — встроенный
 // скрипт переводит их на копию нужного языка, а `notfound.ts` возвращает исходный адрес в строку браузера.
 import NotFound from '../../components/notfound/NotFound.astro'
 import { langParam, langPaths, useT } from '../../i18n'

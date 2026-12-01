@@ -1,7 +1,6 @@
 // Немецкий словарь (account): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
   'Друзья': 'Freunde',
-  'Друзья и заявки заработают вместе с сервером': 'Freunde und Anfragen funktionieren, sobald der Server läuft',
   'Кто может добавить в друзья': 'Wer mich als Freund hinzufügen darf',
   'Остальные не смогут отправить заявку': 'Alle anderen können keine Anfrage senden',
   'Друзья друзей': 'Freunde von Freunden',

@@ -18,7 +18,7 @@
   const plan = $derived(PLANS.find((p) => p.id === planId) ?? PLANS[0])
   const period = $derived(PERIODS.find((p) => p.id === periodId) ?? PERIODS[0])
   const total = $derived(price(plan, period))
-  // статус аккаунта — одна функция `subscriptionOf` (до сервера — по нику, потом — `GET /me`)
+  // статус аккаунта — одна функция `subscriptionOf` (пока без оплаты — по нику, потом — `GET /me`)
   const sub = $derived(subscriptionOf({ username: settings.get('profile.username') }))
 
   const periodLabel = (months: number) =>

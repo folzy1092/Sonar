@@ -1,7 +1,6 @@
 // Английский словарь (совместные плейлисты): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
   'Пригласить друга': 'Invite a friend',
-  'Появится вместе с сервером Sonar': 'Coming with the Sonar server',
   'Совместный': 'Collaborative',
   'Добавил(а) {name}': 'Added by {name}',
   '@{name} теперь в плейлисте': '@{name} is now in the playlist',

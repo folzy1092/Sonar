@@ -273,7 +273,7 @@ function show(root: HTMLElement, s: Strings, data: ShareData): void {
     }
   }
 
-  // кто поделился (если вошёл в аккаунт); аватара до сервера нет — первая буква ника
+  // кто поделился (если вошёл в аккаунт); вместо аватара — первая буква ника (как в списке `p.astro`)
   if (data.by) {
     $(root, '[data-by-av]')!.textContent = data.by[0]
     $(root, '[data-by-text]')!.textContent = s.by.replace('{nick}', `@${data.by}`)

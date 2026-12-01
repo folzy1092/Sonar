@@ -80,7 +80,6 @@ export default {
   'Отчёт уже отправлен или удалён': 'Raport został już wysłany lub usunięty',
   'журнал не запущен': 'dziennik nie jest uruchomiony',
   'некуда сохранить': 'Nie ma gdzie zapisać',
-  'Сервер Sonar ещё не подключён — синхронизация включится вместе с ним': 'Serwer Sonar nie jest jeszcze połączony — synchronizacja włączy się razem z nim',
   'не удалось воспроизвести': 'Nie udało się odtworzyć',
   'по твоим лайкам': 'na podstawie twoich polubień',
   'Жёсткое': 'Intensywne',
