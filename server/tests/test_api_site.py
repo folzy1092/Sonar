@@ -50,7 +50,7 @@ def test_public_profile_header(client, con):
                         "avatar_url": None, "created_at": 1700000000000, "now": r.json()["now"],
                         "now_playing": None, "last_played": None, "stats": None,
                         "top_artists": [], "likes": None, "playlists": None, "playlist_count": 0, "showcase": [],
-                        "friends": None, "mutual": None,
+                        "friends": None, "mutual": None, "listening_rhythm": None, "top_tracks": [], "deep": False,
                         "private": []}, "пустой профиль — пустые разделы, а не нули"
     for nope in ("evil", "ghost"):
         r = client.get(f"/api/public/users/{nope}")
@@ -113,6 +113,44 @@ def test_public_profile_full(client, con):
     assert p["playlists"] == [{"id": "pl_a", "name": "Ночь", "track_count": 3, "duration_ms": 3000,
                                "covers": ["https://c/1", "https://c/0"]}]
     assert p["private"] == []
+
+
+def test_public_profile_rhythm_top_tracks_and_deep(client, con):
+    """COMMUNITY Э5: ритм за 30 дней (минуты, сегодня — последний), топ недели с обложками, значок Deep."""
+    uid = user_id(con, "rhy")
+    fill_profile(con, uid)
+    con.execute("INSERT INTO tracks (ref, title, artist, artwork_url) VALUES ('sc:0', 'первый', 'одиссея', 'https://c/t0')")
+    con.execute("INSERT INTO plays (user_id, ref, artist, played_at, listened_ms, context) VALUES (?,?,?,?,?,?)",
+                (uid, "sc:0", "одиссея", now_ms() + 1, 600_000, "import"))  # +1: не совпасть по времени с fill_profile
+    p = client.get("/api/public/users/rhy").json()
+    r = p["listening_rhythm"]
+    assert len(r) == 30 and r[-1] == 1 and r[-2] == 2 and r[-3] == 1, "импорт истории в ритм не идёт"
+    assert sum(r) == 5 and r[-10] == 1, "импортные 10 минут не считаются"
+    assert [(t["ref"], t["plays"]) for t in p["top_tracks"]] == [("sc:0", 2), ("sc:1", 1), ("sc:2", 1)], \
+        "за неделю, без импорта; карточка — из треков или лайков"
+    assert p["top_tracks"][0]["cover_url"] == "https://c/t0"
+    assert p["deep"] is False
+    con.execute("INSERT INTO subscriptions (user_id, plan, kind, source, started_at, ends_at, amount, note, created_at)"
+                " VALUES (?, 'ping', 'paid', 'admin', 0, ?, 0, '', 0)", (uid, now_ms() + DAY))
+    assert client.get("/api/public/users/rhy").json()["deep"] is True
+    put_row(con, uid, "setting", "privacy.stats", "friends")
+    p = client.get("/api/public/users/rhy").json()
+    assert p["listening_rhythm"] is None and p["top_tracks"] == [], "ритм и топ — только при открытой статистике"
+
+
+def test_chart_pick_for_404(client, con):
+    from sonar import charts
+    charts._cache = None
+    assert client.get("/api/public/charts/pick").status_code == 204, "чартов нет — пусто, сайт показывает просто 404"
+    uid = user_id(con, "pick")
+    con.execute("INSERT INTO tracks (ref, title, artist, artwork_url) VALUES ('sc:9', 'зомби', 'A', 'https://c/z')")
+    con.execute("INSERT INTO plays (user_id, ref, artist, played_at, listened_ms) VALUES (?,?,?,?,?)",
+                (uid, "sc:9", "A", now_ms(), 60_000))
+    charts._cache = None
+    r = client.get("/api/public/charts/pick")
+    assert r.status_code == 200 and r.headers["cache-control"].startswith("public")
+    assert r.json() == {"track": {"ref": "sc:9", "title": "зомби", "artist": "A", "cover_url": "https://c/z", "duration_ms": None}}
+    charts._cache = None
 
 
 def test_artist_cover_does_not_leak_hidden_sections(client, con):

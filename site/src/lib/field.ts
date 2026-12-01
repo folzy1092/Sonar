@@ -208,7 +208,18 @@ export const HOLE_OUTER = 0.95
  * Поле 404 «сигнал потерян»: тихая рябь без фигур, в центре — дыра, где точки гаснут; у края дыры точки изредка
  * вспыхивают, как пропадающий сигнал. Яркость 0…~0.55 — фон, а не герой.
  */
-export function silence(col: number, row: number, grid: Grid, t: number): number {
+/** Радиус «поиска сигнала» вокруг указателя, в клетках. */
+export const SEEK_RADIUS = 9
+
+/** Курсор или палец над 404: точки рядом «ищут сигнал» — бегущие к указателю кольца, тише к краю радиуса. 0…0.95. */
+export function seek(col: number, row: number, pointer: { readonly col: number; readonly row: number }, t: number): number {
+  const d = Math.hypot(col - pointer.col, row - pointer.row)
+  if (d >= SEEK_RADIUS) return 0
+  const fall = (1 - d / SEEK_RADIUS) ** 2
+  return fall * (0.45 + 0.55 * Math.max(0, Math.sin(t * 4.2 + d * 0.95))) * 0.95
+}
+
+export function silence(col: number, row: number, grid: Grid, t: number, pointer?: { readonly col: number; readonly row: number } | null): number {
   const x = (col + 0.5 - grid.cols / 2) / (grid.rows / 2)
   const y = (row + 0.5 - grid.rows / 2) / (grid.rows / 2)
   const d = Math.hypot(x, y)
@@ -217,5 +228,7 @@ export function silence(col: number, row: number, grid: Grid, t: number): number
   const ripple = 0.32 + 0.12 * Math.sin(d * 7 - t * 1.2) + 0.06 * Math.sin(x * 3.1 + y * 2.3 + t * 0.7)
   // у края дыры — редкие вспышки: каждая точка «ловит сигнал» в свою долю секунды
   const edge = hole < 1 ? (1 - hole) * Math.max(0, Math.sin(t * 2.3 + col * 1.7 + row * 2.9)) ** 8 * 0.6 : 0
-  return Math.min(1, Math.max(0, ripple * hole + edge))
+  // указатель не зажигает дыру: тишина в центре остаётся тишиной
+  const glow = pointer ? seek(col, row, pointer, t) * hole : 0
+  return Math.min(1, Math.max(0, ripple * hole + edge + glow))
 }

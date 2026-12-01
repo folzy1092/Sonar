@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest'
-import { addPoke, blurMask, drift, HOLE_INNER, HOLE_OUTER, makeGrid, orb, play, pokeReach, POKE_LIFE, silence, smooth, value, waves } from './field'
+import { addPoke, blurMask, drift, HOLE_INNER, HOLE_OUTER, makeGrid, orb, play, pokeReach, POKE_LIFE, seek, SEEK_RADIUS, silence, smooth, value, waves } from './field'
 
 describe('поле точек героя', () => {
   test('сетка ровно по центру области', () => {
@@ -93,5 +93,30 @@ describe('поле 404 «сигнал потерян»', () => {
   })
   test('радиусы дыры по порядку', () => {
     expect(HOLE_INNER).toBeLessThan(HOLE_OUTER)
+  })
+})
+
+describe('seek — точки ищут сигнал вокруг указателя (404)', () => {
+  test('рядом с указателем ярче, за радиусом — ничего', () => {
+    const p = { col: 10, row: 10 }
+    expect(seek(30, 10, p, 1)).toBe(0)
+    expect(seek(10 + SEEK_RADIUS, 10, p, 1)).toBe(0)
+    let near = 0
+    let far = 0
+    for (let t = 0; t < 3; t += 0.05) {
+      near = Math.max(near, seek(11, 10, p, t))
+      far = Math.max(far, seek(10 + SEEK_RADIUS - 1, 10, p, t))
+    }
+    expect(near).toBeGreaterThan(far)
+    expect(near).toBeLessThanOrEqual(0.95)
+  })
+
+  test('дыра в центре остаётся тихой даже под указателем', () => {
+    const grid = makeGrid(800, 400, 8)
+    const mid = { col: Math.floor(grid.cols / 2), row: Math.floor(grid.rows / 2) }
+    for (let t = 0; t < 5; t += 0.7) expect(silence(mid.col, mid.row, grid, t, mid)).toBe(0)
+    let lifted = false
+    for (let t = 0; t < 3; t += 0.1) if (silence(2, 2, grid, t, { col: 2, row: 2 }) > silence(2, 2, grid, t)) lifted = true
+    expect(lifted).toBe(true)
   })
 })

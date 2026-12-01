@@ -68,6 +68,8 @@ export function mountField(canvas: HTMLCanvasElement): void {
   let grid = makeGrid(0, 0, STEP)
   let logo: Float32Array = new Float32Array(0)
   let pokes: Poke[] = []
+  /** Указатель над 404 (в клетках сетки) — точки вокруг «ищут сигнал»; ушёл — null. */
+  let pointer: { col: number; row: number } | null = null
   let kindCounter = -1
   let visible = false
   let raf = 0
@@ -98,7 +100,7 @@ export function mountField(canvas: HTMLCanvasElement): void {
     for (let row = 0; row < grid.rows; row++) {
       for (let col = 0; col < grid.cols; col++) {
         const c = cellCenter(grid, col, row)
-        let v = quiet ? silence(col, row, grid, t) : value(col, row, grid, logo, t)
+        let v = quiet ? silence(col, row, grid, t, pointer) : value(col, row, grid, logo, t)
         // дёшево: квадрат расстояния до каждого тычка; точка вне всех волн и пустая — как без тычков
         let near = 0
         for (let i = 0; i < pokes.length; i++) {
@@ -151,6 +153,24 @@ export function mountField(canvas: HTMLCanvasElement): void {
     kindCounter += 1
     pokes = addPoke(pokes, { x: e.clientX - rect.left, y: e.clientY - rect.top, time: now(), kind: kindCounter % POKE_KINDS })
   })
+
+  if (quiet) {
+    // холст 404 под текстом и не ловит указатель сам — слушаем страницу и переводим в клетки холста
+    window.addEventListener('pointermove', (e) => {
+      if (reduce.matches) return
+      const rect = canvas.getBoundingClientRect()
+      const x = e.clientX - rect.left
+      const y = e.clientY - rect.top
+      pointer = x < 0 || y < 0 || x > rect.width || y > rect.height ? null : { col: x / STEP - 0.5, row: y / STEP - 0.5 }
+    }, { passive: true })
+    document.documentElement.addEventListener('pointerleave', () => (pointer = null))
+    // палец отпустили или прокрутка забрала касание — подсветка не залипает на последнем месте
+    const lift = (e: PointerEvent) => {
+      if (e.pointerType !== 'mouse') pointer = null
+    }
+    window.addEventListener('pointerup', lift, { passive: true })
+    window.addEventListener('pointercancel', lift, { passive: true })
+  }
 
   new ResizeObserver(resize).observe(canvas)
   new IntersectionObserver((entries) => {

@@ -2,6 +2,7 @@
 // Сервер отдаёт только открытые гостю разделы; пустой раздел — `null`, скрытый — `null` и имя в `private`.
 // Разбор недоверчивый: кривое поле — раздел пропадает, страница не ломается.
 
+import { normalizeUsername } from './plans'
 import { encodeShare, isShareService, validCover, validId, type ShareData } from './share-link'
 
 export const SECTIONS = ['now_playing', 'stats', 'likes', 'playlists'] as const
@@ -76,7 +77,17 @@ export interface PublicProfile {
   readonly showcase: readonly ShowcaseItem[]
   /** Друзья (до 8, свежие сверху) и сколько всего; скрыто приватностью или пусто — null (SITE_PROFILE §3). */
   readonly friends: { readonly count: number; readonly users: readonly ProfileFriend[] } | null
+  /** Минуты музыки по дням за 30 дней (старые первыми) — только при открытой статистике (COMMUNITY Э5). */
+  readonly rhythm: readonly number[] | null
+  /** Топ треков за неделю с числом прослушиваний, до 5. */
+  readonly topTracks: readonly RankedTrack[]
+  /** Идёт подписка Sonar Deep — значок в шапке. */
+  readonly deep: boolean
   readonly private: readonly Section[]
+}
+
+export interface RankedTrack extends PublicTrack {
+  readonly plays: number
 }
 
 export interface ProfileFriend {
@@ -87,6 +98,12 @@ export interface ProfileFriend {
 
 /** Ник друга — только допустимые знаки (логин сервера), иначе ссылку на профиль не строим. */
 const NICK_RE = /^[a-z0-9_.]{3,32}$/
+
+/** Ввод в поиске ника на 404 → ник для `/@…`: без `@`, пробелов и ссылки целиком; не похоже на ник — null. */
+export function nickFromInput(raw: string): string | null {
+  // те же правила, что у адреса `/@ник` (`route.ts`), — иначе поиск отправил бы туда, где ник не разберут
+  return normalizeUsername(raw.trim().replace(/^.*\/@/, '').replace(/[/?#].*$/, '')) || null
+}
 
 function friendsBlock(v: unknown): PublicProfile['friends'] {
   if (!isObj(v) || !count(v.count)) return null
@@ -182,6 +199,42 @@ function topArtist(v: unknown): TopArtist | null {
   return isObj(v) && text(v.name) ? { name: text(v.name), plays: count(v.plays), coverUrl: safeImage(v.cover_url) } : null
 }
 
+const RHYTHM_DAYS = 30
+
+function rhythm(v: unknown): readonly number[] | null {
+  if (!Array.isArray(v) || v.length !== RHYTHM_DAYS) return null
+  const days = v.map((m) => (typeof m === 'number' && Number.isFinite(m) && m > 0 ? Math.round(m) : 0))
+  return days.some((m) => m > 0) ? days : null
+}
+
+function rankedTrack(v: unknown): RankedTrack | null {
+  const t = track(v)
+  return t && isObj(v) ? { ...t, plays: count(v.plays) } : null
+}
+
+/** Сводка ритма под полосой: сколько дней из 30 слушал и сколько в среднем в такой день. */
+export function rhythmSummary(days: readonly number[]): { readonly active: number; readonly avgMin: number; readonly max: number } {
+  const on = days.filter((m) => m > 0)
+  return {
+    active: on.length,
+    avgMin: on.length ? Math.round(on.reduce((a, b) => a + b, 0) / on.length) : 0,
+    max: Math.max(0, ...days),
+  }
+}
+
+/** Доля каждого исполнителя от всех прослушиваний (`stats.plays`), в целых процентах; меньше процента — 0.
+ *  Делить на сумму только показанного топа нельзя: два исполнителя из ста дали бы «75 %». Нет итога — null. */
+export function artistShares(artists: readonly TopArtist[], totalPlays: number): number[] | null {
+  if (totalPlays <= 0) return null
+  return artists.map((a) => Math.min(100, Math.round((a.plays / totalPlays) * 100)))
+}
+
+/** Трек для 404 (`GET /public/charts/pick`): 200 с треком — он, иначе (204, ошибка, кривой ответ) — null. */
+export function readPick(status: number, body: unknown): PublicTrack | null {
+  if (status !== 200 || !isObj(body)) return null
+  return track(body.track)
+}
+
 /** Ответ сервера → что показать. 404 — такого профиля нет; кривой ответ — ошибка, а не пустая страница. */
 export function readProfile(status: number, body: unknown, username: string): ProfileResult {
   if (status === 404) return { kind: 'missing' }
@@ -207,6 +260,9 @@ export function readProfile(status: number, body: unknown, username: string): Pr
       playlistCount: Math.max(count(b.playlist_count), playlists?.length ?? 0),
       showcase: compact(list(b.showcase).map(showcaseItem)),
       friends: friendsBlock(b.friends),
+      rhythm: rhythm(b.listening_rhythm),
+      topTracks: compact(list(b.top_tracks).map(rankedTrack)).slice(0, 5),
+      deep: b.deep === true,
       private: SECTIONS.filter((s) => list(b.private).includes(s)),
     },
   }
@@ -214,7 +270,10 @@ export function readProfile(status: number, body: unknown, username: string): Pr
 
 /** Есть ли что показать, кроме шапки. Нет — сайт рисует «пока тихо», а не ряд нулей. */
 export function hasContent(p: PublicProfile): boolean {
-  return !!(p.nowPlaying || p.lastPlayed || p.stats || p.topArtists.length || p.likes || p.playlists || p.showcase.length || p.friends)
+  return !!(
+    p.nowPlaying || p.lastPlayed || p.stats || p.topArtists.length || p.likes || p.playlists || p.showcase.length || p.friends ||
+    p.topTracks.length
+  )
 }
 
 /** Обложки, по которым профиль узнаётся: что играет, топ исполнителей, Любимые, витрина — без повторов. */
@@ -222,6 +281,7 @@ export function profileCovers(p: PublicProfile, max = 4): string[] {
   const all = [
     p.nowPlaying?.coverUrl,
     p.lastPlayed?.track.coverUrl,
+    ...p.topTracks.map((t) => t.coverUrl),
     ...p.topArtists.map((a) => a.coverUrl),
     ...(p.likes?.tracks.map((t) => t.coverUrl) ?? []),
     ...p.showcase.map((s) => s.coverUrl),

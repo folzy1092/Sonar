@@ -245,6 +245,39 @@ def stats(con: sqlite3.Connection, user_id: str, now: int, settings: dict | None
              "streak_days": _streak(days, now // DAY_MS)}, top)
 
 
+RHYTHM_DAYS = 30
+TOP_TRACKS = 5
+
+
+def rhythm(con: sqlite3.Connection, user_id: str, now: int) -> list[int]:
+    """Минуты музыки по дням за последние `RHYTHM_DAYS` (старые первыми, сегодня — последний) — полоса «ритм» на сайте
+    (COMMUNITY Э5). Импорт истории не считается: это не то, как человек слушает в Sonar."""
+    today = now // DAY_MS
+    since = (today - RHYTHM_DAYS + 1) * DAY_MS
+    by_day = {r[0]: r[1] for r in con.execute(
+        "SELECT played_at / ? d, SUM(listened_ms) FROM plays WHERE user_id = ? AND played_at >= ?"
+        " AND (context IS NULL OR context != 'import') GROUP BY d", (DAY_MS, user_id, since))}
+    return [round((by_day.get(d) or 0) / 60_000) for d in range(today - RHYTHM_DAYS + 1, today + 1)]
+
+
+def top_tracks(con: sqlite3.Connection, user_id: str, now: int) -> list[dict]:
+    """Топ треков за 7 дней с обложками. Карточки — из общего кэша `tracks` и лайков (как у чартов), а не только из
+    открытого гостю, как в `_covers`: раскрывается лишь название и обложка трека, который владелец сам слушал при
+    открытой статистике; кто ещё его лайкнул — не видно."""
+    from .charts import _card
+    out = []
+    for r in con.execute("SELECT ref, COUNT(*) n FROM plays WHERE user_id = ? AND played_at >= ? AND ref NOT LIKE 'local:%'"
+                         " AND ref NOT LIKE 'ext:%' AND (context IS NULL OR context != 'import') GROUP BY ref"
+                         " ORDER BY n DESC, ref LIMIT ?", (user_id, now - 7 * DAY_MS, TOP_TRACKS * 3)):
+        card = _card(con, r["ref"])
+        if card:
+            out.append({"ref": card["ref"], "title": card["title"], "artist": card["artist"], "cover_url": card["cover_url"],
+                        "plays": r["n"]})
+        if len(out) >= TOP_TRACKS:
+            break
+    return out
+
+
 def likes(con: sqlite3.Connection, user_id: str) -> dict | None:
     liked = [(_int(v.get("added_at")), ref, v.get("track")) for ref, v in _rows(con, user_id, "like")
              if v.get("kind", "track") == "track"]
@@ -313,7 +346,7 @@ def friends_block(con: sqlite3.Connection, uid: str, viewer_id: str | None = Non
 
 def build(con: sqlite3.Connection, user: sqlite3.Row, now: int, viewer_id: str | None = None) -> dict:
     """`viewer_id` — кто смотрит (сессия на сайте или в приложении), None — гость. Друг видит разделы «только друзья»."""
-    from . import friends
+    from . import friends, subs
     uid = user["id"]
     settings = for_viewer(con, uid, viewer_id, _settings(con, uid))
     private = [s for s in SECTIONS if not _open(settings, s)]
@@ -329,6 +362,10 @@ def build(con: sqlite3.Connection, user: sqlite3.Row, now: int, viewer_id: str |
         "avatar_url": avatar_url(user["username"], avatar(con, uid)), "created_at": user["created_at"],
         "now": now, "now_playing": playing, "last_played": last,
         "stats": stat, "top_artists": top,
+        # ритм и топ недели — только при открытой статистике (COMMUNITY Э5)
+        "listening_rhythm": rhythm(con, uid, now) if stat else None,
+        "top_tracks": top_tracks(con, uid, now) if stat else [],
+        "deep": subs.active(con, uid, now) is not None,
         "likes": None if "likes" in private else likes(con, uid),
         "playlists": pls, "playlist_count": pl_count,
         "showcase": showcase(settings),

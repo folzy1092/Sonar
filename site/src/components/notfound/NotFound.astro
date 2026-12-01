@@ -17,6 +17,9 @@ const strings = {
   errorLead: t('Сервер Sonar не ответил. Обнови страницу чуть позже.'),
   noUserTitle: t('Такого слушателя нет'),
   noUserLead: t('В Sonar нет @{name}. Возможно, ник сменился — попроси у владельца свежую ссылку.'),
+  pickLabel: t('Пока ищешь — послушай это'),
+  pickOpen: t('Открыть страницу трека'),
+  badNick: t('Ник — от 3 до 32 знаков: латиница, цифры, «_» и «.»'),
 }
 const links = [
   { href: href(lang, '/download'), label: t('Скачать Sonar'), note: t('для Windows и iPhone') },
@@ -31,8 +34,19 @@ const links = [
   <canvas class="nf__field" data-field data-mode="silence" aria-hidden="true" data-nf-missing></canvas>
 
   <div class="nf__text wrap" data-nf-missing>
-    <h1 class="nf__title" data-nf-title data-reveal>{t('Тут тишина')}</h1>
-    <p class="lead nf__why" data-nf-why data-reveal>{t('По этому адресу ничего нет: ссылка устарела или в ней опечатка.')}</p>
+    <h1 class="nf__title" data-nf-title data-reveal>{t('Сигнал потерян')}</h1>
+    <p class="lead nf__why" data-nf-why data-reveal>{t('Здесь ничего нет — ссылка устарела или в ней опечатка.')}</p>
+    <!-- `/@ник` без профиля: поиск ника ведёт на `/@<ввод>` (COMMUNITY Э5) -->
+    <form class="nf__search" data-nf-search hidden>
+      <label class="nf__search-label" for="nf-nick">{t('Найти слушателя по нику')}</label>
+      <div class="nf__search-row">
+        <span class="nf__at" aria-hidden="true">@</span>
+        <input id="nf-nick" name="nick" type="text" inputmode="text" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="120" required />
+        <button type="submit">{t('Найти')}</button>
+      </div>
+    </form>
+    <!-- один живой трек из чартов Sonar, если сервер ответил (`GET /public/charts/pick`) -->
+    <a class="nf__pick" data-nf-pick hidden></a>
     <ul class="nf__links" data-reveal>
       {
         links.map((l) => (
@@ -123,6 +137,78 @@ const links = [
   .nf__links a:focus-visible { padding-left: 8px; }
   .nf__link-label { font-weight: 600; }
   .nf__link-note { color: var(--text-3); font-size: 14px; }
+  .nf__search { display: grid; gap: 8px; width: min(100%, 460px); margin-top: 8px; }
+  .nf__search-label { color: var(--text-2); font-size: 14px; font-weight: 600; }
+  .nf__search-row {
+    display: flex;
+    align-items: center;
+    height: 48px;
+    padding-left: 14px;
+    border: 1px solid var(--border-strong);
+    border-radius: var(--r-pill);
+    background: var(--surface-1);
+    transition: border-color var(--t-fast) var(--ease);
+  }
+  .nf__search-row:focus-within { border-color: var(--text-2); }
+  .nf__at { color: var(--text-3); font-weight: 600; }
+  .nf__search input {
+    flex: 1;
+    min-width: 0;
+    height: 100%;
+    padding: 0 6px 0 2px;
+    border: 0;
+    background: transparent;
+    color: var(--text);
+    font: inherit;
+    outline: none;
+  }
+  .nf__search button {
+    height: 40px;
+    margin-right: 4px;
+    padding: 0 18px;
+    border: 0;
+    border-radius: var(--r-pill);
+    background: var(--text);
+    color: var(--bg);
+    font: inherit;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .nf__search button:hover { opacity: 0.9; }
+
+  .nf__pick {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    width: min(100%, 460px);
+    margin-top: 8px;
+    padding: 12px;
+    border: 1px solid var(--border);
+    border-radius: var(--r-lg);
+    background: color-mix(in srgb, var(--surface-1) 80%, transparent);
+    backdrop-filter: blur(12px);
+    color: var(--text);
+    text-decoration: none;
+    animation: nf-in 480ms var(--ease) both;
+    transition: background var(--t-fast) var(--ease), border-color var(--t-fast) var(--ease);
+  }
+  .nf__pick:hover { background: var(--surface-2); border-color: var(--border-strong); }
+  .nf__pick :global(.nf__pick-cover) {
+    flex: none;
+    width: 64px;
+    height: 64px;
+    border-radius: var(--r-md);
+    object-fit: cover;
+    background: var(--surface-2);
+  }
+  .nf__pick :global(.nf__pick-text) { min-width: 0; display: grid; gap: 2px; }
+  .nf__pick :global(.nf__pick-label) { color: var(--text-3); font-size: 13px; font-weight: 600; }
+  .nf__pick :global(.nf__pick-title),
+  .nf__pick :global(.nf__pick-artist) { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .nf__pick :global(.nf__pick-title) { font-weight: 600; }
+  .nf__pick :global(.nf__pick-artist) { color: var(--text-2); font-size: 14px; }
+  @keyframes nf-in { from { opacity: 0; transform: translateY(8px); } }
+
   .nf__code { margin-top: 18px; color: var(--text-3); font-size: 13px; font-variant-numeric: tabular-nums; }
 
   .nf__handle { color: var(--text-3); font-weight: 600; overflow-wrap: anywhere; }
@@ -140,5 +226,7 @@ const links = [
   }
   @media (prefers-reduced-motion: reduce) {
     .nf__links a { transition: none; }
+    .nf__pick { animation-name: nf-fade; }
+    @keyframes nf-fade { from { opacity: 0; } }
   }
 </style>
