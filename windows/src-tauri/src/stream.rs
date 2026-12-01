@@ -318,7 +318,8 @@ fn serve_bytes(bytes: std::sync::Arc<Vec<u8>>, mime: &'static str, range: Option
   cors(r)
 }
 
-/// Как `proxy`, но если ответ — весь файл с начала, тело по пути пишется в кэш треков.
+/// Как `proxy`, но если ответ — весь файл с начала, тело по пути пишется в кэш треков (выключен — в короткую
+/// память, `recent_cache.rs`).
 async fn proxy_cached(core: &Core, url: &str, range: Option<&HeaderValue>, track_ref: &str) -> Result<Response<Body>, reqwest::Error> {
   let mut req = core.http().get(url).header("User-Agent", UA);
   if let Some(r) = range {
@@ -336,7 +337,7 @@ async fn proxy_cached(core: &Core, url: &str, range: Option<&HeaderValue>, track
         cr.split_once('/').is_some_and(|(span, total)| span.split_once('-').is_some_and(|(a, b)| a == "0" && b.parse::<u64>().ok().map(|b| b + 1) == total.parse().ok()))
       }));
   let mime = hv(header::CONTENT_TYPE).unwrap_or_else(|| "audio/mpeg".into());
-  let writer = if whole { track_cache::Writer::new(track_ref, &mime, len) } else { None };
+  let writer = if whole { track_cache::Writer::playback(track_ref, &mime, len) } else { None };
   let mut res = Response::builder().status(status);
   for h in [header::CONTENT_TYPE, header::CONTENT_LENGTH, header::CONTENT_RANGE, header::ACCEPT_RANGES] {
     if let Some(v) = up.headers().get(h.as_str()) {
@@ -384,7 +385,7 @@ async fn serve_gvideo(core: &Core, url: &str, range: Option<&HeaderValue>, track
   let asked = range.and_then(|h| h.to_str().ok());
   match gvideo::open(&core.http(), url, asked).await {
     Ok(o) => {
-      let writer = if o.whole() { track_cache::Writer::new(track_ref, &o.mime, Some(o.total)) } else { None };
+      let writer = if o.whole() { track_cache::Writer::playback(track_ref, &o.mime, Some(o.total)) } else { None };
       let head = o.response(Body::empty());
       let body = match writer {
         Some(w) => Body::from_stream(tee(cut_offline(o.body), w)),
@@ -406,6 +407,8 @@ pub enum Target {
   Pinned,
   /// Временный файл сведения (`<кэш>/blend-tmp`).
   Blend,
+  /// Короткая память последних треков (`<кэш>/recent`).
+  Recent,
 }
 
 fn writer(track_ref: &str, to: Target, cap: Option<u64>, mime: &str, expect: Option<u64>) -> Result<track_cache::Writer, FetchErr> {
@@ -413,6 +416,7 @@ fn writer(track_ref: &str, to: Target, cap: Option<u64>, mime: &str, expect: Opt
     Target::Cache => track_cache::Writer::new(track_ref, mime, expect),
     Target::Pinned => track_cache::Writer::pinned(track_ref, mime, expect),
     Target::Blend => track_cache::Writer::blend(track_ref, mime, expect),
+    Target::Recent => track_cache::Writer::recent(track_ref, mime, expect),
   }
   .ok_or_else(|| failed("файл не открылся"))?;
   match cap {
@@ -542,9 +546,14 @@ pub async fn fetch_into(
   }
 }
 
-/// HLS SoundCloud в кэш при проигрывании: склеить весь трек в фоне (плейлист уже скачан).
+/// HLS SoundCloud в кэш при проигрывании: склеить весь трек в фоне (плейлист уже скачан). Автокэш выключен —
+/// в короткую память.
 async fn cache_hls(core: Arc<Core>, track_ref: String, playlist: String, base: url::Url) {
-  if let Err(e) = write_hls(&core, &track_ref, (Target::Cache, None), &playlist, &base, &crate::offline::is_on).await {
+  let to = if track_cache::enabled() { Target::Cache } else { Target::Recent };
+  // короткая память: трек пролистали дальше кольца — докачивать незачем
+  let recent = matches!(to, Target::Recent);
+  let stop = || crate::offline::is_on() || (recent && !crate::recent_cache::wanted(&track_ref));
+  if let Err(e) = write_hls(&core, &track_ref, (to, None), &playlist, &base, &stop).await {
     log::info!("кэш: HLS {track_ref} не склеился — {e}");
   }
   track_cache::release(&track_ref);
@@ -643,7 +652,7 @@ async fn file(State(core): State<Arc<Core>>, Query(q): Query<RefQuery>, headers:
     }
     let res = if gvideo::is_gvideo(&url) {
       Ok(serve_gvideo(&core, &url, range, &q.ref_).await)
-    } else if track_cache::enabled() && from_start {
+    } else if track_cache::writes() && from_start {
       proxy_cached(&core, &url, range, &q.ref_).await
     } else {
       proxy(&core, &url, range).await
@@ -709,8 +718,8 @@ async fn hls(State(core): State<Arc<Core>>, Query(q): Query<RefQuery>) -> Respon
     }
     let base = up.url().clone();
     let text = up.text().await.unwrap_or_default();
-    // кэш треков: в фоне скачать и склеить весь трек, в следующий раз он сыграет файлом с диска
-    if track_cache::enabled() && track_cache::claim(&q.ref_) {
+    // кэш треков (или короткая память): в фоне скачать и склеить весь трек, в следующий раз он сыграет файлом с диска
+    if track_cache::writes() && track_cache::claim(&q.ref_) {
       tokio::spawn(cache_hls(core.clone(), q.ref_.clone(), text.clone(), base.clone()));
     }
     let mut r = Response::new(Body::from(rewrite_m3u8(&text, &base)));

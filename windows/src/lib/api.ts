@@ -389,6 +389,8 @@ export interface StorageUsage {
   /** Скачанное (`downloads.rs`): не вытесняется и «Очистить» его не трогает. */
   downloaded: number
   downloaded_bytes: number
+  /** Короткая память последних треков (`recent_cache.rs`, COMMUNITY Э8) — «Временно: N МБ». */
+  recent_bytes: number
   /** Анализ для сведения (`blend_analysis`). */
   blend: number
   blend_bytes: number
@@ -528,6 +530,8 @@ export const api = {
   cacheTracks: (tracks: Track[]) => call<void>('cache_tracks', { tracks }),
   /** «Sonar Mix офлайн»: следующие треки — в кэш треков заранее (фоном; кэш выключен — ничего). */
   prefetchTracks: (refs: string[]) => call<void>('prefetch_tracks', { refs }),
+  /** Короткая память последних треков: очередь (ref по порядку игры), позиция текущего, сыгранные. */
+  recentKeep: (queue: string[], pos: number, history: string[]) => call<void>('recent_keep', { queue, pos, history }),
   /** Горячие клавиши (hotkeys.rs): действие → сочетание. Вернёт действия, чьё сочетание не встало. */
   setHotkeys: (keys: Record<string, string>) => call<string[]>('set_hotkeys', { keys }),
   // пульт с iPhone (remote/): сервер в локальной сети, привязка кодом, состояние плеера телефонам

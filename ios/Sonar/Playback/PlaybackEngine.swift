@@ -594,7 +594,7 @@ final class PlaybackEngine {
         return item
     }
 
-    /// Скачанный (или из офлайн-кэша волны) — из файла, без сети; fresh (файл не открылся или ссылка
+    /// Скачанный (или из офлайн-кэша волны, или из короткой памяти `RecentCache`) — из файла, без сети; fresh (файл не открылся или ссылка
     /// протухла) — из сети.
     /// Не играет со своего сервиса — тот же трек из резервного (`MusicCore.playable`), broken — свой
     /// поток уже не открылся в плеере.
@@ -609,6 +609,10 @@ final class PlaybackEngine {
         }
         if offline || (!fresh && !safe), let cached = WaveCache.shared.localURL(track.ref) {
             return .init(source: .file(url: cached, quality: WaveCache.shared.quality(track.ref) ?? "Офлайн"), via: nil)
+        }
+        // короткая память последних треков (COMMUNITY Э8): «назад» — с телефона; в офлайне тоже играет, если лежит
+        if offline || (!fresh && !safe), let recent = RecentCache.shared.localURL(track.ref) {
+            return .init(source: .file(url: recent, quality: RecentCache.shared.quality(track.ref) ?? "MP3"), via: nil)
         }
         let stitched = blend ? BlendStitchCache.shared.localURL(track.ref, touch: true) : nil
         if let file = BlendStitchPlan.source(ref: track.ref, blendOn: blend, fresh: !offline && (fresh || safe),
@@ -1106,6 +1110,8 @@ final class PlaybackEngine {
             counted = true
             if !isRecapQueue { PlayHistory.shared.record(track) }
         }
+        // короткая память последних треков: отыгравший 12 с — на телефон (пролистанные не качаются)
+        if let track = current { RecentCache.shared.listened(track, seconds: listenedMs / 1000) }
     }
 
     /// Трек сменился: дослушан / пропущен — в историю, исход — волне. Вызывать до смены позиции.
@@ -1450,10 +1456,12 @@ final class PlaybackEngine {
         return waveReasons[track.ref]
     }
 
-    /// Волна без сети: следующие треки волны — в кэш (на Wi‑Fi), сыгранное — из кэша вон.
+    /// Волна без сети: следующие треки волны — в кэш (на Wi‑Fi), сыгранное — из кэша вон. Заодно — кольцо
+    /// короткой памяти последних треков (`RecentCache`, COMMUNITY Э8).
     private func refreshWaveCache() {
         WaveCache.shared.update(upcoming: upNext, current: current, isWave: isWave,
                                 enabled: SettingsStore.shared.bool("storage.wave_offline"))
+        RecentCache.shared.update(queue: order.map { tracks[$0] }, pos: pos)
     }
 
     // MARK: - Музыка итогов

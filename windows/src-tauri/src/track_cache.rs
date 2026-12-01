@@ -11,6 +11,9 @@
 //!
 //! Временные файлы сведения (`<кэш>/blend-tmp`, `blend.rs`, `docs/BLEND.md` §4.1): трек для анализа, когда
 //! автокэш выключен. Индекс и лимит их не видят; удаляются после анализа и при запуске.
+//!
+//! Короткая память последних треков (`<кэш>/recent`, `recent_cache.rs`, docs/COMMUNITY.md Э8): когда автокэш
+//! выключен, проигранное пишется туда тем же `Writer` — мимо индекса офлайна и лимита, держится кольцо из пяти.
 
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
@@ -25,6 +28,8 @@ static DIR: OnceLock<PathBuf> = OnceLock::new();
 static PINNED: OnceLock<PathBuf> = OnceLock::new();
 /// Временные файлы для анализа сведения: `<кэш>/blend-tmp`.
 static BLEND: OnceLock<PathBuf> = OnceLock::new();
+/// Короткая память последних треков: `<кэш>/recent`.
+static RECENT: OnceLock<PathBuf> = OnceLock::new();
 static ENABLED: AtomicBool = AtomicBool::new(false);
 /// Лимит кэша в байтах (по умолчанию 2 ГБ).
 static LIMIT: AtomicU64 = AtomicU64::new(2 * 1024 * 1024 * 1024);
@@ -116,6 +121,27 @@ pub fn blend_drop(track_ref: &str) {
   let _ = fs::remove_file(mime);
 }
 
+/// Папка короткой памяти: при запуске пустая (прошлая сессия ушла).
+pub fn set_recent_dir(dir: PathBuf) {
+  let _ = fs::create_dir_all(&dir);
+  remove_files(&dir);
+  let _ = RECENT.set(dir);
+}
+
+pub fn recent_dir() -> Option<&'static PathBuf> {
+  RECENT.get()
+}
+
+/// Пишется ли короткая память: только при выключенном автокэше (включён — трек и так ляжет туда).
+pub fn recent_on() -> bool {
+  RECENT.get().is_some() && !enabled()
+}
+
+/// Пишет ли локальный аудио-сервер проигранное на диск: в автокэш или в короткую память.
+pub fn writes() -> bool {
+  enabled() || recent_on()
+}
+
 pub fn pinned_dir() -> Option<&'static PathBuf> {
   PINNED.get()
 }
@@ -158,17 +184,19 @@ fn found(dir: &Path, track_ref: &str) -> Option<(PathBuf, String, u64)> {
   Some((audio, mime.trim().to_owned(), len))
 }
 
-/// Трек на диске (сначала скачанное, потом автокэш): путь, тип и размер. Чтение из автокэша освежает
+/// Трек на диске (скачанное → автокэш → короткая память): путь, тип и размер. Чтение из автокэша освежает
 /// «время последнего использования».
 pub fn lookup(track_ref: &str) -> Option<(PathBuf, String, u64)> {
   if let Some(hit) = PINNED.get().and_then(|d| found(d, track_ref)) {
     return Some(hit);
   }
-  let hit = found(DIR.get()?, track_ref)?;
-  if let Ok(f) = File::options().write(true).open(&hit.0) {
-    let _ = f.set_modified(SystemTime::now());
+  if let Some(hit) = DIR.get().and_then(|d| found(d, track_ref)) {
+    if let Ok(f) = File::options().write(true).open(&hit.0) {
+      let _ = f.set_modified(SystemTime::now());
+    }
+    return Some(hit);
   }
-  Some(hit)
+  RECENT.get().and_then(|d| found(d, track_ref))
 }
 
 /// Трек скачан руками.
@@ -176,10 +204,15 @@ pub fn is_pinned(track_ref: &str) -> bool {
   PINNED.get().is_some_and(|d| found(d, track_ref).is_some())
 }
 
-/// Перенести копию из автокэша в скачанное (без сети). false — в автокэше трека нет.
+/// Перенести копию из автокэша в скачанное (без сети). false — на диске трека нет.
+/// Лежит в короткой памяти (`<кэш>/recent`) — тоже переносом.
 pub fn pin(track_ref: &str) -> bool {
-  let (Some(cache), Some(pinned)) = (DIR.get(), PINNED.get()) else { return false };
-  let (from_audio, from_mime) = paths(cache, track_ref);
+  [DIR.get(), RECENT.get()].into_iter().flatten().any(|from| move_to_pinned(from, track_ref))
+}
+
+fn move_to_pinned(from: &Path, track_ref: &str) -> bool {
+  let Some(pinned) = PINNED.get() else { return false };
+  let (from_audio, from_mime) = paths(from, track_ref);
   let (to_audio, to_mime) = paths(pinned, track_ref);
   let Ok(bytes) = fs::metadata(&from_audio).map(|m| m.len()) else { return false };
   if bytes == 0 {
@@ -253,8 +286,10 @@ pub fn parse_range(h: Option<&str>, total: u64) -> Option<(u64, u64)> {
 pub struct Writer {
   track_ref: String,
   pinned: bool,
-  /// Временный файл сведения: мимо индекса и лимита.
+  /// Временный файл сведения или короткой памяти: мимо индекса и лимита.
   temp: bool,
+  /// Короткая память: после записи — сверка с кольцом (`recent_cache::after_write`).
+  recent: bool,
   /// Предел размера: больше — файл бросается.
   cap: Option<u64>,
   part: PathBuf,
@@ -279,6 +314,22 @@ impl Writer {
   /// В скачанное (без лимита, автокэш может быть выключен).
   pub fn pinned(track_ref: &str, mime: &str, expect: Option<u64>) -> Option<Self> {
     Self::open(PINNED.get()?, true, track_ref, mime, expect)
+  }
+
+  /// В короткую память (`<кэш>/recent`): только при выключенном автокэше, не больше её предела.
+  pub fn recent(track_ref: &str, mime: &str, expect: Option<u64>) -> Option<Self> {
+    if !recent_on() || is_pinned(track_ref) {
+      return None;
+    }
+    let mut w = Self::open(RECENT.get()?, false, track_ref, mime, expect)?;
+    w.temp = true;
+    w.recent = true;
+    w.capped(crate::recent_cache::LIMIT_BYTES)
+  }
+
+  /// То, что сейчас играет: в автокэш, а если он выключен — в короткую память.
+  pub fn playback(track_ref: &str, mime: &str, expect: Option<u64>) -> Option<Self> {
+    if enabled() { Self::new(track_ref, mime, expect) } else { Self::recent(track_ref, mime, expect) }
   }
 
   /// Во временные файлы сведения (`<кэш>/blend-tmp`).
@@ -313,7 +364,7 @@ impl Writer {
     let part = dir.join(format!("{}.{}-{n}.part", key(track_ref), std::process::id()));
     let file = File::create(&part).ok()?;
     let track_ref = track_ref.to_owned();
-    Some(Self { track_ref, pinned, temp: false, cap: None, part, audio, mime_path, mime: mime.to_owned(), file: Some(file), written: 0, expect, done: false })
+    Some(Self { track_ref, pinned, temp: false, recent: false, cap: None, part, audio, mime_path, mime: mime.to_owned(), file: Some(file), written: 0, expect, done: false })
   }
 
   pub fn write(&mut self, chunk: &[u8]) {
@@ -340,6 +391,9 @@ impl Writer {
     }
     let _ = fs::write(&self.mime_path, &self.mime);
     self.done = true;
+    if self.recent {
+      crate::recent_cache::after_write(&self.track_ref);
+    }
     if self.temp {
       return true;
     }

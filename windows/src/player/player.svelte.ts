@@ -31,6 +31,7 @@ import { toast } from '../lib/toast.svelte'
 import { trackBackfill } from '../lib/track-backfill-run'
 import { mergeMissing } from '../lib/track-backfill'
 import { RECAP_CONTEXT } from '../lib/recap-music'
+import { recentWindow } from './recent-window'
 
 
 const HEARTBEAT_MS = 30_000
@@ -38,6 +39,8 @@ const HEARTBEAT_MS = 30_000
 const OFFLINE_FADE_SEC = 1.2
 /** Кроссфейд-подстраховка, когда сведение не вышло, а свой кроссфейд выключен, мс (docs/BLEND.md §6.2). */
 const BLEND_FALLBACK_MS = 6000
+/** Сколько сыгранных помнить для короткой памяти последних треков (кольцу нужно 2 разных, повторы съедают места). */
+const RECENT_HISTORY = 32
 
 /** Поток в <audio> без старта: HLS — через hls.js, файл — прямо в элемент. */
 function mountStream(el: HTMLAudioElement, s: StreamUrl, atSec: number): Hls | null {
@@ -696,6 +699,18 @@ class Player {
     void this.chains.get(this.audio)?.setUserPitch(tempo.linked ? 1 : pitchRatio(tempo.pitch))
   }
 
+  /** Сыгранные по порядку (последний — текущий) — для короткой памяти последних треков. */
+  private played: string[] = []
+
+  /** Короткая память последних треков (docs/COMMUNITY.md Э8, `recent_cache.rs`): сообщить Rust очередь, позицию и
+   *  сыгранные — он держит на диске текущий, 2 сыгранных до него и 2 следующих, остальное удаляет. */
+  private keepRecent(ref: string) {
+    if (this.played[this.played.length - 1] !== ref) this.played = [...this.played, ref].slice(-RECENT_HISTORY)
+    // окно вокруг текущего, а не вся очередь: правилу кольца больше не нужно (`recent-window.ts`)
+    const win = recentWindow(this.order.map((i) => this.tracks[i]?.ref ?? ''), this.pos, this.played)
+    void api.recentKeep?.(win.queue, win.pos, this.played)?.catch(() => {})
+  }
+
   /** `crossfade` — зовёт кроссфейд: старый дек ещё затухает, громкость нового выставит сам переход.
    *  `fallbackSkips` — сколько треков подряд уже пропущено из-за «нужен резервный сервис». */
   private async load(autoplay: boolean, startMs = 0, crossfade = false, fallbackSkips = 0) {
@@ -709,6 +724,8 @@ class Player {
     const a = this.audio
     const track = this.current
     if (!a || !track) return
+    // до запроса потока: файл трека должен лечь уже в кольцо, а не мимо него
+    this.keepRecent(track.ref)
     const token = ++this.loadToken
     this.ended = false
     this.error = null
@@ -934,6 +951,7 @@ class Player {
     this.audio = el
     this.hls = hls
     this.pos = this.posOf(track)
+    this.keepRecent(track.ref)
     ++this.loadToken
     this.leveler?.trackChanged()
     tempo.trackChanged(track.ref)

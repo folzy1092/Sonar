@@ -1,0 +1,121 @@
+{
+  "_comment": "Короткая память последних треков (docs/COMMUNITY.md Э8): какие файлы держать. Общий пример ПК (windows/src-tauri/src/recent_cache/plan.rs) и iPhone (ios/Sonar/Playback/RecentCache.swift, тест RecentCacheTests) — правила менять в обоих местах. ring — кого держим по порядку важности (текущий, сыгранные назад, следующие), keep — что из лежащего остаётся, drop — что удалить (в порядке files).",
+  "limit_bytes": 314572800,
+  "back": 2,
+  "ahead": 2,
+  "cases": [
+    {
+      "name": "кольцо: текущий + 2 назад + 2 вперёд",
+      "queue": ["a", "b", "c", "d", "e", "f", "g", "h"],
+      "pos": 4,
+      "history": ["a", "b", "c", "d", "e"],
+      "files": [
+        { "ref": "a", "bytes": 10 }, { "ref": "b", "bytes": 10 }, { "ref": "c", "bytes": 10 }, { "ref": "d", "bytes": 10 },
+        { "ref": "e", "bytes": 10 }, { "ref": "f", "bytes": 10 }, { "ref": "g", "bytes": 10 }, { "ref": "h", "bytes": 10 }
+      ],
+      "limit": 314572800,
+      "ring": ["e", "d", "c", "f", "g"],
+      "keep": ["e", "d", "c", "f", "g"],
+      "drop": ["a", "b", "h"]
+    },
+    {
+      "name": "следующие держатся, только если уже легли",
+      "queue": ["a", "b", "c", "d"],
+      "pos": 1,
+      "history": ["a", "b"],
+      "files": [{ "ref": "a", "bytes": 10 }, { "ref": "b", "bytes": 10 }],
+      "limit": 314572800,
+      "ring": ["b", "a", "c", "d"],
+      "keep": ["b", "a"],
+      "drop": []
+    },
+    {
+      "name": "повторы одного трека считаются один раз",
+      "queue": ["a", "b", "c", "d"],
+      "pos": 2,
+      "history": ["a", "b", "b", "b", "c"],
+      "files": [{ "ref": "a", "bytes": 10 }, { "ref": "b", "bytes": 10 }, { "ref": "c", "bytes": 10 }, { "ref": "d", "bytes": 10 }],
+      "limit": 314572800,
+      "ring": ["c", "b", "a", "d"],
+      "keep": ["c", "b", "a", "d"],
+      "drop": []
+    },
+    {
+      "name": "повтор трека в самой очереди",
+      "queue": ["a", "b", "a", "c"],
+      "pos": 2,
+      "history": ["a", "b", "a"],
+      "files": [{ "ref": "a", "bytes": 10 }, { "ref": "b", "bytes": 10 }, { "ref": "c", "bytes": 10 }],
+      "limit": 314572800,
+      "ring": ["a", "b", "c"],
+      "keep": ["a", "b", "c"],
+      "drop": []
+    },
+    {
+      "name": "назад по очереди: ушедший вперёд остаётся сыгранным",
+      "queue": ["a", "b", "c", "d", "e"],
+      "pos": 3,
+      "history": ["a", "b", "c", "d", "e", "d"],
+      "files": [{ "ref": "b", "bytes": 10 }, { "ref": "c", "bytes": 10 }, { "ref": "d", "bytes": 10 }, { "ref": "e", "bytes": 10 }],
+      "limit": 314572800,
+      "ring": ["d", "e", "c"],
+      "keep": ["d", "e", "c"],
+      "drop": ["b"]
+    },
+    {
+      "name": "перемешивание: сыгранные держатся, хоть и стоят в очереди в другом месте",
+      "queue": ["d", "a", "f", "b", "c", "e"],
+      "pos": 0,
+      "history": ["a", "b", "c", "d"],
+      "files": [{ "ref": "a", "bytes": 10 }, { "ref": "b", "bytes": 10 }, { "ref": "c", "bytes": 10 }, { "ref": "d", "bytes": 10 }, { "ref": "e", "bytes": 10 }],
+      "limit": 314572800,
+      "ring": ["d", "c", "b", "a", "f"],
+      "keep": ["d", "c", "b", "a"],
+      "drop": ["e"]
+    },
+    {
+      "name": "смена очереди целиком — старое кольцо уходит",
+      "queue": ["x", "y", "z"],
+      "pos": 0,
+      "history": ["a", "b", "c", "x"],
+      "files": [{ "ref": "a", "bytes": 10 }, { "ref": "b", "bytes": 10 }, { "ref": "c", "bytes": 10 }, { "ref": "x", "bytes": 10 }, { "ref": "y", "bytes": 10 }],
+      "limit": 314572800,
+      "ring": ["x", "y", "z"],
+      "keep": ["x", "y"],
+      "drop": ["a", "b", "c"]
+    },
+    {
+      "name": "лимит по размеру: сначала самые старые сыгранные, потом дальние следующие",
+      "queue": ["a", "b", "c", "d", "e"],
+      "pos": 2,
+      "history": ["a", "b", "c"],
+      "files": [{ "ref": "a", "bytes": 100 }, { "ref": "b", "bytes": 100 }, { "ref": "c", "bytes": 150 }, { "ref": "d", "bytes": 100 }, { "ref": "e", "bytes": 100 }],
+      "limit": 300,
+      "ring": ["c", "b", "a", "d", "e"],
+      "keep": ["c", "d"],
+      "drop": ["a", "b", "e"]
+    },
+    {
+      "name": "текущий не вытесняется, даже если сам больше лимита",
+      "queue": ["a", "b"],
+      "pos": 1,
+      "history": ["a", "b"],
+      "files": [{ "ref": "a", "bytes": 10 }, { "ref": "b", "bytes": 500 }],
+      "limit": 300,
+      "ring": ["b", "a"],
+      "keep": ["b"],
+      "drop": ["a"]
+    },
+    {
+      "name": "очередь пустая — всё удаляется",
+      "queue": [],
+      "pos": 0,
+      "history": ["a"],
+      "files": [{ "ref": "a", "bytes": 10 }],
+      "limit": 314572800,
+      "ring": [],
+      "keep": [],
+      "drop": ["a"]
+    }
+  ]
+}

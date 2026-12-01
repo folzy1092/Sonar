@@ -28,4 +28,6 @@ export default {
   'Показать в папке': 'Show in folder',
   'Удалить все': 'Delete all',
   'Продолжить': 'Resume',
+  'Временно: {n}': 'Temporary: {n}',
+  'Последние треки — «назад» играет их без повторной загрузки, удаляются сами': 'Recent tracks — “back” plays them without downloading again, they clean up on their own',
 } satisfies Record<string, string>
