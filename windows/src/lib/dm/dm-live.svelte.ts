@@ -108,8 +108,9 @@ class DMLive {
     let all = this.messages
     for (const th of r.threads) if (th.last) all = upsert(all, th.last)
     this.messages = all
-    if (!this.active || !this.threads.some((th) => th.id === this.active)) this.active = this.threads[0]?.id ?? ''
-    if (this.active) await this.loadThread(this.active)
+    // групповой чат (`g:…`, COMMUNITY Э4) открыт — не сбрасываем на первый личный
+    if (!this.active || (!this.active.startsWith('g:') && !this.threads.some((th) => th.id === this.active))) this.active = this.threads[0]?.id ?? ''
+    if (this.active && !this.active.startsWith('g:')) await this.loadThread(this.active)
     this.loaded = true
   }
 
@@ -180,7 +181,8 @@ class DMLive {
     return r.id
   }
 
-  async send(draft: DMMessage) {
+  /** → удалось ли: нет — экран возвращает текст в поле ввода. */
+  async send(draft: DMMessage): Promise<boolean> {
     const m = { ...draft, id: draft.id.startsWith('m_') ? draft.id : clientId() }
     this.messages = upsert(this.messages, m)
     try {
@@ -191,9 +193,11 @@ class DMLive {
         reply_to: m.reply_to,
       })
       this.messages = upsert(this.messages, saved)
+      return true
     } catch (e) {
       this.messages = this.messages.filter((x) => x.id !== m.id)
       toast.show(errorText(e))
+      return false
     }
   }
 

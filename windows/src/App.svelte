@@ -76,6 +76,7 @@
   import { offline } from './lib/offline.svelte'
   import { downloads } from './lib/downloads.svelte'
   import { dmLive } from './lib/dm/dm-live.svelte'
+  import { groups } from './lib/groups/groups-live.svelte'
   import { inbox } from './lib/inbox.svelte'
 
   const pages = {
@@ -118,6 +119,7 @@
     if (account.signedIn && !offline.on) untrack(() => {
       void dmLive.load()
       void inbox.load()
+      void groups.load()
     })
   })
 
@@ -126,6 +128,7 @@
     offline.init()
     void account.init()
     void dmLive.listenGlobal()
+    void groups.listenGlobal()
     void inbox.listenGlobal()
     downloads.init()
     player.init()
