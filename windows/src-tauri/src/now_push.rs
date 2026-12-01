@@ -45,6 +45,10 @@ pub fn body(state: &PlayerState, track: Option<&Track>, player_duration_ms: Opti
     if let Some(ms) = Some(t.duration_ms).filter(|&ms| ms > 0).or(player_duration_ms.filter(|&ms| ms > 0)) {
       card["duration_ms"] = json!(ms);
     }
+    // альбом — для чарта альбомов на сервере (charts.py); пустой не шлём
+    if let Some(a) = t.album.as_ref().filter(|a| !a.ref_.is_empty() && !a.title.trim().is_empty()) {
+      card["album"] = json!({ "ref": a.ref_, "title": a.title });
+    }
     out["track"] = card;
   }
   out
@@ -118,6 +122,19 @@ mod tests {
     assert_eq!(b["track"]["duration_ms"], 201_500, "нет в кэше — берём из плеера");
     let b = body(&state(3, Some(1)), Some(&track("sc:1")), Some(1));
     assert_eq!(b["track"]["duration_ms"], 123000, "кэш важнее плеера");
+  }
+
+  #[test]
+  fn album_goes_with_card_when_known() {
+    assert!(body(&state(3, Some(1)), Some(&track("sc:1")), None)["track"].get("album").is_none());
+    let with = Track {
+      album: Some(crate::providers::AlbumRef { ref_: "scalb:7".into(), title: "дом".into() }),
+      ..track("sc:1")
+    };
+    let b = body(&state(3, Some(1)), Some(&with), None);
+    assert_eq!(b["track"]["album"], json!({ "ref": "scalb:7", "title": "дом" }));
+    let blank = Track { album: Some(crate::providers::AlbumRef { ref_: "scalb:7".into(), title: " ".into() }), ..track("sc:1") };
+    assert!(body(&state(3, Some(1)), Some(&blank), None)["track"].get("album").is_none());
   }
 
   #[test]

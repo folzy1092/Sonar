@@ -14,10 +14,36 @@ export interface ChartTrack {
   plays: number
   listeners: number
 }
+/** Исполнитель недели: аватаров у сервера нет — обложка его самого слушаемого трека (`track_ref`). */
+export interface ChartArtist {
+  name: string
+  plays: number
+  listeners: number
+  cover_url: string | null
+  track_ref: string
+}
+export interface ChartAlbum {
+  ref: string
+  title: string
+  artist: string
+  cover_url: string | null
+  plays: number
+  listeners: number
+}
 export interface Charts {
   week: ChartTrack[]
   rising: ChartTrack[]
   fresh: ChartTrack[]
+  /** С 2026-12-02; старый сервер их не шлёт. */
+  artists?: ChartArtist[]
+  albums?: ChartAlbum[]
+}
+
+/** Исполнитель чарта → его ref по треку: сначала совпадение имени, иначе первый исполнитель трека. */
+export function artistRefOf(track: Pick<Track, 'artists'> | undefined, name: string): string | null {
+  const list = (track?.artists ?? []).filter((a) => !!a.ref)
+  const fold = (s: string) => s.trim().toLowerCase()
+  return (list.find((a) => fold(a.name) === fold(name)) ?? list[0])?.ref ?? null
 }
 export interface Elsewhere {
   state: { ref: string; position_ms?: number; track?: Partial<Track> | null; queue?: string[] }

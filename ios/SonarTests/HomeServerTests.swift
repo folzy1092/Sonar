@@ -21,4 +21,21 @@ final class HomeServerTests: XCTestCase {
         XCTAssertEqual(c.week.first?.track.ref, "sc:1")
         XCTAssertEqual(c.week.first?.listeners, 2)
     }
+
+    func testDecodeChartsWithArtistsAndAlbums() throws {
+        let json = #"{"week":[],"rising":[],"fresh":[],"artists":[{"name":"A","plays":5,"listeners":2,"cover_url":"c","track_ref":"sc:1"}],"albums":[{"ref":"ymalb:9","title":"Come Over","artist":"A","cover_url":null,"plays":3,"listeners":1}]}"#
+        let c = try JSONDecoder().decode(SonarCharts.self, from: Data(json.utf8))
+        XCTAssertEqual(c.artists.first?.trackRef, "sc:1")
+        XCTAssertEqual(c.albums.first?.ref, "ymalb:9")
+    }
+
+    func testArtistRefPrefersNameMatch() {
+        let a = ArtistRef(ref: "sc-user:1", name: "First", avatarURL: nil)
+        let b = ArtistRef(ref: "sc-user:2", name: "Second", avatarURL: nil)
+        let track = Track(ref: "sc:1", title: "t", artist: "First, Second", artists: [a, b], album: nil, durationMs: 0,
+                          coverURL: nil, url: nil, explicit: false, available: true)
+        XCTAssertEqual(HomeServerMath.artistRef(track, name: " second "), "sc-user:2")
+        XCTAssertEqual(HomeServerMath.artistRef(track, name: "Nobody"), "sc-user:1")
+        XCTAssertNil(HomeServerMath.artistRef(nil, name: "x"))
+    }
 }

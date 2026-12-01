@@ -494,6 +494,9 @@ COLUMNS = [
     # метаданные трека для лайков из /dotify и синка (DB.md `tracks`)
     ("tracks", "artists_json", "TEXT"),
     ("tracks", "url", "TEXT"),
+    # альбом трека из карточки PUT /player/state — чарт альбомов (charts.py)
+    ("tracks", "album_ref", "TEXT"),
+    ("tracks", "album_title", "TEXT"),
     # PUT /player/state: какое устройство играет и весь PlayerState (API.md §5)
     ("player_state", "device_id", "TEXT"),
     ("player_state", "state_json", "TEXT"),

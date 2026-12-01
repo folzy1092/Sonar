@@ -758,9 +758,11 @@ iPhone: `Core/Export/PlaylistExport.swift` (те же правила; ключи
 {"device_id": "d_...", "ref": "sc:2296053116", "context": "favorites",
  "is_playing": true, "position_ms": 41000, "queue": ["sc:1", "ym:2"], "queue_index": 0,
  "shuffle": false, "repeat": "off", "client_ts": 1794340534779,
- "track": {"title": "zombie", "artist": "cowboyclicker", "cover_url": "https://…", "duration_ms": 180000}}
-// track — необязательно: метаданные текущего трека для `/oauth/now` (§7). Неизвестных `cover_url` и `duration_ms`
-// в нём нет вовсе (не `null` и не `0`); клиент дозаполняет карточку (ПК `services/backfill.rs`, iPhone `TrackBackfill.swift`)
+ "track": {"title": "zombie", "artist": "cowboyclicker", "cover_url": "https://…", "duration_ms": 180000,
+           "album": {"ref": "ymalb:9", "title": "Come Over"}}}
+// track — необязательно: метаданные текущего трека для `/oauth/now` (§7). Неизвестных `cover_url`, `duration_ms` и
+// `album` в нём нет вовсе (не `null` и не `0`); `album` (с 2026-12-02) — для чарта альбомов (§5а), ref — только
+// `<сервис>alb:`; клиент дозаполняет карточку (ПК `services/backfill.rs`, iPhone `TrackBackfill.swift`)
 // и сразу шлёт новый снимок. Длину, пока карточки нет, ПК и iPhone берут из самого плеера. Очередь клиенты режут окном
 // вокруг текущего: до 50 треков до него, всего до 200, queue_index пересчитан (ПК now_push.rs, iPhone NowPush.swift).
 // Клиент шлёт состояние при смене трека / паузе и раз в 30 с, пока играет; в офлайне и без входа — не шлёт.
@@ -851,6 +853,12 @@ iPhone: `Core/Export/PlaylistExport.swift` (те же правила; ключи
 всего слушателей за 7 дней, `rising` — прирост прослушиваний к прошлой неделе (от 3), `fresh` — впервые сыграно в Sonar за
 7 дней. Только треки сервисов (без `local:` / `ext:`), **порог — один слушатель** (`MIN_LISTENERS = 1`, с 2026-11-30: при пороге 2 чарты были пустыми, а раскрывать нечего — их топ виден в публичном профиле), и только прослушивания тех, у кого
 `privacy.stats` = всем и кто не забанен. Карточка — из кэша `tracks` (его пополняет `PUT /player/state`) или лайка по ключу.
+С 2026-12-02 там же `artists` и `albums` (до 10, старые клиенты их просто не читают):
+`artists` — `{name, plays, listeners, cover_url, track_ref}` (исполнители недели по слушателям; аватаров у сервера нет —
+обложка самого слушаемого трека исполнителя или `null`, `track_ref` — этот трек, через него клиент открывает исполнителя;
+исполнителя без единой карточки трека сервер не отдаёт, так что `track_ref` есть всегда),
+`albums` — `{ref, title, artist, cover_url, plays, listeners}` (прослушивания треков, чей альбом известен из карточки
+`PUT /player/state` → колонки `tracks.album_ref` / `album_title`, из любого контекста). Плейлисты недели — `GET /community/playlists?period=week` (§5а-1).
 Кэш 10 минут (`server/sonar/charts.py`). Клиенты: ПК `lib/home-server.svelte.ts` + `components/HomeServer.svelte` (Главная,
 ниже героя), iPhone `Core/Home/HomeServer.swift` + `Features/Home/HomeServerViews.swift`. Там же «Продолжить с …»
 (`GET /player/elsewhere`): кнопка возобновляет трек с позиции **на этом** устройстве и ничего не шлёт другому — пауза на

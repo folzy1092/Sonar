@@ -126,3 +126,65 @@ def test_chart_card_from_like_by_key(con):
                 (a, json.dumps({"track": {"ref": "ym:7", "title": "t", "artist": "x", "cover_url": "https://c"}})))
     card = charts.build(con)["week"][0]
     assert (card["title"], card["cover_url"]) == ("t", "https://c")
+
+
+def _play_by(con, uid, ref, artist, at):
+    con.execute("INSERT INTO plays (user_id, ref, artist, played_at, listened_ms) VALUES (?, ?, ?, ?, 1)", (uid, ref, artist, at))
+
+
+def test_charts_artists_with_top_track_cover(con):
+    a, b = _users(con, 2)
+    con.execute("INSERT INTO tracks (ref, title, artist, artwork_url) VALUES ('sc:1', 'x', 'A', NULL),"
+                " ('sc:2', 'y', 'A', 'https://a2'), ('sc:3', 'z', 'B', 'https://b3')")
+    now = now_ms()
+    for uid in (a, b):
+        _play_by(con, uid, "sc:1", "A", now)          # самый слушаемый трек A без обложки — берётся следующий
+    _play_by(con, a, "sc:2", "A", now)
+    for i in range(5):
+        _play_by(con, a, "sc:3", "B", now - i)
+    _play_by(con, a, "sc:9", "", now)                 # без имени — не исполнитель
+    _play_by(con, a, "local:1", "L", now)             # локальные файлы — мимо
+    got = charts.build(con)["artists"]
+    assert [x["name"] for x in got] == ["A", "B"]     # по слушателям, потом по прослушиваниям
+    assert (got[0]["listeners"], got[0]["plays"], got[0]["cover_url"], got[0]["track_ref"]) == (2, 3, "https://a2", "sc:2")
+    assert got[1]["cover_url"] == "https://b3"
+
+
+def test_charts_albums_from_player_state_card(client, con):
+    pc = reg(client, "mira", "pc")
+    card = {"ref": "ym:5", "title": "song", "artist": "Z", "cover_url": "https://z", "album": {"ref": "ymalb:9", "title": "Come Over"}}
+    client.put("/api/player/state", headers=h(pc), json={"ref": "ym:5", "is_playing": True, "position_ms": 0, "track": card})
+    # мусорный альбом не пишется
+    client.put("/api/player/state", headers=h(pc), json={"ref": "sc:6", "is_playing": True, "position_ms": 0,
+                                                         "track": {"title": "t", "artist": "q", "album": {"ref": "http://x", "title": "x"}}})
+    assert con.execute("SELECT album_ref FROM tracks WHERE ref = 'sc:6'").fetchone()["album_ref"] is None
+    uid = con.execute("SELECT id FROM users").fetchone()["id"]
+    now = now_ms()
+    _play_by(con, uid, "ym:5", "Z", now)
+    _play_by(con, uid, "ym:5", "Z", now - 1)
+    _play_by(con, uid, "sc:6", "q", now)
+    got = client.get("/api/charts", headers=h(pc)).json()["albums"]
+    assert got == [{"ref": "ymalb:9", "title": "Come Over", "artist": "Z", "cover_url": "https://z", "plays": 2, "listeners": 1}]
+
+
+def test_album_fills_old_track_card_at_once(con):
+    from sonar import sync
+    con.execute("INSERT INTO tracks (ref, title, artist, updated_at) VALUES ('ym:5', 'song', 'Z', ?)", (now_ms(),))
+    sync._remember_track(con, {"title": "song", "artist": "Z", "album": {"ref": "ymalb:9", "title": "Come Over"}}, "ym:5", now_ms())
+    assert con.execute("SELECT album_title FROM tracks WHERE ref = 'ym:5'").fetchone()["album_title"] == "Come Over"
+
+
+def test_charts_artist_without_any_track_card_is_skipped(con):
+    a, b = _users(con, 2)
+    now = now_ms()
+    for uid in (a, b):
+        _play_by(con, uid, "ym:77", "Ghost", now)     # прослушивания есть, карточки трека нет нигде
+    assert charts.build(con)["artists"] == []
+
+
+def test_album_does_not_rewrite_fresh_card(con):
+    from sonar import sync
+    con.execute("INSERT INTO tracks (ref, title, artist, updated_at) VALUES ('sc:5', 'Real', 'Real Artist', ?)", (now_ms(),))
+    sync._remember_track(con, {"title": "HACKED", "artist": "x", "album": {"ref": "ymalb:1", "title": "whatever"}}, "sc:5", now_ms())
+    r = con.execute("SELECT title, artist, album_title FROM tracks WHERE ref = 'sc:5'").fetchone()
+    assert (r["title"], r["artist"], r["album_title"]) == ("Real", "Real Artist", "whatever")

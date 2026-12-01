@@ -43,6 +43,20 @@ final class NowPushTests: XCTestCase {
         XCTAssertEqual(NowPush.meta(track("sc:2"), playerDurationMs: 1).durationMs, 200_000, "своя длина важнее плеера")
     }
 
+    func testAlbumGoesWithMetaWhenKnown() throws {
+        var t = track("sc:2")
+        t.album = nil
+        XCTAssertNil(NowPush.meta(t, playerDurationMs: 0).album)
+        t.album = AlbumRef(ref: "scalb:7", title: "дом")
+        let meta = NowPush.meta(t, playerDurationMs: 0)
+        guard case let .object(o) = try JSONValue(data: APIClient.encoder.encode(meta)),
+              case let .object(a)? = o["album"] else { return XCTFail("нет альбома") }
+        XCTAssertEqual(a["ref"], .string("scalb:7"))
+        XCTAssertEqual(a["title"], .string("дом"))
+        t.album = AlbumRef(ref: "scalb:7", title: " ")
+        XCTAssertNil(NowPush.meta(t, playerDurationMs: 0).album, "без названия не шлём")
+    }
+
     func testLongQueueIsCutAroundCurrent() {
         let state = NowPush.state(snap(500, pos: 300), isPlaying: false, deviceId: "d1", now: now)
         XCTAssertEqual(state.queue.count, NowPush.queueMax)
