@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// «Где играть» → синк с ПК по Wi‑Fi, пока нет сервера Sonar: с каким ПК, когда последний раз, ошибка и
+/// «Где играть» → синк с ПК по Wi‑Fi, пока не вошёл в аккаунт Sonar: с каким ПК, когда последний раз, ошибка и
 /// кнопка «Синхронизировать». Показывается, только когда синк идёт с этим ПК (`SyncTarget.lan`).
 struct LANSyncCard: View {
     let pc: RemoteSyncPC
@@ -34,7 +34,7 @@ struct LANSyncCard: View {
                 .buttonStyle(PressableStyle())
                 .disabled(sync.syncing)
             }
-            Text(t("Пока нет сервера Sonar, лайки и настройки синхронизируются с этим ПК по Wi‑Fi"))
+            Text(t("Без входа в аккаунт Sonar лайки и настройки синхронизируются с этим ПК по Wi‑Fi"))
                 .font(.system(size: 12))
                 .foregroundStyle(Theme.textTertiary)
                 .fixedSize(horizontal: false, vertical: true)

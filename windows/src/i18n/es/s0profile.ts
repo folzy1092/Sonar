@@ -6,7 +6,6 @@ export default {
   'Задай @username — тогда появится ссылка': 'Define un @username para obtener un enlace',
   'Задай @username в Аккаунт → Профиль — тогда появится ссылка': 'Define un @username en Cuenta → Perfil para obtener un enlace',
   'Как видят мой профиль': 'Cómo ven mi perfil',
-  'Страница по ссылке заработает, когда у Sonar появится сервер.': 'La página de este enlace funcionará cuando Sonar tenga servidor.',
   'Так твой профиль увидят по ссылке': 'Así verán tu perfil con el enlace',
   'Изменить профиль': 'Editar perfil',
   'Профиль Sonar': 'Perfil de Sonar',

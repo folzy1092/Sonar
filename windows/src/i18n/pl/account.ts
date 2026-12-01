@@ -1,7 +1,6 @@
 // Польский словарь (account): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
   'Друзья': 'Znajomi',
-  'Друзья и заявки заработают вместе с сервером': 'Znajomi i zaproszenia zadziałają, gdy ruszy serwer',
   'Кто может добавить в друзья': 'Kto może dodać mnie do znajomych',
   'Остальные не смогут отправить заявку': 'Pozostali nie wyślą zaproszenia',
   'Друзья друзей': 'Znajomi znajomych',

@@ -70,8 +70,8 @@ enum AvatarCache {
 }
 
 /// Профиль → Аккаунт → Профиль (ПК `pages/settings/Profile.svelte`): аватар из галереи, отображаемое имя
-/// (приветствие на главной) и @username. До сервера — на телефоне в настройках `profile.*`; с сервером —
-/// `GET /me` / `PATCH /me` (API.md).
+/// (приветствие на главной) и @username. Хранится в настройках `profile.*`
+/// и едет синком; публичная страница — `try-sonar.ru/@username`.
 struct ProfileEditView: View {
     @Environment(SettingsStore.self) private var settings
     @State private var name = ""
@@ -105,12 +105,6 @@ struct ProfileEditView: View {
             .cascade(1)
 
             share.cascade(2)
-
-            Text("Сейчас профиль хранится на этом телефоне. С сервером Sonar он станет общим для всех устройств и друзей.")
-                .sonarFont(.meta)
-                .foregroundStyle(Theme.textTertiary)
-                .padding(.horizontal, 6)
-                .cascade(3)
         }
         .onAppear {
             guard !loaded else { return }
@@ -227,7 +221,9 @@ struct ProfileEditView: View {
                 .lineLimit(1)
                 .truncationMode(.middle)
                 .contentTransition(.opacity)
-            Text(t("Страница по ссылке заработает, когда у Sonar появится сервер."))
+            Text(AccountStore.shared.signedIn
+                 ? t("Профиль уходит на сервер вместе с настройками — страница по ссылке обновится после синхронизации.")
+                 : t("Войди в аккаунт Sonar — тогда профиль появится на странице по ссылке."))
                 .sonarFont(.meta)
                 .foregroundStyle(Theme.textTertiary)
                 .multilineTextAlignment(.center)

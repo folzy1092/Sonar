@@ -22,7 +22,7 @@
   import { isLocalRef } from '../lib/services'
   import ArtistTasteSeg from '../components/ArtistTasteSeg.svelte'
   import { mainArtist } from '../lib/artist-prefs-core'
-  import { api, type Track } from '../lib/api'
+  import { api, errorText, type Track } from '../lib/api'
   import { offline } from '../lib/offline.svelte'
   import { account } from '../lib/account.svelte'
   import { canShare, shareLinkShort } from '../lib/share'
@@ -31,10 +31,11 @@
   import { saveArtistAvatar, saveCover, trackCoverName } from '../lib/cover-save'
   import { friends } from '../lib/friends.svelte'
   import { inbox } from '../lib/inbox.svelte'
+  import { clientId, dmLive } from '../lib/dm/dm-live.svelte'
 
   const W = 280
   let el: HTMLElement | undefined = $state()
-  let view = $state<'main' | 'playlists' | 'share' | 'source' | 'suggest'>('main')
+  let view = $state<'main' | 'playlists' | 'share' | 'source' | 'suggest' | 'send'>('main')
   /** «Играть из»: где трек есть (null — ещё ищем) и для какого трека. */
   let sources = $state<TrackSources | null>(null)
   let sourcesFor = $state<string | null>(null)
@@ -95,6 +96,28 @@
   function run(fn: () => unknown) {
     fn()
     trackMenu.close()
+  }
+
+  /** «Отправить другу»: личный тред (есть — тот же) и сообщение с карточкой трека (docs/DM.md);
+   *  открытый чат с другим другом не переключается. */
+  async function sendToFriend(username: string, name: string, track: Track) {
+    try {
+      const thread = await dmLive.open(username, { focus: false })
+      const sent = await dmLive.send({
+        id: clientId(),
+        thread_id: thread,
+        from: dmLive.me,
+        text: '',
+        attachments: [{ kind: 'track', ref: track.ref, title: track.title, artist: track.artist, cover_url: track.cover_url }],
+        reply_to: null,
+        sent_at: Date.now(),
+        edited_at: null,
+        deleted: false,
+      })
+      if (sent) toast.show(t('Отправлено: {name}', { name }))
+    } catch (e) {
+      toast.show(errorText(e))
+    }
   }
 
   /** «Поделиться» — ссылка на страницу трека на сайте: сначала ищем трек в других сервисах (≤ 4 с),
@@ -335,11 +358,32 @@
         <span>{t('Поделиться')}</span>
       </button>
       {@render item('link', t('Ссылкой'), () => shareTrack(tr))}
-      <!-- личные сообщения — через сервер (docs/DM.md): до него пункт неактивен, как «Пригласить друга» -->
-      <button class="item" role="menuitem" disabled title={t('Появится вместе с сервером Sonar')}>
-        <Icon name="user" size={17} />
+      {#if dmLive.usable && !isLocalRef(tr.ref)}
+        <!-- личные сообщения (docs/DM.md): только вошедшим и не в офлайне -->
+        <button class="item" role="menuitem" onclick={() => ((view = 'send'), friends.list === null && void friends.refresh())}>
+          <Icon name="user" size={17} />
+          <span>{t('Отправить другу')}</span>
+          <Icon name="chevronRight" size={15} />
+        </button>
+      {/if}
+    {:else if view === 'send'}
+      {@const tr = target.track}
+      <button class="item back" onclick={() => (view = 'share')}>
+        <Icon name="chevronLeft" size={17} />
         <span>{t('Отправить другу')}</span>
       </button>
+      <div class="lists">
+        {#if friends.list === null}
+          <p class="none">{t('Загружаю…')}</p>
+        {:else}
+          {#each friends.list as f (f.username)}
+            {@const name = f.display_name || '@' + f.username}
+            {@render item('user', name, () => sendToFriend(f.username, name, tr))}
+          {:else}
+            <p class="none">{t('Друзей пока нет')}</p>
+          {/each}
+        {/if}
+      </div>
     {:else}
       <button class="item back" onclick={() => (view = 'main')}>
         <Icon name="chevronLeft" size={17} />

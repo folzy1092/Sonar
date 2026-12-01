@@ -1,0 +1,23 @@
+// Польский словарь (live): живые строки аккаунта, друзей и уведомлений.
+export default {
+  'Под твой вкус': 'Pod twój gust',
+  'Отправлено: {name}': 'Wysłano: {name}',
+  'В предпросмотре предложение никуда не уходит': 'W podglądzie propozycja nigdzie nie trafia',
+  'Комнаты ещё в работе. Здесь друзья выдуманы, а треки — из твоих Любимых; никуда ничего не уходит.': 'Pokoje są jeszcze w pracy. Znajomi są tu zmyśleni, a utwory pochodzą z Ulubionych; nic nie opuszcza komputera.',
+  'Комнаты ещё в работе': 'Pokoje są jeszcze w pracy',
+  'В офлайне уведомления не приходят': 'W trybie offline powiadomienia nie przychodzą',
+  'Войди в аккаунт Sonar — сюда придут заявки в друзья, реакции и треки от друзей': 'Zaloguj się do Sonar — tu trafią zaproszenia do znajomych, reakcje i utwory od znajomych',
+  'Здесь появятся заявки в друзья, реакции и треки, которые тебе предложили друзья': 'Tu pojawią się zaproszenia do znajomych, reakcje i utwory polecone przez znajomych',
+  'Хочет добавить тебя в друзья': 'Chce dodać cię do znajomych',
+  'Реакция на «{title}»': 'Reakcja na „{title}”',
+  'Предложил «{title}»': 'Polecił „{title}”',
+  'Профиль уходит на сервер вместе с настройками — страница по ссылке обновится после синхронизации.': 'Profil trafia na serwer razem z ustawieniami — strona publiczna odświeży się po synchronizacji.',
+  'Войди в аккаунт Sonar — тогда профиль появится на странице по ссылке.': 'Zaloguj się do Sonar — wtedy profil pojawi się na stronie publicznej.',
+  'Пока ты не вошёл в аккаунт Sonar, лайки, плейлисты и настройки ездят между этим компьютером и привязанными телефонами по Wi-Fi, когда оба в одной сети.': 'Dopóki nie zalogujesz się do Sonar, polubienia, playlisty i ustawienia jeżdżą między tym komputerem a sparowanymi telefonami przez Wi‑Fi, gdy oba są w tej samej sieci.',
+  'Трек не найден': 'Nie znaleziono utworu',
+  'Войди в аккаунт Sonar — тогда синхронизация включится': 'Zaloguj się do Sonar — wtedy synchronizacja się włączy',
+  'Заявки в друзья, реакции и треки от друзей': 'Zaproszenia do znajomych, reakcje i utwory od znajomych',
+  'Лайки и плейлисты между устройствами через аккаунт Sonar': 'Polubienia i playlisty między urządzeniami przez konto Sonar',
+  'Вход в аккаунт Sonar, пароль, Telegram и устройства': 'Logowanie do Sonar, hasło, Telegram i urządzenia',
+  'Заявки, реакции и треки от друзей — в одном списке': 'Zaproszenia, reakcje i utwory od znajomych — na jednej liście',
+}

@@ -845,6 +845,13 @@ async fn upgrade_to_synced(app: tauri::AppHandle, core: Arc<Core>, track: Track)
   let _ = app.emit(LYRICS_UPGRADED_EVENT, serde_json::json!({ "ref": track.ref_, "lyrics": fresh }));
 }
 
+/// Показ перезалива (TITLE_SPLIT «Показ»): настоящий артист и чистое название или `None` — показывать как есть.
+/// Без сети: только правила в памяти.
+#[tauri::command]
+pub fn reupload_view(track_ref: String, artist: String, title: String) -> Option<lyrics::display::ReuploadView> {
+  lyrics::display::reupload_view(&lyrics::rules::current(), &track_ref, &artist, &title)
+}
+
 /// Аннотации Genius к тексту трека (строки фрагмента + пояснение). Нет на Genius — пустой список.
 #[tauri::command]
 pub async fn lyrics_annotations(core: State<'_, Arc<Core>>, track: Track) -> Res<Vec<lyrics::genius::Annotation>> {
@@ -1034,8 +1041,8 @@ pub async fn artist_similar(core: State<'_, Arc<Core>>, artist_ref: String) -> R
 /// Сколько репостов берём для страницы исполнителя (свёрнуто видно 5, остальное — «Показать все»).
 const REPOSTS_LIMIT: u32 = 50;
 
-/// Синхронизация сейчас (API.md §6): отправить своё, забрать с других устройств. До сервера — ошибка
-/// «ещё не подключён».
+/// Синхронизация сейчас (API.md §6): отправить своё, забрать с других устройств. Без входа — ошибка
+/// «Войди в аккаунт Sonar».
 #[tauri::command]
 pub async fn sync_now(core: State<'_, Arc<Core>>, db: State<'_, Db>) -> Res<crate::sync::SyncReport> {
   crate::offline::guard()?;

@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Аккаунт → Безопасность (когда есть сервер; до него в Профиле — `ServerOnlyView(.security)`): пароль,
+/// Аккаунт → Безопасность: пароль,
 /// привязанный Telegram, устройства, выход. Без входа — кнопка «Войти или создать аккаунт» (лист `AuthGateView`). Структура — как на ПК (PLATFORMS.md «Аккаунт»).
 struct AccountSecurityView: View {
     @State private var account = AccountStore.shared

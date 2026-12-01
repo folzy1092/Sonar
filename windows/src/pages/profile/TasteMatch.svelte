@@ -17,7 +17,7 @@
 <script lang="ts">
   // «Схожесть» в профиле друга (docs/NEXT_FRIEND.md §2): две колонки — слева аватары обоих, крупный
   // процент, подпись и общие треки (клик играет), справа общие исполнители (клик открывает страницу).
-  // Считает `lib/taste-match.ts`; с сервером тот же объект придёт из `GET /users/{username}/taste`.
+  // Объект — `GET /users/{username}/taste` (сервер считает так же, как `lib/taste-match.ts`).
   import CountUp from '../../components/CountUp.svelte'
   import Icon from '../../components/Icon.svelte'
   import { openRef } from '../../app/router.svelte'

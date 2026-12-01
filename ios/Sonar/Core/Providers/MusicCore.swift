@@ -31,7 +31,7 @@ enum LinkItem: Sendable {
 /// Общее ядро сервисов (порт `windows/src-tauri/src/services.rs`): ключи (Keychain), поиск, ссылки на
 /// поток с кэшем, резервный сервис (`MusicCore+Fallback.swift`): трек не играет — тот же из другого,
 /// трек SoundCloud → тот же на Яндексе ради FLAC / 320. Экраны и плеер ходят в сервисы
-/// только через него. Сервера пока нет — всё прямо с телефона (SPEC §9).
+/// только через него. В сервисы ходит сам телефон, со своего IP (SPEC §9).
 actor MusicCore {
     /// «Все треки» исполнителей, открытых последними (IOS_COMPACT Э6).
     var artistTracksCache: [String: [ArtistTrack]] = [:]

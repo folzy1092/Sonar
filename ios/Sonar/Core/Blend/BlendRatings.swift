@@ -3,7 +3,7 @@ import Observation
 
 // Оценки переходов (docs/BLEND.md §8) — зеркало `ratings.svelte.ts` на ПК: после перехода минуту висит 👍/👎,
 // ответ пишется один раз, баланс видов — среднее оценок за 60 дней (`blend_rate` / `blend_balance` на ПК).
-// До сервера оценки лежат JSON в Application Support (`Sonar/blend/ratings.json`), с сервером уедут в синк.
+// Оценки лежат JSON в Application Support (`Sonar/blend/ratings.json`), в синк не уходят.
 
 /// Отложенный вызов на главном потоке через `Task` — для движка и оценок; тесты подставляют свой.
 @MainActor

@@ -253,7 +253,7 @@ final class RemoteControl {
     }
 
     private func loggedIn(_ pc: RemotePCInfo) {
-        // пока нет сервера, синк идёт с этим ПК (SyncService → LANSyncTransport)
+        // без входа в аккаунт синк идёт с этим ПК (SyncService → LANSyncTransport)
         RemoteSyncPC.save(RemoteSyncPC(id: pc.id, name: pc.name))
         SyncService.shared.start()
         phase = .connected

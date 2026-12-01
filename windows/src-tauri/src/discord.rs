@@ -1,9 +1,9 @@
 //! Discord Rich Presence («Слушает …» в профиле Discord), `integrations.discord.*` (SETTINGS.md).
 //! Работает в своём потоке: Discord может быть не запущен — тогда тихо пробуем подключиться раз
 //! в 15 с. Данные — те же, что для плашки Windows (`media_update`).
-//! ID приложения Discord пользователь **не вводит**: сейчас он вшит в сборку (`APP_ID`, это не
-//! секрет — его видит любой RPC-клиент), с появлением сервера приходит оттуда (`GET /config` →
-//! `discord_app_id`, API.md §7) и подменяется через `set_app_id`.
+//! ID приложения Discord пользователь **не вводит**: вшит в сборку (`APP_ID`, это не секрет — его видит
+//! любой RPC-клиент) и сверяется с сервером (`GET /config` → `discord_app_id`, API.md §7, `account::account_ping`)
+//! через `set_app_id`.
 
 use crate::media::MediaInfo;
 use crate::providers::registry::{parse_ref, RefKind, ServiceId};
@@ -30,7 +30,6 @@ pub const FORMATS: [&str; 5] = ["artist", "title", "artist_title", "title_artist
 
 /// Сайт Sonar: страница трека по ссылке (BOT.md §2.11) и скачивание.
 const SITE: &str = "https://try-sonar.ru";
-const DOWNLOAD: &str = "https://github.com/folzy1092/Sonar/releases/latest";
 
 pub struct Discord {
   tx: Mutex<Sender<Msg>>,
@@ -88,10 +87,14 @@ impl Discord {
               dirty = true;
             }
             Ok(Msg::AppId(id)) => {
+              let id = if id.trim().is_empty() { APP_ID.to_owned() } else { id.trim().to_owned() };
+              if id == app_id {
+                continue;
+              }
               if let Some(mut c) = client.take() {
                 let _ = c.close();
               }
-              app_id = if id.trim().is_empty() { APP_ID.to_owned() } else { id.trim().to_owned() };
+              app_id = id;
               dirty = true;
             }
             Ok(Msg::Refresh) => dirty = true,
@@ -161,8 +164,7 @@ impl Discord {
     self.send(Msg::Update(info.clone()));
   }
 
-  /// ID с сервера (`GET /config`) — когда сервер появится. Пустой — вернуть вшитый `APP_ID`.
-  #[allow(dead_code)]
+  /// ID с сервера (`GET /config`). Пустой — вернуть вшитый `APP_ID`; тот же, что сейчас, — ничего не делает.
   pub fn set_app_id(&self, id: String) {
     self.send(Msg::AppId(id));
   }
@@ -230,7 +232,7 @@ fn activity(info: &MediaInfo, look: Look) -> Activity<'_> {
     }
   }
   if look.download {
-    buttons.push(Button::new("Скачать Sonar", DOWNLOAD));
+    buttons.push(Button::new("Скачать Sonar", SITE));
   }
   a.buttons(buttons)
 }

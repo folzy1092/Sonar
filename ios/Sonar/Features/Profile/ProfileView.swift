@@ -1,9 +1,9 @@
 import SwiftUI
 
 /// Профиль (`photo_1..3`, SETTINGS.md «Меню настроек iOS»): шапка — аватар, имя, «Поделиться» и ✎;
-/// ниже разделы в стеклянных карточках, порядок и названия — как вкладки настроек на Windows. Без сервера
-/// аккаунта нет: «Безопасность» и «Ключ API» — честные экраны «появится с сервером»; «Приватность» до него —
-/// только настройки `privacy.*`, «Подписка» (Sonar Deep) ведёт на оплату на сайте. Сверху — поиск по настройкам
+/// ниже разделы в стеклянных карточках, порядок и названия — как вкладки настроек на Windows. «Безопасность»
+/// и «Ключ API» без входа предлагают войти; «Приватность» —
+/// настройки `privacy.*`, «Подписка» (Sonar Deep) ведёт на оплату на сайте. Сверху — поиск по настройкам
 /// (`SettingsSearch`, как на ПК): пока в строке что-то есть, вместо разделов — найденные пункты с путём.
 struct ProfileView: View {
     @Environment(ChromeState.self) private var chrome
@@ -165,13 +165,13 @@ struct ProfileView: View {
         }
     }
 
-    /// Подпись под именем: кто вошёл. Без входа (сервер недоступен или офлайн) — так и пишем, а не «появится с сервером».
+    /// Подпись под именем: кто вошёл. Без входа (сервер недоступен или офлайн) — так и пишем.
     private var accountLine: String {
         if let user = account.user { return "@\(user.username)" + (user.number.map { " · #\($0)" } ?? "") }
         return account.enabled() ? t("Нет входа в аккаунт Sonar") : t("Аккаунт Sonar выключен")
     }
 
-    /// Разработчик Sonar — значок «Dev» у имени (`SonarDeep.subscriptionOf`, до сервера — по нику).
+    /// Разработчик Sonar — значок «Dev» у имени (`SonarDeep.subscriptionOf`, пока — по нику).
     private var isDev: Bool {
         SonarDeep.subscriptionOf(username: settings.string(LookKey.profileUsername)).tier == .dev
     }

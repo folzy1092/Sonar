@@ -32,7 +32,7 @@ extension SettingsPane {
     }
 }
 
-/// Экран настроек по пункту: без сервера «Безопасность» и «Ключ API» — экраны «появится с сервером».
+/// Экран настроек по пункту. «Безопасность» и «Ключ API» без входа сами предлагают войти.
 struct SettingsDestination: View {
     let pane: SettingsPane
 
@@ -41,7 +41,7 @@ struct SettingsDestination: View {
         case .profile: ProfileEditView()
         case .stats: StatsView()
         case .security:
-            if AccountStore.serverEnabled { AccountSecurityView() } else { ServerOnlyView(.security) }
+            AccountSecurityView()
         case .privacy: PrivacySettingsView()
         case .subscription: SonarDeepView()
         case .look: LookSettingsView()
@@ -57,7 +57,7 @@ struct SettingsDestination: View {
         case .yandex: ServicesView(only: .yandex)
         case .youtube: ServicesView(only: .youtube)
         case .apiKey:
-            if AccountStore.serverEnabled { ApiKeyView() } else { ServerOnlyView(.apiKey) }
+            ApiKeyView()
         case .general: GeneralSettingsView()
         case .updates: UpdatesSettingsView()
         case .storage: StorageSettingsView()

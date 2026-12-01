@@ -3,8 +3,8 @@ import UIKit
 
 /// Система → «Общее» (SETTINGS.md «Основные — general.*», как Windows `General.svelte`): язык
 /// (`general.language`, сразу), платформа главной (`general.platform`), медиатека (куда добавлять треки —
-/// `general.add_position`; облако — с сервером), «Виджет и Siri» (быстрый плейлист — `widget.quick_playlist`; скрыт, пока `Features.widgetsVisible = false`),
-/// синхронизация (с сервером), внизу — «О приложении».
+/// `general.add_position`), «Виджет и Siri» (быстрый плейлист — `widget.quick_playlist`; скрыт, пока `Features.widgetsVisible = false`),
+/// синхронизация (сервер Sonar или ПК по Wi‑Fi), внизу — «О приложении».
 /// «Авто похожие» — в Очереди.
 struct GeneralSettingsView: View {
     @Environment(SettingsStore.self) private var settings

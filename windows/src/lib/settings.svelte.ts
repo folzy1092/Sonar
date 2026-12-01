@@ -47,14 +47,14 @@ export const DEFAULTS = {
   'general.add_position': 'start' as 'start' | 'end',
   /** Тема: тёмная / светлая / как в системе (меняется на лету). */
   'appearance.mode': 'dark' as 'dark' | 'light' | 'system',
-  /** Профиль (Аккаунт → Профиль) до сервера: имя, @username, аватар (WebP data URL 256×256, круг).
-   *  С сервером — из GET /me. Пусто — имя и аватар из подключённого сервиса. */
+  /** Профиль (Аккаунт → Профиль): имя, @username, аватар (WebP data URL 256×256, круг). Уходит на сервер
+   *  синком настроек, публичная страница берёт его оттуда. Пусто — имя и аватар из подключённого сервиса. */
   'profile.name': '' as string,
   'profile.username': '' as string,
   'profile.avatar': '' as string,
   /** Вид профиля (SETTINGS_NEXT «Профиль», lib/profile-look.ts): баннер 900×300 и фон 960×540 — WebP
    *  data URL; цвет ('' — цвет темы); статус и «о себе»; ссылки; раскладка шапки; шрифт и эффект ника;
-   *  витрина до 6 мест. Публикуется с сервером (PATCH /me). */
+   *  витрина до 6 мест. Публикуется синком настроек. */
   'profile.banner': '' as string,
   'profile.background': '' as string,
   'profile.color': '' as '' | ProfileColor,

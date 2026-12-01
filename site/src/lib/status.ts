@@ -1,5 +1,5 @@
 // Страница /status (SITE.md §5, SPEC §3.11). Данные — `GET /status` и `GET /status/history` (docs/API.md §9).
-// Пока сервера нет, страница показывает заготовку «Нет данных» — цифр не выдумываем.
+// Чего сервер не прислал — «Нет данных»: цифр не выдумываем.
 
 export type State = 'ok' | 'degraded' | 'down' | 'none'
 type LiveState = Exclude<State, 'none'>

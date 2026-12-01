@@ -84,7 +84,6 @@ export default {
   'Отчёт уже отправлен или удалён': 'The report has already been sent or deleted',
   'журнал не запущен': 'The log isn’t running',
   'некуда сохранить': 'Nowhere to save',
-  'Сервер Sonar ещё не подключён — синхронизация включится вместе с ним': 'The Sonar server isn’t connected yet — sync will turn on along with it',
   'не удалось воспроизвести': 'Couldn’t play',
   // Sonar Mix и автоплей (player/my-wave.svelte.ts, player/autoplay.svelte.ts)
   'по твоим лайкам': 'based on your likes',

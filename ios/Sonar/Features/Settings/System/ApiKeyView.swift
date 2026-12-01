@@ -3,7 +3,7 @@ import UIKit
 
 /// Интеграции → Ключ API (API.md §7): один ключ на аккаунт, общий с ботом. По нему selfbot и другие сервисы читают
 /// «сейчас играет» (`GET /oauth/now?token=…`). Создать, перевыпустить (старый сразу перестаёт работать), удалить;
-/// ключ скрыт, пока не нажмёшь «Показать». Без входа — подсказка. Как на ПК (Интеграции → «Ключ API»).
+/// ключ скрыт, пока не нажмёшь «Показать». Без входа — кнопка входа (лист `AuthGateView`). Как на ПК (Интеграции → «Ключ API»).
 struct ApiKeyView: View {
     @State private var account = AccountStore.shared
     @State private var info: ApiKeyInfo?
@@ -14,6 +14,7 @@ struct ApiKeyView: View {
     @State private var notice: String?
     @State private var confirmNew = false
     @State private var confirmDelete = false
+    @State private var showSignIn = false
 
     var body: some View {
         SystemScreen(title: t("Ключ API")) {
@@ -35,7 +36,7 @@ struct ApiKeyView: View {
 
             if !account.signedIn {
                 SystemSection(footer: t("Войди в аккаунт Sonar, чтобы получить ключ API.")) {
-                    SystemRow(icon: .user, title: t("Нет входа в аккаунт Sonar"))
+                    SystemButtonRow(icon: .user, title: t("Войти или создать аккаунт"), chevron: true) { showSignIn = true }
                 }
                 .cascade(1)
             } else if let key = info?.key {
@@ -94,6 +95,12 @@ struct ApiKeyView: View {
         .animation(Motion.spring, value: error)
         .animation(Motion.spring, value: notice)
         .task { await load() }
+        .sheet(isPresented: $showSignIn) { AuthGateView() }
+        .onChange(of: account.signedIn) { _, signed in
+            guard signed else { return }
+            showSignIn = false
+            Task { await load() }
+        }
         .alert(t("Перевыпустить ключ?"), isPresented: $confirmNew) {
             Button(t("Перевыпустить"), role: .destructive) { create() }
             Button(t("Отмена"), role: .cancel) {}

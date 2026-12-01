@@ -71,7 +71,7 @@ final class PrivacyTests: XCTestCase {
         let titles = PrivacyKey.rows.flatMap { [$0.title, $0.hint] }
             + Audience.allCases.map(\.title) + FriendRequests.allCases.map(\.title)
             + ["Приватность", "Кто может добавить в друзья", "Остальные не смогут отправить заявку",
-               "Друзья и заявки заработают вместе с сервером", "Кто что видит по ссылке на твой профиль"]
+               "Кто что видит по ссылке на твой профиль"]
         for lang in [Lang.en, .uk] {
             let dict = I18n.dictionaries[lang] ?? [:]
             for key in titles { XCTAssertNotNil(dict[key], "\(lang): \(key)") }

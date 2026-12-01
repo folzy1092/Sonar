@@ -1,4 +1,4 @@
-// Английский словарь (social): «Вместе» — комнаты и сообщения, предпросмотр до сервера, приватность комнат и ЛС.
+// Английский словарь (social): «Вместе» — комнаты и сообщения, предпросмотр комнат, приватность комнат и ЛС.
 export default {
   'вместе::Я': 'Me',
   'Вместе': 'Together',
@@ -15,8 +15,6 @@ export default {
   'Добавлено в очередь': 'Added to queue',
   'Закрыть комнату': 'Close room',
   'Залетай, включил свои любимые': 'Jump in, I put on my favorites',
-  'Заработает вместе с сервером и друзьями. Сейчас друзья выдуманы, а треки — из твоих Любимых; никуда ничего не уходит.': 'Will work once Sonar has a server and friends. For now the friends are made up and the tracks come from your Favorites; nothing leaves your device.',
-  'Заработают вместе с сервером и друзьями': 'Will work once Sonar has a server and friends',
   'Звук у каждого свой: эквалайзер и эффекты не синхронизируются, скорость в комнате — всегда 1×.': 'Everyone keeps their own sound: EQ and effects aren\'t synced, and room speed is always 1×.',
   'Из сообщений': 'From messages',
   'Изменить': 'Edit',
@@ -33,9 +31,7 @@ export default {
   'Отправить': 'Send',
   'Очередь комнаты': 'Room queue',
   'Поставь лайк паре треков — на них соберётся демо-комната.': 'Like a couple of tracks — the demo room is built from them.',
-  'Появится с сервером': 'Coming with the server',
   'Правка сообщения': 'Editing message',
-  'Предложение увидят лидер и диджеи, когда у Sonar появится сервер': 'The leader and DJs will see the suggestion once Sonar has a server',
   'Пригласить': 'Invite',
   'Приглашение в комнату': 'Room invite',
   'Прикрепить, что играет': 'Attach what\'s playing',
@@ -51,7 +47,6 @@ export default {
   'Ты': 'You',
   'Участники': 'Members',
   'Чат комнаты': 'Room chat',
-  'Этого трека нет в твоей медиатеке — с сервером найдём через резерв': 'This track isn\'t in your library — with the server we\'ll find it through a backup source',
   'Я тут, слышу всё синхронно': 'I\'m here, hearing everything in sync',
   'Кто добавил': 'Added by',
   'Моя комната': 'My room',

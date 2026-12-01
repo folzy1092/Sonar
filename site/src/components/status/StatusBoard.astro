@@ -1,6 +1,6 @@
 ---
 // Доска /status: общая плашка, легенда, блоки «Sonar» и «Сервисы», история сбоев (SITE.md §5).
-// Без сервера (`API_URL = null`) — честная заготовка «Нет данных», скрипт ничего не запрашивает.
+// Пока ответ `GET /status` не пришёл — «Проверяем статус…»; без API (`API_URL = null`, `npm run dev`) строки остаются «Нет данных».
 import { API_URL } from '../../config'
 import { useT, type Lang } from '../../i18n'
 import { SERVICE_GROUPS, SONAR_ROWS, lastDays } from '../../lib/status'
@@ -55,9 +55,9 @@ const legend = [
       <span class="banner__glyph banner__glyph--down"><Icon name="mc:close-circle-line" size={26} /></span>
     </span>
     <div class="banner__body">
-      <h2 class="banner__title" data-banner-title>{t('Статус появится вместе с сервером')}</h2>
+      <h2 class="banner__title" data-banner-title>{t('Проверяем статус…')}</h2>
       <p class="banner__text" data-banner-text>
-        {t('Когда сервер Sonar заработает, он будет проверять себя и сервисы каждые 5 минут. А пока здесь честное «Нет данных», без выдуманных цифр. Музыка при этом играет: приложение ходит в сервисы напрямую.')}
+        {t('Сервер Sonar проверяет себя и сервисы каждые 5 минут. Музыка играет, даже если он лежит: приложение ходит в сервисы напрямую.')}
       </p>
       <p class="banner__meta" data-banner-meta hidden></p>
     </div>
@@ -95,7 +95,7 @@ const legend = [
     <div class="card incidents">
       <p class="incidents__empty" data-incidents-empty>
         <Icon name="mc:history-line" size={20} />
-        <span data-incidents-text>{t('Журнал начнёт вестись вместе с сервером: каждый день со сбоем появится здесь с тем, что и насколько не работало.')}</span>
+        <span data-incidents-text>{t('Загружаем журнал: каждый день со сбоем появится здесь с тем, что и насколько не работало.')}</span>
       </p>
       <ol class="incidents__list" data-incidents hidden></ol>
     </div>

@@ -1,7 +1,7 @@
 import Foundation
 
 // Модели — тот же JSON, что в docs/API.md §3 и Windows-клиенте (`windows/src-tauri/src/providers/mod.rs`):
-// когда появится сервер, клиент получит их же. ref: `sc:<id>` / `ym:<id>` — трек, `sca:` / `yma:` —
+// их же отдаёт сервер. ref: `sc:<id>` / `ym:<id>` — трек, `sca:` / `yma:` —
 // исполнитель, `scalb:` / `ymalb:` — альбом, `scpl:<id>` / `ympl:<uid>:<kind>` — плейлист сервиса;
 // YouTube Music — `yt:` / `yta:` / `ytalb:` / `ytpl:`;
 // Старые треки убранного VK (`vk:` …) разбираются реестром, но клиента у них нет.

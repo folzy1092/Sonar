@@ -76,7 +76,7 @@ struct DevicePickerSheet: View {
         }
     }
 
-    /// ПК, с которым идёт синк по Wi‑Fi (пока нет сервера), — для карточки синка.
+    /// ПК, с которым идёт синк по Wi‑Fi (без входа в аккаунт), — для карточки синка.
     private var syncPC: RemoteSyncPC? {
         guard let pc = RemoteSyncPC.load(), SyncService.shared.currentTarget() == .lan(pcID: pc.id) else { return nil }
         return pc

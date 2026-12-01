@@ -1,7 +1,7 @@
 <script lang="ts">
   // «Как видят мой профиль» (Аккаунт → Профиль): предпросмотр публичной страницы прямо в Sonar.
   // Сверху — плашка предпросмотра (ссылка, «Копировать ссылку на профиль», «Изменить профиль»),
-  // ниже — сама страница `ProfileView`, как её нарисует сайт. До сервера профиль собирается здесь из
+  // ниже — сама страница `ProfileView`, как её нарисует сайт. Профиль собирается здесь из
   // настроек, Любимых, плейлистов и статистики (`buildPublicProfile`) с учётом Аккаунт → Приватность.
   import CopyProfileLink from '../components/CopyProfileLink.svelte'
   import Icon from '../components/Icon.svelte'
@@ -64,8 +64,8 @@
     showcase: visibleShowcase(readShowcase(settings.get('profile.showcase')), settings.get('privacy.hidden_playlists') ?? []),
   })
 
-  // «Схожесть» видна только другу; друзей пока нет (они — с сервером, `GET /users/{username}/taste`),
-  // поэтому в предпросмотре «Друг» — демо-друг из части моих же исполнителей и лайков
+  // «Схожесть» видна только другу; в предпросмотре «Друг» настоящего друга нет —
+  // демо-друг из части моих же исполнителей и лайков
   const taste = $derived.by<TasteBlock | null>(() => {
     if (viewer !== 'friend' || !stats) return null
     const artists: TasteArtist[] = [stats.top_artist, ...stats.more_artists]
@@ -98,7 +98,6 @@
     <span class="text">
       <b>{viewer === 'friend' ? t('Так твой профиль увидят друзья') : t('Так твой профиль увидят по ссылке')}</b>
       <small>{url ?? t('Задай @username в Аккаунт → Профиль — тогда появится ссылка')}</small>
-      <small>{t('Страница по ссылке заработает, когда у Sonar появится сервер.')}</small>
     </span>
     <span class="actions">
       <CopyProfileLink {username} />

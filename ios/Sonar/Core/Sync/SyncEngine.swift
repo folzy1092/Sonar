@@ -26,7 +26,7 @@ protocol SyncTransport: Sendable {
     func push(_ ops: [SyncOp]) async throws -> SyncPushReply
     func pull(since: Int) async throws -> SyncPullReply
     func plays(_ plays: [PlayUpload]) async throws -> Int
-    /// Шлёт ли эта сторона прослушивания. ПК по Wi‑Fi — нет: они ждут сервер (`LANSyncTransport`).
+    /// Шлёт ли эта сторона прослушивания. ПК по Wi‑Fi — нет: их телефон отдаёт серверу сам (`LANSyncTransport`).
     var sendsPlays: Bool { get }
 }
 

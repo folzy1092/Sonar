@@ -2,7 +2,6 @@
 export default {
   'Открепить от панели': 'Von der Leiste lösen',
   'Закрепить в панели': 'An die Leiste anheften',
-  'Своя волна': 'Deine eigene Welle',
   'Ещё закрепы': 'Weitere Angeheftete',
   'Закреплённое': 'Angeheftet',
   'Открепить': 'Lösen',

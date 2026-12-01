@@ -1,8 +1,8 @@
 <script lang="ts">
   // Аккаунт → Профиль (SETTINGS_NEXT «Профиль»): сверху живое превью «как увидят другие», ниже карточки —
   // картинки (аватар, баннер, фон), цвет профиля, имя и описание, ссылки, вид шапки, шрифт и эффект ника,
-  // витрина до 6 мест. До сервера всё в `profile.*` настройках (синхронизируются), с сервером — GET/PATCH
-  // /me (docs/API.md). Пусто — имя и аватар из подключённого сервиса. Уровней и значков нет.
+  // витрина до 6 мест. Всё в `profile.*` настройках: синк уносит их на сервер, публичную страницу отдаёт
+  // `GET /public/users/{u}` (docs/API.md). Пусто — имя и аватар из подключённого сервиса. Уровней и значков нет.
   import { slide } from '../../lib/motion'
   import Card from '../../components/settings/Card.svelte'
   import PreviewTiles from '../../components/settings/PreviewTiles.svelte'
@@ -322,7 +322,9 @@
       <CopyProfileLink username={settings.get('profile.username')} />
       <button class="look" onclick={preview}><Icon name="eye" size={16} />{t('Как видят мой профиль')}</button>
     </span>
-    <small class="hint">{t('Страница по ссылке заработает, когда у Sonar появится сервер. Сейчас профиль хранится на этом компьютере и в синхронизации настроек.')}</small>
+    <small class="hint">{account.signedIn
+        ? t('Профиль уходит на сервер вместе с настройками — страница по ссылке обновится после синхронизации.')
+        : t('Войди в аккаунт Sonar — тогда профиль появится на странице по ссылке.')}</small>
   </div>
 </Card>
 

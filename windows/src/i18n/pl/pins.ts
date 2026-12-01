@@ -2,7 +2,6 @@
 export default {
   'Открепить от панели': 'Odepnij od panelu',
   'Закрепить в панели': 'Przypnij do panelu',
-  'Своя волна': 'Twoja własna fala',
   'Ещё закрепы': 'Więcej przypiętych',
   'Закреплённое': 'Przypięte',
   'Открепить': 'Odepnij',

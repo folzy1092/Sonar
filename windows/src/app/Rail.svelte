@@ -107,7 +107,7 @@
   function pinSub(p: PinItem): string {
     const kind = pinKind(p.ref)
     if (kind === 'liked') return tracksText(likedCount)
-    if (kind === 'wave') return t('Своя волна')
+    if (kind === 'wave') return t('Под твой вкус')
     if (kind === 'own') return tracksText(library.playlists.find((x) => x.id === p.ref)?.track_count ?? 0)
     if (kind === 'album') return t('Альбом')
     if (kind === 'artist') return t('Исполнитель')

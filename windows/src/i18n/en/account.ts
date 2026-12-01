@@ -2,7 +2,6 @@
 // Ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
   'Друзья': 'Friends',
-  'Друзья и заявки заработают вместе с сервером': 'Friends and requests will work once the server is up',
   'Кто может добавить в друзья': 'Who can add me as a friend',
   'Остальные не смогут отправить заявку': 'Others won’t be able to send a request',
   'Друзья друзей': 'Friends of friends',

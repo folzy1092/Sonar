@@ -3,7 +3,7 @@ import Foundation
 import FoundationNetworking // тесты логики на Linux
 #endif
 
-/// Запросы к сервисам прямо с телефона (сервера пока нет, SPEC §9): GET с параметрами и заголовками,
+/// Запросы к сервисам прямо с телефона (сервер Sonar аудио не трогает, SPEC §9): GET с параметрами и заголовками,
 /// не-2xx → понятная ошибка сервиса.
 enum HTTP {
     static let browserAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"

@@ -180,6 +180,9 @@ async function refresh(root: HTMLElement, s: Strings, lang: Lang, locale: string
   } catch (err) {
     console.warn('Sonar status:', err)
     renderBanner(root, s, lang, locale, null)
+    // журнал не пришёл — не оставлять «Загружаем журнал…» навсегда
+    const emptyText = root.querySelector<HTMLElement>('[data-incidents-text]')
+    if (emptyText) emptyText.textContent = s.words.none
   }
 }
 

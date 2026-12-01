@@ -104,10 +104,8 @@ extension I18n {
         // публичный профиль (Аккаунт → Профиль)
         ("Копировать ссылку на профиль", "Copy profile link", "Копіювати посилання на профіль"),
         ("Задай @username — тогда появится ссылка", "Set a @username to get a link", "Вкажи @username — тоді з’явиться посилання"),
-        ("Страница по ссылке заработает, когда у Sonar появится сервер.", "The page at this link will work once Sonar has a server.",
-         "Сторінка за посиланням запрацює, коли в Sonar з’явиться сервер."),
         // ошибки Core/Account
-        ("Сервер Sonar ещё не подключён", "The Sonar server isn’t connected yet", "Сервер Sonar ще не підключено"),
+        ("Сервер Sonar недоступен", "The Sonar server is unavailable", "Сервер Sonar недоступний"),
         ("Нет связи с сервером Sonar", "Can’t reach the Sonar server", "Немає зв’язку із сервером Sonar"),
         ("Сервер Sonar сейчас недоступен", "The Sonar server is unavailable right now", "Сервер Sonar зараз недоступний"),
         ("Сервер ответил непонятно", "The server sent an unexpected reply", "Сервер відповів незрозуміло"),

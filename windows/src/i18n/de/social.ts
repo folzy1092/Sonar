@@ -1,4 +1,4 @@
-// Немецкий словарь (social): «Вместе» — комнаты и сообщения, предпросмотр до сервера, приватность комнат и ЛС.
+// Немецкий словарь (social): «Вместе» — комнаты и сообщения, предпросмотр комнат, приватность комнат и ЛС.
 export default {
   'вместе::Я': 'Ich',
   'Вместе': 'Zusammen',
@@ -15,8 +15,6 @@ export default {
   'Добавлено в очередь': 'Zur Warteschlange hinzugefügt',
   'Закрыть комнату': 'Raum schließen',
   'Залетай, включил свои любимые': 'Komm rein, ich hab meine Favoriten an',
-  'Заработает вместе с сервером и друзьями. Сейчас друзья выдуманы, а треки — из твоих Любимых; никуда ничего не уходит.': 'Funktioniert, sobald Sonar einen Server und Freunde hat. Bis dahin sind die Freunde erfunden und die Titel stammen aus deinen Favoriten; nichts verlässt dein Gerät.',
-  'Заработают вместе с сервером и друзьями': 'Funktionieren, sobald Sonar einen Server und Freunde hat',
   'Звук у каждого свой: эквалайзер и эффекты не синхронизируются, скорость в комнате — всегда 1×.': 'Jeder behält seinen eigenen Klang: Equalizer und Effekte werden nicht synchronisiert, die Geschwindigkeit im Raum ist immer 1×.',
   'Из сообщений': 'Aus Nachrichten',
   'Изменить': 'Bearbeiten',
@@ -33,9 +31,7 @@ export default {
   'Отправить': 'Senden',
   'Очередь комнаты': 'Warteschlange des Raums',
   'Поставь лайк паре треков — на них соберётся демо-комната.': 'Like ein paar Titel — daraus entsteht der Demo-Raum.',
-  'Появится с сервером': 'Kommt mit dem Server',
   'Правка сообщения': 'Nachricht bearbeiten',
-  'Предложение увидят лидер и диджеи, когда у Sonar появится сервер': 'Leiter und DJs sehen den Vorschlag, sobald Sonar einen Server hat',
   'Пригласить': 'Einladen',
   'Приглашение в комнату': 'Raumeinladung',
   'Прикрепить, что играет': 'Anhängen, was läuft',
@@ -51,7 +47,6 @@ export default {
   'Ты': 'Du',
   'Участники': 'Teilnehmer',
   'Чат комнаты': 'Raum-Chat',
-  'Этого трека нет в твоей медиатеке — с сервером найдём через резерв': 'Dieser Titel ist nicht in deiner Mediathek — mit dem Server finden wir ihn über eine Ersatzquelle',
   'Я тут, слышу всё синхронно': 'Bin da, höre alles synchron',
   'Кто добавил': 'Hinzugefügt von',
   'Моя комната': 'Mein Raum',

@@ -173,10 +173,11 @@ class DMLive {
     }
   }
 
-  /** Личный тред с другом: есть — тот же, нет — новый. → id. */
-  async open(username: string): Promise<string> {
+  /** Личный тред с другом: есть — тот же, нет — новый. → id. `focus: false` — открытый чат не переключать
+   *  (отправка трека из меню). */
+  async open(username: string, { focus = true } = {}): Promise<string> {
     const r = await serverApi<{ id: string }>('POST', 'dm/threads', { username: nick(username) })
-    this.active = r.id
+    if (focus) this.active = r.id
     await this.load()
     return r.id
   }
@@ -184,7 +185,9 @@ class DMLive {
   /** → удалось ли: нет — экран возвращает текст в поле ввода. */
   async send(draft: DMMessage): Promise<boolean> {
     const m = { ...draft, id: draft.id.startsWith('m_') ? draft.id : clientId() }
-    this.messages = upsert(this.messages, m)
+    // в `messages` — только открытый тред: письмо в другой тред туда не кладём
+    const shown = m.thread_id === this.active
+    if (shown) this.messages = upsert(this.messages, m)
     try {
       const saved = await serverApi<DMMessage>('POST', `dm/threads/${encodeURIComponent(m.thread_id)}/messages`, {
         id: m.id,
@@ -192,10 +195,10 @@ class DMLive {
         attachments: m.attachments,
         reply_to: m.reply_to,
       })
-      this.messages = upsert(this.messages, saved)
+      if (shown && m.thread_id === this.active) this.messages = upsert(this.messages, saved)
       return true
     } catch (e) {
-      this.messages = this.messages.filter((x) => x.id !== m.id)
+      if (shown) this.messages = this.messages.filter((x) => x.id !== m.id)
       toast.show(errorText(e))
       return false
     }

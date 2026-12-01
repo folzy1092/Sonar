@@ -268,7 +268,7 @@ extension SettingsStore {
     }
 }
 
-/// Локальный профиль до сервера (`profile.*`): имя, @username, аватар.
+/// Профиль из настроек (`profile.*`): имя, @username, аватар.
 enum LocalProfile {
     static let fallbackName = "Sonar"
     static let nameLimit = 40

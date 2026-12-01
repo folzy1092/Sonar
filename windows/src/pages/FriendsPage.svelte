@@ -1,6 +1,7 @@
 <script lang="ts">
   // «Друзья» (этап 4, API.md «Друзья»): входящие заявки, поиск по @нику, список друзей, отправленные.
   // Открывается из Ctrl+K, с Главной («Все друзья») и из Аккаунт → Приватность.
+  import { untrack } from 'svelte'
   import Icon from '../components/Icon.svelte'
   import EmptyState from '../components/EmptyState.svelte'
   import { friends } from '../lib/friends.svelte'
@@ -23,9 +24,12 @@
   let searching = $state(false)
   let timer: ReturnType<typeof setTimeout> | undefined
 
+  // `untrack`: `inbox.load` читает и пишет `inbox.items` — без него эффект перезапускается на каждый ответ
   $effect(() => {
-    void friends.refresh()
-    void inbox.load()
+    untrack(() => {
+      void friends.refresh()
+      void inbox.load()
+    })
   })
 
   // что играет у друзей — для ряда реакций (PACK_2 §12); в офлайне и без входа не спрашиваем

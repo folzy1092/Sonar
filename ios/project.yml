@@ -84,7 +84,7 @@ targets:
           - CFBundleURLName: com.folzy.sonar
             CFBundleURLSchemes:
               - sonar
-        # адрес API не зашит в код (SPEC §3.2); до сервера не используется
+        # адрес API не зашит в код (SPEC §3.2), можно переопределить настройкой `server.url`
         SonarAPIBaseURL: https://try-sonar.ru/api
         # бот отчётов о сбоях (Core/Diagnostics/ReportBot.swift); пусто — «Отправить лог» = «Поделиться»
         SonarReportBotToken: $(SONAR_REPORT_BOT_TOKEN)

@@ -9,7 +9,7 @@ import Foundation
 ///   странице трека сайта (`try-sonar.ru/t/#…`): трек находится по ref и играет;
 /// - `sonar://user/<username>` — профиль слушателя («Добавить в друзья» с сайта, этап 4);
 /// - `sonar://playlist/<код>` — «Открыть в Sonar» на странице плейлиста или альбома сайта (`try-sonar.ru/p/<код>`);
-/// - `sonar://room/<id>` — приглашение в комнату из сообщений (docs/ROOMS.md); до сервера только узнаём.
+/// - `sonar://room/<id>` — приглашение в комнату из сообщений (docs/ROOMS.md); пока комнат нет — только узнаём.
 enum DeepLink: Equatable {
     case track(String)
     case album(String)

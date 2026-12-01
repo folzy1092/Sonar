@@ -174,12 +174,12 @@
   function playTrack(ref: string) {
     const tr = trackOf(ref)
     if (tr) void player.playList([tr], 0, null, t('Из сообщений'))
-    else toast.show(t('Этого трека нет в твоей медиатеке — с сервером найдём через резерв'))
+    else toast.show(t('Трек не найден'))
   }
 
   function queueTrack(ref: string) {
     const tr = trackOf(ref)
-    if (!tr) return toast.show(t('Этого трека нет в твоей медиатеке — с сервером найдём через резерв'))
+    if (!tr) return toast.show(t('Трек не найден'))
     void player.addToQueue([tr], false)
     toast.show(t('Добавлено в очередь'))
   }

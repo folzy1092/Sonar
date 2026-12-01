@@ -389,6 +389,7 @@ pub fn run() {
       commands::lyrics,
       commands::lyrics_offset,
       commands::lyrics_annotations,
+      commands::reupload_view,
       commands::lyrics_translate,
       commands::lyrics_translate_server,
       commands::set_lyrics_offset,

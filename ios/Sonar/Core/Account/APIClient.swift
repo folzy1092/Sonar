@@ -16,8 +16,8 @@ struct APIError: LocalizedError, Equatable, Sendable {
 
     var errorDescription: String? { message }
 
-    /// Сервер ещё не подключён (флаг выключен или нет адреса).
-    static let serverOff = APIError(status: 0, code: "server_off", message: "Сервер Sonar ещё не подключён")
+    /// Сервер выключен: флаг `server.enabled` снят или нет адреса.
+    static let serverOff = APIError(status: 0, code: "server_off", message: "Сервер Sonar недоступен")
     /// Своя сессия моложе 24 ч — другие завершать рано (`DELETE /me/devices/{id}`).
     static let sessionTooNewCode = "session_too_new"
 

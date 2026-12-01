@@ -44,7 +44,7 @@
   }: { profile: PublicProfile; loading: boolean; look?: ProfileLook | null; taste?: TasteBlock | null } = $props()
 
   const initial = $derived(profileInitial(profile))
-  // значок «Dev» у ника разработчика; с сервером признак придёт в самом профиле
+  // значок «Dev» у ника разработчика — по нику (`subscriptionOf`), сервер признак не отдаёт
   const dev = $derived(subscriptionOf({ username: profile.username }).tier === 'dev')
   const since = $derived(profile.created_at ? dateLong(new Date(profile.created_at).toISOString().slice(0, 10)) : null)
   const moreLikes = $derived(profile.likes.count - profile.likes.tracks.length)

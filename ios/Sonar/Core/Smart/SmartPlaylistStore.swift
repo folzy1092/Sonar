@@ -84,8 +84,8 @@ enum SmartRunner {
     }
 }
 
-/// Умные плейлисты на телефоне, пока нет SQLite и сервера: JSON в Application Support (`Sonar/smart.json`),
-/// поля — как у `smart_playlists` в DB.md; с сервером уедут в синк.
+/// Умные плейлисты на телефоне: JSON в Application Support (`Sonar/smart.json`),
+/// поля — как у `smart_playlists` в DB.md; в синк пока не ходят.
 @MainActor
 @Observable
 final class SmartPlaylistStore {

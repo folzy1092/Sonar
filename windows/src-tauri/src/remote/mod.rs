@@ -167,7 +167,7 @@ impl Remote {
     }
   }
 
-  /// Синк по Wi‑Fi (`sync_hub.rs`): только привязанным, не в офлайне и пока нет сервера Sonar.
+  /// Синк по Wi‑Fi (`sync_hub.rs`): только привязанным, не в офлайне и пока ПК не вошёл в аккаунт Sonar.
   async fn sync(&self, device_id: &str, req: protocol::SyncRequest, re: Option<&str>) -> String {
     // телефон могли отвязать, пока связь висела
     if !self.inner.lock().unwrap().vault().has(device_id) {

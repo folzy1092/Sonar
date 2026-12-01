@@ -1,7 +1,6 @@
 // Испанский словарь (account): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
   'Друзья': 'Amigos',
-  'Друзья и заявки заработают вместе с сервером': 'Los amigos y las solicitudes funcionarán cuando haya servidor',
   'Кто может добавить в друзья': 'Quién puede añadirme como amigo',
   'Остальные не смогут отправить заявку': 'Los demás no podrán enviar solicitud',
   'Друзья друзей': 'Amigos de amigos',

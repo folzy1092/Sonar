@@ -1,0 +1,23 @@
+// Испанский словарь (live): живые строки аккаунта, друзей и уведомлений.
+export default {
+  'Под твой вкус': 'A tu gusto',
+  'Отправлено: {name}': 'Enviado: {name}',
+  'В предпросмотре предложение никуда не уходит': 'En la vista previa, la sugerencia no se envía',
+  'Комнаты ещё в работе. Здесь друзья выдуманы, а треки — из твоих Любимых; никуда ничего не уходит.': 'Las salas aún están en desarrollo. Aquí los amigos son inventados y las pistas vienen de tus Favoritos; nada sale de tu equipo.',
+  'Комнаты ещё в работе': 'Las salas aún están en desarrollo',
+  'В офлайне уведомления не приходят': 'Sin conexión no llegan notificaciones',
+  'Войди в аккаунт Sonar — сюда придут заявки в друзья, реакции и треки от друзей': 'Inicia sesión en Sonar: aquí llegarán solicitudes de amistad, reacciones y pistas de amigos',
+  'Здесь появятся заявки в друзья, реакции и треки, которые тебе предложили друзья': 'Aquí aparecerán solicitudes de amistad, reacciones y pistas que te sugirieron tus amigos',
+  'Хочет добавить тебя в друзья': 'Quiere añadirte como amigo',
+  'Реакция на «{title}»': 'Reaccionó a «{title}»',
+  'Предложил «{title}»': 'Sugirió «{title}»',
+  'Профиль уходит на сервер вместе с настройками — страница по ссылке обновится после синхронизации.': 'Tu perfil se envía al servidor junto con los ajustes: la página pública se actualiza tras sincronizar.',
+  'Войди в аккаунт Sonar — тогда профиль появится на странице по ссылке.': 'Inicia sesión en Sonar y tu perfil aparecerá en la página pública.',
+  'Пока ты не вошёл в аккаунт Sonar, лайки, плейлисты и настройки ездят между этим компьютером и привязанными телефонами по Wi-Fi, когда оба в одной сети.': 'Mientras no inicies sesión en Sonar, los me gusta, listas y ajustes viajan entre este equipo y los teléfonos vinculados por Wi‑Fi cuando ambos están en la misma red.',
+  'Трек не найден': 'Pista no encontrada',
+  'Войди в аккаунт Sonar — тогда синхронизация включится': 'Inicia sesión en Sonar y se activará la sincronización',
+  'Заявки в друзья, реакции и треки от друзей': 'Solicitudes de amistad, reacciones y pistas de amigos',
+  'Лайки и плейлисты между устройствами через аккаунт Sonar': 'Me gusta y listas entre dispositivos con tu cuenta de Sonar',
+  'Вход в аккаунт Sonar, пароль, Telegram и устройства': 'Inicio de sesión en Sonar, contraseña, Telegram y dispositivos',
+  'Заявки, реакции и треки от друзей — в одном списке': 'Solicitudes, reacciones y pistas de amigos, en una sola lista',
+}

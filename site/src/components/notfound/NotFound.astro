@@ -1,6 +1,6 @@
 ---
 // 404 и профиль `/@username` (SITE.md §5). Сервер Sonar отдаёт 404.html на любой незнакомый путь, скрипт решает,
-// что показать: профиль берёт из `GET /public/users/{username}`; без сервера (`API_URL = null`) — заглушка.
+// что показать: профиль берёт из `GET /public/users/{username}`; пока он грузится — «Загружаем профиль…».
 import { href, useT, type Lang } from '../../i18n'
 import '../../styles/profile.css'
 
@@ -62,13 +62,11 @@ const links = [
     <p class="nf__code">{t('Код ответа')} 404</p>
   </div>
 
-  <!-- профиль ещё грузится, сервер не ответил или его нет: одна строка, без героя -->
+  <!-- профиль ещё грузится или сервер не ответил: одна строка, без героя -->
   <div class="nf__text nf__text--wait wrap" data-nf-wait hidden>
     <p class="nf__handle" data-nf-handle></p>
-    <h1 class="nf__title" data-nf-name>{t('Профили заработают вместе с сервером')}</h1>
-    <p class="lead" data-nf-lead>
-      {t('Здесь будет публичная страница: аватар, баннер, витрина и любимые треки — только то, что открыто в приватности профиля. Пока сервер Sonar не запущен, показать её нечем.')}
-    </p>
+    <h1 class="nf__title" data-nf-name>{strings.loading}</h1>
+    <p class="lead" data-nf-lead></p>
   </div>
 
   <article class="pf wrap" data-pf hidden></article>

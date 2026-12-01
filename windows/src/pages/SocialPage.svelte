@@ -1,9 +1,9 @@
 <script lang="ts">
   import { untrack } from 'svelte'
   // «Вместе» — комнаты совместного прослушивания и личные сообщения (docs/ROOMS.md, docs/DM.md).
-  // До сервера это предпросмотр: друзья выдуманы (pages/social/social-demo.ts), всё живёт в памяти страницы
-  // и никуда не уходит. Правила настоящие — комнату двигает lib/rooms/room-core, чат — lib/dm/dm-core,
-  // поэтому кнопки ролей ведут себя так, как будут с сервером. «Создать комнату» и «Пригласить» неактивны.
+  // Комнат на сервере пока нет (ждут замер docs/ROOMS_MEASURE.md), поэтому это предпросмотр: друзья выдуманы
+  // (pages/social/social-demo.ts), всё живёт в памяти страницы и никуда не уходит. Правила настоящие — комнату
+  // двигает lib/rooms/room-core, чат — lib/dm/dm-core. Настоящие ЛС — на странице друга (dm-live).
   import Icon from '../components/Icon.svelte'
   import EmptyState from '../components/EmptyState.svelte'
   import RoomView from './social/RoomView.svelte'
@@ -83,7 +83,7 @@
     const res = applyOp(room, viewer, op, Date.now())
     if (res.ok) room = res.room
     else if (res.error !== 'noop') toast.show(t(ERRORS[res.error]))
-    else if (op.type === 'suggest') toast.show(t('Предложение увидят лидер и диджеи, когда у Sonar появится сервер'))
+    else if (op.type === 'suggest') toast.show(t('В предпросмотре предложение никуда не уходит'))
   }
 
   function send(msg: DMMessage) {
@@ -172,11 +172,11 @@
     <span class="badge"><Icon name="group" size={18} /></span>
     <span class="text">
       <b>{t('Комнаты и сообщения — предпросмотр')}</b>
-      <small>{t('Заработает вместе с сервером и друзьями. Сейчас друзья выдуманы, а треки — из твоих Любимых; никуда ничего не уходит.')}</small>
+      <small>{t('Комнаты ещё в работе. Здесь друзья выдуманы, а треки — из твоих Любимых; никуда ничего не уходит.')}</small>
     </span>
     <span class="actions">
-      <button class="ghost" disabled title={t('Появится с сервером')}><Icon name="plus" size={16} />{t('Создать комнату')}</button>
-      <button class="ghost" disabled title={t('Появится с сервером')}><Icon name="share" size={16} />{t('Пригласить')}</button>
+      <button class="ghost" disabled title={t('Комнаты ещё в работе')}><Icon name="plus" size={16} />{t('Создать комнату')}</button>
+      <button class="ghost" disabled title={t('Комнаты ещё в работе')}><Icon name="share" size={16} />{t('Пригласить')}</button>
     </span>
   </div>
   {/if}
