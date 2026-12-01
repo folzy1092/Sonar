@@ -27,6 +27,8 @@ final class TokensTests: XCTestCase {
         "Features/Settings/YouTubeLoginSheet.swift",
         "Features/Player/SetBuilderSheet.swift",
         "Features/Settings/Player/HeadphonesSheet.swift",
+        "Features/Community/CommunityScreen.swift",
+        "Features/Community/GroupChatScreen.swift",
     ]
 
     func testScaleMatchesDesktop() {

@@ -290,6 +290,8 @@ final class DMStore {
         guard let task = socket, task.state == .running else {
             socket = nil
             await load()
+            // без сокета живых `group.*` нет — открытый групповой чат перечитываем тем же шагом опроса
+            if let chat = GroupsStore.shared.openChat { await GroupsStore.shared.loadChat(chat) }
             connect()
             return
         }
@@ -349,8 +351,15 @@ final class DMStore {
     }
 
     private struct InboxEvent: Decodable { var item: InboxItem }
+    private struct EventKind: Decodable { var type: String }
 
     private func handle(_ data: Data) {
+        // групповые чаты (COMMUNITY Э6) — тем же сокетом; разбираем их до `LiveEvent`: у группового сообщения нет
+        // `thread_id`, и разбор как ЛС падал бы целиком — событие терялось
+        if let kind = try? JSONDecoder().decode(EventKind.self, from: data), kind.type.hasPrefix("group.") {
+            GroupsStore.shared.receive(data)
+            return
+        }
         guard let ev = try? JSONDecoder().decode(LiveEvent.self, from: data) else { return }
         switch ev.type {
         case "dm.message", "dm.edit", "dm.delete":

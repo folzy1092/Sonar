@@ -107,6 +107,7 @@ struct SharedListScreen: View {
             router.say(t("Не получилось сохранить: {error}", ["error": snap.name]))
             return
         }
+        CommunityStore.shared.markSaved(code) // счётчик «сохранили» для популярных плейлистов «Вместе»
         router.say(t("Сохранено к тебе в плейлисты"))
         router.push(.sonarPlaylist(id: id), on: chrome.tab, chrome: chrome)
     }

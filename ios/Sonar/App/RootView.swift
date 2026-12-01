@@ -265,6 +265,7 @@ struct RouteScreen: View {
         case .friends: FriendsScreen()
         case let .user(username): UserProfileScreen(username: username)
         case let .sharedList(code): SharedListScreen(code: code)
+        case .community: CommunityScreen()
         }
     }
 }
