@@ -294,6 +294,8 @@ pub fn flush_and_exit(app: &tauri::AppHandle) {
     if tokio::time::timeout(EXIT_WAIT, send).await.is_err() {
       log::warn!("синхронизация при выходе не успела за {} с", EXIT_WAIT.as_secs());
     }
+    // короткая память последних треков живёт до выхода (docs/COMMUNITY.md Э8)
+    crate::recent_cache::clear();
     app.exit(0);
   });
 }

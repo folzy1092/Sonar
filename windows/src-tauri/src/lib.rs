@@ -31,6 +31,7 @@ mod offline_index;
 mod monitors;
 mod obs;
 mod providers;
+mod recent_cache;
 mod remote;
 mod secrets;
 mod services;
@@ -124,6 +125,7 @@ pub fn run() {
         track_cache::set_dir(cache.join("tracks"));
         track_cache::set_pinned_dir(cache.join("pinned"));
         track_cache::set_blend_dir(cache.join("blend-tmp"));
+        track_cache::set_recent_dir(cache.join("recent"));
       }
       let port = tauri::async_runtime::block_on(stream::start(core.clone()))?;
 
@@ -299,6 +301,7 @@ pub fn run() {
       export::save_cover,
       commands::prefetch_tracks,
       commands::set_track_cache,
+      recent_cache::recent_keep,
       commands::add_search_history,
       commands::search_history,
       commands::search_history_count,

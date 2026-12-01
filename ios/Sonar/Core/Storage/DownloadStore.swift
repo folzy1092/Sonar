@@ -88,6 +88,10 @@ final class DownloadStore {
     /// Трек сохранён / удалён — текст песни рядом (`LyricsStore.pin`). У кэша волны — нет.
     @ObservationIgnored var onSaved: (@MainActor (Track) -> Void)?
     @ObservationIgnored var onRemoved: (@MainActor (String) -> Void)?
+    /// Качать ли обложку рядом с треком. У короткой памяти последних треков (`RecentCache`) — нет.
+    @ObservationIgnored var fetchesCovers = true
+    /// Задачи, что качают сейчас, по ref: «Удалить» рвёт загрузку сразу, а не ждёт её конца.
+    @ObservationIgnored private var tasks: [String: Task<Void, Never>] = [:]
 
     private var index: URL { directory.appendingPathComponent("downloads.json") }
     private var coversDirectory: URL { directory.appendingPathComponent("covers", isDirectory: true) }
@@ -165,9 +169,10 @@ final class DownloadStore {
         while active.count < DownloadPlan.parallel, !pending.isEmpty, !OfflineFlag.isOn, mayStart() {
             let track = pending.removeFirst()
             active.insert(track.ref)
-            Task {
+            tasks[track.ref] = Task {
                 await run(track)
                 active.remove(track.ref)
+                tasks[track.ref] = nil
                 pump()
             }
         }
@@ -195,7 +200,7 @@ final class DownloadStore {
             }
             try save(track, part: part, source: source)
             progress[ref] = nil
-            if let cover = await fetchCover(track) {
+            if fetchesCovers, let cover = await fetchCover(track) {
                 if entries[ref] != nil {
                     entries[ref]?.cover = cover
                     coverFiles.insert(cover)
@@ -209,6 +214,12 @@ final class DownloadStore {
         } catch {
             if cancelled.remove(ref) != nil {
                 progress[ref] = nil
+            } else if Task.isCancelled {
+                // загрузку оборвал «Удалить», а трек тут же попросили снова (`download`) — заново, первым
+                if progress[ref] != nil {
+                    progress[ref] = 0
+                    pending.insert(track, at: 0)
+                }
             } else if OfflineFlag.isOn || !mayStart() {
                 // оборвал офлайн или ушли с Wi‑Fi — ждать в начале очереди, без ошибки
                 progress[ref] = 0
@@ -271,7 +282,10 @@ final class DownloadStore {
     /// Удалить скачанный (или прервать загрузку).
     func remove(_ ref: String) {
         if progress[ref] != nil {
-            if active.contains(ref) { cancelled.insert(ref) }
+            if active.contains(ref) {
+                cancelled.insert(ref)
+                tasks[ref]?.cancel()
+            }
             pending.removeAll { $0.ref == ref }
             progress[ref] = nil
         }
@@ -373,12 +387,42 @@ final class FileDownloader: NSObject, URLSessionDownloadDelegate, @unchecked Sen
             OfflineFlag.noteBlocked()
             throw URLError(.notConnectedToInternet)
         }
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+        let handle = TaskHandle()
+        // отмена задачи Swift (`DownloadStore.remove`) рвёт и загрузку URLSession
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                lock.lock()
+                let task = session.downloadTask(with: request)
+                jobs[task.taskIdentifier] = Job(destination: destination, progress: progress, continuation: continuation)
+                lock.unlock()
+                task.resume()
+                handle.set(task)
+            }
+        } onCancel: {
+            handle.cancel()
+        }
+    }
+
+    /// Задача URLSession для отмены из `onCancel`: отменили раньше, чем она появилась, — отменится сразу.
+    private final class TaskHandle: @unchecked Sendable {
+        private let lock = NSLock()
+        private var task: URLSessionTask?
+        private var cancelled = false
+
+        func set(_ task: URLSessionTask) {
             lock.lock()
-            let task = session.downloadTask(with: request)
-            jobs[task.taskIdentifier] = Job(destination: destination, progress: progress, continuation: continuation)
+            self.task = task
+            let cancel = cancelled
             lock.unlock()
-            task.resume()
+            if cancel { task.cancel() }
+        }
+
+        func cancel() {
+            lock.lock()
+            cancelled = true
+            let task = task
+            lock.unlock()
+            task?.cancel()
         }
     }
 

@@ -178,6 +178,7 @@ struct RootView: View {
         .onChange(of: NetworkStatus.shared.isUnmetered) { _, _ in
             // Wi‑Fi вернулся — очередь «Скачать» продолжает (только Wi‑Fi — `storage.download_wifi_only`)
             DownloadStore.shared.resume()
+            RecentCache.shared.resume()
             LikedAutoDownload.fill()
         }
         // Автоскачивание Любимых: при запуске, после лайка и когда офлайн выключили (`storage.auto_download_liked`)

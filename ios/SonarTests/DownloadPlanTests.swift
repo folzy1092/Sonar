@@ -117,7 +117,8 @@ final class DownloadPlanTests: XCTestCase {
         XCTAssertTrue(store.progress.isEmpty)
     }
 
-    func testRedownloadWhileCancelledReusesRunningFetch() async throws {
+    /// «Удалить» рвёт идущую загрузку (задача отменяется), а снова «Скачать» начинает её заново — не параллельно.
+    func testRedownloadWhileCancelledRestartsAfterAbort() async throws {
         let gate = FetchGate()
         let store = DownloadStore(fetcher: GatedFetcher(gate: gate), directory: tempDirectory())
         store.download(track("sc:1"))
@@ -126,12 +127,35 @@ final class DownloadPlanTests: XCTestCase {
         XCTAssertNil(store.progress["sc:1"])
         store.download(track("sc:1"))
         XCTAssertEqual(store.progress["sc:1"], 0)
-        try await Task.sleep(nanoseconds: 50_000_000)
+        try await poll { await gate.aborted == 1 }
+        try await poll { await gate.entered == 2 }
         let peak = await gate.peak
-        XCTAssertEqual(peak, 1, "второй загрузки того же трека нет")
+        XCTAssertEqual(peak, 1, "двух загрузок того же трека сразу нет")
 
         await gate.release()
         try await poll { store.isDownloaded("sc:1") }
+    }
+
+    func testRemoveAbortsRunningFetch() async throws {
+        let gate = FetchGate()
+        let store = DownloadStore(fetcher: GatedFetcher(gate: gate), directory: tempDirectory())
+        store.download(track("sc:1"))
+        try await poll { await gate.running == 1 }
+        store.remove("sc:1")
+        try await poll { await gate.aborted == 1 }
+        XCTAssertNil(store.progress["sc:1"])
+        XCTAssertFalse(store.isDownloaded("sc:1"))
+        XCTAssertNil(store.message, "отмена — не ошибка")
+    }
+
+    func testCoversCanBeOff() async throws {
+        let store = DownloadStore(fetcher: FakeFetcher(body: Data("ID3".utf8)), directory: tempDirectory())
+        store.fetchesCovers = false
+        var item = track("sc:1")
+        item.coverURL = "https://example.com/cover.jpg"
+        store.download(item)
+        try await poll { store.isDownloaded("sc:1") }
+        XCTAssertNil(store.localCover("https://example.com/cover.jpg"))
     }
 
     func testQueueWaitsForGateWithoutError() async throws {
@@ -197,11 +221,19 @@ private final class GateFlag {
 private actor FetchGate {
     private(set) var running = 0
     private(set) var peak = 0
+    private(set) var entered = 0
+    private(set) var aborted = 0
     private var isOpen = false
 
     func enter() {
         running += 1
+        entered += 1
         peak = max(peak, running)
+    }
+
+    func abort() {
+        running -= 1
+        aborted += 1
     }
 
     func leave() { running -= 1 }
@@ -218,8 +250,14 @@ private struct GatedFetcher: DownloadFetcher {
 
     func fetch(_ url: URL, to destination: URL, progress: @escaping @Sendable (Double) -> Void) async throws {
         await gate.enter()
-        while !(await gate.opened()) {
-            try await Task.sleep(nanoseconds: 5_000_000)
+        do {
+            while !(await gate.opened()) {
+                try await Task.sleep(nanoseconds: 5_000_000)
+            }
+        } catch {
+            // задачу отменили («Удалить») — загрузка оборвана
+            await gate.abort()
+            throw error
         }
         try Data("ID3".utf8).write(to: destination)
         await gate.leave()

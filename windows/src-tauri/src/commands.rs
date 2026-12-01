@@ -1737,6 +1737,8 @@ pub struct StorageUsage {
   /// Скачанное руками («Скачать»).
   downloaded: u64,
   downloaded_bytes: u64,
+  /// Короткая память последних треков (`recent_cache.rs`): «Временно: N МБ».
+  recent_bytes: u64,
   lyrics: i64,
   lyrics_bytes: i64,
   track_prefs: i64,
@@ -1779,7 +1781,7 @@ pub fn storage_usage(app: tauri::AppHandle, db: State<'_, Db>) -> Res<StorageUsa
     .and_then(|d| std::fs::metadata(d.join("sonar.db")).ok())
     .map(|m| m.len())
     .unwrap_or(0);
-  Ok(StorageUsage { covers, covers_bytes, tracks, tracks_bytes, downloaded, downloaded_bytes, lyrics, lyrics_bytes, track_prefs: store.track_prefs_count().map_err(err)?, blend, blend_bytes, db_bytes })
+  Ok(StorageUsage { covers, covers_bytes, tracks, tracks_bytes, downloaded, downloaded_bytes, recent_bytes: crate::recent_cache::usage_bytes(), lyrics, lyrics_bytes, track_prefs: store.track_prefs_count().map_err(err)?, blend, blend_bytes, db_bytes })
 }
 
 /// Очистить: `covers` | `tracks` | `lyrics` | `track_prefs` | `blend` | `all` (обложки, треки и тексты).

@@ -242,6 +242,15 @@
         onchange={(v) => settings.set('storage.wave_offline', v)}
       />
     {/if}
+    <!-- короткая память последних треков (COMMUNITY Э8, recent_cache.rs): только размер, без кнопок -->
+    {#if usage.recent_bytes > 0}
+      <div class="row" transition:slide>
+        <span class="text">
+          <b>{t('Временно: {n}', { n: mbText(usage.recent_bytes) })}</b>
+          <small>{t('Последние треки — «назад» играет их без повторной загрузки, удаляются сами')}</small>
+        </span>
+      </div>
+    {/if}
   </section>
 
   <section class="card dl">

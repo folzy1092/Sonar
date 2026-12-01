@@ -238,6 +238,7 @@
 - Тесты: чистая функция «какие треки держать» (кольцо 3 назад + 2 вперёд, повторы одного трека, перемешивание,
   смена очереди целиком — старое кольцо уходит, лимит по размеру) — одна логика на обеих платформах, **правила менять
   в обоих местах**; общий пример `recent-cache.fixture.json`.
+- ✅ сделано 2026-12-01: правило — ПК `windows/src-tauri/src/recent_cache/plan.rs` = iPhone `RecentCachePlan` (`ios/Sonar/Playback/RecentCache.swift`), пример `windows/src/lib/recent-cache.fixture.json` (тесты `plan.rs`, `RecentCacheTests`); ПК — `recent_cache.rs` + `track_cache.rs` (`Writer::recent` / `playback`, `lookup` с `recent`) + `stream.rs`, кольцо шлёт плеер (`recent_keep` из `player.svelte.ts`), «Временно: N МБ» — `Storage.svelte`; фронт шлёт окно очереди (`player/recent-window.ts`), склейка HLS бросает пролистанные (`recent_cache::wanted`), «Скачать» переносит файл из `recent`; iPhone — `RecentCache` (текущий, отыгравший 12 с, скачивается заново, как «Скачать», без обложки, по правилу «Только по Wi‑Fi»; «Удалить» в `DownloadStore` теперь рвёт загрузку), источник в `PlaybackEngine.source`, кольцо — в `refreshWaveCache`. Строка «Временно: N МБ» — только ПК.
 
 ---
 
