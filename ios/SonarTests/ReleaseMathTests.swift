@@ -25,6 +25,13 @@ final class ReleaseMathTests: XCTestCase {
         XCTAssertFalse(ReleaseMath.isFresh("", now: now, timeZone: zone))
     }
 
+    func testAfterPageNotMoreThanEveryFiveMinutes() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        XCTAssertTrue(ReleaseMath.afterPageDue(last: nil, now: now))
+        XCTAssertFalse(ReleaseMath.afterPageDue(last: now.addingTimeInterval(-60), now: now))
+        XCTAssertTrue(ReleaseMath.afterPageDue(last: now.addingTimeInterval(-ReleaseMath.afterPageGap), now: now))
+    }
+
     func testUnseenFreshKeepsFeedOrder() {
         let feed = [item("a", "2026-11-21"), item("b", "2026-11-20"), item("c", "2026-11-01")]
         XCTAssertEqual(ReleaseMath.unseenFresh(feed, seen: ["a"], now: now, timeZone: zone).map(\.ref), ["b"])

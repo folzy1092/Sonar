@@ -34,6 +34,7 @@ final class ReleaseNotifier {
 
     @ObservationIgnored private var feed: [ReleaseItem] = []
     @ObservationIgnored private var checking = false
+    @ObservationIgnored private var afterPageAt: Date?
     @ObservationIgnored private let defaults = UserDefaults.standard
     @ObservationIgnored private let file: URL = {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
@@ -96,14 +97,15 @@ final class ReleaseNotifier {
         await check()
     }
 
-    /// Собрать ленту, про новые свежие — уведомить, запомнить их как увиденные.
-    func check(now: Date = Date()) async {
+    /// Собрать ленту, про новые свежие — уведомить, запомнить их как увиденные. `fresh` — после «потянуть вниз» на
+    /// странице исполнителя (COMMUNITY Э9): мимо `URLCache`, чтобы выложенное минуту назад сразу попало в ленту.
+    func check(now: Date = Date(), fresh bypass: Bool = false) async {
         guard SettingsStore.shared.bool(Self.key), !checking, !OfflineFlag.isOn else { return }
         checking = true
         defer { checking = false }
         let artists = Self.artistRefs()
         guard !artists.isEmpty else { return }
-        let fresh = await MusicCore.shared.releaseFeed(artists: artists)
+        let fresh = await HTTP.$fresh.withValue(bypass) { await MusicCore.shared.releaseFeed(artists: artists) }
         // сеть не ответила (или Keychain заперт в фоне) — проверка не считается сделанной
         guard !fresh.isEmpty else { return }
         defaults.set(now.timeIntervalSince1970, forKey: Self.checkedKey)
@@ -114,6 +116,14 @@ final class ReleaseNotifier {
         guard !unseen.isEmpty else { return }
         defaults.set(ReleaseMath.remember(unseen.map(\.ref), in: seen), forKey: Self.seenKey)
         await post(unseen)
+    }
+
+    /// После «потянуть вниз» на странице исполнителя (COMMUNITY Э9): лента мимо кэшей, но не чаще раза в 5 минут —
+    /// это запросы ко всем любимым исполнителям.
+    func checkAfterPage(now: Date = Date()) async {
+        guard ReleaseMath.afterPageDue(last: afterPageAt, now: now) else { return }
+        afterPageAt = now
+        await check(now: now, fresh: true)
     }
 
     /// Трек из последней ленты — сыграть по тапу на уведомление.

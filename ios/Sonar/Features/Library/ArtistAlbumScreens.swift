@@ -186,6 +186,7 @@ struct ArtistScreen: View {
     @Environment(ChromeState.self) private var chrome
     @Environment(Router.self) private var router
     @Environment(LibraryStore.self) private var library
+    @Environment(OfflineMode.self) private var offline
     @State private var page: (artist: Artist, tracks: [Track], albums: [Album])?
     @State private var failed: String?
     /// Сервис не ответил — страница собрана из Любимых и истории (PACK_3 §2.5).
@@ -294,6 +295,41 @@ struct ArtistScreen: View {
         .task(id: ref) {
             serviceSimilar = await MusicCore.shared.similarArtists(ref)
         }
+        .pullRefresh(enabled: !offline.isOn) { await refresh() }
+    }
+
+    /// «Потянуть вниз» (COMMUNITY Э9): всё заново мимо кэшей (память, `URLCache`); старое видно, пока не пришло
+    /// новое. Сеть не ответила — тихий тост, страница остаётся. Потом — новинки исполнителей заново.
+    private func refresh() async {
+        do {
+            let fresh = try await HTTP.$fresh.withValue(true) { try await MusicCore.shared.artist(ref) }
+            withAnimation(Motion.spring) {
+                page = fresh
+                failed = nil
+                saved = false
+            }
+        } catch {
+            router.say(t("Не удалось обновить"))
+            return
+        }
+        // дополнения — разом, параллельно; не открылось — остаётся прежнее
+        let ref = ref, limit = Self.repostsLimit, wantAll = MusicCore.hasAllTracks(ref)
+        let (reps, all, similar) = await HTTP.$fresh.withValue(true) { () async -> ([Track]?, [ArtistTrack]?, [Artist]) in
+            async let reps = MusicCore.shared.artistReposts(ref, limit: limit)
+            async let all = Self.freshAllTracks(ref, wanted: wantAll)
+            async let similar = MusicCore.shared.similarArtists(ref)
+            return (try? await reps, await all, await similar)
+        }
+        if let reps { reposts = reps }
+        if let all { allTracks = all }
+        if !similar.isEmpty { serviceSimilar = similar }
+        Task { await ReleaseNotifier.shared.checkAfterPage() }
+    }
+
+    /// «Все треки» мимо кэша — только у сервисов, где они есть; не вышло — nil.
+    private static func freshAllTracks(_ ref: String, wanted: Bool) async -> [ArtistTrack]? {
+        guard wanted else { return nil }
+        return try? await MusicCore.shared.artistTracks(ref, fresh: true)
     }
 
     /// Сервис не отвечает: что есть в Любимых и истории — вместо ошибки.
@@ -541,6 +577,7 @@ struct AlbumScreen: View {
     @Environment(PlaybackEngine.self) private var engine
     @Environment(ChromeState.self) private var chrome
     @Environment(Router.self) private var router
+    @Environment(OfflineMode.self) private var offline
     @State private var page: (album: Album, tracks: [Track])?
     @State private var failed: String?
     private var collections: PlaylistStore { PlaylistStore.shared }
@@ -596,6 +633,20 @@ struct AlbumScreen: View {
             } catch {
                 failed = error.localizedDescription
             }
+        }
+        .pullRefresh(enabled: !offline.isOn) { await refresh() }
+    }
+
+    /// «Потянуть вниз» (COMMUNITY Э9): альбом заново мимо кэшей; не вышло — тост, старое остаётся.
+    private func refresh() async {
+        do {
+            let fresh = try await HTTP.$fresh.withValue(true) { try await MusicCore.shared.album(ref) }
+            withAnimation(Motion.spring) {
+                page = fresh
+                failed = nil
+            }
+        } catch {
+            router.say(t("Не удалось обновить"))
         }
     }
 

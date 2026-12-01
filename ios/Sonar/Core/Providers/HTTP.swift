@@ -23,7 +23,15 @@ enum HTTP {
         return url
     }
 
+    /// Свежая загрузка (COMMUNITY Э9: «потянуть вниз» на странице исполнителя, альбома, плейлиста): запросы этой
+    /// задачи идут мимо `URLCache` — `HTTP.$fresh.withValue(true) { … }`. Обычный путь кэш не теряет. Действует только
+    /// на запросы через `HTTP.data` (SoundCloud, Яндекс, YouTube Music); Spotify ходит своей сессией мимо — флаг на него
+    /// не действует (его GraphQL — POST, `URLCache` их и так не кэширует).
+    @TaskLocal static var fresh = false
+
     static func data(_ request: URLRequest, service: String, session: URLSession = .shared) async throws -> Data {
+        var request = request
+        if fresh { request.cachePolicy = .reloadIgnoringLocalCacheData }
         let (data, response) = try await session.data(for: request)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard (200 ..< 300).contains(status) else { throw ServiceError.http(service, status) }

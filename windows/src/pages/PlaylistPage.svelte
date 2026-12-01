@@ -34,6 +34,8 @@
   import { findGroup, parseGroupId } from '../lib/offline-groups'
   import { trackBackfill } from '../lib/track-backfill-run'
   import { mergeMissing } from '../lib/track-backfill'
+  import RefreshButton from '../components/RefreshButton.svelte'
+  import { addedKeys, freshIn } from '../lib/fresh-rows'
 
   const id = router.param ?? 'favorites'
   /** `offline` — альбом или исполнитель из доступного без сети (lib/offline-groups.ts): локальный список, без сети. */
@@ -187,6 +189,31 @@
   if (kind === 'local') onDestroy(onLocalFilesChanged(() => void load()))
 
   const play = (i: number) => player.playList(visible, i, context, heading)
+
+  /** Ключ строки — как у `{#each}` списка. */
+  const rowKey = (x: Track & Partial<ListTrack>, i: number) => x.item_id ?? x.ref + i
+  /** Строки, которых не было до «Обновить», — встают каскадом; остальные стоят на месте. */
+  let fresh = $state.raw<ReadonlyMap<string, number>>(new Map())
+  /** «Обновить» / F5 (COMMUNITY Э9): плейлист сервиса — заново из сервиса, свой — обмен синком сейчас (правки с других
+   *  устройств) и перечитать. Старый список виден до подмены; не вышло — тост кнопки, список остаётся. */
+  async function refresh() {
+    const before = items.map(rowKey)
+    if (kind === 'service') {
+      const page = await api.servicePlaylist(id)
+      title = page.playlist.title
+      owner = page.playlist.owner
+      image = page.playlist.cover_url
+      items = page.tracks
+      error = null
+    } else {
+      // синк мог не пройти (нет сети до сервера) — это не повод для тоста: перечитываем своё; тост — только если не
+      // прочиталось само
+      await api.syncNow().catch(() => null)
+      await load()
+      if (error) throw new Error(error)
+    }
+    fresh = addedKeys(before, items.map(rowKey))
+  }
 
   async function rename() {
     const name = newName.trim()
@@ -363,6 +390,9 @@
     {:else}{owner ? `${owner} · ` : ''}{t(byId(serviceOf(id))?.name ?? 'Яндекс Музыка')}{/if}
   {/snippet}
   {#snippet actions()}
+    {#if kind === 'service' || kind === 'own'}
+      <RefreshButton onrefresh={refresh} />
+    {/if}
     {#if kind === 'downloads' && items.length}
       <!-- «Удалить скачанное» (IOS_COMPACT §4 = Э7): подтверждение со счётом треков и местом -->
       <button class="tool" onclick={clearDownloads}><Icon name="trash" size={16} /> {t('Удалить скачанное')}</button>
@@ -450,6 +480,7 @@
     <div class="list" use:cascade>
       {#each shown as t, i (t.item_id ?? t.ref + i)}
         <div
+          in:freshIn={{ fresh, key: rowKey(t, i) }}
           class="drag"
           class:over={dragOver === i && dragFrom !== i}
           draggable={canReorder && !selecting}

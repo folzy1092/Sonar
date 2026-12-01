@@ -191,6 +191,7 @@ struct PlaylistScreen: View {
         .animation(Motion.spring, value: searching)
         .animation(Motion.spring, value: tracks.count)
         .task(id: source) { await load() }
+        .pullRefresh(enabled: canRefresh) { await refresh() }
         .onChange(of: own == nil) { _, gone in
             // свой плейлист удалили (здесь или синком) — назад
             if gone, case .sonar = source { dismiss() }
@@ -875,6 +876,38 @@ struct PlaylistScreen: View {
         guard let id = store.create(name: playlist.title, tracks: list, sourceRef: playlist.ref) else { return }
         router.say(t("Плейлист перенесён в Sonar"))
         router.push(.sonarPlaylist(id: id), on: chrome.tab, chrome: chrome)
+    }
+
+    /// «Потянуть вниз» (COMMUNITY Э9) — у плейлиста сервиса и своего, только с сетью.
+    private var canRefresh: Bool {
+        guard !offline.isOn else { return false }
+        return switch source {
+        case .service, .sonar: true
+        default: false
+        }
+    }
+
+    /// Плейлист сервиса — заново мимо `URLCache`; свой — обмен синком сейчас (правки с других устройств). Старый
+    /// список виден, пока не пришёл новый; не вышло — тихий тост.
+    private func refresh() async {
+        switch source {
+        case let .service(playlist):
+            do {
+                let fresh = try await HTTP.$fresh.withValue(true) { try await MusicCore.shared.playlist(playlist.ref).tracks }
+                withAnimation(Motion.spring) {
+                    loaded = fresh
+                    failed = nil
+                }
+            } catch {
+                router.say(t("Не удалось обновить"))
+            }
+        case .sonar:
+            // тост — только если не удался именно этот обмен, не старая ошибка прошлого круга
+            let synced = await SyncService.shared.syncNow()
+            if !synced { router.say(t("Не удалось обновить")) }
+        default:
+            return
+        }
     }
 
     private func load() async {

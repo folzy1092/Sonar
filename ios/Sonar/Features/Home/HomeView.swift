@@ -48,7 +48,7 @@ struct HomeView: View {
         .onChange(of: router.topTick[.home]) {
             withAnimation(Motion.settle) { scroll.scrollTo(edge: .top) }
         }
-        .refreshable { if !offline.isOn { await feed.refresh(force: true) } }
+        .pullRefresh(enabled: !offline.isOn) { await feed.refresh(force: true) }
         .animation(Motion.spring, value: engine.waveMode)
         .animation(Motion.spring, value: offline.isOn)
         .pageBackground()

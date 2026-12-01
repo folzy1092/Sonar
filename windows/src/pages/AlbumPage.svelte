@@ -27,6 +27,8 @@
   import { account } from '../lib/account.svelte'
   import { listShareBody } from '../lib/list-share'
   import { shareList } from '../lib/list-share-action'
+  import RefreshButton from '../components/RefreshButton.svelte'
+  import { addedKeys, freshIn } from '../lib/fresh-rows'
 
   const ref = router.param ?? ''
   let album = $state<Album | null>(null)
@@ -45,16 +47,28 @@
   const avatar = $derived(album?.artists[0]?.avatar_url ?? null)
   const date = $derived(album?.released ? dateLong(album.released) : album?.year ? String(album.year) : null)
 
+  function show(p: { album: Album; tracks: Track[] }) {
+    album = p.album
+    tracks = p.tracks
+    if (p.album.cover_url) void colorOf(p.album.cover_url).then((c) => (glow = c ? css(c, 0.42) : 'rgba(255,255,255,0.16)'))
+    else glow = 'rgba(255,255,255,0.12)'
+  }
   api
     .albumPage(ref)
-    .then((p) => {
-      album = p.album
-      tracks = p.tracks
-      if (p.album.cover_url) void colorOf(p.album.cover_url).then((c) => (glow = c ? css(c, 0.42) : 'rgba(255,255,255,0.16)'))
-      else glow = 'rgba(255,255,255,0.12)'
-    })
+    .then(show)
     .catch((e) => (error = errorText(e)))
   void library.load()
+
+  /** Строки, которых не было до «Обновить», — встают каскадом; остальные стоят на месте. */
+  let fresh = $state.raw<ReadonlyMap<string, number>>(new Map())
+  /** «Обновить» / F5 (COMMUNITY Э9): альбом заново из сервиса; не вышло — тост кнопки, старое остаётся. */
+  async function refresh() {
+    const page = await api.albumPage(ref)
+    const before = tracks.map((x, i) => x.ref + i)
+    failed = false
+    show(page)
+    fresh = addedKeys(before, page.tracks.map((x, i) => x.ref + i))
+  }
 
   /** «Поделиться»: страница альбома `try-sonar.ru/p/<код>` (PACK_2 §7); без входа или в офлайне — ссылка сервиса. */
   async function share() {
@@ -128,11 +142,14 @@
       </button>
     {/if}
     <button class="round" aria-label={t('Поделиться')} title={t('Поделиться')} disabled={!tracks.length} onclick={share}><Icon name="share" size={16} /></button>
+    <RefreshButton onrefresh={refresh} />
   </div>
 
   <div class="list" use:cascade>
     {#each tracks as tr, i (tr.ref + i)}
-      <TrackRow track={tr} index={i} variant="album" onplay={() => player.playList(tracks, i, context, al.title)} />
+      <div in:freshIn={{ fresh, key: tr.ref + i }}>
+        <TrackRow track={tr} index={i} variant="album" onplay={() => player.playList(tracks, i, context, al.title)} />
+      </div>
     {:else}
       <p class="none">{t('В альбоме нет доступных треков.')}</p>
     {/each}

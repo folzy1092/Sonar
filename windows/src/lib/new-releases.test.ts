@@ -19,7 +19,7 @@ vi.mock('./i18n.svelte', () => ({ t: (s: string) => s }))
 vi.mock('../app/router.svelte', () => ({ openRef: () => {} }))
 vi.mock('../player/player.svelte', () => ({ player: {} }))
 
-import { isFresh, NewReleases, remember, toastPick, unseenFresh } from './new-releases.svelte'
+import { AFTER_PAGE_GAP, isFresh, NewReleases, remember, toastPick, unseenFresh } from './new-releases.svelte'
 import type { ReleaseItem } from './api'
 
 const NOW = Date.parse('2026-11-22T12:00:00')
@@ -67,6 +67,13 @@ describe('новинки между запусками', () => {
   afterEach(() => {
     vi.useRealTimers()
     vi.unstubAllGlobals()
+  })
+
+  it('после «Обновить» у исполнителя — не чаще раза в 5 минут', () => {
+    const r = new NewReleases()
+    expect(r.checkAfterPage(NOW)).toBe(true)
+    expect(r.checkAfterPage(NOW + 60_000)).toBe(false)
+    expect(r.checkAfterPage(NOW + AFTER_PAGE_GAP)).toBe(true)
   })
 
   it('тост о релизе — один раз, и после перезапуска тоже', async () => {
