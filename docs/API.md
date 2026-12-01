@@ -872,6 +872,10 @@ iPhone: `Core/Export/PlaylistExport.swift` (те же правила; ключи
   свежий. Не показываем плейлисты забаненных авторов, авторов с `privacy.playlists` ≠ всем (нет значения — открыто) и тех,
   кто заблокировал смотрящего. `privacy.hidden_playlists` не учитывается: клиент не шлёт id плейлиста в снимке
   (понадобится колонка `source_id` и правка клиентов). `covers` — обложка снимка и обложки первых треков, без повторов.
+- **Клиенты** (2026-12-01): ПК — страница «Вместе» (`pages/CommunityPage.svelte`, `lib/community.ts` + `community.svelte.ts`),
+  запросы через мост `account_api` (Rust пускает `community/*`, `groups/*` и из `share` — только `share/p/<код>/saved`);
+  iPhone — `Core/Community/`, `Features/Community/`. Ник с эффектом ника в таблице пока не рисуется: сервер не отдаёт
+  `nick_effect` в `user` (отложено).
 - **Счётчики.** `opens` растёт при `GET /share/p/{code}` не от владельца, не чаще раза в сутки (UTC) на пару (код, вошедший
   пользователь или IP гостя; ответ `GET /share/p/{code}` — `Cache-Control: private`, чтобы прокси не съедал открытия). `saves` — `POST /share/p/{code}/saved` (клиент зовёт после «Сохранить к себе»): раз на
   пользователя, свой снимок не считается (`counted: false`).

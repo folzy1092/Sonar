@@ -58,6 +58,7 @@
     { page: 'player', icon: 'player', label: 'Плеер' },
     { page: 'search', icon: 'search', label: 'Поиск' },
     { page: 'library', icon: 'library', label: 'Медиатека' },
+    { page: 'community', icon: 'globe', label: 'Вместе' },
   ]
 
   function go(page: Page, param: string | null = null) {
@@ -198,7 +199,7 @@
 <svelte:window onpointermove={onPointerMove} onpointerup={onPointerUp} onpointercancel={onPointerUp} onpointerdown={onWindowDown} />
 
 {#snippet item(page: Page, icon: NavIconName, label: string)}
-  {@const on = router.page === page || (page === 'home' && router.page === 'mix') || (page === 'library' && ['playlist', 'artist', 'album', 'import'].includes(router.page) && !pinOpen)}
+  {@const on = router.page === page || (page === 'home' && router.page === 'mix') || (page === 'library' && ['playlist', 'artist', 'album', 'import'].includes(router.page) && !pinOpen) || (page === 'community' && ['social', 'friends', 'user'].includes(router.page))}
   <button
     class="item"
     class:active={on}

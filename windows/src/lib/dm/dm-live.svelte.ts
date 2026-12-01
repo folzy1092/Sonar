@@ -59,6 +59,12 @@ class DMLive {
   /** Непрочитанные по всем тредам (с сервера + живые) — счётчик и тосты вне экрана «Вместе». */
   unread = $state(0)
   private perThread = new Map<string, number>()
+
+  /** Непрочитанные одного треда (список чатов «Вместе»); читает `unread`, чтобы обновляться вместе с ним. */
+  unreadOf(id: string): number {
+    void this.unread
+    return this.perThread.get(id) ?? 0
+  }
   private viewing = false
   private gen = 0
   private owner = ''

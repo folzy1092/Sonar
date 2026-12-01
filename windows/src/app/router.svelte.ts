@@ -22,6 +22,7 @@ export type Page =
   | 'dupes'
   | 'mix'
   | 'social'
+  | 'community'
   | 'friends'
   | 'user'
   | 'shared'

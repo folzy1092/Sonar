@@ -67,6 +67,7 @@ const PAGES: Partial<Record<QuickActionId, Page>> = {
   go_search: 'search',
   go_player: 'player',
   go_social: 'social',
+  go_community: 'community',
   go_friends: 'friends',
 }
 

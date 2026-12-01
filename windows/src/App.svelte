@@ -30,6 +30,7 @@
   import DupesPage from './pages/DupesPage.svelte'
   import MixPage from './pages/MixPage.svelte'
   import SocialPage from './pages/SocialPage.svelte'
+  import CommunityPage from './pages/CommunityPage.svelte'
   import FriendsPage from './pages/FriendsPage.svelte'
   import UserPage from './pages/UserPage.svelte'
   import TrackMenu from './app/TrackMenu.svelte'
@@ -91,6 +92,7 @@
     dupes: DupesPage,
     mix: MixPage,
     social: SocialPage,
+    community: CommunityPage,
     friends: FriendsPage,
     user: UserPage,
   }

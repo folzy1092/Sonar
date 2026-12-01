@@ -19,6 +19,7 @@
   import { t } from '../lib/i18n.svelte'
   import { router } from '../app/router.svelte'
   import { player } from '../player/player.svelte'
+  import { community } from '../lib/community.svelte'
 
   const code = router.param ?? ''
   const context = `shared:${code}`
@@ -68,6 +69,7 @@
     try {
       const copy = await api.importCreate(snap.name, listSource(code), $state.snapshot(tracks) as Track[])
       await library.refreshPlaylists()
+      community.markSaved(code) // счётчик «сохранили» для популярных плейлистов «Вместе»
       toast.show(t('Сохранено к тебе в плейлисты'))
       router.go('playlist', copy.id)
     } catch (e) {
