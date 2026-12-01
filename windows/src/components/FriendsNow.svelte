@@ -5,14 +5,12 @@
   import Cover from './Cover.svelte'
   import ReactRow from './ReactRow.svelte'
   import { friends, NOW_EVERY_MS } from '../lib/friends.svelte'
-  import { livePosition, type NowFriend } from '../lib/friends-core'
-  import { player } from '../player/player.svelte'
+  import { joinFriend } from '../lib/friend-join'
   import { account } from '../lib/account.svelte'
   import { offline } from '../lib/offline.svelte'
   import { router } from '../app/router.svelte'
   import { cascade } from '../lib/cascade'
   import { t } from '../lib/i18n.svelte'
-  import type { Track } from '../lib/api'
 
   $effect(() => {
     void friends.loadNow()
@@ -23,25 +21,7 @@
   // без входа и в офлайне полоски нет вовсе (и старых карточек прошлого аккаунта тоже)
   const playing = $derived(account.signedIn && !offline.on ? friends.now.filter((f) => f.now_playing) : [])
 
-  async function join(f: NowFriend) {
-    const np = f.now_playing
-    if (!np) return
-    const track: Track = {
-      ref: np.ref,
-      title: np.title,
-      artist: np.artist,
-      artists: [],
-      album: null,
-      duration_ms: np.duration_ms ?? 0,
-      cover_url: np.cover_url,
-      url: null,
-      explicit: false,
-      available: true,
-    }
-    await player.playList([track], 0, `friend:${f.user.username}`, f.user.display_name)
-    // секунда — на момент, когда трек загрузился (поток грузится 1–3 с), как на iPhone
-    player.seek(livePosition(np, friends.serverNow, Date.now() - friends.receivedAt))
-  }
+  const join = joinFriend
 </script>
 
 {#if playing.length}
@@ -71,6 +51,10 @@
 {/if}
 
 <style>
+  /* у компонента свой отступ: правило .block Главной на него не действует */
+  .friends-now {
+    margin-top: var(--section-gap);
+  }
   .head {
     display: flex;
     align-items: baseline;

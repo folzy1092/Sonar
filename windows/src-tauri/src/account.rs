@@ -333,8 +333,10 @@ pub fn valid_eq_id(id: &str) -> bool {
 /// Первые сегменты путей сервера, куда фронт ходит одним мостом `account_api` (друзья, совместные плейлисты, ЛС).
 /// `reactions`, `suggestions`, `inbox` — входящие от друзей (PACK_2 §12–§13).
 /// Остальное — своими командами: вход, сессии, ключ API, входы в сервисы не должны быть доступны из любого места фронта.
-pub const SOCIAL_ROOTS: [&str; 11] =
-  ["friends", "users", "blocks", "public", "playlists", "dm", "charts", "player", "reactions", "suggestions", "inbox"];
+pub const SOCIAL_ROOTS: [&str; 14] = [
+  "friends", "users", "blocks", "public", "playlists", "dm", "charts", "player", "reactions", "suggestions", "inbox", "community",
+  "groups", "share",
+];
 
 /// Путь допустим для моста. Проверка посегментно, а не подстрокой: `url` нормализует `%2e%2e` и `\` как `..` и `/`,
 /// поэтому в пути (до `?`) — только `[A-Za-z0-9_.-]`, без пустых сегментов, `.` и `..`; первый сегмент — из
@@ -358,6 +360,9 @@ pub fn social_path_ok(path: &str) -> bool {
   match segs[0] {
     "public" => segs.get(1) == Some(&"users"),
     "player" => segs == ["player", "elsewhere"],
+    // `share` — только «сохранил к себе» `/p/<код>` (`share/p/<код>/saved`); создать ссылку и прочитать снимок —
+    // свои команды (`account_share_*`)
+    "share" => segs.len() == 4 && segs[1] == "p" && segs[3] == "saved",
     _ => true,
   }
 }
@@ -647,6 +652,9 @@ mod tests {
     assert!(social_path_ok("public/users/dasha.k"));
     assert!(social_path_ok("users/a..b/relation"));
     assert!(social_path_ok("player/elsewhere"));
+    assert!(social_path_ok("community/listeners?period=week&scope=friends&limit=10"));
+    assert!(social_path_ok("groups/public/messages"));
+    assert!(social_path_ok("share/p/ab12CD/saved"));
     assert!(social_path_ok("charts"));
     assert!(social_path_ok("inbox?since=1795000000000"));
     assert!(social_path_ok("suggestions/i_abc-DEF_12/answer"));
@@ -666,6 +674,9 @@ mod tests {
       "public/me",
       "player/state",
       "player/elsewhere/x",
+      "share",
+      "share/p/ab12",
+      "share/t",
       "friendsX",
       "",
     ] {

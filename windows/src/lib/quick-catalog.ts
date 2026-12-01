@@ -55,6 +55,7 @@ export type QuickActionId =
   | 'go_search'
   | 'go_player'
   | 'go_social'
+  | 'go_community'
   | 'go_friends'
   | 'offline'
 
@@ -87,6 +88,7 @@ export const QUICK_ACTIONS: readonly QuickAction[] = [
   { id: 'go_search', title: 'Поиск', keywords: ['search', 'найти'], icon: 'search' },
   { id: 'go_player', title: 'Плеер', keywords: ['player', 'сейчас играет', 'now playing'], icon: 'player' },
   { id: 'go_friends', title: 'Друзья', keywords: ['друг', 'заявки', 'friends', 'добавить'], icon: 'group' },
+  { id: 'go_community', title: 'Вместе', keywords: ['вместе', 'слушатели', 'чарты', 'популярные плейлисты', 'сообщество', 'together', 'community', 'listeners', 'charts'], icon: 'world' },
   { id: 'go_social', title: 'Комнаты и сообщения', keywords: ['вместе', 'комната', 'чат', 'сообщения', 'друзья', 'room', 'chat', 'together'], icon: 'group' },
   // подпись зависит от состояния: включён режим — показывается OFFLINE_OFF_TITLE (lib/quick.svelte.ts)
   { id: 'offline', title: 'Офлайн-режим: включить', keywords: ['офлайн', 'без сети', 'роуминг', 'offline', 'airplane'], icon: 'wifiOff' },
