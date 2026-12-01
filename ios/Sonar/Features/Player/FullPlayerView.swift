@@ -1501,6 +1501,11 @@ struct SpeedSheet: View {
 struct QueueSheet: View {
     @Environment(PlaybackEngine.self) private var engine
     @Environment(SettingsStore.self) private var settings
+    @Environment(Router.self) private var router
+    @Environment(ChromeState.self) private var chrome
+    @Environment(\.dismiss) private var dismiss
+    /// Сохранённая из шторки очередь (COMMUNITY Э10): строка «Очередь сохранена · Открыть» сверху списка.
+    @State private var savedQueue: String?
 
     var body: some View {
         NavigationStack {
@@ -1513,6 +1518,23 @@ struct QueueSheet: View {
                 }
                 let autoAt = Autoplay.autoStart(upcoming, auto: engine.autoRefs)
                 List {
+                    if let savedQueue {
+                        Button {
+                            // открыть сохранённое: шторку и плеер — закрыть, плейлист — во вкладке
+                            dismiss()
+                            router.playerOpen = false
+                            router.push(.sonarPlaylist(id: savedQueue), on: chrome.tab, chrome: chrome)
+                        } label: {
+                            HStack(spacing: Sp.s2) {
+                                SonarIcon(.check, size: 16).foregroundStyle(Theme.accent)
+                                Text(t("Очередь сохранена")).sonarFont(.small, weight: .semibold)
+                                Spacer()
+                                Text(t("Открыть")).sonarFont(.small, weight: .bold).foregroundStyle(Theme.accent)
+                            }
+                        }
+                        .listRowBackground(Color.clear)
+                        .transition(.opacity)
+                    }
                     if !history.isEmpty {
                         // «Ранее» — как раздел очереди на странице плеера ПК (одно название на обеих платформах)
                         Section {
@@ -1561,6 +1583,19 @@ struct QueueSheet: View {
             .navigationTitle(engine.contextLabel)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                // ⊕ «Сохранить очередь» (COMMUNITY Э10): слева сверху свободно; вся сессия — сыгранные, текущий, следующие
+                ToolbarItem(placement: .topBarLeading) {
+                    Button {
+                        let id = SaveToMine.saveQueue(engine: engine, router: nil)
+                        withAnimation(Motion.spring) { savedQueue = id }
+                        if id != nil { Haptics.success() }
+                    } label: {
+                        SonarIcon(savedQueue == nil ? .addCircle : .check, size: 20)
+                    }
+                    // одна очередь — одно сохранение за открытие шторки (двойной тап не плодит копии)
+                    .disabled(engine.tracks.isEmpty || savedQueue != nil)
+                    .accessibilityLabel(t("Сохранить очередь"))
+                }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button { engine.toggleShuffle() } label: {
                         PlayerToggleIcon(icon: .shuffle, active: engine.shuffle, stateKey: "\(engine.shuffle)", size: 20)

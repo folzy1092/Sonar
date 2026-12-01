@@ -107,7 +107,7 @@ struct RootView: View {
                         .transition(.move(edge: .top).combined(with: .opacity))
                 }
                 if let toast = router.toast {
-                    Toast(text: toast)
+                    Toast(text: toast, actions: router.toastActions) { router.runToast($0) }
                         .padding(.horizontal, 24)
                         .transition(.move(edge: .top).combined(with: .opacity))
                         .onTapGesture { router.hideToast() }

@@ -403,9 +403,10 @@ struct PlaylistScreen: View {
                     .disabled(tracks.isEmpty)
             }
             // «В медиатеку» и «Поделиться» — рядом со «Слушать» (просьба владельца 2026-11-30)
-            if let saved = librarySaved {
-                CircleButton(icon: .library, filled: saved, label: saved ? t("Открыть в Sonar") : t("В медиатеку")) {
-                    saveToLibrary()
+            if canSaveMine {
+                // ⊕ — одна кнопка «в свои» везде (COMMUNITY Э10); у своего плейлиста — новая копия
+                CircleButton(icon: .addCircle, label: isOwnList ? t("Сделать копию") : t("В мои плейлисты")) {
+                    saveMine()
                     Haptics.select()
                 }
                 .disabled(tracks.isEmpty)
@@ -417,48 +418,42 @@ struct PlaylistScreen: View {
         }
     }
 
-    /// «В медиатеку»: nil — кнопки нет (Любимые, Скачанное, свой плейлист уже в медиатеке, офлайн);
-    /// true — плейлист сервиса уже перенесён (тап открывает его копию в Sonar).
-    /// Копия подборки или «Недавнего», сохранённая с этого экрана.
-    @State private var savedCopyID: String?
-
-    private var librarySaved: Bool? {
-        guard !offline.isOn else { return nil }
+    /// ⊕ есть у плейлиста сервиса (не в офлайне), подборки, «Недавнего» и своего плейлиста.
+    private var canSaveMine: Bool {
         switch source {
-        case let .service(playlist): return store.playlist(source: playlist.ref) != nil
-        case .mix, .recent: return savedCopyID != nil
-        default: return nil
+        case .service: !offline.isOn
+        case .mix, .recent, .sonar: true
+        default: false
         }
     }
 
-    /// Плейлист сервиса — перенос в Sonar (уже перенесён — открыть копию); подборка и «Недавнее» — свой плейлист
-    /// из этих треков с датой в названии (подборки меняются каждые 6 часов — сохраняется снимок).
-    private func saveToLibrary() {
+    private var isOwnList: Bool {
+        if case .sonar = source { return true }
+        return false
+    }
+
+    /// «В мои плейлисты» (COMMUNITY Э10): копия без подтверждения, тост с «Открыть». Сервис — с памятью источника
+    /// (второй раз — «Уже в твоих плейлистах» с «Ещё копия»); подборка, «Недавнее», свой — всегда новая копия.
+    /// Копируется весь список (`allTracks`), не только то, что видно в офлайне, — как на ПК и в Медиатеке.
+    private func saveMine() {
+        // быстрый двойной тап — одна копия (вызов синхронный, второй тап приходит в тот же миг)
+        guard Date().timeIntervalSince(lastSave) > 1 else { return }
+        lastSave = Date()
+        let open: (String) -> Void = { id in router.push(.sonarPlaylist(id: id), on: chrome.tab, chrome: chrome) }
         switch source {
         case let .service(playlist):
-            if let existing = store.playlist(source: playlist.ref) {
-                router.push(.sonarPlaylist(id: existing.id), on: chrome.tab, chrome: chrome)
-            } else {
-                transfer(playlist, tracks: tracks)
-            }
+            SaveToMine.save(name: playlist.title, tracks: allTracks, source: playlist.ref, router: router, open: open)
         case .mix, .recent:
-            // двойной тап не создаёт два плейлиста: второй раз — открыть уже сохранённый
-            if let id = savedCopyID {
-                router.push(.sonarPlaylist(id: id), on: chrome.tab, chrome: chrome)
-                return
-            }
-            let name = "\(t(title)) · \(Date().formatted(.dateTime.day().month(.abbreviated)))"
-            guard let id = store.create(name: name, tracks: tracks) else {
-                router.say(t("Не удалось сохранить плейлист"))
-                return
-            }
-            savedCopyID = id
-            router.say(t("Плейлист сохранён в медиатеку"))
-            router.push(.sonarPlaylist(id: id), on: chrome.tab, chrome: chrome)
+            SaveToMine.save(name: t(title), tracks: allTracks, router: router, open: open)
+        case .sonar:
+            // своё название не переводим: плейлист «Очередь» не должен стать «Queue (copy)»
+            SaveToMine.save(name: title, tracks: allTracks, router: router, open: open)
         default:
             break
         }
     }
+
+    @State private var lastSave = Date.distantPast
 
     /// «Поделиться» без входа или в офлайне: название и треки строками «Исполнитель — Название» (до 50); со входом —
     /// ссылка `/p/<код>` (`ListShareButton`, `docs/PACK_2.md` §7).
@@ -486,7 +481,7 @@ struct PlaylistScreen: View {
                 ForEach(Array(list.enumerated()), id: \.element.ref) { index, track in
                     TrackRow(track: track, playing: engine.current?.ref == track.ref, remove: removal(for: track),
                              note: source == .mix(.discoveries) ? HomeFeed.shared.reason(for: track.ref) : "") {
-                        engine.play(list, at: index, context: title, tapped: true)
+                        engine.play(list, at: index, context: title, tapped: true, mix: isMixSource)
                     }
                     .cascade(index)
                 }
@@ -727,7 +722,12 @@ struct PlaylistScreen: View {
         let list = shown
         guard !list.isEmpty else { return }
         if shuffle != engine.shuffle { engine.toggleShuffle() }
-        engine.play(list, at: shuffle ? Int.random(in: 0 ..< list.count) : 0, context: title)
+        engine.play(list, at: shuffle ? Int.random(in: 0 ..< list.count) : 0, context: title, mix: isMixSource)
+    }
+
+    private var isMixSource: Bool {
+        if case .mix = source { return true }
+        return false
     }
 
     private func downloadAll() {
@@ -838,17 +838,11 @@ struct PlaylistScreen: View {
                 confirmClearDownloads = true
             })
         }
+        if canSaveMine, !list.isEmpty {
+            rows.append(.init(icon: .addCircle, title: isOwnList ? t("Сделать копию") : t("В мои плейлисты"),
+                              subtitle: t("Свой плейлист из этих треков")) { saveMine() })
+        }
         switch source {
-        case let .service(playlist) where !offline.isOn:
-            if let existing = store.playlist(source: playlist.ref) {
-                rows.append(.init(icon: .transfer, title: t("Открыть в Sonar"), subtitle: existing.name) {
-                    router.push(.sonarPlaylist(id: existing.id), on: chrome.tab, chrome: chrome)
-                })
-            } else if !list.isEmpty {
-                rows.append(.init(icon: .transfer, title: t("Перенести в Sonar"), subtitle: t("Свой плейлист из этих треков")) {
-                    transfer(playlist, tracks: list)
-                })
-            }
         case let .sonar(id):
             let hidden = own?.hidden ?? false
             // участник совместного плейлиста: переименовать, скрыть, удалить может только владелец (сервер откатит)
@@ -869,13 +863,6 @@ struct PlaylistScreen: View {
             break
         }
         return rows
-    }
-
-    /// «Перенести в Sonar»: свой плейлист с треками сервиса (`source_ref` — чтобы не перенести дважды).
-    private func transfer(_ playlist: ServicePlaylist, tracks list: [Track]) {
-        guard let id = store.create(name: playlist.title, tracks: list, sourceRef: playlist.ref) else { return }
-        router.say(t("Плейлист перенесён в Sonar"))
-        router.push(.sonarPlaylist(id: id), on: chrome.tab, chrome: chrome)
     }
 
     /// «Потянуть вниз» (COMMUNITY Э9) — у плейлиста сервиса и своего, только с сетью.

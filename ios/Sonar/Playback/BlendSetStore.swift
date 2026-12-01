@@ -3,7 +3,7 @@ import Observation
 
 // Сет-билдер на iPhone (docs/PACK_2.md §1) — зеркало `windows/src/player/blend/set-builder.svelte.ts`: досчитать
 // анализ сведения тем трекам, у кого его нет («Анализирую 7 из 23»), потом порядок `SetBuilder.build` под кривую.
-// «Играть со сведением» — очередь в порядке сета и включённое Сведение, «Сохранить как плейлист» — «Сет · <имя>».
+// «Играть со сведением» — очередь в порядке сета и включённое Сведение, ⊕ «В мои плейлисты» — «Сет · <имя> (копия)».
 
 @MainActor
 @Observable
@@ -103,12 +103,12 @@ final class BlendSetStore {
         engine.play(list, at: 0, context: context)
     }
 
-    /// Свой плейлист «Сет · <имя>»; nil — не вышло.
-    func save() -> String? {
+    /// Готовый сет для ⊕ «В мои плейлисты» (COMMUNITY Э10): название и треки по порядку; сборщик закрывается.
+    func take() -> (name: String, tracks: [Track])? {
         guard let result else { return nil }
         let list = rows(result).map(\.track)
         let name = title
         close()
-        return PlaylistStore.shared.create(name: name, tracks: list) == nil ? nil : name
+        return (name, list)
     }
 }

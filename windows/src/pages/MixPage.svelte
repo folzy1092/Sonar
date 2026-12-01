@@ -1,6 +1,6 @@
 <script lang="ts">
   // Страница подборки «Для тебя» (параметр роутера — `MixId`): шапка как у плейлиста с мозаикой,
-  // «Слушать», «Перемешать», «Сохранить как плейлист»; у «Похоже на трек» — ещё «Выбрать трек».
+  // «Слушать», «Перемешать», ⊕ «В мои плейлисты»; у «Похоже на трек» — ещё «Выбрать трек».
   // Треки собирает `mixes` (локально, сетевые — с кэшем на день).
   import { onMount } from 'svelte'
   import ScrollStick from '../components/ScrollStick.svelte'
@@ -12,7 +12,6 @@
   import { cascade } from '../lib/cascade'
   import type { Track } from '../lib/api'
   import { durationText, tracksText } from '../lib/format'
-  import { library } from '../lib/library.svelte'
   import { router } from '../app/router.svelte'
   import { player } from '../player/player.svelte'
   import { t } from '../lib/i18n.svelte'
@@ -20,6 +19,7 @@
   import { PixelCollage } from '../lib/pixel-collage.svelte'
   import { home } from './home-data.svelte'
   import { mixes } from './mixes.svelte'
+  import { saveToMine } from '../lib/save-mine.svelte'
 
   const id: MixId = isMixId(router.param) ? router.param : 'daypart'
   const context = `mix:${id}`
@@ -55,9 +55,8 @@
   async function save() {
     if (!items.length || saving) return
     saving = true
-    const copy = await library.createPlaylist(title, $state.snapshot(items) as Track[])
+    await saveToMine({ name: title, tracks: $state.snapshot(items) as Track[] })
     saving = false
-    if (copy) router.go('playlist', copy.id)
   }
 
   async function pick(track: Track) {
@@ -94,7 +93,7 @@
       </span>
     {/if}
     <button class="tool" disabled={saving || !items.length} onclick={save}>
-      <Icon name="playlistAdd" size={16} /> {saving ? t('Сохраняю…') : t('Сохранить как плейлист')}
+      <Icon name="addCircle" size={16} /> {t('В мои плейлисты')}
     </button>
   {/snippet}
   {#snippet tools()}

@@ -18,6 +18,8 @@
   import { WAVE_CONTEXT } from '../player/my-wave.svelte'
   import { autoplay } from '../player/autoplay.svelte'
   import { knownLyrics, lyricsAvail, sidePane, type PaneMode } from './side-pane.svelte'
+  import Icon from '../components/Icon.svelte'
+  import { saveQueue } from '../lib/save-mine.svelte'
 
   const ref = $derived(player.current?.ref ?? null)
   const avail = $derived(lyricsAvail(lyrics.status, lyrics.ref, ref))
@@ -44,6 +46,16 @@
   const rows = $derived(queueItems(queue, { autoSection: player.context !== WAVE_CONTEXT, autoOn: autoplay.on, limit, party: isPartyContext(player.context) }))
   const queueTotal = $derived(queue.own.length + queue.auto.length)
 
+  let saving = $state(false)
+  async function save() {
+    saving = true
+    try {
+      await saveQueue()
+    } finally {
+      saving = false
+    }
+  }
+
   /** Переключатель появляется и прячется по высоте; «Меньше движения» — только прозрачность. */
   function reveal(node: Element) {
     return reducedMotion() ? xfade(node, { duration: 160 }) : slide(node, { duration: 220 })
@@ -67,6 +79,12 @@
       {#if mode === 'lyrics'}
         <div class="lyr"><LyricsView /></div>
       {:else}
+        {#if player.tracks.length}
+          <!-- ⊕ «Сохранить очередь» (COMMUNITY Э10): вся сессия — сыгранные, текущий, следующие и похожие -->
+          <div class="q-tools">
+            <button class="save press" disabled={saving} onclick={save}><Icon name="addCircle" size={15} />{t('Сохранить очередь')}</button>
+          </div>
+        {/if}
         <div class="rows" use:cascade>
           {#each rows as row (row.key)}
             <div class="row-slot" animate:glide in:rise={{ y: 6 }} out:xfade={{ duration: 140 }}>
@@ -124,6 +142,32 @@
     height: 100%;
     /* текст в узкой панели — мельче, чем на весь экран */
     zoom: 0.62;
+  }
+  .q-tools {
+    display: flex;
+    justify-content: flex-end;
+    padding: 0 var(--sp-1);
+  }
+  .save {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-1);
+    height: var(--ctl-s);
+    padding: 0 var(--sp-3);
+    border-radius: 999px;
+    color: var(--text-2);
+    font-size: calc(12px * var(--fs, 1));
+    font-weight: 600;
+    transition:
+      background var(--fast) var(--ease),
+      color var(--fast) var(--ease);
+  }
+  .save:hover:not(:disabled) {
+    background: var(--hover);
+    color: var(--text);
+  }
+  .save:active:not(:disabled) {
+    background: var(--press);
   }
   h3 {
     margin: 14px 6px 6px;

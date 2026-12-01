@@ -1,11 +1,11 @@
 // Шторка сет-билдера (docs/PACK_2.md §1): открывается из панели выбора треков и меню плейлиста. Сначала
 // досчитывает анализ сведения тем трекам, у кого его нет («Анализирую 7 из 23»), потом строит порядок
 // (`set-builder.ts`) под выбранную кривую энергии. «Играть со сведением» — очередь в порядке сета и включённое
-// Сведение, «Сохранить как плейлист» — свой плейлист «Сет · <имя>».
+// Сведение, ⊕ «В мои плейлисты» — свой плейлист «Сет · <имя> (копия)» (COMMUNITY Э10).
 
 import type { Track } from '../../lib/api'
 import { t } from '../../lib/i18n.svelte'
-import { library } from '../../lib/library.svelte'
+import { saveToMine } from '../../lib/save-mine.svelte'
 import { settings } from '../../lib/settings.svelte'
 import { player } from '../player.svelte'
 import type { BlendAnalysis } from './analysis'
@@ -113,7 +113,7 @@ class SetBuilderStore {
     const list = this.ordered()
     if (!open || !list.length) return
     this.close()
-    await library.createPlaylist(t('Сет · {name}', { name: open.name }), list)
+    await saveToMine({ name: t('Сет · {name}', { name: open.name }), tracks: list })
   }
 }
 

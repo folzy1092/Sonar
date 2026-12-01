@@ -12,6 +12,9 @@
       {#if toast.action}
         <button class="act" onclick={() => toast.act()}>{toast.action.label}</button>
       {/if}
+      {#if toast.second}
+        <button class="act" onclick={() => toast.act('second')}>{toast.second.label}</button>
+      {/if}
     </div>
   {/key}
 {/if}
@@ -36,6 +39,10 @@
   }
   .toast.with-action {
     padding-right: 8px;
+  }
+  /* две кнопки («Открыть» · «Ещё копия») — ближе друг к другу, чем к тексту */
+  .act + .act {
+    margin-left: calc(var(--sp-2) - 14px);
   }
   .act {
     flex: none;

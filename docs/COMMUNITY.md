@@ -328,6 +328,7 @@
 ### Строки и проверки
 - Все строки — `t('…')` на 5 языков (ПК `src/i18n/*`, iPhone — свои словари `Core/I18n/Strings+*.swift`).
 - ПК: `npm run check && npm test`; iPhone — XCTest на обе чистые функции, сборка — CI.
+- ✅ сделано 2026-12-01: правила — ПК `windows/src/lib/playlist-copy.ts` = iPhone `ios/Sonar/Core/Library/PlaylistCopy.swift`, пример `windows/src/lib/playlist-copy.fixture.json` (тесты `playlist-copy.test.ts`, `PlaylistCopyTests`); действия — ПК `lib/save-mine.svelte.ts` (страница плейлиста, `/p/<код>`, подборки, сет, меню плейлиста, панель очереди), iPhone `Features/Library/SaveToMine.swift` (страница плейлиста и её меню, `/p/<код>`, сет, долгое нажатие в Медиатеке, шторка очереди). У своего плейлиста подпись — «Сделать копию». Уже сохранённый источник узнаётся по `source_ref` (ПК `import_create`, iPhone `sourceRef`).
 
 ---
 
