@@ -45,7 +45,8 @@ struct DevicesView: View {
         .animation(Motion.spring, value: account.devices)
         .animation(Motion.spring, value: error)
         .task { await load() }
-        .refreshable { await load() }
+        // кружок — под шапкой `SystemScreen` (отступ 8 + капсула 52), а не поверх заголовка
+        .pullRefresh(topInset: 8 + 52 + Sp.s2) { await load() }
         .confirmationDialog(selected?.name ?? "", isPresented: Binding(get: { selected != nil }, set: { if !$0 { selected = nil } }),
                             titleVisibility: .visible, presenting: selected) { device in
             Button(t("Переименовать")) {

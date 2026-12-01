@@ -25,6 +25,14 @@ enum ReleaseMath {
     static let feedLimit = 60
     /// Сколько увиденных ref помнить.
     static let seenLimit = 600
+    /// «Потянуть вниз» на странице исполнителя пересчитывает ленту не чаще (COMMUNITY Э9; как ПК `AFTER_PAGE_GAP`).
+    static let afterPageGap: TimeInterval = 5 * 60
+
+    /// Пора ли пересчитать ленту после обновления страницы исполнителя.
+    static func afterPageDue(last: Date?, now: Date) -> Bool {
+        guard let last else { return true }
+        return now.timeIntervalSince(last) >= afterPageGap
+    }
 
     /// Вышло за последнюю неделю (полночь дня выхода по местному времени; в будущем — не считается).
     static func isFresh(_ released: String, now: Date, timeZone: TimeZone = .current) -> Bool {

@@ -25,6 +25,8 @@ const TOASTED_SETTING = 'notify.releases_toasted'
 /** Лента — до 60 релизов, свежее недели: трёх сотен хватает с запасом. */
 export const SEEN_MAX = 300
 const FIRST_DELAY = 30_000
+/** «Обновить» на странице исполнителя пересчитывает ленту не чаще раза в 5 минут (COMMUNITY Э9). */
+export const AFTER_PAGE_GAP = 5 * 60 * 1000
 const EVERY = 3 * 60 * 60 * 1000
 
 /** Вышло за последнюю неделю (по дате выхода, в будущем — не считается). */
@@ -70,6 +72,7 @@ export class NewReleases {
   private restored: Promise<void> | null = null
   private checking: Promise<void> | null = null
   private timer: ReturnType<typeof setInterval> | null = null
+  private afterPageAt = -Infinity
 
   start() {
     if (this.timer) return
@@ -113,6 +116,15 @@ export class NewReleases {
         run: () => this.open(top),
       })
     }
+  }
+
+  /** После «Обновить» на странице исполнителя (COMMUNITY Э9): вышел трек минуту назад — колокольчик узнаёт сразу,
+   *  но не чаще раза в 5 минут (лента — запросы ко всем любимым исполнителям). `false` — пропущено. */
+  checkAfterPage(now = Date.now()): boolean {
+    if (now - this.afterPageAt < AFTER_PAGE_GAP) return false
+    this.afterPageAt = now
+    void this.check()
+    return true
   }
 
   /** Колокольчик открыли — всё, что в нём, считается увиденным (и тост о нём уже не нужен). */

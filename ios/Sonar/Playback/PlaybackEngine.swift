@@ -329,6 +329,29 @@ final class PlaybackEngine {
         load(autoplay: true)
     }
 
+    /// Соседний трек для карусели обложки (COMMUNITY Э9): куда уйдёт свайп с этим действием; nil — соседа нет.
+    func neighbor(for action: GestureAction) -> Track? {
+        guard let target = CoverCarousel.neighborPos(action, pos: pos, length: order.count, repeat: repeatMode),
+              order.indices.contains(target) else { return nil }
+        return tracks[order[target]]
+    }
+
+    /// Засчитанный свайп карусели: сразу на соседний трек (звук не ждёт конца анимации). «Назад» — именно предыдущий
+    /// трек, без перемотки в начало: карусель уже показала его обложку.
+    func swipe(to action: GestureAction) {
+        switch action {
+        case .next:
+            next()
+        case .previous:
+            guard pos > 0 else { return previous() }
+            finishPlay(skipped: true)
+            pos = QueueMath.prevPos(pos, length: order.count, repeat: repeatMode)
+            load(autoplay: true)
+        default:
+            return
+        }
+    }
+
     func jump(toUpcoming offset: Int) {
         let target = pos + 1 + offset
         guard order.indices.contains(target) else { return }

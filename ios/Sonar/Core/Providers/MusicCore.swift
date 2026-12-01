@@ -782,8 +782,14 @@ extension MusicCore {
 
     /// Все треки исполнителя (до 1000), сначала самые прослушиваемые — порт `artist_tracks` ПК (SoundCloud, Яндекс).
     /// Последние несколько — в памяти: страница исполнителя и «Все треки» не качают одно и то же дважды.
-    func artistTracks(_ ref: String) async throws -> [ArtistTrack] {
-        if let cached = artistTracksCache[ref] { return cached }
+    /// `fresh` — «потянуть вниз» (COMMUNITY Э9): мимо памяти и `URLCache`, результат заменяет запомненный.
+    func artistTracks(_ ref: String, fresh: Bool = false) async throws -> [ArtistTrack] {
+        if fresh { return try await HTTP.$fresh.withValue(true) { try await artistTracks(ref, cached: false) } }
+        return try await artistTracks(ref, cached: true)
+    }
+
+    private func artistTracks(_ ref: String, cached useCache: Bool) async throws -> [ArtistTrack] {
+        if useCache, let cached = artistTracksCache[ref] { return cached }
         let (kind, id) = try Self.split(ref)
         let list: [ArtistTrack]
         switch kind {

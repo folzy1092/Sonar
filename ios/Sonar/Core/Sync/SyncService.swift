@@ -92,10 +92,12 @@ final class SyncService {
         }
     }
 
-    /// Обмен сейчас (кнопка «Синхронизировать»).
-    func syncNow() async {
+    /// Обмен сейчас (кнопка «Синхронизировать», «потянуть вниз» своего плейлиста). `false` — именно этот обмен
+    /// не удался (не прошлая ошибка); не с кем или уже идёт — `true`, показывать нечего.
+    @discardableResult
+    func syncNow() async -> Bool {
         let target = currentTarget()
-        guard !syncing, let engine, let tag = target.tag else { return }
+        guard !syncing, let engine, let tag = target.tag else { return true }
         syncing = true
         defer { syncing = false }
         engine.use(target: tag)
@@ -103,23 +105,24 @@ final class SyncService {
         do {
             switch target {
             case .server:
-                guard let base = account.apiBaseURL, let token = account.sessionToken else { return }
+                guard let base = account.apiBaseURL, let token = account.sessionToken else { return true }
                 let client = APIClient(base: base, token: token)
                 lastReport = try await engine.syncOnce(HTTPSyncTransport(client: client))
                 await syncCredentials(client)
                 await AppOpen.flush(client: client)
                 await YandexReport.runIfDue(client: client)
             case let .lan(pcID):
-                guard let key = RemoteControl.key(for: pcID) else { return }
+                guard let key = RemoteControl.key(for: pcID) else { return true }
                 let transport = LANSyncTransport(pcID: pcID, key: key, device: RemoteControl.device,
                                                  known: RemoteControl.shared.target)
                 defer { transport.close() }
                 lastReport = try await engine.syncOnce(transport)
             case .none:
-                return
+                return true
             }
             lastSyncAt = Date()
             lastError = nil
+            return true
         } catch let error as APIError where error.endsSession {
             account.sessionEnded(error)
         } catch RemoteSyncError.refused("not_paired") {
@@ -132,6 +135,7 @@ final class SyncService {
         } catch {
             lastError = error.localizedDescription
         }
+        return false
     }
 
     /// Вернулись в приложение. В фоне iOS усыпляет цикл, и лайки с ПК ждали бы следующего круга (до 2 минут) —

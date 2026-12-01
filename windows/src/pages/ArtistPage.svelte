@@ -26,6 +26,9 @@
   import { mapApi, type Neighbor } from '../lib/artist-map/api'
   import { mergeSimilar, neighborArtists } from '../lib/artist-similar'
   import { relogin } from '../lib/sc-relogin'
+  import RefreshButton from '../components/RefreshButton.svelte'
+  import { addedKeys, freshIn } from '../lib/fresh-rows'
+  import { newReleases } from '../lib/new-releases.svelte'
 
   const ref = router.param ?? ''
   /** Сервис исполнителя по ref (lib/services); не распознан — Яндекс, как раньше. */
@@ -168,6 +171,32 @@
       .then((l) => (reposts = l))
       .catch(() => (reposts = [])) // репосты — дополнение: не открылись — раздела просто нет
   void library.load()
+
+  /** Строки, которых не было до «Обновить», — встают каскадом; остальные стоят на месте. */
+  let fresh = $state.raw<ReadonlyMap<string, number>>(new Map())
+  /** «Обновить» / F5 (COMMUNITY Э9): всё заново из сервиса (своих кэшей страниц нет), старое видно до подмены.
+   *  Шапка не открылась — ошибка уходит в тост кнопки, страница остаётся; дополнения — что успело. */
+  async function refresh() {
+    const page = await api.artistPage(ref)
+    const before = base.map((x) => x.ref)
+    const [list, reps, sim] = await Promise.all([
+      api.artistTracks(ref).catch(() => null),
+      svc.id === 'sc' ? api.artistReposts(ref).catch(() => null) : Promise.resolve(null),
+      api.artistSimilar(ref).catch(() => null),
+    ])
+    saved = false
+    neighborsFor = '' // соседи по карте — тоже заново
+    show(page)
+    if (list) {
+      all = list
+      allFailed = false
+    }
+    if (reps) reposts = reps
+    if (sim) serviceSimilar = sim
+    fresh = addedKeys(before, base.map((x) => x.ref))
+    // вышел трек минуту назад — колокольчик узнаёт сразу, а не через 3 часа (не чаще раза в 5 минут)
+    newReleases.checkAfterPage()
+  }
 </script>
 
 {#if error}
@@ -202,6 +231,7 @@
       >
         <Icon name="pin" size={16} filled={pins.has(a.ref)} />
       </button>
+      <RefreshButton plain onrefresh={refresh} />
       {#if a.avatar_url?.startsWith('https://') && !offline.on}
         <button class="tool plain" aria-label={t('Скачать аватар')} title={t('Скачать аватар')} onclick={() => saveCover(a.avatar_url, a.name, t('Сохранить аватар'))}>
           <Icon name="photo" size={16} />
@@ -241,7 +271,9 @@
     {#key `${sortId}${asc}`}
       <div use:cascade>
         {#each shown as tr, i (tr.ref)}
-          <TrackRow track={tr} index={i} variant="top" onplay={() => player.playList(sorted, i, context, a.name)} />
+          <div in:freshIn={{ fresh, key: tr.ref }}>
+            <TrackRow track={tr} index={i} variant="top" onplay={() => player.playList(sorted, i, context, a.name)} />
+          </div>
         {:else}
           <p class="none">{t('Треков нет.')}</p>
         {/each}
