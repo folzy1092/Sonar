@@ -76,11 +76,11 @@ enum I18n {
     /// Словари по языкам: каждый следующий главнее предыдущего (строки экранов перебивают сгенерированные из ПК).
     /// Списком, а не цепочкой `.merging` — длинная цепочка упирается в «expression too complex» у компилятора.
     static let dictionaries: [Lang: [String: String]] = [
-        .en: merged([windowsEN, iosEN, accountEN, libraryEN, exportEN, youtubeEN, spotifyEN, fallbackEN, smartEN, remoteEN, sonarDeepEN, searchEN, offlineEN, blendEN, shareEN, trackSourceEN, banEN, settingsSearchEN, compactEN, recapEN]),
-        .uk: merged([windowsUK, iosUK, accountUK, libraryUK, exportUK, youtubeUK, spotifyUK, fallbackUK, smartUK, remoteUK, sonarDeepUK, searchUK, offlineUK, blendUK, shareUK, trackSourceUK, banUK, settingsSearchUK, compactUK, recapUK]),
-        .es: merged([windowsES, appES, shareES, trackSourceES, banES, settingsSearchES, compactES, recapES]),
-        .de: merged([windowsDE, appDE, shareDE, trackSourceDE, banDE, settingsSearchDE, compactDE, recapDE]),
-        .pl: merged([windowsPL, appPL, sharePL, trackSourcePL, banPL, settingsSearchPL, compactPL, recapPL]),
+        .en: merged([windowsEN, iosEN, accountEN, libraryEN, exportEN, youtubeEN, spotifyEN, fallbackEN, smartEN, remoteEN, sonarDeepEN, searchEN, offlineEN, blendEN, shareEN, trackSourceEN, banEN, settingsSearchEN, compactEN, recapEN, communityEN]),
+        .uk: merged([windowsUK, iosUK, accountUK, libraryUK, exportUK, youtubeUK, spotifyUK, fallbackUK, smartUK, remoteUK, sonarDeepUK, searchUK, offlineUK, blendUK, shareUK, trackSourceUK, banUK, settingsSearchUK, compactUK, recapUK, communityUK]),
+        .es: merged([windowsES, appES, shareES, trackSourceES, banES, settingsSearchES, compactES, recapES, communityES]),
+        .de: merged([windowsDE, appDE, shareDE, trackSourceDE, banDE, settingsSearchDE, compactDE, recapDE, communityDE]),
+        .pl: merged([windowsPL, appPL, sharePL, trackSourcePL, banPL, settingsSearchPL, compactPL, recapPL, communityPL]),
     ]
 
     private static func merged(_ parts: [[String: String]]) -> [String: String] {

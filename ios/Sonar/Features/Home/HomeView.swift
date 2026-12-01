@@ -76,6 +76,9 @@ struct HomeView: View {
             // «Сейчас слушают друзья» — только когда кто-то из друзей играет (сам прячется)
             FriendsNowStrip()
                 .padding(.top, 24)
+            // вход во «Вместе» (COMMUNITY Э6): слушатели, чаты, групповые чаты — сам прячется без входа и в офлайне
+            CommunityEntry()
+                .padding(.top, Sp.s4)
             // «Продолжить с ПК» и чарты Sonar (этап 8) — сами прячутся без входа и в офлайне
             HomeServerSection()
                 .padding(.top, 24)
