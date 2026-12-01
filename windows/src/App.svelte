@@ -51,6 +51,7 @@
   import { isTauri } from './lib/tauri'
   import { mini } from './lib/mini.svelte'
   import { startThumbbar } from './lib/thumbbar.svelte'
+  import { reupload } from './lib/reupload.svelte'
   import { startObsFeed } from './lib/obs-feed.svelte'
   import { library } from './lib/library.svelte'
   import { onMount, untrack } from 'svelte'
@@ -145,6 +146,7 @@
     hotkeys.init()
     remote.init()
     mini.start()
+    reupload.start()
     // SoundCloud: ключи не починились — плашка «Войди в SoundCloud заново»
     initScRelogin()
     // «Тише во время звонков» (calls.rs): микрофон занят другим приложением — музыка стихает

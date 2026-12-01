@@ -12,7 +12,7 @@ import FoundationNetworking
 struct ManualPair: Decodable, Equatable, Sendable {
     var artist: String
     var title: String
-    /// Показывать трек под этой парой (для будущего показа перезаливов).
+    /// Показывать трек под этой парой (`ReuploadDisplay`, настройка `lyrics.reupload_display`).
     var display: Bool
 
     init(artist: String, title: String, display: Bool = false) {

@@ -32,6 +32,12 @@
     onchange={(v) => settings.set('player.artist_avatars', v)}
   />
   <Switch
+    title={t('Настоящий артист у перезаливов')}
+    hint={t('Трек залил не автор — в плеере настоящий артист, а залившего мелко')}
+    on={settings.get('lyrics.reupload_display')}
+    onchange={(v) => settings.set('lyrics.reupload_display', v)}
+  />
+  <Switch
     title={t('Почему этот трек')}
     hint={t('Под артистом у треков Sonar Mix — откуда трек: похож на твой лайк, разведка, забытый любимый')}
     on={settings.get('player.wave_why')}

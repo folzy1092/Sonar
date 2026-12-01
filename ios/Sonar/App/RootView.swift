@@ -187,6 +187,10 @@ struct RootView: View {
         .animation(Motion.spring, value: offline.isOn)
         .onChange(of: chrome.tab) { _, tab in CrashLog.note("экран: \(tab.rawValue)") }
         .onChange(of: engine.current?.ref) { _, ref in if let ref { CrashLog.note("трек: \(ref)") } }
+        // перезалив «АРТИСТ - ТРЕК»: настоящий артист в плеере (docs/TITLE_SPLIT.md «Показ»)
+        .task(id: "\(engine.current?.ref ?? "")|\(engine.current?.artist ?? "")|\(engine.current?.title ?? "")|\(settings.bool(ReuploadDisplay.settingKey))") {
+            await ReuploadStore.shared.refresh(engine.current, enabled: settings.bool(ReuploadDisplay.settingKey))
+        }
         .sheet(item: $router.trackMenu) { item in
             TrackSheet(item: item)
                 .presentationDetents([.fraction(0.86), .large])

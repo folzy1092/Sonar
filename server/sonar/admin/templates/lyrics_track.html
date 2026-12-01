@@ -75,6 +75,7 @@
       <h2>Это перезалив</h2>
       <div class="field"><label for="artist">Исполнитель</label><input id="artist" name="artist" type="text" maxlength="300" value="{{ pair.artist if pair else '' }}"></div>
       <div class="field"><label for="ptitle">Название</label><input id="ptitle" name="title" type="text" maxlength="300" value="{{ pair.title if pair else '' }}"></div>
+      <label class="toggle"><input type="checkbox" name="display" value="1" {{ 'checked' if not pair or pair.display }}><span>Показывать трек под этой парой — в плеере «залил …»</span></label>
       <p class="note">Клиенты будут искать текст только по этой паре. Пустые поля — убрать пару</p>
       <div><button class="btn">Сохранить для всех</button></div>
     </form>

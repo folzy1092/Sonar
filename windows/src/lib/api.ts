@@ -621,6 +621,9 @@ export const api = {
   lyricsAnnotations: (track: Track) =>
     call<{ lines: string[]; body: string; reviewed: boolean }[]>('lyrics_annotations', { track }),
   lyricsOffset: (trackRef: string) => call<number>('lyrics_offset', { trackRef }),
+  /** Перезалив: настоящий артист и чистое название для показа или `null` (`lyrics/display.rs`). */
+  reuploadView: (trackRef: string, artist: string, title: string) =>
+    call<{ title: string; artist: string } | null>('reupload_view', { trackRef, artist, title }),
   setLyricsOffset: (trackRef: string, ms: number) => call<void>('set_lyrics_offset', { trackRef, ms }),
 
   /** Звук трека («Для этого трека»): скорость, тон, реверб, эквалайзер; null — общие настройки. */

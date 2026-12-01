@@ -117,6 +117,13 @@ pub fn current() -> Arc<Rules> {
 
 /// Перечитать файл правил, если пора (раз в сутки, после сбоя — через час). Ждать не надо: в фоне.
 pub fn refresh_in_background(http: &reqwest::Client) {
+  let http = http.clone();
+  tauri::async_runtime::spawn(async move { refresh_if_due(&http).await });
+}
+
+/// То же, но с ожиданием: показ перезалива (`display.rs`) считает пару уже по свежим правилам.
+/// Не пора, офлайн или запрос уже идёт — сразу назад.
+pub async fn refresh_if_due(http: &reqwest::Client) {
   if crate::offline::is_on() {
     return;
   }
@@ -129,21 +136,18 @@ pub fn refresh_in_background(http: &reqwest::Client) {
     // пока идёт запрос, второй не начинаем
     *next = Some(now + RETRY_AFTER);
   }
-  let http = http.clone();
-  tauri::async_runtime::spawn(async move {
-    let ok = match fetch(&http).await {
-      Ok(rules) => {
-        *STORE.rules.write().unwrap() = Arc::new(rules);
-        true
-      }
-      Err(e) => {
-        crate::crashlog::write("warn", &format!("тексты: файл правил недоступен — {e}"));
-        false
-      }
-    };
-    let wait = if ok { REFRESH_EVERY } else { RETRY_AFTER };
-    *STORE.next_check.lock().unwrap() = Some(Instant::now() + wait);
-  });
+  let ok = match fetch(http).await {
+    Ok(rules) => {
+      *STORE.rules.write().unwrap() = Arc::new(rules);
+      true
+    }
+    Err(e) => {
+      crate::crashlog::write("warn", &format!("тексты: файл правил недоступен — {e}"));
+      false
+    }
+  };
+  let wait = if ok { REFRESH_EVERY } else { RETRY_AFTER };
+  *STORE.next_check.lock().unwrap() = Some(Instant::now() + wait);
 }
 
 /// Адрес сервера Sonar, когда вошли (`server.rs`); `None` — только файл с GitHub.

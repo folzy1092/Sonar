@@ -387,6 +387,7 @@ SoundCloud через Яндекс, прогрессивный mp3 SoundCloud, �
 | `player.visualizer_style` (PC) | `wave` / `bars` | `wave` | да |
 | `player.visualizer_full` (PC) | bool — спектр (AnalyserNode после эквалайзера) тихо на дне полноэкранного плеера, ≤30 кадров/с; с «Меньше движения» и в фоне не рисуется | `false` | да |
 | `player.wave_why` (PC) | bool — строка «Почему этот трек» под артистом у треков «Моей волны» (`wave.rs` `why`: похож на лайк / на зашедшее сейчас / волна по треку / любимый артист / разведка / забытый лайк) | `true` | да |
+| `lyrics.reupload_display` | bool — «Настоящий артист у перезаливов» (TITLE_SPLIT «Показ»): у трека SoundCloud / YouTube, который залил не автор, плеер показывает настоящего артиста и чистое название, залившего — мелко «· залил …». Пара — ручная из админки «Тексты» (`display`) или разбор `search_pair`; ПК `lyrics/display.rs` + `lib/reupload.svelte.ts`, iPhone `Core/Lyrics/ReuploadDisplay.swift` | `true` | да |
 | `player.sleep_button` | bool — таймер сна в плеере (ПК — кнопка с луной; iPhone — блок в листе скорости и «Таймер сна» в меню играющего трека, Вид плеера); выключено — кнопки нет, но уже запущенный таймер видно, чтобы отменить; на iPhone выключение отменяет запущенный таймер и прячет его везде (владелец 2026-11-22) (владелец 2026-11-22: нужна немногим, бросается в глаза) | `false` | да |
 | `player.cover_position` (PC) | `left` / `right` | `left` | да |
 | `player.cover_in_cover` (PC) | bool | `false` | да |

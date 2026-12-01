@@ -846,10 +846,16 @@ async fn upgrade_to_synced(app: tauri::AppHandle, core: Arc<Core>, track: Track)
 }
 
 /// Показ перезалива (TITLE_SPLIT «Показ»): настоящий артист и чистое название или `None` — показывать как есть.
-/// Без сети: только правила в памяти.
+/// Правила в памяти; раз в сутки сначала перечитывает их (пара из админки доходит и без поиска текста), офлайн — без сети.
 #[tauri::command]
-pub fn reupload_view(track_ref: String, artist: String, title: String) -> Option<lyrics::display::ReuploadView> {
-  lyrics::display::reupload_view(&lyrics::rules::current(), &track_ref, &artist, &title)
+pub async fn reupload_view(
+  core: State<'_, Arc<Core>>,
+  track_ref: String,
+  artist: String,
+  title: String,
+) -> Res<Option<lyrics::display::ReuploadView>> {
+  lyrics::rules::refresh_if_due(&core.http()).await;
+  Ok(lyrics::display::reupload_view(&lyrics::rules::current(), &track_ref, &artist, &title))
 }
 
 /// Аннотации Genius к тексту трека (строки фрагмента + пояснение). Нет на Genius — пустой список.

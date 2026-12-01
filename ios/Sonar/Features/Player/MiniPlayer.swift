@@ -210,7 +210,7 @@ extension MiniPlayer {
             VStack(alignment: .leading, spacing: 1) {
                 HStack(spacing: 6) {
                     if current {
-                        MarqueeText(text: track.title, font: Self.titleFont, color: Theme.text)
+                        MarqueeText(text: ReuploadStore.shared.title(for: track), font: Self.titleFont, color: Theme.text)
                     } else {
                         // сосед за краем: бегущая строка ему не нужна — без своего покадрового таймера
                         Text(track.title)
@@ -229,7 +229,7 @@ extension MiniPlayer {
                         MarqueeText(text: "\(t("Дальше")) · \(next.title)", font: .system(size: 13, weight: .medium), color: Theme.accent)
                             .id("next-\(next.ref)")
                     } else if current {
-                        MarqueeText(text: track.artist, font: Self.artistFont, color: Theme.textSecondary)
+                        MarqueeText(text: ReuploadStore.shared.artistLine(for: track), font: Self.artistFont, color: Theme.textSecondary)
                             .id("artist")
                     } else {
                         Text(track.artist)

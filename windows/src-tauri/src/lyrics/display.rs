@@ -7,7 +7,29 @@
 
 use super::rules::Rules;
 use super::title_split::{fold, search_pair};
+use regex::Regex;
 use serde::Serialize;
+use std::sync::LazyLock;
+
+/// Хвостовая скобка с версией трека: «(Kygo Remix)», «[sped up]», «(Live)». Разбор для поиска текста её срезает,
+/// а в показе она нужна — иначе ремикс выглядит как оригинал. Мусор вроде «(official video)» сюда не попадает.
+static VERSION_TAIL: LazyLock<Regex> = LazyLock::new(|| {
+  Regex::new(
+    r"(?i)\s*([(\[][^()\[\]]*\b(?:remix|rmx|edit|mix|version|ver|sped ?up|slowed|reverb|nightcore|live|acoustic|cover|flip|bootleg|vip|extended|instrumental|mashup|remaster(?:ed)?)\b[^()\[\]]*[)\]])\s*$",
+  )
+  .unwrap()
+});
+
+/// Название для показа: чистое из разбора плюс версия из исходного, если разбор её срезал.
+fn with_version(clean: &str, original: &str) -> String {
+  let Some(tail) = VERSION_TAIL.captures(original).and_then(|c| c.get(1)) else {
+    return clean.to_string();
+  };
+  if fold(clean).contains(&fold(tail.as_str())) {
+    return clean.to_string();
+  }
+  format!("{} {}", clean.trim(), tail.as_str())
+}
 
 /// Что показать вместо исходных названия и артиста.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -35,7 +57,7 @@ pub fn reupload_view(rules: &Rules, track_ref: &str, artist: &str, title: &str) 
   if fold(&real) == fold(artist) || real.trim().is_empty() || clean.trim().is_empty() {
     return None;
   }
-  Some(ReuploadView { title: clean, artist: real })
+  Some(ReuploadView { title: with_version(&clean, title), artist: real })
 }
 
 #[cfg(test)]
@@ -65,6 +87,18 @@ mod tests {
     let r = Rules::default();
     assert_eq!(reupload_view(&r, "ym:1", "juchen", "gothviolence - не могу уснуть"), None);
     assert!(reupload_view(&r, "yt:abc", "juchen", "gothviolence - не могу уснуть").is_some());
+  }
+
+  #[test]
+  fn version_tail_stays_in_title() {
+    let r = Rules::default();
+    let v = reupload_view(&r, "sc:5", "Kygo", "Ed Sheeran - I See Fire (Kygo Remix)").unwrap();
+    assert_eq!(v, ReuploadView { title: "I See Fire (Kygo Remix)".into(), artist: "Ed Sheeran".into() });
+    let v = reupload_view(&r, "sc:6", "juchen", "gothviolence - не могу уснуть [sped up]").unwrap();
+    assert_eq!(v.title, "не могу уснуть [sped up]");
+    // мусорная скобка не версия — срезается, как в поиске
+    let v = reupload_view(&r, "sc:7", "juchen", "gothviolence - не могу уснуть (official video)").unwrap();
+    assert_eq!(v.title, "не могу уснуть");
   }
 
   #[test]
