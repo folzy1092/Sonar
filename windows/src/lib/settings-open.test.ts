@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { SHUTTER_MS, isShutter, openMode, springEasing, veilClip } from './settings-open'
+import { SHUTTER_MS, isShutter, openMode, placeTabs, springEasing, veilClip } from './settings-open'
 
 describe('как открываются настройки', () => {
   it('вкладки сверху и снизу — шторка с той же стороны', () => {
@@ -19,6 +19,13 @@ describe('как открываются настройки', () => {
   it('плавающая панель живёт как левая', () => {
     expect(openMode('top', 'floating')).toBe('left')
     expect(openMode('right', 'floating')).toBe('left')
+  })
+
+  it('«Чёлка» — как левая (боковой панели нет), «Вкладки в заголовке» — шторка сверху; позиция им не указ', () => {
+    expect(openMode('right', 'notch')).toBe('left')
+    expect(openMode('bottom', 'notch')).toBe('left')
+    expect(openMode('left', 'titlebar')).toBe('top')
+    expect(placeTabs('bottom', 'titlebar')).toBe('top')
   })
 })
 

@@ -3,6 +3,10 @@
   import SidePane from './app/SidePane.svelte'
   import { sidePane } from './app/side-pane.svelte'
   import Rail from './app/Rail.svelte'
+  import NotchNav from './app/NotchNav.svelte'
+  import TitleBar from './app/TitleBar.svelte'
+  import NavCorner from './app/NavCorner.svelte'
+  import LogoMark from './components/LogoMark.svelte'
   import { t } from './lib/i18n.svelte'
   import WindowControls from './app/WindowControls.svelte'
   import SearchBar from './app/SearchBar.svelte'
@@ -62,11 +66,11 @@
   import { initTrackFx } from './lib/track-fx.svelte'
   import { theme } from './theme/theme.svelte'
   import { settings } from './lib/settings.svelte'
-  import { isShutter, openMode } from './lib/settings-open'
+  import { isShutter, openMode, placeTabs } from './lib/settings-open'
   import { hotkeys } from './lib/hotkeys.svelte'
   import { remote } from './lib/remote.svelte'
   import { slide } from './lib/motion'
-  import { notch } from './lib/notch'
+  import { cardCut } from './lib/notch'
   import { floating } from './lib/floating'
   import { offline } from './lib/offline.svelte'
   import { downloads } from './lib/downloads.svelte'
@@ -104,6 +108,8 @@
   const Current = $derived(router.page === 'playlist' && isSmartId(router.param) ? SmartPlaylistPage : pages[router.page])
   let scroller: HTMLElement | undefined = $state()
   let island: HTMLElement | undefined = $state()
+  let notchEl: HTMLElement | undefined = $state()
+  let islandW = $state(0)
 
   // ЛС и входящие от друзей: вошли / вышли из офлайна — свежие треды, счётчик и предложения (dm-live, inbox)
   $effect(() => {
@@ -169,7 +175,7 @@
 
   // Панель справа — настройки зеркально: выезжают справа, окно уходит влево с наклоном в другую сторону
   $effect(() => {
-    document.documentElement.classList.toggle('side-right', settings.get('tabs.position') === 'right' && !floatTabs)
+    document.documentElement.classList.toggle('side-right', tabsAt === 'right')
   })
 
   // Вкладки: подстройка цвета под страницу и автоскрытие панелей, когда мышь замерла на 3 с
@@ -200,9 +206,15 @@
   // схлопывалась сразу, и плеер обрывался вместо плавного ухода (жалоба владельца 2026-11-17).
   let slotUp = $state(false)
   // плавающая панель вкладок парит над окном где угодно — сетка окна как без панели
-  const floatTabs = $derived(settings.get('tabs.style') === 'floating')
+  const style = $derived(settings.get('tabs.style'))
+  const floatTabs = $derived(style === 'floating')
+  // «Чёлка» — разделы в выемке карточки, боковой колонки нет; «Вкладки в заголовке» — полоса над карточкой (COMMUNITY Э2)
+  const notchTabs = $derived(style === 'notch')
+  const titleTabs = $derived(style === 'titlebar')
+  /** Где на деле стоят вкладки: «Чёлка» и плавающая — как слева (колонка 0), заголовок — как сверху. */
+  const tabsAt = $derived(placeTabs(settings.get('tabs.position'), style))
   /** Вкладки сверху или снизу — настройки шторкой, окно стоит на месте (SettingsPanel, lib/settings-open). */
-  const shutter = $derived(isShutter(openMode(settings.get('tabs.position'), settings.get('tabs.style'))))
+  const shutter = $derived(isShutter(openMode(settings.get('tabs.position'), style)))
   const away = $derived(settingsPanel.open && !shutter)
   const veiled = $derived(settingsPanel.open && shutter)
   // настройки открылись посреди смены трека — эффекты слоя (кольца, дуга) не остаются поверх панели
@@ -240,16 +252,35 @@
 <SettingsPanel />
 
 <div class="stage">
-<div class="shell tabs-{floatTabs ? 'left' : settings.get('tabs.position')} tstyle-{settings.get('tabs.style')} mini-{settings.get('mini.position')}" class:away class:solo={!slotUp} inert={away}>
-  {#if settings.get('tabs.position') === 'top' && !floatTabs}
+<div class="shell tabs-{tabsAt} tstyle-{style} mini-{settings.get('mini.position')}" class:away class:solo={!slotUp} inert={away} style:--island-w={islandW ? `${islandW}px` : null}>
+  {#if tabsAt === 'top' && !floatTabs && !titleTabs}
     <!-- островок вкладок сверху узкий — окно таскается и за пустое место вокруг него -->
     <div class="top-drag" data-tauri-drag-region></div>
   {/if}
-  <Rail />
+  {#if titleTabs}
+    <TitleBar />
+  {:else if !notchTabs}
+    <Rail />
+  {/if}
 
-  <!-- панель сверху — кнопки окна на её правом конце, карточке вырез не нужен -->
-  <main class="card" inert={veiled} class:own-head={floatHeader} class:fixed-page={fixedPages.includes(router.page)} use:notch={settings.get('tabs.position') === 'top' && !floatTabs ? undefined : island}>
-    {#if floatHeader}<div class="drag-strip" data-tauri-drag-region></div>{/if}
+  <!-- панель сверху и заголовок — кнопки окна в полосе, карточке вырез не нужен; «Чёлка» — выемка по центру + угол -->
+  <main
+    class="card"
+    inert={veiled}
+    class:own-head={floatHeader}
+    class:fixed-page={fixedPages.includes(router.page)}
+    class:notched={notchTabs}
+    use:cardCut={notchTabs ? { center: notchEl, corner: island } : tabsAt === 'top' && !floatTabs ? {} : { corner: island }}
+  >
+    {#if notchTabs}
+      <!-- полоса выемки: слева знак (на Главную), остальное — за неё окно таскается -->
+      <div class="band" data-tauri-drag-region>
+        <button class="band-logo press" aria-label={t('Главная')} title={t('Главная')} onclick={() => { settingsPanel.close(); router.go('home') }}>
+          <LogoMark size={24} />
+        </button>
+      </div>
+    {/if}
+    {#if floatHeader && !notchTabs}<div class="drag-strip" data-tauri-drag-region></div>{/if}
     <header class="top" data-tauri-drag-region>
       {#if withSearch.includes(router.page)}
         <SearchBar />
@@ -268,10 +299,16 @@
       <div class="pane-slot"><SidePane /></div>
     {/if}
   </main>
-  <!-- «чёлка» как у Dotify: кнопки окна в своём островке, карточка под ним вырезана (lib/notch) -->
-  <div class="island" bind:this={island} data-tauri-drag-region>
-    <WindowControls />
-  </div>
+  <!-- кнопки окна в своём островке, карточка под ним вырезана (lib/notch); в «Чёлке» там же настройки и аватар -->
+  {#if !titleTabs}
+    <div class="island" class:with-corner={notchTabs} bind:this={island} bind:clientWidth={islandW} data-tauri-drag-region>
+      {#if notchTabs}<NavCorner />{/if}
+      <WindowControls />
+    </div>
+  {/if}
+  {#if notchTabs}
+    <div class="notch-slot"><NotchNav bind:el={notchEl} /></div>
+  {/if}
 
   <!-- пока ничего не играло — плеера снизу нет, главная на весь экран; появился трек — плеер выезжает -->
   {#if settings.get('mini.style') !== 'off' && player.current && router.page !== 'player'}
@@ -531,7 +568,8 @@
   .mini-top .player-slot {
     grid-row: 1;
     margin-top: var(--gap);
-    margin-right: 150px;
+    /* уступает островку кнопок окна (в «Чёлке» там ещё настройки и аватар) — по его настоящей ширине */
+    margin-right: calc(var(--island-w, 144px) + var(--gap));
   }
   .mini-top .card {
     grid-row: 2;
@@ -597,6 +635,80 @@
   .tstyle-floating .card,
   .tstyle-floating .player-slot {
     grid-column: 2;
+  }
+
+  /* ---- «Чёлка» (tabs.style = notch, COMMUNITY Э2): колонки нет, разделы — в выемке по центру карточки ---- */
+  .shell.tstyle-notch {
+    --rail-w: 0px;
+    grid-template-columns: 0 minmax(0, 1fr);
+  }
+  .tstyle-notch .card,
+  .tstyle-notch .player-slot {
+    grid-column: 2;
+  }
+  /* выемка над карточкой: по центру окна (карточка симметрична — по зазору слева и справа) */
+  .notch-slot {
+    position: absolute;
+    top: var(--gap);
+    left: 50%;
+    z-index: 5;
+    translate: -50% 0;
+    transition: top 0.28s var(--ease);
+  }
+  .shell.mini-top:not(.solo) .notch-slot {
+    top: calc(2 * var(--gap) + var(--mini-h, 0px));
+  }
+  .island.with-corner {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+  }
+  /* верхняя полоса карточки высотой с выемку: знак слева, пустое место — перетаскивание окна */
+  .band {
+    flex: none;
+    display: flex;
+    align-items: center;
+    height: max(var(--center-notch-h, 48px), var(--notch-h, 0px));
+    padding: 0 var(--sp-4);
+  }
+  .band-logo {
+    display: grid;
+    place-items: center;
+    width: var(--ctl-m);
+    height: var(--ctl-m);
+    border-radius: 999px;
+  }
+  .band-logo:hover {
+    background: var(--hover);
+  }
+  /* правая панель «Очередь / Текст» — под полосой */
+  .notched .pane-slot {
+    top: calc(max(var(--center-notch-h, 48px), var(--notch-h, 0px)) + var(--sp-2));
+  }
+  /* «Подстраивать вкладки» в «Чёлке» красить нечего: выемка — дыра в карточке, сквозь неё виден фон окна (подкрашенный
+     прямоугольник не лёг бы в обратные скругления). Скрытие элементов выемку тоже не гасит — пустая дыра выглядела бы
+     поломкой (решение 2026-12-01). */
+  .notched .scroll::-webkit-scrollbar-track {
+    margin-top: 0;
+  }
+
+  /* ---- «Вкладки в заголовке» (tabs.style = titlebar): полоса над карточкой — та же раскладка, что «сверху» ---- */
+  .shell.tstyle-titlebar {
+    --rail-w: calc(var(--ctl-l) + var(--sp-1) + var(--gap));
+  }
+  :global(:root.tabs-adapt) .shell.tstyle-titlebar :global(.titlebar) {
+    border-radius: var(--radius-l);
+    background: color-mix(in oklch, var(--tint) 45%, transparent);
+  }
+  /* скрытие элементов: гаснут разделы и поиск, знак и кнопки окна остаются (иначе окно не закрыть, пока мышь стоит) */
+  :global(:root.tabs-autohide.ui-still) .shell.tstyle-titlebar :global(.titlebar:not(:hover) :is(.tabs, .mid)) {
+    opacity: 0;
+  }
+  .shell.tstyle-titlebar :global(.titlebar :is(.tabs, .mid)) {
+    transition: opacity 0.4s var(--ease);
+  }
+  .shell.tstyle-titlebar :global(.titlebar) {
+    transition: background 0.4s var(--ease);
   }
 
   /* ---- позиция вкладок (Интерфейс → Вкладки, tabs.position) ---- */
@@ -689,19 +801,28 @@
     margin-right: calc(-1 * var(--rail-w));
   }
   /* сверху: полоса вкладок (и мини-плеер под ней, если он сверху); обычный отступ сверху — var(--gap) */
-  :global(:root.tabs-autohide.ui-still) .shell.tabs-top:not(.tstyle-floating) .card {
+  :global(:root.tabs-autohide.ui-still) .shell.tabs-top:not(.tstyle-floating, .tstyle-titlebar) .card {
     margin-top: calc(var(--gap) - var(--rail-w));
   }
   /* с мини-плеером в сетке между полосой и карточкой ещё зазор строк */
-  :global(:root.tabs-autohide.ui-still) .shell.tabs-top:not(.tstyle-floating, .solo) .card {
+  :global(:root.tabs-autohide.ui-still) .shell.tabs-top:not(.tstyle-floating, .tstyle-titlebar, .solo) .card {
     margin-top: calc(-1 * var(--rail-w));
   }
   :global(:root.tabs-autohide.ui-still) .shell:not(.tabs-top, .solo).mini-top .card,
   :global(:root.tabs-autohide.ui-still) .shell.tabs-top.tstyle-floating:not(.solo).mini-top .card {
     margin-top: calc(-1 * var(--mini-h, 0px));
   }
-  :global(:root.tabs-autohide.ui-still) .shell.tabs-top:not(.tstyle-floating, .solo).mini-top .card {
+  :global(:root.tabs-autohide.ui-still) .shell.tabs-top:not(.tstyle-floating, .tstyle-titlebar, .solo).mini-top .card {
     margin-top: calc(-1 * (var(--rail-w) + var(--mini-h, 0px) + var(--gap)));
+  }
+  /* «Вкладки в заголовке»: полоса с кнопками окна остаётся на месте (гаснут только разделы и поиск) — карточка
+     закрывает лишь мини-плеер сверху */
+  :global(:root.tabs-autohide.ui-still) .shell.tstyle-titlebar:not(.solo).mini-top .card {
+    margin-top: calc(-1 * (var(--mini-h, 0px) + var(--gap)));
+  }
+  /* «Чёлка» + мини-плеер сверху: карточка поднялась на место плеера — выемка за ней */
+  :global(:root.tabs-autohide.ui-still) .shell.tstyle-notch.mini-top:not(.solo) .notch-slot {
+    top: calc(2 * var(--gap));
   }
   /* снизу: мини-плеер, полоса вкладок или оба — каждый со своим зазором */
   :global(:root.tabs-autohide.ui-still) .shell:not(.solo):is(.mini-bottom, .mini-bottom_full) .card {

@@ -138,9 +138,11 @@ export const DEFAULTS = {
   'appearance.app_icon': 'glass' as AppIconId,
   /** Панель вкладок (Интерфейс → Вкладки): где она, какая, подстраивается ли под страницу. */
   'tabs.position': 'left' as 'left' | 'top' | 'bottom' | 'right',
-  /** `sonar` — свой вид Sonar (2026-11-25): колонка с подписями и плейлистами, по клику на знак раскрывается
-   *  в полку с названиями (`tabs.expanded`); `default` — прежняя колонка из одних значков. */
-  'tabs.style': 'sonar' as 'sonar' | 'default' | 'compact' | 'full' | 'round' | 'floating',
+  /** `notch` — «Чёлка» (основной с 2026-12-01, COMMUNITY Э2): боковой панели нет, разделы в выемке по центру
+   *  карточки; `titlebar` — «Вкладки в заголовке»: полоса над карточкой с разделами словами и поиском-командой.
+   *  Обоим `tabs.position` не указ. `sonar` — колонка с подписями и плейлистами, по клику на знак раскрывается в полку
+   *  (`tabs.expanded`); `default` — прежняя колонка из одних значков. */
+  'tabs.style': 'notch' as 'notch' | 'titlebar' | 'sonar' | 'default' | 'compact' | 'full' | 'round' | 'floating',
   /** Панель Sonar раскрыта в полку (клик по знаку); только слева и справа. */
   'tabs.expanded': false as boolean,
   /** Закрепы в боковой панели (PC_POLISH 2.2в, `app/rail-pins.ts`): по порядку, в любом стиле. `null` — ещё не заполняли:

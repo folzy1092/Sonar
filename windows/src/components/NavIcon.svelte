@@ -36,6 +36,15 @@
         <path class="handle" d="m15 15 5.2 5.2" />
       </g>
     </svg>
+  {:else if name === 'globe'}
+    <!-- «Вместе»: шар заливается цветом темы, меридиан и параллели становятся тёмными прорезями, шар чуть поворачивается -->
+    <svg class="cu" viewBox="0 0 24 24">
+      <circle class="ball" cx="12" cy="12" r="8.6" />
+      <g class="grid">
+        <path class="mer" d="M12 3.4c-2.5 2.3-3.7 5.2-3.7 8.6s1.2 6.3 3.7 8.6c2.5-2.3 3.7-5.2 3.7-8.6S14.5 5.7 12 3.4Z" />
+        <path class="lat" d="M3.6 12h16.8M5 7.8h14M5 16.2h14" />
+      </g>
+    </svg>
   {:else if name === 'user'}
     <svg class="cu" viewBox="0 0 24 24">
       <circle class="head" cx="12" cy="7.5" r="4" />
@@ -211,6 +220,28 @@
     transform: rotate(60deg) scale(1.04);
   }
 
+  /* глобус «Вместе»: шар наливается цветом темы, сетка темнеет, меридиан проворачивается на четверть */
+  .cu .lat,
+  .cu .mer {
+    stroke-width: 1.5;
+  }
+  .active .cu .ball {
+    fill: var(--accent);
+  }
+  .active .cu .lat,
+  .active .cu .mer {
+    stroke: color-mix(in srgb, var(--accent) 35%, #000);
+  }
+  /* проворачивается только меридиан: параллели остаются у края шара */
+  .cu .mer {
+    transform-box: view-box;
+    transform-origin: 12px 12px;
+    transition: transform 0.6s cubic-bezier(0.32, 0.72, 0, 1), stroke 0.45s var(--ease);
+  }
+  .active .cu .mer {
+    transform: scaleX(0.55);
+  }
+
   /* профиль: плечи заливаются, голова один раз мягко кивает */
   .active .cu .shoulders {
     fill: color-mix(in srgb, var(--accent) 70%, transparent);
@@ -233,7 +264,8 @@
     }
     .active .cu .leaf,
     .active .cu .tri,
-    .active .cu .tool {
+    .active .cu .tool,
+    .active .cu .mer {
       transform: none;
     }
     .active .cu .head {
