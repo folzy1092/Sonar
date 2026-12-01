@@ -160,15 +160,26 @@ struct SheetMenuRow: View {
 /// Плашка-подсказка сверху экрана (ошибка, «Скачано»…), закрывается тапом.
 struct Toast: View {
     let text: String
+    /// Кнопки тоста («Открыть», «Ещё копия» — COMMUNITY Э10): срабатывают один раз и закрывают тост.
+    var actions: [Router.ToastAction] = []
+    var onAction: (Router.ToastAction) -> Void = { _ in }
 
     var body: some View {
-        Text(text)
-            .font(.system(size: 14, weight: .medium))
-            .foregroundStyle(Theme.text)
-            .multilineTextAlignment(.center)
-            .padding(.horizontal, 16)
-            .padding(.vertical, 10)
-            .background(.ultraThinMaterial, in: Capsule())
-            .overlay(Capsule().strokeBorder(Theme.line))
+        HStack(spacing: Sp.s2) {
+            Text(text)
+                .font(.system(size: 14, weight: .medium))
+                .foregroundStyle(Theme.text)
+                .multilineTextAlignment(actions.isEmpty ? .center : .leading)
+            ForEach(actions) { action in
+                Button(action.label) { onAction(action) }
+                    .sonarFont(.small, weight: .bold)
+                    .foregroundStyle(Theme.accent)
+                    .buttonStyle(PressableStyle(scale: 0.95))
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .background(.ultraThinMaterial, in: Capsule())
+        .overlay(Capsule().strokeBorder(Theme.line))
     }
 }

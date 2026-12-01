@@ -21,7 +21,7 @@ const MAP = {
   check: 'check', close: 'close', shuffle: 'shuffle-2', repeatAll: 'repeat', repeatOne: 'repeat-one',
   edit: 'edit-2', download: 'download-2', listCheck: 'list-check-2', queue: 'playlist', share: 'share-2',
   wave: 'audio-waveform', user: 'circle-user', cloudOff: 'cloud-off', pin: 'pin', dislike: 'thumb-down-2',
-  minusCircle: 'minus-circle', transfer: 'transfer-horizontal', bell: 'notification', history: 'history',
+  minusCircle: 'minus-circle', addCircle: 'add-circle', transfer: 'transfer-horizontal', bell: 'notification', history: 'history',
   link: 'link', trash: 'delete-2', drag: 'menu', music: 'music-2', lyrics: 'quote-left', time: 'time',
   refresh: 'refresh-2', info: 'information', lock: 'lock', album: 'album', mic: 'mic',
   bolt: 'flash', moon: 'moon', sun: 'sun', disc: 'disc', compass: 'compass', sparkles: 'sparkles', rain: 'drizzle',

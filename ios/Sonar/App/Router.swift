@@ -108,17 +108,41 @@ final class Router {
         topTick[tab, default: 0] += 1
     }
 
-    func say(_ text: String, seconds: Double = FallbackNotice.otherSeconds) {
+    /// Кнопка тоста: подпись и действие (COMMUNITY Э10 — «Открыть» новый плейлист, «Ещё копия»).
+    struct ToastAction: Identifiable {
+        let id = UUID()
+        let label: String
+        let run: @MainActor () -> Void
+    }
+
+    private(set) var toastActions: [ToastAction] = []
+
+    func say(_ text: String, seconds: Double = FallbackNotice.otherSeconds, actions: [ToastAction] = []) {
         toastTask?.cancel()
-        withAnimation(Motion.spring) { toast = text }
+        withAnimation(Motion.spring) {
+            toast = text
+            toastActions = actions
+        }
         toastTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(seconds))
             guard !Task.isCancelled else { return }
-            withAnimation(Motion.spring) { self?.toast = nil }
+            withAnimation(Motion.spring) {
+                self?.toast = nil
+                self?.toastActions = []
+            }
         }
     }
 
     func hideToast() {
-        withAnimation(Motion.spring) { toast = nil }
+        withAnimation(Motion.spring) {
+            toast = nil
+            toastActions = []
+        }
+    }
+
+    /// Нажали кнопку тоста: закрыть и выполнить (один раз).
+    func runToast(_ action: ToastAction) {
+        hideToast()
+        action.run()
     }
 }

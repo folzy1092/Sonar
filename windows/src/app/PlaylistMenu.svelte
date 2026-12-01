@@ -1,7 +1,7 @@
 <script lang="ts">
   // Меню плейлиста (правый клик по плитке в медиатеке): открыть, слушать, перемешать, следующими, в
-  // очередь, скопировать название. У плейлиста сервиса ещё «Перенести в Sonar» и сайт сервиса, у своего
-  // плейлиста Sonar — «Лайкнуть все треки» и внизу «Скрыть плейлист» / «Показать плейлист»
+  // очередь, скопировать название. У плейлиста сервиса ещё ⊕ «В мои плейлисты» и сайт сервиса, у своего
+  // плейлиста Sonar — ⊕ «Сделать копию», «Переименовать», «Лайкнуть все треки» и внизу «Скрыть плейлист» / «Показать плейлист»
   // (решение владельца 2026-11-17). Любимые — те же действия и «Очистить Любимые» с двойным подтверждением
   // окном по центру (второй раз — «Да» через 3 с). Треки сервиса грузятся один раз и запоминаются.
   // «Экспорт ›» у всех трёх — подменю M3U8 / CSV / JSON (ExportItems, export.ts), файл — в окне «Сохранить как».
@@ -39,6 +39,7 @@
   import { invite, isOwner, leave } from '../lib/collab'
   import { listShareBody } from '../lib/list-share'
   import { shareList } from '../lib/list-share-action'
+  import { saveToMine } from '../lib/save-mine.svelte'
 
   const W = 260
   let el: HTMLElement | undefined = $state()
@@ -61,7 +62,23 @@
   }
 
   /** Что показывает меню: действия или подменю «Экспорт». Новый плейлист — снова действия. */
-  let view = $state<'main' | 'export'>('main')
+  let view = $state<'main' | 'export' | 'rename'>('main')
+  /** «Переименовать» своего плейлиста — поле прямо в меню (COMMUNITY Э10: копию переименовывают как любой свой). */
+  let newName = $state('')
+
+  async function renameOwn() {
+    const pl = own
+    const name = newName.trim()
+    if (!pl || !name) return
+    playlistMenu.close()
+    if (name === pl.name) return
+    try {
+      await api.updatePlaylist(pl.id, { name })
+      await library.refreshPlaylists()
+    } catch (e) {
+      toast.show(errorText(e))
+    }
+  }
   $effect(() => {
     p
     own
@@ -241,19 +258,6 @@
     }
   }
 
-  async function importIt() {
-    const pl = p
-    if (!pl) return
-    playlistMenu.close()
-    try {
-      const r = await api.importPlaylist(pl.ref)
-      await library.refreshPlaylists()
-      toast.show(t('Плейлист «{name}» теперь в Sonar', { name: r.name }))
-    } catch (e) {
-      toast.show(errorText(e))
-    }
-  }
-
   async function copyTitle() {
     const pl = p
     playlistMenu.close()
@@ -287,7 +291,7 @@
 
   function onKey(e: KeyboardEvent) {
     if (e.key !== 'Escape') return
-    if (view === 'export') view = 'main'
+    if (view !== 'main') view = 'main'
     else playlistMenu.close()
   }
 
@@ -406,6 +410,12 @@
 
     {#if view === 'export'}
       <ExportItems onback={() => (view = 'main')} onpick={exportAs} />
+    {:else if view === 'rename'}
+      <form class="rename" in:rise={{ y: 6, duration: 220 }} onsubmit={(e) => (e.preventDefault(), renameOwn())}>
+        <!-- svelte-ignore a11y_autofocus -->
+        <input bind:value={newName} maxlength="200" spellcheck="false" autofocus aria-label={t('Название плейлиста')} />
+        <button class="item" type="submit" disabled={!newName.trim()}><Icon name="check" size={17} /><span>{t('Сохранить')}</span></button>
+      </form>
     {:else}
       <div in:rise={{ y: 6, duration: 220 }}>
         {@render item('chevronRight', t('Открыть'), () => {
@@ -426,6 +436,11 @@
             return n ? t('{tracks} — в Любимых', { tracks: tracksText(n) }) : t('Все треки уже в Любимых')
           }),
         )}
+        <!-- ⊕ — одна кнопка «в свои» везде (COMMUNITY Э10); у своего это новая копия «(копия)» -->
+        {@render item('addCircle', t('Сделать копию'), () => withOwn((list, pl) => saveToMine({ name: pl.name, tracks: list })))}
+        {#if isOwner(own, account.user?.username)}
+          {@render item('pencil', t('Переименовать'), () => ((newName = own.name), (view = 'rename')))}
+        {/if}
         {@render item('copy', t('Копировать название'), copyOwnTitle)}
         {@render item('share', t('Поделиться'), () => withOwn((list, pl) => shareList(listShareBody('playlist', pl.name, list))))}
         {@render item('stack', t('Найти дубли'), () => {
@@ -515,7 +530,7 @@
         {@render item('playNext', t('Следующими'), () => withTracks((list) => player.addToQueue(list, true), t('Треки будут играть следующими')))}
         {@render item('queue', t('В очередь'), () => withTracks((list) => player.addToQueue(list, false), t('Треки добавлены в очередь')))}
         <hr />
-        {@render item('playlistAdd', t('Перенести в Sonar'), importIt)}
+        {@render item('addCircle', t('В мои плейлисты'), () => withTracks((list, pl) => saveToMine({ name: pl.title, tracks: list, source: pl.ref })))}
         {@render item('copy', t('Копировать название'), copyTitle)}
         {#if webUrl}
           {@const shareUrl = webUrl}
@@ -651,5 +666,23 @@
     margin: var(--sp-1) var(--sp-3);
     color: var(--text-3);
     font-size: calc(var(--fs-meta) * var(--fs, 1));
+  }
+  .rename {
+    display: grid;
+    gap: var(--sp-1);
+    padding: var(--sp-1);
+  }
+  .rename input {
+    height: var(--ctl-m);
+    padding: 0 var(--sp-3);
+    border-radius: var(--sp-2);
+    border: 1px solid var(--border-strong);
+    background: var(--plate);
+    color: var(--text);
+    font: inherit;
+  }
+  .rename input:focus {
+    outline: none;
+    border-color: var(--accent);
   }
 </style>

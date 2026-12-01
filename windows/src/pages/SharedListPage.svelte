@@ -1,7 +1,7 @@
 <script lang="ts">
   // Открытая ссылка на плейлист или альбом `try-sonar.ru/p/<код>` / `sonar://playlist/<код>` (docs/PACK_2.md §7):
-  // снимок с сервера — шапка, треки строками, «Слушать» и «Сохранить к себе» (копия своим плейлистом; второй раз —
-  // дописать недостающее в ту же копию, `source_ref = sonar:p/<код>`). Параметр роутера — код.
+  // снимок с сервера — шапка, треки строками, «Слушать» и ⊕ «В мои плейлисты» (копия своим плейлистом с
+  // `source_ref = sonar:p/<код>`; второй раз — тост «Уже в твоих плейлистах», COMMUNITY Э10). Параметр роутера — код.
   import CollectionHeader from '../components/CollectionHeader.svelte'
   import EmptyState from '../components/EmptyState.svelte'
   import Icon from '../components/Icon.svelte'
@@ -11,15 +11,14 @@
   import { api, type Track } from '../lib/api'
   import { account } from '../lib/account.svelte'
   import { durationText, tracksText } from '../lib/format'
-  import { library } from '../lib/library.svelte'
   import { listSource, parseSnapshot, snapshotTracks, type ListSnapshot } from '../lib/list-share'
   import { PixelCollage } from '../lib/pixel-collage.svelte'
   import { offline } from '../lib/offline.svelte'
-  import { toast } from '../lib/toast.svelte'
   import { t } from '../lib/i18n.svelte'
   import { router } from '../app/router.svelte'
   import { player } from '../player/player.svelte'
   import { community } from '../lib/community.svelte'
+  import { saveToMine } from '../lib/save-mine.svelte'
 
   const code = router.param ?? ''
   const context = `shared:${code}`
@@ -67,13 +66,9 @@
     if (!snap || saving) return
     saving = true
     try {
-      const copy = await api.importCreate(snap.name, listSource(code), $state.snapshot(tracks) as Track[])
-      await library.refreshPlaylists()
-      community.markSaved(code) // счётчик «сохранили» для популярных плейлистов «Вместе»
-      toast.show(t('Сохранено к тебе в плейлисты'))
-      router.go('playlist', copy.id)
-    } catch (e) {
-      toast.show(t('Не получилось сохранить: {error}', { error: String(e) }))
+      // уже сохраняли — тост «Уже в твоих плейлистах» с «Открыть» / «Ещё копия» (COMMUNITY Э10)
+      const copy = await saveToMine({ name: snap.name, tracks: $state.snapshot(tracks) as Track[], source: listSource(code) })
+      if (copy) community.markSaved(code) // счётчик «сохранили» для популярных плейлистов «Вместе»
     } finally {
       saving = false
     }
@@ -99,7 +94,7 @@
     {/snippet}
     {#snippet actions()}
       <button class="tool" disabled={saving} onclick={save}>
-        <Icon name="playlistAdd" size={16} /> {saving ? t('Сохраняю…') : t('Сохранить к себе')}
+        <Icon name="addCircle" size={16} /> {t('В мои плейлисты')}
       </button>
     {/snippet}
   </CollectionHeader>

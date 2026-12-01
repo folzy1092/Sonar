@@ -88,7 +88,7 @@
       <footer>
         <button class="btn ghost" onclick={() => setBuilder.close()}>{t('Отмена')}</button>
         <button class="btn ghost" disabled={!result} onclick={() => void setBuilder.save()}>
-          <Icon name="playlistAdd" size={16} />{t('Сохранить как плейлист')}
+          <Icon name="addCircle" size={16} />{t('В мои плейлисты')}
         </button>
         <button class="btn main" disabled={!result} onclick={() => void setBuilder.play()}>
           <Icon name="vinyl" size={16} />{t('Играть со сведением')}

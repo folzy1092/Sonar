@@ -1,8 +1,8 @@
 import SwiftUI
 
 /// «Плейлист по ссылке» (`docs/PACK_2.md` §7, ПК — `pages/SharedListPage.svelte`): снимок `try-sonar.ru/p/<код>` —
-/// шапка, «Слушать», «Сохранить к себе» и треки. Открывается из `sonar://playlist/<код>` (кнопка на странице сайта).
-/// Сохранённый раз снимок второй раз не плодит копию: тап открывает её, новых треков дописывает в конец.
+/// шапка, «Слушать», ⊕ «В мои плейлисты» и треки. Открывается из `sonar://playlist/<код>` (кнопка на странице сайта).
+/// Сохранённый раз снимок второй раз не плодит копию молча: тост «Уже в твоих плейлистах» с «Открыть» и «Ещё копия».
 struct SharedListScreen: View {
     let code: String
     @Environment(PlaybackEngine.self) private var engine
@@ -10,7 +10,6 @@ struct SharedListScreen: View {
     @Environment(Router.self) private var router
     @Environment(\.dismiss) private var dismiss
     @State private var opened: ShareLinkClient.Opened?
-    private var store: PlaylistStore { PlaylistStore.shared }
 
     private var snap: ListShare.Snapshot? {
         if case let .ready(snap) = opened { return snap }
@@ -29,10 +28,11 @@ struct SharedListScreen: View {
                         subtitle: subtitle(snap),
                         tracks: tracks,
                         context: snap.name,
-                        saved: store.playlist(source: ListShare.source(code)) != nil,
-                        saveIcon: .plus,
-                        savedIcon: .check,
-                        saveLabel: t("Сохранить к себе"),
+                        // ⊕ всегда активна: второй раз — тост «Уже в твоих плейлистах» с «Ещё копия» (COMMUNITY Э10)
+                        saved: false,
+                        saveIcon: .addCircle,
+                        savedIcon: .addCircle,
+                        saveLabel: t("В мои плейлисты"),
                         onSave: { save(snap) }
                     )
                     if let total = snap.total, total > snap.tracks.count {
@@ -95,20 +95,11 @@ struct SharedListScreen: View {
         }
     }
 
-    /// Уже сохранён — дописать новые треки и открыть копию; нет — свой плейлист с источником `sonar:p/<код>`.
+    /// ⊕ «В мои плейлисты»: копия с источником `sonar:p/<код>`; уже сохраняли — тост с «Открыть» и «Ещё копия».
     private func save(_ snap: ListShare.Snapshot) {
-        let list = tracks
-        if let existing = store.playlist(source: ListShare.source(code)) {
-            _ = store.add(list, to: existing.id, atStart: false)
-            router.push(.sonarPlaylist(id: existing.id), on: chrome.tab, chrome: chrome)
-            return
+        let saved = SaveToMine.save(name: snap.name, tracks: tracks, source: ListShare.source(code), router: router) { id in
+            router.push(.sonarPlaylist(id: id), on: chrome.tab, chrome: chrome)
         }
-        guard let id = store.create(name: snap.name, tracks: list, sourceRef: ListShare.source(code)) else {
-            router.say(t("Не получилось сохранить: {error}", ["error": snap.name]))
-            return
-        }
-        CommunityStore.shared.markSaved(code) // счётчик «сохранили» для популярных плейлистов «Вместе»
-        router.say(t("Сохранено к тебе в плейлисты"))
-        router.push(.sonarPlaylist(id: id), on: chrome.tab, chrome: chrome)
+        if saved != nil { CommunityStore.shared.markSaved(code) } // счётчик «сохранили» для популярных «Вместе»
     }
 }

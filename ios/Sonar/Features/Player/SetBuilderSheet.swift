@@ -6,6 +6,7 @@ import SwiftUI
 struct SetBuilderSheet: View {
     @Environment(PlaybackEngine.self) private var engine
     @Environment(Router.self) private var router
+    @Environment(ChromeState.self) private var chrome
     @Environment(\.dismiss) private var dismiss
 
     private var store: BlendSetStore { .shared }
@@ -153,8 +154,12 @@ struct SetBuilderSheet: View {
             .opacity(ready ? 1 : 0.4)
             HStack(spacing: Sp.s2) {
                 secondary(t("Отмена")) { dismiss() }
-                secondary(t("Сохранить как плейлист")) {
-                    if let name = store.save() { router.say(t("Плейлист «{name}» создан", ["name": name])) }
+                secondary(t("В мои плейлисты")) {
+                    if let set = store.take() {
+                        SaveToMine.save(name: set.name, tracks: set.tracks, router: router) { id in
+                            router.push(.sonarPlaylist(id: id), on: chrome.tab, chrome: chrome)
+                        }
+                    }
                     dismiss()
                 }
                 .disabled(!ready)

@@ -56,6 +56,9 @@ struct LibraryView: View {
     @State private var loadedFor: String?
     @State private var loadedAt = Date.distantPast
     @State private var showImport = false
+    /// Долгое нажатие на свой плейлист → «Переименовать» (COMMUNITY Э10: копию переименовывают как любой свой).
+    @State private var renameTarget: SonarPlaylist?
+    @State private var nameDraft = ""
     /// Вход в сервис из Медиатеки («не подключено — нажми»).
     @State private var connectService: ServiceSheetItem?
     @FocusState private var searchFocused: Bool
@@ -111,6 +114,13 @@ struct LibraryView: View {
         .animation(Motion.spring, value: offline.isOn)
         // офлайн: альбомы и исполнители — каталог сервисов, без сети их нет
         .onChange(of: offline.isOn) { _, on in if on, !shelves.contains(section) { section = .all } }
+        .alert(t("Переименовать"), isPresented: Binding(get: { renameTarget != nil }, set: { if !$0 { renameTarget = nil } })) {
+            TextField(t("Название"), text: $nameDraft)
+            Button(t("Отмена"), role: .cancel) {}
+            Button(t("Сохранить")) {
+                if let id = renameTarget?.id { store.rename(id, to: nameDraft) }
+            }
+        }
         .newPlaylistAlert(isPresented: $creating) { id in
             router.push(.sonarPlaylist(id: id), on: .library, chrome: chrome)
         }
@@ -265,6 +275,24 @@ struct LibraryView: View {
         loadedAt = Date()
     }
 
+    /// Долгое нажатие на свой плейлист: переименовать (только владелец совместного) и ⊕ «Сделать копию».
+    @ViewBuilder
+    private func ownMenu(_ playlist: SonarPlaylist) -> some View {
+        if playlist.owned(by: AccountStore.shared.user?.username) {
+            Button(t("Переименовать")) {
+                nameDraft = playlist.name
+                renameTarget = playlist
+            }
+        }
+        if !playlist.tracks.isEmpty {
+            Button(t("Сделать копию")) {
+                SaveToMine.save(name: playlist.name, tracks: playlist.tracks, router: router) { id in
+                    router.push(.sonarPlaylist(id: id), on: .library, chrome: chrome)
+                }
+            }
+        }
+    }
+
     /// Свои плейлисты: во «Все» — без скрытых. Фильтр сервиса — по происхождению (перенесённые) или по
     /// трекам (смешанный показывается, если в нём есть треки сервиса).
     private var ownPlaylists: [SonarPlaylist] {
@@ -365,6 +393,7 @@ struct LibraryView: View {
                                 covers: playlist.covers) {
                         router.push(.sonarPlaylist(id: playlist.id), on: .library, chrome: chrome)
                     }
+                    .contextMenu { ownMenu(playlist) }
                     .cascade(index + 2)
                 }
                 let smartLists = smartPlaylists

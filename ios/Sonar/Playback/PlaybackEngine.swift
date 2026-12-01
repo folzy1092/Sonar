@@ -76,6 +76,8 @@ final class PlaybackEngine {
     private(set) var autoRefs: Set<String> = []
     /// Сейчас играет Sonar Mix или «Волна по треку» — для кнопки ▶/⏸ на Главной.
     private(set) var isWave = false
+    /// Играет подборка «Для тебя» (`PlaylistScreen` `.mix`) — имя сохранённой очереди «<подборка> · 1 дек» (COMMUNITY Э10).
+    private(set) var isMix = false
     /// Волна подбирает первую порцию.
     private(set) var waveLoading = false
     /// «Волна по треку»: от какого трека (nil — Sonar Mix).
@@ -252,10 +254,10 @@ final class PlaybackEngine {
     /// Играть список с трека index. context — откуда («Поиск», «Любимые»…). tapped — нажали на трек в
     /// списке: с выключенным «Добавлять следующие» (`queue.add_following`) играет только он (дальше —
     /// «Авто похожие», если включены). Кнопки «Слушать» / «Перемешать» зовут без tapped — весь список.
-    func play(_ list: [Track], at index: Int, context: String, tapped: Bool = false, recap: Bool = false) {
+    func play(_ list: [Track], at index: Int, context: String, tapped: Bool = false, recap: Bool = false, mix: Bool = false) {
         guard list.indices.contains(index) else { return }
         if tapped, list.count > 1, !SettingsStore.shared.bool("queue.add_following") {
-            play([list[index]], at: 0, context: context)
+            play([list[index]], at: 0, context: context, mix: mix)
             return
         }
         if !recap { tapFeedback() }
@@ -267,6 +269,7 @@ final class PlaybackEngine {
         isRecapQueue = recap
         lastFailedRef = nil
         isWave = false
+        isMix = mix
         waveSeed = nil
         waveReasons = [:]
         tracks = list
@@ -1201,6 +1204,7 @@ final class PlaybackEngine {
                 if self.shuffle { self.shuffle = false }
                 self.play(list, at: 0, context: seed.map { "Sonar Mix по «\($0.title)»" } ?? "Sonar Mix")
                 self.isWave = true
+                self.isMix = false
                 self.waveSeed = seed
                 self.waveReasons = self.wave.reasons
                 self.refreshWaveCache()
@@ -1548,6 +1552,7 @@ final class PlaybackEngine {
         }
         pause()
         isWave = false
+        isMix = false
         tracks = snapshot.tracks
         order = snapshot.order
         pos = snapshot.pos
@@ -1560,6 +1565,7 @@ final class PlaybackEngine {
         if let track = current { pendingStart = (track.ref, snapshot.position) }
         if let wave {
             isWave = true
+            isMix = false
             waveSeed = wave.seed
             waveReasons = wave.reasons
         }

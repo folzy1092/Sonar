@@ -5,7 +5,7 @@
   import { nearEnd } from '../lib/near-end'
   // Плейлист / Любимые (pc/Screenshot_28). Параметр роутера:
   //   favorites — свои лайки; pl_… — плейлист Sonar (правка, скрыть, удалить, порядок перетаскиванием);
-  //   scpl:… / ympl:… — плейлист сервиса «фантомом», с кнопкой «Перенести в Sonar»;
+  //   scpl:… / ympl:… — плейлист сервиса «фантомом», с кнопкой ⊕ «В мои плейлисты» (COMMUNITY Э10);
   //   local — файлы из «Папок с музыкой» (Система → Хранилище), обновляется сам после скана.
   import CollectionHeader from '../components/CollectionHeader.svelte'
   import EmptyState from '../components/EmptyState.svelte'
@@ -36,6 +36,7 @@
   import { mergeMissing } from '../lib/track-backfill'
   import RefreshButton from '../components/RefreshButton.svelte'
   import { addedKeys, freshIn } from '../lib/fresh-rows'
+  import { saveToMine } from '../lib/save-mine.svelte'
 
   const id = router.param ?? 'favorites'
   /** `offline` — альбом или исполнитель из доступного без сети (lib/offline-groups.ts): локальный список, без сети. */
@@ -254,15 +255,11 @@
     }
   }
 
-  async function importToSonar() {
+  /** ⊕ «В мои плейлисты» (COMMUNITY Э10): сервис — копия с памятью источника, свой — новая копия «(копия)». */
+  async function saveMine() {
     importing = true
     try {
-      const p = await api.importPlaylist(id)
-      await library.refreshPlaylists()
-      toast.show(t('«{name}» теперь в Sonar — {tracks}', { name: p.name, tracks: tracksText(p.track_count) }))
-      router.go('playlist', p.id)
-    } catch (e) {
-      toast.show(errorText(e))
+      await saveToMine({ name: title, tracks: $state.snapshot(items) as Track[], source: kind === 'service' ? id : undefined })
     } finally {
       importing = false
     }
@@ -397,9 +394,14 @@
       <!-- «Удалить скачанное» (IOS_COMPACT §4 = Э7): подтверждение со счётом треков и местом -->
       <button class="tool" onclick={clearDownloads}><Icon name="trash" size={16} /> {t('Удалить скачанное')}</button>
     {/if}
+    {#if kind === 'own'}
+      <button class="tool plain" aria-label={t('Сделать копию')} title={t('Сделать копию')} disabled={importing || !items.length} onclick={saveMine}>
+        <Icon name="addCircle" size={16} />
+      </button>
+    {/if}
     {#if kind === 'service'}
-      <button class="tool" disabled={importing || !items.length} onclick={importToSonar}>
-        <Icon name="download" size={16} /> {importing ? t('Переношу…') : t('Перенести в Sonar')}
+      <button class="tool" disabled={importing || !items.length} onclick={saveMine}>
+        <Icon name="addCircle" size={16} /> {t('В мои плейлисты')}
       </button>
       <!-- сервис без своего потока (Spotify): можно сразу подобрать пары в играющих сервисах (этап 5) -->
       {#if !byId(serviceOf(id))?.caps.stream}

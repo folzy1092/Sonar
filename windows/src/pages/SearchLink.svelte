@@ -1,7 +1,7 @@
 <script lang="ts">
   // Ссылка в строке поиска (решение владельца 2026-11-16): вставил ссылку на трек, альбом, артиста
   // или плейлист SoundCloud / Яндекс Музыки — вместо поиска карточка того, что за ней, и одна
-  // кнопка «В медиатеку»: трек и альбом — в лайки, артист — подписка, плейлист — перенос в Sonar.
+  // кнопка «В медиатеку»: трек и альбом — в лайки, артист — подписка, плейлист — ⊕ «В мои плейлисты» (COMMUNITY Э10).
   // Плейлист и альбом ещё можно «Перенести с подбором» (этап 5, pages/ImportPage): каждому треку —
   // пара в подключённых сервисах. Apple Music (своего сервиса нет) — только так.
   import Cover from '../components/Cover.svelte'
@@ -10,6 +10,7 @@
   import EmptyState from '../components/EmptyState.svelte'
   import { api, errorText, type LinkItem } from '../lib/api'
   import { library } from '../lib/library.svelte'
+  import { saveToMine } from '../lib/save-mine.svelte'
   import { toast } from '../lib/toast.svelte'
   import { openRef } from '../app/router.svelte'
   import { player } from '../player/player.svelte'
@@ -88,17 +89,22 @@
   }
 
   const added = $derived(item?.kind === 'playlist' ? imported : !!view && library.isLiked(view.ref))
-  const addLabel = $derived(item?.kind === 'artist' ? (added ? t('Вы подписаны') : t('Подписаться')) : added ? t('В медиатеке') : t('В медиатеку'))
+  const addLabel = $derived(
+    item?.kind === 'playlist'
+      ? t('В мои плейлисты')
+      : item?.kind === 'artist'
+        ? added ? t('Вы подписаны') : t('Подписаться')
+        : added ? t('В медиатеке') : t('В медиатеку'),
+  )
 
   async function add() {
     if (!item || busy || item.kind === 'import') return
     busy = true
     try {
       if (item.kind === 'playlist') {
-        const p = await api.importPlaylist(item.playlist.ref)
-        imported = true
-        await library.refreshPlaylists()
-        toast.show(t('Плейлист «{name}» теперь в медиатеке', { name: p.name }))
+        // та же ⊕, что на странице плейлиста: копия с памятью источника, второй раз — «Уже в твоих плейлистах»
+        const page = await api.servicePlaylist(item.playlist.ref)
+        if (await saveToMine({ name: item.playlist.title, tracks: page.tracks, source: item.playlist.ref })) imported = true
       } else {
         const it = item.kind === 'track' ? item.track : item.kind === 'album' ? item.album : item.artist
         await library.toggleLike(it)
@@ -158,7 +164,7 @@
         {:else}
         <button class="btn primary press" class:done={added} disabled={busy || (added && item?.kind === 'playlist')} onclick={add}>
           {#key added}
-            <span class="lbl"><Icon name={added ? 'check' : item?.kind === 'artist' ? 'heart' : 'plus'} size={16} /> {addLabel}</span>
+            <span class="lbl"><Icon name={item?.kind === 'playlist' ? 'addCircle' : added ? 'check' : item?.kind === 'artist' ? 'heart' : 'plus'} size={16} /> {addLabel}</span>
           {/key}
         </button>
         <button class="btn press" onclick={open}>{t('Открыть')}</button>
