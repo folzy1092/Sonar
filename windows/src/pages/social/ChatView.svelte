@@ -21,15 +21,24 @@
     me: string
     names: Map<string, string>
     byRef: Map<string, ListTrack>
-    onsend: (m: DMMessage) => void
+    /** `false` (или промис с ним) — не ушло: текст возвращается в поле ввода. */
+    onsend: (m: DMMessage) => void | boolean | Promise<boolean | void>
     onreplace: (m: DMMessage) => void
     onread: (threadId: string) => void
     onopenroom: () => void
     /** Открытый тред; снаружи — чтобы «Написать» в профиле открывал нужный чат и опрос не сбрасывал выбор. */
     active?: string
+    /** Групповые чаты (COMMUNITY Э4): своё название треда (иначе — собеседник). */
+    titleOf?: (threadId: string) => string | null
+    /** Почему писать нельзя («Новости» — только чтение, мут) — текст вместо поля ввода; null — можно. */
+    lockOf?: (threadId: string) => string | null
+    /** Непрочитанные треда снаружи (у групп ленту тянем только открытого чата — счёт даёт сервер). */
+    unreadOf?: (threadId: string) => number
   }
-  let { chat, me, names, byRef, onsend, onreplace, onread, onopenroom, active = $bindable(untrack(() => chat.threads[0]?.id ?? '')) }: Props =
-    $props()
+  let {
+    chat, me, names, byRef, onsend, onreplace, onread, onopenroom, titleOf, lockOf, unreadOf,
+    active = $bindable(untrack(() => chat.threads[0]?.id ?? '')),
+  }: Props = $props()
   let draft = $state('')
   let attached = $state<DMAttachment[]>([])
   let replyTo = $state<string | null>(null)
@@ -42,7 +51,10 @@
   const runs = $derived(groupRuns(line))
   const byId = $derived(new Map(chat.messages.map((m) => [m.id, m])))
   const nameOf = (u: string) => (u === me ? t('Ты') : (names.get(u) ?? u))
-  const threadTitle = (th: DemoChat['threads'][number]) => (th.room_id ? t('Чат комнаты') : nameOf(th.peer ?? ''))
+  const threadTitle = (th: DemoChat['threads'][number]) => titleOf?.(th.id) ?? (th.room_id ? t('Чат комнаты') : nameOf(th.peer ?? ''))
+  /** Групповой чат — у него свой значок, а не первая буква собеседника. */
+  const isGroup = (th: DemoChat['threads'][number]) => !!titleOf?.(th.id)
+  const lock = $derived(lockOf?.(active) ?? null)
   const lastOf = (id: string) => timeline(chat.messages, id).at(-1)
   const timeOf = (ms: number) => new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
 
@@ -93,7 +105,8 @@
       if (ok.error !== 'empty') toast.show(ok.error === 'too_long' ? t('Слишком длинное сообщение') : t('Не больше четырёх вложений'))
       return
     }
-    onsend({
+    const keep = { draft, attached, replyTo }
+    const result = onsend({
       id: `local_${Date.now()}`,
       thread_id: active,
       from: me,
@@ -107,6 +120,13 @@
     draft = ''
     attached = []
     replyTo = null
+    // не ушло (слишком часто, ссылка, мут) — вернуть набранное, если человек ещё не начал новое
+    void Promise.resolve(result).then((ok) => {
+      if (ok !== false || draft) return
+      draft = keep.draft
+      attached = keep.attached
+      replyTo = keep.replyTo
+    })
   }
 
   function onkey(e: KeyboardEvent) {
@@ -170,10 +190,10 @@
     <ul use:cascade>
       {#each chat.threads as th (th.id)}
         {@const last = lastOf(th.id)}
-        {@const unread = unreadCount(th, chat.messages, me)}
+        {@const unread = unreadOf ? unreadOf(th.id) : unreadCount(th, chat.messages, me)}
         <li>
           <button class="th" class:on={active === th.id} onclick={() => (active = th.id)}>
-            <span class="ava">{#if th.room_id}<Icon name="group" size={16} />{:else}{threadTitle(th).slice(0, 1).toUpperCase()}{/if}</span>
+            <span class="ava" class:grp={isGroup(th)}>{#if th.room_id || isGroup(th)}<Icon name={isGroup(th) ? 'world' : 'group'} size={16} />{:else}{threadTitle(th).slice(0, 1).toUpperCase()}{/if}</span>
             <span class="tt">
               <b>{threadTitle(th)}</b>
               <small>{last ? (replyPreview(last, 40) ?? t('Сообщение удалено')) : ''}</small>
@@ -244,6 +264,12 @@
       {/each}
     </div>
 
+    {#if !thread}
+      <!-- ни один чат не выбран — писать некуда -->
+    {:else if lock}
+      <!-- «Новости» — только чтение, мут — до срока: вместо поля ввода честная строка -->
+      <div class="locked"><Icon name="lock" size={14} /><span>{lock}</span></div>
+    {:else}
     <div class="composer">
       {#if replyTo || editing}
         <div class="context">
@@ -271,10 +297,26 @@
       </div>
       <small class="note">{t('Сообщения не шифруются сквозным шифрованием: их увидит сервер Sonar.')}</small>
     </div>
+    {/if}
   </section>
 </div>
 
 <style>
+  .locked {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    margin: var(--sp-2);
+    padding: var(--sp-3);
+    border-radius: var(--radius-l);
+    background: var(--surface-1);
+    color: var(--text-3);
+    font-size: calc(var(--fs-2) * var(--fs, 1));
+  }
+  .ava.grp {
+    background: color-mix(in srgb, var(--accent) 22%, var(--surface-1));
+    color: var(--accent);
+  }
   .chat {
     display: grid;
     grid-template-columns: 260px minmax(0, 1fr);

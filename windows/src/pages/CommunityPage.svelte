@@ -13,6 +13,8 @@
   import { friends, NOW_EVERY_MS } from '../lib/friends.svelte'
   import { joinFriend } from '../lib/friend-join'
   import { dmLive } from '../lib/dm/dm-live.svelte'
+  import { groups } from '../lib/groups/groups-live.svelte'
+  import { GROUP_TITLES, threadOf } from '../lib/groups/groups-core'
   import { timeline } from '../lib/dm/dm-core'
   import { account } from '../lib/account.svelte'
   import { offline } from '../lib/offline.svelte'
@@ -38,6 +40,7 @@
     void community.loadPlaylists()
     // треды держит подписка всё время работы Sonar — тянем, только если ещё ни разу не загружали
     if (!dmLive.loaded) void dmLive.load()
+    void groups.load()
     void friends.loadNow()
     const id = setInterval(() => document.visibilityState === 'visible' && void friends.loadNow(), NOW_EVERY_MS)
     return () => clearInterval(id)
@@ -52,6 +55,9 @@
   const chats = $derived(
     dmLive.threads.slice(0, 5).map((th) => ({ th, last: timeline(dmLive.messages, th.id).at(-1) ?? null, unread: dmLive.unreadOf(th.id) })),
   )
+
+  // последнее сообщение каждого группового чата — по времени, один проход на смену ленты
+  const groupLast = $derived(new Map(groups.chats.map((g) => [g.id, timeline(groups.messages, threadOf(g.id)).at(-1)])))
 
   const PERIOD_LABEL: Record<Period, string> = { week: 'Неделя', month: 'Месяц', all: 'Всё время' }
   const SCOPE_LABEL: Record<Scope, string> = { friends: 'Друзья', all: 'Весь Sonar' }
@@ -115,8 +121,23 @@
             <h2>{t('Чаты')}</h2>
             <button class="link" onclick={() => router.go('social', 'chat')}>{t('Все сообщения')}</button>
           </div>
-          {#if chats.length}
+          {#if groups.chats.length || chats.length}
             <ul class="chats" use:cascade>
+              <!-- групповые чаты (COMMUNITY Э4) — сверху: «Общий», «Deep» (с подпиской), «Новости» -->
+              {#each groups.chats as g (g.id)}
+                {@const last = groupLast.get(g.id) ?? g.last}
+                {@const unread = groups.unreadOf(g.id, me)}
+                <li>
+                  <button class="line" onclick={() => openChat(threadOf(g.id))}>
+                    <span class="grp" aria-hidden="true"><Icon name="world" size={18} /></span>
+                    <span class="meta">
+                      <b>{t(GROUP_TITLES[g.id])}</b>
+                      <small>{last ? (last.deleted ? t('Сообщение удалено') : `${last.from === me ? t('Ты') : (groups.authors.get(last.from)?.display_name ?? last.from)}: ${preview(last.text, last.attachments[0]?.kind === 'track')}`) : t('Пока пусто')}</small>
+                    </span>
+                    {#if unread}<span class="badge" title={t('Непрочитанные')}>{unread}</span>{/if}
+                  </button>
+                </li>
+              {/each}
               {#each chats as c (c.th.id)}
                 <li>
                   <button class="line" onclick={() => openChat(c.th.id)}>
@@ -352,6 +373,16 @@
       animation: none;
       height: 60%;
     }
+  }
+  .grp {
+    flex: none;
+    display: grid;
+    place-items: center;
+    width: var(--ctl-m);
+    height: var(--ctl-m);
+    border-radius: 50%;
+    background: color-mix(in srgb, var(--accent) 22%, var(--surface-1));
+    color: var(--accent);
   }
   .badge {
     min-width: var(--sp-5);
