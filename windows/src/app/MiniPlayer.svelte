@@ -28,11 +28,14 @@
   import { t } from '../lib/i18n.svelte'
   import { offline } from '../lib/offline.svelte'
   import { progressStepper, watchWidth } from '../lib/progress-step'
+  import { reupload } from '../lib/reupload.svelte'
 
   /** `preview` — живой пример в настройках (MiniPreview.svelte): без всплывашки «Дальше». */
   let { preview = false }: { preview?: boolean } = $props()
 
   const track = $derived(player.current)
+  /** Перезалив — настоящий артист и чистое название (`lib/reupload.svelte.ts`). */
+  const shown = $derived(reupload.of(track))
   const duration = $derived(player.durationMs || track?.duration_ms || 0)
   const liked = $derived(library.isLiked(track?.ref))
   const openPlayer = () => !hasSelection() && router.go('player')
@@ -153,7 +156,7 @@
       </button>
       <span class="meta selectable" use:replay={track?.ref}>
         <span class="line">
-          <span class="title" role="link" tabindex="-1" onclick={openPlayer} onkeydown={() => {}}>{track?.title ?? t('Ничего не играет')}</span>
+          <span class="title" role="link" tabindex="-1" onclick={openPlayer} onkeydown={() => {}}>{shown?.title ?? track?.title ?? t('Ничего не играет')}</span>
           <OwnSoundChip onopen={() => speed?.show()} />
         </span>
         {#if player.fallbackNeeded}
@@ -163,19 +166,22 @@
           <span class="artist err" title={player.error}>{player.error}</span>
         {:else if track}
           <span class="artist">
+            {#if shown}<span class="real">{shown.artist}</span><span class="by">&nbsp;· {t('залил')}&nbsp;</span>{/if}
             <!-- мини-аватарка главного артиста перед именем (решение владельца 2026-11-16) -->
-            {#if track.artists[0]?.avatar_url}
+            {#if !shown && track.artists[0]?.avatar_url}
               {#key track.artists[0].avatar_url}
                 <img class="ava" src={offline.src(track.artists[0].avatar_url, 24)} alt="" draggable="false" />
               {/key}
             {/if}
-            {#each track.artists as a, i (a.ref + i)}{#if i},&nbsp;{/if}<span
-                class="link"
-                role="link"
-                tabindex="-1"
-                onclick={() => !hasSelection() && openRef(a.ref)}
-                onkeydown={() => {}}>{a.name}</span
-              >{:else}{track.artist}{/each}
+            <span class:by={shown}
+              >{#each track.artists as a, i (a.ref + i)}{#if i},&nbsp;{/if}<span
+                  class="link"
+                  role="link"
+                  tabindex="-1"
+                  onclick={() => !hasSelection() && openRef(a.ref)}
+                  onkeydown={() => {}}>{a.name}</span
+                >{:else}{track.artist}{/each}</span
+            >
           </span>
         {:else}
           <span class="artist">{t('Найди трек в поиске')}</span>
@@ -494,6 +500,13 @@
       opacity: 0;
       scale: 0.6;
     }
+  }
+  .artist .real {
+    color: var(--text-2);
+  }
+  .artist .by {
+    font-size: var(--fs-meta);
+    color: var(--text-3);
   }
   .artist.err {
     color: var(--danger);

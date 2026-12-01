@@ -42,9 +42,13 @@
   import { downloads } from '../lib/downloads.svelte'
   import { trackMenu } from '../lib/menu.svelte'
   import { isLocalRef } from '../lib/services'
+  import { reupload } from '../lib/reupload.svelte'
   import { screenGroup, trackGroup, transport, type ControlButton } from './controls-layout'
 
   const track = $derived(player.current)
+  /** Перезалив — настоящий артист и чистое название (`lib/reupload.svelte.ts`). */
+  const shown = $derived(reupload.of(track))
+  const title = $derived(shown?.title ?? track?.title ?? '')
   const liked = $derived(library.isLiked(track?.ref))
   const avatar = $derived(settings.get('player.artist_avatars') ? (track?.artists[0]?.avatar_url ?? null) : null)
   const withText = $derived(lyrics.shown)
@@ -171,8 +175,8 @@
         <div class="pill" transition:fade={{ duration: 200 }}>
           <Cover url={track.cover_url} size={30} radius="50%" />
           <span>
-            <b class="selectable">{track.title}</b>
-            <small class="selectable">{track.artist}</small>
+            <b class="selectable">{title}</b>
+            <small class="selectable">{shown?.artist ?? track.artist}</small>
           </span>
         </div>
       {/if}
@@ -200,20 +204,24 @@
 
       <h1
         class="selectable"
-        title={track?.title}
+        title={title}
         use:replay={track?.ref}
-        use:fitTitle={{ lines: withText ? COMPACT_LINES : FULL_LINES, text: track?.title ?? '' }}
-      >{track?.title ?? ''}</h1>
+        use:fitTitle={{ lines: withText ? COMPACT_LINES : FULL_LINES, text: title }}
+      >{title}</h1>
       <p class="artist selectable" use:replay={track?.ref}>
-        {#if avatar}<img src={offline.src(avatar)} alt="" />{/if}
+        {#if avatar && !shown}<img src={offline.src(avatar)} alt="" />{/if}
+        {#if shown}<span>{shown.artist}</span>{/if}
         {#if track}
-          {#each track.artists as a, i (a.ref + i)}{#if i},&nbsp;{/if}<span
-              class="link"
-              role="link"
-              tabindex="0"
-              onclick={() => openArtist(a.ref)}
-              onkeydown={(e) => e.key === 'Enter' && openArtist(a.ref)}>{a.name}</span
-            >{:else}{track.artist}{/each}
+          <!-- у перезалива весь хвост «· залил <ник>» мельче и тише настоящего артиста -->
+          <span class:by={shown}
+            >{#if shown}&nbsp;· {t('залил')}&nbsp;{/if}{#each track.artists as a, i (a.ref + i)}{#if i},&nbsp;{/if}<span
+                class="link"
+                role="link"
+                tabindex="0"
+                onclick={() => openArtist(a.ref)}
+                onkeydown={(e) => e.key === 'Enter' && openArtist(a.ref)}>{a.name}</span
+              >{:else}{track.artist}{/each}</span
+          >
         {/if}
       </p>
       <OwnSoundChip onopen={() => speed?.show()} />
@@ -676,6 +684,11 @@
     color: rgba(255, 255, 255, 0.6);
     white-space: nowrap;
     overflow: hidden;
+  }
+  /* перезалив: «· залил …» — тише имени настоящего артиста */
+  .artist .by {
+    font-size: var(--fs-meta);
+    color: var(--text-3);
   }
   .artist img {
     width: 16px;

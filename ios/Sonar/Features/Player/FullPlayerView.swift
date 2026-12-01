@@ -640,11 +640,11 @@ struct FullPlayerView: View {
                     CoverImage(url: engine.current?.coverURL, cornerRadius: 9)
                         .frame(width: 38, height: 38)
                     VStack(alignment: .leading, spacing: 1) {
-                        Text(engine.current?.title ?? "")
+                        Text(engine.current.map { ReuploadStore.shared.title(for: $0) } ?? "")
                             .font(.system(size: 16, weight: .semibold))
                             .foregroundStyle(Theme.text)
                             .lineLimit(1)
-                        Text(engine.current?.artist ?? "")
+                        (engine.current.map { ReuploadStore.shared.artistText(for: $0) } ?? Text(""))
                             .font(.system(size: 13))
                             .foregroundStyle(Theme.textSecondary)
                             .lineLimit(1)
@@ -894,7 +894,7 @@ struct FullPlayerView: View {
         // название и артист без кнопок рядом (PACK_3 §3): ♥ — в капсуле «трек» под транспортом; выравнивание — `TitleAlign`
         return VStack(alignment: horizontal, spacing: Sp.s1) {
             // С открытым текстом песни блока нет — там своя строка трека
-            Text(track.title)
+            Text(ReuploadStore.shared.title(for: track))
                 .font(.system(size: 22, weight: .bold))
                 .foregroundStyle(Theme.text)
                 .multilineTextAlignment(text)
@@ -939,11 +939,13 @@ struct FullPlayerView: View {
     @ViewBuilder
     private func artistLink(_ track: Track) -> some View {
         let label = HStack(spacing: 6) {
-            if settings.bool("player.artist_avatars"), let avatar = track.artists.first?.avatarURL {
+            // у перезалива аватар — залившего, не артиста: без него
+            if settings.bool("player.artist_avatars"), ReuploadStore.shared.view(for: track) == nil,
+               let avatar = track.artists.first?.avatarURL {
                 CoverImage(url: avatar, cornerRadius: 10)
                     .frame(width: 20, height: 20)
             }
-            Text(track.artist)
+            ReuploadStore.shared.artistText(for: track)
                 .sonarFont(.body)
                 .foregroundStyle(Theme.textSecondary)
                 .lineLimit(1)

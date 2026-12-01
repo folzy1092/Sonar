@@ -1,6 +1,7 @@
 """Тексты (PACK_1 §5): разбор LRC, загрузка файла, «всем» против «себе», промахи, популярное без текста по `plays`,
 API клиентов и права в админке."""
 import json
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -101,10 +102,20 @@ def test_rules_default_pair_and_instrumental(con):
     lyrics.set_pair(con, "sc:9", "gothviolence", "не могу уснуть")
     lyrics.set_instrumental(con, "sc:8", True)
     r = lyrics.rules(con)
-    assert r["pairs"]["sc:9"] == {"artist": "gothviolence", "title": "не могу уснуть"} and r["ignore"] == ["sc:8"]
+    assert r["pairs"]["sc:9"] == {"artist": "gothviolence", "title": "не могу уснуть", "display": True} and r["ignore"] == ["sc:8"]
+    lyrics.set_pair(con, "sc:9", "gothviolence", "не могу уснуть", display=False)
+    assert lyrics.rules(con)["pairs"]["sc:9"]["display"] is False
     lyrics.set_pair(con, "sc:9", "", "")
     assert "sc:9" not in lyrics.rules(con)["pairs"]
     assert lyrics.split_names("a, b\nA\n\nc") == ["a", "b", "c"]
+
+
+def test_default_rules_mirror_repo_file():
+    """Сервер скачивает только `server/`, файл из `updates/` ему не виден — значения по умолчанию сверяем тестом."""
+    path = Path(__file__).resolve().parents[2] / "updates" / "lyrics-rules.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data.pop("about", None)
+    assert data == lyrics.DEFAULT_RULES
 
 
 # ---- API клиентов ----
@@ -218,6 +229,12 @@ def test_admin_lists_and_rules(client, con):  # noqa: F811
     page = client.get("/admin/lyrics?tab=rules")
     client.post("/admin/lyrics/rules", data={"csrf": csrf_of(page.text), "dash_artists": "cowboyclicker, juchen", "reuploaders": "x"})
     assert lyrics.rules(con)["dash_artists"] == ["cowboyclicker", "juchen"]
+    card = client.get("/admin/lyrics/sc:5")
+    assert 'name="display"' in card.text and "checked" in card.text, "новая пара — показывать по умолчанию"
+    client.post("/admin/lyrics/sc:5/pair", data={"csrf": csrf_of(card.text), "artist": "gothviolence", "title": "x"})
+    assert lyrics.rules(con)["pairs"]["sc:5"]["display"] is False, "галочку сняли — только поиск текста"
+    client.post("/admin/lyrics/sc:5/pair", data={"csrf": csrf_of(card.text), "artist": "gothviolence", "title": "x", "display": "1"})
+    assert lyrics.rules(con)["pairs"]["sc:5"]["display"] is True
     assert client.get("/admin/lyrics?tab=popular").status_code == 200
     assert client.get("/admin/lyrics/go?ref=bad", follow_redirects=False).headers["location"].endswith("e=bad_ref")
     assert "Не нашёл" in client.post("/admin/lyrics/sc:9", data={"csrf": csrf_of(page.text), "text": "a", "action": "save",

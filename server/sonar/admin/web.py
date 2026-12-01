@@ -1019,7 +1019,7 @@ async def lyrics_track_action(request: Request, ref: str, action: str):
             users.audit(con, s.admin.login, "lyrics_removed", ref, scope="all" if scope == "all" else "self")
         return _go("/lyrics/" + ref, m="lyrics_removed")
     if action == "pair":
-        lyrics.set_pair(con, ref, form.get("artist", ""), form.get("title", ""))
+        lyrics.set_pair(con, ref, form.get("artist", ""), form.get("title", ""), display=form.get("display") == "1")
         users.audit(con, s.admin.login, "lyrics_rules", ref, pair=bool(form.get("artist") and form.get("title")))
         return _go("/lyrics/" + ref, m="lyrics_rules")
     if action == "instrumental":

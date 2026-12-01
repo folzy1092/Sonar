@@ -263,6 +263,8 @@ export const DEFAULTS = {
   'player.visualizer_full': false,
   /** Строка «Почему этот трек» под артистом у треков Sonar Mix. */
   'player.wave_why': true,
+  /** Перезаливы (TITLE_SPLIT «Показ»): в плеере — настоящий артист и чистое название, мелко «залил …». */
+  'lyrics.reupload_display': true,
   /** Тип ползунка прогресса (Плеер → Вид). */
   'player.slider': 'normal' as 'normal' | 'thin' | 'smooth' | 'wavy' | 'wave_bars',
   /** Маленькая копия обложки в углу большой. */

@@ -309,12 +309,13 @@ def split_names(text: str) -> list[str]:
     return _names(re.split(r"[,\n]", text or ""))
 
 
-def set_pair(con: sqlite3.Connection, ref: str, artist: str, title: str) -> None:
-    """«Это перезалив»: искать текст этого трека только по паре исполнитель — название."""
+def set_pair(con: sqlite3.Connection, ref: str, artist: str, title: str, display: bool = True) -> None:
+    """«Это перезалив»: искать текст этого трека только по паре исполнитель — название. `display` — ещё и показывать
+    трек под этой парой (плеер и текст: «залил …», `lyrics.reupload_display` у клиентов)."""
     r = rules(con)
     artist, title = (artist or "").strip()[:TEXT_MAX], (title or "").strip()[:TEXT_MAX]
     if artist and title:
-        r["pairs"][ref] = {"artist": artist, "title": title}
+        r["pairs"][ref] = {"artist": artist, "title": title, "display": bool(display)}
     else:
         r["pairs"].pop(ref, None)
     save_rules(con, r)
