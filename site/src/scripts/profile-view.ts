@@ -1,18 +1,20 @@
-// Публичный профиль `/@username` (docs/SITE_PROFILE.md §2): страница слушателя, главное в ней — музыка.
-// Шапка слева (аватар-квадрат или коллаж его обложек, имя, строка `@ник · в Sonar с …`) на размытой обложке
-// того, что играет; справа — «Сейчас слушает» с бегущей полоской. Ниже — одна главная цифра (часы музыки),
-// исполнители обложками, витрина, плейлисты, Любимые. Пустой или скрытый раздел не рисуется вовсе; «Скачать» и
-// слоган — в подвале сайта, на чужом профиле их не повторяем.
+// Публичный профиль `/@username` (docs/SITE_PROFILE.md §2, COMMUNITY Э5): страница слушателя, главное в ней — музыка.
+// Шапка на всю ширину на размытой обложке того, что играет: аватар (или коллаж обложек), имя, `@ник · №`, значок Deep;
+// справа — «Сейчас слушает» с бегущей полоской. Ниже — «Как слушает»: четыре цифры и ритм за 30 дней, топ недели
+// с номерами, исполнители ровными плитками с долей, витрина, плейлисты, Любимые, друзья. Пустой или скрытый раздел
+// не рисуется вовсе; «Скачать» и слоган — в подвале сайта, на чужом профиле их не повторяем.
 // Всё из сервера кладётся через textContent и https-картинки (`safeImage` в lib/profile.ts), разметку из данных не собираем.
 import { accentCss, pickAccent } from '../lib/cover-accent'
 import { href, useT, type Lang } from '../i18n'
 import {
   agoParts,
+  artistShares,
   formatDuration,
   hasContent,
   listenParts,
   livePosition,
   profileCovers,
+  rhythmSummary,
   SECTIONS,
   trackHref,
   type LastPlayed,
@@ -21,6 +23,7 @@ import {
   type PublicPlaylist,
   type PublicProfile,
   type PublicTrack,
+  type RankedTrack,
   type ShowcaseItem,
   type TopArtist,
 } from '../lib/profile'
@@ -117,18 +120,22 @@ function identity(t: T, lang: Lang, p: PublicProfile): HTMLElement {
   const name = el('h1', 'pf-name', p.displayName)
   // длинное имя (до 40 знаков) не должно съедать экран: кегль ступенями по длине
   name.dataset.len = nameSize(p.displayName)
-  text.append(name, el('p', 'pf-handle', line.join(' · ')))
+  const handle = el('p', 'pf-handle', line.join(' · '))
+  if (p.deep) {
+    const deep = el('span', 'pf-deep', 'Sonar Deep')
+    deep.title = t.t('Подписка Sonar Deep')
+    handle.append(deep)
+  }
+  text.append(name, handle)
   // «Добавить в друзья»: друзья живут в приложении (входа на сайте нет) — ссылка открывает этот профиль в Sonar,
-  // там кнопка знает, друзья ли вы уже (SITE_PROFILE §3)
-  // ссылку `sonar://` понимает только Sonar на iPhone; на компьютере — подсказка, где найти человека в приложении
+  // там кнопка знает, друзья ли вы уже (SITE_PROFILE §3). Ссылку `sonar://` понимает только Sonar на iPhone; на компьютере
+  // кнопки нет — инструкция «где найти в приложении» на чужой странице читалась как мусор (Э5)
   const ios = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
   if (ios) {
     const add = el('a', 'pf-add', t.t('Добавить в друзья'))
     add.href = `sonar://user/${encodeURIComponent(p.username)}`
     add.title = t.t('Откроется Sonar на этом профиле')
     text.append(add)
-  } else {
-    text.append(el('p', 'pf-add-hint', t.t('В друзья — в Sonar: «Друзья» → найти @{name}').replace('{name}', p.username)))
   }
   box.append(avatar, text)
   return box
@@ -203,47 +210,108 @@ function last(t: T, lang: Lang, lp: LastPlayed, serverNow: number, page: string)
 
 // ——— разделы ———
 
-/** Главная цифра — сколько музыки; остальное одной строкой. Нули не пишем: серия в один день — не серия. */
-function figure(t: T, nf: Intl.NumberFormat, s: ProfileStats): HTMLElement {
-  const sec = el('section', 'pf-sec pf-figure')
-  const listen = listenParts(s.totalMs)
-  const rest: string[] = []
-  if (s.totalMs > 0) {
-    const unit =
-      listen.unit === 'h'
-        ? t.tn(listen.n, 'час музыки|часа музыки|часов музыки')
-        : t.tn(listen.n, 'минута музыки|минуты музыки|минут музыки')
-    const big = el('p', 'pf-figure__big')
-    big.append(el('span', 'pf-figure__n', nf.format(listen.n)), el('span', 'pf-figure__unit', unit))
-    sec.append(big)
+/** «Как слушает»: четыре равные цифры (без одной гигантской — она давила страницу) и ритм за 30 дней рядом.
+ *  Нули не пишем: серия в один день — не серия. */
+function listening(t: T, lang: Lang, nf: Intl.NumberFormat, s: ProfileStats | null, days: readonly number[] | null, serverNow: number): HTMLElement {
+  const sec = section(t.t('Как слушает'))
+  const body = el('div', 'pf-listen')
+  if (s) {
+    const listen = listenParts(s.totalMs)
+    const tiles: [number, string][] = [
+      [
+        s.totalMs > 0 ? listen.n : 0,
+        listen.unit === 'h'
+          ? t.tn(listen.n, 'час музыки|часа музыки|часов музыки')
+          : t.tn(listen.n, 'минута музыки|минуты музыки|минут музыки'),
+      ],
+      [s.plays, t.tn(s.plays, 'прослушивание|прослушивания|прослушиваний')],
+      [s.artists, t.tn(s.artists, 'исполнитель|исполнителя|исполнителей')],
+      [s.streakDays >= STREAK_MIN ? s.streakDays : 0, t.tn(s.streakDays, 'день подряд|дня подряд|дней подряд')],
+    ]
+    const dl = el('dl', 'pf-stats')
+    tiles.forEach(([n, label], j) => {
+      if (n <= 0) return
+      const tile = el('div', 'pf-stat')
+      tile.style.setProperty('--j', String(j))
+      // в разметке подпись первой (dt → dd), на экране число сверху — порядком в стилях
+      tile.append(el('dt', 'pf-stat__label', label), el('dd', 'pf-stat__n', nf.format(n)))
+      dl.append(tile)
+    })
+    if (dl.childElementCount) body.append(dl)
   }
-  const parts: [number, string][] = [
-    [s.plays, t.tn(s.plays, 'прослушивание|прослушивания|прослушиваний')],
-    [s.tracks, t.tn(s.tracks, 'трек|трека|треков')],
-    [s.artists, t.tn(s.artists, 'исполнитель|исполнителя|исполнителей')],
-    [s.streakDays >= STREAK_MIN ? s.streakDays : 0, t.tn(s.streakDays, 'день подряд|дня подряд|дней подряд')],
-  ]
-  for (const [n, label] of parts) if (n > 0) rest.push(`${nf.format(n)} ${label}`)
-  if (rest.length) {
-    // каждая пара «число — слово» переносится целиком, точка-разделитель — в стилях
-    const line = el('p', 'pf-figure__rest')
-    for (const part of rest) line.append(el('span', 'pf-figure__part', part))
-    sec.append(line)
-  }
+  if (days) body.append(rhythm(t, lang, days, serverNow))
+  sec.append(body)
   return sec
 }
 
-/** Исполнители — полоса обложек, первый крупнее; под именем — сколько раз и доля от первого. */
-function topArtists(t: T, artists: readonly TopArtist[]): HTMLElement {
+/** Ритм — полоса из 30 столбиков (минуты за день), сегодня справа и цветом акцента. Подписи дат — во всплывашке.
+ *  Сервер режет дни по UTC и по своим часам, поэтому и даты считаем от `now` сервера в UTC — иначе подпись съезжала бы
+ *  на день у посетителя в другом поясе. */
+function rhythm(t: T, lang: Lang, days: readonly number[], serverNow: number): HTMLElement {
+  const box = el('figure', 'pf-rhythm')
+  const sum = rhythmSummary(days)
+  const bars = el('div', 'pf-rhythm__bars')
+  bars.setAttribute('role', 'img')
+  const label = t.tn(sum.active, '{n} день из 30 с музыкой|{n} дня из 30 с музыкой|{n} дней из 30 с музыкой')
+  bars.setAttribute('aria-label', label)
+  const fmt = new Intl.DateTimeFormat(lang, { day: 'numeric', month: 'short', timeZone: 'UTC' })
+  const today = serverNow || Date.now()
+  days.forEach((m, j) => {
+    const bar = el('span', `pf-rhythm__bar${j === days.length - 1 ? ' is-today' : ''}${m === 0 ? ' is-empty' : ''}`)
+    // пустой день — ноль (останется полоска 2 px), иначе он был бы ростом с «одну минуту»
+    bar.style.setProperty('--h', String(m > 0 && sum.max ? Math.max(0.06, m / sum.max) : 0))
+    bar.style.setProperty('--j', String(j))
+    bar.title = `${fmt.format(new Date(today - (days.length - 1 - j) * 86_400_000))} · ${t.t('{n} мин', { n: m })}`
+    bars.append(bar)
+  })
+  const axis = el('div', 'pf-rhythm__axis')
+  axis.append(el('span', '', t.t('30 дней назад')), el('span', '', t.t('сегодня')))
+  const cap = el('figcaption', 'pf-rhythm__cap')
+  cap.append(el('span', 'pf-rhythm__active', label))
+  if (sum.avgMin) cap.append(el('span', 'pf-rhythm__avg', t.t('в среднем {n} мин в такой день', { n: sum.avgMin })))
+  box.append(cap, bars, axis)
+  return box
+}
+
+/** Топ недели — номер, обложка, название; справа сколько раз. Строка ведёт на страницу трека. */
+function topWeek(t: T, tracks: readonly RankedTrack[], page: string): HTMLElement {
+  const sec = section(t.t('Топ недели'))
+  const ol = el('ol', 'pf-top')
+  tracks.forEach((track, i) => {
+    const li = el('li', 'pf-top__item')
+    li.style.setProperty('--j', String(i))
+    const row = linkOrBox('pf-top__row', trackHref(track, page), t.t('Открыть страницу трека'))
+    const text = el('div', 'pf-track__text')
+    text.append(el('span', 'pf-track__title', track.title))
+    if (track.artist) text.append(el('span', 'pf-track__artist', track.artist))
+    row.append(el('span', 'pf-top__n', String(i + 1)), cover(track.coverUrl, track.title, 'pf-cover pf-cover--top'), text)
+    if (track.plays) row.append(el('span', 'pf-top__plays', t.tn(track.plays, '{n} раз|{n} раза|{n} раз')))
+    li.append(row)
+    ol.append(li)
+  })
+  sec.append(ol)
+  return sec
+}
+
+/** Исполнители — ровные плитки обложек (первая больше не раздувает ряд); под именем — сколько раз и доля от всей
+ *  музыки, полоска — относительно первого. */
+function topArtists(t: T, artists: readonly TopArtist[], totalPlays: number): HTMLElement {
   const sec = section(t.t('Чаще всего слушает'))
   const ol = el('ol', 'pf-artists')
+  // колонок не меньше пяти: два исполнителя не раздуваются на всю ширину, пять-шесть заполняют ряд без дыры справа
+  ol.style.setProperty('--n', String(Math.max(artists.length, 5)))
+  const shares = artistShares(artists, totalPlays)
   const max = Math.max(1, ...artists.map((a) => a.plays))
   artists.forEach((a, i) => {
-    const li = el('li', `pf-artist${i === 0 ? ' pf-artist--top' : ''}`)
+    const li = el('li', 'pf-artist')
     li.style.setProperty('--j', String(i))
     li.style.setProperty('--share', String(a.plays / max))
     li.append(cover(a.coverUrl, a.name, 'pf-cover pf-cover--sq'), el('span', 'pf-artist__name', a.name))
-    if (a.plays) li.append(el('span', 'pf-artist__plays', t.tn(a.plays, '{n} раз|{n} раза|{n} раз')))
+    if (a.plays) {
+      const times = t.tn(a.plays, '{n} раз|{n} раза|{n} раз')
+      const share = shares?.[i] ?? 0
+      li.append(el('span', 'pf-artist__plays', share > 0 ? `${times} · ${share} %` : times))
+    }
     li.append(el('span', 'pf-artist__bar'))
     ol.append(li)
   })
@@ -405,11 +473,19 @@ export function renderProfile(host: HTMLElement, lang: Lang, p: PublicProfile): 
   setLive(hero, lang, p)
 
   const blocks: HTMLElement[] = []
-  if (p.stats) blocks.push(figure(t, nf, p.stats))
-  if (p.topArtists.length) blocks.push(topArtists(t, p.topArtists))
+  if (p.stats || p.rhythm) blocks.push(listening(t, lang, nf, p.stats, p.rhythm, p.now))
+  // топ недели и Любимые — оба списки треков: на широком экране рядом («сейчас» и «навсегда»), а не два ряда во всю ширину
+  const week = p.topTracks.length ? topWeek(t, p.topTracks, page) : null
+  const loved = p.likes ? likes(t, p.likes, page) : null
+  if (week && loved) {
+    const pair = el('div', 'pf-pair')
+    pair.append(week, loved)
+    blocks.push(pair)
+  } else if (week) blocks.push(week)
+  if (p.topArtists.length) blocks.push(topArtists(t, p.topArtists, p.stats?.plays ?? 0))
   if (p.showcase.length) blocks.push(showcase(t, p.showcase))
   if (p.playlists) blocks.push(playlists(t, p.playlists, p.playlistCount))
-  if (p.likes) blocks.push(likes(t, p.likes, page))
+  if (loved && !week) blocks.push(loved)
   if (p.friends?.users.length) blocks.push(friendsSection(t, lang, p.friends))
   if (!hasContent(p)) {
     // скрытые разделы не перечисляем; «закрыт» — только когда скрыто всё, иначе человек просто ещё ничего не слушал

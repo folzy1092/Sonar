@@ -68,6 +68,7 @@ CORS — только сайт (`https://try-sonar.ru`, `https://www.try-sonar.r
 | PUT | `/me/background` | multipart `file` (картинка ≤ 5 МБ или видео ≤ 10 с, ≤ 15 МБ) → `{id, kind: "image"\|"video", url}` |
 | DELETE | `/me/background` | → `204` |
 | GET | `/public/users/{username}` (авт. необязательна — друг видит больше; сайт на том же адресе — CORS не нужен; гостю кэш 60 с, со входом — `private, no-store`) | → `PublicProfile` (ниже), нет или забанен — `404 not_found`; шапка — 2026-11-26 утром, разделы — 2026-11-26 (`sonar/public_profile.py`) |
+| GET | `/public/charts/pick` (без входа, кэш 60 с) | → `{track: PublicTrack}` — один трек из топа недели чартов Sonar (из первых 5, меняется раз в 10 мин) для страницы 404 сайта; чартов нет — `204` (2026-12-01, COMMUNITY Э5) |
 | GET | `/notifications?since=` | → `[{id, title, text, created_at, read}]` |
 | POST | `/notifications/read` | `{ids: [id]}` → `204` |
 
@@ -83,6 +84,9 @@ CORS — только сайт (`https://try-sonar.ru`, `https://www.try-sonar.r
  last_played: {track: PublicTrack, at} | null,                    // не играет — последний трек плеера; прячется с now_playing
  stats: {plays, total_ms, tracks, artists, streak_days} | null,   // null — ещё ничего не прослушано
  top_artists: [{name, avatar_url, cover_url, ref, plays}],         // до 6; cover_url — обложка его самого слушаемого трека
+ listening_rhythm: [минуты] | null,                                // 30 дней, старые первыми, сегодня (UTC) — последний; со stats (2026-12-01)
+ top_tracks: [PublicTrack без duration_ms + {plays}],              // топ за 7 дней, до 5; со stats, без импорта истории (2026-12-01)
+ deep: bool,                                                       // идёт ли подписка Sonar Deep — значок в шапке (2026-12-01)
  likes: {count, tracks: [PublicTrack]},                            // треков до 8, count — все
  playlists: [{id, name, track_count, duration_ms, covers}],        // свои плейлисты Sonar, до 12, обложек до 4
  playlist_count,

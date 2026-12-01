@@ -17,7 +17,9 @@
   display: grid;
   gap: clamp(20px, 4vw, 32px);
   align-items: end;
-  padding-block: clamp(20px, 5vw, 56px) clamp(4px, 1vw, 12px);
+  /* полоса шапки на всю ширину: высоты хватает, чтобы размытая обложка читалась фоном, а не пятном */
+  min-height: clamp(220px, 30vw, 340px);
+  padding-block: clamp(20px, 5vw, 56px) clamp(16px, 3vw, 28px);
 }
 @media (min-width: 900px) {
   .pf-hero--live { grid-template-columns: minmax(0, 1fr) minmax(300px, 380px); }
@@ -33,7 +35,18 @@
   margin-left: -50vw;
   overflow: hidden;
   pointer-events: none;
-  mask-image: linear-gradient(to bottom, #000 35%, transparent);
+  mask-image: linear-gradient(to bottom, #000 55%, transparent);
+}
+/* низ полосы — тонкая граница, чтобы шапка была полосой, а не облаком */
+.pf-hero::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  bottom: 0;
+  width: 100vw;
+  margin-left: -50vw;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, var(--border) 20%, var(--border) 80%, transparent);
 }
 .pf-hero__img {
   width: 100%;
@@ -77,7 +90,28 @@
 }
 .pf-name[data-len='mid'] { font-size: clamp(26px, 4.6vw, 48px); }
 .pf-name[data-len='long'] { font-size: clamp(22px, 3.4vw, 36px); line-height: 1.12; }
-.pf-handle { color: var(--text-2); font-size: clamp(14px, 1.6vw, 16px); overflow-wrap: anywhere; }
+.pf-handle {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  color: var(--text-2);
+  font-size: clamp(14px, 1.6vw, 16px);
+  overflow-wrap: anywhere;
+}
+/* значок подписки: тихий, контуром цвета акцента — не наклейка «PRO» */
+.pf-deep {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 9px;
+  border: 1px solid color-mix(in srgb, var(--pf-tint) 55%, transparent);
+  border-radius: var(--r-pill);
+  color: var(--pf-tint);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
 
 /* сейчас слушает / последнее */
 .pf-live {
@@ -194,35 +228,103 @@ a.pf-live:active { background: color-mix(in srgb, var(--surface-3) 86%, transpar
 .pf-cover__img.is-loaded { opacity: 1; }
 .pf-collage { display: grid; grid-template-columns: 1fr 1fr; }
 
-/* ——— главная цифра ——— */
-.pf-figure { display: grid; gap: 10px; }
-.pf-figure__big { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 18px; }
-.pf-figure__n {
+/* ——— как слушает: четыре цифры и ритм ——— */
+.pf-listen { display: grid; gap: clamp(20px, 3vw, 32px); }
+@media (min-width: 900px) {
+  .pf-listen:has(.pf-stats):has(.pf-rhythm) { grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); align-items: end; }
+}
+.pf-stats { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1px; margin: 0; overflow: hidden;
+  border: 1px solid var(--border); border-radius: var(--r-lg); background: var(--border); }
+.pf-stat {
+  display: grid;
+  gap: 2px;
+  padding: clamp(14px, 2vw, 20px);
+  background: var(--bg);
+  animation: pf-rise 480ms var(--ease) both;
+  animation-delay: calc(var(--i, 0) * 90ms + var(--j, 0) * 45ms);
+}
+/* нечётная последняя плитка — на всю ширину, без дыры в сетке */
+.pf-stat:last-child:nth-child(odd) { grid-column: 1 / -1; }
+.pf-stat__n {
+  margin: 0;
   font-family: var(--font-display);
-  font-size: clamp(72px, 17vw, 176px);
+  font-size: clamp(28px, 4vw, 40px);
   font-weight: 600;
-  line-height: 0.9;
-  letter-spacing: -0.04em;
+  line-height: 1;
+  letter-spacing: -0.02em;
   font-variant-numeric: tabular-nums;
 }
-.pf-figure__unit { color: var(--text-2); font-size: clamp(18px, 2.6vw, 28px); font-weight: 500; }
-.pf-figure__rest { display: flex; flex-wrap: wrap; gap: 2px 0; color: var(--text-2); font-size: clamp(15px, 1.7vw, 17px); }
-.pf-figure__part { white-space: nowrap; }
-.pf-figure__part:not(:last-child)::after { content: '·'; margin-inline: 0.5em; color: var(--text-3); }
+.pf-stat__label { order: 2; color: var(--text-2); font-size: 14px; }
+.pf-stat__n { order: 1; }
 
-/* ——— исполнители: полоса обложек, первый крупнее ——— */
+.pf-rhythm { margin: 0; display: grid; gap: 10px; min-width: 0; }
+.pf-rhythm__cap { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 16px; font-size: 14px; }
+.pf-rhythm__active { font-weight: 600; }
+.pf-rhythm__avg { color: var(--text-3); }
+.pf-rhythm__bars {
+  height: clamp(88px, 12vw, 128px);
+  display: grid;
+  grid-template-columns: repeat(30, minmax(0, 1fr));
+  align-items: end;
+  gap: clamp(2px, 0.5vw, 4px);
+}
+.pf-rhythm__bar {
+  height: calc(var(--h, 0) * 100%);
+  min-height: 2px;
+  border-radius: 3px 3px 1px 1px;
+  background: color-mix(in srgb, var(--pf-tint) 42%, var(--surface-3));
+  transform-origin: bottom;
+  animation: pf-bar 620ms var(--ease) both;
+  animation-delay: calc(var(--i, 0) * 90ms + var(--j, 0) * 14ms);
+}
+.pf-rhythm__bar.is-empty { background: var(--surface-2); }
+.pf-rhythm__bar.is-today { background: var(--pf-tint); }
+.pf-rhythm__axis { display: flex; justify-content: space-between; color: var(--text-3); font-size: 12px; }
+
+/* ——— топ недели: номер, обложка, название, сколько раз ——— */
+.pf-top { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; counter-reset: none; }
+.pf-top__item {
+  min-width: 0;
+  animation: pf-rise 420ms var(--ease) both;
+  animation-delay: calc(var(--i, 0) * 90ms + var(--j, 0) * 40ms);
+}
+.pf-top__row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin-inline: -8px;
+  padding: 8px;
+  border-radius: var(--r-md);
+  color: inherit;
+  text-decoration: none;
+  transition: background var(--t-fast) var(--ease);
+}
+a.pf-top__row:hover { background: var(--hover); }
+a.pf-top__row:active { background: var(--press); }
+.pf-top__n {
+  flex: none;
+  width: 2ch;
+  color: var(--text-3);
+  font-family: var(--font-display);
+  font-size: 20px;
+  font-weight: 600;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.pf-top__item:first-child .pf-top__n { color: var(--pf-tint); }
+.pf-cover--top { width: 52px; border-radius: var(--r-md); }
+.pf-top__plays { flex: none; color: var(--text-3); font-size: 14px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+
+/* ——— исполнители: ровные плитки, доля полоской ——— */
 .pf-tracks, .pf-artists, .pf-cards { list-style: none; margin: 0; padding: 0; }
-.pf-artists { display: flex; align-items: flex-end; gap: clamp(12px, 2vw, 20px); }
+.pf-artists { display: grid; grid-template-columns: repeat(var(--n, 5), minmax(0, 1fr)); gap: 24px clamp(12px, 2vw, 20px); }
 .pf-artist {
   min-width: 0;
-  flex: 1 1 0;
-  max-width: 200px;
   display: grid;
   gap: 2px;
   animation: pf-rise 480ms var(--ease) both;
   animation-delay: calc(var(--i, 0) * 90ms + var(--j, 0) * 45ms);
 }
-.pf-artist--top { flex-grow: 1.7; max-width: 320px; }
 .pf-artist > .pf-cover { margin-bottom: 8px; }
 .pf-artist__name, .pf-track__title, .pf-track__artist, .pf-card__title, .pf-card__meta {
   overflow: hidden;
@@ -230,8 +332,7 @@ a.pf-live:active { background: color-mix(in srgb, var(--surface-3) 86%, transpar
   text-overflow: ellipsis;
 }
 .pf-artist__name { font-weight: 600; }
-.pf-artist--top .pf-artist__name { font-size: 18px; }
-.pf-artist__plays { color: var(--text-3); font-size: 13px; }
+.pf-artist__plays { color: var(--text-3); font-size: 13px; font-variant-numeric: tabular-nums; }
 .pf-artist__bar {
   height: 2px;
   margin-top: 8px;
@@ -250,8 +351,10 @@ a.pf-live:active { background: color-mix(in srgb, var(--surface-3) 86%, transpar
   animation-delay: calc(var(--i, 0) * 90ms + var(--j, 0) * 45ms + 160ms);
 }
 @media (max-width: 760px) {
-  /* на телефоне полоса листается пальцем и уходит за край экрана */
+  /* на телефоне ряд листается пальцем и уходит за край экрана, плитки одного размера */
   .pf-artists {
+    display: flex;
+    gap: 14px;
     margin-inline: calc(var(--gutter) * -1);
     padding-inline: var(--gutter);
     overflow-x: auto;
@@ -260,8 +363,7 @@ a.pf-live:active { background: color-mix(in srgb, var(--surface-3) 86%, transpar
     scrollbar-width: none;
   }
   .pf-artists::-webkit-scrollbar { display: none; }
-  .pf-artist { flex: 0 0 124px; scroll-snap-align: start; }
-  .pf-artist--top { flex: 0 0 168px; }
+  .pf-artist { flex: 0 0 128px; scroll-snap-align: start; }
 }
 
 /* ——— витрина и плейлисты: сетка обложек с подписями ——— */
@@ -277,6 +379,15 @@ a.pf-live:active { background: color-mix(in srgb, var(--surface-3) 86%, transpar
 .pf-card > :first-child { margin-bottom: 8px; }
 .pf-card__title { font-weight: 600; }
 .pf-card__meta { color: var(--text-3); font-size: 14px; }
+
+/* ——— топ недели + Любимые рядом ——— */
+.pf-pair { display: grid; gap: clamp(36px, 6vw, 64px); min-width: 0; }
+.pf-pair > .pf-sec { animation: none; }
+@media (min-width: 900px) {
+  .pf-pair { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); column-gap: clamp(32px, 5vw, 64px); }
+  .pf-pair .pf-tracks { grid-template-columns: 1fr; }
+}
+.pf-pair { animation: pf-rise 560ms var(--ease) both; animation-delay: calc(var(--i, 0) * 90ms); }
 
 /* ——— Любимые ——— */
 .pf-tracks { display: grid; gap: 2px clamp(16px, 3vw, 32px); }
@@ -313,6 +424,9 @@ a.pf-track__row:active { background: var(--press); }
 @keyframes pf-rise {
   from { opacity: 0; transform: translateY(14px); }
 }
+@keyframes pf-bar {
+  from { transform: scaleY(0); }
+}
 @keyframes pf-grow {
   from { transform: scaleX(0); }
 }
@@ -321,7 +435,8 @@ a.pf-track__row:active { background: var(--press); }
   to { transform: scaleY(1); }
 }
 @media (prefers-reduced-motion: reduce) {
-  .pf-id, .pf-live, .pf-sec, .pf-artist, .pf-card, .pf-track, .pf-friend { animation-name: pf-fade; animation-delay: 0ms; }
+  .pf-id, .pf-live, .pf-sec, .pf-pair, .pf-artist, .pf-card, .pf-track, .pf-friend, .pf-stat, .pf-top__item { animation-name: pf-fade; animation-delay: 0ms; }
+  .pf-rhythm__bar { animation: none; }
   .pf-artist__bar::after { animation: none; }
   .pf-eq__bar { animation-name: pf-fade-eq; }
   .pf-live__fill { transition: none; }
@@ -377,9 +492,4 @@ a.pf-track__row:active { background: var(--press); }
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-.pf-add-hint {
-  margin: 10px 0 0;
-  color: var(--text-3);
-  font-size: 14px;
 }

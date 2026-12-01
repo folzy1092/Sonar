@@ -1,13 +1,17 @@
 import { describe, expect, it } from 'vitest'
 import {
   agoParts,
+  artistShares,
   formatDuration,
   hasContent,
   listenParts,
   liveKey,
   livePosition,
+  nickFromInput,
   profileCovers,
+  readPick,
   readProfile,
+  rhythmSummary,
   safeImage,
   trackHref,
 } from './profile'
@@ -25,6 +29,9 @@ const EMPTY = {
   playlistCount: 0,
   showcase: [],
   friends: null,
+  rhythm: null,
+  topTracks: [],
+  deep: false,
   private: [],
 }
 
@@ -179,5 +186,56 @@ describe('helpers', () => {
     expect(trackHref({ ...track, ref: '' }, '/t/')).toBeNull()
     // чужая обложка в ссылку не попадает, сама ссылка остаётся
     expect(decodeShare(trackHref({ ...track, coverUrl: 'https://evil.example/x.png' }, '/t/')!.split('#')[1])?.c).toBeUndefined()
+  })
+})
+
+describe('Э5: ритм, топ недели, Deep, 404', () => {
+  it('reads the rhythm only as 30 days with some music', () => {
+    const days = Array.from({ length: 30 }, (_, i) => (i === 29 ? 42.4 : i === 3 ? -5 : 0))
+    const r = readProfile(200, { username: 'mira', listening_rhythm: days, deep: true }, 'mira')
+    if (r.kind !== 'found') throw new Error('found')
+    expect(r.profile.rhythm?.length).toBe(30)
+    expect(r.profile.rhythm?.[29]).toBe(42)
+    expect(r.profile.rhythm?.[3]).toBe(0)
+    expect(r.profile.deep).toBe(true)
+    const none = readProfile(200, { username: 'mira', listening_rhythm: new Array(30).fill(0), deep: 'yes' }, 'mira')
+    if (none.kind !== 'found') throw new Error('found')
+    expect(none.profile.rhythm).toBeNull()
+    expect(none.profile.deep).toBe(false)
+    const short = readProfile(200, { username: 'mira', listening_rhythm: [5, 5] }, 'mira')
+    expect(short.kind === 'found' && short.profile.rhythm).toBeNull()
+  })
+
+  it('reads top tracks of the week, up to 5, and counts them as content', () => {
+    const tracks = Array.from({ length: 7 }, (_, i) => ({ ref: `sc:${i}`, title: `t${i}`, artist: 'a', plays: 7 - i, cover_url: 'http://x' }))
+    const r = readProfile(200, { username: 'mira', top_tracks: [...tracks, { title: '' }] }, 'mira')
+    if (r.kind !== 'found') throw new Error('found')
+    expect(r.profile.topTracks.map((t) => t.plays)).toEqual([7, 6, 5, 4, 3])
+    expect(r.profile.topTracks[0].coverUrl).toBeNull()
+    expect(hasContent(r.profile)).toBe(true)
+  })
+
+  it('sums up the rhythm and the artist shares', () => {
+    expect(rhythmSummary([0, 30, 0, 90])).toEqual({ active: 2, avgMin: 60, max: 90 })
+    expect(rhythmSummary([0, 0])).toEqual({ active: 0, avgMin: 0, max: 0 })
+    const a = (plays: number) => ({ name: 'x', plays, coverUrl: null })
+    expect(artistShares([a(3), a(1)], 400)).toEqual([1, 0])
+    expect(artistShares([a(61), a(44)], 412)).toEqual([15, 11])
+    expect(artistShares([a(3)], 0)).toBeNull()
+  })
+
+  it('reads the 404 chart pick only from a 200 with a track', () => {
+    expect(readPick(200, { track: { ref: 'sc:1', title: 'Зомби', artist: 'A', cover_url: 'https://c/z' } })?.title).toBe('Зомби')
+    expect(readPick(204, null)).toBeNull()
+    expect(readPick(200, { track: { title: '' } })).toBeNull()
+    expect(readPick(500, { track: { title: 'x' } })).toBeNull()
+  })
+
+  it('turns the nick search input into a profile nick', () => {
+    expect(nickFromInput(' @Mira ')).toBe('mira')
+    expect(nickFromInput('https://try-sonar.ru/@nika.k?x=1')).toBe('nika.k')
+    expect(nickFromInput('mi')).toBeNull()
+    expect(nickFromInput('<script>')).toBeNull()
+    expect(nickFromInput('')).toBeNull()
   })
 })

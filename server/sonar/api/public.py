@@ -9,7 +9,7 @@ import json
 
 from fastapi import APIRouter, Request, Response
 
-from .. import friends, lyrics, public_lyrics, public_profile, sessions
+from .. import charts, friends, lyrics, public_lyrics, public_profile, sessions
 from ..db import now_ms
 from .deps import Limiter, bearer, client_ip
 from .errors import ApiError
@@ -64,6 +64,18 @@ async def public_user(username: str, request: Request, response: Response):
     # гостевой ответ из кэша прокси не должен достаться вошедшему (другу — урезанный, заблокированному — вместо 404)
     response.headers["Vary"] = "Authorization"
     return public_profile.build(request.app.state.con, r, now_ms(), who)
+
+
+@router.get("/public/charts/pick")
+async def chart_pick(request: Request, response: Response):
+    """Один трек из чартов Sonar для страницы 404 сайта («Пока ищешь — послушай это», COMMUNITY Э5): из топа недели,
+    со сменой раз в несколько минут. Чарты считаются только по открытой статистике — раскрывать нечего. Нет — 204."""
+    week = [t for t in charts.cached(request.app.state.con)["week"] if t.get("title")]
+    if not week:
+        return Response(status_code=204)
+    response.headers["Cache-Control"] = f"public, max-age={CACHE_S}"
+    pick = week[(now_ms() // (10 * 60_000)) % min(len(week), 5)]
+    return {"track": {k: pick.get(k) for k in ("ref", "title", "artist", "cover_url", "duration_ms")}}
 
 
 def _finder(request: Request) -> public_lyrics.PublicLyrics:
