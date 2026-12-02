@@ -7,8 +7,10 @@
 """
 from __future__ import annotations
 
+import re
 import sqlite3
 from dataclasses import dataclass
+from datetime import UTC, datetime
 
 from ..config import Settings
 from ..db import kv_get, kv_set, tx
@@ -22,7 +24,7 @@ class Pref:
     key: str
     label: str
     default: str
-    kind: str          # toggle | text | textarea | url
+    kind: str          # toggle | text | textarea | url | contact
     hint: str = ""
     attr: str | None = None   # поле Settings, которое переопределяет
 
@@ -50,9 +52,24 @@ SECTIONS: list[tuple[str, list[Pref]]] = [
         Pref("download_url_ios", "Скачать для iPhone",
              "https://try-sonar.ru/downloads/release/Sonar.ipa", "url", "", "download_url_ios"),
     ]),
+    ("Юр-данные сайта", [
+        Pref("legal_seller", "Продавец", "", "text",
+             "Имя или название — в «Условиях подписки». Пусто — сайт пишет, что продавец появится вместе с оплатой."),
+        Pref("legal_country", "Страна продавца", "", "text", "Например: Латвия."),
+        Pref("legal_reg_id", "Рег. номер продавца", "", "text", "Номер регистрации или налоговый, если есть. Пусто — не показывается."),
+        # Контакт по умолчанию — менять вместе с `DEFAULT_CONTACT` в site/src/lib/legal-live.ts.
+        Pref("legal_contact", "Контакт для обращений и претензий", "@SonarMusicApp", "contact",
+             "Почта, @ник в Telegram или ссылка https:// — в разделе «Связь» всех документов."),
+        Pref("legal_refund_contact", "Куда писать о возврате", "", "contact",
+             "Пусто — тот же контакт, что выше. Почта, @ник или https://."),
+    ]),
 ]
 ALL = {p.key: p for _, ps in SECTIONS for p in ps}
-MAX_LEN = {"text": 200, "url": 300, "textarea": 1000}
+MAX_LEN = {"text": 200, "url": 300, "textarea": 1000, "contact": 200}
+# Контакт на сайте становится ссылкой — пускаем только то, из чего ссылка однозначна.
+# Те же правила — в site/src/lib/legal-live.ts (`TG_RE`, `MAIL_RE`, `HTTPS_RE`), менять в обоих.
+CONTACT_RE = re.compile(r"@[A-Za-z0-9_]{5,32}|[^@\s\ufeff<>\"']+@[^@\s\ufeff<>\"']+\.[A-Za-z]{2,}|https://[^\s\ufeff<>\"']+")
+LEGAL_UPDATED_KEY = "setting:legal_updated"   # дата (ISO) последней правки юр-данных — сайт двигает «Редакция от»
 
 
 class PrefError(Exception):
@@ -84,6 +101,10 @@ def parse(form: dict[str, str]) -> dict[str, str]:
             raise PrefError(k, "not_https")
         if p.kind == "url" and not v:
             v = p.default
+        if p.kind == "contact" and not v:
+            v = p.default
+        if p.kind == "contact" and v and not CONTACT_RE.fullmatch(v):
+            raise PrefError(k, "bad_contact")
         out[k] = v
     return out
 
@@ -94,6 +115,8 @@ def save(con: sqlite3.Connection, new: dict[str, str]) -> list[str]:
     with tx(con):
         for k in changed:
             kv_set(con, "setting:" + k, new[k])
+        if any(k.startswith("legal_") for k in changed):
+            kv_set(con, LEGAL_UPDATED_KEY, datetime.now(UTC).date().isoformat())
     return changed
 
 
@@ -114,4 +137,13 @@ def public_config(con: sqlite3.Connection) -> dict:
             "maintenance": {"on": v["maintenance"] == "1", "text": v["maintenance_text"]},
             "services": {"yandex": v["yandex_enabled"] == "1"},
             "links": {"site": v["site_url"], "channel": v["channel"], "windows": v["download_url"],
-                      "ios": v["download_url_ios"]}}
+                      "ios": v["download_url_ios"]},
+            "legal": legal(v, kv_get(con, LEGAL_UPDATED_KEY) or "")}
+
+
+def legal(v: dict[str, str], updated: str) -> dict[str, str]:
+    """Продавец и контакты для юр-страниц сайта: пустое поле — сайт оставляет свой текст по умолчанию.
+    `updated` — день последней правки этих полей (пусто — не правились); сайт берёт его, если он новее своей даты."""
+    contact = v["legal_contact"] or ALL["legal_contact"].default   # старая база могла сохранить пустое
+    return {"seller": v["legal_seller"], "country": v["legal_country"], "reg_id": v["legal_reg_id"],
+            "contact": contact, "refund_contact": v["legal_refund_contact"] or contact, "updated": updated}

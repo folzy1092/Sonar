@@ -13,6 +13,16 @@ interface Props {
 
 const { lang, doc } = Astro.props
 const { t } = useT(lang)
+const hasLive = doc.sections.some((s) => s.blocks.some((b) => typeof b !== 'string' && 'live' in b))
+const liveStrings = {
+  seller: t('Продавец: {name}'),
+  country: t('Страна: {country}'),
+  regId: t('Рег. номер: {id}'),
+  claims: t('Контакт для претензий: {contact}'),
+  contact: t('Вопросы, просьбы и жалобы — {contact}.'),
+  refund: t('Чтобы запросить возврат, напиши: {contact}.'),
+  date: t('Редакция от {date}'),
+}
 ---
 
 <div class="wrap legal">
@@ -48,6 +58,10 @@ const { t } = useT(lang)
             {s.blocks.map((b) =>
               typeof b === 'string' ? (
                 <RichText lang={lang} text={t(b)} />
+              ) : 'live' in b ? (
+                <div class="legal__live" data-legal-live={b.live}>
+                  <RichText lang={lang} text={t(b.text)} />
+                </div>
               ) : (
                 <ul class="legal__list">
                   {b.list.map((item) => (
@@ -65,6 +79,7 @@ const { t } = useT(lang)
   </div>
 
   <DocNav lang={lang} current={doc.id} />
+  {hasLive && <script type="application/json" data-legal-strings set:html={JSON.stringify(liveStrings)} />}
 </div>
 
 <style>
@@ -129,6 +144,12 @@ const { t } = useT(lang)
     transition: opacity var(--t) var(--ease);
   }
   .legal__h:hover .legal__anchor { opacity: 1; }
+  .legal__live { display: grid; gap: 12px; }
+  /* Данные с сервера проявляются, а не выпрыгивают; только прозрачность — годится и при «меньше движения». */
+  .legal__live.is-live { animation: legal-live-in var(--t) var(--ease); }
+  @keyframes legal-live-in {
+    from { opacity: 0; }
+  }
   .legal__list { list-style: none; display: grid; gap: 10px; }
   .legal__list li { position: relative; padding-left: 22px; }
   .legal__list li::before {
@@ -148,7 +169,10 @@ const { t } = useT(lang)
 </style>
 
 <script>
+  import { initLegalLive } from '../../scripts/legal'
   import { initToc } from '../../scripts/toc'
   const nav = document.querySelector<HTMLElement>('[data-toc]')
   if (nav) initToc(nav)
+  const legal = document.querySelector<HTMLElement>('.legal')
+  if (legal) void initLegalLive(legal)
 </script>

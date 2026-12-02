@@ -40,7 +40,7 @@ function dataKeys(): string[] {
     d.title,
     d.lead,
     d.description,
-    ...d.sections.flatMap((s) => [s.title, ...s.blocks.flatMap((b) => (typeof b === 'string' ? [b] : b.list))]),
+    ...d.sections.flatMap((s) => [s.title, ...s.blocks.flatMap((b) => (typeof b === 'string' ? [b] : 'list' in b ? b.list : [b.text]))]),
   ])
   return [
     ...FAQ.flatMap((g) => [g.title, ...g.items.flatMap((i) => [i.q, ...i.a])]),
