@@ -464,6 +464,25 @@ CREATE TABLE status_daily (                     -- свёртка по дням,
 Объёмы: `plays` ≈ 100 строк × 10 пользователей × 365 дней ≈ 365 тыс. строк ≈ 40 МБ в год.
 Старше 2 лет можно сворачивать в помесячные агрегаты — пока не нужно.
 
+## Медиатека iPhone (клиент, 2026-12-03, `ios/Sonar/Core/Storage/LibraryDB.swift`)
+
+`Application Support/Sonar/library.sqlite` — те же имена таблиц и столбцов, что выше, без `user_id` и `rev` (на телефоне
+один пользователь, ревизии ведёт журнал синка). Схема — `PRAGMA user_version = 1`, WAL. Пишется снимком в одной транзакции.
+
+```sql
+CREATE TABLE likes (ref TEXT PRIMARY KEY, kind TEXT NOT NULL DEFAULT 'track', added_at INTEGER,
+                    pos INTEGER NOT NULL);           -- pos — свой порядок Любимых
+CREATE TABLE tracks (ref TEXT PRIMARY KEY, title TEXT NOT NULL, artist TEXT NOT NULL, duration_ms INTEGER NOT NULL,
+                     cover_url TEXT, json TEXT NOT NULL);  -- json — Track целиком (Codable)
+CREATE TABLE track_prefs (ref TEXT PRIMARY KEY, speed REAL, sound_json TEXT, source TEXT);
+                                                     -- sound_json — TrackSound, source — «Играть из»
+CREATE TABLE dislikes (ref TEXT PRIMARY KEY, added_at INTEGER);
+```
+
+Переезд: при запуске `library.json` (если есть и читается) пишется в базу и переименовывается в `library.json.migrated`;
+битый JSON не трогаем. JSON, оставленный откатом на старую сборку, при следующем обновлении переезжает снова.
+База не открылась — `LibraryStore` живёт на JSON, как раньше.
+
 ## releases — проверенные версии (бот, BOT.md §2.6г, 2026-11-17)
 
 | Поле | Тип | Что |

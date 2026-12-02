@@ -1,10 +1,11 @@
 import Foundation
 import Observation
 
-/// Медиатека на устройстве, пока нет базы и сервера: Любимые (новые сверху, порядок можно менять),
+/// Медиатека на устройстве: Любимые (новые сверху, порядок можно менять),
 /// 👎 «Не интересно» (`wave_dislikes`: трек не попадёт в подборки, волну и «Авто похожие») и
-/// звук трека «Для этого трека» (`track_prefs.sound_json`, `TrackSound`). JSON в Application Support; когда появится SQLite по DB.md — переедут
-/// туда с теми же полями.
+/// звук трека «Для этого трека» (`track_prefs.sound_json`, `TrackSound`). Хранится в SQLite по DB.md (`LibraryDB`,
+/// `library.sqlite` рядом с прежним файлом); старый `library.json` при первом запуске переезжает в базу и остаётся
+/// копией `library.json.migrated`. Базу не открыть — работаем по-старому, на JSON.
 @MainActor
 @Observable
 final class LibraryStore {
@@ -22,6 +23,7 @@ final class LibraryStore {
     /// меняет; лайкнутые до появления поля даты не имеют (условие «добавлен за N дней» их не берёт).
     private(set) var likedAt: [String: Int] = [:]
 
+    /// Прежний формат (`library.json`) — читается для переезда и как запасной путь без SQLite.
     private struct Snapshot: Codable {
         var liked: [Track]
         /// Старый файл: только «Запомнить скорость» — переносится в `sounds` (скорость, тон сохраняется).
@@ -32,26 +34,60 @@ final class LibraryStore {
         /// Нет в старом файле — пусто.
         var disliked: [String]?
         var likedAt: [String: Int]?
+
+        var rows: LibraryDB.Rows {
+            var sounds = (speeds ?? [:]).compactMapValues { TrackSound(rate: Double($0)) }
+            for (ref, sound) in self.sounds ?? [:] { sounds[ref] = sound }
+            return LibraryDB.Rows(liked: liked, likedAt: likedAt ?? [:], sounds: sounds,
+                                  sources: sources ?? [:], disliked: disliked ?? [])
+        }
     }
 
     @ObservationIgnored private let file: URL
+    @ObservationIgnored private let db: LibraryDB?
     /// Часы — тесты подставляют свои.
     @ObservationIgnored var now: () -> Int = { Int(Date().timeIntervalSince1970 * 1000) }
 
+    /// `file` — прежний `library.json`; база — `library.sqlite` в той же папке.
     init(file: URL? = nil) {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? URL(fileURLWithPath: NSTemporaryDirectory())
-        self.file = file ?? base.appendingPathComponent("Sonar/library.json")
-        if let data = try? Data(contentsOf: self.file), let snapshot = try? JSONDecoder().decode(Snapshot.self, from: data) {
-            liked = snapshot.liked
-            likedRefs = Set(snapshot.liked.map(\.ref))
-            var sounds = (snapshot.speeds ?? [:]).compactMapValues { TrackSound(rate: Double($0)).normalized() }
-            for (ref, sound) in snapshot.sounds ?? [:] { sounds[ref] = sound.normalized() }
-            self.sounds = sounds
-            sources = (snapshot.sources ?? [:]).compactMapValues { TrackSourcePlan.pin($0) }
-            disliked = Set(snapshot.disliked ?? [])
-            likedAt = (snapshot.likedAt ?? [:]).filter { likedRefs.contains($0.key) }
+        let file = file ?? base.appendingPathComponent("Sonar/library.json")
+        self.file = file
+        db = LibraryDB(url: Self.databaseURL(for: file))
+        let legacy = (try? Data(contentsOf: file)).flatMap { try? JSONDecoder().decode(Snapshot.self, from: $0) }
+        guard let db else {
+            if let legacy { apply(legacy.rows) }
+            return
         }
+        if let legacy, db.save(legacy.rows) {
+            Self.retire(file)
+        }
+        apply(db.load())
+    }
+
+    static func databaseURL(for file: URL) -> URL {
+        file.deletingPathExtension().appendingPathExtension("sqlite")
+    }
+
+    static func migratedURL(for file: URL) -> URL {
+        file.appendingPathExtension("migrated")
+    }
+
+    /// JSON переехал в базу — убрать с дороги, но оставить копию (откат на старую сборку, разбор жалоб).
+    private static func retire(_ file: URL) {
+        let backup = migratedURL(for: file)
+        try? FileManager.default.removeItem(at: backup)
+        try? FileManager.default.moveItem(at: file, to: backup)
+    }
+
+    private func apply(_ rows: LibraryDB.Rows) {
+        liked = rows.liked
+        likedRefs = Set(rows.liked.map(\.ref))
+        sounds = rows.sounds.compactMapValues { $0.normalized() }
+        sources = rows.sources.compactMapValues { TrackSourcePlan.pin($0) }
+        disliked = Set(rows.disliked)
+        likedAt = rows.likedAt.filter { likedRefs.contains($0.key) }
     }
 
     func isLiked(_ track: Track) -> Bool {
@@ -136,12 +172,22 @@ final class LibraryStore {
     }
 
     private func save() {
-        let snapshot = Snapshot(liked: liked, speeds: nil, sounds: sounds, sources: sources.mapValues(\.rawValue),
-                                disliked: disliked.sorted(), likedAt: likedAt)
+        let rows = LibraryDB.Rows(liked: liked, likedAt: likedAt, sounds: sounds, sources: sources.mapValues(\.rawValue),
+                                  disliked: disliked.sorted())
+        if let db {
+            db.save(rows)
+        } else {
+            saveJSON(rows)
+        }
+        onChange?()
+    }
+
+    private func saveJSON(_ rows: LibraryDB.Rows) {
+        let snapshot = Snapshot(liked: rows.liked, speeds: nil, sounds: rows.sounds, sources: rows.sources,
+                                disliked: rows.disliked, likedAt: rows.likedAt)
         guard let data = try? JSONEncoder().encode(snapshot) else { return }
         try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
         try? data.write(to: file, options: .atomic)
-        onChange?()
     }
 
     // MARK: - Синк (`Core/Sync/StoreAdapters.swift`)
