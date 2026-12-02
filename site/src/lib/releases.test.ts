@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest'
-import { compareVersions, latestEntry, megabytes, parseUpdateManifest, windowsVersionFromTag, type ChangelogEntry } from './releases'
+import { compareVersions, latestEntry, megabytes, parseIosManifest, parseUpdateManifest, windowsVersionFromTag, type ChangelogEntry } from './releases'
 
 const entry = (version: string, platform: 'windows' | 'ios'): ChangelogEntry => ({
   version,
@@ -59,5 +59,21 @@ describe('parseUpdateManifest', () => {
     expect(parseUpdateManifest({ version: 12 })).toBeNull()
     expect(parseUpdateManifest({ version: 'v1; drop' })).toBeNull()
     expect(parseUpdateManifest({ version: '1.2' })).toBeNull()
+  })
+})
+
+describe('parseIosManifest', () => {
+  test('версия и сборка из ответа сервера', () => {
+    expect(parseIosManifest({ enabled: true, build: 412, version: '0.4.1', notes: ' x ' })).toEqual({ version: '0.4.1', build: 412, notes: 'x' })
+    expect(parseIosManifest({ build: 412, version: '0.4.1', notes: 7 })?.notes).toBe('')
+  })
+
+  test('выключено, 404 и мусор — null', () => {
+    expect(parseIosManifest({ enabled: false, build: 412, version: '0.4.1' })).toBeNull()
+    expect(parseIosManifest({ error: { code: 'not_found' } })).toBeNull()
+    expect(parseIosManifest({ build: '412', version: '0.4.1' })).toBeNull()
+    expect(parseIosManifest({ build: 0, version: '0.4.1' })).toBeNull()
+    expect(parseIosManifest({ build: 3, version: '<b>' })).toBeNull()
+    expect(parseIosManifest(null)).toBeNull()
   })
 })

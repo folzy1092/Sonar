@@ -2,16 +2,18 @@ import Foundation
 
 /// Ссылки установки на устройстве — маршрут «Semi Local», как в IPA Hub / Feather (порт ShadowInstallLinks):
 /// IPA лежит на `http://127.0.0.1:PORT/sonar.ipa` (без DNS и без TLS на устройстве), а `itms-services`
-/// требует https-манифест с доверенным сертификатом — его собирает из параметров запроса
-/// `api.palera.in/genPlist`. Safari открывает страницу `/install`, она передаёт ссылку в iOS.
+/// требует https-манифест с доверенным сертификатом. Манифест по параметрам запроса собирает свой сервер
+/// (`GET /api/updates/manifest.plist`, API.md §8), он лёг — `api.palera.in/genPlist` (тот же запрос), и последним —
+/// статичный plist из репо. Safari открывает страницу `/install`, она передаёт ссылку в iOS.
 /// Маршрут через `*.backloop.dev` не переносим: его сертификат отозван 2026-07-31.
 /// Только Foundation — покрыт тестами.
 enum InstallLinks {
     static let loopback = "127.0.0.1"
-    /// Пока своего сервера нет. С сервером манифест переедет на `GET /updates/manifest.plist?ipa=…`
-    /// (SPEC §4.6) — достаточно поменять эту константу и `externalManifestURL`.
+    /// Свой манифест (2026-12-02): сервер принимает `fetchurl` только с 127.0.0.1 или своих `/downloads/`.
+    static let serverManifestBase = "\(UpdateFeed.server)/api/updates/manifest.plist"
+    /// Чужой сервис с тем же запросом — когда свой сервер недоступен.
     static let externalManifestBase = "https://api.palera.in/genPlist"
-    /// Запасной манифест, когда api.palera.in лежит (2026-11-19 — Cloudflare 521): статичные plist в репо
+    /// Последний запасной манифест (palera лежала 2026-11-19 — Cloudflare 521): статичные plist в репо
     /// `updates/ios-install/<порт>.plist`, отдаёт raw.githubusercontent.com (https, доверенный сертификат).
     /// Статичный — значит, порт постоянный и bundle id только наш.
     static let fixedPorts: [UInt16] = [47231, 47232, 47233]
@@ -35,7 +37,7 @@ enum InstallLinks {
         URL(string: "http://\(loopback):\(port)\(pagePath)")!
     }
 
-    /// palera.in вставляет значения в plist без XML-экранирования — в названии оставляем только то,
+    /// palera.in вставляет значения в plist без XML-экранирования (свой сервер экранирует, но запрос у них общий) — в названии оставляем только то,
     /// что экранировать не нужно.
     static func plainTitle(_ title: String) -> String {
         let allowed = Set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 .-_()")
@@ -43,13 +45,14 @@ enum InstallLinks {
         return cleaned.isEmpty ? "Sonar" : cleaned
     }
 
+    /// Те же символы, что `BUNDLE_RE` в server/sonar/api/updates.py (без `_`): иначе свой сервер ответит 400.
     static func isPlainToken(_ value: String) -> Bool {
-        let allowed = Set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.-_")
+        let allowed = Set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.-")
         return !value.isEmpty && value.allSatisfy { allowed.contains($0) }
     }
 
-    /// `https://api.palera.in/genPlist?bundleid=…&name=…&version=…&fetchurl=…`
-    static func externalManifestURL(bundleId: String, bundleVersion: String, title: String, payload: URL) -> URL? {
+    /// `<база>?bundleid=…&name=…&version=…&fetchurl=…` — один запрос и для своего сервера, и для palera.
+    static func manifestURL(base: String, bundleId: String, bundleVersion: String, title: String, payload: URL) -> URL? {
         guard isPlainToken(bundleId), isPlainToken(bundleVersion) else { return nil }
         let query = [
             ("bundleid", bundleId),
@@ -57,7 +60,32 @@ enum InstallLinks {
             ("version", bundleVersion),
             ("fetchurl", payload.absoluteString),
         ].map { "\($0.0)=\(encode($0.1))" }.joined(separator: "&")
-        return URL(string: externalManifestBase + "?" + query)
+        return URL(string: base + "?" + query)
+    }
+
+    static func serverManifestURL(bundleId: String, bundleVersion: String, title: String, payload: URL) -> URL? {
+        manifestURL(base: serverManifestBase, bundleId: bundleId, bundleVersion: bundleVersion, title: title, payload: payload)
+    }
+
+    static func externalManifestURL(bundleId: String, bundleVersion: String, title: String, payload: URL) -> URL? {
+        manifestURL(base: externalManifestBase, bundleId: bundleId, bundleVersion: bundleVersion, title: title, payload: payload)
+    }
+
+    /// Запасные манифесты по порядку, когда свой сервер не ответил: palera, потом plist из репо (если порт постоянный).
+    static func reserveManifests(bundleId: String, bundleVersion: String, title: String, port: UInt16) -> [Reserve] {
+        let payload = payloadURL(port: port)
+        return [
+            externalManifestURL(bundleId: bundleId, bundleVersion: bundleVersion, title: title, payload: payload)
+                .map { Reserve(kind: .external, manifest: $0, timeout: 5) },
+            fallbackManifestURL(bundleId: bundleId, port: port).map { Reserve(kind: .repo, manifest: $0, timeout: 8) },
+        ].compactMap { $0 }
+    }
+
+    struct Reserve: Equatable {
+        enum Kind: Equatable { case external, repo }
+        let kind: Kind
+        let manifest: URL
+        let timeout: TimeInterval
     }
 
     /// Манифест из репо для этого порта; nil — порт не постоянный или bundle id не наш.
@@ -72,9 +100,8 @@ enum InstallLinks {
         return URL(string: "itms-services://?action=download-manifest&url=" + encoded)
     }
 
-    /// Почему манифест api.palera.in не годится (коротко, для строки диагностики); nil — это plist для
-    /// нашей IPA.
-    static func externalManifestProblem(data: Data?, statusCode: Int?, error: Error?, payload: URL) -> String? {
+    /// Почему манифест не годится (коротко, для строки диагностики); nil — это plist для нашей IPA.
+    static func manifestProblem(data: Data?, statusCode: Int?, error: Error?, payload: URL) -> String? {
         if let error {
             switch (error as? URLError)?.code {
             case .timedOut?: return "нет ответа"

@@ -2,8 +2,8 @@
 
 - `GET /api/updates/windows/<канал>.json` — формат `tauri-plugin-updater`. Канал из пути, а заголовок
   `X-Sonar-Channel` его перекрывает: адрес в `tauri.conf.json` один, канал выбирают в настройках.
-- **Релиз** — только то, что владелец выпустил в админке («Сборки»), и только с нашего сайта. **Бета** — сборки CI прямо с
-  GitHub (`latest.json` Windows, `ios-update.json`), и только логинам из `SONAR_BETA_USERS` (по умолчанию `folzy`) по
+- **Релиз** — только то, что владелец выпустил в админке («Сборки»), и только с нашего сайта. **Бета** — сборки CI: у Windows
+  лента `latest.json` прямо с GitHub или объявленная через `/ci`, у iPhone — только через `/ci`; и только логинам из `SONAR_BETA_USERS` (по умолчанию `folzy`) по
   `Authorization: Bearer`; всем остальным запрос беты отвечает как релиз.
 - `GET /api/updates/ios/<канал>.json` — формат прежнего `updates/ios-update.json`.
 - `GET /api/updates/manifest.plist` — манифест `itms-services` с теми же параметрами, что у `api.palera.in/genPlist`.
@@ -91,18 +91,19 @@ def _channel(request: Request, path_channel: str) -> str:
     return "release" if chan == "beta" and not _beta_ok(request) else chan
 
 
-def _feed_ok(platform: str, data) -> bool:
+def _feed_ok(data) -> bool:
     if not isinstance(data, dict):
         return False
-    if platform == "windows":
-        win = (data.get("platforms") or {}).get("windows-x86_64")
-        return isinstance(data.get("version"), str) and isinstance(win, dict) and bool(win.get("url")) and bool(win.get("signature"))
-    return isinstance(data.get("build"), int) and isinstance(data.get("ipa_url"), str)
+    win = (data.get("platforms") or {}).get("windows-x86_64")
+    return isinstance(data.get("version"), str) and isinstance(win, dict) and bool(win.get("url")) and bool(win.get("signature"))
 
 
 async def _github_feed(request: Request, platform: str) -> dict | None:
-    """Бета с GitHub: `latest.json` Windows и `ios-update.json` как есть (CI публикует их сам), кэш на 5 минут.
+    """Бета с GitHub: `latest.json` Windows как есть (CI публикует его сам), кэш на 5 минут. У iPhone ленты нет — None.
     GitHub не ответил или ответ не тот — None (дальше пробуем сборки из админки)."""
+    url = builds.BETA_FEEDS.get(platform)
+    if url is None:
+        return None
     st = request.app.state
     cache = getattr(st, "beta_cache", None)
     if cache is None:
@@ -111,11 +112,11 @@ async def _github_feed(request: Request, platform: str) -> dict | None:
     if hit and time.monotonic() - hit[0] < BETA_CACHE_S:
         return hit[1]
     try:
-        data = await st.github.json_file(builds.BETA_FEEDS[platform])
+        data = await st.github.json_file(url)
     except BuildError as err:
         log.warning("бета %s: GitHub не отдал %s", platform, err.code)
         return hit[1] if hit else None            # старый ответ лучше, чем «обновлений нет»
-    if not _feed_ok(platform, data):
+    if not _feed_ok(data):
         log.warning("бета %s: на GitHub не тот формат", platform)
         return hit[1] if hit else None
     cache[platform] = (time.monotonic(), data)
@@ -195,14 +196,12 @@ def _iso(ms: int) -> str:
     return datetime.fromtimestamp(ms / 1000, UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
 
 
-def _feed_newer(platform: str, feed: dict, b: Build | None) -> bool:
-    """Бета: лента GitHub новее сборки на сервере? (CI объявляет сборки и сюда — `POST /updates/ci`.)"""
+def _feed_newer(feed: dict, b: Build | None) -> bool:
+    """Бета: лента Windows с GitHub новее сборки на сервере? (CI объявляет сборки и сюда — `POST /updates/ci`.)"""
     if b is None:
         return True
-    if platform == "windows":
-        nums = lambda v: tuple(int(n) for n in re.findall(r"\d+", v or "")[:3])  # noqa: E731
-        return nums(feed.get("version")) > nums(b.version)
-    return int(feed.get("build") or 0) > int(b.build or 0)
+    nums = lambda v: tuple(int(n) for n in re.findall(r"\d+", v or "")[:3])  # noqa: E731
+    return nums(feed.get("version")) > nums(b.version)
 
 
 async def _beta_feed(request: Request, platform: str, chan: str) -> dict | None:
@@ -212,7 +211,7 @@ async def _beta_feed(request: Request, platform: str, chan: str) -> dict | None:
     if feed is None:
         return None
     b = builds.current(request.app.state.con, platform, chan, _viewer_id(request))
-    return feed if _feed_newer(platform, feed, b) else None
+    return feed if _feed_newer(feed, b) else None
 
 
 @router.get("/windows/{channel}.json")

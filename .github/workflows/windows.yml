@@ -2,12 +2,12 @@ name: Windows
 
 # Ветка dev — только проверка, тесты и сборка (артефакт), без релиза.
 # Сборка ПК-клиента (Tauri 2) → установщик NSIS. КАЖДЫЙ пуш в main с изменениями windows/ публикует
-# релиз `windows-v<версия>` (помечен Latest) — в Releases всегда самая свежая сборка, постоянная ссылка:
-#   https://github.com/folzy1092/Sonar/releases/latest/download/Sonar-setup.exe
+# релиз-кандидат `windows-v<версия>` (НЕ Latest): пользователям его выпускает владелец в админке «Сборки», клиенты
+# и сайт берут обновления только с сервера (`/api/updates/windows/<канал>.json`); GitHub — запасной источник файла.
 # Версия: если `version` из tauri.conf.json ещё не выпущена — она (заметки из updates/changelog.json);
 # иначе автоматически <major>.<minor>.<patch + номер запуска> (заметки — сообщения коммитов с прошлого
-# релиза). С ключом подписи в секретах обновляем ещё latest.json в релизе `windows-latest`: его читает
-# автообновление клиентов (tauri-plugin-updater), так что установленный Sonar сам подтянет сборку.
+# релиза). С ключом подписи в секретах обновляем ещё latest.json в релизе `windows-latest`: из него сервер
+# собирает бету (только SONAR_BETA_USERS), клиенты GitHub напрямую не спрашивают.
 # Крупная версия с описанием = поднять `version` в tauri.conf.json, Cargo.toml, package.json и
 # добавить запись в updates/changelog.json.
 on:
@@ -128,7 +128,7 @@ jobs:
           V='${{ steps.ver.outputs.version }}'
           NSIS=src-tauri/target/release/bundle/nsis
           EXE=$(ls "$NSIS"/*"_${V}_"*-setup.exe | head -1)
-          # постоянное имя: .../releases/latest/download/Sonar-setup.exe всегда отдаёт свежую сборку
+          # постоянное имя: его ищет сервер в релизе (`builds.FILES`), им же лежит копия в `windows-latest`
           cp "$EXE" Sonar-setup.exe
           ASSETS=("$EXE" Sonar-setup.exe)
           if [ -n "$TAURI_SIGNING_PRIVATE_KEY" ]; then
@@ -146,11 +146,14 @@ jobs:
           # релиз-кандидат: пользователям его выпускает владелец в админке («Сборки»), Latest на GitHub больше не ставим
           gh release create "$TAG" "${ASSETS[@]}" --target "$GITHUB_SHA" \
             --title "Sonar $V для Windows" --notes-file notes.md --latest=false
+          # постоянные адреса последней сборки (Latest на GitHub не ставим, `releases/latest/…` устарел бы):
+          # .../releases/download/windows-latest/Sonar-setup.exe — запасная ссылка сервера (`builds.FALLBACK`), пока
+          # в админке ничего не выпущено; .../windows-latest/latest.json — бета-лента для владельца (`builds.BETA_FEEDS`)
+          gh release view windows-latest > /dev/null 2>&1 || \
+            gh release create windows-latest --title "Последняя сборка Windows" --latest=false \
+              --notes "Служебный релиз: последний установщик и latest.json для беты Sonar. Пользователям сборки выпускает сервер."
+          gh release upload windows-latest Sonar-setup.exe --clobber
           if [ -n "$TAURI_SIGNING_PRIVATE_KEY" ]; then
-            # постоянный адрес для автообновления: .../releases/download/windows-latest/latest.json
-            gh release view windows-latest > /dev/null 2>&1 || \
-              gh release create windows-latest --title "Автообновление Windows" --latest=false \
-                --notes "Служебный релиз: latest.json для автообновления Sonar. Установщик — в последнем релизе windows-v*."
             gh release upload windows-latest latest.json --clobber
           fi
 

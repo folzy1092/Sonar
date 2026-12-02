@@ -322,8 +322,6 @@ def test_admin_builds_needs_login(client):
 
 LATEST = {"version": "0.2.272", "notes": "CI", "pub_date": "2026-11-26T05:00:00Z",
           "platforms": {"windows-x86_64": {"signature": "sig", "url": "https://github.com/x/y/releases/download/windows-v0.2.272/Sonar.exe"}}}
-IOS_FEED = {"enabled": True, "build": 761, "version": "0.2.1", "minimum_build": 0, "title": "t", "notes": "n",
-            "ipa_url": "https://github.com/x/y/releases/download/ios-build-761/Sonar.ipa", "url": "https://x"}
 
 
 def test_owner_gets_github_beta_and_everyone_else_gets_the_release(client, con, tmp_path, gh):
@@ -338,10 +336,11 @@ def test_owner_gets_github_beta_and_everyone_else_gets_the_release(client, con, 
     assert client.get("/api/updates/windows/release.json", headers={"X-Sonar-Channel": "beta"}).json()["version"] == "0.1.10"
 
 
-def test_beta_ios_feed_from_github(client, con, gh):
-    gh.feeds[builds.BETA_FEEDS["ios"]] = IOS_FEED
-    assert client.get("/api/updates/ios/beta.json", headers=beta_headers(con)).json() == IOS_FEED
-    assert client.get("/api/updates/ios/beta.json").status_code == 404           # чужому бета не светится: релиза нет
+def test_beta_ios_has_no_github_feed(client, con, gh):
+    # у iPhone ленты на GitHub нет (2026-12-02): бета — только то, что CI объявил через `/ci` или владелец в админке
+    assert "ios" not in builds.BETA_FEEDS
+    assert client.get("/api/updates/ios/beta.json", headers=beta_headers(con)).status_code == 404
+    assert client.get("/api/updates/ios/beta.json").status_code == 404           # чужому тоже: релиза нет
 
 
 def test_banned_owner_session_is_not_beta(client, con, gh):
@@ -378,7 +377,7 @@ def test_beta_falls_back_to_admin_build_when_github_is_silent_or_odd(client, con
 
 
 def test_github_feed_hosts_are_whitelisted():
-    assert builds.allowed(builds.BETA_FEEDS["windows"]) and builds.allowed(builds.BETA_FEEDS["ios"])
+    assert builds.allowed(builds.BETA_FEEDS["windows"])
     assert not builds.allowed("https://raw.githubusercontent.com.evil.example/x.json")
     assert not builds.allowed("http://raw.githubusercontent.com/x.json")
 

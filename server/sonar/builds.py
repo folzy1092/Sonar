@@ -29,7 +29,7 @@ API = f"https://api.github.com/repos/{REPO}"
 CHANNELS = ("release", "beta")
 FILES = {"windows": "Sonar-setup.exe", "ios": "Sonar.ipa"}
 # Пока ничего не выпущено из админки — постоянные адреса последней сборки на GitHub.
-FALLBACK = {"windows": f"https://github.com/{REPO}/releases/latest/download/Sonar-setup.exe",
+FALLBACK = {"windows": f"https://github.com/{REPO}/releases/download/windows-latest/Sonar-setup.exe",
             "ios": f"https://github.com/{REPO}/releases/download/ios-latest/Sonar.ipa"}
 TAG_RE = re.compile(r"^(?:windows-v\d+\.\d+\.\d+[0-9A-Za-z.+-]{0,32}|ios-build-\d{1,9})$")
 IOS_TITLE = re.compile(r"^Sonar (\S{1,32}) \((\d{1,9})\)")
@@ -45,10 +45,10 @@ TIMEOUT_S = 300
 DOWNLOAD_HOSTS = {"github.com", "api.github.com", "objects.githubusercontent.com",
                   "release-assets.githubusercontent.com", "raw.githubusercontent.com"}
 TOKEN_HOSTS = {"github.com", "api.github.com", "raw.githubusercontent.com"}
-FEED_MAX_BYTES = 256 * 1024     # latest.json и ios-update.json — десятки строк, больше — это не они
-# Бета-канал — сборки CI прямо с GitHub (только для владельца, `api/updates.py`): последний релиз Windows и объявление iOS.
-BETA_FEEDS = {"windows": f"https://github.com/{REPO}/releases/download/windows-latest/latest.json",
-              "ios": f"https://raw.githubusercontent.com/{REPO}/main/updates/ios-update.json"}
+FEED_MAX_BYTES = 256 * 1024     # latest.json — десятки строк, больше — это не он
+# Бета-канал Windows — лента CI прямо с GitHub (только для владельца, `api/updates.py`). У iPhone ленты нет: CI объявляет
+# сборку через `POST /api/updates/ci` (с 2026-12-02 `updates/ios-update.json` не обновляется).
+BETA_FEEDS = {"windows": f"https://github.com/{REPO}/releases/download/windows-latest/latest.json"}
 
 
 class BuildError(Exception):
@@ -171,7 +171,7 @@ class GitHub:
             raise BuildError("github") from err
 
     async def json_file(self, url: str, limit: int = FEED_MAX_BYTES):
-        """Маленький JSON с GitHub (latest.json Windows, ios-update.json). Редиректы — вручную: каждый адрес проходит
+        """Маленький JSON с GitHub (latest.json Windows). Редиректы — вручную: каждый адрес проходит
         проверку хоста, токен уходит только самому GitHub. Не вышло — BuildError."""
         try:
             async with self._session() as s:

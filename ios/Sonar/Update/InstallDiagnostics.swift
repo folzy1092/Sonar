@@ -32,8 +32,10 @@ struct InstallDiagnostics: Equatable, Sendable {
     var opener: Opener = .safariPage
     /// Ответ UIApplication.open; nil — ещё не ответил.
     var openResult: Bool?
-    /// Свой GET манифеста с api.palera.in — до того, как его запросит iOS.
-    var externalManifest: Check = .pending
+    /// Свой GET манифеста с сервера Sonar — до того, как его запросит iOS.
+    var serverManifest: Check = .pending
+    /// Тот же запрос к api.palera.in — когда свой сервер не ответил; nil — не понадобился.
+    var externalManifest: Check?
     /// Запасной манифест из репо (raw.githubusercontent.com); nil — не понадобился.
     var fallbackManifest: Check?
     var server = InstallActivity()
@@ -41,7 +43,8 @@ struct InstallDiagnostics: Equatable, Sendable {
     var promptSeen = false
 
     var line: String {
-        var parts = ["HTTP 127.0.0.1", "манифест palera \(Self.mark(externalManifest))"]
+        var parts = ["HTTP 127.0.0.1", "манифест \(Self.mark(serverManifest))"]
+        if let externalManifest { parts.append("palera \(Self.mark(externalManifest))") }
         if let fallbackManifest { parts.append("репо \(Self.mark(fallbackManifest))") }
         switch opener {
         case .safariPage: parts.append("Safari \(server.pageRequested ? "✓" : "—")")
@@ -72,8 +75,8 @@ struct InstallDiagnostics: Equatable, Sendable {
             return "iOS отказалась открыть ссылку itms-services."
         }
         // без манифеста iOS нечего показать: если что-то и закрыло приложение — это было не окно установки
-        if case let .failed(error) = externalManifest, fallbackManifest != .ok {
-            return "Не удалось получить манифест с api.palera.in (\(error)): без него iOS не покажет окно. Проверь интернет и VPN."
+        if case let .failed(error) = serverManifest, externalManifest != .ok, fallbackManifest != .ok {
+            return "Не удалось получить манифест установки (\(error)): без него iOS не покажет окно. Проверь интернет и VPN."
         }
         if promptSeen {
             return "Окно установки было, но iOS не начала загрузку. Если нажал «Отмена» — нажми «Показать окно установки»."
@@ -81,7 +84,7 @@ struct InstallDiagnostics: Equatable, Sendable {
         if opener == .safariPage, !server.pageRequested {
             return "Safari не открыл страницу установки на 127.0.0.1. «Показать окно установки» откроет окно напрямую."
         }
-        return "Ссылка установки открыта, но iOS не показала окно. Обычно iOS не смогла скачать манифест с api.palera.in: проверь VPN и DNS-фильтры."
+        return "Ссылка установки открыта, но iOS не показала окно. Обычно iOS не смогла скачать манифест установки: проверь VPN и DNS-фильтры."
     }
 
     private static func mark(_ check: Check) -> String {

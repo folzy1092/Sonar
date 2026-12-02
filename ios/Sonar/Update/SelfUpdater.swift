@@ -36,8 +36,8 @@ enum SelfUpdateStage: Equatable, Sendable {
 /// `itms-services` с локального сервера. iOS заменяет приложение; контейнер с данными остаётся, потому что
 /// bundle id и команда те же. Порт ShadowSelfUpdater на async/await.
 ///
-/// Установка — как «Semi Local» в IPA Hub (Feather): IPA на http://127.0.0.1, манифест — с
-/// api.palera.in, страница в Safari передаёт ссылку iOS. Что видела установка — в `diagnostics`.
+/// Установка — как «Semi Local» в IPA Hub (Feather): IPA на http://127.0.0.1, манифест — со своего
+/// сервера (запасные — api.palera.in и plist из репо), страница в Safari передаёт ссылку iOS. Что видела установка — в `diagnostics`.
 /// Один запуск на всё приложение: уход с экрана его не останавливает.
 @MainActor
 @Observable
@@ -236,7 +236,8 @@ final class SelfUpdater {
         diagnostics?.server = InstallActivity()
         diagnostics?.openResult = nil
         diagnostics?.promptSeen = false
-        diagnostics?.externalManifest = .pending
+        diagnostics?.serverManifest = .pending
+        diagnostics?.externalManifest = nil
         diagnostics?.fallbackManifest = nil
 
         server.onActivity = { [weak self, weak server] activity in
@@ -289,35 +290,48 @@ final class SelfUpdater {
     private func serverReady(port: UInt16, run: Int) async {
         let payload = InstallLinks.payloadURL(port: port)
         guard let item = installItem,
-              let manifest = InstallLinks.externalManifestURL(bundleId: item.bundleId, bundleVersion: item.bundleVersion,
-                                                               title: item.title, payload: payload),
+              let manifest = InstallLinks.serverManifestURL(bundleId: item.bundleId, bundleVersion: item.bundleVersion,
+                                                             title: item.title, payload: payload),
               let link = InstallLinks.itmsURL(manifest: manifest) else {
-            diagnostics?.externalManifest = .failed("bundle id")
+            diagnostics?.serverManifest = .failed("bundle id")
             fail(SelfUpdateError.installLink)
             return
         }
         installLink = link
         installPageURL = InstallLinks.pageURL(port: port)
         server?.setPageTarget(link)
-        // iOS сама возьмёт манифест с api.palera.in; спрашиваем первыми — тогда мёртвый сервис или VPN
-        // видны как причина
-        let problem = await Self.manifestProblem(manifest, payload: payload, timeout: 5)
-        guard runId == run else { return }
-        diagnostics?.externalManifest = problem.map { .failed($0) } ?? .ok
-        // palera лежит (так было 2026-11-19, Cloudflare 521) — запасной манифест из репо под постоянный порт
-        if problem != nil, let fallback = InstallLinks.fallbackManifestURL(bundleId: item.bundleId, port: port),
-           let fallbackLink = InstallLinks.itmsURL(manifest: fallback) {
-            diagnostics?.fallbackManifest = .pending
-            let fallbackProblem = await Self.manifestProblem(fallback, payload: payload, timeout: 8)
-            guard runId == run else { return }
-            diagnostics?.fallbackManifest = fallbackProblem.map { .failed($0) } ?? .ok
-            if fallbackProblem == nil {
-                installLink = fallbackLink
-                server?.setPageTarget(fallbackLink)
+        // iOS сама возьмёт манифест по ссылке; спрашиваем первыми — тогда лёгший сервер или VPN видны как причина
+        guard let serverOK = await manifestWorks(manifest, payload: payload, timeout: 5, run: run,
+                                                 record: { self.diagnostics?.serverManifest = $0 }) else { return }
+        if !serverOK {
+            // свой сервер не ответил — тот же запрос к palera, потом статичный plist из репо под постоянный порт
+            let reserves = InstallLinks.reserveManifests(bundleId: item.bundleId, bundleVersion: item.bundleVersion,
+                                                         title: item.title, port: port)
+            for reserve in reserves {
+                guard let reserveLink = InstallLinks.itmsURL(manifest: reserve.manifest) else { continue }
+                let field: WritableKeyPath<InstallDiagnostics, InstallDiagnostics.Check?> =
+                    reserve.kind == .external ? \.externalManifest : \.fallbackManifest
+                guard let ok = await manifestWorks(reserve.manifest, payload: payload, timeout: reserve.timeout, run: run,
+                                                   record: { self.diagnostics?[keyPath: field] = $0 }) else { return }
+                if ok {
+                    installLink = reserveLink
+                    server?.setPageTarget(reserveLink)
+                    break
+                }
             }
         }
         // без манифеста всё равно показываем ссылку: iOS может его получить, а причина будет в подсказке
         present(run: run)
+    }
+
+    /// Проверяет манифест и пишет итог в диагностику: true — годен, false — нет, nil — запуск уже не текущий.
+    private func manifestWorks(_ manifest: URL, payload: URL, timeout: TimeInterval, run: Int,
+                               record: (InstallDiagnostics.Check) -> Void) async -> Bool? {
+        record(.pending)
+        let problem = await Self.manifestProblem(manifest, payload: payload, timeout: timeout)
+        guard runId == run else { return nil }
+        record(problem.map { .failed($0) } ?? .ok)
+        return problem == nil
     }
 
     /// Свой GET манифеста: nil — это plist для нашей IPA, иначе коротко, что не так.
@@ -326,10 +340,10 @@ final class SelfUpdater {
         request.setValue("Sonar", forHTTPHeaderField: "User-Agent")
         do {
             let (data, response) = try await URLSession.shared.data(for: request)
-            return InstallLinks.externalManifestProblem(data: data, statusCode: (response as? HTTPURLResponse)?.statusCode,
-                                                        error: nil, payload: payload)
+            return InstallLinks.manifestProblem(data: data, statusCode: (response as? HTTPURLResponse)?.statusCode,
+                                                error: nil, payload: payload)
         } catch {
-            return InstallLinks.externalManifestProblem(data: nil, statusCode: nil, error: error, payload: payload)
+            return InstallLinks.manifestProblem(data: nil, statusCode: nil, error: error, payload: payload)
         }
     }
 

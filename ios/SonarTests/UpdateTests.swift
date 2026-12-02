@@ -1,7 +1,7 @@
 import XCTest
 @testable import Sonar
 
-/// Манифест `ios-update.json`, `changelog.json`, релизы GitHub — без сети, на фикстурах.
+/// Ответ сервера обновлений (формат прежнего `ios-update.json`) и `changelog.json` — без сети, на фикстурах.
 final class UpdateManifestTests: XCTestCase {
     private func json(_ text: String) -> Data { Data(text.utf8) }
 
@@ -108,24 +108,6 @@ final class UpdateManifestTests: XCTestCase {
         XCTAssertEqual(ChangelogEntry.changes(installedBuild: 10, announcedBuild: 13, entries: entries).map(\.build), [13, 12, 11])
         XCTAssertEqual(ChangelogEntry.changes(installedBuild: nil, announcedBuild: 13, entries: entries).map(\.build), [13])
         XCTAssertEqual(ChangelogEntry.changes(installedBuild: 0, announcedBuild: 40, entries: entries).count, 20, "не больше 20")
-    }
-
-    func testReleasesFallbackPicksNewestIPhoneBuild() throws {
-        let release = try XCTUnwrap(UpdateRelease.parseReleases(json(#"""
-        [
-          {"tag_name": "windows-v0.1.40", "name": "Sonar 0.1.40 для Windows", "html_url": "https://github.com/x/1", "assets": []},
-          {"tag_name": "ios-latest", "name": "Sonar для iPhone — последняя сборка", "html_url": "https://github.com/x/2", "assets": []},
-          {"tag_name": "ios-build-41", "name": "Sonar 0.1.0 (41) для iPhone", "html_url": "https://github.com/x/41",
-           "assets": [{"name": "Sonar.ipa", "browser_download_url": "https://github.com/x/41/Sonar.ipa"}]},
-          {"tag_name": "ios-build-40", "name": "Sonar 0.1.0 (40) для iPhone", "html_url": "https://github.com/x/40", "assets": []},
-          {"tag_name": "ios-build-99", "draft": true, "name": "черновик", "html_url": "https://github.com/x/99", "assets": []}
-        ]
-        """#)))
-        XCTAssertEqual(release.build, 41)
-        XCTAssertEqual(release.version, "0.1.0")
-        XCTAssertEqual(release.downloadURL?.absoluteString, "https://github.com/x/41/Sonar.ipa")
-        XCTAssertEqual(release.label, "0.1.0 (41)")
-        XCTAssertNil(UpdateFeed.buildNumber(fromTag: "ios-latest"))
     }
 
     func testCountsText() {
@@ -272,16 +254,32 @@ final class SelfUpdateCoreTests: XCTestCase {
         let payload = InstallLinks.payloadURL(port: 8123)
         XCTAssertEqual(payload.absoluteString, "http://127.0.0.1:8123/sonar.ipa")
         XCTAssertEqual(InstallLinks.pageURL(port: 8123).absoluteString, "http://127.0.0.1:8123/install")
-        let manifest = try XCTUnwrap(InstallLinks.externalManifestURL(bundleId: "com.folzy.sonar", bundleVersion: "42", title: "Sonar 0.1.0", payload: payload))
-        XCTAssertEqual(manifest.absoluteString,
-                       "https://api.palera.in/genPlist?bundleid=com.folzy.sonar&name=Sonar%200.1.0&version=42&fetchurl=http%3A%2F%2F127.0.0.1%3A8123%2Fsonar.ipa")
-        XCTAssertNil(InstallLinks.externalManifestURL(bundleId: "com.folzy.<x>", bundleVersion: "42", title: "", payload: payload))
+        let query = "bundleid=com.folzy.sonar&name=Sonar%200.1.0&version=42&fetchurl=http%3A%2F%2F127.0.0.1%3A8123%2Fsonar.ipa"
+        let manifest = try XCTUnwrap(InstallLinks.serverManifestURL(bundleId: "com.folzy.sonar", bundleVersion: "42", title: "Sonar 0.1.0", payload: payload))
+        XCTAssertEqual(manifest.absoluteString, "https://try-sonar.ru/api/updates/manifest.plist?" + query)
+        XCTAssertEqual(InstallLinks.externalManifestURL(bundleId: "com.folzy.sonar", bundleVersion: "42", title: "Sonar 0.1.0", payload: payload)?.absoluteString,
+                       "https://api.palera.in/genPlist?" + query)
+        XCTAssertNil(InstallLinks.serverManifestURL(bundleId: "com.folzy.<x>", bundleVersion: "42", title: "", payload: payload))
         XCTAssertNil(InstallLinks.externalManifestURL(bundleId: "com.folzy.sonar", bundleVersion: "", title: "", payload: payload))
         let itms = try XCTUnwrap(InstallLinks.itmsURL(manifest: manifest))
-        XCTAssertTrue(itms.absoluteString.hasPrefix("itms-services://?action=download-manifest&url=https%3A%2F%2Fapi.palera.in%2FgenPlist%3Fbundleid%3D"))
+        XCTAssertTrue(itms.absoluteString.hasPrefix("itms-services://?action=download-manifest&url=https%3A%2F%2Ftry-sonar.ru%2Fapi%2Fupdates%2Fmanifest.plist%3Fbundleid%3D"))
         let page = InstallLinks.installPage(itms: itms)
         XCTAssertTrue(page.contains("href=\"itms-services://?action=download-manifest&amp;url="))
         XCTAssertTrue(page.contains("window.location=\"itms-services://?action=download-manifest&url="))
+    }
+
+    /// Свой сервер не ответил — сначала palera, потом репо; на непостоянном порту репо нет.
+    func testReserveManifestsOrder() {
+        let fixed = InstallLinks.reserveManifests(bundleId: "com.folzy.sonar", bundleVersion: "981", title: "Sonar", port: 47231)
+        XCTAssertEqual(fixed.map(\.kind), [.external, .repo])
+        XCTAssertTrue(fixed[0].manifest.absoluteString.hasPrefix(InstallLinks.externalManifestBase + "?"))
+        XCTAssertEqual(fixed[1].manifest, InstallLinks.fallbackManifestURL(bundleId: "com.folzy.sonar", port: 47231))
+        XCTAssertLessThan(fixed[0].timeout, fixed[1].timeout)
+        let random = InstallLinks.reserveManifests(bundleId: "com.folzy.sonar", bundleVersion: "981", title: "Sonar", port: 50000)
+        XCTAssertEqual(random.map(\.kind), [.external])
+        // `_` сервер не примет (BUNDLE_RE) — и palera тоже не спрашиваем: ссылки нет вовсе
+        XCTAssertNil(InstallLinks.serverManifestURL(bundleId: "com.folzy_sonar", bundleVersion: "981", title: "Sonar",
+                                                    payload: InstallLinks.payloadURL(port: 47231)))
     }
 
     /// Запасной манифест из репо — только для постоянных портов и нашего bundle id.
@@ -292,11 +290,12 @@ final class SelfUpdateCoreTests: XCTestCase {
         XCTAssertNil(InstallLinks.fallbackManifestURL(bundleId: "com.other.sonar", port: 47231))
         var diagnostics = InstallDiagnostics()
         diagnostics.server.isReady = true
+        diagnostics.serverManifest = .failed("HTTP 502")
         diagnostics.externalManifest = .failed("HTTP 521")
-        XCTAssertTrue(diagnostics.cause.contains("api.palera.in"))
+        XCTAssertTrue(diagnostics.cause.hasPrefix("Не удалось получить манифест установки (HTTP 502)"))
         diagnostics.fallbackManifest = .ok
-        XCTAssertFalse(diagnostics.cause.contains("api.palera.in"))
-        XCTAssertTrue(diagnostics.line.contains("репо ✓"))
+        XCTAssertFalse(diagnostics.cause.hasPrefix("Не удалось получить манифест"))
+        XCTAssertTrue(diagnostics.line.contains("манифест ✗ HTTP 502 · palera ✗ HTTP 521 · репо ✓"))
     }
 
     /// Лист «выйди на рабочий стол» — только когда iOS уже забирает IPA, не поверх окна «Открыть в iTunes?».
@@ -308,15 +307,15 @@ final class SelfUpdateCoreTests: XCTestCase {
         XCTAssertNotNil(HomeScreenHint.text(for: .installing))
     }
 
-    func testExternalManifestProblem() {
+    func testManifestProblem() {
         let payload = InstallLinks.payloadURL(port: 1)
-        XCTAssertEqual(InstallLinks.externalManifestProblem(data: nil, statusCode: nil, error: URLError(.timedOut), payload: payload), "нет ответа")
-        XCTAssertEqual(InstallLinks.externalManifestProblem(data: nil, statusCode: nil, error: URLError(.cannotFindHost), payload: payload), "DNS")
-        XCTAssertEqual(InstallLinks.externalManifestProblem(data: nil, statusCode: nil, error: URLError(.serverCertificateUntrusted), payload: payload), "TLS")
-        XCTAssertEqual(InstallLinks.externalManifestProblem(data: nil, statusCode: 503, error: nil, payload: payload), "HTTP 503")
-        XCTAssertEqual(InstallLinks.externalManifestProblem(data: Data("<html>".utf8), statusCode: 200, error: nil, payload: payload), "неверный ответ")
+        XCTAssertEqual(InstallLinks.manifestProblem(data: nil, statusCode: nil, error: URLError(.timedOut), payload: payload), "нет ответа")
+        XCTAssertEqual(InstallLinks.manifestProblem(data: nil, statusCode: nil, error: URLError(.cannotFindHost), payload: payload), "DNS")
+        XCTAssertEqual(InstallLinks.manifestProblem(data: nil, statusCode: nil, error: URLError(.serverCertificateUntrusted), payload: payload), "TLS")
+        XCTAssertEqual(InstallLinks.manifestProblem(data: nil, statusCode: 503, error: nil, payload: payload), "HTTP 503")
+        XCTAssertEqual(InstallLinks.manifestProblem(data: Data("<html>".utf8), statusCode: 200, error: nil, payload: payload), "неверный ответ")
         let good = Data("<plist><string>software-package</string><string>\(payload.absoluteString)</string></plist>".utf8)
-        XCTAssertNil(InstallLinks.externalManifestProblem(data: good, statusCode: 200, error: nil, payload: payload))
+        XCTAssertNil(InstallLinks.manifestProblem(data: good, statusCode: 200, error: nil, payload: payload))
     }
 
     func testRange() {
@@ -338,8 +337,8 @@ final class SelfUpdateCoreTests: XCTestCase {
         diagnostics.server.isReady = true
         diagnostics.server.listener = "работает"
         XCTAssertTrue(diagnostics.cause.hasPrefix("Safari не открыл страницу установки"))
-        diagnostics.externalManifest = .failed("DNS")
-        XCTAssertTrue(diagnostics.cause.hasPrefix("Не удалось получить манифест с api.palera.in (DNS)"))
+        diagnostics.serverManifest = .failed("DNS")
+        XCTAssertTrue(diagnostics.cause.hasPrefix("Не удалось получить манифест установки (DNS)"))
         diagnostics.opener = .openURL
         diagnostics.openResult = false
         XCTAssertTrue(diagnostics.cause.hasPrefix("iOS отказалась открыть ссылку itms-services."))
@@ -348,12 +347,12 @@ final class SelfUpdateCoreTests: XCTestCase {
 
         var seen = InstallDiagnostics()
         seen.server.isReady = true
-        seen.externalManifest = .ok
+        seen.serverManifest = .ok
         seen.promptSeen = true
         XCTAssertTrue(seen.cause.hasPrefix("Окно установки было"))
         seen.promptSeen = false
         seen.server.pageRequested = true
         XCTAssertTrue(seen.cause.hasPrefix("Ссылка установки открыта, но iOS не показала окно."))
-        XCTAssertEqual(seen.line, "HTTP 127.0.0.1 · манифест palera ✓ · Safari ✓ · сервер запуск · подкл. 0 · ipa —")
+        XCTAssertEqual(seen.line, "HTTP 127.0.0.1 · манифест ✓ · Safari ✓ · сервер запуск · подкл. 0 · ipa —")
     }
 }
