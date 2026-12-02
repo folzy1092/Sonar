@@ -5,6 +5,7 @@
 pub mod display;
 pub mod genius;
 pub mod lrclib;
+pub mod lyricsfile;
 pub mod netease;
 pub mod rules;
 mod search;

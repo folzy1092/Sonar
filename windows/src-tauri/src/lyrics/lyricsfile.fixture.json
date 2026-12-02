@@ -1,0 +1,24 @@
+{
+  "cases": [
+    {
+      "name": "слова, кавычки, пауза, строка без слов",
+      "lyricsfile": "version: '1.0'\nmetadata:\n  title: 'Blinding Lights: test'\n  artist: The Weeknd\n  duration_ms: 200000\nlines:\n- text: Yeah\n  start_ms: 13120\n  end_ms: 14551\n  words:\n  - text: Yeah\n    start_ms: 13159\n- text: I've been tryna call\n  start_ms: 27170\n  end_ms: 28268\n  words:\n  - text: 'I''ve '\n    start_ms: 27209\n  - text: 'been '\n    start_ms: 27598\n  - text: \"tryna \"\n    start_ms: 27889\n  - text: call\n    start_ms: 28200\n- text: (Hey, hey)\n  start_ms: 29000\n  end_ms: 29900\n  words: []\n- text: Без слов\n  start_ms: 61500\n  end_ms: 62000\n",
+      "lrc": "[00:13.159]<00:13.159>Yeah<00:14.551>\n[00:14.551]\n[00:27.209]<00:27.209>I've <00:27.598>been <00:27.889>tryna <00:28.200>call<00:28.268>\n[00:29.000](Hey, hey)\n[00:29.900]\n[01:01.500]Без слов"
+    },
+    {
+      "name": "нет ни одного слова — нет пословного",
+      "lyricsfile": "version: '1.0'\nlines:\n- text: a\n  start_ms: 1000\n  end_ms: 2000\n",
+      "lrc": null
+    },
+    {
+      "name": "перенос строки в значении — не наш формат",
+      "lyricsfile": "lines:\n- text: a very\n    long line\n  start_ms: 1000\n  words:\n  - text: a\n    start_ms: 1000\n",
+      "lrc": null
+    },
+    {
+      "name": "пусто",
+      "lyricsfile": "",
+      "lrc": null
+    }
+  ]
+}
