@@ -101,3 +101,122 @@ def test_build_notice_gives_owner_promote_button(ctx):
     asyncio.run(P.build_notice(ctx, b))
     chat, screen = ctx.shower.shown[-1]
     assert chat == OWNER and cbs(screen) == ["bld:prom:7"]
+
+
+def press(uid, data, answers=None):
+    async def answer(text=None, **_k):
+        if answers is not None:
+            answers.append(text)
+    return SimpleNamespace(from_user=SimpleNamespace(id=uid), data=data, message=None, answer=answer)
+
+
+@pytest.fixture
+def sent(monkeypatch):
+    calls = []
+    monkeypatch.setattr(P, "broadcast", lambda ctx, html, ids: calls.append((html, ids)) or 7)
+    P._pending.clear()
+    P._sent.clear()
+    return calls
+
+
+def draft():
+    return P._pending[OWNER][0]
+
+
+def test_broadcast_command_owner_only_with_preview(ctx, con, sent):
+    add_users(con, 4)
+    asyncio.run(P.cmd_broadcast(*cmd(STRANGER, "привет"), ctx))
+    assert ctx.shower.shown == [] and P._pending == {}
+    asyncio.run(P.cmd_broadcast(*cmd(OWNER, "  новая <b>сборка</b>  "), ctx))
+    screen = ctx.shower.shown[-1][1]
+    n = draft()
+    assert "Получателей: 3" in screen.html                   # #3 забанен
+    assert "&lt;b&gt;сборка" in screen.html and cbs(screen) == [f"bc:go:{n}", f"bc:no:{n}"]
+    assert all(len(cb.encode()) <= 64 for cb in cbs(screen))
+    assert sent == []                                        # до кнопки ничего не ушло
+
+
+def test_broadcast_button_sends_once_and_audits(ctx, con, sent):
+    add_users(con, 2)
+    asyncio.run(P.cmd_broadcast(*cmd(OWNER, "текст"), ctx))
+    n = draft()
+    asyncio.run(P.bc_button(press(STRANGER, f"bc:go:{n}"), ctx))
+    assert sent == []
+    asyncio.run(P.bc_button(press(OWNER, f"bc:go:{n}"), ctx))
+    assert sent == [(P.broadcast_html("текст"), None)]
+    assert "Получателей: 7" in ctx.shower.shown[-1][1].html
+    row = con.execute("SELECT admin, action, detail FROM admin_audit").fetchone()
+    assert row["admin"] == f"telegram:{OWNER}" and row["action"] == "broadcast"
+    assert '"via": "bot"' in row["detail"] and "текст" in row["detail"]
+    shown, answers = len(ctx.shower.shown), []
+    asyncio.run(P.bc_button(press(OWNER, f"bc:go:{n}", answers), ctx))   # повторное нажатие
+    assert len(sent) == 1 and answers == ["Уже разослано"]
+    assert len(ctx.shower.shown) == shown                                # «Рассылка пошла» не затёрто
+
+
+def test_broadcast_double_click_sends_once(ctx, con, sent):
+    asyncio.run(P.cmd_broadcast(*cmd(OWNER, "двойной"), ctx))
+    n = draft()
+
+    async def both():
+        await asyncio.gather(P.bc_button(press(OWNER, f"bc:go:{n}"), ctx), P.bc_button(press(OWNER, f"bc:go:{n}"), ctx))
+    asyncio.run(both())
+    assert len(sent) == 1
+    assert "Рассылка пошла" in ctx.shower.shown[-1][1].html
+
+
+def test_broadcast_old_preview_does_not_send_new_text(ctx, con, sent):
+    asyncio.run(P.cmd_broadcast(*cmd(OWNER, "ТЕКСТ А"), ctx))
+    old = draft()
+    asyncio.run(P.cmd_broadcast(*cmd(OWNER, "ТЕКСТ Б"), ctx))
+    new = draft()
+    asyncio.run(P.bc_button(press(OWNER, f"bc:go:{old}"), ctx))
+    assert sent == [] and "устарело" in ctx.shower.shown[-1][1].html
+    asyncio.run(P.bc_button(press(OWNER, f"bc:no:{old}"), ctx))      # «Отмена» старого не трогает новый
+    assert P._pending[OWNER][0] == new
+    asyncio.run(P.bc_button(press(OWNER, "bc:go"), ctx))             # кнопка старого формата
+    assert sent == []
+    asyncio.run(P.bc_button(press(OWNER, f"bc:go:{new}"), ctx))
+    assert sent == [(P.broadcast_html("ТЕКСТ Б"), None)]
+
+
+def test_broadcast_cancel_empty_long_and_stale(ctx, con, sent, monkeypatch):
+    asyncio.run(P.cmd_broadcast(*cmd(OWNER, ""), ctx))
+    assert "/broadcast текст" in ctx.shower.shown[-1][1].html
+    asyncio.run(P.cmd_broadcast(*cmd(OWNER, "x" * (P.TEXT_MAX + 1)), ctx))
+    assert "Длинно" in ctx.shower.shown[-1][1].html and P._pending == {}
+    asyncio.run(P.cmd_broadcast(*cmd(OWNER, "отмени"), ctx))
+    asyncio.run(P.bc_button(press(OWNER, f"bc:no:{draft()}"), ctx))
+    assert sent == [] and P._pending == {} and "отменена" in ctx.shower.shown[-1][1].html
+    asyncio.run(P.cmd_broadcast(*cmd(OWNER, "старое"), ctx))
+    n, text, at = P._pending[OWNER]
+    P._pending[OWNER] = (n, text, at - P.PENDING_S - 1)
+    asyncio.run(P.bc_button(press(OWNER, f"bc:go:{n}"), ctx))
+    assert sent == [] and "устарел" in ctx.shower.shown[-1][1].html
+
+
+def test_broadcast_duplicate_is_reported(ctx, con, monkeypatch):
+    monkeypatch.setattr(P, "broadcast", lambda *a: None)
+    P._pending.clear()
+    asyncio.run(P.cmd_broadcast(*cmd(OWNER, "дубль"), ctx))
+    asyncio.run(P.bc_button(press(OWNER, f"bc:go:{draft()}"), ctx))
+    assert "только что ушла" in ctx.shower.shown[-1][1].html
+    assert con.execute("SELECT COUNT(*) FROM admin_audit").fetchone()[0] == 0
+
+
+def test_send_all_runs_one_broadcast_at_a_time(ctx, monkeypatch):
+    monkeypatch.setattr(P, "RATE", 1000)
+    monkeypatch.setattr(P, "_send_lock", None)
+    active, peak = [0], [0]
+
+    async def send_message(tg_id, html, **kw):
+        active[0] += 1
+        peak[0] = max(peak[0], active[0])
+        await asyncio.sleep(0)
+        active[0] -= 1
+    ctx.bot = SimpleNamespace(send_message=send_message)
+
+    async def two():
+        await asyncio.gather(P._send_all(ctx, [1, 2, 3], "a"), P._send_all(ctx, [4, 5, 6], "b"))
+    asyncio.run(two())
+    assert peak[0] == 1

@@ -5,13 +5,21 @@
 - Рассылка: админка («Рассылка», «Разослать» при выпуске сборки) зовёт `app.state.on_broadcast(html, user_ids)` — бот
   сам рассылает в фоне, не чаще `RATE` сообщений в секунду (лимит Telegram — 30), не прерывая ответ админки.
   Получатели — у кого привязан Telegram и кто не забанен; `user_ids=None` — все такие.
+- `/broadcast текст` — только владелец и только в личке: превью с числом получателей и кнопки «Разослать» / «Отмена»
+  (`bc:go:<n>` / `bc:no:<n>`, `n` — номер черновика); текст ждёт подтверждения в памяти (в callback_data он не влезает)
+  не дольше `PENDING_S`. Кнопка старого превью ничего не шлёт, повторное нажатие — «Уже разослано». В журнал админки —
+  `broadcast` с `via: bot` и началом текста.
+- Рассылки идут по одной (`_send_lock`): админка и бот вместе не превышают `RATE`.
 - CI выложил сборку в бету (`POST /api/updates/ci`) — владельцу сообщение с кнопкой «В релиз» (`bld:prom:<id>`).
 """
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import itertools
 import logging
 import sqlite3
+import time
 
 from aiogram import F, Router
 from aiogram.exceptions import TelegramForbiddenError, TelegramRetryAfter
@@ -30,6 +38,9 @@ RATE = 20            # сообщений рассылки в секунду
 QUERY_MAX = 40       # символов поиска; в кнопке ‹ › ещё и по байтам — в callback_data влезает 64 байта
 CB_QUERY_BYTES = 52  # 64 − «ppl:<стр>:»
 DUP_WINDOW_S = 120   # тот же текст повторно (двойной клик, повтор формы) — не рассылаем
+TEXT_MAX = 3000      # как в форме «Рассылка» админки
+PENDING_S = 600      # сколько текст /broadcast ждёт «Разослать»
+AUDIT_TEXT = 200     # сколько символов текста рассылки пишем в журнал
 
 
 def _allowed(ctx, tg_id: int) -> bool:
@@ -105,7 +116,18 @@ def recipients(con: sqlite3.Connection, user_ids: list[str] | None) -> list[int]
     return [r[0] for r in con.execute(sql + " ORDER BY number", args)]
 
 
+_send_lock: asyncio.Lock | None = None
+
+
 async def _send_all(ctx, tg_ids: list[int], html: str) -> tuple[int, int]:
+    global _send_lock
+    if _send_lock is None:
+        _send_lock = asyncio.Lock()
+    async with _send_lock:   # две рассылки сразу — это 2 × RATE в секунду, выше лимита Telegram
+        return await _send_each(ctx, tg_ids, html)
+
+
+async def _send_each(ctx, tg_ids: list[int], html: str) -> tuple[int, int]:
     sent = failed = 0
     for tg_id in tg_ids:
         for attempt in range(2):
@@ -135,8 +157,6 @@ _recent: dict[str, float] = {}
 
 def broadcast(ctx, html: str, user_ids: list[str] | None) -> int | None:
     """Запустить рассылку в фоне; → сколько получателей, None — такая же только что ушла (не дублируем)."""
-    import hashlib
-    import time
     key = hashlib.sha256((html + "|" + ",".join(sorted(user_ids or ["*"]))).encode()).hexdigest()
     now = time.monotonic()
     for k, at in list(_recent.items()):
@@ -163,6 +183,78 @@ def build_html(b) -> str:
     notes = b.notes.get("ru") or b.notes.get("en") or ""
     return (f"{e('success')} <b>Вышла Sonar {h(b.version)} для {name}</b>\n" + quote(h(notes[:1500]))
             + "\nОбновление придёт в приложении само, файл — на try-sonar.ru.")
+
+
+# ---- /broadcast ----
+
+_pending: dict[int, tuple[int, str, float]] = {}   # tg_id → (номер черновика, текст, когда)
+_sent: dict[int, int] = {}                          # tg_id → номер последнего разосланного черновика
+_draft_no = itertools.count(1)
+
+
+def _usage() -> Screen:
+    return Screen(html=f"{e('info')} <b>Рассылка</b>\n" + quote(
+        f"<code>/broadcast текст</code> — всем, у кого привязан Telegram и нет бана. До {TEXT_MAX} символов, "
+        "разметка не проходит. Перед отправкой — превью и подтверждение."))
+
+
+@router.message(Command("broadcast"), F.chat.type == "private")
+async def cmd_broadcast(msg: Message, command: CommandObject, ctx):
+    if not ctx.is_owner(msg.from_user.id):
+        return
+    text = (command.args or "").strip()
+    if not text:
+        return await ctx.shower.send(msg.chat.id, _usage())
+    if len(text) > TEXT_MAX:
+        return await ctx.shower.send(msg.chat.id, Screen(
+            html=f"{e('warning')} Длинно: {len(text)} символов, можно до {TEXT_MAX}."))
+    n = next(_draft_no)
+    _pending[msg.from_user.id] = (n, text, time.monotonic())
+    count = len(recipients(ctx.accounts.con, None))
+    html = (f"{e('info')} <b>Разослать? Получателей: {count}</b>\nТак увидят:\n\n" + broadcast_html(text))
+    cancel = Btn("Отмена", None, f"bc:no:{n}")
+    kb = [[Btn("Разослать", "success", f"bc:go:{n}", style="success"), cancel]] if count else [[cancel]]
+    await ctx.shower.send(msg.chat.id, Screen(html=html, kb=kb))
+
+
+def _draft_of(data: str) -> tuple[str, int] | None:
+    parts = data.split(":")
+    if len(parts) != 3 or parts[1] not in ("go", "no") or not parts[2].isdigit():
+        return None
+    return parts[1], int(parts[2])
+
+
+@router.callback_query(F.data.startswith("bc:"))
+async def bc_button(q: CallbackQuery, ctx):
+    if not ctx.is_owner(q.from_user.id):
+        return await q.answer("Только для владельца", show_alert=True)
+    uid = q.from_user.id
+    parsed = _draft_of(q.data or "")
+    # До первого await — только синхронные шаги: двойное нажатие не разошлёт дважды и не затрёт «Рассылка пошла».
+    if parsed is not None and _sent.get(uid) == parsed[1]:
+        return await q.answer("Уже разослано")
+    entry = _pending.get(uid)
+    if parsed is None or entry is None or entry[0] != parsed[1]:
+        await q.answer()
+        return await ctx.shower.edit(q.message, Screen(html="Это превью устарело — пришли <code>/broadcast</code> ещё раз."))
+    del _pending[uid]
+    action, n = parsed
+    if action == "no":
+        await q.answer()
+        return await ctx.shower.edit(q.message, Screen(html="Рассылка отменена."))
+    if time.monotonic() - entry[2] > PENDING_S:
+        await q.answer()
+        return await ctx.shower.edit(q.message, Screen(html="Текст устарел — пришли <code>/broadcast</code> ещё раз."))
+    text = entry[1]
+    count = broadcast(ctx, broadcast_html(text), None)
+    _sent[uid] = n
+    await q.answer()
+    if count is None:
+        return await ctx.shower.edit(q.message, Screen(html="Такая же рассылка только что ушла — второй раз не шлю."))
+    admin_users.audit(ctx.accounts.con, f"telegram:{uid}", "broadcast", None,
+                      recipients=count, audience="все", via="bot", text=text[:AUDIT_TEXT])
+    await ctx.shower.edit(q.message, Screen(
+        html=f"{e('success')} Рассылка пошла. Получателей: {count}." if count else "Получателей нет."))
 
 
 # ---- CI выложил бету ----
