@@ -113,19 +113,26 @@ struct Lrclib: Sendable {
         var instrumental: Bool
         var synced: String?
         var plain: String?
+        /// Синхронный текст пословный (из `lyricsfile`, `Lyricsfile.swift`).
+        var wordSynced = false
 
-        init(trackName: String?, duration: Double?, instrumental: Bool = false, synced: String?, plain: String?) {
+        init(trackName: String?, duration: Double?, instrumental: Bool = false, synced: String?, plain: String?,
+             wordSynced: Bool = false) {
             self.trackName = trackName
             self.duration = duration
             self.instrumental = instrumental
             self.synced = synced
             self.plain = plain
+            self.wordSynced = wordSynced
         }
 
+        /// `hasWordSync` + `lyricsfile` — пословный текст вместо `syncedLyrics`; кривой `lyricsfile` — обычный.
         init(json: JSONValue) {
+            let words = json["hasWordSync"].bool == true ? json["lyricsfile"].string.flatMap(Lyricsfile.toLRC) : nil
             self.init(trackName: json["trackName"].string, duration: json["duration"].number,
                       instrumental: json["instrumental"].bool ?? false,
-                      synced: json["syncedLyrics"].string, plain: json["plainLyrics"].string)
+                      synced: words ?? json["syncedLyrics"].string, plain: json["plainLyrics"].string,
+                      wordSynced: words != nil)
         }
     }
 
@@ -145,9 +152,12 @@ struct Lrclib: Sendable {
         let fitting = results.filter { !$0.instrumental && fits($0, duration: duration) }
         func same(_ r: Record) -> Bool { !wanted.isEmpty && TrackText.cleanTitle(r.trackName ?? "").lowercased() == wanted }
         func has(_ s: String?) -> Bool { !(s ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        // то же название важнее, пословный — важнее построчного (как ПК `lrclib.rs` `pick`)
         let withSynced = fitting.filter { has($0.synced) }
+        let bestSynced = withSynced.first { same($0) && $0.wordSynced } ?? withSynced.first(where: same)
+            ?? withSynced.first(where: \.wordSynced) ?? withSynced.first
         let withPlain = fitting.filter { has($0.plain) }
-        return Found(synced: (withSynced.first(where: same) ?? withSynced.first)?.synced,
+        return Found(synced: bestSynced?.synced,
                      plain: (withPlain.first(where: same) ?? withPlain.first)?.plain)
     }
 

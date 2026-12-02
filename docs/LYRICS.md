@@ -27,7 +27,10 @@ type Word = { time: number; duration: number; text: string; isBackground: boolea
   твоё ТЗ повторяет именно этот формат. Откуда их сервер берёт пословные тайминги, из
   фронтенда не видно (так выглядят данные Apple Music / Musixmatch richsync). Их API закрытый
   и не наш — не используем. У нас:
-  1. lrclib: обычно только строки; иногда enhanced-LRC (`<mm:ss.xx>` у слов) — разбираем.
+  1. lrclib: обычно только строки; иногда enhanced-LRC (`<mm:ss.xx>` у слов) — разбираем. С `hasWordSync`
+     lrclib отдаёт `lyricsfile` (YAML: `lines` → `start_ms` / `end_ms` / `words`) — переводим в enhanced-LRC
+     (ПК `lyrics/lyricsfile.rs`, iPhone `Core/Lyrics/Lyricsfile.swift`, общий `lyricsfile.fixture.json`, **правила в обоих**);
+     из записей lrclib с тем же названием пословная важнее построчной; кривой `lyricsfile` — берём `syncedLyrics` (2026-12-03).
   2. **Позже, по желанию:** провайдер пословных текстов за тем же трейтом
      (`LyricsProvider`) — кандидаты Musixmatch richsync (нужен токен) или NetEase (YRC,
      в основном азиатская музыка). Формат на выходе тот же — интерфейс не меняется.
