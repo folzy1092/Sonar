@@ -252,7 +252,7 @@ ROADMAP — «Блок O». **ПК сделан 2026-11-23 (этапы 0–1):**
   Сайт сделан 2026-11-18 (`site/`, Astro + свой CSS, без трекеров и cookie): тексты — `src/content/` (FAQ, документы,
   лицензии), строки — `t('русский текст')` с переводами в `src/i18n/en.ts` / `uk.ts` (тест `coverage.test.ts`
   ловит непереведённое), цены — `data/plans.json` (зеркало `lib/subscription.ts`), скриншоты — `public/shots/` +
-  `data/shots.json` (только без личных данных), `/@username` — роутер в `404.html` (`scripts/notfound.ts`, профиль из `GET /api/public/users/…`; вид — `scripts/profile-view.ts` по `docs/SITE_PROFILE.md` §2, аватар — из настройки `profile.avatar` через `GET …/avatar`, сервер отвечает на `/@ник` 200 с превью — `web.py` `_profile_page`, 2026-11-29), статус — `GET /api/status` и `/status/history`. Юр-тексты — черновики «не проверено юристом». Деплой — `.github/workflows/site.yml`.
+  `data/shots.json` (только без личных данных), `/@username` — роутер в `404.html` (`scripts/notfound.ts`, профиль из `GET /api/public/users/…`; вид — `scripts/profile-view.ts` по `docs/SITE_PROFILE.md` §2, аватар — из настройки `profile.avatar` через `GET …/avatar`, сервер отвечает на `/@ник` 200 с превью — `web.py` `_profile_page`, 2026-11-29), статус — `GET /api/status` и `/status/history`. Юр-тексты — черновики «не проверено юристом»; продавец, контакты и возврат — из админки «Настройки → Юр-данные сайта» → `GET /config` `legal` (+ `updated`) → `site/src/lib/legal-live.ts` + `scripts/legal.ts` (только с JS; правила контакта — в обоих с `admin/prefs.py`, 2026-12-02). Деплой — `.github/workflows/site.yml`.
 - Бот «Sonar» — **`@SonarMusicApp`**, спека — **`docs/BOT.md`** (2026-11-15): в меню только
   `/start` и `/status`, остальное кнопками (Профиль, Статистика, Сервисы, Ключ API, Баг / Идея).
   Экраны — баннер + текст + цитаты, навигация правит одно сообщение. Вход в боте — логин → пароль
@@ -339,7 +339,7 @@ ROADMAP — «Блок O». **ПК сделан 2026-11-23 (этапы 0–1):**
   несколько сборок каждого канала (exe ~13 МБ, ipa ~9 МБ). Сделано 2026-11-26 (этап 7): админка «Сборки» +
   `server/sonar/builds.py` (качает релиз CI в `data/builds`, 3 на канал), `api/updates.py` — `/api/updates/<платформа>/<канал>.json`,
   `manifest.plist`, `/downloads/<канал>/<файл>` (нет сборки — 404 / 302 на GitHub). С 2026-11-30: аудитория и «обязательно
-  ниже» у сборки, «В релиз» у беты, «Рассылка» в админке, `/users` в боте; CI объявляет сборки в бету сам
+  ниже» у сборки (с 2026-12-02 — и процент людей `25%`, `builds.in_rollout`; чистка канала не трогает последнюю сборку для всех), «В релиз» у беты, «Рассылка» в админке, `/users` в боте; CI объявляет сборки в бету сам
   (`POST /api/updates/ci`, секрет `SONAR_CI_TOKEN`), Windows-релизы на GitHub больше не Latest. ПК (`tauri.conf.json` endpoints) и iPhone
   (`UpdateChecker`) спрашивают сервер; без секрета `SONAR_CI_TOKEN` iPhone-CI объявляет по-старому (`ios-update.json`).
 
