@@ -137,8 +137,8 @@ LINK_TTL_MS = 24 * 3600 * 1000   # подписанная ссылка на за
 
 
 def _closed(b: Build) -> bool:
-    """Файл не для всех: бета (её видят только SONAR_BETA_USERS) или сборка с аудиторией."""
-    return b.channel == "beta" or bool(b.audience)
+    """Файл не для всех: бета (её видят только SONAR_BETA_USERS) или сборка с аудиторией / процентом людей."""
+    return b.channel == "beta" or bool(b.audience) or b.rollout is not None
 
 
 def _link_key(request: Request) -> bytes:
@@ -183,9 +183,12 @@ def _visible(request: Request, b: Build, uid: str) -> bool:
     user = request.app.state.accounts.by_id(uid)
     if user is None:
         return False
-    if b.audience:
-        return uid in b.audience
-    return user.login.lower() in beta_users()
+    in_channel = b.channel == "release" or user.login.lower() in beta_users()
+    if b.audience and uid in b.audience:
+        return True
+    if b.rollout is not None:
+        return in_channel and builds.in_rollout(b.platform, uid, b.rollout)
+    return not b.audience and in_channel
 
 
 def _iso(ms: int) -> str:

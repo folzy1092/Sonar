@@ -66,7 +66,7 @@ MESSAGES = {
     "promoted": "Бета выпущена в релиз всем", "configured": "Аудитория и обязательность сохранены",
     "not_beta": "В релиз переводится только сборка из беты", "no_file": "Файла сборки нет на диске — выпусти заново",
     "bad_minimum": "«Обязательно ниже»: ПК — версия вида 0.3.0, iPhone — номер сборки",
-    "bad_audience": "В аудитории незнакомый логин или больше 50 человек",
+    "bad_audience": "В аудитории незнакомый логин, больше 50 человек или процент не от 1 до 99",
     "broadcast_sent": "Рассылка пошла", "broadcast_dup": "Такая же рассылка ушла пару минут назад — повторно не шлю", "broadcast_empty": "Пустой текст", "broadcast_none": "Получателей нет: ни у кого не привязан Telegram",
     "no_bot": "Бот не запущен — рассылать некому",
     "bad_tag": "Нет такого тега сборки", "bad_channel": "Нет такого канала", "no_build": "Сборка не найдена",
@@ -630,8 +630,10 @@ async def builds_page(request: Request):
     if tag and builds.TAG_RE.match(tag):
         chosen = next((r for r in candidates if r.get("tag_name") == tag), None)
     names = {b.id: builds.audience_names(st.con, b) for b in published if b.audience}
+    labels = {b.id: builds.audience_label(st.con, b) for b in published}
     return _page(request, "builds.html", s, published=published, candidates=candidates, gh_error=gh_error,
-                 chosen=chosen, out={b.tag for b in published}, names=names, nav="builds")
+                 chosen=chosen, out={b.tag for b in published}, names=names, labels=labels,
+                 nav="builds")
 
 
 @router.post("/builds/publish")
@@ -646,15 +648,15 @@ async def builds_publish(request: Request):
     st = _state(request)
     notes = {lang: form.get(f"notes_{lang}", "") for lang in builds.LANGS}
     try:
-        audience = builds.resolve_audience(st.con, form.get("audience", ""))
+        audience, rollout = builds.parse_audience(st.con, form.get("audience", ""))
         b = await builds.publish(st.con, st.settings.data_dir, st.github, tag, form.get("channel", ""), notes,
-                                 s.admin.login, audience=audience, minimum=form.get("minimum", ""))
+                                 s.admin.login, audience=audience, minimum=form.get("minimum", ""), rollout=rollout)
     except builds.BuildError as err:
         return _go("/builds", e=err.code, tag=tag if builds.TAG_RE.match(tag) else None)
     users.audit(st.con, s.admin.login, "publish_build", b.tag, channel=b.channel, version=b.version, size=b.size,
-                sha256=b.sha256, audience=builds.audience_names(st.con, b) or None, minimum=b.minimum)
+                sha256=b.sha256, audience=builds.audience_label(st.con, b) or None, minimum=b.minimum)
     if form.get("notify") and b.channel == "release":
-        _broadcast(request, s, _bot_people().build_html(b), list(b.audience) if b.audience else None, b.tag)
+        _broadcast(request, s, _bot_people().build_html(b), builds.recipient_ids(st.con, b), b.tag)
     return _go("/builds", m="published")
 
 
@@ -672,7 +674,7 @@ def _broadcast(request: Request, s: Session, html: str, user_ids: list[str] | No
     count = hook(html, user_ids)
     if count is None:
         return "broadcast_dup"
-    users.audit(st.con, s.admin.login, "broadcast", target, recipients=count, audience=len(user_ids) if user_ids else "все")
+    users.audit(st.con, s.admin.login, "broadcast", target, recipients=count, audience="все" if user_ids is None else len(user_ids))
     return "broadcast_sent" if count else "broadcast_none"
 
 
@@ -686,12 +688,12 @@ async def builds_configure(request: Request, build_id: int):
         return _go("/builds", e="csrf")
     st = _state(request)
     try:
-        b = builds.configure(st.con, build_id, builds.resolve_audience(st.con, form.get("audience", "")),
-                             form.get("minimum", ""))
+        audience, rollout = builds.parse_audience(st.con, form.get("audience", ""))
+        b = builds.configure(st.con, build_id, audience, form.get("minimum", ""), rollout=rollout)
     except builds.BuildError as err:
         return _go("/builds", e=err.code)
     users.audit(st.con, s.admin.login, "configure_build", b.tag, channel=b.channel,
-                audience=builds.audience_names(st.con, b) or "все", minimum=b.minimum)
+                audience=builds.audience_label(st.con, b) or "все", minimum=b.minimum)
     return _go("/builds", m="configured")
 
 

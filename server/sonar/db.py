@@ -418,7 +418,7 @@ CREATE TABLE IF NOT EXISTS builds (
   published_at  INTEGER NOT NULL,
   published_by  TEXT NOT NULL,
   revoked       INTEGER NOT NULL DEFAULT 0,
-  audience_json TEXT,                    -- ["<user id>", …] — кому видна; NULL — всем
+  audience_json TEXT,                    -- ["<user id>", …] или {"ids": […], "percent": n} — кому видна; NULL — всем
   minimum       TEXT,                    -- ниже — обязательное: ПК — версия, iPhone — номер сборки
   UNIQUE (platform, channel, tag)
 );

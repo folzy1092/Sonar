@@ -281,11 +281,11 @@ def builds_platforms(new: dict[str, int], error: str | None = None, fresh: list[
 
 def builds_list(rows: list[dict], platform: str, error: str | None = None) -> Screen:
     """Выпуск сборок, шаг 2: сборки одной платформы.
-    rows: {tag, platform, version, state} — state: `release` (выпущена), `revoked`, `new` (ещё нет на сайте)."""
+    rows: {tag, platform, version, state} — state: `release` (выпущена), `part` (людям / процентом), `revoked`, `new` (ещё нет на сайте)."""
     name, _ = BUILD_PLATFORMS.get(platform, (platform, ""))
     lines = []
     for r in rows:
-        mark = {"release": f"{e('ok')} на сайте", "revoked": f"{e('warning')} отозвана", "new": f"{e('new')} не выпущена"}[r["state"]]
+        mark = {"release": f"{e('ok')} на сайте", "part": f"{e('ok')} части людей", "revoked": f"{e('warning')} отозвана", "new": f"{e('new')} не выпущена"}[r["state"]]
         lines.append(f"<code>{h(r['tag'])}</code> · {mark}")
     empty = "Android-версия в разработке — сборок пока нет." if platform == "android" else "Сборок CI на GitHub не нашлось."
     body = "\n".join(lines) or empty
