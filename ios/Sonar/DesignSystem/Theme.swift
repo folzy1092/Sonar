@@ -15,8 +15,15 @@ enum Theme {
     static var raised: Color { Color(tokens.s2) }
     static var raisedHigh: Color { Color(tokens.s3) }
     /// Карточки настроек — полупрозрачные, как стекло на `photo_1..3`.
-    static var card: Color { Color(tokens.text).opacity(0.07) }
-    static var cardPressed: Color { Color(tokens.text).opacity(0.12) }
+    /// Наведение / нажатие / подложка — белые (чёрные в светлой) или в оттенке акцента (`appearance.tint`).
+    static var card: Color { Color(tokens.wash).opacity(Palette.washAlpha(light: tokens.light).hover) }
+    static var cardPressed: Color { Color(tokens.wash).opacity(Palette.washAlpha(light: tokens.light).press) }
+    static var plate: Color { Color(tokens.wash).opacity(Palette.washAlpha(light: tokens.light).plate) }
+    /// Заглушка обложки (нет картинки): подложка и значок; «Спокойно» и монохром — серые.
+    static var placeholderWash: Color {
+        tokens.phWash.map { Color($0).opacity(Palette.placeholderAlpha(light: tokens.light)) } ?? .clear
+    }
+    static var placeholderInk: Color { Color(tokens.phInk) }
     static var text: Color { Color(tokens.text) }
     static var textSecondary: Color { Color(tokens.t2).opacity(0.85) }
     static var textTertiary: Color { Color(tokens.t3).opacity(0.75) }
@@ -61,6 +68,8 @@ final class ThemeStore {
     private(set) var coverAccent: RGB?
     /// Средняя светлота текущей обложки (тема уходит за ней, `appearance.cover_strength`); nil — нет обложки.
     @ObservationIgnored private var coverLightness: Double?
+    /// Основной цвет обложки — фон при «Два цвета».
+    @ObservationIgnored private var coverBase: RGB?
     /// Схема для `preferredColorScheme`: nil — как в системе.
     private(set) var colorScheme: ColorScheme? = .dark
 
@@ -113,11 +122,13 @@ final class ThemeStore {
     private func setCover(_ sample: CoverSample?) {
         coverAccent = sample?.accent
         coverLightness = sample?.lightness
+        coverBase = sample?.base
         if inputs.coverTheme { recompute() }
     }
 
     private func recompute() {
-        let next = LookTheme.tokens(inputs, coverAccent: coverAccent, coverLightness: coverLightness, systemDark: systemDark)
+        let next = LookTheme.tokens(inputs, coverAccent: coverAccent, coverLightness: coverLightness, coverBase: coverBase,
+                                    systemDark: systemDark)
         guard next != tokens else { return }
         withAnimation(Motion.settle) { tokens = next }
     }

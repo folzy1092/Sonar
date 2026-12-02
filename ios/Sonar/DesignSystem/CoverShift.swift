@@ -37,16 +37,18 @@ struct CoverShift: Equatable, Sendable {
     var lightness: Double
 }
 
-/// Что тема берёт из обложки: акцент (nil — серая) и средняя светлота OKLCH (тёмная / светлая).
+/// Что тема берёт из обложки: акцент (nil — серая), средняя светлота OKLCH (тёмная / светлая) и основной
+/// цвет для «Два цвета» (`appearance.tint = duo`).
 struct CoverSample: Equatable, Sendable {
     var accent: RGB?
     var lightness: Double
+    var base: RGB? = nil
 }
 
 extension Palette {
     /// Пиксели уменьшенной обложки (RGBA) → акцент и светлота.
     static func sample(_ px: [UInt8]) -> CoverSample {
-        CoverSample(accent: pickAccent(px), lightness: coverLightness(px))
+        CoverSample(accent: pickAccent(px), lightness: coverLightness(px), base: pickBase(px))
     }
 
     /// Сдвиг светлоты не больше 20 % — и ниже порога контраста не опускаемся.

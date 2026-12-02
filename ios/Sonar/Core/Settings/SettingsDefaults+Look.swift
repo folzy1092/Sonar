@@ -8,6 +8,7 @@ extension SettingsDefaults {
         "appearance.mode": .string("dark"),
         "appearance.cover_theme": .bool(true),
         "appearance.cover_strength": .string("medium"),
+        "appearance.tint": .string("duo"),
         "appearance.preset": .string("neutral"),
         // «Классика» — основной вид ПК и iPhone с 2026-11-22 (design/classic)
         "appearance.style": .string("classic"),

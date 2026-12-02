@@ -50,6 +50,43 @@ struct ThemeTokens: Equatable, Sendable {
     var light: Bool
     /// Сдвиг светлоты поверхностей под обложку, который реально применён (−0.2…0.2; 0 — без сдвига).
     var shift: Double = 0
+    /// Цвет наведения, нажатия и подложки (`--hover` / `--press` / `--plate`): белый (чёрный в светлой) или
+    /// светлый оттенок акцента при «Весь интерфейс» / «Два цвета». Прозрачность — `Palette.washAlpha`.
+    var wash = RGB(255, 255, 255)
+    /// Подложка заглушки обложки (`--ph-wash`, прозрачность `Palette.placeholderAlpha`); nil — прозрачная.
+    var phWash: RGB?
+    /// Значок заглушки обложки (`--ph-ink`).
+    var phInk = RGB(128, 128, 128)
+}
+
+/// Подкраска интерфейса (`appearance.tint`, как ПК `TINTS`): «Спокойно» — цвет только у кнопок и акцентов,
+/// «Весь интерфейс» — ещё наведение, подписи и заглушки обложек, «Два цвета» — фон из основного цвета обложки
+/// (`Palette.pickBase`), акцент из самого яркого. «Два цвета» — только при теме под обложку.
+enum Tint: String, CaseIterable, Identifiable, Sendable {
+    case calm, full, duo
+
+    var id: String { rawValue }
+
+    /// Неизвестное значение — «Весь интерфейс» (как ПК).
+    init(setting: String?) {
+        self = setting.flatMap(Tint.init(rawValue:)) ?? .full
+    }
+
+    var title: String {
+        switch self {
+        case .calm: "Спокойно"
+        case .full: "Весь интерфейс"
+        case .duo: "Два цвета"
+        }
+    }
+
+    var hint: String {
+        switch self {
+        case .calm: "Цвет — только у кнопок и акцентов, фон почти серый"
+        case .full: "Фон, наведение, подписи и заглушки обложек — в оттенке темы"
+        case .duo: "Фон — основной цвет обложки, кнопки — самый яркий"
+        }
+    }
 }
 
 /// Поверхность стиля Sonar (`appearance.surface`, SETTINGS.md «Стиль»): формулы фона, поверхностей и
@@ -192,6 +229,22 @@ enum Palette {
         return best
     }
 
+    /// Основной цвет обложки для «Два цвета» (ПК `pickBase`): самый большой кластер, кроме почти чёрного,
+    /// белого и серого; nil — картинка серая.
+    static func pickBase(_ px: [UInt8]) -> RGB? {
+        var best: RGB?
+        var bestShare = 0.0
+        for (color, share) in kmeans(px) {
+            let (_, s, l) = hsl(color)
+            if l < 0.06 || l > 0.94 || s < 0.12 { continue }
+            if share > bestShare {
+                bestShare = share
+                best = color
+            }
+        }
+        return best
+    }
+
     // ---- OKLCH ----
 
     private static func toLin(_ v: Double) -> Double {
@@ -293,13 +346,16 @@ enum Palette {
     /// Токены: исходный цвет (обложка / готовая тема / nil — монохром) × формулы поверхности, как
     /// `themeFrom` в `palette.ts`. Без аргументов — «Эхо» тёмной темы. `cover` — тема идёт за обложкой:
     /// поверхности сдвигаются по её светлоте (`CoverShift.swift`), текст остаётся читаемым (AA).
-    static func theme(from source: RGB?, surface: Surface = .echo, light: Bool = false, cover: CoverShift? = nil) -> ThemeTokens {
-        guard let cover else { return build(source, surface: surface, light: light, shade: .identity) }
+    /// `tint` — подкраска интерфейса; `tone` — основной цвет обложки, нужен только для `.duo`.
+    static func theme(from source: RGB?, surface: Surface = .echo, light: Bool = false, cover: CoverShift? = nil,
+                      tint: Tint = .calm, tone: RGB? = nil) -> ThemeTokens {
+        let paint = Paint(tint: tint, tone: tint == .duo ? tone : nil)
+        guard let cover else { return build(source, surface: surface, light: light, shade: .identity, paint: paint) }
         let k = cover.strength.params
-        let base = build(source, surface: surface, light: light, shade: Shade(f: 0, chroma: k.chroma, hue: k.hue))
+        let base = build(source, surface: surface, light: light, shade: Shade(f: 0, chroma: k.chroma, hue: k.hue), paint: paint)
         var f = coverBias(cover)
         for _ in 0 ..< guardTries where f != 0 {
-            let t = build(source, surface: surface, light: light, shade: Shade(f: f, chroma: k.chroma, hue: k.hue))
+            let t = build(source, surface: surface, light: light, shade: Shade(f: f, chroma: k.chroma, hue: k.hue), paint: paint)
             if keepsContrast(t, base: base) { return t }
             f *= guardStep
         }
@@ -315,21 +371,48 @@ enum Palette {
         static let identity = Shade(f: 0, chroma: 1, hue: 0)
     }
 
-    private static func build(_ source: RGB?, surface: Surface, light: Bool, shade: Shade) -> ThemeTokens {
+    private struct Paint {
+        var tint: Tint
+        var tone: RGB?
+    }
+
+    /// Прозрачность наведения, нажатия и подложки (ПК `wash`).
+    static func washAlpha(light: Bool) -> (hover: Double, press: Double, plate: Double) {
+        light ? (0.055, 0.1, 0.035) : (0.07, 0.14, 0.04)
+    }
+
+    /// Прозрачность подложки заглушки обложки (`--ph-wash`).
+    static func placeholderAlpha(light: Bool) -> Double { light ? 0.12 : 0.1 }
+
+    private static let washChroma = (m: 0.5, max: 0.07)
+
+    private static func build(_ source: RGB?, surface: Surface, light: Bool, shade: Shade, paint: Paint) -> ThemeTokens {
         let k = (light ? surfacesLight : surfaces)[surface] ?? surfaces[.echo]!
         let base = source.map(oklch) ?? Lch(l: 0, c: 0, h: 0)
         let mono = base.c < monoChroma
         let c = mono ? 0 : base.c
         let h = base.h
         let gray = k.grayText
+        // «Два цвета»: поверхности и текст — оттенок и насыщенность основного цвета обложки, акцент — свой
+        let tone = mono ? nil : paint.tone.map(oklch).flatMap { $0.c >= monoChroma ? $0 : nil }
+        let sc0 = tone?.c ?? c
+        let sh0 = tone?.h ?? h
+        let full = paint.tint != .calm
         func cc(_ m: Double, _ mx: Double) -> Double { min(c * m, mx) }
+        func ccS(_ m: Double, _ mx: Double) -> Double { min(sc0 * m, mx) }
         func ok(_ l: Double, _ ch: Double) -> RGB { rgb(Lch(l: l, c: ch, h: h)) }
+        func okS(_ l: Double, _ ch: Double) -> RGB { rgb(Lch(l: l, c: ch, h: sh0)) }
         // поверхности: светлота со сдвигом, насыщенность × сила, но не ниже лёгкого оттенка обложки
         func sh(_ l: Double) -> Double { shiftLightness(l, f: shade.f, light: light) }
         func sc(_ m: Double, _ mx: Double) -> Double {
-            mono ? 0 : max(min(c * m * shade.chroma, mx * shade.chroma), min(c, shade.hue))
+            mono ? 0 : max(min(sc0 * m * shade.chroma, mx * shade.chroma), min(sc0, shade.hue))
         }
-        func surf(_ l: Double, _ m: Double, _ mx: Double) -> RGB { ok(sh(l), sc(m, mx)) }
+        func surf(_ l: Double, _ m: Double, _ mx: Double) -> RGB { okS(sh(l), sc(m, mx)) }
+        // вторичный текст «Весь интерфейс» чуть заметнее в оттенке (как подписи артистов в списках)
+        let tk = full ? 1.8 : 1
+        let plain = mono || !full || gray
+        let t3 = okS(k.t3L, gray ? 0 : ccS(0.08 * tk, 0.018 * tk))
+        let accent = mono ? ok(light ? 0.22 : 0.95, 0) : ok(k.accL, min(c, k.accMax))
         let ink: RGB
         if light {
             ink = ok(0.985, mono || gray ? 0 : cc(0.03, 0.008))
@@ -347,18 +430,24 @@ enum Palette {
             s2: surf(k.sL.1, k.sC, k.sMax),
             s3: surf(k.sL.2, k.sC, k.sMax),
             border: surf(k.bdL, k.bdC, k.bdMax),
-            text: ok(k.txL, gray ? 0 : cc(0.03, 0.008)),
-            t2: ok(k.t2L, gray ? 0 : cc(0.06, 0.014)),
-            t3: ok(k.t3L, gray ? 0 : cc(0.08, 0.018)),
-            accent: mono ? ok(light ? 0.22 : 0.95, 0) : ok(k.accL, min(c, k.accMax)),
+            text: okS(k.txL, gray ? 0 : ccS(0.03, 0.008)),
+            t2: okS(k.t2L, gray ? 0 : ccS(0.06 * tk, 0.014 * tk)),
+            t3: t3,
+            accent: accent,
             ink: ink,
-            tint: ok(sh(light ? 0.93 : 0.2), gray ? sc(0, 0) : cc(light ? 0.3 : 0.6, light ? 0.04 : 0.09)),
+            tint: okS(sh(light ? 0.93 : 0.2), gray ? sc(0, 0) : ccS(light ? 0.3 : 0.6, light ? 0.04 : 0.09)),
             glow: mono ? ok(0.7, 0) : ok(light ? 0.7 : 0.62, min(c, 0.2)),
-            track: surface == .signal ? ok(sh(light ? 0.82 : 0.42), cc(0.4, 0.06)) : surf(k.sL.2, k.sC, k.sMax),
+            // дорожка прогресса: у Сигнала своя, насыщенная; у остальных — поверхность 3
+            track: surface == .signal ? okS(sh(light ? 0.82 : 0.42), ccS(0.4, 0.06)) : surf(k.sL.2, k.sC, k.sMax),
             softAlpha: mono ? (light ? 0.08 : 0.12) : k.softA,
             mono: mono,
             light: light,
-            shift: shade.f
+            shift: shade.f,
+            wash: plain ? (light ? RGB(0, 0, 0) : RGB(255, 255, 255))
+                : ok(light ? 0.3 : 0.9, cc(washChroma.m, washChroma.max)),
+            // заглушка обложки (нет картинки): подложка и значок в оттенке акцента; «Спокойно» и монохром — серые
+            phWash: plain ? nil : accent,
+            phInk: plain ? t3 : ok(light ? 0.45 : 0.78, min(c, k.accMax) * 0.8)
         )
     }
 
