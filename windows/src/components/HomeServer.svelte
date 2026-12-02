@@ -3,9 +3,11 @@
   // внизу Главной (`SonarCharts home`). Без входа и в офлайне блока нет.
   import Cover from './Cover.svelte'
   import Icon from './Icon.svelte'
-  import { asTrack, homeServer, shouldOffer } from '../lib/home-server.svelte'
+  import { handoffQueue, homeServer, shouldOffer } from '../lib/home-server.svelte'
+  import { handoffPlan } from '../lib/queue-handoff'
   import { player } from '../player/player.svelte'
-  import { t } from '../lib/i18n.svelte'
+  import { toast } from '../lib/toast.svelte'
+  import { t, tn } from '../lib/i18n.svelte'
 
   $effect(() => {
     void homeServer.load()
@@ -30,11 +32,28 @@
     offer?.device.platform === 'ios' ? 'iPhone' : offer?.device.platform === 'android' ? 'Android' : (offer?.device.name ?? t('другого устройства')),
   )
 
+  /** Сколько треков в окне очереди там — подпись плашки; выпавшие при сборке не вычитаем, их ещё не знаем. */
+  const queueLen = $derived(offer ? handoffPlan(offer.state).refs.length : 0)
+  let busy = $state(false)
+
   async function resume() {
-    if (!offer) return
-    const st = offer.state
-    await player.playList([asTrack({ ref: st.ref, ...st.track })], 0, null, t('Продолжено с {device}', { device: deviceName }), st.position_ms ?? 0)
-    homeServer.dismissedAt = offer.updated_at
+    if (!offer || busy) return
+    const e = offer
+    const device = deviceName
+    const playing = player.current?.ref ?? null
+    busy = true
+    try {
+      const q = await handoffQueue(e)
+      // пока ждали сервисы, включили своё или скрыли плашку — чужая очередь его не перебивает
+      if ((player.current?.ref ?? null) !== playing || homeServer.dismissedAt >= e.updated_at) return
+      await player.playList(q.tracks, q.index, null, t('Продолжено с {device}', { device }), e.state.position_ms ?? 0)
+      homeServer.dismissedAt = e.updated_at
+      if (q.more > 0) {
+        toast.show(t('Перенесена часть очереди — ещё {n} {word} на {device}', { device, n: q.more, word: tn(q.more, ['трек', 'трека', 'треков']) }))
+      }
+    } finally {
+      busy = false
+    }
   }
 
 </script>
@@ -44,9 +63,12 @@
     <Cover url={offer.state.track?.cover_url ?? null} size={44} />
     <span class="text">
       <b>{t('Продолжить с {device}', { device: deviceName })}</b>
-      <small>{offer.state.track?.title} · {offer.state.track?.artist}</small>
+      <small>
+        {offer.state.track?.title} · {offer.state.track?.artist}{#if queueLen > 1}
+          · {t('{n} {word} в очереди', { n: queueLen, word: tn(queueLen, ['трек', 'трека', 'треков']) })}{/if}
+      </small>
     </span>
-    <button class="pill primary" onclick={resume}><Icon name="play" size={14} />{t('Продолжить')}</button>
+    <button class="pill primary" onclick={resume} disabled={busy} aria-busy={busy}><Icon name="play" size={14} />{t('Продолжить')}</button>
     <button class="x" title={t('Скрыть')} aria-label={t('Скрыть')} onclick={() => offer && (homeServer.dismissedAt = offer.updated_at)}><Icon name="x" size={15} /></button>
   </div>
 {/if}
@@ -87,6 +109,10 @@
   .pill.primary {
     background: var(--accent);
     color: var(--accent-ink);
+    transition: opacity 0.15s;
+  }
+  .pill.primary:disabled {
+    opacity: 0.6;
   }
   .x {
     display: grid;

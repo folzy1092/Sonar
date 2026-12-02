@@ -200,5 +200,5 @@ async def elsewhere(request: Request, s: Session = Depends(session)):
         return Response(status_code=204)
     dev = con.execute("SELECT device_name, platform FROM sessions WHERE user_id = ? AND device_id = ? ORDER BY created_at DESC LIMIT 1",
                       (s.user_id, r["play_device"])).fetchone()
-    return {"state": state, "updated_at": r["play_at"],
+    return {"state": state, "updated_at": r["play_at"], "tracks": sync.queue_cards(con, state.get("queue")),
             "device": {"id": r["play_device"], "name": dev["device_name"] if dev else None, "platform": dev["platform"] if dev else None}}

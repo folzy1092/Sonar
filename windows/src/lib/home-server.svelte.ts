@@ -3,7 +3,9 @@
 import { serverApi } from './server-api'
 import { account } from './account.svelte'
 import { offline } from './offline.svelte'
-import type { Track } from './api'
+import { api, type Track } from './api'
+import { assemble, handoffPlan, missingRefs } from './queue-handoff'
+import { batches } from './track-backfill'
 
 export interface ChartTrack {
   ref: string
@@ -45,8 +47,27 @@ export function artistRefOf(track: Pick<Track, 'artists'> | undefined, name: str
   const fold = (s: string) => s.trim().toLowerCase()
   return (list.find((a) => fold(a.name) === fold(name)) ?? list[0])?.ref ?? null
 }
+/** Карточка трека очереди из кэша сервера (`GET /player/elsewhere` `tracks`). */
+export interface QueueCard {
+  ref: string
+  title: string
+  artist: string
+  duration_ms: number | null
+  cover_url: string | null
+  album?: { ref: string; title: string }
+}
 export interface Elsewhere {
-  state: { ref: string; position_ms?: number; track?: Partial<Track> | null; queue?: string[] }
+  state: {
+    ref: string
+    position_ms?: number
+    track?: Partial<Track> | null
+    queue?: string[]
+    queue_index?: number | null
+    /** Вся длина очереди там; окно `queue` — до 200 ref. С 2026-12-02. */
+    queue_total?: number
+  }
+  /** Карточки треков окна, которые сервер знает. С 2026-12-02. */
+  tracks?: QueueCard[]
   updated_at: number
   device: { name: string | null; platform: 'windows' | 'ios' | 'android' | null }
 }
@@ -72,6 +93,37 @@ export function asTrack(t: { ref: string; title?: string; artist?: string; cover
     explicit: false,
     available: true,
   }
+}
+
+/** Сколько ref за один `fill_tracks` (`FILL_TRACKS_MAX` в commands.rs). Нажали «Продолжить» — ждут музыку,
+ *  поэтому пачки подряд, без паузы фоновой очереди дозаполнения: окно в 200 ref — максимум 4 запроса. */
+const HANDOFF_FILL = 50
+/** Дольше сервисы не ждём: играем то, что успело прийти, остальное выпадает. У reqwest нет общего таймаута,
+ *  а зависший SoundCloud не должен держать кнопку. */
+export const HANDOFF_WAIT_MS = 3000
+
+const late = (ms: number) => new Promise<null>((done) => setTimeout(() => done(null), ms))
+
+/** Очередь с другого устройства: карточки — сначала свои из кэша (там ссылки и исполнители), потом серверные,
+ *  недостающие — у сервиса за `waitMs`; ref, который так и не нашёлся, выпадает (правила — `queue-handoff.ts`). */
+export async function handoffQueue(e: Elsewhere, waitMs = HANDOFF_WAIT_MS): Promise<{ tracks: Track[]; index: number; more: number }> {
+  const deadline = Date.now() + waitMs
+  const plan = handoffPlan(e.state)
+  const cards = new Map<string, Track>()
+  for (const c of e.tracks ?? []) {
+    if (c && typeof c.ref === 'string' && c.title) cards.set(c.ref, { ...asTrack(c), album: c.album ?? null })
+  }
+  const local = await api.cachedTracks(plan.refs).catch(() => [] as Track[])
+  for (const t of local) if (t.title) cards.set(t.ref, t)
+  for (const chunk of batches(missingRefs(plan, cards), HANDOFF_FILL)) {
+    const left = deadline - Date.now()
+    if (left <= 0) break
+    const got = await Promise.race([api.fillTracks(chunk).catch(() => null), late(left)])
+    if (!got) break
+    for (const t of got.tracks) if (t.title) cards.set(t.ref, t)
+  }
+  const current = asTrack({ ref: e.state.ref, ...e.state.track })
+  return { ...assemble(plan, cards, current), more: plan.more }
 }
 
 class HomeServer {

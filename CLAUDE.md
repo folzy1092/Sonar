@@ -58,7 +58,7 @@ CI `ios.yml` → неподписанная `Sonar.ipa`, подписывает 
 делать. Друзья — `server/sonar/friends.py`, совместные плейлисты — `collab.py`, чарты — `charts.py` (`GET /charts`), реакции на «сейчас играет» и «Предложить другу» в очередь — `inbox.py` + `api/inbox.py`
 (событие `inbox.item` по `WS /api/live`, без сокета — опрос `GET /inbox?since=`; ПК `lib/inbox-core.ts` = iPhone `Core/Account/Inbox.swift`
 `InboxCore`, **правила в обоих**), «Микс на двоих» — ПК `lib/duo-mix.ts` = iPhone `Core/Library/DuoMix.swift` (общий `duo-mix.fixture.json`),
-«Продолжить с …» — `GET /player/elsewhere` (колонки `play_*`). **«Вместе» и групповые чаты** (COMMUNITY, 2026-12-01): навигация ПК по умолчанию — «Чёлка»
+«Продолжить с …» — `GET /player/elsewhere` (колонки `play_*`), с очередью до 200 треков — ПК `lib/queue-handoff.ts` = iPhone `Core/Account/QueueHandoff.swift` (**правила в обоих**). **«Вместе» и групповые чаты** (COMMUNITY, 2026-12-01): навигация ПК по умолчанию — «Чёлка»
 (`tabs.style = notch`: `app/NotchNav.svelte`, вырез — `lib/notch.ts` `cardCut`) или «Вкладки в заголовке» (`titlebar`,
 `app/TitleBar.svelte`), закрепы при них — `components/PinShelf.svelte`; страница «Вместе» — ПК `pages/CommunityPage.svelte` +
 `lib/community*.ts` = iPhone `Core/Community/CommunityCore.swift` (**правила в обоих**), экран `Features/Community/` (вход —

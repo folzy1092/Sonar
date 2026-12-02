@@ -33,6 +33,8 @@ pub fn body(state: &PlayerState, track: Option<&Track>, player_duration_ms: Opti
     "position_ms": state.position_ms,
     "queue": queue,
     "queue_index": index.map(|i| (i - start) as i64),
+    // вся длина очереди — другое устройство напишет «и ещё N треков» про то, что в окно не влезло
+    "queue_total": state.queue.len(),
     "shuffle": state.shuffle,
     "repeat": state.repeat,
     "client_ts": state.client_ts,
@@ -145,6 +147,7 @@ mod tests {
     assert_eq!(q[0], "sc:450");
     assert_eq!(b["queue_index"], 50);
     assert_eq!(q[50], "sc:500");
+    assert_eq!(b["queue_total"], 1000);
     let short = body(&state(3, Some(2)), None, None);
     assert_eq!(short["queue"].as_array().unwrap().len(), 3);
     assert_eq!(short["queue_index"], 2);

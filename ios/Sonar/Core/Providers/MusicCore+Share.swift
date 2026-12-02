@@ -92,3 +92,40 @@ extension MusicCore {
         }
     }
 }
+
+extension MusicCore {
+    /// Треки по многим ref пачками (SoundCloud и Яндекс по 50) — для очереди «Продолжить с …». Прочие сервисы,
+    /// промахи и ошибки — просто пропуск: очередь соберётся из того, что нашлось. В офлайне — пусто.
+    func tracks(refs: [String]) async -> [String: Track] {
+        guard !OfflineFlag.isOn else { return [:] }
+        func ids(_ service: ServiceID) -> [String] {
+            refs.filter { ServiceRegistry.service(of: $0) == service }.compactMap { ref in
+                ref.firstIndex(of: ":").map { String(ref[ref.index(after: $0)...]) }
+            }
+        }
+        var out: [String: Track] = [:]
+        let ym = ids(.ym)
+        if !ym.isEmpty, let client = try? yandexClient() {
+            // Яндекс отвечает `ym:<id>`, а спрашивали, бывает, `ym:<id>:<альбом>` — кладём под спрошенный ref,
+            // как `ym_key` в backfill.rs, иначе трек выпадет из очереди
+            let asked = Dictionary(grouping: refs.filter { ServiceRegistry.service(of: $0) == .ym }, by: Self.ymKey)
+            for start in stride(from: 0, to: ym.count, by: 50) {
+                let found = (try? await client.tracks(Array(ym[start ..< min(start + 50, ym.count)]))) ?? []
+                for track in found {
+                    for ref in asked[Self.ymKey(track.ref)] ?? [track.ref] { out[ref] = track }
+                }
+            }
+        }
+        let sc = ids(.sc)
+        if !sc.isEmpty, let raw = try? await withSoundCloud({ try await $0.tracksJSON(sc) }) {
+            for track in keep(raw) { out[track.ref] = track }
+        }
+        return out
+    }
+
+    /// `ym:123:456` → `ym:123`: id трека без альбома.
+    nonisolated static func ymKey(_ ref: String) -> String {
+        let parts = ref.split(separator: ":", maxSplits: 2, omittingEmptySubsequences: false)
+        return parts.count > 2 ? "\(parts[0]):\(parts[1])" : ref
+    }
+}

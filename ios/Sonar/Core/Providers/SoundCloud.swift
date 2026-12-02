@@ -157,6 +157,16 @@ struct SoundCloud: Sendable {
         try await get("\(Self.api)/tracks/\(id)")
     }
 
+    /// Треки по id пачкой (`/tracks?ids=`, до 50 за запрос) — для очереди «Продолжить с …».
+    func tracksJSON(_ ids: [String]) async throws -> [JSONValue] {
+        var out: [JSONValue] = []
+        for start in stride(from: 0, to: ids.count, by: 50) {
+            let chunk = ids[start ..< min(start + 50, ids.count)].joined(separator: ",")
+            out.append(contentsOf: try await get("\(Self.api)/tracks", [("ids", chunk)]).items)
+        }
+        return out
+    }
+
     /// JSON трека → ссылка на поток (вариант выбирает `pickTranscoding`).
     func stream(_ track: JSONValue) async throws -> StreamSource {
         guard let transcoding = Self.pickTranscoding(track) else {
