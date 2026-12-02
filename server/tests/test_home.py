@@ -67,6 +67,30 @@ def test_elsewhere_not_offered_while_playing_there_or_too_old(client, con):
     assert client.get("/api/player/elsewhere", headers=h(pc)).status_code == 204       # старше 7 дней
 
 
+def test_elsewhere_sends_queue_cards_from_track_cache(client, con):
+    pc = reg(client, "mira", "pc")
+    phone = reg(client, "mira", "phone")
+    # «sc:2» играл раньше — его карточка уже в кэше; «sc:3» сервер не видел
+    client.put("/api/player/state", headers=h(phone), json={**STATE, "ref": "sc:2", "track": {
+        "ref": "sc:2", "title": "second", "artist": "B", "duration_ms": 1000, "cover_url": "https://i/2.jpg",
+        "album": {"ref": "scalb:1", "title": "LP"}}})
+    client.put("/api/player/state", headers=h(phone), json={**STATE, "queue": ["sc:1", "sc:2", "sc:3", "sc:2", 5], "queue_index": 0,
+                                                             "queue_total": 340})
+    got = client.get("/api/player/elsewhere", headers=h(pc)).json()
+    cards = {c["ref"]: c for c in got["tracks"]}
+    assert set(cards) == {"sc:1", "sc:2"}
+    assert cards["sc:2"] == {"ref": "sc:2", "title": "second", "artist": "B", "duration_ms": 1000,
+                             "cover_url": "https://i/2.jpg", "album": {"ref": "scalb:1", "title": "LP"}}
+    assert got["state"]["queue_total"] == 340
+
+
+def test_elsewhere_without_queue_has_no_cards(client):
+    pc = reg(client, "mira", "pc")
+    phone = reg(client, "mira", "phone")
+    client.put("/api/player/state", headers=h(phone), json={**STATE, "queue": "nope"})
+    assert client.get("/api/player/elsewhere", headers=h(pc)).json()["tracks"] == []
+
+
 def _users(con, n):
     for i in range(n):
         con.execute("INSERT INTO users (id, number, login, username, display_name, created_at) VALUES (?,?,?,?,?,0)",

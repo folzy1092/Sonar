@@ -747,7 +747,7 @@ iPhone: `Core/Export/PlaylistExport.swift` (те же правила; ключи
 |---|---|---|
 | PUT | `/player/state` | `PlayerState` → `204` |
 | GET | `/player/state` | `PlayerState` (для восстановления на другом устройстве) |
-| GET | `/player/elsewhere` | «Продолжить с …»: `{state: PlayerState, updated_at, device: {id, name, platform}}` — если последним **играло** (не просто прислало состояние на паузе) **другое** устройство, не раньше 7 дней назад и не прямо сейчас (пульс свежее 90 с); иначе `204` |
+| GET | `/player/elsewhere` | «Продолжить с …»: `{state: PlayerState, updated_at, device: {id, name, platform}, tracks: [{ref, title, artist, cover_url?, duration_ms?, album?}]}` (`tracks` — с 2026-12-02: карточки треков окна очереди из кэша сервера, до 200; каких нет — клиент дотягивает у сервиса) — если последним **играло** (не просто прислало состояние на паузе) **другое** устройство, не раньше 7 дней назад и не прямо сейчас (пульс свежее 90 с); иначе `204` |
 | POST | `/plays` | `{plays: [{ref, played_at, listened_ms, context}]}` → `{accepted: n}` |
 | POST | `/plays/import` (сессия или ключ API) | тело — JSON Lines выгрузки ListenBrainz / Last.fm → `{read, added, matched, skipped, bad}` |
 | GET | `/stats?period=day\|week\|month\|half_year\|year\|all&metric=time\|tracks` | `Stats` |
@@ -777,7 +777,11 @@ iPhone: `Core/Export/PlaylistExport.swift` (те же правила; ключи
 // `album` в нём нет вовсе (не `null` и не `0`); `album` (с 2026-12-02) — для чарта альбомов (§5а), ref — только
 // `<сервис>alb:`; клиент дозаполняет карточку (ПК `services/backfill.rs`, iPhone `TrackBackfill.swift`)
 // и сразу шлёт новый снимок. Длину, пока карточки нет, ПК и iPhone берут из самого плеера. Очередь клиенты режут окном
-// вокруг текущего: до 50 треков до него, всего до 200, queue_index пересчитан (ПК now_push.rs, iPhone NowPush.swift).
+// вокруг текущего: до 50 треков до него, всего до 200, queue_index пересчитан (ПК now_push.rs, iPhone NowPush.swift);
+// `queue_total` (с 2026-12-02, необязательно) — полная длина очереди до обрезки: «и ещё N треков остались там».
+// Порядок `queue` при перемешивании: ПК шлёт очередь в исходном порядке, а `queue_index` = позиция текущего в нём
+// (`order[pos]`); iPhone — уже в порядке игры. «Продолжить с …» берёт `queue` как есть, поэтому с ПК перемешанная
+// очередь переезжает в исходном порядке.
 // Клиент шлёт состояние при смене трека / паузе и раз в 30 с, пока играет; в офлайне и без входа — не шлёт.
 
 // Stats (Windows-клиент считает так же из локальной plays — store/stats.rs)
@@ -875,7 +879,8 @@ iPhone: `Core/Export/PlaylistExport.swift` (те же правила; ключи
 Кэш 10 минут (`server/sonar/charts.py`). Клиенты: ПК `lib/home-server.svelte.ts` + `components/HomeServer.svelte` (Главная,
 ниже героя), iPhone `Core/Home/HomeServer.swift` + `Features/Home/HomeServerViews.swift`. Там же «Продолжить с …»
 (`GET /player/elsewhere`): кнопка возобновляет трек с позиции **на этом** устройстве и ничего не шлёт другому — пауза на
-одном не запускает другое. Через мост ПК `account_api` — только `charts` и `player/elsewhere`.
+одном не запускает другое. С 2026-12-02 переносится и очередь — окно до 200 треков с тем же текущим (правила — ПК
+`lib/queue-handoff.ts` = iPhone `Core/Account/QueueHandoff.swift`); окно битое — играет один текущий трек. Через мост ПК `account_api` — только `charts` и `player/elsewhere`.
 
 ## 5а-1. Вместе: слушатели и популярные плейлисты (сделано 2026-11-30, COMMUNITY.md Э3)
 

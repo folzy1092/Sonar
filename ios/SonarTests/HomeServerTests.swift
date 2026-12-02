@@ -15,6 +15,41 @@ final class HomeServerTests: XCTestCase {
         XCTAssertFalse(HomeServerMath.shouldOffer(nil, currentRef: nil, now: 0))
     }
 
+    func testDecodeQueueWindowAndCards() throws {
+        let json = #"{"state":{"ref":"sc:2","queue":["sc:1","sc:2"],"queue_index":1,"queue_total":9},"updated_at":1,"device":{},"tracks":[{"ref":"sc:1","title":"One","album":{"ref":"scalb:1","title":"LP"}},{"ref":5},{"ref":"sc:2","title":"Two"}]}"#
+        let got = try JSONDecoder().decode(Elsewhere.self, from: Data(json.utf8))
+        XCTAssertEqual(got.handoffPlan, .init(refs: ["sc:1", "sc:2"], index: 1, more: 7))
+        XCTAssertEqual(got.tracks.map(\.ref), ["sc:1", "sc:2"])
+        XCTAssertEqual(got.tracks.first?.track.album?.title, "LP")
+    }
+
+    func testOldOrBrokenQueueFallsBackToOneTrack() throws {
+        let old = try e()
+        XCTAssertTrue(old.tracks.isEmpty)
+        XCTAssertEqual(old.handoffPlan.refs, ["sc:1"])
+        let json = #"{"state":{"ref":"sc:1","queue":["sc:1",5],"queue_index":"0"},"updated_at":1,"device":{},"tracks":"x"}"#
+        let broken = try JSONDecoder().decode(Elsewhere.self, from: Data(json.utf8))
+        XCTAssertEqual(broken.handoffPlan, .init(refs: ["sc:1"], index: 0, more: 0))
+        XCTAssertTrue(broken.tracks.isEmpty)
+    }
+
+    @MainActor
+    func testHandoffQueueFillsMissingFromService() async throws {
+        let json = #"{"state":{"ref":"sc:2","track":{"title":"Two"},"queue":["sc:1","sc:2","ym:3","local:x"],"queue_index":1},"updated_at":1,"device":{},"tracks":[{"ref":"sc:1","title":"One"}]}"#
+        let e = try JSONDecoder().decode(Elsewhere.self, from: Data(json.utf8))
+        let store = HomeServerStore()
+        var asked: [String] = []
+        store.fetchTracks = { refs in
+            asked = refs
+            return ["ym:3": Track(ref: "ym:3", title: "Three", artist: "", artists: [], album: nil, durationMs: 0,
+                                  coverURL: nil, url: nil, explicit: false, available: true)]
+        }
+        let got = await store.handoffQueue(e)
+        XCTAssertEqual(asked, ["sc:2", "ym:3"])
+        XCTAssertEqual(got.tracks.map(\.title), ["One", "Two", "Three"])
+        XCTAssertEqual(got.index, 1)
+    }
+
     func testDecodeCharts() throws {
         let json = #"{"updated_at":1,"week":[{"ref":"sc:1","title":"t","artist":"a","cover_url":null,"duration_ms":null,"plays":4,"listeners":2}],"rising":[],"fresh":[]}"#
         let c = try JSONDecoder().decode(SonarCharts.self, from: Data(json.utf8))

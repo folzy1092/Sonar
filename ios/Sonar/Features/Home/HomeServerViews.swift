@@ -20,6 +20,7 @@ struct HomeServerSection: View {
     @State private var store = HomeServerStore.shared
     @State private var community = CommunityStore.shared
     @State private var openingArtist = false
+    @State private var resuming = false
     private static let perColumn = 5
 
     var body: some View {
@@ -48,37 +49,26 @@ struct HomeServerSection: View {
 
     private func resume(_ e: Elsewhere) -> some View {
         let name = HomeServerMath.deviceName(e.device)
+        let queueLen = e.handoffPlan.refs.count
+        var sub = "\(e.state.track?.title ?? "") · \(e.state.track?.artist ?? "")"
+        if queueLen > 1 {
+            sub += " · " + t("{n} {word} в очереди", ["n": "\(queueLen)", "word": tn(queueLen, "трек", "трека", "треков")])
+        }
         return HStack(spacing: Sp.s3) {
             CoverImage(url: e.state.track?.coverURL, cornerRadius: Sp.s2).frame(width: Ctl.l, height: Ctl.l)
             VStack(alignment: .leading, spacing: 1) {
                 Text(t("Продолжить с {device}", ["device": name])).sonarFont(.small, weight: .semibold)
-                Text("\(e.state.track?.title ?? "") · \(e.state.track?.artist ?? "")").sonarFont(.meta)
-                    .foregroundStyle(Theme.textSecondary).lineLimit(1)
+                Text(sub).sonarFont(.meta).foregroundStyle(Theme.textSecondary).lineLimit(1)
             }
             Spacer(minLength: 0)
-            Button {
-                let card = e.state.track
-                let track = Track(ref: e.state.ref, title: card?.title ?? "", artist: card?.artist ?? "", artists: [], album: nil,
-                                  durationMs: card?.durationMs ?? 0, coverURL: card?.coverURL, url: nil, explicit: false, available: true)
-                engine.play([track], at: 0, context: t("Продолжено с {device}", ["device": name]))
-                store.dismissedAt = e.updatedAt
-                if let pos = e.state.positionMs, pos > 0 {
-                    let ref = e.state.ref
-                    Task { @MainActor in
-                        // ждём, пока поток правда заиграл; успели переключить трек — позицию не переносим на чужой
-                        for _ in 0 ..< 60 where engine.current?.ref == ref && (engine.isLoading || !engine.isPlaying) {
-                            try? await Task.sleep(nanoseconds: 100_000_000)
-                        }
-                        guard engine.current?.ref == ref else { return }
-                        engine.seek(to: Double(pos) / 1000)
-                    }
-                }
-            } label: {
+            Button { Task { await continueFrom(e, device: name) } } label: {
                 Text(t("Продолжить")).sonarFont(.small, weight: .semibold)
                     .padding(.horizontal, Sp.s3).frame(height: Ctl.s)
                     .foregroundStyle(Theme.accentInk).background(Theme.accent, in: Capsule())
             }
             .buttonStyle(PressableStyle(scale: 0.95))
+            .disabled(resuming)
+            .opacity(resuming ? 0.6 : 1)
             Button { store.dismissedAt = e.updatedAt } label: {
                 SonarIcon(.close, size: 16).foregroundStyle(Theme.textSecondary).frame(width: Ctl.s, height: Ctl.s)
             }
@@ -86,6 +76,32 @@ struct HomeServerSection: View {
         }
         .padding(Sp.s2)
         .background(Theme.raised, in: RoundedRectangle(cornerRadius: Sp.s4, style: .continuous))
+    }
+
+    /// Очередь с другого устройства (до 200 треков, `QueueHandoff`) с того же места; не влезло — тост «и ещё N».
+    private func continueFrom(_ e: Elsewhere, device name: String) async {
+        guard !resuming else { return }
+        resuming = true
+        defer { resuming = false }
+        let playing = engine.current?.ref
+        let q = await store.handoffQueue(e)
+        // пока ждали сервисы, включили своё или скрыли плашку — чужая очередь его не перебивает
+        guard engine.current?.ref == playing, store.dismissedAt < e.updatedAt else { return }
+        engine.play(q.tracks, at: q.index, context: t("Продолжено с {device}", ["device": name]))
+        store.dismissedAt = e.updatedAt
+        if q.plan.more > 0 {
+            let n = q.plan.more
+            router.say(t("Перенесена часть очереди — ещё {n} {word} на {device}",
+                         ["n": "\(n)", "word": tn(n, "трек", "трека", "треков"), "device": name]))
+        }
+        guard let pos = e.state.positionMs, pos > 0 else { return }
+        let ref = e.state.ref
+        // ждём, пока поток правда заиграл; успели переключить трек — позицию не переносим на чужой
+        for _ in 0 ..< 60 where engine.current?.ref == ref && (engine.isLoading || !engine.isPlaying) {
+            try? await Task.sleep(nanoseconds: 100_000_000)
+        }
+        guard engine.current?.ref == ref else { return }
+        engine.seek(to: Double(pos) / 1000)
     }
 
     private func listeners(_ n: Int) -> String { "\(n) \(tn(n, "слушатель", "слушателя", "слушателей"))" }

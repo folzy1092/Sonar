@@ -35,6 +35,8 @@ enum NowPush {
         var positionMs: Int
         var queue: [String]
         var queueIndex: Int?
+        /// Вся длина очереди — другое устройство напишет «и ещё N треков» про то, что в окно не влезло.
+        var queueTotal: Int = 0
         var shuffle: Bool
         var repeatMode: String
         var clientTs: Int
@@ -46,6 +48,7 @@ enum NowPush {
             case isPlaying = "is_playing"
             case positionMs = "position_ms"
             case queueIndex = "queue_index"
+            case queueTotal = "queue_total"
             case repeatMode = "repeat"
             case clientTs = "client_ts"
         }
@@ -65,7 +68,7 @@ enum NowPush {
         let window = Array(refs[start ..< min(refs.count, start + queueMax)])
         return State(deviceId: deviceId, ref: current.ref, context: snap.context.isEmpty ? nil : snap.context,
                      isPlaying: isPlaying, positionMs: max(0, Int(snap.position * 1000)), queue: window,
-                     queueIndex: snap.pos - start, shuffle: snap.shuffle, repeatMode: snap.repeatMode.rawValue,
+                     queueIndex: snap.pos - start, queueTotal: refs.count, shuffle: snap.shuffle, repeatMode: snap.repeatMode.rawValue,
                      clientTs: ts,
                      track: meta(current, playerDurationMs: playerDurationMs))
     }

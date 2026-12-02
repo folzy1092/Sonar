@@ -63,6 +63,7 @@ final class NowPushTests: XCTestCase {
         XCTAssertEqual(state.queue.first, "sc:250")
         XCTAssertEqual(state.queueIndex, NowPush.queueBefore)
         XCTAssertEqual(state.queue[state.queueIndex!], "sc:300")
+        XCTAssertEqual(state.queueTotal, 500)
     }
 
     func testNothingPlayingIsStopped() {

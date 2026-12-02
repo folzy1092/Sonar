@@ -278,6 +278,30 @@ def _started(con: sqlite3.Connection, user_id: str, device_id: str, ref: str) ->
 TRACK_REFRESH_MS = 86_400_000
 
 
+QUEUE_CARDS_MAX = 200
+
+
+def queue_cards(con: sqlite3.Connection, refs) -> list[dict]:
+    """Карточки треков очереди из общего кэша `tracks` — для «Продолжить с …» (API.md §5): другое устройство
+    получает очередь ссылками, а названия и обложки дотягивает отсюда; чего нет — дотянет само у сервиса."""
+    if not isinstance(refs, list):
+        return []
+    wanted = list(dict.fromkeys(r for r in refs[:QUEUE_CARDS_MAX] if isinstance(r, str) and 0 < len(r) <= 200))
+    if not wanted:
+        return []
+    marks = ",".join("?" for _ in wanted)
+    rows = con.execute(f"SELECT ref, title, artist, duration_ms, artwork_url, album_ref, album_title FROM tracks"
+                       f" WHERE ref IN ({marks})", wanted).fetchall()
+    out = []
+    for r in rows:
+        card = {"ref": r["ref"], "title": r["title"], "artist": r["artist"] or "",
+                "duration_ms": r["duration_ms"], "cover_url": r["artwork_url"]}
+        if r["album_ref"]:
+            card["album"] = {"ref": r["album_ref"], "title": r["album_title"] or ""}
+        out.append(card)
+    return out
+
+
 def _remember_track(con: sqlite3.Connection, card, ref, now: int) -> None:
     """Карточка играющего трека — в общий кэш `tracks` (чарты, дашборд): клиенты шлют её с каждым состоянием.
     Обновляем не чаще раза в сутки, чтобы каждый PUT не писал."""
