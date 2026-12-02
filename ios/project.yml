@@ -27,10 +27,6 @@ settings:
     CODE_SIGNING_ALLOWED: NO
     CODE_SIGNING_REQUIRED: NO
     CODE_SIGN_IDENTITY: ""
-    # бот отчётов о сбоях — подставляет CI из секретов SONAR_REPORT_*; в репо пусто
-    SONAR_REPORT_BOT_TOKEN: ""
-    SONAR_REPORT_CHAT: ""
-    SONAR_REPORT_THREAD: ""
 
 targets:
   Sonar:
@@ -86,10 +82,6 @@ targets:
               - sonar
         # адрес API не зашит в код (SPEC §3.2), можно переопределить настройкой `server.url`
         SonarAPIBaseURL: https://try-sonar.ru/api
-        # бот отчётов о сбоях (Core/Diagnostics/ReportBot.swift); пусто — «Отправить лог» = «Поделиться»
-        SonarReportBotToken: $(SONAR_REPORT_BOT_TOKEN)
-        SonarReportChat: $(SONAR_REPORT_CHAT)
-        SonarReportThread: $(SONAR_REPORT_THREAD)
         # тип файла профиля подписи — чтобы при выборе в «Файлах» были видны только .mobileprovision
         UTImportedTypeDeclarations:
           - UTTypeIdentifier: com.apple.mobileprovision

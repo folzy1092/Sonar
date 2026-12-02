@@ -1,7 +1,7 @@
 import XCTest
 @testable import Sonar
 
-/// Журнал сбоев: кольцевой журнал, маркер, отчёт, MetricKit, бот отчётов, окно — без сети и сбоев.
+/// Журнал сбоев: кольцевой журнал, маркер, отчёт, MetricKit, отправка через сервер, окно — без сети и сбоев.
 final class CrashLogTests: XCTestCase {
     private let device = CrashDevice(version: "0.1.0", build: "239", system: "iOS 18.1", model: "iPhone15,2",
                                     imageStart: 0x1_0000_0000, imageEnd: 0x1_0040_0000)
@@ -181,49 +181,6 @@ final class CrashLogTests: XCTestCase {
         XCTAssertTrue(back.text.contains("== MetricKit 1 =="))
     }
 
-    // MARK: - Бот отчётов
-
-    func testBotKeysFromInfoPlist() {
-        XCTAssertNil(ReportBot.from(info: nil))
-        XCTAssertNil(ReportBot.from(info: ["SonarReportBotToken": "$(SONAR_REPORT_BOT_TOKEN)", "SonarReportChat": "-100"]))
-        XCTAssertNil(ReportBot.from(info: ["SonarReportBotToken": "1:abc", "SonarReportChat": " "]))
-        let bot = ReportBot.from(info: ["SonarReportBotToken": " 1:abc ", "SonarReportChat": "-100", "SonarReportThread": ""])
-        XCTAssertEqual(bot, ReportBot(token: "1:abc", chat: "-100", thread: nil))
-        XCTAssertEqual(ReportBot.from(info: ["SonarReportBotToken": "1:abc", "SonarReportChat": "-100", "SonarReportThread": "42"])?.thread, "42")
-    }
-
-    func testMultipartBody() {
-        let body = Multipart.body(fields: [("chat_id", "-100"), ("caption", "привет")], fileField: "document",
-                                  fileName: "a\"b.log", mime: "text/plain", file: Data("LOG".utf8), boundary: "XX")
-        let expected = "--XX\r\nContent-Disposition: form-data; name=\"chat_id\"\r\n\r\n-100\r\n"
-            + "--XX\r\nContent-Disposition: form-data; name=\"caption\"\r\n\r\nпривет\r\n"
-            + "--XX\r\nContent-Disposition: form-data; name=\"document\"; filename=\"a'b.log\"\r\n"
-            + "Content-Type: text/plain; charset=utf-8\r\n\r\nLOG\r\n--XX--\r\n"
-        XCTAssertEqual(String(decoding: body, as: UTF8.self), expected)
-    }
-
-    func testSendDocumentRequest() throws {
-        let bot = ReportBot(token: "1:abc", chat: "-100", thread: "7")
-        let request = bot.request(caption: "c", fileName: "r.log", file: Data("x".utf8), boundary: "B")
-        XCTAssertEqual(request.url?.absoluteString, "https://api.telegram.org/bot1:abc/sendDocument")
-        XCTAssertEqual(request.httpMethod, "POST")
-        XCTAssertEqual(request.value(forHTTPHeaderField: "Content-Type"), "multipart/form-data; boundary=B")
-        let body = String(decoding: try XCTUnwrap(request.httpBody), as: UTF8.self)
-        XCTAssertTrue(body.contains("name=\"chat_id\"\r\n\r\n-100\r\n"))
-        XCTAssertTrue(body.contains("name=\"message_thread_id\"\r\n\r\n7\r\n"))
-        XCTAssertTrue(body.contains("filename=\"r.log\""))
-        let noThread = ReportBot(token: "1:abc", chat: "-100", thread: nil).request(caption: "c", fileName: "r", file: Data(), boundary: "B")
-        XCTAssertFalse(String(decoding: noThread.httpBody ?? Data(), as: UTF8.self).contains("message_thread_id"))
-    }
-
-    func testTelegramReply() {
-        XCTAssertTrue(ReportBot.parseReply(Data(#"{"ok":true,"result":{}}"#.utf8)).ok)
-        let bad = ReportBot.parseReply(Data(#"{"ok":false,"description":"Bad Request: chat not found"}"#.utf8))
-        XCTAssertFalse(bad.ok)
-        XCTAssertEqual(bad.description, "Bad Request: chat not found")
-        XCTAssertFalse(ReportBot.parseReply(Data("<html>".utf8)).ok)
-    }
-
     // MARK: - Журнал на диске
 
     private func file(_ dir: URL, _ name: String) -> String {
@@ -340,44 +297,10 @@ final class CrashLogTests: XCTestCase {
     // MARK: - Окно
 
     @MainActor
-    func testCenterSendSuccess() async {
+    func testCenterWithoutServerShares() async {
         var dismissed = 0
-        let center = CrashReportCenter(bot: ReportBot(token: "t", chat: "c", thread: nil), report: sampleReport(),
-                                       sender: { _, _ in }, dismiss: { dismissed += 1 }, exporter: { _ in URL(fileURLWithPath: "/tmp/x") })
-        await center.send()
-        XCTAssertEqual(center.phase, .sent)
-        XCTAssertEqual(dismissed, 1)
-        center.close()
-        XCTAssertNil(center.report)
-        XCTAssertEqual(dismissed, 1, "после отправки отчёт уже снят")
-    }
-
-    @MainActor
-    func testCenterSendFailureThenShare() async throws {
-        var dismissed = 0
-        let tmp = tempDirectory().appendingPathComponent("r.log")
-        let center = CrashReportCenter(bot: ReportBot(token: "t", chat: "c", thread: nil), report: sampleReport(),
-                                       sender: { _, _ in throw ReportBot.SendError.rejected(status: 400, description: "chat not found") },
-                                       dismiss: { dismissed += 1 },
-                                       exporter: { report in try Data(report.text.utf8).write(to: tmp); return tmp })
-        await center.send()
-        XCTAssertEqual(center.phase, .failed("Telegram: chat not found"))
-        XCTAssertEqual(dismissed, 0)
-        center.share()
-        XCTAssertEqual(center.shareFile, tmp)
-        center.shareFinished(completed: false)
-        XCTAssertNil(center.shareFile)
-        XCTAssertNotNil(center.report, "отменили «Поделиться» — окно остаётся")
-        XCTAssertEqual(dismissed, 0)
-        center.close()
-        XCTAssertEqual(dismissed, 1)
-    }
-
-    @MainActor
-    func testCenterWithoutBotShares() async {
-        var dismissed = 0
-        let center = CrashReportCenter(bot: nil, report: sampleReport(), sender: { _, _ in XCTFail("бота нет") },
-                                       dismiss: { dismissed += 1 }, exporter: { _ in URL(fileURLWithPath: "/tmp/r.log") })
+        let center = CrashReportCenter(report: sampleReport(), dismiss: { dismissed += 1 },
+                                       exporter: { _ in URL(fileURLWithPath: "/tmp/r.log") })
         await center.send()
         XCTAssertEqual(center.shareFile, URL(fileURLWithPath: "/tmp/r.log"))
         XCTAssertEqual(center.phase, .idle)
@@ -389,41 +312,36 @@ final class CrashLogTests: XCTestCase {
     // MARK: - Через сервер Sonar
 
     @MainActor
-    func testCenterSendsThroughServerFirst() async {
+    func testCenterSendsThroughServer() async {
         var dismissed = 0
         var viaServer = 0
-        let center = CrashReportCenter(bot: ReportBot(token: "t", chat: "c", thread: nil),
-                                       server: { _ in viaServer += 1 }, report: sampleReport(),
-                                       sender: { _, _ in XCTFail("сервер принял — бот не нужен") },
+        let center = CrashReportCenter(server: { _ in viaServer += 1 }, report: sampleReport(),
                                        dismiss: { dismissed += 1 }, exporter: { _ in URL(fileURLWithPath: "/tmp/x") })
         await center.send()
         XCTAssertEqual(center.phase, .sent)
         XCTAssertEqual(viaServer, 1)
         XCTAssertEqual(dismissed, 1)
+        center.close()
+        XCTAssertNil(center.report)
+        XCTAssertEqual(dismissed, 1, "после отправки отчёт уже снят")
     }
 
     @MainActor
-    func testCenterFallsBackToBotWhenServerFails() async {
+    func testCenterSharesWhenServerFails() async throws {
         var dismissed = 0
-        let viaBot = Counter()
-        let center = CrashReportCenter(bot: ReportBot(token: "t", chat: "c", thread: nil),
-                                       server: { _ in throw APIError.serverOff }, report: sampleReport(),
-                                       sender: { _, _ in viaBot.add() },
-                                       dismiss: { dismissed += 1 }, exporter: { _ in URL(fileURLWithPath: "/tmp/x") })
+        let tmp = tempDirectory().appendingPathComponent("r.log")
+        let center = CrashReportCenter(server: { _ in throw APIError.serverOff }, report: sampleReport(),
+                                       dismiss: { dismissed += 1 },
+                                       exporter: { report in try Data(report.text.utf8).write(to: tmp); return tmp })
         await center.send()
-        XCTAssertEqual(center.phase, .sent)
-        XCTAssertEqual(viaBot.value, 1)
-        XCTAssertEqual(dismissed, 1)
-    }
-
-    @MainActor
-    func testCenterSharesWhenServerFailsAndNoBot() async {
-        let center = CrashReportCenter(bot: nil, server: { _ in throw APIError.serverOff }, report: sampleReport(),
-                                       sender: { _, _ in XCTFail("бота нет") },
-                                       dismiss: {}, exporter: { _ in URL(fileURLWithPath: "/tmp/r.log") })
-        await center.send()
-        XCTAssertEqual(center.shareFile, URL(fileURLWithPath: "/tmp/r.log"))
         XCTAssertEqual(center.phase, .idle)
+        XCTAssertEqual(center.shareFile, tmp)
+        center.shareFinished(completed: false)
+        XCTAssertNil(center.shareFile)
+        XCTAssertNotNil(center.report, "отменили «Поделиться» — окно остаётся")
+        XCTAssertEqual(dismissed, 0)
+        center.close()
+        XCTAssertEqual(dismissed, 1)
     }
 
     func testReportServerRequest() throws {
@@ -466,10 +384,3 @@ final class CrashLogTests: XCTestCase {
     }
 }
 
-/// Счётчик для `@Sendable`-замыканий тестов.
-private final class Counter: @unchecked Sendable {
-    private let lock = NSLock()
-    private var count = 0
-    var value: Int { lock.lock(); defer { lock.unlock() }; return count }
-    func add() { lock.lock(); count += 1; lock.unlock() }
-}

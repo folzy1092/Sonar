@@ -5,7 +5,7 @@ import Observation
 @MainActor
 @Observable
 final class CrashReportCenter {
-    /// Отправка через сервер Sonar; ошибка — отчёт уходит ботом отчётов.
+    /// Отправка через сервер Sonar; ошибка — отчёт уходит в «Поделиться».
     typealias ServerSend = @MainActor (CrashReport) async throws -> Void
 
     static let shared = CrashReportCenter.live()
@@ -25,37 +25,28 @@ final class CrashReportCenter {
         case idle
         case sending
         case sent
-        /// Не вышло; текст — для подписи (ключ перевода или ответ Telegram).
+        /// Не вышло; текст — ключ перевода для подписи.
         case failed(String)
     }
 
     /// Ждущий отчёт; `nil` — окна нет.
     private(set) var report: CrashReport?
     private(set) var phase: Phase = .idle
-    /// Файл для системного «Поделиться» (бота нет в сборке или отправка не вышла и выбрали «Поделиться»).
+    /// Файл для системного «Поделиться» (сервер Sonar не принял отчёт или выбрали «Поделиться»).
     var shareFile: URL?
 
-    /// Бот отчётов из сборки — запасной путь, когда сервер Sonar не принял отчёт. Нет ни сервера, ни бота —
-    /// «Отправить лог» открывает «Поделиться».
-    let bot: ReportBot?
+    /// Токена бота в сборке нет (AUDIT № 1): отчёт уходит только через сервер, иначе — «Поделиться».
     private let server: ServerSend?
-    private let sender: @Sendable (ReportBot, CrashReport) async throws -> Void
     private let dismissStore: () -> Void
     private let exporter: (CrashReport) throws -> URL
     @ObservationIgnored private var observer: (any NSObjectProtocol)?
 
-    init(bot: ReportBot? = ReportBot.bundled,
-         server: ServerSend? = nil,
+    init(server: ServerSend? = nil,
          report: CrashReport? = nil,
-         sender: @escaping @Sendable (ReportBot, CrashReport) async throws -> Void = { bot, report in
-             try await bot.send(caption: report.caption, fileName: report.fileName, file: Data(report.text.utf8))
-         },
          dismiss: @escaping () -> Void = { CrashLog.dismiss() },
          exporter: @escaping (CrashReport) throws -> URL = CrashLog.exportFile) {
-        self.bot = bot
         self.server = server
         self.report = report
-        self.sender = sender
         self.dismissStore = dismiss
         self.exporter = exporter
     }
@@ -75,30 +66,18 @@ final class CrashReportCenter {
         report = CrashLog.pendingReport
     }
 
-    /// «Отправить лог» / «Ещё раз»: сервер Sonar → бот отчётов → «Поделиться» (как ПК `crashlog.rs` `send`).
+    /// «Отправить лог» / «Ещё раз»: сервер Sonar → «Поделиться» (как ПК `crashlog.rs` `send` → «Загрузки»).
     func send() async {
         guard let report, phase != .sending else { return }
-        guard server != nil || bot != nil else { share(); return }
+        guard server != nil else { share(); return }
         phase = .sending
         if await viaServer(report) {
             phase = .sent
             dismissStore()
             return
         }
-        guard let bot else {
-            phase = .idle
-            share()
-            return
-        }
-        do {
-            try await sender(bot, report)
-            phase = .sent
-            dismissStore()
-        } catch let ReportBot.SendError.rejected(status, description) {
-            phase = .failed(description.map { "Telegram: \($0)" } ?? "Telegram не принял отчёт (\(status))")
-        } catch {
-            phase = .failed("Нет связи с Telegram")
-        }
+        phase = .idle
+        share()
     }
 
     private func viaServer(_ report: CrashReport) async -> Bool {
