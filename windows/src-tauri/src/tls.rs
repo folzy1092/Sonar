@@ -6,8 +6,15 @@
 //! примут никогда — тогда подсказка в «Проверке сервисов». Запасная проверка слабее Windows в двух местах: не смотрит
 //! отзыв сертификата и примет корень, который админ убрал из «Доверенных» (не через «Недоверенные»).
 //! Обновлятор (`tauri-plugin-updater`, JS `check()`) строит свой клиент мимо `net.rs` — его это не касается.
-use std::collections::HashSet;
-use std::sync::{Arc, Mutex};
+//!
+//! «10 секунд» у `/cover` (PACK_1 §7а, корень 2026-12-02): на Windows платформенная проверка синхронно проверяет отзыв
+//! сертификата (OCSP / CRL) с `dwUrlRetrievalTimeout = 10 с`; медленный OCSP-сервер CDN держал рукопожатие ровно 10 с,
+//! и `connect_timeout` (тоже 10 с) отдавал 502. Теперь: успешная проверка запоминается на час (хост + сертификат) —
+//! повторные соединения к тому же CDN её не ждут; новую ждём не дольше `PLATFORM_DEADLINE`, дальше — встроенные корни
+//! (как при `UnknownIssuer`, без отзыва), а ответ Windows дописывается в фоне: «отозван» — следующее соединение упадёт.
+use std::collections::{HashMap, HashSet};
+use std::sync::{mpsc, Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::CryptoProvider;
@@ -80,17 +87,37 @@ pub fn is_cert_error(err: &anyhow::Error) -> bool {
   })
 }
 
+/// Сколько ждать платформенную проверку (с отзывом по сети), прежде чем принять встроенные корни.
+pub const PLATFORM_DEADLINE: Duration = Duration::from_secs(2);
+/// Сколько помнить, что Windows сертификат приняла.
+const VERIFIED_TTL: Duration = Duration::from_secs(3600);
+const VERIFIED_MAX: usize = 512;
+
+/// Что Windows сказала про сертификат: приняла (до какого времени помним) или отвергла.
+#[derive(Debug, Clone)]
+enum Verdict {
+  Ok(Instant),
+  Bad(Error),
+}
+
 #[derive(Debug)]
 pub struct FallbackVerifier {
   platform: Arc<dyn ServerCertVerifier>,
   builtin: Arc<dyn ServerCertVerifier>,
   /// Хосты, о которых уже написали «проверен по встроенным корням», — одна строка на хост за запуск.
   noted: Mutex<HashSet<String>>,
+  /// Ответы платформы по (хост, сертификат) — общие с фоновыми потоками опоздавших проверок.
+  verdicts: Arc<Mutex<HashMap<(String, Vec<u8>), Verdict>>>,
+  deadline: Duration,
 }
 
 impl FallbackVerifier {
   pub fn new(platform: Arc<dyn ServerCertVerifier>, builtin: Arc<dyn ServerCertVerifier>) -> Self {
-    Self { platform, builtin, noted: Mutex::new(HashSet::new()) }
+    Self::with_deadline(platform, builtin, PLATFORM_DEADLINE)
+  }
+
+  pub fn with_deadline(platform: Arc<dyn ServerCertVerifier>, builtin: Arc<dyn ServerCertVerifier>, deadline: Duration) -> Self {
+    Self { platform, builtin, noted: Mutex::new(HashSet::new()), verdicts: Arc::new(Mutex::new(HashMap::new())), deadline }
   }
 
   fn note_once(&self, host: &str) -> bool {
@@ -103,6 +130,65 @@ pub fn host_of(name: &ServerName<'_>) -> String {
   name.to_str().into_owned()
 }
 
+fn remember(verdicts: &Mutex<HashMap<(String, Vec<u8>), Verdict>>, key: (String, Vec<u8>), result: &Result<ServerCertVerified, Error>) {
+  let mut map = verdicts.lock().unwrap_or_else(|p| p.into_inner());
+  if map.len() >= VERIFIED_MAX {
+    let now = Instant::now();
+    map.retain(|_, v| matches!(v, Verdict::Ok(until) if *until > now));
+    if map.len() >= VERIFIED_MAX {
+      map.clear();
+    }
+  }
+  let verdict = match result {
+    Ok(_) => Verdict::Ok(Instant::now() + VERIFIED_TTL),
+    // надолго помним только отзыв: остальные отказы бывают временными (сеть не дала промежуточный сертификат,
+    // сбитые часы, сбой системного вызова) — их Windows перепроверит на следующем соединении
+    Err(e @ Error::InvalidCertificate(CertificateError::Revoked)) => Verdict::Bad(e.clone()),
+    Err(_) => return,
+  };
+  map.insert(key, verdict);
+}
+
+impl FallbackVerifier {
+  /// Платформенная проверка, но не дольше `deadline`: `Err(rx)` — не успела (её ответ допишется в `verdicts` сам,
+  /// а дождаться его можно из `rx`).
+  fn platform_in_time(
+    &self,
+    key: &(String, Vec<u8>),
+    end_entity: &CertificateDer<'_>,
+    intermediates: &[CertificateDer<'_>],
+    server_name: &ServerName<'_>,
+    ocsp_response: &[u8],
+    now: UnixTime,
+  ) -> Result<Result<ServerCertVerified, Error>, mpsc::Receiver<Result<ServerCertVerified, Error>>> {
+    match self.verdicts.lock().unwrap_or_else(|p| p.into_inner()).get(key) {
+      Some(Verdict::Ok(until)) if *until > Instant::now() => return Ok(Ok(ServerCertVerified::assertion())),
+      Some(Verdict::Bad(e)) => return Ok(Err(e.clone())),
+      _ => {}
+    }
+    let (tx, rx) = mpsc::channel();
+    let platform = self.platform.clone();
+    let verdicts = self.verdicts.clone();
+    let (end, inter, name, ocsp, key) = (
+      end_entity.clone().into_owned(),
+      intermediates.iter().map(|c| c.clone().into_owned()).collect::<Vec<_>>(),
+      server_name.to_owned(),
+      ocsp_response.to_vec(),
+      key.clone(),
+    );
+    let spawned = std::thread::Builder::new().name("tls-verify".into()).spawn(move || {
+      let result = quietly(|| platform.verify_server_cert(&end, &inter, &name, &ocsp, now));
+      remember(&verdicts, key, &result);
+      let _ = tx.send(result);
+    });
+    if spawned.is_err() {
+      // поток не создался — проверяем здесь же, как раньше
+      return Ok(quietly(|| self.platform.verify_server_cert(end_entity, intermediates, server_name, ocsp_response, now)));
+    }
+    rx.recv_timeout(self.deadline).map_err(|_| rx)
+  }
+}
+
 impl ServerCertVerifier for FallbackVerifier {
   fn verify_server_cert(
     &self,
@@ -112,9 +198,23 @@ impl ServerCertVerifier for FallbackVerifier {
     ocsp_response: &[u8],
     now: UnixTime,
   ) -> Result<ServerCertVerified, Error> {
-    let first =
-      quietly(|| self.platform.verify_server_cert(end_entity, intermediates, server_name, ocsp_response, now));
     let host = host_of(server_name);
+    let key = (host.clone(), end_entity.as_ref().to_vec());
+    let first = match self.platform_in_time(&key, end_entity, intermediates, server_name, ocsp_response, now) {
+      Ok(first) => first,
+      Err(rx) => {
+        // Windows проверяет отзыв по сети дольше `deadline`: встроенные корни приняли — пускаем сейчас, её ответ — к
+        // следующему соединению. Не приняли (корень антивируса, неполная цепочка) — решает Windows, ждём её до конца.
+        let late = self.builtin.verify_server_cert(end_entity, intermediates, server_name, ocsp_response, now);
+        if late.is_ok() {
+          if self.note_once(&format!("slow:{host}")) {
+            log::warn!("сертификат {host}: Windows долго проверяет отзыв — пока проверен по встроенным корням");
+          }
+          return late;
+        }
+        rx.recv().unwrap_or_else(|_| Err(Error::General("проверка сертификата не ответила".into())))
+      }
+    };
     match first {
       Ok(ok) => Ok(ok),
       Err(Error::InvalidCertificate(CertificateError::UnknownIssuer)) => {
@@ -283,5 +383,89 @@ mod tests {
   #[test]
   fn host_has_no_port_or_path() {
     assert_eq!(host_of(&ServerName::try_from("music.yandex.ru").unwrap()), "music.yandex.ru");
+  }
+
+  /// Платформа отвечает, когда её отпустят: проверка «Windows ждёт OCSP».
+  #[derive(Debug)]
+  struct Slow {
+    delay: Duration,
+    answer: Option<CertificateError>,
+    calls: AtomicUsize,
+  }
+
+  impl ServerCertVerifier for Slow {
+    fn verify_server_cert(
+      &self,
+      _: &CertificateDer<'_>,
+      _: &[CertificateDer<'_>],
+      _: &ServerName<'_>,
+      _: &[u8],
+      _: UnixTime,
+    ) -> Result<ServerCertVerified, Error> {
+      self.calls.fetch_add(1, Ordering::SeqCst);
+      std::thread::sleep(self.delay);
+      match &self.answer {
+        None => Ok(ServerCertVerified::assertion()),
+        Some(e) => Err(Error::InvalidCertificate(e.clone())),
+      }
+    }
+    fn verify_tls12_signature(&self, _: &[u8], _: &CertificateDer<'_>, _: &DigitallySignedStruct) -> Result<HandshakeSignatureValid, Error> {
+      Ok(HandshakeSignatureValid::assertion())
+    }
+    fn verify_tls13_signature(&self, _: &[u8], _: &CertificateDer<'_>, _: &DigitallySignedStruct) -> Result<HandshakeSignatureValid, Error> {
+      Ok(HandshakeSignatureValid::assertion())
+    }
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+      vec![SignatureScheme::ED25519]
+    }
+  }
+
+  #[test]
+  fn verified_cert_is_remembered() {
+    let (platform, builtin) = (Fake::new(None), Fake::new(None));
+    let v = FallbackVerifier::new(platform.clone(), builtin.clone());
+    assert!(check(&v).is_ok());
+    assert!(check(&v).is_ok());
+    assert_eq!(platform.calls.load(Ordering::SeqCst), 1, "второе соединение не ждёт Windows");
+  }
+
+  #[test]
+  fn slow_platform_does_not_hold_the_handshake() {
+    let platform = Arc::new(Slow { delay: Duration::from_millis(300), answer: None, calls: AtomicUsize::new(0) });
+    let builtin = Fake::new(None);
+    let v = FallbackVerifier::with_deadline(platform.clone(), builtin.clone(), Duration::from_millis(20));
+    let started = Instant::now();
+    assert!(check(&v).is_ok());
+    assert!(started.elapsed() < Duration::from_millis(250), "не ждём медленный OCSP");
+    assert_eq!(builtin.calls.load(Ordering::SeqCst), 1);
+    std::thread::sleep(Duration::from_millis(400));
+    assert!(check(&v).is_ok());
+    assert_eq!(platform.calls.load(Ordering::SeqCst), 1, "опоздавший ответ Windows запомнен");
+  }
+
+  #[test]
+  fn late_revocation_fails_next_connection() {
+    let platform = Arc::new(Slow { delay: Duration::from_millis(100), answer: Some(CertificateError::Revoked), calls: AtomicUsize::new(0) });
+    let v = FallbackVerifier::with_deadline(platform, Fake::new(None), Duration::from_millis(10));
+    assert!(check(&v).is_ok(), "пока Windows думает — встроенные корни");
+    std::thread::sleep(Duration::from_millis(250));
+    assert!(matches!(check(&v), Err(Error::InvalidCertificate(CertificateError::Revoked))));
+  }
+
+  #[test]
+  fn builtin_refusal_waits_for_slow_platform() {
+    // корень антивируса знает только Windows: встроенные корни отказали — ждём её ответа, а не рвём соединение
+    let platform = Arc::new(Slow { delay: Duration::from_millis(60), answer: None, calls: AtomicUsize::new(0) });
+    let v = FallbackVerifier::with_deadline(platform, Fake::new(Some(CertificateError::UnknownIssuer)), Duration::from_millis(5));
+    assert!(check(&v).is_ok());
+  }
+
+  #[test]
+  fn temporary_platform_errors_are_not_remembered() {
+    let platform = Fake::new(Some(CertificateError::Expired));
+    let v = FallbackVerifier::new(platform.clone(), Fake::new(None));
+    assert!(check(&v).is_err());
+    assert!(check(&v).is_err());
+    assert_eq!(platform.calls.load(Ordering::SeqCst), 2, "часы поправили или сеть вернулась — Windows проверит заново");
   }
 }

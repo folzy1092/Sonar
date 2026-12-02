@@ -538,7 +538,7 @@
   }
   .title {
     margin: 0 0 12px;
-    font-size: calc(26px * var(--fs, 1));
+    font-size: calc(var(--fs-h1) * var(--fs, 1));
     font-weight: 800;
     letter-spacing: -0.02em;
   }
