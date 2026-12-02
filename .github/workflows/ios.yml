@@ -41,7 +41,7 @@ permissions:
 jobs:
   build:
     runs-on: macos-15
-    # секреты бота отчётов (SONAR_REPORT_*) — в окружении default, как у windows.yml
+    # секрет SONAR_CI_TOKEN (объявление сборки в бету) — в окружении default, как у windows.yml
     environment: default
     timeout-minutes: 45
     env:
@@ -93,16 +93,10 @@ jobs:
             CODE_SIGNING_ALLOWED=NO | xcbeautify
 
       - name: Сборка IPA
-        env:
-          SONAR_REPORT_BOT_TOKEN: ${{ secrets.SONAR_REPORT_BOT_TOKEN }}
-          SONAR_REPORT_CHAT: ${{ secrets.SONAR_REPORT_CHAT }}
-          SONAR_REPORT_THREAD: ${{ secrets.SONAR_REPORT_THREAD }}
         run: |
           xcodebuild archive -project Sonar.xcodeproj -scheme Sonar -configuration Release \
             -destination 'generic/platform=iOS' -archivePath build/Sonar.xcarchive \
-            CODE_SIGNING_ALLOWED=NO CURRENT_PROJECT_VERSION="$BUILD" \
-            SONAR_REPORT_BOT_TOKEN="$SONAR_REPORT_BOT_TOKEN" SONAR_REPORT_CHAT="$SONAR_REPORT_CHAT" \
-            SONAR_REPORT_THREAD="$SONAR_REPORT_THREAD" | xcbeautify
+            CODE_SIGNING_ALLOWED=NO CURRENT_PROJECT_VERSION="$BUILD" | xcbeautify
           mkdir -p build/Payload
           cp -R build/Sonar.xcarchive/Products/Applications/Sonar.app build/Payload/
           # виджет «Домой» встроен в приложение (без него сборка не нужна — ловим сразу)

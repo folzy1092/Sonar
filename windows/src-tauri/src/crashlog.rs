@@ -3,12 +3,9 @@
 //! Каждый запуск пишет свой `session.log` в папку логов приложения: предупреждения и ошибки Rust
 //! (`log::warn!` / `log::error!`), ошибки интерфейса (`log_frontend`) и падения (panic-хук).
 //! При следующем запуске прошлый журнал смотрится: было падение или ошибки — он становится
-//! отчётом `report.log`, и интерфейс показывает плашку с кнопкой «Отправить лог». Отправка — сначала
-//! через сервер Sonar (`POST /reports`, пересылает бот): он доступен там же, где работает приложение.
-//! Сервер не ответил — прямо в Telegram ботом отчётов (токен, чат и тему вшивает CI из секретов:
-//! `SONAR_REPORT_BOT_TOKEN`, `SONAR_REPORT_CHAT`, `SONAR_REPORT_THREAD`; в репозитории их нет): у многих
-//! `api.telegram.org` закрыт провайдером, VPN или антивирусом. Не вышло ни там, ни там — лог в «Загрузки»,
-//! показываем его в Проводнике: прислать вручную.
+//! отчётом `report.log`, и интерфейс показывает плашку с кнопкой «Отправить лог». Отправка — через
+//! сервер Sonar (`POST /reports`, пересылает бот; токен бота живёт только на сервере — AUDIT № 1).
+//! Сервер не ответил — лог в «Загрузки», показываем его в Проводнике: прислать вручную.
 
 use anyhow::{anyhow, Result};
 use serde::{Deserialize, Serialize};
@@ -188,9 +185,9 @@ pub fn dismiss() {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "snake_case", tag = "kind")]
 pub enum Sent {
-  /// Ушёл владельцу: через сервер Sonar (бот пересылает) или прямо ботом отчётов.
+  /// Ушёл владельцу через сервер Sonar (бот сервера пересылает в Telegram).
   Telegram,
-  /// Ни сервер Sonar, ни Telegram не ответили — лог сохранён, путь показан в Проводнике.
+  /// Сервер Sonar не ответил — лог сохранён, путь показан в Проводнике.
   Saved { path: String },
 }
 
@@ -264,94 +261,7 @@ fn caption(p: &Pending, device: &str, ctx: &Context) -> String {
   )
 }
 
-/// Бот отчётов из сборки. Секреты CI чистим от пробелов и переводов строк: chat_id с хвостовым
-/// `\n` Telegram не узнаёт и отвечает 400 (на iPhone так же — `ReportBot.from`).
-struct ReportBot {
-  token: &'static str,
-  chat: &'static str,
-  thread: Option<&'static str>,
-}
-
-fn clean(v: Option<&'static str>) -> Option<&'static str> {
-  v.map(str::trim).filter(|s| !s.is_empty())
-}
-
-fn report_bot() -> Option<ReportBot> {
-  Some(ReportBot {
-    token: clean(option_env!("SONAR_REPORT_BOT_TOKEN"))?,
-    chat: clean(option_env!("SONAR_REPORT_CHAT"))?,
-    thread: clean(option_env!("SONAR_REPORT_THREAD")),
-  })
-}
-
-/// Отказ Telegram: код и описание из ответа (`{"ok":false,"description":"Bad Request: …"}`).
-#[derive(Debug)]
-struct Rejected {
-  status: u16,
-  description: Option<String>,
-}
-
-impl std::fmt::Display for Rejected {
-  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-    f.write_str(&self.message())
-  }
-}
-
-impl std::error::Error for Rejected {}
-
-impl Rejected {
-  /// Тема удалена, закрыта или id темы не тот — можно отправить в общий чат.
-  fn thread_problem(&self) -> bool {
-    self.description.as_deref().is_some_and(|d| {
-      let d = d.to_lowercase();
-      d.contains("thread") || d.contains("topic")
-    })
-  }
-
-  fn message(&self) -> String {
-    match &self.description {
-      Some(d) => format!("Telegram не принял отчёт: {d} ({})", self.status),
-      None => format!("Telegram не принял отчёт ({})", self.status),
-    }
-  }
-}
-
-fn telegram_description(body: &str) -> Option<String> {
-  serde_json::from_str::<serde_json::Value>(body).ok()?.get("description")?.as_str().map(str::to_owned)
-}
-
-async fn send_document(
-  http: &reqwest::Client,
-  bot: &ReportBot,
-  thread: Option<&str>,
-  caption: &str,
-  name: &str,
-  body: &[u8],
-) -> Result<std::result::Result<(), Rejected>> {
-  let mut form = reqwest::multipart::Form::new()
-    .text("chat_id", bot.chat.to_owned())
-    .text("caption", caption.chars().take(1000).collect::<String>())
-    .part("document", reqwest::multipart::Part::bytes(body.to_vec()).file_name(name.to_owned()).mime_str("text/plain")?);
-  if let Some(thread) = thread {
-    form = form.text("message_thread_id", thread.to_owned());
-  }
-  // без URL в ошибке: в нём токен бота, а текст ошибки попадает на плашку и в журнал
-  let r = http
-    .post(format!("https://api.telegram.org/bot{}/sendDocument", bot.token))
-    .multipart(form)
-    .send()
-    .await
-    .map_err(reqwest::Error::without_url)?;
-  let status = r.status();
-  if status.is_success() {
-    return Ok(Ok(()));
-  }
-  let description = telegram_description(&r.text().await.unwrap_or_default());
-  write("WARN", &format!("отчёт: Telegram {} — {}", status.as_u16(), description.as_deref().unwrap_or("без описания")));
-  Ok(Err(Rejected { status: status.as_u16(), description }))
-}
-
-/// Отправить отчёт: через сервер Sonar → прямо в Telegram ботом отчётов → не вышло ни там, ни там — в «Загрузки».
+/// Отправить отчёт: через сервер Sonar → не вышло — в «Загрузки».
 pub async fn send(http: &reqwest::Client, server: Option<&Server>, device: &str, ctx: &Context) -> Result<Sent> {
   let report = path("report.log").ok_or_else(|| anyhow!("журнал не запущен"))?;
   let body = std::fs::read(&report).map_err(|_| anyhow!("Отчёт уже отправлен или удалён"))?;
@@ -364,34 +274,10 @@ pub async fn send(http: &reqwest::Client, server: Option<&Server>, device: &str,
         dismiss();
         return Ok(Sent::Telegram);
       }
-      Err(e) => write("WARN", &format!("отчёт: сервер Sonar не принял, пробую Telegram — {e:#}")),
+      Err(e) => write("WARN", &format!("отчёт: сервер Sonar не принял, сохраняю файл — {e:#}")),
     }
   }
-  match report_bot() {
-    Some(bot) => match send_telegram(http, &bot, &caption, &name, &body).await {
-      Ok(()) => {
-        dismiss();
-        Ok(Sent::Telegram)
-      }
-      // Telegram ответил отказом — показать причину, «Ещё раз» может помочь
-      Err(e) if e.downcast_ref::<Rejected>().is_some() => Err(e),
-      // до Telegram не достучаться (сеть, провайдер или антивирус режет api.telegram.org, TLS) — сохранить файл
-      Err(e) => {
-        write("WARN", &format!("отчёт: Telegram недоступен, сохраняю файл — {e:#}"));
-        save_report(&caption, &name, &body)
-      }
-    },
-    None => save_report(&caption, &name, &body),
-  }
-}
-
-async fn send_telegram(http: &reqwest::Client, bot: &ReportBot, caption: &str, name: &str, body: &[u8]) -> Result<()> {
-  let mut sent = send_document(http, bot, bot.thread, caption, name, body).await?;
-  // тема сломалась — лучше отчёт в общем чате, чем никакого
-  if matches!(&sent, Err(e) if bot.thread.is_some() && e.thread_problem()) {
-    sent = send_document(http, bot, None, caption, name, body).await?;
-  }
-  sent.map_err(anyhow::Error::new)
+  save_report(&caption, &name, &body)
 }
 
 /// Лог — в «Загрузки» (или в папку журнала): его останется переслать вручную.
@@ -469,32 +355,5 @@ mod tests {
     assert_eq!(summarize(log).errors, 0);
     assert!(is_benign("ResizeObserver loop completed with undelivered notifications."));
     assert!(!is_benign("TypeError: x is undefined"));
-  }
-
-  #[test]
-  fn telegram_rejection_is_told_apart_from_network_failure() {
-    // отказ Telegram показываем, а сетевую ошибку — нет: тогда отчёт уходит файлом в «Загрузки»
-    let rejected = anyhow::Error::new(Rejected { status: 400, description: Some("Bad Request: chat not found".into()) });
-    assert!(rejected.downcast_ref::<Rejected>().is_some());
-    assert_eq!(rejected.to_string(), "Telegram не принял отчёт: Bad Request: chat not found (400)");
-    assert!(anyhow!("error sending request").downcast_ref::<Rejected>().is_none());
-  }
-
-  #[test]
-  fn secrets_are_trimmed() {
-    assert_eq!(clean(Some(" -1002276939424\n")), Some("-1002276939424"));
-    assert_eq!(clean(Some("  \n")), None);
-    assert_eq!(clean(None), None);
-  }
-
-  #[test]
-  fn telegram_rejection_reads_description() {
-    let d = telegram_description(r#"{"ok":false,"error_code":400,"description":"Bad Request: message thread not found"}"#);
-    let e = Rejected { status: 400, description: d };
-    assert!(e.thread_problem());
-    assert_eq!(e.message(), "Telegram не принял отчёт: Bad Request: message thread not found (400)");
-    let chat = Rejected { status: 400, description: Some("Bad Request: chat not found".into()) };
-    assert!(!chat.thread_problem());
-    assert_eq!(Rejected { status: 502, description: telegram_description("<html>") }.message(), "Telegram не принял отчёт (502)");
   }
 }
