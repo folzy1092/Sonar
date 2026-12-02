@@ -246,7 +246,7 @@
   }
   .head h1 {
     margin: 0;
-    font-size: calc(var(--fs-h2) * var(--fs, 1));
+    font-size: calc(var(--fs-h1) * var(--fs, 1));
     letter-spacing: -0.02em;
   }
   .head p {

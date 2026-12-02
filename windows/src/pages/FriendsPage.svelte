@@ -211,7 +211,7 @@
   }
   h1 {
     margin: 0 0 var(--sp-2);
-    font-size: calc(var(--fs-h2) * var(--fs, 1));
+    font-size: calc(var(--fs-h1) * var(--fs, 1));
   }
   h2 {
     margin: var(--sp-4) 0 0;

@@ -179,7 +179,7 @@
   }
   h1 {
     margin: 0;
-    font-size: calc(26px * var(--fs, 1));
+    font-size: calc(var(--fs-h1) * var(--fs, 1));
   }
   .titles p,
   .found {
