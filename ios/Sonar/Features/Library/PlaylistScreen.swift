@@ -791,6 +791,11 @@ struct PlaylistScreen: View {
                 addAllToPlaylist = true
             })
             if list.count >= 2 {
+                // «Свести для вечеринки» (docs/BLEND.md §9, как ПК `PlaylistMenu.svelte`): сведение в своём порядке
+                rows.append(.init(icon: .crossfade, title: t("Свести для вечеринки"),
+                                  subtitle: t("Вечеринка · {name}", ["name": title])) {
+                    BlendPartyStore.shared.start(list, name: title)
+                })
                 // сет-билдер (docs/PACK_2.md §1): порядок по темпу, тональности и энергии
                 rows.append(.init(icon: .crossfade, title: t("Собрать сет"), subtitle: t("Кривая энергии")) {
                     BlendSetStore.shared.start(list, name: title)
