@@ -9,10 +9,11 @@ name: iOS
 # Каждая сборка из main — релиз `ios-build-<N>` (N = число коммитов = CFBundleVersion) с `Sonar.ipa`,
 # и тот же файл — в служебном релизе `ios-latest`, постоянная ссылка на свежую сборку:
 #   https://github.com/folzy1092/Sonar/releases/download/ios-latest/Sonar.ipa
-# Оба релиза НЕ помечаются Latest: Latest занят Windows (releases/latest/download/Sonar-setup.exe).
-# Объявление (SERVER_PROMPT этап 7 п. 4, 2026-11-30): каждая сборка из main уходит на сервер в **бету**
-# (`POST /api/updates/ci` с секретом SONAR_CI_TOKEN; видит только SONAR_BETA_USERS), в релиз всем — владелец кнопкой
-# в админке или в боте. Секрета нет — по-старому: updates/ios-update.json («рубильник», `"enabled": false` — выключить).
+# Оба релиза НЕ помечаются Latest. GitHub — только запасной источник файла: обновления клиенты берут с сервера
+# (`/api/updates/ios/<канал>.json`), сервер без своей сборки отвечает 302 на ios-latest.
+# Объявление (2026-12-02): каждая сборка из main уходит на сервер в **бету** (`POST /api/updates/ci` с секретом
+# SONAR_CI_TOKEN; видит только SONAR_BETA_USERS), в релиз всем — владелец кнопкой в админке или в боте.
+# Секрета нет — только предупреждение: updates/ios-update.json CI больше не пишет.
 # Ручной запуск — только с `announce: true`.
 on:
   push:
@@ -23,13 +24,9 @@ on:
   workflow_dispatch:
     inputs:
       announce:
-        description: 'Объявить эту сборку (в бету на сервере; без секрета — в updates/ios-update.json)'
+        description: 'Объявить эту сборку в бету на сервере (нужен секрет SONAR_CI_TOKEN)'
         type: boolean
         default: false
-      title:
-        description: 'Заголовок обновления (необязательно)'
-        type: string
-        default: ''
 
 concurrency:
   group: ios-${{ github.ref }}
@@ -152,40 +149,14 @@ jobs:
       - name: Объявить обновление
         if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || inputs.announce)
         env:
-          TITLE: ${{ inputs.title }}
-          EVENT: ${{ github.event_name }}
           SONAR_CI_TOKEN: ${{ secrets.SONAR_CI_TOKEN }}
         run: |
-          if [ -n "$SONAR_CI_TOKEN" ]; then
-            # сервер сам скачает ipa в бету; ios-update.json больше не трогаем
-            curl -fsS --max-time 30 -X POST https://try-sonar.ru/api/updates/ci \
-              -H "Authorization: Bearer $SONAR_CI_TOKEN" -H 'Content-Type: application/json' \
-              --data "{\"tag\": \"ios-build-$BUILD\"}" \
-              || echo "::warning::Сервер не принял ios-build-$BUILD — выпусти сборку в админке вручную"
+          if [ -z "$SONAR_CI_TOKEN" ]; then
+            echo "::warning::Нет SONAR_CI_TOKEN — ios-build-$BUILD на сервер не объявлена, выпусти её в админке «Сборки» вручную"
             exit 0
           fi
-          cd ..
-          git config user.name "Folzy"
-          git config user.email "87141318+folzy1092@users.noreply.github.com"
-          python3 - <<'PY'
-          import json, os
-          path = 'updates/ios-update.json'
-          data = json.load(open(path, encoding='utf-8'))
-          build, version = int(os.environ['BUILD']), os.environ['VERSION']
-          base = 'https://github.com/folzy1092/Sonar/releases'
-          if os.environ['EVENT'] == 'push' and not data.get('enabled', True):
-              print('Объявления выключены (enabled: false) — сборка не объявлена')
-              raise SystemExit(0)
-          data.update(enabled=True, build=build, version=version,
-                      ipa_url=f'{base}/download/ios-build-{build}/Sonar.ipa',
-                      url=f'{base}/tag/ios-build-{build}')
-          if os.environ.get('TITLE'):
-              data['title'] = os.environ['TITLE']
-          with open(path, 'w', encoding='utf-8') as f:
-              json.dump(data, f, ensure_ascii=False, indent=2)
-              f.write('\n')
-          PY
-          git add updates/ios-update.json
-          git diff --cached --quiet && exit 0
-          git commit -m "updates: iOS — объявлена сборка $VERSION ($BUILD) [skip ci]"
-          for i in 1 2 3 4; do git pull --rebase -q origin main && git push origin HEAD:main && break; sleep $((i * 5)); done
+          # сервер сам скачает ipa в бету
+          curl -fsS --max-time 30 -X POST https://try-sonar.ru/api/updates/ci \
+            -H "Authorization: Bearer $SONAR_CI_TOKEN" -H 'Content-Type: application/json' \
+            --data "{\"tag\": \"ios-build-$BUILD\"}" \
+            || echo "::warning::Сервер не принял ios-build-$BUILD — выпусти сборку в админке вручную"

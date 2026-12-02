@@ -40,7 +40,7 @@ Sonar/
 │
 ├── updates/                  читается приложением с raw.githubusercontent.com
 │   ├── update.json           какую сборку объявить (общий, формат Shadow)
-│   ├── ios-update.json       какую iPhone-сборку объявить — «рубильник» автообновления iOS
+│   ├── ios-update.json       заморожен с 2026-12-02: iPhone-сборки объявляет сервер (API.md «Обновления»)
 │   └── changelog.json        изменения по сборкам, новые сверху (`platform`: windows / ios)
 │
 ├── server/                   Python 3.13
@@ -146,7 +146,7 @@ Sonar/
 │   │   │   │                 Сервисы, Интеграции, Кэш, Язык, Приватность(🔒), Обновления, Сертификат
 │   │   │   └── Update/       экран «Обновление», архив версий, всплывашка «Доступно обновление»
 │   │   ├── Update/           порт ShadowSelfUpdate (2026-11-17):
-│   │   │   ├── UpdateManifest.swift   ios-update.json, changelog.json, релизы GitHub, счётчики
+│   │   │   ├── UpdateManifest.swift   ответ сервера обновлений, changelog.json, счётчики
 │   │   │   ├── UpdateChecker.swift    при запуске и раз в 6 ч, всплывашка один раз на сборку
 │   │   │   ├── SelfUpdater.swift      скачать → распаковать → подписать → упаковать → установить
 │   │   │   ├── SigningStore.swift     пара .p12 + .mobileprovision (вне бэкапа), пароль в Keychain; AppSigner

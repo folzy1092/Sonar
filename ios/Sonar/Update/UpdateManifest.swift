@@ -1,11 +1,10 @@
 import Foundation
 
 // Проверка обновлений — порт ShadowUpdateCheck. Объявляет сборку человек: с 2026-11-26 — в админке сайта
-// (`GET /api/updates/ios/<release|beta>.json`, тот же формат, API.md §8, 404 — в канале ничего нет).
-// Сервер молчит — по-старому: `updates/ios-update.json` в main («рубильник», как в Shadow), потом список
-// релизов GitHub `ios-build-<N>`.
+// (`GET /api/updates/ios/<release|beta>.json`, API.md §8, 404 — в канале ничего нет). Других источников нет:
+// GitHub только хранит файлы, CI объявляет сборки в бету через сервер (2026-12-02).
 //
-// ios-update.json:
+// Формат ответа (тот же, что у `updates/ios-update.json`, из которого сервер читает бету):
 // {
 //   "enabled": true,          // false — ничего не предлагать
 //   "build": 123,             // объявленный CFBundleVersion
@@ -33,9 +32,7 @@ enum UpdateFeed {
     }
 
     static let repo = "https://github.com/folzy1092/Sonar"
-    static let manifestURL = URL(string: "https://raw.githubusercontent.com/folzy1092/Sonar/main/updates/ios-update.json")!
     static let changelogURL = URL(string: "https://raw.githubusercontent.com/folzy1092/Sonar/main/updates/changelog.json")!
-    static let releasesAPIURL = URL(string: "https://api.github.com/repos/folzy1092/Sonar/releases?per_page=40")!
     static let releasesPageURL = URL(string: "\(repo)/releases")!
     /// Постоянная ссылка на свежую сборку из main (релиз `ios-latest`).
     static let latestIPAURL = URL(string: "\(repo)/releases/download/ios-latest/Sonar.ipa")!
@@ -57,12 +54,6 @@ enum UpdateFeed {
 
     static func pageURL(build: Int) -> URL {
         URL(string: "\(repo)/releases/tag/\(tagPrefix)\(build)")!
-    }
-
-    /// "ios-build-123" → 123; `ios-latest`, `windows-v…` — не сборки iPhone.
-    static func buildNumber(fromTag tag: String) -> Int? {
-        guard tag.hasPrefix(tagPrefix) else { return nil }
-        return Int(tag.dropFirst(tagPrefix.count))
     }
 }
 
@@ -196,37 +187,6 @@ struct UpdateRelease: Equatable, Sendable {
     var label: String {
         if let version { return "\(version) (\(build))" }
         return "сборка \(build)"
-    }
-
-    /// Первая версия из GitHub API: самый новый релиз `ios-build-*` из списка.
-    static func parseReleases(_ data: Data) -> UpdateRelease? {
-        guard let list = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]] else { return nil }
-        var best: UpdateRelease?
-        for object in list {
-            if (object["draft"] as? Bool) == true { continue }
-            guard let tag = object["tag_name"] as? String, let build = UpdateFeed.buildNumber(fromTag: tag) else { continue }
-            if let best, best.build >= build { continue }
-            var download: URL?
-            for asset in (object["assets"] as? [[String: Any]]) ?? [] {
-                if let name = asset["name"] as? String, name.hasSuffix(".ipa"),
-                   let url = (asset["browser_download_url"] as? String).flatMap(URL.init(string:)) {
-                    download = url
-                    break
-                }
-            }
-            // "Sonar 0.1.0 (123) для iPhone" → версия из скобок не нужна, только Г.О.Ф до них
-            let name = (object["name"] as? String) ?? ""
-            let version = name.split(separator: " ").first(where: { $0.first?.isNumber == true && $0.contains(".") }).map(String.init)
-            best = UpdateRelease(
-                build: build,
-                version: version,
-                title: nil,
-                pageURL: (object["html_url"] as? String).flatMap(URL.init(string:)) ?? UpdateFeed.pageURL(build: build),
-                notes: (object["body"] as? String) ?? "",
-                downloadURL: download ?? UpdateFeed.ipaURL(build: build)
-            )
-        }
-        return best
     }
 }
 

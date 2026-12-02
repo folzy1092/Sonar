@@ -1,6 +1,6 @@
-// Версии для блока «Скачать»: iOS — `updates/ios-update.json`, «Что нового» — `updates/changelog.json`.
-// Версия Windows уточняется на странице у своего сервера (`/api/updates/windows/release.json`, выпуск из админки),
-// а при сборке подставляется последняя из changelog. GitHub страница не трогает.
+// Версии для блока «Скачать»: при сборке — iOS из `updates/ios-update.json`, Windows — последняя из changelog;
+// на странице обе уточняются у своего сервера (`/api/updates/<windows|ios>/release.json`, выпуск из админки).
+// «Что нового» — `updates/changelog.json`. GitHub страница не трогает.
 import changelog from '../../../updates/changelog.json'
 import iosUpdate from '../../../updates/ios-update.json'
 
@@ -61,4 +61,23 @@ export function parseUpdateManifest(json: unknown): string | null {
   if (!json || typeof json !== 'object') return null
   const version = (json as { version?: unknown }).version
   return typeof version === 'string' && /^\d+\.\d+\.\d+$/.test(version) ? version : null
+}
+
+export interface IosRelease {
+  readonly version: string
+  readonly build: number
+  /** «Что нового» с сервера, уже на языке запроса (`?lang=`); пусто — оставить текст из сборки сайта. */
+  readonly notes: string
+}
+
+const NOTES_MAX = 4000 // как `NOTES_MAX` в server/sonar/builds.py
+
+/** Сборка из `GET /api/updates/ios/release.json` (формат `ios-update.json`); выключено, нет сборки или мусор → null. */
+export function parseIosManifest(json: unknown): IosRelease | null {
+  if (!json || typeof json !== 'object') return null
+  const { enabled, version, build, notes } = json as { enabled?: unknown; version?: unknown; build?: unknown; notes?: unknown }
+  if (enabled === false) return null
+  if (typeof version !== 'string' || !/^\d+\.\d+\.\d+$/.test(version)) return null
+  if (typeof build !== 'number' || !Number.isInteger(build) || build <= 0) return null
+  return { version, build, notes: typeof notes === 'string' ? notes.trim().slice(0, NOTES_MAX) : '' }
 }

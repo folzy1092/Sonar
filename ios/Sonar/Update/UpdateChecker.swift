@@ -5,8 +5,7 @@ import FoundationNetworking // тесты логики на Linux
 import Observation
 
 /// Проверка обновлений (SETTINGS.md «Автообновление»): при запуске и раз в 6 часов, если включено
-/// `update.auto_check`. Сначала сервер Sonar (канал `update.channel`), потом `ios-update.json`, потом список
-/// релизов GitHub. Нашлась новая
+/// `update.auto_check`. Спрашивает только сервер Sonar (канал `update.channel`). Нашлась новая
 /// сборка — всплывашка снизу (один раз на сборку) и бейдж на «Обновлениях» в профиле.
 @MainActor
 @Observable
@@ -129,7 +128,7 @@ final class UpdateChecker {
         items.append(URLQueryItem(name: "t", value: String(Int(Date().timeIntervalSince1970))))
         components?.queryItems = items
         var request = URLRequest(url: components?.url ?? url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
-        request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
         if let token, url.host == "try-sonar.ru" { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
         guard let (data, response) = try? await URLSession.shared.data(for: request) else { return nil }
         return (data, (response as? HTTPURLResponse)?.statusCode ?? 0)

@@ -88,7 +88,7 @@ const IOS_STEPS = [
           <div class="dl__main">
             <div>
               <p class="dl__name">{t('IPA для iPhone')}</p>
-              <p class="muted">{t('iOS {v} и новее', { v: IOS.minOs })} · {t('версия {v}, сборка {b}', { v: IOS.version, b: IOS.build })}</p>
+              <p class="muted">{t('iOS {v} и новее', { v: IOS.minOs })} · <span data-ios-version data-template={t('версия {v}, сборка {b}', { v: '{v}', b: '{b}' })}>{t('версия {v}, сборка {b}', { v: IOS.version, b: IOS.build })}</span></p>
             </div>
             <a class="btn btn--primary" href={LINKS.iosIpa} download>
               <Icon name="mc:download-2-line" />
@@ -108,10 +108,10 @@ const IOS_STEPS = [
           </p>
           <details class="dl__news">
             <summary>
-              {t('Что нового')} · {t('сборка {b}', { b: IOS.build })}
+              {t('Что нового')} · <span data-ios-build data-template={t('сборка {b}', { b: '{b}' })}>{t('сборка {b}', { b: IOS.build })}</span>
               <Icon name="mc:down-line" size={18} class="dl__chev" />
             </summary>
-            <p lang="ru">{IOS.notes}</p>
+            <p lang="ru" data-ios-notes>{IOS.notes}</p>
           </details>
         </div>
       </div>
@@ -127,7 +127,7 @@ const IOS_STEPS = [
 
 <script>
   import { API_URL, LINKS } from '../../config'
-  import { megabytes, parseUpdateManifest } from '../../lib/releases'
+  import { megabytes, parseIosManifest, parseUpdateManifest } from '../../lib/releases'
 
   type Tab = 'windows' | 'ios'
   const IOS_RE = /iPhone|iPad|iPod/i
@@ -195,6 +195,34 @@ const IOS_STEPS = [
             el.textContent = ` · ${megabytes(bytes)} ${el.dataset.unit ?? ''}`
           })
         })
+      })
+      .catch(() => {
+        /* нет сети — показываем версию из сборки */
+      })
+  }
+
+  // iPhone — так же: выпущенная в админке сборка (`/api/updates/ios/release.json`), без неё — версия из сборки сайта.
+  const iosEls = document.querySelectorAll<HTMLElement>('[data-ios-version]')
+  if (iosEls.length > 0 && API_URL) {
+    const lang = document.documentElement.lang || 'ru'
+    fetch(`${API_URL}/updates/ios/release.json?lang=${encodeURIComponent(lang)}`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((json) => {
+        const ios = parseIosManifest(json)
+        if (!ios) return
+        iosEls.forEach((el) => {
+          el.textContent = (el.dataset.template ?? '{v} ({b})').replace('{v}', ios.version).replace('{b}', String(ios.build))
+        })
+        // «Что нового» — от той же сборки, иначе под новой версией висел бы текст старой
+        document.querySelectorAll<HTMLElement>('[data-ios-build]').forEach((el) => {
+          el.textContent = (el.dataset.template ?? '{b}').replace('{b}', String(ios.build))
+        })
+        if (ios.notes) {
+          document.querySelectorAll<HTMLElement>('[data-ios-notes]').forEach((el) => {
+            el.textContent = ios.notes
+            el.lang = lang
+          })
+        }
       })
       .catch(() => {
         /* нет сети — показываем версию из сборки */

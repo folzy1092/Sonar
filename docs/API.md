@@ -1162,16 +1162,23 @@ iPhone: `Core/Export/PlaylistExport.swift` (те же правила; ключи
   на языке — английский, потом русский.
 - **Каналы (решение владельца 2026-11-26).** *Релиз* — всем и **только с сайта**: то, что владелец выпустил в админке «Сборки»
   (`/api/updates/<платформа>/release.json`, файлы с `/downloads`); GitHub у клиентов (`tauri.conf.json` endpoints,
-  `UpdateChecker`) больше не опрашивается. *Бета* — сборки CI прямо с GitHub (`windows-latest/latest.json`, `updates/ios-update.json`
-  из `main`; сервер читает и отдаёт их как есть, кэш 5 минут, при сбое GitHub — прежний ответ, потом бета-сборка из админки) и
+  `UpdateChecker`) больше не опрашивается. *Бета* — у Windows лента CI прямо с GitHub (`windows-latest/latest.json`; сервер читает и
+  отдаёт её как есть, кэш 5 минут, при сбое GitHub — прежний ответ, потом бета-сборка из админки), у iPhone — только сборка,
+  которую CI объявил через `POST /api/updates/ci` или владелец выпустил в бету в админке (ленты с GitHub нет, с 2026-12-02);
   **только логинам из `SONAR_BETA_USERS`** (по умолчанию `folzy`) по `Authorization: Bearer <сессия>`. Запрос беты без права — не
   ошибка, а ответ релиза (старые клиенты с включённым «Бета» продолжают получать обычные обновления). Клиенты показывают
   переключатель «Бета» только своему логину и шлют сессию только в запросе беты (ПК — `account_session_header`).
-- 404 у релиза — «выпущенных сборок пока нет» (ПК: «Релиз ещё не опубликован»); запасного адреса на GitHub нет.
-  iPhone при 404 / без сети читает по-старому `updates/ios-update.json`, потом список релизов GitHub.
+- 404 у релиза — «выпущенных сборок пока нет» (ПК: «Релиз ещё не опубликован»); запасного адреса на GitHub нет ни у ПК,
+  ни у iPhone (с 2026-12-02). CI `ios.yml` больше не пишет `updates/ios-update.json` и не делает Windows-сборки Latest:
+  обе платформы объявляют бету только через `POST /api/updates/ci` (без секрета `SONAR_CI_TOKEN` — предупреждение в логе
+  CI, сборку выпускает владелец в админке). Лента Windows с GitHub для беты берётся, только если она новее сборки на сервере.
+  Пока в админке ничего не выпущено, `/downloads/release/<файл>` ведёт 302 на постоянные `windows-latest` / `ios-latest`.
+- Установка на iPhone: манифест — свой `manifest.plist` (ниже), запасные — `api.palera.in/genPlist`, потом plist из репо
+  для фиксированных портов (`InstallLinks.swift`).
 - Файлы — с Range и ETag (`FileResponse`). `Cache-Control: no-cache` у JSON.
 - `manifest.plist`: `fetchurl` — только `http://127.0.0.1:<порт>/…` (установка с телефона) или
-  `https://try-sonar.ru/downloads/…` без query; `bundleid`, `name`, `version` проверяются и экранируются.
+  `https://try-sonar.ru/downloads/…` без query, кроме подписи закрытого файла (`u`, `e`, `s`); `bundleid`
+  (`A-Za-z0-9.-`), `name`, `version` проверяются и экранируются.
 
 ```json
 // GET /api/updates/windows/release.json

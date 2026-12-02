@@ -15,7 +15,7 @@ SoundCloud, Яндекс Музыка, YouTube Music, VK Музыка и Spotify
 ![Языки](https://img.shields.io/badge/языки-ru%20·%20en%20·%20uk-6E56CF?style=flat-square)
 ![Server](https://img.shields.io/badge/сервер-скоро-555?style=flat-square&logo=python&logoColor=white)
 
-[Скачать для Windows](https://github.com/folzy1092/Sonar/releases/latest/download/Sonar-setup.exe) ·
+[Скачать для Windows](https://github.com/folzy1092/Sonar/releases/download/windows-latest/Sonar-setup.exe) ·
 [IPA для iPhone](https://github.com/folzy1092/Sonar/releases/download/ios-latest/Sonar.ipa) ·
 [Сайт](https://try-sonar.ru) · [Новости — @SonarUpdates](https://t.me/SonarUpdates) · [Документация](docs/)
 
@@ -71,7 +71,7 @@ SoundCloud, Яндекс Музыка, YouTube Music, VK Музыка и Spotify
 
 ## Установка
 
-**Windows 10 / 11** — скачай [Sonar-setup.exe](https://github.com/folzy1092/Sonar/releases/latest/download/Sonar-setup.exe)
+**Windows 10 / 11** — скачай [Sonar-setup.exe](https://github.com/folzy1092/Sonar/releases/download/windows-latest/Sonar-setup.exe)
 и запусти. Дальше Sonar обновляется сам.
 
 **iPhone (iOS 18+)** — скачай [Sonar.ipa](https://github.com/folzy1092/Sonar/releases/download/ios-latest/Sonar.ipa)
