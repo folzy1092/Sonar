@@ -26,7 +26,11 @@ PLATFORMS = ("windows", "ios", "android")   # Android — в разработк�
 
 def _state(published: dict[str, builds.Build], tag: str) -> str:
     b = published.get(tag)
-    return "new" if b is None else ("revoked" if b.revoked else "release")
+    if b is None:
+        return "new"
+    if b.revoked:
+        return "revoked"
+    return "release" if builds.visible_to(b, None) else "part"
 
 
 async def _rows(ctx) -> list[dict]:
@@ -75,7 +79,11 @@ def _freshest(rows: list[dict], platforms) -> list[str]:
 async def _publish(ctx, q, tag: str) -> builds.Build:
     who = f"telegram:{q.from_user.id}"
     release = await ctx.github.release(tag)
-    b = await builds.publish(ctx.accounts.con, ctx.settings.data_dir, ctx.github, tag, "release", _notes(release, tag), who)
+    # уже выпущенная (процентом или людям из админки) — аудиторию не сбрасываем на «всем»
+    was = builds.pinned(ctx.accounts.con, builds.platform_of(tag), "release", tag, any_state=True)
+    b = await builds.publish(ctx.accounts.con, ctx.settings.data_dir, ctx.github, tag, "release", _notes(release, tag), who,
+                             audience=list(was.audience) if was and was.audience else None,
+                             minimum=was.minimum if was else None, rollout=was.rollout if was else None)
     admin_users.audit(ctx.accounts.con, who, "publish_build", b.tag, channel=b.channel, version=b.version, size=b.size,
                       sha256=b.sha256, via="bot")
     return b

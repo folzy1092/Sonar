@@ -21,7 +21,7 @@
     <div class="field">
       <label for="audience">Кому</label>
       <input id="audience" name="audience" placeholder="все" autocomplete="off">
-      <span class="hint">Пусто — всем в канале. Логины или @username через пробел — только им (до 50).</span>
+      <span class="hint">Пусто — всем в канале. Логины или @username через пробел — только им (до 50); «25%» — четверти людей канала, следующим сборкам процентом — тем же людям первыми.</span>
     </div>
     <div class="field">
       <label for="minimum">Обязательно ниже</label>
@@ -52,6 +52,7 @@
       <td><span class="mono">{{ b.tag }}</span> <span class="muted">{{ PLATFORM_NAMES.get(b.platform, b.platform) }}</span></td>
       <td>{{ CHANNEL_NAMES[b.channel] }}{% if b.revoked %} <span class="tag bad">отозвана</span>{% endif %}
         {% if b.audience %}<span class="tag" title="{{ names.get(b.id, []) | join(', ') }}">кому: {{ b.audience | length }}</span>{% endif %}
+        {% if b.rollout is not none %}<span class="tag">{{ b.rollout }}% людей</span>{% endif %}
         {% if b.minimum %}<span class="tag">обязательно ниже {{ b.minimum }}</span>{% endif %}</td>
       <td class="num">{{ b.version }}{% if b.build %} ({{ b.build }}){% endif %}</td>
       <td class="num">{{ (b.size / 1048576) | round(1) }} МБ</td>
@@ -67,7 +68,7 @@
         </div>
         <details><summary>Кому и обязательность</summary>
           <form method="post" action="{{ BASE }}/builds/{{ b.id }}/configure" class="stack"><input type="hidden" name="csrf" value="{{ csrf }}">
-            <input name="audience" value="{{ names.get(b.id, []) | join(' ') }}" placeholder="все" aria-label="Кому">
+            <input name="audience" value="{{ labels.get(b.id, '') }}" placeholder="все" aria-label="Кому">
             <input name="minimum" value="{{ b.minimum or '' }}" placeholder="не обязательно" aria-label="Обязательно ниже">
             <button class="btn ghost">Сохранить</button>
           </form>

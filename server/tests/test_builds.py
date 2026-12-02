@@ -408,6 +408,57 @@ def test_resolve_audience_refuses_unknown_and_empty_means_everyone(con):
         builds.resolve_audience(con, "lev ghost")
 
 
+def test_parse_audience_splits_percent_and_names(con):
+    beta_headers(con, login="lev", token="l1")
+    assert builds.parse_audience(con, "") == (None, None)
+    assert builds.parse_audience(con, "25%") == (None, 25)
+    assert builds.parse_audience(con, "lev 10%") == (["u_lev"], 10)
+    for bad in ("0%", "100%", "150%", "10% 20%", "ghost 10%"):
+        with pytest.raises(BuildError, match="bad_audience"):
+            builds.parse_audience(con, bad)
+
+
+def test_rollout_bucket_is_stable_and_roughly_fair():
+    uids = [f"u{i}" for i in range(2000)]
+    first = {u for u in uids if builds.in_rollout("windows", u, 30)}
+    assert first == {u for u in uids if builds.in_rollout("windows", u, 30)}
+    assert 450 < len(first) < 750
+    assert first <= {u for u in uids if builds.in_rollout("windows", u, 60)}   # шире процент — те же люди и ещё
+
+
+def test_rollout_build_is_seen_only_by_its_bucket(client, con, tmp_path, gh):
+    pub(con, tmp_path, gh, "windows-v0.1.10")
+    heads = {f"p{i}": beta_headers(con, login=f"p{i}", token=f"t{i}") for i in range(40)}
+    ids = {login: con.execute("SELECT id FROM users WHERE login = ?", (login,)).fetchone()[0] for login in heads}
+    run(builds.publish(con, tmp_path, gh, "windows-v0.1.11", "release", NOTES, "folzy", rollout=50))
+    b = builds.current(con, "windows", "release")
+    assert b.tag == "windows-v0.1.10"                       # без сессии — сборка для всех
+    rel = lambda h: client.get("/api/updates/windows/release.json", headers={**h, "X-Sonar-Channel": "release"}).json()["version"]  # noqa: E731
+    seen = {login for login, h in heads.items() if rel(h) == "0.1.11"}
+    assert seen == {login for login in heads if builds.in_rollout("windows", ids[login], 50)}
+    assert 0 < len(seen) < 40
+    r = client.get("/downloads/release/Sonar-setup.exe", follow_redirects=False)
+    assert r.status_code == 200 and builds.current(con, "windows", "release").tag == "windows-v0.1.10"
+    new = builds.pinned(con, "windows", "release", "windows-v0.1.11")
+    assert new.rollout == 50
+    assert set(builds.recipient_ids(con, new)) == {ids[login] for login in seen}
+    assert builds.recipient_ids(con, builds.pinned(con, "windows", "release", "windows-v0.1.10")) is None
+
+
+def test_rollout_and_names_together_and_promote_resets(con, tmp_path, gh):
+    lev = beta_headers(con, login="lev", token="l1")
+    assert lev
+    b = pub(con, tmp_path, gh, "windows-v0.1.13", "beta")
+    ids, pct = builds.parse_audience(con, "lev 1%")
+    b = builds.configure(con, b.id, ids, "", rollout=pct)
+    assert b.audience == ("u_lev",) and b.rollout == 1
+    assert builds.visible_to(b, "u_lev") and not builds.visible_to(b, None)
+    assert builds.audience_label(con, b) == "lev 1%"
+    rel = builds.promote(con, tmp_path, b.id, "folzy")
+    assert rel.audience is None and rel.rollout is None and builds.visible_to(rel, None)
+    assert builds.configure(con, b.id, None, "").rollout is None
+
+
 def test_minimum_in_feeds_and_validated(client, con, tmp_path, gh):
     run(builds.publish(con, tmp_path, gh, "windows-v0.1.12", "release", NOTES, "folzy", minimum="0.1.5"))
     run(builds.publish(con, tmp_path, gh, "ios-build-751", "release", NOTES, "folzy", minimum="700"))
@@ -540,3 +591,88 @@ def test_broadcast_duplicate_is_refused(con):
     assert people.broadcast(ctx, "<b>x</b>", None) == 0
     assert people.broadcast(ctx, "<b>x</b>", None) is None
     assert people.broadcast(ctx, "<b>x</b>", ["u1"]) == 0          # другим людям — можно
+
+
+def test_admin_configure_percent_shows_tag(client, con, tmp_path, gh):
+    token = admin(client, con)
+    b = pub(con, tmp_path, gh, "windows-v0.1.13", "beta")
+    r = client.post(f"/admin/builds/{b.id}/configure", data={"csrf": token, "audience": "20%", "minimum": ""},
+                    follow_redirects=False)
+    assert "m=configured" in r.headers["location"]
+    assert builds.get(con, b.id).rollout == 20
+    page = client.get("/admin/builds").text
+    assert "20% людей" in page and 'value="20%"' in page
+    r = client.post(f"/admin/builds/{b.id}/configure", data={"csrf": token, "audience": "120%", "minimum": ""},
+                    follow_redirects=False)
+    assert "e=bad_audience" in r.headers["location"]
+
+
+def _bucket_users(con, n=40, percent=50):
+    heads = {f"p{i}": beta_headers(con, login=f"p{i}", token=f"t{i}") for i in range(n)}
+    ids = {login: con.execute("SELECT id FROM users WHERE login = ?", (login,)).fetchone()[0] for login in heads}
+    inside = next(lg for lg in heads if builds.in_rollout("windows", ids[lg], percent))
+    outside = next(lg for lg in heads if not builds.in_rollout("windows", ids[lg], percent))
+    return heads, inside, outside
+
+
+def test_prune_keeps_last_build_for_everyone(con, tmp_path, gh):
+    pub(con, tmp_path, gh, "windows-v0.1.10")
+    for tag in ("windows-v0.1.11", "windows-v0.1.12", "windows-v0.1.13"):
+        run(builds.publish(con, tmp_path, gh, tag, "release", NOTES, "folzy", rollout=30))
+    tags = {b.tag for b in builds.listing(con)}
+    assert "windows-v0.1.10" in tags and len(tags) == 4          # три процентом сверху не выдавили сборку для всех
+    assert builds.current(con, "windows", "release").tag == "windows-v0.1.10"
+    pub(con, tmp_path, gh, "windows-v0.1.10")                      # повтор — ничего лишнего не удаляет
+    assert len(builds.listing(con)) == 4
+
+
+def test_bad_percent_in_db_is_closed_not_open(con, tmp_path, gh):
+    b = pub(con, tmp_path, gh, "windows-v0.1.13")
+    for bad in ('{"ids": [], "percent": true}', '{"ids": [], "percent": 100}', '{"ids": [], "percent": "50"}',
+                '{"ids": ["u_lev"], "percent": 0}'):
+        con.execute("UPDATE builds SET audience_json = ? WHERE id = ?", (bad, b.id))
+        got = builds.get(con, b.id)
+        assert not builds.visible_to(got, None) and not builds.visible_to(got, "u_mira")
+        assert builds.recipient_ids(con, got) is not None
+    assert builds.visible_to(builds.get(con, b.id), "u_lev")
+
+
+def test_rollout_download_by_signed_link_and_session(client, con, tmp_path, gh):
+    import urllib.parse
+    pub(con, tmp_path, gh, "windows-v0.1.10")
+    heads, inside, outside = _bucket_users(con)
+    run(builds.publish(con, tmp_path, gh, "windows-v0.1.11", "release", NOTES, "folzy", rollout=50))
+    path = "/downloads/release/windows-v0.1.11/Sonar-setup.exe"
+    rel = {**heads[inside], "X-Sonar-Channel": "release"}
+    url = client.get("/api/updates/windows/release.json", headers=rel).json()["platforms"]["windows-x86_64"]["url"]
+    parts = urllib.parse.urlsplit(url)
+    assert parts.path == path and "s=" in parts.query
+    assert client.get(f"{path}?{parts.query}").status_code == 200
+    assert client.get(path).status_code == 404
+    assert client.get(path, headers={"Authorization": heads[inside]["Authorization"]}).status_code == 200
+    assert client.get(path, headers={"Authorization": heads[outside]["Authorization"]}).status_code == 404
+
+
+def test_beta_percent_needs_beta_user(client, con, tmp_path, gh):
+    heads, inside, _ = _bucket_users(con)
+    pub(con, tmp_path, gh, "windows-v0.1.10")
+    run(builds.publish(con, tmp_path, gh, "windows-v0.1.13", "beta", NOTES, "folzy", rollout=50))
+    feed = client.get("/api/updates/windows/beta.json", headers=heads[inside]).json()
+    assert feed["version"] == "0.1.10"                             # в проценте, но не в SONAR_BETA_USERS — беты нет
+    owner = beta_headers(con)
+    want = "0.1.13" if builds.in_rollout("windows", "u_folzy", 50) else "0.1.10"
+    assert client.get("/api/updates/windows/beta.json", headers=owner).json()["version"] == want
+
+
+def test_bot_text_and_state_for_part_builds(con, tmp_path, gh):
+    from types import SimpleNamespace
+    from sonar.bot import people, publishing
+    b = run(builds.publish(con, tmp_path, gh, "windows-v0.1.13", "release", NOTES, "folzy", rollout=20))
+    assert "try-sonar.ru" not in people.build_html(b)
+    assert publishing._state({b.tag: b}, b.tag) == "part"
+    full = pub(con, tmp_path, gh, "windows-v0.1.12")
+    assert "try-sonar.ru" in people.build_html(full) and publishing._state({full.tag: full}, full.tag) == "release"
+    people._recent.clear()
+    ctx = SimpleNamespace(accounts=SimpleNamespace(con=con))
+    assert people.broadcast(ctx, "<b>y</b>", []) == 0
+    assert people.broadcast(ctx, "<b>y</b>", None) == 0           # пустой список — не «всем»: ключи разные

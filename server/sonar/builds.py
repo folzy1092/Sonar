@@ -77,6 +77,7 @@ class Build:
     revoked: bool
     audience: tuple[str, ...] | None = None   # id пользователей; None — все
     minimum: str | None = None                 # ниже — обновление обязательное (iPhone — номер сборки, ПК — версия)
+    rollout: int | None = None                 # процент людей (1…99): видят те, чья корзина `in_rollout` < процента
 
     def notes_for(self, lang: str) -> str:
         """Описание на языке клиента; нет такого — английское, потом русское."""
@@ -252,26 +253,57 @@ def file_path(data_dir: Path, b: Build) -> Path:
     return build_dir(data_dir, b.channel, b.platform, b.tag) / FILES[b.platform]
 
 
-def _audience(raw: str | None) -> tuple[str, ...] | None:
+def _audience(raw: str | None) -> tuple[tuple[str, ...] | None, int | None]:
+    """`audience_json`: список id (только люди) или `{"ids": [...], "percent": n}` (с процентом)."""
     try:
-        ids = json.loads(raw) if raw else None
+        data = json.loads(raw) if raw else None
     except ValueError:
-        return None
-    return tuple(str(x) for x in ids) if isinstance(ids, list) and ids else None
+        return None, None
+    percent = None
+    if isinstance(data, dict):
+        p = data.get("percent")
+        valid = isinstance(p, int) and not isinstance(p, bool) and ROLLOUT_MIN <= p <= ROLLOUT_MAX
+        # битый процент — закрыто (0 %: только люди из списка), а не «всем»
+        percent = p if valid else 0
+        data = data.get("ids")
+    ids = tuple(str(x) for x in data) if isinstance(data, list) and data else None
+    return ids, percent
+
+
+def _audience_json(ids: list[str] | tuple[str, ...] | None, percent: int | None) -> str | None:
+    if percent is not None:
+        return json.dumps({"ids": list(ids or []), "percent": percent})
+    return json.dumps(list(ids)) if ids else None
 
 
 def _row(r: sqlite3.Row | tuple) -> Build:
     (id_, platform, channel, tag, version, build, notes_json, signature, file, size, sha256, published_at,
      published_by, revoked, audience_json, minimum) = r
+    ids, percent = _audience(audience_json)
     return Build(id_, platform, channel, tag, version, build, json.loads(notes_json), signature, file, size, sha256,
-                 published_at, published_by, bool(revoked), _audience(audience_json), minimum or None)
+                 published_at, published_by, bool(revoked), ids, minimum or None, percent)
+
+
+def in_rollout(platform: str, user_id: str, percent: int) -> bool:
+    """Корзина пользователя 0…99 — от платформы и id, без соли сборки: следующую сборку процентом первыми получают
+    те же люди, а 30 % → 60 % только добавляет новых."""
+    bucket = int(hashlib.sha256(f"{platform}:{user_id}".encode()).hexdigest()[:8], 16) % 100
+    return bucket < percent
+
+
+def visible_to(b: Build, user_id: str | None) -> bool:
+    """Видна ли сборка пользователю по аудитории. Без сессии — только сборки для всех."""
+    if b.audience is None and b.rollout is None:
+        return True
+    if user_id is None:
+        return False
+    if b.audience and user_id in b.audience:
+        return True
+    return b.rollout is not None and in_rollout(b.platform, user_id, b.rollout)
 
 
 COLUMNS = ("id, platform, channel, tag, version, build, notes_json, signature, file, size, sha256, published_at, "
            "published_by, revoked, audience_json, minimum")
-# Сборка с аудиторией видна только её людям (`audience_json` — список id); без сессии — только сборки для всех.
-_AUDIENCE_SQL = (" AND (audience_json IS NULL OR EXISTS (SELECT 1 FROM json_each(builds.audience_json)"
-                 " WHERE json_each.value = ?))")
 
 
 def listing(con: sqlite3.Connection) -> list[Build]:
@@ -285,9 +317,10 @@ def get(con: sqlite3.Connection, build_id: int) -> Build | None:
 
 
 def _latest(con: sqlite3.Connection, platform: str, channel: str, user_id: str | None = None) -> Build | None:
-    r = con.execute(f"SELECT {COLUMNS} FROM builds WHERE platform = ? AND channel = ? AND revoked = 0{_AUDIENCE_SQL} "
-                    "ORDER BY published_at DESC, id DESC LIMIT 1", (platform, channel, user_id or "")).fetchone()
-    return _row(r) if r else None
+    # в канале не больше KEEP сборок — аудиторию (люди и процент) проверяем в Python, а не в SQL
+    rows = con.execute(f"SELECT {COLUMNS} FROM builds WHERE platform = ? AND channel = ? AND revoked = 0 "
+                       "ORDER BY published_at DESC, id DESC", (platform, channel)).fetchall()
+    return next((b for b in map(_row, rows) if visible_to(b, user_id)), None)
 
 
 def _version_key(b: Build) -> tuple[int, ...]:
@@ -317,8 +350,12 @@ def pinned(con: sqlite3.Connection, platform: str, channel: str, tag: str, any_s
 
 
 def prune(con: sqlite3.Connection, data_dir: Path, platform: str, channel: str, keep: int = KEEP) -> list[str]:
-    old = con.execute("SELECT id, tag FROM builds WHERE platform = ? AND channel = ? "
-                      "ORDER BY published_at DESC, id DESC LIMIT -1 OFFSET ?", (platform, channel, keep)).fetchall()
+    """Оставить `keep` последних сборок канала — и всегда последнюю сборку для всех: после нескольких выпусков
+    процентом остальные люди (и «Скачать» на сайте) не должны остаться без сборки."""
+    rows = [_row(r) for r in con.execute(f"SELECT {COLUMNS} FROM builds WHERE platform = ? AND channel = ? "
+                                         "ORDER BY published_at DESC, id DESC", (platform, channel)).fetchall()]
+    public = next((b for b in rows if not b.revoked and visible_to(b, None)), None)
+    old = [(b.id, b.tag) for b in rows[keep:] if b is not public]
     with tx(con):
         con.executemany("DELETE FROM builds WHERE id = ?", [(id_,) for id_, _ in old])
     for _, tag in old:
@@ -328,7 +365,7 @@ def prune(con: sqlite3.Connection, data_dir: Path, platform: str, channel: str, 
 
 async def publish(con: sqlite3.Connection, data_dir: Path, gh: GitHub, tag: str, channel: str,
                   notes: dict[str, str], admin: str, audience: list[str] | None = None,
-                  minimum: str | None = None) -> Build:
+                  minimum: str | None = None, rollout: int | None = None) -> Build:
     """Скачать сборку `tag` с GitHub и выпустить в канал. Повторный выпуск того же тега обновляет описание,
     перекачивает файлы и снимает отзыв; дата выпуска не меняется — старая сборка не становится «текущей»."""
     chan = channel_of(channel)
@@ -365,7 +402,7 @@ async def publish(con: sqlite3.Connection, data_dir: Path, gh: GitHub, tag: str,
             "size = excluded.size, sha256 = excluded.sha256, published_by = excluded.published_by, revoked = 0, "
             "audience_json = excluded.audience_json, minimum = excluded.minimum",
             (p.platform, chan, tag, p.version, p.build, json.dumps(clean, ensure_ascii=False), signature, rel, size,
-             sha256, now_ms(), admin, json.dumps(audience) if audience else None, minimum))
+             sha256, now_ms(), admin, _audience_json(audience, rollout), minimum))
     prune(con, data_dir, p.platform, chan)
     b = pinned(con, p.platform, chan, tag)
     assert b is not None
@@ -400,6 +437,8 @@ def set_revoked(con: sqlite3.Connection, build_id: int, revoked: bool) -> Build:
 WIN_MIN_RE = re.compile(r"^\d{1,4}\.\d{1,4}\.\d{1,6}$")
 IOS_MIN_RE = re.compile(r"^\d{1,9}$")
 AUDIENCE_MAX = 50
+ROLLOUT_MIN, ROLLOUT_MAX = 1, 99
+PERCENT_RE = re.compile(r"^(\d{1,3})%$")
 
 
 def clean_minimum(platform: str, raw: str | None) -> str | None:
@@ -432,6 +471,35 @@ def resolve_audience(con: sqlite3.Connection, raw: str | None) -> list[str] | No
     return ids
 
 
+def parse_audience(con: sqlite3.Connection, raw: str | None) -> tuple[list[str] | None, int | None]:
+    """«Кому» у сборки: логины / `@username` и, по желанию, один процент `25%` (1…99) — доля людей канала."""
+    tokens = [t for t in re.split(r"[\s,;]+", raw or "") if t]
+    percents = [m for m in (PERCENT_RE.match(t) for t in tokens) if m]
+    if len(percents) > 1:
+        raise BuildError("bad_audience")
+    percent = int(percents[0].group(1)) if percents else None
+    if percent is not None and not ROLLOUT_MIN <= percent <= ROLLOUT_MAX:
+        raise BuildError("bad_audience")
+    names = " ".join(t for t in tokens if not PERCENT_RE.match(t))
+    return resolve_audience(con, names), percent
+
+
+def recipient_ids(con: sqlite3.Connection, b: Build) -> list[str] | None:
+    """Кому разослать о выходе: `None` — всем; иначе люди сборки и те, кто попал в процент."""
+    if b.audience is None and b.rollout is None:
+        return None
+    ids = list(b.audience or ())
+    if b.rollout is not None:
+        ids += [r[0] for r in con.execute("SELECT id FROM users")
+                if r[0] not in ids and in_rollout(b.platform, r[0], b.rollout)]
+    return ids
+
+
+def audience_label(con: sqlite3.Connection, b: Build) -> str:
+    """Значение поля «Кому» в админке: логины и процент."""
+    return " ".join([*audience_names(con, b), *([f"{b.rollout}%"] if b.rollout is not None else [])])
+
+
 def audience_names(con: sqlite3.Connection, b: Build) -> list[str]:
     if not b.audience:
         return []
@@ -440,14 +508,15 @@ def audience_names(con: sqlite3.Connection, b: Build) -> list[str]:
     return [by_id.get(i, "?") for i in b.audience]
 
 
-def configure(con: sqlite3.Connection, build_id: int, audience: list[str] | None, minimum: str | None) -> Build:
+def configure(con: sqlite3.Connection, build_id: int, audience: list[str] | None, minimum: str | None,
+              rollout: int | None = None) -> Build:
     b = get(con, build_id)
     if b is None:
         raise BuildError("no_build")
     minimum = clean_minimum(b.platform, minimum)
     with tx(con):
         con.execute("UPDATE builds SET audience_json = ?, minimum = ? WHERE id = ?",
-                    (json.dumps(audience) if audience else None, minimum, build_id))
+                    (_audience_json(audience, rollout), minimum, build_id))
     b = get(con, build_id)
     assert b is not None
     return b

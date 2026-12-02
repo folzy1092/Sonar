@@ -157,7 +157,7 @@ _recent: dict[str, float] = {}
 
 def broadcast(ctx, html: str, user_ids: list[str] | None) -> int | None:
     """Запустить рассылку в фоне; → сколько получателей, None — такая же только что ушла (не дублируем)."""
-    key = hashlib.sha256((html + "|" + ",".join(sorted(user_ids or ["*"]))).encode()).hexdigest()
+    key = hashlib.sha256((html + "|" + ("*" if user_ids is None else ",".join(sorted(user_ids)))).encode()).hexdigest()
     now = time.monotonic()
     for k, at in list(_recent.items()):
         if now - at > DUP_WINDOW_S:
@@ -181,8 +181,10 @@ def broadcast_html(text: str) -> str:
 def build_html(b) -> str:
     name = {"windows": "Windows", "ios": "iPhone"}.get(b.platform, b.platform)
     notes = b.notes.get("ru") or b.notes.get("en") or ""
+    # сборка части людей на сайте не лежит для всех — туда не отправляем
+    tail = " само." if b.audience or b.rollout is not None else " само, файл — на try-sonar.ru."
     return (f"{e('success')} <b>Вышла Sonar {h(b.version)} для {name}</b>\n" + quote(h(notes[:1500]))
-            + "\nОбновление придёт в приложении само, файл — на try-sonar.ru.")
+            + "\nОбновление придёт в приложении" + tail)
 
 
 # ---- /broadcast ----
