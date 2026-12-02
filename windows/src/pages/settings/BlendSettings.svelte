@@ -6,7 +6,7 @@
   import Switch from '../../components/settings/Switch.svelte'
   import { t } from '../../lib/i18n.svelte'
   import { settings } from '../../lib/settings.svelte'
-  import { subscriptionOf } from '../../lib/subscription'
+  import { mySubscription } from '../../lib/my-subscription.svelte'
   import { BLEND_LENGTHS, BLEND_TYPES, blendSettings, CUT_MAX_SEC, TEMPO_TOL_MAX_PCT } from '../../player/blend/settings'
   import { KIND_TEXT, LENGTH_TEXT } from '../../player/blend/view'
 
@@ -19,7 +19,7 @@
       key: settings.get('audio.blend_key'),
     }),
   )
-  const dev = $derived(subscriptionOf({ username: settings.get('profile.username') }).tier === 'dev')
+  const dev = $derived(mySubscription().tier === 'dev')
 </script>
 
 <Choice

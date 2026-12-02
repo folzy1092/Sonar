@@ -55,12 +55,13 @@ export const FREE_LIMITS = {
   cache_mb: 2048,
 } as const
 
-/** Пределы пока выключены: без оплаты подписку не оформить, а резать своих нельзя. */
+/** Пределы и замки Deep по умолчанию выключены: без оплаты подписку не оформить, а резать своих нельзя. Включает их
+ *  сервер (`PAYMENTS_ENABLED=1` → `GET /me` → `subscription.limits`), см. `Subscription.enforced`. */
 export const LIMITS_ENFORCED = false
 
-/** Чья подписка: `free` — бесплатный Sonar, `dev` — разработчик (всё Sonar Deep, без срока и пределов).
- *  С оплатой добавятся тарифы (`PlanId`) из `GET /me`. */
-export type SubscriptionTier = 'free' | 'dev'
+/** Чья подписка: `free` — бесплатный Sonar, `deep` — Sonar Deep (своя или место в чужой), `dev` — разработчик
+ *  (всё Sonar Deep, без срока и пределов). */
+export type SubscriptionTier = 'free' | 'deep' | 'dev'
 
 export interface Subscription {
   tier: SubscriptionTier
@@ -70,32 +71,100 @@ export interface Subscription {
   unlimited: boolean
   /** До какого дня, ISO-дата; `null` — без срока (или подписки нет). */
   until: string | null
+  /** Тариф: своя подписка или та, где у тебя место; `null` — нет. */
+  plan: PlanId | null
+  /** Место в чужой подписке (`via = seat`). */
+  seat: boolean
+  /** Сервер включил оплату — пределы и замки Deep действуют. */
+  enforced: boolean
+}
+
+/** Поле `subscription` из `GET /me` (API.md §1). */
+export interface ServerSubscription {
+  deep: boolean
+  plan: PlanId | null
+  until: number | null
+  via: 'own' | 'seat' | null
+  limits?: boolean
 }
 
 /** Ники разработчиков (без «@», строчными): статус «Dev», пока подписку не отдаёт `GET /me`. */
 export const DEV_USERNAMES: readonly string[] = ['folzy']
 
-export const FREE_SUBSCRIPTION: Readonly<Subscription> = Object.freeze({ tier: 'free', deep: false, unlimited: false, until: null })
-export const DEV_SUBSCRIPTION: Readonly<Subscription> = Object.freeze({ tier: 'dev', deep: true, unlimited: true, until: null })
+export const FREE_SUBSCRIPTION: Readonly<Subscription> = Object.freeze({
+  tier: 'free', deep: false, unlimited: false, until: null, plan: null, seat: false, enforced: LIMITS_ENFORCED,
+})
+export const DEV_SUBSCRIPTION: Readonly<Subscription> = Object.freeze({
+  tier: 'dev', deep: true, unlimited: true, until: null, plan: null, seat: false, enforced: LIMITS_ENFORCED,
+})
 
 /** «  @Folzy » → «folzy»: без пробелов по краям и «@» в начале, без учёта регистра. */
 export const normalizeUsername = (raw: string | null | undefined): string => (raw ?? '').trim().replace(/^@+/, '').trim().toLowerCase()
 
-/** Подписка профиля — ЕДИНСТВЕННОЕ место, где это решается; все проверки Sonar Deep и пределов идут
- *  через неё. Пока оплаты нет, это ЛОКАЛЬНАЯ проверка по нику: владелец (`@folzy`) — «Dev», остальные —
- *  бесплатный Sonar. С оплатой её заменит ответ `GET /me` (поле подписки), а ник решать перестанет. */
-export function subscriptionOf(profile: { username?: string | null } | null | undefined): Readonly<Subscription> {
+const PLAN_IDS = new Set<string>(['ping', 'echo', 'pod', 'fleet'])
+
+/** Подписка профиля — ЕДИНСТВЕННОЕ место, где это решается; все проверки Sonar Deep и пределов идут через неё.
+ *  Источник — поле `subscription` из `GET /me` (живое после оплаты на сайте). Ник разработчика (`@folzy`) — «Dev»
+ *  всегда; чужие профили (значок «Dev» у друга) решаются только по нику. Пределы и замки включает сервер. */
+export function subscriptionOf(
+  profile: { username?: string | null; subscription?: ServerSubscription | null } | null | undefined,
+  now: number = Date.now(),
+): Readonly<Subscription> {
+  const server = profile?.subscription ?? null
+  const enforced = server?.limits === true
   const nick = normalizeUsername(profile?.username)
-  return nick && DEV_USERNAMES.includes(nick) ? DEV_SUBSCRIPTION : FREE_SUBSCRIPTION
+  if (nick && DEV_USERNAMES.includes(nick)) return { ...DEV_SUBSCRIPTION, enforced }
+  if (!server?.deep || expired(server, now)) return { ...FREE_SUBSCRIPTION, enforced }
+  return {
+    tier: 'deep',
+    deep: true,
+    unlimited: true,
+    until: typeof server.until === 'number' ? new Date(server.until).toISOString().slice(0, 10) : null,
+    plan: server.plan && PLAN_IDS.has(server.plan) ? server.plan : null,
+    seat: server.via === 'seat',
+    enforced,
+  }
+}
+
+/** Срок с сервера прошёл, а `/me` ещё не перечитан (приложение открыто дольше срока) — Deep уже не действует. */
+const expired = (server: ServerSubscription, now: number): boolean => typeof server.until === 'number' && server.until <= now
+
+/** Перечитать `/me`, когда кончится срок Deep: не раньше чем через минуту (часы ПК могут спешить), не реже раза в сутки. */
+const EXPIRY_MIN_MS = 60_000
+const EXPIRY_MAX_MS = 24 * 3_600_000
+export const expiryDelay = (until: number | null | undefined, now: number): number | null =>
+  typeof until === 'number' ? Math.min(Math.max(until - now, EXPIRY_MIN_MS), EXPIRY_MAX_MS) : null
+
+/** Функция Sonar Deep закрыта: оплата включена, а подписки нет. */
+export const deepLocked = (sub: Readonly<Subscription>): boolean => sub.enforced && !sub.deep
+
+/** Пространство с этого D — Sonar Deep (docs/DEEP.md: 3D · 8D · 12D · 16D); 1D и 2D — бесплатно. */
+export const DEEP_SPACE_FROM = 3
+/** Привязанных телефонов-пультов без Deep (docs/DEEP.md «Пульт и устройства — бесплатно 2»). */
+export const FREE_REMOTE_DEVICES = 2
+
+/** Пространство, которое правда звучит: закрытое Deep — выключено. */
+export function gatedSpace(space: number, sub: Readonly<Subscription>): number {
+  return deepLocked(sub) && space >= DEEP_SPACE_FROM ? 0 : space
+}
+
+/** Реверб звучит: включён и открыт. */
+export function gatedReverb(on: boolean, sub: Readonly<Subscription>): boolean {
+  return on && !deepLocked(sub)
+}
+
+/** Можно ли привязать ещё один телефон-пульт. */
+export function canPairRemote(count: number, sub: Readonly<Subscription>): boolean {
+  return !deepLocked(sub) || count < FREE_REMOTE_DEVICES
 }
 
 /** Сколько треков перенести за раз: с подпиской — все, без — до предела. */
-export function importCap(total: number, sub: Readonly<Subscription>, enforced = LIMITS_ENFORCED): number {
+export function importCap(total: number, sub: Readonly<Subscription>, enforced = sub.enforced): number {
   return sub.unlimited || !enforced ? total : Math.min(total, FREE_LIMITS.import_tracks)
 }
 
 /** Можно ли создать ещё один плейлист. */
-export function canCreatePlaylist(count: number, sub: Readonly<Subscription>, enforced = LIMITS_ENFORCED): boolean {
+export function canCreatePlaylist(count: number, sub: Readonly<Subscription>, enforced = sub.enforced): boolean {
   return sub.unlimited || !enforced || count < FREE_LIMITS.playlists
 }
 

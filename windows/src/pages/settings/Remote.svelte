@@ -15,10 +15,14 @@
   import { toast } from '../../lib/toast.svelte'
   import { dateLong } from '../../lib/format'
   import { t } from '../../lib/i18n.svelte'
+  import { mySubscription } from '../../lib/my-subscription.svelte'
+  import { FREE_REMOTE_DEVICES, canPairRemote } from '../../lib/subscription'
 
   const enabled = $derived(settings.get('remote.enabled'))
   const status = $derived(remote.status)
   const devices = $derived(status?.devices ?? [])
+  /** Без Sonar Deep (когда оплата включена) — до двух телефонов (docs/DEEP.md «Пульт и устройства»). */
+  const canPair = $derived(canPairRemote(devices.length, mySubscription()))
   const synced = $derived(status?.synced ?? {})
 
   let pair = $state<RemotePairStart | null>(null)
@@ -157,10 +161,11 @@
           </div>
         </div>
       {:else}
-        <button class="connect" disabled={busy} onclick={startPair} in:pop={{ duration: 220 }}>
+        <button class="connect" disabled={busy || !canPair} onclick={startPair} in:pop={{ duration: 220 }}>
           <span class="big"><Icon name="phone" size={34} /></span>
           <b>{t('Привязать iPhone')}</b>
-          <small>{t('Покажем код и QR — их нужно ввести на телефоне за 5 минут')}</small>
+          <small>{canPair ? t('Покажем код и QR — их нужно ввести на телефоне за 5 минут')
+            : t('Без Sonar Deep — до {n} телефонов. Отвяжи один или оформи подписку', { n: FREE_REMOTE_DEVICES })}</small>
         </button>
       {/if}
     </Group>

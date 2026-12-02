@@ -114,8 +114,6 @@ class Tempo {
   perTrack = $state(false)
   /** Играющий трек есть — переключатель «Для этого трека» доступен. */
   hasTrack = $state(false)
-  /** Что у трека своего — для плашки «Свой звук · …» (пусто, если своего звука нет). */
-  ownParts = $derived(this.perTrack ? ownSoundParts(this, eq.saved) : [])
 
   private lastRef: string | null = null
   private timer: ReturnType<typeof setTimeout> | null = null
@@ -266,9 +264,10 @@ class Tempo {
     this.save()
   }
 
-  /** Переключатель «Пространство»: включили — последнее выбранное D (сначала 8D). */
-  setSpaceOn(on: boolean) {
-    this.setSpace(on ? this.spaceLast : 0)
+  /** Переключатель «Пространство»: включили — последнее выбранное D (сначала 8D); `cap` — больше нельзя
+   *  (без Sonar Deep — 2D, иначе включилось бы закрытое 8D и не звучало бы ничего). */
+  setSpaceOn(on: boolean, cap = Infinity) {
+    this.setSpace(on ? Math.min(this.spaceLast, cap) : 0)
   }
 
   /** Всё как было: 1×, без сдвига, реверба и пространства. */

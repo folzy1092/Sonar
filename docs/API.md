@@ -232,7 +232,10 @@ TasteMatch = {percent: 0…100, level: "very" | "similar" | "different",
  "number": 104633, "avatar_url": null, "created_at": 1791590400000,
  "telegram": {"id": 123, "username": "cocainemodel"}, "has_password": true,
  "services": {"soundcloud": {"connected": true, "name": "Folzy", "premium": null},
-              "yandex": {"connected": false}}}
+              "yandex": {"connected": false}},
+ "subscription": {"deep": true, "plan": "echo", "until": 1796000000000, "via": "own", "limits": false}}
+// subscription (2026-12-02) — Sonar Deep: своя (via = own) или место в чужой (seat); limits — сервер включил оплату
+// (PAYMENTS_ENABLED), только тогда клиенты включают бесплатные пределы и замки Deep (ПК / iPhone `subscriptionOf`).
 ```
 
 ## 2. Сервисы
@@ -842,6 +845,28 @@ iPhone: `Core/Export/PlaylistExport.swift` (те же правила; ключи
 - Повтор той же пачки не удваивает счёт (уникальность — устройство + тип + `at`). Неверные события молча пропускаются.
 - Ошибки: `401 unauthorized`, `400 bad_json` / `bad_events` / `too_many`.
 
+## 4а. Оплата и Sonar Deep (сервер — 2026-12-02, `server/sonar/payments.py`, `platega.py`, `api/pay.py`)
+
+Оплата — только на сайте (`/pay`), через Platega; включается `PAYMENTS_ENABLED=1` + `PLATEGA_MERCHANT_ID` /
+`PLATEGA_SECRET` (иначе заказ — `503 payments_off`). Сумму считает сервер по тарифу и сроку (зеркало
+`windows/src/lib/subscription.ts` и `site/data/plans.json`, тест сверяет), сумма от клиента игнорируется.
+
+| Метод | Путь | Что |
+|---|---|---|
+| POST | `/pay/orders` (без авт.) | `{username, plan, period, method: int \| null, agree: true, lang?}` → 201 `{order_id, url, amount}`; `url` — форма Platega (домен берём из её ответа). `method: null` — способ выбирают на форме. Ошибки: `400 agree_required` · `bad_plan` · `bad_method`, `404 user_not_found`, `429 too_many_orders` (5 неоплаченных на аккаунт за час или 10 заказов с одного IP за час, `Retry-After`), `502 provider_error`, `503 payments_off` |
+| GET | `/pay/orders/{id}` (без авт., id — секрет `p_…`) | → `{id, status, plan, period, amount, username, deep_until}`; `status`: created · pending · paid · canceled · failed · refunded · chargeback · disputed · mismatch (деньги пришли, но сумма или валюта не те, или аккаунт удалён — подписка не выдана, разбирается поддержка). Пока `pending` — не чаще раза в 10 с сервер сам спрашивает Platega (вебхук мог потеряться); кроме того, раз в 5 минут сервер сам сверяет заказы, висящие в `pending` дольше 5 минут (до двух суток) |
+| POST | `/pay/platega/callback` | вебхук Platega: заголовки `X-MerchantId` + `X-Secret` = наши (иначе 401); тело `{id, amount, currency, status, payload}`. `CONFIRMED` перепроверяется `GET /transaction/{id}` (Platega недоступна или там статус ещё не `CONFIRMED` — 503, она повторит; не повторит — подберёт фоновая сверка); сумма не та — подписка не выдаётся (`mismatch`, владельцу в бота). Идемпотентен по заказу. Ответ 200 `{ok: true}` |
+| GET | `/me/subscription` | → `{deep, plan, ends_at, via: own \| seat, owner: Member \| null, seats: {total, members: [Member + {active}]} \| null, balance, payments_enabled}` |
+| POST | `/me/subscription/seats` | `{username}` — отдать место (Echo 1 · Pod 2 · Fleet 3). Ошибки: `403 no_subscription`, `400 self`, `409 already` · `seat_taken` · `no_free_seats` → новое состояние |
+| DELETE | `/me/subscription/seats/{username}` | владелец забирает место; свой ник — уйти с чужого места → новое состояние; `404` — места нет |
+| POST | `/me/subscription/balance` | `{plan, period}` — оплатить Deep с внутреннего баланса целиком; `402 low_balance` |
+
+Правила: `CONFIRMED` → строка `subscriptions` (`source = platega`, срок = месяцы × 30 дней, продление того же или меньшего тарифа — с конца текущего; тариф больше начинается сразу, а уже оплаченные периоды сдвигаются за него — дни не пропадают);
+пригласившему (`users.referred_by`, не забанен) — 20 % суммы на баланс (`balance_ledger`, раз на заказ). `CHARGEBACKED` /
+`PARTIALLY_REFUNDED` / `REFUNDED` после оплаты — оплаченный период обрывается сейчас, начисление пригласившему списывается.
+`DISPUTED` — только отметка, владельцу в бота. Места действуют, пока идёт подписка владельца; после понижения тарифа —
+первые по времени выдачи. Баланс не выводится, тратится только на Deep; `/zerobal` в боте обнуляет (накрутка).
+
 ## 5а. Главная: тренды, плейлисты пользователей, чарты (SPEC §4.7)
 
 Всё считается на сервере по `plays` и сохранениям **всех пользователей Sonar**. Клиент Windows до
@@ -1071,7 +1096,10 @@ iPhone: `Core/Export/PlaylistExport.swift` (те же правила; ключи
  "registration_open": true, "maintenance": {"on": false, "text": "Sonar обновляется, вернёмся через несколько минут"},
  "services": {"yandex": true},
  "links": {"site": "https://try-sonar.ru", "channel": "@SonarUpdates", "windows": "https://…", "ios": "https://…"},
- "legal": {"seller": "", "country": "", "reg_id": "", "contact": "@SonarMusicApp", "refund_contact": "@SonarMusicApp", "updated": ""}}
+ "legal": {"seller": "", "country": "", "reg_id": "", "contact": "@SonarMusicApp", "refund_contact": "@SonarMusicApp", "updated": ""},
+ "payments": {"enabled": true, "methods": [{"id": 2, "key": "sbp"}, {"id": 11, "key": "card"}]}}
+// payments (2026-12-02) — оплата Sonar Deep на сайте: enabled = PAYMENTS_ENABLED=1 и ключи Platega; methods — коды
+// способов Platega (PLATEGA_METHODS) и ключ для подписи на сайте: sbp · card · intl_card · sberpay · erip · crypto.
 // maintenance.on — клиент показывает text вместо ошибок; services.yandex = false — «Яндекс временно недоступен».
 // legal — продавец и контакты для юр-страниц сайта (админка «Настройки → Юр-данные сайта», 2026-12-02): contact и
 // refund_contact — «@ник», почта или https://; пустой refund_contact = contact. Сайт (`lib/legal-live.ts`) подменяет

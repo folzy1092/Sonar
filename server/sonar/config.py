@@ -44,6 +44,14 @@ class Settings:
     yandex_enabled: bool = True
     bot_notice: str = ""
     data_dir: Path = field(default_factory=lambda: SERVER_DIR / "data")
+    # Оплата Sonar Deep (payments.py): включается только PAYMENTS_ENABLED=1 и обоими ключами Platega из кабинета.
+    payments_enabled: bool = False
+    platega_merchant_id: str = ""
+    platega_secret: str = ""
+    platega_base_url: str = "https://api.payplatform.cc"
+    platega_methods: tuple[int, ...] = (2, 11, 12, 13)   # СБП, карты РФ, международные карты, крипта — что открыто магазину
+    # Закрытая группа подписчиков в Telegram: бот — её админ (выдаёт ссылки-заявки, одобряет своих и выгоняет по окончании Deep).
+    deep_chat_id: int | None = None
 
     @property
     def db_path(self) -> Path:
@@ -62,6 +70,8 @@ def load(env_file: Path | None = None) -> Settings:
         data_thread_id=_int("SONAR_DATA_THREAD_ID") or DATA_THREAD_ID,
         port=_int("PORT") or 8080,
     )
+    _payments(s)
+    s.deep_chat_id = _int("SONAR_DEEP_CHAT_ID")
     if os.getenv("SONAR_DATA_DIR"):
         s.data_dir = Path(os.environ["SONAR_DATA_DIR"])
     if os.getenv("SONAR_CHANNEL"):
@@ -77,3 +87,16 @@ def load(env_file: Path | None = None) -> Settings:
             key_file.write_text(Fernet.generate_key().decode())
         s.fernet_key = key_file.read_text().strip()
     return s
+
+
+def _payments(s: Settings) -> None:
+    """Без ключей оплата не включается, даже если PAYMENTS_ENABLED=1: кнопка на сайте иначе вела бы в ошибку."""
+    s.platega_merchant_id = os.getenv("PLATEGA_MERCHANT_ID", "").strip()
+    s.platega_secret = os.getenv("PLATEGA_SECRET", "").strip()
+    if os.getenv("PLATEGA_BASE_URL", "").strip():
+        s.platega_base_url = os.environ["PLATEGA_BASE_URL"].strip().rstrip("/")
+    methods = [m.strip() for m in os.getenv("PLATEGA_METHODS", "").split(",") if m.strip()]
+    if methods and all(m.isdigit() for m in methods):
+        s.platega_methods = tuple(int(m) for m in methods)
+    s.payments_enabled = (os.getenv("PAYMENTS_ENABLED", "").strip() == "1"
+                          and bool(s.platega_merchant_id and s.platega_secret))

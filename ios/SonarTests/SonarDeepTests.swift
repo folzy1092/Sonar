@@ -120,4 +120,55 @@ final class SonarDeepTests: XCTestCase {
             XCTAssertFalse(notes.contains { $0.contains("{n}") }, "\(lang)")
         }
     }
+
+    /// Подписка с сервера (`GET /me` → `subscription`): Deep своя и место в чужой, замки — только при `limits`.
+    func testServerSubscriptionAndLocks() {
+        let off = SonarDeep.subscriptionOf(username: "ann", server: nil)
+        XCTAssertFalse(SonarDeep.locked(off))
+        XCTAssertEqual(SonarDeep.gatedSpace(16, off), 16)
+        let on = SonarDeep.subscriptionOf(username: "ann", server: .init(deep: false, plan: nil, until: nil, via: nil, limits: true))
+        XCTAssertTrue(SonarDeep.locked(on))
+        XCTAssertEqual(SonarDeep.gatedSpace(8, on), 0)
+        XCTAssertEqual(SonarDeep.gatedSpace(2, on), 2)
+        XCTAssertEqual(SonarDeep.gatedReverb(0.4, on), 0)
+        let seat = SonarDeep.subscriptionOf(username: "ann",
+                                            server: .init(deep: true, plan: "echo", until: 1_800_000_000_000, via: "seat", limits: true),
+                                            now: Date(timeIntervalSince1970: 1_700_000_000))
+        XCTAssertEqual(seat.tier, .deep)
+        XCTAssertTrue(seat.seat)
+        XCTAssertEqual(seat.plan, "echo")
+        XCTAssertEqual(seat.until, Date(timeIntervalSince1970: 1_800_000_000))
+        XCTAssertFalse(SonarDeep.locked(seat))
+        XCTAssertEqual(SonarDeep.subscriptionOf(username: "@folzy", server: .init(deep: false, plan: nil, until: nil, via: nil, limits: true)).tier, .dev)
+    }
+
+    /// Срок с сервера прошёл, а `/me` ещё старый — Deep уже не действует (как ПК `subscriptionOf(…, now)`).
+    func testExpiredUntilIsFree() {
+        let server = SonarDeep.ServerSubscription(deep: true, plan: "echo", until: 1_800_000_000_000, via: "own", limits: true)
+        let before = SonarDeep.subscriptionOf(username: "ann", server: server, now: Date(timeIntervalSince1970: 1_799_999_999))
+        XCTAssertTrue(before.deep)
+        let after = SonarDeep.subscriptionOf(username: "ann", server: server, now: Date(timeIntervalSince1970: 1_800_000_000))
+        XCTAssertEqual(after.tier, .free)
+        XCTAssertTrue(SonarDeep.locked(after))
+        var open = server
+        open.until = nil
+        XCTAssertTrue(SonarDeep.subscriptionOf(username: "ann", server: open, now: Date(timeIntervalSince1970: 1_900_000_000)).deep)
+    }
+
+    /// `subscription` в ответе `/me` разбирается, кривое поле не ломает вход.
+    func testAccountUserDecodesSubscription() throws {
+        let json = #"{"id":"u1","login":"ann","username":"ann","display_name":"Ann","has_password":true,"subscription":{"deep":true,"plan":"pod","until":5,"via":"own","limits":false}}"#
+        let user = try JSONDecoder().decode(AccountUser.self, from: Data(json.utf8))
+        XCTAssertEqual(user.subscription?.plan, "pod")
+        let broken = #"{"id":"u1","login":"ann","subscription":"oops"}"#
+        XCTAssertNil(try JSONDecoder().decode(AccountUser.self, from: Data(broken.utf8)).subscription)
+    }
+
+    /// Что входит в Deep — то же, что на сайте (`site/data/plans.json`, а он сверен с ПК тестом сайта).
+    func testPerksMirrorSite() throws {
+        let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../site/data/plans.json")
+        guard let data = try? Data(contentsOf: url) else { throw XCTSkip("нет site/data/plans.json рядом с тестами") }
+        let plans = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+        XCTAssertEqual(plans?["perks"] as? [String], SonarDeep.perks)
+    }
 }

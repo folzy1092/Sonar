@@ -18,6 +18,9 @@ import { Effects } from './effects'
 import { HeadphoneStage } from './headphones'
 import { headphones } from './headphones.svelte'
 import { pitchRatio, tempo } from './tempo.svelte'
+import { withSpaceReverb } from './space'
+import { mySubscription } from '../lib/my-subscription.svelte'
+import { gatedReverb, gatedSpace } from '../lib/subscription'
 import { settings } from '../lib/settings.svelte'
 import { isFallbackError, type ServiceId } from '../lib/services'
 import { FALLBACK_TOAST_MS, fallbackNotice, type Via } from '../lib/fallback'
@@ -304,7 +307,7 @@ class Player {
       })
       // меню скорости: любое изменение — сразу в звук
       $effect(() => {
-        void [tempo.rate, tempo.pitch, tempo.linked, tempo.wet, tempo.space]
+        void [tempo.rate, tempo.pitch, tempo.linked, tempo.wet, tempo.space, mySubscription()]
         untrack(() => this.applySpeed())
       })
     })
@@ -689,8 +692,11 @@ class Player {
    *  активного дека (затухающий дек при переходе держит тон своего трека). */
   private applySpeed() {
     if (!this.audio) return
-    this.effects?.setReverb(tempo.wet)
-    this.effects?.setSpace(tempo.space)
+    // Sonar Deep (docs/DEEP.md): пространство с 3D и реверб — с подпиской, когда сервер включил оплату
+    const sub = mySubscription()
+    const space = gatedSpace(tempo.space, sub)
+    this.effects?.setReverb(withSpaceReverb(gatedReverb(tempo.reverbOn, sub) ? tempo.reverb : 0, space))
+    this.effects?.setSpace(space)
     if (this.blendHeld) return
     const rate = tempo.rate
     this.audio.preservesPitch = !tempo.linked

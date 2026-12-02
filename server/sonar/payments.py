@@ -1,0 +1,264 @@
+"""Оплата Sonar Deep через Platega (API.md «Оплата»): заказ, статус из вебхука, подписка на срок, рефералка.
+
+Сумму считает сервер — зеркало `windows/src/lib/subscription.ts` / `site/data/plans.json` (тест сверяет). Platega знает
+наш номер заказа (`payload`) и сумму; что именно оплачено (тариф, срок, кому), лежит только у нас. Повторный вебхук
+и проверка статуса с сайта сходятся в одном `apply` — он идемпотентен по заказу.
+
+Рефералка (юр-текст «Пригласительная ссылка»): 20 % от оплаты приглашённого — на внутренний баланс пригласившего,
+вывести нельзя, тратится только на Sonar Deep. Возврат или чарджбек — подписка обрывается, начисление списывается.
+"""
+from __future__ import annotations
+
+import logging
+import math
+import secrets
+import sqlite3
+from dataclasses import dataclass
+
+from . import subs
+from .db import now_ms, tx
+
+log = logging.getLogger(__name__)
+
+# id срока → (месяцев, скидка); цены — subs.PLANS
+PERIODS = {"1m": (1, 0.0), "3m": (3, 0.1), "6m": (6, 0.15), "12m": (12, 0.25)}
+ROUND_TO = 5
+REFERRAL_PERCENT = 20
+OPEN_ORDERS_PER_HOUR = 5
+HOUR_MS = 3600_000
+# коды способов Platega → ключ для сайта (подписи — на сайте, на всех языках)
+METHODS = {2: "sbp", 3: "erip", 11: "card", 12: "intl_card", 13: "crypto", 14: "sberpay"}
+OPEN = ("created", "pending")
+# включена ли оплата — для `GET /me` (`subscription.limits`): пишет create_app при каждом запуске
+ENABLED_KEY = "payments_enabled"
+PAID = ("paid", "disputed")
+
+
+class PayError(Exception):
+    def __init__(self, status: int, code: str, message: str):
+        super().__init__(code)
+        self.status, self.code, self.message = status, code, message
+
+
+@dataclass(frozen=True)
+class Order:
+    id: str
+    user_id: str | None  # аккаунт удалён — None, заказ остаётся для учёта
+    plan: str
+    months: int
+    amount: int
+    method: int | None
+    provider_id: str | None
+    status: str
+    sub_id: int | None
+    created_at: int
+    checked_at: int | None
+
+    @classmethod
+    def of(cls, r: sqlite3.Row | None) -> Order | None:
+        if r is None:
+            return None
+        return cls(r["id"], r["user_id"], r["plan"], r["months"], r["amount"], r["method"], r["provider_id"],
+                   r["status"], r["sub_id"], r["created_at"], r["checked_at"])
+
+
+def price(plan: str, period: str) -> int:
+    """Цена за весь срок, ₽: месяц — как есть, дольше — со скидкой, вниз до 5 ₽ (как `subscription.ts` `price`)."""
+    if plan not in subs.PLANS or period not in PERIODS:
+        raise PayError(400, "bad_plan", "Нет такого тарифа или срока")
+    monthly = subs.PLANS[plan][2]
+    months, discount = PERIODS[period]
+    if months == 1:
+        return monthly
+    return max(ROUND_TO, math.floor(monthly * months * (1 - discount) / ROUND_TO) * ROUND_TO)
+
+
+def period_of(months: int) -> str:
+    return next(k for k, (m, _) in PERIODS.items() if m == months)
+
+
+# ---- заказы ----
+
+def get(con: sqlite3.Connection, order_id: str) -> Order | None:
+    return Order.of(con.execute("SELECT * FROM payments WHERE id = ?", (order_id,)).fetchone())
+
+
+def by_provider(con: sqlite3.Connection, provider_id: str) -> Order | None:
+    return Order.of(con.execute("SELECT * FROM payments WHERE provider_id = ?", (provider_id,)).fetchone())
+
+
+def create(con: sqlite3.Connection, user_id: str, plan: str, period: str, method: int | None,
+           allowed_methods: tuple[int, ...], now: int | None = None) -> Order:
+    now = now or now_ms()
+    amount = price(plan, period)
+    if method is not None and method not in allowed_methods:
+        raise PayError(400, "bad_method", "Этот способ оплаты сейчас недоступен")
+    open_n = con.execute("SELECT COUNT(*) FROM payments WHERE user_id = ? AND status IN ('created','pending')"
+                         " AND created_at > ?", (user_id, now - HOUR_MS)).fetchone()[0]
+    if open_n >= OPEN_ORDERS_PER_HOUR:
+        raise PayError(429, "too_many_orders", "Слишком много неоплаченных заказов — попробуй через час")
+    oid = "p_" + secrets.token_urlsafe(16)
+    con.execute("INSERT INTO payments (id, user_id, plan, months, amount, method, status, created_at, updated_at)"
+                " VALUES (?,?,?,?,?,?,'created',?,?)", (oid, user_id, plan, PERIODS[period][0], amount, method, now, now))
+    return get(con, oid)
+
+
+def attach(con: sqlite3.Connection, order_id: str, provider_id: str, now: int | None = None) -> None:
+    """Platega приняла заказ: запомнить её номер, ждём оплату."""
+    now = now or now_ms()
+    con.execute("UPDATE payments SET provider_id = ?, status = 'pending', updated_at = ?, checked_at = ? WHERE id = ?",
+                (provider_id, now, now, order_id))
+
+
+def fail(con: sqlite3.Connection, order_id: str, now: int | None = None) -> None:
+    con.execute("UPDATE payments SET status = 'failed', updated_at = ? WHERE id = ? AND status = 'created'",
+                (now or now_ms(), order_id))
+
+
+def touch(con: sqlite3.Connection, order_id: str, now: int | None = None) -> None:
+    con.execute("UPDATE payments SET checked_at = ? WHERE id = ?", (now or now_ms(), order_id))
+
+
+STALE_MS = 5 * 60_000
+STALE_HORIZON_MS = 2 * 24 * HOUR_MS
+
+
+def stale_pending(con: sqlite3.Connection, now: int | None = None) -> list[Order]:
+    """Заказы, ждущие оплату дольше 5 минут без сверки (но не старше двух суток — дальше Platega их сама отменяет)."""
+    now = now or now_ms()
+    rows = con.execute("SELECT * FROM payments WHERE status = 'pending' AND provider_id IS NOT NULL"
+                       " AND COALESCE(checked_at, 0) < ? AND created_at > ? ORDER BY created_at LIMIT 50",
+                       (now - STALE_MS, now - STALE_HORIZON_MS)).fetchall()
+    return [Order.of(r) for r in rows]
+
+
+def apply(con: sqlite3.Connection, order_id: str, status: str, amount: float | None, currency: str | None,
+          now: int | None = None) -> str:
+    """Статус Platega → наш заказ. Вернёт, что случилось: paid · canceled · refunded · chargeback · disputed ·
+    mismatch (сумма не та или аккаунт удалён — ничего не выдаём, заказ так и помечается: разбирает владелец) ·
+    noop (уже учтено или неизвестный статус)."""
+    now = now or now_ms()
+    status = (status or "").upper()
+    with tx(con):
+        order = get(con, order_id)
+        if order is None:
+            return "noop"
+        if status == "CONFIRMED":
+            return _on_confirmed(con, order, amount, currency, now)
+        if status == "CANCELED":
+            if order.status not in OPEN:
+                return "noop"
+            _set(con, order.id, "canceled", now)
+            return "canceled"
+        if status in ("CHARGEBACKED", "PARTIALLY_REFUNDED", "REFUNDED"):
+            if order.status not in PAID:
+                return "noop"
+            outcome = "chargeback" if status == "CHARGEBACKED" else "refunded"
+            _revoke(con, order, outcome, now)
+            return outcome
+        if status == "DISPUTED" and order.status == "paid":
+            _set(con, order.id, "disputed", now)
+            return "disputed"
+    return "noop"
+
+
+def _on_confirmed(con: sqlite3.Connection, order: Order, amount, currency, now: int) -> str:
+    # отменённый, а потом подтверждённый заказ — деньги пришли, выдаём (порядок вебхуков не гарантирован)
+    if order.status in PAID or order.status in ("refunded", "chargeback", "mismatch"):
+        return "noop"
+    try:
+        paid = round(float(amount)) if amount is not None else None
+    except (TypeError, ValueError):
+        paid = None
+    if paid != order.amount or (currency or "RUB").upper() != "RUB":
+        log.warning("оплата %s: пришло %s %s, ждали %s RUB — подписку не выдаю", order.id, amount, currency, order.amount)
+        _set(con, order.id, "mismatch", now)
+        return "mismatch"
+    if order.user_id is None:
+        log.warning("оплата %s пришла, а аккаунт уже удалён — подписку выдать некому", order.id)
+        _set(con, order.id, "mismatch", now)
+        return "mismatch"
+    sub_id = subs.grant(con, order.user_id, order.plan, order.months * subs.MONTH_DAYS, amount=order.amount,
+                        source="platega", note=order.id, now=now)
+    con.execute("UPDATE payments SET status = 'paid', sub_id = ?, paid_at = ?, updated_at = ? WHERE id = ?",
+                (sub_id, now, now, order.id))
+    _referral(con, order, now)
+    return "paid"
+
+
+def _set(con: sqlite3.Connection, order_id: str, status: str, now: int) -> None:
+    con.execute("UPDATE payments SET status = ?, updated_at = ? WHERE id = ?", (status, now, order_id))
+
+
+def _referral(con: sqlite3.Connection, order: Order, now: int) -> None:
+    r = con.execute("SELECT u.referred_by AS ref FROM users u JOIN users p ON p.id = u.referred_by"
+                    " WHERE u.id = ? AND p.banned = 0", (order.user_id,)).fetchone()
+    if r is None or not r["ref"] or r["ref"] == order.user_id:
+        return
+    delta = order.amount * REFERRAL_PERCENT // 100
+    if delta > 0:
+        con.execute("INSERT OR IGNORE INTO balance_ledger (user_id, delta, reason, payment_id, from_user, created_at)"
+                    " VALUES (?,?,'referral',?,?,?)", (r["ref"], delta, order.id, order.user_id, now))
+
+
+def _revoke(con: sqlite3.Connection, order: Order, outcome: str, now: int) -> None:
+    """Деньги вернулись: оплаченный срок обрывается сейчас, начисление пригласившему списывается."""
+    if order.sub_id is not None:
+        _cut(con, order.sub_id, now)
+    credit = con.execute("SELECT user_id, delta FROM balance_ledger WHERE payment_id = ? AND reason = 'referral'",
+                         (order.id,)).fetchone()
+    if credit is not None:
+        con.execute("INSERT OR IGNORE INTO balance_ledger (user_id, delta, reason, payment_id, from_user, created_at)"
+                    " VALUES (?,?,'referral_back',?,?,?)", (credit["user_id"], -credit["delta"], order.id, order.user_id, now))
+    _set(con, order.id, outcome, now)
+
+
+def _cut(con: sqlite3.Connection, sub_id: int, now: int) -> None:
+    """Оборвать оплаченный период сейчас (ещё не начался — в ноль), а то, что стояло за ним в очереди, подтянуть
+    на освободившееся место: без дыры, в которую у человека пропал бы Deep."""
+    r = con.execute("SELECT user_id, started_at, ends_at FROM subscriptions WHERE id = ?", (sub_id,)).fetchone()
+    if r is None:
+        return
+    new_end = max(r["started_at"], min(r["ends_at"], now))
+    gap = r["ends_at"] - new_end
+    con.execute("UPDATE subscriptions SET ends_at = ?, amount = 0 WHERE id = ?", (new_end, sub_id))
+    if gap > 0:
+        con.execute("UPDATE subscriptions SET started_at = started_at - ?, ends_at = ends_at - ?"
+                    " WHERE user_id = ? AND id != ? AND started_at >= ?", (gap, gap, r["user_id"], sub_id, r["ends_at"]))
+
+
+# ---- внутренний баланс ----
+
+def balance(con: sqlite3.Connection, user_id: str) -> int:
+    return con.execute("SELECT COALESCE(SUM(delta), 0) FROM balance_ledger WHERE user_id = ?", (user_id,)).fetchone()[0]
+
+
+def pay_from_balance(con: sqlite3.Connection, user_id: str, plan: str, period: str, now: int | None = None) -> int:
+    """Оплатить Deep с баланса целиком. Вернёт id строки подписки. Деньгами это не считается (amount = 0)."""
+    now = now or now_ms()
+    cost = price(plan, period)
+    with tx(con):
+        if balance(con, user_id) < cost:
+            raise PayError(402, "low_balance", "На балансе не хватает")
+        sub_id = subs.grant(con, user_id, plan, PERIODS[period][0] * subs.MONTH_DAYS, source="balance",
+                            note=f"с баланса {cost} ₽", now=now)
+        con.execute("INSERT INTO balance_ledger (user_id, delta, reason, created_at) VALUES (?,?,'spend',?)",
+                    (user_id, -cost, now))
+    return sub_id
+
+
+def reset_balance(con: sqlite3.Connection, user_id: str, now: int | None = None) -> int:
+    """Накрутка (юр-текст): баланс в ноль. Вернёт, сколько списано."""
+    with tx(con):
+        left = balance(con, user_id)
+        if left > 0:
+            con.execute("INSERT INTO balance_ledger (user_id, delta, reason, created_at) VALUES (?,?,'reset',?)",
+                        (user_id, -left, now or now_ms()))
+    return max(left, 0)
+
+
+def public(settings) -> dict:
+    """Для `GET /config`: включена ли оплата и какие способы показать на `/pay`."""
+    if not settings.payments_enabled:
+        return {"enabled": False, "methods": []}
+    return {"enabled": True, "methods": [{"id": m, "key": METHODS.get(m, "other")} for m in settings.platega_methods]}

@@ -1,0 +1,33 @@
+// Английский словарь (deep-pay): своя Sonar Deep, места и баланс (`DeepStatus.svelte`), замки Deep в плеере и пульте.
+// Ключ — русская строка интерфейса (lib/i18n.svelte.ts).
+export default {
+  "Место отдано @{u}": "Seat given to @{u}",
+  "Место освобождено": "Seat freed",
+  "Ты ушёл с места": "You left the seat",
+  "Оплачено с баланса": "Paid from balance",
+  "Место в подписке @{u}": "Seat in @{u}’s subscription",
+  "до {date}": "until {date}",
+  "продлишь раньше — дни прибавятся": "renew early and the days add up",
+  "Уйти с места": "Leave seat",
+  "Места: занято {n} из {total}": "Seats: {n} of {total} taken",
+  "не действует — мест в тарифе меньше": "inactive — the plan has fewer seats",
+  "Забрать место у @{u}": "Take the seat back from @{u}",
+  "Кому отдать место": "Who gets the seat",
+  "Отдать место": "Give seat",
+  "Баланс: {sum}": "Balance: {sum}",
+  "Копится с приглашений, тратится только на Sonar Deep, вывести нельзя.": "Earned from invites, spent only on Sonar Deep, can’t be withdrawn.",
+  "На балансе не хватает на выбранный тариф": "Not enough balance for the selected plan",
+  "Оплатить с баланса": "Pay from balance",
+  "Без Sonar Deep — до {n} телефонов. Отвяжи один или оформи подписку": "Without Sonar Deep — up to {n} phones. Unpair one or subscribe",
+  "Только с Sonar Deep": "Sonar Deep only",
+  // ошибки сервера (api/pay.py), показываются через errorText
+  "Места раздаёт тот, у кого своя подписка Echo, Pod или Fleet": "Seats are handed out by someone with their own Echo, Pod or Fleet subscription",
+  "Себе место не нужно — подписка и так твоя": "You don’t need a seat — the subscription is already yours",
+  "У этого человека уже есть твоё место": "This person already has your seat",
+  "У этого человека уже есть место в чужой подписке": "This person already has a seat in someone else’s subscription",
+  "Свободных мест нет — освободи одно или возьми тариф больше": "No free seats — free one up or pick a bigger plan",
+  "Такого @username в Sonar нет": "There’s no such @username in Sonar",
+  "Такого места нет": "There’s no such seat",
+  "Нет такого тарифа или срока": "No such plan or period",
+  "На балансе не хватает": "Not enough balance",
+}

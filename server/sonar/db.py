@@ -291,6 +291,50 @@ CREATE TABLE IF NOT EXISTS subscriptions (
 CREATE INDEX IF NOT EXISTS subscriptions_user ON subscriptions(user_id, ends_at);
 CREATE INDEX IF NOT EXISTS subscriptions_created ON subscriptions(created_at);
 CREATE INDEX IF NOT EXISTS subscriptions_ends ON subscriptions(ends_at);
+-- Места в подписке (subs.py): владелец тарифа Echo/Pod/Fleet отдаёт Deep ещё 1–3 людям; у человека — одно место.
+CREATE TABLE IF NOT EXISTS sub_seats (
+  member_id     TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  owner_id      TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  added_at      INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS sub_seats_owner ON sub_seats(owner_id, added_at);
+-- Оплата Sonar Deep через Platega (payments.py): заказ создаём до перехода на форму, статус — из вебхука.
+CREATE TABLE IF NOT EXISTS payments (
+  id            TEXT PRIMARY KEY,             -- наш номер заказа, у Platega — payload
+  user_id       TEXT REFERENCES users(id) ON DELETE SET NULL,  -- аккаунт удалён — заказ остаётся для учёта
+  plan          TEXT NOT NULL,
+  months        INTEGER NOT NULL,
+  amount        INTEGER NOT NULL,             -- ₽, считает сервер
+  currency      TEXT NOT NULL DEFAULT 'RUB',
+  method        INTEGER,                      -- код способа Platega; NULL — выбор на форме
+  provider_id   TEXT UNIQUE,                  -- transactionId Platega
+  status        TEXT NOT NULL,                -- created · pending · paid · canceled · refunded · chargeback · disputed · failed · mismatch
+  sub_id        INTEGER,                      -- строка subscriptions после оплаты
+  created_at    INTEGER NOT NULL,
+  updated_at    INTEGER NOT NULL,
+  checked_at    INTEGER,                      -- когда последний раз спрашивали статус у Platega
+  paid_at       INTEGER
+);
+CREATE INDEX IF NOT EXISTS payments_user ON payments(user_id, created_at);
+CREATE INDEX IF NOT EXISTS payments_status ON payments(status, created_at);
+-- Внутренний баланс (юр-текст: 20 % от пополнений приглашённого, не выводится): сумма строк — баланс, ₽.
+CREATE TABLE IF NOT EXISTS balance_ledger (
+  id            INTEGER PRIMARY KEY,
+  user_id       TEXT REFERENCES users(id) ON DELETE SET NULL,
+  delta         INTEGER NOT NULL,
+  reason        TEXT NOT NULL,                -- referral · referral_back · spend · reset
+  payment_id    TEXT,
+  from_user     TEXT,
+  created_at    INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS balance_user ON balance_ledger(user_id, created_at);
+CREATE UNIQUE INDEX IF NOT EXISTS balance_once ON balance_ledger(payment_id, reason) WHERE payment_id IS NOT NULL;
+-- Закрытая группа подписчиков в Telegram (SONAR_DEEP_CHAT_ID): кому бот выдал ссылку — того и выгонит, когда Deep кончится.
+CREATE TABLE IF NOT EXISTS deep_chat (
+  user_id       TEXT PRIMARY KEY,             -- без каскада: удалили аккаунт — из группы всё равно выгнать
+  tg_id         INTEGER NOT NULL,
+  invited_at    INTEGER NOT NULL
+);
 -- Админка (ADMIN.md): свой вход, отдельно от аккаунтов Sonar.
 CREATE TABLE IF NOT EXISTS admins (
   id            INTEGER PRIMARY KEY,

@@ -183,6 +183,7 @@ def profile(user: User, services: dict[str, bool], week: tuple[int, int], s: Set
             + quote(f"{e('time')} {week[0]} мин · {e('track')} {week[1]} треков", "Неделя"))
     return Screen(banner="profile", html=html, kb=[
         [Btn("Рефералка", "referral", "referral"), Btn("Интеграция", "integration", "integration")],
+        [Btn("Sonar Deep", "badge_diamond", "deep")],
         [Btn("Выйти", "logout", "logout")],
         [Btn("Версии", "versions", "versions")],
         [back("main")],
@@ -212,14 +213,15 @@ def ask(text: str, yes_cb: str, no_cb: str) -> Screen:
                   kb=[[Btn("Да", "confirm", yes_cb), Btn("Назад", "back", no_cb)]])
 
 
-def referral(user: User, invited: int, bot_username: str) -> Screen:
+def referral(user: User, invited: int, bot_username: str, balance: int = 0) -> Screen:
     link = f"https://t.me/{bot_username}?start=ref_{user.referral_code}"
     share = f"https://t.me/share/url?url={link}&text=Слушаю музыку в Sonar — заходи"
     return Screen(
         html=f"{e('referral')} <b>Рефералка</b>\n"
         + quote(f"{e('key')} Код: {code(user.referral_code)}\n{e('integration')} <a href=\"{link}\">Открыть ссылку</a>\n"
-                f"{e('users')} Приглашено: <b>{invited}</b>")
-        + quote(f"{e('info')} Приглашай друзей в Sonar — они зарегистрируются по твоей ссылке."),
+                f"{e('users')} Приглашено: <b>{invited}</b>\n{e('badge_diamond')} Баланс: <b>{balance} ₽</b>")
+        + quote(f"{e('info')} Друг пришёл по твоей ссылке — 20 % от его оплат Sonar Deep идут тебе на баланс. "
+                "Баланс тратится только на Deep, вывести его нельзя."),
         kb=[[Btn("Поделиться", "share", url=share)], [back("profile")]],
     )
 

@@ -106,9 +106,10 @@ enum SonarDeep {
 
     // MARK: Статус подписки аккаунта
 
-    /// Уровень: бесплатный или разработчик Sonar (всё открыто); оплаченные тарифы — с платёжкой (docs/DEEP.md).
+    /// Уровень: бесплатный, Sonar Deep (своя или место в чужой) или разработчик Sonar (всё открыто).
     enum Tier: String, Equatable, Sendable {
         case free
+        case deep
         case dev
     }
 
@@ -121,6 +122,21 @@ enum SonarDeep {
         let unlimited: Bool
         /// Конец срока; nil — без срока.
         let until: Date?
+        /// Тариф своей подписки или той, где у тебя место.
+        var plan: String? = nil
+        /// Место в чужой подписке.
+        var seat: Bool = false
+        /// Сервер включил оплату (`PAYMENTS_ENABLED`) — пределы и замки Deep действуют.
+        var enforced: Bool = false
+    }
+
+    /// Поле `subscription` из `GET /me` (API.md §1), как ПК `ServerSubscription`.
+    struct ServerSubscription: Codable, Equatable, Sendable {
+        var deep: Bool
+        var plan: String?
+        var until: Int64?
+        var via: String?
+        var limits: Bool?
     }
 
     /// Ники разработчиков Sonar (без «@», в нижнем регистре) — как ПК `DEV_USERNAMES`.
@@ -134,13 +150,39 @@ enum SonarDeep {
         LocalProfile.cleanUsername(raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     }
 
-    /// Подписка аккаунта — ЕДИНСТВЕННОЕ место, где она решается (порт ПК `subscriptionOf`). Пока это
-    /// ЛОКАЛЬНАЯ проверка по нику из `profile.username`: разработчику (`folzy`) открыто всё, без лимитов и срока.
-    /// С сервером её заменит ответ `GET /me` — экраны менять не придётся, они спрашивают только эту функцию.
-    static func subscriptionOf(username: String?) -> Subscription {
+    /// Подписка аккаунта — ЕДИНСТВЕННОЕ место, где она решается (порт ПК `subscriptionOf`): поле `subscription`
+    /// из `GET /me` (живое после оплаты на сайте); ник разработчика (`folzy`) — «Dev» всегда. Пределы и замки
+    /// включает сервер (`limits`). Чужие профили (значок «Dev») — только по нику, `server` = nil.
+    /// Срок с сервера уже прошёл, а `/me` ещё не перечитан — Deep не действует (ПК `subscriptionOf(…, now)`).
+    static func subscriptionOf(username: String?, server: ServerSubscription? = nil, now: Date = Date()) -> Subscription {
+        let enforced = server?.limits == true
         let nick = normalizeUsername(username)
-        return !nick.isEmpty && devUsernames.contains(nick) ? devSubscription : freeSubscription
+        if !nick.isEmpty, devUsernames.contains(nick) {
+            return Subscription(tier: .dev, deep: true, unlimited: true, until: nil, enforced: enforced)
+        }
+        let expired = server?.until.map { Double($0) / 1000 <= now.timeIntervalSince1970 } ?? false
+        guard let server, server.deep, !expired else {
+            return Subscription(tier: .free, deep: false, unlimited: false, until: nil, enforced: enforced)
+        }
+        let plan = server.plan.flatMap { id in plans.contains { $0.id == id } ? id : nil }
+        return Subscription(tier: .deep, deep: true, unlimited: true,
+                            until: server.until.map { Date(timeIntervalSince1970: Double($0) / 1000) },
+                            plan: plan, seat: server.via == "seat", enforced: enforced)
     }
+
+    /// Пространство с этого D — Sonar Deep (docs/DEEP.md: 3D · 8D · 12D · 16D), как ПК `DEEP_SPACE_FROM`.
+    static let deepSpaceFrom = 3
+
+    /// Функция Sonar Deep закрыта: оплата включена, а подписки нет (ПК `deepLocked`).
+    static func locked(_ sub: Subscription) -> Bool { sub.enforced && !sub.deep }
+
+    /// Пространство, которое правда звучит (ПК `gatedSpace`).
+    static func gatedSpace(_ space: Int, _ sub: Subscription) -> Int {
+        locked(sub) && space >= deepSpaceFrom ? 0 : space
+    }
+
+    /// Реверб звучит: открыт (ПК `gatedReverb`); закрыт — 0.
+    static func gatedReverb(_ reverb: Double, _ sub: Subscription) -> Double { locked(sub) ? 0 : reverb }
 
     /// «1 799 ₽» — узкий неразрывный пробел между тысячами и неразрывный перед ₽, как на ПК.
     static func rub(_ amount: Int) -> String {

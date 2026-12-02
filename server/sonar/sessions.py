@@ -153,7 +153,17 @@ def user_json(con: sqlite3.Connection, user: User) -> dict:
     return {"id": user.id, "login": user.login, "username": user.username, "display_name": user.display_name,
             "number": user.number, "avatar_url": None, "created_at": user.created_at,
             "telegram": {"id": r["tg_id"], "username": r["tg_username"]} if r and r["tg_id"] else None,
-            "has_password": user.has_password, "services": services}
+            "has_password": user.has_password, "services": services, "subscription": _deep_json(con, user.id)}
+
+
+def _deep_json(con: sqlite3.Connection, user_id: str) -> dict:
+    """Коротко о Sonar Deep для `/me` — клиенты решают по нему, что открыть (`subscriptionOf`)."""
+    from . import payments, subs
+    from .db import kv_get
+    deep = subs.effective(con, user_id)
+    return {"deep": deep is not None, "plan": deep.plan if deep else None,
+            "until": deep.ends_at if deep else None, "via": deep.via if deep else None,
+            "limits": kv_get(con, payments.ENABLED_KEY) == "1"}
 
 
 # ---- запросы входа ----

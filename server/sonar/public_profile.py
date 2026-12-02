@@ -314,7 +314,7 @@ def build(con: sqlite3.Connection, user: sqlite3.Row, now: int, viewer_id: str |
         # ритм и топ недели — только при открытой статистике (COMMUNITY Э5)
         "listening_rhythm": rhythm(con, uid, now) if stat else None,
         "top_tracks": top_tracks(con, uid, now) if stat else [],
-        "deep": subs.active(con, uid, now) is not None,
+        "deep": subs.effective(con, uid, now) is not None,
         "likes": None if "likes" in private else likes(con, uid),
         "playlists": pls, "playlist_count": pl_count,
         "showcase": showcase(settings),

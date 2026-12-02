@@ -1,7 +1,7 @@
 <script lang="ts">
   // Подписка → Sonar Deep (решение владельца 2026-11-18): тариф по числу мест (Ping · Echo · Pod · Fleet),
-  // срок, что входит, и «Перейти к оплате» — оплата на сайте (`lib/subscription.ts` `payUrl`).
-  // Цены — черновик до утверждения владельцем; оплата заработает вместе с сайтом и сервером.
+  // срок, что входит, и «Перейти к оплате» — оплата на сайте (`lib/subscription.ts` `payUrl`, Platega через сервер).
+  // Своя подписка, места и баланс — `DeepStatus.svelte` (сервер). Цены — черновик до утверждения владельцем.
   import Icon from '../../components/Icon.svelte'
   import { api } from '../../lib/api'
   import { cascade } from '../../lib/cascade'
@@ -9,7 +9,9 @@
   import { t, tn } from '../../lib/i18n.svelte'
   import { settings } from '../../lib/settings.svelte'
   import { cleanUsername } from '../../lib/avatar'
-  import { PERIODS, PERKS, PLANS, SUB_NAME, payUrl, price, rub, savedPercent, subscriptionOf, type PeriodId, type PlanId } from '../../lib/subscription'
+  import { PERIODS, PERKS, PLANS, SUB_NAME, payUrl, price, rub, savedPercent, type PeriodId, type PlanId } from '../../lib/subscription'
+  import { mySubscription } from '../../lib/my-subscription.svelte'
+  import DeepStatus from './DeepStatus.svelte'
   import DevBadge from '../../components/profile/DevBadge.svelte'
   import { toast } from '../../lib/toast.svelte'
 
@@ -18,8 +20,8 @@
   const plan = $derived(PLANS.find((p) => p.id === planId) ?? PLANS[0])
   const period = $derived(PERIODS.find((p) => p.id === periodId) ?? PERIODS[0])
   const total = $derived(price(plan, period))
-  // статус аккаунта — одна функция `subscriptionOf` (пока без оплаты — по нику, потом — `GET /me`)
-  const sub = $derived(subscriptionOf({ username: settings.get('profile.username') }))
+  // статус аккаунта — одна функция `subscriptionOf` (`GET /me` → `subscription`; ник разработчика — «Dev»)
+  const sub = $derived(mySubscription())
 
   const periodLabel = (months: number) =>
     months === 12 ? t('1 год') : tn(months, ['{n} месяц', '{n} месяца', '{n} месяцев']).replace('{n}', String(months))
@@ -42,6 +44,8 @@
     api.openUrl(url).catch(() => toast.show(url))
   }
 </script>
+
+<DeepStatus plan={plan.id} period={period.id} {total} />
 
 {#if sub.tier === 'dev'}
   <section class="dev-card" aria-label={t('Твоя подписка')}>

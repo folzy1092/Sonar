@@ -1,0 +1,33 @@
+// Немецкий словарь (deep-pay): своя Sonar Deep, места и баланс (`DeepStatus.svelte`), замки Deep в плеере и пульте.
+// Ключ — русская строка интерфейса (lib/i18n.svelte.ts).
+export default {
+  "Место отдано @{u}": "Platz an @{u} vergeben",
+  "Место освобождено": "Platz freigegeben",
+  "Ты ушёл с места": "Du hast den Platz verlassen",
+  "Оплачено с баланса": "Mit Guthaben bezahlt",
+  "Место в подписке @{u}": "Platz im Abo von @{u}",
+  "до {date}": "bis {date}",
+  "продлишь раньше — дни прибавятся": "verlängerst du früher, addieren sich die Tage",
+  "Уйти с места": "Platz verlassen",
+  "Места: занято {n} из {total}": "Plätze: {n} von {total} belegt",
+  "не действует — мест в тарифе меньше": "inaktiv – der Tarif hat weniger Plätze",
+  "Забрать место у @{u}": "Platz von @{u} zurücknehmen",
+  "Кому отдать место": "Wer bekommt den Platz",
+  "Отдать место": "Platz vergeben",
+  "Баланс: {sum}": "Guthaben: {sum}",
+  "Копится с приглашений, тратится только на Sonar Deep, вывести нельзя.": "Kommt aus Einladungen, nur für Sonar Deep nutzbar, nicht auszahlbar.",
+  "На балансе не хватает на выбранный тариф": "Das Guthaben reicht nicht für den gewählten Tarif",
+  "Оплатить с баланса": "Mit Guthaben bezahlen",
+  "Без Sonar Deep — до {n} телефонов. Отвяжи один или оформи подписку": "Ohne Sonar Deep – bis zu {n} Telefone. Entkopple eins oder schließ ein Abo ab",
+  "Только с Sonar Deep": "Nur mit Sonar Deep",
+  // ошибки сервера (api/pay.py), показываются через errorText
+  "Места раздаёт тот, у кого своя подписка Echo, Pod или Fleet": "Plätze vergibt, wer ein eigenes Echo-, Pod- oder Fleet-Abo hat",
+  "Себе место не нужно — подписка и так твоя": "Du brauchst keinen Platz – das Abo gehört schon dir",
+  "У этого человека уже есть твоё место": "Diese Person hat schon deinen Platz",
+  "У этого человека уже есть место в чужой подписке": "Diese Person hat schon einen Platz in einem anderen Abo",
+  "Свободных мест нет — освободи одно или возьми тариф больше": "Keine freien Plätze – gib einen frei oder nimm einen größeren Tarif",
+  "Такого @username в Sonar нет": "Diesen @username gibt es in Sonar nicht",
+  "Такого места нет": "Diesen Platz gibt es nicht",
+  "Нет такого тарифа или срока": "Diesen Tarif oder Zeitraum gibt es nicht",
+  "На балансе не хватает": "Guthaben reicht nicht",
+}

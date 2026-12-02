@@ -8,9 +8,9 @@ from __future__ import annotations
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 
-from . import auth, community, diag, dm, eq, errors, friends, groups, home, inbox, integrations, lyrics, me, misc, playlists, public, reports, services, share, status, sync, updates, webhooks
+from . import auth, community, diag, dm, eq, errors, friends, groups, home, inbox, integrations, lyrics, me, misc, pay, playlists, public, reports, services, share, status, sync, updates, webhooks
 from .. import live
-from .deps import API_PER_IP, AUTH_PER_IP, WINDOW_S, Limiter, client_ip
+from .deps import API_PER_IP, AUTH_PER_IP, ORDERS_PER_IP, ORDERS_WINDOW_S, WINDOW_S, Limiter, client_ip
 from .errors import PREFIX, error, is_api
 
 # Из браузера API зовёт только сайт; приложениям CORS не нужен.
@@ -21,7 +21,9 @@ def install(app: FastAPI) -> None:
     errors.install(app)
     api_limit = Limiter(limit=API_PER_IP, window_s=WINDOW_S)
     auth_limit = Limiter(limit=AUTH_PER_IP, window_s=WINDOW_S)
+    order_limit = Limiter(limit=ORDERS_PER_IP, window_s=ORDERS_WINDOW_S)
     app.state.api_limits = (api_limit, auth_limit)
+    app.state.order_limit = order_limit
 
     @app.middleware("http")
     async def rate_limit(request: Request, call_next):
@@ -29,10 +31,14 @@ def install(app: FastAPI) -> None:
         if is_api(path) and request.method != "OPTIONS":
             ip = client_ip(request)
             # Строже — только попытки (POST): опрос быстрой ссылки раз в 2 с за 5 минут сюда не упирается.
-            strict = request.method == "POST" and path.startswith(PREFIX + "/auth/")
+            post = request.method == "POST"
+            strict = post and (path.startswith(PREFIX + "/auth/") or path == PREFIX + "/pay/orders")
             if not api_limit.take(ip) or (strict and not auth_limit.take(ip)):
                 return error(429, "too_many", "Слишком много запросов, попробуй через минуту",
                              headers={"Retry-After": str(WINDOW_S)})
+            if post and path == PREFIX + "/pay/orders" and not order_limit.take(ip):
+                return error(429, "too_many_orders", "Слишком много заказов с одного адреса — попробуй через час",
+                             headers={"Retry-After": str(ORDERS_WINDOW_S)})
         return await call_next(request)
 
     # После лимита — значит, снаружи: ответ 429 тоже получает заголовки CORS, и сайт видит ошибку, а не «сбой сети».
@@ -41,7 +47,7 @@ def install(app: FastAPI) -> None:
 
     for router in (misc.router, status.router, auth.router, me.router, sync.router, services.router,
                    integrations.router, public.router, updates.router, diag.router, lyrics.router, share.router, reports.router,
-                   eq.router, friends.router, groups.router, playlists.router, dm.router, live.router, home.router, webhooks.router, inbox.router, community.router):
+                   eq.router, friends.router, groups.router, playlists.router, dm.router, live.router, home.router, webhooks.router, inbox.router, community.router, pay.router):
         app.include_router(router, prefix=PREFIX)
     app.include_router(misc.router, include_in_schema=False)  # старые пути в корне — алиасы
     app.include_router(updates.downloads)  # файлы сборок — /downloads, вне /api и его лимита

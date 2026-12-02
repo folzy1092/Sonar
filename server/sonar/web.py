@@ -23,13 +23,15 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException
 
-from . import api, builds, config, diag, list_shares, live, public_profile, shares, webhooks
+from . import api, builds, config, diag, list_shares, live, payments, public_profile, shares, webhooks
 from .accounts import Accounts
 from .admin import prefs
 from .admin.auth import FACTORY_LOGIN, AdminAuth
 from .admin.web import BASE, HERE, _ip, router as admin_router, warm_site_addresses
 from .config import Settings
+from .db import kv_set
 from .api.errors import is_api
+from .platega import Platega
 from .status import Status
 from .updater import Updater
 
@@ -182,6 +184,10 @@ def create_app(con: sqlite3.Connection, settings: Settings, status: Status | Non
     app.state.on_broadcast = None        # бот ставит: рассылка из админки (bot/people.py `broadcast`), → число получателей
     app.state.on_build = None            # бот ставит: CI выложил сборку в бету — владельцу кнопка «В релиз»
     app.state.on_report = None           # бот ставит: переслать «Отправить лог» владельцу (logs.LogGroup.report)
+    app.state.on_payment = None          # бот ставит: оплата / возврат — владельцу, оплатившему — ссылка в группу Deep
+    app.state.platega = (Platega(settings.platega_merchant_id, settings.platega_secret, settings.platega_base_url)
+                         if settings.payments_enabled else None)  # оплата Sonar Deep (payments.py), без ключей — выкл.
+    kv_set(con, payments.ENABLED_KEY, "1" if settings.payments_enabled else "0")   # пределы клиентов — только с оплатой
     app.state.admin_auth = AdminAuth(con)
     app.state.github = builds.GitHub(os.getenv("GITHUB_TOKEN"))  # «Сборки» в админке
     app.state.updater = updater or Updater(settings.data_dir)       # «Сервер» в админке; без бота перезапуска нет

@@ -14,9 +14,9 @@ from aiogram.exceptions import TelegramBadRequest
 from aiogram.filters import Command, CommandObject, CommandStart
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
-from aiogram.types import CallbackQuery, Message
+from aiogram.types import CallbackQuery, ChatJoinRequest, Message
 
-from .. import builds, dotify, sessions, staff
+from .. import builds, dotify, payments, sessions, staff
 from ..admin import users as admin_users
 from ..admin.auth import FACTORY_LOGIN, AdminAuth, AuthError
 from ..accounts import AccountError, Accounts, User, looks_like_token
@@ -27,6 +27,7 @@ from ..posts import Draft
 from ..releases import PLATFORMS, ReleaseError, Releases, check_url, parse_targets, version_from_url
 from ..status import Status
 from ..updater import Updater, short
+from . import deep
 from . import screens as S
 from .emoji import e
 from .support import Support
@@ -302,6 +303,11 @@ async def telegram_linked(ctx: Ctx, tg_id: int, user: User) -> None:
         pass
 
 # ---- обновление сервера по частям: скрытая /update — владелец и помощники с правом `server` (sonar/updater.py, staff.py) ----
+
+@router.chat_join_request()
+async def deep_join(req: ChatJoinRequest, ctx: Ctx) -> None:
+    await deep.join_request(ctx, req)
+
 
 @router.message(Command("update"))
 async def cmd_update(msg: Message, ctx: Ctx):
@@ -593,7 +599,19 @@ async def on_button(q: CallbackQuery, state: FSMContext, ctx: Ctx):
             ctx.accounts.revoke_token(user)
         return await edit(S.integration(ctx.accounts.token(user), ctx.settings))
     if head == "referral":
-        return await edit(S.referral(user, ctx.accounts.referral_count(user), ctx.bot_username))
+        return await edit(S.referral(user, ctx.accounts.referral_count(user), ctx.bot_username,
+                                     payments.balance(ctx.accounts.con, user.id)))
+    if head == "deep":
+        if rest == "chat":
+            link = await deep.invite(ctx, user)
+            if link is None:
+                return await edit(Screen(html=f"{e('warning')} <b>Чат подписчиков</b>\n" + S.quote(
+                    "Ссылку сейчас не выдать: нет действующей Deep или Telegram не ответил. Попробуй позже."),
+                    kb=[[Btn("Назад", "back", "deep")]]))
+            return await edit(Screen(html=f"{e('users')} <b>Чат подписчиков</b>\n" + S.quote(
+                "Ссылка только для тебя, живёт сутки: бот пустит по ней лишь твой Telegram. Кончится Deep — выведет из чата."),
+                kb=[[Btn("Войти в чат", "users", url=link)], [Btn("Назад", "back", "deep")]]))
+        return await edit(deep.deep_screen(ctx.accounts.con, user, ctx.settings))
     if head == "versions":
         return await edit(versions_screen(ctx, user, q.from_user.id))
     if head == "rel":

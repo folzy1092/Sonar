@@ -17,6 +17,7 @@ from . import bans, builds, live
 from .bot.handlers import Ctx, announce_part, announce_update, router
 from .bot.inline import router as inline_router
 from .bot.moderation import router as moderation_router
+from .bot.deep import deep_chat_loop, payment_notice
 from .bot.people import broadcast, build_notice
 from .bot.people import router as people_router
 from .bot.publishing import router as publishing_router
@@ -33,9 +34,9 @@ log = logging.getLogger("sonar")
 
 
 async def serve_web(con, settings, status, ctx) -> None:
-    """Админка и API на PORT. Локально — 127.0.0.1; на хостинге deploy/sync.py ставит SONAR_HTTP_HOST=0.0.0.0."""
-    import uvicorn
-
+    """Админка и API на PORT. Локально — 127.0.0.1; на хостинге deploy/sync.py ставит SONAR_HTTP_HOST=0.0.0.0.
+    Рядом — фоновая сверка неоплаченных заказов с Platega."""
+    from .api import pay
     from .bot.handlers import dm_notice, friend_notice, group_notice, reaction_notice, telegram_linked
     from .web import create_app
     host = os.getenv("SONAR_HTTP_HOST", "127.0.0.1")
@@ -48,10 +49,22 @@ async def serve_web(con, settings, status, ctx) -> None:
     app.state.on_reaction = lambda tg_id, item: reaction_notice(ctx, tg_id, item)
     app.state.on_broadcast = lambda html, user_ids: broadcast(ctx, html, user_ids)
     app.state.on_build = lambda b: build_notice(ctx, b)
+    app.state.on_payment = lambda order_id, outcome: payment_notice(ctx, order_id, outcome)
     logs = getattr(ctx, "logs", None)
     app.state.on_report = logs.report if logs is not None else None
     updater = ctx.updater
     log.info("HTTP: http://%s:%s/admin/", host, settings.port)
+    reconcile = asyncio.create_task(pay.reconcile_loop(app.state))
+    try:
+        await _serve(app, host, settings, updater)
+    finally:
+        reconcile.cancel()
+
+
+async def _serve(app, host, settings, updater: Updater) -> None:
+    """uvicorn на PORT; `/update` из бота перезапускает его в том же процессе."""
+    import uvicorn
+
     tries = 0
     while True:
         # ws_max_size: кадр WebSocket больше MSG_MAX uvicorn рвёт сам, а не держит 16 МБ в памяти (live.py)
@@ -146,6 +159,7 @@ async def main() -> Updater:
     checks = asyncio.create_task(status.loop())
     backups = asyncio.create_task(logs.backup_loop(str(settings.db_path)))
     expiry = asyncio.create_task(bans_loop(con))
+    deep_chat = asyncio.create_task(deep_chat_loop(ctx))
     await logs.start_icons()
     await logs.event("▶️", "Бот запущен", lines=[f"@{me.username} · пользователей: {ctx.accounts.users_count()}"])
     await announce_update(ctx)
@@ -162,6 +176,7 @@ async def main() -> Updater:
         checks.cancel()
         backups.cancel()
         expiry.cancel()
+        deep_chat.cancel()
         web.cancel()
         await bot.session.close()
     return ctx.updater

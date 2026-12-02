@@ -15,6 +15,9 @@ from .errors import ApiError
 WINDOW_S = 60
 API_PER_IP = 300
 AUTH_PER_IP = 20
+# новых заказов оплаты с одного IP в час: заказ — запрос к Platega, перебор @username им не устроить
+ORDERS_PER_IP = 10
+ORDERS_WINDOW_S = 3600
 # Сколько IP держать в памяти, прежде чем вычистить тех, кто давно не заходил (≤150 МБ на процесс, SPEC §3.2).
 PRUNE_AT = 5000
 

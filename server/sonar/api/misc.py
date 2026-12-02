@@ -4,7 +4,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
 
-from .. import events
+from .. import events, payments
 from ..admin import prefs
 from ..events import Device
 from .deps import client_ip, device
@@ -31,7 +31,7 @@ async def whoami(request: Request):
 
 @router.get("/config")
 async def get_config(request: Request):
-    return prefs.public_config(request.app.state.con)
+    return {**prefs.public_config(request.app.state.con), "payments": payments.public(request.app.state.settings)}
 
 
 @router.post("/events")

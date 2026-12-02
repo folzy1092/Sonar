@@ -1,0 +1,91 @@
+// Живая оплата на /pay: включена ли она (`GET /api/config` → `payments`), заказ (`POST /api/pay/orders`) и его статус
+// после возврата с формы Platega (`GET /api/pay/orders/<id>`). Сервер сам считает сумму; сайт её только показывает.
+// Договор — docs/API.md «Оплата и Sonar Deep». Ключи способов — `payments.METHODS` в server/sonar/payments.py.
+
+export const METHOD_KEYS = ['sbp', 'card', 'intl_card', 'sberpay', 'erip', 'crypto'] as const
+export type MethodKey = (typeof METHOD_KEYS)[number]
+
+export interface PayMethod {
+  readonly id: number
+  readonly key: MethodKey
+}
+
+export interface PaymentsLive {
+  readonly enabled: boolean
+  readonly methods: readonly PayMethod[]
+}
+
+export const PAYMENTS_OFF: PaymentsLive = { enabled: false, methods: [] }
+
+const known = new Set<string>(METHOD_KEYS)
+
+/** Разбор `/api/config`: нет блока или кривой — оплата выключена; неизвестные способы отбрасываются. */
+export function readPayments(config: unknown): PaymentsLive {
+  if (!config || typeof config !== 'object') return PAYMENTS_OFF
+  const raw = (config as Record<string, unknown>).payments
+  if (!raw || typeof raw !== 'object') return PAYMENTS_OFF
+  const p = raw as Record<string, unknown>
+  if (p.enabled !== true || !Array.isArray(p.methods)) return PAYMENTS_OFF
+  const methods = p.methods.flatMap((m): PayMethod[] => {
+    if (!m || typeof m !== 'object') return []
+    const { id, key } = m as Record<string, unknown>
+    return Number.isInteger(id) && typeof key === 'string' && known.has(key) ? [{ id: id as number, key: key as MethodKey }] : []
+  })
+  return { enabled: true, methods }
+}
+
+/** `returned` — возврат или оспаривание после оплаты, `support` — платёж пришёл, но сумма не сошлась
+ *  или аккаунта уже нет: разбирает владелец вручную. */
+export type OrderState = 'paid' | 'pending' | 'failed' | 'returned' | 'support'
+
+export interface OrderView {
+  readonly state: OrderState
+  readonly username: string
+  readonly until: number | null
+}
+
+const STATES: Readonly<Record<string, OrderState>> = {
+  paid: 'paid',
+  disputed: 'paid',
+  canceled: 'failed',
+  failed: 'failed',
+  refunded: 'returned',
+  chargeback: 'returned',
+  mismatch: 'support',
+}
+
+/** Ответ `GET /api/pay/orders/<id>` → что показать. Неизвестный статус — ждём (`pending`). */
+export function readOrder(raw: unknown): OrderView | null {
+  if (!raw || typeof raw !== 'object') return null
+  const o = raw as Record<string, unknown>
+  if (typeof o.status !== 'string') return null
+  const state: OrderState = STATES[o.status] ?? 'pending'
+  return {
+    state,
+    username: typeof o.username === 'string' ? o.username : '',
+    until: typeof o.deep_until === 'number' ? o.deep_until : null,
+  }
+}
+
+/** Номер заказа из `?order=` — тот, что сервер выдал (`p_` + base64url), иначе пусто. */
+export function orderFromQuery(search: string): string {
+  const id = new URLSearchParams(search).get('order') ?? ''
+  return /^p_[A-Za-z0-9_-]{16,40}$/.test(id) ? id : ''
+}
+
+/** Сколько раз и как часто спрашивать статус после возврата с формы (вебхук обычно приходит за секунды). */
+export const POLL_MS = 3000
+export const POLL_TRIES = 40
+
+export interface OrderRequest {
+  readonly username: string
+  readonly plan: string
+  readonly period: string
+  readonly method: number | null
+  readonly lang: string
+}
+
+/** Тело `POST /api/pay/orders`: согласие ставит только отмеченная галочка — без неё кнопка не активна. */
+export function orderBody(req: OrderRequest): string {
+  return JSON.stringify({ ...req, agree: true })
+}
