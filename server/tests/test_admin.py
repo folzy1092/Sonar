@@ -1,6 +1,7 @@
 """Админка: вход со случайным заводским паролем, обязательная смена, CSRF, лимит попыток, страницы, действия, события."""
 import hashlib
 import re
+from datetime import UTC, datetime
 from asyncio import run
 
 import pytest
@@ -254,6 +255,27 @@ def test_settings_save_and_apply(client, app, con):
     assert cfg["links"]["windows"] == prefs.ALL["download_url"].default
     bad = client.post("/admin/settings", data={**form, "site_url": "http://evil"}, follow_redirects=False)
     assert "e=not_https" in bad.headers["location"]
+    assert cfg["legal"] == {"seller": "", "country": "", "reg_id": "", "contact": "@SonarMusicApp",
+                            "refund_contact": "@SonarMusicApp", "updated": ""}   # юр-данные не трогали — дата не сдвинулась
+
+
+def test_settings_legal_block_in_config(client, app):
+    logged_in(client)
+    token = csrf_of(client.get("/admin/settings").text)
+    form = {"csrf": token, "registration_open": "1", "yandex_enabled": "1", "legal_seller": "Иван Петров",
+            "legal_country": "Латвия", "legal_reg_id": "", "legal_contact": "help@try-sonar.ru", "legal_refund_contact": ""}
+    assert "m=saved" in client.post("/admin/settings", data=form, follow_redirects=False).headers["location"]
+    legal = client.get("/api/config").json()["legal"]
+    today = datetime.now(UTC).date().isoformat()
+    assert legal == {"seller": "Иван Петров", "country": "Латвия", "reg_id": "", "contact": "help@try-sonar.ru",
+                     "refund_contact": "help@try-sonar.ru", "updated": today}  # пустой контакт возврата — общий
+    form["legal_refund_contact"] = "https://try-sonar.ru/refund"
+    client.post("/admin/settings", data=form, follow_redirects=False)
+    assert client.get("/config").json()["legal"]["refund_contact"] == "https://try-sonar.ru/refund"
+    for bad in ("javascript:alert(1)", "http://evil", "<b>@x</b>", "почта", "@abcd", "a@b.lv\nb@c.lv", "\ufeffa@b.lv"):
+        r = client.post("/admin/settings", data={**form, "legal_contact": bad}, follow_redirects=False)
+        assert "e=bad_contact" in r.headers["location"], bad
+    assert client.get("/config").json()["legal"]["contact"] == "help@try-sonar.ru"
 
 
 # ---- приём событий ----

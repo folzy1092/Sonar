@@ -1070,8 +1070,13 @@ iPhone: `Core/Export/PlaylistExport.swift` (те же правила; ключи
 {"discord_app_id": "1571615944449466510", "site_url": "https://try-sonar.ru", "telegram_url": "https://t.me/SonarUpdates",
  "registration_open": true, "maintenance": {"on": false, "text": "Sonar обновляется, вернёмся через несколько минут"},
  "services": {"yandex": true},
- "links": {"site": "https://try-sonar.ru", "channel": "@SonarUpdates", "windows": "https://…", "ios": "https://…"}}
+ "links": {"site": "https://try-sonar.ru", "channel": "@SonarUpdates", "windows": "https://…", "ios": "https://…"},
+ "legal": {"seller": "", "country": "", "reg_id": "", "contact": "@SonarMusicApp", "refund_contact": "@SonarMusicApp", "updated": ""}}
 // maintenance.on — клиент показывает text вместо ошибок; services.yandex = false — «Яндекс временно недоступен».
+// legal — продавец и контакты для юр-страниц сайта (админка «Настройки → Юр-данные сайта», 2026-12-02): contact и
+// refund_contact — «@ник», почта или https://; пустой refund_contact = contact. Сайт (`lib/legal-live.ts`) подменяет
+// текст по умолчанию только при заполненном продавце или контакте, отличном от бота; подстановки — только текстом.
+// updated — ISO-день последней правки юр-полей в админке («» — не правились); новее даты текста — сайт показывает её.
 ```
 
 ## 9. Статус (SPEC §3.11)
