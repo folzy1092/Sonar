@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { hoursLabel, ownFooter, parseListeners, parsePlaylists, share } from './community'
 
-const row = (pos: number, username: string, hours = 1) => ({ pos, user: { username, display_name: username.toUpperCase(), avatar_url: null, deep: pos === 1 }, hours, plays: 3 })
+const row = (pos: number, username: string, hours = 1) => ({ pos, user: { username, display_name: username.toUpperCase(), avatar_url: null, deep: pos === 1, nick: null }, hours, plays: 3 })
 
 describe('«Вместе»: слушатели', () => {
   it('разбор ответа и мусор', () => {
@@ -43,5 +43,14 @@ describe('«Вместе»: популярные плейлисты', () => {
     expect(p[0].covers).toEqual(['a', 'b', 'c', 'd'])
     expect(p[0].owner?.display_name).toBe('mira')
     expect(parsePlaylists(null)).toEqual([])
+  })
+})
+
+describe('стиль ника в «Слушателях»', () => {
+  it('приходит — разбирается, нет — null', () => {
+    const l = parseListeners({ items: [{ pos: 1, user: { username: 'anna', nick: { color: 'pink', nick_effect: 'neon' } }, hours: 1, plays: 1 }, row(2, 'mira')] })!
+    expect(l.items[0].user.nick).toMatchObject({ effect: 'neon', font: 'default' })
+    expect(l.items[0].user.nick?.color).toMatch(/^#/)
+    expect(l.items[1].user.nick).toBeNull()
   })
 })

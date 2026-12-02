@@ -10,6 +10,7 @@ import {
   nickFromInput,
   profileCovers,
   readPick,
+  readLook,
   readProfile,
   rhythmSummary,
   safeImage,
@@ -32,6 +33,7 @@ const EMPTY = {
   rhythm: null,
   topTracks: [],
   deep: false,
+  look: null,
   private: [],
 }
 
@@ -237,5 +239,44 @@ describe('Э5: ритм, топ недели, Deep, 404', () => {
     expect(nickFromInput('mi')).toBeNull()
     expect(nickFromInput('<script>')).toBeNull()
     expect(nickFromInput('')).toBeNull()
+  })
+})
+
+describe('вид шапки (look)', () => {
+  it('reads colours, effect, text, links and https images', () => {
+    const look = readLook({
+      color: 'violet',
+      nick_color2: 'pink',
+      nick_effect: 'neon',
+      status: ' слушаю ',
+      bio: 'о себе',
+      links: [
+        { kind: 'telegram', url: 'https://t.me/folzy' },
+        { kind: 'site', url: 'javascript:alert(1)' },
+        { kind: 'evil', url: 'https://x.y' },
+      ],
+      banner_url: 'https://try-sonar.ru/api/public/users/mira/banner?v=1',
+      background_url: 'http://insecure.example/bg',
+    })
+    expect(look).toEqual({
+      color: '#8b5cf6',
+      color2: '#f472b6',
+      effect: 'neon',
+      status: 'слушаю',
+      bio: 'о себе',
+      links: [{ kind: 'telegram', url: 'https://t.me/folzy' }],
+      bannerUrl: 'https://try-sonar.ru/api/public/users/mira/banner?v=1',
+      backgroundUrl: null,
+    })
+  })
+
+  it('falls back on unknown values', () => {
+    expect(readLook({ color: '#000', nick_effect: 'blink', links: 'x' })).toMatchObject({ color: null, effect: 'none', links: [] })
+    expect(readLook(null)).toBeNull()
+  })
+
+  it('profile carries look from the response', () => {
+    const r = readProfile(200, { username: 'mira', look: { nick_effect: 'shimmer' } }, 'mira')
+    expect(r.kind === 'found' && r.profile.look?.effect).toBe('shimmer')
   })
 })

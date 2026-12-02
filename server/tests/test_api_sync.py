@@ -110,6 +110,20 @@ def test_bad_push_is_400(client, devices):
     assert r.status_code in (400, 413)
 
 
+def test_profile_images_get_their_own_row_limit(client, devices):
+    """Фон профиля в WebP — сотни КБ: строка синка для него больше общих 64 КБ, но не безразмерная."""
+    pc, _ = devices
+    big = "data:image/webp;base64," + "A" * (300 * 1024)
+    ok = client.post("/api/sync/push", headers=h(pc), json={"ops": [op("bg", "setting", "profile.background", big)]})
+    assert ok.status_code == 200 and ok.json()["applied"] == ["bg"]
+    same_size_elsewhere = client.post("/api/sync/push", headers=h(pc),
+                                      json={"ops": [op("x", "setting", "profile.bio", big)]})
+    assert same_size_elsewhere.status_code == 400
+    huge = "data:image/webp;base64," + "A" * (1100 * 1024)
+    r = client.post("/api/sync/push", headers=h(pc), json={"ops": [op("bg2", "setting", "profile.background", huge)]})
+    assert r.status_code == 400
+
+
 def test_snapshot_and_replace(client, devices):
     pc, phone = devices
     client.post("/api/sync/push", headers=h(pc), json={"ops": [op("a", "like", "sc:1", {"kind": "track", "added_at": 1}),

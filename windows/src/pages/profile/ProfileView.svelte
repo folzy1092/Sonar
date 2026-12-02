@@ -1,20 +1,7 @@
 <script lang="ts" module>
-  import type { NickEffect, ProfileLayout, ProfileLink, ShowcaseItem } from '../../lib/profile-look'
   import { offline } from '../../lib/offline.svelte'
   /** Вид профиля (SETTINGS_NEXT «Профиль»): с ним шапка — та же карточка, что превью в настройках. */
-  export interface ProfileLook {
-    banner: string
-    background: string
-    color: string | null
-    status: string
-    bio: string
-    links: readonly ProfileLink[]
-    layout: ProfileLayout
-    nickFont: string
-    nickEffect: NickEffect
-    nickColor2: string | null
-    showcase: readonly ShowcaseItem[]
-  }
+  export type { ProfileLook } from '../../lib/profile-look'
 </script>
 
 <script lang="ts">
@@ -28,6 +15,7 @@
   import DevBadge from '../../components/profile/DevBadge.svelte'
   import ProfileCard from '../../components/profile/ProfileCard.svelte'
   import TasteMatch, { type TasteBlock } from './TasteMatch.svelte'
+  import type { ProfileLook } from '../../lib/profile-look'
   import { subscriptionOf } from '../../lib/subscription'
   import { cascade } from '../../lib/cascade'
   import { dateLong, durationText, tracksText } from '../../lib/format'

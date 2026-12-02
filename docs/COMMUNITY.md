@@ -121,7 +121,7 @@
 
 ### Сервер
 - `GET /api/community/listeners?period=week|month|all&scope=friends|all&limit=10..50` →
-  `{period, scope, updated_at, items: [{pos, user: {username, display_name, avatar_url, nick_effect?, deep?}, hours,
+  `{period, scope, updated_at, items: [{pos, user: {username, display_name, avatar_url, nick?, deep?}, hours,
   plays}], me: {pos, hours, plays} | null}`. Считается по `plays` (часы — сумма `listened_ms`). Только не забаненные и
   с открытой статистикой (`privacy.stats` = всем; для `scope=friends` — `friends` тоже). Сам себя видишь всегда.
   Кэш на 10 минут на `(period, scope)` для `all` (для `friends` — на пользователя), 25 % vCPU — без тяжёлых запросов,
@@ -173,7 +173,8 @@
   `listening_rhythm` в `public_profile.py`, только при открытой статистике).
 - Топ треков недели с номерами и обложками; топ исполнителей — полоса аватаров с долей (уже есть — поправить вид).
 - Друзья (до 8 аватаров, `privacy.friends_visible`) и общий вкус с посетителем, если он вошёл (`taste-match`).
-- Картинка превью для Telegram (`og.png`: имя + коллаж + часы) — пункт 9 прошлой спеки, не сделан.
+- Картинка превью для Telegram (`og.png`: фон, аватар, имя, часы) — ✅ 2026-12-02, без коллажа обложек (сервер по
+  чужим адресам не ходит), API.md §1.
 - Пустые и закрытые разделы — не показывать.
 
 ### 404 — что поменять

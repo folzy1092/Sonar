@@ -21,7 +21,7 @@ import json
 import sqlite3
 import time
 
-from . import friends
+from . import friends, profile_look
 from .db import now_ms
 
 DAY_MS = 86_400_000
@@ -137,12 +137,15 @@ def listeners(con: sqlite3.Connection, user_id: str, period: str = "week", scope
         deep = {r[0] for r in con.execute(
             f"SELECT DISTINCT user_id FROM subscriptions WHERE user_id IN ({marks}) AND started_at <= ? AND ends_at > ?",
             (*ids, now, now))}
+    # стиль ника (цвет, шрифт, эффект) — таблица рисует ник так же, как профиль
+    styles = profile_look.nick_styles(con, ids)
     items = []
     for pos, (uid, ms, n) in enumerate(top, 1):
         u = users.get(uid)
         if u is None:
             continue
-        items.append({"pos": pos, "user": {**friends.member(con, u), "deep": uid in deep}, "hours": _hours(ms), "plays": n})
+        user = {**friends.member(con, u), "deep": uid in deep, **({"nick": styles[uid]} if styles.get(uid) else {})}
+        items.append({"pos": pos, "user": user, "hours": _hours(ms), "plays": n})
     return {"period": period, "scope": scope, "updated_at": updated, "items": items, "me": me}
 
 

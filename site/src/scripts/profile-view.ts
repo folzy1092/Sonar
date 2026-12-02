@@ -21,6 +21,8 @@ import {
   type LiveTrack,
   type ProfileStats,
   type PublicPlaylist,
+  type ProfileLink,
+  type ProfileLook,
   type PublicProfile,
   type PublicTrack,
   type RankedTrack,
@@ -120,6 +122,7 @@ function identity(t: T, lang: Lang, p: PublicProfile): HTMLElement {
   const name = el('h1', 'pf-name', p.displayName)
   // длинное имя (до 40 знаков) не должно съедать экран: кегль ступенями по длине
   name.dataset.len = nameSize(p.displayName)
+  styleNick(name, p.look)
   const handle = el('p', 'pf-handle', line.join(' · '))
   if (p.deep) {
     const deep = el('span', 'pf-deep', 'Sonar Deep')
@@ -127,6 +130,7 @@ function identity(t: T, lang: Lang, p: PublicProfile): HTMLElement {
     handle.append(deep)
   }
   text.append(name, handle)
+  aboutOf(t, p.look, text)
   // «Добавить в друзья»: друзья живут в приложении (входа на сайте нет) — ссылка открывает этот профиль в Sonar,
   // там кнопка знает, друзья ли вы уже (SITE_PROFILE §3). Ссылку `sonar://` понимает только Sonar на iPhone; на компьютере
   // кнопки нет — инструкция «где найти в приложении» на чужой странице читалась как мусор (Э5)
@@ -139,6 +143,36 @@ function identity(t: T, lang: Lang, p: PublicProfile): HTMLElement {
   }
   box.append(avatar, text)
   return box
+}
+
+/** Ник как в приложении (ПК `Nick.svelte`): цвет и эффект; второй цвет — только у переливающегося.
+ *  Шрифт ника сайт не грузит — остаётся свой. */
+function styleNick(name: HTMLElement, look: ProfileLook | null): void {
+  if (!look) return
+  if (look.color) name.style.setProperty('--nick-1', look.color)
+  if (look.color2) name.style.setProperty('--nick-2', look.color2)
+  if (look.color) name.classList.add('pf-name--color')
+  if (look.effect !== 'none') name.classList.add('pf-name--fx', `pf-name--fx-${look.effect}`)
+}
+
+const LINK_LABEL: Record<ProfileLink['kind'], string> = { telegram: 'Telegram', discord: 'Discord', site: 'Сайт' }
+
+/** Статус, «о себе» и ссылки хозяина — текстом; ссылки — без передачи страницы и без веса для поисковиков. */
+function aboutOf(t: T, look: ProfileLook | null, into: HTMLElement): void {
+  if (!look) return
+  if (look.status) into.append(el('p', 'pf-status', look.status))
+  if (look.bio) into.append(el('p', 'pf-bio', look.bio))
+  if (!look.links.length) return
+  const links = el('div', 'pf-links')
+  for (const l of look.links) {
+    const a = el('a', 'pf-link', l.kind === 'site' ? t.t(LINK_LABEL.site) : LINK_LABEL[l.kind])
+    a.href = l.url
+    a.target = '_blank'
+    a.rel = 'noopener noreferrer nofollow ugc'
+    a.title = l.url
+    links.append(a)
+  }
+  into.append(links)
 }
 
 /** Друзья — до 8 аватаров, ссылки на их профили (SITE_PROFILE §3). */
@@ -379,7 +413,8 @@ let stopLive: () => void = () => {}
 
 /** Фон шапки — обложка того, что играет (нет — первая узнаваемая обложка профиля или аватар). Тот же адрес — не трогаем. */
 function setBackdrop(hero: HTMLElement, p: PublicProfile): void {
-  const back = profileCovers(p, 1)[0] ?? p.avatarUrl
+  // свой фон или баннер хозяина важнее обложек: это его шапка, как в приложении
+  const back = p.look?.backgroundUrl ?? p.look?.bannerUrl ?? profileCovers(p, 1)[0] ?? p.avatarUrl
   let bg = hero.querySelector<HTMLElement>('.pf-hero__bg')
   if (!back) {
     bg?.remove()

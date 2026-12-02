@@ -1,15 +1,17 @@
 """`GET /api/public/users/{username}` — шапка профиля для страницы сайта `/@username` (API.md §1);
-`…/avatar` — его аватар картинкой; `GET /api/public/lyrics` — текст для страницы трека `/t/` (PACK_3 §4).
+`…/avatar` · `…/banner` · `…/background` — картинки профиля, `…/og.png` — превью для ссылок; `GET /api/public/lyrics` — текст для страницы трека `/t/` (PACK_3 §4).
 
 Разделы и приватность — `sonar/public_profile.py`. Забаненных не показываем.
 """
 from __future__ import annotations
 
+import asyncio
 import json
+from typing import Literal
 
 from fastapi import APIRouter, Request, Response
 
-from .. import charts, friends, lyrics, public_lyrics, public_profile, sessions
+from .. import charts, friends, lyrics, profile_look, profile_og, public_lyrics, public_profile, sessions
 from ..db import now_ms
 from .deps import Limiter, bearer, client_ip
 from .errors import ApiError
@@ -18,6 +20,9 @@ router = APIRouter()
 
 CACHE_S = 60
 AVATAR_CACHE_S = 300
+OG_CACHE_S = 3600
+# Pillow держит процессор, а у сервера четверть ядра: рисуем по одной картинке, остальные ждут
+_og_draw = asyncio.Semaphore(1)
 LYRICS_CACHE_S = 3600
 LYRICS_PER_IP = 30
 _lyrics_limit = Limiter(limit=LYRICS_PER_IP, window_s=60)
@@ -35,12 +40,28 @@ def _user(request: Request, username: str):
     return r
 
 
-@router.get("/public/users/{username}/avatar")
-async def public_avatar(username: str, request: Request, v: str = ""):
-    """Аватар профиля. С `?v=<отпечаток>` из `avatar_url` картинка кэшируется надолго: сменили аватар — сменился адрес."""
-    found = public_profile.avatar(request.app.state.con, _user(request, username)["id"])
+@router.get("/public/users/{username}/og.png")
+async def public_og(username: str, request: Request, lang: str = "ru"):
+    """Картинка-превью профиля для ссылок (`profile_og.py`): только то, что видит гость."""
+    data = profile_og.inputs(request.app.state.con, _user(request, username), lang)
+    png = profile_og.cached(data)
+    if png is None:
+        async with _og_draw:
+            png = profile_og.cached(data)  # пока ждали — мог нарисовать соседний запрос
+            if png is None:
+                png = await asyncio.to_thread(profile_og.draw, data)
+                profile_og.remember(data, png)
+    return Response(png, media_type="image/png",
+                    headers={"Cache-Control": f"public, max-age={OG_CACHE_S}", "X-Content-Type-Options": "nosniff"})
+
+
+@router.get("/public/users/{username}/{kind}")
+async def public_image(username: str, kind: Literal["avatar", "banner", "background"], request: Request, v: str = ""):
+    """Аватар, баннер или фон профиля. С `?v=<отпечаток>` из `*_url` картинка кэшируется надолго: сменили картинку —
+    сменился адрес."""
+    found = profile_look.image(request.app.state.con, _user(request, username)["id"], kind)
     if found is None:
-        raise ApiError(404, "not_found", "Аватара нет")
+        raise ApiError(404, "not_found", "Картинки нет")
     data, mime, mark = found
     cache = "public, max-age=31536000, immutable" if v == mark else f"public, max-age={AVATAR_CACHE_S}"
     return Response(data, media_type=mime, headers={"Cache-Control": cache, "X-Content-Type-Options": "nosniff"})

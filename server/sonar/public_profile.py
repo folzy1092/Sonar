@@ -5,19 +5,16 @@
 нет) — тоже `null`, но без `private`: сайт прячет блок, а не рисует нули. Сервер ничего не спрашивает у сервисов —
 только то, что устройства уже прислали синком, `POST /plays` и `PUT /player/state`.
 
-Аватар — настройка `profile.avatar` (data URL 256×256, её синкают ПК и iPhone): сайту отдаём адрес картинки
-`/api/public/users/<ник>/avatar?v=<отпечаток>`, саму картинку — `avatar()`.
+Аватар, баннер, фон и стиль ника — `profile_look` (настройки `profile.*`, их синкают ПК и iPhone): сайту отдаём
+адреса картинок `/api/public/users/<ник>/<вид>?v=<отпечаток>` и `look` — шапку профиля как у хозяина.
 """
 from __future__ import annotations
 
-import base64
-import binascii
-import hashlib
 import json
-import re
 import sqlite3
 from collections import defaultdict
 
+from . import profile_look
 from .api.integrations import now_json
 
 SECTIONS = ("now_playing", "stats", "likes", "playlists")
@@ -30,10 +27,7 @@ TOP_ARTISTS = 6
 SHOWCASE_MAX = 6
 DAY_MS = 86400_000
 SITE = "https://try-sonar.ru"
-# Аватар приложения — 256×256, десятки КБ; больше — не аватар, а чья-то попытка раздать файл через профиль.
-AVATAR_MAX = 400 * 1024
 TRACKS_LOOKUP_MAX = 2000
-_AVATAR_RE = re.compile(r"data:image/(webp|jpeg|png);base64,([A-Za-z0-9+/=]+)", re.ASCII)
 
 
 def _settings(con: sqlite3.Connection, user_id: str) -> dict:
@@ -93,58 +87,13 @@ def _rows(con: sqlite3.Connection, user_id: str, kind: str):
             yield r["key"], value
 
 
-def _is_image(kind: str, data: bytes) -> bool:
-    if kind == "png":
-        return data.startswith(b"\x89PNG\r\n\x1a\n")
-    if kind == "jpeg":
-        return data.startswith(b"\xff\xd8\xff")
-    return data[:4] == b"RIFF" and data[8:12] == b"WEBP"
-
-
-_avatar_cache: dict[tuple, tuple[bytes, str, str] | None] = {}
-AVATAR_CACHE_MAX = 300
-
-
 def avatar(con: sqlite3.Connection, user_id: str) -> tuple[bytes, str, str] | None:
-    """Аватар из настройки `profile.avatar`: (байты, тип, отпечаток). Не картинка или слишком большая — нет аватара.
-    Разбор (JSON, base64, sha256) — один раз на версию строки синка (`rev`): списки друзей зовут его на каждого."""
-    r = con.execute("SELECT rev, length(value_json) AS n, substr(value_json, -64) AS tail FROM sync_rows WHERE user_id = ?"
-                    " AND type = 'setting' AND key = 'profile.avatar' AND value_json IS NOT NULL", (user_id,)).fetchone()
-    if r is None:
-        return None
-    key = (user_id, r["rev"], r["n"], r["tail"])
-    if key in _avatar_cache:
-        return _avatar_cache[key]
-    found = _avatar_parse(con, user_id)
-    if len(_avatar_cache) >= AVATAR_CACHE_MAX:
-        _avatar_cache.clear()
-    _avatar_cache[key] = found
-    return found
-
-
-def _avatar_parse(con: sqlite3.Connection, user_id: str) -> tuple[bytes, str, str] | None:
-    r = con.execute("SELECT value_json FROM sync_rows WHERE user_id = ? AND type = 'setting' AND key = 'profile.avatar'"
-                    " AND value_json IS NOT NULL", (user_id,)).fetchone()
-    if r is None:
-        return None
-    try:
-        value = json.loads(r["value_json"])
-    except ValueError:
-        return None
-    m = _AVATAR_RE.fullmatch(value) if isinstance(value, str) and len(value) < AVATAR_MAX * 2 else None
-    if m is None:
-        return None
-    try:
-        data = base64.b64decode(m.group(2), validate=True)
-    except (binascii.Error, ValueError):
-        return None
-    if not data or len(data) > AVATAR_MAX or not _is_image(m.group(1), data):
-        return None
-    return data, f"image/{m.group(1)}", hashlib.sha256(data).hexdigest()[:12]
+    """Аватар из настройки `profile.avatar`: (байты, тип, отпечаток) — разбор и кэш в `profile_look.image`."""
+    return profile_look.image(con, user_id, "avatar")
 
 
 def avatar_url(username: str | None, found: tuple[bytes, str, str] | None) -> str | None:
-    return f"{SITE}/api/public/users/{username}/avatar?v={found[2]}" if found and username else None
+    return profile_look.image_url(username, "avatar", found)
 
 
 def player(con: sqlite3.Connection, user_id: str, now: int) -> tuple[dict | None, dict | None]:
@@ -369,6 +318,7 @@ def build(con: sqlite3.Connection, user: sqlite3.Row, now: int, viewer_id: str |
         "likes": None if "likes" in private else likes(con, uid),
         "playlists": pls, "playlist_count": pl_count,
         "showcase": showcase(settings),
+        "look": profile_look.look(con, uid, user["username"]),
         "friends": friends_block(con, uid, viewer_id) if friends_open else None,
         # общих друзей — только вошедшему, не себе и только если список друзей ему открыт
         "mutual": friends.mutual_count(con, uid, viewer_id) if viewer_id and viewer_id != uid and friends_open else None,
@@ -381,10 +331,9 @@ OG_TEXT = {"ru": "Профиль слушателя в Sonar", "en": "A listener
 
 
 def og(con: sqlite3.Connection, user: sqlite3.Row, lang: str) -> dict:
-    """Open Graph страницы профиля (`shares.inject`): «Имя (@ник)», аватар или карточка сайта — ссылка в Telegram
-    выглядит карточкой. Цифр и треков тут нет: превью не должно показывать больше, чем открыто приватностью."""
+    """Open Graph страницы профиля (`shares.inject`): «Имя (@ник)» и картинка `og.png` (`profile_og.py`) — ссылка в
+    Telegram выглядит карточкой. На картинке только то, что видит гость: часы музыки — при открытой статистике."""
     name, nick = _text(user["display_name"]) or user["username"], user["username"]
-    image = avatar_url(nick, avatar(con, user["id"]))
     return {"title": f"{name} (@{nick})", "description": OG_TEXT.get(lang, OG_TEXT["en"]),
             "url": f"{SITE}{'' if lang == 'ru' else '/' + lang}/@{nick}",
-            "image": image or f"{SITE}/og/{lang}/home.png", "square": bool(image)}
+            "image": f"{SITE}/api/public/users/{nick}/og.png?lang={lang}", "square": False}

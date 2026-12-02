@@ -1,5 +1,8 @@
 // «Вместе» (COMMUNITY Э3): разбор ответов `/api/community/*` и правила таблицы «Слушатели» — без Svelte, с тестами.
-// Порт для iPhone — `ios/Sonar/Core/Community/CommunityCore.swift` (правила менять в обоих местах).
+// Порт для iPhone — `ios/Sonar/Core/Community/CommunityCore.swift` (правила менять в обоих местах); стиль ника
+// слушателя (`user.nick`) iPhone пока не рисует — только ПК и сайт.
+
+import { readNickStyle, type NickStyle } from './profile-look'
 
 export type Period = 'week' | 'month' | 'all'
 export type Scope = 'friends' | 'all'
@@ -13,6 +16,8 @@ export interface ListenerUser {
   display_name: string
   avatar_url: string | null
   deep: boolean
+  /** Стиль ника хозяина (`profile.*`); null — обычный ник. */
+  nick: NickStyle | null
 }
 export interface ListenerRow {
   pos: number
@@ -46,7 +51,7 @@ function user(v: unknown): ListenerUser | null {
   const u = v as Record<string, unknown>
   const username = str(u.username)
   if (!username) return null
-  return { username, display_name: str(u.display_name) || username, avatar_url: str(u.avatar_url) || null, deep: u.deep === true }
+  return { username, display_name: str(u.display_name) || username, avatar_url: str(u.avatar_url) || null, deep: u.deep === true, nick: readNickStyle(u.nick) }
 }
 
 /** Ответ `GET /community/listeners` → строки; мусорные строки отбрасываются, места — как прислал сервер. */

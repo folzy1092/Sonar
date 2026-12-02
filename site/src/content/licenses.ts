@@ -67,6 +67,7 @@ export const LICENSE_GROUPS: readonly LicenseGroup[] = [
     items: [
       { name: 'Golos Text', license: OFL, url: 'https://github.com/googlefonts/golos-text', note: 'основной шрифт сайта и приложения' },
       { name: 'Unbounded', license: OFL, url: 'https://github.com/googlefonts/unbounded', note: 'заголовки' },
+      { name: 'Fira Sans', license: OFL, url: 'https://github.com/mozilla/Fira', note: 'картинка-превью профиля' },
       { name: 'Inter, Manrope, Onest, Geologica, Montserrat…', license: OFL, url: 'https://fontsource.org', note: 'и другие шрифты стилей' },
       { name: 'Roboto Mono', license: 'Apache-2.0', url: 'https://github.com/googlefonts/RobotoMono' },
       { name: 'Ubuntu, Ubuntu Mono', license: 'Ubuntu Font Licence 1.0', url: 'https://ubuntu.com/legal/font-licence' },

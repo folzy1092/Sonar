@@ -340,6 +340,7 @@ const es: Dict = {
   "Шрифты": "Fuentes",
   "основной шрифт сайта и приложения": "fuente principal del sitio y de la app",
   "заголовки": "títulos",
+  "картинка-превью профиля": "imagen de vista previa del perfil",
   "и другие шрифты стилей": "y otras fuentes de los estilos",
   "упаковка шрифтов": "empaquetado de fuentes",
   "Этот сайт": "Este sitio web",

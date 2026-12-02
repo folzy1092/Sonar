@@ -90,6 +90,69 @@
 }
 .pf-name[data-len='mid'] { font-size: clamp(26px, 4.6vw, 48px); }
 .pf-name[data-len='long'] { font-size: clamp(22px, 3.4vw, 36px); line-height: 1.12; }
+/* ник как в приложении (`look`) — эффекты один в один с ПК `components/profile/Nick.svelte`, **менять в обоих**.
+   --nick — цвет профиля или оттенок страницы; второй цвет есть только у переливающегося. */
+.pf-name--fx { --nick: var(--nick-1, var(--pf-tint)); }
+.pf-name--color { color: var(--nick-1); }
+.pf-name--fx-shimmer {
+  color: transparent;
+  background: linear-gradient(100deg, var(--nick) 20%, #fff 40%, var(--nick) 60%, var(--nick-2, color-mix(in srgb, var(--nick) 50%, #ff7ad9)) 80%, var(--nick) 100%) 0 0 / 250% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  animation: pf-shimmer 3.2s linear infinite;
+}
+@keyframes pf-shimmer { to { background-position: -250% 0; } }
+.pf-name--fx-neon {
+  color: color-mix(in srgb, var(--nick) 35%, #fff);
+  text-shadow: 0 0 4px var(--nick), 0 0 12px var(--nick), 0 0 24px color-mix(in srgb, var(--nick) 70%, transparent);
+}
+.pf-name--fx-cartoon {
+  color: var(--nick);
+  -webkit-text-stroke: 0.08em #111;
+  paint-order: stroke fill;
+  text-shadow: 0.07em 0.08em 0 #111;
+}
+.pf-name--fx-highlight {
+  justify-self: start;
+  padding: 0 0.18em;
+  border-radius: 0.2em;
+  color: var(--text-1);
+  background: linear-gradient(transparent 52%, color-mix(in srgb, var(--nick) 55%, transparent) 52%, color-mix(in srgb, var(--nick) 55%, transparent) 92%, transparent 92%);
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+.pf-name--fx-3d {
+  color: var(--nick);
+  text-shadow:
+    1px 1px 0 color-mix(in srgb, var(--nick) 70%, #000),
+    2px 2px 0 color-mix(in srgb, var(--nick) 60%, #000),
+    3px 3px 0 color-mix(in srgb, var(--nick) 50%, #000),
+    4px 4px 6px rgba(0, 0, 0, 0.45);
+}
+.pf-name--fx-retro {
+  color: transparent;
+  background: linear-gradient(180deg, #ffe66d 0%, #ff8a3d 45%, #ff3d7f 55%, var(--nick) 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  filter: drop-shadow(2px 2px 0 color-mix(in srgb, var(--nick) 45%, #000));
+}
+@media (prefers-reduced-motion: reduce) { .pf-name--fx-shimmer { animation: none; } }
+.pf-status { color: var(--text-1); font-size: clamp(14px, 1.6vw, 16px); }
+.pf-bio { max-width: 60ch; color: var(--text-2); font-size: 14px; line-height: 1.5; white-space: pre-line; overflow-wrap: anywhere; }
+.pf-links { display: flex; flex-wrap: wrap; gap: 8px; }
+.pf-link {
+  display: inline-flex;
+  align-items: center;
+  height: 28px;
+  padding: 0 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-pill);
+  color: var(--text-1);
+  font-size: 13px;
+  text-decoration: none;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+.pf-link:hover { background: color-mix(in srgb, var(--pf-tint) 14%, transparent); border-color: color-mix(in srgb, var(--pf-tint) 45%, transparent); }
 .pf-handle {
   display: flex;
   flex-wrap: wrap;
@@ -440,6 +503,7 @@ a.pf-track__row:active { background: var(--press); }
   .pf-artist__bar::after { animation: none; }
   .pf-eq__bar { animation-name: pf-fade-eq; }
   .pf-live__fill { transition: none; }
+  .pf-name--fx-shimmer { animation: none; }
   @keyframes pf-fade { from { opacity: 0; } }
   @keyframes pf-fade-eq { from { opacity: 0.4; } }
 }

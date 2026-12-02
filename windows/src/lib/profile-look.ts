@@ -197,8 +197,74 @@ export function readShowcase(v: unknown): ShowcaseItem[] {
 /** То же для ссылок. */
 export function readLinks(v: unknown): ProfileLink[] {
   if (!Array.isArray(v)) return []
+  const seen = new Set<string>()
   return v
     .map((l) => (l && typeof l === 'object' && typeof l.url === 'string' ? parseLink(l.url) : null))
-    .filter((l): l is ProfileLink => l !== null)
+    .filter((l): l is ProfileLink => l !== null && !seen.has(l.url) && !!seen.add(l.url))
     .slice(0, LINKS_MAX)
+}
+
+/** Картинка профиля с сервера — только https: чужой адрес другой схемы в `<img>` не ставим. */
+const httpsUrl = (v: unknown): string => (typeof v === 'string' && /^https:\/\//.test(v) ? v : '')
+
+// ── Вид профиля с сервера ────────────────────────────────────────────────────
+
+/** Шапка чужого профиля — то, что рисует `ProfileCard` (поля — его пропсы). */
+export interface ProfileLook {
+  banner: string
+  background: string
+  color: string | null
+  status: string
+  bio: string
+  links: readonly ProfileLink[]
+  layout: ProfileLayout
+  nickFont: string
+  nickEffect: NickEffect
+  nickColor2: string | null
+  showcase: readonly ShowcaseItem[]
+}
+
+/** Стиль ника в списках «Вместе» (`user.nick` у `/community/listeners`). */
+export interface NickStyle {
+  font: string
+  effect: NickEffect
+  color: string | null
+  color2: string | null
+}
+
+const str = (v: unknown) => (typeof v === 'string' ? v : '')
+const pick = <T extends string>(v: unknown, ids: readonly { id: T }[], fallback: T): T =>
+  ids.find((x) => x.id === v)?.id ?? fallback
+
+/** `{color?, nick_font?, nick_effect?, nick_color2?}` с сервера → стиль ника; чужие значения — по умолчанию. */
+export function readNickStyle(v: unknown): NickStyle | null {
+  if (!v || typeof v !== 'object') return null
+  const o = v as Record<string, unknown>
+  return {
+    font: pick(o.nick_font, NICK_FONTS, 'default'),
+    effect: pick(o.nick_effect, NICK_EFFECTS, 'none'),
+    color: colorHex(str(o.color)),
+    color2: colorHex(str(o.nick_color2)),
+  }
+}
+
+/** `look` и `showcase` из `GET /public/users/{ник}` → шапка профиля. Нет `look` (старый сервер) — null:
+ *  страница рисует прежнюю простую шапку. Ссылки перепроверяются тем же `parseLink`, что и свои. */
+export function lookFromServer(look: unknown, showcase: unknown): ProfileLook | null {
+  if (!look || typeof look !== 'object') return null
+  const o = look as Record<string, unknown>
+  const nick = readNickStyle(o)!
+  return {
+    banner: httpsUrl(o.banner_url),
+    background: httpsUrl(o.background_url),
+    color: nick.color,
+    status: str(o.status),
+    bio: str(o.bio),
+    links: readLinks(o.links),
+    layout: pick(o.layout, PROFILE_LAYOUTS, 'avatar'),
+    nickFont: nick.font,
+    nickEffect: nick.effect,
+    nickColor2: nick.color2,
+    showcase: readShowcase(showcase),
+  }
 }
