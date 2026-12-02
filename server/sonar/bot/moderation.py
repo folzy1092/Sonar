@@ -21,7 +21,7 @@ from aiogram import F, Router
 from aiogram.filters import Command, CommandObject
 from aiogram.types import CallbackQuery, Message
 
-from .. import bans, staff
+from .. import bans, payments, staff, subs
 from . import screens as S
 from .emoji import e, h
 from .ui import Btn, Screen, quote
@@ -40,7 +40,8 @@ HELP = (f"{e('info')} <b>Блокировки</b>\n" + quote(
     "<code>/unban кто</code>\n"
     "<code>/rban кто [срок] [причина]</code> — закрыть баги и идеи (спам в поддержку)\n"
     "<code>/runban кто</code>\n"
-    "<code>/banned</code> — списки\n\n"
+    "<code>/banned</code> — списки\n"
+    "<code>/zerobal кто</code> — обнулить внутренний баланс (накрутка рефералки)\n\n"
     "кто: логин, <code>@username</code>, <code>#номер</code> или Telegram ID. "
     "Срок: <code>30м</code> <code>2ч</code> <code>3д</code> <code>1н</code> <code>навсегда</code>; не указан — навсегда."))
 
@@ -104,6 +105,9 @@ def card(ctx, row: sqlite3.Row | None, tg_id: int | None) -> Screen:
         likes = con.execute("SELECT COUNT(*) FROM sync_rows WHERE user_id = ? AND type = 'like' AND value_json IS NOT NULL",
                             (row["id"],)).fetchone()[0]
         lines.append(f"Любимых на сервере: {likes}")
+        deep = subs.effective(con, row["id"])
+        lines.append(f"Deep: {subs.PLANS[deep.plan][0] + (' (место)' if deep.via == 'seat' else '') if deep else 'нет'}"
+                     f" · баланс {payments.balance(con, row['id'])} ₽")
         ban = bans.of_user(con, row["id"])
         lines.append(f"{e('cancel')} <b>Заблокирован {h(S._when(ban.until))}</b>" + (f" — {h(ban.reason)}" if ban.reason else "")
                      if ban else f"{e('ok')} Аккаунт не заблокирован")
@@ -232,6 +236,18 @@ async def cmd_runban(msg: Message, command: CommandObject, ctx):
     except bans.ModerationError:
         return await ctx.shower.send(msg.chat.id, _nope("Обращения у него и так открыты."))
     await ctx.shower.send(msg.chat.id, _done(ctx, "Обращения снова открыты", row, tg_id))
+
+
+@router.message(Command("zerobal"))
+async def cmd_zerobal(msg: Message, command: CommandObject, ctx):
+    """Юр-текст: накрутка рефералки обнуляет баланс."""
+    if not _owner(ctx, msg):
+        return
+    row, tg_id = _find(ctx.accounts.con, (command.args or "").split()[0] if command.args else "")
+    if row is None:
+        return await ctx.shower.send(msg.chat.id, Screen(html=HELP) if not command.args else _nope("Аккаунт не найден."))
+    taken = payments.reset_balance(ctx.accounts.con, row["id"])
+    await ctx.shower.send(msg.chat.id, _done(ctx, f"Баланс обнулён: списано {taken} ₽", row, tg_id))
 
 
 @router.message(Command("banned"))

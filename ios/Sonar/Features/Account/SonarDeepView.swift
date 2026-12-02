@@ -13,7 +13,7 @@ struct SonarDeepView: View {
     private var period: SonarDeep.Period { SonarDeep.periods.first { $0.id == periodID } ?? SonarDeep.periods[0] }
     /// Статус аккаунта — только через `subscriptionOf` (пока — по нику, с платёжкой — `GET /me`).
     private var subscription: SonarDeep.Subscription {
-        SonarDeep.subscriptionOf(username: settings.string(LookKey.profileUsername))
+        SonarDeep.mine()
     }
 
     var body: some View {

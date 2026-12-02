@@ -5,7 +5,7 @@
   import { t } from '../lib/i18n.svelte'
   import { pop } from '../lib/motion'
   import { settings } from '../lib/settings.svelte'
-  import { subscriptionOf } from '../lib/subscription'
+  import { mySubscription } from '../lib/my-subscription.svelte'
   import type { Track } from '../lib/api'
   import BlendRate from './BlendRate.svelte'
   import { blendAnalysis } from './blend/analyze.svelte'
@@ -13,7 +13,7 @@
   import { KIND_TEXT } from './blend/view'
   import { player } from './player.svelte'
 
-  const dev = $derived(subscriptionOf({ username: settings.get('profile.username') }).tier === 'dev')
+  const dev = $derived(mySubscription().tier === 'dev')
   const shown = $derived(dev && settings.get('audio.blend_debug') && player.blendOn)
 
   const blend = $derived(player.blend)

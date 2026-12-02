@@ -13,8 +13,12 @@
   import { t } from '../lib/i18n.svelte'
   import { PITCH_MAX, PITCH_MIN, SPEED_MAX, SPEED_MIN, SPEED_PRESETS, tempo } from './tempo.svelte'
   import { SPACE_PRESETS } from './space'
+  import { mySubscription } from '../lib/my-subscription.svelte'
+  import { DEEP_SPACE_FROM, deepLocked } from '../lib/subscription'
 
   let open = $state(false)
+  /** Оплата включена, а Sonar Deep нет: реверб и пространство с 3D закрыты (docs/DEEP.md). */
+  const locked = $derived(deepLocked(mySubscription()))
   let root: HTMLDivElement | undefined = $state()
   /** Вверх не помещается (страница плеера — кнопка высоко) — открываемся вниз. */
   let down = $state(false)
@@ -110,10 +114,16 @@
         />
         <Switch title={t('Связать скорость с питчем')} hint={t('Режим винила / кассеты: скорость меняет высоту звука')} on={tempo.linked} onchange={(v) => tempo.setLinked(v)} />
         <Switch title={t('Сохранять для след. треков')} hint={t('Иначе новый трек играет в x1.0')} on={tempo.keep} onchange={(v) => tempo.setKeep(v)} />
-        <Switch title={t('Реверберация ✦')} hint={t('Атмосферное пространство и объёмная глубина')} on={tempo.reverbOn} onchange={(v) => tempo.setReverbOn(v)} />
+        <Switch
+          title={t('Реверберация ✦')}
+          hint={locked ? t('Только с Sonar Deep') : t('Атмосферное пространство и объёмная глубина')}
+          on={tempo.reverbOn && !locked}
+          disabled={locked}
+          onchange={(v) => tempo.setReverbOn(v)}
+        />
       </div>
 
-      {#if tempo.reverbOn}
+      {#if tempo.reverbOn && !locked}
         <div class="rev" transition:slide={{ duration: 260 }}>
           {@render drum(t('Реверберация'), Math.round(tempo.reverb * 100), 0, 100, 1, `${Math.round(tempo.reverb * 100)}%`, (v) => tempo.setReverb(v / 100), 35, 10)}
         </div>
@@ -124,7 +134,7 @@
           title={t('Пространство ✦')}
           hint={t('Звук плавно кружит вокруг головы. Чем больше D — тем шире, глубже и живее движение. Лучше в наушниках')}
           on={tempo.space > 0}
-          onchange={(v) => tempo.setSpaceOn(v)}
+          onchange={(v) => tempo.setSpaceOn(v, locked ? DEEP_SPACE_FROM - 1 : Infinity)}
         />
       </div>
 
@@ -132,7 +142,13 @@
         <div class="rev" transition:slide={{ duration: 260 }}>
           <div class="presets space" use:indicator={{ key: tempo.space, kind: 'pill' }} role="radiogroup" aria-label={t('Пространство')}>
             {#each SPACE_PRESETS as d (d)}
-              <button class:on={tempo.space === d} role="radio" aria-checked={tempo.space === d} onclick={() => tempo.setSpace(d)}>{d}D</button>
+              <button
+                class:on={tempo.space === d}
+                role="radio"
+                aria-checked={tempo.space === d}
+                disabled={locked && d >= DEEP_SPACE_FROM}
+                title={locked && d >= DEEP_SPACE_FROM ? t('Только с Sonar Deep') : ''}
+                onclick={() => tempo.setSpace(d)}>{d}D</button>
             {/each}
           </div>
         </div>

@@ -641,7 +641,7 @@ CREATE TABLE subscriptions (                    -- Sonar Deep: одна стро
   user_id       TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   plan          TEXT NOT NULL,                  -- ping | echo | pod | fleet (server/sonar/subs.py, зеркало lib/subscription.ts)
   kind          TEXT NOT NULL,                  -- new — первая у человека, renew — была раньше
-  source        TEXT NOT NULL,                  -- manual (админка) | pay (платёжка, потом)
+  source        TEXT NOT NULL,                  -- manual (админка) | platega (оплата на сайте) | balance (с баланса)
   started_at    INTEGER NOT NULL,               -- продление встаёт в конец текущего периода
   ends_at       INTEGER NOT NULL,
   amount        INTEGER NOT NULL DEFAULT 0,     -- ₽ целыми; 0 — подарок, в выручку не идёт
@@ -652,6 +652,51 @@ CREATE TABLE subscriptions (                    -- Sonar Deep: одна стро
 CREATE INDEX subscriptions_user ON subscriptions(user_id, ends_at);
 CREATE INDEX subscriptions_created ON subscriptions(created_at);
 CREATE INDEX subscriptions_ends ON subscriptions(ends_at);
+
+-- Оплата Sonar Deep (2026-12-02, server/sonar/payments.py, API.md §4а)
+CREATE TABLE sub_seats (                        -- места в подписке: Echo — 1, Pod — 2, Fleet — 3; у человека одно
+  member_id     TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  owner_id      TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  added_at      INTEGER NOT NULL                -- после понижения тарифа действуют первые по этому времени
+);
+CREATE INDEX sub_seats_owner ON sub_seats(owner_id, added_at);
+
+CREATE TABLE payments (                         -- заказ до формы Platega, статус — из вебхука
+  id            TEXT PRIMARY KEY,               -- p_<base64url>, у Platega — payload; секрет для GET /pay/orders/{id}
+  user_id       TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  plan          TEXT NOT NULL,
+  months        INTEGER NOT NULL,               -- 1 | 3 | 6 | 12
+  amount        INTEGER NOT NULL,               -- ₽, считает сервер
+  currency      TEXT NOT NULL DEFAULT 'RUB',
+  method        INTEGER,                        -- код способа Platega; NULL — выбор на форме
+  provider_id   TEXT UNIQUE,                    -- transactionId Platega
+  status        TEXT NOT NULL,                  -- created · pending · paid · canceled · failed · refunded · chargeback · disputed
+  sub_id        INTEGER,                        -- строка subscriptions после оплаты
+  created_at    INTEGER NOT NULL,
+  updated_at    INTEGER NOT NULL,
+  checked_at    INTEGER,                        -- последний запрос статуса у Platega
+  paid_at       INTEGER
+);
+CREATE INDEX payments_user ON payments(user_id, created_at);
+CREATE INDEX payments_status ON payments(status, created_at);
+
+CREATE TABLE balance_ledger (                   -- внутренний баланс: сумма строк, ₽; не выводится
+  id            INTEGER PRIMARY KEY,
+  user_id       TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  delta         INTEGER NOT NULL,
+  reason        TEXT NOT NULL,                  -- referral (20 % оплаты приглашённого) · referral_back · spend · reset
+  payment_id    TEXT,
+  from_user     TEXT,
+  created_at    INTEGER NOT NULL
+);
+CREATE INDEX balance_user ON balance_ledger(user_id, created_at);
+CREATE UNIQUE INDEX balance_once ON balance_ledger(payment_id, reason) WHERE payment_id IS NOT NULL;
+
+CREATE TABLE deep_chat (                        -- кому бот выдал ссылку в группу подписчиков (SONAR_DEEP_CHAT_ID)
+  user_id       TEXT PRIMARY KEY,               -- без каскада: удалённого всё равно выгнать
+  tg_id         INTEGER NOT NULL,
+  invited_at    INTEGER NOT NULL
+);
 
 CREATE TABLE admins (                           -- свой вход админки, не аккаунт Sonar
   id            INTEGER PRIMARY KEY,

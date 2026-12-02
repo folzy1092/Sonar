@@ -8,6 +8,7 @@ import { offline } from './offline.svelte'
 import { listen } from '@tauri-apps/api/event'
 import { parseBan, sessionEnded, type Ban } from './account-ban'
 import { t } from './i18n.svelte'
+import { expiryDelay, type ServerSubscription } from './subscription'
 
 export interface AccountUser {
   id: string
@@ -19,6 +20,8 @@ export interface AccountUser {
   created_at: number
   telegram: { id: number; username: string | null } | null
   has_password: boolean
+  /** Sonar Deep: своя подписка или место в чужой; `limits` — сервер включил оплату и пределы. */
+  subscription?: ServerSubscription | null
 }
 
 export interface AccountDevice {
@@ -139,6 +142,16 @@ class Account {
   private dropLocal() {
     this.signedIn = false
     this.user = null
+    this.watchExpiry(null)
+  }
+
+  private expiryTimer: ReturnType<typeof setTimeout> | null = null
+  /** Срок Deep кончился, пока Sonar открыт, — перечитать подписку, чтобы замки и значок обновились сами. */
+  private watchExpiry(user: AccountUser | null) {
+    if (this.expiryTimer) clearTimeout(this.expiryTimer)
+    this.expiryTimer = null
+    const wait = expiryDelay(user?.subscription?.until, Date.now())
+    if (wait !== null) this.expiryTimer = setTimeout(() => void this.refresh(), wait)
   }
 
   private apply(user: AccountUser) {
@@ -146,6 +159,7 @@ class Account {
     this.banned = null
     this.user = user
     this.signedIn = true
+    this.watchExpiry(user)
     // только что вошли — сразу синк с сервером (лайки, плейлисты, настройки с других устройств)
     if (fresh) void call('account_sync').catch(() => {})
     // Профиль на ПК — из аккаунта: имя и @username те же, что видят друзья и сайт.

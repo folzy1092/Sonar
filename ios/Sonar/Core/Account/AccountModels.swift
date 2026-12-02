@@ -19,9 +19,11 @@ struct AccountUser: Codable, Equatable, Sendable {
     var createdAt: Int64?
     var telegram: Telegram?
     var hasPassword: Bool
+    /// Sonar Deep с сервера (своя или место в чужой) и включены ли пределы — `SonarDeep.subscriptionOf`.
+    var subscription: SonarDeep.ServerSubscription?
 
     enum CodingKeys: String, CodingKey {
-        case id, login, username, number, telegram
+        case id, login, username, number, telegram, subscription
         case displayName = "display_name"
         case avatarURL = "avatar_url"
         case createdAt = "created_at"
@@ -52,6 +54,7 @@ struct AccountUser: Codable, Equatable, Sendable {
         createdAt = try c.decodeIfPresent(Int64.self, forKey: .createdAt)
         telegram = try c.decodeIfPresent(Telegram.self, forKey: .telegram)
         hasPassword = try c.decodeIfPresent(Bool.self, forKey: .hasPassword) ?? true
+        subscription = try? c.decodeIfPresent(SonarDeep.ServerSubscription.self, forKey: .subscription)
     }
 }
 

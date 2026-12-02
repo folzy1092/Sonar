@@ -33,7 +33,12 @@ struct RootView: View {
                 if !on { Task { await account.checkServer() } }
             }
             .onChange(of: scenePhase) { _, phase in
-                if phase == .active, !offline.isOn { Task { await account.checkServer() } }
+                guard phase == .active, !offline.isOn else { return }
+                Task {
+                    await account.checkServer()
+                    // вернулся с сайта после оплаты или срок Deep кончился — подписка и замки с сервера
+                    if account.signedIn, account.reachable { try? await account.refreshMe() }
+                }
             }
     }
 

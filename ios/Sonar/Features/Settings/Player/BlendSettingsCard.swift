@@ -13,7 +13,7 @@ struct BlendSettingsCard: View {
     @State private var picker: Pick?
 
     private var isDev: Bool {
-        SonarDeep.subscriptionOf(username: settings.string(LookKey.profileUsername)).tier == .dev
+        SonarDeep.mine().tier == .dev
     }
 
     var body: some View {

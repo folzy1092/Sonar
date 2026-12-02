@@ -1,0 +1,33 @@
+// Польский словарь (deep-pay): своя Sonar Deep, места и баланс (`DeepStatus.svelte`), замки Deep в плеере и пульте.
+// Ключ — русская строка интерфейса (lib/i18n.svelte.ts).
+export default {
+  "Место отдано @{u}": "Miejsce oddane @{u}",
+  "Место освобождено": "Miejsce zwolnione",
+  "Ты ушёл с места": "Opuściłeś miejsce",
+  "Оплачено с баланса": "Opłacono z salda",
+  "Место в подписке @{u}": "Miejsce w subskrypcji @{u}",
+  "до {date}": "do {date}",
+  "продлишь раньше — дни прибавятся": "przedłużysz wcześniej — dni się dodadzą",
+  "Уйти с места": "Opuść miejsce",
+  "Места: занято {n} из {total}": "Miejsca: zajęte {n} z {total}",
+  "не действует — мест в тарифе меньше": "nieaktywne — taryfa ma mniej miejsc",
+  "Забрать место у @{u}": "Odbierz miejsce @{u}",
+  "Кому отдать место": "Komu oddać miejsce",
+  "Отдать место": "Oddaj miejsce",
+  "Баланс: {sum}": "Saldo: {sum}",
+  "Копится с приглашений, тратится только на Sonar Deep, вывести нельзя.": "Rośnie z zaproszeń, wydasz je tylko na Sonar Deep, nie da się go wypłacić.",
+  "На балансе не хватает на выбранный тариф": "Saldo nie wystarcza na wybraną taryfę",
+  "Оплатить с баланса": "Zapłać z salda",
+  "Без Sonar Deep — до {n} телефонов. Отвяжи один или оформи подписку": "Bez Sonar Deep — do {n} telefonów. Odłącz jeden albo wykup subskrypcję",
+  "Только с Sonar Deep": "Tylko z Sonar Deep",
+  // ошибки сервера (api/pay.py), показываются через errorText
+  "Места раздаёт тот, у кого своя подписка Echo, Pod или Fleet": "Miejsca rozdaje ten, kto ma własną subskrypcję Echo, Pod lub Fleet",
+  "Себе место не нужно — подписка и так твоя": "Nie potrzebujesz miejsca — subskrypcja i tak jest twoja",
+  "У этого человека уже есть твоё место": "Ta osoba ma już twoje miejsce",
+  "У этого человека уже есть место в чужой подписке": "Ta osoba ma już miejsce w cudzej subskrypcji",
+  "Свободных мест нет — освободи одно или возьми тариф больше": "Brak wolnych miejsc — zwolnij jedno albo wybierz większy plan",
+  "Такого @username в Sonar нет": "Nie ma takiego @username w Sonar",
+  "Такого места нет": "Nie ma takiego miejsca",
+  "Нет такого тарифа или срока": "Nie ma takiego planu ani okresu",
+  "На балансе не хватает": "Za mało środków na saldzie",
+}

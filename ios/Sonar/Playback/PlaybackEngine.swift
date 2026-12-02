@@ -203,6 +203,7 @@ final class PlaybackEngine {
         waveMode = WaveMode.stored(SettingsStore.shared.string("wave.mode"))
         restore()
         observeSettings()
+        observeSubscription()
         BlendAnalysisHub.shared.trackOf = { [weak self] ref in
             self?.tracks.first { $0.ref == ref } ?? BlendPartyStore.shared.track(ref) ?? BlendSetStore.shared.track(ref)
         }
@@ -461,7 +462,11 @@ final class PlaybackEngine {
     }
 
     /// Переключатель «Пространство»: включили — последнее выбранное D (сначала 8D).
-    func setSpaceOn(_ on: Bool) { setSpace(on ? spaceLast : 0) }
+    /// Включили — последнее D; без Sonar Deep не выше 2D, иначе включилось бы закрытое 8D и не звучало (как ПК `cap`).
+    func setSpaceOn(_ on: Bool) {
+        let cap = SonarDeep.locked(SonarDeep.mine()) ? SonarDeep.deepSpaceFrom - 1 : Int.max
+        setSpace(on ? min(spaceLast, cap) : 0)
+    }
 
     /// Всё как было: 1×, без сдвига тона, реверба и пространства.
     func resetTempo() {
@@ -531,7 +536,15 @@ final class PlaybackEngine {
     }
 
     /// Плашка «Свой звук · …» у названия: что отличается у играющего трека; без своего звука — nil.
-    var ownSoundParts: [String]? { hasTrackSound ? currentSound.ownParts : nil }
+    /// Только то, что правда звучит: без Sonar Deep 8D и реверб закрыты (как ПК `OwnSoundChip.svelte`).
+    var ownSoundParts: [String]? {
+        guard hasTrackSound else { return nil }
+        let sub = SonarDeep.mine()
+        var heard = currentSound
+        heard.space = SonarDeep.gatedSpace(heard.space, sub)
+        heard.reverb = SonarDeep.gatedReverb(heard.reverb, sub)
+        return heard.ownParts
+    }
 
     /// Звук, который сейчас звучит, — для записи в трек.
     private var currentSound: TrackSound {
@@ -553,8 +566,11 @@ final class PlaybackEngine {
     /// Тон и реверб — в обработку звука; связанный тон — алгоритм AVPlayer у всех элементов обеих дек.
     private func applyTempo() {
         if space > 0 { spaceLast = space }
+        // Sonar Deep (docs/DEEP.md): пространство с 3D и реверб — с подпиской, когда сервер включил оплату
+        let sub = SonarDeep.mine()
+        let heard = SonarDeep.gatedSpace(space, sub)
         AudioTap.params.updateEffects(pitchRatio: pitchLinked ? 1 : TrackSound.pitchRatio(pitch),
-                                      reverb: SpaceParams.reverb(reverb, space: space), space: space)
+                                      reverb: SpaceParams.reverb(SonarDeep.gatedReverb(reverb, sub), space: heard), space: heard)
         guard !blendHold else { return }
         let algorithm = pitchAlgorithm
         for deck in decks {
@@ -1321,6 +1337,19 @@ final class PlaybackEngine {
     }
 
     // MARK: - Настройки, громкость переходов, снимок
+
+    /// Подписка сменилась (`/me`, вход, выход) — пространство и реверб пересчитать по замкам Deep (как ПК:
+    /// `mySubscription()` в эффекте `applySpeed`).
+    private func observeSubscription() {
+        withObservationTracking {
+            _ = SonarDeep.mine()
+        } onChange: { [weak self] in
+            Task { @MainActor in
+                self?.applyTempo()
+                self?.observeSubscription()
+            }
+        }
+    }
 
     /// Следить за настройками: любая правка (экран, синк) — применить сразу.
     private func observeSettings() {

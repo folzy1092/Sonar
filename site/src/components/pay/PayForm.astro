@@ -1,6 +1,7 @@
 ---
 // /pay (SITE.md §4): тариф, срок, аккаунт, способ оплаты и сводка. Приложение открывает
-// `/pay?plan=&period=&u=` — скрипт сразу ставит этот выбор. Платёжки пока нет: кнопка неактивна.
+// `/pay?plan=&period=&u=` — скрипт сразу ставит этот выбор. Оплата — Platega через сервер (`lib/pay-live.ts`): пока
+// сервер не включил её (`GET /api/config` → `payments.enabled`), видна плашка «Скоро» и кнопка неактивна.
 import { href, useT, type Lang } from '../../i18n'
 import {
   DEFAULT_PERIOD,
@@ -15,6 +16,7 @@ import {
   rub,
   savedPercent,
 } from '../../lib/plans'
+import { METHOD_KEYS, type MethodKey } from '../../lib/pay-live'
 import Icon from '../Icon.astro'
 
 interface Props {
@@ -34,6 +36,18 @@ const seatsNote = (seats: number): string => {
 }
 const monthsLabel = (months: number) => tn(months, '{n} месяц|{n} месяца|{n} месяцев')
 
+/** Способы Platega: что из них открыто магазину, сервер скажет в `/api/config`; «На форме» — выбор у Platega. */
+const METHODS: Record<MethodKey | 'any', { icon: string; name: string }> = {
+  any: { icon: 'mc:card-pay-line', name: t('Выбрать на странице оплаты') },
+  sbp: { icon: 'mc:qrcode-line', name: t('СБП') },
+  card: { icon: 'mc:bank-card-line', name: t('Карта российского банка') },
+  intl_card: { icon: 'mc:world-2-line', name: t('Зарубежная карта') },
+  sberpay: { icon: 'mc:wallet-line', name: 'SberPay' },
+  erip: { icon: 'mc:bank-line', name: t('ЕРИП') },
+  crypto: { icon: 'mc:coin-line', name: t('Криптовалюта') },
+}
+const METHOD_ORDER = ['any', ...METHOD_KEYS] as const
+
 const plan = findPlan(DEFAULT_PLAN)
 const period = findPeriod(DEFAULT_PERIOD)
 
@@ -46,6 +60,28 @@ const strings = {
   payTo: t('Подписка придёт на аккаунт {u}'),
   noUser: t('Укажи аккаунт — на него придёт подписка'),
   perMonth: t('{price} в месяц'),
+  methods: Object.fromEntries(METHOD_ORDER.map((k) => [k, METHODS[k].name])),
+  go: t('Перейти к оплате'),
+  going: t('Открываем оплату…'),
+  needUser: t('Сначала укажи аккаунт'),
+  needAgree: t('Отметь согласие выше'),
+  errors: {
+    user_not_found: t('Такого @username в Sonar нет — проверь в профиле приложения'),
+    too_many_orders: t('Слишком много неоплаченных заказов — попробуй через час'),
+    payments_off: t('Оплата сейчас выключена — попробуй позже'),
+    generic: t('Не получилось открыть оплату — попробуй ещё раз через минуту'),
+  },
+  result: {
+    paid: t('Готово: Sonar Deep у @{u} до {date}. Перезапусти Sonar, если он открыт.'),
+    paidNoDate: t('Готово: Sonar Deep у @{u}.'),
+    pending: t('Ждём подтверждения оплаты — обычно это пара секунд.'),
+    slow: t('Платёж ещё проверяется. Подписка включится сама, страницу можно закрыть.'),
+    failed: t('Оплата не прошла. Деньги не списаны — можно попробовать снова.'),
+    returned: t('Платёж по этому заказу возвращён — Sonar Deep по нему отключён.'),
+    support: t('Платёж пришёл, но его нужно проверить вручную. Напиши в бота @SonarMusicApp → «Баг / Идея» и укажи заказ {order}.'),
+    unknown: t('Не удалось проверить заказ. Если деньги списались, напиши в бота @SonarMusicApp → «Баг / Идея» и укажи заказ {order}.'),
+  },
+  locale: lang,
 }
 ---
 
@@ -131,9 +167,23 @@ const strings = {
       </p>
     </div>
 
+    <p class="pay__result" data-pay-result role="status" aria-live="polite" hidden></p>
+
     <fieldset class="pay__group">
       <legend class="pay__legend">{t('Способ оплаты')}</legend>
-      <div class="method">
+      <div class="methods" data-pay-methods hidden>
+        {
+          METHOD_ORDER.map((k) => (
+            <label class="mopt" data-method={k} hidden>
+              <input class="sr-only" type="radio" name="method" value={k} />
+              <span class="mopt__icon"><Icon name={METHODS[k].icon} /></span>
+              <span class="mopt__name">{METHODS[k].name}</span>
+              <span class="mopt__check" aria-hidden="true"><Icon name="mc:check-line" size={14} /></span>
+            </label>
+          ))
+        }
+      </div>
+      <div class="method" data-pay-soon>
         <span class="method__icon"><Icon name="mc:bank-card-line" /></span>
         <span>
           <span class="method__name">{t('Скоро')}</span>
@@ -143,10 +193,15 @@ const strings = {
     </fieldset>
 
     <div class="pay__submit">
-      <button class="btn btn--primary pay__btn" type="button" disabled aria-describedby="pay-terms">
+      <label class="agree" data-pay-agree hidden>
+        <input type="checkbox" data-agree />
+        <span>{t('Согласен, что Sonar Deep включится сразу после оплаты, и поэтому право отказаться от неё в течение 14 дней пропадает.')}</span>
+      </label>
+      <button class="btn btn--primary pay__btn" type="button" disabled aria-describedby="pay-terms" data-pay-btn>
         <Icon name="mc:lock-line" />
-        {t('Оплата появится в ближайшем обновлении')}
+        <span data-pay-btn-text>{t('Оплата появится в ближайшем обновлении')}</span>
       </button>
+      <p class="pay__error" data-pay-error role="alert" hidden></p>
       <p id="pay-terms" class="pay__terms muted">
         {t('Оплачивая, ты принимаешь')}
         <a class="link" href={href(lang, '/subscription')}>{t('условия подписки')}</a>
@@ -186,7 +241,7 @@ const strings = {
         <dl class="sum__rows">
           <div>
             <dt>{t('Способ оплаты')}</dt>
-            <dd>{t('Скоро')}</dd>
+            <dd data-sum-method>{t('Скоро')}</dd>
           </div>
           <div>
             <dt>{t('Продление')}</dt>
@@ -354,6 +409,64 @@ const strings = {
   }
   .method__name { display: block; font-weight: 600; }
   .method__text { display: block; font-size: 14px; }
+
+  .methods { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 10px; }
+  .mopt {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-height: 56px;
+    padding: 10px 40px 10px 12px;
+    border-radius: var(--r-lg);
+    background: var(--surface-0);
+    border: 1px solid var(--border);
+    cursor: pointer;
+    transition: border-color var(--t) var(--ease), background-color var(--t) var(--ease), transform var(--t-fast) var(--ease);
+  }
+  .mopt[hidden] { display: none; }
+  .mopt:hover { border-color: var(--border-strong); }
+  .mopt:active { transform: scale(0.98); }
+  .mopt:has(input:checked) { border-color: var(--text); background: var(--surface-1); }
+  .mopt:has(input:focus-visible) { outline: 2px solid var(--text); outline-offset: 2px; }
+  .mopt__icon { display: grid; place-items: center; flex: none; width: 36px; height: 36px; border-radius: var(--r-md); background: var(--surface-2); color: var(--text-2); }
+  .mopt__name { font-weight: 600; font-size: 15px; }
+  .mopt__check {
+    position: absolute;
+    right: 12px;
+    display: grid;
+    place-items: center;
+    width: 20px;
+    height: 20px;
+    border-radius: 50%;
+    border: 1px solid var(--border-strong);
+    color: var(--accent-ink);
+    transition: background-color var(--t) var(--ease), border-color var(--t) var(--ease);
+  }
+  .mopt__check :global(svg) { opacity: 0; transform: scale(0.4); transition: opacity var(--t) var(--ease), transform var(--t) var(--ease); }
+  .mopt:has(input:checked) .mopt__check { background: var(--text); border-color: var(--text); }
+  .mopt:has(input:checked) .mopt__check :global(svg) { opacity: 1; transform: none; }
+
+  .agree { display: flex; gap: 10px; align-items: flex-start; font-size: 14px; color: var(--text-2); cursor: pointer; }
+  .agree[hidden] { display: none; }
+  .agree input { flex: none; width: 18px; height: 18px; margin-top: 2px; accent-color: var(--text); }
+  .pay__error { font-size: 14px; color: var(--down); text-align: center; }
+  .pay__result {
+    padding: 14px 16px;
+    border-radius: var(--r-lg);
+    border: 1px solid var(--border-strong);
+    background: var(--surface-1);
+    font-weight: 600;
+    animation: result-in var(--t) var(--ease);
+  }
+  .pay__result[data-state='paid'] { border-color: color-mix(in srgb, var(--ok) 50%, transparent); color: var(--ok); }
+  .pay__result[data-state='failed'],
+  .pay__result[data-state='returned'] { border-color: color-mix(in srgb, var(--down) 50%, transparent); color: var(--down); }
+  @keyframes result-in { from { opacity: 0; transform: translateY(-4px); } }
+  @media (prefers-reduced-motion: reduce) {
+    .pay__result { animation-name: result-fade; }
+    @keyframes result-fade { from { opacity: 0; } }
+  }
 
   .pay__submit { display: grid; gap: 10px; }
   .pay__btn { width: 100%; min-height: 54px; font-size: 16px; }

@@ -1,7 +1,8 @@
 """Подписка Sonar Deep на сервере: периоды, выдача и продление (вручную из админки, потом — платёжкой).
 
 Тарифы и цены — зеркало `windows/src/lib/subscription.ts` (помесячно, ₽). Один период — одна строка
-`subscriptions`; продление начинается с конца текущего периода, поэтому дни не теряются.
+`subscriptions`; продление начинается с конца текущего периода, тариф с бо́льшим числом мест — сразу, а остаток
+текущего переезжает за него (`_make_room`): дни не теряются.
 """
 from __future__ import annotations
 
@@ -52,6 +53,10 @@ def grant(con: sqlite3.Connection, user_id: str, plan: str, days: int, amount: i
     now = now or now_ms()
     last = con.execute("SELECT MAX(ends_at) AS e, COUNT(*) AS n FROM subscriptions WHERE user_id = ?", (user_id,)).fetchone()
     start = max(now, last["e"] or 0)
+    cur = active(con, user_id, now)
+    if cur is not None and PLANS[plan][1] > PLANS[cur.plan][1]:
+        _make_room(con, user_id, days * DAY_MS, now)
+        start = now
     kind = "renew" if last["n"] else "new"
     cur = con.execute("INSERT INTO subscriptions (user_id, plan, kind, source, started_at, ends_at, amount, note, created_at)"
                       " VALUES (?,?,?,?,?,?,?,?,?)",
@@ -59,5 +64,107 @@ def grant(con: sqlite3.Connection, user_id: str, plan: str, days: int, amount: i
     return cur.lastrowid
 
 
+def _make_room(con: sqlite3.Connection, user_id: str, shift: int, now: int) -> None:
+    """Тариф с бо́льшим числом мест начинается сразу: остаток текущего периода и всё, что в очереди, переезжает
+    за новый срок — оплаченные дни не теряются. Строка периода остаётся той же (к ней привязан заказ — возврат
+    по-прежнему её обрывает), а прожитая часть ложится в историю отдельной строкой."""
+    rows = con.execute("SELECT * FROM subscriptions WHERE user_id = ? AND ends_at > ?", (user_id, now)).fetchall()
+    for r in rows:
+        if r["started_at"] < now:
+            con.execute("INSERT INTO subscriptions (user_id, plan, kind, source, started_at, ends_at, amount, note,"
+                        " created_at) VALUES (?,?,?,?,?,?,0,?,?)",
+                        (user_id, r["plan"], r["kind"], "upgrade", r["started_at"], now, "до перехода на тариф больше", now))
+            con.execute("UPDATE subscriptions SET started_at = ?, ends_at = ? WHERE id = ?",
+                        (now + shift, r["ends_at"] + shift, r["id"]))
+        else:
+            con.execute("UPDATE subscriptions SET started_at = started_at + ?, ends_at = ends_at + ? WHERE id = ?",
+                        (shift, shift, r["id"]))
+
+
 def history(con: sqlite3.Connection, user_id: str) -> list[sqlite3.Row]:
     return con.execute("SELECT * FROM subscriptions WHERE user_id = ? ORDER BY started_at DESC", (user_id,)).fetchall()
+
+
+# ---- места в подписке (юр-текст «Тарифы и места»: Ping — только ты, Echo — ты и ещё 1, …) ----
+
+@dataclass(frozen=True)
+class Deep:
+    """Действующий Sonar Deep: своя подписка (`via = own`) или место в чужой (`via = seat`, `owner_id` — чья)."""
+    plan: str
+    ends_at: int
+    via: str
+    owner_id: str | None = None
+
+
+def seats_of(plan: str) -> int:
+    """Сколько мест раздаёт владелец, кроме себя."""
+    return PLANS[plan][1] - 1
+
+
+def seat_members(con: sqlite3.Connection, owner_id: str) -> list[str]:
+    """Все, кому владелец отдал место, по порядку выдачи (лишние после понижения тарифа — в конце и не действуют)."""
+    return [r[0] for r in con.execute("SELECT member_id FROM sub_seats WHERE owner_id = ? ORDER BY added_at, member_id",
+                                      (owner_id,))]
+
+
+def valid_seats(con: sqlite3.Connection, owner_id: str, now: int | None = None) -> set[str]:
+    """Чьи места сейчас действуют: подписка владельца идёт, и место — в пределах его тарифа."""
+    act = active(con, owner_id, now)
+    if act is None:
+        return set()
+    return set(seat_members(con, owner_id)[:seats_of(act.plan)])
+
+
+def effective(con: sqlite3.Connection, user_id: str, now: int | None = None) -> Deep | None:
+    now = now or now_ms()
+    own = active(con, user_id, now)
+    if own is not None:
+        return Deep(own.plan, own.ends_at, "own")
+    row = con.execute("SELECT owner_id FROM sub_seats WHERE member_id = ?", (user_id,)).fetchone()
+    if row is None or user_id not in valid_seats(con, row[0], now):
+        return None
+    owner = active(con, row[0], now)
+    return Deep(owner.plan, owner.ends_at, "seat", row[0]) if owner else None
+
+
+def deep_ids(con: sqlite3.Connection, user_ids, now: int | None = None) -> set[str]:
+    """У кого из этих людей сейчас Sonar Deep (своя подписка или место) — одним проходом для списков."""
+    ids = sorted(set(user_ids))
+    if not ids:
+        return set()
+    now = now or now_ms()
+    q = ",".join("?" * len(ids))
+    out = {r[0] for r in con.execute(f"SELECT DISTINCT user_id FROM subscriptions WHERE user_id IN ({q})"
+                                     " AND started_at <= ? AND ends_at > ?", (*ids, now, now))}
+    rest = [i for i in ids if i not in out]
+    if not rest:
+        return out
+    q = ",".join("?" * len(rest))
+    owners: dict[str, set[str]] = {}
+    for member, owner in con.execute(f"SELECT member_id, owner_id FROM sub_seats WHERE member_id IN ({q})", rest):
+        if owner not in owners:
+            owners[owner] = valid_seats(con, owner, now)
+        if member in owners[owner]:
+            out.add(member)
+    return out
+
+
+def add_seat(con: sqlite3.Connection, owner_id: str, member_id: str, now: int | None = None) -> None:
+    """Отдать место. Ошибки: no_subscription · self · already · seat_taken · no_free_seats."""
+    now = now or now_ms()
+    act = active(con, owner_id, now)
+    if act is None:
+        raise SubError("no_subscription")
+    if member_id == owner_id:
+        raise SubError("self")
+    row = con.execute("SELECT owner_id FROM sub_seats WHERE member_id = ?", (member_id,)).fetchone()
+    if row is not None:
+        raise SubError("already" if row[0] == owner_id else "seat_taken")
+    if len(seat_members(con, owner_id)) >= seats_of(act.plan):
+        raise SubError("no_free_seats")
+    con.execute("INSERT INTO sub_seats (member_id, owner_id, added_at) VALUES (?,?,?)", (member_id, owner_id, now))
+
+
+def remove_seat(con: sqlite3.Connection, owner_id: str, member_id: str) -> bool:
+    """Забрать место (владелец) или уйти самому (owner_id — тот, чьё место). Вернёт, было ли что убирать."""
+    return con.execute("DELETE FROM sub_seats WHERE owner_id = ? AND member_id = ?", (owner_id, member_id)).rowcount > 0

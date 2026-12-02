@@ -88,7 +88,7 @@ def can_read(con: sqlite3.Connection, user_id: str, chat: str, owner_tg_id: int 
         return False
     if chat != "deep":
         return True
-    return subs.active(con, user_id, now) is not None or _privileged(con, user_id, owner_tg_id)
+    return subs.effective(con, user_id, now) is not None or _privileged(con, user_id, owner_tg_id)
 
 
 def _need_read(con, user_id, chat, owner_tg_id, now=None) -> None:
@@ -113,8 +113,7 @@ def readers(con: sqlite3.Connection, chat: str, user_ids, owner_tg_id: int | Non
         return ids
     now = now or now_ms()
     q = ",".join("?" * len(ids))
-    ok = {r[0] for r in con.execute(f"SELECT DISTINCT user_id FROM subscriptions WHERE user_id IN ({q})"
-                                    " AND started_at <= ? AND ends_at > ?", (*ids, now, now))}
+    ok = subs.deep_ids(con, ids, now)
     ok |= {r[0] for r in con.execute(f"SELECT user_id FROM staff WHERE user_id IN ({q})", tuple(ids))
            if staff.perms_of_user(con, r[0])}
     if owner_tg_id:
@@ -194,8 +193,7 @@ def _authors(con: sqlite3.Connection, rows, now: int) -> dict[str, dict]:
     if not ids:
         return {}
     q = ",".join("?" * len(ids))
-    deep = {r[0] for r in con.execute(f"SELECT DISTINCT user_id FROM subscriptions WHERE user_id IN ({q})"
-                                      " AND started_at <= ? AND ends_at > ?", (*ids, now, now))}
+    deep = subs.deep_ids(con, ids, now)
     out = {}
     for u in con.execute(f"SELECT id, username, display_name FROM users WHERE id IN ({q})", ids):
         out[u["id"]] = {**F.member(con, u), "deep": u["id"] in deep}

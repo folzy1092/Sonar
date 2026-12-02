@@ -1310,6 +1310,8 @@ struct SpeedSheet: View {
         return engine.semitones
     }
     @State private var reverbDrag: Double?
+    /// Оплата включена, а Sonar Deep нет: реверб и пространство с 3D закрыты (docs/DEEP.md, как ПК `SpeedButton`).
+    private var deepLocked: Bool { SonarDeep.locked(SonarDeep.mine()) }
 
     /// 1 → «1.0×», 1.25 → «1.25×», 1.5 → «1.5×».
     static func label(_ rate: Float) -> String {
@@ -1394,11 +1396,12 @@ struct SpeedSheet: View {
             toggleRow(t("Связать тон со скоростью"), t("Slowed / sped up: скорость меняет высоту звука"),
                       isOn: Binding(get: { engine.pitchLinked }, set: { engine.setPitchLinked($0) }))
             Divider().overlay(Theme.line)
-            toggleRow(t("Реверберация"), t("Атмосферное пространство и объёмная глубина"),
-                      isOn: Binding(get: { engine.reverb > 0 }, set: { on in
+            toggleRow(t("Реверберация"), deepLocked ? t("Только с Sonar Deep") : t("Атмосферное пространство и объёмная глубина"),
+                      isOn: Binding(get: { engine.reverb > 0 && !deepLocked }, set: { on in
                           engine.setReverb(on ? max(0.05, reverbStrength) : 0)
                       }))
-            if engine.reverb > 0 {
+                .disabled(deepLocked)
+            if engine.reverb > 0 && !deepLocked {
                 HStack(spacing: 12) {
                     // сила реверба — «барабан»: шаг 1 %, подпись каждые 25 %, двойной тап — 35 %, как на ПК
                     DrumRuler(value: engine.reverb, range: 0.01 ... 1, step: 0.01, medium: 5, major: 25,
@@ -1436,6 +1439,8 @@ struct SpeedSheet: View {
                                 .background(engine.space == d ? AnyShapeStyle(Theme.text) : AnyShapeStyle(Color.white.opacity(0.08)), in: Capsule())
                         }
                         .buttonStyle(PressableStyle(scale: 0.92))
+                        .disabled(deepLocked && d >= SonarDeep.deepSpaceFrom)
+                        .opacity(deepLocked && d >= SonarDeep.deepSpaceFrom ? 0.4 : 1)
                         .accessibilityAddTraits(engine.space == d ? .isSelected : [])
                     }
                 }

@@ -6,11 +6,23 @@
   import Icon from '../components/Icon.svelte'
   import { t } from '../lib/i18n.svelte'
   import { pop } from '../lib/motion'
-  import { tempo } from './tempo.svelte'
+  import { mySubscription } from '../lib/my-subscription.svelte'
+  import { gatedReverb, gatedSpace } from '../lib/subscription'
+  import { eq } from './eq.svelte'
+  import { ownSoundParts, tempo } from './tempo.svelte'
 
   let { onopen }: { onopen: () => void } = $props()
 
-  const label = $derived([t('Свой звук'), ...tempo.ownParts].join(' · '))
+  // Только то, что правда звучит: без Sonar Deep 8D и реверб закрыты (`player.svelte.ts` гейтит так же).
+  const parts = $derived.by(() => {
+    const sub = mySubscription()
+    return ownSoundParts(
+      { rate: tempo.rate, pitch: tempo.pitch, linked: tempo.linked, reverb: tempo.reverb,
+        reverbOn: gatedReverb(tempo.reverbOn, sub), space: gatedSpace(tempo.space, sub) },
+      eq.saved,
+    )
+  })
+  const label = $derived([t('Свой звук'), ...parts].join(' · '))
 </script>
 
 {#if tempo.perTrack}

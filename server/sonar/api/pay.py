@@ -1,0 +1,265 @@
+"""Оплата и подписка (API.md «Оплата и Sonar Deep»): заказ с сайта, вебхук Platega, своя подписка, места, баланс.
+
+Оплата живёт только при `PAYMENTS_ENABLED=1` и ключах Platega (`app.state.platega`); без них заказ — 503 `payments_off`,
+а `GET /me/subscription`, места и баланс работают (подписку может выдать и админка).
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+import re
+
+from fastapi import APIRouter, Depends, Request
+from fastapi.responses import JSONResponse
+
+from .. import friends, payments, subs
+from ..db import now_ms
+from ..friends import FriendError
+from ..payments import PayError
+from ..platega import Payer, PlategaError
+from ..sessions import Session
+from .auth import body
+from .deps import client_ip, session
+from .errors import ApiError
+
+log = logging.getLogger(__name__)
+router = APIRouter()
+
+RECHECK_MS = 10_000
+LANG_RE = re.compile(r"^[a-z]{2}$")
+NOTIFY = ("paid", "refunded", "chargeback", "disputed", "mismatch")
+
+
+def _platega(request: Request):
+    p = getattr(request.app.state, "platega", None)
+    if p is None:
+        raise ApiError(503, "payments_off", "Оплата пока не подключена")
+    return p
+
+
+def _pay_error(err: PayError) -> ApiError:
+    return ApiError(err.status, err.code, err.message)
+
+
+def _user_by_name(con, username) -> dict:
+    if not isinstance(username, str) or not username.strip():
+        raise ApiError(400, "bad_request", "username — строка")
+    try:
+        r = friends.user_by_name(con, username)
+    except FriendError:
+        raise ApiError(404, "user_not_found", "Такого @username в Sonar нет") from None
+    number = con.execute("SELECT number FROM users WHERE id = ?", (r["id"],)).fetchone()[0]
+    return {"id": r["id"], "username": r["username"], "display_name": r["display_name"], "number": number}
+
+
+async def _notify(st, order_id: str, outcome: str) -> None:
+    """Владельцу в бота — оплата, возврат, спор, неверная сумма; оплатившему — ссылка в группу подписчиков."""
+    hook = getattr(st, "on_payment", None)
+    if hook is None or outcome not in NOTIFY:
+        return
+    try:
+        await hook(order_id, outcome)
+    except Exception:  # noqa: BLE001
+        log.exception("оплата %s: уведомление не ушло", order_id)
+
+
+# ---- заказ с сайта ----
+
+@router.post("/pay/orders", status_code=201)
+async def create_order(request: Request):
+    platega = _platega(request)
+    st = request.app.state
+    data = await body(request)
+    if data.get("agree") is not True:
+        raise ApiError(400, "agree_required", "Нужно согласие с условиями Sonar Deep")
+    plan, period, method = data.get("plan"), data.get("period"), data.get("method")
+    if not isinstance(plan, str) or not isinstance(period, str):
+        raise ApiError(400, "bad_plan", "plan и period — строки")
+    if method is not None and (not isinstance(method, int) or isinstance(method, bool)):
+        raise ApiError(400, "bad_method", "method — число или null")
+    lang = data.get("lang") if isinstance(data.get("lang"), str) and LANG_RE.match(data["lang"]) else "ru"
+    user = _user_by_name(st.con, data.get("username"))
+    try:
+        order = payments.create(st.con, user["id"], plan, period, method, st.settings.platega_methods)
+    except PayError as err:
+        raise _pay_error(err) from None
+    back = f"{st.settings.site_url}{'' if lang == 'ru' else '/' + lang}/pay/?order={order.id}"
+    name = subs.PLANS[order.plan][0]
+    try:
+        created = await platega.create(
+            order_id=order.id, amount=order.amount, method=order.method, return_url=back, failed_url=back,
+            description=f"Sonar Deep {name} · {order.months} мес. · @{user['username']}",
+            payer=Payer(user["id"], user["number"], user["username"], client_ip(request)))
+    except PlategaError:
+        payments.fail(st.con, order.id)
+        raise ApiError(502, "provider_error", "Платёжный сервис не ответил — попробуй ещё раз через минуту") from None
+    payments.attach(st.con, order.id, created.transaction_id)
+    return {"order_id": order.id, "url": created.url, "amount": order.amount}
+
+
+def _order_json(con, order: payments.Order) -> dict:
+    username = con.execute("SELECT username FROM users WHERE id = ?", (order.user_id,)).fetchone()
+    deep = subs.effective(con, order.user_id) if order.status == "paid" and order.user_id else None
+    return {"id": order.id, "status": order.status, "plan": order.plan, "period": payments.period_of(order.months),
+            "amount": order.amount, "username": username[0] if username else None,
+            "deep_until": deep.ends_at if deep else None}
+
+
+async def check_order(st, order: payments.Order) -> str:
+    """Вебхук мог потеряться: сверяем заказ с Platega сами (сайт после возврата с формы и фоновая сверка)."""
+    payments.touch(st.con, order.id)
+    try:
+        tx = await st.platega.status(order.provider_id)
+    except PlategaError:
+        return "noop"
+    if not tx or tx.get("payload") not in (None, order.id):
+        return "noop"
+    details = tx.get("paymentDetails") if isinstance(tx.get("paymentDetails"), dict) else {}
+    outcome = payments.apply(st.con, order.id, str(tx.get("status", "")), details.get("amount"), details.get("currency"))
+    await _notify(st, order.id, outcome)
+    return outcome
+
+
+RECONCILE_EVERY_S = 300
+
+
+async def reconcile_loop(st, every_s: float = RECONCILE_EVERY_S) -> None:
+    """Раз в 5 минут — заказы, по которым Platega так и не прислала итог (вебхук потерялся, человек закрыл вкладку
+    до возврата на сайт): спросить статус самим. Без оплаты (нет ключей) — спит."""
+    while True:
+        await asyncio.sleep(every_s)
+        if getattr(st, "platega", None) is None:
+            continue
+        for order in payments.stale_pending(st.con):
+            try:
+                await check_order(st, order)
+            except Exception:  # noqa: BLE001
+                log.exception("сверка заказа %s", order.id)
+
+
+@router.get("/pay/orders/{order_id}")
+async def get_order(request: Request, order_id: str):
+    st = request.app.state
+    order = payments.get(st.con, order_id)
+    if order is None:
+        raise ApiError(404, "not_found", "Заказ не найден")
+    stale = now_ms() - (order.checked_at or 0) > RECHECK_MS
+    if order.status == "pending" and order.provider_id and stale and getattr(st, "platega", None) is not None:
+        await check_order(st, order)
+        order = payments.get(st.con, order_id)
+    return JSONResponse(_order_json(st.con, order), headers={"Cache-Control": "no-store"})
+
+
+# ---- вебхук Platega ----
+
+@router.post("/pay/platega/callback")
+async def platega_callback(request: Request):
+    """Platega шлёт статус (CONFIRMED · CANCELED · CHARGEBACKED · PARTIALLY_REFUNDED · DISPUTED) с нашими
+    X-MerchantId и X-Secret; ответ 200 — принято, иначе повторит до 3 раз. Оплату перепроверяем запросом статуса."""
+    st = request.app.state
+    platega = _platega(request)
+    if not platega.authentic(request.headers):
+        raise ApiError(401, "unauthorized", "Подпись вебхука не совпала")
+    data = await body(request)
+    tid, payload = data.get("id"), data.get("payload")
+    order = payments.by_provider(st.con, tid) if isinstance(tid, str) else None
+    if order is None and isinstance(payload, str):
+        order = payments.get(st.con, payload)
+    if order is None or (order.provider_id and tid != order.provider_id):
+        log.warning("вебхук Platega: заказ не найден (%s)", tid)
+        return {"ok": True}
+    status = str(data.get("status", "")).upper()
+    amount, currency = data.get("amount"), data.get("currency")
+    if status == "CONFIRMED":
+        try:
+            tx = await platega.status(order.provider_id or tid)
+        except PlategaError:
+            raise ApiError(503, "provider_unavailable", "Не удалось сверить оплату — повтори позже") from None
+        if not tx or str(tx.get("status", "")).upper() != "CONFIRMED":
+            # у Platega статус ещё не обновился — пусть повторит; не повторит — подберёт фоновая сверка
+            log.warning("вебхук Platega %s: CONFIRMED, а статус платежа %s", order.id, tx and tx.get("status"))
+            raise ApiError(503, "provider_unavailable", "Оплата ещё не подтверждена — повтори позже")
+        details = tx.get("paymentDetails") if isinstance(tx.get("paymentDetails"), dict) else {}
+        amount, currency = details.get("amount", amount), details.get("currency", currency)
+    outcome = payments.apply(st.con, order.id, status, amount, currency)
+    await _notify(st, order.id, outcome)
+    return {"ok": True}
+
+
+# ---- своя подписка: GET /me/subscription, места, баланс ----
+
+def _member(con, user_id: str) -> dict | None:
+    r = con.execute("SELECT id, username, display_name FROM users WHERE id = ?", (user_id,)).fetchone()
+    return friends.member(con, r) if r else None
+
+
+def subscription_json(request: Request, user_id: str) -> dict:
+    con = request.app.state.con
+    now = now_ms()
+    deep = subs.effective(con, user_id, now)
+    own = subs.active(con, user_id, now)
+    seats = None
+    if own is not None:
+        valid = subs.valid_seats(con, user_id, now)
+        members = [(m, _member(con, m)) for m in subs.seat_members(con, user_id)]
+        seats = {"total": subs.seats_of(own.plan),
+                 "members": [{**info, "active": m in valid} for m, info in members if info]}
+    return {"deep": deep is not None, "plan": deep.plan if deep else None, "ends_at": deep.ends_at if deep else None,
+            "via": deep.via if deep else None, "owner": _member(con, deep.owner_id) if deep and deep.owner_id else None,
+            "seats": seats, "balance": payments.balance(con, user_id),
+            "payments_enabled": getattr(request.app.state, "platega", None) is not None}
+
+
+@router.get("/me/subscription")
+async def my_subscription(request: Request, s: Session = Depends(session)):
+    return subscription_json(request, s.user_id)
+
+
+SEAT_ERRORS = {
+    "no_subscription": (403, "Места раздаёт тот, у кого своя подписка Echo, Pod или Fleet"),
+    "self": (400, "Себе место не нужно — подписка и так твоя"),
+    "already": (409, "У этого человека уже есть твоё место"),
+    "seat_taken": (409, "У этого человека уже есть место в чужой подписке"),
+    "no_free_seats": (409, "Свободных мест нет — освободи одно или возьми тариф больше"),
+}
+
+
+@router.post("/me/subscription/seats")
+async def add_seat(request: Request, s: Session = Depends(session)):
+    con = request.app.state.con
+    member = _user_by_name(con, (await body(request)).get("username"))
+    try:
+        subs.add_seat(con, s.user_id, member["id"])
+    except subs.SubError as err:
+        status, message = SEAT_ERRORS.get(err.code, (400, "Не получилось"))
+        raise ApiError(status, err.code, message) from None
+    return subscription_json(request, s.user_id)
+
+
+@router.delete("/me/subscription/seats/{username}")
+async def remove_seat(request: Request, username: str, s: Session = Depends(session)):
+    """Владелец забирает место; свой же ник — уйти с чужого места."""
+    con = request.app.state.con
+    other = _user_by_name(con, username)
+    if other["id"] == s.user_id:
+        row = con.execute("SELECT owner_id FROM sub_seats WHERE member_id = ?", (s.user_id,)).fetchone()
+        done = row is not None and subs.remove_seat(con, row[0], s.user_id)
+    else:
+        done = subs.remove_seat(con, s.user_id, other["id"])
+    if not done:
+        raise ApiError(404, "not_found", "Такого места нет")
+    return subscription_json(request, s.user_id)
+
+
+@router.post("/me/subscription/balance")
+async def pay_with_balance(request: Request, s: Session = Depends(session)):
+    """Оплатить Deep с внутреннего баланса целиком (баланс копится с рефералки)."""
+    data = await body(request)
+    plan, period = data.get("plan"), data.get("period")
+    if not isinstance(plan, str) or not isinstance(period, str):
+        raise ApiError(400, "bad_plan", "plan и period — строки")
+    try:
+        payments.pay_from_balance(request.app.state.con, s.user_id, plan, period)
+    except PayError as err:
+        raise _pay_error(err) from None
+    return subscription_json(request, s.user_id)
