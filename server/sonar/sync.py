@@ -12,7 +12,7 @@ import json
 import sqlite3
 from dataclasses import dataclass, field
 
-from . import collab
+from . import collab, profile_look
 from .db import now_ms, tx
 
 TYPES = frozenset({"like", "playlist", "playlist_item", "setting", "player_state", "track_pref", "dislike", "wave_event"})
@@ -21,6 +21,13 @@ VALUE_MAX = 64 * 1024        # одна строка; карточка трек�
 PULL_BUDGET = 1024 * 1024    # байт изменений за один pull, дальше — `more`
 CHANGE_OVERHEAD = 64
 OPS_TTL_MS = 30 * 86400_000  # op_id помним месяц: повтор после сбоя сети приходит за секунды, не за недели
+# Картинки профиля — data URL в настройке: base64 толще байтов на треть, плюс префикс `data:image/…;base64,`.
+# Лимит строки для них — от лимита самой картинки (`profile_look.IMAGE_MAX`), иначе большой фон рвёт весь push.
+IMAGE_VALUE_MAX = {key: profile_look.IMAGE_MAX[kind] * 4 // 3 + 256 for kind, key in profile_look.IMAGE_KEYS.items()}
+
+
+def value_max(kind: str, key: str) -> int:
+    return IMAGE_VALUE_MAX.get(key, VALUE_MAX) if kind == "setting" else VALUE_MAX
 
 
 class SyncError(ValueError):
@@ -64,8 +71,9 @@ def parse_ops(raw) -> list[Op]:
         if not isinstance(ts, int) or isinstance(ts, bool):
             raise SyncError("client_ts — целое (мс)")
         value = o.get("value")
-        if value is not None and len(json.dumps(value, ensure_ascii=False)) > VALUE_MAX:
-            raise SyncError(f"Значение {kind}:{key[:40]} больше 64 КБ")
+        limit = value_max(kind, key)
+        if value is not None and len(json.dumps(value, ensure_ascii=False)) > limit:
+            raise SyncError(f"Значение {kind}:{key[:40]} больше {limit // 1024} КБ")
         out.append(Op(op_id, kind, key, value, ts))
     return out
 

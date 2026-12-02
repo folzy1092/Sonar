@@ -7,6 +7,7 @@
   import Icon from '../components/Icon.svelte'
   import EmptyState from '../components/EmptyState.svelte'
   import UserFace from '../components/UserFace.svelte'
+  import Nick from '../components/profile/Nick.svelte'
   import SonarCharts from '../components/SonarCharts.svelte'
   import { community } from '../lib/community.svelte'
   import { hoursLabel, ownFooter, PERIODS, SCOPES, share, TOP, TOP_MORE, type Period, type Scope } from '../lib/community'
@@ -182,7 +183,11 @@
                   <span class="pos" class:podium={r.pos <= 3}>{r.pos}</span>
                   <UserFace url={r.user.avatar_url} name={r.user.display_name} size={32} />
                   <span class="who">
-                    <b>{r.user.display_name}</b>
+                    {#if r.user.nick}
+                      <Nick text={r.user.display_name} size={14} font={r.user.nick.font} effect={r.user.nick.effect} color={r.user.nick.color} color2={r.user.nick.color2} />
+                    {:else}
+                      <b>{r.user.display_name}</b>
+                    {/if}
                     {#if r.user.deep}<span class="deep" title="Sonar Deep">Deep</span>{/if}
                   </span>
                   <span class="nums"><b>{hours(r.hours)}</b><small>{plays(r.plays)}</small></span>

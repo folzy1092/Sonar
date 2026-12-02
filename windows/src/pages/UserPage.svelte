@@ -173,7 +173,7 @@
     {#if relation?.relation === 'friend' && profile.now_playing && !offline.on}
       <ReactRow {username} track={profile.now_playing} />
     {/if}
-    <ProfileView {profile} loading={false} {taste} />
+    <ProfileView {profile} loading={false} look={profile.look} {taste} />
     {#if profile.friends?.users.length}
       <section class="friends">
         <h2>{t('Друзья')} <span>{profile.friends.count}</span></h2>

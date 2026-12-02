@@ -340,6 +340,7 @@ const en: Dict = {
   "Шрифты": "Fonts",
   "основной шрифт сайта и приложения": "main font of the website and app",
   "заголовки": "headings",
+  "картинка-превью профиля": "profile preview image",
   "и другие шрифты стилей": "and other style fonts",
   "упаковка шрифтов": "font packaging",
   "Этот сайт": "This website",

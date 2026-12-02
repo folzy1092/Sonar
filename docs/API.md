@@ -91,6 +91,9 @@ CORS — только сайт (`https://try-sonar.ru`, `https://www.try-sonar.r
  playlists: [{id, name, track_count, duration_ms, covers}],        // свои плейлисты Sonar, до 12, обложек до 4
  playlist_count,
  showcase: [{kind, ref, title, subtitle, cover_url}],             // из настройки profile.showcase, до 6
+ look: {color?, nick_font?, nick_effect?, nick_color2?,           // шапка как у хозяина (2026-12-02, sonar/profile_look.py)
+        layout, status, bio, links: [{kind, url}],                 // layout: avatar · big_name · banner · center; ссылок до 5
+        banner_url | null, background_url | null},                 // стиль ника — только заданное, чужое значение отбрасывается
  friends: {count, users: [Member]} | null,                        // до 8, свежие сверху; privacy.friends (2026-11-30)
  mutual: n | null,                                                 // общих друзей — вошедшему, не себе, если друзья ему открыты
  private: ["now_playing" | "stats" | "likes" | "playlists" | "friends"]}  // какие разделы скрыты от смотрящего
@@ -104,6 +107,16 @@ PublicTrack = {ref, title, artist, cover_url | null, duration_ms | null}
 `profile.avatar` (её синкают ПК и iPhone), `GET /public/users/{username}/avatar` отдаёт её байтами (`webp` / `jpeg` / `png`,
 до 400 КБ, с верным `v` — кэш на год, иначе 5 минут; не картинка, слишком большая, нет или забанен — `404`). Нет аватара —
 `null`, сайт рисует коллаж из обложек топа.
+
+`look` (2026-12-02) — настройки `profile.*`, которые синкают ПК и iPhone, проверенные по тем же спискам, что
+`windows/src/lib/profile-look.ts` (цвета, шрифты и эффекты ника, раскладки, виды ссылок — **списки менять в обоих местах**);
+ссылки — только `http(s)` с доменом, до 300 знаков. `banner_url` / `background_url` — как `avatar_url`:
+`GET /public/users/{username}/banner` и `…/background` (до 700 КБ, те же правила кэша и `404`). Видны всем, как имя и аватар.
+
+`GET /public/users/{username}/og.png?lang=ru|en|uk` (2026-12-02, `sonar/profile_og.py`) — превью профиля 1200×630 для
+ссылок (`og:image` страницы `/@ник`): фон или баннер профиля (нет — свечение цвета профиля), аватар (нет — первая буква),
+имя, `@ник` и «N ч музыки» — только если статистика открыта гостю. Коллажа обложек нет: их адреса пишет клиент, а сервер
+по чужим адресам не ходит. Кэш у клиентов — час, на сервере — 100 последних картинок по входным данным.
 
 Только публичные поля: ни `item_id`, ни токенов, ни устройств; имя и аватар — только профиля Sonar
 (`PATCH /me`), не аккаунта SoundCloud / Яндекса. `now_playing` — только пока трек играет (пауза — `null`); на паузе и после — `last_played` (последний трек плеера и
@@ -891,8 +904,9 @@ iPhone: `Core/Export/PlaylistExport.swift` (те же правила; ключи
   (понадобится колонка `source_id` и правка клиентов). `covers` — обложка снимка и обложки первых треков, без повторов.
 - **Клиенты** (2026-12-01): ПК — страница «Вместе» (`pages/CommunityPage.svelte`, `lib/community.ts` + `community.svelte.ts`),
   запросы через мост `account_api` (Rust пускает `community/*`, `groups/*` и из `share` — только `share/p/<код>/saved`);
-  iPhone — `Core/Community/`, `Features/Community/`. Ник с эффектом ника в таблице пока не рисуется: сервер не отдаёт
-  `nick_effect` в `user` (отложено).
+  iPhone — `Core/Community/`, `Features/Community/`. У слушателя со стилем ника в `user` есть
+  `nick: {color?, nick_font?, nick_effect?, nick_color2?}` (2026-12-02, `profile_look.nick_styles`); ПК рисует ник в
+  таблице своим `Nick.svelte`, iPhone пока — обычным текстом.
 - **Счётчики.** `opens` растёт при `GET /share/p/{code}` не от владельца, не чаще раза в сутки (UTC) на пару (код, вошедший
   пользователь или IP гостя; ответ `GET /share/p/{code}` — `Cache-Control: private`, чтобы прокси не съедал открытия). `saves` — `POST /share/p/{code}/saved` (клиент зовёт после «Сохранить к себе»): раз на
   пользователя, свой снимок не считается (`counted: false`).
@@ -912,7 +926,8 @@ iPhone: `Core/Export/PlaylistExport.swift` (те же правила; ключи
 **Сервер сделан 2026-11-25** (`server/sonar/sync.py`, `api/sync.py`; этап 3): правила как у хаба ПК. Уточнения:
 - `GET /sync/pull` отдаёт до ~1 МБ изменений и `more: true`, если есть ещё — клиент просит с полученного `rev`
   (ПК `Http::pull`, iPhone `HTTPSyncTransport.pull` забирают до 200 страниц за обмен); `rev` — общий счётчик сервера.
-- `POST /sync/push`: до 500 операций, значение — до 64 КБ, тело — до 4 МБ (`413 too_large`); неизвестный `type` — `400`.
+- `POST /sync/push`: до 500 операций, значение — до 64 КБ (картинки профиля `profile.avatar` / `profile.banner` /
+  `profile.background` — до ~540 / ~940 / ~940 КБ: data URL с запасом), тело — до 4 МБ (`413 too_large`); неизвестный `type` — `400`.
   `op_id` помнит 30 дней и отдельно для каждого аккаунта.
 - `/sync/replace` — тело как у push (`{ops}`): чего в снимке нет — удаляется; `/sync/snapshot` — `{rev, changes}` без удалённых.
 - `POST /plays`: до 500, повтор не удваивает (UNIQUE `ref` + `played_at`), до 2020 / из будущего / длиннее 6 ч — пропуск;

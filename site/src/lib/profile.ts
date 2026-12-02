@@ -83,7 +83,45 @@ export interface PublicProfile {
   readonly topTracks: readonly RankedTrack[]
   /** Идёт подписка Sonar Deep — значок в шапке. */
   readonly deep: boolean
+  /** Вид шапки как у хозяина (`look`, API.md §1): цвет и эффект ника, статус, «о себе», ссылки, фон; нет — null. */
+  readonly look: ProfileLook | null
   readonly private: readonly Section[]
+}
+
+/** Цвета профиля — те же ключи, что `PROFILE_COLORS` ПК и `profile_look.COLORS` сервера (**списки менять везде**). */
+export const PROFILE_COLORS: Readonly<Record<string, string>> = {
+  red: '#ff5a5f',
+  orange: '#ff9f43',
+  yellow: '#ffd23f',
+  lime: '#a3e635',
+  green: '#2ecc71',
+  teal: '#22d3c5',
+  blue: '#4c8dff',
+  violet: '#8b5cf6',
+  pink: '#f472b6',
+  white: '#f4f4f5',
+}
+export const NICK_EFFECTS = ['none', 'shimmer', 'neon', 'cartoon', 'highlight', '3d', 'retro'] as const
+export type NickEffect = (typeof NICK_EFFECTS)[number]
+export const LINK_KINDS = ['telegram', 'discord', 'site'] as const
+export type LinkKind = (typeof LINK_KINDS)[number]
+
+export interface ProfileLink {
+  readonly kind: LinkKind
+  readonly url: string
+}
+
+export interface ProfileLook {
+  /** Цвет ника, `#rrggbb`; не задан — null. */
+  readonly color: string | null
+  /** Второй цвет — градиент ника. */
+  readonly color2: string | null
+  readonly effect: NickEffect
+  readonly status: string
+  readonly bio: string
+  readonly links: readonly ProfileLink[]
+  readonly bannerUrl: string | null
+  readonly backgroundUrl: string | null
 }
 
 export interface RankedTrack extends PublicTrack {
@@ -195,6 +233,35 @@ function showcaseItem(v: unknown): ShowcaseItem | null {
   }
 }
 
+const STATUS_MAX = 80
+const BIO_MAX = 190
+const LINKS_MAX = 5
+
+const colorOf = (v: unknown): string | null => (typeof v === 'string' ? (PROFILE_COLORS[v] ?? null) : null)
+
+function link(v: unknown): ProfileLink | null {
+  if (!isObj(v)) return null
+  const kind = LINK_KINDS.find((k) => k === v.kind)
+  const url = text(v.url)
+  // ссылка — только http(s) с доменом: `javascript:` и прочее в href не попадёт
+  return kind && /^https?:\/\/[^\s"'<>/]+\.[^\s"'<>]+$/i.test(url) && url.length <= 300 ? { kind, url } : null
+}
+
+/** `look` сервера → вид шапки. Неизвестные значения — как будто их нет (как на ПК). */
+export function readLook(v: unknown): ProfileLook | null {
+  if (!isObj(v)) return null
+  return {
+    color: colorOf(v.color),
+    color2: colorOf(v.nick_color2),
+    effect: NICK_EFFECTS.find((e) => e === v.nick_effect) ?? 'none',
+    status: text(v.status).slice(0, STATUS_MAX),
+    bio: text(v.bio).slice(0, BIO_MAX),
+    links: compact(list(v.links).map(link)).slice(0, LINKS_MAX),
+    bannerUrl: safeImage(v.banner_url),
+    backgroundUrl: safeImage(v.background_url),
+  }
+}
+
 function topArtist(v: unknown): TopArtist | null {
   return isObj(v) && text(v.name) ? { name: text(v.name), plays: count(v.plays), coverUrl: safeImage(v.cover_url) } : null
 }
@@ -263,6 +330,7 @@ export function readProfile(status: number, body: unknown, username: string): Pr
       rhythm: rhythm(b.listening_rhythm),
       topTracks: compact(list(b.top_tracks).map(rankedTrack)).slice(0, 5),
       deep: b.deep === true,
+      look: readLook(b.look),
       private: SECTIONS.filter((s) => list(b.private).includes(s)),
     },
   }

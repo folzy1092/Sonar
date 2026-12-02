@@ -284,3 +284,15 @@ def test_listeners_query_uses_time_index(con):
         "EXPLAIN QUERY PLAN SELECT user_id, SUM(listened_ms), COUNT(*) FROM plays WHERE (context IS NULL OR context != 'import')"
         " AND played_at >= 1 AND user_id IN (SELECT u.id FROM users u WHERE u.banned = 0) GROUP BY user_id"))
     assert "plays_time" in plan or "plays_user_time" in plan
+
+
+def test_listeners_carry_nick_style_only_when_set(client, con):
+    me, _ = reg(client, "mira"), reg(client, "anna")
+    listen(con, uid(con, "anna"), 2)
+    listen(con, uid(con, "mira"), 1)
+    for key, value in (("profile.nick_effect", '"neon"'), ("profile.color", '"pink"'), ("profile.nick_font", '"evil"')):
+        con.execute("INSERT INTO sync_rows (user_id, type, key, value_json, rev, client_ts) VALUES (?, 'setting', ?, ?, 1, 0)",
+                    (uid(con, "anna"), key, value))
+    items = get(client, me).json()["items"]
+    assert items[0]["user"]["nick"] == {"color": "pink", "nick_effect": "neon"}, "чужой шрифт отброшен"
+    assert "nick" not in items[1]["user"], "у ника без стиля поля нет"

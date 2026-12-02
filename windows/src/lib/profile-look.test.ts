@@ -6,11 +6,13 @@ import {
   colorHex,
   LINKS_MAX,
   linkLabel,
+  lookFromServer,
   NICK_FONTS,
   nickFontStack,
   parseLink,
   PROFILE_COLORS,
   readLinks,
+  readNickStyle,
   readShowcase,
   removeLink,
   removeShowcase,
@@ -120,5 +122,50 @@ describe('места витрины из медиатеки и поиска', ()
     expect(showcaseTrack({ ref: 'sc:1', title: 'Song', artist: 'Band', cover_url: null })).toMatchObject({ kind: 'track', ref: 'sc:1', subtitle: 'Band' })
     expect(showcaseAlbum({ ref: 'ym:al:2', title: 'LP', artist: 'Band', cover_url: 'c.jpg' })).toMatchObject({ kind: 'album', cover_url: 'c.jpg' })
     expect(showcaseArtist({ ref: 'ym:ar:3', name: 'Band', avatar_url: 'b.jpg' })).toEqual({ kind: 'artist', ref: 'ym:ar:3', title: 'Band', subtitle: '', cover_url: 'b.jpg' })
+  })
+})
+
+describe('вид профиля с сервера', () => {
+  it('нет look (старый сервер) — простая шапка', () => {
+    expect(lookFromServer(undefined, [])).toBeNull()
+    expect(lookFromServer('x', [])).toBeNull()
+  })
+
+  it('цвет — в hex, чужие значения — по умолчанию, ссылки перепроверяются', () => {
+    const look = lookFromServer(
+      {
+        color: 'pink',
+        nick_font: 'evil',
+        nick_effect: 'neon',
+        layout: 'sideways',
+        status: 'тут',
+        bio: 7,
+        links: [
+          { kind: 'site', url: 'https://folzy.dev' },
+          { kind: 'site', url: 'javascript:alert(1)' },
+          { kind: 'site', url: 'https://folzy.dev/' },
+        ],
+        banner_url: 'https://try-sonar.ru/api/public/users/a/banner?v=1',
+        background_url: 'javascript:alert(1)',
+      },
+      [item('sc:1')],
+    )!
+    expect(look.color).toBe(colorHex('pink'))
+    expect(look.nickFont).toBe('default')
+    expect(look.nickEffect).toBe('neon')
+    expect(look.layout).toBe('avatar')
+    expect(look.status).toBe('тут')
+    expect(look.bio).toBe('')
+    expect(look.links).toEqual([{ kind: 'site', url: 'https://folzy.dev/' }])
+    expect(look.banner).toContain('/banner?v=1')
+    expect(look.background).toBe('')
+    expect(look.nickColor2).toBeNull()
+    expect(look.showcase.map((x) => x.ref)).toEqual(['sc:1'])
+  })
+
+  it('стиль ника в списках: нет — null, пустой объект — обычный ник', () => {
+    expect(readNickStyle(undefined)).toBeNull()
+    expect(readNickStyle({})).toEqual({ font: 'default', effect: 'none', color: null, color2: null })
+    expect(readNickStyle({ nick_font: 'pixel', nick_color2: 'teal' })).toEqual({ font: 'pixel', effect: 'none', color: null, color2: colorHex('teal') })
   })
 })

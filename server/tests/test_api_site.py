@@ -1,5 +1,6 @@
 """Этап 6 (SERVER_PROMPT): сайт из корня сервера, профиль `/@username` и история статуса для сайта."""
 import base64
+import io
 import itertools
 import json
 import time
@@ -51,6 +52,8 @@ def test_public_profile_header(client, con):
                         "now_playing": None, "last_played": None, "stats": None,
                         "top_artists": [], "likes": None, "playlists": None, "playlist_count": 0, "showcase": [],
                         "friends": None, "mutual": None, "listening_rhythm": None, "top_tracks": [], "deep": False,
+                        "look": {"layout": "avatar", "status": "", "bio": "", "links": [], "banner_url": None,
+                                 "background_url": None},
                         "private": []}, "пустой профиль — пустые разделы, а не нули"
     for nope in ("evil", "ghost"):
         r = client.get(f"/api/public/users/{nope}")
@@ -246,11 +249,11 @@ def test_profile_page_is_200_with_open_graph(client, con, site):
     assert '<title>Пик &lt;b&gt;&quot;x&quot; (@pic) · Sonar</title>' in r.text, "имя экранируется"
     assert 'property="og:type" content="profile"' in r.text and "Страница не найдена" not in r.text
     assert 'property="og:url" content="https://try-sonar.ru/@pic"' in r.text
-    assert 'property="og:image" content="https://try-sonar.ru/og/ru/home.png"' in r.text, "нет аватара — карточка сайта"
-    put_row(con, uid, "setting", "profile.avatar", data_url("png", PNG))
+    assert 'property="og:image" content="https://try-sonar.ru/api/public/users/pic/og.png?lang=ru"' in r.text
+    assert 'og:image:width" content="1200"' in r.text
     en = client.get("/en/@pic/")
     assert en.status_code == 200 and "english" in en.text and "/en/@pic" in en.text
-    assert 'og:image" content="https://try-sonar.ru/api/public/users/pic/avatar?v=' in en.text
+    assert 'og:image" content="https://try-sonar.ru/api/public/users/pic/og.png?lang=en"' in en.text
     add_user(con, "ivan.p")
     assert client.get("/@ivan.p").status_code == 200, "точка в нике разрешена при регистрации — профиль открывается"
     # нет такого, забанен, не ник — обычная 404 сайта
@@ -316,3 +319,96 @@ def test_no_site_dir_is_fine(con, tmp_path):
     c = TestClient(create_app(con, Settings(data_dir=tmp_path), site=tmp_path / "missing"))
     assert c.get("/").status_code == 404
     assert c.get("/api/health").json() == {"ok": True}
+
+
+def real_png(size=(64, 64), color=(200, 40, 40)):
+    from PIL import Image
+    out = io.BytesIO()
+    Image.new("RGB", size, color).save(out, "PNG")
+    return out.getvalue()
+
+
+@pytest.mark.parametrize("kind", ["banner", "background"])
+def test_public_banner_and_background(client, con, kind):
+    uid = user_id(con, "pic")
+    assert client.get(f"/api/public/users/pic/{kind}").status_code == 404
+    put_row(con, uid, "setting", f"profile.{kind}", data_url("png", PNG))
+    url = client.get("/api/public/users/pic").json()["look"][f"{kind}_url"]
+    assert url.startswith(f"https://try-sonar.ru/api/public/users/pic/{kind}?v=")
+    r = client.get(url.removeprefix("https://try-sonar.ru"))
+    assert r.status_code == 200 and r.content == PNG and "immutable" in r.headers["cache-control"]
+    put_row(con, uid, "setting", f"profile.{kind}", "data:image/svg+xml;base64,PHN2Zz4=")
+    assert client.get(f"/api/public/users/pic/{kind}").status_code == 404
+    assert client.get("/api/public/users/pic/secret").status_code == 400, "других картинок нет"
+
+
+def test_public_look_keeps_only_known_values(client, con):
+    uid = user_id(con, "pic")
+    for key, value in {"color": "violet", "nick_font": "lobster", "nick_effect": "neon", "nick_color2": "<script>",
+                       "layout": "evil", "status": "  слушаю  " + "x" * 200, "bio": 7,
+                       "links": [{"kind": "site", "url": "https://folzy.ru"}, {"kind": "site", "url": "javascript:alert(1)"},
+                                 {"kind": "telegram", "url": "https://evil.example"},
+                                 {"kind": "site", "url": "https://www.t.me/folzy"},
+                                 {"kind": "site", "url": "https://folzy.ru"},
+                                 {"kind": "telegram", "url": "https://localhost"}, "мусор"]}.items():
+        put_row(con, uid, "setting", f"profile.{key}", value)
+    look = client.get("/api/public/users/pic").json()["look"]
+    assert look["color"] == "violet" and look["nick_font"] == "lobster" and look["nick_effect"] == "neon"
+    assert "nick_color2" not in look and look["layout"] == "avatar" and look["bio"] == ""
+    assert look["status"].startswith("слушаю") and len(look["status"]) == 80
+    # тип — по домену, а не по присланному `kind`; повтор адреса — один раз
+    assert look["links"] == [{"kind": "site", "url": "https://folzy.ru"}, {"kind": "site", "url": "https://evil.example"},
+                             {"kind": "telegram", "url": "https://www.t.me/folzy"}]
+
+
+def test_profile_og_png(client, con):
+    from PIL import Image
+    uid = user_id(con, "pic")
+    con.execute("UPDATE users SET display_name = ? WHERE id = ?", ("Пик 😀 中", uid))
+    r = client.get("/api/public/users/pic/og.png")
+    assert r.status_code == 200 and r.headers["content-type"] == "image/png"
+    assert "max-age=3600" in r.headers["cache-control"] and r.headers["x-content-type-options"] == "nosniff"
+    assert Image.open(io.BytesIO(r.content)).size == (1200, 630)
+    # с аватаром, фоном и открытой статистикой — другая картинка; битая картинка профиля не роняет превью
+    put_row(con, uid, "setting", "profile.avatar", data_url("png", real_png()))
+    put_row(con, uid, "setting", "profile.background", data_url("png", PNG))
+    con.execute("INSERT INTO plays (user_id, ref, artist, played_at, listened_ms) VALUES (?,?,?,?,?)",
+                (uid, "sc:1", "a", now_ms(), 5 * 3_600_000))
+    full = client.get("/api/public/users/pic/og.png?lang=en")
+    assert full.status_code == 200 and full.content != r.content
+    con.execute("UPDATE users SET banned = 1 WHERE id = ?", (uid,))
+    assert client.get("/api/public/users/pic/og.png").status_code == 404
+
+
+def test_profile_og_hides_hours_when_stats_closed(con):
+    from sonar import profile_og
+    uid = user_id(con, "pic")
+    con.execute("INSERT INTO plays (user_id, ref, artist, played_at, listened_ms) VALUES (?,?,?,?,?)",
+                (uid, "sc:1", "a", now_ms(), 5 * 3_600_000))
+    user = con.execute("SELECT * FROM users WHERE id = ?", (uid,)).fetchone()
+    assert profile_og.inputs(con, user, "ru").hours == 5
+    put_row(con, uid, "setting", "privacy.stats", "friends")
+    assert profile_og.inputs(con, user, "ru").hours is None, "гость статистику не видит — и на картинке её нет"
+    assert profile_og.inputs(con, user, "xx").lang == "en"
+    assert profile_og.inputs(con, user, "pl").lang == "pl", "у картинки те же шесть языков, что у приложения"
+
+
+def test_profile_og_drops_glyphs_the_font_lacks():
+    from sonar import profile_og
+    font = profile_og._font(800, 40)
+    assert profile_og._printable(font, "Łódź 😀 中文 Ёжик ąćęłńśźż") == "Łódź Ёжик ąćęłńśźż", \
+        "польские и кириллица остаются, эмодзи и иероглифы — нет (вместо них были бы квадраты)"
+    assert profile_og._printable(font, "😀") == ""
+
+
+def test_profile_image_cache_counts_bytes(monkeypatch):
+    from sonar import profile_look
+    monkeypatch.setattr(profile_look, "_cache", {})
+    monkeypatch.setattr(profile_look, "_cache_bytes", 0)
+    monkeypatch.setattr(profile_look, "CACHE_BYTES", 1000)
+    profile_look._remember(("a",), (b"x" * 600, "image/webp", "e1"))
+    profile_look._remember(("b",), None)
+    assert set(profile_look._cache) == {("a",), ("b",)}
+    profile_look._remember(("c",), (b"x" * 600, "image/webp", "e2"))
+    assert set(profile_look._cache) == {("c",)}, "второй фон не влез в бюджет — старое выкинуто"
+    assert profile_look._cache_bytes == 600
