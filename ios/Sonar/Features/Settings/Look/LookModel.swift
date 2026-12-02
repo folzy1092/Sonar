@@ -7,6 +7,7 @@ enum LookKey {
     static let mode = "appearance.mode"
     static let coverTheme = "appearance.cover_theme"
     static let coverStrength = "appearance.cover_strength"
+    static let tint = "appearance.tint"
     static let preset = "appearance.preset"
     static let style = "appearance.style"
     static let surface = "appearance.surface"
@@ -215,6 +216,8 @@ struct LookInputs: Equatable, Sendable {
     var surface: Surface = .classic
     /// Насколько тема идёт за обложкой (`appearance.cover_strength`).
     var coverStrength: CoverStrength = .medium
+    /// Подкраска интерфейса (`appearance.tint`, как ПК `palette.ts`); в настройках по умолчанию — «Два цвета».
+    var tint: Tint = .calm
 
     @MainActor
     init(_ settings: SettingsStore) {
@@ -223,15 +226,17 @@ struct LookInputs: Equatable, Sendable {
         preset = settings.string(LookKey.preset)
         surface = Surface(rawValue: settings.string(LookKey.surface)) ?? .classic
         coverStrength = CoverStrength(setting: settings.string(LookKey.coverStrength))
+        tint = Tint(setting: settings.string(LookKey.tint))
     }
 
     init(mode: AppearanceMode = .dark, coverTheme: Bool = true, preset: String = "neutral", surface: Surface = .classic,
-         coverStrength: CoverStrength = .medium) {
+         coverStrength: CoverStrength = .medium, tint: Tint = .calm) {
         self.mode = mode
         self.coverTheme = coverTheme
         self.preset = preset
         self.surface = surface
         self.coverStrength = coverStrength
+        self.tint = tint
     }
 }
 
@@ -239,13 +244,22 @@ enum LookTheme {
     /// Токены темы, как ПК `Theme.apply`: под обложку — её цвет (серая или нет обложки — монохром),
     /// иначе готовая тема; формулы — выбранной поверхности, светлые или тёмные. AMOLED — только в тёмной.
     /// `coverLightness` — средняя светлота обложки: поверхности уходят за ней с силой `coverStrength`.
-    static func tokens(_ inputs: LookInputs, coverAccent: RGB?, coverLightness: Double? = nil, systemDark: Bool) -> ThemeTokens {
+    /// `coverBase` — основной цвет обложки: фон при «Два цвета»; без темы под обложку «Два цвета» = «Весь интерфейс».
+    static func tokens(_ inputs: LookInputs, coverAccent: RGB?, coverLightness: Double? = nil, coverBase: RGB? = nil,
+                       systemDark: Bool) -> ThemeTokens {
         let light = inputs.mode.isLight(systemDark: systemDark)
         let preset = ThemePreset.named(inputs.preset)
         let source = inputs.coverTheme ? coverAccent : preset.accent
         let cover = inputs.coverTheme ? coverLightness.map { CoverShift(strength: inputs.coverStrength, lightness: $0) } : nil
-        let tokens = Palette.theme(from: source, surface: inputs.surface, light: light, cover: cover)
+        let tint = effectiveTint(inputs)
+        let tokens = Palette.theme(from: source, surface: inputs.surface, light: light, cover: cover, tint: tint,
+                                   tone: tint == .duo ? coverBase : nil)
         return !inputs.coverTheme && preset.black && !light ? Palette.amoled(tokens) : tokens
+    }
+
+    /// Какая подкраска действует: «Два цвета» берёт фон из обложки, без темы под обложку его нет.
+    static func effectiveTint(_ inputs: LookInputs) -> Tint {
+        inputs.coverTheme || inputs.tint != .duo ? inputs.tint : .full
     }
 
     /// Образец для плитки темы: акцент и фон (как ПК `swatch`). Neutral / AMOLED без цвета — светлый

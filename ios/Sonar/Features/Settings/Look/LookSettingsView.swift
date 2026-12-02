@@ -8,7 +8,7 @@ import UIKit
 /// галереи), прозрачность и тип стекла, скругление, мини-плеер, анимации. Всё применяется сразу.
 struct LookSettingsView: View {
     enum Sheet: String, Identifiable {
-        case style, background, glass, corners, strength
+        case style, background, glass, corners, strength, tint
         var id: String { rawValue }
     }
 
@@ -29,6 +29,8 @@ struct LookSettingsView: View {
     private var opacity: Int { Int(settings.number(LookKey.opacity, fallback: 80).rounded()) }
     private var corners: MiniStyle.Corners { MiniStyle.current(settings).corners }
     private var strength: CoverStrength { CoverStrength(setting: settings.string(LookKey.coverStrength)) }
+    /// Без темы под обложку «Два цвета» показываем как «Весь интерфейс» — так тема и красится.
+    private var tint: Tint { LookTheme.effectiveTint(LookInputs(settings)) }
 
     /// Выбранный стиль: готовый, если его поверхность совпадает; иначе «Свой».
     private var styleTitle: String {
@@ -52,6 +54,11 @@ struct LookSettingsView: View {
                 .cascade(4)
                 .transition(.opacity.combined(with: .move(edge: .top)))
             }
+
+            LookCard {
+                LookRow(title: t("Подкраска"), value: t(tint.title), icon: .palette) { sheet = .tint }
+            }
+            .cascade(4)
 
             LookCard {
                 LookRow(title: "Стиль", value: styleTitle, icon: .paintBrush) { sheet = .style }
@@ -237,6 +244,15 @@ struct LookSettingsView: View {
                 settings.set(LookKey.coverStrength, .string(id))
             }
             .lookSheet(height: LookChoiceSheet.height(options.count))
+        case .tint:
+            // «Два цвета» берёт фон из обложки — без темы под обложку его нет (ПК Look.svelte)
+            let cover = settings.bool(LookKey.coverTheme)
+            let options = Tint.allCases.filter { $0 != .duo || cover }
+                .map { LookChoice(id: $0.rawValue, title: t($0.title), subtitle: t($0.hint), icon: tintIcon($0)) }
+            LookChoiceSheet(options: options, selected: tint.rawValue) { id in
+                settings.set(LookKey.tint, .string(id))
+            }
+            .lookSheet(height: LookChoiceSheet.height(options.count, subtitles: true))
         }
     }
 
@@ -301,6 +317,14 @@ struct LookSettingsView: View {
         case .balance: .contrast
         case .ultra: .drop
         case .noBlur: .dropOff
+        }
+    }
+
+    private func tintIcon(_ tint: Tint) -> IconName {
+        switch tint {
+        case .calm: .contrast
+        case .full: .palette
+        case .duo: .layers
         }
     }
 }
