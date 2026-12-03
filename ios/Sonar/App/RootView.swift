@@ -42,11 +42,13 @@ struct RootView: View {
             }
     }
 
-    @ViewBuilder
+    // цепочка модификаторов разбита на части: одной длинной компилятор не успевает вывести тип
     private var app: some View {
-        @Bindable var router = router
-        @Bindable var relogin = SoundCloudRelogin.shared
-        let animationsOn = settings.bool(LookKey.animations)
+        appSheets(appLifecycle(appPresented(appEvents(appChrome))))
+    }
+
+    /// Фон, вкладки, всплывашки над нижней панелью и сама панель.
+    private var appStack: some View {
         ZStack(alignment: .bottom) {
             // фон приложения (Интерфейс → Вид → Фон): тема, цвет обложки, сама обложка или своя картинка
             AppBackdrop().ignoresSafeArea()
@@ -97,6 +99,13 @@ struct RootView: View {
                 .allowsHitTesting(!chrome.barHidden)
                 .animation(Motion.spring, value: chrome.barHidden)
         }
+    }
+
+    /// Баннеры сверху, вход SoundCloud, отступ снизу, тема и анимации.
+    private var appChrome: some View {
+        @Bindable var relogin = SoundCloudRelogin.shared
+        let animationsOn = settings.bool(LookKey.animations)
+        return appStack
         .overlay(alignment: .top) {
             VStack(spacing: 8) {
                 // SoundCloud не принял ключи и починить их не вышло (POLISH_PROMPT п. 8)
@@ -149,6 +158,11 @@ struct RootView: View {
         .animation(.easeInOut(duration: 0.22), value: chrome.tab)
         .animation(Motion.spring, value: checker.popup)
         .animation(Motion.spring, value: InboxStore.shared.waiting.first?.id)
+    }
+
+    /// Обложка → тема, сообщения плеера, реакций и загрузок → тост.
+    private func appEvents(_ content: some View) -> some View {
+        content
         .onChange(of: engine.current?.coverURL, initial: true) { _, url in
             ThemeStore.shared.follow(cover: url)
         }
@@ -172,11 +186,22 @@ struct RootView: View {
                 DownloadStore.shared.message = nil
             }
         }
+    }
+
+    /// Полный плеер, отчёт о сбое, подтверждение входа.
+    private func appPresented(_ content: some View) -> some View {
+        @Bindable var router = router
+        return content
         .fullScreenCover(isPresented: $router.playerOpen) {
             FullPlayerView()
         }
         .crashReportSheet()
         .approveLoginOverlay()
+    }
+
+    /// Сеть, автоскачивание, журнал сбоев, показ перезаливов.
+    private func appLifecycle(_ content: some View) -> some View {
+        content
         .onChange(of: NetworkStatus.shared.isOnline) { _, online in
             withAnimation(Motion.spring) { offline.networkChanged(online: online) }
         }
@@ -196,6 +221,12 @@ struct RootView: View {
         .task(id: "\(engine.current?.ref ?? "")|\(engine.current?.artist ?? "")|\(engine.current?.title ?? "")|\(settings.bool(ReuploadDisplay.settingKey))") {
             await ReuploadStore.shared.refresh(engine.current, enabled: settings.bool(ReuploadDisplay.settingKey))
         }
+    }
+
+    /// Меню трека и экран обновления.
+    private func appSheets(_ content: some View) -> some View {
+        @Bindable var router = router
+        return content
         .sheet(item: $router.trackMenu) { item in
             TrackSheet(item: item)
                 .presentationDetents([.fraction(0.86), .large])
