@@ -2,6 +2,7 @@
 
 "Sonar Mix" = "Sonar Mix";
 "Любимые" = "Favorites";
+"Капсула дня" = "Daily capsule";
 "Быстрый плейлист" = "Quick playlist";
 
 "Любимые, Sonar Mix и быстрый плейлист — в одно касание." = "Favorites, Sonar Mix and a quick playlist — one tap away.";
@@ -9,7 +10,7 @@
 "Что включать" = "What to play";
 "Кнопка Sonar" = "Sonar button";
 "Sonar — кнопка" = "Sonar — button";
-"Одно касание — и играет Sonar Mix, Любимые или быстрый плейлист." = "One tap plays Sonar Mix, Favorites or a quick playlist.";
+"Одно касание — и играет Sonar Mix, Любимые, быстрый плейлист или капсула дня." = "One tap plays Sonar Mix, Favorites, a quick playlist or the daily capsule.";
 
 "Знак Sonar на экране блокировки: касание — и играет Sonar Mix." = "The Sonar mark on the Lock Screen: tap it and Sonar Mix starts.";
 

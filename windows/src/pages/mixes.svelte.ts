@@ -25,6 +25,10 @@ import {
   type SeedTrack,
 } from '../lib/home-mixes'
 import { DAYPART_TEXT, daypart, home } from './home-data.svelte'
+import { dailyCapsule, CAPSULE_STALE_WINDOW, type CapsuleSlot } from '../lib/daily-capsule'
+import { artistTaste } from '../lib/artist-prefs.svelte'
+import { prefList } from '../lib/artist-prefs-core'
+import { TEMPLATES } from '../lib/smart'
 
 // v2 — «Свежие» без хвоста и добора, с причинами: старый кэш дня с мусором не читаем
 const CACHE_KEY = 'sonar.home-mixes.v2'
@@ -51,6 +55,15 @@ function storageSet(c: MixCache) {
   } catch {
     // нет хранилища (приватный режим, квота) — подборки просто соберутся заново
   }
+}
+
+/** Любимые, которые давно не играли (как шаблон умного плейлиста «Давно не слушал», но окно — месяц). */
+const CAPSULE_STALE_DAYS = 30
+
+async function staleLiked(): Promise<Track[]> {
+  const forgotten = TEMPLATES.find((x) => x.id === 'forgotten')!.rules
+  const rules = { ...forgotten, conditions: [{ field: 'last_played' as const, op: 'before' as const, days: CAPSULE_STALE_DAYS }], limit: CAPSULE_STALE_WINDOW }
+  return (await api.smartPreview(rules)).tracks
 }
 
 /** Что пользователь уже знает и что любит: исполнители истории и Любимых, затравки для похожего. */
@@ -80,6 +93,11 @@ class Mixes {
   reasons = $state<Record<string, MixReason>>({})
   loading = $state(false)
   likeLoading = $state(false)
+  /** «Капсула дня»: пять треков и почему каждый (ref → доля). */
+  capsule = $state<Track[]>([])
+  capsuleSlots = $state<Record<string, CapsuleSlot>>({})
+  capsuleLoading = $state(false)
+  private capsuleDay = ''
   /** Для какой затравки собрано `like` (ref). */
   private likeFor = $state<string | null>(null)
   private day = ''
@@ -99,6 +117,8 @@ class Mixes {
   /** Подборка целиком (страница и карточка). */
   tracks(id: MixId): Track[] {
     switch (id) {
+      case 'capsule':
+        return this.capsule
       case 'daypart':
         return limitPerArtist(dedupe(home.mix), MAX_PER_ARTIST_LOOSE)
       case 'recent':
@@ -115,6 +135,8 @@ class Mixes {
   /** Название подборки (уже переведённое). */
   title(id: MixId): string {
     switch (id) {
+      case 'capsule':
+        return t('Капсула дня')
       case 'daypart':
         return t(DAYPART_TEXT[daypart(new Date().getHours())].mix)
       case 'recent':
@@ -133,6 +155,8 @@ class Mixes {
   /** Строка под названием: откуда треки. */
   about(id: MixId): string {
     switch (id) {
+      case 'capsule':
+        return t('Пять треков на сегодня: забытые любимые, соседи по карте и один случайный. Завтра — новые')
       case 'daypart':
         return t('Что ты слушаешь в эти часы и твои лайки')
       case 'recent':
@@ -150,6 +174,7 @@ class Mixes {
 
   /** Почему трек в подборке — строка под ним; только «Новое» и «Свежие», у остальных причина в шапке. */
   why(id: MixId, ref: string): string {
+    if (id === 'capsule') return this.capsuleWhy(ref)
     if (id !== 'new' && id !== 'fresh') return ''
     const r = this.reasons[ref]
     if (!r) return ''
@@ -159,7 +184,23 @@ class Mixes {
     return parts.join(' · ')
   }
 
+  private capsuleWhy(ref: string): string {
+    switch (this.capsuleSlots[ref]) {
+      case 'stale':
+        return t('Из Любимых — давно не играл')
+      case 'near': {
+        const near = this.reasons[ref]?.near
+        return near ? t('Рядом с {artist} на карте исполнителей', { artist: near }) : t('Новое рядом с твоим вкусом')
+      }
+      case 'random':
+        return t('Случайный из твоей медиатеки')
+      default:
+        return ''
+    }
+  }
+
   isLoading(id: MixId): boolean {
+    if (id === 'capsule') return this.capsuleLoading || (this.loading && !this.capsule.length)
     if (id === 'daypart' || id === 'recent') return home.loading
     if (id === 'like') return this.likeLoading
     return this.loading
@@ -179,7 +220,30 @@ class Mixes {
       }
     }
     if (!cache || !cache.new.length) await this.loadDiscover()
+    await this.loadCapsule(force)
     await this.loadLike(force)
+  }
+
+  /** Капсула меняется в полночь: тот же день — не пересобираем (сид — дата, итог тот же). */
+  private async loadCapsule(force: boolean) {
+    const day = dayKey()
+    if (this.capsuleLoading || (!force && this.capsuleDay === day && this.capsule.length)) return
+    this.capsuleLoading = true
+    try {
+      const [stale, favs] = await Promise.all([staleLiked().catch(() => [] as Track[]), api.favorites().catch(() => [] as Track[])])
+      // «соседи по карте» — новые треки, чей исполнитель рядом с любимыми; таких нет — просто новое для тебя
+      const mapped = this.newTracks.filter((x) => this.reasons[x.ref]?.near)
+      const near = mapped.length >= 2 ? mapped : this.newTracks
+      const pool = [...favs, ...home.recent]
+      const never = prefList(artistTaste.prefs).filter((p) => p.level === 'never').map((p) => p.name)
+      const byRef = new Map([...stale, ...near, ...pool].map((x) => [x.ref, x]))
+      const items = dailyCapsule({ day, stale, near, pool, never })
+      this.capsule = items.map((x) => byRef.get(x.track.ref)!).filter(Boolean)
+      this.capsuleSlots = Object.fromEntries(items.map((x) => [x.track.ref, x.slot]))
+      this.capsuleDay = day
+    } finally {
+      this.capsuleLoading = false
+    }
   }
 
   private async loadDiscover() {

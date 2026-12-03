@@ -4,7 +4,7 @@ import WidgetKit
 
 // Виджеты Sonar на экране «Домой». Без App Groups (их не даёт сторонняя подпись) виджет не видит данных
 // приложения — поэтому он статичный: знак Sonar и кнопки, которые открывают приложение ссылкой
-// `sonar://play/liked|wave|quick` (`App/DeepLink.swift`). Строго чёрно-белый, как знак (brand/README.md).
+// `sonar://play/liked|wave|quick|capsule` (`App/DeepLink.swift`). Строго чёрно-белый, как знак (brand/README.md).
 // Значки — те же MingCute-пути, что в приложении (`IconShape.swift`, `IconPaths.swift` — общие файлы).
 // Пункт управления и экран блокировки (iOS 18): кнопка и значки Sonar Mix — внизу файла. Всё живёт в
 // одном расширении SonarWidget.appex — его подписывает та же пара, что и приложение (ios.yml, BundlePreparer).
@@ -25,6 +25,7 @@ extension PlayTarget {
         case .liked: .heart
         case .wave: .wave
         case .quick: .bolt
+        case .capsule: .sparkles
         }
     }
 
@@ -136,6 +137,7 @@ enum WidgetTarget: String, AppEnum {
     case wave
     case liked
     case quick
+    case capsule
 
     static var typeDisplayRepresentation: TypeDisplayRepresentation { "Что включать" }
 
@@ -144,6 +146,7 @@ enum WidgetTarget: String, AppEnum {
             .wave: "Sonar Mix",
             .liked: "Любимые",
             .quick: "Быстрый плейлист",
+            .capsule: "Капсула дня",
         ]
     }
 
@@ -152,6 +155,7 @@ enum WidgetTarget: String, AppEnum {
         case .wave: .wave
         case .liked: .liked
         case .quick: .quick
+        case .capsule: .capsule
         }
     }
 }
@@ -214,7 +218,7 @@ struct SonarQuickWidget: Widget {
             QuickView(target: entry.target)
         }
         .configurationDisplayName("Sonar — кнопка")
-        .description("Одно касание — и играет Sonar Mix, Любимые или быстрый плейлист.")
+        .description("Одно касание — и играет Sonar Mix, Любимые, быстрый плейлист или капсула дня.")
         .supportedFamilies([.systemSmall])
     }
 }

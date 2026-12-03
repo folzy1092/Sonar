@@ -30,4 +30,9 @@ export default {
   'Открыть исполнителя': 'Open artist',
   'Похоже на {list}': 'Similar to {list}',
   'Рядом с {artist} на карте исполнителей': 'Next to {artist} on the artist map',
+  'Капсула дня': 'Daily capsule',
+  'Пять треков на сегодня: забытые любимые, соседи по карте и один случайный. Завтра — новые': 'Five tracks for today: forgotten favourites, map neighbours and one at random. New ones tomorrow',
+  'Из Любимых — давно не играл': 'From Favourites — not played in a while',
+  'Новое рядом с твоим вкусом': 'New, close to your taste',
+  'Случайный из твоей медиатеки': 'Random from your library',
 }

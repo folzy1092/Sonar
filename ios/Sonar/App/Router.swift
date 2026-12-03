@@ -30,6 +30,8 @@ enum Route: Hashable {
 enum HomeMix: String, Hashable {
     case forYou
     case discoveries
+    /// «Капсула дня» (`CapsuleStore`).
+    case capsule
 }
 
 /// Лист трека: какой трек и можно ли убрать его из списка, где он показан.

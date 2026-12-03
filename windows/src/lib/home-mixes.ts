@@ -3,10 +3,11 @@
 // Сеть и состояние — `mixes.svelte.ts`, страница — `pages/MixPage.svelte`.
 import type { ArtistRef, Track } from './api'
 
-/** Какие подборки бывают. `daypart` — «Твой вечер/утро/день/ночь», `like` — «Похоже на трек». */
-export type MixId = 'daypart' | 'recent' | 'new' | 'fresh' | 'like'
+/** Какие подборки бывают. `capsule` — «Капсула дня» (`daily-capsule.ts`), `daypart` — «Твой вечер/утро/день/ночь»,
+ *  `like` — «Похоже на трек». */
+export type MixId = 'capsule' | 'daypart' | 'recent' | 'new' | 'fresh' | 'like'
 
-export const MIX_IDS: readonly MixId[] = ['daypart', 'recent', 'new', 'fresh', 'like']
+export const MIX_IDS: readonly MixId[] = ['capsule', 'daypart', 'recent', 'new', 'fresh', 'like']
 
 export function isMixId(v: unknown): v is MixId {
   return typeof v === 'string' && (MIX_IDS as readonly string[]).includes(v)

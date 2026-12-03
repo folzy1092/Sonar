@@ -17,6 +17,7 @@ struct HomeView: View {
     /// Тап по вкладке «Главная» (и по левому кругу свёрнутой панели) — наверх.
     @State private var scroll = ScrollPosition(edge: .top)
     private var feed: HomeFeed { HomeFeed.shared }
+    private var capsule: CapsuleStore { CapsuleStore.shared }
     private var history: PlayHistory { PlayHistory.shared }
 
     var body: some View {
@@ -52,8 +53,15 @@ struct HomeView: View {
         .animation(Motion.spring, value: engine.waveMode)
         .animation(Motion.spring, value: offline.isOn)
         .pageBackground()
-        .task(id: offline.isOn) { if !offline.isOn { await feed.refresh() } }
-        .onChange(of: library.liked.count) { if !offline.isOn { Task { await feed.refresh() } } }
+        .task(id: offline.isOn) {
+            capsule.refresh()
+            if !offline.isOn { await feed.refresh() }
+            capsule.refresh()
+        }
+        .onChange(of: library.liked.count) {
+            capsule.refresh()
+            if !offline.isOn { Task { await feed.refresh(); capsule.refresh() } }
+        }
         .sheet(isPresented: $showModes) {
             WaveModeSheet()
                 .presentationDetents([.height(440)])
@@ -201,7 +209,7 @@ struct HomeView: View {
 
     @ViewBuilder
     private var mixes: some View {
-        if feed.forYou.isEmpty, feed.discoveries.isEmpty {
+        if capsule.tracks.isEmpty, feed.forYou.isEmpty, feed.discoveries.isEmpty {
             if feed.loading {
                 HStack(spacing: 16) {
                     MosaicPlaceholder()
@@ -213,18 +221,24 @@ struct HomeView: View {
         } else {
             ScrollView(.horizontal) {
                 HStack(alignment: .top, spacing: 16) {
+                    if !capsule.tracks.isEmpty {
+                        MosaicCard(title: t("Капсула дня"), subtitle: feed.subtitle(capsule.tracks), tracks: capsule.tracks) {
+                            router.push(.homeMix(.capsule), on: .home, chrome: chrome)
+                        }
+                        .cascade(0)
+                    }
                     if !feed.forYou.isEmpty {
                         // как на ПК: карточка открывает подборку, «Слушать» — на её странице
                         MosaicCard(title: "Для вас", subtitle: feed.subtitle(feed.forYou), tracks: feed.forYou) {
                             router.push(.homeMix(.forYou), on: .home, chrome: chrome)
                         }
-                        .cascade(0)
+                        .cascade(1)
                     }
                     if !feed.discoveries.isEmpty {
                         MosaicCard(title: "Открытия", subtitle: feed.subtitle(feed.discoveries), tracks: feed.discoveries) {
                             router.push(.homeMix(.discoveries), on: .home, chrome: chrome)
                         }
-                        .cascade(1)
+                        .cascade(2)
                     }
                 }
                 .scrollTargetLayout()

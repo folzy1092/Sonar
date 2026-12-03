@@ -1,0 +1,972 @@
+{
+  "cases": [
+    {
+      "name": "обычный день",
+      "input": {
+        "day": "2026-12-03",
+        "stale": [
+          {
+            "ref": "sc:s0",
+            "title": "Трек sc:s0",
+            "artist": "Земфира",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "sc:s1",
+            "title": "Трек sc:s1",
+            "artist": "Molchat Doma",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "sc:s2",
+            "title": "Трек sc:s2",
+            "artist": "Boards of Canada",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "sc:s3",
+            "title": "Трек sc:s3",
+            "artist": "Burial",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "sc:s4",
+            "title": "Трек sc:s4",
+            "artist": "Кино",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "sc:s5",
+            "title": "Трек sc:s5",
+            "artist": "Aphex Twin",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "sc:s6",
+            "title": "Трек sc:s6",
+            "artist": "Земфира",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "sc:s7",
+            "title": "Трек sc:s7",
+            "artist": "Molchat Doma",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "sc:s8",
+            "title": "Трек sc:s8",
+            "artist": "Boards of Canada",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "sc:s9",
+            "title": "Трек sc:s9",
+            "artist": "Burial",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "sc:s10",
+            "title": "Трек sc:s10",
+            "artist": "Кино",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "sc:s11",
+            "title": "Трек sc:s11",
+            "artist": "Aphex Twin",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "sc:s12",
+            "title": "Трек sc:s12",
+            "artist": "Земфира",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "sc:s13",
+            "title": "Трек sc:s13",
+            "artist": "Molchat Doma",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "sc:s14",
+            "title": "Трек sc:s14",
+            "artist": "Boards of Canada",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "sc:s15",
+            "title": "Трек sc:s15",
+            "artist": "Burial",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "sc:s16",
+            "title": "Трек sc:s16",
+            "artist": "Кино",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "sc:s17",
+            "title": "Трек sc:s17",
+            "artist": "Aphex Twin",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "sc:s18",
+            "title": "Трек sc:s18",
+            "artist": "Земфира",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "sc:s19",
+            "title": "Трек sc:s19",
+            "artist": "Molchat Doma",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "sc:s20",
+            "title": "Трек sc:s20",
+            "artist": "Boards of Canada",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "sc:s21",
+            "title": "Трек sc:s21",
+            "artist": "Burial",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "sc:s22",
+            "title": "Трек sc:s22",
+            "artist": "Кино",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "sc:s23",
+            "title": "Трек sc:s23",
+            "artist": "Aphex Twin",
+            "cover_url": null,
+            "duration_ms": 180000
+          }
+        ],
+        "near": [
+          {
+            "ref": "ym:n1",
+            "title": "Трек ym:n1",
+            "artist": "Буерак",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "ym:n2",
+            "title": "Трек ym:n2",
+            "artist": "Буерак",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "ym:n3",
+            "title": "Трек ym:n3",
+            "artist": "Ploho",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "sc:n4",
+            "title": "Трек sc:n4",
+            "artist": "Four Tet",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "ym:n5",
+            "title": "Трек ym:n5",
+            "artist": "Кино",
+            "cover_url": null,
+            "duration_ms": 180000
+          }
+        ],
+        "pool": [
+          {
+            "ref": "sc:s0",
+            "title": "Трек sc:s0",
+            "artist": "Земфира",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "sc:s1",
+            "title": "Трек sc:s1",
+            "artist": "Molchat Doma",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "sc:s2",
+            "title": "Трек sc:s2",
+            "artist": "Boards of Canada",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "sc:s3",
+            "title": "Трек sc:s3",
+            "artist": "Burial",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "sc:s4",
+            "title": "Трек sc:s4",
+            "artist": "Кино",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "sc:s5",
+            "title": "Трек sc:s5",
+            "artist": "Aphex Twin",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "ym:p1",
+            "title": "Трек ym:p1",
+            "artist": "Radiohead",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "ym:p2",
+            "title": "Трек ym:p2",
+            "artist": "Massive Attack",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "sc:p3",
+            "title": "Трек sc:p3",
+            "artist": "Portishead",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "ym:p4",
+            "title": "Трек ym:p4",
+            "artist": "Сплин",
+            "cover_url": null,
+            "duration_ms": 180000
+          }
+        ],
+        "never": []
+      },
+      "expect": [
+        {
+          "ref": "sc:s19",
+          "slot": "stale"
+        },
+        {
+          "ref": "sc:s2",
+          "slot": "stale"
+        },
+        {
+          "ref": "ym:n5",
+          "slot": "near"
+        },
+        {
+          "ref": "ym:n1",
+          "slot": "near"
+        },
+        {
+          "ref": "ym:p4",
+          "slot": "random"
+        }
+      ]
+    },
+    {
+      "name": "другой день",
+      "input": {
+        "day": "2026-12-04",
+        "stale": [
+          {
+            "ref": "sc:s0",
+            "title": "Трек sc:s0",
+            "artist": "Земфира",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "sc:s1",
+            "title": "Трек sc:s1",
+            "artist": "Molchat Doma",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "sc:s2",
+            "title": "Трек sc:s2",
+            "artist": "Boards of Canada",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "sc:s3",
+            "title": "Трек sc:s3",
+            "artist": "Burial",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "sc:s4",
+            "title": "Трек sc:s4",
+            "artist": "Кино",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "sc:s5",
+            "title": "Трек sc:s5",
+            "artist": "Aphex Twin",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "sc:s6",
+            "title": "Трек sc:s6",
+            "artist": "Земфира",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "sc:s7",
+            "title": "Трек sc:s7",
+            "artist": "Molchat Doma",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "sc:s8",
+            "title": "Трек sc:s8",
+            "artist": "Boards of Canada",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "sc:s9",
+            "title": "Трек sc:s9",
+            "artist": "Burial",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "sc:s10",
+            "title": "Трек sc:s10",
+            "artist": "Кино",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "sc:s11",
+            "title": "Трек sc:s11",
+            "artist": "Aphex Twin",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "sc:s12",
+            "title": "Трек sc:s12",
+            "artist": "Земфира",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "sc:s13",
+            "title": "Трек sc:s13",
+            "artist": "Molchat Doma",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "sc:s14",
+            "title": "Трек sc:s14",
+            "artist": "Boards of Canada",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "sc:s15",
+            "title": "Трек sc:s15",
+            "artist": "Burial",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "sc:s16",
+            "title": "Трек sc:s16",
+            "artist": "Кино",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "sc:s17",
+            "title": "Трек sc:s17",
+            "artist": "Aphex Twin",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "sc:s18",
+            "title": "Трек sc:s18",
+            "artist": "Земфира",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "sc:s19",
+            "title": "Трек sc:s19",
+            "artist": "Molchat Doma",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "sc:s20",
+            "title": "Трек sc:s20",
+            "artist": "Boards of Canada",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "sc:s21",
+            "title": "Трек sc:s21",
+            "artist": "Burial",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "sc:s22",
+            "title": "Трек sc:s22",
+            "artist": "Кино",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "sc:s23",
+            "title": "Трек sc:s23",
+            "artist": "Aphex Twin",
+            "cover_url": null,
+            "duration_ms": 180000
+          }
+        ],
+        "near": [
+          {
+            "ref": "ym:n1",
+            "title": "Трек ym:n1",
+            "artist": "Буерак",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "ym:n2",
+            "title": "Трек ym:n2",
+            "artist": "Буерак",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "ym:n3",
+            "title": "Трек ym:n3",
+            "artist": "Ploho",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "sc:n4",
+            "title": "Трек sc:n4",
+            "artist": "Four Tet",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "ym:n5",
+            "title": "Трек ym:n5",
+            "artist": "Кино",
+            "cover_url": null,
+            "duration_ms": 180000
+          }
+        ],
+        "pool": [
+          {
+            "ref": "sc:s0",
+            "title": "Трек sc:s0",
+            "artist": "Земфира",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "sc:s1",
+            "title": "Трек sc:s1",
+            "artist": "Molchat Doma",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "sc:s2",
+            "title": "Трек sc:s2",
+            "artist": "Boards of Canada",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "sc:s3",
+            "title": "Трек sc:s3",
+            "artist": "Burial",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "sc:s4",
+            "title": "Трек sc:s4",
+            "artist": "Кино",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "sc:s5",
+            "title": "Трек sc:s5",
+            "artist": "Aphex Twin",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "ym:p1",
+            "title": "Трек ym:p1",
+            "artist": "Radiohead",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "ym:p2",
+            "title": "Трек ym:p2",
+            "artist": "Massive Attack",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "sc:p3",
+            "title": "Трек sc:p3",
+            "artist": "Portishead",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "ym:p4",
+            "title": "Трек ym:p4",
+            "artist": "Сплин",
+            "cover_url": null,
+            "duration_ms": 180000
+          }
+        ],
+        "never": []
+      },
+      "expect": [
+        {
+          "ref": "sc:s11",
+          "slot": "stale"
+        },
+        {
+          "ref": "sc:s8",
+          "slot": "stale"
+        },
+        {
+          "ref": "ym:n5",
+          "slot": "near"
+        },
+        {
+          "ref": "ym:n2",
+          "slot": "near"
+        },
+        {
+          "ref": "sc:s3",
+          "slot": "random"
+        }
+      ]
+    },
+    {
+      "name": "никогда и нет соседей",
+      "input": {
+        "day": "2026-12-03",
+        "stale": [
+          {
+            "ref": "sc:s0",
+            "title": "Трек sc:s0",
+            "artist": "Земфира",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "sc:s1",
+            "title": "Трек sc:s1",
+            "artist": "Molchat Doma",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "sc:s2",
+            "title": "Трек sc:s2",
+            "artist": "Boards of Canada",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "sc:s3",
+            "title": "Трек sc:s3",
+            "artist": "Burial",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "sc:s4",
+            "title": "Трек sc:s4",
+            "artist": "Кино",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "sc:s5",
+            "title": "Трек sc:s5",
+            "artist": "Aphex Twin",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "sc:s6",
+            "title": "Трек sc:s6",
+            "artist": "Земфира",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "sc:s7",
+            "title": "Трек sc:s7",
+            "artist": "Molchat Doma",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "sc:s8",
+            "title": "Трек sc:s8",
+            "artist": "Boards of Canada",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "sc:s9",
+            "title": "Трек sc:s9",
+            "artist": "Burial",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "sc:s10",
+            "title": "Трек sc:s10",
+            "artist": "Кино",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "sc:s11",
+            "title": "Трек sc:s11",
+            "artist": "Aphex Twin",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "sc:s12",
+            "title": "Трек sc:s12",
+            "artist": "Земфира",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "sc:s13",
+            "title": "Трек sc:s13",
+            "artist": "Molchat Doma",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "sc:s14",
+            "title": "Трек sc:s14",
+            "artist": "Boards of Canada",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "sc:s15",
+            "title": "Трек sc:s15",
+            "artist": "Burial",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "sc:s16",
+            "title": "Трек sc:s16",
+            "artist": "Кино",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "sc:s17",
+            "title": "Трек sc:s17",
+            "artist": "Aphex Twin",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "sc:s18",
+            "title": "Трек sc:s18",
+            "artist": "Земфира",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "sc:s19",
+            "title": "Трек sc:s19",
+            "artist": "Molchat Doma",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "sc:s20",
+            "title": "Трек sc:s20",
+            "artist": "Boards of Canada",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "sc:s21",
+            "title": "Трек sc:s21",
+            "artist": "Burial",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "sc:s22",
+            "title": "Трек sc:s22",
+            "artist": "Кино",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "sc:s23",
+            "title": "Трек sc:s23",
+            "artist": "Aphex Twin",
+            "cover_url": null,
+            "duration_ms": 180000
+          }
+        ],
+        "near": [],
+        "pool": [
+          {
+            "ref": "sc:s0",
+            "title": "Трек sc:s0",
+            "artist": "Земфира",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "sc:s1",
+            "title": "Трек sc:s1",
+            "artist": "Molchat Doma",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "sc:s2",
+            "title": "Трек sc:s2",
+            "artist": "Boards of Canada",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "sc:s3",
+            "title": "Трек sc:s3",
+            "artist": "Burial",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "sc:s4",
+            "title": "Трек sc:s4",
+            "artist": "Кино",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "sc:s5",
+            "title": "Трек sc:s5",
+            "artist": "Aphex Twin",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "ym:p1",
+            "title": "Трек ym:p1",
+            "artist": "Radiohead",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "ym:p2",
+            "title": "Трек ym:p2",
+            "artist": "Massive Attack",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "sc:p3",
+            "title": "Трек sc:p3",
+            "artist": "Portishead",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "ym:p4",
+            "title": "Трек ym:p4",
+            "artist": "Сплин",
+            "cover_url": null,
+            "duration_ms": 180000
+          }
+        ],
+        "never": [
+          "ЗЕМФИРА",
+          "Burial"
+        ]
+      },
+      "expect": [
+        {
+          "ref": "sc:s19",
+          "slot": "stale"
+        },
+        {
+          "ref": "sc:s20",
+          "slot": "stale"
+        },
+        {
+          "ref": "ym:p2",
+          "slot": "random"
+        },
+        {
+          "ref": "sc:s10",
+          "slot": "stale"
+        },
+        {
+          "ref": "sc:s5",
+          "slot": "stale"
+        }
+      ]
+    },
+    {
+      "name": "мало треков — повтор исполнителя",
+      "input": {
+        "day": "2026-12-03",
+        "stale": [
+          {
+            "ref": "sc:a1",
+            "title": "Трек sc:a1",
+            "artist": "A",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "sc:a2",
+            "title": "Трек sc:a2",
+            "artist": "A",
+            "cover_url": null,
+            "duration_ms": 180000
+          }
+        ],
+        "near": [
+          {
+            "ref": "sc:a3",
+            "title": "Трек sc:a3",
+            "artist": "A",
+            "cover_url": null,
+            "duration_ms": 180000
+          }
+        ],
+        "pool": [
+          {
+            "ref": "sc:a4",
+            "title": "Трек sc:a4",
+            "artist": "A",
+            "cover_url": null,
+            "duration_ms": 180000
+          },
+          {
+            "ref": "sc:a1",
+            "title": "Трек sc:a1",
+            "artist": "A",
+            "cover_url": null,
+            "duration_ms": 180000
+          }
+        ],
+        "never": []
+      },
+      "expect": [
+        {
+          "ref": "sc:a2",
+          "slot": "stale"
+        },
+        {
+          "ref": "sc:a1",
+          "slot": "stale"
+        },
+        {
+          "ref": "sc:a3",
+          "slot": "near"
+        },
+        {
+          "ref": "sc:a4",
+          "slot": "random"
+        }
+      ]
+    },
+    {
+      "name": "пусто",
+      "input": {
+        "day": "2026-12-03",
+        "stale": [],
+        "near": [],
+        "pool": [],
+        "never": []
+      },
+      "expect": []
+    }
+  ]
+}

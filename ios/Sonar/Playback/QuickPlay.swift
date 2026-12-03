@@ -40,6 +40,10 @@ enum QuickPlay {
             }
         case .quick:
             try await playQuick(QuickPlaylist(setting: settings.string(QuickPlaylist.key)))
+        case .capsule:
+            CapsuleStore.shared.refresh()
+            try playList(CapsuleStore.shared.tracks, context: "Капсула дня",
+                         empty: t("В Любимых пока пусто"))
         }
     }
 
