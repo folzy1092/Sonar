@@ -76,7 +76,7 @@ final class PCFileTransferTests: XCTestCase {
         XCTAssertTrue(pc.closed)
         let url = try XCTUnwrap(store.localURL("sc:1"))
         XCTAssertEqual(try Data(contentsOf: url), mp3)
-        XCTAssertEqual(store.quality("sc:1"), "С ПК")
+        XCTAssertEqual(store.quality("sc:1"), t("С ПК"))  // подпись на языке устройства
         XCTAssertEqual(store.localURL("ym:2")?.pathExtension, "flac", "расширение по содержимому")
     }
 

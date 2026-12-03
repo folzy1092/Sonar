@@ -107,7 +107,8 @@ final class LibraryDBTests: XCTestCase {
         try Data(#"{"liked": \#(liked), "disliked": ["ym:9"], "degraded": true}"#.utf8).write(to: json(dir))
 
         let reopened = LibraryStore(file: json(dir))
-        XCTAssertEqual(reopened.liked.map(\.ref), ["sc:a", "sc:b", "sc:c"], "база не затёрта, новое дописано")
+        // новый лайк встаёт в начало (b, a), то, чего в базе нет, — дописывается в конец
+        XCTAssertEqual(reopened.liked.map(\.ref), ["sc:b", "sc:a", "sc:c"], "база не затёрта, новое дописано")
         XCTAssertEqual(reopened.disliked, ["ym:9"])
     }
 

@@ -154,7 +154,7 @@ final class LookThemeTests: XCTestCase {
         let suite = "look-tests-\(UUID().uuidString)"
         let settings = SettingsStore(storage: UserDefaults(suiteName: suite)!)
         let inputs = LookInputs(settings)
-        XCTAssertEqual(inputs, LookInputs(mode: .dark, coverTheme: true, preset: "neutral", surface: .classic))  // по умолчанию — «Классика»
+        XCTAssertEqual(inputs, LookInputs(mode: .dark, coverTheme: true, preset: "neutral", surface: .classic, tint: .duo))  // по умолчанию — «Классика», «Два цвета»
         XCTAssertEqual(settings.string("appearance.tab_style"), "floating")
         XCTAssertEqual(settings.string("appearance.background"), "cover_color")
         XCTAssertEqual(settings.number("appearance.opacity", fallback: 0), 80)
