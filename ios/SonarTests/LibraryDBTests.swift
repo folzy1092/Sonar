@@ -78,4 +78,47 @@ final class LibraryDBTests: XCTestCase {
         XCTAssertEqual(db.load().liked.map(\.artist), ["A"])
         XCTAssertEqual(db.load().likedAt, ["sc:1": 5])
     }
+
+    func testWithoutDatabaseLibraryIsDegradedAndReadsMigratedCopy() throws {
+        let dir = tempDirectory()
+        LibraryStore(file: json(dir)).toggleLike(makeTrack("sc:1", "A"))
+        let liked = String(decoding: try JSONEncoder().encode([makeTrack("sc:1", "A")]), as: UTF8.self)
+        try Data(#"{"liked": \#(liked)}"#.utf8).write(to: LibraryStore.migratedURL(for: json(dir)))
+        // база не открывается: на её месте папка
+        let files = FileManager.default
+        let dbURL = LibraryStore.databaseURL(for: json(dir))
+        try files.removeItem(at: dbURL)
+        try files.createDirectory(at: dbURL, withIntermediateDirectories: true)
+
+        let store = LibraryStore(file: json(dir))
+        XCTAssertTrue(store.degraded)
+        XCTAssertEqual(store.liked.map(\.ref), ["sc:1"], "JSON уже переехал — читаем копию .migrated")
+        XCTAssertFalse(LikesSyncAdapter(library: store, now: { 0 }).canScan, "неполная медиатека не шлёт снимок")
+    }
+
+    func testDegradedJsonOnlyAddsToFullDatabase() throws {
+        let dir = tempDirectory()
+        let store = LibraryStore(file: json(dir))
+        for ref in ["sc:a", "sc:b"] { store.toggleLike(makeTrack(ref, "A")) }
+        XCTAssertFalse(store.degraded)
+        XCTAssertTrue(LikesSyncAdapter(library: store, now: { 0 }).canScan)
+        // запуск без базы оставил JSON только с новым лайком
+        let liked = String(decoding: try JSONEncoder().encode([makeTrack("sc:c", "C")]), as: UTF8.self)
+        try Data(#"{"liked": \#(liked), "disliked": ["ym:9"], "degraded": true}"#.utf8).write(to: json(dir))
+
+        let reopened = LibraryStore(file: json(dir))
+        XCTAssertEqual(reopened.liked.map(\.ref), ["sc:a", "sc:b", "sc:c"], "база не затёрта, новое дописано")
+        XCTAssertEqual(reopened.disliked, ["ym:9"])
+    }
+
+    func testMergeKeepsDatabaseValues() {
+        let stored = LibraryDB.Rows(liked: [makeTrack("sc:1", "A")], likedAt: ["sc:1": 1], sources: ["sc:1": "ym"])
+        let legacy = LibraryDB.Rows(liked: [makeTrack("sc:2", "B"), makeTrack("sc:1", "X")],
+                                    likedAt: ["sc:1": 9, "sc:2": 2], sources: ["sc:1": "sc"], disliked: ["sc:7"])
+        let merged = LibraryStore.merge(stored, legacy)
+        XCTAssertEqual(merged.liked.map(\.artist), ["A", "B"])
+        XCTAssertEqual(merged.likedAt, ["sc:1": 1, "sc:2": 2])
+        XCTAssertEqual(merged.sources, ["sc:1": "ym"])
+        XCTAssertEqual(merged.disliked, ["sc:7"])
+    }
 }

@@ -7,6 +7,8 @@ import Foundation
 enum Lyricsfile {
     /// Промежуток между строками длиннее — вставляем пустую строку-паузу (как в обычном LRC lrclib).
     static let pauseMs = 3000
+    /// Время дальше суток — мусор (и `Int(x)` на таком числе роняет приложение): считаем, что времени нет.
+    static let maxMs = 86_400_000
 
     private struct Word {
         var text = ""
@@ -60,7 +62,7 @@ enum Lyricsfile {
     }
 
     private static func ms(_ v: Substring) -> Int? {
-        guard let x = Double(v.trimmingCharacters(in: .whitespaces)), x >= 0, x.isFinite else { return nil }
+        guard let x = Double(v.trimmingCharacters(in: .whitespaces)), x >= 0, x <= Double(maxMs) else { return nil }
         return Int(x.rounded())
     }
 

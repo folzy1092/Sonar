@@ -787,8 +787,10 @@ final class MyWave {
             let likedRefs = Set(liked.map(\.ref))
             let tagged = Set(WaveMath.ownMoodRefs(taste.ownMoods, mode: mode, recent: filter.recent))
             let extra = history.recent.filter { tagged.contains($0.ref) && !likedRefs.contains($0.ref) }
+            // как на ПК: свои теги ограничены только недельным «недавно» (внутри `ownMoodRefs`), не месяцем
+            let playedMonth = history.playedRefs(withinDays: 30).subtracting(tagged)
             forgotten = WaveMath.pickLiked(liked + extra, taste: taste, session: session, filter: filter,
-                                           playedMonth: history.playedRefs(withinDays: 30), k: share, noise: noise)
+                                           playedMonth: playedMonth, k: share, noise: noise)
             out = WaveMath.insertLiked(out, liked: forgotten)
         }
         for track in out { session.serve(track) }

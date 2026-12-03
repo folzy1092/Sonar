@@ -120,7 +120,7 @@ final class WaveEventsTests: XCTestCase {
         _ = try await a.syncOnce(server)
         libA.toggleLike(makeTrack("sc:x", "X")) // убрал на телефоне, но обычный синк ещё не прошёл
         libA.toggleLike(makeTrack("sc:y", "Y"))
-        // лайк, который телефон ни разу не тянул — тоже должен уйти
+        // лайк, который телефон ни разу не тянул (поставили на ПК после последнего обмена), — остаётся
         _ = try await server.push([SyncOp(opId: "pc:like:sc:w:1", type: "like", key: "sc:w",
                                           value: .object(["kind": .string("track")]), clientTs: 2, rev: 2)])
 
@@ -131,11 +131,11 @@ final class WaveEventsTests: XCTestCase {
         let w = await server.value("like", "sc:w")
         let playlist = await server.value("playlist", "pl_1")
         XCTAssertEqual(x?.isNull, true, "чего нет на телефоне — удалено на сервере")
-        XCTAssertEqual(w?.isNull, true, "и то, чего телефон не видел")
+        XCTAssertEqual(w?.isNull, false, "чего телефон не видел — не трогаем")
         XCTAssertNotNil(y.flatMap { $0.isNull ? nil : $0 })
         XCTAssertEqual(playlist?["name"].string, "ночь", "чужой тип не трогаем")
         _ = try await b.syncOnce(server)
-        XCTAssertEqual(libB.liked.map(\.ref), ["sc:y"])
+        XCTAssertEqual(Set(libB.liked.map(\.ref)), ["sc:y", "sc:w"])
     }
 
     func testTakeAllDropsPendingAndLocalOnlyRows() async throws {

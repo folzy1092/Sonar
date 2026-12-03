@@ -6,6 +6,8 @@ struct PCFile: Codable, Equatable, Sendable {
     let size: Int64
     let mime: String
     let track: Track
+    /// Время изменения файла на ПК (мс): вместе с `size` — отпечаток версии файла. Старый ПК его не шлёт.
+    var stamp: Int64? = nil
 }
 
 /// Кусок файла (`file_chunk`): `data` — base64 в JSON, `done` — последний кусок.
@@ -16,6 +18,7 @@ struct PCFileChunk: Codable, Equatable, Sendable {
     let mime: String
     let data: Data
     let done: Bool
+    var stamp: Int64? = nil
 }
 
 /// Откуда берём файлы: в жизни — `LANSyncTransport` (связь пульта), в тестах — подделка.
@@ -38,10 +41,14 @@ final class PCFileTransfer {
     static let maxPages = 200
     /// Сколько раз файл может смениться на ПК посреди переноса, прежде чем бросим.
     static let maxRestarts = 1
+    /// Больше трека не бывает: ПК, который обещает больше, — сломан, такой файл не берём.
+    static let maxFileBytes: Int64 = 2 << 30
 
+    /// `.part` — в Caches: tmp система чистит при каждом удобном случае, и докачка теряла бы смысл.
     static let shared = PCFileTransfer(
         store: DownloadStore.shared,
-        parts: FileManager.default.temporaryDirectory.appendingPathComponent("sonar-pc-files", isDirectory: true))
+        parts: (FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory).appendingPathComponent("sonar-pc-files", isDirectory: true))
 
     private(set) var running = false
     /// Сколько файлов уже забрали / сколько надо в этом заходе.
@@ -117,7 +124,10 @@ final class PCFileTransfer {
             from = next
         }
         var seen = Set<String>()
-        return all.filter { seen.insert($0.ref).inserted && !store.isDownloaded($0.ref) && !store.isQueued($0.ref) }
+        return all.filter {
+            (0...Self.maxFileBytes).contains($0.size) && seen.insert($0.ref).inserted
+                && !store.isDownloaded($0.ref) && !store.isQueued($0.ref)
+        }
     }
 
     /// Один файл: дописываем `.part` с его размера и кладём в «Скачанное».
@@ -126,14 +136,18 @@ final class PCFileTransfer {
         let part = parts.appendingPathComponent(DownloadStore.fileName(ref: file.ref, ext: "part"))
         let mime = try await download(file, into: part, from: source)
         try await store.adopt(file.track, part: part, mime: mime, quality: t("С ПК"))
+        try? FileManager.default.removeItem(at: Self.printURL(part))
     }
 
-    /// Кусками с размера `.part`, сверяя отступ каждого куска; файл на ПК сменился (другой размер) — заново.
-    /// Возвращает MIME последнего куска.
+    /// Кусками с размера `.part`, сверяя отступ каждого куска; файл на ПК сменился (другой размер или время
+    /// изменения) — заново. Рядом с `.part` лежит отпечаток версии (`.print`): не совпал с нынешним — `.part` от
+    /// другой версии файла, докачивать его нельзя. Возвращает MIME последнего куска.
     private func download(_ file: PCFile, into part: URL, from source: PCFileSource) async throws -> String {
         var expected = file.size
+        var stamp = file.stamp
         var offset = Self.size(of: part)
-        if offset > expected { offset = 0 }
+        if offset > expected || Self.readPrint(part) != Self.print(size: expected, stamp: stamp) { offset = 0 }
+        try Self.writePrint(part, size: expected, stamp: stamp)
         if !FileManager.default.fileExists(atPath: part.path) {
             FileManager.default.createFile(atPath: part.path, contents: nil)
         }
@@ -145,12 +159,16 @@ final class PCFileTransfer {
         while true {
             let chunk = try await source.fileChunk(ref: file.ref, offset: offset)
             guard chunk.ref == file.ref, chunk.offset == offset else { throw RemoteSyncError.badReply }
-            if chunk.size != expected {
-                guard restarts < Self.maxRestarts else { throw RemoteSyncError.badReply }
+            if chunk.size != expected || (chunk.stamp != nil && chunk.stamp != stamp) {
+                guard restarts < Self.maxRestarts, (0...Self.maxFileBytes).contains(chunk.size) else {
+                    throw RemoteSyncError.badReply
+                }
                 restarts += 1
                 try handle.truncate(atOffset: 0)
                 offset = 0
                 expected = chunk.size
+                stamp = chunk.stamp
+                try Self.writePrint(part, size: expected, stamp: stamp)
                 continue
             }
             try handle.write(contentsOf: chunk.data)
@@ -162,6 +180,18 @@ final class PCFileTransfer {
         }
         guard offset == expected else { throw RemoteSyncError.badReply }
         return mime
+    }
+
+    static func printURL(_ part: URL) -> URL { part.appendingPathExtension("print") }
+
+    static func print(size: Int64, stamp: Int64?) -> String { "\(size):\(stamp.map(String.init) ?? "-")" }
+
+    private static func readPrint(_ part: URL) -> String? {
+        (try? Data(contentsOf: printURL(part))).map { String(decoding: $0, as: UTF8.self) }
+    }
+
+    private static func writePrint(_ part: URL, size: Int64, stamp: Int64?) throws {
+        try Data(print(size: size, stamp: stamp).utf8).write(to: printURL(part), options: .atomic)
     }
 
     private static func size(of url: URL) -> Int64 {

@@ -18,11 +18,15 @@ protocol SyncAdapter: AnyObject {
     /// Строку больше не держим ни у себя, ни в журнале и не шлём на её месте удаление: у журнала волны — старше
     /// срока хранения. Остальным адаптерам не нужно.
     func isExpired(_ key: SyncKey, value: JSONValue) -> Bool
+    /// false — хранилище сейчас не знает своего состояния (медиатека без базы, `LibraryStore.degraded`): снимок не
+    /// снимаем, иначе пустое хранилище разослало бы удаление всего. Пришедшее применяется как обычно.
+    var canScan: Bool { get }
 }
 
 extension SyncAdapter {
     func finishApply(journal: SyncJournal) -> Set<SyncKey> { [] }
     func isExpired(_ key: SyncKey, value: JSONValue) -> Bool { false }
+    var canScan: Bool { true }
 }
 
 /// Куда отправлять: сервер по HTTP (`HTTPSyncTransport`) или в памяти (`MemorySyncServer`, тесты).
@@ -76,7 +80,7 @@ final class SyncEngine {
     @discardableResult
     func scan() -> Int {
         var changed = 0
-        for adapter in adapters {
+        for adapter in adapters where adapter.canScan {
             changed += journal.drop(types: adapter.types) { adapter.isExpired($0, value: $1) }
             changed += journal.record(adapter.snapshot(journal: journal), types: adapter.types, now: now())
         }
@@ -85,8 +89,9 @@ final class SyncEngine {
     }
 
     /// «Отправить на сервер» (SPEC §3.10): правда — телефон. Всё своё уходит заново со свежим `client_ts` (настройки
-    /// побеждают), а чего у телефона нет из того, что он умеет хранить, — удаляется на сервере. Строки, которых телефон
-    /// хранить не умеет (настройки-объекты ПК, альбомы в лайках, старый журнал волны), не трогаются — поэтому не
+    /// побеждают), а что телефон у себя удалил (в журнале `null`), удаляется и на сервере, даже если там его вернули.
+    /// Строки, которых журнал не знает (пришли после последнего `pull`), и строки, которых телефон хранить не умеет
+    /// (настройки-объекты ПК, альбомы в лайках, старый журнал волны), не трогаются: телефон их просто не видел — поэтому не
     /// `POST /sync/replace`: тот стёр бы всё чужое и берёт до 500 строк одним телом. Дальше — обычный обмен пачками.
     func sendAll(_ transport: SyncTransport) async throws -> SyncReport {
         scan()
@@ -96,7 +101,7 @@ final class SyncEngine {
             let key = SyncKey(change.type, change.key)
             guard let adapter = adapters.first(where: { $0.types.contains(change.type) }),
                   !adapter.isExpired(key, value: change.value),
-                  journal.value(key)?.isNull ?? true else { continue }
+                  journal.value(key)?.isNull == true else { continue }
             gone.append(key)
         }
         journal.republish(types: Set(adapters.flatMap(\.types)), deleting: gone, now: now())

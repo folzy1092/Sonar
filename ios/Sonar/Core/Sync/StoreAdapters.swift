@@ -80,6 +80,7 @@ enum LikeOrder {
 final class LikesSyncAdapter: SyncAdapter {
     let types: Set<String> = ["like"]
     private let library: LibraryStore
+    var canScan: Bool { !library.degraded }
     private let now: () -> Int64
 
     init(library: LibraryStore, now: @escaping () -> Int64) {
@@ -134,6 +135,7 @@ final class LikesSyncAdapter: SyncAdapter {
 final class DislikesSyncAdapter: SyncAdapter {
     let types: Set<String> = ["dislike"]
     private let library: LibraryStore
+    var canScan: Bool { !library.degraded }
     private let artist: (String) -> String?
     private let now: () -> Int64
 
@@ -171,6 +173,7 @@ final class DislikesSyncAdapter: SyncAdapter {
 final class TrackPrefsSyncAdapter: SyncAdapter {
     let types: Set<String> = ["track_pref"]
     private let library: LibraryStore
+    var canScan: Bool { !library.degraded }
     private let offsets: () -> [String: Int]
     private let setOffset: (String, Int?) -> Void
 

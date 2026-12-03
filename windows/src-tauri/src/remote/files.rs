@@ -26,6 +26,16 @@ struct Entry {
   size: u64,
   mime: String,
   track: Track,
+  /// Время изменения файла (мс от эпохи): с `size` — отпечаток версии, по нему телефон не склеит `.part`
+  /// из двух разных версий файла.
+  #[serde(skip_serializing_if = "Option::is_none")]
+  stamp: Option<u64>,
+}
+
+/// Время изменения файла в мс; файловая система его не знает — `None` (телефон сверит только размер).
+fn stamp(path: &Path) -> Option<u64> {
+  let at = std::fs::metadata(path).ok()?.modified().ok()?;
+  Some(at.duration_since(std::time::UNIX_EPOCH).ok()?.as_millis() as u64)
 }
 
 /// Ответ на запрос файлов. Ошибки — кодом: `not_found` (файла нет в скачанном), `bad_body` (offset за концом),
@@ -52,8 +62,8 @@ fn list(dir: &Path, tracks: &[Track], from: usize, re: Option<&str>) -> String {
   let mut used = 0;
   let mut next = None;
   for (i, t) in tracks.iter().enumerate().skip(from) {
-    let Some((_, mime, size)) = track_cache::pinned_in(dir, &t.ref_) else { continue };
-    let entry = Entry { ref_: t.ref_.clone(), size, mime, track: t.clone() };
+    let Some((path, mime, size)) = track_cache::pinned_in(dir, &t.ref_) else { continue };
+    let entry = Entry { ref_: t.ref_.clone(), size, mime, track: t.clone(), stamp: stamp(&path) };
     let cost = serde_json::to_string(&entry).map(|s| s.len()).unwrap_or(0);
     if !files.is_empty() && used + cost > LIST_BUDGET {
       next = Some(i);
@@ -85,7 +95,7 @@ fn chunk(dir: &Path, track_ref: &str, offset: u64, re: Option<&str>) -> String {
     }
   };
   let done = offset + data.len() as u64 >= size;
-  let body = json!({
+  let mut body = json!({
     "ref": track_ref,
     "offset": offset,
     "size": size,
@@ -93,6 +103,9 @@ fn chunk(dir: &Path, track_ref: &str, offset: u64, re: Option<&str>) -> String {
     "data": base64::engine::general_purpose::STANDARD.encode(&data),
     "done": done,
   });
+  if let Some(at) = stamp(&path) {
+    body["stamp"] = json!(at);
+  }
   protocol::message("file_chunk", body, re)
 }
 
@@ -156,6 +169,9 @@ mod tests {
 
     let v = parse(&list(&dir, &tracks, 2, Some("m1")));
     assert_eq!(v["body"]["files"].as_array().unwrap().len(), 1, "с номера");
+    let stamped = files[0]["stamp"].as_u64().expect("отпечаток версии в списке");
+    let piece = parse(&chunk(&dir, "sc:1", 0, Some("m1")));
+    assert_eq!(piece["body"]["stamp"].as_u64(), Some(stamped), "в куске — тот же");
   }
 
   #[test]
