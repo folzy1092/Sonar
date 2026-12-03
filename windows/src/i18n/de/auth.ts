@@ -16,6 +16,7 @@ export default {
   "Ссылка действует ещё {time}": "Der Link gilt noch {time}",
   "Регистрация": "Registrieren",
   "Логин": "Login",
+  "auth::логин": "login",
   "Пароль": "Passwort",
   "Пароль ещё раз": "Passwort wiederholen",
   "Секунду…": "Einen Moment…",
