@@ -63,6 +63,7 @@ pub fn session_ended(err: &str) -> bool {
 pub fn notify_ended(app: &tauri::AppHandle, err: &str) {
   use tauri::Emitter;
   if session_ended(err) {
+    log::warn!("аккаунт: окно выходит из Sonar ({})", if err == "signed_out" { "сессии нет" } else { "аккаунт заблокирован" });
     let _ = app.emit("account-ended", err.to_owned());
   }
 }
@@ -194,11 +195,28 @@ fn signed_in(session: &str, user: &Value) -> Res<()> {
 }
 
 fn forget() {
-  *TOKEN.lock().unwrap_or_else(|p| p.into_inner()) = None;
-  let _ = crate::secrets::delete(SESSION);
+  forget_if(None);
+}
+
+/// Выход. `sent` — токен, с которым ушёл запрос, получивший 401: выходим, только если сессия всё ещё та же (поздний
+/// 401 со старого токена после нового входа новую сессию не стирает). Замок кэша держится, пока стирается keyring, —
+/// параллельный `token()` не перечитает старый токен обратно в память.
+fn forget_if(sent: Option<&str>) -> bool {
+  {
+    let mut cached = TOKEN.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some(sent) = sent {
+      let current = cached.clone().or_else(|| crate::secrets::load::<String>(SESSION).filter(|t| !t.is_empty()));
+      if current.as_deref() != Some(sent) {
+        return false;
+      }
+    }
+    let _ = crate::secrets::delete(SESSION);
+    *cached = None;
+  }
   let _ = crate::secrets::delete(USER);
   crate::cred_sync::reset();
   crate::live::wake(); // вышли — живое соединение рвём сразу
+  true
 }
 
 pub(crate) async fn call(core: &Core, db: &Mutex<Store>, method: reqwest::Method, path: &str, body: Option<Value>, auth: bool) -> Res<Value> {
@@ -262,9 +280,14 @@ pub(crate) async fn request(
   crate::offline::guard().map_err(CallError::Other)?;
   let url = format!("{}/{}", base(db), path.trim_start_matches('/'));
   let mut req = core.sonar().request(method, &url).timeout(timeout);
+  let mut sent = None;
   if auth {
-    let Some(tok) = token() else { return Err(CallError::Other("signed_out".into())) };
-    req = req.bearer_auth(tok);
+    let Some(tok) = token() else {
+      log::warn!("аккаунт: локального входа нет — запрос не отправлен");
+      return Err(CallError::Other("signed_out".into()));
+    };
+    req = req.bearer_auth(&tok);
+    sent = Some(tok);
   }
   if let Some(b) = body {
     req = req.json(&b);
@@ -277,11 +300,18 @@ pub(crate) async fn request(
   let text = r.text().await.unwrap_or_default();
   if !(200..300).contains(&status) {
     let e = parse_error(status, &text);
-    if auth && (e.status == 401 || e.is_banned()) {
-      // выход из аккаунта — самое неприятное, что делает клиент: в журнале — кто и почему
+    // выходим по тому же условию, по которому окно узнаёт о выходе (`to_front`): 401 от прокси хостера HTML-ом —
+    // не повод стирать вход
+    if auth && ((e.status == 401 && e.code == "unauthorized") || e.is_banned()) {
       let head = path.trim_start_matches('/').split(['/', '?']).next().unwrap_or("");
-      log::warn!("аккаунт: сервер ответил {} на {head}/… ({}) — выхожу из Sonar", e.status, e.code);
-      forget(); // сессию отозвали или аккаунт заблокирован — локально тоже выходим (при бане токен сервер хранит, но не пускает)
+      // сессию отозвали или аккаунт заблокирован — локально тоже выходим (при бане токен сервер хранит, но не пускает)
+      if forget_if(sent.as_deref()) {
+        log::warn!("аккаунт: сервер ответил {} на {head}/… ({}) — выхожу из Sonar", e.status, e.code);
+      } else {
+        // ответ на запрос со старым токеном, а уже вошли заново — новую сессию не трогаем и окну не говорим
+        log::warn!("аккаунт: поздний {} на {head}/… со старой сессии — вход не трогаю", e.status);
+        return Err(CallError::Other("Сессия сменилась — повтори".into()));
+      }
     }
     return Err(CallError::Api(e));
   }

@@ -26,7 +26,19 @@ private final class FakeTimer: BlendTimer {
 /// Дек с ручками сведения: время файла идёт только при игре, кривые — по времени файла, рампы — всегда.
 @MainActor
 private final class FakeDeck: BlendDeckControl {
-    var currentTime = 0.0
+    /// Перемотка как у AVPlayer: время стоит столько секунд после записи (0 — мгновенная, как раньше).
+    var seekFreezeSec = 0.0
+    private(set) var seeks = 0
+    private var time = 0.0
+    private var frozen = 0.0
+    var currentTime: Double {
+        get { time }
+        set {
+            time = newValue
+            seeks += 1
+            frozen = seekFreezeSec
+        }
+    }
     var rate = 1.0
     var preservesPitch = true
     private(set) var isPaused = true
@@ -53,7 +65,11 @@ private final class FakeDeck: BlendDeckControl {
     func blendShift(_ ratio: Double) { shift = ratio }
 
     func tick(_ dt: Double) {
-        if !isPaused { currentTime += dt * rate }
+        if frozen > 0 {
+            frozen = max(0, frozen - dt)
+        } else if !isPaused {
+            time += dt * rate
+        }
         _ = automation.step(ms: currentTime * 1000, dt: dt)
     }
 }
@@ -279,6 +295,21 @@ final class BlendControllerTests: XCTestCase {
         s.advance(step)
         s.advance(step)
         XCTAssertLessThan(abs(s.ctl.phaseErrMs), 30)
+    }
+
+    /// Медленная перемотка (AVPlayer, 0,3 с) не уходит в петлю «перемотка отменяет перемотку»: за весь переход —
+    /// не больше `maxSeeks`, и между ними B играет.
+    func testSlowSeekDoesNotLoopAndCapsSeeks() throws {
+        let s = Rig()
+        try s.toPreroll()
+        try s.until { s.bPlaying }
+        let b = try XCTUnwrap(s.deckB)
+        b.currentTime += 0.5 // дрейф на полсекунды
+        b.seekFreezeSec = 0.3
+        let start = b.seeks
+        try s.until(maxSec: 60) { !s.promoted.isEmpty }
+        XCTAssertGreaterThan(b.seeks - start, 0, "большой уход — перемотка была")
+        XCTAssertLessThanOrEqual(b.seeks - start, BlendController.maxSeeks)
     }
 
     func testPauseStopsBAndResumePlaysB() throws {

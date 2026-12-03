@@ -25,7 +25,15 @@ struct Keyring;
 
 impl Vault for Keyring {
   fn get(&self, name: &str) -> Option<String> {
-    keyring::Entry::new(SERVICE, name).ok()?.get_password().ok()
+    match keyring::Entry::new(SERVICE, name).and_then(|e| e.get_password()) {
+      Ok(v) => Some(v),
+      Err(keyring::Error::NoEntry) => None,
+      // сбой Диспетчера учётных данных, а не «записи нет» — в журнал: так выглядел вылет из аккаунта на ПК
+      Err(e) => {
+        log::warn!("keyring: не прочитал {name}: {e}");
+        None
+      }
+    }
   }
   fn set(&self, name: &str, value: &str) -> Result<()> {
     keyring::Entry::new(SERVICE, name)?.set_password(value)?;

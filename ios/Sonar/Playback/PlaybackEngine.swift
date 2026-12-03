@@ -1774,7 +1774,8 @@ extension PlaybackEngine: BlendHost {
             let hls = p.currentItem.flatMap { blendDecks[ObjectIdentifier($0)] }.map { $0.hls ? " hls \(String(format: "%.2f", $0.hlsGain))" : "" } ?? " без дека"
             return "громк \(String(format: "%.2f", p.volume)) скор \(String(format: "%.2f", p.rate)) \(status) t \(t.isFinite ? String(format: "%.1f", t) : "-")\(hls)"
         }
-        CrashLog.note("сведение: \(blend.phase) · A[\(describe(player))] · B[\(describe(standby))] · деков \(blendDecks.count)")
+        // player — текущий дек: после промоута это уже B
+        CrashLog.note("сведение: \(blend.phase) · фаза \(Int(blend.phaseErrMs)) мс · перемоток \(blend.seekCount) · текущий[\(describe(player))] · второй[\(describe(standby))] · деков \(blendDecks.count)")
     }
 
     func after(_ sec: Double, _ run: @escaping @MainActor () -> Void) -> BlendTimer {
