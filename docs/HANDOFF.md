@@ -339,6 +339,11 @@ PACK_3 §5 (цена «от … в месяц») и §6 (выпуск 0.4.0) в�
   (огромная встроенная обложка) — тоже ссылкой. **На Windows проверить**: fetch с Range к `http://127.0.0.1:<порт>`
   из WebView2 (`bytes=N-` — «простой» Range, preflight не нужен; `Content-Range` сервер открывает), что FLAC Яндекса играет без щелчков на стыках, и что при перещёлкивании
   треков память не растёт; что-то не так — выключить «Экономный буфер».
+- **Сборка iPhone на CI** падала с 2026-12-01 (`1dbfd28a`): цепочка модификаторов `RootView.app` выросла так, что
+  компилятор не успевал вывести тип («unable to type-check this expression in reasonable time»). Разбито на
+  `appStack` → `appChrome` → `appEvents` → `appPresented` → `appLifecycle` → `appSheets` (порядок модификаторов прежний).
+  Новые `.onChange` / `.sheet` в корень — в подходящую часть, не в одну цепочку. Локальный `swiftc -typecheck` на Mac
+  этого не ловит (быстрее раннера), смотреть лог CI.
 - Стенд лежал во временной папке сессии и не сохранён; как собрать заново: `vite` + подмена `__TAURI_INTERNALS__` в
   Playwright, замер `Performance.getMetrics` и `Tracing.requestMemoryDump` (счётчики `blink_objects/…ComputedStyle`).
 
