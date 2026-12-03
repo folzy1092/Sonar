@@ -198,19 +198,9 @@ final class DownloadStore {
                 progress[ref] = nil
                 return
             }
-            try save(track, part: part, source: source)
+            try save(track, part: part, fallbackExtension: source.fileExtension, quality: source.quality)
             progress[ref] = nil
-            if fetchesCovers, let cover = await fetchCover(track) {
-                if entries[ref] != nil {
-                    entries[ref]?.cover = cover
-                    coverFiles.insert(cover)
-                    save()
-                } else if !entries.values.contains(where: { $0.cover == cover }) {
-                    // удалили, пока качалась обложка
-                    try? FileManager.default.removeItem(at: coversDirectory.appendingPathComponent(cover))
-                }
-            }
-            onSaved?(track)
+            await finishSaved(track)
         } catch {
             if cancelled.remove(ref) != nil {
                 progress[ref] = nil
@@ -231,8 +221,46 @@ final class DownloadStore {
         }
     }
 
+    /// Готовый файл, пришедший не из сервиса, — перенос с ПК по Wi‑Fi (`PCFileTransfer`): `.part` становится
+    /// скачанным треком, как после обычной загрузки (обложка, текст рядом). Уже скачан или качается из сервиса —
+    /// файл просто убираем (два писателя в один файл не пускаем).
+    func adopt(_ track: Track, part: URL, mime: String, quality: String) async throws {
+        let ref = track.ref
+        guard entries[ref] == nil, progress[ref] == nil else {
+            try? FileManager.default.removeItem(at: part)
+            return
+        }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try save(track, part: part, fallbackExtension: Self.fileExtension(mime: mime), quality: quality)
+        await finishSaved(track)
+    }
+
+    /// После сохранения: обложка рядом и `onSaved` (текст песни).
+    private func finishSaved(_ track: Track) async {
+        let ref = track.ref
+        if fetchesCovers, let cover = await fetchCover(track) {
+            if entries[ref] != nil {
+                entries[ref]?.cover = cover
+                coverFiles.insert(cover)
+                save()
+            } else if !entries.values.contains(where: { $0.cover == cover }) {
+                // удалили, пока качалась обложка
+                try? FileManager.default.removeItem(at: coversDirectory.appendingPathComponent(cover))
+            }
+        }
+        onSaved?(track)
+    }
+
+    /// MIME файла с ПК → расширение, если по байтам не узнали.
+    static func fileExtension(mime: String) -> String {
+        let mime = mime.lowercased()
+        if mime.contains("flac") { return "flac" }
+        if mime.contains("mp4") || mime.contains("m4a") || mime.contains("aac") { return "m4a" }
+        return "mp3"
+    }
+
     /// `.part` → файл с расширением по содержимому, запись в список.
-    private func save(_ track: Track, part: URL, source: DownloadSource) throws {
+    private func save(_ track: Track, part: URL, fallbackExtension: String, quality: String) throws {
         let ref = track.ref
         // расширение — по содержимому: FLAC Яндекса бывает и в MP4-контейнере, а AVPlayer
         // узнаёт формат локального файла по расширению
@@ -240,13 +268,13 @@ final class DownloadStore {
             defer { try? handle.close() }
             return handle.readData(ofLength: 12)
         } ?? Data()
-        let name = Self.fileName(ref: ref, ext: Self.sniffExtension(head) ?? source.fileExtension)
+        let name = Self.fileName(ref: ref, ext: Self.sniffExtension(head) ?? fallbackExtension)
         let target = directory.appendingPathComponent(name)
         try? FileManager.default.removeItem(at: target)
         try FileManager.default.moveItem(at: part, to: target)
         Self.excludeFromBackup(target)
         let bytes = (try? FileManager.default.attributesOfItem(atPath: target.path)[.size] as? NSNumber)?.int64Value ?? 0
-        entries[ref] = Entry(track: track, file: name, quality: source.quality, bytes: bytes)
+        entries[ref] = Entry(track: track, file: name, quality: quality, bytes: bytes)
         downloaded.removeAll { $0.ref == ref }
         downloaded.insert(track, at: 0)
         save()

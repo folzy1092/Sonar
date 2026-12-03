@@ -6,6 +6,7 @@
 //! Протокол — docs/API.md «Пульт».
 
 mod devices;
+mod files;
 mod mdns;
 mod pairing;
 pub mod protocol;
@@ -164,7 +165,22 @@ impl Remote {
         None
       }
       Incoming::Sync(req) => Some(self.sync(device_id, req, re).await),
+      Incoming::Files(req) => Some(self.files(device_id, req, re)),
     }
+  }
+
+  /// Перенос скачанного на телефон (`files.rs`): только привязанным и не в офлайне. Свой аккаунт Sonar у ПК
+  /// не мешает — файлы через сервер не ездят.
+  fn files(&self, device_id: &str, req: protocol::FileRequest, re: Option<&str>) -> String {
+    if !self.inner.lock().unwrap().vault().has(device_id) {
+      return protocol::error("not_paired", re);
+    }
+    if crate::offline::is_on() {
+      return protocol::error("offline", re);
+    }
+    let Some(db) = self.app.try_state::<crate::commands::Db>() else { return protocol::error("files_failed", re) };
+    let Some(dir) = crate::track_cache::pinned_dir() else { return protocol::error("not_found", re) };
+    files::answer(&db.0, dir, req, re)
   }
 
   /// Синк по Wi‑Fi (`sync_hub.rs`): только привязанным, не в офлайне и пока ПК не вошёл в аккаунт Sonar.

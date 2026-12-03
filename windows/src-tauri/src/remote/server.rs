@@ -135,7 +135,7 @@ async fn handshake(remote: &Remote, ws: &mut Ws) -> Option<protocol::DeviceHello
         Ok((pc, key)) => (protocol::paired(&pc, &key, re), Some(device)),
         Err(code) => (protocol::error(code, re), None),
       },
-      Incoming::Command(_) | Incoming::Sync(_) => (protocol::error("not_paired", re), None),
+      Incoming::Command(_) | Incoming::Sync(_) | Incoming::Files(_) => (protocol::error("not_paired", re), None),
     };
     ws.send(Message::text(reply)).await.ok()?;
     if done.is_some() {

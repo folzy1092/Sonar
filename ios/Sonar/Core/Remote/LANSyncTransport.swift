@@ -1,6 +1,6 @@
 import Foundation
 
-/// Синк с ПК по Wi‑Fi, пока не вошли в аккаунт Sonar: отдельная короткая связь пульта (`RemoteConnection`) на один обмен.
+/// Синк с ПК по Wi‑Fi, пока не вошли в аккаунт Sonar (и перенос скачанного — `PCFileTransfer`): отдельная короткая связь пульта (`RemoteConnection`) на один обмен.
 /// Находит ПК по id через Bonjour (или берёт адрес, по которому уже подключён пульт), входит ключом пульта
 /// (`hello` → `welcome`) и шлёт `sync_push` / `sync_pull` (docs/API.md «Синк по Wi‑Fi»). Прослушивания не
 /// шлёт: телефон отдаёт их только серверу Sonar, иначе они попали бы туда дважды. После обмена — `close()`.
@@ -51,6 +51,24 @@ final class LANSyncTransport: SyncTransport {
     }
 
     func plays(_ plays: [PlayUpload]) async throws -> Int { 0 }
+
+    /// Страница скачанного на ПК (перенос файлов, docs/API.md «Перенос скачанного»).
+    func fileList(from: Int) async throws -> (files: [PCFile], next: Int?) {
+        try await open()
+        guard case let .fileList(files, next) = try await request({ RemoteSync.fileList(from: from, id: $0) }) else {
+            throw RemoteSyncError.badReply
+        }
+        return (files, next)
+    }
+
+    /// Кусок файла с байта `offset`.
+    func fileChunk(ref: String, offset: Int64) async throws -> PCFileChunk {
+        try await open()
+        guard case let .fileChunk(chunk) = try await request({ RemoteSync.fileGet(ref: ref, offset: offset, id: $0) }) else {
+            throw RemoteSyncError.badReply
+        }
+        return chunk
+    }
 
     /// Закрыть связь; всё, что ещё ждёт ответа, — ошибкой.
     func close() {
@@ -178,7 +196,7 @@ final class LANSyncTransport: SyncTransport {
             } else {
                 failAll(RemoteSyncError.refused(code))
             }
-        case .pushed, .pulled:
+        case .pushed, .pulled, .fileList, .fileChunk:
             if let re { resolve(re, .success(reply)) }
         }
     }

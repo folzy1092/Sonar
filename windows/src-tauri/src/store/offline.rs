@@ -111,6 +111,21 @@ impl Store {
     Ok(out)
   }
 
+  /// Скачанные руками треки со снимками (новые сверху) — список для переноса на телефон (`remote/files.rs`).
+  pub fn offline_pinned_tracks(&self) -> Result<Vec<Track>> {
+    let mut st = self.db.prepare("SELECT ref, meta_json FROM offline_tracks WHERE kind = ?1 ORDER BY added_at DESC, ref")?;
+    let rows: Vec<(String, String)> =
+      st.query_map([KIND_PINNED], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+    let mut out = Vec::with_capacity(rows.len());
+    for (r, meta) in rows {
+      match serde_json::from_str::<Option<Track>>(&meta).ok().flatten() {
+        Some(t) => out.push(t),
+        None => out.extend(self.tracks(&[r])?),
+      }
+    }
+    Ok(out)
+  }
+
   /// Сигналы для «Sonar Mix офлайн» по `refs` (то, что играет без сети) — три запроса на весь пул, не на трек.
   pub fn offline_mix_signals(&self, refs: &[String]) -> Result<MixSignals> {
     let wanted: HashSet<&str> = refs.iter().map(String::as_str).collect();
@@ -240,6 +255,17 @@ mod tests {
 
   fn key(r: &str) -> String {
     crate::track_cache::key(r)
+  }
+
+  #[test]
+  fn pinned_tracks_only_pinned() {
+    let mut s = Store::memory().unwrap();
+    s.upsert_tracks(&[track("sc:1", "Скачан"), track("sc:2", "Кэш")]).unwrap();
+    s.offline_put("sc:1", "sc_1.audio", "audio/mpeg", 10, KIND_PINNED).unwrap();
+    s.offline_put("sc:2", "sc_2.audio", "audio/mpeg", 10, KIND_CACHE).unwrap();
+    let got = s.offline_pinned_tracks().unwrap();
+    assert_eq!(got.iter().map(|t| t.ref_.as_str()).collect::<Vec<_>>(), vec!["sc:1"]);
+    assert_eq!(got[0].title, "Скачан");
   }
 
   #[test]

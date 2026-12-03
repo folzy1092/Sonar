@@ -94,6 +94,17 @@ pub enum Incoming {
   Command(Command),
   /// Синк по Wi‑Fi без входа в аккаунт (API.md §6 поверх пульта): только привязанным.
   Sync(SyncRequest),
+  /// Перенос скачанного с ПК на телефон (`files.rs`): только привязанным, по одному файлу, с докачкой.
+  Files(FileRequest),
+}
+
+/// Запрос файлов скачанного.
+#[derive(Debug, Clone, PartialEq)]
+pub enum FileRequest {
+  /// Список скачанного с номера `from` (ответ режется по размеру, дальше — `next`).
+  List { from: usize },
+  /// Кусок файла трека `ref` с байта `offset`.
+  Get { ref_: String, offset: u64 },
 }
 
 /// Запрос синка — то же, что `POST /sync/push` и `GET /sync/pull` у сервера. Прослушиваний (`plays`) здесь
@@ -183,6 +194,21 @@ fn parse_body(kind: &str, body: &Value) -> Result<Incoming, ParseError> {
         Some(v) => v.as_i64().filter(|s| *s >= 0).ok_or(ParseError::BadBody("since"))?,
       };
       Ok(Incoming::Sync(SyncRequest::Pull { since }))
+    }
+    "file_list" => {
+      let from = match body.get("from") {
+        None | Some(Value::Null) => 0,
+        Some(v) => v.as_u64().ok_or(ParseError::BadBody("from"))? as usize,
+      };
+      Ok(Incoming::Files(FileRequest::List { from }))
+    }
+    "file_get" => {
+      let ref_ = optional_ref(body)?.ok_or(ParseError::BadBody("ref"))?;
+      let offset = match body.get("offset") {
+        None | Some(Value::Null) => 0,
+        Some(v) => v.as_u64().ok_or(ParseError::BadBody("offset"))?,
+      };
+      Ok(Incoming::Files(FileRequest::Get { ref_, offset }))
     }
     "toggle" => cmd(Command::Toggle),
     "next" => cmd(Command::Next),
@@ -404,6 +430,26 @@ mod tests {
       Incoming::Sync(r) => Ok(r),
       other => panic!("не синк: {other:?}"),
     }
+  }
+
+  #[test]
+  fn file_requests() {
+    let files = |kind: &str, body: Value| match parse(&env(kind, body)) {
+      Ok((_, Incoming::Files(r))) => Ok(r),
+      Ok((_, other)) => panic!("не файлы: {other:?}"),
+      Err(e) => Err(e),
+    };
+    assert_eq!(files("file_list", json!({})).unwrap(), FileRequest::List { from: 0 });
+    assert_eq!(files("file_list", json!({ "from": 40 })).unwrap(), FileRequest::List { from: 40 });
+    assert_eq!(files("file_list", json!({ "from": -1 })).unwrap_err(), ParseError::BadBody("from"));
+    assert_eq!(
+      files("file_get", json!({ "ref": "sc:1", "offset": 1024 })).unwrap(),
+      FileRequest::Get { ref_: "sc:1".into(), offset: 1024 }
+    );
+    assert_eq!(files("file_get", json!({ "ref": "sc:1" })).unwrap(), FileRequest::Get { ref_: "sc:1".into(), offset: 0 });
+    assert_eq!(files("file_get", json!({ "offset": 0 })).unwrap_err(), ParseError::BadBody("ref"));
+    assert_eq!(files("file_get", json!({ "ref": "../etc", "offset": 0 })).unwrap_err(), ParseError::BadBody("ref"));
+    assert_eq!(files("file_get", json!({ "ref": "sc:1", "offset": 1.5 })).unwrap_err(), ParseError::BadBody("offset"));
   }
 
   fn sync_op(kind: &str) -> Value {
