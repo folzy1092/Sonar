@@ -197,6 +197,7 @@ struct ArtistScreen: View {
     /// Все треки — ради числа в «Все треки · N»; грузятся после шапки.
     @State private var allTracks: [ArtistTrack]?
     @State private var serviceSimilar: [Artist] = []
+    @State private var walking = false
     private static let repostsLimit = 50
     private static let popularRows = 5
     private static let repostRows = 3
@@ -257,6 +258,7 @@ struct ArtistScreen: View {
                     let similar = similarArtists(page.artist)
                     if !similar.isEmpty {
                         similarSection(similar)
+                        if !offline.isOn { walkLink(page.artist, neighbors: similar) }
                     }
                 } else if let failed {
                     HintCard(icon: .info, text: failed).padding(.top, 30)
@@ -385,6 +387,41 @@ struct ArtistScreen: View {
         }
         .buttonStyle(PressableStyle(scale: 0.98, haptic: false))
         .animation(Motion.spring, value: allTracks?.count)
+    }
+
+    /// «Прогулка по похожим» — Sonar Mix от исполнителя по соседям (`ArtistWalkFeed`, как прогулка по карте на ПК).
+    private func walkLink(_ artist: Artist, neighbors: [Artist]) -> some View {
+        Button {
+            startWalk(artist, neighbors: neighbors)
+        } label: {
+            HStack(spacing: Sp.s2) {
+                SonarIcon(.wave, size: 16)
+                Text(t("Прогулка по похожим"))
+                    .sonarFont(.body, weight: .medium)
+                if walking { ProgressView().controlSize(.small).tint(Theme.textSecondary) }
+                Spacer()
+            }
+            .foregroundStyle(Theme.textSecondary)
+            .frame(height: Ctl.l)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PressableStyle(scale: 0.98, haptic: false))
+        .disabled(walking)
+        .animation(Motion.spring, value: walking)
+    }
+
+    private func startWalk(_ artist: Artist, neighbors: [Artist]) {
+        walking = true
+        Task {
+            defer { walking = false }
+            let feed = ArtistWalkFeed(origin: artist, neighbors: neighbors)
+            let first = await feed.first()
+            guard !first.isEmpty else {
+                router.say(t("Ни у исполнителя, ни у соседей не нашлось треков"))
+                return
+            }
+            engine.playWalk(first, feed: feed)
+        }
     }
 
     /// «Репосты» и рядом значок репоста с ником исполнителя; 3 строки и «Все».

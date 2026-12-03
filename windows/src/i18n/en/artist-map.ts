@@ -42,4 +42,8 @@ export default {
   'заметная связь': 'noticeable link',
   'слабая связь': 'weak link',
   'исполнитель|исполнителя|исполнителей': 'artist|artists',
+  'Прогулка': 'Walk',
+  'Sonar Mix · прогулка от {name}': 'Sonar Mix · walk from {name}',
+  'Ни у исполнителя, ни у соседей не нашлось треков': 'Neither the artist nor their neighbours have any tracks',
+  'Sonar Mix от этого исполнителя по соседям на карте': 'Sonar Mix from this artist through its neighbours on the map',
 }

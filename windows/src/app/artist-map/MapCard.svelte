@@ -16,6 +16,8 @@
   import { artistRef, clusterMembers, connections } from '../../lib/artist-map/graph'
   import { artistsCount, clusterTitle, strengthLabel, whyText } from '../../lib/artist-map/why'
   import { offline } from '../../lib/offline.svelte'
+  import { artistWalk } from '../../player/artist-walk.svelte'
+  import { walkable } from '../../lib/artist-map/walk'
 
   interface Props {
     node: MapNode
@@ -36,7 +38,7 @@
   /** Треков в плейлист по кучке (больше Rust и не отдаст). */
   const CLUSTER_LIMIT = 200
 
-  let busy = $state<'play' | 'cluster' | null>(null)
+  let busy = $state<'play' | 'walk' | 'cluster' | null>(null)
 
   const links = $derived(connections(graph, node.key, LINKS_SHOWN))
   const ref = $derived(artistRef(node))
@@ -56,6 +58,19 @@
       const tracks = await mapApi.clusterTracks([node.name], PLAY_LIMIT)
       if (!tracks.length) toast.show(t('У этого исполнителя нет треков в медиатеке'))
       else await player.playList(tracks, 0, `artist-map:${node.key}`, node.name)
+    } catch (e) {
+      toast.show(errorText(e))
+    } finally {
+      busy = null
+    }
+  }
+
+  /** «Прогулка»: Sonar Mix от этого исполнителя по соседям, камера карты идёт за треком. */
+  async function walk() {
+    if (busy) return
+    busy = 'walk'
+    try {
+      if (!(await artistWalk.start(graph, node.key))) toast.show(t('Ни у исполнителя, ни у соседей не нашлось треков'))
     } catch (e) {
       toast.show(errorText(e))
     } finally {
@@ -102,6 +117,11 @@
     {#if node.discovered}
       <button class="primary" disabled={busy !== null} onclick={play}>
         <Icon name="play" size={15} />{t('Слушать')}
+      </button>
+    {/if}
+    {#if walkable(node) && links.length}
+      <button class="ghost" disabled={busy !== null} onclick={walk} title={t('Sonar Mix от этого исполнителя по соседям на карте')}>
+        <Icon name="shuffle" size={15} />{t('Прогулка')}
       </button>
     {/if}
     {#if ref}

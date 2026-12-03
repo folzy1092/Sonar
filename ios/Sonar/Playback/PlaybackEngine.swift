@@ -171,6 +171,9 @@ final class PlaybackEngine {
     @ObservationIgnored private var deadQueue = ""
     @ObservationIgnored private lazy var wave = MyWave(source: MusicCore.shared, library: .shared, history: .shared)
     @ObservationIgnored private var waveMoreLoading = false
+    /// «Прогулка» от исполнителя (`ArtistWalkFeed`): пока не nil, конец очереди добирает она, а не «Авто похожие».
+    @ObservationIgnored private var walk: ArtistWalkFeed?
+    @ObservationIgnored private var walkMoreLoading = false
     /// Сколько реально прослушано у текущего трека (мс) — для истории и сигналов волны.
     @ObservationIgnored private var listenedMs: Double = 0
     @ObservationIgnored private var lastTick: Double?
@@ -270,6 +273,7 @@ final class PlaybackEngine {
         isRecapQueue = recap
         lastFailedRef = nil
         isWave = false
+        walk = nil
         isMix = mix
         waveSeed = nil
         waveReasons = [:]
@@ -1099,6 +1103,10 @@ final class PlaybackEngine {
             topUpWave()
             return
         }
+        if let walk {
+            topUpWalk(walk)
+            return
+        }
         guard !isRecapQueue, SettingsStore.shared.bool("general.similar_autoplay"), repeatMode != .one, !autoplayLoading,
               order.count - pos - 1 < Autoplay.left else { return }
         let queue = order.map { tracks[$0] }
@@ -1254,6 +1262,35 @@ final class PlaybackEngine {
             self.waveReasons = self.wave.reasons
             if self.wave.takeFreshNote() { self.message = t("Свежего мало — добавил незнакомое") }
             self.refreshWaveCache()
+        }
+    }
+
+    /// «Прогулка» от исполнителя: Sonar Mix идёт по похожим, `first` — первая порция (её собрал экран исполнителя).
+    func playWalk(_ first: [Track], feed: ArtistWalkFeed) {
+        guard !first.isEmpty else { return }
+        let before = queueId
+        play(first, at: 0, context: t("Sonar Mix · прогулка от {name}", ["name": feed.origin.name]), mix: true)
+        // пульт отдал список ПК — своя очередь не менялась, прогулку не держим
+        if queueId != before { walk = feed }
+    }
+
+    /// Прогулка: до конца очереди меньше трёх — следующая остановка. Идти некуда — дальше «Авто похожие».
+    private func topUpWalk(_ feed: ArtistWalkFeed) {
+        guard !walkMoreLoading, repeatMode != .one, order.count - pos - 1 < Autoplay.left else { return }
+        let id = queueId
+        walkMoreLoading = true
+        Task {
+            defer { self.walkMoreLoading = false }
+            let fresh = await feed.more()
+            guard id == self.queueId, self.walk === feed else { return }
+            guard !fresh.isEmpty else {
+                if feed.ended { self.walk = nil }
+                return
+            }
+            for track in fresh {
+                self.tracks.append(track)
+                self.order.append(self.tracks.count - 1)
+            }
         }
     }
 
