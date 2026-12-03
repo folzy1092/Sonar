@@ -57,6 +57,11 @@ struct DevicePickerSheet: View {
                         .padding(.top, 14)
                         .transition(.opacity.combined(with: .offset(y: 10)))
                 }
+                if let pc = filesPC {
+                    PCFilesCard(pc: pc)
+                        .padding(.top, 14)
+                        .transition(.opacity.combined(with: .offset(y: 10)))
+                }
             }
             .padding(.horizontal, 18)
             .padding(.bottom, 24)
@@ -79,6 +84,12 @@ struct DevicePickerSheet: View {
     /// ПК, с которым идёт синк по Wi‑Fi (без входа в аккаунт), — для карточки синка.
     private var syncPC: RemoteSyncPC? {
         guard let pc = RemoteSyncPC.load(), SyncService.shared.currentTarget() == .lan(pcID: pc.id) else { return nil }
+        return pc
+    }
+
+    /// Привязанный пультом ПК — с него можно забрать скачанное (в офлайне карточку не показываем).
+    private var filesPC: RemoteSyncPC? {
+        guard !OfflineFlag.isOn, let pc = RemoteSyncPC.load(), RemoteControl.key(for: pc.id) != nil else { return nil }
         return pc
     }
 

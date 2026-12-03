@@ -29,6 +29,22 @@ enum RemoteSync {
         encode(type: "sync_pull", id: id, body: PullBody(since: since))
     }
 
+    private struct FileListBody: Encodable { let from: Int }
+    private struct FileGetBody: Encodable {
+        let ref: String
+        let offset: Int64
+    }
+
+    /// Что скачано на ПК, с номера `from` (перенос скачанного, `PCFileTransfer`).
+    static func fileList(from: Int, id: String) -> String {
+        encode(type: "file_list", id: id, body: FileListBody(from: from))
+    }
+
+    /// Кусок файла с байта `offset`.
+    static func fileGet(ref: String, offset: Int64, id: String) -> String {
+        encode(type: "file_get", id: id, body: FileGetBody(ref: ref, offset: offset))
+    }
+
     private static func encode<B: Encodable>(type: String, id: String, body: B) -> String {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
@@ -63,6 +79,9 @@ enum RemoteSync {
         case pushed(SyncPushReply)
         /// `more` — ПК отдал не всё (предел по размеру), просим ещё с нового `rev`.
         case pulled(SyncPullReply, more: Bool)
+        /// Страница скачанного на ПК; `next` — с какого номера просить дальше (nil — всё).
+        case fileList([PCFile], next: Int?)
+        case fileChunk(PCFileChunk)
         case error(code: String)
         /// `welcome`, `state`, `pong`… — их разбирает `RemoteProtocol.decode`.
         case other(type: String)
@@ -81,6 +100,10 @@ enum RemoteSync {
         let more: Bool?
     }
     private struct ErrorBody: Decodable { let code: String? }
+    private struct FileListIn: Decodable {
+        let files: [PCFile]
+        let next: Int?
+    }
 
     /// Ответ ПК → `(re, что пришло)`; не JSON / другая версия / битое тело — ошибка.
     static func decode(_ text: String) throws -> (re: String?, reply: Reply) {
@@ -96,6 +119,11 @@ enum RemoteSync {
             case "sync_pull":
                 let body = try decoder.decode(Wrapped<PullBodyIn>.self, from: data).body
                 return (re, .pulled(SyncPullReply(rev: body.rev, changes: body.changes), more: body.more ?? false))
+            case "file_list":
+                let body = try decoder.decode(Wrapped<FileListIn>.self, from: data).body
+                return (re, .fileList(body.files, next: body.next))
+            case "file_chunk":
+                return (re, .fileChunk(try decoder.decode(Wrapped<PCFileChunk>.self, from: data).body))
             case "error":
                 let code = (try? decoder.decode(Wrapped<ErrorBody>.self, from: data))?.body.code
                 return (re, .error(code: code ?? "unknown"))
@@ -180,6 +208,8 @@ enum RemoteSyncError: LocalizedError, Equatable {
             case "offline": "На ПК включён офлайн-режим"
             case "server_sync": "ПК синхронизируется с сервером Sonar"
             case "too_big": "Слишком большая пачка изменений"
+            case "not_found": "Файла больше нет на ПК"
+            case "files_failed": "ПК не смог прочитать скачанное"
             default: "ПК не принял синхронизацию"
             }
         }

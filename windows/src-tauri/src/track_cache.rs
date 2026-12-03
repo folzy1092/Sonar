@@ -199,6 +199,12 @@ pub fn lookup(track_ref: &str) -> Option<(PathBuf, String, u64)> {
   RECENT.get().and_then(|d| found(d, track_ref))
 }
 
+/// Файл скачанного (`<кэш>/pinned`) в папке `dir`: путь, тип и размер. Для переноса на телефон — только
+/// скачанное, автокэш не отдаём.
+pub fn pinned_in(dir: &Path, track_ref: &str) -> Option<(PathBuf, String, u64)> {
+  found(dir, track_ref)
+}
+
 /// Трек скачан руками.
 pub fn is_pinned(track_ref: &str) -> bool {
   PINNED.get().is_some_and(|d| found(d, track_ref).is_some())

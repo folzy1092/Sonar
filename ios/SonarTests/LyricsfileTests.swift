@@ -38,7 +38,7 @@ final class LyricsfileTests: XCTestCase {
     func testWordsReachParser() {
         let lrc = Lyricsfile.toLRC(words)
         XCTAssertEqual(lrc, "[00:27.209]<00:27.209>I've <00:27.598>been<00:28.000>")
-        let lines = LyricsParser.parseLRC(lrc ?? "")
+        let lines = LyricsParser.parseLRC(lrc ?? "", trackLength: 0)
         XCTAssertEqual(lines.first?.words.map(\.text), ["I've", "been"])
         XCTAssertEqual(lines.first?.start ?? 0, 27.209, accuracy: 0.001)
     }
