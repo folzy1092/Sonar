@@ -633,6 +633,9 @@ export const api = {
   trackSoundRefs: () => call<string[]>('track_sound_refs'),
   trackSources: (trackRef: string, track?: Track) => call<TrackSources>('track_sources', { trackRef, track: track ?? null }),
   setTrackSource: (trackRef: string, service: ServiceId | null) => call<void>('set_track_source', { trackRef, service }),
+  /** Свои теги настроения трека (`lib/track-moods.ts`); запись возвращает нормализованный список. */
+  trackMoods: (trackRef: string) => call<string[]>('track_moods', { trackRef }),
+  setTrackMoods: (trackRef: string, moods: string[]) => call<string[]>('set_track_moods', { trackRef, moods }),
 
   wavePortion: (req: {
     exclude?: string[]

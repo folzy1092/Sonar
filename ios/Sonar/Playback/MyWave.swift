@@ -324,6 +324,24 @@ enum WaveMath {
         return other > 0 ? -0.8 : 0
     }
 
+    /// Настроение с учётом своих тегов (`wave.rs` `mood_score`): у трека есть свой тег — подошёл настроению
+    /// `TrackMoods.ownFit` (выше любого жанра), не подошёл — `TrackMoods.ownMiss`; тегов нет — по жанру (`moodFit`).
+    static func moodScore(_ mode: WaveMode, _ track: Track, own: [String: [String]]) -> Double {
+        guard mode.isMood else { return 0 }
+        if let tags = own[track.ref], !tags.isEmpty {
+            return tags.contains { TrackMoods.fits($0, mode.rawValue) } ? TrackMoods.ownFit : TrackMoods.ownMiss
+        }
+        return moodFit(mode, track)
+    }
+
+    /// Треки со своим тегом под настроение (`own_mood_refs`), кроме слушанных недавно: их добавляют к Любимым
+    /// в пул «забытых любимых». Порядок — по ref, чтобы не зависеть от словаря.
+    static func ownMoodRefs(_ own: [String: [String]], mode: WaveMode, recent: Set<String>) -> [String] {
+        guard mode.isMood else { return [] }
+        return own.filter { ref, tags in !recent.contains(ref) && tags.contains { TrackMoods.fits($0, mode.rawValue) } }
+            .keys.sorted()
+    }
+
     /// Знакомое и новое по режиму (`familiarity`): сколько незнакомых артистов пустить в порцию из n и
     /// порог прослушиваний SoundCloud для незнакомых. «Обычное» — до 30 %, настроения — до 40 %, волна по
     /// треку — до 50 %, «Популярное» — до 60 % (хиты чужих артистов — его суть) и только заметные треки.
@@ -460,7 +478,7 @@ enum WaveMath {
         }.min() ?? 0
         return w.affinity * taste.affinity(track) + w.likedArtist * liked + w.known * known + w.fresh * (1 - known)
             + w.votes * votes + w.rank * rank + w.fromSession * live + w.sessionSkipped * skippedArtist
-            + w.trackSkips * trackSkips + w.mood * moodFit(session.mode, track) + w.skipRate * skipRate
+            + w.trackSkips * trackSkips + w.mood * moodScore(session.mode, track, own: taste.ownMoods) + w.skipRate * skipRate
             + w.popularity * popularity(track) + ArtistPrefs.weight * taste.pref(track)
     }
 
@@ -483,11 +501,12 @@ enum WaveMath {
         // настроение: подходящих хватает — неподходящие мимо совсем; Сон и Концентрация строже — только
         // подходящие словарю, если их на порцию с запасом
         if session.mode.isMood {
-            let fits = pool.filter { moodFit(session.mode, $0) > 0 }.count
+            let fit = { (t: Track) in moodScore(session.mode, t, own: taste.ownMoods) }
+            let fits = pool.filter { fit($0) > 0 }.count
             if session.mode.isFunctional, fits >= n * 2 {
-                pool.removeAll { moodFit(session.mode, $0) <= 0 }
+                pool.removeAll { fit($0) <= 0 }
             } else if fits >= n * 3 {
-                pool.removeAll { moodFit(session.mode, $0) < 0 }
+                pool.removeAll { fit($0) < 0 }
             }
         }
         let scored = pool.map { (score: score($0, taste: taste, origin: origin, session: session) + noise() * 0.3, track: $0) }
@@ -555,7 +574,7 @@ enum WaveMath {
         let scored = liked.filter { t in
             t.available && !filter.banned.contains(t.ref) && !filter.exclude.contains(t.ref) && !playedMonth.contains(t.ref)
                 && !filter.pausedArtists.contains(t.artistKey) && !filter.isNever(t) && (served[t.artistKey] ?? 0) < sessionArtistCap
-                && (!session.mode.isMood || moodFit(session.mode, t) > 0)
+                && (!session.mode.isMood || moodScore(session.mode, t, own: taste.ownMoods) > 0)
         }
         .map { (score: taste.affinity($0) - 0.6 * min(taste.trackSkips[$0.ref] ?? 0, 2) + noise() * 0.6, track: $0) }
         .sorted { $0.score > $1.score }
@@ -746,6 +765,7 @@ final class MyWave {
 
         var taste = history.taste(liked: liked)
         taste.artistPref = prefs.pref
+        taste.ownMoods = library.moods
         let bySeed = session.seed != nil
         let familiar = WaveMath.familiarity(mode, bySeed: bySeed)
         var filter = WaveFilter(
@@ -763,7 +783,11 @@ final class MyWave {
         let share = WaveMath.likedShare(mode, bySeed: bySeed)
         var forgotten: [Track] = []
         if share > 0 {
-            forgotten = WaveMath.pickLiked(liked, taste: taste, session: session, filter: filter,
+            // свои теги под настроение — в пул «забытых любимых», даже если трек не в Любимых
+            let likedRefs = Set(liked.map(\.ref))
+            let tagged = Set(WaveMath.ownMoodRefs(taste.ownMoods, mode: mode, recent: filter.recent))
+            let extra = history.recent.filter { tagged.contains($0.ref) && !likedRefs.contains($0.ref) }
+            forgotten = WaveMath.pickLiked(liked + extra, taste: taste, session: session, filter: filter,
                                            playedMonth: history.playedRefs(withinDays: 30), k: share, noise: noise)
             out = WaveMath.insertLiked(out, liked: forgotten)
         }

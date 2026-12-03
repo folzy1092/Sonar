@@ -44,8 +44,23 @@ enum SmartSources {
     /// Любимые: в их порядке, «добавлен» — когда лайкнут (0 — неизвестно, лайк старше этого поля).
     /// Свой плейлист: в его порядке, «добавлен» — создание плейлиста (дат по трекам iPhone не хранит).
     /// Всё прослушанное: последние сверху, «добавлен» — первое прослушивание. nil — плейлиста нет.
+    /// `moods` — свои теги настроения (`LibraryStore.moods`) для условия «Настроение трека».
     static func candidates(_ source: SmartSource, liked: [Track], likedAt: [String: Int], playlists: [SonarPlaylist],
-                           played: [String: Track], history: SmartHistory) -> [SmartCandidate]? {
+                           played: [String: Track], history: SmartHistory,
+                           moods: [String: [String]] = [:]) -> [SmartCandidate]? {
+        guard let list = rawCandidates(source, liked: liked, likedAt: likedAt, playlists: playlists, played: played,
+                                       history: history) else { return nil }
+        guard !moods.isEmpty else { return list }
+        return list.map { cand in
+            var next = cand
+            next.moods = moods[cand.track.ref] ?? []
+            return next
+        }
+    }
+
+    private static func rawCandidates(_ source: SmartSource, liked: [Track], likedAt: [String: Int],
+                                      playlists: [SonarPlaylist], played: [String: Track],
+                                      history: SmartHistory) -> [SmartCandidate]? {
         switch source {
         case .liked:
             return liked.map { SmartCandidate(track: $0, addedAt: likedAt[$0.ref] ?? 0) }
@@ -60,9 +75,11 @@ enum SmartSources {
     }
 
     static func run(_ def: SmartPlaylistDef, liked: [Track], likedAt: [String: Int], playlists: [SonarPlaylist],
-                    played: [String: Track], history: SmartHistory, now: Int) -> SmartOutcome {
+                    played: [String: Track], history: SmartHistory, now: Int,
+                    moods: [String: [String]] = [:]) -> SmartOutcome {
         guard let rules = def.parsed else { return .invalid }
-        guard let list = candidates(rules.source, liked: liked, likedAt: likedAt, playlists: playlists, played: played, history: history) else {
+        guard let list = candidates(rules.source, liked: liked, likedAt: likedAt, playlists: playlists, played: played,
+                                    history: history, moods: moods) else {
             return .sourceMissing
         }
         return .tracks(SmartEngine.evaluate(rules, candidates: list, history: history, now: now))
@@ -80,7 +97,7 @@ enum SmartRunner {
     static func run(_ def: SmartPlaylistDef, library: LibraryStore = .shared, playlists: PlaylistStore = .shared,
                     log: PlayLog = .shared, now: Int = Int(Date().timeIntervalSince1970 * 1000)) -> SmartOutcome {
         SmartSources.run(def, liked: library.liked, likedAt: library.likedAt, playlists: playlists.playlists,
-                         played: log.tracks, history: history(log), now: now)
+                         played: log.tracks, history: history(log), now: now, moods: library.moods)
     }
 }
 

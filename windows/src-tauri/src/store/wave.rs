@@ -84,6 +84,8 @@ pub struct Taste {
   pub scene: HashMap<String, f64>,
   /// «Больше» (+1) / «Меньше» (−1) по артисту (`wave::artist_prefs`, экран «Вкус»); заполняет `wave_portion`.
   pub artist_pref: HashMap<String, f64>,
+  /// Свои теги настроения на треках (`track_prefs.moods`): ref → ключи; заполняет `wave_portion`.
+  pub own_moods: HashMap<String, Vec<String>>,
 }
 
 impl Store {

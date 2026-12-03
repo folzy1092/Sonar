@@ -89,10 +89,13 @@ impl Store {
     let refs: Vec<String> = pairs.iter().map(|(r, _)| r.clone()).collect();
     let by_ref: std::collections::HashMap<String, crate::providers::Track> =
       self.tracks(&refs)?.into_iter().map(|t| (t.ref_.clone(), t)).collect();
+    let mut moods = self.all_track_moods()?;
     Ok(Some(
       pairs
         .into_iter()
-        .filter_map(|(r, added_at)| by_ref.get(&r).map(|t| Candidate { track: t.clone(), added_at }))
+        .filter_map(|(r, added_at)| {
+          by_ref.get(&r).map(|t| Candidate { track: t.clone(), added_at, moods: moods.remove(&r).unwrap_or_default() })
+        })
         .collect(),
     ))
   }

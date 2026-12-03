@@ -5,7 +5,7 @@ import UIKit
 /// исполнитель и знак сервиса; капсула ♥ · + · в очередь · поделиться; ниже — Следующим, Волна по
 /// треку, Перейти к артисту, Открыть альбом, Скачать (в Sonar, играет без сети — «Скачанные»), у играющего
 /// трека — Устройства и Таймер сна (только с настройкой `player.sleep_button`), Копировать
-/// название, Не интересно, «Чаще · Реже · Никогда» для артиста, Удалить из плейлиста (если трек в списке). «+» — свои плейлисты Sonar (`AddToPlaylistSheet`).
+/// название, Настроение трека (свои теги), Не интересно, «Чаще · Реже · Никогда» для артиста, Удалить из плейлиста (если трек в списке). «+» — свои плейлисты Sonar (`AddToPlaylistSheet`).
 struct TrackSheet: View {
     let item: TrackMenuItem
     @Environment(PlaybackEngine.self) private var engine
@@ -21,6 +21,8 @@ struct TrackSheet: View {
     @State private var showBlend = false
     /// «Играть из» — свой лист: двойники ищутся при открытии.
     @State private var showSource = false
+    /// «Настроение трека» — свои теги для волны и умных плейлистов.
+    @State private var showMoods = false
     /// «Поделиться»: ищем двойников (≤ 4 с), потом системный лист со ссылкой на сайт.
     @State private var sharing = false
     @State private var shareItem: ShareItem?
@@ -46,6 +48,13 @@ struct TrackSheet: View {
     private var sourceSubtitle: String {
         guard let id = library.source(for: track.ref) else { return t("Авто") + " · " + t("как решит Sonar") }
         return t(ServiceRegistry.info(id).name)
+    }
+
+    /// Выбранные теги через запятую; тегов нет — зачем они.
+    private var moodsSubtitle: String {
+        let keys = library.moods(for: track.ref)
+        guard !keys.isEmpty else { return t("Sonar Mix и умные плейлисты верят тегу сильнее жанра") }
+        return keys.map(TrackMoods.label).joined(separator: ", ")
     }
 
     var body: some View {
@@ -84,6 +93,9 @@ struct TrackSheet: View {
                         }
                         downloadRow
                         coverRows
+                        SheetMenuRow(icon: .sparkles, title: t("Настроение трека"), subtitle: moodsSubtitle) {
+                            showMoods = true
+                        }
                         if canPickSource {
                             SheetMenuRow(icon: .transfer, title: t("Играть из"), subtitle: sourceSubtitle) {
                                 showSource = true
@@ -170,6 +182,16 @@ struct TrackSheet: View {
             .presentationDragIndicator(.visible)
             .presentationCornerRadius(30)
             .presentationBackground(Theme.background)
+        }
+        .sheet(isPresented: $showMoods) {
+            TrackMoodsSheet(track: track)
+                .padding(.horizontal, Theme.gutter)
+                .padding(.top, 28)
+                .frame(maxHeight: .infinity, alignment: .top)
+                .presentationDetents([.height(240)])
+                .presentationDragIndicator(.visible)
+                .presentationCornerRadius(30)
+                .presentationBackground(Theme.background)
         }
         .sheet(isPresented: $suggest) {
             SuggestToFriendSheet(track: track) { message in

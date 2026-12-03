@@ -6,6 +6,7 @@
   import { t } from '../../lib/i18n.svelte'
   import { IMPLEMENTED } from '../../lib/services'
   import type { SmartCondition } from '../../lib/smart'
+  import { MOOD_KEYS, moodLabel } from '../../lib/track-moods'
 
   interface Props {
     cond: SmartCondition
@@ -23,6 +24,7 @@
     { id: 'not' as const, label: t('условие::не') },
   ])
   const services = $derived(IMPLEMENTED.map((s) => ({ id: s.id as string, label: t(s.name) })))
+  const moods = $derived(MOOD_KEYS.map((k) => ({ id: k as string, label: moodLabel(k) })))
 
   const num = (e: Event) => Math.max(0, Math.round(Number((e.currentTarget as HTMLInputElement).value) || 0))
 </script>
@@ -70,6 +72,11 @@
     <Pick value={c.op} options={cmp} onchange={(op) => onchange({ ...c, op })} />
     <input class="n" type="number" min="0" value={Math.round(c.value / 60)} oninput={(e) => onchange({ ...c, value: num(e) * 60 })} aria-label={t('Минут')} />
     <span class="lbl">{t('мин')}</span>
+  {:else if cond.field === 'mood'}
+    {@const c = cond}
+    <span class="lbl">{t('Свой тег')}</span>
+    <Pick value={c.op} options={isNot} onchange={(op) => onchange({ ...c, op })} />
+    <Pick value={c.value} options={moods} onchange={(value) => onchange({ ...c, value })} />
   {/if}
   <span class="spacer"></span>
   <button type="button" class="x" aria-label={t('Убрать условие')} title={t('Убрать условие')} onclick={onremove}><Icon name="x" size={15} /></button>

@@ -32,10 +32,14 @@
   import { friends } from '../lib/friends.svelte'
   import { inbox } from '../lib/inbox.svelte'
   import { clientId, dmLive } from '../lib/dm/dm-live.svelte'
+  import { MOOD_KEYS, moodLabel, normalizeMoods, toggleMood, type MoodKey } from '../lib/track-moods'
 
   const W = 280
   let el: HTMLElement | undefined = $state()
-  let view = $state<'main' | 'playlists' | 'share' | 'source' | 'suggest' | 'send'>('main')
+  let view = $state<'main' | 'playlists' | 'share' | 'source' | 'suggest' | 'send' | 'mood'>('main')
+  /** Свои теги настроения (null — ещё читаем) и для какого трека. */
+  let moods = $state<MoodKey[] | null>(null)
+  let moodsFor = $state<string | null>(null)
   /** «Играть из»: где трек есть (null — ещё ищем) и для какого трека. */
   let sources = $state<TrackSources | null>(null)
   let sourcesFor = $state<string | null>(null)
@@ -148,6 +152,29 @@
     if (sourcesFor === track.ref) sources = found
   }
 
+  /** «Настроение ›»: теги читаются при открытии подменю, клик ставит или снимает тег, меню остаётся открытым. */
+  async function openMoods(track: Track) {
+    view = 'mood'
+    if (moodsFor === track.ref && moods) return
+    moods = null
+    moodsFor = track.ref
+    const found = await api.trackMoods(track.ref).catch(() => [])
+    if (moodsFor === track.ref) moods = normalizeMoods(found)
+  }
+
+  async function flipMood(track: Track, key: MoodKey) {
+    if (moodsFor !== track.ref || !moods) return
+    const before = moods
+    moods = toggleMood(before, key)
+    try {
+      const saved = await api.setTrackMoods(track.ref, moods)
+      if (moodsFor === track.ref) moods = normalizeMoods(saved)
+    } catch {
+      if (moodsFor === track.ref) moods = before
+      toast.show(t('Не получилось сохранить выбор'))
+    }
+  }
+
   async function pickSource(track: Track, choice: SourceChoice) {
     trackMenu.close()
     if (sources && isChosen(choice, sources.pinned)) return
@@ -243,6 +270,11 @@
         {@const iid = target.itemId}
         {@render item('trash', t('Убрать из плейлиста'), () => library.removeFromPlaylist(pid, [iid]))}
       {/if}
+      <button class="item" role="menuitem" onclick={() => target && openMoods(target.track)}>
+        <Icon name="hash" size={17} />
+        <span>{t('Настроение трека')}</span>
+        <Icon name="chevronRight" size={15} />
+      </button>
       {#if canPickSource}
         {@const tr = target.track}
         <button class="item" role="menuitem" onclick={() => openSources(tr)}>
@@ -333,6 +365,25 @@
             {#if on}<Icon name="check" size={15} />{/if}
           </button>
         {/each}
+      {/if}
+    {:else if view === 'mood'}
+      {@const tr = target.track}
+      <button class="item back" onclick={() => (view = 'main')}>
+        <Icon name="chevronLeft" size={17} />
+        <span>{t('Настроение трека')}</span>
+      </button>
+      {#if moodsFor !== tr.ref || !moods}
+        <p class="none">{t('Загрузка…')}</p>
+      {:else}
+        {@const on = moods}
+        {#each MOOD_KEYS as k (k)}
+          {@const checked = on.includes(k)}
+          <button class="item" role="menuitemcheckbox" aria-checked={checked} onclick={() => flipMood(tr, k)}>
+            <span>{moodLabel(k)}</span>
+            {#if checked}<Icon name="check" size={15} />{/if}
+          </button>
+        {/each}
+        <p class="none">{t('Sonar Mix и умные плейлисты верят тегу сильнее жанра')}</p>
       {/if}
     {:else if view === 'suggest'}
       {@const tr = target.track}

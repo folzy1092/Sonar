@@ -163,7 +163,8 @@ final class DislikesSyncAdapter: SyncAdapter {
 }
 
 /// Настройки трека (`track_pref`): звук трека (`LibraryStore.sounds`, `sound` + `speed` для старых клиентов), «Играть из»
-/// (`LibraryStore.sources`, `source` — ключ сервиса или null) и
+/// (`LibraryStore.sources`, `source` — ключ сервиса или null), свои теги настроения (`LibraryStore.moods`, `moods` —
+/// массив ключей или null) и
 /// сдвиг текста (`LyricsStore.offsets`, мс). Изменённая на другом устройстве строка приходит с новым `rev` —
 /// сверять хэши не нужно.
 @MainActor
@@ -182,6 +183,7 @@ final class TrackPrefsSyncAdapter: SyncAdapter {
     func snapshot(journal: SyncJournal) -> [SyncKey: JSONValue] {
         let offsets = offsets().filter { $0.value != 0 }
         let refs = Set(library.sounds.keys).union(offsets.keys).union(library.sources.keys)
+            .union(library.moods.keys)
         var out: [SyncKey: JSONValue] = [:]
         for ref in refs {
             let sound = library.sounds[ref]
@@ -190,6 +192,7 @@ final class TrackPrefsSyncAdapter: SyncAdapter {
                 "lyrics_offset_ms": offsets[ref].map { .int($0) } ?? .null,
                 "sound": sound?.json ?? .null,
                 "source": library.sources[ref].map { .string($0.rawValue) } ?? .null,
+                "moods": TrackMoods.toSync(library.moods(for: ref)),
             ])
         }
         return out
@@ -203,6 +206,10 @@ final class TrackPrefsSyncAdapter: SyncAdapter {
         var sources = library.sources
         sources[change.key] = TrackSourcePlan.pin(change.value["source"].string)
         if sources != library.sources { library.applySynced(sources: sources) }
+        var moods = library.moods
+        let tags = TrackMoods.fromSync(change.value["moods"])
+        moods[change.key] = tags.isEmpty ? nil : tags
+        if moods != library.moods { library.applySynced(moods: moods) }
         let ms = change.value["lyrics_offset_ms"].int
         if offsets()[change.key] != ms { setOffset(change.key, ms) }
         return true

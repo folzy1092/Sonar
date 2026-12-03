@@ -41,6 +41,8 @@ enum SmartCondition: Hashable, Sendable {
     case artist(op: SmartIs, value: String)
     /// Длительность в секундах не меньше / не больше `value`.
     case duration(op: SmartCmp, value: Int)
+    /// Свой тег настроения (`TrackMoods.keys`) — только поставленный руками, не по жанру.
+    case mood(op: SmartIs, value: String)
 }
 
 enum SmartSortBy: String, Codable, Hashable, Sendable {
@@ -126,6 +128,7 @@ extension SmartCondition: Codable {
         case "added": self = .added(days: try int("days"))
         case "service": self = .service(op: try c.decode(SmartIs.self, forKey: AnyKey("op")), value: try str("value"))
         case "artist": self = .artist(op: try c.decode(SmartIs.self, forKey: AnyKey("op")), value: try str("value"))
+        case "mood": self = .mood(op: try c.decode(SmartIs.self, forKey: AnyKey("op")), value: try str("value"))
         case "duration": self = .duration(op: try c.decode(SmartCmp.self, forKey: AnyKey("op")), value: try int("value"))
         case let other: throw corrupt(c, "неизвестное условие: \(other)")
         }
@@ -146,7 +149,7 @@ extension SmartCondition: Codable {
         case let .added(days):
             try c.encode("added", forKey: AnyKey("field"))
             try c.encode(days, forKey: AnyKey("days"))
-        case let .service(op, value), let .artist(op, value):
+        case let .service(op, value), let .artist(op, value), let .mood(op, value):
             try c.encode(field, forKey: AnyKey("field"))
             try c.encode(op, forKey: AnyKey("op"))
             try c.encode(value, forKey: AnyKey("value"))
@@ -166,6 +169,7 @@ extension SmartCondition: Codable {
         case .service: "service"
         case .artist: "artist"
         case .duration: "duration"
+        case .mood: "mood"
         }
     }
 }
@@ -211,6 +215,8 @@ extension SmartRules: Codable {
 struct SmartCandidate: Sendable {
     var track: Track
     var addedAt: Int
+    /// Свои теги настроения трека (`LibraryStore.moods`).
+    var moods: [String] = []
 }
 
 /// История прослушиваний: ref → моменты прослушиваний (мс), по возрастанию.
@@ -254,6 +260,8 @@ enum SmartEngine {
             switch condition {
             case let .artist(_, value) where value.trimmingCharacters(in: .whitespaces).isEmpty: return "Впиши исполнителя"
             case let .service(_, value) where !isService(value): return "Выбери сервис"
+            case let .mood(_, value) where !TrackMoods.isKey(value.trimmingCharacters(in: .whitespaces)):
+                return "Выбери настроение"
             default: continue
             }
         }
@@ -309,6 +317,8 @@ enum SmartEngine {
             return artistMatches(cand.track, value) == (op == .is)
         case let .duration(op, value):
             return compare(op, cand.track.durationMs / 1000, value)
+        case let .mood(op, value):
+            return cand.moods.contains(value.trimmingCharacters(in: .whitespaces)) == (op == .is)
         }
     }
 
@@ -374,7 +384,7 @@ struct SmartTemplate: Identifiable, Sendable {
 enum SmartField: String, CaseIterable, Sendable {
     case plays
     case lastPlayed = "last_played"
-    case added, service, artist, duration
+    case added, service, artist, duration, mood
 
     /// Новое условие со значениями по умолчанию.
     func makeDefault(service: String = ServiceID.sc.rawValue) -> SmartCondition {
@@ -385,6 +395,7 @@ enum SmartField: String, CaseIterable, Sendable {
         case .service: .service(op: .is, value: service)
         case .artist: .artist(op: .is, value: "")
         case .duration: .duration(op: .gte, value: 180)
+        case .mood: .mood(op: .is, value: TrackMoods.keys[0])
         }
     }
 }
@@ -405,6 +416,7 @@ extension SmartRules {
             case let .service(op, value): return .service(op: op, value: value.trimmingCharacters(in: .whitespaces))
             case let .artist(op, value): return .artist(op: op, value: value.trimmingCharacters(in: .whitespaces))
             case let .duration(op, value): return .duration(op: op, value: Self.clamp(value, 0, 24 * 3600))
+            case let .mood(op, value): return .mood(op: op, value: value.trimmingCharacters(in: .whitespaces))
             }
         }
         out.sort = sort.map { s in

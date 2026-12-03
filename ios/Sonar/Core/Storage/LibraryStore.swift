@@ -17,6 +17,8 @@ final class LibraryStore {
     private(set) var sounds: [String: TrackSound] = [:]
     /// ref → «Играть из» (`TrackSourcePlan`): сервис, закреплённый за треком. Нет записи — «Авто».
     private(set) var sources: [String: ServiceID] = [:]
+    /// ref → свои теги настроения (`TrackMoods`): «Бег», «Ночь»… Волна и умные плейлисты верят им сильнее жанра.
+    private(set) var moods: [String: [String]] = [:]
     /// 👎 — ref треков «Не интересно».
     private(set) var disliked: Set<String> = []
     /// ref → когда лайкнут (мс с 1970) — для умных плейлистов («Новое в Любимых»). Перетаскивание его не
@@ -31,6 +33,7 @@ final class LibraryStore {
         var sounds: [String: TrackSound]?
         /// ref → ключ сервиса «Играть из»; нет в старом файле — пусто.
         var sources: [String: String]?
+        var moods: [String: [String]]?
         /// Нет в старом файле — пусто.
         var disliked: [String]?
         var likedAt: [String: Int]?
@@ -39,7 +42,7 @@ final class LibraryStore {
             var sounds = (speeds ?? [:]).compactMapValues { TrackSound(rate: Double($0)) }
             for (ref, sound) in self.sounds ?? [:] { sounds[ref] = sound }
             return LibraryDB.Rows(liked: liked, likedAt: likedAt ?? [:], sounds: sounds,
-                                  sources: sources ?? [:], disliked: disliked ?? [])
+                                  sources: sources ?? [:], moods: moods ?? [:], disliked: disliked ?? [])
         }
     }
 
@@ -86,6 +89,7 @@ final class LibraryStore {
         likedRefs = Set(rows.liked.map(\.ref))
         sounds = rows.sounds.compactMapValues { $0.normalized() }
         sources = rows.sources.compactMapValues { TrackSourcePlan.pin($0) }
+        moods = Self.cleanMoods(rows.moods)
         disliked = Set(rows.disliked)
         likedAt = rows.likedAt.filter { likedRefs.contains($0.key) }
     }
@@ -162,6 +166,22 @@ final class LibraryStore {
         save()
     }
 
+    func moods(for ref: String) -> [String] {
+        moods[ref] ?? []
+    }
+
+    /// Свои теги настроения трека; пустой список — снять все.
+    func rememberMoods(_ keys: [String], for ref: String) {
+        let keys = TrackMoods.normalize(keys)
+        guard moods(for: ref) != keys else { return }
+        moods[ref] = keys.isEmpty ? nil : keys
+        save()
+    }
+
+    private static func cleanMoods(_ raw: [String: [String]]) -> [String: [String]] {
+        raw.mapValues(TrackMoods.normalize).filter { !$0.value.isEmpty }
+    }
+
     /// Добитые обложка и длина (`TrackBackfill`): только у треков, что ещё в Любимых; уходит синком как обычная правка.
     func fillMeta(_ tracks: [Track]) {
         let fresh = Dictionary(tracks.map { ($0.ref, $0) }, uniquingKeysWith: { first, _ in first })
@@ -173,7 +193,7 @@ final class LibraryStore {
 
     private func save() {
         let rows = LibraryDB.Rows(liked: liked, likedAt: likedAt, sounds: sounds, sources: sources.mapValues(\.rawValue),
-                                  disliked: disliked.sorted())
+                                  moods: moods, disliked: disliked.sorted())
         if let db {
             db.save(rows)
         } else {
@@ -184,7 +204,7 @@ final class LibraryStore {
 
     private func saveJSON(_ rows: LibraryDB.Rows) {
         let snapshot = Snapshot(liked: rows.liked, speeds: nil, sounds: rows.sounds, sources: rows.sources,
-                                disliked: rows.disliked, likedAt: rows.likedAt)
+                                moods: rows.moods, disliked: rows.disliked, likedAt: rows.likedAt)
         guard let data = try? JSONEncoder().encode(snapshot) else { return }
         try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
         try? data.write(to: file, options: .atomic)
@@ -198,7 +218,8 @@ final class LibraryStore {
     /// Пришло с другого устройства: заменить списки целиком (nil — не трогать). `likedAt` — даты новых лайков;
     /// у оставшихся в Любимых даты сохраняются.
     func applySynced(liked: [Track]? = nil, disliked: Set<String>? = nil, sounds: [String: TrackSound]? = nil,
-                     sources: [String: ServiceID]? = nil, likedAt: [String: Int] = [:]) {
+                     sources: [String: ServiceID]? = nil, moods: [String: [String]]? = nil,
+                     likedAt: [String: Int] = [:]) {
         if let liked {
             self.liked = liked
             likedRefs = Set(liked.map(\.ref))
@@ -207,6 +228,7 @@ final class LibraryStore {
         if let disliked { self.disliked = disliked }
         if let sounds { self.sounds = sounds }
         if let sources { self.sources = sources }
+        if let moods { self.moods = Self.cleanMoods(moods) }
         save()
     }
 }

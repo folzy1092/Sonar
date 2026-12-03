@@ -38,6 +38,23 @@ private final class Device {
 
 @MainActor
 final class SyncTests: XCTestCase {
+    func testMoodsRideTrackPref() async throws {
+        let server = MemorySyncServer()
+        let a = Device("ios-a"), b = Device("pc-b")
+        a.library.rememberMoods(["night", "run"], for: "sc:1")
+        _ = try await a.sync(server)
+        let pushed = await server.value("track_pref", "sc:1")
+        XCTAssertEqual(pushed?["moods"], .array([.string("run"), .string("night")]))
+        _ = try await b.sync(server)
+        XCTAssertEqual(b.library.moods(for: "sc:1"), ["run", "night"])
+        b.tick()
+        b.library.rememberMoods([], for: "sc:1")
+        _ = try await b.sync(server)
+        a.tick()
+        _ = try await a.sync(server)
+        XCTAssertEqual(a.library.moods(for: "sc:1"), [], "снятые теги снялись и на другом устройстве")
+    }
+
     func testTwoDevicesShareLikesSettingsDislikesAndTrackPrefs() async throws {
         let server = MemorySyncServer()
         let a = Device("ios-a"), b = Device("pc-b")

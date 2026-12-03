@@ -13,10 +13,13 @@ final class LibraryDB {
         var sounds: [String: TrackSound] = [:]
         /// ref → ключ сервиса «Играть из».
         var sources: [String: String] = [:]
+        /// ref → свои теги настроения (`TrackMoods.keys`).
+        var moods: [String: [String]] = [:]
         var disliked: [String] = []
     }
 
-    static let schemaVersion: Int32 = 1
+    /// 2 — `track_prefs.moods` (свои теги настроения, 2026-12-03).
+    static let schemaVersion: Int32 = 2
 
     private var db: OpaquePointer?
     private static let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
@@ -37,7 +40,12 @@ final class LibraryDB {
 
     private func migrate() -> Bool {
         guard exec("PRAGMA journal_mode = WAL") else { return false }
-        if userVersion() >= Self.schemaVersion { return true }
+        let version = userVersion()
+        if version >= Self.schemaVersion { return true }
+        if version == 1 {
+            return exec("BEGIN") && exec("ALTER TABLE track_prefs ADD COLUMN moods TEXT")
+                && exec("PRAGMA user_version = \(Self.schemaVersion)") && exec("COMMIT")
+        }
         let schema = """
         CREATE TABLE IF NOT EXISTS likes (
             ref TEXT PRIMARY KEY,
@@ -57,7 +65,8 @@ final class LibraryDB {
             ref TEXT PRIMARY KEY,
             speed REAL,
             sound_json TEXT,
-            source TEXT
+            source TEXT,
+            moods TEXT
         );
         CREATE TABLE IF NOT EXISTS dislikes (
             ref TEXT PRIMARY KEY,
@@ -87,12 +96,16 @@ final class LibraryDB {
             rows.liked.append(track)
             if sqlite3_column_type(stmt, 1) != SQLITE_NULL { rows.likedAt[ref] = Int(sqlite3_column_int64(stmt, 1)) }
         }
-        query("SELECT ref, sound_json, source FROM track_prefs") { stmt in
+        query("SELECT ref, sound_json, source, moods FROM track_prefs") { stmt in
             guard let ref = Self.text(stmt, 0) else { return }
             if let json = Self.text(stmt, 1), let sound = try? decoder.decode(TrackSound.self, from: Data(json.utf8)) {
                 rows.sounds[ref] = sound
             }
             if let source = Self.text(stmt, 2) { rows.sources[ref] = source }
+            if let json = Self.text(stmt, 3), let list = try? decoder.decode([String].self, from: Data(json.utf8)) {
+                let keys = TrackMoods.normalize(list)
+                if !keys.isEmpty { rows.moods[ref] = keys }
+            }
         }
         query("SELECT ref FROM dislikes ORDER BY ref") { stmt in
             if let ref = Self.text(stmt, 0) { rows.disliked.append(ref) }
@@ -130,14 +143,17 @@ final class LibraryDB {
 
     private func writePrefs(_ rows: Rows) -> Bool {
         let encoder = JSONEncoder()
-        let stmt = prepare("INSERT INTO track_prefs (ref, speed, sound_json, source) VALUES (?, ?, ?, ?)")
+        let stmt = prepare("INSERT INTO track_prefs (ref, speed, sound_json, source, moods) VALUES (?, ?, ?, ?, ?)")
         defer { sqlite3_finalize(stmt) }
         guard stmt != nil else { return false }
-        for ref in Set(rows.sounds.keys).union(rows.sources.keys).sorted() {
+        for ref in Set(rows.sounds.keys).union(rows.sources.keys).union(rows.moods.keys).sorted() {
             let sound = rows.sounds[ref]
             let json = sound.flatMap { try? encoder.encode($0) }.map { String(decoding: $0, as: UTF8.self) }
+            let moods = rows.moods[ref].map(TrackMoods.normalize).flatMap { $0.isEmpty ? nil : $0 }
+                .flatMap { try? encoder.encode($0) }.map { String(decoding: $0, as: UTF8.self) }
             let values: [Value] = [.text(ref), sound.map { .real($0.rate) } ?? .null,
-                                   json.map(Value.text) ?? .null, rows.sources[ref].map(Value.text) ?? .null]
+                                   json.map(Value.text) ?? .null, rows.sources[ref].map(Value.text) ?? .null,
+                                   moods.map(Value.text) ?? .null]
             guard run(stmt, values) else { return false }
         }
         return true

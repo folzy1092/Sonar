@@ -35,6 +35,8 @@ struct Taste: Sendable, Equatable {
     var trackSkips: [String: Double] = [:]
     /// «Чаще» (+1) / «Реже» (−1) по артисту — экран «Вкус» (`ArtistPrefs`), ставит волна перед подбором.
     var artistPref: [String: Double] = [:]
+    /// Свои теги настроения трека (`LibraryStore.moods`) — волна верит им сильнее жанра (`WaveMath.moodScore`).
+    var ownMoods: [String: [String]] = [:]
 
     static let windowDays = 180.0
     static let halfLifeDays = 30.0

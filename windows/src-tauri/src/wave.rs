@@ -356,6 +356,41 @@ pub fn popularity(t: &Track) -> f64 {
   t.plays.map_or(0.0, |p| (((p as f64) + 1.0).log10() - 3.0) / 4.0).clamp(0.0, 1.0)
 }
 
+/// Свой тег подходит настроению — сильнее любого совпадения по жанру (`mood_fit` не выше 2.2).
+pub const OWN_MOOD_FIT: f64 = 3.0;
+/// Свои теги есть, но все про другое — трек точно не под это настроение.
+pub const OWN_MOOD_MISS: f64 = -1.5;
+
+/// Насколько трек подходит настроению с учётом своих тегов (меню трека → «Настроение»): они важнее
+/// жанра и названия. Тегов нет — как `mood_fit`.
+pub fn mood_score(mood: &str, t: &Track, own: &HashMap<String, Vec<String>>) -> f64 {
+  match own.get(&t.ref_) {
+    Some(tags) if !tags.is_empty() => {
+      if tags.iter().any(|tag| crate::store::mood_fits(tag, mood)) {
+        OWN_MOOD_FIT
+      } else {
+        OWN_MOOD_MISS
+      }
+    }
+    _ => mood_fit(mood, t),
+  }
+}
+
+/// Треки со своим тегом под настроение `mood` (недавно игравшие — мимо): их волна подмешивает, как
+/// забытые лайки. Порядок — по ref, чтобы выбор зависел только от генератора.
+pub fn own_mood_refs(own: &HashMap<String, Vec<String>>, mood: &str, recent: &HashSet<String>) -> Vec<String> {
+  if !is_mood(mood) {
+    return Vec::new();
+  }
+  let mut refs: Vec<String> = own
+    .iter()
+    .filter(|(r, tags)| !recent.contains(*r) && tags.iter().any(|t| crate::store::mood_fits(t, mood)))
+    .map(|(r, _)| r.clone())
+    .collect();
+  refs.sort();
+  refs
+}
+
 /// Насколько трек подходит настроению: совпал по жанру/тегам/названию — плюс, похож на другое
 /// настроение — минус, ничего не известно — ноль.
 pub fn mood_fit(mood: &str, t: &Track) -> f64 {
@@ -814,7 +849,7 @@ fn features(t: &Track, taste: &Taste, origin: &Origin, session: &Session, prefer
     track_skips: taste.track_skips.get(&t.ref_).copied().unwrap_or(0.0).min(2.0),
     platform: platform as u8 as f64,
     hour: keys.iter().filter_map(|k| taste.hour_share.get(k).copied()).fold(0.0, f64::max),
-    mood: if is_mood(mode) { mood_fit(mode, t) } else { 0.0 },
+    mood: if is_mood(mode) { mood_score(mode, t, &taste.own_moods) } else { 0.0 },
     skip_rate: skips / (plays + skips + 1.0),
     popularity: popularity(t),
     scene: scene_fit(&taste.scene, &keys),
@@ -912,12 +947,13 @@ pub fn pick_with(
     .filter(|t| filter.min_plays_unknown == 0 || is_known(t, taste) || t.plays.is_none_or(|p| p >= filter.min_plays_unknown))
     .collect();
   if is_mood(mode) {
-    let fits = pool.iter().filter(|t| mood_fit(mode, t) > 0.0).count();
+    let fit = |t: &Track| mood_score(mode, t, &taste.own_moods);
+    let fits = pool.iter().filter(|t| fit(t) > 0.0).count();
     // Сон и Концентрация строже: хватает подходящих словарю на порцию с запасом — только они
     if is_functional(mode) && fits >= n * 2 {
-      pool.retain(|t| mood_fit(mode, t) > 0.0);
+      pool.retain(|t| fit(t) > 0.0);
     } else if fits >= n * 3 {
-      pool.retain(|t| mood_fit(mode, t) >= 0.0);
+      pool.retain(|t| fit(t) >= 0.0);
     }
   }
   let w = weights(mode);
@@ -998,7 +1034,8 @@ pub fn liked_share(mode: &str, by_seed: bool) -> usize {
 }
 
 /// «Забытые любимые»: из своих лайков, что давно не играли, — до `k` лучших по вкусу к артисту,
-/// профилю тегов, тегам сессии и времени суток. В настроении — только подходящие ему (`mood_fit > 0`).
+/// профилю тегов, тегам сессии и времени суток. В настроении — только подходящие ему (`mood_score > 0`:
+/// свой тег трека важнее жанра).
 /// Фильтры те же, что у новых; артисты не повторяются.
 #[allow(clippy::too_many_arguments)]
 pub fn pick_liked(cands: Vec<Track>, taste: &Taste, session: &Session, filter: &Filter, mode: &str, k: usize, rng: &mut Rng) -> Vec<Picked> {
@@ -1013,10 +1050,10 @@ pub fn pick_liked(cands: Vec<Track>, taste: &Taste, session: &Session, filter: &
     .filter(|t| !filter.paused_artists.contains(&artist_key(t)))
     .filter(|t| !filter.is_never(t))
     .filter(|t| session.served.get(&artist_key(t)).copied().unwrap_or(0) < SESSION_ARTIST_CAP)
-    .filter(|t| !mood || mood_fit(mode, t) > 0.0)
+    .filter(|t| !mood || mood_score(mode, t, &taste.own_moods) > 0.0)
     .map(|track| {
       let f = features(&track, taste, &origin, session, None, mode, rng);
-      let score = f.affinity + f.profile_fit + f.session_tags + f.hour - 0.6 * f.track_skips + rng.unit() * 0.3;
+      let score = f.affinity + f.profile_fit + f.session_tags + f.hour + 0.3 * f.mood - 0.6 * f.track_skips + rng.unit() * 0.3;
       (score, Picked { track, features: f, source: "liked" })
     })
     .collect();
@@ -1753,6 +1790,48 @@ mod tests {
     let got = pick_liked(vec![sad, fun], &Taste::default(), &Session::default(), &Filter::default(), "sad", 2, &mut Rng::new(1));
     assert_eq!(got.iter().map(|p| p.track.ref_.as_str()).collect::<Vec<_>>(), vec!["sc:1"]);
     assert!(got.iter().all(|p| p.source == "liked"));
+  }
+
+  #[test]
+  fn own_mood_tags_beat_genre() {
+    let tagged = |r: &str, tags: &str| {
+      let mut x = t(r, "x");
+      x.tags = Some(tags.into());
+      x
+    };
+    let mut phonk = t("sc:1", "a");
+    phonk.tags = Some("phonk drift".into());
+    let mut own = HashMap::new();
+    own.insert("sc:1".to_string(), vec!["sleep".to_string()]);
+    // жанр говорит «не для сна», свой тег — «для сна»: верим тегу
+    assert!(mood_fit("sleep", &phonk) < 0.0);
+    assert_eq!(mood_score("sleep", &phonk, &own), OWN_MOOD_FIT);
+    assert!(OWN_MOOD_FIT > mood_fit("sleep", &tagged("sc:9", "sleep ambient drone sleep music")));
+    // свой тег про другое — минус, даже если жанр подходит
+    let mut ambient = tagged("sc:2", "sleep ambient drone");
+    own.insert("sc:2".to_string(), vec!["party".to_string()]);
+    assert_eq!(mood_score("sleep", &ambient, &own), OWN_MOOD_MISS);
+    // тегов нет — как раньше
+    ambient.ref_ = "sc:3".into();
+    assert_eq!(mood_score("sleep", &ambient, &own), mood_fit("sleep", &ambient));
+  }
+
+  #[test]
+  fn own_mood_tracks_join_liked_pool() {
+    let mut own = HashMap::new();
+    own.insert("sc:2".to_string(), vec!["run".to_string()]);
+    own.insert("sc:1".to_string(), vec!["run".to_string(), "night".to_string()]);
+    own.insert("sc:3".to_string(), vec!["sleep".to_string()]);
+    let recent: HashSet<String> = ["sc:2".to_string()].into();
+    assert_eq!(own_mood_refs(&own, "hard", &HashSet::new()), vec!["sc:1", "sc:2"]);
+    assert_eq!(own_mood_refs(&own, "hard", &recent), vec!["sc:1"]);
+    assert!(own_mood_refs(&own, "own", &HashSet::new()).is_empty(), "«Обычное» — не настроение");
+    let mut taste = Taste::default();
+    taste.own_moods = own;
+    let mut drift = t("sc:3", "b");
+    drift.tags = Some("phonk drift".into());
+    let got = pick_liked(vec![drift], &taste, &Session::default(), &Filter::default(), "sleep", 2, &mut Rng::new(1));
+    assert_eq!(got.len(), 1, "свой тег «Сон» пускает трек в «Сон», хоть жанр против");
   }
 
   #[test]
