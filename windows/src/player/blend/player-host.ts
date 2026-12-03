@@ -3,6 +3,7 @@
 // Сам плеер — через узкий `HostSide`, чтобы player.svelte.ts не разрастался.
 
 import Hls from 'hls.js'
+import { releaseMse } from '../mse/mse-stream'
 import { api, type StreamUrl, type Track, type TrackSound } from '../../lib/api'
 import { settings } from '../../lib/settings.svelte'
 import { tempo } from '../tempo.svelte'
@@ -31,7 +32,7 @@ export interface HostSide {
   /** Фатальная ошибка hls.js у загруженного B. */
   deckError(el: HTMLAudioElement): void
   /** Поток в дек на паузе с позиции `atSec` (hls.js или файл) — тот же путь, что у своего дека плеера. */
-  mount(el: HTMLAudioElement, stream: StreamUrl, atSec: number): Hls | null
+  mount(el: HTMLAudioElement, stream: StreamUrl, atSec: number): Promise<Hls | null>
 }
 
 /** Сколько ждать, пока B будет готов играть, мс: дольше — переход не успеет, будет кроссфейд. */
@@ -70,6 +71,7 @@ function silence(chain: DeckChain, ctx: AudioContext) {
 function stop(el: HTMLAudioElement, hls: Hls | null) {
   el.pause()
   hls?.destroy()
+  releaseMse(el)
   el.removeAttribute('src')
   el.load()
 }
@@ -130,7 +132,11 @@ export function createBlendHost(side: HostSide): BlendHost<Track, PlayerDeck> {
     try {
       const stream = await api.streamUrl(track.ref, track)
       if (stale()) return drop()
-      const hls = side.mount(el, stream, Math.max(0, startSec))
+      const hls = await side.mount(el, stream, Math.max(0, startSec))
+      if (stale()) {
+        hls?.destroy()
+        return drop()
+      }
       held.set(el, { hls, stream, track })
       await ready(el, hls)
       if (stale()) return drop()

@@ -82,6 +82,8 @@ iPhone `Router.ToastAction`. «Проверка сервисов» на iPhone (
 пересчитывают стили 60 раз в секунду (так мини-плеер давал +5 МБ/с). Обложка — `offline.src(url, размер_px)` (`lib/cover-size.ts`,
 в офлайне — исходная с диска; цвет темы считается по исходной, она же наполняет кэш `/cover`). Трей и свёрнутое окно —
 `background.rs` (`IsVisible = false` + `MemoryUsageTargetLevel = Low`; перед `show()` — `background::wake`).
+Файлы FLAC / MP3 играют через MSE (2026-12-03) — `player/mse/` (`mse-stream.ts` `mountFile`, окно — `window.ts`),
+рубильник `audio.mse` «Экономный буфер»; HLS, Opus, AAC — прямой ссылкой / hls.js; сбой MSE — откат на прямую ссылку (`recoverMse`).
 **Тексты из админки** (PACK_1 §5, 2026-11-29) — сервер `sonar/lyrics.py` + `/admin/lyrics`, API `GET /api/lyrics/{ref}`,
 `POST /api/lyrics/misses`, `GET /api/lyrics/rules`; ПК `lyrics/server.rs`, iPhone `Core/Lyrics/LyricsServer.swift`
 (`ServerFirstLyrics`) — **правила менять в обоих местах**. **Короткие ссылки** (PACK_1 §2) — `sonar/shares.py`,

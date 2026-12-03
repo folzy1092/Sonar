@@ -3,6 +3,7 @@
 // запись player_state и plays в локальную базу (формат API.md §5).
 // Два элемента для бесшовности и кроссфейда, GainNode нормализации — позже (W5).
 import Hls from 'hls.js'
+import { mountFile, playEl, recoverMse, releaseMse } from './mse/mse-stream'
 import { untrack } from 'svelte'
 import { removedTracks, isRemovedError } from '../lib/removed-tracks.svelte'
 import { api, errorText, rawError, onMediaControl, type PlayerState, type Repeat, type StreamUrl, type Track } from '../lib/api'
@@ -45,8 +46,12 @@ const BLEND_FALLBACK_MS = 6000
 /** Сколько сыгранных помнить для короткой памяти последних треков (кольцу нужно 2 разных, повторы съедают места). */
 const RECENT_HISTORY = 32
 
-/** Поток в <audio> без старта: HLS — через hls.js, файл — прямо в элемент. */
-function mountStream(el: HTMLAudioElement, s: StreamUrl, atSec: number): Hls | null {
+/**
+ * Поток в <audio> без старта: HLS — через hls.js, файл FLAC / MP3 — через MediaSource (держим в памяти
+ * только окно вокруг позиции, `player/mse/`), остальное — прямой ссылкой.
+ */
+async function mountStream(el: HTMLAudioElement, s: StreamUrl, atSec: number): Promise<Hls | null> {
+  releaseMse(el)
   if (s.kind === 'hls' && Hls.isSupported()) {
     // сыгранное держим полминуты (перемотка назад рядом — без сети), а не весь трек: по умолчанию hls.js не
     // выбрасывает из памяти ничего до конца трека
@@ -55,8 +60,7 @@ function mountStream(el: HTMLAudioElement, s: StreamUrl, atSec: number): Hls | n
     hls.attachMedia(el)
     return hls
   }
-  el.src = s.url
-  if (atSec) el.currentTime = atSec
+  await mountFile(el, s.url, s.quality, atSec, settings.get('audio.mse'))
   return null
 }
 
@@ -280,6 +284,10 @@ class Player {
     addEventListener('ended', () => this.onEnded())
     // мимо own(): ошибку второго дека разбирает сведение (пока B грузится — сама загрузка в player-host)
     a.addEventListener('error', () => {
+      // MSE не справилось (кодек, кривой кадр) — тот же файл прямой ссылкой с той же секунды, без ошибки
+      if (recoverMse(a)) return
+      // error без a.error (элемент уже сброшен, событие не про воспроизведение) — не сбой
+      if (!a.error) return
       if (a === this.audio) void this.onMediaError(a.error?.message || t('не удалось воспроизвести'))
       else this.blend.onDeckError(a)
     })
@@ -320,6 +328,7 @@ class Player {
     this.hls = null
     for (const d of this.decks) {
       d.pause()
+      releaseMse(d)
       d.removeAttribute('src')
       d.load()
     }
@@ -558,7 +567,7 @@ class Player {
     if (!this.audio || !this.current) return
     if (!this.audio.src) return this.load(true, this.positionMs)
     try {
-      await this.audio.play()
+      await playEl(this.audio)
       this.blend.resume()
     } catch (e) {
       this.onError(errorText(e))
@@ -776,7 +785,11 @@ class Player {
     const a = this.audio
     if (!a) return
     // обработчики hls.js вешаются сразу после loadSource — события идут асинхронно, ничего не теряется
-    const hls = mountStream(a, s, startMs / 1000)
+    const hls = await mountStream(a, s, startMs / 1000)
+    if (token !== this.loadToken) {
+      hls?.destroy()
+      return
+    }
     hls?.on(Hls.Events.ERROR, (_e, data) => {
       if (data.fatal && token === this.loadToken) void this.onMediaError(`HLS: ${data.details}`)
     })
@@ -787,7 +800,7 @@ class Player {
     this.listenedMs = 0
     this.startedAt = Date.now()
     this.lastTick = 0
-    if (autoplay) await a.play()
+    if (autoplay) await playEl(a)
     else {
       this.loading = false
       this.stage(1)
@@ -943,6 +956,7 @@ class Player {
     clearTimeout(f.timer)
     f.el.pause()
     f.hls?.destroy()
+    releaseMse(f.el)
     f.el.removeAttribute('src')
     f.el.load()
     this.gainTo(f.el, 0, 0)

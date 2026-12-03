@@ -63,7 +63,7 @@ describe('хост сведения отпускает дек', () => {
     promote: () => null,
     hold: () => {},
     deckError: () => {},
-    mount: vi.fn(() => null),
+    mount: vi.fn(async () => null),
   })
 
   beforeEach(() => {
