@@ -296,6 +296,8 @@ CREATE TABLE wave_events (                      -- журнал волны (WAVE
 );
 CREATE INDEX wave_events_time ON wave_events(user_id, served_at);
 CREATE INDEX wave_events_ref ON wave_events(session_id, ref);
+-- iPhone (2026-12-03): без таблицы — Application Support/Sonar/wave_events.json, массив строк выше без user_id, rev и
+-- features_json (Core/Sync/WaveEvents.swift `WaveEventLog`); держит 60 дней, исход не перезаписывается (как COALESCE ПК).
 
 CREATE TABLE notifications (
   id            TEXT PRIMARY KEY,

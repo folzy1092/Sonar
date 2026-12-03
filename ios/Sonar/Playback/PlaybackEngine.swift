@@ -1165,11 +1165,12 @@ final class PlaybackEngine {
             return
         }
         let library = LibraryStore.shared
-        let reward = PlayHistory.shared.ended(track, listenedMs: Int(listenedMs), manualSkip: skipped,
+        let listened = Int(listenedMs)
+        let reward = PlayHistory.shared.ended(track, listenedMs: listened, manualSkip: skipped,
                                               liked: library.isLiked(track), disliked: library.isDisliked(track.ref))
         resetListening()
         guard isWave, toWave else { return }
-        if wave.ended(track, reward: reward, manualSkip: skipped) {
+        if wave.ended(track, reward: reward, manualSkip: skipped, listenedMs: listened) {
             // два ранних пропуска подряд — «Далее» подобрано не то; позицию плеер сменит сразу после
             // этого вызова, поэтому пересборка — следующим шагом главной очереди
             Task { self.rebuildWave() }

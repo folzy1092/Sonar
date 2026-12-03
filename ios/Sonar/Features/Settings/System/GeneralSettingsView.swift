@@ -14,6 +14,8 @@ struct GeneralSettingsView: View {
     @State private var sync = SyncService.shared
     @State private var nowPush = NowPushMonitor.shared
     @State private var showSignIn = false
+    @State private var confirmWhole: SyncService.Whole?
+    @Environment(Router.self) private var router
 
     private var lang: Lang { currentLang() }
 
@@ -22,7 +24,7 @@ struct GeneralSettingsView: View {
     }
 
     /// Синхронизация через сервер Sonar: лайки, плейлисты и настройки едут сами, как только вошёл (обмен раз в пару минут);
-    /// слияние идёт в обе стороны, ничего не заменяется. Без входа — приглашение войти.
+    /// слияние идёт в обе стороны. «Отправить всё» / «Получить всё» (только с сервером) — одна сторона становится как другая. Без входа — приглашение войти.
     private var syncSection: some View {
         let state = syncState
         return SystemSection(title: t("Синхронизация"), footer: state == .signedOut
@@ -41,6 +43,27 @@ struct GeneralSettingsView: View {
             } else {
                 SystemButtonRow(icon: .refresh, title: t("Синхронизировать сейчас"), enabled: state.canSyncNow) {
                     Task { await sync.syncNow() }
+                }
+                // целиком — только с сервером: у ПК по Wi‑Fi снимка нет (`SyncTransport.snapshot`)
+                if sync.currentTarget() == .server {
+                    RowDivider()
+                    SystemButtonRow(icon: .arrowUp, title: t("Отправить всё на сервер"), subtitle: t("Сервер станет как этот iPhone"),
+                                    enabled: state.canSyncNow) { confirmWhole = .send }
+                    RowDivider()
+                    SystemButtonRow(icon: .arrowDown, title: t("Получить всё с сервера"), subtitle: t("Этот iPhone станет как сервер"),
+                                    enabled: state.canSyncNow) { confirmWhole = .take }
+                }
+            }
+        }
+        .confirmationDialog(confirmWhole == .take
+            ? t("Получить всё с сервера? Неотправленные правки с этого iPhone пропадут, а чего нет на сервере, удалится здесь.")
+            : t("Отправить всё с этого iPhone? Чего здесь нет, удалится на сервере и на других устройствах."),
+            isPresented: Binding(get: { confirmWhole != nil }, set: { if !$0 { confirmWhole = nil } }),
+            titleVisibility: .visible, presenting: confirmWhole) { direction in
+            Button(direction == .take ? t("sync::Получить") : t("sync::Отправить"), role: .destructive) {
+                Task {
+                    guard await sync.syncWhole(direction) else { return }
+                    router.say(direction == .take ? t("iPhone теперь как сервер") : t("Сервер теперь как этот iPhone"))
                 }
             }
         }

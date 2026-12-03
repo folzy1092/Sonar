@@ -193,7 +193,7 @@ final class WaveTests: XCTestCase {
         let similar = (0 ..< 30).map { makeTrack("sc:s\($0)", "Artist\($0 % 15)", plays: 10_000) }
         source.similarByRef["sc:liked"] = similar
         library.toggleDislike(similar[0])
-        let wave = MyWave(source: source, library: library, history: history, random: { 0 })
+        let wave = MyWave(source: source, library: library, history: history, log: nil, random: { 0 })
         let first = try await wave.start(seed: nil)
         XCTAssertEqual(first.count, 10)
         XCTAssertFalse(first.contains { $0.ref == "sc:s0" }, "👎 не попадает")
@@ -206,7 +206,7 @@ final class WaveTests: XCTestCase {
         let (source, library, history) = setup()
         let seed = makeTrack("ym:seed", "Seed")
         source.similarByRef["ym:seed"] = (0 ..< 12).map { makeTrack("ym:s\($0)", "A\($0)") }
-        let wave = MyWave(source: source, library: library, history: history, random: { 0 })
+        let wave = MyWave(source: source, library: library, history: history, log: nil, random: { 0 })
         let list = try await wave.start(seed: seed)
         XCTAssertEqual(list.first?.ref, "ym:seed")
         XCTAssertEqual(list.filter { $0.ref == "ym:seed" }.count, 1)
@@ -215,7 +215,7 @@ final class WaveTests: XCTestCase {
 
     func testWaveWithNothingToStartFromIsAnError() async {
         let (source, library, history) = setup()
-        let wave = MyWave(source: source, library: library, history: history)
+        let wave = MyWave(source: source, library: library, history: history, log: nil)
         do {
             _ = try await wave.start(seed: nil)
             XCTFail("без Любимых и истории волне не от чего оттолкнуться")
@@ -228,7 +228,7 @@ final class WaveTests: XCTestCase {
         let (source, library, history) = setup()
         library.toggleLike(makeTrack("sc:1", "A"))
         source.failAll = true
-        let wave = MyWave(source: source, library: library, history: history)
+        let wave = MyWave(source: source, library: library, history: history, log: nil)
         do {
             _ = try await wave.start(seed: nil)
             XCTFail("сеть не ответила")

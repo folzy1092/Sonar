@@ -127,10 +127,13 @@ struct SyncReport: Equatable, Sendable {
 enum SyncError: LocalizedError, Equatable {
     /// Сервер подтвердил не все операции — курсор не сдвигаем, повторим.
     case partial(applied: Int, sent: Int)
+    /// «Отправить / Получить» целиком умеет только сервер, не ПК по Wi‑Fi.
+    case snapshotUnsupported
 
     var errorDescription: String? {
         switch self {
         case let .partial(applied, sent): "Сервер принял не все изменения (\(applied) из \(sent))"
+        case .snapshotUnsupported: "Отправить или получить всё целиком можно только с сервером Sonar"
         }
     }
 }

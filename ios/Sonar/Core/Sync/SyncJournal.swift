@@ -145,6 +145,29 @@ struct SyncJournal: Codable, Equatable, Sendable {
         return PushPlan(ops: ops, upto: upto)
     }
 
+    /// Убрать строки типов `types`, которые больше не держим (`SyncAdapter.isExpired`), — без tombstone.
+    /// Вернёт, сколько убрано.
+    @discardableResult
+    mutating func drop(types: Set<String>, where expired: (SyncKey, JSONValue) -> Bool) -> Int {
+        let gone = rows.filter { types.contains($0.key.type) && expired($0.key, $0.value.value) }.map(\.key)
+        for key in gone { rows[key] = nil }
+        return gone.count
+    }
+
+    /// «Отправить»: всё своё (типов `types`, не «чужое», не удалённое) — заново со свежим `rev` и `ts`, плюс удаления
+    /// для `deleting`. Следующая отправка унесёт это новыми `op_id`.
+    mutating func republish(types: Set<String>, deleting: [SyncKey], now: Int64) {
+        for key in rows.keys.sorted() {
+            guard let row = rows[key], types.contains(key.type), !row.foreign, !row.value.isNull else { continue }
+            rev += 1
+            rows[key] = Row(value: row.value, rev: rev, ts: now)
+        }
+        for key in deleting.sorted() {
+            rev += 1
+            rows[key] = Row(value: .null, rev: rev, ts: now)
+        }
+    }
+
     /// Сервер принял отправку — всё до `upto` отправлено.
     mutating func markPushed(_ upto: Int) {
         if upto > pushedRev { pushedRev = upto }

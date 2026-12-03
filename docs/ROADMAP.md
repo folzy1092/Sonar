@@ -575,7 +575,7 @@ SoundCloud — `/resolve`, короткие on.soundcloud.com тоже), ком�
     - [x] Подключить экраны в RootView / Профиле и `DeepLink` `sonar://auth/<code>`; словарь `AccountStrings` — в `I18n.dictionaries`.
       ✅ сделано (сверено 2026-12-03): ворота `AuthGateView` в `RootView`, `approveLoginOverlay()`, `DeepLink` → `AccountStore.handleAuthLink`, `accountEN/UK` в `I18n.dictionaries`, устройства — из «Безопасность».
     - [x] Свои плейлисты iPhone ↔ ПК в синке (`Core/Sync/PlaylistSync.swift`, по Wi‑Fi и потом с сервером) — ✅ сделано 2026-11-25.
-    - [ ] С сервером: журнал волны на iPhone → в синк; «Отправить / Получить» (`/sync/replace`, `/sync/snapshot`).
+    - [x] С сервером: журнал волны на iPhone → в синк; «Отправить / Получить» (`/sync/snapshot`; `/sync/replace` не зовём — стёр бы чужие строки) — ✅ сделано 2026-12-03 (`Core/Sync/WaveEvents.swift`, `SyncEngine.sendAll` / `takeAll`).
   - [x] Все разделы настроек iOS перенесены с ПК (Вид, Вкладки, Профиль, Аудио, Вид плеера, Очередь, Жесты,
     Статистика, Общее с языком ru/en/uk, Хранилище, Last.fm); тактильный отклик; журнал сбоев с «Отправить лог»;
     вход SoundCloud окном; подготовка к серверу (аккаунт, вход, устройства, синк — за флагом `server.enabled`);

@@ -13,8 +13,9 @@ import Foundation
 // «Обычное» — по лайкам; остальные — словарь настроения по тегам и названию плюс вкус. Сон и
 // Концентрация — «функциональные»: словарь важнее вкуса, подбор строже; Популярное — по числу
 // прослушиваний. «Незнакомое» убрано (2026-11-18): сохранённое `new` читается как «Обычное».
-// Чего из Windows пока нет: профиль тегов, время суток, своя платформа, кэш похожих, журнал
-// `wave_events`; вкус к артисту — без выборки Томпсона (шум даёт разброс).
+// Журнал выдач (`wave_events`) телефон пишет (`WaveEventLog`) и отдаёт в синк, но сам по нему пока не учится.
+// Чего из Windows пока нет: профиль тегов, время суток, своя платформа, кэш похожих; вкус к артисту — без
+// выборки Томпсона (шум даёт разброс).
 
 /// Настроение Sonar Mix — долгое нажатие на поле точек Главной. Хранится в настройке `wave.mode`.
 enum WaveMode: String, CaseIterable, Sendable, Identifiable {
@@ -597,17 +598,24 @@ final class MyWave {
     /// В последней порции «Свежего» есть добор не из новинок — плашку показать один раз за сессию.
     private var freshShort = false
     private var freshNoted = false
+    /// Журнал выдач для синка; nil — не пишем (тесты подбора).
+    private let log: WaveEventLog?
+    /// Сессия журнала: новая на каждый `start`.
+    private(set) var sessionId = UUID().uuidString.lowercased()
 
-    init(source: MusicSource, library: LibraryStore, history: PlayHistory, random: @escaping () -> Double = { Double.random(in: 0 ..< 1) }) {
+    init(source: MusicSource, library: LibraryStore, history: PlayHistory, log: WaveEventLog? = .shared,
+         random: @escaping () -> Double = { Double.random(in: 0 ..< 1) }) {
         self.source = source
         self.library = library
         self.history = history
+        self.log = log
         self.random = random
     }
 
     /// Новая сессия и первая порция. seed — «Волна по треку»: он играет первым; mode — режим волны.
     func start(seed: Track?, mode: WaveMode = .own) async throws -> [Track] {
         session = WaveSession(seed: seed, mode: mode)
+        sessionId = UUID().uuidString.lowercased()
         reasons = [:]
         freshNoted = false
         var list = try await portion()
@@ -615,6 +623,7 @@ final class MyWave {
             list.removeAll { $0.ref == seed.ref }
             list.insert(seed, at: 0)
             session.serve(seed)
+            log?.served(sessionId: sessionId, mode: mode.rawValue, items: [(seed, "seed", nil)])
             reasons[seed.ref] = "С него началась волна"
         }
         guard !list.isEmpty else { throw ServiceError(message: "Волне пока нечего предложить") }
@@ -627,8 +636,9 @@ final class MyWave {
     }
 
     /// Исход трека волны. true — пора пересобрать «Далее».
-    func ended(_ track: Track, reward: Double, manualSkip: Bool, now: Date = Date()) -> Bool {
-        session.ended(track, reward: reward, manualSkip: manualSkip, now: now)
+    func ended(_ track: Track, reward: Double, manualSkip: Bool, listenedMs: Int = 0, now: Date = Date()) -> Bool {
+        log?.finish(sessionId: sessionId, ref: track.ref, reward: reward, listenedMs: listenedMs)
+        return session.ended(track, reward: reward, manualSkip: manualSkip, now: now)
     }
 
     /// «Свежего мало — добавил незнакомое»: true один раз за сессию, если в порции был добор.
@@ -758,6 +768,10 @@ final class MyWave {
             out = WaveMath.insertLiked(out, liked: forgotten)
         }
         for track in out { session.serve(track) }
+        let forgottenRefs = Set(forgotten.map(\.ref))
+        log?.served(sessionId: sessionId, mode: mode.rawValue, items: out.map { track in
+            forgottenRefs.contains(track.ref) ? (track, "liked", nil) : (track, "similar", origin.seedOf[track.ref])
+        })
         explain(out, origin: origin, taste: taste, liked: liked, candidates: candidates, forgotten: forgotten)
         if mode == .fresh {
             let freshRefs = Set(fresh.map(\.ref))
