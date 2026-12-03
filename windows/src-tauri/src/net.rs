@@ -41,6 +41,22 @@ fn tls_config() -> Option<rustls::ClientConfig> {
     .clone()
 }
 
+/// Ошибка запроса со всей цепочкой причин: reqwest пишет только «error sending request for url (…)», а что внутри —
+/// таймаут, обрыв, отказ в соединении или сертификат — лежит в `source()`. Для журнала.
+pub fn why(err: &(dyn std::error::Error + 'static)) -> String {
+  let mut out = err.to_string();
+  let mut cur = err.source();
+  while let Some(e) = cur {
+    let t = e.to_string();
+    if !out.contains(&t) {
+      out.push_str(": ");
+      out.push_str(&t);
+    }
+    cur = e.source();
+  }
+  out
+}
+
 #[derive(Debug)]
 struct OfflineError;
 
@@ -125,6 +141,15 @@ mod tests {
   /// Как `Core::http()`: в офлайне — клиент без пула.
   fn pick<'a>(live: &'a reqwest::Client, dead: &'a reqwest::Client) -> &'a reqwest::Client {
     if crate::offline::is_on() { dead } else { live }
+  }
+
+  #[tokio::test]
+  async fn why_shows_the_cause_under_reqwest_text() {
+    // порт 1 на 127.0.0.1 закрыт — reqwest скажет «error sending request», причина — глубже
+    let err = client(true).get("http://127.0.0.1:1/").send().await.unwrap_err();
+    let text = why(&err);
+    assert!(text.starts_with(&err.to_string()), "{text}");
+    assert!(text.len() > err.to_string().len(), "причина дописана: {text}");
   }
 
   #[tokio::test]

@@ -99,6 +99,24 @@ def test_pull_pages_by_size(con, client, devices, monkeypatch):
     assert seen == [f"sc:{i}" for i in range(5)]
 
 
+def test_pull_max_bytes_small_pages_and_gzip(client, devices):
+    pc, _ = devices
+    big = "x" * 3000
+    client.post("/api/sync/push", headers=h(pc), json={"ops": [op(f"m{i}", "like", f"sc:{i}", {"pad": big}) for i in range(10)]})
+    r = client.get("/api/sync/pull", params={"since": 0, "max_bytes": 1}, headers={**h(pc), "Accept-Encoding": "gzip"})
+    body = r.json()
+    assert body["more"] is True
+    assert 1 < len(body["changes"]) < 10, "порция не меньше PULL_MIN и не всё сразу"
+    assert r.headers.get("content-encoding") == "gzip"
+    full = client.get("/api/sync/pull", params={"since": 0}, headers=h(pc)).json()
+    assert len(full["changes"]) == 10 and full["more"] is False
+
+
+def test_diag_payload_not_gzipped(client):
+    r = client.get("/api/diag/payload", params={"kb": 8}, headers={"Accept-Encoding": "gzip"})
+    assert r.status_code == 200 and "content-encoding" not in r.headers
+
+
 def test_bad_push_is_400(client, devices):
     pc, _ = devices
     for bad in ({"ops": "x"}, {"ops": [op("a", "hack", "k", 1)]}, {"ops": [{"op_id": "a", "type": "like", "key": "k"}]},

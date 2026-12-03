@@ -254,7 +254,7 @@ struct HTTPSyncTransport: SyncTransport {
         try await client.send("POST", "sync/push", body: PushBody(ops: ops))
     }
 
-    /// Страница `GET /sync/pull`: сервер отдаёт до ~1 МБ, `more` — просить ещё с `rev`.
+    /// Страница `GET /sync/pull`: сервер отдаёт до `pullBytes` (старый — до ~1 МБ), `more` — просить ещё с `rev`.
     private struct Page: Decodable {
         var rev: Int
         var changes: [SyncChange]
@@ -263,11 +263,14 @@ struct HTTPSyncTransport: SyncTransport {
 
     /// Сколько страниц забрать за один обмен; остальное — в следующий (курсор уже сдвинут).
     static let maxPages = 200
+    /// Порция pull — как у ПК (`sync.rs` `PULL_BYTES`): после gzip сервера влезает в ~16 КБ, после которых российские сети
+    /// рвут соединение с зарубежным хостингом (2026-12). Старый сервер параметр не знает и отдаёт до 1 МБ.
+    static let pullBytes = 32 * 1024
 
     func pull(since: Int) async throws -> SyncPullReply {
         var reply = SyncPullReply(rev: since, changes: [])
         for _ in 0 ..< Self.maxPages {
-            let page: Page = try await client.send("GET", "sync/pull", query: [("since", String(reply.rev))])
+            let page: Page = try await client.send("GET", "sync/pull", query: [("since", String(reply.rev)), ("max_bytes", String(Self.pullBytes))])
             reply.changes += page.changes
             reply.rev = max(reply.rev, page.rev)
             if page.more != true { break }
