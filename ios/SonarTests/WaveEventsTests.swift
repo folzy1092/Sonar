@@ -122,7 +122,8 @@ final class WaveEventsTests: XCTestCase {
         libA.toggleLike(makeTrack("sc:y", "Y"))
         // лайк, который телефон ни разу не тянул (поставили на ПК после последнего обмена), — остаётся
         _ = try await server.push([SyncOp(opId: "pc:like:sc:w:1", type: "like", key: "sc:w",
-                                          value: .object(["kind": .string("track")]), clientTs: 2, rev: 2)])
+                                          value: .object(["kind": .string("track"), "track": .encode(makeTrack("sc:w", "W"))]),
+                                          clientTs: 2, rev: 2)])
 
         clock += 1000
         _ = try await a.sendAll(server)
