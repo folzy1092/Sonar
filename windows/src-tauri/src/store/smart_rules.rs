@@ -87,6 +87,9 @@ pub enum Condition {
   Artist { op: Is, value: String },
   /// Длительность в секундах больше/меньше `value` (включительно).
   Duration { op: Cmp, value: u32 },
+  /// Свой тег настроения трека (`track_moods::MOOD_KEYS`, меню трека → «Настроение»). Жанр не в счёт:
+  /// тег ставит человек, и плейлист «Бег» — это ровно то, что он отметил.
+  Mood { op: Is, value: String },
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
@@ -119,6 +122,8 @@ fn yes() -> bool {
 pub struct Candidate {
   pub track: Track,
   pub added_at: i64,
+  /// Свои теги настроения трека.
+  pub moods: Vec<String>,
 }
 
 /// История прослушиваний: ref → моменты прослушиваний (мс), по возрастанию.
@@ -175,6 +180,7 @@ impl Rules {
       match c {
         Condition::Service { value, .. } if !is_service(value) => return Err("Выбери сервис".into()),
         Condition::Artist { value, .. } if value.trim().is_empty() => return Err("Впиши исполнителя".into()),
+        Condition::Mood { value, .. } if !super::MOOD_KEYS.contains(&value.as_str()) => return Err("Выбери настроение".into()),
         _ => {}
       }
     }
@@ -229,6 +235,7 @@ fn check(c: &Condition, cand: &Candidate, history: &History, now: i64) -> bool {
     Condition::Service { op, value } => (service_str(r) == Some(value.trim())) == (*op == Is::Is),
     Condition::Artist { op, value } => artist_matches(&cand.track, value) == (*op == Is::Is),
     Condition::Duration { op, value } => compare(*op, cand.track.duration_ms / 1000, u64::from(*value)),
+    Condition::Mood { op, value } => cand.moods.iter().any(|m| m == value) == (*op == Is::Is),
   }
 }
 
@@ -307,7 +314,7 @@ mod tests {
   }
 
   fn cand(r: &str, added_days_ago: i64) -> Candidate {
-    Candidate { track: track(r, "Artist", 200), added_at: NOW - added_days_ago * DAY }
+    Candidate { track: track(r, "Artist", 200), added_at: NOW - added_days_ago * DAY, moods: Vec::new() }
   }
 
   fn rules(json: &str) -> Rules {
@@ -412,8 +419,23 @@ mod tests {
       vec![r#"{"field":"added","days":1}"#; MAX_CONDITIONS + 1].join(",")
     );
     assert_eq!(err(&many), "Слишком много условий");
-    let unknown = r#"{"v":1,"source":{"kind":"liked"},"conditions":[{"field":"mood","value":1}]}"#;
+    let mood = r#"{"v":1,"source":{"kind":"liked"},"conditions":[{"field":"mood","op":"is","value":"gym"}]}"#;
+    assert_eq!(err(mood), "Выбери настроение");
+    let unknown = r#"{"v":1,"source":{"kind":"liked"},"conditions":[{"field":"genre","value":1}]}"#;
     assert!(serde_json::from_str::<Rules>(unknown).is_err());
+  }
+
+  #[test]
+  fn mood_condition_uses_own_tags() {
+    let r = rules(r#"{"v":1,"source":{"kind":"liked"},"conditions":[{"field":"mood","op":"is","value":"run"}]}"#);
+    let not = rules(r#"{"v":1,"source":{"kind":"liked"},"conditions":[{"field":"mood","op":"not","value":"run"}]}"#);
+    let mut run = cand("sc:1", 0);
+    run.moods = vec!["run".into(), "night".into()];
+    let mut plain = cand("sc:2", 0);
+    plain.track.tags = Some("running workout".into());
+    let refs = |r: &Rules| evaluate(r, vec![run.clone(), plain.clone()], &History::default(), NOW).into_iter().map(|c| c.track.ref_).collect::<Vec<_>>();
+    assert_eq!(refs(&r), vec!["sc:1"], "жанр без своего тега не в счёт");
+    assert_eq!(refs(&not), vec!["sc:2"]);
   }
 
   #[test]

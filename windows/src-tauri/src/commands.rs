@@ -365,6 +365,20 @@ pub fn set_track_source(db: State<'_, Db>, track_ref: String, service: Option<St
   Ok(())
 }
 
+/// Свои теги настроения трека (меню трека → «Настроение»).
+#[tauri::command]
+pub fn track_moods(db: State<'_, Db>, track_ref: String) -> Res<Vec<String>> {
+  db.0.lock().unwrap().track_moods(&track_ref).map_err(err)
+}
+
+/// Поставить свои теги настроения (пусто — снять все); неизвестные ключи отбрасываются.
+#[tauri::command]
+pub fn set_track_moods(db: State<'_, Db>, track_ref: String, moods: Vec<String>) -> Res<Vec<String>> {
+  let store = db.0.lock().unwrap();
+  store.set_track_moods(&track_ref, &moods).map_err(err)?;
+  store.track_moods(&track_ref).map_err(err)
+}
+
 /// «Волна офлайн»: следующие треки волны — в кэш треков заранее (фоном, по одному; новый вызов
 /// отменяет старый). Кэш выключен — ничего не делает.
 #[tauri::command]
@@ -1256,6 +1270,7 @@ pub async fn wave_portion(core: State<'_, Arc<Core>>, db: State<'_, Db>, req: Wa
     // соседи по карте исполнителей (граф кэшируется на минуту); сбой не ломает волну
     taste.scene = crate::artist_graph::scene_for(&store).unwrap_or_default();
     taste.artist_pref = artist_pref;
+    taste.own_moods = store.all_track_moods().unwrap_or_default();
     (seeds, taste, filter, platform, fav_artists)
   };
 
@@ -1387,7 +1402,16 @@ pub async fn wave_portion(core: State<'_, Arc<Core>>, db: State<'_, Db>, req: Wa
   // свои забытые лайки (docs/WAVE.md 4.1): «Обычное» — 3 из 10, настроение — до 2, на места 2, 5, 8
   let k = crate::wave::liked_share(&mode, req.seed.is_some());
   if k > 0 {
-    let pool = db.0.lock().unwrap().forgotten_likes(30, 40).unwrap_or_default();
+    let pool = {
+      let store = db.0.lock().unwrap();
+      let mut pool = store.forgotten_likes(30, 40).unwrap_or_default();
+      // треки со своим тегом под это настроение — туда же, даже если не в Любимых (кроме недавно игравших)
+      let tagged = crate::wave::own_mood_refs(&taste.own_moods, &mode, &filter.recent);
+      if !tagged.is_empty() {
+        pool.extend(store.tracks(&tagged).unwrap_or_default());
+      }
+      pool
+    };
     let liked = crate::wave::pick_liked(pool, &taste, &session, &filter, &mode, k, &mut rng);
     out = crate::wave::insert_liked(out, liked, n);
   }

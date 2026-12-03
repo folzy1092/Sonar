@@ -213,6 +213,7 @@ struct SmartEditorSheet: View {
         case .service: t("Сервис")
         case .artist: t("Исполнитель")
         case .duration: t("Длительность")
+        case .mood: t("Настроение трека")
         }
     }
 
@@ -270,7 +271,7 @@ struct SmartEditorSheet: View {
         guard SmartEngine.problem(normalized) == nil else { return .invalid }
         guard let list = SmartSources.candidates(normalized.source, liked: library.liked, likedAt: library.likedAt,
                                                  playlists: playlists.playlists, played: PlayLog.shared.tracks,
-                                                 history: history) else { return .sourceMissing }
+                                                 history: history, moods: library.moods) else { return .sourceMissing }
         return .tracks(SmartEngine.evaluate(normalized, candidates: list, history: history,
                                             now: Int(Date().timeIntervalSince1970 * 1000)))
     }
@@ -405,6 +406,18 @@ struct SmartConditionRow: View {
                                                 set: { condition = .duration(op: op, value: $0 * 60) }),
                                  label: t("Минут"))
                 label(t("мин"))
+            }
+        case let .mood(op, value):
+            label(t("Свой тег"))
+            HStack(spacing: 8) {
+                isMenu(op) { condition = .mood(op: $0, value: value) }
+                Menu {
+                    ForEach(TrackMoods.keys, id: \.self) { key in
+                        Button(TrackMoods.label(key)) { condition = .mood(op: op, value: key) }
+                    }
+                } label: {
+                    SmartChip(text: TrackMoods.isKey(value) ? TrackMoods.label(value) : "—")
+                }
             }
         }
     }

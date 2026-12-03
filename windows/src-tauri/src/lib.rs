@@ -398,6 +398,8 @@ pub fn run() {
       commands::track_sound_refs,
       commands::track_sources,
       commands::set_track_source,
+      commands::track_moods,
+      commands::set_track_moods,
       commands::wave_portion,
       commands::wave_feedback,
       commands::wave_stats,

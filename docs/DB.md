@@ -221,6 +221,7 @@ CREATE TABLE track_prefs (                      -- «Запомнить» ско
   eq_json       TEXT,                           -- эквалайзер трека (с 2026-11-16 не используется: кривая одна, audio.eq)
   sound_json    TEXT,                           -- «Для этого трека» (2026-11-22): {rate, pitch, linked, reverb 0…1 (0 — выкл), eq: [12]|null, space 0…16 (0 — выкл; нет поля — 0)}; speed = rate для старых клиентов
   source        TEXT,                           -- «Играть из» (2026-11-25; Windows — миграция № 19): sc | ym | yt, NULL — «Авто»
+  moods         TEXT,                           -- свои теги настроения (2026-12-03; Windows — миграция № 21): JSON-массив ключей run|work|night|sleep|chill|sad|party, NULL — нет
   deleted       INTEGER NOT NULL DEFAULT 0,
   rev           INTEGER NOT NULL,
   PRIMARY KEY (user_id, ref)
@@ -469,15 +470,15 @@ CREATE TABLE status_daily (                     -- свёртка по дням,
 ## Медиатека iPhone (клиент, 2026-12-03, `ios/Sonar/Core/Storage/LibraryDB.swift`)
 
 `Application Support/Sonar/library.sqlite` — те же имена таблиц и столбцов, что выше, без `user_id` и `rev` (на телефоне
-один пользователь, ревизии ведёт журнал синка). Схема — `PRAGMA user_version = 1`, WAL. Пишется снимком в одной транзакции.
+один пользователь, ревизии ведёт журнал синка). Схема — `PRAGMA user_version = 2` (2 — столбец `track_prefs.moods`, 2026-12-03; версия 1 получает его `ALTER TABLE`), WAL. Пишется снимком в одной транзакции.
 
 ```sql
 CREATE TABLE likes (ref TEXT PRIMARY KEY, kind TEXT NOT NULL DEFAULT 'track', added_at INTEGER,
                     pos INTEGER NOT NULL);           -- pos — свой порядок Любимых
 CREATE TABLE tracks (ref TEXT PRIMARY KEY, title TEXT NOT NULL, artist TEXT NOT NULL, duration_ms INTEGER NOT NULL,
                      cover_url TEXT, json TEXT NOT NULL);  -- json — Track целиком (Codable)
-CREATE TABLE track_prefs (ref TEXT PRIMARY KEY, speed REAL, sound_json TEXT, source TEXT);
-                                                     -- sound_json — TrackSound, source — «Играть из»
+CREATE TABLE track_prefs (ref TEXT PRIMARY KEY, speed REAL, sound_json TEXT, source TEXT, moods TEXT);
+                                                     -- sound_json — TrackSound, source — «Играть из», moods — свои теги
 CREATE TABLE dislikes (ref TEXT PRIMARY KEY, added_at INTEGER);
 ```
 

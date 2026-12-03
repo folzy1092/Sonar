@@ -2,6 +2,8 @@
 // (docs/PLATFORMS.md «Умные плейлисты»). Считает их Rust (`store/smart_rules.rs`) при открытии,
 // здесь — типы, готовые шаблоны, проверка формы конструктора и описание правил текстом.
 
+import { isMoodKey } from './track-moods'
+
 export const RULES_VERSION = 1
 export const MAX_DAYS = 3650
 export const MAX_LIMIT = 1000
@@ -17,6 +19,8 @@ export type SmartCondition =
   | { field: 'service'; op: 'is' | 'not'; value: string }
   | { field: 'artist'; op: 'is' | 'not'; value: string }
   | { field: 'duration'; op: Cmp; value: number }
+  /** Свой тег настроения трека (`lib/track-moods.ts`); жанр не считается. */
+  | { field: 'mood'; op: 'is' | 'not'; value: string }
 
 export type SmartField = SmartCondition['field']
 export type SortBy = 'plays' | 'last_played' | 'added' | 'title' | 'artist' | 'duration'
@@ -111,6 +115,8 @@ export function defaultCondition(field: SmartField, service = 'sc'): SmartCondit
       return { field, op: 'is', value: '' }
     case 'duration':
       return { field, op: 'gte', value: 180 }
+    case 'mood':
+      return { field, op: 'is', value: 'run' }
   }
 }
 
@@ -136,6 +142,7 @@ function normalizeCondition(c: SmartCondition): SmartCondition {
       return { field: 'added', days: clampInt(c.days, 1, MAX_DAYS, 14) }
     case 'service':
     case 'artist':
+    case 'mood':
       return { field: c.field, op: c.op, value: c.value.trim() }
     case 'duration':
       return { field: 'duration', op: c.op, value: clampInt(c.value, 0, 24 * 3600, 0) }
@@ -157,6 +164,7 @@ export function rulesProblem(r: SmartRules, services: readonly string[]): string
   for (const c of r.conditions) {
     if (c.field === 'artist' && !c.value.trim()) return 'Впиши исполнителя'
     if (c.field === 'service' && !services.includes(c.value)) return 'Выбери сервис'
+    if (c.field === 'mood' && !isMoodKey(c.value)) return 'Выбери настроение'
   }
   return null
 }

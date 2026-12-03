@@ -27,6 +27,7 @@ mod sync;
 mod system;
 mod taste;
 mod track_sound;
+mod track_moods;
 mod track_source;
 mod wave;
 mod wave_events;
@@ -42,6 +43,7 @@ pub use sync::{Change, Op, PlayUpload};
 pub use search::SearchEntry;
 pub use smart::{SmartPlaylist, SmartPreview};
 pub use smart_rules::Rules as SmartRules;
+pub use track_moods::{mood_fits, MOOD_KEYS};
 pub use track_sound::TrackSound;
 pub use wave::Taste;
 pub use wave_events::{ServedEvent, WaveStats};
@@ -210,6 +212,8 @@ CREATE TABLE hub_peers (device_id TEXT PRIMARY KEY, last_sync INTEGER NOT NULL);
 ALTER TABLE track_prefs ADD COLUMN source TEXT;
 "#, r#"
 ALTER TABLE lyrics_cache ADD COLUMN translations TEXT;
+"#, r#"
+ALTER TABLE track_prefs ADD COLUMN moods TEXT;
 "#];
 
 pub fn now_ms() -> i64 {

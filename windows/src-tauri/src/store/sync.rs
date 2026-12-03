@@ -244,9 +244,9 @@ impl Store {
     }
 
     // звук трека (`sound`) — скорость, тон, реверб, эквалайзер; `speed` рядом для старых клиентов;
-    // `source` — «Играть из» (ключ сервиса, null — «Авто»)
+    // `source` — «Играть из» (ключ сервиса, null — «Авто»); `moods` — свои теги настроения (store/track_moods.rs)
     let mut st = self.db.prepare(
-      "SELECT ref, speed, lyrics_offset_ms, sound_json, deleted, rev, source FROM track_prefs WHERE user_id = ?1 AND rev > ?2",
+      "SELECT ref, speed, lyrics_offset_ms, sound_json, deleted, rev, source, moods FROM track_prefs WHERE user_id = ?1 AND rev > ?2",
     )?;
     for row in st.query_map(params![LOCAL_USER, since], |r| {
       Ok((
@@ -257,16 +257,18 @@ impl Store {
         r.get::<_, bool>(4)?,
         r.get::<_, i64>(5)?,
         r.get::<_, Option<String>>(6)?,
+        r.get::<_, Option<String>>(7)?,
       ))
     })? {
-      let (r, speed, offset, sound, deleted, rev, source) = row?;
+      let (r, speed, offset, sound, deleted, rev, source, moods) = row?;
       let sound: Option<Value> = sound.and_then(|j| serde_json::from_str(&j).ok());
-      let empty = speed.is_none() && offset.is_none() && sound.is_none() && source.is_none();
+      let moods: Option<Value> = moods.and_then(|j| serde_json::from_str(&j).ok());
+      let empty = speed.is_none() && offset.is_none() && sound.is_none() && source.is_none() && moods.is_none();
       push(
         "track_pref",
         r,
         (!deleted && !empty)
-          .then(|| json!({ "speed": speed, "lyrics_offset_ms": offset, "sound": sound, "source": source })),
+          .then(|| json!({ "speed": speed, "lyrics_offset_ms": offset, "sound": sound, "source": source, "moods": moods })),
         now_ms(),
         rev,
       );
@@ -529,12 +531,14 @@ impl Store {
         let sound = v.and_then(super::TrackSound::from_sync);
         // «Играть из»: неизвестный сервис — «Авто»
         let source = v.and_then(|v| v["source"].as_str()).and_then(crate::services::fallback::pin_of);
+        // теги настроения: неизвестные ключи — мимо
+        let moods = v.map(|v| super::track_moods::moods_from_sync(&v["moods"])).and_then(|m| super::track_moods::moods_json(&m));
         let before = self.track_source(&c.key)?;
         self.db.execute(
-          "INSERT INTO track_prefs (user_id, ref, speed, lyrics_offset_ms, sound_json, deleted, rev, source)
-           VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, ?7)
+          "INSERT INTO track_prefs (user_id, ref, speed, lyrics_offset_ms, sound_json, deleted, rev, source, moods)
+           VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, ?7, ?8)
            ON CONFLICT(user_id, ref) DO UPDATE SET speed = ?3, lyrics_offset_ms = ?4, sound_json = ?5, deleted = ?6, rev = 0,
-             source = ?7",
+             source = ?7, moods = ?8",
           params![
             LOCAL_USER,
             c.key,
@@ -542,7 +546,8 @@ impl Store {
             v.and_then(|v| v["lyrics_offset_ms"].as_i64()),
             sound.as_ref().map(serde_json::to_string).transpose()?,
             v.is_none(),
-            source.map(|s| s.as_str())
+            source.map(|s| s.as_str()),
+            moods
           ],
         )?;
         // в автокэше лежит звук прежнего сервиса — следующий раз трек играет из нового

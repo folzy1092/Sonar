@@ -38,6 +38,7 @@
     { id: 'service', label: t('Сервис') },
     { id: 'artist', label: t('Исполнитель') },
     { id: 'duration', label: t('Длительность') },
+    { id: 'mood', label: t('Настроение трека') },
   ])
   const sorts: { id: SortBy; label: string }[] = $derived([
     { id: 'added', label: t('По дате добавления') },
