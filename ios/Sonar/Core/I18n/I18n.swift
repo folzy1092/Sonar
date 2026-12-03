@@ -72,15 +72,15 @@ enum Lang: String, CaseIterable, Identifiable, Sendable {
 
 enum I18n {
     /// Словарь языка: Windows + iOS (iOS главнее), затем свои словари экранов (`Strings+Library`, `Strings+Export`,
-    /// `Strings+YouTube`, `Strings+Spotify`, `Strings+Fallback`, `Strings+Smart`, `Strings+Remote`, `Strings+SonarDeep`, `Strings+Search`, `Strings+Offline`, `Strings+Blend`, `Strings+Share`, `Strings+TrackSource`, `Strings+Ban`, `Strings+SettingsSearch`, `Strings+Sync`).
+    /// `Strings+YouTube`, `Strings+Spotify`, `Strings+Fallback`, `Strings+Smart`, `Strings+Remote`, `Strings+SonarDeep`, `Strings+Search`, `Strings+Offline`, `Strings+Blend`, `Strings+Share`, `Strings+TrackSource`, `Strings+Ban`, `Strings+SettingsSearch`, `Strings+Sync`, `Strings+Walk`).
     /// Словари по языкам: каждый следующий главнее предыдущего (строки экранов перебивают сгенерированные из ПК).
     /// Списком, а не цепочкой `.merging` — длинная цепочка упирается в «expression too complex» у компилятора.
     static let dictionaries: [Lang: [String: String]] = [
-        .en: merged([windowsEN, iosEN, accountEN, libraryEN, exportEN, youtubeEN, spotifyEN, fallbackEN, smartEN, remoteEN, sonarDeepEN, searchEN, offlineEN, blendEN, shareEN, trackSourceEN, banEN, settingsSearchEN, compactEN, recapEN, communityEN, refreshEN, syncEN, pcFilesEN]),
-        .uk: merged([windowsUK, iosUK, accountUK, libraryUK, exportUK, youtubeUK, spotifyUK, fallbackUK, smartUK, remoteUK, sonarDeepUK, searchUK, offlineUK, blendUK, shareUK, trackSourceUK, banUK, settingsSearchUK, compactUK, recapUK, communityUK, refreshUK, syncUK, pcFilesUK]),
-        .es: merged([windowsES, appES, shareES, trackSourceES, banES, settingsSearchES, compactES, recapES, communityES, refreshES, syncES, pcFilesES]),
-        .de: merged([windowsDE, appDE, shareDE, trackSourceDE, banDE, settingsSearchDE, compactDE, recapDE, communityDE, refreshDE, syncDE, pcFilesDE]),
-        .pl: merged([windowsPL, appPL, sharePL, trackSourcePL, banPL, settingsSearchPL, compactPL, recapPL, communityPL, refreshPL, syncPL, pcFilesPL]),
+        .en: merged([windowsEN, iosEN, accountEN, libraryEN, exportEN, youtubeEN, spotifyEN, fallbackEN, smartEN, remoteEN, sonarDeepEN, searchEN, offlineEN, blendEN, shareEN, trackSourceEN, banEN, settingsSearchEN, compactEN, recapEN, communityEN, refreshEN, syncEN, pcFilesEN, walkEN]),
+        .uk: merged([windowsUK, iosUK, accountUK, libraryUK, exportUK, youtubeUK, spotifyUK, fallbackUK, smartUK, remoteUK, sonarDeepUK, searchUK, offlineUK, blendUK, shareUK, trackSourceUK, banUK, settingsSearchUK, compactUK, recapUK, communityUK, refreshUK, syncUK, pcFilesUK, walkUK]),
+        .es: merged([windowsES, appES, shareES, trackSourceES, banES, settingsSearchES, compactES, recapES, communityES, refreshES, syncES, pcFilesES, walkES]),
+        .de: merged([windowsDE, appDE, shareDE, trackSourceDE, banDE, settingsSearchDE, compactDE, recapDE, communityDE, refreshDE, syncDE, pcFilesDE, walkDE]),
+        .pl: merged([windowsPL, appPL, sharePL, trackSourcePL, banPL, settingsSearchPL, compactPL, recapPL, communityPL, refreshPL, syncPL, pcFilesPL, walkPL]),
     ]
 
     private static func merged(_ parts: [[String: String]]) -> [String: String] {

@@ -38,4 +38,8 @@ export default {
   'заметная связь': 'spürbare Verbindung',
   'слабая связь': 'schwache Verbindung',
   'исполнитель|исполнителя|исполнителей': 'Künstler|Künstler',
+  'Прогулка': 'Spaziergang',
+  'Sonar Mix · прогулка от {name}': 'Sonar Mix · Spaziergang ab {name}',
+  'Ни у исполнителя, ни у соседей не нашлось треков': 'Weder der Künstler noch seine Nachbarn haben Titel',
+  'Sonar Mix от этого исполнителя по соседям на карте': 'Sonar Mix von diesem Künstler über seine Nachbarn auf der Karte',
 } satisfies Record<string, string>

@@ -18,6 +18,8 @@
   import { blitFor, isSharp, layerMargin, layerSize, type LayerShot } from '../../lib/artist-map/scene-cache'
   import { FADE_MS, MORPH_MS, frameNodes, positionsOf, progress, type Positions } from '../../lib/artist-map/scene'
   import MapCard from './MapCard.svelte'
+  import { artistWalk } from '../../player/artist-walk.svelte'
+  import { player } from '../../player/player.svelte'
 
   /** Длительность перелёта камеры. */
   const FLY_MS = 650
@@ -265,6 +267,15 @@
     tip = null
     flyTo({ x: p.x + shift, y: p.y, zoom })
   }
+
+  // «Прогулка»: камера летит к исполнителю играющего трека (один раз на смену остановки)
+  let walkStop: string | null = null
+  $effect(() => {
+    const key = artistWalk.active ? artistWalk.stopOf(player.current?.ref) : null
+    if (!key || key === walkStop || !lay.byKey.has(key)) return
+    walkStop = key
+    untrack(() => focusOn(key))
+  })
 
   function zoomBy(factor: number) {
     flyTo(zoomAt(cam, vp, { x: vp.w / 2, y: vp.h / 2 }, factor))
