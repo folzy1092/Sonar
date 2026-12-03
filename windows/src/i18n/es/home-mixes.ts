@@ -27,4 +27,9 @@ export default {
   'Открыть исполнителя': 'Abrir artista',
   'Похоже на {list}': 'Parecido a {list}',
   'Рядом с {artist} на карте исполнителей': 'Junto a {artist} en el mapa de artistas',
+  'Капсула дня': 'Cápsula del día',
+  'Пять треков на сегодня: забытые любимые, соседи по карте и один случайный. Завтра — новые': 'Cinco temas para hoy: favoritos olvidados, vecinos del mapa y uno al azar. Mañana, otros',
+  'Из Любимых — давно не играл': 'De Favoritos — hace tiempo que no suena',
+  'Новое рядом с твоим вкусом': 'Nuevo, cerca de tu gusto',
+  'Случайный из твоей медиатеки': 'Al azar de tu biblioteca',
 } satisfies Record<string, string>

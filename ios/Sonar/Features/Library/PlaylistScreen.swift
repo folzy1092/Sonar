@@ -77,6 +77,7 @@ struct PlaylistScreen: View {
         case .sonar: own?.name ?? t("Плейлист Sonar")
         case .mix(.forYou): "Для вас"
         case .mix(.discoveries): "Открытия"
+        case .mix(.capsule): t("Капсула дня")
         }
     }
 
@@ -102,6 +103,7 @@ struct PlaylistScreen: View {
         case .sonar: own?.tracks ?? []
         case .mix(.forYou): HomeFeed.shared.forYou
         case .mix(.discoveries): HomeFeed.shared.discoveries
+        case .mix(.capsule): CapsuleStore.shared.tracks
         }
     }
 
@@ -480,7 +482,7 @@ struct PlaylistScreen: View {
             LazyVStack(spacing: 4) {
                 ForEach(Array(list.enumerated()), id: \.element.ref) { index, track in
                     TrackRow(track: track, playing: engine.current?.ref == track.ref, remove: removal(for: track),
-                             note: source == .mix(.discoveries) ? HomeFeed.shared.reason(for: track.ref) : "") {
+                             note: note(for: track)) {
                         engine.play(list, at: index, context: title, tapped: true, mix: isMixSource)
                     }
                     .cascade(index)
@@ -728,6 +730,15 @@ struct PlaylistScreen: View {
     private var isMixSource: Bool {
         if case .mix = source { return true }
         return false
+    }
+
+    /// Подпись «почему здесь» — у «Открытий» и «Капсулы дня».
+    private func note(for track: Track) -> String {
+        switch source {
+        case .mix(.discoveries): HomeFeed.shared.reason(for: track.ref)
+        case .mix(.capsule): CapsuleStore.shared.note(for: track.ref)
+        default: ""
+        }
     }
 
     private func downloadAll() {

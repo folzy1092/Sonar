@@ -67,10 +67,10 @@
   const releases = $derived(week.length ? week : home.releases)
 
   /** Значок пустой мозаики подборки. */
-  const MIX_ICON: Record<MixId, IconName> = { daypart: 'clock', recent: 'history', new: 'disc', fresh: 'trending', like: 'music' }
+  const MIX_ICON: Record<MixId, IconName> = { capsule: 'sparkles', daypart: 'clock', recent: 'history', new: 'disc', fresh: 'trending', like: 'music' }
   // какие подборки показывать: пустые сетевые — пока грузятся, «Похоже на трек» — всегда, когда есть история
   const forYou = $derived(
-    (['daypart', 'recent', 'new', 'fresh', 'like'] as const).filter((id) =>
+    (['capsule', 'daypart', 'recent', 'new', 'fresh', 'like'] as const).filter((id) =>
       id === 'like' ? !!(mixes.seed || home.recent.length) : mixes.tracks(id).length > 0 || mixes.isLoading(id),
     ),
   )

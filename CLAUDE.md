@@ -57,7 +57,7 @@ CI `ios.yml` → неподписанная `Sonar.ipa`, подписывает 
 **Комнаты — сервера нет**: сначала замер `docs/ROOMS_MEASURE.md` (инструмент на iPhone), медиана |x| < 500 мс — тогда
 делать. Друзья — `server/sonar/friends.py`, совместные плейлисты — `collab.py`, чарты — `charts.py` (`GET /charts`), реакции на «сейчас играет» и «Предложить другу» в очередь — `inbox.py` + `api/inbox.py`
 (событие `inbox.item` по `WS /api/live`, без сокета — опрос `GET /inbox?since=`; ПК `lib/inbox-core.ts` = iPhone `Core/Account/Inbox.swift`
-`InboxCore`, **правила в обоих**), «Микс на двоих» — ПК `lib/duo-mix.ts` = iPhone `Core/Library/DuoMix.swift` (общий `duo-mix.fixture.json`),
+`InboxCore`, **правила в обоих**), «Микс на двоих» — ПК `lib/duo-mix.ts` = iPhone `Core/Library/DuoMix.swift` (общий `duo-mix.fixture.json`), «Капсула дня» (2026-12-03) — ПК `lib/daily-capsule.ts` = iPhone `Core/Home/DailyCapsule.swift` (общий `daily-capsule.fixture.json`, **правила в обоих**; виджет — `sonar://play/capsule`),
 «Продолжить с …» — `GET /player/elsewhere` (колонки `play_*`), с очередью до 200 треков — ПК `lib/queue-handoff.ts` = iPhone `Core/Account/QueueHandoff.swift` (**правила в обоих**). **«Вместе» и групповые чаты** (COMMUNITY, 2026-12-01): навигация ПК по умолчанию — «Чёлка»
 (`tabs.style = notch`: `app/NotchNav.svelte`, вырез — `lib/notch.ts` `cardCut`) или «Вкладки в заголовке» (`titlebar`,
 `app/TitleBar.svelte`), закрепы при них — `components/PinShelf.svelte`; страница «Вместе» — ПК `pages/CommunityPage.svelte` +
