@@ -190,6 +190,12 @@
     on={settings.get('audio.splash_sound')}
     onchange={(v) => settings.set('audio.splash_sound', v)}
   />
+  <Switch
+    title={t('Экономный буфер')}
+    hint={t('FLAC и MP3 держат в памяти только около минуты вокруг позиции, а не весь трек. Выключи, если трек с компьютера или из кэша играет с запинками')}
+    on={settings.get('audio.mse')}
+    onchange={(v) => settings.set('audio.mse', v)}
+  />
 </Group>
 
 <FallbackOrder />

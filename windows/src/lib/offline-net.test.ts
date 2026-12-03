@@ -14,10 +14,12 @@ const FETCH_ALLOWED: Record<string, string> = {
   './updater.svelte.ts': 'список изменений и релизы — только в сети, проверено в updater',
   './quick-core.ts': '`fetch` — параметр функции, не сеть',
   '../player/blend/analyze.svelte.ts': 'файл трека целиком — с локального аудио-сервера (blend_source)',
+  '../player/mse/mse-stream.ts': 'звук — с локального аудио-сервера (MSE)',
 }
 
 /** Файлы, которым можно `x.src = …`: */
 const SRC_ALLOWED: Record<string, string> = {
+  '../player/mse/mse-stream.ts': 'blob: MediaSource или адрес локального аудио-сервера',
   '../theme/theme.svelte.ts': 'адрес из `proxied` (локальный /cover)',
   './thumbbar.svelte.ts': 'data: URL',
   './avatar.ts': 'blob: из файла пользователя',
