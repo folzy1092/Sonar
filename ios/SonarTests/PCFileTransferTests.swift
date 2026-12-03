@@ -16,6 +16,8 @@ final class PCFileTransferTests: XCTestCase {
         var gone: Set<String> = []
         /// Подменить файл после первого куска — как будто на ПК его перекачали.
         var replaceAfterFirst: Data?
+        /// Время изменения файлов на ПК (`stamp`); nil — старый ПК без отпечатка.
+        var stamp: Int64?
 
         func add(_ track: Track, _ data: Data) {
             files[track.ref] = (track, data)
@@ -25,7 +27,7 @@ final class PCFileTransferTests: XCTestCase {
         func fileList(from: Int) async throws -> (files: [PCFile], next: Int?) {
             let page = order.dropFirst(from).prefix(pageSize).map { ref -> PCFile in
                 let file = files[ref]!
-                return PCFile(ref: ref, size: Int64(file.data.count), mime: "audio/mpeg", track: file.track)
+                return PCFile(ref: ref, size: Int64(file.data.count), mime: "audio/mpeg", track: file.track, stamp: self.stamp)
             }
             let next = from + page.count < order.count ? from + page.count : nil
             return (page, next)
@@ -42,7 +44,8 @@ final class PCFileTransferTests: XCTestCase {
             let size = Int64(file.data.count)
             let end = min(size, offset + Int64(chunk))
             let data = offset < size ? file.data.subdata(in: Int(offset)..<Int(end)) : Data()
-            return PCFileChunk(ref: ref, offset: offset, size: size, mime: "audio/mpeg", data: data, done: end >= size)
+            return PCFileChunk(ref: ref, offset: offset, size: size, mime: "audio/mpeg", data: data, done: end >= size,
+                               stamp: stamp)
         }
 
         func close() { closed = true }
@@ -81,9 +84,12 @@ final class PCFileTransferTests: XCTestCase {
         let dir = tempDirectory()
         let parts = dir.appendingPathComponent("parts")
         try FileManager.default.createDirectory(at: parts, withIntermediateDirectories: true)
-        try mp3.prefix(8).write(to: parts.appendingPathComponent(DownloadStore.fileName(ref: "sc:1", ext: "part")))
+        let part = parts.appendingPathComponent(DownloadStore.fileName(ref: "sc:1", ext: "part"))
+        try mp3.prefix(8).write(to: part)
+        try Data(PCFileTransfer.print(size: Int64(mp3.count), stamp: 7).utf8).write(to: PCFileTransfer.printURL(part))
         let store = makeStore(dir)
         let pc = FakePC()
+        pc.stamp = 7
         pc.add(makeTrack("sc:1", "A"), mp3)
         let transfer = PCFileTransfer(store: store, parts: parts)
         transfer.isOffline = { false }
@@ -92,6 +98,68 @@ final class PCFileTransferTests: XCTestCase {
 
         XCTAssertEqual(pc.asked.first?.offset, 8, "докачка с размера .part")
         XCTAssertEqual(try Data(contentsOf: try XCTUnwrap(store.localURL("sc:1"))), mp3)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: PCFileTransfer.printURL(part).path), "отпечаток убран")
+    }
+
+    func testPartOfOtherVersionStartsOver() async throws {
+        let dir = tempDirectory()
+        let parts = dir.appendingPathComponent("parts")
+        try FileManager.default.createDirectory(at: parts, withIntermediateDirectories: true)
+        let part = parts.appendingPathComponent(DownloadStore.fileName(ref: "sc:1", ext: "part"))
+        try Data("ID3 старая версия".utf8).prefix(8).write(to: part)
+        // тот же размер, но файл на ПК с тех пор перезаписали
+        try Data(PCFileTransfer.print(size: Int64(mp3.count), stamp: 1).utf8).write(to: PCFileTransfer.printURL(part))
+        let store = makeStore(dir)
+        let pc = FakePC()
+        pc.stamp = 2
+        pc.add(makeTrack("sc:1", "A"), mp3)
+        let transfer = PCFileTransfer(store: store, parts: parts)
+        transfer.isOffline = { false }
+
+        await transfer.run(source: pc)
+
+        XCTAssertEqual(pc.asked.first?.offset, 0, "чужой .part не докачиваем")
+        XCTAssertEqual(try Data(contentsOf: try XCTUnwrap(store.localURL("sc:1"))), mp3)
+    }
+
+    func testPartWithoutPrintStartsOver() async throws {
+        let dir = tempDirectory()
+        let parts = dir.appendingPathComponent("parts")
+        try FileManager.default.createDirectory(at: parts, withIntermediateDirectories: true)
+        try mp3.prefix(8).write(to: parts.appendingPathComponent(DownloadStore.fileName(ref: "sc:1", ext: "part")))
+        let pc = FakePC()
+        pc.add(makeTrack("sc:1", "A"), mp3)
+        let transfer = PCFileTransfer(store: makeStore(dir), parts: parts)
+        transfer.isOffline = { false }
+
+        await transfer.run(source: pc)
+
+        XCTAssertEqual(pc.asked.first?.offset, 0, "версия .part неизвестна — заново")
+    }
+
+    func testSkipsHugeFiles() async throws {
+        let dir = tempDirectory()
+        let pc = HugePC()
+        let transfer = PCFileTransfer(store: makeStore(dir), parts: dir.appendingPathComponent("parts"))
+        transfer.isOffline = { false }
+
+        await transfer.run(source: pc)
+
+        XCTAssertFalse(pc.askedChunk, "размер больше 2 ГБ — не берём")
+        XCTAssertEqual(transfer.total, 0)
+    }
+
+    /// ПК, который обещает файл больше `maxFileBytes`.
+    final class HugePC: PCFileSource {
+        var askedChunk = false
+        func fileList(from: Int) async throws -> (files: [PCFile], next: Int?) {
+            ([PCFile(ref: "sc:big", size: PCFileTransfer.maxFileBytes + 1, mime: "audio/mpeg", track: makeTrack("sc:big", "X"))], nil)
+        }
+        func fileChunk(ref: String, offset: Int64) async throws -> PCFileChunk {
+            askedChunk = true
+            throw RemoteSyncError.badReply
+        }
+        func close() {}
     }
 
     func testSkipsDownloadedAndRemovedOnPC() async throws {
@@ -170,6 +238,11 @@ final class PCFileTransferTests: XCTestCase {
         guard case let .fileChunk(got) = try RemoteSync.decode(chunk).reply else { return XCTFail() }
         XCTAssertEqual(got.data, Data("abc".utf8))
         XCTAssertTrue(got.done)
+        XCTAssertNil(got.stamp, "старый ПК без отпечатка")
+
+        let stamped = #"{"v":\#(v),"type":"file_chunk","re":"m4","body":{"ref":"sc:1","offset":0,"size":3,"mime":"audio/mp4","data":"YWJj","done":true,"stamp":1700000000123}}"#
+        guard case let .fileChunk(withStamp) = try RemoteSync.decode(stamped).reply else { return XCTFail() }
+        XCTAssertEqual(withStamp.stamp, 1_700_000_000_123)
 
         let error = #"{"v":\#(v),"type":"error","re":"m3","body":{"code":"not_found"}}"#
         XCTAssertEqual(try RemoteSync.decode(error).reply, .error(code: "not_found"))

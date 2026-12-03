@@ -16,6 +16,11 @@
       "lrc": null
     },
     {
+      "name": "время больше суток — времени нет, не падаем",
+      "lyricsfile": "lines:\n- text: a b\n  start_ms: 1000\n  end_ms: 99999999999999999999\n  words:\n  - text: 'a '\n    start_ms: 1e30\n  - text: b\n    start_ms: 1500\n- text: c\n  start_ms: 9000\n  end_ms: 9500\n  words:\n  - text: c\n    start_ms: 9000\n",
+      "lrc": "[00:01.000]a b\n[00:09.000]<00:09.000>c<00:09.500>"
+    },
+    {
       "name": "пусто",
       "lyricsfile": "",
       "lrc": null

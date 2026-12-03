@@ -6,6 +6,8 @@
 
 /// Промежуток между строками длиннее — вставляем пустую строку-паузу (как в обычном LRC lrclib).
 const PAUSE_MS: u64 = 3000;
+/// Время дальше суток — мусор (и `e + PAUSE_MS` на таком числе переполняется): считаем, что времени нет.
+const MAX_MS: f64 = 86_400_000.0;
 
 #[derive(Default)]
 struct Word {
@@ -61,7 +63,7 @@ fn key_value(t: &str) -> Option<(&str, &str)> {
 }
 
 fn ms(v: &str) -> Option<u64> {
-  v.trim().parse::<f64>().ok().filter(|x| *x >= 0.0).map(|x| x.round() as u64)
+  v.trim().parse::<f64>().ok().filter(|x| (0.0..=MAX_MS).contains(x)).map(|x| x.round() as u64)
 }
 
 fn set_line(line: &mut Line, t: &str) -> Option<()> {

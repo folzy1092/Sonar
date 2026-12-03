@@ -37,6 +37,9 @@ final class LibraryStore {
         /// Нет в старом файле — пусто.
         var disliked: [String]?
         var likedAt: [String: Int]?
+        /// true — файл написан этой сборкой без базы (может быть неполным): при открытии базы он только дописывает
+        /// новое. Нет поля — файл старой сборки, он полный и заменяет базу (откат и снова обновление).
+        var degraded: Bool?
 
         var rows: LibraryDB.Rows {
             var sounds = (speeds ?? [:]).compactMapValues { TrackSound(rate: Double($0)) }
@@ -48,6 +51,10 @@ final class LibraryStore {
 
     @ObservationIgnored private let file: URL
     @ObservationIgnored private let db: LibraryDB?
+    /// Базу открыть не удалось — медиатека живёт в JSON (`library.json`, а если его уже нет — `.migrated`).
+    /// Такая медиатека может быть неполной, поэтому синк её снимок не снимает (`canScan` адаптеров), иначе пустая
+    /// медиатека разослала бы удаление всех Любимых.
+    var degraded: Bool { db == nil }
     /// Часы — тесты подставляют свои.
     @ObservationIgnored var now: () -> Int = { Int(Date().timeIntervalSince1970 * 1000) }
 
@@ -58,15 +65,35 @@ final class LibraryStore {
         let file = file ?? base.appendingPathComponent("Sonar/library.json")
         self.file = file
         db = LibraryDB(url: Self.databaseURL(for: file))
-        let legacy = (try? Data(contentsOf: file)).flatMap { try? JSONDecoder().decode(Snapshot.self, from: $0) }
+        let legacy = Self.readJSON(file)
         guard let db else {
-            if let legacy { apply(legacy.rows) }
+            if let rows = (legacy ?? Self.readJSON(Self.migratedURL(for: file)))?.rows { apply(rows) }
             return
         }
-        if let legacy, db.save(legacy.rows) {
-            Self.retire(file)
+        if let legacy {
+            // JSON запуска без базы может быть неполным — он только дописывает новое; JSON старой сборки — полный
+            let stored = db.load()
+            let rows = legacy.degraded == true ? Self.merge(stored, legacy.rows) : legacy.rows
+            if db.save(rows) { Self.retire(file) }
         }
         apply(db.load())
+    }
+
+    private static func readJSON(_ url: URL) -> Snapshot? {
+        (try? Data(contentsOf: url)).flatMap { try? JSONDecoder().decode(Snapshot.self, from: $0) }
+    }
+
+    /// База побеждает, из JSON — только то, чего в базе нет (лайки — в конец, в порядке JSON).
+    static func merge(_ stored: LibraryDB.Rows, _ legacy: LibraryDB.Rows) -> LibraryDB.Rows {
+        let known = Set(stored.liked.map(\.ref))
+        let disliked = Set(stored.disliked)
+        return LibraryDB.Rows(
+            liked: stored.liked + legacy.liked.filter { !known.contains($0.ref) },
+            likedAt: stored.likedAt.merging(legacy.likedAt) { a, _ in a },
+            sounds: stored.sounds.merging(legacy.sounds) { a, _ in a },
+            sources: stored.sources.merging(legacy.sources) { a, _ in a },
+            moods: stored.moods.merging(legacy.moods) { a, _ in a },
+            disliked: stored.disliked + legacy.disliked.filter { !disliked.contains($0) })
     }
 
     static func databaseURL(for file: URL) -> URL {
@@ -204,7 +231,7 @@ final class LibraryStore {
 
     private func saveJSON(_ rows: LibraryDB.Rows) {
         let snapshot = Snapshot(liked: rows.liked, speeds: nil, sounds: rows.sounds, sources: rows.sources,
-                                moods: rows.moods, disliked: rows.disliked, likedAt: rows.likedAt)
+                                moods: rows.moods, disliked: rows.disliked, likedAt: rows.likedAt, degraded: true)
         guard let data = try? JSONEncoder().encode(snapshot) else { return }
         try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
         try? data.write(to: file, options: .atomic)
