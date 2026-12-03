@@ -127,17 +127,33 @@ impl Transport for Http<'_> {
   async fn pull(&self, since: i64) -> Result<PullReply> {
     let mut out = PullReply { rev: since, changes: Vec::new(), more: false };
     for _ in 0..PULL_PAGES {
-      let page: PullReply = self
-        .http
-        .get(format!("{}/sync/pull", self.base))
-        .query(&[("since", out.rev), ("max_bytes", PULL_BYTES)])
-        .timeout(REQUEST_TIMEOUT)
-        .bearer_auth(&self.token)
-        .send()
-        .await?
-        .error_for_status()?
-        .json()
-        .await?;
+      let got: Result<PullReply> = async {
+        Ok(
+          self
+            .http
+            .get(format!("{}/sync/pull", self.base))
+            .query(&[("since", out.rev), ("max_bytes", PULL_BYTES)])
+            .timeout(REQUEST_TIMEOUT)
+            .bearer_auth(&self.token)
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?,
+        )
+      }
+      .await;
+      let page = match got {
+        Ok(p) => p,
+        // уже полученное не выбрасываем: страницы мелкие, на плохой сети обмен рвётся посередине — курсор сдвинется
+        // на полученное, остальное — в следующий обмен (иначе первая синхронизация из России не закончится никогда)
+        Err(e) if !out.changes.is_empty() => {
+          log::warn!("синхронизация: страница pull не пришла, беру полученное: {e:#}");
+          out.more = true;
+          return Ok(out);
+        }
+        Err(e) => return Err(e),
+      };
       out.changes.extend(page.changes);
       out.rev = out.rev.max(page.rev);
       if !page.more {
@@ -156,6 +172,7 @@ impl Transport for Http<'_> {
     let r = self
       .http
       .post(format!("{}/plays", self.base))
+      .timeout(REQUEST_TIMEOUT)
       .bearer_auth(&self.token)
       .json(&serde_json::json!({ "plays": plays }))
       .send()

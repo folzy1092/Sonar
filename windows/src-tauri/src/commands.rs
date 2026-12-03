@@ -1085,7 +1085,7 @@ pub async fn report_send(core: State<'_, Arc<Core>>, db: State<'_, Db>, context:
     base: crate::account::base(&db.0),
     token: crate::sync::configured(&db.0).map(|(_, token)| token),
   };
-  let sent = crate::crashlog::send(&core.http(), Some(&server), &device, &context.unwrap_or_default()).await.map_err(err)?;
+  let sent = crate::crashlog::send(core.sonar(), Some(&server), &device, &context.unwrap_or_default()).await.map_err(err)?;
   if let crate::crashlog::Sent::Saved { path } = &sent {
     // показать файл в Проводнике — его останется переслать
     let _ = std::process::Command::new("explorer").arg(format!("/select,{path}")).spawn();

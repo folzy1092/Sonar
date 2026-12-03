@@ -222,6 +222,22 @@ impl CallError {
   }
 }
 
+/// Сбой связи с сервером — в журнал: раздел пути без кодов и id (опрос входа `auth/link/<код>/poll` отдаёт по коду
+/// сессию — код в журнал не пишем), ошибка без адреса, один и тот же раздел — не чаще раза в минуту (опрос раз в 2 с).
+fn note_unreachable(path: &str, e: reqwest::Error) {
+  use std::collections::HashMap;
+  use std::time::Instant;
+  static SEEN: Mutex<Option<HashMap<String, Instant>>> = Mutex::new(None);
+  let head = path.trim_start_matches('/').split(['/', '?']).next().unwrap_or("").to_string();
+  let mut seen = SEEN.lock().unwrap_or_else(|p| p.into_inner());
+  let map = seen.get_or_insert_with(HashMap::new);
+  if map.get(&head).is_some_and(|t| t.elapsed() < Duration::from_secs(60)) {
+    return;
+  }
+  map.insert(head.clone(), Instant::now());
+  log::warn!("сервер Sonar, {head}/…: {}", crate::net::why(&e.without_url()));
+}
+
 /// То же, что [`call_with`], но ошибку сервера отдаёт целиком — когда фронту нужен код, а не текст.
 pub(crate) async fn request(
   core: &Core,
@@ -243,7 +259,7 @@ pub(crate) async fn request(
     req = req.json(&b);
   }
   let r = req.send().await.map_err(|e| {
-    log::warn!("сервер Sonar, {path}: {}", crate::net::why(&e));
+    note_unreachable(path, e);
     CallError::Other("Нет связи с сервером Sonar".into())
   })?;
   let status = r.status().as_u16();

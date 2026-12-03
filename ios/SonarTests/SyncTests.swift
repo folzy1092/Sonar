@@ -310,4 +310,23 @@ final class HTTPSyncPagingTests: XCTestCase {
         XCTAssertEqual(reply.changes.map(\.key), ["sc:1", "sc:2", "sc:3"])
         XCTAssertEqual(reply.rev, 7)
     }
+
+    /// Порция — 32 КБ (`max_bytes`); страница посередине не пришла — полученное остаётся, курсор на нём.
+    func testPullAsksSmallPagesAndKeepsWhatCame() async throws {
+        let first = #"{"rev":2,"changes":[{"type":"like","key":"sc:1","value":null,"rev":1},{"type":"like","key":"sc:2","value":null,"rev":2}],"more":true}"#
+        let fetch: APIClient.Fetch = { request in
+            let items = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            XCTAssertEqual(items.first { $0.name == "max_bytes" }?.value, "32768")
+            if items.first(where: { $0.name == "since" })?.value == "0" { return (Data(first.utf8), 200) }
+            throw URLError(.timedOut)
+        }
+        let transport = HTTPSyncTransport(client: APIClient(base: URL(string: "https://try-sonar.ru/api")!, token: "t", fetch: fetch))
+        let reply = try await transport.pull(since: 0)
+        XCTAssertEqual(reply.changes.map(\.key), ["sc:1", "sc:2"])
+        XCTAssertEqual(reply.rev, 2)
+        do {
+            _ = try await transport.pull(since: 2)
+            XCTFail("первая же страница не пришла — это ошибка обмена")
+        } catch {}
+    }
 }

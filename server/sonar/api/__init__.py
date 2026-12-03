@@ -24,7 +24,8 @@ class ApiGZip:
 
     def __init__(self, app, minimum_size: int = 1024):
         self.app = app
-        self.gzip = GZipMiddleware(app, minimum_size=minimum_size)
+        # уровень 6: почти тот же размер, что у 9, в 2–3 раза дешевле — у сервера 25 % vCPU
+        self.gzip = GZipMiddleware(app, minimum_size=minimum_size, compresslevel=6)
 
     async def __call__(self, scope, receive, send):
         path = scope.get("path", "")

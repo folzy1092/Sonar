@@ -270,7 +270,14 @@ struct HTTPSyncTransport: SyncTransport {
     func pull(since: Int) async throws -> SyncPullReply {
         var reply = SyncPullReply(rev: since, changes: [])
         for _ in 0 ..< Self.maxPages {
-            let page: Page = try await client.send("GET", "sync/pull", query: [("since", String(reply.rev)), ("max_bytes", String(Self.pullBytes))])
+            let page: Page
+            do {
+                page = try await client.send("GET", "sync/pull", query: [("since", String(reply.rev)), ("max_bytes", String(Self.pullBytes))])
+            } catch where !reply.changes.isEmpty {
+                // уже полученное не выбрасываем (как ПК `sync.rs`): на плохой сети обмен рвётся посередине — курсор
+                // сдвинется на полученное, остальное — в следующий обмен
+                return reply
+            }
             reply.changes += page.changes
             reply.rev = max(reply.rev, page.rev)
             if page.more != true { break }
