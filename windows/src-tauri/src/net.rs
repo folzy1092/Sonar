@@ -145,6 +145,8 @@ mod tests {
 
   #[tokio::test]
   async fn why_shows_the_cause_under_reqwest_text() {
+    let _lock = FLAG.lock().unwrap_or_else(|p| p.into_inner());
+    set_on(false);
     // порт 1 на 127.0.0.1 закрыт — reqwest скажет «error sending request», причина — глубже
     let err = client(true).get("http://127.0.0.1:1/").send().await.unwrap_err();
     let text = why(&err);
