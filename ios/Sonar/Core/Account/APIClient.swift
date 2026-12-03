@@ -43,7 +43,12 @@ struct APIClient: Sendable {
         self.base = base
         self.token = token
         self.fetch = fetch ?? { request in
-            let (data, response) = try await URLSession.shared.data(for: request)
+            // Своя сессия на запрос — своё соединение: из России соединение с зарубежным хостингом замерзает после ~16 КБ
+            // (2026-12), а замёрзшее keep-alive соединение общей сессии тянуло за собой все следующие запросы к серверу.
+            // Заголовок `Connection: close` URLSession не слушает, поэтому так. Как ПК `Core::sonar()`.
+            let session = URLSession(configuration: Net.configuration(.ephemeral))
+            defer { session.finishTasksAndInvalidate() }
+            let (data, response) = try await session.data(for: request)
             return (data, (response as? HTTPURLResponse)?.statusCode ?? 0)
         }
     }

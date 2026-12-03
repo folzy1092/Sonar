@@ -234,7 +234,7 @@ pub(crate) async fn request(
 ) -> Result<Value, CallError> {
   crate::offline::guard().map_err(CallError::Other)?;
   let url = format!("{}/{}", base(db), path.trim_start_matches('/'));
-  let mut req = core.http().request(method, &url).timeout(timeout);
+  let mut req = core.sonar().request(method, &url).timeout(timeout);
   if auth {
     let Some(tok) = token() else { return Err(CallError::Other("signed_out".into())) };
     req = req.bearer_auth(tok);
@@ -242,7 +242,10 @@ pub(crate) async fn request(
   if let Some(b) = body {
     req = req.json(&b);
   }
-  let r = req.send().await.map_err(|_| CallError::Other("Нет связи с сервером Sonar".into()))?;
+  let r = req.send().await.map_err(|e| {
+    log::warn!("сервер Sonar, {path}: {}", crate::net::why(&e));
+    CallError::Other("Нет связи с сервером Sonar".into())
+  })?;
   let status = r.status().as_u16();
   let text = r.text().await.unwrap_or_default();
   if !(200..300).contains(&status) {
@@ -284,7 +287,7 @@ pub async fn account_ping(
     return Ok(false);
   }
   let root = base(&db.0);
-  let alive = matches!(core.http().get(format!("{root}/health")).timeout(Duration::from_secs(5)).send().await, Ok(r) if r.status().is_success());
+  let alive = matches!(core.sonar().get(format!("{root}/health")).timeout(Duration::from_secs(5)).send().await, Ok(r) if r.status().is_success());
   // конфиг — фоном и раз за запуск: ворота входа ждут только `/health`, «Повторить» конфиг не перечитывает
   if alive && !CONFIG_ASKED.swap(true, std::sync::atomic::Ordering::Relaxed) {
     let (core, discord) = (core.inner().clone(), discord.inner().clone());
@@ -308,7 +311,7 @@ static CONFIG_ASKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBo
 
 /// `GET /config`; не ответил или не JSON — `None`, вшитые значения остаются.
 async fn server_config(core: &Core, root: &str) -> Option<Value> {
-  let r = core.http().get(format!("{root}/config")).timeout(Duration::from_secs(5)).send().await.ok()?;
+  let r = core.sonar().get(format!("{root}/config")).timeout(Duration::from_secs(5)).send().await.ok()?;
   if !r.status().is_success() {
     return None;
   }
@@ -560,7 +563,7 @@ pub async fn account_webhook_test(core: State<'_, std::sync::Arc<Core>>, db: Sta
 pub async fn account_sync(app: tauri::AppHandle, core: State<'_, std::sync::Arc<Core>>, db: State<'_, Db>) -> Res<usize> {
   use tauri::Emitter;
   crate::offline::guard()?;
-  let r = crate::sync::sync_now(&core.http(), &db.0).await.map_err(|e| e.to_string())?;
+  let r = crate::sync::sync_now(core.sonar(), &db.0).await.map_err(|e| e.to_string())?;
   if r.pulled > 0 {
     let _ = app.emit("sync-applied", r.pulled);
   }

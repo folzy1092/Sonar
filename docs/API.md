@@ -945,7 +945,7 @@ iPhone: `Core/Export/PlaylistExport.swift` (те же правила; ключи
 
 | Метод | Путь | Тело → ответ |
 |---|---|---|
-| GET | `/sync/pull?since=<rev>` | `{rev, changes: [{type, key, value\|null, rev}]}` |
+| GET | `/sync/pull?since=<rev>[&max_bytes=<n>]` | `{rev, changes: [{type, key, value\|null, rev}]}` |
 | POST | `/sync/push` | `{ops: [{op_id, type, key, value\|null, client_ts}]}` → `{rev, applied: [op_id]}` |
 | — | тип `wave_event` | события журнала волны едут в `sync/push` / `sync/pull` без `features_json` (WAVE.md §3а); профили тегов не синхронизируются — считаются из событий |
 | GET | `/sync/snapshot` | полный снимок: лайки, плейлисты, настройки, состояние плеера |
@@ -954,7 +954,8 @@ iPhone: `Core/Export/PlaylistExport.swift` (те же правила; ключи
 `type`: `like`, `playlist`, `playlist_item`, `setting`, `player_state`, `track_pref`, `dislike`, `wave_event`.
 
 **Сервер сделан 2026-11-25** (`server/sonar/sync.py`, `api/sync.py`; этап 3): правила как у хаба ПК. Уточнения:
-- `GET /sync/pull` отдаёт до ~1 МБ изменений и `more: true`, если есть ещё — клиент просит с полученного `rev`
+- `GET /sync/pull` отдаёт до ~1 МБ изменений (с `max_bytes` — до `max_bytes`, не меньше 8 КБ; ПК и iPhone просят 32 КБ из-за
+  обрывов на российских сетях, SERVER_DIAG §6) и `more: true`, если есть ещё — клиент просит с полученного `rev`
   (ПК `Http::pull`, iPhone `HTTPSyncTransport.pull` забирают до 200 страниц за обмен); `rev` — общий счётчик сервера.
 - `POST /sync/push`: до 500 операций, значение — до 64 КБ (картинки профиля `profile.avatar` / `profile.banner` /
   `profile.background` — до ~540 / ~940 / ~940 КБ: data URL с запасом), тело — до 4 МБ (`413 too_large`); неизвестный `type` — `400`.

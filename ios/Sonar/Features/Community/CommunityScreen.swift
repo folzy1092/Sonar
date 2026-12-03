@@ -48,6 +48,10 @@ struct CommunityScreen: View {
             .padding(.horizontal, Sp.gutter)
             .padding(.bottom, BottomChrome.nestedListInset)
         }
+        // прокрутка не залезает под часы и «остров»: полоса фона на высоту строки состояния
+        .overlay(alignment: .top) {
+            Theme.background.frame(height: 0).ignoresSafeArea(edges: .top)
+        }
         .task(id: "\(period.rawValue)|\(scope.rawValue)|\(limit)") {
             await store.loadListeners(period, scope, limit: limit)
         }
@@ -241,14 +245,17 @@ struct CommunityScreen: View {
             }
         }
         .padding(Sp.s2)
-        .background(alignment: .leading) {
-            // доля часов от лидера — полоса за строкой
+        .background {
+            // доля часов от лидера — полоса за строкой. Режется формой строки: раньше у малой доли скругление 12 pt на
+            // полосе в пару точек рисовало обрубки и «капли» (скрин владельца 2026-12-03)
             GeometryReader { geo in
-                RoundedRectangle(cornerRadius: Sp.s3, style: .continuous)
+                Rectangle()
                     .fill(Theme.accent.opacity(0.08))
                     .frame(width: geo.size.width * share)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                     .animation(Motion.quick, value: share)
             }
+            .clipShape(RoundedRectangle(cornerRadius: Sp.s3, style: .continuous))
         }
         .overlay {
             if mine { RoundedRectangle(cornerRadius: Sp.s3, style: .continuous).stroke(Theme.accent.opacity(0.45)) }

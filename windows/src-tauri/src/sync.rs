@@ -32,6 +32,11 @@ pub struct PullReply {
 
 /// Сколько страниц `pull` забирать за один обмен: первая синхронизация большой медиатеки — несколько МБ.
 const PULL_PAGES: usize = 200;
+/// Порция pull: 32 КБ JSON — после gzip сервера ~5–8 КБ, влезает в ~16 КБ, после которых российские сети рвут
+/// соединение с зарубежным хостингом (2026-12). Старый сервер параметр не знает и отдаёт по-прежнему до 1 МБ.
+const PULL_BYTES: i64 = 32 * 1024;
+/// Без потолка зависший запрос держал синк, пока его не закроет система.
+const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// Куда отправлять: HTTP к серверу или сервер в памяти (тесты).
 #[allow(async_fn_in_trait)]
@@ -109,6 +114,7 @@ impl Transport for Http<'_> {
     let r = self
       .http
       .post(format!("{}/sync/push", self.base))
+      .timeout(REQUEST_TIMEOUT)
       .bearer_auth(&self.token)
       .json(&serde_json::json!({ "ops": ops }))
       .send()
@@ -124,7 +130,8 @@ impl Transport for Http<'_> {
       let page: PullReply = self
         .http
         .get(format!("{}/sync/pull", self.base))
-        .query(&[("since", out.rev)])
+        .query(&[("since", out.rev), ("max_bytes", PULL_BYTES)])
+        .timeout(REQUEST_TIMEOUT)
         .bearer_auth(&self.token)
         .send()
         .await?
@@ -246,7 +253,7 @@ pub async fn background(app: tauri::AppHandle) {
 /// Один обмен с сервером. `false` — не вышло (журнал, проверка «заблокирован / сессии нет»).
 async fn exchange(app: &tauri::AppHandle, core: &crate::services::Core, db: &Mutex<Store>) -> bool {
   use tauri::Emitter;
-  match sync_now(&core.http(), db).await {
+  match sync_now(core.sonar(), db).await {
     Ok(r) => {
       if r.pulled > 0 {
         let _ = app.emit("sync-applied", r.pulled);
@@ -255,7 +262,7 @@ async fn exchange(app: &tauri::AppHandle, core: &crate::services::Core, db: &Mut
       true
     }
     Err(e) => {
-      log::warn!("синхронизация: {e}");
+      log::warn!("синхронизация: {e:#}");
       // Обмен упал: если сервер говорит «заблокирован» или «сессии нет» — выйти и сказать окну (`account-ended`).
       crate::account::probe(app).await;
       false
@@ -286,8 +293,8 @@ pub fn flush_and_exit(app: &tauri::AppHandle) {
       };
       let pending = db.0.lock().ok().and_then(|s| s.has_unpushed().ok()).unwrap_or(false);
       if pending && !crate::offline::is_on() && configured(&db.0).is_some() {
-        if let Err(e) = sync_now(core.http(), &db.0).await {
-          log::warn!("синхронизация при выходе: {e}");
+        if let Err(e) = sync_now(core.sonar(), &db.0).await {
+          log::warn!("синхронизация при выходе: {e:#}");
         }
       }
     });

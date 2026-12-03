@@ -39,9 +39,15 @@ def _bad(err: sync.SyncError) -> ApiError:
     return ApiError(400, "bad_request", str(err))
 
 
+# Клиент может попросить порцию меньше: из России соединения с зарубежным хостингом рвутся после ~16 КБ (2026-12),
+# поэтому ПК просит небольшие страницы. Меньше 8 КБ не даём — иначе сотни запросов на одну пачку.
+PULL_MIN = 8 * 1024
+
+
 @router.get("/sync/pull")
-async def pull(request: Request, since: int = 0, s: Session = Depends(session)):
-    p = sync.pull(request.app.state.con, s.user_id, max(0, since))
+async def pull(request: Request, since: int = 0, max_bytes: int = 0, s: Session = Depends(session)):
+    budget = min(sync.PULL_BUDGET, max(PULL_MIN, max_bytes)) if max_bytes > 0 else sync.PULL_BUDGET
+    p = sync.pull(request.app.state.con, s.user_id, max(0, since), budget)
     return {"rev": p.rev, "changes": p.changes, "more": p.more}
 
 

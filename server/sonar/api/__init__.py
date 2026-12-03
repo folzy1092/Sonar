@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from starlette.middleware.gzip import GZipMiddleware
 
 from . import auth, community, diag, dm, eq, errors, friends, groups, home, inbox, integrations, lyrics, me, misc, pay, playlists, public, reports, services, share, status, sync, updates, webhooks
 from .. import live
@@ -15,6 +16,21 @@ from .errors import PREFIX, error, is_api
 
 # Из браузера API зовёт только сайт; приложениям CORS не нужен.
 SITE_ORIGINS = ["https://try-sonar.ru", "https://www.try-sonar.ru"]
+
+
+class ApiGZip:
+    """gzip только для ответов API: JSON сжимается в 4–8 раз (меньше байт — меньше шансов упереться в обрыв ~16 КБ на
+    российских сетях). Сайт сжимает nginx хостинга, файлы сборок и `/api/diag` (мерит размер тел) — без сжатия."""
+
+    def __init__(self, app, minimum_size: int = 1024):
+        self.app = app
+        self.gzip = GZipMiddleware(app, minimum_size=minimum_size)
+
+    async def __call__(self, scope, receive, send):
+        path = scope.get("path", "")
+        if scope["type"] == "http" and is_api(path) and not path.startswith(PREFIX + "/diag"):
+            return await self.gzip(scope, receive, send)
+        return await self.app(scope, receive, send)
 
 
 def install(app: FastAPI) -> None:
@@ -44,6 +60,7 @@ def install(app: FastAPI) -> None:
     # После лимита — значит, снаружи: ответ 429 тоже получает заголовки CORS, и сайт видит ошибку, а не «сбой сети».
     app.add_middleware(CORSMiddleware, allow_origins=SITE_ORIGINS, allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
                        allow_headers=["Authorization", "Content-Type"], max_age=600)
+    app.add_middleware(ApiGZip)
 
     for router in (misc.router, status.router, auth.router, me.router, sync.router, services.router,
                    integrations.router, public.router, updates.router, diag.router, lyrics.router, share.router, reports.router,
