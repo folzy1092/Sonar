@@ -234,16 +234,29 @@ export function initTrackPage(): void {
   if (fromHash) return show(root, s, fromHash)
   const code = shortCode(location.pathname)
   if (!code) return bad()
+  // «ссылки нет» (404) и «сервер не ответил» — разные вещи: во втором случае ссылка целая, показываем «обнови»
+  const failed = () => {
+    const box = $(root, '[data-failed]')!
+    $(box, '[data-retry]')!.addEventListener('click', () => location.reload())
+    box.hidden = false
+  }
   loadShort(code)
     .then((data) => (data ? show(root, s, data) : bad()))
-    .catch(bad)
+    .catch(failed)
 }
 
-/** Данные короткой ссылки с сервера; нет такой — null. */
-async function loadShort(code: string): Promise<ShareData | null> {
-  const r = await fetch(`/api/share/${code}`, { credentials: 'omit', referrerPolicy: 'no-referrer' })
-  if (!r.ok) return null
-  return normalize({ ...(await r.json()), v: SHARE_VERSION })
+/** Данные короткой ссылки с сервера; нет такой (404) — null; сеть, 429 и 5xx — исключение после одного повтора. */
+async function loadShort(code: string, retry = true): Promise<ShareData | null> {
+  try {
+    const r = await fetch(`/api/share/${code}`, { credentials: 'omit', referrerPolicy: 'no-referrer' })
+    if (r.status === 404 || r.status === 400) return null
+    if (!r.ok) throw new Error(String(r.status))
+    return normalize({ ...(await r.json()), v: SHARE_VERSION })
+  } catch (err) {
+    if (!retry) throw err
+    await new Promise((done) => window.setTimeout(done, 1500))
+    return loadShort(code, false)
+  }
 }
 
 function show(root: HTMLElement, s: Strings, data: ShareData): void {

@@ -53,6 +53,13 @@ const strings = {
       <a class="btn" href={href(lang, '/')}>{t('На главную')}</a>
     </section>
 
+    <section class="bad card" data-failed hidden>
+      <Icon name="mc:link-3-line" size={28} />
+      <h1 class="bad__title">{t('Трек не загрузился')}</h1>
+      <p class="muted">{t('Сервер не ответил, а ссылка в порядке. Обнови страницу через минуту.')}</p>
+      <button class="btn" type="button" data-retry>{t('Обновить страницу')}</button>
+    </section>
+
     <noscript>
       <p class="card bad">{t('Страница трека работает с включённым JavaScript.')}</p>
     </noscript>
