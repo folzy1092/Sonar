@@ -105,6 +105,12 @@ final class BlendController {
     static let minTrackMs = 60_000.0
     static let phaseOkMs = 8.0
     static let phaseSeekMs = 120.0
+    /// После перемотки B столько секунд фазу перемоткой не трогаем: в AVPlayer перемотка асинхронная и глушит звук,
+    /// время B пока стоит, ошибка растёт — без паузы каждая следующая перемотка отменяла прошлую, и звук B шёл
+    /// «ёлочкой» до конца перехода (жалоба владельца 2026-12-03). На ПК `<audio>` мотает из буфера мгновенно.
+    static let seekHoldSec = 0.6
+    /// Больше стольких перемоток за переход не делаем: дальше расхождение догоняет только скорость.
+    static let maxSeeks = 2
     static let corrMin = 0.005
     static let corrMax = 0.02
     static let cancelSec = 0.3
@@ -155,6 +161,8 @@ final class BlendController {
         var settleFrom: Double?
         var paused = false
         var bWasPlaying = false
+        var seeks = 0
+        var lastSeekAt = -Double.infinity
 
         init(bar: Double, lastNow: Double) {
             self.bar = bar
@@ -166,6 +174,8 @@ final class BlendController {
     private(set) var current: BlendCurrent?
     private(set) var next: BlendNext?
     private(set) var phaseErrMs = 0.0
+    /// Сколько раз B перемотали в текущем переходе — для журнала (`PlaybackEngine.traceBlend`).
+    var seekCount: Int { live?.seeks ?? 0 }
     private(set) var done: BlendDone?
 
     @ObservationIgnored private unowned let host: any BlendHost
@@ -520,9 +530,19 @@ final class BlendController {
         let errMs = (deck.currentTime * 1000 - wantMs) / rate
         phaseErrMs = errMs
         if abs(errMs) > Self.phaseSeekMs && wantMs >= 0 {
-            deck.currentTime = wantMs / 1000
-            setRate(deck, base)
-            return
+            let now = host.now()
+            if let l = live, l.seeks < Self.maxSeeks, now - l.lastSeekAt >= Self.seekHoldSec {
+                l.seeks += 1
+                l.lastSeekAt = now
+                deck.currentTime = wantMs / 1000
+                setRate(deck, base)
+                return
+            }
+            // перемотка ещё идёт или лимит вышел — только скорость, звук не рвём
+            if let l = live, now - l.lastSeekAt < Self.seekHoldSec {
+                setRate(deck, base)
+                return
+            }
         }
         if abs(errMs) <= Self.phaseOkMs {
             setRate(deck, base)

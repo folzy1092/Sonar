@@ -68,6 +68,7 @@ export default {
   "Пароль — от 8 символов": "Hasło — co najmniej 8 znaków",
   "Пароли не совпадают": "Hasła się nie zgadzają",
   "Нет связи с сервером Sonar": "Brak połączenia z serwerem Sonar",
+  "Сессия сменилась — повтори": "Sesja się zmieniła — spróbuj ponownie",
   "Сервер Sonar не отвечает — попробуй позже": "Serwer Sonar nie odpowiada — spróbuj później",
   "Сервер Sonar ответил ошибкой": "Serwer Sonar zwrócił błąd",
   "Сервер Sonar ответил не JSON": "Serwer Sonar nie odpowiedział w JSON",
