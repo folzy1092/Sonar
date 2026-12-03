@@ -171,12 +171,22 @@ pub fn device(db: &Mutex<Store>) -> Value {
   })
 }
 
+/// Токен сессии в памяти: Диспетчер учётных данных читался на каждый запрос, и один неудачный вызов (`None`) окно
+/// принимало за «сессии нет» — Ctrl+R посреди музыки выкидывал на экран входа (жалоба владельца 2026-12-03).
+/// Читаем keyring, пока не получим токен; дальше — только память, её меняют вход и выход.
+static TOKEN: Mutex<Option<String>> = Mutex::new(None);
+
 pub(crate) fn token() -> Option<String> {
-  crate::secrets::load::<String>(SESSION).filter(|t| !t.is_empty())
+  let mut cached = TOKEN.lock().unwrap_or_else(|p| p.into_inner());
+  if cached.is_none() {
+    *cached = crate::secrets::load::<String>(SESSION).filter(|t| !t.is_empty());
+  }
+  cached.clone()
 }
 
 fn signed_in(session: &str, user: &Value) -> Res<()> {
   crate::secrets::save(SESSION, &session.to_owned()).map_err(|e| e.to_string())?;
+  *TOKEN.lock().unwrap_or_else(|p| p.into_inner()) = Some(session.to_owned());
   crate::cred_sync::reset(); // другой аккаунт — прошлый обмен входами ни о чём не говорит
   let _ = crate::secrets::save(USER, user);
   crate::live::wake(); // живые события — сразу с новой сессией
@@ -184,6 +194,7 @@ fn signed_in(session: &str, user: &Value) -> Res<()> {
 }
 
 fn forget() {
+  *TOKEN.lock().unwrap_or_else(|p| p.into_inner()) = None;
   let _ = crate::secrets::delete(SESSION);
   let _ = crate::secrets::delete(USER);
   crate::cred_sync::reset();
@@ -267,6 +278,9 @@ pub(crate) async fn request(
   if !(200..300).contains(&status) {
     let e = parse_error(status, &text);
     if auth && (e.status == 401 || e.is_banned()) {
+      // выход из аккаунта — самое неприятное, что делает клиент: в журнале — кто и почему
+      let head = path.trim_start_matches('/').split(['/', '?']).next().unwrap_or("");
+      log::warn!("аккаунт: сервер ответил {} на {head}/… ({}) — выхожу из Sonar", e.status, e.code);
       forget(); // сессию отозвали или аккаунт заблокирован — локально тоже выходим (при бане токен сервер хранит, но не пускает)
     }
     return Err(CallError::Api(e));

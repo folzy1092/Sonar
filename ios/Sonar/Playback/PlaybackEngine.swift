@@ -118,6 +118,8 @@ final class PlaybackEngine {
     /// Две деки, как на ПК: играет `player`, во второй ждёт следующий трек для кроссфейда (или затихает
     /// ушедший). Без кроссфейда вторая не используется — следующий стоит в очереди той же деки (бесшовно).
     @ObservationIgnored private let decks = [AVQueuePlayer(), AVQueuePlayer()]
+    /// Когда последний раз писали строку сведения в журнал (`traceBlend`).
+    @ObservationIgnored fileprivate var blendTraceAt: Double = 0
     @ObservationIgnored private var active = 0
     private var player: AVQueuePlayer { decks[active] }
     private var standby: AVQueuePlayer { decks[1 - active] }
@@ -1739,6 +1741,7 @@ extension PlaybackEngine: BlendHost {
             // анализ следующего уже был, а склеенного файла нет — склеить, чтобы дек B играл файл, а не HLS
             if let upcoming = upNext.first { hub.prefetchStitch(upcoming) }
         }
+        traceBlend()
         return blend.consider(BlendConsider(
             a: track.ref, b: next,
             deckA: blendDeck(for: currentItem, on: player, hls: isHLS),
@@ -1750,6 +1753,28 @@ extension PlaybackEngine: BlendHost {
 
     func now() -> Double {
         ProcessInfo.processInfo.systemUptime
+    }
+
+    /// Журнал перехода раз в секунду: громкость, скорость и состояние обоих деков. Жалоба владельца 2026-12-03 —
+    /// при сведении звук ~7 с то есть, то пропадает «ёлочкой»; по коду корень не найден, нужен лог с телефона.
+    fileprivate func traceBlend() {
+        guard blend.isActive else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        guard now - blendTraceAt >= 1 else { return }
+        blendTraceAt = now
+        func describe(_ p: AVQueuePlayer) -> String {
+            let status: String
+            switch p.timeControlStatus {
+            case .playing: status = "играет"
+            case .paused: status = "пауза"
+            case .waitingToPlayAtSpecifiedRate: status = "ждёт(\(p.reasonForWaitingToPlay?.rawValue ?? "-"))"
+            @unknown default: status = "?"
+            }
+            let t = p.currentTime().seconds
+            let hls = p.currentItem.flatMap { blendDecks[ObjectIdentifier($0)] }.map { $0.hls ? " hls \(String(format: "%.2f", $0.hlsGain))" : "" } ?? " без дека"
+            return "громк \(String(format: "%.2f", p.volume)) скор \(String(format: "%.2f", p.rate)) \(status) t \(t.isFinite ? String(format: "%.1f", t) : "-")\(hls)"
+        }
+        CrashLog.note("сведение: \(blend.phase) · A[\(describe(player))] · B[\(describe(standby))] · деков \(blendDecks.count)")
     }
 
     func after(_ sec: Double, _ run: @escaping @MainActor () -> Void) -> BlendTimer {

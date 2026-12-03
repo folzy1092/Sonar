@@ -151,7 +151,7 @@
     <form onsubmit={(e) => (e.preventDefault(), submit())}>
       <label>
         <span>{t('Логин')}</span>
-        <input autocomplete="username" maxlength="25" spellcheck="false" bind:value={login} placeholder="folzy" />
+        <input autocomplete="username" maxlength="25" spellcheck="false" bind:value={login} placeholder={t('auth::логин')} />
       </label>
       <label>
         <span>{t('Пароль')}</span>

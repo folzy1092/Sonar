@@ -182,11 +182,11 @@ impl Transport for Http<'_> {
   }
 }
 
-/// Адрес API (`account::base`: `sync.server` или `https://try-sonar.ru/api`) и сессия из keyring
-/// (`sonar_session`). Не вошли в аккаунт — обмена с сервером нет (Wi‑Fi с телефоном работает как раньше).
+/// Адрес API (`account::base`: `sync.server` или `https://try-sonar.ru/api`) и сессия (`account::token`, память поверх
+/// keyring). Не вошли в аккаунт — обмена с сервером нет (Wi‑Fi с телефоном работает как раньше).
 pub(crate) fn configured(db: &Mutex<Store>) -> Option<(String, String)> {
-  let token: String = crate::secrets::load("sonar_session")?;
-  (!token.is_empty()).then(|| (crate::account::base(db), token))
+  let token = crate::account::token()?;
+  Some((crate::account::base(db), token))
 }
 
 /// Обмен сейчас (команда `sync_now`): не вошли в аккаунт — понятная ошибка.
