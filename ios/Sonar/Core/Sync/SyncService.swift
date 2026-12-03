@@ -138,6 +138,39 @@ final class SyncService {
         return false
     }
 
+    /// Что делать с данными целиком — «Отправить на сервер» / «Получить с сервера» (SPEC §3.10).
+    enum Whole: Sendable { case send, take }
+
+    /// Целиком: только с сервером Sonar, не с ПК по Wi‑Fi. `false` — не удалось (текст — в `lastError`).
+    @discardableResult
+    func syncWhole(_ direction: Whole) async -> Bool {
+        guard !syncing, let engine, currentTarget() == .server, let tag = SyncTarget.server.tag,
+              let base = account.apiBaseURL, let token = account.sessionToken else {
+            lastError = t("Отправить или получить всё целиком можно только с сервером Sonar")
+            return false
+        }
+        syncing = true
+        defer { syncing = false }
+        soon?.cancel()
+        engine.use(target: tag)
+        target = .server
+        let transport = HTTPSyncTransport(client: APIClient(base: base, token: token))
+        do {
+            switch direction {
+            case .send: lastReport = try await engine.sendAll(transport)
+            case .take: lastReport = SyncReport(pulled: try await engine.takeAll(transport))
+            }
+            lastSyncAt = Date()
+            lastError = nil
+            return true
+        } catch let error as APIError where error.endsSession {
+            account.sessionEnded(error)
+        } catch {
+            lastError = error.localizedDescription
+        }
+        return false
+    }
+
     /// Вернулись в приложение. В фоне iOS усыпляет цикл, и лайки с ПК ждали бы следующего круга (до 2 минут) —
     /// меняемся сразу. Синка ещё нет (вошли, пока были в фоне) — `start` его поднимет.
     func appBecameActive() {
@@ -185,6 +218,7 @@ final class SyncService {
         }
         PlayHistory.shared.onChange = { [weak self] in self?.noteLocalChange() }
         PlaylistStore.shared.onChange = { [weak self] in self?.noteLocalChange() }
+        WaveEventLog.shared.onChange = { [weak self] in self?.noteLocalChange() }
     }
 
     private func makeEngine() -> SyncEngine {
@@ -203,6 +237,7 @@ final class SyncService {
                                   setOffset: { ref, ms in lyrics.setOffset(LyricsClock.offsetFromMs(ms), for: ref) }),
             SettingsSyncAdapter(settings: .shared),
             PlaylistSyncAdapter(store: .shared, now: now),
+            WaveEventSyncAdapter(log: .shared),
         ]
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? URL(fileURLWithPath: NSTemporaryDirectory())

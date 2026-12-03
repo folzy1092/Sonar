@@ -15,10 +15,14 @@ protocol SyncAdapter: AnyObject {
     /// (они перестают быть «чужими»). Так делают плейлисты: элементы приходят раньше самого плейлиста, а 400
     /// треков пишутся в файл один раз. Остальным адаптерам не нужно.
     func finishApply(journal: SyncJournal) -> Set<SyncKey>
+    /// Строку больше не держим ни у себя, ни в журнале и не шлём на её месте удаление: у журнала волны — старше
+    /// срока хранения. Остальным адаптерам не нужно.
+    func isExpired(_ key: SyncKey, value: JSONValue) -> Bool
 }
 
 extension SyncAdapter {
     func finishApply(journal: SyncJournal) -> Set<SyncKey> { [] }
+    func isExpired(_ key: SyncKey, value: JSONValue) -> Bool { false }
 }
 
 /// Куда отправлять: сервер по HTTP (`HTTPSyncTransport`) или в памяти (`MemorySyncServer`, тесты).
@@ -28,10 +32,13 @@ protocol SyncTransport: Sendable {
     func plays(_ plays: [PlayUpload]) async throws -> Int
     /// Шлёт ли эта сторона прослушивания. ПК по Wi‑Fi — нет: их телефон отдаёт серверу сам (`LANSyncTransport`).
     var sendsPlays: Bool { get }
+    /// Всё живое на стороне разом (`GET /sync/snapshot`) — для «Отправить / Получить». Умеет только сервер.
+    func snapshot() async throws -> SyncPullReply
 }
 
 extension SyncTransport {
     var sendsPlays: Bool { true }
+    func snapshot() async throws -> SyncPullReply { throw SyncError.snapshotUnsupported }
 }
 
 /// Обмен с сервером — порт `sync_once` (Windows `sync.rs`): отправить своё пачками, отправить
@@ -70,10 +77,48 @@ final class SyncEngine {
     func scan() -> Int {
         var changed = 0
         for adapter in adapters {
+            changed += journal.drop(types: adapter.types) { adapter.isExpired($0, value: $1) }
             changed += journal.record(adapter.snapshot(journal: journal), types: adapter.types, now: now())
         }
         if changed > 0 { save() }
         return changed
+    }
+
+    /// «Отправить на сервер» (SPEC §3.10): правда — телефон. Всё своё уходит заново со свежим `client_ts` (настройки
+    /// побеждают), а чего у телефона нет из того, что он умеет хранить, — удаляется на сервере. Строки, которых телефон
+    /// хранить не умеет (настройки-объекты ПК, альбомы в лайках, старый журнал волны), не трогаются — поэтому не
+    /// `POST /sync/replace`: тот стёр бы всё чужое и берёт до 500 строк одним телом. Дальше — обычный обмен пачками.
+    func sendAll(_ transport: SyncTransport) async throws -> SyncReport {
+        scan()
+        let remote = try await transport.snapshot()
+        var gone: [SyncKey] = []
+        for change in remote.changes where !change.value.isNull {
+            let key = SyncKey(change.type, change.key)
+            guard let adapter = adapters.first(where: { $0.types.contains(change.type) }),
+                  !adapter.isExpired(key, value: change.value),
+                  journal.value(key)?.isNull ?? true else { continue }
+            gone.append(key)
+        }
+        journal.republish(types: Set(adapters.flatMap(\.types)), deleting: gone, now: now())
+        save()
+        return try await syncOnce(transport)
+    }
+
+    /// «Получить с сервера» (SPEC §3.10): правда — сервер. Своё неотправленное отбрасывается, всё живое с сервера
+    /// ложится поверх, а чего на сервере нет — удаляется и у телефона. Вернёт, сколько строк применено.
+    @discardableResult
+    func takeAll(_ transport: SyncTransport) async throws -> Int {
+        let remote = try await transport.snapshot()
+        scan()
+        journal.markPushed(journal.rev) // своё неотправленное — забыто
+        let present = Set(remote.changes.map { SyncKey($0.type, $0.key) })
+        let missing = journal.rows
+            .filter { !present.contains($0.key) && !$0.value.value.isNull }
+            .map { SyncChange(type: $0.key.type, key: $0.key.key, value: .null, rev: 0) }
+        let applied = apply(missing.sorted { SyncKey($0.type, $0.key) < SyncKey($1.type, $1.key) } + remote.changes)
+        journal.pulledRev = max(journal.pulledRev, remote.rev)
+        save()
+        return applied
     }
 
     func pendingOps(limit: Int = SyncEngine.pushBatch) -> PushPlan {
@@ -229,6 +274,10 @@ struct HTTPSyncTransport: SyncTransport {
         let reply: Accepted = try await client.send("POST", "plays", body: PlaysBody(plays: plays))
         return reply.accepted
     }
+
+    func snapshot() async throws -> SyncPullReply {
+        try await client.send("GET", "sync/snapshot")
+    }
 }
 
 /// Сервер в памяти с той же логикой, что `MemoryServer` в Windows `sync.rs` и API.md §6: глобальный rev,
@@ -278,6 +327,13 @@ actor MemorySyncServer: SyncTransport {
     func plays(_ plays: [PlayUpload]) async throws -> Int {
         playsCount += plays.count
         return plays.count
+    }
+
+    func snapshot() async throws -> SyncPullReply {
+        let changes = rows.filter { !$0.value.value.isNull }
+            .map { SyncChange(type: $0.key.type, key: $0.key.key, value: $0.value.value, rev: $0.value.rev) }
+            .sorted { $0.rev < $1.rev }
+        return SyncPullReply(rev: rev, changes: changes)
     }
 
     func value(_ type: String, _ key: String) -> JSONValue? {

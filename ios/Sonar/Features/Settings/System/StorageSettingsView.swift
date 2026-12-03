@@ -356,7 +356,7 @@ struct StorageSettingsView: View {
 
     /// Порции отдельной волны (плеер не трогаем), пока не наберётся `wanted` или волна не иссякнет.
     private func travelWave(_ wanted: Int) async -> [Track] {
-        let wave = MyWave(source: MusicCore.shared, library: .shared, history: .shared)
+        let wave = MyWave(source: MusicCore.shared, library: .shared, history: .shared, log: nil) // подбор впрок — не выдача, в журнал волны не пишем
         let mode = WaveMode.stored(settings.string("wave.mode"))
         guard var out = try? await wave.start(seed: nil, mode: mode) else { return [] }
         while out.count < wanted, let more = try? await wave.more(), !more.isEmpty {
