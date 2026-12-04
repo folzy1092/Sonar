@@ -197,7 +197,10 @@ impl SoundCloud<'_> {
 
   /// Что за адресом soundcloud.com (трек, плейлист / альбом, пользователь) — `/resolve`.
   pub async fn resolve(&self, url: &str) -> Result<Value> {
-    self.get(&format!("{API}/resolve"), &[("url", url)]).await
+    // 404 на `/resolve` — адрес не нашёлся, а не «трек удалён»: сам трек по id отвечает другим путём
+    self.get(&format!("{API}/resolve"), &[("url", url)]).await.map_err(|e| {
+      if e.to_string().ends_with("(HTTP 404)") { anyhow::anyhow!("SoundCloud: по ссылке ничего не нашлось") } else { e }
+    })
   }
 
   /// Полные JSON треков по id (`/tracks?ids=`, порциями по 50); удалённых и закрытых в ответе нет.

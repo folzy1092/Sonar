@@ -57,6 +57,24 @@ pub fn parse(raw: &str) -> Option<Link> {
   }
 }
 
+/// Короткая ссылка SoundCloud (`on.soundcloud.com/<код>`, `snd.sc/<код>`). `/resolve` её не понимает и отвечает 404,
+/// поэтому перед запросом её раскрывают переходом (`services.rs` `resolve_link`).
+pub fn is_short_soundcloud(url: &str) -> bool {
+  Url::parse(url).ok().and_then(|u| u.host_str().map(|h| h == "on.soundcloud.com" || h == "snd.sc")).unwrap_or(false)
+}
+
+/// Куда привёл переход по короткой ссылке → чистая ссылка на страницу SoundCloud. `None`, если дальше короткого
+/// адреса не ушли или попали не на soundcloud.com / на главную.
+pub fn expanded_soundcloud(final_url: &str) -> Option<String> {
+  let url = Url::parse(final_url).ok()?;
+  let host = url.host_str()?;
+  let own = host == "soundcloud.com" || host.ends_with(".soundcloud.com");
+  if !own || is_short_soundcloud(final_url) || url.path_segments()?.all(str::is_empty) {
+    return None;
+  }
+  Some(without_query(&url))
+}
+
 fn without_query(url: &Url) -> String {
   let mut clean = url.clone();
   clean.set_query(None);
@@ -178,6 +196,18 @@ mod tests {
     assert!(matches!(parse("https://on.soundcloud.com/AbC123"), Some(Link::SoundCloud(_))));
     assert_eq!(parse("https://soundcloud.com/"), None);
     assert_eq!(parse("https://example.com/watch?v=1"), None);
+  }
+
+  #[test]
+  fn soundcloud_short_links() {
+    assert!(is_short_soundcloud("https://on.soundcloud.com/cvWmCDu2mtkVReZy50"));
+    assert!(is_short_soundcloud("https://snd.sc/abc"));
+    assert!(!is_short_soundcloud("https://soundcloud.com/lil-peep/star-shopping"));
+    let landed = "https://soundcloud.com/voidvoiceforever/rotting-cryariandel?ref=clipboard&p=i&c=0&si=6E19&utm_source=clipboard";
+    assert_eq!(expanded_soundcloud(landed), Some("https://soundcloud.com/voidvoiceforever/rotting-cryariandel".into()));
+    assert_eq!(expanded_soundcloud("https://on.soundcloud.com/abc"), None);
+    assert_eq!(expanded_soundcloud("https://soundcloud.com/"), None);
+    assert_eq!(expanded_soundcloud("https://example.com/a/b"), None);
   }
 
   #[test]

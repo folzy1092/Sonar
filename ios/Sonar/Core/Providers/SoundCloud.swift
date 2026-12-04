@@ -150,7 +150,12 @@ struct SoundCloud: Sendable {
 
     /// Что за адресом soundcloud.com (трек, плейлист / альбом, пользователь).
     func resolve(_ url: String) async throws -> JSONValue {
-        try await get("\(Self.api)/resolve", [("url", url)])
+        do {
+            return try await get("\(Self.api)/resolve", [("url", url)])
+        } catch let error as ServiceError where error.message.hasSuffix("(HTTP 404)") {
+            // 404 на `/resolve` — адрес не нашёлся, а не «трек удалён»: сам трек по id отвечает другим путём
+            throw ServiceError(message: "SoundCloud: по ссылке ничего не нашлось")
+        }
     }
 
     func trackJSON(_ id: String) async throws -> JSONValue {
