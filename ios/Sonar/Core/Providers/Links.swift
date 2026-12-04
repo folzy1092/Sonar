@@ -16,6 +16,24 @@ enum ServiceLink: Equatable, Sendable {
             && (s.hasPrefix("http://") || s.hasPrefix("https://") || s.contains("soundcloud.com/") || s.contains("music.yandex."))
     }
 
+    /// Короткая ссылка SoundCloud (`on.soundcloud.com/<код>`, `snd.sc/<код>`). `/resolve` её не понимает и отвечает 404,
+    /// поэтому перед запросом её раскрывают переходом (`MusicCore.resolveLink`). Порт `links.rs` `is_short_soundcloud`.
+    static func isShortSoundCloud(_ url: String) -> Bool {
+        guard let host = URL(string: url)?.host?.lowercased() else { return false }
+        return host == "on.soundcloud.com" || host == "snd.sc"
+    }
+
+    /// Куда привёл переход по короткой ссылке → чистая ссылка на страницу SoundCloud; `nil`, если дальше короткого адреса
+    /// не ушли или попали не на soundcloud.com / на главную. Порт `links.rs` `expanded_soundcloud`.
+    static func expandedSoundCloud(_ landed: String) -> String? {
+        guard var components = URLComponents(string: landed), let host = components.host?.lowercased() else { return nil }
+        let own = host == "soundcloud.com" || host.hasSuffix(".soundcloud.com")
+        guard own, !isShortSoundCloud(landed), components.path.split(separator: "/").isEmpty == false else { return nil }
+        components.query = nil
+        components.fragment = nil
+        return components.string
+    }
+
     static func parse(_ raw: String) -> ServiceLink? {
         let raw = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !raw.isEmpty, !raw.contains(where: { $0.isWhitespace }) else { return nil }

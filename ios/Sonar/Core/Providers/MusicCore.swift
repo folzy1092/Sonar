@@ -399,7 +399,8 @@ actor MusicCore {
                 guard ids.count == 2 else { throw ServiceError(message: "Неверная ссылка на плейлист") }
                 return .playlist(try await yandex.playlist(uid: ids[0], kind: ids[1]).head)
             }
-        case let .soundCloud(url):
+        case let .soundCloud(short):
+            let url = try await expandedSoundCloud(short)
             let json = try await withSoundCloud { try await $0.resolve(url) }
             let nothing = ServiceError(message: "SoundCloud: по ссылке ничего не нашлось")
             switch json["kind"].string {
@@ -421,6 +422,23 @@ actor MusicCore {
                 throw nothing
             }
         }
+    }
+
+    /// Короткая `on.soundcloud.com/<код>` → адрес страницы: `/resolve` на неё отвечает 404 (раньше это читалось как
+    /// «удалено»). Тело страницы не качаем — хватает заголовков перехода. Остальные ссылки — как есть.
+    private func expandedSoundCloud(_ url: String) async throws -> String {
+        guard ServiceLink.isShortSoundCloud(url), let start = URL(string: url) else { return url }
+        var request = URLRequest(url: start)
+        request.setValue(HTTP.desktopAgent, forHTTPHeaderField: "User-Agent")
+        request.timeoutInterval = 15
+        let session = URLSession(configuration: Net.configuration())
+        defer { session.finishTasksAndInvalidate() }
+        let (bytes, response) = try await session.bytes(for: request)
+        bytes.task.cancel()
+        guard let landed = response.url.flatMap({ ServiceLink.expandedSoundCloud($0.absoluteString) }) else {
+            throw ServiceError(message: "SoundCloud: по ссылке ничего не нашлось")
+        }
+        return landed
     }
 
     /// Похожие на трек — для «Авто похожих» и волны.

@@ -830,7 +830,14 @@ impl Core {
       Link::Apple(url) => Ok(LinkItem::Import { head: self.apple_source(&url).await?.head }),
       Link::SoundCloud(url) => {
         let http = &self.http();
-        let url = &url;
+        // короткая on.soundcloud.com: `/resolve` отвечает на неё 404 («удалено»), сначала раскрываем переходом
+        let long = if crate::providers::links::is_short_soundcloud(&url) {
+          let landed = http.get(&url).send().await.map_err(|e| anyhow!("SoundCloud: короткая ссылка не открылась — {}", crate::net::why(&e)))?;
+          crate::providers::links::expanded_soundcloud(landed.url().as_str()).ok_or_else(|| anyhow!("SoundCloud: по ссылке ничего не нашлось"))?
+        } else {
+          url
+        };
+        let url = &long;
         let v = self.with_sc(|c| async move { soundcloud::SoundCloud { http, creds: &c }.resolve(url).await }).await?;
         let none = || anyhow!("SoundCloud: по ссылке ничего не нашлось");
         match v["kind"].as_str() {

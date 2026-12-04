@@ -48,6 +48,17 @@ final class CoreTextTests: XCTestCase {
         XCTAssertNil(ServiceLink.parse("https://youtube.com/watch?v=1"))
     }
 
+    func testShortSoundCloudLinks() {
+        XCTAssertTrue(ServiceLink.isShortSoundCloud("https://on.soundcloud.com/cvWmCDu2mtkVReZy50"))
+        XCTAssertTrue(ServiceLink.isShortSoundCloud("https://snd.sc/abc"))
+        XCTAssertFalse(ServiceLink.isShortSoundCloud("https://soundcloud.com/lil-peep/star-shopping"))
+        let landed = "https://soundcloud.com/voidvoiceforever/rotting-cryariandel?ref=clipboard&p=i&c=0&si=6E19&utm_source=clipboard"
+        XCTAssertEqual(ServiceLink.expandedSoundCloud(landed), "https://soundcloud.com/voidvoiceforever/rotting-cryariandel")
+        XCTAssertNil(ServiceLink.expandedSoundCloud("https://on.soundcloud.com/abc"))
+        XCTAssertNil(ServiceLink.expandedSoundCloud("https://soundcloud.com/"))
+        XCTAssertNil(ServiceLink.expandedSoundCloud("https://example.com/a/b"))
+    }
+
     func testLinkDetection() {
         XCTAssertTrue(ServiceLink.looksLikeLink("https://soundcloud.com/a/b"))
         XCTAssertTrue(ServiceLink.looksLikeLink("music.yandex.ru/album/1"))
