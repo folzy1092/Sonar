@@ -80,7 +80,7 @@ final class FallbackTests: XCTestCase {
         let premium = FallbackVia(ref: "ym:1", service: .ym, from: .sp, reason: .premium)
         XCTAssertEqual(FallbackPlan.toast(premium, lang: .ru), "Играет из Яндекс Музыка — в Spotify нужна подписка")
         let failed = FallbackVia(ref: "vk:1_2", service: .vk, from: .yt, reason: .failed)
-        XCTAssertEqual(FallbackPlan.toast(failed, lang: .ru), "Играет из VK Музыка — в YouTube Music недоступен")
+        XCTAssertEqual(FallbackPlan.toast(failed, lang: .ru), "Играет из VK Музыка: YouTube Music не отдал поток")
     }
 
     func testPreferredHasNoToast() {
