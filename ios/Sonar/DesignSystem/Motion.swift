@@ -14,10 +14,13 @@ enum Motion {
     static let settle = Animation.timingCurve(0.4, 0, 0.2, 1, duration: 0.45)
 }
 
-/// Каскад: элементы списка проявляются по очереди с небольшим подъёмом. Только первые `Cascade.limit` строк: дальше
-/// строки появляются при прокрутке, и анимация на каждой выглядела бы как дёрганье, а не как появление экрана.
+/// Каскад: элементы проявляются по очереди с небольшим подъёмом. Только для коротких наборов, которые появляются разом
+/// при открытии экрана (разделы настроек, карточки): не больше `limit`, весь каскад — не дольше 150 мс (FIXES Э5б §5.2).
+/// Строкам длинных списков (треки, плейлисты, результаты поиска) каскад не ставить: они появляются при прокрутке.
 struct Cascade: ViewModifier {
-    nonisolated static let limit = 20
+    nonisolated static let limit = 8
+    /// Задержка между соседними элементами: `limit` шагов укладываются в 150 мс.
+    nonisolated static let step = 0.018
 
     let index: Int
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -33,7 +36,7 @@ struct Cascade: ViewModifier {
             .scaleEffect(visible || reduceMotion ? 1 : 0.98, anchor: .top)
             .onAppear {
                 guard Self.animates(index), !shown else { return }
-                withAnimation(Motion.spring.delay(Double(min(index, 12)) * 0.035)) { shown = true }
+                withAnimation(Motion.spring.delay(Double(index) * Self.step)) { shown = true }
             }
     }
 }

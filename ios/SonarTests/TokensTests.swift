@@ -53,6 +53,7 @@ final class TokensTests: XCTestCase {
     func testCascadeOnlyForFirstRows() {
         XCTAssertTrue(Cascade.animates(0))
         XCTAssertTrue(Cascade.animates(Cascade.limit - 1))
-        XCTAssertFalse(Cascade.animates(Cascade.limit), "строки дальше 20-й появляются без каскада")
+        XCTAssertFalse(Cascade.animates(Cascade.limit), "дальше восьмого элемента — без каскада")
+        XCTAssertLessThanOrEqual(Double(Cascade.limit - 1) * Cascade.step, 0.15, "разброс задержек каскада — не больше 150 мс")
     }
 }

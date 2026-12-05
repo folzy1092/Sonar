@@ -304,7 +304,6 @@ struct SearchView: View {
                     focused = false
                     remember(item)
                 }
-                .cascade(index)
                 .transition(.move(edge: .leading).combined(with: .opacity))
             }
         }
@@ -382,7 +381,7 @@ struct SearchView: View {
                 remember(query)
                 engine.play(tracks, at: index + offset, context: "Поиск", tapped: true)
             }
-            .cascade(index)
+            .coverPrefetch(list, from: index)
         }
     }
 
@@ -463,7 +462,6 @@ struct SearchView: View {
                         remember(query)
                         open(item.0, item.1)
                     }
-                    .cascade(index)
                 }
             }
             .padding(.top, 6)

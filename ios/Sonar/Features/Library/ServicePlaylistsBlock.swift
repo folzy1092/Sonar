@@ -120,7 +120,7 @@ struct ServicePlaylistsBlock: View {
         } else if grid {
             LazyVGrid(columns: columns, alignment: .leading, spacing: 22) {
                 ForEach(Array(list.enumerated()), id: \.element.ref) { index, playlist in
-                    tile(playlist).cascade(index)
+                    tile(playlist)
                 }
             }
             .padding(.horizontal, Theme.gutter)
@@ -130,7 +130,6 @@ struct ServicePlaylistsBlock: View {
                     ForEach(Array(list.enumerated()), id: \.element.ref) { index, playlist in
                         tile(playlist)
                             .frame(width: 160)
-                            .cascade(index)
                     }
                 }
                 .padding(.horizontal, Theme.gutter)
@@ -220,7 +219,7 @@ struct ImportPlaylistsSheet: View {
             } else {
                 VStack(spacing: 4) {
                     ForEach(Array(list.enumerated()), id: \.element.ref) { index, playlist in
-                        row(playlist).cascade(index)
+                        row(playlist)
                     }
                 }
             }

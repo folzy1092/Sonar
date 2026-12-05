@@ -231,7 +231,7 @@ struct SmartPlaylistScreen: View {
                     TrackRow(track: track, playing: engine.current?.ref == track.ref, remove: nil) {
                         engine.play(list, at: index, context: title, tapped: true)
                     }
-                    .cascade(index)
+                    .coverPrefetch(list, from: index)
                 }
             }
             if list.isEmpty {

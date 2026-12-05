@@ -1,0 +1,73 @@
+import UIKit
+import XCTest
+@testable import Sonar
+
+/// Обложки под размер и кэш `ImageLoader` (FIXES Э5б §5.1). Правила размеров — те же, что ПК `cover-size.test.ts`.
+final class ImageLoaderTests: XCTestCase {
+    func testSizedCoverMatchesPC() {
+        let big = "https://i1.sndcdn.com/artworks-000-t500x500.jpg"
+        XCTAssertEqual(CoverSize.sized(big, px: 46), "https://i1.sndcdn.com/artworks-000-large.jpg")
+        XCTAssertEqual(CoverSize.sized(big, px: 176), "https://i1.sndcdn.com/artworks-000-t200x200.jpg")
+        XCTAssertEqual(CoverSize.sized(big, px: 352), big)
+        XCTAssertEqual(CoverSize.sized("https://i1.sndcdn.com/a-t500x500.png?x=1", px: 40), "https://i1.sndcdn.com/a-large.png?x=1")
+        let ym = "https://avatars.yandex.net/get-music-content/1/a/400x400"
+        XCTAssertEqual(CoverSize.sized(ym, px: 88), "https://avatars.yandex.net/get-music-content/1/a/100x100")
+        XCTAssertEqual(CoverSize.sized(ym, px: 640), ym)
+        XCTAssertEqual(CoverSize.sized("https://lh3.googleusercontent.com/abc=w544-h544-l90-rj", px: 92),
+                       "https://lh3.googleusercontent.com/abc=w120-h120-l90-rj")
+        XCTAssertEqual(CoverSize.sized("https://lh3.googleusercontent.com/abc=w60-h60-l90-rj", px: 92),
+                       "https://lh3.googleusercontent.com/abc=w60-h60-l90-rj")
+        XCTAssertEqual(CoverSize.sized("https://i.scdn.co/image/ab67616d0000b273deadbeef", px: 46),
+                       "https://i.scdn.co/image/ab67616d00004851deadbeef")
+        XCTAssertEqual(CoverSize.sized("https://i.scdn.co/image/ab6761610000e5ebdeadbeef", px: 100),
+                       "https://i.scdn.co/image/ab6761610000f178deadbeef")
+        XCTAssertEqual(CoverSize.sized(big, px: 0), big)
+        XCTAssertEqual(CoverSize.neededPx(44, scale: 3), 88, "плотность выше 2 не берём")
+        XCTAssertEqual(CoverSize.neededPx(46, scale: 1.5), 69)
+    }
+
+    func testKeyAndRequestUseSizedURL() {
+        let url = URL(string: "https://i1.sndcdn.com/a-t500x500.jpg")!
+        XCTAssertEqual(ImageLoader.request(url, px: 88).absoluteString, "https://i1.sndcdn.com/a-large.jpg")
+        XCTAssertNotEqual(ImageLoader.key(url, px: 88), ImageLoader.key(url, px: 600), "разный размер — разная запись")
+        let file = URL(fileURLWithPath: "/tmp/cover-t500x500.jpg")
+        XCTAssertEqual(ImageLoader.request(file, px: 88), file, "локальный файл — как есть")
+    }
+
+    func testSecondRequestComesFromMemory() async {
+        CountingProtocol.reset()
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [CountingProtocol.self]
+        let loader = ImageLoader(session: URLSession(configuration: config))
+        let url = URL(string: "https://example.com/cover.png")!
+        let first = await loader.image(url, px: 88)
+        XCTAssertNotNil(first)
+        XCTAssertNotNil(loader.cached(url, px: 88))
+        let second = await loader.image(url, px: 88)
+        XCTAssertNotNil(second)
+        XCTAssertEqual(CountingProtocol.count, 1, "вторая выдача — из памяти, без сети")
+    }
+}
+
+/// Отдаёт картинку 300×300 и считает запросы.
+private final class CountingProtocol: URLProtocol, @unchecked Sendable {
+    nonisolated(unsafe) static var count = 0
+    static func reset() { count = 0 }
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        Self.count += 1
+        let png = UIGraphicsImageRenderer(size: CGSize(width: 300, height: 300)).pngData { ctx in
+            UIColor.red.setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: 300, height: 300))
+        }
+        let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: png)
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
+}

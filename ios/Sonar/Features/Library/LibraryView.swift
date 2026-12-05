@@ -394,7 +394,6 @@ struct LibraryView: View {
                         router.push(.sonarPlaylist(id: playlist.id), on: .library, chrome: chrome)
                     }
                     .contextMenu { ownMenu(playlist) }
-                    .cascade(index + 2)
                 }
                 let smartLists = smartPlaylists
                 ForEach(Array(smartLists.enumerated()), id: \.element.id) { index, list in
@@ -403,7 +402,6 @@ struct LibraryView: View {
                                 icon: .sliders) {
                         router.push(.smartPlaylist(id: list.id), on: .library, chrome: chrome)
                     }
-                    .cascade(index + 2 + own.count)
                 }
             }
             if section == .all || section == .albums, !offline.isOn {
@@ -411,7 +409,6 @@ struct LibraryView: View {
                     LibraryTile(title: album.title, subtitle: album.artist, cover: album.cover) {
                         router.push(.album(ref: album.ref, title: album.title), on: .library, chrome: chrome)
                     }
-                    .cascade(index + 4)
                 }
             }
             if section == .all || section == .artists, !offline.isOn {
@@ -421,7 +418,6 @@ struct LibraryView: View {
                                 cover: artist.avatar ?? artist.cover, round: true) {
                         router.push(.artist(ref: artist.ref, name: artist.name), on: .library, chrome: chrome)
                     }
-                    .cascade(index + 6)
                 }
             }
         }

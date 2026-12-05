@@ -1,30 +1,82 @@
 import SwiftUI
 
-/// Обложка: картинка по ссылке или нота на тёмном, с плавным появлением.
+/// Обложка: картинка по ссылке или нота на тёмном. Грузит `ImageLoader` (кэш в памяти и на диске, копия под размер
+/// блока): из памяти — сразу, из сети — мягкое появление 120 мс (FIXES Э5б §5).
 struct CoverImage: View {
     let url: String?
     var cornerRadius: CGFloat = 10
+    @Environment(\.displayScale) private var displayScale
+    @State private var side: CGFloat = 0
+    @State private var image: UIImage?
+    /// Чья картинка в `image` и под какой размер её грузили.
+    @State private var loadedSource: URL?
+    @State private var loadedPx = 0
 
     /// Скачанный трек или кэш волны — обложка с телефона (в офлайне сеть закрыта, `docs/OFFLINE.md` §7).
-    private var source: URL? {
+    @MainActor static func source(_ url: String?) -> URL? {
         guard let url else { return nil }
         return DownloadStore.shared.localCover(url) ?? WaveCache.shared.localCover(url) ?? URL(string: url)
     }
 
+    /// Размер обложки строки в пикселях — им же подгрузка заранее и первый кадр до замера.
+    static let rowPx = CoverSize.neededPx(TrackRow.coverSide, scale: CoverSize.maxScale)
+
+    /// Обложки строк `tracks`, которые покажутся следом, — заранее, под размер обложки строки.
+    @MainActor static func prefetch(_ tracks: some Collection<Track>) {
+        ImageLoader.shared.prefetch(tracks.compactMap { source($0.coverURL) }, px: rowPx)
+    }
+
     var body: some View {
-        AsyncImage(url: source, transaction: Transaction(animation: Motion.quick)) { phase in
-            switch phase {
-            case let .success(image):
-                image.resizable().scaledToFill().transition(.opacity)
-            default:
-                ZStack {
-                    Theme.raised
+        let source = Self.source(url)
+        let px = side > 0 ? CoverSize.neededPx(side, scale: displayScale) : 0
+        // из памяти — в том же кадре, ещё до замера; при смене размера (анимация кольца, раскладка плеера) старая
+        // картинка того же источника остаётся, пока не придёт крупнее
+        let shown = (loadedSource == source ? image : nil)
+            ?? source.flatMap { ImageLoader.shared.cached($0, px: px > 0 ? px : Self.rowPx) }
+        let reload = source != loadedSource || px > loadedPx + loadedPx / 5
+        // размер задаёт подложка, а не картинка: не квадратная обложка не раздувает блок (иначе замер ↔ ключ по кругу)
+        (shown == nil ? Theme.raised : Color.clear)
+            .overlay {
+                if let shown {
+                    Image(uiImage: shown).resizable().scaledToFill().transition(.opacity)
+                } else {
                     SonarIcon(.music, size: 20).foregroundStyle(Theme.textTertiary)
                 }
             }
-        }
-        .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+            .onGeometryChange(for: CGFloat.self) { max($0.size.width, $0.size.height) } action: { side = $0 }
+            .task(id: "\(source?.absoluteString ?? "")|\(reload ? px : loadedPx)") {
+                guard px > 0, reload, let source else { return }
+                if let hit = ImageLoader.shared.cached(source, px: px) {
+                    image = hit
+                    loadedSource = source
+                    loadedPx = px
+                    return
+                }
+                let loaded = await ImageLoader.shared.image(source, px: px)
+                guard !Task.isCancelled else { return }
+                withAnimation(.easeOut(duration: 0.12)) {
+                    if let loaded { image = loaded } else if loadedSource != source { image = nil }
+                    loadedSource = source
+                    loadedPx = px
+                }
+            }
     }
+}
+
+extension View {
+    /// Строка `index` появилась — обложки следующих `CoverImage.ahead` строк списка заранее (FIXES Э5б §5.1).
+    func coverPrefetch(_ tracks: [Track], from index: Int) -> some View {
+        onAppear {
+            let next = tracks.dropFirst(index + 1).prefix(CoverImage.ahead)
+            CoverImage.prefetch(next)
+        }
+    }
+}
+
+extension CoverImage {
+    /// Сколько строк вперёд подгружать.
+    static let ahead = 15
 }
 
 /// Столбики «сейчас играет» (в плашке длительности, `IMG_6770`): играет — прыгают, пауза — замирают.
@@ -53,6 +105,8 @@ struct EqualizerBars: View {
 /// medium, исполнитель `small`, длительность `meta` простым текстом, «⋯» 36×44. Играющий — название акцентом, вместо
 /// длительности — столбики. «⋯» и долгое нажатие — лист трека, свайп вбок — действие из «Жестов» (`gestures.library.*`).
 struct TrackRow: View {
+    /// Сторона обложки строки (под неё же подгрузка заранее, `coverPrefetch`).
+    static let coverSide: CGFloat = 44
     let track: Track
     var playing = false
     /// Убрать из списка, где показан (Любимые, плейлист) — пункт «Удалить из плейлиста» в листе.
@@ -70,7 +124,7 @@ struct TrackRow: View {
             Button(action: action) {
                 HStack(spacing: Sp.s3) {
                     CoverImage(url: track.coverURL, cornerRadius: 6)
-                        .frame(width: 44, height: 44)
+                        .frame(width: Self.coverSide, height: Self.coverSide)
                     VStack(alignment: .leading, spacing: 1) {
                         TrackTitle(track: track, playing: playing)
                         if !note.isEmpty {

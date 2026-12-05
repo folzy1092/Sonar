@@ -1608,6 +1608,7 @@ struct QueueSheet: View {
                         Section("Далее") {
                             ForEach(Array(upcoming[..<autoAt].enumerated()), id: \.offset) { index, track in
                                 upcomingRow(track, offset: index)
+                                    .coverPrefetch(Array(upcoming), from: index)
                             }
                         }
                     }
@@ -1625,6 +1626,7 @@ struct QueueSheet: View {
                         .listRowBackground(Color.clear)
                         ForEach(Array(upcoming[autoAt...].enumerated()), id: \.offset) { index, track in
                             upcomingRow(track, offset: autoAt + index)
+                                .coverPrefetch(Array(upcoming), from: autoAt + index)
                         }
                     }
                 }

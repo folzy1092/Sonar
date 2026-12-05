@@ -41,7 +41,6 @@ struct OfflineHome: View {
             ForEach(Array(shelves.enumerated()), id: \.element.id) { index, shelf in
                 section(shelf)
                     .padding(.top, 30)
-                    .cascade(index)
             }
         }
     }

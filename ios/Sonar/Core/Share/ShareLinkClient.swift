@@ -75,6 +75,27 @@ enum ShareLinkClient {
 
     /// Снимок `GET /api/share/p/<код>` — без входа, страница публичная.
     @MainActor
+    /// Открытый плейлист из профиля друга (FIXES Э5в §1): `GET /public/users/{ник}/playlists/{id}` → тот же снимок, что
+    /// у ссылки, автор — ник, `total` — сколько треков всего.
+    static func openProfileList(owner: String, id: String) async -> Opened {
+        if OfflineFlag.isOn { return .offline }
+        guard FriendsCore.validNick(owner), !id.isEmpty, let base = AccountStore.shared.apiBaseURL else { return .missing }
+        let client = APIClient(base: base, token: AccountStore.shared.sessionToken)
+        let safeID = id.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? id
+        do {
+            let raw = try await client.send("GET", "public/users/\(FriendsCore.pathNick(owner))/playlists/\(safeID)", as: JSONValue.self)
+            guard case var .object(o) = raw else { return .failed }
+            o["kind"] = .string("playlist")
+            o["by"] = .string(owner)
+            if let count = raw["track_count"].number { o["total"] = .int(Int(count)) }
+            return ListShare.snapshot(.object(o)).map(Opened.ready) ?? .failed
+        } catch let e as APIError where e.status == 404 {
+            return .missing
+        } catch {
+            return .failed
+        }
+    }
+
     static func openList(code: String) async -> Opened {
         if OfflineFlag.isOn { return .offline }
         guard ShareLinkCodec.validCode(code) else { return .missing }

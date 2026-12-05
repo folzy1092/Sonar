@@ -156,7 +156,6 @@ struct ProfileView: View {
                 ForEach(Array(hits.enumerated()), id: \.element) { index, item in
                     if index > 0 { divider }
                     SettingsHitRow(item: item, query: query)
-                        .cascade(index)
                 }
             }
             .background(Theme.card, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
