@@ -168,7 +168,9 @@ final class SyncEngine {
                 page = try await transport.snapshotPage(after: after)
             }
         } catch {
-            // оборвалось на странице 2+: неотправленное снова неотправлено, курсор pull — как был
+            // оборвалось на странице 2+: неотправленное снова неотправлено, курсор pull — как был. Уже применённые
+            // страницы остаются (по их ключам своё неотправленное заменено серверным), удаление «чего нет на сервере»
+            // не делается — повтор «Получить всё» доводит до конца
             journal.restorePushed(keptPushed)
             journal.pulledRev = keptPulled
             save()
@@ -232,12 +234,16 @@ final class SyncEngine {
     /// до следующего обмена; 404 — убираются (на сервере их уже нет). Вернёт, сколько применено.
     @discardableResult
     func fetchBlobs(_ transport: SyncTransport) async -> Int {
+        pruneParts()
         var done = 0
         for (key, ref) in journal.blobs.sorted(by: { $0.key < $1.key }) {
             let part = blobDir.appendingPathComponent("\(ref.sha).part")
             do {
                 let data = try await fetchBlob(transport, ref, part: part)
-                guard journal.blobs[key] == ref else { continue } // пока качали, пришла новая версия
+                guard journal.blobs[key] == ref else { // пока качали, пришла новая версия
+                    try? FileManager.default.removeItem(at: part)
+                    continue
+                }
                 guard Self.sha256Hex(data) == ref.sha, let value = try? JSONValue(data: data) else {
                     try? FileManager.default.removeItem(at: part) // кусок мог быть битым — в следующий раз заново
                     let fails = (blobMismatch[ref.sha] ?? 0) + 1
@@ -253,7 +259,7 @@ final class SyncEngine {
                 try? FileManager.default.removeItem(at: part)
                 blobMismatch[ref.sha] = nil
                 // apply снимает ожидание сам (rev > 0); своё неотправленное по-прежнему важнее
-                apply([SyncChange(type: key.type, key: key.key, value: value, rev: ref.rev)])
+                apply([SyncChange(type: key.type, key: key.key, value: value, rev: ref.rev)], moveCursor: false)
                 done += 1
             } catch {
                 // сеть — остаётся до следующего раза, переходим к следующей; 404 — на сервере её уже нет
@@ -268,6 +274,15 @@ final class SyncEngine {
         return done
     }
 
+    /// Недокачанные куски картинок, которых больше никто не ждёт (новая версия, смена стороны синка, выход), — прочь.
+    private func pruneParts() {
+        let wanted = Set(journal.blobs.values.map { "\($0.sha).part" })
+        let files = (try? FileManager.default.contentsOfDirectory(at: blobDir, includingPropertiesForKeys: nil)) ?? []
+        for file in files where file.pathExtension == "part" && !wanted.contains(file.lastPathComponent) {
+            try? FileManager.default.removeItem(at: file)
+        }
+    }
+
     /// Тело по заглушке: до 12 КБ — одним запросом, больше — кусками `Range` по 12 КБ. Каждый кусок — до 3 попыток;
     /// накопленное лежит в `<sha>.part`, поэтому после обрыва докачка идёт с того же места.
     private func fetchBlob(_ transport: SyncTransport, _ ref: SyncJournal.BlobRef, part: URL) async throws -> Data {
@@ -280,7 +295,8 @@ final class SyncEngine {
             let from = data.count
             let range = from ..< min(from + Self.blobChunk, ref.bytes)
             let chunk = try await retrying { try await transport.blobPart(ref.sha, range: range) }
-            if chunk.isEmpty { throw URLError(.badServerResponse) }
+            // как `fill_blob` на ПК: кусок не той длины (прокси выбросил Range) — не дописываем
+            if chunk.count != range.count { throw URLError(.badServerResponse) }
             data.append(chunk)
             try? FileManager.default.createDirectory(at: part.deletingLastPathComponent(), withIntermediateDirectories: true)
             try? data.write(to: part, options: .atomic)
@@ -291,7 +307,8 @@ final class SyncEngine {
     /// До `blobRetries` попыток; 404 повторять незачем.
     private func retrying(_ work: () async throws -> Data) async throws -> Data {
         var last: Error = URLError(.badServerResponse)
-        for _ in 0 ..< Self.blobRetries {
+        for attempt in 0 ..< Self.blobRetries {
+            if attempt > 0 { try? await Task.sleep(for: .milliseconds(500 * attempt)) }
             do {
                 return try await work()
             } catch {
@@ -313,8 +330,11 @@ final class SyncEngine {
 
     /// Применить пришедшее; вернёт, сколько применено. Своё неотправленное важнее — пришедшее
     /// пропускается, своё уйдёт следующей отправкой, и сервер решит, кто позже.
+    /// `moveCursor` — сдвинуть курсор pull по rev пришедшего. Докачка картинок его не двигает: заглушка могла прийти
+    /// с поздней страницы «Получить всё», а курсор там нарочно стоит на первой (иначе удаление, сделанное, пока шли
+    /// страницы, следующий pull пропустит).
     @discardableResult
-    func apply(_ changes: [SyncChange]) -> Int {
+    func apply(_ changes: [SyncChange], moveCursor: Bool = true) -> Int {
         scan() // свежие свои правки — сначала в журнал, чтобы их не затёрло
         isApplying = true
         defer { isApplying = false }
@@ -350,7 +370,7 @@ final class SyncEngine {
             if snapshots[id] == nil { snapshots[id] = adapter.snapshot(journal: journal) }
             journal.settle(key, value: snapshots[id]?[key])
         }
-        if let max = changes.map(\.rev).max(), max > journal.pulledRev { journal.pulledRev = max }
+        if moveCursor, let max = changes.map(\.rev).max(), max > journal.pulledRev { journal.pulledRev = max }
         save()
         return applied
     }
@@ -401,10 +421,10 @@ final class SyncEngine {
                 guard var batch = Self.chunks(candidates).first else { break }
                 // курсор — `playedAt` последнего, источник отдаёт строго позже: резать можно только между разными
                 // `playedAt`, иначе второе прослушивание с той же меткой потеряется (UNIQUE на сервере повтор не удвоит)
-                if batch.count < all.count, batch.count > 1, all[batch.count].playedAt == batch[batch.count - 1].playedAt {
+                if batch.count < all.count, all[batch.count].playedAt == batch[batch.count - 1].playedAt {
                     var cut = batch.count
-                    while cut > 1, all[cut].playedAt == all[cut - 1].playedAt { cut -= 1 }
-                    if cut > 1 { batch = Array(batch.prefix(cut)) } // иначе вся пачка с одной меткой — шлём как есть
+                    while cut > 0, all[cut].playedAt == all[cut - 1].playedAt { cut -= 1 }
+                    if cut > 0 { batch = Array(batch.prefix(cut)) } // иначе вся пачка с одной меткой — шлём как есть
                 }
                 guard let last = batch.last?.playedAt else { break }
                 _ = try await transport.plays(batch)
