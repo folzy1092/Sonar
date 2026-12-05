@@ -553,6 +553,10 @@
   .dl .row {
     padding: 0;
   }
+  /* «Набор в дорогу» — отдельная строка под «Скачанным», не вплотную */
+  .dl .travel {
+    padding-top: 16px;
+  }
   .note {
     display: block;
     padding: 2px 0 4px;
