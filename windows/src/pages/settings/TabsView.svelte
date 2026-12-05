@@ -9,30 +9,31 @@
   import { settings } from '../../lib/settings.svelte'
   import { t } from '../../lib/i18n.svelte'
   import { isTopStyle } from '../../app/top-nav'
+  import { placeTiles } from '../../lib/settings-open'
 
   const position = $derived(settings.get('tabs.position'))
   const style = $derived(settings.get('tabs.style'))
   const mini = $derived(settings.get('mini.style') === 'off' ? 'none' : settings.get('mini.position'))
   // на схемах позиции плавающая панель не видна бы была — рисуем обычную
   const shapeStyle = $derived(style === 'floating' || isTopStyle(style) ? 'default' : style)
-  /** «Чёлке» и заголовку позиция не указ — плитки гаснут (COMMUNITY Э2). */
-  const fixedPlace = $derived(isTopStyle(style))
+  /** «Чёлке» и заголовку позиция не указ — плитки гаснут (COMMUNITY Э2), но не пропадают (FIXES Э5г п. 4). */
+  const fixedPlace = $derived(placeTiles(style).locked)
+  const placeLabels: Record<string, string> = { top: 'Сверху', bottom: 'Снизу', left: 'Слева', right: 'Справа' }
 </script>
 
+<!-- смена стиля перекладывает настройки в одну или две колонки (column-count): WebView2 после этого терял
+     перенесённую плитку до повторного открытия, поэтому блок собирается заново под каждый стиль -->
+{#key style}
 <div class="place" class:off={fixedPlace} inert={fixedPlace}>
 <Tiles
   title={t('Позиция вкладок')}
   hint={fixedPlace ? t('Для этого стиля место фиксировано') : t('Где стоит панель разделов')}
   value={position}
-  options={[
-    { id: 'top' as const, label: t('Сверху') },
-    { id: 'bottom' as const, label: t('Снизу') },
-    { id: 'left' as const, label: t('Слева') },
-    { id: 'right' as const, label: t('Справа') },
-  ].map((o) => ({ ...o, diagram: { tabs: o.id, style: shapeStyle, mini } }))}
+  options={placeTiles(style).ids.map((id) => ({ id, label: t(placeLabels[id]), diagram: { tabs: id, style: shapeStyle, mini } }))}
   onchange={(v) => settings.set('tabs.position', v)}
 />
 </div>
+{/key}
 
 <Tiles
   title={t('Стиль вкладок')}

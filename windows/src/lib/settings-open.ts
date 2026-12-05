@@ -16,6 +16,13 @@ export function placeTabs(position: TabsPosition, style: string): TabsPosition {
   return position
 }
 
+/** Плитки «Позиция вкладок» — всегда все четыре; у «Чёлки» и заголовка место фиксировано, они только гаснут (FIXES Э5г п. 4). */
+export const PLACE_TILES: readonly TabsPosition[] = ['top', 'bottom', 'left', 'right']
+
+export function placeTiles(style: string): { ids: readonly TabsPosition[]; locked: boolean } {
+  return { ids: PLACE_TILES, locked: style === 'notch' || style === 'titlebar' }
+}
+
 export function openMode(position: TabsPosition, style: string): OpenMode {
   return placeTabs(position, style)
 }
