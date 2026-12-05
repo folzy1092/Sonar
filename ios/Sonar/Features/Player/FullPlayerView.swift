@@ -26,6 +26,8 @@ struct FullPlayerView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// Где обложка — свайп вбок считается, только если начат на ней.
     @State private var coverFrame: CGRect = .zero
+    /// Ширина ряда транспорта — из неё шаг между кнопками (`PlayerControlsLayout.transportSpacing`).
+    @State private var transportWidth: CGFloat = 0
     /// Большое сердце по двойному тапу.
     @State private var likeBurst = 0
     @State private var burstShown = false
@@ -122,13 +124,16 @@ struct FullPlayerView: View {
                 // смена трека — без анимации (IOS_COMPACT Э5): новое название просто встаёт на место
                 if let track = engine.current, !showLyrics {
                     titleBlock(track)
-                        .padding(.horizontal, Self.belowCoverInset)
+                        .padding(.horizontal, belowInset)
                     // строка текста, которая звучит сейчас, — тихо под названием; тап открывает текст (2026-11-30:
-                    // «интерфейс голодает»). Место под неё есть всегда: текст ещё грузится или его нет — строка пустая,
-                    // а раскладка при смене трека не прыгает
-                    lyricPeek(track)
-                        .padding(.horizontal, Self.belowCoverInset)
-                        .padding(.top, Sp.s2)
+                    // «интерфейс голодает»). Пока текст грузится — держит место, чтобы раскладка не прыгала; текста нет
+                    // (или он без времени) — схлопывается, без пустоты под плашкой качества (FIXES Э5б §1.2)
+                    if peekHolds(track) {
+                        lyricPeek(track)
+                            .padding(.horizontal, belowInset)
+                            .padding(.top, Sp.s1) // тот же шаг, что название → артист → плашка
+                            .transition(.opacity)
+                    }
                 }
                 Group {
                     if showLyrics, LyricPick.shared.on {
@@ -149,14 +154,17 @@ struct FullPlayerView: View {
                     }
                 }
                 .animation(Motion.spring, value: LyricPick.shared.on)
-                // ниже обложки — 28 от края: полоска и «0:00» не уходят под рамку защитного стекла
-                .padding(.horizontal, Self.belowCoverInset)
+                // ниже обложки — по краю обложки (FIXES Э5б §1.3), не ближе 28 от края экрана: полоска и «0:00»
+                // не уходят под рамку защитного стекла
+                .padding(.horizontal, belowInset)
                 .opacity(chromeHidden ? 0 : 1)
                 .offset(y: chromeHidden ? 24 : 0)
                 .allowsHitTesting(!chromeHidden)
             }
             .padding(.horizontal, 18)
             .padding(.bottom, 10)
+            // строка текста схлопывается, когда поиск ничего не нашёл, — плавно, а не рывком
+            .animation(Motion.spring, value: engine.current.map(peekHolds) ?? true)
             .zIndex(2)
         }
         .coordinateSpace(.named(Self.space))
@@ -305,8 +313,16 @@ struct FullPlayerView: View {
     // MARK: - Обложка: стили, жесты
 
     nonisolated private static let space = "player"
-    /// Всё ниже обложки — 28 от края экрана (поля плеера 18 + 10).
+    /// Всё ниже обложки — не ближе 28 от края экрана (поля плеера 18 + 10).
     private static let belowCoverInset: CGFloat = 10
+
+    /// Поле колонки под обложкой: тот же край, что у картинки (FIXES Э5б §1.3) — название, полоса, время и капсулы
+    /// одной колонкой. Обложка ужата высотой экрана — колонка уже, но не уже кнопок (`PlayerControlsLayout`).
+    private var belowInset: CGFloat {
+        guard !showLyrics else { return Self.belowCoverInset }
+        return CoverColumn.inset(area: coverFrame.size, style: style, minimum: Self.belowCoverInset,
+                                 narrowest: PlayerControlsLayout.regular.columnMinimumWidth)
+    }
     /// Градусов в секунду: оборот за 24 с — спокойно, как на ПК (`Player.svelte` `vinyl-spin`).
     private static let spinSpeed = 15.0
 
@@ -882,6 +898,9 @@ struct FullPlayerView: View {
         }
     }
 
+    /// Строка артиста — по аватару 20 pt.
+    private static let artistRowHeight: CGFloat = 20
+
     /// Название — 22 bold до двух строк; не влезло — мельче до 18, потом многоточие (IOS_COMPACT Э5).
     private static let titleLines = 2
     private static let titleMinScale: CGFloat = 18 / 22
@@ -950,6 +969,8 @@ struct FullPlayerView: View {
                 .foregroundStyle(Theme.textSecondary)
                 .lineLimit(1)
         }
+        // с аватаром и без (перезалив) — одна высота строки, плеер не прыгает (FIXES Э5б §1.7)
+        .frame(minHeight: Self.artistRowHeight)
         .contentShape(Rectangle())
         Group {
             if track.artists.filter({ !$0.ref.isEmpty }).count > 1 {
@@ -993,8 +1014,9 @@ struct FullPlayerView: View {
     }
 
     private var timeRow: some View {
-        HStack {
+        HStack(alignment: .firstTextBaseline) {
             Text(Self.time(scrubbing ?? engine.position))
+                .layoutPriority(1)
             Spacer()
             if let next = engine.upNext.first {
                 // последние 10 с (`queue.preview`) — «Дальше через N с» и подсветка
@@ -1004,7 +1026,10 @@ struct FullPlayerView: View {
                 Button { showQueue = true } label: {
                     HStack(spacing: 6) {
                         CoverImage(url: next.coverURL, cornerRadius: 4).frame(width: 20, height: 20)
-                        Text(next.title).lineLimit(1).frame(maxWidth: 110)
+                        // название — по левому краю, капсула по содержимому до предела (FIXES Э5б §1.6)
+                        CappedWidth(limit: Self.upNextTitleMax) {
+                            Text(next.title).lineLimit(1)
+                        }
                         Text(soon ? t("через {n} с", ["n": "\(Int(left.rounded(.up)))"]) : t("Далее"))
                             .foregroundStyle(soon ? Theme.text : Theme.textSecondary)
                     }
@@ -1019,6 +1044,7 @@ struct FullPlayerView: View {
             }
             Spacer()
             Text(Self.time(engine.duration))
+                .layoutPriority(1)
         }
         .sonarFont(.meta, mono: true)
         .foregroundStyle(Theme.textSecondary)
@@ -1031,6 +1057,8 @@ struct FullPlayerView: View {
         return VStack(spacing: Sp.s3) {
             transport(layout)
                 .background { glassCapsule }
+                .frame(maxWidth: .infinity)
+                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { transportWidth = $0 }
             HStack(spacing: PlayerControlsLayout.groupGap) {
                 if let track = engine.current {
                     controlGroup { trackButtons(track, layout) }
@@ -1136,15 +1164,22 @@ struct FullPlayerView: View {
     private func screenButtons(_ layout: PlayerControlsLayout) -> some View {
         let cell = groupCell(layout)
         let hasLyrics = lyricsStore.lyrics != nil && lyricsStore.trackRef == engine.current?.ref
+        // текста нет (поиск закончился ничем) — «Т» серая и не открывает пустой экран; «Найти заново» — в меню текста
+        // (долгое нажатие), FIXES Э5б §1.5. Пока ищется — обычная, по тапу экран загрузки
+        let noLyrics = !showLyrics && !lyricsStore.loading && lyricsStore.failed != nil
+            && lyricsStore.trackRef == engine.current?.ref
         SonarIcon(.letterT, size: layout.groupIcon)
-            .foregroundStyle(showLyrics ? Theme.accentInk : hasLyrics ? Theme.text : Theme.textTertiary)
+            .foregroundStyle(showLyrics ? Theme.accentInk : noLyrics ? Theme.textTertiary : Theme.text)
             .frame(width: cell.width - Sp.s1, height: cell.height - Sp.s1)
             .background { if showLyrics { Circle().fill(Theme.accent) } }
             .frame(width: cell.width, height: cell.height)
             .contentShape(Rectangle())
             .scaleEffect(lyricsPressed ? 0.88 : 1)
             .animation(Motion.spring, value: lyricsPressed)
-            .onTapGesture { Haptics.tap(); touched(); showLyrics.toggle() }
+            .onTapGesture {
+                guard !noLyrics else { return }
+                Haptics.tap(); touched(); showLyrics.toggle()
+            }
             .onLongPressGesture(minimumDuration: 0.45) {
                 Haptics.hold()
                 touched()
@@ -1153,6 +1188,7 @@ struct FullPlayerView: View {
             .accessibilityElement()
             .accessibilityAddTraits(showLyrics ? AccessibilityTraits([.isButton, .isSelected]) : .isButton)
             .accessibilityLabel(t("Текст песни"))
+            .accessibilityHint(noLyrics ? t("Текста нет") : "")
             .accessibilityAction(named: t("Меню текста")) { showLyricsMenu = true }
         Button { touched(); showSpeed = true } label: {
             SonarIcon(.sliders, size: layout.groupIcon)
@@ -1174,9 +1210,10 @@ struct FullPlayerView: View {
         .accessibilityValue(engine.rate == 1 ? "" : "\(String(format: "%g", engine.rate))×")
     }
 
-    /// Капсула ⟲ ⏮ ▶ ⏭ ⤮: повтор и перемешивание по краям, «Играть» — круг в центре.
+    /// Капсула ⟲ ⏮ ▶ ⏭ ⤮: «Играть» — круг в центре, шаги между кнопками равные (FIXES Э5б §1.4), капсула не шире нужного.
     private func transport(_ layout: PlayerControlsLayout) -> some View {
-        HStack(spacing: 0) {
+        let spacing = layout.transportSpacing(width: transportWidth)
+        return HStack(spacing: 0) {
             Button { engine.cycleRepeat() } label: {
                 PlayerToggleIcon(
                     icon: RepeatUI.icon(engine.repeatMode),
@@ -1189,17 +1226,17 @@ struct FullPlayerView: View {
             }
             .accessibilityLabel(t("Повтор"))
             .accessibilityValue(RepeatUI.value(of: t(RepeatUI.labelKey(engine.repeatMode))))
-            Spacer(minLength: PlayerControlsLayout.minSpacing)
+            Color.clear.frame(width: spacing.toggleSkip)
             Button { engine.previous() } label: { skipIcon(.prev, layout) }
-            Spacer(minLength: PlayerControlsLayout.minSpacing)
+            Color.clear.frame(width: spacing.skipPlay)
             Button { engine.toggle() } label: {
                 playButton
                     .scaleEffect(layout.playScale)
                     .frame(width: layout.playSide, height: layout.playSide)
             }
-            Spacer(minLength: PlayerControlsLayout.minSpacing)
+            Color.clear.frame(width: spacing.skipPlay)
             Button { engine.next() } label: { skipIcon(.next, layout) }
-            Spacer(minLength: PlayerControlsLayout.minSpacing)
+            Color.clear.frame(width: spacing.toggleSkip)
             Button { engine.toggleShuffle() } label: {
                 PlayerToggleIcon(icon: .shuffle, active: engine.shuffle, stateKey: "\(engine.shuffle)",
                                  size: layout.toggleIcon)
@@ -1211,7 +1248,6 @@ struct FullPlayerView: View {
         }
         .padding(.horizontal, layout.capsulePadding)
         .frame(height: layout.rowHeight)
-        .frame(maxWidth: .infinity)
     }
 
     private func skipIcon(_ icon: IconName, _ layout: PlayerControlsLayout) -> some View {
@@ -1258,6 +1294,15 @@ struct FullPlayerView: View {
 
     /// Высота строки под названием — постоянная (два ряда), чтобы плеер не прыгал, когда текст появляется.
     private static let peekHeight: CGFloat = 44
+    /// Название следующего трека в «Далее» — не шире (`CappedWidth`: короткое — по себе, длинное — с многоточием).
+    private static let upNextTitleMax: CGFloat = 140
+
+    /// Держит ли место строка текста: трек ещё не искали или ищут — да; нашёлся текст со временем — да;
+    /// не нашёлся или без времени — нет (строка всё равно была бы пустой).
+    private func peekHolds(_ track: Track) -> Bool {
+        guard lyricsStore.trackRef == track.ref, !lyricsStore.loading else { return true }
+        return lyricsStore.lyrics?.synced == true
+    }
 
     private func lyricPeek(_ track: Track) -> some View {
         let text = peekText(track)
@@ -1667,5 +1712,23 @@ struct QueueSheet: View {
         .listRowBackground(Color.clear)
         .contentShape(Rectangle())
         .animation(Motion.spring, value: extended)
+    }
+}
+
+/// Ширина по содержимому, но не больше `limit` и не больше предложенной: короткое название — по себе, длинное — с
+/// многоточием, а время рядом не сжимается (FIXES Э5б §1.6).
+private struct CappedWidth: Layout {
+    let limit: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let view = subviews.first else { return .zero }
+        let ideal = view.sizeThatFits(.unspecified)
+        let width = min(ideal.width, limit, proposal.width ?? .infinity)
+        return CGSize(width: width, height: view.sizeThatFits(ProposedViewSize(width: width, height: nil)).height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(at: bounds.origin, anchor: .topLeading,
+                              proposal: ProposedViewSize(width: bounds.width, height: bounds.height))
     }
 }

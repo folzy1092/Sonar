@@ -22,7 +22,7 @@ final class PlayerSettingsTests: XCTestCase {
         XCTAssertTrue(settings.bool("audio.gapless"))
         XCTAssertTrue(settings.bool("audio.normalize"), "на iPhone нормализация включена сразу")
         XCTAssertTrue(settings.bool("storage.wave_offline"))
-        XCTAssertTrue(settings.bool("player.wave_why"))
+        XCTAssertFalse(settings.bool("player.wave_why"), "причина — в меню трека, под названием по желанию (FIXES Э5б §1.1)")
         XCTAssertEqual(PlayerPrefs.crossfade(settings), 0)
         XCTAssertEqual(InterruptionMode.current(settings), .duck)
         XCTAssertTrue(settings.bool(Equalizer.enabledKey))

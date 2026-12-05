@@ -45,7 +45,7 @@ extension SettingsDefaults {
             "general.restore": .string(RestoreMode.fallback.rawValue),
             // Sonar Mix: подкачка следующих на Wi‑Fi для игры без сети (`WaveCache`) и «Почему этот трек»
             "storage.wave_offline": .bool(true),
-            "player.wave_why": .bool(true),
+            "player.wave_why": .bool(false),
             "lyrics.reupload_display": .bool(true),
             // таймер сна в плеере (лист скорости и меню трека), как ПК — по умолчанию выключен
             "player.sleep_button": .bool(false),
