@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { SHUTTER_MS, isShutter, openMode, placeTabs, springEasing, veilClip } from './settings-open'
+import { SHUTTER_MS, isShutter, openMode, placeTabs, placeTiles, springEasing, veilClip } from './settings-open'
 
 describe('как открываются настройки', () => {
   it('вкладки сверху и снизу — шторка с той же стороны', () => {
@@ -67,5 +67,21 @@ describe('вуаль под шторкой', () => {
 
   it('без панели — вуаль целиком', () => {
     expect(veilClip(null)).toBe('none')
+  })
+})
+
+describe('плитки «Позиция вкладок»', () => {
+  it('смена стиля туда и обратно не меняет набор плиток', () => {
+    const seen = ['notch', 'titlebar', 'notch', 'sonar', 'titlebar', 'default', 'floating'].map((s) => placeTiles(s).ids.join())
+    expect(new Set(seen).size).toBe(1)
+    expect(placeTiles('notch').ids).toEqual(['top', 'bottom', 'left', 'right'])
+  })
+
+  it('у чёлки и заголовка гаснут, у остальных живые', () => {
+    expect(placeTiles('notch').locked).toBe(true)
+    expect(placeTiles('titlebar').locked).toBe(true)
+    expect(placeTiles('floating').locked).toBe(false)
+    expect(placeTiles('sonar').locked).toBe(false)
+    expect(placeTiles('default').locked).toBe(false)
   })
 })
