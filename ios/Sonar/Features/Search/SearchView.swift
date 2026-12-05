@@ -50,6 +50,8 @@ struct SearchView: View {
     @State private var tracks: [Track] = []
     @State private var more = SearchResults()
     @State private var link: LinkItem?
+    /// «Играть» на карточке ссылки — грузит треки альбома или плейлиста.
+    @State private var linkPlay: Task<Void, Never>?
     @State private var error: String?
     @State private var loading = false
     @State private var task: Task<Void, Never>?
@@ -102,7 +104,8 @@ struct SearchView: View {
 
             suggestionChip
 
-            if !offline.isOn {
+            // ссылка — одна карточка найденного, без чипов «Всё · Треки · Альбомы» (FIXES Э5б §2.4)
+            if !offline.isOn, !isLink {
                 chips
                     .padding(.top, 14)
                     .transition(.opacity)
@@ -117,9 +120,8 @@ struct SearchView: View {
                     } else if let error {
                         HintCard(icon: .info, text: error).padding(.top, 10)
                     } else if let link {
-                        LinkCard(item: link) { open(link) }
+                        LinkCard(item: link, open: { open(link) }, play: { play(link) })
                             .padding(.top, 6)
-                        trackList(tracks)
                     } else {
                         results
                     }
@@ -476,11 +478,43 @@ struct SearchView: View {
             return
         }
         guard ServiceLink.looksLikeLink(text) else {
-            router.say("Это не ссылка SoundCloud или Яндекс Музыки")
+            router.say(t("Это не ссылка на трек, альбом, артиста или плейлист музыкального сервиса"))
             return
         }
         query = text
         focused = false
+    }
+
+    /// В строке поиска ссылка — чипы прячутся, результат — одна карточка.
+    private var isLink: Bool {
+        ServiceLink.looksLikeLink(query)
+    }
+
+    /// «Играть» на карточке ссылки: трек — сразу, альбом, плейлист и исполнитель — их треки с первого.
+    private func play(_ item: LinkItem) {
+        if case let .track(track) = item {
+            engine.play([track], at: 0, context: "Поиск")
+            return
+        }
+        // большой плейлист грузится секунды: второй тап не запускает вторую загрузку, новый запрос — отменяет
+        guard linkPlay == nil else { return }
+        linkPlay = Task {
+            defer { linkPlay = nil }
+            do {
+                let list: [Track] = switch item {
+                case let .album(album): try await MusicCore.shared.album(album.ref).tracks
+                case let .playlist(playlist): try await MusicCore.shared.playlist(playlist.ref).tracks
+                case let .artist(artist): try await MusicCore.shared.artist(artist.ref).tracks
+                case let .track(track): [track]
+                }
+                guard !Task.isCancelled else { return }
+                guard !list.isEmpty else { return router.say(t("Здесь нет треков")) }
+                engine.play(list, at: 0, context: "Поиск")
+            } catch {
+                guard !Task.isCancelled else { return }
+                router.say(t(error.localizedDescription))
+            }
+        }
     }
 
     private func open(_ item: LinkItem) {
@@ -495,6 +529,8 @@ struct SearchView: View {
     /// С задержкой, пока печатают; ссылка — сразу разбирается.
     private func search(immediately: Bool) {
         task?.cancel()
+        linkPlay?.cancel()
+        linkPlay = nil
         let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else {
             tracks = []
@@ -544,7 +580,7 @@ struct SearchView: View {
                 tracks = []
                 more = SearchResults()
                 link = nil
-                self.error = error.localizedDescription
+                self.error = t(error.localizedDescription)
             }
         }
     }
@@ -560,39 +596,51 @@ struct SearchView: View {
     }
 }
 
-/// Что нашлось по ссылке: альбом, артист или плейлист — тап открывает страницу.
+/// Что нашлось по ссылке — одна карточка: трек, альбом, плейлист или исполнитель (FIXES Э5б §2.4). Тап по карточке —
+/// страница (трек — играет), кнопка справа — «Играть».
 private struct LinkCard: View {
     let item: LinkItem
     let open: @MainActor () -> Void
+    let play: @MainActor () -> Void
 
     var body: some View {
         switch item {
-        case .track:
-            EmptyView()
+        case let .track(track):
+            card(cover: track.coverURL, title: track.title, subtitle: t("Трек · {artist}", ["artist": track.artist]))
         case let .album(album):
-            card(cover: album.coverURL, title: album.title, subtitle: "Альбом · \(album.artist)")
+            card(cover: album.coverURL, title: album.title, subtitle: t("Альбом · {artist}", ["artist": album.artist]))
         case let .artist(artist):
-            card(cover: artist.avatarURL, title: artist.name, subtitle: "Исполнитель")
+            card(cover: artist.avatarURL, title: artist.name, subtitle: t("Исполнитель"))
         case let .playlist(playlist):
-            card(cover: playlist.coverURL, title: playlist.title, subtitle: "Плейлист · \(playlist.owner)")
+            card(cover: playlist.coverURL, title: playlist.title, subtitle: t("Плейлист · {owner}", ["owner": playlist.owner]))
         }
     }
 
     private func card(cover: String?, title: String, subtitle: String) -> some View {
-        Button(action: open) {
-            HStack(spacing: 14) {
-                CoverImage(url: cover, cornerRadius: 14).frame(width: 64, height: 64)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(title).sonarFont(.body, weight: .semibold).foregroundStyle(Theme.text).lineLimit(1)
-                    Text(subtitle).sonarFont(.small).foregroundStyle(Theme.textSecondary).lineLimit(1)
+        HStack(spacing: Sp.s3) {
+            Button(action: open) {
+                HStack(spacing: Sp.s3) {
+                    CoverImage(url: cover, cornerRadius: 14).frame(width: 64, height: 64)
+                    VStack(alignment: .leading, spacing: Sp.s1) {
+                        Text(title).sonarFont(.body, weight: .semibold).foregroundStyle(Theme.text).lineLimit(2)
+                        Text(subtitle).sonarFont(.small).foregroundStyle(Theme.textSecondary).lineLimit(1)
+                    }
+                    Spacer(minLength: 0)
                 }
-                Spacer()
-                SonarIcon(.chevronRight, size: 20).foregroundStyle(Theme.textSecondary)
+                .contentShape(Rectangle())
             }
-            .padding(12)
-            .background(Theme.raised.opacity(0.7), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+            .buttonStyle(PressableStyle())
+            Button(action: play) {
+                SonarIcon(.play, filled: true, size: 20)
+                    .foregroundStyle(Theme.accentInk)
+                    .frame(width: Ctl.l, height: Ctl.l)
+                    .background(Theme.accent, in: Circle())
+            }
+            .buttonStyle(PressableStyle(scale: 0.92))
+            .accessibilityLabel(t("Играть"))
         }
-        .buttonStyle(PressableStyle())
+        .padding(12)
+        .background(Theme.raised.opacity(0.7), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
         .transition(.opacity.combined(with: .scale(scale: 0.98)))
     }
 }
