@@ -27,6 +27,9 @@ extension MusicCore {
         }
         var skip: [ServiceID] = []
         var ownBroken = broken
+        // замена после сбоя живёт до конца трека (FIXES Э5в §3): новый запуск — сначала свой поток; повторы плеера
+        // (`fresh`) и сбой в плеере (`broken`) замену не снимают
+        if !broken, !fresh, routed[ref]?.reason == .failed { routed[ref] = nil }
         if let via = routed[ref], !TrackSourcePlan.keeps(via, pin: pin, scViaYandex: soundCloudViaYandex, fallbackOn: fallback.enabled) {
             // выбор поменяли (или вернули «Авто») — прежняя замена не играет, пара остаётся в памяти
             routed[ref] = nil
@@ -54,7 +57,11 @@ extension MusicCore {
             if let played = await tryAlias(track, from: from, in: .ym, reason: .preferred, fresh: fresh) { return played }
             skip.append(.ym)
         }
+        // резерв по сбою — только со второй неудачной попытки своего потока (`FallbackGate`, как на ПК). Здесь она
+        // всегда вторая: broken — плеер уже повторил свежей ссылкой (`retried`), ownStream без fresh повторяет сам,
+        // fresh — повтор плеера после сбоя элемента
         let failure: Error
+        let attempts = 2
         if ownBroken {
             failure = Unplayable(reason: .failed, message: "поток не открылся")
         } else {
@@ -65,8 +72,11 @@ extension MusicCore {
                 failure = error
             }
         }
-        if fallback.enabled {
-            let reason = Unplayable.reason(of: failure)
+        let reason = Unplayable.reason(of: failure)
+        let network = FallbackGate.isNetwork(failure)
+        if !FallbackGate.allows(reason, attempts: attempts, network: network) {
+            CrashLog.note("[fallback] \(ref): без резерва (\(reason.rawValue), сеть \(network)): \(failure.localizedDescription)")
+        } else if fallback.enabled {
             for service in FallbackPlan.candidates(order: fallback.order, from: from, skip: skip) where canSearch(service) {
                 if let played = await tryAlias(track, from: from, in: service, reason: reason, fresh: fresh) { return played }
             }

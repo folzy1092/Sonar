@@ -1,5 +1,6 @@
 // Испанский словарь (fallback): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  'Играет из {to}: {from} не отдал поток': 'Suena desde {to}: {from} no entregó el audio',
   'Играет из {to} — в {from} недоступен': 'Suena desde {to}: no disponible en {from}',
   'Играет из {to} — в {from} только отрывок': 'Suena desde {to}: en {from} solo hay un fragmento',
   'Играет из {to} — в {from} нужна подписка': 'Suena desde {to}: {from} requiere suscripción',

@@ -14,7 +14,7 @@
 use super::{Core, Provider};
 use crate::providers::matching::Wanted;
 use crate::providers::registry::{by_key, info, parse_ref, RefKind, ServiceId, REGISTRY};
-use crate::providers::unplayable::{preview_of, reason_of, Reason};
+use crate::providers::unplayable::{is_network, may_fall_back, preview_of, reason_of, Reason};
 use crate::providers::{soundcloud, Source, Track};
 use crate::store::{now_ms, TrackAlias};
 use anyhow::{anyhow, Result};
@@ -67,6 +67,8 @@ pub struct Fallback {
   routed: Mutex<HashMap<String, Via>>,
   /// Изменения пар, ещё не записанные в `track_alias`.
   writes: Mutex<Vec<AliasWrite>>,
+  /// Треки, чей свой поток уже раз сломался в плеере: второй сбой — повод для резерва (FIXES Э5в §3).
+  broke_once: Mutex<std::collections::HashSet<String>>,
 }
 
 impl Default for Fallback {
@@ -77,6 +79,7 @@ impl Default for Fallback {
       aliases: Mutex::new(HashMap::new()),
       routed: Mutex::new(HashMap::new()),
       writes: Mutex::new(Vec::new()),
+      broke_once: Mutex::new(std::collections::HashSet::new()),
     }
   }
 }
@@ -209,8 +212,14 @@ impl Core {
     };
     let mut skip = Vec::new();
     let mut own_broken = broken;
+    if !broken {
+      // трек начали заново — счёт сбоев своего потока с нуля
+      self.fallback.broke_once.lock().unwrap().remove(track_ref);
+    }
     let routed = self.fallback.routed.lock().unwrap().remove(track_ref);
-    // настройку выключили — замена больше не играет, трек снова со своего сервиса
+    // настройку выключили — замена больше не играет, трек снова со своего сервиса;
+    // замена после сбоя живёт до конца трека: при новом запуске сначала свой поток
+    let routed = routed.filter(|v| broken || v.reason != Reason::Failed);
     if let Some(via) = routed.filter(|v| self.fallback.allows(v, self.sc_via_yandex.load(Ordering::Relaxed), pin)) {
       if broken {
         // сломалась замена, а не свой поток
@@ -251,16 +260,35 @@ impl Core {
       }
       skip.push(ServiceId::Ym);
     }
-    let err = if own_broken {
+    // сколько раз подряд не открылся свой поток: резерв по сбою — только со второго раза (FIXES Э5в §3)
+    let mut attempts = 1;
+    let err = if own_broken && !self.fallback.broke_once.lock().unwrap().insert(track_ref.to_owned()) {
+      attempts = 2;
       anyhow!("поток {} не открылся", info(from).name)
     } else {
-      match self.resolve_own_retrying(track_ref).await {
+      let first = if own_broken {
+        // первый сбой в плеере — свежая ссылка своего потока, а не другой сервис
+        Err(anyhow!("поток {} не открылся", info(from).name))
+      } else {
+        self.resolve_own_retrying(track_ref).await
+      };
+      match first {
         Ok(src) => return Ok(Played::own(src)),
+        Err(e) if reason_of(&e) == Reason::Failed && !is_network(&e) => {
+          attempts = 2;
+          match self.resolve_own(track_ref, true).await {
+            Ok(src) => return Ok(Played::own(src)),
+            Err(e) => e,
+          }
+        }
         Err(e) => e,
       }
     };
-    if self.fallback.enabled.load(Ordering::Relaxed) {
-      let reason = if own_broken { Reason::Failed } else { reason_of(&err) };
+    let reason = reason_of(&err);
+    let network = is_network(&err);
+    if !may_fall_back(reason, attempts, network) {
+      log::warn!("[fallback] {track_ref}: без резерва ({reason:?}, попытка {attempts}, сеть {network}): {err}");
+    } else if self.fallback.enabled.load(Ordering::Relaxed) {
       if wanted.is_none() {
         wanted = Some(self.wanted(track_ref, meta).await);
       }
@@ -270,7 +298,7 @@ impl Core {
             continue;
           }
           if let Some(p) = self.try_alias(track_ref, &w, svc, from, reason).await {
-            log::info!("[fallback] {track_ref}: {} → {} ({reason:?})", info(from).name, info(svc).name);
+            log::info!("[fallback] {track_ref}: {} → {} ({reason:?}: {err})", info(from).name, info(svc).name);
             return Ok(p);
           }
         }

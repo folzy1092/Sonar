@@ -51,6 +51,8 @@ export function fallbackToast(via: Via | null | undefined): string | null {
   const params = { to: t(to.name), from: t(from.nameIn) }
   if (via.reason === 'preview') return t('Играет из {to} — в {from} только отрывок', params)
   if (via.reason === 'premium') return t('Играет из {to} — в {from} нужна подписка', params)
+  // сбой своего потока — не «нет трека»: сервис живой, просто не отдал звук (FIXES Э5в §3)
+  if (via.reason === 'failed') return t('Играет из {to}: {from} не отдал поток', { to: params.to, from: t(from.name) })
   return t('Играет из {to} — в {from} недоступен', params)
 }
 

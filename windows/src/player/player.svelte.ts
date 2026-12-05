@@ -820,17 +820,21 @@ class Player {
     if (notice.text && this.context !== RECAP_CONTEXT) toast.show(notice.text, FALLBACK_TOAST_MS)
   }
 
-  /** Загрузка, для которой резервный сервис уже пробовали: второй раз не ищем, а показываем ошибку. */
+  /** Загрузка, для которой уже звали `stream_fallback`, и сколько раз: первый сбой ядро чинит свежей ссылкой своего
+   *  потока, второй уводит в резерв (FIXES Э5в §3); третьего не ждём, показываем ошибку. */
   private fallbackTried = -1
+  private fallbackCount = 0
 
   /** Свой поток открылся, но не играет (ошибка <audio> или hls.js) — тот же трек из резервного
    *  сервиса (`stream_fallback`), с того же места. Не нашёлся или резерв выключен — ошибка как раньше. */
   private async onMediaError(message: string) {
     const track = this.current
     const token = this.loadToken
-    const canRetry = track && !isLocalRef(track.ref) && this.fallbackTried !== token && settings.get('audio.fallback')
+    const tries = this.fallbackTried === token ? this.fallbackCount : 0
+    const canRetry = track && !isLocalRef(track.ref) && tries < 2 && settings.get('audio.fallback')
     if (!track || !canRetry) return this.onError(message)
     this.fallbackTried = token
+    this.fallbackCount = tries + 1
     const resume = this.playing || this.loading
     const startMs = this.positionMs
     this.loading = resume

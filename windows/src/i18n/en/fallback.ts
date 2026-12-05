@@ -1,5 +1,6 @@
 // Резервный сервис (этап 4 NEXT_PROMPT): всплывашка плеера, Плеер → Аудио, ошибки Rust services/fallback.rs.
 export default {
+  'Играет из {to}: {from} не отдал поток': "Playing from {to}: {from} didn't return the stream",
   'Играет из {to} — в {from} недоступен': 'Playing from {to} — unavailable on {from}',
   'Играет из {to} — в {from} только отрывок': 'Playing from {to} — only a preview on {from}',
   'Играет из {to} — в {from} нужна подписка': 'Playing from {to} — {from} needs a subscription',

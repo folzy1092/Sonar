@@ -21,6 +21,22 @@ enum FallbackReason: String, Sendable, Codable {
     case pinned
 }
 
+/// Можно ли уходить в резерв (FIXES Э5в §3, правила — как `may_fall_back` в `providers/unplayable.rs` на ПК):
+/// недоступность, отрывок, подписка — сразу; сбой потока — только со второй неудачной попытки и не из-за сети.
+enum FallbackGate {
+    static func allows(_ reason: FallbackReason, attempts: Int, network: Bool) -> Bool {
+        reason == .failed ? attempts >= 2 && !network : true
+    }
+
+    /// Таймаут или нет связи — это «повторить», а не другой сервис.
+    static func isNetwork(_ error: Error) -> Bool {
+        guard let e = error as? URLError else { return false }
+        let codes: [URLError.Code] = [.timedOut, .notConnectedToInternet, .networkConnectionLost, .cannotConnectToHost,
+                                      .cannotFindHost, .dnsLookupFailed]
+        return codes.contains(e.code)
+    }
+}
+
 /// «Свой поток не играет» с причиной. Текст — прежний: его видят журнал и тост. `preview` — отрывок,
 /// который можно сыграть, если замены нет.
 struct Unplayable: LocalizedError, Sendable {
@@ -125,6 +141,11 @@ enum FallbackPlan {
             "to": I18n.translate(ServiceRegistry.info(via.service).name, lang: lang),
             "from": I18n.translate(ServiceRegistry.info(via.from).nameIn, lang: lang),
         ]
+        if via.reason == .failed {
+            // сервис живой, просто не отдал звук — не «недоступен»
+            let named = ["to": params["to"] ?? "", "from": I18n.translate(ServiceRegistry.info(via.from).name, lang: lang)]
+            return I18n.translate("Играет из {to}: {from} не отдал поток", lang: lang, params: named)
+        }
         let key = switch via.reason {
         case .preview: "Играет из {to} — в {from} только отрывок"
         case .premium: "Играет из {to} — в {from} нужна подписка"
