@@ -115,11 +115,13 @@ final class SyncBlobTests: XCTestCase {
         let transport = HTTPSyncTransport(client: APIClient(base: apiBase, token: "t", fetch: fetch))
         let adapter = MapAdapter()
         let engine = SyncEngine(deviceId: "ios", adapters: [adapter], blobDir: tempDirectory())
-        engine.apply([stub(sha, data.count, rev: 3)])
+        // заглушка с поздней страницы «Получить всё»: курсор там стоит ниже её rev
+        engine.apply([stub(sha, data.count, rev: 3)], moveCursor: false)
 
         let done = await engine.fetchBlobs(transport)
 
         XCTAssertEqual(done, 1)
+        XCTAssertEqual(engine.journal.pulledRev, 0, "докачка курсор pull не двигает")
         XCTAssertEqual(log.all, ["bytes=0-12287", "bytes=12288-\(data.count - 1)"])
         XCTAssertEqual(adapter.values["profile.avatar"], .string(String(repeating: "a", count: 20_000)))
         XCTAssertTrue(engine.journal.blobs.isEmpty)
@@ -320,6 +322,22 @@ final class SyncBlobTests: XCTestCase {
         XCTAssertEqual(report.plays, 20)
         XCTAssertEqual(Set(refs), Set(all.map(\.ref)), "ни одно прослушивание не потерялось")
         XCTAssertEqual(refs.count, 20, "и не отправлено дважды")
+    }
+
+    func testPlaysCutKeepsSeriesStartingAtSecondItem() async throws {
+        let filler = String(repeating: "c", count: 2000)
+        // по 7 в пачку; серия с одной меткой — с индекса 1 по 7, граница пачки внутри неё
+        let all = (0 ..< 20).map { i -> PlayUpload in
+            let at: Int64 = i == 0 ? 1000 : i <= 7 ? 2000 : 3000 + Int64(i) * 10
+            return PlayUpload(ref: "sc:\(i)", playedAt: at, listenedMs: 1, context: filler)
+        }
+        let engine = SyncEngine(deviceId: "ios", adapters: [MapAdapter()], blobDir: tempDirectory(),
+                                plays: { since in all.filter { $0.playedAt > since } })
+        let transport = RecordingTransport()
+        _ = try await engine.syncOnce(transport)
+        let refs = await transport.playRefs
+        XCTAssertEqual(Set(refs), Set(all.map(\.ref)), "серия со второго элемента пачки не теряется")
+        XCTAssertEqual(refs.count, 20)
     }
 
     // MARK: страницы снимка
