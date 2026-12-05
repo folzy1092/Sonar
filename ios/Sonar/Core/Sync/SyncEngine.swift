@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// Хранилище телефона глазами синка: снимок своих строк и применение пришедших.
@@ -38,11 +39,30 @@ protocol SyncTransport: Sendable {
     var sendsPlays: Bool { get }
     /// Всё живое на стороне разом (`GET /sync/snapshot`) — для «Отправить / Получить». Умеет только сервер.
     func snapshot() async throws -> SyncPullReply
+    /// Одна страница снимка с `rev > after` (`GET /sync/snapshot?after=`) — «Получить» применяет страницы по мере прихода.
+    func snapshotPage(after: Int) async throws -> SnapshotPage
+    /// Кусок тела крупного значения по заглушке `$blob` (`GET /sync/blob/<sha>`, `Range: bytes=a-b`); `nil` — всё тело.
+    /// Нет на стороне — 404. Куски собирает и повторяет движок (`SyncEngine.fetchBlob`).
+    func blobPart(_ sha: String, range: Range<Int>?) async throws -> Data
+}
+
+/// Страница снимка: `next` — rev последней строки (подставить в `after`), `more` — есть ли ещё.
+struct SnapshotPage: Equatable, Sendable {
+    var rev: Int
+    var changes: [SyncChange]
+    var next: Int
+    var more: Bool
 }
 
 extension SyncTransport {
     var sendsPlays: Bool { true }
     func snapshot() async throws -> SyncPullReply { throw SyncError.snapshotUnsupported }
+    /// Сторона без страниц отдаёт снимок одной страницей.
+    func snapshotPage(after: Int) async throws -> SnapshotPage {
+        let all = try await snapshot()
+        return SnapshotPage(rev: all.rev, changes: all.changes, next: all.rev, more: false)
+    }
+    func blobPart(_ sha: String, range: Range<Int>?) async throws -> Data { throw SyncError.snapshotUnsupported }
 }
 
 /// Обмен с сервером — порт `sync_once` (Windows `sync.rs`): отправить своё пачками, отправить
@@ -51,8 +71,11 @@ extension SyncTransport {
 final class SyncEngine {
     static let pushBatch = 500
     static let playsBatch = 500
+    /// Тело одного `push` / `plays` — не больше (после ~16 КБ российские сети рвут соединение, SERVER_DIAG §6).
+    static let pushBytes = 16 * 1024
 
     let deviceId: String
+    private var blobTask: Task<Void, Never>?
     private(set) var journal: SyncJournal
     /// Идёт применение пришедшего — уведомления хранилищ в это время не свои изменения.
     private(set) var isApplying = false
@@ -62,11 +85,22 @@ final class SyncEngine {
     /// Прослушивания после метки (мс), по возрастанию `played_at`.
     private let playsSource: ((Int64) -> [PlayUpload])?
 
-    init(deviceId: String, adapters: [SyncAdapter], file: URL? = nil, plays: ((Int64) -> [PlayUpload])? = nil,
+    /// Куда копятся недокачанные куски картинок (`<sha>.part`), чтобы обрыв не начинал заново.
+    private let blobDir: URL
+    /// Сколько раз тело не сошлось по sha256 (на запуск); после `blobMaxMismatch` ожидание снимается.
+    private var blobMismatch: [String: Int] = [:]
+    static let blobChunk = 12 * 1024
+    static let blobRetries = 3
+    static let blobMaxMismatch = 3
+
+    init(deviceId: String, adapters: [SyncAdapter], file: URL? = nil, blobDir: URL? = nil,
+         plays: ((Int64) -> [PlayUpload])? = nil,
          now: @escaping () -> Int64 = { Int64(Date().timeIntervalSince1970 * 1000) }) {
         self.deviceId = deviceId
         self.adapters = adapters
         self.file = file
+        self.blobDir = blobDir ?? (FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSTemporaryDirectory())).appendingPathComponent("sync-blobs")
         self.now = now
         playsSource = plays
         if let file, let data = try? Data(contentsOf: file), let saved = try? JSONDecoder().decode(SyncJournal.self, from: data) {
@@ -91,7 +125,7 @@ final class SyncEngine {
     /// «Отправить на сервер» (SPEC §3.10): правда — телефон. Всё своё уходит заново со свежим `client_ts` (настройки
     /// побеждают), а что телефон у себя удалил (в журнале `null`), удаляется и на сервере, даже если там его вернули.
     /// Строки, которых журнал не знает (пришли после последнего `pull`), и строки, которых телефон хранить не умеет
-    /// (настройки-объекты ПК, альбомы в лайках, старый журнал волны), не трогаются: телефон их просто не видел — поэтому не
+    /// (настройки-объекты ПК, старый журнал волны), не трогаются: телефон их просто не видел — поэтому не
     /// `POST /sync/replace`: тот стёр бы всё чужое и берёт до 500 строк одним телом. Дальше — обычный обмен пачками.
     func sendAll(_ transport: SyncTransport) async throws -> SyncReport {
         scan()
@@ -113,17 +147,155 @@ final class SyncEngine {
     /// ложится поверх, а чего на сервере нет — удаляется и у телефона. Вернёт, сколько строк применено.
     @discardableResult
     func takeAll(_ transport: SyncTransport) async throws -> Int {
-        let remote = try await transport.snapshot()
+        // первая страница — до сброса своего неотправленного: не дошла — ничего не потеряно
+        var page = try await transport.snapshotPage(after: 0)
         scan()
+        let keptPushed = journal.pushedRev
+        let keptPulled = journal.pulledRev
         journal.markPushed(journal.rev) // своё неотправленное — забыто
-        let present = Set(remote.changes.map { SyncKey($0.type, $0.key) })
+        var present = Set<SyncKey>()
+        var applied = 0
+        // курсор pull — rev ПЕРВОЙ страницы: что менялось пока шли страницы, придёт следующим pull (повтор идемпотентен)
+        let firstRev = page.rev
+        var after = 0
+        do {
+            while true {
+                present.formUnion(page.changes.map { SyncKey($0.type, $0.key) })
+                applied += apply(page.changes) // страница ложится сразу, не копится в памяти
+                guard page.more else { break }
+                guard page.next > after else { throw SyncError.badPaging }
+                after = page.next
+                page = try await transport.snapshotPage(after: after)
+            }
+        } catch {
+            // оборвалось на странице 2+: неотправленное снова неотправлено, курсор pull — как был
+            journal.restorePushed(keptPushed)
+            journal.pulledRev = keptPulled
+            save()
+            throw error
+        }
+        // чего на сервере нет — удаляем у себя (только когда страницы пришли все)
         let missing = journal.rows
             .filter { !present.contains($0.key) && !$0.value.value.isNull }
             .map { SyncChange(type: $0.key.type, key: $0.key.key, value: .null, rev: 0) }
-        let applied = apply(missing.sorted { SyncKey($0.type, $0.key) < SyncKey($1.type, $1.key) } + remote.changes)
-        journal.pulledRev = max(journal.pulledRev, remote.rev)
+        applied += apply(missing.sorted { SyncKey($0.type, $0.key) < SyncKey($1.type, $1.key) })
+        journal.pulledRev = max(keptPulled, firstRev) // apply мог поднять выше rev поздних страниц — возвращаем
         save()
+        startBlobFetch(transport)
         return applied
+    }
+
+    /// Заглушка `{"$blob": sha, "bytes": N}` вместо крупного значения (API.md §6, `blobs=1`).
+    static func blobRef(_ change: SyncChange) -> SyncJournal.BlobRef? {
+        guard case .object = change.value, let sha = change.value["$blob"].string,
+              let bytes = change.value["bytes"].int else { return nil }
+        return SyncJournal.BlobRef(sha: sha, bytes: bytes, rev: change.rev)
+    }
+
+    static func sha256Hex(_ data: Data) -> String {
+        SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// Разбить на пачки с телом ≤ `maxBytes` (обёртка `{"ops":[…]}` — в счёте). Одна большая операция уходит одна.
+    static func chunks<T: Encodable>(_ items: [T], maxBytes: Int = SyncEngine.pushBytes) -> [[T]] {
+        var result: [[T]] = []
+        var current: [T] = []
+        var size = 16 // `{"ops":[` + `]}` с запасом
+        for item in items {
+            let n = (try? APIClient.encoder.encode(item).count) ?? 0
+            if !current.isEmpty, size + n + 1 > maxBytes {
+                result.append(current)
+                current = []
+                size = 16
+            }
+            current.append(item)
+            size += n + 1
+        }
+        if !current.isEmpty { result.append(current) }
+        return result
+    }
+
+    /// Докачка заглушек после обмена: не держит `syncOnce`, одна за раз.
+    func startBlobFetch(_ transport: SyncTransport) {
+        guard !journal.blobs.isEmpty, blobTask == nil else { return }
+        blobTask = Task { [weak self] in
+            await self?.fetchBlobs(transport)
+            self?.blobTask = nil
+        }
+    }
+
+    /// Скачать ожидающие картинки, проверить sha256 и применить как обычное изменение. Ошибка сети — остаются
+    /// до следующего обмена; 404 — убираются (на сервере их уже нет). Вернёт, сколько применено.
+    @discardableResult
+    func fetchBlobs(_ transport: SyncTransport) async -> Int {
+        var done = 0
+        for (key, ref) in journal.blobs.sorted(by: { $0.key < $1.key }) {
+            let part = blobDir.appendingPathComponent("\(ref.sha).part")
+            do {
+                let data = try await fetchBlob(transport, ref, part: part)
+                guard journal.blobs[key] == ref else { continue } // пока качали, пришла новая версия
+                guard Self.sha256Hex(data) == ref.sha, let value = try? JSONValue(data: data) else {
+                    try? FileManager.default.removeItem(at: part) // кусок мог быть битым — в следующий раз заново
+                    let fails = (blobMismatch[ref.sha] ?? 0) + 1
+                    blobMismatch[ref.sha] = fails
+                    if fails >= Self.blobMaxMismatch {
+                        NSLog("SyncEngine: тело \(key.key) трижды не сошлось по sha256, ожидание снято")
+                        journal.clearBlob(key)
+                        blobMismatch[ref.sha] = nil
+                        save()
+                    }
+                    continue
+                }
+                try? FileManager.default.removeItem(at: part)
+                blobMismatch[ref.sha] = nil
+                // apply снимает ожидание сам (rev > 0); своё неотправленное по-прежнему важнее
+                apply([SyncChange(type: key.type, key: key.key, value: value, rev: ref.rev)])
+                done += 1
+            } catch {
+                // сеть — остаётся до следующего раза, переходим к следующей; 404 — на сервере её уже нет
+                guard (error as? APIError)?.status == 404 else { continue }
+                try? FileManager.default.removeItem(at: part)
+                if journal.blobs[key] == ref {
+                    journal.clearBlob(key)
+                    save()
+                }
+            }
+        }
+        return done
+    }
+
+    /// Тело по заглушке: до 12 КБ — одним запросом, больше — кусками `Range` по 12 КБ. Каждый кусок — до 3 попыток;
+    /// накопленное лежит в `<sha>.part`, поэтому после обрыва докачка идёт с того же места.
+    private func fetchBlob(_ transport: SyncTransport, _ ref: SyncJournal.BlobRef, part: URL) async throws -> Data {
+        guard ref.bytes > Self.blobChunk else {
+            return try await retrying { try await transport.blobPart(ref.sha, range: nil) }
+        }
+        var data = (try? Data(contentsOf: part)) ?? Data()
+        if data.count > ref.bytes { data = Data() }
+        while data.count < ref.bytes {
+            let from = data.count
+            let range = from ..< min(from + Self.blobChunk, ref.bytes)
+            let chunk = try await retrying { try await transport.blobPart(ref.sha, range: range) }
+            if chunk.isEmpty { throw URLError(.badServerResponse) }
+            data.append(chunk)
+            try? FileManager.default.createDirectory(at: part.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try? data.write(to: part, options: .atomic)
+        }
+        return data
+    }
+
+    /// До `blobRetries` попыток; 404 повторять незачем.
+    private func retrying(_ work: () async throws -> Data) async throws -> Data {
+        var last: Error = URLError(.badServerResponse)
+        for _ in 0 ..< Self.blobRetries {
+            do {
+                return try await work()
+            } catch {
+                if (error as? APIError)?.status == 404 { throw error }
+                last = error
+            }
+        }
+        throw last
     }
 
     func pendingOps(limit: Int = SyncEngine.pushBatch) -> PushPlan {
@@ -146,7 +318,13 @@ final class SyncEngine {
         var touched: [SyncKey: SyncAdapter] = [:]
         for change in changes.sorted(by: { $0.rev < $1.rev }) {
             let key = SyncKey(change.type, change.key)
+            // новая версия строки снимает старое ожидание картинки (повтор с rev 0 — не новая версия)
+            if change.rev > 0 || change.value.isNull { journal.clearBlob(key) }
             if journal.isPending(key) { continue }
+            if let ref = Self.blobRef(change) {
+                journal.setBlob(key, ref) // значение придёт отдельно (`fetchBlobs`), строку не трогаем
+                continue
+            }
             let adapter = adapters.first { $0.types.contains(change.type) }
             journal.store(key, value: change.value, foreign: true, now: now())
             guard let adapter, adapter.apply(change, journal: journal) else { continue }
@@ -194,25 +372,42 @@ final class SyncEngine {
                 markPushed(plan.upto)
                 break
             }
-            let reply = try await transport.push(plan.ops)
-            let applied = Set(reply.applied)
-            // сервер подтверждает каждую операцию; не все — курсор не сдвигаем, повторим позже
-            if plan.ops.contains(where: { !applied.contains($0.opId) }) {
-                throw SyncError.partial(applied: reply.applied.count, sent: plan.ops.count)
+            // тело ≤ 16 КБ: пачка режется по размеру, курсор сдвигается по каждой отправленной части
+            let parts = Self.chunks(plan.ops)
+            for (index, part) in parts.enumerated() {
+                let reply = try await transport.push(part)
+                let applied = Set(reply.applied)
+                // сервер подтверждает каждую операцию; не все — курсор не сдвигаем, повторим позже
+                if part.contains(where: { !applied.contains($0.opId) }) {
+                    throw SyncError.partial(applied: reply.applied.count, sent: part.count)
+                }
+                report.pushed += part.count
+                if index + 1 < parts.count, let next = parts[index + 1].first {
+                    markPushed(next.rev - 1)
+                } else {
+                    markPushed(plan.upto)
+                }
             }
-            report.pushed += plan.ops.count
-            markPushed(plan.upto)
             if plan.ops.count < Self.pushBatch { break }
         }
         if let playsSource, transport.sendsPlays {
             while true {
-                let batch = Array(playsSource(journal.playsUploadedAt).prefix(Self.playsBatch))
+                let all = playsSource(journal.playsUploadedAt)
+                let candidates = Array(all.prefix(Self.playsBatch))
+                guard var batch = Self.chunks(candidates).first else { break }
+                // курсор — `playedAt` последнего, источник отдаёт строго позже: резать можно только между разными
+                // `playedAt`, иначе второе прослушивание с той же меткой потеряется (UNIQUE на сервере повтор не удвоит)
+                if batch.count < all.count, batch.count > 1, all[batch.count].playedAt == batch[batch.count - 1].playedAt {
+                    var cut = batch.count
+                    while cut > 1, all[cut].playedAt == all[cut - 1].playedAt { cut -= 1 }
+                    if cut > 1 { batch = Array(batch.prefix(cut)) } // иначе вся пачка с одной меткой — шлём как есть
+                }
                 guard let last = batch.last?.playedAt else { break }
                 _ = try await transport.plays(batch)
                 report.plays += batch.count
                 journal.playsUploadedAt = max(journal.playsUploadedAt, last)
                 save()
-                if batch.count < Self.playsBatch { break }
+                if batch.count == all.count { break }
             }
         }
         let reply = try await transport.pull(since: journal.pulledRev)
@@ -221,6 +416,7 @@ final class SyncEngine {
             journal.pulledRev = reply.rev
             save()
         }
+        startBlobFetch(transport)
         return report
     }
 
@@ -272,7 +468,8 @@ struct HTTPSyncTransport: SyncTransport {
         for _ in 0 ..< Self.maxPages {
             let page: Page
             do {
-                page = try await client.send("GET", "sync/pull", query: [("since", String(reply.rev)), ("max_bytes", String(Self.pullBytes))])
+                // blobs=1: картинки профиля приходят заглушкой, тело — отдельно (`blob`)
+                page = try await client.send("GET", "sync/pull", query: [("since", String(reply.rev)), ("max_bytes", String(Self.pullBytes)), ("blobs", "1")])
             } catch where !reply.changes.isEmpty {
                 // уже полученное не выбрасываем (как ПК `sync.rs`): на плохой сети обмен рвётся посередине — курсор
                 // сдвинется на полученное, остальное — в следующий обмен
@@ -290,8 +487,39 @@ struct HTTPSyncTransport: SyncTransport {
         return reply.accepted
     }
 
+    private struct SnapshotBody: Decodable {
+        var rev: Int
+        var changes: [SyncChange]
+        var next: Int?
+        var more: Bool?
+    }
+
+    func snapshotPage(after: Int) async throws -> SnapshotPage {
+        let body: SnapshotBody = try await client.send("GET", "sync/snapshot", query: [
+            ("after", String(after)), ("max_bytes", String(Self.pullBytes)), ("blobs", "1"),
+        ])
+        let next = body.next ?? body.changes.map(\.rev).max() ?? after
+        return SnapshotPage(rev: body.rev, changes: body.changes, next: next, more: body.more == true)
+    }
+
+    /// Снимок целиком (для «Отправить»): те же страницы, собранные подряд.
     func snapshot() async throws -> SyncPullReply {
-        try await client.send("GET", "sync/snapshot")
+        var all = SyncPullReply(rev: 0, changes: [])
+        var after = 0
+        while true {
+            let page = try await snapshotPage(after: after)
+            all.changes += page.changes
+            all.rev = max(all.rev, page.rev)
+            guard page.more else { break }
+            guard page.next > after else { throw SyncError.badPaging }
+            after = page.next
+        }
+        return all
+    }
+
+    func blobPart(_ sha: String, range: Range<Int>?) async throws -> Data {
+        let headers = range.map { [("Range", "bytes=\($0.lowerBound)-\($0.upperBound - 1)")] } ?? []
+        return try await client.data("GET", "sync/blob/\(sha)", headers: headers)
     }
 }
 

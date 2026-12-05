@@ -1,5 +1,8 @@
 """Синк через настоящий сервер (SERVER_PROMPT этап 3, API.md §5–6): два устройства одного аккаунта, правила
 `MemoryServer` / хаба ПК — повтор op_id, «побеждает позднее» у настроек, страницы pull, прослушивания."""
+import hashlib
+import json
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -153,6 +156,85 @@ def test_snapshot_and_replace(client, devices):
     assert r.status_code == 200
     after = client.get("/api/sync/snapshot", headers=h(pc)).json()["changes"]
     assert [(c["type"], c["key"]) for c in after] == [("setting", "theme")]
+
+
+def _push_image(client, token, key="profile.avatar", size=20000, ch="A"):
+    value = "data:image/webp;base64," + ch * size
+    client.post("/api/sync/push", headers=h(token), json={"ops": [op(f"img-{key}", "setting", key, value, 1)]})
+    raw = json.dumps(value, ensure_ascii=False)
+    return value, raw, hashlib.sha256(raw.encode()).hexdigest()
+
+
+def test_pull_blob_stub_only_with_flag(client, devices):
+    pc, phone = devices
+    value, raw, sha = _push_image(client, pc)
+    client.post("/api/sync/push", headers=h(pc), json={"ops": [op("small", "setting", "profile.banner", "data:image/png;base64,AAAA")]})
+    stub = client.get("/api/sync/pull?blobs=1", headers=h(phone)).json()["changes"]
+    by_key = {c["key"]: c["value"] for c in stub}
+    assert by_key["profile.avatar"] == {"$blob": sha, "bytes": len(raw.encode())}
+    assert by_key["profile.banner"] == "data:image/png;base64,AAAA"  # мелкая — как была
+    old = client.get("/api/sync/pull", headers=h(phone)).json()["changes"]
+    assert {c["key"]: c["value"] for c in old}["profile.avatar"] == value
+
+
+def test_blob_budget_counts_stub_not_image(client, devices):
+    pc, phone = devices
+    _push_image(client, pc, size=200_000)
+    client.post("/api/sync/push", headers=h(pc), json={"ops": [op("l", "like", "sc:1", {"kind": "track", "added_at": 1})]})
+    r = client.get("/api/sync/pull", params={"blobs": 1, "max_bytes": 8192}, headers=h(phone)).json()
+    assert len(r["changes"]) == 2 and r["more"] is False
+    r = client.get("/api/sync/pull", params={"max_bytes": 8192}, headers=h(phone)).json()
+    assert len(r["changes"]) == 1 and r["more"] is True
+
+
+def test_blob_full_and_range(client, devices):
+    pc, _ = devices
+    _, raw, sha = _push_image(client, pc, size=1000)
+    r = client.get(f"/api/sync/blob/{sha}", headers={**h(pc), "Accept-Encoding": "gzip"})
+    assert r.status_code == 200 and r.content == raw.encode()
+    assert r.headers["etag"] == f'"{sha}"' and r.headers["accept-ranges"] == "bytes"
+    assert r.headers["cache-control"] == "private, max-age=31536000, immutable"
+    assert r.headers["content-type"].startswith("application/json")
+    assert r.headers.get("content-encoding") in (None, "identity")
+    total = len(raw.encode())
+    a = client.get(f"/api/sync/blob/{sha}", headers={**h(pc), "Range": "bytes=0-399"})
+    b = client.get(f"/api/sync/blob/{sha}", headers={**h(pc), "Range": "bytes=400-"})
+    assert a.status_code == b.status_code == 206
+    assert a.headers["content-range"] == f"bytes 0-399/{total}" and b.headers["content-range"] == f"bytes 400-{total - 1}/{total}"
+    assert a.content + b.content == raw.encode()
+    for bad in ("bytes=5000-", "bytes=10-2", "lines=0-1", "bytes=x-y"):
+        assert client.get(f"/api/sync/blob/{sha}", headers={**h(pc), "Range": bad}).status_code == 416, bad
+
+
+def test_blob_is_private(client, devices):
+    pc, _ = devices
+    _, _, sha = _push_image(client, pc)
+    other = client.post("/api/auth/register", json={"login": "nova", "password": "secret-pass", "device": PC}).json()["session"]
+    assert client.get(f"/api/sync/blob/{sha}", headers=h(other)).status_code == 404
+    assert client.get(f"/api/sync/blob/{'0' * 64}", headers=h(pc)).status_code == 404
+    assert client.get(f"/api/sync/blob/{sha}").status_code == 401
+
+
+def test_snapshot_pages_assemble_fully(client, devices):
+    pc, phone = devices
+    big = "x" * 3000
+    client.post("/api/sync/push", headers=h(pc), json={"ops": [op(f"s{i}", "like", f"sc:{i}", {"pad": big}) for i in range(10)]})
+    client.post("/api/sync/push", headers=h(pc), json={"ops": [op("gone", "like", "sc:3", None)]})
+    _push_image(client, pc, size=50_000)
+    keys, after, pages = [], 0, 0
+    while True:
+        p = client.get("/api/sync/snapshot", params={"after": after, "max_bytes": 1, "blobs": 1}, headers=h(phone)).json()
+        assert set(p) == {"rev", "changes", "next", "more"}
+        keys += [c["key"] for c in p["changes"]]
+        pages += 1
+        after = p["next"]
+        if not p["more"]:
+            break
+        assert pages < 20
+    assert pages > 1
+    assert sorted(keys) == sorted([f"sc:{i}" for i in range(10) if i != 3] + ["profile.avatar"])
+    whole = client.get("/api/sync/snapshot", headers=h(phone)).json()
+    assert set(whole) == {"rev", "changes"} and len(whole["changes"]) == len(keys)
 
 
 def test_plays_once_with_artist(con, client, devices):

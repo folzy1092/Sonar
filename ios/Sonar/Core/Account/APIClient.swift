@@ -47,10 +47,66 @@ struct APIClient: Sendable {
             // (2026-12), а замёрзшее keep-alive соединение общей сессии тянуло за собой все следующие запросы к серверу.
             // Заголовок `Connection: close` URLSession не слушает, поэтому так. Как ПК `Core::sonar()`.
             let session = URLSession(configuration: Net.configuration(.ephemeral))
-            defer { session.finishTasksAndInvalidate() }
+            // в реестр — чтобы офлайн-режим мог оборвать живой запрос (`cancelAll`)
+            let id = LiveSessions.add(session)
+            defer {
+                LiveSessions.remove(id)
+                session.finishTasksAndInvalidate()
+            }
             let (data, response) = try await session.data(for: request)
             return (data, (response as? HTTPURLResponse)?.statusCode ?? 0)
         }
+    }
+
+    /// Живые сессии запросов к серверу (по одной на запрос): `URLSession.shared` их не знает.
+    /// Потокобезопасно: запросы идут с любых потоков, `cancelAll` зовёт главный.
+    enum LiveSessions {
+        private final class Box: @unchecked Sendable {
+            let lock = NSLock()
+            var sessions: [UUID: URLSession] = [:]
+        }
+
+        private static let box = Box()
+
+        static var count: Int {
+            box.lock.lock()
+            defer { box.lock.unlock() }
+            return box.sessions.count
+        }
+
+        static func contains(_ id: UUID) -> Bool {
+            box.lock.lock()
+            defer { box.lock.unlock() }
+            return box.sessions[id] != nil
+        }
+
+        @discardableResult
+        static func add(_ session: URLSession) -> UUID {
+            let id = UUID()
+            box.lock.lock()
+            box.sessions[id] = session
+            box.lock.unlock()
+            return id
+        }
+
+        static func remove(_ id: UUID) {
+            box.lock.lock()
+            box.sessions[id] = nil
+            box.lock.unlock()
+        }
+
+        static func cancelAll() {
+            box.lock.lock()
+            let live = Array(box.sessions.values)
+            box.sessions.removeAll()
+            box.lock.unlock()
+            live.forEach { $0.invalidateAndCancel() }
+        }
+    }
+
+    /// Оборвать все идущие запросы к серверу (офлайн-режим включили).
+    static func cancelAll() {
+        LiveSessions.cancelAll()
     }
 
     /// Отвечает ли сервер (`GET /health`, без сессии). Ворота входа встают только когда да: упавший сервер не запирает приложение.
@@ -71,7 +127,8 @@ struct APIClient: Sendable {
         return e
     }()
 
-    func request(_ method: String, _ path: String, query: [(String, String)] = [], body: (some Encodable)? = Optional<Empty>.none) throws -> URLRequest {
+    func request(_ method: String, _ path: String, query: [(String, String)] = [], headers: [(String, String)] = [],
+                 body: (some Encodable)? = Optional<Empty>.none) throws -> URLRequest {
         var components = URLComponents(url: base.appendingPathComponent(path), resolvingAgainstBaseURL: false)
         if !query.isEmpty { components?.queryItems = query.map { URLQueryItem(name: $0.0, value: $0.1) } }
         guard let url = components?.url else { throw APIError(status: 0, code: "bad_url", message: "Неверный адрес сервера") }
@@ -80,6 +137,7 @@ struct APIClient: Sendable {
         request.timeoutInterval = 15
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         if let token { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
+        for (name, value) in headers { request.setValue(value, forHTTPHeaderField: name) }
         if let body {
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             request.httpBody = try Self.encoder.encode(body)
@@ -99,8 +157,9 @@ struct APIClient: Sendable {
     }
 
     /// Запрос с ответом как есть — разбирает вызывающий («Вместе», групповые чаты: ядро с тестами читает JSON само).
-    func data(_ method: String, _ path: String, query: [(String, String)] = [], body: (some Encodable)? = Optional<Empty>.none) async throws -> Data {
-        try await raw(method, path, query: query, body: body)
+    func data(_ method: String, _ path: String, query: [(String, String)] = [], headers: [(String, String)] = [],
+              body: (some Encodable)? = Optional<Empty>.none) async throws -> Data {
+        try await raw(method, path, query: query, headers: headers, body: body)
     }
 
     /// Запрос без тела ответа (`204`).
@@ -108,8 +167,9 @@ struct APIClient: Sendable {
         _ = try await raw(method, path, body: body)
     }
 
-    private func raw(_ method: String, _ path: String, query: [(String, String)] = [], body: (some Encodable)?) async throws -> Data {
-        let req = try request(method, path, query: query, body: body)
+    private func raw(_ method: String, _ path: String, query: [(String, String)] = [], headers: [(String, String)] = [],
+                     body: (some Encodable)?) async throws -> Data {
+        let req = try request(method, path, query: query, headers: headers, body: body)
         let (data, status): (Data, Int)
         do {
             (data, status) = try await fetch(req)

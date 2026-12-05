@@ -4,13 +4,24 @@
 //! логика целиком проверена тестами на сервере в памяти (`MemoryServer`): два устройства одного
 //! аккаунта обмениваются лайками, плейлистами, настройками и журналом волны.
 
-use crate::store::{Change, Op, PlayUpload, Store};
+use crate::store::{Change, Op, PendingBlob, PlayUpload, Store};
 use anyhow::{bail, Result};
 use serde::{Deserialize, Serialize};
-use std::sync::Mutex;
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::collections::HashMap;
+use std::sync::{LazyLock, Mutex};
 
 /// Операций в одной отправке.
 const PUSH_BATCH: usize = 500;
+/// Тело одного `POST /sync/push`: больше ~16 КБ на соединение российские сети рвут (SERVER_DIAG §6).
+const PUSH_BODY_MAX: usize = 16 * 1024;
+/// Служебная часть тела: `{"ops":[]}`.
+const PUSH_BODY_BASE: usize = 10;
+/// Служебная часть тела прослушиваний: `{"plays":[]}`.
+const PLAYS_BODY_BASE: usize = 12;
+/// Кусок картинки профиля за один запрос `Range`.
+const BLOB_PART: u64 = 12 * 1024;
 /// Прослушиваний в одной отправке.
 const PLAYS_BATCH: usize = 500;
 
@@ -44,6 +55,11 @@ pub trait Transport {
   async fn push(&self, ops: &[Op]) -> Result<PushReply>;
   async fn pull(&self, since: i64) -> Result<PullReply>;
   async fn plays(&self, plays: &[PlayUpload]) -> Result<usize>;
+  /// Крупное значение по заглушке `$blob` (`GET /sync/blob/<sha>`, `range` — включительно). `None` — 404
+  /// (строку уже заменили). По умолчанию крупных значений нет.
+  async fn blob_part(&self, _sha: &str, _range: Option<(u64, u64)>) -> Result<Option<Vec<u8>>> {
+    Ok(None)
+  }
   /// Отправлять ли прослушивания. Хаб ПК в локальной сети их не берёт: своя статистика ПК уже у него,
   /// а на сервер они уедут, когда он появится (`remote/sync_hub.rs`).
   fn sends_plays(&self) -> bool {
@@ -69,23 +85,40 @@ pub async fn sync_once(db: &Mutex<Store>, t: &impl Transport) -> Result<SyncRepo
       db.lock().unwrap().mark_pushed(plan.upto)?;
       break;
     }
-    let reply = t.push(&plan.ops).await?;
-    // сервер подтверждает каждую операцию; не все — не сдвигаем курсор, повторим в следующий раз
-    if plan.ops.iter().any(|o| !reply.applied.contains(&o.op_id)) {
-      bail!("сервер принял не все изменения ({} из {})", reply.applied.len(), plan.ops.len());
+    let chunks = split_body(&plan.ops, PUSH_BODY_MAX, PUSH_BODY_BASE);
+    for (i, chunk) in chunks.iter().enumerate() {
+      let reply = t.push(chunk).await?;
+      // сервер подтверждает каждую операцию; не все — не сдвигаем курсор, повторим в следующий раз
+      if chunk.iter().any(|o| !reply.applied.contains(&o.op_id)) {
+        bail!("сервер принял не все изменения ({} из {})", reply.applied.len(), chunk.len());
+      }
+      report.pushed += chunk.len();
+      // курсор — по границе rev: если следующая пачка начинается с того же rev, он ещё не отправлен целиком
+      let last = chunk.last().map_or(plan.upto, |o| o.rev);
+      let upto = match chunks.get(i + 1).and_then(|n| n.first()) {
+        None => plan.upto,
+        Some(next) if next.rev == last => last - 1,
+        Some(_) => last,
+      };
+      db.lock().unwrap().mark_pushed(upto)?;
     }
-    report.pushed += plan.ops.len();
-    db.lock().unwrap().mark_pushed(plan.upto)?;
     if plan.ops.len() < PUSH_BATCH {
       break;
     }
   }
   while t.sends_plays() {
     let plays = db.lock().unwrap().plays_to_upload(PLAYS_BATCH)?;
-    let Some(last) = plays.last().map(|p| p.id) else { break };
-    t.plays(&plays).await?;
-    report.plays += plays.len();
-    db.lock().unwrap().mark_plays_uploaded(last)?;
+    if plays.is_empty() {
+      break;
+    }
+    // тело ≤ 16 КБ, курсор — по id последнего отправленного (плеи идут по возрастанию id)
+    for chunk in split_body(&plays, PUSH_BODY_MAX, PLAYS_BODY_BASE) {
+      t.plays(chunk).await?;
+      report.plays += chunk.len();
+      if let Some(last) = chunk.last() {
+        db.lock().unwrap().mark_plays_uploaded(last.id)?;
+      }
+    }
     if plays.len() < PLAYS_BATCH {
       break;
     }
@@ -94,12 +127,187 @@ pub async fn sync_once(db: &Mutex<Store>, t: &impl Transport) -> Result<SyncRepo
   let reply = t.pull(since).await?;
   {
     let mut store = db.lock().unwrap();
-    report.pulled = store.apply_changes(&reply.changes)?;
+    // крупные значения приходят заглушкой: запоминаем, не применяем, докачаем ниже
+    let old = store.pending_blobs();
+    let (rest, pending) = split_blobs(reply.changes, old.clone());
+    if pending != old {
+      store.set_pending_blobs(&pending)?;
+    }
+    report.pulled = store.apply_changes(&rest)?;
+    // заглушки тоже двигают курсор: apply_changes видел только `rest`
     if reply.rev > store.pulled_rev()? {
       store.set_pulled_rev(reply.rev)?;
     }
   }
   Ok(report)
+}
+
+/// Режет список на пачки: тело запроса (`base` байт служебной обвязки + элементы) не больше `limit` байт,
+/// один элемент больше лимита — одна пачка.
+fn split_body<T: Serialize>(items: &[T], limit: usize, base: usize) -> Vec<&[T]> {
+  let mut out = Vec::new();
+  let (mut start, mut size) = (0, base);
+  for (i, item) in items.iter().enumerate() {
+    let len = serde_json::to_vec(item).map_or(0, |v| v.len()) + 1; // + запятая
+    if i > start && size + len > limit {
+      out.push(&items[start..i]);
+      (start, size) = (i, base);
+    }
+    size += len;
+  }
+  if start < items.len() {
+    out.push(&items[start..]);
+  }
+  out
+}
+
+/// Заглушка крупного значения: `{"$blob": "<sha>", "bytes": n}`.
+fn blob_stub(c: &Change) -> Option<(String, u64)> {
+  let v = c.value.as_ref()?.as_object()?;
+  Some((v.get("$blob")?.as_str()?.to_owned(), v.get("bytes")?.as_u64()?))
+}
+
+/// Заглушки — в список ожидающих (вместо замены прежней записи той же строки), остальное — на применение.
+/// Обычное значение или другая заглушка той же строки снимает старое ожидание.
+fn split_blobs(changes: Vec<Change>, mut pending: Vec<PendingBlob>) -> (Vec<Change>, Vec<PendingBlob>) {
+  let mut rest = Vec::new();
+  for c in changes {
+    pending.retain(|p| !(p.kind == c.kind && p.key == c.key));
+    match blob_stub(&c) {
+      Some((sha, bytes)) => pending.push(PendingBlob { kind: c.kind, key: c.key, sha, bytes, rev: c.rev }),
+      None => rest.push(c),
+    }
+  }
+  (rest, pending)
+}
+
+/// Докачанные до обрыва байты по sha — в памяти между кругами, чтобы продолжить с места обрыва (на диск не пишем).
+static PARTS: LazyLock<Mutex<HashMap<String, Vec<u8>>>> = LazyLock::new(Default::default);
+/// Сколько раз sha не сошёлся: после `BLOB_BAD_MAX` ожидание снимается.
+static BAD_SUMS: LazyLock<Mutex<HashMap<String, u8>>> = LazyLock::new(Default::default);
+/// Попыток на один кусок при ошибке сети.
+const BLOB_TRIES: u32 = 3;
+const BLOB_BAD_MAX: u8 = 3;
+const RETRY_PAUSE: std::time::Duration = if cfg!(test) { std::time::Duration::ZERO } else { std::time::Duration::from_millis(500) };
+
+/// Докачать `buf` до `b.bytes` кусками по `BLOB_PART` (каждый — до `BLOB_TRIES` попыток). `false` — 404.
+async fn fill_blob(t: &impl Transport, b: &PendingBlob, buf: &mut Vec<u8>) -> Result<bool> {
+  while (buf.len() as u64) < b.bytes {
+    let from = buf.len() as u64;
+    let to = (from + BLOB_PART - 1).min(b.bytes - 1);
+    let range = (b.bytes > BLOB_PART).then_some((from, to));
+    let mut tries = 0;
+    let part = loop {
+      match t.blob_part(&b.sha, range).await {
+        Ok(p) => break p,
+        Err(e) if tries + 1 < BLOB_TRIES => {
+          tries += 1;
+          log::debug!("синхронизация: кусок {from}-{to} не пришёл ({e:#}), повтор {tries}");
+          tokio::time::sleep(RETRY_PAUSE * tries).await;
+        }
+        Err(e) => return Err(e),
+      }
+    };
+    let Some(part) = part else { return Ok(false) };
+    if part.is_empty() || part.len() as u64 > to - from + 1 {
+      bail!("кусок {from}-{to} пришёл длиной {}", part.len());
+    }
+    buf.extend_from_slice(&part);
+  }
+  Ok(true)
+}
+
+/// Докачать одно значение. `None` — сервер ответил 404 или контрольная сумма трижды не сошлась (ожидание снимается).
+async fn download_blob(t: &impl Transport, b: &PendingBlob) -> Result<Option<Value>> {
+  let mut buf = PARTS.lock().unwrap().remove(&b.sha).unwrap_or_default();
+  if buf.len() as u64 > b.bytes {
+    buf.clear();
+  }
+  match fill_blob(t, b, &mut buf).await {
+    Ok(true) => {}
+    Ok(false) => return Ok(None),
+    Err(e) => {
+      PARTS.lock().unwrap().insert(b.sha.clone(), buf); // продолжим с этого места
+      return Err(e);
+    }
+  }
+  let sha = format!("{:x}", Sha256::digest(&buf));
+  if sha != b.sha {
+    let n = {
+      let mut bad = BAD_SUMS.lock().unwrap();
+      let c = bad.entry(b.sha.clone()).or_default();
+      *c += 1;
+      *c
+    };
+    if n >= BLOB_BAD_MAX {
+      BAD_SUMS.lock().unwrap().remove(&b.sha);
+      log::warn!("синхронизация: картинка {} — контрольная сумма не сошлась {n} раза, ожидание снято", b.key);
+      return Ok(None);
+    }
+    bail!("контрольная сумма не сошлась ({sha}), попытка {n}");
+  }
+  BAD_SUMS.lock().unwrap().remove(&b.sha);
+  Ok(Some(serde_json::from_slice(&buf)?))
+}
+
+/// Докачка после обмена: ошибка — оставить до следующего раза, 404 — убрать. Вернёт, сколько применено.
+async fn fetch_blobs(db: &Mutex<Store>, t: &impl Transport) -> usize {
+  let mut applied = 0;
+  let list = db.lock().unwrap().pending_blobs();
+  // недокачанное для снятых записей не копим
+  PARTS.lock().unwrap().retain(|sha, _| list.iter().any(|b| &b.sha == sha));
+  for b in list {
+    let done = match download_blob(t, &b).await {
+      Ok(v) => v,
+      Err(e) => {
+        log::warn!("синхронизация: картинка {} не докачана: {e:#}", b.key);
+        continue;
+      }
+    };
+    let mut store = db.lock().unwrap();
+    let mut cur = store.pending_blobs();
+    if !cur.contains(&b) {
+      continue; // пока качали, строку заменили
+    }
+    if let Some(value) = done {
+      let change = Change { kind: b.kind.clone(), key: b.key.clone(), value: Some(value), rev: b.rev };
+      match store.apply_changes(&[change]) {
+        Ok(n) => applied += n,
+        Err(e) => {
+          log::warn!("синхронизация: картинка {} не применилась: {e:#}", b.key);
+          continue;
+        }
+      }
+    }
+    cur.retain(|p| p != &b);
+    if let Err(e) = store.set_pending_blobs(&cur) {
+      log::warn!("синхронизация: список докачки не сохранился: {e:#}");
+    }
+  }
+  applied
+}
+
+/// Докачка картинок отдельной задачей после обмена: не держит ни pull, ни push. Одна за раз.
+fn spawn_blobs(app: &tauri::AppHandle) {
+  use std::sync::atomic::{AtomicBool, Ordering};
+  use tauri::{Emitter, Manager};
+  static RUNNING: AtomicBool = AtomicBool::new(false);
+  let has = app.try_state::<crate::commands::Db>().is_some_and(|db| !db.0.lock().unwrap().pending_blobs().is_empty());
+  if !has || RUNNING.swap(true, Ordering::SeqCst) {
+    return;
+  }
+  let app = app.clone();
+  tauri::async_runtime::spawn(async move {
+    if let (Some(core), Some(db)) = (app.try_state::<std::sync::Arc<crate::services::Core>>(), app.try_state::<crate::commands::Db>()) {
+      if let Some((base, token)) = configured(&db.0).filter(|_| !crate::offline::is_on()) {
+        let n = fetch_blobs(&db.0, &Http { http: core.sonar(), base, token }).await;
+        if n > 0 {
+          let _ = app.emit("sync-applied", n);
+        }
+      }
+    }
+    RUNNING.store(false, Ordering::SeqCst);
+  });
 }
 
 /// Сервер Sonar по HTTP: `base` — адрес API (`https://sonar-api.folzy.ru`), `token` — сессия.
@@ -132,7 +340,7 @@ impl Transport for Http<'_> {
           self
             .http
             .get(format!("{}/sync/pull", self.base))
-            .query(&[("since", out.rev), ("max_bytes", PULL_BYTES)])
+            .query(&[("since", out.rev.to_string()), ("max_bytes", PULL_BYTES.to_string()), ("blobs", "1".into())])
             .timeout(REQUEST_TIMEOUT)
             .bearer_auth(&self.token)
             .send()
@@ -162,6 +370,18 @@ impl Transport for Http<'_> {
     }
     out.more = true; // остальное — в следующий обмен, курсор уже сдвинут на полученное
     Ok(out)
+  }
+
+  async fn blob_part(&self, sha: &str, range: Option<(u64, u64)>) -> Result<Option<Vec<u8>>> {
+    let mut rq = self.http.get(format!("{}/sync/blob/{sha}", self.base)).timeout(REQUEST_TIMEOUT).bearer_auth(&self.token);
+    if let Some((a, b)) = range {
+      rq = rq.header("Range", format!("bytes={a}-{b}"));
+    }
+    let r = rq.send().await?;
+    if r.status() == reqwest::StatusCode::NOT_FOUND {
+      return Ok(None);
+    }
+    Ok(Some(r.error_for_status()?.bytes().await?.to_vec()))
   }
 
   async fn plays(&self, plays: &[PlayUpload]) -> Result<usize> {
@@ -276,6 +496,7 @@ async fn exchange(app: &tauri::AppHandle, core: &crate::services::Core, db: &Mut
         let _ = app.emit("sync-applied", r.pulled);
       }
       crate::app_open::flush(core, db).await;
+      spawn_blobs(app);
       true
     }
     Err(e) => {
@@ -533,6 +754,375 @@ mod tests {
     assert_eq!(a.lock().unwrap().pending_ops(10).unwrap().ops.len(), 1, "не отправилось — осталось в очереди");
     let server = MemoryServer::default();
     assert_eq!(block(sync_once(&a, &server)).unwrap().pushed, 1);
+  }
+
+  /// Сервер на 127.0.0.1: на каждый запрос зовёт `handler(голова запроса)`; `Some(тело, статус)` — ответ
+  /// с `Connection: close`, `None` — оборвать соединение без ответа.
+  async fn serve(handler: impl Fn(&str) -> Option<(u16, String)> + Send + Sync + 'static) -> String {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let handler = std::sync::Arc::new(handler);
+    tokio::spawn(async move {
+      while let Ok((mut sock, _)) = listener.accept().await {
+        let handler = handler.clone();
+        tokio::spawn(async move {
+          let mut head = Vec::new();
+          let mut buf = [0u8; 2048];
+          while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+            match sock.read(&mut buf).await {
+              Ok(n) if n > 0 => head.extend_from_slice(&buf[..n]),
+              _ => return,
+            }
+          }
+          let head = String::from_utf8_lossy(&head).into_owned();
+          let Some((status, body)) = handler(&head) else { return };
+          let reply = format!(
+            "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+            body.len()
+          );
+          let _ = sock.write_all(reply.as_bytes()).await;
+        });
+      }
+    });
+    url
+  }
+
+  fn http<'a>(client: &'a reqwest::Client, base: String) -> Http<'a> {
+    Http { http: client, base, token: "t".into() }
+  }
+
+  fn stub(key: &str, sha: &str, bytes: usize, rev: i64) -> Change {
+    Change { kind: "setting".into(), key: key.into(), value: Some(serde_json::json!({ "$blob": sha, "bytes": bytes })), rev }
+  }
+
+  #[test]
+  fn pull_failure_on_second_page_returns_first_with_more() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let hits = std::sync::Arc::new(AtomicUsize::new(0));
+    let seen = hits.clone();
+    let queries = std::sync::Arc::new(Mutex::new(Vec::<String>::new()));
+    let q = queries.clone();
+    block(async move {
+      let base = serve(move |head| {
+        q.lock().unwrap().push(head.lines().next().unwrap_or("").to_owned());
+        if seen.fetch_add(1, Ordering::SeqCst) == 0 {
+          let body = r#"{"rev":5,"changes":[{"type":"setting","key":"a.b","value":1,"rev":5}],"more":true}"#;
+          Some((200, body.to_owned()))
+        } else {
+          None
+        }
+      })
+      .await;
+      let client = reqwest::Client::new();
+      let got = http(&client, base).pull(0).await.unwrap();
+      assert_eq!((got.rev, got.changes.len(), got.more), (5, 1, true));
+    });
+    let lines = queries.lock().unwrap();
+    assert!(lines[0].contains("blobs=1"), "{lines:?}");
+    assert!(lines[1].contains("since=5"), "вторая страница просит с rev первой: {lines:?}");
+  }
+
+  #[test]
+  fn blob_stub_is_queued_not_applied_and_replaced_by_newer_value() {
+    let (rest, pending) = split_blobs(vec![stub("profile.avatar", "aa", 20_000, 3)], vec![]);
+    assert!(rest.is_empty());
+    assert_eq!(pending, vec![PendingBlob { kind: "setting".into(), key: "profile.avatar".into(), sha: "aa".into(), bytes: 20_000, rev: 3 }]);
+    // другой sha той же строки заменяет ожидание
+    let (_, pending) = split_blobs(vec![stub("profile.avatar", "bb", 21_000, 4)], pending);
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].sha, "bb");
+    // обычное значение снимает ожидание и применяется
+    let plain = Change { kind: "setting".into(), key: "profile.avatar".into(), value: Some(serde_json::json!("x")), rev: 5 };
+    let (rest, pending) = split_blobs(vec![plain], pending);
+    assert_eq!((rest.len(), pending.len()), (1, 0));
+  }
+
+  #[test]
+  fn blob_stub_in_pull_waits_in_state_and_failed_download_keeps_it() {
+    struct Stubbed;
+    impl Transport for Stubbed {
+      async fn push(&self, _: &[Op]) -> Result<PushReply> {
+        Ok(PushReply { applied: vec![] })
+      }
+      async fn pull(&self, _: i64) -> Result<PullReply> {
+        Ok(PullReply { rev: 3, changes: vec![stub("profile.avatar", "aa", 20_000, 3)], more: false })
+      }
+      async fn plays(&self, _: &[PlayUpload]) -> Result<usize> {
+        Ok(0)
+      }
+      async fn blob_part(&self, _: &str, _: Option<(u64, u64)>) -> Result<Option<Vec<u8>>> {
+        bail!("обрыв")
+      }
+    }
+    let a = Mutex::new(Store::memory().unwrap());
+    let r = block(sync_once(&a, &Stubbed)).unwrap();
+    assert_eq!(r.pulled, 0);
+    assert_eq!(block(fetch_blobs(&a, &Stubbed)), 0);
+    let s = a.lock().unwrap();
+    assert_eq!(s.setting("profile.avatar").unwrap(), None, "заглушка не применяется как есть");
+    assert_eq!(s.pending_blobs().len(), 1, "ожидание пережило ошибку");
+    assert_eq!(s.pulled_rev().unwrap(), 3, "курсор пошёл дальше");
+  }
+
+  #[test]
+  fn http_blob_is_fetched_with_range_header() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let value = serde_json::Value::String("A".repeat(20_000));
+    let raw = serde_json::to_vec(&value).unwrap();
+    let sha = format!("{:x}", Sha256::digest(&raw));
+    assert!(raw.len() as u64 > BLOB_PART && raw.len() as u64 <= 2 * BLOB_PART);
+    let ranges = std::sync::Arc::new(AtomicUsize::new(0));
+    let (n, sha2, raw2) = (ranges.clone(), sha.clone(), raw.clone());
+    let total = raw.len();
+    let a = Mutex::new(Store::memory().unwrap());
+    block(async {
+      let base = serve(move |head| {
+        let first = head.lines().next().unwrap_or("");
+        if first.contains("/sync/pull") {
+          let body = serde_json::json!({ "rev": 7, "changes": [{ "type": "setting", "key": "profile.avatar", "value": { "$blob": sha2, "bytes": total }, "rev": 7 }], "more": false });
+          return Some((200, body.to_string()));
+        }
+        let range = head.lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("range: bytes=").map(str::to_owned))?;
+        let (from, to) = range.split_once('-')?;
+        let (from, to): (usize, usize) = (from.trim().parse().ok()?, to.trim().parse().ok()?);
+        n.fetch_add(1, Ordering::SeqCst);
+        // ASCII: срез по байтам безопасно отдавать строкой
+        Some((206, String::from_utf8_lossy(&raw2[from..=to.min(raw2.len() - 1)]).into_owned()))
+      })
+      .await;
+      let client = reqwest::Client::new();
+      let t = http(&client, base);
+      sync_once(&a, &t).await.unwrap();
+      assert_eq!(fetch_blobs(&a, &t).await, 1);
+    });
+    assert_eq!(ranges.load(Ordering::SeqCst), 2, "два куска Range");
+    let s = a.lock().unwrap();
+    assert_eq!(s.setting("profile.avatar").unwrap(), Some(value));
+    assert!(s.pending_blobs().is_empty());
+  }
+
+  #[test]
+  fn blob_two_ranges_assemble_and_apply() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    struct Parts(Vec<u8>, String, AtomicUsize);
+    impl Transport for Parts {
+      async fn push(&self, _: &[Op]) -> Result<PushReply> {
+        Ok(PushReply { applied: vec![] })
+      }
+      async fn pull(&self, _: i64) -> Result<PullReply> {
+        Ok(PullReply { rev: 7, changes: vec![stub("profile.avatar", &self.1, self.0.len(), 7)], more: false })
+      }
+      async fn plays(&self, _: &[PlayUpload]) -> Result<usize> {
+        Ok(0)
+      }
+      async fn blob_part(&self, _: &str, range: Option<(u64, u64)>) -> Result<Option<Vec<u8>>> {
+        self.2.fetch_add(1, Ordering::SeqCst);
+        let (a, b) = range.expect("крупное значение — только с Range");
+        Ok(Some(self.0[a as usize..=b as usize].to_vec()))
+      }
+    }
+    let value = serde_json::Value::String("data:image/png;base64,".to_owned() + &"A".repeat(20_000));
+    let raw = serde_json::to_vec(&value).unwrap();
+    let sha = format!("{:x}", Sha256::digest(&raw));
+    let t = Parts(raw, sha, AtomicUsize::new(0));
+    let a = Mutex::new(Store::memory().unwrap());
+    block(sync_once(&a, &t)).unwrap();
+    assert_eq!(block(fetch_blobs(&a, &t)), 1);
+    assert_eq!(t.2.load(Ordering::SeqCst), 2, "20 КБ = два куска по 12 КБ");
+    let s = a.lock().unwrap();
+    assert_eq!(s.setting("profile.avatar").unwrap(), Some(value));
+    assert!(s.pending_blobs().is_empty());
+  }
+
+  #[test]
+  fn blob_404_drops_the_wait() {
+    struct Gone;
+    impl Transport for Gone {
+      async fn push(&self, _: &[Op]) -> Result<PushReply> {
+        Ok(PushReply { applied: vec![] })
+      }
+      async fn pull(&self, _: i64) -> Result<PullReply> {
+        Ok(PullReply { rev: 2, changes: vec![stub("profile.banner", "cc", 15_000, 2)], more: false })
+      }
+      async fn plays(&self, _: &[PlayUpload]) -> Result<usize> {
+        Ok(0)
+      }
+    }
+    let a = Mutex::new(Store::memory().unwrap());
+    block(sync_once(&a, &Gone)).unwrap();
+    block(fetch_blobs(&a, &Gone));
+    assert!(a.lock().unwrap().pending_blobs().is_empty());
+  }
+
+  #[test]
+  fn push_is_split_into_bodies_up_to_16_kb() {
+    let op = |i: usize, size: usize| Op {
+      op_id: format!("d:{i}"),
+      kind: "setting".into(),
+      key: format!("k{i}"),
+      value: Some(serde_json::json!("x".repeat(size))),
+      client_ts: 1,
+      rev: i as i64,
+    };
+    let ops: Vec<Op> = (0..40).map(|i| op(i, 1000)).collect();
+    let chunks = split_body(&ops, PUSH_BODY_MAX, PUSH_BODY_BASE);
+    assert!(chunks.len() > 1);
+    assert_eq!(chunks.iter().map(|c| c.len()).sum::<usize>(), 40, "ничего не потеряно");
+    for c in &chunks {
+      let body = serde_json::to_vec(&serde_json::json!({ "ops": c })).unwrap();
+      assert!(body.len() <= PUSH_BODY_MAX, "{}", body.len());
+    }
+    // одна операция больше лимита уходит одна; пустое — без пачек
+    let big = vec![op(1, 1000), op(2, 30_000), op(3, 1000)];
+    assert_eq!(split_body(&big, PUSH_BODY_MAX, PUSH_BODY_BASE).iter().map(|c| c.len()).collect::<Vec<_>>(), vec![1, 1, 1]);
+    assert!(split_body::<Op>(&[], PUSH_BODY_MAX, PUSH_BODY_BASE).is_empty());
+  }
+
+  #[test]
+  fn big_push_goes_in_small_bodies_and_cursor_follows() {
+    struct Sizes(Mutex<Vec<usize>>);
+    impl Transport for Sizes {
+      async fn push(&self, ops: &[Op]) -> Result<PushReply> {
+        self.0.lock().unwrap().push(serde_json::to_vec(&serde_json::json!({ "ops": ops }))?.len());
+        Ok(PushReply { applied: ops.iter().map(|o| o.op_id.clone()).collect() })
+      }
+      async fn pull(&self, _: i64) -> Result<PullReply> {
+        Ok(PullReply { rev: 0, changes: vec![], more: false })
+      }
+      async fn plays(&self, _: &[PlayUpload]) -> Result<usize> {
+        Ok(0)
+      }
+    }
+    let a = Mutex::new(Store::memory().unwrap());
+    {
+      let s = a.lock().unwrap();
+      for i in 0..300 {
+        s.set_like(&format!("sc:{i}"), true).unwrap();
+      }
+    }
+    let t = Sizes(Mutex::new(vec![]));
+    let r = block(sync_once(&a, &t)).unwrap();
+    assert_eq!(r.pushed, 300);
+    let sizes = t.0.lock().unwrap();
+    assert!(sizes.len() > 1 && sizes.iter().all(|s| *s <= PUSH_BODY_MAX), "{sizes:?}");
+    assert!(!a.lock().unwrap().has_unpushed().unwrap(), "курсор дошёл до конца");
+  }
+
+  /// Транспорт, отдающий крупное значение кусками; первые `fails` запросов со второго куска рвутся.
+  struct Flaky {
+    raw: Vec<u8>,
+    sha: String,
+    fails: std::sync::atomic::AtomicUsize,
+    calls: Mutex<Vec<Option<(u64, u64)>>>,
+    corrupt: bool,
+  }
+  impl Transport for Flaky {
+    async fn push(&self, _: &[Op]) -> Result<PushReply> {
+      Ok(PushReply { applied: vec![] })
+    }
+    async fn pull(&self, _: i64) -> Result<PullReply> {
+      Ok(PullReply { rev: 9, changes: vec![stub("profile.banner", &self.sha, self.raw.len(), 9)], more: false })
+    }
+    async fn plays(&self, _: &[PlayUpload]) -> Result<usize> {
+      Ok(0)
+    }
+    async fn blob_part(&self, _: &str, range: Option<(u64, u64)>) -> Result<Option<Vec<u8>>> {
+      use std::sync::atomic::Ordering;
+      self.calls.lock().unwrap().push(range);
+      let (a, b) = range.unwrap_or((0, self.raw.len() as u64 - 1));
+      if a > 0 && self.fails.load(Ordering::SeqCst) > 0 {
+        self.fails.fetch_sub(1, Ordering::SeqCst);
+        bail!("обрыв");
+      }
+      let mut part = self.raw[a as usize..=b as usize].to_vec();
+      if self.corrupt {
+        part.fill(b'B');
+      }
+      Ok(Some(part))
+    }
+  }
+
+  fn flaky(len: usize, fails: usize, corrupt: bool) -> (Flaky, serde_json::Value) {
+    let value = serde_json::Value::String("A".repeat(len));
+    let raw = serde_json::to_vec(&value).unwrap();
+    let sha = format!("{:x}", Sha256::digest(&raw));
+    // sha у каждого теста свой: докачка хранит состояние в статиках по sha
+    let sha = format!("{sha}{len:08}{fails}{corrupt}");
+    let f = Flaky { raw, sha, fails: fails.into(), calls: Mutex::new(vec![]), corrupt };
+    (f, value)
+  }
+
+  #[test]
+  fn blob_chunk_is_retried_then_succeeds() {
+    // sha в ожидании должен быть настоящим — подменим его в тесте через свой sha от содержимого
+    let (mut t, value) = flaky(20_000, 2, false);
+    t.sha = format!("{:x}", Sha256::digest(&t.raw));
+    let a = Mutex::new(Store::memory().unwrap());
+    block(sync_once(&a, &t)).unwrap();
+    assert_eq!(block(fetch_blobs(&a, &t)), 1);
+    assert_eq!(t.calls.lock().unwrap().len(), 4, "первый кусок + второй с двумя повторами");
+    assert_eq!(a.lock().unwrap().setting("profile.banner").unwrap(), Some(value));
+  }
+
+  #[test]
+  fn blob_download_resumes_from_the_break() {
+    let (mut t, value) = flaky(20_001, 3, false);
+    t.sha = format!("{:x}", Sha256::digest(&t.raw));
+    let a = Mutex::new(Store::memory().unwrap());
+    block(sync_once(&a, &t)).unwrap();
+    assert_eq!(block(fetch_blobs(&a, &t)), 0, "три обрыва подряд — ждём следующего круга");
+    assert_eq!(a.lock().unwrap().pending_blobs().len(), 1);
+    assert_eq!(block(fetch_blobs(&a, &t)), 1);
+    let calls = t.calls.lock().unwrap();
+    assert_eq!(calls.iter().filter(|c| c.map(|r| r.0) == Some(0)).count(), 1, "первый кусок не качается заново: {calls:?}");
+    drop(calls);
+    assert_eq!(a.lock().unwrap().setting("profile.banner").unwrap(), Some(value));
+  }
+
+  #[test]
+  fn blob_with_wrong_sum_is_dropped_after_three_tries() {
+    let (mut t, _) = flaky(100, 0, true);
+    t.sha = format!("{:x}", Sha256::digest(&t.raw)); // sha настоящий, а отдаём испорченное
+    let a = Mutex::new(Store::memory().unwrap());
+    block(sync_once(&a, &t)).unwrap();
+    for _ in 0..2 {
+      block(fetch_blobs(&a, &t));
+      assert_eq!(a.lock().unwrap().pending_blobs().len(), 1);
+    }
+    block(fetch_blobs(&a, &t));
+    assert!(a.lock().unwrap().pending_blobs().is_empty(), "после трёх неудач ожидание снято");
+    assert_eq!(a.lock().unwrap().setting("profile.banner").unwrap(), None);
+  }
+
+  #[test]
+  fn plays_go_in_bodies_up_to_16_kb() {
+    use crate::store::Play;
+    struct Sizes(Mutex<Vec<usize>>);
+    impl Transport for Sizes {
+      async fn push(&self, _: &[Op]) -> Result<PushReply> {
+        Ok(PushReply { applied: vec![] })
+      }
+      async fn pull(&self, _: i64) -> Result<PullReply> {
+        Ok(PullReply { rev: 0, changes: vec![], more: false })
+      }
+      async fn plays(&self, plays: &[PlayUpload]) -> Result<usize> {
+        self.0.lock().unwrap().push(serde_json::to_vec(&serde_json::json!({ "plays": plays }))?.len());
+        Ok(plays.len())
+      }
+    }
+    let a = Mutex::new(Store::memory().unwrap());
+    for i in 0..400 {
+      let p = Play { ref_: format!("sc:{i}"), artist: "A".into(), context: Some("ctx".into()), played_at: now_ms() + i, listened_ms: 90_000 };
+      a.lock().unwrap().add_play(&p).unwrap();
+    }
+    let t = Sizes(Mutex::new(vec![]));
+    let r = block(sync_once(&a, &t)).unwrap();
+    assert_eq!(r.plays, 400);
+    let sizes = t.0.lock().unwrap();
+    assert!(sizes.len() > 1 && sizes.iter().all(|s| *s <= PUSH_BODY_MAX), "{sizes:?}");
+    drop(sizes);
+    assert_eq!(block(sync_once(&a, &t)).unwrap().plays, 0, "курсор дошёл до конца");
   }
 
   #[test]

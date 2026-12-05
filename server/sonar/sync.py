@@ -8,6 +8,7 @@
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import sqlite3
 from dataclasses import dataclass, field
@@ -138,23 +139,84 @@ def _new_like(o: Op, before, now: int) -> bool:
     return isinstance(at, (int, float)) and not isinstance(at, bool) and abs(now - at) <= LIKE_FRESH_MS
 
 
-def pull(con: sqlite3.Connection, user_id: str, since: int, budget: int = PULL_BUDGET) -> Pull:
+BLOB_MIN = 12 * 1024   # картинка профиля крупнее — с `blobs=1` уходит заглушкой, сама — через `/sync/blob/<sha>`
+_IMAGE_SETTING_KEYS = frozenset(profile_look.IMAGE_KEYS.values())
+
+
+def blob_sha(value_json: str) -> str:
+    return hashlib.sha256(value_json.encode("utf-8")).hexdigest()
+
+
+def _is_blob(r, blobs: bool) -> bool:
+    return (blobs and r["type"] == "setting" and r["key"] in _IMAGE_SETTING_KEYS and r["value_json"] is not None
+            and len(r["value_json"].encode("utf-8")) > BLOB_MIN)
+
+
+def _change(r, blobs: bool) -> tuple[dict, int]:
+    """Строка → (изменение для ответа, размер для бюджета страницы). Крупная картинка при `blobs` — заглушка."""
+    if _is_blob(r, blobs):
+        raw = r["value_json"]
+        value = {"$blob": blob_sha(raw), "bytes": len(raw.encode("utf-8"))}
+        size = len(json.dumps(value))
+    else:
+        value = None if r["value_json"] is None else json.loads(r["value_json"])
+        size = len(r["value_json"] or "null")
+    return {"type": r["type"], "key": r["key"], "value": value, "rev": r["rev"]}, size + CHANGE_OVERHEAD
+
+
+def find_blob(con: sqlite3.Connection, user_id: str, sha: str) -> str | None:
+    """`value_json` картинки профиля пользователя с таким sha256 (их максимум три — считаем на лету)."""
+    marks = ",".join("?" for _ in _IMAGE_SETTING_KEYS)
+    for r in con.execute(f"SELECT key, rev, value_json FROM sync_rows WHERE user_id = ? AND type = 'setting'"
+                         f" AND key IN ({marks}) AND value_json IS NOT NULL", (user_id, *_IMAGE_SETTING_KEYS)):
+        # sha по (пользователь, ключ, rev): картинка до 0,9 МБ качается кусками, не считать хэш на каждый кусок
+        mark = (user_id, r["key"], r["rev"])
+        known = _SHA_CACHE.get(mark)
+        if known is None:
+            known = blob_sha(r["value_json"])
+            if len(_SHA_CACHE) >= 256:
+                _SHA_CACHE.clear()
+            _SHA_CACHE[mark] = known
+        if known == sha:
+            return r["value_json"]
+    return None
+
+
+_SHA_CACHE: dict[tuple[str, str, int], str] = {}
+
+
+def pull(con: sqlite3.Connection, user_id: str, since: int, budget: int = PULL_BUDGET, blobs: bool = False) -> Pull:
     """Изменения после since по возрастанию rev, пока влезают в budget (хотя бы одно). `more` — просить ещё."""
     out = Pull(rev=since)
     used = 0
     for r in con.execute("SELECT type, key, value_json, rev FROM sync_rows WHERE user_id = ? AND rev > ? ORDER BY rev",
                          (user_id, since)):
-        size = len(r["value_json"] or "null") + CHANGE_OVERHEAD
+        change, size = _change(r, blobs)
         if out.changes and used + size > budget:
             out.more = True
             break
         used += size
-        out.changes.append({"type": r["type"], "key": r["key"],
-                            "value": None if r["value_json"] is None else json.loads(r["value_json"]), "rev": r["rev"]})
+        out.changes.append(change)
         out.rev = r["rev"]
     if not out.more:
         out.rev = max(out.rev, current_rev(con))
     return out
+
+
+def snapshot_page(con: sqlite3.Connection, user_id: str, after: int, budget: int, blobs: bool = False) -> dict:
+    """Страница снимка: живые строки с rev > after по возрастанию, пока влезают в budget (хотя бы одна).
+    `next` — rev последней строки (следующий `after`), `more` — есть ли ещё, `rev` — текущий счётчик сервера."""
+    changes, used, more, nxt = [], 0, False, after
+    for r in con.execute("SELECT type, key, value_json, rev FROM sync_rows WHERE user_id = ? AND rev > ?"
+                         " AND value_json IS NOT NULL ORDER BY rev", (user_id, after)):
+        change, size = _change(r, blobs)
+        if changes and used + size > budget:
+            more = True
+            break
+        used += size
+        changes.append(change)
+        nxt = r["rev"]
+    return {"rev": current_rev(con), "changes": changes, "next": nxt, "more": more}
 
 
 def snapshot(con: sqlite3.Connection, user_id: str) -> dict:
