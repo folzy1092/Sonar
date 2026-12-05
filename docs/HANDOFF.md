@@ -77,7 +77,12 @@
     комната), `components/RecapCardBody.svelte:39-54`; iPhone `Features/Social/MessagesScreens.swift:199-202`,
     `Features/Community/GroupChatScreen.swift:177` (плейлист и комната не рисуются), `Features/Friends/FriendsScreens.swift:166`
     и `SuggestionCard.swift` (карточка предложения), `Features/Home/HomeServerViews.swift:50` («Продолжить с …»).
-    CI iOS для `cb6fa2a4` на момент остановки шёл — проверить `gh run list --workflow ios.yml`.
+    CI iOS для `cb6fa2a4` на момент остановки шёл — проверить `gh run list --workflow ios.yml` (изоляция `openList` починена в `6f28c446`).
+    Ревью Э5в §1 (учесть до коммита): сервер отдаёт `top_artists.ref = None` — исполнители не открываются (подставить ref из
+    карточек или поиск по имени); `likes()` считает `count` с карточками без названия — «и ещё N» не исчезает; плейлист — сервер
+    до 200 треков (не 1000) и своя подпись вместо «В ссылке первые…»; гонка `loadMore` при смене профиля (ПК); iPhone — у
+    исполнителя брать `cover_url`, если нет `avatar_url`; пустой плейлист друга — пустое состояние, а не ошибка; в тест —
+    блокировка, `private, no-store`, чужой совместный, `limit` ≤ 50.
   - Стоп по лимиту: все четыре пункта закоммичены. CI iOS `fc6f0686` (там же Swift из `f8f6205f`, его прогон отменён) на
     момент остановки шёл — проверить `gh run list`, красный — чинить первым.
 
