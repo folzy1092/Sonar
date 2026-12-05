@@ -161,7 +161,10 @@ struct ThreadScreen: View {
                         .padding(.horizontal, Sp.s3).padding(.vertical, 8)
                         .background(mine ? Theme.accent : Theme.raised, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                 }
-                ForEach(Array(m.attachments.enumerated()), id: \.offset) { _, a in card(a) }
+                ForEach(Array(m.attachments.enumerated()), id: \.offset) { _, a in
+                    AttachmentCard(attachment: a, context: t("Из сообщений"),
+                                   onDelete: DMCore.canDelete(m, me: store.me) ? { Task { await store.delete(m) } } : nil)
+                }
             }
         }
         .frame(maxWidth: .infinity, alignment: mine ? .trailing : .leading)
@@ -169,37 +172,6 @@ struct ThreadScreen: View {
             if DMCore.canDelete(m, me: store.me) {
                 Button(t("Удалить"), role: .destructive) { Task { await store.delete(m) } }
             }
-        }
-    }
-
-    @ViewBuilder
-    private func card(_ a: DMAttachment) -> some View {
-        switch a {
-        case let .track(ref, title, artist, cover):
-            Button {
-                let track = Track(ref: ref, title: title, artist: artist, artists: [], album: nil, durationMs: 0,
-                                  coverURL: cover, url: nil, explicit: false, available: true)
-                engine.play([track], at: 0, context: t("Из сообщений"))
-            } label: {
-                HStack(spacing: Sp.s3) {
-                    CoverImage(url: cover, cornerRadius: 8).frame(width: 44, height: 44)
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(title).sonarFont(.small, weight: .semibold).lineLimit(1)
-                        Text(artist).sonarFont(.meta).foregroundStyle(Theme.textSecondary).lineLimit(1)
-                    }
-                    SonarIcon(.play, size: 16)
-                }
-                .padding(Sp.s2)
-                .frame(maxWidth: 260, alignment: .leading)
-                .background(Theme.raised, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-            }
-            .buttonStyle(PressableStyle(scale: 0.97))
-            .foregroundStyle(Theme.text)
-            .accessibilityLabel(t("Играть «{title}»", ["title": title]))
-        case let .playlist(_, title, count, _):
-            Text("\(title) · \(count)").sonarFont(.small).foregroundStyle(Theme.textSecondary)
-        case let .room(_, _, title):
-            Text(t("Приглашение в комнату: {title}", ["title": title])).sonarFont(.small).foregroundStyle(Theme.textSecondary)
         }
     }
 }

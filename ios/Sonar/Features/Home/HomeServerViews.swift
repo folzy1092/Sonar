@@ -55,12 +55,22 @@ struct HomeServerSection: View {
             sub += " · " + t("{n} {word} в очереди", ["n": "\(queueLen)", "word": tn(queueLen, "трек", "трека", "треков")])
         }
         return HStack(spacing: Sp.s3) {
-            CoverImage(url: e.state.track?.coverURL, cornerRadius: Sp.s2).frame(width: Ctl.l, height: Ctl.l)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(t("Продолжить с {device}", ["device": name])).sonarFont(.small, weight: .semibold)
-                Text(sub).sonarFont(.meta).foregroundStyle(Theme.textSecondary).lineLimit(1)
+            // обложка и подпись — тоже «Продолжить» (NOT_AI №28: выглядит нажимаемым — нажимается)
+            Button { Task { await continueFrom(e, device: name) } } label: {
+                HStack(spacing: Sp.s3) {
+                    CoverImage(url: e.state.track?.coverURL, cornerRadius: Sp.s2).frame(width: Ctl.l, height: Ctl.l)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(t("Продолжить с {device}", ["device": name])).sonarFont(.small, weight: .semibold)
+                        Text(sub).sonarFont(.meta).foregroundStyle(Theme.textSecondary).lineLimit(1)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .contentShape(Rectangle())
             }
-            Spacer(minLength: 0)
+            .buttonStyle(PressableStyle(scale: 0.98))
+            .foregroundStyle(Theme.text)
+            .disabled(resuming)
+            .accessibilityLabel(t("Продолжить с {device}", ["device": name]))
             Button { Task { await continueFrom(e, device: name) } } label: {
                 Text(t("Продолжить")).sonarFont(.small, weight: .semibold)
                     .padding(.horizontal, Sp.s3).frame(height: Ctl.s)
