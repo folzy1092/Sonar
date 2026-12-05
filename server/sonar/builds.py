@@ -562,7 +562,55 @@ def promote(con: sqlite3.Connection, data_dir: Path, build_id: int, admin: str) 
     return out
 
 
+# «Что нового» беты (FIXES Э5б §3.9): заголовки коммитов без `fix:` / `feat(scope):`, без служебных, не больше пяти.
+NOTES_ITEMS = 5
+# только известные типы: «Spotify: ссылки в поиске» — не тип коммита
+_COMMIT_TYPE = re.compile(
+    r"^(feat|fix|perf|revert|docs|test|tests|chore|ci|build|style|refactor)(?:\([^)]*\))?!?:\s*", re.I)
+_SERVICE_TYPES = {"docs", "test", "tests", "chore", "ci", "build", "style", "refactor"}
+
+
+def _service(text: str, kind: str | None) -> bool:
+    """Служебная строка: тип без пользы для человека, `[skip ci]`, слияние, правки по ревью."""
+    low = text.lower()
+    return (kind or "") in _SERVICE_TYPES or "[skip ci]" in low or low.startswith("merge ") or "правки ревью" in low
+
+
+def beta_lines(body: str) -> list[str]:
+    """Строки «- …» тела релиза CI → человеческий список: без типа коммита, без служебных, без повторов, ≤ 5.
+    Остальное тело (как ставить через ESign и т. п.) — не для приложения: инструкция живёт на сайте."""
+    out: list[str] = []
+    for raw in body.splitlines():
+        line = raw.strip()
+        if not line.startswith("- "):
+            continue
+        text = line[2:].strip()
+        match = _COMMIT_TYPE.match(text)
+        kind = match.group(1).lower() if match else None
+        if _service(text, kind):
+            continue
+        text = text[match.end():].strip() if match else text
+        if not text:
+            continue
+        # заглавная — только у обычного слова: «iPhone …» не превращать в «IPhone …»
+        if text[0].islower() and not (len(text) > 1 and text[1].isupper()):
+            text = text[0].upper() + text[1:]
+        if text not in out:
+            out.append(text)
+        if len(out) == NOTES_ITEMS:
+            break
+    return out
+
+
 def ci_notes(release: dict) -> dict[str, str]:
-    """Описание сборки, объявленной CI: текст релиза GitHub (он и русский, и английский — правится в админке)."""
-    body = (release.get("body") or "").strip()[:NOTES_MAX] or (release.get("name") or release.get("tag_name") or "Sonar")
+    """Описание сборки, объявленной CI. Тело из заголовков коммитов (есть строки `- fix: …`) — чистится `beta_lines`;
+    описание крупной версии из `changelog.json` (строки без типа коммита) — как есть; пусто — название релиза.
+    Русский и английский одинаковые — правятся в админке."""
+    raw = (release.get("body") or "").strip()
+    commits = any(_COMMIT_TYPE.match(line.strip()[2:].strip()) for line in raw.splitlines() if line.strip().startswith("- "))
+    if commits:
+        body = "\n".join(f"- {x}" for x in beta_lines(raw[:NOTES_MAX * 4]))[:NOTES_MAX]
+    else:
+        body = raw[:NOTES_MAX]
+    body = body or (release.get("name") or release.get("tag_name") or "Sonar")
     return {"ru": body, "en": body}

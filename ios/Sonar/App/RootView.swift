@@ -6,6 +6,8 @@ import UIKit
 /// перетекают в одну строку (SPEC §4.5, TZ §4.13, `IMG_6768 → 6769`). Сверху — плашка-подсказка,
 /// над панелью — «Доступно обновление»; лист трека — один на всё приложение.
 struct RootView: View {
+    /// Открыта клавиатура — нижняя панель спрятана.
+    @State private var keyboardUp = false
     @Environment(ChromeState.self) private var chrome
     @Environment(UpdateChecker.self) private var checker
     @Environment(PlaybackEngine.self) private var engine
@@ -61,6 +63,15 @@ struct RootView: View {
                     .accessibilityHidden(chrome.tab != tab)
             }
 
+            // под панелью — затемнение к низу: строки списка не торчат между мини-плеером и краем (FIXES Э5б §3.2);
+            // под всплывашками, а не поверх них
+            BottomFade(height: chromeHeight + bottomInset + BottomFade.reach)
+                .opacity(barGone ? 0 : 1)
+                .animation(BottomChrome.morph, value: chromeHeight)
+                .animation(Motion.spring, value: barGone)
+                .ignoresSafeArea(edges: .bottom)
+                .allowsHitTesting(false)
+
             if let release = checker.popup {
                 UpdatePopup(release: release) {
                     // открыл подробности — значит, увидел: для этой сборки больше не всплываем, бейдж остаётся
@@ -68,7 +79,7 @@ struct RootView: View {
                     showUpdate = true
                 }
                 .padding(.horizontal, Theme.gutter)
-                .padding(.bottom, BottomChrome.visibleHeight(hasMini: engine.current != nil || RemoteControl.shared.isActive, collapsed: chrome.collapsed, nested: router.depth(chrome.tab) > 0) + 10)
+                .padding(.bottom, chromeHeight + 10)
                 .transition(.move(edge: .bottom).combined(with: .opacity).combined(with: .scale(scale: 0.96, anchor: .bottom)))
             }
 
@@ -77,28 +88,48 @@ struct RootView: View {
                 OfflinePill(offline: offline)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, Theme.gutter)
-                    .padding(.bottom, BottomChrome.visibleHeight(hasMini: engine.current != nil || RemoteControl.shared.isActive, collapsed: chrome.collapsed, nested: router.depth(chrome.tab) > 0) + 10)
-                    .offset(y: chrome.barHidden ? 190 : 0)
-                    .opacity(chrome.barHidden ? 0 : 1)
+                    .padding(.bottom, chromeHeight + 10)
+                    .offset(y: barGone ? 190 : 0)
+                    .opacity(barGone ? 0 : 1)
                     .transition(.opacity.combined(with: .scale(scale: 0.9, anchor: .bottomLeading)))
             }
 
             // друг предложил трек — карточка над нижней панелью, по одной (PACK_2 §13, `SuggestionCard`)
-            if !offline.isOn, checker.popup == nil, let item = InboxStore.shared.waiting.first {
+            if !offline.isOn, checker.popup == nil, !keyboardUp, let item = InboxStore.shared.waiting.first {
                 SuggestionCard(item: item, more: InboxStore.shared.waiting.count - 1)
                     .id(item.id)
                     .padding(.horizontal, Theme.gutter)
-                    .padding(.bottom, BottomChrome.visibleHeight(hasMini: engine.current != nil || RemoteControl.shared.isActive, collapsed: chrome.collapsed, nested: router.depth(chrome.tab) > 0) + 10)
+                    .padding(.bottom, chromeHeight + 10)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
 
+            // с клавиатурой панель прячется целиком, мини-плеер тоже (FIXES Э5б §3.1); клавиатура ушла — вернулась
             BottomChrome(bottomInset: bottomInset) { router.playerOpen = true }
                 .padding(.bottom, BottomChrome.edgePadding)
-                .offset(y: chrome.barHidden ? 190 : 0)
-                .opacity(chrome.barHidden ? 0 : 1)
-                .allowsHitTesting(!chrome.barHidden)
-                .animation(Motion.spring, value: chrome.barHidden)
+                .offset(y: barGone ? 190 : 0)
+                .opacity(barGone ? 0 : 1)
+                .allowsHitTesting(!barGone)
+                .animation(Motion.spring, value: barGone)
+                .ignoresSafeArea(.keyboard)
         }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
+            keyboardUp = true
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
+            keyboardUp = false
+        }
+    }
+
+    /// Панели нет: экран сам её прячет или открыта клавиатура.
+    private var barGone: Bool { chrome.barHidden || keyboardUp }
+
+    /// Сколько нижняя панель занимает сейчас — по тому же правилу сворачивания, что и сама панель.
+    private var chromeHeight: CGFloat {
+        let hasMini = engine.current != nil || RemoteControl.shared.isActive
+        let nested = router.depth(chrome.tab) > 0
+        let collapsed = BottomChrome.isCollapsed(chrome.collapsed, hasMini: hasMini, nested: nested,
+                                                 allowed: settings.bool(LookKey.tabsCollapse))
+        return BottomChrome.visibleHeight(hasMini: hasMini, collapsed: collapsed, nested: nested)
     }
 
     /// Баннеры сверху, вход SoundCloud, отступ снизу, тема и анимации.
@@ -360,6 +391,12 @@ struct BottomChrome: View {
     static let rootListInset: CGFloat = barHeight + gap + miniHeight + 30
     static let nestedListInset: CGFloat = miniHeight + 36
 
+    /// Свёрнута ли панель: прокрутка просит (`ChromeState.collapsed`), есть мини-плеер, сворачивание не выключено в
+    /// настройках и экран — корень вкладки. Одно правило для панели и для всего, что встаёт над ней.
+    static func isCollapsed(_ requested: Bool, hasMini: Bool, nested: Bool, allowed: Bool) -> Bool {
+        requested && hasMini && allowed && !nested
+    }
+
     static func visibleHeight(hasMini: Bool, collapsed: Bool, nested: Bool = false) -> CGFloat {
         if nested { return hasMini ? miniHeight : 0 }
         if !hasMini { return barHeight }
@@ -370,7 +407,8 @@ struct BottomChrome: View {
         let style = TabBarStyle(rawValue: settings.string(LookKey.tabStyle)) ?? .floating
         let hasMini = engine.current != nil || RemoteControl.shared.isActive
         let nested = router.depth(chrome.tab) > 0
-        let collapsed = chrome.collapsed && hasMini && settings.bool(LookKey.tabsCollapse) && !nested
+        let collapsed = Self.isCollapsed(chrome.collapsed, hasMini: hasMini, nested: nested,
+                                         allowed: settings.bool(LookKey.tabsCollapse))
         let tint: Color? = settings.bool(LookKey.tabsAdapt) ? Theme.tint : nil
         GeometryReader { geo in
             let w = geo.size.width
@@ -405,7 +443,7 @@ struct BottomChrome: View {
                 // вкладки и круги; на вложенном экране уходят вниз, остаётся мини-плеер
                 Group {
                 // панель вкладок ⇄ круг текущей вкладки
-                BarSurface(top: top, bottom: bottom, tint: tint, edge: style.fullWidth && !collapsed)
+                BarSurface(top: top, bottom: bottom, tint: tint, edge: style.fullWidth && !collapsed, solid: collapsed)
                     .frame(width: collapsed ? Self.circle : barW, height: collapsed ? Self.circle : barH + extra)
                     .position(x: collapsed ? leftX : w / 2, y: collapsed ? rowCenterY : barCenterY + extra / 2)
 
@@ -420,7 +458,7 @@ struct BottomChrome: View {
                     .allowsHitTesting(false)
 
                 // круг поиска: вырастает из лупы панели
-                BarSurface(top: r, bottom: r, tint: tint)
+                BarSurface(top: r, bottom: r, tint: tint, solid: true)
                     .frame(width: Self.circle, height: Self.circle)
                     .scaleEffect(searchCircle ? 1 : 0.5)
                     .opacity(searchCircle ? 1 : 0)
@@ -486,6 +524,20 @@ struct BottomChrome: View {
     }
 }
 
+/// Затемнение под нижней панелью: от прозрачного к цвету фона, на высоту панели и чуть выше.
+private struct BottomFade: View {
+    let height: CGFloat
+    /// Сколько затемнение заходит выше панели.
+    static let reach: CGFloat = 28
+
+    var body: some View {
+        LinearGradient(colors: [Theme.background.opacity(0), Theme.background.opacity(0.92)],
+                       startPoint: .top, endPoint: .bottom)
+            .frame(height: height)
+            .frame(maxHeight: .infinity, alignment: .bottom)
+    }
+}
+
 /// Значок вкладки: выбранная — заливка цветом текста, остальные — контур приглушённо. В панелях во всю
 /// ширину — с подписью снизу.
 private struct TabIcon: View {
@@ -517,11 +569,19 @@ private struct BarSurface: View {
     var tint: Color?
     /// Панель у края экрана: тень вверх, а не вниз.
     var edge = false
+    /// Круг свёрнутой панели: сплошная подложка, без стекла — размытая обложка под лупой была кашей (FIXES Э5б §3.5).
+    var solid = false
 
     var body: some View {
         let shape = UnevenRoundedRectangle(topLeadingRadius: top, bottomLeadingRadius: bottom,
                                            bottomTrailingRadius: bottom, topTrailingRadius: top, style: .continuous)
-        GlassFill(shape: shape, tint: tint)
+        Group {
+            if solid {
+                shape.fill(Theme.background).overlay(shape.fill(Theme.plate))
+            } else {
+                GlassFill(shape: shape, tint: tint)
+            }
+        }
             .overlay(shape.stroke(Theme.line, lineWidth: 1))
             .shadow(color: .black.opacity(Theme.isLight ? 0.1 : 0.28), radius: edge ? 10 : 14, y: edge ? -2 : 6)
     }

@@ -107,6 +107,8 @@ extension I18n {
         // ошибки Core/Account
         ("Сервер Sonar недоступен", "The Sonar server is unavailable", "Сервер Sonar недоступний"),
         ("Нет связи с сервером Sonar", "Can’t reach the Sonar server", "Немає зв’язку із сервером Sonar"),
+        ("Нет связи — ключ создаётся, когда сервер ответит", "No connection — the key is created once the server responds",
+         "Немає зв’язку — ключ створиться, коли сервер відповість"),
         ("Сервер Sonar сейчас недоступен", "The Sonar server is unavailable right now", "Сервер Sonar зараз недоступний"),
         ("Сервер ответил непонятно", "The server sent an unexpected reply", "Сервер відповів незрозуміло"),
         ("Сессия закончилась — войди заново", "Your session has ended — sign in again", "Сесія закінчилася — увійди знову"),

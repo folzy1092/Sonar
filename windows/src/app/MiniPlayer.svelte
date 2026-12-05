@@ -132,7 +132,7 @@
       <div class="fill" transition:fade={{ duration: 200 }}></div>
     {/if}
     {#if progress.includes('line')}
-      <div class="fill line" transition:fade={{ duration: 200 }}></div>
+      <div class="line-track" transition:fade={{ duration: 200 }}><div class="fill line"></div></div>
     {/if}
   </div>
 
@@ -346,10 +346,20 @@
       opacity: 0;
     }
   }
-  /* прогресс «Линия» — тонкая полоска внизу */
+  /* прогресс «Линия» — полоска внутри капсулы: от краёв не ближе скругления, над нижней рамкой, концы скруглены,
+     под ней тихая дорожка (FIXES Э5б §3.3, то же правило, что на iPhone) */
+  .line-track {
+    position: absolute;
+    left: max(16px, calc(var(--player-h) / 2 * var(--cap-k, 1)));
+    right: max(16px, calc(var(--player-h) / 2 * var(--cap-k, 1)));
+    bottom: 5px;
+    height: 2.5px;
+    border-radius: 999px;
+    overflow: hidden;
+    background: var(--hover);
+    pointer-events: none;
+  }
   .fill.line {
-    top: auto;
-    height: 2px;
     background: var(--accent);
   }
   /* на фоне-обложке прогресс должен читаться на любой картинке */
@@ -357,10 +367,14 @@
     background: rgba(255, 255, 255, 0.16);
     box-shadow: inset -1px 0 0 rgba(255, 255, 255, 0.35);
   }
-  .mini.bg-cover .fill.line {
+  .mini.bg-cover .line-track {
     height: 3px;
-    background: #fff;
+    background: rgba(255, 255, 255, 0.2);
     box-shadow: 0 0 8px rgba(0, 0, 0, 0.6);
+  }
+  .mini.bg-cover .fill.line {
+    background: #fff;
+    box-shadow: none;
   }
   .ring {
     position: absolute;

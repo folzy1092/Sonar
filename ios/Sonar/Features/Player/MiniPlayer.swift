@@ -5,6 +5,10 @@ import SwiftUI
 /// свайп вбок — действие из Профиль → Жесты → Мини-плеер (по умолчанию следующий / предыдущий). За 10 с до
 /// конца вместо исполнителя — «Дальше · …» (`queue.preview`). Форма и размер задаёт `BottomChrome`.
 struct MiniPlayer: View {
+    /// Полоска прогресса «Линия внизу»: толщина и отступ от нижнего края капсулы.
+    static let lineHeight: CGFloat = 2.5
+    static let lineBottom: CGFloat = 5
+
     var compact = false
     let open: @MainActor () -> Void
     @Environment(PlaybackEngine.self) private var engine
@@ -97,17 +101,22 @@ struct MiniPlayer: View {
                 }
             }
             .overlay(alignment: .bottom) {
-                // «Линия внизу»: тонкая полоска по низу капсулы
+                // «Линия внизу»: полоска внутри капсулы — от краёв не ближе радиуса скругления, чтобы не лежала на
+                // нижней рамке (FIXES Э5б §3.3); концы скруглены, под ней — тихая дорожка
                 if indicators.contains(.line) {
+                    let radius = style.corners.radius(height: compact ? BottomChrome.circle : BottomChrome.miniHeight)
                     GeometryReader { proxy in
-                        Capsule()
-                            .fill(Theme.accent)
-                            .frame(width: proxy.size.width * progress, height: 2)
-                            .animation(.linear(duration: 0.25), value: progress)
+                        ZStack(alignment: .leading) {
+                            Capsule().fill(Theme.text.opacity(0.12))
+                            Capsule()
+                                .fill(Theme.accent)
+                                .frame(width: max(Self.lineHeight, proxy.size.width * progress))
+                                .animation(.linear(duration: 0.25), value: progress)
+                        }
                     }
-                    .frame(height: 2)
-                    .padding(.horizontal, compact ? 16 : 20)
-                    .padding(.bottom, 2)
+                    .frame(height: Self.lineHeight)
+                    .padding(.horizontal, max(radius, Sp.s4))
+                    .padding(.bottom, Self.lineBottom)
                     .transition(.opacity)
                 }
             }
