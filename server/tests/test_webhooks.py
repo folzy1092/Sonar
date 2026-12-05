@@ -258,6 +258,57 @@ def test_secret_shown_once(api):
     assert made["secret"] not in stored
 
 
+DISCORD = "https://discord.com/api/webhooks/123456789/SeCrEtToKeN-abcdefghijklmnop"
+
+
+def test_url_encrypted_in_db_and_masked_in_api(api):
+    c, h, _ = api
+    made = c.post("/api/webhooks", json={"url": DISCORD, "events": ["track.liked"]}, headers=h).json()
+    row = c.app.state.con.execute("SELECT url, url_enc FROM webhooks").fetchone()
+    assert row["url"] == "" and "SeCrEtToKeN" not in row["url_enc"] and "discord.com" not in row["url_enc"]
+    assert c.app.state.webhooks.fernet.decrypt(row["url_enc"].encode()).decode() == DISCORD
+    listed = c.get("/api/webhooks", headers=h).json()["items"][0]
+    for hook in (made, listed):   # ни создание, ни список полного адреса не отдают
+        assert hook["url"] == "https://discord.com/.../mnop" and hook["discord"] is True
+        assert "SeCrEtToKeN" not in json.dumps(hook)
+
+
+def test_mask_url():
+    assert webhooks.mask_url("https://hooks.example/a") == "https://hooks.example/..."   # короткий путь — без хвоста
+    assert webhooks.mask_url("https://ha.example:8123/api/webhook/abcdefgh") == "https://ha.example:8123/.../efgh"
+    assert webhooks.mask_url("https://x.example/hook?key=ZZZZ1234") == "https://x.example/.../1234"
+
+
+def test_old_plain_url_encrypted_on_start(con):
+    uid = _user(con)
+    con.execute("INSERT INTO webhooks (id, user_id, url, secret_enc, events, enabled, fails, created_at)"
+                " VALUES ('0123456789abcdef', ?, ?, 'x', 'track.liked', 1, 0, 0)", (uid, DISCORD))
+    fernet = Fernet(Fernet.generate_key())
+    hooks = webhooks.Webhooks(con, fernet)
+    row = con.execute("SELECT url, url_enc FROM webhooks").fetchone()
+    assert row["url"] == "" and "SeCrEtToKeN" not in row["url_enc"]
+    assert fernet.decrypt(row["url_enc"].encode()).decode() == DISCORD
+    assert hooks.get(uid, "0123456789abcdef")["url"] == "https://discord.com/.../mnop"
+    assert hooks.encrypt_old_urls() == 0   # повторный запуск ничего не меняет
+    assert webhooks.Webhooks(con, fernet).get(uid, "0123456789abcdef")["discord"] is True
+    assert con.execute("SELECT url_enc FROM webhooks").fetchone()["url_enc"] == row["url_enc"]
+
+
+def test_send_uses_full_url(con, monkeypatch):
+    uid = _user(con)
+    hooks = webhooks.Webhooks(con, Fernet(Fernet.generate_key()))
+    hook, _ = hooks.create(uid, DISCORD, ["track.liked"])
+    got = []
+
+    async def ok(url, raw, hdrs, **kw):
+        got.append((url, json.loads(raw)))
+        return webhooks.Result(200, None)
+
+    monkeypatch.setattr(webhooks, "send", ok)
+    assert asyncio.run(hooks.test(uid, hook["id"])).ok
+    assert got[0][0] == DISCORD and "content" in got[0][1]   # полный адрес, и тело — в формате Discord
+
+
 def test_max_three(api):
     c, h, _ = api
     for i in range(3):
