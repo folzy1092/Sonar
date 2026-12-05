@@ -174,6 +174,10 @@ final class SyncEngine {
             save()
             throw error
         }
+        // страницы могли сдвинуть соседние строки (порядок Любимых через added_at) — scan принял бы это за свои
+        // правки и удаление ниже их пропустило бы; «Получить» забывает своё, поэтому снова отмечаем всё отправленным
+        scan()
+        journal.markPushed(journal.rev)
         // чего на сервере нет — удаляем у себя (только когда страницы пришли все)
         let missing = journal.rows
             .filter { !present.contains($0.key) && !$0.value.value.isNull }
