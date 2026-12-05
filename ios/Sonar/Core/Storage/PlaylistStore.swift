@@ -62,6 +62,12 @@ struct FollowedArtist: Codable, Hashable, Sendable {
     }
 }
 
+/// Трек на своём месте в списке: «Найти дубли» убирает копию по месту, а не все копии ref, и возвращает её обратно.
+struct PlaylistSpot: Sendable, Hashable {
+    let index: Int
+    let track: Track
+}
+
 /// Правила плейлистов без хранения — их гоняют тесты.
 enum PlaylistMath {
     static let maxName = 100
@@ -95,6 +101,29 @@ enum PlaylistMath {
             seen.insert(ref)
             return track
         }
+    }
+
+    /// Убрать треки по местам: чужие копии того же ref остаются. Место, где теперь лежит другой трек (список
+    /// успел поменяться), пропускается. Возвращает новый список и реально убранное — по возрастанию места.
+    nonisolated static func removing(_ spots: [PlaylistSpot], from list: [Track]) -> (list: [Track], removed: [PlaylistSpot]) {
+        var seen = Set<Int>()
+        let valid = spots
+            .filter { list.indices.contains($0.index) && list[$0.index].ref == $0.track.ref && seen.insert($0.index).inserted }
+            .sorted { $0.index < $1.index }
+        guard !valid.isEmpty else { return (list, []) }
+        let gone = Set(valid.map(\.index))
+        let kept = list.enumerated().filter { !gone.contains($0.offset) }.map(\.element)
+        return (kept, valid)
+    }
+
+    /// Вернуть убранное на прежние места (по возрастанию места — порядок списка восстанавливается точно); если
+    /// список короче, чем был, трек встаёт в конец.
+    nonisolated static func restoring(_ spots: [PlaylistSpot], into list: [Track]) -> [Track] {
+        var out = list
+        for spot in spots.sorted(by: { $0.index < $1.index }) {
+            out.insert(spot.track, at: min(spot.index, out.count))
+        }
+        return out
     }
 
     /// «Новый плейлист», «Новый плейлист 2», … — первое свободное название.
@@ -204,6 +233,26 @@ final class PlaylistStore {
     func remove(_ refs: Set<String>, from id: String) {
         guard !refs.isEmpty, let current = playlist(id), current.tracks.contains(where: { refs.contains($0.ref) }) else { return }
         edit(id) { playlist in playlist.tracks.removeAll { track in refs.contains(track.ref) } }
+    }
+
+    /// Убрать треки по местам (`PlaylistMath.removing`): остальные копии того же ref остаются. Возвращает убранное —
+    /// с ним `restore` вернёт треки на те же места.
+    @discardableResult
+    func removeAt(_ spots: [PlaylistSpot], from id: String) -> [PlaylistSpot] {
+        guard let current = playlist(id) else { return [] }
+        let result = PlaylistMath.removing(spots, from: current.tracks)
+        guard !result.removed.isEmpty else { return [] }
+        edit(id) { $0.tracks = result.list }
+        return result.removed
+    }
+
+    /// «Отменить» после `removeAt`: треки встают на прежние места. Возвращает, сколько вернулось.
+    @discardableResult
+    func restore(_ spots: [PlaylistSpot], to id: String) -> Int {
+        guard !spots.isEmpty, let current = playlist(id) else { return 0 }
+        let list = PlaylistMath.restoring(spots, into: current.tracks)
+        edit(id) { $0.tracks = list }
+        return spots.count
     }
 
     /// Новый порядок (режим выбора): чего нет в order — убрано.
