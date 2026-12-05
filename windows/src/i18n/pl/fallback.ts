@@ -1,5 +1,6 @@
 // Польский словарь (fallback): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  'Играет из {to}: {from} не отдал поток': 'Gra z {to}: {from} nie oddał strumienia',
   'Играет из {to} — в {from} недоступен': 'Gra z {to} – w {from} niedostępny',
   'Играет из {to} — в {from} только отрывок': 'Gra z {to} – w {from} tylko fragment',
   'Играет из {to} — в {from} нужна подписка': 'Gra z {to} – {from} wymaga subskrypcji',

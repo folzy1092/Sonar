@@ -1,5 +1,6 @@
 // Немецкий словарь (fallback): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  'Играет из {to}: {from} не отдал поток': 'Läuft über {to}: {from} hat keinen Stream geliefert',
   'Играет из {to} — в {from} недоступен': 'Läuft über {to} – bei {from} nicht verfügbar',
   'Играет из {to} — в {from} только отрывок': 'Läuft über {to} – bei {from} nur ein Ausschnitt',
   'Играет из {to} — в {from} нужна подписка': 'Läuft über {to} – {from} braucht ein Abo',

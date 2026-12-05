@@ -63,6 +63,9 @@ describe('всплывашка резервного сервиса', () => {
     expect(fallbackToast({ ref: 'sc:1', service: 'sc', from: 'ym', reason: 'preview' })).toBe(
       'Играет из SoundCloud — в Яндекс Музыке только отрывок',
     )
+    expect(fallbackToast({ ref: 'ym:1', service: 'ym', from: 'sc', reason: 'failed' })).toBe(
+      'Играет из Яндекс Музыка: SoundCloud не отдал поток',
+    )
     expect(fallbackToast({ ref: 'ym:1', service: 'ym', from: 'sp', reason: 'premium' })).toBe(
       'Играет из Яндекс Музыка — в Spotify нужна подписка',
     )
@@ -70,8 +73,11 @@ describe('всплывашка резервного сервиса', () => {
 
   it('по-английски — перевод из словаря', () => {
     lang = 'en'
-    expect(fallbackToast({ ref: 'yt:1', service: 'yt', from: 'ym', reason: 'failed' })).toBe(
+    expect(fallbackToast({ ref: 'yt:1', service: 'yt', from: 'ym', reason: 'unavailable' })).toBe(
       'Playing from YouTube Music — unavailable on Yandex Music',
+    )
+    expect(fallbackToast({ ref: 'ym:1', service: 'ym', from: 'sc', reason: 'failed' })).toBe(
+      "Playing from Yandex Music: SoundCloud didn't return the stream",
     )
     lang = 'ru'
   })

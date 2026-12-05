@@ -65,6 +65,22 @@ pub fn preview_of(e: &anyhow::Error) -> Option<Source> {
   e.downcast_ref::<Unplayable>().and_then(|u| u.preview.clone())
 }
 
+/// Можно ли уходить в резерв (FIXES Э5в §3): недоступность, отрывок, подписка — сразу; сбой потока — только
+/// со второй неудачной попытки и не из-за сети (таймаут, нет связи — это «повторить», а не другой сервис).
+/// Те же правила — iPhone `FallbackGate` (`Core/Providers/Fallback.swift`).
+pub fn may_fall_back(reason: Reason, attempts: u32, network: bool) -> bool {
+  match reason {
+    Reason::Failed => attempts >= 2 && !network,
+    _ => true,
+  }
+}
+
+/// Ошибка сети: таймаут или нет соединения.
+pub fn is_network(e: &anyhow::Error) -> bool {
+  e.chain().any(|c| c.downcast_ref::<reqwest::Error>().is_some_and(|r| r.is_timeout() || r.is_connect()))
+    || format!("{e:#}").contains("timed out")
+}
+
 #[cfg(test)]
 mod tests {
   use super::*;
@@ -86,5 +102,19 @@ mod tests {
     let e = anyhow::Error::new(Unplayable::preview("только отрывок", src.clone()));
     assert_eq!(reason_of(&e), Reason::Preview);
     assert_eq!(preview_of(&e), Some(src));
+  }
+
+  #[test]
+  fn falls_back_only_when_track_is_really_gone() {
+    assert!(may_fall_back(Reason::Unavailable, 1, false), "unavailable — резерв сразу");
+    assert!(may_fall_back(Reason::Premium, 1, false));
+    assert!(may_fall_back(Reason::Preview, 1, false));
+    assert!(!may_fall_back(Reason::Failed, 1, false), "первый сбой — сначала свой поток ещё раз");
+    assert!(may_fall_back(Reason::Failed, 2, false), "второй сбой — резерв");
+    assert!(!may_fall_back(Reason::Failed, 2, true), "таймаут — без резерва");
+    assert!(is_network(&anyhow::anyhow!("operation timed out")));
+    assert!(!is_network(&anyhow::anyhow!("HTTP 401")));
+    let wrapped = anyhow::anyhow!("operation timed out").context("поток sc:1");
+    assert!(is_network(&wrapped), "таймаут под обёрткой — тоже сеть");
   }
 }
