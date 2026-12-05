@@ -90,9 +90,9 @@ struct ServiceCheckCard: View {
             let found = await ServiceChecker.run(connected: connected, search: { id in
                 if id == .sp {
                     _ = try await SpotifyCore.shared.search(ServiceChecker.query, limit: 1)
-                    return nil
+                    return []
                 }
-                guard let service = Service(id: id) else { return nil }
+                guard let service = Service(id: id) else { return [] }
                 let tracks = try await MusicCore.shared.search(ServiceChecker.query, in: service, limit: ServiceChecker.streamTries)
                 // шаг «поток» — только у сервисов, которые играют сами
                 return ServiceRegistry.info(id).caps.stream ? tracks.map(\.ref) : []
