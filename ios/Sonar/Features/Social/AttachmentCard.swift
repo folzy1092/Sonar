@@ -13,7 +13,6 @@ struct AttachmentCard: View {
 
     @Environment(PlaybackEngine.self) private var engine
     @Environment(Router.self) private var router
-    @Environment(ChromeState.self) private var chrome
 
     var body: some View {
         switch attachment {
@@ -31,9 +30,18 @@ struct AttachmentCard: View {
                 if let onDelete { Button(t("Удалить"), role: .destructive, action: onDelete) }
             }
         case let .playlist(_, title, count, cover):
-            tappable {
-                row(cover: cover, title: title, sub: "\(count) \(tn(count, "трек", "трека", "треков"))") {
-                    SonarIcon(.chevronRight, size: 16)
+            let label = row(cover: cover, title: title, sub: "\(count) \(tn(count, "трек", "трека", "треков"))") {
+                SonarIcon(.chevronRight, size: 16)
+            }
+            Group {
+                // Чат открыт обычной ссылкой (`NavigationLink(destination:)`), не путём Router — `router.push`
+                // сбросил бы стек, поэтому плейлист открываем такой же ссылкой изнутри карточки.
+                if case let .openShared(code) = AttachmentAction.of(attachment) {
+                    NavigationLink(destination: SharedListScreen(code: code)) { cardStyle(label) }
+                        .buttonStyle(PressableStyle(scale: 0.97))
+                        .foregroundStyle(Theme.text)
+                } else {
+                    tappable { label }
                 }
             }
             .accessibilityLabel(t("Открыть плейлист") + ": " + title)
@@ -47,14 +55,16 @@ struct AttachmentCard: View {
     }
 
     private func tappable<Label: View>(@ViewBuilder _ label: () -> Label) -> some View {
-        Button { run(AttachmentAction.of(attachment)) } label: {
-            label()
-                .padding(Sp.s2)
-                .frame(maxWidth: 260, alignment: .leading)
-                .background(Theme.raised, in: RoundedRectangle(cornerRadius: Sp.s3, style: .continuous))
-        }
-        .buttonStyle(PressableStyle(scale: 0.97))
-        .foregroundStyle(Theme.text)
+        Button { run(AttachmentAction.of(attachment)) } label: { cardStyle(label()) }
+            .buttonStyle(PressableStyle(scale: 0.97))
+            .foregroundStyle(Theme.text)
+    }
+
+    private func cardStyle<Label: View>(_ label: Label) -> some View {
+        label
+            .padding(Sp.s2)
+            .frame(maxWidth: 260, alignment: .leading)
+            .background(Theme.raised, in: RoundedRectangle(cornerRadius: Sp.s3, style: .continuous))
     }
 
     private func row<Trailing: View>(cover: String?, title: String, sub: String,
@@ -76,10 +86,8 @@ struct AttachmentCard: View {
             let track = Track(ref: ref, title: title, artist: artist, artists: [], album: nil, durationMs: 0,
                               coverURL: cover, url: nil, explicit: false, available: true)
             engine.play([track], at: 0, context: context)
-        case let .openShared(code):
-            router.push(.sharedList(code: code), on: chrome.tab, chrome: chrome)
-        case .none:
-            break
+        case .openShared, .none:
+            break // плейлист открывает `NavigationLink` в `body`
         }
     }
 }
