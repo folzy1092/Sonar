@@ -4,6 +4,13 @@
 
 extension I18n {
     static let appPL: [String: String] = [
+        // поиск по ссылке, ключ API без связи (FIXES Э5б §2, §3.6)
+        "Здесь нет треков": "Nie ma tu utworów",
+        "Трек · {artist}": "Utwór · {artist}",
+        "Альбом · {artist}": "Album · {artist}",
+        "Плейлист · {owner}": "Playlista · {owner}",
+        "Apple Music: перенос плейлиста по ссылке пока только на ПК": "Apple Music: import playlisty z linku na razie tylko na PC",
+        "Нет связи — ключ создаётся, когда сервер ответит": "Brak połączenia — klucz powstanie, gdy serwer odpowie",
         "Не удалось сохранить плейлист": "Nie udało się zapisać playlisty",
         "Плейлист сохранён в медиатеку": "Playlista zapisana w bibliotece",
         "и ещё {count}": "i {count} więcej",

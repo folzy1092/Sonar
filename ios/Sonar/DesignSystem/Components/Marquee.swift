@@ -36,17 +36,14 @@ struct MarqueeText: View {
                             label
                         }
                         .offset(x: -shift)
+                        .frame(width: boxWidth, alignment: .leading)
+                        .clipped()
+                        // левый край растворяется, только когда текст поехал: на паузе первая буква целиком
+                        .mask(EdgeFade(width: fadeWidth, leading: shift > 0))
                     }
-                    .frame(width: boxWidth, alignment: .leading)
-                    .clipped()
-                    .mask(
-                        LinearGradient(stops: [
-                            .init(color: .clear, location: 0),
-                            .init(color: .black, location: 0.06),
-                            .init(color: .black, location: 0.9),
-                            .init(color: .clear, location: 1),
-                        ], startPoint: .leading, endPoint: .trailing)
-                    )
+                } else if overflows {
+                    // «Меньше движения»: не едет, но и не режется жёстко
+                    label.frame(width: max(boxWidth, 1), alignment: .leading).clipped().mask(EdgeFade(width: fadeWidth, leading: false))
                 } else {
                     label.frame(width: max(boxWidth, 1), alignment: .leading).clipped()
                 }
@@ -63,11 +60,32 @@ struct MarqueeText: View {
             .onChange(of: text) { start = Date() }
     }
 
+    /// Затухание краёв — 12 pt, как на ПК (FIXES Э5б §3.4).
+    static let fade: CGFloat = 12
+    /// У очень узкой строки края не шире трети её ширины — маска не вылезает за рамку.
+    private var fadeWidth: CGFloat { min(Self.fade, boxWidth / 3) }
+
     private var label: some View {
         Text(text)
             .font(font)
             .foregroundStyle(color)
             .lineLimit(1)
             .fixedSize()
+    }
+}
+
+/// Маска с мягкими краями фиксированной ширины (а не долей — у узкой строки доля давала 7 pt).
+private struct EdgeFade: View {
+    let width: CGFloat
+    var leading = true
+
+    var body: some View {
+        HStack(spacing: 0) {
+            if leading {
+                LinearGradient(colors: [.clear, .black], startPoint: .leading, endPoint: .trailing).frame(width: width)
+            }
+            Color.black
+            LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing).frame(width: width)
+        }
     }
 }

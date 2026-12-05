@@ -15,9 +15,35 @@ struct ApiKeyView: View {
     @State private var confirmNew = false
     @State private var confirmDelete = false
     @State private var showSignIn = false
+    @State private var retrying = false
+    /// Последний запрос этого экрана остался без ответа сервера (`APIError.code == "network"`); ответил — снова `false`.
+    @State private var serverDown = false
+
+    /// Вошёл, а сервер не отвечает: кнопки неактивны, сверху одна строка и «Повторить» (FIXES Э5б §3.6). Пинг
+    /// `/health` бывает только при запуске и возврате в приложение — поэтому ещё и итог своего запроса, и офлайн-режим.
+    private var offline: Bool {
+        account.signedIn && (serverDown || !account.reachable || OfflineMode.shared.isOn)
+    }
 
     var body: some View {
         SystemScreen(title: t("Ключ API")) {
+            if offline {
+                HStack(spacing: Sp.s3) {
+                    Text(t("Нет связи — ключ создаётся, когда сервер ответит"))
+                        .sonarFont(.small)
+                        .foregroundStyle(Theme.textSecondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Button(retrying ? t("Проверяю…") : t("Повторить")) { retry() }
+                        .sonarFont(.small, weight: .semibold)
+                        .foregroundStyle(Theme.accent)
+                        .disabled(retrying)
+                }
+                .padding(.horizontal, Sp.s4)
+                .padding(.vertical, Sp.s3)
+                .background(Theme.plate, in: RoundedRectangle(cornerRadius: Sp.s4, style: .continuous))
+                .transition(.opacity)
+            }
+
             VStack(spacing: 14) {
                 ZStack {
                     Circle().fill(Theme.accent.opacity(0.12)).frame(width: 96, height: 96)
@@ -56,17 +82,17 @@ struct ApiKeyView: View {
                 .cascade(1)
 
                 SystemSection {
-                    SystemButtonRow(icon: .refresh, title: t("Перевыпустить ключ"), enabled: !busy) { confirmNew = true }
+                    SystemButtonRow(icon: .refresh, title: t("Перевыпустить ключ"), enabled: !busy && !offline) { confirmNew = true }
                     RowDivider()
-                    SystemButtonRow(icon: .trash, title: t("Удалить ключ"), tint: Theme.danger, enabled: !busy) { confirmDelete = true }
+                    SystemButtonRow(icon: .trash, title: t("Удалить ключ"), tint: Theme.danger, enabled: !busy && !offline) { confirmDelete = true }
                 }
                 .cascade(2)
             } else {
-                SystemSection(footer: loading ? nil : t("Ключа ещё нет — создай, и боты и сервисы смогут читать «Сейчас играет».")) {
-                    if loading {
+                SystemSection(footer: loading || offline ? nil : t("Ключа ещё нет — создай, и боты и сервисы смогут читать «Сейчас играет».")) {
+                    if loading, !offline {
                         HStack { Spacer(); ProgressView().tint(Theme.textSecondary); Spacer() }.padding(20)
                     } else {
-                        SystemButtonRow(icon: .key, title: t("Создать ключ"), enabled: !busy) { create() }
+                        SystemButtonRow(icon: .key, title: t("Создать ключ"), enabled: !busy && !offline) { create() }
                     }
                 }
                 .cascade(1)
@@ -78,11 +104,14 @@ struct ApiKeyView: View {
                         SystemRow(icon: .bolt, title: t("Вебхуки"), chevron: true)
                     }
                     .buttonStyle(PressableStyle(scale: 0.99))
+                    .disabled(offline)
+                    .opacity(offline ? 0.4 : 1)
                 }
                 .cascade(3)
             }
 
-            if let error { AccountError(text: error) }
+            // без связи ошибку запроса не показываем — о ней уже сказала строка сверху
+            if let error, !offline { AccountError(text: error) }
             if let notice {
                 Text(notice)
                     .sonarFont(.small)
@@ -92,6 +121,7 @@ struct ApiKeyView: View {
             }
         }
         .animation(Motion.spring, value: info)
+        .animation(Motion.spring, value: offline)
         .animation(Motion.spring, value: error)
         .animation(Motion.spring, value: notice)
         .task { await load() }
@@ -145,8 +175,23 @@ struct ApiKeyView: View {
         guard account.signedIn else { return }
         do {
             info = try await account.apiKey()
+            serverDown = false
         } catch {
+            serverDown = (error as? APIError)?.code == "network"
             self.error = t(error.localizedDescription)
+        }
+    }
+
+    /// «Повторить»: спросить сервер ещё раз; ответил — загрузить ключ.
+    private func retry() {
+        retrying = true
+        Task {
+            defer { retrying = false }
+            await account.checkServer()
+            guard account.reachable, !OfflineMode.shared.isOn else { return }
+            error = nil
+            loading = true
+            await load()
         }
     }
 
@@ -167,6 +212,7 @@ struct ApiKeyView: View {
                 notice = t("Ключ создан")
                 Haptics.tap()
             } catch {
+                serverDown = (error as? APIError)?.code == "network"
                 self.error = t(error.localizedDescription)
             }
         }
@@ -183,6 +229,7 @@ struct ApiKeyView: View {
                 revealed = false
                 notice = t("Ключ удалён")
             } catch {
+                serverDown = (error as? APIError)?.code == "network"
                 self.error = t(error.localizedDescription)
             }
         }

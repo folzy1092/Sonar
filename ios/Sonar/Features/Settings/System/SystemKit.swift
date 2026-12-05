@@ -16,9 +16,10 @@ struct SystemScreen<Content: View>: View {
         VStack(spacing: 0) {
             HStack(spacing: 12) {
                 CircleButton(icon: .back, label: t("навигация::Назад")) { dismiss() }
+                // заголовок — цветом текста, а не серым «неактивным» (FIXES Э5б §3.6), как на других вложенных экранах
                 Text(title)
                     .sonarFont(.sub, weight: .semibold)
-                    .foregroundStyle(Theme.textSecondary)
+                    .foregroundStyle(Theme.text)
                     .lineLimit(1)
                     .contentTransition(.opacity)
                     .frame(maxWidth: .infinity)

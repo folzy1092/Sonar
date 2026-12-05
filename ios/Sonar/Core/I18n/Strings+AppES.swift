@@ -4,6 +4,13 @@
 
 extension I18n {
     static let appES: [String: String] = [
+        // поиск по ссылке, ключ API без связи (FIXES Э5б §2, §3.6)
+        "Здесь нет треков": "Aquí no hay canciones",
+        "Трек · {artist}": "Canción · {artist}",
+        "Альбом · {artist}": "Álbum · {artist}",
+        "Плейлист · {owner}": "Playlist · {owner}",
+        "Apple Music: перенос плейлиста по ссылке пока только на ПК": "Apple Music: importar una playlist por enlace, de momento solo en el PC",
+        "Нет связи — ключ создаётся, когда сервер ответит": "Sin conexión — la clave se crea cuando el servidor responda",
         "Не удалось сохранить плейлист": "No se pudo guardar la lista",
         "Плейлист сохранён в медиатеку": "Lista guardada en tu biblioteca",
         "и ещё {count}": "y {count} más",
