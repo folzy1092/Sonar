@@ -6,6 +6,8 @@ struct OfflineGroupSheet: View {
     let group: OfflineGroup
     @Environment(PlaybackEngine.self) private var engine
     @Environment(\.dismiss) private var dismiss
+    /// Своё меню трека: общий `router.trackMenu` висит на корне и поверх этого листа не покажется.
+    @State private var trackMenu: TrackMenuItem?
 
     var body: some View {
         ScrollView {
@@ -27,7 +29,8 @@ struct OfflineGroupSheet: View {
                 }
                 VStack(spacing: 4) {
                     ForEach(Array(group.tracks.enumerated()), id: \.element.ref) { index, track in
-                        TrackRow(track: track, playing: engine.current?.ref == track.ref) {
+                        TrackRow(track: track, playing: engine.current?.ref == track.ref,
+                                 onMenu: { trackMenu = TrackMenuItem(track: track) }) {
                             engine.play(group.tracks, at: index, context: group.title, tapped: true)
                         }
                     }
@@ -39,5 +42,12 @@ struct OfflineGroupSheet: View {
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
         .presentationBackground(Theme.background)
+        .sheet(item: $trackMenu) { item in
+            TrackSheet(item: item)
+                .presentationDetents([.fraction(0.86), .large])
+                .presentationDragIndicator(.hidden)
+                .presentationCornerRadius(30)
+                .presentationBackground(Theme.background)
+        }
     }
 }

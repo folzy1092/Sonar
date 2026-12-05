@@ -115,6 +115,8 @@ struct TrackRow: View {
     var swipes = true
     /// Строка под исполнителем — почему трек здесь (подборки Главной); пусто — нет строки.
     var note: String = ""
+    /// Своё меню трека вместо общего `router.trackMenu` — для листов, поверх которых общий лист не покажется.
+    var onMenu: (@MainActor () -> Void)?
     let action: @MainActor () -> Void
     @Environment(PlaybackEngine.self) private var engine
     @Environment(Router.self) private var router
@@ -168,7 +170,7 @@ struct TrackRow: View {
     }
 
     private func open() {
-        router.showMenu(track, remove: remove)
+        if let onMenu { onMenu() } else { router.showMenu(track, remove: remove) }
     }
 
     static func time(_ ms: Int) -> String {
