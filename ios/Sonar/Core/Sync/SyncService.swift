@@ -231,7 +231,7 @@ final class SyncService {
                 ?? PlayLog.shared.tracks[ref]?.artist
         }
         let adapters: [SyncAdapter] = [
-            LikesSyncAdapter(library: library, now: now),
+            LikesSyncAdapter(library: library, playlists: .shared, now: now),
             DislikesSyncAdapter(library: library, artist: artist, now: now),
             TrackPrefsSyncAdapter(library: library, offsets: { lyrics.offsets },
                                   setOffset: { ref, ms in lyrics.setOffset(LyricsClock.offsetFromMs(ms), for: ref) }),

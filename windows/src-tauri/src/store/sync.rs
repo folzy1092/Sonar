@@ -81,6 +81,18 @@ pub struct Change {
   pub rev: i64,
 }
 
+/// Крупное значение, которое сервер отдал заглушкой `{"$blob", "bytes"}` и которое ещё надо докачать
+/// (`GET /sync/blob/<sha>`). Живёт в `sync_state` (`pending_blobs`), пока не докачано или не заменено.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PendingBlob {
+  #[serde(rename = "type")]
+  pub kind: String,
+  pub key: String,
+  pub sha: String,
+  pub bytes: u64,
+  pub rev: i64,
+}
+
 /// Что отправить: операции по возрастанию `rev` и до какого `rev` они всё покрывают.
 #[derive(Debug, Clone, Default)]
 pub struct PushPlan {
@@ -146,6 +158,38 @@ impl Store {
     self.set_state(crate::app_open::KEY, &serde_json::to_string(&list)?)
   }
 
+  /// Один раз: живые лайки альбомов и исполнителей, у которых есть карточка в `catalog`, получают новый `rev` —
+  /// раньше они уходили на сервер без карточки, теперь уйдут с ней. Вернёт, сколько поднято.
+  pub fn bump_like_cards(&self) -> Result<usize> {
+    if self.state("like_cards_bumped")?.is_some() {
+      return Ok(0);
+    }
+    let refs: Vec<String> = self
+      .db
+      .prepare(
+        "SELECT ref FROM likes WHERE user_id = ?1 AND deleted = 0 AND kind IN ('album', 'artist')
+           AND ref IN (SELECT ref FROM catalog) ORDER BY rowid",
+      )?
+      .query_map([LOCAL_USER], |r| r.get(0))?
+      .collect::<rusqlite::Result<_>>()?;
+    // каждой строке свой rev, как в `sync_target`: пачка отправки режется по границе rev
+    for r in &refs {
+      let rev = self.next_rev()?;
+      self.db.execute("UPDATE likes SET rev = ?3 WHERE user_id = ?1 AND ref = ?2", params![LOCAL_USER, r, rev])?;
+    }
+    self.set_state("like_cards_bumped", "1")?;
+    Ok(refs.len())
+  }
+
+  /// Ожидающие докачки крупные значения (битая запись — пустой список).
+  pub fn pending_blobs(&self) -> Vec<PendingBlob> {
+    self.state("pending_blobs").ok().flatten().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+  }
+
+  pub fn set_pending_blobs(&self, list: &[PendingBlob]) -> Result<()> {
+    self.set_state("pending_blobs", &serde_json::to_string(list)?)
+  }
+
   /// Id этого устройства (`d_…`), создаётся при первом запуске.
   pub fn device_id(&self) -> Result<String> {
     if let Some(id) = self.state("device_id")? {
@@ -183,7 +227,17 @@ impl Store {
       Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?, r.get::<_, bool>(3)?, r.get::<_, i64>(4)?))
     })? {
       let (r, kind, at, deleted, rev) = row?;
-      push("like", r, (!deleted).then(|| json!({ "kind": kind, "added_at": at })), at, rev);
+      let value = (!deleted).then(|| {
+        let mut v = json!({ "kind": kind, "added_at": at });
+        // карточка альбома / исполнителя едет вместе с лайком, иначе другое устройство покажет пустоту
+        if kind == "album" || kind == "artist" {
+          if let Some(card) = self.catalog_card(&r) {
+            v[kind.as_str()] = card;
+          }
+        }
+        v
+      });
+      push("like", r, value, at, rev);
     }
 
     let mut st = self.db.prepare(
@@ -328,8 +382,14 @@ impl Store {
     let mut upto = ops.last().map(|o| o.rev).unwrap_or(since);
     if ops.len() > limit {
       let cut = ops[limit].rev;
-      ops.retain(|o| o.rev < cut);
-      upto = cut - 1;
+      if ops[0].rev == cut {
+        // первая группа одного rev больше лимита — берём её целиком, иначе отправка встанет навсегда
+        ops.retain(|o| o.rev == cut);
+        upto = cut;
+      } else {
+        ops.retain(|o| o.rev < cut);
+        upto = cut - 1;
+      }
     }
     Ok(PushPlan { ops, upto })
   }
@@ -354,6 +414,7 @@ impl Store {
     tx.commit()?;
     self.set_state("pushed_rev", "0")?;
     self.set_state("pulled_rev", "0")?;
+    self.set_pending_blobs(&[])?; // докачка прежней стороны здесь не нужна
     self.set_state("sync_target", target)
   }
 
@@ -423,6 +484,12 @@ impl Store {
     let get_i = |k: &str| v.and_then(|v| v[k].as_i64()).unwrap_or_else(now_ms);
     match c.kind.as_str() {
       "like" => {
+        // карточку пишем всегда: она лайку не мешает
+        if let Some(kind) = super::like_kind(&c.key).filter(|k| *k != "track") {
+          if let Some(card) = v.and_then(|v| v.get(kind)).filter(|card| card["ref"].as_str() == Some(c.key.as_str())) {
+            self.put_catalog(&c.key, kind, card)?;
+          }
+        }
         if self.local_pending("SELECT rev FROM likes WHERE user_id = ?1 AND ref = ?2", &c.key)? {
           return Ok(false);
         }
@@ -627,6 +694,73 @@ mod unpushed_tests {
   }
 
   #[test]
+  fn old_album_like_with_card_is_resent_once() {
+    let s = Store::memory().unwrap();
+    s.put_catalog("scalb:1", "album", &serde_json::json!({ "ref": "scalb:1", "title": "А" })).unwrap();
+    s.set_like("scalb:1", true).unwrap();
+    s.set_like("sca:2", true).unwrap(); // карточки нет — не трогаем
+    let plan = s.pending_ops(500).unwrap();
+    s.mark_pushed(plan.upto).unwrap();
+    assert!(s.pending_ops(500).unwrap().ops.is_empty());
+    // «до правки»: флага ещё нет
+    s.db.execute("DELETE FROM sync_state WHERE key = 'like_cards_bumped'", []).unwrap();
+    assert_eq!(s.bump_like_cards().unwrap(), 1);
+    let ops = s.pending_ops(500).unwrap().ops;
+    assert_eq!(ops.len(), 1);
+    assert_eq!(ops[0].key, "scalb:1");
+    assert_eq!(ops[0].value.as_ref().unwrap()["album"]["title"], "А");
+    assert_eq!(s.bump_like_cards().unwrap(), 0, "второй раз ничего");
+  }
+
+  #[test]
+  fn switching_sync_target_clears_pending_blobs() {
+    let mut s = Store::memory().unwrap();
+    s.sync_target("server").unwrap();
+    s.set_pending_blobs(&[PendingBlob { kind: "setting".into(), key: "profile.avatar".into(), sha: "aa".into(), bytes: 1, rev: 1 }]).unwrap();
+    s.sync_target("hub").unwrap();
+    assert!(s.pending_blobs().is_empty());
+  }
+
+  #[test]
+  fn six_hundred_bumped_album_likes_go_out_and_cursor_reaches_the_end() {
+    let s = Store::memory().unwrap();
+    for i in 0..600 {
+      s.put_catalog(&format!("scalb:{i}"), "album", &serde_json::json!({ "ref": format!("scalb:{i}") })).unwrap();
+      s.set_like(&format!("scalb:{i}"), true).unwrap();
+    }
+    let plan = s.pending_ops(500).unwrap();
+    s.mark_pushed(plan.upto).unwrap();
+    s.db.execute("DELETE FROM sync_state WHERE key = 'like_cards_bumped'", []).unwrap();
+    assert_eq!(s.bump_like_cards().unwrap(), 600);
+    let revs: std::collections::HashSet<i64> = s.pending_ops(10_000).unwrap().ops.iter().map(|o| o.rev).collect();
+    assert_eq!(revs.len(), 600, "у каждой строки свой rev");
+    let mut sent = 0;
+    for _ in 0..5 {
+      let plan = s.pending_ops(500).unwrap();
+      if plan.ops.is_empty() {
+        break;
+      }
+      sent += plan.ops.len();
+      s.mark_pushed(plan.upto).unwrap();
+    }
+    assert_eq!(sent, 600);
+    assert!(!s.has_unpushed().unwrap());
+  }
+
+  #[test]
+  fn first_same_rev_group_bigger_than_limit_is_taken_whole() {
+    let s = Store::memory().unwrap();
+    for i in 0..600 {
+      s.set_like(&format!("sc:{i}"), true).unwrap();
+    }
+    s.db.execute("UPDATE likes SET rev = 99999", []).unwrap();
+    let plan = s.pending_ops(500).unwrap();
+    assert_eq!((plan.ops.len(), plan.upto), (600, 99999), "не пустой план и не вечный цикл");
+    s.mark_pushed(plan.upto).unwrap();
+    assert!(!s.has_unpushed().unwrap());
+  }
+
+  #[test]
   fn local_only_writes_are_not_unpushed() {
     let s = Store::memory().unwrap();
     s.set_setting("player.volume", &serde_json::json!(0.4)).unwrap();
@@ -649,6 +783,60 @@ mod unpushed_tests {
     };
     s.save_player_state(&st).unwrap();
     assert!(!s.has_unpushed().unwrap(), "состояние плеера синком не отправляется");
+  }
+}
+
+#[cfg(test)]
+mod like_card_tests {
+  use super::*;
+
+  const FIXTURE: &str = include_str!("../../../src/lib/like-sync.fixture.json");
+
+  fn changes(rows: &Value) -> Vec<Change> {
+    rows
+      .as_array()
+      .unwrap()
+      .iter()
+      .enumerate()
+      .map(|(i, r)| Change {
+        kind: r["type"].as_str().unwrap().into(),
+        key: r["key"].as_str().unwrap().into(),
+        value: (!r["value"].is_null()).then(|| r["value"].clone()),
+        rev: i as i64 + 1,
+      })
+      .collect()
+  }
+
+  #[test]
+  fn album_like_goes_out_with_card() {
+    let s = Store::memory().unwrap();
+    s.put_catalog("ymalb:9", "album", &json!({ "ref": "ymalb:9", "title": "Come Over" })).unwrap();
+    s.set_like("ymalb:9", true).unwrap();
+    s.set_like("yma:5", true).unwrap(); // карточки нет — уходит без поля
+    let plan = s.pending_ops(500).unwrap();
+    let album = plan.ops.iter().find(|o| o.key == "ymalb:9").unwrap();
+    assert_eq!(album.value.as_ref().unwrap()["album"]["title"], "Come Over");
+    let artist = plan.ops.iter().find(|o| o.key == "yma:5").unwrap();
+    assert!(artist.value.as_ref().unwrap().get("artist").is_none());
+  }
+
+  #[test]
+  fn fixture_rows_fill_library_and_removal_clears_it() {
+    let f: Value = serde_json::from_str(FIXTURE).unwrap();
+    let mut s = Store::memory().unwrap();
+    let rows = changes(&f["rows"]);
+    s.apply_changes(&rows).unwrap();
+    assert_eq!(s.liked_catalog("album").unwrap()[0]["title"], "Come Over");
+    let artists = s.liked_catalog("artist").unwrap();
+    assert!(artists.iter().any(|a| a["name"] == "Gentle Bones"));
+    // повтор той же строки не дублирует
+    s.apply_changes(&rows).unwrap();
+    assert_eq!(s.liked_catalog("album").unwrap().len(), 1);
+    assert_eq!(s.liked_catalog("artist").unwrap().len(), 1);
+    // снятие лайка
+    let removed = changes(&json!([f["removed"].clone()]));
+    s.apply_changes(&removed).unwrap();
+    assert!(s.liked_catalog("album").unwrap().is_empty());
   }
 }
 

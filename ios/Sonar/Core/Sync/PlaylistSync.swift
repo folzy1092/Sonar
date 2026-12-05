@@ -89,6 +89,8 @@ final class PlaylistSyncAdapter: SyncAdapter {
     let types: Set<String> = ["playlist", "playlist_item"]
     private let store: PlaylistStore
     private let now: () -> Int64
+    /// Файл плейлистов не разобрался — пустой список не правда, снимок не снимаем.
+    var canScan: Bool { !store.degraded }
     private var dirty: Set<String> = []
     /// Карточки треков в формате синка: снимок снимается на каждую правку, а кодировать 400 треков каждый раз дорого.
     private var cards: [Track: JSONValue] = [:]

@@ -1,0 +1,40 @@
+{
+  "about": "Строки синка `like` для альбома и исполнителя, как их шлёт ПК (store/sync.rs pending_ops). Тесты: ПК store/sync.rs, iPhone LikeSyncTests.swift. Менять в обоих местах.",
+  "rows": [
+    {
+      "type": "like",
+      "key": "ymalb:9",
+      "value": {
+        "kind": "album",
+        "added_at": 1764500000000,
+        "album": {
+          "ref": "ymalb:9",
+          "title": "Come Over",
+          "artist": "Gentle Bones",
+          "artists": [{ "ref": "yma:5", "name": "Gentle Bones" }],
+          "cover_url": "https://avatars.yandex.net/get-music-content/1/a/400x400",
+          "year": 2024,
+          "released": "2024-06-20",
+          "track_count": 8,
+          "url": "https://music.yandex.ru/album/9"
+        }
+      }
+    },
+    {
+      "type": "like",
+      "key": "yma:5",
+      "value": {
+        "kind": "artist",
+        "added_at": 1764400000000,
+        "artist": {
+          "ref": "yma:5",
+          "name": "Gentle Bones",
+          "avatar_url": "https://avatars.yandex.net/get-music-content/1/b/400x400",
+          "followers": null,
+          "url": "https://music.yandex.ru/artist/5"
+        }
+      }
+    }
+  ],
+  "removed": { "type": "like", "key": "ymalb:9", "value": null }
+}
