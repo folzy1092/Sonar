@@ -22,4 +22,16 @@ final class FallbackGateTests: XCTestCase {
         let via = FallbackVia(ref: "ym:1", service: .ym, from: .sc, reason: .failed)
         XCTAssertEqual(FallbackPlan.toast(via, lang: .ru), "Играет из Яндекс Музыка: SoundCloud не отдал поток")
     }
+
+    func testNewStartDropsRouteAfterFailure() {
+        XCTAssertFalse(FallbackGate.keepsRoute(.failed, retry: false), "новый запуск — сначала свой поток")
+        XCTAssertTrue(FallbackGate.keepsRoute(.failed, retry: true), "повтор плеера — замена остаётся")
+        XCTAssertTrue(FallbackGate.keepsRoute(.unavailable, retry: false))
+    }
+
+    func testReturnOnlyAfterStreamFailure() {
+        XCTAssertTrue(FallbackNotice.canReturn(FallbackVia(ref: "ym:1", service: .ym, from: .sc, reason: .failed)))
+        XCTAssertFalse(FallbackNotice.canReturn(FallbackVia(ref: "ym:1", service: .ym, from: .sc, reason: .unavailable)))
+        XCTAssertFalse(FallbackNotice.canReturn(nil))
+    }
 }

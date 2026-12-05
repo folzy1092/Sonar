@@ -112,7 +112,9 @@
           <i class="dot"></i>
           <b>{nameOf(c.service)}</b>
           {#if c.ok}
-            <span>{t('Работает · {sec} с', { sec: secText(c.ms) })}</span>
+            <span>{c.stream ? t('Работает, поток открывается · {sec} с', { sec: secText(c.ms) }) : t('Работает · {sec} с', { sec: secText(c.ms) })}</span>
+          {:else if c.stream === false}
+            <span class="err">{t('Поиск работает, поток не открылся: {error}', { error: c.error ?? '' })}</span>
           {:else}
             <span class="err">{c.error}</span>
             {#if c.cert}

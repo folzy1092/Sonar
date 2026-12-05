@@ -34,6 +34,11 @@
   - Э8 п. 3 ✅: бот понимает `start=report` (`start_action` / `start_report` в `bot/handlers.py`): привязанным — сразу
     «Баг / Идея», гостю — экран «Привяжи аккаунт» (`S.report_guest`). Возврата к обращению после входа нет. Тест
     `tests/test_bot_start.py` сверяет все `SonarMusicApp?start=` в сайте, ПК и iPhone с обработчиком.
+  - **Сессия 2026-12-05 (вечер, один агент):** CI iOS `fc6f0686` был красным из-за теста, `e2a73176` зелёный.
+    Э5в §3 п. 2 и 4 ✅: «Вернуть» в тосте резерва после сбоя (ПК `canReturn` + `returnOwn`, iPhone `FallbackNotice.canReturn`
+    + `PlaybackEngine.returnOwn`), замена после сбоя не пишется в кэш треков под ref трека (`routed_after_failure`), правило
+    `keeps_route` = iPhone `FallbackGate.keepsRoute`; шаг «поток» в «Проверке сервисов» (`check_verdict` = `ServiceChecker.verdict`,
+    до трёх треков, сбой — только `Failed`).
   - Стоп по лимиту: все четыре пункта закоммичены. CI iOS `fc6f0686` (там же Swift из `f8f6205f`, его прогон отменён) на
     момент остановки шёл — проверить `gh run list`, красный — чинить первым.
 

@@ -54,6 +54,8 @@ final class PlaybackEngine {
     @ObservationIgnored private(set) var fallbackNote: String?
     /// Трек, для которого всплывашку резерва уже показали, — второй раз на тот же трек молчим.
     @ObservationIgnored private var fallbackShown: String?
+    /// Трек, у тоста резерва которого есть «Вернуть» (замена после сбоя своего потока).
+    @ObservationIgnored private var returnRef: String?
     var repeatMode: RepeatMode = .off
     private(set) var shuffle = false
     /// Скорость 0.5–2× (тон не меняется — `.timeDomain`; связан со скоростью — `.varispeed`).
@@ -850,8 +852,24 @@ final class PlaybackEngine {
         let notice = FallbackNotice.next(via, ref: ref, shown: fallbackShown, lang: currentLang())
         fallbackShown = notice.shown
         guard let text = notice.text, !isRecapQueue else { return }
+        returnRef = FallbackNotice.canReturn(via) ? ref : nil
         fallbackNote = text
         message = text
+    }
+
+    /// У сообщения плеера есть кнопка «Вернуть»: это тост резерва после сбоя у играющего трека.
+    func offersReturn(_ text: String) -> Bool {
+        text == fallbackNote && returnRef != nil && returnRef == current?.ref
+    }
+
+    /// «Вернуть» в тосте резерва: тот же трек снова со своего сервиса, с того же места. Новый запуск (не `broken`,
+    /// не `fresh`) сам снимает замену после сбоя; свой поток снова не откроется — резерв по тем же правилам (как ПК).
+    func returnOwn() {
+        guard let track = current, track.ref == returnRef else { return }
+        returnRef = nil
+        fallbackShown = nil
+        pendingStart = (track.ref, position)
+        load(autoplay: isPlaying || isLoading)
     }
 
     private func failed(_ track: Track, _ error: Error) {

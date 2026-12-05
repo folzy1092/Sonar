@@ -143,6 +143,12 @@ impl Fallback {
     }
   }
 
+  /// Трек сейчас играет заменой после сбоя своего потока: такую замену не кладём в кэш треков под его ref —
+  /// иначе «Вернуть» и следующий запуск сыграют из кэша ту же замену (FIXES Э5в §3 п. 3).
+  pub fn routed_after_failure(&self, track_ref: &str) -> bool {
+    self.routed.lock().unwrap().get(track_ref).is_some_and(|v| v.reason == Reason::Failed)
+  }
+
   /// ref замены, если трек сейчас играет с другого сервиса.
   pub fn routed_ref(&self, track_ref: &str) -> Option<String> {
     self.routed.lock().unwrap().get(track_ref).map(|v| v.ref_.clone())
@@ -183,6 +189,13 @@ pub fn parse_order(v: Option<&serde_json::Value>) -> Vec<ServiceId> {
   out
 }
 
+/// Прежняя замена ещё играет при новом запросе потока: после сбоя своего потока — только пока это тот же запуск
+/// (`broken` — повтор плеера), новый запуск трека сначала пробует свой поток (FIXES Э5в §3 п. 3). Те же правила —
+/// iPhone `FallbackGate.keepsRoute`.
+pub fn keeps_route(reason: Reason, broken: bool) -> bool {
+  broken || reason != Reason::Failed
+}
+
 /// Где искать замену: по порядку, без исходного сервиса и уже не сработавших.
 pub fn candidates(order: &[ServiceId], from: ServiceId, skip: &[ServiceId]) -> Vec<ServiceId> {
   order.iter().copied().filter(|s| *s != from && !skip.contains(s)).collect()
@@ -219,7 +232,7 @@ impl Core {
     let routed = self.fallback.routed.lock().unwrap().remove(track_ref);
     // настройку выключили — замена больше не играет, трек снова со своего сервиса;
     // замена после сбоя живёт до конца трека: при новом запуске сначала свой поток
-    let routed = routed.filter(|v| broken || v.reason != Reason::Failed);
+    let routed = routed.filter(|v| keeps_route(v.reason, broken));
     if let Some(via) = routed.filter(|v| self.fallback.allows(v, self.sc_via_yandex.load(Ordering::Relaxed), pin)) {
       if broken {
         // сломалась замена, а не свой поток
@@ -439,6 +452,30 @@ impl Core {
       }
     }
     Ok(None)
+  }
+}
+
+#[cfg(test)]
+mod route_tests {
+  use super::*;
+
+  #[test]
+  fn new_start_drops_route_after_failure() {
+    assert!(!keeps_route(Reason::Failed, false), "новый запуск — сначала свой поток («Вернуть»)");
+    assert!(keeps_route(Reason::Failed, true), "повтор плеера внутри запуска — замена остаётся");
+    assert!(keeps_route(Reason::Unavailable, false), "трека нет на сервисе — замена держится");
+    assert!(keeps_route(Reason::Premium, false));
+  }
+
+  #[test]
+  fn route_after_failure_is_not_cached() {
+    let f = Fallback::default();
+    let via = |reason| Via { ref_: "ym:2".into(), service: ServiceId::Ym, from: ServiceId::Sc, reason };
+    f.routed.lock().unwrap().insert("sc:1".into(), via(Reason::Failed));
+    assert!(f.routed_after_failure("sc:1"));
+    f.routed.lock().unwrap().insert("sc:1".into(), via(Reason::Unavailable));
+    assert!(!f.routed_after_failure("sc:1"));
+    assert!(!f.routed_after_failure("sc:9"));
   }
 }
 

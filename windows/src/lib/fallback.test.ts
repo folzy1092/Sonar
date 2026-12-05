@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest'
 let lang = 'ru'
 vi.mock('./settings.svelte', () => ({ settings: { get: () => lang } }))
 
-const { FALLBACK_TOAST_MS, canBackUp, defaultFallbackOrder, fallbackNotice, fallbackOrder, fallbackToast, moveItem, qualityLabel } = await import('./fallback')
+const { FALLBACK_TOAST_MS, canBackUp, canReturn, defaultFallbackOrder, fallbackNotice, fallbackOrder, fallbackToast, moveItem, qualityLabel } = await import('./fallback')
 const { SERVICES, byId } = await import('./services')
 
 describe('порядок резервных сервисов', () => {
@@ -125,5 +125,14 @@ describe('всплывашка резерва — одна на трек', () =>
 
   it('держится 4 секунды', () => {
     expect(FALLBACK_TOAST_MS).toBe(4000)
+  })
+})
+
+describe('«Вернуть» в тосте резерва', () => {
+  it('только после сбоя своего потока', () => {
+    expect(canReturn({ ref: 'ym:1', service: 'ym', from: 'sc', reason: 'failed' })).toBe(true)
+    expect(canReturn({ ref: 'ym:1', service: 'ym', from: 'sc', reason: 'unavailable' })).toBe(false)
+    expect(canReturn({ ref: 'ym:1', service: 'ym', from: 'sc', reason: 'premium' })).toBe(false)
+    expect(canReturn(null)).toBe(false)
   })
 })

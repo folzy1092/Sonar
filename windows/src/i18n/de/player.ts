@@ -1,6 +1,7 @@
 // Немецкий словарь (player): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
   'трек|трека|треков': 'Titel|Titel',
+  'Текста нет': 'Kein Songtext',
   'Трек|Трека|Треков': 'Titel|Titel',
   'час|часа|часов': 'Stunde|Stunden',
   'минута|минуты|минут': 'Minute|Minuten',

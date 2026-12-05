@@ -282,4 +282,6 @@ export default {
   'Каждый подключённый сервис ищет одну строку — видно, жив ли ключ и отвечает ли сервис': 'Cada servicio conectado hace una búsqueda: se ve si la clave sigue viva y si el servicio responde',
   'Ни один сервис не подключён': 'Ningún servicio conectado',
   'Работает · {sec} с': 'Funciona · {sec} s',
+  'Работает, поток открывается · {sec} с': 'Funciona, el audio se abre · {sec} s',
+  'Поиск работает, поток не открылся: {error}': 'La búsqueda funciona, el audio no se abrió: {error}',
 } satisfies Record<string, string>

@@ -2,6 +2,7 @@
 export default {
   // Числа и даты (lib/format.ts, plural() → tn())
   'трек|трека|треков': 'track|tracks',
+  'Текста нет': 'No lyrics',
   'Трек|Трека|Треков': 'Track|Tracks',
   'час|часа|часов': 'hour|hours',
   'минута|минуты|минут': 'minute|minutes',

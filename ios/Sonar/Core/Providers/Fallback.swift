@@ -28,6 +28,12 @@ enum FallbackGate {
         reason == .failed ? attempts >= 2 && !network : true
     }
 
+    /// Прежняя замена ещё играет при новом запросе потока: после сбоя — только внутри того же запуска (`broken` /
+    /// `fresh` — повторы плеера), новый запуск сначала пробует свой поток. Как `keeps_route` на ПК.
+    static func keepsRoute(_ reason: FallbackReason, retry: Bool) -> Bool {
+        retry || reason != .failed
+    }
+
     /// Таймаут или нет связи — это «повторить», а не другой сервис.
     static func isNetwork(_ error: Error) -> Bool {
         guard let e = error as? URLError else { return false }
@@ -174,6 +180,12 @@ enum FallbackNotice {
         if ref == shown { return (nil, shown) }
         let text = FallbackPlan.toast(via, lang: lang)
         return (text, text == nil ? nil : ref)
+    }
+
+    /// У тоста резерва есть «Вернуть» — только после сбоя своего потока: сервис живой, можно попробовать ещё раз
+    /// (FIXES Э5в §3). Зеркало `canReturn` в `lib/fallback.ts`.
+    static func canReturn(_ via: FallbackVia?) -> Bool {
+        via?.reason == .failed
     }
 
     /// Сколько держать сообщение плеера: всплывашка резерва (`note` — её последний текст) — 4 с, остальное — 2.6 с.
