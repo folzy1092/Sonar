@@ -44,6 +44,17 @@ def guest(s: Settings | None = None) -> Screen:
     )
 
 
+def report_guest(s: Settings | None = None) -> Screen:
+    """`start=report` с сайта, а Telegram не привязан: обращение пишут из аккаунта (FIXES Э8 п. 3)."""
+    return Screen(
+        banner="main",
+        html=f"<b>Баг / Идея</b> {e('info')}\n"
+             + quote("Привяжи аккаунт, чтобы написать\nВойди или зарегистрируйся, потом открой «Баг / Идея» в меню")
+             + notice(s),
+        kb=[[Btn("Войти", "login", "login"), Btn("Регистрация", "register", "register")]],
+    )
+
+
 def login_ask() -> Screen:
     return Screen(banner="login", html=f"<b>Вход</b> {e('login')}\n" + quote("Введи свой <b>логин</b>:"),
                   kb=[[Btn("Быстрая ссылка", "quick_link", "quick")], [Btn("Отмена", "cancel", "cancel")]])
