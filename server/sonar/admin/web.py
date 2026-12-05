@@ -768,7 +768,10 @@ async def server_page(request: Request):
         return s
     upd = _state(request).updater
     checked = request.query_params.get("check") == "1"
+    from .. import diag
+    from ..api.status import HTTP   # локально: не плодим связей на уровне модуля
     return _page(request, "server.html", s, available=upd.available(), current=upd.current(),
+                 http_start=HTTP.last_start_ms, http_restarts=HTTP.restarts_24h(), rss=diag.rss_mb(),
                  st=await upd.check(force=True) if checked and upd.available() else None, checked=checked,
                  last=upd.last_result(), restarting=upd.restarting, nav="server")
 

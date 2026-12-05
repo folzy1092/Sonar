@@ -487,7 +487,8 @@ def test_serve_web_comes_back_after_api_restart(tmp_path):
         assert await get() == 200
         assert await upd.restart_api() is True
         assert upd.api is not first and upd.api.started and await get() == 200
-        upd.api.should_exit = True                       # обычная остановка — цикл заканчивается
+        upd.restarting = True                            # остановка процесса по /update — цикл заканчивается
+        upd.api.should_exit = True
         await asyncio.wait_for(task, 10)
     asyncio.run(run())
 
