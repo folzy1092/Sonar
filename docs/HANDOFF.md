@@ -61,6 +61,23 @@
     `CoverImage` — размер задаёт подложка, из памяти в том же кадре; подгрузка заранее `coverPrefetch` (15 строк вниз,
     очередь на 4 слота с вытеснением). Каскад убран со строк длинных списков, `Cascade` — ≤ 8 элементов, ≤ 150 мс; ПК
     `app.css` — то же. Не сделано: подгрузка вверх при прокрутке назад.
+  - **Стоп по лимиту 2026-12-05 (Э5б закрыт, Э5в начат, НЕ закоммичен — лежит в рабочем дереве):**
+    Э5в §1 (профиль друга, всё нажимается) — код готов, проверки ПК зелёные, сервер `-k pages_and_playlist` зелёный,
+    ревью ещё не учтено: сервер `public_profile.py` (`likes_page`, `playlist_tracks`), `api/public.py` (`/public/users/{u}/likes`,
+    `/playlists/{id}`), `tests/test_api_site.py`, `docs/API.md`; ПК `pages/profile/ProfileView.svelte`, `profile-clickable.test.ts`,
+    `lib/public-profile.ts` (`publicTrack`), `lib/friends.svelte.ts`, `pages/SharedListPage.svelte` (`@ник/id`), `i18n/*/pack2.ts`;
+    iPhone `Core/Account/Friends.swift`, `Features/Friends/FriendsScreens.swift`, `Strings+Windows*.swift` (gen-i18n).
+    iPhone `SharedListScreen` / `ShareLinkClient.openProfileList` уже в `cb6fa2a4`.
+    Э5в §2 (новинки пачкой) — ПК в процессе: `lib/release-groups.ts` + `.test.ts` + `.fixture.json` (зелёные),
+    `lib/new-releases.svelte.ts` переведён на записи, `app/ReleasesBell.svelte`, `i18n/*/app.ts`; **красные 2 теста**
+    `new-releases.test.ts` (строки 119, 136: `r.fresh = h.feed` → нужно `groupReleases(h.feed)`). Не сделано: синк памяти
+    (убрать `notify.releases_seen` / `_toasted` из `LOCAL_SETTINGS` в `store/sync.rs`; iPhone — адаптер строкой JSON в
+    `SettingsSyncAdapter`, как `wave.artist_prefs`), iPhone `ReleaseMath.group` + `ReleaseNotifier` + тест на общей фикстуре.
+    Э5в §1 п. 2 — найдено мёртвое (починить по экрану): ПК `pages/social/ChatView.svelte:227-242` (вложения трек / плейлист /
+    комната), `components/RecapCardBody.svelte:39-54`; iPhone `Features/Social/MessagesScreens.swift:199-202`,
+    `Features/Community/GroupChatScreen.swift:177` (плейлист и комната не рисуются), `Features/Friends/FriendsScreens.swift:166`
+    и `SuggestionCard.swift` (карточка предложения), `Features/Home/HomeServerViews.swift:50` («Продолжить с …»).
+    CI iOS для `cb6fa2a4` на момент остановки шёл — проверить `gh run list --workflow ios.yml`.
   - Стоп по лимиту: все четыре пункта закоммичены. CI iOS `fc6f0686` (там же Swift из `f8f6205f`, его прогон отменён) на
     момент остановки шёл — проверить `gh run list`, красный — чинить первым.
 
