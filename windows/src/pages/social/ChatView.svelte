@@ -9,6 +9,9 @@
   import { t } from '../../lib/i18n.svelte'
   import { player } from '../../player/player.svelte'
   import { toast } from '../../lib/toast.svelte'
+  import { router } from '../../app/router.svelte'
+  import { trackMenu } from '../../lib/menu.svelte'
+  import { attachmentAction } from '../../lib/attachment-action'
   import type { ListTrack, Track } from '../../lib/api'
   import {
     canDelete, canEdit, checkDraft, deleteMessage, editMessage, groupRuns, parseSonarLinks, replyPreview, seenByPeer, timeline,
@@ -177,6 +180,27 @@
     else toast.show(t('Трек не найден'))
   }
 
+  /** Клик по карточке-вложению: что делать — решает `attachmentAction`. */
+  function runAttachment(a: DMAttachment) {
+    const act = attachmentAction(a)
+    if (act.do === 'play-track') playTrack(act.ref)
+    else if (act.do === 'open-shared') router.go('shared', act.code)
+    else if (act.do === 'open-room') onopenroom()
+  }
+
+  function attKey(e: KeyboardEvent, a: DMAttachment) {
+    if (e.target !== e.currentTarget || (e.key !== 'Enter' && e.key !== ' ')) return
+    e.preventDefault()
+    runAttachment(a)
+  }
+
+  /** Правый клик по карточке трека — то же меню трека, что в строках. */
+  function openTrackMenu(e: MouseEvent, ref: string) {
+    e.preventDefault()
+    const tr = trackOf(ref)
+    if (tr) trackMenu.open({ track: tr }, e.clientX, e.clientY)
+  }
+
   function queueTrack(ref: string) {
     const tr = trackOf(ref)
     if (!tr) return toast.show(t('Трек не найден'))
@@ -222,21 +246,29 @@
               {:else}
                 {#if m.text}<p>{m.text}</p>{/if}
                 {#each m.attachments as a, i (i)}
+                  <!-- вся карточка нажимается (attachment-action.ts): трек играет, правый клик — меню трека, плейлист и комната открываются -->
                   {#if a.kind === 'track'}
-                    <div class="att">
+                    <div
+                      class="att link"
+                      role="button"
+                      tabindex="0"
+                      onclick={() => runAttachment(a)}
+                      onkeydown={(e) => attKey(e, a)}
+                      oncontextmenu={(e) => openTrackMenu(e, a.ref)}
+                    >
                       <Cover url={a.cover_url} size={44} source={a.ref} />
                       <span class="tt"><b>{a.title}</b><small>{a.artist}</small></span>
-                      <button class="mini press" aria-label={t('Играть')} title={t('Играть')} onclick={() => playTrack(a.ref)}><Icon name="play" size={14} filled /></button>
-                      <button class="mini press" aria-label={t('В очередь')} title={t('В очередь')} onclick={() => queueTrack(a.ref)}><Icon name="queue" size={14} /></button>
+                      <button class="mini press" aria-label={t('Играть')} title={t('Играть')} onclick={(e) => (e.stopPropagation(), playTrack(a.ref))}><Icon name="play" size={14} filled /></button>
+                      <button class="mini press" aria-label={t('В очередь')} title={t('В очередь')} onclick={(e) => (e.stopPropagation(), queueTrack(a.ref))}><Icon name="queue" size={14} /></button>
                     </div>
                   {:else if a.kind === 'room'}
-                    <div class="att">
+                    <div class="att link" role="button" tabindex="0" onclick={() => runAttachment(a)} onkeydown={(e) => attKey(e, a)}>
                       <span class="ava"><Icon name="group" size={16} /></span>
                       <span class="tt"><b>{a.title}</b><small>{t('Приглашение в комнату')}</small></span>
-                      <button class="join press" onclick={onopenroom}>{t('Войти')}</button>
+                      <button class="join press" onclick={(e) => (e.stopPropagation(), runAttachment(a))}>{t('Войти')}</button>
                     </div>
                   {:else}
-                    <div class="att">
+                    <div class="att link" role="button" tabindex="0" onclick={() => runAttachment(a)} onkeydown={(e) => attKey(e, a)}>
                       <Cover url={a.cover_url} size={44} />
                       <span class="tt"><b>{a.title}</b><small>{t('Плейлист')}</small></span>
                     </div>
@@ -474,6 +506,13 @@
     border-radius: var(--radius-m);
     background: var(--plate);
     border: 1px solid var(--card-line);
+  }
+  .att.link {
+    cursor: pointer;
+    transition: background var(--fast) var(--ease);
+  }
+  .att.link:hover {
+    background: var(--hover);
   }
   .mini {
     display: grid;

@@ -5,12 +5,36 @@
   import CountUp from './CountUp.svelte'
   import { cascade } from '../lib/cascade'
   import { durationText } from '../lib/format'
-  import type { Recap } from '../lib/api'
+  import type { Recap, TrackStat } from '../lib/api'
   import { byId } from '../lib/services'
+  import { recap } from '../lib/recap.svelte'
+  import { player } from '../player/player.svelte'
+  import { openRef } from '../app/router.svelte'
+  import { t } from '../lib/i18n.svelte'
+  import { artistAction, trackFromStat } from '../lib/attachment-action'
   import { cardText, numberText, serviceTitle } from '../lib/recap-text'
   import type { RecapCard, RecapRef } from '../lib/recap-core'
 
   let { card, ref, data }: { card: RecapCard; ref: RecapRef; data: Recap } = $props()
+
+  /** Трек из топа играет (итоги закрываются — иначе музыка итогов и плеер играли бы вместе); исполнитель — его страница. */
+  function playStat(item: TrackStat) {
+    recap.close()
+    void player.playList([trackFromStat(item)], 0, null, t('Итоги'))
+  }
+
+  function openStatArtist(ref: string | null) {
+    const act = artistAction(ref)
+    if (act.do !== 'open-artist') return
+    recap.close()
+    openRef(act.ref)
+  }
+
+  function onRowKey(e: KeyboardEvent, go: () => void) {
+    if (e.target !== e.currentTarget || (e.key !== 'Enter' && e.key !== ' ')) return
+    e.preventDefault()
+    go()
+  }
 
   const text = $derived(cardText(card, ref))
   const ROW_COVER = 56
@@ -40,17 +64,31 @@
       {#if card.kind === 'tracks'}
         {#each card.items as item, i (item.ref)}
           <li>
-            <span class="n" class:first={i === 0}>{i + 1}</span>
-            <Cover url={item.cover_url} size={ROW_COVER} source={item.ref} />
-            <span class="names"><b>{item.title}</b><small>{item.artist}</small></span>
+            <div class="row link" role="button" tabindex="0" onclick={() => playStat(item)} onkeydown={(e) => onRowKey(e, () => playStat(item))}>
+              <span class="n" class:first={i === 0}>{i + 1}</span>
+              <Cover url={item.cover_url} size={ROW_COVER} source={item.ref} />
+              <span class="names"><b>{item.title}</b><small>{item.artist}</small></span>
+            </div>
           </li>
         {/each}
       {:else}
         {#each card.items as item, i (item.name)}
+          <!-- исполнитель без ссылки на страницу (не из сервиса) — строка без наведения -->
+          {@const linked = artistAction(item.ref).do === 'open-artist'}
           <li>
-            <span class="n" class:first={i === 0}>{i + 1}</span>
-            <Cover url={item.avatar_url} size={ROW_COVER} radius="50%" />
-            <span class="names"><b>{item.name}</b><small>{durationText(item.ms)}</small></span>
+            <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+            <div
+              class="row"
+              class:link={linked}
+              role={linked ? 'button' : undefined}
+              tabindex={linked ? 0 : undefined}
+              onclick={linked ? () => openStatArtist(item.ref) : undefined}
+              onkeydown={linked ? (e) => onRowKey(e, () => openStatArtist(item.ref)) : undefined}
+            >
+              <span class="n" class:first={i === 0}>{i + 1}</span>
+              <Cover url={item.avatar_url} size={ROW_COVER} radius="50%" />
+              <span class="names"><b>{item.name}</b><small>{durationText(item.ms)}</small></span>
+            </div>
           </li>
         {/each}
       {/if}
@@ -151,11 +189,20 @@
     flex-direction: column;
     gap: 14px;
   }
-  .rank li {
+  .rank .row {
     display: flex;
     align-items: center;
     gap: 14px;
     min-width: 0;
+  }
+  .rank .row.link {
+    cursor: pointer;
+    border-radius: var(--radius-m);
+    transition: background var(--fast) var(--ease);
+  }
+  .rank .row.link:hover,
+  .rank .row.link:focus-visible {
+    background: color-mix(in srgb, var(--rc-ink) 10%, transparent);
   }
   .n {
     width: 28px;
