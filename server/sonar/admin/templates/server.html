@@ -9,6 +9,11 @@
   <a class="btn ghost" href="{{ BASE }}/server?check=1">Проверить на GitHub</a>
 </div>
 <div class="stack">
+<div class="panel">
+  <h2>HTTP</h2>
+  <p>Последний старт: {% if http_start %}{{ http_start | dt }}{% else %}—{% endif %} · перезапусков за сутки: <span class="mono">{{ http_restarts }}</span>{% if rss is not none %} · память: <span class="mono">{{ rss }} МБ</span>{% endif %}</p>
+  <p class="note">Если HTTP упал сам, процесс поднимает его заново с паузой (5 с, потом вдвое дольше, до минуты); причина — в журнале. Счётчик обнуляется при перезапуске процесса.</p>
+</div>
 {% if not available %}
 <div class="panel"><p class="note">Сервер запущен не через <span class="mono">sync.py</span> (локальная разработка) — обновлять нечем. На хостинге он запускается именно так.</p></div>
 {% else %}

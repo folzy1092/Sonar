@@ -6,7 +6,7 @@ import time
 
 from fastapi import APIRouter, Depends, Query, Request, Response
 
-from .. import accounts, sessions
+from .. import accounts, diag, sessions
 from ..db import now_ms
 from ..status import DEVICE_CHECKED, DOWN, OK, PARTIAL, Item, Status
 from .deps import session
@@ -17,6 +17,31 @@ router = APIRouter()
 CACHE_S = 30
 HISTORY_CACHE_S = 300
 DAY_MS = 86400_000
+
+
+class HttpState:
+    """Жизнь HTTP-части в этом процессе: когда uvicorn стартовал в последний раз и сколько раз его поднимали заново.
+    Бот и API — один процесс, и «бот жив, порт закрыт» выглядит снаружи как «сайт не открывается» (FIXES_PROMPT Э1а).
+    Состояние в памяти: после перезапуска процесса начинается с нуля."""
+
+    def __init__(self) -> None:
+        self.last_start_ms: int | None = None
+        self.restarts_total = 0
+        self._restarts: list[int] = []     # время каждого повторного старта, мс
+
+    def started(self) -> None:
+        now = now_ms()
+        if self.last_start_ms is not None:  # первый старт перезапуском не считается
+            self.restarts_total += 1
+            self._restarts = [t for t in self._restarts if now - t < DAY_MS][-999:] + [now]
+        self.last_start_ms = now
+
+    def restarts_24h(self) -> int:
+        now = now_ms()
+        return sum(1 for t in self._restarts if now - t < DAY_MS)
+
+
+HTTP = HttpState()
 # Наши пункты (SPEC §3.11). «Медиа» и «Прокси» — только владельцу в боте, сюда не идут.
 # Хранилище — только владельцу в боте (решение 2026-11-25), на публичную страницу не идёт.
 INFRA = [("main", "api", "Основной", "🗄"), ("bot", "bot", "Бот", "🤖"), ("site", "site", "Сайт", "🌐")]
@@ -76,7 +101,7 @@ async def get_status(request: Request, response: Response):
         cached = (time.monotonic(), summary(st.status, st.con))
         st.status_cache = cached
     response.headers["Cache-Control"] = f"public, max-age={CACHE_S}"
-    return cached[1]
+    return {**cached[1], "rss_mb": diag.rss_mb()}   # сводка из кэша на 30 с (так и в заголовке max-age=30), а rss_mb читается заново на каждый запрос
 
 
 def history(status: Status, con, days: int) -> dict:

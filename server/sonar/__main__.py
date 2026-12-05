@@ -6,6 +6,7 @@ import contextlib
 import logging
 import os
 import sys
+import time
 
 from aiogram import Bot, Dispatcher
 from aiogram.fsm.storage.memory import MemoryStorage
@@ -55,42 +56,100 @@ async def serve_web(con, settings, status, ctx) -> None:
     updater = ctx.updater
     log.info("HTTP: http://%s:%s/admin/", host, settings.port)
     reconcile = asyncio.create_task(pay.reconcile_loop(app.state))
+    memory = asyncio.create_task(rss_loop())
     try:
         await _serve(app, host, settings, updater)
     finally:
         reconcile.cancel()
+        memory.cancel()
 
 
-async def _serve(app, host, settings, updater: Updater) -> None:
-    """uvicorn на PORT; `/update` из бота перезапускает его в том же процессе."""
+RSS_EVERY_S = 300         # память процесса в журнал раз в 5 минут (контейнер 512 МБ: OOM снаружи = «порт не отвечает»)
+HTTP_PAUSE_S = 5          # пауза перед новым стартом HTTP после падения; дальше удваивается
+HTTP_PAUSE_MAX_S = 60
+HTTP_STABLE_S = 600       # проработал столько — прошлые падения забыты, пауза снова с начала
+
+
+async def _serve(app, host, settings, updater: Updater, pause_s: float = HTTP_PAUSE_S,
+                 pause_max_s: float = HTTP_PAUSE_MAX_S, stable_s: float = HTTP_STABLE_S) -> None:
+    """uvicorn на PORT; `/update` из бота перезапускает его в том же процессе.
+    Упал сам (исключение, занятый порт) — поднимаем заново с паузой, а не живём ботом без HTTP (FIXES_PROMPT Э1а)."""
     import uvicorn
 
+    from .api.status import HTTP
+
     tries = 0
+    pause = pause_s
     while True:
         # ws_max_size: кадр WebSocket больше MSG_MAX uvicorn рвёт сам, а не держит 16 МБ в памяти (live.py)
         server = uvicorn.Server(uvicorn.Config(app, host=host, port=settings.port,
-                                               log_level="warning", proxy_headers=True, ws_max_size=live.MSG_MAX))
+                                               log_level="warning", proxy_headers=True, ws_max_size=live.MSG_MAX,
+                                               timeout_graceful_shutdown=10))
         # Сигналы (Ctrl+C) ловит бот; uvicorn свои обработчики не ставит.
         server.capture_signals = contextlib.nullcontext
         updater.api = server
         watcher = asyncio.create_task(_api_started(server, updater)) if updater.api_restart else None
+        began = time.monotonic()
+        log.info("HTTP: старт uvicorn на %s:%s (перезапусков за сутки: %d)", host, settings.port, HTTP.restarts_24h())
+        marker = asyncio.create_task(_mark_started(server))   # старт считаем, когда порт реально занят
+        crashed = False
         try:
             await server.serve()
-        except SystemExit:                       # порт ещё занят (uvicorn выходит так) — пробуем снова
-            if not updater.api_restart or tries >= API_BIND_TRIES:
-                updater.api_restart = False
-                raise
-            tries += 1
-            await asyncio.sleep(1)
-            continue
+        except SystemExit as e:                  # порт ещё занят (uvicorn выходит так)
+            if updater.api_restart and tries < API_BIND_TRIES:   # перезапуск из бота: порт освобождается не сразу
+                tries += 1
+                log.warning("HTTP: порт занят при перезапуске, попытка %d (SystemExit %s)", tries, e.code)
+                await asyncio.sleep(1)
+                continue
+            updater.api_restart = False
+            log.error("HTTP: остановился, порт занят или uvicorn не стартовал (SystemExit %s)", e.code)
+            crashed = True
+        except asyncio.CancelledError:           # остановка процесса (в том числе перед execv по /update)
+            log.info("HTTP: остановка вместе с процессом")
+            raise
+        except Exception as e:  # noqa: BLE001
+            updater.api_restart = False
+            log.exception("HTTP: uvicorn упал: %s: %s", type(e).__name__, e)
+            crashed = True
         finally:
             if watcher:
                 watcher.cancel()
-        if not updater.api_restart:              # обычная остановка, а не перезапуск из бота
+            marker.cancel()
+        if crashed:
+            if time.monotonic() - began >= stable_s:
+                pause = pause_s                  # долго жил — это новая беда, а не продолжение старой
+            log.warning("HTTP: поднимаю заново через %s с", pause)
+            await asyncio.sleep(pause)
+            pause = min(max(pause * 2, pause_s), pause_max_s)
+            tries = 0
+            continue
+        if updater.restarting:                   # /update: процесс остановят и перезапустят через sync.py
+            log.info("HTTP: остановлен штатно (перезапуск процесса по /update)")
             break
+        # Любой другой возврат serve() — перезапуск из бота или неожиданный выход: поднимаем заново. Флаг
+        # `api_restart` сам не решает: `restart_api` через 20 с его сбрасывает, а serve() мог вернуться позже.
         tries = 0
+        log.warning("HTTP: serve() вернулся без остановки процесса (%s), поднимаю заново",
+                    "перезапуск из бота" if updater.api_restart else "неожиданно")
         await asyncio.sleep(0.5)                 # порт освободится
-        log.info("HTTP перезапускается")
+
+
+async def _mark_started(server) -> None:
+    """Отметить старт HTTP в `api.status.HTTP`, когда uvicorn стал `started` (порт привязан)."""
+    from .api.status import HTTP
+    while not server.started:
+        await asyncio.sleep(0.1)
+    HTTP.started()
+
+
+async def rss_loop(every_s: float = RSS_EVERY_S) -> None:
+    """Память процесса одной строкой в журнал (на Windows RSS нет — молчим)."""
+    from . import diag
+    while True:
+        mb = diag.rss_mb()
+        if mb is not None:
+            log.info("память: RSS %.1f МБ", mb)
+        await asyncio.sleep(every_s)
 
 
 async def _api_started(server, updater: Updater) -> None:
