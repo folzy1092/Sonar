@@ -124,9 +124,31 @@ async def cmd_start(msg: Message, command: CommandObject, state: FSMContext, ctx
     arg = command.args or ""
     if arg.startswith("ref_"):
         await state.update_data(ref=arg[4:])
-    if arg.startswith(("link_", "tg_")):
+    action = start_action(arg)
+    if action == "link":
         return await start_link(ctx, msg, arg)
+    if action == "report":
+        return await start_report(ctx, msg)
     await ctx.shower.send(msg.chat.id, await home(ctx, msg.from_user.id))
+
+
+def start_action(arg: str) -> str:
+    """Что открыть по `t.me/SonarMusicApp?start=<arg>`: `link` (вход и привязка из приложения), `report` (ссылка «Баг или
+    идея» с сайта, FIXES Э8 п. 3) или `home`; `ref_` — метка, после неё тоже главная."""
+    if arg.startswith(("link_", "tg_")):
+        return "link"
+    if arg == "report":
+        return "report"
+    return "home"
+
+
+async def start_report(ctx: Ctx, msg: Message) -> None:
+    """`start=report`: сразу выбор «Баг / Идея»; гостю — сначала привязать аккаунт."""
+    if ctx.accounts.by_tg(msg.from_user.id) is None:
+        await ctx.shower.send(msg.chat.id, S.report_guest(ctx.settings))
+        return
+    if await report_gate(ctx, msg.chat.id, msg.from_user.id):
+        await ctx.shower.send(msg.chat.id, S.report_kind())
 
 
 # ---- вход и привязка из приложения через бота (BOT.md §3, API.md §1) ----
@@ -649,14 +671,8 @@ async def on_button(q: CallbackQuery, state: FSMContext, ctx: Ctx):
 
 async def report_button(q: CallbackQuery, rest: str, state: FSMContext, ctx: Ctx, user: User):
     edit = lambda s: ctx.shower.edit(q.message, s)  # noqa: E731
-    if not ctx.support.staff_chat:
-        return await q.message.answer("Поддержка пока не подключена.")
-    block = ctx.support.block_of(q.from_user.id)
-    if block:
-        return await ctx.shower.send(q.message.chat.id, S.report_blocked(block))
-    t = ctx.support.open_ticket(q.from_user.id)
-    if t:
-        return await say(ctx, q.message.chat.id, f"{e('info')} У тебя уже открыто обращение <code>#{t['id']}</code> — пиши сюда, всё уйдёт в поддержку.")
+    if not await report_gate(ctx, q.message.chat.id, q.from_user.id):
+        return
     parts = rest.split(":") if rest else []
     if not parts:
         return await edit(S.report_kind())
@@ -667,6 +683,22 @@ async def report_button(q: CallbackQuery, rest: str, state: FSMContext, ctx: Ctx
     await state.set_state(Report.first)
     await state.update_data(kind=kind, platform=platform)
     return await edit(S.report_prompt(kind))
+
+
+async def report_gate(ctx: Ctx, chat_id: int, tg_id: int) -> bool:
+    """Можно ли начать обращение: поддержка подключена, обращения не заблокированы, открытого обращения нет."""
+    if not ctx.support.staff_chat:
+        await say(ctx, chat_id, "Поддержка пока не подключена.")
+        return False
+    block = ctx.support.block_of(tg_id)
+    if block:
+        await ctx.shower.send(chat_id, S.report_blocked(block))
+        return False
+    t = ctx.support.open_ticket(tg_id)
+    if t:
+        await say(ctx, chat_id, f"{e('info')} У тебя уже открыто обращение <code>#{t['id']}</code> — пиши сюда, всё уйдёт в поддержку.")
+        return False
+    return True
 
 
 def versions_screen(ctx: Ctx, user: User, tg_id: int):

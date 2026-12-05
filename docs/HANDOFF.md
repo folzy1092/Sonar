@@ -26,6 +26,9 @@
     при смене стиля; проверить у владельца в собранном Sonar.
   - Э5б §4 ✅: экран блокировки iPhone — скорость по `timeControlStatus` слышимого дека (`Playback/LockScreenClock.swift`
     + тест), `playbackState`, при сведении время у громкого дека. Вживую — только у владельца.
+  - Э8 п. 3 ✅: бот понимает `start=report` (`start_action` / `start_report` в `bot/handlers.py`): привязанным — сразу
+    «Баг / Идея», гостю — экран «Привяжи аккаунт» (`S.report_guest`). Возврата к обращению после входа нет. Тест
+    `tests/test_bot_start.py` сверяет все `SonarMusicApp?start=` в сайте, ПК и iPhone с обработчиком.
 
 # Передача 2026-12-01 → `docs/COMMUNITY.md` Э2–Э6
 
