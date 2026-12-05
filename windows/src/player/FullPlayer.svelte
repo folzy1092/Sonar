@@ -819,7 +819,8 @@
     gap: var(--sp-4);
     padding: 6px var(--sp-4) 14px;
   }
-  .right {
+  /* только футер: голый `.right` делал flex и кнопку 👎 на обложке (`.on-cover.right`) — значок уезжал влево */
+  footer > .right {
     justify-self: end;
     display: flex;
     align-items: center;
