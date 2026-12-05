@@ -81,9 +81,11 @@ struct SetBuilderSheet: View {
                 .contentTransition(.opacity)
             ScrollView {
                 LazyVStack(spacing: 2) {
-                    ForEach(Array(store.rows(result).enumerated()), id: \.element.id) { i, item in
+                    let rows = store.rows(result)
+                    let tracks = rows.map(\.track)
+                    ForEach(Array(rows.enumerated()), id: \.element.id) { i, item in
                         row(i, item.track, item.row)
-                            .cascade(i)
+                            .coverPrefetch(tracks, from: i)
                     }
                 }
                 .id(store.curve)

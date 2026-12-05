@@ -230,7 +230,6 @@ struct ArtistScreen: View {
                                 TrackRow(track: track, playing: engine.current?.ref == track.ref) {
                                     engine.play(page.tracks, at: index, context: page.artist.name, tapped: true)
                                 }
-                                .cascade(index)
                             }
                         }
                         if MusicCore.hasAllTracks(page.artist.ref) { allTracksLink(page.artist) }
@@ -243,7 +242,6 @@ struct ArtistScreen: View {
                                     ReleaseCard(album: album) {
                                         router.push(.album(ref: album.ref, title: album.title), on: chrome.tab, chrome: chrome)
                                     }
-                                    .cascade(index)
                                 }
                             }
                             .scrollTargetLayout()
@@ -458,7 +456,7 @@ struct ArtistScreen: View {
                     TrackRow(track: track, playing: engine.current?.ref == track.ref) {
                         engine.play(reposts, at: index, context: title, tapped: true)
                     }
-                    .cascade(min(index, 20))
+                    .coverPrefetch(shown, from: index)
                 }
             }
         }
@@ -499,7 +497,6 @@ struct ArtistScreen: View {
                             .frame(width: 132, alignment: .leading)
                         }
                         .buttonStyle(PressableStyle(scale: 0.96))
-                        .cascade(index)
                     }
                 }
                 .scrollTargetLayout()
@@ -583,7 +580,7 @@ struct ArtistTracksScreen: View {
                             TrackRow(track: track, playing: engine.current?.ref == track.ref) {
                                 engine.play(list, at: index, context: name, tapped: true)
                             }
-                            .cascade(index < 20 ? index : 0)
+                            .coverPrefetch(list, from: index)
                         }
                     }
                     .padding(.top, Sp.s3)
@@ -645,7 +642,7 @@ struct AlbumScreen: View {
                             TrackRow(track: track, playing: engine.current?.ref == track.ref) {
                                 engine.play(page.tracks, at: index, context: page.album.title, tapped: true)
                             }
-                            .cascade(index)
+                            .coverPrefetch(page.tracks, from: index)
                         }
                     }
                     .padding(.top, 22)

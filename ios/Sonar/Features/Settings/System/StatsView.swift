@@ -374,7 +374,6 @@ struct StatsView: View {
                         }
                         .buttonStyle(PressableStyle(scale: 0.95))
                         .disabled(artist.ref == nil)
-                        .cascade(index)
                     }
                 }
                 .padding(.horizontal, Theme.gutter)
@@ -427,7 +426,6 @@ struct StatsView: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(PressableStyle(scale: 0.98))
-                    .cascade(index)
                 }
             }
         }

@@ -485,7 +485,7 @@ struct PlaylistScreen: View {
                              note: note(for: track)) {
                         engine.play(list, at: index, context: title, tapped: true, mix: isMixSource)
                     }
-                    .cascade(index)
+                    .coverPrefetch(list, from: index)
                 }
             }
             if list.isEmpty {

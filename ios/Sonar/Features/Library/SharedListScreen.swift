@@ -4,6 +4,7 @@ import SwiftUI
 /// шапка, «Слушать», ⊕ «В мои плейлисты» и треки. Открывается из `sonar://playlist/<код>` (кнопка на странице сайта).
 /// Сохранённый раз снимок второй раз не плодит копию молча: тост «Уже в твоих плейлистах» с «Открыть» и «Ещё копия».
 struct SharedListScreen: View {
+    /// Код ссылки `/p/<код>` или `@ник/id` — открытый плейлист из профиля друга (FIXES Э5в §1).
     let code: String
     @Environment(PlaybackEngine.self) private var engine
     @Environment(ChromeState.self) private var chrome
@@ -17,6 +18,13 @@ struct SharedListScreen: View {
     }
 
     private var tracks: [Track] { snap.map(ListShare.tracks) ?? [] }
+
+    /// `@ник/id` → (ник, id); ссылка `/p/<код>` — nil.
+    private var fromProfile: (owner: String, id: String)? {
+        guard code.hasPrefix("@") else { return nil }
+        let parts = code.dropFirst().split(separator: "/", maxSplits: 1).map(String.init)
+        return parts.count == 2 ? (parts[0], parts[1]) : nil
+    }
 
     var body: some View {
         ScrollView {
@@ -47,7 +55,7 @@ struct SharedListScreen: View {
                             TrackRow(track: track, playing: engine.current?.ref == track.ref) {
                                 engine.play(list, at: index, context: snap.name, tapped: true)
                             }
-                            .cascade(index < 20 ? index : 0)
+                            .coverPrefetch(list, from: index)
                         }
                     }
                     .padding(.top, Sp.s4)
@@ -73,10 +81,19 @@ struct SharedListScreen: View {
         .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y + $0.contentInsets.top } action: { _, offset in
             chrome.scrolled(to: offset)
         }
-        .task(id: code) { opened = await ShareLinkClient.openList(code: code) }
+        .task(id: code) {
+            if let p = fromProfile {
+                opened = await ShareLinkClient.openProfileList(owner: p.owner, id: p.id)
+            } else {
+                opened = await ShareLinkClient.openList(code: code)
+            }
+        }
     }
 
     private func subtitle(_ snap: ListShare.Snapshot) -> String {
+        if fromProfile != nil {
+            return [t("Плейлист из профиля"), snap.by.map { "@\($0)" }].compactMap { $0 }.joined(separator: " · ")
+        }
         var parts = [snap.kind == "album" ? t("Альбом по ссылке") : t("Плейлист по ссылке")]
         if let artist = snap.artist { parts.append(artist) }
         if let by = snap.by { parts.append(t("поделился @{name}", ["name": by])) }
@@ -97,9 +114,11 @@ struct SharedListScreen: View {
 
     /// ⊕ «В мои плейлисты»: копия с источником `sonar:p/<код>`; уже сохраняли — тост с «Открыть» и «Ещё копия».
     private func save(_ snap: ListShare.Snapshot) {
-        let saved = SaveToMine.save(name: snap.name, tracks: tracks, source: ListShare.source(code), router: router) { id in
+        let source = fromProfile != nil ? "sonar:u/\(code.dropFirst())" : ListShare.source(code)
+        let saved = SaveToMine.save(name: snap.name, tracks: tracks, source: source, router: router) { id in
             router.push(.sonarPlaylist(id: id), on: chrome.tab, chrome: chrome)
         }
-        if saved != nil { CommunityStore.shared.markSaved(code) } // счётчик «сохранили» для популярных «Вместе»
+        // счётчик «сохранили» для популярных «Вместе» — только у ссылок
+        if saved != nil, fromProfile == nil { CommunityStore.shared.markSaved(code) }
     }
 }

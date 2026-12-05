@@ -78,7 +78,6 @@ struct AddToPlaylistSheet: View {
                     }
                     ForEach(Array(store.playlists.enumerated()), id: \.element.id) { index, playlist in
                         row(playlist)
-                            .cascade(index + 1)
                     }
                 }
                 .padding(.top, 22)

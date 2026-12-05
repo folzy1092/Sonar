@@ -276,7 +276,6 @@ struct HomeView: View {
                             ReleaseCard(album: album) {
                                 router.push(.album(ref: album.ref, title: album.title), on: .home, chrome: chrome)
                             }
-                            .cascade(index)
                         }
                     }
                     .scrollTargetLayout()

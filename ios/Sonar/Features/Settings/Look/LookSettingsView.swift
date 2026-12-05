@@ -107,14 +107,14 @@ struct LookSettingsView: View {
                 }
                 .buttonStyle(PressableStyle(scale: 0.99))
             }
-            .cascade(8)
+            .cascade(7)
 
             LookCard {
                 LookToggle(title: "Анимации",
                            value: settings.bool(LookKey.animations) ? "Переходы, листы, списки" : "Только короткие переходы",
                            isOn: binding(LookKey.animations))
             }
-            .cascade(9)
+            .cascade(7)
         }
         .animation(Motion.spring, value: backdrop)
         .onAppear { appIcon = AppIcon.current(alternateName: UIApplication.shared.alternateIconName) }
