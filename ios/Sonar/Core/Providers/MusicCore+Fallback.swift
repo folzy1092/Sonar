@@ -29,7 +29,7 @@ extension MusicCore {
         var ownBroken = broken
         // замена после сбоя живёт до конца трека (FIXES Э5в §3): новый запуск — сначала свой поток; повторы плеера
         // (`fresh`) и сбой в плеере (`broken`) замену не снимают
-        if !broken, !fresh, routed[ref]?.reason == .failed { routed[ref] = nil }
+        if let via = routed[ref], !FallbackGate.keepsRoute(via.reason, retry: broken || fresh) { routed[ref] = nil }
         if let via = routed[ref], !TrackSourcePlan.keeps(via, pin: pin, scViaYandex: soundCloudViaYandex, fallbackOn: fallback.enabled) {
             // выбор поменяли (или вернули «Авто») — прежняя замена не играет, пара остаётся в памяти
             routed[ref] = nil

@@ -1,6 +1,7 @@
 // Польский словарь (player): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
   'трек|трека|треков': 'utwór|utwory|utworów',
+  'Текста нет': 'Brak tekstu',
   'Трек|Трека|Треков': 'Utwór|Utwory|Utworów',
   'час|часа|часов': 'godzina|godziny|godzin',
   'минута|минуты|минут': 'minuta|minuty|minut',

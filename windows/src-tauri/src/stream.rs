@@ -652,7 +652,8 @@ async fn file(State(core): State<Arc<Core>>, Query(q): Query<RefQuery>, headers:
     }
     let res = if gvideo::is_gvideo(&url) {
       Ok(serve_gvideo(&core, &url, range, &q.ref_).await)
-    } else if track_cache::writes() && from_start {
+    } else if track_cache::writes() && from_start && !core.fallback.routed_after_failure(&q.ref_) {
+      // замену после сбоя в кэш под ref трека не кладём: «Вернуть» должен дойти до своего потока
       proxy_cached(&core, &url, range, &q.ref_).await
     } else {
       proxy(&core, &url, range).await
@@ -719,7 +720,7 @@ async fn hls(State(core): State<Arc<Core>>, Query(q): Query<RefQuery>) -> Respon
     let base = up.url().clone();
     let text = up.text().await.unwrap_or_default();
     // кэш треков (или короткая память): в фоне скачать и склеить весь трек, в следующий раз он сыграет файлом с диска
-    if track_cache::writes() && track_cache::claim(&q.ref_) {
+    if track_cache::writes() && !core.fallback.routed_after_failure(&q.ref_) && track_cache::claim(&q.ref_) {
       tokio::spawn(cache_hls(core.clone(), q.ref_.clone(), text.clone(), base.clone()));
     }
     let mut r = Response::new(Body::from(rewrite_m3u8(&text, &base)));

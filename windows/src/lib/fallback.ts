@@ -56,6 +56,10 @@ export function fallbackToast(via: Via | null | undefined): string | null {
   return t('Играет из {to} — в {from} недоступен', params)
 }
 
+/** У тоста резерва есть «Вернуть» — только после сбоя своего потока: сервис живой, можно попробовать ещё раз
+ *  (FIXES Э5в §3). Нет трека, отрывок, подписка — возвращать некуда. Зеркало `FallbackNotice.canReturn` на iPhone. */
+export const canReturn = (via: Via | null | undefined): boolean => via?.reason === 'failed'
+
 /** Сколько держится всплывашка резерва: разовое уведомление, не постоянная деталь (TASTE_ROOMS_PROMPT §5). */
 export const FALLBACK_TOAST_MS = 4000
 

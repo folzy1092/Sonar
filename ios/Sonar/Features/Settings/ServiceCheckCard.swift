@@ -69,7 +69,13 @@ struct ServiceCheckCard: View {
     }
 
     private func verdict(_ check: ServiceCheck) -> String {
-        if check.ok { return t("Работает · {sec} с", ["sec": ServiceChecker.seconds(check.ms)]) }
+        if check.ok {
+            let sec = ["sec": ServiceChecker.seconds(check.ms)]
+            return check.stream == true ? t("Работает, поток открывается · {sec} с", sec) : t("Работает · {sec} с", sec)
+        }
+        if check.stream == false {
+            return t("Поиск работает, поток не открылся: {error}", ["error": t(check.error ?? "")])
+        }
         if check.timedOut {
             return t("Не ответил за {sec} с", ["sec": String(Int(ServiceChecker.timeout.components.seconds))])
         }
@@ -81,13 +87,18 @@ struct ServiceCheckCard: View {
         running = true
         task = Task {
             let connected = await Self.connected()
-            let found = await ServiceChecker.run(connected: connected) { id in
+            let found = await ServiceChecker.run(connected: connected, search: { id in
                 if id == .sp {
                     _ = try await SpotifyCore.shared.search(ServiceChecker.query, limit: 1)
-                } else if let service = Service(id: id) {
-                    _ = try await MusicCore.shared.search(ServiceChecker.query, in: service, limit: 1)
+                    return nil
                 }
-            }
+                guard let service = Service(id: id) else { return nil }
+                let tracks = try await MusicCore.shared.search(ServiceChecker.query, in: service, limit: ServiceChecker.streamTries)
+                // шаг «поток» — только у сервисов, которые играют сами
+                return ServiceRegistry.info(id).caps.stream ? tracks.map(\.ref) : []
+            }, stream: { ref in
+                _ = try await MusicCore.shared.stream(ref, fresh: true)
+            })
             running = false
             // ушли с экрана посреди проверки — ответы «отменено» не показываем
             if !Task.isCancelled { results = found }

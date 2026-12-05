@@ -1,6 +1,7 @@
 // Испанский словарь (player): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
   'трек|трека|треков': 'canción|canciones',
+  'Текста нет': 'Sin letra',
   'Трек|Трека|Треков': 'Canción|Canciones',
   'час|часа|часов': 'hora|horas',
   'минута|минуты|минут': 'minuto|minutos',

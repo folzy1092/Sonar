@@ -24,7 +24,7 @@ import { mySubscription } from '../lib/my-subscription.svelte'
 import { gatedReverb, gatedSpace } from '../lib/subscription'
 import { settings } from '../lib/settings.svelte'
 import { isFallbackError, type ServiceId } from '../lib/services'
-import { FALLBACK_TOAST_MS, fallbackNotice, type Via } from '../lib/fallback'
+import { canReturn, FALLBACK_TOAST_MS, fallbackNotice, type Via } from '../lib/fallback'
 import { t } from '../lib/i18n.svelte'
 import { playableQueue } from '../lib/local'
 import { offline } from '../lib/offline.svelte'
@@ -817,7 +817,17 @@ class Player {
     this.source = s.source ?? null
     const notice = fallbackNotice(s.via, ref, this.fallbackShown)
     this.fallbackShown = notice.shown
-    if (notice.text && this.context !== RECAP_CONTEXT) toast.show(notice.text, FALLBACK_TOAST_MS)
+    if (!notice.text || this.context === RECAP_CONTEXT) return
+    const back = canReturn(s.via) ? { label: t('Вернуть'), run: () => this.returnOwn(ref) } : null
+    toast.show(notice.text, FALLBACK_TOAST_MS, back)
+  }
+
+  /** «Вернуть» в тосте резерва: тот же трек снова со своего сервиса, с того же места. Новый запуск (`stream_url`, не
+   *  `broken`) сам снимает замену после сбоя; свой поток снова не откроется — резерв по тем же правилам. */
+  private returnOwn(ref: string) {
+    if (this.current?.ref !== ref) return
+    this.fallbackShown = null
+    void this.load(this.playing || this.loading, this.positionMs)
   }
 
   /** Загрузка, для которой уже звали `stream_fallback`, и сколько раз: первый сбой ядро чинит свежей ссылкой своего

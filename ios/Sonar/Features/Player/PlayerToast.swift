@@ -11,13 +11,12 @@ struct PlayerToast: ViewModifier {
         content
             .overlay(alignment: .top) {
                 if let message = engine.message {
-                    Text(message)
-                        .font(.system(size: 14, weight: .medium))
-                        .foregroundStyle(Theme.text)
-                        .multilineTextAlignment(.center)
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 10)
-                        .background(.ultraThinMaterial, in: Capsule())
+                    // тост резерва после сбоя — с «Вернуть» (тот же `Toast`, что у `Router.say`)
+                    let back = engine.offersReturn(message) ? [Router.ToastAction(label: t("Вернуть")) { engine.returnOwn() }] : []
+                    Toast(text: message, actions: back) { action in
+                        engine.message = nil
+                        action.run()
+                    }
                         .padding(.horizontal, 24)
                         .padding(.top, 60)
                         .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))

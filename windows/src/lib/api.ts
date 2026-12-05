@@ -484,6 +484,8 @@ export interface ServiceCheck {
   error: string | null
   /** Не прошёл сертификат (tls.rs) — подсказка про VPN / антивирус. */
   cert?: boolean
+  /** Шаг «поток»: null — не проверяли, false — поиск жив, а поток нет (текст — в `error`). */
+  stream?: boolean | null
 }
 
 export const api = {

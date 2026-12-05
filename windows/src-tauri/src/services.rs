@@ -5,7 +5,7 @@ use crate::providers::registry::{by_key, parse_ref, split_ref, RefKind, ServiceI
 use crate::providers::{
   soundcloud, spotify, yandex, youtube, Account, Album, AlbumPage, Artist, ArtistPage, ArtistTrack, SearchResults, ServicePlaylist, Source, Track,
 };
-use crate::providers::unplayable::{preview_of, unavailable, Unplayable};
+use crate::providers::unplayable::{preview_of, reason_of, unavailable, Reason, Unplayable};
 use crate::secrets;
 use anyhow::{anyhow, bail, Result};
 use serde::{Deserialize, Serialize};
@@ -71,6 +71,23 @@ pub struct ServiceCheck {
   pub error: Option<String>,
   /// Не прошёл сертификат — интерфейс подсказывает про VPN / антивирус (`tls.rs`, PACK_1 §3).
   pub cert: bool,
+  /// Шаг «поток» (FIXES Э5в §3 п. 4): ссылка на поток первого найденного трека. None — не проверяли (поиск упал,
+  /// пусто или сервис сам не играет); false — поиск жив, а поток нет, текст — в `error`.
+  pub stream: Option<bool>,
+}
+
+/// Сколько треков поиска пробует шаг «поток»: отрывок или трек без прав — не сбой сервиса, берём следующий.
+const CHECK_STREAM_TRIES: u32 = 3;
+
+/// Итог проверки сервиса по двум шагам: ошибка поиска, иначе ошибка потока (`stream` — шаг потока: None — не было).
+/// Правила — как iPhone `ServiceChecker.verdict` (`Core/Services/ServiceCheck.swift`).
+fn check_verdict(search: Option<String>, stream: Option<Result<(), String>>) -> (bool, Option<String>, Option<bool>) {
+  match (search, stream) {
+    (Some(e), _) => (false, Some(e), None),
+    (None, Some(Err(e))) => (false, Some(e), Some(false)),
+    (None, Some(Ok(()))) => (true, None, Some(true)),
+    (None, None) => (true, None, None),
+  }
 }
 
 /// Ошибка убранного сервиса (VK, решение владельца 2026-11-25): «недоступен», чтобы резерв нашёл трек в другом.
@@ -367,7 +384,8 @@ impl Core {
   }
 
   /// «Проверить сервисы»: у каждого подключённого — настоящий поиск на одну строку (ключ, сеть и сам
-  /// сервис разом), все параллельно, не дольше `CHECK_TIMEOUT`. Не подключённые не трогаем.
+  /// сервис разом), потом свежая ссылка на поток первого найденного трека (без скачивания — API может быть жив,
+  /// а поток нет), все параллельно, не дольше `CHECK_TIMEOUT` на сервис. Не подключённые не трогаем.
   pub async fn check_services(&self) -> Vec<ServiceCheck> {
     let st = self.status().await;
     let connected = |id: ServiceId| match id {
@@ -379,13 +397,34 @@ impl Core {
     };
     let jobs = REGISTRY.iter().filter(|i| i.implemented && connected(i.id)).map(|info| async move {
       let started = Instant::now();
-      let res = tokio::time::timeout(CHECK_TIMEOUT, self.search(CHECK_QUERY, info.id.as_str(), 1)).await;
-      let (error, cert) = match res {
-        Ok(Ok(_)) => (None, false),
-        Ok(Err(e)) => (Some(e.to_string()), crate::tls::is_cert_error(&e)),
-        Err(_) => (Some(format!("{}: не ответил за {} с", info.name, CHECK_TIMEOUT.as_secs())), false),
+      let probe = async {
+        let found = self.search(CHECK_QUERY, info.id.as_str(), CHECK_STREAM_TRIES).await?;
+        // шаг «поток»: сбой — только когда сервис не отдал звук (`Reason::Failed`); отрывок, трек без прав или без
+        // подписки — свойство трека, берём следующий; все такие — шага нет
+        let mut stream: Option<anyhow::Result<()>> = None;
+        for t in found.iter().filter(|_| info.caps.stream) {
+          match self.resolve_own(&t.ref_, true).await {
+            Ok(_) => {
+              stream = Some(Ok(()));
+              break;
+            }
+            Err(e) if reason_of(&e) == Reason::Failed => {
+              stream = Some(Err(e));
+              break;
+            }
+            Err(_) => {}
+          }
+        }
+        anyhow::Ok(stream)
       };
-      ServiceCheck { service: info.key, ok: error.is_none(), ms: started.elapsed().as_millis() as u64, error, cert }
+      let (search, stream, cert) = match tokio::time::timeout(CHECK_TIMEOUT, probe).await {
+        Ok(Ok(Some(Err(e)))) => (None, Some(Err(e.to_string())), crate::tls::is_cert_error(&e)),
+        Ok(Ok(stream)) => (None, stream.map(|r| r.map_err(|e| e.to_string())), false),
+        Ok(Err(e)) => (Some(e.to_string()), None, crate::tls::is_cert_error(&e)),
+        Err(_) => (Some(format!("{}: не ответил за {} с", info.name, CHECK_TIMEOUT.as_secs())), None, false),
+      };
+      let (ok, error, stream) = check_verdict(search, stream);
+      ServiceCheck { service: info.key, ok, ms: started.elapsed().as_millis() as u64, error, cert, stream }
     });
     futures_util::future::join_all(jobs).await
   }
@@ -1165,6 +1204,14 @@ mod tests {
       account: Account { premium: Some(true), ..Account::default() },
     });
     assert_eq!(err_text(core.resolve("sp:4uLU6hMCjMI75M1A2tKUQC", true).await), spotify::NEEDS_FALLBACK);
+  }
+
+  #[test]
+  fn check_verdict_tells_search_from_stream() {
+    assert_eq!(check_verdict(Some("HTTP 401".into()), None), (false, Some("HTTP 401".into()), None));
+    assert_eq!(check_verdict(None, Some(Err("HTTP 403".into()))), (false, Some("HTTP 403".into()), Some(false)), "API жив, поток нет");
+    assert_eq!(check_verdict(None, Some(Ok(()))), (true, None, Some(true)));
+    assert_eq!(check_verdict(None, None), (true, None, None), "сервис без потока — только поиск");
   }
 
   /// Без подключённых сервисов проверять нечего — и в сеть не ходим.
