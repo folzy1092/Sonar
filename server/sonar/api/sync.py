@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 
 from fastapi import APIRouter, Depends, Request, Response
 
@@ -45,10 +46,39 @@ PULL_MIN = 8 * 1024
 
 
 @router.get("/sync/pull")
-async def pull(request: Request, since: int = 0, max_bytes: int = 0, s: Session = Depends(session)):
-    budget = min(sync.PULL_BUDGET, max(PULL_MIN, max_bytes)) if max_bytes > 0 else sync.PULL_BUDGET
-    p = sync.pull(request.app.state.con, s.user_id, max(0, since), budget)
+async def pull(request: Request, since: int = 0, max_bytes: int = 0, blobs: int = 0, s: Session = Depends(session)):
+    p = sync.pull(request.app.state.con, s.user_id, max(0, since), _budget(max_bytes), blobs == 1)
     return {"rev": p.rev, "changes": p.changes, "more": p.more}
+
+
+def _budget(max_bytes: int) -> int:
+    return min(sync.PULL_BUDGET, max(PULL_MIN, max_bytes)) if max_bytes > 0 else sync.PULL_BUDGET
+
+
+_RANGE = re.compile(r"bytes=(\d+)-(\d*)$")
+
+
+@router.get("/sync/blob/{sha}")
+async def blob(request: Request, sha: str, s: Session = Depends(session)):
+    """Крупная картинка профиля по sha256 (заглушка `$blob` из pull / snapshot), целиком или по `Range`."""
+    value = sync.find_blob(request.app.state.con, s.user_id, sha.lower())
+    if value is None:
+        raise ApiError(404, "not_found", "Такой картинки нет")
+    data = value.encode("utf-8")
+    total = len(data)
+    # без gzip: путь исключён в ApiGZip, части по Range считаются по сырым байтам
+    headers = {"Cache-Control": "private, max-age=31536000, immutable", "ETag": f'"{sha.lower()}"',
+               "Accept-Ranges": "bytes"}
+    rng = request.headers.get("range")
+    if rng is None:
+        return Response(data, media_type="application/json", headers=headers)
+    m = _RANGE.match(rng.strip())
+    start = int(m.group(1)) if m else -1
+    end = min(int(m.group(2)), total - 1) if m and m.group(2) else total - 1
+    if not m or start >= total or end < start:
+        return Response(status_code=416, headers={**headers, "Content-Range": f"bytes */{total}"})
+    return Response(data[start:end + 1], status_code=206, media_type="application/json",
+                    headers={**headers, "Content-Range": f"bytes {start}-{end}/{total}"})
 
 
 @router.post("/sync/push")
@@ -65,8 +95,13 @@ async def push(request: Request, s: Session = Depends(session)):
 
 
 @router.get("/sync/snapshot")
-async def snapshot(request: Request, s: Session = Depends(session)):
-    return sync.snapshot(request.app.state.con, s.user_id)
+async def snapshot(request: Request, after: int | None = None, max_bytes: int | None = None, blobs: int = 0,
+                   s: Session = Depends(session)):
+    """Без `after` / `max_bytes` — весь снимок. С ними — страница `{rev, changes, next, more}`."""
+    con = request.app.state.con
+    if after is None and max_bytes is None:
+        return sync.snapshot(con, s.user_id)
+    return sync.snapshot_page(con, s.user_id, max(0, after or 0), _budget(max_bytes or 0), blobs == 1)
 
 
 @router.post("/sync/replace")

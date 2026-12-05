@@ -320,6 +320,11 @@ CREATE TABLE sync_rev (id INTEGER PRIMARY KEY CHECK (id = 1), value INTEGER NOT 
 CREATE TABLE sync_state (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 -- device_id — d_…; pushed_rev — до какого локального rev всё отправлено (неотправленное = rev новее);
 -- pulled_rev — до какого серверного rev получено; plays_uploaded_id — курсор POST /plays.
+-- pending_blobs — JSON-список [{type, key, sha, bytes, rev}]: крупные значения (картинки профиля), которые pull отдал
+--   заглушкой {"$blob", "bytes"} и которые ещё надо докачать (GET /sync/blob/<sha>, Range по 12 КБ); запись снимается,
+--   когда значение применено, строку заменили, сервер ответил 404 или sha трижды не сошёлся; при смене sync_target — очищается.
+-- like_cards_bumped — флаг «сделано»: один раз у живых лайков альбомов и исполнителей с карточкой в catalog
+--   поднят rev (каждому свой), чтобы карточка ушла на сервер вместе с лайком.
 -- Пришедшее с сервера пишется с rev = 0 (обратно не едет); своё неотправленное изменение строки
 -- пришедшее не перезаписывает.
 

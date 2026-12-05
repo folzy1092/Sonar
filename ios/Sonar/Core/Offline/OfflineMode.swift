@@ -46,6 +46,7 @@ final class OfflineMode {
         SyncService.shared.stop()
         DMStore.shared.disconnect()   // WebSocket сторож сети не видит — закрываем сами
         URLSession.shared.getAllTasks { tasks in tasks.forEach { $0.cancel() } }
+        APIClient.cancelAll()   // запросы к серверу идут своими сессиями — shared их не видит
         FileDownloader.stopAll()
         PlaybackEngine.shared.offlineChanged()
     }

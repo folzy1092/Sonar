@@ -6,7 +6,7 @@ import Foundation
 /// свежий `rev` (как `next_rev()` на ПК), пропавшее — tombstone `.null`.
 ///
 /// «Не отправлено» = `rev > pushedRev`. Пришедшее с сервера пишется с `rev = 0` — обратно не поедет.
-/// Строки, которые телефон хранить не умеет (настройки-объекты ПК, альбомы в лайках; элемент плейлиста, пока сам
+/// Строки, которые телефон хранить не умеет (настройки-объекты ПК; альбом или исполнитель без карточки, пока своей записи нет; элемент плейлиста, пока сам
 /// плейлист не пришёл),
 /// лежат здесь же с `foreign = true`: не теряются и не превращаются в удаление.
 struct SyncJournal: Codable, Equatable, Sendable {
@@ -28,12 +28,34 @@ struct SyncJournal: Codable, Equatable, Sendable {
     var playsUploadedAt: Int64 = 0
     /// С кем идёт обмен (`SyncTarget.tag`: сервер или ПК по Wi‑Fi). `nil` — журнал до синка по Wi‑Fi, был только сервер.
     private(set) var target: String?
+    /// Картинки профиля, которые сервер прислал заглушкой `{"$blob"…}`: ждут докачки (`SyncEngine.fetchBlobs`).
+    private(set) var blobs: [SyncKey: BlobRef] = [:]
+
+    /// Заглушка крупного значения: sha256 тела `value_json`, его длина и серверный rev строки.
+    struct BlobRef: Codable, Equatable, Sendable {
+        var sha: String
+        var bytes: Int
+        var rev: Int
+    }
 
     enum CodingKeys: String, CodingKey {
-        case rows, rev, pushedRev, pulledRev, playsUploadedAt, target
+        case rows, rev, pushedRev, pulledRev, playsUploadedAt, target, blobs
+    }
+
+    private struct StoredBlob: Codable {
+        var t: String
+        var k: String
+        var ref: BlobRef
     }
 
     init() {}
+
+    /// Вернуть курсор отправки назад (`takeAll` оборвался — своё неотправленное не забываем).
+    mutating func restorePushed(_ upto: Int) { pushedRev = upto }
+
+    mutating func setBlob(_ key: SyncKey, _ ref: BlobRef) { blobs[key] = ref }
+
+    mutating func clearBlob(_ key: SyncKey) { blobs[key] = nil }
 
     // словарь с ключом-структурой JSON пишет массивом пар — пишем списком строк
     private struct StoredRow: Codable {
@@ -51,6 +73,8 @@ struct SyncJournal: Codable, Equatable, Sendable {
         pulledRev = try c.decodeIfPresent(Int.self, forKey: .pulledRev) ?? 0
         playsUploadedAt = try c.decodeIfPresent(Int64.self, forKey: .playsUploadedAt) ?? 0
         target = try c.decodeIfPresent(String.self, forKey: .target)
+        let stored = try c.decodeIfPresent([StoredBlob].self, forKey: .blobs) ?? []
+        blobs = Dictionary(stored.map { (SyncKey($0.t, $0.k), $0.ref) }, uniquingKeysWith: { _, b in b })
     }
 
     func encode(to encoder: Encoder) throws {
@@ -61,6 +85,9 @@ struct SyncJournal: Codable, Equatable, Sendable {
         try c.encode(pulledRev, forKey: .pulledRev)
         try c.encode(playsUploadedAt, forKey: .playsUploadedAt)
         try c.encodeIfPresent(target, forKey: .target)
+        if !blobs.isEmpty {
+            try c.encode(blobs.sorted { $0.key < $1.key }.map { StoredBlob(t: $0.key.type, k: $0.key.key, ref: $0.value) }, forKey: .blobs)
+        }
     }
 
     /// Сменить сторону обмена. Новая не видела ни нашего `pushedRev`, ни своего `rev` — отправляем всё
@@ -81,6 +108,7 @@ struct SyncJournal: Codable, Equatable, Sendable {
         }
         pushedRev = 0
         pulledRev = 0
+        blobs = [:] // новая сторона пришлёт свои заглушки заново
         return true
     }
 

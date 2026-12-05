@@ -20,7 +20,7 @@ SITE_ORIGINS = ["https://try-sonar.ru", "https://www.try-sonar.ru"]
 
 class ApiGZip:
     """gzip только для ответов API: JSON сжимается в 4–8 раз (меньше байт — меньше шансов упереться в обрыв ~16 КБ на
-    российских сетях). Сайт сжимает nginx хостинга, файлы сборок и `/api/diag` (мерит размер тел) — без сжатия."""
+    российских сетях). Сайт сжимает nginx хостинга, файлы сборок, `/api/diag` (мерит размер тел) и `/api/sync/blob/` (части по Range считаются по сырым байтам) — без сжатия."""
 
     def __init__(self, app, minimum_size: int = 1024):
         self.app = app
@@ -29,7 +29,7 @@ class ApiGZip:
 
     async def __call__(self, scope, receive, send):
         path = scope.get("path", "")
-        if scope["type"] == "http" and is_api(path) and not path.startswith(PREFIX + "/diag"):
+        if scope["type"] == "http" and is_api(path) and not path.startswith((PREFIX + "/diag", PREFIX + "/sync/blob/")):
             return await self.gzip(scope, receive, send)
         return await self.app(scope, receive, send)
 

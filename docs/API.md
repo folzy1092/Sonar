@@ -945,10 +945,11 @@ iPhone: `Core/Export/PlaylistExport.swift` (те же правила; ключи
 
 | Метод | Путь | Тело → ответ |
 |---|---|---|
-| GET | `/sync/pull?since=<rev>[&max_bytes=<n>]` | `{rev, changes: [{type, key, value\|null, rev}]}` |
+| GET | `/sync/pull?since=<rev>[&max_bytes=<n>][&blobs=1]` | `{rev, changes: [{type, key, value\|null, rev}]}` |
 | POST | `/sync/push` | `{ops: [{op_id, type, key, value\|null, client_ts}]}` → `{rev, applied: [op_id]}` |
 | — | тип `wave_event` | события журнала волны едут в `sync/push` / `sync/pull` без `features_json` (WAVE.md §3а); профили тегов не синхронизируются — считаются из событий |
-| GET | `/sync/snapshot` | полный снимок: лайки, плейлисты, настройки, состояние плеера |
+| GET | `/sync/snapshot[?after=<rev>&max_bytes=<n>&blobs=1]` | полный снимок: лайки, плейлисты, настройки, состояние плеера; с `after` / `max_bytes` — страница `{rev, changes, next, more}` |
+| GET | `/sync/blob/<sha256>` | крупная картинка профиля (`value_json` как есть), `Range: bytes=a-b` → `206` |
 | POST | `/sync/replace` | полный снимок с клиента → `{rev}` |
 
 `type`: `like`, `playlist`, `playlist_item`, `setting`, `player_state`, `track_pref`, `dislike`, `wave_event`.
@@ -957,6 +958,17 @@ iPhone: `Core/Export/PlaylistExport.swift` (те же правила; ключи
 - `GET /sync/pull` отдаёт до ~1 МБ изменений (с `max_bytes` — до `max_bytes`, не меньше 8 КБ; ПК и iPhone просят 32 КБ из-за
   обрывов на российских сетях, SERVER_DIAG §6) и `more: true`, если есть ещё — клиент просит с полученного `rev`
   (ПК `Http::pull`, iPhone `HTTPSyncTransport.pull` забирают до 200 страниц за обмен); `rev` — общий счётчик сервера.
+- **Картинки профиля заглушкой** (2026-12-05, обрывы после ~16 КБ): с `blobs=1` в `pull` и в `snapshot` строка `setting`
+  с ключом `profile.avatar` / `profile.banner` / `profile.background` и значением больше 12 КБ приходит как
+  `{"$blob": "<sha256 hex от value_json в utf-8>", "bytes": <длина в байтах>}`; бюджет страницы считается по заглушке.
+  Без `blobs=1` — полное значение, как раньше. Саму картинку отдаёт `GET /sync/blob/<sha>` (Bearer): тело — `value_json`
+  (`application/json`, без gzip), `ETag: "<sha>"`, `Cache-Control: private, max-age=31536000, immutable`,
+  `Accept-Ranges: bytes`; `Range: bytes=a-b` или `bytes=a-` → `206` + `Content-Range`, кривой диапазон → `416`;
+  чужой или неизвестный sha → `404`. Клиент качает частями по 8–16 КБ и склеивает.
+- **Snapshot страницами**: `GET /sync/snapshot?after=<rev>&max_bytes=<n>&blobs=1` (хотя бы один из `after` / `max_bytes`) →
+  `{rev, changes, next, more}`: живые строки с `rev > after` по возрастанию, пока влезают в бюджет (как у `pull`, не меньше
+  8 КБ, одна строка отдаётся всегда). `next` — `rev` последней строки страницы (подставить в `after`), `more` — есть ли
+  ещё, `rev` — текущий счётчик сервера (курсор `pull` после сборки снимка). Без параметров — прежний ответ `{rev, changes}`.
 - `POST /sync/push`: до 500 операций, значение — до 64 КБ (картинки профиля `profile.avatar` / `profile.banner` /
   `profile.background` — до ~540 / ~940 / ~940 КБ: data URL с запасом), тело — до 4 МБ (`413 too_large`); неизвестный `type` — `400`.
   `op_id` помнит 30 дней и отдельно для каждого аккаунта.
@@ -980,7 +992,7 @@ iPhone: `Core/Export/PlaylistExport.swift` (те же правила; ключи
 
 | `type` | `key` | `value` |
 |---|---|---|
-| `like` | ref (`sc:1`, `ymalb:9`, `sca:3`) | `{kind, added_at, track?}` — `track` (Track) у треков, чтобы на другом устройстве была карточка |
+| `like` | ref (`sc:1`, `ymalb:9`, `sca:3`) | `{kind, added_at, track?, album?, artist?}` — `track` (Track) у треков, `album` (Album) у альбомов, `artist` (Artist) у исполнителей, чтобы на другом устройстве была карточка |
 | `playlist` | `pl_…` | `{name, hidden, source_ref, created_at, updated_at, owner?, collaborators?}` — `owner` / `collaborators` (§4 «Совместные плейлисты») присылает только сервер |
 | `playlist_item` | id элемента | `{playlist_id, ref, position, added_at, track?, added_by?}` — `added_by` (username) только в совместном плейлисте, ставит сервер |
 | `setting` | ключ | значение; только `sync: да` из SETTINGS.md — громкость, масштаб, качество, `system.*`, `update.*`, `storage.*` остаются на устройстве |
@@ -1145,6 +1157,7 @@ iPhone: `Core/Export/PlaylistExport.swift` (те же правила; ключи
   "listeners_24h": 7,                  // разных аккаунтов за последние 24 часа
   "users": 12,                         // аккаунтов всего (без забаненных)
   "checked_at": 1794700000000,
+  "rss_mb": 142.3,                     // float | null — память процесса сервера в МБ (null — не Linux); не кэшируется
   "infra": [
     {"id": "api", "name": "Основной", "icon": "🗄", "state": "ok", "ms": 42},
     {"id": "bot", "name": "Бот", "icon": "🤖", "state": "ok", "ms": null},
