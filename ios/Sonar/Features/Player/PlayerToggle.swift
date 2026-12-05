@@ -40,6 +40,8 @@ struct PlayerToggleIcon: View {
 
     private static let dot: CGFloat = 4
     private static let pad: CGFloat = 18
+    /// Зазор между значком и точкой.
+    private static let dotGap: CGFloat = 2.5
 
     var body: some View {
         SonarIcon(icon, size: size)
@@ -52,16 +54,17 @@ struct PlayerToggleIcon: View {
                     SpringKeyframe(1.0, duration: 0.22)
                 }
             }
-            .frame(width: size + Self.pad, height: size + Self.pad)
-            // без полупрозрачного кружка под значком — только цвет и точка (просьба владельца 2026-11-22)
+            // без полупрозрачного кружка под значком — только цвет и точка (просьба владельца 2026-11-22); точка — в
+            // 2–3 pt под самим значком, а не у края капсулы (FIXES Э5б §1.4)
             .overlay(alignment: .bottom) {
                 Circle()
                     .fill(Theme.accent)
                     .frame(width: Self.dot, height: Self.dot)
                     .scaleEffect(active || reduceMotion ? 1 : 0.4)
                     .opacity(active ? 1 : 0)
-                    .offset(y: Self.dot + 2)
+                    .offset(y: Self.dot + Self.dotGap)
             }
+            .frame(width: size + Self.pad, height: size + Self.pad)
             .animation(Motion.quick, value: active)
             .contentTransition(.opacity)
     }

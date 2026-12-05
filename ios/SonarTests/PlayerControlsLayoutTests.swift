@@ -7,6 +7,35 @@ final class PlayerControlsLayoutTests: XCTestCase {
     /// iPhone SE / mini: 375 pt минус поля плеера 2 × 28 — и под обложкой, и в тексте (кнопки не переезжают).
     private let narrowestRow: CGFloat = 375 - 56
 
+    func testTransportStepsAreEqualAndBounded() {
+        for layout in [PlayerControlsLayout.regular, .compact] {
+            let width = layout.transportMinimumWidth + 20
+            let s = layout.transportSpacing(width: width)
+            // видимый шаг между значками один: ⟲–⏮ и ⏮–▶
+            XCTAssertEqual(s.toggleSkip + layout.togglePadding + layout.skipPadding, s.skipPlay + layout.skipPadding, accuracy: 0.001)
+            // рамки и промежутки ровно заполняют ширину
+            let filled = layout.capsulePadding * 2 + layout.transportContentWidth + s.toggleSkip * 2 + s.skipPlay * 2
+            XCTAssertEqual(filled, width, accuracy: 0.001)
+            XCTAssertGreaterThanOrEqual(s.toggleSkip, PlayerControlsLayout.minSpacing - 0.001)
+            let wide = layout.transportSpacing(width: 1000)
+            XCTAssertEqual(wide.skipPlay + layout.skipPadding, PlayerControlsLayout.maxStep, accuracy: 0.001,
+                           "широкий экран — капсула не растягивается")
+        }
+    }
+
+    func testColumnFollowsCoverEdge() {
+        let narrowest = PlayerControlsLayout.regular.columnMinimumWidth
+        // высокий экран — обложка во всю ширину: колонка как раньше, 10 от поля плеера
+        XCTAssertEqual(CoverColumn.inset(area: CGSize(width: 339, height: 500), style: .standard, minimum: 10, narrowest: narrowest), 10)
+        // обложка ужата высотой — колонка по её краю
+        let inset = CoverColumn.inset(area: CGSize(width: 390, height: 336), style: .standard, minimum: 10, narrowest: narrowest)
+        XCTAssertEqual(inset, (390 - 300) / 2)
+        // совсем низко — не уже кнопок
+        let tight = CoverColumn.inset(area: CGSize(width: 390, height: 150), style: .standard, minimum: 10, narrowest: narrowest)
+        XCTAssertEqual(390 - tight * 2, narrowest, accuracy: 0.001)
+        XCTAssertEqual(CoverColumn.inset(area: CGSize(width: 390, height: 200), style: .large, minimum: 10, narrowest: narrowest), 10)
+    }
+
     func testLyricsOpenPicksCompactRow() {
         XCTAssertEqual(PlayerControlsLayout.current(lyricsOpen: true), .compact)
         XCTAssertEqual(PlayerControlsLayout.current(lyricsOpen: false), .regular)

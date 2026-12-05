@@ -346,8 +346,8 @@
         class:on={lyrics.shown}
         aria-label={t('Текст песни')}
         aria-pressed={lyrics.shown}
-        title={t('Текст песни')}
-        disabled={!hasLyrics}
+        title={lyrics.status === 'none' ? t('Текста нет') : t('Текст песни')}
+        disabled={!hasLyrics && lyrics.status !== 'loading'}
         onclick={toggleLyrics}
       >
         <Icon name="lyrics" size={18} />

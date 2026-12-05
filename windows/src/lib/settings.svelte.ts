@@ -265,7 +265,7 @@ export const DEFAULTS = {
   /** Спектр звука на дне полноэкранного плеера (тихо, за текстом). */
   'player.visualizer_full': false,
   /** Строка «Почему этот трек» под артистом у треков Sonar Mix. */
-  'player.wave_why': true,
+  'player.wave_why': false,
   /** Перезаливы (TITLE_SPLIT «Показ»): в плеере — настоящий артист и чистое название, мелко «залил …». */
   'lyrics.reupload_display': true,
   /** Тип ползунка прогресса (Плеер → Вид). */

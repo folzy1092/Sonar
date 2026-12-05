@@ -40,11 +40,41 @@ struct PlayerControlsLayout: Equatable {
     /// «Играть» рисуется в размере 72 pt и масштабируется — так смена размера идёт одной анимацией.
     var playScale: CGFloat { playSide / Self.playDrawn }
 
-    /// Самая узкая капсула транспорта: минимальные промежутки.
+    /// Самая узкая капсула транспорта: минимальные шаги.
     var transportMinimumWidth: CGFloat {
+        transportWidth(step: minimumStep)
+    }
+
+    /// Самая узкая колонка под обложкой: в неё влезают и транспорт, и обе группы.
+    var columnMinimumWidth: CGFloat { max(transportMinimumWidth, groupsMinimumWidth) }
+
+    /// Ширина кнопок транспорта без промежутков и полей.
+    var transportContentWidth: CGFloat {
         let toggle = max(toggleIcon + Self.togglePad, Self.toggleHit)
-        let skip = skipIcon + Self.skipPad
-        return capsulePadding * 2 + toggle * 2 + skip * 2 + playSide + Self.minSpacing * 4
+        return toggle * 2 + (skipIcon + Self.skipPad) * 2 + playSide
+    }
+
+    /// Поле вокруг значка ⟲ / ⤮ внутри его рамки (рамка — не меньше 44 под палец).
+    var togglePadding: CGFloat { (max(toggleIcon + Self.togglePad, Self.toggleHit) - toggleIcon) / 2 }
+    /// Поле вокруг ⏮ / ⏭; у «Играть» поля нет — круг во всю рамку.
+    var skipPadding: CGFloat { Self.skipPad / 2 }
+
+    /// Самый малый видимый шаг: между рамками остаётся `minSpacing`.
+    var minimumStep: CGFloat { Self.minSpacing + togglePadding + skipPadding }
+
+    /// Шаг транспорта (FIXES Э5б §1.4): видимое расстояние между значками ⟲ ↔ ⏮ ↔ ▶ ↔ ⏭ ↔ ⤮ одно и то же. Считается из
+    /// ширины ряда, не меньше `minimumStep` и не больше `maxStep` — капсула не шире нужного, ⟲ и ⤮ не уезжают к краям.
+    /// Промежутки между рамками: ⟲–⏮ — шаг минус поля обоих, ⏮–▶ — шаг минус поле ⏮.
+    func transportSpacing(width: CGFloat) -> (toggleSkip: CGFloat, skipPlay: CGFloat) {
+        let fixed = capsulePadding * 2 + transportContentWidth - (togglePadding + skipPadding) * 2 - skipPadding * 2
+        let step = min(Self.maxStep, max(minimumStep, (width - fixed) / 4))
+        return (step - togglePadding - skipPadding, step - skipPadding)
+    }
+
+    /// Ширина капсулы при видимом шаге `step`.
+    func transportWidth(step: CGFloat) -> CGFloat {
+        let fixed = capsulePadding * 2 + transportContentWidth - (togglePadding + skipPadding) * 2 - skipPadding * 2
+        return fixed + step * 4
     }
 
     /// Ряд двух капсул-групп без растяжки между ними.
@@ -61,8 +91,30 @@ struct PlayerControlsLayout: Equatable {
     /// Место вокруг ⏮ / ⏭ под палец.
     static let skipPad: CGFloat = 20
     static let minSpacing: CGFloat = 4
+    /// Самый большой видимый шаг между значками транспорта.
+    static let maxStep: CGFloat = 32
     /// Поля капсулы-группы слева и справа.
     static let groupPadding: CGFloat = 4
     /// Самый малый зазор между группами.
     static let groupGap: CGFloat = 12
+}
+
+/// Колонка под обложкой полного плеера (FIXES Э5б §1.3): название, полоса, время и капсулы — по краю картинки.
+enum CoverColumn {
+    /// Поля обложки в `coverArea`: «Обычный» — 10 по бокам и 18 сверху и снизу, «Пластинка» — 6 и 18.
+    static func coverSide(area: CGSize, style: PlayerStyle) -> CGFloat? {
+        switch style {
+        case .large: nil
+        case .standard: max(0, min(area.width - 20, area.height - 36))
+        case .vinyl: max(0, min(area.width - 12, area.height - 36))
+        }
+    }
+
+    /// Поле колонки с каждой стороны: край обложки, но не меньше `minimum` и не уже `narrowest` (кнопки влезают).
+    static func inset(area: CGSize, style: PlayerStyle, minimum: CGFloat, narrowest: CGFloat) -> CGFloat {
+        guard area.width > 0, let side = coverSide(area: area, style: style) else { return minimum }
+        let edge = (area.width - side) / 2
+        let widest = max(minimum, (area.width - narrowest) / 2)
+        return min(widest, max(minimum, edge))
+    }
 }
