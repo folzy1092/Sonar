@@ -39,6 +39,8 @@ struct PlaylistScreen: View {
     @State private var showConvert = false
     @State private var showExport = false
     @State private var showSet = false
+    /// «Найти дубли» — лист для своего плейлиста.
+    @State private var showDupes = false
     /// «Удалить скачанное» — подтверждение с числом треков и местом.
     @State private var confirmClearDownloads = false
     @State private var renaming = false
@@ -296,6 +298,15 @@ struct PlaylistScreen: View {
                 .presentationDetents([.large])
                 .presentationCornerRadius(30)
                 .presentationBackground(Theme.background)
+        }
+        .sheet(isPresented: $showDupes) {
+            if case let .sonar(id) = source {
+                DupesSheet(playlistID: id, title: title)
+                    .presentationDetents([.large])
+                    .presentationDragIndicator(.visible)
+                    .presentationCornerRadius(30)
+                    .presentationBackground(Theme.background)
+            }
         }
         .sheet(isPresented: $showSet) {
             SetBuilderSheet()
@@ -813,6 +824,12 @@ struct PlaylistScreen: View {
                     showSet = true
                 })
             }
+        }
+        // «Найти дубли» (как ПК `PlaylistMenu.svelte`): только свои плейлисты и не в офлайне
+        if case .sonar = source, editable, list.count >= 2 {
+            rows.append(.init(icon: .copy, title: t("Найти дубли"), subtitle: t("Без сети, по названию, исполнителю и длительности")) {
+                showDupes = true
+            })
         }
         // совместный плейлист: владелец зовёт друга, участник может выйти (API.md «Совместные плейлисты»)
         if case let .sonar(id) = source, let own, AccountStore.shared.sessionToken != nil, !offline.isOn {

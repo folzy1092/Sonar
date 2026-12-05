@@ -1,0 +1,100 @@
+import XCTest
+@testable import Sonar
+
+/// «Найти дубли» на телефоне: удаление копии по месту, «Отменить» на те же места, отметки листа (`DupePick`).
+@MainActor
+final class DupePickTests: XCTestCase {
+    private func store() -> PlaylistStore {
+        PlaylistStore(file: tempDirectory().appendingPathComponent("collections.json"))
+    }
+
+    /// Плейлист с повторами одного ref — такой приходит синком с ПК (`create` повторы не пускает).
+    private func seeded(_ store: PlaylistStore, _ tracks: [Track]) -> String {
+        let playlist = SonarPlaylist(id: "pl_test", name: "Тест", tracks: tracks, hidden: false, sourceRef: nil,
+                                     createdAt: 1, updatedAt: 1)
+        store.applySynced(upsert: [playlist])
+        return playlist.id
+    }
+
+    private func refs(_ store: PlaylistStore, _ id: String) -> [String] {
+        store.playlist(id)?.tracks.map(\.ref) ?? []
+    }
+
+    private var list: [Track] {
+        [makeTrack("sc:1", "Artist", title: "Alpha"), makeTrack("sc:2", "Other", title: "Beta"),
+         makeTrack("sc:1", "Artist", title: "Alpha"), makeTrack("sc:3", "Third", title: "Gamma"),
+         makeTrack("sc:1", "Artist", title: "Alpha")]
+    }
+
+    func testRemovingBySpotKeepsOtherCopies() {
+        let s = store()
+        let id = seeded(s, list)
+        let removed = s.removeAt([PlaylistSpot(index: 2, track: list[2])], from: id)
+        XCTAssertEqual(removed.map(\.index), [2])
+        XCTAssertEqual(refs(s, id), ["sc:1", "sc:2", "sc:3", "sc:1"], "первая и последняя копии остались")
+    }
+
+    func testRestoreReturnsToSamePlaces() {
+        let s = store()
+        let id = seeded(s, list)
+        let spots = [PlaylistSpot(index: 4, track: list[4]), PlaylistSpot(index: 0, track: list[0]), PlaylistSpot(index: 2, track: list[2])]
+        let removed = s.removeAt(spots, from: id)
+        XCTAssertEqual(removed.map(\.index), [0, 2, 4], "убранное — по возрастанию места")
+        XCTAssertEqual(refs(s, id), ["sc:2", "sc:3"])
+        XCTAssertEqual(s.restore(removed, to: id), 3)
+        XCTAssertEqual(s.playlist(id)?.tracks, list, "порядок и состав как были")
+    }
+
+    func testStaleSpotsAreSkipped() {
+        let s = store()
+        let id = seeded(s, list)
+        let wrong = PlaylistSpot(index: 1, track: makeTrack("sc:9", "Nobody"))
+        let out = PlaylistSpot(index: 40, track: list[0])
+        XCTAssertEqual(s.removeAt([wrong, out], from: id), [], "на месте другой трек или места нет — ничего не убрано")
+        XCTAssertEqual(s.playlist(id)?.tracks, list)
+        let twice = PlaylistSpot(index: 3, track: list[3])
+        XCTAssertEqual(s.removeAt([twice, twice], from: id).count, 1, "одно место дважды — один раз")
+    }
+
+    func testRestoreIntoShorterListClampsToEnd() {
+        let rebuilt = PlaylistMath.restoring([PlaylistSpot(index: 9, track: list[0])], into: [list[1]])
+        XCTAssertEqual(rebuilt.map(\.ref), ["sc:2", "sc:1"])
+    }
+
+    func testGroupsGetPositionsOfEachCopy() {
+        let groups = DupePick.groups(list)
+        XCTAssertEqual(groups.count, 1)
+        XCTAssertEqual(groups.first?.items.map(\.index), [0, 2, 4], "одинаковый ref — места по порядку списка")
+        XCTAssertEqual(DupePick.initialMarks(groups), [2, 4], "отмечены все копии кроме первой")
+        XCTAssertEqual(DupePick.extraCount(groups), 2)
+    }
+
+    func testSpotsOfMarksAreSortedAndOnlyMarked() {
+        let groups = DupePick.groups(list)
+        let spots = DupePick.spots(groups, [4, 2, 99])
+        XCTAssertEqual(spots.map(\.index), [2, 4])
+    }
+
+    func testLastKeptTrackCannotBeMarked() {
+        let groups = DupePick.groups(list)
+        guard let group = groups.first else { return XCTFail("нет группы") }
+        var marks = DupePick.initialMarks(groups)
+        XCTAssertEqual(DupePick.toggled(marks, in: group, at: 0), marks, "единственную оставленную отметить нельзя")
+        marks = DupePick.toggled(marks, in: group, at: 2)
+        XCTAssertEqual(marks, [4], "отметку можно снять")
+        XCTAssertEqual(DupePick.kept(in: group, marks), 2)
+        marks = DupePick.keepingOnly(marks, in: group, at: 4)
+        XCTAssertEqual(marks, [0, 2])
+        XCTAssertEqual(DupePick.toggled(marks, in: group, at: 7), marks, "чужого места в группе нет")
+    }
+
+    func testEndToEndRemoveMarkedAndUndo() {
+        let s = store()
+        let id = seeded(s, list)
+        let groups = DupePick.groups(s.playlist(id)?.tracks ?? [])
+        let removed = s.removeAt(DupePick.spots(groups, DupePick.initialMarks(groups)), from: id)
+        XCTAssertEqual(refs(s, id), ["sc:1", "sc:2", "sc:3"])
+        s.restore(removed, to: id)
+        XCTAssertEqual(s.playlist(id)?.tracks, list)
+    }
+}
