@@ -39,7 +39,7 @@ pub use offline::{KIND_CACHE as OFFLINE_KIND_CACHE, KIND_PINNED as OFFLINE_KIND_
 pub use recap::{Recap, RecapPeriods, RecapSpan};
 pub use stats::Stats;
 pub use taste::TasteSources;
-pub use sync::{Change, Op, PlayUpload};
+pub use sync::{Change, Op, PendingBlob, PlayUpload};
 pub use search::SearchEntry;
 pub use smart::{SmartPlaylist, SmartPreview};
 pub use smart_rules::Rules as SmartRules;
@@ -372,6 +372,7 @@ impl Store {
     store.prune_wave_events()?;
     store.prune_similar()?;
     store.prune_track_aliases()?;
+    store.bump_like_cards()?;
     Ok(store)
   }
 
@@ -605,6 +606,12 @@ impl Store {
       params![r, kind, json.to_string(), now_ms()],
     )?;
     Ok(())
+  }
+
+  /// Одна карточка каталога по ref (для синка лайков альбомов и исполнителей).
+  pub fn catalog_card(&self, r: &str) -> Option<serde_json::Value> {
+    let s: String = self.db.query_row("SELECT json FROM catalog WHERE ref = ?1", [r], |row| row.get(0)).optional().ok()??;
+    serde_json::from_str(&s).ok()
   }
 
   /// Лайкнутые альбомы или исполнители — сохранённый JSON, новые первыми.

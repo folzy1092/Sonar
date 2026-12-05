@@ -110,7 +110,7 @@ enum PlaylistMath {
 /// Своя медиатека Sonar на телефоне (в синк — `PlaylistSync`): плейлисты (смешанные, перенесённые из сервисов),
 /// сохранённые альбомы и исполнители с подпиской — как на ПК (W3). JSON в Application Support
 /// (`Sonar/collections.json`). Плейлисты ездят синком (`PlaylistSyncAdapter`: с ПК по Wi‑Fi, потом с сервером);
-/// альбомы и исполнители — пока нет.
+/// альбомы и исполнители — строками `like` (`LikesSyncAdapter`).
 @MainActor
 @Observable
 final class PlaylistStore {
@@ -139,8 +139,14 @@ final class PlaylistStore {
             playlists = snapshot.playlists
             albums = snapshot.albums ?? []
             artists = snapshot.artists ?? []
+        } else if FileManager.default.fileExists(atPath: self.file.path) {
+            // файл есть, а прочитать не вышло: пустые списки — не правда, синк не должен слать из них удаления
+            degraded = true
         }
     }
+
+    /// Файл медиатеки есть, но не разобрался: списки пусты не по-настоящему (`canScan` адаптеров синка гасит снимок).
+    @ObservationIgnored private(set) var degraded = false
 
     // MARK: - Плейлисты
 
@@ -254,6 +260,11 @@ final class PlaylistStore {
     // MARK: - Файл
 
     private func save() {
+        // файл не разобрался — не затираем его пустыми списками: правки живут в памяти до перезапуска
+        guard !degraded else {
+            NSLog("PlaylistStore: файл collections.json не разобран, запись пропущена")
+            return
+        }
         let snapshot = Snapshot(playlists: playlists, albums: albums, artists: artists)
         guard let data = try? JSONEncoder().encode(snapshot) else { return }
         try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -281,6 +292,30 @@ final class PlaylistStore {
         }
         guard list != playlists else { return }
         playlists = list
+        save()
+    }
+
+    /// Пришло с другого устройства (`like` с `kind` album / artist): вставить или обновить, убрать по ключу.
+    /// Порядок — по `addedAt` убыванию. Одна запись файла на пачку; ничего не поменялось — файл не пишется.
+    /// Чего нет в пачке, не удаляется: удаляет только явный `remove*`.
+    func applySynced(albums upsertAlbums: [SavedAlbum] = [], removeAlbums: Set<String> = [],
+                     artists upsertArtists: [FollowedArtist] = [], removeArtists: Set<String> = []) {
+        var newAlbums = albums.filter { !removeAlbums.contains($0.album.ref) }
+        for item in upsertAlbums {
+            // существующую убираем и ставим заново: новое `addedAt` меняет место в списке
+            newAlbums.removeAll { $0.album.ref == item.album.ref }
+            let at = newAlbums.firstIndex { $0.addedAt < item.addedAt } ?? newAlbums.count
+            newAlbums.insert(item, at: at)
+        }
+        var newArtists = artists.filter { !removeArtists.contains($0.artist.ref) }
+        for item in upsertArtists {
+            newArtists.removeAll { $0.artist.ref == item.artist.ref }
+            let at = newArtists.firstIndex { $0.addedAt < item.addedAt } ?? newArtists.count
+            newArtists.insert(item, at: at)
+        }
+        guard newAlbums != albums || newArtists != artists else { return }
+        albums = newAlbums
+        artists = newArtists
         save()
     }
 }

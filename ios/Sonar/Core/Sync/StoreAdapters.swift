@@ -1,7 +1,7 @@
 import Foundation
 
 // Адаптеры синка для того, что уже есть на iPhone. Формат значений — как шлёт Windows (API.md §6):
-// `like` {kind, added_at, track}, `dislike` {artist, added_at}, `track_pref` {speed, lyrics_offset_ms},
+// `like` {kind, added_at, track | album | artist} (kind — track / album / artist; договор — like-sync.fixture.json), `dislike` {artist, added_at}, `track_pref` {speed, lyrics_offset_ms},
 // `setting` — значение. `DownloadStore` (офлайн-файлы) не синхронизируется: это файлы этого телефона.
 
 /// Порядок Любимых через `added_at`: на ПК они идут по `added_at` убыванию, на iPhone их можно
@@ -75,16 +75,19 @@ enum LikeOrder {
     }
 }
 
-/// Любимые треки (`like`). Альбомы и исполнители из лайков ПК телефон пока не хранит — «чужие» строки.
+/// Любимые треки, сохранённые альбомы и подписки на исполнителей (`like`, `kind` track / album / artist).
+/// `playlists` — где лежат альбомы и исполнители; без него (nil) они остаются «чужими» строками журнала.
 @MainActor
 final class LikesSyncAdapter: SyncAdapter {
     let types: Set<String> = ["like"]
     private let library: LibraryStore
+    private let playlists: PlaylistStore?
     var canScan: Bool { !library.degraded }
     private let now: () -> Int64
 
-    init(library: LibraryStore, now: @escaping () -> Int64) {
+    init(library: LibraryStore, playlists: PlaylistStore? = nil, now: @escaping () -> Int64) {
         self.library = library
+        self.playlists = playlists
         self.now = now
     }
 
@@ -101,17 +104,37 @@ final class LikesSyncAdapter: SyncAdapter {
         for (track, at) in zip(library.liked, times(journal: journal)) {
             out[SyncKey("like", track.ref)] = .object(["kind": .string("track"), "added_at": .int(Int(at)), "track": .encode(track)])
         }
+        // сохранённые альбомы и подписки на исполнителей
+        if let playlists, playlists.degraded {
+            // файл медиатеки не разобрался — пустые списки не правда: оставляем строки журнала как есть, без «удалений»
+            for (key, row) in journal.rows where key.type == "like" && !row.foreign && !row.value.isNull {
+                let kind = row.value["kind"].string
+                if kind == "album" || kind == "artist" { out[key] = row.value }
+            }
+            return out
+        }
+        for item in playlists?.albums ?? [] {
+            out[SyncKey("like", item.album.ref)] = .object(["kind": .string("album"), "added_at": .int(item.addedAt),
+                                                             "album": .encode(item.album)])
+        }
+        for item in playlists?.artists ?? [] {
+            out[SyncKey("like", item.artist.ref)] = .object(["kind": .string("artist"), "added_at": .int(item.addedAt),
+                                                             "artist": .encode(item.artist)])
+        }
         return out
     }
 
     func apply(_ change: SyncChange, journal: SyncJournal) -> Bool {
         if change.value.isNull {
+            // ключ может быть треком, альбомом или исполнителем — ищем везде
             if library.likedRefs.contains(change.key) {
                 library.applySynced(liked: library.liked.filter { $0.ref != change.key })
             }
+            playlists?.applySynced(removeAlbums: [change.key], removeArtists: [change.key])
             return true
         }
         let kind = change.value["kind"].string ?? "track"
+        if kind == "album" || kind == "artist" { return applyCollection(change, kind: kind) }
         guard kind == "track" else { return false }
         let existing = library.liked.first { $0.ref == change.key }
         guard let track = change.value["track"].decode(Track.self) ?? existing else { return false }
@@ -125,6 +148,27 @@ final class LikesSyncAdapter: SyncAdapter {
         list.insert(track, at: LikeOrder.insertIndex(at, times: current))
         if list != library.liked {
             library.applySynced(liked: list, likedAt: existing == nil ? [track.ref: Int(at)] : [:])
+        }
+        return true
+    }
+
+    /// Альбом или исполнитель из `like`. Нет карточки и нет своей записи — false (как трек без карточки).
+    private func applyCollection(_ change: SyncChange, kind: String) -> Bool {
+        guard let playlists else { return false }
+        let at = Int(change.value["added_at"].int64 ?? now())
+        if kind == "album" {
+            let existing = playlists.albums.first { $0.album.ref == change.key }
+            // карточка с чужим ref не ложится под этот ключ: берём свою запись, нет её — отказ
+            var card = change.value["album"].decode(Album.self)
+            if let c = card, c.ref != change.key { card = nil }
+            guard let album = card ?? existing?.album else { return false }
+            playlists.applySynced(albums: [SavedAlbum(album: album, addedAt: at)])
+        } else {
+            let existing = playlists.artists.first { $0.artist.ref == change.key }
+            var card = change.value["artist"].decode(Artist.self)
+            if let c = card, c.ref != change.key { card = nil }
+            guard let artist = card ?? existing?.artist else { return false }
+            playlists.applySynced(artists: [FollowedArtist(artist: artist, addedAt: at)])
         }
         return true
     }
