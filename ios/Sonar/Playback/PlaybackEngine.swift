@@ -123,6 +123,12 @@ final class PlaybackEngine {
     @ObservationIgnored private var active = 0
     private var player: AVQueuePlayer { decks[active] }
     private var standby: AVQueuePlayer { decks[1 - active] }
+    /// Дек, который слышно: при сведении — тот, что громче (экран блокировки, FIXES Э5б §4).
+    fileprivate var audibleDeck: AVQueuePlayer {
+        guard blend.isActive, standby.volume > player.volume else { return player }
+        return standby
+    }
+    fileprivate var audibleIsCurrent: Bool { audibleDeck === player }
     @ObservationIgnored private var currentItem: AVPlayerItem?
     /// Подгруженный следующий: где он (в очереди текущей деки или во второй деке) и что играет.
     private struct Preloaded {
@@ -1988,12 +1994,23 @@ final class NowPlaying {
             MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
             return
         }
+        // скорость — по тому, идёт ли звук у слышимого дека, а не по нажатой кнопке: иначе iOS двигает полосу,
+        // пока трек ещё грузится (FIXES Э5б §4)
+        let deck = engine.audibleDeck
+        let clock = LockScreenClock.state(
+            status: deck.timeControlStatus,
+            failed: deck.currentItem.map { $0.status == .failed } ?? true,
+            rate: engine.rate
+        )
+        let deckTime = deck.currentTime().seconds
+        let elapsed = engine.audibleIsCurrent || !deckTime.isFinite ? engine.position : deckTime
+        MPNowPlayingInfoCenter.default().playbackState = clock.playbackState
         var info: [String: Any] = [
             MPMediaItemPropertyTitle: track.title,
             MPMediaItemPropertyArtist: track.artist,
             MPMediaItemPropertyPlaybackDuration: engine.duration,
-            MPNowPlayingInfoPropertyElapsedPlaybackTime: engine.position,
-            MPNowPlayingInfoPropertyPlaybackRate: engine.isPlaying ? Double(engine.rate) : 0,
+            MPNowPlayingInfoPropertyElapsedPlaybackTime: elapsed,
+            MPNowPlayingInfoPropertyPlaybackRate: clock.rate,
             MPNowPlayingInfoPropertyDefaultPlaybackRate: Double(engine.rate),
         ]
         if let album = track.album?.title { info[MPMediaItemPropertyAlbumTitle] = album }
