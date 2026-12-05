@@ -585,7 +585,8 @@ CREATE INDEX list_share_saves_at ON list_share_saves(at);
 CREATE TABLE webhooks (                        -- webhooks.py; не больше 3 на пользователя
   id          TEXT PRIMARY KEY,                -- 16 hex
   user_id     TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-  url         TEXT NOT NULL,                   -- только https, проверен check_url (внутренние адреса — нет)
+  url         TEXT NOT NULL DEFAULT '',        -- устарела, всегда '' (раньше — открытый адрес; старые строки шифрует Webhooks.__init__, идемпотентно)
+  url_enc     TEXT,                            -- адрес — https, проверен check_url; Fernet тем же ключом, что secret_enc (в адресе токен Discord); в API — только маска
   secret_enc  TEXT NOT NULL,                   -- секрет подписи, Fernet ключом сервера (не хэш: HMAC нужен сам секрет)
   events      TEXT NOT NULL,                   -- через запятую: track.started,track.liked
   enabled     INTEGER NOT NULL DEFAULT 1,      -- 0 — выключен после 20 неудач подряд; «Проверить» с успехом включает

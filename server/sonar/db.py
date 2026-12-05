@@ -409,7 +409,7 @@ CREATE INDEX IF NOT EXISTS list_share_saves_at ON list_share_saves(at);
 CREATE TABLE IF NOT EXISTS webhooks (
   id          TEXT PRIMARY KEY,
   user_id     TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-  url         TEXT NOT NULL,              -- только https://
+  url         TEXT NOT NULL DEFAULT '',   -- устарела: всегда '' (адрес — в url_enc; старые строки шифрует Webhooks.__init__)
   secret_enc  TEXT NOT NULL,              -- секрет подписи, Fernet (для HMAC нужен целиком)
   events      TEXT NOT NULL,              -- через запятую: track.started,track.liked
   enabled     INTEGER NOT NULL DEFAULT 1,
@@ -558,6 +558,8 @@ COLUMNS = [
     # «Вместе»: счётчики снимков плейлистов за всё время (list_shares.record_open / record_save)
     ("list_shares", "opens", "INTEGER NOT NULL DEFAULT 0"),
     ("list_shares", "saves", "INTEGER NOT NULL DEFAULT 0"),
+    # адрес вебхука (в нём токен Discord) — Fernet, как secret_enc; открытый `url` обнуляется в Webhooks.encrypt_old_urls
+    ("webhooks", "url_enc", "TEXT"),
 ]
 
 

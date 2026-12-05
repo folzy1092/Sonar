@@ -1043,10 +1043,14 @@ iPhone: `Core/Export/PlaylistExport.swift` (те же правила; ключи
 
 ```json
 // Webhook
-{"id": "a1b2c3d4e5f60718", "url": "https://ha.example/api/webhook/sonar", "events": ["track.started"], "enabled": true,
+{"id": "a1b2c3d4e5f60718", "url": "https://ha.example/.../onar", "events": ["track.started"], "enabled": true,
  "fails": 0, "last_status": 200, "last_error": null, "last_at": 1795000000000, "created_at": 1795000000000, "discord": false}
 ```
 
+- **Адрес в ответах — маска** (в адресе Discord — токен, в Home Assistant — ключ): `https://<хост[:порт]>/.../<последние 4
+  символа пути и запроса>`, хвоста нет, если путь с запросом короче 16 символов (`https://hooks.example/...`). Полный адрес
+  отдаётся только серверу при отправке; на клиенте его не вернуть — править адрес = удалить вебхук и создать заново. Маска
+  начинается с `https://`, три точки — ASCII (чтобы `new URL` на клиентах её разбирал).
 - **События.** `track.started` — `PUT /player/state` с `is_playing` и `state.ref`, отличным от последнего «начавшегося» на
   этом устройстве (`player_state.started_json`, по устройствам): пауза и продолжение того же трека, позиция, повтор одного —
   не события. `track.ref` в теле — это `state.ref` (клиенты кладут его в корень состояния, не в карточку). `track.liked` —

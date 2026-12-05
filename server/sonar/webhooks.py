@@ -9,6 +9,8 @@
 - таймаут 5 с, ответ читаем не дальше 1 КБ, тело запроса — не больше 4 КБ;
 - подпись `X-Sonar-Signature: sha256=<HMAC-SHA256 тела>`; секрет показывается один раз при создании, в базе — шифром
   Fernet (для HMAC он нужен целиком, хэш не годится);
+- сам адрес (в нём ключ получателя, у Discord — токен) тоже шифром Fernet (`url_enc`), открытая колонка `url` пуста;
+  в ответах API — только маска `https://хост/.../хвост` (`mask_url`);
 - ответ не распаковываем (`Accept-Encoding: identity`, `auto_decompress=False`) — сжатая «бомба» не раздует память;
 - хосты вида `127.1` / `0x7f.1` / `0177.0.0.1` (система поймёт их как IP) — отказ;
 - не больше 3 вебхуков на человека; очередь в памяти: 3 повтора через 1 / 10 / 60 с, 20 неудач подряд — вебхук
@@ -293,12 +295,22 @@ def _events(raw) -> list[str]:
     return [e for e in EVENTS if e in raw]
 
 
-def public(r: sqlite3.Row) -> dict:
-    """Вебхук для клиента — без секрета."""
-    return {"id": r["id"], "url": r["url"], "events": r["events"].split(",") if r["events"] else [],
+def mask_url(url: str) -> str:
+    """Адрес для ответов API: схема, хост и последние 4 символа пути (`https://discord.com/.../abcd`). В адресе Discord
+    и Home Assistant — ключ получателя, целиком его наружу не отдаём. Три точки ASCII, не «…»: клиенты разбирают
+    маску как адрес (`new URL`), а «…» превратилось бы в `%E2%80%A6`."""
+    p = urlsplit(url)
+    rest = p.path + (f"?{p.query}" if p.query else "")
+    tail = rest[-4:] if len(rest) >= 16 else ""
+    return f"https://{p.netloc}/..." + (f"/{tail}" if tail else "")
+
+
+def public(r: sqlite3.Row, url: str) -> dict:
+    """Вебхук для клиента — без секрета и с замаскированным адресом (`url` — открытый, из `Webhooks._url`)."""
+    return {"id": r["id"], "url": mask_url(url), "events": r["events"].split(",") if r["events"] else [],
             "enabled": bool(r["enabled"]), "fails": r["fails"], "last_status": r["last_status"],
             "last_error": r["last_error"], "last_at": r["last_at"], "created_at": r["created_at"],
-            "discord": is_discord(r["url"])}
+            "discord": is_discord(url)}
 
 
 class LimitReached(Exception):
@@ -323,12 +335,28 @@ class Webhooks:
         self.started_seq: dict[str, int] = {}       # номер последнего track.started на вебхук
         self.tests: dict[str, list[float]] = {}     # время «Проверить» по пользователю
         self.hook_tests: dict[str, float] = {}      # последнее «Проверить» по вебхуку
+        self.encrypt_old_urls()
+
+    def encrypt_old_urls(self) -> int:
+        """Миграция: адреса, записанные открытыми (колонка `url`), — в `url_enc`, открытую колонку очищаем. Идемпотентно:
+        строки без открытого адреса не трогаем. → сколько строк перешифровано."""
+        rows = self.con.execute("SELECT id, url FROM webhooks WHERE url != '' AND url_enc IS NULL").fetchall()
+        for r in rows:
+            self.con.execute("UPDATE webhooks SET url_enc = ?, url = '' WHERE id = ?",
+                             (self.fernet.encrypt(r["url"].encode()).decode(), r["id"]))
+        # url_enc уже есть, а открытый адрес остался (прерванная миграция) — просто очищаем
+        self.con.execute("UPDATE webhooks SET url = '' WHERE url != '' AND url_enc IS NOT NULL")
+        return len(rows)
+
+    def _url(self, r: sqlite3.Row) -> str:
+        """Полный адрес — только для отправки и разбора; наружу он не идёт."""
+        return self.fernet.decrypt(r["url_enc"].encode()).decode()
 
     # -- список --
 
     def list(self, user_id: str) -> list[dict]:
         rows = self.con.execute("SELECT * FROM webhooks WHERE user_id = ? ORDER BY created_at", (user_id,))
-        return [public(r) for r in rows]
+        return [public(r, self._url(r)) for r in rows]
 
     def create(self, user_id: str, url, events) -> tuple[dict, str]:
         """→ (вебхук, секрет). Секрет отдаётся только здесь."""
@@ -339,14 +367,15 @@ class Webhooks:
             raise LimitReached()
         secret = SECRET_PREFIX + secrets.token_urlsafe(24)
         hook_id = secrets.token_hex(8)
-        self.con.execute("INSERT INTO webhooks (id, user_id, url, secret_enc, events, enabled, fails, created_at)"
-                         " VALUES (?,?,?,?,?,1,0,?)",
-                         (hook_id, user_id, clean, self.fernet.encrypt(secret.encode()).decode(), ",".join(evs), now_ms()))
+        self.con.execute("INSERT INTO webhooks (id, user_id, url, url_enc, secret_enc, events, enabled, fails, created_at)"
+                         " VALUES (?,?,'',?,?,?,1,0,?)",
+                         (hook_id, user_id, self.fernet.encrypt(clean.encode()).decode(),
+                          self.fernet.encrypt(secret.encode()).decode(), ",".join(evs), now_ms()))
         return self.get(user_id, hook_id), secret
 
     def get(self, user_id: str, hook_id: str) -> dict | None:
         r = self.con.execute("SELECT * FROM webhooks WHERE id = ? AND user_id = ?", (hook_id, user_id)).fetchone()
-        return public(r) if r else None
+        return public(r, self._url(r)) if r else None
 
     def delete(self, user_id: str, hook_id: str) -> bool:
         return self.con.execute("DELETE FROM webhooks WHERE id = ? AND user_id = ?", (hook_id, user_id)).rowcount == 1
@@ -370,8 +399,9 @@ class Webhooks:
                              (FAILS_OFF, res.status, res.error, now, hook_id))
 
     async def _send(self, r: sqlite3.Row, event: str, track: dict | None) -> Result:
-        raw = body(event, self._username(r["user_id"]), track, discord=is_discord(r["url"]))
-        return await send(r["url"], raw, headers(event, self._secret(r), raw), lookup=self.lookup)
+        url = self._url(r)
+        raw = body(event, self._username(r["user_id"]), track, discord=is_discord(url))
+        return await send(url, raw, headers(event, self._secret(r), raw), lookup=self.lookup)
 
     # -- доставка --
 
