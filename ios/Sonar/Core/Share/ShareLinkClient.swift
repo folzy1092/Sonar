@@ -73,10 +73,9 @@ enum ShareLinkClient {
         case missing, offline, failed
     }
 
-    /// Снимок `GET /api/share/p/<код>` — без входа, страница публичная.
-    @MainActor
     /// Открытый плейлист из профиля друга (FIXES Э5в §1): `GET /public/users/{ник}/playlists/{id}` → тот же снимок, что
     /// у ссылки, автор — ник, `total` — сколько треков всего.
+    @MainActor
     static func openProfileList(owner: String, id: String) async -> Opened {
         if OfflineFlag.isOn { return .offline }
         guard FriendsCore.validNick(owner), !id.isEmpty, let base = AccountStore.shared.apiBaseURL else { return .missing }
@@ -96,6 +95,8 @@ enum ShareLinkClient {
         }
     }
 
+    /// Снимок `GET /api/share/p/<код>` — без входа, страница публичная.
+    @MainActor
     static func openList(code: String) async -> Opened {
         if OfflineFlag.isOn { return .offline }
         guard ShareLinkCodec.validCode(code) else { return .missing }
