@@ -153,30 +153,8 @@ struct GroupChatScreen: View {
                         .background(mine ? Theme.accent : Theme.raised, in: RoundedRectangle(cornerRadius: Sp.s4, style: .continuous))
                 }
                 ForEach(Array(m.attachments.enumerated()), id: \.offset) { _, a in
-                    switch a {
-                    case let .track(ref, title, artist, cover):
-                        Button {
-                            let track = Track(ref: ref, title: title, artist: artist, artists: [], album: nil, durationMs: 0,
-                                              coverURL: cover, url: nil, explicit: false, available: true)
-                            engine.play([track], at: 0, context: t(chat.title))
-                        } label: {
-                            HStack(spacing: Sp.s3) {
-                                CoverImage(url: cover, cornerRadius: Sp.s2).frame(width: Ctl.l - Sp.s1, height: Ctl.l - Sp.s1)
-                                VStack(alignment: .leading, spacing: 1) {
-                                    Text(title).sonarFont(.small, weight: .semibold).lineLimit(1)
-                                    Text(artist).sonarFont(.meta).foregroundStyle(Theme.textSecondary).lineLimit(1)
-                                }
-                                SonarIcon(.play, size: 16)
-                            }
-                            .padding(Sp.s2)
-                            .background(Theme.raised, in: RoundedRectangle(cornerRadius: Sp.s3, style: .continuous))
-                        }
-                        .buttonStyle(PressableStyle(scale: 0.97))
-                        .foregroundStyle(Theme.text)
-                        .accessibilityLabel(t("Играть «{title}»", ["title": title]))
-                    default:
-                        EmptyView()
-                    }
+                    AttachmentCard(attachment: a, context: t(chat.title),
+                                   onDelete: DMCore.canDelete(m, me: store.me) ? { Task { await store.delete(m) } } : nil)
                 }
             }
         }
