@@ -59,7 +59,53 @@ final class CoreTextTests: XCTestCase {
         XCTAssertNil(ServiceLink.expandedSoundCloud("https://example.com/a/b"))
     }
 
+    // Те же случаи, что `spotify_links` / `youtube_links` / `apple_links` в `providers/links.rs` (FIXES Э5б §2.3).
+    func testSpotifyLinks() {
+        let id = "37i9dQZF1DXcBWIGoYBM5M"
+        XCTAssertEqual(ServiceLink.parse("https://open.spotify.com/playlist/\(id)?si=abc"), .ref("sppl:\(id)"))
+        XCTAssertEqual(ServiceLink.parse("https://open.spotify.com/intl-de/track/\(id)"), .ref("sp:\(id)"))
+        XCTAssertEqual(ServiceLink.parse("open.spotify.com/album/\(id)"), .ref("spalb:\(id)"))
+        XCTAssertEqual(ServiceLink.parse("spotify:artist:\(id)"), .ref("spa:\(id)"))
+        XCTAssertEqual(ServiceLink.parse("https://open.spotify.com/collection/tracks"), .ref("sppl:likes"))
+        XCTAssertNil(ServiceLink.parse("https://open.spotify.com/playlist/short"))
+        XCTAssertNil(ServiceLink.parse("https://open.spotify.com/show/\(id)"))
+    }
+
+    func testYouTubeLinks() {
+        XCTAssertEqual(ServiceLink.parse("https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=RD"), .ref("yt:dQw4w9WgXcQ"))
+        XCTAssertEqual(ServiceLink.parse("https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=RDAMVMdQw4w9WgXcQ"), .ref("yt:dQw4w9WgXcQ"))
+        XCTAssertEqual(ServiceLink.parse("https://music.youtube.com/watch?v=dQw4w9WgXcQ&list=PLabc_123&index=2"), .ref("ytpl:PLabc_123"))
+        XCTAssertEqual(ServiceLink.parse("https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=OLAK5uy_abc"), .ref("ytpl:OLAK5uy_abc"))
+        XCTAssertEqual(ServiceLink.parse("https://youtu.be/dQw4w9WgXcQ?t=3"), .ref("yt:dQw4w9WgXcQ"))
+        XCTAssertEqual(ServiceLink.parse("https://music.youtube.com/watch?v=dQw4w9WgXcQ"), .ref("yt:dQw4w9WgXcQ"))
+        XCTAssertEqual(ServiceLink.parse("https://music.youtube.com/playlist?list=PLabc_123"), .ref("ytpl:PLabc_123"))
+        XCTAssertEqual(ServiceLink.parse("https://music.youtube.com/playlist?list=LM"), .ref("ytpl:likes"))
+        XCTAssertEqual(ServiceLink.parse("https://music.youtube.com/browse/MPREb_abc"), .ref("ytalb:MPREb_abc"))
+        XCTAssertEqual(ServiceLink.parse("https://music.youtube.com/browse/VLPLxyz"), .ref("ytpl:PLxyz"))
+        XCTAssertEqual(ServiceLink.parse("https://music.youtube.com/channel/UCabc"), .ref("yta:UCabc"))
+        XCTAssertNil(ServiceLink.parse("https://youtube.com/watch?v=1"))
+        XCTAssertNil(ServiceLink.parse("https://youtube.com/feed/library"))
+    }
+
+    func testAppleLinks() {
+        let pl = "https://music.apple.com/us/playlist/todays-hits/pl.f4d106fed2bd41149aaacabb233eb5eb"
+        XCTAssertEqual(ServiceLink.parse("\(pl)?l=ru"), .apple(pl))
+        let al = "https://music.apple.com/ru/album/housewife/6822497770"
+        XCTAssertEqual(ServiceLink.parse("\(al)?i=6822497774"), .apple(al))
+        XCTAssertNil(ServiceLink.parse("https://music.apple.com/us/artist/tate-mcrae/1446365464"))
+        XCTAssertNil(ServiceLink.parse("https://music.apple.com/library/playlist/p.abc"))
+    }
+
+    func testVKLinksAreNotRecognized() {
+        // VK убран (2026-11-25): его ссылки — не музыка Sonar
+        XCTAssertNil(ServiceLink.parse("https://vk.com/music/playlist/-2000123_456_ab12cd"))
+        XCTAssertFalse(ServiceLink.looksLikeLink("vk.com/music/playlist/1_2"))
+    }
+
     func testLinkDetection() {
+        XCTAssertTrue(ServiceLink.looksLikeLink("open.spotify.com/track/1"))
+        XCTAssertTrue(ServiceLink.looksLikeLink("spotify:track:1"))
+        XCTAssertTrue(ServiceLink.looksLikeLink("youtu.be/abc"))
         XCTAssertTrue(ServiceLink.looksLikeLink("https://soundcloud.com/a/b"))
         XCTAssertTrue(ServiceLink.looksLikeLink("music.yandex.ru/album/1"))
         XCTAssertFalse(ServiceLink.looksLikeLink("lil peep star shopping"))

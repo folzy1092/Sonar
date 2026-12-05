@@ -383,22 +383,26 @@ actor MusicCore {
 
     /// Ссылка из строки поиска → что за ней.
     func resolveLink(_ text: String) async throws -> LinkItem {
-        guard let link = ServiceLink.parse(text) else { throw ServiceError(message: "Это не ссылка SoundCloud или Яндекс Музыки") }
+        guard let link = ServiceLink.parse(text) else {
+            throw ServiceError(message: "Это не ссылка на трек, альбом, артиста или плейлист музыкального сервиса")
+        }
         switch link {
         case let .ref(ref):
+            // как `resolve_link` на ПК: альбом, исполнитель и плейлист — любого сервиса, трек — только Яндекса
             let parts = ref.split(separator: ":", maxSplits: 1).map(String.init)
-            let yandex = try yandexClient()
             switch parts[0] {
             case "ym":
-                guard let track = try await yandex.tracks([parts[1]]).first else { throw ServiceError(message: "Яндекс Музыка: трек не найден") }
+                guard let track = try await yandexClient().tracks([parts[1]]).first else { throw ServiceError(message: "Яндекс Музыка: трек не найден") }
                 return .track(track)
-            case "ymalb": return .album(try await yandex.album(parts[1]).album)
-            case "yma": return .artist(try await yandex.artist(parts[1]).artist)
-            default:
-                let ids = parts[1].split(separator: ":").map(String.init)
-                guard ids.count == 2 else { throw ServiceError(message: "Неверная ссылка на плейлист") }
-                return .playlist(try await yandex.playlist(uid: ids[0], kind: ids[1]).head)
+            case "sp", "yt":
+                let name = ServiceRegistry.info(parts[0] == "sp" ? .sp : .yt).name
+                throw ServiceError(message: "\(name): ссылки на отдельные треки пока не открываются — вставь ссылку на плейлист или альбом")
+            case "ymalb", "spalb", "ytalb": return .album(try await album(ref).album)
+            case "yma", "spa", "yta": return .artist(try await artist(ref).artist)
+            default: return .playlist(try await playlist(ref).head)
             }
+        case .apple:
+            throw ServiceError(message: "Apple Music: перенос плейлиста по ссылке пока только на ПК")
         case let .soundCloud(short):
             let url = try await expandedSoundCloud(short)
             let json = try await withSoundCloud { try await $0.resolve(url) }
