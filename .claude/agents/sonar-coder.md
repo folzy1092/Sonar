@@ -5,7 +5,7 @@ description: >
   значит «готово». Сам гоняет проверки своей части. Не коммитит и не пушит. Не для задач без брифа и не для
   решений «как делать» — это решает оркестратор.
 model: sonnet
-effort: medium
+effort: high
 tools: [Read, Edit, Write, Grep, Glob, Bash]
 ---
 
