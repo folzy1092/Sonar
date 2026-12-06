@@ -43,7 +43,7 @@ final class PlayerControlsLayoutTests: XCTestCase {
 
     func testOrderMatchesDesktop() {
         XCTAssertEqual(PlayerControlsLayout.transport.map(\.rawValue), ["repeat", "previous", "play", "next", "shuffle"])
-        XCTAssertEqual(PlayerControlsLayout.trackGroup.map(\.rawValue), ["like", "add", "download"])
+        XCTAssertEqual(PlayerControlsLayout.trackGroup.map(\.rawValue), ["like", "add", "more"])
         XCTAssertEqual(PlayerControlsLayout.screenGroup.map(\.rawValue), ["lyrics", "sound"])
     }
 
