@@ -123,7 +123,7 @@ def feed(text, chat_type, monkeypatch):
     async def go():
         from aiogram import Bot
         b = Bot("1:AAA")
-        b._me = SimpleNamespace(id=1, username="SonarMusicApp", is_bot=True, first_name="Sonar")
+        b._me = User(id=1, username="SonarMusicApp", is_bot=True, first_name="Sonar")
         await H.router.propagate_event("message", msg, bot=b, ctx=ctx(), state=State(), event_update=Update(update_id=1, message=msg))
         await b.session.close()
 
