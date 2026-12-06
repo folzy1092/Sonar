@@ -30,7 +30,7 @@ from ..status import Status
 from ..updater import Updater, short
 from . import deep
 from . import screens as S
-from .emoji import e
+from .emoji import e, h
 from .support import Support
 from .ui import Btn, Screen, Shower
 
@@ -810,10 +810,13 @@ def report_url(ctx: Ctx) -> str:
 
 
 def post_footer(ctx: Ctx) -> str:
-    """Подвал поста: «Чат · Баг или идея» ссылками (HTML). Чата нет в настройках — только «Баг или идея»."""
-    parts = []
+    """Подвал поста ссылками прямо в тексте (HTML): бот, сайт, «Sonar Chat», «Баг или идея».
+    Чата нет в настройках (`SONAR_CHAT_URL`) — без него."""
+    site = ctx.settings.site_url
+    parts = [f'{e("bot")} <a href="https://t.me/{escape(ctx.bot_username, quote=True)}">@{h(ctx.bot_username)}</a>',
+             f'{e("web")} <a href="{escape(site, quote=True)}">{h(site.split("://", 1)[-1])}</a>']
     if ctx.settings.chat_url:
-        parts.append(f'{e("sent")} <a href="{escape(ctx.settings.chat_url, quote=True)}">Чат</a>')
+        parts.append(f'{e("sent")} <a href="{escape(ctx.settings.chat_url, quote=True)}">Sonar Chat</a>')
     parts.append(f'{e("badge_bug")} <a href="{escape(report_url(ctx), quote=True)}">Баг или идея</a>')
     return " · ".join(parts)
 
@@ -857,18 +860,15 @@ async def post_button(q: CallbackQuery, rest: str, state: FSMContext, ctx: Ctx):
     if action == "add":
         await state.set_state(Post.button_text)
         return await edit(S.post_ask_button_text())
-    if action == "preset" and (arg in PLATFORMS or (arg == "chat" and chat_url)):
+    if action == "preset" and arg in PLATFORMS:
         try:
-            if arg == "chat":
-                d.add("Чат", chat_url)
-            else:
-                d.add(PLATFORMS[arg], preset_url(ctx, arg))
+            d.add(PLATFORMS[arg], preset_url(ctx, arg))
         except ReleaseError as err:
             await q.answer(err.text, show_alert=True)
         return await save_and_show()
     if action == "template":
         try:
-            d.set_template(preset_url(ctx, "windows"), preset_url(ctx, "ios"), chat_url, report_url(ctx))
+            d.set_template(preset_url(ctx, "windows"), preset_url(ctx, "ios"))
         except ReleaseError as err:
             await q.answer(err.text, show_alert=True)
         return await save_and_show()

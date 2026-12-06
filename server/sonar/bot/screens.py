@@ -455,16 +455,16 @@ def post_ask(channel: str) -> Screen:
 
 
 def post_builder(d: Draft, channel: str, chat_url: str | None = None) -> Screen:
-    """`chat_url` — ссылка на «Sonar Chat» (`SONAR_CHAT_URL`): нет её — нет и кнопки «+ Чат»."""
+    """`chat_url` — ссылка на «Sonar Chat» (`SONAR_CHAT_URL`): нет её — в подвале поста нет ссылки на чат."""
     if d.buttons:
         lines = "\n".join(f"{i}. <b>{h(t)}</b> → {h(u)}" for i, (t, u) in enumerate(d.buttons, 1))
     else:
         lines = "Кнопок пока нет — пост уйдёт без них."
     footer = "включён" if d.footer else "выключен"
-    presets = ([Btn("+ Чат", "sent", "post:preset:chat")] if chat_url else []) + [Btn("Шаблон Sonar", "logo_sonar", "post:template")]
+    presets = [Btn("Шаблон Sonar", "logo_sonar", "post:template")]
     return Screen(
         html=f"{e('sent')} <b>Кнопки поста</b>\n" + quote(lines, f"В ряд по {d.per_row}")
-        + quote(f"Подвал со ссылками «Чат · Баг или идея»: <b>{footer}</b>.\n"
+        + quote(f"Подвал со ссылками в тексте «бот · сайт · Sonar Chat · Баг или идея»: <b>{footer}</b>.\n"
                 f"Канал: {h(channel)}. «Предпросмотр» пришлёт пост сюда — так он будет выглядеть."),
         kb=[[Btn("+ Своя кнопка", "success", "post:add")],
             [Btn("+ Windows", "logo_windows", "post:preset:windows"), Btn("+ iPhone", "logo_apple", "post:preset:ios")],

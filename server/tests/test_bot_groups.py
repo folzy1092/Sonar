@@ -223,32 +223,23 @@ def test_only_owner_in_private_forces_fresh_status():
 
 # ---- шаблон и подвал поста ----
 
-def test_template_sets_two_rows_of_two():
+def test_template_sets_download_buttons_and_turns_on_footer():
     d, _ = run_post(ctx(), "template", Draft(chat_id=1, message_id=2))
-    assert [[t for t, _ in row] for row in d.rows()] == [["Windows", "iPhone"], ["Чат", "Баг или идея"]]
-    assert dict(d.buttons)["Чат"] == CHAT
-    assert dict(d.buttons)["Баг или идея"] == "https://t.me/SonarMusicApp?start=report"
+    assert [[t for t, _ in row] for row in d.rows()] == [["Windows", "iPhone"]]
+    assert d.footer is True                      # чат, бот, сайт — ссылками в тексте поста, не кнопками
 
 
 def test_template_replaces_old_buttons_and_resets_row_width():
     old = Draft(chat_id=1, message_id=2, buttons=[["Свой", "https://a.ru/x"]], per_row=3)
     d, _ = run_post(ctx(), "template", old)
-    assert len(d.buttons) == 4 and d.per_row == 2
+    assert len(d.buttons) == 2 and d.per_row == 2
 
 
-def test_template_without_chat_url_has_no_chat_button():
-    d, _ = run_post(ctx(None), "template", Draft(chat_id=1, message_id=2))
-    assert [[t for t, _ in row] for row in d.rows()] == [["Windows", "iPhone"], ["Баг или идея"]]
-
-
-def test_chat_preset_adds_button_and_is_hidden_without_setting():
+def test_no_chat_button_preset():
     d, _ = run_post(ctx(), "preset:chat", Draft(chat_id=1, message_id=2))
-    assert d.buttons == [["Чат", CHAT]]
-    d, _ = run_post(ctx(None), "preset:chat", Draft(chat_id=1, message_id=2))
     assert d.buttons == []
-    with_chat = [b.text for b in buttons(S.post_builder(Draft(message_id=2), "@c", CHAT))]
-    without = [b.text for b in buttons(S.post_builder(Draft(message_id=2), "@c", None))]
-    assert "+ Чат" in with_chat and "+ Чат" not in without and "Шаблон Sonar" in without
+    labels = [b.text for b in buttons(S.post_builder(Draft(message_id=2), "@c", CHAT))]
+    assert "+ Чат" not in labels and "Шаблон Sonar" in labels
 
 
 def test_footer_toggle_and_builder_label():
@@ -261,9 +252,11 @@ def test_footer_toggle_and_builder_label():
 
 def test_footer_text_has_links_and_premium_emoji():
     f = H.post_footer(ctx())
-    assert f'<a href="{CHAT}">Чат</a>' in f and "start=report" in f and "Баг или идея</a>" in f
+    assert f'<a href="{CHAT}">Sonar Chat</a>' in f and "start=report" in f and "Баг или идея</a>" in f
+    assert '<a href="https://t.me/SonarMusicApp">@SonarMusicApp</a>' in f
+    assert '<a href="https://try-sonar.ru">try-sonar.ru</a>' in f
     assert "tg-emoji" in f and " · " in f
-    assert "Чат" not in H.post_footer(ctx(None))
+    assert "Sonar Chat" not in H.post_footer(ctx(None))
 
 
 def test_footer_is_appended_to_text_post_and_same_in_preview():
