@@ -8,7 +8,6 @@ import {
   isSafeUrl,
   optionLabel,
   parseSiteBuilds,
-  pickNotes,
   sizeLabel,
 } from '../lib/builds-live'
 import type { Platform } from '../lib/releases'
@@ -31,9 +30,7 @@ function initPicker(panel: HTMLElement, list: readonly SiteBuild[], lang: string
   const pick = panel.querySelector<HTMLElement>('[data-pick]')
   const select = pick?.querySelector<HTMLSelectElement>('[data-pick-select]')
   const button = panel.querySelector<HTMLAnchorElement>('[data-dl-btn]')
-  const newsEl = pick?.querySelector<HTMLElement>('[data-pick-news]')
-  const notesEl = pick?.querySelector<HTMLElement>('[data-pick-notes]')
-  if (!pick || !select || !button || !newsEl || !notesEl || list.length < 2) return
+  if (!pick || !select || !button || list.length < 2) return
 
   // версия и размер — над кнопкой, один раз на блок; у выбора их не повторяем
   const versionEl = panel.querySelector<HTMLElement>('[data-win-version], [data-ios-version]')
@@ -62,10 +59,6 @@ function initPicker(panel: HTMLElement, list: readonly SiteBuild[], lang: string
       const size = sizeLabel(b.size, sizeEl.dataset.unit ?? '')
       sizeEl.textContent = size ? ` · ${size}` : ''
     }
-    const notes = pickNotes(b.notes, lang)
-    notesEl.textContent = notes
-    notesEl.lang = b.notes[lang] ? lang : b.notes.en ? 'en' : 'ru'
-    newsEl.hidden = !notes
   }
   show(list[start])
 
@@ -76,10 +69,6 @@ function initPicker(panel: HTMLElement, list: readonly SiteBuild[], lang: string
     show(b)
   })
 
-  // пока выбор открыт, «Что нового» выбранной версии — под кнопкой; общий блок из сборки сайта не нужен
-  panel.querySelectorAll<HTMLElement>('[data-static-news]').forEach((el) => {
-    el.hidden = true
-  })
   pick.hidden = false
 }
 

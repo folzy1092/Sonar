@@ -1,6 +1,6 @@
 ---
 // Выбор версии под кнопкой «Скачать»: скрыт, пока `scripts/builds.ts` не получил от сервера больше одной версии
-// (без JS и без сервера страница такая же, как была). Пункты и тексты «Что нового» вписывает скрипт.
+// (без JS и без сервера страница такая же, как была). Пункты вписывает скрипт; текстов изменений нет.
 import { useT, type Lang } from '../../i18n'
 
 interface Props {
@@ -18,14 +18,10 @@ const id = `pick-${platform}`
     <label class="pick__label" for={id}>{t('Версия')}</label>
     <select id={id} class="pick__select" data-pick-select></select>
   </div>
-  <div class="pick__news" data-pick-news hidden>
-    <p class="pick__title">{t('Что нового')}</p>
-    <p class="pick__notes" data-pick-notes></p>
-  </div>
 </div>
 
 <style>
-  .pick { display: grid; gap: 14px; }
+  .pick { display: grid; }
   .pick[hidden] { display: none; }
   .pick__row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
   .pick__label { font-weight: 600; font-size: 14px; }
@@ -42,15 +38,6 @@ const id = `pick-${platform}`
     transition: border-color var(--t) var(--ease);
   }
   .pick__select:hover { border-color: var(--border-strong); }
-  .pick__news {
-    border-top: 1px solid var(--border);
-    padding-top: 14px;
-    color: var(--text-2);
-    font-size: 14px;
-  }
-  .pick__news[hidden] { display: none; }
-  .pick__title { margin: 0; font-weight: 600; color: var(--text); }
-  .pick__notes { margin: 8px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
   @media (max-width: 520px) {
     .pick__select { flex: 1; min-width: 0; }
   }

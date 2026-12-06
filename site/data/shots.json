@@ -1,7 +1,8 @@
 {
-  "$comment": "Скриншоты для карусели на главной (public/shots/). Только без личных данных. alt — ключ перевода (русская строка).",
+  "$comment": "Скриншоты на главной (public/shots/): ПК крупно, два iPhone поверх. Только без личных данных. alt — ключ перевода (русская строка). pc-style.webp в список не входит, файл оставлен.",
   "shots": [
-    { "src": "/shots/pc-home.webp", "width": 1296, "height": 811, "platform": "windows", "alt": "Главная Sonar на ПК: приветствие, Sonar Mix и подборки" },
-    { "src": "/shots/pc-style.webp", "width": 1294, "height": 814, "platform": "windows", "alt": "Настройки Sonar на ПК: готовые стили и шрифты интерфейса" }
+    { "id": "pc", "src": "/shots/pc-home.webp", "width": 1296, "height": 811, "platform": "windows", "alt": "Главная Sonar на ПК: приветствие, Sonar Mix и подборки" },
+    { "id": "ios-home", "src": "/shots/ios-home.webp", "width": 590, "height": 1279, "platform": "ios", "alt": "Главная Sonar на iPhone: приветствие, Sonar Mix и подборки" },
+    { "id": "ios-player", "src": "/shots/ios-player.webp", "width": 590, "height": 1279, "platform": "ios", "alt": "Плеер Sonar на iPhone: обложка, перемотка и кнопки управления" }
   ]
 }

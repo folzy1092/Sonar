@@ -1,6 +1,7 @@
 ---
-// Скачать `#download` (SITE.md §3.5): вкладки Windows и iOS с бегущим индикатором. macOS, Linux, Android —
-// не показываем: их нет. `#ios` / `#windows` в адресе выбирают вкладку, на iPhone сразу открыта iOS.
+// Скачать `#download` (SITE.md §3.5): вкладки Windows и iOS с бегущим индикатором и третья, Android, приглушённая:
+// сборки нет, по нажатию рядом появляется «В разработке». `#ios` / `#windows` в адресе выбирают вкладку, на iPhone
+// сразу открыта iOS. «Что нового» в блоке нет — оно в Telegram.
 import { LINKS } from '../../config'
 import { href, useT, type Lang } from '../../i18n'
 import { IOS, latestEntry } from '../../lib/releases'
@@ -34,6 +35,7 @@ const IOS_STEPS = [
     </div>
 
     <div class="dl__box card" data-reveal style="--i: 1" data-dl>
+      <div class="dl__bar">
       <div class="dl__tabs" role="tablist" aria-label={t('Платформа')}>
         <span class="dl__indicator" aria-hidden="true"></span>
         <button type="button" role="tab" id="tab-windows" aria-controls="panel-windows" aria-selected="true" data-tab="windows">
@@ -44,6 +46,14 @@ const IOS_STEPS = [
           <Icon name="mc:apple-fill" />
           iPhone
         </button>
+        <button type="button" role="tab" aria-selected="false" class="dl__soon-tab" aria-disabled="true" aria-describedby="dl-soon" data-soon>
+          <Icon name="mc:android-fill" />
+          Android
+        </button>
+      </div>
+      <p class="dl__soon" id="dl-soon" role="status">
+        <span data-soon-text hidden>{t('В разработке')}</span>
+      </p>
       </div>
 
       <div class="dl__panels">
@@ -69,21 +79,6 @@ const IOS_STEPS = [
               <a class="link" href={href(lang, '/faq#smartscreen')}>{t('Почему так')}</a>
             </span>
           </p>
-          {
-            win && (
-              <details class="dl__news" data-static-news>
-                <summary>
-                  {t('Что нового')} · {win.title}
-                  <Icon name="mc:down-line" size={18} class="dl__chev" />
-                </summary>
-                <ul lang="ru">
-                  {win.changes.map((c) => (
-                    <li>{c}</li>
-                  ))}
-                </ul>
-              </details>
-            )
-          }
         </div>
 
         <div class="dl__panel" role="tabpanel" id="panel-ios" aria-labelledby="tab-ios" data-panel="ios" hidden>
@@ -109,13 +104,6 @@ const IOS_STEPS = [
               {t('Подробно, с ответами на частые проблемы, —')} <a class="link" href={href(lang, '/faq#ios')}>{t('как установить на iPhone')}</a>
             </span>
           </p>
-          <details class="dl__news" data-static-news>
-            <summary>
-              {t('Что нового')} · <span data-ios-build data-template={t('сборка {b}', { b: '{b}' })}>{t('сборка {b}', { b: IOS.build })}</span>
-              <Icon name="mc:down-line" size={18} class="dl__chev" />
-            </summary>
-            <p lang="ru" data-ios-notes>{IOS.notes}</p>
-          </details>
         </div>
       </div>
 
@@ -164,6 +152,14 @@ const IOS_STEPS = [
   for (const box of document.querySelectorAll<HTMLElement>('[data-dl]')) {
     select(box, tabFromHash() ?? (onIos ? 'ios' : 'windows'))
     const tabs = [...box.querySelectorAll<HTMLButtonElement>('[data-tab]')]
+    // Android: сборки нет — вкладка не открывается, рядом показываем «В разработке» (фокус с клавиатуры работает)
+    const soon = box.querySelector<HTMLButtonElement>('[data-soon]')
+    const soonText = box.querySelector<HTMLElement>('[data-soon-text]')
+    soon?.addEventListener('click', () => {
+      if (soonText) soonText.hidden = false
+    })
+    // выбрали другую платформу — подпись убираем
+    tabs.forEach((btn) => btn.addEventListener('click', () => soonText && (soonText.hidden = true)))
     tabs.forEach((btn) => {
       btn.addEventListener('click', () => select(box, btn.dataset.tab as Tab))
       btn.addEventListener('keydown', (e) => {
@@ -225,16 +221,6 @@ const IOS_STEPS = [
           if (pickOpen(el)) return
           el.textContent = (el.dataset.template ?? '{v} ({b})').replace('{v}', ios.version).replace('{b}', String(ios.build))
         })
-        // «Что нового» — от той же сборки, иначе под новой версией висел бы текст старой
-        document.querySelectorAll<HTMLElement>('[data-ios-build]').forEach((el) => {
-          el.textContent = (el.dataset.template ?? '{b}').replace('{b}', String(ios.build))
-        })
-        if (ios.notes) {
-          document.querySelectorAll<HTMLElement>('[data-ios-notes]').forEach((el) => {
-            el.textContent = ios.notes
-            el.lang = lang
-          })
-        }
       })
       .catch(() => {
         /* нет сети — показываем версию из сборки */
@@ -255,7 +241,7 @@ const IOS_STEPS = [
   .dl__tabs {
     position: relative;
     display: grid;
-    grid-template-columns: 1fr 1fr;
+    grid-template-columns: repeat(3, 1fr);
     padding: 4px;
     border-radius: var(--r-pill);
     background: var(--surface-1);
@@ -281,12 +267,26 @@ const IOS_STEPS = [
   .dl__indicator {
     position: absolute;
     inset: 4px auto 4px 4px;
-    width: calc(50% - 4px);
+    width: calc((100% - 8px) / 3);
     border-radius: var(--r-pill);
     background: var(--accent);
     transition: transform 380ms var(--ease);
   }
   [data-tab='ios'] .dl__indicator { transform: translateX(100%); }
+
+  .dl__tabs .dl__soon-tab { opacity: 0.45; cursor: default; }
+  .dl__soon-tab:focus-visible { opacity: 0.8; }
+  .dl__bar { position: relative; }
+  /* подпись под вкладкой Android, в зазоре между вкладками и панелью: раскладку не двигает */
+  .dl__soon {
+    position: absolute;
+    top: calc(100% + 3px);
+    right: 14px;
+    margin: 0;
+    font-size: 13px;
+    line-height: 1.3;
+    color: var(--text-2);
+  }
 
   .dl__panel {
     display: grid;
@@ -342,30 +342,6 @@ const IOS_STEPS = [
     color: var(--text);
     font-weight: 700;
     font-size: 13px;
-  }
-  .dl__news {
-    border-top: 1px solid var(--border);
-    padding-top: 14px;
-    color: var(--text-2);
-    font-size: 14px;
-  }
-  .dl__news summary {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    cursor: pointer;
-    list-style: none;
-    font-weight: 600;
-    color: var(--text);
-  }
-  .dl__news summary::-webkit-details-marker { display: none; }
-  .dl__news :global(.dl__chev) { margin-left: auto; transition: transform var(--t) var(--ease); }
-  .dl__news[open] :global(.dl__chev) { transform: rotate(180deg); }
-  .dl__news ul, .dl__news p { margin: 12px 0 0; padding-left: 18px; display: grid; gap: 6px; }
-  .dl__news p { padding-left: 0; }
-  .dl__news[open] > :not(summary) { animation: fade-in 320ms var(--ease); }
-  @keyframes fade-in {
-    from { opacity: 0; transform: translateY(-4px); }
   }
   .dl__links { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px 22px; font-size: 14px; }
 
