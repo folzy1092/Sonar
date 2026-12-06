@@ -5,7 +5,7 @@ import { screenGroup, trackGroup, transport } from './controls-layout'
 describe('кнопки полноэкранного плеера', () => {
   it('порядок совпадает с iPhone', () => {
     expect(transport).toEqual(['repeat', 'previous', 'play', 'next', 'shuffle'])
-    expect(trackGroup).toEqual(['like', 'add', 'download'])
+    expect(trackGroup).toEqual(['like', 'add', 'more'])
     expect(screenGroup).toEqual(['lyrics', 'sound'])
   })
 

@@ -1050,7 +1050,7 @@ struct FullPlayerView: View {
         .foregroundStyle(Theme.textSecondary)
     }
 
-    /// Кнопки (PACK_3 §3): капсула транспорта, под ней «трек» (♥ ＋ ⬇) слева и «экран и звук» (Т ⚙︎) справа. В тексте —
+    /// Кнопки (PACK_3 §3): капсула транспорта, под ней «трек» (♥ ＋ ⋯) слева и «экран и звук» (Т ⚙︎) справа. В тексте —
     /// то же на тех же местах, только мельче (`PlayerControlsLayout.compact`). Порядок — `PlayerControlsLayout`, общий с ПК.
     private var controls: some View {
         let layout = PlayerControlsLayout.current(lyricsOpen: showLyrics)
@@ -1088,7 +1088,7 @@ struct FullPlayerView: View {
         CGSize(width: layout.groupHeight, height: layout.groupHeight)
     }
 
-    /// ♥ · ＋ · ⬇.
+    /// ♥ · ＋ · ⋯.
     @ViewBuilder
     private func trackButtons(_ track: Track, _ layout: PlayerControlsLayout) -> some View {
         let cell = groupCell(layout)
@@ -1107,56 +1107,41 @@ struct FullPlayerView: View {
                 .contentShape(Rectangle())
         }
         .accessibilityLabel(t("Добавить в плейлист"))
-        downloadButton(track, layout)
+        moreButton(track, layout)
     }
 
-    /// ⬇: не скачан — в очередь загрузок; качается — процент; скачан — галочка, тап открывает меню трека
-    /// («Удалить загрузку» там, чтобы не стереть файл случайным касанием).
+    /// ⋯: меню трека, то же, что у «⋯» в шапке. «Скачать» / «Удалить загрузку» живут в нём (`TrackSheet.downloadRow`).
+    /// Есть всегда: и у своих файлов, и в офлайне. Состояние загрузки — метка в углу значка: кольцо, пока качается,
+    /// точка акцента, когда скачан; подпись для VoiceOver — рядом с названием кнопки.
     @ViewBuilder
-    private func downloadButton(_ track: Track, _ layout: PlayerControlsLayout) -> some View {
+    private func moreButton(_ track: Track, _ layout: PlayerControlsLayout) -> some View {
         let cell = groupCell(layout)
         let downloads = DownloadStore.shared
-        if ServiceRegistry.service(of: track.ref) == .local || OfflineFlag.isOn {
-            // свой файл скачивать некуда, в офлайне очередь не стартует — место пустое, раскладка не прыгает
-            Color.clear.frame(width: cell.width, height: cell.height)
-        } else if let progress = downloads.progress[track.ref] {
-            Group {
-                if progress > 0 {
-                    Text("\(Int(progress * 100))%")
-                        .sonarFont(.meta, mono: true)
-                        .foregroundStyle(Theme.textSecondary)
-                } else {
-                    ProgressView().controlSize(.small).tint(Theme.textSecondary)
+        let progress = downloads.progress[track.ref]
+        let isDownloaded = progress == nil && downloads.isDownloaded(track.ref)
+        let note: String? = progress != nil ? t("Скачивается…") : isDownloaded ? t("Скачано") : nil
+        Button { touched(); trackMenu = TrackMenuItem(track: track) } label: {
+            SonarIcon(.more, size: layout.groupIcon)
+                .frame(width: cell.width, height: cell.height)
+                .overlay(alignment: .topTrailing) {
+                    if let progress {
+                        ZStack {
+                            Circle().stroke(Theme.textSecondary.opacity(0.4), lineWidth: 2)
+                            Circle().trim(from: 0, to: max(0.12, progress))
+                                .stroke(Theme.accent, style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                                .rotationEffect(.degrees(-90))
+                        }
+                        .frame(width: 10, height: 10)
+                        .padding(8)
+                    } else if isDownloaded {
+                        Circle().fill(Theme.accent)
+                            .frame(width: 7, height: 7)
+                            .padding(9)
+                    }
                 }
-            }
-            .frame(width: cell.width, height: cell.height)
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(t("Скачивается…"))
-        } else if downloads.isDownloaded(track.ref) {
-            Button { touched(); trackMenu = TrackMenuItem(track: track) } label: {
-                SonarIcon(.check, size: layout.groupIcon)
-                    .foregroundStyle(Theme.accent)
-                    .frame(width: cell.width, height: cell.height)
-                    .contentShape(Rectangle())
-            }
-            .accessibilityLabel(t("Скачано"))
-        } else {
-            Button {
-                touched()
-                downloads.download(track)
-                if downloads.progress[track.ref] != nil {
-                    engine.message = t("Скачиваю «{title}»", ["title": track.title])
-                } else if let error = downloads.message {
-                    engine.message = error
-                    downloads.message = nil
-                }
-            } label: {
-                SonarIcon(.download, size: layout.groupIcon)
-                    .frame(width: cell.width, height: cell.height)
-                    .contentShape(Rectangle())
-            }
-            .accessibilityLabel(t("Скачать"))
+                .contentShape(Rectangle())
         }
+        .accessibilityLabel(note.map { "\(t("Меню трека")), \($0)" } ?? t("Меню трека"))
     }
 
     /// Т · ⚙︎. Т всегда справа: тап — текст ⇄ обложка, зажать — меню текста; с открытым текстом подсвечена.

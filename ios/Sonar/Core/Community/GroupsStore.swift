@@ -14,7 +14,7 @@ final class GroupsStore {
     /// Ник → имя (подпись автора в ленте и в списке).
     private(set) var authors: [String: ListenerUser] = [:]
     var lastError: String?
-    /// Последний запрос списка не дошёл до сервера: чаты показаны из кэша или как были («нет связи»).
+    /// Последний запрос списка упал без ответа: чаты показаны из кэша или как были («нет связи»).
     private(set) var stale = false
     /// Открытый групповой чат: без сокета `DMStore.tick` перечитывает его ленту (живых `group.*` тогда нет).
     var openChat: GroupID?

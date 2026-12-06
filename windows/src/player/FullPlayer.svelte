@@ -55,16 +55,11 @@
   const withCover = $derived(lyrics.coverShown)
   const dl = $derived(track && !isLocalRef(track.ref) ? downloads.stateOf(track.ref) : 'unsupported')
   const dlBusy = $derived(dl === 'queued' || dl === 'active')
-  const dlTitle = $derived(
-    dl === 'queued' ? t('В очереди на скачивание') : dl === 'active' ? t('Скачивается') : dl === 'done' ? t('Скачано') : dl === 'failed' ? t('Не скачалось') : t('Скачать'),
+  /** Подпись состояния скачивания на «⋯»: пусто, пока трек не качался (и у своих файлов). */
+  const dlNote = $derived(
+    dl === 'queued' ? t('В очереди на скачивание') : dl === 'active' ? t('Скачивается') : dl === 'done' ? t('Скачано') : dl === 'failed' ? t('Не скачалось') : '',
   )
-
-  /** ⬇: скачан — меню трека, не скачалось — ещё раз, качается — ничего. */
-  function onDownload(e: MouseEvent) {
-    if (!track || dlBusy || dl === 'unsupported') return
-    if (dl === 'done') trackMenu.openAt({ track }, e.currentTarget as HTMLElement)
-    else void downloads.download([track])
-  }
+  const moreTitle = $derived(dlNote ? `${t('Меню трека')} · ${dlNote}` : t('Меню трека'))
 
   /** Т: текст рядом с обложкой ⇄ только обложка; «только текст» из меню текста тоже выключается в обложку. */
   function toggleLyrics() {
@@ -328,17 +323,16 @@
       >
         <Icon name="plus" size={18} />
       </button>
-    {:else if b === 'download' && track}
+    {:else if b === 'more' && track}
       <button
-        class="g-btn"
-        class:on={dl === 'done'}
-        class:busy={dlBusy}
-        aria-label={dlTitle}
-        title={dlTitle}
-        disabled={dl === 'unsupported'}
-        onclick={onDownload}
+        class="g-btn more"
+        aria-label={moreTitle}
+        title={moreTitle}
+        aria-haspopup="menu"
+        onclick={(e) => track && trackMenu.openAt({ track }, e.currentTarget)}
       >
-        <Icon name={dl === 'done' ? 'check' : dl === 'failed' ? 'x' : 'cloudDown'} size={18} />
+        <Icon name="dots" size={18} />
+        {#if dlNote}<span class="mark" class:busy={dlBusy} class:done={dl === 'done'} class:failed={dl === 'failed'} aria-hidden="true"></span>{/if}
       </button>
     {:else if b === 'lyrics'}
       <button
@@ -780,8 +774,27 @@
     opacity: 0.35;
     cursor: default;
   }
-  .g-btn.busy {
+  /* метка скачивания на «⋯»: точка — в очереди / качается (мигает), скачан (акцент), не скачалось (красная) */
+  .g-btn.more {
+    position: relative;
+  }
+  .mark {
+    position: absolute;
+    top: 6px;
+    right: 6px;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: rgba(255, 255, 255, 0.7);
+  }
+  .mark.busy {
     animation: pulse 1s ease-in-out infinite;
+  }
+  .mark.done {
+    background: var(--accent);
+  }
+  .mark.failed {
+    background: var(--danger);
   }
   .play {
     display: grid;
@@ -869,7 +882,7 @@
     .col,
     .lyrics-col,
     .play.loading,
-    .g-btn.busy {
+    .mark.busy {
       animation: none;
     }
   }
