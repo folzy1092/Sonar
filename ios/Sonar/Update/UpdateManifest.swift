@@ -170,6 +170,108 @@ struct ChangelogEntry: Equatable, Sendable, Identifiable {
     }
 }
 
+// MARK: «Что нового» накопительно
+// Менять в обоих местах: ПК `windows/src/lib/update-core.ts` (`mergeChanges`, `sectionKind`). Общий пример для обоих
+// тестов — `windows/src/lib/update-changes.fixture.json`, тест здесь — `WhatsNewTests.swift`.
+
+/// Раздел заметок одной версии: `name` — как назван в источнике («Новое», «Фиксы», «features» …).
+struct ChangeSection: Equatable, Sendable {
+    var name: String
+    var items: [String]
+}
+
+/// Заметки одной версии.
+struct ReleaseChanges: Equatable, Sendable {
+    var version: String
+    var sections: [ChangeSection]
+}
+
+/// Три раздела экрана обновления в порядке показа.
+enum ChangeKind: String, CaseIterable, Sendable {
+    case added, changed, fixed
+}
+
+/// Объединённый раздел «Что нового».
+struct MergedChanges: Equatable, Sendable {
+    var kind: ChangeKind
+    var items: [String]
+}
+
+enum WhatsNew {
+    private static let addedNames: Set<String> = ["добавлено", "добавлен", "новое", "новые функции", "новинки", "added", "new", "feature", "features", "feat"]
+    private static let fixedNames: Set<String> = ["исправлено", "исправления", "исправление", "исправлены", "фиксы", "фикс", "баги", "fixed", "fixes", "fix", "bugfix", "bugfixes"]
+
+    /// Название раздела → один из трёх; всё незнакомое — «Изменено».
+    nonisolated static func kind(of name: String) -> ChangeKind {
+        var key = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        while let last = key.last, last == ":" || last == "." { key.removeLast() }
+        key = key.lowercased()
+        if addedNames.contains(key) { return .added }
+        if fixedNames.contains(key) { return .fixed }
+        return .changed
+    }
+
+    /// Сравнение версий «1.2.3» (Г.О.Ф): < 0 — a старше, 0 — равны, > 0 — a новее.
+    nonisolated static func compareVersions(_ a: String, _ b: String) -> Int {
+        func parts(_ version: String) -> [Int] {
+            let bare = version.hasPrefix("v") ? String(version.dropFirst()) : version
+            return bare.split(omittingEmptySubsequences: false, whereSeparator: { $0 == "." || $0 == "-" })
+                .map { part in Int(part.prefix(while: { char in ("0" ... "9").contains(char) })) ?? 0 }
+        }
+        let x = parts(a), y = parts(b)
+        for i in 0 ..< max(x.count, y.count, 3) {
+            let d = (i < x.count ? x[i] : 0) - (i < y.count ? y[i] : 0)
+            if d != 0 { return d }
+        }
+        return 0
+    }
+
+    /// Все версии строго новее `installed` и не новее `target` (нет границы — не режем), пункты по разделам
+    /// Добавлено → Изменено → Исправлено, от новой версии к старой, одинаковые пункты (без учёта регистра и лишних
+    /// пробелов) — один раз, пустые разделы не возвращаются. `entries` — от новой версии к старой.
+    nonisolated static func merge(_ entries: [ReleaseChanges], installed: String?, target: String?) -> [MergedChanges] {
+        var buckets: [ChangeKind: [String]] = [:]
+        var seen: [ChangeKind: Set<String>] = [:]
+        for entry in entries {
+            if let installed, !installed.isEmpty, compareVersions(entry.version, installed) <= 0 { continue }
+            if let target, !target.isEmpty, compareVersions(entry.version, target) > 0 { continue }
+            for section in entry.sections {
+                let bucket = WhatsNew.kind(of: section.name)
+                for raw in section.items {
+                    let item = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let key = item.split(whereSeparator: \.isWhitespace).joined(separator: " ").lowercased()
+                    if item.isEmpty || seen[bucket, default: []].contains(key) { continue }
+                    seen[bucket, default: []].insert(key)
+                    buckets[bucket, default: []].append(item)
+                }
+            }
+        }
+        return ChangeKind.allCases.compactMap { bucket in
+            guard let items = buckets[bucket], !items.isEmpty else { return nil }
+            return MergedChanges(kind: bucket, items: items)
+        }
+    }
+
+    /// Заметки сборки (`notes` ответа сервера) → пункты: строки «- …», «• …» или просто строки.
+    nonisolated static func noteLines(_ notes: String) -> [String] {
+        notes.split(whereSeparator: \.isNewline)
+            .map { $0.replacingOccurrences(of: #"^\s*(?:[-*•]|\d+[.)])\s*"#, with: "", options: .regularExpression)
+                .trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+    }
+}
+
+extension ChangelogEntry {
+    /// Пункты записи по разделам: `new` → Добавлено, `fixed` → Исправлено, остальное → Изменено.
+    var releaseChanges: ReleaseChanges {
+        ReleaseChanges(version: version ?? "", sections: [
+            ChangeSection(name: "added", items: newItems),
+            ChangeSection(name: "changed", items: items),
+            ChangeSection(name: "fixed", items: fixedItems),
+        ])
+    }
+}
+
 /// Объявленная сборка, которую можно поставить.
 struct UpdateRelease: Equatable, Sendable {
     var build: Int
@@ -182,6 +284,18 @@ struct UpdateRelease: Equatable, Sendable {
     var isRequired = false
     /// Изменения всех сборок новее установленной, новые сверху.
     var changelog: [ChangelogEntry] = []
+
+    /// «Что нового» с установленной сборки до этой: изменения всех пропущенных сборок слиты в три раздела. Записи
+    /// объявленной сборки в истории нет (сборка ещё не попала в changelog.json) — вместо неё её заметки с сервера.
+    /// Ничего нет — пусто, и блока на экране нет.
+    var whatsNew: [MergedChanges] {
+        var records = changelog.map(\.releaseChanges)
+        let lines = WhatsNew.noteLines(notes)
+        if !lines.isEmpty, !changelog.contains(where: { $0.build == build }) {
+            records.insert(ReleaseChanges(version: version ?? "", sections: [ChangeSection(name: "changes", items: lines)]), at: 0)
+        }
+        return WhatsNew.merge(records, installed: nil, target: nil)
+    }
 
     /// "0.1.1 (15)" или "сборка 15".
     var label: String {

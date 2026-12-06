@@ -50,7 +50,7 @@ enum SelfUpdateText {
 
 /// «Обновление» — открывается из всплывашки и из «Обновлений» в профиле: текущая → новая версия,
 /// сколько функций и исправлений, главная кнопка (есть пара — скачать, подписать и поставить; нет —
-/// ссылка на IPA), прогресс по стадиям с диагностикой и изменения каждой пропущенной сборки.
+/// ссылка на IPA), прогресс по стадиям с диагностикой и «Что нового» — изменения пропущенных сборок разом.
 struct UpdateView: View {
     @Environment(UpdateChecker.self) private var checker
     @Environment(SelfUpdater.self) private var updater
@@ -73,17 +73,9 @@ struct UpdateView: View {
                     .cascade(1)
             }
 
-            if let release = checker.available, !release.changelog.isEmpty {
-                VStack(alignment: .leading, spacing: 14) {
-                    ForEach(Array(release.changelog.enumerated()), id: \.element.build) { index, entry in
-                        ChangelogCard(entry: entry)
-                            .cascade(index + 2)
-                    }
-                }
-            } else if let release = checker.available, !release.notes.isEmpty {
-                Text(release.notes)
-                    .font(.system(size: 15))
-                    .foregroundStyle(Theme.textSecondary)
+            // «Что нового» накопительно: пропущенные сборки слиты в Добавлено / Изменено / Исправлено; пусто — блока нет
+            if let release = checker.available, !release.whatsNew.isEmpty {
+                WhatsNewCard(sections: release.whatsNew)
                     .cascade(2)
             }
         }
@@ -285,6 +277,56 @@ struct ProgressCard: View {
             }
         }
         .animation(Motion.spring, value: updater.stage)
+    }
+}
+
+/// «Что нового» накопительно: Добавлено, Изменено, Исправлено — пункты всех пропущенных сборок, новые выше.
+@MainActor
+struct WhatsNewCard: View {
+    let sections: [MergedChanges]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            ForEach(sections, id: \.kind) { section in
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(title(section.kind))
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundStyle(tint(section.kind))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(tint(section.kind).opacity(0.14), in: Capsule())
+                    ForEach(Array(section.items.enumerated()), id: \.offset) { _, item in
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            Circle().fill(Theme.textTertiary).frame(width: 4, height: 4).offset(y: -3)
+                            Text(item)
+                                .font(.system(size: 15))
+                                .foregroundStyle(Theme.text.opacity(0.88))
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                }
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Theme.card, in: RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous).strokeBorder(Theme.line))
+    }
+
+    private func title(_ kind: ChangeKind) -> String {
+        switch kind {
+        case .added: return t("Добавлено")
+        case .changed: return t("Изменено")
+        case .fixed: return t("Исправлено")
+        }
+    }
+
+    private func tint(_ kind: ChangeKind) -> Color {
+        switch kind {
+        case .added: return Theme.accent
+        case .changed: return Theme.textSecondary
+        case .fixed: return Theme.success
+        }
     }
 }
 

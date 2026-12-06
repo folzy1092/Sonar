@@ -1,7 +1,7 @@
 <script lang="ts">
-  // «Подробнее» из всплывашки обновления: окно по центру со всем, что придёт с новой версией —
-  // каждая версия между установленной и найденной (updates/changelog.json: название, дата, все
-  // пункты), а если в истории записи нет (авто-патч с CI) — все заметки релиза целиком.
+  // «Подробнее» из всплывашки обновления: окно по центру с тем, что придёт с новой версией — «Что нового»
+  // накопительно: все версии между установленной и найденной слиты в три раздела (Добавлено, Изменено, Исправлено),
+  // новые пункты выше (lib/update-core.ts `whatsNew`, то же правило у iPhone). Записей нет — блока нет.
   // Закрывается только кликом: крестик или клик мимо окна.
   import { onMount } from 'svelte'
   import Icon from '../components/Icon.svelte'
@@ -9,7 +9,7 @@
   import { pop } from '../lib/motion'
   import { cascade } from '../lib/cascade'
   import { updater } from '../lib/updater.svelte'
-  import { pendingEntries } from '../lib/update-core'
+  import { whatsNew, type ChangeKind } from '../lib/update-core'
   import { settingsPanel } from '../pages/settings-section.svelte'
   import { t, lang } from '../lib/i18n.svelte'
 
@@ -18,7 +18,9 @@
   onMount(() => void updater.loadChangelog())
 
   const p = $derived(updater.phase)
-  const entries = $derived(updater.changelog ? pendingEntries(updater.changelog, updater.current, updater.version) : [])
+  const sections = $derived(updater.changelog ? whatsNew(updater.changelog, updater.current, updater.version, updater.notes) : [])
+
+  const title = (kind: ChangeKind) => (kind === 'added' ? t('Добавлено') : kind === 'fixed' ? t('Исправлено') : t('Изменено'))
 
   const LOCALES = { ru: 'ru-RU', en: 'en-GB', uk: 'uk-UA', es: 'es-ES', de: 'de-DE', pl: 'pl-PL' } as const
   const dateText = (d: string) => {
@@ -46,41 +48,22 @@
       <button class="x" aria-label={t('Закрыть')} onclick={onclose}><Icon name="x" size={16} /></button>
     </header>
 
-    <div class="body app-scroll">
-      {#if updater.changelog === null}
-        <div class="skel ph"></div>
-      {:else if entries.length}
+    {#if updater.changelog === null}
+      <div class="body app-scroll"><div class="skel ph"></div></div>
+    {:else if sections.length}
+      <div class="body app-scroll">
         <div use:cascade>
-          {#each entries as e (e.version)}
-            <article>
-              <div class="eh">
-                <span class="ver">{e.version}</span>
-                {#if e.title}<b>{e.title}</b>{/if}
-                {#if dateText(e.date)}<small>{dateText(e.date)}</small>{/if}
-              </div>
+          {#each sections as s (s.kind)}
+            <section>
+              <h3>{title(s.kind)}</h3>
               <ul>
-                {#each e.changes as c, i (i)}<li>{c}</li>{/each}
+                {#each s.items as c, i (i)}<li>{c}</li>{/each}
               </ul>
-            </article>
+            </section>
           {/each}
         </div>
-        <!-- найденная версия — авто-патч поверх записи истории: его заметки отдельным блоком -->
-        {#if updater.notes.length && !entries.some((e) => e.version === updater.version)}
-          <article>
-            <div class="eh"><span class="ver">{t('мелочи')}</span><b>{t('Исправления и доработки')}</b></div>
-            <ul>
-              {#each updater.notes as n, i (i)}<li>{n}</li>{/each}
-            </ul>
-          </article>
-        {/if}
-      {:else if updater.notes.length}
-        <ul use:cascade>
-          {#each updater.notes as n, i (i)}<li>{n}</li>{/each}
-        </ul>
-      {:else}
-        <p class="empty">{t('Исправления и небольшие доработки.')}</p>
-      {/if}
-    </div>
+      </div>
+    {/if}
 
     <footer>
       <button class="btn" onclick={allVersions}>{t('Все версии')}</button>
@@ -166,34 +149,21 @@
     overflow-y: auto;
     padding: 4px 16px 8px 20px;
   }
-  article + article {
+  section + section {
     margin-top: 16px;
     padding-top: 14px;
     border-top: 1px solid var(--border);
   }
-  .eh {
-    display: flex;
-    align-items: baseline;
-    flex-wrap: wrap;
-    gap: 4px 8px;
-    margin-bottom: 6px;
-  }
-  .ver {
-    padding: 1px 7px;
+  h3 {
+    display: inline-block;
+    margin: 6px 0 4px;
+    padding: 1px 8px;
     border-radius: 6px;
     background: var(--accent-soft);
     color: var(--accent);
     font-size: calc(11px * var(--fs, 1));
     font-weight: 700;
-    font-variant-numeric: tabular-nums;
-  }
-  .eh b {
-    font-size: calc(14px * var(--fs, 1));
-  }
-  .eh small {
-    margin-left: auto;
-    font-size: calc(11px * var(--fs, 1));
-    color: var(--text-3);
+    letter-spacing: 0.02em;
   }
   ul {
     margin: 0;
@@ -217,10 +187,6 @@
     border-radius: 50%;
     background: var(--accent);
     opacity: 0.7;
-  }
-  .empty {
-    margin: 6px 0;
-    color: var(--text-3);
   }
   .ph {
     height: 140px;

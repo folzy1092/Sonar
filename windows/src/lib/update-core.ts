@@ -9,6 +9,8 @@ export interface ChangelogEntry {
   platform?: 'windows' | 'ios'
   title?: string
   changes: string[]
+  /** Те же пункты по разделам, если источник их различает (`new` / `fixed` в changelog.json, тип коммита у авто-патча). */
+  sections?: ChangeSection[]
 }
 
 /** Сравнение версий «1.2.3» (Г.О.Ф): <0 — a старше, 0 — равны, >0 — a новее. */
@@ -40,17 +42,110 @@ export function pendingEntries(log: ChangelogEntry[], current: string, target: s
   return log.filter((e) => compareVersions(e.version, current) > 0 && compareVersions(e.version, target) <= 0)
 }
 
-/** Записи для Windows (и общие), новые сверху, без мусора. */
+const strings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((c): c is string => typeof c === 'string' && !!c.trim()) : [])
+
+/** Записи для Windows (и общие), новые сверху, без мусора. Кроме плоского `changes` читает `new` и `fixed` —
+ *  как у iPhone (UpdateManifest.swift): такие пункты попадают в «Добавлено» и «Исправлено», а не в «Изменено». */
 export function parseChangelog(raw: unknown): ChangelogEntry[] {
   if (!Array.isArray(raw)) return []
-  return raw
-    .filter(
-      (e): e is ChangelogEntry =>
-        !!e && typeof e === 'object' && typeof (e as ChangelogEntry).version === 'string' && Array.isArray((e as ChangelogEntry).changes),
-    )
-    .filter((e) => !e.platform || e.platform === 'windows')
-    .map((e) => ({ ...e, date: typeof e.date === 'string' ? e.date : '', changes: e.changes.filter((c) => typeof c === 'string' && c.trim()) }))
-    .sort((a, b) => compareVersions(b.version, a.version))
+  const list: ChangelogEntry[] = []
+  for (const r of raw) {
+    if (!r || typeof r !== 'object') continue
+    const e = r as ChangelogEntry & { new?: unknown; fixed?: unknown }
+    if (typeof e.version !== 'string' || (e.platform && e.platform !== 'windows')) continue
+    const added = strings(e.new)
+    const fixed = strings(e.fixed)
+    if (!Array.isArray(e.changes) && !added.length && !fixed.length) continue
+    const plain = strings(e.changes)
+    list.push({
+      version: e.version,
+      ...(e.platform ? { platform: e.platform } : {}),
+      ...(typeof e.title === 'string' ? { title: e.title } : {}),
+      date: typeof e.date === 'string' ? e.date : '',
+      changes: [...added, ...plain, ...fixed],
+      ...(added.length || fixed.length
+        ? {
+            sections: [
+              { name: 'added', items: added },
+              { name: 'changes', items: plain },
+              { name: 'fixed', items: fixed },
+            ],
+          }
+        : {}),
+    })
+  }
+  return list.sort((a, b) => compareVersions(b.version, a.version))
+}
+
+/** Раздел заметок версии: `name` — как назван в источнике («Новое», «Фиксы», «features» …). */
+export interface ChangeSection {
+  name: string
+  items: string[]
+}
+
+/** Заметки одной версии для «Что нового». */
+export interface ReleaseChanges {
+  version: string
+  sections: ChangeSection[]
+}
+
+export type ChangeKind = 'added' | 'changed' | 'fixed'
+
+/** Объединённый раздел «Что нового». */
+export interface MergedChanges {
+  kind: ChangeKind
+  items: string[]
+}
+
+// Названия разделов из changelog.json, GitHub-релизов и ответов сервера → три раздела экрана. Всё незнакомое — «Изменено».
+// Менять в обоих местах: ios/Sonar/Update/UpdateManifest.swift (WhatsNew), общий пример — update-changes.fixture.json.
+const ADDED_NAMES = new Set(['добавлено', 'добавлен', 'новое', 'новые функции', 'новинки', 'added', 'new', 'feature', 'features', 'feat'])
+const FIXED_NAMES = new Set(['исправлено', 'исправления', 'исправление', 'исправлены', 'фиксы', 'фикс', 'баги', 'fixed', 'fixes', 'fix', 'bugfix', 'bugfixes'])
+
+export function sectionKind(name: string): ChangeKind {
+  const key = name.trim().replace(/[:.]+$/, '').toLowerCase()
+  if (ADDED_NAMES.has(key)) return 'added'
+  if (FIXED_NAMES.has(key)) return 'fixed'
+  return 'changed'
+}
+
+const sameItem = (s: string) => s.trim().replace(/\s+/g, ' ').toLowerCase()
+
+/** «Что нового» накопительно: все версии строго новее `installed` и не новее `target` (нет границы — не режем),
+ *  пункты по разделам Добавлено → Изменено → Исправлено, от новой версии к старой, одинаковые пункты (без учёта
+ *  регистра и лишних пробелов) — один раз, пустые разделы не возвращаются. `entries` — от новой версии к старой. */
+export function mergeChanges(entries: ReleaseChanges[], installed?: string | null, target?: string | null): MergedChanges[] {
+  const buckets: Record<ChangeKind, string[]> = { added: [], changed: [], fixed: [] }
+  const seen: Record<ChangeKind, Set<string>> = { added: new Set(), changed: new Set(), fixed: new Set() }
+  for (const e of entries) {
+    if (installed && compareVersions(e.version, installed) <= 0) continue
+    if (target && compareVersions(e.version, target) > 0) continue
+    for (const s of e.sections) {
+      const kind = sectionKind(s.name)
+      for (const raw of s.items) {
+        const item = raw.trim()
+        if (!item || seen[kind].has(sameItem(item))) continue
+        seen[kind].add(sameItem(item))
+        buckets[kind].push(item)
+      }
+    }
+  }
+  return (['added', 'changed', 'fixed'] as const).filter((kind) => buckets[kind].length).map((kind) => ({ kind, items: buckets[kind] }))
+}
+
+/** Запись истории → заметки версии: свои разделы или плоский список (`changes`). */
+export function entryChanges(e: ChangelogEntry): ReleaseChanges {
+  return { version: e.version, sections: e.sections ?? [{ name: 'changes', items: e.changes }] }
+}
+
+/** Экран обновления: что придёт с `current` до `target`. `log` — история от новой версии к старой; у найденной версии
+ *  записи нет (сборка ещё не попала в историю) — вместо неё её заметки `notes` (с сервера). */
+export function whatsNew(log: ChangelogEntry[], current: string, target: string, notes: string[] = []): MergedChanges[] {
+  const records = log.map(entryChanges)
+  if (notes.length && !records.some((r) => compareVersions(r.version, target) === 0)) {
+    records.unshift({ version: target, sections: [{ name: 'changes', items: notes }] })
+  }
+  return mergeChanges(records, current, target)
 }
 
 /** Релиз GitHub (`/repos/…/releases`), нужные поля. */
@@ -71,12 +166,14 @@ export function mergeReleases(log: ChangelogEntry[], releases: GhRelease[]): Cha
     const m = /^windows-v(\d+\.\d+\.\d+[\w.-]*)$/.exec(r.tag_name ?? '')
     if (!m || r.draft || have.has(m[1])) continue
     have.add(m[1])
+    // авто-патч: заметки — сообщения коммитов; служебные (объявления сборок, доки) — мимо
+    const items = releaseChanges(r.body).slice(0, 14)
     extra.push({
       version: m[1],
       date: (r.published_at ?? '').slice(0, 10),
       platform: 'windows',
-      // авто-патч: заметки — сообщения коммитов; служебные (объявления сборок, доки) — мимо
-      changes: releaseNotes(r.body).slice(0, 14),
+      changes: items.map((i) => i.text),
+      sections: (['added', 'changed', 'fixed'] as const).map((kind) => ({ name: kind, items: items.filter((i) => i.kind === kind).map((i) => i.text) })),
     })
   }
   return [...log, ...extra].sort((a, b) => compareVersions(b.version, a.version))
@@ -94,6 +191,16 @@ export function cleanChange(line: string): string | null {
   if (!text || SERVICE.test(text)) return null
   const bare = text.replace(KIND, '')
   return bare ? bare.charAt(0).toUpperCase() + bare.slice(1) : null
+}
+
+/** Заметки релиза → пункты с разделом по типу коммита: `feat` — добавлено, `fix` — исправлено, остальное — изменено. */
+export function releaseChanges(notes: string | undefined | null): { kind: ChangeKind; text: string }[] {
+  return noteLines(notes).flatMap((line) => {
+    const text = cleanChange(line)
+    if (text === null) return []
+    const kind: ChangeKind = /^feat(?:\([^)]*\))?!?:/i.test(line) ? 'added' : /^fix(?:\([^)]*\))?!?:/i.test(line) ? 'fixed' : 'changed'
+    return [{ kind, text }]
+  })
 }
 
 /** Заметки релиза → пункты для людей (история версий и «Что нового»): без служебных коммитов. */

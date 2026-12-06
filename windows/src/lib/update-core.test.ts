@@ -1,5 +1,22 @@
 import { describe, expect, it } from 'vitest'
-import { agoText, cleanChange, compareVersions, isBeta, isMandatory, mergeReleases, noteLines, parseChangelog, pendingEntries, releaseNotes, sizeText } from './update-core'
+import fixture from './update-changes.fixture.json'
+import {
+  agoText,
+  cleanChange,
+  compareVersions,
+  isBeta,
+  isMandatory,
+  mergeChanges,
+  mergeReleases,
+  noteLines,
+  parseChangelog,
+  pendingEntries,
+  releaseChanges,
+  releaseNotes,
+  sectionKind,
+  sizeText,
+  whatsNew,
+} from './update-core'
 
 describe('compareVersions', () => {
   it('сравнивает Г.О.Ф по частям', () => {
@@ -107,5 +124,55 @@ describe('обязательное обновление', () => {
     expect(isMandatory('0.1.0', {})).toBe(false)
     expect(isMandatory('0.1.0', { minimum_version: 'abc' })).toBe(false)
     expect(isMandatory('0.1.0', null)).toBe(false)
+  })
+})
+
+describe('«Что нового» накопительно (общий пример с iPhone — update-changes.fixture.json)', () => {
+  for (const c of fixture.cases) {
+    it(c.name, () => {
+      expect(mergeChanges(fixture.entries, c.installed, c.target)).toEqual(c.expect)
+    })
+  }
+
+  it('названия разделов сводятся к трём, незнакомое — «Изменено»', () => {
+    for (const [kind, names] of Object.entries(fixture.sectionNames)) {
+      for (const n of names) expect(sectionKind(n), n).toBe(kind)
+    }
+  })
+
+  it('тип коммита задаёт раздел авто-патча', () => {
+    const body = ['- feat: эквалайзер', '- fix(ios): сведение', '- perf: быстрее', '- docs: служебное [skip ci]', '- вкладки'].join('\n')
+    expect(releaseChanges(body)).toEqual([
+      { kind: 'added', text: 'Эквалайзер' },
+      { kind: 'fixed', text: 'Сведение' },
+      { kind: 'changed', text: 'Быстрее' },
+      { kind: 'changed', text: 'Вкладки' },
+    ])
+    const all = mergeReleases([], [{ tag_name: 'windows-v0.1.9', body }])
+    expect(mergeChanges([{ version: '0.1.9', sections: all[0].sections ?? [] }], '0.1.0', '0.1.9')).toEqual([
+      { kind: 'added', items: ['Эквалайзер'] },
+      { kind: 'changed', items: ['Быстрее', 'Вкладки'] },
+      { kind: 'fixed', items: ['Сведение'] },
+    ])
+  })
+
+  it('changelog.json: `new` и `fixed` идут в свои разделы, плоский `changes` — в «Изменено»', () => {
+    const log = parseChangelog([
+      { version: '0.5.0', new: ['Раз'], changes: ['Два'], fixed: ['Три'] },
+      { version: '0.4.0', changes: ['Четыре'] },
+    ])
+    expect(log[0].changes).toEqual(['Раз', 'Два', 'Три'])
+    expect(whatsNew(log, '0.3.0', '0.5.0')).toEqual([
+      { kind: 'added', items: ['Раз'] },
+      { kind: 'changed', items: ['Два', 'Четыре'] },
+      { kind: 'fixed', items: ['Три'] },
+    ])
+  })
+
+  it('у найденной версии нет записи в истории — берутся её заметки; записей нет совсем — пусто', () => {
+    const log = parseChangelog([{ version: '0.4.0', changes: ['Старое'] }])
+    expect(whatsNew(log, '0.3.0', '0.4.2', ['Новая правка'])).toEqual([{ kind: 'changed', items: ['Новая правка', 'Старое'] }])
+    expect(whatsNew(log, '0.4.0', '0.4.2')).toEqual([])
+    expect(whatsNew([], '0.4.0', '0.4.2')).toEqual([])
   })
 })
