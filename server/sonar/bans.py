@@ -20,11 +20,19 @@ from .db import now_ms, tx
 
 MINUTE, HOUR, DAY = 60_000, 3_600_000, 86_400_000
 FOREVER = {"perm", "forever", "inf", "навсегда", "вечно", "насовсем"}
+MONTH, YEAR = 30 * DAY, 365 * DAY
 # Единица — только слово из списка: иначе «7д» + «спамит» склеилось бы в «7дспамит» и съело слово причины.
-DURATION_RE = re.compile(r"^(\d{1,5})\s*(m|min|mins|minute|minutes|м|мин|минута|минуты|минут|h|hr|hrs|hour|hours|ч|час|часа|часов|"
-                         r"d|day|days|д|дн|день|дня|дней|w|wk|week|weeks|н|нед|неделя|недели|недель)$")
-# Единица по первой букве: m / м — минуты, h / ч — часы, d / д — дни, w / н — недели («мин», «час», «дн», «нед» тоже).
-UNIT_MS = {"m": MINUTE, "м": MINUTE, "h": HOUR, "ч": HOUR, "d": DAY, "д": DAY, "w": 7 * DAY, "н": 7 * DAY}
+# Длительность берётся по слову целиком: «mo» / «мес» — месяцы, а не минуты (раньше смотрели на первую букву).
+_UNIT_WORDS = {
+    MINUTE: ("m", "min", "mins", "minute", "minutes", "м", "мин", "минута", "минуты", "минут"),
+    HOUR: ("h", "hr", "hrs", "hour", "hours", "ч", "час", "часа", "часов"),
+    DAY: ("d", "day", "days", "д", "дн", "день", "дня", "дней"),
+    7 * DAY: ("w", "wk", "week", "weeks", "н", "нед", "неделя", "недели", "недель"),
+    MONTH: ("mo", "mon", "month", "months", "мес", "месяц", "месяца", "месяцев"),     # 30 дней
+    YEAR: ("y", "yr", "year", "years", "г", "год", "года", "лет"),                    # 365 дней
+}
+UNIT_MS = {word: ms for ms, words in _UNIT_WORDS.items() for word in words}
+DURATION_RE = re.compile(r"^(\d{1,5})\s*(" + "|".join(sorted(UNIT_MS, key=len, reverse=True)) + r")$")
 REASON_MAX = 200
 
 
@@ -48,14 +56,14 @@ class Ban:
 
 
 def parse_duration(token: str) -> tuple[bool, int | None]:
-    """«30m» «2ч» «3д» «1w» «навсегда» → (True, длительность мс или None для «навсегда»); не срок — (False, None)."""
+    """«30m» «2ч» «3д» «1w» «6mo» «1y» «навсегда» → (True, длительность мс или None для «навсегда»); не срок — (False, None)."""
     t = token.strip().lower()
     if t in FOREVER:
         return True, None
     m = DURATION_RE.match(t)
     if not m:
         return False, None
-    ms = int(m.group(1)) * UNIT_MS[m.group(2)[0]]
+    ms = int(m.group(1)) * UNIT_MS[m.group(2)]
     return (True, ms) if ms > 0 else (False, None)
 
 

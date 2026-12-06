@@ -221,6 +221,13 @@ CREATE TABLE IF NOT EXISTS support_messages (
   created_at    INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS support_blocks (tg_id INTEGER PRIMARY KEY, reason TEXT, until INTEGER);
+-- @ник → Telegram ID по сообщениям в группах: Bot API по нику не ищет (bot/chatmod.py, BOT.md §2.12м)
+CREATE TABLE IF NOT EXISTS tg_seen (
+  username TEXT PRIMARY KEY COLLATE NOCASE,
+  tg_id    INTEGER NOT NULL,
+  seen_at  INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS tg_seen_id ON tg_seen(tg_id);
 -- Доступность сервиса глазами устройств (API.md §9 `POST /status/report`): последняя проверка каждого пользователя.
 -- Яндекс с серверов Velt отвечает 451 и играет всё равно устройство со своего IP, поэтому судим по ним, а не по серверу.
 CREATE TABLE IF NOT EXISTS client_checks (

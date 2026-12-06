@@ -163,7 +163,7 @@ def _owner(ctx, msg: Message) -> bool:
     return staff.allowed(ctx, msg.from_user.id, "moderation")
 
 
-@router.message(Command("who"))
+@router.message(Command("who"), F.chat.type == "private")
 async def cmd_who(msg: Message, command: CommandObject, ctx):
     if not _owner(ctx, msg):
         return
@@ -175,7 +175,7 @@ async def cmd_who(msg: Message, command: CommandObject, ctx):
     await ctx.shower.send(msg.chat.id, card(ctx, row, tg_id))
 
 
-@router.message(Command("ban"))
+@router.message(Command("ban"), F.chat.type == "private")
 async def cmd_ban(msg: Message, command: CommandObject, ctx):
     if not _owner(ctx, msg):
         return
@@ -191,7 +191,7 @@ async def cmd_ban(msg: Message, command: CommandObject, ctx):
     await ctx.shower.send(msg.chat.id, _done(ctx, f"Заблокирован <code>{h(row['login'])}</code> {h(S._when(until))}", row, tg_id))
 
 
-@router.message(Command("unban"))
+@router.message(Command("unban"), F.chat.type == "private")
 async def cmd_unban(msg: Message, command: CommandObject, ctx):
     if not _owner(ctx, msg):
         return
@@ -205,7 +205,7 @@ async def cmd_unban(msg: Message, command: CommandObject, ctx):
     await ctx.shower.send(msg.chat.id, _done(ctx, f"Разбанен <code>{h(row['login'])}</code>", row, tg_id))
 
 
-@router.message(Command("rban"))
+@router.message(Command("rban"), F.chat.type == "private")
 async def cmd_rban(msg: Message, command: CommandObject, ctx):
     if not _owner(ctx, msg):
         return
@@ -224,7 +224,7 @@ async def cmd_rban(msg: Message, command: CommandObject, ctx):
     await ctx.shower.send(msg.chat.id, _done(ctx, f"Обращения закрыты {h(S._when(until))}", row, tg_id))
 
 
-@router.message(Command("runban"))
+@router.message(Command("runban"), F.chat.type == "private")
 async def cmd_runban(msg: Message, command: CommandObject, ctx):
     if not _owner(ctx, msg):
         return
@@ -238,7 +238,7 @@ async def cmd_runban(msg: Message, command: CommandObject, ctx):
     await ctx.shower.send(msg.chat.id, _done(ctx, "Обращения снова открыты", row, tg_id))
 
 
-@router.message(Command("zerobal"))
+@router.message(Command("zerobal"), F.chat.type == "private")
 async def cmd_zerobal(msg: Message, command: CommandObject, ctx):
     """Юр-текст: накрутка рефералки обнуляет баланс."""
     if not _owner(ctx, msg):
@@ -250,7 +250,7 @@ async def cmd_zerobal(msg: Message, command: CommandObject, ctx):
     await ctx.shower.send(msg.chat.id, _done(ctx, f"Баланс обнулён: списано {taken} ₽", row, tg_id))
 
 
-@router.message(Command("banned"))
+@router.message(Command("banned"), F.chat.type == "private")
 async def cmd_banned(msg: Message, ctx):
     if not _owner(ctx, msg):
         return
