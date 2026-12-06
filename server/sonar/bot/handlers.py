@@ -1,6 +1,8 @@
 """Обработчики бота @SonarMusicApp (BOT.md): команды, кнопки, шаги ввода, обращения."""
 from __future__ import annotations
 
+import re
+
 import asyncio
 import hashlib
 import json
@@ -809,16 +811,26 @@ def report_url(ctx: Ctx) -> str:
     return f"https://t.me/{ctx.bot_username}?start=report"
 
 
+def _tg_handle(url: str) -> str | None:
+    """`https://t.me/sonarchat` → `@sonarchat`; ссылка-приглашение (`t.me/+…`, `joinchat`) — None."""
+    m = re.fullmatch(r"https?://(?:t\.me|telegram\.me)/([A-Za-z][A-Za-z0-9_]{3,31})/?", url.strip())
+    return f"@{m.group(1)}" if m and m.group(1).lower() != "joinchat" else None
+
+
 def post_footer(ctx: Ctx) -> str:
-    """Подвал поста ссылками прямо в тексте (HTML): бот, сайт, «Sonar Chat», «Баг или идея».
-    Чата нет в настройках (`SONAR_CHAT_URL`) — без него."""
-    site = ctx.settings.site_url
-    parts = [f'{e("bot")} <a href="https://t.me/{escape(ctx.bot_username, quote=True)}">@{h(ctx.bot_username)}</a>',
-             f'{e("web")} <a href="{escape(site, quote=True)}">{h(site.split("://", 1)[-1])}</a>']
+    """Подвал поста строками в тексте (HTML), без значков, как у соседних каналов (решение владельца 2026-12-06):
+    chat · bot · site · «Отправить баг или идею». Чата нет в настройках (`SONAR_CHAT_URL`) — без строки chat;
+    закрытая ссылка-приглашение — строкой-ссылкой «Sonar Chat»."""
+    lines = []
     if ctx.settings.chat_url:
-        parts.append(f'{e("sent")} <a href="{escape(ctx.settings.chat_url, quote=True)}">Sonar Chat</a>')
-    parts.append(f'{e("badge_bug")} <a href="{escape(report_url(ctx), quote=True)}">Баг или идея</a>')
-    return " · ".join(parts)
+        handle = _tg_handle(ctx.settings.chat_url)
+        lines.append(f"chat: {handle}" if handle
+                     else f'chat: <a href="{escape(ctx.settings.chat_url, quote=True)}">Sonar Chat</a>')
+    site = ctx.settings.site_url
+    lines.append(f"bot: @{h(ctx.bot_username)}")
+    lines.append(f'site: <a href="{escape(site, quote=True)}">{h(site.split("://", 1)[-1])}</a>')
+    lines.append(f'<a href="{escape(report_url(ctx), quote=True)}">Отправить баг или идею</a>')
+    return "\n".join(lines)
 
 
 async def send_post(ctx: Ctx, to: int | str, d: Draft) -> Message:

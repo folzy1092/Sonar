@@ -250,13 +250,22 @@ def test_footer_toggle_and_builder_label():
     assert d.footer is False
 
 
-def test_footer_text_has_links_and_premium_emoji():
+def test_footer_lines_without_emoji():
     f = H.post_footer(ctx())
-    assert f'<a href="{CHAT}">Sonar Chat</a>' in f and "start=report" in f and "Баг или идея</a>" in f
-    assert '<a href="https://t.me/SonarMusicApp">@SonarMusicApp</a>' in f
-    assert '<a href="https://try-sonar.ru">try-sonar.ru</a>' in f
-    assert "tg-emoji" in f and " · " in f
-    assert "Sonar Chat" not in H.post_footer(ctx(None))
+    assert "tg-emoji" not in f
+    lines = f.split(chr(10))
+    assert lines[1:] == ["bot: @SonarMusicApp", 'site: <a href="https://try-sonar.ru">try-sonar.ru</a>',
+                         '<a href="https://t.me/SonarMusicApp?start=report">Отправить баг или идею</a>']
+    assert lines[0].startswith("chat: ")
+    assert not H.post_footer(ctx(None)).startswith("chat:")
+
+
+def test_footer_chat_handle_or_invite_link():
+    assert H._tg_handle("https://t.me/sonarchat") == "@sonarchat"
+    assert H._tg_handle("https://t.me/+AbCdEf123") is None
+    assert H._tg_handle("https://t.me/joinchat/AbCdEf") is None
+    assert H.post_footer(ctx("https://t.me/sonarchat")).split(chr(10))[0] == "chat: @sonarchat"
+    assert 'chat: <a href="https://t.me/+AbC">Sonar Chat</a>' in H.post_footer(ctx("https://t.me/+AbC"))
 
 
 def test_footer_is_appended_to_text_post_and_same_in_preview():
