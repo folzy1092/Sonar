@@ -80,7 +80,29 @@ struct SpotifyServiceSection: View {
         .disabled(spDc.isEmpty || busy)
     }
 
+    /// Окно входа Spotify на временном хранилище (`CookieLoginSheet` без `store`): каждый раз чистое, стирать нечего.
     private func connectedRow(_ account: ServiceAccount) -> some View {
+        VStack(spacing: 0) {
+            accountRow(account)
+            RowDivider()
+            Button {
+                error = nil
+                Task {
+                    await SpotifyCore.shared.disconnect()
+                    self.account = nil
+                    showLogin = true
+                }
+            } label: {
+                Text(t("Другой аккаунт"))
+                    .sonarFont(.body, weight: .semibold)
+                    .foregroundStyle(Theme.accent)
+                    .frame(maxWidth: .infinity, minHeight: 52)
+            }
+            .disabled(busy)
+        }
+    }
+
+    private func accountRow(_ account: ServiceAccount) -> some View {
         HStack(spacing: 12) {
             CoverImage(url: account.avatarURL, cornerRadius: 18).frame(width: 36, height: 36)
             VStack(alignment: .leading, spacing: 2) {

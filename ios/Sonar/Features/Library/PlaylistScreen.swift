@@ -950,7 +950,7 @@ struct PlaylistScreen: View {
             loaded = try await MusicCore.shared.playlist(playlist.ref).tracks
             failed = nil
         } catch {
-            failed = error.localizedDescription
+            failed = ServiceErrorText.text(error, service: Service(ref: playlist.ref))
         }
     }
 }

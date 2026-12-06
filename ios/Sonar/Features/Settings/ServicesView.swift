@@ -347,7 +347,47 @@ struct ServicesView: View {
         .disabled(!enabled || busy != nil)
     }
 
+    /// «Отключить» и «Другой аккаунт»: сервис отключаем, вход на сайте (SoundCloud — в своём постоянном
+    /// хранилище окна входа) стираем; у YouTube и Spotify окно входа на временном хранилище, у Яндекса вход идёт
+    /// по коду в Safari, окна нет — стирать нечего.
+    private func disconnect(_ service: Service) async {
+        await MusicCore.shared.disconnect(service)
+        if service == .soundcloud {
+            await SoundCloudWebStore.forget()
+            soundCloudStale = false
+            staleToken = nil
+        }
+        status = await MusicCore.shared.status()
+    }
+
+    /// «Другой аккаунт»: отключить, стереть и сразу открыть вход.
+    private func switchAccount(_ service: Service) {
+        error = nil
+        Task {
+            await disconnect(service)
+            switch service {
+            case .soundcloud: showSoundCloudLogin = true
+            case .youtube: showYouTubeLogin = true
+            case .yandex: startYandexLogin()
+            }
+        }
+    }
+
     private func connected(_ service: Service, _ account: ServiceAccount, stale: Bool = false) -> some View {
+        VStack(spacing: 0) {
+            connectedRow(service, account, stale: stale)
+            RowDivider()
+            Button { switchAccount(service) } label: {
+                Text(t("Другой аккаунт"))
+                    .sonarFont(.body, weight: .semibold)
+                    .foregroundStyle(Theme.accent)
+                    .frame(maxWidth: .infinity, minHeight: 52)
+            }
+            .disabled(busy != nil)
+        }
+    }
+
+    private func connectedRow(_ service: Service, _ account: ServiceAccount, stale: Bool) -> some View {
         HStack(spacing: 12) {
             CoverImage(url: account.avatarURL, cornerRadius: 18).frame(width: 36, height: 36)
             VStack(alignment: .leading, spacing: 2) {
@@ -360,11 +400,7 @@ struct ServicesView: View {
             }
             Spacer()
             Button("Отключить", role: .destructive) {
-                Task {
-                    await MusicCore.shared.disconnect(service)
-                    if service == .soundcloud { await SoundCloudWebStore.forget() }
-                    status = await MusicCore.shared.status()
-                }
+                Task { await disconnect(service) }
             }
             .sonarFont(.small, weight: .semibold)
             .foregroundStyle(Theme.danger)

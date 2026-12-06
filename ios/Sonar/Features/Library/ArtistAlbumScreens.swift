@@ -668,7 +668,7 @@ struct AlbumScreen: View {
                 page = try await MusicCore.shared.album(ref)
                 failed = nil
             } catch {
-                failed = error.localizedDescription
+                failed = ServiceErrorText.text(error, service: Service(ref: ref))
             }
         }
         .pullRefresh(enabled: !offline.isOn) { await refresh() }
