@@ -1,5 +1,5 @@
 //! Правила поиска текста (docs/POLISH_PROMPT.md п. 7, docs/TITLE_SPLIT.md): словарь «артист-трек»,
-//! перезаливщики, ручные пары на трек и игнор. Запас — файл `updates/lyrics-rules.json` из репо:
+//! перезаливщики, настоящие авторы, ручные пары на трек и игнор. Запас — файл `updates/lyrics-rules.json` из репо:
 //! вшит в сборку; правила перечитываются раз в сутки (не вышло — через час): сначала с сервера Sonar `GET /lyrics/rules`
 //! (когда вошли, правила правит админка «Тексты»), не ответил — файл с GitHub.
 //!
@@ -43,6 +43,9 @@ struct File {
   dash_artists: Option<Vec<String>>,
   #[serde(default)]
   reuploaders: Vec<String>,
+  /// Ники загрузивших, чьи заливы — оригиналы: показ как есть, текст сначала по «ник — название как есть».
+  #[serde(default)]
+  authors: Vec<String>,
   #[serde(default)]
   pairs: HashMap<String, ManualPair>,
   #[serde(default)]
@@ -54,6 +57,7 @@ struct File {
 pub struct Rules {
   pub dash: DashArtists,
   reuploaders: HashSet<String>,
+  authors: HashSet<String>,
   pairs: HashMap<String, ManualPair>,
   ignore: HashSet<String>,
 }
@@ -62,7 +66,7 @@ impl Rules {
   /// Разобрать файл правил; битый или слишком большой — `None`.
   pub fn parse(json: &str) -> Option<Self> {
     let f: File = serde_json::from_str(json).ok()?;
-    let sizes = [f.dash_artists.as_ref().map_or(0, Vec::len), f.reuploaders.len(), f.pairs.len(), f.ignore.len()];
+    let sizes = [f.dash_artists.as_ref().map_or(0, Vec::len), f.reuploaders.len(), f.authors.len(), f.pairs.len(), f.ignore.len()];
     if sizes.iter().any(|n| *n > MAX_ENTRIES) {
       return None;
     }
@@ -75,6 +79,7 @@ impl Rules {
     Some(Self {
       dash: DashArtists::from_loaded(f.dash_artists),
       reuploaders: f.reuploaders.iter().map(|n| norm(n)).filter(|n| !n.is_empty()).collect(),
+      authors: f.authors.iter().map(|n| norm(n)).filter(|n| !n.is_empty()).collect(),
       pairs,
       ignore: f.ignore.iter().map(|r| r.trim().to_string()).filter(|r| !r.is_empty()).collect(),
     })
@@ -89,6 +94,13 @@ impl Rules {
   pub fn is_reuploader(&self, artist: &str) -> bool {
     let n = norm(artist);
     !n.is_empty() && self.reuploaders.contains(&n)
+  }
+
+  /// Загрузивший — настоящий автор (список `authors`): его трек не перезалив. Сравнение как у перезаливщиков:
+  /// регистр, пробелы и знаки («☆»), ё/е не важны.
+  pub fn is_author(&self, uploader: &str) -> bool {
+    let n = norm(uploader);
+    !n.is_empty() && self.authors.contains(&n)
   }
 
   pub fn pair(&self, track_ref: &str) -> Option<&ManualPair> {
@@ -226,11 +238,25 @@ mod tests {
     .unwrap();
     assert!(r.is_reuploader("kleyy"));
     assert!(!r.is_reuploader("Bones"));
+    assert!(!r.is_author("kleyy"), "без поля authors список пуст");
     assert!(r.is_ignored("sc:1"));
     assert_eq!(r.pair("sc:2").map(|p| p.title.as_str()), Some("doesnt matter"));
     assert!(r.pair("sc:3").is_none(), "пустой артист — пары нет");
     assert!(Rules::parse("not json").is_none());
     assert!(Rules::parse("{}").is_some());
+  }
+
+  #[test]
+  fn parse_authors() {
+    let r = Rules::parse(r#"{"authors":["vzk1ll","  Onda  Andar ☆","Ёжик"]}"#).unwrap();
+    assert!(r.is_author("VZK1LL"));
+    assert!(r.is_author("onda andar"));
+    assert!(r.is_author("ежик"));
+    assert!(!r.is_author("juchen"));
+    assert!(!r.is_author(""));
+    let empty = Rules::parse(r#"{"authors":[]}"#).unwrap();
+    assert!(!empty.is_author("vzk1ll"));
+    assert!(!Rules::bundled().is_author("vzk1ll"), "вшитый список пуст");
   }
 
   #[test]

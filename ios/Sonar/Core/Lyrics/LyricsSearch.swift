@@ -46,7 +46,7 @@ extension LyricsFinder {
         let variants = !query.key.isEmpty && missFresh ? [] :
             TitleSplit.reuploadVariants(artist: query.artist, title: query.title, dash: rules.dash)
             .filter { v in !normal.contains(where: { samePair($0, v) }) }
-        return Plan(normal: normal, variants: variants, variantsFirst: rules.isReuploader(query.artist),
+        return Plan(normal: normal, variants: variants, variantsFirst: rules.isReuploader(query.artist) && !rules.isAuthor(query.artist),
                     other: TitleSplit.searchPair(artist: query.artist, title: query.title, dash: rules.dash))
     }
 

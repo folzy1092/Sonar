@@ -21,7 +21,8 @@ enum ReuploadDisplay {
         ref.hasPrefix("sc:") || ref.hasPrefix("yt:")
     }
 
-    /// Пара для показа или `nil` — показывать как есть. Ручная пара с `display` (админка «Тексты») важнее разбора.
+    /// Пара для показа или `nil` — показывать как есть. Ручная пара с `display` (админка «Тексты») важнее всего, затем список
+    /// настоящих авторов (`authors`) — как есть, иначе разбор.
     static func view(rules: LyricsRuleSet, ref: String, artist: String, title: String) -> ReuploadView? {
         guard mayBeReupload(ref) else { return nil }
         let fold = TitleSplit.fold
@@ -30,6 +31,8 @@ enum ReuploadDisplay {
             let same = fold(pair.artist) == fold(artist) && fold(pair.title) == fold(title)
             return same ? nil : ReuploadView(title: trim(pair.title), artist: trim(pair.artist))
         }
+        // загрузивший — настоящий автор из списка `authors`: заливы — оригиналы, показываем как есть
+        if rules.isAuthor(artist) { return nil }
         let best = TitleSplit.searchPair(artist: artist, title: title, dash: rules.dash)
         // тот же артист — это не перезалив, а хвост в названии («east coast - alex g»): показываем как есть
         guard fold(best.artist) != fold(artist), !trim(best.artist).isEmpty, !trim(best.title).isEmpty else { return nil }

@@ -130,6 +130,25 @@ final class LyricsSearchTests: XCTestCase {
         XCTAssertEqual(net.lrclib.first, Self.variant)
     }
 
+    func testListedAuthorSearchesNickAndTitleAsIsFirst() async throws {
+        let nick = "vzk1ll", title = "mesto smerti - heavy heart"
+        let split = TitlePair("mesto smerti", "heavy heart")
+        // и в перезаливщиках, и в авторах: автор важнее — обычная пара первой, разбор «артист - трек» потом
+        let net = Net(synced: [split])
+        let found = try await find(net, artist: nick, title: title, rules: rules(#"{"reuploaders":["vzk1ll"],"authors":["VZK1LL"]}"#))
+        XCTAssertNotNil(found)
+        XCTAssertEqual(net.lrclib.first, TitlePair(nick, title))
+        XCTAssertEqual(net.lrclib.last, split)
+        // без списка авторов, но с перезаливщиком — как раньше: разбор первым
+        let old = Net()
+        _ = try await find(old, artist: nick, title: title, rules: rules(#"{"reuploaders":["vzk1ll"]}"#))
+        XCTAssertEqual(old.lrclib.first, split)
+        // без правил — обычная пара первая
+        let plain = Net()
+        _ = try await find(plain, artist: nick, title: title, rules: rules())
+        XCTAssertEqual(plain.lrclib.first, TitlePair(nick, title))
+    }
+
     func testManualPairReplacesSteps() async throws {
         let net = Net()
         _ = try await find(net, artist: "Kleyy", title: "cowboyclicker - doesnt matter (prod. gloro)",

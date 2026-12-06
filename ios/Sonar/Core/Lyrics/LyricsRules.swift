@@ -4,7 +4,7 @@ import FoundationNetworking
 #endif
 
 // Правила поиска текста — порт `windows/src-tauri/src/lyrics/rules.rs` (docs/POLISH_PROMPT.md п. 7,
-// docs/TITLE_SPLIT.md): словарь «артист-трек», перезаливщики, ручные пары на трек и игнор. Запасной источник —
+// docs/TITLE_SPLIT.md): словарь «артист-трек», перезаливщики, настоящие авторы, ручные пары на трек и игнор. Запасной источник —
 // файл `updates/lyrics-rules.json` из репо: вшитые значения по умолчанию, файл перечитывается раз в сутки
 // (не вышло — через час). Здесь же — память промахов по вариантам перезалива.
 
@@ -37,6 +37,8 @@ struct LyricsRuleSet: Sendable {
 
     var dash: DashArtists = .standard
     private var reuploaders: Set<String> = []
+    /// Ники загрузивших, чьи заливы — оригиналы: показ как есть, текст сначала по «ник — название как есть».
+    private var authors: Set<String> = []
     private var pairs: [String: ManualPair] = [:]
     private var ignore: Set<String> = []
 
@@ -46,6 +48,7 @@ struct LyricsRuleSet: Sendable {
     private struct File: Decodable {
         var dash_artists: [String]?
         var reuploaders: [String]?
+        var authors: [String]?
         var pairs: [String: ManualPair]?
         var ignore: [String]?
     }
@@ -53,12 +56,13 @@ struct LyricsRuleSet: Sendable {
     /// Разобрать файл правил; битый или слишком большой — `nil`.
     static func parse(_ data: Data) -> LyricsRuleSet? {
         guard let file = try? JSONDecoder().decode(File.self, from: data) else { return nil }
-        let sizes = [file.dash_artists?.count ?? 0, file.reuploaders?.count ?? 0, file.pairs?.count ?? 0, file.ignore?.count ?? 0]
+        let sizes = [file.dash_artists?.count ?? 0, file.reuploaders?.count ?? 0, file.authors?.count ?? 0, file.pairs?.count ?? 0, file.ignore?.count ?? 0]
         guard sizes.allSatisfy({ $0 <= maxEntries }) else { return nil }
         func blank(_ s: String) -> Bool { s.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
         var rules = LyricsRuleSet()
         rules.dash = DashArtists.fromLoaded(file.dash_artists)
         rules.reuploaders = Set((file.reuploaders ?? []).map(TrackText.norm).filter { !$0.isEmpty })
+        rules.authors = Set((file.authors ?? []).map(TrackText.norm).filter { !$0.isEmpty })
         for (key, pair) in file.pairs ?? [:] where !blank(key) && !blank(pair.artist) && !blank(pair.title) {
             rules.pairs[key.trimmingCharacters(in: .whitespacesAndNewlines)] = pair
         }
@@ -72,6 +76,13 @@ struct LyricsRuleSet: Sendable {
     func isReuploader(_ artist: String) -> Bool {
         let n = TrackText.norm(artist)
         return !n.isEmpty && reuploaders.contains(n)
+    }
+
+    /// Загрузивший — настоящий автор (список `authors`): его трек не перезалив. Сравнение как у перезаливщиков:
+    /// регистр, пробелы и знаки («☆»), ё/е не важны.
+    func isAuthor(_ uploader: String) -> Bool {
+        let n = TrackText.norm(uploader)
+        return !n.isEmpty && authors.contains(n)
     }
 
     func pair(_ key: String) -> ManualPair? { pairs[key] }
