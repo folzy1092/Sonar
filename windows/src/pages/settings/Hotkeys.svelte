@@ -137,7 +137,7 @@
   </Card>
 {/each}
 
-<p class="hint">{t('Клик по клавише — нажми новую. Esc — отмена, Backspace — убрать. Одна клавиша (например, пробел) работает только внутри окна Sonar, по всей системе нужен Ctrl, Alt или Win.')}</p>
+<p class="hint">{t('Клик по клавише, затем нажми новую. Esc отменяет, Backspace убирает. Одна клавиша (например, пробел) работает только внутри окна Sonar, по всей системе нужен Ctrl, Alt или Win.')}</p>
 
 {#snippet row(id: Target, title: string, combo: string, dirty: boolean, n: { text: string; bad?: boolean } | null, reset: () => void)}
   <div class="row">

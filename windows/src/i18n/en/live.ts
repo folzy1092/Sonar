@@ -6,7 +6,7 @@ export default {
   'Комнаты ещё в работе. Здесь друзья выдуманы, а треки — из твоих Любимых; никуда ничего не уходит.': 'Rooms are still in the works. The friends here are made up and the tracks come from your Liked; nothing leaves your computer.',
   'Комнаты ещё в работе': 'Rooms are still in the works',
   'В офлайне уведомления не приходят': 'Notifications don’t arrive in offline mode',
-  'Войди в аккаунт Sonar — сюда придут заявки в друзья, реакции и треки от друзей': 'Sign in to Sonar — friend requests, reactions and tracks from friends will show up here',
+  'Войди в аккаунт Sonar: сюда придут заявки в друзья, реакции и треки от друзей': 'Sign in to Sonar: friend requests, reactions and tracks from friends will show up here',
   'Здесь появятся заявки в друзья, реакции и треки, которые тебе предложили друзья': 'Friend requests, reactions and tracks your friends suggested will show up here',
   'Хочет добавить тебя в друзья': 'Wants to add you as a friend',
   'Реакция на «{title}»': 'Reacted to “{title}”',

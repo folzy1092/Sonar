@@ -59,7 +59,7 @@
     tokenSpin++
     try {
       obs = await api.obsNewToken()
-      toast.show(t('Новая ссылка — старая больше не работает'))
+      toast.show(t('Новая ссылка. Старая больше не работает'))
     } catch (e) {
       toast.show(errorText(e))
     }
@@ -92,7 +92,7 @@
   function dropToken() {
     settings.set('obs.token', '')
     obs = { ...obs, url: '' }
-    toast.show(t('Плашка выключена — нажми ↻, чтобы получить новую ссылку'))
+    toast.show(t('Плашка выключена: нажми ↻, чтобы получить новую ссылку'))
   }
 </script>
 
@@ -107,7 +107,7 @@
         {#if !discordOn}{t('Выключено')}{:else if discord?.connected}{t('Discord подключён')}{:else}{t('Ожидание Discord…')}{/if}
       </b>
       <small>
-        {#if !discordOn}{t('Включи активность, чтобы друзья видели, что ты слушаешь')}{:else if discord?.connected}{t('Статус «Слушает» обновляется вместе с треком')}{:else}{t('Запусти Discord на этом компьютере — Sonar подключится сам')}{/if}
+        {#if !discordOn}{t('Включи активность, чтобы друзья видели, что ты слушаешь')}{:else if discord?.connected}{t('Статус «Слушает» обновляется вместе с треком')}{:else}{t('Запусти Discord на этом компьютере, Sonar подключится сам')}{/if}
       </small>
     </div>
   </div>
@@ -150,10 +150,10 @@
       </button>
     </div>
   {:else}
-    <div class="link off">{t('Плашка выключена — нажми ↻, чтобы получить ссылку')}</div>
+    <div class="link off">{t('Плашка выключена: нажми ↻, чтобы получить ссылку')}</div>
   {/if}
   {#if !obs.ok}
-    <p class="warn">{t('Порт 53119 занят другой программой — закрой её и перезапусти Sonar.')}</p>
+    <p class="warn">{t('Порт 53119 занят другой программой. Закрой её и перезапусти Sonar.')}</p>
   {/if}
   <div class="tools">
     <button class="copy" class:done={copied} disabled={!obs.url} onclick={copyObs}>
@@ -207,7 +207,7 @@
   {#if !keyReady}
     <div class="link off">{offline.on ? t('В офлайн-режиме ключ недоступен') : t('Войди в аккаунт Sonar, чтобы получить ключ')}</div>
   {:else if keyFailed}
-    <div class="link off">{t('Сервер Sonar не ответил — попробуй позже')}</div>
+    <div class="link off">{t('Сервер Sonar не ответил. Попробуй позже')}</div>
   {:else if apiKey?.key}
     <div class="link selectable">{maskKey(apiKey.key)}</div>
     <div class="link selectable">{account.server}/oauth/now</div>
@@ -216,7 +216,7 @@
         {#key keyCopied}<span class="swap">{keyCopied ? t('Скопировано') : t('Скопировать ключ')} <Icon name={keyCopied ? 'check' : 'copy'} size={15} /></span>{/key}
       </button>
       <button class="sq" aria-label={t('Новый ключ')} title={t('Новый ключ (старый перестанет работать)')} disabled={keyBusy}
-        onclick={() => keyAction(() => account.newApiKey(), t('Новый ключ — старый больше не работает'))}>
+        onclick={() => keyAction(() => account.newApiKey(), t('Новый ключ. Старый больше не работает'))}>
         <Icon name="refresh" size={15} />
       </button>
       <button class="sq" aria-label={t('Удалить ключ')} title={t('Удалить ключ')} disabled={keyBusy}

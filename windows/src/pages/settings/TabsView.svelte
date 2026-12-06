@@ -59,7 +59,7 @@
   />
   <Switch
     title={t('Скрытие элементов')}
-    hint={t('Мышь замерла на 3 секунды — панель и мини плеер гаснут')}
+    hint={t('Мышь замерла на 3 секунды: панель и мини плеер гаснут')}
     on={settings.get('tabs.autohide')}
     onchange={(v) => settings.set('tabs.autohide', v)}
   />

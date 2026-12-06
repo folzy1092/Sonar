@@ -15,5 +15,5 @@ export default {
   'Открой профиль друга и нажми «Написать». Там же можно кинуть трек.': 'Öffne das Profil eines Freundes und tippe auf „Schreiben“. Dort kannst du auch einen Titel schicken.',
   'Вложение': 'Anhang',
   'Сообщения в Telegram, когда Sonar закрыт': 'Nachrichten in Telegram, wenn Sonar geschlossen ist',
-  'Бот пришлёт начало сообщения друга. Выключи — останутся только сообщения в самом Sonar.': 'Der Bot schickt den Anfang der Nachricht eines Freundes. Aus — Nachrichten nur in Sonar.',
+  'Бот пришлёт начало сообщения друга. Выключи, и останутся только сообщения в самом Sonar.': 'Der Bot schickt den Anfang der Nachricht eines Freundes. Aus, Nachrichten nur in Sonar.',
 } satisfies Record<string, string>

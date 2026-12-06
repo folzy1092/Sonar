@@ -9,7 +9,7 @@ export default {
   'Настройки → Хранилище': 'Settings → Storage',
   'Добавь папку с музыкой в Настройках → Хранилище — mp3, flac, m4a, ogg, opus и wav появятся здесь.':
     'Add a music folder in Settings → Storage — mp3, flac, m4a, ogg, opus and wav files will show up here.',
-  'Музыка с этого компьютера: mp3, flac, m4a, ogg, opus и wav. Треки появятся в Медиатеке — «На этом компьютере», их можно лайкать и добавлять в плейлисты.':
+  'Музыка с этого компьютера: mp3, flac, m4a, ogg, opus и wav. Треки появятся в Медиатеке, в разделе «На этом компьютере». Их можно лайкать и добавлять в плейлисты.':
     'Music from this computer: mp3, flac, m4a, ogg, opus and wav. Tracks show up in Library → “On this computer”; you can like them and add them to playlists.',
   'Неизвестный исполнитель': 'Unknown artist',
   'Файл не найден': 'File not found',
@@ -25,8 +25,8 @@ export default {
   'обновлено {n}': '{n} updated',
   'убрано {n}': '{n} removed',
   'не найдено {n}': '{n} not found',
-  'Файлов больше 50 000 — просканированы не все. Убери лишние папки из списка.':
-    'More than 50,000 files — not all were scanned. Remove extra folders from the list.',
+  'Файлов больше 50 000, просканированы не все. Убери лишние папки из списка.':
+    'More than 50,000 files, not all were scanned. Remove extra folders from the list.',
   'Локальные файлы: нет такой страницы': 'Local files: no such page',
   'MP3 · файл': 'MP3 · file',
   'FLAC · файл': 'FLAC · file',

@@ -18,7 +18,7 @@ export default {
   "Копится с приглашений, тратится только на Sonar Deep, вывести нельзя.": "Earned from invites, spent only on Sonar Deep, can’t be withdrawn.",
   "На балансе не хватает на выбранный тариф": "Not enough balance for the selected plan",
   "Оплатить с баланса": "Pay from balance",
-  "Без Sonar Deep — до {n} телефонов. Отвяжи один или оформи подписку": "Without Sonar Deep — up to {n} phones. Unpair one or subscribe",
+  "Без Sonar Deep до {n} телефонов. Отвяжи один или оформи подписку": "Without Sonar Deep up to {n} phones. Unpair one or subscribe",
   "Только с Sonar Deep": "Sonar Deep only",
   // ошибки сервера (api/pay.py), показываются через errorText
   "Места раздаёт тот, у кого своя подписка Echo, Pod или Fleet": "Seats are handed out by someone with their own Echo, Pod or Fleet subscription",

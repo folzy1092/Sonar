@@ -125,7 +125,7 @@
   />
   <p class="note">
     <Icon name="wifi" size={15} />
-    <span>{t('При первом включении Windows спросит доступ к сети — разреши для частных сетей, иначе телефон не увидит компьютер. Телефон и компьютер должны быть в одной сети Wi-Fi.')}</span>
+    <span>{t('При первом включении Windows спросит доступ к сети: разреши для частных сетей, иначе телефон не увидит компьютер. Телефон и компьютер должны быть в одной сети Wi-Fi.')}</span>
   </p>
   {#if enabled && status}
     <div class="status" transition:slide={{ duration: 220 }}>
@@ -137,7 +137,7 @@
           {t('Включён: {name}', { name: status.name })}{#if status.host}<span class="addr">{status.host}:{status.port}</span>{/if}
         </p>
         {#if status.mdns_error}
-          <p class="warn">{t('Компьютер не виден в сети — привяжи телефон по QR-коду')}</p>
+          <p class="warn">{t('Компьютер не виден в сети. Привяжи телефон по QR-коду')}</p>
         {/if}
       {:else}
         <p><i class="dot"></i>{t('Запускается…')}</p>
@@ -164,8 +164,8 @@
         <button class="connect" disabled={busy || !canPair} onclick={startPair} in:pop={{ duration: 220 }}>
           <span class="big"><Icon name="phone" size={34} /></span>
           <b>{t('Привязать iPhone')}</b>
-          <small>{canPair ? t('Покажем код и QR — их нужно ввести на телефоне за 5 минут')
-            : t('Без Sonar Deep — до {n} телефонов. Отвяжи один или оформи подписку', { n: FREE_REMOTE_DEVICES })}</small>
+          <small>{canPair ? t('Покажем код и QR: их нужно ввести на телефоне за 5 минут')
+            : t('Без Sonar Deep до {n} телефонов. Отвяжи один или оформи подписку', { n: FREE_REMOTE_DEVICES })}</small>
         </button>
       {/if}
     </Group>

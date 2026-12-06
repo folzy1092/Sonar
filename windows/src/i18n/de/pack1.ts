@@ -2,7 +2,7 @@
 export default {
   '{service} не ответил': '{service} antwortet nicht',
   '{service} не ответила': '{service} antwortet nicht',
-  'Ошибка сертификата — проверь VPN или антивирус: они могут подменять сертификаты': 'Zertifikatsfehler — prüfe VPN oder Antivirus: sie können Zertifikate austauschen',
+  'Ошибка сертификата. Проверь VPN или антивирус: они могут подменять сертификаты': 'Zertifikatsfehler. Prüfe VPN oder Antivirus: sie können Zertifikate austauschen',
   'Текст добавлен в Sonar': 'Text in Sonar hinzugefügt',
   'В {service} пока нет плейлистов.': 'In {service} gibt es noch keine Playlists.',
   'Отправить не получилось': 'Senden fehlgeschlagen',

@@ -4,7 +4,7 @@ export default {
   'Язык интерфейса': 'Język interfejsu',
   'Убрать из очереди': 'Usuń z kolejki',
   'Жду вход в браузере…': 'Czekam na logowanie w przeglądarce…',
-  'В браузере открылась страница Яндекса — войди и введи код:': 'W przeglądarce otworzyła się strona Yandex – zaloguj się i wpisz kod:',
+  'В браузере открылась страница Яндекса. Войди и введи код:': 'W przeglądarce otworzyła się strona Yandex. Zaloguj się i wpisz kod:',
   'Скопировать код': 'Kopiuj kod',
   'Код скопирован': 'Kod skopiowany',
   'Открыть страницу снова': 'Otwórz stronę ponownie',
