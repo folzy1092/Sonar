@@ -152,22 +152,29 @@ struct ProfileEditView: View {
             .buttonStyle(PressableStyle(scale: 0.95))
             .accessibilityLabel("Выбрать аватар")
 
+            // справа от имени — значок подписки Sonar Deep (тариф или «Deep», без «Dev»: `SonarDeep.deepBadgeText`)
             HStack(spacing: 8) {
                 Text(LocalProfile.cleanName(name).isEmpty ? LocalProfile.fallbackName : LocalProfile.cleanName(name))
                     .font(.system(size: 22, weight: .bold))
                     .foregroundStyle(Theme.text)
                     .contentTransition(.opacity)
-                // значок разработчика — по нику, который сейчас вписан (`SonarDeep.subscriptionOf`)
+                if let deepBadge = SonarDeep.deepBadgeText(SonarDeep.minePaid()) {
+                    DevBadge(size: 11, label: deepBadge, hint: t("Подписка Sonar Deep"))
+                        .transition(.opacity)
+                }
+            }
+            // справа от строки @ника — «Dev» разработчика, по нику, который сейчас вписан (`SonarDeep.subscriptionOf`)
+            HStack(spacing: 6) {
+                Text(LocalProfile.cleanUsername(username).isEmpty ? "без @username" : "@\(LocalProfile.cleanUsername(username))")
+                    .sonarFont(.small)
+                    .foregroundStyle(Theme.textSecondary)
+                    .contentTransition(.opacity)
                 if SonarDeep.subscriptionOf(username: username).tier == .dev {
-                    DevBadge(size: 11)
+                    DevBadge(size: 9)
                         .transition(.opacity)
                 }
             }
             .animation(Motion.spring, value: SonarDeep.subscriptionOf(username: username).tier)
-            Text(LocalProfile.cleanUsername(username).isEmpty ? "без @username" : "@\(LocalProfile.cleanUsername(username))")
-                .sonarFont(.small)
-                .foregroundStyle(Theme.textSecondary)
-                .contentTransition(.opacity)
             if hasAvatar {
                 Button("Убрать аватар") {
                     settings.set(LookKey.profileAvatar, .string(""))

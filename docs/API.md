@@ -69,7 +69,7 @@ CORS — только сайт (`https://try-sonar.ru`, `https://www.try-sonar.r
 | DELETE | `/me/background` | → `204` |
 | GET | `/public/users/{username}` (авт. необязательна — друг видит больше; сайт на том же адресе — CORS не нужен; гостю кэш 60 с, со входом — `private, no-store`) | → `PublicProfile` (ниже), нет или забанен — `404 not_found`; шапка — 2026-11-26 утром, разделы — 2026-11-26 (`sonar/public_profile.py`) |
 | GET | `/public/users/{username}/likes?after=0&limit=50` (авт. необязательна, кэш как у профиля) | → `{count, tracks: PublicTrack[], next}` — Любимые целиком страницами («и ещё N» в профиле друга, FIXES Э5в §1, 2026-12-05); `after` — сколько уже показано, `next` — следующий `after` или `null`; раздел закрыт смотрящему — `404 not_found` |
-| GET | `/public/users/{username}/playlists/{id}` (авт. необязательна) | → `PublicPlaylist` + `tracks: PublicTrack[]` (до 1000, по позиции) — открыть плейлист из профиля и сохранить к себе; раздел закрыт, плейлист скрыт или чужой совместный — `404 not_found` |
+| GET | `/public/users/{username}/playlists/{id}` (авт. необязательна) | → `PublicPlaylist` + `tracks: PublicTrack[]` (до 1000, по позиции) + `truncated: bool` (`true` — треков в плейлисте больше, чем отдано; клиенту не сохранять урезанный плейлист молча) — открыть плейлист из профиля и сохранить к себе; раздел закрыт, плейлист скрыт или чужой совместный — `404 not_found` |
 | GET | `/public/charts/pick` (без входа, кэш 60 с) | → `{track: PublicTrack}` — один трек из топа недели чартов Sonar (из первых 5, меняется раз в 10 мин) для страницы 404 сайта; чартов нет — `204` (2026-12-01, COMMUNITY Э5) |
 | GET | `/notifications?since=` | → `[{id, title, text, created_at, read}]` |
 | POST | `/notifications/read` | `{ids: [id]}` → `204` |
@@ -85,11 +85,11 @@ CORS — только сайт (`https://try-sonar.ru`, `https://www.try-sonar.r
  now_playing: PublicTrack + {position_ms, updated_at} | null,     // позиция на момент снимка updated_at, досчитывает сайт
  last_played: {track: PublicTrack, at} | null,                    // не играет — последний трек плеера; прячется с now_playing
  stats: {plays, total_ms, tracks, artists, streak_days} | null,   // null — ещё ничего не прослушано
- top_artists: [{name, avatar_url, cover_url, ref, plays}],         // до 6; cover_url — обложка его самого слушаемого трека
+ top_artists: [{name, avatar_url, cover_url, ref, plays}],         // до 6; cover_url — обложка его самого слушаемого трека; ref — `artists[].ref` из открытых карточек (нет — null, клиент ищет по имени)
  listening_rhythm: [минуты] | null,                                // 30 дней, старые первыми, сегодня (UTC) — последний; со stats (2026-12-01)
  top_tracks: [PublicTrack без duration_ms + {plays}],              // топ за 7 дней, до 5; со stats, без импорта истории (2026-12-01)
  deep: bool,                                                       // идёт ли подписка Sonar Deep — значок в шапке (2026-12-01)
- likes: {count, tracks: [PublicTrack]},                            // треков до 8, count — все
+ likes: {count, tracks: [PublicTrack]},                            // треков до 8, count — все, что видно гостю (как у `/likes`); нечего показать — null
  playlists: [{id, name, track_count, duration_ms, covers}],        // свои плейлисты Sonar, до 12, обложек до 4
  playlist_count,
  showcase: [{kind, ref, title, subtitle, cover_url}],             // из настройки profile.showcase, до 6
@@ -858,8 +858,8 @@ iPhone: `Core/Export/PlaylistExport.swift` (те же правила; ключи
 | POST | `/pay/orders` (без авт.) | `{username, plan, period, method: int \| null, agree: true, lang?}` → 201 `{order_id, url, amount}`; `url` — форма Platega (домен берём из её ответа). `method: null` — способ выбирают на форме. Ошибки: `400 agree_required` · `bad_plan` · `bad_method`, `404 user_not_found`, `429 too_many_orders` (5 неоплаченных на аккаунт за час или 10 заказов с одного IP за час, `Retry-After`), `502 provider_error`, `503 payments_off` |
 | GET | `/pay/orders/{id}` (без авт., id — секрет `p_…`) | → `{id, status, plan, period, amount, username, deep_until}`; `status`: created · pending · paid · canceled · failed · refunded · chargeback · disputed · mismatch (деньги пришли, но сумма или валюта не те, или аккаунт удалён — подписка не выдана, разбирается поддержка). Пока `pending` — не чаще раза в 10 с сервер сам спрашивает Platega (вебхук мог потеряться); кроме того, раз в 5 минут сервер сам сверяет заказы, висящие в `pending` дольше 5 минут (до двух суток) |
 | POST | `/pay/platega/callback` | вебхук Platega: заголовки `X-MerchantId` + `X-Secret` = наши (иначе 401); тело `{id, amount, currency, status, payload}`. `CONFIRMED` перепроверяется `GET /transaction/{id}` (Platega недоступна или там статус ещё не `CONFIRMED` — 503, она повторит; не повторит — подберёт фоновая сверка); сумма не та — подписка не выдаётся (`mismatch`, владельцу в бота). Идемпотентен по заказу. Ответ 200 `{ok: true}` |
-| GET | `/me/subscription` | → `{deep, plan, ends_at, via: own \| seat, owner: Member \| null, seats: {total, members: [Member + {active}]} \| null, balance, payments_enabled}` |
-| POST | `/me/subscription/seats` | `{username}` — отдать место (Echo 1 · Pod 2 · Fleet 3). Ошибки: `403 no_subscription`, `400 self`, `409 already` · `seat_taken` · `no_free_seats` → новое состояние |
+| GET | `/me/subscription` | → `{deep, plan, ends_at, via: own \| seat, owner: Member \| null, seats: {total, members: [Member + {active}], candidates: [Member]} \| null, balance, payments_enabled}`. `seats` — только у владельца своей подписки. `candidates` — «Пригласить в подписку»: друзья без Sonar Deep (ни своей подписки, ни места), без места в чужой подписке и не в блокировке; по нику, не больше 100; свободных мест нет — `[]` |
+| POST | `/me/subscription/seats` | `{username}` — отдать место (Echo 1 · Pod 2 · Fleet 3) — **только взаимному другу**. Ошибки: `403 no_subscription` · `not_friends`, `400 self`, `409 already` · `seat_taken` · `no_free_seats` → новое состояние (с обновлёнными `members` и `candidates`) |
 | DELETE | `/me/subscription/seats/{username}` | владелец забирает место; свой ник — уйти с чужого места → новое состояние; `404` — места нет |
 | POST | `/me/subscription/balance` | `{plan, period}` — оплатить Deep с внутреннего баланса целиком; `402 low_balance` |
 

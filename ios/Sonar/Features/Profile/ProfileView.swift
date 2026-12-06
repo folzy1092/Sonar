@@ -170,9 +170,15 @@ struct ProfileView: View {
         return account.enabled() ? t("Нет входа в аккаунт Sonar") : t("Аккаунт Sonar выключен")
     }
 
-    /// Разработчик Sonar — значок «Dev» у имени (`SonarDeep.subscriptionOf`, пока — по нику).
+    /// Разработчик Sonar — значок «Dev» справа от строки @ника (`SonarDeep.subscriptionOf`, пока — по нику).
     private var isDev: Bool {
         SonarDeep.subscriptionOf(username: settings.string(LookKey.profileUsername)).tier == .dev
+    }
+
+    /// Значок подписки Sonar Deep справа от большого имени (решение владельца 2026-12-06): тариф или «Deep»;
+    /// Dev без настоящей подписки — без значка (`SonarDeep.deepBadgeText`, ПК `profile-badges.ts`).
+    private var deepBadge: String? {
+        SonarDeep.deepBadgeText(SonarDeep.minePaid())
     }
 
     /// Шапка (`photo_1`): аватар в обводке акцентом, имя, подпись; «Поделиться» — широкая кнопка акцентом, ✎ — профиль.
@@ -186,12 +192,15 @@ struct ProfileView: View {
                             .font(.system(size: 24, weight: .bold))
                             .foregroundStyle(Theme.text)
                             .lineLimit(1)
-                        if isDev { DevBadge(size: 12) }
+                        if let deepBadge { DevBadge(size: 12, label: deepBadge, hint: t("Подписка Sonar Deep")) }
                     }
-                    Text(accountLine)
-                        .font(.system(size: 14))
-                        .foregroundStyle(Theme.textSecondary)
-                        .lineLimit(2)
+                    HStack(spacing: 8) {
+                        Text(accountLine)
+                            .font(.system(size: 14))
+                            .foregroundStyle(Theme.textSecondary)
+                            .lineLimit(2)
+                        if isDev { DevBadge(size: 10) }
+                    }
                 }
                 Spacer(minLength: 0)
             }

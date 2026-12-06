@@ -155,6 +155,62 @@ final class SonarDeepTests: XCTestCase {
         XCTAssertTrue(SonarDeep.subscriptionOf(username: "ann", server: open, now: Date(timeIntervalSince1970: 1_900_000_000)).deep)
     }
 
+    // MARK: Значок подписки у имени (зеркало ПК `profile-badges.test.ts`)
+
+    private func own(_ plan: String?, via: String = "own", until: Int64? = nil) -> SonarDeep.ServerSubscription {
+        .init(deep: true, plan: plan, until: until, via: via, limits: false)
+    }
+
+    /// Своя подписка считается без ника (`SonarDeep.minePaid`), как ПК `myPaidSubscription`.
+    private func paid(_ server: SonarDeep.ServerSubscription?) -> SonarDeep.Subscription {
+        SonarDeep.subscriptionOf(username: nil, server: server)
+    }
+
+    func testBadgeDevWithoutRealSubscriptionHasNone() {
+        XCTAssertNil(SonarDeep.deepBadgeText(paid(nil)))
+        // сам по себе статус «Dev» (по нику) — не подписка
+        XCTAssertNil(SonarDeep.deepBadgeText(SonarDeep.subscriptionOf(username: "folzy")))
+        XCTAssertNil(SonarDeep.deepBadgeText(SonarDeep.subscriptionOf(username: "@Folzy")))
+    }
+
+    func testBadgeDevWithRealSubscriptionShowsPlan() {
+        XCTAssertEqual(SonarDeep.deepBadgeText(paid(own("echo"))), "Echo")
+    }
+
+    func testBadgeOwnSubscriptionShowsPlanName() {
+        XCTAssertEqual(SonarDeep.deepBadgeText(paid(own("fleet"))), "Fleet")
+        XCTAssertEqual(SonarDeep.deepBadgeText(paid(own("ping"))), "Ping")
+        XCTAssertEqual(SonarDeep.deepBadgeText(paid(own("pod"))), "Pod")
+    }
+
+    func testBadgeSeatAndUnknownPlanShowDeep() {
+        XCTAssertEqual(SonarDeep.deepBadgeText(paid(own("fleet", via: "seat"))), "Deep")
+        XCTAssertEqual(SonarDeep.deepBadgeText(paid(own(nil))), "Deep")
+        XCTAssertEqual(SonarDeep.deepBadgeText(paid(own("mystery"))), "Deep")
+    }
+
+    func testBadgeFreeOrExpiredHasNone() {
+        XCTAssertNil(SonarDeep.deepBadgeText(SonarDeep.subscriptionOf(username: "ann")))
+        XCTAssertNil(SonarDeep.deepBadgeText(paid(own("fleet", until: 1))))
+    }
+
+    func testBadgeFriendShowsDeepOnlyWhenServerSaysSo() {
+        XCTAssertEqual(SonarDeep.deepBadgeText(nil, serverDeep: true), "Deep")
+        XCTAssertNil(SonarDeep.deepBadgeText(nil, serverDeep: false))
+        XCTAssertNil(SonarDeep.deepBadgeText(nil))
+    }
+
+    /// Публичный профиль друга: `deep` разбирается, без поля — `nil` (значка нет).
+    func testFriendProfileDecodesDeep() throws {
+        let on = #"{"username":"bob","display_name":"Bob","deep":true}"#
+        let off = #"{"username":"bob","display_name":"Bob"}"#
+        let withDeep = try JSONDecoder().decode(FriendProfile.self, from: Data(on.utf8))
+        XCTAssertEqual(SonarDeep.deepBadgeText(nil, serverDeep: withDeep.deep == true), "Deep")
+        let without = try JSONDecoder().decode(FriendProfile.self, from: Data(off.utf8))
+        XCTAssertNil(without.deep)
+        XCTAssertNil(SonarDeep.deepBadgeText(nil, serverDeep: without.deep == true))
+    }
+
     /// `subscription` в ответе `/me` разбирается, кривое поле не ломает вход.
     func testAccountUserDecodesSubscription() throws {
         let json = #"{"id":"u1","login":"ann","username":"ann","display_name":"Ann","has_password":true,"subscription":{"deep":true,"plan":"pod","until":5,"via":"own","limits":false}}"#

@@ -12,6 +12,9 @@
   import { errorText } from '../../lib/api'
   import { toast } from '../../lib/toast.svelte'
   import { dateLong } from '../../lib/format'
+  import { friends } from '../../lib/friends.svelte'
+  import { offline } from '../../lib/offline.svelte'
+  import { candidatesOf, seatsEmpty } from './deep-seats'
 
   interface Member {
     username: string
@@ -25,7 +28,7 @@
     ends_at: number | null
     via: 'own' | 'seat' | null
     owner: Member | null
-    seats: { total: number; members: Member[] } | null
+    seats: { total: number; members: Member[]; candidates?: Member[] } | null
     balance: number
     payments_enabled: boolean
   }
@@ -34,11 +37,12 @@
 
   let info = $state<SubState | null>(null)
   let busy = $state(false)
-  let who = $state('')
 
   const planName = (id: PlanId | null) => PLANS.find((p) => p.id === id)?.name ?? ''
   const until = $derived(info?.ends_at ? dateLong(new Date(info.ends_at).toISOString()) : '')
   const freeSeats = $derived(info?.seats ? info.seats.total - info.seats.members.length : 0)
+  const candidates = $derived(candidatesOf(info?.seats))
+  const empty = $derived(seatsEmpty(friends.list ? friends.list.length : null))
 
   async function load() {
     if (!account.signedIn) return
@@ -66,13 +70,9 @@
     }
   }
 
-  const give = () => {
-    const name = who.trim().replace(/^@/, '')
-    if (!name) return
-    // ник стираем только когда место выдано: опечатку проще поправить, чем набирать заново
-    void act(() => serverApi<SubState>('POST', 'me/subscription/seats', { username: name }), t('Место отдано @{u}', { u: name }))
-      .then((ok) => ok && (who = ''))
-  }
+  // не друг (`not_friends`) сервер не пропустит: act покажет его текст «Место можно отдать только другу»
+  const give = (m: Member) =>
+    act(() => serverApi<SubState>('POST', 'me/subscription/seats', { username: m.username }), t('Место отдано @{u}', { u: m.username }))
   const take = (m: Member) => act(() => serverApi<SubState>('DELETE', `me/subscription/seats/${nick(m.username)}`), t('Место освобождено'))
   const leave = () =>
     act(() => serverApi<SubState>('DELETE', `me/subscription/seats/${nick(account.user?.username ?? '')}`), t('Ты ушёл с места'))
@@ -81,6 +81,8 @@
 
   onMount(() => {
     void load()
+    // «нет друзей» и «у всех уже есть Deep» различаем по списку друзей
+    if (!friends.list) void friends.refresh()
     // вернулся с сайта после оплаты — подтянуть подписку
     const onFocus = () => {
       void load()
@@ -124,10 +126,25 @@
           </div>
         {/each}
         {#if freeSeats > 0}
-          <form class="give" onsubmit={(e) => { e.preventDefault(); give() }}>
-            <input id="deep-seat" aria-label={t('Кому отдать место')} bind:value={who} placeholder="@username" autocomplete="off" spellcheck="false" maxlength="33" />
-            <button class="press" type="submit" disabled={busy || !who.trim()}>{t('Отдать место')}</button>
-          </form>
+          <b class="label">{t('Пригласить в подписку')}</b>
+          {#each candidates as c (c.username)}
+            <div class="member">
+              <span class="ava" aria-hidden="true">
+                {#if c.avatar_url}<img src={offline.src(c.avatar_url)} alt="" loading="lazy" draggable="false" />{:else}{[...(c.display_name || c.username)][0].toUpperCase()}{/if}
+              </span>
+              <span class="who">
+                @{c.username}
+                {#if c.display_name && c.display_name !== c.username}<small>{c.display_name}</small>{/if}
+              </span>
+              <button class="give press" disabled={busy} onclick={() => give(c)}>{t('Отдать место')}</button>
+            </div>
+          {:else}
+            <small class="none">
+              {#if empty === 'no_friends'}{t('Места можно отдать только друзьям. Добавь друзей во «Вместе»')}
+              {:else if empty === 'all_deep'}{t('У всех друзей уже есть Sonar Deep')}
+              {:else}{t('Здесь появятся друзья без Sonar Deep')}{/if}
+            </small>
+          {/each}
         {/if}
       </div>
     {/if}
@@ -198,27 +215,36 @@
     border-radius: 10px;
     background: var(--hover);
   }
-  .member span {
-    flex: 1;
-  }
-  .member.off span {
-    opacity: 0.6;
-  }
-  .give {
-    display: flex;
-    gap: var(--sp-2);
-  }
-  .give input {
+  .member > span:not(.ava) {
     flex: 1;
     min-width: 0;
-    height: var(--ctl-m, 40px);
-    padding: 0 12px;
-    border-radius: 10px;
-    border: 1px solid var(--card-line);
-    background: transparent;
-    color: inherit;
   }
-  .give button,
+  .member.off > span {
+    opacity: 0.6;
+  }
+  .who small {
+    margin-left: 6px;
+  }
+  .ava {
+    flex: none;
+    display: grid;
+    place-items: center;
+    width: 28px;
+    height: 28px;
+    border-radius: 50%;
+    overflow: hidden;
+    background: color-mix(in srgb, var(--accent) 22%, transparent);
+    font-size: 12px;
+  }
+  .ava img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+  }
+  .none {
+    color: var(--muted);
+  }
+  .give,
   .ghost {
     height: var(--ctl-m, 40px);
     padding: 0 14px;
@@ -240,7 +266,7 @@
   }
   .icon:hover,
   .ghost:hover:not(:disabled),
-  .give button:hover:not(:disabled) {
+  .give:hover:not(:disabled) {
     background: var(--hover);
   }
   button:disabled {

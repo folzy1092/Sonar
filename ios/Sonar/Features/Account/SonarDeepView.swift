@@ -8,6 +8,8 @@ struct SonarDeepView: View {
     @Environment(\.openURL) private var openURL
     @State private var planID = SonarDeep.plans[0].id
     @State private var periodID = SonarDeep.periods[0].id
+    @State private var seats = DeepSeatsStore.shared
+    @Environment(\.scenePhase) private var scenePhase
 
     private var plan: SonarDeep.Plan { SonarDeep.plans.first { $0.id == planID } ?? SonarDeep.plans[0] }
     private var period: SonarDeep.Period { SonarDeep.periods.first { $0.id == periodID } ?? SonarDeep.periods[0] }
@@ -20,6 +22,11 @@ struct SonarDeepView: View {
         SystemScreen(title: t("Подписка")) {
             if subscription.tier == .dev {
                 devCard
+                    .cascade(0)
+            }
+            // своя подписка и места в ней (только с сервером и при действующем Deep)
+            if let state = seats.info, state.deep {
+                DeepSeatsSection(state: state)
                     .cascade(0)
             }
             VStack(alignment: .leading, spacing: 8) {
@@ -42,6 +49,17 @@ struct SonarDeepView: View {
         }
         .animation(Motion.spring, value: planID)
         .animation(Motion.spring, value: periodID)
+        .task { await reloadSeats() }
+        // вернулся с сайта после оплаты — подтянуть подписку (как ПК по фокусу окна)
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { Task { await reloadSeats() } }
+        }
+    }
+
+    /// Подписка с сервера; список друзей — чтобы отличить «нет друзей» от «у всех уже есть Deep».
+    private func reloadSeats() async {
+        await seats.load()
+        if FriendsStore.shared.list == nil { await FriendsStore.shared.refresh() }
     }
 
     /// «Sonar Deep · Dev · без срока»: всё открыто, тарифы ниже — для остальных.
@@ -151,7 +169,7 @@ struct SonarDeepView: View {
                     .cascade(3 + index)
                 }
             }
-            Text(t("Музыка, лайки, плейлисты, синхронизация и скачивание треков — бесплатно."))
+            Text(t("Музыка, лайки, плейлисты, синхронизация и скачивание треков: бесплатно."))
                 .font(.system(size: 13))
                 .foregroundStyle(Theme.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)

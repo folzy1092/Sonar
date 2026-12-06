@@ -3,9 +3,15 @@ import SwiftUI
 /// Значок «Dev» у ника разработчика Sonar (как ПК `components/profile/DevBadge.svelte`): капсула цвета
 /// акцента с точкой. Появляется из масштаба, точка один раз «пингует» кольцом, как сонар. «Уменьшение
 /// движения» — только прозрачность, без пинга. Кто разработчик — `SonarDeep.subscriptionOf`.
+/// Тот же вид — у значка подписки Sonar Deep у большого имени в профиле (`label` — «Fleet», «Deep»…,
+/// `hint` — подпись для VoiceOver; `SonarDeep.deepBadgeText`). Не кнопка.
 struct DevBadge: View {
     /// Кегль, pt.
     var size: CGFloat = 11
+    /// Надпись; по умолчанию «Dev» (имена и тарифы не переводятся).
+    var label: String = "Dev"
+    /// Подпись для VoiceOver; по умолчанию — про разработчика.
+    var hint: String?
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var shown = false
@@ -26,7 +32,7 @@ struct DevBadge: View {
                         .scaleEffect(pinged ? Self.pingScale : 1)
                         .opacity(pinged || reduceMotion ? 0 : 0.9)
                 }
-            Text(verbatim: "Dev")
+            Text(verbatim: label)
                 .font(.system(size: size, weight: .bold))
                 .tracking(size * 0.04)
         }
@@ -41,7 +47,7 @@ struct DevBadge: View {
         .scaleEffect(shown || reduceMotion ? 1 : 0.6)
         .onAppear(perform: appear)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(t("Разработчик Sonar: открыто всё Sonar Deep"))
+        .accessibilityLabel(hint ?? t("Разработчик Sonar: открыто всё Sonar Deep"))
     }
 
     private func appear() {
