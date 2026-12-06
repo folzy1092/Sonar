@@ -125,4 +125,54 @@ final class CustomStylesTests: XCTestCase {
         XCTAssertTrue(adapter.apply(SyncChange(type: "setting", key: CustomStyles.key, value: .array([]), rev: 2), journal: journal))
         XCTAssertEqual(CustomStyles.load(s), [])
     }
+
+    /// Память «Новинок» (`notify.releases_seen` / `_toasted`) едет тем же путём: массив строк с ПК ⇄ JSON-строка на телефоне.
+    func testReleasesMemoryConvertsArrayAndString() {
+        let s = settings()
+        let adapter = SettingsSyncAdapter(settings: s)
+        let journal = SyncJournal()
+        let marks: [JSONValue] = [.string("album:ym:album:100"), .string("ym:1"), .string("day:тихий:2026-12-02")]
+        for key in [ReleaseMemory.seenKey, ReleaseMemory.toastedKey] {
+            XCTAssertTrue(SyncPolicy.settingSyncs(key), "общая память с ПК")
+            XCTAssertTrue(adapter.apply(SyncChange(type: "setting", key: key, value: .array(marks), rev: 1), journal: journal))
+            guard case let .string(raw)? = s.value(key) else { return XCTFail("ожидалась строка") }
+            XCTAssertEqual(ReleaseMemory.decode(raw), ["album:ym:album:100", "ym:1", "day:тихий:2026-12-02"])
+            // обратно уходит тот же массив
+            XCTAssertEqual(adapter.snapshot(journal: journal)[SyncKey("setting", key)], .array(marks))
+        }
+        // мусор в массиве отбрасывается, повторы тоже; больше 300 — выпадают самые старые, как на ПК
+        let noisy: [JSONValue] = [.string("a"), .int(5), .string("a"), .null, .string("b")]
+        XCTAssertEqual(ReleaseMemory.parse(.array(noisy)), ["a", "b"])
+        let many = (0 ..< 305).map { JSONValue.string("r\($0)") }
+        let kept = ReleaseMemory.parse(.array(many))
+        XCTAssertEqual(kept.count, ReleaseMemory.limit)
+        XCTAssertEqual(kept.first, "r5")
+        XCTAssertEqual(ReleaseMemory.decode("не json"), [])
+    }
+
+    /// Пришедшая память «Новинок» объединяется с локальной, а не затирает её: пришедшие, затем локальные без повторов.
+    func testReleasesMemoryMergesWithLocal() {
+        XCTAssertEqual(ReleaseMemory.merge(incoming: ["c", "a"], local: ["a", "b"]), ["c", "a", "b"])
+        XCTAssertEqual(ReleaseMemory.merge(incoming: [], local: ["a", "b"]), ["a", "b"])
+        XCTAssertEqual(ReleaseMemory.merge(incoming: ["a"], local: []), ["a"])
+        // лимит 300: выпадают самые ранние
+        let incoming = (0 ..< 200).map { "i\($0)" }
+        let local = (0 ..< 200).map { "l\($0)" }
+        let merged = ReleaseMemory.merge(incoming: incoming, local: local)
+        XCTAssertEqual(merged.count, ReleaseMemory.limit)
+        XCTAssertEqual(merged.last, "l199")
+        XCTAssertEqual(merged.first, "i100")
+
+        // через адаптер: локально [a, b], с ПК пришло [c, a] → [c, a, b]
+        let s = settings()
+        let adapter = SettingsSyncAdapter(settings: s)
+        let journal = SyncJournal()
+        for key in [ReleaseMemory.seenKey, ReleaseMemory.toastedKey] {
+            s.set(key, .string(ReleaseMemory.encode(["a", "b"])))
+            let change = SyncChange(type: "setting", key: key, value: .array([.string("c"), .string("a")]), rev: 1)
+            XCTAssertTrue(adapter.apply(change, journal: journal))
+            guard case let .string(raw)? = s.value(key) else { return XCTFail("ожидалась строка") }
+            XCTAssertEqual(ReleaseMemory.decode(raw), ["c", "a", "b"])
+        }
+    }
 }

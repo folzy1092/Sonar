@@ -11,6 +11,8 @@ struct SharedListScreen: View {
     @Environment(Router.self) private var router
     @Environment(\.dismiss) private var dismiss
     @State private var opened: ShareLinkClient.Opened?
+    /// Плейлист друга показан не весь — «В мои плейлисты» сначала спрашивает (как ПК `SharedListPage.save`).
+    @State private var confirmPartialSave = false
 
     private var snap: ListShare.Snapshot? {
         if case let .ready(snap) = opened { return snap }
@@ -41,10 +43,13 @@ struct SharedListScreen: View {
                         saveIcon: .addCircle,
                         savedIcon: .addCircle,
                         saveLabel: t("В мои плейлисты"),
-                        onSave: { save(snap) }
+                        onSave: {
+                            if fromProfile != nil, cutTotal(snap) != nil { confirmPartialSave = true } else { save(snap) }
+                        }
                     )
-                    if let total = snap.total, total > snap.tracks.count {
-                        Text(t("В ссылке первые {shown} из {total} треков.", ["shown": "\(snap.tracks.count)", "total": "\(total)"]))
+                    if let total = cutTotal(snap) {
+                        let cut = cutText(snap, total: total)
+                        Text(fromProfile != nil ? t("Показаны первые {shown} из {total} треков", cut) : t("В ссылке первые {shown} из {total} треков.", cut))
                             .sonarFont(.small)
                             .foregroundStyle(Theme.textSecondary)
                             .padding(.top, Sp.s4)
@@ -79,6 +84,14 @@ struct SharedListScreen: View {
         .scrollIndicators(.hidden)
         .pageBackground()
         .statusBarBackdrop(page: true)
+        .confirmationDialog(t("Сохранить плейлист не целиком?"), isPresented: $confirmPartialSave, titleVisibility: .visible) {
+            Button(t("Сохранить")) { if let snap { save(snap) } }
+            Button(t("Отмена"), role: .cancel) {}
+        } message: {
+            if let snap, let total = cutTotal(snap) {
+                Text(t("Сохранятся только первые {shown} из {total} треков", cutText(snap, total: total)))
+            }
+        }
         .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y + $0.contentInsets.top } action: { _, offset in
             chrome.scrolled(to: offset)
         }
@@ -89,6 +102,16 @@ struct SharedListScreen: View {
                 opened = await ShareLinkClient.openList(code: code)
             }
         }
+    }
+
+    /// Сколько треков в оригинале, если показаны не все (`ListShare.snapshot` оставляет `total` только когда он больше).
+    private func cutTotal(_ snap: ListShare.Snapshot) -> Int? {
+        guard let total = snap.total, total > snap.tracks.count else { return nil }
+        return total
+    }
+
+    private func cutText(_ snap: ListShare.Snapshot, total: Int) -> [String: String] {
+        ["shown": "\(snap.tracks.count)", "total": "\(total)"]
     }
 
     private func subtitle(_ snap: ListShare.Snapshot) -> String {
@@ -104,8 +127,12 @@ struct SharedListScreen: View {
     @ViewBuilder
     private func notice(_ state: ShareLinkClient.Opened) -> some View {
         switch state {
+        case .empty:
+            HintCard(icon: .info, text: t("В плейлисте нет треков"))
         case .offline:
             HintCard(icon: .info, text: "\(t("Нужна сеть")). \(t("Ссылку на плейлист открою, когда выключишь офлайн-режим."))")
+        case .missing where fromProfile != nil:
+            HintCard(icon: .info, text: t("Плейлист скрыт или удалён"))
         case .missing:
             HintCard(icon: .info, text: "\(t("Такой ссылки нет")). \(t("Проверь адрес — или её автор удалил аккаунт."))")
         case .failed, .ready:

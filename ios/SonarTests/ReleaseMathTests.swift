@@ -72,4 +72,123 @@ final class ReleaseMathTests: XCTestCase {
         XCTAssertEqual(DeepLink(ReleaseNotifier.link(album)!), .album("ym-album:123"))
         XCTAssertEqual(DeepLink(ReleaseNotifier.link(track)!), .track("sc:42"))
     }
+
+    // MARK: - Записи (FIXES Э5в §2): общий пример с ПК `windows/src/lib/release-groups.fixture.json`
+
+    private struct FixtureItem: Decodable {
+        let ref: String
+        let kind: ReleaseItem.Kind
+        let title: String
+        let artist: String
+        let cover_url: String?
+        let released: String
+        let track: Track?
+
+        var item: ReleaseItem {
+            ReleaseItem(ref: ref, kind: kind, title: title, artist: artist, coverURL: cover_url, released: released, track: track)
+        }
+    }
+
+    private struct FixtureGroup: Decodable {
+        let key: String
+        let kind: String
+        let ref: String
+        let title: String
+        let count: Int
+    }
+
+    private struct Fixture: Decodable {
+        let items: [FixtureItem]
+        let groups: [FixtureGroup]
+    }
+
+    private func fixture() throws -> Fixture {
+        let url = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("windows/src/lib/release-groups.fixture.json")
+        try XCTSkipUnless(FileManager.default.fileExists(atPath: url.path), "нет общего примера рядом с тестами")
+        return try JSONDecoder().decode(Fixture.self, from: Data(contentsOf: url))
+    }
+
+    func testGroupMatchesPCFixture() throws {
+        let fx = try fixture()
+        let got = ReleaseMath.group(fx.items.map(\.item))
+        XCTAssertFalse(fx.groups.isEmpty)
+        XCTAssertEqual(got.count, fx.groups.count)
+        for (g, want) in zip(got, fx.groups) {
+            XCTAssertEqual(g.key, want.key)
+            XCTAssertEqual(g.kind.rawValue, want.kind, want.key)
+            XCTAssertEqual(g.ref, want.ref, want.key)
+            XCTAssertEqual(g.title, want.title, want.key)
+            XCTAssertEqual(g.count, want.count, want.key)
+        }
+    }
+
+    func testLateTrackInAlbumDoesNotRemind() throws {
+        let items = try fixture().items.map(\.item)
+        let album = try XCTUnwrap(ReleaseMath.group(items).first)
+        let known = Set(ReleaseMath.groupMarks(album))
+        let source = try XCTUnwrap(items.first { $0.kind == .track && $0.track?.album != nil })
+        var bonusTrack = try XCTUnwrap(source.track)
+        bonusTrack.ref = "ym:1999"
+        let bonus = ReleaseItem(ref: "ym:1999", kind: .track, title: "Бонус", artist: source.artist,
+                                coverURL: nil, released: source.released, track: bonusTrack)
+        let later = try XCTUnwrap(ReleaseMath.group(items + [bonus]).first)
+        XCTAssertEqual(later.count, 9)
+        XCTAssertTrue(ReleaseMath.groupKnown(later, known: known))
+    }
+
+    func testOldRefMemoryRecognisesDayGroup() throws {
+        let day = try XCTUnwrap(ReleaseMath.group(try fixture().items.map(\.item)).first { $0.kind == .tracks })
+        XCTAssertTrue(ReleaseMath.groupKnown(day, known: ["sc:500", "sc:501", "sc:502"]))
+        XCTAssertFalse(ReleaseMath.groupKnown(day, known: ["sc:500"]))
+    }
+
+    func testUnseenGroupsGiveOneNoticePerAlbum() throws {
+        let items = try fixture().items.map(\.item)
+        // фикстура — 2026-12-04…02; «сейчас» — 5 декабря
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = zone
+        let today = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 12, day: 5, hour: 12)))
+        let fresh = ReleaseMath.unseenGroups(items, seen: [], now: today, timeZone: zone)
+        XCTAssertEqual(fresh.map(\.key), ["album:ym:album:100", "album:ym:album:201", "album:sp:album:300",
+                                          "day:тихий:2026-12-02"])
+        let after = Set(fresh.flatMap(ReleaseMath.groupMarks))
+        XCTAssertTrue(ReleaseMath.unseenGroups(items, seen: after, now: today, timeZone: zone).isEmpty)
+    }
+
+    /// FIXES Э5в §2: телефон уведомляет не больше `limit`; то, что в «увидел» (колокольчик ПК) или «уведомили», пропускает;
+    /// в «уведомили» попадает только реально отправленное — остальное остаётся новым.
+    func testNoticePlanSendsLimitedAndMarksOnlySent() throws {
+        let items = try fixture().items.map(\.item)
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = zone
+        let today = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 12, day: 5, hour: 12)))
+        let all = ["album:ym:album:100", "album:ym:album:201", "album:sp:album:300", "day:тихий:2026-12-02"]
+
+        let first = ReleaseMath.groupsToNotify(items, seen: [], toasted: [], now: today, limit: 3, timeZone: zone)
+        XCTAssertEqual(first.map(\.key), Array(all.prefix(3)))
+
+        // разрешения нет / уведомление не ушло: ничего не отправлено → в «уведомили» ничего не пишем
+        XCTAssertEqual(ReleaseMath.toastedAfter(sent: [], toasted: ["x"], limit: 300), ["x"])
+
+        // отправили первые три: в память — их ключи и строки; четвёртая осталась новой и уйдёт в следующую проверку
+        let toasted = ReleaseMath.toastedAfter(sent: first, toasted: ["x"], limit: 300)
+        XCTAssertEqual(Array(toasted.prefix(2)), ["x", "album:ym:album:100"])
+        XCTAssertFalse(toasted.contains("day:тихий:2026-12-02"))
+        let next = ReleaseMath.groupsToNotify(items, seen: [], toasted: toasted, now: today, limit: 3, timeZone: zone)
+        XCTAssertEqual(next.map(\.key), ["day:тихий:2026-12-02"])
+
+        // ПК открыл колокольчик («увидел») — телефон об этом не говорит, хотя «уведомили» пусто
+        let seenOnPC = ["album:ym:album:100", "album:ym:album:201"]
+        let rest = ReleaseMath.groupsToNotify(items, seen: seenOnPC, toasted: [], now: today, limit: 3, timeZone: zone)
+        XCTAssertEqual(rest.map(\.key), ["album:sp:album:300", "day:тихий:2026-12-02"])
+        XCTAssertTrue(ReleaseMath.groupsToNotify(items, seen: [], toasted: [], now: today, limit: 0, timeZone: zone).isEmpty)
+    }
+
+    func testGroupLinks() throws {
+        let groups = ReleaseMath.group(try fixture().items.map(\.item))
+        XCTAssertEqual(DeepLink(ReleaseNotifier.link(groups[0])!), .album("ym:album:100"))
+        XCTAssertEqual(DeepLink(ReleaseNotifier.link(groups[2])!), .track("sp:301"))
+    }
 }

@@ -117,7 +117,7 @@ class Friends {
   }
 
   /** Открытый плейлист профиля с треками (`GET /public/users/{ник}/playlists/{id}`). */
-  playlist(username: string, id: string): Promise<PublicPlaylist & { tracks: PublicTrack[] }> {
+  playlist(username: string, id: string): Promise<PublicPlaylist & { tracks: PublicTrack[]; truncated?: boolean }> {
     return serverApi('GET', `public/users/${nick(username)}/playlists/${encodeURIComponent(id)}`)
   }
 

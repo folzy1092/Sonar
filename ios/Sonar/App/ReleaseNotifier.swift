@@ -18,9 +18,8 @@ final class ReleaseNotifier {
     static let shared = ReleaseNotifier()
     static let key = "notify.releases"
     static let interval: TimeInterval = 3 * 3600
-    /// Больше уведомлений за одну проверку не шлём — остальное и так в «Релизах» на Главной.
+    /// Больше уведомлений (записей: альбом — одна) за одну проверку не шлём — остальное и так в «Релизах» на Главной.
     static let maxNotices = 3
-    private static let seenKey = "sonar.releases.seen"
     private static let checkedKey = "sonar.releases.checked_at"
 
     /// Id фоновой задачи — из Info.plist: при своей подписи `BundlePreparer` меняет префикс bundle id,
@@ -97,7 +96,7 @@ final class ReleaseNotifier {
         await check()
     }
 
-    /// Собрать ленту, про новые свежие — уведомить, запомнить их как увиденные. `fresh` — после «потянуть вниз» на
+    /// Собрать ленту, про новые свежие — уведомить, запомнить отправленные как «уведомили». `fresh` — после «потянуть вниз» на
     /// странице исполнителя (COMMUNITY Э9): мимо `URLCache`, чтобы выложенное минуту назад сразу попало в ленту.
     func check(now: Date = Date(), fresh bypass: Bool = false) async {
         guard SettingsStore.shared.bool(Self.key), !checking, !OfflineFlag.isOn else { return }
@@ -111,11 +110,39 @@ final class ReleaseNotifier {
         defaults.set(now.timeIntervalSince1970, forKey: Self.checkedKey)
         feed = fresh
         save()
-        let seen = defaults.stringArray(forKey: Self.seenKey) ?? []
-        let unseen = ReleaseMath.unseenFresh(fresh, seen: Set(seen), now: now)
-        guard !unseen.isEmpty else { return }
-        defaults.set(ReleaseMath.remember(unseen.map(\.ref), in: seen), forKey: Self.seenKey)
-        await post(unseen)
+        migrateLegacyMemory()
+        let seen = memory(ReleaseMemory.seenKey)
+        let toasted = memory(ReleaseMemory.toastedKey)
+        // одна запись на альбом / на треки исполнителя за день; помним ключ записи (и строки ленты — старая память
+        // по ref тоже узнаётся): дописанные позже в альбом треки повторно не напоминают.
+        // Уведомление телефона = тост ПК: о чём ПК уже сказал или что открыл в колокольчике (память едет синком),
+        // второй раз не говорим
+        let pending = ReleaseMath.groupsToNotify(fresh, seen: seen, toasted: toasted, now: now, limit: Self.maxNotices)
+        guard !pending.isEmpty else { return }
+        // «увидел» телефон не пишет — это колокольчик ПК; «уведомили» — только то, что реально отправлено: без
+        // разрешения на уведомления или при сбое запись остаётся новой, и ПК не теряет свой колокольчик и тост
+        let sent = await post(pending)
+        guard !sent.isEmpty else { return }
+        setMemory(ReleaseMemory.toastedKey, ReleaseMath.toastedAfter(sent: sent, toasted: memory(ReleaseMemory.toastedKey),
+                                                                     limit: ReleaseMemory.limit))
+    }
+
+    /// Память «увидел / уведомили» — настройка, общая с ПК (`notify.releases_seen` / `_toasted`, JSON-массив строкой).
+    private func memory(_ key: String) -> [String] {
+        ReleaseMemory.decode(SettingsStore.shared.string(key))
+    }
+
+    private func setMemory(_ key: String, _ list: [String]) {
+        let raw = ReleaseMemory.encode(list)
+        if SettingsStore.shared.string(key) != raw { SettingsStore.shared.set(key, .string(raw)) }
+    }
+
+    /// Один раз: прежняя память из `UserDefaults` (`sonar.releases.seen`) переезжает в настройки как «уведомили» (раньше
+    /// она писалась ровно при уведомлении; «увидел» — это колокольчик ПК, телефон его не пишет) — и стирается.
+    private func migrateLegacyMemory() {
+        guard let old = defaults.stringArray(forKey: ReleaseMemory.legacySeenKey) else { return }
+        setMemory(ReleaseMemory.toastedKey, ReleaseMath.remember(old, in: memory(ReleaseMemory.toastedKey), limit: ReleaseMemory.limit))
+        defaults.removeObject(forKey: ReleaseMemory.legacySeenKey)
     }
 
     /// После «потянуть вниз» на странице исполнителя (COMMUNITY Э9): лента мимо кэшей, но не чаще раза в 5 минут —
@@ -133,9 +160,35 @@ final class ReleaseNotifier {
 
     /// Ссылка уведомления: альбом — открыть, трек — сыграть.
     nonisolated static func link(_ item: ReleaseItem) -> URL? {
-        let host = item.kind == .album ? "album" : "track"
-        guard let ref = item.ref.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) else { return nil }
-        return URL(string: "sonar://\(host)/\(ref)")
+        link(host: item.kind == .album ? "album" : "track", ref: item.ref)
+    }
+
+    /// Ссылка уведомления о записи: альбом — страница, иначе (`ref` — первый трек) трек играет.
+    nonisolated static func link(_ group: ReleaseGroup) -> URL? {
+        link(host: group.kind == .album ? "album" : "track", ref: group.ref)
+    }
+
+    private nonisolated static func link(host: String, ref: String) -> URL? {
+        guard let encoded = ref.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) else { return nil }
+        return URL(string: "sonar://\(host)/\(encoded)")
+    }
+
+    /// Слово при числе, как ПК `tracksText`: «8 треков».
+    private static func tracksText(_ n: Int) -> String {
+        "\(n) " + tn(n, "трек", "трека", "треков")
+    }
+
+    /// Текст уведомления, как ПК `releaseText`: альбом — «вышел альбом · N треков», пачка за день — «выложил N треков»,
+    /// один релиз — «вышел «…»».
+    static func text(_ group: ReleaseGroup) -> String {
+        if group.kind == .album, group.count > 1 {
+            return t("У {artist} вышел альбом «{title}» · {n}",
+                     ["artist": group.artist, "title": group.title, "n": tracksText(group.count)])
+        }
+        if group.kind == .tracks {
+            return t("{artist} выложил {n}", ["artist": group.artist, "n": tracksText(group.count)])
+        }
+        return t("У {artist} вышел «{title}»", ["artist": group.artist, "title": group.title])
     }
 
     // MARK: - Внутри
@@ -175,23 +228,28 @@ final class ReleaseNotifier {
         _ = try? await center.requestAuthorization(options: [.alert, .sound, .badge, .provisional])
     }
 
-    private func post(_ items: [ReleaseItem]) async {
+    /// Одно уведомление на запись (альбом из 8 треков — одно); `groups` — уже не больше `maxNotices`
+    /// (`ReleaseMath.groupsToNotify`). Возвращает записи, по которым уведомление реально добавлено.
+    private func post(_ groups: [ReleaseGroup]) async -> [ReleaseGroup] {
         let center = UNUserNotificationCenter.current()
         let status = await center.notificationSettings().authorizationStatus
-        guard status == .authorized || status == .provisional || status == .ephemeral else { return }
-        for item in items.prefix(Self.maxNotices) {
+        guard status == .authorized || status == .provisional || status == .ephemeral else { return [] }
+        var sent: [ReleaseGroup] = []
+        for group in groups {
             let content = UNMutableNotificationContent()
             content.title = t("Новинки")
-            content.body = t("У {artist} вышел «{title}»", ["artist": item.artist, "title": item.title])
+            content.body = Self.text(group)
             content.sound = .default
             content.threadIdentifier = "releases"
-            if let url = Self.link(item) { content.userInfo = ["url": url.absoluteString] }
+            if let url = Self.link(group) { content.userInfo = ["url": url.absoluteString] }
             do {
-                try await center.add(UNNotificationRequest(identifier: "release-\(item.ref)", content: content, trigger: nil))
+                try await center.add(UNNotificationRequest(identifier: "release-\(group.key)", content: content, trigger: nil))
+                sent.append(group)
             } catch {
                 CrashLog.note("новинки: уведомление не показано — \(error.localizedDescription)")
             }
         }
+        return sent
     }
 
     private func save() {
@@ -202,6 +260,48 @@ final class ReleaseNotifier {
         } catch {
             CrashLog.note("новинки: лента не сохранена — \(error.localizedDescription)")
         }
+    }
+}
+
+/// Память «Новинок» в настройках — формат ПК (`lib/new-releases.svelte.ts`): массив строк (ключи записей `album:<ref>` /
+/// `day:…` и ref строк ленты), до 300, выпадают самые старые. На телефоне настройка лежит JSON-строкой, синк
+/// переводит её в массив и обратно (`SettingsSyncAdapter`). Чистые функции, без изоляции.
+enum ReleaseMemory {
+    static let seenKey = "notify.releases_seen"
+    static let toastedKey = "notify.releases_toasted"
+    static let keys: Set<String> = [seenKey, toastedKey]
+    /// Прежнее место памяти телефона (`UserDefaults`) — переезжает в настройки один раз.
+    static let legacySeenKey = "sonar.releases.seen"
+    /// Как ПК `SEEN_MAX`.
+    static let limit = 300
+
+    /// Массив с ПК или строка с телефона → список; не строки и мусор отбрасываются, повторы убираются.
+    static func parse(_ json: JSONValue?) -> [String] {
+        switch json {
+        case let .array(items)?:
+            return ReleaseMath.remember(items.compactMap { $0.string }, in: [], limit: limit)
+        case let .string(raw)?:
+            return decode(raw)
+        default:
+            return []
+        }
+    }
+
+    /// Разбор строки с JSON-массивом. Мусор — пустой список.
+    static func decode(_ raw: String) -> [String] {
+        guard let data = raw.data(using: .utf8), let json = try? JSONValue(data: data), json.array != nil else { return [] }
+        return parse(json)
+    }
+
+    /// Массив для синка — тот же вид, что пишет ПК.
+    static func json(_ list: [String]) -> JSONValue {
+        .array(list.map { JSONValue.string($0) })
+    }
+
+    /// Строка для `SettingValue.string` на телефоне.
+    static func encode(_ list: [String]) -> String {
+        guard let data = try? JSONEncoder().encode(list) else { return "[]" }
+        return String(decoding: data, as: UTF8.self)
     }
 }
 

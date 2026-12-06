@@ -121,28 +121,49 @@ def now_playing(con: sqlite3.Connection, user_id: str, now: int) -> dict | None:
     return player(con, user_id, now)[0]
 
 
-def _covers(con: sqlite3.Connection, user_id: str, settings: dict) -> dict[str, str]:
-    """ref → обложка из карточек самого пользователя: у прослушиваний обложек нет. Только из того, что гостю и так
-    открыто: Любимые — если открыты, плейлисты — открытые и не спрятанные; скрытое обложкой не просвечивает."""
-    out: dict[str, str] = {}
-
-    def take(card, fallback: str = "") -> None:
-        if not isinstance(card, dict):
-            return
-        ref, cover = _text(card.get("ref")) or fallback, _text(card.get("cover_url"))
-        if ref and cover.startswith("https://"):
-            out.setdefault(ref, cover)
-
+def _open_cards(con: sqlite3.Connection, user_id: str, settings: dict):
+    """Карточки треков пользователя, которые гостю и так открыты: Любимые — если открыты, плейлисты — открытые и не
+    спрятанные. (запасной ref из ключа лайка, карточка)."""
     if _open(settings, "likes"):
         for key, v in _rows(con, user_id, "like"):
-            take(v.get("track"), key)
+            if isinstance(v.get("track"), dict):
+                yield key, v["track"]
     if _open(settings, "playlists"):
         hidden_ids = settings.get("privacy.hidden_playlists")
-        hidden = set(hidden_ids) if isinstance(hidden_ids, list) else set()
+        from .collab import member_playlists   # не наверху: collab → friends → public_profile
+        hidden = (set(hidden_ids) if isinstance(hidden_ids, list) else set()) | member_playlists(con, user_id)
         shown = {pid for pid, v in _rows(con, user_id, "playlist") if not v.get("hidden") and pid not in hidden}
         for _, v in _rows(con, user_id, "playlist_item"):
-            if v.get("playlist_id") in shown:
-                take(v.get("track"))
+            if v.get("playlist_id") in shown and isinstance(v.get("track"), dict):
+                yield "", v["track"]
+
+
+def _covers(con: sqlite3.Connection, user_id: str, settings: dict) -> dict[str, str]:
+    """ref → обложка из карточек самого пользователя: у прослушиваний обложек нет. Только из того, что гостю и так
+    открыто (`_open_cards`); скрытое обложкой не просвечивает."""
+    out: dict[str, str] = {}
+    for key, card in _open_cards(con, user_id, settings):
+        ref, cover = _text(card.get("ref")) or key, _text(card.get("cover_url"))
+        if ref and cover.startswith("https://"):
+            out.setdefault(ref, cover)
+    return out
+
+
+def _artist_refs(con: sqlite3.Connection, user_id: str, names: list[str], settings: dict) -> dict[str, str]:
+    """Исполнитель → его ref (`artists[].ref` карточки трека) из открытых гостю карточек: по ним клиент открывает
+    страницу исполнителя. Нет карточки с ref — исполнителя в словаре нет, клиент ищет по имени."""
+    wanted = {n.casefold(): n for n in names}
+    out: dict[str, str] = {}
+    for _, card in _open_cards(con, user_id, settings):
+        artists = [a for a in card.get("artists") or [] if isinstance(a, dict) and _text(a.get("ref"))]
+        for a in artists:
+            name = wanted.get(_text(a.get("name")).casefold())
+            if name:
+                out.setdefault(name, _text(a["ref"]))
+        # у трека один исполнитель, и в `plays.artist` он записан строкой карточки
+        name = wanted.get(_text(card.get("artist")).casefold())
+        if name and len(artists) == 1:
+            out.setdefault(name, _text(artists[0]["ref"]))
     return out
 
 
@@ -187,9 +208,12 @@ def stats(con: sqlite3.Connection, user_id: str, now: int, settings: dict | None
     top = [{"name": a["artist"], "plays": a["n"], "avatar_url": None, "cover_url": None, "ref": None} for a in con.execute(
         "SELECT artist, COUNT(*) n FROM plays WHERE user_id = ? AND artist != '' GROUP BY artist"
         " ORDER BY n DESC, artist LIMIT ?", (user_id, TOP_ARTISTS))]
-    covers = _artist_covers(con, user_id, [a["name"] for a in top], settings or {})
+    names = [a["name"] for a in top]
+    covers = _artist_covers(con, user_id, names, settings or {})
+    refs = _artist_refs(con, user_id, names, settings or {})
     for a in top:
         a["cover_url"] = covers.get(a["name"])
+        a["ref"] = refs.get(a["name"])
     return ({"plays": r["n"], "total_ms": r["ms"], "tracks": r["tracks"], "artists": r["artists"],
              "streak_days": _streak(days, now // DAY_MS)}, top)
 
@@ -233,8 +257,11 @@ def likes(con: sqlite3.Connection, user_id: str) -> dict | None:
     if not liked:
         return None
     liked.sort(key=lambda x: x[0], reverse=True)
-    tracks = [t for _, ref, card in liked if (t := public_track(card, ref))][:LIKES_MAX]
-    return {"count": len(liked), "tracks": tracks}
+    shown = [t for _, ref, card in liked if (t := public_track(card, ref))]
+    if not shown:
+        return None
+    # count — как у `likes_page`: только карточки, которые гость может увидеть, иначе «и ещё N» не исчезнет
+    return {"count": len(shown), "tracks": shown[:LIKES_MAX]}
 
 
 PAGE_MAX = 50
@@ -273,10 +300,12 @@ def playlist_tracks(con: sqlite3.Connection, uid: str, viewer_id: str | None, pi
         return None
     rows = sorted((v for _, v in _rows(con, uid, "playlist_item") if v.get("playlist_id") == pid), key=_position)
     cards = [it["track"] for it in rows if isinstance(it.get("track"), dict)]
-    tracks = [t for card in cards if (t := public_track(card))][:PLAYLIST_TRACKS_MAX]
+    shown = [t for card in cards if (t := public_track(card))]
     covers = list(dict.fromkeys(c for card in cards if (c := _text(card.get("cover_url")))))[:COVERS_MAX]
+    # truncated — в плейлисте больше треков, чем отдано: клиент не должен сохранять «весь» плейлист урезанным молча
     return {"id": pid, "name": _text(meta.get("name")) or "Плейлист", "track_count": len(rows),
-            "duration_ms": sum(_int(card.get("duration_ms")) for card in cards), "covers": covers, "tracks": tracks}
+            "duration_ms": sum(_int(card.get("duration_ms")) for card in cards), "covers": covers,
+            "tracks": shown[:PLAYLIST_TRACKS_MAX], "truncated": len(shown) > PLAYLIST_TRACKS_MAX}
 
 
 def _position(item: dict) -> float:

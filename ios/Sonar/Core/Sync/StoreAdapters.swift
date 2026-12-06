@@ -263,10 +263,19 @@ final class TrackPrefsSyncAdapter: SyncAdapter {
     }
 }
 
+extension ReleaseMemory {
+    /// Пришедшая память + локальная: сначала пришедшие, затем локальные, которых там нет, без повторов, в конце не
+    /// больше `limit` (выпадают самые ранние). Локально [a, b], пришло [c, a] → [c, a, b]. Тот же порядок и лимит —
+    /// на ПК (`store/sync.rs`); чистая функция, без изоляции.
+    static func merge(incoming: [String], local: [String]) -> [String] {
+        ReleaseMath.remember(local, in: incoming, limit: limit)
+    }
+}
+
 /// Настройки (`setting`) — только синхронизируемые ключи (`SyncPolicy`). Значения-объекты ПК
 /// (`player.tempo` и т.п.) телефон не хранит — они остаются «чужими» строками журнала. Исключение —
-/// `wave.artist_prefs` (объект) и `appearance.custom_styles` (массив): у телефона это тот же JSON строкой, здесь он
-/// переводится туда и обратно.
+/// `wave.artist_prefs` (объект), `appearance.custom_styles` и `notify.releases_seen` / `_toasted` (массивы): у телефона
+/// это тот же JSON строкой, здесь он переводится туда и обратно.
 @MainActor
 final class SettingsSyncAdapter: SyncAdapter {
     let types: Set<String> = ["setting"]
@@ -308,6 +317,11 @@ final class SettingsSyncAdapter: SyncAdapter {
                 out[SyncKey("setting", key)] = CustomStyles.json(CustomStyles.decode(raw))
                 continue
             }
+            // память «Новинок» на ПК — массив строк, у телефона он строкой (`ReleaseMemory`)
+            if ReleaseMemory.keys.contains(key), case let .string(raw) = value {
+                out[SyncKey("setting", key)] = ReleaseMemory.json(ReleaseMemory.decode(raw))
+                continue
+            }
             out[SyncKey("setting", key)] = Self.json(value)
         }
         return out
@@ -326,6 +340,16 @@ final class SettingsSyncAdapter: SyncAdapter {
         }
         if change.key == CustomStyles.key {
             let value = SettingValue.string(CustomStyles.encode(CustomStyles.parse(change.value)))
+            if settings.storedValues[change.key] != value { settings.set(change.key, value) }
+            return true
+        }
+        if ReleaseMemory.keys.contains(change.key) {
+            // пришедшая память не затирает локальную: объединяем (порядок и лимит как на ПК), иначе то, что
+            // телефон успел запомнить сам, пропало бы, и «Новинки» всплыли бы повторно
+            var local: [String] = []
+            if case let .string(raw)? = settings.storedValues[change.key] { local = ReleaseMemory.decode(raw) }
+            let merged = ReleaseMemory.merge(incoming: ReleaseMemory.parse(change.value), local: local)
+            let value = SettingValue.string(ReleaseMemory.encode(merged))
             if settings.storedValues[change.key] != value { settings.set(change.key, value) }
             return true
         }

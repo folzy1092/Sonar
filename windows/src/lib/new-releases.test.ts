@@ -124,6 +124,43 @@ describe('новинки между запусками', () => {
     expect(h.toasts).toHaveLength(0)
   })
 
+  it('тост — только о той записи, о которой он был: остальные непросмотренные не «уведомлены»', async () => {
+    await new NewReleases().check()
+    expect(h.toasts).toHaveLength(1)
+    const toasted = h.store['notify.releases_toasted'] as string[]
+    expect(toasted).toEqual(expect.arrayContaining(['album:a', 'a']))
+    expect(toasted).not.toContain('album:b')
+    expect(toasted).not.toContain('b')
+  })
+
+  it('синк принёс память между проверками — о том же тоста нет, а записанное содержит пришедшее', async () => {
+    const r = new NewReleases()
+    await r.check() // тост об «a»; память прочитана при запуске
+    expect(h.toasts).toHaveLength(1)
+    // другое устройство уже сказало об «c» и увидело «b»; синк слил это в базу
+    h.store['notify.releases_toasted'] = [...(h.store['notify.releases_toasted'] as string[]), 'album:c', 'c', 'sync-toasted']
+    h.store['notify.releases_seen'] = ['album:b', 'b', 'sync-seen']
+    h.feed = [item('c', '2026-11-22'), ...(h.feed as ReleaseItem[])]
+    await r.check()
+    expect(h.toasts, 'об «c» уже говорили на другом устройстве').toHaveLength(1)
+    expect(r.unread).toBe(2) // «a» и «c»: «b» увидели там
+    // новая запись «d»: тост есть, и приехавшие ключи не потеряны
+    h.feed = [item('d', '2026-11-22'), ...(h.feed as ReleaseItem[])]
+    await r.check()
+    expect(h.toasts).toHaveLength(2)
+    expect(h.store['notify.releases_toasted']).toEqual(expect.arrayContaining(['album:c', 'sync-toasted', 'album:d']))
+  })
+
+  it('колокольчик открыли после синка — в базу уходит объединение, а не копия с запуска', async () => {
+    const r = new NewReleases()
+    await r.check()
+    h.store['notify.releases_seen'] = ['sync-seen']
+    h.store['notify.releases_toasted'] = ['sync-toasted']
+    r.markSeen()
+    expect(h.store['notify.releases_seen']).toEqual(expect.arrayContaining(['sync-seen', 'album:a', 'a', 'album:b', 'b']))
+    expect(h.store['notify.releases_toasted']).toEqual(expect.arrayContaining(['sync-toasted', 'album:a', 'album:b']))
+  })
+
   it('две проверки разом — один тост', async () => {
     const r = new NewReleases()
     await Promise.all([r.check(), r.check()])

@@ -22,6 +22,7 @@
   import { community } from '../lib/community.svelte'
   import { saveToMine } from '../lib/save-mine.svelte'
   import { friends } from '../lib/friends.svelte'
+  import { confirm } from '../lib/confirm.svelte'
 
   const code = router.param ?? ''
   const context = `shared:${code}`
@@ -38,6 +39,8 @@
   $effect(() => pc.set(tracks))
   const total = $derived(tracks.reduce((s, x) => s + x.duration_ms, 0))
   const title = $derived(snap ? (snap.kind === 'album' && snap.artist ? `${snap.name} — ${snap.artist}` : snap.name) : '')
+  /** Показано меньше, чем в плейлисте: снимок держит первые 200, а `truncated` сервер ставит только за 1000. */
+  const cut = $derived(!!snap?.total && snap.total > tracks.length)
 
   async function load() {
     if (offline.on) {
@@ -45,7 +48,9 @@
       return
     }
     try {
-      const got = parseSnapshot(fromProfile ? await profilePlaylist(fromProfile[0], fromProfile[1] ?? '') : await account.sharedList(code))
+      const data = fromProfile ? await profilePlaylist(fromProfile[0], fromProfile[1] ?? '') : await account.sharedList(code)
+      // у ссылки без треков снимка нет (`parseSnapshot` → null), а пустой плейлист друга — обычный плейлист без треков
+      const got = parseSnapshot(data) ?? (fromProfile ? emptyProfileList(data) : null)
       if (!got) {
         status = 'missing'
         return
@@ -63,10 +68,16 @@
     }
   }
 
-  /** Плейлист профиля → снимок, как у ссылки: автор — ник, `total` — сколько всего (ссылка держит первые 200). */
+  /** Плейлист профиля → снимок, как у ссылки: автор — ник, `total` — сколько всего по версии сервера (снимок держит первые 200). */
   async function profilePlaylist(owner: string, id: string) {
     const pl = await friends.playlist(owner, id)
-    return { kind: 'playlist', name: pl.name, tracks: pl.tracks, by: owner, total: pl.track_count }
+    return { kind: 'playlist', name: pl.name, tracks: pl.tracks, by: owner, total: Math.max(pl.track_count ?? 0, pl.tracks.length) }
+  }
+
+  function emptyProfileList(raw: unknown): ListSnapshot | null {
+    const data = raw as { name?: unknown; tracks?: unknown[]; by?: unknown } | null
+    if (!data || typeof data.name !== 'string' || !data.name.trim() || data.tracks?.length) return null
+    return { kind: 'playlist', name: data.name.trim(), tracks: [], ...(typeof data.by === 'string' ? { by: data.by } : {}) }
   }
 
   void load()
@@ -75,6 +86,16 @@
 
   async function save() {
     if (!snap || saving) return
+    // плейлист друга показан не весь: копия будет короче оригинала — сначала спрашиваем
+    if (fromProfile && cut) {
+      const ok = await confirm.ask({
+        title: t('Сохранить плейлист не целиком?'),
+        text: t('Сохранятся только первые {shown} из {total} треков', { shown: tracks.length, total: snap.total ?? tracks.length }),
+        yes: t('Сохранить'),
+        no: t('Отмена'),
+      })
+      if (!ok || !snap) return
+    }
     saving = true
     try {
       // уже сохраняли — тост «Уже в твоих плейлистах» с «Открыть» / «Ещё копия» (COMMUNITY Э10)
@@ -105,13 +126,17 @@
       {fromProfile ? t('Плейлист из профиля') : snap?.kind === 'album' ? t('Альбом по ссылке') : t('Плейлист по ссылке')}{#if snap?.artist}&nbsp;· {snap.artist}{/if}{#if snap?.by}&nbsp;· {fromProfile ? `@${snap.by}` : t('поделился @{name}', { name: snap.by })}{/if}
     {/snippet}
     {#snippet actions()}
-      <button class="tool" disabled={saving} onclick={save}>
+      <button class="tool" disabled={saving || !tracks.length} onclick={save}>
         <Icon name="addCircle" size={16} /> {t('В мои плейлисты')}
       </button>
     {/snippet}
   </CollectionHeader>
-  {#if snap.total && snap.total > tracks.length}
-    <p class="cut">{t('В ссылке первые {shown} из {total} треков.', { shown: tracks.length, total: snap.total })}</p>
+  {#if fromProfile}
+    {#if cut}
+      <p class="cut">{t('Показаны первые {shown} из {total} треков', { shown: tracks.length, total: snap.total ?? tracks.length })}</p>
+    {/if}
+  {:else if cut}
+    <p class="cut">{t('В ссылке первые {shown} из {total} треков.', { shown: tracks.length, total: snap.total ?? tracks.length })}</p>
   {/if}
 {/if}
 
@@ -121,10 +146,14 @@
     <div class="skeleton">{#each { length: 8 } as _, i (i)}<div class="sk"></div>{/each}</div>
   {:else if status === 'offline'}
     <EmptyState icon="wifiOff" title={t('Нужна сеть')} text={t('Ссылку на плейлист открою, когда выключишь офлайн-режим.')} />
+  {:else if status === 'missing' && fromProfile}
+    <EmptyState icon="playlist" title={t('Плейлист скрыт или удалён')} />
   {:else if status === 'missing'}
     <EmptyState icon="link" title={t('Такой ссылки нет')} text={t('Проверь адрес — или её автор удалил аккаунт.')} />
   {:else if status === 'error'}
     <EmptyState icon="link" title={t('Не получилось открыть ссылку')} text={t('Сервер Sonar не ответил. Попробуй ещё раз чуть позже.')} />
+  {:else if !tracks.length}
+    <EmptyState icon="playlist" title={t('Плейлист пока пуст')} />
   {:else}
     <div class="list" use:cascade={tracks[0]?.ref}>
       {#each tracks as x, i (x.ref)}
