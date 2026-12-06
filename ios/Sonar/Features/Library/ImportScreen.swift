@@ -1,0 +1,429 @@
+import SwiftUI
+
+/// Перенос плейлиста по ссылке — экран «Нашлось N из M» (ПК: `pages/ImportPage.svelte`, `lib/import.svelte.ts`;
+/// ядро — `Core/Import/PlaylistImport.swift`). Вход: Медиатека → «+» → «Перенести по ссылке» (спрашивает ссылку) и
+/// карточка плейлиста / альбома в поиске по вставленной ссылке (ссылка уже есть). Строки оживают по мере поиска,
+/// сверху — «Нашлось N из M»; ненайденные — отдельным списком с «Искать вручную»; внизу шапки — «Создать плейлист».
+@MainActor
+@Observable
+final class ImportModel {
+    private(set) var state = ImportState.empty
+    private(set) var error: String?
+    private(set) var running = false
+    /// Сохранённый плейлист — кнопка становится «Открыть плейлист».
+    private(set) var savedID: String?
+    /// Ссылка текущего импорта (пусто — ещё не спросили).
+    private(set) var link = ""
+
+    @ObservationIgnored private var task: Task<Void, Never>?
+    @ObservationIgnored private let backend: any ImportBackend
+
+    init(backend: any ImportBackend = CoreImportBackend()) {
+        self.backend = backend
+    }
+
+    /// Начать импорт `raw`; прежний останавливается (оставшиеся его треки не ищутся).
+    func start(_ raw: String) {
+        stop()
+        link = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        state = .empty
+        error = nil
+        savedID = nil
+        running = true
+        let events = PlaylistImport.events(link, backend: backend)
+        task = Task { [weak self] in
+            for await event in events {
+                guard !Task.isCancelled, let self else { return }
+                self.apply(event)
+            }
+            guard !Task.isCancelled else { return }
+            self?.running = false
+        }
+    }
+
+    /// «Остановить» или закрытие экрана: поток закрывается, остальные треки не ищутся.
+    func stop() {
+        task?.cancel()
+        task = nil
+        running = false
+    }
+
+    private func apply(_ event: ImportEvent) {
+        state = state.applying(event)
+        switch event {
+        case let .failed(message):
+            error = message
+            running = false
+        case .finished:
+            running = false
+        case .head, .step:
+            break
+        }
+    }
+
+    /// Сохранить найденное смешанным плейлистом (источник — `sourceRef`, как на ПК). Нечего сохранять — nil.
+    @discardableResult
+    func create(name: String, in store: PlaylistStore = .shared) -> String? {
+        if let savedID { return savedID }
+        guard let head = state.head else { return nil }
+        let tracks = PlaylistImport.importTracks(state)
+        guard !tracks.isEmpty else { return nil }
+        let typed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let title = typed.isEmpty ? head.title : typed
+        savedID = store.create(name: title.isEmpty ? t("Плейлист") : title, tracks: tracks, sourceRef: head.source)
+        return savedID
+    }
+}
+
+/// Запрос на экран импорта: `link` — готовая ссылка (поиск) или nil (Медиатека: спросить).
+struct ImportRequest: Identifiable {
+    let id = UUID()
+    let link: String?
+}
+
+extension View {
+    /// Лист «Перенести по ссылке» — один для Медиатеки и поиска.
+    func importSheet(_ request: Binding<ImportRequest?>) -> some View {
+        sheet(item: request) { item in
+            ImportScreen(link: item.link)
+                .presentationDetents([.large])
+                .presentationDragIndicator(.visible)
+                .presentationCornerRadius(30)
+                .presentationBackground(Theme.background)
+        }
+    }
+}
+
+struct ImportScreen: View {
+    let link: String?
+    @Environment(Router.self) private var router
+    @Environment(ChromeState.self) private var chrome
+    @Environment(\.dismiss) private var dismiss
+    @State private var model = ImportModel()
+    @State private var input = ""
+    @State private var name = ""
+    @FocusState private var inputFocused: Bool
+
+    private var summary: ImportSummary { PlaylistImport.summary(model.state) }
+
+    var body: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 0) {
+                topBar
+                if model.link.isEmpty {
+                    ask
+                } else if let error = model.error {
+                    failed(error)
+                } else if let head = model.state.head {
+                    header(head)
+                    summaryBlock
+                    saveForm(head)
+                    if !summary.missing.isEmpty, !model.running { missingBlock }
+                    tracksBlock(head)
+                } else {
+                    reading
+                }
+            }
+            .padding(.horizontal, Theme.gutter)
+            .padding(.top, 20)
+            .padding(.bottom, 40)
+        }
+        .scrollIndicators(.hidden)
+        .scrollDismissesKeyboard(.interactively)
+        .background(Theme.background)
+        .animation(Motion.spring, value: model.state.head == nil)
+        .animation(Motion.spring, value: model.running)
+        .task {
+            if let link { model.start(link) } else { inputFocused = true }
+        }
+        .onDisappear { model.stop() }
+    }
+
+    // MARK: - Верх и ввод
+
+    private var topBar: some View {
+        HStack {
+            Text(t("Перенести по ссылке"))
+                .sonarFont(.display, weight: .semibold)
+                .foregroundStyle(Theme.text)
+                .lineLimit(1)
+            Spacer()
+            CircleButton(icon: .close, size: Ctl.l, iconSize: 20, label: t("Закрыть")) { dismiss() }
+        }
+    }
+
+    private var inputOK: Bool { ServiceLink.looksLikeLink(input) }
+
+    private var ask: some View {
+        VStack(alignment: .leading, spacing: Sp.s3) {
+            Text(t("Каждому треку — пара в подключённых сервисах"))
+                .sonarFont(.small)
+                .foregroundStyle(Theme.textSecondary)
+            TextField("https://…", text: $input)
+                .focused($inputFocused)
+                .keyboardType(.URL)
+                .autocorrectionDisabled()
+                .textInputAutocapitalization(.never)
+                .submitLabel(.go)
+                .onSubmit { go() }
+                .foregroundStyle(Theme.text)
+                .padding(.horizontal, 18)
+                .frame(height: 48)
+                .background(Theme.raised.opacity(0.92), in: Capsule())
+            AccentCapsuleButton(icon: .transfer, title: t("Перенести")) { go() }
+                .disabled(!inputOK)
+                .opacity(inputOK ? 1 : 0.5)
+        }
+        .padding(.top, Sp.s5)
+    }
+
+    private func go() {
+        guard inputOK else { return }
+        inputFocused = false
+        model.start(input)
+    }
+
+    private var reading: some View {
+        VStack(spacing: Sp.s3) {
+            ProgressView().tint(Theme.textSecondary)
+            Text(t("Читаю список треков…"))
+                .sonarFont(.small)
+                .foregroundStyle(Theme.textSecondary)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.top, 60)
+    }
+
+    private func failed(_ message: String) -> some View {
+        VStack(alignment: .leading, spacing: Sp.s4) {
+            Text(t("Не открылось"))
+                .sonarFont(.sub, weight: .semibold)
+                .foregroundStyle(Theme.text)
+            HintCard(icon: .info, text: t(message))
+            AccentCapsuleButton(icon: .refresh, title: t("Повторить")) { model.start(model.link) }
+        }
+        .padding(.top, Sp.s5)
+    }
+
+    // MARK: - Шапка и итог
+
+    private func header(_ head: ImportHead) -> some View {
+        HStack(spacing: Sp.s4) {
+            CoverImage(url: head.coverURL, cornerRadius: 16).frame(width: 96, height: 96)
+            VStack(alignment: .leading, spacing: Sp.s1) {
+                HStack(spacing: 6) {
+                    ServiceBadge(id: head.service, size: 20)
+                    Text(t(ServiceRegistry.info(head.service).name) + " · " + (head.album ? t("Альбом") : t("Плейлист")))
+                        .sonarFont(.meta)
+                        .foregroundStyle(Theme.textSecondary)
+                        .lineLimit(1)
+                }
+                Text(head.title)
+                    .sonarFont(.sub, weight: .semibold)
+                    .foregroundStyle(Theme.text)
+                    .lineLimit(2)
+                Text((head.owner.isEmpty ? "" : head.owner + " · ") + tracksCount(head.total))
+                    .sonarFont(.small)
+                    .foregroundStyle(Theme.textSecondary)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.top, Sp.s5)
+    }
+
+    private var foundText: String {
+        tn(summary.matched, "Нашёлся {n} из {total}", "Нашлось {n} из {total}", "Нашлось {n} из {total}")
+            .replacingOccurrences(of: "{n}", with: String(summary.matched))
+            .replacingOccurrences(of: "{total}", with: String(summary.total))
+    }
+
+    private var summaryBlock: some View {
+        VStack(alignment: .leading, spacing: Sp.s2) {
+            HStack(spacing: Sp.s3) {
+                Text(foundText)
+                    .sonarFont(.sub, weight: .bold)
+                    .foregroundStyle(Theme.text)
+                Spacer(minLength: 0)
+                if model.running {
+                    Button(t("Остановить")) { model.stop() }
+                        .sonarFont(.small, weight: .semibold)
+                        .foregroundStyle(Theme.textSecondary)
+                        .buttonStyle(PressableStyle())
+                }
+            }
+            if model.running {
+                Text(t("Ищу пары в подключённых сервисах…"))
+                    .sonarFont(.small)
+                    .foregroundStyle(Theme.textSecondary)
+            } else if !summary.missing.isEmpty {
+                let n = summary.missing.count
+                Text("\(n) " + tn(n, "трек не нашёлся", "трека не нашлись", "треков не нашлись"))
+                    .sonarFont(.small)
+                    .foregroundStyle(Theme.textSecondary)
+            }
+            progressBar
+        }
+        .padding(.top, Sp.s5)
+        .accessibilityElement(children: .combine)
+    }
+
+    private var progressBar: some View {
+        GeometryReader { geo in
+            ZStack(alignment: .leading) {
+                Capsule().fill(Theme.raised)
+                Capsule()
+                    .fill(model.running ? Theme.accent : Theme.success)
+                    .frame(width: geo.size.width * PlaylistImport.progressShare(summary))
+            }
+        }
+        .frame(height: 4)
+        .animation(Motion.spring, value: summary.checked)
+        .padding(.top, Sp.s1)
+    }
+
+    private func saveForm(_ head: ImportHead) -> some View {
+        VStack(spacing: Sp.s3) {
+            TextField(head.title, text: $name)
+                .autocorrectionDisabled()
+                .foregroundStyle(Theme.text)
+                .disabled(model.savedID != nil)
+                .padding(.horizontal, 18)
+                .frame(height: 48)
+                .background(Theme.raised.opacity(0.92), in: Capsule())
+                .accessibilityLabel(t("Название"))
+            if model.savedID != nil {
+                AccentCapsuleButton(icon: .check, title: t("Открыть плейлист")) { openSaved() }
+            } else {
+                AccentCapsuleButton(icon: .transfer, title: t("Создать плейлист")) { save() }
+                    .disabled(model.running || summary.matched == 0)
+                    .opacity(model.running || summary.matched == 0 ? 0.5 : 1)
+            }
+        }
+        .padding(.top, Sp.s4)
+    }
+
+    private func save() {
+        guard model.create(name: name) != nil else {
+            router.say(t("Переносить нечего: ни один трек не нашёлся"))
+            return
+        }
+        let title = name.trimmingCharacters(in: .whitespaces).isEmpty ? (model.state.head?.title ?? "") : name
+        router.say(t("Плейлист «{name}» теперь в медиатеке", ["name": title]))
+    }
+
+    private func openSaved() {
+        guard let id = model.savedID else { return }
+        dismiss()
+        chrome.select(.library)
+        router.push(.sonarPlaylist(id: id), on: .library, chrome: chrome)
+    }
+
+    // MARK: - Списки
+
+    private var missingBlock: some View {
+        VStack(alignment: .leading, spacing: Sp.s2) {
+            Text(t("Не нашлись"))
+                .sonarFont(.sub, weight: .semibold)
+                .foregroundStyle(Theme.text)
+            ForEach(summary.missing, id: \.self) { index in
+                let track = model.state.tracks[index]
+                HStack(spacing: Sp.s3) {
+                    CoverImage(url: track.coverURL, cornerRadius: 8).frame(width: 40, height: 40)
+                    names(track)
+                    Button { searchManually(track) } label: {
+                        HStack(spacing: 6) {
+                            SonarIcon(.search, size: 14)
+                            Text(t("Искать вручную")).lineLimit(1)
+                        }
+                        .sonarFont(.meta, weight: .semibold)
+                        .foregroundStyle(Theme.text)
+                        .padding(.horizontal, Sp.s3)
+                        .frame(height: Ctl.s)
+                        .background(Theme.raised, in: Capsule())
+                    }
+                    .buttonStyle(PressableStyle())
+                }
+            }
+        }
+        .padding(.top, Sp.s6)
+    }
+
+    /// «Искать вручную»: запрос «исполнитель название» — в поиск, лист закрывается.
+    private func searchManually(_ track: Track) {
+        router.searchSeed = PlaylistImport.manualQuery(track)
+        dismiss()
+        chrome.select(.search)
+    }
+
+    private func names(_ track: Track) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(track.title).sonarFont(.small).foregroundStyle(Theme.text).lineLimit(1)
+            Text(track.artist).sonarFont(.meta).foregroundStyle(Theme.textSecondary).lineLimit(1)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func tracksBlock(_ head: ImportHead) -> some View {
+        LazyVStack(alignment: .leading, spacing: Sp.s2) {
+            Text(head.album ? t("Треки альбома") : t("Треки плейлиста"))
+                .sonarFont(.sub, weight: .semibold)
+                .foregroundStyle(Theme.text)
+            ForEach(Array(model.state.tracks.enumerated()), id: \.offset) { index, track in
+                row(index, track)
+            }
+        }
+        .padding(.top, Sp.s6)
+    }
+
+    private func row(_ index: Int, _ track: Track) -> some View {
+        let step = model.state.steps.indices.contains(index) ? model.state.steps[index] : nil
+        return HStack(spacing: Sp.s3) {
+            CoverImage(url: track.coverURL, cornerRadius: 8).frame(width: 40, height: 40)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(track.title).sonarFont(.small).foregroundStyle(Theme.text).lineLimit(1)
+                Text(track.artist).sonarFont(.meta).foregroundStyle(Theme.textSecondary).lineLimit(1)
+                status(step, track)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .opacity(step?.status == .missing ? 0.6 : 1)
+        .accessibilityElement(children: .combine)
+    }
+
+    @ViewBuilder
+    private func status(_ step: ImportStep?, _ track: Track) -> some View {
+        if let step {
+            if step.status == .missing {
+                HStack(spacing: 4) {
+                    SonarIcon(.close, size: 12)
+                    Text(t("Не нашёлся"))
+                }
+                .sonarFont(.meta)
+                .foregroundStyle(Theme.textTertiary)
+            } else if let pair = PlaylistImport.pair(step, for: track) {
+                HStack(spacing: 4) {
+                    if let id = ServiceRegistry.service(of: pair.ref) { ServiceBadge(id: id, size: 16) }
+                    Text("\(pair.artist) — \(pair.title)").lineLimit(1)
+                }
+                .sonarFont(.meta)
+                .foregroundStyle(Theme.textSecondary)
+            } else {
+                HStack(spacing: 4) {
+                    SonarIcon(.check, size: 12)
+                    Text(t("Как есть"))
+                }
+                .sonarFont(.meta)
+                .foregroundStyle(Theme.textTertiary)
+            }
+        } else {
+            HStack(spacing: 6) {
+                if model.running { ProgressView().controlSize(.mini).tint(Theme.textTertiary) }
+                Text(t("Ищу…"))
+            }
+            .sonarFont(.meta)
+            .foregroundStyle(Theme.textTertiary)
+            .opacity(model.running ? 1 : 0.4)
+        }
+    }
+}

@@ -50,6 +50,8 @@ struct SearchView: View {
     @State private var tracks: [Track] = []
     @State private var more = SearchResults()
     @State private var link: LinkItem?
+    /// «Перенести с подбором» на карточке плейлиста / альбома по ссылке — лист переноса (`ImportScreen`).
+    @State private var importRequest: ImportRequest?
     /// «Играть» на карточке ссылки — грузит треки альбома или плейлиста.
     @State private var linkPlay: Task<Void, Never>?
     @State private var error: String?
@@ -120,7 +122,8 @@ struct SearchView: View {
                     } else if let error {
                         HintCard(icon: .info, text: error).padding(.top, 10)
                     } else if let link {
-                        LinkCard(item: link, open: { open(link) }, play: { play(link) })
+                        LinkCard(item: link, open: { open(link) }, play: { play(link) },
+                                 transfer: { importRequest = ImportRequest(link: $0) })
                             .padding(.top, 6)
                     } else {
                         results
@@ -141,6 +144,14 @@ struct SearchView: View {
             search(immediately: query == acceptedQuery)
             acceptedQuery = nil
         }
+        // «Искать вручную» из переноса по ссылке: запрос приходит снаружи, ищем сразу
+        .onChange(of: router.searchSeed, initial: true) { _, seed in
+            guard let seed else { return }
+            router.searchSeed = nil
+            acceptedQuery = seed
+            query = seed
+        }
+        .importSheet($importRequest)
         .onChange(of: sourceRaw) { search(immediately: true) }
         .onChange(of: kind) { search(immediately: true) }
         .onChange(of: offline.isOn) { _, on in
@@ -600,21 +611,25 @@ private struct LinkCard: View {
     let item: LinkItem
     let open: @MainActor () -> Void
     let play: @MainActor () -> Void
+    /// «Перенести с подбором» (плейлист и альбом): ref источника → экран переноса (`ImportScreen`).
+    let transfer: @MainActor (String) -> Void
 
     var body: some View {
         switch item {
         case let .track(track):
             card(cover: track.coverURL, title: track.title, subtitle: t("Трек · {artist}", ["artist": track.artist]))
         case let .album(album):
-            card(cover: album.coverURL, title: album.title, subtitle: t("Альбом · {artist}", ["artist": album.artist]))
+            card(cover: album.coverURL, title: album.title, subtitle: t("Альбом · {artist}", ["artist": album.artist]),
+                 transferRef: album.ref)
         case let .artist(artist):
             card(cover: artist.avatarURL, title: artist.name, subtitle: t("Исполнитель"))
         case let .playlist(playlist):
-            card(cover: playlist.coverURL, title: playlist.title, subtitle: t("Плейлист · {owner}", ["owner": playlist.owner]))
+            card(cover: playlist.coverURL, title: playlist.title, subtitle: t("Плейлист · {owner}", ["owner": playlist.owner]),
+                 transferRef: playlist.ref)
         }
     }
 
-    private func card(cover: String?, title: String, subtitle: String) -> some View {
+    private func card(cover: String?, title: String, subtitle: String, transferRef: String? = nil) -> some View {
         HStack(spacing: Sp.s3) {
             Button(action: open) {
                 HStack(spacing: Sp.s3) {
@@ -628,6 +643,16 @@ private struct LinkCard: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(PressableStyle())
+            if let transferRef {
+                Button { transfer(transferRef) } label: {
+                    SonarIcon(.transfer, size: 20)
+                        .foregroundStyle(Theme.text)
+                        .frame(width: Ctl.l, height: Ctl.l)
+                        .background(Theme.raised, in: Circle())
+                }
+                .buttonStyle(PressableStyle(scale: 0.92))
+                .accessibilityLabel(t("Перенести с подбором"))
+            }
             Button(action: play) {
                 SonarIcon(.play, filled: true, size: 20)
                     .foregroundStyle(Theme.accentInk)
