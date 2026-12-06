@@ -110,5 +110,10 @@ export default {
   'Реакции друзей на твой трек': 'Reaktionen von Freunden auf deinen Track',
   'Тост в Sonar, а когда Sonar закрыт — сообщение бота в Telegram.': 'Ein Hinweis in Sonar oder, wenn Sonar geschlossen ist, eine Nachricht vom Telegram-Bot.',
   'Плейлист из профиля': 'Playlist aus einem Profil',
+  'Показаны первые {shown} из {total} треков': 'Angezeigt werden die ersten {shown} von {total} Titeln',
+  'Плейлист пока пуст': 'Die Playlist ist noch leer',
+  'Плейлист скрыт или удалён': 'Die Playlist ist ausgeblendet oder gelöscht',
+  'Сохранить плейлист не целиком?': 'Playlist nur teilweise speichern?',
+  'Сохранятся только первые {shown} из {total} треков': 'Es werden nur die ersten {shown} von {total} Titeln gespeichert',
   'Любимые {name}': 'Lieblingstracks von {name}',
 }

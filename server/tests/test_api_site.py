@@ -430,3 +430,81 @@ def test_public_likes_pages_and_playlist_tracks(client, con):
     put_row(con, uid, "setting", "privacy.playlists", "nobody")
     assert client.get("/api/public/users/pager/likes").status_code == 404, "закрытый раздел гостю не отдаём"
     assert client.get("/api/public/users/pager/playlists/pl_a").status_code == 404
+
+
+def _viewer(con, username):
+    """Вошедший пользователь: (id, заголовок Authorization)."""
+    from sonar import sessions
+    uid = user_id(con, username)
+    token = sessions.create(con, uid, sessions.DeviceInfo(id=f"dev-{username}", name="тест", platform="windows"))
+    return uid, {"Authorization": f"Bearer {token}"}
+
+
+def test_public_likes_and_playlist_blocked_viewer_and_cache(client, con):
+    """Заблокированный смотрящий получает 404 и на Любимых, и на плейлисте; вошедшему ответ не уходит в общий кэш."""
+    uid = user_id(con, "owner")
+    fill_profile(con, uid)
+    bad_id, bad = _viewer(con, "badguy")
+    _, ok = _viewer(con, "pal")
+    con.execute("INSERT INTO user_blocks (user_id, blocked_id, created_at) VALUES (?,?,0)", (uid, bad_id))
+    assert client.get("/api/public/users/owner/likes", headers=bad).status_code == 404
+    assert client.get("/api/public/users/owner/playlists/pl_a", headers=bad).status_code == 404
+    for url in ("/api/public/users/owner/likes", "/api/public/users/owner/playlists/pl_a"):
+        r = client.get(url, headers=ok)
+        assert r.status_code == 200
+        assert "private" in r.headers["cache-control"] and "no-store" in r.headers["cache-control"]
+        assert "Authorization" in r.headers["vary"]
+        assert client.get(url).headers["cache-control"].startswith("public"), "гостю — общий кэш"
+
+
+def test_public_playlist_member_copy_is_hidden(client, con):
+    """Плейлист, где пользователь только участник, в его профиле не открывается: приватность ведёт владелец."""
+    uid = user_id(con, "guest")
+    fill_profile(con, uid)
+    assert client.get("/api/public/users/guest/playlists/pl_a").status_code == 200
+    con.execute("INSERT INTO playlist_collab (playlist_id, user_id, role, added_at) VALUES ('pl_a', ?, 'member', 0)", (uid,))
+    assert client.get("/api/public/users/guest/playlists/pl_a").status_code == 404
+
+
+def test_public_likes_limit_is_capped_and_count_matches_profile(client, con):
+    """limit=500 отдаёт не больше 50; count профиля и страницы Любимых один и тот же (карточки без названия не считаются)."""
+    uid = user_id(con, "many")
+    for i in range(60):
+        put_row(con, uid, "like", f"sc:{i}", {"kind": "track", "added_at": i, "track": card(f"sc:{i}", f"т{i}")})
+    put_row(con, uid, "like", "sc:bad", {"kind": "track", "added_at": 99, "track": {"ref": "sc:bad", "title": "  "}})
+    put_row(con, uid, "like", "sc:none", {"kind": "track", "added_at": 98})
+    page = client.get("/api/public/users/many/likes?limit=500").json()
+    assert len(page["tracks"]) == 50 and page["next"] == 50
+    profile = client.get("/api/public/users/many").json()
+    assert profile["likes"]["count"] == page["count"] == 60, "карточки без названия в count не входят"
+    assert len(profile["likes"]["tracks"]) == 8
+
+
+def test_public_profile_likes_null_when_nothing_to_show(client, con):
+    uid = user_id(con, "ghosty")
+    put_row(con, uid, "like", "sc:1", {"kind": "track", "added_at": 1, "track": {"ref": "sc:1", "title": ""}})
+    assert client.get("/api/public/users/ghosty").json()["likes"] is None
+
+
+def test_public_profile_top_artist_ref_from_open_cards(client, con):
+    """ref исполнителя берётся из `artists[].ref` открытой карточки; нет карточки или Любимые закрыты — None."""
+    uid = user_id(con, "artref")
+    fill_profile(con, uid)
+    put_row(con, uid, "like", "sc:7", {"kind": "track", "added_at": 7, "track": {
+        **card("sc:7", "с исполнителем"), "artists": [{"ref": "sca:42", "name": "Одиссея"}, {"ref": "sca:43", "name": "x"}]}})
+    top = {a["name"]: a["ref"] for a in client.get("/api/public/users/artref").json()["top_artists"]}
+    assert top == {"одиссея": "sca:42", "ссш": None}
+    put_row(con, uid, "setting", "privacy.likes", "nobody")
+    top = {a["name"]: a["ref"] for a in client.get("/api/public/users/artref").json()["top_artists"]}
+    assert top["одиссея"] is None, "из закрытых Любимых ref не берём"
+
+
+def test_public_playlist_truncated_flag(client, con, monkeypatch):
+    from sonar import public_profile
+    uid = user_id(con, "longpl")
+    fill_profile(con, uid)
+    pl = client.get("/api/public/users/longpl/playlists/pl_a").json()
+    assert pl["truncated"] is False
+    monkeypatch.setattr(public_profile, "PLAYLIST_TRACKS_MAX", 2)
+    pl = client.get("/api/public/users/longpl/playlists/pl_a").json()
+    assert len(pl["tracks"]) == 2 and pl["track_count"] == 3 and pl["truncated"] is True

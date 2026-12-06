@@ -3,7 +3,8 @@
 // загрузке) и дальше раз в 3 часа ядро собирает ленту (`release_feed`), здесь из неё берутся релизы
 // за последнюю неделю, которых пользователь ещё не видел. Про самый свежий — тост «У … вышел …».
 // Что уже видели и о чём уже был тост — в базе Sonar (настройки `notify.releases_seen` / `notify.releases_toasted`,
-// остаются на устройстве): localStorage WebView их не удерживал, и одна и та же плашка вылезала при каждом запуске.
+// синкаются между устройствами: пришедшее с сервера объединяется с локальным, не затирает его — store/sync.rs):
+// localStorage WebView их не удерживал, и одна и та же плашка вылезала при каждом запуске.
 // Выключатель — Уведомления → «Новинки исполнителей».
 import { tasteAuto } from './taste-auto.svelte'
 import { api, type ReleaseItem } from './api'
@@ -81,13 +82,20 @@ export class NewReleases {
     this.timer = setInterval(() => void this.check(), EVERY)
   }
 
-  /** Память из базы (и разово — из прежнего localStorage); до неё ничего не показываем и не затираем. */
+  /** Настройки загружены (и разово прочитано прежнее место в localStorage); до этого ничего не показываем и не затираем. */
   private restore(): Promise<void> {
     this.restored ??= settings.load().then(() => {
-      this.seen = remember(readLegacy(LEGACY_SEEN), settings.get(SEEN_SETTING))
-      this.toasted = remember(readLegacy(LEGACY_TOASTED), settings.get(TOASTED_SETTING))
+      this.seen = readLegacy(LEGACY_SEEN)
+      this.toasted = readLegacy(LEGACY_TOASTED)
     })
     return this.restored
+  }
+
+  /** Свежая память: пока приложение работает, синк приносит в базу чужие отметки — читаем её перед каждым сравнением
+   *  и записью, иначе в базу уйдёт копия, прочитанная при запуске, поверх слитой. Без пауз (`await`) до записи. */
+  private refresh() {
+    this.seen = remember(settings.get(SEEN_SETTING), this.seen)
+    this.toasted = remember(settings.get(TOASTED_SETTING), this.toasted)
   }
 
   /** Проверить ленту. Вторая проверка, пока идёт первая, ждёт её же: иначе обе решат, что тоста ещё не было. */
@@ -107,13 +115,14 @@ export class NewReleases {
     // одна запись на альбом / на треки исполнителя за день; память — по ключу записи (дописанные треки не напоминают),
     // и она едет синком: что увидел или о чём узнал на телефоне, ПК второй раз не покажет
     this.fresh = groupReleases(items).filter((g) => isFresh(g.released))
+    this.refresh() // синк мог принести отметки, пока шёл запрос ленты
     const seen = new Set(this.seen)
     const unseen = this.fresh.filter((g) => !groupKnown(g, seen))
     this.unread = unseen.length
     const top = unseen[0] && !groupKnown(unseen[0], new Set(this.toasted)) ? unseen[0] : undefined
     if (top) {
-      // тост — один раз на запись; число на колокольчике остаётся, пока его не открыли
-      this.toasted = remember(this.toasted, unseen.flatMap(groupMarks))
+      // тост — один раз на запись, и «уведомили» только о ней; число на колокольчике остаётся, пока его не открыли
+      this.toasted = remember(this.toasted, groupMarks(top))
       settings.set(TOASTED_SETTING, this.toasted)
       toast.show(releaseText(top), 6000, { label: t('Открыть'), run: () => this.open(top) })
     }
@@ -131,6 +140,7 @@ export class NewReleases {
   /** Колокольчик открыли — всё, что в нём, считается увиденным (и тост о нём уже не нужен). */
   markSeen() {
     if (!this.fresh.length) return
+    this.refresh()
     const known = new Set(this.seen)
     const refs = this.fresh.flatMap(groupMarks)
     this.marked = new Set(this.fresh.filter((g) => !groupKnown(g, known)).map((g) => g.ref))

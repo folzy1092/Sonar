@@ -42,9 +42,6 @@ const LOCAL_SETTINGS: &[&str] = &[
   "audio.headphones_on",
   "obs.token",
   "lyrics.view",
-  // память колокольчика «Новинки»: у каждого устройства своя лента и свои тосты
-  "notify.releases_seen",
-  "notify.releases_toasted",
   // закрытые подсказки «Вкуса» — у каждого устройства свои (на iPhone — UserDefaults)
   "wave.taste_hidden",
   // порядок очереди и отметки автоплея для восстановления после перезапуска — только на этом устройстве
@@ -54,6 +51,30 @@ const LOCAL_PREFIXES: &[&str] = &["system.", "update.", "storage.", "sync.", "re
 
 pub fn setting_syncs(key: &str) -> bool {
   !LOCAL_SETTINGS.contains(&key) && !LOCAL_PREFIXES.iter().any(|p| key.starts_with(p))
+}
+
+/// Память «Новинок» (что уже видели / о чём уже был тост): списки строк, которые при синке объединяются, а не
+/// заменяются. Менять в обоих местах: iPhone — `StoreAdapters.swift`, ПК-клиент — `new-releases.svelte.ts`.
+const MEMORY_SETTINGS: &[&str] = &["notify.releases_seen", "notify.releases_toasted"];
+/// Не длиннее — выпадают самые старые (как `SEEN_MAX` в `new-releases.svelte.ts`).
+const MEMORY_MAX: usize = 300;
+
+/// Пришедший список + локальные записи, которых в нём нет (сначала пришедшие, потом локальные, без повторов),
+/// не длиннее `MEMORY_MAX`. Не-строки отбрасываются; пришло не списком — берётся как есть.
+fn merge_memory(incoming: &Value, local_json: Option<&str>) -> Value {
+  let Some(incoming) = incoming.as_array() else {
+    return incoming.clone();
+  };
+  let local: Vec<Value> = local_json.and_then(|s| serde_json::from_str::<Value>(s).ok()).and_then(|v| v.as_array().cloned()).unwrap_or_default();
+  let mut seen = std::collections::HashSet::new();
+  let mut out: Vec<&str> = Vec::new();
+  for s in incoming.iter().chain(local.iter()).filter_map(Value::as_str) {
+    if seen.insert(s) {
+      out.push(s);
+    }
+  }
+  let skip = out.len().saturating_sub(MEMORY_MAX);
+  Value::Array(out.into_iter().skip(skip).map(|s| json!(s)).collect())
 }
 
 /// Операция `POST /sync/push`. `value = null` — удалено (tombstone).
@@ -564,17 +585,44 @@ impl Store {
         }
       }
       "setting" => {
-        if !setting_syncs(&c.key) || self.local_pending("SELECT rev FROM settings WHERE user_id = ?1 AND key = ?2", &c.key)? {
+        if !setting_syncs(&c.key) {
+          return Ok(false);
+        }
+        let pending = self.local_pending("SELECT rev FROM settings WHERE user_id = ?1 AND key = ?2", &c.key)?;
+        let memory = MEMORY_SETTINGS.contains(&c.key.as_str());
+        // своё неотправленное значение пришедшим не затирается; память «Новинок» — исключение: она объединяется
+        if pending && !memory {
           return Ok(false);
         }
         match v {
           Some(v) => {
-            self.db.execute(
-              "INSERT INTO settings (user_id, key, value_json, client_ts, rev) VALUES (?1, ?2, ?3, ?4, 0)
-               ON CONFLICT(user_id, key) DO UPDATE SET value_json = ?3, client_ts = ?4, rev = 0",
-              params![LOCAL_USER, c.key, v.to_string(), now_ms()],
-            )?;
+            // память «Новинок»: то, что уже видели здесь, не затирается тем, что прислало другое устройство
+            let value = if memory {
+              let local: Option<String> = self
+                .db
+                .query_row("SELECT value_json FROM settings WHERE user_id = ?1 AND key = ?2", params![LOCAL_USER, c.key], |r| r.get(0))
+                .optional()?;
+              merge_memory(v, local.as_deref())
+            } else {
+              v.clone()
+            };
+            if pending {
+              // запись ещё не ушла на сервер: оставляем её в очереди с новым `rev`, чтобы отправилось объединение
+              // (а не то, что успело уйти в уже идущей отправке)
+              let rev = self.next_rev()?;
+              self.db.execute(
+                "UPDATE settings SET value_json = ?3, client_ts = ?4, rev = ?5 WHERE user_id = ?1 AND key = ?2",
+                params![LOCAL_USER, c.key, value.to_string(), now_ms(), rev],
+              )?;
+            } else {
+              self.db.execute(
+                "INSERT INTO settings (user_id, key, value_json, client_ts, rev) VALUES (?1, ?2, ?3, ?4, 0)
+                 ON CONFLICT(user_id, key) DO UPDATE SET value_json = ?3, client_ts = ?4, rev = 0",
+                params![LOCAL_USER, c.key, value.to_string(), now_ms()],
+              )?;
+            }
           }
+          None if pending => return Ok(false),
           None => {
             self.db.execute("DELETE FROM settings WHERE user_id = ?1 AND key = ?2", params![LOCAL_USER, c.key])?;
           }
@@ -758,6 +806,86 @@ mod unpushed_tests {
     assert_eq!((plan.ops.len(), plan.upto), (600, 99999), "не пустой план и не вечный цикл");
     s.mark_pushed(plan.upto).unwrap();
     assert!(!s.has_unpushed().unwrap());
+  }
+
+  #[test]
+  fn releases_memory_syncs() {
+    // что увидел или о чём уже сказал телефон, ПК второй раз не покажет — и наоборот (FIXES Э5в §2)
+    assert!(setting_syncs("notify.releases_seen"));
+    assert!(setting_syncs("notify.releases_toasted"));
+    let s = Store::memory().unwrap();
+    s.set_setting("notify.releases_seen", &serde_json::json!(["album:ym:album:1", "ym:1"])).unwrap();
+    assert!(s.has_unpushed().unwrap(), "память «Новинок» уходит синком");
+  }
+
+  fn setting_change(key: &str, value: Value) -> Change {
+    Change { kind: "setting".into(), key: key.into(), value: Some(value), rev: 5 }
+  }
+
+  #[test]
+  fn incoming_releases_memory_is_merged_with_local() {
+    let mut s = Store::memory().unwrap();
+    s.set_setting("notify.releases_seen", &json!(["b", "c", "x"])).unwrap();
+    let plan = s.pending_ops(500).unwrap();
+    s.mark_pushed(plan.upto).unwrap();
+    // пришедшие первыми, потом локальные, которых нет; повторы и не-строки выпадают
+    s.apply_changes(&[setting_change("notify.releases_seen", json!(["a", "b", 7, "c", "a"]))]).unwrap();
+    assert_eq!(s.setting("notify.releases_seen").unwrap().unwrap(), json!(["a", "b", "c", "x"]));
+    // второй раз то же самое — ничего не меняется
+    s.apply_changes(&[setting_change("notify.releases_seen", json!(["a", "b", "c"]))]).unwrap();
+    assert_eq!(s.setting("notify.releases_seen").unwrap().unwrap(), json!(["a", "b", "c", "x"]));
+    assert!(!s.has_unpushed().unwrap(), "слияние само ничего не отправляет");
+  }
+
+  #[test]
+  fn incoming_releases_memory_is_merged_even_while_local_is_unsent() {
+    let mut s = Store::memory().unwrap();
+    // своя запись ещё не ушла на сервер, а с сервера уже пришла чужая: объединение, и оно уходит дальше
+    s.set_setting("notify.releases_seen", &json!(["b", "x"])).unwrap();
+    assert_eq!(s.apply_changes(&[setting_change("notify.releases_seen", json!(["a", "b"]))]).unwrap(), 1);
+    assert_eq!(s.setting("notify.releases_seen").unwrap().unwrap(), json!(["a", "b", "x"]));
+    assert!(s.has_unpushed().unwrap(), "запись осталась в очереди отправки");
+    let plan = s.pending_ops(500).unwrap();
+    let op = plan.ops.iter().find(|o| o.key == "notify.releases_seen").expect("запись в отправке");
+    assert_eq!(op.value, Some(json!(["a", "b", "x"])), "на сервер уходит объединение");
+    s.mark_pushed(plan.upto).unwrap();
+    assert!(!s.has_unpushed().unwrap());
+  }
+
+  #[test]
+  fn unsent_local_value_of_other_settings_still_wins() {
+    let mut s = Store::memory().unwrap();
+    s.set_setting("notify.other_list", &json!(["x"])).unwrap();
+    assert_eq!(s.apply_changes(&[setting_change("notify.other_list", json!(["y"]))]).unwrap(), 0);
+    assert_eq!(s.setting("notify.other_list").unwrap().unwrap(), json!(["x"]));
+  }
+
+  #[test]
+  fn incoming_releases_toasted_without_local_is_taken_and_capped() {
+    let mut s = Store::memory().unwrap();
+    let many: Vec<String> = (0..350).map(|i| format!("r{i}")).collect();
+    s.apply_changes(&[setting_change("notify.releases_toasted", json!(many))]).unwrap();
+    let got = s.setting("notify.releases_toasted").unwrap().unwrap();
+    let got = got.as_array().unwrap();
+    assert_eq!(got.len(), 300, "не длиннее 300");
+    assert_eq!(got[0], "r50", "выпадают самые старые");
+    assert_eq!(got[299], "r349");
+  }
+
+  #[test]
+  fn other_settings_are_still_replaced_not_merged() {
+    let mut s = Store::memory().unwrap();
+    s.set_setting("notify.other_list", &json!(["x"])).unwrap();
+    let plan = s.pending_ops(500).unwrap();
+    s.mark_pushed(plan.upto).unwrap();
+    s.apply_changes(&[setting_change("notify.other_list", json!(["y"]))]).unwrap();
+    assert_eq!(s.setting("notify.other_list").unwrap().unwrap(), json!(["y"]));
+  }
+
+  #[test]
+  fn merge_memory_keeps_incoming_when_it_is_not_a_list() {
+    assert_eq!(merge_memory(&json!("oops"), Some(r#"["a"]"#)), json!("oops"));
+    assert_eq!(merge_memory(&json!(["a"]), Some("не json")), json!(["a"]));
   }
 
   #[test]

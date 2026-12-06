@@ -70,6 +70,8 @@ enum ShareLinkClient {
     /// Чем кончилось открытие `/p/<код>`: снимок, такого кода нет или сервер не ответил.
     enum Opened: Equatable {
         case ready(ListShare.Snapshot)
+        /// Плейлист из профиля есть, но в нём 0 треков — пустое состояние, не ошибка.
+        case empty
         case missing, offline, failed
     }
 
@@ -84,9 +86,15 @@ enum ShareLinkClient {
         do {
             let raw = try await client.send("GET", "public/users/\(FriendsCore.pathNick(owner))/playlists/\(safeID)", as: JSONValue.self)
             guard case var .object(o) = raw else { return .failed }
+            // 0 треков — это пустой плейлист, а не битый ответ
+            if raw["tracks"].items.isEmpty, raw["name"].string?.isEmpty == false { return .empty }
             o["kind"] = .string("playlist")
             o["by"] = .string(owner)
-            if let count = raw["track_count"].number { o["total"] = .int(Int(count)) }
+            // `total` — всегда: приложение режет список до 200 (`tracksMax`), а сервер ставит `truncated` только за 1000.
+            // Лишнего не будет: `ListShare.snapshot` оставляет `total` только если он больше показанных треков
+            if let count = raw["track_count"].number, count.isFinite, count < 1e9 {
+                o["total"] = .int(Int(count))
+            }
             return ListShare.snapshot(.object(o)).map(Opened.ready) ?? .failed
         } catch let e as APIError where e.status == 404 {
             return .missing

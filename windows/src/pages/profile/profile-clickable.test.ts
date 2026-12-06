@@ -15,7 +15,8 @@ describe('профиль друга', () => {
 
   it('плейлист, исполнитель и «и ещё N» нажимаются', () => {
     expect(src).toContain('onclick={() => openPlaylist(pl.id)}')
-    expect(src).toContain('onclick={ref ? () => openRef(ref) : undefined}')
+    // исполнитель: со ссылкой — его страница, без неё — поиск по имени
+    expect(src).toContain('onclick={() => (ref ? openRef(ref) : findArtist(artist.name))}')
     expect(src).toContain('onclick={loadMore}')
   })
 
