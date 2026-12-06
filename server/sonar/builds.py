@@ -10,6 +10,7 @@ CI собирает релизы `windows-v*` и `ios-build-*` на GitHub; вл
 from __future__ import annotations
 
 import hashlib
+import html
 import json
 import os
 import re
@@ -85,6 +86,10 @@ class Build:
         lang = (lang or "").lower()[:2]
         return self.notes.get(lang) or self.notes.get("en") or self.notes.get("ru", "")
 
+    def sections_for(self, lang: str) -> dict[str, list[str]]:
+        """Описание на языке клиента по разделам `added` / `changed` / `fixed`; пусто — в тексте нет «Добавлено:» и т. п."""
+        return note_sections(self.notes_for(lang))
+
 
 @dataclass(frozen=True)
 class Plan:
@@ -123,6 +128,100 @@ def clean_notes(raw: dict[str, str]) -> dict[str, str]:
     if any(len(text) > NOTES_MAX for text in notes.values()):
         raise BuildError("too_long")
     return {lang: text for lang, text in notes.items() if text}
+
+
+# ---- «Что нового» по разделам: пост владельца → added / changed / fixed ----
+# Названия разделов — как у клиентов (windows/src/lib/update-core.ts `sectionKind`, ios `WhatsNew`), плюс «Improved».
+_SECTION_NAMES = {
+    "added": ("добавлено", "добавлен", "новое", "новые функции", "новинки", "added", "new", "feature", "features", "feat"),
+    "changed": ("изменено", "изменения", "изменён", "улучшено", "улучшения", "changed", "changes", "improved",
+                "improvements", "updated"),
+    "fixed": ("исправлено", "исправления", "исправление", "исправлены", "фиксы", "фикс", "баги", "fixed", "fixes", "fix",
+              "bugfix", "bugfixes"),
+}
+_SECTION_OF = {name: kind for kind, names in _SECTION_NAMES.items() for name in names}
+_HTML_TAG = re.compile(r"<tg-emoji\b[^>]*>.*?</tg-emoji>|<[^>]+>", re.I | re.S)
+_BR = re.compile(r"<br\s*/?>", re.I)
+# маркер списка: значок или «-», «–», «—», «*», «+», «1.» с пробелом после
+_BULLET = re.compile(r"^\s*(?:[•·▪▫●○◦‣⁃]\s*|(?:[-–—*+]|\d{1,2}[.)])\s+)")
+_VERSION_TITLE = re.compile(r"^(?:sonar\s+)?v?\d+\.\d+(?:\.\d+)?\S*(?:\s*\(\d+\))?$", re.I)
+BLOCK_TITLE_MAX = 60   # первая строка блока короче — заголовок: «Заголовок: описание»
+
+
+def _plain(text: str) -> str:
+    """HTML Telegram → текст: custom emoji (вместе с запасным эмодзи) и теги срезаются, `<br>` — перевод строки."""
+    return html.unescape(_HTML_TAG.sub("", _BR.sub("\n", text or "")))
+
+
+def _section_header(line: str) -> tuple[str, str] | None:
+    """«✨ Добавлено:», «**Fixed**», «Исправлено: крэш» → (раздел, текст после двоеточия). Строка списка — не заголовок."""
+    if _BULLET.match(line):
+        return None
+    head, _, rest = re.sub(r"^[^\w]+", "", re.sub(r"[*_~`]", "", line)).partition(":")
+    kind = _SECTION_OF.get(head.strip().rstrip(".").lower())
+    if kind is None:
+        return None
+    return kind, rest.strip()
+
+
+def _item(line: str) -> str:
+    text = _BULLET.sub("", line, count=1).strip()
+    return text if re.search(r"\w", text) else ""
+
+
+def _block_line(lines: list[str]) -> list[str]:
+    """Блок поста до первого раздела → пункты. Список — по пункту на строку; иначе блок — одна строка:
+    короткая первая строка — заголовок («Заголовок: описание»), длинная — весь блок как есть."""
+    if all(_BULLET.match(ln) for ln in lines):
+        return [i for i in map(_item, lines) if i]
+    first, rest = _item(lines[0]), " ".join(i for i in map(_item, lines[1:]) if i)
+    if not first:
+        return [rest] if rest else []
+    if not rest:
+        return [first]
+    if len(first) <= BLOCK_TITLE_MAX and not first.endswith((".", "!", "?", "…")):
+        return [f"{first.rstrip(':').strip()}: {rest}"]
+    return [f"{first} {rest}"]
+
+
+def _parse_notes(text: str) -> tuple[dict[str, list[str]], bool]:
+    out: dict[str, list[str]] = {"added": [], "changed": [], "fixed": []}
+    blocks: list[list[str]] = [[]]
+    kind: str | None = None
+    for raw in _plain(text).splitlines():
+        line = raw.strip()
+        if not line:
+            if kind is None and blocks[-1]:
+                blocks.append([])
+            continue
+        if hit := _section_header(line):
+            kind = hit[0]
+            if hit[1] and (item := _item(hit[1])):
+                out[kind].append(item)
+        elif kind is None:
+            blocks[-1].append(line)
+        elif item := _item(line):
+            out[kind].append(item)
+    blocks = [b for b in blocks if b]
+    if blocks and len(blocks[0]) == 1 and _VERSION_TITLE.match(blocks[0][0]):
+        blocks = blocks[1:]   # «Sonar 0.5.0» — название поста, не изменение
+    out["changed"] = [i for b in blocks for i in _block_line(b)] + out["changed"]
+    return {k: v for k, v in out.items() if v}, kind is not None
+
+
+def split_notes(text: str) -> dict[str, list[str]]:
+    """Пост об обновлении → `{"added": [...], "changed": [...], "fixed": [...]}`. Разделы — по заголовкам «Добавлено:» /
+    «Изменено:» / «Исправлено:» (и англ. Added / Changed / Fixed, без учёта регистра, двоеточие и значок перед ним не нужны);
+    пункты — строки списка без маркера. Тематические блоки до первого раздела — в «Изменено», по строке на блок.
+    Пустые разделы не возвращаются."""
+    return _parse_notes(text)[0]
+
+
+def note_sections(text: str) -> dict[str, list[str]]:
+    """То же для ответов обновлений: есть в тексте заголовок раздела — разделы, нет (список коммитов CI, одна строка) —
+    `{}`, клиент разберёт плоский текст сам (по типу коммита `feat:` / `fix:`)."""
+    parsed, titled = _parse_notes(text)
+    return parsed if titled else {}
 
 
 def plan(release: dict) -> Plan:

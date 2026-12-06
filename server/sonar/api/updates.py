@@ -226,6 +226,8 @@ async def windows_update(request: Request, channel: str):
             "platforms": {"windows-x86_64": {"signature": b.signature, "url": file_url(request, b)}}}
     if b.minimum:
         body["minimum_version"] = b.minimum   # tauri-plugin-updater лишнее поле не трогает; ПК читает его из rawJson
+    if sections := b.sections_for(_lang(request)):
+        body["sections"] = sections           # то же `notes` по разделам added / changed / fixed; ПК читает из rawJson
     return JSONResponse(body, headers=NO_CACHE)
 
 
@@ -239,10 +241,17 @@ async def ios_update(request: Request, channel: str):
     body = {"enabled": True, "build": b.build, "version": b.version, "minimum_build": int(b.minimum or 0),
             "title": f"Sonar {b.version}", "notes": b.notes_for(_lang(request)), "ipa_url": file_url(request, b),
             "url": f"{site}/#download"}
+    if sections := b.sections_for(_lang(request)):
+        body["sections"] = sections           # то же `notes` по разделам added / changed / fixed
     return JSONResponse(body, headers=NO_CACHE)
 
 
 SITE_CACHE = "public, max-age=300"
+
+
+def _site_sections(b: Build) -> dict[str, dict[str, list[str]]]:
+    """`notes` по языкам → разделы по языкам; язык без заголовков разделов в ответ не попадает."""
+    return {lang: found for lang, text in b.notes.items() if (found := builds.note_sections(text))}
 
 
 @builds_router.get("/builds/site")
@@ -254,6 +263,7 @@ async def site_builds(request: Request, response: Response):
     for platform in FILES:
         body[platform] = [
             {"tag": b.tag, "version": b.version, "published_at": b.published_at, "size": b.size, "notes": b.notes,
+             **({"sections": sections} if (sections := _site_sections(b)) else {}),
              "url": file_url(request, b), "current": is_current}
             for b, is_current in builds.site_builds(con, platform)]
     response.headers["Cache-Control"] = SITE_CACHE
