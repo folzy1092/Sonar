@@ -21,6 +21,7 @@ vi.mock('../player/player.svelte', () => ({ player: {} }))
 
 import { AFTER_PAGE_GAP, isFresh, NewReleases, remember, toastPick, unseenFresh } from './new-releases.svelte'
 import type { ReleaseItem } from './api'
+import { groupReleases } from './release-groups'
 
 const NOW = Date.parse('2026-11-22T12:00:00')
 const item = (ref: string, released: string): ReleaseItem => ({ ref, kind: 'album', title: ref, artist: 'ШИПЫ', cover_url: null, released, track: null })
@@ -116,7 +117,7 @@ describe('новинки между запусками', () => {
     await r.check()
     h.feed = [item('c', '2026-11-22'), ...(h.feed as ReleaseItem[])]
     h.store['notify.releases'] = false // тосты выключены, пока «c» появился
-    r.fresh = h.feed as ReleaseItem[]
+    r.fresh = groupReleases(h.feed as ReleaseItem[])
     r.markSeen()
     h.store['notify.releases'] = true
     await new NewReleases().check()
@@ -133,7 +134,7 @@ describe('новинки между запусками', () => {
     h.failed = true
     const r = new NewReleases()
     await r.check()
-    r.fresh = h.feed as ReleaseItem[]
+    r.fresh = groupReleases(h.feed as ReleaseItem[])
     r.markSeen()
     expect(h.toasts).toHaveLength(0)
     expect(h.store).toEqual({})
