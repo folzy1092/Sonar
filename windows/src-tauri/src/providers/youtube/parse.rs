@@ -212,7 +212,7 @@ fn has_explicit(v: &Value) -> bool {
 }
 
 fn names(artists: &[ArtistRef]) -> String {
-  artists.iter().map(|a| a.name.as_str()).collect::<Vec<_>>().join(", ")
+  artists.iter().map(|a| a.name.trim()).filter(|n| !n.is_empty()).collect::<Vec<_>>().join(", ")
 }
 
 /// Что подставить треку, если в строке этого нет (на странице альбома у треков пусто).

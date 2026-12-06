@@ -393,7 +393,7 @@ pub fn album_from_json(a: &Value) -> Option<Album> {
   Some(Album {
     ref_: format!("ymalb:{id}"),
     title: a["title"].as_str()?.to_owned(),
-    artist: artists.iter().map(|x| x.name.as_str()).collect::<Vec<_>>().join(", "),
+    artist: artists.iter().map(|x| x.name.trim()).filter(|n| !n.is_empty()).collect::<Vec<_>>().join(", "),
     artists,
     cover_url: a["coverUri"].as_str().or(a["ogImage"].as_str()).map(cover),
     year: a["year"].as_u64().map(|y| y as u32),
@@ -428,7 +428,7 @@ pub fn track_from_json(j: &Value) -> Option<Track> {
   Some(Track {
     ref_: format!("ym:{id}"),
     title,
-    artist: artists.iter().map(|a| a.name.as_str()).collect::<Vec<_>>().join(", "),
+    artist: artists.iter().map(|a| a.name.trim()).filter(|n| !n.is_empty()).collect::<Vec<_>>().join(", "),
     album: album_id.as_ref().map(|a| AlbumRef {
       ref_: format!("ymalb:{a}"),
       title: album["title"].as_str().unwrap_or("").to_owned(),
