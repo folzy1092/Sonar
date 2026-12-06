@@ -21,6 +21,9 @@ extension SettingsDefaults {
         // Автоскачивание Любимых (OFFLINE.md §8.3): свежие лайки первыми, пока всё скачанное влезает в лимит, ГБ
         "storage.auto_download_liked": .bool(false),
         "storage.auto_download_limit_gb": .int(5),
+        // Кэш прослушанных треков на диск (как ПК, `TrackCache`): выключен; лимит, МБ — 512 / 1024 / 2048 / 5120 / 10240
+        "storage.cache_tracks": .bool(false),
+        "storage.cache_limit_mb": .int(2048),
         // Уведомления: новинки любимых исполнителей (ReleaseNotifier), общий ключ с ПК
         "notify.releases": .bool(true),
         "notify.messages": .bool(true),

@@ -666,6 +666,10 @@ final class PlaybackEngine {
         if offline || (!fresh && !safe), let cached = WaveCache.shared.localURL(track.ref) {
             return .init(source: .file(url: cached, quality: WaveCache.shared.quality(track.ref) ?? "Офлайн"), via: nil)
         }
+        // кэш прослушанных (`storage.cache_tracks`, TrackCache): лежит на диске — играет с него, в офлайне тоже
+        if offline || (!fresh && !safe), let cached = TrackCache.shared.use(track.ref) {
+            return .init(source: .file(url: cached.url, quality: cached.quality), via: nil)
+        }
         // короткая память последних треков (COMMUNITY Э8): «назад» — с телефона; в офлайне тоже играет, если лежит
         if offline || (!fresh && !safe), let recent = RecentCache.shared.localURL(track.ref) {
             return .init(source: .file(url: recent, quality: RecentCache.shared.quality(track.ref) ?? "MP3"), via: nil)
@@ -704,7 +708,7 @@ final class PlaybackEngine {
 
     /// Трек есть на телефоне — сыграет без сети.
     private static func isLocal(_ ref: String) -> Bool {
-        DownloadStore.shared.localURL(ref) != nil || WaveCache.shared.localURL(ref) != nil
+        DownloadStore.shared.localURL(ref) != nil || WaveCache.shared.localURL(ref) != nil || TrackCache.shared.localURL(ref) != nil
     }
 
     private static func streamsHLS(_ source: StreamSource) -> Bool {
@@ -1200,6 +1204,8 @@ final class PlaybackEngine {
         }
         let library = LibraryStore.shared
         let listened = Int(listenedMs)
+        // дослушан почти целиком — в кэш прослушанных на диск (если включён)
+        TrackCache.heard(track, listenedMs: listened, durationMs: track.durationMs > 0 ? track.durationMs : Int(duration * 1000))
         let reward = PlayHistory.shared.ended(track, listenedMs: listened, manualSkip: skipped,
                                               liked: library.isLiked(track), disliked: library.isDisliked(track.ref))
         resetListening()
