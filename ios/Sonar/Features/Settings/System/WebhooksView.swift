@@ -21,7 +21,7 @@ struct WebhooksView: View {
 
     var body: some View {
         SystemScreen(title: t("Вебхуки")) {
-            Text(t("Sonar шлёт POST на твой адрес, когда трек начался или ты поставил лайк — для Home Assistant, Discord и своих скриптов. Тело подписано секретом (X-Sonar-Signature)."))
+            Text(t("Sonar шлёт POST на твой адрес, когда трек начался или ты поставил лайк. Подходит для Home Assistant, Discord и своих скриптов. Тело подписано секретом (X-Sonar-Signature)."))
                 .sonarFont(.small)
                 .foregroundStyle(Theme.textSecondary)
                 .padding(.horizontal, 4)
@@ -74,7 +74,7 @@ struct WebhooksView: View {
                 HStack { Spacer(); ProgressView().tint(Theme.textSecondary); Spacer() }.padding(20)
             }
         } else if !list.isEmpty {
-            SystemSection(title: t("Вебхуки"), footer: t("Адрес скрыт — в нём бывает ключ получателя")) {
+            SystemSection(title: t("Вебхуки"), footer: t("Адрес скрыт: в нём бывает ключ получателя")) {
                 ForEach(Array(list.enumerated()), id: \.element.id) { index, hook in
                     if index > 0 { RowDivider() }
                     row(hook)
@@ -121,7 +121,7 @@ struct WebhooksView: View {
     }
 
     private func secretCard(_ value: String) -> some View {
-        SystemSection(footer: t("Секрет показывается один раз — сохрани его там, где проверяешь подпись")) {
+        SystemSection(footer: t("Секрет показывается один раз. Сохрани его там, где проверяешь подпись")) {
             SystemRow(icon: .key, title: value)
             RowDivider()
             SystemButtonRow(icon: .copy, title: t("Скопировать секрет")) {
@@ -133,7 +133,7 @@ struct WebhooksView: View {
     }
 
     private var addForm: some View {
-        SystemSection(title: t("Добавить вебхук"), footer: t("Вебхуков — не больше {n}", ["n": String(max)])) {
+        SystemSection(title: t("Добавить вебхук"), footer: t("Вебхуков не больше {n}", ["n": String(max)])) {
             TextField(t("Адрес вебхука"), text: $url)
                 .keyboardType(.URL)
                 .textContentType(.URL)
@@ -161,7 +161,7 @@ struct WebhooksView: View {
     private func subtitle(_ hook: Webhook) -> String {
         let events = hook.events.map { t(Self.eventLabel[$0] ?? $0) }.joined(separator: " · ")
         let last = hook.enabled ? Self.resultText(Webhooks.lastResult(hook))
-            : t("Выключен после 20 неудач подряд — нажми «Проверить», чтобы включить")
+            : t("Выключен после 20 неудач подряд. Нажми «Проверить», чтобы включить")
         return events.isEmpty ? last : "\(events)\n\(last)"
     }
 
@@ -169,7 +169,7 @@ struct WebhooksView: View {
         switch result {
         case .never: t("Ещё не отправлялся")
         case let .ok(status): t("Доставлено · HTTP {n}", ["n": String(status)])
-        case let .redirect(status): t("Редирект {n} — по редиректам не ходим", ["n": String(status)])
+        case let .redirect(status): t("Редирект {n}: по редиректам не ходим", ["n": String(status)])
         case let .http(status): t("Сервер ответил {n}", ["n": String(status)])
         case .timeout: t("Не ответил за 5 с")
         case .blocked: t("Адрес ведёт во внутреннюю сеть")
@@ -224,7 +224,7 @@ struct WebhooksView: View {
                 if let hook = Webhooks.parse(out["webhook"]) {
                     list = list.map { $0.id == id ? hook : $0 }
                 }
-                notice = out["ok"].bool == true ? t("Доставлено") : t("Не доставлено — смотри ответ ниже")
+                notice = out["ok"].bool == true ? t("Доставлено") : t("Не доставлено. Смотри ответ ниже")
             } catch {
                 self.error = t(error.localizedDescription)
             }

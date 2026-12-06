@@ -215,15 +215,15 @@ struct ProfileEditView: View {
             .disabled(url == nil)
             .opacity(url == nil ? 0.45 : 1)
 
-            Text(url ?? t("Задай @username — тогда появится ссылка"))
+            Text(url ?? t("Задай @username, и появится ссылка"))
                 .sonarFont(.meta)
                 .foregroundStyle(Theme.textSecondary)
                 .lineLimit(1)
                 .truncationMode(.middle)
                 .contentTransition(.opacity)
             Text(AccountStore.shared.signedIn
-                 ? t("Профиль уходит на сервер вместе с настройками — страница по ссылке обновится после синхронизации.")
-                 : t("Войди в аккаунт Sonar — тогда профиль появится на странице по ссылке."))
+                 ? t("Профиль уходит на сервер вместе с настройками. Страница по ссылке обновится после синхронизации.")
+                 : t("Войди в аккаунт Sonar, и профиль появится на странице по ссылке."))
                 .sonarFont(.meta)
                 .foregroundStyle(Theme.textTertiary)
                 .multilineTextAlignment(.center)

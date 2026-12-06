@@ -269,7 +269,7 @@ struct LookSettingsView: View {
     // MARK: Помощники
 
     private var backdropValue: String {
-        if backdrop == .custom, BackdropStore.shared.image == nil { return "Свой — картинка не выбрана" }
+        if backdrop == .custom, BackdropStore.shared.image == nil { return "Свой: картинка не выбрана" }
         return backdrop.title
     }
 

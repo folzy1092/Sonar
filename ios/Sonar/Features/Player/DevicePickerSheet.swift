@@ -106,7 +106,7 @@ struct DevicePickerSheet: View {
 
     private var hint: some View {
         Text(remote.browseFailed
-            ? t("Нет доступа к локальной сети — разреши его для Sonar: Настройки iPhone → Конфиденциальность → Локальная сеть.")
+            ? t("Нет доступа к локальной сети. Разреши его для Sonar: Настройки iPhone → Конфиденциальность → Локальная сеть.")
             : t("Ищу Sonar на компьютерах в этой сети Wi-Fi. На ПК включи Настройки → Система → Пульт."))
             .font(.system(size: 14))
             .foregroundStyle(Theme.textSecondary)

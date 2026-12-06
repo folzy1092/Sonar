@@ -73,7 +73,7 @@ struct StatsView: View {
             Text(t("Пока пусто"))
                 .sonarFont(.sub, weight: .bold)
                 .foregroundStyle(Theme.text)
-            Text(t("Слушай музыку — засчитывается трек, прослушанный хотя бы наполовину (или 30 секунд)."))
+            Text(t("Слушай музыку: засчитывается трек, прослушанный хотя бы наполовину (или 30 секунд)."))
                 .sonarFont(.small)
                 .foregroundStyle(Theme.textSecondary)
                 .multilineTextAlignment(.center)

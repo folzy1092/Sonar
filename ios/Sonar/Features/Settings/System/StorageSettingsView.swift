@@ -150,7 +150,7 @@ struct StorageSettingsView: View {
             summary
                 .cascade(0)
 
-            SystemSection(title: t("Скачанные"), footer: t("Играют без сети. Удалить отдельный трек — в его меню.")) {
+            SystemSection(title: t("Скачанные"), footer: t("Играют без сети. Удалить отдельный трек можно в его меню.")) {
                 SystemRow(icon: .download, title: t("Скачанные треки"),
                           subtitle: "\(downloads.downloaded.count) \(tn(downloads.downloaded.count, "трек", "трека", "треков")), \(bytesText(usage?.downloadsBytes ?? 0))")
                 RowDivider()
@@ -233,9 +233,9 @@ struct StorageSettingsView: View {
             }
             .cascade(2)
 
-            SystemSection(title: t("Данные"), footer: t("Тексты хранятся неделю с последнего показа, у Любимых — две.")) {
+            SystemSection(title: t("Данные"), footer: t("Тексты хранятся неделю с последнего показа, у Любимых две недели.")) {
                 SystemButtonRow(icon: .history, title: t("История прослушиваний"),
-                                subtitle: "\(log.rows.count) \(tn(log.rows.count, "запись", "записи", "записей")) — \(t("Недавнее, статистика и вкус волны"))",
+                                subtitle: "\(log.rows.count) \(tn(log.rows.count, "запись", "записи", "записей")) · \(t("Недавнее, статистика и вкус волны"))",
                                 value: bytesText(usage?.historyBytes ?? 0), tint: nil,
                                 enabled: !log.rows.isEmpty || !PlayHistory.shared.recent.isEmpty) { confirm = .history }
                 RowDivider()
@@ -359,7 +359,7 @@ struct StorageSettingsView: View {
     private var travelRow: some View {
         VStack(alignment: .leading, spacing: 10) {
             SystemRow(icon: .headphone, title: t("Набор в дорогу"),
-                      subtitle: t("Скачать заранее музыку на поездку: половина — Sonar Mix, половина — Любимые"))
+                      subtitle: t("Скачать заранее музыку на поездку: половина из Sonar Mix, половина из Любимых"))
                 .padding(.bottom, -12)
             HStack(spacing: 8) {
                 ForEach(TravelSet.hours, id: \.self) { hours in
@@ -388,14 +388,14 @@ struct StorageSettingsView: View {
             let wave = await travelWave(TravelSet.waveWanted(hours))
             let liked = LibraryStore.shared.liked
             guard !wave.isEmpty || !liked.isEmpty else {
-                return router.say(t("Не из чего собрать: Sonar Mix не ответил, а Любимых нет"))
+                return router.say(t("Собрать нечего: Sonar Mix не ответил, Любимых нет"))
             }
             let have = Set(downloads.downloaded.map(\.ref))
             let list = TravelSet.pick(wave: wave, liked: liked, hours: Double(hours), have: have)
             guard !list.isEmpty else { return router.say(t("Всё подходящее уже скачано")) }
             for track in list { downloads.download(track) }
             Haptics.success()
-            router.say(t("Качаю {n} — примерно {h} ч музыки",
+            router.say(t("Качаю {n}, примерно {h} ч музыки",
                          ["n": tracksCount(list.count), "h": TravelSet.hoursText(TravelSet.hoursOf(list))]))
         }
     }

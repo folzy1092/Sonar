@@ -11,8 +11,6 @@ extension I18n {
         "Ключ sp_dc": "sp_dc key",
         "Подключено": "Connected",
         "Подключено · Premium": "Connected · Premium",
-        "На iPhone Spotify не играет: лайки, плейлисты и поиск — отсюда, а трек сыграет резервный сервис. На ПК с Premium Spotify играет сам.":
-            "Spotify does not play on iPhone: likes, playlists and search come from it, and the track plays through a fallback service. On a PC with Premium, Spotify plays by itself.",
         "Spotify: нужен резервный сервис": "Spotify: a fallback service is needed",
         "Spotify не подключён — открой Настройки → Сервисы": "Spotify is not connected — open Settings → Services",
         "Вставь значение cookie sp_dc с open.spotify.com": "Paste the sp_dc cookie value from open.spotify.com",
@@ -32,8 +30,6 @@ extension I18n {
         "Ключ sp_dc": "Ключ sp_dc",
         "Подключено": "Підключено",
         "Подключено · Premium": "Підключено · Premium",
-        "На iPhone Spotify не играет: лайки, плейлисты и поиск — отсюда, а трек сыграет резервный сервис. На ПК с Premium Spotify играет сам.":
-            "На iPhone Spotify не грає: лайки, плейлисти й пошук — звідси, а трек зіграє резервний сервіс. На ПК з Premium Spotify грає сам.",
         "Spotify: нужен резервный сервис": "Spotify: потрібен резервний сервіс",
         "Spotify не подключён — открой Настройки → Сервисы": "Spotify не підключено — відкрий Налаштування → Сервіси",
         "Вставь значение cookie sp_dc с open.spotify.com": "Встав значення cookie sp_dc з open.spotify.com",

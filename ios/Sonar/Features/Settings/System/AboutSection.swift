@@ -48,7 +48,7 @@ struct AboutSection: View {
             .accessibilityElement()
             .accessibilityAddTraits(.isButton)
             .accessibilityLabel(t("Проверить обновления"))
-            .accessibilityHint(t("Дважды нажми — проверю обновления"))
+            .accessibilityHint(t("Дважды нажми, чтобы проверить обновления"))
             .accessibilityAction { check() }
 
             VStack(spacing: 4) {
@@ -59,7 +59,7 @@ struct AboutSection: View {
                     .font(.system(size: 14, weight: .medium).monospacedDigit())
                     .foregroundStyle(Theme.textSecondary)
                     .textSelection(.enabled)
-                Text(t("Дважды нажми на знак — проверю обновления"))
+                Text(t("Дважды нажми на знак, чтобы проверить обновления"))
                     .sonarFont(.meta)
                     .foregroundStyle(Theme.textTertiary)
                     .padding(.top, 2)
@@ -132,7 +132,7 @@ struct AboutSection: View {
             default:
                 Haptics.success()
                 withAnimation(Motion.spring) { mark = .done }
-                router.say(t("Новых обновлений не найдено — у тебя последняя версия"))
+                router.say(t("Новых обновлений не найдено. У тебя последняя версия"))
                 try? await Task.sleep(for: .seconds(1.8))
                 withAnimation(Motion.spring) { mark = .idle }
             }

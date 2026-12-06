@@ -763,7 +763,7 @@ struct FullPlayerView: View {
         let count = LyricPick.shared.picked.count
         return VStack(spacing: Sp.s3) {
             Text(count == 0
-                 ? t("Выбери до четырёх строк — получится картинка, как у Genius")
+                 ? t("Выбери до четырёх строк, и получится картинка, как у Genius")
                  : t("Выбрано {n} из {max}", ["n": String(count), "max": String(LyricCardLayout.maxLines)]))
                 .font(.system(size: 15, weight: .medium))
                 .foregroundStyle(Color.white.opacity(0.75))
@@ -1467,7 +1467,7 @@ struct SpeedSheet: View {
             }
             Divider().overlay(Theme.line)
             toggleRow(t("Пространство ✦"),
-                      t("Звук плавно кружит вокруг головы. Чем больше D — тем шире, глубже и живее движение. Лучше в наушниках"),
+                      t("Звук плавно кружит вокруг головы. Чем больше D, тем шире, глубже и живее движение. Лучше в наушниках"),
                       isOn: Binding(get: { engine.space > 0 }, set: { engine.setSpaceOn($0) }))
             if engine.space > 0 {
                 // как ПК: шесть чипов по опорным точкам таблицы (`SpaceParams.table`), промежуточные D — из синка
@@ -1494,7 +1494,7 @@ struct SpeedSheet: View {
             }
             if engine.current != nil {
                 Divider().overlay(Theme.line)
-                toggleRow(t("Для этого трека"), t("Скорость, тон, реверб, пространство и эквалайзер — только у этого трека и на всех твоих устройствах"),
+                toggleRow(t("Для этого трека"), t("Скорость, тон, реверб, пространство и эквалайзер: только у этого трека и на всех твоих устройствах"),
                           isOn: Binding(get: { engine.hasTrackSound }, set: { engine.setTrackSound($0) }))
             }
         }
@@ -1502,7 +1502,7 @@ struct SpeedSheet: View {
         .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
         // поток HLS AVPlayer играет мимо обработки звука — честно говорим, что из этого слышно
         if engine.isHLS, (!engine.pitchLinked && engine.pitch != 0) || engine.reverb > 0 || engine.space > 0 {
-            HintCard(icon: .info, text: t("Этот трек идёт потоком HLS — свой тон, реверб и пространство на нём не слышны. Slowed со связанным тоном работает"))
+            HintCard(icon: .info, text: t("Этот трек идёт потоком HLS, поэтому свой тон, реверб и пространство на нём не слышны. Slowed со связанным тоном работает"))
                 .transition(.opacity)
         }
     }
@@ -1619,7 +1619,7 @@ struct QueueSheet: View {
                                              set: { settings.set("general.similar_autoplay", $0) })) {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("Авто похожие").font(.system(size: 15, weight: .medium))
-                                Text("Когда очередь кончается — играть похожие").font(.system(size: 12)).foregroundStyle(Theme.textSecondary)
+                                Text("Когда очередь кончается, играть похожие").font(.system(size: 12)).foregroundStyle(Theme.textSecondary)
                             }
                         }
                         .tint(Theme.accent)

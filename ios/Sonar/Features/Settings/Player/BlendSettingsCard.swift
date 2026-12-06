@@ -25,14 +25,14 @@ struct BlendSettingsCard: View {
             PlayerRowDivider()
             PlayerPickRow(title: t("Длина сведения"), value: t(BlendView.lengthText(opts.lengthSec)),
                           icon: .clock) { picker = .length }
-            hint(t("Сколько треки звучат вместе: около 6, 10 или 16 секунд, точно — по тактам"))
+            hint(t("Сколько треки звучат вместе: около 6, 10 или 16 секунд, точно по тактам"))
             PlayerRowDivider()
             slider(title: t("Можно срезать"),
                    hint: t("Сколько секунд конца трека можно пропустить ради лучшего момента; рекомендуется 16"),
                    value: opts.cutSec, max: BlendPrefs.cutMaxSec, unit: t("с"), key: "audio.blend_cut")
             PlayerRowDivider()
             slider(title: t("Допуск темпа"),
-                   hint: t("Насколько можно ускорить или замедлить следующий трек, чтобы попасть в долю; дальше — без бита"),
+                   hint: t("Насколько можно ускорить или замедлить следующий трек, чтобы попасть в долю; дальше без бита"),
                    value: opts.tempoTolPct, max: BlendPrefs.tempoTolMaxPct, unit: "%", key: "audio.blend_tempo")
             PlayerRowDivider()
             PlayerToggleRow(icon: .music, title: t("Подгонять тональность"),
@@ -41,7 +41,7 @@ struct BlendSettingsCard: View {
             if isDev {
                 PlayerRowDivider()
                 PlayerToggleRow(icon: .sliders, title: t("Отладочная панель"),
-                                subtitle: t("Карточка у плеера: анализ треков, план перехода и его фазы — только для Dev"),
+                                subtitle: t("Карточка у плеера: анализ треков, план перехода и его фазы. Только для Dev"),
                                 isOn: Binding(get: { settings.bool("audio.blend_debug") },
                                               set: { settings.set("audio.blend_debug", $0) }))
             }

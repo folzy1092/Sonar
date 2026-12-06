@@ -105,12 +105,14 @@ struct TasteSettingsView: View {
         let hints = TasteShades.hints(source.artists, prefs: prefs, around: [], hidden: hidden, now: TasteHidden.nowMs())
         PlayerSettingsPage(title: t("Вкус")) {
             PlayerCard(title: t("Оттенки"),
-                       footer: t("Из того, что ты слушал за 90 дней. «Чаще» и «Реже» двигают артистов в Sonar Mix, «Нет» — убирает их")) {
+                       footer: t("Из того, что ты слушал за 90 дней. «Чаще» и «Реже» двигают артистов в Sonar Mix, «Нет» убирает их")) {
                 if !loaded {
-                    note(t("Загружаю…"))
+                    SkeletonLines()
+                        .padding(.horizontal, 18)
+                        .padding(.vertical, 12)
                 } else if view.total < TasteShades.minPlays {
                     VStack(alignment: .leading, spacing: Sp.s3) {
-                        Text(t("Послушай немного — тут появятся твои оттенки"))
+                        Text(t("Послушай немного, и тут появятся твои оттенки"))
                             .sonarFont(.body)
                             .foregroundStyle(Theme.textSecondary)
                         Button { engine.playMyWave() } label: {
@@ -311,9 +313,9 @@ struct TasteSettingsView: View {
 
     private func hintText(_ h: TasteHint) -> String {
         switch h.kind {
-        case .listening: t("Слушаешь {artist} — включать чаще?", ["artist": h.name])
+        case .listening: t("Слушаешь {artist}, включать чаще?", ["artist": h.name])
         case .around: t("Из окружения {artist}: {name}", ["artist": h.from ?? "", "name": h.name])
-        case .skips: t("{artist} часто пропускаешь — реже?", ["artist": h.name])
+        case .skips: t("{artist} часто пропускаешь. Ставить реже?", ["artist": h.name])
         }
     }
 

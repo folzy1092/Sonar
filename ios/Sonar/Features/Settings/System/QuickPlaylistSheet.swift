@@ -54,7 +54,7 @@ struct QuickPlaylistSheet: View {
                         .padding(.vertical, 18)
                         .transition(.opacity)
                 } else if playlists.isEmpty {
-                    Text(t("Подключи SoundCloud или Яндекс Музыку в Сервисах — здесь появятся их плейлисты"))
+                    Text(t("Подключи SoundCloud или Яндекс Музыку в Сервисах, и здесь появятся их плейлисты"))
                         .sonarFont(.meta)
                         .foregroundStyle(Theme.textTertiary)
                         .padding(.horizontal, 4)

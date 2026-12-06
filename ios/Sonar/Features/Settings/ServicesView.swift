@@ -90,7 +90,7 @@ struct ServicesView: View {
 
             if only == nil || only == .yandex {
             SettingsSection(title: "Яндекс Музыка", footer: status.yandex == nil
-                            ? "«Войти через Яндекс» покажет код и откроет ya.ru/device — подтверди вход там, Sonar заберёт токен сам. Или вставь токен y0_… вручную."
+                            ? "«Войти через Яндекс» покажет код и откроет ya.ru/device. Подтверди вход там, Sonar заберёт токен сам. Или вставь токен y0_… вручную."
                             : nil) {
                 if let account = status.yandex {
                     connected(.yandex, account)
@@ -118,7 +118,7 @@ struct ServicesView: View {
 
             if only == nil || only == .youtube {
             SettingsSection(title: "YouTube Music", footer: status.youtube == nil
-                            ? t("Без входа работают поиск, исполнители, альбомы и прослушивание. Вход нужен для «Лайков» и твоих плейлистов. Если Google не пустит во встроенный браузер — вставь cookie music.youtube.com вручную.")
+                            ? t("Без входа работают поиск, исполнители, альбомы и прослушивание. Вход нужен для «Лайков» и твоих плейлистов. Если Google не пустит во встроенный браузер, вставь cookie music.youtube.com вручную.")
                             : nil) {
                 if let account = status.youtube {
                     connected(.youtube, account)
@@ -157,7 +157,7 @@ struct ServicesView: View {
             if only != .youtube {
             SettingsSection(title: "Качество") {
                 SettingsToggle(title: "SoundCloud в качестве Яндекса",
-                               subtitle: "Если тот же трек есть на Яндексе — играть оттуда (FLAC / 320)",
+                               subtitle: "Если тот же трек есть на Яндексе, играть оттуда (FLAC / 320)",
                                isOn: Binding(get: { settings.bool("audio.sc_via_yandex") }, set: { settings.set("audio.sc_via_yandex", $0) }))
             }
             .cascade(5)

@@ -128,7 +128,7 @@ struct SigningPairView: View {
 
     var body: some View {
         SettingsScreen(title: "Сертификат") {
-            Text("Sonar подписывает обновления твоей парой — той же, которой ты ставил его через ESign или Feather. Файлы и пароль остаются только на этом iPhone.")
+            Text("Sonar подписывает обновления той же парой, которой ты ставил его через ESign или Feather. Файлы и пароль остаются только на этом iPhone.")
                 .sonarFont(.small)
                 .foregroundStyle(Theme.textSecondary)
                 .padding(.horizontal, 4)
@@ -245,7 +245,7 @@ private struct ProfileFacts: View {
             }
             fact("Устройства", profile.provisionsAllDevices ? "все" : "\(profile.deviceCount)")
             if !installedId.isEmpty, !profile.allows(bundleId: installedId) {
-                Label("Профиль не подходит к установленному Sonar (\(installedId)) — iOS не примет обновление.", systemImage: "exclamationmark.triangle")
+                Label("Профиль не подходит к установленному Sonar (\(installedId)). iOS не примет обновление.", systemImage: "exclamationmark.triangle")
                     .sonarFont(.meta)
                     .foregroundStyle(Theme.danger)
             }

@@ -39,8 +39,8 @@ struct AudioSettingsView: View {
 
     var body: some View {
         PlayerSettingsPage(title: "Аудио") {
-            PlayerCard(title: "Качество", footer: "Потолок для Яндекса: на «Максимальном» — FLAC, если он есть, иначе 320. "
-                + "SoundCloud отдаёт свой максимум сам: AAC 160 кбит/с, с Go+ — 256.") {
+            PlayerCard(title: "Качество", footer: "Потолок для Яндекса: на «Максимальном» FLAC, если он есть, иначе 320. "
+                + "SoundCloud отдаёт свой максимум сам: AAC 160 кбит/с, с Go+ 256.") {
                 VStack(spacing: 10) {
                     let items = AudioQuality.allCases.map { ChoiceItem(id: $0.rawValue, icon: $0.icon, title: $0.title, subtitle: $0.subtitle) }
                     ChoiceTiles(items: Array(items.prefix(2)), selected: quality.rawValue, height: 96) { pickQuality($0) }
@@ -51,8 +51,8 @@ struct AudioSettingsView: View {
             }
             .cascade(0)
 
-            PlayerCard(footer: "Если тот же трек есть на Яндексе (исполнитель, название и длительность совпадают) — "
-                + "играть его оттуда, в качестве выше. Иначе — SoundCloud.") {
+            PlayerCard(footer: "Если тот же трек есть на Яндексе (исполнитель, название и длительность совпадают), "
+                + "играть его оттуда, в качестве выше. Иначе SoundCloud.") {
                 PlayerToggleRow(icon: .soundcloud, title: "SoundCloud в качестве Яндекса", isOn: flag("audio.sc_via_yandex"))
             }
             .cascade(1)
@@ -61,7 +61,7 @@ struct AudioSettingsView: View {
                 .cascade(2)
 
             PlayerCard(title: "YouTube Music", footer: t("Качество треков YouTube Music: обычное бережёт трафик, высокое звучит лучше")
-                + " " + t("На iPhone — AAC: высокое — 256 кбит/с, если YouTube его отдаёт, иначе 128.")) {
+                + " " + t("На iPhone AAC: высокое даёт 256 кбит/с, если YouTube его отдаёт, иначе 128.")) {
                 let items = YouTubeQuality.allCases.map { ChoiceItem(id: $0.rawValue, icon: $0.icon, title: t($0.title), subtitle: t($0.subtitle)) }
                 ChoiceTiles(items: items, selected: YouTubeQuality.current(settings).rawValue, height: 96) {
                     YouTubeQuality.from($0).save(settings)
@@ -73,7 +73,7 @@ struct AudioSettingsView: View {
 
             PlayerCard(title: "Громкость и переходы", footer: transitionsFooter) {
                 PlayerToggleRow(icon: .volume, title: "Нормализация громкости",
-                                subtitle: "Тихие и громкие треки звучат ровно — громкие Яндекса приглушаются по их громкости R128",
+                                subtitle: "Тихие и громкие треки звучат ровно: громкие Яндекса приглушаются по их громкости R128",
                                 isOn: flag("audio.normalize"))
                 PlayerRowDivider()
                 PlayerToggleRow(icon: .link, title: "Бесшовное воспроизведение",
@@ -104,7 +104,7 @@ struct AudioSettingsView: View {
             }
             .cascade(5)
 
-            Text("Звонок, Siri и будильник ставят музыку на паузу сами — так устроен iPhone. Здесь — что делать, когда они закончатся.")
+            Text("Звонок, Siri и будильник ставят музыку на паузу сами: так устроен iPhone. Здесь выбираешь, что делать, когда они закончатся.")
                 .sonarFont(.meta)
                 .foregroundStyle(Theme.textTertiary)
                 .padding(.horizontal, 6)
@@ -140,9 +140,9 @@ struct AudioSettingsView: View {
 
     private var transitionsFooter: String {
         "Эквалайзер и выравнивание на лету слышны на файлах: Яндекс, SoundCloud через Яндекс, скачанные треки. Потоки HLS "
-            + "SoundCloud iPhone проигрывает мимо обработки звука — там тембр как есть. Громкость R128 Яндекса работает везде. "
-            + "Кроссфейд — две деки, как на ПК: треки накладываются; выключен — бесшовно, без тишины между треками. "
-            + t("Сведение слушает доли и тональность треков; у потоков HLS в переходе работает только громкость — фильтры и эхо только у файлов.")
+            + "SoundCloud iPhone проигрывает мимо обработки звука, там тембр как есть. Громкость R128 Яндекса работает везде. "
+            + "Кроссфейд: две деки, как на ПК, треки накладываются; выключен: бесшовно, без тишины между треками. "
+            + t("Сведение слушает доли и тональность треков; у потоков HLS в переходе работает только громкость, фильтры и эхо только у файлов.")
     }
 
     private var transitionPicker: some View {
@@ -160,7 +160,7 @@ struct AudioSettingsView: View {
                 settings.set("audio.blend", next.blend)
                 settings.set("audio.crossfade", .int(Int(next.crossfade)))
             }
-            Text(t("Обычный — трек за треком, кроссфейд — затухание, сведение — переход по долям, как у диджея"))
+            Text(t("Обычный: трек за треком. Кроссфейд: затухание. Сведение: переход по долям, как у диджея"))
                 .sonarFont(.meta)
                 .foregroundStyle(Theme.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -235,11 +235,11 @@ struct EqualizerSheet: View {
             .padding(.horizontal, 8)
 
             if engine.hasTrackSound {
-                HintCard(icon: .sliders, text: t("У этого трека свой звук — кривая сохранится только для него"))
+                HintCard(icon: .sliders, text: t("У этого трека свой звук: кривая сохранится только для него"))
             }
 
             if engine.isHLS, engine.current != nil {
-                HintCard(icon: .info, text: "Сейчас играет поток HLS SoundCloud — iPhone проигрывает его мимо эквалайзера. "
+                HintCard(icon: .info, text: "Сейчас играет поток HLS SoundCloud. iPhone проигрывает его мимо эквалайзера. "
                     + "Треки Яндекса, SoundCloud через Яндекс и скачанные звучат с ним.")
             }
 
@@ -274,7 +274,7 @@ struct EqualizerSheet: View {
                 Haptics.select()
             }
         } message: {
-            Text(t("Подвигай полосы и сохрани кривую — она появится здесь"))
+            Text(t("Подвигай полосы и сохрани кривую, и она появится здесь"))
         }
     }
 

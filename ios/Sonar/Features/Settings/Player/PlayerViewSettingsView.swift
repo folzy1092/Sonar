@@ -62,7 +62,7 @@ struct PlayerViewSettingsView: View {
                                 isOn: Binding(get: { settings.bool("player.artist_avatars") }, set: { settings.set("player.artist_avatars", $0) }))
                 PlayerRowDivider()
                 PlayerToggleRow(icon: .user, title: t("Настоящий артист у перезаливов"),
-                                subtitle: t("Трек залил не автор — в плеере настоящий артист, а залившего мелко"),
+                                subtitle: t("Если трек залил не автор, в плеере показан настоящий артист, залившего видно мелко"),
                                 isOn: Binding(get: { settings.bool(ReuploadDisplay.settingKey) },
                                               set: { settings.set(ReuploadDisplay.settingKey, $0) }))
                 PlayerRowDivider()

@@ -25,7 +25,7 @@ struct HeadphonesSheet: View {
                 Text(t("Наушники"))
                     .sonarFont(.h2)
                     .foregroundStyle(Theme.text)
-                Text(t("Коррекция под модель наушников из открытой базы AutoEq — звучит до твоего эквалайзера"))
+                Text(t("Коррекция под модель наушников из открытой базы AutoEq. Звучит до твоего эквалайзера"))
                     .sonarFont(.small)
                     .foregroundStyle(Theme.textSecondary)
                 if let profile, !picking {
@@ -36,7 +36,7 @@ struct HeadphonesSheet: View {
                         .transition(.opacity.combined(with: .move(edge: .top)))
                 }
                 // HLS SoundCloud идёт мимо обработки звука — честно, как у тона и реверба
-                HintCard(icon: .info, text: t("На потоках HLS SoundCloud коррекции не слышно — только на файлах: Яндекс, скачанные треки, SoundCloud через Яндекс"))
+                HintCard(icon: .info, text: t("На потоках HLS SoundCloud коррекции не слышно, она работает только на файлах: Яндекс, скачанные треки, SoundCloud через Яндекс"))
             }
             .padding(.horizontal, Sp.gutter)
             .padding(.top, Sp.s6)
@@ -69,11 +69,11 @@ struct HeadphonesSheet: View {
             Toggle(isOn: Binding(get: { on }, set: { settings.set(HeadphoneEQ.onKey, $0) })) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(t("Коррекция")).sonarFont(.body).foregroundStyle(Theme.text)
-                    Text(t("Выключена — модель помнится, звук ровный")).sonarFont(.meta).foregroundStyle(Theme.textTertiary)
+                    Text(t("Выключена: модель помнится, звук ровный")).sonarFont(.meta).foregroundStyle(Theme.textTertiary)
                 }
             }
             .tint(Theme.accent)
-            Text(holding ? t("Сейчас без коррекции") : t("Удержи — послушать без коррекции"))
+            Text(holding ? t("Сейчас без коррекции") : t("Удержи, чтобы послушать без коррекции"))
                 .sonarFont(.small, weight: .semibold)
                 .foregroundStyle(Theme.text)
                 .frame(maxWidth: .infinity, minHeight: Ctl.m)
@@ -125,7 +125,7 @@ struct HeadphonesSheet: View {
             } else if let error {
                 note(t(error), bad: true)
             } else if query.trimmingCharacters(in: .whitespaces).count >= 2, !searching, hits.isEmpty {
-                note(t("Такой модели в AutoEq нет — попробуй короче, без цвета и года"), bad: false)
+                note(t("Такой модели в AutoEq нет. Попробуй короче, без цвета и года"), bad: false)
             }
             LazyVStack(spacing: 2) {
                 ForEach(Array(hits.enumerated()), id: \.element.id) { i, hit in
@@ -174,7 +174,7 @@ struct HeadphonesSheet: View {
             withAnimation(Motion.spring) { hits = found }
         } catch {
             guard !Task.isCancelled else { return }
-            self.error = (error as? ServiceError)?.message ?? "Сервер Sonar не отвечает — попробуй позже"
+            self.error = (error as? ServiceError)?.message ?? "Сервер Sonar не отвечает. Попробуй позже"
         }
         searching = false
     }
@@ -192,7 +192,7 @@ struct HeadphonesSheet: View {
                 query = ""
             }
         } catch {
-            self.error = (error as? ServiceError)?.message ?? "Сервер Sonar не отвечает — попробуй позже"
+            self.error = (error as? ServiceError)?.message ?? "Сервер Sonar не отвечает. Попробуй позже"
         }
     }
 

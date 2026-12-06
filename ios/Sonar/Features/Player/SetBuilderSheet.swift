@@ -96,7 +96,7 @@ struct SetBuilderSheet: View {
     }
 
     private func summary(_ r: SetResult) -> String {
-        if r.analyzed == 0 { return t("Анализа нет ни у одного трека — порядок как был") }
+        if r.analyzed == 0 { return t("Анализа нет ни у одного трека, порядок как был") }
         if r.jumps == 0 { return t("Гладкий сет") }
         return t("Есть скачки: {n} {word}", ["n": "\(r.jumps)", "word": tn(r.jumps, "переход", "перехода", "переходов")])
     }

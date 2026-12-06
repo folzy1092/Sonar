@@ -35,7 +35,7 @@ struct CommunityScreen: View {
                 }
                 if !store.available {
                     Text(OfflineFlag.isOn ? t("Включён офлайн-режим: «Вместе» появится, когда вернётся сеть.")
-                                          : t("Друзья, чаты и слушатели живут на сервере Sonar — войди в аккаунт."))
+                                          : t("Друзья, чаты и слушатели живут на сервере Sonar. Войди в аккаунт."))
                         .sonarFont(.small).foregroundStyle(Theme.textSecondary)
                 } else {
                     nowSection
@@ -79,7 +79,7 @@ struct CommunityScreen: View {
         VStack(alignment: .leading, spacing: Sp.s3) {
             SectionTitle(t("Сейчас"), trailing: (t("Все друзья"), { router.push(.friends, on: chrome.tab, chrome: chrome) }))
             if playing.isEmpty {
-                Text(t("Из друзей сейчас никто не слушает — или прячет, что играет.")).sonarFont(.small).foregroundStyle(Theme.textSecondary)
+                Text(t("Из друзей сейчас никто не слушает, или они прячут, что играет.")).sonarFont(.small).foregroundStyle(Theme.textSecondary)
             } else {
                 ForEach(playing) { f in
                     Button { join(f) } label: {
@@ -142,7 +142,7 @@ struct CommunityScreen: View {
                 .buttonStyle(PressableStyle(scale: 0.98))
             }
             if groups.chats.isEmpty && dm.threads.isEmpty {
-                Text(t("Открой профиль друга и нажми «Написать» — там же можно кинуть трек.")).sonarFont(.small).foregroundStyle(Theme.textSecondary)
+                Text(t("Открой профиль друга и нажми «Написать». Там же можно кинуть трек.")).sonarFont(.small).foregroundStyle(Theme.textSecondary)
             }
         }
     }
@@ -212,12 +212,12 @@ struct CommunityScreen: View {
                         .sonarFont(.small, weight: .semibold).foregroundStyle(Theme.textSecondary)
                 }
             } else if shown?.failed == true {
-                Text(t("Сервер не ответил — попробуй позже.")).sonarFont(.small).foregroundStyle(Theme.textSecondary)
+                Text(t("Сервер не ответил, попробуй позже.")).sonarFont(.small).foregroundStyle(Theme.textSecondary)
             } else if shown != nil {
-                Text(scope == .friends ? t("Друзья за этот период ничего не слушали — или прячут статистику.") : t("За этот период пусто."))
+                Text(scope == .friends ? t("Друзья за этот период ничего не слушали, или они прячут статистику.") : t("За этот период пусто."))
                     .sonarFont(.small).foregroundStyle(Theme.textSecondary)
             } else {
-                Text(t("Загружаю…")).sonarFont(.small).foregroundStyle(Theme.textSecondary)
+                SkeletonLines()
             }
         }
     }

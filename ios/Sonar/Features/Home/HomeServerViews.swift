@@ -101,7 +101,7 @@ struct HomeServerSection: View {
         store.dismissedAt = e.updatedAt
         if q.plan.more > 0 {
             let n = q.plan.more
-            router.say(t("Перенесена часть очереди — ещё {n} {word} на {device}",
+            router.say(t("Перенесена часть очереди, ещё {n} {word} на {device}",
                          ["n": "\(n)", "word": tn(n, "трек", "трека", "треков"), "device": name]))
         }
         guard let pos = e.state.positionMs, pos > 0 else { return }

@@ -13,7 +13,7 @@ struct AppIconSettingsView: View {
 
     var body: some View {
         LookScreen(title: t("Значок приложения")) {
-            Text(supported ? t("Меняет значок на экране «Домой». iOS сама покажет уведомление о смене — это нормально")
+            Text(supported ? t("Меняет значок на экране «Домой». iOS сама покажет уведомление о смене. Это нормально")
                 : t("На этом устройстве значок сменить нельзя"))
                 .sonarFont(.small)
                 .foregroundStyle(Theme.textSecondary)
