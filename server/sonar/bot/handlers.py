@@ -121,9 +121,18 @@ def staff_only(ctx: Ctx):
 
 # ---- команды ----
 
+_start_group_last: dict[int, float] = {}   # chat_id → time.monotonic() последнего ответа /start в группе
+
+
 @router.message(CommandStart(), F.chat.type != "private")
 async def cmd_start_group(msg: Message, ctx: Ctx):
-    """В группах (чат «Sonar Chat», комментарии, закрытая группа Deep) меню не открываем: всё в личке."""
+    """В группах (чат «Sonar Chat», комментарии, закрытая группа Deep) меню не открываем: всё в личке.
+    Не чаще одного ответа на чат за `STATUS_GROUP_GAP_S`, как у `/status`: иначе любой участник флудит ответами бота."""
+    now = time.monotonic()
+    last = _start_group_last.get(msg.chat.id)
+    if last is not None and now - last < STATUS_GROUP_GAP_S:
+        return
+    _start_group_last[msg.chat.id] = now
     await ctx.shower.send(msg.chat.id, S.group_start(ctx.bot_username), reply_to=msg.message_id)
 
 

@@ -145,14 +145,23 @@ def status_of(member) -> str | None:
     return None if member is None else str(getattr(member.status, "value", member.status))
 
 
+def moderator_status(member) -> str | None:
+    """Статус для права модерировать: админ без права банить (`can_restrict_members`) — как обычный участник."""
+    status = status_of(member)
+    if status == "administrator" and not getattr(member, "can_restrict_members", False):
+        return "member"
+    return status
+
+
 async def member_status(ctx, chat_id: int, user_id: int) -> str | None:
-    """Статус в чате (`creator`, `administrator`, `member`…); сбой запроса — None.
-    В кэше (`ADMIN_TTL_S`) — только «админ»: новый админ может сразу, снятый — максимум через минуту."""
+    """Статус в чате (`creator`, `administrator`, `member`…) для права модерировать; сбой запроса — None.
+    Админ без права банить участников считается `member`. В кэше (`ADMIN_TTL_S`) — только «админ»: новый админ
+    может сразу, снятый — максимум через минуту."""
     key, now = (chat_id, user_id), time.monotonic()
     hit = _status_cache.get(key)
     if hit and now - hit[1] < ADMIN_TTL_S:
         return hit[0]
-    status = status_of(await fetch_member(ctx, chat_id, user_id))
+    status = moderator_status(await fetch_member(ctx, chat_id, user_id))
     if status in CHAT_ADMINS:
         if len(_status_cache) > 2000:
             _status_cache.clear()

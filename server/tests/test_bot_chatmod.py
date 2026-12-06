@@ -42,6 +42,7 @@ class FakeBot:
     def __init__(self, statuses=None, fail=None, permissions=None, usernames=None):
         self.calls = []
         self.statuses = {ADMIN: "administrator", ADMIN2: "administrator", **(statuses or {})}
+        self.no_restrict: set[int] = set()   # админы без права банить
         self.fail = fail or {}
         self.permissions = permissions
         self.usernames = usernames or {}
@@ -54,7 +55,8 @@ class FakeBot:
 
     async def get_chat_member(self, chat_id, user_id):
         self.calls.append(("get_chat_member", {"user_id": user_id}))
-        return SimpleNamespace(status=self.statuses.get(user_id, "member"),
+        status = self.statuses.get(user_id, "member")
+        return SimpleNamespace(status=status, can_restrict_members=user_id not in self.no_restrict,
                                user=SimpleNamespace(id=user_id, username=self.usernames.get(user_id)))
 
     async def get_chat(self, chat_id):
@@ -272,6 +274,14 @@ def test_not_admin_is_never_cached_so_new_admin_can_at_once(con):
     bot.statuses[ADMIN + 100] = "administrator"                        # назначили админом
     run(ctx, "ban", str(VICTIM), who=ADMIN + 100)
     assert [n for n, _ in bot.acts()] == ["ban"]
+
+
+def test_admin_without_ban_right_cannot_moderate(con):
+    bot = FakeBot()
+    bot.no_restrict.add(ADMIN)                                         # админ, но банить Telegram ему не даёт
+    ctx = make_ctx(con, bot)
+    run(ctx, "ban", str(VICTIM))
+    assert bot.acts() == [] and ctx.shower.sent == []
 
 
 def test_removed_admin_loses_the_right_within_a_minute(con, monkeypatch):
