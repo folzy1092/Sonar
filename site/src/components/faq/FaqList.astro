@@ -126,6 +126,8 @@ const strings = { copied: t('Ссылка скопирована'), copy: t('С�
   .faq__items { display: grid; gap: 8px; }
 
   .qa {
+    /* К html уже добавлен scroll-padding-top под шапку; сверху ещё липкий поиск (54 px), его вопрос не должен закрывать. */
+    scroll-margin-top: calc(var(--header-h) + 12px);
     border: 1px solid var(--border);
     border-radius: var(--r-lg);
     background: var(--surface-0);
@@ -167,7 +169,7 @@ const strings = { copied: t('Ссылка скопирована'), copy: t('С�
   .qa.is-open .qa__chev { transform: rotate(180deg); }
 
   .qa__body { display: grid; grid-template-rows: 1fr; transition: grid-template-rows 360ms var(--ease); }
-  .js .qa:not(.is-open) .qa__body { grid-template-rows: 0fr; }
+  :global(.js) .qa:not(.is-open) .qa__body { grid-template-rows: 0fr; }
   .qa__inner {
     min-height: 0;
     overflow: hidden;
@@ -178,7 +180,7 @@ const strings = { copied: t('Ссылка скопирована'), copy: t('С�
     transition: opacity 280ms var(--ease), padding 360ms var(--ease);
   }
   .qa.is-open .qa__inner, html:not(.js) .qa__inner { padding-bottom: 18px; }
-  .js .qa:not(.is-open) .qa__inner { opacity: 0; }
+  :global(.js) .qa:not(.is-open) .qa__inner { opacity: 0; }
 
   .qa__copy {
     justify-self: start;

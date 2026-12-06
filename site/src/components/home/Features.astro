@@ -3,6 +3,7 @@
 // (оживает, когда карточка появилась на экране, и при наведении). Sonar Mix и статистика — широкие.
 import { useT, type Lang } from '../../i18n'
 import Icon from '../Icon.astro'
+import Logo from '../Logo.astro'
 import ServiceIcon from '../ServiceIcon.astro'
 
 interface Props {
@@ -160,14 +161,14 @@ const STAT_BARS = [34, 52, 41, 68, 59, 86, 72, 48, 64, 92, 77, 58]
               )}
               {f.art === 'fallback' && (
                 <div class="fb">
-                  <span class="fb__src">
-                    <ServiceIcon id="sc" size={30} />
-                    <Icon name="mc:close-line" size={14} class="fb__x" />
-                  </span>
-                  <span class="fb__path" />
-                  <span class="fb__dst">
-                    <ServiceIcon id="ym" size={30} />
-                  </span>
+                  <svg class="fb__lines" viewBox="0 0 240 120" preserveAspectRatio="none" focusable="false">
+                    <path class="fb__cut" d="M50 76 L71.6 60.8 M82.4 53.2 L104 38" />
+                    <path class="fb__cross" d="M74.5 54.5 L79.5 59.5 M79.5 54.5 L74.5 59.5" />
+                    <path class="fb__ok" d="M190 76 L136 38" />
+                  </svg>
+                  <span class="fb__node fb__sonar"><Logo size={20} /></span>
+                  <span class="fb__node fb__src"><ServiceIcon id="sc" size={26} /></span>
+                  <span class="fb__node fb__dst"><ServiceIcon id="ym" size={26} /></span>
                 </div>
               )}
               {f.art === 'import' && (
@@ -382,36 +383,29 @@ const STAT_BARS = [34, 52, 41, 68, 59, 86, 72, 48, 64, 92, 77, 58]
   .style__aa { font-family: var(--font-display); font-size: 30px; font-weight: 700; color: var(--text-2); }
 
   /* резерв */
-  .fb { display: flex; align-items: center; gap: 14px; }
-  .fb__src, .fb__dst {
-    position: relative;
+  /* Схема 240×120: Sonar сверху, под ним два сервиса. Связь от первого оборвана (красный пунктир с крестом),
+     от второго цела (зелёная). Размер держит пропорция, поэтому на телефоне схема просто уменьшается. */
+  .art-fallback { padding-block: 14px; }
+  .fb { position: relative; height: 100%; aspect-ratio: 2 / 1; }
+  .fb__lines { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+  .fb__lines path { fill: none; stroke-linecap: round; vector-effect: non-scaling-stroke; }
+  .fb__cut { stroke: var(--down); stroke-width: 2; stroke-dasharray: 2 6; }
+  .fb__cross { stroke: var(--down); stroke-width: 2; }
+  .fb__ok { stroke: var(--ok); stroke-width: 2.5; }
+  .fb__node {
+    position: absolute;
     display: grid;
     place-items: center;
-    width: 56px;
-    height: 56px;
-    border-radius: var(--r-lg);
+    transform: translate(-50%, -50%);
+    border-radius: var(--r-md);
     background: var(--surface-1);
     border: 1px solid var(--border);
   }
+  .fb__sonar { left: 50%; top: 16.7%; width: 38px; height: 36px; color: var(--text); }
+  .fb__src, .fb__dst { top: 81.7%; width: 42px; height: 42px; }
+  .fb__src { left: 20.8%; border-color: color-mix(in srgb, var(--down) 55%, transparent); }
   .fb__src :global(img) { opacity: 0.4; filter: grayscale(1); }
-  .fb__src :global(.fb__x) {
-    position: absolute;
-    right: -6px;
-    top: -6px;
-    padding: 2px;
-    border-radius: 50%;
-    background: var(--down);
-    color: #fff;
-  }
-  .fb__path {
-    width: 64px;
-    height: 2px;
-    background: repeating-linear-gradient(90deg, var(--text-2) 0 6px, transparent 6px 12px);
-    background-size: 24px 2px;
-  }
-  .is-in .fb__path { animation: flow 900ms linear infinite; }
-  @keyframes flow { to { background-position: 24px 0; } }
-  .fb__dst { border-color: color-mix(in srgb, var(--ok) 55%, transparent); box-shadow: 0 0 0 4px color-mix(in srgb, var(--ok) 12%, transparent); }
+  .fb__dst { left: 79.2%; border-color: color-mix(in srgb, var(--ok) 55%, transparent); box-shadow: 0 0 0 4px color-mix(in srgb, var(--ok) 12%, transparent); }
 
   /* импорт */
   .imp { width: 100%; max-width: 300px; display: grid; gap: 14px; justify-items: center; }
