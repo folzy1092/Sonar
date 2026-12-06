@@ -99,6 +99,7 @@ struct MiniPlayerSettingsView: View {
         }
         .scrollIndicators(.hidden)
         .pageBackground()
+        .statusBarBackdrop()
         .toolbar(.hidden, for: .navigationBar)
         .animation(Motion.spring, value: style)
         .sheet(item: $picker) { kind in

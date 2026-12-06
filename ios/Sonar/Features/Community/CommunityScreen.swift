@@ -48,10 +48,7 @@ struct CommunityScreen: View {
             .padding(.horizontal, Sp.gutter)
             .padding(.bottom, BottomChrome.nestedListInset)
         }
-        // прокрутка не залезает под часы и «остров»: полоса фона на высоту строки состояния
-        .overlay(alignment: .top) {
-            Theme.background.frame(height: 0).ignoresSafeArea(edges: .top)
-        }
+        .statusBarBackdrop()
         .task(id: "\(period.rawValue)|\(scope.rawValue)|\(limit)") {
             await store.loadListeners(period, scope, limit: limit)
         }
@@ -122,6 +119,10 @@ struct CommunityScreen: View {
     private var chatsSection: some View {
         VStack(alignment: .leading, spacing: Sp.s2) {
             SectionTitle(t("Чаты"))
+            if groups.stale {
+                // сервер не ответил: ниже последние известные групповые чаты из кэша
+                Text(t("Нет связи. Показаны последние известные чаты")).sonarFont(.meta).foregroundStyle(Theme.textTertiary)
+            }
             ForEach(groups.chats) { g in
                 NavigationLink {
                     GroupChatScreen(chat: g.id).toolbar(.hidden, for: .navigationBar)

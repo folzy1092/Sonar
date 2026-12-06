@@ -31,6 +31,7 @@ struct PlayerSettingsPage<Content: View>: View {
         }
         .scrollIndicators(.hidden)
         .background(Theme.background.ignoresSafeArea())
+        .statusBarBackdrop()
         .toolbar(.hidden, for: .navigationBar)
     }
 }

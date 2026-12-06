@@ -95,6 +95,7 @@ struct SmartPlaylistScreen: View {
             chrome.scrolled(to: offset)
         }
         .pageBackground()
+        .statusBarBackdrop()
         .animation(Motion.spring, value: searching)
         .animation(Motion.spring, value: outcome)
         .task(id: recomputeKey) { recompute() }

@@ -192,6 +192,7 @@ struct PlaylistScreen: View {
             if !editing { chrome.scrolled(to: offset) }
         }
         .pageBackground()
+        .statusBarBackdrop()
         .overlay(alignment: .bottom) {
             if editing {
                 selectionPanel

@@ -131,6 +131,7 @@ struct ImportScreen: View {
         .scrollIndicators(.hidden)
         .scrollDismissesKeyboard(.interactively)
         .background(Theme.background)
+        .statusBarBackdrop()
         .animation(Motion.spring, value: model.state.head == nil)
         .animation(Motion.spring, value: model.running)
         .task {

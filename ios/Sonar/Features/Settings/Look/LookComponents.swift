@@ -35,6 +35,7 @@ struct LookScreen<Content: View>: View {
             chrome.scrolled(to: offset)
         }
         .pageBackground()
+        .statusBarBackdrop()
         .toolbar(.hidden, for: .navigationBar)
     }
 }

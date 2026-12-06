@@ -36,6 +36,7 @@ struct MessagesScreen: View {
             .padding(.horizontal, Sp.s4)
             .padding(.bottom, 120)
         }
+        .statusBarBackdrop()
         .task { await store.run() }
     }
 
