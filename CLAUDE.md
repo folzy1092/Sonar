@@ -138,6 +138,7 @@ iOS проверял кругами CI, а спросить в облаке бы
 - Сайт: `cd site && npm run check && npm test && npm run build` (тесты сверяют цены `data/plans.json` с
   `windows/src/lib/subscription.ts` и что каждая строка переведена на en и uk).
 - iOS: собирается только на CI (Mac нет) — пуш в `main` запускает `ios.yml`; смотреть лог сборки.
+- Что сейчас на сервере (коммит, сайт, сборки): `curl https://try-sonar.ru/api/version` — не просить владельца «обнови и проверь».
 - Обновил API или схему — обнови `docs/API.md` / `docs/DB.md` в том же коммите.
 - Коммит только про доки (`CLAUDE.md`, `docs/`) — с `[skip ci]` в сообщении: сборки iOS / Windows не нужны, а пуш
   во время идущей сборки иначе может её отменить.
@@ -164,4 +165,3 @@ iOS проверял кругами CI, а спросить в облаке бы
 | `brand/` | иконки и лого (тёмная и светлая), см. `brand/README.md` |
 | `updates/` | `update.json` + `changelog.json` — их читает автообновление клиентов |
 | `.github/workflows/` | сборка IPA (macOS-раннер) → GitHub Release, тесты сервера |
-| `reference/` | скрины Dotify (`mobile/` photo_1..30, `pc/` Screenshot_1..18) — визуальный референс, только локально; что на каком скрине — таблица в `docs/TZ.md` §3.1 и `docs/SETTINGS.md` |

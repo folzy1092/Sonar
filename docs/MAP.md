@@ -26,7 +26,6 @@ Sonar/
 │   ├── PSEUDOCODE.md         псевдокод ключевых алгоритмов
 │   └── ROADMAP.md            этапы и план по дням
 │
-├── reference/                (только локально, в .gitignore) скрины Dotify
 │   ├── mobile/               photo_1..20, player, likes
 │   └── pc/                   Screenshot_1..18
 │
@@ -67,7 +66,7 @@ Sonar/
 │   │   │   ├── player.py     состояние, plays, stats
 │   │   │   ├── sync.py       pull, push, snapshot, replace
 │   │   │   ├── integrations.py  ключ API
-│   │   │   ├── now.py        GET /oauth/now (формат Dotify)
+│   │   │   ├── now.py        GET /oauth/now (формат для внешних виджетов)
 │   │   │   └── updates.py    manifest.plist
 │   │   ├── providers/        вся работа с внешними сервисами — только здесь
 │   │   │   ├── base.py       Protocol Provider + модели Track/StreamInfo/...
@@ -78,7 +77,7 @@ Sonar/
 │   │   │   ├── wave.py       своя волна: кандидаты, сигналы, разнообразие
 │   │   │   ├── stats.py      агрегаты
 │   │   │   ├── sync.py       применение ops, конфликты
-│   │   │   ├── now.py        сборка Dotify-JSON из player_state
+│   │   │   ├── now.py        сборка JSON «сейчас играет» из player_state
 │   │   ├── bot/              aiogram 3: вход, привязка, команды админа
 │   │   │   ├── handlers.py   /start (приветствие, login_…, link_…), подтверждение входа
 │   │   │   ├── user.py       /services, /profile, /stats (кратко по периодам), /apikey (сброс ключа),

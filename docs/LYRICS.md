@@ -21,7 +21,7 @@ type Word = { time: number; duration: number; text: string; isBackground: boolea
 - `isSynced = false` (Genius, plain из lrclib) → обычный текст: без подсветки и автопрокрутки.
 - `duration` строки = `next.time - time` (у последней — до конца трека, но не больше 10 с).
 - Режим подсветки `lyrics.mode`: `lines` | `words` (настройка, sync).
-- **Откуда слова (разобрано по фронтенду Dotify, 2026-11-14):** у Dotify тексты приходят
+- **Откуда слова (разобрано по фронтенду референса, 2026-11-14):** у референса тексты приходят
   **с их собственного сервера** (`GET /lyrics?title&artist&duration&source&track_id`,
   protobuf `LyricLine{time, duration, text, translation, agent, is_background, words[]}`) —
   твоё ТЗ повторяет именно этот формат. Откуда их сервер берёт пословные тайминги, из
@@ -36,10 +36,10 @@ type Word = { time: number; duration: number; text: string; isBackground: boolea
      в основном азиатская музыка). Формат на выходе тот же — интерфейс не меняется.
   3. Нет слов у строки → строка подсвечивается целиком по её `progress`; в меню у «По словам»
      подсказка «для этого трека — только по строкам». Слова **не придумываем** равномерно.
-- **Заметка владельца про Dotify (2026-11-14, запомнить на будущее, сейчас не делаем):**
-  фронт Dotify не ходит в lrclib / Genius / Musixmatch — только один `GET /lyrics?title&artist&
+- **Заметка владельца про референс (2026-11-14, запомнить на будущее, сейчас не делаем):**
+  фронт референса не ходит в lrclib / Genius / Musixmatch — только один `GET /lyrics?title&artist&
   duration&source&track_id` на свой сервер, ответ protobuf `LyricsResponse` (`lines`, `isSynced`,
-  аннотации). Базовый адрес API в бандле не найден (виден только `dotify.fun`). Фронт вырезает из
+  аннотации). Базовый адрес API в бандле не найден (виден только домен референса). Фронт вырезает из
   LRC водяные знаки `lrcgenerator`, `rentanadviser`, `megalobiz`, `lyricsify`, `syair.info`,
   `minilyrics`, `viewlyrics`, `crintsoft` → их сервер собирает тексты из нескольких LRC-сайтов и,
   вероятно, ищет по `track_id` сервиса (у lrclib — только название/исполнитель/длительность),
@@ -101,7 +101,7 @@ progress  = isPast ? 1 : isCurrent ? clamp((t' - word.time) / d, 0, 1) : 0
 
 ## 6. Эффекты и настройки (после ядра)
 
-- Размер `lyrics.size`: **S / M / L / XL** (у Dotify тоже sm/md/lg/xl) → CSS-переменная `--lyrics-size`
+- Размер `lyrics.size`: **S / M / L / XL** (в референсе тоже sm/md/lg/xl) → CSS-переменная `--lyrics-size`
   (1.25 / 1.6 / 2 / 2.5 rem). Все размеры внутри — em. Прокрутка к строке считает
   **реальную высоту** узлов (`getBoundingClientRect`), длинные строки переносятся.
 - Анимация смены строк `lyrics.animation`: Мягко · Проявление · Дымка · Кувырок · Пружина · Волна ·

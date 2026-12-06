@@ -3,7 +3,7 @@
 С 1 декабря 2026 ключ API Last.fm работает только у владельца ключа с **Last.fm Pro**. Pro владелец брать
 не будет. Решение: **Last.fm Sonar больше не нужен** — прослушивания и «сейчас играет» Sonar знает сам, а
 после сервера отдаёт их своим API (`docs/API.md`: `POST /plays`, `GET /stats`, `GET /stats/recap`,
-`GET /oauth/now` в формате Dotify). Селфбот читает оттуда же — его спека в репо `folzy1092/folzy-selfbot`,
+`GET /oauth/now` в формате для внешних виджетов). Селфбот читает оттуда же — его спека в репо `folzy1092/folzy-selfbot`,
 `docs/superpowers/specs/2026-11-18-lastfm-exit-design.md`.
 
 ## 1. Сейчас, до 1 декабря — сохранить историю (владелец, один раз) — скрипт ✅ 2026-11-18
@@ -38,7 +38,7 @@
 - Убрать `LASTFM_API_KEY` из `config.py`, `status.py` (пункт Last.fm на странице статуса), экрана бота
   (`bot/screens.py`), `env.example`, тестов. Пункт «Last.fm» в `GET /status`, `/status` бота и на сайте
   (`docs/SITE.md`, SPEC §3.11) — убрать.
-- `GET /oauth/now` — «сейчас играет» по последнему `player_state` пользователя (формат Dotify, API.md) —
+- `GET /oauth/now` — «сейчас играет» по последнему `player_state` пользователя (формат для внешних виджетов, API.md) —
   главный источник для селфбота.
 - `GET /stats`, `GET /stats/recap` — уже в API.md; для селфбота нужен **ключ API пользователя** (бот:
   «Ключ API», BOT.md) — селфбот ходит с ним.

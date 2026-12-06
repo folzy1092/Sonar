@@ -15,6 +15,11 @@
 
 Лимит запросов на IP (сделано 2026-11-25, `server/sonar/api/`): всё `/api` — 300 в минуту, `/api/auth/*` — ещё и 20 в минуту.
 Сверх — `429 too_many` с `Retry-After: 60`. IP за прокси хостера — только из заголовков доверенного прокси (`SONAR_TRUSTED_PROXIES`).
+`GET /api/version` (без авторизации, `no-store`, 2026-12-06, `api/misc.py`) — что стоит на сервере: `sha` (коммит кода из
+`sync.py`, 12 знаков; вне хостинга `null`), `started_at` (секунды Unix, запуск процесса), `site` {`version` — хэш архива
+сайта, `installed_at` — когда поставлен}, `builds` {`windows`, `ios`: `version`, `build`, `published_at` текущего релиза или
+`null`}. Агент сверяет `sha` с `git log origin/main` и сам видит, был ли `/update`.
+
 CORS — только сайт (`https://try-sonar.ru`, `https://www.try-sonar.ru`); приложениям он не нужен.
 
 ## 1. Аккаунт
@@ -987,7 +992,6 @@ iPhone: `Core/Export/PlaylistExport.swift` (те же правила; ключи
 - `PUT /player/state` хранит `PlayerState` как прислали (до 64 КБ), `GET` — 404, если ничего не играло.
 - ПК идёт на сервер, когда вошёл в аккаунт (сессия в keyring): синк сразу после входа (`account_sync`), через 10 с
   после запуска и раз в 2 минуты; не вошёл — как раньше (Wi‑Fi с телефоном). iPhone — `SyncTarget.server` при входе.
-- `/dotify` в боте пишет те же строки `like` с карточкой трека — устройства получают их обычным `pull`.
 Настройки: `type: "setting"`, `key: "appearance.cover_theme"`, `value: true`.
 
 **Что шлёт клиент** (Windows, `store/sync.rs`, готово 2026-11-16; `value: null` — удалено):
@@ -1080,12 +1084,12 @@ iPhone: `Core/Export/PlaylistExport.swift` (те же правила; ключи
   следующий трек. Успех — `fails = 0`; 20 неудачных доставок подряд — `enabled = false`, клиент показывает плашку.
 - Перезапуск сервера теряет недоставленное (очередь в памяти) — для «сейчас играет» это неважно.
 
-### `GET /oauth/now` — формат Dotify
+### `GET /oauth/now` — формат для внешних виджетов
 
 Все пути — под `/api` (`https://try-sonar.ru/api/oauth/now`). Авторизация: ключ API — `Authorization: Bearer snr_…`
-или `?token=snr_…` (как у Dotify); нет ключа или неверный — `401 unauthorized`. Ответ собирается из последнего
+или `?token=snr_…`; нет ключа или неверный — `401 unauthorized`. Ответ собирается из последнего
 `PUT /player/state` (§5, метаданные — `state.track`). Ответ — с `Cache-Control: no-store` (прокси не держит старое).
-Тот же JSON, что у Dotify, чтобы selfbot переключился сменой адреса:
+JSON, который читают selfbot и внешние виджеты:
 
 ```json
 {
@@ -1112,7 +1116,7 @@ iPhone: `Core/Export/PlaylistExport.swift` (те же правила; ключи
 
 - `state`: `playing` / `paused` / `stopped` (`track: null`, если ничего ещё не играло).
 - Клиент молчит дольше 90 с (закрыли приложение, пропала сеть) — `paused`, позиция — последняя присланная.
-- `position_ms` — позиция на момент `updated_at` (когда пришёл последний снимок плеера), как у Dotify: досчитывает читатель (`+ (сейчас − updated_at)`, пока `is_playing`); не больше `duration_ms`. Сервер сам не досчитывает (до 2026-11-26 досчитывал — читатель прибавлял второй раз и спешил).
+- `position_ms` — позиция на момент `updated_at` (когда пришёл последний снимок плеера): досчитывает читатель (`+ (сейчас − updated_at)`, пока `is_playing`); не больше `duration_ms`. Сервер сам не досчитывает (до 2026-11-26 досчитывал — читатель прибавлял второй раз и спешил).
 - `source`: key сервиса из §2 «Префиксы ref» (`soundcloud` / `yandex` / `vk` / `spotify`; позже `youtube`). `id` и `track_id` — id без префикса трека (`sc:`/`ym:`/`vk:`/`sp:`).
 - `duration` — секунды (целое), `duration_ms` — миллисекунды.
 

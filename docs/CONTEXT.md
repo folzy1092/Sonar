@@ -48,7 +48,7 @@ CI `ios.yml` → неподписанная `Sonar.ipa`, подписывает 
 `docs/WAVE.md` (шесть этапов, отметки в ROADMAP; сделаны 1, 5, 6 и профиль тегов по режимам из этапа 2 — 2026-11-16). Бот `@SonarMusicApp` уже написан
 (`server/sonar`, aiogram 3 + SQLite, без API) и пока крутится на ПК владельца: «Запустить бота.bat» в корне
 (создаёт `server/.env` из `server/env.example`, токен вписывает владелец). Файлы `.env*` агенту закрыты.
-Текст песен — формулы Dotify в `lyrics/core/motion.ts`, фон плеера — WebGL `player/art-field.ts`,
+Текст песен — формулы анимации текста в `lyrics/core/motion.ts`, фон плеера — WebGL `player/art-field.ts`,
 значки: левая панель — свои контуры из частей (`components/NavIcon.svelte`), кнопки плеера — свои
 (`components/sonar-icons.ts`), толщина — `appearance.icon_stroke`; остальные пока MingCute (Apache-2.0)
 `components/mingcute.ts` из `windows/scripts/gen-icons.mjs` (Tabler `icons.ts` — чего нет в MingCute).
@@ -77,7 +77,7 @@ iPhone `GroupsCore.swift` / `GroupsStore` (живые `group.*` — сокето
 (**списки менять во всех трёх**); превью `og.png` — `profile_og.py` (Pillow, шрифт Fira Sans в `server/sonar/assets/`). **⊕ «В мои плейлисты» и «Сохранить очередь»** (Э10, 2026-12-01) — правила
 ПК `lib/playlist-copy.ts` = iPhone `Core/Library/PlaylistCopy.swift` (**правила в обоих**, общий `playlist-copy.fixture.json`),
 действия — ПК `lib/save-mine.svelte.ts`, iPhone `Features/Library/SaveToMine.swift`; тост с кнопками — ПК `toast.second`,
-iPhone `Router.ToastAction`. «Проверка сервисов» на iPhone (2026-11-25) — `Core/Services/ServiceCheck.swift` + `Features/Settings/ServiceCheckCard.swift` в «Сервисах», как на ПК. Нижняя панель iPhone (компактный вид, IOS_COMPACT Э4, 2026-11-29): таб-бар 52, мини-плеер 56, круги 52; тап по левому кругу свёрнутой панели только разворачивает её (`TabTap.expand`); на вложенном экране — только мини-плеер на всю ширину. Левая панель ПК (2026-11-25, чтобы не быть копией колонки Dotify) — стиль `sonar` по умолчанию: значки с подписями + Любимые и свои плейлисты обложками (`app/rail-pins.ts`), клик по знаку раскрывает полку (`tabs.expanded`, ширина — `--rail-w` через `@property` в `app.css`), прежняя колонка — «Значки» (`default`); всё в `app/Rail.svelte`. **«Поделиться» через сайт** (2026-11-25, `docs/SPACE_SHARE_PROMPT.md` §3) — ссылка `try-sonar.ru/t/#<base64url JSON>`, формат `site/src/lib/share-link.ts` = `windows/src/lib/share-link.ts` (байт в байт, тест) = `ios/Sonar/Core/Share/ShareLinkCodec.swift`, общий пример `share-link.fixture.json` — **менять во всех трёх**; страница `site/src/pages/[...lang]/t.astro` + `scripts/track.ts` (встройки YouTube nocookie / SoundCloud по postMessage только по «Слушать», lrclib, кнопки сервисов); двойники ищет приложение — ПК `services/share.rs` (`share_twins`), iPhone `MusicCore+Share.swift` (song.link API закрыт). Кэш треков — `track_cache.rs`, прозрачность
+iPhone `Router.ToastAction`. «Проверка сервисов» на iPhone (2026-11-25) — `Core/Services/ServiceCheck.swift` + `Features/Settings/ServiceCheckCard.swift` в «Сервисах», как на ПК. Нижняя панель iPhone (компактный вид, IOS_COMPACT Э4, 2026-11-29): таб-бар 52, мини-плеер 56, круги 52; тап по левому кругу свёрнутой панели только разворачивает её (`TabTap.expand`); на вложенном экране — только мини-плеер на всю ширину. Левая панель ПК (2026-11-25) — стиль `sonar` по умолчанию: значки с подписями + Любимые и свои плейлисты обложками (`app/rail-pins.ts`), клик по знаку раскрывает полку (`tabs.expanded`, ширина — `--rail-w` через `@property` в `app.css`), прежняя колонка — «Значки» (`default`); всё в `app/Rail.svelte`. **«Поделиться» через сайт** (2026-11-25, `docs/SPACE_SHARE_PROMPT.md` §3) — ссылка `try-sonar.ru/t/#<base64url JSON>`, формат `site/src/lib/share-link.ts` = `windows/src/lib/share-link.ts` (байт в байт, тест) = `ios/Sonar/Core/Share/ShareLinkCodec.swift`, общий пример `share-link.fixture.json` — **менять во всех трёх**; страница `site/src/pages/[...lang]/t.astro` + `scripts/track.ts` (встройки YouTube nocookie / SoundCloud по postMessage только по «Слушать», lrclib, кнопки сервисов); двойники ищет приложение — ПК `services/share.rs` (`share_twins`), iPhone `MusicCore+Share.swift` (song.link API закрыт). Кэш треков — `track_cache.rs`, прозрачность
 окна — `glass.rs`, раскладки вкладок и мини-плеера — сетка в `App.svelte`. Анимации — общие приёмы `windows/src/lib/` (`motion.ts`, `use:cascade`, `use:indicator`, `use:pulse`; длинные списки очереди — окно `QUEUE_WINDOW` + сторож `lib/near-end.ts` + `content-visibility`),
 новые экраны собирать на них; настройки — `lib/settings.svelte.ts` (ключи и значения по умолчанию).
 **Компактный вид iPhone** (IOS_COMPACT, 2026-11-29): сетка `DesignSystem/Tokens.swift` (`Sp`, `Ctl`, `TypeScale` + `.sonarFont`, `SectionTitle`; сторож `TokensTests` — список переведённых файлов растёт), фоновая задача плеера `Playback/BackgroundHold.swift`, «сейчас играет» с повторами (`NowPusher`), звезда на экране блокировки (`likeCommand` в `NowPlaying`), низ — `BottomChrome` (вложенный экран по `Router.depth`), плеер — `PlayerCompact.swift` (`CoverSwipe`), исполнитель — `Core/Library/ArtistPageCore.swift` + `ArtistTracksScreen`. **Закрепы панели ПК** — `tabs.pins` (`app/rail-pins.ts`, `lib/pins.svelte.ts`; `null` — засев в памяти, в настройку пишет только ручная правка). **Скачать обложку / аватар** — ПК `export.rs` `save_cover` + `lib/cover-save.ts`, iPhone `Core/Share/CoverSave.swift` (правила крупной копии — **в обоих местах**), `docs/COVER_SAVE.md`. Починка SoundCloud 401: client_id → тихий вход → **вход с сервера** → плашка (`sc_repair.rs` / `SoundCloudRepair.swift`, менять в обоих).
@@ -108,8 +108,7 @@ Discord RPC: ID приложения Discord пользователь **не в�
 Запуск без команд — батники в корне: «Собрать и запустить.bat» (`tauri build --no-bundle` + запуск),
 «Запустить.bat». Окно Sonar только одно (single-instance), при запуске и Ctrl+R — заставка «сонар-поле» (`index.html`, уход — `main.ts`; прототипы — `design/splash/`), звук при запуске — `audio.splash_sound` (выкл. по умолчанию, зеркало в `localStorage`, файл — `scripts/gen-splash-sound.mjs`, рояль VCSL CC0).
 Вид — **«Классика»** (основной с 2026-11-22: прототип и передача — `design/classic/` + `HANDOFF.md`, поверхность `classic` — `theme/palette.ts` / `DesignSystem/Palette.swift`, разовый переход — `appearance.classic_switched`), это первый из готовых стилей Sonar (Интерфейс → Стиль: готовые стили и «Свой», оси — `theme/style.ts`,
-`docs/SETTINGS.md` «Стиль»); макеты — `reference/design/` (локально), Dotify — только ориентир по
-ясности. Владелец просит «не слопно»; всплывашки открываются и закрываются **только кликом**.
+`docs/SETTINGS.md` «Стиль»); макеты — прототип `design/classic/`; ориентир — ясность. Владелец просит «не слопно»; всплывашки открываются и закрываются **только кликом**.
 Крестик окна прячет Sonar в трей (музыка играет), «Выход» — из меню трея. Окно Sonar одно, поэтому
 агент собирает проверочный exe в `CARGO_TARGET_DIR=src-tauri/target-check` и **не закрывает** запущенный
 у владельца Sonar без спроса. Установщик — свой шаблон NSIS `windows/src-tauri/installer.nsi` (страница «Ярлыки»; сверять с `tauri-bundler` при обновлении `@tauri-apps/cli`). Знак и иконки — из вектора `brand/logo.svg` / `brand/icon/*.svg`. Название и артист в плеере
@@ -142,9 +141,7 @@ ROADMAP — «Блок O». **ПК сделан 2026-11-23 (этапы 0–1):**
 
 - Владелец не пишет на Rust и не выбирает технологии — стек решает агент по `docs/`
   (Tauri 2 + Svelte 5 + TS + Vite, свой CSS, иконки Tabler). Не спрашивать его про библиотеки.
-- Dotify (`C:/Users/Folzy/dotify-work`, Tauri + React) — приложение друга владельца, друг
-  разрешил на него опираться: вид, размеры, флаги WebView2, приёмы (hls.js, локальный
-  аудио-сервер Rust, WebGL-фон текста, шрифты fontsource).
+- Приёмы Windows-клиента: hls.js, локальный аудио-сервер Rust, WebGL-фон текста, шрифты fontsource.
 - **Velt и домен `try-sonar.ru` куплены** (2026-11-25): контейнер Python, 512 МБ, 25 % vCPU, 2 ГБ NVMe, 1 порт;
   DNS — на reg.ru, домен к контейнеру привязал хостер. Перед стартом серверной части спросить: токен бота `@SonarMusicApp` готов (секреты — только в `.env` на сервере, в чат не присылать)? Проверка Яндекса с Velt
   (`check_ym.py`) не нужна: сервер в Яндекс от имени пользователей не ходит, играет устройство со своего IP.
@@ -163,7 +160,7 @@ ROADMAP — «Блок O». **ПК сделан 2026-11-23 (этапы 0–1):**
   Яндекса) — во всём интерфейсе ПК и iPhone, ключи настроек `wave.*` не трогаем. Настроения (`wave.mode`) —
   Обычное · Весёлое · Спокойное · Грустное · Жёсткое · Ночное · Сон · Популярное · Концентрация («Незнакомое» убрать) (похожие треки SC и Яндекса + сигналы лайк/пропуск/дослушал),
   rotor Яндекса **не используем**: Яндекс банит запросы из-за границы (владелец в Латвии).
-  Доступность Яндекса вообще — главный риск, план — SPEC §3.7а. Rust-движок `NoAffr4id/Dotify_Moya_volna_Ebal` смотрели — **не используем** (нужны
+  Доступность Яндекса вообще — главный риск, план — SPEC §3.7а. Чужой Rust-движок (рекомендатель) смотрели — **не используем** (нужны
   аудио-эмбеддинги, которых нет; нет лицензии).
 - Вход: логин + пароль или Telegram (отдельный бот, deep link `?start=`). Почты, Google и
   подписок нет. Логин неизменяемый (меняет только админ), `@username` меняется.
@@ -206,11 +203,11 @@ ROADMAP — «Блок O». **ПК сделан 2026-11-23 (этапы 0–1):**
   не в плане. Админ — только владелец (TZ §4.16).
 - Яндекс API с латвийского IP **работает** (проверено 2026-11-12, `server/tools/check_ym.py`);
   с сервера Velt (Германия) — проверить в субботу.
-- API «сейчас играет» `GET /oauth/now` отдаёт JSON **в формате Dotify**. В selfbot Sonar —
-  **дополнительный** источник (Dotify, SoundCloud, Яндекс остаются; Last.fm селфбот тоже бросает).
+- API «сейчас играет» `GET /oauth/now` отдаёт JSON **в формате для внешних виджетов**. В selfbot Sonar —
+  **дополнительный** источник (прежние источники, SoundCloud, Яндекс остаются; Last.fm селфбот тоже бросает).
 - iOS и Windows — **одна структура** разделов и настроек (`docs/PLATFORMS.md`). Тексты песен ищет **приложение на устройстве** (не сервер): lrclib → Genius, логика и структура как в selfbot (SPEC §3.7б). Синхронизация текстов (часы, караоке, оффсет на трек) — `docs/LYRICS.md`.
 - **Порядок работы (решение 2026-11-14): сначала Windows-клиент (Rust), потом сервер/API,
-  потом iOS (Swift).** Windows — **Tauri 2** (Rust + Svelte 5), сначала автономно: токены в keyring, локальный SQLite по схеме DB.md, тексты с компьютера (SPEC §9, ROADMAP блок W). Цель — свой клиент вместо Dotify, а selfbot и другие сервисы владельца берут треки/now/статистику из **API Sonar**: формат данных с первого дня совместим с API.md. Тексты песен — **в первой версии**. **Оверлей — сделан** (решение владельца 2026-11-18, спека — `docs/SETTINGS_NEXT.md`
+  потом iOS (Swift).** Windows — **Tauri 2** (Rust + Svelte 5), сначала автономно: токены в keyring, локальный SQLite по схеме DB.md, тексты с компьютера (SPEC §9, ROADMAP блок W). Цель — свой клиент вместо прежнего плеера, а selfbot и другие сервисы владельца берут треки/now/статистику из **API Sonar**: формат данных с первого дня совместим с API.md. Тексты песен — **в первой версии**. **Оверлей — сделан** (решение владельца 2026-11-18, спека — `docs/SETTINGS_NEXT.md`
   «Оверлей», окно `overlay` рядом с мини-окном). Поиск по тексту — **не делаем**. Открытие настроек на ПК — окно уезжает вправо с 3D-наклоном ~15° (PLATFORMS.md).
 - iOS **18+**. Таб-бар свой, сворачивается при прокрутке (SPEC §4.5). Скорость 0.5–2× с
   «Запомнить» для трека.
@@ -237,8 +234,7 @@ ROADMAP — «Блок O». **ПК сделан 2026-11-23 (этапы 0–1):**
 - Bundle ID: `com.folzy.sonar`. Версия по схеме **Г.О.Ф** (как в Shadow): глобальная
   переделка . новая функция . фикс/доработка существующего.
 - Бот и сайт (2026-12-06): бот не продаёт и не зовёт оплатить (правила Telegram), в нём — токен, быстрый вход, статистика,
-  чек и напоминания с нейтральной кнопкой «Статус подписки». Тарифы, оплата и аккаунт — на сайте. Веб-аккаунт — по идее
-  кабинета Dotify, но вид и тексты свои, не копия. Чаты: Sonar Chat (канала), Sonar Deep Lounge (подписчики).
+  чек и напоминания с нейтральной кнопкой «Статус подписки». Тарифы, оплата и аккаунт — на сайте. Веб-аккаунт — идея кабинета, но вид и тексты свои, не копия. Чаты: Sonar Chat (канала), Sonar Deep Lounge (подписчики).
   Места в Deep — только взаимным друзьям. Версии на сайте выбирает владелец в админке.
 
 ## Ограничения сервера
@@ -282,9 +278,9 @@ ROADMAP — «Блок O». **ПК сделан 2026-11-23 (этапы 0–1):**
   обязателен, но ворота (`app/AuthGate.svelte`) — только когда сервер отвечает; iPhone — вход по желанию.
   Синк (этап 3, 2026-11-25) — `server/sonar/sync.py` хранит строки как хаб ПК (`sync_rows`, без разбора значений);
   ПК синкается с сервером, как только вошёл (`sync::configured` = сессия в keyring).
-  Перенос Любимых из Dotify — скрытая `/dotify` бота (`server/sonar/dotify.py`); selfbot уходит с Dotify — `docs/SELFBOT_PROMPT.md`.
+  selfbot переходит на Sonar — `docs/SELFBOT_PROMPT.md`.
   Входы в сервисы (этап 4, 2026-11-26) — `api/services.py` (Fernet), ПК `cred_sync.rs`, iPhone `Core/Account/CredentialSync.swift`
-  (трёхстороннее слияние с базой прошлого синка). Ключ API и `/api/oauth/now` в формате Dotify (этап 5) — `api/integrations.py`,
+  (трёхстороннее слияние с базой прошлого синка). Ключ API и `/api/oauth/now` в формате для внешних виджетов (этап 5) — `api/integrations.py`,
   состояние плеера шлют ПК `now_push.rs` и iPhone `Core/Account/NowPush.swift`. Публичный профиль — `api/public.py` (этап 6).
 - **Сборки объявляет владелец сам** (решение 2026-11-25): CI только собирает, владелец проверяет сборку и
   выпускает её на сайте как релиз или бету (админка, `docs/ADMIN.md`), пишет описание. Автообновление ПК и

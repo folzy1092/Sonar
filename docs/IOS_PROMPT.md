@@ -43,7 +43,7 @@ workflow `.github/workflows/ios.yml` (тесты на симуляторе + н�
    под MIT/BSD/Apache/OFL, с сохранением их `LICENSE` рядом с кодом.
 6. Документы и комментарии — **по-русски**, идентификаторы — **по-английски**. Комментарий объясняет «почему»,
    а не пересказывает код.
-7. **Визуальный референс** — папка `reference/` (скрины Dotify и iPhone-приложения: `reference/mobile/photo_*.jpg`,
+7. **Визуальный референс** — папка `reference/` (скрины референса и iPhone-приложения: `reference/mobile/photo_*.jpg`,
    `player.jpg`, `likes.jpg`; `reference/design/STYLE_PROMPT*.md`). Её **нет в git** (на скринах личные данные):
    владелец уже передал архив — распакуй в корень репо как `reference/` (она уже в `.gitignore`, не
    коммить). Что на каком скрине — таблица в `docs/TZ.md` §3.1 и подписи в `docs/PLATFORMS.md` /
