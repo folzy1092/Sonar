@@ -106,6 +106,11 @@ final class BlendPlayerDeck: BlendDeckControl {
         Task { [weak self] in
             try? await Task.sleep(nanoseconds: UInt64(BlendController.dipSec * 1_000_000_000))
             guard let self, token == self.seekToken else { return }
+            // seek у элемента не в `.readyToPlay` бросает NSException — тогда просто возвращаем громкость
+            guard self.item.status == .readyToPlay else {
+                self.endDip(token)
+                return
+            }
             self.item.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
                 // обработчик AVPlayerItem — не на главном потоке
                 Task { @MainActor in self?.endDip(token) }
@@ -132,10 +137,13 @@ final class BlendPlayerDeck: BlendDeckControl {
     /// Дек отпущен: обычный звук и никаких шагов громкости.
     func stop() {
         seekToken &+= 1
+        let wasDipped = dipped
         dipped = false
         stepper?.cancel()
         stepper = nil
         if hls {
+            // отпустили посреди провала: громкость была в нуле, а `endDip` уже не вызовется
+            if wasDipped { player.volume = Float(baseGain) }
             automation.start(nil)
             hlsGain = 1
         } else {

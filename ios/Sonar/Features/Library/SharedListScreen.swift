@@ -78,7 +78,7 @@ struct SharedListScreen: View {
         }
         .scrollIndicators(.hidden)
         .pageBackground()
-        .statusBarBackdrop()
+        .statusBarBackdrop(page: true)
         .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y + $0.contentInsets.top } action: { _, offset in
             chrome.scrolled(to: offset)
         }

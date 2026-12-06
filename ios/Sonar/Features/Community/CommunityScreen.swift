@@ -48,7 +48,7 @@ struct CommunityScreen: View {
             .padding(.horizontal, Sp.gutter)
             .padding(.bottom, BottomChrome.nestedListInset)
         }
-        .statusBarBackdrop()
+        .statusBarBackdrop(page: true)
         .task(id: "\(period.rawValue)|\(scope.rawValue)|\(limit)") {
             await store.loadListeners(period, scope, limit: limit)
         }
