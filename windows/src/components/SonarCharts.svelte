@@ -120,7 +120,7 @@
           <ol use:cascade>
             {#each col.rows as r, i (r.key)}
               <li>
-                <button class="row" onclick={r.go} title={`${r.title} — ${r.sub}`}>
+                <button class="row" onclick={r.go} title={`${r.title} · ${r.sub}`}>
                   <span class="n">{i + 1}</span>
                   <Cover url={r.cover} size={36} radius={r.round ? '50%' : undefined} />
                   <span class="meta"><b>{r.title}</b><small>{r.sub}</small></span>

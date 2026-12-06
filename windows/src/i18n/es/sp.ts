@@ -22,6 +22,6 @@ export default {
   'Spotify: файл трека недоступен': 'Spotify: el archivo de la pista no está disponible',
   'Spotify: поток оборвался': 'Spotify: la transmisión se cortó',
   'Spotify: пустой файл трека': 'Spotify: archivo de pista vacío',
-  'Нужен резервный сервис — трек пропущен': 'Hace falta un servicio de respaldo — pista omitida',
+  'Нужен резервный сервис, трек пропущен': 'Hace falta un servicio de respaldo, pista omitida',
   'Нужен резервный сервис': 'Hace falta un servicio de respaldo',
 } satisfies Record<string, string>

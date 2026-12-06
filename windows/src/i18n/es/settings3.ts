@@ -173,7 +173,7 @@ export default {
   'Показать сейчас': 'Mostrar ahora',
   'Открыть или закрыть оверлей, не сворачивая Sonar': 'Abrir o cerrar el overlay sin minimizar Sonar',
   'Работает в приложении Sonar': 'Funciona en la aplicación Sonar',
-  'Esc или клик мимо — закрыть': 'Esc o clic fuera — cerrar',
+  'Закрыть: Esc или клик мимо': 'Cerrar: Esc o clic fuera',
   'Закрыть оверлей': 'Cerrar overlay',
   'Плашка с треком поверх игр и других программ': 'Barra con la pista sobre los juegos y otros programas',
   'Лайки и плейлисты между устройствами — сами раз в 2 минуты, кнопкой — сейчас': 'Me gusta y playlists entre dispositivos: solos cada 2 minutos, con el botón, ahora',

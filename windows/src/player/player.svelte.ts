@@ -870,7 +870,7 @@ class Player {
     if (!autoplay) return false
     const p = fallbackSkipPos(this.pos, this.order.length, this.repeat, skips)
     if (p === null) return false
-    toast.show(t('Нужен резервный сервис — трек пропущен'))
+    toast.show(t('Нужен резервный сервис, трек пропущен'))
     this.pos = p
     void this.load(true, 0, false, skips)
     return true
