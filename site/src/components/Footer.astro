@@ -42,6 +42,7 @@ const COLUMNS = [
   {
     title: t('Полезное'),
     links: [
+      { label: t('Поддержка'), url: LINKS.bot, icon: 'mc:service-line', external: true },
       { label: t('Вопросы'), url: href(lang, '/faq'), icon: 'mc:question-line' },
       { label: t('Новости'), url: LINKS.channel, icon: 'mc:news-line', external: true },
       { label: t('Бот'), url: LINKS.bot, icon: 'mc:telegram-fill', external: true },
@@ -85,6 +86,8 @@ const COLUMNS = [
   </div>
   <div class="wrap ftr__bottom">
     <span>© 2026 Sonar</span>
+    <!-- Кодовое слово для проверки кассы Platega (2026-12-06): убрать после регистрации кассы. -->
+    <span class="muted">ПЛАТЕГА</span>
     <span class="muted">{t('Sonar не связан с SoundCloud, Яндексом, YouTube, Spotify и Apple. Названия и знаки принадлежат их владельцам.')}</span>
   </div>
 </footer>
