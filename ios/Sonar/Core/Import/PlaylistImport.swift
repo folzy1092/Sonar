@@ -219,7 +219,9 @@ enum PlaylistImport {
 
     /// Сверить все треки по `parallel` сразу, каждый шаг — в `onStep` по мере готовности. Отменённая задача больше
     /// не ищет: готовые шаги уже отданы.
+    /// `isolation` — изоляция вызывающего: группа и `onStep` живут в ней, поэтому `onStep` не обязан быть `@Sendable`.
     nonisolated static func matchAll(_ tracks: [Track], order: [ServiceID], backend: any ImportBackend, parallel: Int,
+                                     isolation: isolated (any Actor)? = #isolation,
                                      onStep: (ImportStep) -> Void) async {
         await withTaskGroup(of: ImportStep?.self) { group in
             var next = 0
