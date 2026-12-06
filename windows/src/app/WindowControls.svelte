@@ -34,7 +34,7 @@
 </script>
 
 <div class="controls">
-  <!-- история прослушивания — как часы у Dotify -->
+  <!-- история прослушивания — часы -->
   {#if history}
     {#if settings.get('notify.releases') && !offline.on}<ReleasesBell />{/if}
     <HistoryButton />
@@ -87,7 +87,7 @@
     align-items: center;
     gap: 2px;
   }
-  /* как у Dotify: 28×28, приглушённые, при наведении светлеет только значок, у «×» — красный */
+  /* 28×28, приглушённые, при наведении светлеет только значок, у «×» — красный */
   .ctl {
     display: grid;
     place-items: center;

@@ -266,6 +266,12 @@ export const IMPLEMENTED: readonly ServiceInfo[] = Object.freeze(SERVICES.filter
  *  платформа главной. Локальные файлы — без аккаунта, их место — Хранилище и «На этом компьютере». */
 export const ACCOUNT_SERVICES: readonly ServiceInfo[] = Object.freeze(IMPLEMENTED.filter((s) => s.caps.login || s.caps.key))
 
+/** Короткая заметка под кнопкой входа (русский исходник для t()). Spotify: подписка для Sonar не нужна. Зеркало — iPhone
+ *  `SpotifyServiceSection`. */
+export const LOGIN_NOTES: Readonly<Partial<Record<ServiceId, string>>> = Object.freeze({
+  sp: 'Premium не нужен: звук берётся из других сервисов',
+})
+
 /** Трек с этого компьютера (`local:<sha1 пути>`). */
 export function isLocalRef(ref: string | null | undefined): boolean {
   return serviceOf(ref) === 'local'

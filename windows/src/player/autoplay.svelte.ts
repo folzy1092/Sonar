@@ -84,7 +84,7 @@ class Autoplay {
       $effect(() => {
         // повтор очереди не мешает: при включённом тумблере после очереди идут похожие, а не круг
         // заново (жалоба владельца 2026-11-16); не трогаем только повтор одного трека
-        // на вечеринке следующий подбирает сама вечеринка (blend/party.svelte.ts)
+        // в сете следующий подбирает сам сет (blend/party.svelte.ts)
         if (!this.on || player.context === WAVE_CONTEXT || player.context === RECAP_CONTEXT || isPartyContext(player.context)) return
         if (player.repeat === 'one' || !player.current) return
         const left = player.order.length - 1 - player.pos

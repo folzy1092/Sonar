@@ -46,7 +46,7 @@ function seeded(seed = 1): () => number {
 const refs = (n: number) => Array.from({ length: n }, (_, i) => `t${i}`)
 const flat = () => 0.5
 
-describe('контекст вечеринки', () => {
+describe('контекст сета', () => {
   it('party: поверх обычного контекста и обратно', () => {
     const ctx = partyContext('playlist:42')
     expect(isPartyContext(ctx)).toBe(true)
@@ -91,7 +91,7 @@ describe('дуга энергии', () => {
   })
 })
 
-describe('порядок вечеринки', () => {
+describe('порядок сета', () => {
   it('первый трек — из первых 10, пул — 8 других', () => {
     for (let seed = 1; seed < 30; seed++) {
       const o = new PartyOrder(refs(50), seeded(seed))

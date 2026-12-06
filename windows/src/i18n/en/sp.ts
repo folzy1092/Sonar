@@ -24,4 +24,6 @@ export default {
   'Spotify: пустой файл трека': 'Spotify: empty track file',
   'Нужен резервный сервис, трек пропущен': 'A fallback service is needed, track skipped',
   'Нужен резервный сервис': 'A fallback service is needed',
+  'играет с {service}': 'playing from {service}',
+  'Premium не нужен: звук берётся из других сервисов': "Premium isn't needed: audio comes from other services",
 } satisfies Record<string, string>

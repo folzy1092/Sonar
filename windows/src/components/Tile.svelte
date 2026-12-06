@@ -103,7 +103,7 @@
       background var(--normal) var(--ease),
       filter var(--normal) var(--ease);
   }
-  /* пустая обложка (значок) — тёмная плашка с едва заметной рамкой, как у Dotify */
+  /* пустая обложка (значок) — тёмная плашка с едва заметной рамкой */
   .cover.empty {
     box-shadow: inset 0 0 0 1px var(--border);
   }

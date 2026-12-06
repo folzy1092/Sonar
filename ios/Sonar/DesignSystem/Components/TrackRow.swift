@@ -135,6 +135,14 @@ struct TrackRow: View {
                                 .foregroundStyle(Theme.textTertiary)
                                 .lineLimit(1)
                         }
+                        // трек Spotify играет из другого сервиса: «играет с SoundCloud» (источник ещё не найден — строки нет)
+                        if playing, let from = engine.playsFrom(for: track) {
+                            Text(from)
+                                .sonarFont(.meta)
+                                .foregroundStyle(Theme.textTertiary)
+                                .lineLimit(1)
+                                .transition(.opacity)
+                        }
                     }
                     Spacer(minLength: Sp.s1)
                 }

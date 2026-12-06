@@ -217,7 +217,7 @@
   --section-gap: var(--sp-7);
   --head-gap: var(--sp-4);
 
-  /* как в Dotify: Inter для всего интерфейса, Roboto Flex — широкий заголовок волны (.font-wave) */
+  /* Inter для всего интерфейса, Roboto Flex — широкий заголовок волны (.font-wave) */
   --font: 'Inter Variable', 'Inter', 'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif;
   --font-display: 'Inter Variable', 'Inter', 'Segoe UI Variable Display', 'Segoe UI', system-ui, sans-serif;
   --font-wave: 'Roboto Flex Variable', 'Inter Variable', sans-serif;

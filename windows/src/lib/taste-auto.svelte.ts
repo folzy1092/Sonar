@@ -116,7 +116,7 @@ class TasteAuto {
   async releaseFilter(): Promise<{ allow: string[]; block: string[] } | null> {
     // каждый раз заново: Sonar неделями живёт в трее, а оттенки меняются (запрос локальный, повторы склеиваются)
     await this.load()
-    // истории почти нет (перенос из Dotify, долгий перерыв) — лента как раньше: подписки и самые слушаемые
+    // истории почти нет (перенос, долгий перерыв) — лента как раньше: подписки и самые слушаемые
     if (this.loaded !== true || this.empty) return null
     const prefs = artistTaste.prefs
     const block = Object.entries(prefs)

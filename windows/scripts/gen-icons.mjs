@@ -1,4 +1,4 @@
-// Генератор src/components/mingcute.ts: тела SVG MingCute (Apache-2.0, тот же набор, что у Dotify)
+// Генератор src/components/mingcute.ts: тела SVG MingCute (Apache-2.0)
 // и знаки брендов из Simple Icons (CC0)
 // для общих иконок интерфейса. Контур — `-line`, заливка (`filled`) — `-fill`.
 // Запуск: node scripts/gen-icons.mjs (после правки MAP).

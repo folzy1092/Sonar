@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { BATCH_PAUSE_MS, BATCH_SIZE, batches, canBackfill, mergeMissing, needsBackfill, planQueue, settledRefs } from './track-backfill'
 
-const card = (ref: string, cover_url: string | null = null, duration_ms = 0) => ({ ref, cover_url, duration_ms, title: 'из Dotify' })
+const card = (ref: string, cover_url: string | null = null, duration_ms = 0) => ({ ref, cover_url, duration_ms, title: 'перенесённый трек' })
 
 describe('track-backfill', () => {
   it('constants match the iPhone', () => {

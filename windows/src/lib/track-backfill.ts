@@ -1,4 +1,4 @@
-// Дозаполнение карточек треков (docs/NOW_ACCURACY_PROMPT.md §2): у треков из Dotify нет обложки и длительности.
+// Дозаполнение карточек треков (docs/NOW_ACCURACY_PROMPT.md §2): у перенесённых треков нет обложки и длительности.
 // Чистые правила — какой трек добивать, что брать из свежей карточки, в каком порядке спрашивать.
 // Правила менять в обоих местах: здесь и на iPhone `ios/Sonar/Core/Library/TrackBackfill.swift`
 // (и слияние в Rust `src-tauri/src/store/backfill.rs` `merge_missing`, префиксы — `services/backfill.rs`).

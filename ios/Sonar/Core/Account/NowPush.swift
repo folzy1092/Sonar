@@ -9,7 +9,7 @@ enum NowPush {
     static let queueBefore = 50
     static let queueMax = 200
 
-    /// Что показать в `/oauth/now`: таблицу `tracks` на сервере заполняет только перенос из Dotify.
+    /// Что показать в `/oauth/now`: таблицу `tracks` на сервере наполняют только серверные записи и синк.
     /// Неизвестные обложка и длина не уходят вовсе (nil), а не пустой строкой и нулём — бот покажет «не знаю», а не «0:00».
     struct Meta: Encodable, Equatable, Sendable {
         var title: String
@@ -55,7 +55,7 @@ enum NowPush {
     }
 
     /// Снимок плеера → тело. Ничего не играет (`nil` или битый снимок) — `ref` пустой, сервер покажет «остановлено».
-    /// `playerDurationMs` — длина, которую узнал сам плеер: у трека из Dotify в карточке её может не быть.
+    /// `playerDurationMs` — длина, которую узнал сам плеер: у перенесённого трека в карточке её может не быть.
     static func state(_ snap: PlaybackSnapshot?, isPlaying: Bool, deviceId: String, now: Date,
                       playerDurationMs: Int = 0) -> State {
         let ts = Int(now.timeIntervalSince1970 * 1000)

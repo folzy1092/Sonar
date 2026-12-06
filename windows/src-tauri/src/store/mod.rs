@@ -386,7 +386,7 @@ impl Store {
     {
       let mut st = tx.prepare(
         // теги, обложка и длительность: пустое значение известное не затирает (трек из кэша или очереди приходит
-        // без тегов, карточка из Dotify — без обложки и длительности, а дозаполненную может перебить эхо синка)
+        // без тегов, перенесённая карточка — без обложки и длительности, а дозаполненную может перебить эхо синка)
         "INSERT INTO tracks (ref, title, artist, artists_json, album_json, duration_ms, cover_url, url, fetched_at, tags)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, NULLIF(?10, ''))
          ON CONFLICT(ref) DO UPDATE SET title = ?2, artist = ?3, artists_json = ?4, album_json = ?5,

@@ -1,7 +1,7 @@
 import SwiftUI
 import UIKit
 
-/// Полный плеер (`reference/mobile/player.jpg`): сверху ⌄ · контекст «❤ Любимые ⤮» · ⋮, обложка на весь
+/// Полный плеер: сверху ⌄ · контекст «❤ Любимые ⤮» · ⋮, обложка на весь
 /// фон с затемнением к низу, название и исполнитель (выделяются и копируются), ползунок, время и «Далее»,
 /// кнопки в капсуле (повтор · назад · пауза · вперёд · перемешать), снизу лайк и скорость. Свайп вниз
 /// закрывает.
@@ -921,6 +921,14 @@ struct FullPlayerView: View {
                 .minimumScaleFactor(Self.titleMinScale)
                 .textSelection(.enabled)
             artistLink(track)
+            // трек Spotify играет из другого сервиса: мелкая подпись «играет с SoundCloud», пока источник не найден — нет
+            if let from = engine.playsFrom(for: track) {
+                Text(from)
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(Theme.textTertiary)
+                    .lineLimit(1)
+                    .transition(.opacity)
+            }
             // «Почему этот трек» — у треков волны, одной строкой
             if let reason = engine.waveReason(for: track) {
                 HStack(spacing: 5) {
@@ -949,6 +957,7 @@ struct FullPlayerView: View {
         }
         .frame(maxWidth: .infinity, alignment: frameAlign)
         .animation(Motion.spring, value: engine.quality)
+        .animation(Motion.spring, value: engine.servedBy)
         .animation(Motion.spring, value: engine.ownSoundParts)
         .animation(Motion.spring, value: align)
     }

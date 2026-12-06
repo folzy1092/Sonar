@@ -56,7 +56,7 @@ struct HoldLook: Equatable, Sendable {
     static let none = HoldLook()
 }
 
-/// Стили и анимации текста — формулы Dotify один в один (порт `windows/src/lyrics/core/motion.ts`,
+/// Стили и анимации текста — формулы анимации текста (порт `windows/src/lyrics/core/motion.ts`,
 /// плюс числа прокрутки, «магнита», заливки слова и точек паузы из `LyricsView.svelte`). Чистые функции.
 enum LyricsMotion {
     // MARK: прозрачность и вид строки
@@ -264,7 +264,7 @@ enum LyricsMotion {
     /// Прозрачность ещё не спетой части слова в заливке.
     static let fadedOpacity = 0.55
 
-    /// Строка без пословного тайминга → слова, время делится по длине (как в Dotify).
+    /// Строка без пословного тайминга → слова, время делится по длине.
     /// Конец строки у нас уже известен (`end`), поэтому `next` из TS не нужен.
     static func synthWords(_ line: LyricLine) -> [LyricWord] {
         let parts = line.text.split(whereSeparator: { $0.isWhitespace }).map(String.init)

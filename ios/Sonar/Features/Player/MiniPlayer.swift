@@ -206,6 +206,13 @@ extension MiniPlayer {
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { stripWidth = $0 }
     }
 
+    /// Исполнитель текущего трека; у трека Spotify — ещё «· играет с SoundCloud».
+    private func artistLine(_ track: Track) -> String {
+        let artist = ReuploadStore.shared.artistLine(for: track)
+        guard let from = engine.playsFrom(for: track) else { return artist }
+        return "\(artist) · \(from)"
+    }
+
     /// Строка трека: обложка в кольце и название с исполнителем. Прогресс, «Свой звук» и «Дальше» — только у текущего.
     func strip(_ track: Track, current: Bool) -> some View {
         HStack(spacing: compact ? Sp.s2 : 10) {
@@ -238,7 +245,7 @@ extension MiniPlayer {
                         MarqueeText(text: "\(t("Дальше")) · \(next.title)", font: .system(size: 13, weight: .medium), color: Theme.accent)
                             .id("next-\(next.ref)")
                     } else if current {
-                        MarqueeText(text: ReuploadStore.shared.artistLine(for: track), font: Self.artistFont, color: Theme.textSecondary)
+                        MarqueeText(text: artistLine(track), font: Self.artistFont, color: Theme.textSecondary)
                             .id("artist")
                     } else {
                         Text(track.artist)

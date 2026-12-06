@@ -105,7 +105,7 @@ struct TrackSheet: View {
                             SheetMenuRow(icon: .computer, title: t("Устройства"), subtitle: t("Выбрать, где играет музыка")) {
                                 showDevices = true
                             }
-                            SheetMenuRow(icon: .crossfade, title: t("Сведение"), subtitle: t("Сведение и вечеринка")) {
+                            SheetMenuRow(icon: .crossfade, title: t("Сведение"), subtitle: t("Сведение и сет")) {
                                 showBlend = true
                             }
                             if settings.bool("player.sleep_button") {

@@ -1,5 +1,5 @@
-// «Свести для вечеринки» (docs/BLEND.md §9): плейлист играется сведением в своём порядке. В «Далее»
-// всегда один следующий — его ставит вечеринка; когда досчитывается анализ, ещё не готовый
+// «Свести в сет» (docs/BLEND.md §9): плейлист играется сведением в своём порядке. В «Далее»
+// всегда один следующий — его ставит сет; когда досчитывается анализ, ещё не готовый
 // следующий меняется на лучший готовый. Порядок и дуга энергии — `party-core.ts`.
 // Контекст плеера — `party:<контекст плейлиста>`: пока он такой, сведение включено само.
 
@@ -21,12 +21,12 @@ const SWAP_GUARD_MS = 40_000
 const UNKNOWN_SCORE = 0.5
 
 class PartyStore {
-  /** Идущая вечеринка: контекст и название плейлиста. */
+  /** Идущий сет: контекст и название плейлиста. */
   active = $state<{ base: string; name: string } | null>(null)
   #order: PartyOrder | null = null
   #tracks = new Map<string, Track>()
   #played = new Set<string>()
-  /** Следующий, которого поставила вечеринка (не трек, добавленный руками). */
+  /** Следующий, которого поставил сет (не трек, добавленный руками). */
   #queued: string | null = null
   #elapsedMs = 0
   #scores = new Map<string, number>()
@@ -45,7 +45,7 @@ class PartyStore {
     this.#order = order
     this.#tracks = new Map(playable.map((tr) => [tr.ref, tr]))
     this.active = { base, name }
-    await player.playList([first], 0, partyContext(base), t('Вечеринка · {name}', { name }))
+    await player.playList([first], 0, partyContext(base), t('Сет: {name}', { name }))
     void blendAnalysis.party([...order.pool])
   }
 
@@ -67,12 +67,12 @@ class PartyStore {
       if (this.active) this.#elapsedMs += listenedMs
     })
     $effect.root(() => {
-      // ушли в другой плейлист, волну, поиск — вечеринки больше нет
+      // ушли в другой плейлист, волну, поиск — сета больше нет
       $effect(() => {
         const ctx = player.context
         untrack(() => {
           if (this.active && !isPartyContext(ctx)) this.#reset()
-          // перезапуск Sonar поднял очередь вечеринки, а самой вечеринки уже нет — снимаем приставку,
+          // перезапуск Sonar поднял очередь сета, а самого сета уже нет — снимаем приставку,
           // иначе сведение остаётся включённым насильно, а переключатель мёртв
           else if (!this.active && isPartyContext(ctx)) player.context = partyBase(ctx)
         })
@@ -140,7 +140,7 @@ class PartyStore {
     const a = blendAnalysis.peek(curRef)
     if (!a) return UNKNOWN_SCORE
     const opts = { ...currentBlendSettings(), rateA: tempo.rate, linkedA: tempo.linked, rateB: 1, linkedB: tempo.linked }
-    // сменились настройки сведения, скорость или оценки посреди вечеринки — старые баллы не годятся
+    // сменились настройки сведения, скорость или оценки посреди сета — старые баллы не годятся
     const optsKey = JSON.stringify(opts)
     if (optsKey !== this.#scoresFor) {
       this.#scores = new Map()

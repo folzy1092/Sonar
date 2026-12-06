@@ -1,6 +1,6 @@
 <script lang="ts">
   // Текст песни (LYRICS.md): синхронный — караоке с автопрокруткой; прозрачность, стили и анимации —
-  // формулы Dotify (core/motion.ts), «•••» на проигрышах, клик по строке — перемотка. Наведение строку
+  // формулы из core/motion.ts, «•••» на проигрышах, клик по строке — перемотка. Наведение строку
   // не подсвечивает и размытие не снимает — акцент только на текущей. Обычный (Genius, plain) — просто текст с прокруткой. Правый клик — меню текста.
   import { onMount, tick } from 'svelte'
   import { fade } from 'svelte/transition'
@@ -36,7 +36,7 @@
   const data = $derived(lyrics.data)
   const lines = $derived(data?.lines ?? [])
   const synced = $derived(!!data?.isSynced)
-  /** Караоке по словам: настоящие тайминги, а где их нет — слова с временем по длине (как Dotify). */
+  /** Караоке по словам: настоящие тайминги, а где их нет — слова с временем по длине */
   const wordsOn = $derived(lyrics.mode === 'words' && synced)
   const words = $derived<(Word[] | null)[]>(
     wordsOn ? lines.map((l, i) => (l.words?.length ? l.words : l.text ? synthWords(l, lines[i + 1]) : null)) : [],
@@ -445,7 +445,7 @@
     display: block;
     width: 100%;
     margin: 0;
-    /* справа запас как у Dotify: текущая строка увеличивается до 108 % и не должна обрезаться */
+    /* справа запас: текущая строка увеличивается до 108 % и не должна обрезаться */
     padding: 0.4em 9% 0.4em 0.25em;
     text-align: left;
     font: inherit;

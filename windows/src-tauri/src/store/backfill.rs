@@ -1,4 +1,4 @@
-//! Дозаполнение карточек треков (docs/NOW_ACCURACY_PROMPT.md §2): у треков, перенесённых из Dotify, нет обложки и
+//! Дозаполнение карточек треков (docs/NOW_ACCURACY_PROMPT.md §2): у треков, перенесённых, нет обложки и
 //! длительности. Свежая карточка из сервиса добавляет в кэш `tracks` только недостающее; лайкнутый трек получает новый
 //! `rev` — карточка уходит синком вместе с лайком (`pending_ops` кладёт её в `track`).
 //!
@@ -54,7 +54,7 @@ mod tests {
   fn card(r: &str, cover: Option<&str>, duration_ms: u64) -> Track {
     Track {
       ref_: r.into(),
-      title: "из Dotify".into(),
+      title: "перенесённый трек".into(),
       artist: "одиссея".into(),
       artists: vec![],
       album: None,
@@ -73,7 +73,7 @@ mod tests {
     let fresh = Track { title: "Другое название".into(), artist: "другой".into(), ..card("sc:1", Some("https://new"), 90_000) };
     let m = merge_missing(&card("sc:1", None, 0), &fresh).unwrap();
     assert_eq!((m.cover_url.as_deref(), m.duration_ms), (Some("https://new"), 90_000));
-    assert_eq!((m.title.as_str(), m.artist.as_str()), ("из Dotify", "одиссея"), "название и артист — старые");
+    assert_eq!((m.title.as_str(), m.artist.as_str()), ("перенесённый трек", "одиссея"), "название и артист — старые");
     let m = merge_missing(&card("sc:1", Some("https://old"), 0), &fresh).unwrap();
     assert_eq!((m.cover_url.as_deref(), m.duration_ms), (Some("https://old"), 90_000), "своя обложка остаётся");
     assert!(merge_missing(&card("sc:1", Some("https://old"), 5), &fresh).is_none());
@@ -103,6 +103,6 @@ mod tests {
   fn backfill_puts_unknown_track_whole() {
     let mut s = Store::memory().unwrap();
     assert_eq!(s.apply_backfill(&[card("ym:7", Some("https://c"), 1000)]).unwrap(), 1);
-    assert_eq!(s.tracks(&["ym:7".into()]).unwrap()[0].title, "из Dotify");
+    assert_eq!(s.tracks(&["ym:7".into()]).unwrap()[0].title, "перенесённый трек");
   }
 }

@@ -142,7 +142,7 @@ class BlendAnalysisStore {
     this.queue.cancel(refs)
   }
 
-  /** Вечеринка: поднять готовое из базы, остальное — в хвост очереди. */
+  /** Сет: поднять готовое из базы, остальное — в хвост очереди. */
   async party(refs: string[]): Promise<void> {
     await this.queue.warm(refs)
     for (const ref of refs) void this.queue.request(ref, 'party')

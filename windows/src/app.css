@@ -248,7 +248,7 @@ img.fade-img.loaded {
   opacity: 1;
 }
 
-/* Название и артист при смене трека — мягкое проявление (как track-fade-in у Dotify) */
+/* Название и артист при смене трека — мягкое проявление */
 .track-in {
   animation: track-in 0.32s var(--ease) both;
 }
@@ -304,7 +304,7 @@ img.fade-img.loaded {
   animation-play-state: paused !important;
 }
 
-/* Заголовок Sonar Mix — Roboto Flex, широкий и плотный (как .font-wave у Dotify). Выбран другой
+/* Заголовок Sonar Mix — Roboto Flex, широкий и плотный. Выбран другой
    шрифт — заголовок тоже на нём, самым плотным начертанием, какое у шрифта есть (без подделки жирного). */
 .font-wave {
   font-family: var(--font-wave);

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { centerCutPath, notchPath } from './notch'
 
-describe('notchPath (чёлка как у Dotify)', () => {
+describe('notchPath (чёлка)', () => {
   it('радиусы не больше 14 px, угол карточки — не меньше внутреннего', () => {
     const { w, h, d } = notchPath(130, 36, 22)
     expect(w).toBe(144) // вырез + внутренний радиус 14

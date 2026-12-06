@@ -64,8 +64,8 @@ export default {
   'Отладочная панель': 'Debug-Panel',
   'Карточка у плеера: анализ треков, план перехода и его фазы. Только для Dev':
     'Karte am Player: Titelanalyse, Übergangsplan und seine Phasen. Nur für Dev',
-  'Свести для вечеринки': 'Für eine Party mixen',
-  'Вечеринка · {name}': 'Party · {name}',
+  'Свести в сет': 'Als Set mixen',
+  'Сет: {name}': 'Set: {name}',
   'остальное по ходу': 'der Rest kommt unterwegs',
   // оценки переходов и отладочная карточка (Э7)
   'Как прошлый переход?': 'Wie war der letzte Übergang?',

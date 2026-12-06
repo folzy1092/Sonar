@@ -20,7 +20,7 @@ export interface ListenState {
 
 /** Действие кнопки «Слушать» страницы с контекстом `page` (нет контекста — всегда «начать»). */
 export function listenAction(page: string | null | undefined, { context, playing, hasCurrent, ended = false }: ListenState): ListenAction {
-  // вечеринка играет ту же подборку с приставкой `party:` — это всё ещё «эта» подборка
+  // сет играет ту же подборку с приставкой `party:` — это всё ещё «эта» подборка
   const source = isPartyContext(context) ? partyBase(context) : context
   const ours = !!page && page === source && hasCurrent && !ended
   if (!ours) return 'start'

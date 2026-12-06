@@ -64,8 +64,8 @@ export default {
   'Отладочная панель': 'Panel de depuración',
   'Карточка у плеера: анализ треков, план перехода и его фазы. Только для Dev':
     'Tarjeta junto al reproductor: análisis, plan de transición y sus fases. Solo Dev',
-  'Свести для вечеринки': 'Mezclar para una fiesta',
-  'Вечеринка · {name}': 'Fiesta · {name}',
+  'Свести в сет': 'Mezclar en una sesión',
+  'Сет: {name}': 'Sesión: {name}',
   'остальное по ходу': 'lo demás, sobre la marcha',
   // оценки переходов и отладочная карточка (Э7)
   'Как прошлый переход?': '¿Qué tal la última transición?',

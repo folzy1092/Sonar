@@ -166,6 +166,21 @@ enum FallbackPlan {
     }
 }
 
+/// Подпись «играет с SoundCloud» у трека Spotify (в строке и в плеере): сам Spotify на iPhone не играет, звук берётся у
+/// двойника в другом сервисе (`served` — `FallbackVia.service` текущего потока). Не Spotify, источник ещё не найден или
+/// играет сам Spotify — nil: подпись не нужна. Зеркало `playsFromService` / `playsFromLabel` в `lib/fallback.ts`.
+enum PlaysFrom {
+    static func service(ref: String, served: ServiceID?) -> ServiceID? {
+        guard ServiceRegistry.service(of: ref) == .sp, let served, served != .sp else { return nil }
+        return served
+    }
+
+    static func label(ref: String, served: ServiceID?, lang: Lang) -> String? {
+        guard let id = service(ref: ref, served: served) else { return nil }
+        return I18n.translate("играет с {service}", lang: lang, params: ["service": I18n.translate(ServiceRegistry.info(id).name, lang: lang)])
+    }
+}
+
 /// Всплывашка резерва — разовое уведомление, а не постоянная деталь (TASTE_ROOMS_PROMPT §5): одна на трек,
 /// держится 4 с. Повторная загрузка того же трека (свежая ссылка, попытка попроще) молчит; трек без резерва
 /// сбрасывает память — вернулись к треку с резервом, скажем снова. Зеркало `fallbackNotice` в `lib/fallback.ts`.

@@ -1,9 +1,9 @@
 import Foundation
 import Observation
 
-// «Свести для вечеринки» (docs/BLEND.md §9): из очереди — по одному треку вперёд, следующий выбирается по плану
+// «Свести в сет» (docs/BLEND.md §9): из очереди — по одному треку вперёд, следующий выбирается по плану
 // перехода и дуге энергии (`PartyOrder`). Порт `party.svelte.ts`. В очереди движка — только играющий и следующий,
-// остальное ждёт в пуле. Вечеринка идёт, пока контекст движка — её название; сменили очередь — она кончилась.
+// остальное ждёт в пуле. Сет идёт, пока контекст движка — его название; сменили очередь — он кончился.
 
 @MainActor
 @Observable
@@ -15,12 +15,12 @@ final class BlendPartyStore {
     /// Оценка перехода, когда у играющего ещё нет анализа.
     private static let unknownScore = 0.5
 
-    /// Название вечеринки — контекст движка, пока она идёт.
+    /// Название сета — контекст движка, пока он идёт.
     private(set) var title: String?
     @ObservationIgnored private var order: PartyOrder?
     @ObservationIgnored private var tracks: [String: Track] = [:]
     @ObservationIgnored private var played: Set<String> = []
-    /// Следующий, которого поставила сама вечеринка (чужой — пользователь выбрал сам, не трогаем).
+    /// Следующий, которого поставил сам сет (чужой — пользователь выбрал сам, не трогаем).
     @ObservationIgnored private var queued: String?
     @ObservationIgnored private var elapsedMs = 0.0
     @ObservationIgnored private var last: (ref: String, posMs: Double)?
@@ -43,7 +43,7 @@ final class BlendPartyStore {
         let order = PartyOrder(refs: usable.map(\.ref))
         guard let first = usable.first(where: { $0.ref == order.first }) else { return }
         end()
-        let title = t("Вечеринка · {name}", ["name": name])
+        let title = t("Сет: {name}", ["name": name])
         self.order = order
         self.title = title
         tracks = Dictionary(usable.map { ($0.ref, $0) }, uniquingKeysWith: { a, _ in a })

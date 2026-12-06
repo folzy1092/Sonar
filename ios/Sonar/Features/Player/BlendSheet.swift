@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// Шторка «Сведение» у полноэкранного плеера (docs/BLEND.md §10.1) — зеркало `BlendButton.svelte`: включить,
-/// оценить прошлый переход, вид, длина, срез, тональность, «Следующий переход», вечеринка и отладка для Dev.
+/// оценить прошлый переход, вид, длина, срез, тональность, «Следующий переход», сет и отладка для Dev.
 /// Что показать в карточке — `BlendView.card`; строки — те же русские ключи `t()`, что на ПК.
 struct BlendSheet: View {
     @Environment(PlaybackEngine.self) private var engine
@@ -235,7 +235,7 @@ struct BlendSheet: View {
         .animation(Motion.spring, value: cut)
     }
 
-    // MARK: - Вечеринка
+    // MARK: - Сет
 
     private var partyButton: some View {
         let active = party.isActive
@@ -252,7 +252,7 @@ struct BlendSheet: View {
         } label: {
             HStack(spacing: 8) {
                 SonarIcon(.crossfade, size: 18)
-                Text(active ? t("Закончить вечеринку") : t("Свести для вечеринки"))
+                Text(active ? t("Закончить сет") : t("Свести в сет"))
             }
             .font(.system(size: 15, weight: .semibold))
             .foregroundStyle(active ? Theme.accentInk : Theme.text)

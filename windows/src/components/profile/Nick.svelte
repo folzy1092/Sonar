@@ -3,6 +3,7 @@
   // цвет текста (эффектам нужен оттенок — берут акцент темы). Один и тот же рисунок — в превью профиля и
   // в карточках выбора шрифта и эффекта. «Меньше движения» — перелив стоит на месте.
   import { nickFontStack, type NickEffect } from '../../lib/profile-look'
+  import { nickFitScale, nickMinScale } from '../../lib/nick-fit'
 
   interface Props {
     text: string
@@ -14,12 +15,50 @@
     color2?: string | null
     /** Кегль, px (умножается на масштаб текста интерфейса). */
     size?: number
+    /** Большой ник профиля: не режется «…», а уменьшает кегль под ширину (до минимума, lib/nick-fit.ts).
+     *  В списках (по умолчанию) — по-прежнему обрезка многоточием. */
+    fit?: boolean
   }
-  let { text, font = 'default', effect = 'none', color = null, color2 = null, size = 22 }: Props = $props()
+  let { text, font = 'default', effect: fx = 'none', color = null, color2 = null, size = 22, fit = false }: Props = $props()
+
+  let el: HTMLSpanElement | undefined = $state()
+
+  // Подбор кегля: сбрасываем масштаб в 1, смотрим, сколько ширины дали (clientWidth — ограничена
+  // контейнером) и сколько надо тексту (scrollWidth), ставим масштаб через --nick-fit. Пересчёт — при смене
+  // текста / шрифта / эффекта / кегля, при изменении размеров ника и его контейнера и когда догрузился шрифт.
+  function refit(): void {
+    if (!el) return
+    const n = el
+    n.style.setProperty('--nick-fit', '1')
+    let s = nickFitScale(n.clientWidth, n.scrollWidth, [...text].length, size)
+    n.style.setProperty('--nick-fit', String(s))
+    // шрифт мог разойтись с расчётом на пару пикселей — доводим до трёх раз
+    for (let i = 0; i < 3 && s > nickMinScale([...text].length, size) && n.scrollWidth > n.clientWidth + 0.5; i++) {
+      s = Math.max(nickMinScale([...text].length, size), s * 0.96)
+      n.style.setProperty('--nick-fit', String(s))
+    }
+  }
+
+  $effect(() => {
+    if (!fit || !el) return
+    void [text, font, fx, size]
+    refit()
+    const ro = new ResizeObserver(refit)
+    ro.observe(el)
+    if (el.parentElement) ro.observe(el.parentElement)
+    const fonts = document.fonts
+    fonts?.addEventListener?.('loadingdone', refit)
+    return () => {
+      ro.disconnect()
+      fonts?.removeEventListener?.('loadingdone', refit)
+    }
+  })
 </script>
 
 <span
-  class="nick fx-{effect}"
+  bind:this={el}
+  class="nick fx-{fx}"
+  class:fit
   class:tinted={!!color}
   style:--nick={color ?? 'var(--accent)'}
   style:--nick2={color2 ?? 'color-mix(in srgb, var(--nick) 50%, #ff7ad9)'}
@@ -36,7 +75,7 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    font-size: calc(var(--nick-size) * var(--fs, 1));
+    font-size: calc(var(--nick-size) * var(--fs, 1) * var(--nick-fit, 1));
     font-weight: 700;
     line-height: 1.25;
     color: var(--text);
@@ -46,6 +85,12 @@
   }
   .tinted {
     color: var(--nick);
+  }
+  /* Большой ник: поля под свечение скомпенсированы отрицательными margin, а `max-width: 100%` считается по
+     рамке с полями — неон (1 em полей) съедал у «folzy» две буквы и ник резался в «fol…». Разрешаем рамке
+     выступать ровно на величину этих полей (--bleed, у каждого эффекта своя): текст получает всю ширину. */
+  .fit {
+    max-width: calc(100% + var(--bleed, 0em));
   }
   .fx-shimmer {
     color: transparent;
@@ -60,6 +105,7 @@
   .fx-neon {
     padding: 0.4em 0.5em;
     margin: -0.4em -0.5em;
+    --bleed: 1em;
     color: color-mix(in srgb, var(--nick) 35%, #fff);
     text-shadow:
       0 0 4px var(--nick),
@@ -69,6 +115,7 @@
   .fx-cartoon {
     padding: 0.06em 0.16em 0.16em 0.06em;
     margin: -0.06em -0.16em -0.16em -0.06em;
+    --bleed: 0.22em;
     color: var(--nick);
     -webkit-text-stroke: 0.08em #111;
     paint-order: stroke fill;
@@ -83,6 +130,7 @@
   .fx-3d {
     padding: 0 0.45em 0.4em 0;
     margin: 0 -0.45em -0.4em 0;
+    --bleed: 0.45em;
     color: var(--nick);
     text-shadow:
       1px 1px 0 color-mix(in srgb, var(--nick) 70%, #000),
@@ -93,6 +141,7 @@
   .fx-retro {
     padding: 0 0.15em 0.15em 0;
     margin: 0 -0.15em -0.15em 0;
+    --bleed: 0.15em;
     color: transparent;
     background: linear-gradient(180deg, #ffe66d 0%, #ff8a3d 45%, #ff3d7f 55%, var(--nick) 100%);
     background-clip: text;

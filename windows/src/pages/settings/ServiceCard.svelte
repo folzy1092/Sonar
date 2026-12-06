@@ -24,7 +24,7 @@
   import { ICONS } from '../../lib/service-icons'
   import { pop, reducedMotion, xfade, slide } from '../../lib/motion'
   import { toast } from '../../lib/toast.svelte'
-  import { statusOf, type ServiceInfo } from '../../lib/services'
+  import { LOGIN_NOTES, statusOf, type ServiceInfo } from '../../lib/services'
 
   let {
     info,
@@ -65,6 +65,8 @@
   )
   const missingRequired = $derived(info.keyFields.some((f) => !f.optional && !(values[f.name] ?? '').trim()))
   const code = $derived(lock.waiting === info.id && lock.code?.service === info.key ? lock.code : null)
+  /** Заметка под входом (у Spotify — «Premium не нужен»), пока сервис не подключён. */
+  const loginNote = $derived(LOGIN_NOTES[info.id] ?? null)
   const iconSize = $derived(ICONS[info.id]?.cardSize ?? 24)
 
   /** Раскрытие: как раньше slide, при «Меньше движения» — только прозрачность. */
@@ -182,6 +184,7 @@
       {/if}
     </div>
   {/if}
+  {#if loginNote && !isConnected}<p class="note">{t(loginNote)}</p>{/if}
   {#if code}
     <!-- вход в браузере по умолчанию: код вводится на странице сервиса, токен Sonar заберёт сам -->
     <div class="device" transition:reveal={{ duration: 220 }}>
@@ -334,6 +337,11 @@
   }
   input:focus {
     border-color: var(--border-strong);
+  }
+  .note {
+    margin: 10px 0 0;
+    font-size: calc(12px * var(--fs, 1));
+    color: var(--text-3);
   }
   .hint {
     margin: 0;

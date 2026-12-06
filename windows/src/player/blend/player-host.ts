@@ -44,7 +44,7 @@ interface Held {
   track: Track | null
 }
 
-/** Настройки сведения из `audio.blend_*` — для плана перехода (контроллер и вечеринка). */
+/** Настройки сведения из `audio.blend_*` — для плана перехода (контроллер и сет). */
 export function currentBlendSettings(): BlendSettings {
   const base = blendSettings({
     type: settings.get('audio.blend_type'),

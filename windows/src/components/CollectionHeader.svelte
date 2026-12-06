@@ -91,7 +91,7 @@
   .cover.round {
     border-radius: 50%;
   }
-  /* сердце Любимых — в цвет темы, как у Dotify */
+  /* сердце Любимых — в цвет темы */
   .cover.heart {
     color: var(--accent);
   }

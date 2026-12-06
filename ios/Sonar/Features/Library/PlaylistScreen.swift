@@ -823,9 +823,9 @@ struct PlaylistScreen: View {
                 addAllToPlaylist = true
             })
             if list.count >= 2 {
-                // «Свести для вечеринки» (docs/BLEND.md §9, как ПК `PlaylistMenu.svelte`): сведение в своём порядке
-                rows.append(.init(icon: .crossfade, title: t("Свести для вечеринки"),
-                                  subtitle: t("Вечеринка · {name}", ["name": title])) {
+                // «Свести в сет» (docs/BLEND.md §9, как ПК `PlaylistMenu.svelte`): сведение в своём порядке
+                rows.append(.init(icon: .crossfade, title: t("Свести в сет"),
+                                  subtitle: t("Сет: {name}", ["name": title])) {
                     BlendPartyStore.shared.start(list, name: title)
                 })
                 // сет-билдер (docs/PACK_2.md §1): порядок по темпу, тональности и энергии
@@ -941,7 +941,7 @@ struct PlaylistScreen: View {
     }
 
     private func load() async {
-        // Любимые из Dotify без обложек и длины — добить лениво, текущий трек первым
+        // Перенесённые любимые без обложек и длины — добить лениво, текущий трек первым
         if source == .liked { TrackBackfiller.shared.fillLiked(first: engine.current?.ref) }
         guard case let .service(playlist) = source, !offline.isOn else { return }
         loading = true

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { lineLook, lineOpacity, synthWords, wordLook } from './motion'
 
-describe('lineOpacity (как в Dotify)', () => {
+describe('lineOpacity', () => {
   it('текущая яркая, соседи тише, дальние ещё тише', () => {
     expect(lineOpacity(0, true, false)).toBe(1)
     expect(lineOpacity(1, true, false)).toBe(0.58)

@@ -27,7 +27,7 @@
   let devices = $state<{ id: string; label: string; sub: string; n?: number }[]>([{ id: '', label: 'По умолчанию', sub: 'Системное устройство' }])
 
   /** Устройства вывода. WebView2 отдаёт их id и названия только с разрешением на звук: флаг
-   *  `--use-fake-ui-for-media-stream` (как у Dotify) выдаёт его без окна; если список всё равно
+   *  `--use-fake-ui-for-media-stream` выдаёт его без окна; если список всё равно
    *  пустой — один раз открываем и сразу закрываем доступ к звуку, чтобы Chromium показал устройства. */
   async function outputDevices() {
     const read = async () => {

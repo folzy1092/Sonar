@@ -130,7 +130,7 @@ export function pickBase(px: Uint8ClampedArray | number[]): RGB | null {
   return best
 }
 
-// ---- OKLCH (reference/design/STYLE_PROMPT.md §1) ----
+// ---- OKLCH ----
 // В HSL синий и розовый с одной «светлотой» выглядят разной яркости; в OKLCH светлота L — та, что
 // видит глаз. Из обложки берём оттенок h и насыщенность c, дальше всё считаем по формулам поверхности.
 
@@ -197,7 +197,7 @@ export function oklch(x: Lch, a = 1): string {
   return `oklch(${f.l.toFixed(3)} ${f.c.toFixed(3)} ${Math.round(f.h)}${a === 1 ? '' : ` / ${a}`})`
 }
 
-/** Формулы поверхности: значения — вкладки reference/design/sonar-directions.html (объект `CFG`). */
+/** Формулы поверхности: значения — по вкладкам направлений дизайна (объект `CFG`). */
 export interface SurfaceFormula {
   bgL: number
   bgC: number

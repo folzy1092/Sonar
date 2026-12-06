@@ -21,7 +21,7 @@ export type OverlayAnchor = `${'t' | 'm' | 'b'}${'l' | 'c' | 'r'}`
 /** Чем показан прогресс в мини-плеере — можно несколько сразу (SETTINGS_NEXT «Мини плеер», 2026-11-18). */
 export type MiniProgress = 'line' | 'background' | 'cover'
 
-/** Пресеты стиля мини-плеера (как у Dotify, заметка владельца в reference/pc/ПРОЧИТАЙ МЕНЯ.txt). */
+/** Пресеты стиля мини-плеера. */
 export const MINI_PRESETS: Record<Exclude<MiniStyle, 'off'>, { bg: 'theme' | 'cover' | 'cover_color'; progress: readonly MiniProgress[]; cover: 'default' | 'circle'; shape: 'default' | 'capsule' }> = {
   full: { bg: 'theme', progress: ['line'], cover: 'default', shape: 'default' },
   rounded: { bg: 'theme', progress: ['cover'], cover: 'circle', shape: 'capsule' },

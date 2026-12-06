@@ -27,7 +27,7 @@ export const lyricsStyles = {
 } as const
 export type LyricsStyle = keyof typeof lyricsStyles
 
-/** Все анимации Dotify (LYRICS.md §6): смена строки и проявление слов в караоке. */
+/** Все анимации (LYRICS.md §6): смена строки и проявление слов в караоке. */
 export const lyricsAnimations = {
   normal: 'Простая',
   fade: 'Затухание',

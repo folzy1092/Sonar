@@ -1,6 +1,6 @@
 <script lang="ts">
   import { repeatIcon, repeatLabel, shuffleLabel } from '../player/repeat-ui'
-  // Страница «Сейчас играет» по Dotify (reference/pc/Screenshot_22): обложка слева, справа название
+  // Страница «Сейчас играет» обложка слева, справа название
   // по центру, ползунок на всю ширину, волна по звуку, блок кнопок, строка громкости; ниже — очередь.
   import Icon from '../components/Icon.svelte'
   import PlayPause from '../components/PlayPause.svelte'
@@ -30,7 +30,7 @@
   import Wave from '../player/Wave.svelte'
   import WhyLine from '../player/WhyLine.svelte'
   import { formatTime, player } from '../player/player.svelte'
-  import { qualityLabel } from '../lib/fallback'
+  import { playsFromLabel, qualityLabel } from '../lib/fallback'
   import { library } from '../lib/library.svelte'
   import { trackMenu } from '../lib/menu.svelte'
   import { hasSelection } from '../lib/selection'
@@ -64,6 +64,8 @@
   })
   const queueRows = $derived(queueItems(queue, { autoSection: player.context !== WAVE_CONTEXT, autoOn: autoplay.on, limit, party: isPartyContext(player.context) }))
   const queueTotal = $derived(queue.own.length + queue.auto.length)
+  /** Трек Spotify играет из другого сервиса — «играет с SoundCloud» под артистом (пока источник не найден — пусто). */
+  const playsFrom = $derived(playsFromLabel(track?.ref, player.via, player.source))
   const duration = $derived(player.durationMs || track?.duration_ms || 0)
   const avatar = $derived(settings.get('player.artist_avatars') ? (track?.artists[0]?.avatar_url ?? null) : null)
   const align = $derived(settings.get('player.title_align'))
@@ -146,6 +148,10 @@
           {t('Найди трек в поиске')}
         {/if}
       </p>
+      {#if playsFrom}
+        <!-- трек Spotify играет из другого сервиса: подпись под артистом, пока источник не найден — её нет -->
+        {#key playsFrom}<p class="plays-from">{playsFrom}</p>{/key}
+      {/if}
       <WhyLine {track} />
       <NextUp />
       <!-- что реально играет — своё место под артистом, а не под полосой -->
@@ -267,7 +273,7 @@
           <!-- сторож окна: прокрутка подошла — дорисовать ещё -->
           <div class="more" use:nearEnd={{ key: limit, onreach: () => (limit = growLimit(limit, queueTotal)) }}></div>
         {:else if row.kind === 'party'}
-          <!-- вечеринка: следующий подбирается по ходу из пула (player/blend/party.svelte.ts) -->
+          <!-- сет: следующий подбирается по ходу из пула (player/blend/party.svelte.ts) -->
           <p class="empty">{t('остальное по ходу')}</p>
         {:else}
           <p class="empty">{t('Очередь пуста. Включи трек из поиска.')}</p>
@@ -555,6 +561,12 @@
     font-variant-numeric: tabular-nums;
   }
   /* качество и «Свой звук» — одной строкой под артистом */
+  .plays-from {
+    margin: 2px 0 0;
+    animation: tab-in var(--normal) var(--ease);
+    font-size: calc(12px * var(--fs, 1));
+    color: var(--text-3);
+  }
   .chips {
     display: flex;
     flex-wrap: wrap;

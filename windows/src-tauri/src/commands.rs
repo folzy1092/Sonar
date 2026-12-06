@@ -401,7 +401,7 @@ pub fn cache_tracks(db: State<'_, Db>, tracks: Vec<Track>) -> Res<()> {
   db.0.lock().unwrap().upsert_tracks(&tracks).map_err(err)
 }
 
-/// `duration_ms` — длительность, которую знает плеер (у трека из Dotify в кэше 0): уходит в «сейчас играет».
+/// `duration_ms` — длительность, которую знает плеер (у перенесённого трека в кэше 0): уходит в «сейчас играет».
 #[tauri::command]
 pub fn save_player_state(app: tauri::AppHandle, db: State<'_, Db>, state: PlayerState, duration_ms: Option<u64>) -> Res<()> {
   db.0.lock().unwrap().save_player_state(&state).map_err(err)?;

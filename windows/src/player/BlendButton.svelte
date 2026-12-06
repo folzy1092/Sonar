@@ -81,7 +81,7 @@
     open = !open
   }
 
-  /** Выключили на вечеринке — вечеринка кончается, очередь остаётся. */
+  /** Выключили в сете — сет кончается, очередь остаётся. */
   function setOn(v: boolean) {
     if (!v && party.active) party.end()
     settings.set('audio.blend', v)

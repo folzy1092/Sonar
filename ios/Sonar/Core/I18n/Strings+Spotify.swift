@@ -5,6 +5,8 @@
 
 extension I18n {
     static let spotifyEN: [String: String] = [
+        "играет с {service}": "playing from {service}",
+        "Premium не нужен: звук берётся из других сервисов": "Premium isn’t needed: audio comes from other services",
         "Вход в SoundCloud": "Sign in to SoundCloud",
         "Вход в Spotify": "Sign in to Spotify",
         "Войти в Spotify": "Sign in to Spotify",
@@ -24,6 +26,8 @@ extension I18n {
     ]
 
     static let spotifyUK: [String: String] = [
+        "играет с {service}": "грає з {service}",
+        "Premium не нужен: звук берётся из других сервисов": "Premium не потрібен: звук береться з інших сервісів",
         "Вход в SoundCloud": "Вхід у SoundCloud",
         "Вход в Spotify": "Вхід у Spotify",
         "Войти в Spotify": "Увійти в Spotify",

@@ -2,7 +2,7 @@
   import { repeatIcon, repeatLabel, shuffleLabel } from '../player/repeat-ui'
   import { knownLyrics, lyricsAvail, sidePane } from './side-pane.svelte'
   import { untrack } from 'svelte'
-  // Мини-плеер в стиле «Гибрид» (reference/pc/гибрид.png, mini.style = hybrid): прогресс — фоном,
+  // Мини-плеер в стиле «Гибрид» (mini.style = hybrid): прогресс — фоном,
   // по центру простые значки без кругов, справа капсула скорость · громкость · очередь · текст.
   import Icon from '../components/Icon.svelte'
   import IconButton from '../components/IconButton.svelte'
@@ -29,6 +29,7 @@
   import { offline } from '../lib/offline.svelte'
   import { progressStepper, watchWidth } from '../lib/progress-step'
   import { reupload } from '../lib/reupload.svelte'
+  import { playsFromLabel } from '../lib/fallback'
 
   /** `preview` — живой пример в настройках (MiniPreview.svelte): без всплывашки «Дальше». */
   let { preview = false }: { preview?: boolean } = $props()
@@ -36,6 +37,8 @@
   const track = $derived(player.current)
   /** Перезалив — настоящий артист и чистое название (`lib/reupload.svelte.ts`). */
   const shown = $derived(reupload.of(track))
+  /** Трек Spotify играет из другого сервиса — «играет с SoundCloud» рядом с артистом (пока источник не найден — пусто). */
+  const playsFrom = $derived(playsFromLabel(track?.ref, player.via, player.source))
   const duration = $derived(player.durationMs || track?.duration_ms || 0)
   const liked = $derived(library.isLiked(track?.ref))
   const openPlayer = () => !hasSelection() && router.go('player')
@@ -122,7 +125,7 @@
     <!-- мягкое свечение цвета обложки слева (тема под обложку): появляется и гаснет прозрачностью -->
     <span class="cover-glow" class:on={!!track && settings.get('appearance.cover_theme') && settings.get('mini.background') !== 'cover'}></span>
     {#if settings.get('mini.background') === 'cover' && track?.cover_url}
-      <!-- фон «Обложка» как у Dotify: сама обложка, чёткая, на всю ширину, затемнена для читаемости -->
+      <!-- фон «Обложка»: сама обложка, чёткая, на всю ширину, затемнена для читаемости -->
       {#key track.cover_url}
         <img class="cover-bg" src={offline.src(track.cover_url)} alt="" />
       {/key}
@@ -182,6 +185,7 @@
                   onkeydown={() => {}}>{a.name}</span
                 >{:else}{track.artist}{/each}</span
             >
+            {#if playsFrom}<span class="by">&nbsp;· {playsFrom}</span>{/if}
           </span>
         {:else}
           <span class="artist">{t('Найди трек в поиске')}</span>

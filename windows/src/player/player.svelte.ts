@@ -137,7 +137,7 @@ class Player {
 
   /** «Далее» — треки после текущего в порядке воспроизведения. */
   upNext = $derived(this.order.slice(this.pos + 1).map((i) => this.tracks[i]))
-  /** Сведение включено: тумблером `audio.blend` или само на вечеринке (контекст `party:`). */
+  /** Сведение включено: тумблером `audio.blend` или само в сете (контекст `party:`). */
   get blendOn(): boolean {
     return settings.get('audio.blend') || isPartyContext(this.context)
   }
@@ -161,7 +161,7 @@ class Player {
   private startedAt = 0
   private lastTick = 0
   private heartbeat: ReturnType<typeof setInterval> | null = null
-  /** Часы таймлайна как у Dotify (PlaybackClock): между редкими timeupdate позиция идёт от якоря
+  /** Часы таймлайна (PlaybackClock): между редкими timeupdate позиция идёт от якоря
    *  по performance.now() с учётом скорости, полосы прогресса рисуются каждый кадр. */
   private clock = new Clock()
   private frameSubs = new Set<(ms: number) => void>()
@@ -756,7 +756,7 @@ class Player {
     this.quality = null
     a.removeAttribute('src')
     this.updateMedia()
-    // трек из Dotify без обложки и длительности — спросить сервис первым (NOW_ACCURACY_PROMPT §2)
+    // перенесённый трек без обложки и длительности — спросить сервис первым (NOW_ACCURACY_PROMPT §2)
     trackBackfill.enqueue([], track)
 
     try {
@@ -1125,7 +1125,7 @@ class Player {
 
   private lastExtra = ''
 
-  /** Свежие обложка и длительность (у треков из Dotify их нет) — в очередь; у текущего ещё карточка в
+  /** Свежие обложка и длительность (у перенесённых треков их нет) — в очередь; у текущего ещё карточка в
    *  медиа-сессии и состояние на сервер сразу, не дожидаясь следующего сохранения. */
   private applyBackfill(fresh: readonly Track[]) {
     const byRef = new Map(fresh.map((f) => [f.ref, f]))

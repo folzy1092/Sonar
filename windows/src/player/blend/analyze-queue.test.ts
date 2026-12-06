@@ -1,4 +1,4 @@
-// Очередь анализа (docs/BLEND.md §4.1): два одновременно, «сейчас» раньше вечеринки, без двойного счёта,
+// Очередь анализа (docs/BLEND.md §4.1): два одновременно, «сейчас» раньше сета, без двойного счёта,
 // база раньше расчёта, упавшие не долбим, очистка хранилища сбрасывает память.
 
 import { describe, expect, it, vi } from 'vitest'
@@ -47,7 +47,7 @@ describe('очередь анализа', () => {
     void kept
   })
 
-  it('не больше двух одновременно, «сейчас» раньше вечеринки', async () => {
+  it('не больше двух одновременно, «сейчас» раньше сета', async () => {
     const { deps, started, finish } = manual()
     const q = new AnalyzeQueue(deps)
     q.request('p1', 'party')
@@ -63,7 +63,7 @@ describe('очередь анализа', () => {
     expect(q.stats()).toEqual({ ready: 1, waiting: 1, running: 2, failed: 0, computed: 1 })
   })
 
-  it('тот же трек не считается дважды, вечеринка поднимается до «сейчас»', async () => {
+  it('тот же трек не считается дважды, сет поднимается до «сейчас»', async () => {
     const { deps, started, finish } = manual()
     const q = new AnalyzeQueue(deps, () => {}, 1)
     q.request('a', 'now')

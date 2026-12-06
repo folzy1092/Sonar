@@ -48,6 +48,9 @@ final class PlaybackEngine {
     private(set) var duration: Double = 0
     /// Что реально играет: «AAC 160», «FLAC · Яндекс».
     private(set) var quality: String?
+    /// Сервис, чей поток реально играет вместо своего (`FallbackVia.service`); nil — играет свой или поток ещё не найден.
+    /// От него подпись «играет с SoundCloud» у трека Spotify (`playsFrom(for:)`).
+    private(set) var servedBy: ServiceID?
     /// Последняя ошибка — для тоста.
     var message: String?
     /// Последний текст всплывашки резерва: её держат 4 с, а не как обычный тост (`FallbackNotice.seconds`).
@@ -763,6 +766,7 @@ final class PlaybackEngine {
         position = 0
         duration = Double(track.durationMs) / 1000
         quality = nil
+        servedBy = nil
         isLoading = true
         // свой звук трека («Для этого трека»), иначе общий тон и реверб и 1× (SPEC §4.3)
         if !fresh { applyTrackSound(for: track.ref) }
@@ -853,12 +857,19 @@ final class PlaybackEngine {
 
     /// Всплывашка «Играет из … — в … недоступен»: одна на трек (`FallbackNotice`).
     private func announce(_ via: FallbackVia?, ref: String) {
+        servedBy = via?.service
         let notice = FallbackNotice.next(via, ref: ref, shown: fallbackShown, lang: currentLang())
         fallbackShown = notice.shown
         guard let text = notice.text, !isRecapQueue else { return }
         returnRef = FallbackNotice.canReturn(via) ? ref : nil
         fallbackNote = text
         message = text
+    }
+
+    /// Подпись «играет с SoundCloud» у текущего трека Spotify (nil — не нужна): строка трека, мини- и полный плеер.
+    func playsFrom(for track: Track) -> String? {
+        guard track.ref == current?.ref else { return nil }
+        return PlaysFrom.label(ref: track.ref, served: servedBy, lang: currentLang())
     }
 
     /// У сообщения плеера есть кнопка «Вернуть»: это тост резерва после сбоя у играющего трека.
@@ -1707,7 +1718,7 @@ final class PlaybackEngine {
         if !isRecapQueue { pushNowPlaying(snapshot) }
     }
 
-    /// Трек без обложки или длины (перенос из Dotify) — добить у сервиса (`TrackBackfill`), обновить очередь,
+    /// Трек без обложки или длины (перенесённый трек) — добить у сервиса (`TrackBackfill`), обновить очередь,
     /// экран блокировки и сразу отправить «сейчас играет» уже с ними.
     private func backfillCurrent(_ track: Track) {
         guard TrackBackfill.needs(track) else { return }
@@ -1736,7 +1747,7 @@ final class PlaybackEngine {
 // shortcut: хост в том же файле, что и движок, — ему нужны закрытые деки, подгрузка и `advance`. Общие тон и реверб
 // `AudioTap.params` на время перехода звучат на обоих деках (на ПК — свои у каждого); свой звук B — со смены.
 extension PlaybackEngine: BlendHost {
-    /// Сведение включено (или идёт вечеринка) — переходам нужен второй дек даже без кроссфейда.
+    /// Сведение включено (или идёт сет) — переходам нужен второй дек даже без кроссфейда.
     var blendOn: Bool { SettingsStore.shared.bool("audio.blend") || BlendPartyStore.shared.isActive }
 
     /// Длина наложения для обычного перехода: кроссфейд из настроек, а со сведением — запасной, если пара не сложится.

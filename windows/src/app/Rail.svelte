@@ -28,7 +28,7 @@
   const flat = $derived(float && ['top', 'bottom'].includes(settings.get('tabs.position')))
   const drag = $derived(float ? undefined : true)
 
-  // Панель Sonar (основная с 2026-11-25, чтобы не быть копией колонки Dotify): слева и справа —
+  // Панель Sonar (основная с 2026-11-25): слева и справа —
   // значки с подписями и плейлисты обложками; клик по знаку раскрывает её в полку с названиями.
   // Сверху и снизу — как обычная полоса значков.
   const sonar = $derived(settings.get('tabs.style') === 'sonar' && ['left', 'right'].includes(settings.get('tabs.position')))

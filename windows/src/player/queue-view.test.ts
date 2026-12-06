@@ -110,7 +110,7 @@ describe('queueItems', () => {
     expect(sections).toEqual(['earlier', 'now', 'next', 'next', 'next', 'next', 'next', 'next'])
   })
 
-  it('вечеринка: после «Далее» — «остальное — по ходу», без тумблера, похожих и «пусто»', () => {
+  it('сет: после «Далее» — «остальное — по ходу», без тумблера, похожих и «пусто»', () => {
     const view = queueView(src({ pos: 7, autoRefs: new Set(['g']) }))
     const items = keys(queueItems(view, { autoSection: true, autoOn: false, party: true }))
     expect(items.at(-1)).toBe('party')

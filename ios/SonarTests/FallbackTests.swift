@@ -197,4 +197,18 @@ final class FallbackTests: XCTestCase {
         XCTAssertEqual(wanted.queries, ["Кизару Дежавю"])
         XCTAssertEqual(wanted.durationMs, 180_000)
     }
+
+    // MARK: - Подпись «играет с …» у трека Spotify
+
+    func testPlaysFromSpotifyTrackNamesRealSource() {
+        XCTAssertEqual(PlaysFrom.service(ref: "sp:abc", served: .sc), .sc)
+        XCTAssertEqual(PlaysFrom.label(ref: "sp:abc", served: .sc, lang: .ru), "играет с SoundCloud")
+        XCTAssertEqual(PlaysFrom.label(ref: "sp:abc", served: .yt, lang: .ru), "играет с YouTube Music")
+    }
+
+    func testPlaysFromIsSilentWithoutSourceOrForOtherServices() {
+        XCTAssertNil(PlaysFrom.label(ref: "sp:abc", served: nil, lang: .ru), "источник ещё не найден")
+        XCTAssertNil(PlaysFrom.label(ref: "sc:1", served: .ym, lang: .ru), "не трек Spotify")
+        XCTAssertNil(PlaysFrom.label(ref: "sp:abc", served: .sp, lang: .ru), "играет сам Spotify")
+    }
 }

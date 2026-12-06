@@ -124,7 +124,7 @@
       if (kind === 'favorites') {
         items = await api.favorites()
         pc.set([], [])
-        // у перенесённых из Dotify нет обложки и длительности — добиваем лениво (NOW_ACCURACY_PROMPT §2)
+        // у перенесённых нет обложки и длительности — добиваем лениво (NOW_ACCURACY_PROMPT §2)
         trackBackfill.enqueue(items)
       } else if (kind === 'local') {
         items = await api.localTracks()

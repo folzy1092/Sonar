@@ -49,6 +49,14 @@ struct SpotifyServiceSection: View {
     }
 
     @ViewBuilder private var loginForm: some View {
+        // подписка Sonar-у не нужна: звук берётся из других сервисов (на ПК — то же в «Сервисах»)
+        Text(t("Premium не нужен: звук берётся из других сервисов"))
+            .sonarFont(.small)
+            .foregroundStyle(Theme.textSecondary)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+        RowDivider()
         Button { error = nil; showLogin = true } label: {
             HStack(spacing: 8) {
                 SonarIcon(.enterDoor, size: 20)

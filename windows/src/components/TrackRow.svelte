@@ -5,6 +5,7 @@
   import Icon from './Icon.svelte'
   import SourceIcon from './SourceIcon.svelte'
   import { serviceOf } from '../lib/services'
+  import { playsFromLabel } from '../lib/fallback'
   import { pulse } from '../lib/pulse'
   import type { PlaylistMember, Track } from '../lib/api'
   import { library } from '../lib/library.svelte'
@@ -50,6 +51,8 @@
 
   let { track, index, variant = 'list', addedAt, playlistId, itemId, queueAt, addedBy, note, selecting = false, selected = false, onselect, onplay }: Props = $props()
   const isCurrent = $derived(player.current?.ref === track.ref)
+  /** Текущий трек Spotify играет из другого сервиса — подпись «играет с SoundCloud» (пока источник не найден — пусто). */
+  const playsFrom = $derived(isCurrent ? playsFromLabel(track.ref, player.via, player.source) : null)
   const liked = $derived(library.isLiked(track.ref))
   const target = $derived({ track, addedAt, playlistId, itemId, queueAt })
   /** Файл с этого компьютера пропал — серая строка «Файл не найден» и «Найти в сервисах». */
@@ -139,6 +142,7 @@
           onkeydown={() => {}}>{a.name}</span
         >{:else}{hasArtist(track) ? track.artist : t('Неизвестный исполнитель')}{/each}
       {#if missing && variant !== 'list'}<span class="gone"> · {t('Файл не найден')}</span>{/if}
+      {#if playsFrom}<span class="plays-from"> · {playsFrom}</span>{/if}
     </span>
   </span>
   {#if variant === 'list'}
@@ -363,7 +367,7 @@
   .like.on {
     color: var(--text);
   }
-  /* ❤ без лайка и ⋮ — только при наведении, чтобы список был спокойным (как в Dotify) */
+  /* ❤ без лайка и ⋮ — только при наведении, чтобы список был спокойным */
   .like:not(.on),
   .dots {
     opacity: 0;
@@ -446,6 +450,9 @@
   .album {
     font-size: calc(13px * var(--fs, 1));
     color: var(--text-3);
+  }
+  .plays-from {
+    font-size: calc(12px * var(--fs, 1));
   }
   .link:hover {
     color: var(--text-2);

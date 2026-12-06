@@ -3,7 +3,7 @@ import Observation
 
 // Один на приложение: очередь анализа сведения (docs/BLEND.md §4) поверх файлов и расчёта `BlendAnalysisStore`.
 // На ПК — `analyze.svelte.ts`. Экраны читают `tick` через `peek`/`state`/`stats`, чтобы обновиться, когда что-то
-// досчиталось. Трек по ref даёт плеер (очередь, текущий, вечеринка) — `trackOf`.
+// досчиталось. Трек по ref даёт плеер (очередь, текущий, сет) — `trackOf`.
 
 @MainActor
 @Observable
@@ -43,12 +43,12 @@ final class BlendAnalysisHub {
         queue.request(ref, priority: .now, done: done)
     }
 
-    /// Сет-билдер: тот же низкий приоритет, что у вечеринки, и ответ по каждому треку (прогресс «7 из 23»).
+    /// Сет-билдер: тот же низкий приоритет, что у сета, и ответ по каждому треку (прогресс «7 из 23»).
     func requestLow(_ ref: String, done: @escaping @MainActor (BlendAnalysis?) -> Void) {
         queue.request(ref, priority: .party, done: done)
     }
 
-    /// Вечеринка: пул — с низким приоритетом, после текущего и следующего.
+    /// Сет: пул — с низким приоритетом, после текущего и следующего.
     /// Снять ждущие фоновые анализы этих треков (закрыли сет-билдер).
     func cancel(_ refs: [String]) {
         queue.cancel(Set(refs))

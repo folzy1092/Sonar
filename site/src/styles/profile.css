@@ -421,6 +421,7 @@ a.pf-top__row:active { background: var(--press); }
   content: '';
   display: block;
   width: calc(var(--share, 0) * 100%);
+  min-width: 2px; /* 2 × радиус закругления (полоса 2px, радиус 1px): малая доля остаётся точкой, не сливается с фоном */
   height: 100%;
   border-radius: inherit;
   background: color-mix(in srgb, var(--pf-tint) 80%, transparent);

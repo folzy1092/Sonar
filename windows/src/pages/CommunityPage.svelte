@@ -450,7 +450,7 @@
     isolation: isolate;
     transition: background var(--fast) var(--ease);
   }
-  /* полоса за строкой — доля часов от лидера; растёт при появлении */
+  /* плашка строки — всегда целиком, со своим скруглением */
   .lrow::before {
     content: '';
     position: absolute;
@@ -458,10 +458,21 @@
     z-index: -1;
     border-radius: inherit;
     background: color-mix(in srgb, var(--accent) 6%, transparent);
-    box-shadow: inset 0 -2px 0 color-mix(in srgb, var(--accent) 45%, transparent);
-    transform-origin: left center;
-    transform: scaleX(var(--share));
-    transition: transform var(--normal) var(--ease);
+  }
+  /* доля часов от лидера — отдельная тонкая полоса внизу строки: скруглена со всех сторон, у короткой долей
+     ширина не меньше двух радиусов (3px при высоте 3px), поэтому не обрезается и не становится квадратной */
+  .lrow::after {
+    content: '';
+    position: absolute;
+    left: var(--sp-2);
+    bottom: 3px;
+    z-index: -1;
+    width: calc((100% - 2 * var(--sp-2)) * var(--share));
+    min-width: 3px;
+    height: 3px;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--accent) 55%, transparent);
+    transition: width var(--normal) var(--ease);
   }
   .mine .lrow {
     outline: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);

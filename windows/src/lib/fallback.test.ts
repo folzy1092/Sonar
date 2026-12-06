@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest'
 let lang = 'ru'
 vi.mock('./settings.svelte', () => ({ settings: { get: () => lang } }))
 
-const { FALLBACK_TOAST_MS, canBackUp, canReturn, defaultFallbackOrder, fallbackNotice, fallbackOrder, fallbackToast, moveItem, qualityLabel } = await import('./fallback')
+const { FALLBACK_TOAST_MS, canBackUp, canReturn, defaultFallbackOrder, fallbackNotice, fallbackOrder, fallbackToast, moveItem, playsFromLabel, playsFromService, qualityLabel } = await import('./fallback')
 const { SERVICES, byId } = await import('./services')
 
 describe('порядок резервных сервисов', () => {
@@ -134,5 +134,32 @@ describe('«Вернуть» в тосте резерва', () => {
     expect(canReturn({ ref: 'ym:1', service: 'ym', from: 'sc', reason: 'unavailable' })).toBe(false)
     expect(canReturn({ ref: 'ym:1', service: 'ym', from: 'sc', reason: 'premium' })).toBe(false)
     expect(canReturn(null)).toBe(false)
+  })
+})
+
+describe('подпись «играет с …» у трека Spotify', () => {
+  const via = { ref: 'sc:9', service: 'sc', from: 'sp', reason: 'premium' } as const
+
+  it('трек Spotify с заменой — сервис, откуда реально идёт звук', () => {
+    expect(playsFromService('sp:abc', via)?.id).toBe('sc')
+    expect(playsFromLabel('sp:abc', via)).toBe('играет с SoundCloud')
+  })
+
+  it('«Играть из» без замены — тоже источник', () => {
+    expect(playsFromLabel('sp:abc', null, 'yt')).toBe('играет с YouTube Music')
+  })
+
+  it('замена важнее «Играть из»', () => {
+    expect(playsFromService('sp:abc', { ...via, service: 'ym' }, 'yt')?.id).toBe('ym')
+  })
+
+  it('источник ещё не найден — молчим', () => {
+    expect(playsFromLabel('sp:abc', null, null)).toBeNull()
+  })
+
+  it('трек не Spotify или играет сам Spotify — молчим', () => {
+    expect(playsFromLabel('sc:1', { ref: 'ym:2', service: 'ym', from: 'sc', reason: 'unavailable' })).toBeNull()
+    expect(playsFromLabel('sp:abc', { ...via, service: 'sp' })).toBeNull()
+    expect(playsFromLabel(null, via)).toBeNull()
   })
 })

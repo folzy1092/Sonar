@@ -51,7 +51,7 @@
     </span>
     <div class="who">
       <span class="nick-line">
-        <Nick text={p.name.trim() || t('Без имени')} font={p.nickFont} effect={p.nickEffect} color={p.color} color2={p.nickColor2 ?? null} size={p.layout === 'big_name' ? 34 : p.layout === 'center' ? 28 : 22} />
+        <Nick text={p.name.trim() || t('Без имени')} font={p.nickFont} effect={p.nickEffect} color={p.color} color2={p.nickColor2 ?? null} fit size={p.layout === 'big_name' ? 34 : p.layout === 'center' ? 28 : 22} />
         {#if p.deep}<DevBadge label={p.deep} hint={t('Подписка Sonar Deep')} color={p.color} size={p.layout === 'big_name' ? 12 : 10.5} />{/if}
       </span>
       <span class="handle-line">

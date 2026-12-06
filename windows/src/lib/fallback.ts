@@ -2,7 +2,7 @@
 // трек из другого, по порядку `audio.fallback_order`. Здесь — то, что нужно интерфейсу: порядок
 // по реестру (как parse_order в Rust), перестановка перетаскиванием и текст всплывашки.
 import { t } from './i18n.svelte'
-import { byId, SERVICES, type ServiceId, type ServiceInfo } from './services'
+import { byId, serviceOf, SERVICES, type ServiceId, type ServiceInfo } from './services'
 
 /** Почему трек играет не со своего сервиса (`Reason` в providers/unplayable.rs). */
 export type FallbackReason = 'unavailable' | 'preview' | 'premium' | 'failed' | 'preferred' | 'pinned'
@@ -71,6 +71,21 @@ export function fallbackNotice(via: Via | null | undefined, ref: string, shown: 
   if (ref === shown) return { text: null, shown }
   const text = fallbackToast(via)
   return { text, shown: text ? ref : null }
+}
+
+/** Откуда реально идёт звук трека Spotify: сам Spotify не играет (без Premium и без своей сборки), звук берётся у
+ *  двойника в другом сервисе — `via` (замена) или `source` («Играть из»). Не Spotify, звук ещё не найден или идёт
+ *  со Spotify — null: подпись не нужна. Зеркало `PlaysFrom.service` на iPhone. */
+export function playsFromService(ref: string | null | undefined, via: Via | null | undefined, source: ServiceId | null = null): ServiceInfo | null {
+  if (serviceOf(ref) !== 'sp') return null
+  const real = byId(via?.service ?? source)
+  return real && real.id !== 'sp' ? real : null
+}
+
+/** Мелкая подпись «играет с SoundCloud» у трека Spotify в строке и в плеере (null — молчать). */
+export function playsFromLabel(ref: string | null | undefined, via: Via | null | undefined, source: ServiceId | null = null): string | null {
+  const real = playsFromService(ref, via, source)
+  return real ? t('играет с {service}', { service: t(real.name) }) : null
 }
 
 /** Плашка качества: что реально играет, а при замене — ещё и откуда («MP3 320 · Яндекс Музыка»).

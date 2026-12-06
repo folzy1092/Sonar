@@ -24,4 +24,6 @@ export default {
   'Spotify: пустой файл трека': 'Spotify: leere Titeldatei',
   'Нужен резервный сервис, трек пропущен': 'Ein Ersatzdienst wird benötigt, Titel übersprungen',
   'Нужен резервный сервис': 'Ein Ersatzdienst wird benötigt',
+  'играет с {service}': 'läuft über {service}',
+  'Premium не нужен: звук берётся из других сервисов': 'Premium ist nicht nötig: der Ton kommt aus anderen Diensten',
 } satisfies Record<string, string>

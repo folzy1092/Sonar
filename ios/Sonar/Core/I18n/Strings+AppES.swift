@@ -4,6 +4,8 @@
 
 extension I18n {
     static let appES: [String: String] = [
+        "играет с {service}": "suena desde {service}",
+        "Premium не нужен: звук берётся из других сервисов": "No hace falta Premium: el audio viene de otros servicios",
         // поиск по ссылке, ключ API без связи (FIXES Э5б §2, §3.6)
         "Здесь нет треков": "Aquí no hay canciones",
         "Трек · {artist}": "Canción · {artist}",
@@ -380,7 +382,7 @@ extension I18n {
         "На этом устройстве значок сменить нельзя": "En este dispositivo no se puede cambiar el icono",
         "Не получилось сменить значок": "No se pudo cambiar el icono",
         // Сведение (Strings+Blend.swift)
-        "Закончить вечеринку": "Terminar la fiesta",
+        "Закончить сет": "Terminar la sesión",
         "Поток этого сервиса не разобрать": "No se puede leer el flujo de este servicio",
         "Офлайн — у трека нет своего файла": "Sin conexión: esta pista no tiene archivo propio",
         "Трек слишком длинный для анализа": "La pista es demasiado larga para analizarla",

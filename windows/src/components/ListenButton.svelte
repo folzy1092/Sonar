@@ -42,7 +42,7 @@
 </button>
 
 <style>
-  /* белая, как у Dotify (не в цвет темы) */
+  /* белая (не в цвет темы) */
   .listen {
     display: inline-flex;
     align-items: center;
