@@ -24,7 +24,7 @@ TEXT_MAX = 300
 MISSES_MAX = 50
 RULES_KEY = "lyrics_rules"
 # Как в updates/lyrics-rules.json (файл у клиентов остаётся запасным).
-DEFAULT_RULES = {"dash_artists": ["cowboyclicker"], "reuploaders": [], "pairs": {}, "ignore": []}
+DEFAULT_RULES = {"dash_artists": ["cowboyclicker"], "reuploaders": [], "authors": [], "pairs": {}, "ignore": []}
 
 # как у клиентов (windows/src-tauri/src/lyrics/mod.rs): любая длина дробной части, пробелы между метками
 TIME_TAG = re.compile(r"\[(\d+):(\d+)(?:[.:](\d+))?\]\s*")
@@ -296,6 +296,7 @@ def rules(con: sqlite3.Connection) -> dict:
     r = stored if isinstance(stored, dict) else DEFAULT_RULES
     pairs = r.get("pairs") if isinstance(r.get("pairs"), dict) else {}
     return {"dash_artists": _names(r.get("dash_artists")), "reuploaders": _names(r.get("reuploaders")),
+            "authors": _names(r.get("authors")),
             "pairs": {k: v for k, v in pairs.items() if valid_ref(k) and isinstance(v, dict)},
             "ignore": [x for x in _names(r.get("ignore")) if valid_ref(x)]}
 

@@ -144,7 +144,7 @@ def test_api_lyrics_misses_and_rules(api, con):
     assert row["ref"] == "ym:5" and "user_id" not in row.keys(), "кто прислал — не храним"
     assert c.post("/api/lyrics/misses", headers=h, json={"misses": [{"ref": "ym:5"}] * 51}).status_code == 400
     rules = c.get("/api/lyrics/rules").json()
-    assert set(rules) == {"dash_artists", "reuploaders", "pairs", "ignore"}
+    assert set(rules) == {"dash_artists", "reuploaders", "authors", "pairs", "ignore"}
 
 
 # ---- админка ----
@@ -229,6 +229,15 @@ def test_admin_lists_and_rules(client, con):  # noqa: F811
     page = client.get("/admin/lyrics?tab=rules")
     client.post("/admin/lyrics/rules", data={"csrf": csrf_of(page.text), "dash_artists": "cowboyclicker, juchen", "reuploaders": "x"})
     assert lyrics.rules(con)["dash_artists"] == ["cowboyclicker", "juchen"]
+    assert lyrics.rules(con)["authors"] == []
+    assert "Настоящие авторы" in client.get("/admin/lyrics?tab=rules").text
+    client.post("/admin/lyrics/rules", data={"csrf": csrf_of(page.text), "dash_artists": "cowboyclicker",
+                                             "authors": "vzk1ll, Onda Andar\n VZK1LL \n\n"})
+    assert lyrics.rules(con)["authors"] == ["vzk1ll", "Onda Andar"], "как reuploaders: запятая и строка, без повторов"
+    assert client.get("/api/lyrics/rules").json()["authors"] == ["vzk1ll", "Onda Andar"]
+    assert "vzk1ll" in client.get("/admin/lyrics?tab=rules").text
+    lyrics.set_pair(con, "sc:6", "a", "b")
+    assert lyrics.rules(con)["authors"] == ["vzk1ll", "Onda Andar"], "правка пары список не стирает"
     card = client.get("/admin/lyrics/sc:5")
     assert 'name="display"' in card.text and "checked" in card.text, "новая пара — показывать по умолчанию"
     client.post("/admin/lyrics/sc:5/pair", data={"csrf": csrf_of(card.text), "artist": "gothviolence", "title": "x"})

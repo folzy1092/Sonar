@@ -909,8 +909,10 @@ async def lyrics_rules_submit(request: Request):
     r = lyrics.rules(con)
     r["dash_artists"] = lyrics.split_names(form.get("dash_artists", ""))
     r["reuploaders"] = lyrics.split_names(form.get("reuploaders", ""))
+    r["authors"] = lyrics.split_names(form.get("authors", ""))
     lyrics.save_rules(con, r)
-    users.audit(con, s.admin.login, "lyrics_rules", None, dash=len(r["dash_artists"]), reuploaders=len(r["reuploaders"]))
+    users.audit(con, s.admin.login, "lyrics_rules", None, dash=len(r["dash_artists"]), reuploaders=len(r["reuploaders"]),
+                authors=len(r["authors"]))
     return _go("/lyrics", tab="rules", m="lyrics_rules")
 
 
