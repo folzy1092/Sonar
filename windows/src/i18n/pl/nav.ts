@@ -9,5 +9,5 @@ export default {
   'Вместе': 'Razem',
   'Трек, исполнитель, команда…': 'Utwór, wykonawca, polecenie…',
   'Закреплённое': 'Przypięte',
-  'Правый клик — открепить': 'Prawy klik — odepnij',
+  'Открепить правым кликом': 'Odepnij prawym kliknięciem',
 } satisfies Record<string, string>

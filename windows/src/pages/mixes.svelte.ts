@@ -167,7 +167,7 @@ class Mixes {
         return t('Малоизвестные исполнители рядом с твоим вкусом — по счётчику прослушиваний SoundCloud')
       case 'like': {
         const s = this.seed
-        return s ? t('Похожее на «{title}» — {artist}', { title: s.title, artist: s.artist }) : t('Выбери трек — соберу похожее')
+        return s ? t('Похожее на «{title}» — {artist}', { title: s.title, artist: s.artist }) : t('Выбери трек, соберу похожее')
       }
     }
   }

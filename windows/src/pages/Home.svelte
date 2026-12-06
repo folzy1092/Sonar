@@ -181,7 +181,7 @@
           title={mixes.title(id)}
           tracks={mixes.tracks(id)}
           loading={mixes.isLoading(id)}
-          hint={id === 'like' ? t('Выбери трек — соберу похожее') : t('Пока пусто — слушай и лайкай')}
+          hint={id === 'like' ? t('Выбери трек, соберу похожее') : t('Пока пусто. Слушай и лайкай')}
           icon={MIX_ICON[id]}
           onclick={() => router.go('mix', id)}
         />
@@ -190,7 +190,7 @@
   {:else if home.loading}
     {@render skeleton()}
   {:else}
-    <p class="empty">{t('Послушай что-нибудь — здесь соберётся подборка под утро, день, вечер и ночь.')}</p>
+    <p class="empty">{t('Послушай что-нибудь, и здесь соберётся подборка под утро, день, вечер и ночь.')}</p>
   {/if}
 </section>
 
@@ -205,7 +205,7 @@
   {:else if home.releasesLoading}
     {@render skeleton()}
   {:else}
-    <p class="empty">{t('Лайкай треки и исполнителей — здесь появятся их новые релизы за неделю.')}</p>
+    <p class="empty">{t('Лайкай треки и исполнителей, и здесь появятся их новые релизы за неделю.')}</p>
   {/if}
 </section>
 
@@ -243,7 +243,7 @@
     <ol class="recent" use:cascade={recentGrid.map((x) => x.ref).join("|")}>
       {#each recentGrid as tr, i (tr.ref)}
         <li>
-          <button class="recent-row press" title={`${tr.title} — ${tr.artist}`} onclick={() => playRecent(i)}>
+          <button class="recent-row press" title={`${tr.title} · ${tr.artist}`} onclick={() => playRecent(i)}>
             <Cover url={tr.cover_url} size={48} source={tr.ref} />
             <span class="recent-meta"><b>{tr.title}</b><small>{tr.artist}</small></span>
           </button>

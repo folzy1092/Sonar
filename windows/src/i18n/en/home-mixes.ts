@@ -1,8 +1,8 @@
 // Английский словарь (home-mixes): подборки «Для тебя» на Главной, страница подборки, выбор трека.
 // Ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
-  'Выбери трек — соберу похожее': 'Pick a track and I’ll find similar ones',
-  'Пока пусто — слушай и лайкай': 'Empty for now. Keep listening and liking',
+  'Выбери трек, соберу похожее': 'Pick a track and I’ll find similar ones',
+  'Пока пусто. Слушай и лайкай': 'Empty for now. Keep listening and liking',
   'Подборка Sonar': 'Sonar mix',
   'Сменить трек': 'Change track',
   'Выбрать трек': 'Pick a track',

@@ -59,7 +59,7 @@
         <li>
           <button
             class="pin press"
-            title={t('Правый клик — открепить')}
+            title={t('Открепить правым кликом')}
             onclick={() => open(p)}
             oncontextmenu={(e) => {
               e.preventDefault()

@@ -1,7 +1,7 @@
 // Польский словарь (home-mixes): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
-  'Выбери трек — соберу похожее': 'Wybierz utwór — zbiorę podobne',
-  'Пока пусто — слушай и лайкай': 'Na razie pusto — słuchaj i lajkuj',
+  'Выбери трек, соберу похожее': 'Wybierz utwór, zbiorę podobne',
+  'Пока пусто. Слушай и лайкай': 'Na razie pusto. Słuchaj i lajkuj',
   'Подборка Sonar': 'Zestaw Sonar',
   'Сменить трек': 'Zmień utwór',
   'Выбрать трек': 'Wybierz utwór',

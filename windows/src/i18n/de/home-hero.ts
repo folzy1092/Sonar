@@ -8,7 +8,7 @@ export default {
   'утра': 'in den Morgen',
   'Музыка, чтобы': 'Musik zum',
   'проснуться': 'Aufwachen',
-  'Новый день —': 'Neuer Tag,',
+  'Новый день,': 'Neuer Tag,',
   'новый звук': 'neuer Sound',
   'Кофе и что-то': 'Kaffee und etwas',
   'тёплое': 'Warmes',

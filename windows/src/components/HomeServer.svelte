@@ -49,7 +49,7 @@
       await player.playList(q.tracks, q.index, null, t('Продолжено с {device}', { device }), e.state.position_ms ?? 0)
       homeServer.dismissedAt = e.updated_at
       if (q.more > 0) {
-        toast.show(t('Перенесена часть очереди — ещё {n} {word} на {device}', { device, n: q.more, word: tn(q.more, ['трек', 'трека', 'треков']) }))
+        toast.show(t('Перенесена часть очереди: ещё {n} {word} на {device}', { device, n: q.more, word: tn(q.more, ['трек', 'трека', 'треков']) }))
       }
     } finally {
       busy = false
