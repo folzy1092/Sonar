@@ -77,6 +77,11 @@
     <textarea id="reuploaders" name="reuploaders" maxlength="5000">{{ rules.reuploaders | join('\n') }}</textarea>
     <span class="hint">Ники залививших, у которых исполнитель всегда не настоящий: разбор «артист - трек» идёт первым</span>
   </div>
+  <div class="field">
+    <label for="authors">Настоящие авторы (не перезаливы)</label>
+    <textarea id="authors" name="authors" maxlength="5000">{{ rules.authors | join('\n') }}</textarea>
+    <span class="hint">Ники загрузивших, чьи заливы и есть оригиналы. Трек показывается как есть, без «залил …», текст ищется по нику как по артисту. По нику в строке. До суток на устройствах</span>
+  </div>
   <p class="note">Ручных пар «это перезалив» — {{ rules.pairs | length }}, инструменталов — {{ rules.ignore | length }}; правятся в карточке трека. Клиенты читают правила из <span class="mono">GET /lyrics/rules</span></p>
   <div><button class="btn primary">Сохранить</button></div>
 </form>

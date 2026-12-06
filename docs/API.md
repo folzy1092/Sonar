@@ -1401,7 +1401,7 @@ Sonar). Телефон шлёт `pair` с кодом → ПК отвечает `
 |---|---|---|
 | GET | `/lyrics/{ref}` | свой текст трека: `{ref, synced, text, source: "sonar", updated_at}` или `404 not_found` |
 | POST | `/lyrics/misses` | `{misses: [{ref, artist, title}]}` (до 50) → `{accepted: n}` |
-| GET | `/lyrics/rules` | правила разбора перезаливов, без входа: `{dash_artists, reuploaders, pairs, ignore}`; `pairs` — ref → `{artist, title, display}` (`display` — показывать трек под парой: «залил …», 2026-12-02) |
+| GET | `/lyrics/rules` | правила разбора перезаливов, без входа: `{dash_artists, reuploaders, authors, pairs, ignore}`; `authors` — массив ников загрузивших (строки, без повторов по регистру, ≤ 100 символов), чьи заливы — оригиналы: не перезалив, показ как есть (2026-12-06); `pairs` — ref → `{artist, title, display}` (`display` — показывать трек под парой: «залил …», 2026-12-02) |
 | POST | `/lyrics/translate` | `{ref, lang, lines[]}` → `{lines: [{tr, translit\|null}], same, cached}` (PACK_2 §3, 2026-11-30) |
 | GET | `/public/lyrics?a=&t=&ref=` | без входа (страница трека сайта, PACK_3 §4, 2026-11-30): `{source: "sonar"\|"genius", plain}` или `404 not_found`; `a`/`t` пустые или длиннее 200 — `400 bad_request`; 30 в минуту на IP — `429 too_many`; `Cache-Control: public, max-age=3600` |
 
