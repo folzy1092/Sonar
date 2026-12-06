@@ -78,6 +78,7 @@ class Build:
     audience: tuple[str, ...] | None = None   # id пользователей; None — все
     minimum: str | None = None                 # ниже — обновление обязательное (iPhone — номер сборки, ПК — версия)
     rollout: int | None = None                 # процент людей (1…99): видят те, чья корзина `in_rollout` < процента
+    on_site: bool = False                      # владелец показывает эту версию на сайте (текущая релизная — всегда)
 
     def notes_for(self, lang: str) -> str:
         """Описание на языке клиента; нет такого — английское, потом русское."""
@@ -278,10 +279,10 @@ def _audience_json(ids: list[str] | tuple[str, ...] | None, percent: int | None)
 
 def _row(r: sqlite3.Row | tuple) -> Build:
     (id_, platform, channel, tag, version, build, notes_json, signature, file, size, sha256, published_at,
-     published_by, revoked, audience_json, minimum) = r
+     published_by, revoked, audience_json, minimum, on_site) = r
     ids, percent = _audience(audience_json)
     return Build(id_, platform, channel, tag, version, build, json.loads(notes_json), signature, file, size, sha256,
-                 published_at, published_by, bool(revoked), ids, minimum or None, percent)
+                 published_at, published_by, bool(revoked), ids, minimum or None, percent, bool(on_site))
 
 
 def in_rollout(platform: str, user_id: str, percent: int) -> bool:
@@ -303,7 +304,7 @@ def visible_to(b: Build, user_id: str | None) -> bool:
 
 
 COLUMNS = ("id, platform, channel, tag, version, build, notes_json, signature, file, size, sha256, published_at, "
-           "published_by, revoked, audience_json, minimum")
+           "published_by, revoked, audience_json, minimum, on_site")
 
 
 def listing(con: sqlite3.Connection) -> list[Build]:
@@ -349,13 +350,41 @@ def pinned(con: sqlite3.Connection, platform: str, channel: str, tag: str, any_s
     return _row(r) if r else None
 
 
+def site_builds(con: sqlite3.Connection, platform: str) -> list[tuple[Build, bool]]:
+    """Версии для «Скачать» на сайте (решение владельца 2026-12-06): релизные, не отозванные, для всех (без аудитории и
+    процента) — те, что владелец отметил «Показывать на сайте», и всегда текущая релизная. Новые сверху; `True` — текущая."""
+    cur = current(con, platform, "release")      # без пользователя — только сборки для всех
+    rows = con.execute(f"SELECT {COLUMNS} FROM builds WHERE platform = ? AND channel = 'release' AND revoked = 0",
+                       (platform,)).fetchall()
+    shown = [b for b in map(_row, rows) if visible_to(b, None) and (b.on_site or (cur is not None and b.id == cur.id))]
+    shown.sort(key=_version_key, reverse=True)
+    return [(b, cur is not None and b.id == cur.id) for b in shown]
+
+
+def set_on_site(con: sqlite3.Connection, build_id: int, on_site: bool) -> Build:
+    """«Показывать на сайте» / «Скрыть с сайта». Только у релизных сборок: бета на сайт не попадает никогда."""
+    b = get(con, build_id)
+    if b is None:
+        raise BuildError("no_build")
+    if b.channel != "release":
+        raise BuildError("not_release")
+    with tx(con):
+        con.execute("UPDATE builds SET on_site = ? WHERE id = ?", (int(on_site), build_id))
+    b = get(con, build_id)
+    assert b is not None
+    return b
+
+
 def prune(con: sqlite3.Connection, data_dir: Path, platform: str, channel: str, keep: int = KEEP) -> list[str]:
     """Оставить `keep` последних сборок канала — и всегда последнюю сборку для всех: после нескольких выпусков
-    процентом остальные люди (и «Скачать» на сайте) не должны остаться без сборки."""
+    процентом остальные люди (и «Скачать» на сайте) не должны остаться без сборки. Сборки «на сайте» не трогает."""
     rows = [_row(r) for r in con.execute(f"SELECT {COLUMNS} FROM builds WHERE platform = ? AND channel = ? "
                                          "ORDER BY published_at DESC, id DESC", (platform, channel)).fetchall()]
     public = next((b for b in rows if not b.revoked and visible_to(b, None)), None)
-    old = [(b.id, b.tag) for b in rows[keep:] if b is not public]
+    # отмеченные «Показывать на сайте» владелец оставил для выбора версии — их не чистим (2026-12-06),
+    # но только пока они реально видны на сайте: отозванная или закрытая сборка с флагом чистится как обычная
+    old = [(b.id, b.tag) for b in rows[keep:]
+           if b is not public and not (b.on_site and not b.revoked and visible_to(b, None))]
     with tx(con):
         con.executemany("DELETE FROM builds WHERE id = ?", [(id_,) for id_, _ in old])
     for _, tag in old:

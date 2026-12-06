@@ -64,6 +64,8 @@ MESSAGES = {
     "published": "Сборка выпущена: файлы скачаны, клиенты увидят её при следующей проверке",
     "revoked": "Сборка отозвана — клиенты её больше не видят", "restored": "Сборка снова доступна",
     "promoted": "Бета выпущена в релиз всем", "configured": "Аудитория и обязательность сохранены",
+    "site_shown": "Версия показывается на сайте", "site_hidden": "Версия скрыта с сайта (текущая релизная видна всегда)",
+    "not_release": "На сайте показываются только релизные сборки",
     "not_beta": "В релиз переводится только сборка из беты", "no_file": "Файла сборки нет на диске — выпусти заново",
     "bad_minimum": "«Обязательно ниже»: ПК — версия вида 0.3.0, iPhone — номер сборки",
     "bad_audience": "В аудитории незнакомый логин, больше 50 человек или процент не от 1 до 99",
@@ -92,7 +94,7 @@ ACTIONS = {"login": "Вход в админку", "password": "Смена пар
            "close_sessions": "Закрыты другие сессии админки", "login_failed": "Неудачный вход в админку",
            "publish_build": "Выпуск сборки", "revoke_build": "Отзыв сборки", "restore_build": "Возврат сборки",
            "promote_build": "Бета → релиз", "configure_build": "Аудитория сборки", "delete_build": "Сборка убрана",
-           "broadcast": "Рассылка",
+           "site_show": "Версия на сайте", "site_hide": "Версия скрыта с сайта", "broadcast": "Рассылка",
            "reset_admin_password": "Сброс пароля админки из бота", "ban_expired": "Срок бана вышел",
            "report_block": "Закрыты обращения", "report_unblock": "Открыты обращения", "update_site": "Обновление сайта", "update_server": "Обновление сервера", "restart_server": "Перезапуск сервера", "restart_bot": "Перезапуск бота", "restart_api": "Перезапуск API",
            "grant_staff": "Выданы права", "revoke_staff": "Забраны права",
@@ -631,8 +633,10 @@ async def builds_page(request: Request):
         chosen = next((r for r in candidates if r.get("tag_name") == tag), None)
     names = {b.id: builds.audience_names(st.con, b) for b in published if b.audience}
     labels = {b.id: builds.audience_label(st.con, b) for b in published}
+    site = [x for platform in builds.FILES for x in builds.site_builds(st.con, platform)]
     return _page(request, "builds.html", s, published=published, candidates=candidates, gh_error=gh_error,
                  chosen=chosen, out={b.tag for b in published}, names=names, labels=labels,
+                 on_site={b.id for b, _ in site}, current_ids={b.id for b, is_current in site if is_current},
                  nav="builds")
 
 
@@ -738,9 +742,16 @@ async def builds_action(request: Request, build_id: int, action: str):
     form = await _form(request)
     if not _csrf_ok(s, form):
         return _go("/builds", e="csrf")
-    if action not in ("revoke", "restore", "promote"):
+    if action not in ("revoke", "restore", "promote", "site_show", "site_hide"):
         return _go("/builds", e="no_build")
     st = _state(request)
+    if action in ("site_show", "site_hide"):
+        try:
+            b = builds.set_on_site(st.con, build_id, action == "site_show")
+        except builds.BuildError as err:
+            return _go("/builds", e=err.code)
+        users.audit(st.con, s.admin.login, action, b.tag, channel=b.channel, version=b.version)
+        return _go("/builds", m="site_shown" if action == "site_show" else "site_hidden")
     try:
         if action == "promote":
             b = builds.promote(st.con, st.settings.data_dir, build_id, s.admin.login)

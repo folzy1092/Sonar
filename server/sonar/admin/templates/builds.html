@@ -46,11 +46,17 @@
   <div class="table-wrap">
   <table>
     <thead><tr><th>Сборка</th><th>Канал</th><th>Версия</th><th>Размер</th><th>Выпущена</th><th></th></tr></thead>
+    {% for plat in published | map(attribute='platform') | unique | sort %}
+    {% set rows = published | selectattr('platform', 'equalto', plat) | list %}
+    {% if rows %}
     <tbody>
-    {% for b in published %}
+    <tr><th colspan="6">{{ PLATFORM_NAMES.get(plat, plat) }}</th></tr>
+    {% for b in rows %}
     <tr>
-      <td><span class="mono">{{ b.tag }}</span> <span class="muted">{{ PLATFORM_NAMES.get(b.platform, b.platform) }}</span></td>
+      <td><span class="mono">{{ b.tag }}</span></td>
       <td>{{ CHANNEL_NAMES[b.channel] }}{% if b.revoked %} <span class="tag bad">отозвана</span>{% endif %}
+        {% if b.id in current_ids %}<span class="tag">текущая</span>{% endif %}
+        {% if b.id in on_site %}<span class="tag" title="Видна в «Скачать» на сайте{{ ' — текущая релизная видна всегда' if b.id in current_ids and not b.on_site }}">на сайте</span>{% endif %}
         {% if b.audience %}<span class="tag" title="{{ names.get(b.id, []) | join(', ') }}">кому: {{ b.audience | length }}</span>{% endif %}
         {% if b.rollout is not none %}<span class="tag">{{ b.rollout }}% людей</span>{% endif %}
         {% if b.minimum %}<span class="tag">обязательно ниже {{ b.minimum }}</span>{% endif %}</td>
@@ -63,6 +69,9 @@
         <form class="inline" method="post" action="{{ BASE }}/builds/{{ b.id }}/promote"><input type="hidden" name="csrf" value="{{ csrf }}">
           <label class="toggle"><input type="checkbox" name="notify" value="1"> разослать</label>
           <button class="btn primary" title="Те же файлы и описание — в релиз всем">В релиз</button></form>
+        {% endif %}
+        {% if b.channel == 'release' %}
+        <form class="inline" method="post" action="{{ BASE }}/builds/{{ b.id }}/{{ 'site_hide' if b.on_site else 'site_show' }}"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn ghost" title="Версия в списке «Скачать» на сайте; текущая релизная видна всегда">{{ 'Скрыть с сайта' if b.on_site else 'Показывать на сайте' }}</button></form>
         {% endif %}
         <form class="inline" method="post" action="{{ BASE }}/builds/{{ b.id }}/{{ 'restore' if b.revoked else 'revoke' }}"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn ghost">{{ 'Вернуть' if b.revoked else 'Отозвать' }}</button></form>
         </div>
@@ -77,6 +86,8 @@
     </tr>
     {% endfor %}
     </tbody>
+    {% endif %}
+    {% endfor %}
   </table>
   </div>
   {% else %}

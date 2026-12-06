@@ -472,6 +472,7 @@ CREATE TABLE IF NOT EXISTS builds (
   revoked       INTEGER NOT NULL DEFAULT 0,
   audience_json TEXT,                    -- ["<user id>", …] или {"ids": […], "percent": n} — кому видна; NULL — всем
   minimum       TEXT,                    -- ниже — обязательное: ПК — версия, iPhone — номер сборки
+  on_site       INTEGER NOT NULL DEFAULT 0, -- 1 — версия видна на сайте в «Скачать» (текущая релизная — всегда)
   UNIQUE (platform, channel, tag)
 );
 -- Перевод текстов песен (PACK_2 §3): кэш по нормализованному тексту (у ремиксов тот же текст), сутки — 30 новых на пользователя.
@@ -563,6 +564,8 @@ COLUMNS = [
     # «Сборки» (ADMIN.md §2): кому видна (JSON-список id, NULL — всем) и ниже какой версии обновление обязательное
     ("builds", "audience_json", "TEXT"),
     ("builds", "minimum", "TEXT"),
+    # какие версии видны на сайте в «Скачать» (решение владельца 2026-12-06); текущая релизная — всегда
+    ("builds", "on_site", "INTEGER NOT NULL DEFAULT 0"),
     # «Вместе»: счётчики снимков плейлистов за всё время (list_shares.record_open / record_save)
     ("list_shares", "opens", "INTEGER NOT NULL DEFAULT 0"),
     ("list_shares", "saves", "INTEGER NOT NULL DEFAULT 0"),

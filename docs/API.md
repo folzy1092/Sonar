@@ -1196,6 +1196,7 @@ iPhone: `Core/Export/PlaylistExport.swift` (те же правила; ключи
 | GET | `/updates/manifest.plist?fetchurl=&bundleid=&name=&version=` (без авт.) | `manifest.plist` для `itms-services` |
 | GET, HEAD | `/downloads/{канал}/{Sonar-setup.exe\|Sonar.ipa}` (без `/api`) | текущая сборка; нет — 302 на релизы GitHub |
 | GET, HEAD | `/downloads/{канал}/{тег}/{файл}` (без `/api`) | конкретная сборка (её адрес — в манифестах), отозвана — 404 |
+| GET | `/builds/site` (без авт., `Cache-Control: public, max-age=300`) | версии для «Скачать» на сайте (2026-12-06), формат ниже |
 | POST | `/updates/ci` (`Authorization: Bearer $SONAR_CI_TOKEN`) | `{tag}` → `202 {queued, tag, channel: "beta"}`: CI объявляет сборку, сервер в фоне качает её в **бету**; без `SONAR_CI_TOKEN` (≥ 32 символов) в окружении — 404, чужой токен — 401, две загрузки уже идут — 429 |
 
 **Аудитория и обязательность (2026-11-30, ADMIN.md §2).** Клиенты шлют сессию (`Authorization: Bearer`) в запрос обновлений
@@ -1245,6 +1246,29 @@ iPhone: `Core/Export/PlaylistExport.swift` (те же правила; ключи
 {"enabled": true, "build": 760, "version": "0.2.1", "minimum_build": 0, "title": "Sonar 0.2.1",
  "notes": "What’s new", "ipa_url": "https://try-sonar.ru/downloads/beta/ios-build-760/Sonar.ipa",
  "url": "https://try-sonar.ru/#download"}
+```
+
+**Версии на сайте (решение владельца 2026-12-06).** На сайте можно выбрать версию для скачивания (0.3.0, 0.3.2, 0.4.0 …);
+какие видны — решает владелец в админке «Сборки» (кнопка «Показывать на сайте» / «Скрыть с сайта», колонка `builds.on_site`).
+Текущая релизная сборка каждой платформы видна всегда, без флага. Отдаются только `channel = release`, не отозванные и
+**для всех** (сборки с аудиторией или процентом людей на сайт не попадают); бета — никогда. Сверху новые (по версии у ПК, по номеру
+сборки у iPhone). `published_at` — мс Unix; `notes` — «Что нового» как хранится (`ru` и `en` есть всегда, остальные языки — если
+владелец их заполнил); `url` — тот же адрес файла, что в ответах обновлений (`/downloads/release/<тег>/<файл>`); `current` — это
+текущая релизная сборка платформы (она же `/downloads/release/<файл>`). Нечего показывать — пустой список платформы.
+
+```json
+// GET /api/builds/site
+{"windows": [
+   {"tag": "windows-v0.4.0", "version": "0.4.0", "published_at": 1765000000000, "size": 18874368,
+    "notes": {"ru": "Что нового", "en": "What’s new", "uk": "Що нового"},
+    "url": "https://try-sonar.ru/downloads/release/windows-v0.4.0/Sonar-setup.exe", "current": true},
+   {"tag": "windows-v0.3.2", "version": "0.3.2", "published_at": 1764000000000, "size": 18700000,
+    "notes": {"ru": "…", "en": "…"},
+    "url": "https://try-sonar.ru/downloads/release/windows-v0.3.2/Sonar-setup.exe", "current": false}],
+ "ios": [
+   {"tag": "ios-build-751", "version": "0.2.0", "published_at": 1765000000000, "size": 9000000,
+    "notes": {"ru": "…", "en": "…"},
+    "url": "https://try-sonar.ru/downloads/release/ios-build-751/Sonar.ipa", "current": true}]}
 ```
 
 `changelog.json` («Архив версий») клиенты пока читают с `raw.githubusercontent.com/folzy1092/Sonar/main/updates/`.
