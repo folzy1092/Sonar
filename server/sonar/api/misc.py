@@ -1,10 +1,14 @@
 """`GET /health`, `GET /config`, `POST /events` — первые методы API (до /api жили в корне, там остались алиасы)."""
 from __future__ import annotations
 
+import os
+import time
+from pathlib import Path
+
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
 
-from .. import events, payments
+from .. import builds, events, payments
 from ..admin import prefs
 from ..events import Device
 from .deps import client_ip, device
@@ -16,6 +20,35 @@ router = APIRouter()
 @router.get("/health")
 async def health():
     return {"ok": True}
+
+
+STARTED_AT = int(time.time())   # запуск процесса API
+
+
+def _site_installed_at() -> int | None:
+    """Когда `sync.py` поставил сайт: время файла `site/.version` в `SONAR_HOME`; вне хостинга — None."""
+    home = os.environ.get("SONAR_HOME", "").strip()
+    try:
+        return int((Path(home) / "site" / ".version").stat().st_mtime) if home else None
+    except OSError:
+        return None
+
+
+@router.get("/version")
+async def version(request: Request):
+    """Что сейчас стоит на сервере (публично, без личных данных): коммит кода, время запуска, версия и время установки
+    сайта, текущие релизные сборки. Агент сверяет `sha` с `git log origin/main` и сам видит, был ли `/update`."""
+    st = request.app.state
+    current = st.updater.current() if getattr(st, "updater", None) else {"sha": "", "site": ""}
+    out_builds = {}
+    for platform in ("windows", "ios"):
+        b = builds.current(st.con, platform, "release")
+        out_builds[platform] = None if b is None else {"version": b.version, "build": b.build,
+                                                        "published_at": b.published_at}
+    return JSONResponse({"sha": (current.get("sha") or "")[:12] or None, "started_at": STARTED_AT,
+                         "site": {"version": (current.get("site") or "")[:12] or None,
+                                  "installed_at": _site_installed_at()},
+                         "builds": out_builds}, headers={"Cache-Control": "no-store"})
 
 
 @router.get("/whoami")

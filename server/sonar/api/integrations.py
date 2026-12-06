@@ -1,7 +1,7 @@
 """Интеграции (API.md §7, SERVER_PROMPT этап 5): ключ API и «сейчас играет» для selfbot и своих сервисов.
 
 Ключ один на аккаунт и тот же, что в боте (BOT.md §2.6а): создаётся / перевыпускается из приложения сессией,
-а `/oauth/*` принимают сам ключ — заголовком `Authorization: Bearer <ключ>` или `?token=`, как у Dotify.
+а `/oauth/*` принимают сам ключ — заголовком `Authorization: Bearer <ключ>` или `?token=`.
 `/oauth/now` собирается из последнего `PUT /player/state`: метаданные трека клиент кладёт в `state.track`.
 """
 from __future__ import annotations
@@ -72,9 +72,9 @@ def _text(v) -> str:
 
 
 def now_json(state: dict | None, heartbeat_at: int | None, now: int) -> dict:
-    """Ответ `/oauth/now` в формате Dotify из последнего PlayerState (чистая функция — для тестов).
+    """Ответ `/oauth/now` в формате, который ждут внешние виджеты, из последнего PlayerState (чистая функция — для тестов).
 
-    Как у Dotify: `position_ms` — позиция на момент `updated_at` (когда пришёл снимок), досчитывает читатель.
+    `position_ms` — позиция на момент `updated_at` (когда пришёл снимок), досчитывает читатель.
     Сервер сам не прибавляет `now − updated_at`, иначе читатель прибавит ещё раз и будет спешить на возраст снимка."""
     updated = heartbeat_at or now
     ref = state.get("ref") if state else None

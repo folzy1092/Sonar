@@ -551,7 +551,7 @@ COLUMNS = [
     ("users", "ban_reason", "TEXT"),
     ("users", "banned_at", "INTEGER"),
     ("users", "ban_until", "INTEGER"),   # NULL при banned = 1 — навсегда (bans.py)
-    # метаданные трека для лайков из /dotify и синка (DB.md `tracks`)
+    # метаданные трека для лайков и синка (DB.md `tracks`)
     ("tracks", "artists_json", "TEXT"),
     ("tracks", "url", "TEXT"),
     # альбом трека из карточки PUT /player/state — чарт альбомов (charts.py)

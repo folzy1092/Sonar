@@ -45,6 +45,14 @@ def add_session(con, token="tok", banned=0) -> str:
     return uid
 
 
+def test_version_is_public_and_not_cached(client):
+    r = client.get("/api/version")
+    assert r.status_code == 200 and r.headers["cache-control"] == "no-store"
+    body = r.json()
+    assert set(body) == {"sha", "started_at", "site", "builds"}
+    assert set(body["builds"]) == {"windows", "ios"} and body["started_at"] > 0
+
+
 def test_health_and_aliases(client):
     assert client.get("/api/health").json() == {"ok": True}
     assert client.get("/health").json() == {"ok": True}  # старый путь — алиас

@@ -1,4 +1,4 @@
-"""Ключ API и «сейчас играет» (SERVER_PROMPT этап 5, API.md §7): ключ из приложения = ключ бота, `/oauth/now` — формат Dotify."""
+"""Ключ API и «сейчас играет» (SERVER_PROMPT этап 5, API.md §7): ключ из приложения = ключ бота, `/oauth/now` — формат для внешних виджетов."""
 import pytest
 from fastapi.testclient import TestClient
 

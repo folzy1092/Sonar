@@ -4,7 +4,7 @@
 заново), остальное — последняя запись.
 
 Сервер значения не разбирает: строка — `(тип, ключ) → JSON`, `null` — удалено. Так новые типы клиентов не
-требуют правок сервера. Исключения — `/dotify` (пишет лайки сам) и прослушивания (`plays`, своя таблица).
+требуют правок сервера. Исключение — прослушивания (`plays`, своя таблица).
 """
 from __future__ import annotations
 
@@ -88,7 +88,7 @@ def current_rev(con: sqlite3.Connection) -> int:
 
 
 def put(con: sqlite3.Connection, user_id: str, kind: str, key: str, value, client_ts: int) -> int:
-    """Записать строку с новым rev (без проверки op_id) — для серверных записей (`/dotify`)."""
+    """Записать строку с новым rev (без проверки op_id) — для серверных записей."""
     rev = next_rev(con)
     con.execute("INSERT INTO sync_rows (user_id, type, key, value_json, rev, client_ts) VALUES (?,?,?,?,?,?)"
                 " ON CONFLICT(user_id, type, key) DO UPDATE SET value_json = excluded.value_json, rev = excluded.rev,"

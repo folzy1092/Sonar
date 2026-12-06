@@ -121,6 +121,18 @@ def now_playing(con: sqlite3.Connection, user_id: str, now: int) -> dict | None:
     return player(con, user_id, now)[0]
 
 
+def hidden_playlists(con: sqlite3.Connection, user_id: str, settings: dict) -> set[str]:
+    """Плейлисты, которых гость не видит нигде (список, витрина, обложки, счётчик, страница плейлиста): спрятанные
+    «от других» (`privacy.hidden_playlists`), скрытые из «Все» (`hidden` строки) и чужие совместные (где он участник —
+    их приватность ведёт владелец). Единое место: правило раньше жило в четырёх копиях, и витрина о двух из трёх забывала."""
+    from .collab import member_playlists   # не наверху: collab → friends → public_profile
+    ids = settings.get("privacy.hidden_playlists")
+    hidden = {i for i in ids if isinstance(i, str)} if isinstance(ids, list) else set()
+    hidden |= member_playlists(con, user_id)
+    hidden |= {pid for pid, v in _rows(con, user_id, "playlist") if v.get("hidden")}
+    return hidden
+
+
 def _open_cards(con: sqlite3.Connection, user_id: str, settings: dict):
     """Карточки треков пользователя, которые гостю и так открыты: Любимые — если открыты, плейлисты — открытые и не
     спрятанные. (запасной ref из ключа лайка, карточка)."""
@@ -129,10 +141,8 @@ def _open_cards(con: sqlite3.Connection, user_id: str, settings: dict):
             if isinstance(v.get("track"), dict):
                 yield key, v["track"]
     if _open(settings, "playlists"):
-        hidden_ids = settings.get("privacy.hidden_playlists")
-        from .collab import member_playlists   # не наверху: collab → friends → public_profile
-        hidden = (set(hidden_ids) if isinstance(hidden_ids, list) else set()) | member_playlists(con, user_id)
-        shown = {pid for pid, v in _rows(con, user_id, "playlist") if not v.get("hidden") and pid not in hidden}
+        hidden = hidden_playlists(con, user_id, settings)
+        shown = {pid for pid, _ in _rows(con, user_id, "playlist") if pid not in hidden}
         for _, v in _rows(con, user_id, "playlist_item"):
             if v.get("playlist_id") in shown and isinstance(v.get("track"), dict):
                 yield "", v["track"]
@@ -287,15 +297,12 @@ def likes_page(con: sqlite3.Connection, uid: str, viewer_id: str | None, after: 
 def playlist_tracks(con: sqlite3.Connection, uid: str, viewer_id: str | None, pid: str) -> dict | None:
     """Открытый плейлист профиля с треками (FIXES Э5в §1): те же правила, что у списка плейлистов в профиле —
     раздел открыт смотрящему, плейлист не скрыт и не чужой совместный. Иначе None."""
-    from .collab import member_playlists   # не наверху: collab → friends → public_profile
     settings = for_viewer(con, uid, viewer_id, _settings(con, uid))
     if not _open(settings, "playlists"):
         return None
-    hidden_ids = settings.get("privacy.hidden_playlists")
-    hidden = (set(hidden_ids) if isinstance(hidden_ids, list) else set()) | member_playlists(con, uid)
-    if pid in hidden:
+    if pid in hidden_playlists(con, uid, settings):
         return None
-    meta = next((v for key, v in _rows(con, uid, "playlist") if key == pid and not v.get("hidden")), None)
+    meta = next((v for key, v in _rows(con, uid, "playlist") if key == pid), None)
     if meta is None:
         return None
     rows = sorted((v for _, v in _rows(con, uid, "playlist_item") if v.get("playlist_id") == pid), key=_position)
@@ -313,12 +320,9 @@ def _position(item: dict) -> float:
     return p if isinstance(p, (int, float)) else 0
 
 
-def playlists(con: sqlite3.Connection, user_id: str, hidden_ids) -> tuple[list[dict] | None, int]:
-    from .collab import member_playlists   # не наверху: collab → friends → public_profile
-    hidden = set(hidden_ids) if isinstance(hidden_ids, list) else set()
-    # чужие совместные (где он участник) в его профиле не показываем: их приватность ведёт владелец
-    hidden |= member_playlists(con, user_id)
-    lists = {pid: v for pid, v in _rows(con, user_id, "playlist") if not v.get("hidden") and pid not in hidden}
+def playlists(con: sqlite3.Connection, user_id: str, settings: dict) -> tuple[list[dict] | None, int]:
+    hidden = hidden_playlists(con, user_id, settings)
+    lists = {pid: v for pid, v in _rows(con, user_id, "playlist") if pid not in hidden}
     if not lists:
         return None, 0
     items = defaultdict(list)
@@ -337,17 +341,17 @@ def playlists(con: sqlite3.Connection, user_id: str, hidden_ids) -> tuple[list[d
     return [{k: p[k] for k in p if k != "_at"} for p in out[:PLAYLISTS_MAX]], len(out)
 
 
-def showcase(settings: dict) -> list[dict]:
+def showcase(con: sqlite3.Connection, user_id: str, settings: dict) -> list[dict]:
     raw = settings.get("profile.showcase")
     if not isinstance(raw, list):
         return []
-    hidden_ids = settings.get("privacy.hidden_playlists")
-    hidden = set(hidden_ids) if isinstance(hidden_ids, list) else set()
+    hidden = hidden_playlists(con, user_id, settings)
     out = []
     for s in raw:
-        if not isinstance(s, dict) or not _text(s.get("title")) or s.get("ref") in hidden:
+        if not isinstance(s, dict) or not _text(s.get("title")):
             continue
-        if s.get("kind") == "playlist" and not _open(settings, "playlists"):
+        ref = _text(s.get("ref"))
+        if s.get("kind") == "playlist" and (not ref or ref in hidden or not _open(settings, "playlists")):
             continue
         out.append({"kind": _text(s.get("kind")), "ref": _text(s.get("ref")), "title": _text(s.get("title")),
                     "subtitle": _text(s.get("subtitle")), "cover_url": _text(s.get("cover_url")) or None})
@@ -374,7 +378,7 @@ def build(con: sqlite3.Connection, user: sqlite3.Row, now: int, viewer_id: str |
     if not friends_open:
         private.append("friends")
     stat, top = stats(con, uid, now, settings) if "stats" not in private else (None, [])
-    pls, pl_count = (playlists(con, uid, settings.get("privacy.hidden_playlists"))
+    pls, pl_count = (playlists(con, uid, settings)
                      if "playlists" not in private else (None, 0))
     playing, last = player(con, uid, now) if "now_playing" not in private else (None, None)
     return {
@@ -388,7 +392,7 @@ def build(con: sqlite3.Connection, user: sqlite3.Row, now: int, viewer_id: str |
         "deep": subs.effective(con, uid, now) is not None,
         "likes": None if "likes" in private else likes(con, uid),
         "playlists": pls, "playlist_count": pl_count,
-        "showcase": showcase(settings),
+        "showcase": showcase(con, uid, settings),
         "look": profile_look.look(con, uid, user["username"]),
         "friends": friends_block(con, uid, viewer_id) if friends_open else None,
         # общих друзей — только вошедшему, не себе и только если список друзей ему открыт

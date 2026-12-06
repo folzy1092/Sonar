@@ -1,0 +1,73 @@
+"""Публичный профиль: скрытый плейлист не виден гостю нигде — ни в списке, ни в витрине, ни в обложках, ни в счётчике,
+ни отдельной страницей плейлиста."""
+import json
+
+from sonar import public_profile
+from sonar.db import now_ms
+
+UID = "u-hide"
+
+
+def put(con, kind, key, value):
+    con.execute("INSERT OR REPLACE INTO sync_rows (user_id, type, key, value_json, rev, client_ts) VALUES (?,?,?,?,1,0)",
+                (UID, kind, key, None if value is None else json.dumps(value)))
+
+
+def card(ref, cover):
+    return {"ref": ref, "title": f"трек {ref}", "artist": "Скрытый", "cover_url": cover, "duration_ms": 1000}
+
+
+def make_user(con):
+    con.execute("INSERT INTO users (id, number, login, username, display_name, created_at, banned)"
+                " VALUES (?,?,?,?,?,?,0)", (UID, 77, "hid", "hid", "Hid", 1700000000000))
+    return con.execute("SELECT * FROM users WHERE id = ?", (UID,)).fetchone()
+
+
+def fill(con):
+    """Открытый плейлист `pl_ok` и четыре скрытых разными способами; у каждого свои обложки."""
+    for pid, extra in (("pl_ok", {}), ("pl_priv", {}), ("pl_all", {"hidden": True}), ("pl_member", {})):
+        put(con, "playlist", pid, {"name": pid, "hidden": False, "updated_at": 5, **extra})
+        put(con, "playlist_item", f"{pid}-1", {"playlist_id": pid, "ref": f"sc:{pid}", "position": 1,
+                                                "track": card(f"sc:{pid}", f"https://c/{pid}")})
+    put(con, "setting", "privacy.hidden_playlists", ["pl_priv"])
+    con.execute("INSERT INTO playlist_collab (playlist_id, user_id, role, added_at) VALUES ('pl_member', ?, 'member', 0)", (UID,))
+    con.execute("INSERT INTO plays (user_id, ref, artist, played_at, listened_ms) VALUES (?,?,?,?,?)",
+                (UID, "sc:pl_priv", "Скрытый", now_ms(), 60_000))
+    put(con, "setting", "profile.showcase", [{"kind": "playlist", "ref": pid, "title": pid} for pid in
+                                             ("pl_ok", "pl_priv", "pl_all", "pl_member")]
+        + [{"kind": "track", "ref": "sc:1", "title": "трек"}])
+
+
+def build(con, viewer=None):
+    return public_profile.build(con, con.execute("SELECT * FROM users WHERE id = ?", (UID,)).fetchone(), now_ms(), viewer)
+
+
+def test_hidden_playlists_are_nowhere_in_public_profile(con):
+    make_user(con)
+    fill(con)
+    p = build(con)
+    assert [x["id"] for x in p["playlists"]] == ["pl_ok"], "список"
+    assert p["playlist_count"] == 1, "счётчик"
+    assert [s["ref"] for s in p["showcase"]] == ["pl_ok", "sc:1"], "витрина: скрытые «от других», из «Все» и чужие совместные уходят"
+    assert [a["cover_url"] for a in p["top_artists"]] == [None], "обложка исполнителя не берётся из скрытого плейлиста"
+    assert public_profile._covers(con, UID, public_profile._settings(con, UID)) == {"sc:pl_ok": "https://c/pl_ok"}, "обложки"
+
+
+def test_hidden_playlist_page_is_closed(con):
+    make_user(con)
+    fill(con)
+    for pid in ("pl_priv", "pl_all", "pl_member"):
+        assert public_profile.playlist_tracks(con, UID, None, pid) is None, pid
+    assert public_profile.playlist_tracks(con, UID, None, "pl_ok")["id"] == "pl_ok"
+
+
+def test_hidden_playlists_junk_in_setting_does_not_break(con):
+    """В настройке мусор (не список, вложенные значения) — профиль всё равно строится."""
+    make_user(con)
+    fill(con)
+    put(con, "setting", "privacy.hidden_playlists", [["x"], {"a": 1}, 5, "pl_priv"])
+    put(con, "setting", "profile.showcase", [{"kind": "playlist", "ref": ["bad"], "title": "кривая"},
+                                             {"kind": "playlist", "ref": "pl_ok", "title": "ok"}])
+    p = build(con)
+    assert [s["ref"] for s in p["showcase"]] == ["pl_ok"]
+    assert [x["id"] for x in p["playlists"]] == ["pl_ok"]
