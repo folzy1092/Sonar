@@ -56,5 +56,9 @@ final class GroupsCacheTests: XCTestCase {
         GroupsCache.write(owner: "me", payload: payload(), now: 5, file: file)
         XCTAssertNotNil(GroupsCache.read(owner: "me", file: file))
         XCTAssertNil(GroupsCache.read(owner: "other", file: file))
+        GroupsCache.clear(file: file)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+        XCTAssertNil(GroupsCache.read(owner: "me", file: file))
+        GroupsCache.clear(file: file) // повторно и без файла — тихо
     }
 }

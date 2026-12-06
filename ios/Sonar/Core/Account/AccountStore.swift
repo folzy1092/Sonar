@@ -207,6 +207,7 @@ final class AccountStore {
         vault.clear()
         user = nil
         devices = []
+        GroupsCache.clear()
         DMStore.shared.disconnect()
         onSessionChange?(false)
     }
