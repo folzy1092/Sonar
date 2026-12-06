@@ -820,12 +820,12 @@ def _tg_handle(url: str) -> str | None:
 def post_footer(ctx: Ctx) -> str:
     """Подвал поста строками в тексте (HTML), без значков, как у соседних каналов (решение владельца 2026-12-06):
     chat · bot · site · «Отправить баг или идею». Чата нет в настройках (`SONAR_CHAT_URL`) — без строки chat;
-    закрытая ссылка-приглашение — строкой-ссылкой «Sonar Chat»."""
+    закрытая ссылка-приглашение — `chat: click` ссылкой."""
     lines = []
     if ctx.settings.chat_url:
         handle = _tg_handle(ctx.settings.chat_url)
         lines.append(f"chat: {handle}" if handle
-                     else f'chat: <a href="{escape(ctx.settings.chat_url, quote=True)}">Sonar Chat</a>')
+                     else f'chat: <a href="{escape(ctx.settings.chat_url, quote=True)}">click</a>')
     site = ctx.settings.site_url
     lines.append(f"bot: @{h(ctx.bot_username)}")
     lines.append(f'site: <a href="{escape(site, quote=True)}">{h(site.split("://", 1)[-1])}</a>')

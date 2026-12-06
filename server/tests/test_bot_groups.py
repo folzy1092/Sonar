@@ -265,7 +265,7 @@ def test_footer_chat_handle_or_invite_link():
     assert H._tg_handle("https://t.me/+AbCdEf123") is None
     assert H._tg_handle("https://t.me/joinchat/AbCdEf") is None
     assert H.post_footer(ctx("https://t.me/sonarchat")).split(chr(10))[0] == "chat: @sonarchat"
-    assert 'chat: <a href="https://t.me/+AbC">Sonar Chat</a>' in H.post_footer(ctx("https://t.me/+AbC"))
+    assert 'chat: <a href="https://t.me/+AbC">click</a>' in H.post_footer(ctx("https://t.me/+AbC"))
 
 
 def test_footer_is_appended_to_text_post_and_same_in_preview():
