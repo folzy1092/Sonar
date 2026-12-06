@@ -11,6 +11,8 @@ import os
 
 final class BlendDeckDSP: @unchecked Sendable {
     static let subFrames = 64
+    /// За столько секунд провал уходит в 0 и возвращается в 1 (линейно, по кускам) — `BlendController.dipSec`.
+    static let dipSec = 0.01
     /// Хвост эха после выключения посыла — столько задержек (обратная связь ≤ 0,5 — за 8 повторов затихает).
     static let echoTailRepeats = 8
     private static let maxChannels = 8
@@ -25,6 +27,8 @@ final class BlendDeckDSP: @unchecked Sendable {
         var restart = false
         var ramps: [BlendRamp] = []
         var shift = 1.0
+        /// Цель множителя «провала» перед перемоткой: 0 — тишина, 1 — без провала.
+        var dip: Float = 1
         var version = 0
     }
 
@@ -54,6 +58,9 @@ final class BlendDeckDSP: @unchecked Sendable {
     private var channels = 0
     private var automation = BlendDeckAutomation()
     private var shift = 1.0
+    /// Провал перед перемоткой: множитель громкости поверх кривых (не рампа — рампы после конца «держатся»).
+    private var dipTarget: Float = 1
+    private var dipGain: Float = 1
     private var pitchMix: Float = 0
     private var lastValues = BlendDeckAutomation.rest
     private var lastFilters = Filters()
@@ -90,6 +97,15 @@ final class BlendDeckDSP: @unchecked Sendable {
             $0.restart = true
             $0.ramps = []
             $0.shift = 1
+            $0.dip = 1
+            $0.version &+= 1
+        }
+    }
+
+    /// Провал громкости: true — плавно в тишину за `dipSec`, false — обратно к 1. Кривые и рампы не трогает.
+    func setDip(_ down: Bool) {
+        inbox.withLock {
+            $0.dip = down ? 0 : 1
             $0.version &+= 1
         }
     }
@@ -139,7 +155,9 @@ final class BlendDeckDSP: @unchecked Sendable {
     func begin(startMs: Double?, durationMs: Double, frames: Int) -> Bool {
         guard ready, frames > 0, let subs else { return false }
         pullInbox()
-        guard !automation.isIdle || shift != 1 || pitchMix > 0 || tailFrames > 0 else { return false }
+        guard !automation.isIdle || shift != 1 || pitchMix > 0 || tailFrames > 0 || dipGain != 1 || dipTarget != 1 else {
+            return false
+        }
         let msPerFrame = durationMs > 0 ? durationMs / Double(frames) : 1000 / sampleRate
         subCount = min(subCapacity, (frames + Self.subFrames - 1) / Self.subFrames)
         // сразу после новой программы ход громкости — не от покоя (1), а от первого значения: иначе B хлопнет
@@ -154,6 +172,9 @@ final class BlendDeckDSP: @unchecked Sendable {
                 lastValues = values
                 lastFilters = Self.filters(values, sampleRate: sampleRate)
             }
+            let dip0 = dipGain
+            let dipStep = Float(dt / Self.dipSec)
+            dipGain = dipTarget > dipGain ? min(dipTarget, dipGain + dipStep) : max(dipTarget, dipGain - dipStep)
             let mix0 = pitchMix
             let target: Float = abs(shift - 1) > 0.0005 ? 1 : 0
             let stepMix = Float(dt / BlendChain.pitchXfadeSec)
@@ -161,7 +182,7 @@ final class BlendDeckDSP: @unchecked Sendable {
             let echoOn = values.echoSend > 0 || values.feedback > 0
             tailFrames = echoOn ? delaySamples * Self.echoTailRepeats : max(0, tailFrames - count)
             subs[k] = Sub(
-                gain0: gain ?? Float(values.gain), gain1: Float(values.gain), filters: lastFilters,
+                gain0: (gain ?? Float(values.gain)) * dip0, gain1: Float(values.gain) * dipGain, filters: lastFilters,
                 send: Float(values.echoSend), feedback: Float(values.feedback),
                 echo: delaySamples > 0 && (echoOn || tailFrames > 0),
                 ratio: shift, mix0: mix0, mix1: pitchMix
@@ -219,6 +240,7 @@ final class BlendDeckDSP: @unchecked Sendable {
         }
         for ramp in box.ramps { automation.enqueue(ramp) }
         shift = box.shift
+        dipTarget = box.dip
     }
 
     private func clear() {

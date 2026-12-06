@@ -1771,7 +1771,6 @@ extension PlaybackEngine: BlendHost {
             // анализ следующего уже был, а склеенного файла нет — склеить, чтобы дек B играл файл, а не HLS
             if let upcoming = upNext.first { hub.prefetchStitch(upcoming) }
         }
-        traceBlend()
         return blend.consider(BlendConsider(
             a: track.ref, b: next,
             deckA: blendDeck(for: currentItem, on: player, hls: isHLS),
@@ -1787,8 +1786,14 @@ extension PlaybackEngine: BlendHost {
 
     /// Журнал перехода раз в секунду: громкость, скорость и состояние обоих деков. Жалоба владельца 2026-12-03 —
     /// при сведении звук ~7 с то есть, то пропадает «ёлочкой»; по коду корень не найден, нужен лог с телефона.
+    /// Зовёт тик контроллера (`BlendHost.trace`, 50 мс) — не тик текущего дека, тот при паузе молчит.
+    func trace() {
+        traceBlend()
+    }
+
     fileprivate func traceBlend() {
-        guard blend.isActive else { return }
+        // и на прогреве: «ждёт(...)» второго дека до старта перехода — то, что нужно в логе
+        guard blend.isActive || blend.phase == .prerolling else { return }
         let now = ProcessInfo.processInfo.systemUptime
         guard now - blendTraceAt >= 1 else { return }
         blendTraceAt = now

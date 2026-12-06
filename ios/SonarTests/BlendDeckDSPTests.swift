@@ -146,6 +146,37 @@ final class BlendDeckDSPTests: XCTestCase {
         XCTAssertEqual(out.last ?? 1, 0, accuracy: 1e-6)
     }
 
+    /// Провал перед перемоткой: множитель громкости уходит в 0 и возвращается к 1, кривые и рампы не трогает.
+    func testDipSilencesThenRestoresOutput() {
+        let d = dsp(program([.gain: [key(0, 1)]]))
+        let ones = [Float](repeating: 1, count: 128)
+        d.setDip(true)
+        let down = run(d, ones) ?? []
+        XCTAssertEqual(down.first ?? 0, 1, accuracy: 1e-6)
+        XCTAssertEqual(down.last ?? 1, 0, accuracy: 1e-6)
+        // пока провал держится — тишина
+        let held = run(d, ones, startMs: 128) ?? []
+        XCTAssertTrue(held.allSatisfy { abs($0) < 1e-6 })
+        d.setDip(false)
+        let up = run(d, ones, startMs: 256) ?? []
+        XCTAssertEqual(up.first ?? 1, 0, accuracy: 1e-6)
+        XCTAssertEqual(up.last ?? 0, 1, accuracy: 1e-6)
+        // и кривая громкости цела
+        let after = run(d, ones, startMs: 384) ?? []
+        XCTAssertEqual(after, ones)
+    }
+
+    func testDipWorksWithoutProgram() {
+        let d = dsp(nil)
+        d.setDip(true)
+        let out = run(d, [Float](repeating: 1, count: 256)) ?? []
+        XCTAssertEqual(out.last ?? 1, 0, accuracy: 1e-6)
+        d.setDip(false)
+        _ = run(d, [Float](repeating: 1, count: 256), startMs: 256)
+        // провал снят — дек снова обычный, цепочка в обходе
+        XCTAssertNil(run(d, [Float](repeating: 1, count: 256), startMs: 512))
+    }
+
     func testFilterFormulasAtDc() {
         let hp = Biquad.highPass(frequency: 200, q: 0.707, sampleRate: 44100)
         let lp = Biquad.lowPass(frequency: 200, q: 0.707, sampleRate: 44100)

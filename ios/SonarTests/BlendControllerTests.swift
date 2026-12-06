@@ -39,7 +39,13 @@ private final class FakeDeck: BlendDeckControl {
             frozen = seekFreezeSec
         }
     }
-    var rate = 1.0
+    var rate = 1.0 {
+        didSet { rateWrites += 1 }
+    }
+    /// Сколько раз скорость писали (в том числе тем же значением).
+    private(set) var rateWrites = 0
+    /// Цели перемоток через `blendSeek` (с провалом громкости), с.
+    private(set) var seekTargets: [Double] = []
     var preservesPitch = true
     private(set) var isPaused = true
     private(set) var shift = 1.0
@@ -63,6 +69,11 @@ private final class FakeDeck: BlendDeckControl {
     }
 
     func blendShift(_ ratio: Double) { shift = ratio }
+
+    func blendSeek(toSec sec: Double) {
+        seekTargets.append(sec)
+        currentTime = sec
+    }
 
     func tick(_ dt: Double) {
         if frozen > 0 {
@@ -94,6 +105,8 @@ private final class Rig: BlendHost {
     private(set) var loaded: [FakeDeck] = []
     private(set) var held: [Bool] = []
     private(set) var loads = 0
+    /// Сколько раз контроллер позвал журнал перехода (по разу за тик).
+    private(set) var traces = 0
     private(set) var promoted: [(deck: FakeDeck, listenedMs: Double)] = []
     private(set) var released: [FakeDeck] = []
     var enabled = true
@@ -158,6 +171,8 @@ private final class Rig: BlendHost {
     }
 
     func hold(_ on: Bool) { held.append(on) }
+
+    func trace() { traces += 1 }
 
     // MARK: ход времени
 
@@ -295,6 +310,51 @@ final class BlendControllerTests: XCTestCase {
         s.advance(step)
         s.advance(step)
         XCTAssertLessThan(abs(s.ctl.phaseErrMs), 30)
+    }
+
+    /// Перемотка B — через `blendSeek` (провал громкости 10 мс внутри дека), цель — `want + base * 10` мс:
+    /// сразу после неё B опережает сетку ровно на эти 10 мс (дек перематывает через `dipSec` после провала).
+    func testPhaseSeekGoesThroughDipWithTenMsLead() throws {
+        let s = Rig()
+        try s.toPreroll()
+        try s.until { s.bPlaying }
+        let b = try XCTUnwrap(s.deckB)
+        XCTAssertTrue(b.seekTargets.isEmpty)
+        b.currentTime += 0.5
+        s.advance(step)
+        XCTAssertEqual(b.seekTargets.count, 1)
+        s.advance(step)
+        XCTAssertEqual(b.seekTargets.count, 1)
+        // фаза B после перемотки: ушла вперёд на `base * dipSec` = 10 мс (`base` ≈ 1 при одинаковом темпе)
+        XCTAssertEqual(s.ctl.phaseErrMs, BlendController.dipSec * 1000, accuracy: 2)
+    }
+
+    /// Скорость дека не трогаем при разнице меньше 0,1 %: `AVPlayer.rate` на каждом тике дёргает звук.
+    func testRateIsSetOnlyWhenOffByMoreThanTenthOfPercent() throws {
+        let s = Rig()
+        try s.toPreroll()
+        try s.until { s.bPlaying }
+        s.advance(1)
+        let b = try XCTUnwrap(s.deckB)
+        let base = b.rate
+        b.rate = base * 1.0005
+        let written = b.rateWrites
+        s.advance(step)
+        XCTAssertEqual(b.rateWrites, written)
+        XCTAssertEqual(b.rate, base * 1.0005)
+        b.rate = base * 1.002
+        s.advance(step)
+        XCTAssertEqual(b.rate, base, accuracy: base * 1e-6)
+    }
+
+    /// Журнал перехода зовётся с тика контроллера, даже когда A стоит на паузе и его тик в плеере молчит.
+    func testTickCallsTraceEvenWhenAPaused() throws {
+        let s = Rig()
+        try s.toPreroll()
+        s.deckA.pause()
+        let before = s.traces
+        s.advance(1, player: false)
+        XCTAssertGreaterThanOrEqual(s.traces - before, 15)
     }
 
     /// Медленная перемотка (AVPlayer, 0,3 с) не уходит в петлю «перемотка отменяет перемотку»: за весь переход —
