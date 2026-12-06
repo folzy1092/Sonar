@@ -4,6 +4,7 @@ import asyncio
 import json
 from types import SimpleNamespace
 
+from tests._botme import bot_me
 from aiogram.types import Chat, Message, Update, User
 
 from sonar.bot import handlers as H
@@ -123,7 +124,7 @@ def feed(text, chat_type, monkeypatch):
     async def go():
         from aiogram import Bot
         b = Bot("1:AAA")
-        b._me = User(id=1, username="SonarMusicApp", is_bot=True, first_name="Sonar")
+        b._me = bot_me()
         await H.router.propagate_event("message", msg, bot=b, ctx=ctx(), state=State(), event_update=Update(update_id=1, message=msg))
         await b.session.close()
 

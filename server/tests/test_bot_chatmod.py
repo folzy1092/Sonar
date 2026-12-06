@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 from types import SimpleNamespace
 
 import pytest
+from tests._botme import bot_me
 from aiogram.dispatcher.event.bases import UNHANDLED
 from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError
 from aiogram.filters import CommandObject
@@ -594,7 +595,7 @@ def feed(router, text, chat_type, con):
     async def go():
         from aiogram import Bot
         bot = Bot("1:AAA")
-        bot._me = User(id=1, username="SonarMusicApp", is_bot=True, first_name="Sonar")
+        bot._me = bot_me()
         try:
             return await router.propagate_event("message", message, bot=bot, ctx=ctx, event_update=Update(update_id=1, message=message))
         finally:
