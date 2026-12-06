@@ -32,10 +32,11 @@ struct LookSettingsView: View {
     /// Без темы под обложку «Два цвета» показываем как «Весь интерфейс» — так тема и красится.
     private var tint: Tint { LookTheme.effectiveTint(LookInputs(settings)) }
 
-    /// Выбранный стиль: готовый, если его поверхность совпадает; иначе «Свой».
+    /// Выбранный стиль: готовый или свой сохранённый, если его поверхность совпадает; иначе «Свой».
     private var styleTitle: String {
         let id = settings.string(LookKey.style)
         if let preset = StylePreset.named(id), preset.surface == surface { return preset.title }
+        if let own = CustomStyles.named(id, in: CustomStyles.load(settings)), own.surface == surface { return own.name }
         return "Свой · \(surface.title)"
     }
 
@@ -206,9 +207,7 @@ struct LookSettingsView: View {
     private func sheetContent(_ kind: Sheet) -> some View {
         switch kind {
         case .style:
-            let options = StylePreset.all.map { LookChoice(id: $0.id, title: $0.title, subtitle: "Поверхность «\($0.surface.title)»", icon: .layers) }
-            LookChoiceSheet(options: options, selected: currentStyleID) { id in applyStyle(id) }
-                .lookSheet(height: LookChoiceSheet.height(options.count, subtitles: true))
+            StylePickerSheet()
         case .background:
             let options = BackdropMode.allCases.map { LookChoice(id: $0.rawValue, title: $0.title, icon: backdropIcon($0)) }
             LookChoiceSheet(options: options, selected: backdrop.rawValue) { id in
@@ -254,19 +253,6 @@ struct LookSettingsView: View {
             }
             .lookSheet(height: LookChoiceSheet.height(options.count, subtitles: true))
         }
-    }
-
-    private var currentStyleID: String {
-        let id = settings.string(LookKey.style)
-        if let preset = StylePreset.named(id), preset.surface == surface { return id }
-        return ""
-    }
-
-    /// Готовый стиль ставит все оси, как ПК `theme.applyStyle`.
-    private func applyStyle(_ id: String) {
-        guard let preset = StylePreset.named(id) else { return }
-        for (key, value) in preset.axes { settings.set(key, value) }
-        settings.set(LookKey.style, .string(id))
     }
 
     // MARK: Своя картинка

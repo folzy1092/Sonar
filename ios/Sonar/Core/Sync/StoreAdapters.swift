@@ -265,7 +265,8 @@ final class TrackPrefsSyncAdapter: SyncAdapter {
 
 /// Настройки (`setting`) — только синхронизируемые ключи (`SyncPolicy`). Значения-объекты ПК
 /// (`player.tempo` и т.п.) телефон не хранит — они остаются «чужими» строками журнала. Исключение —
-/// `wave.artist_prefs`: у телефона это тот же объект строкой JSON, здесь он переводится туда и обратно.
+/// `wave.artist_prefs` (объект) и `appearance.custom_styles` (массив): у телефона это тот же JSON строкой, здесь он
+/// переводится туда и обратно.
 @MainActor
 final class SettingsSyncAdapter: SyncAdapter {
     let types: Set<String> = ["setting"]
@@ -302,6 +303,11 @@ final class SettingsSyncAdapter: SyncAdapter {
                 out[SyncKey("setting", key)] = ArtistPrefs.json(ArtistPrefs.decode(raw))
                 continue
             }
+            // свои стили на ПК — массив объектов, у телефона он строкой (`CustomStyles`)
+            if key == CustomStyles.key, case let .string(raw) = value {
+                out[SyncKey("setting", key)] = CustomStyles.json(CustomStyles.decode(raw))
+                continue
+            }
             out[SyncKey("setting", key)] = Self.json(value)
         }
         return out
@@ -315,6 +321,11 @@ final class SettingsSyncAdapter: SyncAdapter {
         }
         if change.key == ArtistPrefs.key {
             let value = SettingValue.string(ArtistPrefs.encode(ArtistPrefs.parse(change.value)))
+            if settings.storedValues[change.key] != value { settings.set(change.key, value) }
+            return true
+        }
+        if change.key == CustomStyles.key {
+            let value = SettingValue.string(CustomStyles.encode(CustomStyles.parse(change.value)))
             if settings.storedValues[change.key] != value { settings.set(change.key, value) }
             return true
         }
