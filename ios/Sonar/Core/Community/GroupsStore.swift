@@ -14,6 +14,8 @@ final class GroupsStore {
     /// Ник → имя (подпись автора в ленте и в списке).
     private(set) var authors: [String: ListenerUser] = [:]
     var lastError: String?
+    /// Последний запрос списка не дошёл до сервера: чаты показаны из кэша или как были («нет связи»).
+    private(set) var stale = false
     /// Открытый групповой чат: без сокета `DMStore.tick` перечитывает его ленту (живых `group.*` тогда нет).
     var openChat: GroupID?
     @ObservationIgnored private var owner = ""
@@ -49,6 +51,7 @@ final class GroupsStore {
         state = nil
         messages = []
         authors = [:]
+        stale = false
     }
 
     private func remember(_ a: ListenerUser?) {
@@ -66,17 +69,30 @@ final class GroupsStore {
         state == nil || chats.contains { $0.id == chat }
     }
 
+    /// Список чатов с сервера. Не ответил — остаётся то, что показано, а при пустом экране поднимается последний удачный
+    /// ответ с диска (по этому аккаунту); в обоих случаях `stale` = true («нет связи»). Удачный ответ снимает пометку.
     func load() async {
         resetIfOtherAccount()
         let who = owner
-        guard let client, let raw = try? await client.data("GET", "groups"), who == me, let st = GroupsCore.parse(raw) else { return }
-        if let obj = (try? JSONSerialization.jsonObject(with: raw)) as? [String: Any] {
+        guard let client else { return }
+        let raw = try? await client.data("GET", "groups")
+        guard who == me else { return }
+        let cached = state == nil ? GroupsCache.read(owner: who) : nil
+        guard let pick = GroupsCache.resolve(fresh: raw, cached: cached) else {
+            stale = true
+            return
+        }
+        stale = pick.stale
+        if !pick.stale {
+            GroupsCache.write(owner: who, payload: pick.payload, now: Int(Date().timeIntervalSince1970 * 1000))
+        }
+        if let obj = (try? JSONSerialization.jsonObject(with: pick.payload)) as? [String: Any] {
             for case let c as [String: Any] in (obj["chats"] as? [Any] ?? []) { remember(GroupsCore.message(c["last"])?.author) }
         }
-        state = st
+        state = pick.state
         // чат пропал (кончилась подписка на «Deep») — и его история тоже
-        var all = GroupsCore.visible(messages, chats: st.chats)
-        for c in st.chats { if let last = c.last { all = DMWire.upsert(all, last) } }
+        var all = GroupsCore.visible(messages, chats: pick.state.chats)
+        for c in pick.state.chats { if let last = c.last { all = DMWire.upsert(all, last) } }
         messages = all
     }
 

@@ -3,6 +3,7 @@
 
 extension I18n {
     static let wordingEN: [String: String] = [
+        "Нет связи. Показаны последние известные чаты": "No connection. Showing the last known chats",
         "Перенесена часть очереди, ещё {n} {word} на {device}": "Queue partly moved: {n} more {word} on {device}",
         "Выбери до четырёх строк, и получится картинка, как у Genius": "Pick up to four lines and you get an image, Genius style",
         "Звук плавно кружит вокруг головы. Чем больше D, тем шире, глубже и живее движение. Лучше в наушниках": "Sound slowly circles around your head. The more D, the wider, deeper and livelier the motion. Best on headphones",
@@ -78,6 +79,7 @@ extension I18n {
     ]
 
     static let wordingUK: [String: String] = [
+        "Нет связи. Показаны последние известные чаты": "Немає зв’язку. Показано останні відомі чати",
         "Перенесена часть очереди, ещё {n} {word} на {device}": "Перенесено частину черги: ще {n} {word} на {device}",
         "Выбери до четырёх строк, и получится картинка, как у Genius": "Вибери до чотирьох рядків, і вийде картинка, як у Genius",
         "Звук плавно кружит вокруг головы. Чем больше D, тем шире, глубже и живее движение. Лучше в наушниках": "Звук плавно кружляє довкола голови. Що більше D, то ширший, глибший і живіший рух. Краще в навушниках",
@@ -153,6 +155,7 @@ extension I18n {
     ]
 
     static let wordingES: [String: String] = [
+        "Нет связи. Показаны последние известные чаты": "Sin conexión. Se muestran los últimos chats conocidos",
         "Перенесена часть очереди, ещё {n} {word} на {device}": "Se movió parte de la cola: {n} {word} más en {device}",
         "Выбери до четырёх строк, и получится картинка, как у Genius": "Elige hasta cuatro líneas y obtén una imagen al estilo Genius",
         "Звук плавно кружит вокруг головы. Чем больше D, тем шире, глубже и живее движение. Лучше в наушниках": "El sonido gira suavemente alrededor de tu cabeza. Cuantas más D, más amplio, profundo y vivo es el movimiento. Mejor con auriculares",
@@ -228,6 +231,7 @@ extension I18n {
     ]
 
     static let wordingDE: [String: String] = [
+        "Нет связи. Показаны последние известные чаты": "Keine Verbindung. Es werden die zuletzt bekannten Chats gezeigt",
         "Перенесена часть очереди, ещё {n} {word} на {device}": "Warteschlange teilweise übernommen: {n} weitere {word} auf {device}",
         "Выбери до четырёх строк, и получится картинка, как у Genius": "Wähle bis zu vier Zeilen, daraus wird ein Bild im Genius-Stil",
         "Звук плавно кружит вокруг головы. Чем больше D, тем шире, глубже и живее движение. Лучше в наушниках": "Der Klang kreist sanft um deinen Kopf. Je mehr D, desto breiter, tiefer und lebendiger die Bewegung. Am besten mit Kopfhörern",
@@ -303,6 +307,7 @@ extension I18n {
     ]
 
     static let wordingPL: [String: String] = [
+        "Нет связи. Показаны последние известные чаты": "Brak połączenia. Pokazuję ostatnio znane czaty",
         "Перенесена часть очереди, ещё {n} {word} на {device}": "Przeniesiono część kolejki: jeszcze {n} {word} na {device}",
         "Выбери до четырёх строк, и получится картинка, как у Genius": "Wybierz do czterech wersów, a powstanie obraz w stylu Genius",
         "Звук плавно кружит вокруг головы. Чем больше D, тем шире, глубже и живее движение. Лучше в наушниках": "Dźwięk płynnie krąży wokół głowy. Im więcej D, tym szerszy, głębszy i żywszy ruch. Najlepiej w słuchawkach",
