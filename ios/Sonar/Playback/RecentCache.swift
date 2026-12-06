@@ -149,5 +149,6 @@ final class RecentCache {
     /// Качать ли: не в офлайне и только если трека ещё нет на телефоне в другом месте.
     private static func shouldFetch(_ ref: String) -> Bool {
         !OfflineFlag.isOn && DownloadStore.shared.localURL(ref) == nil && WaveCache.shared.localURL(ref) == nil
+            && TrackCache.shared.localURL(ref) == nil
     }
 }

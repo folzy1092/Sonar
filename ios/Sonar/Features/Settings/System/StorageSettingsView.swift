@@ -9,8 +9,11 @@ struct StorageUsage: Equatable, Sendable {
     var lyricsBytes: Int64 = 0
     var lyrics = 0
     var historyBytes: Int64 = 0
+    /// Кэш прослушанных треков (`TrackCache`) — отдельно от «Скачанных».
+    var trackCache = 0
+    var trackCacheBytes: Int64 = 0
 
-    var total: Int64 { downloadsBytes + coversBytes + lyricsBytes + historyBytes }
+    var total: Int64 { downloadsBytes + coversBytes + lyricsBytes + historyBytes + trackCacheBytes }
 
     /// Файлы в папке: сколько и сколько весят.
     static func folder(_ url: URL) -> (count: Int, bytes: Int64) {
@@ -90,6 +93,19 @@ struct StorageSettingsView: View {
         })
     }
 
+    /// Кэш прослушанных на диск (`storage.cache_tracks`); выключили — уже лежащее остаётся и играет, пока не очистят.
+    private var cacheTracks: Binding<Bool> {
+        Binding(get: { settings.bool(TrackCachePlan.enabledKey) }, set: { settings.set(TrackCachePlan.enabledKey, $0) })
+    }
+
+    private var cacheLimit: Binding<Int> {
+        Binding(get: { TrackCache.limitMB(settings) }, set: {
+            settings.set(TrackCachePlan.limitKey, .int($0))
+            TrackCache.applyLimit(settings)
+            Task { await refresh() }
+        })
+    }
+
     private var wifiOnly: Binding<Bool> {
         Binding(get: { settings.bool(DownloadStore.wifiOnlyKey) }, set: {
             settings.set(DownloadStore.wifiOnlyKey, $0)
@@ -165,7 +181,35 @@ struct StorageSettingsView: View {
             }
             .cascade(1)
 
+            SystemSection {
+                SystemToggle(icon: .storage, title: t("Кеширование треков"),
+                             subtitle: t("Прослушанные треки сохраняются на диск и в следующий раз играют без сети"), isOn: cacheTracks)
+                if settings.bool(TrackCachePlan.enabledKey) {
+                    RowDivider()
+                    VStack(alignment: .leading, spacing: 10) {
+                        SystemRow(icon: .sliders, title: t("Размер кэша треков"),
+                                  subtitle: t("Сверх лимита удаляются давно не игравшие"))
+                            .padding(.bottom, -12)
+                        SystemSegments(options: TrackCachePlan.limitOptions.map { SystemSegments<Int>.Option(id: $0, title: limitTitle($0)) },
+                                       selection: cacheLimit)
+                            .padding(.horizontal, 12)
+                            .padding(.bottom, 12)
+                    }
+                    .transition(.opacity)
+                }
+            }
+            .cascade(2)
+
             SystemSection(title: t("Очистка кеша")) {
+                cacheRow(icon: .storage, title: t("Кеширование треков"),
+                         detail: "\(usage?.trackCache ?? 0) \(tn(usage?.trackCache ?? 0, "трек", "трека", "треков")), \(bytesText(usage?.trackCacheBytes ?? 0))",
+                         tint: Self.trackCacheTint, enabled: (usage?.trackCache ?? 0) > 0) {
+                    Task {
+                        await TrackCache.shared.clear()
+                        done(t("Кэш треков очищен"))
+                    }
+                }
+                RowDivider()
                 cacheRow(icon: .pic, title: t("Обложки"), detail: bytesText(usage?.coversBytes ?? 0),
                          tint: Self.coversTint, enabled: (usage?.coversBytes ?? 0) > 0) {
                     URLCache.shared.removeAllCachedResponses()
@@ -234,12 +278,14 @@ struct StorageSettingsView: View {
     static let coversTint = Color(red: 0.45, green: 0.65, blue: 1.0)
     static let lyricsTint = Color(red: 0.98, green: 0.72, blue: 0.35)
     static let historyTint = Color(red: 0.62, green: 0.86, blue: 0.6)
+    static let trackCacheTint = Color(red: 0.75, green: 0.6, blue: 0.95)
 
     /// Итог сверху: «12.4 МБ занято» и полоса по типам.
     private var summary: some View {
         let u = usage ?? StorageUsage()
         let parts: [(String, Int64, Color)] = [
             (t("Скачанные"), u.downloadsBytes, Self.downloadsTint),
+            (t("Кеширование треков"), u.trackCacheBytes, Self.trackCacheTint),
             (t("Обложки"), u.coversBytes, Self.coversTint),
             (t("Тексты"), u.lyricsBytes, Self.lyricsTint),
             (t("История"), u.historyBytes, Self.historyTint),
@@ -380,11 +426,14 @@ struct StorageSettingsView: View {
         let files = historyFiles
         let downloadsDir = downloads.directory
         let downloadCount = downloads.downloaded.count
+        let cached = await TrackCache.shared.usage()
         let measured = await Task.detached(priority: .utility) { () -> StorageUsage in
             var u = StorageUsage()
             let d = StorageUsage.folder(downloadsDir)
             u.downloadsBytes = d.bytes
             u.downloads = downloadCount
+            u.trackCache = cached.count
+            u.trackCacheBytes = cached.bytes
             let l = StorageUsage.folder(lyricsDir)
             u.lyrics = l.count
             u.lyricsBytes = l.bytes
