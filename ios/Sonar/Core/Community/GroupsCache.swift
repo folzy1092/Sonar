@@ -58,4 +58,9 @@ enum GroupsCache {
         try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
         try? data.write(to: file, options: .atomic)
     }
+
+    /// Выход из аккаунта: чужие чаты на диске не оставляем (читать их всё равно некому, но файл не должен жить вечно).
+    static func clear(file: URL = defaultFile()) {
+        try? FileManager.default.removeItem(at: file)
+    }
 }

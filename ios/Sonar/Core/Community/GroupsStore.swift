@@ -74,12 +74,14 @@ final class GroupsStore {
     func load() async {
         resetIfOtherAccount()
         let who = owner
-        guard let client else { return }
-        let raw = try? await client.data("GET", "groups")
+        // офлайн-режим (клиента нет): сеть не трогаем, но кэш этого аккаунта поднимаем — как при сбое сервера
+        var raw: Data?
+        if let client { raw = try? await client.data("GET", "groups") }
         guard who == me else { return }
         let cached = state == nil ? GroupsCache.read(owner: who) : nil
         guard let pick = GroupsCache.resolve(fresh: raw, cached: cached) else {
-            stale = true
+            // «Показаны последние известные чаты» — только если есть что показать: ни кэша, ни списка — подписи над пустотой нет
+            stale = state != nil
             return
         }
         stale = pick.stale

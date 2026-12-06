@@ -171,12 +171,18 @@ async fn listed_author_searches_nick_and_title_as_is_first() {
   let calls = src.lrclib();
   assert_eq!(calls.first(), Some(&p(nick, title)));
   assert_eq!(calls.last(), Some(&p("mesto smerti", "heavy heart")));
+  // lrclib ничего не знает — NetEase и Genius ищут ник + название как есть, не разбор (иначе чужая песня «mesto smerti»)
+  let src = Fake::default();
+  run(&src, &meta(nick, title), &rules, &Mutex::default(), Instant::now()).await.unwrap();
+  assert_eq!(*src.netease_calls.lock().unwrap(), vec![p(nick, &clean_title(title))]);
+  assert_eq!(*src.genius_calls.lock().unwrap(), vec![p(nick, title)]);
 
   // без списка авторов, но с перезаливщиком — как раньше: разбор первым
   let rules = Rules::parse(r#"{"reuploaders":["vzk1ll"]}"#).unwrap();
   let src = Fake::default();
   run(&src, &meta(nick, title), &rules, &Mutex::default(), Instant::now()).await.unwrap();
   assert_eq!(src.lrclib().first(), Some(&p("mesto smerti", "heavy heart")));
+  assert_eq!(*src.genius_calls.lock().unwrap(), vec![p("mesto smerti", "heavy heart")]);
 
   // без правил — обычная пара первая
   let src = Fake::default();

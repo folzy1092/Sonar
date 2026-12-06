@@ -3,7 +3,7 @@
 //! 2. только если синхронного нет — варианты перезалива `reupload_variants` по очереди
 //!    (у перезаливщика из правил — первыми, у настоящего автора из `authors` — наоборот, всегда после обычной пары); не нашлось ни по одному — промах на `VARIANT_RECHECK`,
 //!    сетевой сбой — не промах;
-//! 3. NetEase и Genius — по `search_pair` (настоящий артист + чистое название);
+//! 3. NetEase и Genius — по `search_pair` (настоящий артист + чистое название); у автора из `authors` — ник и название как есть;
 //! 4. нет синхронного нигде — простой текст из lrclib.
 //!
 //! Ручная пара из правил — вместо всех шагов; трек из «игнора» не ищется. Сеть — за `Source`, тесты подменяют её.
@@ -81,7 +81,11 @@ fn plan(q: &Query, rules: &Rules, misses: &VariantMisses, now: Instant) -> Plan 
   } else {
     reupload_variants(artist, title, &rules.dash).into_iter().filter(|v| !normal.iter().any(|n| same_pair(n, v))).collect()
   };
-  Plan { normal, variants, variants_first: rules.is_reuploader(artist) && !rules.is_author(artist), other: search_pair(artist, title, &rules.dash) }
+  // у автора из списка `authors` ник — настоящий артист: NetEase и Genius ищут «ник + название как есть», без разбора
+  // «артист - трек» (иначе подтянут чужую песню). Менять в обоих местах: iOS `LyricsFinder.plan`.
+  let is_author = rules.is_author(artist);
+  let other = if is_author { (artist.clone(), title.clone()) } else { search_pair(artist, title, &rules.dash) };
+  Plan { normal, variants, variants_first: rules.is_reuploader(artist) && !is_author, other }
 }
 
 /// Что lrclib уже дал: простой текст про запас и сбой сети.

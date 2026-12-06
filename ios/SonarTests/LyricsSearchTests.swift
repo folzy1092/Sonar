@@ -139,10 +139,16 @@ final class LyricsSearchTests: XCTestCase {
         XCTAssertNotNil(found)
         XCTAssertEqual(net.lrclib.first, TitlePair(nick, title))
         XCTAssertEqual(net.lrclib.last, split)
+        // lrclib ничего не знает — NetEase и Genius ищут ник + название как есть, не разбор (иначе чужая песня «mesto smerti»)
+        let none = Net()
+        _ = try await find(none, artist: nick, title: title, rules: rules(#"{"reuploaders":["vzk1ll"],"authors":["VZK1LL"]}"#))
+        XCTAssertEqual(none.netease, "\(nick) \(title)")
+        XCTAssertEqual(none.genius, "\(nick) \(title)")
         // без списка авторов, но с перезаливщиком — как раньше: разбор первым
         let old = Net()
         _ = try await find(old, artist: nick, title: title, rules: rules(#"{"reuploaders":["vzk1ll"]}"#))
         XCTAssertEqual(old.lrclib.first, split)
+        XCTAssertEqual(old.genius, "mesto smerti heavy heart")
         // без правил — обычная пара первая
         let plain = Net()
         _ = try await find(plain, artist: nick, title: title, rules: rules())

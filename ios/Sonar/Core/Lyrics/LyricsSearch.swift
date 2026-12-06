@@ -6,7 +6,7 @@ import Foundation
 // 2. только если синхронного нет — варианты перезалива `TitleSplit.reuploadVariants` по очереди (у
 //    перезаливщика из правил — первыми); не нашлось ни по одному — промах на `LyricsRules.variantRecheck`,
 //    сетевой сбой — не промах;
-// 3. NetEase и Genius — по `TitleSplit.searchPair` (настоящий артист + чистое название);
+// 3. NetEase и Genius — по `TitleSplit.searchPair` (настоящий артист + чистое название); у автора из `authors` — ник и название как есть;
 // 4. нет синхронного нигде — простой текст из lrclib.
 // Ручная пара из правил — вместо всех шагов; трек из «игнора» не ищется.
 
@@ -46,8 +46,12 @@ extension LyricsFinder {
         let variants = !query.key.isEmpty && missFresh ? [] :
             TitleSplit.reuploadVariants(artist: query.artist, title: query.title, dash: rules.dash)
             .filter { v in !normal.contains(where: { samePair($0, v) }) }
-        return Plan(normal: normal, variants: variants, variantsFirst: rules.isReuploader(query.artist) && !rules.isAuthor(query.artist),
-                    other: TitleSplit.searchPair(artist: query.artist, title: query.title, dash: rules.dash))
+        // у автора из `authors` ник — настоящий артист: NetEase и Genius ищут «ник + название как есть», без разбора
+        // «артист - трек» (иначе подтянут чужую песню). Менять в обоих местах: ПК `lyrics/search.rs` `plan`.
+        let isAuthor = rules.isAuthor(query.artist)
+        let other = isAuthor ? TitlePair(query.artist, query.title)
+            : TitleSplit.searchPair(artist: query.artist, title: query.title, dash: rules.dash)
+        return Plan(normal: normal, variants: variants, variantsFirst: rules.isReuploader(query.artist) && !isAuthor, other: other)
     }
 
     func find(_ query: LyricsQuery) async throws -> Lyrics? {
