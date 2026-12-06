@@ -68,6 +68,8 @@ CORS — только сайт (`https://try-sonar.ru`, `https://www.try-sonar.r
 | PUT | `/me/background` | multipart `file` (картинка ≤ 5 МБ или видео ≤ 10 с, ≤ 15 МБ) → `{id, kind: "image"\|"video", url}` |
 | DELETE | `/me/background` | → `204` |
 | GET | `/public/users/{username}` (авт. необязательна — друг видит больше; сайт на том же адресе — CORS не нужен; гостю кэш 60 с, со входом — `private, no-store`) | → `PublicProfile` (ниже), нет или забанен — `404 not_found`; шапка — 2026-11-26 утром, разделы — 2026-11-26 (`sonar/public_profile.py`) |
+| GET | `/public/users/{username}/likes?after=0&limit=50` (авт. необязательна, кэш как у профиля) | → `{count, tracks: PublicTrack[], next}` — Любимые целиком страницами («и ещё N» в профиле друга, FIXES Э5в §1, 2026-12-05); `after` — сколько уже показано, `next` — следующий `after` или `null`; раздел закрыт смотрящему — `404 not_found` |
+| GET | `/public/users/{username}/playlists/{id}` (авт. необязательна) | → `PublicPlaylist` + `tracks: PublicTrack[]` (до 1000, по позиции) — открыть плейлист из профиля и сохранить к себе; раздел закрыт, плейлист скрыт или чужой совместный — `404 not_found` |
 | GET | `/public/charts/pick` (без входа, кэш 60 с) | → `{track: PublicTrack}` — один трек из топа недели чартов Sonar (из первых 5, меняется раз в 10 мин) для страницы 404 сайта; чартов нет — `204` (2026-12-01, COMMUNITY Э5) |
 | GET | `/notifications?since=` | → `[{id, title, text, created_at, read}]` |
 | POST | `/notifications/read` | `{ids: [id]}` → `204` |

@@ -225,6 +225,8 @@ struct FriendAvatar: View {
 struct UserProfileScreen: View {
     let username: String
     @Environment(Router.self) private var router
+    @Environment(PlaybackEngine.self) private var engine
+    @Environment(ChromeState.self) private var chrome
     @Environment(\.dismiss) private var dismiss
     @Environment(OfflineMode.self) private var offline
     @State private var store = FriendsStore.shared
@@ -236,6 +238,18 @@ struct UserProfileScreen: View {
     @State private var confirmRemove = false
     @State private var confirmBlock = false
     @State private var openedThread: String?
+    /// Любимые сверх первых из профиля — «и ещё N» (`FriendsStore.likes`).
+    @State private var extraLikes: [Track] = []
+    @State private var nextLikes: Int?
+    @State private var loadingLikes = false
+
+    private var liked: [Track] {
+        let first = (profile?.likes?.tracks ?? []).map(\.track)
+        let seen = Set(first.map(\.ref))
+        return first + extraLikes.filter { !seen.contains($0.ref) }
+    }
+
+    private var moreLikes: Int { max(0, (profile?.likes?.count ?? 0) - liked.count) }
 
     var body: some View {
         ScrollView {
@@ -251,14 +265,22 @@ struct UserProfileScreen: View {
                     Text("@\(username)").sonarFont(.small).foregroundStyle(Theme.textSecondary)
                 }
                 if let np = profile?.nowPlaying {
-                    HStack(spacing: Sp.s3) {
-                        CoverImage(url: np.coverURL, cornerRadius: 8).frame(width: 44, height: 44)
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(t("Сейчас слушает")).sonarFont(.meta).foregroundStyle(Theme.accent)
-                            Text(np.title).sonarFont(.small, weight: .medium).lineLimit(1)
-                            Text(np.artist).sonarFont(.meta).foregroundStyle(Theme.textSecondary).lineLimit(1)
+                    // «Сейчас слушает» — тап включает этот трек (FIXES Э5в §1); без ref играть нечего — без кнопки
+                    Button { if let track = np.track { engine.play([track], at: 0, context: np.title, tapped: true) } } label: {
+                        HStack(spacing: Sp.s3) {
+                            CoverImage(url: np.coverURL, cornerRadius: 8).frame(width: 44, height: 44)
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(t("Сейчас слушает")).sonarFont(.meta).foregroundStyle(Theme.accent)
+                                Text(np.title).sonarFont(.small, weight: .medium).foregroundStyle(Theme.text).lineLimit(1)
+                                Text(np.artist).sonarFont(.meta).foregroundStyle(Theme.textSecondary).lineLimit(1)
+                            }
+                            Spacer(minLength: 0)
+                            if np.track != nil { SonarIcon(.play, size: 18).foregroundStyle(Theme.textTertiary) }
                         }
+                        .contentShape(Rectangle())
                     }
+                    .buttonStyle(PressableStyle(scale: 0.98))
+                    .disabled(np.track == nil)
                     if relation?.relation == .friend, !offline.isOn, let track = np.track {
                         FriendReactRow(username: username, track: track)
                     }
@@ -311,10 +333,19 @@ struct UserProfileScreen: View {
                     VStack(alignment: .leading, spacing: Sp.s2) {
                         Text("\(t("Друзья")) · \(f.count)").sonarFont(.sub)
                         HStack(spacing: Sp.s2) {
-                            ForEach(f.users) { u in FriendAvatar(member: u, size: Ctl.l) }
+                            ForEach(f.users) { u in
+                                Button { router.push(.user(username: u.username), on: chrome.tab, chrome: chrome) } label: {
+                                    FriendAvatar(member: u, size: Ctl.l)
+                                }
+                                .buttonStyle(PressableStyle(scale: 0.94))
+                                .accessibilityLabel("@\(u.username)")
+                            }
                         }
                     }
                 }
+                likesSection
+                playlistsSection
+                artistsSection
                 if let r = relation?.relation, r != .blocked, r != .me {
                     Button(t("Заблокировать")) { confirmBlock = true }
                         .sonarFont(.small)
@@ -334,6 +365,111 @@ struct UserProfileScreen: View {
         .confirmationDialog(t("Заблокировать @{name}? Этот человек не сможет писать тебе и звать в друзья.", ["name": username]),
                             isPresented: $confirmBlock, titleVisibility: .visible) {
             Button(t("Заблокировать"), role: .destructive) { Task { await run { try await store.block(username) } } }
+        }
+    }
+
+    // MARK: разделы профиля — всё, что видно, нажимается (FIXES Э5в §1, NOT_AI №28)
+
+    @ViewBuilder private var likesSection: some View {
+        let list = liked
+        if !list.isEmpty {
+            VStack(alignment: .leading, spacing: Sp.s2) {
+                Text("\(t("Любимые")) · \(profile?.likes?.count ?? list.count)").sonarFont(.sub)
+                LazyVStack(spacing: 0) {
+                    ForEach(Array(list.enumerated()), id: \.element.ref) { index, track in
+                        TrackRow(track: track, playing: engine.current?.ref == track.ref) {
+                            engine.play(list, at: index, context: t("Любимые {name}", ["name": "@\(username)"]), tapped: true)
+                        }
+                        .coverPrefetch(list, from: index)
+                    }
+                }
+                if moreLikes > 0, !offline.isOn {
+                    Button { Task { await loadMoreLikes() } } label: {
+                        Text(t("и ещё {n}", ["n": tracksCount(moreLikes)]))
+                            .sonarFont(.small, weight: .semibold)
+                            .foregroundStyle(Theme.text)
+                            .padding(.horizontal, Sp.s4)
+                            .frame(height: Ctl.s)
+                            .background(Theme.plate, in: Capsule())
+                    }
+                    .buttonStyle(PressableStyle(scale: 0.96))
+                    .disabled(loadingLikes)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private var playlistsSection: some View {
+        if let lists = profile?.playlists, !lists.isEmpty {
+            VStack(alignment: .leading, spacing: Sp.s2) {
+                Text("\(t("Плейлисты")) · \(profile?.playlistCount ?? lists.count)").sonarFont(.sub)
+                ForEach(lists) { pl in
+                    Button {
+                        router.push(.sharedList(code: "@\(username)/\(pl.id)"), on: chrome.tab, chrome: chrome)
+                    } label: {
+                        HStack(spacing: Sp.s3) {
+                            CoverImage(url: pl.covers.first, cornerRadius: 8).frame(width: Ctl.l, height: Ctl.l)
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(pl.name).sonarFont(.body, weight: .medium).foregroundStyle(Theme.text).lineLimit(1)
+                                Text(tracksCount(pl.trackCount)).sonarFont(.meta).foregroundStyle(Theme.textSecondary)
+                            }
+                            Spacer(minLength: 0)
+                            SonarIcon(.chevronRight, size: 16).foregroundStyle(Theme.textTertiary)
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(PressableStyle(scale: 0.98))
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private var artistsSection: some View {
+        if let artists = profile?.topArtists, !artists.isEmpty {
+            VStack(alignment: .leading, spacing: Sp.s2) {
+                Text(t("Чаще всего слушает")).sonarFont(.sub)
+                ScrollView(.horizontal) {
+                    HStack(alignment: .top, spacing: Sp.s4) {
+                        ForEach(artists, id: \.name) { artist in
+                            if let ref = artist.ref, !ref.isEmpty {
+                                Button { router.push(.artist(ref: ref, name: artist.name), on: chrome.tab, chrome: chrome) } label: {
+                                    artistTile(artist)
+                                }
+                                .buttonStyle(PressableStyle(scale: 0.96))
+                            } else {
+                                artistTile(artist)
+                            }
+                        }
+                    }
+                }
+                .scrollIndicators(.hidden)
+            }
+        }
+    }
+
+    private func artistTile(_ artist: FriendProfile.TopArtist) -> some View {
+        VStack(spacing: Sp.s1) {
+            CoverImage(url: artist.avatarURL, cornerRadius: 36).frame(width: 72, height: 72)
+            Text(artist.name).sonarFont(.small, weight: .medium).foregroundStyle(Theme.text).lineLimit(1)
+        }
+        .frame(width: 84)
+    }
+
+    private func tracksCount(_ n: Int) -> String {
+        "\(n) " + tn(n, "трек", "трека", "треков")
+    }
+
+    private func loadMoreLikes() async {
+        guard !loadingLikes else { return }
+        loadingLikes = true
+        defer { loadingLikes = false }
+        do {
+            let page = try await store.likes(username, after: nextLikes ?? liked.count)
+            let seen = Set(liked.map(\.ref))
+            extraLikes += page.tracks.map(\.track).filter { !seen.contains($0.ref) }
+            nextLikes = page.next
+        } catch {
+            router.say(t(error.localizedDescription))
         }
     }
 

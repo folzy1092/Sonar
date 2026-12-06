@@ -9,6 +9,8 @@ import { tasteAuto } from './taste-auto.svelte'
 import { api, type ReleaseItem } from './api'
 import { settings } from './settings.svelte'
 import { toast } from './toast.svelte'
+import { groupKnown, groupMarks, groupReleases, type ReleaseGroup } from './release-groups'
+import { tracksText } from './format'
 import { t } from './i18n.svelte'
 import { openRef } from '../app/router.svelte'
 import { player } from '../player/player.svelte'
@@ -60,8 +62,8 @@ function readLegacy(key: string): string[] {
 }
 
 export class NewReleases {
-  /** Свежие за неделю — список во всплывашке колокольчика. */
-  fresh = $state<ReleaseItem[]>([])
+  /** Свежие за неделю — список во всплывашке колокольчика, пачками: альбом — одна строка (FIXES Э5в §2). */
+  fresh = $state<ReleaseGroup[]>([])
   /** Ещё не открытые — число на колокольчике. */
   unread = $state(0)
   /** Что было новым, когда колокольчик открыли, — эти строки отмечены точкой до следующего открытия. */
@@ -102,18 +104,18 @@ export class NewReleases {
     const filter = await tasteAuto.releaseFilter().catch(() => null)
     const items = await api.releaseFeed(filter ?? undefined).catch(() => null)
     if (!items) return
-    this.fresh = items.filter((i) => isFresh(i.released))
-    const unseen = unseenFresh(items, new Set(this.seen))
+    // одна запись на альбом / на треки исполнителя за день; память — по ключу записи (дописанные треки не напоминают),
+    // и она едет синком: что увидел или о чём узнал на телефоне, ПК второй раз не покажет
+    this.fresh = groupReleases(items).filter((g) => isFresh(g.released))
+    const seen = new Set(this.seen)
+    const unseen = this.fresh.filter((g) => !groupKnown(g, seen))
     this.unread = unseen.length
-    const top = toastPick(unseen, new Set(this.toasted))
+    const top = unseen[0] && !groupKnown(unseen[0], new Set(this.toasted)) ? unseen[0] : undefined
     if (top) {
-      // тост — один раз на релиз; число на колокольчике остаётся, пока его не открыли
-      this.toasted = remember(this.toasted, unseen.map((i) => i.ref))
+      // тост — один раз на запись; число на колокольчике остаётся, пока его не открыли
+      this.toasted = remember(this.toasted, unseen.flatMap(groupMarks))
       settings.set(TOASTED_SETTING, this.toasted)
-      toast.show(t('У {artist} вышел «{title}»', { artist: top.artist, title: top.title }), 6000, {
-        label: t('Открыть'),
-        run: () => this.open(top),
-      })
+      toast.show(releaseText(top), 6000, { label: t('Открыть'), run: () => this.open(top) })
     }
   }
 
@@ -130,8 +132,8 @@ export class NewReleases {
   markSeen() {
     if (!this.fresh.length) return
     const known = new Set(this.seen)
-    const refs = this.fresh.map((i) => i.ref)
-    this.marked = new Set(refs.filter((r) => !known.has(r)))
+    const refs = this.fresh.flatMap(groupMarks)
+    this.marked = new Set(this.fresh.filter((g) => !groupKnown(g, known)).map((g) => g.ref))
     this.unread = 0
     if (!this.marked.size || settings.loadFailed) return
     this.seen = remember(this.seen, refs)
@@ -140,12 +142,21 @@ export class NewReleases {
     settings.set(TOASTED_SETTING, this.toasted)
   }
 
-  /** Альбом — его страница; трек SoundCloud — сразу играет. */
-  open(item: ReleaseItem) {
+  /** Альбом — его страница; треки исполнителя за день — играют списком; один трек — сразу играет. */
+  open(group: ReleaseGroup) {
     this.markSeen()
-    if (item.kind === 'track' && item.track) void player.playList([item.track], 0, 'releases', t('Новинки'))
-    else openRef(item.ref)
+    const tracks = group.items.flatMap((x) => (x.kind === 'track' && x.track ? [x.track] : []))
+    if (group.kind !== 'album' && tracks.length) void player.playList(tracks, 0, 'releases', t('Новинки'))
+    else openRef(group.ref)
   }
 }
 
 export const newReleases = new NewReleases()
+
+/** Текст тоста: альбом — «вышел альбом · N треков», пачка SoundCloud — «выложил N треков», один релиз — как раньше. */
+export function releaseText(g: ReleaseGroup): string {
+  if (g.kind === 'album' && g.count > 1)
+    return t('У {artist} вышел альбом «{title}» · {n}', { artist: g.artist, title: g.title, n: tracksText(g.count) })
+  if (g.kind === 'tracks') return t('{artist} выложил {n}', { artist: g.artist, n: tracksText(g.count) })
+  return t('У {artist} вышел «{title}»', { artist: g.artist, title: g.title })
+}

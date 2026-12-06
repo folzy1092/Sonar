@@ -237,6 +237,48 @@ def likes(con: sqlite3.Connection, user_id: str) -> dict | None:
     return {"count": len(liked), "tracks": tracks}
 
 
+PAGE_MAX = 50
+PLAYLIST_TRACKS_MAX = 1000
+
+
+def likes_page(con: sqlite3.Connection, uid: str, viewer_id: str | None, after: int, limit: int) -> dict | None:
+    """Любимые целиком, страницами («и ещё N» в профиле, FIXES Э5в §1): `after` — сколько уже показано. Раздел
+    закрыт для смотрящего — None (тот же ответ, что «такого нет»)."""
+    settings = for_viewer(con, uid, viewer_id, _settings(con, uid))
+    if not _open(settings, "likes"):
+        return None
+    liked = [(_int(v.get("added_at")), ref, v.get("track")) for ref, v in _rows(con, uid, "like")
+             if v.get("kind", "track") == "track"]
+    liked.sort(key=lambda x: x[0], reverse=True)
+    tracks = [t for _, ref, card in liked if (t := public_track(card, ref))]
+    after = max(0, after)
+    page = tracks[after:after + max(1, min(limit, PAGE_MAX))]
+    end = after + len(page)
+    return {"count": len(tracks), "tracks": page, "next": end if end < len(tracks) else None}
+
+
+def playlist_tracks(con: sqlite3.Connection, uid: str, viewer_id: str | None, pid: str) -> dict | None:
+    """Открытый плейлист профиля с треками (FIXES Э5в §1): те же правила, что у списка плейлистов в профиле —
+    раздел открыт смотрящему, плейлист не скрыт и не чужой совместный. Иначе None."""
+    from .collab import member_playlists   # не наверху: collab → friends → public_profile
+    settings = for_viewer(con, uid, viewer_id, _settings(con, uid))
+    if not _open(settings, "playlists"):
+        return None
+    hidden_ids = settings.get("privacy.hidden_playlists")
+    hidden = (set(hidden_ids) if isinstance(hidden_ids, list) else set()) | member_playlists(con, uid)
+    if pid in hidden:
+        return None
+    meta = next((v for key, v in _rows(con, uid, "playlist") if key == pid and not v.get("hidden")), None)
+    if meta is None:
+        return None
+    rows = sorted((v for _, v in _rows(con, uid, "playlist_item") if v.get("playlist_id") == pid), key=_position)
+    cards = [it["track"] for it in rows if isinstance(it.get("track"), dict)]
+    tracks = [t for card in cards if (t := public_track(card))][:PLAYLIST_TRACKS_MAX]
+    covers = list(dict.fromkeys(c for card in cards if (c := _text(card.get("cover_url")))))[:COVERS_MAX]
+    return {"id": pid, "name": _text(meta.get("name")) or "Плейлист", "track_count": len(rows),
+            "duration_ms": sum(_int(card.get("duration_ms")) for card in cards), "covers": covers, "tracks": tracks}
+
+
 def _position(item: dict) -> float:
     p = item.get("position")
     return p if isinstance(p, (int, float)) else 0

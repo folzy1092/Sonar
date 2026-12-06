@@ -29,6 +29,23 @@ export interface PublicTrack {
   duration_ms: number
 }
 
+/** Трек профиля → трек приложения (плеер, меню трека, «В мои плейлисты»): исполнителей по отдельности и альбома у
+ *  публичного трека нет — строка рисует их одной строкой, как у ссылки на плейлист. */
+export function publicTrack(p: PublicTrack): Track {
+  return {
+    ref: p.ref,
+    title: p.title,
+    artist: p.artist,
+    artists: [],
+    album: null,
+    duration_ms: p.duration_ms ?? 0,
+    cover_url: p.cover_url,
+    url: null,
+    explicit: false,
+    available: true,
+  }
+}
+
 export interface PublicPlaylist {
   id: string
   name: string

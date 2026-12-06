@@ -109,4 +109,6 @@ export default {
   'Предложили {name}: «{title}»': '{name} vorgeschlagen: „{title}“',
   'Реакции друзей на твой трек': 'Reaktionen von Freunden auf deinen Track',
   'Тост в Sonar, а когда Sonar закрыт — сообщение бота в Telegram.': 'Ein Hinweis in Sonar oder, wenn Sonar geschlossen ist, eine Nachricht vom Telegram-Bot.',
+  'Плейлист из профиля': 'Playlist aus einem Profil',
+  'Любимые {name}': 'Lieblingstracks von {name}',
 }

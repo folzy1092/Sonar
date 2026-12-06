@@ -55,6 +55,38 @@ async def public_og(username: str, request: Request, lang: str = "ru"):
                     headers={"Cache-Control": f"public, max-age={OG_CACHE_S}", "X-Content-Type-Options": "nosniff"})
 
 
+def _visible_user(request: Request, username: str, response: Response):
+    """Пользователь для разделов профиля: заблокировавший смотрящего — «такого нет»; ответ с сессией — не в общий кэш."""
+    r = _user(request, username)
+    who = viewer(request)
+    if who is not None and friends.blocked(request.app.state.con, r["id"], who):
+        raise ApiError(404, "not_found", "Такого профиля нет")
+    response.headers["Cache-Control"] = f"public, max-age={CACHE_S}" if who is None else "private, no-store"
+    response.headers["Vary"] = "Authorization"
+    return r, who
+
+
+# до `/{kind}`: иначе «likes» упрётся в проверку вида картинки и получит 422
+@router.get("/public/users/{username}/likes")
+async def public_likes(username: str, request: Request, response: Response, after: int = 0, limit: int = 50):
+    """Любимые профиля страницами («и ещё N»): `after` — сколько уже показано, `next` — следующий `after` или null."""
+    r, who = _visible_user(request, username, response)
+    page = public_profile.likes_page(request.app.state.con, r["id"], who, after, limit)
+    if page is None:
+        raise ApiError(404, "not_found", "Раздел закрыт")
+    return page
+
+
+@router.get("/public/users/{username}/playlists/{playlist_id}")
+async def public_playlist(username: str, playlist_id: str, request: Request, response: Response):
+    """Открытый плейлист профиля с треками — открыть из профиля друга и сохранить к себе."""
+    r, who = _visible_user(request, username, response)
+    data = public_profile.playlist_tracks(request.app.state.con, r["id"], who, playlist_id)
+    if data is None:
+        raise ApiError(404, "not_found", "Такого плейлиста нет")
+    return data
+
+
 @router.get("/public/users/{username}/{kind}")
 async def public_image(username: str, kind: Literal["avatar", "banner", "background"], request: Request, v: str = ""):
     """Аватар, баннер или фон профиля. С `?v=<отпечаток>` из `*_url` картинка кэшируется надолго: сменили картинку —

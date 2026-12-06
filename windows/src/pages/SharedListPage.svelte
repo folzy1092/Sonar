@@ -2,6 +2,8 @@
   // Открытая ссылка на плейлист или альбом `try-sonar.ru/p/<код>` / `sonar://playlist/<код>` (docs/PACK_2.md §7):
   // снимок с сервера — шапка, треки строками, «Слушать» и ⊕ «В мои плейлисты» (копия своим плейлистом с
   // `source_ref = sonar:p/<код>`; второй раз — тост «Уже в твоих плейлистах», COMMUNITY Э10). Параметр роутера — код.
+  // Параметр `@ник/id` — открытый плейлист из профиля друга (FIXES Э5в §1): тот же экран, данные —
+  // `GET /public/users/{ник}/playlists/{id}`, копия помнит источник `sonar:u/<ник>/<id>`.
   import CollectionHeader from '../components/CollectionHeader.svelte'
   import EmptyState from '../components/EmptyState.svelte'
   import Icon from '../components/Icon.svelte'
@@ -19,9 +21,12 @@
   import { player } from '../player/player.svelte'
   import { community } from '../lib/community.svelte'
   import { saveToMine } from '../lib/save-mine.svelte'
+  import { friends } from '../lib/friends.svelte'
 
   const code = router.param ?? ''
   const context = `shared:${code}`
+  // `@ник/id` — плейлист из профиля друга, а не ссылка `/p/<код>`
+  const fromProfile = code.startsWith('@') ? code.slice(1).split('/') : null
 
   let snap = $state<ListSnapshot | null>(null)
   let tracks = $state<Track[]>([])
@@ -40,7 +45,7 @@
       return
     }
     try {
-      const got = parseSnapshot(await account.sharedList(code))
+      const got = parseSnapshot(fromProfile ? await profilePlaylist(fromProfile[0], fromProfile[1] ?? '') : await account.sharedList(code))
       if (!got) {
         status = 'missing'
         return
@@ -58,6 +63,12 @@
     }
   }
 
+  /** Плейлист профиля → снимок, как у ссылки: автор — ник, `total` — сколько всего (ссылка держит первые 200). */
+  async function profilePlaylist(owner: string, id: string) {
+    const pl = await friends.playlist(owner, id)
+    return { kind: 'playlist', name: pl.name, tracks: pl.tracks, by: owner, total: pl.track_count }
+  }
+
   void load()
 
   const play = (i: number) => player.playList(tracks, i, context, title)
@@ -67,8 +78,9 @@
     saving = true
     try {
       // уже сохраняли — тост «Уже в твоих плейлистах» с «Открыть» / «Ещё копия» (COMMUNITY Э10)
-      const copy = await saveToMine({ name: snap.name, tracks: $state.snapshot(tracks) as Track[], source: listSource(code) })
-      if (copy) community.markSaved(code) // счётчик «сохранили» для популярных плейлистов «Вместе»
+      const source = fromProfile ? `sonar:u/${code.slice(1)}` : listSource(code)
+      const copy = await saveToMine({ name: snap.name, tracks: $state.snapshot(tracks) as Track[], source })
+      if (copy && !fromProfile) community.markSaved(code) // счётчик «сохранили» для популярных плейлистов «Вместе»
     } finally {
       saving = false
     }
@@ -90,7 +102,7 @@
     onqueue={() => player.addToQueue(tracks, false)}
   >
     {#snippet subtitle()}
-      {snap?.kind === 'album' ? t('Альбом по ссылке') : t('Плейлист по ссылке')}{#if snap?.artist}&nbsp;· {snap.artist}{/if}{#if snap?.by}&nbsp;· {t('поделился @{name}', { name: snap.by })}{/if}
+      {fromProfile ? t('Плейлист из профиля') : snap?.kind === 'album' ? t('Альбом по ссылке') : t('Плейлист по ссылке')}{#if snap?.artist}&nbsp;· {snap.artist}{/if}{#if snap?.by}&nbsp;· {fromProfile ? `@${snap.by}` : t('поделился @{name}', { name: snap.by })}{/if}
     {/snippet}
     {#snippet actions()}
       <button class="tool" disabled={saving} onclick={save}>

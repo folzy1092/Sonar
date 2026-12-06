@@ -9,6 +9,7 @@
   import { newReleases } from '../lib/new-releases.svelte'
   import { releaseLabel } from '../pages/home-data.svelte'
   import { t } from '../lib/i18n.svelte'
+  import { tracksText } from '../lib/format'
 
   let open = $state(false)
   let root: HTMLElement | undefined = $state()
@@ -37,11 +38,11 @@
         <p class="empty">{t('За неделю у любимых исполнителей ничего нового. Подпишись на исполнителя или лайкни его треки — его релизы появятся здесь.')}</p>
       {:else}
         <div class="rows app-scroll" use:cascade>
-          {#each newReleases.fresh as r (r.ref)}
+          {#each newReleases.fresh as r (r.key)}
             <button class="row" onclick={() => ((open = false), newReleases.open(r))}>
               <Cover url={r.cover_url} size={36} source={r.ref} />
-              <span class="txt"><span class="t">{#if newReleases.marked.has(r.ref)}<i class="new" role="img" aria-label={t('Новое')}></i>{/if}{r.title}</span><span class="a">{r.artist} · {releaseLabel(r.released) ?? r.released}</span></span>
-              <Icon name={r.kind === 'track' ? 'play' : 'disc'} size={14} />
+              <span class="txt"><span class="t">{#if newReleases.marked.has(r.ref)}<i class="new" role="img" aria-label={t('Новое')}></i>{/if}{r.title}</span><span class="a">{r.artist}{#if r.count > 1}&nbsp;· {tracksText(r.count)}{/if} · {releaseLabel(r.released) ?? r.released}</span></span>
+              <Icon name={r.kind === 'album' ? 'disc' : 'play'} size={14} />
             </button>
           {/each}
         </div>

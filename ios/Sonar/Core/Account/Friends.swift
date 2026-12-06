@@ -166,6 +166,19 @@ final class FriendsStore {
         return try? await client.send("GET", "public/users/\(FriendsCore.pathNick(username))", as: FriendProfile.self)
     }
 
+    /// Любимые профиля страницами («и ещё N», FIXES Э5в §1): `after` — сколько уже показано.
+    struct LikesPage: Decodable, Sendable {
+        var count: Int
+        var tracks: [InboxCard]
+        var next: Int?
+    }
+
+    func likes(_ username: String, after: Int) async throws -> LikesPage {
+        guard let client else { throw APIError(status: 0, code: "signed_out", message: t("Войди в аккаунт Sonar")) }
+        return try await client.send("GET", "public/users/\(FriendsCore.pathNick(username))/likes",
+                                     query: [("after", "\(max(0, after))"), ("limit", "50")], as: LikesPage.self)
+    }
+
     /// Офлайн или выход: старые друзья и их треки не висят на экране.
     func reset() {
         list = nil
@@ -305,9 +318,30 @@ struct FriendProfile: Decodable, Sendable {
         }
     }
     struct Friends: Decodable, Sendable { var count: Int; var users: [FriendMember] }
-    struct TopArtist: Decodable, Sendable { var name: String }
+    struct TopArtist: Decodable, Sendable {
+        var name: String
+        /// Есть — открывается страница исполнителя; нет — имя без вида кнопки (NOT_AI №28).
+        var ref: String?
+        var avatarURL: String?
+        var plays: Int?
+        enum CodingKeys: String, CodingKey {
+            case name, ref, plays
+            case avatarURL = "avatar_url"
+        }
+    }
     /// Лайки — `InboxCard`: `duration_ms` у сервера бывает `null`.
-    struct Likes: Decodable, Sendable { var tracks: [InboxCard]? }
+    struct Likes: Decodable, Sendable { var count: Int?; var tracks: [InboxCard]? }
+    /// Открытый плейлист профиля (FIXES Э5в §1): тап — экран плейлиста (`sharedList` с `@ник/id`).
+    struct Playlist: Decodable, Sendable, Identifiable {
+        var id: String
+        var name: String
+        var trackCount: Int
+        var covers: [String]
+        enum CodingKeys: String, CodingKey {
+            case id, name, covers
+            case trackCount = "track_count"
+        }
+    }
     var username: String
     var displayName: String
     var avatarURL: String?
@@ -315,9 +349,12 @@ struct FriendProfile: Decodable, Sendable {
     var friends: Friends?
     var topArtists: [TopArtist]?
     var likes: Likes?
+    var playlists: [Playlist]?
+    var playlistCount: Int?
 
     enum CodingKeys: String, CodingKey {
-        case username, friends, likes
+        case username, friends, likes, playlists
+        case playlistCount = "playlist_count"
         case displayName = "display_name"
         case avatarURL = "avatar_url"
         case nowPlaying = "now_playing"

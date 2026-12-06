@@ -123,6 +123,8 @@ export default {
   'В Любимых и так пусто': 'Die Favoriten sind schon leer',
   'Из Любимых уберутся все треки. Альбомы и исполнители останутся.': 'Alle Titel werden aus den Favoriten entfernt. Alben und Künstler bleiben erhalten.',
   'Любимые очищены — убрано {tracks}': 'Favoriten geleert — {tracks} entfernt',
+  'У {artist} вышел альбом «{title}» · {n}': '{artist} hat das Album „{title}“ veröffentlicht · {n}',
+  '{artist} выложил {n}': '{artist} hat {n} hochgeladen',
   'У {artist} вышел «{title}»': 'Neu von {artist}: „{title}“',
   'Новинки': 'Neuheiten',
   'Новинки исполнителей': 'Neuheiten von Künstlern',
