@@ -106,7 +106,7 @@
       {/key}
       {@render controls(true, true)}
     </div>
-    <small class="esc">{t('Esc или клик мимо — закрыть')}</small>
+    <small class="esc">{t('Закрыть: Esc или клик мимо')}</small>
   </div>
 {:else}
   {@const island = shown.mode === 'island'}

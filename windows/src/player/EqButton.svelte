@@ -148,7 +148,7 @@
                 <button class="chip add" onclick={() => (naming = true)}><Icon name="plus" size={14} /> {t('Сохранить текущий')}</button>
               {/if}
               {#if !eq.userPresets.length && !naming}
-                <p class="mine-hint">{t('Подвигай полосы и сохрани кривую — она появится здесь')}</p>
+                <p class="mine-hint">{t('Подвигай полосы и сохрани кривую, она появится здесь')}</p>
               {/if}
             {/if}
           </div>

@@ -83,7 +83,7 @@
   </header>
 
   {#if !account.signedIn}
-    <EmptyState icon="group" title={t('Нужен вход')} text={t('Друзья, чаты и слушатели живут на сервере Sonar — войди в аккаунт.')} />
+    <EmptyState icon="group" title={t('Нужен вход')} text={t('Друзья, чаты и слушатели живут на сервере Sonar. Войди в аккаунт.')} />
   {:else if account.checked && !account.reachable}
     <!-- вход и сеть есть, а сервер молчит: одна честная заглушка, а не «никто не слушает» во всех панелях -->
     <EmptyState icon="wifiOff" title={t('Сервер Sonar не отвечает')} text={t('Друзья, чаты и слушатели появятся, когда он вернётся.')} />
@@ -113,7 +113,7 @@
               {/each}
             </ul>
           {:else}
-            <p class="quiet">{t('Из друзей сейчас никто не слушает — или прячет, что играет.')}</p>
+            <p class="quiet">{t('Из друзей сейчас никто не слушает. Или прячет, что играет.')}</p>
           {/if}
         </section>
 
@@ -153,7 +153,7 @@
               {/each}
             </ul>
           {:else}
-            <p class="quiet">{t('Открой профиль друга и нажми «Написать» — там же можно кинуть трек.')}</p>
+            <p class="quiet">{t('Открой профиль друга и нажми «Написать». Там же можно кинуть трек.')}</p>
           {/if}
         </section>
       </div>
@@ -206,11 +206,11 @@
             <button class="link more" onclick={() => (more = true)}>{t('Показать до {n}', { n: TOP_MORE })}</button>
           {/if}
         {:else if shown?.failed}
-          <p class="quiet">{t('Сервер не ответил — попробуй позже.')}</p>
+          <p class="quiet">{t('Сервер не ответил, попробуй позже.')}</p>
         {:else if shown}
-          <p class="quiet">{scope === 'friends' ? t('Друзья за этот период ничего не слушали — или прячут статистику.') : t('За этот период пусто.')}</p>
+          <p class="quiet">{scope === 'friends' ? t('Друзья за этот период ничего не слушали. Или прячут статистику.') : t('За этот период пусто.')}</p>
         {:else}
-          <p class="quiet">{t('Загружаю…')}</p>
+          <div class="sk-list" aria-busy="true">{#each { length: 5 } as _, i (i)}<span class="sk-row skel"></span>{/each}</div>
         {/if}
       </section>
     </div>
@@ -301,6 +301,14 @@
   .when {
     color: var(--text-3);
     font-size: calc(var(--fs-meta) * var(--fs, 1));
+  }
+  .sk-list {
+    display: grid;
+    gap: var(--sp-1);
+  }
+  .sk-row {
+    height: 48px;
+    border-radius: var(--radius-l);
   }
   .quiet {
     margin: 0;

@@ -109,9 +109,9 @@
               {:else if row.kind === 'more'}
                 <div class="more" use:nearEnd={{ key: limit, onreach: () => (limit = growLimit(limit, queueTotal)) }}></div>
               {:else if row.kind === 'party'}
-                <p class="empty">{t('остальное — по ходу')}</p>
+                <p class="empty">{t('остальное по ходу')}</p>
               {:else if row.kind === 'empty'}
-                <p class="empty">{t('Очередь пуста — включи трек из поиска.')}</p>
+                <p class="empty">{t('Очередь пуста. Включи трек из поиска.')}</p>
               {/if}
             </div>
           {/each}

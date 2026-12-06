@@ -59,11 +59,11 @@
 
   const STATE_TEXT: Record<string, string> = {
     idle: 'Ничего не играет',
-    repeat: 'Повтор трека — сведение не работает',
-    last: 'Последний трек — перехода не будет',
+    repeat: 'Повтор трека: сведение не работает',
+    last: 'Последний трек, перехода не будет',
     counting: 'Считаю следующий трек…',
-    'no-analysis': 'Нет анализа — будет кроссфейд',
-    'no-plan': 'Нет подходящего момента — будет кроссфейд',
+    'no-analysis': 'Нет анализа, будет кроссфейд',
+    'no-plan': 'Нет подходящего момента, будет кроссфейд',
     waiting: 'Подбираю момент…',
   }
 
@@ -160,7 +160,7 @@
         />
         <div class="cut-line">
           {#key opts.cutSec}<span class="val">{t('{n} с', { n: opts.cutSec })}</span>{/key}
-          <small class:rec={opts.cutSec === CUT_RECOMMENDED_SEC}>{t('{n} с — рекомендуется', { n: CUT_RECOMMENDED_SEC })}</small>
+          <small class:rec={opts.cutSec === CUT_RECOMMENDED_SEC}>{t('{n} с, рекомендуется', { n: CUT_RECOMMENDED_SEC })}</small>
         </div>
       </div>
 

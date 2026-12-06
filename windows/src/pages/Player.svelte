@@ -122,7 +122,7 @@
         class="on-cover right"
         class:on={wave.isDisliked(track.ref)}
         aria-label={t('Не нравится')}
-        title={wave.isDisliked(track.ref) ? t('Снова можно ставить в Sonar Mix') : t('Не нравится — больше не ставить')}
+        title={wave.isDisliked(track.ref) ? t('Снова можно ставить в Sonar Mix') : t('Не нравится, больше не ставить')}
         onclick={() => track && wave.dislike(track)}
       >
         <span class="ic" use:pulse={wave.isDisliked(track.ref)}><Icon name="dislike" size={18} filled={wave.isDisliked(track.ref)} /></span>
@@ -269,9 +269,9 @@
           <div class="more" use:nearEnd={{ key: limit, onreach: () => (limit = growLimit(limit, queueTotal)) }}></div>
         {:else if row.kind === 'party'}
           <!-- вечеринка: следующий подбирается по ходу из пула (player/blend/party.svelte.ts) -->
-          <p class="empty">{t('остальное — по ходу')}</p>
+          <p class="empty">{t('остальное по ходу')}</p>
         {:else}
-          <p class="empty">{t('Очередь пуста — включи трек из поиска.')}</p>
+          <p class="empty">{t('Очередь пуста. Включи трек из поиска.')}</p>
         {/if}
       </div>
     {/each}

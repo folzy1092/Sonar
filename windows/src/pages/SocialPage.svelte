@@ -212,7 +212,7 @@
     {#if !dmLive.loaded}
       <p class="loading">{t('Загружаю…')}</p>
     {:else if !allThreads.length}
-      <EmptyState icon="group" title={t('Сообщений пока нет')} text={t('Открой профиль друга и нажми «Написать» — там же можно кинуть трек.')} />
+      <EmptyState icon="group" title={t('Сообщений пока нет')} text={t('Открой профиль друга и нажми «Написать». Там же можно кинуть трек.')} />
     {:else}
       <ChatView
         chat={{ threads: allThreads, messages: allMessages }}
