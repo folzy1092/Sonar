@@ -5,6 +5,6 @@ export default {
   'Разработчик Sonar: открыто всё Sonar Deep': 'Sonar developer: all of Sonar Deep is unlocked',
   'Твоя подписка': 'Your subscription',
   'без срока': 'no end date',
-  'Ты разработчик Sonar: всё Sonar Deep открыто, лимитов нет. Тарифы ниже — для остальных.':
+  'Ты разработчик Sonar: всё Sonar Deep открыто, лимитов нет. Тарифы ниже для остальных.':
     'You’re a Sonar developer: all of Sonar Deep is unlocked, no limits. The plans below are for everyone else.',
 }

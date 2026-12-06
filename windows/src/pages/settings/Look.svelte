@@ -96,7 +96,7 @@
 <Card title={t('Прозрачность')}>
   <Switch
     title={t('Прозрачность')}
-    hint={t('Под окном — системное стекло (Windows 11 — Mica, Windows 10 — Blur)')}
+    hint={t('Системное стекло под окном (Windows 11: Mica, Windows 10: Blur)')}
     on={settings.get('appearance.glass')}
     onchange={(v) => settings.set('appearance.glass', v)}
   />
@@ -118,7 +118,7 @@
 <Card title={t('Текст')}><LookText /></Card>
 <Card title={t('Форма')}><LookShape /></Card>
 <Card title={t('Вкладки')}><TabsView /></Card>
-<Card title={t('Значок приложения')} hint={t('Меняет значок окна, панели задач и трея. Ярлыки и закреплённая кнопка на панели задач остаются прежними — их значок берёт Windows из самого exe')}>
+<Card title={t('Значок приложения')} hint={t('Меняет значок окна, панели задач и трея. Ярлыки и закреплённая кнопка на панели задач остаются прежними: их значок берёт Windows из самого exe')}>
   <AppIconPicker />
 </Card>
 

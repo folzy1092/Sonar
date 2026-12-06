@@ -102,7 +102,7 @@
             <small>{SUB_NAME} {planName(info.plan)} · {t('до {date}', { date: until })}</small>
           {:else}
             <b>{SUB_NAME} {planName(info.plan)}</b>
-            <small>{t('до {date}', { date: until })} · {t('продлишь раньше — дни прибавятся')}</small>
+            <small>{t('до {date}', { date: until })} · {t('продлишь раньше, дни прибавятся')}</small>
           {/if}
         </div>
         {#if info.via === 'seat'}
@@ -117,7 +117,7 @@
         {#each info.seats.members as m (m.username)}
           <div class="member" class:off={m.active === false}>
             <span>@{m.username}</span>
-            {#if m.active === false}<small>{t('не действует — мест в тарифе меньше')}</small>{/if}
+            {#if m.active === false}<small>{t('не действует: мест в тарифе меньше')}</small>{/if}
             <button class="icon press" disabled={busy} onclick={() => take(m)} aria-label={t('Забрать место у @{u}', { u: m.username })}>
               <Icon name="x" size={14} />
             </button>

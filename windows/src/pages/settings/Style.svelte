@@ -137,7 +137,7 @@
     <div class="card on" role="group" onmouseenter={() => replay('now')}>
       <div class="pick">
         <StylePreview {axes} {accent} light={theme.light} play={plays.now ?? 0} />
-        <span class="name">{t('Свой — не сохранён')}</span>
+        <span class="name">{t('Свой, не сохранён')}</span>
       </div>
     </div>
   {/if}
@@ -169,7 +169,7 @@
 
 <Divider />
 
-<p class="caption">{t('Свой стиль — из частей разных стилей')}</p>
+<p class="caption">{t('Свой стиль: из частей разных стилей')}</p>
 
 <Choice
   title={t('Поверхности')}
@@ -184,7 +184,7 @@
 <Select title={t('Шрифт заголовков')} hint={t('Sonar Mix, названия страниц и разделов')} value={axes.font_display} options={fontOptions} onchange={(v) => setAxis('font_display', v)} />
 <Choice
   title={t('Оформление заголовков')}
-  hint={t('«Журнал» — капсом, крупно, с номерами разделов')}
+  hint={t('«Журнал»: капсом, крупно, с номерами разделов')}
   value={axes.title_style}
   options={[
     { id: 'plain' as const, label: t('Обычное') },
@@ -269,7 +269,7 @@
 <div class="axis">
   <Choice
     title={t('Загрузка трека')}
-    hint={t('Пока трек грузится — по настоящему прогрессу')}
+    hint={t('Пока трек грузится: по настоящему прогрессу')}
     wide
     fill
     value={axes.loading}

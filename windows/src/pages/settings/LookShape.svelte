@@ -67,7 +67,7 @@
 
 <Choice
   title={t('Кнопки окна')}
-  hint={t('Свернуть, развернуть и закрыть — в духе Windows или macOS')}
+  hint={t('Свернуть, развернуть и закрыть: в духе Windows или macOS')}
   wide
   fill
   value={settings.get('appearance.window_buttons')}
@@ -102,7 +102,7 @@
 <Choice title={t('Масштаб в окне')} hint={t('Размер интерфейса в обычном окне')} wide fill value={settings.get('appearance.scale_window')} options={scales} onchange={(v) => setScale('appearance.scale_window', v)} />
 <Choice
   title={t('Масштаб на весь экран')}
-  hint={t('Когда окно развёрнуто; «Авто» — как в окне')}
+  hint={t('Когда окно развёрнуто; «Авто»: как в окне')}
   wide
   fill
   value={settings.get('appearance.scale_fullscreen')}
@@ -112,7 +112,7 @@
 
 <Switch
   title={t('Анимации')}
-  hint={t('Плавные переходы, появление списков, всплывашки. Выключено (или «Меньше движения» в Windows) — только прозрачность.')}
+  hint={t('Плавные переходы, появление списков, всплывашки. Выключено (или «Меньше движения» в Windows): только прозрачность.')}
   on={settings.get('appearance.animations')}
   onchange={(v) => settings.set('appearance.animations', v)}
 />

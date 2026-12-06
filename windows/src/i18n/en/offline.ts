@@ -37,10 +37,10 @@ export default {
   'Треков отсюда на этом компьютере больше нет.': 'No tracks from here are on this computer anymore.',
   'Запросов заблокировано с включения: {n}': 'Requests blocked since turned on: {n}',
   'Предлагать офлайн-режим': 'Suggest offline mode',
-  'Пропала сеть — одна плашка с кнопкой. Сам режим не включается': 'Network lost — one toast with a button. The mode never turns on by itself',
+  'Пропала сеть: одна плашка с кнопкой. Сам режим не включается': 'Network lost: one toast with a button. The mode never turns on by itself',
   'Скачивать Любимые': 'Download Favorites',
   'Лайкнутые треки сами скачиваются на этот компьютер, пока не упрутся в лимит': 'Liked tracks download to this computer on their own until they hit the limit',
   'Лимит для Любимых': 'Limit for Favorites',
   'Сколько места на диске могут занять скачанные треки': 'How much disk space downloaded tracks may take',
-  'Лимитную сеть Sonar на ПК не различает — качает по любой, в том числе через точку доступа телефона': 'On PC, Sonar can\'t tell a metered connection apart — it downloads over any network, including a phone hotspot',
+  'Лимитную сеть Sonar на ПК не различает, качает по любой, в том числе через точку доступа телефона': 'On PC, Sonar can\'t tell a metered connection apart, it downloads over any network, including a phone hotspot',
 } satisfies Record<string, string>

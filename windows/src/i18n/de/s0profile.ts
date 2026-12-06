@@ -3,7 +3,7 @@ export default {
   'Публичный профиль': 'Öffentliches Profil',
   'Копировать ссылку на профиль': 'Profil-Link kopieren',
   'Сначала задай @username': 'Lege zuerst einen @username fest',
-  'Задай @username — тогда появится ссылка': 'Lege einen @username fest, dann gibt es einen Link',
+  'Задай @username, тогда появится ссылка': 'Lege einen @username fest, dann gibt es einen Link',
   'Задай @username в Аккаунт → Профиль — тогда появится ссылка': 'Lege unter Konto → Profil einen @username fest, dann gibt es einen Link',
   'Как видят мой профиль': 'So sehen andere mein Profil',
   'Так твой профиль увидят по ссылке': 'So sehen andere dein Profil über den Link',

@@ -114,7 +114,7 @@ export const SETTINGS_KEYWORDS: Readonly<Record<string, readonly string[]>> = {
   overlay: ['Режим', 'Появляться само', 'Положение на экране', 'Непрозрачность', 'Масштаб', 'Показать сейчас'],
   services: ['SoundCloud', 'Яндекс Музыка', 'YouTube Music', 'Spotify'],
   apps: ['Discord RPC', 'OBS Studio'],
-  general: ['Офлайн-режим', 'Язык', 'Платформа', 'Экономия ресурсов', 'При входе в Windows — Sonar запустится в трее'],
+  general: ['Офлайн-режим', 'Язык', 'Платформа', 'Экономия ресурсов', 'При входе в Windows, Sonar запустится в трее'],
   hotkeys: ['Где действуют', 'Быстрое окно'],
   update: ['Проверять обновления', 'Скачивать в фоне'],
   history: ['История версий'],

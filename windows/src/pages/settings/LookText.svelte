@@ -42,7 +42,7 @@
       settings.set('appearance.font', CUSTOM_PREFIX + name)
       toast.show(t('Шрифт «{name}» подключён', { name }))
     } catch {
-      toast.show(t('Не получилось прочитать шрифт — нужен файл .ttf, .otf, .woff или .woff2'))
+      toast.show(t('Не получилось прочитать шрифт: нужен файл .ttf, .otf, .woff или .woff2'))
     }
   }
 </script>

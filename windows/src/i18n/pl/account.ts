@@ -42,7 +42,7 @@ export default {
   'Перенос плейлистов из сервисов без лимита': 'Przenoszenie playlist z serwisów bez limitu',
   'Чат подписчиков': 'Czat subskrybentów',
   'Доступ к бета-версиям': 'Dostęp do wersji beta',
-  'Музыка, лайки, плейлисты, синхронизация и скачивание треков — бесплатно.': 'Muzyka, polubienia, playlisty, synchronizacja i pobieranie utworów — za darmo.',
+  'Музыка, лайки, плейлисты, синхронизация и скачивание треков: бесплатно.': 'Muzyka, polubienia, playlisty, synchronizacja i pobieranie utworów: za darmo.',
   'Задать @username': 'Ustaw @username',
   'Эквалайзер': 'Korektor',
   'Sonar Mix под себя: тонкая подстройка, свои волны, больше настроений': 'Sonar Mix po swojemu: dokładne dostrojenie, własne fale, więcej nastrojów',

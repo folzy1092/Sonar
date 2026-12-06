@@ -3,5 +3,5 @@ export default {
   'Разработчик Sonar: открыто всё Sonar Deep': 'Sonar-Entwickler: ganz Sonar Deep ist freigeschaltet',
   'Твоя подписка': 'Dein Abo',
   'без срока': 'ohne Ablauf',
-  'Ты разработчик Sonar: всё Sonar Deep открыто, лимитов нет. Тарифы ниже — для остальных.': 'Du bist Sonar-Entwickler: ganz Sonar Deep ist freigeschaltet, ohne Limits. Die Tarife unten sind für alle anderen.',
+  'Ты разработчик Sonar: всё Sonar Deep открыто, лимитов нет. Тарифы ниже для остальных.': 'Du bist Sonar-Entwickler: ganz Sonar Deep ist freigeschaltet, ohne Limits. Die Tarife unten sind für alle anderen.',
 } satisfies Record<string, string>
