@@ -2,6 +2,27 @@
 
 Целиком не читать — только поиском по слову.
 
+# Передача 2026-12-06 (облако, утро) → ветка `claude/gracious-gauss-ltab0l`, НЕ в `main`
+
+Ветка включает `claude/trusting-meitner-shhacu` (влита первым делом) — влить в `main` её одну. Рабочее дерево ПК владельца
+не трогали: `*/app.ts`, `*/pack2.ts`, профиль друга, новинки, `store/sync.rs`, iOS Friends, `Strings+Windows*.swift`.
+
+- `24b7a4e` Э6 ПК ✅: все оставшиеся настройки без «—» (53 строки, 5 языков; `settings-catalog.ts` тоже), скелетоны в
+  «Оттенках» и «Наушниках». **Не тронуты** строки из `app.ts` / `pack2.ts`: 4 в Headphones (AutoEq), 2 в Notifications,
+  «{label} — скоро» (Choice / Cards / Select) — доделать после коммита владельца.
+- Э7 хвосты iPhone ✅: «Найти дубли» в Любимых (`DupesSource`, `LibraryStore.removeLikedAt` / `restoreLiked`, остаётся
+  ранняя копия как ПК — `DupeGroup.indices`), `TrackCache.remove` при смене «Играть из» и при синке `sources`, ряд
+  «Исполнители» на офлайн-главной.
+- Э6 iPhone ✅: Главная, плеер, «Вместе», настройки без «—» (94 строки); новые ключи — `Core/I18n/Strings+Wording.swift`
+  (последним в `I18n.swift`, перебивает Windows-словари), скелетон `DesignSystem/Components/SkeletonLines.swift`.
+- Ревью `sonar-reviewer`: 2 Must (сборка `scanKey`, тест строк) и Should 1–4 внесены (`26ff429`). Не делали (nit): одна
+  ячейка отмены на все удаления в Любимых; `TrackCache.remove` во время дописи; тексты ПК и iPhone во «Вкусе» разошлись
+  («Включать реже?» / «Ставить реже?») — свести; скелетон без порога 100 мс; строки iPhone мимо `t()` (`HintCard`,
+  `PlayerCard(footer:)`, голые `Text("…")` в AudioSettings, SigningPair, FullPlayer:1622) — не переводятся, так было и раньше.
+- **После слияния:** `cd ios/scripts && node gen-i18n.mjs` (ключи ПК поменялись; старые со «—» в `Strings+Windows*` iPhone
+  уже не зовёт). CI iOS — `gh run list --branch claude/gracious-gauss-ltab0l --workflow ios.yml`, на `26ff429` зелёный (сборка и
+  все тесты; на `8cbf156` был красный — `scanKey`, починено).
+
 # Передача 2026-12-06 (облако, ночь) → всё в ветке `claude/trusting-meitner-shhacu`, НЕ в `main`
 
 Пуш в `main` из облака не пустили — влить ветку в `main` (fast-forward от `997f744`, кроме первого коммита `a41c347`, он
