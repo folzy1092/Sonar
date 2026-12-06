@@ -65,6 +65,30 @@ def grant(con: sqlite3.Connection, user_id: str, plan: str, days: int, amount: i
     return cur.lastrowid
 
 
+def silence_ended(con: sqlite3.Connection, user_id: str, now: int) -> None:
+    """Подписку оборвали намеренно (возврат денег, снятие из админки) — бот не пишет «Sonar Deep закончилась».
+    Напоминание ключуется по (человек, конец, вид): помечаем «закончилась» для нынешнего конца как уже отправленное.
+    Если после обрыва у человека ещё что-то идёт или стоит в очереди, конец другой и напомним о нём как обычно."""
+    end = con.execute("SELECT MAX(ends_at) AS e FROM subscriptions WHERE user_id = ?", (user_id,)).fetchone()["e"]
+    if end is not None and end <= now:
+        con.execute("INSERT OR IGNORE INTO deep_reminders (user_id, ends_at, kind, sent_at) VALUES (?,?,'ended',?)",
+                    (user_id, end, now))
+
+
+def revoke(con: sqlite3.Connection, user_id: str, now: int | None = None) -> int:
+    """Снять подписку сейчас (админка): идущий период кончается сию минуту, ещё не начавшиеся — отменяются
+    (схлопываются в ноль на «сейчас», строки остаются в истории и за заказами). Места друзей отдельно не трогаем:
+    они действуют, только пока идёт подписка владельца (`valid_seats`), — как и при обычном окончании.
+    Вернёт, сколько периодов тронуто. Ошибка: no_subscription — снимать нечего."""
+    now = now or now_ms()
+    n = con.execute("UPDATE subscriptions SET started_at = MIN(started_at, ?), ends_at = ? WHERE user_id = ? AND ends_at > ?",
+                    (now, now, user_id, now)).rowcount
+    if not n:
+        raise SubError("no_subscription")
+    silence_ended(con, user_id, now)
+    return n
+
+
 def _make_room(con: sqlite3.Connection, user_id: str, shift: int, now: int) -> None:
     """Тариф с бо́льшим числом мест начинается сразу: остаток текущего периода и всё, что в очереди, переезжает
     за новый срок — оплаченные дни не теряются. Строка периода остаётся той же (к ней привязан заказ — возврат

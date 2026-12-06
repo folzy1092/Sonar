@@ -177,6 +177,19 @@ def grant_sub(con: sqlite3.Connection, admin: str, user_id: str, plan: str, days
         raise UserError(e.code) from None
 
 
+def revoke_sub(con: sqlite3.Connection, admin: str, user_id: str) -> None:
+    """Снять Sonar Deep с человека сейчас; места его друзей гаснут вместе с ней, бот «закончилась» не шлёт."""
+    if con.execute("SELECT 1 FROM users WHERE id = ?", (user_id,)).fetchone() is None:
+        raise UserError("no_user")
+    try:
+        with tx(con):
+            seats = len(subs.valid_seats(con, user_id))
+            periods = subs.revoke(con, user_id)
+            audit(con, admin, "revoke_sub", user_id, periods=periods, seats=seats)
+    except subs.SubError:
+        raise UserError("no_sub") from None
+
+
 def end_device(con: sqlite3.Connection, admin: str, user_id: str, device_id: str) -> None:
     """Завершить сессию одного устройства (ADMIN.md §4): там нужно войти заново, остальные не трогаем."""
     with tx(con):

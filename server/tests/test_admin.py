@@ -228,6 +228,52 @@ def test_dashboard_users_card_and_actions(client, con):
     assert client.get("/admin/users/u_nope").status_code == 404
 
 
+def test_revoke_sub_ends_now_drops_seats_audits_and_bot_stays_silent(client, con, acc):
+    import asyncio
+    from types import SimpleNamespace
+    from sonar import subs
+    from sonar.bot import deep as bot_deep
+    logged_in(client)
+    uid, friend = add_user(con, "u_1", "mira", n=1), add_user(con, "u_2", "lev", n=2)
+    con.execute("UPDATE users SET tg_id = 77 WHERE id = ?", (uid,))
+    con.execute("INSERT INTO friends (a, b, since) VALUES (?,?,1)", (uid, friend))
+    subs.grant(con, uid, "echo", 30)
+    queued = subs.grant(con, uid, "echo", 30)                 # продление в очереди
+    subs.add_seat(con, uid, friend)
+    assert subs.effective(con, friend) is not None
+    token = csrf_of(client.get(f"/admin/users/{uid}").text)
+    assert "revoke_sub" in client.get(f"/admin/users/{uid}").text
+
+    r = client.post(f"/admin/users/{uid}/revoke_sub", data={"csrf": token}, follow_redirects=False)
+    assert "e=no_confirm" in r.headers["location"] and subs.active(con, uid) is not None   # без галочки ничего не меняется
+    r = client.post(f"/admin/users/{uid}/revoke_sub", data={"csrf": "bad", "confirm": "1"}, follow_redirects=False)
+    assert "e=csrf" in r.headers["location"] and subs.active(con, uid) is not None
+
+    r = client.post(f"/admin/users/{uid}/revoke_sub", data={"csrf": token, "confirm": "1"}, follow_redirects=False)
+    assert "m=sub_revoked" in r.headers["location"]
+    now = now_ms()
+    assert subs.active(con, uid, now + 1) is None and subs.effective(con, uid, now + 1) is None
+    assert subs.effective(con, friend, now + 1) is None, "место друга гаснет вместе с подпиской владельца"
+    assert subs.deep_ids(con, [uid, friend], now + 1) == set()
+    q = con.execute("SELECT started_at, ends_at FROM subscriptions WHERE id = ?", (queued,)).fetchone()
+    assert q["started_at"] == q["ends_at"] <= now, "отложенный период отменён"
+    row = con.execute("SELECT admin, target, detail FROM admin_audit WHERE action = 'revoke_sub'").fetchone()
+    assert row["target"] == uid and '"seats": 1' in row["detail"]
+    assert "Подписка снята" in client.get(f"/admin/users/{uid}").text and "revoke_sub" not in client.get(f"/admin/users/{uid}").text
+
+    ctx = SimpleNamespace(accounts=acc, shower=SimpleNamespace(sent=[]), settings=Settings())
+
+    async def send(chat_id, screen):
+        ctx.shower.sent.append(screen)
+    ctx.shower.send = send
+    for later in (1000, 3600_000, 2 * 86400_000):
+        assert asyncio.run(bot_deep.send_reminders(ctx, now + later)) == 0
+    assert ctx.shower.sent == [], "«Sonar Deep закончилась» после снятия не шлём"
+
+    r = client.post(f"/admin/users/{uid}/revoke_sub", data={"csrf": token, "confirm": "1"}, follow_redirects=False)
+    assert "e=no_sub" in r.headers["location"]
+
+
 def test_set_login_rejects_taken_and_bad(con):
     from sonar.admin import users
     add_user(con, "u_1", "mira", n=1)

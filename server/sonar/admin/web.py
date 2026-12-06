@@ -56,6 +56,8 @@ MESSAGES = {
     "bad_days": "Срок — от 1 до 3660 дней", "bad_amount": "Сумма не может быть меньше нуля",
     "banned": "Пользователь заблокирован, все его сессии закрыты", "unbanned": "Блокировка снята",
     "login_set": "Логин изменён", "sub_granted": "Подписка выдана", "saved": "Сохранено",
+    "sub_revoked": "Подписка снята, места друзей погасли", "no_sub": "Подписки нет — снимать нечего",
+    "no_confirm": "Поставь галочку, что действительно снимаешь подписку",
     "password_changed": "Пароль изменён, остальные сессии закрыты", "too_long": "Слишком длинно",
     "not_https": "Ссылка должна начинаться с https://",
     "bad_contact": "Контакт — почта, @ник в Telegram или ссылка https://", "bad_period": "Неверный период",
@@ -89,7 +91,7 @@ MESSAGES = {
     "staff_saved": "Права сохранены", "staff_revoked": "Права забраны, вход в админку и его сессии удалены",
 }
 ACTIONS = {"login": "Вход в админку", "password": "Смена пароля", "ban": "Блокировка", "unban": "Разблокировка",
-           "set_login": "Смена логина", "grant_sub": "Подписка вручную", "settings": "Настройки",
+           "set_login": "Смена логина", "grant_sub": "Подписка вручную", "revoke_sub": "Подписка снята", "settings": "Настройки",
            "end_device": "Завершена сессия устройства", "logout_all": "Выход на всех устройствах",
            "close_sessions": "Закрыты другие сессии админки", "login_failed": "Неудачный вход в админку",
            "publish_build": "Выпуск сборки", "revoke_build": "Отзыв сборки", "restore_build": "Возврат сборки",
@@ -530,6 +532,11 @@ async def user_action(request: Request, user_id: str, action: str):
                 return _go(path, e="bad_days")
             users.grant_sub(con, who, user_id, form.get("plan", ""), days, amount, form.get("note", ""))
             msg = "sub_granted"
+        elif action == "revoke_sub":
+            if form.get("confirm") != "1":
+                return _go(path, e="no_confirm")
+            users.revoke_sub(con, who, user_id)
+            msg = "sub_revoked"
         elif action == "device":
             users.end_device(con, who, user_id, form.get("device", ""))
             msg = "device_ended"

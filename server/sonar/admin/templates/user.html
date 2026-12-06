@@ -106,6 +106,17 @@
       <button class="btn primary">{{ 'Продлить' if c.sub else 'Выдать' }}</button>
     </form>
   </div>
+  {% if c.sub %}
+  <div class="panel">
+    <h2>Снять подписку</h2>
+    <p class="note">Подписка кончится сразу, периоды в очереди отменятся, места друзей погаснут. Бот не напишет «закончилась». Деньги это не возвращает</p>
+    <form method="post" action="{{ BASE }}/users/{{ u.id }}/revoke_sub">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <div class="field"><label for="revoke_ok"><input id="revoke_ok" name="confirm" type="checkbox" value="1" required> Да, снять Sonar Deep с {{ u.login }}</label></div>
+      <button class="btn danger">Снять подписку</button>
+    </form>
+  </div>
+  {% endif %}
   <div class="panel">
     <h2>Сменить логин</h2>
     <form method="post" action="{{ BASE }}/users/{{ u.id }}/login">

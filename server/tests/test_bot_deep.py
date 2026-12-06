@@ -144,6 +144,19 @@ def test_ended_message_once_after_end_only(con, acc):
     assert not any(w in texts(screen) for w in FORBIDDEN)
 
 
+def test_refund_does_not_send_ended_message(con, acc):
+    uid = add_user(con, "ann")
+    t0 = now_ms() - 10 * subs.DAY_MS
+    sub_id = subs.grant(con, uid, "ping", 30, now=t0)
+    now = t0 + 10 * subs.DAY_MS
+    payments._cut(con, sub_id, now)                                   # возврат оборвал подписку сейчас
+    assert subs.active(con, uid, now + 1) is None
+    ctx = make_ctx(acc)
+    for later in (1000, 3600_000, 2 * subs.DAY_MS):
+        assert asyncio.run(bot_deep.send_reminders(ctx, now + later)) == 0
+    assert ctx.shower.sent == []
+
+
 def test_ended_message_without_group_has_no_lounge(con, acc):
     uid = add_user(con, "ann")
     t0 = now_ms()

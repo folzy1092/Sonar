@@ -731,7 +731,7 @@ CREATE TABLE deep_reminders (                   -- напоминания бот
   user_id       TEXT NOT NULL,                  -- без каскада, как deep_chat
   ends_at       INTEGER NOT NULL,               -- конец подписки, о котором напомнили: продлили — конец другой, напомним заново
   kind          TEXT NOT NULL,                  -- week (за 7 дней) · day (за сутки) · ended (после конца, не позже 3 суток)
-  sent_at       INTEGER NOT NULL,
+  sent_at       INTEGER NOT NULL,               -- строка `ended` без отправки — «подписку оборвали намеренно» (возврат, «Снять подписку» в админке): subs.silence_ended
   PRIMARY KEY (user_id, ends_at, kind)
 );
 
@@ -762,7 +762,7 @@ CREATE TABLE admin_audit (                      -- журнал действий
   id            INTEGER PRIMARY KEY,
   at            INTEGER NOT NULL,
   admin         TEXT NOT NULL,
-  action        TEXT NOT NULL,                  -- login | password | ban | unban | set_login | grant_sub | settings | grant_staff | revoke_staff
+  action        TEXT NOT NULL,                  -- login | password | ban | unban | set_login | grant_sub | revoke_sub | settings | grant_staff | revoke_staff
   target        TEXT,                           -- users.id, если про пользователя
   detail        TEXT                            -- JSON
 );

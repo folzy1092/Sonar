@@ -231,6 +231,8 @@ def _cut(con: sqlite3.Connection, sub_id: int, now: int) -> None:
     if gap > 0:
         con.execute("UPDATE subscriptions SET started_at = started_at - ?, ends_at = ends_at - ?"
                     " WHERE user_id = ? AND id != ? AND started_at >= ?", (gap, gap, r["user_id"], sub_id, r["ends_at"]))
+    if new_end < r["ends_at"]:
+        subs.silence_ended(con, r["user_id"], now)   # возврат — не «подписка закончилась», бот об этом молчит
 
 
 # ---- внутренний баланс ----
