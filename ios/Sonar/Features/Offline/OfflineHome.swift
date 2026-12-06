@@ -1,8 +1,8 @@
 import SwiftUI
 
 /// Главная в офлайне (`docs/OFFLINE.md` §8.2, как ПК `OfflineHome.svelte`): без подборок и релизов — только то,
-/// что играет без сети: «Недавно играло», «Любимые офлайн», «Скачанное», «Альбомы» (`OfflineGroups`), «Перемешать
-/// всё» и «Sonar Mix офлайн» (`OfflineMix`, когда доступного хватает на микс).
+/// что играет без сети: «Недавно играло», «Любимые офлайн», «Скачанное», «Альбомы» и «Исполнители» (`OfflineGroups`),
+/// «Перемешать всё» и «Sonar Mix офлайн» (`OfflineMix`, когда доступного хватает на микс).
 @MainActor
 struct OfflineHome: View {
     @Environment(PlaybackEngine.self) private var engine
@@ -41,6 +41,7 @@ struct OfflineHome: View {
             actions(all)
                 .padding(.top, 16)
             albumsRow(all)
+            artistsRow(all)
             if shelves.isEmpty {
                 HintCard(icon: .cloudOff, text: t("Пока ничего нет: послушай треки, пока есть сеть, — они останутся в кэше."))
                     .padding(.top, 30)
@@ -49,6 +50,10 @@ struct OfflineHome: View {
                 section(shelf)
                     .padding(.top, 30)
             }
+        }
+        // один лист на оба ряда — альбомы и исполнители делят `openGroup`
+        .sheet(item: $openGroup) { group in
+            OfflineGroupSheet(group: group)
         }
     }
 
@@ -97,9 +102,31 @@ struct OfflineHome: View {
                 }
             }
             .padding(.top, 30)
-            .sheet(item: $openGroup) { group in
-                OfflineGroupSheet(group: group)
+        }
+    }
+
+    /// «Исполнители» — после «Альбомов»: круглые плитки, тап открывает группу так же, как у альбома.
+    @ViewBuilder
+    private func artistsRow(_ all: [Track]) -> some View {
+        let artists = Array(OfflineGroups.artists(all).prefix(Self.albumTiles))
+        if !artists.isEmpty {
+            VStack(alignment: .leading, spacing: 10) {
+                Text(t("Исполнители"))
+                    .sonarFont(.sub)
+                    .foregroundStyle(Theme.text)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(alignment: .top, spacing: 12) {
+                        ForEach(artists) { group in
+                            LibraryTile(title: group.title, subtitle: tracksCount(group.tracks.count), cover: group.cover,
+                                        round: true) {
+                                openGroup = group
+                            }
+                            .frame(width: 140)
+                        }
+                    }
+                }
             }
+            .padding(.top, 30)
         }
     }
 

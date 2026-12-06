@@ -88,6 +88,54 @@ final class DupePickTests: XCTestCase {
         XCTAssertEqual(DupePick.toggled(marks, in: group, at: 7), marks, "чужого места в группе нет")
     }
 
+    // MARK: - Любимые
+
+    /// Любимые с повторами одного ref — такие приходят синком (`toggleLike` повторов не делает).
+    private func likedStore(_ tracks: [Track], dates: [String: Int] = [:]) -> LibraryStore {
+        let library = LibraryStore(file: tempDirectory().appendingPathComponent("library.json"))
+        library.applySynced(liked: tracks, likedAt: dates)
+        return library
+    }
+
+    func testLikedRemoveAtKeepsOtherCopiesAndRestoreReturnsToSamePlaces() {
+        let library = likedStore(list)
+        let spots = [PlaylistSpot(index: 4, track: list[4]), PlaylistSpot(index: 2, track: list[2])]
+        let removed = library.removeLikedAt(spots)
+        XCTAssertEqual(removed.map(\.index), [2, 4], "убранное — по возрастанию места")
+        XCTAssertEqual(library.liked.map(\.ref), ["sc:1", "sc:2", "sc:3"])
+        XCTAssertTrue(library.isLiked(list[0]), "первая копия осталась — трек всё ещё в Любимых")
+        XCTAssertEqual(library.restoreLiked(removed), 2)
+        XCTAssertEqual(library.liked, list, "порядок и состав как были")
+    }
+
+    func testLikedStaleSpotsAreSkipped() {
+        let library = likedStore(list)
+        let wrong = PlaylistSpot(index: 1, track: makeTrack("sc:9", "Nobody"))
+        XCTAssertEqual(library.removeLikedAt([wrong, PlaylistSpot(index: 40, track: list[0])]), [])
+        XCTAssertEqual(library.liked, list)
+    }
+
+    func testLikedUndoKeepsDateOfFullyRemovedTrack() {
+        let tracks = [makeTrack("sc:1", "A", title: "One"), makeTrack("ym:1", "A", title: "One")]
+        let library = likedStore(tracks, dates: ["sc:1": 100, "ym:1": 200])
+        let removed = library.removeLikedAt([PlaylistSpot(index: 1, track: tracks[1])])
+        XCTAssertFalse(library.isLiked(tracks[1]))
+        XCTAssertNil(library.likedAt["ym:1"], "трек ушёл — даты у него нет")
+        XCTAssertEqual(library.likedAt["sc:1"], 100, "остальные даты на месте")
+        XCTAssertEqual(library.restoreLiked(removed), 1)
+        XCTAssertEqual(library.liked.map(\.ref), ["sc:1", "ym:1"])
+        XCTAssertEqual(library.likedAt["ym:1"], 200, "после «Отменить» — прежняя дата, не новая")
+    }
+
+    func testLikedRestoreDoesNotDuplicateReLikedTrack() {
+        let tracks = [makeTrack("sc:1", "A", title: "One"), makeTrack("ym:1", "A", title: "One")]
+        let library = likedStore(tracks)
+        let removed = library.removeLikedAt([PlaylistSpot(index: 1, track: tracks[1])])
+        library.toggleLike(tracks[1])
+        XCTAssertEqual(library.restoreLiked(removed), 0, "трек уже снова в Любимых — второй копии не будет")
+        XCTAssertEqual(library.liked.map(\.ref).sorted(), ["sc:1", "ym:1"])
+    }
+
     func testEndToEndRemoveMarkedAndUndo() {
         let s = store()
         let id = seeded(s, list)
