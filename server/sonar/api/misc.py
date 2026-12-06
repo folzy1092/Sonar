@@ -34,12 +34,28 @@ def _site_installed_at() -> int | None:
         return None
 
 
+VERSION_CACHE_S = 30    # как CACHE_S в updater.py: current() каждый раз исполняет sync.py (~11 мс) в цикле событий
+
+
+def _current_cached(st) -> dict:
+    """Коммит кода и версия сайта: `updater.current()` не чаще раза в 30 секунд на процесс."""
+    upd = getattr(st, "updater", None)
+    if upd is None:
+        return {"sha": "", "site": ""}
+    cached = getattr(st, "version_current", None)
+    if cached and cached[0] is upd and time.monotonic() - cached[1] < VERSION_CACHE_S:
+        return cached[2]
+    value = upd.current()
+    st.version_current = (upd, time.monotonic(), value)
+    return value
+
+
 @router.get("/version")
 async def version(request: Request):
     """Что сейчас стоит на сервере (публично, без личных данных): коммит кода, время запуска, версия и время установки
     сайта, текущие релизные сборки. Агент сверяет `sha` с `git log origin/main` и сам видит, был ли `/update`."""
     st = request.app.state
-    current = st.updater.current() if getattr(st, "updater", None) else {"sha": "", "site": ""}
+    current = _current_cached(st)
     out_builds = {}
     for platform in ("windows", "ios"):
         b = builds.current(st.con, platform, "release")

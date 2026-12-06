@@ -324,6 +324,12 @@ export function statusOf(status: ServicesStatus | null | undefined, service: Ser
   return byKey?.[service.key] ?? null
 }
 
+/** После сбоя «Отключить»: ключи уже стёрты (статус «не подключён»), значит упало стирание входа на сайте.
+ *  Статус не получили или сервис ещё подключён — упало само отключение. */
+export function siteLoginWipeFailed(real: ServiceStatus | null): boolean {
+  return real !== null && !real.connected
+}
+
 /** Ссылка на плейлист на сайте сервиса (как раньше в PlaylistMenu.webUrl). */
 export function playlistWebUrl(ref: string): string | null {
   const m = /^ympl:([^:]+):(.+)$/.exec(ref)

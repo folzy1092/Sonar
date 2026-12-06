@@ -99,7 +99,8 @@ struct SonarApp: App {
                 .onChange(of: updater.stage, initial: true) { _, stage in
                     HomeHintWindow.shared.update(for: stage)
                     // играющий звук держит Sonar: iOS не может закрыть его за 5 с и убивает установку (SIGKILL 0x8BADF00D)
-                    if stage == .startingServer, engine.isPlaying { engine.pause() }
+                    engine.holdForUpdate = stage.blocksAudio
+                    if stage.blocksAudio { engine.pause() }
                 }
                 .onOpenURL { url in
                     // sonar://play/<liked|wave|quick> (виджет), sonar://auth/<code>, album и track (новинки)

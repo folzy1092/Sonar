@@ -1,12 +1,11 @@
 import { describe, expect, it } from 'vitest'
-import { buildNumber, dateLabel, isSafeUrl, optionLabel, parseSiteBuilds, pickNotes, sizeLabel, type SiteBuild } from './builds-live'
+import { buildNumber, dateLabel, isSafeUrl, optionLabel, parseSiteBuilds, sizeLabel, type SiteBuild } from './builds-live'
 
 const build = (over: Partial<SiteBuild> = {}): SiteBuild => ({
   tag: 'windows-v0.3.2',
   version: '0.3.2',
   publishedAt: Date.UTC(2026, 11, 5, 12),
   size: 18_700_000,
-  notes: { ru: 'Привет', en: 'Hello' },
   url: 'https://try-sonar.ru/downloads/release/windows-v0.3.2/Sonar-setup.exe',
   current: false,
   ...over,
@@ -29,20 +28,6 @@ describe('подпись пункта выбора', () => {
 
   it('кривой язык не роняет подпись', () => {
     expect(optionLabel(build(), 'не-язык!', 'current', 'UTC')).toBe('0.3.2')
-  })
-})
-
-describe('«Что нового»', () => {
-  it('язык страницы, иначе английский, иначе русский', () => {
-    const notes = { ru: 'ру', en: 'en', uk: 'укр' }
-    expect(pickNotes(notes, 'uk')).toBe('укр')
-    expect(pickNotes(notes, 'de')).toBe('en')
-    expect(pickNotes({ ru: 'ру' }, 'de')).toBe('ру')
-    expect(pickNotes({}, 'en')).toBe('')
-  })
-
-  it('ru на русской странице', () => {
-    expect(pickNotes({ ru: 'ру', en: 'en' }, 'ru')).toBe('ру')
   })
 })
 
@@ -70,8 +55,8 @@ describe('разбор ответа сервера', () => {
   it('читает обе платформы в порядке сервера', () => {
     const json = {
       windows: [
-        { tag: 'windows-v0.4.0', version: '0.4.0', published_at: 1765000000000, size: 100, notes: { ru: 'а', en: 'b' }, url: '/downloads/release/x.exe', current: true },
-        { tag: 'windows-v0.3.2', version: '0.3.2', published_at: 1764000000000, size: 90, notes: { ru: 'а' }, url: 'https://try-sonar.ru/x.exe', current: false },
+        { tag: 'windows-v0.4.0', version: '0.4.0', published_at: 1765000000000, size: 100, url: '/downloads/release/x.exe', current: true },
+        { tag: 'windows-v0.3.2', version: '0.3.2', published_at: 1764000000000, size: 90, url: 'https://try-sonar.ru/x.exe', current: false },
       ],
       ios: [],
     }
@@ -89,11 +74,6 @@ describe('разбор ответа сервера', () => {
     })
     expect(out?.windows.map((b) => b.version)).toEqual(['1.0.1'])
     expect(out?.ios).toEqual([])
-  })
-
-  it('чужие ключи в notes и пустые тексты отбрасываются', () => {
-    const out = parseSiteBuilds({ windows: [{ version: '1.0.0', url: '/a', notes: { ru: ' текст ', en: '  ', '__proto__x': 'z', 'ru-RU': 'q' } }] })
-    expect(out?.windows[0].notes).toEqual({ ru: 'текст' })
   })
 })
 

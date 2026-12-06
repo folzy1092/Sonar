@@ -15,6 +15,7 @@ import {
   playlistWebUrl,
   refKind,
   serviceOf,
+  siteLoginWipeFailed,
   statusOf,
   type RefKind,
   type ServiceId,
@@ -268,5 +269,15 @@ describe('совместимость со старой логикой', () => {
   it.each(LEGACY)('%s', (r) => {
     expect(serviceOf(r)).toBe(r.startsWith('sc') ? 'sc' : 'ym')
     expect(refKind(r) === 'track').toBe(r.startsWith('sc:') || r.startsWith('ym:'))
+  })
+})
+
+describe('siteLoginWipeFailed', () => {
+  it('ключи стёрты — упало стирание входа на сайте', () => {
+    expect(siteLoginWipeFailed({ connected: false, name: null, avatar_url: null })).toBe(true)
+  })
+  it('сервис ещё подключён или статус не получен — упало само отключение', () => {
+    expect(siteLoginWipeFailed({ connected: true, name: 'dj', avatar_url: null })).toBe(false)
+    expect(siteLoginWipeFailed(null)).toBe(false)
   })
 })

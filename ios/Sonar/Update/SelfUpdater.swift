@@ -29,6 +29,15 @@ enum SelfUpdateStage: Equatable, Sendable {
         default: nil
         }
     }
+
+    /// От запуска локального сервера до установки: играющий звук держит Sonar, и iOS не может его закрыть
+    /// за 5 с (SIGKILL 0x8BADF00D). Пока стадия такая — плеер молчит.
+    nonisolated var blocksAudio: Bool {
+        switch self {
+        case .startingServer, .waitingForConfirmation, .sending, .installing: true
+        case .idle, .downloading, .unpacking, .signing, .packing, .failed: false
+        }
+    }
 }
 
 /// «Обновить»: качает объявленную IPA, делает её похожей на установленную копию (`BundlePreparer`),

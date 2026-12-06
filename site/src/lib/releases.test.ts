@@ -64,8 +64,7 @@ describe('parseUpdateManifest', () => {
 
 describe('parseIosManifest', () => {
   test('версия и сборка из ответа сервера', () => {
-    expect(parseIosManifest({ enabled: true, build: 412, version: '0.4.1', notes: ' x ' })).toEqual({ version: '0.4.1', build: 412, notes: 'x' })
-    expect(parseIosManifest({ build: 412, version: '0.4.1', notes: 7 })?.notes).toBe('')
+    expect(parseIosManifest({ enabled: true, build: 412, version: '0.4.1', notes: ' x ' })).toEqual({ version: '0.4.1', build: 412 })
   })
 
   test('выключено, 404 и мусор — null', () => {

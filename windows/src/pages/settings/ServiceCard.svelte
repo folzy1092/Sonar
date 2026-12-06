@@ -24,7 +24,7 @@
   import { ICONS } from '../../lib/service-icons'
   import { pop, reducedMotion, xfade, slide } from '../../lib/motion'
   import { toast } from '../../lib/toast.svelte'
-  import { LOGIN_NOTES, statusOf, type ServiceInfo } from '../../lib/services'
+  import { LOGIN_NOTES, siteLoginWipeFailed, statusOf, type ServiceInfo } from '../../lib/services'
 
   let {
     info,
@@ -117,7 +117,7 @@
   /** Идёт «Отключить» или «Другой аккаунт»: ключи и вход на сайте ещё стираются, вторую операцию не начинаем. */
   let busy = $state(false)
 
-  /** Отключить и стереть вход на сайте сервиса. `true` — всё стёрто; ошибка — тост с причиной. */
+  /** Отключить и стереть вход на сайте сервиса. `true` — всё стёрто; ошибка — тост с причиной (что именно упало — по статусу). */
   async function wipe(): Promise<boolean> {
     try {
       await api.disconnectService(info.key)
@@ -127,7 +127,10 @@
       // ключи могли уже стереться, а вход на сайте — нет: показываем то, что есть на самом деле
       const real = await api.servicesStatus().then((s) => statusOf(s, info)).catch(() => null)
       if (real) onchange(real)
-      toast.show(t('Не удалось стереть вход на сайте: {reason}', { reason: errorText(e) }))
+      const reason = errorText(e)
+      toast.show(siteLoginWipeFailed(real)
+        ? t('Не удалось стереть вход на сайте: {reason}', { reason })
+        : t('Не удалось отключить: {reason}', { reason }))
       return false
     }
   }

@@ -42,6 +42,7 @@ export default {
   'Войди в открывшемся окне…': 'Zaloguj się w otwartym oknie…',
   'Другой аккаунт': 'Inne konto',
   'Не удалось стереть вход на сайте: {reason}': 'Nie udało się wyczyścić logowania na stronie: {reason}',
+  'Не удалось отключить: {reason}': 'Nie udało się odłączyć: {reason}',
   'Войти заново': 'Zaloguj się ponownie',
   'Войти через SoundCloud': 'Zaloguj się przez SoundCloud',
   'Вручную': 'Ręcznie',

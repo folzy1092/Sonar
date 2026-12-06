@@ -51,6 +51,9 @@ final class PlaybackEngine {
     /// Сервис, чей поток реально играет вместо своего (`FallbackVia.service`); nil — играет свой или поток ещё не найден.
     /// От него подпись «играет с SoundCloud» у трека Spotify (`playsFrom(for:)`).
     private(set) var servedBy: ServiceID?
+    /// Идёт установка обновления (`SelfUpdateStage.blocksAudio`): звук не стартует — ни автозапуск после load(),
+    /// ни «Играть» с экрана блокировки.
+    var holdForUpdate = false
     /// Последняя ошибка — для тоста.
     var message: String?
     /// Последний текст всплывашки резерва: её держат 4 с, а не как обычный тост (`FallbackNotice.seconds`).
@@ -305,7 +308,7 @@ final class PlaybackEngine {
     }
 
     func resume() {
-        guard current != nil else { return }
+        guard current != nil, !holdForUpdate else { return }
         if currentItem == nil {
             load(autoplay: true)
             return
@@ -790,7 +793,7 @@ final class PlaybackEngine {
                 self.updateFades()
                 RemovedTracks.shared.mark(track.ref, false)
                 self.saveSnapshot(force: true)
-                if autoplay {
+                if autoplay, !self.holdForUpdate {
                     self.activateSession()
                     self.player.playImmediately(atRate: self.rate)
                 }
@@ -892,7 +895,7 @@ final class PlaybackEngine {
         if RemovedTracks.isRemoved(ref: track.ref, error: error) { RemovedTracks.shared.mark(track.ref, true) }
         // в итогах молча: неоткрывшийся трек топа заменяет следующий
         if !isRecapQueue {
-            message = t("Не играет «{title}»: {reason}", ["title": track.title, "reason": ServiceErrorText.text(error, service: Service(ref: track.ref))])
+            message = t("Не играет «{title}»: {reason}", ["title": track.title, "reason": ServiceErrorText.text(error, service: servedBy.flatMap(Service.init(id:)) ?? Service(ref: track.ref))])
         }
         failStreak += 1
         // не открылась вся очередь подряд — стоп
@@ -1399,7 +1402,7 @@ final class PlaybackEngine {
             isPlaying = false
         case .ended?:
             defer { playingBeforeInterruption = false }
-            guard resume, playingBeforeInterruption else { return }
+            guard resume, playingBeforeInterruption, !holdForUpdate else { return }
             switch InterruptionMode.current(SettingsStore.shared) {
             case .pause:
                 return
@@ -1971,8 +1974,11 @@ final class NowPlaying {
         self.engine = engine
         let commands = MPRemoteCommandCenter.shared()
         commands.playCommand.addTarget { [weak engine] _ in
-            MainActor.assumeIsolated { engine?.resume() }
-            return .success
+            MainActor.assumeIsolated {
+                if engine?.holdForUpdate == true { return .commandFailed }
+                engine?.resume()
+                return .success
+            }
         }
         commands.pauseCommand.addTarget { [weak engine] _ in
             MainActor.assumeIsolated { engine?.pause() }

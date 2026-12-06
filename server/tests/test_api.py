@@ -53,6 +53,21 @@ def test_version_is_public_and_not_cached(client):
     assert set(body["builds"]) == {"windows", "ios"} and body["started_at"] > 0
 
 
+def test_version_caches_updater_current(app, client):
+    class FakeUpdater:
+        calls = 0
+
+        def current(self):
+            FakeUpdater.calls += 1
+            return {"sha": "a" * 40, "site": "b" * 40}
+
+    app.state.updater = FakeUpdater()
+    for _ in range(3):
+        body = client.get("/api/version").json()
+    assert body["sha"] == "a" * 12 and body["site"]["version"] == "b" * 12
+    assert FakeUpdater.calls == 1  # sync.py исполняется не чаще раза в 30 секунд
+
+
 def test_health_and_aliases(client):
     assert client.get("/api/health").json() == {"ok": True}
     assert client.get("/health").json() == {"ok": True}  # старый путь — алиас
