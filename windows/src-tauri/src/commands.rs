@@ -142,9 +142,17 @@ pub fn cancel_login() {
 }
 
 #[tauri::command]
-pub async fn disconnect_service(core: State<'_, Arc<Core>>, service: String) -> Res<()> {
+pub async fn disconnect_service(app: tauri::AppHandle, core: State<'_, Arc<Core>>, service: String) -> Res<()> {
   // Core сам понимает и `sc`, и `soundcloud`; неизвестное — прежний текст с тем, что прислали
-  core.disconnect(&service).await.map_err(err)
+  core.disconnect(&service).await.map_err(err)?;
+  // вместе с ключами стираем и вход на сайте сервиса в окне входа, иначе «Войти» подхватит старый аккаунт;
+  // не вышло — только в журнал, сервис уже отключён
+  if let Some(info) = by_key(&service) {
+    if let Err(e) = crate::login::wipe_site_login(&app, info.key).await {
+      log::warn!("{}: вход на сайте не стёрт: {e}", info.key);
+    }
+  }
+  Ok(())
 }
 
 #[tauri::command]

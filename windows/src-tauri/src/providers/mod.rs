@@ -171,9 +171,34 @@ pub fn http_error(service: &str, status: reqwest::StatusCode) -> anyhow::Error {
   anyhow::anyhow!("{service}: {why} (HTTP {})", status.as_u16())
 }
 
+/// Запрос не дошёл до сервиса: таймаут — «не ответил вовремя», иначе «нет сети» (офлайн-режим — своя фраза).
+/// Фронт (`lib/service-error.ts`) узнаёт обе по словам.
+pub fn net_error(service: &str, err: &reqwest::Error) -> anyhow::Error {
+  if crate::offline::is_on() {
+    return anyhow::anyhow!(crate::offline::MESSAGE);
+  }
+  net_failure(service, err.is_timeout())
+}
+
+fn net_failure(service: &str, timeout: bool) -> anyhow::Error {
+  anyhow::anyhow!("{service}: {}", if timeout { "сервис не ответил вовремя" } else { "нет сети" })
+}
+
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn net_failure_tells_timeout_from_no_network() {
+    assert_eq!(net_failure("Spotify", true).to_string(), "Spotify: сервис не ответил вовремя");
+    assert_eq!(net_failure("Spotify", false).to_string(), "Spotify: нет сети");
+  }
+
+  #[test]
+  fn http_error_carries_real_status() {
+    let e = http_error("Spotify", reqwest::StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(e.to_string(), "Spotify: сервис ответил ошибкой (HTTP 503)");
+  }
 
   #[test]
   fn account_old_json_without_premium() {

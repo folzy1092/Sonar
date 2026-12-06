@@ -3,6 +3,7 @@ import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import { isTauri } from './tauri'
 import { t } from './i18n.svelte'
+import { serviceErrorText } from './service-error'
 import type { Lyrics } from '../lyrics/core/types'
 import type { TasteArtist, TasteEdge } from './taste-shades'
 import type { SmartRules } from './smart'
@@ -444,10 +445,7 @@ export function rawError(e: unknown): string {
 }
 
 export function errorText(e: unknown): string {
-  const s = e instanceof Error ? e.message : String(e)
-  const http = /^(.+?): (.+) \(HTTP (\d+)\)$/.exec(s)
-  if (http) return `${t(http[1])}: ${t(http[2])} (HTTP ${http[3]})`
-  return t(s)
+  return serviceErrorText(rawError(e))
 }
 
 /** Что нашлось по ссылке из строки поиска (services.rs `LinkItem`). */

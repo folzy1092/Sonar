@@ -40,6 +40,7 @@ export default {
   'Без входа: поиск и открытые треки работают сами': 'Sin iniciar sesión, la búsqueda y las canciones públicas funcionan solas',
   'Отключить': 'Desconectar',
   'Войди в открывшемся окне…': 'Inicia sesión en la ventana que se ha abierto…',
+  'Другой аккаунт': 'Otra cuenta',
   'Войти заново': 'Iniciar sesión de nuevo',
   'Войти через SoundCloud': 'Iniciar sesión con SoundCloud',
   'Вручную': 'Manualmente',

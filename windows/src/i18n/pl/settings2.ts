@@ -40,6 +40,7 @@ export default {
   'Без входа: поиск и открытые треки работают сами': 'Bez logowania wyszukiwanie i publiczne utwory działają same',
   'Отключить': 'Rozłącz',
   'Войди в открывшемся окне…': 'Zaloguj się w otwartym oknie…',
+  'Другой аккаунт': 'Inne konto',
   'Войти заново': 'Zaloguj się ponownie',
   'Войти через SoundCloud': 'Zaloguj się przez SoundCloud',
   'Вручную': 'Ręcznie',
