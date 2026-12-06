@@ -125,6 +125,15 @@ struct PlaylistScreen: View {
         }
     }
 
+    /// Где работает «Найти дубли»: свои плейлисты и Любимые.
+    private var dupesSource: DupesSource? {
+        switch source {
+        case let .sonar(id): .playlist(id)
+        case .liked: .liked
+        default: nil
+        }
+    }
+
     /// Порядок можно менять у Любимых и своих плейлистов (Скачанные — по дате загрузки).
     private var reorderable: Bool {
         guard !offline.isOn else { return false }
@@ -300,8 +309,8 @@ struct PlaylistScreen: View {
                 .presentationBackground(Theme.background)
         }
         .sheet(isPresented: $showDupes) {
-            if case let .sonar(id) = source {
-                DupesSheet(playlistID: id, title: title)
+            if let dupes = dupesSource {
+                DupesSheet(source: dupes, title: title)
                     .presentationDetents([.large])
                     .presentationDragIndicator(.visible)
                     .presentationCornerRadius(30)
@@ -825,8 +834,8 @@ struct PlaylistScreen: View {
                 })
             }
         }
-        // «Найти дубли» (как ПК `PlaylistMenu.svelte`): только свои плейлисты и не в офлайне
-        if case .sonar = source, editable, list.count >= 2 {
+        // «Найти дубли» (как ПК `PlaylistMenu.svelte`): свои плейлисты и Любимые, не в офлайне (`editable`)
+        if dupesSource != nil, editable, list.count >= 2 {
             rows.append(.init(icon: .copy, title: t("Найти дубли"), subtitle: t("Без сети, по названию, исполнителю и длительности")) {
                 showDupes = true
             })

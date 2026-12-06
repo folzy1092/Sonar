@@ -147,6 +147,45 @@ final class LibraryStore {
         save()
     }
 
+    /// Что ушло из Любимых целиком (ни одной копии не осталось) при последнем `removeLikedAt`, и когда это было
+    /// лайкнуто — чтобы «Отменить» вернула прежнюю дату, а не новую.
+    @ObservationIgnored private var undoGone: Set<String> = []
+    @ObservationIgnored private var undoDates: [String: Int] = [:]
+
+    /// «Найти дубли» в Любимых: убрать треки по местам (`PlaylistMath.removing`) — другие копии того же ref остаются.
+    /// Возвращает убранное; с ним `restoreLiked` вернёт треки на те же места.
+    @discardableResult
+    func removeLikedAt(_ spots: [PlaylistSpot]) -> [PlaylistSpot] {
+        let result = PlaylistMath.removing(spots, from: liked)
+        guard !result.removed.isEmpty else { return [] }
+        liked = result.list
+        likedRefs = Set(result.list.map(\.ref))
+        let gone = Set(result.removed.map(\.track.ref)).subtracting(likedRefs)
+        undoGone = gone
+        undoDates = likedAt.filter { gone.contains($0.key) }
+        likedAt = likedAt.filter { likedRefs.contains($0.key) }
+        save()
+        return result.removed
+    }
+
+    /// «Отменить» после `removeLikedAt`: треки встают на прежние места, дата лайка — прежняя. Трек, который тем
+    /// временем снова лайкнули, второй раз не добавляется. Возвращает, сколько вернулось.
+    @discardableResult
+    func restoreLiked(_ spots: [PlaylistSpot]) -> Int {
+        let again = likedRefs.intersection(undoGone)
+        let fresh = spots.filter { !again.contains($0.track.ref) }
+        guard !fresh.isEmpty else { return 0 }
+        liked = PlaylistMath.restoring(fresh, into: liked)
+        likedRefs = Set(liked.map(\.ref))
+        for spot in fresh {
+            if let date = undoDates[spot.track.ref], likedAt[spot.track.ref] == nil { likedAt[spot.track.ref] = date }
+        }
+        undoGone.subtract(fresh.map(\.track.ref))
+        for spot in fresh { undoDates[spot.track.ref] = nil }
+        save()
+        return fresh.count
+    }
+
     /// Перетаскивание в Любимых — те же правила, что у SwiftUI `onMove`.
     func moveLiked(fromOffsets: IndexSet, toOffset: Int) {
         let moved = ListMath.move(liked, fromOffsets: fromOffsets, toOffset: toOffset)
@@ -191,6 +230,8 @@ final class LibraryStore {
         guard sources[ref] != service else { return }
         sources[ref] = service
         save()
+        // в кэше лежит звук прежнего сервиса — убрать копию, следующий запуск возьмёт из выбранного
+        Task { await TrackCache.shared.remove(ref) }
     }
 
     func moods(for ref: String) -> [String] {

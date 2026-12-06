@@ -98,11 +98,57 @@ enum DupePick {
     }
 }
 
-/// «Найти дубли» своего плейлиста (как `DupesPage.svelte` на ПК): группы, в каждой отмечены все копии кроме первой;
-/// тап по строке снимает / ставит отметку, «Только этот» оставляет одну; «Убрать отмеченные» убирает по местам, а в
-/// тосте «Отменить» возвращает на те же места. Ищет без сети, по сохранённым данным (`DupeFinder`).
+/// Где ищем дубли: свой плейлист или Любимые.
+enum DupesSource: Sendable, Equatable {
+    case playlist(String)
+    case liked
+}
+
+extension DupesSource {
+    /// Треки списка; плейлиста уже нет — nil.
+    @MainActor
+    var tracks: [Track]? {
+        switch self {
+        case let .playlist(id): PlaylistStore.shared.playlist(id)?.tracks
+        case .liked: LibraryStore.shared.liked
+        }
+    }
+
+    /// Ключ сверки: меняется, когда список поменяли (правка, «Отменить», синк) — лист ищет заново.
+    @MainActor
+    var scanKey: String {
+        switch self {
+        case let .playlist(id): String(PlaylistStore.shared.playlist(id)?.updatedAt ?? 0)
+        case .liked:
+            let liked = LibraryStore.shared.liked
+            return "\(liked.count)|\(liked.first?.ref ?? "")|\(liked.last?.ref ?? "")"
+        }
+    }
+
+    /// Убрать по местам; возвращает убранное для `restore`.
+    @MainActor
+    func remove(_ spots: [PlaylistSpot]) -> [PlaylistSpot] {
+        switch self {
+        case let .playlist(id): PlaylistStore.shared.removeAt(spots, from: id)
+        case .liked: LibraryStore.shared.removeLikedAt(spots)
+        }
+    }
+
+    /// Вернуть убранное на те же места; сколько вернулось.
+    @MainActor
+    func restore(_ spots: [PlaylistSpot]) -> Int {
+        switch self {
+        case let .playlist(id): PlaylistStore.shared.restore(spots, to: id)
+        case .liked: LibraryStore.shared.restoreLiked(spots)
+        }
+    }
+}
+
+/// «Найти дубли» своего плейлиста или Любимых (как `DupesPage.svelte` на ПК): группы, в каждой отмечены все копии
+/// кроме первой; тап по строке снимает / ставит отметку, «Только этот» оставляет одну; «Убрать отмеченные» убирает по
+/// местам, а в тосте «Отменить» возвращает на те же места. Ищет без сети, по сохранённым данным (`DupeFinder`).
 struct DupesSheet: View {
-    let playlistID: String
+    let source: DupesSource
     let title: String
     @Environment(Router.self) private var router
     @Environment(\.dismiss) private var dismiss
@@ -110,7 +156,6 @@ struct DupesSheet: View {
     @State private var marks: Set<Int> = []
     @State private var loading = true
 
-    private var store: PlaylistStore { PlaylistStore.shared }
     private var toRemove: Int { DupePick.spots(groups, marks).count }
 
     var body: some View {
@@ -151,7 +196,7 @@ struct DupesSheet: View {
             }
         }
         // правка плейлиста (в том числе «Отменить» или синк) — сверка заново
-        .task(id: store.playlist(playlistID)?.updatedAt ?? 0) { await scan() }
+        .task(id: source.scanKey) { await scan() }
     }
 
     private var header: some View {
@@ -297,7 +342,7 @@ struct DupesSheet: View {
     // MARK: - Действия
 
     private func scan() async {
-        guard let tracks = store.playlist(playlistID)?.tracks else {
+        guard let tracks = source.tracks else {
             groups = []
             marks = []
             loading = false
@@ -314,14 +359,14 @@ struct DupesSheet: View {
     /// Убрать отмеченные по местам; тост «Отменить» возвращает их на те же места. Лист закрывается — тост лежит
     /// под ним, а так он виден сразу.
     private func removeMarked() {
-        let removed = store.removeAt(DupePick.spots(groups, marks), from: playlistID)
-        let id = playlistID
+        let removed = source.remove(DupePick.spots(groups, marks))
+        let origin = source
         if removed.isEmpty {
             router.say(t("Нечего убирать — список уже поменялся"))
         } else {
             router.say(t("Убрано {tracks}", ["tracks": tracksCount(removed.count)]), seconds: 8, actions: [
                 Router.ToastAction(label: t("Отменить")) { [router] in
-                    let back = PlaylistStore.shared.restore(removed, to: id)
+                    let back = origin.restore(removed)
                     router.say(back > 0 ? t("Вернул {tracks}", ["tracks": tracksCount(back)]) : t("Нечего возвращать"))
                 },
             ])
