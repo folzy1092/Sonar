@@ -78,18 +78,22 @@
 }
 .pf-avatar--photo { border-radius: 50%; }
 .pf-avatar > .pf-cover__ph { font-size: clamp(34px, 7vw, 60px); }
-.pf-id__text { min-width: 0; display: grid; gap: 8px; padding-bottom: 4px; }
+/* текст шапки занимает всю оставшуюся ширину и сам себе контейнер: по ней кегль имени подбирается под длину */
+.pf-id__text { flex: 1; min-width: 0; display: grid; gap: 8px; padding-bottom: 4px; container-type: inline-size; }
 .pf-name {
   font-family: var(--font-display);
-  font-size: clamp(32px, 6.4vw, 72px);
+  font-size: clamp(26px, 5vw, 56px);
   font-weight: 600;
-  line-height: 1.04;
+  line-height: 1.08;
   letter-spacing: -0.02em;
   overflow-wrap: anywhere;
   text-wrap: balance;
 }
-.pf-name[data-len='mid'] { font-size: clamp(26px, 4.6vw, 48px); }
-.pf-name[data-len='long'] { font-size: clamp(22px, 3.4vw, 36px); line-height: 1.12; }
+/* имя в одну строку по ширине шапки: кегль = ширина / (знаки × ~0,64 em), не крупнее потолка и не мельче 22px (мельче —
+   переносится по словам, а не режется «…»); `--len` ставит profile-view.ts */
+@supports (width: 1cqw) {
+  .pf-name { font-size: clamp(22px, calc(100cqw / (var(--len, 8) * 0.64)), clamp(32px, 6.4vw, 72px)); }
+}
 /* ник как в приложении (`look`) — эффекты один в один с ПК `components/profile/Nick.svelte`, **менять в обоих**.
    --nick — цвет профиля или оттенок страницы; второй цвет есть только у переливающегося. */
 .pf-name--fx { --nick: var(--nick-1, var(--pf-tint)); }
@@ -279,6 +283,17 @@ a.pf-live:active { background: color-mix(in srgb, var(--surface-3) 86%, transpar
   font-weight: 600;
 }
 .pf-cover--sq > .pf-cover__ph { font-size: 28px; }
+/* заглушка без букв: нота по центру плашки */
+.pf-cover__note {
+  width: 36%;
+  height: 36%;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  opacity: 0.7;
+}
 .pf-cover__img {
   position: absolute;
   inset: 0;

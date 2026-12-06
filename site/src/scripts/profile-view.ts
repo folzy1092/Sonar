@@ -54,10 +54,37 @@ function image(url: string, cls: string): HTMLImageElement {
   return img
 }
 
-/** Обложка или заглушка с первой буквой; битая картинка сама уходит — остаётся заглушка. */
-function cover(url: string | null, label: string, cls = 'pf-cover'): HTMLElement {
+const SVG_NS = 'http://www.w3.org/2000/svg'
+
+/** Нейтральная заглушка без букв: нота на плашке. */
+function noteIcon(): SVGElement {
+  const svg = document.createElementNS(SVG_NS, 'svg')
+  svg.setAttribute('viewBox', '0 0 24 24')
+  svg.setAttribute('class', 'pf-cover__note')
+  svg.setAttribute('aria-hidden', 'true')
+  for (const [tag, attrs] of [
+    ['path', { d: 'M9 18V5l12-2v13' }],
+    ['circle', { cx: '6', cy: '18', r: '3' }],
+    ['circle', { cx: '18', cy: '16', r: '3' }],
+  ] as const) {
+    const part = document.createElementNS(SVG_NS, tag)
+    for (const [k, v] of Object.entries(attrs)) part.setAttribute(k, v)
+    svg.append(part)
+  }
+  return svg
+}
+
+/** Обложка. Пока картинки нет (или она битая) виден запасной вид: `label` с текстом — его первая буква (аватар, трек),
+ *  пустая строка — значок ноты без букв (плейлисты, витрина), `null` — просто плашка (ячейка коллажа). */
+function cover(url: string | null, label: string | null, cls = 'pf-cover'): HTMLElement {
   const box = el('div', cls)
-  box.append(el('span', 'pf-cover__ph', (label.trim()[0] ?? '♪').toUpperCase()))
+  if (label !== null) {
+    const letter = label.trim()[0]
+    const ph = el('span', 'pf-cover__ph')
+    if (letter) ph.textContent = letter.toUpperCase()
+    else ph.append(noteIcon())
+    box.append(ph)
+  }
   if (!url) return box
   const img = image(url, 'pf-cover__img')
   img.loading = 'lazy'
@@ -65,10 +92,11 @@ function cover(url: string | null, label: string, cls = 'pf-cover'): HTMLElement
   return box
 }
 
+/** Коллаж 2×2 из первых четырёх обложек; меньше четырёх — одна первая обложка. Углы ячеек без букв. */
 function collageOf(urls: readonly string[], label: string, cls: string): HTMLElement {
   if (urls.length < COLLAGE) return cover(urls[0] ?? null, label, cls)
   const box = el('div', `${cls} pf-collage`)
-  for (const url of urls.slice(0, COLLAGE)) box.append(cover(url, label, 'pf-cover pf-cover--cell'))
+  for (const url of urls.slice(0, COLLAGE)) box.append(cover(url, null, 'pf-cover pf-cover--cell'))
   return box
 }
 
@@ -90,6 +118,11 @@ function section(title: string, meta?: string): HTMLElement {
   return sec
 }
 
+/** Заголовок раздела с числом в скобках: «Друзья (12)». */
+function withCount(title: string, n: number, lang: Lang): string {
+  return `${title} (${new Intl.NumberFormat(lang).format(n)})`
+}
+
 // ——— шапка ———
 
 function sinceText(t: T, lang: Lang, p: PublicProfile): string {
@@ -98,9 +131,10 @@ function sinceText(t: T, lang: Lang, p: PublicProfile): string {
   return t.t('В Sonar с {date}', { date }).replace(/^./, (c) => c.toLowerCase())
 }
 
-function nameSize(name: string): 'short' | 'mid' | 'long' {
-  const n = [...name].length
-  return n <= 12 ? 'short' : n <= 22 ? 'mid' : 'long'
+/** Длина имени в знаках для подбора кегля (`--len` в profile.css): короткое имя крупно, длинное — мельче, чтобы
+ *  стоять в одну строку по ширине шапки. Не меньше трёх, иначе у ника из пары букв кегль уйдёт в потолок. */
+function nameLength(name: string): number {
+  return Math.max(3, [...name].length)
 }
 
 function identity(t: T, lang: Lang, p: PublicProfile): HTMLElement {
@@ -120,8 +154,8 @@ function identity(t: T, lang: Lang, p: PublicProfile): HTMLElement {
   const since = sinceText(t, lang, p)
   if (since) line.push(since)
   const name = el('h1', 'pf-name', p.displayName)
-  // длинное имя (до 40 знаков) не должно съедать экран: кегль ступенями по длине
-  name.dataset.len = nameSize(p.displayName)
+  // имя в одну строку по ширине шапки: кегль подбирается по длине (profile.css), а не режется многоточием
+  name.style.setProperty('--len', String(nameLength(p.displayName)))
   styleNick(name, p.look)
   const handle = el('p', 'pf-handle', line.join(' · '))
   if (p.deep) {
@@ -177,7 +211,7 @@ function aboutOf(t: T, look: ProfileLook | null, into: HTMLElement): void {
 
 /** Друзья — до 8 аватаров, ссылки на их профили (SITE_PROFILE §3). */
 function friendsSection(t: T, lang: Lang, f: NonNullable<PublicProfile['friends']>): HTMLElement {
-  const sec = section(t.t('Друзья'), new Intl.NumberFormat(lang).format(f.count))
+  const sec = section(withCount(t.t('Друзья'), f.count, lang))
   const row = el('div', 'pf-friends')
   f.users.forEach((u, j) => {
     const a = el('a', 'pf-friend')
@@ -376,8 +410,8 @@ function likes(t: T, likes: NonNullable<PublicProfile['likes']>, page: string): 
   return sec
 }
 
-function playlists(t: T, lists: readonly PublicPlaylist[], total: number): HTMLElement {
-  const sec = section(t.t('Плейлисты'), t.tn(total, '{n} плейлист|{n} плейлиста|{n} плейлистов'))
+function playlists(t: T, lang: Lang, lists: readonly PublicPlaylist[], total: number): HTMLElement {
+  const sec = section(withCount(t.t('Плейлисты'), total, lang))
   const grid = el('ul', 'pf-cards')
   lists.forEach((p, i) => {
     const li = el('li', 'pf-card')
@@ -385,7 +419,7 @@ function playlists(t: T, lists: readonly PublicPlaylist[], total: number): HTMLE
     const meta = [t.tn(p.trackCount, '{n} трек|{n} трека|{n} треков')]
     if (p.durationMs) meta.push(formatDuration(p.durationMs))
     li.append(
-      collageOf(p.covers, p.name, 'pf-cover pf-cover--sq'),
+      collageOf(p.covers, '', 'pf-cover pf-cover--sq'),
       el('span', 'pf-card__title', p.name || t.t('Плейлист')),
       el('span', 'pf-card__meta', meta.join(' · ')),
     )
@@ -519,7 +553,7 @@ export function renderProfile(host: HTMLElement, lang: Lang, p: PublicProfile): 
   } else if (week) blocks.push(week)
   if (p.topArtists.length) blocks.push(topArtists(t, p.topArtists, p.stats?.plays ?? 0))
   if (p.showcase.length) blocks.push(showcase(t, p.showcase))
-  if (p.playlists) blocks.push(playlists(t, p.playlists, p.playlistCount))
+  if (p.playlists) blocks.push(playlists(t, lang, p.playlists, p.playlistCount))
   if (loved && !week) blocks.push(loved)
   if (p.friends?.users.length) blocks.push(friendsSection(t, lang, p.friends))
   if (!hasContent(p)) {
