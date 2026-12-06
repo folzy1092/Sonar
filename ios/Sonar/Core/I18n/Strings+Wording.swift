@@ -76,6 +76,7 @@ extension I18n {
         "Сервер не ответил, попробуй позже.": "The server didn’t answer, try again later.",
         "Друзья за этот период ничего не слушали, или они прячут статистику.": "Your friends didn’t listen to anything in this period, or they keep their stats hidden.",
         "Здесь пишут только Sonar и модераторы: читай и слушай.": "Only Sonar and moderators post here: read and listen.",
+        "Другой аккаунт": "Another account",
     ]
 
     static let wordingUK: [String: String] = [
@@ -152,6 +153,7 @@ extension I18n {
         "Сервер не ответил, попробуй позже.": "Сервер не відповів, спробуй пізніше.",
         "Друзья за этот период ничего не слушали, или они прячут статистику.": "Друзі за цей період нічого не слухали, або вони ховають статистику.",
         "Здесь пишут только Sonar и модераторы: читай и слушай.": "Тут пишуть лише Sonar і модератори: читай і слухай.",
+        "Другой аккаунт": "Інший акаунт",
     ]
 
     static let wordingES: [String: String] = [
@@ -228,6 +230,7 @@ extension I18n {
         "Сервер не ответил, попробуй позже.": "El servidor no respondió, inténtalo más tarde.",
         "Друзья за этот период ничего не слушали, или они прячут статистику.": "Tus amigos no escucharon nada en este periodo, o esconden sus estadísticas.",
         "Здесь пишут только Sonar и модераторы: читай и слушай.": "Aquí solo escriben Sonar y los moderadores: lee y escucha.",
+        "Другой аккаунт": "Otra cuenta",
     ]
 
     static let wordingDE: [String: String] = [
@@ -304,6 +307,7 @@ extension I18n {
         "Сервер не ответил, попробуй позже.": "Der Server hat nicht geantwortet, versuch es später.",
         "Друзья за этот период ничего не слушали, или они прячут статистику.": "Deine Freunde haben in diesem Zeitraum nichts gehört, oder sie verstecken ihre Statistik.",
         "Здесь пишут только Sonar и модераторы: читай и слушай.": "Hier schreiben nur Sonar und Moderatoren: lesen und hören.",
+        "Другой аккаунт": "Anderes Konto",
     ]
 
     static let wordingPL: [String: String] = [
@@ -380,5 +384,6 @@ extension I18n {
         "Сервер не ответил, попробуй позже.": "Serwer nie odpowiedział, spróbuj później.",
         "Друзья за этот период ничего не слушали, или они прячут статистику.": "Znajomi nic nie słuchali w tym okresie, albo ukrywają statystyki.",
         "Здесь пишут только Sonar и модераторы: читай и слушай.": "Tu piszą tylko Sonar i moderatorzy: czytaj i słuchaj.",
+        "Другой аккаунт": "Inne konto",
     ]
 }

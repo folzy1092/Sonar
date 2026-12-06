@@ -881,7 +881,7 @@ final class PlaybackEngine {
         if RemovedTracks.isRemoved(ref: track.ref, error: error) { RemovedTracks.shared.mark(track.ref, true) }
         // в итогах молча: неоткрывшийся трек топа заменяет следующий
         if !isRecapQueue {
-            message = t("Не играет «{title}»: {reason}", ["title": track.title, "reason": t(error.localizedDescription)])
+            message = t("Не играет «{title}»: {reason}", ["title": track.title, "reason": ServiceErrorText.text(error, service: Service(ref: track.ref))])
         }
         failStreak += 1
         // не открылась вся очередь подряд — стоп
