@@ -3,7 +3,7 @@
 //! а залившего — мелкой строкой «залил …». Сам трек, ref, лайки и история не меняются — только показ.
 //!
 //! Источник пары — правила текстов (`rules.rs`, админка «Тексты»): ручная пара с `display: true` важнее разбора;
-//! иначе — `search_pair`. Пара iPhone — `ios/Sonar/Core/Lyrics/ReuploadDisplay.swift`, **правила менять в обоих местах**.
+//! затем список настоящих авторов (`authors`) — как есть; иначе — `search_pair`. Пара iPhone — `ios/Sonar/Core/Lyrics/ReuploadDisplay.swift`, **правила менять в обоих местах**.
 
 use super::rules::Rules;
 use super::title_split::{fold, search_pair};
@@ -52,6 +52,10 @@ pub fn reupload_view(rules: &Rules, track_ref: &str, artist: &str, title: &str) 
     let same = fold(&p.artist) == fold(artist) && fold(&p.title) == fold(title);
     return (!same).then(|| ReuploadView { title: p.title.trim().to_string(), artist: p.artist.trim().to_string() });
   }
+  // загрузивший — настоящий автор из списка `authors`: заливы — оригиналы, показываем как есть
+  if rules.is_author(artist) {
+    return None;
+  }
   let (real, clean) = search_pair(artist, title, &rules.dash);
   // тот же артист — это не перезалив, а хвост в названии («east coast - alex g»): показываем как есть
   if fold(&real) == fold(artist) || real.trim().is_empty() || clean.trim().is_empty() {
@@ -99,6 +103,33 @@ mod tests {
     // мусорная скобка не версия — срезается, как в поиске
     let v = reupload_view(&r, "sc:7", "juchen", "gothviolence - не могу уснуть (official video)").unwrap();
     assert_eq!(v.title, "не могу уснуть");
+  }
+
+  const VZK: (&str, &str) = ("vzk1ll", "mesto smerti - heavy heart");
+
+  #[test]
+  fn listed_author_shown_as_is() {
+    let r = rules(r#"{"authors":["VZK1LL"]}"#);
+    assert_eq!(reupload_view(&r, "sc:9", VZK.0, VZK.1), None);
+    // без списка — перезалив, как раньше
+    let v = reupload_view(&Rules::default(), "sc:9", VZK.0, VZK.1).unwrap();
+    assert_eq!(v, ReuploadView { title: "heavy heart".into(), artist: "mesto smerti".into() });
+    // пустой список — то же
+    assert!(reupload_view(&rules(r#"{"authors":[]}"#), "sc:9", VZK.0, VZK.1).is_some());
+    // другой загрузивший — не автор
+    assert!(reupload_view(&r, "sc:9", "juchen", VZK.1).is_some());
+  }
+
+  #[test]
+  fn manual_pair_beats_authors() {
+    let r = rules(
+      r#"{"authors":["vzk1ll"],"pairs":{"sc:9":{"artist":"mesto smerti","title":"heavy heart","display":true}}}"#,
+    );
+    let v = reupload_view(&r, "sc:9", VZK.0, VZK.1).unwrap();
+    assert_eq!(v, ReuploadView { title: "heavy heart".into(), artist: "mesto smerti".into() });
+    // у пары без `display` список авторов остаётся в силе
+    let r = rules(r#"{"authors":["vzk1ll"],"pairs":{"sc:9":{"artist":"mesto smerti","title":"heavy heart"}}}"#);
+    assert_eq!(reupload_view(&r, "sc:9", VZK.0, VZK.1), None);
   }
 
   #[test]

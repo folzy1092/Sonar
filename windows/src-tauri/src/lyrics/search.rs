@@ -1,7 +1,7 @@
 //! Порядок поиска текста (docs/TITLE_SPLIT.md «Порядок поиска текста», как в selfbot `fetch_any`):
 //! 1. обычная пара в lrclib — как есть → ядро названия → ключевые слова;
 //! 2. только если синхронного нет — варианты перезалива `reupload_variants` по очереди
-//!    (у перезаливщика из правил — первыми); не нашлось ни по одному — промах на `VARIANT_RECHECK`,
+//!    (у перезаливщика из правил — первыми, у настоящего автора из `authors` — наоборот, всегда после обычной пары); не нашлось ни по одному — промах на `VARIANT_RECHECK`,
 //!    сетевой сбой — не промах;
 //! 3. NetEase и Genius — по `search_pair` (настоящий артист + чистое название);
 //! 4. нет синхронного нигде — простой текст из lrclib.
@@ -81,7 +81,7 @@ fn plan(q: &Query, rules: &Rules, misses: &VariantMisses, now: Instant) -> Plan 
   } else {
     reupload_variants(artist, title, &rules.dash).into_iter().filter(|v| !normal.iter().any(|n| same_pair(n, v))).collect()
   };
-  Plan { normal, variants, variants_first: rules.is_reuploader(artist), other: search_pair(artist, title, &rules.dash) }
+  Plan { normal, variants, variants_first: rules.is_reuploader(artist) && !rules.is_author(artist), other: search_pair(artist, title, &rules.dash) }
 }
 
 /// Что lrclib уже дал: простой текст про запас и сбой сети.

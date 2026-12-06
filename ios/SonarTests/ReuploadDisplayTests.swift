@@ -49,4 +49,41 @@ final class ReuploadDisplayTests: XCTestCase {
         let same = rules(#"{"pairs":{"sc:4":{"artist":"A","title":"B","display":true}}}"#)
         XCTAssertNil(ReuploadDisplay.view(rules: same, ref: "sc:4", artist: "a", title: "b"))
     }
+
+    private static let vzk = (artist: "vzk1ll", title: "mesto smerti - heavy heart")
+
+    func testListedAuthorShownAsIs() {
+        let (artist, title) = Self.vzk
+        let r = rules(#"{"authors":["VZK1LL"]}"#)
+        XCTAssertNil(ReuploadDisplay.view(rules: r, ref: "sc:9", artist: artist, title: title))
+        // без списка — перезалив, как раньше
+        XCTAssertEqual(ReuploadDisplay.view(rules: LyricsRuleSet(), ref: "sc:9", artist: artist, title: title),
+                       ReuploadView(title: "heavy heart", artist: "mesto smerti"))
+        // пустой список — то же
+        XCTAssertNotNil(ReuploadDisplay.view(rules: rules(#"{"authors":[]}"#), ref: "sc:9", artist: artist, title: title))
+        // другой загрузивший — не автор
+        XCTAssertNotNil(ReuploadDisplay.view(rules: r, ref: "sc:9", artist: "juchen", title: title))
+    }
+
+    func testManualPairBeatsAuthors() {
+        let (artist, title) = Self.vzk
+        let r = rules(#"{"authors":["vzk1ll"],"pairs":{"sc:9":{"artist":"mesto smerti","title":"heavy heart","display":true}}}"#)
+        XCTAssertEqual(ReuploadDisplay.view(rules: r, ref: "sc:9", artist: artist, title: title),
+                       ReuploadView(title: "heavy heart", artist: "mesto smerti"))
+        // пара без `display` — список авторов остаётся в силе
+        let plain = rules(#"{"authors":["vzk1ll"],"pairs":{"sc:9":{"artist":"mesto smerti","title":"heavy heart"}}}"#)
+        XCTAssertNil(ReuploadDisplay.view(rules: plain, ref: "sc:9", artist: artist, title: title))
+    }
+
+    func testAuthorsCompareLikeReuploaders() throws {
+        let r = try XCTUnwrap(LyricsRuleSet.parse(#"{"authors":["vzk1ll","  Onda  Andar ☆","Ёжик"]}"#))
+        XCTAssertTrue(r.isAuthor("VZK1LL"))
+        XCTAssertTrue(r.isAuthor("onda andar"))
+        XCTAssertTrue(r.isAuthor("ежик"))
+        XCTAssertFalse(r.isAuthor("juchen"))
+        XCTAssertFalse(r.isAuthor(""))
+        XCTAssertFalse(LyricsRuleSet().isAuthor("vzk1ll"), "по умолчанию список пуст")
+        let old = try XCTUnwrap(LyricsRuleSet.parse("{}"))
+        XCTAssertFalse(old.isAuthor("vzk1ll"), "старый файл без поля разбирается")
+    }
 }

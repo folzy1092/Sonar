@@ -159,3 +159,27 @@ async fn genius_and_netease_use_search_pair() {
   assert_eq!(*src.genius_calls.lock().unwrap(), vec![p("cowboyclicker", "doesnt matter")]);
   assert_eq!(*src.netease_calls.lock().unwrap(), vec![p("cowboyclicker", "doesnt matter")]);
 }
+
+#[tokio::test]
+async fn listed_author_searches_nick_and_title_as_is_first() {
+  let (nick, title) = ("vzk1ll", "mesto smerti - heavy heart");
+  // и в перезаливщиках, и в авторах: автор важнее — обычная пара первой, разбор «артист - трек» потом
+  let rules = Rules::parse(r#"{"reuploaders":["vzk1ll"],"authors":["VZK1LL"]}"#).unwrap();
+  let src = Fake::knows(&[p("mesto smerti", "heavy heart")]);
+  let found = run(&src, &meta(nick, title), &rules, &Mutex::default(), Instant::now()).await.unwrap();
+  assert!(found.unwrap().is_synced);
+  let calls = src.lrclib();
+  assert_eq!(calls.first(), Some(&p(nick, title)));
+  assert_eq!(calls.last(), Some(&p("mesto smerti", "heavy heart")));
+
+  // без списка авторов, но с перезаливщиком — как раньше: разбор первым
+  let rules = Rules::parse(r#"{"reuploaders":["vzk1ll"]}"#).unwrap();
+  let src = Fake::default();
+  run(&src, &meta(nick, title), &rules, &Mutex::default(), Instant::now()).await.unwrap();
+  assert_eq!(src.lrclib().first(), Some(&p("mesto smerti", "heavy heart")));
+
+  // без правил — обычная пара первая
+  let src = Fake::default();
+  run(&src, &meta(nick, title), &Rules::default(), &Mutex::default(), Instant::now()).await.unwrap();
+  assert_eq!(src.lrclib().first(), Some(&p(nick, title)));
+}
