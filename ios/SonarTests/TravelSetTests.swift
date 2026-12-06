@@ -33,9 +33,9 @@ final class TravelSetTests: XCTestCase {
     }
 
     func testStringsTranslated() {
-        let keys = ["Набор в дорогу", "Скачать заранее музыку на поездку: половина — Sonar Mix, половина — Любимые",
-                    "{n} ч", "Качаю {n} — примерно {h} ч музыки", "Всё подходящее уже скачано",
-                    "Не из чего собрать: Sonar Mix не ответил, а Любимых нет"]
+        let keys = ["Набор в дорогу", "Скачать заранее музыку на поездку: половина из Sonar Mix, половина из Любимых",
+                    "{n} ч", "Качаю {n}, примерно {h} ч музыки", "Всё подходящее уже скачано",
+                    "Собрать нечего: Sonar Mix не ответил, Любимых нет"]
         for lang in Lang.allCases where lang != .ru {
             let dict = I18n.dictionaries[lang] ?? [:]
             for key in keys { XCTAssertNotNil(dict[key], "\(lang): \(key)") }

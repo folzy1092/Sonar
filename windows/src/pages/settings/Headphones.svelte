@@ -116,7 +116,7 @@
             <button class="hit" disabled={!!choosing} onclick={() => void choose(h)}>
               <b>{h.name}</b>
               <small>{h.source}{#if formText(h.form)} · {formText(h.form)}{/if}</small>
-              {#if choosing === h.id}<span class="busy skel" aria-busy="true" aria-label={t('Загружаю…')}></span>{/if}
+              {#if choosing === h.id}<span class="busy skel" role="status" aria-busy="true" aria-label={t('Загружаю…')}></span>{/if}
             </button>
           </li>
         {/each}

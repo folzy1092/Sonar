@@ -74,6 +74,7 @@ extension I18n {
         "Открой профиль друга и нажми «Написать». Там же можно кинуть трек.": "Open a friend’s profile and tap “Message”. You can send a track there too.",
         "Сервер не ответил, попробуй позже.": "The server didn’t answer, try again later.",
         "Друзья за этот период ничего не слушали, или они прячут статистику.": "Your friends didn’t listen to anything in this period, or they keep their stats hidden.",
+        "Здесь пишут только Sonar и модераторы: читай и слушай.": "Only Sonar and moderators post here: read and listen.",
     ]
 
     static let wordingUK: [String: String] = [
@@ -148,6 +149,7 @@ extension I18n {
         "Открой профиль друга и нажми «Написать». Там же можно кинуть трек.": "Відкрий профіль друга й натисни «Написати». Там же можна кинути трек.",
         "Сервер не ответил, попробуй позже.": "Сервер не відповів, спробуй пізніше.",
         "Друзья за этот период ничего не слушали, или они прячут статистику.": "Друзі за цей період нічого не слухали, або вони ховають статистику.",
+        "Здесь пишут только Sonar и модераторы: читай и слушай.": "Тут пишуть лише Sonar і модератори: читай і слухай.",
     ]
 
     static let wordingES: [String: String] = [
@@ -222,6 +224,7 @@ extension I18n {
         "Открой профиль друга и нажми «Написать». Там же можно кинуть трек.": "Abre el perfil de un amigo y pulsa «Escribir». Ahí también puedes mandar una pista.",
         "Сервер не ответил, попробуй позже.": "El servidor no respondió, inténtalo más tarde.",
         "Друзья за этот период ничего не слушали, или они прячут статистику.": "Tus amigos no escucharon nada en este periodo, o esconden sus estadísticas.",
+        "Здесь пишут только Sonar и модераторы: читай и слушай.": "Aquí solo escriben Sonar y los moderadores: lee y escucha.",
     ]
 
     static let wordingDE: [String: String] = [
@@ -296,6 +299,7 @@ extension I18n {
         "Открой профиль друга и нажми «Написать». Там же можно кинуть трек.": "Öffne das Profil eines Freundes und tippe auf „Schreiben“. Dort kannst du auch einen Titel schicken.",
         "Сервер не ответил, попробуй позже.": "Der Server hat nicht geantwortet, versuch es später.",
         "Друзья за этот период ничего не слушали, или они прячут статистику.": "Deine Freunde haben in diesem Zeitraum nichts gehört, oder sie verstecken ihre Statistik.",
+        "Здесь пишут только Sonar и модераторы: читай и слушай.": "Hier schreiben nur Sonar und Moderatoren: lesen und hören.",
     ]
 
     static let wordingPL: [String: String] = [
@@ -370,5 +374,6 @@ extension I18n {
         "Открой профиль друга и нажми «Написать». Там же можно кинуть трек.": "Otwórz profil znajomego i naciśnij „Napisz”. Tam też wyślesz utwór.",
         "Сервер не ответил, попробуй позже.": "Serwer nie odpowiedział, spróbuj później.",
         "Друзья за этот период ничего не слушали, или они прячут статистику.": "Znajomi nic nie słuchali w tym okresie, albo ukrywają statystyki.",
+        "Здесь пишут только Sonar и модераторы: читай и слушай.": "Tu piszą tylko Sonar i moderatorzy: czytaj i słuchaj.",
     ]
 }

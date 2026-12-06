@@ -67,7 +67,7 @@ struct GroupChatScreen: View {
 
     private func lockLine(_ lock: GroupLock) -> some View {
         let text: String = switch lock {
-        case .readOnly: t("Здесь пишут только Sonar и модераторы — читай и слушай.")
+        case .readOnly: t("Здесь пишут только Sonar и модераторы: читай и слушай.")
         case let .muted(until?):
             t("Ты в муте в чатах до {date}", ["date": Date(timeIntervalSince1970: Double(until) / 1000)
                     .formatted(.dateTime.day().month(.wide).year().hour().minute().locale(currentLang().locale))])
