@@ -1,7 +1,7 @@
 // Немецкий словарь (home-mixes): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
-  'Выбери трек — соберу похожее': 'Wähl einen Titel — ich suche Ähnliches',
-  'Пока пусто — слушай и лайкай': 'Noch leer. Hör weiter und liken',
+  'Выбери трек, соберу похожее': 'Wähl einen Titel, ich suche Ähnliches',
+  'Пока пусто. Слушай и лайкай': 'Noch leer. Hör weiter und liken',
   'Подборка Sonar': 'Sonar-Mix',
   'Сменить трек': 'Titel wechseln',
   'Выбрать трек': 'Titel wählen',

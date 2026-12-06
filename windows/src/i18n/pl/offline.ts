@@ -13,7 +13,7 @@ export default {
   'Перемешать всё': 'Losuj wszystko',
   'Всё доступное': 'Wszystko dostępne',
   'Играет только то, что есть на этом компьютере': 'Gra tylko to, co jest na tym komputerze',
-  'Пока ничего нет: послушай треки, пока есть сеть, — они останутся в кэше.': 'Na razie pusto: słuchaj utworów, póki masz sieć — zostaną w pamięci podręcznej.',
+  'Пока ничего нет. Послушай треки, пока есть сеть, и они останутся в кэше.': 'Na razie pusto. Słuchaj utworów, póki masz sieć, a zostaną w pamięci podręcznej.',
   '{n} из {m} · офлайн': '{n} z {m} · offline',
   'Офлайн: только то, что есть на этом компьютере': 'Offline: tylko to, co jest na tym komputerze',
   'Недоступно в офлайне': 'Niedostępne offline',

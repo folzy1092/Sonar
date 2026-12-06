@@ -28,7 +28,7 @@
     <span class="mark"><Icon name="chart" size={26} /></span>
     <button class="text" onclick={() => recap.open(invite)}>
       <b>{recapKindTitle(invite)} · {periodTitle(invite)}</b>
-      <small>{invite.kind === 'year' ? t('Твой год в музыке — листай карточки') : t('Твой месяц в музыке — листай карточки')}</small>
+      <small>{invite.kind === 'year' ? t('Твой год в музыке. Листай карточки') : t('Твой месяц в музыке. Листай карточки')}</small>
     </button>
     <button class="open" onclick={() => recap.open(invite)}>{t('Открыть')}</button>
     <button class="close" onclick={() => recap.dismiss(invite)} aria-label={t('Скрыть')} title={t('Скрыть')}>

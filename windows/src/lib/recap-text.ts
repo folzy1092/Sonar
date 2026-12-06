@@ -67,7 +67,7 @@ export function cardText(card: RecapCard, ref: RecapRef): CardText {
   switch (card.kind) {
     case 'intro':
       return text(recapKindTitle(ref), periodTitle(ref), {
-        lines: [ref.kind === 'year' ? t('Твой год в музыке — листай карточки') : t('Твой месяц в музыке — листай карточки')],
+        lines: [ref.kind === 'year' ? t('Твой год в музыке. Листай карточки') : t('Твой месяц в музыке. Листай карточки')],
       })
     case 'minutes': {
       const days = `${card.days} ${tn(card.days, ['день', 'дня', 'дней'])}`

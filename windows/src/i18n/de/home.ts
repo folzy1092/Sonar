@@ -1,7 +1,7 @@
 // Немецкий словарь (home).
 export default {
   'Продолжено с {device}': 'Fortgesetzt von {device}',
-  'Перенесена часть очереди — ещё {n} {word} на {device}': 'Warteschlange teilweise übernommen — {n} weitere {word} auf {device}',
+  'Перенесена часть очереди: ещё {n} {word} на {device}': 'Warteschlange teilweise übernommen: {n} weitere {word} auf {device}',
   '{n} {word} в очереди': '{n} {word} in der Warteschlange',
   'Продолжить с {device}': 'Von {device} fortsetzen',
   'другого устройства': 'einem anderen Gerät',

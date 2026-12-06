@@ -6,8 +6,8 @@ export default {
   'Итоги месяца': 'Month in review',
   'Январь|Февраль|Март|Апрель|Май|Июнь|Июль|Август|Сентябрь|Октябрь|Ноябрь|Декабрь':
     'January|February|March|April|May|June|July|August|September|October|November|December',
-  'Твой год в музыке — листай карточки': 'Your year in music — flip through the cards',
-  'Твой месяц в музыке — листай карточки': 'Your month in music — flip through the cards',
+  'Твой год в музыке. Листай карточки': 'Your year in music. Flip through the cards',
+  'Твой месяц в музыке. Листай карточки': 'Your month in music. Flip through the cards',
   'На {n}% больше, чем в прошлый раз': '{n}% more than last time',
   'На {n}% меньше, чем в прошлый раз': '{n}% less than last time',
   '{days} с музыкой · {plays}': '{days} with music · {plays}',

@@ -1,7 +1,7 @@
 // Испанский словарь (home).
 export default {
   'Продолжено с {device}': 'Continuado desde {device}',
-  'Перенесена часть очереди — ещё {n} {word} на {device}': 'Se movió parte de la cola: {n} {word} más en {device}',
+  'Перенесена часть очереди: ещё {n} {word} на {device}': 'Se movió parte de la cola: {n} {word} más en {device}',
   '{n} {word} в очереди': '{n} {word} en la cola',
   'Продолжить с {device}': 'Continuar desde {device}',
   'другого устройства': 'otro dispositivo',
