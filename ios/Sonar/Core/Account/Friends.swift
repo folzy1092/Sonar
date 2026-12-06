@@ -320,13 +320,22 @@ struct FriendProfile: Decodable, Sendable {
     struct Friends: Decodable, Sendable { var count: Int; var users: [FriendMember] }
     struct TopArtist: Decodable, Sendable {
         var name: String
-        /// Есть — открывается страница исполнителя; нет — имя без вида кнопки (NOT_AI №28).
+        /// Есть — открывается страница исполнителя; нет (`null`) — поиск по имени.
         var ref: String?
         var avatarURL: String?
+        /// Обложка самого слушаемого трека — когда у исполнителя нет своего фото.
+        var coverURL: String?
         var plays: Int?
         enum CodingKeys: String, CodingKey {
             case name, ref, plays
             case avatarURL = "avatar_url"
+            case coverURL = "cover_url"
+        }
+        /// Картинка плитки: фото исполнителя, иначе обложка трека.
+        var imageURL: String? {
+            if let url = avatarURL, !url.isEmpty { return url }
+            if let url = coverURL, !url.isEmpty { return url }
+            return nil
         }
     }
     /// Лайки — `InboxCard`: `duration_ms` у сервера бывает `null`.
@@ -348,12 +357,17 @@ struct FriendProfile: Decodable, Sendable {
     var nowPlaying: Now?
     var friends: Friends?
     var topArtists: [TopArtist]?
+    /// `null` — сервер так отвечает, когда показывать нечего (раздел закрыт или пуст): синтезированный декод
+    /// берёт `nil`, раздел не рисуется.
     var likes: Likes?
     var playlists: [Playlist]?
     var playlistCount: Int?
+    /// У человека есть Sonar Deep (сервер шлёт `true` только если так; чужой тариф не раскрывается) — значок «Deep» у имени
+    /// (`SonarDeep.deepBadgeText`, ПК `fromServerProfile` → `deep`).
+    var deep: Bool?
 
     enum CodingKeys: String, CodingKey {
-        case username, friends, likes, playlists
+        case username, friends, likes, playlists, deep
         case playlistCount = "playlist_count"
         case displayName = "display_name"
         case avatarURL = "avatar_url"

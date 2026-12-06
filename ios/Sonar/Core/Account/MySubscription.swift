@@ -9,4 +9,10 @@ extension SonarDeep {
         return subscriptionOf(username: user?.username ?? SettingsStore.shared.string(LookKey.profileUsername),
                               server: user?.subscription)
     }
+
+    /// Настоящая оплаченная подписка (или место в чужой) — без статуса «Dev» по нику: для значка подписки у имени
+    /// в профиле (как ПК `myPaidSubscription`, `deepBadgeText`).
+    @MainActor static func minePaid() -> Subscription {
+        subscriptionOf(username: nil, server: AccountStore.shared.user?.subscription)
+    }
 }

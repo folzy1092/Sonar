@@ -85,6 +85,8 @@ export interface PublicProfile {
   likes: { count: number; tracks: PublicTrack[] }
   playlists: PublicPlaylist[]
   playlist_count: number
+  /** У человека действует Sonar Deep (сервер: `deep` в публичном профиле); у своего предпросмотра не задан. */
+  deep?: boolean
 }
 
 /** Кому видно: всем, только друзьям, никому. */

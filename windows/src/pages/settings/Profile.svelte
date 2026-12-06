@@ -16,6 +16,8 @@
   import { avatarFromFile, cleanUsername, coverFromFile, USERNAME_RE } from '../../lib/avatar'
   import { toast } from '../../lib/toast.svelte'
   import { profileUrl } from '../../lib/public-profile'
+  import { deepBadgeText } from '../../lib/profile-badges'
+  import { myPaidSubscription } from '../../lib/my-subscription.svelte'
   import {
     addLink,
     addShowcase,
@@ -185,6 +187,7 @@
     nickEffect={settings.get('profile.nick_effect')}
     nickColor2={color2}
     showcase={visibleShowcase(showcase, hidden)}
+    deep={deepBadgeText(myPaidSubscription())}
   />
 </div>
 

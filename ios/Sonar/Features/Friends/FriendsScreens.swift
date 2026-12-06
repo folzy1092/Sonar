@@ -95,6 +95,7 @@ struct FriendsScreen: View {
             .padding(.horizontal, Sp.s4)
             .padding(.bottom, 120)
         }
+        .statusBarBackdrop(page: true)
         .task { await store.refresh() }
         .task(id: FriendsCore.cleanNick(query)) {
             let q = FriendsCore.cleanNick(query)
@@ -241,6 +242,8 @@ struct UserProfileScreen: View {
     /// Любимые сверх первых из профиля — «и ещё N» (`FriendsStore.likes`).
     @State private var extraLikes: [Track] = []
     @State private var nextLikes: Int?
+    /// Сервер сказал «дальше нет» (`next == nil`) — «и ещё N» прячем, даже если `count` больше показанного.
+    @State private var likesExhausted = false
     @State private var loadingLikes = false
 
     private var liked: [Track] {
@@ -260,7 +263,13 @@ struct UserProfileScreen: View {
                 }
                 FriendAvatar(member: FriendMember(username: username, displayName: profile?.displayName ?? username,
                                                   avatarURL: profile?.avatarURL), size: 96)
-                Text(profile?.displayName.isEmpty == false ? profile!.displayName : "@\(username)").sonarFont(.h2)
+                HStack(spacing: 8) {
+                    Text(profile?.displayName.isEmpty == false ? profile!.displayName : "@\(username)").sonarFont(.h2)
+                    // значок подписки Sonar Deep — только если сервер прислал `deep: true` (`SonarDeep.deepBadgeText`)
+                    if let deepBadge = SonarDeep.deepBadgeText(nil, serverDeep: profile?.deep == true) {
+                        DevBadge(size: 12, label: deepBadge, hint: t("Подписка Sonar Deep"))
+                    }
+                }
                 if profile?.displayName.isEmpty == false {
                     Text("@\(username)").sonarFont(.small).foregroundStyle(Theme.textSecondary)
                 }
@@ -355,6 +364,7 @@ struct UserProfileScreen: View {
             .padding(.horizontal, Sp.s4)
             .padding(.bottom, 120)
         }
+        .statusBarBackdrop(page: true)
         .task { await load() }
         .navigationDestination(isPresented: Binding(get: { openedThread != nil }, set: { if !$0 { openedThread = nil } })) {
             if let id = openedThread { ThreadScreen(threadID: id).toolbar(.hidden, for: .navigationBar) }
@@ -383,7 +393,7 @@ struct UserProfileScreen: View {
                         .coverPrefetch(list, from: index)
                     }
                 }
-                if moreLikes > 0, !offline.isOn {
+                if moreLikes > 0, !likesExhausted, !offline.isOn {
                     Button { Task { await loadMoreLikes() } } label: {
                         Text(t("и ещё {n}", ["n": tracksCount(moreLikes)]))
                             .sonarFont(.small, weight: .semibold)
@@ -431,14 +441,10 @@ struct UserProfileScreen: View {
                 ScrollView(.horizontal) {
                     HStack(alignment: .top, spacing: Sp.s4) {
                         ForEach(artists, id: \.name) { artist in
-                            if let ref = artist.ref, !ref.isEmpty {
-                                Button { router.push(.artist(ref: ref, name: artist.name), on: chrome.tab, chrome: chrome) } label: {
-                                    artistTile(artist)
-                                }
-                                .buttonStyle(PressableStyle(scale: 0.96))
-                            } else {
+                            Button { openArtist(artist) } label: {
                                 artistTile(artist)
                             }
+                            .buttonStyle(PressableStyle(scale: 0.96))
                         }
                     }
                 }
@@ -447,9 +453,19 @@ struct UserProfileScreen: View {
         }
     }
 
+    /// Есть ref — страница исполнителя; нет — поиск по имени (как ПК).
+    private func openArtist(_ artist: FriendProfile.TopArtist) {
+        if let ref = artist.ref, !ref.isEmpty {
+            router.push(.artist(ref: ref, name: artist.name), on: chrome.tab, chrome: chrome)
+        } else {
+            router.searchSeed = artist.name
+            chrome.select(.search)
+        }
+    }
+
     private func artistTile(_ artist: FriendProfile.TopArtist) -> some View {
         VStack(spacing: Sp.s1) {
-            CoverImage(url: artist.avatarURL, cornerRadius: 36).frame(width: 72, height: 72)
+            CoverImage(url: artist.imageURL, cornerRadius: 36).frame(width: 72, height: 72)
             Text(artist.name).sonarFont(.small, weight: .medium).foregroundStyle(Theme.text).lineLimit(1)
         }
         .frame(width: 84)
@@ -468,8 +484,9 @@ struct UserProfileScreen: View {
             let seen = Set(liked.map(\.ref))
             extraLikes += page.tracks.map(\.track).filter { !seen.contains($0.ref) }
             nextLikes = page.next
+            likesExhausted = page.next == nil
         } catch {
-            router.say(t(error.localizedDescription))
+            router.say(error.localizedDescription)
         }
     }
 

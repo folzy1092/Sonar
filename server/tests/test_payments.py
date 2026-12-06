@@ -234,9 +234,16 @@ def test_no_referral_from_banned_referrer(con):
 
 # ---- места и баланс ----
 
+def befriend(con, x, y):
+    a, b = (x, y) if x < y else (y, x)
+    con.execute("INSERT INTO friends (a, b, since) VALUES (?,?,1)", (a, b))
+
+
 def test_seats_follow_plan_and_owner(client, con):
     owner = add_user(con, "olga", token="t-olga")
     a, b = add_user(con, "ann"), add_user(con, "ben")
+    befriend(con, owner, a)
+    befriend(con, owner, b)
     auth = {"Authorization": "Bearer t-olga"}
     assert client.post("/api/me/subscription/seats", json={"username": "ann"}, headers=auth).json()["error"]["code"] \
         == "no_subscription"
@@ -257,10 +264,49 @@ def test_seats_follow_plan_and_owner(client, con):
 def test_seat_member_can_leave(client, con):
     owner = add_user(con, "olga")
     a = add_user(con, "ann", token="t-ann")
+    befriend(con, owner, a)
     subs.grant(con, owner, "pod", 30)
     subs.add_seat(con, owner, a)
     r = client.delete("/api/me/subscription/seats/ann", headers={"Authorization": "Bearer t-ann"})
     assert r.status_code == 200 and r.json()["deep"] is False
+
+
+def test_seat_only_for_friends(client, con):
+    owner = add_user(con, "olga", token="t-olga")
+    add_user(con, "ann")
+    subs.grant(con, owner, "echo", 30)
+    r = client.post("/api/me/subscription/seats", json={"username": "ann"}, headers={"Authorization": "Bearer t-olga"})
+    assert r.status_code == 403 and r.json()["error"]["code"] == "not_friends"
+    assert subs.seat_members(con, owner) == []
+
+
+def test_seat_candidates(client, con):
+    owner = add_user(con, "olga", token="t-olga")
+    ann, ben, cat, dan, eve, zed = (add_user(con, n) for n in ("ann", "ben", "cat", "dan", "eve", "zed"))
+    for u in (ann, ben, cat, dan, eve):
+        befriend(con, owner, u)                    # zed — не друг
+    other = add_user(con, "otto")
+    subs.grant(con, ben, "ping", 30)               # у ben своя подписка
+    subs.grant(con, other, "echo", 30)
+    befriend(con, other, dan)
+    subs.add_seat(con, other, dan)                 # у dan место у другого
+    con.execute("INSERT INTO user_blocks (user_id, blocked_id, created_at) VALUES (?,?,1)", (owner, eve))
+    auth = {"Authorization": "Bearer t-olga"}
+
+    assert client.get("/api/me/subscription", headers=auth).json()["seats"] is None   # своей подписки нет
+    subs.grant(con, owner, "echo", 30)
+    seats = client.get("/api/me/subscription", headers=auth).json()["seats"]
+    assert [c["username"] for c in seats["candidates"]] == ["ann", "cat"]
+    assert set(seats["candidates"][0]) == {"username", "display_name", "avatar_url"}
+
+    r = client.post("/api/me/subscription/seats", json={"username": "ann"}, headers=auth).json()
+    assert [m["username"] for m in r["seats"]["members"]] == ["ann"]
+    assert r["seats"]["candidates"] == []          # свободных мест не осталось
+
+    subs.grant(con, owner, "pod", 30)              # тариф больше: место появилось снова, ann уже не кандидат
+    seats = client.get("/api/me/subscription", headers=auth).json()["seats"]
+    assert [c["username"] for c in seats["candidates"]] == ["cat"]
+    assert [m["username"] for m in seats["members"]] == ["ann"]
 
 
 def test_pay_from_balance(client, con):
@@ -375,7 +421,7 @@ def test_platega_create_sends_our_mail_and_method():
     (_, path1, body1), (_, path2, body2) = sent
     assert path1 == "/transaction/process" and body1["paymentMethod"] == 2
     assert path2 == "/v2/transaction/process" and "paymentMethod" not in body2
-    assert body1["metadata"]["user_email"] == "u42@try-sonar.ru" and body1["payload"] == "o-1"
+    assert body1["metadata"]["user_email"] == "42@mail.ru" and body1["payload"] == "o-1"
 
     async def bad_call(method, path, body, missing_ok=False):
         return {"transactionId": "tx-9", "redirect": "http://insecure"}
@@ -515,3 +561,14 @@ def test_check_order_ignores_foreign_payload(client, app, con):
     app.state.platega.fail = True
     assert asyncio.run(check_order(app.state, payments.get(con, oid))) == "noop"
     assert subs.effective(con, bob) is None
+
+
+def test_order_over_provider_limit_is_refused(monkeypatch):
+    """Предел одной транзакции Platega — 10 000 ₽: дороже заказ не создаётся, самый дорогой тариф в пределе."""
+    import sqlite3
+    from sonar import payments
+    assert max(payments.price(p, per) for p in payments.subs.PLANS for per in payments.PERIODS) <= payments.MAX_ORDER_RUB
+    monkeypatch.setattr(payments, "MAX_ORDER_RUB", 100)
+    with pytest.raises(payments.PayError) as err:
+        payments.create(sqlite3.connect(":memory:"), "u1", "fleet", "12m", None, ())
+    assert err.value.code == "too_expensive"

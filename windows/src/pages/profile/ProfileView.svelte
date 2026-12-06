@@ -16,17 +16,20 @@
   import CountUp from '../../components/CountUp.svelte'
   import Icon from '../../components/Icon.svelte'
   import TrackRow from '../../components/TrackRow.svelte'
-  import type { Track } from '../../lib/api'
   import { errorText } from '../../lib/api'
   import { friends } from '../../lib/friends.svelte'
   import { toast } from '../../lib/toast.svelte'
   import { openRef, router } from '../../app/router.svelte'
   import { player } from '../../player/player.svelte'
+  import { search } from '../../app/search.svelte'
+  import { LikesPager } from './likes-pager.svelte'
   import DevBadge from '../../components/profile/DevBadge.svelte'
   import ProfileCard from '../../components/profile/ProfileCard.svelte'
   import TasteMatch, { type TasteBlock } from './TasteMatch.svelte'
   import type { ProfileLook } from '../../lib/profile-look'
   import { subscriptionOf } from '../../lib/subscription'
+  import { deepBadgeText } from '../../lib/profile-badges'
+  import { myPaidSubscription } from '../../lib/my-subscription.svelte'
   import { cascade } from '../../lib/cascade'
   import { dateLong, tracksText } from '../../lib/format'
   import { t, tn } from '../../lib/i18n.svelte'
@@ -39,46 +42,48 @@
     loading,
     look = null,
     taste = null,
-  }: { profile: PublicProfile; loading: boolean; look?: ProfileLook | null; taste?: TasteBlock | null } = $props()
+    own = false,
+  }: { profile: PublicProfile; loading: boolean; look?: ProfileLook | null; taste?: TasteBlock | null; own?: boolean } = $props()
 
   const initial = $derived(profileInitial(profile))
-  // значок «Dev» у ника разработчика — по нику (`subscriptionOf`), сервер признак не отдаёт
+  // значок «Dev» (справа от строки @ника) у разработчика — по нику (`subscriptionOf`), сервер признак не отдаёт
   const dev = $derived(subscriptionOf({ username: profile.username }).tier === 'dev')
+  // значок подписки Sonar Deep у имени: свой профиль — по своей подписке, чужой — по `deep` с сервера (lib/profile-badges.ts)
+  const deep = $derived(own ? deepBadgeText(myPaidSubscription()) : deepBadgeText(null, profile.deep === true))
   const since = $derived(profile.created_at ? dateLong(new Date(profile.created_at).toISOString().slice(0, 10)) : null)
   // Любимые: первые с профилем, остальные — «и ещё N» страницами (`GET /public/users/{ник}/likes`)
-  let extra = $state<Track[]>([])
-  let next = $state<number | null>(null)
-  let busy = $state(false)
+  // другой друг — список и «идёт загрузка» сбрасываются, запоздавший ответ прошлого профиля отбрасывается
+  const pager = new LikesPager()
   $effect(() => {
     void profile.username
-    extra = []
-    next = null
+    pager.reset()
   })
-  const liked = $derived([...profile.likes.tracks.map(publicTrack), ...extra])
-  const moreLikes = $derived(Math.max(0, profile.likes.count - liked.length))
+  const liked = $derived([...(profile.likes?.tracks ?? []).map(publicTrack), ...pager.extra])
+  const likesCount = $derived(profile.likes?.count ?? 0)
+  const moreLikes = $derived(Math.max(0, likesCount - liked.length))
   const context = $derived(`profile:${profile.username ?? ''}`)
   const likesTitle = $derived(t('Любимые {name}', { name: profile.display_name || `@${profile.username ?? ''}` }))
 
   const playLiked = (i: number) => player.playList(liked, i, context, likesTitle)
 
   async function loadMore() {
-    if (busy || !profile.username) return
-    busy = true
+    if (!profile.username) return
     try {
-      const page = await friends.likes(profile.username, next ?? liked.length)
-      const seen = new Set(liked.map((x) => x.ref))
-      extra = [...extra, ...page.tracks.map(publicTrack).filter((x) => !seen.has(x.ref))]
-      next = page.next
+      await pager.more(profile.username, () => liked, (name, after) => friends.likes(name, after))
     } catch (e) {
       toast.show(errorText(e))
-    } finally {
-      busy = false
     }
+  }
+
+  /** У исполнителя нет ссылки на страницу — ищем по имени. */
+  function findArtist(name: string) {
+    search.query = name
+    router.go('search')
   }
 
   const openPlaylist = (id: string) => profile.username && router.go('shared', `@${profile.username}/${id}`)
   const morePlaylists = $derived(profile.playlist_count - profile.playlists.length)
-  const empty = $derived(!loading && !profile.stats && !profile.likes.count && !profile.playlist_count && !profile.now_playing)
+  const empty = $derived(!loading && !profile.stats && !likesCount && !profile.playlist_count && !profile.now_playing)
 
   const loaded = (e: Event) => (e.currentTarget as HTMLElement).classList.add('loaded')
 </script>
@@ -92,7 +97,7 @@
 <article class="profile">
   {#if look}
     <div class="look">
-      <ProfileCard name={profile.display_name} username={profile.username ?? ''} avatar={profile.avatar_url} {...look} />
+      <ProfileCard name={profile.display_name} username={profile.username ?? ''} avatar={profile.avatar_url} {...look} {deep} />
     </div>
   {:else}
   <header class="hero">
@@ -103,10 +108,11 @@
       <span class="kind">{t('Профиль Sonar')}</span>
       <span class="name-line">
         <h1>{profile.display_name || t('Без имени')}</h1>
-        {#if dev}<DevBadge size={13} />{/if}
+        {#if deep}<DevBadge label={deep} hint={t('Подписка Sonar Deep')} size={13} />{/if}
       </span>
       <p class="handle">
         {#if profile.username}<span>@{profile.username}</span>{:else}<span class="muted">{t('без @username')}</span>{/if}
+        {#if dev}<DevBadge size={10.5} />{/if}
         {#if profile.number !== null}<span>#{profile.number}</span>{/if}
         {#if since}<span>{t('в Sonar с {date}', { date: since })}</span>{/if}
       </p>
@@ -154,14 +160,14 @@
         </section>
       {/if}
 
-      {#if profile.likes.count}
+      {#if likesCount}
         <section>
-          <h2><Icon name="heart" size={18} filled />{t('Любимые')}<small>{tracksText(profile.likes.count)}</small></h2>
+          <h2><Icon name="heart" size={18} filled />{t('Любимые')}<small>{tracksText(likesCount)}</small></h2>
           <div class="list" use:cascade>
             {#each liked as track, i (track.ref)}<TrackRow {track} onplay={() => playLiked(i)} />{/each}
           </div>
-          {#if moreLikes > 0 && profile.username}
-            <button class="more" disabled={busy} onclick={loadMore}>{t('и ещё {n}', { n: tracksText(moreLikes) })}</button>
+          {#if moreLikes > 0 && !pager.done && profile.username}
+            <button class="more" disabled={pager.busy} onclick={loadMore}>{t('и ещё {n}', { n: tracksText(moreLikes) })}</button>
           {/if}
         </section>
       {/if}
@@ -197,15 +203,14 @@
             {#each profile.top_artists as artist (artist.name)}
               {@const ref = artist.ref}
               <li>
-                <!-- без `ref` страницы исполнителя нет — и вида кнопки тоже (NOT_AI №28) -->
-                <svelte:element this={ref ? 'button' : 'div'} class="artist" class:link={!!ref} role={ref ? undefined : 'group'}
-                  onclick={ref ? () => openRef(ref) : undefined}>
+                <!-- есть `ref` — страница исполнителя, нет — поиск по имени -->
+                <button class="artist link" onclick={() => (ref ? openRef(ref) : findArtist(artist.name))}>
                   <span class="art">
                     {#if artist.avatar_url}<img src={offline.src(artist.avatar_url)} alt="" loading="lazy" draggable="false" class="fade-img" onload={loaded} />{:else}<Icon name="user" size={26} />{/if}
                   </span>
                   <b>{artist.name}</b>
                   <small>{artist.plays} {tn(artist.plays, ['прослушивание', 'прослушивания', 'прослушиваний'])}</small>
-                </svelte:element>
+                </button>
               </li>
             {/each}
           </ul>
@@ -283,6 +288,7 @@
   .handle {
     display: flex;
     flex-wrap: wrap;
+    align-items: center;
     gap: 6px 12px;
     margin: 0;
     color: var(--text-2);

@@ -2,7 +2,8 @@
   // Превью профиля «как увидят другие» (Аккаунт → Профиль, SETTINGS_NEXT «Профиль»): фон, баннер, аватар
   // с точкой «в сети» и кольцом цвета профиля, ник в своём шрифте и эффекте, @username, статус, о себе,
   // ссылки и витрина. Четыре раскладки шапки (`layout`) переключаются плавно. Только рисует — данные
-  // приходят готовыми (lib/profile-look.ts). У ника разработчика — значок «Dev» (`subscriptionOf`).
+  // приходят готовыми (lib/profile-look.ts). Значки (решение владельца 2026-12-06): у большого имени — подписка
+  // Sonar Deep (`deep`: тариф или «Deep»), справа от строки @ника — «Dev» разработчика (`subscriptionOf`).
   import Icon from '../Icon.svelte'
   import Nick from './Nick.svelte'
   import DevBadge from './DevBadge.svelte'
@@ -27,6 +28,8 @@
     /** Второй цвет переливающегося ника (hex); null — по умолчанию. */
     nickColor2?: string | null
     showcase: readonly ShowcaseItem[]
+    /** Надпись значка подписки у имени («Fleet», «Deep»); null — значка нет (`lib/profile-badges.ts`). */
+    deep?: string | null
   }
   let p: Props = $props()
 
@@ -49,9 +52,12 @@
     <div class="who">
       <span class="nick-line">
         <Nick text={p.name.trim() || t('Без имени')} font={p.nickFont} effect={p.nickEffect} color={p.color} color2={p.nickColor2 ?? null} size={p.layout === 'big_name' ? 34 : p.layout === 'center' ? 28 : 22} />
-        {#if dev}<DevBadge color={p.color} size={p.layout === 'big_name' ? 12 : 10.5} />{/if}
+        {#if p.deep}<DevBadge label={p.deep} hint={t('Подписка Sonar Deep')} color={p.color} size={p.layout === 'big_name' ? 12 : 10.5} />{/if}
       </span>
-      <small>{p.username ? `@${p.username}` : t('без @username')}</small>
+      <span class="handle-line">
+        <small>{p.username ? `@${p.username}` : t('без @username')}</small>
+        {#if dev}<DevBadge color={p.color} size={9} />{/if}
+      </span>
     </div>
   </header>
   {#if p.status.trim()}<p class="status">{p.status}</p>{/if}
@@ -169,6 +175,13 @@
     display: flex;
     align-items: center;
     gap: 8px;
+    min-width: 0;
+    max-width: 100%;
+  }
+  .handle-line {
+    display: flex;
+    align-items: center;
+    gap: 6px;
     min-width: 0;
     max-width: 100%;
   }

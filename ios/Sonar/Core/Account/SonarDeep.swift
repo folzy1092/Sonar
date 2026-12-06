@@ -170,6 +170,21 @@ enum SonarDeep {
                             plan: plan, seat: server.via == "seat", enforced: enforced)
     }
 
+    /// Подпись значка подписки у большого имени в профиле (решение владельца 2026-12-06), `nil` — значка нет.
+    /// Зеркало ПК `lib/profile-badges.ts` `deepBadgeText` — правила менять в обоих местах.
+    /// `sub` — подписка человека, если она известна клиенту: свой профиль — `SonarDeep.minePaid()` (без ника, то есть
+    /// настоящая, без статуса «Dev»); у друга её нет — только признак `deep` из публичного профиля.
+    /// Своя подписка — название тарифа (Ping / Echo / Pod / Fleet); место в чужой, неизвестный тариф, друг — «Deep».
+    /// «Dev» — не подписка: без настоящей подписки значка нет.
+    static func deepBadgeText(_ sub: Subscription?, serverDeep: Bool = false) -> String? {
+        if let sub {
+            guard sub.tier == .deep else { return nil }
+            if sub.seat { return "Deep" }
+            return plans.first { $0.id == sub.plan }?.name ?? "Deep"
+        }
+        return serverDeep ? "Deep" : nil
+    }
+
     /// Пространство с этого D — Sonar Deep (docs/DEEP.md: 3D · 8D · 12D · 16D), как ПК `DEEP_SPACE_FROM`.
     static let deepSpaceFrom = 3
 

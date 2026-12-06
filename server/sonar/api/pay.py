@@ -193,6 +193,27 @@ def _member(con, user_id: str) -> dict | None:
     return friends.member(con, r) if r else None
 
 
+SEAT_CANDIDATES_MAX = 100
+
+
+def _seat_candidates(con, owner_id: str, now: int) -> list[dict]:
+    """Кому можно отдать место: друзья без Deep (своего или места) и без строки в `sub_seats` (иначе `already` /
+    `seat_taken`), не в блокировке; по нику, не больше SEAT_CANDIDATES_MAX."""
+    ids = [i for i in friends.friend_ids(con, owner_id) if not friends.either_blocked(con, owner_id, i)]
+    skip = subs.deep_ids(con, ids, now)
+    if ids:
+        q = ",".join("?" * len(ids))
+        skip |= {r[0] for r in con.execute(f"SELECT member_id FROM sub_seats WHERE member_id IN ({q})", ids)}
+    rows = []
+    for i in ids:
+        if i not in skip:
+            r = con.execute("SELECT id, username, display_name FROM users WHERE id = ?", (i,)).fetchone()
+            if r:
+                rows.append(r)
+    rows.sort(key=lambda r: r["username"])
+    return [friends.member(con, r) for r in rows[:SEAT_CANDIDATES_MAX]]
+
+
 def subscription_json(request: Request, user_id: str) -> dict:
     con = request.app.state.con
     now = now_ms()
@@ -202,8 +223,10 @@ def subscription_json(request: Request, user_id: str) -> dict:
     if own is not None:
         valid = subs.valid_seats(con, user_id, now)
         members = [(m, _member(con, m)) for m in subs.seat_members(con, user_id)]
-        seats = {"total": subs.seats_of(own.plan),
-                 "members": [{**info, "active": m in valid} for m, info in members if info]}
+        total = subs.seats_of(own.plan)
+        seats = {"total": total,
+                 "members": [{**info, "active": m in valid} for m, info in members if info],
+                 "candidates": _seat_candidates(con, user_id, now) if len(members) < total else []}
     return {"deep": deep is not None, "plan": deep.plan if deep else None, "ends_at": deep.ends_at if deep else None,
             "via": deep.via if deep else None, "owner": _member(con, deep.owner_id) if deep and deep.owner_id else None,
             "seats": seats, "balance": payments.balance(con, user_id),
@@ -218,6 +241,7 @@ async def my_subscription(request: Request, s: Session = Depends(session)):
 SEAT_ERRORS = {
     "no_subscription": (403, "Места раздаёт тот, у кого своя подписка Echo, Pod или Fleet"),
     "self": (400, "Себе место не нужно — подписка и так твоя"),
+    "not_friends": (403, "Место можно отдать только другу"),
     "already": (409, "У этого человека уже есть твоё место"),
     "seat_taken": (409, "У этого человека уже есть место в чужой подписке"),
     "no_free_seats": (409, "Свободных мест нет — освободи одно или возьми тариф больше"),

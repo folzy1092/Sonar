@@ -1,7 +1,8 @@
 <script lang="ts">
-  // Значок «Dev» у ника — у разработчика Sonar (`lib/subscription.ts` `subscriptionOf`, пока
-  // без оплаты — по нику). Маленькая капсула цвета профиля с точкой-«пингом»: появляется из масштаба, точка мягко
-  // пульсирует один раз. «Меньше движения» — только прозрачность.
+  // Значок «Dev» — у разработчика Sonar (`lib/subscription.ts` `subscriptionOf`, пока без оплаты — по нику), стоит
+  // справа от строки @ника. Тот же вид — у значка подписки Sonar Deep у большого имени (`label` — «Fleet», «Deep»…,
+  // `hint` — подсказка). Маленькая капсула цвета профиля с точкой-«пингом»: появляется из масштаба, точка мягко
+  // пульсирует один раз. «Меньше движения» — только прозрачность. Не кнопка.
   import { t } from '../../lib/i18n.svelte'
 
   interface Props {
@@ -9,12 +10,16 @@
     color?: string | null
     /** Кегль, px (умножается на масштаб текста интерфейса). */
     size?: number
+    /** Надпись; по умолчанию «Dev» (имена и тарифы не переводятся). */
+    label?: string
+    /** Подсказка при наведении курсора; по умолчанию — про разработчика. */
+    hint?: string
   }
-  let { color = null, size = 10.5 }: Props = $props()
+  let { color = null, size = 10.5, label = 'Dev', hint }: Props = $props()
 </script>
 
-<span class="dev" style:--dev={color ?? 'var(--accent)'} style:--dev-size="{size}px" title={t('Разработчик Sonar: открыто всё Sonar Deep')}>
-  <i aria-hidden="true"></i>Dev
+<span class="dev" style:--dev={color ?? 'var(--accent)'} style:--dev-size="{size}px" title={hint ?? t('Разработчик Sonar: открыто всё Sonar Deep')}>
+  <i aria-hidden="true"></i>{label}
 </span>
 
 <style>

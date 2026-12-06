@@ -9,6 +9,7 @@ from __future__ import annotations
 import sqlite3
 from dataclasses import dataclass
 
+from . import friends
 from .db import now_ms
 
 DAY_MS = 86400_000
@@ -150,13 +151,16 @@ def deep_ids(con: sqlite3.Connection, user_ids, now: int | None = None) -> set[s
 
 
 def add_seat(con: sqlite3.Connection, owner_id: str, member_id: str, now: int | None = None) -> None:
-    """Отдать место. Ошибки: no_subscription · self · already · seat_taken · no_free_seats."""
+    """Отдать место — только взаимному другу (решение владельца 2026-12-06).
+    Ошибки: no_subscription · self · not_friends · already · seat_taken · no_free_seats."""
     now = now or now_ms()
     act = active(con, owner_id, now)
     if act is None:
         raise SubError("no_subscription")
     if member_id == owner_id:
         raise SubError("self")
+    if not friends.are_friends(con, owner_id, member_id):
+        raise SubError("not_friends")
     row = con.execute("SELECT owner_id FROM sub_seats WHERE member_id = ?", (member_id,)).fetchone()
     if row is not None:
         raise SubError("already" if row[0] == owner_id else "seat_taken")

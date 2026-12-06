@@ -76,6 +76,7 @@ export function fromServerProfile(raw: Record<string, unknown>): PublicProfile &
     likes: likes ?? { count: 0, tracks: [] },
     playlists: (raw.playlists as PublicProfile['playlists']) ?? [],
     playlist_count: (raw.playlist_count as number) ?? 0,
+    deep: raw.deep === true,
     friends: (raw.friends as { count: number; users: Member[] } | null) ?? null,
     mutual: (raw.mutual as number | null) ?? null,
     private: Array.isArray(raw.private) ? (raw.private as string[]) : [],

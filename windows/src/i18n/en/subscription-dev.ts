@@ -3,6 +3,7 @@
 // Ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
   'Разработчик Sonar: открыто всё Sonar Deep': 'Sonar developer: all of Sonar Deep is unlocked',
+  'Подписка Sonar Deep': 'Sonar Deep subscription',
   'Твоя подписка': 'Your subscription',
   'без срока': 'no end date',
   'Ты разработчик Sonar: всё Sonar Deep открыто, лимитов нет. Тарифы ниже для остальных.':

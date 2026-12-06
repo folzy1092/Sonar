@@ -113,7 +113,7 @@
     {/each}
   </div>
 
-  <ProfileView {profile} {loading} {look} {taste} />
+  <ProfileView {profile} {loading} {look} {taste} own />
 </div>
 
 <style>
