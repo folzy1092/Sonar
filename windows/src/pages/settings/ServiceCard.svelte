@@ -113,8 +113,23 @@
   }
 
   async function disconnect() {
+    // Rust заодно стирает вход на сайте сервиса в окне входа, поэтому ждём его
     await api.disconnectService(info.key).catch(() => {})
     onchange(DISCONNECTED)
+  }
+
+  /** Идёт «Другой аккаунт»: отключение и стирание входа ещё не закончились. */
+  let switching = $state(false)
+
+  /** Другой аккаунт: отключить, стереть вход на сайте и сразу открыть окно входа на чистой странице. */
+  async function otherAccount() {
+    switching = true
+    try {
+      await disconnect()
+    } finally {
+      switching = false
+    }
+    await login()
   }
 </script>
 
@@ -129,7 +144,10 @@
       <p>{statusText}</p>
     </div>
     {#if isConnected}
-      <button class="ghost" onclick={disconnect}>{t('Отключить')}</button>
+      {#if canLogin}
+        <button class="ghost" disabled={switching || lock.waiting !== null} onclick={otherAccount}>{t('Другой аккаунт')}</button>
+      {/if}
+      <button class="ghost" disabled={switching} onclick={disconnect}>{t('Отключить')}</button>
     {/if}
   </header>
 

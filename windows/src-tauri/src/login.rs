@@ -230,6 +230,62 @@ async fn free_label(app: &AppHandle, label: &str) {
   }
 }
 
+/// Папка данных WebView2 окон входа (вход на сайтах сервисов живёт в ней, а не в главном окне).
+fn profile_dir(app: &AppHandle) -> Result<std::path::PathBuf> {
+  Ok(app.path().app_local_data_dir()?.join("login-webview"))
+}
+
+const WIPE_LABEL: &str = "login-wipe";
+/// Сколько ждать, пока WebView2 сотрёт cookie (очистка идёт в фоне, подтверждения она не даёт).
+const WIPE_WAIT: Duration = Duration::from_secs(5);
+
+/// Адреса сайта сервиса, по cookie которых видно, что вход стёрт (`key` — как в реестре сервисов).
+fn login_site_urls(key: &str) -> &'static [&'static str] {
+  match key {
+    "soundcloud" => &["https://soundcloud.com/", "https://api-auth.soundcloud.com/"],
+    "yandex" => &["https://yandex.ru/", "https://passport.yandex.ru/", "https://oauth.yandex.ru/", "https://ya.ru/"],
+    "spotify" => &["https://accounts.spotify.com/", "https://open.spotify.com/", "https://www.spotify.com/"],
+    "youtube" => &["https://music.youtube.com/", "https://www.youtube.com/", "https://accounts.google.com/", "https://www.google.com/"],
+    _ => &[],
+  }
+}
+
+/// «Выйти на сайте» сервиса: стереть данные профиля окон входа (`login-webview`), чтобы следующее окно
+/// входа открылось на чистой странице. Стирается весь профиль, не только сайт сервиса: в нём лежат
+/// лишь входы сервисов, главное окно приложения в другой папке и не затрагивается.
+pub async fn wipe_site_login(app: &AppHandle, key: &str) -> Result<()> {
+  free_label(app, WIPE_LABEL).await;
+  let w = WebviewWindowBuilder::new(app, WIPE_LABEL, WebviewUrl::External(Url::parse("about:blank")?))
+    .data_directory(profile_dir(app)?)
+    .title("Sonar")
+    .visible(false)
+    .focused(false)
+    .skip_taskbar(true)
+    .build()?;
+  let done = wipe_profile(&w, key).await;
+  let _ = w.destroy();
+  done
+}
+
+async fn wipe_profile(w: &WebviewWindow, key: &str) -> Result<()> {
+  w.clear_all_browsing_data()?;
+  let urls = login_site_urls(key).iter().filter_map(|u| Url::parse(u).ok()).collect::<Vec<_>>();
+  let deadline = tokio::time::Instant::now() + WIPE_WAIT;
+  loop {
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let left = urls.iter().any(|u| w.cookies_for_url(u.clone()).map(|c| !c.is_empty()).unwrap_or(false));
+    if !left {
+      break;
+    }
+    if tokio::time::Instant::now() > deadline {
+      bail!("cookie сайта {key} не стёрлись за {} с", WIPE_WAIT.as_secs());
+    }
+  }
+  // очистка данных страниц (localStorage и т. п.) подтверждения не даёт — даём ей закончиться
+  tokio::time::sleep(Duration::from_millis(500)).await;
+  Ok(())
+}
+
 /// Решение по переходу в окне входа: `Some(итог)` — вход закончен (значение или отмена), `None` — идём дальше.
 type NavOutcome = Box<dyn Fn(&Url) -> Option<Option<String>> + Send + 'static>;
 
@@ -247,9 +303,8 @@ async fn window<'a>(
   let url = Url::parse(url)?;
   // Своя папка данных WebView2: у главного окна свои флаги браузера, а два окна с разными флагами
   // на одной папке WebView2 не создаёт (HRESULT 0x8007139F). Вход сохраняется в этой папке.
-  let dir = app.path().app_local_data_dir()?.join("login-webview");
   let mut b = WebviewWindowBuilder::new(app, label, WebviewUrl::External(url))
-    .data_directory(dir)
+    .data_directory(profile_dir(app)?)
     .title(title)
     .inner_size(LOGIN_W, LOGIN_H)
     .min_inner_size(400.0, 560.0)
@@ -555,6 +610,17 @@ mod tests {
   }
 
   use super::*;
+
+  #[test]
+  fn every_login_service_has_site_urls() {
+    for key in ["soundcloud", "yandex", "spotify", "youtube"] {
+      let urls = login_site_urls(key);
+      assert!(!urls.is_empty(), "{key}");
+      assert!(urls.iter().all(|u| Url::parse(u).is_ok() && u.starts_with("https://")), "{key}");
+    }
+    assert!(login_site_urls("local").is_empty());
+    assert!(login_site_urls("sc").is_empty(), "ждём ключ из реестра, а не короткий id");
+  }
 
   #[test]
   fn yt_cookie_needs_sapisid() {

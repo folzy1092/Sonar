@@ -11,7 +11,7 @@
 //! запасной. `sp_dc` не попадает ни в ошибки, ни в лог.
 
 use super::spotify_gql::{self as gql, Op};
-use super::{http_error, Account, Album, Artist, ArtistRef, ServicePlaylist, Track, UA};
+use super::{http_error, net_error, Account, Album, Artist, ArtistRef, ServicePlaylist, Track, UA};
 use anyhow::{anyhow, bail, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -234,7 +234,7 @@ async fn fetch_token(http: &reqwest::Client, creds: &Creds, secret: &TotpSecret)
     .header("Accept", "application/json")
     .send()
     .await
-    .map_err(|_| anyhow!("Spotify: open.spotify.com недоступен"))?;
+    .map_err(|e| net_error("Spotify", &e))?;
   let status = r.status().as_u16();
   let body = r.text().await.unwrap_or_default();
   parse_token(status, &body)
@@ -288,7 +288,7 @@ impl Spotify<'_> {
       .json(&body)
       .send()
       .await
-      .map_err(|_| anyhow!("Spotify: api-partner.spotify.com недоступен"))?;
+      .map_err(|e| net_error("Spotify", &e))?;
     Ok(r)
   }
 
