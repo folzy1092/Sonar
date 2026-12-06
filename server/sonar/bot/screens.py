@@ -107,29 +107,6 @@ def link_done(text: str, ok: bool = True) -> Screen:
     return Screen(html=(f"<b>Готово</b> {e('success')}\n" if ok else f"{e('cancel')} ") + quote(text))
 
 
-def dotify_ask() -> Screen:
-    return Screen(html=f"{e('like')} <b>Перенос из Dotify</b>\n"
-                       + quote("Пришли файл <b>.dotifyplaylist</b> с Любимыми — в Dotify: Любимые → ⋯ → Экспорт. "
-                               "Лайки добавятся в твой аккаунт Sonar без дублей."),
-                  kb=[[Btn("Отмена", "cancel", "dot:no")]])
-
-
-def dotify_preview(title: str, new: int, have: int, removed: int, unknown: int) -> Screen:
-    lines = [f"Добавлю в Любимые: <b>{new}</b>", f"Уже в Любимых: <b>{have}</b>"]
-    if removed:
-        lines.append(f"Ты убрал их из Любимых сам — не верну: <b>{removed}</b>")
-    if unknown:
-        lines.append(f"Не SoundCloud и не Яндекс — пропущу: <b>{unknown}</b>")
-    kb = ([[Btn(f"Добавить {new}", "confirm", "dot:ok")]] if new else []) + [[Btn("Отмена", "cancel", "dot:no")]]
-    return Screen(html=f"{e('like')} <b>{escape(title)}</b> из Dotify\n" + quote("\n".join(lines)), kb=kb)
-
-
-def dotify_done(new: int, have: int) -> Screen:
-    return Screen(html=f"<b>Готово!</b> {e('success')}\n"
-                       + quote(f"В Любимые добавлено: <b>{new}</b>, уже были: <b>{have}</b>. "
-                               "На устройствах они появятся после синхронизации с сервером."))
-
-
 def register_ask() -> Screen:
     return Screen(banner="register",
                   html=f"<b>Регистрация</b> {e('register')}\n" + quote("Придумай <b>логин</b>:\n3–24 символа: a-z, 0-9, _ и точка"),

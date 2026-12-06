@@ -19,7 +19,7 @@ from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import CallbackQuery, ChatJoinRequest, LinkPreviewOptions, Message
 
-from .. import builds, dotify, payments, sessions, staff
+from .. import builds, payments, sessions, staff
 from ..admin import users as admin_users
 from ..admin.auth import FACTORY_LOGIN, AdminAuth, AuthError
 from ..accounts import AccountError, Accounts, User, looks_like_token
@@ -49,11 +49,6 @@ class Reg(StatesGroup):
     login = State()
     password = State()
     again = State()
-
-
-class Dotify(StatesGroup):
-    """Скрытая /dotify: ждём файл .dotifyplaylist, потом — подтверждение."""
-    file = State()
 
 
 class Report(StatesGroup):
@@ -509,52 +504,6 @@ async def admin_button(q: CallbackQuery, ctx: Ctx) -> None:
 
 
 
-# ---- перенос Любимых из Dotify (скрытая команда, в меню её нет) ----
-
-@router.message(Command("dotify"))
-async def cmd_dotify(msg: Message, state: FSMContext, ctx: Ctx):
-    if ctx.accounts.by_tg(msg.from_user.id) is None:
-        return await ctx.shower.send(msg.chat.id, S.guest(ctx.settings))
-    await state.set_state(Dotify.file)
-    await ctx.shower.send(msg.chat.id, S.dotify_ask())
-
-
-async def _dotify_parse(ctx: Ctx, file_id: str) -> dotify.Parsed:
-    return dotify.parse((await ctx.bot.download(file_id)).read())
-
-
-@router.message(Dotify.file, F.document)
-async def dotify_file(msg: Message, state: FSMContext, ctx: Ctx):
-    user = ctx.accounts.by_tg(msg.from_user.id)
-    if user is None:
-        await state.clear()
-        return await ctx.shower.send(msg.chat.id, S.guest(ctx.settings))
-    if (msg.document.file_size or 0) > dotify.FILE_MAX:
-        return await say(ctx, msg.chat.id, f"{e('cancel')} Файл больше 5 МБ — это не плейлист Dotify")
-    try:
-        parsed = await _dotify_parse(ctx, msg.document.file_id)
-    except dotify.DotifyError as err:
-        return await say(ctx, msg.chat.id, f"{e('cancel')} {err}")
-    c = dotify.preview(ctx.accounts.con, user.id, parsed)
-    # Сам файл не храним: на «Добавить» скачаем ещё раз по file_id.
-    await state.update_data(dotify_file=msg.document.file_id)
-    await ctx.shower.send(msg.chat.id, S.dotify_preview(parsed.title, c.new, c.have, c.removed, c.unknown))
-
-
-async def dotify_button(q: CallbackQuery, state: FSMContext, ctx: Ctx, user: User) -> None:
-    data = await state.get_data()
-    file_id = data.get("dotify_file")
-    await state.clear()
-    if q.data != "dot:ok" or not file_id:
-        return await ctx.shower.edit(q.message, await home(ctx, q.from_user.id))
-    try:
-        parsed = await _dotify_parse(ctx, file_id)
-    except dotify.DotifyError as err:
-        return await say(ctx, q.message.chat.id, f"{e('cancel')} {err}")
-    c = dotify.apply(ctx.accounts.con, user.id, parsed)
-    await ctx.shower.edit(q.message, S.dotify_done(c.new, c.have))
-
-
 STATUS_GROUP_GAP_S = 45
 _status_group_last: dict[int, float] = {}   # chat_id → time.monotonic() последнего ответа /status в группе
 
@@ -618,8 +567,6 @@ async def on_button(q: CallbackQuery, state: FSMContext, ctx: Ctx):
         return await q.answer("Android-версия Sonar в разработке", show_alert=True)
     await q.answer()
 
-    if head == "dot":
-        return await dotify_button(q, state, ctx, user)
     if head == "login":
         await state.set_state(Login.login)
         return await edit(S.login_ask())

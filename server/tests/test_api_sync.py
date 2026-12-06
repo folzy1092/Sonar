@@ -260,11 +260,3 @@ def test_player_state(client, devices):
     assert client.get("/api/player/state", headers=h(phone)).json() == state
 
 
-def test_dotify_likes_arrive_by_pull(con, client, devices):
-    from sonar import dotify
-    _, phone = devices
-    uid = con.execute("SELECT id FROM users").fetchone()[0]
-    raw = b'{"tracks": [{"id": "7", "title": "t", "artist": "a", "source": "soundcloud", "added_at": 1}]}'
-    dotify.apply(con, uid, dotify.parse(raw))
-    got = client.get("/api/sync/pull", headers=h(phone)).json()["changes"]
-    assert got[0]["key"] == "sc:7" and got[0]["value"]["track"]["title"] == "t" and got[0]["value"]["added_at"] == 1
