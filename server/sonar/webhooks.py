@@ -36,6 +36,7 @@ from urllib.parse import urlsplit
 
 import aiohttp
 from aiohttp.abc import AbstractResolver, ResolveResult
+from cryptography.fernet import InvalidToken
 
 from . import shares
 from .db import now_ms
@@ -57,6 +58,8 @@ TEST_GAP_S = 10
 TEST_PER_MIN = 6
 ERROR_MAX = 200
 SECRET_PREFIX = "whsec_"
+UNREADABLE_MASK = "https://hidden/..."   # адрес не расшифровался (сменился ключ Fernet): наружу — заглушка
+UNREADABLE_ERROR = "Адрес не прочитать — добавь вебхук заново"
 
 _NAT64 = ipaddress.ip_network("64:ff9b::/96")
 _CGNAT = ipaddress.ip_network("100.64.0.0/10")
@@ -305,12 +308,13 @@ def mask_url(url: str) -> str:
     return f"https://{p.netloc}/..." + (f"/{tail}" if tail else "")
 
 
-def public(r: sqlite3.Row, url: str) -> dict:
-    """Вебхук для клиента — без секрета и с замаскированным адресом (`url` — открытый, из `Webhooks._url`)."""
-    return {"id": r["id"], "url": mask_url(url), "events": r["events"].split(",") if r["events"] else [],
+def public(r: sqlite3.Row, url: str | None) -> dict:
+    """Вебхук для клиента — без секрета и с замаскированным адресом (`url` — открытый, из `Webhooks._url`; None — адрес
+    не расшифровать: заглушка и `discord: False`, список не падает)."""
+    return {"id": r["id"], "url": mask_url(url) if url else UNREADABLE_MASK, "events": r["events"].split(",") if r["events"] else [],
             "enabled": bool(r["enabled"]), "fails": r["fails"], "last_status": r["last_status"],
             "last_error": r["last_error"], "last_at": r["last_at"], "created_at": r["created_at"],
-            "discord": is_discord(url)}
+            "discord": bool(url) and is_discord(url)}
 
 
 class LimitReached(Exception):
@@ -325,7 +329,7 @@ class Webhooks:
     """Хранение и доставка. `send` и `sleep` подменяются в тестах."""
 
     def __init__(self, con: sqlite3.Connection, fernet, *, lookup: Lookup = system_lookup,
-                 sleep: Callable[[float], Awaitable[None]] = asyncio.sleep):
+                 sleep: Callable[[float], Awaitable[None]] = asyncio.sleep, encrypt_old: bool = True):
         self.con = con
         self.fernet = fernet
         self.lookup = lookup
@@ -335,7 +339,8 @@ class Webhooks:
         self.started_seq: dict[str, int] = {}       # номер последнего track.started на вебхук
         self.tests: dict[str, list[float]] = {}     # время «Проверить» по пользователю
         self.hook_tests: dict[str, float] = {}      # последнее «Проверить» по вебхуку
-        self.encrypt_old_urls()
+        if encrypt_old:   # ключ временный (не из настроек) — открытые адреса не трогаем: после рестарта их не прочесть
+            self.encrypt_old_urls()
 
     def encrypt_old_urls(self) -> int:
         """Миграция: адреса, записанные открытыми (колонка `url`), — в `url_enc`, открытую колонку очищаем. Идемпотентно:
@@ -348,9 +353,15 @@ class Webhooks:
         self.con.execute("UPDATE webhooks SET url = '' WHERE url != '' AND url_enc IS NOT NULL")
         return len(rows)
 
-    def _url(self, r: sqlite3.Row) -> str:
-        """Полный адрес — только для отправки и разбора; наружу он не идёт."""
-        return self.fernet.decrypt(r["url_enc"].encode()).decode()
+    def _url(self, r: sqlite3.Row) -> str | None:
+        """Полный адрес — только для отправки и разбора; наружу он не идёт. Ещё не зашифрованный (открытая колонка) — как
+        есть; не расшифровался (другой ключ Fernet) или пуст — None."""
+        if r["url_enc"] is None:
+            return r["url"] or None
+        try:
+            return self.fernet.decrypt(r["url_enc"].encode()).decode()
+        except InvalidToken:
+            return None
 
     # -- список --
 
@@ -380,8 +391,11 @@ class Webhooks:
     def delete(self, user_id: str, hook_id: str) -> bool:
         return self.con.execute("DELETE FROM webhooks WHERE id = ? AND user_id = ?", (hook_id, user_id)).rowcount == 1
 
-    def _secret(self, r: sqlite3.Row) -> str:
-        return self.fernet.decrypt(r["secret_enc"].encode()).decode()
+    def _secret(self, r: sqlite3.Row) -> str | None:
+        try:
+            return self.fernet.decrypt(r["secret_enc"].encode()).decode()
+        except InvalidToken:
+            return None
 
     def _username(self, user_id: str) -> str:
         r = self.con.execute("SELECT username FROM users WHERE id = ?", (user_id,)).fetchone()
@@ -398,10 +412,14 @@ class Webhooks:
                              " last_status = ?, last_error = ?, last_at = ? WHERE id = ?",
                              (FAILS_OFF, res.status, res.error, now, hook_id))
 
-    async def _send(self, r: sqlite3.Row, event: str, track: dict | None) -> Result:
-        url = self._url(r)
+    async def _send(self, r: sqlite3.Row, event: str, track: dict | None) -> Result | None:
+        """None — адрес или секрет не расшифровать: пропускаем с записью в журнал."""
+        url, secret = self._url(r), self._secret(r)
+        if not url or secret is None:
+            log.warning("вебхуки: %s не расшифровать (другой ключ Fernet?), %s пропущен", r["id"], event)
+            return None
         raw = body(event, self._username(r["user_id"]), track, discord=is_discord(url))
-        return await send(url, raw, headers(event, self._secret(r), raw), lookup=self.lookup)
+        return await send(url, raw, headers(event, secret, raw), lookup=self.lookup)
 
     # -- доставка --
 
@@ -418,7 +436,10 @@ class Webhooks:
             r = self.con.execute("SELECT * FROM webhooks WHERE id = ? AND enabled = 1", (hook_id,)).fetchone()
             if r is None:
                 return res
-            res = await self._send(r, event, track)
+            sent = await self._send(r, event, track)
+            if sent is None:
+                return res   # не читается — повторы и счётчик неудач не нужны
+            res = sent
             if res.ok:
                 self._record(hook_id, res, delivery_done=True)
                 return res
@@ -445,7 +466,7 @@ class Webhooks:
             return None
         if not self._test_allowed(user_id, hook_id):
             raise TooSoon()
-        res = await self._send(r, TEST, None)
+        res = await self._send(r, TEST, None) or Result(0, UNREADABLE_ERROR)
         now = now_ms()
         if res.ok:
             self.con.execute("UPDATE webhooks SET enabled = 1, fails = 0, last_status = ?, last_error = NULL, last_at = ?"

@@ -76,6 +76,9 @@ export function lastResult(w: Pick<Webhook, 'last_status' | 'last_error' | 'last
 
 /** Адрес для строки списка: схема и путь без хвоста (в адресе Discord и Home Assistant — секрет получателя). */
 export function shortUrl(url: string): string {
+  // Сервер уже прислал маску `https://хост/.../хвост` (или заглушку) — показываем как есть, без схемы и без «…»
+  const masked = /^https:\/\/([^/]+\/\.\.\.(?:\/.*)?)$/.exec(url)
+  if (masked) return masked[1]
   try {
     const u = new URL(url)
     const path = u.pathname.length > 1 ? `/${u.pathname.split('/').filter(Boolean)[0] ?? ''}/…` : ''
