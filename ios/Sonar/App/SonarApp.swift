@@ -98,6 +98,8 @@ struct SonarApp: App {
                 // «выйди на рабочий стол» — в своём окне поверх всего (Update/HomeHintWindow.swift)
                 .onChange(of: updater.stage, initial: true) { _, stage in
                     HomeHintWindow.shared.update(for: stage)
+                    // играющий звук держит Sonar: iOS не может закрыть его за 5 с и убивает установку (SIGKILL 0x8BADF00D)
+                    if stage == .startingServer, engine.isPlaying { engine.pause() }
                 }
                 .onOpenURL { url in
                     // sonar://play/<liked|wave|quick> (виджет), sonar://auth/<code>, album и track (новинки)

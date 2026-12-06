@@ -41,6 +41,7 @@ export default {
   'Отключить': 'Trennen',
   'Войди в открывшемся окне…': 'Melde dich im geöffneten Fenster an…',
   'Другой аккаунт': 'Anderes Konto',
+  'Не удалось стереть вход на сайте: {reason}': 'Die Anmeldung auf der Seite konnte nicht gelöscht werden: {reason}',
   'Войти заново': 'Erneut anmelden',
   'Войти через SoundCloud': 'Mit SoundCloud anmelden',
   'Вручную': 'Manuell',

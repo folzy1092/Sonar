@@ -55,7 +55,7 @@
   api
     .albumPage(ref)
     .then(show)
-    .catch((e) => (error = errorText(e)))
+    .catch((e) => (error = errorText(e, 'list')))
   void library.load()
 
   /** Строки, которых не было до «Обновить», — встают каскадом; остальные стоят на месте. */

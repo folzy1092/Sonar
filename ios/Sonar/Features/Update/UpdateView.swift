@@ -36,7 +36,7 @@ enum SelfUpdateText {
                 let title = updater.diagnostics?.promptSeen == true ? "Установка не началась" : "Окно установки не появилось"
                 return (title, updater.diagnostics?.cause ?? "Нажми «Показать окно установки» или поделись IPA и поставь её через ESign.")
             }
-            return ("Подтверди установку в окне iOS", "Нажми «Открыть», потом «Установить». Не сворачивай Sonar, пока не нажмёшь «Установить».")
+            return ("Подтверди установку в окне iOS", "Нажми «Открыть», потом «Установить». Не сворачивай Sonar, пока не нажмёшь «Установить». Музыку не включай: пока она играет, iOS не может закрыть Sonar и поставить обновление.")
         case let .sending(sent, total):
             let fraction = total > 0 ? Double(sent) / Double(total) : 0
             return ("Установка: передача в iOS · \(percent(fraction))", "Не закрывай Sonar до конца передачи.")

@@ -155,7 +155,7 @@
         items = page.tracks
       }
     } catch (e) {
-      error = errorText(e)
+      error = errorText(e, 'list')
     } finally {
       loading = false
     }

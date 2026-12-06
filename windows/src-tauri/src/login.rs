@@ -236,10 +236,10 @@ fn profile_dir(app: &AppHandle) -> Result<std::path::PathBuf> {
 }
 
 const WIPE_LABEL: &str = "login-wipe";
-/// Сколько ждать, пока WebView2 сотрёт cookie (очистка идёт в фоне, подтверждения она не даёт).
+/// Сколько ждать, пока WebView2 сотрёт cookie (удаление идёт в фоне — проверяем повторным чтением).
 const WIPE_WAIT: Duration = Duration::from_secs(5);
 
-/// Адреса сайта сервиса, по cookie которых видно, что вход стёрт (`key` — как в реестре сервисов).
+/// Адреса сайтов сервиса, cookie которых стираются при отключении (`key` — как в реестре сервисов).
 fn login_site_urls(key: &str) -> &'static [&'static str] {
   match key {
     "soundcloud" => &["https://soundcloud.com/", "https://api-auth.soundcloud.com/"],
@@ -250,10 +250,21 @@ fn login_site_urls(key: &str) -> &'static [&'static str] {
   }
 }
 
-/// «Выйти на сайте» сервиса: стереть данные профиля окон входа (`login-webview`), чтобы следующее окно
-/// входа открылось на чистой странице. Стирается весь профиль, не только сайт сервиса: в нём лежат
-/// лишь входы сервисов, главное окно приложения в другой папке и не затрагивается.
+/// Какие адреса стирать при отключении сервиса `key`: только сайты этого сервиса. Пусто — у сервиса
+/// нет входа на сайте (например, `local`): не стираем ничего. Профиль окон входа общий, поэтому чужие
+/// сайты (прежде всего SoundCloud, на входе которого держится тихое обновление токена) сюда не попадают.
+fn wipe_targets(key: &str) -> Vec<Url> {
+  login_site_urls(key).iter().filter_map(|u| Url::parse(u).ok()).collect()
+}
+
+/// «Выйти на сайте» сервиса: стереть cookie сайтов этого сервиса в профиле окон входа (`login-webview`),
+/// чтобы следующее окно входа открылось на чистой странице. Остальные сайты профиля не трогаем.
+/// Не стёрлось (или cookie не прочитались) — ошибка: вызывающий не должен считать вход стёртым.
 pub async fn wipe_site_login(app: &AppHandle, key: &str) -> Result<()> {
+  let urls = wipe_targets(key);
+  if urls.is_empty() {
+    return Ok(());
+  }
   free_label(app, WIPE_LABEL).await;
   let w = WebviewWindowBuilder::new(app, WIPE_LABEL, WebviewUrl::External(Url::parse("about:blank")?))
     .data_directory(profile_dir(app)?)
@@ -262,28 +273,31 @@ pub async fn wipe_site_login(app: &AppHandle, key: &str) -> Result<()> {
     .focused(false)
     .skip_taskbar(true)
     .build()?;
-  let done = wipe_profile(&w, key).await;
+  let done = wipe_cookies(&w, &urls, key).await;
   let _ = w.destroy();
   done
 }
 
-async fn wipe_profile(w: &WebviewWindow, key: &str) -> Result<()> {
-  w.clear_all_browsing_data()?;
-  let urls = login_site_urls(key).iter().filter_map(|u| Url::parse(u).ok()).collect::<Vec<_>>();
+/// Читает cookie адресов, удаляет каждую по имени, домену и пути и перечитывает, пока не станет пусто.
+async fn wipe_cookies(w: &WebviewWindow, urls: &[Url], key: &str) -> Result<()> {
   let deadline = tokio::time::Instant::now() + WIPE_WAIT;
   loop {
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    let left = urls.iter().any(|u| w.cookies_for_url(u.clone()).map(|c| !c.is_empty()).unwrap_or(false));
-    if !left {
-      break;
+    let mut left = Vec::new();
+    for u in urls {
+      let found = w.cookies_for_url(u.clone()).map_err(|e| anyhow!("не удалось прочитать cookie сайта {key}: {e}"))?;
+      left.extend(found);
+    }
+    if left.is_empty() {
+      return Ok(());
     }
     if tokio::time::Instant::now() > deadline {
       bail!("cookie сайта {key} не стёрлись за {} с", WIPE_WAIT.as_secs());
     }
+    for c in left {
+      w.delete_cookie(c).map_err(|e| anyhow!("не удалось стереть cookie сайта {key}: {e}"))?;
+    }
+    tokio::time::sleep(Duration::from_millis(200)).await;
   }
-  // очистка данных страниц (localStorage и т. п.) подтверждения не даёт — даём ей закончиться
-  tokio::time::sleep(Duration::from_millis(500)).await;
-  Ok(())
 }
 
 /// Решение по переходу в окне входа: `Some(итог)` — вход закончен (значение или отмена), `None` — идём дальше.
@@ -620,6 +634,20 @@ mod tests {
     }
     assert!(login_site_urls("local").is_empty());
     assert!(login_site_urls("sc").is_empty(), "ждём ключ из реестра, а не короткий id");
+  }
+
+  #[test]
+  fn wipe_touches_only_the_service_sites() {
+    let hosts = |key: &str| wipe_targets(key).iter().filter_map(|u| u.host_str().map(str::to_owned)).collect::<Vec<_>>();
+    assert!(wipe_targets("local").is_empty());
+    assert!(wipe_targets("unknown").is_empty());
+    for key in ["spotify", "yandex", "youtube"] {
+      assert!(!wipe_targets(key).is_empty(), "{key}");
+      assert!(hosts(key).iter().all(|h| !h.contains("soundcloud")), "{key} не должен стирать SoundCloud");
+    }
+    assert!(hosts("spotify").iter().all(|h| h.ends_with("spotify.com")));
+    assert!(hosts("soundcloud").iter().all(|h| h.ends_with("soundcloud.com")));
+    assert_eq!(wipe_targets("soundcloud").len(), 2);
   }
 
   #[test]

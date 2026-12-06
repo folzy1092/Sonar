@@ -362,9 +362,12 @@ struct ServicesView: View {
 
     /// «Другой аккаунт»: отключить, стереть и сразу открыть вход.
     private func switchAccount(_ service: Service) {
+        guard busy == nil else { return }
         error = nil
+        busy = service
         Task {
             await disconnect(service)
+            busy = nil
             switch service {
             case .soundcloud: showSoundCloudLogin = true
             case .youtube: showYouTubeLogin = true

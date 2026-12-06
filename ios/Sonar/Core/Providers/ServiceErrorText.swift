@@ -5,7 +5,8 @@ import FoundationNetworking
 
 /// Ошибка запроса к сервису → короткая причина человеческим языком, с кодом, если он есть (решение владельца
 /// 2026-12-06: приложение всегда говорит, почему трек или плейлист не загрузился). Одна функция на плеер, плейлисты
-/// и альбомы; на ПК те же формулировки (`windows/src/i18n`).
+/// и альбомы; на ПК те же формулировки — `windows/src/lib/service-error.ts`, менять в обоих местах (таблицы случаев в
+/// `ServiceErrorTextTests` и `service-error.test.ts` одинаковые).
 ///
 /// Откуда берём причину, по порядку:
 /// 1. `URLError` (и тот, что лежит внутри чужой ошибки, например `AVError` у плеера): нет сети, таймаут.
@@ -13,54 +14,65 @@ import FoundationNetworking
 ///    CoreMedia у `AVPlayerItem` (-12938 — 404, -12660 — 403).
 /// 3. У ошибок с готовым текстом без кода (`ServiceError`, `Unplayable`, `APIError`) — этот текст как есть.
 /// 4. Остальное — «Ошибка: описание, код».
+///
+/// У причин из пунктов 1–2 впереди название сервиса («SoundCloud: …»), если оно известно.
 enum ServiceErrorText {
-    /// Строка словаря (ключ — русский текст) и подстановки `{code}` / `{reason}`.
+    /// Что не загрузилось: трек или список (плейлист, альбом). «Удалено по жалобе правообладателя» — только про трек.
+    enum Subject: Sendable {
+        case track, list
+    }
+
+    /// Строка словаря (ключ — русский текст), подстановки `{code}` / `{reason}` и сервис, чьё имя идёт впереди.
     struct Line: Equatable, Sendable {
         let key: String
         let params: [String: String]
+        let service: Service?
 
-        init(_ key: String, _ params: [String: String] = [:]) {
+        init(_ key: String, _ params: [String: String] = [:], service: Service? = nil) {
             self.key = key
             self.params = params
+            self.service = service
         }
     }
 
     static let offline = "Нет сети"
     static let timedOut = "Сервис не ответил вовремя"
-    static let notFound = "Не найдено (HTTP 404): трек или плейлист удалён или закрыт"
-    static let removedSoundCloud = "Не найдено (HTTP 404): трек удалён, возможно, по жалобе правообладателя"
+    static let notFound = "Не найдено: удалено или закрыто"
+    static let removedSoundCloud = "удалено — возможно, по жалобе правообладателя (HTTP 404)"
+    static let tokenRejected = "токен не подошёл или устарел (HTTP 401)"
     static let noAccess = "Нет доступа (HTTP {code})"
     static let needSubscription = "Нужна подписка сервиса (HTTP 402)"
     static let rateLimited = "Сервис ограничил запросы (HTTP 429), попробуй позже"
     static let unavailable = "Сервис недоступен (HTTP {code})"
-    static let geoBlocked = "Недоступно в твоей стране (HTTP 451)"
+    static let geoBlocked = "недоступно в твоей стране (HTTP 451)"
     static let generic = "Ошибка: {reason}"
 
     /// Все строки с кодом и без — для проверки переводов.
-    static let allKeys = [offline, timedOut, notFound, removedSoundCloud, noAccess, needSubscription, rateLimited,
-                          unavailable, geoBlocked, generic]
+    static let allKeys = [offline, timedOut, notFound, removedSoundCloud, tokenRejected, noAccess, needSubscription,
+                          rateLimited, unavailable, geoBlocked, generic]
 
     /// Причина по-русски (журнал, тесты); для экрана — `text`, она ещё и переводит.
-    nonisolated static func describe(_ error: Error, service: Service? = nil) -> String {
-        let found = line(for: error, service: service)
-        return I18n.translate(found.key, lang: .ru, params: found.params)
+    nonisolated static func describe(_ error: Error, service: Service? = nil, subject: Subject = .track) -> String {
+        let found = line(for: error, service: service, subject: subject)
+        let body = I18n.translate(found.key, lang: .ru, params: found.params)
+        return withService(found.service?.info.name, body)
     }
 
     /// Причина на языке интерфейса — для тоста плеера и карточки «не открылось».
     @MainActor
-    static func text(_ error: Error, service: Service? = nil) -> String {
-        let found = line(for: error, service: service)
-        return t(found.key, found.params)
+    static func text(_ error: Error, service: Service? = nil, subject: Subject = .track) -> String {
+        let found = line(for: error, service: service, subject: subject)
+        return withService(found.service.map { t($0.info.name) }, t(found.key, found.params))
     }
 
-    /// `service` нужен только для SoundCloud: у него 404 чаще всего значит «удалён по жалобе правообладателя».
-    nonisolated static func line(for error: Error, service: Service? = nil) -> Line {
+    /// `service` — чьё имя ставим впереди; у SoundCloud и вида `.track` 404 значит «удалён по жалобе правообладателя».
+    nonisolated static func line(for error: Error, service: Service? = nil, subject: Subject = .track) -> Line {
         let layers = chain(error)
         for layer in layers {
-            if let url = layer as? URLError, let found = network(url) { return found }
+            if let url = layer as? URLError, let found = network(url, service: service) { return found }
         }
         let status = layers.compactMap { coreMediaStatus($0) }.first ?? statusIn(error.localizedDescription)
-        if let status { return http(status, service: service) }
+        if let status { return http(status, service: service, subject: subject) }
         if error is ServiceError || error is Unplayable || error is APIError {
             let message = error.localizedDescription
             if !message.isEmpty { return Line(message) }
@@ -78,26 +90,32 @@ enum ServiceErrorText {
 
     // MARK: - Внутри
 
-    nonisolated private static func http(_ status: Int, service: Service?) -> Line {
+    nonisolated private static func withService(_ name: String?, _ body: String) -> String {
+        name.map { "\($0): \(body)" } ?? body
+    }
+
+    nonisolated private static func http(_ status: Int, service: Service?, subject: Subject) -> Line {
         let code = String(status)
         switch status {
-        case 404: return Line(service == .soundcloud ? removedSoundCloud : notFound)
-        case 402: return Line(needSubscription)
-        case 401, 403: return Line(noAccess, ["code": code])
-        case 429: return Line(rateLimited)
-        case 451: return Line(geoBlocked)
-        case 500 ... 599: return Line(unavailable, ["code": code])
-        default: return Line(generic, ["reason": "HTTP \(code)"])
+        case 404:
+            return Line(subject == .track && service == .soundcloud ? removedSoundCloud : notFound, service: service)
+        case 402: return Line(needSubscription, service: service)
+        case 401: return Line(tokenRejected, service: service)
+        case 403: return Line(noAccess, ["code": code], service: service)
+        case 429: return Line(rateLimited, service: service)
+        case 451: return Line(geoBlocked, service: service)
+        case 500 ... 599: return Line(unavailable, ["code": code], service: service)
+        default: return Line(generic, ["reason": "HTTP \(code)"], service: service)
         }
     }
 
     /// nil — сеть ни при чём, эта ошибка не про неё (её причину возьмём из кода или описания).
-    nonisolated private static func network(_ error: URLError) -> Line? {
+    nonisolated private static func network(_ error: URLError, service: Service?) -> Line? {
         switch error.code {
         case .notConnectedToInternet, .networkConnectionLost, .dataNotAllowed, .internationalRoamingOff:
-            return Line(offline)
+            return Line(offline, service: service)
         case .timedOut:
-            return Line(timedOut)
+            return Line(timedOut, service: service)
         default:
             return nil
         }

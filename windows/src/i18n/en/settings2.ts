@@ -41,6 +41,7 @@ export default {
   'Отключить': 'Disconnect',
   'Войди в открывшемся окне…': 'Sign in in the window that opened…',
   'Другой аккаунт': 'Another account',
+  'Не удалось стереть вход на сайте: {reason}': 'Could not clear the site sign-in: {reason}',
   'Войти заново': 'Sign in again',
   'Войти через SoundCloud': 'Sign in with SoundCloud',
   'Вручную': 'Manually',

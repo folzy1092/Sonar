@@ -41,6 +41,7 @@ export default {
   'Отключить': 'Desconectar',
   'Войди в открывшемся окне…': 'Inicia sesión en la ventana que se ha abierto…',
   'Другой аккаунт': 'Otra cuenta',
+  'Не удалось стереть вход на сайте: {reason}': 'No se pudo borrar el inicio de sesión del sitio: {reason}',
   'Войти заново': 'Iniciar sesión de nuevo',
   'Войти через SoundCloud': 'Iniciar sesión con SoundCloud',
   'Вручную': 'Manualmente',

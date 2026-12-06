@@ -2,38 +2,54 @@ import XCTest
 @testable import Sonar
 
 final class ServiceErrorTextTests: XCTestCase {
-    private func ru(_ error: Error, _ service: Service? = nil) -> String {
-        ServiceErrorText.describe(error, service: service)
+    private func ru(_ error: Error, _ service: Service? = nil, _ subject: ServiceErrorText.Subject = .track) -> String {
+        ServiceErrorText.describe(error, service: service, subject: subject)
     }
 
-    func testHttpCodesFromServiceError() {
-        XCTAssertEqual(ru(ServiceError.http("Яндекс Музыка", 404), .yandex), "Не найдено (HTTP 404): трек или плейлист удалён или закрыт")
-        XCTAssertEqual(ru(ServiceError.http("Яндекс Музыка", 402)), "Нужна подписка сервиса (HTTP 402)")
+    /// Общая таблица с ПК: те же случаи и ожидания — в `windows/src/lib/service-error.test.ts` (`table`).
+    /// Менять в обоих местах.
+    func testTableSharedWithWindows() {
+        let removed = "SoundCloud: удалено — возможно, по жалобе правообладателя (HTTP 404)"
+        let table: [(name: String, error: Error, service: Service, subject: ServiceErrorText.Subject, expected: String)] = [
+            ("404 SoundCloud, трек", ServiceError.http("SoundCloud", 404), .soundcloud, .track, removed),
+            ("404 SoundCloud, список", ServiceError.http("SoundCloud", 404), .soundcloud, .list,
+             "SoundCloud: Не найдено: удалено или закрыто"),
+            ("404 Яндекс, трек", ServiceError.http("Яндекс Музыка", 404), .yandex, .track,
+             "Яндекс Музыка: Не найдено: удалено или закрыто"),
+            ("404 Яндекс, список", ServiceError.http("Яндекс Музыка", 404), .yandex, .list,
+             "Яндекс Музыка: Не найдено: удалено или закрыто"),
+            ("401", ServiceError.http("YouTube Music", 401), .youtube, .track,
+             "YouTube Music: токен не подошёл или устарел (HTTP 401)"),
+            ("403", ServiceError.http("Яндекс Музыка", 403), .yandex, .track, "Яндекс Музыка: Нет доступа (HTTP 403)"),
+            ("402", ServiceError.http("Яндекс Музыка", 402), .yandex, .track,
+             "Яндекс Музыка: Нужна подписка сервиса (HTTP 402)"),
+            ("429", ServiceError.http("SoundCloud", 429), .soundcloud, .track,
+             "SoundCloud: Сервис ограничил запросы (HTTP 429), попробуй позже"),
+            ("451", ServiceError.http("Яндекс Музыка", 451), .yandex, .track,
+             "Яндекс Музыка: недоступно в твоей стране (HTTP 451)"),
+            ("503", ServiceError.http("YouTube Music", 503), .youtube, .track, "YouTube Music: Сервис недоступен (HTTP 503)"),
+            ("500", ServiceError.http("SoundCloud", 500), .soundcloud, .list, "SoundCloud: Сервис недоступен (HTTP 500)"),
+            ("другой код", ServiceError.http("Яндекс Музыка", 418), .yandex, .track, "Яндекс Музыка: Ошибка: HTTP 418"),
+            ("нет сети", URLError(.notConnectedToInternet), .soundcloud, .track, "SoundCloud: Нет сети"),
+            ("таймаут", URLError(.timedOut), .youtube, .track, "YouTube Music: Сервис не ответил вовремя"),
+        ]
+        for row in table {
+            XCTAssertEqual(ru(row.error, row.service, row.subject), row.expected, row.name)
+        }
+    }
+
+    func testWithoutServiceNoPrefix() {
+        XCTAssertEqual(ru(ServiceError.http("Яндекс Музыка", 404)), "Не найдено: удалено или закрыто")
         XCTAssertEqual(ru(ServiceError.http("Яндекс Музыка", 403)), "Нет доступа (HTTP 403)")
-        XCTAssertEqual(ru(ServiceError.http("SoundCloud", 401)), "Нет доступа (HTTP 401)")
-        XCTAssertEqual(ru(ServiceError.http("SoundCloud", 429)), "Сервис ограничил запросы (HTTP 429), попробуй позже")
-        XCTAssertEqual(ru(ServiceError.http("YouTube Music", 503)), "Сервис недоступен (HTTP 503)")
-        XCTAssertEqual(ru(ServiceError.http("YouTube Music", 500)), "Сервис недоступен (HTTP 500)")
-        XCTAssertEqual(ru(ServiceError.http("Яндекс Музыка", 451)), "Недоступно в твоей стране (HTTP 451)")
-        XCTAssertEqual(ru(ServiceError.http("Яндекс Музыка", 418)), "Ошибка: HTTP 418")
-    }
-
-    func testSoundCloudNotFoundSaysRightsHolder() {
-        XCTAssertEqual(ru(ServiceError.http("SoundCloud", 404), .soundcloud),
-                       "Не найдено (HTTP 404): трек удалён, возможно, по жалобе правообладателя")
+        XCTAssertEqual(ru(URLError(.networkConnectionLost)), "Нет сети")
+        XCTAssertEqual(ru(URLError(.timedOut)), "Сервис не ответил вовремя")
     }
 
     func testCodeFromPlainText() {
-        XCTAssertEqual(ru(ServiceError(message: "SoundCloud: HTTP 404")), "Не найдено (HTTP 404): трек или плейлист удалён или закрыт")
+        XCTAssertEqual(ru(ServiceError(message: "SoundCloud: HTTP 404"), .soundcloud, .list), "SoundCloud: Не найдено: удалено или закрыто")
         XCTAssertEqual(ru(ServiceError(message: "сервер ответил ошибкой (HTTP 502)")), "Сервис недоступен (HTTP 502)")
         XCTAssertNil(ServiceErrorText.statusIn("HTTP 40"))
         XCTAssertNil(ServiceErrorText.statusIn("без кода"))
-    }
-
-    func testNetworkErrors() {
-        XCTAssertEqual(ru(URLError(.notConnectedToInternet)), "Нет сети")
-        XCTAssertEqual(ru(URLError(.networkConnectionLost)), "Нет сети")
-        XCTAssertEqual(ru(URLError(.timedOut)), "Сервис не ответил вовремя")
     }
 
     /// Плеер прячет сетевую причину внутри своей ошибки.
@@ -43,7 +59,9 @@ final class ServiceErrorTextTests: XCTestCase {
         let notFound = NSError(domain: "AVFoundationErrorDomain", code: -11800, userInfo: [
             NSUnderlyingErrorKey: NSError(domain: "CoreMediaErrorDomain", code: -12938),
         ])
-        XCTAssertEqual(ru(notFound), "Не найдено (HTTP 404): трек или плейлист удалён или закрыт")
+        XCTAssertEqual(ru(notFound, .yandex), "Яндекс Музыка: Не найдено: удалено или закрыто")
+        XCTAssertEqual(ru(notFound, .soundcloud),
+                       "SoundCloud: удалено — возможно, по жалобе правообладателя (HTTP 404)")
         let forbidden = NSError(domain: "CoreMediaErrorDomain", code: -12660)
         XCTAssertEqual(ru(forbidden), "Нет доступа (HTTP 403)")
     }

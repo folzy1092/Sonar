@@ -144,7 +144,7 @@
     .catch(async (e) => {
       // в офлайне — прежнее поведение: сеть закрыта нарочно, «не отвечает» было бы враньём
       const p = offline.on ? null : await api.artistPageSaved(ref).catch(() => null)
-      if (!p) return void (error = errorText(e))
+      if (!p) return void (error = errorText(e, 'list'))
       saved = true
       show(p)
     })

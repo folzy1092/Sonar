@@ -24,7 +24,7 @@
   import { ICONS } from '../../lib/service-icons'
   import { pop, reducedMotion, xfade, slide } from '../../lib/motion'
   import { toast } from '../../lib/toast.svelte'
-  import type { ServiceInfo } from '../../lib/services'
+  import { statusOf, type ServiceInfo } from '../../lib/services'
 
   let {
     info,
@@ -112,24 +112,45 @@
     }
   }
 
-  async function disconnect() {
-    // Rust заодно стирает вход на сайте сервиса в окне входа, поэтому ждём его
-    await api.disconnectService(info.key).catch(() => {})
-    onchange(DISCONNECTED)
+  /** Идёт «Отключить» или «Другой аккаунт»: ключи и вход на сайте ещё стираются, вторую операцию не начинаем. */
+  let busy = $state(false)
+
+  /** Отключить и стереть вход на сайте сервиса. `true` — всё стёрто; ошибка — тост с причиной. */
+  async function wipe(): Promise<boolean> {
+    try {
+      await api.disconnectService(info.key)
+      onchange(DISCONNECTED)
+      return true
+    } catch (e) {
+      // ключи могли уже стереться, а вход на сайте — нет: показываем то, что есть на самом деле
+      const real = await api.servicesStatus().then((s) => statusOf(s, info)).catch(() => null)
+      if (real) onchange(real)
+      toast.show(t('Не удалось стереть вход на сайте: {reason}', { reason: errorText(e) }))
+      return false
+    }
   }
 
-  /** Идёт «Другой аккаунт»: отключение и стирание входа ещё не закончились. */
-  let switching = $state(false)
+  async function disconnect() {
+    if (busy) return
+    busy = true
+    try {
+      await wipe()
+    } finally {
+      busy = false
+    }
+  }
 
   /** Другой аккаунт: отключить, стереть вход на сайте и сразу открыть окно входа на чистой странице. */
   async function otherAccount() {
-    switching = true
+    if (busy) return
+    busy = true
+    let cleared = false
     try {
-      await disconnect()
+      cleared = await wipe()
     } finally {
-      switching = false
+      busy = false
     }
-    await login()
+    if (cleared) await login()
   }
 </script>
 
@@ -145,9 +166,9 @@
     </div>
     {#if isConnected}
       {#if canLogin}
-        <button class="ghost" disabled={switching || lock.waiting !== null} onclick={otherAccount}>{t('Другой аккаунт')}</button>
+        <button class="ghost" disabled={busy || lock.waiting !== null} onclick={otherAccount}>{t('Другой аккаунт')}</button>
       {/if}
-      <button class="ghost" disabled={switching} onclick={disconnect}>{t('Отключить')}</button>
+      <button class="ghost" disabled={busy} onclick={disconnect}>{t('Отключить')}</button>
     {/if}
   </header>
 

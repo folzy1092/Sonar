@@ -71,7 +71,7 @@
       const next = await api.smartPlaylist(id)
       if (seq === loadSeq) data = next
     } catch (e) {
-      if (seq === loadSeq) error = errorText(e)
+      if (seq === loadSeq) error = errorText(e, 'list')
     } finally {
       if (seq === loadSeq) loading = false
     }
