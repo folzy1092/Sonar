@@ -18,9 +18,7 @@ final class PlaylistImportTests: XCTestCase {
         private var searched: [ServiceID] = []
 
         var searches: [ServiceID] {
-            lock.lock()
-            defer { lock.unlock() }
-            return searched
+            lock.withLock { searched }
         }
 
         func resolve(_ raw: String) async throws -> LinkItem {
@@ -41,9 +39,7 @@ final class PlaylistImportTests: XCTestCase {
         func order() async -> [ServiceID] { searchOrder }
 
         func search(_ query: String, in service: ServiceID) async throws -> [Track] {
-            lock.lock()
-            searched.append(service)
-            lock.unlock()
+            lock.withLock { searched.append(service) }
             if failing.contains(service) { throw URLError(.notConnectedToInternet) }
             return results[service] ?? []
         }
