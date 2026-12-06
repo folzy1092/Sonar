@@ -1,5 +1,6 @@
 ---
-// «Бесплатно без подписки» (SITE.md §4): честно, что остаётся без Deep. Пределы — из plans.json.
+// «Бесплатно без подписки» (SITE.md §4): честно, что остаётся без Deep. Пределы — из plans.json; цифры скрыты,
+// пока оплата выключена (решение 2026-12-06): `pay.ts` открывает их после `/api/config` с payments.enabled.
 import { useT, type Lang } from '../../i18n'
 import { FREE_LIMITS } from '../../lib/plans'
 import Icon from '../Icon.astro'
@@ -11,12 +12,22 @@ interface Props {
 const { lang } = Astro.props
 const { t, tn } = useT(lang)
 
-const ITEMS = [
-  { icon: 'mc:music-2-line', title: t('Вся музыка'), text: t('Поиск и звук из всех подключённых сервисов, Sonar Mix, тексты песен, эквалайзер.') },
-  { icon: 'mc:heart-line', title: t('Лайки и плейлисты'), text: tn(FREE_LIMITS.playlists, 'Свои лайки и до {n} смешанного плейлиста.|Свои лайки и до {n} смешанных плейлистов.|Свои лайки и до {n} смешанных плейлистов.') },
-  { icon: 'mc:transfer-line', title: t('Перенос плейлистов'), text: tn(FREE_LIMITS.import_tracks, 'Из других сервисов: до {n} трека за раз.|Из других сервисов: до {n} треков за раз.|Из других сервисов: до {n} треков за раз.') },
-  { icon: 'mc:refresh-2-line', title: t('Синхронизация'), text: t('Лайки, плейлисты и история одинаковы на ПК и iPhone.') },
-  { icon: 'mc:download-2-line', title: t('Скачивание треков'), text: t('Бесплатно и без ограничений.') },
+const ITEMS: { icon: string; title: string; plain: string; limited?: string }[] = [
+  { icon: 'mc:music-2-line', title: t('Вся музыка'), plain: t('Поиск и звук из всех подключённых сервисов, Sonar Mix, тексты песен, эквалайзер.') },
+  {
+    icon: 'mc:heart-line',
+    title: t('Лайки и плейлисты'),
+    plain: t('Свои лайки и свои смешанные плейлисты.'),
+    limited: tn(FREE_LIMITS.playlists, 'Свои лайки и до {n} смешанного плейлиста.|Свои лайки и до {n} смешанных плейлистов.|Свои лайки и до {n} смешанных плейлистов.'),
+  },
+  {
+    icon: 'mc:transfer-line',
+    title: t('Перенос плейлистов'),
+    plain: t('Из других сервисов: плейлисты переносятся целиком.'),
+    limited: tn(FREE_LIMITS.import_tracks, 'Из других сервисов: до {n} трека за раз.|Из других сервисов: до {n} треков за раз.|Из других сервисов: до {n} треков за раз.'),
+  },
+  { icon: 'mc:refresh-2-line', title: t('Синхронизация'), plain: t('Лайки, плейлисты и история одинаковы на ПК и iPhone.') },
+  { icon: 'mc:download-2-line', title: t('Скачивание треков'), plain: t('Бесплатно и без ограничений.') },
 ]
 
 // Сетка из 6 долей без сирот: на широком экране по 3 в ряд, на среднем по 2; неполный последний ряд делит ширину
@@ -42,7 +53,8 @@ function span(i: number, perRow: number): number {
           </span>
           <span>
             <span class="free__name">{item.title}</span>
-            <span class="free__text muted">{item.text}</span>
+            <span class="free__text muted" data-free-plain>{item.plain}</span>
+            {item.limited && <span class="free__text muted" data-free-limit hidden>{item.limited}</span>}
           </span>
         </li>
       ))
@@ -69,4 +81,5 @@ function span(i: number, perRow: number): number {
   }
   .free__name { display: block; font-weight: 600; }
   .free__text { display: block; font-size: 14px; }
+  .free__text[hidden] { display: none; }
 </style>

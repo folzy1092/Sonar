@@ -31,10 +31,10 @@ describe('подписка', () => {
     expect(payUrl('ping', '1m')).toBe('https://try-sonar.ru/pay?plan=ping&period=1m')
   })
 
-  it('пределы бесплатного: перенос до 500, плейлистов до 5 — только когда включены', () => {
-    expect(importCap(650, FREE_SUBSCRIPTION, true)).toBe(FREE_LIMITS.import_tracks)
-    expect(importCap(650, DEV_SUBSCRIPTION, true)).toBe(650)
-    expect(importCap(650, FREE_SUBSCRIPTION, false)).toBe(650)
+  it('пределы бесплатного: перенос до 2000, плейлистов до 5 — только когда включены', () => {
+    expect(importCap(2500, FREE_SUBSCRIPTION, true)).toBe(2000)
+    expect(importCap(2500, DEV_SUBSCRIPTION, true)).toBe(2500)
+    expect(importCap(2500, FREE_SUBSCRIPTION, false)).toBe(2500)
     expect(canCreatePlaylist(5, FREE_SUBSCRIPTION, true)).toBe(false)
     expect(canCreatePlaylist(4, FREE_SUBSCRIPTION, true)).toBe(true)
     expect(canCreatePlaylist(50, DEV_SUBSCRIPTION, true)).toBe(true)

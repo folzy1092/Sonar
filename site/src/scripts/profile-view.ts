@@ -4,21 +4,32 @@
 // с номерами, исполнители ровными плитками с долей, витрина, плейлисты, Любимые, друзья. Пустой или скрытый раздел
 // не рисуется вовсе; «Скачать» и слоган — в подвале сайта, на чужом профиле их не повторяем.
 // Всё из сервера кладётся через textContent и https-картинки (`safeImage` в lib/profile.ts), разметку из данных не собираем.
+// Что показано — то и нажимается: трек ведёт на свою страницу сайта (`/t/#…`, там «Слушать» и «Открыть в Sonar»),
+// исполнитель, альбом — на страницу сервиса (без ref — поиск), плейлист раскрывается списком треков прямо в профиле,
+// Любимые подгружаются страницами, столбик ритма подписывает день. Без ссылки остаётся только трек, у которого нет
+// ни сервиса, ни id (локальный файл): вести его некуда.
+import { API_URL } from '../config'
 import { accentCss, pickAccent } from '../lib/cover-accent'
 import { href, useT, type Lang } from '../i18n'
+import { NICK_SHORT, nickFitScale } from '../lib/nick-fit'
 import {
   agoParts,
   artistShares,
+  artistTarget,
   formatDuration,
   hasContent,
   listenParts,
   livePosition,
   profileCovers,
+  readLikesPage,
+  readPlaylistTracks,
   rhythmSummary,
   SECTIONS,
+  showcaseTarget,
   trackHref,
   type LastPlayed,
   type LiveTrack,
+  type NickEffect,
   type ProfileStats,
   type PublicPlaylist,
   type ProfileLink,
@@ -27,6 +38,7 @@ import {
   type PublicTrack,
   type RankedTrack,
   type ShowcaseItem,
+  type Target,
   type TopArtist,
 } from '../lib/profile'
 
@@ -35,6 +47,10 @@ const STREAK_MIN = 2
 const EQ_BARS = 4
 const COLLAGE = 4
 const TICK_MS = 1000
+const FETCH_TIMEOUT_MS = 8_000
+const LIKES_PAGE = 50
+/** Сколько строк плейлиста рисуем сразу; остальное — «Показать ещё» без запроса (в плейлисте их до 1000). */
+const LIST_CHUNK = 50
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls: string, text?: string): HTMLElementTagNameMap[K] {
   const node = document.createElement(tag)
@@ -123,6 +139,124 @@ function withCount(title: string, n: number, lang: Lang): string {
   return `${title} (${new Intl.NumberFormat(lang).format(n)})`
 }
 
+/** Всё, что нужно разделам для запросов и ссылок: ник хозяина, язык и страница трека нужного языка. */
+interface Ctx {
+  readonly t: T
+  readonly lang: Lang
+  readonly username: string
+  readonly page: string
+}
+
+/** GET к публичному API без входа; сеть, таймаут, не JSON — `null` (раздел покажет «не получилось», страница не ломается). */
+async function getJson(path: string): Promise<{ status: number; body: unknown } | null> {
+  if (!API_URL) return null
+  try {
+    const res = await fetch(`${API_URL}${path}`, { signal: AbortSignal.timeout(FETCH_TIMEOUT_MS), headers: { Accept: 'application/json' } })
+    return { status: res.status, body: res.status === 200 ? await res.json() : null }
+  } catch {
+    return null
+  }
+}
+
+/** Ссылка по цели: свои страницы — в этой же вкладке, сервис — в новой. Без цели — просто блок. */
+function targetOrBox(cls: string, target: Target | null, t: T): HTMLElement {
+  if (!target) return el('div', cls)
+  const a = el('a', cls)
+  a.href = target.url
+  if (target.external) {
+    a.target = '_blank'
+    a.rel = 'noopener noreferrer'
+    a.title = t.t('Открыть в сервисе')
+  } else {
+    a.title = t.t('Открыть страницу трека')
+  }
+  return a
+}
+
+function moreButton(label: string): HTMLButtonElement {
+  const b = el('button', 'pf-more', label)
+  b.type = 'button'
+  return b
+}
+
+let panelSeq = 0
+
+/** Раскрывающийся плейлист: одна панель на раздел под сеткой карточек, внутри — треки открытого плейлиста
+ *  (`GET /public/users/{ник}/playlists/{id}` — те же правила приватности, что у списка в профиле). Строка трека —
+ *  ссылка на его страницу. Повторное нажатие или «Закрыть» сворачивает и возвращает фокус на карточку. */
+function playlistPanel(ctx: Ctx): { node: HTMLElement; open: (trigger: HTMLButtonElement, id: string, name: string) => void } {
+  const { t } = ctx
+  const node = el('div', 'pf-plist')
+  node.id = `pf-plist-${++panelSeq}`
+  node.tabIndex = -1
+  node.hidden = true
+  let current: HTMLButtonElement | null = null
+  let ticket = 0
+
+  const close = (refocus: boolean) => {
+    ticket++
+    node.hidden = true
+    node.replaceChildren()
+    current?.setAttribute('aria-expanded', 'false')
+    if (refocus) current?.focus()
+    current = null
+  }
+
+  const head = (name: string, meta?: string): HTMLElement => {
+    const box = el('div', 'pf-plist__head')
+    const text = el('div', 'pf-plist__text')
+    text.append(el('h3', 'pf-plist__title', name))
+    if (meta) text.append(el('span', 'pf-plist__meta', meta))
+    const x = el('button', 'pf-plist__close', t.t('Закрыть'))
+    x.type = 'button'
+    x.addEventListener('click', () => close(true))
+    box.append(text, x)
+    return box
+  }
+
+  const open = (trigger: HTMLButtonElement, id: string, name: string) => {
+    if (current === trigger) return close(true)
+    current?.setAttribute('aria-expanded', 'false')
+    current = trigger
+    trigger.setAttribute('aria-expanded', 'true')
+    trigger.setAttribute('aria-controls', node.id)
+    const mine = ++ticket
+    node.hidden = false
+    node.setAttribute('aria-busy', 'true')
+    node.replaceChildren(head(name), el('p', 'pf-plist__note', t.t('Загружаем…')))
+    node.focus({ preventScroll: true })
+    node.scrollIntoView({ block: 'nearest', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' })
+    void getJson(`/public/users/${encodeURIComponent(ctx.username)}/playlists/${encodeURIComponent(id)}`).then((res) => {
+      if (mine !== ticket) return
+      node.removeAttribute('aria-busy')
+      const data = res ? readPlaylistTracks(res.status, res.body) : null
+      if (!data) {
+        node.replaceChildren(head(name), el('p', 'pf-plist__note', t.t('Не получилось открыть плейлист')))
+        return
+      }
+      const meta = t.tn(data.tracks.length, '{n} трек|{n} трека|{n} треков')
+      const body: HTMLElement[] = [head(data.name || name, meta)]
+      if (!data.tracks.length) {
+        body.push(el('p', 'pf-plist__note', t.t('В плейлисте пока нет треков')))
+      } else {
+        const ul = el('ul', 'pf-tracks')
+        let shown = 0
+        const more = moreButton(t.t('Показать ещё'))
+        const draw = () => {
+          data.tracks.slice(shown, shown + LIST_CHUNK).forEach((track, i) => ul.append(trackRow(t, track, i, ctx.page)))
+          shown = Math.min(data.tracks.length, shown + LIST_CHUNK)
+          more.hidden = shown >= data.tracks.length
+        }
+        more.addEventListener('click', draw)
+        draw()
+        body.push(ul, more)
+      }
+      node.replaceChildren(...body)
+    })
+  }
+  return { node, open }
+}
+
 // ——— шапка ———
 
 function sinceText(t: T, lang: Lang, p: PublicProfile): string {
@@ -131,10 +265,49 @@ function sinceText(t: T, lang: Lang, p: PublicProfile): string {
   return t.t('В Sonar с {date}', { date }).replace(/^./, (c) => c.toLowerCase())
 }
 
-/** Длина имени в знаках для подбора кегля (`--len` в profile.css): короткое имя крупно, длинное — мельче, чтобы
- *  стоять в одну строку по ширине шапки. Не меньше трёх, иначе у ника из пары букв кегль уйдёт в потолок. */
-function nameLength(name: string): number {
-  return Math.max(3, [...name].length)
+/** Эффекты, у которых есть поля сверх текста (свечение, тень, обводка): на них ник оставляет по полуэму с каждой стороны. */
+const NICK_GLOW: ReadonlySet<NickEffect> = new Set(['neon', 'cartoon', '3d', 'retro'])
+
+let stopFit: () => void = () => {}
+
+/** Кегль имени замером, а не по «средней ширине буквы»: у широких начертаний и у ника со свечением средняя буква врёт, и
+ *  ник рвался посреди слова. Имя рисуется в одну строку крупно (потолок — в CSS), здесь замеряется его ширина и берётся
+ *  масштаб (`nickFitScale`, как на ПК); короткий ник не режется и не рвётся никогда, длинный, который и в минимальном
+ *  кегле не влез, переносится по словам. Замер повторяется, когда меняется ширина шапки и когда догрузились шрифты. */
+function fitName(name: HTMLElement, box: HTMLElement, effect: NickEffect): void {
+  const glow = NICK_GLOW.has(effect)
+  const length = [...(name.textContent ?? '')].length
+  let done = false
+  let seen = -1
+  const fit = () => {
+    if (done) return
+    name.style.fontSize = ''
+    name.classList.remove('pf-name--wrap')
+    const size = parseFloat(getComputedStyle(name).fontSize)
+    const room = box.clientWidth
+    if (!(size > 0) || !(room > 0)) return
+    name.style.width = 'max-content'
+    const natural = name.getBoundingClientRect().width + (glow ? size : 0)
+    name.style.width = ''
+    let scale = nickFitScale(room, natural, length, size)
+    const short = length <= NICK_SHORT
+    // короткий ник не рвётся и не режется даже в самом тесном случае: если нижней границы масштаба мало, берём сколько нужно
+    if (short && natural * scale > room) scale = Math.floor((room / natural) * 980) / 1000
+    if (scale < 1) name.style.fontSize = `${Math.round(size * scale * 100) / 100}px`
+    if (!short && natural * scale > room + 0.5) name.classList.add('pf-name--wrap')
+  }
+  const watch = new ResizeObserver(() => {
+    // только ширина: подбор меняет высоту имени, и без этой проверки замер гонял бы сам себя
+    if (box.clientWidth === seen) return
+    seen = box.clientWidth
+    fit()
+  })
+  watch.observe(box)
+  void document.fonts?.ready.then(fit)
+  stopFit = () => {
+    done = true
+    watch.disconnect()
+  }
 }
 
 function identity(t: T, lang: Lang, p: PublicProfile): HTMLElement {
@@ -154,9 +327,9 @@ function identity(t: T, lang: Lang, p: PublicProfile): HTMLElement {
   const since = sinceText(t, lang, p)
   if (since) line.push(since)
   const name = el('h1', 'pf-name', p.displayName)
-  // имя в одну строку по ширине шапки: кегль подбирается по длине (profile.css), а не режется многоточием
-  name.style.setProperty('--len', String(nameLength(p.displayName)))
   styleNick(name, p.look)
+  // имя в одну строку по ширине шапки: кегль подбирается замером после вставки в страницу (`fitName`)
+  fitName(name, text, p.look?.effect ?? 'none')
   const handle = el('p', 'pf-handle', line.join(' · '))
   if (p.deep) {
     const deep = el('span', 'pf-deep', 'Sonar Deep')
@@ -319,9 +492,16 @@ function rhythm(t: T, lang: Lang, days: readonly number[], serverNow: number): H
   const box = el('figure', 'pf-rhythm')
   const sum = rhythmSummary(days)
   const bars = el('div', 'pf-rhythm__bars')
-  bars.setAttribute('role', 'img')
+  bars.setAttribute('role', 'group')
   const label = t.tn(sum.active, '{n} день из 30 с музыкой|{n} дня из 30 с музыкой|{n} дней из 30 с музыкой')
   bars.setAttribute('aria-label', label)
+  const avg = sum.avgMin ? t.t('в среднем {n} мин в такой день', { n: sum.avgMin }) : ''
+  const note = el('span', 'pf-rhythm__avg', avg)
+  // подпись дня: наведением, фокусом с клавиатуры и нажатием (на телефоне нет наведения); уходит со столбика — снова «в среднем»
+  const say = (text: string) => {
+    note.textContent = text
+    note.classList.toggle('is-day', text !== avg)
+  }
   const fmt = new Intl.DateTimeFormat(lang, { day: 'numeric', month: 'short', timeZone: 'UTC' })
   const today = serverNow || Date.now()
   days.forEach((m, j) => {
@@ -329,14 +509,25 @@ function rhythm(t: T, lang: Lang, days: readonly number[], serverNow: number): H
     // пустой день — ноль (останется полоска 2 px), иначе он был бы ростом с «одну минуту»
     bar.style.setProperty('--h', String(m > 0 && sum.max ? Math.max(0.06, m / sum.max) : 0))
     bar.style.setProperty('--j', String(j))
-    bar.title = `${fmt.format(new Date(today - (days.length - 1 - j) * 86_400_000))} · ${t.t('{n} мин', { n: m })}`
+    const text = `${fmt.format(new Date(today - (days.length - 1 - j) * 86_400_000))} · ${t.t('{n} мин', { n: m })}`
+    bar.title = text
+    bar.setAttribute('role', 'img')
+    bar.setAttribute('aria-label', text)
+    // в Tab — только дни с музыкой: тридцать остановок подряд было бы слишком, пустые читаются мышью и пальцем
+    if (m > 0) bar.tabIndex = 0
+    bar.addEventListener('pointerenter', () => say(text))
+    bar.addEventListener('focus', () => say(text))
+    bar.addEventListener('click', () => say(text))
+    bar.addEventListener('pointerleave', (e) => {
+      if (e.pointerType === 'mouse') say(avg)
+    })
+    bar.addEventListener('blur', () => say(avg))
     bars.append(bar)
   })
   const axis = el('div', 'pf-rhythm__axis')
   axis.append(el('span', '', t.t('30 дней назад')), el('span', '', t.t('сегодня')))
   const cap = el('figcaption', 'pf-rhythm__cap')
-  cap.append(el('span', 'pf-rhythm__active', label))
-  if (sum.avgMin) cap.append(el('span', 'pf-rhythm__avg', t.t('в среднем {n} мин в такой день', { n: sum.avgMin })))
+  cap.append(el('span', 'pf-rhythm__active', label), note)
   box.append(cap, bars, axis)
   return box
 }
@@ -364,6 +555,7 @@ function topWeek(t: T, tracks: readonly RankedTrack[], page: string): HTMLElemen
 /** Исполнители — ровные плитки обложек (первая больше не раздувает ряд); под именем — сколько раз и доля от всей
  *  музыки, полоска — относительно первого. */
 function topArtists(t: T, artists: readonly TopArtist[], totalPlays: number): HTMLElement {
+  // плитка — ссылка на исполнителя в сервисе (по ref из открытых карточек, без него — поиск по имени)
   const sec = section(t.t('Чаще всего слушает'))
   const ol = el('ol', 'pf-artists')
   // колонок не меньше пяти: два исполнителя не раздуваются на всю ширину, пять-шесть заполняют ряд без дыры справа
@@ -374,13 +566,15 @@ function topArtists(t: T, artists: readonly TopArtist[], totalPlays: number): HT
     const li = el('li', 'pf-artist')
     li.style.setProperty('--j', String(i))
     li.style.setProperty('--share', String(a.plays / max))
-    li.append(cover(a.coverUrl, a.name, 'pf-cover pf-cover--sq'), el('span', 'pf-artist__name', a.name))
+    const link = targetOrBox('pf-artist__link', artistTarget(a), t)
+    link.append(cover(a.coverUrl, a.name, 'pf-cover pf-cover--sq'), el('span', 'pf-artist__name', a.name))
     if (a.plays) {
       const times = t.tn(a.plays, '{n} раз|{n} раза|{n} раз')
       const share = shares?.[i] ?? 0
-      li.append(el('span', 'pf-artist__plays', share > 0 ? `${times} · ${share} %` : times))
+      link.append(el('span', 'pf-artist__plays', share > 0 ? `${times} · ${share} %` : times))
     }
-    li.append(el('span', 'pf-artist__bar'))
+    link.append(el('span', 'pf-artist__bar'))
+    li.append(link)
     ol.append(li)
   })
   sec.append(ol)
@@ -400,46 +594,93 @@ function trackRow(t: T, track: PublicTrack, i: number, page: string): HTMLElemen
   return li
 }
 
-function likes(t: T, likes: NonNullable<PublicProfile['likes']>, page: string): HTMLElement {
+/** Любимые: первые треки пришли с профилем, остальные — по кнопке страницами (`GET /public/users/{ник}/likes`),
+ *  пока сервер не скажет, что дальше нет. */
+function likes(ctx: Ctx, likes: NonNullable<PublicProfile['likes']>): HTMLElement {
+  const { t } = ctx
   const sec = section(t.t('Любимые'), t.tn(likes.count, '{n} трек|{n} трека|{n} треков'))
-  if (likes.tracks.length) {
-    const ul = el('ul', 'pf-tracks')
-    likes.tracks.forEach((track, i) => ul.append(trackRow(t, track, i, page)))
-    sec.append(ul)
-  }
+  if (!likes.tracks.length) return sec
+  const ul = el('ul', 'pf-tracks')
+  likes.tracks.forEach((track, i) => ul.append(trackRow(t, track, i, ctx.page)))
+  sec.append(ul)
+  if (likes.tracks.length >= likes.count) return sec
+  const more = moreButton(t.t('Показать ещё'))
+  let after = likes.tracks.length
+  let busy = false
+  more.addEventListener('click', async () => {
+    if (busy) return
+    busy = true
+    more.disabled = true
+    const res = await getJson(`/public/users/${encodeURIComponent(ctx.username)}/likes?after=${after}&limit=${LIKES_PAGE}`)
+    const data = res ? readLikesPage(res.status, res.body) : null
+    busy = false
+    more.disabled = false
+    if (!data) {
+      more.textContent = t.t('Не загрузилось, нажми ещё раз')
+      return
+    }
+    const start = ul.childElementCount
+    data.tracks.forEach((track, i) => ul.append(trackRow(t, track, i, ctx.page)))
+    after = data.next ?? after + data.tracks.length
+    more.textContent = t.t('Показать ещё')
+    if (data.next === null || !data.tracks.length) more.remove()
+    else (ul.children[start] as HTMLElement | undefined)?.querySelector<HTMLElement>('a')?.focus({ preventScroll: true })
+  })
+  sec.append(more)
   return sec
 }
 
-function playlists(t: T, lang: Lang, lists: readonly PublicPlaylist[], total: number): HTMLElement {
-  const sec = section(withCount(t.t('Плейлисты'), total, lang))
+/** Карточка плейлиста: нажатие раскрывает его треки под сеткой (`playlistPanel`). */
+function playlistCard(ctx: Ctx, panel: ReturnType<typeof playlistPanel>, i: number, id: string, name: string, covers: HTMLElement, meta: string): HTMLElement {
+  const li = el('li', 'pf-card')
+  li.style.setProperty('--j', String(i))
+  const btn = el('button', 'pf-card__link')
+  btn.type = 'button'
+  btn.title = ctx.t.t('Открыть плейлист')
+  btn.setAttribute('aria-expanded', 'false')
+  btn.append(covers, el('span', 'pf-card__title', name))
+  if (meta) btn.append(el('span', 'pf-card__meta', meta))
+  btn.addEventListener('click', () => panel.open(btn, id, name))
+  li.append(btn)
+  return li
+}
+
+function playlists(ctx: Ctx, lists: readonly PublicPlaylist[], total: number): HTMLElement {
+  const { t } = ctx
+  const sec = section(withCount(t.t('Плейлисты'), total, ctx.lang))
   const grid = el('ul', 'pf-cards')
+  const panel = playlistPanel(ctx)
   lists.forEach((p, i) => {
-    const li = el('li', 'pf-card')
-    li.style.setProperty('--j', String(i))
     const meta = [t.tn(p.trackCount, '{n} трек|{n} трека|{n} треков')]
     if (p.durationMs) meta.push(formatDuration(p.durationMs))
-    li.append(
-      collageOf(p.covers, '', 'pf-cover pf-cover--sq'),
-      el('span', 'pf-card__title', p.name || t.t('Плейлист')),
-      el('span', 'pf-card__meta', meta.join(' · ')),
-    )
-    grid.append(li)
+    const name = p.name || t.t('Плейлист')
+    grid.append(playlistCard(ctx, panel, i, p.id, name, collageOf(p.covers, '', 'pf-cover pf-cover--sq'), meta.join(' · ')))
   })
-  sec.append(grid)
+  sec.append(grid, panel.node)
   return sec
 }
 
-function showcase(t: T, items: readonly ShowcaseItem[]): HTMLElement {
+/** Витрина: трек — на свою страницу сайта, альбом и исполнитель — в сервис, плейлист раскрывается как в «Плейлистах». */
+function showcase(ctx: Ctx, items: readonly ShowcaseItem[]): HTMLElement {
+  const { t } = ctx
   const sec = section(t.t('Витрина'))
   const grid = el('ul', 'pf-cards pf-cards--show')
+  const panel = playlistPanel(ctx)
   items.forEach((s, i) => {
+    const art = cover(s.coverUrl, s.title, 'pf-cover pf-cover--sq')
+    if (s.kind === 'playlist' && s.ref) {
+      grid.append(playlistCard(ctx, panel, i, s.ref, s.title, art, s.subtitle))
+      return
+    }
     const li = el('li', 'pf-card')
     li.style.setProperty('--j', String(i))
-    li.append(cover(s.coverUrl, s.title, 'pf-cover pf-cover--sq'), el('span', 'pf-card__title', s.title))
-    if (s.subtitle) li.append(el('span', 'pf-card__meta', s.subtitle))
+    const link = targetOrBox('pf-card__link', showcaseTarget(s, ctx.page), t)
+    link.append(art, el('span', 'pf-card__title', s.title))
+    if (s.subtitle) link.append(el('span', 'pf-card__meta', s.subtitle))
+    li.append(link)
     grid.append(li)
   })
-  sec.append(grid)
+  sec.append(grid, panel.node)
   return sec
 }
 
@@ -535,7 +776,9 @@ export function renderProfile(host: HTMLElement, lang: Lang, p: PublicProfile): 
   const t = useT(lang)
   const nf = new Intl.NumberFormat(lang)
   const page = href(lang, '/t/')
+  const ctx: Ctx = { t, lang, username: p.username, page }
 
+  stopFit() // замер прежнего имени (повторный показ профиля) снимается до того, как соберётся новое
   const hero = el('header', 'pf-hero')
   setBackdrop(hero, p)
   hero.append(identity(t, lang, p))
@@ -545,15 +788,15 @@ export function renderProfile(host: HTMLElement, lang: Lang, p: PublicProfile): 
   if (p.stats || p.rhythm) blocks.push(listening(t, lang, nf, p.stats, p.rhythm, p.now))
   // топ недели и Любимые — оба списки треков: на широком экране рядом («сейчас» и «навсегда»), а не два ряда во всю ширину
   const week = p.topTracks.length ? topWeek(t, p.topTracks, page) : null
-  const loved = p.likes ? likes(t, p.likes, page) : null
+  const loved = p.likes ? likes(ctx, p.likes) : null
   if (week && loved) {
     const pair = el('div', 'pf-pair')
     pair.append(week, loved)
     blocks.push(pair)
   } else if (week) blocks.push(week)
   if (p.topArtists.length) blocks.push(topArtists(t, p.topArtists, p.stats?.plays ?? 0))
-  if (p.showcase.length) blocks.push(showcase(t, p.showcase))
-  if (p.playlists) blocks.push(playlists(t, lang, p.playlists, p.playlistCount))
+  if (p.showcase.length) blocks.push(showcase(ctx, p.showcase))
+  if (p.playlists) blocks.push(playlists(ctx, p.playlists, p.playlistCount))
   if (loved && !week) blocks.push(loved)
   if (p.friends?.users.length) blocks.push(friendsSection(t, lang, p.friends))
   if (!hasContent(p)) {

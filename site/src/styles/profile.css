@@ -80,20 +80,18 @@
 .pf-avatar > .pf-cover__ph { font-size: clamp(34px, 7vw, 60px); }
 /* текст шапки занимает всю оставшуюся ширину и сам себе контейнер: по ней кегль имени подбирается под длину */
 .pf-id__text { flex: 1; min-width: 0; display: grid; gap: 8px; padding-bottom: 4px; container-type: inline-size; }
+/* имя — в одну строку крупно (потолок кегля здесь); по ширине шапки его уменьшает замер в profile-view.ts `fitName`
+   (инлайн font-size), а не «средняя ширина буквы», которая врала у широких начертаний и ника со свечением. Не влезло и в
+   минимальном кегле (только длинное имя) — класс `--wrap`: переносится по словам, но ничего не режется. */
 .pf-name {
   font-family: var(--font-display);
-  font-size: clamp(26px, 5vw, 56px);
+  font-size: clamp(32px, 6.4vw, 72px);
   font-weight: 600;
   line-height: 1.08;
   letter-spacing: -0.02em;
-  overflow-wrap: anywhere;
-  text-wrap: balance;
+  white-space: nowrap;
 }
-/* имя в одну строку по ширине шапки: кегль = ширина / (знаки × ~0,64 em), не крупнее потолка и не мельче 22px (мельче —
-   переносится по словам, а не режется «…»); `--len` ставит profile-view.ts */
-@supports (width: 1cqw) {
-  .pf-name { font-size: clamp(22px, calc(100cqw / (var(--len, 8) * 0.64)), clamp(32px, 6.4vw, 72px)); }
-}
+.pf-name--wrap { white-space: normal; overflow-wrap: anywhere; text-wrap: balance; }
 /* ник как в приложении (`look`) — эффекты один в один с ПК `components/profile/Nick.svelte`, **менять в обоих**.
    --nick — цвет профиля или оттенок страницы; второй цвет есть только у переливающегося. */
 .pf-name--fx { --nick: var(--nick-1, var(--pf-tint)); }
@@ -346,17 +344,26 @@ a.pf-live:active { background: color-mix(in srgb, var(--surface-3) 86%, transpar
   align-items: end;
   gap: clamp(2px, 0.5vw, 4px);
 }
-.pf-rhythm__bar {
+/* столбик — на всю высоту полосы, чтобы в него можно было попасть мышью и пальцем (у пустого дня видимая часть — 2 px);
+   сам столбик рисует ::before */
+.pf-rhythm__bar { display: flex; align-items: flex-end; height: 100%; cursor: default; border-radius: 3px; }
+.pf-rhythm__bar::before {
+  content: '';
+  width: 100%;
   height: calc(var(--h, 0) * 100%);
   min-height: 2px;
   border-radius: 3px 3px 1px 1px;
   background: color-mix(in srgb, var(--pf-tint) 42%, var(--surface-3));
   transform-origin: bottom;
+  transition: background var(--t-fast) var(--ease);
   animation: pf-bar 620ms var(--ease) both;
   animation-delay: calc(var(--i, 0) * 90ms + var(--j, 0) * 14ms);
 }
-.pf-rhythm__bar.is-empty { background: var(--surface-2); }
-.pf-rhythm__bar.is-today { background: var(--pf-tint); }
+.pf-rhythm__bar.is-empty::before { background: var(--surface-2); }
+.pf-rhythm__bar.is-today::before { background: var(--pf-tint); }
+.pf-rhythm__bar:hover::before, .pf-rhythm__bar:focus-visible::before { background: var(--pf-tint); }
+.pf-rhythm__bar:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
+.pf-rhythm__avg.is-day { color: var(--text); }
 .pf-rhythm__axis { display: flex; justify-content: space-between; color: var(--text-3); font-size: 12px; }
 
 /* ——— топ недели: номер, обложка, название, сколько раз ——— */
@@ -398,12 +405,36 @@ a.pf-top__row:active { background: var(--press); }
 .pf-artists { display: grid; grid-template-columns: repeat(var(--n, 5), minmax(0, 1fr)); gap: 24px clamp(12px, 2vw, 20px); }
 .pf-artist {
   min-width: 0;
-  display: grid;
-  gap: 2px;
   animation: pf-rise 480ms var(--ease) both;
   animation-delay: calc(var(--i, 0) * 90ms + var(--j, 0) * 45ms);
 }
-.pf-artist > .pf-cover { margin-bottom: 8px; }
+/* плитка исполнителя и карточка плейлиста / витрины — ссылка или кнопка на всю плитку: при наведении и фокусе обложка
+   получает кольцо, название светлеет */
+.pf-artist__link, .pf-card__link {
+  min-width: 0;
+  display: grid;
+  gap: 2px;
+  color: inherit;
+  text-decoration: none;
+}
+button.pf-card__link, button.pf-more, button.pf-plist__close {
+  appearance: none;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+button.pf-card__link { width: 100%; padding: 0; }
+a.pf-artist__link, a.pf-card__link { cursor: pointer; }
+.pf-artist__link > .pf-cover, .pf-card__link > :first-child { margin-bottom: 8px; }
+.pf-artist__link .pf-cover, .pf-card__link .pf-cover { transition: box-shadow var(--t-fast) var(--ease); }
+a.pf-artist__link:hover .pf-cover, a.pf-card__link:hover .pf-cover,
+button.pf-card__link:hover .pf-cover, button.pf-card__link[aria-expanded='true'] .pf-cover {
+  box-shadow: 0 0 0 2px var(--pf-tint);
+}
+a.pf-artist__link:hover .pf-artist__name, a.pf-card__link:hover .pf-card__title, button.pf-card__link:hover .pf-card__title { text-decoration: underline; text-underline-offset: 3px; }
 .pf-artist__name, .pf-track__title, .pf-track__artist, .pf-card__title, .pf-card__meta {
   overflow: hidden;
   white-space: nowrap;
@@ -450,12 +481,9 @@ a.pf-top__row:active { background: var(--press); }
 .pf-cards--show { grid-template-columns: repeat(auto-fill, minmax(min(208px, 44%), 1fr)); }
 .pf-card {
   min-width: 0;
-  display: grid;
-  gap: 2px;
   animation: pf-rise 480ms var(--ease) both;
   animation-delay: calc(var(--i, 0) * 90ms + var(--j, 0) * 45ms);
 }
-.pf-card > :first-child { margin-bottom: 8px; }
 .pf-card__title { font-weight: 600; }
 .pf-card__meta { color: var(--text-3); font-size: 14px; }
 
@@ -498,7 +526,50 @@ a.pf-track__row:active { background: var(--press); }
 
 .pf-note { max-width: 56ch; color: var(--text-2); }
 
-.pf a:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
+.pf a:focus-visible, .pf button:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
+.pf-plist:focus { outline: none; }
+
+/* «Показать ещё» под списками Любимых и плейлиста */
+.pf-more {
+  margin-top: 16px;
+  height: 36px;
+  padding: 0 18px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-pill);
+  color: var(--text-1);
+  font-size: 14px;
+  transition: background var(--t-fast) var(--ease), border-color var(--t-fast) var(--ease);
+}
+button.pf-more { border: 1px solid var(--border-strong); }
+.pf-more:hover:not(:disabled) { background: var(--hover); border-color: var(--text-3); }
+.pf-more:disabled { opacity: 0.6; cursor: progress; }
+.pf-more[hidden] { display: none; }
+
+/* раскрытый плейлист — панель под сеткой карточек, во всю её ширину */
+.pf-plist {
+  margin-top: 24px;
+  padding: clamp(16px, 2.5vw, 24px);
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  background: color-mix(in srgb, var(--surface-1) 70%, transparent);
+  animation: pf-rise 360ms var(--ease) both;
+}
+.pf-plist[hidden] { display: none; }
+.pf-plist__head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
+.pf-plist__text { min-width: 0; display: grid; gap: 2px; }
+.pf-plist__title { font-size: 18px; font-weight: 600; overflow-wrap: anywhere; }
+.pf-plist__meta, .pf-plist__note { color: var(--text-3); font-size: 14px; }
+.pf-plist__note { margin: 0; }
+.pf-plist__close {
+  flex: none;
+  height: 32px;
+  padding: 0 12px;
+  border-radius: var(--r-pill);
+  color: var(--text-2);
+  font-size: 14px;
+  transition: background var(--t-fast) var(--ease), color var(--t-fast) var(--ease);
+}
+.pf-plist__close:hover { background: var(--hover); color: var(--text); }
 
 @keyframes pf-rise {
   from { opacity: 0; transform: translateY(14px); }
@@ -515,7 +586,7 @@ a.pf-track__row:active { background: var(--press); }
 }
 @media (prefers-reduced-motion: reduce) {
   .pf-id, .pf-live, .pf-sec, .pf-pair, .pf-artist, .pf-card, .pf-track, .pf-friend, .pf-stat, .pf-top__item { animation-name: pf-fade; animation-delay: 0ms; }
-  .pf-rhythm__bar { animation: none; }
+  .pf-rhythm__bar::before { animation: none; }
   .pf-artist__bar::after { animation: none; }
   .pf-eq__bar { animation-name: pf-fade-eq; }
   .pf-live__fill { transition: none; }

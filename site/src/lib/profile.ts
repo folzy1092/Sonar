@@ -41,6 +41,8 @@ export interface TopArtist {
   readonly plays: number
   /** Обложка его самого слушаемого трека. */
   readonly coverUrl: string | null
+  /** `sca:…` / `yma:…` из открытых карточек (API.md §1 `top_artists[].ref`); нет — null, ссылка тогда ведёт на поиск. */
+  readonly ref: string | null
 }
 
 export interface PublicPlaylist {
@@ -263,7 +265,9 @@ export function readLook(v: unknown): ProfileLook | null {
 }
 
 function topArtist(v: unknown): TopArtist | null {
-  return isObj(v) && text(v.name) ? { name: text(v.name), plays: count(v.plays), coverUrl: safeImage(v.cover_url) } : null
+  return isObj(v) && text(v.name)
+    ? { name: text(v.name), plays: count(v.plays), coverUrl: safeImage(v.cover_url), ref: text(v.ref) || null }
+    : null
 }
 
 const RHYTHM_DAYS = 30
@@ -393,6 +397,76 @@ export function trackHref(t: PublicTrack, page: string): string | null {
   } catch {
     return null
   }
+}
+
+/** Куда ведёт клик: страница сайта (`external: false`) или сервис в новой вкладке. */
+export interface Target {
+  readonly url: string
+  readonly external: boolean
+}
+
+// ref исполнителя и альбома → страница сервиса (те же префиксы, что в клиентах: `providers/links.rs`).
+// У SoundCloud (`sca:`, `scalb:`) есть только числовой id, страницы по нему нет — для них остаётся поиск.
+const SERVICE_PAGES: readonly (readonly [RegExp, string])[] = [
+  [/^yma:(\d{1,12})$/, 'https://music.yandex.ru/artist/'],
+  [/^ymalb:(\d{1,12})$/, 'https://music.yandex.ru/album/'],
+  [/^spa:([A-Za-z0-9]{22})$/, 'https://open.spotify.com/artist/'],
+  [/^spalb:([A-Za-z0-9]{22})$/, 'https://open.spotify.com/album/'],
+  [/^yta:([\w-]{1,64})$/, 'https://music.youtube.com/channel/'],
+  [/^ytalb:([\w-]{1,64})$/, 'https://music.youtube.com/browse/'],
+]
+
+export function servicePage(ref: string): string | null {
+  for (const [re, base] of SERVICE_PAGES) {
+    const m = re.exec(ref)
+    if (m) return base + m[1]
+  }
+  return null
+}
+
+/** Поиск на SoundCloud: когда страницы по ref нет, лучше открыть поиск, чем оставить мёртвую плитку. */
+export function searchPage(kind: 'artist' | 'album' | 'track', query: string): string | null {
+  const q = query.replace(/\s+/g, ' ').trim().slice(0, 120)
+  if (!q) return null
+  const path = kind === 'artist' ? 'people' : kind === 'album' ? 'albums' : 'sounds'
+  return `https://soundcloud.com/search/${path}?q=${encodeURIComponent(q)}`
+}
+
+/** Исполнитель из «Чаще всего слушает»: страница в сервисе по ref, без него — поиск по имени. */
+export function artistTarget(a: Pick<TopArtist, 'name' | 'ref'>): Target | null {
+  const url = (a.ref ? servicePage(a.ref) : null) ?? searchPage('artist', a.name)
+  return url ? { url, external: true } : null
+}
+
+/** Элемент витрины: трек — страница трека на сайте, альбом и исполнитель — страница сервиса или поиск. Плейлист ссылки
+ *  не имеет (его открывает сам профиль, `playlist_tracks`) — null. */
+export function showcaseTarget(item: ShowcaseItem, trackPage: string): Target | null {
+  if (item.kind === 'playlist') return null
+  if (item.kind === 'track') {
+    const page = trackHref({ ref: item.ref, title: item.title, artist: item.subtitle, coverUrl: item.coverUrl, durationMs: null }, trackPage)
+    if (page) return { url: page, external: false }
+  }
+  const direct = item.ref ? servicePage(item.ref) : null
+  if (direct) return { url: direct, external: true }
+  const kind = item.kind === 'artist' ? 'artist' : item.kind === 'album' ? 'album' : 'track'
+  const url = searchPage(kind, kind === 'artist' ? item.title : `${item.title} ${item.subtitle}`)
+  return url ? { url, external: true } : null
+}
+
+/** Страница списка треков: `{tracks, next}` Любимых (`GET /public/users/{u}/likes`); `next` — следующий `after` или null. */
+export function readLikesPage(status: number, body: unknown): { readonly tracks: PublicTrack[]; readonly next: number | null } | null {
+  if (status !== 200 || !isObj(body)) return null
+  const next = typeof body.next === 'number' && Number.isInteger(body.next) && body.next > 0 ? body.next : null
+  return { tracks: compact(list(body.tracks).map(track)), next }
+}
+
+/** Открытый плейлист профиля с треками (`GET /public/users/{u}/playlists/{id}`); нет доступа или кривой ответ — null. */
+export function readPlaylistTracks(
+  status: number,
+  body: unknown,
+): { readonly name: string; readonly tracks: PublicTrack[]; readonly truncated: boolean } | null {
+  if (status !== 200 || !isObj(body)) return null
+  return { name: text(body.name), tracks: compact(list(body.tracks).map(track)), truncated: body.truncated === true }
 }
 
 /** Длина трека `3:07`, час и больше — `1:02:05`. */

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   agoParts,
   artistShares,
+  artistTarget,
   formatDuration,
   hasContent,
   listenParts,
@@ -9,11 +10,15 @@ import {
   livePosition,
   nickFromInput,
   profileCovers,
+  readLikesPage,
   readPick,
   readLook,
+  readPlaylistTracks,
   readProfile,
   rhythmSummary,
   safeImage,
+  servicePage,
+  showcaseTarget,
   trackHref,
 } from './profile'
 import { decodeShare } from './share-link'
@@ -75,7 +80,7 @@ describe('readProfile', () => {
     expect(p.avatarUrl).toBe('https://try-sonar.ru/api/public/users/nika/avatar?v=ab12')
     expect(p.now).toBe(1_000_500)
     expect(p.stats?.streakDays).toBe(3)
-    expect(p.topArtists).toEqual([{ name: 'одиссея', plays: 3, coverUrl: 'https://c/0' }])
+    expect(p.topArtists).toEqual([{ name: 'одиссея', plays: 3, coverUrl: 'https://c/0', ref: null }])
     expect(p.likes?.count).toBe(2)
     expect(p.likes?.tracks.map((t) => t.coverUrl)).toEqual(['https://i1.sndcdn.com/a.jpg'])
     expect(p.playlists?.[0].covers).toEqual(['https://c/1'])
@@ -191,6 +196,61 @@ describe('helpers', () => {
   })
 })
 
+describe('куда ведут клики профиля', () => {
+  const show = (kind: string, ref: string, title = 'Название', subtitle = 'Автор') => ({ kind, ref, title, subtitle, coverUrl: null })
+
+  it('reads the artist ref the server sends', () => {
+    const r = readProfile(200, { username: 'mira', top_artists: [{ name: 'Mira', plays: 2, ref: 'yma:42' }, { name: 'Nik', plays: 1, ref: '  ' }] }, 'mira')
+    expect(r.kind === 'found' && r.profile.topArtists.map((a) => a.ref)).toEqual(['yma:42', null])
+  })
+
+  it('turns an artist or album ref into a service page, only for known id shapes', () => {
+    expect(servicePage('yma:42')).toBe('https://music.yandex.ru/artist/42')
+    expect(servicePage('ymalb:7')).toBe('https://music.yandex.ru/album/7')
+    expect(servicePage('spa:0OdUWJ0sBjDrqHygGUXeCF')).toBe('https://open.spotify.com/artist/0OdUWJ0sBjDrqHygGUXeCF')
+    expect(servicePage('spalb:0OdUWJ0sBjDrqHygGUXeCF')).toBe('https://open.spotify.com/album/0OdUWJ0sBjDrqHygGUXeCF')
+    expect(servicePage('yta:UC-abc_123')).toBe('https://music.youtube.com/channel/UC-abc_123')
+    expect(servicePage('ytalb:MPREb_x1')).toBe('https://music.youtube.com/browse/MPREb_x1')
+    // у SoundCloud страницы по числовому id нет, а чужой текст в адрес не пускаем
+    expect(servicePage('sca:123')).toBeNull()
+    expect(servicePage('yma:12/../../x')).toBeNull()
+    expect(servicePage('spa:short')).toBeNull()
+    expect(servicePage('')).toBeNull()
+  })
+
+  it('opens an artist in the service, or searches by name when there is no ref', () => {
+    expect(artistTarget({ name: 'Mira', ref: 'yma:42' })).toEqual({ url: 'https://music.yandex.ru/artist/42', external: true })
+    expect(artistTarget({ name: 'Ми ра&x', ref: 'sca:9' })).toEqual({
+      url: `https://soundcloud.com/search/people?q=${encodeURIComponent('Ми ра&x')}`,
+      external: true,
+    })
+    expect(artistTarget({ name: '   ', ref: null })).toBeNull()
+  })
+
+  it('leads a showcase track to its own page, an album to the service, and leaves the playlist to the profile', () => {
+    const track = showcaseTarget(show('track', 'sc:123'), '/t/')
+    expect(track?.external).toBe(false)
+    expect(decodeShare(track!.url.split('#')[1])).toMatchObject({ t: 'Название', a: 'Автор', ids: { sc: '123' } })
+    expect(showcaseTarget(show('album', 'ymalb:7'), '/t/')).toEqual({ url: 'https://music.yandex.ru/album/7', external: true })
+    expect(showcaseTarget(show('artist', 'sca:5', 'Mira', ''), '/t/')?.url).toBe('https://soundcloud.com/search/people?q=Mira')
+    expect(showcaseTarget(show('album', 'scalb:5', 'LP', 'Band'), '/t/')?.url).toBe('https://soundcloud.com/search/albums?q=LP%20Band')
+    // трек без сервиса (локальный файл) всё равно не мёртвый: поиск по названию
+    expect(showcaseTarget(show('track', 'local:1'), '/t/')?.url).toBe('https://soundcloud.com/search/sounds?q=%D0%9D%D0%B0%D0%B7%D0%B2%D0%B0%D0%BD%D0%B8%D0%B5%20%D0%90%D0%B2%D1%82%D0%BE%D1%80')
+    expect(showcaseTarget(show('playlist', 'pl_1'), '/t/')).toBeNull()
+  })
+
+  it('reads a page of likes and an open playlist, and refuses a broken answer', () => {
+    const tracks = [{ ref: 'sc:1', title: 'a', artist: 'b' }, { title: '' }]
+    expect(readLikesPage(200, { count: 60, tracks, next: 58 })).toMatchObject({ next: 58, tracks: [{ ref: 'sc:1', title: 'a' }] })
+    expect(readLikesPage(200, { count: 3, tracks, next: null })?.next).toBeNull()
+    expect(readLikesPage(404, null)).toBeNull()
+    expect(readLikesPage(200, 'x')).toBeNull()
+    expect(readPlaylistTracks(200, { name: ' Ночь ', tracks, truncated: true })).toMatchObject({ name: 'Ночь', truncated: true })
+    expect(readPlaylistTracks(200, { name: 'Ночь', tracks: 'x' })?.tracks).toEqual([])
+    expect(readPlaylistTracks(404, null)).toBeNull()
+  })
+})
+
 describe('Э5: ритм, топ недели, Deep, 404', () => {
   it('reads the rhythm only as 30 days with some music', () => {
     const days = Array.from({ length: 30 }, (_, i) => (i === 29 ? 42.4 : i === 3 ? -5 : 0))
@@ -220,7 +280,7 @@ describe('Э5: ритм, топ недели, Deep, 404', () => {
   it('sums up the rhythm and the artist shares', () => {
     expect(rhythmSummary([0, 30, 0, 90])).toEqual({ active: 2, avgMin: 60, max: 90 })
     expect(rhythmSummary([0, 0])).toEqual({ active: 0, avgMin: 0, max: 0 })
-    const a = (plays: number) => ({ name: 'x', plays, coverUrl: null })
+    const a = (plays: number) => ({ name: 'x', plays, coverUrl: null, ref: null })
     expect(artistShares([a(3), a(1)], 400)).toEqual([1, 0])
     expect(artistShares([a(61), a(44)], 412)).toEqual([15, 11])
     expect(artistShares([a(3)], 0)).toBeNull()

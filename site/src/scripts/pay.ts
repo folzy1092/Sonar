@@ -163,8 +163,13 @@ async function initLive(root: HTMLElement, strings: PayStrings, selection: () =>
     return
   }
   if (!live.enabled) return
-  // пределы бесплатного действуют только при включённой оплате — тогда и поясняем их (блок FreeTier)
+  // пределы бесплатного действуют только при включённой оплате — тогда и называем их цифрами (блок FreeTier)
   show(document.querySelector<HTMLElement>('[data-free-note]'), true)
+  document.querySelectorAll<HTMLElement>('[data-free-limit]').forEach((el) => {
+    el.hidden = false
+    const plain = el.parentElement?.querySelector<HTMLElement>('[data-free-plain]')
+    if (plain) plain.hidden = true
+  })
   enableForm(root, strings, live, selection)
 }
 

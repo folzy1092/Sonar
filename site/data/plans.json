@@ -13,7 +13,7 @@
     { "id": "6m", "months": 6, "discount": 0.15 },
     { "id": "12m", "months": 12, "discount": 0.25 }
   ],
-  "free_limits": { "playlists": 5, "import_tracks": 500 },
+  "free_limits": { "playlists": 5, "import_tracks": 2000 },
   "perks": [
     "Объёмный звук 3D · 8D · 12D · 16D",
     "Реверб и пространство: зал, клуб, собор",
