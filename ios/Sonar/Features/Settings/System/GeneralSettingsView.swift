@@ -80,7 +80,7 @@ struct GeneralSettingsView: View {
 
     private func syncSubtitle(_ state: SyncCardState) -> String {
         switch state {
-        case .signedOut: t("Лайки, плейлисты и настройки — на всех твоих устройствах")
+        case .signedOut: t("Лайки, плейлисты и настройки на всех твоих устройствах")
         case .syncing: t("Синхронизирую…")
         case let .failed(message): t(message)
         case .never: t("Ещё не синхронизировалось")
@@ -133,16 +133,16 @@ struct GeneralSettingsView: View {
             // работает без сервера: ядро само проверяет любимых исполнителей (ReleaseNotifier)
             SystemSection(title: t("Уведомления")) {
                 SystemToggle(icon: .bell, title: t("Новинки исполнителей"),
-                             subtitle: t("Вышел трек, сингл или альбом у исполнителя, на которого ты подписан или чьи треки лайкаешь, — покажем при запуске и раз в 3 часа"),
+                             subtitle: t("Если у исполнителя, на которого ты подписан или чьи треки лайкаешь, вышел трек, сингл или альбом, покажем при запуске и раз в 3 часа"),
                              isOn: Binding(get: { settings.bool(ReleaseNotifier.key) },
                                            set: { on in Task { await ReleaseNotifier.shared.setEnabled(on) } }))
                 // пуш ботом о новом ЛС, когда Sonar закрыт: сервер читает настройку из синка (api/dm.py)
                 SystemToggle(icon: .bell, title: t("Сообщения в Telegram, когда Sonar закрыт"),
-                             subtitle: t("Бот пришлёт начало сообщения друга. Выключи — останутся только сообщения в самом Sonar."),
+                             subtitle: t("Бот пришлёт начало сообщения друга. Выключи, и останутся только сообщения в самом Sonar."),
                              isOn: Binding(get: { settings.bool("notify.messages") }, set: { settings.set("notify.messages", $0) }))
                 // реакции друзей (PACK_2 §12): тост здесь и пуш ботом, когда Sonar закрыт (сервер читает из синка)
                 SystemToggle(icon: .bell, title: t("Реакции друзей на твой трек"),
-                             subtitle: t("Тост в Sonar, а когда Sonar закрыт — сообщение бота в Telegram."),
+                             subtitle: t("Тост в Sonar, а когда Sonar закрыт, сообщение бота в Telegram."),
                              isOn: Binding(get: { settings.bool(InboxStore.notifyKey) }, set: { settings.set(InboxStore.notifyKey, $0) }))
             }
             .cascade(2)
@@ -227,7 +227,7 @@ private struct LanguageSheet: View {
                 }
             }
             .background(Theme.card, in: RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
-            Text(t("Не выбран — как в системе"))
+            Text(t("Не выбран, как в системе"))
                 .sonarFont(.meta)
                 .foregroundStyle(Theme.textTertiary)
                 .padding(.horizontal, 4)
@@ -249,7 +249,7 @@ private struct NetworkSection: View {
                          isOn: Binding(get: { offline.isOn }, set: { offline.set($0) }))
             RowDivider()
             SystemToggle(icon: .bell, title: t("Предлагать офлайн-режим"),
-                         subtitle: t("Пропала сеть — одна плашка с кнопкой. Сам режим не включается"),
+                         subtitle: t("Пропала сеть: одна плашка с кнопкой. Сам режим не включается"),
                          isOn: Binding(get: { settings.bool(OfflineSuggest.key) }, set: { settings.set(OfflineSuggest.key, $0) }))
         }
     }

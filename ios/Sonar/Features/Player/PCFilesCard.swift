@@ -39,7 +39,7 @@ struct PCFilesCard: View {
                     .tint(Theme.accent)
                     .transition(.opacity)
             }
-            Text(t("Треки, скачанные на ПК, лягут в «Скачанное» и будут играть без сети. Оборвалось — продолжим с того же места."))
+            Text(t("Треки, скачанные на ПК, лягут в «Скачанное» и будут играть без сети. Если оборвётся, продолжим с того же места."))
                 .font(.system(size: 12))
                 .foregroundStyle(Theme.textTertiary)
                 .fixedSize(horizontal: false, vertical: true)

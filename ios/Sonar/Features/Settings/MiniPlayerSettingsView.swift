@@ -80,7 +80,7 @@ struct MiniPlayerSettingsView: View {
                         .background(MiniPlayerSurface(height: BottomChrome.miniHeight))
                         .padding(.top, 6)
                 } else {
-                    HintCard(icon: .play, text: "Включи любой трек — здесь появится живой мини-плеер")
+                    HintCard(icon: .play, text: "Включи любой трек, и здесь появится живой мини-плеер")
                 }
 
                 presets

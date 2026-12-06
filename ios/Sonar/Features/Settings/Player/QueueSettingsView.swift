@@ -13,7 +13,7 @@ struct QueueSettingsView: View {
 
     var body: some View {
         PlayerSettingsPage(title: "Очередь") {
-            PlayerCard(title: "Продолжить с прошлого раза", footer: "Что вернуть при открытии Sonar — на паузе, с той же секунды") {
+            PlayerCard(title: "Продолжить с прошлого раза", footer: "Что вернуть при открытии Sonar: на паузе, с той же секунды") {
                 ChoiceTiles(items: RestoreMode.allCases.map(\.item), selected: RestoreMode.current(settings).rawValue, height: 84) {
                     RestoreMode.from($0).save(settings)
                 }
@@ -34,21 +34,21 @@ struct QueueSettingsView: View {
 
             PlayerCard {
                 PlayerToggleRow(icon: .next, title: "Предпросмотр следующего",
-                                subtitle: "За 10 секунд до конца — «Дальше» с названием следующего в мини-плеере и плеере",
+                                subtitle: "За 10 секунд до конца показываем «Дальше» с названием следующего в мини-плеере и плеере",
                                 isOn: flag("queue.preview"))
                 PlayerRowDivider()
                 PlayerToggleRow(icon: .listExpand, title: "Авто похожие",
-                                subtitle: "Как в SoundCloud: после любой очереди — поиска, Любимых, плейлиста — играют похожие треки",
+                                subtitle: "Как в SoundCloud: после любой очереди (поиска, Любимых, плейлиста) играют похожие треки",
                                 isOn: flag("general.similar_autoplay"))
                 PlayerRowDivider()
                 PlayerToggleRow(icon: .listCheck, title: "Добавлять следующие",
-                                subtitle: "Нажатый трек ставит в очередь и треки после него; выключено — играет только он",
+                                subtitle: "Нажатый трек ставит в очередь и треки после него; выключено: играет только он",
                                 isOn: flag("queue.add_following"))
             }
             .cascade(2)
 
             PlayerCard(title: "Sonar Mix", footer: "Без сети волна играет то, что успела подкачать: на Wi‑Fi следующие 15 треков "
-                + "сохраняются на телефон (файлами — потоки HLS SoundCloud так не сохранить). Сыгранное удаляется само.") {
+                + "сохраняются на телефон (потоки HLS SoundCloud файлами не сохранить). Сыгранное удаляется само.") {
                 PlayerToggleRow(icon: .cloudOff, title: "Волна без сети",
                                 subtitle: "Подкачивать следующие треки волны на Wi‑Fi",
                                 isOn: flag("storage.wave_offline"))

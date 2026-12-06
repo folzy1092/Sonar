@@ -29,7 +29,7 @@ struct ApiKeyView: View {
         SystemScreen(title: t("Ключ API")) {
             if offline {
                 HStack(spacing: Sp.s3) {
-                    Text(t("Нет связи — ключ создаётся, когда сервер ответит"))
+                    Text(t("Нет связи. Ключ создастся, когда сервер ответит"))
                         .sonarFont(.small)
                         .foregroundStyle(Theme.textSecondary)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -66,7 +66,7 @@ struct ApiKeyView: View {
                 }
                 .cascade(1)
             } else if let key = info?.key {
-                SystemSection(title: t("Ключ API"), footer: t("Ключ и адрес — как пароль: не показывай их другим.")) {
+                SystemSection(title: t("Ключ API"), footer: t("Ключ и адрес как пароль: не показывай их другим.")) {
                     SystemRow(icon: .key, title: revealed ? key : Self.masked(key), subtitle: created(info?.createdAt))
                     RowDivider()
                     SystemButtonRow(icon: .eyeClosed, title: revealed ? t("Скрыть ключ") : t("Показать ключ")) {
@@ -88,7 +88,7 @@ struct ApiKeyView: View {
                 }
                 .cascade(2)
             } else {
-                SystemSection(footer: loading || offline ? nil : t("Ключа ещё нет — создай, и боты и сервисы смогут читать «Сейчас играет».")) {
+                SystemSection(footer: loading || offline ? nil : t("Ключа ещё нет. Создай, и боты и сервисы смогут читать «Сейчас играет».")) {
                     if loading, !offline {
                         HStack { Spacer(); ProgressView().tint(Theme.textSecondary); Spacer() }.padding(20)
                     } else {
@@ -99,7 +99,7 @@ struct ApiKeyView: View {
             }
 
             if account.signedIn {
-                SystemSection(footer: t("Вебхуков — не больше {n}", ["n": String(Webhooks.defaultMax)])) {
+                SystemSection(footer: t("Вебхуков не больше {n}", ["n": String(Webhooks.defaultMax)])) {
                     NavigationLink { WebhooksView() } label: {
                         SystemRow(icon: .bolt, title: t("Вебхуки"), chevron: true)
                     }
@@ -135,7 +135,7 @@ struct ApiKeyView: View {
             Button(t("Перевыпустить"), role: .destructive) { create() }
             Button(t("Отмена"), role: .cancel) {}
         } message: {
-            Text(t("Старый ключ сразу перестанет работать — обнови его в selfbot и других сервисах."))
+            Text(t("Старый ключ сразу перестанет работать. Обнови его в selfbot и других сервисах."))
         }
         .alert(t("Удалить ключ?"), isPresented: $confirmDelete) {
             Button(t("Удалить"), role: .destructive) { remove() }

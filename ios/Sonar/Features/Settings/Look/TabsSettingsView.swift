@@ -32,7 +32,7 @@ struct TabsSettingsView: View {
                            value: settings.bool(LookKey.tabsAdapt) ? "Панель в цвет темы" : "Панель цвета поверхности",
                            isOn: binding(LookKey.tabsAdapt))
                 LookToggle(title: "Сворачивать при прокрутке",
-                           value: settings.bool(LookKey.tabsCollapse) ? "Вкладки и мини-плеер — в одну строку" : "Панель всегда развёрнута",
+                           value: settings.bool(LookKey.tabsCollapse) ? "Вкладки и мини-плеер в одну строку" : "Панель всегда развёрнута",
                            isOn: binding(LookKey.tabsCollapse))
             }
             .cascade(3)

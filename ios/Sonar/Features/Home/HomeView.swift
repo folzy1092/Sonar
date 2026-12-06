@@ -216,7 +216,7 @@ struct HomeView: View {
                     MosaicPlaceholder()
                 }
             } else {
-                HintCard(icon: .heart, text: "Лайкни пару треков — здесь появятся подборки «Для вас» и «Открытия»")
+                HintCard(icon: .heart, text: "Лайкни пару треков, и здесь появятся подборки «Для вас» и «Открытия»")
             }
         } else {
             ScrollView(.horizontal) {

@@ -12,7 +12,7 @@ struct SpotifyServiceSection: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            SettingsSection(title: "Spotify", footer: t("На iPhone Spotify не играет: лайки, плейлисты и поиск — отсюда, а трек сыграет резервный сервис. На ПК с Premium Spotify играет сам.")) {
+            SettingsSection(title: "Spotify", footer: t("Лайки, плейлисты и поиск Spotify работают здесь, но сам трек на iPhone сыграет резервный сервис. На ПК с Premium Spotify играет сам.")) {
                 if let account {
                     connectedRow(account)
                         .transition(.opacity)
