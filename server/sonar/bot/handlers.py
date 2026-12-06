@@ -8,13 +8,14 @@ import secrets
 import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from html import escape
 
 from aiogram import Bot, F, Router
 from aiogram.exceptions import TelegramBadRequest
 from aiogram.filters import Command, CommandObject, CommandStart
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
-from aiogram.types import CallbackQuery, ChatJoinRequest, Message
+from aiogram.types import CallbackQuery, ChatJoinRequest, LinkPreviewOptions, Message
 
 from .. import builds, dotify, payments, sessions, staff
 from ..admin import users as admin_users
@@ -117,6 +118,12 @@ def staff_only(ctx: Ctx):
 
 
 # ---- команды ----
+
+@router.message(CommandStart(), F.chat.type != "private")
+async def cmd_start_group(msg: Message, ctx: Ctx):
+    """В группах (чат «Sonar Chat», комментарии, закрытая группа Deep) меню не открываем: всё в личке."""
+    await ctx.shower.send(msg.chat.id, S.group_start(ctx.bot_username), reply_to=msg.message_id)
+
 
 @router.message(CommandStart())
 async def cmd_start(msg: Message, command: CommandObject, state: FSMContext, ctx: Ctx):
@@ -537,15 +544,33 @@ async def dotify_button(q: CallbackQuery, state: FSMContext, ctx: Ctx, user: Use
     await ctx.shower.edit(q.message, S.dotify_done(c.new, c.have))
 
 
+STATUS_GROUP_GAP_S = 45
+_status_group_last: dict[int, float] = {}   # chat_id → time.monotonic() последнего ответа /status в группе
+
+
 @router.message(Command("status"))
 async def cmd_status(msg: Message, ctx: Ctx):
-    await ctx.shower.send(msg.chat.id, await status_screen(ctx, msg.from_user.id))
+    tg_id = msg.from_user.id if msg.from_user else 0
+    group = msg.chat.type != "private"
+    if group:
+        # В группе не чаще одного ответа за 45 с: остальные /status молча игнорируем, чтобы не флудить чат.
+        now = time.monotonic()
+        last = _status_group_last.get(msg.chat.id)
+        if last is not None and now - last < STATUS_GROUP_GAP_S:
+            return
+        _status_group_last[msg.chat.id] = now
+    await ctx.shower.send(msg.chat.id, await status_screen(ctx, tg_id, group=group),
+                          reply_to=msg.message_id if group else None)
 
 
-async def status_screen(ctx: Ctx, tg_id: int, fresh: bool = False) -> Screen:
-    items = await ctx.status.current(max_age_s=0 if fresh else 60)
-    return S.status(items, ctx.accounts.listening_now(), ctx.accounts.users_count(), ctx.status.uptime(), ctx.is_owner(tg_id),
-                    ctx.status.never_ok(), day=ctx.accounts.listeners_24h())
+async def status_screen(ctx: Ctx, tg_id: int, fresh: bool = False, group: bool = False) -> Screen:
+    """В группе — публичный вид, как у любого пользователя: подробности владельца (хранилище, ошибки) в чат не выводим.
+    Принудительную проверку по кнопке «Обновить» (max_age_s=0) делает только владелец и только в личке; остальным —
+    кэш на 60 с, иначе любой участник мог бы гонять проверки без конца."""
+    owner = ctx.is_owner(tg_id)
+    items = await ctx.status.current(max_age_s=0 if fresh and owner and not group else 60)
+    return S.status(items, ctx.accounts.listening_now(), ctx.accounts.users_count(), ctx.status.uptime(),
+                    ctx.is_owner(tg_id) and not group, ctx.status.never_ok(), day=ctx.accounts.listeners_24h())
 
 
 # ---- кнопки ----
@@ -601,7 +626,7 @@ async def on_button(q: CallbackQuery, state: FSMContext, ctx: Ctx):
         await state.clear()
         return await quick_link(ctx, msg, q.from_user)
     if head == "status":
-        return await edit(await status_screen(ctx, q.from_user.id, fresh=True))
+        return await edit(await status_screen(ctx, q.from_user.id, fresh=True, group=msg.chat.type != "private"))
     if head == "main":
         await state.clear()
         return await edit(S.main(user, ctx.settings))
@@ -627,12 +652,12 @@ async def on_button(q: CallbackQuery, state: FSMContext, ctx: Ctx):
         if rest == "chat":
             link = await deep.invite(ctx, user)
             if link is None:
-                return await edit(Screen(html=f"{e('warning')} <b>Чат подписчиков</b>\n" + S.quote(
+                return await edit(Screen(html=f"{e('warning')} <b>Sonar Deep Lounge</b>\n" + S.quote(
                     "Ссылку сейчас не выдать: нет действующей Deep или Telegram не ответил. Попробуй позже."),
                     kb=[[Btn("Назад", "back", "deep")]]))
-            return await edit(Screen(html=f"{e('users')} <b>Чат подписчиков</b>\n" + S.quote(
+            return await edit(Screen(html=f"{e('users')} <b>Sonar Deep Lounge</b>\n" + S.quote(
                 "Ссылка только для тебя, живёт сутки: бот пустит по ней лишь твой Telegram. Кончится Deep — выведет из чата."),
-                kb=[[Btn("Войти в чат", "users", url=link)], [Btn("Назад", "back", "deep")]]))
+                kb=[[Btn("Войти в Lounge", "users", url=link)], [Btn("Назад", "back", "deep")]]))
         return await edit(deep.deep_screen(ctx.accounts.con, user, ctx.settings))
     if head == "versions":
         return await edit(versions_screen(ctx, user, q.from_user.id))
@@ -780,6 +805,33 @@ def post_markup(d: Draft):
     return Screen(html="", kb=[[Btn(t, url=u) for t, u in row] for row in d.rows()]).markup()
 
 
+def report_url(ctx: Ctx) -> str:
+    return f"https://t.me/{ctx.bot_username}?start=report"
+
+
+def post_footer(ctx: Ctx) -> str:
+    """Подвал поста: «Чат · Баг или идея» ссылками (HTML). Чата нет в настройках — только «Баг или идея»."""
+    parts = []
+    if ctx.settings.chat_url:
+        parts.append(f'{e("sent")} <a href="{escape(ctx.settings.chat_url, quote=True)}">Чат</a>')
+    parts.append(f'{e("badge_bug")} <a href="{escape(report_url(ctx), quote=True)}">Баг или идея</a>')
+    return " · ".join(parts)
+
+
+async def send_post(ctx: Ctx, to: int | str, d: Draft) -> Message:
+    """Копия поста с кнопками — и в предпросмотр, и в канал, чтобы они не расходились. С подвалом текстовый пост
+    отправляется заново (у копии текст не поменять), у фото и видео меняется подпись."""
+    markup = post_markup(d)
+    if not d.footer:
+        return await ctx.bot.copy_message(to, d.chat_id, d.message_id, reply_markup=markup)
+    html = (d.html + "\n\n" if d.html else "") + post_footer(ctx)
+    if d.is_text:
+        # Без настройки превью Telegram показал бы карточку первой ссылки — то есть ссылки на чат из подвала.
+        preview = LinkPreviewOptions(**d.link_preview) if d.link_preview else LinkPreviewOptions(is_disabled=True)
+        return await ctx.bot.send_message(to, html, parse_mode="HTML", reply_markup=markup, link_preview_options=preview)
+    return await ctx.bot.copy_message(to, d.chat_id, d.message_id, caption=html, parse_mode="HTML", reply_markup=markup)
+
+
 async def post_button(q: CallbackQuery, rest: str, state: FSMContext, ctx: Ctx):
     if not ctx.is_owner(q.from_user.id):
         return None
@@ -795,20 +847,33 @@ async def post_button(q: CallbackQuery, rest: str, state: FSMContext, ctx: Ctx):
         await q.answer("Начни заново: пришли пост", show_alert=True)
         await state.set_state(Post.message)
         return await edit(S.post_ask(channel))
+    chat_url = ctx.settings.chat_url
 
     async def save_and_show():
         await state.update_data(post=d.dump())
         await state.set_state(None)
-        return await edit(S.post_builder(d, channel))
+        return await edit(S.post_builder(d, channel, chat_url))
 
     if action == "add":
         await state.set_state(Post.button_text)
         return await edit(S.post_ask_button_text())
-    if action == "preset" and arg in PLATFORMS:
+    if action == "preset" and (arg in PLATFORMS or (arg == "chat" and chat_url)):
         try:
-            d.add(PLATFORMS[arg], preset_url(ctx, arg))
+            if arg == "chat":
+                d.add("Чат", chat_url)
+            else:
+                d.add(PLATFORMS[arg], preset_url(ctx, arg))
         except ReleaseError as err:
             await q.answer(err.text, show_alert=True)
+        return await save_and_show()
+    if action == "template":
+        try:
+            d.set_template(preset_url(ctx, "windows"), preset_url(ctx, "ios"), chat_url, report_url(ctx))
+        except ReleaseError as err:
+            await q.answer(err.text, show_alert=True)
+        return await save_and_show()
+    if action == "footer":
+        d.footer = not d.footer
         return await save_and_show()
     if action == "row":
         d.cycle_row()
@@ -819,16 +884,19 @@ async def post_button(q: CallbackQuery, rest: str, state: FSMContext, ctx: Ctx):
     if action == "back":
         return await save_and_show()
     if action == "preview":
-        await ctx.bot.copy_message(q.message.chat.id, d.chat_id, d.message_id, reply_markup=post_markup(d))
-        return await ctx.shower.send(q.message.chat.id, S.post_builder(d, channel))
+        try:
+            await send_post(ctx, q.message.chat.id, d)
+        except Exception as err:  # noqa: BLE001 — подпись с подвалом длиннее 1024 знаков, пост удалён
+            await q.answer(f"Не вышло: {err}"[:190], show_alert=True)
+        return await ctx.shower.send(q.message.chat.id, S.post_builder(d, channel, chat_url))
     if action == "ask":
         return await edit(S.post_confirm(channel, len(d.buttons)))
     if action == "publish":
         try:
-            sent = await ctx.bot.copy_message(channel, d.chat_id, d.message_id, reply_markup=post_markup(d))
+            sent = await send_post(ctx, channel, d)
         except Exception as err:  # noqa: BLE001 — бот не админ канала, канал не найден
             await q.answer(f"Не вышло: {err}"[:190], show_alert=True)
-            return await edit(S.post_builder(d, channel))
+            return await edit(S.post_builder(d, channel, chat_url))
         await state.clear()
         await ctx.logs.event("📢", f"Пост в {channel}", q.from_user, [f"Кнопок: {len(d.buttons)} · id {sent.message_id}"])
         await q.answer("Опубликовано")
@@ -836,14 +904,32 @@ async def post_button(q: CallbackQuery, rest: str, state: FSMContext, ctx: Ctx):
     return None
 
 
+def preview_options_of(msg: Message) -> dict | None:
+    """Настройка превью ссылки исходного поста — обычным словарём для хранения в состоянии. Поля aiogram без значения
+    (у них стоит `Default(...)`, а не bool / str) отбрасываем."""
+    opts = msg.link_preview_options
+    if not opts:
+        return None
+    out = {}
+    for k in ("is_disabled", "prefer_small_media", "prefer_large_media", "show_above_text"):
+        v = getattr(opts, k, None)
+        if isinstance(v, bool):
+            out[k] = v
+    if isinstance(opts.url, str) and opts.url:
+        out["url"] = opts.url
+    return out or None
+
+
 @router.message(Post.message)
 async def post_message(msg: Message, state: FSMContext, ctx: Ctx):
     if not ctx.is_owner(msg.from_user.id):
         return
-    d = Draft(chat_id=msg.chat.id, message_id=msg.message_id)
+    lp = preview_options_of(msg)
+    d = Draft(chat_id=msg.chat.id, message_id=msg.message_id, html=msg.html_text or "", is_text=bool(msg.text),
+              link_preview=lp or None)
     await state.update_data(post=d.dump())
     await state.set_state(None)
-    await ctx.shower.send(msg.chat.id, S.post_builder(d, ctx.settings.channel))
+    await ctx.shower.send(msg.chat.id, S.post_builder(d, ctx.settings.channel, ctx.settings.chat_url))
 
 
 @router.message(Post.button_text, F.text)
@@ -867,7 +953,7 @@ async def post_button_url(msg: Message, state: FSMContext, ctx: Ctx):
         return await say(ctx, msg.chat.id, f"{e('cancel')} {err.text}")
     await state.update_data(post=d.dump())
     await state.set_state(None)
-    await ctx.shower.send(msg.chat.id, S.post_builder(d, ctx.settings.channel))
+    await ctx.shower.send(msg.chat.id, S.post_builder(d, ctx.settings.channel, ctx.settings.chat_url))
 
 
 async def send_alert(ctx: Ctx, q: CallbackQuery, rel) -> None:
@@ -1292,7 +1378,6 @@ def _placeholder(text: str | None) -> str:
 
 @router.message(PackAdd.wait)
 async def pack_add(msg: Message, ctx: Ctx):
-    from html import escape
 
     from aiogram.types import BufferedInputFile, InputSticker
     from .packimg import to_badge

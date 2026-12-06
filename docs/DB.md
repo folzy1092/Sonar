@@ -726,6 +726,14 @@ CREATE TABLE deep_chat (                        -- кому бот выдал с
   invited_at    INTEGER NOT NULL
 );
 
+CREATE TABLE deep_reminders (                   -- напоминания бота об окончании своей Deep (bot/deep.py), по одному на вид
+  user_id       TEXT NOT NULL,                  -- без каскада, как deep_chat
+  ends_at       INTEGER NOT NULL,               -- конец подписки, о котором напомнили: продлили — конец другой, напомним заново
+  kind          TEXT NOT NULL,                  -- week (за 7 дней) · day (за сутки) · ended (после конца, не позже 3 суток)
+  sent_at       INTEGER NOT NULL,
+  PRIMARY KEY (user_id, ends_at, kind)
+);
+
 CREATE TABLE admins (                           -- свой вход админки, не аккаунт Sonar
   id            INTEGER PRIMARY KEY,
   login         TEXT UNIQUE NOT NULL COLLATE NOCASE,

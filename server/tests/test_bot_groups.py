@@ -1,0 +1,345 @@
+"""Бот в группах и шаблон кнопок под постами канала (решение владельца 2026-12-06)."""
+
+import asyncio
+import json
+from types import SimpleNamespace
+
+from aiogram.types import Chat, Message, Update, User
+
+from sonar.bot import handlers as H
+from sonar.bot import screens as S
+from sonar.config import Settings
+from sonar.posts import Draft
+
+CHAT = "https://t.me/sonarchat"
+
+
+class Shower:
+    def __init__(self):
+        self.shown = []
+        self.edited = []
+
+    async def send(self, chat_id, screen, reply_to=None):
+        self.shown.append((chat_id, screen, reply_to))
+
+    async def edit(self, msg, screen):
+        self.edited.append(screen)
+
+
+class Bot:
+    def __init__(self):
+        self.copied = []
+        self.sent = []
+
+    async def copy_message(self, to, from_chat, message_id, **kw):
+        self.copied.append((to, message_id, kw))
+        return SimpleNamespace(message_id=1)
+
+    async def send_message(self, to, text, **kw):
+        self.sent.append((to, text, kw))
+        return SimpleNamespace(message_id=2)
+
+
+class State:
+    def __init__(self, post=None):
+        self.data = {"post": post} if post else {}
+
+    async def get_data(self):
+        return dict(self.data)
+
+    async def update_data(self, **kw):
+        self.data.update(kw)
+
+    async def set_state(self, s):
+        pass
+
+
+class Query:
+    def __init__(self, owner=1):
+        self.from_user = SimpleNamespace(id=owner)
+        self.message = SimpleNamespace(chat=SimpleNamespace(id=owner))
+        self.answers = []
+
+    async def answer(self, text="", show_alert=False):
+        self.answers.append(text)
+
+
+def ctx(chat_url=CHAT):
+    s = Settings(owner_tg_id=1, chat_url=chat_url)
+    return SimpleNamespace(settings=s, shower=Shower(), bot=Bot(), bot_username="SonarMusicApp", releases=None,
+                           is_owner=lambda tg: tg == 1)
+
+
+def run_post(c, action, post):
+    st, q = State(post.dump()), Query()
+    asyncio.run(H.post_button(q, action, st, c))
+    return Draft.of(st.data["post"]), q
+
+
+def buttons(screen):
+    return [b for row in screen.kb for b in row]
+
+
+# ---- /start и /status в группах ----
+
+def test_group_start_screen_has_open_bot_button_and_no_menu():
+    scr = S.group_start("SonarMusicApp")
+    assert scr.html == "Я работаю в личных сообщениях"
+    [btn] = buttons(scr)
+    assert btn.text == "Открыть бота" and btn.url == "https://t.me/SonarMusicApp?start="
+    assert scr.banner is None
+
+
+def test_cmd_start_group_replies_with_button_to_the_message():
+    c = ctx()
+    msg = SimpleNamespace(chat=SimpleNamespace(id=-100, type="supergroup"), message_id=7)
+    asyncio.run(H.cmd_start_group(msg, c))
+    chat_id, screen, reply_to = c.shower.shown[-1]
+    assert (chat_id, reply_to) == (-100, 7)
+    assert screen.html == "Я работаю в личных сообщениях" and buttons(screen)[0].url.startswith("https://t.me/SonarMusicApp")
+
+
+HIT: list[str] = []
+
+
+def feed(text, chat_type, monkeypatch):
+    """Прогоняет `text` через роутер бота. Возвращает имя сработавшего обработчика."""
+    hit = HIT
+    hit.clear()
+
+    async def fake(name, *a, **kw):
+        HIT.append(name)
+
+    for ob in H.router.message.handlers:
+        name = getattr(ob.callback, "__name__", "")
+        if name in ("cmd_start", "cmd_start_group", "cmd_status") and not getattr(ob.callback, "_probe", False):
+            probe = (lambda n: lambda *a, **kw: fake(n))(name)
+            probe.__name__, probe._probe = name, True
+            monkeypatch.setattr(ob, "callback", probe)
+    chat = Chat(id=-100 if chat_type != "private" else 5, type=chat_type)
+    n = len(text.split()[0])
+    msg = Message(message_id=1, date=0, chat=chat, from_user=User(id=5, is_bot=False, first_name="x"), text=text,
+                  entities=[{"type": "bot_command", "offset": 0, "length": n}])
+    async def go():
+        from aiogram import Bot
+        b = Bot("1:AAA")
+        b._me = SimpleNamespace(id=1, username="SonarMusicApp", is_bot=True, first_name="Sonar")
+        await H.router.propagate_event("message", msg, bot=b, ctx=ctx(), state=State(), event_update=Update(update_id=1, message=msg))
+        await b.session.close()
+
+    asyncio.run(go())
+    return list(hit)
+
+
+def test_router_start_in_group_and_in_private(monkeypatch):
+    assert feed("/start", "supergroup", monkeypatch) == ["cmd_start_group"]
+    assert feed("/start@SonarMusicApp", "group", monkeypatch) == ["cmd_start_group"]
+
+
+def test_router_start_in_private_is_unchanged(monkeypatch):
+    assert feed("/start", "private", monkeypatch) == ["cmd_start"]
+    assert feed("/start link_abc", "private", monkeypatch) == ["cmd_start"]
+
+
+def test_router_status_works_in_group_with_mention(monkeypatch):
+    assert feed("/status", "supergroup", monkeypatch) == ["cmd_status"]
+    assert feed("/status@SonarMusicApp", "supergroup", monkeypatch) == ["cmd_status"]
+
+
+class StatusStub:
+    def __init__(self):
+        self.seen = []
+
+    async def current(self, max_age_s):
+        self.seen.append(max_age_s)
+        return {}
+
+    def uptime(self):
+        return 99.9
+
+    def never_ok(self):
+        return set()
+
+
+def status_ctx(st):
+    c = ctx()
+    c.status = st
+    c.accounts = SimpleNamespace(listening_now=lambda: 0, users_count=lambda: 3, listeners_24h=lambda: 1)
+    return c
+
+
+def test_status_in_group_is_public_view_without_owner_details():
+    st = StatusStub()
+    seen = st.seen
+
+    c = status_ctx(st)
+    H._status_group_last.clear()
+    msg = SimpleNamespace(chat=SimpleNamespace(id=-100, type="supergroup"), message_id=7, from_user=SimpleNamespace(id=1))
+    asyncio.run(H.cmd_status(msg, c))
+    _, screen, reply_to = c.shower.shown[-1]
+    assert reply_to == 7 and "Хранилище" not in screen.html and "lrclib" not in screen.html
+    asyncio.run(H.status_screen(c, 1, fresh=True, group=True))
+    assert seen[-1] == 60       # из группы проверки не форсируем
+    private = asyncio.run(H.status_screen(c, 1))
+    assert "Хранилище" in private.html
+
+
+def test_second_status_in_same_group_within_45s_is_ignored(monkeypatch):
+    H._status_group_last.clear()
+    now = [1000.0]
+    monkeypatch.setattr(H.time, "monotonic", lambda: now[0])
+    c = status_ctx(StatusStub())
+
+    def send(chat_id, chat_type="supergroup"):
+        msg = SimpleNamespace(chat=SimpleNamespace(id=chat_id, type=chat_type), message_id=7, from_user=SimpleNamespace(id=5))
+        asyncio.run(H.cmd_status(msg, c))
+
+    send(-100)
+    now[0] += 44
+    send(-100)
+    assert len(c.shower.shown) == 1             # второй за 45 с молча проигнорирован
+    send(-200)
+    assert len(c.shower.shown) == 2             # другая группа — свой счётчик
+    now[0] += 2
+    send(-100)
+    assert len(c.shower.shown) == 3             # прошло больше 45 с
+    send(5, "private")
+    send(5, "private")
+    assert len(c.shower.shown) == 5             # в личке лимита нет
+
+
+def test_only_owner_in_private_forces_fresh_status():
+    st = StatusStub()
+    c = status_ctx(st)
+    asyncio.run(H.status_screen(c, 1, fresh=True))
+    assert st.seen[-1] == 0                      # владелец, личка
+    asyncio.run(H.status_screen(c, 5, fresh=True))
+    assert st.seen[-1] == 60                     # не владелец — кэш
+    asyncio.run(H.status_screen(c, 1, fresh=True, group=True))
+    assert st.seen[-1] == 60                     # владелец в группе — тоже кэш
+    asyncio.run(H.status_screen(c, 1))
+    assert st.seen[-1] == 60                     # без «Обновить» — кэш
+
+
+# ---- шаблон и подвал поста ----
+
+def test_template_sets_two_rows_of_two():
+    d, _ = run_post(ctx(), "template", Draft(chat_id=1, message_id=2))
+    assert [[t for t, _ in row] for row in d.rows()] == [["Windows", "iPhone"], ["Чат", "Баг или идея"]]
+    assert dict(d.buttons)["Чат"] == CHAT
+    assert dict(d.buttons)["Баг или идея"] == "https://t.me/SonarMusicApp?start=report"
+
+
+def test_template_replaces_old_buttons_and_resets_row_width():
+    old = Draft(chat_id=1, message_id=2, buttons=[["Свой", "https://a.ru/x"]], per_row=3)
+    d, _ = run_post(ctx(), "template", old)
+    assert len(d.buttons) == 4 and d.per_row == 2
+
+
+def test_template_without_chat_url_has_no_chat_button():
+    d, _ = run_post(ctx(None), "template", Draft(chat_id=1, message_id=2))
+    assert [[t for t, _ in row] for row in d.rows()] == [["Windows", "iPhone"], ["Баг или идея"]]
+
+
+def test_chat_preset_adds_button_and_is_hidden_without_setting():
+    d, _ = run_post(ctx(), "preset:chat", Draft(chat_id=1, message_id=2))
+    assert d.buttons == [["Чат", CHAT]]
+    d, _ = run_post(ctx(None), "preset:chat", Draft(chat_id=1, message_id=2))
+    assert d.buttons == []
+    with_chat = [b.text for b in buttons(S.post_builder(Draft(message_id=2), "@c", CHAT))]
+    without = [b.text for b in buttons(S.post_builder(Draft(message_id=2), "@c", None))]
+    assert "+ Чат" in with_chat and "+ Чат" not in without and "Шаблон Sonar" in without
+
+
+def test_footer_toggle_and_builder_label():
+    d, _ = run_post(ctx(), "footer", Draft(chat_id=1, message_id=2))
+    assert d.footer is True
+    assert "Подвал: вкл" in [b.text for b in buttons(S.post_builder(d, "@c"))]
+    d, _ = run_post(ctx(), "footer", d)
+    assert d.footer is False
+
+
+def test_footer_text_has_links_and_premium_emoji():
+    f = H.post_footer(ctx())
+    assert f'<a href="{CHAT}">Чат</a>' in f and "start=report" in f and "Баг или идея</a>" in f
+    assert "tg-emoji" in f and " · " in f
+    assert "Чат" not in H.post_footer(ctx(None))
+
+
+def test_footer_is_appended_to_text_post_and_same_in_preview():
+    c = ctx()
+    d = Draft(chat_id=1, message_id=2, html="<b>Привет</b>", is_text=True, footer=True)
+    asyncio.run(H.send_post(c, "@chan", d))
+    asyncio.run(H.send_post(c, 99, d))
+    (to, text, kw), (_, preview, _) = c.bot.sent
+    assert to == "@chan" and text == preview
+    assert text.startswith("<b>Привет</b>\n\n") and text.endswith(H.post_footer(c)) and kw["parse_mode"] == "HTML"
+    assert c.bot.copied == []
+
+
+def test_footer_goes_to_caption_of_media_post_and_without_footer_copy_is_untouched():
+    c = ctx()
+    d = Draft(chat_id=1, message_id=2, html="Подпись", footer=True)
+    asyncio.run(H.send_post(c, "@chan", d))
+    _, _, kw = c.bot.copied[-1]
+    assert kw["caption"] == "Подпись\n\n" + H.post_footer(c) and kw["parse_mode"] == "HTML"
+    d.footer = False
+    asyncio.run(H.send_post(c, "@chan", d))
+    assert "caption" not in c.bot.copied[-1][2] and c.bot.sent == []
+
+
+def test_media_without_caption_gets_footer_only():
+    c = ctx()
+    asyncio.run(H.send_post(c, "@chan", Draft(chat_id=1, message_id=2, footer=True)))
+    assert c.bot.copied[-1][2]["caption"] == H.post_footer(c)
+
+
+def test_text_post_with_footer_has_link_preview_disabled_by_default():
+    c = ctx()
+    asyncio.run(H.send_post(c, "@chan", Draft(chat_id=1, message_id=2, html="Привет", is_text=True, footer=True)))
+    assert c.bot.sent[-1][2]["link_preview_options"].is_disabled is True
+
+
+def test_text_post_with_footer_keeps_saved_link_preview():
+    c = ctx()
+    d = Draft(chat_id=1, message_id=2, html="Привет", is_text=True, footer=True,
+              link_preview={"url": "https://a.ru/x", "prefer_large_media": True})
+    asyncio.run(H.send_post(c, "@chan", Draft.of(d.dump())))
+    lp = c.bot.sent[-1][2]["link_preview_options"]
+    assert lp.url == "https://a.ru/x" and lp.prefer_large_media is True and lp.is_disabled is not True
+
+
+def test_post_message_saves_link_preview_of_source_message():
+    from aiogram.types import LinkPreviewOptions
+    saved = []
+
+    class Shown:
+        async def send(self, chat_id, screen, reply_to=None):
+            saved.append(screen)
+
+    c = ctx()
+    c.shower = Shown()
+
+    def run(opts):
+        st = State()
+        msg = SimpleNamespace(from_user=SimpleNamespace(id=1), chat=SimpleNamespace(id=1), message_id=3, html_text="т",
+                              text="т", link_preview_options=opts)
+        asyncio.run(H.post_message(msg, st, c))
+        return Draft.of(st.data["post"])
+
+    assert run(None).link_preview is None
+    d = run(LinkPreviewOptions(is_disabled=True))
+    assert d.link_preview == {"is_disabled": True}
+    d = run(LinkPreviewOptions(url="https://a.ru/x", prefer_large_media=True))
+    assert d.link_preview == {"prefer_large_media": True, "url": "https://a.ru/x"}
+    json.dumps(d.dump())                         # состояние сериализуемо
+
+
+def test_old_draft_without_link_preview_opens():
+    assert Draft.of({"chat_id": 1, "message_id": 2, "footer": True, "is_text": True}).link_preview is None
+
+
+def test_draft_roundtrip_keeps_footer_fields():
+    d = Draft(chat_id=1, message_id=2, html="x", is_text=True, footer=True)
+    assert Draft.of(d.dump()) == d
+    assert Draft.of({"chat_id": 1, "message_id": 2}).footer is False   # старый черновик без новых полей

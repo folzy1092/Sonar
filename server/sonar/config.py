@@ -33,6 +33,8 @@ class Settings:
     # канал новостей и обновлений — посты с кнопками от имени бота (бот — админ канала)
     channel: str = "@SonarUpdates"
     download_url_ios: str = "https://try-sonar.ru/downloads/release/Sonar.ipa"
+    # ссылка на группу «Sonar Chat»: кнопка «+ Чат» и подвал постов канала (BOT.md §2.6д); пусто — их нет
+    chat_url: str | None = None
     support_group_id: int | None = None
     log_chat_id: int | None = None
     data_thread_id: int | None = None   # тема «Data» лог-группы (бэкапы), создана другим ботом
@@ -76,6 +78,7 @@ def load(env_file: Path | None = None) -> Settings:
         s.data_dir = Path(os.environ["SONAR_DATA_DIR"])
     if os.getenv("SONAR_CHANNEL"):
         s.channel = os.environ["SONAR_CHANNEL"].strip()
+    s.chat_url = os.getenv("SONAR_CHAT_URL", "").strip() or None
     if os.getenv("SONAR_SITE_URL"):
         s.site_url = os.environ["SONAR_SITE_URL"].rstrip("/")
     s.data_dir.mkdir(parents=True, exist_ok=True)

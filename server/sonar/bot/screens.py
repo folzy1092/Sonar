@@ -454,20 +454,32 @@ def post_ask(channel: str) -> Screen:
                   kb=[[Btn("Отмена", "cancel", "rel:admin")]])
 
 
-def post_builder(d: Draft, channel: str) -> Screen:
+def post_builder(d: Draft, channel: str, chat_url: str | None = None) -> Screen:
+    """`chat_url` — ссылка на «Sonar Chat» (`SONAR_CHAT_URL`): нет её — нет и кнопки «+ Чат»."""
     if d.buttons:
         lines = "\n".join(f"{i}. <b>{h(t)}</b> → {h(u)}" for i, (t, u) in enumerate(d.buttons, 1))
     else:
         lines = "Кнопок пока нет — пост уйдёт без них."
+    footer = "включён" if d.footer else "выключен"
+    presets = ([Btn("+ Чат", "sent", "post:preset:chat")] if chat_url else []) + [Btn("Шаблон Sonar", "logo_sonar", "post:template")]
     return Screen(
         html=f"{e('sent')} <b>Кнопки поста</b>\n" + quote(lines, f"В ряд по {d.per_row}")
-        + quote(f"Канал: {h(channel)}. «Предпросмотр» пришлёт пост сюда — так он будет выглядеть."),
+        + quote(f"Подвал со ссылками «Чат · Баг или идея»: <b>{footer}</b>.\n"
+                f"Канал: {h(channel)}. «Предпросмотр» пришлёт пост сюда — так он будет выглядеть."),
         kb=[[Btn("+ Своя кнопка", "success", "post:add")],
             [Btn("+ Windows", "logo_windows", "post:preset:windows"), Btn("+ iPhone", "logo_apple", "post:preset:ios")],
+            presets,
             [Btn(f"В ряд: {d.per_row}", "refresh", "post:row"), Btn("Убрать последнюю", "revoke", "post:pop")],
+            [Btn("Подвал: вкл" if d.footer else "Подвал: выкл", "info", "post:footer")],
             [Btn("Предпросмотр", "versions", "post:preview"), Btn("Опубликовать", "confirm", "post:ask")],
             [Btn("Отмена", "cancel", "rel:admin")]],
     )
+
+
+def group_start(bot_username: str) -> Screen:
+    """`/start` в группе: меню живёт в личке, в группе — только ответ и кнопка перехода."""
+    return Screen(html="Я работаю в личных сообщениях",
+                  kb=[[Btn("Открыть бота", "bot", url=f"https://t.me/{bot_username}?start=")]])
 
 
 def post_ask_button_text() -> Screen:

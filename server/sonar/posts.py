@@ -19,11 +19,18 @@ class Draft:
     message_id: int = 0
     buttons: list[list[str]] = field(default_factory=list)   # [текст, ссылка]
     per_row: int = 2
+    footer: bool = False        # дописать к посту строку «Чат · Баг или идея»
+    html: str = ""              # текст или подпись поста в HTML — нужен, чтобы дописать подвал
+    is_text: bool = False       # пост — текстовое сообщение (копией подпись не поменять, шлём заново)
+    link_preview: dict | None = None   # настройка превью ссылки исходного поста (LinkPreviewOptions); нет — превью выключено
 
     @classmethod
     def of(cls, d: dict | None) -> "Draft":
         d = d or {}
-        return cls(d.get("chat_id", 0), d.get("message_id", 0), [list(b) for b in d.get("buttons", [])], d.get("per_row", 2))
+        lp = d.get("link_preview")
+        return cls(d.get("chat_id", 0), d.get("message_id", 0), [list(b) for b in d.get("buttons", [])], d.get("per_row", 2),
+                   bool(d.get("footer", False)), d.get("html", ""), bool(d.get("is_text", False)),
+                   dict(lp) if isinstance(lp, dict) and lp else None)
 
     def dump(self) -> dict:
         return asdict(self)
@@ -39,6 +46,16 @@ class Draft:
         if len(self.buttons) >= MAX_BUTTONS:
             raise ReleaseError(f"Не больше {MAX_BUTTONS} кнопок")
         self.buttons.append([text[:MAX_TEXT], check_url(url)])
+
+    def set_template(self, windows_url: str, ios_url: str, chat_url: str | None, report_url: str) -> None:
+        """«Шаблон Sonar»: ряды «Windows · iPhone» и «Чат · Баг или идея»; прежние кнопки заменяются.
+        Без `chat_url` второй ряд — одна кнопка «Баг или идея»."""
+        rows = [["Windows", check_url(windows_url)], ["iPhone", check_url(ios_url)]]
+        if chat_url:
+            rows.append(["Чат", check_url(chat_url)])
+        rows.append(["Баг или идея", check_url(report_url)])
+        self.buttons = rows
+        self.per_row = 2
 
     def pop(self) -> None:
         if self.buttons:

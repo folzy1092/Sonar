@@ -335,6 +335,14 @@ CREATE TABLE IF NOT EXISTS deep_chat (
   tg_id         INTEGER NOT NULL,
   invited_at    INTEGER NOT NULL
 );
+-- Напоминания бота об окончании своей Deep: одно на (человек, конец подписки, вид), чтобы не слать дважды.
+CREATE TABLE IF NOT EXISTS deep_reminders (
+  user_id       TEXT NOT NULL,                -- без каскада, как deep_chat
+  ends_at       INTEGER NOT NULL,             -- конец подписки, о котором напомнили (продлили — конец другой, напомним заново)
+  kind          TEXT NOT NULL,                -- week · day · ended
+  sent_at       INTEGER NOT NULL,
+  PRIMARY KEY (user_id, ends_at, kind)
+);
 -- Админка (ADMIN.md): свой вход, отдельно от аккаунтов Sonar.
 CREATE TABLE IF NOT EXISTS admins (
   id            INTEGER PRIMARY KEY,
