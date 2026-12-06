@@ -22,6 +22,9 @@ final class BlendPlayerDeck: BlendDeckControl {
 
     private var automation = BlendDeckAutomation()
     private var stepper: Task<Void, Never>?
+    /// Провал перед перемоткой: номер последней и идёт ли он (HLS — громкость 0 поверх кривых).
+    private var seekToken = 0
+    private var dipped = false
 
     init(player: AVQueuePlayer, item: AVPlayerItem, hls: Bool) {
         self.player = player
@@ -93,8 +96,43 @@ final class BlendPlayerDeck: BlendDeckControl {
         if !hls { dsp.setShift(ratio) }
     }
 
+    /// Перемотка в фазу: провал громкости 10 мс → перемотка точно (без допуска) → громкость обратно за 10 мс.
+    /// Провал — не рампа кривых: у файла отдельный множитель в `BlendDeckDSP`, у HLS — флаг поверх `player.volume`.
+    func blendSeek(toSec sec: Double) {
+        seekToken &+= 1
+        let token = seekToken
+        setDip(true)
+        let target = CMTime(seconds: max(0, sec), preferredTimescale: 600)
+        Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(BlendController.dipSec * 1_000_000_000))
+            guard let self, token == self.seekToken else { return }
+            self.item.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
+                // обработчик AVPlayerItem — не на главном потоке
+                Task { @MainActor in self?.endDip(token) }
+            }
+        }
+    }
+
+    private func setDip(_ down: Bool) {
+        if hls {
+            dipped = down
+            if down { player.volume = 0 }
+        } else {
+            dsp.setDip(down)
+        }
+    }
+
+    /// Перемотка кончилась (или её отменила другая): громкость назад, если за это время не началась новая.
+    private func endDip(_ token: Int) {
+        guard token == seekToken else { return }
+        setDip(false)
+        if hls { player.volume = Float(baseGain * hlsGain) }
+    }
+
     /// Дек отпущен: обычный звук и никаких шагов громкости.
     func stop() {
+        seekToken &+= 1
+        dipped = false
         stepper?.cancel()
         stepper = nil
         if hls {
@@ -117,7 +155,8 @@ final class BlendPlayerDeck: BlendDeckControl {
                 let values = self.automation.step(ms: self.currentTime * 1000, dt: now.timeIntervalSince(last))
                 last = now
                 self.hlsGain = values.gain
-                self.player.volume = Float(self.baseGain * values.gain)
+                // идёт провал перед перемоткой — громкость держим в нуле, вернёт её `endDip`
+                self.player.volume = self.dipped ? 0 : Float(self.baseGain * values.gain)
                 if self.automation.isIdle {
                     self.stepper = nil
                     return

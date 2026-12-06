@@ -5,8 +5,8 @@ import Observation
 // менять — в обоих местах и в тестах (`BlendControllerTests` ↔ `controller.test.ts`).
 //
 // Отличия от ПК: кривые не кладутся рампами по часам, а считаются в деке по времени файла (`BlendDeckProgram`),
-// поэтому нет `schedule` / `freeze`; при уходе фазы B — просто перемотка (провал громкости на ПК закрывает
-// щелчок рамп Web Audio, тут дек сам плавный); свой звук трека B (`sound`) берётся сразу, без ожидания.
+// поэтому нет `schedule` / `freeze`; при уходе фазы B — перемотка деком (`blendSeek`: свой провал громкости 10 мс
+// поверх кривых, не рамп — они «держатся» и перебили бы программу); свой звук трека B (`sound`) берётся сразу.
 
 enum BlendPhase: String, Sendable {
     case idle, planned, prerolling, running, promoting, fallback
@@ -41,6 +41,8 @@ protocol BlendDeckControl: AnyObject {
     func blendRamp(_ ramp: BlendRamp)
     /// Сдвиг тона сведения, множитель частоты.
     func blendShift(_ ratio: Double)
+    /// Перемотка B в фазу: провал громкости (отдельно от кривых и рамп), перемотка на `sec`, громкость назад.
+    func blendSeek(toSec sec: Double)
 }
 
 @MainActor
@@ -60,6 +62,8 @@ protocol BlendHost: AnyObject {
     func release(_ deck: any BlendDeckControl)
     /// Выравниватель громкости не трогает деки, пока идёт переход.
     func hold(_ on: Bool)
+    /// Каждый тик контроллера (50 мс): хозяин пишет журнал перехода сам, не чаще, чем нужно.
+    func trace()
 }
 
 /// Что плеер знает на каждом тике текущего трека.
@@ -117,7 +121,12 @@ final class BlendController {
     static let gainSettleSec = 2.0
     static let shiftSettleBars = 8.0
     static let aRestSec = 1.0
-    static let rateEps = 1e-4
+    /// Скорость дека меняем, только если она ушла больше чем на 0,1 % от новой: `AVPlayer.rate` на каждом тике
+    /// (до 20 раз в секунду) дёргает звук. На ПК — абсолютный `RATE_EPS`, у `<audio>` такого дёрганья нет.
+    static let rateEpsRel = 1e-3
+    /// Провал громкости B перед перемоткой, с — как `DIP_SEC` в `controller.svelte.ts`. В AVPlayer перемотка
+    /// идёт сразу после провала, поэтому цель сдвинута на `base * dipSec`: за это время B «ушёл» бы вперёд.
+    static let dipSec = 0.01
 
     /// Пара A → B с выбранным планом.
     private struct Pair {
@@ -460,6 +469,8 @@ final class BlendController {
 
     private func tick() {
         guard let pair, let l = live else { return }
+        // журнал перехода — с тика контроллера, а не текущего дека: тот может стоять, а переход идёт
+        host.trace()
         let now = host.now()
         if let from = l.settleFrom {
             settle(pair, from: from, now: now)
@@ -534,7 +545,8 @@ final class BlendController {
             if let l = live, l.seeks < Self.maxSeeks, now - l.lastSeekAt >= Self.seekHoldSec {
                 l.seeks += 1
                 l.lastSeekAt = now
-                deck.currentTime = wantMs / 1000
+                // провал громкости на 10 мс, потом перемотка (дек сам): как на ПК, цель — с запасом на этот провал
+                deck.blendSeek(toSec: (wantMs + base * Self.dipSec * 1000) / 1000)
                 setRate(deck, base)
                 return
             }
@@ -643,6 +655,6 @@ final class BlendController {
     }
 
     private func setRate(_ deck: any BlendDeckControl, _ rate: Double) {
-        if abs(deck.rate - rate) > Self.rateEps { deck.rate = rate }
+        if abs(deck.rate - rate) > rate * Self.rateEpsRel { deck.rate = rate }
     }
 }
