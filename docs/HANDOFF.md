@@ -16,8 +16,8 @@
   («Включать реже?» / «Ставить реже?») — свести; скелетон без порога 100 мс; строки iPhone мимо `t()` (`HintCard`,
   `PlayerCard(footer:)`, голые `Text("…")` в AudioSettings, SigningPair, FullPlayer:1622) — не переводятся, так было и раньше.
 - **После слияния:** `cd ios/scripts && node gen-i18n.mjs` (ключи ПК поменялись; старые со «—» в `Strings+Windows*` iPhone
-  уже не зовёт). CI iOS — `gh run list --branch claude/gracious-gauss-ltab0l --workflow ios.yml`, прогон на `26ff429`
-  запущен руками (на `8cbf156` был красный — `scanKey`, починено).
+  уже не зовёт). CI iOS — `gh run list --branch claude/gracious-gauss-ltab0l --workflow ios.yml`, на `26ff429` зелёный (сборка и
+  все тесты; на `8cbf156` был красный — `scanKey`, починено).
 
 # Передача 2026-12-05 → `docs/FIXES_PROMPT.md` (оркестр), остановились после Э1а
 
