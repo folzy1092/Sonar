@@ -28,14 +28,6 @@ const date = new Intl.DateTimeFormat(lang, { day: 'numeric', month: 'long', year
       <Icon name="mc:calendar-line" size={16} />
       <span data-legal-date={updated} data-lang={lang}>{t('Редакция от {date}', { date })}</span>
     </span>
-    {
-      draft && (
-        <span class="doc-head__draft">
-          <Icon name="mc:alert-line" size={16} />
-          {t('Черновик — не проверено юристом')}
-        </span>
-      )
-    }
   </div>
 </header>
 
