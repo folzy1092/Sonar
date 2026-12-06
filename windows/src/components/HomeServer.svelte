@@ -80,7 +80,7 @@
     align-items: center;
     gap: var(--sp-3);
     padding: var(--sp-2) var(--sp-3);
-    margin-bottom: var(--section-gap, var(--sp-6));
+    margin-top: var(--section-gap, var(--sp-6)); /* как .block на Главной: отступ сверху, иначе прилипает к закрепам */
     border-radius: var(--radius-l);
     background: var(--plate);
   }
