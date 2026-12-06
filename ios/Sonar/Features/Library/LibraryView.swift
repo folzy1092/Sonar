@@ -56,6 +56,8 @@ struct LibraryView: View {
     @State private var loadedFor: String?
     @State private var loadedAt = Date.distantPast
     @State private var showImport = false
+    /// «Перенести по ссылке» — экран переноса со вставленной ссылкой (`ImportScreen`).
+    @State private var importRequest: ImportRequest?
     /// Долгое нажатие на свой плейлист → «Переименовать» (COMMUNITY Э10: копию переименовывают как любой свой).
     @State private var renameTarget: SonarPlaylist?
     @State private var nameDraft = ""
@@ -149,6 +151,7 @@ struct LibraryView: View {
             .presentationCornerRadius(30)
             .presentationBackground(Theme.background)
         }
+        .importSheet($importRequest)
         .sheet(item: $connectService, onDismiss: { Task { await reloadPlaylists(force: true) } }) { item in
             NavigationStack { ServicesView(only: LibraryServices.settingsService(item.id)) }
                 .presentationDragIndicator(.visible)
@@ -194,6 +197,7 @@ struct LibraryView: View {
                 Button(t("Новый плейлист")) { creating = true }
                 Button(t("Умный плейлист — по правилам")) { smartEditor = .blank }
                 if !offline.isOn { Button(t("Импорт из сервисов")) { showImport = true } }
+                if !offline.isOn { Button(t("Перенести по ссылке")) { importRequest = ImportRequest(link: nil) } }
             } label: {
                 SonarIcon(.plus, size: 22)
                     .foregroundStyle(Theme.text)

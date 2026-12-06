@@ -1,0 +1,367 @@
+import XCTest
+@testable import Sonar
+
+/// Перенос плейлиста по ссылке (`Core/Import/`): кейсы тестов `services/import.rs` и `lib/import.ts` (менять в обоих
+/// местах), сверка пар на строгих правилах `TrackMatch`, прогресс `AsyncStream`, остановка, итог в `PlaylistStore`.
+@MainActor
+final class PlaylistImportTests: XCTestCase {
+    /// Сервисы без сети: что отдать, где искать и что найдётся в каком сервисе; поиски запоминаются.
+    final class Stub: ImportBackend, @unchecked Sendable {
+        private let lock = NSLock()
+        var searchOrder: [ServiceID] = []
+        var playlists: [String: (head: ServicePlaylist, tracks: [Track])] = [:]
+        var albums: [String: (album: Album, tracks: [Track])] = [:]
+        var resolved: LinkItem?
+        /// Выдача поиска по сервису; сервис из `failing` отвечает ошибкой.
+        var results: [ServiceID: [Track]] = [:]
+        var failing: Set<ServiceID> = []
+        private var searched: [ServiceID] = []
+
+        var searches: [ServiceID] {
+            lock.lock()
+            defer { lock.unlock() }
+            return searched
+        }
+
+        func resolve(_ raw: String) async throws -> LinkItem {
+            guard let resolved else { throw ServiceError(message: "SoundCloud: по ссылке ничего не нашлось") }
+            return resolved
+        }
+
+        func playlist(_ ref: String) async throws -> (head: ServicePlaylist, tracks: [Track]) {
+            guard let page = playlists[ref] else { throw ServiceError(message: "Неизвестный плейлист \(ref)") }
+            return page
+        }
+
+        func album(_ ref: String) async throws -> (album: Album, tracks: [Track]) {
+            guard let page = albums[ref] else { throw ServiceError(message: "Неизвестный альбом \(ref)") }
+            return page
+        }
+
+        func order() async -> [ServiceID] { searchOrder }
+
+        func search(_ query: String, in service: ServiceID) async throws -> [Track] {
+            lock.lock()
+            searched.append(service)
+            lock.unlock()
+            if failing.contains(service) { throw URLError(.notConnectedToInternet) }
+            return results[service] ?? []
+        }
+    }
+
+    private let spotifyRef = "sp:4uLU6hMCjMI75M1A2tKUQC"
+
+    private func servicePlaylist(_ ref: String, tracks: Int) -> ServicePlaylist {
+        ServicePlaylist(ref: ref, title: "Мой плейлист", owner: "Ник", coverURL: nil, trackCount: tracks)
+    }
+
+    private func collect(_ stream: AsyncStream<ImportEvent>) async -> [ImportEvent] {
+        var out: [ImportEvent] = []
+        for await event in stream { out.append(event) }
+        return out
+    }
+
+    private func steps(_ events: [ImportEvent]) -> [ImportStep] {
+        events.compactMap { event -> ImportStep? in
+            if case let .step(step) = event { return step }
+            return nil
+        }.sorted { $0.index < $1.index }
+    }
+
+    // MARK: - Кейсы import.rs
+
+    func testPlayableServicesKeepTheirTracks() {
+        XCTAssertTrue(ImportMatcher.keepsOwn("sc:1"))
+        XCTAssertTrue(ImportMatcher.keepsOwn("ym:2"))
+        XCTAssertTrue(ImportMatcher.keepsOwn("yt:dQw4w9WgXcQ"))
+        XCTAssertFalse(ImportMatcher.keepsOwn("vk:1_2"), "VK убран — треку ищется пара")
+        // Spotify без потока и Apple Music без сервиса — ищутся
+        XCTAssertFalse(ImportMatcher.keepsOwn("sp:4uLU6hMCjMI75M1A2tKUQC"))
+        XCTAssertFalse(ImportMatcher.keepsOwn("am:6822497774"))
+        XCTAssertFalse(ImportMatcher.keepsOwn("local:abc"))
+        XCTAssertFalse(ImportMatcher.keepsOwn("scpl:1"))
+    }
+
+    func testMatchesInSourceOrderAndReportsEveryStep() async {
+        let stub = Stub()
+        // искать негде: всё, что не играет само, — «не нашлось», без сети
+        stub.searchOrder = []
+        let tracks = [makeTrack("sc:1", "A", title: "One"), makeTrack(spotifyRef, "B", title: "Two"), makeTrack("am:3", "C", title: "Three")]
+        stub.playlists["scpl:1"] = (servicePlaylist("scpl:1", tracks: 3), tracks)
+        let events = await collect(PlaylistImport.events("scpl:1", backend: stub))
+        guard case let .head(head, read)? = events.first else { return XCTFail("первым — шапка") }
+        XCTAssertEqual(head.total, 3)
+        XCTAssertEqual(head.source, "scpl:1")
+        XCTAssertEqual(head.service, .sc)
+        XCTAssertEqual(read.map(\.ref), ["sc:1", spotifyRef, "am:3"])
+        XCTAssertEqual(events.last, .finished)
+        let got = steps(events)
+        XCTAssertEqual(got.count, 3, "по шагу на каждый трек")
+        XCTAssertEqual(got.map(\.status), [.kept, .missing, .missing])
+        XCTAssertEqual(got[0].track?.ref, "sc:1")
+        XCTAssertTrue(stub.searches.isEmpty)
+    }
+
+    func testCancelledTaskStopsMatching() async {
+        let stub = Stub()
+        let task = Task { () -> [ImportStep] in
+            var out: [ImportStep] = []
+            await PlaylistImport.matchAll([makeTrack("sc:1", "A", title: "One")], order: [], backend: stub, parallel: 4) { out.append($0) }
+            return out
+        }
+        task.cancel()
+        let done = await task.value
+        XCTAssertTrue(done.isEmpty)
+    }
+
+    func testRejectsLinksThatAreNotCollections() async {
+        let stub = Stub()
+        do {
+            _ = try await PlaylistImport.source("просто текст", backend: stub)
+            XCTFail("не ссылка")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("не ссылка"))
+        }
+        do {
+            _ = try await PlaylistImport.source("https://music.yandex.ru/artist/42", backend: stub)
+            XCTFail("исполнитель — не плейлист")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("только плейлист или альбом"))
+        }
+    }
+
+    func testAppleMusicIsRefused() async {
+        let link = "https://music.apple.com/ru/playlist/chill/pl.abc123"
+        XCTAssertEqual(PlaylistImport.target(link), .apple)
+        do {
+            _ = try await PlaylistImport.source(link, backend: Stub())
+            XCTFail("Apple Music на iPhone не читается")
+        } catch {
+            XCTAssertEqual(error.localizedDescription, PlaylistImport.appleRefusal)
+        }
+        // строка есть в словарях (пять языков)
+        for lang in [Lang.en, .uk, .es, .de, .pl] {
+            XCTAssertNotEqual(I18n.translate(PlaylistImport.appleRefusal, lang: lang), PlaylistImport.appleRefusal, "\(lang)")
+        }
+    }
+
+    // MARK: - Что за ссылка и чтение источника
+
+    func testTargetOfLinks() {
+        XCTAssertEqual(PlaylistImport.target("просто текст"), .notLink)
+        XCTAssertEqual(PlaylistImport.target("https://example.com/x"), .notLink)
+        XCTAssertEqual(PlaylistImport.target("scpl:likes"), .collection("scpl:likes"))
+        XCTAssertEqual(PlaylistImport.target("ympl:42:1003"), .collection("ympl:42:1003"))
+        XCTAssertEqual(PlaylistImport.target(" https://music.yandex.ru/users/ya/playlists/1003 "), .collection("ympl:ya:1003"))
+        XCTAssertEqual(PlaylistImport.target("https://music.yandex.ru/album/7"), .collection("ymalb:7"))
+        XCTAssertEqual(PlaylistImport.target("https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M"), .collection("sppl:37i9dQZF1DXcBWIGoYBM5M"))
+        XCTAssertEqual(PlaylistImport.target("https://music.youtube.com/playlist?list=PLabc"), .collection("ytpl:PLabc"))
+        XCTAssertEqual(PlaylistImport.target("https://music.yandex.ru/artist/42"), .notCollection)
+        XCTAssertEqual(PlaylistImport.target("https://open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQC"), .notCollection)
+        XCTAssertEqual(PlaylistImport.target("https://soundcloud.com/a/sets/b"), .soundCloud("https://soundcloud.com/a/sets/b"))
+    }
+
+    func testSoundCloudLinkIsResolvedBeforeReading() async throws {
+        let stub = Stub()
+        let tracks = [makeTrack("sc:1", "A", title: "One")]
+        stub.playlists["scpl:5"] = (servicePlaylist("scpl:5", tracks: 1), tracks)
+        stub.resolved = .playlist(servicePlaylist("scpl:5", tracks: 1))
+        let source = try await PlaylistImport.source("https://soundcloud.com/a/sets/b", backend: stub)
+        XCTAssertEqual(source.head.source, "scpl:5")
+        XCTAssertEqual(source.head.title, "Мой плейлист")
+        XCTAssertFalse(source.head.album)
+
+        stub.resolved = .track(makeTrack("sc:9", "A"))
+        do {
+            _ = try await PlaylistImport.source("https://soundcloud.com/a/b", backend: stub)
+            XCTFail("трек — не плейлист")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("только плейлист или альбом"))
+        }
+    }
+
+    func testAlbumHeadUsesArtistAsOwner() async throws {
+        let stub = Stub()
+        stub.albums["ymalb:1"] = (makeAlbum("ymalb:1", "Исполнитель", title: "Альбом"), [makeTrack("ym:1", "Исполнитель"), makeTrack("ym:2", "Исполнитель")])
+        let source = try await PlaylistImport.source("ymalb:1", backend: stub)
+        XCTAssertTrue(source.head.album)
+        XCTAssertEqual(source.head.owner, "Исполнитель")
+        XCTAssertEqual(source.head.service, .ym)
+        XCTAssertEqual(source.head.total, 2)
+    }
+
+    func testBrokenSourceReportsFailure() async {
+        let events = await collect(PlaylistImport.events("ympl:1:2", backend: Stub()))
+        guard case let .failed(message)? = events.first else { return XCTFail("ожидали ошибку") }
+        XCTAssertTrue(message.contains("Неизвестный плейлист"))
+        XCTAssertEqual(events.count, 1)
+    }
+
+    // MARK: - Сверка пар
+
+    private func wanted() -> Track {
+        makeTrack(spotifyRef, "Artist", title: "Song")
+    }
+
+    func testPairIsFoundInNextServiceAndOwnServiceIsSkipped() async {
+        let stub = Stub()
+        stub.results[.ym] = [makeTrack("ym:9", "Artist", title: "Song")]
+        let step = await ImportMatcher.match(wanted(), index: 4, order: [.sc, .ym, .yt], backend: stub)
+        XCTAssertEqual(step?.index, 4)
+        XCTAssertEqual(step?.status, .found)
+        XCTAssertEqual(step?.track?.ref, "ym:9")
+        XCTAssertEqual(Set(stub.searches), [.sc, .ym], "после находки дальше не ищем")
+        XCTAssertFalse(stub.searches.contains(.yt))
+        // трек без сервиса ищется везде; трек убранного VK — не в самом VK
+        XCTAssertEqual(ImportMatcher.services(for: wanted(), order: [.sc, .ym]), [.sc, .ym])
+        XCTAssertEqual(ImportMatcher.services(for: makeTrack("vk:1_2", "A"), order: [.vk, .sc]), [.sc])
+    }
+
+    func testFailingServiceFallsThroughToNext() async {
+        let stub = Stub()
+        stub.failing = [.sc]
+        stub.results[.yt] = [makeTrack("yt:dQw4w9WgXcQ", "Artist", title: "Song")]
+        let step = await ImportMatcher.match(wanted(), index: 0, order: [.sc, .yt], backend: stub)
+        XCTAssertEqual(step?.status, .found)
+        XCTAssertEqual(step?.track?.ref, "yt:dQw4w9WgXcQ")
+    }
+
+    func testStrictRulesRejectOtherVersionAndLength() async {
+        let stub = Stub()
+        // другая длительность (> 3 с), ремикс вместо оригинала, чужой исполнитель — всё мимо
+        stub.results[.sc] = [
+            makeTrack("sc:1", "Artist", title: "Song", durationMs: 230_000),
+            makeTrack("sc:2", "Artist", title: "Song (Remix)"),
+            makeTrack("sc:3", "Somebody", title: "Song"),
+        ]
+        let step = await ImportMatcher.match(wanted(), index: 0, order: [.sc], backend: stub)
+        XCTAssertEqual(step?.status, .missing)
+        XCTAssertNil(step?.track)
+        // длительность в пределах ±3 с — подходит
+        stub.results[.sc] = [makeTrack("sc:4", "Artist", title: "Song", durationMs: 202_500)]
+        let near = await ImportMatcher.match(wanted(), index: 0, order: [.sc], backend: stub)
+        XCTAssertEqual(near?.track?.ref, "sc:4")
+    }
+
+    func testMatchAllReportsEveryTrackWithinLimit() async {
+        let stub = Stub()
+        stub.results[.ym] = [makeTrack("ym:9", "Artist", title: "Song")]
+        let tracks = [wanted(), makeTrack("sc:1", "X", title: "Own"), makeTrack("sp:other", "Nobody", title: "Nothing"), wanted(), wanted()]
+        var got: [ImportStep] = []
+        await PlaylistImport.matchAll(tracks, order: [.ym], backend: stub, parallel: 2) { got.append($0) }
+        XCTAssertEqual(got.map(\.index).sorted(), [0, 1, 2, 3, 4])
+        let byIndex = Dictionary(uniqueKeysWithValues: got.map { ($0.index, $0.status) })
+        XCTAssertEqual(byIndex[0], .found)
+        XCTAssertEqual(byIndex[1], .kept)
+        XCTAssertEqual(byIndex[2], .missing)
+    }
+
+    // MARK: - Сводка (lib/import.ts)
+
+    private var importHead: ImportHead {
+        ImportHead(service: .sc, album: false, title: "T", owner: "O", coverURL: nil, total: 4, source: "scpl:1")
+    }
+
+    func testStateAppliesEventsWithoutMutatingPrevious() {
+        let tracks = (1 ... 3).map { makeTrack("sc:\($0)", "A") }
+        let first = ImportState.empty.applying(.head(importHead, tracks))
+        XCTAssertEqual(first.steps.count, 3)
+        XCTAssertTrue(first.steps.allSatisfy { $0 == nil })
+        let step = ImportStep(index: 1, status: .found, track: makeTrack("ym:5", "A"))
+        let second = first.applying(.step(step))
+        XCTAssertNil(first.steps[1], "прежнее состояние не меняется")
+        XCTAssertEqual(second.steps[1], step)
+        XCTAssertEqual(second.applying(.step(ImportStep(index: 9, status: .missing, track: nil))), second, "чужой номер — мимо")
+        XCTAssertEqual(second.applying(.finished), second)
+    }
+
+    func testSummaryCountsFoundAndMissing() {
+        let tracks = (1 ... 4).map { makeTrack("sp:\($0)", "A") }
+        var state = ImportState.empty.applying(.head(importHead, tracks))
+        XCTAssertEqual(PlaylistImport.summary(state), ImportSummary(checked: 0, matched: 0, total: 4, missing: [], done: false))
+        XCTAssertEqual(PlaylistImport.progressShare(PlaylistImport.summary(state)), 0)
+        state = state.applying(.step(ImportStep(index: 3, status: .missing, track: nil)))
+        state = state.applying(.step(ImportStep(index: 0, status: .found, track: makeTrack("ym:1", "A"))))
+        state = state.applying(.step(ImportStep(index: 1, status: .missing, track: nil)))
+        let mid = PlaylistImport.summary(state)
+        XCTAssertEqual(mid.checked, 3)
+        XCTAssertEqual(mid.matched, 1)
+        XCTAssertEqual(mid.missing, [1, 3], "ненайденные — по порядку треков")
+        XCTAssertFalse(mid.done)
+        XCTAssertEqual(PlaylistImport.progressShare(mid), 0.75)
+        state = state.applying(.step(ImportStep(index: 2, status: .kept, track: tracks[2])))
+        let done = PlaylistImport.summary(state)
+        XCTAssertTrue(done.done)
+        XCTAssertEqual(done.matched, 2)
+        XCTAssertEqual(PlaylistImport.progressShare(done), 1)
+    }
+
+    func testImportTracksKeepOrderWithoutRepeats() {
+        let tracks = (1 ... 4).map { makeTrack("sp:\($0)", "A") }
+        var state = ImportState.empty.applying(.head(importHead, tracks))
+        let same = makeTrack("ym:7", "A")
+        state = state.applying(.step(ImportStep(index: 3, status: .found, track: makeTrack("ym:8", "A"))))
+        state = state.applying(.step(ImportStep(index: 0, status: .found, track: same)))
+        state = state.applying(.step(ImportStep(index: 1, status: .found, track: same)))
+        state = state.applying(.step(ImportStep(index: 2, status: .missing, track: nil)))
+        XCTAssertEqual(PlaylistImport.importTracks(state).map(\.ref), ["ym:7", "ym:8"])
+    }
+
+    func testUnreadManualQueryAndPair() {
+        var state = ImportState.empty.applying(.head(importHead, (1 ... 3).map { makeTrack("sc:\($0)", "A") }))
+        XCTAssertEqual(PlaylistImport.unreadCount(state), 1, "источник заявил 4 трека, прочитано 3")
+        state.head?.total = 2
+        XCTAssertEqual(PlaylistImport.unreadCount(state), 0)
+        XCTAssertEqual(PlaylistImport.unreadCount(.empty), 0)
+
+        XCTAssertEqual(PlaylistImport.manualQuery(makeTrack("sc:1", "  Artist ", title: "Some   Song ")), "Artist Some Song")
+
+        let source = makeTrack(spotifyRef, "A", title: "Song")
+        let found = ImportStep(index: 0, status: .found, track: makeTrack("ym:1", "A", title: "Song"))
+        XCTAssertEqual(PlaylistImport.pair(found, for: source)?.ref, "ym:1")
+        XCTAssertNil(PlaylistImport.pair(ImportStep(index: 0, status: .found, track: source), for: source), "тот же трек — «Как есть»")
+        XCTAssertNil(PlaylistImport.pair(ImportStep(index: 0, status: .missing, track: nil), for: source))
+        XCTAssertNil(PlaylistImport.pair(nil, for: source))
+    }
+
+    // MARK: - Итог
+
+    func testModelSavesFoundTracksAsNewPlaylist() async {
+        let stub = Stub()
+        stub.searchOrder = [.ym]
+        stub.results[.ym] = [makeTrack("ym:9", "Artist", title: "Song")]
+        let tracks = [wanted(), makeTrack("sc:1", "X", title: "Own"), makeTrack("sp:other", "Nobody", title: "Nothing")]
+        stub.playlists["sppl:abc"] = (servicePlaylist("sppl:abc", tracks: 3), tracks)
+        let model = ImportModel(backend: stub)
+        model.start("sppl:abc")
+        XCTAssertTrue(model.running)
+        while model.running { try? await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertNil(model.error)
+        XCTAssertEqual(PlaylistImport.summary(model.state).matched, 2)
+
+        let store = PlaylistStore(file: tempDirectory().appendingPathComponent("collections.json"))
+        let id = model.create(name: "  ", in: store)
+        XCTAssertNotNil(id)
+        let saved = id.flatMap { store.playlist($0) }
+        XCTAssertEqual(saved?.name, "Мой плейлист", "пустое имя — название источника")
+        XCTAssertEqual(saved?.tracks.map(\.ref), ["ym:9", "sc:1"])
+        XCTAssertEqual(saved?.sourceRef, "sppl:abc")
+        XCTAssertEqual(model.create(name: "Другое", in: store), id, "второй раз — тот же плейлист")
+        XCTAssertEqual(store.playlists.count, 1)
+    }
+
+    func testModelRefusesEmptyResultAndStops() async {
+        let stub = Stub()
+        let tracks = [makeTrack("sp:other", "Nobody", title: "Nothing")]
+        stub.playlists["sppl:abc"] = (servicePlaylist("sppl:abc", tracks: 1), tracks)
+        let model = ImportModel(backend: stub)
+        model.start("sppl:abc")
+        while model.running { try? await Task.sleep(for: .milliseconds(10)) }
+        let store = PlaylistStore(file: tempDirectory().appendingPathComponent("collections.json"))
+        XCTAssertNil(model.create(name: "x", in: store), "ни один трек не нашёлся — плейлиста нет")
+        XCTAssertTrue(store.playlists.isEmpty)
+        model.start("ympl:1:2")
+        model.stop()
+        XCTAssertFalse(model.running)
+    }
+}

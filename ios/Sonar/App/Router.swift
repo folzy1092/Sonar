@@ -52,6 +52,8 @@ final class Router {
     var library = NavigationPath() { didSet { if library.count != oldValue.count { Haptics.step() } } }
     var search = NavigationPath() { didSet { if search.count != oldValue.count { Haptics.step() } } }
     var trackMenu: TrackMenuItem?
+    /// Запрос для поиска из другого экрана («Искать вручную» при переносе по ссылке): строка поиска берёт его и очищает.
+    var searchSeed: String?
     /// Открыт полный плеер.
     var playerOpen = false { didSet { if playerOpen != oldValue { Haptics.step() } } }
     /// Стек Профиля без пути (экраны настроек открываются ссылками-видами) — к началу его возвращает новый id.
