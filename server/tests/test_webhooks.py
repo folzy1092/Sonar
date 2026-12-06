@@ -621,3 +621,53 @@ def test_compressed_answer_not_inflated(monkeypatch):
 
     res = asyncio.run(_serve(handler, monkeypatch, run))
     assert res.ok and got["ae"] == "identity"
+
+
+def test_unreadable_url_masked_and_skipped(con, caplog):
+    """Сменился ключ Fernet: список и `get` не падают (заглушка, discord False), доставка — пропуск с записью в журнал."""
+    uid = _user(con)
+    old = webhooks.Webhooks(con, Fernet(Fernet.generate_key()))
+    hook, _ = old.create(uid, DISCORD, ["track.liked"])
+    hooks = webhooks.Webhooks(con, Fernet(Fernet.generate_key()))   # другой ключ
+    listed = hooks.list(uid)[0]
+    assert listed["url"] == webhooks.UNREADABLE_MASK and listed["discord"] is False
+    assert hooks.get(uid, hook["id"])["url"] == webhooks.UNREADABLE_MASK
+    sent = []
+
+    async def never(*a, **kw):
+        sent.append(a)
+        return webhooks.Result(200, None)
+
+    async def sleep(_):
+        sent.append("sleep")
+
+    hooks.sleep = sleep
+    import sonar.webhooks as wh
+    orig, wh.send = wh.send, never
+    try:
+        with caplog.at_level("WARNING", logger="sonar.webhooks"):
+            res = asyncio.run(hooks.deliver(hook["id"], "track.liked", {"ref": "ym:1", "title": "t"}))
+            tested = asyncio.run(hooks.test(uid, hook["id"]))
+    finally:
+        wh.send = orig
+    assert sent == [] and not res.ok and not tested.ok   # ни отправки, ни повторов
+    assert "не расшифровать" in caplog.text
+    row = con.execute("SELECT fails, enabled FROM webhooks").fetchone()
+    assert row["fails"] == 0 and row["enabled"] == 1   # доставка не засчитана как неудача
+
+
+def test_temp_fernet_key_leaves_plain_urls(con, tmp_path):
+    """Ключ не из настроек (временный): открытые адреса не шифруем, но отправка по ним работает."""
+    uid = _user(con)
+    con.execute("INSERT INTO webhooks (id, user_id, url, secret_enc, events, enabled, fails, created_at)"
+                " VALUES ('0123456789abcdef', ?, ?, 'x', 'track.liked', 1, 0, 0)", (uid, DISCORD))
+    data = tmp_path / "data"
+    data.mkdir()
+    app = create_app(con, Settings(data_dir=data))
+    row = con.execute("SELECT url, url_enc FROM webhooks").fetchone()
+    assert row["url"] == DISCORD and row["url_enc"] is None
+    assert app.state.webhooks.get(uid, "0123456789abcdef")["url"] == "https://discord.com/.../mnop"
+    key = Fernet.generate_key().decode()   # ключ из настроек — миграция идёт
+    create_app(con, Settings(data_dir=data, fernet_key=key))
+    row = con.execute("SELECT url, url_enc FROM webhooks").fetchone()
+    assert row["url"] == "" and row["url_enc"]

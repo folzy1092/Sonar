@@ -54,6 +54,12 @@ describe('shortUrl', () => {
     expect(shortUrl('https://discord.com/api/webhooks/123/SECRET')).toBe('discord.com/api/…')
     expect(shortUrl('https://hook.example')).toBe('hook.example')
   })
+
+  it('shows the server mask as is, without scheme', () => {
+    expect(shortUrl('https://discord.com/.../mnop')).toBe('discord.com/.../mnop')
+    expect(shortUrl('https://hooks.example/...')).toBe('hooks.example/...')
+    expect(shortUrl('https://ha.example:8123/.../efgh')).toBe('ha.example:8123/.../efgh')
+  })
 })
 
 // Общий пример с iPhone (`ios/SonarTests/WebhooksTests.swift`): правила разбора и подписи — одни.
