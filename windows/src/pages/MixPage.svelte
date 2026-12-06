@@ -9,7 +9,6 @@
   import Icon from '../components/Icon.svelte'
   import TrackRow from '../components/TrackRow.svelte'
   import TrackPicker from '../components/TrackPicker.svelte'
-  import { cascade } from '../lib/cascade'
   import type { Track } from '../lib/api'
   import { durationText, tracksText } from '../lib/format'
   import { router } from '../app/router.svelte'
@@ -119,7 +118,7 @@
   {:else if !visible.length}
     <EmptyState icon="search" title={t('Ничего не нашлось')} text={t('В «{title}» нет «{query}».', { title, query: filter.trim() })} />
   {:else}
-    <div class="list" use:cascade={items[0]?.ref}>
+    <div class="list">
       {#each visible as x, i (x.ref)}
         <TrackRow track={x} note={mixes.why(id, x.ref)} onplay={() => play(i)} />
       {/each}

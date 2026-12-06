@@ -1,6 +1,5 @@
 <script lang="ts">
   import ScrollStick from '../components/ScrollStick.svelte'
-  import { cascade } from '../lib/cascade'
   import { growLimit, LIST_WINDOW } from '../lib/list-window'
   import { nearEnd } from '../lib/near-end'
   // Плейлист / Любимые (pc/Screenshot_28). Параметр роутера:
@@ -479,7 +478,7 @@
   {:else if !visible.length}
     <EmptyState icon="search" title={t('Ничего не нашлось')} text={t('В «{title}» нет «{query}».', { title: heading, query: filter.trim() })} />
   {:else}
-    <div class="list" use:cascade>
+    <div class="list">
       {#each shown as t, i (t.item_id ?? t.ref + i)}
         <div
           in:freshIn={{ fresh, key: rowKey(t, i) }}

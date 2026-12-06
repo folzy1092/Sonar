@@ -9,7 +9,6 @@
   import Icon from '../components/Icon.svelte'
   import ScrollStick from '../components/ScrollStick.svelte'
   import TrackRow from '../components/TrackRow.svelte'
-  import { cascade } from '../lib/cascade'
   import { api, type Track } from '../lib/api'
   import { account } from '../lib/account.svelte'
   import { durationText, tracksText } from '../lib/format'
@@ -155,7 +154,7 @@
   {:else if !tracks.length}
     <EmptyState icon="playlist" title={t('Плейлист пока пуст')} />
   {:else}
-    <div class="list" use:cascade={tracks[0]?.ref}>
+    <div class="list">
       {#each tracks as x, i (x.ref)}
         <TrackRow track={x} onplay={() => play(i)} />
       {/each}

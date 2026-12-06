@@ -269,7 +269,7 @@
       </div>
     {/if}
     {#key `${sortId}${asc}`}
-      <div use:cascade>
+      <div>
         {#each shown as tr, i (tr.ref)}
           <div in:freshIn={{ fresh, key: tr.ref }}>
             <TrackRow track={tr} index={i} variant="top" onplay={() => player.playList(sorted, i, context, a.name)} />
@@ -306,7 +306,7 @@
         <h2>{t('Репосты')}</h2>
         <span class="by" title={repostTitle}><Icon name="repeat" size={13} />{a.name}</span>
       </div>
-      <div use:cascade>
+      <div>
         {#each repostsShown as tr, i (tr.ref)}
           <TrackRow track={tr} onplay={() => player.playList(reposts, i, repostCtx, repostTitle)} />
         {/each}

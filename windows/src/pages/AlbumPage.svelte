@@ -3,7 +3,6 @@
   // крупное название, исполнитель с аватаром, «11 треков, 20 мин 44 сек»; кнопки Слушать/Пауза ·
   // В очередь · [перемешать | в медиатеку] · поделиться; список — номер, название, исполнители,
   // длительность в капсуле (у играющего — эквалайзер), ⋮.
-  import { cascade } from '../lib/cascade'
   import EmptyState from '../components/EmptyState.svelte'
   import Icon from '../components/Icon.svelte'
   import ListenButton from '../components/ListenButton.svelte'
@@ -145,7 +144,7 @@
     <RefreshButton onrefresh={refresh} />
   </div>
 
-  <div class="list" use:cascade>
+  <div class="list">
     {#each tracks as tr, i (tr.ref + i)}
       <div in:freshIn={{ fresh, key: tr.ref + i }}>
         <TrackRow track={tr} index={i} variant="album" onplay={() => player.playList(tracks, i, context, al.title)} />

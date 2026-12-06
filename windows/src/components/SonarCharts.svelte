@@ -150,6 +150,10 @@
     grid-template-columns: repeat(auto-fit, minmax(calc(var(--card-w, 180px) + var(--sp-8)), 1fr));
     gap: var(--sp-5);
   }
+  /* колонка грида не шире своей доли: длинное название режется многоточием, а не залезает на соседнюю */
+  .col {
+    min-width: 0;
+  }
   h3 {
     margin: 0 0 var(--sp-2);
     font-size: calc(var(--fs-2) * var(--fs, 1));
@@ -176,12 +180,14 @@
     background: var(--hover);
   }
   .n {
+    flex: none;
     width: var(--sp-5);
     color: var(--text-3);
     font-variant-numeric: tabular-nums;
     text-align: right;
   }
   .meta {
+    flex: 1;
     min-width: 0;
     display: flex;
     flex-direction: column;

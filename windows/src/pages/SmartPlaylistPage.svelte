@@ -7,7 +7,6 @@
   import EmptyState from '../components/EmptyState.svelte'
   import Icon from '../components/Icon.svelte'
   import TrackRow from '../components/TrackRow.svelte'
-  import { cascade } from '../lib/cascade'
   import { growLimit, LIST_WINDOW } from '../lib/list-window'
   import { nearEnd } from '../lib/near-end'
   import { api, errorText, type SmartPlaylist } from '../lib/api'
@@ -159,7 +158,7 @@
   {:else if !visible.length}
     <EmptyState icon="search" title={t('Ничего не нашлось')} text={t('В «{title}» нет «{query}».', { title, query: filter.trim() })} />
   {:else}
-    <div class="list" use:cascade>
+    <div class="list">
       {#each shown as x, i (x.ref)}
         <TrackRow track={x} addedAt={x.added_at} onplay={() => play(i)} />
       {/each}

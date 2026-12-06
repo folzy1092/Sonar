@@ -188,7 +188,7 @@
 {#snippet localBlock(short: boolean)}
   {#if localHits.length}
     <h2>{t('На этом компьютере')} {#if short && localHits.length > 3}<button class="more" onclick={() => (tab = 'Треки')}>{t('Показать все')}</button>{/if}</h2>
-    <div class="list" use:cascade={localHits}>
+    <div class="list">
       {#each short ? localHits.slice(0, 3) : localHits as lt, i (lt.ref)}
         <TrackRow track={lt} onplay={() => playLocal(i)} />
       {/each}
@@ -234,7 +234,7 @@
   {#if all || view === 'Треки'}{@render localBlock(all)}{/if}
   {#if (all || view === 'Треки') && results.length}
     <h2>{t('Треки')} {#if all && results.length > 5}<button class="more" onclick={() => (tab = 'Треки')}>{t('Показать все')}</button>{/if}</h2>
-    <div class="list" class:stale={loading} use:cascade={results}>
+    <div class="list" class:stale={loading}>
       {#each all ? results.slice(0, 5) : results as t, i (t.ref)}
         <TrackRow track={t} index={i} onplay={() => playTrack(i)} />
       {/each}

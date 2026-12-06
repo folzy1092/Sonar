@@ -1,6 +1,5 @@
 <script lang="ts">
   import { repeatIcon, repeatLabel, shuffleLabel } from '../player/repeat-ui'
-  import { cascade } from '../lib/cascade'
   // Страница «Сейчас играет» по Dotify (reference/pc/Screenshot_22): обложка слева, справа название
   // по центру, ползунок на всю ширину, волна по звуку, блок кнопок, строка громкости; ниже — очередь.
   import Icon from '../components/Icon.svelte'
@@ -241,7 +240,7 @@
 
   <!-- одна лента на все разделы: трек из «Далее» переезжает в «Сейчас играет», оттуда в «Ранее»;
        каскад — только при открытии очереди, дальше строки двигаются сами -->
-  <div class="rows" use:cascade>
+  <div class="rows">
     {#each queueRows as row (row.key)}
       <div class="row-slot" animate:glide in:rise={{ y: 6 }} out:xfade={{ duration: 140 }}>
         {#if row.kind === 'head'}
