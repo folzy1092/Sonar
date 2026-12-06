@@ -146,7 +146,7 @@ def start_action(arg: str) -> str:
     идея» с сайта, FIXES Э8 п. 3) или `home`; `ref_` — метка, после неё тоже главная."""
     if arg.startswith(("link_", "tg_")):
         return "link"
-    if arg == "report":
+    if arg in ("report", "support"):      # support — ссылка «Поддержка» с сайта (2026-12-06): то же обращение
         return "report"
     return "home"
 
