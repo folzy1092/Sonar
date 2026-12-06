@@ -9,18 +9,28 @@
   // Рисует только `PublicProfile` (lib/public-profile.ts, тот же объект, что отдаст
   // `GET /public/users/{username}`), поэтому страница сайта `site/` повторяет эту раскладку один в один:
   // шапка (аватар, имя, @username · #номер · дата, «Открыть в Sonar») → «Сейчас слушает» → цифры
-  // статистики → Любимые → плейлисты → чаще всего слушает. Только просмотр: у гостя ничего не играет.
+  // статистики → Любимые → плейлисты → чаще всего слушает. В приложении всё, что видно, нажимается (FIXES Э5в §1):
+  // трек играет (очередь — его Любимые с этого трека), меню трека — как везде (`TrackRow`), плейлист открывается
+  // (`shared` с параметром `@ник/id`), исполнитель — его страница, «и ещё N» дочитывает Любимые страницами.
+  // Кнопки «Открыть в Sonar» в приложении нет — она для гостей на сайте.
   import CountUp from '../../components/CountUp.svelte'
   import Icon from '../../components/Icon.svelte'
+  import TrackRow from '../../components/TrackRow.svelte'
+  import type { Track } from '../../lib/api'
+  import { errorText } from '../../lib/api'
+  import { friends } from '../../lib/friends.svelte'
+  import { toast } from '../../lib/toast.svelte'
+  import { openRef, router } from '../../app/router.svelte'
+  import { player } from '../../player/player.svelte'
   import DevBadge from '../../components/profile/DevBadge.svelte'
   import ProfileCard from '../../components/profile/ProfileCard.svelte'
   import TasteMatch, { type TasteBlock } from './TasteMatch.svelte'
   import type { ProfileLook } from '../../lib/profile-look'
   import { subscriptionOf } from '../../lib/subscription'
   import { cascade } from '../../lib/cascade'
-  import { dateLong, durationText, tracksText } from '../../lib/format'
+  import { dateLong, tracksText } from '../../lib/format'
   import { t, tn } from '../../lib/i18n.svelte'
-  import { formatHours, hoursPluralCount, profileInitial, type PublicProfile, type PublicTrack } from '../../lib/public-profile'
+  import { formatHours, hoursPluralCount, profileInitial, publicTrack, type PublicProfile } from '../../lib/public-profile'
 
   const MS_PER_HOUR = 3_600_000
 
@@ -35,7 +45,38 @@
   // значок «Dev» у ника разработчика — по нику (`subscriptionOf`), сервер признак не отдаёт
   const dev = $derived(subscriptionOf({ username: profile.username }).tier === 'dev')
   const since = $derived(profile.created_at ? dateLong(new Date(profile.created_at).toISOString().slice(0, 10)) : null)
-  const moreLikes = $derived(profile.likes.count - profile.likes.tracks.length)
+  // Любимые: первые с профилем, остальные — «и ещё N» страницами (`GET /public/users/{ник}/likes`)
+  let extra = $state<Track[]>([])
+  let next = $state<number | null>(null)
+  let busy = $state(false)
+  $effect(() => {
+    void profile.username
+    extra = []
+    next = null
+  })
+  const liked = $derived([...profile.likes.tracks.map(publicTrack), ...extra])
+  const moreLikes = $derived(Math.max(0, profile.likes.count - liked.length))
+  const context = $derived(`profile:${profile.username ?? ''}`)
+  const likesTitle = $derived(t('Любимые {name}', { name: profile.display_name || `@${profile.username ?? ''}` }))
+
+  const playLiked = (i: number) => player.playList(liked, i, context, likesTitle)
+
+  async function loadMore() {
+    if (busy || !profile.username) return
+    busy = true
+    try {
+      const page = await friends.likes(profile.username, next ?? liked.length)
+      const seen = new Set(liked.map((x) => x.ref))
+      extra = [...extra, ...page.tracks.map(publicTrack).filter((x) => !seen.has(x.ref))]
+      next = page.next
+    } catch (e) {
+      toast.show(errorText(e))
+    } finally {
+      busy = false
+    }
+  }
+
+  const openPlaylist = (id: string) => profile.username && router.go('shared', `@${profile.username}/${id}`)
   const morePlaylists = $derived(profile.playlist_count - profile.playlists.length)
   const empty = $derived(!loading && !profile.stats && !profile.likes.count && !profile.playlist_count && !profile.now_playing)
 
@@ -48,21 +89,10 @@
   </span>
 {/snippet}
 
-{#snippet trackRow(track: PublicTrack)}
-  <li class="row">
-    {@render cover(track.cover_url, 40)}
-    <span class="meta"><b>{track.title}</b><small>{track.artist}</small></span>
-    <span class="len">{durationText(track.duration_ms)}</span>
-  </li>
-{/snippet}
-
 <article class="profile">
   {#if look}
     <div class="look">
       <ProfileCard name={profile.display_name} username={profile.username ?? ''} avatar={profile.avatar_url} {...look} />
-      <button class="open" disabled title={t('Кнопка для гостей на сайте: открывает профиль в приложении')}>
-        <Icon name="headphones" size={16} />{t('Открыть в Sonar')}
-      </button>
     </div>
   {:else}
   <header class="hero">
@@ -80,9 +110,6 @@
         {#if profile.number !== null}<span>#{profile.number}</span>{/if}
         {#if since}<span>{t('в Sonar с {date}', { date: since })}</span>{/if}
       </p>
-      <button class="open" disabled title={t('Кнопка для гостей на сайте: открывает профиль в приложении')}>
-        <Icon name="headphones" size={16} />{t('Открыть в Sonar')}
-      </button>
     </div>
   </header>
   {/if}
@@ -101,14 +128,16 @@
   {:else}
     <div class="sections" use:cascade={loading}>
       {#if profile.now_playing}
-        <section class="now">
+        {@const now = publicTrack(profile.now_playing)}
+        <button class="now" title={t('Слушать')} onclick={() => player.playList([now], 0, context, now.title)}>
           {@render cover(profile.now_playing.cover_url, 56)}
           <span class="meta">
             <small class="label"><Icon name="waveform" size={14} />{t('Сейчас слушает')}</small>
             <b>{profile.now_playing.title}</b>
             <small>{profile.now_playing.artist}</small>
           </span>
-        </section>
+          <Icon name="play" size={18} filled />
+        </button>
       {/if}
 
       {#if taste}<TasteMatch {taste} />{/if}
@@ -128,10 +157,12 @@
       {#if profile.likes.count}
         <section>
           <h2><Icon name="heart" size={18} filled />{t('Любимые')}<small>{tracksText(profile.likes.count)}</small></h2>
-          <ul class="list" use:cascade>
-            {#each profile.likes.tracks as track (track.ref)}{@render trackRow(track)}{/each}
-          </ul>
-          {#if moreLikes > 0}<p class="more">{t('и ещё {n}', { n: tracksText(moreLikes) })}</p>{/if}
+          <div class="list" use:cascade>
+            {#each liked as track, i (track.ref)}<TrackRow {track} onplay={() => playLiked(i)} />{/each}
+          </div>
+          {#if moreLikes > 0 && profile.username}
+            <button class="more" disabled={busy} onclick={loadMore}>{t('и ещё {n}', { n: tracksText(moreLikes) })}</button>
+          {/if}
         </section>
       {/if}
 
@@ -140,7 +171,7 @@
           <h2><Icon name="playlist" size={18} />{t('Плейлисты')}<small>{profile.playlist_count}</small></h2>
           <ul class="grid" use:cascade>
             {#each profile.playlists as pl (pl.id)}
-              <li class="card">
+              <li><button class="card" onclick={() => openPlaylist(pl.id)}>
                 <span class="collage" class:four={pl.covers.length >= 4}>
                   {#if pl.covers.length >= 4}
                     {#each pl.covers as url, i (i)}<img src={offline.src(url)} alt="" loading="lazy" draggable="false" class="fade-img" onload={loaded} />{/each}
@@ -152,10 +183,10 @@
                 </span>
                 <b>{pl.name}</b>
                 <small>{tracksText(pl.track_count)}</small>
-              </li>
+              </button></li>
             {/each}
           </ul>
-          {#if morePlaylists > 0}<p class="more">{t('и ещё {n}', { n: `${morePlaylists} ${tn(morePlaylists, ['плейлист', 'плейлиста', 'плейлистов'])}` })}</p>{/if}
+          {#if morePlaylists > 0}<p class="more-note">{t('и ещё {n}', { n: `${morePlaylists} ${tn(morePlaylists, ['плейлист', 'плейлиста', 'плейлистов'])}` })}</p>{/if}
         </section>
       {/if}
 
@@ -164,12 +195,17 @@
           <h2><Icon name="user" size={18} />{t('Чаще всего слушает')}</h2>
           <ul class="artists" use:cascade>
             {#each profile.top_artists as artist (artist.name)}
+              {@const ref = artist.ref}
               <li>
-                <span class="art">
-                  {#if artist.avatar_url}<img src={offline.src(artist.avatar_url)} alt="" loading="lazy" draggable="false" class="fade-img" onload={loaded} />{:else}<Icon name="user" size={26} />{/if}
-                </span>
-                <b>{artist.name}</b>
-                <small>{artist.plays} {tn(artist.plays, ['прослушивание', 'прослушивания', 'прослушиваний'])}</small>
+                <!-- без `ref` страницы исполнителя нет — и вида кнопки тоже (NOT_AI №28) -->
+                <svelte:element this={ref ? 'button' : 'div'} class="artist" class:link={!!ref} role={ref ? undefined : 'group'}
+                  onclick={ref ? () => openRef(ref) : undefined}>
+                  <span class="art">
+                    {#if artist.avatar_url}<img src={offline.src(artist.avatar_url)} alt="" loading="lazy" draggable="false" class="fade-img" onload={loaded} />{:else}<Icon name="user" size={26} />{/if}
+                  </span>
+                  <b>{artist.name}</b>
+                  <small>{artist.plays} {tn(artist.plays, ['прослушивание', 'прослушивания', 'прослушиваний'])}</small>
+                </svelte:element>
               </li>
             {/each}
           </ul>
@@ -189,9 +225,6 @@
     display: flex;
     flex-direction: column;
     gap: 12px;
-  }
-  .look .open {
-    align-self: flex-start;
   }
   .hero {
     display: flex;
@@ -258,24 +291,6 @@
   .muted {
     color: var(--text-3);
   }
-  .open {
-    align-self: flex-start;
-    display: inline-flex;
-    align-items: center;
-    gap: 8px;
-    height: 36px;
-    margin-top: 8px;
-    padding: 0 18px;
-    border-radius: 999px;
-    background: var(--accent);
-    color: var(--accent-ink);
-    font-weight: 600;
-    font-size: calc(13px * var(--fs, 1));
-  }
-  .open:disabled {
-    opacity: 0.6;
-    cursor: default;
-  }
   .sections {
     display: flex;
     flex-direction: column;
@@ -300,8 +315,14 @@
     color: var(--text-3);
   }
   .now {
+    display: flex;
     flex-direction: row;
     align-items: center;
+    width: 100%;
+    text-align: left;
+    color: inherit;
+    cursor: pointer;
+    transition: background var(--fast) var(--ease);
     gap: 14px;
     padding: 12px 16px;
     border-radius: var(--radius-l);
@@ -340,23 +361,18 @@
     font-size: calc(12px * var(--fs, 1));
     color: var(--text-3);
   }
+  .now:hover {
+    background: var(--hover);
+  }
+  .now :global(svg:last-child) {
+    color: var(--text-3);
+  }
   .list,
   .grid,
   .artists {
     margin: 0;
     padding: 0;
     list-style: none;
-  }
-  .row {
-    display: flex;
-    align-items: center;
-    gap: 12px;
-    padding: 6px 8px;
-    border-radius: var(--radius-m);
-    transition: background var(--fast) var(--ease);
-  }
-  .row:hover {
-    background: var(--hover);
   }
   .cover {
     display: grid;
@@ -399,15 +415,27 @@
     font-size: calc(12px * var(--fs, 1));
     color: var(--text-3);
   }
-  .len {
-    font-size: calc(12px * var(--fs, 1));
-    color: var(--text-3);
-    font-variant-numeric: tabular-nums;
-  }
-  .more {
+  .more-note {
     margin: 0 8px;
     font-size: calc(12px * var(--fs, 1));
     color: var(--text-3);
+  }
+  .more {
+    align-self: flex-start;
+    margin: 0 8px;
+    padding: 6px 12px;
+    border-radius: 999px;
+    font-size: calc(12px * var(--fs, 1));
+    font-weight: 600;
+    color: var(--text-2);
+    background: var(--plate);
+    transition: background var(--fast) var(--ease);
+  }
+  .more:hover:not(:disabled) {
+    background: var(--hover);
+  }
+  .more:disabled {
+    opacity: 0.6;
   }
   .grid {
     display: grid;
@@ -418,7 +446,11 @@
     display: flex;
     flex-direction: column;
     gap: 4px;
+    width: 100%;
     min-width: 0;
+    text-align: left;
+    color: inherit;
+    cursor: pointer;
   }
   .collage {
     display: grid;
@@ -448,13 +480,20 @@
     flex-wrap: wrap;
     gap: 20px;
   }
-  .artists li {
+  .artist {
     display: flex;
     flex-direction: column;
     align-items: center;
     gap: 4px;
     width: 116px;
     text-align: center;
+    color: inherit;
+  }
+  .artist.link {
+    cursor: pointer;
+  }
+  .artist.link:hover .art {
+    transform: translateY(-2px);
   }
   .artists b {
     max-width: 100%;

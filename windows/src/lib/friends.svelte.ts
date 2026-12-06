@@ -1,6 +1,7 @@
 // Друзья на ПК (этап 4, API.md «Друзья»): список, заявки, поиск, отношение, профиль друга, «Сейчас слушают друзья».
 // Ядро — `friends-core.ts`; запросы — `server-api.ts`. Без входа в аккаунт и в офлайне всё пусто, без ошибок на экране.
 import { serverApi, nick } from './server-api'
+import type { PublicPlaylist, PublicTrack } from './public-profile'
 import { fromServerProfile, type Friend, type FriendRequest, type Member, type NowFriend, type RelationInfo } from './friends-core'
 import type { TasteMatch } from './taste-match'
 import type { Track } from './api'
@@ -108,6 +109,16 @@ class Friends {
 
   async profile(username: string) {
     return fromServerProfile(await serverApi<Record<string, unknown>>('GET', `public/users/${nick(username)}`))
+  }
+
+  /** Любимые профиля страницами («и ещё N», FIXES Э5в §1): `after` — сколько уже показано, `next` — следующий или null. */
+  likes(username: string, after: number): Promise<{ count: number; tracks: PublicTrack[]; next: number | null }> {
+    return serverApi('GET', `public/users/${nick(username)}/likes?after=${Math.max(0, Math.floor(after))}&limit=50`)
+  }
+
+  /** Открытый плейлист профиля с треками (`GET /public/users/{ник}/playlists/{id}`). */
+  playlist(username: string, id: string): Promise<PublicPlaylist & { tracks: PublicTrack[] }> {
+    return serverApi('GET', `public/users/${nick(username)}/playlists/${encodeURIComponent(id)}`)
   }
 
   /** «Схожесть» с другом (только друзьям); `null` — сравнивать не с чем. */

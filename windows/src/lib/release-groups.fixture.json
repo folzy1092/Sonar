@@ -1,0 +1,319 @@
+{
+ "items": [
+  {
+   "ref": "ym:album:100",
+   "kind": "album",
+   "title": "Длинная ночь",
+   "artist": "Одиссея",
+   "cover_url": "https://c/album100",
+   "released": "2026-12-04",
+   "track": null
+  },
+  {
+   "ref": "ym:1000",
+   "kind": "track",
+   "title": "Трек 1",
+   "artist": "Одиссея",
+   "cover_url": "https://c/ym:1000",
+   "released": "2026-12-04",
+   "track": {
+    "ref": "ym:1000",
+    "title": "Трек 1",
+    "artist": "Одиссея",
+    "artists": [],
+    "album": {
+     "ref": "ym:album:100",
+     "title": "Длинная ночь"
+    },
+    "duration_ms": 180000,
+    "cover_url": "https://c/ym:1000",
+    "url": null,
+    "explicit": false,
+    "available": true
+   }
+  },
+  {
+   "ref": "ym:1001",
+   "kind": "track",
+   "title": "Трек 2",
+   "artist": "Одиссея",
+   "cover_url": "https://c/ym:1001",
+   "released": "2026-12-04",
+   "track": {
+    "ref": "ym:1001",
+    "title": "Трек 2",
+    "artist": "Одиссея",
+    "artists": [],
+    "album": {
+     "ref": "ym:album:100",
+     "title": "Длинная ночь"
+    },
+    "duration_ms": 180000,
+    "cover_url": "https://c/ym:1001",
+    "url": null,
+    "explicit": false,
+    "available": true
+   }
+  },
+  {
+   "ref": "ym:1002",
+   "kind": "track",
+   "title": "Трек 3",
+   "artist": "Одиссея",
+   "cover_url": "https://c/ym:1002",
+   "released": "2026-12-04",
+   "track": {
+    "ref": "ym:1002",
+    "title": "Трек 3",
+    "artist": "Одиссея",
+    "artists": [],
+    "album": {
+     "ref": "ym:album:100",
+     "title": "Длинная ночь"
+    },
+    "duration_ms": 180000,
+    "cover_url": "https://c/ym:1002",
+    "url": null,
+    "explicit": false,
+    "available": true
+   }
+  },
+  {
+   "ref": "ym:1003",
+   "kind": "track",
+   "title": "Трек 4",
+   "artist": "Одиссея",
+   "cover_url": "https://c/ym:1003",
+   "released": "2026-12-04",
+   "track": {
+    "ref": "ym:1003",
+    "title": "Трек 4",
+    "artist": "Одиссея",
+    "artists": [],
+    "album": {
+     "ref": "ym:album:100",
+     "title": "Длинная ночь"
+    },
+    "duration_ms": 180000,
+    "cover_url": "https://c/ym:1003",
+    "url": null,
+    "explicit": false,
+    "available": true
+   }
+  },
+  {
+   "ref": "ym:1004",
+   "kind": "track",
+   "title": "Трек 5",
+   "artist": "Одиссея",
+   "cover_url": "https://c/ym:1004",
+   "released": "2026-12-04",
+   "track": {
+    "ref": "ym:1004",
+    "title": "Трек 5",
+    "artist": "Одиссея",
+    "artists": [],
+    "album": {
+     "ref": "ym:album:100",
+     "title": "Длинная ночь"
+    },
+    "duration_ms": 180000,
+    "cover_url": "https://c/ym:1004",
+    "url": null,
+    "explicit": false,
+    "available": true
+   }
+  },
+  {
+   "ref": "ym:1005",
+   "kind": "track",
+   "title": "Трек 6",
+   "artist": "Одиссея",
+   "cover_url": "https://c/ym:1005",
+   "released": "2026-12-04",
+   "track": {
+    "ref": "ym:1005",
+    "title": "Трек 6",
+    "artist": "Одиссея",
+    "artists": [],
+    "album": {
+     "ref": "ym:album:100",
+     "title": "Длинная ночь"
+    },
+    "duration_ms": 180000,
+    "cover_url": "https://c/ym:1005",
+    "url": null,
+    "explicit": false,
+    "available": true
+   }
+  },
+  {
+   "ref": "ym:1006",
+   "kind": "track",
+   "title": "Трек 7",
+   "artist": "Одиссея",
+   "cover_url": "https://c/ym:1006",
+   "released": "2026-12-04",
+   "track": {
+    "ref": "ym:1006",
+    "title": "Трек 7",
+    "artist": "Одиссея",
+    "artists": [],
+    "album": {
+     "ref": "ym:album:100",
+     "title": "Длинная ночь"
+    },
+    "duration_ms": 180000,
+    "cover_url": "https://c/ym:1006",
+    "url": null,
+    "explicit": false,
+    "available": true
+   }
+  },
+  {
+   "ref": "ym:1007",
+   "kind": "track",
+   "title": "Трек 8",
+   "artist": "Одиссея",
+   "cover_url": "https://c/ym:1007",
+   "released": "2026-12-04",
+   "track": {
+    "ref": "ym:1007",
+    "title": "Трек 8",
+    "artist": "Одиссея",
+    "artists": [],
+    "album": {
+     "ref": "ym:album:100",
+     "title": "Длинная ночь"
+    },
+    "duration_ms": 180000,
+    "cover_url": "https://c/ym:1007",
+    "url": null,
+    "explicit": false,
+    "available": true
+   }
+  },
+  {
+   "ref": "ym:album:201",
+   "kind": "album",
+   "title": "Сингл один",
+   "artist": "ССШ",
+   "cover_url": "https://c/s1",
+   "released": "2026-12-03",
+   "track": null
+  },
+  {
+   "ref": "sp:301",
+   "kind": "track",
+   "title": "Сингл два",
+   "artist": "Луна",
+   "cover_url": "https://c/sp:301",
+   "released": "2026-12-03",
+   "track": {
+    "ref": "sp:301",
+    "title": "Сингл два",
+    "artist": "Луна",
+    "artists": [],
+    "album": {
+     "ref": "sp:album:300",
+     "title": "Сингл два"
+    },
+    "duration_ms": 180000,
+    "cover_url": "https://c/sp:301",
+    "url": null,
+    "explicit": false,
+    "available": true
+   }
+  },
+  {
+   "ref": "sc:500",
+   "kind": "track",
+   "title": "Демо 1",
+   "artist": "Тихий",
+   "cover_url": "https://c/sc:500",
+   "released": "2026-12-02",
+   "track": {
+    "ref": "sc:500",
+    "title": "Демо 1",
+    "artist": "Тихий",
+    "artists": [],
+    "album": null,
+    "duration_ms": 180000,
+    "cover_url": "https://c/sc:500",
+    "url": null,
+    "explicit": false,
+    "available": true
+   }
+  },
+  {
+   "ref": "sc:501",
+   "kind": "track",
+   "title": "Демо 2",
+   "artist": "Тихий",
+   "cover_url": "https://c/sc:501",
+   "released": "2026-12-02",
+   "track": {
+    "ref": "sc:501",
+    "title": "Демо 2",
+    "artist": "Тихий",
+    "artists": [],
+    "album": null,
+    "duration_ms": 180000,
+    "cover_url": "https://c/sc:501",
+    "url": null,
+    "explicit": false,
+    "available": true
+   }
+  },
+  {
+   "ref": "sc:502",
+   "kind": "track",
+   "title": "Демо 3",
+   "artist": "Тихий",
+   "cover_url": "https://c/sc:502",
+   "released": "2026-12-02",
+   "track": {
+    "ref": "sc:502",
+    "title": "Демо 3",
+    "artist": "Тихий",
+    "artists": [],
+    "album": null,
+    "duration_ms": 180000,
+    "cover_url": "https://c/sc:502",
+    "url": null,
+    "explicit": false,
+    "available": true
+   }
+  }
+ ],
+ "groups": [
+  {
+   "key": "album:ym:album:100",
+   "kind": "album",
+   "ref": "ym:album:100",
+   "title": "Длинная ночь",
+   "count": 8
+  },
+  {
+   "key": "album:ym:album:201",
+   "kind": "album",
+   "ref": "ym:album:201",
+   "title": "Сингл один",
+   "count": 0
+  },
+  {
+   "key": "album:sp:album:300",
+   "kind": "single",
+   "ref": "sp:301",
+   "title": "Сингл два",
+   "count": 1
+  },
+  {
+   "key": "day:тихий:2026-12-02",
+   "kind": "tracks",
+   "ref": "sc:500",
+   "title": "Демо 1",
+   "count": 3
+  }
+ ]
+}

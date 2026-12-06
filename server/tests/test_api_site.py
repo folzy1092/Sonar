@@ -412,3 +412,21 @@ def test_profile_image_cache_counts_bytes(monkeypatch):
     profile_look._remember(("c",), (b"x" * 600, "image/webp", "e2"))
     assert set(profile_look._cache) == {("c",)}, "второй фон не влез в бюджет — старое выкинуто"
     assert profile_look._cache_bytes == 600
+
+
+def test_public_likes_pages_and_playlist_tracks(client, con):
+    """«И ещё N» и открытие плейлиста из профиля друга (FIXES Э5в §1): страницы Любимых и треки открытого плейлиста."""
+    uid = user_id(con, "pager")
+    fill_profile(con, uid)
+    first = client.get("/api/public/users/pager/likes?after=0&limit=1").json()
+    assert first["count"] >= 2 and len(first["tracks"]) == 1 and first["next"] == 1
+    rest = client.get(f"/api/public/users/pager/likes?after={first['next']}&limit=50").json()
+    assert rest["next"] is None and first["tracks"][0] not in rest["tracks"]
+    pl = client.get("/api/public/users/pager/playlists/pl_a").json()
+    assert pl["name"] == "Ночь" and [t["ref"] for t in pl["tracks"]] == ["sc:1", "sc:0", "sc:2"], "по позиции"
+    for hidden in ("pl_b", "pl_c", "nope"):
+        assert client.get(f"/api/public/users/pager/playlists/{hidden}").status_code == 404
+    put_row(con, uid, "setting", "privacy.likes", "friends")
+    put_row(con, uid, "setting", "privacy.playlists", "nobody")
+    assert client.get("/api/public/users/pager/likes").status_code == 404, "закрытый раздел гостю не отдаём"
+    assert client.get("/api/public/users/pager/playlists/pl_a").status_code == 404

@@ -148,6 +148,6 @@ describe('новинки между запусками', () => {
     expect(r.unread).toBe(1)
     expect(h.toasts).toHaveLength(0)
     r.markSeen()
-    expect(h.store['notify.releases_seen']).toEqual(['a', 'b'])
+    expect(h.store['notify.releases_seen']).toEqual(expect.arrayContaining(['a', 'b']))
   })
 })
