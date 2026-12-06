@@ -47,15 +47,12 @@ class Draft:
             raise ReleaseError(f"Не больше {MAX_BUTTONS} кнопок")
         self.buttons.append([text[:MAX_TEXT], check_url(url)])
 
-    def set_template(self, windows_url: str, ios_url: str, chat_url: str | None, report_url: str) -> None:
-        """«Шаблон Sonar»: ряды «Windows · iPhone» и «Чат · Баг или идея»; прежние кнопки заменяются.
-        Без `chat_url` второй ряд — одна кнопка «Баг или идея»."""
-        rows = [["Windows", check_url(windows_url)], ["iPhone", check_url(ios_url)]]
-        if chat_url:
-            rows.append(["Чат", check_url(chat_url)])
-        rows.append(["Баг или идея", check_url(report_url)])
-        self.buttons = rows
+    def set_template(self, windows_url: str, ios_url: str) -> None:
+        """«Шаблон Sonar»: кнопки «Windows · iPhone» и подвал со ссылками в тексте (бот, сайт, чат, «Баг или идея»);
+        прежние кнопки заменяются. Чат — ссылкой в тексте поста, не кнопкой (решение владельца 2026-12-06)."""
+        self.buttons = [["Windows", check_url(windows_url)], ["iPhone", check_url(ios_url)]]
         self.per_row = 2
+        self.footer = True
 
     def pop(self) -> None:
         if self.buttons:
