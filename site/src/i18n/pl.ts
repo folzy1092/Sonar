@@ -104,7 +104,6 @@ const pl: Dict = {
   "Следующий скриншот": "Następny zrzut ekranu",
   "карусель": "karuzela",
   "Редакция от {date}": "Wersja z dnia {date}",
-  "Черновик — не проверено юристом": "Wersja robocza — nie sprawdzona przez prawnika",
   "Другие документы": "Inne dokumenty",
   "Содержание": "Spis treści",
   "@{name} — профиль": "@{name} — profil",

@@ -104,7 +104,6 @@ const es: Dict = {
   "Следующий скриншот": "Captura siguiente",
   "карусель": "carrusel",
   "Редакция от {date}": "Revisión del {date}",
-  "Черновик — не проверено юристом": "Borrador: no revisado por un abogado",
   "Другие документы": "Otros documentos",
   "Содержание": "Contenido",
   "@{name} — профиль": "@{name} — perfil",
