@@ -64,7 +64,7 @@ def install(app: FastAPI) -> None:
     app.add_middleware(ApiGZip)
 
     for router in (misc.router, status.router, auth.router, me.router, sync.router, services.router,
-                   integrations.router, public.router, updates.router, diag.router, lyrics.router, share.router, reports.router,
+                   integrations.router, public.router, updates.router, updates.builds_router, diag.router, lyrics.router, share.router, reports.router,
                    eq.router, friends.router, groups.router, playlists.router, dm.router, live.router, home.router, webhooks.router, inbox.router, community.router, pay.router):
         app.include_router(router, prefix=PREFIX)
     app.include_router(misc.router, include_in_schema=False)  # старые пути в корне — алиасы

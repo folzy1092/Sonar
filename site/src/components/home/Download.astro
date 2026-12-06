@@ -5,6 +5,7 @@ import { LINKS } from '../../config'
 import { href, useT, type Lang } from '../../i18n'
 import { IOS, latestEntry } from '../../lib/releases'
 import Icon from '../Icon.astro'
+import VersionPick from './VersionPick.astro'
 
 interface Props {
   lang: Lang
@@ -55,11 +56,12 @@ const IOS_STEPS = [
                 <span data-win-size data-unit={t('МБ')}></span>
               </p>
             </div>
-            <a class="btn btn--primary" href={LINKS.windowsExe} download>
+            <a class="btn btn--primary" href={LINKS.windowsExe} download data-dl-btn>
               <Icon name="mc:download-2-line" />
               {t('Скачать EXE')}
             </a>
           </div>
+          <VersionPick lang={lang} platform="windows" />
           <p class="dl__note">
             <Icon name="mc:information-line" size={18} />
             <span>
@@ -69,7 +71,7 @@ const IOS_STEPS = [
           </p>
           {
             win && (
-              <details class="dl__news">
+              <details class="dl__news" data-static-news>
                 <summary>
                   {t('Что нового')} · {win.title}
                   <Icon name="mc:down-line" size={18} class="dl__chev" />
@@ -88,13 +90,14 @@ const IOS_STEPS = [
           <div class="dl__main">
             <div>
               <p class="dl__name">{t('IPA для iPhone')}</p>
-              <p class="muted">{t('iOS {v} и новее', { v: IOS.minOs })} · <span data-ios-version data-template={t('версия {v}, сборка {b}', { v: '{v}', b: '{b}' })}>{t('версия {v}, сборка {b}', { v: IOS.version, b: IOS.build })}</span></p>
+              <p class="muted">{t('iOS {v} и новее', { v: IOS.minOs })} · <span data-ios-version data-template={t('версия {v}, сборка {b}', { v: '{v}', b: '{b}' })} data-template-short={t('версия {v}', { v: '{v}' })}>{t('версия {v}, сборка {b}', { v: IOS.version, b: IOS.build })}</span><span data-ios-size data-unit={t('МБ')}></span></p>
             </div>
-            <a class="btn btn--primary" href={LINKS.iosIpa} download>
+            <a class="btn btn--primary" href={LINKS.iosIpa} download data-dl-btn>
               <Icon name="mc:download-2-line" />
               {t('Скачать IPA')}
             </a>
           </div>
+          <VersionPick lang={lang} platform="ios" />
           <ol class="dl__steps">
             {IOS_STEPS.map((s) => (
               <li>{s}</li>
@@ -106,7 +109,7 @@ const IOS_STEPS = [
               {t('Подробно, с ответами на частые проблемы, —')} <a class="link" href={href(lang, '/faq#ios')}>{t('как установить на iPhone')}</a>
             </span>
           </p>
-          <details class="dl__news">
+          <details class="dl__news" data-static-news>
             <summary>
               {t('Что нового')} · <span data-ios-build data-template={t('сборка {b}', { b: '{b}' })}>{t('сборка {b}', { b: IOS.build })}</span>
               <Icon name="mc:down-line" size={18} class="dl__chev" />
@@ -128,6 +131,7 @@ const IOS_STEPS = [
 <script>
   import { API_URL, LINKS } from '../../config'
   import { megabytes, parseIosManifest, parseUpdateManifest } from '../../lib/releases'
+  import { initBuildsLive } from '../../scripts/builds'
 
   type Tab = 'windows' | 'ios'
   const IOS_RE = /iPhone|iPad|iPod/i
@@ -175,8 +179,13 @@ const IOS_STEPS = [
     })
   }
 
+  // Выбор версии: сервер отдаёт список (`/api/builds/site`); версия одна или сервера нет — всё как в разметке.
+  void initBuildsLive([...document.querySelectorAll<HTMLElement>('[data-dl]')])
+
   // Версию и размер Windows уточняем у своего сервера (сборку выпускает владелец в админке); сборки там ещё нет или
   // сервера нет (`npm run dev`) — остаётся версия из сборки сайта. GitHub не спрашиваем.
+  // Если у платформы открыт выбор версии, строку ведёт он (scripts/builds.ts) — ответ «текущей» её не затирает.
+  const pickOpen = (el: HTMLElement): boolean => !!el.closest('[data-panel]')?.querySelector('[data-pick]:not([hidden])')
   const versionEls = document.querySelectorAll<HTMLElement>('[data-win-version]')
   if (versionEls.length > 0 && API_URL) {
     fetch(`${API_URL}/updates/windows/release.json`)
@@ -185,6 +194,7 @@ const IOS_STEPS = [
         const version = parseUpdateManifest(json)
         if (!version) return
         versionEls.forEach((el) => {
+          if (pickOpen(el)) return
           el.textContent = (el.dataset.template ?? '{v}').replace('{v}', version)
         })
         // размер — из заголовков самого файла; пока сборки нет, сервер отвечает 302 на сборку CI — это не наш файл, пропускаем
@@ -192,6 +202,7 @@ const IOS_STEPS = [
           const bytes = head.type === 'basic' && head.ok ? Number(head.headers.get('content-length')) : 0
           if (!bytes) return
           document.querySelectorAll<HTMLElement>('[data-win-size]').forEach((el) => {
+            if (pickOpen(el)) return
             el.textContent = ` · ${megabytes(bytes)} ${el.dataset.unit ?? ''}`
           })
         })
@@ -211,6 +222,7 @@ const IOS_STEPS = [
         const ios = parseIosManifest(json)
         if (!ios) return
         iosEls.forEach((el) => {
+          if (pickOpen(el)) return
           el.textContent = (el.dataset.template ?? '{v} ({b})').replace('{v}', ios.version).replace('{b}', String(ios.build))
         })
         // «Что нового» — от той же сборки, иначе под новой версией висел бы текст старой

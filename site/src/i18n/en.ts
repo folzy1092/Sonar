@@ -57,6 +57,8 @@ const en: Dict = {
   "Подробно, с ответами на частые проблемы, —": "Step by step, with answers to common problems —",
   "как установить на iPhone": "how to install on iPhone",
   "сборка {b}": "build {b}",
+  "Версия": "Version",
+  "текущая": "current",
   "Новости в Telegram": "News on Telegram",
   "Бесконечный поток под настроение: похожие треки из твоих сервисов. Учится на лайках, пропусках и том, что ты дослушал.": "An endless stream for your mood: similar tracks from your services. It learns from your likes, skips and what you listen to the end.",
   "Свои лайки и смешанные плейлисты": "Your own likes and mixed playlists",

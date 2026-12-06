@@ -7,6 +7,7 @@
   `Authorization: Bearer`; всем остальным запрос беты отвечает как релиз.
 - `GET /api/updates/ios/<канал>.json` — формат прежнего `updates/ios-update.json`.
 - `GET /api/updates/manifest.plist` — манифест `itms-services` с теми же параметрами, что у `api.palera.in/genPlist`.
+- `GET /api/builds/site` — версии для «Скачать» на сайте: те, что владелец отметил в админке, и текущая релизная.
 - `/downloads/<канал>/<файл>` — текущая сборка, `/downloads/<канал>/<тег>/<файл>` — конкретная (её адрес
   уходит в манифесты обновлений: подпись и файл всегда от одной сборки). Range и ETag — у `FileResponse`.
 
@@ -38,6 +39,7 @@ from .errors import ApiError
 log = logging.getLogger("sonar.updates")
 
 router = APIRouter(prefix="/updates", tags=["updates"])
+builds_router = APIRouter(tags=["updates"])    # GET /api/builds/site — версии для сайта
 downloads = APIRouter(prefix="/downloads", include_in_schema=False)
 
 NO_CACHE = {"Cache-Control": "no-cache"}
@@ -238,6 +240,24 @@ async def ios_update(request: Request, channel: str):
             "title": f"Sonar {b.version}", "notes": b.notes_for(_lang(request)), "ipa_url": file_url(request, b),
             "url": f"{site}/#download"}
     return JSONResponse(body, headers=NO_CACHE)
+
+
+SITE_CACHE = "public, max-age=300"
+
+
+@builds_router.get("/builds/site")
+async def site_builds(request: Request, response: Response):
+    """Версии для «Скачать» на сайте: без авторизации, только релизные сборки для всех (не бета, не отозванные, без
+    аудитории и процента) — отмеченные владельцем в админке и всегда текущая. Новые сверху."""
+    con = request.app.state.con
+    body = {}
+    for platform in FILES:
+        body[platform] = [
+            {"tag": b.tag, "version": b.version, "published_at": b.published_at, "size": b.size, "notes": b.notes,
+             "url": file_url(request, b), "current": is_current}
+            for b, is_current in builds.site_builds(con, platform)]
+    response.headers["Cache-Control"] = SITE_CACHE
+    return body
 
 
 def _manifest_ipa_ok(request: Request, url: str) -> bool:

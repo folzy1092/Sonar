@@ -675,3 +675,131 @@ def test_bot_text_and_state_for_part_builds(con, tmp_path, gh):
     ctx = SimpleNamespace(accounts=SimpleNamespace(con=con))
     assert people.broadcast(ctx, "<b>y</b>", []) == 0
     assert people.broadcast(ctx, "<b>y</b>", None) == 0           # пустой список — не «всем»: ключи разные
+
+
+# ---- версии на сайте (решение владельца 2026-12-06) ----
+
+def _site(client):
+    r = client.get("/api/builds/site")
+    assert r.status_code == 200
+    return r.json()
+
+
+def test_site_current_release_is_listed_without_flag_and_hidden_old_is_not(client, con, tmp_path, gh):
+    old = pub(con, tmp_path, gh, "windows-v0.1.10")
+    new = pub(con, tmp_path, gh, "windows-v0.1.11")
+    con.execute("UPDATE builds SET published_at = published_at - 1000 WHERE id = ?", (old.id,))
+    r = client.get("/api/builds/site")
+    assert r.headers["cache-control"] == "public, max-age=300"
+    data = r.json()
+    assert [x["tag"] for x in data["windows"]] == ["windows-v0.1.11"]       # старая без флага — не отдаётся
+    assert data["ios"] == []
+    item = data["windows"][0]
+    assert item == {"tag": "windows-v0.1.11", "version": "0.1.11", "published_at": new.published_at, "size": new.size,
+                    "notes": {"ru": "Новое", "en": "New", "de": "Neu"}, "current": True,
+                    "url": f"{client.app.state.settings.site_url}/downloads/release/windows-v0.1.11/Sonar-setup.exe"}
+    builds.set_on_site(con, old.id, True)
+    data = _site(client)
+    assert [(x["version"], x["current"]) for x in data["windows"]] == [("0.1.11", True), ("0.1.10", False)]
+    assert data["windows"][1]["url"].endswith("/downloads/release/windows-v0.1.10/Sonar-setup.exe")
+
+
+def test_site_sorts_by_version_not_by_date_and_splits_platforms(client, con, tmp_path, gh):
+    for tag in ("windows-v0.1.12", "windows-v0.1.10", "windows-v0.1.11"):
+        b = pub(con, tmp_path, gh, tag)
+        builds.set_on_site(con, b.id, True)
+    pub(con, tmp_path, gh, "ios-build-751")
+    data = _site(client)
+    assert [x["version"] for x in data["windows"]] == ["0.1.12", "0.1.11", "0.1.10"]
+    assert [x["tag"] for x in data["ios"]] == ["ios-build-751"] and data["ios"][0]["current"] is True
+    assert data["ios"][0]["url"].endswith("/downloads/release/ios-build-751/Sonar.ipa")
+
+
+def test_site_skips_revoked_beta_and_closed_audience(client, con, tmp_path, gh):
+    base = pub(con, tmp_path, gh, "windows-v0.1.10")
+    revoked = pub(con, tmp_path, gh, "windows-v0.1.11")
+    beta = pub(con, tmp_path, gh, "windows-v0.1.12", "beta")
+    part = run(builds.publish(con, tmp_path, gh, "windows-v0.1.13", "release", NOTES, "folzy", rollout=30))
+    named = run(builds.publish(con, tmp_path, gh, "windows-v0.1.13", "release", NOTES, "folzy", audience=["u1"]))
+    builds.set_on_site(con, revoked.id, True)
+    builds.set_revoked(con, revoked.id, True)
+    builds.set_on_site(con, part.id, True)                              # флаг есть, но сборка не для всех
+    assert named.id == part.id
+    with pytest.raises(BuildError) as err:
+        builds.set_on_site(con, beta.id, True)                          # бета на сайт не ставится совсем
+    assert err.value.code == "not_release"
+    con.execute("UPDATE builds SET on_site = 1 WHERE id = ?", (beta.id,))   # даже если флаг попал в базу напрямую
+    assert [x["tag"] for x in _site(client)["windows"]] == [base.tag]
+    builds.set_revoked(con, revoked.id, False)
+    builds.set_revoked(con, base.id, True)                              # текущая отозвана — текущей становится предыдущая видимая
+    assert [x["tag"] for x in _site(client)["windows"]] == ["windows-v0.1.11"]
+
+
+def test_site_column_is_added_to_an_old_database(tmp_path):
+    import sqlite3
+
+    from sonar import db
+    path = tmp_path / "old.db"
+    con = sqlite3.connect(path)
+    con.execute("CREATE TABLE builds (id INTEGER PRIMARY KEY, platform TEXT, channel TEXT, tag TEXT)")
+    con.commit()
+    con.close()
+    con = db.connect(path)
+    cols = {r["name"]: r for r in con.execute("PRAGMA table_info(builds)")}
+    assert cols["on_site"]["notnull"] == 1 and cols["on_site"]["dflt_value"] == "0"
+
+
+def test_admin_site_show_hide_changes_flag_and_writes_audit(client, con, tmp_path, gh):
+    token = admin(client, con)
+    pub(con, tmp_path, gh, "windows-v0.1.10")
+    b = pub(con, tmp_path, gh, "windows-v0.1.11")
+    page = client.get("/admin/builds").text
+    assert "Показывать на сайте" in page and "текущая" in page and "на сайте" in page
+    r = client.post(f"/admin/builds/{b.id}/site_show", data={"csrf": token}, follow_redirects=False)
+    assert "m=site_shown" in r.headers["location"] and builds.get(con, b.id).on_site is True
+    assert "Скрыть с сайта" in client.get("/admin/builds").text
+    r = client.post(f"/admin/builds/{b.id}/site_hide", data={"csrf": token}, follow_redirects=False)
+    assert "m=site_hidden" in r.headers["location"] and builds.get(con, b.id).on_site is False
+    assert "e=csrf" in client.post(f"/admin/builds/{b.id}/site_show", data={"csrf": "x"},
+                                   follow_redirects=False).headers["location"]
+    assert builds.get(con, b.id).on_site is False
+    beta = pub(con, tmp_path, gh, "windows-v0.1.12", "beta")
+    r = client.post(f"/admin/builds/{beta.id}/site_show", data={"csrf": token}, follow_redirects=False)
+    assert "e=not_release" in r.headers["location"] and builds.get(con, beta.id).on_site is False
+    rows = con.execute("SELECT action, target, admin FROM admin_audit WHERE action LIKE 'site_%' ORDER BY id").fetchall()
+    assert [tuple(r) for r in rows] == [("site_show", "windows-v0.1.11", "folzy"), ("site_hide", "windows-v0.1.11", "folzy")]
+
+
+
+def test_prune_keeps_builds_shown_on_site(con, tmp_path, gh):
+    """Старую версию, оставленную на сайте для выбора, чистка не удаляет, хоть она и за пределом KEEP."""
+    old = pub(con, tmp_path, gh, "windows-v0.1.10")
+    builds.set_on_site(con, old.id, True)
+    for tag in ("windows-v0.1.11", "windows-v0.1.12", "windows-v0.1.13"):
+        pub(con, tmp_path, gh, tag)
+    tags = {b.tag for b in builds.listing(con)}
+    assert "windows-v0.1.10" in tags and len(tags) == 4          # без флага её выдавили бы три новые
+
+
+def test_prune_drops_revoked_build_even_if_shown_on_site(con, tmp_path, gh):
+    """Флаг «на сайте» не держит отозванную сборку: на сайт она не попадает, значит и хранить её незачем."""
+    old = pub(con, tmp_path, gh, "windows-v0.1.10")
+    builds.set_on_site(con, old.id, True)
+    for tag in ("windows-v0.1.11", "windows-v0.1.12"):
+        pub(con, tmp_path, gh, tag)
+    builds.set_revoked(con, old.id, True)
+    pub(con, tmp_path, gh, "windows-v0.1.13")
+    assert "windows-v0.1.10" not in {b.tag for b in builds.listing(con)}
+    assert not builds.build_dir(tmp_path, "release", "windows", "windows-v0.1.10").exists()
+
+
+def test_prune_drops_build_after_hidden_from_site(con, tmp_path, gh):
+    """«Скрыть с сайта» возвращает сборку в обычную чистку: следующий выпуск удаляет её вместе с папкой."""
+    old = pub(con, tmp_path, gh, "windows-v0.1.10")
+    builds.set_on_site(con, old.id, True)
+    for tag in ("windows-v0.1.11", "windows-v0.1.12"):
+        pub(con, tmp_path, gh, tag)
+    builds.set_on_site(con, old.id, False)
+    pub(con, tmp_path, gh, "windows-v0.1.13")
+    assert "windows-v0.1.10" not in {b.tag for b in builds.listing(con)}
+    assert not builds.build_dir(tmp_path, "release", "windows", "windows-v0.1.10").exists()
