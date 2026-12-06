@@ -273,6 +273,7 @@ iOS-плеер устроен так же по составу (обложка �
 | Значок приложения (2026-11-24): основной «Стекло» и одиннадцать на выбор — Интерфейс → Вид → «Значок приложения»; на ПК меняются окно, панель задач и трей (ярлыки остаются с основным), на iPhone — альтернативный значок iOS (система сама показывает уведомление о смене) | `AppIconPicker.svelte`, `lib/app-icons.ts`, `app_icon.rs`, `appearance.app_icon` | `AppIconSettingsView.swift`, `Core/Settings/AppIcon.swift`, `ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES` |
 | Новинки исполнителей (2026-11-22): альбомы и синглы любимых исполнителей + свежие треки SoundCloud за неделю, «У … вышел …», выключатель Уведомления → «Новинки исполнителей» | колокольчик `app/ReleasesBell.svelte` + тост, `release_feed`, `lib/new-releases.svelte.ts` | без колокольчика — фоновая проверка и локальное уведомление `App/ReleaseNotifier.swift` (BGAppRefresh), расчёт `Core/Home/Releases.swift`, тап → `sonar://album|track/<ref>` |
 | Офлайн-режим (2026-11-23): ни байта в сеть, недоступное скрыто, «12 из 40», офлайн-главная, плашка «Сеть пропала», счётчик заблокированных; «Скачать» (очередь по 2, обложка + текст в пакете, подтверждение пачки), автоскачивание Любимых. Только на ПК: трей / Ctrl+K, исполнители из доступного (на iPhone с 2026-12-05 есть Sonar Mix офлайн и ряд «Альбомы» на офлайн-главной: `Core/Offline/OfflineMix.swift` = `lib/offline-mix.ts`, `OfflineGroups.swift` = `lib/offline-groups.ts`, теги в миксе разбираются проще, чем `parse_tags`) | `offline.rs`, `net.rs`, `downloads.rs`, `lib/offline*.ts`, `lib/downloads*.ts` | `Core/Offline/`, `Features/Offline/`, `Core/Storage/DownloadStore.swift` + `DownloadPlan.swift` + `LikedAutoDownload.swift`; загрузки — «Только по Wi‑Fi» (`storage.download_wifi_only`) |
+| «Сохранить как свой стиль» (2026-12-06, FIXES Э7 п. 5): Вид → Стиль — готовые и свои стили, применить / удалить, сохранить текущие оси под именем; формат `[{id, name, axes}]` и `custom:<id>` в `appearance.style` — как на ПК, синк массив ⇄ строка JSON (как `wave.artist_prefs`); переименования на iPhone нет | `pages/settings/Style.svelte`, `theme/style.ts` (`newCustom`, `matchStyle`) | `Features/Settings/Look/StylePickerSheet.swift`, формат — `Core/Appearance/CustomStyles.swift` (XCTest `CustomStylesTests`; менять в обоих местах) |
 
 Уже были на iPhone (сверка подтвердила): сдвиг текста ±2 с в меню текста (`LyricsMenuSheet`, линейка), экран
 статистики с графиками по журналу прослушиваний (`StatsView`), поиск с чипами и историей, готовые темы и светлая.
@@ -285,9 +286,12 @@ iOS-плеер устроен так же по составу (обложка �
 Яндекс.
 
 **Осталось только на ПК (пока):**
-- Шрифт интерфейса и размер (`appearance.font`, `font_size`), оси стиля кроме поверхности (шрифт заголовков,
-  `title_style`, `icon_stroke`, анимации смены трека / лайка / раздела, `progress_look`, `loading`) и «Сохранить
-  как свой стиль» (`appearance.custom_styles`) — на iPhone нужна общая типографика вместо `.system(size:)`.
+- Шрифт интерфейса и размер (`appearance.font`, `font_size`) и оси стиля кроме поверхности (шрифт заголовков,
+  `title_style`, `icon_stroke`, анимации смены трека / лайка / раздела, `progress_look`, `loading`) — на iPhone
+  рисуется только поверхность. Причина: `TypeScale` / `sonarFont` собирают `Font.system(size:)` (365 мест по
+  приложению, шрифтов семейств ПК в сборке нет — `Resources/Fonts` не существует), поэтому смена семейства
+  потребовала бы шрифтов в бандле и переделки `ScaledType`. Свои стили (`appearance.custom_styles`) при этом
+  работают целиком: все оси записываются, применяются и уезжают на ПК как есть, телефон их только не рисует.
 - Меню темпа: тон отдельно от скорости, «Связать тон со скоростью», реверб (`player.tempo`) — нужен
   AVAudioEngine в `Playback/`.
 - Кэш прослушанных треков на диск (`storage.cache_tracks`, лимит) — тоже `Playback/`.
