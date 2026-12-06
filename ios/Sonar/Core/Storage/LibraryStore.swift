@@ -295,7 +295,12 @@ final class LibraryStore {
         self.likedAt = self.likedAt.merging(likedAt) { _, new in new }.filter { likedRefs.contains($0.key) }
         if let disliked { self.disliked = disliked }
         if let sounds { self.sounds = sounds }
-        if let sources { self.sources = sources }
+        if let sources {
+            // в автокэше лежит звук прежнего сервиса — убрать копии треков, у которых «Играть из» поменялось (в т.ч. сняли)
+            let changed = Set(self.sources.keys).union(sources.keys).filter { self.sources[$0] != sources[$0] }
+            self.sources = sources
+            for ref in changed { Task { await TrackCache.shared.remove(ref) } }
+        }
         if let moods { self.moods = Self.cleanMoods(moods) }
         save()
     }

@@ -69,6 +69,18 @@ final class DupePickTests: XCTestCase {
         XCTAssertEqual(DupePick.extraCount(groups), 2)
     }
 
+    func testLikedKeepsLowerCopyBecauseItWasAddedEarlier() {
+        let tracks = [makeTrack("sc:2", "Beta Artist", title: "Beta"), makeTrack("sc:1", "Alpha Artist", title: "Alpha"),
+                      makeTrack("sc:2", "Beta Artist", title: "Beta")]
+        let groups = DupePick.groups(tracks, newestFirst: true)
+        XCTAssertEqual(groups.count, 1)
+        XCTAssertEqual(groups.first?.items.map(\.index), [2, 0], "Любимые идут новыми сверху: оставлена нижняя копия")
+        XCTAssertEqual(DupePick.initialMarks(groups), [0], "к удалению отмечена верхняя копия")
+        XCTAssertEqual(DupePick.keeperReason(groups[0]), .earlier, "подпись «Добавлен раньше» верна")
+        let playlist = DupePick.groups(tracks, newestFirst: false)
+        XCTAssertEqual(DupePick.initialMarks(playlist), [2], "плейлист: оставлена верхняя копия")
+    }
+
     func testSpotsOfMarksAreSortedAndOnlyMarked() {
         let groups = DupePick.groups(list)
         let spots = DupePick.spots(groups, [4, 2, 99])

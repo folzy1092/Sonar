@@ -23,20 +23,12 @@ enum DupeKeepReason: Sendable, Equatable { case available, quality, earlier }
 /// Отметки «Найти дубли» без интерфейса — порт `windows/src/lib/dupes.ts` (менять в обоих местах). Отмечены
 /// места в списке (`DupeItem.index`) — то, что уберётся. Сами группы и кого оставить решает `DupeFinder`.
 enum DupePick {
-    /// Группы дублей своего плейлиста с местами. Порядок и состав — как у `DupeFinder.groups(_, newestFirst: false)`;
-    /// копии одного ref получают места по порядку списка (самая верхняя — первой, как и выбирает `DupeFinder`).
-    nonisolated static func groups(_ tracks: [Track]) -> [DupeSpotGroup] {
-        var spots: [String: [Int]] = [:]
-        for (index, track) in tracks.enumerated() { spots[track.ref, default: []].append(index) }
-        var taken: [String: Int] = [:]
-        return DupeFinder.groups(tracks, newestFirst: false).map { group in
-            let items = group.tracks.compactMap { track -> DupeItem? in
-                let used = taken[track.ref, default: 0]
-                guard let list = spots[track.ref], used < list.count else { return nil }
-                taken[track.ref] = used + 1
-                return DupeItem(index: list[used], track: track)
-            }
-            return DupeSpotGroup(items: items)
+    /// Группы дублей с местами. Порядок и состав — как у `DupeFinder.groups`; место каждого трека — то, на котором
+    /// его нашёл `DupeFinder` (при одинаковом ref оставляется верхняя копия, а в Любимых, `newestFirst`, — нижняя,
+    /// добавленная раньше).
+    nonisolated static func groups(_ tracks: [Track], newestFirst: Bool = false) -> [DupeSpotGroup] {
+        DupeFinder.groups(tracks, newestFirst: newestFirst).map { group in
+            DupeSpotGroup(items: zip(group.indices, group.tracks).map { DupeItem(index: $0, track: $1) })
         }
         .filter { $0.items.count > 1 }
     }
@@ -118,10 +110,20 @@ extension DupesSource {
     @MainActor
     var scanKey: String {
         switch self {
-        case let .playlist(id): String(PlaylistStore.shared.playlist(id)?.updatedAt ?? 0)
+        case let .playlist(id):
+            return String(PlaylistStore.shared.playlist(id)?.updatedAt ?? 0)
         case .liked:
-            let liked = LibraryStore.shared.liked
-            return "\(liked.count)|\(liked.first?.ref ?? "")|\(liked.last?.ref ?? "")"
+            var hasher = Hasher()
+            for track in LibraryStore.shared.liked { hasher.combine(track.ref) }
+            return String(hasher.finalize())
+        }
+    }
+
+    /// Любимые идут от новых к старым: «добавлен раньше» — копия ниже в списке. В плейлисте — выше.
+    var newestFirst: Bool {
+        switch self {
+        case .playlist: false
+        case .liked: true
         }
     }
 
@@ -349,7 +351,8 @@ struct DupesSheet: View {
             return
         }
         // тысячи треков считаются заметно — не на главном потоке
-        let found = await Task.detached(priority: .userInitiated) { DupePick.groups(tracks) }.value
+        let newestFirst = source.newestFirst
+        let found = await Task.detached(priority: .userInitiated) { DupePick.groups(tracks, newestFirst: newestFirst) }.value
         guard !Task.isCancelled else { return }
         groups = found
         marks = DupePick.initialMarks(found)

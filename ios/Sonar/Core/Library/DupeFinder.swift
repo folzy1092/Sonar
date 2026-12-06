@@ -3,6 +3,8 @@ import Foundation
 /// Группа дублей: первым — кого оставить по умолчанию (`keep`), остальные — по порядку списка.
 struct DupeGroup: Sendable, Equatable {
     let tracks: [Track]
+    /// Места треков в исходном списке — в том же порядке, что `tracks` (первое — место оставляемого).
+    let indices: [Int]
     var keep: Track { tracks[0] }
     /// Лишние — все, кроме оставляемого.
     var extra: [Track] { Array(tracks.dropFirst()) }
@@ -100,7 +102,8 @@ enum DupeFinder {
             return (track.available ? 0 : 1, ServiceRegistry.qualityRank(track.ref), newestFirst ? -i : i)
         }
         let best = indices.min { key($0) < key($1) } ?? indices[0]
-        return DupeGroup(tracks: [tracks[best]] + indices.filter { $0 != best }.map { tracks[$0] })
+        let order = [best] + indices.filter { $0 != best }
+        return DupeGroup(tracks: order.map { tracks[$0] }, indices: order)
     }
 }
 
