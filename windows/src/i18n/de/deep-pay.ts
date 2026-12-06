@@ -18,7 +18,7 @@ export default {
   "Копится с приглашений, тратится только на Sonar Deep, вывести нельзя.": "Kommt aus Einladungen, nur für Sonar Deep nutzbar, nicht auszahlbar.",
   "На балансе не хватает на выбранный тариф": "Das Guthaben reicht nicht für den gewählten Tarif",
   "Оплатить с баланса": "Mit Guthaben bezahlen",
-  "Без Sonar Deep — до {n} телефонов. Отвяжи один или оформи подписку": "Ohne Sonar Deep – bis zu {n} Telefone. Entkopple eins oder schließ ein Abo ab",
+  "Без Sonar Deep до {n} телефонов. Отвяжи один или оформи подписку": "Ohne Sonar Deep bis zu {n} Telefone. Entkopple eins oder schließ ein Abo ab",
   "Только с Sonar Deep": "Nur mit Sonar Deep",
   // ошибки сервера (api/pay.py), показываются через errorText
   "Места раздаёт тот, у кого своя подписка Echo, Pod или Fleet": "Plätze vergibt, wer ein eigenes Echo-, Pod- oder Fleet-Abo hat",

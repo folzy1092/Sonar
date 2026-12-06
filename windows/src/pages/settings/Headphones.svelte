@@ -116,7 +116,7 @@
             <button class="hit" disabled={!!choosing} onclick={() => void choose(h)}>
               <b>{h.name}</b>
               <small>{h.source}{#if formText(h.form)} · {formText(h.form)}{/if}</small>
-              {#if choosing === h.id}<span class="busy">{t('Загружаю…')}</span>{/if}
+              {#if choosing === h.id}<span class="busy skel" aria-busy="true" aria-label={t('Загружаю…')}></span>{/if}
             </button>
           </li>
         {/each}
@@ -300,8 +300,9 @@
     right: var(--sp-3);
     top: 50%;
     transform: translateY(-50%);
-    font-size: calc(var(--fs-meta) * var(--fs, 1));
-    color: var(--text-2);
+    width: 56px;
+    height: 10px;
+    border-radius: 999px;
   }
   @media (prefers-reduced-motion: reduce) {
     .graph path,

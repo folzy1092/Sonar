@@ -99,7 +99,7 @@
       <span class="spin" class:on={busy}><Icon name="refresh" size={14} /></span>{busy ? t('Сканирую…') : t('Пересканировать')}
     </button>
   {/snippet}
-  <p class="hint">{t('Музыка с этого компьютера: mp3, flac, m4a, ogg, opus и wav. Треки появятся в Медиатеке — «На этом компьютере», их можно лайкать и добавлять в плейлисты.')}</p>
+  <p class="hint">{t('Музыка с этого компьютера: mp3, flac, m4a, ogg, opus и wav. Треки появятся в Медиатеке, в разделе «На этом компьютере». Их можно лайкать и добавлять в плейлисты.')}</p>
   <div class="folders" use:cascade={folders.length}>
     {#each folders as dir (dir)}
       <div class="folder">
@@ -121,7 +121,7 @@
       {#if changes.length}<span>· {changes.join(', ')}</span>{/if}
     </p>
     {#if summary?.truncated}
-      <p class="hint" transition:rise>{t('Файлов больше 50 000 — просканированы не все. Убери лишние папки из списка.')}</p>
+      <p class="hint" transition:rise>{t('Файлов больше 50 000, просканированы не все. Убери лишние папки из списка.')}</p>
     {/if}
   {/if}
 </Group>

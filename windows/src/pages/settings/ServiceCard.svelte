@@ -146,7 +146,7 @@
   {#if code}
     <!-- вход в браузере по умолчанию: код вводится на странице сервиса, токен Sonar заберёт сам -->
     <div class="device" transition:reveal={{ duration: 220 }}>
-      <p>{t('В браузере открылась страница Яндекса — войди и введи код:')}</p>
+      <p>{t('В браузере открылась страница Яндекса. Войди и введи код:')}</p>
       <button class="code" title={t('Скопировать код')} onclick={copyCode}>{code.code}</button>
       <div class="device-actions">
         <button class="ghost" onclick={() => code && api.openUrl(code.url)}>{t('Открыть страницу снова')}</button>

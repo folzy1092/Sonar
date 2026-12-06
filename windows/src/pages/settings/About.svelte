@@ -72,7 +72,7 @@
     const p = updater.phase
     if (p === 'none') {
       mark = 'done'
-      toast.show(t('Новых обновлений не найдено — у тебя последняя версия'))
+      toast.show(t('Новых обновлений не найдено. У тебя последняя версия'))
       await wait(TICK_MS)
     } else if (p === 'available' || p === 'ready' || p === 'downloading') {
       toast.show(t('Доступна версия {version}', { version: updater.version }))
@@ -101,7 +101,7 @@
 </script>
 
 <div class="id">
-  <button class="mark {mark}" aria-label={t('Проверить обновления')} title={t('Дважды нажми — проверю обновления')} onclick={tap}>
+  <button class="mark {mark}" aria-label={t('Проверить обновления')} title={t('Дважды нажми: проверю обновления')} onclick={tap}>
     <img src={offline.src(logo)} alt="" draggable="false" />
     <svg class="tick" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 12.5l4 4 8-9" /></svg>
   </button>
@@ -120,7 +120,7 @@
   <Card>
     <Switch
       title={t('Бета-версии')}
-      hint={t('Получать обновления раньше всех — они могут быть сырыми')}
+      hint={t('Получать обновления раньше всех: они могут быть сырыми')}
       on={settings.get('update.channel') === 'beta'}
       onchange={(on) => settings.set('update.channel', on ? 'beta' : 'stable')}
     />

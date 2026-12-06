@@ -74,7 +74,7 @@
       const out = await account.testWebhook(id)
       const hook = parseWebhook(out.webhook)
       if (hook) list = list.map((w) => (w.id === id ? hook : w))
-      toast.show(out.ok ? t('Доставлено') : t('Не доставлено — смотри ответ ниже'))
+      toast.show(out.ok ? t('Доставлено') : t('Не доставлено. Смотри ответ ниже'))
     } catch (e) {
       toast.show(errorText(e))
     } finally {
@@ -112,7 +112,7 @@
       secretCopied = true
       setTimeout(() => (secretCopied = false), 1600)
     } catch {
-      toast.show(t('Не скопировалось — выдели секрет и скопируй вручную'))
+      toast.show(t('Не скопировалось. Выдели секрет и скопируй вручную'))
     }
   }
 
@@ -124,7 +124,7 @@
       case 'ok':
         return t('Доставлено · HTTP {n}', { n: r.status })
       case 'redirect':
-        return t('Редирект {n} — по редиректам не ходим', { n: r.status })
+        return t('Редирект {n}. По редиректам не ходим', { n: r.status })
       case 'http':
         return t('Сервер ответил {n}', { n: r.status })
       case 'timeout':
@@ -137,17 +137,17 @@
   }
 </script>
 
-<p class="about">{t('Sonar шлёт POST на твой адрес, когда трек начался или ты поставил лайк — для Home Assistant, Discord и своих скриптов. Тело подписано секретом (X-Sonar-Signature).')}</p>
+<p class="about">{t('Sonar шлёт POST на твой адрес, когда трек начался или ты поставил лайк: для Home Assistant, Discord и своих скриптов. Тело подписано секретом (X-Sonar-Signature).')}</p>
 {#if !ready}
   <div class="row off">{offline.on ? t('В офлайн-режиме вебхуки недоступны') : t('Войди в аккаунт Sonar, чтобы добавить вебхук')}</div>
 {:else if failed}
-  <div class="row off">{t('Сервер Sonar не ответил — попробуй позже')}</div>
+  <div class="row off">{t('Сервер Sonar не ответил. Попробуй позже')}</div>
 {:else if loaded}
   {#each list as w (w.id)}
     {@const r = lastResult(w)}
     <div class="hook" class:dead={!w.enabled}>
       <div class="head">
-        <span class="url selectable" title={t('Адрес скрыт — в нём бывает ключ получателя')}>{shortUrl(w.url)}</span>
+        <span class="url selectable" title={t('Адрес скрыт: в нём бывает ключ получателя')}>{shortUrl(w.url)}</span>
         {#if w.discord}<span class="tag">Discord</span>{/if}
         <button class="sq" aria-label={t('Проверить')} title={t('Отправить тестовое событие')} disabled={busy !== null} onclick={() => test(w.id)}>
           <Icon name="send" size={15} />
@@ -161,7 +161,7 @@
         · <span class:bad={r.kind !== 'ok' && r.kind !== 'never'}>{resultText(w)}</span>
       </small>
       {#if !w.enabled}
-        <small class="warn">{t('Выключен после 20 неудач подряд — нажми «Проверить», чтобы включить')}</small>
+        <small class="warn">{t('Выключен после 20 неудач подряд. Нажми «Проверить», чтобы включить')}</small>
       {/if}
       {#if secret?.id === w.id}
         <div class="secret">
@@ -170,7 +170,7 @@
             {#key secretCopied}<span class="swap">{secretCopied ? t('Скопировано') : t('Скопировать секрет')} <Icon name={secretCopied ? 'check' : 'copy'} size={15} /></span>{/key}
           </button>
         </div>
-        <small class="meta">{t('Секрет показывается один раз — сохрани его там, где проверяешь подпись')}</small>
+        <small class="meta">{t('Секрет показывается один раз. Сохрани его там, где проверяешь подпись')}</small>
       {/if}
     </div>
   {/each}
@@ -189,7 +189,7 @@
       </div>
     </form>
   {:else}
-    <small class="meta">{t('Вебхуков — не больше {n}', { n: max })}</small>
+    <small class="meta">{t('Вебхуков не больше {n}', { n: max })}</small>
   {/if}
 {/if}
 

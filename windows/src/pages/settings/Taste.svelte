@@ -36,9 +36,9 @@
   }
 
   function hintText(h: TasteHint): string {
-    if (h.kind === 'listening') return t('Слушаешь {artist} — включать чаще?', { artist: h.name })
+    if (h.kind === 'listening') return t('Слушаешь {artist}. Включать чаще?', { artist: h.name })
     if (h.kind === 'around') return t('Из окружения {artist}: {name}', { artist: h.from ?? '', name: h.name })
-    return t('{artist} часто пропускаешь — реже?', { artist: h.name })
+    return t('{artist} часто пропускаешь. Включать реже?', { artist: h.name })
   }
 
   function artistLevel(key: string): ShadeLevel {
@@ -59,14 +59,16 @@
   })
 </script>
 
-<Group title={t('Оттенки')} hint={t('Из того, что ты слушал за 90 дней. «Чаще» и «Реже» двигают артистов в Sonar Mix, «Нет» — убирает их')}>
+<Group title={t('Оттенки')} hint={t('Из того, что ты слушал за 90 дней. «Чаще» и «Реже» двигают артистов в Sonar Mix, «Нет» убирает их')}>
   {#if tasteAuto.loaded === null}
-    <p class="none">{t('Загружаю…')}</p>
+    <div class="sk-list" aria-busy="true" aria-label={t('Загружаю…')}>
+      {#each { length: 3 } as _, i (i)}<div class="sk skel"></div>{/each}
+    </div>
   {:else if tasteAuto.loaded === false}
-    <p class="none">{t('Не получилось посчитать оттенки — открой экран ещё раз')}</p>
+    <p class="none">{t('Не получилось посчитать оттенки. Открой экран ещё раз')}</p>
   {:else if tasteAuto.empty}
     <div class="empty">
-      <p>{t('Послушай немного — тут появятся твои оттенки')}</p>
+      <p>{t('Послушай немного, тут появятся твои оттенки')}</p>
       <button class="pill" onclick={() => wave.start()}><Icon name="bolt" size={15} />Sonar Mix</button>
     </div>
   {:else}
@@ -151,7 +153,9 @@
 
 <Group title={t('Не нравится')} hint={t('Треки с 👎 не попадают в Sonar Mix и похожие')}>
   {#if loaded === null}
-    <p class="none">{t('Загружаю…')}</p>
+    <div class="sk-list" aria-busy="true" aria-label={t('Загружаю…')}>
+      {#each { length: 3 } as _, i (i)}<div class="sk skel small"></div>{/each}
+    </div>
   {:else if !disliked.length}
     <p class="none">{t('Таких треков нет')}</p>
   {:else}
@@ -338,6 +342,18 @@
     background: none;
     color: var(--text);
     font: inherit;
+  }
+  .sk-list {
+    display: grid;
+    gap: var(--sp-3);
+    margin-top: var(--sp-2);
+  }
+  .sk {
+    height: 96px;
+    border-radius: var(--radius-s);
+  }
+  .sk.small {
+    height: 36px;
   }
   .none,
   .count {

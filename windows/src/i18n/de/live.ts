@@ -6,7 +6,7 @@ export default {
   'Комнаты ещё в работе. Здесь друзья выдуманы, а треки — из твоих Любимых; никуда ничего не уходит.': 'Räume sind noch in Arbeit. Die Freunde hier sind erfunden, die Titel stammen aus deinen Lieblingssongs; nichts verlässt deinen Computer.',
   'Комнаты ещё в работе': 'Räume sind noch in Arbeit',
   'В офлайне уведомления не приходят': 'Offline kommen keine Benachrichtigungen an',
-  'Войди в аккаунт Sonar — сюда придут заявки в друзья, реакции и треки от друзей': 'Melde dich bei Sonar an — hier landen Freundschaftsanfragen, Reaktionen und Titel von Freunden',
+  'Войди в аккаунт Sonar: сюда придут заявки в друзья, реакции и треки от друзей': 'Melde dich bei Sonar an: hier landen Freundschaftsanfragen, Reaktionen und Titel von Freunden',
   'Здесь появятся заявки в друзья, реакции и треки, которые тебе предложили друзья': 'Hier erscheinen Freundschaftsanfragen, Reaktionen und Titel, die dir Freunde vorgeschlagen haben',
   'Хочет добавить тебя в друзья': 'Möchte dich als Freund hinzufügen',
   'Реакция на «{title}»': 'Reaktion auf „{title}“',

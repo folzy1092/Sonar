@@ -45,7 +45,7 @@
   async function pinToTaskbar() {
     try {
       await api.revealStartShortcut()
-      toast.show(t('ПКМ по Sonar → «Закрепить на панели задач» (в Windows 11 — «Показать дополнительные параметры»)'))
+      toast.show(t('ПКМ по Sonar → «Закрепить на панели задач» (в Windows 11 через «Показать дополнительные параметры»)'))
     } catch (e) {
       toast.show(String(e))
     }
@@ -95,7 +95,7 @@
 
 <Group title={t('Быстрый доступ')}>
   <p class="pin-hint">
-    {t('Windows не даёт программе закрепить себя тихо, поэтому панель задач — в два клика: покажем ярлык, останется нажать «Закрепить».')}
+    {t('Windows не даёт программе закрепить себя тихо, поэтому панель задач в два клика: покажем ярлык, останется нажать «Закрепить».')}
   </p>
   <div class="pins">
     <button class="btn" onclick={addToStart}><Icon name="grid" size={16} /> {t('Добавить в меню «Пуск»')}</button>
@@ -106,7 +106,7 @@
 <Group title={t('Проверка')}>
   <Switch
     title={t('Проверять обновления')}
-    hint={t('При запуске и раз в 6 часов. Найдётся новая версия — появится окно с изменениями')}
+    hint={t('При запуске и раз в 6 часов. Найдётся новая версия: появится окно с изменениями')}
     on={settings.get('update.auto_check')}
     onchange={(v) => settings.set('update.auto_check', v)}
   />

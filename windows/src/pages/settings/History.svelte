@@ -18,7 +18,7 @@
   {#if updater.changelog === null}
     <div class="skel ph"></div>
   {:else if updater.changelog.length === 0}
-    <p class="empty">{t('Здесь появятся изменения каждой версии — вместе с первым обновлением.')}</p>
+    <p class="empty">{t('Здесь появятся изменения каждой версии, начиная с первого обновления.')}</p>
   {:else}
     <div class="history" use:cascade>
       {#each updater.changelog as e (e.version)}
