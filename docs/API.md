@@ -1303,6 +1303,7 @@ JSON, который читают selfbot и внешние виджеты:
 | GET, HEAD | `/downloads/{канал}/{Sonar-setup.exe\|Sonar.ipa}` (без `/api`) | текущая сборка; нет — для dev 302 на релизы GitHub, для release и beta 404 |
 | GET, HEAD | `/downloads/{канал}/{тег}/{файл}` (без `/api`) | конкретная сборка (её адрес — в манифестах), отозвана — 404 |
 | GET | `/builds/site` (авт. необязательна — cookie `sonar_web`; гостю и вошедшему без беты `Cache-Control: public, max-age=300`, иначе `private, no-store`) | версии для «Скачать» на сайте (2026-12-06), формат ниже |
+| GET | `/updates/{windows\|ios}/history?since=&channel=&lang=` (без авт.) | история «Что нового»: сборки новее `since`, новые сверху, ≤ 50 (2026-12-06), формат ниже |
 | POST | `/updates/ci` (`Authorization: Bearer $SONAR_CI_TOKEN`) | `{tag}` → `202 {queued, tag, channel: "dev"}`: CI объявляет сборку, сервер в фоне качает её в **dev** (без аудитории — канал сам закрыт; объявления в канал / пост нет — только когда владелец выпускает выше); без `SONAR_CI_TOKEN` (≥ 32 символов) в окружении — 404, чужой токен — 401, две загрузки уже идут — 429 |
 
 **Аудитория и обязательность (2026-11-30, ADMIN.md §2).** Клиенты шлют сессию (`Authorization: Bearer`) в запрос обновлений
@@ -1395,7 +1396,38 @@ JSON, который читают selfbot и внешние виджеты:
  "channels": ["release"]}
 ```
 
-`changelog.json` («Архив версий») клиенты пока читают с `raw.githubusercontent.com/folzy1092/Sonar/main/updates/`.
+**История для «Что нового» и «Архива версий» (2026-12-06).** `GET /api/updates/<windows|ios>/history` — сборки платформы
+новее `since` и не новее текущей для канала, без отозванных и без закрытых от этого человека (аудитория, процент, бета не из
+`SONAR_BETA_USERS`). Без авторизации, как соседние ответы; сессия (`Authorization: Bearer`) нужна только для беты и закрытых
+сборок. Новые сверху, не больше 50. Параметры:
+
+- `since` — установленная версия клиента: ПК `0.3.12`, iPhone — номер сборки (`760`); нет — всё, что хранится. Неверный — 400.
+- `channel` — `release` (по умолчанию) или `beta` (чужому — как релиз; бета видит и релизы, а версия, выпущенная и в бете, и в
+  релизе, идёт одной записью). Заголовок `X-Sonar-Channel` перекрывает, как у `<канал>.json`. Нет такого канала или платформы — 404.
+- `lang` / `X-Sonar-Lang` — язык `notes` и `sections` (нет текста на языке — английский, потом русский).
+
+Запись: `version`, `build` (iPhone — номер сборки, ПК — `null`), `published_at` (мс Unix), `notes` (текст) и, если в тексте
+есть заголовки разделов, `sections` (`added` / `changed` / `fixed`, как в ответах обновлений); нет заголовков (список коммитов
+CI) — поля `sections` нет, клиент разбирает `notes` сам. Нет сборок — `{"items": []}`. `Cache-Control: no-cache`.
+
+Глубина истории — столько, сколько хранится: последние 3 сборки на (платформу, канал) и отмеченные «Показывать на сайте».
+Клиенты (ПК `update-core.ts` `parseServerHistory` + Rust-команда `update_history`, iPhone `ChangelogEntry.parseServerHistory` +
+`UpdateChecker.loadServerHistory`) берут историю отсюда, а `changelog.json` и релизы GitHub — только если сервер не ответил или
+записей нет. Общий пример для обоих тестов — `windows/src/lib/update-history.fixture.json`.
+
+```json
+// GET /api/updates/ios/history?since=751&lang=ru
+{"items": [
+  {"version": "0.4.2", "build": 753, "published_at": 1796515200000,
+   "notes": "Добавлено:
+- Друзья
+Исправлено:
+- Крэш", "sections": {"added": ["Друзья"], "fixed": ["Крэш"]}},
+  {"version": "0.4.1", "build": 752, "published_at": 1796428800000, "notes": "- Вкладки
+- Плеер"}]}
+```
+
+`changelog.json` («Архив версий») клиенты читают с `raw.githubusercontent.com/folzy1092/Sonar/main/updates/` только как запасной путь.
 
 ## 10. Пульт: iPhone управляет Sonar на ПК (локальная сеть, этап 13 NEXT_PROMPT)
 

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import fixture from './update-changes.fixture.json'
+import history from './update-history.fixture.json'
 import {
   agoText,
   buildOf,
@@ -12,6 +13,7 @@ import {
   mergeReleases,
   noteLines,
   parseChangelog,
+  parseServerHistory,
   pendingEntries,
   releaseChanges,
   releaseNotes,
@@ -230,5 +232,47 @@ describe('«Что нового» накопительно (общий прим�
     expect(whatsNew(log, '0.3.0', '0.4.2', ['Новая правка'])).toEqual([{ kind: 'changed', items: ['Новая правка', 'Старое'] }])
     expect(whatsNew(log, '0.4.0', '0.4.2')).toEqual([])
     expect(whatsNew([], '0.4.0', '0.4.2')).toEqual([])
+  })
+})
+
+describe('история с сервера (общий пример с iPhone — update-history.fixture.json)', () => {
+  it('ответ сервера → записи, новые сверху, разделы сервера идут как есть', () => {
+    const log = parseServerHistory(history.response) ?? []
+    const sectionItems = (e: (typeof log)[number], name: string) => e.sections?.find((s) => s.name === name)?.items ?? []
+    expect(
+      log.map((e) => ({
+        version: e.version,
+        date: e.date,
+        added: sectionItems(e, 'added'),
+        changed: sectionItems(e, 'changed'),
+        fixed: sectionItems(e, 'fixed'),
+      })),
+    ).toEqual(history.expect.map(({ build: _build, ...rest }) => rest))
+  })
+
+  it('«Что нового» из ответа сервера: три раздела, повторы убраны', () => {
+    const log = parseServerHistory(history.response) ?? []
+    expect(whatsNew(log, '0.3.0', '0.4.2')).toEqual([
+      { kind: 'added', items: ['Друзья', 'Чарты'] },
+      { kind: 'changed', items: ['Вкладки', 'Плеер'] },
+      { kind: 'fixed', items: ['Крэш'] },
+    ])
+    expect(whatsNew(log, '0.4.1', '0.4.2')).toEqual([
+      { kind: 'added', items: ['Друзья'] },
+      { kind: 'fixed', items: ['Крэш'] },
+    ])
+  })
+
+  it('нет разделов — раздел по типу коммита из заметок, как у релиза GitHub', () => {
+    const log = parseServerHistory({ items: [{ version: '0.5.0', published_at: 0, notes: ['- feat: эквалайзер', '- fix: сведение', '- вкладки'].join('\n') }] }) ?? []
+    expect(whatsNew(log, '0.4.0', '0.5.0')).toEqual([
+      { kind: 'added', items: ['Эквалайзер'] },
+      { kind: 'changed', items: ['Вкладки'] },
+      { kind: 'fixed', items: ['Сведение'] },
+    ])
+  })
+
+  it('мусор и пустой ответ — null: дальше идёт запасной путь через GitHub', () => {
+    for (const bad of history.unusable) expect(parseServerHistory(bad), JSON.stringify(bad)).toBeNull()
   })
 })

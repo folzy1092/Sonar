@@ -7,6 +7,7 @@
   владельца (`builds.promote`). Запрошенный канал понижается до самого высокого из разрешённых человеку
   (`build_access.channels_for`, по `Authorization: Bearer`) — не 404. Лента Windows `latest.json` с GitHub — только dev.
 - `GET /api/updates/ios/<канал>.json` — формат прежнего `updates/ios-update.json`.
+- `GET /api/updates/<платформа>/history?since=&channel=&lang=` — «Что нового» накопительно: сборки новее `since`.
 - `GET /api/updates/manifest.plist` — манифест `itms-services` с теми же параметрами, что у `api.palera.in/genPlist`.
 - `GET /api/builds/site` — версии для «Скачать» на сайте: те, что владелец отметил в админке, и текущая релизная; вошедшему
   на сайте с бетой или dev — ещё и текущие сборки его каналов (`channel`, ответ тогда `private, no-store`).
@@ -254,6 +255,38 @@ async def ios_update(request: Request, channel: str):
     if sections := b.sections_for(_lang(request)):
         body["sections"] = sections           # то же `notes` по разделам added / changed / fixed
     return JSONResponse(body, headers=NO_CACHE)
+
+
+def _since(platform: str, raw: str | None) -> tuple[int, ...] | None:
+    """`since` — установленная версия клиента: Windows `0.3.12`, iPhone — номер сборки. Нет — вся хранимая история."""
+    raw = (raw or "").strip()
+    if not raw:
+        return None
+    if platform == "ios":
+        if not raw.isascii() or not raw.isdigit() or len(raw) > 9:
+            raise ApiError(400, "bad_request", "since: номер сборки")
+        return (int(raw),)
+    if not VERSION_RE.match(raw) or not (nums := re.findall(r"\d+", raw)):
+        raise ApiError(400, "bad_request", "since: версия вида 0.3.12")
+    return tuple(int(n) for n in nums[:3])
+
+
+@router.get("/{platform}/history")
+async def history(request: Request, platform: str, since: str = "", channel: str = "release"):
+    """История изменений для «Что нового»: сборки новее `since` и не новее текущей для канала, новые сверху, не больше 50.
+    Без авторизации, как соседние ответы; бета — как в `/<платформа>/<канал>.json` (чужим отвечает релизом). Описание —
+    на языке `lang` (или `X-Sonar-Lang`), `sections` — то же по разделам added / changed / fixed, если в тексте есть заголовки."""
+    if platform not in FILES:
+        raise ApiError(404, "not_found", "Нет такой платформы")
+    chan = _channel(request, channel)
+    lang = _lang(request)
+    items = []
+    for b in builds.history(request.app.state.con, platform, chan, _viewer_id(request), _since(platform, since)):
+        item = {"version": b.version, "build": b.build, "published_at": b.published_at, "notes": b.notes_for(lang)}
+        if sections := b.sections_for(lang):
+            item["sections"] = sections
+        items.append(item)
+    return JSONResponse({"items": items}, headers=NO_CACHE)
 
 
 SITE_CACHE = "public, max-age=300"

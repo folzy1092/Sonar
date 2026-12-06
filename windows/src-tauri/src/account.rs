@@ -513,6 +513,33 @@ pub async fn account_share_get(core: State<'_, std::sync::Arc<Core>>, db: State<
   }
 }
 
+/// Путь истории обновлений Windows (`GET /updates/windows/history`, API.md §8): значения проверены — в запрос уходит
+/// только версия, канал и двухбуквенный язык. `None` — что-то не так.
+pub fn update_history_path(since: &str, channel: &str, lang: &str) -> Option<String> {
+  let since_ok = since.is_empty() || (since.len() <= 32 && since.bytes().all(|b| b.is_ascii_alphanumeric() || b"+.-".contains(&b)));
+  let lang_ok = lang.len() == 2 && lang.bytes().all(|b| b.is_ascii_lowercase());
+  if !since_ok || !lang_ok || !matches!(channel, "release" | "beta" | "stable") {
+    return None;
+  }
+  Some(format!("updates/windows/history?since={since}&channel={channel}&lang={lang}"))
+}
+
+/// История изменений для «Что нового» с нашего сервера (без входа — релиз; с входом бета отдаётся своим логинам).
+/// Фронт при ошибке идёт к GitHub как к запасному.
+#[tauri::command]
+pub async fn update_history(
+  core: State<'_, std::sync::Arc<Core>>,
+  db: State<'_, Db>,
+  since: String,
+  channel: String,
+  lang: String,
+) -> Res<Value> {
+  let Some(path) = update_history_path(&since, &channel, &lang) else {
+    return Err("bad_path".into());
+  };
+  call(&core, &db.0, reqwest::Method::GET, &path, None, token().is_some()).await
+}
+
 #[tauri::command]
 pub async fn account_me(core: State<'_, std::sync::Arc<Core>>, db: State<'_, Db>) -> Res<Value> {
   let user = call(&core, &db.0, reqwest::Method::GET, "me", None, true).await?;
@@ -713,6 +740,17 @@ mod tests {
     assert!(!valid_eq_id("0123456789AB"), "сервер отдаёт строчные — заглавные не наши");
     assert!(!valid_eq_id("../etc/passw"));
     assert!(!valid_eq_id("0123456789a"));
+  }
+
+  #[test]
+  fn update_history_path_takes_only_known_values() {
+    assert_eq!(update_history_path("0.3.12", "release", "ru").as_deref(), Some("updates/windows/history?since=0.3.12&channel=release&lang=ru"));
+    assert_eq!(update_history_path("", "beta", "en").as_deref(), Some("updates/windows/history?since=&channel=beta&lang=en"));
+    assert!(update_history_path("0.3.12-beta.1", "stable", "uk").is_some());
+    assert_eq!(update_history_path("0.3.12&x=1", "release", "ru"), None);
+    assert_eq!(update_history_path("0.3.12", "release/../me", "ru"), None);
+    assert_eq!(update_history_path("0.3.12", "release", "ru&a=b"), None);
+    assert_eq!(update_history_path("0.3.12", "release", ""), None);
   }
 
   #[test]

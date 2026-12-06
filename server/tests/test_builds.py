@@ -797,3 +797,80 @@ def test_prune_drops_build_after_hidden_from_site(con, tmp_path, gh):
     pub(con, tmp_path, gh, "windows-v0.1.13")
     assert "windows-v0.1.10" not in {b.tag for b in builds.listing(con)}
     assert not builds.build_dir(tmp_path, "release", "windows", "windows-v0.1.10").exists()
+
+
+# ---- GET /api/updates/<платформа>/history ----
+
+HIST_NOTES = {"ru": "Добавлено:\n- Друзья\nИсправлено:\n- Крэш", "en": "Added:\n- Friends\nFixed:\n- Crash"}
+
+
+def _history(client, platform="windows", **params):
+    r = client.get(f"/api/updates/{platform}/history", params=params)
+    assert r.status_code == 200
+    return r.json()["items"]
+
+
+def test_history_windows_newer_than_since_newest_first_with_sections(client, con, tmp_path, gh):
+    for tag in ("windows-v0.1.10", "windows-v0.1.11", "windows-v0.1.12"):
+        pub(con, tmp_path, gh, tag, notes=HIST_NOTES)
+    r = client.get("/api/updates/windows/history", params={"since": "0.1.10", "lang": "en"})
+    assert r.headers["cache-control"] == "no-cache"
+    items = r.json()["items"]
+    assert [i["version"] for i in items] == ["0.1.12", "0.1.11"]
+    assert items[0]["build"] is None and isinstance(items[0]["published_at"], int)
+    assert items[0]["notes"] == HIST_NOTES["en"]
+    assert items[0]["sections"] == {"added": ["Friends"], "fixed": ["Crash"]}
+    ru = _history(client, since="0.1.11", lang="ru")
+    assert [i["sections"] for i in ru] == [{"added": ["Друзья"], "fixed": ["Крэш"]}]
+    assert [i["version"] for i in _history(client)] == ["0.1.12", "0.1.11", "0.1.10"]     # без since — всё, что хранится
+
+
+def test_history_omits_sections_for_plain_notes_and_falls_back_to_other_language(client, con, tmp_path, gh):
+    pub(con, tmp_path, gh, "windows-v0.1.10")                       # NOTES: ru «Новое», en «New», uk пусто
+    item = _history(client, lang="uk")[0]
+    assert item["notes"] == "New" and "sections" not in item        # нет uk — английское
+    assert _history(client, lang="")[0]["notes"] == "New"
+
+
+def test_history_skips_revoked_beta_and_closed_builds_and_stops_at_current(client, con, tmp_path, gh):
+    pub(con, tmp_path, gh, "windows-v0.1.10")
+    revoked = pub(con, tmp_path, gh, "windows-v0.1.11")
+    pub(con, tmp_path, gh, "windows-v0.1.12", "beta")
+    run(builds.publish(con, tmp_path, gh, "windows-v0.1.13", "release", NOTES, "folzy", audience=["u_other"]))
+    builds.set_revoked(con, revoked.id, True)
+    assert [i["version"] for i in _history(client)] == ["0.1.10"]
+    # бета чужому — как релиз, даже с заголовком канала; владелец видит и бету
+    assert [i["version"] for i in _history(client, channel="beta")] == ["0.1.10"]
+    headers = beta_headers(con)
+    r = client.get("/api/updates/windows/history", headers=headers)
+    assert [i["version"] for i in r.json()["items"]] == ["0.1.12", "0.1.10"]
+
+
+def test_history_beta_and_release_of_same_version_is_one_entry(client, con, tmp_path, gh):
+    pub(con, tmp_path, gh, "windows-v0.1.10", "beta")
+    b = run(builds.publish(con, tmp_path, gh, "windows-v0.1.10", "beta", NOTES, "folzy"))
+    builds.promote(con, tmp_path, b.id, "folzy")
+    r = client.get("/api/updates/windows/history", headers=beta_headers(con))
+    assert [i["version"] for i in r.json()["items"]] == ["0.1.10"]
+
+
+def test_history_ios_uses_build_numbers_and_limits_to_50(client, con, tmp_path):
+    tags = [f"ios-build-{n}" for n in range(100, 160)]
+    fake = FakeGitHub([ios_release(t, f"0.2.{n}") for n, t in enumerate(tags)])
+    client.app.state.github = fake
+    for tag in tags:
+        pub(con, tmp_path, fake, tag, notes=HIST_NOTES)
+        con.execute("UPDATE builds SET on_site = 1 WHERE tag = ?", (tag,))     # чистка не трогает отмеченные на сайте
+    items = _history(client, "ios")
+    assert len(items) == 50 and items[0]["build"] == 159 and items[-1]["build"] == 110
+    assert [i["build"] for i in _history(client, "ios", since="157")] == [159, 158]
+    assert _history(client, "ios", since="159") == []
+
+
+def test_history_bad_input(client, con, tmp_path, gh):
+    pub(con, tmp_path, gh, "windows-v0.1.10")
+    assert client.get("/api/updates/linux/history").status_code == 404
+    assert client.get("/api/updates/windows/history", params={"channel": "nope"}).status_code == 404
+    assert client.get("/api/updates/windows/history", params={"since": "abc"}).status_code == 400
+    assert client.get("/api/updates/ios/history", params={"since": "0.2.0"}).status_code == 400
+    assert _history(client, "ios") == []                    # сборок iPhone нет — пустой список, не ошибка

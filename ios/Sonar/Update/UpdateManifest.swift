@@ -161,6 +161,36 @@ struct ChangelogEntry: Equatable, Sendable, Identifiable {
         return result.sorted { $0.build > $1.build }
     }
 
+    /// Ответ сервера `GET /api/updates/ios/history` (API.md §8) → записи, новые сверху. `sections` сервера идут в свои
+    /// поля: `added` → `newItems`, `changed` → `items`, `fixed` → `fixedItems`; их нет (список коммитов CI) — заметки
+    /// `notes` построчно в `items`. Менять в обоих местах: ПК `update-core.ts` (`parseServerHistory`), общий пример —
+    /// `windows/src/lib/update-history.fixture.json`. Ответ не тот или записей нет — nil: дальше запасной путь через GitHub.
+    static func parseServerHistory(_ data: Data) -> [ChangelogEntry]? {
+        guard let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let list = root["items"] as? [Any] else { return nil }
+        let day = DateFormatter()
+        day.locale = Locale(identifier: "en_US_POSIX")
+        day.timeZone = TimeZone(identifier: "UTC")
+        day.dateFormat = "yyyy-MM-dd"
+        var result: [ChangelogEntry] = []
+        for case let entry as [String: Any] in list {
+            guard let build = entry["build"] as? Int, build > 0 else { continue }
+            let given = entry["sections"] as? [String: Any] ?? [:]
+            let added = strings(given["added"]), fixed = strings(given["fixed"])
+            var changed = strings(given["changed"])
+            if added.isEmpty, changed.isEmpty, fixed.isEmpty {
+                changed = WhatsNew.noteLines((entry["notes"] as? String) ?? "")
+            }
+            if added.isEmpty, changed.isEmpty, fixed.isEmpty { continue }
+            let date = (entry["published_at"] as? Double).map { day.string(from: Date(timeIntervalSince1970: $0 / 1000)) } ?? ""
+            result.append(ChangelogEntry(
+                build: build, date: date, version: nonEmpty(entry["version"]),
+                items: changed, newItems: added, fixedItems: fixed
+            ))
+        }
+        return result.isEmpty ? nil : result.sorted { $0.build > $1.build }
+    }
+
     /// Пункты для экрана: типизированные с метками, остальные — как есть.
     var lines: [(label: String?, text: String)] {
         newItems.map { ("НОВОЕ", $0) } + fixedItems.map { ("ИСПРАВЛЕНО", $0) } + items.map { (nil, $0) }

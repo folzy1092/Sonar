@@ -14,7 +14,7 @@ import { offline } from './offline.svelte'
 import { invoke } from '@tauri-apps/api/core'
 import { account } from './account.svelte'
 import { updateChannel } from './beta'
-import { compareVersions, isBeta, isMandatory, mergeReleases, parseChangelog, releaseNotes, type ChangelogEntry } from './update-core'
+import { compareVersions, isBeta, isMandatory, mergeReleases, parseChangelog, parseServerHistory, releaseNotes, type ChangelogEntry } from './update-core'
 
 export type UpdatePhase = 'idle' | 'checking' | 'none' | 'available' | 'downloading' | 'ready' | 'installing' | 'error'
 
@@ -158,6 +158,12 @@ class Updater {
   async loadChangelog() {
     if (this.changelog || offline.on) return
     try {
+      // сначала наш сервер (репо закроют — GitHub пропадёт); не ответил или записей нет — прежний путь через GitHub
+      const fromServer = await serverHistory()
+      if (fromServer) {
+        this.changelog = fromServer
+        return
+      }
       // changelog.json — версии с названием; релизы GitHub — все авто-патчи (0.1.42, 0.1.55 …)
       const [log, rel] = await Promise.all([
         fetch(CHANGELOG_URL, { cache: 'no-store' })
@@ -212,6 +218,19 @@ async function find(): Promise<Found | null> {
     version: '0.1.1',
     date: new Date().toISOString(),
     notes: [t('Пример заметок к обновлению'), t('Видно только в превью интерфейса')],
+  }
+}
+
+/** История версий с нашего сервера (Rust-команда `update_history`: общий клиент, офлайн-ворота, вход — для беты). Весь
+ *  хранимый список без `since`: тот же ответ кормит и «Историю версий», и «Что нового» (она режет по версии сама). */
+async function serverHistory(): Promise<ChangelogEntry[] | null> {
+  if (!isTauri) return null
+  try {
+    const channel = updateChannel(settings.get('update.channel'), account.user?.login)
+    const raw = await invoke<unknown>('update_history', { since: '', channel, lang: lang().slice(0, 2).toLowerCase() })
+    return parseServerHistory(raw)
+  } catch {
+    return null
   }
 }
 

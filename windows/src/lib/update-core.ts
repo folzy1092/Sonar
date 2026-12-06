@@ -86,6 +86,36 @@ export function parseChangelog(raw: unknown): ChangelogEntry[] {
   return list.sort((a, b) => compareVersions(b.version, a.version))
 }
 
+/** Ответ сервера `GET /api/updates/windows/history` (API.md §8) → записи истории, новые сверху. `sections` сервера
+ *  (`added` / `changed` / `fixed`) идут в разделы как есть; нет их (список коммитов CI) — раздел по типу коммита из `notes`,
+ *  как у релизов GitHub. Ответ не тот или записей нет — `null`: вызывающий идёт к запасному источнику. */
+export function parseServerHistory(raw: unknown): ChangelogEntry[] | null {
+  const items = raw && typeof raw === 'object' ? (raw as { items?: unknown }).items : null
+  if (!Array.isArray(items)) return null
+  const list: ChangelogEntry[] = []
+  for (const r of items) {
+    if (!r || typeof r !== 'object') continue
+    const e = r as { version?: unknown; published_at?: unknown; notes?: unknown; sections?: unknown }
+    if (typeof e.version !== 'string' || !e.version) continue
+    const given = e.sections && typeof e.sections === 'object' ? (e.sections as Record<string, unknown>) : {}
+    let sections: ChangeSection[] = (['added', 'changed', 'fixed'] as const).map((name) => ({ name, items: strings(given[name]) }))
+    if (!sections.some((s) => s.items.length)) {
+      const found = releaseChanges(typeof e.notes === 'string' ? e.notes : '')
+      sections = (['added', 'changed', 'fixed'] as const).map((kind) => ({ name: kind, items: found.filter((i) => i.kind === kind).map((i) => i.text) }))
+    }
+    if (!sections.some((s) => s.items.length)) continue
+    const ms = typeof e.published_at === 'number' && Number.isFinite(e.published_at) ? e.published_at : null
+    list.push({
+      version: e.version,
+      date: ms === null ? '' : new Date(ms).toISOString().slice(0, 10),
+      platform: 'windows',
+      changes: sections.flatMap((s) => s.items),
+      sections,
+    })
+  }
+  return list.length ? list.sort((a, b) => compareVersions(b.version, a.version)) : null
+}
+
 /** Раздел заметок версии: `name` — как назван в источнике («Новое», «Фиксы», «features» …). */
 export interface ChangeSection {
   name: string

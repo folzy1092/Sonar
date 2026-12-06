@@ -457,6 +457,32 @@ def current(con: sqlite3.Connection, platform: str, channel: str, user_id: str |
     return max(found, key=lambda cb: (_version_key(cb[1]), RANK[cb[0]]))[1] if found else None
 
 
+HISTORY_MAX = 50
+
+
+def history(con: sqlite3.Connection, platform: str, channel: str, user_id: str | None = None,
+            since: tuple[int, ...] | None = None) -> list[Build]:
+    """История для «Что нового»: сборки платформы новее `since` (ключ как у `_version_key`) и не новее текущей для канала
+    и пользователя, без отозванных и закрытых от него. Бета видит и релизы; одна версия в обоих каналах — одной записью
+    (релизной). Новые сверху, не больше `HISTORY_MAX`. Хранятся только последние сборки (`KEEP` и «на сайте»), глубже — нет."""
+    top = current(con, platform, channel, user_id)
+    if top is None:
+        return []
+    channels = ("release", "beta") if channel == "beta" else ("release",)
+    marks = ",".join("?" * len(channels))
+    rows = con.execute(f"SELECT {COLUMNS} FROM builds WHERE platform = ? AND channel IN ({marks}) AND revoked = 0 "
+                       "ORDER BY published_at DESC, id DESC", (platform, *channels)).fetchall()
+    ceiling = _version_key(top)
+    by_key: dict[tuple[int, ...], Build] = {}
+    for b in map(_row, rows):
+        key = _version_key(b)
+        if not visible_to(b, user_id) or key > ceiling or (since is not None and key <= since):
+            continue
+        if key not in by_key or b.channel == "release":
+            by_key[key] = b
+    return [by_key[k] for k in sorted(by_key, reverse=True)][:HISTORY_MAX]
+
+
 def pinned(con: sqlite3.Connection, platform: str, channel: str, tag: str, any_state: bool = False) -> Build | None:
     revoked = "" if any_state else " AND revoked = 0"
     r = con.execute(f"SELECT {COLUMNS} FROM builds WHERE platform = ? AND channel = ? AND tag = ?{revoked}",

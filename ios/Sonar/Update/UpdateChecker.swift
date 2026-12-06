@@ -16,7 +16,7 @@ final class UpdateChecker {
     private(set) var status: UpdateStatus?
     private(set) var isChecking = false
     private(set) var lastChecked: Date?
-    /// «Архив версий» — все сборки iPhone из changelog.json; nil — ещё не загружен.
+    /// «Архив версий» — сборки iPhone с сервера (запасной путь — changelog.json на GitHub); nil — ещё не загружен.
     private(set) var archive: [ChangelogEntry]?
     /// Всплывашка «Доступно обновление».
     var popup: UpdateRelease?
@@ -113,11 +113,29 @@ final class UpdateChecker {
         else if archive == nil { archive = [] }
     }
 
+    /// История сборок: сначала наш сервер (репо закроют — GitHub пропадёт), не ответил или записей нет — прежний путь
+    /// через `changelog.json` на GitHub.
     private func loadChangelog() async -> [ChangelogEntry]? {
+        if let entries = await loadServerHistory() {
+            archive = entries
+            return entries
+        }
         guard let (data, code) = await Self.fetch(UpdateFeed.changelogURL), (200 ..< 300).contains(code) else { return nil }
         let entries = ChangelogEntry.parse(data)
         archive = entries
         return entries
+    }
+
+    /// `GET /api/updates/ios/history` через общий клиент (`APIClient`: своя сессия на запрос с `Net.configuration`, офлайн-сторож).
+    /// Без `since` — весь хранимый список: он кормит и «Архив версий», и «Что нового» (её режет `ChangelogEntry.changes`).
+    private func loadServerHistory() async -> [ChangelogEntry]? {
+        guard !OfflineFlag.isOn, let base = URL(string: "\(UpdateFeed.server)/api") else { return nil }
+        let account = AccountStore.shared
+        let channel = UpdateFeed.channel(setting: SettingsStore.shared.string("update.channel"), login: account.user?.login)
+        let client = APIClient(base: base, token: account.sessionToken)
+        let query = [("channel", channel), ("lang", currentLang().rawValue)]
+        guard let data = try? await client.data("GET", "updates/ios/history", query: query) else { return nil }
+        return ChangelogEntry.parseServerHistory(data)
     }
 
     /// Параметр-метка мимо кэша CDN raw.githubusercontent (~5 мин): только что объявленная сборка видна сразу.

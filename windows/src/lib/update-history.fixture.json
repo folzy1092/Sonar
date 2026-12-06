@@ -1,0 +1,25 @@
+{
+  "_comment": "Ответ сервера GET /api/updates/<платформа>/history и что из него должно получиться. Общий пример ПК (update-core.test.ts) и iPhone (ios/SonarTests/UpdateHistoryTests.swift): менять в обоих местах.",
+  "response": {
+    "items": [
+      {
+        "version": "0.4.2",
+        "build": 53,
+        "published_at": 1796515200000,
+        "notes": "Добавлено:\n- Друзья\nИсправлено:\n- Крэш",
+        "sections": { "added": ["Друзья"], "fixed": ["Крэш"] }
+      },
+      "не запись",
+      { "version": "0.4.1", "build": 52, "published_at": 1796428800000, "notes": "- Вкладки\n- Плеер" },
+      { "version": "0.4.0", "build": 51, "published_at": 1796425200000, "notes": "", "sections": { "added": ["Друзья", "Чарты"], "changed": ["Плеер"], "fixed": [] } },
+      { "version": "0.3.9", "build": 49, "published_at": 1796000000000, "notes": "" },
+      { "published_at": 1796000000000, "notes": "Без версии и сборки" }
+    ]
+  },
+  "expect": [
+    { "version": "0.4.2", "build": 53, "date": "2026-12-06", "added": ["Друзья"], "changed": [], "fixed": ["Крэш"] },
+    { "version": "0.4.1", "build": 52, "date": "2026-12-05", "added": [], "changed": ["Вкладки", "Плеер"], "fixed": [] },
+    { "version": "0.4.0", "build": 51, "date": "2026-12-04", "added": ["Друзья", "Чарты"], "changed": ["Плеер"], "fixed": [] }
+  ],
+  "unusable": [{}, { "items": "нет" }, { "items": [] }, { "items": [{ "version": "0.1.0", "notes": "" }] }, null, []]
+}
