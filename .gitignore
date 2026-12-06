@@ -48,3 +48,4 @@ brand/app-icons/node_modules/
 
 # graphify — граф кода строится локально, в репо не идёт
 graphify-out/
+screenshots/

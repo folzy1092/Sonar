@@ -28,7 +28,7 @@ export interface Offset {
 
 /** Сколько шевелятся точки после касания, с. */
 export const POKE_LIFE = 1.3
-const POKE_SPEED = 420
+const POKE_SPEED = 640
 /** Больше живых тычков не держим: новый вытесняет самый старый (PACK_1 §6.4 — иначе клики множили работу кадра). */
 export const POKE_MAX = 3
 

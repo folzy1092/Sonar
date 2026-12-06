@@ -1,4 +1,4 @@
-// Рисует поле точек героя на canvas (математика — `lib/field.ts`). 30 кадров/с, одним путём; вне экрана,
+// Рисует поле точек героя на canvas (математика — `lib/field.ts`). 30 кадров/с (во время волны от клика — каждый кадр), одним путём; вне экрана,
 // во фоновой вкладке и при «Меньше движения» — стоит (при «Меньше движения» — один неподвижный кадр).
 import { addPoke, blurMask, cellCenter, drift, makeGrid, play, pokeReach, POKE_LIFE, silence, value, type Grid, type Poke } from '../lib/field'
 
@@ -133,7 +133,8 @@ export function mountField(canvas: HTMLCanvasElement): void {
 
   const loop = (ms: number) => {
     raf = requestAnimationFrame(loop)
-    if (ms - last < FRAME_MS) return
+    // спокойное поле — 30 кадров/с; пока идёт волна от клика — каждый кадр, иначе она дёргается и «залипает»
+    if (!pokes.length && ms - last < FRAME_MS) return
     last = ms
     draw(now())
   }
