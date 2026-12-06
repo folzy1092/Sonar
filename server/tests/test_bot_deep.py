@@ -1,0 +1,280 @@
+"""Бот и Sonar Deep (bot/deep.py): чек после оплаты, напоминания об окончании, экран без призыва платить."""
+import asyncio
+import itertools
+from types import SimpleNamespace
+
+from sonar import payments, subs
+from sonar.bot import deep as bot_deep
+from sonar.config import Settings
+from sonar.db import now_ms
+
+_numbers = itertools.count(1)
+FORBIDDEN = ("продл", "оплат", "купи", "₽", "тариф")
+
+
+def add_user(con, name, tg_id=77):
+    uid = f"u_{name}"
+    con.execute("INSERT INTO users (id, number, login, username, display_name, created_at, tg_id)"
+                " VALUES (?,?,?,?,?,?,?)", (uid, next(_numbers), name, name, name, 1, tg_id))
+    return uid
+
+
+class FakeShower:
+    def __init__(self):
+        self.sent = []
+
+    async def send(self, chat_id, screen):
+        self.sent.append((chat_id, screen))
+
+
+class FakeBot:
+    async def create_chat_invite_link(self, chat, **kw):
+        return type("Link", (), {"invite_link": "https://t.me/+abc"})()
+
+
+def make_ctx(acc, **settings):
+    return SimpleNamespace(bot=FakeBot(), accounts=acc, shower=FakeShower(), settings=Settings(**settings))
+
+
+def texts(screen):
+    """Весь видимый текст экрана: сообщение и подписи кнопок."""
+    return (screen.html + " " + " ".join(b.text for row in screen.kb for b in row)).lower()
+
+
+def paid_order(con, uid, method=2, plan="echo", period="3m"):
+    order = payments.create(con, uid, plan, period, method, (2, 11, 12, 13))
+    subs.grant(con, uid, plan, order.months * subs.MONTH_DAYS, amount=order.amount, source="payment")
+    return order
+
+
+# ---- чек ----
+
+def test_receipt_has_order_plan_amount_and_lounge_button(con, acc):
+    uid = add_user(con, "ann")
+    order = paid_order(con, uid)
+    ctx = make_ctx(acc, deep_chat_id=-100)
+    asyncio.run(bot_deep.payment_notice(ctx, order.id, "paid"))
+    (chat, screen), = ctx.shower.sent
+    assert chat == 77
+    assert "Sonar Deep подключена" in screen.html
+    assert order.id[-8:] in screen.html
+    assert "Echo" in screen.html and "3 мес." in screen.html and f"{order.amount} ₽" in screen.html
+    assert "СБП" in screen.html and "Действует до" in screen.html
+    assert "Sonar Deep Lounge" in screen.html and "24 часа" in screen.html
+    btn = screen.kb[0][0]
+    assert btn.text == "Sonar Deep Lounge" and btn.url == "https://t.me/+abc"
+
+
+def test_receipt_without_group_has_no_lounge(con, acc):
+    uid = add_user(con, "ann")
+    order = paid_order(con, uid, method=13)
+    ctx = make_ctx(acc)
+    asyncio.run(bot_deep.payment_notice(ctx, order.id, "paid"))
+    (_, screen), = ctx.shower.sent
+    assert "Lounge" not in screen.html and screen.kb == []
+    assert "крипта" in screen.html
+
+
+def test_receipt_unknown_method_is_platega(con, acc):
+    uid = add_user(con, "ann")
+    order = paid_order(con, uid, method=None)
+    ctx = make_ctx(acc)
+    asyncio.run(bot_deep.payment_notice(ctx, order.id, "paid"))
+    assert "Способ: Platega" in ctx.shower.sent[0][1].html
+
+
+# ---- напоминания ----
+
+def test_week_reminder_sent_once(con, acc):
+    uid = add_user(con, "ann")
+    t0 = now_ms()
+    subs.grant(con, uid, "ping", 30, now=t0)
+    ctx = make_ctx(acc)
+    assert asyncio.run(bot_deep.send_reminders(ctx, t0 + 10 * subs.DAY_MS)) == 0        # рано
+    soon = t0 + 23 * subs.DAY_MS + 3600_000
+    assert asyncio.run(bot_deep.send_reminders(ctx, soon)) == 1
+    assert asyncio.run(bot_deep.send_reminders(ctx, soon + 1800_000)) == 0              # повторно не шлём
+    (chat, screen), = ctx.shower.sent
+    assert chat == 77 and "До конца Sonar Deep осталось 7 дней" in screen.html
+    assert [b.text for row in screen.kb for b in row] == ["Статус подписки"]
+    assert screen.kb[0][0].url == "https://try-sonar.ru/subscription"
+    assert not any(w in texts(screen) for w in FORBIDDEN)
+
+
+def test_day_reminder_after_week_one(con, acc):
+    uid = add_user(con, "ann")
+    t0 = now_ms()
+    subs.grant(con, uid, "ping", 30, now=t0)
+    ctx = make_ctx(acc)
+    asyncio.run(bot_deep.send_reminders(ctx, t0 + 23 * subs.DAY_MS + 3600_000))
+    asyncio.run(bot_deep.send_reminders(ctx, t0 + 29 * subs.DAY_MS + 3600_000))
+    assert len(ctx.shower.sent) == 2
+    assert "Sonar Deep закончится в течение суток" in ctx.shower.sent[1][1].html
+    assert not any(w in texts(s) for _, s in ctx.shower.sent for w in FORBIDDEN)
+
+
+def test_no_reminder_when_extension_is_paid(con, acc):
+    uid = add_user(con, "ann")
+    t0 = now_ms()
+    subs.grant(con, uid, "ping", 30, now=t0)
+    subs.grant(con, uid, "ping", 30, now=t0 + 5 * subs.DAY_MS)       # продление встало в очередь после первой
+    ctx = make_ctx(acc)
+    assert asyncio.run(bot_deep.send_reminders(ctx, t0 + 25 * subs.DAY_MS)) == 0
+    assert asyncio.run(bot_deep.send_reminders(ctx, t0 + 29 * subs.DAY_MS + 3600_000)) == 0
+    assert asyncio.run(bot_deep.send_reminders(ctx, t0 + 55 * subs.DAY_MS)) == 1     # у нового конца своё напоминание
+    assert ctx.shower.sent[0][1].html.count("До конца Sonar Deep осталось") == 1
+
+
+def test_ended_message_once_after_end_only(con, acc):
+    uid = add_user(con, "ann")
+    t0 = now_ms()
+    subs.grant(con, uid, "ping", 30, now=t0)
+    ctx = make_ctx(acc, deep_chat_id=-100)
+    end = t0 + 30 * subs.DAY_MS
+    asyncio.run(bot_deep.send_reminders(ctx, end - 3 * subs.DAY_MS))                  # неделя
+    asyncio.run(bot_deep.send_reminders(ctx, end - 3600_000))                         # сутки
+    ctx.shower.sent.clear()
+    assert asyncio.run(bot_deep.send_reminders(ctx, end - 1000)) == 0                 # ещё идёт, всё уже слали
+    assert asyncio.run(bot_deep.send_reminders(ctx, end + 3600_000)) == 1
+    assert asyncio.run(bot_deep.send_reminders(ctx, end + 7200_000)) == 0
+    (_, screen), = ctx.shower.sent
+    assert "Sonar Deep закончилась" in screen.html and "Что перестало работать" in screen.html
+    assert "сведение" in screen.html and "эффекты звука" in screen.html and "Lounge" in screen.html
+    assert [b.text for row in screen.kb for b in row] == ["Статус подписки"]
+    assert not any(w in texts(screen) for w in FORBIDDEN)
+
+
+def test_ended_message_without_group_has_no_lounge(con, acc):
+    uid = add_user(con, "ann")
+    t0 = now_ms()
+    subs.grant(con, uid, "ping", 30, now=t0)
+    ctx = make_ctx(acc)
+    assert asyncio.run(bot_deep.send_reminders(ctx, t0 + 30 * subs.DAY_MS + 3600_000)) == 1
+    assert "lounge" not in texts(ctx.shower.sent[0][1])
+
+
+def test_ended_long_ago_is_not_sent(con, acc):
+    uid = add_user(con, "ann")
+    t0 = now_ms()
+    subs.grant(con, uid, "ping", 30, now=t0)
+    ctx = make_ctx(acc)
+    assert asyncio.run(bot_deep.send_reminders(ctx, t0 + 40 * subs.DAY_MS)) == 0
+
+
+def test_seat_holder_gets_no_reminders(con, acc):
+    owner, member = add_user(con, "own", 1), add_user(con, "mem", 2)
+    t0 = now_ms()
+    subs.grant(con, owner, "echo", 30, now=t0)
+    con.execute("INSERT INTO sub_seats (member_id, owner_id, added_at) VALUES (?,?,?)", (member, owner, t0))
+    ctx = make_ctx(acc)
+    asyncio.run(bot_deep.send_reminders(ctx, t0 + 29 * subs.DAY_MS))
+    asyncio.run(bot_deep.send_reminders(ctx, t0 + 31 * subs.DAY_MS))
+    assert {chat for chat, _ in ctx.shower.sent} == {1}
+
+
+def test_no_tg_or_banned_gets_nothing(con, acc):
+    a, b = add_user(con, "ann", None), add_user(con, "bob", 5)
+    con.execute("UPDATE users SET banned = 1 WHERE id = ?", (b,))
+    t0 = now_ms()
+    for uid in (a, b):
+        subs.grant(con, uid, "ping", 30, now=t0)
+    ctx = make_ctx(acc)
+    assert asyncio.run(bot_deep.send_reminders(ctx, t0 + 29 * subs.DAY_MS)) == 0
+
+
+# ---- экран Deep ----
+
+def test_deep_screen_has_status_button_and_no_call_to_pay(con, acc):
+    uid = add_user(con, "ann")
+    user = acc.by_id(uid)
+    settings = Settings(deep_chat_id=-100)
+    scr = bot_deep.deep_screen(con, user, settings)
+    assert "Не подключена." in scr.html
+    assert [b.text for row in scr.kb for b in row] == ["Статус подписки", "Назад"]
+    assert "оформ" not in texts(scr) and "lounge" not in texts(scr)
+    subs.grant(con, uid, "ping", 30)
+    scr = bot_deep.deep_screen(con, user, settings)
+    assert [b.text for row in scr.kb for b in row] == ["Статус подписки", "Sonar Deep Lounge", "Назад"]
+
+
+# ---- сбой отправки, места, свежая выдача, способ оплаты ----
+
+class FlakyShower(FakeShower):
+    def __init__(self, error):
+        super().__init__()
+        self.error, self.calls = error, 0
+
+    async def send(self, chat_id, screen):
+        self.calls += 1
+        if self.calls == 1:
+            raise self.error
+        await super().send(chat_id, screen)
+
+
+def week_setup(con, acc, shower):
+    uid = add_user(con, "ann")
+    t0 = now_ms()
+    subs.grant(con, uid, "ping", 30, now=t0)
+    ctx = make_ctx(acc)
+    ctx.shower = shower
+    return uid, ctx, t0 + 23 * subs.DAY_MS + 3600_000
+
+
+def test_network_failure_does_not_eat_reminder(con, acc):
+    _, ctx, soon = week_setup(con, acc, FlakyShower(ConnectionError("net")))
+    assert asyncio.run(bot_deep.send_reminders(ctx, soon)) == 0
+    assert con.execute("SELECT COUNT(*) FROM deep_reminders").fetchone()[0] == 0
+    assert asyncio.run(bot_deep.send_reminders(ctx, soon + 1800_000)) == 1          # следующий проход повторил
+    assert asyncio.run(bot_deep.send_reminders(ctx, soon + 3600_000)) == 0
+    assert len(ctx.shower.sent) == 1
+
+
+def test_blocked_bot_is_not_retried(con, acc):
+    from aiogram.exceptions import TelegramForbiddenError
+    from aiogram.methods import SendMessage
+    err = TelegramForbiddenError(SendMessage(chat_id=77, text="x"), "Forbidden: bot was blocked by the user")
+    _, ctx, soon = week_setup(con, acc, FlakyShower(err))
+    assert asyncio.run(bot_deep.send_reminders(ctx, soon)) == 0
+    assert asyncio.run(bot_deep.send_reminders(ctx, soon + 1800_000)) == 0
+    assert ctx.shower.calls == 1 and ctx.shower.sent == []
+
+
+def test_no_week_or_day_when_also_has_seat_elsewhere(con, acc):
+    owner, uid = add_user(con, "own", 1), add_user(con, "ann", 2)
+    t0 = now_ms()
+    subs.grant(con, owner, "echo", 90, now=t0)
+    subs.grant(con, uid, "ping", 30, now=t0)
+    con.execute("INSERT INTO sub_seats (member_id, owner_id, added_at) VALUES (?,?,?)", (uid, owner, t0))
+    ctx = make_ctx(acc)
+    assert asyncio.run(bot_deep.send_reminders(ctx, t0 + 23 * subs.DAY_MS + 3600_000)) == 0
+    assert asyncio.run(bot_deep.send_reminders(ctx, t0 + 29 * subs.DAY_MS + 3600_000)) == 0
+    assert ctx.shower.sent == []
+
+
+def test_no_week_or_day_right_after_short_manual_grant(con, acc):
+    uid = add_user(con, "ann")
+    t0 = now_ms()
+    subs.grant(con, uid, "ping", 2, now=t0)
+    ctx = make_ctx(acc)
+    assert asyncio.run(bot_deep.send_reminders(ctx, t0 + 3600_000)) == 0            # выдали час назад
+    assert asyncio.run(bot_deep.send_reminders(ctx, t0 + subs.DAY_MS + 3600_000)) == 1   # сутки прошли — осталось меньше суток
+    assert "в течение суток" in ctx.shower.sent[0][1].html
+
+
+def test_renewal_right_now_is_not_a_fresh_grant(con, acc):
+    uid = add_user(con, "ann")
+    t0 = now_ms()
+    subs.grant(con, uid, "ping", 30, now=t0)
+    subs.grant(con, uid, "ping", 3, now=t0 + 29 * subs.DAY_MS)         # продлили; новый период начнётся на стыке
+    assert not bot_deep._just_started(con, uid, t0 + 30 * subs.DAY_MS + 3600_000)
+
+
+def test_method_names_cover_payments_methods():
+    names = {2: "СБП", 3: "ЕРИП", 11: "карта", 12: "карта", 13: "крипта", 14: "SberPay"}
+    assert set(payments.METHODS) <= set(bot_deep.METHOD_NAMES)
+    assert bot_deep.METHOD_NAMES == names
+
+
+def test_dates_are_moscow_time():
+    ms = 1_767_218_400_000      # 2025-12-31 22:00 UTC = 1 января 2026, 01:00 МСК
+    assert bot_deep.date_ru(ms) == "1 января 2026"

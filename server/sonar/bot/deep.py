@@ -4,25 +4,48 @@
 на вступление (сутки): пустит только тот Telegram, которому бот её выдал, и только с действующей Deep (`join_request`),
 пересланная ссылка чужого не впустит. Кому бот её выдал — того он и выгонит, когда Deep кончится (`deep_chat_loop`).
 Без переменной группы нет — экран просто не показывает кнопку.
+
+Бот Deep не продаёт и не зовёт оплатить (решение 2026-12-06, правила Telegram: цифровое только за Stars): он держит
+в курсе. Чек после оплаты, напоминания об окончании (`send_reminders`), единственная кнопка про подписку — «Статус
+подписки» на сайт. Слов «продлить», «оплатить», «купить», тарифов и цен в напоминаниях нет.
 """
 from __future__ import annotations
 
 import asyncio
 import logging
 import time
+from datetime import datetime, timedelta, timezone
+
+from aiogram.exceptions import TelegramForbiddenError
 
 from .. import payments, subs
 from ..db import now_ms
 from .emoji import e, h
-from .screens import date_ru
+from .screens import MONTHS
 from .ui import Btn, Screen, quote
 
 log = logging.getLogger(__name__)
 INVITE_TTL_S = 86400
 KICK_EVERY_S = 1800
+DAY_MS = subs.DAY_MS
+WEEK_DAYS = 7
+ENDED_WINDOW_MS = 3 * DAY_MS     # «закончилась» шлём не позже трёх суток после конца: старых не будим при первом запуске
+METHOD_NAMES = {2: "СБП", 3: "ЕРИП", 11: "карта", 12: "карта", 13: "крипта", 14: "SberPay"}   # методы Platega, payments.METHODS
+MSK = timezone(timedelta(hours=3))
 OUTCOMES = {"paid": ("success", "Оплата"), "refunded": ("warning", "Возврат"),
             "chargeback": ("warning", "Чарджбек"), "disputed": ("warning", "Спор по оплате"),
             "mismatch": ("warning", "Сумма не совпала — подписка не выдана")}
+
+
+def date_ru(ms: int) -> str:
+    """Дата по Москве (UTC+3): конец подписки в 01:00 МСК иначе показался бы вчерашним числом."""
+    d = datetime.fromtimestamp(ms / 1000, tz=MSK)
+    return f"{d.day} {MONTHS[d.month - 1]} {d.year}"
+
+
+def status_btn(settings, user) -> Btn:
+    """Единственная кнопка про подписку: бот не продаёт Deep и не зовёт оплатить (правила Telegram), только ведёт на сайт."""
+    return Btn("Статус подписки", "web", url=f"{settings.site_url}/subscription")
 
 
 def deep_screen(con, user, settings) -> Screen:
@@ -37,9 +60,9 @@ def deep_screen(con, user, settings) -> Screen:
         state = f"{subs.PLANS[deep.plan][0]} · до {date_ru(deep.ends_at)}"
     html = (f"{e('badge_diamond')} <b>Sonar Deep</b>\n" + quote(state, "Подписка")
             + quote(f"{bal} ₽ — копится с рефералки, тратится только на Deep, вывести нельзя.", "Баланс"))
-    kb = [[Btn("Оформить на сайте", "web", url=f"{settings.site_url}/pay?u={user.username}")]]
+    kb = [[status_btn(settings, user)]]
     if deep is not None and settings.deep_chat_id:
-        kb.append([Btn("Чат подписчиков", "users", "deep:chat")])
+        kb.append([Btn("Sonar Deep Lounge", "users", "deep:chat")])
     kb.append([Btn("Назад", "back", "profile")])
     return Screen(html=html, kb=kb)
 
@@ -103,12 +126,17 @@ async def payment_notice(ctx, order_id: str, outcome: str) -> None:
     if outcome != "paid" or user is None or not user.tg_id:
         return
     deep = subs.effective(con, user.id)
-    text = f"{e('success')} <b>Sonar Deep подключена</b>\n" + quote(
-        f"{subs.PLANS[order.plan][0]} до {date_ru(deep.ends_at)}." if deep else "Спасибо за оплату!")
+    receipt = [f"Заказ: <code>{h(order.id[-8:])}</code>", f"Тариф: {subs.PLANS[order.plan][0]}",
+               f"Срок: {order.months} мес.", f"Сумма: {order.amount} ₽",
+               f"Способ: {METHOD_NAMES.get(order.method, 'Platega')}", f"Дата: {date_ru(now_ms())}"]
+    if deep:
+        receipt.append(f"Действует до: {date_ru(deep.ends_at)}")
+    text = f"{e('success')} <b>Sonar Deep подключена</b>\n" + quote("\n".join(receipt), "Чек")
     kb = []
     link = await invite(ctx, user)
     if link:
-        kb.append([Btn("Чат подписчиков", "users", url=link)])
+        text += quote("Закрытый чат подписчиков. Ссылка действует 24 часа.", "Доступ в Sonar Deep Lounge")
+        kb.append([Btn("Sonar Deep Lounge", "users", url=link)])
     try:
         await ctx.shower.send(user.tg_id, Screen(html=text, kb=kb))
     except Exception:  # noqa: BLE001
@@ -139,6 +167,104 @@ async def kick_expired(ctx) -> int:
     return kicked
 
 
+def _days_word(n: int) -> str:
+    if n % 10 == 1 and n % 100 != 11:
+        return "день"
+    return "дня" if n % 10 in (2, 3, 4) and n % 100 not in (12, 13, 14) else "дней"
+
+
+def reminder_screen(kind: str, user, settings, plan: str, ends_at: int, now: int) -> Screen:
+    """Текст напоминания. Без слов про оплату и цены: бот Deep не продаёт (правила Telegram), только ведёт на сайт."""
+    name = subs.PLANS[plan][0]
+    if kind == "ended":
+        lost = ["эффекты звука: объёмный звук и реверб", "сведение треков", "безлимит плейлистов"]
+        if settings.deep_chat_id:
+            lost.append("чат подписчиков Sonar Deep Lounge")
+        html = (f"{e('warning')} <b>Sonar Deep закончилась</b>\n"
+                + quote("\n".join(f"· {x}" for x in lost), "Что перестало работать"))
+    else:
+        if kind == "day":
+            title = "Sonar Deep закончится в течение суток"
+        else:
+            n = max(1, -(-(ends_at - now) // DAY_MS))
+            title = f"До конца Sonar Deep осталось {n} {_days_word(n)}"
+        html = (f"{e('time')} <b>{title}</b>\n"
+                + quote(f"Подписка {name} действует до {date_ru(ends_at)}."))
+    html += "\nПодробности и управление подпиской на сайте Sonar."
+    return Screen(html=html, kb=[[status_btn(settings, user)]])
+
+
+def _has_seat(con, user_id: str, now: int) -> bool:
+    row = con.execute("SELECT owner_id FROM sub_seats WHERE member_id = ?", (user_id,)).fetchone()
+    return row is not None and user_id in subs.valid_seats(con, row[0], now)
+
+
+def _just_started(con, user_id: str, now: int) -> bool:
+    """Идущий период начался меньше суток назад и перед ним подписки не было (продление — не новая выдача)."""
+    cur = con.execute("SELECT id, started_at FROM subscriptions WHERE user_id = ? AND started_at <= ? AND ends_at > ?"
+                      " ORDER BY started_at DESC LIMIT 1", (user_id, now, now)).fetchone()
+    if cur is None or now - cur["started_at"] >= DAY_MS:
+        return False
+    before = con.execute("SELECT 1 FROM subscriptions WHERE user_id = ? AND id != ? AND ends_at >= ? AND started_at < ?",
+                         (user_id, cur["id"], cur["started_at"], cur["started_at"])).fetchone()
+    return before is None
+
+
+def due_reminders(con, now: int) -> list[tuple[str, str, int, str]]:
+    """Кому что напомнить: (user_id, вид, конец подписки, тариф). Только своя подписка, место в чужой не считаем.
+
+    Конец берём по последней строке подписки, так что оплаченное продление само сдвигает конец и старое напоминание
+    не уходит. Тем, у кого только место в чужой подписке, не шлём ничего: у них нет своей строки в `subscriptions`.
+    «Неделя» и «сутки» не уходят, если у человека есть ещё и место в чужой подписке (кончится своя — Deep останется),
+    и если подписка началась меньше суток назад (ручная выдача на пару дней: напоминать о конце в день выдачи глупо).
+    """
+    out = []
+    rows = con.execute("SELECT user_id, MAX(ends_at) AS e FROM subscriptions GROUP BY user_id"
+                       " HAVING e > ? AND e <= ?", (now, now + WEEK_DAYS * DAY_MS)).fetchall()
+    for r in rows:
+        own = subs.active(con, r["user_id"], now)
+        if own is None:
+            continue
+        if _has_seat(con, r["user_id"], now) or _just_started(con, r["user_id"], now):
+            continue
+        kind = "day" if own.ends_at - now <= DAY_MS else "week"
+        out.append((r["user_id"], kind, own.ends_at, own.plan))
+    rows = con.execute("SELECT user_id, MAX(ends_at) AS e FROM subscriptions GROUP BY user_id"
+                       " HAVING e <= ? AND e > ?", (now, now - ENDED_WINDOW_MS)).fetchall()
+    for r in rows:
+        last = con.execute("SELECT plan FROM subscriptions WHERE user_id = ? AND ends_at = ? ORDER BY started_at DESC LIMIT 1",
+                           (r["user_id"], r["e"])).fetchone()
+        out.append((r["user_id"], "ended", r["e"], last["plan"]))
+    return out
+
+
+async def send_reminders(ctx, now: int | None = None) -> int:
+    """Раз в проход: напоминания об окончании своей Deep, по одному на (человек, конец, вид). Вернёт, сколько ушло."""
+    now = now or now_ms()
+    con = ctx.accounts.con
+    sent = 0
+    for user_id, kind, ends_at, plan in due_reminders(con, now):
+        user = ctx.accounts.by_id(user_id)
+        if user is None or not user.tg_id or con.execute("SELECT banned FROM users WHERE id = ?", (user_id,)).fetchone()[0]:
+            continue
+        if kind == "ended" and subs.effective(con, user_id, now) is not None:
+            continue    # своя кончилась, но остался доступ по месту в чужой подписке
+        # запись до отправки: два процесса не пошлют одно и то же дважды
+        if con.execute("INSERT OR IGNORE INTO deep_reminders (user_id, ends_at, kind, sent_at) VALUES (?,?,?,?)",
+                       (user_id, ends_at, kind, now)).rowcount == 0:
+            continue
+        try:
+            await ctx.shower.send(user.tg_id, reminder_screen(kind, user, ctx.settings, plan, ends_at, now))
+            sent += 1
+        except TelegramForbiddenError:
+            log.warning("напоминание о Deep (%s) для #%s: бот заблокирован, больше не пробуем", kind, user.number)
+        except Exception:  # noqa: BLE001
+            # сбой сети — не съедаем напоминание: убираем запись, следующий проход повторит
+            con.execute("DELETE FROM deep_reminders WHERE user_id=? AND ends_at=? AND kind=?", (user_id, ends_at, kind))
+            log.warning("напоминание о Deep (%s) для #%s не дошло, повторим", kind, user.number)
+    return sent
+
+
 async def deep_chat_loop(ctx) -> None:
     while True:
         try:
@@ -147,4 +273,10 @@ async def deep_chat_loop(ctx) -> None:
                 log.info("из группы Deep выгнано: %s", n)
         except Exception:  # noqa: BLE001
             log.exception("чистка группы Deep")
+        try:
+            n = await send_reminders(ctx)
+            if n:
+                log.info("напоминаний о конце Deep: %s", n)
+        except Exception:  # noqa: BLE001
+            log.exception("напоминания о Deep")
         await asyncio.sleep(KICK_EVERY_S)
