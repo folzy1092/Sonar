@@ -272,7 +272,7 @@ struct ArtistScreen: View {
             chrome.scrolled(to: offset)
         }
         .pageBackground()
-        .statusBarBackdrop()
+        .statusBarBackdrop(page: true)
         .animation(Motion.spring, value: page?.tracks.count)
         .animation(Motion.spring, value: reposts.count)
         .animation(Motion.spring, value: repostsOpen)
@@ -592,7 +592,7 @@ struct ArtistTracksScreen: View {
         }
         .scrollIndicators(.hidden)
         .pageBackground()
-        .statusBarBackdrop()
+        .statusBarBackdrop(page: true)
         .onChange(of: sort) { _, value in list = value.apply(tracks ?? []).map(\.track) }
         .task(id: ref) {
             do {
@@ -662,7 +662,7 @@ struct AlbumScreen: View {
             chrome.scrolled(to: offset)
         }
         .pageBackground()
-        .statusBarBackdrop()
+        .statusBarBackdrop(page: true)
         .task(id: ref) {
             do {
                 page = try await MusicCore.shared.album(ref)

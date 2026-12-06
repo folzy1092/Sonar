@@ -356,9 +356,13 @@ struct TrackSheet: View {
         .accessibilityLabel(label)
     }
 
+    /// Скачивание: у файла с телефона строки нет — он и так на устройстве (как на ПК, `TrackMenu.svelte`). В офлайне
+    /// строка остаётся: «Удалить загрузку» нужна и без сети.
     @ViewBuilder
     private var downloadRow: some View {
-        if let progress = downloads.progress[track.ref] {
+        if ServiceRegistry.service(of: track.ref) == .local {
+            EmptyView()
+        } else if let progress = downloads.progress[track.ref] {
             SheetMenuRow(icon: .download, title: "Скачивается…", subtitle: "\(Int(progress * 100)) %", enabled: false) {}
         } else if downloads.isDownloaded(track.ref) {
             SheetMenuRow(icon: .trash, title: "Удалить загрузку", subtitle: "Освободит место на телефоне") {
