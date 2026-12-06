@@ -240,6 +240,7 @@
     background: var(--surface-3);
     font-size: calc(13px * var(--fs, 1));
     font-weight: 600;
+    font-variant-numeric: tabular-nums;
     transition:
       background var(--fast) var(--ease),
       transform var(--fast) var(--ease);

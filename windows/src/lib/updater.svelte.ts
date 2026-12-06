@@ -130,9 +130,10 @@ class Updater {
   /** Ставит скачанное: установщик NSIS в тихом режиме закрывает Sonar и запускает новую версию. */
   async install() {
     if (this.phase !== 'ready') return
+    // нечего ставить (превью в браузере, скачивание было «ненастоящим») — остаёмся в «скачано», а не вечное «Устанавливаю…»
+    if (!this.update) return
     this.phase = 'installing'
     try {
-      if (!this.update) return
       await this.update.install()
       await relaunch()
     } catch (e) {

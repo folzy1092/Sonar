@@ -1,5 +1,5 @@
 <script lang="ts">
-  // Система → Обновления (ROADMAP W6). Тексты состояний — как у Dotify («Проверка…»,
+  // Система → Обновления (ROADMAP W6). Тексты состояний («Проверка…»,
   // «Обновлений нет», «Доступно обновление», «Что нового», «Обновить» / «Установить»).
   // Сверху — карточка версии с кнопкой по состоянию, ниже переключатели. История версий — свой раздел (History.svelte).
   import { onMount } from 'svelte'
@@ -29,7 +29,7 @@
     if (p === 'downloading') return t('Загрузка… {size}', { size: sizeText(updater.got, updater.total) })
     if (p === 'ready') return t('Версия {version} скачана', { version: updater.version })
     if (p === 'installing') return t('Устанавливаю и перезапускаю…')
-    if (p === 'error') return updater.error
+    if (p === 'error') return updater.error || t('Не удалось проверить обновления')
     if (p === 'none') return t('Вы используете актуальную версию · проверено {ago}', { ago: agoText(updater.checkedAt ?? now, now) })
     return updater.checkedAt ? t('Проверено {ago}', { ago: agoText(updater.checkedAt, now) }) : t('Ещё не проверяли')
   })
@@ -58,9 +58,10 @@
   </div>
   <div class="info">
     <b>
-      {#if fresh}{t('Доступно обновление')}{:else if p === 'none'}{t('Обновлений нет')}{:else}Sonar {updater.current}{/if}
+      {#if fresh || (p === 'error' && updater.version)}{t('Доступно обновление')}{:else if p === 'none'}{t('Обновлений нет')}{:else}Sonar {updater.current}{/if}
     </b>
-    {#key status}
+    <!-- ключ — фаза, а не текст: на каждом тике скачивания меняются только цифры, строка не пересоздаётся -->
+    {#key p}
       <small class="status" class:err={p === 'error'}>{status}</small>
     {/key}
   </div>
@@ -187,6 +188,7 @@
     grid-row: 2;
     font-size: calc(12px * var(--fs, 1));
     color: var(--text-3);
+    font-variant-numeric: tabular-nums;
     animation: tab-in var(--normal) var(--ease);
   }
   .status.err {
