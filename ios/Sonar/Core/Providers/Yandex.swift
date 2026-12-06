@@ -270,7 +270,7 @@ struct Yandex: Sendable {
         return Album(
             ref: "ymalb:\(id)",
             title: title,
-            artist: artists.map(\.name).joined(separator: ", "),
+            artist: artists.map { $0.name.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }.joined(separator: ", "),
             artists: artists,
             coverURL: (json["coverUri"].string ?? json["ogImage"].string).map(cover),
             year: json["year"].int,
@@ -298,7 +298,7 @@ struct Yandex: Sendable {
         return Track(
             ref: "ym:\(id)",
             title: title,
-            artist: artists.map(\.name).joined(separator: ", "),
+            artist: artists.map { $0.name.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }.joined(separator: ", "),
             artists: artists,
             album: albumId.map { AlbumRef(ref: "ymalb:\($0)", title: album["title"].string ?? "") },
             durationMs: json["durationMs"].int ?? 0,

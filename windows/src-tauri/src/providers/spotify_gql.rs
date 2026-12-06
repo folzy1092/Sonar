@@ -260,7 +260,7 @@ fn artist_refs(v: &Value) -> Vec<ArtistRef> {
 }
 
 fn joined(artists: &[ArtistRef]) -> String {
-  artists.iter().map(|a| a.name.as_str()).collect::<Vec<_>>().join(", ")
+  artists.iter().map(|a| a.name.trim()).filter(|n| !n.is_empty()).collect::<Vec<_>>().join(", ")
 }
 
 /// Альбом, к которому относится трек (у треков альбома своего `albumOfTrack` нет — его дают снаружи).

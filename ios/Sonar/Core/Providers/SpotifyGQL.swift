@@ -132,7 +132,7 @@ enum SpotifyGQL {
     }
 
     private static func joined(_ artists: [ArtistRef]) -> String {
-        artists.map(\.name).joined(separator: ", ")
+        artists.map { $0.name.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }.joined(separator: ", ")
     }
 
     private static func isType(_ v: JSONValue, _ name: String) -> Bool {

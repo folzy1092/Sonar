@@ -205,7 +205,7 @@ enum YTParse {
     }
 
     private static func names(_ artists: [ArtistRef]) -> String {
-        artists.map(\.name).joined(separator: ", ")
+        artists.map { $0.name.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }.joined(separator: ", ")
     }
 
     /// Что подставить треку, если в строке этого нет (на странице альбома у треков пусто).
