@@ -11,4 +11,5 @@ export const LINKS = {
   bot: 'https://t.me/SonarMusicApp',
   /** «Баг / Идея» в боте открывается кнопкой; deep link ведёт прямо к ней. */
   botReport: 'https://t.me/SonarMusicApp?start=report',
+  botSupport: 'https://t.me/SonarMusicApp?start=support',
 } as const
