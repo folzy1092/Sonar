@@ -33,7 +33,7 @@
 />
 <Choice
   title={t('Длина сведения')}
-  hint={t('Сколько треки звучат вместе: около 6, 10 или 16 секунд, точно — по тактам')}
+  hint={t('Сколько треки звучат вместе: около 6, 10 или 16 секунд, точно: по тактам')}
   value={opts.lengthSec}
   options={BLEND_LENGTHS.map((l) => ({ id: l, label: t(LENGTH_TEXT[l]) }))}
   onchange={(v) => settings.set('audio.blend_length', v)}
@@ -49,7 +49,7 @@
 />
 <Slider
   title={t('Допуск темпа')}
-  hint={t('Насколько можно ускорить или замедлить следующий трек, чтобы попасть в долю; дальше — без бита')}
+  hint={t('Насколько можно ускорить или замедлить следующий трек, чтобы попасть в долю; дальше, без бита')}
   value={opts.tempoTolPct}
   min={0}
   max={TEMPO_TOL_MAX_PCT}
@@ -65,7 +65,7 @@
 {#if dev}
   <Switch
     title={t('Отладочная панель')}
-    hint={t('Карточка у плеера: анализ треков, план перехода и его фазы — только для Dev')}
+    hint={t('Карточка у плеера: анализ треков, план перехода и его фазы. Только для Dev')}
     on={settings.get('audio.blend_debug')}
     onchange={(v) => settings.set('audio.blend_debug', v)}
   />

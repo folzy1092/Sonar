@@ -85,7 +85,7 @@
     const left = downloads.queue.left
     if (!left) return t('Не скачалось: {n}', { n: downloads.failed })
     const rest = t('осталось {n}', { n: left })
-    if (offline.on) return `${t('Офлайн-режим — продолжится, когда он выключится')} · ${rest}`
+    if (offline.on) return `${t('Офлайн-режим: продолжится, когда он выключится')} · ${rest}`
     if (downloads.queue.paused) return `${t('Пауза')} · ${rest}`
     return `${t('Скачивается')} · ${rest}`
   })
@@ -168,7 +168,7 @@
         return
       }
       // тост — один, и только если правда поставили (отмена подтверждения — тишина)
-      await downloads.download(list, (n) => t('Качаю {n} — примерно {h} ч музыки', { n: tracksWord(n), h: setHours(list) }))
+      await downloads.download(list, (n) => t('Качаю {n}, примерно {h} ч музыки', { n: tracksWord(n), h: setHours(list) }))
     } finally {
       packing = false
     }
@@ -237,7 +237,7 @@
       />
       <Switch
         title={t('Sonar Mix офлайн')}
-        hint={t('Следующие 15 треков Sonar Mix заранее скачиваются в кэш — микс доиграет и без сети')}
+        hint={t('Следующие 15 треков Sonar Mix заранее скачиваются в кэш. Микс доиграет и без сети')}
         on={settings.get('storage.wave_offline')}
         onchange={(v) => settings.set('storage.wave_offline', v)}
       />
@@ -247,7 +247,7 @@
       <div class="row" transition:slide>
         <span class="text">
           <b>{t('Временно: {n}', { n: mbText(usage.recent_bytes) })}</b>
-          <small>{t('Последние треки — «назад» играет их без повторной загрузки, удаляются сами')}</small>
+          <small>{t('Последние треки: «назад» играет их без повторной загрузки, удаляются сами')}</small>
         </span>
       </div>
     {/if}
@@ -268,7 +268,7 @@
     <div class="row travel">
       <span class="text">
         <b>{t('Набор в дорогу')}</b>
-        <small>{t('Скачать заранее музыку на поездку: половина — Sonar Mix, половина — Любимые')}</small>
+        <small>{t('Скачать заранее музыку на поездку: половина из Sonar Mix, половина из Любимых')}</small>
       </span>
       {#each TRAVEL_HOURS as h (h)}
         <button class="pill" disabled={offline.on || packing} onclick={() => pack(h)}>{t('{n} ч', { n: h })}</button>
@@ -316,7 +316,7 @@
           options={LIKED_LIMITS_GB.map((n) => ({ id: n, label: t('{n} ГБ', { n }) }))}
           onchange={setLikedLimit}
         />
-        <small class="note">{t('Лимитную сеть Sonar на ПК не различает — качает по любой, в том числе через точку доступа телефона')}</small>
+        <small class="note">{t('Лимитную сеть Sonar на ПК не различает, качает по любой, в том числе через точку доступа телефона')}</small>
       </div>
     {/if}
   </section>

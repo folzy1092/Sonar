@@ -44,26 +44,26 @@ export default {
   'Длинно': 'Larga',
   // настройки → Аудио
   'Переход между треками': 'Transición entre pistas',
-  'Обычный — трек за треком, кроссфейд — затухание, сведение — переход по долям, как у диджея':
-    'Normal — una pista tras otra, fundido — se desvanece, mezcla — transición a tempo como un DJ',
+  'Обычный: трек за треком. Кроссфейд: затухание. Сведение: переход по долям, как у диджея':
+    'Normal: una pista tras otra. Fundido: se desvanece. Mezcla: transición a tempo como un DJ',
   'Сколько секунд один трек затухает, а следующий нарастает': 'Cuántos segundos se desvanece una pista mientras sube la siguiente',
   'Вид сведения': 'Estilo de mezcla',
   'Авто, бас-свап, фильтр, эхо, плавный или на дроп': 'Auto, cambio de bajo, filtro, eco, suave o al drop',
   'Длина сведения': 'Duración de la mezcla',
-  'Сколько треки звучат вместе: около 6, 10 или 16 секунд, точно — по тактам':
-    'Cuánto suenan juntas las pistas: unos 6, 10 o 16 segundos, exactamente — por compases',
+  'Сколько треки звучат вместе: около 6, 10 или 16 секунд, точно: по тактам':
+    'Cuánto suenan juntas las pistas: unos 6, 10 o 16 segundos, exactamente: por compases',
   'Можно срезать': 'Recorte permitido',
   'Сколько секунд конца трека можно пропустить ради лучшего момента; рекомендуется 16':
     'Cuántos segundos del final se pueden saltar para un mejor momento; se recomiendan 16',
   'Допуск темпа': 'Tolerancia de tempo',
-  'Насколько можно ускорить или замедлить следующий трек, чтобы попасть в долю; дальше — без бита':
-    'Cuánto se puede acelerar o frenar la siguiente pista para cuadrar el pulso; más allá — sin beat',
+  'Насколько можно ускорить или замедлить следующий трек, чтобы попасть в долю; дальше, без бита':
+    'Cuánto se puede acelerar o frenar la siguiente pista para cuadrar el pulso; más allá, sin beat',
   'Подгонять тональность': 'Ajustar la tonalidad',
   'Сдвигает тон следующего трека на время перехода, если тональности не дружат':
     'Cambia el tono de la siguiente pista durante la transición si las tonalidades chocan',
   'Отладочная панель': 'Panel de depuración',
-  'Карточка у плеера: анализ треков, план перехода и его фазы — только для Dev':
-    'Tarjeta junto al reproductor: análisis, plan de transición y sus fases — solo Dev',
+  'Карточка у плеера: анализ треков, план перехода и его фазы. Только для Dev':
+    'Tarjeta junto al reproductor: análisis, plan de transición y sus fases. Solo Dev',
   'Свести для вечеринки': 'Mezclar para una fiesta',
   'Вечеринка · {name}': 'Fiesta · {name}',
   'остальное по ходу': 'lo demás, sobre la marcha',

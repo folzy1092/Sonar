@@ -44,26 +44,26 @@ export default {
   'Длинно': 'Długo',
   // настройки → Аудио
   'Переход между треками': 'Przejście między utworami',
-  'Обычный — трек за треком, кроссфейд — затухание, сведение — переход по долям, как у диджея':
-    'Zwykłe — utwór po utworze, crossfade — wyciszanie, miksowanie — przejście w rytm jak u DJ-a',
+  'Обычный: трек за треком. Кроссфейд: затухание. Сведение: переход по долям, как у диджея':
+    'Zwykłe: utwór po utworze. Crossfade: wyciszanie. Miksowanie: przejście w rytm jak u DJ-a',
   'Сколько секунд один трек затухает, а следующий нарастает': 'Ile sekund jeden utwór cichnie, a następny narasta',
   'Вид сведения': 'Styl miksowania',
   'Авто, бас-свап, фильтр, эхо, плавный или на дроп': 'Auto, zamiana basu, filtr, echo, płynny lub na drop',
   'Длина сведения': 'Długość miksowania',
-  'Сколько треки звучат вместе: около 6, 10 или 16 секунд, точно — по тактам':
-    'Jak długo utwory grają razem: około 6, 10 lub 16 sekund, dokładnie — w taktach',
+  'Сколько треки звучат вместе: около 6, 10 или 16 секунд, точно: по тактам':
+    'Jak długo utwory grają razem: około 6, 10 lub 16 sekund, dokładnie: w taktach',
   'Можно срезать': 'Można uciąć',
   'Сколько секунд конца трека можно пропустить ради лучшего момента; рекомендуется 16':
     'Ile sekund końcówki można pominąć dla lepszego momentu; zalecane 16',
   'Допуск темпа': 'Tolerancja tempa',
-  'Насколько можно ускорить или замедлить следующий трек, чтобы попасть в долю; дальше — без бита':
-    'Jak bardzo można przyspieszyć lub zwolnić następny utwór, by trafić w rytm; dalej — bez bitu',
+  'Насколько можно ускорить или замедлить следующий трек, чтобы попасть в долю; дальше, без бита':
+    'Jak bardzo można przyspieszyć lub zwolnić następny utwór, by trafić w rytm; dalej, bez bitu',
   'Подгонять тональность': 'Dopasowywać tonację',
   'Сдвигает тон следующего трека на время перехода, если тональности не дружат':
     'Przesuwa ton następnego utworu na czas przejścia, jeśli tonacje się gryzą',
   'Отладочная панель': 'Panel debugowania',
-  'Карточка у плеера: анализ треков, план перехода и его фазы — только для Dev':
-    'Karta przy odtwarzaczu: analiza utworów, plan przejścia i jego fazy — tylko dla Dev',
+  'Карточка у плеера: анализ треков, план перехода и его фазы. Только для Dev':
+    'Karta przy odtwarzaczu: analiza utworów, plan przejścia i jego fazy. Tylko dla Dev',
   'Свести для вечеринки': 'Zmiksuj na imprezę',
   'Вечеринка · {name}': 'Impreza · {name}',
   'остальное по ходу': 'reszta na bieżąco',

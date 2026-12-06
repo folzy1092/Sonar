@@ -31,7 +31,7 @@
 <Switch title={t('Показывать очередь')} hint={t('Отображать панель очереди')} on={settings.get('queue.show')} onchange={(v) => settings.set('queue.show', v)} />
 <Switch
   title={t('Предпросмотр следующего трека')}
-  hint={t('За 10 секунд до конца — карточка «Дальше» с названием следующего')}
+  hint={t('За 10 секунд до конца: карточка «Дальше» с названием следующего')}
   on={settings.get('queue.preview')}
   onchange={(v) => settings.set('queue.preview', v)}
 />
@@ -67,7 +67,7 @@
 />
 <Switch
   title={t('Продолжать очередь')}
-  hint={t('Как в SoundCloud: после любой очереди — поиска, Любимых, плейлиста — играют похожие треки')}
+  hint={t('Как в SoundCloud: после любой очереди (поиска, Любимых, плейлиста) играют похожие треки')}
   on={settings.get('general.similar_autoplay')}
   onchange={(v) => settings.set('general.similar_autoplay', v)}
 />

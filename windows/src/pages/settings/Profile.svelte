@@ -217,7 +217,7 @@
 
 <Card title={t('Имя и описание')}>
   <label class="field">
-    <span class="text"><b>{t('Отображаемое имя')}</b><small>{#if fallback?.name}{t('Его видно на главной: «Добрый вечер, …» · пусто — «{name}» из сервиса', { name: fallback.name })}{:else}{t('Его видно на главной: «Добрый вечер, …»')}{/if}</small></span>
+    <span class="text"><b>{t('Отображаемое имя')}</b><small>{#if fallback?.name}{t('Его видно на главной: «Добрый вечер, …» · пусто, «{name}» из сервиса', { name: fallback.name })}{:else}{t('Его видно на главной: «Добрый вечер, …»')}{/if}</small></span>
     <input maxlength={NAME_MAX} placeholder={fallback?.name ?? t('Как тебя называть')} bind:value={name} onblur={saveName} onkeydown={(e) => e.key === 'Enter' && saveName()} />
   </label>
   <label class="field" class:bad={!userOk}>
@@ -234,7 +234,7 @@
   </label>
 </Card>
 
-<Card title={t('Ссылки')} hint={t('Telegram, Discord или сайт — до {n}', { n: LINKS_MAX })}>
+<Card title={t('Ссылки')} hint={t('Telegram, Discord или сайт: до {n}', { n: LINKS_MAX })}>
   {#if links.length}
     <div class="chips">
       {#each links as l (l.url)}
@@ -278,7 +278,7 @@
   />
   {#if settings.get('profile.nick_effect') === 'shimmer'}
     <div class="second" transition:slide={{ duration: 200 }}>
-      <span class="text"><b>{t('Второй цвет перелива')}</b><small>{t('Первый — цвет профиля')}</small></span>
+      <span class="text"><b>{t('Второй цвет перелива')}</b><small>{t('Первый: цвет профиля')}</small></span>
       <div class="colors" role="radiogroup" aria-label={t('Второй цвет перелива')}>
         <button class="dot none" class:on={!settings.get('profile.nick_color2')} role="radio" aria-checked={!settings.get('profile.nick_color2')} title={t('По умолчанию')} onclick={() => settings.set('profile.nick_color2', '')}>
           <Icon name="x" size={14} />
@@ -316,15 +316,15 @@
 <Card title={t('Публичный профиль')}>
   <div class="share">
     <span class="text">
-      <small class="url">{profileUrl(settings.get('profile.username')) ?? t('Задай @username — тогда появится ссылка')}</small>
+      <small class="url">{profileUrl(settings.get('profile.username')) ?? t('Задай @username, тогда появится ссылка')}</small>
     </span>
     <span class="buttons">
       <CopyProfileLink username={settings.get('profile.username')} />
       <button class="look" onclick={preview}><Icon name="eye" size={16} />{t('Как видят мой профиль')}</button>
     </span>
     <small class="hint">{account.signedIn
-        ? t('Профиль уходит на сервер вместе с настройками — страница по ссылке обновится после синхронизации.')
-        : t('Войди в аккаунт Sonar — тогда профиль появится на странице по ссылке.')}</small>
+        ? t('Профиль уходит на сервер вместе с настройками. Страница по ссылке обновится после синхронизации.')
+        : t('Войди в аккаунт Sonar, тогда профиль появится на странице по ссылке.')}</small>
   </div>
 </Card>
 

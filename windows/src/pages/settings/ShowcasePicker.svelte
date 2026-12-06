@@ -83,7 +83,7 @@
 {#snippet row(item: ShowcaseItem)}
   {@const on = isTaken(item)}
   {@const allowed = canShowcase(item, hidden)}
-  <button class="row" class:on disabled={on || !allowed} onclick={() => onpick(item)} title={allowed ? '' : t('Плейлист скрыт от других — в витрину не ставится')}>
+  <button class="row" class:on disabled={on || !allowed} onclick={() => onpick(item)} title={allowed ? '' : t('Плейлист скрыт от других. В витрину не ставится')}>
     <span class="art" class:round={item.kind === 'artist'}>
       {#if item.cover_url}<img src={offline.src(item.cover_url)} alt="" loading="lazy" draggable="false" />{:else}<Icon name={item.kind === 'playlist' ? 'playlist' : 'music'} size={16} />{/if}
     </span>
@@ -104,11 +104,13 @@
   />
   {#if tab === 'library'}
     {#if libraryError}
-      <p class="note">{t('Плейлисты не загрузились — попробуй поиск')}</p>
+      <p class="note">{t('Плейлисты не загрузились, попробуй поиск')}</p>
     {:else if library === null}
-      <p class="note">{t('Загружаю…')}</p>
+      <div class="list" aria-busy="true" aria-label={t('Загружаю…')}>
+        {#each { length: 4 } as _, i (i)}<div class="sk skel"></div>{/each}
+      </div>
     {:else if !library.length}
-      <p class="note">{t('Своих плейлистов пока нет — найди трек, альбом или исполнителя в поиске')}</p>
+      <p class="note">{t('Своих плейлистов пока нет. Найди трек, альбом или исполнителя в поиске')}</p>
     {:else}
       <div class="list" use:cascade={library.length}>{#each library as item (item.ref)}{@render row(item)}{/each}</div>
     {/if}
@@ -116,7 +118,7 @@
     <!-- svelte-ignore a11y_autofocus -->
     <input class="q" placeholder={t('Трек, альбом или исполнитель')} bind:value={query} oninput={onInput} autofocus />
     {#if searchError}
-      <p class="note">{t('Поиск не удался — проверь подключение сервиса')}</p>
+      <p class="note">{t('Поиск не удался, проверь подключение сервиса')}</p>
     {:else if searching && !found.length}
       <p class="note">{t('Ищу…')}</p>
     {:else if query.trim() && !found.length}
@@ -234,6 +236,10 @@
   }
   .on .mark {
     color: var(--accent);
+  }
+  .sk {
+    height: 48px;
+    border-radius: var(--radius-m);
   }
   .note {
     margin: 6px 0;

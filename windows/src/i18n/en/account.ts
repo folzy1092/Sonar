@@ -43,7 +43,7 @@ export default {
   'Перенос плейлистов из сервисов без лимита': 'Unlimited playlist transfer from services',
   'Чат подписчиков': 'Subscribers chat',
   'Доступ к бета-версиям': 'Beta access',
-  'Музыка, лайки, плейлисты, синхронизация и скачивание треков — бесплатно.': 'Music, likes, playlists, sync and track downloads are free.',
+  'Музыка, лайки, плейлисты, синхронизация и скачивание треков: бесплатно.': 'Music, likes, playlists, sync and track downloads are free.',
   'Задать @username': 'Set @username',
   'Эквалайзер': 'Equalizer',
   'Sonar Mix под себя: тонкая подстройка, свои волны, больше настроений': 'Sonar Mix your way: fine tuning, your own waves, more moods',

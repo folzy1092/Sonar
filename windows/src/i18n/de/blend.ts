@@ -44,26 +44,26 @@ export default {
   'Длинно': 'Lang',
   // настройки → Аудио
   'Переход между треками': 'Übergang zwischen Titeln',
-  'Обычный — трек за треком, кроссфейд — затухание, сведение — переход по долям, как у диджея':
-    'Standard — Titel nach Titel, Crossfade — Ausblenden, Übergang — beatgenau wie beim DJ',
+  'Обычный: трек за треком. Кроссфейд: затухание. Сведение: переход по долям, как у диджея':
+    'Standard: Titel nach Titel. Crossfade: Ausblenden. Übergang: beatgenau wie beim DJ',
   'Сколько секунд один трек затухает, а следующий нарастает': 'Wie viele Sekunden ein Titel ausblendet, während der nächste einblendet',
   'Вид сведения': 'Art des Übergangs',
   'Авто, бас-свап, фильтр, эхо, плавный или на дроп': 'Auto, Bass-Swap, Filter, Echo, sanft oder auf den Drop',
   'Длина сведения': 'Länge des Übergangs',
-  'Сколько треки звучат вместе: около 6, 10 или 16 секунд, точно — по тактам':
-    'Wie lange die Titel zusammen klingen: etwa 6, 10 oder 16 Sekunden, genau — in Takten',
+  'Сколько треки звучат вместе: около 6, 10 или 16 секунд, точно: по тактам':
+    'Wie lange die Titel zusammen klingen: etwa 6, 10 oder 16 Sekunden, genau: in Takten',
   'Можно срезать': 'Kürzen erlaubt',
   'Сколько секунд конца трека можно пропустить ради лучшего момента; рекомендуется 16':
     'Wie viele Sekunden vom Ende übersprungen werden dürfen, um einen besseren Moment zu finden; empfohlen: 16',
   'Допуск темпа': 'Tempotoleranz',
-  'Насколько можно ускорить или замедлить следующий трек, чтобы попасть в долю; дальше — без бита':
-    'Wie stark der nächste Titel schneller oder langsamer werden darf, um im Beat zu liegen; darüber — ohne Beat',
+  'Насколько можно ускорить или замедлить следующий трек, чтобы попасть в долю; дальше, без бита':
+    'Wie stark der nächste Titel schneller oder langsamer werden darf, um im Beat zu liegen; darüber, ohne Beat',
   'Подгонять тональность': 'Tonart anpassen',
   'Сдвигает тон следующего трека на время перехода, если тональности не дружат':
     'Verschiebt die Tonhöhe des nächsten Titels während des Übergangs, wenn die Tonarten nicht passen',
   'Отладочная панель': 'Debug-Panel',
-  'Карточка у плеера: анализ треков, план перехода и его фазы — только для Dev':
-    'Karte am Player: Titelanalyse, Übergangsplan und seine Phasen — nur für Dev',
+  'Карточка у плеера: анализ треков, план перехода и его фазы. Только для Dev':
+    'Karte am Player: Titelanalyse, Übergangsplan und seine Phasen. Nur für Dev',
   'Свести для вечеринки': 'Für eine Party mixen',
   'Вечеринка · {name}': 'Party · {name}',
   'остальное по ходу': 'der Rest kommt unterwegs',

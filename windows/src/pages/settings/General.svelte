@@ -109,7 +109,7 @@
   {/if}
   <Switch
     title={t('Предлагать офлайн-режим')}
-    hint={t('Пропала сеть — одна плашка с кнопкой. Сам режим не включается')}
+    hint={t('Пропала сеть: одна плашка с кнопкой. Сам режим не включается')}
     on={settings.get('general.offline_suggest')}
     onchange={(v) => settings.set('general.offline_suggest', v)}
   />
@@ -157,7 +157,7 @@
   <div class="row">
     <span class="txt">
       <b>{t('Синхронизировать')}</b>
-      <small>{account.signedIn ? t('Лайки и плейлисты между устройствами — сами раз в 2 минуты, кнопкой — сейчас') : t('Войди в аккаунт Sonar — лайки и плейлисты будут на всех устройствах')}</small>
+      <small>{account.signedIn ? t('Лайки и плейлисты между устройствами: сами раз в 2 минуты, по кнопке сразу') : t('Войди в аккаунт Sonar, лайки и плейлисты будут на всех устройствах')}</small>
     </span>
     <button class="sync" class:busy={syncing} disabled={!account.signedIn || offline.on || syncing} aria-label={t('Синхронизировать')} title={t('Синхронизировать')} onclick={syncNow}>
       <Icon name="refresh" size={16} />
@@ -166,7 +166,7 @@
 </Card>
 
 <Card title={t('Запуск')}>
-  <Switch title={t('Автозапуск')} hint={t('При входе в Windows — Sonar запустится в трее')} on={autostart} onchange={setAutostart} />
+  <Switch title={t('Автозапуск')} hint={t('При входе в Windows, Sonar запустится в трее')} on={autostart} onchange={setAutostart} />
   <Switch title={t('Сворачивать в трей')} hint={t('Крестик прячет окно, музыка играет дальше')} on={settings.get('system.tray')} onchange={setTray} />
   <Choice
     title={t('Экономия ресурсов')}

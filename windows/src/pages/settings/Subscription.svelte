@@ -56,7 +56,7 @@
         <DevBadge size={11} />
         <small>· {sub.until ?? t('без срока')}</small>
       </span>
-      <small>{t('Ты разработчик Sonar: всё Sonar Deep открыто, лимитов нет. Тарифы ниже — для остальных.')}</small>
+      <small>{t('Ты разработчик Sonar: всё Sonar Deep открыто, лимитов нет. Тарифы ниже для остальных.')}</small>
     </div>
   </section>
 {/if}
@@ -104,7 +104,7 @@
         <li><Icon name="check" size={15} />{t(perk)}</li>
       {/each}
     </ul>
-    <p class="free">{t('Музыка, лайки, плейлисты, синхронизация и скачивание треков — бесплатно.')}</p>
+    <p class="free">{t('Музыка, лайки, плейлисты, синхронизация и скачивание треков: бесплатно.')}</p>
     <b class="total">{rub(total)}</b>
     <button class="pay press" onclick={pay}>{t('Перейти к оплате')}<Icon name="link" size={15} /></button>
     <small class="muted">{t('Оплата откроется на сайте Sonar. Подписка придёт на аккаунт, с которого ты её оформил.')}</small>

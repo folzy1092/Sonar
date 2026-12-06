@@ -115,7 +115,7 @@
         text:
           t('Разрешить доступ к аккаунту @{login} для: {who}', { login: user?.login ?? '', who: info.for.name }) +
           '\n\n' +
-          t('Если тебе прислали эту ссылку и просят нажать — не разрешай. Так получают доступ к чужим аккаунтам.'),
+          t('Если тебе прислали эту ссылку и просят нажать. Не разрешай. Так получают доступ к чужим аккаунтам.'),
         yes: t('Разрешить'),
         no: t('Отклонить'),
         danger: true,
@@ -183,9 +183,9 @@
 </script>
 
 {#if !account.signedIn}
-  <Group title={t('Аккаунт Sonar')} hint={t('Лайки, плейлисты и настройки — на всех твоих устройствах')}>
+  <Group title={t('Аккаунт Sonar')} hint={t('Лайки, плейлисты и настройки на всех твоих устройствах')}>
     {#if account.checked && !account.reachable}
-      <p class="note"><Icon name="wifi" size={15} /><span>{t('Сервер Sonar сейчас недоступен — войти можно, когда он ответит.')}</span></p>
+      <p class="note"><Icon name="wifi" size={15} /><span>{t('Сервер Sonar сейчас недоступен. Войти можно, когда он ответит.')}</span></p>
     {/if}
     <div class="form"><SignIn /></div>
   </Group>
@@ -201,7 +201,7 @@
     </div>
   </Group>
 
-  <Group title={t('Пароль')} hint={user.has_password ? t('Сменить пароль для входа') : t('Пароля ещё нет — задай, чтобы входить без Telegram')}>
+  <Group title={t('Пароль')} hint={user.has_password ? t('Сменить пароль для входа') : t('Пароля ещё нет: задай, чтобы входить без Telegram')}>
     <div class="pass">
       {#if user.has_password}
         <input type="password" autocomplete="current-password" placeholder={t('Старый пароль')} bind:value={oldPass} />
@@ -243,7 +243,7 @@
   <Group title={t('Устройства')}>
     {#if !mayRevoke && devices.length > 1}
       <p class="note" transition:slide={{ duration: 200 }}>
-        <Icon name="shield" size={15} /><span>{t('Вход был недавно — завершать другие сессии можно через 24 часа')}</span>
+        <Icon name="shield" size={15} /><span>{t('Вход был недавно: завершать другие сессии можно через 24 часа')}</span>
       </p>
     {/if}
     {#if devices.length}
