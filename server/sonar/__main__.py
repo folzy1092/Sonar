@@ -15,6 +15,7 @@ from aiogram.types import BotCommand
 from . import config
 from .accounts import Accounts
 from . import bans, builds, live
+from .bot.chatmod import router as chatmod_router
 from .bot.handlers import Ctx, announce_part, announce_update, router
 from .bot.inline import router as inline_router
 from .bot.moderation import router as moderation_router
@@ -189,6 +190,7 @@ async def main() -> Updater:
     ctx.updater = Updater(settings.data_dir, dp)
     ctx.github = builds.GitHub(os.getenv("GITHUB_TOKEN"))
     dp["ctx"] = ctx
+    dp.include_router(chatmod_router)      # самым первым: /ban в группе — бан в чате, а не блокировка аккаунта Sonar
     dp.include_router(moderation_router)   # раньше основного: там есть «поймать всё» для личных сообщений
     dp.include_router(publishing_router)
     dp.include_router(people_router)

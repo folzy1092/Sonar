@@ -735,6 +735,12 @@ CREATE TABLE deep_reminders (                   -- напоминания бот
   PRIMARY KEY (user_id, ends_at, kind)
 );
 
+CREATE TABLE tg_seen (                          -- «@ник → Telegram ID» по сообщениям в группах (bot/chatmod.py, BOT.md §2.12м)
+  username      TEXT PRIMARY KEY COLLATE NOCASE,-- без «@»; Bot API по нику не ищет, поэтому запоминаем сами
+  tg_id         INTEGER NOT NULL,               -- сменил ник — старая строка того же tg_id удаляется; индекс tg_seen_id
+  seen_at       INTEGER NOT NULL                -- мс; обновляется не чаще раза в час на человека
+);
+
 CREATE TABLE admins (                           -- свой вход админки, не аккаунт Sonar
   id            INTEGER PRIMARY KEY,
   login         TEXT UNIQUE NOT NULL COLLATE NOCASE,
