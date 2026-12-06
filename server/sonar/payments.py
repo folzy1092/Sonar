@@ -83,6 +83,10 @@ def get(con: sqlite3.Connection, order_id: str) -> Order | None:
     return Order.of(con.execute("SELECT * FROM payments WHERE id = ?", (order_id,)).fetchone())
 
 
+# Предел одной транзакции у провайдера Platega (2026-12-06): самый дорогой заказ сейчас 5130 ₽ (Fleet на 12 месяцев).
+MAX_ORDER_RUB = 10_000
+
+
 def by_provider(con: sqlite3.Connection, provider_id: str) -> Order | None:
     return Order.of(con.execute("SELECT * FROM payments WHERE provider_id = ?", (provider_id,)).fetchone())
 
@@ -91,6 +95,8 @@ def create(con: sqlite3.Connection, user_id: str, plan: str, period: str, method
            allowed_methods: tuple[int, ...], now: int | None = None) -> Order:
     now = now or now_ms()
     amount = price(plan, period)
+    if amount > MAX_ORDER_RUB:
+        raise PayError(400, "too_expensive", "Сумма больше предела одной оплаты")
     if method is not None and method not in allowed_methods:
         raise PayError(400, "bad_method", "Этот способ оплаты сейчас недоступен")
     open_n = con.execute("SELECT COUNT(*) FROM payments WHERE user_id = ? AND status IN ('created','pending')"

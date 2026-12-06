@@ -27,11 +27,18 @@ class Created:
 
 @dataclass(frozen=True)
 class Payer:
-    """Кто платит — для антифрода Platega: стабильный id и «почта» вида `u<номер>@try-sonar.ru` (у Sonar почты нет, адрес наш — чужой ящик не подставляем)."""
+    """Кто платит — для антифрода Platega. Почты Sonar не собирает, поэтому `metadata.user_email` — постоянный номер
+    пользователя с известным почтовым доменом (`<номер>@mail.ru`, сценарий 3 памятки Platega): один человек — один адрес
+    во всех платежах, по нему Platega видит историю покупателя."""
     user_id: str
     number: int
     username: str
     ip: str
+
+
+def user_email(number: int) -> str:
+    """Идентификатор покупателя для Platega: тот же номер — тот же адрес в каждом платеже."""
+    return f"{number}@mail.ru"
 
 
 class Platega:
@@ -52,7 +59,7 @@ class Platega:
                      return_url: str, failed_url: str, payer: Payer) -> Created:
         body = {"paymentDetails": {"amount": amount, "currency": "RUB"}, "description": description,
                 "return": return_url, "failedUrl": failed_url, "payload": order_id,
-                "metadata": {"user_email": f"u{payer.number}@try-sonar.ru", "userId": payer.user_id,
+                "metadata": {"user_email": user_email(payer.number), "userId": payer.user_id,
                              "userName": payer.username, "clientIp": payer.ip}}
         path = "/v2/transaction/process"
         if method is not None:
