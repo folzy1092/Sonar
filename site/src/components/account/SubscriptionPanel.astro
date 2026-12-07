@@ -1,0 +1,313 @@
+---
+// Вкладка «Подписка» (docs/WEB_ACCOUNT.md Э3): тариф, срок и способ оплаты — тот же поток, что `/pay`, но логин берётся
+// из сессии. Разметка готовая, scripts/account-subscription.ts заполняет её данными `GET /api/web/me` и `/api/config`:
+// закрывает тарифы меньше текущего, показывает плашку с суммой и включает оплату, если сервер её открыл.
+import { href, useT, type Lang } from '../../i18n'
+import { METHOD_KEYS, type MethodKey } from '../../lib/pay-live'
+import { PERIODS, PLANS } from '../../lib/plans'
+import type { TabId } from '../../lib/account'
+import Icon from '../Icon.astro'
+
+interface Props {
+  lang: Lang
+  id: TabId
+  label: string
+}
+
+const { lang, id, label } = Astro.props
+const { t, tn } = useT(lang)
+
+const monthsLabel = (months: number) => tn(months, '{n} месяц|{n} месяца|{n} месяцев')
+const seatsLabel = (seats: number) => tn(seats, '{n} место|{n} места|{n} мест')
+
+const METHODS: Record<MethodKey | 'any', { icon: string; name: string }> = {
+  any: { icon: 'mc:card-pay-line', name: t('Выбрать на странице оплаты') },
+  sbp: { icon: 'mc:qrcode-line', name: t('СБП') },
+  card: { icon: 'mc:bank-card-line', name: t('Карта российского банка') },
+  intl_card: { icon: 'mc:world-2-line', name: t('Зарубежная карта') },
+  sberpay: { icon: 'mc:wallet-line', name: 'SberPay' },
+  erip: { icon: 'mc:bank-line', name: t('ЕРИП') },
+  crypto: { icon: 'mc:coin-line', name: t('Криптовалюта') },
+}
+const METHOD_ORDER = ['any', ...METHOD_KEYS] as const
+
+/** Подписи для скрипта: он меняет текст без перезагрузки и должен говорить на языке страницы. */
+const strings = {
+  lang,
+  context: {
+    own: t('Sonar Deep {plan} до {date}'),
+    seat: t('Место в подписке друга до {date}'),
+    none: t('Подписки нет'),
+  },
+  periods: Object.fromEntries(PERIODS.map((p) => [p.id, monthsLabel(p.months)])),
+  perMonth: t('{price} в месяц'),
+  payTo: t('Оплата для {u}'),
+  go: t('Оплатить {price}'),
+  going: t('Открываем оплату…'),
+  needAgree: t('Отметь согласие выше'),
+  errors: {
+    plan_lower: t('Тариф меньше текущего откроется, когда кончится подписка'),
+    user_not_found: t('Такого @username в Sonar нет — проверь в профиле приложения'),
+    too_many_orders: t('Слишком много неоплаченных заказов — попробуй через час'),
+    payments_off: t('Оплата сейчас выключена — попробуй позже'),
+    generic: t('Не получилось открыть оплату — попробуй ещё раз через минуту'),
+  },
+}
+---
+
+<section class="pane" id={id} role="tabpanel" aria-labelledby={`tab-${id}`} data-panel={id} tabindex="0" hidden>
+  <h2 class="sr-only">{label}</h2>
+
+  <p class="state muted" data-sub-loading>{t('Загружаем подписку…')}</p>
+
+  <div class="state" data-sub-failed hidden>
+    <p class="muted">{t('Не получилось загрузить подписку.')}</p>
+    <button class="btn" type="button" data-sub-retry>{t('Повторить')}</button>
+  </div>
+
+  <div class="body" data-sub-body hidden>
+    <p class="context" data-sub-context></p>
+
+    <fieldset class="group">
+      <legend class="group__legend">{t('Тариф')}</legend>
+      <div class="plans">
+        {
+          PLANS.map((p) => (
+            <label class="plan" data-plan={p.id}>
+              <input class="sr-only" type="radio" name="sub-plan" value={p.id} />
+              <span class="plan__name">{p.name}</span>
+              <span class="plan__seats">{seatsLabel(p.seats)}</span>
+            </label>
+          ))
+        }
+      </div>
+      <p class="muted group__note" data-sub-locked hidden>{t('Тарифы меньше откроются, когда кончится текущая подписка')}</p>
+    </fieldset>
+
+    <fieldset class="group">
+      <legend class="group__legend">{t('Срок')}</legend>
+      <div class="periods">
+        {
+          PERIODS.map((p) => (
+            <label class="period">
+              <input class="sr-only" type="radio" name="sub-period" value={p.id} />
+              <span class="period__top">
+                <span class="period__months">{monthsLabel(p.months)}</span>
+                <span class="period__save" data-period-save={p.id} hidden></span>
+              </span>
+              <span class="period__price" data-period-price={p.id}></span>
+              <span class="period__per muted" data-period-per={p.id}></span>
+              <span class="period__check" aria-hidden="true"><Icon name="mc:check-line" size={14} /></span>
+            </label>
+          ))
+        }
+      </div>
+    </fieldset>
+
+    <p class="payto" data-sub-payto></p>
+
+    <fieldset class="group" data-sub-methods hidden>
+      <legend class="group__legend">{t('Способ оплаты')}</legend>
+      <div class="methods">
+        {
+          METHOD_ORDER.map((k) => (
+            <label class="mopt" data-method={k} hidden>
+              <input class="sr-only" type="radio" name="sub-method" value={k} />
+              <span class="mopt__icon"><Icon name={METHODS[k].icon} /></span>
+              <span class="mopt__name">{METHODS[k].name}</span>
+              <span class="mopt__check" aria-hidden="true"><Icon name="mc:check-line" size={14} /></span>
+            </label>
+          ))
+        }
+      </div>
+    </fieldset>
+
+    <div class="method" data-sub-off hidden>
+      <span class="method__icon"><Icon name="mc:bank-card-line" /></span>
+      <span>
+        <span class="method__name">{t('Скоро')}</span>
+        <span class="method__text muted">{t('Оплата появится в ближайшем обновлении — о запуске напишем в @SonarUpdates.')}</span>
+      </span>
+    </div>
+
+    <div class="terms" data-sub-terms hidden>
+      <label class="agree">
+        <input type="checkbox" data-sub-agree />
+        <span>{t('Согласен, что Sonar Deep включится сразу после оплаты, и поэтому право отказаться от неё в течение 14 дней пропадает.')}</span>
+      </label>
+      <p id="sub-terms" class="muted terms__links">
+        {t('Оплачивая, ты принимаешь')}
+        <a class="link" href={href(lang, '/subscription')}>{t('условия подписки')}</a>
+        {t('и')}
+        <a class="link" href={href(lang, '/terms')}>{t('соглашение')}</a>.
+      </p>
+      <p class="error" role="alert" data-sub-error hidden></p>
+    </div>
+
+    <div class="bar" role="group" aria-label={t('Твой выбор')} data-sub-bar hidden>
+      <p class="bar__text" data-sub-summary></p>
+      <button class="btn btn--primary bar__btn" type="button" disabled aria-describedby="sub-terms" data-sub-pay>
+        <Icon name="mc:lock-line" />
+        <span data-sub-pay-text></span>
+      </button>
+    </div>
+  </div>
+
+  <script type="application/json" data-sub-strings set:html={JSON.stringify(strings)} />
+</section>
+
+<style>
+  .pane { display: grid; gap: 16px; align-content: start; min-height: 160px; padding-block: 8px; min-width: 0; }
+  .state { display: grid; gap: 12px; justify-items: start; margin: 0; }
+  .body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 24px; min-width: 0; }
+  .context { margin: 0; font-family: var(--font-display); font-weight: 600; font-size: clamp(17px, 2.4vw, 20px); overflow-wrap: anywhere; }
+  .group { margin: 0; padding: 0; border: 0; display: grid; gap: 12px; min-width: 0; }
+  .group[hidden] { display: none; }
+  .group__legend { padding: 0; font-weight: 600; font-size: 15px; }
+  .group__note { margin: 0; font-size: 14px; }
+
+  /* ——— тарифы ——— */
+  .plans { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+  .plan {
+    position: relative;
+    display: grid;
+    gap: 2px;
+    justify-items: start;
+    padding: 14px 16px;
+    border-radius: var(--r-lg);
+    background: var(--surface-0);
+    border: 1px solid var(--border);
+    cursor: pointer;
+    transition: border-color var(--t) var(--ease), background-color var(--t) var(--ease), transform var(--t-fast) var(--ease);
+  }
+  .plan:hover { border-color: var(--border-strong); }
+  .plan:active { transform: scale(0.98); }
+  .plan:has(input:checked) { border-color: var(--text); background: var(--surface-1); }
+  .plan:has(input:focus-visible) { outline: 2px solid var(--text); outline-offset: 2px; }
+  .plan[aria-disabled='true'] { opacity: 0.45; cursor: not-allowed; transform: none; border-style: dashed; }
+  .plan[aria-disabled='true']:hover { border-color: var(--border); }
+  .plan__name { font-family: var(--font-display); font-weight: 700; font-size: 17px; }
+  .plan__seats { font-size: 13px; color: var(--text-2); }
+
+  /* ——— сроки ——— */
+  .periods { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .period {
+    position: relative;
+    display: grid;
+    gap: 4px;
+    padding: 16px;
+    border-radius: var(--r-lg);
+    background: var(--surface-0);
+    border: 1px solid var(--border);
+    cursor: pointer;
+    transition: border-color var(--t) var(--ease), background-color var(--t) var(--ease), transform var(--t-fast) var(--ease);
+  }
+  .period:hover { border-color: var(--border-strong); }
+  .period:active { transform: scale(0.98); }
+  .period:has(input:checked) { border-color: var(--text); background: var(--surface-1); }
+  .period:has(input:focus-visible) { outline: 2px solid var(--text); outline-offset: 2px; }
+  .period__top { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding-right: 26px; }
+  .period__months { font-weight: 600; white-space: nowrap; }
+  .period__save {
+    padding: 1px 8px;
+    border-radius: var(--r-pill);
+    background: color-mix(in srgb, var(--ok) 16%, transparent);
+    color: var(--ok);
+    font-size: 12px;
+    font-weight: 700;
+    white-space: nowrap;
+  }
+  .period__price { font-family: var(--font-display); font-weight: 700; font-size: 22px; font-variant-numeric: tabular-nums; }
+  .period__per { font-size: 13px; }
+  .period__check,
+  .mopt__check {
+    display: grid;
+    place-items: center;
+    width: 20px;
+    height: 20px;
+    border-radius: 50%;
+    border: 1px solid var(--border-strong);
+    color: var(--accent-ink);
+    transition: background-color var(--t) var(--ease), border-color var(--t) var(--ease);
+  }
+  .period__check { position: absolute; top: 14px; right: 14px; }
+  .period__check :global(svg),
+  .mopt__check :global(svg) { opacity: 0; transform: scale(0.4); transition: opacity var(--t) var(--ease), transform var(--t) var(--ease); }
+  .period:has(input:checked) .period__check,
+  .mopt:has(input:checked) .mopt__check { background: var(--text); border-color: var(--text); }
+  .period:has(input:checked) .period__check :global(svg),
+  .mopt:has(input:checked) .mopt__check :global(svg) { opacity: 1; transform: none; }
+
+  .payto { margin: 0; color: var(--text-2); overflow-wrap: anywhere; }
+  .payto :global(b) { color: var(--text); }
+
+  /* ——— способ оплаты ——— */
+  .methods { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 10px; }
+  .mopt {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-height: 56px;
+    padding: 10px 40px 10px 12px;
+    border-radius: var(--r-lg);
+    background: var(--surface-0);
+    border: 1px solid var(--border);
+    cursor: pointer;
+    transition: border-color var(--t) var(--ease), background-color var(--t) var(--ease), transform var(--t-fast) var(--ease);
+  }
+  .mopt[hidden] { display: none; }
+  .mopt:hover { border-color: var(--border-strong); }
+  .mopt:active { transform: scale(0.98); }
+  .mopt:has(input:checked) { border-color: var(--text); background: var(--surface-1); }
+  .mopt:has(input:focus-visible) { outline: 2px solid var(--text); outline-offset: 2px; }
+  .mopt__icon { display: grid; place-items: center; flex: none; width: 36px; height: 36px; border-radius: var(--r-md); background: var(--surface-2); color: var(--text-2); }
+  .mopt__name { font-weight: 600; font-size: 15px; }
+  .mopt__check { position: absolute; right: 12px; }
+
+  .method { display: flex; gap: 14px; padding: 16px; border-radius: var(--r-lg); border: 1px dashed var(--border-strong); }
+  .method[hidden] { display: none; }
+  .method__icon { display: grid; place-items: center; flex: none; width: 40px; height: 40px; border-radius: var(--r-md); background: var(--surface-2); color: var(--text-2); }
+  .method__name { display: block; font-weight: 600; }
+  .method__text { display: block; font-size: 14px; }
+
+  /* ——— согласие ——— */
+  .terms { display: grid; gap: 10px; }
+  .terms[hidden] { display: none; }
+  .terms__links { margin: 0; font-size: 14px; }
+  .agree { display: flex; gap: 10px; align-items: flex-start; font-size: 14px; color: var(--text-2); cursor: pointer; }
+  .agree input { flex: none; width: 18px; height: 18px; margin-top: 2px; accent-color: var(--text); }
+  .error { margin: 0; font-size: 14px; color: var(--down); }
+
+  /* ——— плашка снизу: липнет к нижнему краю окна, пока вкладка на экране; в потоке, поэтому контент не перекрывает ——— */
+  .bar {
+    position: sticky;
+    bottom: 12px;
+    z-index: 2;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 12px 16px;
+    padding: 12px 12px 12px 20px;
+    border-radius: var(--r-xl);
+    background: color-mix(in srgb, var(--surface-1) 92%, transparent);
+    border: 1px solid var(--border-strong);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+  }
+  .bar[hidden] { display: none; }
+  .bar__text { flex: 1 1 200px; margin: 0; min-width: 0; font-weight: 600; overflow-wrap: anywhere; }
+  .bar__btn { flex: 0 1 auto; }
+
+  @media (max-width: 640px) {
+    .plans { grid-template-columns: 1fr 1fr; }
+  }
+  @media (max-width: 520px) {
+    .bar { padding: 12px; }
+    .bar__text { flex-basis: 100%; }
+    .bar__btn { flex: 1 1 100%; }
+    .period { padding: 14px; }
+    .period__price { font-size: 20px; }
+  }
+</style>

@@ -99,6 +99,9 @@ def create(con: sqlite3.Connection, user_id: str, plan: str, period: str, method
         raise PayError(400, "too_expensive", "Сумма больше предела одной оплаты")
     if method is not None and method not in allowed_methods:
         raise PayError(400, "bad_method", "Этот способ оплаты сейчас недоступен")
+    own = subs.active(con, user_id, now)
+    if own is not None and subs.PLANS[plan][1] < subs.PLANS[own.plan][1]:
+        raise PayError(409, "plan_lower", "Тариф меньше текущего откроется, когда кончится подписка")
     open_n = con.execute("SELECT COUNT(*) FROM payments WHERE user_id = ? AND status IN ('created','pending')"
                          " AND created_at > ?", (user_id, now - HOUR_MS)).fetchone()[0]
     if open_n >= OPEN_ORDERS_PER_HOUR:

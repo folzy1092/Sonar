@@ -645,6 +645,16 @@ const en: Dict = {
   "Кабинет Sonar": "Sonar account",
   "Твой аккаунт Sonar на сайте: профиль, подписка, безопасность, покупки, поддержка и скачивание.": "Your Sonar account on the site: profile, subscription, security, purchases, support and downloads.",
   "В Sonar с {since}": "On Sonar since {since}",
+  "Загружаем подписку…": "Loading your subscription…",
+  "Не получилось загрузить подписку.": "The subscription could not be loaded.",
+  "Sonar Deep {plan} до {date}": "Sonar Deep {plan} until {date}",
+  "Место в подписке друга до {date}": "A seat in a friend's subscription until {date}",
+  "Подписки нет": "No subscription",
+  "{n} место|{n} места|{n} мест": "{n} seat|{n} seats",
+  "Тарифы меньше откроются, когда кончится текущая подписка": "Smaller plans open up when your current subscription ends",
+  "Оплата для {u}": "Payment for {u}",
+  "Оплатить {price}": "Pay {price}",
+  "Тариф меньше текущего откроется, когда кончится подписка": "A plan smaller than your current one opens up when the subscription ends",
 }
 
 export default en

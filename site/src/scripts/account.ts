@@ -22,6 +22,7 @@ import {
   type ApiKey,
   type TabId,
 } from '../lib/account'
+import { initSubscription } from './account-subscription'
 import type { Lang } from '../i18n'
 
 interface AccountStrings {
@@ -96,6 +97,7 @@ export function initAccount(root: HTMLElement): void {
   /** Сессии нет (или кончилась): вход, и из памяти уходит всё, что относилось к прошлому человеку. */
   const toLogin = (message = '') => {
     profile.reset()
+    subscription.reset()
     setView('login')
     setError(pick('[data-login-error]'), message)
   }
@@ -107,9 +109,11 @@ export function initAccount(root: HTMLElement): void {
   // ---- профиль ----
 
   const profile = initProfile(root, s, () => toLogin())
+  const subscription = initSubscription(root, () => toLogin())
 
   async function enterApp(): Promise<void> {
     setView('app')
+    void subscription.load()
     await profile.load()
   }
 

@@ -6,6 +6,7 @@ import { useT, type Lang } from '../../i18n'
 import { TAB_IDS, type TabId } from '../../lib/account'
 import LoginPanel from './LoginPanel.astro'
 import ProfilePanel from './ProfilePanel.astro'
+import SubscriptionPanel from './SubscriptionPanel.astro'
 import TabStub from './TabStub.astro'
 
 interface Props {
@@ -25,7 +26,7 @@ const LABELS: Record<TabId, string> = {
 }
 
 /** Готовые вкладки. Остальные из `TAB_IDS` рисуются заглушкой. */
-const PANELS: Partial<Record<TabId, typeof TabStub>> = { profile: ProfilePanel }
+const PANELS: Partial<Record<TabId, typeof TabStub>> = { profile: ProfilePanel, subscription: SubscriptionPanel }
 
 const strings = {
   lang,
