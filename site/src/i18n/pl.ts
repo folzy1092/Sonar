@@ -741,7 +741,7 @@ const pl: Dict = {
   "Показать пароль": "Pokaż hasło",
   "Скрыть пароль": "Ukryj hasło",
   "Сохранить пароль": "Zapisz hasło",
-  "Пароль сменён": "Hasło zmienione",
+  "Пароль сменён. На остальных устройствах ты вышел": "Hasło zmienione. Na pozostałych urządzeniach sesje zostały zakończone",
   "Новый пароль": "Nowe hasło",
   "Не короче 8 символов": "Co najmniej 8 znaków",
   "Подтверди привязку в Telegram": "Potwierdź połączenie w Telegramie",

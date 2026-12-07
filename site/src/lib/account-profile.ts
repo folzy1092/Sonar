@@ -108,13 +108,15 @@ export interface Referral {
 
 const SITE_ORIGIN = 'https://try-sonar.ru'
 
-/** Ссылка из ответа годится, если это https-адрес с тем же `ref`; иначе строим свою — в QR и «Поделиться» чужой
- *  адрес не попадёт. */
+/** Ссылка из ответа годится, если это https-адрес нашего сайта (тот, где открыт кабинет, или `try-sonar.ru`) с тем же
+ *  `ref`; иначе строим свою — в QR и «Поделиться» чужой адрес не попадёт. */
 function inviteLink(raw: unknown, code: string): string {
   if (typeof raw === 'string') {
     try {
       const url = new URL(raw)
-      if (url.protocol === 'https:' && url.searchParams.get('ref') === code) return url.href
+      const here = typeof location !== 'undefined' ? location.origin : ''
+      const ours = url.origin === SITE_ORIGIN || (here !== '' && url.origin === here)
+      if (url.protocol === 'https:' && ours && url.searchParams.get('ref') === code) return url.href
     } catch {
       // не адрес — строим свой
     }
@@ -144,7 +146,7 @@ export function rublesLabel(amount: number, lang: Lang): string {
 
 /** Контуры тёмных модулей QR одним SVG-путём: по одной полосе на подряд идущие модули строки. `size` — сторона в
  *  модулях (viewBox `0 0 size size`), `border` — свободное поле вокруг. Матрицу даёт `encode()` из `uqr`. */
-export function qrPath(matrix: readonly (readonly boolean[])[], border = 2): { size: number; d: string } {
+export function qrPath(matrix: readonly (readonly boolean[])[], border = 4): { size: number; d: string } {
   const side = matrix.length
   const parts: string[] = []
   matrix.forEach((row, y) => {

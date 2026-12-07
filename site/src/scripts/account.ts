@@ -23,6 +23,7 @@ import {
 import { readProfileExtras, seatsLabel, subscriptionCard, telegramLabel, type ProfileExtras, type SubscriptionTemplates } from '../lib/account-profile'
 import { afterMe, decideLinkEntry, readBotLogin, readLoginToken, readMeUsername, type MeKind } from '../lib/account-bot-login'
 import { parseSupportHash } from '../lib/account-support'
+import { readWho } from '../lib/header-session'
 import { readPayments } from '../lib/pay-live'
 import { initDownload } from './account-download'
 import { initPurchases } from './account-purchases'
@@ -30,6 +31,7 @@ import { initReferral } from './account-referral'
 import { initSecurity } from './account-security'
 import { initSubscription } from './account-subscription'
 import { initSupport } from './account-support'
+import { applyWho, clearWhoCookie } from './header-who'
 import type { Lang } from '../i18n'
 
 interface AccountStrings {
@@ -106,6 +108,9 @@ export function initAccount(root: HTMLElement): void {
   /** Сессии нет (или кончилась): вход, и из памяти уходит всё, что относилось к прошлому человеку. */
   const toLogin = (message = '', tone: 'error' | 'note' = 'error') => {
     signedNote.hide()
+    // шапка не должна и дальше показывать кружок человека, которого уже нет
+    clearWhoCookie()
+    applyWho(null)
     profile.reset()
     referral.reset()
     subscription.reset()
@@ -133,6 +138,8 @@ export function initAccount(root: HTMLElement): void {
   const download = initDownload(root, () => toLogin())
 
   async function enterApp(): Promise<void> {
+    // после входа сервер поставил `sonar_who`: кружок в шапке — «Войти» заменяется на аватар
+    applyWho(readWho(document.cookie))
     setView('app')
     void subscription.load()
     void security.load()

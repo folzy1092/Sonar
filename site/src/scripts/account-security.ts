@@ -105,8 +105,9 @@ export function initSecurity(root: HTMLElement, hooks: SecurityHooks): SecurityV
 
   // ---- пароль ----
 
-  /** Сколько в строке «Пароль» висит «Пароль сменён». */
+  /** Сколько в строке «Пароль» висит «Пароль задан» и (дольше — там длинная фраза про выход с других устройств) «Пароль сменён». */
   const FLASH_MS = 4000
+  const FLASH_CHANGED_MS = 8000
 
   const pwForm = q<HTMLFormElement>('[data-pw-form]')
   const pwStatus = q('[data-pw-status]')
@@ -117,12 +118,15 @@ export function initSecurity(root: HTMLElement, hooks: SecurityHooks): SecurityV
   const pwErrOld = q('[data-err-old]')
   const pwErrNext = q('[data-err-next]')
   const pwError = q('[data-pw-error]')
+  const pwHintNext = q('[data-pw-next-hint]')
   const field = (form: HTMLFormElement | null, name: string) => form?.elements.namedItem(name) as HTMLInputElement | null
   let flashTimer = 0
 
   /** Ошибка под полем: текст, красная рамка и `aria-invalid`; пустой текст — убрать. */
   function setFieldError(input: HTMLInputElement | null, box: HTMLElement | null, message: string): void {
     setText(box, message)
+    // подсказка «Не короче 8 символов» и ошибка под одним полем вместе не нужны
+    if (input === field(pwForm, 'next') && pwHintNext) pwHintNext.hidden = message !== ''
     if (!input) return
     if (message) input.setAttribute('aria-invalid', 'true')
     else input.removeAttribute('aria-invalid')
@@ -156,7 +160,7 @@ export function initSecurity(root: HTMLElement, hooks: SecurityHooks): SecurityV
     setEye(false)
   }
 
-  function flashPassword(message: string): void {
+  function flashPassword(message: string, ms = FLASH_MS): void {
     if (!pwStatus) return
     window.clearTimeout(flashTimer)
     pwStatus.textContent = message
@@ -165,7 +169,7 @@ export function initSecurity(root: HTMLElement, hooks: SecurityHooks): SecurityV
       flashTimer = 0
       delete pwStatus.dataset.flash
       renderPassword()
-    }, FLASH_MS)
+    }, ms)
   }
 
   function clearFlash(): void {
@@ -242,7 +246,9 @@ export function initSecurity(root: HTMLElement, hooks: SecurityHooks): SecurityV
         closePassword(true)
         renderTelegram()
         renderDelete()
-        flashPassword(hadPassword ? s.pw.changed : s.pw.created)
+        flashPassword(hadPassword ? s.pw.changed : s.pw.created, hadPassword ? FLASH_CHANGED_MS : FLASH_MS)
+        // смена пароля закрывает остальные сессии на сервере: список устройств перечитываем
+        if (hadPassword) await reloadDevices().catch((err) => console.warn('account: устройства не перечитались после смены пароля', err))
         return
       }
       const err = failure(res, 'password')

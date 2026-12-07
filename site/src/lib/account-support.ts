@@ -107,6 +107,34 @@ export function parseSeen(raw: string | null): SeenMap {
   return out
 }
 
+/** Что лежит в хранилище: карта просмотров и отметка «с каких пор следим» (`since`, мс). */
+export interface SeenStore {
+  readonly since: number
+  readonly seen: SeenMap
+  /** Ключа в хранилище не было (или он негодный): `since` поставлен сейчас, запись нужно сохранить. */
+  readonly fresh: boolean
+}
+
+const validTime = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v > 0 && v < MAX_TIME
+
+/** Читает хранилище `{since, seen}`. Ключа ещё нет — `since = now`: ответы, пришедшие до первого визита сюда, «новыми»
+ *  не считаются (иначе при первом заходе загорелись бы все старые). Прежний вид (просто карта) читается как карта. */
+export function parseSeenStore(raw: string | null, now: number): SeenStore {
+  if (raw) {
+    try {
+      const data: unknown = JSON.parse(raw)
+      if (isObj(data) && validTime(data.since)) return { since: data.since, seen: parseSeen(JSON.stringify(data.seen ?? null)), fresh: false }
+    } catch {
+      // негодная строка — как будто ключа нет
+    }
+  }
+  return { since: now, seen: raw ? parseSeen(raw) : {}, fresh: true }
+}
+
+export function packSeenStore(store: Pick<SeenStore, 'since' | 'seen'>): string {
+  return JSON.stringify({ since: store.since, seen: store.seen })
+}
+
 /** Отмечает обращение просмотренным в момент `at`; больше `limit` записей — отбрасываются самые давние. Время не откатывается назад. */
 export function markSeen(seen: SeenMap, id: string, at: number, limit = SEEN_LIMIT): SeenMap {
   if (!ID_RE.test(id) || !Number.isFinite(at) || at <= 0) return seen
@@ -117,9 +145,10 @@ export function markSeen(seen: SeenMap, id: string, at: number, limit = SEEN_LIM
   return Object.fromEntries(keep.map((k) => [k, next[k]]))
 }
 
-/** Точка «новый ответ»: ответили и это позже, чем человек открывал обращение (не открывал никогда — тоже новый). */
-export function hasNewReply(t: Pick<Ticket, 'id' | 'status' | 'updatedAt'>, seen: SeenMap): boolean {
-  return t.status === 'answered' && t.updatedAt > (seen[t.id] ?? 0)
+/** Точка «новый ответ»: ответили и это позже, чем человек открывал обращение; не открывал — позже `since` (первого
+ *  захода сюда). Время и там и там серверное (`updatedAt`), часы устройства в сравнении не участвуют, кроме `since`. */
+export function hasNewReply(t: Pick<Ticket, 'id' | 'status' | 'updatedAt'>, seen: SeenMap, since = 0): boolean {
+  return t.status === 'answered' && t.updatedAt > (seen[t.id] ?? since)
 }
 
 // ---- вложения в сообщении ----

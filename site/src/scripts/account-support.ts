@@ -14,7 +14,8 @@ import {
   hasNewReply,
   markSeen,
   mergeTickets,
-  parseSeen,
+  packSeenStore,
+  parseSeenStore,
   parseSupportHash,
   readCreatedId,
   readTicketDetail,
@@ -76,20 +77,25 @@ function setText(node: HTMLElement | null, text: string): void {
 }
 
 /** Хранилище может быть закрыто (приватный режим, запрет): тогда «новый ответ» просто не запоминается. */
-function readSeenStore(): SeenMap {
+function writeSeenStore(store: { since: number; seen: SeenMap }): void {
   try {
-    return parseSeen(localStorage.getItem(SEEN_KEY))
-  } catch {
-    return {}
-  }
-}
-
-function writeSeenStore(seen: SeenMap): void {
-  try {
-    localStorage.setItem(SEEN_KEY, JSON.stringify(seen))
+    localStorage.setItem(SEEN_KEY, packSeenStore(store))
   } catch {
     // нет места или запрещено — не страшно
   }
+}
+
+/** Первое чтение ставит `since = сейчас` и сразу сохраняет его: старые ответы «новыми» не считаются. */
+function readSeenStore(): { since: number; seen: SeenMap } {
+  let raw: string | null = null
+  try {
+    raw = localStorage.getItem(SEEN_KEY)
+  } catch {
+    // хранилище закрыто: точка живёт только до перезагрузки
+  }
+  const store = parseSeenStore(raw, Date.now())
+  if (store.fresh) writeSeenStore(store)
+  return store
 }
 
 const toTicket = (d: TicketDetail): Ticket => ({
@@ -157,6 +163,8 @@ export function initSupport(root: HTMLElement, onSessionLost: () => void): Suppo
   let openId: string | null = null
   let composeKind: TicketKind | null = null
   let seen: SeenMap = {}
+  /** С какого момента ответы считаются новыми, если обращение ещё не открывали. */
+  let since = 0
   /** Что показано в открытой переписке: чтобы прокручивать вниз только когда пришло новое. */
   let shown = { id: '', count: 0 }
   let shownClosed = false
@@ -265,12 +273,12 @@ export function initSupport(root: HTMLElement, onSessionLost: () => void): Suppo
     const items = filterTickets(tickets, filter)
     const selected = view === 'detail' ? openId : null
     list?.replaceChildren(
-      ...items.map((t) => ticketRow(t, s, { selected: t.id === selected, isNew: hasNewReply(t, seen), icon }, (id) => void openTicket(id))),
+      ...items.map((t) => ticketRow(t, s, { selected: t.id === selected, isNew: hasNewReply(t, seen, since), icon }, (id) => void openTicket(id))),
     )
     if (list) list.hidden = items.length === 0
     const none = tickets.length === 0
     if (empty) {
-      setText(empty, items.length === 0 && nextBefore === null ? (none ? s.idle.none : s.emptyFilter) : '')
+      setText(empty, items.length === 0 ? (none ? (nextBefore === null ? s.idle.none : '') : s.emptyFilter) : '')
       // «Обращений пока нет» на широком экране говорит правая часть, левая молчит
       empty.toggleAttribute('data-none', none)
     }
@@ -296,7 +304,7 @@ export function initSupport(root: HTMLElement, onSessionLost: () => void): Suppo
     const me = ++run
     showState('loading')
     try {
-      seen = readSeenStore()
+      ;({ seen, since } = readSeenStore())
       const page = await fetchPage(null)
       if (me !== run) return
       if (page === 'lost') return onSessionLost()
@@ -530,8 +538,8 @@ export function initSupport(root: HTMLElement, onSessionLost: () => void): Suppo
 
   /** Ответ человек уже видел: запоминаем время просмотра и гасим точку в списке. */
   function rememberSeen(t: TicketDetail): void {
-    seen = markSeen(seen, t.id, Math.max(Date.now(), t.updatedAt))
-    writeSeenStore(seen)
+    seen = markSeen(seen, t.id, t.updatedAt)
+    writeSeenStore({ since, seen })
   }
 
   /** Список узнаёт новое состояние обращения из переписки (статус, время, превью); не было в списке — добавляется. */
@@ -686,6 +694,7 @@ export function initSupport(root: HTMLElement, onSessionLost: () => void): Suppo
     pending = null
     filter = 'all'
     seen = {}
+    since = 0
     if (faqTimer !== null) clearTimeout(faqTimer)
     list?.replaceChildren()
     msgs?.replaceChildren()

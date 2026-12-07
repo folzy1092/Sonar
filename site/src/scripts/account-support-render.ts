@@ -157,10 +157,12 @@ function fileItem(f: SupportFile, s: SupportStrings): HTMLLIElement {
     img.alt = f.name
     img.loading = 'lazy'
     img.decoding = 'async'
+    // сервер отдаёт файл как вложение: вкладка не откроется, ссылка просто скачивает
     const open = el('a', 'msg__open')
     open.href = fileUrl(f.id)
-    open.target = '_blank'
+    open.download = f.name
     open.rel = 'noopener'
+    open.setAttribute('aria-label', `${s.download}: ${f.name}`)
     open.append(img)
     // картинка не открылась (протухла, формат не тот): остаётся строка со ссылкой
     img.addEventListener('error', () => open.remove())

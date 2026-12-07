@@ -70,7 +70,7 @@ const strings = {
     save: t('Сохранить пароль'),
     saving: t('Сохраняем…'),
     needOld: t('Введи текущий пароль'),
-    changed: t('Пароль сменён'),
+    changed: t('Пароль сменён. На остальных устройствах ты вышел'),
     created: t('Пароль задан'),
     eyeShow: t('Показать пароль'),
     eyeHide: t('Скрыть пароль'),
@@ -163,7 +163,7 @@ const strings = {
                   <span class="eye__off"><Icon name="mc:eye-close-line" size={20} /></span>
                 </button>
               </div>
-              <p class="field__hint muted" id="sec-pw-next-hint">{t('Не короче 8 символов')}</p>
+              <p class="field__hint muted" id="sec-pw-next-hint" data-pw-next-hint>{t('Не короче 8 символов')}</p>
               <p class="field__error" id="sec-pw-next-err" role="alert" data-err-next hidden></p>
             </div>
             <p class="error" role="alert" data-pw-error hidden></p>

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { encode } from 'uqr'
 import { qrPath, readProfileExtras, readReferral, rublesLabel, seatsLabel, shareLink, subscriptionCard, telegramLabel } from './account-profile'
 import { NO_DEEP, type DeepStatus } from './account-subscription'
@@ -109,6 +109,23 @@ describe('«Приглашения»: ответ /web/referral', () => {
     expect(readReferral({ ...ok, balance: -5 })?.balance).toBe(0)
   })
 
+  it('чужой домен (https, тот же ref) не принимается', () => {
+    const own = 'https://try-sonar.ru/?ref=ABC234'
+    expect(readReferral({ ...ok, link: 'https://evil.example/?ref=ABC234' })?.link).toBe(own)
+    expect(readReferral({ ...ok, link: 'https://try-sonar.ru.evil.example/?ref=ABC234' })?.link).toBe(own)
+  })
+
+  describe('адрес, где открыт кабинет', () => {
+    afterEach(() => vi.unstubAllGlobals())
+
+    it('ссылка с origin страницы принимается', () => {
+      vi.stubGlobal('location', { origin: 'https://staging.try-sonar.ru' })
+      const link = 'https://staging.try-sonar.ru/?ref=ABC234'
+      expect(readReferral({ ...ok, link })?.link).toBe(link)
+      expect(readReferral({ ...ok, link: 'https://evil.example/?ref=ABC234' })?.link).toBe('https://try-sonar.ru/?ref=ABC234')
+    })
+  })
+
   it('баланс — рубли по правилам языка', () => {
     const norm = (s: string) => s.replace(/[\u00a0\u202f]/g, ' ')
     expect(norm(rublesLabel(1250, 'ru'))).toBe('1 250 ₽')
@@ -135,7 +152,7 @@ describe('QR-код ссылки', () => {
     expect(data.length).toBeGreaterThan(20)
     expect(data.every((row) => row.length === data.length)).toBe(true)
     const { size, d } = qrPath(data)
-    expect(size).toBe(data.length + 4)
+    expect(size).toBe(data.length + 8)
     expect(d.startsWith('M')).toBe(true)
   })
 })

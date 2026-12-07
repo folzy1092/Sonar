@@ -15,7 +15,9 @@ import {
   markSeen,
   mediaKind,
   mergeTickets,
+  packSeenStore,
   parseSeen,
+  parseSeenStore,
   parseLogCode,
   parseSupportHash,
   readCreatedId,
@@ -179,6 +181,40 @@ describe('«новый ответ»', () => {
     for (let i = 1; i <= 5; i++) seen = markSeen(seen, String(i), i * 1000, 3)
     expect(seen).toEqual({ '3': 3000, '4': 4000, '5': 5000 })
     expect(SEEN_LIMIT).toBeGreaterThan(50)
+  })
+
+  it('since: ответ, пришедший до первого захода, новым не считается; после — считается', () => {
+    const since = NOW
+    expect(hasNewReply(t({ updatedAt: since - 1 }), {}, since)).toBe(false)
+    expect(hasNewReply(t({ updatedAt: since }), {}, since)).toBe(false)
+    expect(hasNewReply(t({ updatedAt: since + 1 }), {}, since)).toBe(true)
+    // открытое обращение сравнивается со своей отметкой, а не с since
+    expect(hasNewReply(t({ updatedAt: since + 10 }), { '7': since + 10 }, since)).toBe(false)
+    expect(hasNewReply(t({ updatedAt: since + 20 }), { '7': since + 10 }, since)).toBe(true)
+  })
+
+  it('хранилище: нет ключа или мусор — since = сейчас и пометка «сохранить»', () => {
+    for (const raw of [null, '', 'не json', '[1]', '{"since": "x"}']) {
+      expect(parseSeenStore(raw, NOW)).toMatchObject({ since: NOW, fresh: true })
+    }
+    expect(parseSeenStore(null, NOW).seen).toEqual({})
+  })
+
+  it('хранилище: since и карта читаются как записаны', () => {
+    const raw = packSeenStore({ since: 5000, seen: { '7': 9000 } })
+    expect(parseSeenStore(raw, NOW)).toEqual({ since: 5000, seen: { '7': 9000 }, fresh: false })
+    expect(parseSeenStore(raw, NOW + 1).since).toBe(5000)
+  })
+
+  it('хранилище: прежняя плоская карта не теряется, since = сейчас', () => {
+    expect(parseSeenStore('{"7": 1000}', NOW)).toEqual({ since: NOW, seen: { '7': 1000 }, fresh: true })
+  })
+
+  it('отметка просмотра по серверному времени (updatedAt), без часов устройства', () => {
+    const serverTime = NOW + 60_000
+    const seen = markSeen({}, '7', serverTime)
+    expect(seen).toEqual({ '7': serverTime })
+    expect(hasNewReply(t({ updatedAt: serverTime }), seen, NOW)).toBe(false)
   })
 
   it('открыл — точка гаснет, пришёл новый ответ — загорается снова', () => {

@@ -362,39 +362,16 @@ const NAV = [
 </style>
 
 <script>
-  import {
-    REF_STORAGE_KEY,
-    accountLabel,
-    avatarSrc,
-    nickLetter,
-    readRef,
-    readWho,
-    refToStore,
-    withRefStart,
-  } from '../lib/header-session'
+  import { REF_STORAGE_KEY, readRef, readWho, refToStore, withRefStart } from '../lib/header-session'
+  import { applyWho } from '../scripts/header-who'
 
   const SCROLL_EDGE = 8
 
   // ---- вошёл ли (cookie `sonar_who`) ----
 
   const who = readWho(document.cookie)
-  const me = document.querySelector<HTMLAnchorElement>('[data-hdr-me]')
-  if (who && me) {
-    const label = accountLabel(who, me.dataset.label ?? '') || who
-    me.setAttribute('aria-label', label)
-    me.title = label
-    const letter = me.querySelector<HTMLElement>('[data-hdr-letter]')
-    if (letter) letter.textContent = nickLetter(who)
-    const img = me.querySelector<HTMLImageElement>('[data-hdr-img]')
-    if (img) {
-      img.onload = () => (img.hidden = false)
-      img.onerror = () => (img.hidden = true)
-      img.src = avatarSrc(who)
-    }
-  } else {
-    // cookie нет или в ней не ник: встроенный скрипт поставил `data-who` зря — возвращаем «Войти»
-    delete document.documentElement.dataset.who
-  }
+  // cookie нет или в ней не ник: встроенный скрипт поставил `data-who` зря — `applyWho(null)` возвращает «Войти»
+  applyWho(who)
 
   // ---- реферальный код: `?ref=` → localStorage на 30 дней → ссылки на бота ----
 
