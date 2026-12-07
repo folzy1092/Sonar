@@ -9,6 +9,8 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
+from .admin.access import normalize_team
+
 log = logging.getLogger("sonar.config")
 
 SERVER_DIR = Path(__file__).resolve().parent.parent
@@ -49,6 +51,10 @@ class Settings:
     # что собирают Settings руками (путь «admin», любой хост); `load()` без обоих значений админку выключает (путь "").
     admin_path: str = "admin"
     admin_host: str = ""
+    # Cloudflare Access: домен команды и Application Audience tag. Заданы — на хосте админки сервер сам проверяет
+    # подпись `Cf-Access-Jwt-Assertion` (admin/access.py). Пусты (тесты, локально) — проверки нет.
+    admin_access_team: str = ""
+    admin_access_aud: str = ""
     # Правятся в админке без деплоя (admin/prefs.py, kv `setting:*`), здесь — умолчания до первого чтения базы.
     registration_open: bool = True
     maintenance: bool = False
@@ -83,7 +89,7 @@ def load(env_file: Path | None = None) -> Settings:
         port=_int("PORT") or 8080,
     )
     _payments(s)
-    s.admin_host, s.admin_path = _admin_hidden()
+    s.admin_host, s.admin_path, s.admin_access_team, s.admin_access_aud = _admin_hidden(s.public_url)
     s.deep_chat_id = _int("SONAR_DEEP_CHAT_ID")
     if os.getenv("SONAR_DATA_DIR"):
         s.data_dir = Path(os.environ["SONAR_DATA_DIR"])
@@ -109,18 +115,39 @@ _ADMIN_PATH_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 _ADMIN_HOST_RE = re.compile(r"^[a-z0-9.-]+$")
 
 
-def _admin_hidden() -> tuple[str, str]:
-    """(хост, путь) админки из SONAR_ADMIN_HOST и SONAR_ADMIN_PATH. Нужны оба: нет хоста или путь короткий / с лишними
-    знаками — админка выключена (путь ""). Само значение пути в журнал не пишем."""
-    host = os.getenv("SONAR_ADMIN_HOST", "").strip().lower().split(":")[0]
+def _bare_host(raw: str) -> str:
+    """Хост из значения вида `k7.try-sonar.ru`, `https://k7.try-sonar.ru:8443/путь`: без схемы, пути и порта."""
+    host = raw.strip().lower().removeprefix("https://").removeprefix("http://")
+    return host.split("/")[0].split("?")[0].split(":")[0]
+
+
+def _is_public_host(host: str, public_url: str) -> bool:
+    """Хост админки совпал с основным (или его www.): тогда админка закрыла бы весь сайт и API."""
+    public = _bare_host(public_url)
+    return bool(public) and host.removeprefix("www.") == public.removeprefix("www.")
+
+
+def _admin_hidden(public_url: str = "") -> tuple[str, str, str, str]:
+    """(хост, путь, команда Access, aud) админки из SONAR_ADMIN_*. Нужны хост, путь и обе настройки Cloudflare Access —
+    иначе админка выключена (путь ""): без проверки подписи Access обходится запросом прямо на IP хостинга. Само значение
+    пути в журнал не пишем."""
+    host = _bare_host(os.getenv("SONAR_ADMIN_HOST", ""))
     path = os.getenv("SONAR_ADMIN_PATH", "").strip()
-    if not _ADMIN_HOST_RE.match(host):
-        log.warning("админка выключена: SONAR_ADMIN_HOST не задан")
-        return "", ""
+    if not _ADMIN_HOST_RE.match(host) or "." not in host:
+        log.warning("админка выключена: SONAR_ADMIN_HOST не задан или не похож на хост")
+        return "", "", "", ""
+    if _is_public_host(host, public_url):
+        log.warning("админка выключена: SONAR_ADMIN_HOST совпадает с основным доменом — сайт и API стали бы 404")
+        return "", "", "", ""
     if len(path) < ADMIN_PATH_MIN or not _ADMIN_PATH_RE.match(path):
         log.warning("админка выключена: SONAR_ADMIN_PATH не задан или короче %d символов", ADMIN_PATH_MIN)
-        return host, ""
-    return host, path
+        return host, "", "", ""
+    team = normalize_team(os.getenv("SONAR_ADMIN_ACCESS_TEAM", ""))
+    aud = os.getenv("SONAR_ADMIN_ACCESS_AUD", "").strip()
+    if not team or not aud:
+        log.warning("админка выключена: не заданы SONAR_ADMIN_ACCESS_TEAM / SONAR_ADMIN_ACCESS_AUD")
+        return host, "", "", ""
+    return host, path, team, aud
 
 
 def _support_files_cap(default: int) -> int:

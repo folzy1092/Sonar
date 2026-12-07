@@ -103,17 +103,19 @@ def test_access_log_hides_secret_path(app, caplog):
 
 @pytest.fixture
 def load(monkeypatch, tmp_path):
-    for name in ("SONAR_ADMIN_PATH", "SONAR_ADMIN_HOST"):
+    for name in ("SONAR_ADMIN_PATH", "SONAR_ADMIN_HOST", "SONAR_ADMIN_ACCESS_TEAM", "SONAR_ADMIN_ACCESS_AUD",
+                 "SONAR_PUBLIC_URL"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("SONAR_DATA_DIR", str(tmp_path / "data"))
     env = tmp_path / "empty.env"
     env.write_text("")
 
-    def run(path=None, host=None):
-        if path is not None:
-            monkeypatch.setenv("SONAR_ADMIN_PATH", path)
-        if host is not None:
-            monkeypatch.setenv("SONAR_ADMIN_HOST", host)
+    def run(path=None, host=None, team="sonar", aud="aud-tag", public=None):
+        for name, value in (("PATH", path), ("HOST", host), ("ACCESS_TEAM", team), ("ACCESS_AUD", aud)):
+            if value is not None:
+                monkeypatch.setenv(f"SONAR_ADMIN_{name}", value)
+        if public is not None:
+            monkeypatch.setenv("SONAR_PUBLIC_URL", public)
         return config.load(env)
     return run
 
@@ -140,3 +142,42 @@ def test_load_without_host_disables_admin(load, caplog):
 
 def test_load_without_anything_disables_admin(load):
     assert load().admin_path == ""
+
+
+def test_load_strips_scheme_and_path_from_host(load):
+    s = load(path=SECRET, host="https://K7.Try-Sonar.ru:8443/whatever?x=1")
+    assert s.admin_host == "k7.try-sonar.ru" and s.admin_path == SECRET
+
+
+def test_load_rejects_host_without_dot(load):
+    assert load(path=SECRET, host="https").admin_path == ""
+
+
+def test_load_normalizes_team(load):
+    assert load(path=SECRET, host=HOST, team="sonar").admin_access_team == "sonar.cloudflareaccess.com"
+    s = load(team="https://Sonar.cloudflareaccess.com/")
+    assert s.admin_access_team == "sonar.cloudflareaccess.com" and s.admin_access_aud == "aud-tag"
+
+
+@pytest.mark.parametrize("team,aud", [("", "aud"), ("sonar", ""), ("", "")])
+def test_load_without_access_settings_disables_admin(load, caplog, team, aud):
+    with caplog.at_level(logging.WARNING, logger="sonar.config"):
+        s = load(path=SECRET, host=HOST, team=team, aud=aud)
+    assert s.admin_path == ""
+    assert "SONAR_ADMIN_ACCESS_TEAM / SONAR_ADMIN_ACCESS_AUD" in caplog.text
+
+
+@pytest.mark.parametrize("host", ["try-sonar.ru", "www.try-sonar.ru", "TRY-SONAR.RU:443", "https://try-sonar.ru/x"])
+def test_load_rejects_admin_host_equal_to_public(load, caplog, host):
+    with caplog.at_level(logging.WARNING, logger="sonar.config"):
+        s = load(path=SECRET, host=host, public="https://try-sonar.ru")
+    assert s.admin_path == "" and "основным доменом" in caplog.text
+
+
+def test_www_redirect_does_not_reveal_secret_path(app):
+    www = _on(app, f"www.{HOST}")
+    guessed, random = www.get(f"/{SECRET}/"), www.get("/random/")
+    assert guessed.status_code == random.status_code == 301
+    assert guessed.headers["location"] == f"https://{HOST}/{SECRET}/"
+    assert random.headers["location"] == f"https://{HOST}/random/"
+    assert ".missing" not in guessed.headers["location"] + random.headers["location"]

@@ -1644,17 +1644,19 @@ Sonar). Телефон шлёт `pair` с кодом → ПК отвечает `
 - `GET /eq/headphones/{id}` (`id` — 12 hex) → `{id, name, source, form, preamp_db, filters: [{type: PK|LSC|HSC, fc, q, gain_db}]}`
   (`Cache-Control: public, max-age=86400`); нет такой — `404`; файл не скачался или не разобрался — `502 eq_upstream`.
 
-## 11. Админка (`/admin`, сделано 2026-11-22)
+## 11. Админка (сделано 2026-11-22, адрес скрыт 2026-12-07)
 
-Серверные HTML-страницы (FastAPI + Jinja, без JS), не JSON API: `GET /admin/` — дашборд (`?p=today|7|30|90` или
-`?p=custom&from=YYYY-MM-DD&to=YYYY-MM-DD`, не больше 367 дней), `GET /admin/users` (`?q=&f=all|active7|subscribed|no_sub|tg|no_tg|banned&sort=new|old|seen|number&page=`),
-`GET /admin/users/{id}`, `POST /admin/users/{id}/{ban|unban|login|sub}`, `GET|POST /admin/settings`, `GET /admin/audit`,
-`GET|POST /admin/login`, `POST /admin/logout`, `GET|POST /admin/password`, «Тексты» — `GET /admin/lyrics`
-(`?tab=popular|misses|ignored|rules&days=7|30&page=`), `GET|POST /admin/lyrics/{ref}` (предпросмотр / сохранение:
-текст, файл `.lrc`/`.txt` до 256 КБ или ID lrclib; кому — всем или себе), `POST /admin/lyrics/{ref}/{remove|pair|instrumental}`,
-`POST /admin/lyrics/miss/{ignore|unignore|forget}`, `POST /admin/lyrics/rules`. На поддомене `admin.*` корень ведёт в
-`/admin/`. Все POST — с CSRF-токеном формы; сессия — cookie `sonar_admin` (httpOnly, SameSite=Strict, Secure за
-HTTPS, 12 ч). Подробно — `docs/ADMIN.md` §0.
+Серверные HTML-страницы (FastAPI + Jinja, без JS), не JSON API. Живут только на хосте `SONAR_ADMIN_HOST` и под путём
+`/<SONAR_ADMIN_PATH>/…` (≥ 16 символов, из `.env`; нет хоста или пути — админка выключена, всё остальное — обычная 404 сайта).
+Ниже пути даны от этой базы: `GET /<SONAR_ADMIN_PATH>/` — дашборд (`?p=today|7|30|90` или
+`?p=custom&from=YYYY-MM-DD&to=YYYY-MM-DD`, не больше 367 дней), `GET …/users` (`?q=&f=all|active7|subscribed|no_sub|tg|no_tg|banned&sort=new|old|seen|number&page=`),
+`GET …/users/{id}`, `POST …/users/{id}/{ban|unban|login|sub}`, `GET|POST …/settings`, `GET …/audit`,
+`GET|POST …/login`, `POST …/logout`, `GET|POST …/password`, «Тексты» — `GET …/lyrics`
+(`?tab=popular|misses|ignored|rules&days=7|30&page=`), `GET|POST …/lyrics/{ref}` (предпросмотр / сохранение:
+текст, файл `.lrc`/`.txt` до 256 КБ или ID lrclib; кому — всем или себе), `POST …/lyrics/{ref}/{remove|pair|instrumental}`,
+`POST …/lyrics/miss/{ignore|unignore|forget}`, `POST …/lyrics/rules`. Корень поддомена админку не показывает.
+Все POST — с CSRF-токеном формы; сессия — cookie `sonar_admin` (httpOnly, SameSite=Strict, Secure за
+HTTPS, 12 ч). Подробно — `docs/ADMIN.md` §0–0б.
 
 ## 12. Диагностика (2026-11-26, `docs/SERVER_DIAG.md`)
 

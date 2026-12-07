@@ -1,12 +1,16 @@
 """Тревога о попытках входа в админку (WEB_ACCOUNT Э10, п. 3): кто, откуда, сводка вместо спама, без токена в тексте."""
 import re
+import sqlite3
 
 import pytest
 from fastapi.testclient import TestClient
 
 from sonar import web_sessions
-from sonar.admin.alarm import (AlarmBox, Attempt, DIGEST_EVERY_S, WINDOW_S, format_alarm, format_digest, make_attempt,
-                               who_from_site)
+from starlette.requests import Request
+
+from sonar.admin import alarm as alarm_mod, web as admin_web
+from sonar.admin.alarm import (AlarmBox, Attempt, DIGEST_EVERY_S, DIGEST_MAX_CHARS, IMMEDIATE_MAX, PENDING_MAX,
+                               WINDOW_S, format_alarm, format_digest, make_attempt, who_from_site)
 from sonar.admin.auth import FACTORY_LOGIN, AdminAuth
 from sonar.config import Settings
 from sonar.db import now_ms
@@ -120,6 +124,42 @@ def test_failing_hook_does_not_break_the_response(app, password):
     assert post_login(app, FACTORY_LOGIN, "wrong").status_code == 303
 
 
+def test_db_error_while_collecting_attempt_does_not_break_login(app, con, monkeypatch):
+    app.state.on_admin_alarm = lambda _a: None
+
+    def boom(*_a, **_k):
+        raise sqlite3.OperationalError("database is locked")
+    monkeypatch.setattr(alarm_mod, "who_from_site", boom)
+    monkeypatch.setattr(alarm_mod, "ip_seen", boom)
+    assert post_login(app, FACTORY_LOGIN, "wrong").status_code == 303
+
+
+def test_db_error_on_new_ip_check_keeps_successful_login(app, password, monkeypatch):
+    app.state.on_admin_alarm = lambda _a: None
+
+    def boom(*_a, **_k):
+        raise sqlite3.OperationalError("database is locked")
+    monkeypatch.setattr(alarm_mod, "ip_seen", boom)
+    resp = post_login(app, FACTORY_LOGIN, password)
+    assert resp.status_code == 303 and "sonar_admin" in resp.headers.get("set-cookie", "")
+
+
+# ---- IP из Cloudflare Access ----
+
+def fake_request(state=None, client="10.0.0.1"):
+    scope = {"type": "http", "headers": [], "client": (client, 5000), "state": state or {}}
+    return Request(scope)
+
+
+def test_ip_takes_verified_value_from_access_state():
+    assert admin_web._ip(fake_request({"sonar_client_ip": " 203.0.113.7 "})) == "203.0.113.7"
+
+
+@pytest.mark.parametrize("bad", ["", "   ", "not-an-ip", "1.1.1.1; DROP", "1" * 100, 12345, None])
+def test_ip_ignores_missing_or_garbage_access_value(bad):
+    assert admin_web._ip(fake_request({"sonar_client_ip": bad})) == "10.0.0.1"
+
+
 # ---- копилка ----
 
 def test_first_attempt_is_sent_second_waits_for_digest():
@@ -206,3 +246,54 @@ async def test_main_hook_sends_first_at_once_and_rest_in_digest():
     await hook(attempt(at=now_ms()))
     assert len(sent) == 1
     assert box.drain(now_ms()) is not None
+
+
+# ---- длина сводки, предел немедленных, счёт выброшенных ----
+
+def test_digest_with_many_ips_fits_telegram_and_counts_the_rest():
+    items = [attempt(ip=f"10.0.{i}.1", login=f"{n}" * 64) for i in range(20) for n in range(5)]
+    text = format_digest(items)
+    assert len(text) <= DIGEST_MAX_CHARS < 4096
+    assert "…и ещё" in text and "IP," in text and "попыток" in text
+    assert "1" * 30 not in text and "…" in text           # логины режутся до 24 знаков
+    assert text.count("<b>") == text.count("</b>") and text.count("<code>") == text.count("</code>")
+
+
+def test_short_digest_has_no_tail():
+    assert "и ещё" not in format_digest([attempt(), attempt(ip="2.2.2.2")])
+
+
+def test_eleventh_immediate_goes_to_digest():
+    box = AlarmBox()
+    sent = [box.add(attempt(ip=f"7.7.7.{i}"), T0 + i) for i in range(IMMEDIATE_MAX + 1)]
+    assert all(sent[:IMMEDIATE_MAX]) and sent[IMMEDIATE_MAX] is None
+    digest = box.drain(T0 + 1000)
+    assert digest and f"7.7.7.{IMMEDIATE_MAX}" in digest and "попыток: 1" in digest
+
+
+def test_immediate_limit_resets_after_the_window():
+    box = AlarmBox()
+    for i in range(IMMEDIATE_MAX):
+        box.add(attempt(ip=f"7.7.7.{i}"), T0)
+    assert box.add(attempt(ip="8.8.8.8"), T0 + 1) is None
+    assert box.add(attempt(ip="8.8.4.4"), T0 + DIGEST_EVERY_S * 1000 + 5) is not None
+
+
+def test_new_ip_ignores_the_immediate_limit():
+    box = AlarmBox()
+    for i in range(IMMEDIATE_MAX):
+        box.add(attempt(ip=f"7.7.7.{i}"), T0)
+    assert box.add(attempt(reason="new_ip", ip="5.5.5.5"), T0 + 1)
+    assert box.add(attempt(reason="new_ip", ip="5.5.5.6"), T0 + 2)
+    assert box.add(attempt(ip="6.6.6.6"), T0 + 3) is None      # new_ip в предел не считался и не освободил его
+
+
+def test_overflowing_pending_reports_dropped_count_and_drain_resets_it():
+    box = AlarmBox()
+    box.add(attempt(), T0)
+    for i in range(PENDING_MAX + 7):
+        box.add(attempt(), T0 + 1 + i)
+    digest = box.drain(T0 + 10_000)
+    assert "ещё 7 попыток не вошли в сводку" in digest
+    box.add(attempt(), T0 + 20_000)
+    assert "не вошли" not in box.drain(T0 + 30_000)

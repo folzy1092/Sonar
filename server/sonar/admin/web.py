@@ -225,7 +225,27 @@ def _trusted(addr: str) -> bool:
     return any(ip in net for net in _trusted_networks()) or str(ip) in _site_addresses()
 
 
+IP_TEXT_MAX = 45   # самая длинная запись IPv6 с IPv4-хвостом
+
+
+def _access_ip(request: Request) -> str | None:
+    """IP клиента, который после проверки подписи Cloudflare Access положил middleware (`sonar_client_ip`)."""
+    value = getattr(request.state, "sonar_client_ip", None)
+    if not isinstance(value, str):
+        return None
+    value = value.strip()
+    if not value or len(value) > IP_TEXT_MAX:
+        return None
+    try:
+        return str(ipaddress.ip_address(value))
+    except ValueError:
+        return None
+
+
 def _ip(request: Request) -> str:
+    verified = _access_ip(request)
+    if verified:
+        return verified
     # Лимит попыток входа держится на том, что IP нельзя подделать: заголовкам верим, только если
     # соединение пришло от доверенного прокси. Порт открыт наружу — напрямую клиент пишет их сам.
     remote = request.client.host if request.client else "?"
@@ -354,10 +374,25 @@ def _raise_alarm(request: Request, background: BackgroundTasks, reason: str, log
     hook = getattr(request.app.state, "on_admin_alarm", None)
     if hook is None:
         return
-    attempt = alarm.make_attempt(_state(request).con, reason, login, _ip(request),
-                                 request.headers.get("cf-ipcountry", ""), request.headers.get("user-agent", ""),
-                                 request.cookies.get(SITE_COOKIE))
+    try:
+        attempt = alarm.make_attempt(_state(request).con, reason, login, _ip(request),
+                                     request.headers.get("cf-ipcountry", ""), request.headers.get("user-agent", ""),
+                                     request.cookies.get(SITE_COOKIE))
+    except Exception:  # noqa: BLE001 — тревога не должна ломать вход; токен в журнал не попадает
+        log.exception("тревога админки: не удалось собрать попытку")
+        return
     background.add_task(_run_alarm, hook, attempt)
+
+
+def _alarm_if_new_ip(request: Request, background: BackgroundTasks, admin_login: str) -> None:
+    """Тревога о входе с нового IP; сбой базы при проверке не должен ронять успешный вход."""
+    try:
+        seen = alarm.ip_seen(_state(request).con, admin_login, _ip(request))
+    except Exception:  # noqa: BLE001
+        log.exception("тревога админки: не удалось проверить IP")
+        return
+    if not seen:
+        _raise_alarm(request, background, alarm.NEW_IP, admin_login)
 
 
 @router.post("/login")
@@ -374,8 +409,7 @@ async def login_submit(request: Request, background: BackgroundTasks):
         _raise_alarm(request, background, alarm.TOO_MANY if err.code == "too_many" else alarm.BAD,
                      form.get("login", ""))
         return _go(request, "/login", e=err.code)
-    if not alarm.ip_seen(_state(request).con, s.admin.login, _ip(request)):   # до записи «login» в журнал
-        _raise_alarm(request, background, alarm.NEW_IP, s.admin.login)
+    _alarm_if_new_ip(request, background, s.admin.login)    # до записи «login» в журнал
     users.audit(_state(request).con, s.admin.login, "login", None, ip=_ip(request))
     resp = _go(request, "/password" if s.admin.must_change else "/")
     _set_session_cookie(request, resp, token)

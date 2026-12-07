@@ -27,6 +27,7 @@ from starlette.exceptions import HTTPException
 from . import api, builds, config, diag, list_shares, live, payments, public_profile, shares, webhooks
 from .accounts import Accounts
 from .admin import prefs
+from .admin.access import AccessVerifier
 from .admin.auth import FACTORY_LOGIN, AdminAuth
 from .admin.web import HERE, _ip, router as admin_router, templates, warm_site_addresses
 from .config import Settings
@@ -144,7 +145,9 @@ def install_site(app: FastAPI, directory: Path) -> None:
         host = request.headers.get("host", "")
         if mine and host.startswith("www."):
             query = f"?{request.url.query}" if request.url.query else ""
-            return RedirectResponse(f"https://{host.removeprefix('www.')}{path}{query}", status_code=301)
+            # AdminGuard подменил путь на MISSING_PATH — редирект идёт по исходному, иначе `.missing` выдал бы разницу
+            shown = request.scope.get("state", {}).get(ORIG_PATH_KEY, path)
+            return RedirectResponse(f"https://{host.removeprefix('www.')}{shown}{query}", status_code=301)
         short = SHORT_PATH.match(path) if mine else None
         if short:
             return _short_page(request, directory, short.group(1) or "ru", short.group(2))
@@ -188,30 +191,56 @@ def _mount_admin(app: FastAPI, settings: Settings) -> None:
 MISSING_PATH = "/.missing"
 
 
+ACCESS_HEADER = b"cf-access-jwt-assertion"
+ORIG_PATH_KEY = "sonar_orig_path"    # исходный путь запроса, подменённого на MISSING_PATH (для редиректа с www)
+CLIENT_IP_KEY = "sonar_client_ip"    # IP клиента из CF-Connecting-IP — его читает admin/web.py `_ip`
+
+
 class AdminGuard:
     """Админка — только на своём хосте, остальные хосты и остальные пути своего хоста её не видят: 404 сайта без
-    редиректов и подсказок. Хост сравнивается без порта и без учёта регистра."""
+    редиректов и подсказок. Хост сравнивается без порта и без учёта регистра. Задан `access` — на хосте админки
+    запрос без верной подписи Cloudflare Access тоже получает 404 (вход мимо Cloudflare, прямо на IP хостинга)."""
 
-    def __init__(self, app, base: str, host: str) -> None:
-        self.app, self.base, self.host = app, base, host.lower()
+    def __init__(self, app, base: str, host: str, access: AccessVerifier | None = None) -> None:
+        self.app, self.base, self.host, self.access = app, base, host.lower(), access
+
+    def _inside(self, path: str) -> bool:
+        return path == self.base or path.startswith(self.base + "/")
 
     def _hidden(self, scope) -> bool:
         if not self.host:                  # хост не задан (локально, тесты) — ограничения только по пути нет
             return False
         asked = dict(scope["headers"]).get(b"host", b"").decode("latin-1").lower().split(":")[0]
-        path = scope["path"]
-        inside = path == self.base or path.startswith(self.base + "/")
-        return inside != (asked == self.host)    # админка — только по своему хосту, а свой хост — только админка
+        return self._inside(scope["path"]) != (asked == self.host)   # админка — только по своему хосту и наоборот
+
+    @staticmethod
+    def _missing(scope) -> dict:
+        """Запрос уходит на несуществующий путь сайта; исходный путь — в state (редирект с www не должен выдавать разницу)."""
+        state = {**scope.get("state", {}), ORIG_PATH_KEY: scope["path"]}
+        return {**scope, "state": state, "path": MISSING_PATH, "raw_path": MISSING_PATH.encode()}
+
+    async def _admitted(self, scope) -> dict | None:
+        """Scope с IP клиента от Cloudflare, если подпись Access верна; иначе None."""
+        headers = dict(scope["headers"])
+        if not await self.access.verify(headers.get(ACCESS_HEADER, b"").decode("latin-1")):
+            return None
+        ip = headers.get(b"cf-connecting-ip", b"").decode("latin-1").strip()
+        state = {**scope.get("state", {}), **({CLIENT_IP_KEY: ip} if ip else {})}
+        return {**scope, "state": state}
 
     async def __call__(self, scope, receive, send):
-        if scope["type"] in ("http", "websocket") and self._hidden(scope):
-            scope = {**scope, "path": MISSING_PATH, "raw_path": MISSING_PATH.encode()}
+        if scope["type"] in ("http", "websocket"):
+            if self._hidden(scope):
+                scope = self._missing(scope)
+            elif self.access and self.host and self._inside(scope["path"]):
+                scope = await self._admitted(scope) or self._missing(scope)
         await self.app(scope, receive, send)
 
 
 def create_app(con: sqlite3.Connection, settings: Settings, status: Status | None = None,
                accounts: Accounts | None = None, bot_username: str = "SonarMusicApp",
-               site: Path | None = None, updater: Updater | None = None) -> FastAPI:
+               site: Path | None = None, updater: Updater | None = None,
+               admin_access: AccessVerifier | None = None) -> FastAPI:
     """status и accounts — общие с ботом (`python -m sonar`): одни лимиты входа и одна сводка статуса.
     Без них (`python -m sonar.web`, тесты) — свои; `/api/status` тогда читает последние проверки из базы."""
     app = FastAPI(title="Sonar", docs_url=None, redoc_url=None, openapi_url=None)
@@ -252,7 +281,9 @@ def create_app(con: sqlite3.Connection, settings: Settings, status: Status | Non
     api.install(app)
     install_site(app, site or site_dir(settings))
     if app.state.admin_base:
-        app.add_middleware(AdminGuard, base=app.state.admin_base, host=settings.admin_host)
+        access = admin_access or (AccessVerifier(settings.admin_access_team, settings.admin_access_aud)
+                                  if settings.admin_access_team and settings.admin_access_aud else None)
+        app.add_middleware(AdminGuard, base=app.state.admin_base, host=settings.admin_host, access=access)
     install_access_log(app)          # последним — снаружи всех: видит и ответы сайта, а не их внутренние 404
     warm_site_addresses()            # адреса прокси ищутся в фоне до первых запросов, а не на них
     return app

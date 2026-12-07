@@ -20,7 +20,10 @@ LOGIN_MAX = 64
 AGENT_MAX = 200
 HASH_SHOWN = 8                  # знаков хэша сессии в сообщении
 DIGEST_LOGINS_MAX = 5
-DIGEST_IPS_MAX = 20             # сводка должна влезть в одно сообщение Telegram
+DIGEST_LOGIN_SHOWN = 24         # длиннее логин в сводке режем с «…»
+DIGEST_MAX_CHARS = 3900         # сводка с запасом влезает в 4096 знаков Telegram (режет logs.py без оглядки на теги)
+DIGEST_TAIL_RESERVE = 160       # место под строки «…и ещё» и «не вошли в сводку»
+IMMEDIATE_MAX = 10              # немедленных тревог за DIGEST_EVERY_S; сверх — в сводку (кроме входа с нового IP)
 PENDING_MAX = 1000              # копилка не растёт без предела, даже если перебор идёт сутками
 HITS_PER_IP_MAX = 1000
 NO_COUNTRY = "?"
@@ -95,6 +98,10 @@ def format_alarm(a: Attempt, tries_last_hour: int) -> str:
     return "\n".join(x for x in lines if x)
 
 
+def _short_login(login: str) -> str:
+    return login if len(login) <= DIGEST_LOGIN_SHOWN else login[:DIGEST_LOGIN_SHOWN - 1] + "…"
+
+
 def _digest_line(ip: str, items: list[Attempt]) -> str:
     reasons: dict[str, int] = {}
     for a in items:
@@ -104,21 +111,34 @@ def _digest_line(ip: str, items: list[Attempt]) -> str:
     parts = [f"IP <code>{escape(ip)}</code> ({escape(items[0].country)}): {len(items)}",
              ", ".join(f"{SHORT.get(r, escape(r))} ×{n}" for r, n in reasons.items())]
     if logins:
-        parts.append("логины: " + ", ".join(f"<code>{escape(x)}</code>" for x in logins))
+        parts.append("логины: " + ", ".join(f"<code>{escape(_short_login(x))}</code>" for x in logins))
     if who:
         parts.append(f"это {escape(who.who)}")
     return " · ".join(parts)
 
 
-def format_digest(items: list[Attempt]) -> str:
-    """Сводка за период: по каждому IP — сколько попыток, причины, логины (до 5), кто (если был)."""
+def format_digest(items: list[Attempt], dropped: int = 0) -> str:
+    """Сводка за период: по каждому IP — сколько попыток, причины, логины (до 5), кто (если был).
+    Строки по IP идут, пока влезают в DIGEST_MAX_CHARS; остаток — одной строкой. `dropped` — сколько попыток
+    копилка выбросила, не вместив."""
     by_ip: dict[str, list[Attempt]] = {}
     for a in items:
         by_ip.setdefault(a.ip, []).append(a)
     lines = [f"<b>🛡 Админка: сводка за {DIGEST_EVERY_S // 60} минут</b> (попыток: {len(items)})"]
-    lines += [_digest_line(ip, group) for ip, group in list(by_ip.items())[:DIGEST_IPS_MAX]]
-    if len(by_ip) > DIGEST_IPS_MAX:
-        lines.append(f"…и ещё IP: {len(by_ip) - DIGEST_IPS_MAX}")
+    used = len(lines[0])
+    shown = 0
+    for ip, group in by_ip.items():
+        line = _digest_line(ip, group)
+        if used + len(line) + 1 > DIGEST_MAX_CHARS - DIGEST_TAIL_RESERVE:
+            break
+        lines.append(line)
+        used += len(line) + 1
+        shown += 1
+    if shown < len(by_ip):
+        rest = list(by_ip.values())[shown:]
+        lines.append(f"…и ещё {len(rest)} IP, {sum(len(g) for g in rest)} попыток")
+    if dropped:
+        lines.append(f"ещё {dropped} попыток не вошли в сводку")
     return "\n".join(lines)
 
 
@@ -128,6 +148,13 @@ class AlarmBox:
     def __init__(self) -> None:
         self._hits: dict[str, list[int]] = {}     # IP → когда были попытки (в пределах часа)
         self._pending: list[Attempt] = []
+        self._dropped = 0                          # сколько попыток не влезло в копилку с прошлой сводки
+        self._immediate: list[int] = []            # когда ушли немедленные тревоги (в пределах DIGEST_EVERY_S)
+
+    def _immediate_free(self, now: int) -> bool:
+        cutoff = now - DIGEST_EVERY_S * 1000
+        self._immediate = [t for t in self._immediate if t > cutoff]
+        return len(self._immediate) < IMMEDIATE_MAX
 
     def _fresh(self, ip: str, now: int) -> list[int]:
         cutoff = now - WINDOW_S * 1000
@@ -141,15 +168,20 @@ class AlarmBox:
         """Текст для немедленной отправки или None (попытка ушла в копилку для сводки)."""
         recent = self._fresh(attempt.ip, now)
         self._hits[attempt.ip] = [*recent, now][-HITS_PER_IP_MAX:]
-        if attempt.reason == NEW_IP or not recent:
+        if attempt.reason == NEW_IP:                # успешный вход — всегда сразу, в предел не считаем
             return format_alarm(attempt, len(recent) + 1)
+        if not recent and self._immediate_free(now):
+            self._immediate = [*self._immediate, now]
+            return format_alarm(attempt, 1)
         if len(self._pending) < PENDING_MAX:
             self._pending = [*self._pending, attempt]
+        else:
+            self._dropped += 1
         return None
 
     def drain(self, now: int) -> str | None:
         """Сводка накопленного и очистка копилки; заодно забываем IP, молчавшие больше часа."""
         self._hits = {ip: fresh for ip in self._hits if (fresh := self._fresh(ip, now))}
         items, self._pending = self._pending, []
-        return format_digest(items) if items else None
-
+        dropped, self._dropped = self._dropped, 0
+        return format_digest(items, dropped) if items or dropped else None
