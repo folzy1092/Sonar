@@ -1,33 +1,40 @@
-// Живая часть вкладки «Поддержка» кабинета (docs/WEB_ACCOUNT.md Э6): список обращений страницами, форма нового
-// обращения (поддержка / баг / идея), карточка с перепиской и ответом. Три вида на одном месте — список, форма,
-// карточка; открытая карточка лежит в хэше (`#support/<id>`), чтобы перезагрузка вернула туда же. Разбор ответов,
-// проверка формы и ошибки — `lib/account-support.ts` (покрыто тестами). Данные сервера — только textContent.
+// Живая часть вкладки «Поддержка» кабинета (docs/WEB_ACCOUNT.md Э6, Э12): слева список обращений страницами с
+// фильтрами и точкой «новый ответ», справа — пусто, форма нового обращения или переписка с ответом. Открытая переписка
+// лежит в хэше (`#support/<id>`), чтобы перезагрузка вернула туда же, и обновляется раз в 20 секунд, пока вкладка видна.
+// Разбор ответов, фильтры, «новый ответ», проверка формы и ошибки — `lib/account-support.ts`, подбор вопросов FAQ —
+// `lib/faq-suggest.ts` (оба покрыты тестами). Данные сервера — только textContent.
 import { parseTabHash } from '../lib/account'
 import {
   MAX_FILES,
   PAGE_SIZE,
+  SEEN_KEY,
   defaultPlatform,
+  filterTickets,
   formProblem,
+  hasNewReply,
+  markSeen,
   mergeTickets,
+  parseSeen,
   parseSupportHash,
   readCreatedId,
   readTicketDetail,
   readTicketPage,
-  sectionOf,
   supportErrorKind,
   supportHash,
   ticketBody,
   ticketsQuery,
   type FormProblem,
-  type Section,
+  type SeenMap,
   type Ticket,
   type TicketDetail,
+  type TicketFilter,
   type TicketKind,
   type TicketPlatform,
   type TicketTopic,
 } from '../lib/account-support'
+import { suggestFaq } from '../lib/faq-suggest'
 import { createUploader, type Uploader } from './account-support-upload'
-import { messageItem, statusPill, ticketMeta, ticketRow, ticketTitle, type SupportStrings } from './account-support-render'
+import { messageItem, ticketHeader, ticketRow, type IconFactory, type SupportStrings } from './account-support-render'
 
 export interface SupportView {
   load: () => Promise<void>
@@ -40,10 +47,13 @@ interface Reply {
   readonly data: unknown
 }
 
-type ViewName = 'list' | 'compose' | 'detail'
+type ViewName = 'idle' | 'compose' | 'detail'
 
-/** Сколько страниц подряд листаем, чтобы найти обращения нужного сегмента: сервер отдаёт все вперемешку. */
-const MAX_FILL_PAGES = 5
+/** Как часто перечитываем открытое обращение, пока вкладка видна. */
+const POLL_MS = 20_000
+/** Подсказки FAQ появляются не на каждую букву. */
+const FAQ_DELAY_MS = 200
+const NARROW = '(max-width: 959.98px)'
 
 async function call(path: string, init: { method?: string; body?: unknown } = {}): Promise<Reply> {
   const hasBody = init.body !== undefined
@@ -65,6 +75,34 @@ function setText(node: HTMLElement | null, text: string): void {
   node.hidden = text === ''
 }
 
+/** Хранилище может быть закрыто (приватный режим, запрет): тогда «новый ответ» просто не запоминается. */
+function readSeenStore(): SeenMap {
+  try {
+    return parseSeen(localStorage.getItem(SEEN_KEY))
+  } catch {
+    return {}
+  }
+}
+
+function writeSeenStore(seen: SeenMap): void {
+  try {
+    localStorage.setItem(SEEN_KEY, JSON.stringify(seen))
+  } catch {
+    // нет места или запрещено — не страшно
+  }
+}
+
+const toTicket = (d: TicketDetail): Ticket => ({
+  id: d.id,
+  kind: d.kind,
+  topic: d.topic,
+  platform: d.platform,
+  status: d.status,
+  createdAt: d.createdAt,
+  updatedAt: d.updatedAt,
+  preview: d.preview,
+})
+
 export function initSupport(root: HTMLElement, onSessionLost: () => void): SupportView {
   const raw = root.querySelector('[data-sup-strings]')?.textContent
   if (!raw) return { load: async () => {}, reset: () => {} }
@@ -72,32 +110,37 @@ export function initSupport(root: HTMLElement, onSessionLost: () => void): Suppo
   const q = <T extends HTMLElement>(selector: string): T | null => root.querySelector<T>(selector)
   const qa = <T extends HTMLElement>(selector: string): T[] => [...root.querySelectorAll<T>(selector)]
 
+  const panel = q('[data-panel="support"]')
   const loading = q('[data-sup-loading]')
   const failed = q('[data-sup-failed]')
   const body = q('[data-sup-body]')
   const views = new Map<ViewName, HTMLElement>()
   qa('[data-sup-view]').forEach((v) => views.set(v.dataset.supView as ViewName, v))
 
+  const filtersBox = q('.filters')
   const list = q('[data-sup-list]')
   const empty = q('[data-sup-empty]')
   const more = q('[data-sup-more]')
   const moreError = q('[data-sup-more-error]')
   const moreBtn = q<HTMLButtonElement>('[data-sup-more-btn]')
+  const idleText = q('[data-sup-idle]')
 
   const form = q<HTMLFormElement>('[data-sup-form]')
-  const formTitle = q('[data-sup-form-title]')
+  const fields = q('[data-sup-fields]')
   const textLabel = q('[data-sup-text-label]')
   const textError = q('[data-sup-text-error]')
   const codeError = q('[data-sup-code-error]')
   const formError = q('[data-sup-form-error]')
   const submit = q<HTMLButtonElement>('[data-sup-submit]')
+  const faqBox = q('[data-sup-faq]')
+  const faqList = q('[data-sup-faq-list]')
 
   const detailLoading = q('[data-sup-detail-loading]')
   const detailFailed = q('[data-sup-detail-failed]')
   const detailFailedText = q('[data-sup-detail-failed-text]')
   const ticketBox = q('[data-sup-ticket]')
-  const ticketTitleEl = q('[data-sup-ticket-title]')
-  const ticketMetaEl = q('[data-sup-ticket-meta]')
+  const ticketHead = q('[data-sup-ticket-head]')
+  const scrollBox = q('[data-sup-scroll]')
   const msgs = q('[data-sup-msgs]')
   const closed = q('[data-sup-closed]')
   const reply = q<HTMLFormElement>('[data-sup-reply]')
@@ -105,26 +148,75 @@ export function initSupport(root: HTMLElement, onSessionLost: () => void): Suppo
   const replyError = q('[data-sup-reply-error]')
   const replySubmit = q<HTMLButtonElement>('[data-sup-reply-submit]')
 
-  let section: Section = 'support'
-  let mode: TicketKind = 'support'
+  let filter: TicketFilter = 'all'
   let tickets: Ticket[] = []
   let nextBefore: string | null = null
   let moreFailedOnce = false
   let ready = false
+  let view: ViewName = 'idle'
   let openId: string | null = null
+  let composeKind: TicketKind | null = null
+  let seen: SeenMap = {}
+  /** Что показано в открытой переписке: чтобы прокручивать вниз только когда пришло новое. */
+  let shown = { id: '', count: 0 }
+  let shownClosed = false
   /** Номера запросов: ответ устаревшего (выход, другое обращение) ничего не рисует. */
   let run = 0
   let detailRun = 0
   let sending = false
   let pending: 'compose' | 'reply' | null = null
+  let pollTimer: ReturnType<typeof setInterval> | null = null
+  let faqTimer: ReturnType<typeof setTimeout> | null = null
+
+  // ---- значки вида ----
+
+  const icons = new Map<TicketKind, Node>()
+  qa<HTMLTemplateElement>('template[data-sup-icon]').forEach((tpl) => {
+    const svg = tpl.content.firstElementChild
+    if (svg) icons.set(tpl.dataset.supIcon as TicketKind, svg)
+  })
+  const icon: IconFactory = (kind) => icons.get(kind)?.cloneNode(true) ?? null
 
   // ---- вложения ----
 
   const template = q<HTMLTemplateElement>('[data-sup-attach]')
+
+  /** Перетаскивание файлов на блок: кладём их во входной `<input type=file>` — дальше работает обычная загрузка. */
+  function enableDrop(mount: HTMLElement): void {
+    const zone = mount.querySelector<HTMLElement>('[data-up-drop]')
+    const input = mount.querySelector<HTMLInputElement>('[data-up-input]')
+    if (!zone || !input) return
+    const hasFiles = (e: DragEvent) => [...(e.dataTransfer?.types ?? [])].includes('Files')
+    const over = (e: DragEvent) => {
+      if (!hasFiles(e)) return
+      e.preventDefault()
+      zone.classList.add('is-drag')
+    }
+    zone.addEventListener('dragenter', over)
+    zone.addEventListener('dragover', over)
+    zone.addEventListener('dragleave', (e) => {
+      if (!e.relatedTarget || !zone.contains(e.relatedTarget as Node)) zone.classList.remove('is-drag')
+    })
+    zone.addEventListener('drop', (e) => {
+      if (!hasFiles(e)) return
+      e.preventDefault()
+      zone.classList.remove('is-drag')
+      const files = e.dataTransfer?.files
+      if (!files || files.length === 0) return
+      try {
+        input.files = files
+      } catch {
+        return
+      }
+      input.dispatchEvent(new Event('change'))
+    })
+  }
+
   function mountUploader(name: 'compose' | 'reply', onChange: () => void): Uploader | null {
     const mount = q(`[data-sup-attach-mount="${name}"]`)
     if (!mount || !template) return null
     mount.append(template.content.cloneNode(true))
+    enableDrop(mount)
     return createUploader(mount, s.upload, { lang: s.lang, onChange, onSessionLost })
   }
   const composeFiles = mountUploader('compose', () => onFilesChange('compose'))
@@ -132,17 +224,33 @@ export function initSupport(root: HTMLElement, onSessionLost: () => void): Suppo
 
   // ---- виды и хэш ----
 
-  const visible = (): Ticket[] => tickets.filter((t) => sectionOf(t.kind) === section)
-
   function writeHash(id: string | null): void {
     if (parseTabHash(location.hash) !== 'support' && location.hash !== '') return
     const next = supportHash(id)
     if (location.hash !== next) history.replaceState(history.state, '', `${location.pathname}${location.search}${next}`)
   }
 
-  function setView(name: ViewName, focus: HTMLElement | null = null): void {
+  /** Фокус только туда, где элемент виден: «Назад» на широком экране спрятан. */
+  const focusVisible = (el: HTMLElement | null) => {
+    if (el && el.offsetParent !== null) el.focus()
+  }
+
+  function syncPoll(): void {
+    const want = view === 'detail' && openId !== null
+    if (want && pollTimer === null) pollTimer = setInterval(poll, POLL_MS)
+    if (!want && pollTimer !== null) {
+      clearInterval(pollTimer)
+      pollTimer = null
+    }
+  }
+
+  function setView(name: ViewName, focus: HTMLElement | null = null, bringIntoView = false): void {
+    view = name
     views.forEach((el, key) => (el.hidden = key !== name))
-    focus?.focus()
+    body?.setAttribute('data-pane', name === 'idle' ? 'list' : 'main')
+    syncPoll()
+    if (bringIntoView && window.matchMedia(NARROW).matches) body?.scrollIntoView({ block: 'start' })
+    focusVisible(focus)
   }
 
   function showState(state: 'loading' | 'failed' | 'body'): void {
@@ -154,12 +262,21 @@ export function initSupport(root: HTMLElement, onSessionLost: () => void): Suppo
   // ---- список ----
 
   function renderList(): void {
-    const items = visible()
-    list?.replaceChildren(...items.map((t) => ticketRow(t, s, (id) => void openTicket(id))))
+    const items = filterTickets(tickets, filter)
+    const selected = view === 'detail' ? openId : null
+    list?.replaceChildren(
+      ...items.map((t) => ticketRow(t, s, { selected: t.id === selected, isNew: hasNewReply(t, seen), icon }, (id) => void openTicket(id))),
+    )
     if (list) list.hidden = items.length === 0
-    setText(empty, items.length === 0 && nextBefore === null ? s.empty[section] : '')
-    qa('[data-sup-section]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.supSection === section)))
-    qa('[data-sup-for]').forEach((b) => (b.hidden = b.dataset.supFor !== section))
+    const none = tickets.length === 0
+    if (empty) {
+      setText(empty, items.length === 0 && nextBefore === null ? (none ? s.idle.none : s.emptyFilter) : '')
+      // «Обращений пока нет» на широком экране говорит правая часть, левая молчит
+      empty.toggleAttribute('data-none', none)
+    }
+    if (filtersBox) filtersBox.hidden = none
+    qa('[data-sup-filter]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.supFilter === filter)))
+    setText(idleText, none ? s.idle.none : s.idle.some)
     if (more) more.hidden = nextBefore === null
     if (moreBtn) {
       moreBtn.disabled = false
@@ -175,42 +292,24 @@ export function initSupport(root: HTMLElement, onSessionLost: () => void): Suppo
     return res.ok ? readTicketPage(res.data) : null
   }
 
-  /** Подгружает страницы, пока в выбранном сегменте не станет больше обращений, чем было (или курсор не кончится). */
-  async function fillFrom(before: string | null, base: Ticket[], me: number): Promise<'ok' | 'lost' | 'stale'> {
-    let shown = base
-    let cursor = before
-    const had = base.filter((t) => sectionOf(t.kind) === section).length
-    for (let pages = 0; pages < MAX_FILL_PAGES; pages++) {
-      const page = await fetchPage(cursor)
-      if (me !== run) return 'stale'
-      if (page === 'lost') return 'lost'
-      if (!page) throw new Error('support: неверный ответ')
-      shown = mergeTickets(shown, page.items)
-      // курсор не сдвинулся — страницы кончились, иначе «Показать ещё» крутилось бы вечно
-      cursor = page.items.length > 0 ? page.nextBefore : null
-      tickets = shown
-      nextBefore = cursor
-      if (cursor === null || visible().length > had) break
-    }
-    return 'ok'
-  }
-
   async function load(): Promise<void> {
     const me = ++run
     showState('loading')
     try {
-      tickets = []
-      nextBefore = null
-      const res = await fillFrom(null, [], me)
-      if (res === 'stale') return
-      if (res === 'lost') return onSessionLost()
+      seen = readSeenStore()
+      const page = await fetchPage(null)
+      if (me !== run) return
+      if (page === 'lost') return onSessionLost()
+      if (!page) throw new Error('support: неверный ответ')
+      tickets = [...page.items]
+      nextBefore = page.items.length > 0 ? page.nextBefore : null
       moreFailedOnce = false
       ready = true
-      renderList()
       showState('body')
       const id = parseSupportHash(location.hash)
       if (id) void openTicket(id, false)
-      else setView('list')
+      else setView('idle')
+      renderList()
     } catch (err) {
       if (me !== run) return
       console.warn('account: обращения не загрузились', err)
@@ -218,13 +317,17 @@ export function initSupport(root: HTMLElement, onSessionLost: () => void): Suppo
     }
   }
 
-  /** Тихо перечитывает первую страницу при возврате к списку: статусы могли поменяться. */
+  /** Тихо перечитывает первую страницу: статусы и новые обращения. Уже подгруженные страницы остаются. */
   async function refreshList(): Promise<void> {
-    const me = ++run
+    const me = run
     try {
-      const res = await fillFrom(null, [], me)
-      if (res === 'lost') return onSessionLost()
-      if (res === 'ok') renderList()
+      const page = await fetchPage(null)
+      if (me !== run || !ready) return
+      if (page === 'lost') return onSessionLost()
+      if (!page) return
+      if (tickets.length === 0) nextBefore = page.items.length > 0 ? page.nextBefore : null
+      tickets = mergeTickets(page.items, tickets)
+      renderList()
     } catch (err) {
       console.warn('account: список обращений не обновился', err)
     }
@@ -237,9 +340,13 @@ export function initSupport(root: HTMLElement, onSessionLost: () => void): Suppo
     moreBtn.textContent = s.moreLoading
     setText(moreError, '')
     try {
-      const res = await fillFrom(nextBefore, tickets, me)
-      if (res === 'stale') return
-      if (res === 'lost') return onSessionLost()
+      const page = await fetchPage(nextBefore)
+      if (me !== run) return
+      if (page === 'lost') return onSessionLost()
+      if (!page) throw new Error('support: неверный ответ')
+      tickets = mergeTickets(tickets, page.items)
+      // курсор не сдвинулся — страницы кончились, иначе «Показать ещё» крутилось бы вечно
+      nextBefore = page.items.length > 0 ? page.nextBefore : null
       moreFailedOnce = false
     } catch (err) {
       if (me !== run) return
@@ -249,33 +356,68 @@ export function initSupport(root: HTMLElement, onSessionLost: () => void): Suppo
     renderList()
   }
 
-  function backToList(): void {
+  /** «Назад» и «Отмена»: правая часть снова пустая (на телефоне — виден список). */
+  function toIdle(): void {
     openId = null
     detailRun++
     writeHash(null)
-    setView('list', q('[data-sup-section][aria-pressed="true"]'))
+    setView('idle')
+    renderList()
     void refreshList()
   }
 
   // ---- форма нового обращения ----
 
-  function openCompose(kind: TicketKind): void {
-    mode = kind
+  function setKind(kind: TicketKind | null, focus: boolean): void {
+    composeKind = kind
+    qa('[data-sup-kind]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.supKind === kind)))
+    if (fields) fields.hidden = kind === null
+    if (!kind) return
+    setText(textLabel, s.textLabels[kind])
+    qa('[data-sup-modes]').forEach((e) => (e.hidden = !(e.dataset.supModes ?? '').split(' ').includes(kind)))
+    if (form && !form.querySelector('input[name="platform"]:checked')) {
+      const radio = form.querySelector<HTMLInputElement>(`input[name="platform"][value="${defaultPlatform(navigator.userAgent, navigator.maxTouchPoints)}"]`)
+      if (radio) radio.checked = true
+    }
+    updateFaq()
+    if (focus) form?.querySelector('textarea')?.focus()
+  }
+
+  function openCompose(): void {
     form?.reset()
     composeFiles?.clear()
     ;[textError, codeError, formError].forEach((e) => setText(e, ''))
-    setText(formTitle, s.titles[kind])
-    setText(textLabel, s.textLabels[kind])
-    qa('[data-sup-modes]').forEach((e) => (e.hidden = !(e.dataset.supModes ?? '').split(' ').includes(kind)))
-    const platform = defaultPlatform(navigator.userAgent, navigator.maxTouchPoints)
-    const radio = form?.querySelector<HTMLInputElement>(`input[name="platform"][value="${platform}"]`)
-    if (radio) radio.checked = true
     pending = null
+    openId = null
+    detailRun++
+    writeHash(null)
+    setKind(null, false)
+    setView('compose', q('[data-sup-kind]'), true)
     syncCompose()
-    setView('compose', form?.querySelector('textarea') ?? null)
+    renderList()
   }
 
   const field = (f: HTMLFormElement, name: string): string => (f.elements.namedItem(name) as HTMLInputElement | RadioNodeList | null)?.value ?? ''
+
+  /** До трёх вопросов из FAQ под текстом «Проблемы»; ссылки открываются в новой вкладке, чтобы не потерять написанное. */
+  function updateFaq(): void {
+    if (!faqBox || !faqList) return
+    const hits = composeKind === 'support' && form ? suggestFaq(field(form, 'text'), s.faq.items) : []
+    faqList.replaceChildren(
+      ...hits.map((hit) => {
+        const a = document.createElement('a')
+        a.className = 'link'
+        a.href = `${s.faq.base}#${encodeURIComponent(hit.id)}`
+        a.target = '_blank'
+        a.rel = 'noopener'
+        a.textContent = hit.q
+        const li = document.createElement('li')
+        li.append(a)
+        return li
+      }),
+    )
+    faqBox.hidden = hits.length === 0
+  }
 
   function syncCompose(): void {
     if (!submit) return
@@ -323,10 +465,11 @@ export function initSupport(root: HTMLElement, onSessionLost: () => void): Suppo
   }
 
   async function sendTicket(): Promise<void> {
-    if (!form || sending) return
+    if (!form || sending || composeKind === null) return
     ;[textError, codeError, formError].forEach((e) => setText(e, ''))
+    const kind = composeKind
     const text = field(form, 'text')
-    const logCode = mode === 'idea' ? '' : field(form, 'log_code')
+    const logCode = kind === 'idea' ? '' : field(form, 'log_code')
     const problem = formProblem({ text, files: composeFiles?.count() ?? 0, filesFailed: composeFiles?.failed() ?? 0, logCode })
     if (problem) return showProblem(problem, { text: textError, code: codeError, form: formError })
 
@@ -336,8 +479,8 @@ export function initSupport(root: HTMLElement, onSessionLost: () => void): Suppo
       const res = await call('/tickets', {
         method: 'POST',
         body: ticketBody({
-          kind: mode,
-          topic: (mode === 'support' ? field(form, 'topic') || null : null) as TicketTopic | null,
+          kind,
+          topic: (kind === 'support' ? field(form, 'topic') || null : null) as TicketTopic | null,
           platform: (field(form, 'platform') || null) as TicketPlatform | null,
           text,
           logCode,
@@ -348,13 +491,14 @@ export function initSupport(root: HTMLElement, onSessionLost: () => void): Suppo
       if (res.ok && id) {
         form.reset()
         composeFiles?.clear()
+        setKind(null, false)
         await openTicket(id)
         return
       }
-      const kind = supportErrorKind(res.status, res.data)
-      if (kind === 'unauthorized') return onSessionLost()
-      if (kind === 'log_code_unknown') setText(codeError, s.errors.log_code_unknown)
-      else setText(formError, s.errors[kind === 'blocked' || kind === 'too_many' ? kind : 'generic'])
+      const errKind = supportErrorKind(res.status, res.data)
+      if (errKind === 'unauthorized') return onSessionLost()
+      if (errKind === 'log_code_unknown') setText(codeError, s.errors.log_code_unknown)
+      else setText(formError, s.errors[errKind === 'blocked' || errKind === 'too_many' ? errKind : 'generic'])
     } catch (err) {
       console.warn('account: обращение не отправилось', err)
       setText(formError, s.errors.network)
@@ -364,19 +508,18 @@ export function initSupport(root: HTMLElement, onSessionLost: () => void): Suppo
     }
   }
 
-  // ---- карточка ----
+  // ---- переписка ----
 
   function renderTicket(t: TicketDetail): void {
-    setText(ticketTitleEl, ticketTitle(t, s))
-    if (ticketMetaEl) {
-      const meta = document.createElement('span')
-      meta.textContent = ticketMeta(t, s)
-      ticketMetaEl.replaceChildren(meta, statusPill(t.status, s))
-    }
+    ticketHead?.replaceChildren(...ticketHeader(t, s, icon))
     msgs?.replaceChildren(...t.messages.map((m) => messageItem(m, s)))
     const isClosed = t.status === 'closed'
+    shownClosed = isClosed
     setText(closed, isClosed ? s.closedNote : '')
     if (reply) reply.hidden = isClosed
+    // вниз — при открытии и когда пришло новое сообщение; читающему старое ничего не двигаем
+    if (scrollBox && (shown.id !== t.id || t.messages.length > shown.count)) scrollBox.scrollTop = scrollBox.scrollHeight
+    shown = { id: t.id, count: t.messages.length }
   }
 
   function detailState(state: 'loading' | 'failed' | 'ticket'): void {
@@ -385,7 +528,19 @@ export function initSupport(root: HTMLElement, onSessionLost: () => void): Suppo
     if (ticketBox) ticketBox.hidden = state !== 'ticket'
   }
 
-  /** Читает карточку; `silent` — не гасить уже показанное (после ответа). */
+  /** Ответ человек уже видел: запоминаем время просмотра и гасим точку в списке. */
+  function rememberSeen(t: TicketDetail): void {
+    seen = markSeen(seen, t.id, Math.max(Date.now(), t.updatedAt))
+    writeSeenStore(seen)
+  }
+
+  /** Список узнаёт новое состояние обращения из переписки (статус, время, превью); не было в списке — добавляется. */
+  function syncListFrom(t: TicketDetail): void {
+    const next = toTicket(t)
+    tickets = tickets.some((x) => x.id === t.id) ? tickets.map((x) => (x.id === t.id ? next : x)) : mergeTickets([next], tickets)
+  }
+
+  /** Читает переписку; `silent` — не гасить уже показанное (после ответа и по таймеру). */
   async function loadTicket(id: string, silent: boolean): Promise<void> {
     const me = ++detailRun
     if (!silent) detailState('loading')
@@ -395,8 +550,12 @@ export function initSupport(root: HTMLElement, onSessionLost: () => void): Suppo
       if (!res.ok && supportErrorKind(res.status, res.data) === 'unauthorized') return onSessionLost()
       const detail = res.ok ? readTicketDetail(res.data) : null
       if (!detail) throw new Error(`support: карточка ${res.status}`)
-      renderTicket(detail)
+      // сначала показать блок: у скрытого нет высоты, и прокрутка вниз не сработает
       detailState('ticket')
+      renderTicket(detail)
+      rememberSeen(detail)
+      syncListFrom(detail)
+      renderList()
     } catch (err) {
       if (me !== detailRun) return
       console.warn('account: обращение не открылось', err)
@@ -407,16 +566,25 @@ export function initSupport(root: HTMLElement, onSessionLost: () => void): Suppo
     }
   }
 
-  async function openTicket(id: string, write = true): Promise<void> {
+  async function openTicket(id: string, userAction = true): Promise<void> {
     openId = id
+    shown = { id: '', count: 0 }
     reply?.reset()
     replyFiles?.clear()
     ;[replyTextError, replyError].forEach((e) => setText(e, ''))
     pending = null
     syncReply()
-    if (write) writeHash(id)
-    setView('detail', q('[data-sup-view="detail"] [data-sup-back]'))
+    if (userAction) writeHash(id)
+    setView('detail', userAction ? q('[data-sup-view="detail"] [data-sup-back]') : null, userAction)
+    renderList()
     await loadTicket(id, false)
+  }
+
+  /** Раз в 20 с: открытое незакрытое обращение, пока вкладка браузера и вкладка кабинета видны. */
+  function poll(): void {
+    if (document.visibilityState !== 'visible' || !panel || panel.hidden) return
+    if (view !== 'detail' || openId === null || shownClosed || sending) return
+    void loadTicket(openId, true)
   }
 
   async function sendReply(): Promise<void> {
@@ -456,20 +624,23 @@ export function initSupport(root: HTMLElement, onSessionLost: () => void): Suppo
 
   // ---- события ----
 
-  qa('[data-sup-section]').forEach((b) =>
+  qa('[data-sup-filter]').forEach((b) =>
     b.addEventListener('click', () => {
-      section = b.dataset.supSection === 'bug' ? 'bug' : 'support'
-      moreFailedOnce = false
+      filter = (b.dataset.supFilter as TicketFilter) ?? 'all'
       renderList()
-      // в этом сегменте пусто, а страницы ещё есть — ищем дальше
-      if (visible().length === 0 && nextBefore !== null) void loadMore()
     }),
   )
-  qa('[data-sup-new]').forEach((b) => b.addEventListener('click', () => openCompose((b.dataset.supNew as TicketKind) ?? 'support')))
-  qa('[data-sup-back]').forEach((b) => b.addEventListener('click', backToList))
+  qa('[data-sup-new]').forEach((b) => b.addEventListener('click', openCompose))
+  qa('[data-sup-kind]').forEach((b) => b.addEventListener('click', () => setKind(b.dataset.supKind as TicketKind, true)))
+  qa('[data-sup-back]').forEach((b) => b.addEventListener('click', toIdle))
+  q('[data-sup-cancel]')?.addEventListener('click', toIdle)
   q('[data-sup-retry]')?.addEventListener('click', () => void load())
   q('[data-sup-detail-retry]')?.addEventListener('click', () => openId && void loadTicket(openId, false))
   moreBtn?.addEventListener('click', () => void loadMore())
+  form?.querySelector('textarea')?.addEventListener('input', () => {
+    if (faqTimer !== null) clearTimeout(faqTimer)
+    faqTimer = setTimeout(updateFaq, FAQ_DELAY_MS)
+  })
   form?.addEventListener('submit', (e) => {
     e.preventDefault()
     startSend('compose')
@@ -479,13 +650,20 @@ export function initSupport(root: HTMLElement, onSessionLost: () => void): Suppo
     startSend('reply')
   })
 
+  // Вернулись на вкладку браузера: сразу свежая переписка и список, не дожидаясь таймера.
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState !== 'visible' || !ready || !panel || panel.hidden) return
+    if (view === 'detail' && openId !== null && !shownClosed && !sending) void loadTicket(openId, true)
+    void refreshList()
+  })
+
   // Ссылку #support/<id> вставили или поменяли руками, пока вкладка открыта.
   window.addEventListener('hashchange', () => {
     if (!ready || parseTabHash(location.hash) !== 'support') return
     const id = parseSupportHash(location.hash)
     if (id === openId) return
     if (id) void openTicket(id, false)
-    else backToList()
+    else toIdle()
   })
   // Повторный клик по своей вкладке не стирает хэш открытой карточки (см. initTabs); возврат с другой вкладки — восстанавливает.
   q('[data-tab="support"]')?.addEventListener('click', () => {
@@ -501,17 +679,25 @@ export function initSupport(root: HTMLElement, onSessionLost: () => void): Suppo
     moreFailedOnce = false
     ready = false
     openId = null
+    composeKind = null
+    shown = { id: '', count: 0 }
+    shownClosed = false
     sending = false
     pending = null
+    filter = 'all'
+    seen = {}
+    if (faqTimer !== null) clearTimeout(faqTimer)
     list?.replaceChildren()
     msgs?.replaceChildren()
+    ticketHead?.replaceChildren()
+    faqList?.replaceChildren()
     form?.reset()
     reply?.reset()
     composeFiles?.clear()
     replyFiles?.clear()
-    section = 'support'
+    setKind(null, false)
     showState('loading')
-    setView('list')
+    setView('idle')
   }
 
   return { load, reset }

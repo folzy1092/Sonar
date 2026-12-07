@@ -1,11 +1,26 @@
 ---
-// Вкладка «Поддержка» (docs/WEB_ACCOUNT.md Э6): список обращений, «Написать», вторым сегментом «Баг / идея».
-// Страница-список с карточкой и формой на том же месте — без модалок. Разметка готовая, scripts/account-support.ts
-// рисует строки и переписку (данные сервера — только textContent) и переключает виды; подписи для скрипта лежат в JSON
-// внизу — он меняет текст без перезагрузки и говорит на языке страницы.
+// Вкладка «Поддержка» (docs/WEB_ACCOUNT.md Э6, Э12). Раскладка «список + переписка» (split pane): слева обращения с
+// чипами-фильтрами, справа открытое обращение, форма нового или пустое состояние. До 960 px — одна колонка, список и
+// переписка по очереди. Разметка готовая, scripts/account-support.ts рисует строки и переписку (данные сервера — только
+// textContent) и переключает виды; подписи для скрипта лежат в JSON внизу — он говорит на языке страницы.
+import Icon from '../Icon.astro'
+import { FAQ } from '../../content/faq'
+import { plainText } from '../../lib/faq'
 import { jsonForScript } from '../../lib/json-for-script'
-import { useT, type Lang } from '../../i18n'
-import { MAX_FILES, MAX_FILE_BYTES, MEDIA_ACCEPT, MAX_TEXT, PLATFORMS, TOPICS, type TicketPlatform, type TicketTopic } from '../../lib/account-support'
+import { href, useT, type Lang } from '../../i18n'
+import {
+  FILTERS,
+  MAX_FILES,
+  MAX_FILE_BYTES,
+  MEDIA_ACCEPT,
+  MAX_TEXT,
+  PLATFORMS,
+  TOPICS,
+  type TicketFilter,
+  type TicketKind,
+  type TicketPlatform,
+  type TicketTopic,
+} from '../../lib/account-support'
 import type { TabId } from '../../lib/account'
 
 interface Props {
@@ -29,21 +44,46 @@ const PLATFORM_LABELS: Record<TicketPlatform, string> = {
   android: 'Android',
   web: t('Сайт'),
 }
+const KIND_LABELS: Record<TicketKind, string> = { support: t('Проблема'), bug: t('Баг'), idea: t('Идея') }
+const KIND_HINTS: Record<TicketKind, string> = {
+  support: t('Оплата, аккаунт, что-то не работает'),
+  bug: t('Сломалось, и ты знаешь, как повторить'),
+  idea: t('Чего не хватает в Sonar'),
+}
+const KIND_ICONS: Record<TicketKind, string> = { support: 'mc:chat-2-line', bug: 'mc:bug-line', idea: 'mc:bulb-line' }
+const KINDS: readonly TicketKind[] = ['support', 'bug', 'idea']
+const FILTER_LABELS: Record<TicketFilter, string> = {
+  all: t('обращения::Все'),
+  waiting: t('Ждут ответа'),
+  answered: t('Отвечено'),
+  closed: t('Закрытые'),
+}
 const MAX_FILE_MB = String(MAX_FILE_BYTES / (1024 * 1024))
+
+// Вопросы для подсказки «Может, ответ уже есть»: на языке страницы, ответ — только начало простым текстом. «report»
+// («куда писать») выкидываем: человек уже там.
+const FAQ_BODY_CHARS = 400
+const faqItems = FAQ.flatMap((g) => g.items)
+  .filter((i) => i.id !== 'report')
+  .map((i) => ({ id: i.id, q: t(i.q), body: plainText(i.a.map((p) => t(p)).join(' ')).slice(0, FAQ_BODY_CHARS) }))
 
 const strings = {
   lang,
-  kinds: { support: t('Обращение'), bug: t('Баг'), idea: t('Идея') },
+  kinds: KIND_LABELS,
+  kindHints: KIND_HINTS,
   topics: TOPIC_LABELS,
   platforms: PLATFORM_LABELS,
   status: { waiting: t('Ждёт ответа'), answered: t('Отвечено'), closed: t('Закрыто') },
-  titles: { support: t('Написать в поддержку'), bug: t('Сообщить о баге'), idea: t('Предложить идею') },
+  filters: FILTER_LABELS,
   textLabels: { support: t('Сообщение'), bug: t('Что случилось и как повторить'), idea: t('Твоя идея') },
-  empty: { support: t('Обращений пока нет'), bug: t('Багов и идей пока нет') },
+  idle: { none: t('Здесь появятся твои обращения. Напиши, если что-то не так или есть идея.'), some: t('Выбери обращение слева или напиши новое.') },
+  emptyFilter: t('В этом разделе пусто'),
+  newReply: t('Новый ответ'),
+  staffName: 'Sonar',
   you: t('Ты'),
-  staff: t('Поддержка'),
   telegramFile: t('Вложение в Telegram'),
   download: t('Скачать'),
+  logCode: t('Код журнала'),
   more: t('Показать ещё'),
   moreLoading: t('Загружаем…'),
   retry: t('Попробовать ещё раз'),
@@ -69,6 +109,7 @@ const strings = {
     generic: t('Не получилось отправить. Попробуй ещё раз'),
     network: t('Нет связи с сервером. Проверь интернет и попробуй ещё раз'),
   },
+  faq: { base: href(lang, '/faq'), items: faqItems },
   upload: {
     units: { b: t('{n} Б'), kb: t('{n} КБ'), mb: t('{n} МБ') },
     queued: t('Ждёт очереди'),
@@ -99,127 +140,166 @@ const strings = {
     <button class="btn" type="button" data-sup-retry>{t('Попробовать ещё раз')}</button>
   </div>
 
-  <div class="body" data-sup-body hidden>
-    <!-- ——— список ——— -->
-    <div class="view" data-sup-view="list">
-      <div class="segs" role="group" aria-label={t('Раздел поддержки')}>
-        <button class="seg" type="button" aria-pressed="true" data-sup-section="support">{t('Поддержка')}</button>
-        <button class="seg" type="button" aria-pressed="false" data-sup-section="bug">{t('Баг / идея')}</button>
+  <div class="body" data-sup-body data-pane="list" hidden>
+    <!-- ——— слева: список ——— -->
+    <aside class="side card" aria-labelledby="sup-side-title">
+      <header class="side__head">
+        <h3 class="side__title" id="sup-side-title">{t('Обращения')}</h3>
+        <button class="btn btn--primary side__new" type="button" data-sup-new>{t('Написать')}</button>
+      </header>
+
+      <div class="filters" role="group" aria-label={t('Фильтр обращений')}>
+        {
+          FILTERS.map((f) => (
+            <button class="fchip" type="button" aria-pressed={f === 'all' ? 'true' : 'false'} data-sup-filter={f}>
+              {FILTER_LABELS[f]}
+            </button>
+          ))
+        }
       </div>
 
-      <div class="actions">
-        <button class="btn btn--primary" type="button" data-sup-new="support" data-sup-for="support">{t('Написать')}</button>
-        <button class="btn btn--primary" type="button" data-sup-new="bug" data-sup-for="bug" hidden>{t('Сообщить о баге')}</button>
-        <button class="btn" type="button" data-sup-new="idea" data-sup-for="bug" hidden>{t('Предложить идею')}</button>
+      <div class="side__scroll">
+        <p class="muted side__empty" data-sup-empty hidden></p>
+        <ul class="list" data-sup-list hidden></ul>
+        <div class="more" data-sup-more hidden>
+          <p class="error" role="alert" data-sup-more-error hidden></p>
+          <button class="btn" type="button" data-sup-more-btn></button>
+        </div>
       </div>
 
-      <p class="muted" data-sup-empty hidden></p>
-      <ul class="list card" data-sup-list hidden></ul>
+      <p class="muted bot">{t('Можно писать и в бота — ответ придёт туда и сюда')}</p>
+    </aside>
 
-      <div class="more" data-sup-more hidden>
-        <p class="error" role="alert" data-sup-more-error hidden></p>
-        <button class="btn" type="button" data-sup-more-btn></button>
+    <!-- ——— справа: пусто, новое обращение или переписка ——— -->
+    <div class="main card">
+      <div class="view idle" data-sup-view="idle">
+        <p class="idle__text" data-sup-idle></p>
+        <button class="btn btn--primary" type="button" data-sup-new>{t('Написать')}</button>
       </div>
-    </div>
 
-    <!-- ——— новое обращение ——— -->
-    <form class="view card form" data-sup-view="compose" data-sup-form novalidate hidden>
-      <button class="btn btn--ghost back" type="button" data-sup-back>{t('← Все обращения')}</button>
-      <h3 class="form__title" data-sup-form-title></h3>
+      <form class="view compose" data-sup-view="compose" data-sup-form novalidate hidden>
+        <button class="btn btn--ghost back" type="button" data-sup-back>{t('← Все обращения')}</button>
+        <h3 class="main__title">{t('Новое обращение')}</h3>
 
-      <fieldset class="group" data-sup-modes="support">
-        <legend class="group__label">{t('Тема')}</legend>
-        <div class="chips">
+        <div class="kinds" role="group" aria-label={t('О чём ты пишешь')}>
           {
-            TOPICS.map((topic) => (
-              <label class="chip">
-                <input type="radio" name="topic" value={topic} checked={topic === 'question'} />
-                <span>{TOPIC_LABELS[topic]}</span>
-              </label>
+            KINDS.map((kind) => (
+              <button class="kind" type="button" aria-pressed="false" data-sup-kind={kind}>
+                <Icon name={KIND_ICONS[kind]} size={22} class="kind__icon" />
+                <span class="kind__name">{KIND_LABELS[kind]}</span>
+                <span class="kind__hint">{KIND_HINTS[kind]}</span>
+              </button>
             ))
           }
         </div>
-      </fieldset>
 
-      <fieldset class="group" data-sup-modes="support bug">
-        <legend class="group__label">{t('Где')}</legend>
-        <div class="chips">
-          {
-            PLATFORMS.map((platform) => (
-              <label class="chip">
-                <input type="radio" name="platform" value={platform} />
-                <span>{PLATFORM_LABELS[platform]}</span>
-              </label>
-            ))
-          }
-        </div>
-      </fieldset>
+        <div class="fields" data-sup-fields hidden>
+          <fieldset class="group" data-sup-modes="support">
+            <legend class="group__label">{t('Тема')}</legend>
+            <div class="chips">
+              {
+                TOPICS.map((topic) => (
+                  <label class="chip">
+                    <input type="radio" name="topic" value={topic} checked={topic === 'question'} />
+                    <span>{TOPIC_LABELS[topic]}</span>
+                  </label>
+                ))
+              }
+            </div>
+          </fieldset>
 
-      <label class="field">
-        <span class="field__label" data-sup-text-label></span>
-        <textarea class="field__input field__area" name="text" rows="6" autocomplete="off"></textarea>
-        <span class="error" role="alert" data-sup-text-error hidden></span>
-      </label>
+          <fieldset class="group" data-sup-modes="support bug">
+            <legend class="group__label">{t('Где')}</legend>
+            <div class="chips">
+              {
+                PLATFORMS.map((platform) => (
+                  <label class="chip">
+                    <input type="radio" name="platform" value={platform} />
+                    <span>{PLATFORM_LABELS[platform]}</span>
+                  </label>
+                ))
+              }
+            </div>
+          </fieldset>
 
-      <div data-sup-modes="support bug" data-sup-attach-mount="compose"></div>
-
-      <label class="field" data-sup-modes="support bug">
-        <span class="field__label">{t('Код журнала (необязательно)')}</span>
-        <input class="field__input" name="log_code" type="text" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="SN-7K4QX" />
-        <span class="field__hint muted">{t('Настройки → О приложении → Отправить журнал')}</span>
-        <span class="error" role="alert" data-sup-code-error hidden></span>
-      </label>
-
-      <p class="error" role="alert" data-sup-form-error hidden></p>
-      <div class="actions">
-        <button class="btn btn--primary" type="submit" data-sup-submit>{t('Отправить')}</button>
-      </div>
-    </form>
-
-    <!-- ——— обращение ——— -->
-    <div class="view" data-sup-view="detail" hidden>
-      <button class="btn btn--ghost back" type="button" data-sup-back>{t('← Все обращения')}</button>
-      <p class="muted" data-sup-detail-loading>{t('Открываем обращение…')}</p>
-      <div class="state" data-sup-detail-failed hidden>
-        <p class="muted" data-sup-detail-failed-text></p>
-        <button class="btn" type="button" data-sup-detail-retry>{t('Попробовать ещё раз')}</button>
-      </div>
-
-      <article class="card ticket" data-sup-ticket hidden>
-        <header class="ticket__head">
-          <h3 class="ticket__title" data-sup-ticket-title></h3>
-          <p class="ticket__meta" data-sup-ticket-meta></p>
-        </header>
-        <ul class="msgs" data-sup-msgs></ul>
-
-        <p class="muted" data-sup-closed hidden></p>
-        <form class="reply" data-sup-reply novalidate>
           <label class="field">
-            <span class="field__label">{t('Твой ответ')}</span>
-            <textarea class="field__input field__area" name="text" rows="3" autocomplete="off"></textarea>
-            <span class="error" role="alert" data-sup-reply-text-error hidden></span>
+            <span class="field__label" data-sup-text-label></span>
+            <textarea class="field__input field__area" name="text" rows="6" autocomplete="off"></textarea>
+            <span class="error" role="alert" data-sup-text-error hidden></span>
           </label>
-          <div data-sup-attach-mount="reply"></div>
-          <p class="error" role="alert" data-sup-reply-error hidden></p>
-          <div class="actions">
-            <button class="btn btn--primary" type="submit" data-sup-reply-submit>{t('Отправить')}</button>
-          </div>
-        </form>
-      </article>
-    </div>
 
-    <p class="muted bot">{t('Можно писать и в бота — ответ придёт туда и сюда')}</p>
+          <section class="faq" data-sup-faq aria-labelledby="sup-faq-title" hidden>
+            <h4 class="faq__title" id="sup-faq-title">{t('Может, ответ уже есть')}</h4>
+            <ul class="faq__list" data-sup-faq-list></ul>
+          </section>
+
+          <div data-sup-modes="support bug" data-sup-attach-mount="compose"></div>
+
+          <label class="field" data-sup-modes="support bug">
+            <span class="field__label">{t('Код журнала (необязательно)')}</span>
+            <input class="field__input field__code" name="log_code" type="text" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="SN-7K4QX" />
+            <span class="field__hint muted">{t('Где взять: Настройки → «О приложении» → «Отправить журнал»')}</span>
+            <span class="error" role="alert" data-sup-code-error hidden></span>
+          </label>
+
+          <p class="error" role="alert" data-sup-form-error hidden></p>
+          <div class="actions">
+            <button class="btn btn--primary" type="submit" data-sup-submit>{t('Отправить')}</button>
+            <button class="btn btn--ghost" type="button" data-sup-cancel>{t('Отмена')}</button>
+          </div>
+        </div>
+      </form>
+
+      <div class="view detail" data-sup-view="detail" hidden>
+        <div class="detail__top">
+          <button class="btn btn--ghost back" type="button" data-sup-back>{t('← Все обращения')}</button>
+        </div>
+        <p class="muted detail__state" data-sup-detail-loading>{t('Открываем обращение…')}</p>
+        <div class="state detail__state" data-sup-detail-failed hidden>
+          <p class="muted" data-sup-detail-failed-text></p>
+          <button class="btn" type="button" data-sup-detail-retry>{t('Попробовать ещё раз')}</button>
+        </div>
+
+        <article class="ticket" data-sup-ticket hidden>
+          <header class="ticket__head" data-sup-ticket-head></header>
+          <div class="scroll" data-sup-scroll>
+            <ul class="msgs" data-sup-msgs></ul>
+          </div>
+
+          <p class="muted ticket__closed" data-sup-closed hidden></p>
+          <form class="reply" data-sup-reply novalidate>
+            <label class="field">
+              <span class="field__label">{t('Твой ответ')}</span>
+              <textarea class="field__input field__area" name="text" rows="2" autocomplete="off"></textarea>
+              <span class="error" role="alert" data-sup-reply-text-error hidden></span>
+            </label>
+            <div data-sup-attach-mount="reply"></div>
+            <p class="error" role="alert" data-sup-reply-error hidden></p>
+            <div class="actions">
+              <button class="btn btn--primary" type="submit" data-sup-reply-submit>{t('Отправить')}</button>
+            </div>
+          </form>
+        </article>
+      </div>
+    </div>
   </div>
 
+  <template data-sup-icon="support"><Icon name={KIND_ICONS.support} size={18} /></template>
+  <template data-sup-icon="bug"><Icon name={KIND_ICONS.bug} size={18} /></template>
+  <template data-sup-icon="idea"><Icon name={KIND_ICONS.idea} size={18} /></template>
+
   <template data-sup-attach>
-    <div class="group">
+    <div class="group dz" data-up-drop>
       <span class="group__label">{t('Файлы')}</span>
-      <p class="field__hint muted">{t('Картинки и видео, до {n} файлов, каждый до {mb} МБ').replace('{n}', String(MAX_FILES)).replace('{mb}', MAX_FILE_MB)}</p>
+      <div class="dz__box">
+        <div class="dz__row">
+          <span class="dz__text">{t('Перетащи файлы сюда')}</span>
+          <button class="btn" type="button" data-up-add>{t('Добавить файл')}</button>
+        </div>
+        <p class="field__hint muted">{t('Картинки и видео, до {n} файлов, каждый до {mb} МБ').replace('{n}', String(MAX_FILES)).replace('{mb}', MAX_FILE_MB)}</p>
+      </div>
       <ul class="up" data-up-list></ul>
       <p class="error" role="alert" data-up-note hidden></p>
-      <div class="actions">
-        <button class="btn" type="button" data-up-add>{t('Добавить файл')}</button>
-      </div>
       <input class="sr-only" type="file" accept={MEDIA_ACCEPT} multiple tabindex="-1" aria-hidden="true" data-up-input />
     </div>
   </template>
@@ -230,45 +310,50 @@ const strings = {
 <style>
   .pane { display: grid; gap: 16px; align-content: start; min-height: 160px; padding-block: 8px; min-width: 0; }
   .state { display: grid; gap: 12px; justify-items: start; margin: 0; }
-  .state[hidden] { display: none; }
-  .body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 20px; min-width: 0; }
-  .body[hidden] { display: none; }
-  .view { display: grid; gap: 16px; align-content: start; min-width: 0; }
   /* display у блоков ниже задан классами, поэтому `hidden` без !important их не прячет */
   [hidden] { display: none !important; }
+  .error { margin: 0; font-size: 14px; color: var(--down); }
+  .actions { display: flex; flex-wrap: wrap; gap: 10px; }
 
-  .segs { display: inline-flex; width: fit-content; max-width: 100%; padding: 4px; gap: 4px; border-radius: var(--r-pill); background: var(--surface-1); border: 1px solid var(--border); }
-  .seg {
-    min-height: 40px;
-    padding: 0 18px;
-    border: 0;
+  /* ——— раскладка: на телефоне колонки по очереди, от 960 px — рядом, каждая листается сама ——— */
+  .body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; min-width: 0; }
+  .body[data-pane='list'] .main { display: none; }
+  .body[data-pane='main'] .side { display: none; }
+  .side, .main { display: flex; flex-direction: column; min-width: 0; border-radius: var(--r-lg); }
+
+  /* ——— список ——— */
+  .side__head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 16px 16px 4px 20px; }
+  .side__title { font-size: 18px; }
+  .side__new { min-height: 40px; padding: 0 18px; }
+  .filters { display: flex; flex-wrap: wrap; gap: 6px; padding: 12px 16px; }
+  .fchip {
+    flex: none;
+    min-height: 36px;
+    padding: 0 14px;
+    border: 1px solid var(--border);
     border-radius: var(--r-pill);
     background: none;
     color: var(--text-2);
+    font: inherit;
+    font-size: 14px;
     font-weight: 600;
-    font-size: 15px;
     cursor: pointer;
-    transition: color var(--t) var(--ease), background var(--t) var(--ease);
+    transition: color var(--t) var(--ease), background var(--t) var(--ease), border-color var(--t) var(--ease);
   }
-  .seg:hover { color: var(--text); }
-  .seg[aria-pressed='true'] { background: var(--surface-3); color: var(--text); }
-
-  .actions { display: flex; flex-wrap: wrap; gap: 10px; }
-  .actions [hidden] { display: none; }
-  .error { margin: 0; font-size: 14px; color: var(--down); }
-  .error[hidden] { display: none; }
-  .back { justify-self: start; }
-
-  /* ——— список ——— */
-  .list { display: grid; margin: 0; padding: 4px 0; list-style: none; min-width: 0; }
-  .list :global(.ticket-row) { display: block; margin: 0; padding: 0; border-top: 1px solid var(--border); }
+  .fchip:hover { color: var(--text); border-color: var(--border-strong); }
+  .fchip[aria-pressed='true'] { background: var(--surface-3); border-color: var(--border-strong); color: var(--text); }
+  .side__scroll { min-height: 0; border-top: 1px solid var(--border); }
+  .side__empty { margin: 0; padding: 20px; font-size: 14px; }
+  .list { display: grid; margin: 0; padding: 0; list-style: none; min-width: 0; }
+  .list :global(.ticket-row) { margin: 0; padding: 0; border-top: 1px solid var(--border); }
   .list :global(.ticket-row:first-child) { border-top: 0; }
   .list :global(.ticket-open) {
-    display: grid;
-    gap: 4px;
+    display: flex;
+    align-items: flex-start;
+    gap: 12px;
     width: 100%;
-    min-height: 56px;
-    padding: 14px clamp(16px, 3vw, 24px);
+    min-height: 64px;
+    padding: 14px 16px 14px 20px;
     border: 0;
     background: none;
     color: inherit;
@@ -278,12 +363,13 @@ const strings = {
     transition: background var(--t) var(--ease);
   }
   .list :global(.ticket-open:hover) { background: var(--surface-1); }
+  .list :global(.ticket-open[aria-current='true']) { background: var(--surface-2); }
   .list :global(.ticket-open:focus-visible) { outline-offset: -3px; }
-  .list :global(.ticket-row__top) { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; min-width: 0; }
-  .list :global(.ticket-row__title) { font-weight: 600; overflow-wrap: anywhere; }
-  .list :global(.ticket-row__meta) { font-size: 14px; color: var(--text-2); }
+  .list :global(.ticket-row__text) { display: grid; gap: 4px; flex: 1; min-width: 0; }
+  .list :global(.ticket-row__top) { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; min-width: 0; }
+  .list :global(.ticket-row__title) { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .list :global(.ticket-row__date) { flex: none; font-size: 12px; color: var(--text-3); }
   .list :global(.ticket-row__preview) {
-    margin: 0;
     font-size: 14px;
     color: var(--text-2);
     display: -webkit-box;
@@ -293,13 +379,61 @@ const strings = {
     overflow: hidden;
     overflow-wrap: anywhere;
   }
-  :global(.pill--ok) { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 40%, transparent); }
-  :global(.pill--quiet) { color: var(--text-3); border-color: var(--border); }
-  .more { display: grid; gap: 10px; justify-items: start; }
+  .list :global(.ticket-row__foot) { display: flex; align-items: center; gap: 8px; }
+  .list :global(.ticket-row__dot) { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); }
 
-  /* ——— форма ——— */
-  .form { gap: 18px; padding: clamp(18px, 3vw, 28px); max-width: 640px; }
-  .form__title { font-size: 20px; }
+  /* значок вида: плитка поменьше карточки, у вложенного радиус меньше внешнего */
+  :global(.kind-badge) {
+    display: inline-grid;
+    place-items: center;
+    flex: none;
+    width: 32px;
+    height: 32px;
+    border-radius: var(--r-sm);
+    background: var(--surface-2);
+    color: var(--text-2);
+  }
+  .list :global(.ticket-open[aria-current='true'] .kind-badge) { background: var(--surface-3); }
+  :global(.kind-badge svg) { width: 18px; height: 18px; }
+
+  /* статус цветной меткой */
+  :global(.pill--waiting) { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 40%, transparent); }
+  :global(.pill--answered) { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 40%, transparent); }
+  :global(.pill--closed) { color: var(--text-3); border-color: var(--border); }
+
+  .more { display: grid; gap: 10px; justify-items: start; padding: 14px 20px; border-top: 1px solid var(--border); }
+  .bot { margin: 0; padding: 12px 20px 16px; border-top: 1px solid var(--border); font-size: 13px; }
+
+  /* ——— правая часть ——— */
+  .view { display: grid; gap: 16px; align-content: start; min-width: 0; padding: clamp(16px, 3vw, 24px); }
+  .back { justify-self: start; min-height: 40px; padding: 0 14px; margin: -6px 0 0 -8px; }
+  .main__title { font-size: 20px; }
+
+  .idle { place-content: center; justify-items: center; text-align: center; gap: 18px; min-height: 280px; }
+  .idle__text { margin: 0; max-width: 34ch; color: var(--text-2); }
+
+  /* ——— новое обращение ——— */
+  .kinds { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+  .kind {
+    display: grid;
+    align-content: start;
+    justify-items: start;
+    gap: 6px;
+    padding: 14px;
+    border: 1px solid var(--border);
+    border-radius: var(--r-md);
+    background: var(--surface-1);
+    color: var(--text-2);
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+    transition: border-color var(--t) var(--ease), background var(--t) var(--ease), color var(--t) var(--ease);
+  }
+  .kind:hover { border-color: var(--border-strong); color: var(--text); }
+  .kind[aria-pressed='true'] { background: var(--surface-3); border-color: var(--text); color: var(--text); }
+  .kind__name { font-weight: 600; font-size: 16px; color: var(--text); }
+  .kind__hint { font-size: 13px; line-height: 1.35; color: var(--text-2); }
+  .fields { display: grid; gap: 18px; }
   .group { display: grid; gap: 10px; margin: 0; padding: 0; border: 0; min-width: 0; }
   .group__label { padding: 0; font-size: 14px; font-weight: 600; }
   .chips { display: flex; flex-wrap: wrap; gap: 8px; }
@@ -328,7 +462,7 @@ const strings = {
   .field__input {
     min-height: 48px;
     padding: 0 16px;
-    border-radius: var(--r-lg);
+    border-radius: var(--r-md);
     background: var(--surface-1);
     border: 1px solid var(--border);
     outline: none;
@@ -338,11 +472,23 @@ const strings = {
   .field__input:hover { border-color: var(--border-strong); }
   .field__input:focus { border-color: var(--text); }
   .field__area { padding: 12px 16px; resize: vertical; min-height: 120px; line-height: 1.5; font-family: inherit; }
+  .field__code { max-width: 220px; letter-spacing: 0.04em; text-transform: uppercase; }
+  .field__code::placeholder { text-transform: none; }
+
+  /* подсказка из FAQ: не карточка и не баннер, просто строки со ссылками под полем */
+  .faq { display: grid; gap: 8px; padding: 12px 16px; border-radius: var(--r-md); border: 1px solid var(--border); background: var(--surface-1); }
+  .faq__title { margin: 0; font-size: 14px; font-weight: 600; }
+  .faq__list { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; }
+  .faq__list :global(a) { display: inline-block; padding-block: 4px; overflow-wrap: anywhere; }
 
   /* ——— вложения (разметка из <template>, строки рисует скрипт) ——— */
+  .dz__box { display: grid; gap: 6px; padding: 12px 14px; border-radius: var(--r-md); border: 1px dashed var(--border-strong); transition: background var(--t) var(--ease), border-color var(--t) var(--ease); }
+  .dz__row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
+  .dz__text { color: var(--text-2); font-size: 15px; }
+  .dz.is-drag .dz__box { background: var(--surface-2); border-color: var(--text); }
   .up { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
   .up:empty { display: none; }
-  .up :global(.up__item) { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border-radius: var(--r-lg); border: 1px solid var(--border); background: var(--surface-1); min-width: 0; }
+  .up :global(.up__item) { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border-radius: var(--r-md); border: 1px solid var(--border); background: var(--surface-1); min-width: 0; }
   .up :global(.up__item[data-state='failed']) { border-color: color-mix(in srgb, var(--down) 45%, var(--border)); }
   .up :global(.up__text) { display: grid; gap: 4px; flex: 1; min-width: 0; }
   .up :global(.up__head) { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; min-width: 0; }
@@ -357,32 +503,72 @@ const strings = {
   .up :global(.up__remove) { flex: none; min-height: 40px; padding: 0 14px; }
 
   /* ——— обращение ——— */
-  .ticket { display: grid; gap: 18px; padding: clamp(18px, 3vw, 28px); min-width: 0; }
-  .ticket__head { display: grid; gap: 6px; }
-  .ticket__title { font-size: 20px; overflow-wrap: anywhere; }
-  .ticket__meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin: 0; font-size: 14px; color: var(--text-2); }
-  .msgs { display: grid; gap: 12px; margin: 0; padding: 0; list-style: none; }
-  .msgs :global(.msg) { display: grid; gap: 6px; max-width: min(520px, 92%); padding: 12px 16px; border-radius: var(--r-lg); background: var(--surface-1); border: 1px solid var(--border); min-width: 0; }
-  .msgs :global(.msg--user) { justify-self: end; background: var(--surface-3); border-color: var(--border-strong); }
-  .msgs :global(.msg--admin) { justify-self: start; }
-  .msgs :global(.msg__who) { display: flex; flex-wrap: wrap; gap: 2px 10px; font-size: 13px; color: var(--text-2); }
-  .msgs :global(.msg__name) { font-weight: 600; color: var(--text); }
+  .detail { padding: 0; gap: 0; }
+  .detail__top { padding: clamp(16px, 3vw, 24px) clamp(16px, 3vw, 24px) 0; }
+  .detail__state { margin: 0; padding: 16px clamp(16px, 3vw, 24px); }
+  .ticket { display: flex; flex-direction: column; min-height: 0; flex: 1; min-width: 0; }
+  .ticket__head { display: grid; gap: 8px; padding: 12px clamp(16px, 3vw, 24px) 16px; border-bottom: 1px solid var(--border); }
+  .ticket__head :global(.ticket__top) { display: flex; align-items: center; gap: 12px; min-width: 0; }
+  .ticket__head :global(.ticket__title) { font-size: 20px; overflow-wrap: anywhere; min-width: 0; }
+  .ticket__head :global(.ticket__id) { margin-left: auto; font-size: 13px; color: var(--text-3); font-variant-numeric: tabular-nums; }
+  .ticket__head :global(.ticket__meta) { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 0; font-size: 14px; color: var(--text-2); }
+  .ticket__head :global(.ticket__code) { font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace; font-size: 13px; }
+  .scroll { padding: 16px clamp(16px, 3vw, 24px); min-width: 0; }
+  .msgs { display: grid; gap: 14px; margin: 0; padding: 0; list-style: none; }
+  .msgs :global(.msg) { display: grid; gap: 4px; max-width: min(560px, 88%); min-width: 0; }
+  .msgs :global(.msg--user) { justify-self: end; justify-items: end; }
+  .msgs :global(.msg--admin) { justify-self: start; justify-items: start; }
+  .msgs :global(.msg__who) { display: flex; flex-wrap: wrap; gap: 2px 8px; padding-inline: 4px; font-size: 12px; color: var(--text-3); }
+  .msgs :global(.msg__name) { font-weight: 600; color: var(--text-2); }
+  .msgs :global(.msg__bubble) { display: grid; gap: 8px; max-width: 100%; min-width: 0; padding: 10px 14px; border-radius: var(--r-lg); background: var(--surface-1); border: 1px solid var(--border); }
+  .msgs :global(.msg--user .msg__bubble) { background: var(--surface-3); border-color: var(--border-strong); border-bottom-right-radius: 4px; }
+  .msgs :global(.msg--admin .msg__bubble) { border-bottom-left-radius: 4px; }
   .msgs :global(.msg__text) { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
-  .msgs :global(.msg__files) { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; font-size: 14px; }
+  .msgs :global(.msg__tg) { color: var(--text-2); font-size: 14px; }
+  .msgs :global(.msg__files) { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; font-size: 14px; }
+  .msgs :global(.msg__attach) { display: grid; gap: 6px; min-width: 0; }
   .msgs :global(.msg__file) { overflow-wrap: anywhere; }
-  .reply { display: grid; gap: 14px; }
+  .msgs :global(.msg__open) { display: block; width: fit-content; max-width: 100%; border-radius: var(--r-sm); overflow: hidden; }
+  .msgs :global(.msg__img) { display: block; max-width: 100%; max-height: 260px; object-fit: cover; background: var(--surface-2); }
+  .msgs :global(.msg__video) { display: block; width: 100%; max-height: 300px; border-radius: var(--r-sm); background: #000; }
+  .ticket__closed { margin: 0; padding: 16px clamp(16px, 3vw, 24px); border-top: 1px solid var(--border); }
+  .reply { display: grid; gap: 12px; padding: 14px clamp(16px, 3vw, 24px) clamp(16px, 3vw, 24px); border-top: 1px solid var(--border); }
+  /* ответ — узкая полоса под перепиской: поле пониже, блок файлов в одну строку без подсказки */
+  .reply { gap: 10px; }
+  .reply .field__area { min-height: 56px; }
+  .reply .group { gap: 6px; }
+  .reply .group__label, .reply .dz__box .field__hint { display: none; }
+  .reply .dz__box { padding: 8px 10px 8px 14px; }
+  .reply .dz__box .btn { min-height: 40px; padding: 0 16px; }
 
-  .bot { margin: 0; font-size: 14px; }
-
+  @media (min-width: 960px) {
+    .body {
+      grid-template-columns: 320px minmax(0, 1fr);
+      gap: 20px;
+      height: clamp(540px, calc(100dvh - 230px), 780px);
+    }
+    .body[data-pane='list'] .main, .body[data-pane='main'] .side { display: flex; }
+    .side, .main { overflow: hidden; }
+    .side__scroll { flex: 1; overflow-y: auto; }
+    .main > .view { flex: 1 1 0; min-height: 0; }
+    .compose { overflow-y: auto; }
+    .detail { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+    .detail__top { display: none; }
+    .ticket__head { padding-top: 20px; }
+    .scroll { flex: 1; min-height: 0; overflow-y: auto; }
+    .back { display: none; }
+    .side__empty[data-none] { display: none !important; }
+  }
   @media (max-width: 640px) {
-    .actions .btn { flex: 1 1 160px; }
-    .segs { width: 100%; }
-    .seg { flex: 1; padding: 0 10px; }
+    .kinds { grid-template-columns: minmax(0, 1fr); }
+    .kind { grid-template-columns: auto 1fr; align-items: center; column-gap: 12px; row-gap: 2px; }
+    .kind :global(.kind__icon) { grid-row: span 2; }
+    .actions .btn { flex: 1 1 140px; }
     .msgs :global(.msg) { max-width: 100%; }
     .up :global(.up__item) { flex-wrap: wrap; }
     .up :global(.up__remove) { flex: 1 1 100%; }
   }
   @media (prefers-reduced-motion: reduce) {
-    .seg, .chip span, .field__input, .list :global(.ticket-open) { transition: none; }
+    .fchip, .kind, .chip span, .field__input, .dz__box, .list :global(.ticket-open) { transition: none; }
   }
 </style>

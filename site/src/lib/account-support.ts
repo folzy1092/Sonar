@@ -9,12 +9,13 @@ export type TicketKind = 'support' | 'bug' | 'idea'
 export type TicketTopic = 'error' | 'payment' | 'account' | 'question'
 export type TicketPlatform = 'windows' | 'ios' | 'android' | 'web'
 export type TicketStatus = 'waiting' | 'answered' | 'closed'
-/** Два сегмента вкладки: «Поддержка» и «Баг / идея». */
-export type Section = 'support' | 'bug'
+/** Чипы-фильтры списка (на клиенте, по загруженным обращениям). */
+export type TicketFilter = 'all' | 'waiting' | 'answered' | 'closed'
 
 export const TOPICS: readonly TicketTopic[] = ['error', 'payment', 'account', 'question']
 export const PLATFORMS: readonly TicketPlatform[] = ['windows', 'ios', 'android', 'web']
 export const STATUSES: readonly TicketStatus[] = ['waiting', 'answered', 'closed']
+export const FILTERS: readonly TicketFilter[] = ['all', 'waiting', 'answered', 'closed']
 
 export const MAX_TEXT = 4000
 export const MAX_FILES = 5
@@ -52,6 +53,8 @@ export interface TicketMessage {
 
 export interface TicketDetail extends Ticket {
   readonly messages: readonly TicketMessage[]
+  /** Код журнала `SN-XXXXX`, если обращение с ним. */
+  readonly logCode: string | null
 }
 
 export interface TicketPage {
@@ -73,8 +76,64 @@ function readTime(v: unknown): number | null {
 
 const oneOf = <T extends string>(list: readonly T[], v: unknown): T | null => (list as readonly string[]).includes(v as string) ? (v as T) : null
 
-/** Тема → сегмент: идея живёт рядом с багом. */
-export const sectionOf = (kind: TicketKind): Section => (kind === 'support' ? 'support' : 'bug')
+/** Какие обращения показывает чип: «Все» — всё, остальные — по статусу. */
+export function filterTickets<T extends Pick<Ticket, 'status'>>(tickets: readonly T[], filter: TicketFilter): T[] {
+  return filter === 'all' ? [...tickets] : tickets.filter((t) => t.status === filter)
+}
+
+// ---- «новый ответ» ----
+
+/** Ключ `localStorage`: карта «id обращения → когда его открывали в последний раз (мс)». Сервер этого не знает. */
+export const SEEN_KEY = 'sonar.support.seen'
+/** Сколько обращений помним: старые отбрасываются, карта не растёт вечно. */
+export const SEEN_LIMIT = 300
+
+export type SeenMap = Readonly<Record<string, number>>
+
+/** Читает карту из строки хранилища; кривое и чужое выбрасывается, пустая строка и мусор — пустая карта. */
+export function parseSeen(raw: string | null): SeenMap {
+  if (!raw) return {}
+  let data: unknown
+  try {
+    data = JSON.parse(raw)
+  } catch {
+    return {}
+  }
+  if (!isObj(data)) return {}
+  const out: Record<string, number> = {}
+  for (const [id, at] of Object.entries(data)) {
+    if (ID_RE.test(id) && typeof at === 'number' && Number.isFinite(at) && at > 0 && at < MAX_TIME) out[id] = at
+  }
+  return out
+}
+
+/** Отмечает обращение просмотренным в момент `at`; больше `limit` записей — отбрасываются самые давние. Время не откатывается назад. */
+export function markSeen(seen: SeenMap, id: string, at: number, limit = SEEN_LIMIT): SeenMap {
+  if (!ID_RE.test(id) || !Number.isFinite(at) || at <= 0) return seen
+  const next: Record<string, number> = { ...seen, [id]: Math.max(at, seen[id] ?? 0) }
+  const ids = Object.keys(next)
+  if (ids.length <= limit) return next
+  const keep = ids.sort((a, b) => next[b] - next[a]).slice(0, limit)
+  return Object.fromEntries(keep.map((k) => [k, next[k]]))
+}
+
+/** Точка «новый ответ»: ответили и это позже, чем человек открывал обращение (не открывал никогда — тоже новый). */
+export function hasNewReply(t: Pick<Ticket, 'id' | 'status' | 'updatedAt'>, seen: SeenMap): boolean {
+  return t.status === 'answered' && t.updatedAt > (seen[t.id] ?? 0)
+}
+
+// ---- вложения в сообщении ----
+
+export type MediaKind = 'image' | 'video' | 'file'
+
+/** Чем показать вложение: картинка, видео (плеер) или просто файл. HEIC браузеры почти не рисуют — только ссылка. */
+export function mediaKind(f: Pick<SupportFile, 'mime' | 'name'>): MediaKind {
+  const mime = f.mime.toLowerCase()
+  if (/\.(heic|heif)$/i.test(f.name) || /^image\/hei[cf]/.test(mime)) return 'file'
+  if (mime.startsWith('image/')) return 'image'
+  if (mime.startsWith('video/')) return 'video'
+  return 'file'
+}
 
 // ---- разбор ответов ----
 
@@ -139,7 +198,12 @@ function readMessage(raw: unknown): TicketMessage | null {
 export function readTicketDetail(raw: unknown): TicketDetail | null {
   const ticket = readTicket(raw)
   if (!ticket || !isObj(raw) || !Array.isArray(raw.messages)) return null
-  return { ...ticket, messages: raw.messages.flatMap((m) => readMessage(m) ?? []) }
+  const code = typeof raw.log_code === 'string' ? parseLogCode(raw.log_code) : null
+  return {
+    ...ticket,
+    messages: raw.messages.flatMap((m) => readMessage(m) ?? []),
+    logCode: code?.state === 'ok' ? code.code : null,
+  }
 }
 
 /** Ответ `POST /api/web/support/uploads`. */

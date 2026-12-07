@@ -6,17 +6,22 @@ import {
   MAX_FILES,
   MAX_FILE_BYTES,
   MAX_TEXT,
+  SEEN_LIMIT,
   defaultPlatform,
   fileProblem,
+  filterTickets,
   formProblem,
+  hasNewReply,
+  markSeen,
+  mediaKind,
   mergeTickets,
+  parseSeen,
   parseLogCode,
   parseSupportHash,
   readCreatedId,
   readTicketDetail,
   readTicketPage,
   readUpload,
-  sectionOf,
   sizeLabel,
   statusLabel,
   supportErrorKind,
@@ -90,11 +95,110 @@ describe('разбор списка', () => {
     expect(t?.createdAt).toBe(1_780_000_000_000)
     expect(t?.updatedAt).toBe(1_780_000_000_000)
   })
+})
 
-  it('сегмент: идея лежит рядом с багом', () => {
-    expect(sectionOf('support')).toBe('support')
-    expect(sectionOf('bug')).toBe('bug')
-    expect(sectionOf('idea')).toBe('bug')
+describe('фильтр списка', () => {
+  const list = readTicketPage({
+    items: [
+      ticket({ id: 1, status: 'waiting' }),
+      ticket({ id: 2, status: 'answered' }),
+      ticket({ id: 3, status: 'closed' }),
+      ticket({ id: 4, status: 'waiting', kind: 'bug' }),
+    ],
+  })!.items
+
+  it('«Все» оставляет всё и не трогает исходный массив', () => {
+    const all = filterTickets(list, 'all')
+    expect(all.map((t) => t.id)).toEqual(['1', '2', '3', '4'])
+    expect(all).not.toBe(list)
+  })
+
+  it('остальные чипы — по статусу, вид (проблема, баг, идея) не важен', () => {
+    expect(filterTickets(list, 'waiting').map((t) => t.id)).toEqual(['1', '4'])
+    expect(filterTickets(list, 'answered').map((t) => t.id)).toEqual(['2'])
+    expect(filterTickets(list, 'closed').map((t) => t.id)).toEqual(['3'])
+  })
+
+  it('пустой список — пустой результат', () => {
+    expect(filterTickets([], 'waiting')).toEqual([])
+  })
+})
+
+describe('«новый ответ»', () => {
+  const t = (over: Partial<{ id: string; status: 'waiting' | 'answered' | 'closed'; updatedAt: number }> = {}) => ({
+    id: '7',
+    status: 'answered' as const,
+    updatedAt: NOW,
+    ...over,
+  })
+
+  it('отвечено и открывали раньше ответа — точка есть', () => {
+    expect(hasNewReply(t(), { '7': NOW - 1 })).toBe(true)
+  })
+
+  it('открывали после ответа или в тот же момент — точки нет', () => {
+    expect(hasNewReply(t(), { '7': NOW })).toBe(false)
+    expect(hasNewReply(t(), { '7': NOW + 5 })).toBe(false)
+  })
+
+  it('не открывали ни разу — точка есть', () => {
+    expect(hasNewReply(t(), {})).toBe(true)
+    expect(hasNewReply(t(), { '8': NOW + 5 })).toBe(true)
+  })
+
+  it('ждёт ответа и закрыто — точки нет, как бы давно ни открывали', () => {
+    expect(hasNewReply(t({ status: 'waiting' }), {})).toBe(false)
+    expect(hasNewReply(t({ status: 'closed' }), {})).toBe(false)
+  })
+
+  it('карта просмотров: чтение из строки хранилища выбрасывает мусор', () => {
+    expect(parseSeen(null)).toEqual({})
+    expect(parseSeen('')).toEqual({})
+    expect(parseSeen('не json')).toEqual({})
+    expect(parseSeen('[1,2]')).toEqual({})
+    expect(parseSeen('{"7": 1000, "a/b": 5, "9": "вчера", "10": -1, "11": null}')).toEqual({ '7': 1000 })
+  })
+
+  it('отметка просмотра пишет время и не откатывает его назад', () => {
+    const a = markSeen({}, '7', 1000)
+    expect(a).toEqual({ '7': 1000 })
+    expect(markSeen(a, '7', 500)).toEqual({ '7': 1000 })
+    expect(markSeen(a, '7', 2000)).toEqual({ '7': 2000 })
+    expect(markSeen(a, '8', 3000)).toEqual({ '7': 1000, '8': 3000 })
+    expect(a).toEqual({ '7': 1000 })
+  })
+
+  it('кривой id и время не попадают в карту', () => {
+    expect(markSeen({}, 'a/b', 1000)).toEqual({})
+    expect(markSeen({}, '7', Number.NaN)).toEqual({})
+    expect(markSeen({}, '7', 0)).toEqual({})
+  })
+
+  it('карта не растёт: старые просмотры отбрасываются', () => {
+    let seen = {}
+    for (let i = 1; i <= 5; i++) seen = markSeen(seen, String(i), i * 1000, 3)
+    expect(seen).toEqual({ '3': 3000, '4': 4000, '5': 5000 })
+    expect(SEEN_LIMIT).toBeGreaterThan(50)
+  })
+
+  it('открыл — точка гаснет, пришёл новый ответ — загорается снова', () => {
+    const seen = markSeen({}, '7', NOW)
+    expect(hasNewReply(t(), seen)).toBe(false)
+    expect(hasNewReply(t({ updatedAt: NOW + 60_000 }), seen)).toBe(true)
+  })
+})
+
+describe('вложения: чем показать', () => {
+  it('картинка, видео, остальное', () => {
+    expect(mediaKind({ mime: 'image/png', name: 'a.png' })).toBe('image')
+    expect(mediaKind({ mime: 'video/mp4', name: 'a.mp4' })).toBe('video')
+    expect(mediaKind({ mime: 'application/pdf', name: 'a.pdf' })).toBe('file')
+    expect(mediaKind({ mime: '', name: 'a' })).toBe('file')
+  })
+
+  it('HEIC браузеры не рисуют — только ссылка', () => {
+    expect(mediaKind({ mime: 'image/heic', name: 'IMG.HEIC' })).toBe('file')
+    expect(mediaKind({ mime: 'image/jpeg', name: 'IMG.heic' })).toBe('file')
   })
 })
 
@@ -132,6 +236,13 @@ describe('карточка обращения', () => {
   it('file_kind при наличии файлов — не вложение в Telegram', () => {
     const d = readTicketDetail({ ...detail, messages: [{ ...detail.messages[0], file_kind: 'photo' }] })
     expect(d?.messages[0].telegramAttachment).toBe(false)
+  })
+
+  it('код журнала: нормализуется, кривой и пустой — null', () => {
+    expect(readTicketDetail({ ...detail, log_code: 'sn7k4qx' })?.logCode).toBe('SN-7K4QX')
+    expect(readTicketDetail({ ...detail, log_code: 'DX-1' })?.logCode).toBeNull()
+    expect(readTicketDetail({ ...detail, log_code: null })?.logCode).toBeNull()
+    expect(readTicketDetail(detail)?.logCode).toBeNull()
   })
 
   it('без messages — null', () => {
