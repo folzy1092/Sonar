@@ -1,0 +1,83 @@
+---
+// Вход в кабинет: логин и пароль или одноразовая ссылка из бота в Telegram. Почты и Google в Sonar нет. Живая часть —
+// scripts/account.ts (`data-login`, `data-telegram`); тексты ошибок приходят в неё из `AccountApp.astro`.
+import { useT, type Lang } from '../../i18n'
+import Icon from '../Icon.astro'
+
+interface Props {
+  lang: Lang
+}
+
+const { lang } = Astro.props
+const { t } = useT(lang)
+---
+
+<section class="login card" aria-labelledby="login-title">
+  <header class="login__head">
+    <h1 class="login__title" id="login-title">{t('Вход в Sonar')}</h1>
+    <p class="muted">{t('Тот же аккаунт, что в приложении.')}</p>
+  </header>
+
+  <form class="login__form" data-login novalidate>
+    <label class="field">
+      <span class="field__label">{t('Логин')}</span>
+      <input class="field__input" name="login" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" required />
+    </label>
+    <label class="field">
+      <span class="field__label">{t('Пароль')}</span>
+      <input class="field__input" name="password" type="password" autocomplete="current-password" required />
+    </label>
+    <p class="login__error" role="alert" data-login-error hidden></p>
+    <button class="btn btn--primary login__submit" type="submit" data-login-submit>
+      <span data-login-submit-text>{t('Войти')}</span>
+    </button>
+  </form>
+
+  <p class="login__or" aria-hidden="true"><span>{t('или')}</span></p>
+
+  <div class="tg" data-telegram>
+    <button class="btn tg__start" type="button" data-telegram-start>
+      <Icon name="si:telegram" size={20} />
+      {t('Войти через Telegram')}
+    </button>
+    <div class="tg__wait" data-telegram-wait hidden>
+      <p class="tg__title">{t('Подтверди вход в Telegram')}</p>
+      <p class="muted">{t('Бот Sonar пришлёт запрос на вход. Нажми «Разрешить» в боте, и страница откроется сама.')}</p>
+      <div class="tg__actions">
+        <a class="btn btn--primary" href="https://t.me" target="_blank" rel="noopener" data-telegram-link>{t('Открыть бота')}</a>
+        <button class="btn btn--ghost" type="button" data-telegram-cancel>{t('Отмена')}</button>
+      </div>
+    </div>
+    <p class="login__error" role="alert" data-telegram-error hidden></p>
+  </div>
+</section>
+
+<style>
+  .login { display: grid; gap: 22px; max-width: 460px; margin-inline: auto; padding: clamp(22px, 4vw, 36px); }
+  .login__head { display: grid; gap: 8px; }
+  .login__title { font-size: clamp(26px, 4vw, 34px); }
+  .login__form { display: grid; gap: 16px; }
+  .field { display: grid; gap: 6px; }
+  .field__label { font-size: 14px; font-weight: 600; }
+  .field__input {
+    min-height: 50px;
+    padding: 0 16px;
+    border-radius: var(--r-lg);
+    background: var(--surface-1);
+    border: 1px solid var(--border);
+    outline: none;
+    font-size: 16px;
+    transition: border-color var(--t) var(--ease);
+  }
+  .field__input:hover { border-color: var(--border-strong); }
+  .field__input:focus { border-color: var(--text); }
+  .login__submit { width: 100%; min-height: 52px; }
+  .login__error { margin: 0; font-size: 14px; color: var(--down); }
+  .login__or { display: flex; align-items: center; gap: 14px; margin: 0; font-size: 13px; color: var(--text-3); }
+  .login__or::before, .login__or::after { content: ''; flex: 1; height: 1px; background: var(--border); }
+  .tg { display: grid; gap: 14px; }
+  .tg__start { width: 100%; min-height: 52px; }
+  .tg__wait { display: grid; gap: 10px; padding: 16px; border-radius: var(--r-lg); border: 1px dashed var(--border-strong); }
+  .tg__title { font-weight: 600; }
+  .tg__actions { display: flex; flex-wrap: wrap; gap: 10px; }
+</style>

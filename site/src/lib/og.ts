@@ -17,6 +17,7 @@ export const OG_PAGES: Readonly<Record<string, { slug: string; title: string }>>
   '/delete': { slug: 'delete', title: 'Удаление данных' },
   '/t': { slug: 'track', title: 'Трек в Sonar' },
   '/p': { slug: 'playlist', title: 'Плейлист в Sonar' },
+  '/account': { slug: 'account', title: 'Кабинет Sonar' },
 }
 
 export const OG_W = 1200

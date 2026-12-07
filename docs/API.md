@@ -270,6 +270,9 @@ TasteMatch = {percent: 0…100, level: "very" | "similar" | "different",
 | `POST /web/login` | `{login, password}` | `200 {user}` + `Set-Cookie: sonar_web`; ошибки — как у `POST /auth/login` (`401 bad_credentials`, `429 too_many`, `403 account_banned`) |
 | `POST /web/logout` | — | `204`, сессия удалена, cookie стёрта; без сессии — тоже `204` |
 | `GET /web/me` | — | `200 {user, device_id}` (`device_id` — `web_…` текущей сессии); нет или неверная cookie — `401 unauthorized`, заблокирован — `403 account_banned` |
+| `GET /web/profile` | — | `200 {user, banner_url, api_key}` — данные вкладки «Профиль» кабинета. `user` — как в `GET /web/me`, но `avatar_url` — настоящий адрес аватара (`…/api/public/users/<username>/avatar?v=…`, `null` — аватара нет); `banner_url` — адрес баннера или `null`; `api_key` — `{key, created_at}` (мс) или `null`, если ключ не выпускали. Нет сессии — `401 unauthorized` |
+| `POST /web/api-key` | — | `200 {key, created_at}` — выпустить ключ API или заменить прежний (старый сразу перестаёт работать в `/oauth/*`). Тот же ключ, что в боте и в `POST /integrations/api-key` приложений |
+| `DELETE /web/api-key` | — | `204` — ключ отозван; если ключа не было — тоже `204` |
 | `POST /web/telegram/start` | — | `200 {request_id, link, expires_at}`; `link` — `https://t.me/<бот>?start=link_<код>`, живёт 5 минут |
 | `GET /web/telegram/poll/{request_id}` | — | `{status: "pending" \| "rejected" \| "expired"}`; после «Разрешить» в боте — `200 {status: "approved", user}` + `Set-Cookie`. Повторный опрос в течение двух минут отдаёт ту же сессию. Чужой код или запрос из приложения — `404` |
 

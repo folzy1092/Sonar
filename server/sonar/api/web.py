@@ -8,11 +8,12 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, Request, Response
 from fastapi.responses import JSONResponse
 
-from .. import sessions, web_sessions
+from .. import profile_look, public_profile, sessions, web_sessions
 from ..accounts import AccountError
 from .auth import account_error, body, text_field
 from .deps import _reject, client_ip
 from .errors import ApiError
+from .integrations import _created_at
 
 SAFE_METHODS = ("GET", "HEAD", "OPTIONS")
 
@@ -86,6 +87,48 @@ async def logout(request: Request):
 async def me(request: Request, s: sessions.Session = Depends(web_session)):
     st = request.app.state
     return {"user": sessions.user_json(st.con, st.accounts.by_id(s.user_id)), "device_id": s.device_id}
+
+
+# ---- кабинет: вкладка «Профиль» ----
+
+def _account(request: Request, s: sessions.Session):
+    user = request.app.state.accounts.by_id(s.user_id)
+    if user is None:
+        raise ApiError(401, "unauthorized", "Нет или неверная сессия")
+    return user
+
+
+def _api_key(request: Request, user) -> dict | None:
+    """Ключ API аккаунта (тот же, что в боте и приложениях) и когда выпущен; `None` — ключа нет."""
+    key = request.app.state.accounts.token(user)
+    if key is None:
+        return None
+    return {"key": key, "created_at": _created_at(request, user.id)}
+
+
+@router.get("/profile")
+async def profile(request: Request, s: sessions.Session = Depends(web_session)):
+    """Данные вкладки «Профиль»: пользователь с настоящим адресом аватара, баннер и ключ API."""
+    st = request.app.state
+    user = _account(request, s)
+    user_json = sessions.user_json(st.con, user)
+    user_json["avatar_url"] = public_profile.avatar_url(user.username, public_profile.avatar(st.con, user.id))
+    banner = profile_look.image_url(user.username, "banner", profile_look.image(st.con, user.id, "banner"))
+    return {"user": user_json, "banner_url": banner, "api_key": _api_key(request, user)}
+
+
+@router.post("/api-key")
+async def new_api_key(request: Request, s: sessions.Session = Depends(web_session)):
+    """Выпустить ключ API; если ключ уже был — заменить (старый перестаёт работать)."""
+    user = _account(request, s)
+    key = request.app.state.accounts.new_token(user)
+    return {"key": key, "created_at": _created_at(request, user.id)}
+
+
+@router.delete("/api-key", status_code=204)
+async def drop_api_key(request: Request, s: sessions.Session = Depends(web_session)):
+    request.app.state.accounts.revoke_token(_account(request, s))
+    return Response(status_code=204)
 
 
 # ---- Telegram: одноразовая ссылка из бота (тот же поток, что `POST /auth/telegram/start`, purpose = login) ----

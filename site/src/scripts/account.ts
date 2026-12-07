@@ -1,0 +1,529 @@
+// Живая часть /account: вид (загрузка / вход / вкладки) по `GET /api/web/me`, вход по паролю и через Telegram,
+// вкладки с хэшем адреса, «Профиль» и ключ API. Логика разбора — `lib/account.ts` (покрыта тестами); запросы — только
+// к своему `/api/web/*` с cookie `sonar_web` (CSP `connect-src 'self'`).
+import {
+  TELEGRAM_MAX_FAILS,
+  TELEGRAM_POLL_MS,
+  apiErrorKind,
+  avatarLetter,
+  dayLabel,
+  maskKey,
+  moveTab,
+  parseTabHash,
+  profilePath,
+  readApiKey,
+  readProfile,
+  readTelegramPoll,
+  readTelegramStart,
+  sinceLabel,
+  tabHash,
+  TAB_IDS,
+  type AccountProfile,
+  type ApiKey,
+  type TabId,
+} from '../lib/account'
+import type { Lang } from '../i18n'
+
+interface AccountStrings {
+  lang: Lang
+  loginErrors: Record<'needLogin' | 'needPassword' | 'bad_credentials' | 'too_many' | 'banned' | 'generic' | 'network', string>
+  signingIn: string
+  signIn: string
+  telegram: Record<'failed' | 'denied' | 'expired' | 'lost', string>
+  logoutFailed: string
+  loggingOut: string
+  logout: string
+  since: string
+  keyDate: string
+  show: string
+  hide: string
+  copy: string
+  copied: string
+  copyFailed: string
+  keyFailed: string
+  confirm: Record<'replace' | 'revoke', { text: string; yes: string }>
+}
+
+type ViewName = 'loading' | 'unreachable' | 'login' | 'app'
+type KeyAction = 'replace' | 'revoke'
+
+interface ApiResult {
+  readonly ok: boolean
+  readonly status: number
+  readonly data: unknown
+}
+
+const COPIED_MS = 1800
+
+/** Запрос к `/api/web/*`. Нет связи — исключение; ответ сервера (в том числе ошибка) — всегда `ApiResult`. */
+async function api(path: string, init: { method?: string; body?: unknown } = {}): Promise<ApiResult> {
+  const hasBody = init.body !== undefined
+  const res = await fetch(`/api/web${path}`, {
+    method: init.method ?? 'GET',
+    credentials: 'same-origin',
+    cache: 'no-store',
+    headers: { Accept: 'application/json', ...(hasBody ? { 'Content-Type': 'application/json' } : {}) },
+    body: hasBody ? JSON.stringify(init.body) : undefined,
+  })
+  const data: unknown = res.status === 204 ? null : await res.json().catch(() => null)
+  return { ok: res.ok, status: res.status, data }
+}
+
+const sleep = (ms: number) => new Promise<void>((done) => setTimeout(done, ms))
+
+function show(el: HTMLElement | null, on: boolean): void {
+  if (el) el.hidden = !on
+}
+
+function setError(el: HTMLElement | null, message: string): void {
+  if (!el) return
+  el.textContent = message
+  el.hidden = !message
+}
+
+export function initAccount(root: HTMLElement): void {
+  const raw = root.querySelector('[data-account-strings]')?.textContent
+  if (!raw) return
+  const s = JSON.parse(raw) as AccountStrings
+  const pick = <T extends HTMLElement>(selector: string): T | null => root.querySelector<T>(selector)
+
+  // ---- виды ----
+
+  const views = new Map<ViewName, HTMLElement>()
+  root.querySelectorAll<HTMLElement>('[data-view]').forEach((el) => views.set(el.dataset.view as ViewName, el))
+  const setView = (name: ViewName) => views.forEach((el, key) => show(el, key === name))
+
+  /** Сессии нет (или кончилась): вход, и из памяти уходит всё, что относилось к прошлому человеку. */
+  const toLogin = (message = '') => {
+    profile.reset()
+    setView('login')
+    setError(pick('[data-login-error]'), message)
+  }
+
+  // ---- вкладки ----
+
+  const tabs = initTabs(root)
+
+  // ---- профиль ----
+
+  const profile = initProfile(root, s, () => toLogin())
+
+  async function enterApp(): Promise<void> {
+    setView('app')
+    await profile.load()
+  }
+
+  // ---- вход ----
+
+  initLogin(root, s, enterApp)
+
+  // ---- выход ----
+
+  const logoutBtn = pick<HTMLButtonElement>('[data-logout]')
+  const logoutError = pick('[data-logout-error]')
+  logoutBtn?.addEventListener('click', async () => {
+    logoutBtn.disabled = true
+    logoutBtn.textContent = s.loggingOut
+    setError(logoutError, '')
+    try {
+      const res = await api('/logout', { method: 'POST' })
+      if (!res.ok) throw new Error(`logout: ${res.status}`)
+      toLogin()
+    } catch (err) {
+      console.warn('account: выход не удался', err)
+      setError(logoutError, s.logoutFailed)
+    } finally {
+      logoutBtn.disabled = false
+      logoutBtn.textContent = s.logout
+    }
+  })
+
+  // ---- старт ----
+
+  async function boot(): Promise<void> {
+    setView('loading')
+    try {
+      const res = await api('/me')
+      if (res.ok) return await enterApp()
+      const kind = apiErrorKind(res.status, res.data)
+      if (kind === 'unauthorized') return toLogin()
+      if (kind === 'banned') return toLogin(s.loginErrors.banned)
+      throw new Error(`me: ${res.status}`)
+    } catch (err) {
+      console.warn('account: сервер не ответил', err)
+      setView('unreachable')
+    }
+  }
+
+  pick('[data-boot-retry]')?.addEventListener('click', () => void boot())
+  tabs.select(parseTabHash(location.hash), false)
+  void boot()
+}
+
+// ---- вкладки ----
+
+function initTabs(root: HTMLElement): { select: (id: TabId, writeHash: boolean) => void } {
+  const list = root.querySelector<HTMLElement>('[data-tablist]')
+  const tabEls = new Map<TabId, HTMLElement>()
+  const panels = new Map<TabId, HTMLElement>()
+  for (const id of TAB_IDS) {
+    const tab = root.querySelector<HTMLElement>(`[data-tab="${id}"]`)
+    const panel = root.querySelector<HTMLElement>(`[data-panel="${id}"]`)
+    if (tab) tabEls.set(id, tab)
+    if (panel) panels.set(id, panel)
+  }
+
+  const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+
+  const select = (id: TabId, writeHash: boolean) => {
+    for (const [key, tab] of tabEls) {
+      const on = key === id
+      tab.setAttribute('aria-selected', String(on))
+      tab.tabIndex = on ? 0 : -1
+      show(panels.get(key) ?? null, on)
+    }
+    const active = tabEls.get(id)
+    if (list && active) {
+      const box = list.getBoundingClientRect()
+      const at = active.getBoundingClientRect()
+      const left = list.scrollLeft + (at.left - box.left) - (box.width - at.width) / 2
+      list.scrollTo({ left, behavior: reduceMotion ? 'auto' : 'smooth' })
+    }
+    // замена, а не новая запись: «назад» уводит со страницы, а не листает вкладки
+    if (writeHash && location.hash !== tabHash(id)) history.replaceState(history.state, '', `${location.pathname}${location.search}${tabHash(id)}`)
+  }
+
+  for (const [id, tab] of tabEls) {
+    tab.addEventListener('click', () => select(id, true))
+    tab.addEventListener('keydown', (e) => {
+      const next = moveTab(id, e.key)
+      if (!next) return
+      e.preventDefault()
+      select(next, true)
+      tabEls.get(next)?.focus()
+    })
+  }
+  window.addEventListener('hashchange', () => select(parseTabHash(location.hash), false))
+  return { select }
+}
+
+// ---- вход: пароль и Telegram ----
+
+function initLogin(root: HTMLElement, s: AccountStrings, onSignedIn: () => Promise<void>): void {
+  const form = root.querySelector<HTMLFormElement>('[data-login]')
+  const submit = root.querySelector<HTMLButtonElement>('[data-login-submit]')
+  const submitText = root.querySelector<HTMLElement>('[data-login-submit-text]')
+  const error = root.querySelector<HTMLElement>('[data-login-error]')
+  const tgStart = root.querySelector<HTMLButtonElement>('[data-telegram-start]')
+  const tgWait = root.querySelector<HTMLElement>('[data-telegram-wait]')
+  const tgLink = root.querySelector<HTMLAnchorElement>('[data-telegram-link]')
+  const tgError = root.querySelector<HTMLElement>('[data-telegram-error]')
+  if (!form) return
+
+  const errorText = (status: number, data: unknown): string => {
+    const kind = apiErrorKind(status, data)
+    if (kind === 'unauthorized') return s.loginErrors.bad_credentials
+    return s.loginErrors[kind]
+  }
+
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault()
+    const loginInput = form.elements.namedItem('login') as HTMLInputElement
+    const passwordInput = form.elements.namedItem('password') as HTMLInputElement
+    const login = loginInput.value.trim()
+    const password = passwordInput.value
+    if (!login || !password) {
+      setError(error, login ? s.loginErrors.needPassword : s.loginErrors.needLogin)
+      ;(login ? passwordInput : loginInput).focus()
+      return
+    }
+    setError(error, '')
+    if (submit) submit.disabled = true
+    if (submitText) submitText.textContent = s.signingIn
+    try {
+      const res = await api('/login', { method: 'POST', body: { login, password } })
+      if (res.ok) {
+        form.reset()
+        await onSignedIn()
+        return
+      }
+      setError(error, errorText(res.status, res.data))
+    } catch (err) {
+      console.warn('account: вход не удался', err)
+      setError(error, s.loginErrors.network)
+    } finally {
+      if (submit) submit.disabled = false
+      if (submitText) submitText.textContent = s.signIn
+    }
+  })
+
+  // Каждый запуск Telegram-входа — свой номер: отмена или новый запуск гасит старый опрос.
+  let run = 0
+
+  const stopTelegram = (message = '') => {
+    run++
+    show(tgWait, false)
+    show(tgStart, true)
+    if (tgStart) tgStart.disabled = false
+    setError(tgError, message)
+  }
+
+  async function pollTelegram(me: number, requestId: string, expiresAt: number): Promise<void> {
+    let fails = 0
+    while (run === me) {
+      await sleep(TELEGRAM_POLL_MS)
+      if (run !== me) return
+      if (Date.now() > expiresAt) return stopTelegram(s.telegram.expired)
+      try {
+        const res = await api(`/telegram/poll/${encodeURIComponent(requestId)}`)
+        if (res.status === 404) return stopTelegram(s.telegram.expired)
+        if (res.ok) {
+          fails = 0
+          const status = readTelegramPoll(res.data)
+          if (status === 'approved') {
+            stopTelegram()
+            return await onSignedIn()
+          }
+          if (status === 'denied') return stopTelegram(s.telegram.denied)
+          if (status === 'expired') return stopTelegram(s.telegram.expired)
+        } else if (res.status !== 429) {
+          fails++
+        }
+      } catch (err) {
+        console.warn('account: опрос Telegram не ответил', err)
+        fails++
+      }
+      if (fails >= TELEGRAM_MAX_FAILS) return stopTelegram(s.telegram.lost)
+    }
+  }
+
+  tgStart?.addEventListener('click', async () => {
+    const me = ++run
+    setError(tgError, '')
+    tgStart.disabled = true
+    try {
+      const res = await api('/telegram/start', { method: 'POST' })
+      const start = res.ok ? readTelegramStart(res.data, Date.now()) : null
+      if (run !== me) return
+      if (!start) {
+        const kind = apiErrorKind(res.status, res.data)
+        return stopTelegram(kind === 'too_many' ? s.loginErrors.too_many : s.telegram.failed)
+      }
+      if (tgLink) tgLink.href = start.link
+      show(tgStart, false)
+      show(tgWait, true)
+      // после await браузер может не пустить вкладку без нажатия — тогда есть кнопка «Открыть бота»
+      window.open(start.link, '_blank', 'noopener')
+      await pollTelegram(me, start.requestId, start.expiresAt)
+    } catch (err) {
+      console.warn('account: вход через Telegram не начался', err)
+      if (run === me) stopTelegram(s.loginErrors.network)
+    }
+  })
+
+  root.querySelector('[data-telegram-cancel]')?.addEventListener('click', () => stopTelegram())
+}
+
+// ---- «Профиль» и ключ API ----
+
+interface ProfileView {
+  load: () => Promise<void>
+  reset: () => void
+}
+
+function initProfile(root: HTMLElement, s: AccountStrings, onSessionLost: () => void): ProfileView {
+  const q = <T extends HTMLElement>(selector: string): T | null => root.querySelector<T>(selector)
+  const loading = q('[data-profile-loading]')
+  const failed = q('[data-profile-failed]')
+  const body = q('[data-profile-body]')
+  const keyNone = q('[data-key-none]')
+  const keyHas = q('[data-key-has]')
+  const keyValue = q('[data-key-value]')
+  const keyDate = q('[data-key-date]')
+  const keyActions = q('[data-key-actions]')
+  const keyConfirm = q('[data-key-confirm]')
+  const keyConfirmText = q('[data-key-confirm-text]')
+  const keyConfirmYes = q<HTMLButtonElement>('[data-key-confirm-yes]')
+  const keyError = q('[data-key-error]')
+  const toggleBtn = q<HTMLButtonElement>('[data-key-toggle]')
+  const copyBtn = q<HTMLButtonElement>('[data-key-copy]')
+  const replaceBtn = q<HTMLButtonElement>('[data-key-replace]')
+  const revokeBtn = q<HTMLButtonElement>('[data-key-revoke]')
+  const createBtn = q<HTMLButtonElement>('[data-key-create]')
+
+  let key: ApiKey | null = null
+  let revealed = false
+  let pending: KeyAction | null = null
+  let copiedTimer = 0
+
+  const showState = (state: 'loading' | 'failed' | 'body') => {
+    show(loading, state === 'loading')
+    show(failed, state === 'failed')
+    show(body, state === 'body')
+  }
+
+  // ---- шапка ----
+
+  function renderWho(p: AccountProfile): void {
+    const text = (selector: string, value: string) => {
+      const el = q(selector)
+      if (el) el.textContent = value
+    }
+    text('[data-name]', p.user.displayName)
+    text('[data-nick]', p.user.username)
+    text('[data-head-nick]', `@${p.user.username}`)
+    text('[data-avatar-letter]', avatarLetter(p.user))
+    text('[data-since]', p.user.createdAt ? s.since.replace('{since}', sinceLabel(p.user.createdAt, s.lang)) : '')
+    show(q('[data-since]'), p.user.createdAt !== null)
+
+    const link = q<HTMLAnchorElement>('[data-public-link]')
+    const path = profilePath(s.lang, p.user.username)
+    if (link && path) link.href = path
+    show(link, path !== null)
+
+    const avatar = q<HTMLImageElement>('[data-avatar-img]')
+    loadImage(avatar, p.user.avatarUrl, avatar)
+    loadImage(q<HTMLImageElement>('[data-banner-img]'), p.bannerUrl, q('[data-banner]'))
+  }
+
+  /** Картинка показывается, только когда загрузилась; нет адреса или ошибка — остаётся буква (у баннера — ничего). */
+  function loadImage(img: HTMLImageElement | null, url: string | null, holder: HTMLElement | null): void {
+    if (!img || !holder) return
+    holder.hidden = true
+    img.onload = () => (holder.hidden = false)
+    img.onerror = () => (holder.hidden = true)
+    if (url) img.src = url
+    else img.removeAttribute('src')
+  }
+
+  // ---- ключ ----
+
+  function renderKey(): void {
+    setError(keyError, '')
+    show(keyNone, key === null)
+    show(keyHas, key !== null)
+    if (!key) return
+    if (keyValue) {
+      keyValue.textContent = revealed ? key.key : maskKey(key.key)
+      keyValue.dataset.revealed = String(revealed)
+    }
+    if (toggleBtn) toggleBtn.textContent = revealed ? s.hide : s.show
+    if (keyDate) keyDate.textContent = key.createdAt ? s.keyDate.replace('{date}', dayLabel(key.createdAt, s.lang)) : ''
+    show(keyDate, key.createdAt !== null)
+    closeConfirm()
+  }
+
+  function openConfirm(action: KeyAction): void {
+    pending = action
+    if (keyConfirmText) keyConfirmText.textContent = s.confirm[action].text
+    if (keyConfirmYes) keyConfirmYes.textContent = s.confirm[action].yes
+    show(keyActions, false)
+    show(keyConfirm, true)
+    q<HTMLButtonElement>('[data-key-confirm-no]')?.focus()
+  }
+
+  function closeConfirm(): void {
+    const was = pending
+    pending = null
+    show(keyConfirm, false)
+    show(keyActions, true)
+    if (was) (was === 'replace' ? replaceBtn : revokeBtn)?.focus()
+  }
+
+  /** Запрос к ключу: на время запроса кнопки заперты; 401 — вход, другая ошибка — строка под блоком. */
+  async function changeKey(request: () => Promise<ApiResult>, apply: (res: ApiResult) => boolean): Promise<void> {
+    const buttons = [toggleBtn, copyBtn, replaceBtn, revokeBtn, createBtn, keyConfirmYes]
+    buttons.forEach((b) => b && (b.disabled = true))
+    setError(keyError, '')
+    try {
+      const res = await request()
+      if (apiErrorKind(res.status, res.data) === 'unauthorized' && !res.ok) return onSessionLost()
+      if (res.ok && apply(res)) {
+        pending = null
+        renderKey()
+        return
+      }
+      setError(keyError, s.keyFailed)
+    } catch (err) {
+      console.warn('account: ключ API не изменён', err)
+      setError(keyError, s.keyFailed)
+    } finally {
+      buttons.forEach((b) => b && (b.disabled = false))
+    }
+  }
+
+  const saveNewKey = (res: ApiResult): boolean => {
+    const next = readApiKey(res.data)
+    if (!next) return false
+    key = next
+    revealed = false
+    return true
+  }
+  const newKey = () => changeKey(() => api('/api-key', { method: 'POST' }), saveNewKey)
+
+  createBtn?.addEventListener('click', () => void newKey())
+  toggleBtn?.addEventListener('click', () => {
+    revealed = !revealed
+    renderKey()
+  })
+  copyBtn?.addEventListener('click', async () => {
+    if (!key) return
+    try {
+      await navigator.clipboard.writeText(key.key)
+    } catch (err) {
+      console.warn('account: буфер обмена недоступен', err)
+      setError(keyError, s.copyFailed)
+      return
+    }
+    setError(keyError, '')
+    copyBtn.textContent = s.copied
+    window.clearTimeout(copiedTimer)
+    copiedTimer = window.setTimeout(() => (copyBtn.textContent = s.copy), COPIED_MS)
+  })
+  replaceBtn?.addEventListener('click', () => openConfirm('replace'))
+  revokeBtn?.addEventListener('click', () => openConfirm('revoke'))
+  q('[data-key-confirm-no]')?.addEventListener('click', closeConfirm)
+  keyConfirmYes?.addEventListener('click', () => {
+    if (pending === 'replace') void newKey()
+    else if (pending === 'revoke')
+      void changeKey(
+        () => api('/api-key', { method: 'DELETE' }),
+        () => {
+          key = null
+          revealed = false
+          return true
+        },
+      )
+  })
+
+  // ---- загрузка ----
+
+  async function load(): Promise<void> {
+    showState('loading')
+    try {
+      const res = await api('/profile')
+      if (!res.ok && apiErrorKind(res.status, res.data) === 'unauthorized') return onSessionLost()
+      const data = res.ok ? readProfile(res.data) : null
+      if (!data) throw new Error(`profile: ${res.status}`)
+      key = data.apiKey
+      revealed = false
+      renderWho(data)
+      renderKey()
+      showState('body')
+    } catch (err) {
+      console.warn('account: профиль не загрузился', err)
+      showState('failed')
+    }
+  }
+
+  q('[data-profile-retry]')?.addEventListener('click', () => void load())
+
+  function reset(): void {
+    key = null
+    revealed = false
+    pending = null
+    showState('loading')
+  }
+
+  return { load, reset }
+}

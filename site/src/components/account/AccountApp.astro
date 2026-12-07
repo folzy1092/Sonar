@@ -1,0 +1,179 @@
+---
+// Кабинет `/account` (docs/WEB_ACCOUNT.md Э2). Один экран, три вида: загрузка → вход или вкладки. Какой вид показать,
+// решает scripts/account.ts по `GET /api/web/me`; активная вкладка — в хэше адреса (`#security`), поэтому после входа
+// человек остаётся там, где был. Вкладка — один компонент в `PANELS`; пока его нет, стоит заглушка `TabStub`.
+import { useT, type Lang } from '../../i18n'
+import { TAB_IDS, type TabId } from '../../lib/account'
+import LoginPanel from './LoginPanel.astro'
+import ProfilePanel from './ProfilePanel.astro'
+import TabStub from './TabStub.astro'
+
+interface Props {
+  lang: Lang
+}
+
+const { lang } = Astro.props
+const { t } = useT(lang)
+
+const LABELS: Record<TabId, string> = {
+  profile: t('Профиль'),
+  subscription: t('Подписка'),
+  security: t('Безопасность'),
+  purchases: t('Покупки'),
+  support: t('Поддержка'),
+  download: t('Скачать'),
+}
+
+/** Готовые вкладки. Остальные из `TAB_IDS` рисуются заглушкой. */
+const PANELS: Partial<Record<TabId, typeof TabStub>> = { profile: ProfilePanel }
+
+const strings = {
+  lang,
+  loginErrors: {
+    needLogin: t('Введи логин'),
+    needPassword: t('Введи пароль'),
+    bad_credentials: t('Логин или пароль не подходят'),
+    too_many: t('Слишком много попыток. Подожди несколько минут'),
+    banned: t('Аккаунт заблокирован'),
+    generic: t('Не получилось войти. Попробуй ещё раз'),
+    network: t('Нет связи с сервером. Проверь интернет и попробуй ещё раз'),
+  },
+  signingIn: t('Входим…'),
+  signIn: t('Войти'),
+  telegram: {
+    failed: t('Не получилось начать вход через Telegram. Попробуй ещё раз'),
+    denied: t('Вход отклонён в боте'),
+    expired: t('Время на подтверждение вышло. Начни заново'),
+    lost: t('Нет связи с сервером. Начни вход заново'),
+  },
+  logoutFailed: t('Не получилось выйти. Попробуй ещё раз'),
+  loggingOut: t('Выходим…'),
+  logout: t('Выйти'),
+  since: t('В Sonar с {since}'),
+  keyDate: t('Ключ создан {date}'),
+  show: t('Показать'),
+  hide: t('Скрыть'),
+  copy: t('Скопировать'),
+  copied: t('Скопировано'),
+  copyFailed: t('Не получилось скопировать. Покажи ключ, выдели его и скопируй вручную'),
+  keyFailed: t('Не получилось сохранить ключ. Попробуй ещё раз'),
+  confirm: {
+    replace: { text: t('Заменить ключ? Старый перестанет работать сразу.'), yes: t('Да, заменить') },
+    revoke: { text: t('Отозвать ключ? Всё, что его использует, перестанет работать.'), yes: t('Да, отозвать') },
+  },
+}
+---
+
+<div class="account" data-account>
+  <noscript>
+    <p class="card note">{t('Кабинет работает с включённым JavaScript.')}</p>
+  </noscript>
+
+  <p class="boot muted" data-view="loading">{t('Загружаем кабинет…')}</p>
+
+  <div class="boot" data-view="unreachable" hidden>
+    <p class="muted">{t('Не получилось связаться с сервером.')}</p>
+    <button class="btn" type="button" data-boot-retry>{t('Повторить')}</button>
+  </div>
+
+  <div data-view="login" hidden>
+    <LoginPanel lang={lang} />
+  </div>
+
+  <div class="app" data-view="app" hidden>
+    <header class="head">
+      <div class="head__text">
+        <h1 class="head__title">{t('Кабинет')}</h1>
+        <p class="muted head__nick" data-head-nick></p>
+      </div>
+      <button class="btn btn--ghost" type="button" data-logout>{t('Выйти')}</button>
+    </header>
+    <p class="head__error" role="alert" data-logout-error hidden></p>
+
+    <div class="tabs" role="tablist" aria-label={t('Разделы кабинета')} data-tablist>
+      {
+        TAB_IDS.map((id) => (
+          <button class="tab" type="button" role="tab" id={`tab-${id}`} aria-controls={id} aria-selected="false" tabindex="-1" data-tab={id}>
+            {LABELS[id]}
+          </button>
+        ))
+      }
+    </div>
+
+    {
+      TAB_IDS.map((id) => {
+        const Panel = PANELS[id] ?? TabStub
+        return <Panel lang={lang} id={id} label={LABELS[id]} />
+      })
+    }
+  </div>
+
+  <script type="application/json" data-account-strings set:html={JSON.stringify(strings)} />
+</div>
+
+<script>
+  import { initAccount } from '../../scripts/account'
+  document.querySelectorAll<HTMLElement>('[data-account]').forEach(initAccount)
+</script>
+
+<style>
+  .account { max-width: 860px; margin-inline: auto; min-width: 0; }
+  .note { padding: 16px 20px; }
+  .boot { display: grid; gap: 12px; justify-items: start; padding-block: 24px; }
+
+  .app { display: grid; gap: 20px; min-width: 0; }
+  .head { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+  .head__text { display: grid; gap: 2px; min-width: 0; }
+  .head__title { font-size: clamp(28px, 4.4vw, 40px); }
+  .head__nick { margin: 0; font-size: 14px; overflow-wrap: anywhere; }
+  .head__error { margin: -8px 0 0; font-size: 14px; color: var(--down); }
+
+  /* Ряд вкладок прокручивается внутри себя: страница вширь не растёт ни на 375 px, ни на 1280. */
+  .tabs {
+    display: flex;
+    gap: 4px;
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+    scrollbar-width: none;
+    border-bottom: 1px solid var(--border);
+  }
+  .tabs::-webkit-scrollbar { display: none; }
+  .tab {
+    position: relative;
+    flex: none;
+    min-height: 48px;
+    padding: 0 16px;
+    border: 0;
+    background: none;
+    color: var(--text-2);
+    font-weight: 600;
+    font-size: 15px;
+    white-space: nowrap;
+    cursor: pointer;
+    transition: color var(--t) var(--ease);
+  }
+  .tab::after {
+    content: '';
+    position: absolute;
+    left: 12px;
+    right: 12px;
+    bottom: -1px;
+    height: 2px;
+    border-radius: 2px;
+    background: var(--text);
+    transform: scaleX(0);
+    transition: transform var(--t) var(--ease);
+  }
+  .tab:hover { color: var(--text); }
+  .tab[aria-selected='true'] { color: var(--text); }
+  .tab[aria-selected='true']::after { transform: none; }
+  .tab:focus-visible { outline-offset: -4px; }
+
+  @media (max-width: 520px) {
+    .head { align-items: flex-start; }
+    .tab { padding: 0 14px; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .tab::after { transition: none; }
+  }
+</style>

@@ -1,0 +1,140 @@
+---
+// Вкладка «Профиль»: баннер, аватар, имя, @ник, «В Sonar с …», ссылка на публичный профиль и ключ API (для своих
+// виджетов и selfbot). Статуса подписки здесь нет (решение владельца): срок виден только во вкладке «Подписка».
+// Разметка готовая, scripts/account.ts заполняет её данными `GET /api/web/profile` и переключает состояния.
+import { useT, type Lang } from '../../i18n'
+import type { TabId } from '../../lib/account'
+
+interface Props {
+  lang: Lang
+  id: TabId
+  label: string
+}
+
+const { lang, id, label } = Astro.props
+const { t } = useT(lang)
+---
+
+<section class="pane" id={id} role="tabpanel" aria-labelledby={`tab-${id}`} data-panel={id} tabindex="0" hidden>
+  <h2 class="sr-only">{label}</h2>
+
+  <p class="state muted" data-profile-loading>{t('Загружаем профиль…')}</p>
+
+  <div class="state" data-profile-failed hidden>
+    <p class="muted">{t('Не получилось загрузить профиль.')}</p>
+    <button class="btn" type="button" data-profile-retry>{t('Повторить')}</button>
+  </div>
+
+  <div class="body" data-profile-body hidden>
+    <article class="who card">
+      <div class="who__banner" data-banner hidden><img data-banner-img alt="" decoding="async" /></div>
+      <div class="who__row">
+        <div class="avatar" data-avatar>
+          <span class="avatar__letter" data-avatar-letter aria-hidden="true"></span>
+          <img class="avatar__img" data-avatar-img alt="" decoding="async" hidden />
+        </div>
+        <div class="who__text">
+          <h3 class="who__name" data-name></h3>
+          <p class="who__nick">@<span data-nick></span></p>
+          <p class="muted who__since" data-since></p>
+        </div>
+        <a class="btn btn--ghost who__link" data-public-link href="#">{t('Публичный профиль')}</a>
+      </div>
+    </article>
+
+    <article class="key card" aria-labelledby="key-title">
+      <header class="key__head">
+        <h3 class="key__title" id="key-title">{t('Ключ API')}</h3>
+        <p class="muted">{t('Нужен для своих виджетов и selfbot. Не показывай его другим.')}</p>
+      </header>
+
+      <div class="key__none" data-key-none hidden>
+        <p class="muted">{t('Ключа пока нет.')}</p>
+        <button class="btn btn--primary" type="button" data-key-create>{t('Создать ключ')}</button>
+      </div>
+
+      <div class="key__has" data-key-has hidden>
+        <code class="key__value" data-key-value></code>
+        <p class="muted key__date" data-key-date></p>
+        <div class="key__actions" data-key-actions>
+          <button class="btn" type="button" data-key-toggle>{t('Показать')}</button>
+          <button class="btn" type="button" data-key-copy>{t('Скопировать')}</button>
+          <button class="btn btn--ghost" type="button" data-key-replace>{t('Заменить')}</button>
+          <button class="btn btn--ghost" type="button" data-key-revoke>{t('Отозвать')}</button>
+        </div>
+        <div class="key__confirm" role="group" aria-live="polite" data-key-confirm hidden>
+          <p data-key-confirm-text></p>
+          <div class="key__actions">
+            <button class="btn btn--primary" type="button" data-key-confirm-yes></button>
+            <button class="btn btn--ghost" type="button" data-key-confirm-no>{t('Отмена')}</button>
+          </div>
+        </div>
+      </div>
+
+      <p class="key__error" role="alert" data-key-error hidden></p>
+    </article>
+  </div>
+</section>
+
+<style>
+  .pane { display: grid; gap: 16px; align-content: start; min-height: 160px; padding-block: 8px; }
+  .state { display: grid; gap: 12px; justify-items: start; margin: 0; }
+  .body { display: grid; gap: 16px; }
+
+  /* ——— шапка профиля ——— */
+  .who { overflow: hidden; }
+  .who__banner { aspect-ratio: 4 / 1; min-height: 96px; background: var(--surface-2); }
+  .who__banner img { width: 100%; height: 100%; object-fit: cover; }
+  .who__row { display: flex; align-items: center; gap: 18px; padding: 20px clamp(16px, 3vw, 28px); }
+  .who__banner:not([hidden]) + .who__row { margin-top: -36px; }
+  .avatar {
+    position: relative;
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: 84px;
+    height: 84px;
+    overflow: hidden;
+    border-radius: 50%;
+    background: var(--surface-3);
+    box-shadow: 0 0 0 4px var(--surface-0);
+  }
+  .avatar__letter { font-family: var(--font-display); font-weight: 700; font-size: 32px; color: var(--text-2); }
+  .avatar__img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+  .who__text { display: grid; gap: 2px; flex: 1; min-width: 0; }
+  .who__banner:not([hidden]) + .who__row .who__text { padding-top: 36px; }
+  .who__name { font-size: clamp(22px, 3vw, 28px); overflow-wrap: anywhere; }
+  .who__nick { color: var(--text-2); overflow-wrap: anywhere; }
+  .who__since { font-size: 14px; }
+  .who__link { flex: none; }
+
+  /* ——— ключ API ——— */
+  .key { display: grid; gap: 18px; padding: clamp(18px, 3vw, 28px); }
+  .key__head { display: grid; gap: 6px; }
+  .key__title { font-size: 20px; }
+  .key__none, .key__has { display: grid; gap: 14px; justify-items: start; }
+  .key__has { justify-items: stretch; }
+  .key__value {
+    display: block;
+    padding: 14px 16px;
+    border-radius: var(--r-lg);
+    background: var(--surface-1);
+    border: 1px solid var(--border);
+    font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+    font-size: 14px;
+    letter-spacing: 0.02em;
+    overflow-wrap: anywhere;
+  }
+  .key__value[data-revealed='true'] { user-select: all; }
+  .key__date { margin: 0; font-size: 14px; }
+  .key__actions { display: flex; flex-wrap: wrap; gap: 10px; }
+  .key__confirm { display: grid; gap: 12px; padding: 16px; border-radius: var(--r-lg); border: 1px solid var(--border-strong); background: var(--surface-1); }
+  .key__error { margin: 0; font-size: 14px; color: var(--down); }
+
+  @media (max-width: 640px) {
+    .who__row { flex-wrap: wrap; align-items: flex-start; }
+    .who__text { flex-basis: calc(100% - 102px); }
+    .who__link { width: 100%; }
+    .key__actions .btn { flex: 1 1 140px; }
+  }
+</style>
