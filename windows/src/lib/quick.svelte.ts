@@ -3,7 +3,9 @@
 // после ввода, по реестру lib/services.ts. Поиск нечёткий (lib/quick-core.ts): по началам слов и
 // в другой раскладке (ghbdtn → привет).
 import type { IconName } from '../components/icons'
-import { api, errorText, type Artist, type Track } from './api'
+import { api, errorText, looksLikeLink, type Artist, type Track } from './api'
+import { listShareCode } from './list-share'
+import { openImport } from './import.svelte'
 import { connected, serviceOf, type ServiceId } from './services'
 import { settings } from './settings.svelte'
 import { library } from './library.svelte'
@@ -258,6 +260,39 @@ function artistItem(a: Artist): QuickItem {
   }
 }
 
+/** Вставили ссылку (владелец 2026-12-07: ссылка SoundCloud в Ctrl+K искалась как текст): ссылка сервиса или
+ *  код ссылки Sonar — то же, что «Перенести по ссылке» в Медиатеке (`Library.svelte` `openLink`). */
+function linkOf(query: string): string | null {
+  const q = query.trim()
+  return q && (looksLikeLink(q) || listShareCode(q) !== null) ? q : null
+}
+
+function linkItem(link: string): QuickItem {
+  let sub = link
+  try {
+    const u = new URL(link)
+    sub = u.host.replace(/^www\./, '') + u.pathname
+  } catch {
+    // `spotify:…` и коды Sonar — как есть
+  }
+  return {
+    key: 'link',
+    group: 'actions',
+    title: t('Открыть ссылку'),
+    sub,
+    icon: 'link',
+    cover: null,
+    service: null,
+    hint: 'open',
+    run: () => {
+      leaveOverlays()
+      const code = listShareCode(link)
+      if (code) router.go('shared', code)
+      else openImport(link)
+    },
+  }
+}
+
 class Quick {
   open = $state(false)
   query = $state('')
@@ -298,7 +333,9 @@ class Quick {
 
   setQuery(q: string) {
     this.query = q
-    this.scheduleRemote(q)
+    // ссылку текстом по сервисам не ищем — для неё одна строка «Открыть ссылку» (`build`)
+    if (linkOf(q)) this.resetRemote()
+    else this.scheduleRemote(q)
   }
 
   /** Выполнить строку и закрыть окно. Ошибка — тостом. */
@@ -375,6 +412,8 @@ class Quick {
   }
 
   private build(query: string): QuickSection[] {
+    const link = linkOf(query)
+    if (link) return [{ id: 'actions', title: t(QUICK_GROUPS[0].title), items: [linkItem(link)] }]
     const q = normalize(query)
     const pick = (rows: { item: QuickItem; texts: string[] }[], limit: number) =>
       rank(rows, q, (r) => r.texts, limit).map((r) => r.item)

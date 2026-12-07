@@ -28,4 +28,5 @@ export default {
   'закрыть': 'cerrar',
   'Офлайн-режим: включить': 'Modo sin conexión: activar',
   'Офлайн-режим: выключить': 'Modo sin conexión: desactivar',
+  'Открыть ссылку': 'Abrir enlace',
 } satisfies Record<string, string>

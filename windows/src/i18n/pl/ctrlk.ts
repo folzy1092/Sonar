@@ -28,4 +28,5 @@ export default {
   'закрыть': 'zamknij',
   'Офлайн-режим: включить': 'Tryb offline: włącz',
   'Офлайн-режим: выключить': 'Tryb offline: wyłącz',
+  'Открыть ссылку': 'Otwórz link',
 } satisfies Record<string, string>
