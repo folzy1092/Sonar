@@ -38,6 +38,7 @@ struct CrashReportSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
+            if done { Spacer(minLength: 0) } // в сжатой шторке строка — по центру, а не прилипает к верху
             header
             if let report = center.report, !done {
                 details(report)
@@ -49,7 +50,8 @@ struct CrashReportSheet: View {
         .padding(.top, 28)
         .padding(.bottom, 18)
         .animation(Motion.spring, value: center.phase)
-        .presentationDetents([.height(failed ? 430 : 370)])
+        // отправлено: деталей и кнопок уже нет — шторка сжимается до строки «Отправлено, спасибо», без пустоты снизу
+        .presentationDetents([.height(sheetHeight)])
         .presentationCornerRadius(30)
         .presentationBackground(Theme.background)
         .interactiveDismissDisabled()
@@ -93,6 +95,11 @@ struct CrashReportSheet: View {
                     .contentTransition(.opacity)
             }
         }
+    }
+
+    private var sheetHeight: CGFloat {
+        if done { return 130 }
+        return failed ? 430 : 370
     }
 
     private var failed: Bool {
