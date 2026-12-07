@@ -1,6 +1,7 @@
 ---
-// Шапка (SITE.md §2): знак + «Sonar», разделы, флаг языка. На телефоне разделы уходят в меню по кнопке.
+// Шапка (SITE.md §2): знак + «Sonar», разделы, «Кабинет» (`/account`, владелец 2026-12-07), флаг языка. На телефоне разделы уходят в меню по кнопке.
 import { href, useT, type Lang } from '../i18n'
+import Icon from './Icon.astro'
 import LangSwitch from './LangSwitch.astro'
 import Logo from './Logo.astro'
 
@@ -43,6 +44,10 @@ const NAV = [
     </nav>
 
     <div class="hdr__end">
+      <a class="hdr__acc" href={href(lang, '/account')} aria-current={path === '/account' ? 'page' : undefined}>
+        <Icon name="mc:user-3-line" size={18} />
+        <span class="hdr__acc-text">{t('Кабинет')}</span>
+      </a>
       <LangSwitch lang={lang} path={path} />
       <button class="hdr__burger" type="button" aria-expanded="false" aria-label={t('Меню')} data-burger>
         <span></span><span></span>
@@ -139,7 +144,47 @@ const NAV = [
   .hdr__end {
     display: flex;
     align-items: center;
-    gap: 4px;
+    gap: 8px;
+  }
+
+  .hdr__acc {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    height: 40px;
+    padding: 0 14px;
+    border: 1px solid var(--border);
+    border-radius: var(--r-pill);
+    color: var(--text);
+    text-decoration: none;
+    font-size: 15px;
+    font-weight: 500;
+    transition:
+      background-color var(--t) var(--ease),
+      border-color var(--t) var(--ease);
+  }
+
+  .hdr__acc:hover,
+  .hdr__acc[aria-current='page'] {
+    background: var(--hover);
+  }
+
+  /* на телефоне — только значок, подпись остаётся для экранного диктора */
+  @media (max-width: 480px) {
+    .hdr__acc {
+      width: 40px;
+      padding: 0;
+      justify-content: center;
+    }
+
+    .hdr__acc-text {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+      white-space: nowrap;
+    }
   }
 
   .hdr__burger {
