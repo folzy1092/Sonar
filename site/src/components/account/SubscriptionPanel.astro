@@ -2,6 +2,7 @@
 // Вкладка «Подписка» (docs/WEB_ACCOUNT.md Э3): тариф, срок и способ оплаты — тот же поток, что `/pay`, но логин берётся
 // из сессии. Разметка готовая, scripts/account-subscription.ts заполняет её данными `GET /api/web/me` и `/api/config`:
 // закрывает тарифы меньше текущего, показывает плашку с суммой и включает оплату, если сервер её открыл.
+import { jsonForScript } from '../../lib/json-for-script'
 import { href, useT, type Lang } from '../../i18n'
 import { METHOD_KEYS, type MethodKey } from '../../lib/pay-live'
 import { PERIODS, PLANS } from '../../lib/plans'
@@ -153,7 +154,7 @@ const strings = {
     </div>
   </div>
 
-  <script type="application/json" data-sub-strings set:html={JSON.stringify(strings)} />
+  <script type="application/json" data-sub-strings set:html={jsonForScript(strings)} />
 </section>
 
 <style>

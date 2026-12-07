@@ -136,6 +136,9 @@ def _link_or_404(request: Request, code: str) -> sessions.Link:
 
 def _poll_answer(request: Request, link: sessions.Link) -> dict:
     st = request.app.state
+    if link.data.get("platform") == sessions.WEB_PLATFORM:
+        # Заявка начата с сайта: токен браузера уходит только в cookie через /web/telegram/poll, не в JSON
+        raise ApiError(404, "not_found", "Запрос не найден")
     if link.status not in ("approved", "done"):
         return {"status": link.status}
     # `done` — сессию уже выдавали: пока не прошли CLAIM_GRACE_S, тот же токен отдаём снова (ответ мог потеряться по дороге)

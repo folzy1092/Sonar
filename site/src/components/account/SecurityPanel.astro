@@ -2,6 +2,7 @@
 // Вкладка «Безопасность» (docs/WEB_ACCOUNT.md Э4): способы входа (пароль, Telegram), приватность, устройства и
 // «Удалить аккаунт». Разметка готовая, scripts/account-security.ts заполняет её данными `/api/web/*` и переключает
 // состояния; подписи для скрипта лежат в JSON внизу — он меняет текст без перезагрузки и говорит на языке страницы.
+import { jsonForScript } from '../../lib/json-for-script'
 import { useT, type Lang } from '../../i18n'
 import { PRIVACY_FIELDS, type Audience } from '../../lib/account-security'
 import type { TabId } from '../../lib/account'
@@ -102,6 +103,7 @@ const strings = {
     needPassword: t('Введи пароль'),
     deleted: t('Аккаунт удалён'),
     nickLabel: t('Впиши свой ник — @{name}'),
+    deepNote: t('Сейчас у тебя Deep до {date}. Оплаченная подписка пропадёт без возврата, а люди на местах в твоём тарифе потеряют Deep.'),
   },
 }
 ---
@@ -226,6 +228,7 @@ const strings = {
       <header class="block__head">
         <h3 class="block__title" id="sec-danger-title">{t('Удалить аккаунт')}</h3>
         <p class="muted">{t('Стираются профиль, лайки, плейлисты, история, друзья, сообщения и сессии на всех устройствах. Отменить нельзя.')}</p>
+        <p class="muted deep-note" data-del-deep hidden></p>
       </header>
 
       <div class="actions" data-del-open-row>
@@ -250,7 +253,7 @@ const strings = {
     </article>
   </div>
 
-  <script type="application/json" data-sec-strings set:html={JSON.stringify(strings)} />
+  <script type="application/json" data-sec-strings set:html={jsonForScript(strings)} />
 </section>
 
 <style>

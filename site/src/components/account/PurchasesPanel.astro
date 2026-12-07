@@ -2,6 +2,7 @@
 // Вкладка «Покупки» (docs/WEB_ACCOUNT.md Э5): заказы оплаты и траты баланса страницами по `GET /api/web/purchases`.
 // Разметка готовая, scripts/account-purchases.ts рисует строки (данные — только textContent) и переключает состояния;
 // подписи для скрипта лежат в JSON внизу — он меняет текст без перезагрузки и говорит на языке страницы.
+import { jsonForScript } from '../../lib/json-for-script'
 import { useT, type Lang } from '../../i18n'
 import { PERIODS } from '../../lib/plans'
 import type { TabId } from '../../lib/account'
@@ -67,7 +68,7 @@ const strings = {
     </div>
   </div>
 
-  <script type="application/json" data-pur-strings set:html={JSON.stringify(strings)} />
+  <script type="application/json" data-pur-strings set:html={jsonForScript(strings)} />
 </section>
 
 <style>

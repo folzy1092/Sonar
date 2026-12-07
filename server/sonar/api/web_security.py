@@ -205,7 +205,9 @@ async def delete_account(request: Request, s: Session = Depends(web_session)):
     user = _user(request, s)
     if not _same_nick(typed, user):
         raise ApiError(400, "confirm_mismatch", "Ник не совпал — аккаунт не удалён")
-    if user.has_password:
+    if not user.has_password:
+        _check_revoke_rule(s)   # пароля нет — подтверждать нечем, значит, нужна не свежая сессия (как для чужих устройств)
+    else:
         if not password:
             raise ApiError(400, "bad_request", "Нужен пароль")
         try:

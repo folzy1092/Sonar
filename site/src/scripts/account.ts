@@ -97,13 +97,14 @@ export function initAccount(root: HTMLElement): void {
   const setView = (name: ViewName) => views.forEach((el, key) => show(el, key === name))
 
   /** Сессии нет (или кончилась): вход, и из памяти уходит всё, что относилось к прошлому человеку. */
-  const toLogin = (message = '') => {
+  const toLogin = (message = '', tone: 'error' | 'note' = 'error') => {
     profile.reset()
     subscription.reset()
     security.reset()
     purchases.reset()
     setView('login')
-    setError(pick('[data-login-error]'), message)
+    setError(pick('[data-login-error]'), tone === 'error' ? message : '')
+    setError(pick('[data-login-note]'), tone === 'note' ? message : '')
   }
 
   // ---- вкладки ----
@@ -114,7 +115,7 @@ export function initAccount(root: HTMLElement): void {
 
   const profile = initProfile(root, s, () => toLogin())
   const subscription = initSubscription(root, () => toLogin())
-  const security = initSecurity(root, { onSessionLost: (message) => toLogin(message) })
+  const security = initSecurity(root, { onSessionLost: (message) => toLogin(message, 'note') })
   const purchases = initPurchases(root, () => toLogin())
 
   async function enterApp(): Promise<void> {
@@ -226,6 +227,7 @@ function initLogin(root: HTMLElement, s: AccountStrings, onSignedIn: () => Promi
   const submit = root.querySelector<HTMLButtonElement>('[data-login-submit]')
   const submitText = root.querySelector<HTMLElement>('[data-login-submit-text]')
   const error = root.querySelector<HTMLElement>('[data-login-error]')
+  const note = root.querySelector<HTMLElement>('[data-login-note]')
   const tgStart = root.querySelector<HTMLButtonElement>('[data-telegram-start]')
   const tgWait = root.querySelector<HTMLElement>('[data-telegram-wait]')
   const tgLink = root.querySelector<HTMLAnchorElement>('[data-telegram-link]')
@@ -238,8 +240,13 @@ function initLogin(root: HTMLElement, s: AccountStrings, onSignedIn: () => Promi
     return s.loginErrors[kind]
   }
 
+  // Нейтральная заметка («Аккаунт удалён») живёт до первого ввода или попытки входа.
+  const hideNote = () => setError(note, '')
+  form.addEventListener('input', hideNote)
+
   form.addEventListener('submit', async (e) => {
     e.preventDefault()
+    hideNote()
     const loginInput = form.elements.namedItem('login') as HTMLInputElement
     const passwordInput = form.elements.namedItem('password') as HTMLInputElement
     const login = loginInput.value.trim()
@@ -311,6 +318,7 @@ function initLogin(root: HTMLElement, s: AccountStrings, onSignedIn: () => Promi
 
   tgStart?.addEventListener('click', async () => {
     const me = ++run
+    hideNote()
     setError(tgError, '')
     tgStart.disabled = true
     try {

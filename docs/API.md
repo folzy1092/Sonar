@@ -61,7 +61,7 @@ CORS — только сайт (`https://try-sonar.ru`, `https://www.try-sonar.r
 | POST | `/auth/link/{code}/approve` · `/reject` | (вошедший) → `204` |
 | POST | `/reports` | баг / идея из приложения → `{id}` (BOT.md §2.10) |
 | DELETE | `/auth/telegram` | отвязать (только если есть пароль) → `204` |
-| PUT | `/me/password` | `{old_password?, new_password}` → `204` (`old` не нужен, если пароля не было) |
+| PUT | `/me/password` | `{old_password?, new_password}` → `204` (`old` не нужен, если пароля не было); `403 bad_password`, `429 too_many` — 5 неверных старых за 15 минут |
 | GET | `/me` | → `User` (Windows до сервера держит профиль в настройках `profile.name / username / avatar` — `SETTINGS.md`; с сервером берёт отсюда и шлёт правки `PATCH /me`) |
 | PATCH | `/me` | `{username?, display_name?, avatar?}` → `User` |
 | GET | `/me/devices` | → `[Device]` (это устройство — `current: true`) |
@@ -255,6 +255,7 @@ TasteMatch = {percent: 0…100, level: "very" | "similar" | "different",
   «Выйти на других устройствах» и бан действуют и на неё. Каждый вход — новая строка: `platform: "browser"`,
   `id` = `web_<12 hex>`, `name` из User-Agent («Safari · iPhone», «Chrome · Windows», «Яндекс Браузер · macOS»;
   не узнали — «Браузер»), `os` — короткая ОС или `null`. В `GET /me/devices` приложений она видна как обычное устройство.
+- **Токен браузерной сессии не принимается как Bearer** (`401`) и не уходит в JSON: заявку, начатую с сайта (`/web/telegram/start`), не отдаёт и `/auth/telegram/poll`, `/auth/link/{id}/poll` (`404`).
 - **Cookie принимают только `/api/web/*`.** `/api/me/*`, `/api/auth/*` и остальное — по-прежнему только `Authorization: Bearer`.
   Cookie с токеном приложения (не `browser`) сессией не считается.
 - **Приложение не может назваться браузером:** `device.platform = "browser"` в `/auth/register|login|link|telegram/start`
@@ -282,7 +283,7 @@ TasteMatch = {percent: 0…100, level: "very" | "similar" | "different",
 
 | Метод и путь | Тело | Ответ |
 |---|---|---|
-| `PUT /web/password` | `{new_password, old_password?}` | `204`. Остальные сессии — приложения и браузеры — закрыты, текущая жива. `old_password` нужен, только если пароль уже есть. Ошибки: `403 bad_password` (старый не подошёл), `400 password_short` (меньше 8 символов), `400 bad_request` |
+| `PUT /web/password` | `{new_password, old_password?}` | `204`. Остальные сессии — приложения и браузеры — закрыты, текущая жива. `old_password` нужен, только если пароль уже есть. Ошибки: `403 bad_password` (старый не подошёл), `400 password_short` (меньше 8 символов), `429 too_many` (5 неверных старых за 15 минут — общий счётчик с входом по логину), `400 bad_request` |
 | `POST /web/telegram/link/start` | — | `200 {request_id, link, expires_at}`; `link` — `https://t.me/<бот>?start=tg_<код>`, живёт 5 минут. Привязку завершает бот (как `POST /auth/telegram/start` с `purpose: link`) |
 | `GET /web/telegram/link/poll/{request_id}` | — | `{status: "pending" \| "rejected" \| "expired"}`; после привязки — `{status: "approved", user}`. Чужой или несуществующий `request_id`, а также запрос входа — `404 not_found` |
 | `DELETE /web/telegram` | — | `204`, Telegram отвязан. Без пароля — `403 no_password` («последний способ входа отвязать нельзя») |
@@ -291,7 +292,7 @@ TasteMatch = {percent: 0…100, level: "very" | "similar" | "different",
 | `GET /web/devices` | — | `200 [...]` — то же, что `GET /me/devices`: все сессии аккаунта (в том числе `platform: "browser"`), текущая — `current: true` и первой |
 | `DELETE /web/devices/{device_id}` | — | `204`. Своя сессия — это выход (cookie стирается). Чужая — правило 24 часов как у `DELETE /me/devices/{id}`: `403 session_too_new`, пока текущему входу нет суток. Нет такого устройства — `404 not_found` |
 | `POST /web/devices/revoke-others` | — | `204`: все сессии, кроме текущей, закрыты. Правило 24 часов то же — `403 session_too_new` |
-| `DELETE /web/account` | `{username, password?}` | `204` + cookie стёрта: аккаунт удалён целиком. `username` — ник, без учёта регистра и «@», иначе `400 confirm_mismatch`. Есть пароль — `password` обязателен (нет — `400 bad_request`, неверный — `403 bad_password`, много попыток — `429 too_many`) |
+| `DELETE /web/account` | `{username, password?}` | `204` + cookie стёрта: аккаунт удалён целиком. `username` — ник, без учёта регистра и «@», иначе `400 confirm_mismatch`. Есть пароль — `password` обязателен (нет — `400 bad_request`, неверный — `403 bad_password`, много попыток — `429 too_many`). Пароля нет — подтверждать нечем, поэтому правило 24 часов: `403 session_too_new`, пока текущему входу нет суток |
 | `GET /web/purchases?before=&limit=` | — | `200 {items, next_before}` — покупки аккаунта (вкладка «Покупки»), новые первыми по `created_at`. Элемент: `{id, kind: "order" \| "balance", plan, months, amount, currency, method: "sbp" \| "card" \| "erip" \| "intl_card" \| "crypto" \| "sberpay" \| "other" \| "balance" \| null, status, created_at, paid_at}`. `order` — заказ оплаты (`amount` — ₽ по заказу, `method` — как на форме, `null` — способ выбран на форме Platega; показаны только `pending`, `paid`, `disputed`, `refunded`, `chargeback`, брошенные формы скрыты); `balance` — покупка с внутреннего баланса (`id` вида `b_<n>`, `amount` — сколько списано с баланса, ₽, `method: "balance"`, `status: "paid"`, `paid_at` = `created_at`). Курсор — строка `next_before` (`"<created_at, мс>:<id>"`, при равных `created_at` порядок задаёт `id`), её передают в `before` как есть; `null` — последняя страница. Допустим и голый `before=<created_at>` — строго раньше этого времени. `limit` — 1–50, по умолчанию 20; мусор в `limit` или `before` — `400 bad_request`. Только свои покупки; звёзд Telegram на сервере нет — только ₽ и баланс |
 
 Удаление аккаунта (`Accounts.delete`): строка `users` и всё, что к ней привязано каскадом, — сессии на всех устройствах, синк
@@ -924,7 +925,7 @@ iPhone: `Core/Export/PlaylistExport.swift` (те же правила; ключи
 | GET | `/me/subscription` | → `{deep, plan, ends_at, via: own \| seat, owner: Member \| null, seats: {total, members: [Member + {active}], candidates: [Member]} \| null, balance, payments_enabled}`. `seats` — только у владельца своей подписки. `candidates` — «Пригласить в подписку»: друзья без Sonar Deep (ни своей подписки, ни места), без места в чужой подписке и не в блокировке; по нику, не больше 100; свободных мест нет — `[]` |
 | POST | `/me/subscription/seats` | `{username}` — отдать место (Echo 1 · Pod 2 · Fleet 3) — **только взаимному другу**. Ошибки: `403 no_subscription` · `not_friends`, `400 self`, `409 already` · `seat_taken` · `no_free_seats` → новое состояние (с обновлёнными `members` и `candidates`) |
 | DELETE | `/me/subscription/seats/{username}` | владелец забирает место; свой ник — уйти с чужого места → новое состояние; `404` — места нет |
-| POST | `/me/subscription/balance` | `{plan, period}` — оплатить Deep с внутреннего баланса целиком; `402 low_balance` |
+| POST | `/me/subscription/balance` | `{plan, period}` — оплатить Deep с внутреннего баланса целиком; `402 low_balance`; `409 plan_lower` — тариф меньше живой своей подписки (как у `POST /pay/orders`) |
 
 Правила: `CONFIRMED` → строка `subscriptions` (`source = platega`, срок = месяцы × 30 дней, продление того же или меньшего тарифа — с конца текущего; тариф больше начинается сразу, а уже оплаченные периоды сдвигаются за него — дни не пропадают);
 пригласившему (`users.referred_by`, не забанен) — 20 % суммы на баланс (`balance_ledger`, раз на заказ). `CHARGEBACKED` /

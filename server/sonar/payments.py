@@ -91,6 +91,13 @@ def by_provider(con: sqlite3.Connection, provider_id: str) -> Order | None:
     return Order.of(con.execute("SELECT * FROM payments WHERE provider_id = ?", (provider_id,)).fetchone())
 
 
+def _check_not_lower(con: sqlite3.Connection, user_id: str, plan: str, now: int) -> None:
+    """Живая своя подписка с большим тарифом → 409 plan_lower: меньший откроется, когда она кончится."""
+    own = subs.active(con, user_id, now)
+    if own is not None and subs.PLANS[plan][1] < subs.PLANS[own.plan][1]:
+        raise PayError(409, "plan_lower", "Тариф меньше текущего откроется, когда кончится подписка")
+
+
 def create(con: sqlite3.Connection, user_id: str, plan: str, period: str, method: int | None,
            allowed_methods: tuple[int, ...], now: int | None = None) -> Order:
     now = now or now_ms()
@@ -99,9 +106,7 @@ def create(con: sqlite3.Connection, user_id: str, plan: str, period: str, method
         raise PayError(400, "too_expensive", "Сумма больше предела одной оплаты")
     if method is not None and method not in allowed_methods:
         raise PayError(400, "bad_method", "Этот способ оплаты сейчас недоступен")
-    own = subs.active(con, user_id, now)
-    if own is not None and subs.PLANS[plan][1] < subs.PLANS[own.plan][1]:
-        raise PayError(409, "plan_lower", "Тариф меньше текущего откроется, когда кончится подписка")
+    _check_not_lower(con, user_id, plan, now)
     open_n = con.execute("SELECT COUNT(*) FROM payments WHERE user_id = ? AND status IN ('created','pending')"
                          " AND created_at > ?", (user_id, now - HOUR_MS)).fetchone()[0]
     if open_n >= OPEN_ORDERS_PER_HOUR:
@@ -249,6 +254,7 @@ def pay_from_balance(con: sqlite3.Connection, user_id: str, plan: str, period: s
     now = now or now_ms()
     cost = price(plan, period)
     with tx(con):
+        _check_not_lower(con, user_id, plan, now)
         if balance(con, user_id) < cost:
             raise PayError(402, "low_balance", "На балансе не хватает")
         sub_id = subs.grant(con, user_id, plan, PERIODS[period][0] * subs.MONTH_DAYS, source="balance",

@@ -294,9 +294,78 @@ def test_delete_account_wipes_everything_but_keeps_orders(client, con, cookie, a
 
 def test_delete_account_without_password_needs_only_nick(client, con, cookie):
     con.execute("UPDATE users SET password_hash = NULL, tg_id = 5")
+    age_sessions(con)
     r = delete_account(client, cookie, username="mira")
     assert r.status_code == 204
     assert con.execute("SELECT COUNT(*) FROM users").fetchone()[0] == 0
+
+
+def test_delete_account_without_password_fresh_session_is_403(client, con, cookie):
+    con.execute("UPDATE users SET password_hash = NULL, tg_id = 5")
+    r = delete_account(client, cookie, username="mira")
+    assert (r.status_code, r.json()["error"]["code"]) == (403, "session_too_new")
+    assert con.execute("SELECT COUNT(*) FROM users").fetchone()[0] == 1
+
+
+def test_delete_account_without_password_passes_after_24h(client, con, cookie):
+    con.execute("UPDATE users SET password_hash = NULL, tg_id = 5")
+    age_sessions(con, ms=sessions.REVOKE_DELAY_MS + 1000)
+    assert delete_account(client, cookie, username="mira").status_code == 204
+
+
+def test_delete_account_with_password_ignores_24h_rule(client, con, cookie):
+    # сессия свежая (только что вошли), но пароль и есть подтверждение
+    assert delete_account(client, cookie, username="mira", password=PASSWORD).status_code == 204
+    assert con.execute("SELECT COUNT(*) FROM users").fetchone()[0] == 0
+
+
+def test_delete_account_leaves_support_ledger_seats_reminders_in_expected_shape(client, con, cookie):
+    uid = user_id(con)
+    friend = client.post("/api/auth/register", json={"login": "bob", "password": PASSWORD, "device": {**PHONE, "id": "bob-phone"}})
+    assert friend.status_code == 200
+    bob_id = con.execute("SELECT id FROM users WHERE login = 'bob'").fetchone()[0]
+    con.execute("INSERT INTO tickets (id, user_id, tg_id, kind, platform, status, created_at) VALUES ('t1', ?, 7, 'bug', 'ios', 'open', 1)", (uid,))
+    con.execute("INSERT INTO balance_ledger (user_id, delta, reason, created_at) VALUES (?, 100, 'referral', 1)", (uid,))
+    con.execute("INSERT INTO sub_seats (member_id, owner_id, added_at) VALUES (?, ?, 1)", (bob_id, uid))
+    con.execute("INSERT INTO deep_reminders (user_id, ends_at, kind, sent_at) VALUES (?, 5, 'week', 1)", (uid,))
+
+    r = delete_account(client, cookie, username="mira", password=PASSWORD)
+
+    assert r.status_code == 204
+    assert con.execute("SELECT user_id FROM tickets WHERE id = 't1'").fetchone()[0] is None
+    assert con.execute("SELECT user_id FROM balance_ledger WHERE delta = 100").fetchone()[0] is None
+    assert con.execute("SELECT COUNT(*) FROM sub_seats WHERE owner_id = ?", (uid,)).fetchone()[0] == 0
+    assert con.execute("SELECT COUNT(*) FROM deep_reminders WHERE user_id = ?", (uid,)).fetchone()[0] == 0
+    assert con.execute("SELECT COUNT(*) FROM users WHERE id = ?", (bob_id,)).fetchone()[0] == 1    # член места цел
+
+
+# ---- лимит подбора старого пароля ----
+
+def test_password_change_old_password_guessing_is_limited(client, con, cookie):
+    h = {**ORIGIN, **cookie}
+    wrong = {"old_password": "nope-nope", "new_password": "brand-new-pass"}
+    codes = [client.put("/api/web/password", json=wrong, headers=h).status_code for _ in range(6)]
+    assert codes == [403] * 5 + [429]
+    # и верный старый пароль в блокировке тоже не проходит
+    r = client.put("/api/web/password", json={**wrong, "old_password": PASSWORD}, headers=h)
+    assert (r.status_code, r.json()["error"]["code"]) == (429, "too_many")
+
+
+def test_password_change_in_app_is_limited_too(client, app_token):
+    h = bearer(app_token)
+    wrong = {"old_password": "nope-nope", "new_password": "brand-new-pass"}
+    codes = [client.put("/api/me/password", json=wrong, headers=h).status_code for _ in range(6)]
+    assert codes == [403] * 5 + [429]
+
+
+def test_password_change_right_old_resets_counter(client, con, cookie):
+    h = {**ORIGIN, **cookie}
+    for _ in range(3):
+        client.put("/api/web/password", json={"old_password": "nope-nope", "new_password": "brand-new-pass"}, headers=h)
+    ok = client.put("/api/web/password", json={"old_password": PASSWORD, "new_password": "brand-new-pass"}, headers=h)
+    assert ok.status_code == 204
+    again = client.put("/api/web/password", json={"old_password": "nope-nope", "new_password": "other-new-pass"}, headers=h)
+    assert again.status_code == 403
 
 
 # ---- CSRF и лимит ----
@@ -328,6 +397,41 @@ def test_no_session_is_401(client, method, path):
 def test_app_bearer_is_not_accepted_here(client, app_token):
     r = client.get("/api/web/privacy", headers=bearer(app_token))
     assert r.status_code == 401
+
+
+def test_web_token_is_not_a_bearer(client, cookie):
+    token = cookie["Cookie"].split("sonar_web=", 1)[1]
+    assert client.get("/api/me", headers=bearer(token)).status_code == 401            # зависимость `session`
+    r = client.post("/api/events", json={"events": []}, headers=bearer(token))        # зависимость `device`
+    assert r.status_code == 401
+    assert client.get("/api/web/me", headers=cookie).status_code == 200               # по cookie — как раньше
+
+
+@pytest.mark.parametrize("path", ["/api/auth/telegram/poll/{}", "/api/auth/link/{}/poll"])
+def test_web_telegram_request_is_not_pollable_as_app_request(client, con, app_token, path):
+    start = client.post("/api/web/telegram/start", headers={**ORIGIN, "User-Agent": "Mozilla/5.0 Chrome/131.0 Safari/537.36"})
+    rid = start.json()["request_id"]
+    sessions.decide(con, sessions.get_link(con, rid), "approved", user_id(con))      # бот подтвердил
+    r = client.get(path.format(rid), headers=bearer(app_token))
+    assert r.status_code == 404 and "session" not in r.text
+    assert con.execute("SELECT status FROM auth_links").fetchone()[0] == "approved"   # не забрана и не «done»
+    assert client.get(f"/api/web/telegram/poll/{rid}").status_code == 200              # сайту по-прежнему отдаёт cookie
+
+
+def test_purge_drops_stale_browser_sessions_only(client, con, cookie, app_token):
+    from sonar import web_sessions
+    old = 2 * web_sessions.COOKIE_MAX_AGE_S * 1000
+    web_login(client)    # вторая, свежая сессия браузера
+    first = con.execute("SELECT id FROM sessions WHERE platform = 'browser' ORDER BY created_at, id").fetchone()[0]
+    con.execute("UPDATE sessions SET created_at = created_at - ?, last_seen_at = last_seen_at - ? WHERE id = ?", (old, old, first))
+    # приложенческая сессия тоже старая — её purge не трогает
+    con.execute("UPDATE sessions SET last_seen_at = last_seen_at - ? WHERE platform = 'ios'", (old,))
+
+    sessions.purge(con)
+
+    assert con.execute("SELECT COUNT(*) FROM sessions WHERE id = ?", (first,)).fetchone()[0] == 0
+    assert con.execute("SELECT COUNT(*) FROM sessions WHERE platform = 'browser'").fetchone()[0] == 1
+    assert con.execute("SELECT COUNT(*) FROM sessions WHERE platform = 'ios'").fetchone()[0] == 1
 
 
 @pytest.mark.parametrize("method, path", [("PUT", "/api/web/password"), ("DELETE", "/api/web/account")])

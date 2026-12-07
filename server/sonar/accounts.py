@@ -248,19 +248,19 @@ class Accounts:
     # ---- профиль и пароль (API `PATCH /me`, `PUT /me/password`) ----
 
     async def set_password(self, user: User, new_password: str, old_password: str | None = None) -> None:
-        """AccountError('password_short' | 'bad_password'). Старый нужен, только если пароль уже был."""
+        """AccountError('password_short' | 'bad_password' | 'too_many'). Старый нужен, только если пароль уже был."""
         if len(new_password) < PASSWORD_MIN:
             raise AccountError("password_short")
         if user.has_password:
-            r = self.con.execute("SELECT password_hash FROM users WHERE id = ?", (user.id,)).fetchone()
-            if not old_password or not await check_password(r["password_hash"] or _DUMMY_HASH, old_password):
+            if not old_password:
                 raise AccountError("bad_password")
+            await self._check_own_password(user, old_password)
         h = await hash_password(new_password)
         self.con.execute("UPDATE users SET password_hash = ? WHERE id = ?", (h, user.id))
 
-    async def confirm_password(self, user: User, password: str) -> None:
-        """Подтверждение действием «введи пароль» (удаление аккаунта): AccountError('too_many' | 'bad_password').
-        Попытки — в том же лимите, что вход по логину: украденная сессия пароль перебором не добудет."""
+    async def _check_own_password(self, user: User, password: str) -> None:
+        """Пароль самого аккаунта под лимитом входа по логину: AccountError('too_many' | 'bad_password').
+        Попытки идут в тот же счётчик `login:<логин>`, что и вход: украденная сессия пароль перебором не добудет."""
         key = f"login:{user.login.lower()}"
         if self.login_limit.blocked(key):
             raise AccountError("too_many")
@@ -269,6 +269,10 @@ class Accounts:
         if not await check_password(r["password_hash"] or _DUMMY_HASH, password):
             raise AccountError("bad_password")
         self.login_limit.reset(key)
+
+    async def confirm_password(self, user: User, password: str) -> None:
+        """Подтверждение действием «введи пароль» (удаление аккаунта): AccountError('too_many' | 'bad_password')."""
+        await self._check_own_password(user, password)
 
     def delete(self, user: User) -> None:
         """Стереть аккаунт: строка `users` и всё, что к ней привязано каскадом (сессии, синк, плейлисты, друзья, ЛС, токены

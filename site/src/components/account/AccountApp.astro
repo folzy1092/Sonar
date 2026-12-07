@@ -2,6 +2,7 @@
 // Кабинет `/account` (docs/WEB_ACCOUNT.md Э2). Один экран, три вида: загрузка → вход или вкладки. Какой вид показать,
 // решает scripts/account.ts по `GET /api/web/me`; активная вкладка — в хэше адреса (`#security`), поэтому после входа
 // человек остаётся там, где был. Вкладка — один компонент в `PANELS`; пока его нет, стоит заглушка `TabStub`.
+import { jsonForScript } from '../../lib/json-for-script'
 import { useT, type Lang } from '../../i18n'
 import { TAB_IDS, type TabId } from '../../lib/account'
 import LoginPanel from './LoginPanel.astro'
@@ -111,7 +112,7 @@ const strings = {
     }
   </div>
 
-  <script type="application/json" data-account-strings set:html={JSON.stringify(strings)} />
+  <script type="application/json" data-account-strings set:html={jsonForScript(strings)} />
 </div>
 
 <script>

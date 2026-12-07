@@ -67,6 +67,8 @@ def device(request: Request) -> Device:
     """Зависимость FastAPI: сессия клиента → пользователь и устройство, иначе 401 (заблокирован — 403)."""
     token = bearer(request)
     dev = session_device(request.app.state.con, token) if token else None
+    if dev is not None and dev.platform == sessions.WEB_PLATFORM:
+        dev = None   # токен браузера живёт только в cookie и только на /api/web/*, как Bearer он не годится
     if dev is None:
         raise _reject(request.app.state.con, token)
     return dev
@@ -78,6 +80,8 @@ def session(request: Request) -> sessions.Session:
     token = bearer(request)
     con = request.app.state.con
     s = sessions.by_token(con, token) if token else None
+    if s is not None and s.platform == sessions.WEB_PLATFORM:
+        s = None     # токен браузера как Bearer не годится (см. `device`)
     if s is None:
         raise _reject(con, token)
     sessions.seen(con, s)

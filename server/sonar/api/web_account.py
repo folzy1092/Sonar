@@ -12,9 +12,9 @@ from fastapi import APIRouter, Depends, Request
 from .. import payments, subs
 from ..sessions import Session
 from .errors import ApiError
-from .web import web_session
+from .web import same_origin, web_session
 
-router = APIRouter(prefix="/web")
+router = APIRouter(prefix="/web", dependencies=[Depends(same_origin)])
 
 DEFAULT_LIMIT = 20
 MAX_LIMIT = 50

@@ -251,5 +251,10 @@ def claim(con: sqlite3.Connection, link: Link) -> str | None:
 
 
 def purge(con: sqlite3.Connection) -> None:
-    """Старые запросы не копим: сутки после истечения — удалить."""
-    con.execute("DELETE FROM auth_links WHERE expires_at < ?", (now_ms() - 86400_000,))
+    """Старые запросы не копим: сутки после истечения — удалить. Веб-сессии-призраки (cookie давно истекла, никто
+    не заходил) — тоже: без этого они копятся в «устройствах» навсегда."""
+    from .web_sessions import COOKIE_MAX_AGE_S   # здесь, а не наверху: web_sessions сам импортирует sessions
+    now = now_ms()
+    con.execute("DELETE FROM auth_links WHERE expires_at < ?", (now - 86400_000,))
+    con.execute("DELETE FROM sessions WHERE platform = ? AND COALESCE(last_seen_at, created_at) < ?",
+                (WEB_PLATFORM, now - COOKIE_MAX_AGE_S * 1000))

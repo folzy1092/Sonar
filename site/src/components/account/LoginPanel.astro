@@ -18,6 +18,8 @@ const { t } = useT(lang)
     <p class="muted">{t('Тот же аккаунт, что в приложении.')}</p>
   </header>
 
+  <p class="login__note" role="status" data-login-note hidden></p>
+
   <form class="login__form" data-login novalidate>
     <label class="field">
       <span class="field__label">{t('Логин')}</span>
@@ -73,6 +75,7 @@ const { t } = useT(lang)
   .field__input:focus { border-color: var(--text); }
   .login__submit { width: 100%; min-height: 52px; }
   .login__error { margin: 0; font-size: 14px; color: var(--down); }
+  .login__note { margin: 0; font-size: 14px; color: var(--text); }
   .login__or { display: flex; align-items: center; gap: 14px; margin: 0; font-size: 13px; color: var(--text-3); }
   .login__or::before, .login__or::after { content: ''; flex: 1; height: 1px; background: var(--border); }
   .tg { display: grid; gap: 14px; }

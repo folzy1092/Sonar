@@ -4,6 +4,7 @@
 // пустое значение, страница не падает.
 import type { Lang } from '../i18n'
 import { dayLabel, errorCode, readTelegramStart, type TelegramStart } from './account'
+import { readDeepStatus, type DeepStatus } from './account-subscription'
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
 const text = (v: unknown): string => (typeof v === 'string' ? v.trim() : '')
@@ -20,6 +21,8 @@ export interface SecurityAccount {
   readonly telegramLinked: boolean
   /** Ник в Telegram; у привязанного может быть пустым. */
   readonly telegramName: string
+  /** Sonar Deep из `user.subscription`; нет или кривой — `NO_DEEP`. */
+  readonly deep: DeepStatus
 }
 
 /** `user` из `GET /api/web/me` и из `approved` опроса привязки. Нет ника — нет и аккаунта. */
@@ -33,6 +36,7 @@ export function readSecurityAccount(raw: unknown): SecurityAccount | null {
     hasPassword: raw.has_password === true,
     telegramLinked: tg !== null,
     telegramName: tg ? text(tg.username).replace(/^@/, '') : '',
+    deep: readDeepStatus(raw.subscription),
   }
 }
 
@@ -222,4 +226,12 @@ export function lastSeenLabel(ms: number, now: number, lang: Lang, tpl: SeenTemp
 export function nickMatches(typed: string, username: string): boolean {
   const want = username.trim().toLowerCase()
   return want !== '' && typed.trim().replace(/^@+/, '').toLowerCase() === want
+}
+
+/** Предупреждение про Deep над кнопкой удаления. Только когда идёт своя подписка: пропадёт без возврата, а люди на
+ *  местах в ней потеряют Deep. `/me` не говорит, сколько мест занято, поэтому числа нет. Подписки нет или кончилась,
+ *  а также место в чужой — пустая строка (терять нечего). `template` — «… Deep до {date} …». */
+export function deleteDeepNote(deep: DeepStatus, now: number, lang: Lang, template: string): string {
+  if (!deep.deep || deep.via !== 'own' || deep.until === null || deep.until <= now) return ''
+  return template.replace('{date}', dayLabel(deep.until, lang))
 }

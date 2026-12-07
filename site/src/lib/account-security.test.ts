@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest'
+import { NO_DEEP } from './account-subscription'
 import {
   PASSWORD_MIN,
   PRIVACY_FIELDS,
+  deleteDeepNote,
   lastSeenLabel,
   nickMatches,
   passwordProblem,
@@ -22,7 +24,7 @@ const err = (code: string) => ({ error: { code, message: 'x' } })
 describe('аккаунт', () => {
   it('пароль и Telegram читаются из user', () => {
     const user = { username: 'folzy', has_password: true, telegram: { id: 1, username: 'cocainemodel' } }
-    expect(readSecurityAccount(user)).toEqual({ username: 'folzy', hasPassword: true, telegramLinked: true, telegramName: 'cocainemodel' })
+    expect(readSecurityAccount(user)).toEqual({ username: 'folzy', hasPassword: true, telegramLinked: true, telegramName: 'cocainemodel', deep: NO_DEEP })
   })
 
   it('Telegram без ника — привязан, имени нет; «@» срезается', () => {
@@ -229,5 +231,35 @@ describe('подтверждение ника', () => {
     expect(nickMatches('', 'folzy')).toBe(false)
     expect(nickMatches('@', '')).toBe(false)
     expect(nickMatches('fol zy', 'folzy')).toBe(false)
+  })
+})
+
+describe('предупреждение про Deep при удалении', () => {
+  const now = Date.UTC(2026, 11, 7)
+  const until = Date.UTC(2027, 0, 15, 12)
+  const tpl = 'Deep до {date}'
+  const sub = (over: Record<string, unknown>) =>
+    readSecurityAccount({ username: 'a', subscription: { deep: true, plan: 'pod', until, via: 'own', ...over } })!.deep
+
+  it('подписка читается из user.subscription', () => {
+    expect(readSecurityAccount({ username: 'a', subscription: { deep: true, plan: 'pod', until, via: 'own' } })?.deep).toEqual({
+      deep: true,
+      plan: 'pod',
+      until,
+      via: 'own',
+    })
+    expect(readSecurityAccount({ username: 'a' })?.deep).toEqual(NO_DEEP)
+  })
+
+  it('своя живая подписка — срок в тексте', () => {
+    expect(deleteDeepNote(sub({}), now, 'ru', tpl)).toBe('Deep до 15 января 2027 г.')
+    expect(deleteDeepNote(sub({}), now, 'en', tpl)).toBe('Deep до January 15, 2027')
+  })
+
+  it('подписки нет, кончилась или место в чужой — пусто', () => {
+    expect(deleteDeepNote(NO_DEEP, now, 'ru', tpl)).toBe('')
+    expect(deleteDeepNote(sub({ until: now - 1 }), now, 'ru', tpl)).toBe('')
+    expect(deleteDeepNote(sub({ via: 'seat' }), now, 'ru', tpl)).toBe('')
+    expect(deleteDeepNote(sub({ deep: false }), now, 'ru', tpl)).toBe('')
   })
 })

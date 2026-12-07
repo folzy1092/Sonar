@@ -3,6 +3,7 @@
 // Логика разбора — `lib/account-security.ts` (покрыта тестами). Данные человека в разметку — только через textContent.
 import { TELEGRAM_MAX_FAILS, TELEGRAM_POLL_MS, readTelegramPoll } from '../lib/account'
 import {
+  deleteDeepNote,
   lastSeenLabel,
   nickMatches,
   passwordProblem,
@@ -28,7 +29,7 @@ interface SecStrings {
   tg: Record<'linked' | 'linkedNoName' | 'none' | 'unlink' | 'unlinking' | 'failed' | 'denied' | 'expired' | 'lost', string>
   privacy: { failed: string }
   devices: { thisOne: string; seen: string; when: SeenTemplates; signOut: string; signingOut: string; signOutOthers: string }
-  danger: { deleting: string; needPassword: string; deleted: string; nickLabel: string }
+  danger: { deleting: string; needPassword: string; deleted: string; nickLabel: string; deepNote: string }
 }
 
 export interface SecurityView {
@@ -442,8 +443,10 @@ export function initSecurity(root: HTMLElement, hooks: SecurityHooks): SecurityV
   const delPasswordRow = q('[data-del-password-row]')
   const delSubmit = q<HTMLButtonElement>('[data-del-submit]')
   const delError = q('[data-del-error]')
+  const delDeep = q('[data-del-deep]')
 
   function renderDelete(): void {
+    setText(delDeep, account ? deleteDeepNote(account.deep, Date.now(), s.lang, s.danger.deepNote) : '')
     if (delNickLabel) delNickLabel.textContent = s.danger.nickLabel.replace('{name}', account?.username ?? '')
     show(delPasswordRow, account?.hasPassword === true)
     syncDeleteButton()
@@ -554,6 +557,7 @@ export function initSecurity(root: HTMLElement, hooks: SecurityHooks): SecurityV
     show(tgWait, false)
     if (tgLinkBtn) tgLinkBtn.disabled = false
     devList?.replaceChildren()
+    setText(delDeep, '')
     closeDelete()
     showState('loading')
   }
