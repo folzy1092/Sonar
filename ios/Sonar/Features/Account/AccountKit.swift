@@ -99,6 +99,7 @@ extension DevicePlatform {
         case .ios: .cellphone
         case .windows: .computer
         case .android: .android
+        case .browser: .globe
         case .other: .server
         }
     }

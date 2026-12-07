@@ -157,7 +157,7 @@ def _requester(link: sessions.Link) -> dict:
     if link.kind == "telegram":
         nick = link.data.get("username")
         return {"kind": "telegram", "name": f"Telegram @{nick}" if nick else f"Telegram {link.data.get('id')}"}
-    dev = DeviceInfo.parse(link.data)
+    dev = DeviceInfo.parse(link.data, internal=True)
     return {"kind": "device", "name": dev.label(), "platform": dev.platform}
 
 

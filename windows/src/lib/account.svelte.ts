@@ -27,7 +27,8 @@ export interface AccountUser {
 export interface AccountDevice {
   id: string
   name: string
-  platform: 'windows' | 'ios' | 'android' | string
+  /** `browser` — веб-сессия сайта; незнакомое значение не ломает разбор. */
+  platform: 'windows' | 'ios' | 'android' | 'browser' | string
   os: string | null
   app_version: string | null
   build: number | null

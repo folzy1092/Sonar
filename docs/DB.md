@@ -66,7 +66,7 @@ CREATE TABLE sessions (                         -- одна строка = од�
   token_hash    TEXT UNIQUE NOT NULL,           -- sha256(session)
   device_id     TEXT NOT NULL,                  -- постоянный id от клиента: iPhone — UUID из Keychain, ПК — HWID
   device_name   TEXT NOT NULL,                  -- «iPhone 15 Pro», «Windows 10 (Folzy)»; пользователь может переименовать
-  platform      TEXT NOT NULL,                  -- ios | windows | android
+  platform      TEXT NOT NULL,                  -- ios | windows | android | browser (веб-сессия сайта, device_id = web_…, API.md §1а)
   os            TEXT,                           -- «iOS 18.1», «Windows 10 22H2»
   app_version   TEXT,                           -- последняя версия Sonar, о которой сообщило устройство
   build         INTEGER,

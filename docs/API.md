@@ -245,6 +245,38 @@ TasteMatch = {percent: 0…100, level: "very" | "similar" | "different",
 // (PAYMENTS_ENABLED), только тогда клиенты включают бесплатные пределы и замки Deep (ПК / iPhone `subscriptionOf`).
 ```
 
+## 1а. Сайт: веб-сессии (`/api/web/*`; сервер — 2026-12-07, WEB_ACCOUNT Э1, `server/sonar/web_sessions.py`, `api/web.py`)
+
+Вход на `try-sonar.ru` (кабинет `/account`). Тот же аккаунт, что в приложениях: **логин + пароль** или **Telegram через
+одноразовую ссылку из бота**. Почты и Google в Sonar нет, Login Widget не делаем.
+
+- **Сессия — cookie `sonar_web`**: значение — токен, `HttpOnly; Secure; SameSite=Lax; Path=/`, 180 дней. В базе, как у
+  приложений, только SHA-256 токена. Это строка той же таблицы `sessions`, поэтому смена пароля (`PUT /me/password`),
+  «Выйти на других устройствах» и бан действуют и на неё. Каждый вход — новая строка: `platform: "browser"`,
+  `id` = `web_<12 hex>`, `name` из User-Agent («Safari · iPhone», «Chrome · Windows», «Яндекс Браузер · macOS»;
+  не узнали — «Браузер»), `os` — короткая ОС или `null`. В `GET /me/devices` приложений она видна как обычное устройство.
+- **Cookie принимают только `/api/web/*`.** `/api/me/*`, `/api/auth/*` и остальное — по-прежнему только `Authorization: Bearer`.
+  Cookie с токеном приложения (не `browser`) сессией не считается.
+- **Приложение не может назваться браузером:** `device.platform = "browser"` в `/auth/register|login|link|telegram/start`
+  и `PUT /me/device` — `400 bad_device`. Платформу `browser` ставит только сервер.
+- **CSRF — по `Origin`.** На каждом `POST` / `PUT` / `PATCH` / `DELETE` под `/api/web/*` заголовок `Origin` (нет — `Referer`)
+  должен быть сайтом: origin из `site_url`, с `www.` и без. Нет обоих или не совпало (в том числе `null`, `http://`) —
+  `403 bad_origin`; проверка идёт до разбора тела и сессии. Если `Origin` есть, `Referer` не смотрим. `GET` не проверяется.
+- **Лимиты** — как в приложении: `POST /web/login` и `POST /web/telegram/start` считаются в «строгом» лимите `/api/auth/*`
+  (20 POST в минуту на IP), неверные пароли — в лимите входа (5 за 15 минут на логин, 30 на IP).
+
+| Метод и путь | Тело | Ответ |
+|---|---|---|
+| `POST /web/login` | `{login, password}` | `200 {user}` + `Set-Cookie: sonar_web`; ошибки — как у `POST /auth/login` (`401 bad_credentials`, `429 too_many`, `403 account_banned`) |
+| `POST /web/logout` | — | `204`, сессия удалена, cookie стёрта; без сессии — тоже `204` |
+| `GET /web/me` | — | `200 {user, device_id}` (`device_id` — `web_…` текущей сессии); нет или неверная cookie — `401 unauthorized`, заблокирован — `403 account_banned` |
+| `POST /web/telegram/start` | — | `200 {request_id, link, expires_at}`; `link` — `https://t.me/<бот>?start=link_<код>`, живёт 5 минут |
+| `GET /web/telegram/poll/{request_id}` | — | `{status: "pending" \| "rejected" \| "expired"}`; после «Разрешить» в боте — `200 {status: "approved", user}` + `Set-Cookie`. Повторный опрос в течение двух минут отдаёт ту же сессию. Чужой код или запрос из приложения — `404` |
+
+Вход через Telegram — тот же запрос `device`, что `POST /auth/telegram/start` с `purpose: login`: бот показывает имя
+браузера и «Разрешить» (активна через 3 с), разрешает тот, у кого Telegram привязан к аккаунту. Токена в теле ответов нет —
+только cookie.
+
 ## 2. Сервисы
 
 ### Префиксы ref

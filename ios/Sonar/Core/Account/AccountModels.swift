@@ -61,6 +61,8 @@ struct AccountUser: Codable, Equatable, Sendable {
 /// Платформа устройства (`device.platform`, `sessions.platform`).
 enum DevicePlatform: String, Codable, Sendable, CaseIterable {
     case ios, windows, android
+    /// Веб-сессия сайта (`GET /me/devices`, имя вида «Safari · iPhone»).
+    case browser
     /// Неизвестное значение с сервера новее клиента.
     case other
 

@@ -62,4 +62,17 @@ final class DeviceInfoTests: XCTestCase {
         let unknown = try JSONDecoder().decode(DevicePlatform.self, from: Data(#""macos""#.utf8))
         XCTAssertEqual(unknown, .other)
     }
+
+    /// Веб-сессия сайта и незнакомая платформа не роняют разбор списка устройств.
+    func testDeviceListDecodesBrowserAndUnknownPlatform() throws {
+        let json = """
+        [{"id":"w1","name":"Safari · iPhone","platform":"browser","created_at":1,"last_seen_at":2,"current":false},
+         {"id":"x1","name":"Что-то новое","platform":"smart-tv","created_at":1,"last_seen_at":2,"current":false},
+         {"id":"n1","name":"Без платформы","created_at":1,"last_seen_at":2,"current":false}]
+        """
+        let list = try JSONDecoder().decode([AccountDevice].self, from: Data(json.utf8))
+        XCTAssertEqual(list.map(\.platform), [.browser, .other, .other])
+        XCTAssertEqual(DevicePlatform.browser.icon, .globe)
+        XCTAssertEqual(try JSONDecoder().decode(DevicePlatform.self, from: Data(#""browser""#.utf8)), .browser)
+    }
 }

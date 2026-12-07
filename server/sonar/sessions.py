@@ -25,6 +25,8 @@ LINK_TTL_MS = 5 * 60_000
 # Завершать другие сессии можно, только если своя старше суток: защита от того, кто только что вошёл чужим паролем.
 REVOKE_DELAY_MS = 24 * 3600_000
 PLATFORMS = ("ios", "windows", "android")
+# Веб-сессия сайта (`web_sessions.py`): приложение назваться браузером не может, платформу ставит только сам сервер.
+WEB_PLATFORM = "browser"
 NAME_MAX = 48
 TEXT_MAX = 64
 
@@ -43,8 +45,10 @@ class DeviceInfo:
     build: int | None = None
 
     @classmethod
-    def parse(cls, raw) -> "DeviceInfo":
-        """`device` из тела запроса → проверенный DeviceInfo; DeviceError с текстом для 400."""
+    def parse(cls, raw, internal: bool = False) -> "DeviceInfo":
+        """`device` из тела запроса → проверенный DeviceInfo; DeviceError с текстом для 400.
+
+        `internal` — данные составил сам сервер (запрос входа с сайта): тогда допустима платформа `browser`."""
         if not isinstance(raw, dict):
             raise DeviceError("Нужно поле device")
         did, name, platform = raw.get("id"), raw.get("name"), raw.get("platform")
@@ -52,7 +56,7 @@ class DeviceInfo:
             raise DeviceError("device.id — строка до 64 символов")
         if not isinstance(name, str) or not name.strip():
             raise DeviceError("device.name — непустая строка")
-        if platform not in PLATFORMS:
+        if platform not in PLATFORMS and not (internal and platform == WEB_PLATFORM):
             raise DeviceError("device.platform — ios, windows или android")
 
         def text(v) -> str | None:
@@ -241,7 +245,7 @@ def claim(con: sqlite3.Connection, link: Link) -> str | None:
     if not con.execute("UPDATE auth_links SET status = 'done' WHERE code_hash = ? AND status = 'approved'",
                        (link.code_hash,)).rowcount:
         return _regrant(link.code_hash)           # параллельный опрос уже забрал — отдаём ему же выданное
-    token = create(con, link.user_id, DeviceInfo.parse(link.data))
+    token = create(con, link.user_id, DeviceInfo.parse(link.data, internal=True))  # данные ссылки создал сервер
     _claimed[link.code_hash] = (token, time.monotonic() + CLAIM_GRACE_S)
     return token
 

@@ -1,0 +1,115 @@
+"""Сайт: веб-сессии (API.md «Сайт: веб-сессии»). Вход и выход на try-sonar.ru, cookie `sonar_web`.
+
+Здесь же зависимости `web_session` (кабинет сайта читает сессию из cookie) и `same_origin` (CSRF по Origin на всех
+небезопасных методах роутера). Старые `/api/me/*` и `/api/auth/*` cookie не принимают — только Bearer.
+"""
+from __future__ import annotations
+
+from fastapi import APIRouter, Depends, Request, Response
+from fastapi.responses import JSONResponse
+
+from .. import sessions, web_sessions
+from ..accounts import AccountError
+from .auth import account_error, body, text_field
+from .deps import _reject, client_ip
+from .errors import ApiError
+
+SAFE_METHODS = ("GET", "HEAD", "OPTIONS")
+
+
+def same_origin(request: Request) -> None:
+    """CSRF: POST/PUT/PATCH/DELETE — только со страницы сайта (`Origin`, без него — `Referer`)."""
+    if request.method in SAFE_METHODS:
+        return
+    h = request.headers
+    if not web_sessions.origin_ok(request.app.state.settings.site_url, h.get("origin"), h.get("referer")):
+        raise ApiError(403, "bad_origin", "Запрос не с сайта Sonar")
+
+
+def _cookie_token(request: Request) -> str | None:
+    return request.cookies.get(web_sessions.COOKIE) or None
+
+
+def _current(request: Request) -> sessions.Session | None:
+    """Веб-сессия из cookie; токен приложения (не `browser`) в cookie не годится."""
+    token = _cookie_token(request)
+    s = sessions.by_token(request.app.state.con, token) if token else None
+    return s if s and s.platform == sessions.WEB_PLATFORM else None
+
+
+def web_session(request: Request) -> sessions.Session:
+    """Зависимость FastAPI: веб-сессия по cookie `sonar_web`, иначе 401 (заблокирован — 403)."""
+    con = request.app.state.con
+    s = _current(request)
+    if s is None:
+        raise _reject(con, _cookie_token(request))
+    sessions.seen(con, s)
+    return s
+
+
+router = APIRouter(prefix="/web", dependencies=[Depends(same_origin)])
+
+
+def _signed_in(request: Request, user_id: str, token: str, extra: dict | None = None) -> JSONResponse:
+    """Ответ «вошёл»: пользователь в теле, токен — только в cookie."""
+    st = request.app.state
+    response = JSONResponse({**(extra or {}), "user": sessions.user_json(st.con, st.accounts.by_id(user_id))})
+    web_sessions.set_cookie(response, token)
+    return response
+
+
+@router.post("/login")
+async def login(request: Request):
+    st = request.app.state
+    data = await body(request)
+    login_, password = text_field(data, "login", 64), text_field(data, "password")
+    try:
+        user = await st.accounts.verify(login_, password, ip=client_ip(request))
+    except AccountError as err:
+        raise account_error(err) from None
+    token = web_sessions.create(st.con, user.id, request.headers.get("user-agent"))
+    return _signed_in(request, user.id, token)
+
+
+@router.post("/logout", status_code=204)
+async def logout(request: Request):
+    """Выход: сессия гасится, cookie стирается. Без сессии — тоже 204: выйти из уже вышедшего не ошибка."""
+    s = _current(request)
+    if s is not None:
+        sessions.drop(request.app.state.con, s.id)
+    response = Response(status_code=204)
+    web_sessions.clear_cookie(response)
+    return response
+
+
+@router.get("/me")
+async def me(request: Request, s: sessions.Session = Depends(web_session)):
+    st = request.app.state
+    return {"user": sessions.user_json(st.con, st.accounts.by_id(s.user_id)), "device_id": s.device_id}
+
+
+# ---- Telegram: одноразовая ссылка из бота (тот же поток, что `POST /auth/telegram/start`, purpose = login) ----
+
+@router.post("/telegram/start")
+async def telegram_start(request: Request):
+    st = request.app.state
+    sessions.purge(st.con)
+    dev = web_sessions.new_device(request.headers.get("user-agent"))
+    code, link = sessions.new_link(st.con, "device", dev.__dict__)
+    bot_url = f"https://t.me/{st.bot_username}?start=link_{code}"
+    return {"request_id": code, "link": bot_url, "expires_at": link.expires_at}
+
+
+@router.get("/telegram/poll/{request_id}")
+async def telegram_poll(request: Request, request_id: str):
+    st = request.app.state
+    link = sessions.get_link(st.con, request_id)
+    # Чужие запросы (из приложений) здесь не выдают сессию: cookie получает только вход, начатый на сайте.
+    if link is None or link.kind != "device" or link.data.get("platform") != sessions.WEB_PLATFORM:
+        raise ApiError(404, "not_found", "Запрос не найден")
+    if link.status not in ("approved", "done"):
+        return {"status": link.status}
+    token = sessions.claim(st.con, link)   # повтор в пределах CLAIM_GRACE_S отдаёт ту же сессию
+    if token is None:
+        return {"status": "expired"}
+    return _signed_in(request, link.user_id, token, {"status": "approved"})

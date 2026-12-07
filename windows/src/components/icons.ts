@@ -120,6 +120,8 @@ export const icons = {
   pin: ['M15 4.5l-4 4l-4 1.5l-1.5 1.5l7 7l1.5 -1.5l1.5 -4l4 -4', 'M9 15l-4.5 4.5', 'M14.5 4l5.5 5.5'],
   // «Свежее» в Sonar Mix — рисуется MingCute `leaf` (mingcute.ts), здесь — запасной контур листа Tabler
   fresh: ['M5 21c.5 -4.5 2.5 -8 7 -10', 'M9 18c6.218 0 10.5 -3.288 11 -12v-2h-4.014c-9 0 -11.986 4 -12 9c0 1 0 3 2 5h3z'],
+  // веб-сессия сайта в списке устройств — рисует MingCute `globe` (mingcute.ts), здесь — запасной контур Tabler
+  browser: ['M3 12a9 9 0 1 0 18 0a9 9 0 0 0 -18 0', 'M3.6 9h16.8', 'M3.6 15h16.8', 'M11.5 3a17 17 0 0 0 0 18', 'M12.5 3a17 17 0 0 1 0 18'],
 } as const
 
 export type IconName = keyof typeof icons

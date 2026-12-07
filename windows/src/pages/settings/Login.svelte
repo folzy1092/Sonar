@@ -10,6 +10,7 @@
   import { confirm } from '../../lib/confirm.svelte'
   import { toast } from '../../lib/toast.svelte'
   import { cascade } from '../../lib/cascade'
+  import { deviceIcon } from '../../lib/device-icon'
   import { slide } from '../../lib/motion'
   import { dateLong } from '../../lib/format'
   import { t } from '../../lib/i18n.svelte'
@@ -177,8 +178,6 @@
     if (ok) await account.logout()
   }
 
-  const icon = (p: string) => (p === 'windows' ? 'monitor' : 'phone')
-
   onDestroy(stopTg)
 </script>
 
@@ -250,7 +249,7 @@
       <div class="list" use:cascade={devices.length}>
         {#each devices as d (d.id)}
           <div class="row" transition:slide={{ duration: 200 }}>
-            <span class="ava small" class:current={d.current}><Icon name={icon(d.platform)} size={18} /></span>
+            <span class="ava small" class:current={d.current}><Icon name={deviceIcon(d.platform)} size={18} /></span>
             <span class="text">
               {#if editing === d.id}
                 <!-- svelte-ignore a11y_autofocus -->
