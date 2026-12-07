@@ -73,9 +73,9 @@ export function fallbackNotice(via: Via | null | undefined, ref: string, shown: 
   return { text, shown: text ? ref : null }
 }
 
-/** Откуда реально идёт звук трека Spotify: сам Spotify не играет (без Premium и без своей сборки), звук берётся у
- *  двойника в другом сервисе — `via` (замена) или `source` («Играть из»). Не Spotify, звук ещё не найден или идёт
- *  со Spotify — null: подпись не нужна. Зеркало `PlaysFrom.service` на iPhone. */
+/** Откуда реально идёт звук трека, если не из своего сервиса: у Spotify всегда (сам он не играет), у остальных — когда
+ *  сработал резерв. Двойник — `via` (замена) или `source` («Играть из»). Звук ещё не найден или идёт из своего
+ *  сервиса — null: подпись не нужна. Зеркало `PlaysFrom.service` на iPhone. */
 export function playsFromService(ref: string | null | undefined, via: Via | null | undefined, source: ServiceId | null = null): ServiceInfo | null {
   // любой трек, который играет не из своего сервиса (резерв), а не только Spotify (владелец 2026-12-07: «играет Яндекс,
   // а показывает SoundCloud»); менять в обоих местах — iPhone `PlaysFrom` в Fallback.swift

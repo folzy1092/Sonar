@@ -49,7 +49,7 @@ final class PlaybackEngine {
     /// Что реально играет: «AAC 160», «FLAC · Яндекс».
     private(set) var quality: String?
     /// Сервис, чей поток реально играет вместо своего (`FallbackVia.service`); nil — играет свой или поток ещё не найден.
-    /// От него подпись «играет с SoundCloud» у трека Spotify (`playsFrom(for:)`).
+    /// От него подпись «играет с SoundCloud» у трека из резерва (`playsFrom(for:)`).
     private(set) var servedBy: ServiceID?
     /// Идёт установка обновления (`SelfUpdateStage.blocksAudio`): звук не стартует — ни автозапуск после load(),
     /// ни «Играть» с экрана блокировки.
@@ -869,7 +869,7 @@ final class PlaybackEngine {
         message = text
     }
 
-    /// Подпись «играет с SoundCloud» у текущего трека Spotify (nil — не нужна): строка трека, мини- и полный плеер.
+    /// Подпись «играет с SoundCloud» у текущего трека из резерва (nil — не нужна): строка трека, мини- и полный плеер.
     func playsFrom(for track: Track) -> String? {
         guard track.ref == current?.ref else { return nil }
         return PlaysFrom.label(ref: track.ref, served: servedBy, lang: currentLang())

@@ -64,8 +64,8 @@
   })
   const queueRows = $derived(queueItems(queue, { autoSection: player.context !== WAVE_CONTEXT, autoOn: autoplay.on, limit, party: isPartyContext(player.context) }))
   const queueTotal = $derived(queue.own.length + queue.auto.length)
-  /** Трек Spotify играет из другого сервиса — «играет с SoundCloud» под артистом (пока источник не найден — пусто). */
-  // у резерва сервис уже назван в плашке качества — тут подпись только у Spotify, без повтора
+  /** Трек Spotify играет из другого сервиса — «играет с SoundCloud» под артистом (пока источник не найден — пусто).
+   * У резерва других сервисов сервис уже назван в плашке качества — тут подпись только у Spotify, без повтора. */
   const playsFrom = $derived(track?.ref?.startsWith('sp:') ? playsFromLabel(track.ref, player.via, player.source) : null)
   const duration = $derived(player.durationMs || track?.duration_ms || 0)
   const avatar = $derived(settings.get('player.artist_avatars') ? (track?.artists[0]?.avatar_url ?? null) : null)

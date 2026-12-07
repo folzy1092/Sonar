@@ -166,9 +166,9 @@ enum FallbackPlan {
     }
 }
 
-/// Подпись «играет с SoundCloud» у трека Spotify (в строке и в плеере): сам Spotify на iPhone не играет, звук берётся у
-/// двойника в другом сервисе (`served` — `FallbackVia.service` текущего потока). Не Spotify, источник ещё не найден или
-/// играет сам Spotify — nil: подпись не нужна. Зеркало `playsFromService` / `playsFromLabel` в `lib/fallback.ts`.
+/// Подпись «играет с SoundCloud» у трека, чей звук взят у двойника в другом сервисе (`served` — `FallbackVia.service`
+/// текущего потока): Spotify всегда, остальные — когда свой сервис не отдал трек. Источник ещё не найден или играет свой
+/// сервис — nil: подпись не нужна. Зеркало `playsFromService` / `playsFromLabel` в `lib/fallback.ts`.
 enum PlaysFrom {
     static func service(ref: String, served: ServiceID?) -> ServiceID? {
         // любой трек из резерва, не только Spotify (владелец 2026-12-07); зеркало `playsFromService` в lib/fallback.ts
