@@ -52,20 +52,20 @@ def buttons(screen):
 
 
 def test_list_starts_with_platforms_and_each_shows_only_its_builds(ctx, con, tmp_path):
-    press(ctx, "bld:list")
+    press(ctx, "bld:gh")
     menu = ctx.shower.shown[-1]
-    assert buttons(menu)[1:4] == ["bld:list:windows", "bld:list:ios", "bld:list:android"]   # [0] — «свежие везде»
+    assert buttons(menu)[1:4] == ["bld:gh:windows", "bld:gh:ios", "bld:gh:android"]   # [0] — «свежие везде»
     assert "windows-v0.3.0" not in menu.html                                  # сначала — только платформы
-    press(ctx, "bld:list:windows")
+    press(ctx, "bld:gh:windows")
     screen = ctx.shower.shown[-1]
     assert "windows-v0.3.0" in screen.html and "ios-build-776" not in screen.html and "не выпущена" in screen.html
     assert "bld:pub:windows-v0.3.0" in buttons(screen) and "bld:pub:ios-build-776" not in buttons(screen)
-    press(ctx, "bld:list:ios")
+    press(ctx, "bld:gh:ios")
     assert "bld:pub:ios-build-776" in buttons(ctx.shower.shown[-1]) and "windows" not in ctx.shower.shown[-1].html
-    press(ctx, "bld:list:android")
+    press(ctx, "bld:gh:android")
     assert "в разработке" in ctx.shower.shown[-1].html
     asyncio.run(builds.publish(con, tmp_path, ctx.github, "windows-v0.3.0", "release", {"ru": "а", "en": "b"}, "x"))
-    press(ctx, "bld:list:windows")
+    press(ctx, "bld:gh:windows")
     again = ctx.shower.shown[-1]
     assert "на сайте" in again.html and "bld:pub:windows-v0.3.0" not in buttons(again)      # выпущенную второй раз не предлагаем
     assert "bld:pub:windows-v0.2.9" in buttons(again)
@@ -117,7 +117,7 @@ def test_github_failure_is_explained_not_swallowed(ctx, con):
 
 def test_no_github_client_says_so(ctx):
     ctx.github = None
-    press(ctx, "bld:list")
+    press(ctx, "bld:gh")
     assert "недоступен" in ctx.shower.shown[-1].html
 
 
@@ -145,7 +145,7 @@ def test_remove_deletes_the_build_and_its_files(ctx, con):
     press(ctx, "bld:pub:ios-build-776")
     b = builds.current(con, "ios", "release")
     path = builds.file_path(ctx.settings.data_dir, b)
-    press(ctx, "bld:list:ios")
+    press(ctx, "bld:gh:ios")
     assert "bld:del:ios-build-776" in buttons(ctx.shower.shown[-1]) and not any("res:" in (c or "") for c in buttons(ctx.shower.shown[-1]))
     press(ctx, "bld:del:ios-build-776")
     assert builds.current(con, "ios", "release") is None and builds.listing(con) == [] and not path.exists()
@@ -155,18 +155,18 @@ def test_remove_deletes_the_build_and_its_files(ctx, con):
 
 
 def test_fresh_button_publishes_the_newest_build_of_a_platform(ctx, con):
-    press(ctx, "bld:list:windows")
+    press(ctx, "bld:gh:windows")
     top = ctx.shower.shown[-1].kb[0][0]
     assert (top.cb, top.style) == ("bld:fresh:windows", "success") and "windows-v0.3.0" in top.text
     press(ctx, "bld:fresh:windows")
     assert builds.current(con, "windows", "release").tag == "windows-v0.3.0"
     assert builds.current(con, "ios", "release") is None
-    press(ctx, "bld:list:windows")
+    press(ctx, "bld:gh:windows")
     assert ctx.shower.shown[-1].kb[0][0].cb != "bld:fresh:windows"            # свежая уже на сайте — зелёной нет
 
 
 def test_fresh_everywhere_publishes_newest_of_each_platform(ctx, con):
-    press(ctx, "bld:list")
+    press(ctx, "bld:gh")
     top = ctx.shower.shown[-1].kb[0][0]
     assert (top.cb, top.style) == ("bld:fresh:all", "success")
     press(ctx, "bld:fresh:all")
@@ -174,7 +174,7 @@ def test_fresh_everywhere_publishes_newest_of_each_platform(ctx, con):
     assert builds.current(con, "ios", "release").tag == "ios-build-776"
     assert "Выпущено" in ctx.shower.shown[-1].html
     assert {b.tag for b in builds.listing(con)} == {"windows-v0.3.0", "ios-build-776"}   # старую 0.2.9 не трогали
-    press(ctx, "bld:list")
+    press(ctx, "bld:gh")
     assert ctx.shower.shown[-1].kb[0][0].cb != "bld:fresh:all"
 
 

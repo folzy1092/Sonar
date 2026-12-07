@@ -497,7 +497,7 @@ def test_admin_promote_configure_and_broadcast(client, con, tmp_path, gh):
                     follow_redirects=False)
     assert "m=configured" in r.headers["location"]
     assert builds.get(con, b.id).audience == ("u_lev",)
-    assert "кому: 1" in client.get("/admin/builds").text
+    assert "кому: 1" in client.get("/admin/builds?p=windows&c=beta").text
     r = client.post(f"/admin/builds/{b.id}/promote", data={"csrf": token, "notify": "1"}, follow_redirects=False)
     assert "m=promoted" in r.headers["location"]
     assert builds.current(con, "windows", "release").tag == "windows-v0.1.13"
@@ -600,7 +600,7 @@ def test_admin_configure_percent_shows_tag(client, con, tmp_path, gh):
                     follow_redirects=False)
     assert "m=configured" in r.headers["location"]
     assert builds.get(con, b.id).rollout == 20
-    page = client.get("/admin/builds").text
+    page = client.get("/admin/builds?p=windows&c=beta").text
     assert "20% людей" in page and 'value="20%"' in page
     r = client.post(f"/admin/builds/{b.id}/configure", data={"csrf": token, "audience": "120%", "minimum": ""},
                     follow_redirects=False)

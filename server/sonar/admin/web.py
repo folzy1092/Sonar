@@ -23,7 +23,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
 
-from .. import bans, builds, lyrics, staff, subs
+from .. import bans, build_access, builds, builds_view, lyrics, staff, subs
 from ..events import tz
 from . import charts, dashboard, prefs, users
 from .auth import PASSWORD_MIN, AdminAuth, AuthError, Session
@@ -65,7 +65,9 @@ MESSAGES = {
     "sessions_closed": "Остальные сессии админки закрыты",
     "published": "Сборка выпущена: файлы скачаны, клиенты увидят её при следующей проверке",
     "revoked": "Сборка отозвана — клиенты её больше не видят", "restored": "Сборка снова доступна",
-    "promoted": "Бета выпущена в релиз всем", "configured": "Аудитория и обязательность сохранены",
+    "promoted": "Сборка выпущена всем", "to_beta": "Сборка выдана в бету",
+    "bad_target": "Так сборку не перевести: только выше по каналам (Только мне → Бета → Для всех)",
+    "no_user": "Нет аккаунта с таким логином", "beta_granted": "Бета выдана", "beta_revoked": "Бета убрана", "configured": "Аудитория и обязательность сохранены",
     "site_shown": "Версия показывается на сайте", "site_hidden": "Версия скрыта с сайта (текущая релизная видна всегда)",
     "not_release": "На сайте показываются только релизные сборки",
     "not_beta": "В релиз переводится только сборка из беты", "no_file": "Файла сборки нет на диске — выпусти заново",
@@ -95,7 +97,7 @@ ACTIONS = {"login": "Вход в админку", "password": "Смена пар
            "end_device": "Завершена сессия устройства", "logout_all": "Выход на всех устройствах",
            "close_sessions": "Закрыты другие сессии админки", "login_failed": "Неудачный вход в админку",
            "publish_build": "Выпуск сборки", "revoke_build": "Отзыв сборки", "restore_build": "Возврат сборки",
-           "promote_build": "Бета → релиз", "configure_build": "Аудитория сборки", "delete_build": "Сборка убрана",
+           "promote_build": "Выпуск сборки в канал", "beta_grant": "Выдана бета", "beta_revoke": "Бета убрана", "configure_build": "Аудитория сборки", "delete_build": "Сборка убрана",
            "site_show": "Версия на сайте", "site_hide": "Версия скрыта с сайта", "broadcast": "Рассылка",
            "reset_admin_password": "Сброс пароля админки из бота", "ban_expired": "Срок бана вышел",
            "report_block": "Закрыты обращения", "report_unblock": "Открыты обращения", "update_site": "Обновление сайта", "update_server": "Обновление сервера", "restart_server": "Перезапуск сервера", "restart_bot": "Перезапуск бота", "restart_api": "Перезапуск API",
@@ -617,10 +619,26 @@ async def audit_page(request: Request):
 
 # ---- сборки (SERVER_PROMPT этап 7) ----
 
-CHANNEL_NAMES = {"release": "Релиз", "beta": "Бета"}
+CHANNEL_NAMES = builds_view.CHANNEL_LABELS   # release · beta · dev → «Для всех», «Бета», «Только мне»
 LANG_NAMES = {"ru": "Русский", "en": "English", "uk": "Українська", "es": "Español", "de": "Deutsch", "pl": "Polski"}
 templates.env.globals.update(CHANNEL_NAMES=CHANNEL_NAMES, LANG_NAMES=LANG_NAMES, BUILD_LANGS=builds.LANGS,
-                             REQUIRED_LANGS=builds.REQUIRED_LANGS, BUILD_KEEP=builds.KEEP)
+                             REQUIRED_LANGS=builds.REQUIRED_LANGS, BUILD_KEEP=builds.KEEP,
+                             branch_title=builds_view.branch_title, fresh_build=builds_view.fresh,
+                             releasable_to=builds_view.releasable_to)
+LOGIN_SHOWN_MAX = 64
+
+
+def _tab(source) -> tuple[str, str]:
+    """Вкладки «Сборок»: платформа и канал из адреса или формы; мусор — первая платформа и «Для всех»."""
+    platform, channel = source.get("p", ""), source.get("c", "")
+    return (platform if platform in builds.FILES else next(iter(builds.FILES)),
+            channel if channel in builds.CHANNELS else "release")
+
+
+def _back(form) -> dict[str, str]:
+    """Вернуть на ту же вкладку после кнопки."""
+    platform, channel = _tab(form)
+    return {"p": platform, "c": channel}
 
 
 @router.get("/builds", response_class=HTMLResponse)
@@ -638,13 +656,21 @@ async def builds_page(request: Request):
     tag = request.query_params.get("tag", "")
     if tag and builds.TAG_RE.match(tag):
         chosen = next((r for r in candidates if r.get("tag_name") == tag), None)
+    platform, channel = _tab(request.query_params)
     names = {b.id: builds.audience_names(st.con, b) for b in published if b.audience}
     labels = {b.id: builds.audience_label(st.con, b) for b in published}
-    site = [x for platform in builds.FILES for x in builds.site_builds(st.con, platform)]
+    site = [x for p in builds.FILES for x in builds.site_builds(st.con, p)]
+    counts = {(b.platform, b.channel): 0 for b in published}
+    for b in published:
+        counts[(b.platform, b.channel)] += 1
+    beta_error = MESSAGES.get(request.query_params.get("be", ""))
     return _page(request, "builds.html", s, published=published, candidates=candidates, gh_error=gh_error,
                  chosen=chosen, out={b.tag for b in published}, names=names, labels=labels,
                  on_site={b.id for b, _ in site}, current_ids={b.id for b, is_current in site if is_current},
-                 nav="builds")
+                 platform=platform, channel=channel, counts=counts,
+                 branches=builds_view.group(published, platform, channel),
+                 beta_holders=build_access.beta_holders(st.con), beta_error=beta_error,
+                 beta_login=request.query_params.get("bl", "")[:LOGIN_SHOWN_MAX], nav="builds")
 
 
 @router.post("/builds/publish")
@@ -696,16 +722,16 @@ async def builds_configure(request: Request, build_id: int):
         return s
     form = await _form(request)
     if not _csrf_ok(s, form):
-        return _go("/builds", e="csrf")
+        return _go("/builds", e="csrf", **_back(form))
     st = _state(request)
     try:
         audience, rollout = builds.parse_audience(st.con, form.get("audience", ""))
         b = builds.configure(st.con, build_id, audience, form.get("minimum", ""), rollout=rollout)
     except builds.BuildError as err:
-        return _go("/builds", e=err.code)
+        return _go("/builds", e=err.code, **_back(form))
     users.audit(st.con, s.admin.login, "configure_build", b.tag, channel=b.channel,
                 audience=builds.audience_label(st.con, b) or "все", minimum=b.minimum)
-    return _go("/builds", m="configured")
+    return _go("/builds", m="configured", **_back(form))
 
 
 @router.get("/broadcast", response_class=HTMLResponse)
@@ -747,31 +773,75 @@ async def builds_action(request: Request, build_id: int, action: str):
     if not isinstance(s, Session):
         return s
     form = await _form(request)
+    back = _back(form)
     if not _csrf_ok(s, form):
-        return _go("/builds", e="csrf")
+        return _go("/builds", e="csrf", **back)
     if action not in ("revoke", "restore", "promote", "site_show", "site_hide"):
-        return _go("/builds", e="no_build")
+        return _go("/builds", e="no_build", **back)
     st = _state(request)
     if action in ("site_show", "site_hide"):
         try:
             b = builds.set_on_site(st.con, build_id, action == "site_show")
         except builds.BuildError as err:
-            return _go("/builds", e=err.code)
+            return _go("/builds", e=err.code, **back)
         users.audit(st.con, s.admin.login, action, b.tag, channel=b.channel, version=b.version)
-        return _go("/builds", m="site_shown" if action == "site_show" else "site_hidden")
-    try:
-        if action == "promote":
-            b = builds.promote(st.con, st.settings.data_dir, build_id, s.admin.login)
-        else:
-            b = builds.set_revoked(st.con, build_id, action == "revoke")
-    except builds.BuildError as err:
-        return _go("/builds", e=err.code)
-    users.audit(st.con, s.admin.login, f"{action}_build", b.tag, channel=b.channel)
+        return _go("/builds", m="site_shown" if action == "site_show" else "site_hidden", **back)
     if action == "promote":
-        if form.get("notify"):
-            _broadcast(request, s, _bot_people().build_html(b), None, b.tag)
-        return _go("/builds", m="promoted")
-    return _go("/builds", m="revoked" if action == "revoke" else "restored")
+        return _promote(request, s, build_id, form, back)
+    try:
+        b = builds.set_revoked(st.con, build_id, action == "revoke")
+    except builds.BuildError as err:
+        return _go("/builds", e=err.code, **back)
+    users.audit(st.con, s.admin.login, f"{action}_build", b.tag, channel=b.channel)
+    return _go("/builds", m="revoked" if action == "revoke" else "restored", **back)
+
+
+def _promote(request: Request, s: Session, build_id: int, form: dict, back: dict) -> RedirectResponse:
+    """«Выдать в бету» / «Выпустить всем» (`target` в форме; без него — всем). Объявление в Telegram — только по галочке."""
+    st = _state(request)
+    target = form.get("target") or "release"
+    try:
+        b = builds.promote(st.con, st.settings.data_dir, build_id, s.admin.login, target)
+    except builds.BuildError as err:
+        return _go("/builds", e=err.code, **back)
+    users.audit(st.con, s.admin.login, "promote_build", b.tag, channel=b.channel, to=target)
+    if form.get("notify") and b.channel == "release":
+        _broadcast(request, s, _bot_people().build_html(b), None, b.tag)
+    return _go("/builds", m="to_beta" if b.channel == "beta" else "promoted", **back)
+
+
+@router.post("/beta/grant")
+async def beta_grant(request: Request):
+    """Выдать бету по логину; неизвестный логин — ошибка рядом с полем, а не на всю страницу."""
+    s = _guard(request, staff.OWNER)
+    if not isinstance(s, Session):
+        return s
+    form = await _form(request)
+    back = _back(form)
+    if not _csrf_ok(s, form):
+        return _go("/builds", e="csrf", **back)
+    login = form.get("login", "").strip()[:LOGIN_SHOWN_MAX]
+    try:
+        build_access.grant_beta(_state(request).con, login, True, s.admin.login)
+    except builds.BuildError as err:
+        return _go("/builds", be=err.code, bl=login, **back)
+    return _go("/builds", m="beta_granted", **back)
+
+
+@router.post("/beta/revoke")
+async def beta_revoke(request: Request):
+    s = _guard(request, staff.OWNER)
+    if not isinstance(s, Session):
+        return s
+    form = await _form(request)
+    back = _back(form)
+    if not _csrf_ok(s, form):
+        return _go("/builds", e="csrf", **back)
+    try:
+        build_access.grant_beta(_state(request).con, form.get("login", ""), False, s.admin.login)
+    except builds.BuildError as err:
+        return _go("/builds", e=err.code, **back)
+    return _go("/builds", m="beta_revoked", **back)
 
 
 # ---- сервер: обновление по частям без панели (sonar/updater.py) ----
