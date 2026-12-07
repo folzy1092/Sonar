@@ -642,6 +642,12 @@ pub fn clear_favorites(db: State<'_, Db>) -> Res<usize> {
   db.0.lock().unwrap().clear_track_likes().map_err(err)
 }
 
+/// Явное массовое снятие лайков (пачка из режима выбора): ближайшие отправки разрешают серверу применить удаление.
+#[tauri::command]
+pub fn sync_allow_mass_delete(db: State<'_, Db>) -> Res<()> {
+  db.0.lock().unwrap().allow_mass_delete().map_err(err)
+}
+
 #[tauri::command]
 pub fn favorites(db: State<'_, Db>) -> Res<Vec<ListTrack>> {
   db.0.lock().unwrap().favorites().map_err(err)

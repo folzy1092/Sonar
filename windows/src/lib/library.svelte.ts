@@ -80,6 +80,7 @@ class Library {
     for (const r of refs) next.delete(r)
     this.liked = next
     try {
+      await api.syncAllowMassDelete()
       for (const r of refs) await api.setLike(r, false)
     } catch (e) {
       toast.show(errorText(e))

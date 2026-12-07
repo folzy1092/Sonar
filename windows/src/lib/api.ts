@@ -589,6 +589,8 @@ export const api = {
   favorites: () => call<ListTrack[]>('favorites'),
   /** «Очистить Любимые»: снять все лайки треков; вернёт, сколько убрано. */
   clearFavorites: () => call<number>('clear_favorites'),
+  /** Перед пачкой снятий лайков: сервер не откатит массовое удаление, пока идёт окно. */
+  syncAllowMassDelete: () => call<void>('sync_allow_mass_delete'),
   likedCatalog: <T>(kind: 'album' | 'artist') => call<T[]>('liked_catalog', { kind }),
   playlists: () => call<Playlist[]>('playlists'),
   playlist: (id: string) => call<Playlist>('playlist', { id }),

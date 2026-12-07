@@ -131,8 +131,11 @@ extension DupesSource {
     @MainActor
     func remove(_ spots: [PlaylistSpot]) -> [PlaylistSpot] {
         switch self {
-        case let .playlist(id): PlaylistStore.shared.removeAt(spots, from: id)
-        case .liked: LibraryStore.shared.removeLikedAt(spots)
+        case let .playlist(id): return PlaylistStore.shared.removeAt(spots, from: id)
+        case .liked:
+            // явное массовое действие: защита от массового удаления лайков на 10 минут снимается (до самого удаления)
+            SyncService.shared.allowMassDelete(removing: spots.count)
+            return LibraryStore.shared.removeLikedAt(spots)
         }
     }
 

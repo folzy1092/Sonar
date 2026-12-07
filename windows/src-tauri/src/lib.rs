@@ -378,6 +378,7 @@ pub fn run() {
       commands::liked_refs,
       commands::favorites,
       commands::clear_favorites,
+      commands::sync_allow_mass_delete,
       commands::liked_catalog,
       commands::playlists,
       commands::playlist,

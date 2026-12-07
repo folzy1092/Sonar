@@ -58,6 +58,12 @@ impl Store {
       }
     }
     tx.commit()?;
+    if target == DupeList::Favorites && !items.is_empty() {
+      // Дубли уже удалены — сбой записи окна не повод показывать ошибку.
+      if let Err(e) = self.allow_mass_delete() {
+        log::warn!("окно массового удаления не записалось: {e}");
+      }
+    }
     Ok(Removed { list: list.to_string(), items })
   }
 

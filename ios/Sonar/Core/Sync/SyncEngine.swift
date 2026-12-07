@@ -12,6 +12,9 @@ protocol SyncAdapter: AnyObject {
     /// Применить пришедшее (`.null` — удалить). false — телефон такое хранить не умеет (строка останется
     /// в журнале «чужой»). `journal` уже содержит это изменение.
     func apply(_ change: SyncChange, journal: SyncJournal) -> Bool
+    /// Применить несколько живых изменений разом (возврат лайков, которые защита от массового удаления не дала снять):
+    /// адаптер, который умеет, пишет хранилище один раз. Вернёт, сколько строк хранилище приняло.
+    func applyBatch(_ changes: [SyncChange], journal: SyncJournal) -> Int
     /// Пачка `pull` разобрана: отложенное применить разом и вернуть строки, которые хранилище теперь держит
     /// (они перестают быть «чужими»). Так делают плейлисты: элементы приходят раньше самого плейлиста, а 400
     /// треков пишутся в файл один раз. Остальным адаптерам не нужно.
@@ -25,6 +28,9 @@ protocol SyncAdapter: AnyObject {
 }
 
 extension SyncAdapter {
+    func applyBatch(_ changes: [SyncChange], journal: SyncJournal) -> Int {
+        changes.reduce(0) { $0 + (apply($1, journal: journal) ? 1 : 0) }
+    }
     func finishApply(journal: SyncJournal) -> Set<SyncKey> { [] }
     func isExpired(_ key: SyncKey, value: JSONValue) -> Bool { false }
     var canScan: Bool { true }
@@ -77,6 +83,9 @@ final class SyncEngine {
     static let playsBatch = 500
     /// Тело одного `push` / `plays` — не больше (после ~16 КБ российские сети рвут соединение, SERVER_DIAG §6).
     static let pushBytes = 16 * 1024
+    /// Запас на служебную часть тела push в `chunks`: `{"ops":[` (8) + `]}` (2) + `,"allow_mass_delete":true` (25) = 35 байт,
+    /// остальное — на запятую у первой операции и округление. Меньше 35 нельзя: тело с флагом вылезет за `pushBytes`.
+    static let pushEnvelopeBytes = 40
 
     let deviceId: String
     private var blobTask: Task<Void, Never>?
@@ -114,23 +123,64 @@ final class SyncEngine {
         }
     }
 
+    /// Окно после явного массового действия (мс) — как на сервере: 10 минут.
+    static let massDeleteWindow: Int64 = 10 * 60 * 1000
+    /// До какого момента (мс, `now()`) массовое удаление лайков разрешено. Только в памяти: перезапуск закрывает окно.
+    private var massDeleteAllowedUntil: Int64 = 0
+
+    /// Человек сам делает массовое действие (очистка Любимых, «Убрать отмеченные» дублей): следующие 10 минут `scan`
+    /// идёт без защиты от массового удаления, а `push` шлёт `allow_mass_delete`. Звать ДО самого действия.
+    func allowMassDelete() {
+        massDeleteAllowedUntil = now() + Self.massDeleteWindow
+    }
+
+    private var massDeleteWindowIsOpen: Bool { now() < massDeleteAllowedUntil }
+
     /// Сверить хранилища с журналом (своё изменение → новый rev). Вернёт, сколько строк изменилось.
-    /// Массовое удаление (разом пропало больше половины сотни строк типа и больше пятой части) не отправляется:
-    /// похоже на неполную загрузку хранилища. `allowMassDelete` — только когда человек сам велел («Отправить на сервер»).
+    /// Массовое удаление лайков (разом пропало больше половины сотни и больше пятой части) не отправляется: похоже на
+    /// неполную загрузку хранилища, а пропавшие лайки возвращаются в хранилище из журнала (`restoreBlocked`).
+    /// `allowMassDelete` — когда человек сам велел («Отправить на сервер»); то же делает открытое `allowMassDelete()`.
     @discardableResult
     func scan(allowMassDelete: Bool = false) -> Int {
+        let allow = allowMassDelete || massDeleteWindowIsOpen
         var changed = 0
         for adapter in adapters where adapter.canScan {
             changed += journal.drop(types: adapter.types) { adapter.isExpired($0, value: $1) }
             let result = journal.reconcile(adapter.snapshot(journal: journal), types: adapter.types, now: now(),
-                                           allowMassDelete: allowMassDelete)
+                                           allowMassDelete: allow)
             changed += result.changed
-            for (type, count) in result.skipped.sorted(by: { $0.key < $1.key }) {
-                CrashLog.warn("синк: из хранилища разом пропало \(count) строк \(type) — удаления не отправлены, похоже на неполную загрузку")
-            }
+            if !result.blocked.isEmpty { restoreBlocked(result, via: adapter) }
         }
         if changed > 0 { save() }
         return changed
+    }
+
+    /// Защита не дала записать удаления: строки остались живыми в журнале, а хранилище их потеряло. Возвращаем их в
+    /// хранилище тем же путём, что и пришедшие с сервера, но разом (`SyncAdapter.applyBatch`): хранилище и журнал снова совпадают,
+    /// следующий `scan` «пропажи» не видит — блок разовый, предупреждение одно на событие.
+    private func restoreBlocked(_ result: SyncJournal.RecordResult, via adapter: SyncAdapter) {
+        let wasApplying = isApplying
+        isApplying = true // это не правка человека — уведомления хранилища не принимать за своё
+        defer { isApplying = wasApplying }
+        var changes: [SyncChange] = []
+        for key in result.blocked {
+            guard let value = journal.value(key), !value.isNull else { continue }
+            changes.append(SyncChange(type: key.type, key: key.key, value: value, rev: 0))
+        }
+        // одним вызовом: поштучно каждое возвращение — полная запись базы на главном потоке
+        let restored = adapter.applyBatch(changes, journal: journal)
+        if restored < changes.count {
+            CrashLog.warn("синк: из \(changes.count) пропавших строк в хранилище вернулось \(restored)")
+        }
+        // как теперь видит хранилище — чтобы следующий scan не принял вернувшееся за своё; не вернулось — не трогаем
+        let snapshot = adapter.snapshot(journal: journal)
+        for key in result.blocked {
+            if let value = snapshot[key] { journal.settle(key, value: value) }
+        }
+        for (type, count) in result.skipped.sorted(by: { $0.key < $1.key }) {
+            CrashLog.warn("синк: из хранилища разом пропало \(count) строк \(type) — удаления не отправлены, вернули \(restored) из журнала (похоже на неполную загрузку)")
+        }
+        save()
     }
 
     /// «Отправить на сервер» (SPEC §3.10): правда — телефон. Всё своё уходит заново со свежим `client_ts` (настройки
@@ -217,13 +267,13 @@ final class SyncEngine {
     static func chunks<T: Encodable>(_ items: [T], maxBytes: Int = SyncEngine.pushBytes) -> [[T]] {
         var result: [[T]] = []
         var current: [T] = []
-        var size = 16 // `{"ops":[` + `]}` с запасом
+        var size = pushEnvelopeBytes
         for item in items {
             let n = (try? APIClient.encoder.encode(item).count) ?? 0
             if !current.isEmpty, size + n + 1 > maxBytes {
                 result.append(current)
                 current = []
-                size = 16
+                size = pushEnvelopeBytes
             }
             current.append(item)
             size += n + 1
@@ -397,10 +447,12 @@ final class SyncEngine {
         return apply(changes)
     }
 
-    /// Один полный обмен. `allowMassDelete` — явное «Отправить на сервер»: и сверка с хранилищем, и `push` идут с флагом.
-    func syncOnce(_ transport: SyncTransport, allowMassDelete: Bool = false) async throws -> SyncReport {
+    /// Один полный обмен. `allowMassDelete` — явное «Отправить на сервер» (или открытое `allowMassDelete()`):
+    /// и сверка с хранилищем, и `push` идут с флагом. Окно читается на каждой пачке отправки, как на ПК: открытое
+    /// посреди многопачечной отправки действует сразу.
+    func syncOnce(_ transport: SyncTransport, allowMassDelete explicit: Bool = false) async throws -> SyncReport {
         var report = SyncReport()
-        scan(allowMassDelete: allowMassDelete)
+        scan(allowMassDelete: explicit)
         while true {
             let plan = pendingOps()
             if plan.ops.isEmpty {
@@ -410,7 +462,7 @@ final class SyncEngine {
             // тело ≤ 16 КБ: пачка режется по размеру, курсор сдвигается по каждой отправленной части
             let parts = Self.chunks(plan.ops)
             for (index, part) in parts.enumerated() {
-                let reply = try await transport.push(part, allowMassDelete: allowMassDelete)
+                let reply = try await transport.push(part, allowMassDelete: explicit || massDeleteWindowIsOpen)
                 let applied = Set(reply.applied)
                 // сервер подтверждает каждую операцию; не все — курсор не сдвигаем, повторим позже
                 if part.contains(where: { !applied.contains($0.opId) }) {

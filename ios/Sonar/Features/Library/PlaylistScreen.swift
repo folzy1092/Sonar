@@ -668,6 +668,7 @@ struct PlaylistScreen: View {
                 router.say("В очереди: " + tracksCount(chosen.count))
             }
             panelButton(.heart, filled: allLiked, label: allLiked ? "Убрать из Любимых" : "В Любимые", enabled: !none) {
+                if allLiked { SyncService.shared.allowMassDelete(removing: chosen.count) } // явное массовое снятие
                 for track in chosen where library.isLiked(track) == allLiked { library.toggleLike(track) }
                 if source == .liked, allLiked {
                     draft.removeAll { selected.contains($0.ref) }
@@ -719,7 +720,10 @@ struct PlaylistScreen: View {
             let removed = Set(tracks.map(\.ref)).subtracting(kept)
             switch source {
             case .liked:
-                if !removed.isEmpty { library.removeLiked(removed) }
+                if !removed.isEmpty {
+                    SyncService.shared.allowMassDelete(removing: removed.count) // явное массовое действие
+                    library.removeLiked(removed)
+                }
                 applyOrder(draft.map(\.ref))
             case .downloaded:
                 for ref in removed { downloads.remove(ref) }

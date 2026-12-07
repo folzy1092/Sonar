@@ -40,6 +40,8 @@ pub use recap::{Recap, RecapPeriods, RecapSpan};
 pub use stats::Stats;
 pub use taste::TasteSources;
 pub use sync::{Change, Op, PendingBlob, PlayUpload};
+#[cfg(test)]
+pub use sync::MASS_DELETE_WINDOW_MS;
 pub use search::SearchEntry;
 pub use smart::{SmartPlaylist, SmartPreview};
 pub use smart_rules::Rules as SmartRules;
@@ -570,10 +572,14 @@ impl Store {
   /// Вернёт, сколько треков убрано.
   pub fn clear_track_likes(&self) -> Result<usize> {
     let rev = self.next_rev()?;
-    Ok(self.db.execute(
+    let n = self.db.execute(
       "UPDATE likes SET deleted = 1, rev = ?2 WHERE user_id = ?1 AND kind = 'track' AND deleted = 0",
       params![LOCAL_USER, rev],
-    )?)
+    )?;
+    if n > 0 {
+      self.allow_mass_delete()?;
+    }
+    Ok(n)
   }
 
   /// Лайкнутое одного вида: (ref, added_at), новые первыми.

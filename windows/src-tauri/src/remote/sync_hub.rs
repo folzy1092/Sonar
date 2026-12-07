@@ -25,7 +25,8 @@ struct LocalHub<'a> {
 }
 
 impl Transport for LocalHub<'_> {
-  async fn push(&self, ops: &[Op]) -> Result<PushReply> {
+  /// Хаб не режет массовые удаления — флаг ему не нужен.
+  async fn push(&self, ops: &[Op], _: bool) -> Result<PushReply> {
     let (_, applied) = self.db.lock().unwrap().hub_push(ops)?;
     Ok(PushReply { applied })
   }

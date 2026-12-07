@@ -30,6 +30,7 @@ OPS_TTL_MS = 30 * 86400_000  # op_id помним месяц: повтор по�
 IMAGE_VALUE_MAX = {key: profile_look.IMAGE_MAX[kind] * 4 // 3 + 256 for kind, key in profile_look.IMAGE_KEYS.items()}
 # Защита от массового удаления лайков: клиент с неполной библиотекой присылал сотни удалений разом (2026-12).
 # Больше MASS_DELETE_MIN удалений за окно И больше MASS_DELETE_SHARE от всех лайков — удаления не применяем.
+# Менять в обоих местах: iPhone SyncJournal.massDelete* и окно разрешения в SyncEngine; ПК — окно в sync.rs.
 MASS_DELETE_MIN = 50
 MASS_DELETE_SHARE = 0.2
 MASS_DELETE_WINDOW_MS = 10 * 60_000

@@ -19,6 +19,11 @@ use serde_json::{json, Value};
 
 const DAY: i64 = 24 * 3600 * 1000;
 
+/// Окно «массовое удаление разрешено» после явного действия пользователя. Сервер не применяет удаление больше
+/// 50 лайков и 20% за 10 минут, пока в push нет `allow_mass_delete`; окно такое же.
+/// Менять в обоих местах: server/sonar/sync.py MASS_DELETE_*, ios SyncJournal.massDelete*.
+pub const MASS_DELETE_WINDOW_MS: i64 = 10 * 60 * 1000;
+
 /// Таблицы, строки которых уходят в синк (`pending_ops`): у каждой свой `rev`.
 const SYNCED_TABLES: &[&str] = &["likes", "playlists", "playlist_items", "settings", "dislikes", "track_prefs", "wave_events"];
 
@@ -228,6 +233,25 @@ impl Store {
 
   pub fn set_pulled_rev(&self, rev: i64) -> Result<()> {
     self.set_state("pulled_rev", &rev.to_string())
+  }
+
+  /// Явное массовое снятие лайков («Очистить Любимые», пачка из режима выбора, дубли в Любимых): следующие
+  /// отправки в течение окна несут `allow_mass_delete`. Метка хранится в базе и переживёт перезапуск.
+  pub fn allow_mass_delete(&self) -> Result<()> {
+    self.allow_mass_delete_at(now_ms())
+  }
+
+  pub(crate) fn allow_mass_delete_at(&self, now: i64) -> Result<()> {
+    self.set_state("mass_delete_allowed_until", &(now + MASS_DELETE_WINDOW_MS).to_string())
+  }
+
+  /// Идёт ли окно разрешения (по часам сейчас).
+  pub fn mass_delete_allowed(&self) -> Result<bool> {
+    self.mass_delete_allowed_at(now_ms())
+  }
+
+  pub(crate) fn mass_delete_allowed_at(&self, now: i64) -> Result<bool> {
+    Ok(now < self.state_i64("mass_delete_allowed_until")?)
   }
 
   fn pushed_rev(&self) -> Result<i64> {

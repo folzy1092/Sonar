@@ -199,6 +199,15 @@ final class SyncService {
     /// Сколько ждать идущий обмен при уходе в фон (фоновой задаче iOS даёт ~30 с).
     static let leaveWait: Duration = .seconds(15)
 
+    /// Человек сам убирает из Любимых много лайков разом (режим выбора, «Найти дубли»): защита от массового удаления
+    /// на 10 минут не действует (`SyncEngine.allowMassDelete`). Звать ДО удаления: правка уходит в журнал сразу.
+    /// Окно — на любое снятие пачкой (больше одного): сервер считает удаления за 10 минут суммарно, две пачки по 30
+    /// уже задевают защиту. Менять в обоих местах: ПК открывает окно так же (`unlikeAll`, `remove_dupes`, очистка).
+    func allowMassDelete(removing count: Int) {
+        guard count > 1 else { return }
+        engine?.allowMassDelete()
+    }
+
     /// Своя правка в хранилище: сразу в журнал (точное `client_ts`), отправка — через несколько секунд.
     func noteLocalChange() {
         guard let engine, !engine.isApplying else { return }

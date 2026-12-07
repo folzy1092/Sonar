@@ -134,15 +134,20 @@ struct SyncJournal: Codable, Equatable, Sendable {
     // MARK: свои изменения
 
     /// Защита от массового удаления — как на сервере `sync.MASS_DELETE_*`: если из хранилища разом пропало больше
-    /// `massDeleteMin` строк одного типа и больше `massDeleteShare` от живых строк этого типа, это не похоже на выбор
-    /// человека (скорее хранилище загрузилось пустым или неполным) — удаления не записываются.
+    /// `massDeleteMin` лайков и больше `massDeleteShare` от живых, это не похоже на выбор человека (скорее хранилище
+    /// загрузилось пустым или неполным) — удаления не записываются, а сами строки `SyncEngine.scan` возвращает в
+    /// хранилище (`RecordResult.blocked`). Защита — только у `like`, как на сервере; остальные типы удаляются как обычно.
+    /// Менять в обоих местах: server/sonar/sync.py MASS_DELETE_* (сервер считает окно 10 минут только по like).
     static let massDeleteMin = 50
     static let massDeleteShare = 0.2
+    static let massDeleteTypes: Set<String> = ["like"]
 
-    /// Итог `reconcile`: сколько строк изменилось и по каким типам удаления пропущены (тип → сколько строк пропало).
+    /// Итог `reconcile`: сколько строк изменилось, по каким типам удаления пропущены (тип → сколько строк пропало)
+    /// и какие именно строки остались живыми в журнале из-за защиты.
     struct RecordResult: Equatable, Sendable {
         var changed = 0
         var skipped: [String: Int] = [:]
+        var blocked: [SyncKey] = []
     }
 
     /// Сверить снимок хранилищ с журналом для типов `types`. Вернёт, сколько строк изменилось.
@@ -170,10 +175,11 @@ struct SyncJournal: Codable, Equatable, Sendable {
             rows[key] = Row(value: value, rev: rev, ts: now)
             changed += 1
         }
-        // по каждому типу отдельно: сколько своих живых строк и сколько из них пропало в снимке
+        // по защищённым типам отдельно: сколько своих живых строк и сколько из них пропало в снимке
         var live: [String: Int] = [:]
         var gone: [String: Int] = [:]
-        for (key, row) in rows where types.contains(key.type) && !row.foreign && !row.value.isNull {
+        for (key, row) in rows where types.contains(key.type) && Self.massDeleteTypes.contains(key.type)
+            && !row.foreign && !row.value.isNull {
             live[key.type, default: 0] += 1
             if snapshot[key] == nil { gone[key.type, default: 0] += 1 }
         }
@@ -186,8 +192,11 @@ struct SyncJournal: Codable, Equatable, Sendable {
             }
         }
         for (key, row) in rows.sorted(by: { $0.key < $1.key })
-        where types.contains(key.type) && !row.foreign && !row.value.isNull && snapshot[key] == nil
-            && !blocked.contains(key.type) {
+        where types.contains(key.type) && !row.foreign && !row.value.isNull && snapshot[key] == nil {
+            if blocked.contains(key.type) {
+                result.blocked.append(key)
+                continue
+            }
             rev += 1
             rows[key] = Row(value: .null, rev: rev, ts: now)
             changed += 1

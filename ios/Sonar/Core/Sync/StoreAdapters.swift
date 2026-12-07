@@ -152,6 +152,46 @@ final class LikesSyncAdapter: SyncAdapter {
         return true
     }
 
+    /// Пачка живых строк разом: треки встают в Любимые одним `applySynced` (одна запись базы), как их ставил бы `apply`
+    /// по одному. Альбомы, исполнители и всё прочее идут поштучным путём — их мало.
+    func applyBatch(_ changes: [SyncChange], journal: SyncJournal) -> Int {
+        var tracks: [(change: SyncChange, track: Track?)] = []
+        var restored = 0
+        for change in changes {
+            let kind = change.value["kind"].string ?? "track"
+            if change.value.isNull || kind != "track" {
+                if apply(change, journal: journal) { restored += 1 }
+            } else {
+                tracks.append((change, change.value["track"].decode(Track.self)))
+            }
+        }
+        let before = Dictionary(library.liked.map { ($0.ref, $0) }, uniquingKeysWith: { first, _ in first })
+        // без карточки и без своей копии трек не применить — как у `apply`, такой остаётся как есть
+        var usable: [(SyncChange, Track)] = []
+        for item in tracks {
+            if let track = item.track ?? before[item.change.key] { usable.append((item.change, track)) }
+        }
+        guard !usable.isEmpty else { return restored }
+        let refs = Set(usable.map { $0.0.key })
+        var list = library.liked.filter { !refs.contains($0.ref) }
+        var known: [String: Int64] = [:]
+        for item in list {
+            if let t = journal.value("like", item.ref)?["added_at"].int64 { known[item.ref] = t }
+        }
+        var times = LikeOrder.addedTimes(order: list.map(\.ref), known: known, now: now())
+        var newDates: [String: Int] = [:]
+        for (change, track) in usable {
+            let at = change.value["added_at"].int64 ?? now()
+            let index = LikeOrder.insertIndex(at, times: times)
+            list.insert(track, at: index)
+            times.insert(at, at: index)
+            if before[change.key] == nil { newDates[track.ref] = Int(at) }
+            restored += 1
+        }
+        if list != library.liked { library.applySynced(liked: list, likedAt: newDates) }
+        return restored
+    }
+
     /// Альбом или исполнитель из `like`. Нет карточки и нет своей записи — false (как трек без карточки).
     private func applyCollection(_ change: SyncChange, kind: String) -> Bool {
         guard let playlists else { return false }

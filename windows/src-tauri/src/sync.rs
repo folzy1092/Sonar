@@ -18,6 +18,8 @@ const PUSH_BATCH: usize = 500;
 const PUSH_BODY_MAX: usize = 16 * 1024;
 /// Служебная часть тела: `{"ops":[]}`.
 const PUSH_BODY_BASE: usize = 10;
+/// Добавка к служебной части, когда есть флаг: `,"allow_mass_delete":true`.
+const PUSH_BODY_MASS_DELETE: usize = 25;
 /// Служебная часть тела прослушиваний: `{"plays":[]}`.
 const PLAYS_BODY_BASE: usize = 12;
 /// Кусок картинки профиля за один запрос `Range`.
@@ -52,7 +54,8 @@ const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 /// Куда отправлять: HTTP к серверу или сервер в памяти (тесты).
 #[allow(async_fn_in_trait)]
 pub trait Transport {
-  async fn push(&self, ops: &[Op]) -> Result<PushReply>;
+  /// `allow_mass_delete` — пользователь явно снимает много лайков: сервер применит удаление, а не откатит его.
+  async fn push(&self, ops: &[Op], allow_mass_delete: bool) -> Result<PushReply>;
   async fn pull(&self, since: i64) -> Result<PullReply>;
   async fn plays(&self, plays: &[PlayUpload]) -> Result<usize>;
   /// Крупное значение по заглушке `$blob` (`GET /sync/blob/<sha>`, `range` — включительно). `None` — 404
@@ -85,9 +88,11 @@ pub async fn sync_once(db: &Mutex<Store>, t: &impl Transport) -> Result<SyncRepo
       db.lock().unwrap().mark_pushed(plan.upto)?;
       break;
     }
-    let chunks = split_body(&plan.ops, PUSH_BODY_MAX, PUSH_BODY_BASE);
+    let allow = db.lock().unwrap().mass_delete_allowed()?;
+    let base = PUSH_BODY_BASE + if allow { PUSH_BODY_MASS_DELETE } else { 0 };
+    let chunks = split_body(&plan.ops, PUSH_BODY_MAX, base);
     for (i, chunk) in chunks.iter().enumerate() {
-      let reply = t.push(chunk).await?;
+      let reply = t.push(chunk, allow).await?;
       // сервер подтверждает каждую операцию; не все — не сдвигаем курсор, повторим в следующий раз
       if chunk.iter().any(|o| !reply.applied.contains(&o.op_id)) {
         bail!("сервер принял не все изменения ({} из {})", reply.applied.len(), chunk.len());
@@ -310,6 +315,15 @@ fn spawn_blobs(app: &tauri::AppHandle) {
   });
 }
 
+/// Тело `POST /sync/push`; `allow_mass_delete` — только когда разрешено (иначе поля нет вообще).
+fn push_body(ops: &[Op], allow_mass_delete: bool) -> Value {
+  let mut body = serde_json::json!({ "ops": ops });
+  if allow_mass_delete {
+    body["allow_mass_delete"] = true.into();
+  }
+  body
+}
+
 /// Сервер Sonar по HTTP: `base` — адрес API (`https://sonar-api.folzy.ru`), `token` — сессия.
 pub struct Http<'a> {
   pub http: &'a reqwest::Client,
@@ -318,13 +332,14 @@ pub struct Http<'a> {
 }
 
 impl Transport for Http<'_> {
-  async fn push(&self, ops: &[Op]) -> Result<PushReply> {
+  async fn push(&self, ops: &[Op], allow_mass_delete: bool) -> Result<PushReply> {
+    let body = push_body(ops, allow_mass_delete);
     let r = self
       .http
       .post(format!("{}/sync/push", self.base))
       .timeout(REQUEST_TIMEOUT)
       .bearer_auth(&self.token)
-      .json(&serde_json::json!({ "ops": ops }))
+      .json(&body)
       .send()
       .await?
       .error_for_status()?;
@@ -566,7 +581,7 @@ struct MemoryState {
 
 #[cfg(test)]
 impl Transport for MemoryServer {
-  async fn push(&self, ops: &[Op]) -> Result<PushReply> {
+  async fn push(&self, ops: &[Op], _: bool) -> Result<PushReply> {
     let mut s = self.inner.lock().unwrap();
     let mut applied = Vec::new();
     for o in ops {
@@ -712,7 +727,7 @@ mod tests {
       client_ts: now_ms(),
       rev: 0,
     };
-    block(server.push(&[old])).unwrap();
+    block(server.push(&[old], false)).unwrap();
     block(sync_once(&a, &server)).unwrap();
     let s = a.lock().unwrap().track_sound("ym:5").unwrap().unwrap();
     assert_eq!((s.rate, s.linked, s.reverb, s.eq), (1.1, false, 0.0, None));
@@ -734,11 +749,121 @@ mod tests {
     assert_eq!(a.lock().unwrap().setting("wave.mode").unwrap(), Some(serde_json::json!("fun")), "позднее победило");
   }
 
+  /// Сервер в памяти, который запоминает, с каким флагом пришёл каждый push.
+  #[derive(Default)]
+  struct Flags {
+    seen: Mutex<Vec<bool>>,
+    pulled: Mutex<Vec<Change>>,
+  }
+
+  impl Transport for Flags {
+    async fn push(&self, ops: &[Op], allow_mass_delete: bool) -> Result<PushReply> {
+      self.seen.lock().unwrap().push(allow_mass_delete);
+      Ok(PushReply { applied: ops.iter().map(|o| o.op_id.clone()).collect() })
+    }
+    async fn pull(&self, _: i64) -> Result<PullReply> {
+      let changes = std::mem::take(&mut *self.pulled.lock().unwrap());
+      Ok(PullReply { rev: changes.iter().map(|c| c.rev).max().unwrap_or(0), changes, more: false })
+    }
+    async fn plays(&self, _: &[PlayUpload]) -> Result<usize> {
+      Ok(0)
+    }
+  }
+
+  fn store_with_likes(refs: &[&str]) -> Mutex<Store> {
+    let s = Store::memory().unwrap();
+    for r in refs {
+      s.set_like(r, true).unwrap();
+    }
+    // лайки уже на сервере: дальше уйдёт только то, что сделаем после
+    let upto = s.pending_ops(1_000).unwrap().upto;
+    s.mark_pushed(upto).unwrap();
+    Mutex::new(s)
+  }
+
+  #[test]
+  fn push_body_carries_flag_only_when_allowed() {
+    assert!(push_body(&[], false).get("allow_mass_delete").is_none());
+    assert_eq!(push_body(&[], true)["allow_mass_delete"], serde_json::json!(true));
+    assert_eq!(serde_json::to_vec(&push_body(&[], false)).unwrap().len(), PUSH_BODY_BASE);
+    assert_eq!(serde_json::to_vec(&push_body(&[], true)).unwrap().len(), PUSH_BODY_BASE + PUSH_BODY_MASS_DELETE);
+  }
+
+  #[test]
+  fn clear_favorites_pushes_with_mass_delete_flag() {
+    let a = store_with_likes(&["sc:1", "sc:2"]);
+    assert_eq!(a.lock().unwrap().clear_track_likes().unwrap(), 2);
+    let t = Flags::default();
+    block(sync_once(&a, &t)).unwrap();
+    assert_eq!(*t.seen.lock().unwrap(), vec![true]);
+  }
+
+  #[test]
+  fn favorites_dupes_removal_pushes_with_mass_delete_flag() {
+    let a = store_with_likes(&["sc:1", "sc:2"]);
+    let removed = a.lock().unwrap().remove_dupes("favorites", &["sc:1".into()]).unwrap();
+    assert_eq!(removed.items.len(), 1);
+    let t = Flags::default();
+    block(sync_once(&a, &t)).unwrap();
+    assert_eq!(*t.seen.lock().unwrap(), vec![true]);
+  }
+
+  #[test]
+  fn explicit_unlike_batch_command_enables_flag() {
+    let a = store_with_likes(&["sc:1", "sc:2"]);
+    a.lock().unwrap().allow_mass_delete().unwrap();
+    a.lock().unwrap().set_like("sc:1", false).unwrap();
+    a.lock().unwrap().set_like("sc:2", false).unwrap();
+    let t = Flags::default();
+    block(sync_once(&a, &t)).unwrap();
+    assert_eq!(*t.seen.lock().unwrap(), vec![true]);
+  }
+
+  #[test]
+  fn ordinary_unlike_pushes_without_flag() {
+    let a = store_with_likes(&["sc:1", "sc:2"]);
+    a.lock().unwrap().set_like("sc:1", false).unwrap();
+    let t = Flags::default();
+    block(sync_once(&a, &t)).unwrap();
+    assert_eq!(*t.seen.lock().unwrap(), vec![false]);
+  }
+
+  #[test]
+  fn expired_window_pushes_without_flag() {
+    let a = store_with_likes(&["sc:1"]);
+    a.lock().unwrap().allow_mass_delete_at(now_ms() - crate::store::MASS_DELETE_WINDOW_MS - 1_000).unwrap();
+    a.lock().unwrap().set_like("sc:1", false).unwrap();
+    let t = Flags::default();
+    block(sync_once(&a, &t)).unwrap();
+    assert_eq!(*t.seen.lock().unwrap(), vec![false]);
+  }
+
+  #[test]
+  fn server_rollback_of_mass_delete_returns_like_on_pull() {
+    let a = store_with_likes(&["sc:1"]);
+    a.lock().unwrap().set_like("sc:1", false).unwrap();
+    assert!(a.lock().unwrap().likes("track").unwrap().is_empty());
+    // сервер подтвердил удаление (applied), но не применил его и в pull отдал живую строку с большим rev
+    let t = Flags::default();
+    t.pulled.lock().unwrap().push(Change {
+      kind: "like".into(),
+      key: "sc:1".into(),
+      value: Some(serde_json::json!({ "kind": "track", "added_at": 1_000 })),
+      rev: 9,
+    });
+    let r = block(sync_once(&a, &t)).unwrap();
+    assert_eq!((r.pushed, r.pulled), (1, 1));
+    assert_eq!(*t.seen.lock().unwrap(), vec![false]);
+    let s = a.lock().unwrap();
+    assert_eq!(s.likes("track").unwrap(), vec![("sc:1".to_string(), 1_000)], "лайк вернулся: likes.deleted = 0");
+    assert_eq!(s.pending_ops(10).unwrap().ops.len(), 0, "вернувшееся не уходит обратно на сервер");
+  }
+
   #[test]
   fn failed_push_keeps_changes_pending() {
     struct Down;
     impl Transport for Down {
-      async fn push(&self, _: &[Op]) -> Result<PushReply> {
+      async fn push(&self, _: &[Op], _: bool) -> Result<PushReply> {
         bail!("нет сети")
       }
       async fn pull(&self, _: i64) -> Result<PullReply> {
@@ -842,7 +967,7 @@ mod tests {
   fn blob_stub_in_pull_waits_in_state_and_failed_download_keeps_it() {
     struct Stubbed;
     impl Transport for Stubbed {
-      async fn push(&self, _: &[Op]) -> Result<PushReply> {
+      async fn push(&self, _: &[Op], _: bool) -> Result<PushReply> {
         Ok(PushReply { applied: vec![] })
       }
       async fn pull(&self, _: i64) -> Result<PullReply> {
@@ -907,7 +1032,7 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     struct Parts(Vec<u8>, String, AtomicUsize);
     impl Transport for Parts {
-      async fn push(&self, _: &[Op]) -> Result<PushReply> {
+      async fn push(&self, _: &[Op], _: bool) -> Result<PushReply> {
         Ok(PushReply { applied: vec![] })
       }
       async fn pull(&self, _: i64) -> Result<PullReply> {
@@ -939,7 +1064,7 @@ mod tests {
   fn blob_404_drops_the_wait() {
     struct Gone;
     impl Transport for Gone {
-      async fn push(&self, _: &[Op]) -> Result<PushReply> {
+      async fn push(&self, _: &[Op], _: bool) -> Result<PushReply> {
         Ok(PushReply { applied: vec![] })
       }
       async fn pull(&self, _: i64) -> Result<PullReply> {
@@ -983,7 +1108,7 @@ mod tests {
   fn big_push_goes_in_small_bodies_and_cursor_follows() {
     struct Sizes(Mutex<Vec<usize>>);
     impl Transport for Sizes {
-      async fn push(&self, ops: &[Op]) -> Result<PushReply> {
+      async fn push(&self, ops: &[Op], _: bool) -> Result<PushReply> {
         self.0.lock().unwrap().push(serde_json::to_vec(&serde_json::json!({ "ops": ops }))?.len());
         Ok(PushReply { applied: ops.iter().map(|o| o.op_id.clone()).collect() })
       }
@@ -1018,7 +1143,7 @@ mod tests {
     corrupt: bool,
   }
   impl Transport for Flaky {
-    async fn push(&self, _: &[Op]) -> Result<PushReply> {
+    async fn push(&self, _: &[Op], _: bool) -> Result<PushReply> {
       Ok(PushReply { applied: vec![] })
     }
     async fn pull(&self, _: i64) -> Result<PullReply> {
@@ -1100,7 +1225,7 @@ mod tests {
     use crate::store::Play;
     struct Sizes(Mutex<Vec<usize>>);
     impl Transport for Sizes {
-      async fn push(&self, _: &[Op]) -> Result<PushReply> {
+      async fn push(&self, _: &[Op], _: bool) -> Result<PushReply> {
         Ok(PushReply { applied: vec![] })
       }
       async fn pull(&self, _: i64) -> Result<PullReply> {
