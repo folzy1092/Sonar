@@ -19,7 +19,7 @@ struct LookSettingsView: View {
     @State private var pickAfterSheet = false
     @State private var failed = false
     /// Текущий значок приложения — система его помнит сама; перечитываем, когда вернулись с экрана значка.
-    @State private var appIcon = AppIcon.current(alternateName: UIApplication.shared.alternateIconName)
+    @State private var appIcon = AppIcon.shown
 
     private var theme: ThemeStore { ThemeStore.shared }
     private var mode: AppearanceMode { AppearanceMode(rawValue: settings.string(LookKey.mode)) ?? .dark }
@@ -118,7 +118,7 @@ struct LookSettingsView: View {
             .cascade(7)
         }
         .animation(Motion.spring, value: backdrop)
-        .onAppear { appIcon = AppIcon.current(alternateName: UIApplication.shared.alternateIconName) }
+        .onAppear { appIcon = AppIcon.shown }
         .animation(Motion.spring, value: settings.bool(LookKey.glass))
         .animation(Motion.spring, value: settings.bool(LookKey.coverTheme))
         .sheet(item: $sheet, onDismiss: {

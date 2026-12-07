@@ -32,6 +32,11 @@ final class AppIconTests: XCTestCase {
         }
         // значок из другой сборки — основной, а не сбой
         XCTAssertEqual(AppIcon.current(alternateName: "AppIcon-Нет-такого"), .glass)
+        // система забыла имя (переподписанная сборка) — берём выбор, запомненный в Sonar; система знает — верим ей
+        XCTAssertEqual(AppIcon.current(alternateName: nil, remembered: "bevel"), .bevel)
+        XCTAssertEqual(AppIcon.current(alternateName: nil, remembered: nil), .glass)
+        XCTAssertEqual(AppIcon.current(alternateName: nil, remembered: "мусор"), .glass)
+        XCTAssertEqual(AppIcon.current(alternateName: "AppIcon-Echo", remembered: "bevel"), .echo)
     }
 
     func testTitlesAreTranslatedEverywhere() {

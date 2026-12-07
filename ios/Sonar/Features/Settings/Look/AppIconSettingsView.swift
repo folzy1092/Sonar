@@ -5,7 +5,7 @@ import UIKit
 /// тап меняет значок на экране «Домой». iOS при этом сама показывает уведомление «Вы сменили значок» —
 /// убрать его нельзя. Что выбрано, помнит система (`alternateIconName`); список — `Core/Settings/AppIcon.swift`.
 struct AppIconSettingsView: View {
-    @State private var current = AppIcon.current(alternateName: UIApplication.shared.alternateIconName)
+    @State private var current = AppIcon.shown
     @State private var busy = false
     @State private var failed = false
 
@@ -72,6 +72,7 @@ struct AppIconSettingsView: View {
         do {
             try await UIApplication.shared.setAlternateIconName(icon.alternateName)
             current = icon
+            UserDefaults.standard.set(icon.rawValue, forKey: AppIcon.choiceKey)
         } catch {
             failed = true
         }
