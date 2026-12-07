@@ -29,6 +29,8 @@ def test_every_start_link_in_clients_is_handled():
                 found |= set(re.findall(r"SonarMusicApp\?start=([a-z]+_?)", text))
     assert "report" in found
     for arg in found:
+        if arg == "ref_":      # метка приглашения: своего экрана нет, ведёт на главную (handlers.py, start ref_)
+            continue
         assert H.start_action(arg if arg.endswith("_") is False else arg + "x") != "home", arg
 
 
