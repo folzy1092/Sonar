@@ -820,6 +820,8 @@ const pl: Dict = {
   "Для твоих устройств": "Dla twoich urządzeń",
   "Ты вошёл здесь: {name}": "Jesteś tu zalogowany: {name}",
   "Ты сейчас с этого устройства": "Jesteś teraz na tym urządzeniu",
+  "Ты вошёл как @{username}": "Zalogowano jako @{username}",
+  "Ссылка устарела — открой профиль в боте ещё раз": "Link wygasł – otwórz profil w bocie jeszcze raz",
 }
 
 export default pl

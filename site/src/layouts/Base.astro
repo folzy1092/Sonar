@@ -13,16 +13,18 @@ interface Props {
   description: string
   /** Не индексировать (404 и профиль-заглушка). */
   noindex?: boolean
+  /** Без Referer — для страниц, где в адресе может быть одноразовый код (`/account`). */
+  noReferrer?: boolean
 }
 
-const { lang, path, title, description, noindex = false } = Astro.props
+const { lang, path, title, description, noindex = false, noReferrer = false } = Astro.props
 const { t } = useT(lang)
 ---
 
 <!doctype html>
 <html lang={lang}>
   <head>
-    <Head lang={lang} path={path} title={title} description={description} noindex={noindex} />
+    <Head lang={lang} path={path} title={title} description={description} noindex={noindex} noReferrer={noReferrer} />
     <slot name="head" />
   </head>
   <body>

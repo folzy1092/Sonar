@@ -22,6 +22,7 @@ import {
   type ApiKey,
   type TabId,
 } from '../lib/account'
+import { readBotLogin, readLoginToken } from '../lib/account-bot-login'
 import { parseSupportHash } from '../lib/account-support'
 import { initDownload } from './account-download'
 import { initPurchases } from './account-purchases'
@@ -36,6 +37,7 @@ interface AccountStrings {
   signingIn: string
   signIn: string
   telegram: Record<'failed' | 'denied' | 'expired' | 'lost', string>
+  botLogin: Record<'signedIn' | 'expired' | 'close', string>
   logoutFailed: string
   loggingOut: string
   logout: string
@@ -99,8 +101,11 @@ export function initAccount(root: HTMLElement): void {
   root.querySelectorAll<HTMLElement>('[data-view]').forEach((el) => views.set(el.dataset.view as ViewName, el))
   const setView = (name: ViewName) => views.forEach((el, key) => show(el, key === name))
 
+  const signedNote = initSignedNote(root)
+
   /** Сессии нет (или кончилась): вход, и из памяти уходит всё, что относилось к прошлому человеку. */
   const toLogin = (message = '', tone: 'error' | 'note' = 'error') => {
+    signedNote.hide()
     profile.reset()
     subscription.reset()
     security.reset()
@@ -162,9 +167,33 @@ export function initAccount(root: HTMLElement): void {
 
   // ---- старт ----
 
+  /** Вход по коду из адреса. `true` — исход ясен (вошли, устарело, бан); `false` — идём обычным путём через `/me`. */
+  async function loginByCode(token: string): Promise<boolean> {
+    let res: ApiResult
+    try {
+      res = await api('/bot-login', { method: 'POST', body: { code: token } })
+    } catch (err) {
+      console.warn('account: вход по коду: нет связи', err)
+      return false
+    }
+    const result = readBotLogin(res.status, res.data)
+    if (result.kind === 'fallback') return false
+    if (result.kind === 'expired') toLogin(s.botLogin.expired, 'note')
+    else if (result.kind === 'banned') toLogin(s.loginErrors.banned)
+    else {
+      signedNote.show(s.botLogin.signedIn.replace('{username}', result.username), result.username !== '')
+      await enterApp()
+    }
+    return true
+  }
+
   async function boot(): Promise<void> {
     setView('loading')
+    // Код из адреса убираем до любого запроса: он не должен остаться в истории и уйти дальше в Referer.
+    const { token, cleanUrl } = readLoginToken(location.href)
+    if (cleanUrl !== location.href) history.replaceState(null, '', cleanUrl)
     try {
+      if (token && (await loginByCode(token))) return
       const res = await api('/me')
       if (res.ok) return await enterApp()
       const kind = apiErrorKind(res.status, res.data)
@@ -180,6 +209,23 @@ export function initAccount(root: HTMLElement): void {
   pick('[data-boot-retry]')?.addEventListener('click', () => void boot())
   tabs.select(parseTabHash(location.hash), false)
   void boot()
+}
+
+// ---- заметка «Ты вошёл как @ник» ----
+
+/** Заметка над вкладками после входа по ссылке из бота; закрывается крестиком, после перезагрузки её нет. */
+function initSignedNote(root: HTMLElement): { show: (text: string, on: boolean) => void; hide: () => void } {
+  const box = root.querySelector<HTMLElement>('[data-signed-note]')
+  const label = root.querySelector<HTMLElement>('[data-signed-note-text]')
+  const hide = () => show(box, false)
+  root.querySelector('[data-signed-note-close]')?.addEventListener('click', hide)
+  return {
+    show: (text, on) => {
+      if (label) label.textContent = text
+      show(box, on)
+    },
+    hide,
+  }
 }
 
 // ---- вкладки ----

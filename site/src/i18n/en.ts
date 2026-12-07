@@ -820,6 +820,8 @@ const en: Dict = {
   "Для твоих устройств": "For your devices",
   "Ты вошёл здесь: {name}": "You’re signed in here: {name}",
   "Ты сейчас с этого устройства": "You’re on this device right now",
+  "Ты вошёл как @{username}": "You’re signed in as @{username}",
+  "Ссылка устарела — открой профиль в боте ещё раз": "This link has expired — open your profile in the bot again",
 }
 
 export default en

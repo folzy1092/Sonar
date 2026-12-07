@@ -58,6 +58,11 @@ const strings = {
     expired: t('Время на подтверждение вышло. Начни заново'),
     lost: t('Нет связи с сервером. Начни вход заново'),
   },
+  botLogin: {
+    signedIn: t('Ты вошёл как @{username}'),
+    expired: t('Ссылка устарела — открой профиль в боте ещё раз'),
+    close: t('Закрыть'),
+  },
   logoutFailed: t('Не получилось выйти. Попробуй ещё раз'),
   loggingOut: t('Выходим…'),
   logout: t('Выйти'),
@@ -101,6 +106,10 @@ const strings = {
       <button class="btn btn--ghost" type="button" data-logout>{t('Выйти')}</button>
     </header>
     <p class="head__error" role="alert" data-logout-error hidden></p>
+    <div class="signed" role="status" data-signed-note hidden>
+      <p class="signed__text" data-signed-note-text></p>
+      <button class="signed__close" type="button" aria-label={t('Закрыть')} data-signed-note-close>×</button>
+    </div>
 
     <div class="tabs" role="tablist" aria-label={t('Разделы кабинета')} data-tablist>
       {
@@ -139,6 +148,33 @@ const strings = {
   .head__title { font-size: clamp(28px, 4.4vw, 40px); }
   .head__nick { margin: 0; font-size: 14px; overflow-wrap: anywhere; }
   .head__error { margin: -8px 0 0; font-size: 14px; color: var(--down); }
+  .signed {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 4px 4px 4px 16px;
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    color: var(--text-2);
+    font-size: 14px;
+  }
+  .signed[hidden] { display: none; }
+  .signed__text { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+  .signed__close {
+    flex: none;
+    width: 40px;
+    height: 40px;
+    border: 0;
+    border-radius: 10px;
+    background: none;
+    color: var(--text-2);
+    font-size: 22px;
+    line-height: 1;
+    cursor: pointer;
+    transition: color var(--t) var(--ease);
+  }
+  .signed__close:hover { color: var(--text); }
 
   /* Ряд вкладок прокручивается внутри себя: страница вширь не растёт ни на 375 px, ни на 1280. */
   .tabs {
