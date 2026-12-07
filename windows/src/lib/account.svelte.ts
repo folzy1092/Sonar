@@ -143,6 +143,22 @@ class Account {
     this.signedIn = false
     this.user = null
     this.watchExpiry(null)
+    for (const cb of this.signedOutHooks) {
+      try {
+        cb()
+      } catch (e) {
+        console.warn('выход из аккаунта: обработчик упал', e)
+      }
+    }
+  }
+
+  private signedOutHooks: Array<() => void> = []
+  /** Выход, отозванная сессия или бан: подписчики чистят своё локальное (без импорта их сюда — иначе цикл). */
+  onSignedOut(cb: () => void): () => void {
+    this.signedOutHooks.push(cb)
+    return () => {
+      this.signedOutHooks = this.signedOutHooks.filter((f) => f !== cb)
+    }
   }
 
   private expiryTimer: ReturnType<typeof setTimeout> | null = null

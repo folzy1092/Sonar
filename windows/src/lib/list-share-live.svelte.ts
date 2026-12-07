@@ -1,14 +1,16 @@
 // Живая ссылка плейлиста Sonar — рабочая часть (правила и чистые куски — `list-share-live.ts`): запоминает, какие
 // плейлисты расшарены, и после правки через ~3 с тишины молча шлёт свежий снимок. Без тостов и без буфера обмена;
-// офлайн или без входа — пропуск, ошибка — в журнал (`console.warn`), не в интерфейс.
-import { api, onPlaylistEdited } from './api'
+// офлайн или без входа — id ждёт следующего `sync-applied` и уходит тогда; ошибка — в журнал (`console.warn`).
+// Правила общие с iPhone (`ListShareLive.swift`) — менять в обоих местах (перечень — в шапке `list-share-live.ts`).
+import { api, onPlaylistEdited, onSyncApplied } from './api'
 import { account } from './account.svelte'
 import { offline } from './offline.svelte'
 import { listShareBody } from './list-share'
-import { keyedDebounce, playlistIdOfSource, readShared, writeShared } from './list-share-live'
+import { keyedDebounce, playlistIdOfSource, readShared, ResendLedger, writeShared } from './list-share-live'
 
 class SharedLive {
   private ids = new Set<string>(readShared())
+  private ledger = new ResendLedger()
   private started = false
   private timer = keyedDebounce((id) => void this.resend(id))
 
@@ -19,6 +21,13 @@ class SharedLive {
       if (gone) this.forget(id)
       else if (this.ids.has(id)) this.timer.schedule(id)
     })
+    // Синк применил изменения: после возврата сети и входа — досылаем пропущенное; с другого устройства — сверяем всё.
+    onSyncApplied((count) => {
+      const wanted = new Set(this.ledger.takePending())
+      if (count > 0) for (const id of this.ids) wanted.add(id)
+      for (const id of wanted) if (this.ids.has(id)) this.timer.schedule(id)
+    })
+    account.onSignedOut(() => this.clear())
   }
 
   /** После успешного «Поделиться» (`source` тела — `pl:<id>`): дальше этот плейлист обновляет ссылку сам. */
@@ -31,16 +40,31 @@ class SharedLive {
 
   forget(id: string) {
     this.timer.cancel(id)
+    this.ledger.forget(id)
     if (this.ids.delete(id)) writeShared(this.ids)
   }
 
+  /** Выход из аккаунта: набор расшаренных, ожидающие отправки и последние тела — всё очищается. */
+  clear() {
+    this.timer.cancelAll()
+    this.ledger.clear()
+    this.ids.clear()
+    writeShared(this.ids)
+  }
+
   private async resend(id: string) {
-    if (!this.ids.has(id) || offline.on || !account.signedIn) return
+    if (!this.ids.has(id)) return
+    if (offline.on || !account.signedIn) {
+      this.ledger.defer(id)
+      return
+    }
     try {
       const pl = await api.playlist(id)
       const body = listShareBody('playlist', pl.name, pl.tracks ?? [], { playlistId: pl.id })
       if (!body) return // в плейлисте не осталось треков сервисов — ссылку не затираем пустотой
+      if (this.ledger.isSame(id, body)) return
       await account.shareCode({ ...body })
+      if (this.ids.has(id)) this.ledger.sent(id, body) // вышли из аккаунта, пока шла отправка, — не запоминаем
     } catch (e) {
       console.warn('живая ссылка плейлиста: снимок не отправился', e)
     }
