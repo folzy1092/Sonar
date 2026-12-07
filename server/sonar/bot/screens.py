@@ -92,7 +92,7 @@ def link_approve(login: str, who: str, ready: bool, code_: str) -> Screen:
     kb = ([[Btn("Разрешить", "confirm", f"lk:a:{code_}")]] if ready else []) + [[Btn("Отклонить", "cancel", f"lk:r:{code_}")]]
     return Screen(banner="login",
                   html=f"{e('status_down')} <b>Авторизация в аккаунт</b>\n"
-                       + quote(f"Разрешить доступ к аккаунту {code('@' + login)} для: <b>{who}</b>")
+                       + quote(f"Разрешить доступ к аккаунту {code('@' + login)} для: <b>{h(who)}</b>")
                        + quote("Если тебе прислали эту ссылку и просят нажать — не разрешай. Так получают доступ к чужим аккаунтам."),
                   kb=kb)
 

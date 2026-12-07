@@ -263,6 +263,9 @@ def test_telegram_link_flow(client, con):
 def test_telegram_unlink_needs_password(client, con):
     tok = register(client)["session"]
     con.execute("UPDATE users SET tg_id = 55")
+    r = client.delete("/api/auth/telegram", headers=bearer(tok))     # свежая сессия — правило 24 часов
+    assert r.status_code == 403 and r.json()["error"]["code"] == "session_too_new"
+    con.execute("UPDATE sessions SET created_at = created_at - 2 * 86400000")
     assert client.delete("/api/auth/telegram", headers=bearer(tok)).status_code == 204
     con.execute("UPDATE users SET tg_id = 55, password_hash = NULL")
     r = client.delete("/api/auth/telegram", headers=bearer(tok))

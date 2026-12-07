@@ -51,19 +51,23 @@ def _user(request: Request, s: Session) -> User:
 
 @router.put("/password", status_code=204)
 async def put_password(request: Request, s: Session = Depends(web_session)):
-    """Сменить или задать пароль. Остальные сессии (приложения и браузеры) закрываются, эта остаётся."""
+    """Сменить или задать пароль. При смене остальные сессии (приложения и браузеры) закрываются, эта остаётся;
+    первый пароль их не закрывает (иначе свежая сессия угонщика выкинула бы владельца)."""
     data = await body(request)
     new, old = data.get("new_password"), data.get("old_password")
     if not isinstance(new, str) or (old is not None and not isinstance(old, str)):
         raise ApiError(400, "bad_request", "new_password — строка")
     st = request.app.state
+    user = _user(request, s)
+    had_password = user.has_password       # до set_password: у User после него поле не обновится, но так нагляднее
     try:
-        await st.accounts.set_password(_user(request, s), new[:PASSWORD_MAX], old[:PASSWORD_MAX] if old else None)
+        await st.accounts.set_password(user, new[:PASSWORD_MAX], old[:PASSWORD_MAX] if old else None)
     except AccountError as err:
         if err.code == "bad_password":
             raise ApiError(403, "bad_password", "Старый пароль не подходит") from None
         raise account_error(err) from None
-    sessions.drop_others(st.con, s)
+    if had_password:       # смена (старый проверен) — остальные выходят; первый пароль чужих сессий не трогает
+        sessions.drop_others(st.con, s)
     return Response(status_code=204)
 
 
@@ -91,6 +95,7 @@ async def telegram_link_poll(request: Request, request_id: str, s: Session = Dep
 
 @router.delete("/telegram", status_code=204)
 async def telegram_unlink(request: Request, s: Session = Depends(web_session)):
+    _check_revoke_rule(s)   # свежая сессия (угон) Telegram не отвязывает — как чужие устройства
     st = request.app.state
     try:
         st.accounts.unlink_tg(_user(request, s))

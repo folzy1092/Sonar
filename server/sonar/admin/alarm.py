@@ -13,6 +13,7 @@ from html import escape
 
 from .. import sessions
 from ..db import now_ms
+from .users import mask_login
 
 DIGEST_EVERY_S = 15 * 60        # сводка накопленного раз в 15 минут
 WINDOW_S = 60 * 60              # окно «попыток за час» и срок молчания IP, после которого он снова «первый»
@@ -50,7 +51,7 @@ class Attempt:
 def make_attempt(con: sqlite3.Connection, reason: str, login: str, ip: str, country: str, user_agent: str,
                  site_token: str | None, at: int | None = None) -> Attempt:
     who, session8 = who_from_site(con, site_token)
-    return Attempt(reason, (login or "").strip()[:LOGIN_MAX], ip, (country or "").strip()[:8] or NO_COUNTRY,
+    return Attempt(reason, mask_login(con, login or "")[:LOGIN_MAX], ip, (country or "").strip()[:8] or NO_COUNTRY,
                    (user_agent or "")[:AGENT_MAX], at or now_ms(), who, session8)
 
 

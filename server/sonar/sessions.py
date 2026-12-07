@@ -107,6 +107,18 @@ def by_token(con: sqlite3.Connection, token: str) -> Session | None:
     return Session(r["id"], r["user_id"], r["device_id"], r["platform"], r["created_at"]) if r else None
 
 
+def app_session(con: sqlite3.Connection, token: str) -> Session | None:
+    """Сессия приложения по Bearer: как `by_token`, но токен браузера (cookie сайта) как Bearer не годится — None."""
+    s = by_token(con, token)
+    return None if s is None or s.platform == WEB_PLATFORM else s
+
+
+def web_by_token(con: sqlite3.Connection, token: str) -> Session | None:
+    """Веб-сессия по токену из cookie сайта: токен приложения (не `browser`) в cookie не годится — None."""
+    s = by_token(con, token)
+    return s if s is not None and s.platform == WEB_PLATFORM else None
+
+
 # last_seen_at пишем не чаще раза в 5 минут (SPEC §3.4): опрос и синк не должны писать в базу на каждый запрос.
 SEEN_EVERY_MS = 5 * 60_000
 

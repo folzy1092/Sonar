@@ -86,6 +86,39 @@ def test_password_change_drops_other_browser_session(client, con, app_token):
     assert client.get("/api/web/me", headers=second).status_code == 200
 
 
+def test_first_password_does_not_close_other_sessions_web(client, con, app_token):
+    cookie = web_login(client)
+    con.execute("UPDATE users SET password_hash = NULL WHERE id = ?", (user_id(con),))   # аккаунт без пароля (вход через Telegram)
+
+    r = client.put("/api/web/password", json={"new_password": "brand-new-pass"}, headers={**ORIGIN, **cookie})
+
+    assert r.status_code == 204
+    assert client.get("/api/me", headers=bearer(app_token)).status_code == 200   # владелец с телефона не выброшен
+    assert client.get("/api/web/me", headers=cookie).status_code == 200
+
+
+def test_first_password_does_not_close_other_sessions_app(client, con, app_token):
+    cookie = web_login(client)
+    con.execute("UPDATE users SET password_hash = NULL WHERE id = ?", (user_id(con),))
+
+    r = client.put("/api/me/password", json={"new_password": "brand-new-pass"}, headers=bearer(app_token))
+
+    assert r.status_code == 204
+    assert client.get("/api/web/me", headers=cookie).status_code == 200
+    assert client.get("/api/me", headers=bearer(app_token)).status_code == 200
+
+
+def test_password_change_in_app_closes_other_sessions(client, app_token):
+    cookie = web_login(client)
+
+    r = client.put("/api/me/password", json={"old_password": PASSWORD, "new_password": "brand-new-pass"},
+                   headers=bearer(app_token))
+
+    assert r.status_code == 204
+    assert client.get("/api/web/me", headers=cookie).status_code == 401
+    assert client.get("/api/me", headers=bearer(app_token)).status_code == 200
+
+
 def test_password_wrong_old_is_403_and_short_new_is_400(client, cookie, app_token):
     h = {**ORIGIN, **cookie}
     bad = client.put("/api/web/password", json={"old_password": "nope-nope", "new_password": "brand-new-pass"}, headers=h)
@@ -100,14 +133,24 @@ def test_password_wrong_old_is_403_and_short_new_is_400(client, cookie, app_toke
 def test_telegram_unlink_without_password_is_403(client, con, cookie):
     uid = user_id(con)
     con.execute("UPDATE users SET tg_id = 777, password_hash = NULL WHERE id = ?", (uid,))
+    age_sessions(con, ms=sessions.REVOKE_DELAY_MS + 1000)
     r = client.delete("/api/web/telegram", headers={**ORIGIN, **cookie})
     assert (r.status_code, r.json()["error"]["code"]) == (403, "no_password")
+    assert con.execute("SELECT tg_id FROM users WHERE id = ?", (uid,)).fetchone()[0] == 777
+
+
+def test_telegram_unlink_by_fresh_session_is_403_session_too_new(client, con, cookie):
+    uid = user_id(con)
+    con.execute("UPDATE users SET tg_id = 777 WHERE id = ?", (uid,))
+    r = client.delete("/api/web/telegram", headers={**ORIGIN, **cookie})
+    assert (r.status_code, r.json()["error"]["code"]) == (403, "session_too_new")
     assert con.execute("SELECT tg_id FROM users WHERE id = ?", (uid,)).fetchone()[0] == 777
 
 
 def test_telegram_unlink_with_password_is_204(client, con, cookie):
     uid = user_id(con)
     con.execute("UPDATE users SET tg_id = 777 WHERE id = ?", (uid,))
+    age_sessions(con, ms=sessions.REVOKE_DELAY_MS + 1000)
     r = client.delete("/api/web/telegram", headers={**ORIGIN, **cookie})
     assert r.status_code == 204
     assert con.execute("SELECT tg_id FROM users WHERE id = ?", (uid,)).fetchone()[0] is None
@@ -415,7 +458,9 @@ def test_web_telegram_request_is_not_pollable_as_app_request(client, con, app_to
     r = client.get(path.format(rid), headers=bearer(app_token))
     assert r.status_code == 404 and "session" not in r.text
     assert con.execute("SELECT status FROM auth_links").fetchone()[0] == "approved"   # не забрана и не «done»
-    assert client.get(f"/api/web/telegram/poll/{rid}").status_code == 200              # сайту по-прежнему отдаёт cookie
+    secret = start.cookies.get("sonar_tg_login") or start.headers["set-cookie"].split("sonar_tg_login=", 1)[1].split(";", 1)[0]
+    own = {**ORIGIN, "Cookie": f"sonar_tg_login={secret}"}
+    assert client.post(f"/api/web/telegram/poll/{rid}", headers=own).status_code == 200   # сайту с секретом — отдаёт cookie
 
 
 def test_purge_drops_stale_browser_sessions_only(client, con, cookie, app_token):

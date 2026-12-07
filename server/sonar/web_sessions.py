@@ -5,6 +5,8 @@
 """
 from __future__ import annotations
 
+import hashlib
+import hmac
 import re
 import secrets
 import sqlite3
@@ -17,6 +19,8 @@ from .sessions import WEB_PLATFORM, DeviceInfo
 
 COOKIE = "sonar_web"
 COOKIE_MAX_AGE_S = 180 * 24 * 3600
+TG_COOKIE = "sonar_tg_login"            # секрет входа через Telegram: связывает опрос с браузером, начавшим вход
+TG_COOKIE_PATH = "/api/web/telegram"
 UA_MAX = 512          # длиннее User-Agent не разбираем: он приходит от клиента
 
 # Порядок важен: Edge, Opera и Яндекс тоже называют себя Chrome, а Chrome — ещё и Safari.
@@ -71,6 +75,34 @@ def set_cookie(response: Response, token: str) -> None:
 
 def clear_cookie(response: Response) -> None:
     response.delete_cookie(COOKIE, path="/", httponly=True, secure=True, samesite="lax")
+
+
+# ---- секрет входа через Telegram (против login CSRF: id запроса виден в ссылке бота, секрет — только в cookie) ----
+
+def tg_secret_hash(secret: str) -> str:
+    return hashlib.sha256(secret.encode()).hexdigest()
+
+
+def new_tg_secret() -> tuple[str, str]:
+    """→ (секрет для cookie, его sha256 для `auth_links.for_json`)."""
+    secret = secrets.token_urlsafe(32)
+    return secret, tg_secret_hash(secret)
+
+
+def tg_secret_ok(secret: str | None, stored_hash) -> bool:
+    """Секрет из cookie подходит к хэшу, сохранённому при старте входа. Нет секрета или хэша — не подходит."""
+    if not secret or not isinstance(stored_hash, str):
+        return False
+    return hmac.compare_digest(tg_secret_hash(secret), stored_hash)
+
+
+def set_tg_cookie(response: Response, secret: str, max_age_s: int) -> None:
+    response.set_cookie(TG_COOKIE, secret, max_age=max_age_s, path=TG_COOKIE_PATH, httponly=True, secure=True,
+                        samesite="strict")
+
+
+def clear_tg_cookie(response: Response) -> None:
+    response.delete_cookie(TG_COOKIE, path=TG_COOKIE_PATH, httponly=True, secure=True, samesite="strict")
 
 
 # ---- CSRF по Origin ----

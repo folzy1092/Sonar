@@ -1,7 +1,8 @@
 """Кто какой канал сборок видит (WEB_ACCOUNT Э9): dev → beta → release.
 
-- **dev** — аккаунты разработчиков: флаг `users.dev` или логин из `SONAR_DEV_USERS` (через запятую; по умолчанию
-  `folzy`; нет `SONAR_DEV_USERS` — читается прежнее `SONAR_BETA_USERS`). Видят всё, что собрал CI.
+- **dev** — аккаунты разработчиков: логин из `SONAR_DEV_USERS` (через запятую; нет переменной — `folzy`). Флаг
+  `users.dev` на каждом старте сервера приводится к этому списку (`db._sync_dev`), руками его не выдают. Видят всё,
+  что собрал CI. `SONAR_BETA_USERS` для dev больше не читается.
 - **beta** — флаг `users.beta`, его владелец выдаёт по логину (`grant_beta`). Видят бету и релиз.
 - **release** — все остальные и запросы без сессии.
 Забаненный видит только релиз.
@@ -25,10 +26,8 @@ DEV_UP = ("dev", "beta", "release")
 
 
 def dev_logins() -> set[str]:
-    """Логины разработчиков из окружения (`SONAR_DEV_USERS`, иначе `SONAR_BETA_USERS`, иначе владелец `folzy`)."""
-    raw = os.environ.get("SONAR_DEV_USERS")
-    if raw is None:
-        raw = os.environ.get("SONAR_BETA_USERS", DEV_DEFAULT)
+    """Логины разработчиков из окружения (`SONAR_DEV_USERS`; нет переменной — владелец `folzy`)."""
+    raw = os.environ.get("SONAR_DEV_USERS", DEV_DEFAULT)
     return {x.strip().lower() for x in raw.split(",") if x.strip()}
 
 

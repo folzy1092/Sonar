@@ -220,7 +220,7 @@ async def link_button(q: CallbackQuery, ctx: Ctx) -> None:
         user = ctx.accounts.by_tg(q.from_user.id)
         if user is None or not sessions.decide(con, link, "approved", user.id):
             return await ctx.shower.edit(q.message, S.link_done(LINK_GONE, ok=False))
-        return await ctx.shower.edit(q.message, S.link_done(f"Вход разрешён: {sessions.DeviceInfo.parse(link.data, internal=True).label()}"))
+        return await ctx.shower.edit(q.message, S.link_done(f"Вход разрешён: {h(sessions.DeviceInfo.parse(link.data, internal=True).label())}"))
     if action == "t" and link.kind == "tg_link":
         owner = ctx.accounts.by_id(link.user_id)
         if owner is None or not sessions.decide(con, link, "approved"):

@@ -91,7 +91,14 @@ def test_missing_country_header_becomes_question_mark(con):
 
 def test_login_and_agent_are_trimmed(con):
     a = make_attempt(con, "bad", "l" * 300, "1.1.1.1", "NL", "u" * 900, None)
-    assert len(a.login) == 64 and len(a.user_agent) == 200
+    assert len(a.login) <= 64 and len(a.user_agent) == 200
+
+
+def test_unknown_login_is_masked_in_alarm_but_admin_is_not(con, password):
+    real = con.execute("SELECT login FROM admins LIMIT 1").fetchone()[0]
+    assert make_attempt(con, "bad", real, "1.1.1.1", "NL", "UA", None).login == real
+    a = make_attempt(con, "bad", "MyPassword123", "1.1.1.1", "NL", "UA", None)
+    assert a.login == "My…(13 зн.)" and "Password" not in format_alarm(a, 1)
 
 
 # ---- причины ----

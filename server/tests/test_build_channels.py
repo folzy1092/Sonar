@@ -58,27 +58,38 @@ def _user(con, name, **flags):
     return uid
 
 
-def test_dev_logins_env_and_legacy_fallback(con, acc, monkeypatch):
-    mira = acc.by_id(_user(con, "mira"))
-    monkeypatch.setenv("SONAR_BETA_USERS", "Mira")                 # прежнее имя — запасной вариант
-    assert build_access.channels_for(con, mira) == ["dev", "beta", "release"]
-    monkeypatch.setenv("SONAR_DEV_USERS", "lev")                   # новое имя главнее старого
+def test_dev_logins_only_from_dev_users(con, acc, monkeypatch):
+    mira, owner = acc.by_id(_user(con, "mira")), acc.by_id(_user(con, "folzy"))
+    monkeypatch.delenv("SONAR_DEV_USERS", raising=False)
+    monkeypatch.setenv("SONAR_BETA_USERS", "Mira")                 # прежнее имя dev больше не открывает
+    assert build_access.dev_logins() == {"folzy"}
     assert build_access.channels_for(con, mira) == ["release"]
+    assert build_access.channels_for(con, owner) == ["dev", "beta", "release"]
+    monkeypatch.setenv("SONAR_DEV_USERS", "Mira")
+    assert build_access.channels_for(con, mira) == ["dev", "beta", "release"]
 
 
-def test_migration_marks_owner_dev_once(con):
+def test_startup_syncs_dev_flag_with_env(con, monkeypatch):
+    _user(con, "folzy")
+    _user(con, "mira", dev=1)                                      # выдан давно, в переменной его нет
+    _user(con, "lev")
+    monkeypatch.setenv("SONAR_DEV_USERS", "Lev, folzy")
+    _migrate(con)
+    flags = {r["login"]: r["dev"] for r in con.execute("SELECT login, dev FROM users")}
+    assert flags == {"folzy": 1, "mira": 0, "lev": 1}
+    monkeypatch.setenv("SONAR_DEV_USERS", "")                      # пустая переменная — разработчиков нет
+    _migrate(con)
+    assert con.execute("SELECT COUNT(*) FROM users WHERE dev = 1").fetchone()[0] == 0
+
+
+def test_migration_marks_owner_dev_on_old_base(con):
     _user(con, "folzy")
     _user(con, "mira")
     con.execute("ALTER TABLE users DROP COLUMN dev")               # «старая база»: колонки ещё нет
     _migrate(con)
     flags = {r["login"]: r["dev"] for r in con.execute("SELECT login, dev FROM users")}
     assert flags == {"folzy": 1, "mira": 0}
-    con.execute("UPDATE users SET dev = 0 WHERE login = 'folzy'")
-    _migrate(con)                                                  # второй запуск флаг не трогает
-    assert con.execute("SELECT dev FROM users WHERE login = 'folzy'").fetchone()[0] == 0
 
-
-# ---- выдача беты ----
 
 def test_grant_and_revoke_beta_by_login(con, acc):
     _user(con, "Lev")
@@ -280,3 +291,88 @@ def test_revoking_all_releases_closes_fallback(client, con, tmp_path, gh):
     assert client.get("/downloads/release/Sonar-setup.exe", follow_redirects=False).status_code == 200
     builds.set_revoked(con, b.id, True)
     assert client.get("/downloads/release/Sonar-setup.exe", follow_redirects=False).status_code == 404
+
+
+# ---- токен браузера как Bearer и каналы на сайте ----
+
+def web_login(con, name, token, **flags):
+    """Пользователь с веб-сессией (`platform = browser`). → (заголовки с cookie, заголовки с тем же токеном как Bearer)."""
+    from sonar import sessions
+    from sonar.db import now_ms
+    uid = _user(con, name, **flags)
+    con.execute("INSERT INTO sessions (id, user_id, token_hash, device_id, device_name, platform, created_at, last_seen_at)"
+                " VALUES (?,?,?,?,?,?,?,?)", (f"w_{token}", uid, sessions._h(token), f"web-{token}", "Браузер", "browser",
+                                              now_ms(), now_ms()))
+    return {"Cookie": f"sonar_web={token}"}, {"Authorization": f"Bearer {token}", "X-Sonar-Channel": "dev"}
+
+
+def test_app_session_refuses_browser_token(con):
+    from sonar import sessions
+    web_login(con, "folzy", "wtok")
+    login(con, "lev", "atok")
+    assert sessions.by_token(con, "wtok") is not None                      # by_token токен браузера знает
+    assert sessions.app_session(con, "wtok") is None
+    assert sessions.app_session(con, "atok").platform == "windows"
+    assert sessions.web_by_token(con, "atok") is None and sessions.web_by_token(con, "wtok") is not None
+
+
+def test_browser_token_as_bearer_is_a_guest_everywhere(client, con, tmp_path, gh):
+    pub(con, tmp_path, gh, "windows-v0.1.10", "release")
+    pub(con, tmp_path, gh, "windows-v0.1.12", "dev")
+    _, bearer = web_login(con, "folzy", "wtok", dev=1)
+    assert version(client, bearer) == "0.1.10"                             # /updates — как гость, не dev
+    assert client.get("/api/plays/import", headers=bearer).status_code in (404, 405)
+    assert client.post("/api/plays/import", headers=bearer, content=b"{}").status_code == 401
+    assert client.get("/api/public/users/folzy", headers=bearer).headers["Cache-Control"].startswith("public")
+    with client.websocket_connect("/api/live", headers=bearer) as ws:
+        with pytest.raises(Exception):
+            ws.receive_json()
+    with client.websocket_connect("/api/live") as ws:
+        ws.send_json({"type": "auth", "token": "wtok"})
+        with pytest.raises(Exception):
+            ws.receive_json()
+
+
+def test_site_builds_guest_gets_release_only(client, con, tmp_path, gh):
+    pub(con, tmp_path, gh, "windows-v0.1.10", "release")
+    pub(con, tmp_path, gh, "windows-v0.1.12", "dev")
+    r = client.get("/api/builds/site")
+    assert r.headers["Cache-Control"] == "public, max-age=300"
+    body = r.json()
+    assert body["channels"] == ["release"]
+    assert [(b["tag"], b["channel"], b["current"]) for b in body["windows"]] == [("windows-v0.1.10", "release", True)]
+
+
+def test_site_builds_show_viewer_channels(client, con, tmp_path, gh):
+    pub(con, tmp_path, gh, "windows-v0.1.10", "release")
+    pub(con, tmp_path, gh, "windows-v0.1.11", "beta")
+    pub(con, tmp_path, gh, "windows-v0.1.12", "dev")
+    dev, _ = web_login(con, "folzy", "w1")
+    beta, _ = web_login(con, "lev", "w2", beta=1)
+    plain, _ = web_login(con, "mira", "w3")
+    r = client.get("/api/builds/site", headers=dev)
+    assert r.headers["Cache-Control"] == "private, no-store"
+    body = r.json()
+    assert body["channels"] == ["dev", "beta", "release"]
+    assert [(b["tag"], b["channel"], b["current"]) for b in body["windows"]] == [
+        ("windows-v0.1.12", "dev", True), ("windows-v0.1.11", "beta", True), ("windows-v0.1.10", "release", True)]
+    assert "u=" in body["windows"][0]["url"]                               # закрытая сборка — с подписью
+    r = client.get("/api/builds/site", headers=beta)
+    assert r.headers["Cache-Control"] == "private, no-store" and r.json()["channels"] == ["beta", "release"]
+    assert [b["channel"] for b in r.json()["windows"]] == ["beta", "release"]
+    r = client.get("/api/builds/site", headers=plain)                      # вошёл, но каналов больше нет — как гость
+    assert r.headers["Cache-Control"] == "public, max-age=300" and r.json()["channels"] == ["release"]
+    assert [b["channel"] for b in r.json()["windows"]] == ["release"]
+
+
+def test_download_by_site_cookie_gives_channel_build(client, con, tmp_path, gh):
+    pub(con, tmp_path, gh, "windows-v0.1.10", "release")
+    pub(con, tmp_path, gh, "windows-v0.1.12", "dev")
+    dev, _ = web_login(con, "folzy", "w1")
+    path = "/downloads/dev/windows-v0.1.12/Sonar-setup.exe"
+    assert client.get(path, headers=dev).status_code == 200                # cookie вошедшего dev-а
+    assert client.get(path).status_code == 404                             # гость
+    assert client.get("/downloads/dev/Sonar-setup.exe", headers=dev).status_code == 200
+    assert client.get("/downloads/dev/Sonar-setup.exe").status_code == 200    # гостю текущий dev — релиз
+    bearer = {"Authorization": "Bearer w1"}                                # токен браузера как Bearer — гость
+    assert client.get(path, headers=bearer).status_code == 404

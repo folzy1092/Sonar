@@ -5,7 +5,8 @@ from fastapi import APIRouter, Depends, Request, Response
 
 from .. import bans, sessions
 from ..accounts import AccountError, RateLimit
-from ..sessions import DeviceError, DeviceInfo
+from ..db import now_ms
+from ..sessions import REVOKE_DELAY_MS, DeviceError, DeviceInfo
 from .deps import banned_error, client_ip, session
 from .errors import ApiError
 
@@ -235,6 +236,9 @@ async def telegram_poll(request: Request, request_id: str):
 
 @router.delete("/telegram", status_code=204)
 async def telegram_unlink(request: Request, s: sessions.Session = Depends(session)):
+    # Правило 24 часов, как у завершения сессий (и `DELETE /web/telegram`): только что вошедший не отрезает владельцу вход
+    if now_ms() - s.created_at < REVOKE_DELAY_MS:
+        raise ApiError(403, "session_too_new", "Вход был недавно — отвязать Telegram можно через 24 часа")
     st = request.app.state
     try:
         st.accounts.unlink_tg(st.accounts.by_id(s.user_id))

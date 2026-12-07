@@ -60,7 +60,7 @@ CORS — только сайт (`https://try-sonar.ru`, `https://www.try-sonar.r
 | GET | `/auth/link/{code}` | (вошедший) кто просит доступ → `{for, created_at, expires_at}` |
 | POST | `/auth/link/{code}/approve` · `/reject` | (вошедший) → `204` |
 | POST | `/reports` | баг / идея из приложения → `{id}` (BOT.md §2.10) |
-| DELETE | `/auth/telegram` | отвязать (только если есть пароль) → `204` |
+| DELETE | `/auth/telegram` | отвязать (только если есть пароль) → `204`; без пароля — `403 no_password`; своей сессии меньше **24 ч** — `403 session_too_new` «Вход был недавно — отвязать Telegram можно через 24 часа» (ревью Э11) |
 | PUT | `/me/password` | `{old_password?, new_password}` → `204` (`old` не нужен, если пароля не было); `403 bad_password`, `429 too_many` — 5 неверных старых за 15 минут |
 | GET | `/me` | → `User` (Windows до сервера держит профиль в настройках `profile.name / username / avatar` — `SETTINGS.md`; с сервером берёт отсюда и шлёт правки `PATCH /me`) |
 | PATCH | `/me` | `{username?, display_name?, avatar?}` → `User` |
@@ -259,7 +259,8 @@ TasteMatch = {percent: 0…100, level: "very" | "similar" | "different",
   «Выйти на других устройствах» и бан действуют и на неё. Каждый вход — новая строка: `platform: "browser"`,
   `id` = `web_<12 hex>`, `name` из User-Agent («Safari · iPhone», «Chrome · Windows», «Яндекс Браузер · macOS»;
   не узнали — «Браузер»), `os` — короткая ОС или `null`. В `GET /me/devices` приложений она видна как обычное устройство.
-- **Токен браузерной сессии не принимается как Bearer** (`401`) и не уходит в JSON: заявку, начатую с сайта (`/web/telegram/start`), не отдаёт и `/auth/telegram/poll`, `/auth/link/{id}/poll` (`404`).
+- **Токен браузерной сессии не принимается как Bearer** (`401`) и не уходит в JSON: заявку, начатую с сайта (`/web/telegram/start`), не отдаёт и `/auth/telegram/poll`, `/auth/link/{id}/poll` (`404`). Так же Bearer браузера не годится для `/api/live`, `/api/sync/*`, `/api/public/*` (там он — как без входа) и обновлений (`sessions.app_session`).
+- **Ответы `/api/web/*` — `Cache-Control: no-store`.** Страницы сайта — с `X-Frame-Options: DENY`, `Content-Security-Policy: frame-ancestors 'none'` и `X-Content-Type-Options: nosniff` (ревью Э11).
 - **Cookie принимают только `/api/web/*`.** `/api/me/*`, `/api/auth/*` и остальное — по-прежнему только `Authorization: Bearer`.
   Cookie с токеном приложения (не `browser`) сессией не считается.
 - **Приложение не может назваться браузером:** `device.platform = "browser"` в `/auth/register|login|link|telegram/start`
@@ -273,25 +274,25 @@ TasteMatch = {percent: 0…100, level: "very" | "similar" | "different",
 
 | Метод и путь | Тело | Ответ |
 |---|---|---|
-| `POST /web/login` | `{login, password}` | `200 {user}` + `Set-Cookie: sonar_web`; ошибки — как у `POST /auth/login` (`401 bad_credentials`, `429 too_many`, `403 account_banned`) |
+| `POST /web/login` | `{login, password}` | `200 {user}` + `Set-Cookie: sonar_web`; прежняя веб-сессия этого браузера (cookie) закрывается. Ошибки — как у `POST /auth/login` (`401 bad_credentials`, `429 too_many`, `403 account_banned`) |
 | `POST /web/bot-login` | `{code}` | Вход по одноразовому коду из бота («Профиль» → «Открыть кабинет», `/account?t=<код>`): `200 {user, username}` + `Set-Cookie: sonar_web`, `user` — как у `POST /web/login`. Код живёт 5 минут, одна попытка (строка стирается при любом исходе, в том числе просроченная), привязан к Telegram, которому выдан. Нет такого, просрочен, использован, Telegram с тех пор отвязан или сменён — `400 code_invalid` «Ссылка устарела — открой профиль в боте ещё раз»; заблокирован — `403 account_banned`; чужой `Origin` — `403 bad_origin` (код при этом не расходуется). Если в браузере уже есть веб-сессия (в том числе другого аккаунта) — она закрывается, входим новым |
 | `POST /web/logout` | — | `204`, сессия удалена, cookie стёрта; без сессии — тоже `204` |
 | `GET /web/me` | — | `200 {user, device_id}` (`device_id` — `web_…` текущей сессии); нет или неверная cookie — `401 unauthorized`, заблокирован — `403 account_banned` |
 | `GET /web/profile` | — | `200 {user, banner_url, api_key}` — данные вкладки «Профиль» кабинета. `user` — как в `GET /web/me`, но `avatar_url` — настоящий адрес аватара (`…/api/public/users/<username>/avatar?v=…`, `null` — аватара нет); `banner_url` — адрес баннера или `null`; `api_key` — `{key, created_at}` (мс) или `null`, если ключ не выпускали. Нет сессии — `401 unauthorized` |
 | `POST /web/api-key` | — | `200 {key, created_at}` — выпустить ключ API или заменить прежний (старый сразу перестаёт работать в `/oauth/*`). Тот же ключ, что в боте и в `POST /integrations/api-key` приложений |
 | `DELETE /web/api-key` | — | `204` — ключ отозван; если ключа не было — тоже `204` |
-| `POST /web/telegram/start` | — | `200 {request_id, link, expires_at}`; `link` — `https://t.me/<бот>?start=link_<код>`, живёт 5 минут |
-| `GET /web/telegram/poll/{request_id}` | — | `{status: "pending" \| "rejected" \| "expired"}`; после «Разрешить» в боте — `200 {status: "approved", user}` + `Set-Cookie`. Повторный опрос в течение двух минут отдаёт ту же сессию. Чужой код или запрос из приложения — `404` |
+| `POST /web/telegram/start` | — | `200 {request_id, link, expires_at}`; `link` — `https://t.me/<бот>?start=link_<код>`, живёт 5 минут. Ставит cookie `sonar_tg_login` (секрет, `HttpOnly; Secure; SameSite=Strict; Path=/api/web/telegram`, 5 минут); в базе — только его SHA-256 |
+| `POST /web/telegram/poll/{request_id}` | — | `{status: "pending" \| "rejected" \| "expired"}`; после «Разрешить» в боте — `200 {status: "approved", user}` + `Set-Cookie: sonar_web`, cookie `sonar_tg_login` стирается. Повторный опрос в течение двух минут отдаёт ту же сессию. Нет cookie `sonar_tg_login` или она не от этой заявки, чужой код, запрос из приложения — `404` (опрос из другого браузера сессию не получит). `GET` — `405` (ревью Э11) |
 
 **Вкладка «Безопасность»** (WEB_ACCOUNT Э4, `server/sonar/api/web_security.py`). Все ручки — по cookie `sonar_web`, небезопасные —
 с проверкой `Origin`; нет сессии — `401 unauthorized`.
 
 | Метод и путь | Тело | Ответ |
 |---|---|---|
-| `PUT /web/password` | `{new_password, old_password?}` | `204`. Остальные сессии — приложения и браузеры — закрыты, текущая жива. `old_password` нужен, только если пароль уже есть. Ошибки: `403 bad_password` (старый не подошёл), `400 password_short` (меньше 8 символов), `429 too_many` (5 неверных старых за 15 минут — общий счётчик с входом по логину), `400 bad_request` |
+| `PUT /web/password` | `{new_password, old_password?}` | `204`. Смена пароля закрывает остальные сессии — приложения и браузеры, текущая жива; первая установка пароля (его не было) сессии не трогает (так же `PUT /me/password`). `old_password` нужен, только если пароль уже есть. Ошибки: `403 bad_password` (старый не подошёл), `400 password_short` (меньше 8 символов), `429 too_many` (5 неверных старых за 15 минут — общий счётчик с входом по логину), `400 bad_request` |
 | `POST /web/telegram/link/start` | — | `200 {request_id, link, expires_at}`; `link` — `https://t.me/<бот>?start=tg_<код>`, живёт 5 минут. Привязку завершает бот (как `POST /auth/telegram/start` с `purpose: link`) |
 | `GET /web/telegram/link/poll/{request_id}` | — | `{status: "pending" \| "rejected" \| "expired"}`; после привязки — `{status: "approved", user}`. Чужой или несуществующий `request_id`, а также запрос входа — `404 not_found` |
-| `DELETE /web/telegram` | — | `204`, Telegram отвязан. Без пароля — `403 no_password` («последний способ входа отвязать нельзя») |
+| `DELETE /web/telegram` | — | `204`, Telegram отвязан. Без пароля — `403 no_password` («последний способ входа отвязать нельзя»); текущему входу меньше суток — `403 session_too_new` |
 | `GET /web/privacy` | — | `200 {"<ключ>": значение}` — все 12 ключей `privacy.*` (`friend_requests`, `playlists`, `likes`, `now_playing`, `stats`, `messages`, `room_invites`, `room_visible`, `friends`, `online`, `device`, `queue_add`, у каждого префикс `privacy.`), значения — строки, умолчания и допустимые значения — как в `SETTINGS.md` «Приватность». Старые значения (bool, `visible`) отдаются как `everyone` / `nobody` |
 | `PUT /web/privacy` | `{"privacy.<ключ>": значение, …}` (любое подмножество) | `200` — тот же объект, что у `GET`, после записи. Неизвестный ключ, не строка или недопустимое значение (`messages` / `queue_add` — только `friends` / `nobody`, `fof` — только у `friend_requests`) — `400 bad_request`, ничего не записано. Запись идёт строкой `setting` в синк: приложения получат её при следующем `GET /sync/pull` |
 | `GET /web/devices` | — | `200 [...]` — то же, что `GET /me/devices`: все сессии аккаунта (в том числе `platform: "browser"`), текущая — `current: true` и первой |
@@ -1282,8 +1283,9 @@ JSON, который читают selfbot и внешние виджеты:
 хранятся последние 3 сборки.
 Версия Windows — `X.Y.Z` или `X.Y.Z+N` (N — номер сборки CI); сравнение — по `(X, Y, Z, N)`, без `+N` — N = 0
 (`builds.windows_key`). В ленту `version` уходит как в теге, с `+N`.
-**Права на канал** (`build_access.channels_for`, по `Authorization: Bearer`): `dev` — флаг `users.dev` или логин из
-`SONAR_DEV_USERS` (через запятую, по умолчанию `folzy`; нет `SONAR_DEV_USERS` — читается прежнее `SONAR_BETA_USERS`);
+**Права на канал** (`build_access.channels_for`, по `Authorization: Bearer` сессии приложения, без него — по cookie `sonar_web`): `dev` — флаг `users.dev` или логин из
+`SONAR_DEV_USERS` (через запятую, по умолчанию `folzy`; `SONAR_BETA_USERS` больше не читается). Флаг `users.dev` сервер
+сверяет со списком на каждом старте (`db._sync_dev`): из списка — 1, остальным — 0;
 `beta` — флаг `users.beta`, его выдаёт владелец по логину (`build_access.grant_beta`, журнал админки `beta_grant` /
 `beta_revoke`); остальные, без сессии и забаненные — `release`. Список каналов человека — `build_channels` в `GET /me`.
 Запрошенный канал без права **понижается** до самого высокого разрешённого (dev → beta → release), а не 404.
@@ -1295,7 +1297,7 @@ JSON, который читают selfbot и внешние виджеты:
 | GET | `/updates/manifest.plist?fetchurl=&bundleid=&name=&version=` (без авт.) | `manifest.plist` для `itms-services` |
 | GET, HEAD | `/downloads/{канал}/{Sonar-setup.exe\|Sonar.ipa}` (без `/api`) | текущая сборка; нет — для dev 302 на релизы GitHub, для release и beta 404 |
 | GET, HEAD | `/downloads/{канал}/{тег}/{файл}` (без `/api`) | конкретная сборка (её адрес — в манифестах), отозвана — 404 |
-| GET | `/builds/site` (без авт., `Cache-Control: public, max-age=300`) | версии для «Скачать» на сайте (2026-12-06), формат ниже |
+| GET | `/builds/site` (авт. необязательна — cookie `sonar_web`; гостю и вошедшему без беты `Cache-Control: public, max-age=300`, иначе `private, no-store`) | версии для «Скачать» на сайте (2026-12-06), формат ниже |
 | POST | `/updates/ci` (`Authorization: Bearer $SONAR_CI_TOKEN`) | `{tag}` → `202 {queued, tag, channel: "dev"}`: CI объявляет сборку, сервер в фоне качает её в **dev** (без аудитории — канал сам закрыт; объявления в канал / пост нет — только когда владелец выпускает выше); без `SONAR_CI_TOKEN` (≥ 32 символов) в окружении — 404, чужой токен — 401, две загрузки уже идут — 429 |
 
 **Аудитория и обязательность (2026-11-30, ADMIN.md §2).** Клиенты шлют сессию (`Authorization: Bearer`) в запрос обновлений
@@ -1366,21 +1368,26 @@ JSON, который читают selfbot и внешние виджеты:
 **для всех** (сборки с аудиторией или процентом людей на сайт не попадают); `beta` и `dev` — никогда. Сверху новые (по версии у ПК, по номеру
 сборки у iPhone). `published_at` — мс Unix; `notes` — «Что нового» как хранится (`ru` и `en` есть всегда, остальные языки — если
 владелец их заполнил); `url` — тот же адрес файла, что в ответах обновлений (`/downloads/release/<тег>/<файл>`); `current` — это
-текущая релизная сборка платформы (она же `/downloads/release/<файл>`). Нечего показывать — пустой список платформы.
+текущая релизная сборка платформы (она же `/downloads/release/<файл>`); `channel` — канал сборки. Нечего показывать — пустой список платформы.
+`channels` — каналы зрителя от старшего к младшему (гость — `["release"]`). Вошедшему на сайте с бетой или dev в начало
+списка платформы добавлена текущая сборка каждого его закрытого канала (`channel: "dev"`/`"beta"`, `current: true`; так же,
+как её отдаёт лента обновлений этому человеку). Главная сайта показывает только `channel: "release"`, вкладка «Скачать»
+кабинета — переключатель канала (ревью Э11).
 
 ```json
 // GET /api/builds/site
 {"windows": [
    {"tag": "windows-v0.4.0", "version": "0.4.0", "published_at": 1765000000000, "size": 18874368,
     "notes": {"ru": "Что нового", "en": "What’s new", "uk": "Що нового"},
-    "url": "https://try-sonar.ru/downloads/release/windows-v0.4.0/Sonar-setup.exe", "current": true},
+    "url": "https://try-sonar.ru/downloads/release/windows-v0.4.0/Sonar-setup.exe", "current": true, "channel": "release"},
    {"tag": "windows-v0.3.2", "version": "0.3.2", "published_at": 1764000000000, "size": 18700000,
     "notes": {"ru": "…", "en": "…"},
-    "url": "https://try-sonar.ru/downloads/release/windows-v0.3.2/Sonar-setup.exe", "current": false}],
+    "url": "https://try-sonar.ru/downloads/release/windows-v0.3.2/Sonar-setup.exe", "current": false, "channel": "release"}],
  "ios": [
    {"tag": "ios-build-751", "version": "0.2.0", "published_at": 1765000000000, "size": 9000000,
     "notes": {"ru": "…", "en": "…"},
-    "url": "https://try-sonar.ru/downloads/release/ios-build-751/Sonar.ipa", "current": true}]}
+    "url": "https://try-sonar.ru/downloads/release/ios-build-751/Sonar.ipa", "current": true, "channel": "release"}],
+ "channels": ["release"]}
 ```
 
 `changelog.json` («Архив версий») клиенты пока читают с `raw.githubusercontent.com/folzy1092/Sonar/main/updates/`.

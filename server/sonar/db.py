@@ -638,13 +638,11 @@ DROPPED = ["lastfm"]
 def _migrate(con: sqlite3.Connection) -> None:
     for table in DROPPED:
         con.execute(f"DROP TABLE IF EXISTS {table}")
-    first_dev = "dev" not in {r["name"] for r in con.execute("PRAGMA table_info(users)")}
     for table, col, decl in COLUMNS:
         have = {r["name"] for r in con.execute(f"PRAGMA table_info({table})")}
         if col not in have:
             con.execute(f"ALTER TABLE {table} ADD COLUMN {col} {decl}")
-    if first_dev:
-        _seed_dev(con)
+    _sync_dev(con)
     _tickets_tg_id_nullable(con)
     # индекс по добавленной колонке — только после ALTER (в SCHEMA на старой базе колонки ещё нет)
     con.execute("CREATE UNIQUE INDEX IF NOT EXISTS list_shares_source ON list_shares(user_id, source) WHERE source IS NOT NULL")
@@ -652,13 +650,15 @@ def _migrate(con: sqlite3.Connection) -> None:
         con.execute(f"CREATE INDEX IF NOT EXISTS {name} ON {on}")
 
 
-def _seed_dev(con: sqlite3.Connection) -> None:
-    """Колонка `users.dev` только что появилась: владелец и логины из `SONAR_DEV_USERS` (запасной — `SONAR_BETA_USERS`,
-    по умолчанию `folzy`) — разработчики. Один раз; дальше флаг живёт в базе."""
+def _sync_dev(con: sqlite3.Connection) -> None:
+    """`users.dev` на каждом старте приводится к `SONAR_DEV_USERS` (нет переменной — `folzy`): `dev = 1` у логинов из
+    списка, `dev = 0` у остальных. Других мест, где ставят флаг (админка, бот), нет — убрали логин из переменной,
+    канал dev у человека закрылся после перезапуска."""
     from .build_access import dev_logins
     names = sorted(dev_logins())
-    if names:
-        con.execute(f"UPDATE users SET dev = 1 WHERE lower(login) IN ({','.join('?' * len(names))})", names)
+    marks = ",".join("?" * len(names))
+    con.execute(f"UPDATE users SET dev = 1 WHERE dev = 0 AND lower(login) IN ({marks})", names)
+    con.execute(f"UPDATE users SET dev = 0 WHERE dev = 1 AND lower(login) NOT IN ({marks})", names)
 
 
 # Индексы обращений — здесь, а не в SCHEMA: перестройка tickets их роняет, и создавать их надо после неё.

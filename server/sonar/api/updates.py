@@ -8,7 +8,8 @@
   (`build_access.channels_for`, по `Authorization: Bearer`) — не 404. Лента Windows `latest.json` с GitHub — только dev.
 - `GET /api/updates/ios/<канал>.json` — формат прежнего `updates/ios-update.json`.
 - `GET /api/updates/manifest.plist` — манифест `itms-services` с теми же параметрами, что у `api.palera.in/genPlist`.
-- `GET /api/builds/site` — версии для «Скачать» на сайте: те, что владелец отметил в админке, и текущая релизная.
+- `GET /api/builds/site` — версии для «Скачать» на сайте: те, что владелец отметил в админке, и текущая релизная; вошедшему
+  на сайте с бетой или dev — ещё и текущие сборки его каналов (`channel`, ответ тогда `private, no-store`).
 - `/downloads/<канал>/<файл>` — текущая сборка, `/downloads/<канал>/<тег>/<файл>` — конкретная (её адрес
   уходит в манифесты обновлений: подпись и файл всегда от одной сборки). Range и ETag — у `FileResponse`.
 
@@ -31,7 +32,7 @@ from xml.sax.saxutils import escape
 from fastapi import APIRouter, Request
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
 
-from .. import build_access, builds, sessions
+from .. import build_access, builds, sessions, web_sessions
 from ..builds import FILES, Build, BuildError
 from ..db import now_ms
 from .deps import bearer
@@ -57,13 +58,19 @@ _NO = object()
 
 
 def _viewer(request: Request):
-    """Пользователь по необязательной сессии запроса (`Authorization: Bearer`) — для беты и аудитории сборок."""
+    """Пользователь по необязательной сессии запроса — для беты и аудитории сборок. С `Authorization: Bearer` — сессия
+    приложения (токен браузера не годится); без него — веб-сессия из cookie сайта (cookie `SameSite=Lax` ходит при
+    переходе по ссылке «Скачать», так сборка канала отдаётся вошедшему на сайте человеку)."""
     cached = getattr(request.state, "viewer", _NO)
     if cached is not _NO:
         return cached
     st = request.app.state
     token = bearer(request)
-    s = sessions.by_token(st.con, token) if token else None
+    if token:
+        s = sessions.app_session(st.con, token)
+    else:
+        cookie = request.cookies.get(web_sessions.COOKIE)
+        s = sessions.web_by_token(st.con, cookie) if cookie else None
     request.state.viewer = st.accounts.by_id(s.user_id) if s else None
     return request.state.viewer
 
@@ -257,19 +264,42 @@ def _site_sections(b: Build) -> dict[str, dict[str, list[str]]]:
     return {lang: found for lang, text in b.notes.items() if (found := builds.note_sections(text))}
 
 
+def _site_item(request: Request, b: Build, is_current: bool) -> dict:
+    return {"tag": b.tag, "version": b.version, "published_at": b.published_at, "size": b.size, "notes": b.notes,
+            **({"sections": sections} if (sections := _site_sections(b)) else {}),
+            "url": file_url(request, b), "current": is_current, "channel": b.channel}
+
+
+def _viewer_channel_builds(request: Request, platform: str) -> list[Build]:
+    """Текущие сборки закрытых каналов зрителя (кроме release), от старшего канала к младшему. Сборку берём так же, как
+    лента обновлений (`builds.current` с учётом аудитории и процента этого человека); если «текущая» канала — сборка
+    младшего канала (версия выше у неё), её не дублируем: она уже в списке своего канала."""
+    uid = _viewer_id(request)
+    found: list[Build] = []
+    for chan in _channels(request):
+        if chan == "release":
+            continue
+        b = builds.current(request.app.state.con, platform, chan, uid)
+        if b is not None and b.channel == chan:
+            found.append(b)
+    return found
+
+
 @builds_router.get("/builds/site")
 async def site_builds(request: Request, response: Response):
-    """Версии для «Скачать» на сайте: без авторизации, только релизные сборки для всех (не бета, не отозванные, без
-    аудитории и процента) — отмеченные владельцем в админке и всегда текущая. Новые сверху."""
+    """Версии для «Скачать» на сайте. Гость — только релизные сборки для всех (не отозванные, без аудитории и процента):
+    отмеченные владельцем в админке и всегда текущая; новые сверху. Вошедшему на сайте с бетой или dev — сверху ещё текущая
+    сборка каждого его канала (`channel`, `current: true`, ссылка с подписью для закрытой). `channels` — каналы зрителя
+    от старшего к младшему."""
     con = request.app.state.con
-    body = {}
+    channels = _channels(request)
+    body: dict = {}
     for platform in FILES:
-        body[platform] = [
-            {"tag": b.tag, "version": b.version, "published_at": b.published_at, "size": b.size, "notes": b.notes,
-             **({"sections": sections} if (sections := _site_sections(b)) else {}),
-             "url": file_url(request, b), "current": is_current}
-            for b, is_current in builds.site_builds(con, platform)]
-    response.headers["Cache-Control"] = SITE_CACHE
+        own = [_site_item(request, b, True) for b in _viewer_channel_builds(request, platform)]
+        body[platform] = own + [_site_item(request, b, is_current) for b, is_current in builds.site_builds(con, platform)]
+    body["channels"] = channels
+    # ответ зависит от зрителя только если ему открыто больше релиза: иначе тело как у гостя
+    response.headers["Cache-Control"] = SITE_CACHE if channels == ["release"] else "private, no-store"
     return body
 
 

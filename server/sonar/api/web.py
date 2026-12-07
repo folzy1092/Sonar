@@ -68,10 +68,14 @@ async def login(request: Request):
         user = await st.accounts.verify(login_, password, ip=client_ip(request))
     except AccountError as err:
         raise account_error(err) from None
+    old = _current(request)
+    if old is not None:        # прежний вход этого браузера закрываем, как в bot_login: сессии не копятся
+        sessions.drop(st.con, old.id)
     token = web_sessions.create(st.con, user.id, request.headers.get("user-agent"))
     return _signed_in(request, user.id, token)
 
 
+TG_SECRET_KEY = "secret_sha256"   # ключ в `for_json` запроса входа: sha256 секрета из cookie `sonar_tg_login`
 CODE_INVALID = "Ссылка устарела — открой профиль в боте ещё раз"
 CODE_MAX = 128
 
@@ -164,24 +168,33 @@ async def drop_api_key(request: Request, s: sessions.Session = Depends(web_sessi
 
 @router.post("/telegram/start")
 async def telegram_start(request: Request):
+    """Начать вход. Секрет опроса — в cookie этого браузера (в ссылке бота его нет), в базе — только sha256."""
     st = request.app.state
     sessions.purge(st.con)
+    secret, secret_hash = web_sessions.new_tg_secret()
     dev = web_sessions.new_device(request.headers.get("user-agent"))
-    code, link = sessions.new_link(st.con, "device", dev.__dict__)
+    code, link = sessions.new_link(st.con, "device", {**dev.__dict__, TG_SECRET_KEY: secret_hash})
     bot_url = f"https://t.me/{st.bot_username}?start=link_{code}"
-    return {"request_id": code, "link": bot_url, "expires_at": link.expires_at}
+    response = JSONResponse({"request_id": code, "link": bot_url, "expires_at": link.expires_at})
+    web_sessions.set_tg_cookie(response, secret, sessions.LINK_TTL_MS // 1000)
+    return response
 
 
-@router.get("/telegram/poll/{request_id}")
+@router.post("/telegram/poll/{request_id}")
 async def telegram_poll(request: Request, request_id: str):
     st = request.app.state
     link = sessions.get_link(st.con, request_id)
-    # Чужие запросы (из приложений) здесь не выдают сессию: cookie получает только вход, начатый на сайте.
+    # Чужие запросы (из приложений) здесь не выдают сессию: cookie получает только вход, начатый на сайте, и только
+    # тем браузером, у которого есть секрет старта: id из ссылки t.me знает и тот, кому её подсунули.
     if link is None or link.kind != "device" or link.data.get("platform") != sessions.WEB_PLATFORM:
+        raise ApiError(404, "not_found", "Запрос не найден")
+    if not web_sessions.tg_secret_ok(request.cookies.get(web_sessions.TG_COOKIE), link.data.get(TG_SECRET_KEY)):
         raise ApiError(404, "not_found", "Запрос не найден")
     if link.status not in ("approved", "done"):
         return {"status": link.status}
     token = sessions.claim(st.con, link)   # повтор в пределах CLAIM_GRACE_S отдаёт ту же сессию
     if token is None:
         return {"status": "expired"}
-    return _signed_in(request, link.user_id, token, {"status": "approved"})
+    response = _signed_in(request, link.user_id, token, {"status": "approved"})
+    web_sessions.clear_tg_cookie(response)
+    return response

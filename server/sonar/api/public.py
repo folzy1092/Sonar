@@ -102,7 +102,7 @@ async def public_image(username: str, kind: Literal["avatar", "banner", "backgro
 def viewer(request: Request) -> str | None:
     """Кто смотрит: необязательная сессия (`Bearer`). Нет или неверная — гость, без 401."""
     token = bearer(request)
-    s = sessions.by_token(request.app.state.con, token) if token else None
+    s = sessions.app_session(request.app.state.con, token) if token else None
     return s.user_id if s else None
 
 

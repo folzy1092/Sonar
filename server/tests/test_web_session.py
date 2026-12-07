@@ -49,7 +49,8 @@ def web_login(client, ua=SAFARI_IPHONE, password="secret-pass"):
 
 def cookie_of(response) -> SimpleCookie:
     jar = SimpleCookie()
-    jar.load(response.headers["set-cookie"])
+    for header in response.headers.get_list("set-cookie"):   # в ответе может быть несколько cookie
+        jar.load(header)
     return jar
 
 
@@ -233,9 +234,20 @@ def test_app_cannot_claim_browser_platform(client):
 # ---- Telegram ----
 
 def start_telegram(client, ua=CHROME_WIN):
+    """→ тело ответа; секрет входа лежит в cookie `sonar_tg_login` ответа (см. `tg_cookie`)."""
     r = client.post("/api/web/telegram/start", headers={**ORIGIN, "User-Agent": ua})
     assert r.status_code == 200, r.text
-    return r.json()
+    return {**r.json(), "tg_cookie": tg_cookie(r)}
+
+
+def tg_cookie(response, secret=None) -> dict:
+    """Secure-cookie TestClient по http не шлёт — отдаём заголовком сами."""
+    value = secret if secret is not None else cookie_of(response)[web_sessions.TG_COOKIE].value
+    return {"Cookie": f"{web_sessions.TG_COOKIE}={value}"}
+
+
+def poll(client, start, **kw):
+    return client.post(f"/api/web/telegram/poll/{start['request_id']}", headers={**ORIGIN, **start["tg_cookie"]}, **kw)
 
 
 def test_telegram_login_sets_cookie(client, con):
@@ -243,11 +255,11 @@ def test_telegram_login_sets_cookie(client, con):
     start = start_telegram(client)
     rid = start["request_id"]
     assert start["link"] == f"https://t.me/SonarMusicApp?start=link_{rid}" and start["expires_at"] > 0
-    assert client.get(f"/api/web/telegram/poll/{rid}").json() == {"status": "pending"}
+    assert poll(client, start).json() == {"status": "pending"}
     link = sessions.get_link(con, rid)
     uid = con.execute("SELECT id FROM users").fetchone()[0]
     assert sessions.decide(con, link, "approved", uid)   # так делает бот после «Разрешить»
-    got = client.get(f"/api/web/telegram/poll/{rid}")
+    got = poll(client, start)
     assert got.status_code == 200 and got.json()["status"] == "approved" and got.json()["user"]["login"] == "mira"
     assert "session" not in got.json()
     raw = got.headers["set-cookie"].lower()
@@ -255,25 +267,99 @@ def test_telegram_login_sets_cookie(client, con):
     cookie = web_cookie(got)
     assert client.get("/api/web/me", headers=cookie).status_code == 200
     # потерянный ответ: повторный опрос отдаёт ту же сессию
-    again = client.get(f"/api/web/telegram/poll/{rid}")
+    again = poll(client, start)
     assert web_cookie(again) == cookie
     row = con.execute("SELECT device_name FROM sessions WHERE platform = 'browser'").fetchone()
     assert row["device_name"] == "Chrome · Windows"
 
 
+def test_telegram_start_secret_cookie_is_strict_and_only_hash_is_stored(client, con):
+    register(client)
+    r = client.post("/api/web/telegram/start", headers={**ORIGIN, "User-Agent": CHROME_WIN})
+    morsel = cookie_of(r)[web_sessions.TG_COOKIE]
+    raw = r.headers["set-cookie"].lower()
+    assert "httponly" in raw and "secure" in raw and "samesite=strict" in raw
+    assert morsel["path"] == "/api/web/telegram" and int(morsel["max-age"]) == sessions.LINK_TTL_MS // 1000
+    stored = con.execute("SELECT for_json FROM auth_links").fetchone()[0]
+    assert morsel.value not in stored and web_sessions.tg_secret_hash(morsel.value) in stored
+    assert "secret" not in r.json() and morsel.value not in r.text
+
+
+def test_telegram_secret_hash_does_not_leak_into_device(client, con):
+    register(client)
+    start = start_telegram(client)
+    sessions.decide(con, sessions.get_link(con, start["request_id"]), "approved",
+                    con.execute("SELECT id FROM users").fetchone()[0])
+    assert poll(client, start).status_code == 200
+    row = con.execute("SELECT device_name, platform FROM sessions WHERE platform = 'browser'").fetchone()
+    assert (row["device_name"], row["platform"]) == ("Chrome · Windows", "browser")
+
+
+def test_telegram_poll_without_secret_cookie_is_404(client, con):
+    register(client)
+    start = start_telegram(client)
+    sessions.decide(con, sessions.get_link(con, start["request_id"]), "approved",
+                    con.execute("SELECT id FROM users").fetchone()[0])
+    r = client.post(f"/api/web/telegram/poll/{start['request_id']}", headers=ORIGIN)   # id из ссылки, без секрета
+    assert r.status_code == 404 and "set-cookie" not in r.headers
+    assert con.execute("SELECT status FROM auth_links").fetchone()[0] == "approved"    # не забрана
+    assert con.execute("SELECT COUNT(*) FROM sessions WHERE platform = 'browser'").fetchone()[0] == 0
+
+
+def test_telegram_poll_with_foreign_secret_is_404(client, con):
+    register(client)
+    victim = start_telegram(client)
+    attacker = start_telegram(client)
+    sessions.decide(con, sessions.get_link(con, victim["request_id"]), "approved",
+                    con.execute("SELECT id FROM users").fetchone()[0])
+    r = client.post(f"/api/web/telegram/poll/{victim['request_id']}", headers={**ORIGIN, **attacker["tg_cookie"]})
+    assert r.status_code == 404 and "set-cookie" not in r.headers
+    assert poll(client, {**victim, "tg_cookie": tg_cookie(None, "garbage")}).status_code == 404
+
+
+def test_telegram_poll_clears_secret_cookie_after_sign_in(client, con):
+    register(client)
+    start = start_telegram(client)
+    sessions.decide(con, sessions.get_link(con, start["request_id"]), "approved",
+                    con.execute("SELECT id FROM users").fetchone()[0])
+    got = poll(client, start)
+    cleared = [h for h in got.headers.get_list("set-cookie") if h.startswith(web_sessions.TG_COOKIE)]
+    assert cleared and "max-age=0" in cleared[0].lower()
+
+
+def test_telegram_poll_by_get_is_405(client):
+    register(client)
+    start = start_telegram(client)
+    r = client.get(f"/api/web/telegram/poll/{start['request_id']}", headers=start["tg_cookie"])
+    assert r.status_code == 405
+
+
 def test_telegram_poll_unknown_or_app_request_is_404(client):
     register(client)
-    assert client.get("/api/web/telegram/poll/nope").status_code == 404
+    cookie = {"Cookie": f"{web_sessions.TG_COOKIE}=x"}
+    assert client.post("/api/web/telegram/poll/nope", headers={**ORIGIN, **cookie}).status_code == 404
     code = client.post("/api/auth/telegram/start", json={"purpose": "login", "device": PHONE}).json()["request_id"]
-    assert client.get(f"/api/web/telegram/poll/{code}").status_code == 404   # вход из приложения cookie не выдаёт
+    r = client.post(f"/api/web/telegram/poll/{code}", headers={**ORIGIN, **cookie})
+    assert r.status_code == 404   # вход из приложения cookie не выдаёт
 
 
 def test_telegram_rejected(client, con):
     register(client)
-    rid = start_telegram(client)["request_id"]
-    sessions.decide(con, sessions.get_link(con, rid), "rejected")
-    got = client.get(f"/api/web/telegram/poll/{rid}")
+    start = start_telegram(client)
+    sessions.decide(con, sessions.get_link(con, start["request_id"]), "rejected")
+    got = poll(client, start)
     assert got.json() == {"status": "rejected"} and "set-cookie" not in got.headers
+
+
+def test_web_login_twice_drops_previous_session_of_this_browser(client, con):
+    register(client)
+    first = web_cookie(web_login(client))
+    second = client.post("/api/web/login", json={"login": "mira", "password": "secret-pass"},
+                         headers={**ORIGIN, **first, "User-Agent": SAFARI_IPHONE})
+    assert second.status_code == 200
+    assert client.get("/api/web/me", headers=first).status_code == 401
+    assert client.get("/api/web/me", headers=web_cookie(second)).status_code == 200
+    assert con.execute("SELECT COUNT(*) FROM sessions WHERE platform = 'browser'").fetchone()[0] == 1
 
 
 def test_bot_shows_browser_name(acc, con):

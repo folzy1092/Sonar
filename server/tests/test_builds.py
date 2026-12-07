@@ -351,7 +351,7 @@ def test_banned_owner_session_is_not_beta(client, con, gh):
 
 def test_beta_list_comes_from_env(client, con, gh, monkeypatch):
     gh.feeds[builds.BETA_FEEDS["windows"]] = LATEST
-    monkeypatch.setenv("SONAR_BETA_USERS", "lev, Mira")
+    monkeypatch.setenv("SONAR_DEV_USERS", "lev, Mira")
     assert client.get("/api/updates/windows/beta.json", headers=beta_headers(con, "mira", "t1")).json() == LATEST
     assert client.get("/api/updates/windows/beta.json", headers=beta_headers(con, "folzy", "t2")).status_code == 404
 
@@ -691,7 +691,7 @@ def test_site_current_release_is_listed_without_flag_and_hidden_old_is_not(clien
     item = data["windows"][0]
     assert item == {"tag": "windows-v0.1.11", "version": "0.1.11", "published_at": new.published_at, "size": new.size,
                     "notes": {"ru": "Новое", "en": "New", "de": "Neu"}, "current": True,
-                    "url": f"{client.app.state.settings.site_url}/downloads/release/windows-v0.1.11/Sonar-setup.exe"}
+                    "channel": "release", "url": f"{client.app.state.settings.site_url}/downloads/release/windows-v0.1.11/Sonar-setup.exe"}
     builds.set_on_site(con, old.id, True)
     data = _site(client)
     assert [(x["version"], x["current"]) for x in data["windows"]] == [("0.1.11", True), ("0.1.10", False)]

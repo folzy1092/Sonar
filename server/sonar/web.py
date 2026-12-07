@@ -43,6 +43,12 @@ log = logging.getLogger("sonar.web")
 QUIET = {"/health", "/api/health", "/api/player/state", "/api/status/report", "/api/oauth/now", "/oauth/now",
          "/api/diag/payload"}
 UA_MAX = 40
+# Код входа в пути опроса — ключ к чужому входу: в журнал доступа он не пишется (маска вместо кода).
+SECRET_POLL_PATH = re.compile(r"^((?:/api)?/(?:auth|web)/telegram/(?:link/)?poll/)[^/]+")
+POLL_CODE_MASK = "[код]"
+# Заголовки против встраивания сайта во фрейм (clickjacking) и угадывания типа файла.
+FRAME_HEADERS = {"X-Frame-Options": "DENY", "Content-Security-Policy": "frame-ancestors 'none'"}
+WEB_API_PREFIX = "/api/web/"      # кабинет: личные данные, в кэш браузера и прокси не попадают
 # Страница /diag (SERVER_DIAG_PROMPT §4.2): без внешних файлов, ходит только на свой /api/diag*.
 DIAG_PAGE = (Path(__file__).with_name("diag_page.html")).read_text(encoding="utf-8")
 DIAG_HEADERS = {"Cache-Control": "no-store", "Content-Security-Policy":
@@ -126,6 +132,33 @@ def _profile_page(request: Request, directory: Path, lang: str, username: str) -
         return _missing_page(directory, lang)
     html = shares.inject(html, public_profile.og(request.app.state.con, user, lang), lang, kind="profile")
     return HTMLResponse(html, headers={"Cache-Control": NO_CACHE})
+
+
+def mask_poll_path(path: str) -> str:
+    """Путь опроса входа без кода: `/api/web/telegram/poll/abc` → `/api/web/telegram/poll/[код]`."""
+    return SECRET_POLL_PATH.sub(lambda m: m.group(1) + POLL_CODE_MASK, path)
+
+
+def harden_headers(path: str, headers) -> None:
+    """Защитные заголовки ответа. Уже заданные приложением (CSP админки, /diag) не затираются —
+    исключение `Cache-Control` кабинета `/api/web/*`: там всегда `no-store`."""
+    headers.setdefault("X-Content-Type-Options", "nosniff")
+    if path.startswith(WEB_API_PREFIX):
+        headers["Cache-Control"] = "no-store"
+    if is_api(path):
+        return
+    for name, value in FRAME_HEADERS.items():
+        headers.setdefault(name, value)
+
+
+def install_security_headers(app: FastAPI) -> None:
+    """Защитные заголовки на каждый ответ: сайт, его 404, API, админка (см. `harden_headers`)."""
+
+    @app.middleware("http")
+    async def security_headers(request: Request, call_next):
+        response = await call_next(request)
+        harden_headers(request.url.path, response.headers)
+        return response
 
 
 def install_site(app: FastAPI, directory: Path) -> None:
@@ -284,6 +317,7 @@ def create_app(con: sqlite3.Connection, settings: Settings, status: Status | Non
         access = admin_access or (AccessVerifier(settings.admin_access_team, settings.admin_access_aud)
                                   if settings.admin_access_team and settings.admin_access_aud else None)
         app.add_middleware(AdminGuard, base=app.state.admin_base, host=settings.admin_host, access=access)
+    install_security_headers(app)    # снаружи сайта и админки, но внутри журнала доступа
     install_access_log(app)          # последним — снаружи всех: видит и ответы сайта, а не их внутренние 404
     warm_site_addresses()            # адреса прокси ищутся в фоне до первых запросов, а не на них
     return app
@@ -319,7 +353,7 @@ def _log_request(request: Request, status: int, started: float, sent: int, finis
             _log_player_state(request, status)
         return
     ua = (request.headers.get("user-agent") or "-")[:UA_MAX]
-    shown = "[админка]" if under_admin(request.app, request.url.path) else request.url.path[:120]   # путь секретный
+    shown = "[админка]" if under_admin(request.app, request.url.path) else mask_poll_path(request.url.path)[:120]   # путь секретный
     log.info("HTTP %s %s %s -> %s %d мс %d Б%s ua=%s", _ip(request), request.method, shown, status,
              int((time.monotonic() - started) * 1000), sent, "" if finished else " ОБОРВАН", ua)
 

@@ -408,11 +408,23 @@ def test_admin_sees_own_sessions_and_closes_others(app, con):
     assert a.get("/admin/", follow_redirects=False).status_code == 200
 
 
+def test_failed_login_keeps_real_admin_login_and_masks_others(client, con):
+    from sonar.admin import users as admin_users
+    real = con.execute("SELECT login FROM admins").fetchone()[0]
+    assert admin_users.mask_login(con, real) == real
+    assert admin_users.mask_login(con, f"  {real} ") == real
+    assert admin_users.mask_login(con, "hunter2hunter2") == "hu…(14 зн.)"
+    assert admin_users.mask_login(con, "") == ""
+    login(client, "wrong", user="MySecretPassw0rd")
+    detail = con.execute("SELECT detail FROM admin_audit WHERE action = 'login_failed'").fetchone()["detail"]
+    assert "MySecret" not in detail and "My…(16 зн.)" in detail
+
+
 def test_failed_logins_go_to_audit_with_cap(client, con):
     from sonar.admin import users as admin_users
     login(client, "wrong", user="intruder")
     row = con.execute("SELECT admin, detail FROM admin_audit WHERE action = 'login_failed'").fetchone()
-    assert row["admin"] == "—" and '"login": "intruder"' in row["detail"] and '"reason": "bad"' in row["detail"]
+    assert row["admin"] == "—" and '"login": "in…(8 зн.)"' in row["detail"] and '"reason": "bad"' in row["detail"]
     for _ in range(5):
         login(client, "wrong")
     reasons = [r[0] for r in con.execute("SELECT detail FROM admin_audit WHERE action = 'login_failed'")]

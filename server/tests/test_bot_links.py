@@ -102,3 +102,16 @@ def test_reject(ctx, acc, con, run):
     code, _ = sessions.new_link(con, "device", PHONE)
     run(H.link_button(query(f"lk:r:{code}", tg(1)), ctx))
     assert sessions.get_link(con, code).status == "rejected"
+
+
+def test_device_name_is_escaped_in_bot_texts(ctx, acc, con, run):
+    user = run(acc.register("mira", "secret-pass"))
+    acc.link_tg(user, 777, "mira_tg")
+    evil = {**PHONE, "name": "<b>Вставь</b> <a href='x'>тут</a>"}
+    code, _ = sessions.new_link(con, "device", evil)
+    run(H.start_link(ctx, message(tg(777)), f"link_{code}"))
+    asked = ctx.shower.shown[-1].html
+    assert "<b>Вставь</b>" not in asked and "&lt;b&gt;Вставь&lt;/b&gt;" in asked
+    run(H.link_button(query(f"lk:a:{code}", tg(777)), ctx))
+    done = ctx.shower.shown[-1].html
+    assert "<a href" not in done and "&lt;a href" in done

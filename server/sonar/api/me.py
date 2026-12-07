@@ -48,14 +48,18 @@ async def put_password(request: Request, s: Session = Depends(session)):
     new, old = data.get("new_password"), data.get("old_password")
     if not isinstance(new, str) or (old is not None and not isinstance(old, str)):
         raise ApiError(400, "bad_request", "new_password — строка")
+    user = _user(request, s)
+    had_password = user.has_password
     try:
-        await request.app.state.accounts.set_password(_user(request, s), new[:256], old[:256] if old else None)
+        await request.app.state.accounts.set_password(user, new[:256], old[:256] if old else None)
     except AccountError as err:
         if err.code == "bad_password":
             raise ApiError(403, "bad_password", "Старый пароль не подходит") from None
         raise account_error(err) from None
     # Решение владельца 2026-11-25: сменил пароль — все остальные устройства выходят (если пароль утёк).
-    sessions.drop_others(request.app.state.con, s)
+    # Первый пароль — не смена: других сессий не трогаем (правило живёт и в `api/web_security.py`).
+    if had_password:
+        sessions.drop_others(request.app.state.con, s)
     return Response(status_code=204)
 
 

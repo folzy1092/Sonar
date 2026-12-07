@@ -131,7 +131,7 @@ async def _auth(ws: WebSocket) -> sessions.Session | None:
         except Exception:  # noqa: BLE001 — молчит, мусор, оборвался — не пускаем
             return None
         token = first.get("token") if isinstance(first, dict) and first.get("type") == "auth" else None
-    return sessions.by_token(con, token) if isinstance(token, str) and token else None
+    return sessions.app_session(con, token) if isinstance(token, str) and token else None
 
 
 @router.websocket("/live")

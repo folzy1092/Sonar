@@ -134,7 +134,7 @@ def _import_user(request: Request) -> str:
     """Сессия приложения или ключ API (как у `/oauth/*`) — импорт можно запустить и скриптом с компьютера."""
     token = bearer(request)
     con = request.app.state.con
-    s = sessions.by_token(con, token) if token else None
+    s = sessions.app_session(con, token) if token else None
     if s is not None:
         return s.user_id
     user = request.app.state.accounts.user_by_token(token) if token else None

@@ -31,6 +31,17 @@ FAILED_LOGIN_CAP = 200  # записей о неудачных входах за
 HOUR_MS = 60 * 60 * 1000
 
 
+LOGIN_SHOWN = 2   # знаков чужого «логина» в журнале и тревоге: в поле логина люди вписывают пароль
+
+
+def mask_login(con: sqlite3.Connection, login: str) -> str:
+    """Логин для журнала и тревоги: существующий админ — как есть, иначе «ab…(12 зн.)» (это мог быть пароль)."""
+    login = login.strip()
+    if con.execute("SELECT 1 FROM admins WHERE login = ?", (login,)).fetchone():
+        return login
+    return f"{login[:LOGIN_SHOWN]}…({len(login)} зн.)" if login else login
+
+
 def login_failed(con: sqlite3.Connection, login: str, ip: str, reason: str, now: int | None = None) -> bool:
     """Записать неудачный или заблокированный вход в журнал. → False, если за час их уже слишком много."""
     now = now or now_ms()
@@ -38,7 +49,7 @@ def login_failed(con: sqlite3.Connection, login: str, ip: str, reason: str, now:
                          (now - HOUR_MS,)).fetchone()[0]
     if recent >= FAILED_LOGIN_CAP:
         return False
-    audit(con, "—", "login_failed", None, login=login.strip()[:64], ip=ip, reason=reason)
+    audit(con, "—", "login_failed", None, login=mask_login(con, login)[:64], ip=ip, reason=reason)
     return True
 
 
