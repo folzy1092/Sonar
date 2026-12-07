@@ -131,7 +131,8 @@ final class UpdateChecker {
     private func loadServerHistory() async -> [ChangelogEntry]? {
         guard !OfflineFlag.isOn, let base = URL(string: "\(UpdateFeed.server)/api") else { return nil }
         let account = AccountStore.shared
-        let channel = UpdateFeed.channel(setting: SettingsStore.shared.string("update.channel"), login: account.user?.login)
+        let channel = UpdateFeed.channel(setting: SettingsStore.shared.string("update.channel"),
+                                         allowed: UpdateFeed.allowedChannels(account.user?.buildChannels))
         let client = APIClient(base: base, token: account.sessionToken)
         let query = [("channel", channel), ("lang", currentLang().rawValue)]
         guard let data = try? await client.data("GET", "updates/ios/history", query: query) else { return nil }
