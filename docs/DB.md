@@ -57,6 +57,8 @@ CREATE TABLE users (
   ban_reason    TEXT,                           -- причина бана из админки (миграция в server/sonar/db.py COLUMNS)
   banned_at     INTEGER,
   ban_until     INTEGER,                        -- при banned = 1: до какого момента (мс); NULL — навсегда (sonar/bans.py)
+  dev           INTEGER NOT NULL DEFAULT 0,     -- 1 — аккаунт разработчика: видит каналы dev, beta, release (build_access.py; миграция db.COLUMNS)
+  beta          INTEGER NOT NULL DEFAULT 0,     -- 1 — владелец выдал бету по логину: видит beta и release
   created_at    INTEGER NOT NULL
 );
 
@@ -508,14 +510,14 @@ CREATE TABLE dislikes (ref TEXT PRIMARY KEY, added_at INTEGER);
 
 ## builds — выпущенные сборки (сервер, админка «Сборки», 2026-11-26)
 
-Файлы лежат в `data/builds/<платформа>/<канал>/<тег>/` (имя файла своё — `Sonar-setup.exe` / `Sonar.ipa`).
+Файлы лежат в `data/builds/<канал>/<платформа>/<тег>/` (имя файла своё — `Sonar-setup.exe` / `Sonar.ipa`).
 На (платформу, канал) — последние 3 строки, старше удаляются вместе с файлами (`builds.prune`).
 
 | Поле | Тип | Что |
 |---|---|---|
 | `id` | INTEGER PK | |
 | `platform` | TEXT | `windows` / `ios` |
-| `channel` | TEXT | `release` / `beta` |
+| `channel` | TEXT | `release` / `beta` / `dev` (2026-12-07, Э9): CI кладёт только в `dev`, дальше — руками владельца (`builds.promote`); старые строки `beta` остались бетой |
 | `tag` | TEXT | релиз GitHub: `windows-v0.3.12`, `ios-build-751` |
 | `version` | TEXT | `0.3.12` |
 | `build` | INTEGER NULL | CFBundleVersion iPhone |

@@ -77,8 +77,8 @@ def client(con, tmp_path, gh):
     return c
 
 
-def beta_headers(con, login="folzy", token="btok", banned=0):
-    """Заголовки пользователя с сессией: бета отдаётся только своим логинам (`SONAR_BETA_USERS`, по умолчанию folzy)."""
+def beta_headers(con, login="folzy", token="btok", banned=0, channel="dev"):
+    """Заголовки пользователя с сессией: dev отдаётся только разработчикам (`SONAR_DEV_USERS`, по умолчанию folzy)."""
     from sonar import sessions
     from sonar.db import now_ms
     uid = f"u_{login}"
@@ -86,7 +86,7 @@ def beta_headers(con, login="folzy", token="btok", banned=0):
                 (uid, abs(hash(login)) % 10**6, login, login, login, now_ms(), banned))
     con.execute("INSERT INTO sessions (id, user_id, token_hash, device_id, device_name, platform, created_at, last_seen_at)"
                 " VALUES (?,?,?,?,?,?,?,?)", (f"s_{token}", uid, sessions._h(token), f"dev-{token}", "ПК", "windows", now_ms(), now_ms()))
-    return {"Authorization": f"Bearer {token}", "X-Sonar-Channel": "beta"}
+    return {"Authorization": f"Bearer {token}", "X-Sonar-Channel": channel}
 
 
 def pub(con, tmp_path, gh, tag, channel="release", notes=NOTES):
@@ -479,7 +479,7 @@ def test_promote_beta_to_release_shares_files(client, con, tmp_path, gh):
     a, b = builds.file_path(tmp_path, beta), builds.file_path(tmp_path, rel)
     assert b.read_bytes() == a.read_bytes()
     assert client.get("/api/updates/windows/release.json").json()["version"] == "0.1.13"
-    with pytest.raises(BuildError, match="not_beta"):
+    with pytest.raises(BuildError, match="bad_target"):
         builds.promote(con, tmp_path, rel.id, "folzy")
 
 
@@ -512,7 +512,7 @@ def test_admin_promote_configure_and_broadcast(client, con, tmp_path, gh):
     assert {"promote_build", "configure_build", "broadcast"} <= actions
 
 
-def test_ci_announce_needs_token_and_publishes_to_beta(client, con, gh, monkeypatch):
+def test_ci_announce_needs_token_and_publishes_to_dev(client, con, gh, monkeypatch):
     assert client.post("/api/updates/ci", json={"tag": "windows-v0.1.13"}).status_code == 404   # токена нет — адреса нет
     monkeypatch.setenv("SONAR_CI_TOKEN", "c" * 40)
     assert client.post("/api/updates/ci", json={"tag": "windows-v0.1.13"},
@@ -526,15 +526,16 @@ def test_ci_announce_needs_token_and_publishes_to_beta(client, con, gh, monkeypa
     client.app.state.on_build = on_build
     with client:   # фоновая задача живёт в цикле TestClient
         r = client.post("/api/updates/ci", json={"tag": "windows-v0.1.13"}, headers={"Authorization": "Bearer " + "c" * 40})
-        assert r.status_code == 202
+        assert r.status_code == 202 and r.json()["channel"] == "dev"
         for _ in range(50):
-            if notified:
+            if builds.current(con, "windows", "dev"):
                 break
             client.get("/api/updates/windows/release.json")
-    b = builds.current(con, "windows", "beta")
-    assert b is not None and b.tag == "windows-v0.1.13" and b.published_by == "ci"
-    assert b.notes == {"ru": "CI notes", "en": "CI notes"} and notified == ["windows-v0.1.13"]
-    assert builds.current(con, "windows", "release") is None       # в релиз — только владелец
+    b = builds.current(con, "windows", "dev")
+    assert b is not None and b.tag == "windows-v0.1.13" and b.channel == "dev" and b.published_by == "ci"
+    assert b.audience is None and b.notes == {"ru": "CI notes", "en": "CI notes"}
+    assert notified == []                                           # объявление — только когда владелец выпускает сам
+    assert builds.current(con, "windows", "beta") is None and builds.current(con, "windows", "release") is None
 
 
 def test_beta_prefers_newer_server_build_over_stale_github_feed(client, con, tmp_path, gh):
@@ -574,7 +575,7 @@ def test_closed_build_files_need_signed_link_or_session(client, con, tmp_path, g
 
 def test_ci_rerun_keeps_owner_edits(client, con, tmp_path, gh, monkeypatch):
     monkeypatch.setenv("SONAR_CI_TOKEN", "c" * 40)
-    b = run(builds.publish(con, tmp_path, gh, "windows-v0.1.13", "beta", {"ru": "моё", "en": "mine"}, "folzy"))
+    b = run(builds.publish(con, tmp_path, gh, "windows-v0.1.13", "dev", {"ru": "моё", "en": "mine"}, "folzy"))
     with client:
         assert client.post("/api/updates/ci", json={"tag": "windows-v0.1.13"},
                            headers={"Authorization": "Bearer " + "c" * 40}).status_code == 202

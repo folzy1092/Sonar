@@ -2,9 +2,10 @@
 
 - `GET /api/updates/windows/<канал>.json` — формат `tauri-plugin-updater`. Канал из пути, а заголовок
   `X-Sonar-Channel` его перекрывает: адрес в `tauri.conf.json` один, канал выбирают в настройках.
-- **Релиз** — только то, что владелец выпустил в админке («Сборки»), и только с нашего сайта. **Бета** — сборки CI: у Windows
-  лента `latest.json` прямо с GitHub или объявленная через `/ci`, у iPhone — только через `/ci`; и только логинам из `SONAR_BETA_USERS` (по умолчанию `folzy`) по
-  `Authorization: Bearer`; всем остальным запрос беты отвечает как релиз.
+- Три канала: **release** — то, что владелец выпустил всем; **beta** — подписчики с выданной бетой (`users.beta`);
+  **dev** — аккаунты разработчиков (`users.dev` / `SONAR_DEV_USERS`). CI кладёт сборку только в dev, дальше — руками
+  владельца (`builds.promote`). Запрошенный канал понижается до самого высокого из разрешённых человеку
+  (`build_access.channels_for`, по `Authorization: Bearer`) — не 404. Лента Windows `latest.json` с GitHub — только dev.
 - `GET /api/updates/ios/<канал>.json` — формат прежнего `updates/ios-update.json`.
 - `GET /api/updates/manifest.plist` — манифест `itms-services` с теми же параметрами, что у `api.palera.in/genPlist`.
 - `GET /api/builds/site` — версии для «Скачать» на сайте: те, что владелец отметил в админке, и текущая релизная.
@@ -30,7 +31,7 @@ from xml.sax.saxutils import escape
 from fastapi import APIRouter, Request
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
 
-from .. import builds, sessions
+from .. import build_access, builds, sessions
 from ..builds import FILES, Build, BuildError
 from ..db import now_ms
 from .deps import bearer
@@ -50,12 +51,6 @@ VERSION_RE = re.compile(r"^[0-9A-Za-z.+-]{1,32}$")
 
 
 BETA_CACHE_S = 300      # сборка CI на GitHub выходит на каждый пуш; раз в 5 минут для одного владельца достаточно
-
-
-def beta_users() -> set[str]:
-    """Логины, которым доступна бета (`SONAR_BETA_USERS`, через запятую; по умолчанию — владелец `folzy`)."""
-    raw = os.environ.get("SONAR_BETA_USERS", "folzy")
-    return {x.strip().lower() for x in raw.split(",") if x.strip()}
 
 
 _NO = object()
@@ -78,19 +73,27 @@ def _viewer_id(request: Request) -> str | None:
     return user.id if user is not None else None
 
 
-def _beta_ok(request: Request) -> bool:
-    """Запрос с сессией пользователя из списка беты. Забаненный и чужой — нет."""
-    user = _viewer(request)
-    return user is not None and user.login.lower() in beta_users()
+def _channels(request: Request) -> list[str]:
+    """Каналы зрителя запроса (`build_access.channels_for`), один раз на запрос."""
+    cached = getattr(request.state, "channels", None)
+    if cached is None:
+        cached = request.state.channels = build_access.channels_for(request.app.state.con, _viewer(request))
+    return cached
+
+
+def _clamp(request: Request, chan: str) -> str:
+    """Запрошенный канал → самый высокий из разрешённых, не выше запрошенного (dev → beta → release). Старые клиенты с
+    включённым «Бета» и чужие запросы dev получают то, что им положено, а не 404."""
+    allowed = _channels(request)
+    return next((c for c in reversed(builds.CHANNELS) if builds.RANK[c] <= builds.RANK[chan] and c in allowed), "release")
 
 
 def _channel(request: Request, path_channel: str) -> str:
-    """Канал из заголовка или пути. Бета — только своим: остальным (в том числе старым клиентам с включённым «Бета»)
-    отвечаем как на релиз, а не 404 — они продолжают получать обычные обновления."""
+    """Канал из заголовка или пути, понижённый до разрешённого человеку."""
     chan = builds.channel_of(request.headers.get("x-sonar-channel")) or builds.channel_of(path_channel)
     if chan is None:
         raise ApiError(404, "not_found", "Нет такого канала")
-    return "release" if chan == "beta" and not _beta_ok(request) else chan
+    return _clamp(request, chan)
 
 
 def _feed_ok(data) -> bool:
@@ -140,8 +143,8 @@ LINK_TTL_MS = 24 * 3600 * 1000   # подписанная ссылка на за
 
 
 def _closed(b: Build) -> bool:
-    """Файл не для всех: бета (её видят только SONAR_BETA_USERS) или сборка с аудиторией / процентом людей."""
-    return b.channel == "beta" or bool(b.audience) or b.rollout is not None
+    """Файл не для всех: бета и dev (по правам на канал) или сборка с аудиторией / процентом людей."""
+    return b.channel != "release" or bool(b.audience) or b.rollout is not None
 
 
 def _link_key(request: Request) -> bytes:
@@ -186,12 +189,13 @@ def _visible(request: Request, b: Build, uid: str) -> bool:
     user = request.app.state.accounts.by_id(uid)
     if user is None:
         return False
-    in_channel = b.channel == "release" or user.login.lower() in beta_users()
+    if b.channel not in build_access.channels_for(request.app.state.con, user):
+        return False                              # канал закрыт человеку — аудитория и процент его не открывают
     if b.audience and uid in b.audience:
         return True
     if b.rollout is not None:
-        return in_channel and builds.in_rollout(b.platform, uid, b.rollout)
-    return not b.audience and in_channel
+        return builds.in_rollout(b.platform, uid, b.rollout)
+    return not b.audience
 
 
 def _iso(ms: int) -> str:
@@ -199,15 +203,14 @@ def _iso(ms: int) -> str:
 
 
 def _feed_newer(feed: dict, b: Build | None) -> bool:
-    """Бета: лента Windows с GitHub новее сборки на сервере? (CI объявляет сборки и сюда — `POST /updates/ci`.)"""
+    """Dev: лента Windows с GitHub новее сборки на сервере? (CI объявляет сборки и сюда — `POST /updates/ci`.)"""
     if b is None:
         return True
-    nums = lambda v: tuple(int(n) for n in re.findall(r"\d+", v or "")[:3])  # noqa: E731
-    return nums(feed.get("version")) > nums(b.version)
+    return builds.windows_key(feed.get("version")) > builds.windows_key(b.version)
 
 
-async def _beta_feed(request: Request, platform: str, chan: str) -> dict | None:
-    if chan != "beta":
+async def _dev_feed(request: Request, platform: str, chan: str) -> dict | None:
+    if chan != "dev":
         return None
     feed = await _github_feed(request, platform)
     if feed is None:
@@ -219,7 +222,7 @@ async def _beta_feed(request: Request, platform: str, chan: str) -> dict | None:
 @router.get("/windows/{channel}.json")
 async def windows_update(request: Request, channel: str):
     chan = _channel(request, channel)
-    if feed := await _beta_feed(request, "windows", chan):
+    if feed := await _dev_feed(request, "windows", chan):
         return JSONResponse(feed, headers=NO_CACHE)
     b = _current(request, "windows", chan)
     body = {"version": b.version, "notes": b.notes_for(_lang(request)), "pub_date": _iso(b.published_at),
@@ -234,7 +237,7 @@ async def windows_update(request: Request, channel: str):
 @router.get("/ios/{channel}.json")
 async def ios_update(request: Request, channel: str):
     chan = _channel(request, channel)
-    if feed := await _beta_feed(request, "ios", chan):
+    if feed := await _dev_feed(request, "ios", chan):
         return JSONResponse(feed, headers=NO_CACHE)
     b = _current(request, "ios", chan)
     site = request.app.state.settings.site_url
@@ -322,8 +325,7 @@ async def download_current(request: Request, channel: str, name: str):
     platform, chan = _platform(name), builds.channel_of(channel)
     if chan is None:
         return Response(status_code=404)
-    if chan == "beta" and not _beta_ok(request):
-        chan = "release"            # бета — только своим, остальным (и кнопкам «Скачать» на сайте) — релиз
+    chan = _clamp(request, chan)    # dev и бета — только своим, остальным (и кнопкам «Скачать» на сайте) — релиз
     b = builds.current(request.app.state.con, platform, chan, _viewer_id(request))
     if b is None:
         return RedirectResponse(builds.FALLBACK[platform], status_code=302, headers=NO_CACHE)
@@ -350,7 +352,7 @@ def _ci_token() -> str:
 @router.post("/ci", status_code=202)
 async def ci_announce(request: Request):
     """CI после сборки: `{"tag": "windows-v0.3.12"}` с `Authorization: Bearer $SONAR_CI_TOKEN` — сервер сам скачает
-    релиз в **бету** (её видят только `SONAR_BETA_USERS`). В релиз всем — только владелец, кнопкой в админке. Без
+    релиз в канал **dev** (его видят только аккаунты разработчиков). В бету и в релиз — только владелец, руками. Без
     `SONAR_CI_TOKEN` в окружении сервера — 404, как будто адреса нет."""
     expected = _ci_token()
     if not expected:
@@ -374,39 +376,25 @@ async def ci_announce(request: Request):
     task = asyncio.create_task(_ci_publish(st, tag))
     tasks.add(task)
     task.add_done_callback(tasks.discard)
-    return {"queued": True, "tag": tag, "channel": "beta"}
-
-
-def _beta_ids(con) -> list[str]:
-    names = sorted(beta_users())
-    if not names:
-        return []
-    marks = ",".join("?" * len(names))
-    return [r[0] for r in con.execute(f"SELECT id FROM users WHERE lower(login) IN ({marks}) AND banned = 0", names)]
+    return {"queued": True, "tag": tag, "channel": "dev"}
 
 
 async def _ci_publish(st, tag: str) -> None:
     from ..admin import users as admin_users
-    if builds.pinned(st.con, builds.platform_of(tag), "beta", tag, any_state=True) is not None:
+    if builds.pinned(st.con, builds.platform_of(tag), "dev", tag, any_state=True) is not None:
         # перезапуск джобы CI: правки владельца (описание, аудитория, обязательность) не затираем
-        log.info("CI %s: уже в бете — пропускаю", tag)
+        log.info("CI %s: уже в dev — пропускаю", tag)
         return
     try:
         release = await st.github.release(tag)
-        # аудитория — логины беты: файл по ссылке без подписи не отдаётся, в релиз всем — только владелец
-        b = await builds.publish(st.con, st.settings.data_dir, st.github, tag, "beta", builds.ci_notes(release), "ci",
-                                 audience=_beta_ids(st.con) or None)
+        # канал dev сам закрыт: файл без прав на него не отдаётся, дальше — только руками владельца
+        b = await builds.publish(st.con, st.settings.data_dir, st.github, tag, "dev", builds.ci_notes(release), "ci")
     except BuildError as err:
-        log.warning("CI %s: не выпущено в бету (%s)", tag, err.code)
+        log.warning("CI %s: не выпущено в dev (%s)", tag, err.code)
         return
     except Exception:  # noqa: BLE001 — фоновая задача: ошибка только в журнал
         log.exception("CI %s: сбой выпуска", tag)
         return
     admin_users.audit(st.con, "ci", "publish_build", b.tag, channel=b.channel, version=b.version, size=b.size,
                       sha256=b.sha256)
-    hook = getattr(st, "on_build", None)
-    if hook is not None:
-        try:
-            await hook(b)
-        except Exception:  # noqa: BLE001
-            log.exception("CI %s: уведомление не ушло", tag)
+    # объявление в канал / пост — только когда владелец сам выпускает сборку выше dev, а не на каждый CI

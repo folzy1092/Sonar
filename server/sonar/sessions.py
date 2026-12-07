@@ -157,7 +157,14 @@ def user_json(con: sqlite3.Connection, user: User) -> dict:
     return {"id": user.id, "login": user.login, "username": user.username, "display_name": user.display_name,
             "number": user.number, "avatar_url": None, "created_at": user.created_at,
             "telegram": {"id": r["tg_id"], "username": r["tg_username"]} if r and r["tg_id"] else None,
-            "has_password": user.has_password, "services": services, "subscription": _deep_json(con, user.id)}
+            "has_password": user.has_password, "services": services, "subscription": _deep_json(con, user.id),
+            "build_channels": _build_channels(con, user)}
+
+
+def _build_channels(con: sqlite3.Connection, user: User) -> list[str]:
+    """Каналы сборок аккаунта для переключателя «Обновления» (build_access.channels_for): больше одного — показать."""
+    from .build_access import channels_for
+    return channels_for(con, user)
 
 
 def _deep_json(con: sqlite3.Connection, user_id: str) -> dict:

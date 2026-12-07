@@ -482,7 +482,7 @@ CREATE TABLE IF NOT EXISTS public_lyrics_cache (
 CREATE TABLE IF NOT EXISTS builds (
   id            INTEGER PRIMARY KEY,
   platform      TEXT NOT NULL,           -- windows | ios
-  channel       TEXT NOT NULL,           -- release | beta
+  channel       TEXT NOT NULL,           -- release | beta | dev (CI кладёт только в dev; дальше — руками владельца)
   tag           TEXT NOT NULL,           -- релиз GitHub: windows-v0.3.12 / ios-build-751
   version       TEXT NOT NULL,
   build         INTEGER,                 -- CFBundleVersion iPhone
@@ -591,6 +591,9 @@ COLUMNS = [
     ("users", "ban_reason", "TEXT"),
     ("users", "banned_at", "INTEGER"),
     ("users", "ban_until", "INTEGER"),   # NULL при banned = 1 — навсегда (bans.py)
+    # каналы сборок (build_access.py): dev — аккаунт разработчика, beta — бета, выданная владельцем по логину
+    ("users", "dev", "INTEGER NOT NULL DEFAULT 0"),
+    ("users", "beta", "INTEGER NOT NULL DEFAULT 0"),
     # метаданные трека для лайков и синка (DB.md `tracks`)
     ("tracks", "artists_json", "TEXT"),
     ("tracks", "url", "TEXT"),
@@ -635,15 +638,27 @@ DROPPED = ["lastfm"]
 def _migrate(con: sqlite3.Connection) -> None:
     for table in DROPPED:
         con.execute(f"DROP TABLE IF EXISTS {table}")
+    first_dev = "dev" not in {r["name"] for r in con.execute("PRAGMA table_info(users)")}
     for table, col, decl in COLUMNS:
         have = {r["name"] for r in con.execute(f"PRAGMA table_info({table})")}
         if col not in have:
             con.execute(f"ALTER TABLE {table} ADD COLUMN {col} {decl}")
+    if first_dev:
+        _seed_dev(con)
     _tickets_tg_id_nullable(con)
     # индекс по добавленной колонке — только после ALTER (в SCHEMA на старой базе колонки ещё нет)
     con.execute("CREATE UNIQUE INDEX IF NOT EXISTS list_shares_source ON list_shares(user_id, source) WHERE source IS NOT NULL")
     for name, on in SUPPORT_INDEXES:
         con.execute(f"CREATE INDEX IF NOT EXISTS {name} ON {on}")
+
+
+def _seed_dev(con: sqlite3.Connection) -> None:
+    """Колонка `users.dev` только что появилась: владелец и логины из `SONAR_DEV_USERS` (запасной — `SONAR_BETA_USERS`,
+    по умолчанию `folzy`) — разработчики. Один раз; дальше флаг живёт в базе."""
+    from .build_access import dev_logins
+    names = sorted(dev_logins())
+    if names:
+        con.execute(f"UPDATE users SET dev = 1 WHERE lower(login) IN ({','.join('?' * len(names))})", names)
 
 
 # Индексы обращений — здесь, а не в SCHEMA: перестройка tickets их роняет, и создавать их надо после неё.

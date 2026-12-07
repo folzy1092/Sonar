@@ -19,7 +19,7 @@ import shutil
 import sqlite3
 from dataclasses import dataclass
 from pathlib import Path
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import quote, urljoin, urlsplit
 
 import aiohttp
 
@@ -27,7 +27,9 @@ from .db import now_ms, tx
 
 REPO = "folzy1092/Sonar"
 API = f"https://api.github.com/repos/{REPO}"
-CHANNELS = ("release", "beta")
+# Каналы от младшего к старшему: CI кладёт сборку в dev, владелец руками двигает её в beta, затем в release.
+CHANNELS = ("release", "beta", "dev")
+RANK = {name: i for i, name in enumerate(CHANNELS)}
 FILES = {"windows": "Sonar-setup.exe", "ios": "Sonar.ipa"}
 # Пока ничего не выпущено из админки — постоянные адреса последней сборки на GitHub.
 FALLBACK = {"windows": f"https://github.com/{REPO}/releases/download/windows-latest/Sonar-setup.exe",
@@ -47,7 +49,7 @@ DOWNLOAD_HOSTS = {"github.com", "api.github.com", "objects.githubusercontent.com
                   "release-assets.githubusercontent.com", "raw.githubusercontent.com"}
 TOKEN_HOSTS = {"github.com", "api.github.com", "raw.githubusercontent.com"}
 FEED_MAX_BYTES = 256 * 1024     # latest.json — десятки строк, больше — это не он
-# Бета-канал Windows — лента CI прямо с GitHub (только для владельца, `api/updates.py`). У iPhone ленты нет: CI объявляет
+# Dev-канал Windows — лента CI прямо с GitHub (только для аккаунтов разработчиков, `api/updates.py`). У iPhone ленты нет: CI объявляет
 # сборку через `POST /api/updates/ci` (с 2026-12-02 `updates/ios-update.json` не обновляется).
 BETA_FEEDS = {"windows": f"https://github.com/{REPO}/releases/download/windows-latest/latest.json"}
 
@@ -298,7 +300,7 @@ class GitHub:
 
     async def release(self, tag: str) -> dict:
         platform_of(tag)
-        return await self._json(f"{API}/releases/tags/{tag}")
+        return await self._json(f"{API}/releases/tags/{quote(tag, safe='')}")   # `+` в теге — %2B
 
     async def download(self, url: str, dest: Path, limit: int = MAX_BYTES) -> tuple[int, str]:
         """Качает в `dest` через временный файл рядом; возвращает (размер, sha256). Редиректы — вручную,
@@ -417,29 +419,42 @@ def get(con: sqlite3.Connection, build_id: int) -> Build | None:
 
 
 def _latest(con: sqlite3.Connection, platform: str, channel: str, user_id: str | None = None) -> Build | None:
-    # в канале не больше KEEP сборок — аудиторию (люди и процент) проверяем в Python, а не в SQL
+    # в канале не больше KEEP сборок — аудиторию (люди и процент) проверяем в Python, а не в SQL. Свежая — по версии,
+    # а не по дате выпуска: выпуск сборки старой ветки 1.1.x после 1.2.0 не откатывает людей назад (откат — «Отозвать»)
     rows = con.execute(f"SELECT {COLUMNS} FROM builds WHERE platform = ? AND channel = ? AND revoked = 0 "
                        "ORDER BY published_at DESC, id DESC", (platform, channel)).fetchall()
-    return next((b for b in map(_row, rows) if visible_to(b, user_id)), None)
+    seen = [b for b in map(_row, rows) if visible_to(b, user_id)]
+    return max(seen, key=_version_key) if seen else None
+
+
+_WIN_VERSION = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)(?:\+(\d+))?")
+
+
+def windows_key(version: str | None) -> tuple[int, ...]:
+    """Версия Windows → (X, Y, Z, N): `1.2.3+45` — N это номер сборки CI, без `+N` — 0 (старые теги `0.4.354`)."""
+    version = (version or "").strip()
+    if m := _WIN_VERSION.match(version):
+        x, y, z, n = m.groups()
+        return int(x), int(y), int(z), int(n or 0)
+    nums = [int(n) for n in re.findall(r"\d+", version)[:3]]
+    return tuple(nums + [0] * (4 - len(nums)))
 
 
 def _version_key(b: Build) -> tuple[int, ...]:
-    """iPhone сравниваем по номеру сборки, Windows — по числам версии (`0.3.12` → (0, 3, 12))."""
+    """iPhone сравниваем по номеру сборки, Windows — по (X, Y, Z, N) версии (`0.3.12` → (0, 3, 12, 0))."""
     if b.build is not None:
         return (b.build,)
-    return tuple(int(n) for n in re.findall(r"\d+", b.version)[:3])
+    return windows_key(b.version)
 
 
 def current(con: sqlite3.Connection, platform: str, channel: str, user_id: str | None = None) -> Build | None:
     """Текущая сборка канала для пользователя (`user_id` — из сессии запроса; без неё — только сборки для всех).
-    Бета видит и релизы: берём ту, у которой версия выше, — хотфикс релиза не перебивает более новую бету."""
-    release = _latest(con, platform, "release", user_id)
-    if channel != "beta":
-        return release
-    beta = _latest(con, platform, "beta", user_id)
-    if release is None or beta is None:
-        return beta or release
-    return release if _version_key(release) > _version_key(beta) else beta
+    Канал видит и все младшие: dev — dev, beta и release; beta — beta и release; release — только release. Берём ту,
+    у которой версия выше (при равной — из старшего канала), — хотфикс релиза не перебивает более новую бету.
+    Права на канал здесь не проверяются: запрошенный канал заранее понижает `api/updates.py`."""
+    visible = [c for c in CHANNELS if RANK[c] <= RANK.get(channel, 0)]
+    found = [(c, b) for c in visible if (b := _latest(con, platform, c, user_id)) is not None]
+    return max(found, key=lambda cb: (_version_key(cb[1]), RANK[cb[0]]))[1] if found else None
 
 
 def pinned(con: sqlite3.Connection, platform: str, channel: str, tag: str, any_state: bool = False) -> Build | None:
@@ -659,33 +674,35 @@ def _link_or_copy(src: Path, dst: Path) -> None:
         shutil.copy2(src, dst)
 
 
-def promote(con: sqlite3.Connection, data_dir: Path, build_id: int, admin: str) -> Build:
-    """Бету — в релиз одной кнопкой: те же файлы, описание и «обязательность», аудитория — все."""
+def promote(con: sqlite3.Connection, data_dir: Path, build_id: int, admin: str, target: str = "release") -> Build:
+    """Сборку — выше по каналам: dev → beta, dev → release, beta → release. Те же файлы (жёсткие ссылки), описание и
+    «обязательность», аудитория — все. Понижение и тот же канал — `bad_target`. Без `target` — в релиз (прежняя
+    кнопка «Бета → релиз»)."""
     b = get(con, build_id)
     if b is None or b.revoked:
         raise BuildError("no_build")
-    if b.channel != "beta":
-        raise BuildError("not_beta")
-    src = build_dir(data_dir, "beta", b.platform, b.tag)
+    if target not in RANK or RANK[target] >= RANK[b.channel]:
+        raise BuildError("bad_target")
+    src = build_dir(data_dir, b.channel, b.platform, b.tag)
     if not (src / FILES[b.platform]).is_file():
         raise BuildError("no_file")
-    dst = build_dir(data_dir, "release", b.platform, b.tag)
+    dst = build_dir(data_dir, target, b.platform, b.tag)
     dst.mkdir(parents=True, exist_ok=True)
     for f in src.iterdir():
         if f.is_file():
             _link_or_copy(f, dst / f.name)
-    rel = f"release/{b.platform}/{b.tag}/{FILES[b.platform]}"
+    rel = f"{target}/{b.platform}/{b.tag}/{FILES[b.platform]}"
     with tx(con):
         con.execute(
             "INSERT INTO builds (platform, channel, tag, version, build, notes_json, signature, file, size, sha256, "
-            "published_at, published_by, audience_json, minimum) VALUES (?, 'release', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?) "
+            "published_at, published_by, audience_json, minimum) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?) "
             "ON CONFLICT (platform, channel, tag) DO UPDATE SET notes_json = excluded.notes_json, "
             "signature = excluded.signature, size = excluded.size, sha256 = excluded.sha256, "
             "published_by = excluded.published_by, revoked = 0, audience_json = NULL, minimum = excluded.minimum",
-            (b.platform, b.tag, b.version, b.build, json.dumps(b.notes, ensure_ascii=False), b.signature, rel, b.size,
-             b.sha256, now_ms(), admin, b.minimum))
-    prune(con, data_dir, b.platform, "release")
-    out = pinned(con, b.platform, "release", b.tag)
+            (b.platform, target, b.tag, b.version, b.build, json.dumps(b.notes, ensure_ascii=False), b.signature, rel,
+             b.size, b.sha256, now_ms(), admin, b.minimum))
+    prune(con, data_dir, b.platform, target)
+    out = pinned(con, b.platform, target, b.tag)
     assert out is not None
     return out
 
