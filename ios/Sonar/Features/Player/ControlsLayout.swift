@@ -1,19 +1,19 @@
 import CoreGraphics
 
 /// Кнопки полного плеера (PACK_3 §3): одна раскладка на обложку и текст песни. Транспорт — одной капсулой
-/// `🔁 ⏮ ⏯ ⏭ ⤮`, под ней две капсулы-группы: слева «трек» (♥ ＋ ⋯), справа «экран и звук» (Т ⚙︎). Т — всегда справа. «⋯» — меню трека (там «Скачать» / «Удалить загрузку»), на нём метка скачивания.
+/// `🔁 ⏮ ⏯ ⏭ ⤮`, под ней две капсулы-группы: слева «трек» (♥ ＋ ⋯), справа «экран и звук» (Т ⚙︎ ⇄): ⇄ — сведение, правее звука (владелец 2026-12-07; на ПК — `BlendButton` в ряду плеера). Т — всегда в правой группе. «⋯» — меню трека (там «Скачать» / «Удалить загрузку»), на нём метка скачивания.
 /// С открытым текстом всё то же и на тех же местах, только мельче (капсула 52 вместо 64).
 /// Порядок кнопок — общий с ПК (`windows/src/player/controls-layout.ts`), менять в обоих местах.
 struct PlayerControlsLayout: Equatable {
     enum Button: String, CaseIterable {
         case repeatMode = "repeat", previous, play, next, shuffle
         case like, add, more
-        case lyrics, sound
+        case lyrics, sound, blend
     }
 
     static let transport: [Button] = [.repeatMode, .previous, .play, .next, .shuffle]
     static let trackGroup: [Button] = [.like, .add, .more]
-    static let screenGroup: [Button] = [.lyrics, .sound]
+    static let screenGroup: [Button] = [.lyrics, .sound, .blend]
 
     /// Высота капсулы транспорта.
     let rowHeight: CGFloat

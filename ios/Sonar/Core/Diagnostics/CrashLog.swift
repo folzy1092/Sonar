@@ -48,6 +48,9 @@ enum CrashLog {
     /// Отчёт о сбое прошлого запуска, если он ждёт решения.
     static var pendingReport: CrashReport? { Journal.shared.pending }
 
+    /// Журнал этого запуска целиком (последние 500 строк) со строкой устройства сверху — «Отправить журнал сведения».
+    static func sessionText() -> String { Journal.shared.sessionText() }
+
     /// Отчёт отправлен или закрыт — снять его.
     static func dismiss() { Journal.shared.dismiss() }
 
@@ -178,6 +181,11 @@ final class Journal: @unchecked Sendable {
 
     /// Строки журнала в памяти (тесты, отладка).
     var lines: [LogLine] { queue.sync { ring.lines } }
+
+    /// Журнал запуска для ручной отправки: строка устройства (сборка, iOS) и кольцо строк.
+    func sessionText() -> String {
+        queue.sync { [device?.line, ring.text].compactMap { $0 }.joined(separator: "\n") }
+    }
 
     private func save(_ report: CrashReport?) {
         guard let file = url(Self.reportName) else { return }

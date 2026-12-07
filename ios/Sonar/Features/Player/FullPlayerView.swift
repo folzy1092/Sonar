@@ -43,6 +43,7 @@ struct FullPlayerView: View {
     @State private var scrubbing: Double?
     @State private var showQueue = false
     @State private var showSpeed = false
+    @State private var showBlend = false
     @State private var dragDown: CGFloat = 0
     /// Текст песни на весь экран (`IMG_6787..6790`); держится между открытиями плеера.
     @AppStorage("player.lyrics_open") private var showLyrics = false
@@ -295,6 +296,11 @@ struct FullPlayerView: View {
         .sheet(isPresented: $showQueue) {
             QueueSheet()
                 .presentationDetents([.large])
+                .presentationBackground(.ultraThinMaterial)
+        }
+        .sheet(isPresented: $showBlend) {
+            BlendSheet()
+                .presentationDetents([.fraction(0.8), .large])
                 .presentationBackground(.ultraThinMaterial)
         }
         .sheet(isPresented: $showSpeed) {
@@ -746,7 +752,7 @@ struct FullPlayerView: View {
     /// Простой в тексте: ~2,5 с без касаний, музыка играет, никаких листов и жестов — прячем всё, кроме текста.
     private func idleCheck() {
         guard showLyrics, !chromeHidden, engine.isPlaying, !showLyricsMenu, trackMenu == nil, !showQueue,
-              !addToPlaylist, !showSpeed, !showDevices, dragDown == 0, scrubbing == nil,
+              !addToPlaylist, !showSpeed, !showBlend, !showDevices, dragDown == 0, scrubbing == nil,
               !LyricPick.shared.on, cardItem == nil else { return }
         if Date().timeIntervalSince(lastTouch) > 2.5 { chromeHidden = true }
     }
@@ -1071,7 +1077,7 @@ struct FullPlayerView: View {
         .foregroundStyle(Theme.textSecondary)
     }
 
-    /// Кнопки (PACK_3 §3): капсула транспорта, под ней «трек» (♥ ＋ ⋯) слева и «экран и звук» (Т ⚙︎) справа. В тексте —
+    /// Кнопки (PACK_3 §3): капсула транспорта, под ней «трек» (♥ ＋ ⋯) слева и «экран и звук» (Т ⚙︎ ⇄) справа. В тексте —
     /// то же на тех же местах, только мельче (`PlayerControlsLayout.compact`). Порядок — `PlayerControlsLayout`, общий с ПК.
     private var controls: some View {
         let layout = PlayerControlsLayout.current(lyricsOpen: showLyrics)
@@ -1165,7 +1171,7 @@ struct FullPlayerView: View {
         .accessibilityLabel(note.map { "\(t("Меню трека")), \($0)" } ?? t("Меню трека"))
     }
 
-    /// Т · ⚙︎. Т всегда справа: тап — текст ⇄ обложка, зажать — меню текста; с открытым текстом подсвечена.
+    /// Т · ⚙︎ · ⇄ (сведение). Т всегда в правой группе: тап — текст ⇄ обложка, зажать — меню текста; с открытым текстом подсвечена.
     @ViewBuilder
     private func screenButtons(_ layout: PlayerControlsLayout) -> some View {
         let cell = groupCell(layout)
@@ -1213,6 +1219,14 @@ struct FullPlayerView: View {
                 .contentShape(Rectangle())
         }
         .accessibilityLabel(t("Звук"))
+        // сведение — правее тона и скорости (владелец 2026-12-07); включено — значок в цвет акцента
+        Button { touched(); showBlend = true } label: {
+            SonarIcon(.crossfade, size: layout.groupIcon)
+                .foregroundStyle(engine.blendOn ? Theme.accent : Theme.text)
+                .frame(width: cell.width, height: cell.height)
+                .contentShape(Rectangle())
+        }
+        .accessibilityLabel(t("Сведение"))
         .accessibilityValue(engine.rate == 1 ? "" : "\(String(format: "%g", engine.rate))×")
     }
 

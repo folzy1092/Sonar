@@ -8,6 +8,11 @@ struct BlendSheet: View {
     @Environment(SettingsStore.self) private var settings
     /// «Можно срезать» под пальцем — пока тянешь, настройка не пишется (запишется при отпускании).
     @State private var cutDrag: Double?
+    /// «Отправить журнал сведения»: лог с телефона после кривого перехода (жалоба владельца 2026-12-07 — без него
+    /// «лесенку» не поймать: окно отчёта появляется только после вылета).
+    @State private var logSend: LogSend = .idle
+
+    enum LogSend: Equatable { case idle, sending, sent, failed }
 
     private var hub: BlendAnalysisHub { .shared }
     private var party: BlendPartyStore { .shared }
@@ -26,6 +31,7 @@ struct BlendSheet: View {
                 }
                 optionsCard
                 partyButton
+                if engine.blendOn { logButton }
                 // HLS играет мимо `AudioTap`: из перехода слышна только громкость (BLEND §13). Склеенный файл
                 // SoundCloud играет как файл (`isHLS` = false) — тогда подсказки нет
                 if engine.blendOn, engine.isHLS {
@@ -262,6 +268,45 @@ struct BlendSheet: View {
         .buttonStyle(PressableStyle(scale: 0.96))
         .disabled(!enabled)
         .opacity(enabled ? 1 : 0.4)
+    }
+
+    // MARK: - Журнал
+
+    private var logButton: some View {
+        let title = switch logSend {
+        case .idle: t("Отправить журнал сведения")
+        case .sending: t("Отправляю журнал…")
+        case .sent: t("Журнал отправлен")
+        case .failed: t("Журнал не ушёл — нет связи с сервером")
+        }
+        return Button {
+            guard logSend != .sending, logSend != .sent else { return }
+            logSend = .sending
+            Task { logSend = await Self.sendLog() ? .sent : .failed }
+        } label: {
+            Text(title)
+                .font(.system(size: 14, weight: .medium))
+                .foregroundStyle(logSend == .failed ? Theme.danger : Theme.textSecondary)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(PressableStyle(scale: 0.96))
+        .accessibilityHint(t("Сразу после неудачного перехода: журнал уйдёт владельцу Sonar"))
+    }
+
+    /// Журнал запуска — тем же `POST /reports`, что и отчёт о вылете (`ReportServer`).
+    private static func sendLog() async -> Bool {
+        guard let server = ReportServer.live else { return false }
+        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "?"
+        let stamp = Int(Date().timeIntervalSince1970)
+        do {
+            try await server.send(caption: "Журнал сведения · iPhone · сборка \(build)",
+                                  fileName: "sonar-blend-\(build)-\(stamp).log", text: CrashLog.sessionText())
+            return true
+        } catch {
+            CrashLog.warn("журнал сведения не отправился: \(error)")
+            return false
+        }
     }
 
     // MARK: - Общее
