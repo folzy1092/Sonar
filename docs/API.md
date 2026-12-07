@@ -262,8 +262,9 @@ TasteMatch = {percent: 0…100, level: "very" | "similar" | "different",
 - **CSRF — по `Origin`.** На каждом `POST` / `PUT` / `PATCH` / `DELETE` под `/api/web/*` заголовок `Origin` (нет — `Referer`)
   должен быть сайтом: origin из `site_url`, с `www.` и без. Нет обоих или не совпало (в том числе `null`, `http://`) —
   `403 bad_origin`; проверка идёт до разбора тела и сессии. Если `Origin` есть, `Referer` не смотрим. `GET` не проверяется.
-- **Лимиты** — как в приложении: `POST /web/login` и `POST /web/telegram/start` считаются в «строгом» лимите `/api/auth/*`
-  (20 POST в минуту на IP), неверные пароли — в лимите входа (5 за 15 минут на логин, 30 на IP).
+- **Лимиты** — как в приложении: `POST /web/login`, `POST /web/telegram/*`, `PUT /web/password` и `DELETE /web/account`
+  считаются в «строгом» лимите `/api/auth/*` (20 попыток в минуту на IP), неверные пароли — в лимите входа (5 за 15 минут
+  на логин, 30 на IP; пароль при удалении аккаунта считается в том же лимите на логин).
 
 | Метод и путь | Тело | Ответ |
 |---|---|---|
@@ -275,6 +276,27 @@ TasteMatch = {percent: 0…100, level: "very" | "similar" | "different",
 | `DELETE /web/api-key` | — | `204` — ключ отозван; если ключа не было — тоже `204` |
 | `POST /web/telegram/start` | — | `200 {request_id, link, expires_at}`; `link` — `https://t.me/<бот>?start=link_<код>`, живёт 5 минут |
 | `GET /web/telegram/poll/{request_id}` | — | `{status: "pending" \| "rejected" \| "expired"}`; после «Разрешить» в боте — `200 {status: "approved", user}` + `Set-Cookie`. Повторный опрос в течение двух минут отдаёт ту же сессию. Чужой код или запрос из приложения — `404` |
+
+**Вкладка «Безопасность»** (WEB_ACCOUNT Э4, `server/sonar/api/web_security.py`). Все ручки — по cookie `sonar_web`, небезопасные —
+с проверкой `Origin`; нет сессии — `401 unauthorized`.
+
+| Метод и путь | Тело | Ответ |
+|---|---|---|
+| `PUT /web/password` | `{new_password, old_password?}` | `204`. Остальные сессии — приложения и браузеры — закрыты, текущая жива. `old_password` нужен, только если пароль уже есть. Ошибки: `403 bad_password` (старый не подошёл), `400 password_short` (меньше 8 символов), `400 bad_request` |
+| `POST /web/telegram/link/start` | — | `200 {request_id, link, expires_at}`; `link` — `https://t.me/<бот>?start=tg_<код>`, живёт 5 минут. Привязку завершает бот (как `POST /auth/telegram/start` с `purpose: link`) |
+| `GET /web/telegram/link/poll/{request_id}` | — | `{status: "pending" \| "rejected" \| "expired"}`; после привязки — `{status: "approved", user}`. Чужой или несуществующий `request_id`, а также запрос входа — `404 not_found` |
+| `DELETE /web/telegram` | — | `204`, Telegram отвязан. Без пароля — `403 no_password` («последний способ входа отвязать нельзя») |
+| `GET /web/privacy` | — | `200 {"<ключ>": значение}` — все 12 ключей `privacy.*` (`friend_requests`, `playlists`, `likes`, `now_playing`, `stats`, `messages`, `room_invites`, `room_visible`, `friends`, `online`, `device`, `queue_add`, у каждого префикс `privacy.`), значения — строки, умолчания и допустимые значения — как в `SETTINGS.md` «Приватность». Старые значения (bool, `visible`) отдаются как `everyone` / `nobody` |
+| `PUT /web/privacy` | `{"privacy.<ключ>": значение, …}` (любое подмножество) | `200` — тот же объект, что у `GET`, после записи. Неизвестный ключ, не строка или недопустимое значение (`messages` / `queue_add` — только `friends` / `nobody`, `fof` — только у `friend_requests`) — `400 bad_request`, ничего не записано. Запись идёт строкой `setting` в синк: приложения получат её при следующем `GET /sync/pull` |
+| `GET /web/devices` | — | `200 [...]` — то же, что `GET /me/devices`: все сессии аккаунта (в том числе `platform: "browser"`), текущая — `current: true` и первой |
+| `DELETE /web/devices/{device_id}` | — | `204`. Своя сессия — это выход (cookie стирается). Чужая — правило 24 часов как у `DELETE /me/devices/{id}`: `403 session_too_new`, пока текущему входу нет суток. Нет такого устройства — `404 not_found` |
+| `POST /web/devices/revoke-others` | — | `204`: все сессии, кроме текущей, закрыты. Правило 24 часов то же — `403 session_too_new` |
+| `DELETE /web/account` | `{username, password?}` | `204` + cookie стёрта: аккаунт удалён целиком. `username` — ник, без учёта регистра и «@», иначе `400 confirm_mismatch`. Есть пароль — `password` обязателен (нет — `400 bad_request`, неверный — `403 bad_password`, много попыток — `429 too_many`) |
+
+Удаление аккаунта (`Accounts.delete`): строка `users` и всё, что к ней привязано каскадом, — сессии на всех устройствах, синк
+(лайки, плейлисты, настройки, картинки профиля), история, друзья, ЛС, токены сервисов, подписки и места, приглашения, ключ API.
+Заказы оплаты и строки баланса остаются для учёта без владельца (`user_id` → `NULL`); обращения в поддержку остаются в боте
+без привязки к аккаунту; `deep_chat` не трогаем — бот по нему выгонит человека из закрытой группы.
 
 Вход через Telegram — тот же запрос `device`, что `POST /auth/telegram/start` с `purpose: login`: бот показывает имя
 браузера и «Разрешить» (активна через 3 с), разрешает тот, у кого Telegram привязан к аккаунту. Токена в теле ответов нет —

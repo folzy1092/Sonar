@@ -258,6 +258,31 @@ class Accounts:
         h = await hash_password(new_password)
         self.con.execute("UPDATE users SET password_hash = ? WHERE id = ?", (h, user.id))
 
+    async def confirm_password(self, user: User, password: str) -> None:
+        """Подтверждение действием «введи пароль» (удаление аккаунта): AccountError('too_many' | 'bad_password').
+        Попытки — в том же лимите, что вход по логину: украденная сессия пароль перебором не добудет."""
+        key = f"login:{user.login.lower()}"
+        if self.login_limit.blocked(key):
+            raise AccountError("too_many")
+        self.login_limit.hit(key)
+        r = self.con.execute("SELECT password_hash FROM users WHERE id = ?", (user.id,)).fetchone()
+        if not await check_password(r["password_hash"] or _DUMMY_HASH, password):
+            raise AccountError("bad_password")
+        self.login_limit.reset(key)
+
+    def delete(self, user: User) -> None:
+        """Стереть аккаунт: строка `users` и всё, что к ней привязано каскадом (сессии, синк, плейлисты, друзья, ЛС, токены
+        сервисов, подписки…). Заказы и строки баланса остаются для учёта без владельца (`user_id` → NULL, внешний ключ SET NULL).
+        Каскада нет у связей, которые ниже чистим руками; `deep_chat` не трогаем нарочно — бот по нему выгонит из группы."""
+        uid = user.id
+        with tx(self.con):
+            self.con.execute("UPDATE users SET referred_by = NULL WHERE referred_by = ?", (uid,))
+            self.con.execute("UPDATE tickets SET user_id = NULL WHERE user_id = ?", (uid,))
+            for table, column in (("auth_links", "user_id"), ("deep_reminders", "user_id"),
+                                  ("lyrics_translate_usage", "user_id"), ("lyrics_overrides", "scope")):
+                self.con.execute(f"DELETE FROM {table} WHERE {column} = ?", (uid,))
+            self.con.execute("DELETE FROM users WHERE id = ?", (uid,))
+
     def update_profile(self, user: User, username: str | None = None, display_name: str | None = None) -> User:
         """@username — по правилам логина, свободный (среди чужих логинов и ников); имя — 1…48 символов.
 
