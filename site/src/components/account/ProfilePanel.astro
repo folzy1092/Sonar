@@ -1,10 +1,12 @@
 ---
 // Вкладка «Профиль»: баннер с аватаром и именем (справа сверху — «Выйти»), ряд подписей-цифр (ник, Telegram, места,
-// «В Sonar с»), карточка подписки и «Виджет для стрима» (ключ API для OBS и selfbot). Карточки «Итоги года» и
-// «Публичный профиль» не показываем: итогов на сайте нет, публичный профиль закрыт приватностью.
-// Разметка готовая, scripts/account.ts заполняет её данными `GET /api/web/profile` и переключает состояния.
+// «В Sonar с»), карточка подписки, ключ для интеграций (OBS, selfbot, свои скрипты) и «Приглашения» (ссылка, QR, цифры).
+// Карточки «Итоги года» и «Публичный профиль» не показываем: итогов на сайте нет, публичный профиль закрыт приватностью.
+// На ≥ 960 px под баннером две колонки: слева подписка и ключ, справа приглашения; ниже — одна.
+// Разметка готовая, scripts/account.ts заполняет её данными `GET /api/web/profile`, scripts/account-referral.ts — блок
+// «Приглашения» (`GET /api/web/referral`).
 import { jsonForScript } from '../../lib/json-for-script'
-import { useT, type Lang } from '../../i18n'
+import { href, useT, type Lang } from '../../i18n'
 import type { TabId } from '../../lib/account'
 
 interface Props {
@@ -22,6 +24,16 @@ const strings = {
   actions: { renew: t('Продлить'), connect: t('Подключить') },
   seats: t('{used} из {total}'),
   telegram: { linked: t('Привязан'), none: t('Не привязан') },
+}
+
+const inviteStrings = {
+  lang,
+  copy: t('Скопировать'),
+  copied: t('Скопировано'),
+  copyFailed: t('Не получилось скопировать. Выдели ссылку и скопируй вручную'),
+  shared: t('Готово'),
+  shareTitle: 'Sonar',
+  qrLabel: t('QR-код ссылки-приглашения'),
 }
 ---
 
@@ -61,59 +73,108 @@ const strings = {
       <div class="stat" data-stat-since-box hidden><dt>{t('В Sonar с')}</dt><dd data-stat-since></dd></div>
     </dl>
 
-    <article class="plan card">
-      <span class="plan__icon" aria-hidden="true">
-        <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M3 12h3l2.5-6 4 12 2.5-6H21" />
-        </svg>
-      </span>
-      <div class="plan__text">
-        <h3 class="plan__name">Sonar Deep</h3>
-        <p class="muted plan__line" data-plan-line></p>
-      </div>
-      <a class="btn btn--primary plan__action" href="#subscription" data-plan-action hidden></a>
-    </article>
-
-    <article class="key card" aria-labelledby="key-title">
-      <header class="key__head">
-        <h3 class="key__title" id="key-title">{t('Виджет для стрима')}</h3>
-        <p class="muted">{t('Показывает в OBS, что ты слушаешь. Ключ никому не отправляй.')}</p>
-      </header>
-
-      <div class="key__none" data-key-none hidden>
-        <p class="muted">{t('Ключа пока нет.')}</p>
-        <button class="btn btn--primary" type="button" data-key-create>{t('Создать ключ')}</button>
-      </div>
-
-      <div class="key__has" data-key-has hidden>
-        <code class="key__value" data-key-value></code>
-        <p class="muted key__date" data-key-date></p>
-        <div class="key__actions" data-key-actions>
-          <button class="btn" type="button" data-key-toggle>{t('Показать')}</button>
-          <button class="btn" type="button" data-key-copy>{t('Скопировать')}</button>
-          <button class="btn btn--ghost" type="button" data-key-replace>{t('Заменить')}</button>
-          <button class="btn btn--ghost" type="button" data-key-revoke>{t('Отозвать')}</button>
-        </div>
-        <div class="key__confirm" role="group" aria-live="polite" data-key-confirm hidden>
-          <p data-key-confirm-text></p>
-          <div class="key__actions">
-            <button class="btn btn--primary" type="button" data-key-confirm-yes></button>
-            <button class="btn btn--ghost" type="button" data-key-confirm-no>{t('Отмена')}</button>
+    <div class="cols">
+      <div class="col">
+        <article class="plan card">
+          <span class="plan__icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M3 12h3l2.5-6 4 12 2.5-6H21" />
+            </svg>
+          </span>
+          <div class="plan__text">
+            <h3 class="plan__name">Sonar Deep</h3>
+            <p class="muted plan__line" data-plan-line></p>
           </div>
-        </div>
-      </div>
+          <a class="btn btn--primary plan__action" href="#subscription" data-plan-action hidden></a>
+        </article>
 
-      <p class="key__error" role="alert" data-key-error hidden></p>
-    </article>
+        <article class="key card" aria-labelledby="key-title">
+          <header class="key__head">
+            <h3 class="key__title" id="key-title">{t('Ключ для интеграций')}</h3>
+            <p class="muted">
+              {t('Нужен виджету в OBS, selfbot и своим скриптам, чтобы читать, что ты слушаешь. Никому его не отправляй.')}
+              <a class="key__more" href={href(lang, '/api')}>{t('Как им пользоваться')}</a>
+            </p>
+          </header>
+
+          <div class="key__none" data-key-none hidden>
+            <p class="muted">{t('Ключа пока нет.')}</p>
+            <button class="btn btn--primary" type="button" data-key-create>{t('Создать ключ')}</button>
+          </div>
+
+          <div class="key__has" data-key-has hidden>
+            <code class="key__value" data-key-value></code>
+            <p class="muted key__date" data-key-date></p>
+            <div class="key__actions" data-key-actions>
+              <button class="btn" type="button" data-key-toggle>{t('Показать')}</button>
+              <button class="btn" type="button" data-key-copy>{t('Скопировать')}</button>
+              <button class="btn btn--ghost" type="button" data-key-replace>{t('Заменить')}</button>
+              <button class="btn btn--ghost" type="button" data-key-revoke>{t('Отозвать')}</button>
+            </div>
+            <div class="key__confirm" role="group" aria-live="polite" data-key-confirm hidden>
+              <p data-key-confirm-text></p>
+              <div class="key__actions">
+                <button class="btn btn--primary" type="button" data-key-confirm-yes></button>
+                <button class="btn btn--ghost" type="button" data-key-confirm-no>{t('Отмена')}</button>
+              </div>
+            </div>
+          </div>
+
+          <p class="key__error" role="alert" data-key-error hidden></p>
+        </article>
+      </div>
+      <div class="col">
+        <article class="invite card" aria-labelledby="invite-title" data-invite>
+          <header class="invite__head">
+            <h3 class="invite__title" id="invite-title">{t('Приглашения')}</h3>
+            <p class="muted">{t('Друг зарегистрировался по твоей ссылке — 20 % от его оплат идут тебе на баланс. Вывести нельзя, тратится на Deep.')}</p>
+          </header>
+
+          <p class="muted" data-invite-loading>{t('Загружаем приглашения…')}</p>
+
+          <div class="invite__failed" data-invite-failed hidden>
+            <p class="muted">{t('Не получилось загрузить приглашения.')}</p>
+            <button class="btn" type="button" data-invite-retry>{t('Повторить')}</button>
+          </div>
+
+          <div class="invite__body" data-invite-body hidden>
+            <div class="invite__share">
+              <div class="invite__qr" data-invite-qr role="img"></div>
+              <div class="invite__link">
+                <code class="invite__url" data-invite-url></code>
+                <div class="invite__actions">
+                  <button class="btn" type="button" data-invite-copy>{t('Скопировать')}</button>
+                  <button class="btn btn--ghost" type="button" data-invite-share>{t('Поделиться')}</button>
+                </div>
+                <p class="invite__error" role="alert" data-invite-error hidden></p>
+              </div>
+            </div>
+
+            <dl class="invite__stats">
+              <div><dt>{t('Приглашено')}</dt><dd data-invite-invited></dd></div>
+              <div><dt>{t('Оплатили')}</dt><dd data-invite-paid></dd></div>
+              <div><dt>{t('Баланс')}</dt><dd data-invite-balance></dd></div>
+            </dl>
+          </div>
+        </article>
+      </div>
+    </div>
   </div>
 
   <script type="application/json" data-profile-strings set:html={jsonForScript(strings)} />
+  <script type="application/json" data-invite-strings set:html={jsonForScript(inviteStrings)} />
 </section>
 
 <style>
   .pane { display: grid; gap: 16px; align-content: start; min-height: 160px; padding-block: 8px; }
   .state { display: grid; gap: 12px; justify-items: start; margin: 0; }
-  .body { display: grid; gap: 16px; }
+  .body { display: grid; gap: 16px; min-width: 0; }
+  .cols { display: grid; gap: 16px; min-width: 0; }
+  .col { display: grid; gap: 16px; align-content: start; min-width: 0; }
+  @media (min-width: 960px) {
+    .cols { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; align-items: start; }
+    .col { gap: 20px; }
+  }
 
   /* ——— баннер ——— */
   .hero {
@@ -226,6 +287,51 @@ const strings = {
   .key__actions { display: flex; flex-wrap: wrap; gap: 10px; }
   .key__confirm { display: grid; gap: 12px; padding: 16px; border-radius: var(--r-lg); border: 1px solid var(--border-strong); background: var(--surface-1); }
   .key__error { margin: 0; font-size: 14px; color: var(--down); }
+  .key__more { color: var(--text); text-underline-offset: 3px; white-space: nowrap; }
+
+  /* ——— приглашения ——— */
+  .invite { display: grid; gap: 20px; padding: clamp(18px, 3vw, 28px); }
+  .invite__head { display: grid; gap: 6px; }
+  .invite__title { font-size: 20px; }
+  .invite__failed { display: grid; gap: 12px; justify-items: start; }
+  .invite__body { display: grid; gap: 22px; }
+  .invite__share { display: flex; align-items: flex-start; gap: 20px; min-width: 0; }
+  /* QR на светлой плашке: тёмные модули на тёмном фоне телефон не читает */
+  .invite__qr {
+    flex: none;
+    width: 148px;
+    height: 148px;
+    border-radius: var(--r-md);
+    background: #f5f5f6;
+    color: #0a0a0b;
+    line-height: 0;
+  }
+  .invite__qr :global(svg) { display: block; width: 100%; height: 100%; border-radius: inherit; }
+  .invite__link { display: grid; gap: 12px; flex: 1; min-width: 0; }
+  .invite__url {
+    display: block;
+    padding: 12px 14px;
+    border-radius: var(--r-lg);
+    background: var(--surface-1);
+    border: 1px solid var(--border);
+    font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+    font-size: 13px;
+    overflow-wrap: anywhere;
+    user-select: all;
+  }
+  .invite__actions { display: flex; flex-wrap: wrap; gap: 10px; }
+  .invite__error { margin: 0; font-size: 14px; color: var(--down); }
+  .invite__stats {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 8px 16px;
+    margin: 0;
+    padding-top: 18px;
+    border-top: 1px solid var(--border);
+  }
+  .invite__stats div { display: grid; gap: 4px; min-width: 0; }
+  .invite__stats dt { font-size: 13px; color: var(--text-2); }
+  .invite__stats dd { margin: 0; font-family: var(--font-display); font-weight: 700; font-size: clamp(16px, 2.4vw, 22px); white-space: nowrap; }
 
   /* «Выйти» живёт в баннере, поэтому кнопку из шапки кабинета на этой вкладке прячем: она одна на странице. */
   :global(.app:has(#profile:not([hidden])) .head > [data-logout]) { display: none; }
@@ -236,5 +342,9 @@ const strings = {
     .plan { flex-wrap: wrap; }
     .plan__action { width: 100%; }
     .key__actions .btn { flex: 1 1 140px; }
+    .invite__share { flex-direction: column; align-items: stretch; }
+    .invite__qr { width: min(100%, 220px); height: auto; aspect-ratio: 1; align-self: center; }
+    .invite__actions .btn { flex: 1 1 140px; }
+    .invite__stats { gap: 8px 10px; }
   }
 </style>

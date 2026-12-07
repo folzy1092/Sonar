@@ -1,9 +1,11 @@
 // Вкладка «Профиль» кабинета: чистая логика без DOM и сети — то, что к `GET /api/web/profile` добавляет ряд цифр и
-// карточка подписки (Telegram, места, срок Sonar Deep), и подписи к ним. Живая часть — scripts/account.ts.
+// карточка подписки (Telegram, места, срок Sonar Deep), и подписи к ним; блок «Приглашения» (`GET /api/web/referral`,
+// QR ссылки, «Поделиться»). Живая часть — scripts/account.ts и scripts/account-referral.ts.
 // Ответам сервера не доверяем: кривое поле — «нет», страница не падает.
 import type { Lang } from '../i18n'
 import { dayLabel } from './account'
 import { NO_DEEP, activeOwn, readDeepStatus, type DeepStatus } from './account-subscription'
+import { isRefCode } from './header-session'
 
 export interface Seats {
   /** Отдано действующих мест. */
@@ -89,4 +91,100 @@ export function subscriptionCard(
   if (status.deep && status.via === 'seat' && status.until !== null && status.until > now)
     return { line: tpl.seat.replace('{date}', dayLabel(status.until, lang, timeZone)), action: paymentsEnabled ? 'connect' : null }
   return { line: tpl.none, action: paymentsEnabled ? 'connect' : null }
+}
+
+// ---- «Приглашения» ----
+
+export interface Referral {
+  readonly code: string
+  /** Ссылка на сайт `https://try-sonar.ru/?ref=<код>` — её копируют, шарят и кодируют в QR. */
+  readonly link: string
+  readonly invited: number
+  /** Из приглашённых — с хотя бы одной оплатой. */
+  readonly paid: number
+  /** Реферальный баланс, ₽. */
+  readonly balance: number
+}
+
+const SITE_ORIGIN = 'https://try-sonar.ru'
+
+/** Ссылка из ответа годится, если это https-адрес с тем же `ref`; иначе строим свою — в QR и «Поделиться» чужой
+ *  адрес не попадёт. */
+function inviteLink(raw: unknown, code: string): string {
+  if (typeof raw === 'string') {
+    try {
+      const url = new URL(raw)
+      if (url.protocol === 'https:' && url.searchParams.get('ref') === code) return url.href
+    } catch {
+      // не адрес — строим свой
+    }
+  }
+  return `${SITE_ORIGIN}/?ref=${code}`
+}
+
+/** Тело `GET /api/web/referral`. Нет кода или он не того вида — `null` (блок покажет ошибку); цифры-мусор — 0. */
+export function readReferral(raw: unknown): Referral | null {
+  if (!isObj(raw) || !isRefCode(raw.code)) return null
+  const code = raw.code
+  const balance = typeof raw.balance === 'number' && Number.isFinite(raw.balance) && raw.balance > 0 ? raw.balance : 0
+  return {
+    code,
+    link: inviteLink(raw.link, code),
+    invited: count(raw.invited) ?? 0,
+    paid: count(raw.paid) ?? 0,
+    balance,
+  }
+}
+
+/** «1 250 ₽», «99,5 ₽» — по правилам языка страницы; копейки только когда они есть. */
+export function rublesLabel(amount: number, lang: Lang): string {
+  const n = Number.isFinite(amount) ? amount : 0
+  return `${new Intl.NumberFormat(lang, { maximumFractionDigits: 2 }).format(n)}\u00a0₽`
+}
+
+/** Контуры тёмных модулей QR одним SVG-путём: по одной полосе на подряд идущие модули строки. `size` — сторона в
+ *  модулях (viewBox `0 0 size size`), `border` — свободное поле вокруг. Матрицу даёт `encode()` из `uqr`. */
+export function qrPath(matrix: readonly (readonly boolean[])[], border = 2): { size: number; d: string } {
+  const side = matrix.length
+  const parts: string[] = []
+  matrix.forEach((row, y) => {
+    let x = 0
+    while (x < row.length) {
+      if (!row[x]) {
+        x++
+        continue
+      }
+      const start = x
+      while (x < row.length && row[x]) x++
+      parts.push(`M${start + border} ${y + border}h${x - start}v1h-${x - start}z`)
+    }
+  })
+  return { size: side + border * 2, d: parts.join('') }
+}
+
+export type ShareResult = 'shared' | 'copied' | 'cancelled' | 'failed'
+
+export interface ShareEnv {
+  /** `navigator.share`, если он есть. */
+  readonly share?: (data: { title?: string; url: string }) => Promise<void>
+  readonly copy: (text: string) => Promise<void>
+}
+
+/** «Поделиться»: окно шаринга ОС, где оно есть, иначе копирование. Закрыл окно (`AbortError`) — не ошибка. Окно не
+ *  открылось по другой причине — пробуем скопировать. */
+export async function shareLink(url: string, title: string, env: ShareEnv): Promise<ShareResult> {
+  if (env.share) {
+    try {
+      await env.share({ title, url })
+      return 'shared'
+    } catch (err) {
+      if (err instanceof Error && err.name === 'AbortError') return 'cancelled'
+    }
+  }
+  try {
+    await env.copy(url)
+    return 'copied'
+  } catch {
+    return 'failed'
+  }
 }

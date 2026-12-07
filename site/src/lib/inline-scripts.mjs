@@ -5,6 +5,10 @@ import { createHash } from 'node:crypto'
 /** Класс `.js` на <html> — включает появление блоков, сворачивание FAQ и анимации столбиков. */
 export const JS_CLASS = "document.documentElement.classList.add('js')"
 
+/** Шапка (Э12): есть cookie `sonar_who` — ставим `data-who` на <html> до первой отрисовки, и CSS сразу показывает
+ *  кружок аватара вместо «Войти». Ник не читаем и не проверяем — это делает `Header.astro` (`lib/header-session.ts`). */
+export const WHO_ATTR = "if(/(?:^|;\\s*)sonar_who=[^;]/.test(document.cookie))document.documentElement.dataset.who='1'"
+
 /** Языки с префиксом в адресе — как `LANGS` без `ru` (тест `csp.test.ts` сверяет). */
 export const PREFIXED_LANGS = ['en', 'uk', 'es', 'de', 'pl']
 
@@ -20,4 +24,4 @@ export function cspHash(source) {
   return `sha256-${createHash('sha256').update(source).digest('base64')}`
 }
 
-export const INLINE_SCRIPT_HASHES = [JS_CLASS, NOT_FOUND_LANG].map(cspHash)
+export const INLINE_SCRIPT_HASHES = [JS_CLASS, WHO_ATTR, NOT_FOUND_LANG].map(cspHash)

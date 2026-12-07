@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { readProfileExtras, seatsLabel, subscriptionCard, telegramLabel } from './account-profile'
+import { encode } from 'uqr'
+import { qrPath, readProfileExtras, readReferral, rublesLabel, seatsLabel, shareLink, subscriptionCard, telegramLabel } from './account-profile'
 import { NO_DEEP, type DeepStatus } from './account-subscription'
 
 const NOW = Date.UTC(2026, 11, 7, 12)
@@ -79,5 +80,96 @@ describe('карточка подписки', () => {
       line: 'Место в подписке друга до 17 декабря 2026 г.',
       action: 'connect',
     })
+  })
+})
+
+describe('«Приглашения»: ответ /web/referral', () => {
+  const ok = { code: 'ABC234', link: 'https://try-sonar.ru/?ref=ABC234', invited: 5, paid: 2, balance: 1250.5 }
+
+  it('читает код, ссылку и цифры', () => {
+    expect(readReferral(ok)).toEqual(ok)
+  })
+
+  it('без приглашённых — нули', () => {
+    expect(readReferral({ ...ok, invited: 0, paid: 0, balance: 0 })).toEqual({ ...ok, invited: 0, paid: 0, balance: 0 })
+  })
+
+  it('кривой код или не объект — null', () => {
+    for (const bad of [null, undefined, 'x', [], 5, {}, { ...ok, code: 'abc234' }, { ...ok, code: 'ABC' }, { ...ok, code: 7 }])
+      expect(readReferral(bad)).toBeNull()
+  })
+
+  it('чужая или битая ссылка заменяется своей, цифры-мусор — нулями', () => {
+    const own = 'https://try-sonar.ru/?ref=ABC234'
+    expect(readReferral({ ...ok, link: 'http://try-sonar.ru/?ref=ABC234' })?.link).toBe(own)
+    expect(readReferral({ ...ok, link: 'https://try-sonar.ru/?ref=ZZZ222' })?.link).toBe(own)
+    expect(readReferral({ ...ok, link: 'javascript:alert(1)' })?.link).toBe(own)
+    expect(readReferral({ ...ok, link: null })?.link).toBe(own)
+    expect(readReferral({ ...ok, invited: -1, paid: 'x', balance: NaN })).toMatchObject({ invited: 0, paid: 0, balance: 0 })
+    expect(readReferral({ ...ok, balance: -5 })?.balance).toBe(0)
+  })
+
+  it('баланс — рубли по правилам языка', () => {
+    const norm = (s: string) => s.replace(/[\u00a0\u202f]/g, ' ')
+    expect(norm(rublesLabel(1250, 'ru'))).toBe('1 250 ₽')
+    expect(norm(rublesLabel(99.5, 'ru'))).toBe('99,5 ₽')
+    expect(norm(rublesLabel(0, 'en'))).toBe('0 ₽')
+    expect(norm(rublesLabel(1250, 'en'))).toBe('1,250 ₽')
+  })
+})
+
+describe('QR-код ссылки', () => {
+  it('путь собирает полосы подряд идущих модулей', () => {
+    expect(qrPath([[true, true, false], [false, true, false], [false, false, false]], 1)).toEqual({
+      size: 5,
+      d: 'M1 1h2v1h-2zM2 2h1v1h-1z',
+    })
+  })
+
+  it('пустая матрица — пустой путь', () => {
+    expect(qrPath([], 2)).toEqual({ size: 4, d: '' })
+  })
+
+  it('настоящая ссылка кодируется в квадрат, и путь не пуст', () => {
+    const { data } = encode('https://try-sonar.ru/?ref=ABC234', { ecc: 'M', border: 0 })
+    expect(data.length).toBeGreaterThan(20)
+    expect(data.every((row) => row.length === data.length)).toBe(true)
+    const { size, d } = qrPath(data)
+    expect(size).toBe(data.length + 4)
+    expect(d.startsWith('M')).toBe(true)
+  })
+})
+
+describe('«Поделиться»', () => {
+  const url = 'https://try-sonar.ru/?ref=ABC234'
+  const copied: string[] = []
+  const copy = async (s: string) => void copied.push(s)
+
+  it('есть окно шаринга — оно и открывается, копировать не нужно', async () => {
+    copied.length = 0
+    const seen: unknown[] = []
+    expect(await shareLink(url, 'Sonar', { share: async (d) => void seen.push(d), copy })).toBe('shared')
+    expect(seen).toEqual([{ title: 'Sonar', url }])
+    expect(copied).toEqual([])
+  })
+
+  it('нет окна шаринга — копируем', async () => {
+    copied.length = 0
+    expect(await shareLink(url, 'Sonar', { copy })).toBe('copied')
+    expect(copied).toEqual([url])
+  })
+
+  it('закрыл окно — это не ошибка и не копирование', async () => {
+    copied.length = 0
+    const share = async () => Promise.reject(new DOMException('закрыто', 'AbortError'))
+    expect(await shareLink(url, 'Sonar', { share, copy })).toBe('cancelled')
+    expect(copied).toEqual([])
+  })
+
+  it('окно не открылось по другой причине — копируем; копирование тоже не вышло — failed', async () => {
+    copied.length = 0
+    const share = async () => Promise.reject(new DOMException('нельзя', 'NotAllowedError'))
+    expect(await shareLink(url, 'Sonar', { share, copy })).toBe('copied')
+    expect(await shareLink(url, 'Sonar', { copy: () => Promise.reject(new Error('нет')) })).toBe('failed')
   })
 })

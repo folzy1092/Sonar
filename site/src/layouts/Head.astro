@@ -2,7 +2,7 @@
 // <head> всех страниц: заголовок, описание, canonical, hreflang, Open Graph, значок. Трекеров нет.
 import '../styles/global.css'
 import { SITE_URL } from '../config'
-import { JS_CLASS } from '../lib/inline-scripts.mjs'
+import { JS_CLASS, WHO_ATTR } from '../lib/inline-scripts.mjs'
 import { LANGS, LOCALES, href, type Lang } from '../i18n'
 import { ogImagePath } from '../lib/og'
 import favicon from '../../../brand/icon/sonar_icon_dark.svg?url'
@@ -49,3 +49,4 @@ const canonical = new URL(href(lang, path), SITE_URL).href
 <meta name="twitter:card" content="summary_large_image" />
 
 <script is:inline set:html={JS_CLASS} />
+<script is:inline set:html={WHO_ATTR} />

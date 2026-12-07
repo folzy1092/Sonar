@@ -1,5 +1,8 @@
 ---
-// Шапка (SITE.md §2): знак + «Sonar», разделы, «Кабинет» (`/account`, владелец 2026-12-07), флаг языка. На телефоне разделы уходят в меню по кнопке.
+// Шапка (SITE.md §2): знак + «Sonar», разделы, вход в кабинет (`/account`), флаг языка. На телефоне разделы уходят в меню по кнопке.
+// Вход в кабинет (WEB_ACCOUNT Э12): вошёл (cookie `sonar_who`) — круглый аватар, нет — «Войти». Решает скрипт внизу; до его
+// запуска встроенный скрипт из <head> (`WHO_ATTR`) уже поставил `data-who` на <html>, и CSS показывает нужную кнопку без мигания.
+// Тем же скриптом `?ref=` запоминается на 30 дней и дописывается к ссылкам на бота.
 import { href, useT, type Lang } from '../i18n'
 import Icon from './Icon.astro'
 import LangSwitch from './LangSwitch.astro'
@@ -12,6 +15,7 @@ interface Props {
 
 const { lang, path } = Astro.props
 const { t } = useT(lang)
+const accountHref = href(lang, '/account')
 
 const NAV = [
   { label: t('Возможности'), path: '/#features' },
@@ -44,9 +48,23 @@ const NAV = [
     </nav>
 
     <div class="hdr__end">
-      <a class="hdr__acc" href={href(lang, '/account')} aria-current={path === '/account' ? 'page' : undefined}>
+      <a class="hdr__login" href={accountHref} aria-current={path === '/account' ? 'page' : undefined}>
         <Icon name="mc:user-3-line" size={18} />
-        <span class="hdr__acc-text">{t('Кабинет')}</span>
+        <span class="hdr__login-text">{t('Войти')}</span>
+      </a>
+      <a
+        class="hdr__me"
+        href={accountHref}
+        aria-label={t('Кабинет')}
+        title={t('Кабинет')}
+        aria-current={path === '/account' ? 'page' : undefined}
+        data-hdr-me
+        data-label={t('Кабинет · @{nick}')}
+      >
+        <span class="hdr__me-circle">
+          <span class="hdr__me-letter" data-hdr-letter aria-hidden="true"></span>
+          <img class="hdr__me-img" data-hdr-img alt="" width="32" height="32" decoding="async" hidden />
+        </span>
       </a>
       <LangSwitch lang={lang} path={path} />
       <button class="hdr__burger" type="button" aria-expanded="false" aria-label={t('Меню')} data-burger>
@@ -147,7 +165,7 @@ const NAV = [
     gap: 8px;
   }
 
-  .hdr__acc {
+  .hdr__login {
     display: inline-flex;
     align-items: center;
     gap: 8px;
@@ -164,20 +182,20 @@ const NAV = [
       border-color var(--t) var(--ease);
   }
 
-  .hdr__acc:hover,
-  .hdr__acc[aria-current='page'] {
+  .hdr__login:hover,
+  .hdr__login[aria-current='page'] {
     background: var(--hover);
   }
 
   /* на телефоне — только значок, подпись остаётся для экранного диктора */
   @media (max-width: 480px) {
-    .hdr__acc {
+    .hdr__login {
       width: 40px;
       padding: 0;
       justify-content: center;
     }
 
-    .hdr__acc-text {
+    .hdr__login-text {
       position: absolute;
       width: 1px;
       height: 1px;
@@ -185,6 +203,63 @@ const NAV = [
       clip-path: inset(50%);
       white-space: nowrap;
     }
+  }
+
+  /* аватар: 32 px, нажимаемая область 40 px */
+  .hdr__me {
+    position: relative;
+    display: none;
+    width: 40px;
+    height: 40px;
+    place-items: center;
+    border-radius: var(--r-pill);
+    text-decoration: none;
+  }
+
+  .hdr__me-circle {
+    position: relative;
+    display: grid;
+    place-items: center;
+    width: 32px;
+    height: 32px;
+    overflow: hidden;
+    border-radius: 50%;
+    background: var(--surface-3);
+    box-shadow: 0 0 0 1px var(--border-strong);
+    transition: box-shadow var(--t) var(--ease);
+  }
+
+  .hdr__me:hover .hdr__me-circle,
+  .hdr__me[aria-current='page'] .hdr__me-circle {
+    box-shadow: 0 0 0 2px var(--text-3);
+  }
+
+  .hdr__me-letter {
+    font-family: var(--font-display);
+    font-weight: 700;
+    font-size: 13px;
+    line-height: 1;
+    color: var(--text-2);
+  }
+
+  .hdr__me-img {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+  }
+
+  .hdr__me-img[hidden] {
+    display: none;
+  }
+
+  :global(html[data-who]) .hdr__login {
+    display: none;
+  }
+
+  :global(html[data-who]) .hdr__me {
+    display: grid;
   }
 
   .hdr__burger {
@@ -287,7 +362,56 @@ const NAV = [
 </style>
 
 <script>
+  import {
+    REF_STORAGE_KEY,
+    accountLabel,
+    avatarSrc,
+    nickLetter,
+    readRef,
+    readWho,
+    refToStore,
+    withRefStart,
+  } from '../lib/header-session'
+
   const SCROLL_EDGE = 8
+
+  // ---- вошёл ли (cookie `sonar_who`) ----
+
+  const who = readWho(document.cookie)
+  const me = document.querySelector<HTMLAnchorElement>('[data-hdr-me]')
+  if (who && me) {
+    const label = accountLabel(who, me.dataset.label ?? '') || who
+    me.setAttribute('aria-label', label)
+    me.title = label
+    const letter = me.querySelector<HTMLElement>('[data-hdr-letter]')
+    if (letter) letter.textContent = nickLetter(who)
+    const img = me.querySelector<HTMLImageElement>('[data-hdr-img]')
+    if (img) {
+      img.onload = () => (img.hidden = false)
+      img.onerror = () => (img.hidden = true)
+      img.src = avatarSrc(who)
+    }
+  } else {
+    // cookie нет или в ней не ник: встроенный скрипт поставил `data-who` зря — возвращаем «Войти»
+    delete document.documentElement.dataset.who
+  }
+
+  // ---- реферальный код: `?ref=` → localStorage на 30 дней → ссылки на бота ----
+
+  try {
+    const now = Date.now()
+    const pack = refToStore(who, location.search, now)
+    if (pack) localStorage.setItem(REF_STORAGE_KEY, pack)
+    const code = readRef(localStorage.getItem(REF_STORAGE_KEY), now)
+    if (code) {
+      for (const a of document.querySelectorAll<HTMLAnchorElement>('a[href^="https://t.me/SonarMusicApp"]')) {
+        a.href = withRefStart(a.getAttribute('href') ?? '', code)
+      }
+    }
+  } catch (err) {
+    // localStorage закрыт (приватный режим, запрет cookie) — приглашение просто не запоминается
+    console.warn('header: реферальный код не сохранён', err)
+  }
 
   for (const header of document.querySelectorAll<HTMLElement>('[data-header]')) {
     const burger = header.querySelector<HTMLButtonElement>('[data-burger]')

@@ -26,6 +26,7 @@ import { parseSupportHash } from '../lib/account-support'
 import { readPayments } from '../lib/pay-live'
 import { initDownload } from './account-download'
 import { initPurchases } from './account-purchases'
+import { initReferral } from './account-referral'
 import { initSecurity } from './account-security'
 import { initSubscription } from './account-subscription'
 import { initSupport } from './account-support'
@@ -106,6 +107,7 @@ export function initAccount(root: HTMLElement): void {
   const toLogin = (message = '', tone: 'error' | 'note' = 'error') => {
     signedNote.hide()
     profile.reset()
+    referral.reset()
     subscription.reset()
     security.reset()
     purchases.reset()
@@ -123,6 +125,7 @@ export function initAccount(root: HTMLElement): void {
   // ---- профиль ----
 
   const profile = initProfile(root, s, () => toLogin())
+  const referral = initReferral(root, () => toLogin())
   const subscription = initSubscription(root, () => toLogin())
   const security = initSecurity(root, { onSessionLost: (message) => toLogin(message, 'note') })
   const purchases = initPurchases(root, () => toLogin())
@@ -136,6 +139,7 @@ export function initAccount(root: HTMLElement): void {
     void purchases.load()
     void support.load()
     void download.load()
+    void referral.load()
     await profile.load()
   }
 
