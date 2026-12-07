@@ -115,7 +115,10 @@ struct MiniPlayer: View {
                         }
                     }
                     .frame(height: Self.lineHeight)
-                    .padding(.horizontal, max(radius, Sp.s4))
+                    // начинается там же, где название, а не под обложкой (владелец 2026-12-07: полоса под обложкой
+                    // смотрится ужасно); справа — от скругления
+                    .padding(.leading, lineLeading(radius: radius))
+                    .padding(.trailing, max(radius, Sp.s4))
                     .padding(.bottom, Self.lineBottom)
                     .transition(.opacity)
                 }
@@ -211,6 +214,12 @@ extension MiniPlayer {
         let artist = ReuploadStore.shared.artistLine(for: track)
         guard let from = engine.playsFrom(for: track) else { return artist }
         return "\(artist) · \(from)"
+    }
+
+    /// Левый край линии прогресса: край колонки названия (поле капсулы + обложка 40 + шаг строки); без обложки — от скругления.
+    private func lineLeading(radius: CGFloat) -> CGFloat {
+        guard style.cover != .hidden else { return max(radius, Sp.s4) }
+        return (compact ? 6 : Sp.s2) + 40 + (compact ? Sp.s2 : 10)
     }
 
     /// Строка трека: обложка в кольце и название с исполнителем. Прогресс, «Свой звук» и «Дальше» — только у текущего.
