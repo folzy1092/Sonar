@@ -163,8 +163,8 @@ const STAT_BARS = [34, 52, 41, 68, 59, 86, 72, 48, 64, 92, 77, 58]
                 <div class="fb">
                   <svg class="fb__lines" viewBox="0 0 240 120" preserveAspectRatio="none" focusable="false">
                     {/* Sonar → вниз до середины, там развилка наискось: к SoundCloud оборвано, к Яндексу — рабочий путь (владелец 2026-12-07) */}
-                    <path class="fb__cut" d="M120 64 L71 98" />
-                    <path class="fb__cross" d="M92 74 L99 81 M99 74 L92 81" />
+                    <path class="fb__cut" d="M120 64 L101.3 77 M89.7 85 L71 98" />
+                    <path class="fb__cross" d="M92 77.5 L99 84.5 M99 77.5 L92 84.5" />
                     <path class="fb__ok" d="M120 38 L120 64 L169 98" />
                   </svg>
                   <span class="fb__node fb__sonar"><Logo size={20} /></span>
@@ -385,7 +385,7 @@ const STAT_BARS = [34, 52, 41, 68, 59, 86, 72, 48, 64, 92, 77, 58]
 
   /* резерв */
   /* Схема 240×120: Sonar сверху, под ним два сервиса. От Sonar линия идёт вниз до середины и расходится наискось: к первому
-     оборвана (красный пунктир, крест чуть выше линии), ко второму цела (зелёная). Размер держит пропорция, поэтому на телефоне схема просто уменьшается. */
+     оборвана (красный пунктир, крест в разрыве линии), ко второму цела (зелёная). Размер держит пропорция, поэтому на телефоне схема просто уменьшается. */
   .art-fallback { padding-block: 14px; }
   .fb { position: relative; height: 100%; aspect-ratio: 2 / 1; }
   .fb__lines { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
