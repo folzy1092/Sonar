@@ -37,7 +37,7 @@
   - двойное нажатие горячей клавиши, пока окно открывается.
 
 Вопросы владельцу:
-- Правки prune в `server/deploy/builds.py`, worktree `../sonar-likes` и ветки `fix/likes-restore` на этом Mac нет (наверное, на ПК). Закоммить prune с ПК или скажи, где взять. Worktree и ветку убери там: `git worktree remove ../sonar-likes`, `git branch -d fix/likes-restore`.
+- prune сборок (`server/sonar/builds.py`) в main уже умеет то, что просили: не трогает сборки «на сайте», а отозванные чистит. Это `3d5b686d`, тесты `test_prune_keeps_builds_shown_on_site` и `test_prune_drops_revoked_build_even_if_shown_on_site`. Других правок prune, worktree `../sonar-likes` и ветки `fix/likes-restore` нет ни на этом Mac, ни на GitHub. Если на ПК в `git status` всплывёт `builds.py` — сверить с main и закоммитить разницу. Worktree убирать там же: `git worktree remove ../sonar-likes`.
 - `selfbot/code/tools/notify.py` на этом Mac нет, уведомления шли пушем приложения.
 
 # Передача 2026-12-08 (Э5 быстрый лайк, ПК) → `main`
