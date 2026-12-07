@@ -95,6 +95,13 @@ p { margin: 0; text-wrap: pretty; }
   border-radius: var(--r-sm);
 }
 
+:where(ul, ol)[class] {
+  /* у своих списков (с классом) нет браузерного отступа 40px: точка или номер рисуются самим компонентом, и пункт
+     встаёт по левому краю текста, а не уезжает вправо (владелец 2026-12-07) */
+  margin: 0;
+  padding: 0;
+}
+
 .sr-only {
   position: absolute;
   width: 1px;

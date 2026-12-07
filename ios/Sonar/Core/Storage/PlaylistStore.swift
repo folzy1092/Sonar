@@ -211,13 +211,14 @@ final class PlaylistStore {
     }
 
     func setHidden(_ id: String, _ hidden: Bool) {
-        edit(id) { $0.hidden = hidden }
+        edit(id, live: false) { $0.hidden = hidden }
     }
 
     func delete(_ id: String) {
         guard playlists.contains(where: { $0.id == id }) else { return }
         playlists.removeAll { $0.id == id }
         save()
+        ListShareLive.shared.forget(id)
     }
 
     /// Добавить треки; возвращает, сколько добавилось (уже лежащие пропускаются).
@@ -263,11 +264,13 @@ final class PlaylistStore {
         edit(id) { $0.tracks = list }
     }
 
-    private func edit(_ id: String, _ change: (inout SonarPlaylist) -> Void) {
+    /// `live: false` — правка, которой нет в снимке «Поделиться» (скрытие в Медиатеке): живая ссылка не переотправляется.
+    private func edit(_ id: String, live: Bool = true, _ change: (inout SonarPlaylist) -> Void) {
         guard let index = playlists.firstIndex(where: { $0.id == id }) else { return }
         change(&playlists[index])
         playlists[index].updatedAt = now()
         save()
+        if live { ListShareLive.shared.edited(id) }
     }
 
     // MARK: - Альбомы и исполнители

@@ -63,7 +63,7 @@ async def share_list_get(code: str, request: Request, response: Response):
     who = viewer(request)
     list_shares.record_open(con, code, f"u:{who}" if who else f"ip:{client_ip(request)}")
     # private: общий кэш прокси не должен съедать открытия (и со входом ответ засчитывается этому пользователю)
-    response.headers["Cache-Control"] = "private, max-age=300"
+    response.headers["Cache-Control"] = "private, max-age=30"
     return {"v": shares.VERSION, **data}
 
 

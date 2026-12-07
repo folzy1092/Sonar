@@ -436,7 +436,8 @@ struct PlaylistScreen: View {
                 .transition(.scale.combined(with: .opacity))
             }
             if !tracks.isEmpty {
-                ListShareButton(kind: "playlist", name: exportName, tracks: tracks, fallback: shareText)
+                ListShareButton(kind: "playlist", name: exportName, tracks: tracks, fallback: shareText,
+                                playlistID: ownPlaylistID)
             }
         }
     }
@@ -448,6 +449,12 @@ struct PlaylistScreen: View {
         case .mix, .recent, .sonar: true
         default: false
         }
+    }
+
+    /// id своего плейлиста Sonar — для живой ссылки «Поделиться» (`ListShareLive`); у остальных — nil.
+    private var ownPlaylistID: String? {
+        if case let .sonar(id) = source { return id }
+        return nil
     }
 
     private var isOwnList: Bool {

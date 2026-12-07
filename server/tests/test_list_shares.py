@@ -92,6 +92,64 @@ def test_daily_limit_counts_only_new_snapshots(api, con):
     assert c.post("/api/share", headers=h, json=snap(name="лишний")).status_code == 200, "через сутки — снова можно"
 
 
+def test_source_makes_link_live(api, con):
+    c, h = api
+    first = c.post("/api/share", headers=h, json=snap(source="pl:abc-1"))
+    assert first.status_code == 200
+    code = first.json()["code"]
+    created = con.execute("SELECT created_at FROM list_shares WHERE code = ?", (code,)).fetchone()[0]
+    more = snap(source="pl:abc-1", tracks=snap()["tracks"] + [{"ref": "yt:dQw4w9WgXcQ", "title": "Новый", "artist": "Я"}])
+    assert c.post("/api/share", headers=h, json=more).json()["code"] == code, "тот же source — тот же код"
+    got = c.get(f"/api/share/p/{code}").json()
+    assert [t["ref"] for t in got["tracks"]] == ["ym:123", "sc:456", "yt:dQw4w9WgXcQ"], "состав обновился"
+    assert con.execute("SELECT created_at FROM list_shares WHERE code = ?", (code,)).fetchone()[0] == created
+    # убрали трек и переименовали — тот же код, новый состав
+    assert c.post("/api/share", headers=h, json=snap(source="pl:abc-1", name="Утро", tracks=snap()["tracks"][:1])).json()["code"] == code
+    got = c.get(f"/api/share/p/{code}").json()
+    assert got["name"] == "Утро" and len(got["tracks"]) == 1
+    # другой source с тем же составом — отдельная ссылка; тот же состав без source — тоже
+    other = c.post("/api/share", headers=h, json=snap(source="pl:other", name="Утро", tracks=snap()["tracks"][:1])).json()["code"]
+    plain = c.post("/api/share", headers=h, json=snap(name="Утро", tracks=snap()["tracks"][:1])).json()["code"]
+    assert len({code, other, plain}) == 3
+    assert c.post("/api/share", headers=h, json=snap(name="Утро", tracks=snap()["tracks"][:1])).json()["code"] == plain
+    assert c.get(f"/api/share/p/{code}").json()["name"] == "Утро", "снимок без source живую ссылку не трогает"
+
+
+def test_source_repeats_do_not_spend_daily_limit(api):
+    c, h = api
+    code = c.post("/api/share", headers=h, json=snap(source="pl:live")).json()["code"]
+    for i in range(list_shares.DAILY_NEW + 5):
+        assert c.post("/api/share", headers=h, json=snap(source="pl:live", name=f"Версия {i}")).json()["code"] == code
+    # лимит новых на месте: одна живая ссылка уже есть, ещё DAILY_NEW - 1 новых влезает, следующая — нет
+    for i in range(list_shares.DAILY_NEW - 1):
+        assert c.post("/api/share", headers=h, json=snap(source=f"pl:n{i}")).status_code == 200
+    assert c.post("/api/share", headers=h, json=snap(source="pl:one-more")).status_code == 429
+    assert c.post("/api/share", headers=h, json=snap(source="pl:live", name="ещё")).json()["code"] == code, "обновление при полном лимите"
+
+
+def test_source_is_per_user(api, con):
+    c, h = api
+    code = c.post("/api/share", headers=h, json=snap(source="pl:1")).json()["code"]
+    token = c.post("/api/auth/register", json={"login": "ivan", "password": "secret-pass", "device": {**PC, "id": "pc-2"}}).json()["session"]
+    h2 = {"Authorization": f"Bearer {token}"}
+    theirs = c.post("/api/share", headers=h2, json=snap(source="pl:1", name="Чужой")).json()["code"]
+    assert theirs != code, "тот же source у другого человека — своя ссылка"
+    assert c.get(f"/api/share/p/{code}").json()["name"] == "Вечер", "чужая отправка мою не трогает"
+
+
+def test_bad_source_is_ignored(api, con):
+    c, h = api
+    for bad in ("", "x" * 81, "pl:привет", "pl 1", "pl:1;drop", 5, None, ["pl:1"], {"a": 1}):
+        r = c.post("/api/share", headers=h, json=snap(source=bad))
+        assert r.status_code == 200, bad
+        assert con.execute("SELECT source FROM list_shares WHERE code = ?", (r.json()["code"],)).fetchone()[0] is None
+    # без source — прежнее поведение: тот же снимок — тот же код (все кривые source сводятся к одному снимку)
+    codes = {c.post("/api/share", headers=h, json=snap(source=bad)).json()["code"] for bad in ("", "pl 1", 5)}
+    assert len(codes) == 1
+    ok = c.post("/api/share", headers=h, json=snap(source="x" * 80)).json()["code"]
+    assert con.execute("SELECT source FROM list_shares WHERE code = ?", (ok,)).fetchone()[0] == "x" * 80
+
+
 def test_body_limits(api):
     c, h = api
     big = snap(tracks=[{"ref": f"ym:{i}", "title": "x" * 150, "artist": "y" * 150} for i in range(1, 200)])
@@ -137,7 +195,12 @@ def test_normalize_matches_clients_body(case):
     # тело, которое собрали бы ПК и iPhone, сервер чистит в то же самое
     raw = {"kind": case["kind"], "name": case["title"], "tracks": case["tracks"]}
     raw.update({k: case[k] for k in ("artist", "cover") if case[k] is not None})
-    assert list_shares.normalize(raw) == case["expect"]
+    # `source` (id плейлиста для живой ссылки) в чистый снимок не входит — сервер хранит его отдельно (source_of)
+    want = case["expect"]
+    if want and "source" in want:
+        raw["source"] = want["source"]
+    assert list_shares.source_of(raw) == (want or {}).get("source")
+    assert list_shares.normalize(raw) == (want and {k: v for k, v in want.items() if k != "source"})
 
 
 @pytest.mark.parametrize("case", FIXTURE["snapshots"], ids=lambda c: c["name"])

@@ -1,13 +1,15 @@
 """Публичные страницы плейлиста и альбома (docs/PACK_2.md §7, API.md «Ссылки»): `try-sonar.ru/p/<код>`.
 
-Снимок, а не живая ссылка: имя, обложка и до 200 треков на момент «Поделиться». Тот же снимок от того же человека —
-тот же код, новых снимков — 20 в сутки на человека. Ник (`by`) ставит сервер из сессии, телу не верим. Треки — только
+Имя, обложка и до 200 треков на момент «Поделиться». Без `source` — снимок: тот же снимок от того же человека — тот
+же код, новых — 20 в сутки на человека. С `source` (id плейлиста на клиенте, решение владельца 2026-12-07) ссылка
+живая: тот же код, состав обновляется при каждой отправке, повторы в лимит не идут. Ник (`by`) ставит сервер из сессии, телу не верим. Треки — только
 сервисов, которые умеет страница трека (`shares.SERVICES`, id по `shares.ID_RE`): локальные файлы и прочее выкидываем.
 """
 from __future__ import annotations
 
 import hashlib
 import json
+import re
 import secrets
 import sqlite3
 
@@ -20,6 +22,7 @@ TOTAL_MAX = 100_000
 BODY_MAX = 256 * 1024
 DAILY_NEW = 20
 DAY_MS = 24 * 3600 * 1000
+SOURCE_RE = re.compile(r"[A-Za-z0-9:_-]{1,80}")
 
 # «N треков» на языках сайта: (одна, несколько, много) — для en/es/de две формы
 _TRACKS = {"ru": ("трек", "трека", "треков"), "uk": ("трек", "треки", "треків"), "pl": ("utwór", "utwory", "utworów"),
@@ -93,32 +96,59 @@ def _key(d: dict) -> str:
     return hashlib.sha256(json.dumps(d, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 
+def source_of(raw) -> str | None:
+    """`source` из тела — id плейлиста на клиенте (`pl:<id>`): 1–80 символов `[A-Za-z0-9:_-]`. Кривой — None (не ошибка)."""
+    s = raw.get("source") if isinstance(raw, dict) else None
+    return s if isinstance(s, str) and SOURCE_RE.fullmatch(s) else None
+
+
 def create(con: sqlite3.Connection, user_id: str, raw, now: int | None = None) -> str:
-    """Код снимка: тот же снимок от того же человека — прежний код (в лимит не идёт); новых — `DAILY_NEW` в сутки."""
+    """Код снимка: тот же снимок от того же человека — прежний код (в лимит не идёт); новых — `DAILY_NEW` в сутки.
+
+    С `source` ссылка живая: пара (user_id, source) — один код навсегда, каждая отправка заменяет состав в той же
+    строке (`created_at` не трогаем), в дневной лимит это не идёт. Конфликта с `UNIQUE (user_id, snap_key)` нет по
+    построению: у строк с `source` `snap_key` — не хеш состава, а `sha256("src:" + source)`, он постоянный и состав
+    его не меняет; у строк без `source` это хеш состава, и такие хеши с хешем от «src:…» не пересекаются. Поэтому
+    «тот же состав, но другой source» (и тот же состав без source) — отдельные строки, они друг другу не мешают.
+    Без `source` — прежний снимок: тот же состав — тот же код."""
     d = normalize(raw)
     if d is None:
         raise shares.ShareError("Нечем делиться")
     now = now or now_ms()
-    key = _key(d)
-    row = con.execute("SELECT code FROM list_shares WHERE user_id = ? AND snap_key = ?", (user_id, key)).fetchone()
-    if row:
-        return row["code"]
+    source = source_of(raw)
+    key = _key(d) if source is None else hashlib.sha256(f"src:{source}".encode()).hexdigest()
+    data = json.dumps(d, ensure_ascii=False)
+
+    def existing() -> str | None:
+        if source is None:
+            row = con.execute("SELECT code FROM list_shares WHERE user_id = ? AND snap_key = ?", (user_id, key)).fetchone()
+        else:
+            row = con.execute("SELECT code FROM list_shares WHERE user_id = ? AND source = ?", (user_id, source)).fetchone()
+        return row["code"] if row else None
+
+    def refresh(code: str) -> str:
+        if source is not None:
+            con.execute("UPDATE list_shares SET data_json = ?, snap_key = ?, kind = ? WHERE code = ?", (data, key, d["kind"], code))
+        return code
+
+    code = existing()
+    if code:
+        return refresh(code)
     made = con.execute("SELECT COUNT(*) FROM list_shares WHERE user_id = ? AND created_at > ?",
                        (user_id, now - DAY_MS)).fetchone()[0]
     if made >= DAILY_NEW:
         raise ListShareLimit()
-    data = json.dumps(d, ensure_ascii=False)
     for _ in range(8):
         code = "".join(secrets.choice(shares.ALPHABET) for _ in range(shares.CODE_LEN))
         try:
-            con.execute("INSERT INTO list_shares (code, user_id, snap_key, kind, data_json, created_at) VALUES (?,?,?,?,?,?)",
-                        (code, user_id, key, d["kind"], data, now))
+            con.execute("INSERT INTO list_shares (code, user_id, snap_key, kind, data_json, created_at, source) VALUES (?,?,?,?,?,?,?)",
+                        (code, user_id, key, d["kind"], data, now, source))
             return code
         except sqlite3.IntegrityError:
-            # тот же снимок успел записать параллельный запрос — отдаём его код
-            row = con.execute("SELECT code FROM list_shares WHERE user_id = ? AND snap_key = ?", (user_id, key)).fetchone()
-            if row:
-                return row["code"]
+            # тот же снимок (или тот же source) успел записать параллельный запрос — отдаём его код
+            found = existing()
+            if found:
+                return refresh(found)
             continue
     raise shares.ShareError("Не получилось выдать код, попробуй ещё раз")
 

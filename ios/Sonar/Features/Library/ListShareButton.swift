@@ -10,6 +10,8 @@ struct ListShareButton: View {
     var artist: String?
     var cover: String?
     var fallback: String?
+    /// id своего плейлиста Sonar (не альбом, не Любимые): по нему ссылка остаётся живой — `ListShareLive`.
+    var playlistID: String?
     var size: CGFloat = 52
     @Environment(OfflineMode.self) private var offline
     @Environment(Router.self) private var router
@@ -50,7 +52,8 @@ struct ListShareButton: View {
     }
 
     private func share() {
-        guard let body = ListShare.body(kind: kind, name: name, tracks: tracks, artist: artist, cover: cover) else {
+        guard let body = ListShare.body(kind: kind, name: name, tracks: tracks, artist: artist, cover: cover,
+                                     playlistID: playlistID) else {
             router.say(t("Нечем делиться — в списке нет треков из сервисов"))
             return
         }
@@ -61,6 +64,7 @@ struct ListShareButton: View {
             sharing = false
             switch result {
             case let .success(code):
+                ListShareLive.shared.remember(source: body["source"].string)
                 if let url = ListShare.url(code: code, lang: lang) { shareItem = ListShareItem(url: url) }
             case .failure(.offline): router.say(t("В офлайне ссылку не сделать"))
             case .failure(.signedOut): router.say(t("Войди в аккаунт Sonar, чтобы делиться плейлистами"))

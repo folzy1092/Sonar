@@ -4,10 +4,17 @@ import Foundation
 /// `POST /api/share` с `kind` → ссылка `try-sonar.ru/p/<код>`; открыть — `sonar://playlist/<код>` или ссылка сайта,
 /// снимок с сервера (`GET /api/share/p/<код>`) превращается обратно в треки. Правила — как ПК `lib/list-share.ts`
 /// (**менять в обоих местах**), общий пример — `site/src/lib/list-share.fixture.json`.
+/// Живая ссылка своего плейлиста (`source: "pl:<id>"`, `liveSource`, множество «расшарено») — тоже как ПК
+/// (`lib/list-share.ts`, `lib/list-share-live.ts`), **менять в обоих местах**; рабочая часть — `ListShareLive`.
 enum ListShare {
     static let tracksMax = 200
     static let maxDurationMs = 6 * 3600 * 1000
     static let kinds: Set<String> = ["playlist", "album"]
+    /// `pl:<id>` целиком — не длиннее 80 знаков (как на сервере).
+    static let sourceMax = 80
+    static let sourcePrefix = "pl:"
+    /// Сколько расшаренных плейлистов помним (новые вытесняют старые).
+    static let sharedLimit = 500
 
     /// Строка трека в снимке: то, что видно на странице сайта и в предпросмотре.
     struct Item: Equatable, Sendable {
@@ -64,12 +71,47 @@ enum ListShare {
         item(ref: track.ref, title: track.title, artist: track.artist, durationMs: Double(track.durationMs), cover: track.coverURL)
     }
 
+    /// `pl:<id>` для сервера (символы `[A-Za-z0-9:_-]`, до 80); id с чужими символами или слишком длинный — nil:
+    /// чистить такой id нельзя, два разных плейлиста слились бы в одну живую ссылку. Как ПК `listShareSource`.
+    nonisolated static func liveSource(_ id: String?) -> String? {
+        guard let id, !id.isEmpty else { return nil }
+        let source = sourcePrefix + id
+        guard source.utf8.count <= sourceMax else { return nil }
+        let ok = source.utf8.allSatisfy { b in
+            (b >= 0x30 && b <= 0x39) || (b >= 0x41 && b <= 0x5A) || (b >= 0x61 && b <= 0x7A) || b == 0x3A || b == 0x5F || b == 0x2D
+        }
+        return ok ? source : nil
+    }
+
+    /// Свой плейлист из `source` тела (`pl:<id>`); иначе nil.
+    nonisolated static func playlistID(ofSource source: String?) -> String? {
+        guard let source, source.hasPrefix(sourcePrefix), source.count > sourcePrefix.count else { return nil }
+        return String(source.dropFirst(sourcePrefix.count))
+    }
+
+    /// Множество «расшарено» из строки в памяти (JSON-массив строк, как `sonar.shared_lists` на ПК): чужое — пропуск.
+    nonisolated static func parseShared(_ raw: String?) -> [String] {
+        guard let raw, let data = raw.data(using: .utf8), let value = try? JSONValue(data: data) else { return [] }
+        var seen = Set<String>()
+        return value.items.compactMap(\.string).filter { seen.insert($0).inserted }
+    }
+
+    /// Обратно в строку для памяти: последние `sharedLimit`.
+    nonisolated static func encodeShared(_ ids: [String]) -> String {
+        let value = JSONValue.array(ids.suffix(sharedLimit).map { .string($0) })
+        guard let data = try? JSONEncoder().encode(value) else { return "[]" }
+        return String(decoding: data, as: UTF8.self)
+    }
+
     /// Тело `POST /api/share`: только треки сервисов, первые 200, `total` — если было больше. Делиться нечем — nil.
-    static func body(kind: String, name: String, items: [Item?], artist: String? = nil, cover: String? = nil) -> JSONValue? {
+    /// `playlistID` — id своего плейлиста Sonar (не альбом, не Любимые, не чужой): по нему ссылка остаётся живой.
+    static func body(kind: String, name: String, items: [Item?], artist: String? = nil, cover: String? = nil,
+                     playlistID: String? = nil) -> JSONValue? {
         let good = uniqueRefs(items.compactMap { $0 })
         let title = text(name)
         guard kinds.contains(kind), !title.isEmpty, !good.isEmpty else { return nil }
         var out: [String: JSONValue] = ["kind": .string(kind), "name": .string(title)]
+        if kind == "playlist", let source = liveSource(playlistID) { out["source"] = .string(source) }
         let who = text(artist)
         if !who.isEmpty { out["artist"] = .string(who) }
         if let cover, ShareLinkCodec.validCover(cover) { out["cover"] = .string(cover) }
@@ -78,8 +120,9 @@ enum ListShare {
         return .object(out)
     }
 
-    static func body(kind: String, name: String, tracks: [Track], artist: String? = nil, cover: String? = nil) -> JSONValue? {
-        body(kind: kind, name: name, items: tracks.map(item), artist: artist, cover: cover)
+    static func body(kind: String, name: String, tracks: [Track], artist: String? = nil, cover: String? = nil,
+                     playlistID: String? = nil) -> JSONValue? {
+        body(kind: kind, name: name, items: tracks.map(item), artist: artist, cover: cover, playlistID: playlistID)
     }
 
     static func json(_ i: Item) -> JSONValue {

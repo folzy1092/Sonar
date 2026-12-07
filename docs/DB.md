@@ -553,7 +553,7 @@ CREATE INDEX sync_rows_type_key ON sync_rows(type, key);   -- названия �
 CREATE TABLE list_shares (                     -- страница /p/<код> (list_shares.py)
   code        TEXT PRIMARY KEY,                -- 7 знаков base62, общий алфавит с shares
   user_id     TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-  snap_key    TEXT NOT NULL,                   -- sha256 нормализованного снимка: тот же снимок — тот же код
+  snap_key    TEXT NOT NULL,                   -- без source: sha256 нормализованного снимка (тот же снимок — тот же код); с source: sha256("src:"+source), постоянный
   kind        TEXT NOT NULL,                   -- playlist | album
   data_json   TEXT NOT NULL,                   -- {kind, name, artist?, cover?, total?, tracks}; by — при выдаче, из users
   created_at  INTEGER NOT NULL,
@@ -564,6 +564,10 @@ CREATE INDEX list_shares_user_at ON list_shares(user_id, created_at);   -- ли�
 -- «Вместе» (community.py, API.md §5а-1): колонки добавляются миграцией `db.COLUMNS` (ALTER TABLE, если нет)
 ALTER TABLE list_shares ADD COLUMN opens INTEGER NOT NULL DEFAULT 0;   -- открытия GET /share/p/<код> не владельцем, раз в сутки на пару
 ALTER TABLE list_shares ADD COLUMN saves INTEGER NOT NULL DEFAULT 0;   -- «Сохранить к себе», раз на пользователя
+-- живая ссылка (2026-12-07): id плейлиста на клиенте (`pl:<id>`, 1–80 знаков [A-Za-z0-9:_-]); NULL — обычный снимок.
+-- С source повторная отправка обновляет data_json и kind той же строки (тот же код, created_at не трогаем, в лимит не идёт)
+ALTER TABLE list_shares ADD COLUMN source TEXT;
+CREATE UNIQUE INDEX list_shares_source ON list_shares(user_id, source) WHERE source IS NOT NULL;   -- создаётся в db._migrate после ALTER
 CREATE TABLE list_share_opens (                -- кто открывал: нужна для «раз в сутки» и счёта за неделю; строки старше 7 суток стираются
   code TEXT NOT NULL REFERENCES list_shares(code) ON DELETE CASCADE,
   who  TEXT NOT NULL,                          -- u:<user_id> или ip:<адрес>

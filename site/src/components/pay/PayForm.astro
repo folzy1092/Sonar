@@ -272,7 +272,7 @@ const strings = {
     gap: clamp(24px, 4vw, 56px);
     align-items: start;
   }
-  .pay__form { display: grid; gap: 28px; min-width: 0; }
+  .pay__form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 28px; min-width: 0; }
   .pay__head { display: grid; gap: 12px; justify-items: start; }
   .pay__title { font-size: clamp(32px, 4.6vw, 52px); }
   .pay__group { margin: 0; padding: 0; border: 0; display: grid; gap: 12px; min-width: 0; }
@@ -469,7 +469,8 @@ const strings = {
   }
 
   .pay__submit { display: grid; gap: 10px; }
-  .pay__btn { width: 100%; min-height: 54px; font-size: 16px; }
+  .pay__btn { width: 100%; min-height: 54px; font-size: 16px; white-space: normal; text-wrap: balance; line-height: 1.25; padding-block: 12px; }
+  /* длинная подпись («Оплата появится в ближайшем обновлении») переносится, а не распирает форму шире экрана */
   .pay__terms { font-size: 13px; text-align: center; }
 
   /* ——— сводка ——— */

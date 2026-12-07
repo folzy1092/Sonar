@@ -276,7 +276,7 @@ def test_old_open_rows_are_purged(client, con):
     con.execute("INSERT INTO list_share_opens (code, who, day) VALUES (?, 'ip:1.1.1.1', ?)", (code, now_ms() // DAY - 7))
     client.get(f"/api/share/p/{code}", headers=a)
     assert [r["who"] for r in con.execute("SELECT who FROM list_share_opens")] == [f"u:{uid(con, 'anna')}"]
-    assert client.get(f"/api/share/p/{code}", headers=a).headers["cache-control"] == "private, max-age=300"
+    assert client.get(f"/api/share/p/{code}", headers=a).headers["cache-control"] == "private, max-age=30"
 
 
 def test_listeners_query_uses_time_index(con):

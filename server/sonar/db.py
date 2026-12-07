@@ -576,6 +576,8 @@ COLUMNS = [
     # «Вместе»: счётчики снимков плейлистов за всё время (list_shares.record_open / record_save)
     ("list_shares", "opens", "INTEGER NOT NULL DEFAULT 0"),
     ("list_shares", "saves", "INTEGER NOT NULL DEFAULT 0"),
+    # живая ссылка на плейлист: id плейлиста на клиенте (`pl:<id>`), NULL — обычный снимок (list_shares.create)
+    ("list_shares", "source", "TEXT"),
     # адрес вебхука (в нём токен Discord) — Fernet, как secret_enc; открытый `url` обнуляется в Webhooks.encrypt_old_urls
     ("webhooks", "url_enc", "TEXT"),
 ]
@@ -592,6 +594,8 @@ def _migrate(con: sqlite3.Connection) -> None:
         have = {r["name"] for r in con.execute(f"PRAGMA table_info({table})")}
         if col not in have:
             con.execute(f"ALTER TABLE {table} ADD COLUMN {col} {decl}")
+    # индекс по добавленной колонке — только после ALTER (в SCHEMA на старой базе колонки ещё нет)
+    con.execute("CREATE UNIQUE INDEX IF NOT EXISTS list_shares_source ON list_shares(user_id, source) WHERE source IS NOT NULL")
 
 
 def kv_get(con: sqlite3.Connection, key: str) -> str | None:

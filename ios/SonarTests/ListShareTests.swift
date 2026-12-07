@@ -20,7 +20,8 @@ final class ListShareTests: XCTestCase {
                                durationMs: $0["duration_ms"].number, cover: $0["cover_url"].string)
             }
             let got = ListShare.body(kind: c["kind"].string ?? "", name: c["title"].string ?? "", items: items,
-                                     artist: c["artist"].string, cover: c["cover"].string)
+                                     artist: c["artist"].string, cover: c["cover"].string,
+                                     playlistID: c["playlist_id"].string)
             let want: JSONValue? = c["expect"] == .null ? nil : c["expect"]
             XCTAssertEqual(got, want, c["name"].string ?? "")
         }
@@ -53,6 +54,63 @@ final class ListShareTests: XCTestCase {
         XCTAssertEqual(body?["total"].int, 201)
         XCTAssertEqual(body?["tracks"].items.count, 200)
         XCTAssertNil(ListShare.body(kind: "playlist", name: "Мало", items: Array(items.prefix(3)))?["total"].int)
+    }
+
+    func testLiveSource() {
+        XCTAssertEqual(ListShare.liveSource("pl_01HXYZ-abc"), "pl:pl_01HXYZ-abc")
+        XCTAssertEqual(ListShare.liveSource("a:b_c-D9"), "pl:a:b_c-D9")
+        XCTAssertNil(ListShare.liveSource(nil))
+        XCTAssertNil(ListShare.liveSource(""))
+        XCTAssertNil(ListShare.liveSource("pl 1/.."))
+        XCTAssertNil(ListShare.liveSource("плейлист"))
+        // `pl:` + id — не длиннее 80: 77 знаков id ещё можно, 78 — уже нет
+        XCTAssertEqual(ListShare.liveSource(String(repeating: "a", count: 77)), "pl:" + String(repeating: "a", count: 77))
+        XCTAssertNil(ListShare.liveSource(String(repeating: "a", count: 78)))
+    }
+
+    func testBodySourceOnlyForPlaylist() {
+        let items = [ListShare.item(ref: "sc:42", title: "Песня", artist: "Группа", durationMs: nil, cover: nil)]
+        XCTAssertEqual(ListShare.body(kind: "playlist", name: "Мой", items: items, playlistID: "pl_1")?["source"].string, "pl:pl_1")
+        XCTAssertNil(ListShare.body(kind: "album", name: "Альбом", items: items, playlistID: "pl_1")?["source"].string)
+        XCTAssertNil(ListShare.body(kind: "playlist", name: "Мой", items: items, playlistID: "pl 1")?["source"].string)
+        XCTAssertNil(ListShare.body(kind: "playlist", name: "Мой", items: items)?["source"].string)
+    }
+
+    func testPlaylistIDOfSource() {
+        XCTAssertEqual(ListShare.playlistID(ofSource: "pl:pl_1"), "pl_1")
+        XCTAssertNil(ListShare.playlistID(ofSource: "pl:"))
+        XCTAssertNil(ListShare.playlistID(ofSource: "x:pl_1"))
+        XCTAssertNil(ListShare.playlistID(ofSource: nil))
+    }
+
+    func testSharedSetRoundTrip() {
+        XCTAssertEqual(ListShare.parseShared(nil), [])
+        XCTAssertEqual(ListShare.parseShared("мусор"), [])
+        XCTAssertEqual(ListShare.parseShared("{\"a\":1}"), [])
+        XCTAssertEqual(ListShare.parseShared("[\"a\",1,\"b\",\"a\"]"), ["a", "b"])
+        let many = (1...600).map { "pl_\($0)" }
+        let kept = ListShare.parseShared(ListShare.encodeShared(many))
+        XCTAssertEqual(kept.count, 500)
+        XCTAssertEqual(kept.first, "pl_101")
+        XCTAssertEqual(kept.last, "pl_600")
+    }
+
+    @MainActor
+    func testLiveRememberAndForget() throws {
+        let suite = "ListShareLiveTests"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defaults.removePersistentDomain(forName: suite)
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let live = ListShareLive(defaults: defaults)
+        live.remember(source: "pl:pl_1")
+        live.remember(source: "pl:pl_1")
+        live.remember(source: nil)
+        XCTAssertTrue(live.isShared("pl_1"))
+        XCTAssertEqual(ListShare.parseShared(defaults.string(forKey: ListShareLive.storageKey)), ["pl_1"])
+        XCTAssertTrue(ListShareLive(defaults: defaults).isShared("pl_1"))
+        live.forget("pl_1")
+        XCTAssertFalse(live.isShared("pl_1"))
+        XCTAssertEqual(ListShare.parseShared(defaults.string(forKey: ListShareLive.storageKey)), [])
     }
 
     func testSnapshotTracksPlayable() throws {
