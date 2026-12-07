@@ -25,8 +25,8 @@ import type { Lang } from '../i18n'
 interface SecStrings {
   lang: Lang
   errors: Record<SecurityErrorKey | 'network', string>
-  pw: Record<'set' | 'none' | 'change' | 'create' | 'saving' | 'needOld' | 'mismatch' | 'saved', string>
-  tg: Record<'linked' | 'linkedNoName' | 'none' | 'unlink' | 'unlinking' | 'failed' | 'denied' | 'expired' | 'lost', string>
+  pw: Record<'set' | 'none' | 'change' | 'create' | 'save' | 'saving' | 'needOld' | 'changed' | 'created' | 'eyeShow' | 'eyeHide', string>
+  tg: Record<'linked' | 'none' | 'unlink' | 'unlinking' | 'failed' | 'denied' | 'expired' | 'lost', string>
   privacy: { failed: string }
   devices: { thisOne: string; seen: string; when: SeenTemplates; signOut: string; signingOut: string; signOutOthers: string }
   danger: { deleting: string; needPassword: string; deleted: string; nickLabel: string; deepNote: string }
@@ -105,68 +105,172 @@ export function initSecurity(root: HTMLElement, hooks: SecurityHooks): SecurityV
 
   // ---- пароль ----
 
+  /** Сколько в строке «Пароль» висит «Пароль сменён». */
+  const FLASH_MS = 4000
+
   const pwForm = q<HTMLFormElement>('[data-pw-form]')
   const pwStatus = q('[data-pw-status]')
+  const pwOpen = q<HTMLButtonElement>('[data-pw-open]')
   const pwOldRow = q('[data-pw-old-row]')
   const pwSubmit = q<HTMLButtonElement>('[data-pw-submit]')
-  const pwOk = q('[data-pw-ok]')
+  const pwEye = q<HTMLButtonElement>('[data-pw-eye]')
+  const pwErrOld = q('[data-err-old]')
+  const pwErrNext = q('[data-err-next]')
   const pwError = q('[data-pw-error]')
   const field = (form: HTMLFormElement | null, name: string) => form?.elements.namedItem(name) as HTMLInputElement | null
+  let flashTimer = 0
 
+  /** Ошибка под полем: текст, красная рамка и `aria-invalid`; пустой текст — убрать. */
+  function setFieldError(input: HTMLInputElement | null, box: HTMLElement | null, message: string): void {
+    setText(box, message)
+    if (!input) return
+    if (message) input.setAttribute('aria-invalid', 'true')
+    else input.removeAttribute('aria-invalid')
+  }
+
+  function clearPasswordErrors(): void {
+    setFieldError(field(pwForm, 'old'), pwErrOld, '')
+    setFieldError(field(pwForm, 'next'), pwErrNext, '')
+    setText(pwError, '')
+  }
+
+  function setEye(visible: boolean): void {
+    const next = field(pwForm, 'next')
+    if (next) next.type = visible ? 'text' : 'password'
+    if (!pwEye) return
+    pwEye.setAttribute('aria-pressed', String(visible))
+    pwEye.setAttribute('aria-label', visible ? s.pw.eyeHide : s.pw.eyeShow)
+  }
+
+  /** Строка «Пароль»: состояние, подпись кнопки и ник для менеджера паролей. Пока висит «Пароль сменён», состояние не трогаем. */
   function renderPassword(): void {
     const has = account?.hasPassword === true
-    if (pwStatus) pwStatus.textContent = has ? s.pw.set : s.pw.none
+    if (pwStatus && !flashTimer) pwStatus.textContent = has ? s.pw.set : s.pw.none
+    if (pwOpen) pwOpen.textContent = has ? s.pw.change : s.pw.create
     show(pwOldRow, has)
-    if (pwSubmit) pwSubmit.textContent = has ? s.pw.change : s.pw.create
+    const user = field(pwForm, 'username')
+    if (user) {
+      user.defaultValue = account?.username ?? ''
+      user.value = account?.username ?? ''
+    }
+    setEye(false)
   }
+
+  function flashPassword(message: string): void {
+    if (!pwStatus) return
+    window.clearTimeout(flashTimer)
+    pwStatus.textContent = message
+    pwStatus.dataset.flash = ''
+    flashTimer = window.setTimeout(() => {
+      flashTimer = 0
+      delete pwStatus.dataset.flash
+      renderPassword()
+    }, FLASH_MS)
+  }
+
+  function clearFlash(): void {
+    window.clearTimeout(flashTimer)
+    flashTimer = 0
+    if (pwStatus) delete pwStatus.dataset.flash
+  }
+
+  function openPassword(): void {
+    clearPasswordErrors()
+    show(pwForm, true)
+    pwOpen?.setAttribute('aria-expanded', 'true')
+    ;(account?.hasPassword ? field(pwForm, 'old') : field(pwForm, 'next'))?.focus()
+  }
+
+  /** Закрыть форму и стереть всё введённое: пароли нигде не хранятся, даже в черновике. */
+  function closePassword(returnFocus: boolean): void {
+    pwForm?.reset()
+    clearPasswordErrors()
+    setEye(false)
+    show(pwForm, false)
+    pwOpen?.setAttribute('aria-expanded', 'false')
+    if (returnFocus) pwOpen?.focus()
+    renderPassword()
+  }
+
+  pwOpen?.addEventListener('click', () => (pwForm?.hidden === false ? closePassword(true) : openPassword()))
+  q('[data-pw-cancel]')?.addEventListener('click', () => closePassword(true))
+  // мышь на «Отмене» не отнимает фокус у поля: иначе проверка по blur сдвинет разметку, и клик промахнётся
+  q('[data-pw-cancel]')?.addEventListener('mousedown', (e) => e.preventDefault())
+  pwEye?.addEventListener('click', () => setEye(pwEye.getAttribute('aria-pressed') !== 'true'))
+  pwForm?.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape') return
+    e.preventDefault()
+    e.stopPropagation()
+    closePassword(true)
+  })
+
+  // проверка по blur: длину нового пароля; правка поля гасит его ошибку
+  const oldInput = field(pwForm, 'old')
+  const nextInput = field(pwForm, 'next')
+  nextInput?.addEventListener('blur', () => {
+    if (nextInput.value && passwordProblem(nextInput.value)) setFieldError(nextInput, pwErrNext, s.errors.password_short)
+  })
+  nextInput?.addEventListener('input', () => {
+    setFieldError(nextInput, pwErrNext, '')
+    setText(pwError, '')
+  })
+  oldInput?.addEventListener('input', () => {
+    setFieldError(oldInput, pwErrOld, '')
+    setText(pwError, '')
+  })
 
   pwForm?.addEventListener('submit', async (e) => {
     e.preventDefault()
-    if (!account || !pwSubmit) return
-    const old = field(pwForm, 'old')
-    const next = field(pwForm, 'next')
-    const repeat = field(pwForm, 'repeat')
-    if (!old || !next || !repeat) return
-    setText(pwOk, '')
-    setText(pwError, '')
-    if (account.hasPassword && !old.value) {
-      setText(pwError, s.pw.needOld)
-      return old.focus()
+    if (!account || !pwSubmit || !oldInput || !nextInput) return
+    clearPasswordErrors()
+    const hadPassword = account.hasPassword
+    if (hadPassword && !oldInput.value) {
+      setFieldError(oldInput, pwErrOld, s.pw.needOld)
+      return oldInput.focus()
     }
-    const problem = passwordProblem(next.value, repeat.value)
-    if (problem) {
-      setText(pwError, problem === 'short' ? s.errors.password_short : s.pw.mismatch)
-      return (problem === 'short' ? next : repeat).focus()
+    if (passwordProblem(nextInput.value)) {
+      setFieldError(nextInput, pwErrNext, s.errors.password_short)
+      return nextInput.focus()
     }
-    const label = pwSubmit.textContent ?? ''
     pwSubmit.disabled = true
     pwSubmit.textContent = s.pw.saving
     try {
-      const payload = account.hasPassword ? { new_password: next.value, old_password: old.value } : { new_password: next.value }
+      const payload = hadPassword ? { new_password: nextInput.value, old_password: oldInput.value } : { new_password: nextInput.value }
       const res = await call('/password', { method: 'PUT', body: payload })
       if (res.ok) {
-        pwForm.reset()
         account = { ...account, hasPassword: true }
-        renderPassword()
+        closePassword(true)
+        renderTelegram()
         renderDelete()
-        setText(pwOk, s.pw.saved)
+        flashPassword(hadPassword ? s.pw.changed : s.pw.created)
         return
       }
       const err = failure(res, 'password')
-      if (!err.lost) setText(pwError, err.text)
+      if (err.lost) return
+      // ошибка стоит под полем, к которому относится; остальное — над кнопками
+      const key = securityErrorKey(res.status, res.data, 'password')
+      if (key === 'bad_old_password' || key === 'bad_password') {
+        setFieldError(oldInput, pwErrOld, err.text)
+        oldInput.focus()
+      } else if (key === 'password_short') {
+        setFieldError(nextInput, pwErrNext, err.text)
+        nextInput.focus()
+      } else {
+        setText(pwError, err.text)
+      }
     } catch (err) {
       console.warn('account: пароль не сохранён', err)
       setText(pwError, s.errors.network)
     } finally {
       pwSubmit.disabled = false
-      // подпись вернула renderPassword, если пароль сохранился; иначе — прежняя
-      if (pwSubmit.textContent === s.pw.saving) pwSubmit.textContent = label
+      pwSubmit.textContent = s.pw.save
     }
   })
 
   // ---- Telegram ----
 
   const tgStatus = q('[data-tg-status]')
+  const tgWhy = q('[data-tg-why]')
   const tgLinkBtn = q<HTMLButtonElement>('[data-tg-link]')
   const tgUnlinkBtn = q<HTMLButtonElement>('[data-tg-unlink]')
   const tgWait = q('[data-tg-wait]')
@@ -178,12 +282,16 @@ export function initSecurity(root: HTMLElement, hooks: SecurityHooks): SecurityV
 
   function renderTelegram(): void {
     const linked = account?.telegramLinked === true
-    if (tgStatus) {
-      tgStatus.textContent = !linked ? s.tg.none : account?.telegramName ? s.tg.linked.replace('{name}', account.telegramName) : s.tg.linkedNoName
-    }
+    if (tgStatus) tgStatus.textContent = !linked ? s.tg.none : account?.telegramName ? `@${account.telegramName}` : s.tg.linked
     show(tgLinkBtn, !linked)
     show(tgUnlinkBtn, linked)
-    if (tgUnlinkBtn) tgUnlinkBtn.textContent = s.tg.unlink
+    if (tgUnlinkBtn) {
+      // Telegram — последний способ входа, пока нет пароля: сервер такое не даст, поэтому не даём и кнопку
+      const locked = linked && account?.hasPassword !== true
+      tgUnlinkBtn.textContent = s.tg.unlink
+      tgUnlinkBtn.disabled = locked
+    }
+    setText(tgWhy, linked && account?.hasPassword !== true ? s.errors.no_password : '')
   }
 
   function stopTelegram(message = ''): void {
@@ -279,8 +387,7 @@ export function initSecurity(root: HTMLElement, hooks: SecurityHooks): SecurityV
       console.warn('account: Telegram не отвязан', err)
       setText(tgError, s.errors.network)
     } finally {
-      tgUnlinkBtn.disabled = false
-      tgUnlinkBtn.textContent = s.tg.unlink
+      renderTelegram()
     }
   })
 
@@ -548,9 +655,9 @@ export function initSecurity(root: HTMLElement, hooks: SecurityHooks): SecurityV
     account = null
     saved = {}
     devices = []
-    pwForm?.reset()
-    setText(pwOk, '')
-    setText(pwError, '')
+    clearFlash()
+    closePassword(false)
+    setText(tgWhy, '')
     setText(tgError, '')
     setText(privacyError, '')
     setText(devError, '')

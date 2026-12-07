@@ -53,13 +53,12 @@ export const readLinkStart: (raw: unknown, now: number) => TelegramStart | null 
 
 export const PASSWORD_MIN = 8
 
-export type PasswordProblem = 'short' | 'mismatch'
+export type PasswordProblem = 'short'
 
-/** Новый пароль: не короче 8 символов и повтор совпадает. Всё хорошо — `null`. */
-export function passwordProblem(next: string, repeat: string): PasswordProblem | null {
-  if ([...next].length < PASSWORD_MIN) return 'short'
-  if (next !== repeat) return 'mismatch'
-  return null
+/** Новый пароль: не короче 8 символов (по символам, не по байтам). Всё хорошо — `null`. Повтор пароля не просим:
+ *  в форме есть кнопка «показать пароль». */
+export function passwordProblem(next: string): PasswordProblem | null {
+  return [...next].length < PASSWORD_MIN ? 'short' : null
 }
 
 // ---- ошибки ----

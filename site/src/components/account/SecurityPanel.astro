@@ -51,7 +51,7 @@ const DEVICE_ICONS = {
 const strings = {
   lang,
   errors: {
-    bad_old_password: t('Старый пароль не подходит'),
+    bad_old_password: t('Текущий пароль не подходит'),
     bad_password: t('Пароль не подходит'),
     password_short: t('Новый пароль короче 8 символов'),
     no_password: t('Сначала задай пароль: Telegram — последний способ входа, его отвязать нельзя'),
@@ -63,19 +63,21 @@ const strings = {
     network: t('Нет связи с сервером. Проверь интернет и попробуй ещё раз'),
   },
   pw: {
-    set: t('Пароль задан'),
-    none: t('Пароля нет — входишь через Telegram. Задай пароль, чтобы входить и без него'),
-    change: t('Сменить пароль'),
-    create: t('Задать пароль'),
+    set: t('Задан'),
+    none: t('Не задан'),
+    change: t('Сменить'),
+    create: t('Задать'),
+    save: t('Сохранить пароль'),
     saving: t('Сохраняем…'),
-    needOld: t('Введи старый пароль'),
-    mismatch: t('Пароли не совпали'),
-    saved: t('Пароль сохранён. На остальных устройствах ты вышел из аккаунта'),
+    needOld: t('Введи текущий пароль'),
+    changed: t('Пароль сменён'),
+    created: t('Пароль задан'),
+    eyeShow: t('Показать пароль'),
+    eyeHide: t('Скрыть пароль'),
   },
   tg: {
-    linked: t('Привязан: @{name}'),
-    linkedNoName: t('Telegram привязан'),
-    none: t('Telegram не привязан'),
+    linked: t('Привязан'),
+    none: t('Не привязан'),
     unlink: t('Отвязать'),
     unlinking: t('Отвязываем…'),
     failed: t('Не получилось начать привязку. Попробуй ещё раз'),
@@ -123,55 +125,78 @@ const strings = {
     <article class="card block" aria-labelledby="sec-login-title">
       <header class="block__head">
         <h3 class="block__title" id="sec-login-title">{t('Способы входа')}</h3>
-        <p class="muted">{t('Логин и пароль или Telegram. Один способ нужен всегда.')}</p>
+        <p class="muted">{t('Один способ входа нужен всегда')}</p>
       </header>
 
-      <div class="part">
-        <h4 class="part__title">{t('Пароль')}</h4>
-        <p class="muted part__status" data-pw-status></p>
-        <form class="form" data-pw-form novalidate>
-          <label class="field" data-pw-old-row hidden>
-            <span class="field__label">{t('Старый пароль')}</span>
-            <input class="field__input" name="old" type="password" autocomplete="current-password" />
-          </label>
-          <label class="field">
-            <span class="field__label">{t('Новый пароль')}</span>
-            <input class="field__input" name="next" type="password" autocomplete="new-password" />
-            <span class="field__hint muted">{t('Не короче 8 символов')}</span>
-          </label>
-          <label class="field">
-            <span class="field__label">{t('Повтори новый пароль')}</span>
-            <input class="field__input" name="repeat" type="password" autocomplete="new-password" />
-          </label>
-          <p class="note" role="status" data-pw-ok hidden></p>
-          <p class="error" role="alert" data-pw-error hidden></p>
-          <div class="actions">
-            <button class="btn btn--primary" type="submit" data-pw-submit></button>
+      <ul class="ways">
+        <li class="way">
+          <div class="way__row">
+            <span class="way__icon"><Icon name="mc:lock-line" size={22} /></span>
+            <div class="way__text">
+              <span class="way__name">{t('Пароль')}</span>
+              <span class="way__state muted" role="status" data-pw-status></span>
+            </div>
+            <button class="btn way__btn" type="button" aria-expanded="false" aria-controls="sec-pw-form" data-pw-open></button>
           </div>
-        </form>
-      </div>
 
-      <div class="part">
-        <h4 class="part__title">Telegram</h4>
-        <p class="muted part__status" data-tg-status></p>
-        <div class="actions">
-          <button class="btn" type="button" data-tg-link>
-            <Icon name="si:telegram" size={20} />
-            {t('Привязать Telegram')}
-          </button>
-          <button class="btn btn--ghost" type="button" data-tg-unlink hidden></button>
-        </div>
-        <div class="wait" data-tg-wait hidden>
-          <p class="wait__title">{t('Подтверди привязку в Telegram')}</p>
-          <p class="muted">{t('Откроется бот Sonar. Нажми «Разрешить» в нём, и привязка появится здесь сама.')}</p>
-          <p class="wait__url muted" data-tg-url></p>
-          <div class="actions">
-            <a class="btn btn--primary" href="https://t.me" target="_blank" rel="noopener" data-tg-open>{t('Открыть бота')}</a>
-            <button class="btn btn--ghost" type="button" data-tg-cancel>{t('Отмена')}</button>
+          <form class="pw" id="sec-pw-form" data-pw-form novalidate hidden>
+            <!-- ник для менеджера паролей: он сохранит новый пароль к нужному входу -->
+            <input class="sr-only" type="text" name="username" autocomplete="username" tabindex="-1" aria-hidden="true" readonly />
+            <div class="field" data-pw-old-row>
+              <label class="field__label" for="sec-pw-old">{t('Текущий пароль')}</label>
+              <input class="field__input" id="sec-pw-old" name="old" type="password" autocomplete="current-password" aria-describedby="sec-pw-old-err" />
+              <p class="field__error" id="sec-pw-old-err" role="alert" data-err-old hidden></p>
+            </div>
+            <div class="field">
+              <label class="field__label" for="sec-pw-next">{t('Новый пароль')}</label>
+              <div class="field__wrap">
+                <input
+                  class="field__input field__input--eye"
+                  id="sec-pw-next"
+                  name="next"
+                  type="password"
+                  autocomplete="new-password"
+                  aria-describedby="sec-pw-next-hint sec-pw-next-err"
+                />
+                <button class="eye" type="button" aria-pressed="false" aria-controls="sec-pw-next" data-pw-eye>
+                  <span class="eye__on"><Icon name="mc:eye-line" size={20} /></span>
+                  <span class="eye__off"><Icon name="mc:eye-close-line" size={20} /></span>
+                </button>
+              </div>
+              <p class="field__hint muted" id="sec-pw-next-hint">{t('Не короче 8 символов')}</p>
+              <p class="field__error" id="sec-pw-next-err" role="alert" data-err-next hidden></p>
+            </div>
+            <p class="error" role="alert" data-pw-error hidden></p>
+            <div class="actions">
+              <button class="btn btn--primary" type="submit" data-pw-submit>{t('Сохранить пароль')}</button>
+              <button class="btn btn--ghost" type="button" data-pw-cancel>{t('Отмена')}</button>
+            </div>
+          </form>
+        </li>
+
+        <li class="way">
+          <div class="way__row">
+            <span class="way__icon"><Icon name="si:telegram" size={22} /></span>
+            <div class="way__text">
+              <span class="way__name">Telegram</span>
+              <span class="way__state muted" data-tg-status></span>
+            </div>
+            <button class="btn way__btn" type="button" data-tg-link>{t('Привязать')}</button>
+            <button class="btn btn--ghost way__btn" type="button" aria-describedby="sec-tg-why" data-tg-unlink hidden>{t('Отвязать')}</button>
           </div>
-        </div>
-        <p class="error" role="alert" data-tg-error hidden></p>
-      </div>
+          <p class="way__why muted" id="sec-tg-why" data-tg-why hidden></p>
+          <div class="wait" data-tg-wait hidden>
+            <p class="wait__title">{t('Подтверди привязку в Telegram')}</p>
+            <p class="muted">{t('Откроется бот Sonar. Нажми «Разрешить» в нём, и привязка появится здесь сама.')}</p>
+            <p class="wait__url muted" data-tg-url></p>
+            <div class="actions">
+              <a class="btn btn--primary" href="https://t.me" target="_blank" rel="noopener" data-tg-open>{t('Открыть бота')}</a>
+              <button class="btn btn--ghost" type="button" data-tg-cancel>{t('Отмена')}</button>
+            </div>
+          </div>
+          <p class="error" role="alert" data-tg-error hidden></p>
+        </li>
+      </ul>
     </article>
 
     <!-- ——— приватность ——— -->
@@ -265,10 +290,44 @@ const strings = {
   .block__head { display: grid; gap: 6px; }
   .block__title { font-size: 20px; }
 
-  .part { display: grid; gap: 12px; justify-items: start; padding-top: 18px; border-top: 1px solid var(--border); }
-  .part:first-of-type { padding-top: 0; border-top: 0; }
-  .part__title { font-size: 16px; }
-  .part__status { margin: 0; overflow-wrap: anywhere; }
+  /* ——— способы входа: два ряда в одной карточке ——— */
+  .ways { display: grid; margin: 0; padding: 0; list-style: none; }
+  .way { display: grid; gap: 14px; padding-block: 16px; border-top: 1px solid var(--border); }
+  .way:first-child { border-top: 0; padding-top: 0; }
+  .way:last-child { padding-bottom: 0; }
+  .way__row { display: flex; align-items: center; gap: 14px; min-width: 0; }
+  .way__icon { display: grid; place-items: center; flex: none; width: 40px; height: 40px; border-radius: var(--r-md); background: var(--surface-2); color: var(--text-2); }
+  .way__text { display: grid; gap: 2px; flex: 1; min-width: 0; }
+  .way__name { font-weight: 600; }
+  .way__state { font-size: 14px; overflow-wrap: anywhere; }
+  .way__state[data-flash] { color: var(--ok); }
+  .way__btn { flex: none; min-height: 40px; padding: 0 18px; }
+  .way__why { margin: 0; font-size: 14px; padding-left: 54px; }
+
+  .pw { display: grid; gap: 16px; max-width: 420px; margin-left: 54px; padding: 18px; border-radius: var(--r-lg); border: 1px solid var(--border); background: var(--surface-1); }
+  .field__wrap { position: relative; display: grid; }
+  .field__input--eye { padding-right: 52px; }
+  .eye {
+    position: absolute;
+    top: 50%;
+    right: 6px;
+    display: grid;
+    place-items: center;
+    width: 40px;
+    height: 40px;
+    margin-top: -20px;
+    border: 0;
+    border-radius: var(--r-pill);
+    background: transparent;
+    color: var(--text-2);
+    cursor: pointer;
+    transition: color var(--t) var(--ease), background-color var(--t) var(--ease);
+  }
+  .eye:hover { color: var(--text); background: var(--surface-2); }
+  .eye__off, .eye[aria-pressed='true'] .eye__on { display: none; }
+  .eye[aria-pressed='true'] .eye__off { display: grid; }
+  .field__error { margin: 0; font-size: 14px; color: var(--down); }
+  .field__input[aria-invalid='true'] { border-color: var(--down); }
 
   .form { display: grid; gap: 14px; width: 100%; max-width: 420px; }
   .form[hidden], .field[hidden] { display: none; }
@@ -339,6 +398,8 @@ const strings = {
   :global(.btn--danger:hover) { background: color-mix(in srgb, var(--down) 14%, transparent); border-color: var(--down); }
 
   @media (max-width: 640px) {
+    .pw { margin-left: 0; padding: 16px; }
+    .way__why { padding-left: 0; }
     .row { flex-direction: column; align-items: stretch; gap: 10px; }
     .select { width: 100%; }
     .actions .btn { flex: 1 1 160px; }

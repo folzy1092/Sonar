@@ -109,7 +109,7 @@ const inviteStrings = {
               <button class="btn" type="button" data-key-toggle>{t('Показать')}</button>
               <button class="btn" type="button" data-key-copy>{t('Скопировать')}</button>
               <button class="btn btn--ghost" type="button" data-key-replace>{t('Заменить')}</button>
-              <button class="btn btn--ghost" type="button" data-key-revoke>{t('Отозвать')}</button>
+              <button class="btn key__revoke" type="button" data-key-revoke>{t('Отозвать')}</button>
             </div>
             <div class="key__confirm" role="group" aria-live="polite" data-key-confirm hidden>
               <p data-key-confirm-text></p>
@@ -266,7 +266,7 @@ const inviteStrings = {
   .plan__action { flex: none; }
 
   /* ——— ключ API ——— */
-  .key { display: grid; gap: 18px; padding: clamp(18px, 3vw, 28px); }
+  .key { display: grid; gap: 18px; padding: clamp(18px, 3vw, 28px); container-type: inline-size; }
   .key__head { display: grid; gap: 6px; }
   .key__title { font-size: 20px; }
   .key__none, .key__has { display: grid; gap: 14px; justify-items: start; }
@@ -285,6 +285,20 @@ const inviteStrings = {
   .key__value[data-revealed='true'] { user-select: all; }
   .key__date { margin: 0; font-size: 14px; }
   .key__actions { display: flex; flex-wrap: wrap; gap: 10px; }
+  /* «Отозвать» — текст опасного цвета справа в той же строке, а не одинокая кнопка на второй.
+     Когда четыре кнопки в строку не влезают (узкая карточка), они встают сеткой 2×2 — см. @container ниже. */
+  .key__revoke {
+    --btn-bg: transparent;
+    --btn-fg: var(--down);
+    margin-left: auto;
+    padding: 0 12px;
+    border-color: transparent;
+  }
+  .key__revoke:hover { background: color-mix(in srgb, var(--down) 14%, transparent); border-color: transparent; }
+  @container (max-width: 520px) {
+    [data-key-actions] { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .key__revoke { margin-left: 0; }
+  }
   .key__confirm { display: grid; gap: 12px; padding: 16px; border-radius: var(--r-lg); border: 1px solid var(--border-strong); background: var(--surface-1); }
   .key__error { margin: 0; font-size: 14px; color: var(--down); }
   .key__more { color: var(--text); text-underline-offset: 3px; white-space: nowrap; }

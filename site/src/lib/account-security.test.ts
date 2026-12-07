@@ -59,21 +59,26 @@ describe('аккаунт', () => {
 
 describe('новый пароль', () => {
   it(`короче ${PASSWORD_MIN} символов — слишком короткий`, () => {
-    expect(passwordProblem('1234567', '1234567')).toBe('short')
-    expect(passwordProblem('', '')).toBe('short')
+    expect(passwordProblem('1234567')).toBe('short')
+    expect(passwordProblem('')).toBe('short')
   })
 
-  it('повтор не совпал', () => {
-    expect(passwordProblem('12345678', '12345679')).toBe('mismatch')
+  it(`ровно ${PASSWORD_MIN} символов — подходит`, () => {
+    expect(passwordProblem('12345678')).toBeNull()
   })
 
   it('длину считаем по символам, а не по байтам', () => {
-    expect(passwordProblem('пароль', 'пароль')).toBe('short')
-    expect(passwordProblem('парольпа', 'парольпа')).toBeNull()
+    expect(passwordProblem('пароль')).toBe('short')
+    expect(passwordProblem('парольпа')).toBeNull()
+  })
+
+  it('пробелы — тоже символы, пароль не обрезается', () => {
+    expect(passwordProblem('        ')).toBeNull()
+    expect(passwordProblem('  abc  ')).toBe('short')
   })
 
   it('нормальный пароль — без замечаний', () => {
-    expect(passwordProblem('correct-horse', 'correct-horse')).toBeNull()
+    expect(passwordProblem('correct-horse')).toBeNull()
   })
 })
 
