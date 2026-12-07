@@ -84,8 +84,9 @@ impl log::Log for FileLogger {
   }
   fn log(&self, r: &log::Record) {
     if self.enabled(r.metadata()) {
-      let level = if r.level() == log::Level::Error { "ERROR" } else { "WARN" };
-      write(level, &format!("[{}] {}", r.target(), r.args()));
+      let msg = format!("[{}] {}", r.target(), r.args());
+      let level = if r.level() == log::Level::Error && !is_network_blip(&msg) { "ERROR" } else { "WARN" };
+      write(level, &msg);
     }
   }
   fn flush(&self) {}
@@ -104,6 +105,12 @@ pub struct Pending {
 /// Безвредные «ошибки» браузера: не сбой, а предупреждение движка (ResizeObserver не успел
 /// разослать все уведомления за кадр). В журнал не пишем, в отчётах прошлых версий не считаем.
 const BENIGN_UI: [&str; 2] = ["ResizeObserver loop completed with undelivered notifications", "ResizeObserver loop limit exceeded"];
+
+/// Сбой сети у проверки обновлений (сервер не ответил, нет связи) — не ошибка приложения: в журнал как WARN, чтобы
+/// следующий запуск не предлагал отправить лог из-за каждой неудачной проверки.
+fn is_network_blip(msg: &str) -> bool {
+  msg.starts_with("[tauri_plugin_updater") && msg.contains("error sending request")
+}
 
 fn is_benign(msg: &str) -> bool {
   BENIGN_UI.iter().any(|b| msg.contains(b))
@@ -358,6 +365,13 @@ mod tests {
         "device_id": "dev-1",
       })
     );
+  }
+
+  #[test]
+  fn updater_network_failure_is_not_an_error() {
+    assert!(is_network_blip("[tauri_plugin_updater::updater] failed to check for updates: error sending request for url (https://try-sonar.ru/api/updates/windows/release.json)"));
+    assert!(!is_network_blip("[tauri_plugin_updater::updater] signature verification failed"));
+    assert!(!is_network_blip("[sonar_lib::sync] error sending request for url"));
   }
 
   #[test]
