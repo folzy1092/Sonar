@@ -7,6 +7,7 @@ import {
   isSafeUrl,
   optionLabel,
   parseSiteBuilds,
+  releaseOnly,
   sizeLabel,
 } from '../lib/builds-live'
 import { versionText } from '../lib/build-version'
@@ -23,7 +24,9 @@ async function fetchBuilds(): Promise<SiteBuilds | null> {
     headers: { Accept: 'application/json' },
   })
   if (!res.ok) throw new Error(`builds ${res.status}`)
-  return parseSiteBuilds(await res.json())
+  // на главной — только выпуск: текущая сборка CI (dev) не должна выглядеть «текущей версией» для вошедшего разработчика
+  const builds = parseSiteBuilds(await res.json())
+  return builds ? releaseOnly(builds) : null
 }
 
 function initPicker(panel: HTMLElement, list: readonly SiteBuild[], lang: string): void {

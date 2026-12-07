@@ -3,12 +3,22 @@
 // старые. Список версий разбирает `lib/builds-live.ts`, устройства — `lib/account-security.ts`. Живая часть —
 // `scripts/account-download.ts`.
 import type { SecurityDevice } from './account-security'
-import type { SiteBuild, SiteBuilds } from './builds-live'
+import { CHANNEL_ORDER, type BuildChannel, type SiteBuild, type SiteBuilds } from './builds-live'
 import type { Platform } from './releases'
 
-/** Канал сборок. Сейчас сервер отдаёт один список (релиз); бета и выбор по человеку — Э9. */
-export type BuildChannel = 'release'
+export type { BuildChannel }
 export const DEFAULT_CHANNEL: BuildChannel = 'release'
+
+/** Канал при открытии вкладки — старший из каналов зрителя (сервер отдаёт их от старшего к младшему); нет — релиз. */
+export function defaultChannel(builds: SiteBuilds): BuildChannel {
+  return builds.channels[0] ?? DEFAULT_CHANNEL
+}
+
+/** Сегменты переключателя: каналы зрителя в порядке «Релиз → Бета → Dev». Один канал — переключатель не нужен (пусто). */
+export function channelChoices(builds: SiteBuilds): BuildChannel[] {
+  if (builds.channels.length < 2) return []
+  return CHANNEL_ORDER.filter((c) => builds.channels.includes(c))
+}
 
 /** Порядок платформ в «Других платформах». */
 export const PLATFORM_ORDER: readonly Platform[] = ['windows', 'ios', 'android']
@@ -23,9 +33,9 @@ export function browserPlatform(userAgent: string, touchPoints = 0): Platform | 
   return null
 }
 
-/** Список версий платформы для канала. Канал пока один — Э9 добавит выбор бета / релиз здесь, а не в разметке. */
-export function buildsFor(builds: SiteBuilds, platform: Platform, _channel: BuildChannel = DEFAULT_CHANNEL): readonly SiteBuild[] {
-  return builds[platform]
+/** Список версий платформы только выбранного канала, порядок сервера. */
+export function buildsFor(builds: SiteBuilds, platform: Platform, channel: BuildChannel = DEFAULT_CHANNEL): readonly SiteBuild[] {
+  return builds[platform].filter((b) => b.channel === channel)
 }
 
 /** Платформы, у которых для канала есть хотя бы одна сборка, в порядке `PLATFORM_ORDER`. */

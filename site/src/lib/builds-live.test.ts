@@ -1,5 +1,17 @@
 import { describe, expect, it } from 'vitest'
-import { buildNumber, dateLabel, isSafeUrl, optionLabel, parseSiteBuilds, sizeLabel, type SiteBuild } from './builds-live'
+import {
+  buildNumber,
+  dateLabel,
+  isSafeUrl,
+  optionLabel,
+  parseSiteBuilds,
+  readChannel,
+  readChannels,
+  releaseOnly,
+  sizeLabel,
+  type SiteBuild,
+  type SiteBuilds,
+} from './builds-live'
 
 const build = (over: Partial<SiteBuild> = {}): SiteBuild => ({
   tag: 'windows-v0.3.2',
@@ -9,6 +21,7 @@ const build = (over: Partial<SiteBuild> = {}): SiteBuild => ({
   size: 18_700_000,
   url: 'https://try-sonar.ru/downloads/release/windows-v0.3.2/Sonar-setup.exe',
   current: false,
+  channel: 'release',
   ...over,
 })
 
@@ -105,5 +118,60 @@ describe('адрес в кнопке', () => {
     expect(isSafeUrl('//evil.example/a.exe')).toBe(false)
     expect(isSafeUrl('http://try-sonar.ru/a.exe')).toBe(false)
     expect(isSafeUrl('javascript:alert(1)')).toBe(false)
+  })
+})
+
+describe('канал сборки', () => {
+  it('channel у записи читается; нет или незнакомый — release', () => {
+    const out = parseSiteBuilds({
+      windows: [
+        { version: '0.6.0', url: '/a', channel: 'dev', current: true },
+        { version: '0.5.1', url: '/b', channel: 'beta' },
+        { version: '0.5.0', url: '/c', channel: 'release' },
+        { version: '0.4.0', url: '/d' },
+        { version: '0.3.0', url: '/e', channel: 'nightly' },
+        { version: '0.2.0', url: '/f', channel: 5 },
+      ],
+    })
+    expect(out?.windows.map((b) => b.channel)).toEqual(['dev', 'beta', 'release', 'release', 'release', 'release'])
+  })
+
+  it('channels из корня: порядок сервера, незнакомое и повторы выкинуты', () => {
+    expect(parseSiteBuilds({ channels: ['dev', 'beta', 'release'] })?.channels).toEqual(['dev', 'beta', 'release'])
+    expect(parseSiteBuilds({ channels: ['beta', 'x', 7, 'beta', 'release'] })?.channels).toEqual(['beta', 'release'])
+  })
+
+  it('channels нет, не список или пуст — только release', () => {
+    expect(parseSiteBuilds({})?.channels).toEqual(['release'])
+    expect(parseSiteBuilds({ channels: 'dev' })?.channels).toEqual(['release'])
+    expect(parseSiteBuilds({ channels: [] })?.channels).toEqual(['release'])
+    expect(parseSiteBuilds({ channels: ['x'] })?.channels).toEqual(['release'])
+  })
+
+  it('readChannel и readChannels по отдельности', () => {
+    expect(readChannel('beta')).toBe('beta')
+    expect(readChannel(undefined)).toBe('release')
+    expect(readChannels(['dev'])).toEqual(['dev'])
+  })
+})
+
+describe('главная: только релиз', () => {
+  const builds: SiteBuilds = {
+    windows: [
+      build({ version: '0.6.0+9', channel: 'dev', current: true }),
+      build({ version: '0.5.1', channel: 'beta', current: true }),
+      build({ version: '0.5.0', channel: 'release', current: true }),
+      build({ version: '0.4.0', channel: 'release' }),
+    ],
+    ios: [build({ version: '0.6.0', channel: 'dev', current: true })],
+    android: [],
+    channels: ['dev', 'beta', 'release'],
+  }
+
+  it('сборки dev и beta отбрасываются, порядок релизов сохраняется', () => {
+    const out = releaseOnly(builds)
+    expect(out.windows.map((b) => b.version)).toEqual(['0.5.0', '0.4.0'])
+    expect(out.ios).toEqual([])
+    expect(out.channels).toEqual(['release'])
   })
 })

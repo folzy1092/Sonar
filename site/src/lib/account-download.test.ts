@@ -4,6 +4,8 @@ import {
   availablePlatforms,
   browserPlatform,
   buildsFor,
+  channelChoices,
+  defaultChannel,
   platformReason,
   sessionPlatforms,
   splitPlatforms,
@@ -21,7 +23,7 @@ const device = (over: Partial<SecurityDevice>): SecurityDevice => ({
   ...over,
 })
 
-const build = (version: string, current = false): SiteBuild => ({
+const build = (version: string, current = false, channel: SiteBuild['channel'] = 'release'): SiteBuild => ({
   tag: `v${version}`,
   version,
   build: null,
@@ -29,6 +31,7 @@ const build = (version: string, current = false): SiteBuild => ({
   size: 0,
   url: `/downloads/${version}`,
   current,
+  channel,
 })
 
 const ALL = ['windows', 'ios'] as const
@@ -58,7 +61,7 @@ describe('платформа браузера', () => {
 })
 
 describe('какие платформы доступны', () => {
-  const builds: SiteBuilds = { windows: [build('0.4.0', true)], ios: [build('0.2.0', true)], android: [] }
+  const builds: SiteBuilds = { windows: [build('0.4.0', true)], ios: [build('0.2.0', true)], android: [], channels: ['release'] }
 
   it('платформа без сборки пропускается', () => {
     expect(availablePlatforms(builds)).toEqual(['windows', 'ios'])
@@ -69,9 +72,44 @@ describe('какие платформы доступны', () => {
     expect(availablePlatforms({ ...builds, android: [build('0.1.0', true)] })).toEqual(['windows', 'ios', 'android'])
   })
 
-  it('канал по умолчанию — релиз: список платформы как есть', () => {
-    expect(buildsFor(builds, 'windows')).toBe(builds.windows)
-    expect(buildsFor(builds, 'windows', 'release')).toBe(builds.windows)
+  it('канал по умолчанию — релиз: сборки релиза в порядке сервера', () => {
+    expect(buildsFor(builds, 'windows')).toEqual(builds.windows)
+    expect(buildsFor(builds, 'windows', 'release')).toEqual(builds.windows)
+  })
+})
+
+describe('каналы', () => {
+  const mixed: SiteBuilds = {
+    windows: [build('0.6.0+9', true, 'dev'), build('0.5.1', true, 'beta'), build('0.5.0', true), build('0.4.0')],
+    ios: [build('0.6.0', true, 'dev')],
+    android: [],
+    channels: ['dev', 'beta', 'release'],
+  }
+
+  it('buildsFor отдаёт только сборки выбранного канала', () => {
+    expect(buildsFor(mixed, 'windows', 'dev').map((b) => b.version)).toEqual(['0.6.0+9'])
+    expect(buildsFor(mixed, 'windows', 'beta').map((b) => b.version)).toEqual(['0.5.1'])
+    expect(buildsFor(mixed, 'windows', 'release').map((b) => b.version)).toEqual(['0.5.0', '0.4.0'])
+    expect(buildsFor(mixed, 'ios', 'release')).toEqual([])
+  })
+
+  it('платформа без сборок в канале не попадает в список', () => {
+    expect(availablePlatforms(mixed, 'release')).toEqual(['windows'])
+    expect(availablePlatforms(mixed, 'dev')).toEqual(['windows', 'ios'])
+    expect(availablePlatforms(mixed, 'beta')).toEqual(['windows'])
+  })
+
+  it('по умолчанию — старший канал зрителя (первый в ответе)', () => {
+    expect(defaultChannel(mixed)).toBe('dev')
+    expect(defaultChannel({ ...mixed, channels: ['beta', 'release'] })).toBe('beta')
+    expect(defaultChannel({ ...mixed, channels: ['release'] })).toBe('release')
+    expect(defaultChannel({ ...mixed, channels: [] })).toBe('release')
+  })
+
+  it('сегменты — каналы зрителя в порядке «релиз, бета, dev»; один канал — без переключателя', () => {
+    expect(channelChoices(mixed)).toEqual(['release', 'beta', 'dev'])
+    expect(channelChoices({ ...mixed, channels: ['beta', 'release'] })).toEqual(['release', 'beta'])
+    expect(channelChoices({ ...mixed, channels: ['release'] })).toEqual([])
   })
 })
 

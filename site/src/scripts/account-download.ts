@@ -1,5 +1,5 @@
 // Живая часть вкладки «Скачать» кабинета (docs/WEB_ACCOUNT.md Э7): версии — `GET /api/builds/site` (без входа, разбор
-// общий с главной: `lib/builds-live.ts`), устройства человека — `GET /api/web/devices`. Какие строки и в каком порядке —
+// общий с главной: `lib/builds-live.ts`; с cookie входа — сервер добавляет текущие сборки бета / dev), устройства человека — `GET /api/web/devices`. Какие строки и в каком порядке —
 // `lib/account-download.ts` (покрыта тестами). Данные сервера в разметку — только textContent, адрес — только через
 // `isSafeUrl`. Устройства не ответили — не беда: наверху остаётся платформа браузера; не ответили версии — «недоступно».
 import { apiErrorKind } from '../lib/account'
@@ -8,6 +8,8 @@ import {
   availablePlatforms,
   browserPlatform,
   buildsFor,
+  channelChoices,
+  defaultChannel,
   platformReason,
   splitPlatforms,
   splitVersions,
@@ -33,6 +35,7 @@ interface DownloadStrings {
   mineTitle: string
   otherTitle: string
   allTitle: string
+  channels: Record<BuildChannel, string>
   ios: { steps: string[]; faqLead: string; faqLink: string; faqHref: string }
 }
 
@@ -50,8 +53,9 @@ function show(el: HTMLElement | null, on: boolean): void {
 /** Версии для сайта; не ответили или ответ не того формата — `null`. */
 async function fetchBuilds(): Promise<SiteBuilds | null> {
   try {
+    // cookie входа нужна: по ней сервер решает, каналы бета / dev показывать или нет
     const res = await fetch('/api/builds/site', {
-      credentials: 'omit',
+      credentials: 'same-origin',
       signal: AbortSignal.timeout(BUILDS_TIMEOUT_MS),
       headers: { Accept: 'application/json' },
     })
@@ -77,7 +81,7 @@ async function fetchDevices(): Promise<DevicesReply> {
   }
 }
 
-export function initDownload(root: HTMLElement, onSessionLost: () => void, channel: BuildChannel = 'release'): DownloadView {
+export function initDownload(root: HTMLElement, onSessionLost: () => void): DownloadView {
   const raw = root.querySelector('[data-dl-strings]')?.textContent
   if (!raw) return { load: async () => {}, reset: () => {} }
   const s = JSON.parse(raw) as DownloadStrings
@@ -91,11 +95,17 @@ export function initDownload(root: HTMLElement, onSessionLost: () => void, chann
   const otherBox = q('[data-dl-other]')
   const otherList = q('[data-dl-other-list]')
   const otherTitle = q('[data-dl-other-title]')
+  const switchBox = q('[data-dl-switch]')
+  const segments = q('[data-dl-segments]')
+  const testNote = q('[data-dl-test-note]')
 
   const icons = new Map<string, HTMLElement>()
   root.querySelectorAll<HTMLElement>('[data-dl-icons] [data-platform]').forEach((el) => icons.set(el.dataset.platform ?? '', el))
 
   let run = 0
+  let channel: BuildChannel = 'release'
+  /** Что загружено; нужно, чтобы перерисовать список при смене канала без новых запросов. */
+  let loaded: { builds: SiteBuilds; sessions: readonly SecurityDevice[] } | null = null
 
   const showState = (state: 'loading' | 'empty' | 'body') => {
     show(loading, state === 'loading')
@@ -220,18 +230,58 @@ export function initDownload(root: HTMLElement, onSessionLost: () => void, chann
     return true
   }
 
+  /** Нажатость сегментов и подпись «тестовая сборка» — по выбранному каналу. */
+  function syncSwitch(): void {
+    segments?.querySelectorAll<HTMLElement>('[data-channel]').forEach((el) => {
+      el.setAttribute('aria-pressed', String(el.dataset.channel === channel))
+    })
+    show(testNote, channel !== 'release')
+  }
+
+  function pickChannel(next: BuildChannel): void {
+    if (!loaded || next === channel) return
+    channel = next
+    syncSwitch()
+    showState(render(loaded.builds, loaded.sessions) ? 'body' : 'empty')
+  }
+
+  /** Сегменты «Релиз / Бета / Dev»: только если у зрителя больше одного канала. */
+  function buildSwitch(builds: SiteBuilds): void {
+    const choices = channelChoices(builds)
+    show(switchBox, choices.length > 0)
+    segments?.replaceChildren(
+      ...choices.map((c) => {
+        const button = document.createElement('button')
+        button.type = 'button'
+        button.className = 'seg__btn'
+        button.dataset.channel = c
+        button.textContent = s.channels[c]
+        button.addEventListener('click', () => pickChannel(c))
+        return button
+      }),
+    )
+    syncSwitch()
+  }
+
   async function load(): Promise<void> {
     const me = ++run
     showState('loading')
     const [builds, devices] = await Promise.all([fetchBuilds(), fetchDevices()])
     if (me !== run) return
     if (devices === 'lost') return onSessionLost()
+    loaded = builds ? { builds, sessions: devices } : null
+    channel = builds ? defaultChannel(builds) : 'release'
+    if (builds) buildSwitch(builds)
     showState(builds && render(builds, devices) ? 'body' : 'empty')
   }
 
-  /** Сессии нет: из памяти уходит всё, что относилось к прошлому человеку (названия устройств). */
+  /** Сессии нет: из памяти уходит всё, что относилось к прошлому человеку (названия устройств, его каналы). */
   function reset(): void {
     run++
+    loaded = null
+    channel = 'release'
+    segments?.replaceChildren()
+    show(switchBox, false)
     mineList?.replaceChildren()
     otherList?.replaceChildren()
     showState('loading')

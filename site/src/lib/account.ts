@@ -180,7 +180,7 @@ export function readTelegramStart(raw: unknown, now: number): TelegramStart | nu
 
 export type TelegramPoll = 'pending' | 'approved' | 'denied' | 'expired'
 
-/** `GET /api/web/telegram/poll/{id}`: `rejected` (сервер) и `denied` — отказ; незнакомое — ждём дальше. */
+/** `POST /api/web/telegram/poll/{id}`: `rejected` (сервер) и `denied` — отказ; незнакомое — ждём дальше. */
 export function readTelegramPoll(raw: unknown): TelegramPoll {
   const status = isObj(raw) ? text(raw.status) : ''
   if (status === 'approved') return 'approved'

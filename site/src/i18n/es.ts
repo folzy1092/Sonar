@@ -823,6 +823,13 @@ const es: Dict = {
   "Ты сейчас с этого устройства": "Estás en este dispositivo ahora mismo",
   "Ты вошёл как @{username}": "Has iniciado sesión como @{username}",
   "Ссылка устарела — открой профиль в боте ещё раз": "El enlace ha caducado: abre tu perfil en el bot otra vez",
+  "Канал сборок": "Canal de versiones",
+  "Релиз": "Estable",
+  "Бета": "Beta",
+  "Тестовая сборка: может быть сырой": "Versión de prueba: puede fallar",
+  "Ты уже вошёл как @{username}. Войти по ссылке из бота? Текущий вход в этом браузере закроется.": "Ya has iniciado sesión como @{username}. ¿Entrar con el enlace del bot? La sesión actual en este navegador se cerrará.",
+  "Войти по ссылке": "Entrar con el enlace",
+  "Остаться": "Quedarme",
 }
 
 export default es

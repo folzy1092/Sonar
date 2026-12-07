@@ -22,7 +22,7 @@ import {
   type ApiKey,
   type TabId,
 } from '../lib/account'
-import { afterMe, readBotLogin, readLoginToken, type MeKind } from '../lib/account-bot-login'
+import { afterMe, decideLinkEntry, readBotLogin, readLoginToken, readMeUsername, type MeKind } from '../lib/account-bot-login'
 import { parseSupportHash } from '../lib/account-support'
 import { initDownload } from './account-download'
 import { initPurchases } from './account-purchases'
@@ -37,7 +37,7 @@ interface AccountStrings {
   signingIn: string
   signIn: string
   telegram: Record<'failed' | 'denied' | 'expired' | 'lost', string>
-  botLogin: Record<'signedIn' | 'expired' | 'close', string>
+  botLogin: Record<'signedIn' | 'expired' | 'close' | 'confirm' | 'confirmYes' | 'confirmStay', string>
   logoutFailed: string
   loggingOut: string
   logout: string
@@ -52,7 +52,7 @@ interface AccountStrings {
   confirm: Record<'replace' | 'revoke', { text: string; yes: string }>
 }
 
-type ViewName = 'loading' | 'unreachable' | 'login' | 'app'
+type ViewName = 'loading' | 'unreachable' | 'login' | 'confirm' | 'app'
 type KeyAction = 'replace' | 'revoke'
 
 interface ApiResult {
@@ -195,11 +195,20 @@ export function initAccount(root: HTMLElement): void {
     throw new Error(`me: ${res.status}`)
   }
 
-  async function boot(): Promise<void> {
+  /** Ник того, кто уже вошёл в этом браузере; нет сессии или `/me` не ответил — `null` (дальше пойдём по коду, как без проверки). */
+  async function currentUsername(): Promise<string | null> {
+    try {
+      const res = await api('/me')
+      return res.ok ? readMeUsername(res.data) : null
+    } catch (err) {
+      console.warn('account: проверка текущего входа не удалась', err)
+      return null
+    }
+  }
+
+  /** Старт кабинета: по коду из ссылки (если он есть) и затем по `/me`. */
+  async function startWith(token: string | null): Promise<void> {
     setView('loading')
-    // Код из адреса убираем до любого запроса: он не должен остаться в истории и уйти дальше в Referer.
-    const { token, cleanUrl } = readLoginToken(location.href)
-    if (cleanUrl !== location.href) history.replaceState(null, '', cleanUrl)
     try {
       const byCode = token ? await loginByCode(token) : 'fallback'
       if (byCode === 'done') return
@@ -211,6 +220,36 @@ export function initAccount(root: HTMLElement): void {
       console.warn('account: сервер не ответил', err)
       setView('unreachable')
     }
+  }
+
+  // Код из ссылки, ждущий ответа человека: только в памяти.
+  let pendingToken: string | null = null
+
+  /** Уже вошёл, а в ссылке из бота — код: вход по нему закроет текущий, поэтому спрашиваем. */
+  function askConfirm(token: string, username: string): void {
+    pendingToken = token
+    const text = pick('[data-confirm-text]')
+    if (text) text.textContent = s.botLogin.confirm.replace('{username}', username)
+    setView('confirm')
+    pick<HTMLElement>('[data-confirm-yes]')?.focus()
+  }
+
+  const answerConfirm = (useCode: boolean) => {
+    const token = pendingToken
+    pendingToken = null
+    void startWith(useCode ? token : null)
+  }
+  pick('[data-confirm-yes]')?.addEventListener('click', () => answerConfirm(true))
+  pick('[data-confirm-stay]')?.addEventListener('click', () => answerConfirm(false))
+
+  async function boot(): Promise<void> {
+    setView('loading')
+    // Код из адреса убираем до любого запроса: он не должен остаться в истории и уйти дальше в Referer.
+    const { token, cleanUrl } = readLoginToken(location.href)
+    if (cleanUrl !== location.href) history.replaceState(null, '', cleanUrl)
+    const entry = decideLinkEntry(token, token ? await currentUsername() : null)
+    if (entry.kind === 'confirm') return askConfirm(entry.token, entry.username)
+    await startWith(entry.kind === 'login' ? entry.token : null)
   }
 
   pick('[data-boot-retry]')?.addEventListener('click', () => void boot())
@@ -358,7 +397,7 @@ function initLogin(root: HTMLElement, s: AccountStrings, onSignedIn: () => Promi
       if (run !== me) return
       if (Date.now() > expiresAt) return stopTelegram(s.telegram.expired)
       try {
-        const res = await api(`/telegram/poll/${encodeURIComponent(requestId)}`)
+        const res = await api(`/telegram/poll/${encodeURIComponent(requestId)}`, { method: 'POST' })
         if (res.status === 404) return stopTelegram(s.telegram.expired)
         if (res.ok) {
           fails = 0

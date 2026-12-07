@@ -4,6 +4,12 @@
 import { splitBuildVersion } from './build-version'
 import { megabytes, type Platform } from './releases'
 
+/** Канал сборки: `release` — выпуск для всех, `beta` и `dev` — тестовые, по правам человека. */
+export type BuildChannel = 'release' | 'beta' | 'dev'
+
+/** Порядок сегментов переключателя канала. */
+export const CHANNEL_ORDER: readonly BuildChannel[] = ['release', 'beta', 'dev']
+
 export interface SiteBuild {
   readonly tag: string
   /** Версия без `+N` (`0.5.0`). */
@@ -16,9 +22,33 @@ export interface SiteBuild {
   readonly size: number
   readonly url: string
   readonly current: boolean
+  /** Канал сборки; нет в ответе или незнакомый — `release`. */
+  readonly channel: BuildChannel
 }
 
-export type SiteBuilds = Readonly<Record<Platform, readonly SiteBuild[]>>
+export type SiteBuilds = Readonly<Record<Platform, readonly SiteBuild[]>> & {
+  /** Каналы зрителя от старшего к младшему, как отдал сервер; нет в ответе — только `release`. */
+  readonly channels: readonly BuildChannel[]
+}
+
+const isChannel = (v: unknown): v is BuildChannel => typeof v === 'string' && (CHANNEL_ORDER as readonly string[]).includes(v)
+
+/** Канал записи: незнакомое и пустое — `release`. */
+export function readChannel(v: unknown): BuildChannel {
+  return isChannel(v) ? v : 'release'
+}
+
+/** `channels` из корня ответа: незнакомое выкидываем, повторы убираем, порядок сервера сохраняем; пусто — `['release']`. */
+export function readChannels(v: unknown): readonly BuildChannel[] {
+  const list = Array.isArray(v) ? [...new Set(v.filter(isChannel))] : []
+  return list.length > 0 ? list : ['release']
+}
+
+/** Только сборки выпуска: главная показывает их, а не текущую сборку CI из канала dev. */
+export function releaseOnly(builds: SiteBuilds): SiteBuilds {
+  const only = (list: readonly SiteBuild[]) => list.filter((b) => b.channel === 'release')
+  return { windows: only(builds.windows), ios: only(builds.ios), android: only(builds.android), channels: ['release'] }
+}
 
 const FIELD_MAX = 80
 const LIST_MAX = 50
@@ -44,7 +74,7 @@ function readBuild(raw: unknown, platform: Platform): SiteBuild | null {
   // у iPhone номер сборки лежит в теге; у Windows число в конце тега — часть версии, не сборка
   const tagBuild = platform === 'ios' ? buildNumber(tag) : ''
   const build = versionBuild ?? (tagBuild ? Number(tagBuild) : null)
-  return { tag, version, build, publishedAt: at, size, url, current: b.current === true }
+  return { tag, version, build, publishedAt: at, size, url, current: b.current === true, channel: readChannel(b.channel) }
 }
 
 /** Ответ `/api/builds/site`: порядок — как у сервера, кривые записи пропускаем; не тот формат — `null`. */
@@ -53,7 +83,12 @@ export function parseSiteBuilds(json: unknown): SiteBuilds | null {
   const raw = json as Record<string, unknown>
   const list = (v: unknown, platform: Platform): SiteBuild[] =>
     Array.isArray(v) ? v.slice(0, LIST_MAX).flatMap((item) => readBuild(item, platform) ?? []) : []
-  return { windows: list(raw.windows, 'windows'), ios: list(raw.ios, 'ios'), android: list(raw.android, 'android') }
+  return {
+    windows: list(raw.windows, 'windows'),
+    ios: list(raw.ios, 'ios'),
+    android: list(raw.android, 'android'),
+    channels: readChannels(raw.channels),
+  }
 }
 
 /** День выпуска по языку страницы: `Dec 5, 2026`; нет даты — пусто. `timeZone` — для тестов. */

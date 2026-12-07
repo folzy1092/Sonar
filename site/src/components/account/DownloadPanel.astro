@@ -35,6 +35,7 @@ const strings = {
   mineTitle: t('Для твоих устройств'),
   otherTitle: t('Другие платформы'),
   allTitle: t('Все платформы'),
+  channels: { release: t('Релиз'), beta: t('Бета'), dev: 'Dev' },
   ios: {
     steps: iosInstallSteps(t),
     faqLead: t('Подробно, с ответами на частые проблемы, —'),
@@ -52,6 +53,11 @@ const strings = {
   <div class="state" data-dl-empty hidden>
     <p class="muted">{t('Список версий сейчас недоступен')}</p>
     <a class="btn" href={href(lang, '/download')}>{t('Открыть страницу загрузки')}</a>
+  </div>
+
+  <div class="switch" data-dl-switch hidden>
+    <div class="seg" role="group" aria-label={t('Канал сборок')} data-dl-segments></div>
+    <p class="muted switch__note" data-dl-test-note hidden>{t('Тестовая сборка: может быть сырой')}</p>
   </div>
 
   <div class="body" data-dl-body hidden>
@@ -83,6 +89,24 @@ const strings = {
   .pane { display: grid; gap: 16px; align-content: start; min-height: 160px; padding-block: 8px; min-width: 0; }
   .state { display: grid; gap: 12px; justify-items: start; margin: 0; }
   .state[hidden] { display: none; }
+  .switch { display: grid; gap: 8px; justify-items: start; min-width: 0; }
+  .switch[hidden] { display: none; }
+  .switch__note { margin: 0; font-size: 14px; }
+  .seg { display: inline-flex; padding: 4px; border-radius: var(--r-pill); background: var(--surface-1); border: 1px solid var(--border); }
+  .seg :global(.seg__btn) {
+    min-height: 40px;
+    padding: 0 18px;
+    border: 0;
+    border-radius: var(--r-pill);
+    background: none;
+    color: var(--text-2);
+    font-weight: 600;
+    font-size: 14px;
+    cursor: pointer;
+    transition: background var(--t) var(--ease), color var(--t) var(--ease);
+  }
+  .seg :global(.seg__btn:hover) { color: var(--text); }
+  .seg :global(.seg__btn[aria-pressed='true']) { background: var(--surface-2); color: var(--text); }
   .body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 24px; min-width: 0; }
   .body[hidden], .group[hidden] { display: none; }
   .group { display: grid; gap: 10px; min-width: 0; }

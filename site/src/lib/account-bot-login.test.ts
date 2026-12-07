@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { afterMe, readBotLogin, readLoginToken } from './account-bot-login'
+import { afterMe, decideLinkEntry, readBotLogin, readLoginToken, readMeUsername } from './account-bot-login'
 
 const TOKEN = 'abcDEF123_-abcDEF123_-xyz'
 const BASE = 'https://try-sonar.ru/account'
@@ -99,5 +99,33 @@ describe('afterMe', () => {
   it('бан — бан, устарела ссылка или нет', () => {
     expect(afterMe(false, 'banned')).toBe('banned')
     expect(afterMe(true, 'banned')).toBe('banned')
+  })
+})
+
+describe('readMeUsername', () => {
+  it('ник берётся из user.username', () => {
+    expect(readMeUsername({ user: { username: 'folzy', login: 'folzy' }, device_id: 'd1' })).toBe('folzy')
+  })
+
+  it('нет пользователя, пустой ник или не тот формат — null', () => {
+    expect(readMeUsername(null)).toBeNull()
+    expect(readMeUsername({})).toBeNull()
+    expect(readMeUsername({ user: { username: '' } })).toBeNull()
+    expect(readMeUsername({ user: 'folzy' })).toBeNull()
+  })
+})
+
+describe('decideLinkEntry', () => {
+  it('в адресе нет кода — обычный старт, живая сессия или нет', () => {
+    expect(decideLinkEntry(null, null)).toEqual({ kind: 'normal' })
+    expect(decideLinkEntry(null, 'folzy')).toEqual({ kind: 'normal' })
+  })
+
+  it('код есть, живой сессии нет — входим по коду сразу', () => {
+    expect(decideLinkEntry(TOKEN, null)).toEqual({ kind: 'login', token: TOKEN })
+  })
+
+  it('код есть и уже вошёл — спрашиваем, код держим для «Войти по ссылке»', () => {
+    expect(decideLinkEntry(TOKEN, 'folzy')).toEqual({ kind: 'confirm', token: TOKEN, username: 'folzy' })
   })
 })

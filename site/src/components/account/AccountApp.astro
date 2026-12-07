@@ -62,6 +62,9 @@ const strings = {
     signedIn: t('Ты вошёл как @{username}'),
     expired: t('Ссылка устарела — открой профиль в боте ещё раз'),
     close: t('Закрыть'),
+    confirm: t('Ты уже вошёл как @{username}. Войти по ссылке из бота? Текущий вход в этом браузере закроется.'),
+    confirmYes: t('Войти по ссылке'),
+    confirmStay: t('Остаться'),
   },
   logoutFailed: t('Не получилось выйти. Попробуй ещё раз'),
   loggingOut: t('Выходим…'),
@@ -96,6 +99,14 @@ const strings = {
   <div data-view="login" hidden>
     <LoginPanel lang={lang} />
   </div>
+
+  <section class="confirm card" data-view="confirm" aria-labelledby="confirm-text" hidden>
+    <p id="confirm-text" data-confirm-text></p>
+    <div class="confirm__actions">
+      <button class="btn btn--primary" type="button" data-confirm-yes>{t('Войти по ссылке')}</button>
+      <button class="btn btn--ghost" type="button" data-confirm-stay>{t('Остаться')}</button>
+    </div>
+  </section>
 
   <div class="app" data-view="app" hidden>
     <header class="head">
@@ -140,6 +151,10 @@ const strings = {
 <style>
   .account { max-width: 860px; margin-inline: auto; min-width: 0; }
   .note { padding: 16px 20px; }
+  .confirm { display: grid; gap: 18px; max-width: 460px; margin-inline: auto; padding: clamp(22px, 4vw, 36px); }
+  .confirm[hidden] { display: none; }
+  .confirm p { margin: 0; overflow-wrap: anywhere; }
+  .confirm__actions { display: flex; flex-wrap: wrap; gap: 10px; }
   .boot { display: grid; gap: 12px; justify-items: start; padding-block: 24px; }
 
   .app { display: grid; gap: 20px; min-width: 0; }

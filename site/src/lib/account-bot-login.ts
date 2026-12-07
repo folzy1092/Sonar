@@ -1,6 +1,6 @@
 // Вход в кабинет по одноразовой ссылке из бота: `/account?t=<код>` (docs/WEB_ACCOUNT.md Э8). Здесь — чистая логика:
 // достать код из адреса, убрать его из адреса и разобрать ответ `POST /api/web/bot-login`. Запросы — в `scripts/account.ts`.
-import { apiErrorKind, errorCode } from './account'
+import { apiErrorKind, errorCode, readUser } from './account'
 
 /** Код из бота: буквы, цифры, «-» и «_», 20–64 знака. Всё остальное — не наш код, на сервер не шлём. */
 const TOKEN_RE = /^[A-Za-z0-9_-]{20,64}$/
@@ -56,4 +56,26 @@ export function afterMe(codeExpired: boolean, meKind: MeKind): AfterMe {
   if (meKind === 'ok') return 'app'
   if (meKind === 'banned') return 'banned'
   return codeExpired ? 'login-expired' : 'login'
+}
+
+/** Ник из ответа `GET /api/web/me` (`{user: {username}}`); нет или формат кривой — `null`. */
+export function readMeUsername(data: unknown): string | null {
+  const user = typeof data === 'object' && data !== null ? readUser((data as { user?: unknown }).user) : null
+  return user?.username ?? null
+}
+
+/**
+ * Что делать со ссылкой из бота. Сервер при входе по коду гасит прежнюю сессию браузера, поэтому, если человек уже вошёл
+ * (`currentUsername` — ник из `/me`), молча входить нельзя: сначала спрашиваем. Нет кода — обычный старт; нет живой
+ * сессии — входим по коду сразу.
+ */
+export type LinkEntry =
+  | { readonly kind: 'normal' }
+  | { readonly kind: 'login'; readonly token: string }
+  | { readonly kind: 'confirm'; readonly token: string; readonly username: string }
+
+export function decideLinkEntry(token: string | null, currentUsername: string | null): LinkEntry {
+  if (!token) return { kind: 'normal' }
+  if (currentUsername === null) return { kind: 'login', token }
+  return { kind: 'confirm', token, username: currentUsername }
 }
