@@ -171,7 +171,11 @@ struct MiniPlayerSurface: View {
                 GlassFill(shape: shape, tint: Theme.raised.mix(with: Theme.accent, by: ThemeStore.shared.isMono ? 0.35 : 0.6))
             case .cover:
                 GlassFill(shape: shape, tint: .black)
+                // не квадратная обложка в `scaledToFill` вылезает за плеер; `clipShape` режет только картинку, а не
+                // касания — вылезшая часть ловила все тапы и прокрутку экрана (владелец 2026-12-07). Рамка — по плееру
                 CoverImage(url: engine.current?.coverURL, cornerRadius: 0)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .clipped()
                     .blur(radius: 6)
                     .overlay(Color.black.opacity(0.42))
                     .clipShape(shape)
@@ -184,6 +188,8 @@ struct MiniPlayerSurface: View {
         }
         .overlay(shape.strokeBorder(Theme.text.opacity(0.08), lineWidth: 1))
         .shadow(color: .black.opacity(0.3), radius: 16, y: 6)
+        // подложка — только картинка: касания идут кнопкам плеера и экрану под ним
+        .allowsHitTesting(false)
         .animation(Motion.spring, value: style)
         .animation(.easeInOut(duration: 0.45), value: engine.current?.ref)
     }
