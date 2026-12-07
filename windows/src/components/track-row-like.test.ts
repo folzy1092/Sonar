@@ -5,7 +5,8 @@ import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 
-const src = readFileSync(fileURLToPath(new URL('./TrackRow.svelte', import.meta.url)), 'utf8')
+// CRLF → LF: на Windows-раннере git отдаёт исходник с CRLF, а поиск ниже ждёт «\n».
+const src = readFileSync(fileURLToPath(new URL('./TrackRow.svelte', import.meta.url)), 'utf8').replace(/\r\n/g, '\n')
 const markup = src.slice(0, src.indexOf('<style>'))
 const css = src.slice(src.indexOf('<style>'))
 const at = markup.indexOf('class="like"')
