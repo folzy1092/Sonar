@@ -13,7 +13,7 @@
   import { settings } from '../../lib/settings.svelte'
   import { toast } from '../../lib/toast.svelte'
   import { updater } from '../../lib/updater.svelte'
-  import { stripBuild } from '../../lib/update-core'
+  import { buildOf, stripBuild } from '../../lib/update-core'
   import { settingsPanel } from '../settings-section.svelte'
   import { t } from '../../lib/i18n.svelte'
   import { SITE_URL as SITE } from '../../lib/site'
@@ -69,6 +69,8 @@
   }
 
   const hasUpdate = $derived(['available', 'downloading', 'ready', 'installing'].includes(updater.phase))
+  /** Сборка рядом с версией: у найденного обновления — его номер (+N), иначе свой. */
+  const shownBuild = $derived(hasUpdate ? buildOf(updater.version) : build)
   const status = $derived(
     hasUpdate
       ? t('Доступно обновление')
@@ -173,7 +175,7 @@
     <span class="txt"><b>{status}</b><small>{t('Версия')}</small></span>
     <span class="num">
       {stripBuild(hasUpdate ? updater.version : updater.current)}
-      {#if build !== null}<small class="build">{t('сборка {n}', { n: build })}</small>{/if}
+      {#if shownBuild !== null}<small class="build">{t('сборка {n}', { n: shownBuild })}</small>{/if}
     </span>
   </button>
 </Card>

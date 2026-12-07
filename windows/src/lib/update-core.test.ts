@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import fixture from './update-changes.fixture.json'
 import {
   agoText,
+  buildOf,
   cleanChange,
   compareVersions,
   isBeta,
@@ -44,6 +45,30 @@ describe('compareVersions', () => {
     expect(isMandatory('0.5.1', { minimum_version: '0.5.1' })).toBe(false)
     const log = parseChangelog([{ version: '0.5.0', changes: ['Из changelog'] }])
     expect(whatsNew(log, '0.4.0', '0.5.0+12', ['Из сборки']).flatMap((g) => g.items)).toEqual(['Из changelog'])
+  })
+})
+
+describe('обновление той же версии с другой сборкой', () => {
+  const log = parseChangelog([{ version: '0.5.0', changes: ['Из changelog'] }])
+  const items = (current: string, notes?: string[]) => whatsNew(log, current, '0.5.0+15', notes).flatMap((g) => g.items)
+  it('«0.5.0» → «0.5.0+15»: заметки сервера, а не пусто', () => {
+    expect(items('0.5.0', ['Из сборки'])).toEqual(['Из сборки'])
+  })
+  it('без заметок сервера — пусто', () => {
+    expect(items('0.5.0')).toEqual([])
+    expect(items('0.5.0', [])).toEqual([])
+  })
+  it('«0.5.0+12» → «0.5.0+15»: то же', () => {
+    expect(items('0.5.0+12', ['Из сборки'])).toEqual(['Из сборки'])
+    expect(items('0.5.0+12')).toEqual([])
+  })
+  it('старый случай «0.4.0» → «0.5.0+12» не сломан', () => {
+    expect(whatsNew(log, '0.4.0', '0.5.0+12', ['Из сборки']).flatMap((g) => g.items)).toEqual(['Из changelog'])
+  })
+  it('buildOf берёт номер сборки после «+»', () => {
+    expect(buildOf('0.5.0+15')).toBe(15)
+    expect(buildOf('0.5.0')).toBeNull()
+    expect(buildOf('0.5.0-beta.1+7')).toBe(7)
   })
 })
 

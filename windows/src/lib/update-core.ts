@@ -16,6 +16,12 @@ export interface ChangelogEntry {
 /** Версия без номера сборки CI: «0.5.0+12» → «0.5.0» (записи changelog.json ведутся по `X.Y.Z`). */
 export const stripBuild = (version: string): string => version.replace(/\+.*$/, '')
 
+/** Номер сборки CI из версии: «0.5.0+12» → 12; нет «+N» — `null`. */
+export function buildOf(version: string): number | null {
+  const m = /\+(\d+)$/.exec(version)
+  return m ? Number.parseInt(m[1], 10) : null
+}
+
 /** Сравнение версий «1.2.3» (Г.О.Ф): <0 — a старше, 0 — равны, >0 — a новее. Номер сборки после «+» не учитывается. */
 export function compareVersions(a: string, b: string): number {
   const parts = (v: string) => stripBuild(v).replace(/^v/, '').split(/[.-]/).map((p) => Number.parseInt(p, 10) || 0)
@@ -144,6 +150,10 @@ export function entryChanges(e: ChangelogEntry): ReleaseChanges {
 /** Экран обновления: что придёт с `current` до `target`. `log` — история от новой версии к старой; у найденной версии
  *  записи нет (сборка ещё не попала в историю) — вместо неё её заметки `notes` (с сервера). */
 export function whatsNew(log: ChangelogEntry[], current: string, target: string, notes: string[] = []): MergedChanges[] {
+  // та же версия, другая сборка (0.5.0 → 0.5.0+15): по версиям нового нет — показываем заметки сервера как есть
+  if (stripBuild(target) === stripBuild(current)) {
+    return mergeChanges([{ version: target, sections: [{ name: 'changes', items: notes }] }])
+  }
   const records = log.map(entryChanges)
   if (notes.length && !records.some((r) => compareVersions(r.version, target) === 0)) {
     records.unshift({ version: target, sections: [{ name: 'changes', items: notes }] })
