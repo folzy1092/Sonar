@@ -1,24 +1,28 @@
 <script lang="ts">
   // Приложение → О приложении (SETTINGS_NEXT, отдельный пункт с 2026-11-18): по центру знак и название,
-  // ниже карточки — версия, приглашения · бета-версии · платежи, ссылки наружу со значком ↗ и сброс
+  // ниже карточки — версия (мелко — номер сборки CI), канал обновлений (только у кого их несколько), приглашения · платежи, ссылки наружу со значком ↗ и сброс
   // настроек. Двойной клик по знаку — проверка обновлений: знак раскручивается, нет новых — на его месте
   // рисуется галочка; есть — открывается раздел «Обновления».
   // «Отправить журнал» — конец журнала на сервер, в ответ код SN-XXXXX: показываем крупно и кладём в буфер
   // (менять в обоих местах: iPhone — `AboutSection.swift`).
   import Icon from '../../components/Icon.svelte'
   import Card from '../../components/settings/Card.svelte'
-  import Switch from '../../components/settings/Switch.svelte'
+  import Choice from '../../components/settings/Choice.svelte'
   import logo from '../../assets/logo-mark.svg'
   import { api } from '../../lib/api'
   import { settings } from '../../lib/settings.svelte'
   import { toast } from '../../lib/toast.svelte'
   import { updater } from '../../lib/updater.svelte'
+  import { stripBuild } from '../../lib/update-core'
   import { settingsPanel } from '../settings-section.svelte'
   import { t } from '../../lib/i18n.svelte'
   import { SITE_URL as SITE } from '../../lib/site'
   import { offline } from '../../lib/offline.svelte'
   import { account } from '../../lib/account.svelte'
-  import { betaAllowed } from '../../lib/beta'
+  import { allowedChannels, channelSetting, showChannelPicker, updateChannel, type Channel } from '../../lib/beta'
+  import { isTauri } from '../../lib/tauri'
+  import { invoke } from '@tauri-apps/api/core'
+  import { onMount } from 'svelte'
 
   const LINKS = [
     { label: 'Сайт', url: SITE },
@@ -40,6 +44,29 @@
 
   /** idle → sending → done (код получен) | failed */
   let report = $state<{ phase: 'idle' | 'sending' | 'failed' } | { phase: 'done'; code: string; copied: boolean }>({ phase: 'idle' })
+
+  /** Номер сборки CI (мелко рядом с версией); у локальной сборки и вне Tauri — нет. */
+  let build = $state<number | null>(null)
+  onMount(() => {
+    if (!isTauri) return
+    void invoke<number | null>('app_build').then((n) => (build = n)).catch(() => (build = null))
+  })
+
+  // слова те же, что в админке «Сборки»
+  const CHANNEL_LABELS: Record<Channel, string> = {
+    release: t('Для всех'),
+    beta: t('Бета'),
+    dev: t('Только мне'),
+  }
+  const channels = $derived(allowedChannels(account.user))
+  /** Показываем уже пониженное значение: права отозвали — видно «Для всех». */
+  const channel = $derived(updateChannel(settings.get('update.channel'), account.user))
+
+  function pickChannel(c: Channel) {
+    if (c === channel) return
+    settings.set('update.channel', channelSetting(c))
+    void updater.check()
+  }
 
   const hasUpdate = $derived(['available', 'downloading', 'ready', 'installing'].includes(updater.phase))
   const status = $derived(
@@ -80,7 +107,7 @@
       toast.show(t('Новых обновлений не найдено. У тебя последняя версия'))
       await wait(TICK_MS)
     } else if (p === 'available' || p === 'ready' || p === 'downloading') {
-      toast.show(t('Доступна версия {version}', { version: updater.version }))
+      toast.show(t('Доступна версия {version}', { version: stripBuild(updater.version) }))
       settingsPanel.show('system', 'update')
     } else if (p === 'error') {
       toast.show(updater.error || t('Не удалось проверить обновления'))
@@ -144,17 +171,22 @@
   <button class="row link" class:fresh={hasUpdate} onclick={versionClick} disabled={mark !== 'idle'}>
     <span class="ic"><Icon name={hasUpdate ? 'download' : 'check'} size={16} /></span>
     <span class="txt"><b>{status}</b><small>{t('Версия')}</small></span>
-    <span class="num">{hasUpdate ? updater.version : updater.current}</span>
+    <span class="num">
+      {stripBuild(hasUpdate ? updater.version : updater.current)}
+      {#if build !== null}<small class="build">{t('сборка {n}', { n: build })}</small>{/if}
+    </span>
   </button>
 </Card>
 
-{#if betaAllowed(account.user?.login)}
+{#if showChannelPicker(account.user)}
   <Card>
-    <Switch
-      title={t('Бета-версии')}
-      hint={t('Получать обновления раньше всех: они могут быть сырыми')}
-      on={settings.get('update.channel') === 'beta'}
-      onchange={(on) => settings.set('update.channel', on ? 'beta' : 'stable')}
+    <Choice
+      title={t('Канал обновлений')}
+      hint={t('Для всех, бета или сборки только для тебя')}
+      wide
+      value={channel}
+      options={channels.map((id) => ({ id, label: CHANNEL_LABELS[id] }))}
+      onchange={pickChannel}
     />
   </Card>
 {/if}
@@ -352,6 +384,16 @@
     font-weight: 700;
     font-variant-numeric: tabular-nums;
     color: var(--text-2);
+  }
+  .num {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+  }
+  .build {
+    font-size: calc(11px * var(--fs, 1));
+    font-weight: 400;
+    color: var(--text-3);
   }
   .out {
     font-size: calc(15px * var(--fs, 1));

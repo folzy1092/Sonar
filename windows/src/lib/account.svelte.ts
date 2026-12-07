@@ -22,6 +22,8 @@ export interface AccountUser {
   has_password: boolean
   /** Sonar Deep: своя подписка или место в чужой; `limits` — сервер включил оплату и пределы. */
   subscription?: ServerSubscription | null
+  /** Каналы сборок, доступные аккаунту, от старшего к младшему (сервер: dev → beta → release); нет поля — только релиз. */
+  build_channels?: string[]
 }
 
 export interface AccountDevice {

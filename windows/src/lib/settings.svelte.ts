@@ -347,7 +347,7 @@ export const DEFAULTS = {
   'obs.token': '' as string,
   'update.auto_check': true,
   'update.auto_download': true,
-  'update.channel': 'stable' as 'stable' | 'beta',
+  'update.channel': 'stable' as 'stable' | 'beta' | 'dev',
 }
 export type SettingKey = keyof typeof DEFAULTS
 type Value<K extends SettingKey> = (typeof DEFAULTS)[K]

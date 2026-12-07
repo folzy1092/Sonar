@@ -189,17 +189,17 @@ interface Found {
 
 async function find(): Promise<Found | null> {
   if (isTauri) {
-    // Релиз — всем и только с сайта. Бета (сборки CI) — только своему логину, а сборка с аудиторией — только её людям:
+    // Релиз — всем и только с сайта. Бета и dev — по правам аккаунта (`build_channels`), сборка с аудиторией — только её людям:
     // сервер решает по сессии, поэтому `Authorization` уходит всегда, когда вошли (адрес в tauri.conf.json — только наш
     // сервер; значение отдаёт Rust, токен в настройках не лежит).
-    const channel = updateChannel(settings.get('update.channel'), account.user?.login)
+    const channel = updateChannel(settings.get('update.channel'), account.user)
     const headers: Record<string, string> = { 'X-Sonar-Channel': channel, 'X-Sonar-Lang': lang() }
     const auth = await invoke<string | null>('account_session_header').catch(() => null)
     if (auth) headers.Authorization = auth
     const u = await check({ timeout: 20_000, headers })
     if (!u) return null
-    // бета-версии (с суффиксом) приходят только по каналу «Бета»; релизу — ничего не предлагаем
-    if (isBeta(u.version) && channel !== 'beta') return null
+    // пре-релизы (-beta, -rc …) — только не в канале «Для всех»; `+N` (номер сборки CI) — не пре-релиз
+    if (isBeta(u.version) && channel === 'release') return null
     return { raw: u, rawJson: u.rawJson, version: u.version, date: u.date ?? '', notes: releaseNotes(u.body) }
   }
   // Превью интерфейса в браузере (npm run dev): показываем пример, чтобы видеть все состояния.

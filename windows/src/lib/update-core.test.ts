@@ -6,6 +6,7 @@ import {
   compareVersions,
   isBeta,
   isMandatory,
+  stripBuild,
   mergeChanges,
   mergeReleases,
   noteLines,
@@ -25,6 +26,24 @@ describe('compareVersions', () => {
     expect(compareVersions('0.2.0', '0.10.0')).toBeLessThan(0)
     expect(compareVersions('v1.0', '0.9.9')).toBeGreaterThan(0)
     expect(compareVersions('1.0', '1.0.0')).toBe(0)
+  })
+  it('номер сборки после «+» не мешает: 0.5.0+12 — это 0.5.0', () => {
+    expect(compareVersions('0.5.0+12', '0.5.0')).toBe(0)
+    expect(compareVersions('0.5.0+12', '0.5.0+9')).toBe(0)
+    expect(compareVersions('0.5.1+1', '0.5.0+99')).toBeGreaterThan(0)
+    expect(compareVersions('0.5.0+99', '0.5.1')).toBeLessThan(0)
+    expect(stripBuild('0.5.0+12')).toBe('0.5.0')
+    expect(stripBuild('0.5.0')).toBe('0.5.0')
+  })
+  it('«+N» — не бета, а «-beta+N» — бета', () => {
+    expect(isBeta('0.5.0+12')).toBe(false)
+    expect(isBeta('0.5.0-beta.1+12')).toBe(true)
+  })
+  it('обязательное обновление и заметки находят версию с «+N» по X.Y.Z', () => {
+    expect(isMandatory('0.5.0', { minimum_version: '0.5.1' })).toBe(true)
+    expect(isMandatory('0.5.1', { minimum_version: '0.5.1' })).toBe(false)
+    const log = parseChangelog([{ version: '0.5.0', changes: ['Из changelog'] }])
+    expect(whatsNew(log, '0.4.0', '0.5.0+12', ['Из сборки']).flatMap((g) => g.items)).toEqual(['Из changelog'])
   })
 })
 
@@ -94,6 +113,18 @@ describe('история версий из релизов', () => {
     expect(all[0].changes).toEqual(['Windows: эквалайзер', 'Вкладки'])
     expect(all[0].date).toBe('2026-11-16')
     expect(all[2].title).toBe('Плавнее')
+  })
+
+  it('теги CI с номером сборки: версия без «+N», сборки одной версии — одна запись, changelog главнее', () => {
+    const log = parseChangelog([{ version: '0.5.0', title: 'Каналы', changes: ['a'] }])
+    const all = mergeReleases(log, [
+      { tag_name: 'windows-v0.5.1+14', body: '- fix: вторая' },
+      { tag_name: 'windows-v0.5.1+13', body: '- fix: первая' },
+      { tag_name: 'windows-v0.5.0+12', body: '- дубль' },
+    ])
+    expect(all.map((e) => e.version)).toEqual(['0.5.1', '0.5.0'])
+    expect(all[0].changes).toEqual(['Вторая'])
+    expect(all[1].title).toBe('Каналы')
   })
 })
 

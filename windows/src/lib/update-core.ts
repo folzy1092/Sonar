@@ -13,9 +13,12 @@ export interface ChangelogEntry {
   sections?: ChangeSection[]
 }
 
-/** Сравнение версий «1.2.3» (Г.О.Ф): <0 — a старше, 0 — равны, >0 — a новее. */
+/** Версия без номера сборки CI: «0.5.0+12» → «0.5.0» (записи changelog.json ведутся по `X.Y.Z`). */
+export const stripBuild = (version: string): string => version.replace(/\+.*$/, '')
+
+/** Сравнение версий «1.2.3» (Г.О.Ф): <0 — a старше, 0 — равны, >0 — a новее. Номер сборки после «+» не учитывается. */
 export function compareVersions(a: string, b: string): number {
-  const parts = (v: string) => v.replace(/^v/, '').split(/[.-]/).map((p) => Number.parseInt(p, 10) || 0)
+  const parts = (v: string) => stripBuild(v).replace(/^v/, '').split(/[.-]/).map((p) => Number.parseInt(p, 10) || 0)
   const x = parts(a)
   const y = parts(b)
   for (let i = 0; i < Math.max(x.length, y.length, 3); i++) {
@@ -163,7 +166,8 @@ export function mergeReleases(log: ChangelogEntry[], releases: GhRelease[]): Cha
   const have = new Set(log.map((e) => e.version))
   const extra: ChangelogEntry[] = []
   for (const r of releases) {
-    const m = /^windows-v(\d+\.\d+\.\d+[\w.-]*)$/.exec(r.tag_name ?? '')
+    // тег CI — `windows-v0.5.0+12`: в истории версия без номера сборки, несколько сборок одной версии — одна запись
+    const m = /^windows-v(\d+\.\d+\.\d+[\w.-]*)(?:\+\d+)?$/.exec(r.tag_name ?? '')
     if (!m || r.draft || have.has(m[1])) continue
     have.add(m[1])
     // авто-патч: заметки — сообщения коммитов; служебные (объявления сборок, доки) — мимо
