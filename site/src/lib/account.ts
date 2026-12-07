@@ -15,7 +15,8 @@ export function isTabId(v: string): v is TabId {
   return (TAB_IDS as readonly string[]).includes(v)
 }
 
-/** `#security` → `security`; пусто, чужое или битый адрес — «Профиль». */
+/** `#security` → `security`; пусто, чужое или битый адрес — «Профиль». Хвост после `/` (`#support/12` — открытое
+ *  обращение) вкладку не меняет: разбирает его сама вкладка. */
 export function parseTabHash(hash: string): TabId {
   let id = hash.replace(/^#/, '')
   try {
@@ -23,7 +24,7 @@ export function parseTabHash(hash: string): TabId {
   } catch {
     return DEFAULT_TAB
   }
-  id = id.toLowerCase()
+  id = id.split('/')[0].toLowerCase()
   return isTabId(id) ? id : DEFAULT_TAB
 }
 

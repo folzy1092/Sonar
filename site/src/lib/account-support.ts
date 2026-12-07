@@ -1,0 +1,331 @@
+// Вкладка «Поддержка» кабинета (docs/WEB_ACCOUNT.md Э6): чистая логика без DOM и сети — разбор ответов
+// `/api/web/support/*`, подписи статуса и размера, проверка формы и файлов, код журнала `SN-XXXXX`, хэш `#support/<id>`.
+// Живая часть — scripts/account-support.ts и account-support-upload.ts. Ответам сервера не доверяем: кривая строка
+// выбрасывается, страница не падает.
+import type { Lang } from '../i18n'
+import { errorCode } from './account'
+
+export type TicketKind = 'support' | 'bug' | 'idea'
+export type TicketTopic = 'error' | 'payment' | 'account' | 'question'
+export type TicketPlatform = 'windows' | 'ios' | 'android' | 'web'
+export type TicketStatus = 'waiting' | 'answered' | 'closed'
+/** Два сегмента вкладки: «Поддержка» и «Баг / идея». */
+export type Section = 'support' | 'bug'
+
+export const TOPICS: readonly TicketTopic[] = ['error', 'payment', 'account', 'question']
+export const PLATFORMS: readonly TicketPlatform[] = ['windows', 'ios', 'android', 'web']
+export const STATUSES: readonly TicketStatus[] = ['waiting', 'answered', 'closed']
+
+export const MAX_TEXT = 4000
+export const MAX_FILES = 5
+export const MAX_FILE_BYTES = 100 * 1024 * 1024
+/** Сколько обращений просить за раз. */
+export const PAGE_SIZE = 20
+
+export interface SupportFile {
+  readonly id: string
+  readonly name: string
+  readonly size: number
+  readonly mime: string
+}
+
+export interface Ticket {
+  readonly id: string
+  readonly kind: TicketKind
+  readonly topic: TicketTopic | null
+  readonly platform: TicketPlatform | null
+  readonly status: TicketStatus
+  /** Мс. */
+  readonly createdAt: number
+  readonly updatedAt: number
+  readonly preview: string
+}
+
+export interface TicketMessage {
+  readonly author: 'user' | 'admin'
+  readonly text: string
+  readonly createdAt: number
+  readonly files: readonly SupportFile[]
+  /** Вложение ушло в Telegram и на сайте файла нет. */
+  readonly telegramAttachment: boolean
+}
+
+export interface TicketDetail extends Ticket {
+  readonly messages: readonly TicketMessage[]
+}
+
+export interface TicketPage {
+  readonly items: readonly Ticket[]
+  /** Курсор следующей страницы как пришёл с сервера; `null` — страниц больше нет. */
+  readonly nextBefore: string | null
+}
+
+const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
+const MAX_TIME = 8.64e15
+/** Всё, что меньше, — секунды (так отдаёт часть ручек): переводим в мс. */
+const SECONDS_LIMIT = 1e11
+
+function readTime(v: unknown): number | null {
+  if (typeof v !== 'number' || !Number.isFinite(v) || v <= 0) return null
+  const ms = v < SECONDS_LIMIT ? v * 1000 : v
+  return ms < MAX_TIME ? ms : null
+}
+
+const oneOf = <T extends string>(list: readonly T[], v: unknown): T | null => (list as readonly string[]).includes(v as string) ? (v as T) : null
+
+/** Тема → сегмент: идея живёт рядом с багом. */
+export const sectionOf = (kind: TicketKind): Section => (kind === 'support' ? 'support' : 'bug')
+
+// ---- разбор ответов ----
+
+export function readSupportFile(raw: unknown): SupportFile | null {
+  if (!isObj(raw)) return null
+  const id = typeof raw.id === 'string' || typeof raw.id === 'number' ? String(raw.id).trim() : ''
+  if (!id) return null
+  const name = typeof raw.name === 'string' && raw.name.trim() ? raw.name.trim() : id
+  const size = typeof raw.size === 'number' && Number.isFinite(raw.size) && raw.size >= 0 ? raw.size : 0
+  const mime = typeof raw.mime === 'string' ? raw.mime : ''
+  return { id, name, size, mime }
+}
+
+function readTicket(raw: unknown): Ticket | null {
+  if (!isObj(raw)) return null
+  const id = typeof raw.id === 'string' || typeof raw.id === 'number' ? String(raw.id).trim() : ''
+  if (!id || !ID_RE.test(id)) return null
+  const kind = oneOf<TicketKind>(['support', 'bug', 'idea'], raw.kind)
+  if (!kind) return null
+  const createdAt = readTime(raw.created_at)
+  if (createdAt === null) return null
+  return {
+    id,
+    kind,
+    topic: oneOf(TOPICS, raw.topic),
+    platform: oneOf(PLATFORMS, raw.platform),
+    status: oneOf(STATUSES, raw.status) ?? 'waiting',
+    createdAt,
+    updatedAt: readTime(raw.updated_at) ?? createdAt,
+    preview: typeof raw.preview === 'string' ? raw.preview.trim() : '',
+  }
+}
+
+/** Тело `GET /api/web/support/tickets`: `{items, next_before}`. Не тот вид — `null`. */
+export function readTicketPage(raw: unknown): TicketPage | null {
+  if (!isObj(raw) || !Array.isArray(raw.items)) return null
+  const items = raw.items.flatMap((x) => {
+    const t = readTicket(x)
+    return t ? [t] : []
+  })
+  const next = typeof raw.next_before === 'string' ? raw.next_before : typeof raw.next_before === 'number' ? String(raw.next_before) : ''
+  return { items, nextBefore: next === '' ? null : next }
+}
+
+function readMessage(raw: unknown): TicketMessage | null {
+  if (!isObj(raw)) return null
+  const author = raw.author === 'admin' ? 'admin' : raw.author === 'user' ? 'user' : null
+  const createdAt = readTime(raw.created_at)
+  if (!author || createdAt === null) return null
+  const files = Array.isArray(raw.files) ? raw.files.flatMap((f) => readSupportFile(f) ?? []) : []
+  const kind = typeof raw.file_kind === 'string' && raw.file_kind !== ''
+  return {
+    author,
+    text: typeof raw.text === 'string' ? raw.text : '',
+    createdAt,
+    files,
+    telegramAttachment: kind && files.length === 0,
+  }
+}
+
+/** Тело `GET /api/web/support/tickets/{id}`. */
+export function readTicketDetail(raw: unknown): TicketDetail | null {
+  const ticket = readTicket(raw)
+  if (!ticket || !isObj(raw) || !Array.isArray(raw.messages)) return null
+  return { ...ticket, messages: raw.messages.flatMap((m) => readMessage(m) ?? []) }
+}
+
+/** Ответ `POST /api/web/support/uploads`. */
+export const readUpload = readSupportFile
+
+/** `{id}` из `POST /api/web/support/tickets`. */
+export function readCreatedId(raw: unknown): string | null {
+  if (!isObj(raw)) return null
+  const id = typeof raw.id === 'string' || typeof raw.id === 'number' ? String(raw.id).trim() : ''
+  return ID_RE.test(id) ? id : null
+}
+
+/** Добавляет страницу к уже показанному, повтор по `id` (курсор мог сдвинуться) выбрасывает. */
+export function mergeTickets(shown: readonly Ticket[], more: readonly Ticket[]): Ticket[] {
+  const seen = new Set(shown.map((t) => t.id))
+  return [...shown, ...more.filter((t) => !seen.has(t.id))]
+}
+
+/** Строка запроса страницы: первая — без `before`, следующая — с курсором как есть. */
+export function ticketsQuery(before: string | null, limit = PAGE_SIZE): string {
+  const q = new URLSearchParams({ limit: String(limit) })
+  if (before !== null) q.set('before', before)
+  return `?${q}`
+}
+
+// ---- хэш #support/<id> ----
+
+const ID_RE = /^[A-Za-z0-9_-]{1,64}$/
+
+/** `#support/12` → `12`; другая вкладка, пустой или кривой id — `null`. */
+export function parseSupportHash(hash: string): string | null {
+  let raw = hash.replace(/^#/, '')
+  try {
+    raw = decodeURIComponent(raw)
+  } catch {
+    return null
+  }
+  const [tab, id, ...rest] = raw.split('/')
+  if (tab.toLowerCase() !== 'support' || rest.length > 0 || !id || !ID_RE.test(id)) return null
+  return id
+}
+
+export const supportHash = (id: string | null): string => (id === null ? '#support' : `#support/${id}`)
+
+// ---- подписи ----
+
+export interface StatusLabels {
+  readonly waiting: string
+  readonly answered: string
+  readonly closed: string
+}
+
+export const statusLabel = (status: TicketStatus, labels: StatusLabels): string => labels[status]
+
+export interface SizeUnits {
+  /** «{n} Б» */
+  readonly b: string
+  /** «{n} КБ» */
+  readonly kb: string
+  /** «{n} МБ» */
+  readonly mb: string
+}
+
+/** «320 КБ», «4,5 МБ», «87 МБ»: до 10 МБ — один знак после запятой, дальше — целые. */
+export function sizeLabel(bytes: number, units: SizeUnits, lang: Lang = 'ru'): string {
+  const n = Math.max(0, Number.isFinite(bytes) ? bytes : 0)
+  if (n < 1024) return units.b.replace('{n}', String(Math.round(n)))
+  if (n < 1024 * 1024) return units.kb.replace('{n}', String(Math.round(n / 1024)))
+  const mb = n / (1024 * 1024)
+  const value = new Intl.NumberFormat(lang, { maximumFractionDigits: mb < 10 ? 1 : 0 }).format(mb)
+  return units.mb.replace('{n}', value)
+}
+
+/** «7 дек., 14:05» — по языку страницы. */
+export function ticketDate(ms: number, lang: Lang, timeZone?: string): string {
+  return new Intl.DateTimeFormat(lang, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', timeZone }).format(new Date(ms))
+}
+
+// ---- платформа по умолчанию ----
+
+/** Где человек, судя по браузеру: iPhone / iPad → ios, Android → android, остальное — ПК. iPad в режиме «как Mac»
+ *  называется Macintosh, но у него есть касания. */
+export function defaultPlatform(userAgent: string, touchPoints = 0): TicketPlatform {
+  if (/iPhone|iPad|iPod/i.test(userAgent)) return 'ios'
+  if (/Macintosh/i.test(userAgent) && touchPoints > 1) return 'ios'
+  if (/Android/i.test(userAgent)) return 'android'
+  return 'windows'
+}
+
+// ---- файлы ----
+
+const MEDIA_EXT = /\.(jpe?g|png|gif|webp|heic|heif|avif|bmp|mp4|m4v|mov|webm|mkv|avi|3gp)$/i
+
+export type FileProblem = 'too_big' | 'bad_type'
+
+/** Подходит ли файл: картинка или видео, не больше 100 МБ. Тип браузер иногда не знает (`.mkv`) — тогда смотрим на
+ *  расширение. Пустой файл тоже не годится. */
+export function fileProblem(file: { name: string; size: number; type: string }): FileProblem | null {
+  const typed = /^(image|video)\//.test(file.type)
+  if (!typed && !(file.type === '' && MEDIA_EXT.test(file.name))) return 'bad_type'
+  if (file.size <= 0) return 'bad_type'
+  if (file.size > MAX_FILE_BYTES) return 'too_big'
+  return null
+}
+
+// ---- код журнала ----
+
+const CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'
+const CODE_RE = new RegExp(`^SN([${CODE_ALPHABET}]{5})$`)
+
+export type LogCode = { readonly state: 'empty' } | { readonly state: 'ok'; readonly code: string } | { readonly state: 'bad' }
+
+/** Код из поля: регистр, пробелы, дефисы и подчёркивания прощаем, «SN7K4QX» → «SN-7K4QX». */
+export function parseLogCode(raw: string): LogCode {
+  const flat = raw.replace(/[\s\-_–—]+/g, '').toUpperCase()
+  if (flat === '') return { state: 'empty' }
+  const m = CODE_RE.exec(flat)
+  return m ? { state: 'ok', code: `SN-${m[1]}` } : { state: 'bad' }
+}
+
+// ---- проверка формы ----
+
+export type FormProblem = 'empty' | 'too_long' | 'too_many_files' | 'bad_code' | 'files_failed'
+
+export interface FormInput {
+  readonly text: string
+  readonly files: number
+  readonly filesFailed: number
+  readonly logCode: string
+}
+
+/** Первая найденная проблема формы (или `null`). Загрузки в пути проверяются отдельно: форма их просто ждёт. */
+export function formProblem(input: FormInput): FormProblem | null {
+  const text = input.text.trim()
+  if (text.length < 1) return 'empty'
+  if ([...text].length > MAX_TEXT) return 'too_long'
+  if (input.files > MAX_FILES) return 'too_many_files'
+  if (input.filesFailed > 0) return 'files_failed'
+  if (parseLogCode(input.logCode).state === 'bad') return 'bad_code'
+  return null
+}
+
+export interface NewTicket {
+  readonly kind: TicketKind
+  readonly topic: TicketTopic | null
+  readonly platform: TicketPlatform | null
+  readonly text: string
+  readonly logCode: string
+  readonly fileIds: readonly string[]
+}
+
+/** Тело `POST /api/web/support/tickets`: пустое не отправляем, идея — только текст. */
+export function ticketBody(t: NewTicket): Record<string, unknown> {
+  const body: Record<string, unknown> = { kind: t.kind, text: t.text.trim() }
+  if (t.kind === 'idea') return { ...body, platform: 'web' }
+  if (t.kind === 'support' && t.topic) body.topic = t.topic
+  body.platform = t.platform ?? 'web'
+  const code = parseLogCode(t.logCode)
+  if (code.state === 'ok') body.log_code = code.code
+  if (t.fileIds.length > 0) body.files = [...t.fileIds]
+  return body
+}
+
+// ---- ошибки сервера ----
+
+export type SupportErrorKind =
+  | 'unauthorized'
+  | 'blocked'
+  | 'log_code_unknown'
+  | 'too_big'
+  | 'bad_type'
+  | 'storage_full'
+  | 'too_many'
+  | 'closed'
+  | 'generic'
+
+/** Какая это ошибка для человека. Сначала код сервера, потом статус; у загрузки файла `422` — «не тот тип». */
+export function supportErrorKind(status: number, data: unknown, upload = false): SupportErrorKind {
+  const code = errorCode(data)
+  if (code === 'support_blocked') return 'blocked'
+  if (code === 'log_code_unknown') return 'log_code_unknown'
+  if (code === 'file_too_big' || status === 413) return 'too_big'
+  if (code === 'storage_full' || status === 507) return 'storage_full'
+  if (code === 'ticket_closed' || status === 409) return 'closed'
+  if (code === 'too_many' || status === 429) return 'too_many'
+  if (code === 'unauthorized' || status === 401) return 'unauthorized'
+  if (status === 415 || (upload && status === 422) || code === 'bad_file_type' || code === 'unsupported_media_type') return 'bad_type'
+  return 'generic'
+}

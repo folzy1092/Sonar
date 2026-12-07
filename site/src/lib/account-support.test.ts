@@ -1,0 +1,330 @@
+import { describe, expect, it } from 'vitest'
+import {
+  MAX_FILES,
+  MAX_FILE_BYTES,
+  MAX_TEXT,
+  defaultPlatform,
+  fileProblem,
+  formProblem,
+  mergeTickets,
+  parseLogCode,
+  parseSupportHash,
+  readCreatedId,
+  readTicketDetail,
+  readTicketPage,
+  readUpload,
+  sectionOf,
+  sizeLabel,
+  statusLabel,
+  supportErrorKind,
+  supportHash,
+  ticketBody,
+  ticketDate,
+  ticketsQuery,
+} from './account-support'
+import { parseTabHash } from './account'
+
+const NOW = Date.UTC(2026, 11, 7, 11, 5)
+
+const ticket = (over: Record<string, unknown> = {}) => ({
+  id: 7,
+  kind: 'support',
+  topic: 'payment',
+  platform: 'ios',
+  status: 'answered',
+  created_at: NOW - 1000,
+  updated_at: NOW,
+  preview: ' Не пришёл Deep ',
+  ...over,
+})
+
+describe('подпись статуса', () => {
+  const labels = { waiting: 'Ждёт ответа', answered: 'Отвечено', closed: 'Закрыто' }
+  it('берёт подпись из словаря', () => {
+    expect(statusLabel('waiting', labels)).toBe('Ждёт ответа')
+    expect(statusLabel('answered', labels)).toBe('Отвечено')
+    expect(statusLabel('closed', labels)).toBe('Закрыто')
+  })
+})
+
+describe('разбор списка', () => {
+  it('читает обращение и подрезает превью', () => {
+    const page = readTicketPage({ items: [ticket()], next_before: 'abc' })
+    expect(page?.nextBefore).toBe('abc')
+    expect(page?.items[0]).toEqual({
+      id: '7',
+      kind: 'support',
+      topic: 'payment',
+      platform: 'ios',
+      status: 'answered',
+      createdAt: NOW - 1000,
+      updatedAt: NOW,
+      preview: 'Не пришёл Deep',
+    })
+  })
+
+  it('пустой или отсутствующий курсор — страниц больше нет', () => {
+    expect(readTicketPage({ items: [], next_before: null })?.nextBefore).toBeNull()
+    expect(readTicketPage({ items: [], next_before: '' })?.nextBefore).toBeNull()
+  })
+
+  it('не тот вид ответа — null, мусорные строки пропускаются', () => {
+    expect(readTicketPage(null)).toBeNull()
+    expect(readTicketPage({ nope: 1 })).toBeNull()
+    const page = readTicketPage({
+      items: [ticket(), ticket({ id: '' }), ticket({ kind: 'spam' }), ticket({ created_at: 'вчера' }), ticket({ id: 'a/b' }), 5],
+    })
+    expect(page?.items.map((t) => t.id)).toEqual(['7'])
+  })
+
+  it('незнакомые тема, платформа и статус не ломают строку', () => {
+    const t = readTicketPage({ items: [ticket({ topic: 'x', platform: 'tv', status: '??' })] })?.items[0]
+    expect(t).toMatchObject({ topic: null, platform: null, status: 'waiting' })
+  })
+
+  it('секунды приводятся к миллисекундам', () => {
+    const t = readTicketPage({ items: [ticket({ created_at: 1_780_000_000, updated_at: undefined })] })?.items[0]
+    expect(t?.createdAt).toBe(1_780_000_000_000)
+    expect(t?.updatedAt).toBe(1_780_000_000_000)
+  })
+
+  it('сегмент: идея лежит рядом с багом', () => {
+    expect(sectionOf('support')).toBe('support')
+    expect(sectionOf('bug')).toBe('bug')
+    expect(sectionOf('idea')).toBe('bug')
+  })
+})
+
+describe('курсор страниц', () => {
+  it('первая страница — без before, следующая — с курсором как есть', () => {
+    expect(ticketsQuery(null)).toBe('?limit=20')
+    expect(ticketsQuery('a b&c', 5)).toBe('?limit=5&before=a+b%26c')
+  })
+
+  it('повтор по id при слиянии выбрасывается', () => {
+    const a = readTicketPage({ items: [ticket({ id: 1 }), ticket({ id: 2 })] })!.items
+    const b = readTicketPage({ items: [ticket({ id: 2 }), ticket({ id: 3 })] })!.items
+    expect(mergeTickets(a, b).map((t) => t.id)).toEqual(['1', '2', '3'])
+  })
+})
+
+describe('карточка обращения', () => {
+  const detail = {
+    ...ticket(),
+    messages: [
+      { author: 'user', text: 'Привет', created_at: NOW - 500, files: [{ id: 'f1', name: 'shot.png', size: 2048, mime: 'image/png' }], file_kind: null },
+      { author: 'admin', text: '', created_at: NOW, files: [], file_kind: 'video' },
+      { author: 'bot', text: 'чужой', created_at: NOW },
+    ],
+  }
+
+  it('читает переписку: файлы и «вложение в Telegram»', () => {
+    const d = readTicketDetail(detail)
+    expect(d?.messages).toHaveLength(2)
+    expect(d?.messages[0]).toMatchObject({ author: 'user', text: 'Привет', telegramAttachment: false })
+    expect(d?.messages[0].files).toEqual([{ id: 'f1', name: 'shot.png', size: 2048, mime: 'image/png' }])
+    expect(d?.messages[1]).toMatchObject({ author: 'admin', files: [], telegramAttachment: true })
+  })
+
+  it('file_kind при наличии файлов — не вложение в Telegram', () => {
+    const d = readTicketDetail({ ...detail, messages: [{ ...detail.messages[0], file_kind: 'photo' }] })
+    expect(d?.messages[0].telegramAttachment).toBe(false)
+  })
+
+  it('без messages — null', () => {
+    expect(readTicketDetail(ticket())).toBeNull()
+    expect(readTicketDetail(null)).toBeNull()
+  })
+
+  it('ответ загрузки и id нового обращения', () => {
+    expect(readUpload({ id: 'u1', name: 'a.mp4', size: 5, mime: 'video/mp4' })).toEqual({ id: 'u1', name: 'a.mp4', size: 5, mime: 'video/mp4' })
+    expect(readUpload({ name: 'a.mp4' })).toBeNull()
+    expect(readCreatedId({ id: 12 })).toBe('12')
+    expect(readCreatedId({ id: '../x' })).toBeNull()
+    expect(readCreatedId(null)).toBeNull()
+  })
+})
+
+describe('хэш #support/<id>', () => {
+  it('читает id открытого обращения', () => {
+    expect(parseSupportHash('#support/12')).toBe('12')
+    expect(parseSupportHash('#Support%2Fab-1_x')).toBe('ab-1_x')
+  })
+
+  it('вкладка без id, чужая вкладка, кривой id — null', () => {
+    expect(parseSupportHash('#support')).toBeNull()
+    expect(parseSupportHash('#support/')).toBeNull()
+    expect(parseSupportHash('#security/12')).toBeNull()
+    expect(parseSupportHash('#support/12/34')).toBeNull()
+    expect(parseSupportHash('#support/<b>')).toBeNull()
+    expect(parseSupportHash('#support/%E0%A4%A')).toBeNull()
+    expect(parseSupportHash('')).toBeNull()
+  })
+
+  it('пишется и читается обратно; вкладка по такому хэшу — «Поддержка»', () => {
+    expect(supportHash('12')).toBe('#support/12')
+    expect(supportHash(null)).toBe('#support')
+    expect(parseSupportHash(supportHash('9'))).toBe('9')
+    expect(parseTabHash(supportHash('9'))).toBe('support')
+  })
+})
+
+describe('размер и дата', () => {
+  const units = { b: '{n} Б', kb: '{n} КБ', mb: '{n} МБ' }
+  it('байты, килобайты, мегабайты', () => {
+    expect(sizeLabel(512, units)).toBe('512 Б')
+    expect(sizeLabel(320 * 1024, units)).toBe('320 КБ')
+    expect(sizeLabel(4.5 * 1024 * 1024, units, 'en')).toBe('4.5 МБ')
+    expect(sizeLabel(87 * 1024 * 1024, units)).toBe('87 МБ')
+    expect(sizeLabel(-1, units)).toBe('0 Б')
+    expect(sizeLabel(Number.NaN, units)).toBe('0 Б')
+  })
+
+  it('дата по языку страницы', () => {
+    expect(ticketDate(NOW, 'en', 'UTC')).toMatch(/Dec 7.*11:05/)
+    expect(ticketDate(NOW, 'ru', 'UTC')).toMatch(/7 дек.*11:05/)
+  })
+})
+
+describe('платформа по умолчанию', () => {
+  it('iPhone и iPad — ios, Android — android, остальное — ПК', () => {
+    expect(defaultPlatform('Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)')).toBe('ios')
+    expect(defaultPlatform('Mozilla/5.0 (iPad; CPU OS 17_0 like Mac OS X)')).toBe('ios')
+    expect(defaultPlatform('Mozilla/5.0 (Linux; Android 14; Pixel 8)')).toBe('android')
+    expect(defaultPlatform('Mozilla/5.0 (Windows NT 10.0; Win64; x64)')).toBe('windows')
+    expect(defaultPlatform('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)')).toBe('windows')
+    expect(defaultPlatform('')).toBe('windows')
+  })
+
+  it('iPad в режиме «как Mac» узнаётся по касаниям', () => {
+    expect(defaultPlatform('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)', 5)).toBe('ios')
+  })
+})
+
+describe('проверка файла', () => {
+  const f = (name: string, size: number, type: string) => ({ name, size, type })
+  it('картинки и видео до 100 МБ подходят', () => {
+    expect(fileProblem(f('a.png', 1000, 'image/png'))).toBeNull()
+    expect(fileProblem(f('a.mp4', MAX_FILE_BYTES, 'video/mp4'))).toBeNull()
+  })
+
+  it('больше 100 МБ — слишком велик', () => {
+    expect(fileProblem(f('a.mp4', MAX_FILE_BYTES + 1, 'video/mp4'))).toBe('too_big')
+  })
+
+  it('другой тип и пустой файл — не подходят', () => {
+    expect(fileProblem(f('a.pdf', 1000, 'application/pdf'))).toBe('bad_type')
+    expect(fileProblem(f('a.exe', 1000, ''))).toBe('bad_type')
+    expect(fileProblem(f('a.png', 0, 'image/png'))).toBe('bad_type')
+  })
+
+  it('тип неизвестен браузеру — смотрим на расширение', () => {
+    expect(fileProblem(f('clip.MKV', 1000, ''))).toBeNull()
+    expect(fileProblem(f('photo.heic', 1000, ''))).toBeNull()
+  })
+})
+
+describe('код журнала', () => {
+  it('SN-7K4QX проходит как есть', () => {
+    expect(parseLogCode('SN-7K4QX')).toEqual({ state: 'ok', code: 'SN-7K4QX' })
+  })
+
+  it('регистр, пробелы и пропущенный дефис прощаются', () => {
+    expect(parseLogCode(' sn-7k4qx ')).toEqual({ state: 'ok', code: 'SN-7K4QX' })
+    expect(parseLogCode('SN7K4QX')).toEqual({ state: 'ok', code: 'SN-7K4QX' })
+    expect(parseLogCode('sn 7k4 qx')).toEqual({ state: 'ok', code: 'SN-7K4QX' })
+    expect(parseLogCode('SN—7K4QX')).toEqual({ state: 'ok', code: 'SN-7K4QX' })
+  })
+
+  it('пусто — не ошибка', () => {
+    expect(parseLogCode('')).toEqual({ state: 'empty' })
+    expect(parseLogCode('   ')).toEqual({ state: 'empty' })
+  })
+
+  it('похожие знаки (I, L, O, 0, 1), длина и чужой префикс — ошибка', () => {
+    for (const bad of ['SN-7K4Q0', 'SN-7K4QO', 'SN-7K4QI', 'SN-7K4QL', 'SN-7K4Q1', 'SN-7K4Q', 'SN-7K4QXZ', 'DX-7K4QX', '7K4QX', 'SN-7K4Q!']) {
+      expect(parseLogCode(bad)).toEqual({ state: 'bad' })
+    }
+  })
+})
+
+describe('проверка формы', () => {
+  const ok = { text: 'Не пришёл Deep', files: 0, filesFailed: 0, logCode: '' }
+
+  it('нормальная форма проходит', () => {
+    expect(formProblem(ok)).toBeNull()
+    expect(formProblem({ ...ok, files: MAX_FILES, logCode: 'sn7k4qx' })).toBeNull()
+  })
+
+  it('текст от 1 до 4000 знаков', () => {
+    expect(formProblem({ ...ok, text: '' })).toBe('empty')
+    expect(formProblem({ ...ok, text: '  \n ' })).toBe('empty')
+    expect(formProblem({ ...ok, text: 'я' })).toBeNull()
+    expect(formProblem({ ...ok, text: 'я'.repeat(MAX_TEXT) })).toBeNull()
+    expect(formProblem({ ...ok, text: 'я'.repeat(MAX_TEXT + 1) })).toBe('too_long')
+  })
+
+  it('больше 5 файлов, не загрузившиеся файлы и кривой код — проблемы', () => {
+    expect(formProblem({ ...ok, files: MAX_FILES + 1 })).toBe('too_many_files')
+    expect(formProblem({ ...ok, files: 2, filesFailed: 1 })).toBe('files_failed')
+    expect(formProblem({ ...ok, logCode: 'DX-123' })).toBe('bad_code')
+  })
+})
+
+describe('тело нового обращения', () => {
+  it('поддержка: тема, платформа, нормализованный код и файлы', () => {
+    expect(ticketBody({ kind: 'support', topic: 'payment', platform: 'ios', text: ' Привет ', logCode: 'sn7k4qx', fileIds: ['a', 'b'] })).toEqual({
+      kind: 'support',
+      topic: 'payment',
+      platform: 'ios',
+      text: 'Привет',
+      log_code: 'SN-7K4QX',
+      files: ['a', 'b'],
+    })
+  })
+
+  it('баг: без темы, пустые код и файлы не отправляются', () => {
+    expect(ticketBody({ kind: 'bug', topic: 'error', platform: 'windows', text: 'x', logCode: '', fileIds: [] })).toEqual({
+      kind: 'bug',
+      platform: 'windows',
+      text: 'x',
+    })
+  })
+
+  it('идея: только текст', () => {
+    expect(ticketBody({ kind: 'idea', topic: 'question', platform: 'ios', text: 'x', logCode: 'SN-7K4QX', fileIds: ['a'] })).toEqual({
+      kind: 'idea',
+      platform: 'web',
+      text: 'x',
+    })
+  })
+})
+
+describe('ошибки сервера', () => {
+  const err = (code: string) => ({ error: { code, message: '' } })
+
+  it('блок, неизвестный код журнала, закрытое обращение', () => {
+    expect(supportErrorKind(403, err('support_blocked'))).toBe('blocked')
+    expect(supportErrorKind(422, err('log_code_unknown'))).toBe('log_code_unknown')
+    expect(supportErrorKind(409, err('ticket_closed'))).toBe('closed')
+  })
+
+  it('файл велик, место кончилось, слишком часто, сессия кончилась', () => {
+    expect(supportErrorKind(413, err('file_too_big'))).toBe('too_big')
+    expect(supportErrorKind(413, null)).toBe('too_big')
+    expect(supportErrorKind(507, err('storage_full'))).toBe('storage_full')
+    expect(supportErrorKind(429, err('too_many'))).toBe('too_many')
+    expect(supportErrorKind(401, err('unauthorized'))).toBe('unauthorized')
+  })
+
+  it('тип файла: 415 всегда, 422 — только у загрузки', () => {
+    expect(supportErrorKind(415, null, true)).toBe('bad_type')
+    expect(supportErrorKind(422, null, true)).toBe('bad_type')
+    expect(supportErrorKind(422, null)).toBe('generic')
+  })
+
+  it('чужой 403 (bad_origin) и 500 — просто ошибка', () => {
+    expect(supportErrorKind(403, err('bad_origin'))).toBe('generic')
+    expect(supportErrorKind(500, null)).toBe('generic')
+  })
+})

@@ -35,6 +35,12 @@ describe('вкладки', () => {
     expect(parseTabHash('#%E0%A4%A')).toBe(DEFAULT_TAB)
   })
 
+  it('хвост после «/» вкладку не меняет: #support/12 — это «Поддержка»', () => {
+    expect(parseTabHash('#support/12')).toBe('support')
+    expect(parseTabHash('#Support%2F12')).toBe('support')
+    expect(parseTabHash('#nope/12')).toBe(DEFAULT_TAB)
+  })
+
   it('хэш и обратно', () => {
     for (const id of TAB_IDS) expect(parseTabHash(tabHash(id))).toBe(id)
   })

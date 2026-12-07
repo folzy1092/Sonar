@@ -22,9 +22,11 @@ import {
   type ApiKey,
   type TabId,
 } from '../lib/account'
+import { parseSupportHash } from '../lib/account-support'
 import { initPurchases } from './account-purchases'
 import { initSecurity } from './account-security'
 import { initSubscription } from './account-subscription'
+import { initSupport } from './account-support'
 import type { Lang } from '../i18n'
 
 interface AccountStrings {
@@ -102,6 +104,7 @@ export function initAccount(root: HTMLElement): void {
     subscription.reset()
     security.reset()
     purchases.reset()
+    support.reset()
     setView('login')
     setError(pick('[data-login-error]'), tone === 'error' ? message : '')
     setError(pick('[data-login-note]'), tone === 'note' ? message : '')
@@ -117,12 +120,14 @@ export function initAccount(root: HTMLElement): void {
   const subscription = initSubscription(root, () => toLogin())
   const security = initSecurity(root, { onSessionLost: (message) => toLogin(message, 'note') })
   const purchases = initPurchases(root, () => toLogin())
+  const support = initSupport(root, () => toLogin())
 
   async function enterApp(): Promise<void> {
     setView('app')
     void subscription.load()
     void security.load()
     void purchases.load()
+    void support.load()
     await profile.load()
   }
 
@@ -202,8 +207,10 @@ function initTabs(root: HTMLElement): { select: (id: TabId, writeHash: boolean) 
       const left = list.scrollLeft + (at.left - box.left) - (box.width - at.width) / 2
       list.scrollTo({ left, behavior: reduceMotion ? 'auto' : 'smooth' })
     }
-    // замена, а не новая запись: «назад» уводит со страницы, а не листает вкладки
-    if (writeHash && location.hash !== tabHash(id)) history.replaceState(history.state, '', `${location.pathname}${location.search}${tabHash(id)}`)
+    // замена, а не новая запись: «назад» уводит со страницы, а не листает вкладки;
+    // открытое обращение (`#support/12`) повторный клик по своей вкладке не стирает
+    const keepTicket = id === 'support' && parseSupportHash(location.hash) !== null
+    if (writeHash && !keepTicket && location.hash !== tabHash(id)) history.replaceState(history.state, '', `${location.pathname}${location.search}${tabHash(id)}`)
   }
 
   for (const [id, tab] of tabEls) {
