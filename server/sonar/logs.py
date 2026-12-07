@@ -133,17 +133,20 @@ class LogGroup:
 
     # ---- отчёты приложений («Отправить лог», api/reports.py) ----
 
-    async def report(self, caption: str, name: str, body: bytes) -> None:
+    async def report(self, caption: str, name: str, body: bytes) -> tuple[int, int] | None:
         """Журнал ошибок из приложения — файлом в тему отчётов; лог-группы нет — владельцу в личку.
+        Возвращает (chat_id, message_id) отправленного сообщения — по нему код журнала ведёт к файлу; нет данных — None.
         Не дошло — исключение: клиент должен узнать и отправить другим путём."""
         from aiogram.types import BufferedInputFile
         file = BufferedInputFile(body, filename=name)
         if self.chat_id:
-            await self._send(REPORT_TOPIC, self.bot.send_document, document=file, caption=caption[:1000])
+            sent = await self._send(REPORT_TOPIC, self.bot.send_document, document=file, caption=caption[:1000])
         elif self.owner_id:
-            await self.bot.send_document(chat_id=self.owner_id, document=file, caption=caption[:1000])
+            sent = await self.bot.send_document(chat_id=self.owner_id, document=file, caption=caption[:1000])
         else:
             raise RuntimeError("некуда слать отчёт: нет ни лог-группы, ни владельца")
+        chat, message_id = getattr(getattr(sent, "chat", None), "id", None), getattr(sent, "message_id", None)
+        return (chat, message_id) if isinstance(chat, int) and isinstance(message_id, int) else None
 
     # ---- события ----
 

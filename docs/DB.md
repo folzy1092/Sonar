@@ -847,6 +847,25 @@ CREATE INDEX inbox_from ON inbox(from_id, kind, created_at);   -- лимиты: 
 `users` и индексом `dm_messages_time(sent_at)` для чистки старше 30 дней; `dm_threads.room_id` пока без внешнего ключа
 (комнат на сервере ещё нет).
 
+## Коды журнала (сервер, 2026-12-07, `server/sonar/log_codes.py`)
+
+```sql
+CREATE TABLE log_codes (
+  code        TEXT PRIMARY KEY,                       -- SN-XXXXX, 5 знаков без 0 O 1 I L
+  user_id     TEXT REFERENCES users(id) ON DELETE SET NULL,   -- кто прислал; без входа или аккаунт удалён — NULL
+  device_id   TEXT,                                   -- до 64 знаков
+  platform    TEXT,                                   -- до 32
+  version     TEXT,                                   -- до 32
+  chat_id     INTEGER,                                -- сообщение с файлом в лог-группе; NULL — ссылки нет
+  message_id  INTEGER,
+  created_at  INTEGER NOT NULL                        -- мс
+);
+CREATE INDEX log_codes_created ON log_codes(created_at);
+```
+
+Сам журнал не хранится. Строки старше 30 дней (`RETENTION_MS`) стираются при выдаче кода, не чаще раза в час.
+Ссылка на сообщение — `https://t.me/c/<chat_id без -100>/<message_id>` (`log_codes.link`).
+
 ## Групповые чаты (сервер, 2026-11-30, `server/sonar/groups.py`)
 
 ```sql

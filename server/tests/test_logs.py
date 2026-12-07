@@ -112,3 +112,19 @@ def test_report_goes_to_reports_topic_or_owner(con):
     assert bot.docs[-1][:2] == (7, None)
     with pytest.raises(RuntimeError):
         asyncio.run(LogGroup(bot, con, None).report("сбой", "sonar.log", b"PANIC"))
+
+
+def test_report_returns_sent_message_ids(con):
+    """Для кода журнала: report отдаёт (chat_id, message_id) отправленного файла; нет данных — None."""
+    class ReportBot(FakeBot):
+        async def send_document(self, chat_id, document, caption, message_thread_id=None, **kw):
+            return SimpleNamespace(chat=SimpleNamespace(id=chat_id), message_id=42)
+
+    assert asyncio.run(LogGroup(ReportBot(), con, -1002276939424).report("сбой", "sonar.log", b"x")) == (-1002276939424, 42)
+    assert asyncio.run(LogGroup(ReportBot(), con, None, owner_id=7).report("сбой", "sonar.log", b"x")) == (7, 42)
+
+    class SilentBot(FakeBot):
+        async def send_document(self, chat_id, document, caption, message_thread_id=None, **kw):
+            return None
+
+    assert asyncio.run(LogGroup(SilentBot(), con, None, owner_id=7).report("сбой", "sonar.log", b"x")) is None

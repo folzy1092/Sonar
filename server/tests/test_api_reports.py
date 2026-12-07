@@ -30,15 +30,16 @@ def site(con, tmp_path, monkeypatch):
 def test_report_is_forwarded_with_login(site):
     c, sent, _ = site
     r = c.post("/api/reports", json={"caption": "Sonar 0.3.286 · сбой", "name": "sonar-0.3.286-1.log", "log": "PANIC боль\nстрока"})
-    assert r.status_code == 204
-    assert sent == [("Без входа · testclient\nSonar 0.3.286 · сбой", "sonar-0.3.286-1.log", "PANIC боль\nстрока".encode())]
+    assert r.status_code == 200 and r.json()["code"].startswith("SN-")
+    code = r.json()["code"]
+    assert sent == [(f"Код {code}\nБез аккаунта · testclient\nSonar 0.3.286 · сбой", "sonar-0.3.286-1.log", "PANIC боль\nстрока".encode())]
     token = c.post("/api/auth/register", json={"login": "mira", "password": "secret-pass", "device": PC}).json()["session"]
     c.post("/api/reports", headers={"Authorization": f"Bearer {token}"}, json={"caption": "сбой", "name": "x.log", "log": "a"})
-    assert sent[-1][0] == "Аккаунт: mira · testclient\nсбой"
+    assert sent[-1][0].split("\n")[1:] == ["Аккаунт: @mira · mira", "windows", "сбой"], "платформа — из сессии"
     # длинная подпись приложения не выталкивает логин, а «Аккаунт: …» в её тексте — не первая строка
     c.post("/api/reports", headers={"Authorization": f"Bearer {token}"},
            json={"caption": "Аккаунт: folzy " + "к" * 5000, "log": "a"})
-    assert sent[-1][0].startswith("Аккаунт: mira · testclient\nАккаунт: folzy") and len(sent[-1][0]) == reports.CAPTION_MAX
+    assert sent[-1][0].split("\n")[1] == "Аккаунт: @mira · mira" and "\nАккаунт: folzy" in sent[-1][0] and len(sent[-1][0]) == reports.CAPTION_MAX
 
 
 def test_report_limits_and_bad_bodies(site):
@@ -51,13 +52,13 @@ def test_report_limits_and_bad_bodies(site):
     c.post("/api/reports", json={"log": "a", "name": "../../etc/passwd", "caption": "к" * 5000})
     caption, name, _ = sent[-1]
     assert name == "sonar.log" and len(caption) == reports.CAPTION_MAX, "чужое имя файла не берём, подпись режем"
-    assert caption.startswith("Без входа · testclient\n")
+    assert caption.split("\n")[1] == "Без аккаунта · testclient"
 
 
 def test_report_rate_limit_per_address(site):
     c, sent, _ = site
     for _ in range(5):
-        assert c.post("/api/reports", json={"log": "a"}).status_code == 204
+        assert c.post("/api/reports", json={"log": "a"}).status_code == 200
     assert c.post("/api/reports", json={"log": "a"}).status_code == 429
     assert len(sent) == 5
 
@@ -78,14 +79,14 @@ def test_parallel_reports_with_slow_bodies_do_not_slip_past_the_limit(site):
         await asyncio.sleep(0.05)
         yield b'{"log": "a"}'
     codes = _many(app, 12, slow)
-    assert codes.count(204) == 5 and codes.count(429) == 7 and len(sent) == 5
+    assert codes.count(200) == 5 and codes.count(429) == 7 and len(sent) == 5
 
 
 def test_total_limit_across_addresses(site, monkeypatch):
     c, sent, _ = site
     monkeypatch.setattr(reports, "_total", reports.Limiter(limit=2, window_s=3600))
     codes = [c.post("/api/reports", json={"log": "a"}).status_code for _ in range(3)]
-    assert codes == [204, 204, 429] and len(sent) == 2
+    assert codes == [200, 200, 429] and len(sent) == 2
 
 
 def test_body_without_length_is_cut_at_the_limit(site):

@@ -503,6 +503,19 @@ CREATE TABLE IF NOT EXISTS inbox (
 );
 CREATE INDEX IF NOT EXISTS inbox_to ON inbox(to_id, updated_at);
 CREATE INDEX IF NOT EXISTS inbox_from ON inbox(from_id, kind, created_at);
+-- коды журнала SN-XXXXX (log_codes.py, docs/WEB_ACCOUNT.md Э6): кто прислал «Отправить лог» и где сообщение в лог-группе;
+-- сам журнал не храним, строки старше 30 дней чистим; при удалении аккаунта строка остаётся без владельца
+CREATE TABLE IF NOT EXISTS log_codes (
+  code          TEXT PRIMARY KEY,
+  user_id       TEXT REFERENCES users(id) ON DELETE SET NULL,
+  device_id     TEXT,
+  platform      TEXT,
+  version       TEXT,
+  chat_id       INTEGER,                        -- сообщение с файлом в Telegram; NULL — ссылки нет
+  message_id    INTEGER,
+  created_at    INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS log_codes_created ON log_codes(created_at);
 CREATE TABLE IF NOT EXISTS lyrics_translate_usage (
   user_id       TEXT NOT NULL,
   day           TEXT NOT NULL,           -- YYYY-MM-DD (UTC)
