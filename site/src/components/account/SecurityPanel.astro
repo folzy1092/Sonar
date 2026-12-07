@@ -1,0 +1,345 @@
+---
+// Вкладка «Безопасность» (docs/WEB_ACCOUNT.md Э4): способы входа (пароль, Telegram), приватность, устройства и
+// «Удалить аккаунт». Разметка готовая, scripts/account-security.ts заполняет её данными `/api/web/*` и переключает
+// состояния; подписи для скрипта лежат в JSON внизу — он меняет текст без перезагрузки и говорит на языке страницы.
+import { useT, type Lang } from '../../i18n'
+import { PRIVACY_FIELDS, type Audience } from '../../lib/account-security'
+import type { TabId } from '../../lib/account'
+import Icon from '../Icon.astro'
+
+interface Props {
+  lang: Lang
+  id: TabId
+  label: string
+}
+
+const { lang, id, label } = Astro.props
+const { t } = useT(lang)
+
+const AUDIENCE_LABELS: Record<Audience, string> = {
+  everyone: t('Все'),
+  friends: t('Друзья'),
+  fof: t('Друзья друзей'),
+  nobody: t('Никто'),
+}
+
+/** Подписи строк приватности — те же, что в приложении (Аккаунт → Приватность). */
+const PRIVACY_TEXT: Record<string, { title: string; hint: string }> = {
+  'privacy.friend_requests': { title: t('Кто может добавить в друзья'), hint: t('Остальные не смогут отправить заявку') },
+  'privacy.messages': { title: t('Кто может писать мне'), hint: t('Личные сообщения и треки от других') },
+  'privacy.queue_add': { title: t('Кто может кинуть трек в очередь'), hint: t('В комнате и из сообщений') },
+  'privacy.room_invites': { title: t('Кто может звать в комнату'), hint: t('Приглашения слушать вместе') },
+  'privacy.room_visible': { title: t('Кто видит мою комнату'), hint: t('Можно зайти без приглашения') },
+  'privacy.online': { title: t('В сети'), hint: t('Онлайн ли я и когда был в Sonar') },
+  'privacy.device': { title: t('Устройство'), hint: t('С компьютера или телефона играю') },
+  'privacy.now_playing': { title: t('Что играет сейчас'), hint: t('Трек, который звучит сейчас, а на паузе — последний') },
+  'privacy.stats': { title: t('Статистика'), hint: t('Прослушивания, часы и любимые артисты') },
+  'privacy.likes': { title: t('Любимые'), hint: t('Треки с лайком') },
+  'privacy.playlists': { title: t('Плейлисты'), hint: t('Все плейлисты разом') },
+  'privacy.friends': { title: t('Друзья'), hint: t('Список друзей и сколько их') },
+}
+
+const DEVICE_ICONS = {
+  windows: 'mc:windows-fill',
+  ios: 'mc:apple-fill',
+  android: 'mc:android-fill',
+  browser: 'mc:world-2-line',
+  other: 'mc:device-line',
+} as const
+
+const strings = {
+  lang,
+  errors: {
+    bad_old_password: t('Старый пароль не подходит'),
+    bad_password: t('Пароль не подходит'),
+    password_short: t('Новый пароль короче 8 символов'),
+    no_password: t('Сначала задай пароль: Telegram — последний способ входа, его отвязать нельзя'),
+    session_too_new: t('Закрыть другие сессии можно через сутки после входа на этом устройстве'),
+    confirm_mismatch: t('Ник не совпал — аккаунт не тронут'),
+    too_many: t('Слишком много попыток. Подожди несколько минут'),
+    unauthorized: t('Сессия кончилась. Войди заново'),
+    generic: t('Не получилось. Попробуй ещё раз'),
+    network: t('Нет связи с сервером. Проверь интернет и попробуй ещё раз'),
+  },
+  pw: {
+    set: t('Пароль задан'),
+    none: t('Пароля нет — входишь через Telegram. Задай пароль, чтобы входить и без него'),
+    change: t('Сменить пароль'),
+    create: t('Задать пароль'),
+    saving: t('Сохраняем…'),
+    needOld: t('Введи старый пароль'),
+    mismatch: t('Пароли не совпали'),
+    saved: t('Пароль сохранён. На остальных устройствах ты вышел из аккаунта'),
+  },
+  tg: {
+    linked: t('Привязан: @{name}'),
+    linkedNoName: t('Telegram привязан'),
+    none: t('Telegram не привязан'),
+    unlink: t('Отвязать'),
+    unlinking: t('Отвязываем…'),
+    failed: t('Не получилось начать привязку. Попробуй ещё раз'),
+    denied: t('Привязка отклонена в боте'),
+    expired: t('Время на подтверждение вышло. Начни заново'),
+    lost: t('Нет связи с сервером. Начни заново'),
+  },
+  privacy: {
+    failed: t('Не получилось сохранить настройку — вернули прежнее значение'),
+  },
+  devices: {
+    thisOne: t('Это устройство'),
+    seen: t('Был в сети {when}'),
+    when: {
+      justNow: t('только что'),
+      today: t('сегодня в {time}'),
+      yesterday: t('вчера в {time}'),
+    },
+    signOut: t('Выйти'),
+    signingOut: t('Выходим…'),
+    signOutOthers: t('Выйти везде, кроме этого'),
+  },
+  danger: {
+    deleting: t('Удаляем…'),
+    needPassword: t('Введи пароль'),
+    deleted: t('Аккаунт удалён'),
+    nickLabel: t('Впиши свой ник — @{name}'),
+  },
+}
+---
+
+<section class="pane" id={id} role="tabpanel" aria-labelledby={`tab-${id}`} data-panel={id} tabindex="0" hidden>
+  <h2 class="sr-only">{label}</h2>
+
+  <p class="state muted" data-sec-loading>{t('Загружаем безопасность…')}</p>
+
+  <div class="state" data-sec-failed hidden>
+    <p class="muted">{t('Не получилось загрузить настройки безопасности.')}</p>
+    <button class="btn" type="button" data-sec-retry>{t('Повторить')}</button>
+  </div>
+
+  <div class="body" data-sec-body hidden>
+    <!-- ——— способы входа ——— -->
+    <article class="card block" aria-labelledby="sec-login-title">
+      <header class="block__head">
+        <h3 class="block__title" id="sec-login-title">{t('Способы входа')}</h3>
+        <p class="muted">{t('Логин и пароль или Telegram. Один способ нужен всегда.')}</p>
+      </header>
+
+      <div class="part">
+        <h4 class="part__title">{t('Пароль')}</h4>
+        <p class="muted part__status" data-pw-status></p>
+        <form class="form" data-pw-form novalidate>
+          <label class="field" data-pw-old-row hidden>
+            <span class="field__label">{t('Старый пароль')}</span>
+            <input class="field__input" name="old" type="password" autocomplete="current-password" />
+          </label>
+          <label class="field">
+            <span class="field__label">{t('Новый пароль')}</span>
+            <input class="field__input" name="next" type="password" autocomplete="new-password" />
+            <span class="field__hint muted">{t('Не короче 8 символов')}</span>
+          </label>
+          <label class="field">
+            <span class="field__label">{t('Повтори новый пароль')}</span>
+            <input class="field__input" name="repeat" type="password" autocomplete="new-password" />
+          </label>
+          <p class="note" role="status" data-pw-ok hidden></p>
+          <p class="error" role="alert" data-pw-error hidden></p>
+          <div class="actions">
+            <button class="btn btn--primary" type="submit" data-pw-submit></button>
+          </div>
+        </form>
+      </div>
+
+      <div class="part">
+        <h4 class="part__title">Telegram</h4>
+        <p class="muted part__status" data-tg-status></p>
+        <div class="actions">
+          <button class="btn" type="button" data-tg-link>
+            <Icon name="si:telegram" size={20} />
+            {t('Привязать Telegram')}
+          </button>
+          <button class="btn btn--ghost" type="button" data-tg-unlink hidden></button>
+        </div>
+        <div class="wait" data-tg-wait hidden>
+          <p class="wait__title">{t('Подтверди привязку в Telegram')}</p>
+          <p class="muted">{t('Откроется бот Sonar. Нажми «Разрешить» в нём, и привязка появится здесь сама.')}</p>
+          <p class="wait__url muted" data-tg-url></p>
+          <div class="actions">
+            <a class="btn btn--primary" href="https://t.me" target="_blank" rel="noopener" data-tg-open>{t('Открыть бота')}</a>
+            <button class="btn btn--ghost" type="button" data-tg-cancel>{t('Отмена')}</button>
+          </div>
+        </div>
+        <p class="error" role="alert" data-tg-error hidden></p>
+      </div>
+    </article>
+
+    <!-- ——— приватность ——— -->
+    <article class="card block" aria-labelledby="sec-privacy-title">
+      <header class="block__head">
+        <h3 class="block__title" id="sec-privacy-title">{t('Приватность')}</h3>
+        <p class="muted">{t('Что видят друзья и все остальные. Те же настройки, что в приложении: меняешь здесь — в приложении появится при следующей синхронизации.')}</p>
+      </header>
+      <ul class="rows">
+        {
+          PRIVACY_FIELDS.map((f) => (
+            <li class="row">
+              <div class="row__text">
+                <label class="row__title" for={`priv-${f.key}`}>{PRIVACY_TEXT[f.key].title}</label>
+                <p class="muted row__hint">{PRIVACY_TEXT[f.key].hint}</p>
+              </div>
+              <select class="select" id={`priv-${f.key}`} data-privacy={f.key}>
+                {f.allowed.map((a) => (
+                  <option value={a}>{AUDIENCE_LABELS[a]}</option>
+                ))}
+              </select>
+            </li>
+          ))
+        }
+      </ul>
+      <p class="error" role="alert" data-privacy-error hidden></p>
+    </article>
+
+    <!-- ——— устройства ——— -->
+    <article class="card block" aria-labelledby="sec-devices-title">
+      <header class="block__head">
+        <h3 class="block__title" id="sec-devices-title">{t('Устройства')}</h3>
+        <p class="muted">{t('Где ты сейчас вошёл в Sonar. Незнакомое устройство — выйди с него и смени пароль.')}</p>
+      </header>
+      <ul class="devices" data-dev-list></ul>
+      <p class="muted" data-dev-empty hidden>{t('Устройств нет')}</p>
+      <p class="error" role="alert" data-dev-error hidden></p>
+      <div class="actions">
+        <button class="btn btn--ghost" type="button" data-dev-others hidden>{t('Выйти везде, кроме этого')}</button>
+      </div>
+      <div hidden data-dev-icons>
+        {
+          Object.entries(DEVICE_ICONS).map(([platform, icon]) => (
+            <span data-platform={platform}>
+              <Icon name={icon} size={22} />
+            </span>
+          ))
+        }
+      </div>
+    </article>
+
+    <!-- ——— удалить аккаунт ——— -->
+    <article class="card block danger" aria-labelledby="sec-danger-title">
+      <header class="block__head">
+        <h3 class="block__title" id="sec-danger-title">{t('Удалить аккаунт')}</h3>
+        <p class="muted">{t('Стираются профиль, лайки, плейлисты, история, друзья, сообщения и сессии на всех устройствах. Отменить нельзя.')}</p>
+      </header>
+
+      <div class="actions" data-del-open-row>
+        <button class="btn btn--danger" type="button" data-del-open>{t('Удалить аккаунт')}</button>
+      </div>
+
+      <form class="form" data-del-form novalidate hidden>
+        <label class="field">
+          <span class="field__label" data-del-nick-label></span>
+          <input class="field__input" name="nick" type="text" autocomplete="off" autocapitalize="none" spellcheck="false" />
+        </label>
+        <label class="field" data-del-password-row hidden>
+          <span class="field__label">{t('Пароль')}</span>
+          <input class="field__input" name="password" type="password" autocomplete="current-password" />
+        </label>
+        <p class="error" role="alert" data-del-error hidden></p>
+        <div class="actions">
+          <button class="btn btn--danger" type="submit" data-del-submit disabled>{t('Удалить навсегда')}</button>
+          <button class="btn btn--ghost" type="button" data-del-cancel>{t('Отмена')}</button>
+        </div>
+      </form>
+    </article>
+  </div>
+
+  <script type="application/json" data-sec-strings set:html={JSON.stringify(strings)} />
+</section>
+
+<style>
+  .pane { display: grid; gap: 16px; align-content: start; min-height: 160px; padding-block: 8px; min-width: 0; }
+  .state { display: grid; gap: 12px; justify-items: start; margin: 0; }
+  .body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; min-width: 0; }
+
+  .block { display: grid; gap: 22px; padding: clamp(18px, 3vw, 28px); min-width: 0; }
+  .block__head { display: grid; gap: 6px; }
+  .block__title { font-size: 20px; }
+
+  .part { display: grid; gap: 12px; justify-items: start; padding-top: 18px; border-top: 1px solid var(--border); }
+  .part:first-of-type { padding-top: 0; border-top: 0; }
+  .part__title { font-size: 16px; }
+  .part__status { margin: 0; overflow-wrap: anywhere; }
+
+  .form { display: grid; gap: 14px; width: 100%; max-width: 420px; }
+  .form[hidden], .field[hidden] { display: none; }
+  .field { display: grid; gap: 6px; }
+  .field__label { font-size: 14px; font-weight: 600; overflow-wrap: anywhere; }
+  .field__hint { font-size: 13px; }
+  .field__input,
+  .select {
+    min-height: 48px;
+    padding: 0 16px;
+    border-radius: var(--r-lg);
+    background: var(--surface-1);
+    border: 1px solid var(--border);
+    outline: none;
+    font-size: 16px;
+    transition: border-color var(--t) var(--ease);
+  }
+  .field__input:hover,
+  .select:hover { border-color: var(--border-strong); }
+  .field__input:focus,
+  .select:focus-visible { border-color: var(--text); }
+  .select { min-height: 44px; padding: 0 12px; cursor: pointer; }
+  .select:disabled { opacity: 0.45; cursor: progress; }
+
+  .actions { display: flex; flex-wrap: wrap; gap: 10px; }
+  .actions [hidden] { display: none; }
+  .note { margin: 0; font-size: 14px; color: var(--ok); }
+  .error { margin: 0; font-size: 14px; color: var(--down); }
+
+  .wait { display: grid; gap: 10px; width: 100%; padding: 16px; border-radius: var(--r-lg); border: 1px dashed var(--border-strong); }
+  .wait__title { font-weight: 600; }
+  .wait__url { margin: 0; font-size: 13px; overflow-wrap: anywhere; }
+
+  /* ——— приватность ——— */
+  .rows { display: grid; margin: 0; padding: 0; list-style: none; }
+  .row { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding-block: 14px; border-top: 1px solid var(--border); }
+  .row:first-child { border-top: 0; padding-top: 0; }
+  .row:last-child { padding-bottom: 0; }
+  .row__text { display: grid; gap: 2px; min-width: 0; }
+  .row__title { font-weight: 600; }
+  .row__hint { margin: 0; font-size: 14px; }
+  .select { flex: none; min-width: 150px; }
+
+  /* ——— устройства ——— */
+  .devices { display: grid; margin: 0; padding: 0; list-style: none; }
+  .devices :global(.device) {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    padding-block: 14px;
+    border-top: 1px solid var(--border);
+  }
+  .devices :global(.device:first-child) { border-top: 0; padding-top: 0; }
+  .devices :global(.device__icon) { display: grid; place-items: center; flex: none; width: 40px; height: 40px; border-radius: var(--r-md); background: var(--surface-2); color: var(--text-2); }
+  .devices :global(.device__text) { display: grid; gap: 2px; flex: 1; min-width: 0; }
+  .devices :global(.device__name) { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; font-weight: 600; overflow-wrap: anywhere; }
+  .devices :global(.device__meta) { margin: 0; font-size: 14px; color: var(--text-2); overflow-wrap: anywhere; }
+  .devices :global(.device__out) { flex: none; min-height: 40px; padding: 0 16px; }
+
+  /* ——— красная зона: тот же красный токен, что у ошибок ——— */
+  .danger { border-color: color-mix(in srgb, var(--down) 45%, var(--border)); }
+  .danger .block__title { color: var(--down); }
+  :global(.btn--danger) {
+    --btn-bg: transparent;
+    --btn-fg: var(--down);
+    border-color: color-mix(in srgb, var(--down) 55%, transparent);
+  }
+  :global(.btn--danger:hover) { background: color-mix(in srgb, var(--down) 14%, transparent); border-color: var(--down); }
+
+  @media (max-width: 640px) {
+    .row { flex-direction: column; align-items: stretch; gap: 10px; }
+    .select { width: 100%; }
+    .actions .btn { flex: 1 1 160px; }
+    .devices :global(.device) { flex-wrap: wrap; }
+    .devices :global(.device__out) { flex: 1 1 100%; }
+  }
+</style>
