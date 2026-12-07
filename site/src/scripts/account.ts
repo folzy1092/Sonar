@@ -23,6 +23,7 @@ import {
   type TabId,
 } from '../lib/account'
 import { parseSupportHash } from '../lib/account-support'
+import { initDownload } from './account-download'
 import { initPurchases } from './account-purchases'
 import { initSecurity } from './account-security'
 import { initSubscription } from './account-subscription'
@@ -105,6 +106,7 @@ export function initAccount(root: HTMLElement): void {
     security.reset()
     purchases.reset()
     support.reset()
+    download.reset()
     setView('login')
     setError(pick('[data-login-error]'), tone === 'error' ? message : '')
     setError(pick('[data-login-note]'), tone === 'note' ? message : '')
@@ -121,6 +123,7 @@ export function initAccount(root: HTMLElement): void {
   const security = initSecurity(root, { onSessionLost: (message) => toLogin(message, 'note') })
   const purchases = initPurchases(root, () => toLogin())
   const support = initSupport(root, () => toLogin())
+  const download = initDownload(root, () => toLogin())
 
   async function enterApp(): Promise<void> {
     setView('app')
@@ -128,6 +131,7 @@ export function initAccount(root: HTMLElement): void {
     void security.load()
     void purchases.load()
     void support.load()
+    void download.load()
     await profile.load()
   }
 

@@ -4,6 +4,7 @@
 // сразу открыта iOS. «Что нового» в блоке нет — оно в Telegram.
 import { LINKS } from '../../config'
 import { href, useT, type Lang } from '../../i18n'
+import { iosInstallSteps } from '../../lib/ios-install'
 import { IOS, latestEntry } from '../../lib/releases'
 import Icon from '../Icon.astro'
 import VersionPick from './VersionPick.astro'
@@ -19,12 +20,7 @@ const { t } = useT(lang)
 const H = headingLevel === 1 ? 'h1' : 'h2'
 const win = latestEntry('windows')
 
-const IOS_STEPS = [
-  t('Скачай Sonar.ipa по кнопке выше.'),
-  t('Подпиши его своим сертификатом: файл .p12 и профиль .mobileprovision — в любом приложении для подписи IPA.'),
-  t('Установи и разреши запуск: Настройки → Основные → VPN и управление устройством → «Доверять».'),
-  t('Дальше Sonar обновляется сам: сертификат укажи один раз в «Система → Обновления».'),
-]
+const IOS_STEPS = iosInstallSteps(t)
 ---
 
 <section id="download" class="section dl" aria-labelledby="dl-title">

@@ -45,7 +45,7 @@ export function parseSiteBuilds(json: unknown): SiteBuilds | null {
   const raw = json as Record<string, unknown>
   const list = (v: unknown): SiteBuild[] =>
     Array.isArray(v) ? v.slice(0, LIST_MAX).flatMap((item) => readBuild(item) ?? []) : []
-  return { windows: list(raw.windows), ios: list(raw.ios) }
+  return { windows: list(raw.windows), ios: list(raw.ios), android: list(raw.android) }
 }
 
 /** День выпуска по языку страницы: `Dec 5, 2026`; нет даты — пусто. `timeZone` — для тестов. */

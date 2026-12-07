@@ -4,7 +4,8 @@
 import changelog from '../../../updates/changelog.json'
 import iosUpdate from '../../../updates/ios-update.json'
 
-export type Platform = 'windows' | 'ios'
+/** Платформы со сборками. `android` — сборок пока нет: сервер отдаёт пустой список или не отдаёт вовсе. */
+export type Platform = 'windows' | 'ios' | 'android'
 
 export interface ChangelogEntry {
   readonly version: string

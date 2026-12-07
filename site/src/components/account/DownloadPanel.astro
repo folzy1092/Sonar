@@ -1,0 +1,157 @@
+---
+// Вкладка «Скачать» (docs/WEB_ACCOUNT.md Э7). Паттерн — список: две группы строк-платформ. Сверху «Для твоих устройств»
+// (платформа браузера и платформы живых сессий), ниже «Другие платформы». Строки рисует scripts/account-download.ts из
+// `GET /api/builds/site` и `GET /api/web/devices` (данные — только textContent); здесь — каркас, подписи и значки.
+// Подписи для скрипта лежат в JSON внизу — он говорит на языке страницы.
+import { jsonForScript } from '../../lib/json-for-script'
+import { href, useT, type Lang } from '../../i18n'
+import { iosInstallSteps } from '../../lib/ios-install'
+import Icon from '../Icon.astro'
+import type { TabId } from '../../lib/account'
+
+interface Props {
+  lang: Lang
+  id: TabId
+  label: string
+}
+
+const { lang, id, label } = Astro.props
+const { t } = useT(lang)
+
+const PLATFORM_ICONS = { windows: 'mc:windows-fill', ios: 'mc:apple-fill', android: 'mc:android-fill' } as const
+
+const strings = {
+  lang,
+  names: { windows: t('ПК Windows'), ios: 'iPhone', android: 'Android' },
+  version: t('версия {v}'),
+  versionBuild: t('версия {v}, сборка {b}'),
+  unit: t('МБ'),
+  currentWord: t('текущая'),
+  download: t('Скачать'),
+  downloadLabel: t('Скачать {name}, {version}'),
+  older: t('Другие версии'),
+  hereNow: t('Ты сейчас с этого устройства'),
+  signedInHere: t('Ты вошёл здесь: {name}'),
+  mineTitle: t('Для твоих устройств'),
+  otherTitle: t('Другие платформы'),
+  allTitle: t('Все платформы'),
+  ios: {
+    steps: iosInstallSteps(t),
+    faqLead: t('Подробно, с ответами на частые проблемы, —'),
+    faqLink: t('как установить на iPhone'),
+    faqHref: href(lang, '/faq#ios'),
+  },
+}
+---
+
+<section class="pane" id={id} role="tabpanel" aria-labelledby={`tab-${id}`} data-panel={id} tabindex="0" hidden>
+  <h2 class="sr-only">{label}</h2>
+
+  <p class="state muted" data-dl-loading>{t('Загружаем список версий…')}</p>
+
+  <div class="state" data-dl-empty hidden>
+    <p class="muted">{t('Список версий сейчас недоступен')}</p>
+    <a class="btn" href={href(lang, '/download')}>{t('Открыть страницу загрузки')}</a>
+  </div>
+
+  <div class="body" data-dl-body hidden>
+    <section class="group" aria-labelledby="dl-mine-title" data-dl-mine hidden>
+      <h3 class="group__title" id="dl-mine-title">{t('Для твоих устройств')}</h3>
+      <ul class="list card" data-dl-mine-list></ul>
+    </section>
+
+    <section class="group" aria-labelledby="dl-other-title" data-dl-other hidden>
+      <h3 class="group__title" id="dl-other-title" data-dl-other-title>{t('Другие платформы')}</h3>
+      <ul class="list card" data-dl-other-list></ul>
+    </section>
+  </div>
+
+  <div hidden data-dl-icons>
+    {
+      Object.entries(PLATFORM_ICONS).map(([platform, icon]) => (
+        <span data-platform={platform}>
+          <Icon name={icon} size={22} />
+        </span>
+      ))
+    }
+  </div>
+
+  <script type="application/json" data-dl-strings set:html={jsonForScript(strings)} />
+</section>
+
+<style>
+  .pane { display: grid; gap: 16px; align-content: start; min-height: 160px; padding-block: 8px; min-width: 0; }
+  .state { display: grid; gap: 12px; justify-items: start; margin: 0; }
+  .state[hidden] { display: none; }
+  .body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 24px; min-width: 0; }
+  .body[hidden], .group[hidden] { display: none; }
+  .group { display: grid; gap: 10px; min-width: 0; }
+  .group__title { font-size: 15px; font-weight: 600; color: var(--text-2); }
+
+  .list { display: grid; margin: 0; padding: 4px clamp(16px, 3vw, 24px); list-style: none; min-width: 0; }
+  .list :global(.plat) {
+    display: grid;
+    grid-template-columns: 40px minmax(0, 1fr) auto;
+    grid-template-areas:
+      'icon text btn'
+      '.    more more';
+    align-items: center;
+    gap: 12px 16px;
+    padding-block: 16px;
+    border-top: 1px solid var(--border);
+    min-width: 0;
+  }
+  .list :global(.plat:first-child) { border-top: 0; }
+  .list :global(.plat__icon) { grid-area: icon; display: grid; place-items: center; width: 40px; height: 40px; border-radius: var(--r-md); background: var(--surface-2); color: var(--text-2); }
+  .list :global(.plat__text) { grid-area: text; display: grid; gap: 2px; min-width: 0; }
+  .list :global(.plat__name) { margin: 0; font-weight: 700; font-size: 17px; }
+  .list :global(.plat__meta), .list :global(.plat__why) { margin: 0; font-size: 14px; color: var(--text-2); overflow-wrap: anywhere; }
+  .list :global(.plat__btn) { grid-area: btn; }
+  .list :global(.plat__more) { grid-area: more; display: grid; gap: 12px; min-width: 0; }
+
+  .list :global(.older summary) { width: fit-content; cursor: pointer; font-size: 14px; font-weight: 600; color: var(--text-2); }
+  .list :global(.older summary:hover) { color: var(--text); }
+  .list :global(.older__list) { display: grid; gap: 2px; margin: 8px 0 0; padding: 0; list-style: none; }
+  .list :global(.older__list a) { display: inline-block; padding-block: 6px; font-size: 14px; overflow-wrap: anywhere; }
+
+  .list :global(.steps) {
+    display: grid;
+    gap: 10px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    counter-reset: step;
+  }
+  .list :global(.steps li) {
+    counter-increment: step;
+    display: grid;
+    grid-template-columns: 28px minmax(0, 1fr);
+    gap: 12px;
+    color: var(--text-2);
+    font-size: 15px;
+  }
+  .list :global(.steps li::before) {
+    content: counter(step);
+    display: grid;
+    place-items: center;
+    width: 28px;
+    height: 28px;
+    border-radius: 50%;
+    background: var(--surface-2);
+    color: var(--text);
+    font-weight: 700;
+    font-size: 13px;
+  }
+  .list :global(.steps__faq) { margin: 0; font-size: 14px; color: var(--text-2); }
+
+  @media (max-width: 520px) {
+    .list :global(.plat) {
+      grid-template-columns: 40px minmax(0, 1fr);
+      grid-template-areas:
+        'icon text'
+        'btn  btn'
+        'more more';
+    }
+    .list :global(.plat__btn) { width: 100%; }
+  }
+</style>

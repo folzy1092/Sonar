@@ -586,7 +586,6 @@ const de: Dict = {
   "Платёж пришёл, но его нужно проверить вручную. Напиши в бота @SonarMusicApp → «Баг / Идея» и укажи заказ {order}.": "Die Zahlung ist eingegangen, muss aber von Hand geprüft werden. Schreib dem Bot @SonarMusicApp → „Bug / Idee“ und nenne die Bestellung {order}.",
   "Не удалось проверить заказ. Если деньги списались, напиши в бота @SonarMusicApp → «Баг / Идея» и укажи заказ {order}.": "Die Bestellung ließ sich nicht prüfen. Falls Geld abgebucht wurde, schreib dem Bot @SonarMusicApp → „Bug / Idee“ und nenne die Bestellung {order}.",
   "Согласен, что Sonar Deep включится сразу после оплаты, и поэтому право отказаться от неё в течение 14 дней пропадает.": "Ich bin einverstanden, dass Sonar Deep sofort nach der Zahlung startet und ich dadurch mein 14-tägiges Widerrufsrecht verliere.",
-  "Этот раздел пока пуст. Он появится в одном из ближайших обновлений.": "Dieser Bereich ist noch leer. Er kommt mit einem der nächsten Updates.",
   "Вход в Sonar": "Bei Sonar anmelden",
   "Тот же аккаунт, что в приложении.": "Dasselbe Konto wie in der App.",
   "Логин": "Benutzername",
@@ -810,6 +809,17 @@ const de: Dict = {
   "Открываем обращение…": "Anfrage wird geöffnet …",
   "Твой ответ": "Deine Antwort",
   "Можно писать и в бота — ответ придёт туда и сюда": "Du kannst auch dem Bot schreiben – die Antwort kommt dort und hier an",
+  "ПК Windows": "Windows-PC",
+  "Другие версии": "Andere Versionen",
+  "Загружаем список версий…": "Versionsliste wird geladen…",
+  "Скачать {name}, {version}": "{name}, {version} herunterladen",
+  "Список версий сейчас недоступен": "Die Versionsliste ist gerade nicht verfügbar",
+  "Открыть страницу загрузки": "Download-Seite öffnen",
+  "Все платформы": "Alle Plattformen",
+  "Другие платформы": "Andere Plattformen",
+  "Для твоих устройств": "Für deine Geräte",
+  "Ты вошёл здесь: {name}": "Du bist hier angemeldet: {name}",
+  "Ты сейчас с этого устройства": "Du bist gerade auf diesem Gerät",
 }
 
 export default de

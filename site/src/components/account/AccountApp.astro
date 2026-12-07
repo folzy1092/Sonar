@@ -1,17 +1,17 @@
 ---
 // Кабинет `/account` (docs/WEB_ACCOUNT.md Э2). Один экран, три вида: загрузка → вход или вкладки. Какой вид показать,
 // решает scripts/account.ts по `GET /api/web/me`; активная вкладка — в хэше адреса (`#security`), поэтому после входа
-// человек остаётся там, где был. Вкладка — один компонент в `PANELS`; пока его нет, стоит заглушка `TabStub`.
+// человек остаётся там, где был. Вкладка — один компонент в `PANELS`.
 import { jsonForScript } from '../../lib/json-for-script'
 import { useT, type Lang } from '../../i18n'
 import { TAB_IDS, type TabId } from '../../lib/account'
+import DownloadPanel from './DownloadPanel.astro'
 import LoginPanel from './LoginPanel.astro'
 import ProfilePanel from './ProfilePanel.astro'
 import PurchasesPanel from './PurchasesPanel.astro'
 import SecurityPanel from './SecurityPanel.astro'
 import SubscriptionPanel from './SubscriptionPanel.astro'
 import SupportPanel from './SupportPanel.astro'
-import TabStub from './TabStub.astro'
 
 interface Props {
   lang: Lang
@@ -29,8 +29,15 @@ const LABELS: Record<TabId, string> = {
   download: t('Скачать'),
 }
 
-/** Готовые вкладки. Остальные из `TAB_IDS` рисуются заглушкой. */
-const PANELS: Partial<Record<TabId, typeof TabStub>> = { profile: ProfilePanel, subscription: SubscriptionPanel, security: SecurityPanel, purchases: PurchasesPanel, support: SupportPanel }
+/** Компонент каждой вкладки из `TAB_IDS`. */
+const PANELS: Record<TabId, typeof ProfilePanel> = {
+  profile: ProfilePanel,
+  subscription: SubscriptionPanel,
+  security: SecurityPanel,
+  purchases: PurchasesPanel,
+  support: SupportPanel,
+  download: DownloadPanel,
+}
 
 const strings = {
   lang,
@@ -107,7 +114,7 @@ const strings = {
 
     {
       TAB_IDS.map((id) => {
-        const Panel = PANELS[id] ?? TabStub
+        const Panel = PANELS[id]
         return <Panel lang={lang} id={id} label={LABELS[id]} />
       })
     }

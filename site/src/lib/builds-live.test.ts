@@ -75,6 +75,15 @@ describe('разбор ответа сервера', () => {
     expect(out?.windows.map((b) => b.version)).toEqual(['1.0.1'])
     expect(out?.ios).toEqual([])
   })
+
+  it('android: нет в ответе — пустой список, есть — разбирается как остальные', () => {
+    expect(parseSiteBuilds({ windows: [], ios: [] })?.android).toEqual([])
+    const out = parseSiteBuilds({
+      android: [{ tag: 'android-v0.1.0', version: '0.1.0', url: '/downloads/release/android-v0.1.0/Sonar.apk', current: true }, { version: '0.0.9', url: 'javascript:x' }],
+    })
+    expect(out?.android.map((b) => b.version)).toEqual(['0.1.0'])
+    expect(out?.android[0].current).toBe(true)
+  })
 })
 
 describe('адрес в кнопке', () => {
