@@ -54,6 +54,7 @@ describe('parseUpdateManifest', () => {
     expect(parseUpdateManifest({ version: '0.3.12', notes: 'x', platforms: {} })).toBe('0.3.12')
   })
   test('сборки нет, мусор или чужая версия → null', () => {
+    expect(parseUpdateManifest({ version: '0.5.0+12' })).toBe('0.5.0+12')
     expect(parseUpdateManifest(null)).toBeNull()
     expect(parseUpdateManifest({ error: { code: 'not_found' } })).toBeNull()
     expect(parseUpdateManifest({ version: 12 })).toBeNull()

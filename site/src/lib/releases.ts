@@ -56,11 +56,11 @@ export function megabytes(bytes: number): string {
   return (Math.round((bytes / MB) * 10) / 10).toFixed(1)
 }
 
-/** Версия из ответа `GET /api/updates/windows/release.json` (формат `tauri-plugin-updater`); нет сборки (404) или мусор → null. */
+/** Версия из ответа `GET /api/updates/windows/release.json` (формат `tauri-plugin-updater`), возможно с `+N` сборки; нет сборки (404) или мусор → null. */
 export function parseUpdateManifest(json: unknown): string | null {
   if (!json || typeof json !== 'object') return null
   const version = (json as { version?: unknown }).version
-  return typeof version === 'string' && /^\d+\.\d+\.\d+$/.test(version) ? version : null
+  return typeof version === 'string' && /^\d+\.\d+\.\d+(\+\d+)?$/.test(version) ? version : null
 }
 
 export interface IosRelease {

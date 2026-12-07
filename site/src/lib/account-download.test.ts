@@ -24,6 +24,7 @@ const device = (over: Partial<SecurityDevice>): SecurityDevice => ({
 const build = (version: string, current = false): SiteBuild => ({
   tag: `v${version}`,
   version,
+  build: null,
   publishedAt: 0,
   size: 0,
   url: `/downloads/${version}`,

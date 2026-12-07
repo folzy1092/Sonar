@@ -58,7 +58,7 @@ const IOS_STEPS = iosInstallSteps(t)
             <div>
               <p class="dl__name">{t('Установщик для Windows')}</p>
               <p class="muted">
-                {t('Windows 10 и 11, 64 бит')} · <span data-win-version data-template={t('версия {v}', { v: '{v}' })}>{win ? t('версия {v}', { v: win.version }) : ''}</span>
+                {t('Windows 10 и 11, 64 бит')} · <span data-win-version data-template={t('версия {v}, сборка {b}', { v: '{v}', b: '{b}' })} data-template-short={t('версия {v}', { v: '{v}' })}>{win ? t('версия {v}', { v: win.version }) : ''}</span>
                 <span data-win-size data-unit={t('МБ')}></span>
               </p>
             </div>
@@ -114,6 +114,7 @@ const IOS_STEPS = iosInstallSteps(t)
 
 <script>
   import { API_URL, LINKS } from '../../config'
+  import { splitBuildVersion, versionText } from '../../lib/build-version'
   import { megabytes, parseIosManifest, parseUpdateManifest } from '../../lib/releases'
   import { initBuildsLive } from '../../scripts/builds'
 
@@ -183,11 +184,13 @@ const IOS_STEPS = iosInstallSteps(t)
     fetch(`${API_URL}/updates/windows/release.json`)
       .then((r) => (r.ok ? r.json() : null))
       .then((json) => {
-        const version = parseUpdateManifest(json)
-        if (!version) return
+        const raw = parseUpdateManifest(json)
+        if (!raw) return
+        const { version, build } = splitBuildVersion(raw)
         versionEls.forEach((el) => {
           if (pickOpen(el)) return
-          el.textContent = (el.dataset.template ?? '{v}').replace('{v}', version)
+          const { template = '{v}', templateShort = template } = el.dataset
+          el.textContent = versionText(version, build, template, templateShort)
         })
         // размер — из заголовков самого файла; пока сборки нет, сервер отвечает 302 на сборку CI — это не наш файл, пропускаем
         return fetch(LINKS.windowsExe, { method: 'HEAD', redirect: 'manual' }).then((head) => {

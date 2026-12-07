@@ -4,6 +4,7 @@ import { buildNumber, dateLabel, isSafeUrl, optionLabel, parseSiteBuilds, sizeLa
 const build = (over: Partial<SiteBuild> = {}): SiteBuild => ({
   tag: 'windows-v0.3.2',
   version: '0.3.2',
+  build: null,
   publishedAt: Date.UTC(2026, 11, 5, 12),
   size: 18_700_000,
   url: 'https://try-sonar.ru/downloads/release/windows-v0.3.2/Sonar-setup.exe',
@@ -64,6 +65,17 @@ describe('разбор ответа сервера', () => {
     expect(out?.windows.map((b) => b.version)).toEqual(['0.4.0', '0.3.2'])
     expect(out?.windows[0].current).toBe(true)
     expect(out?.ios).toEqual([])
+  })
+
+  it('+N в версии уходит в build, версия остаётся без неё', () => {
+    const out = parseSiteBuilds({ windows: [{ tag: 'windows-v0.5.0', version: '0.5.0+12', url: '/a' }, { tag: 'windows-v0.4.355', version: '0.4.355', url: '/b' }] })
+    expect(out?.windows.map((b) => [b.version, b.build])).toEqual([['0.5.0', 12], ['0.4.355', null]])
+  })
+
+  it('iPhone: номер сборки из тега, у Windows число в теге сборкой не считается', () => {
+    const out = parseSiteBuilds({ ios: [{ tag: 'ios-build-751', version: '0.5.0', url: '/i' }], windows: [{ tag: 'windows-v0.1.23', version: '0.1.23', url: '/w' }] })
+    expect(out?.ios[0].build).toBe(751)
+    expect(out?.windows[0].build).toBeNull()
   })
 
   it('мусор вместо ответа — null, мусор в записях — пропуск', () => {

@@ -4,12 +4,12 @@ import { API_URL } from '../config'
 import {
   type SiteBuild,
   type SiteBuilds,
-  buildNumber,
   isSafeUrl,
   optionLabel,
   parseSiteBuilds,
   sizeLabel,
 } from '../lib/builds-live'
+import { versionText } from '../lib/build-version'
 import type { Platform } from '../lib/releases'
 
 const TIMEOUT_MS = 5000
@@ -50,10 +50,8 @@ function initPicker(panel: HTMLElement, list: readonly SiteBuild[], lang: string
 
   const show = (b: SiteBuild): void => {
     if (versionEl) {
-      const build = buildNumber(b.tag)
       const { template = '{v}', templateShort = template } = versionEl.dataset
-      const text = build ? template : templateShort
-      versionEl.textContent = text.replace('{v}', b.version).replace('{b}', build)
+      versionEl.textContent = versionText(b.version, b.build, template, templateShort)
     }
     if (sizeEl) {
       const size = sizeLabel(b.size, sizeEl.dataset.unit ?? '')
