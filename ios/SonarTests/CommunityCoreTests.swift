@@ -1,7 +1,7 @@
 import XCTest
 @testable import Sonar
 
-/// «Вместе» и групповые чаты: те же случаи, что `community.test.ts` и `groups-core.test.ts` на ПК.
+/// «Сообщество» и групповые чаты: те же случаи, что `community.test.ts` и `groups-core.test.ts` на ПК.
 final class CommunityCoreTests: XCTestCase {
     private func json(_ o: Any) -> Data { try! JSONSerialization.data(withJSONObject: o) }
     private func row(_ pos: Int, _ name: String, hours: Double = 1) -> [String: Any] {

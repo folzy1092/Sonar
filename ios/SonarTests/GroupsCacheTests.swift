@@ -1,7 +1,7 @@
 import XCTest
 @testable import Sonar
 
-/// Кэш групповых чатов «Вместе»: сервер не ответил — показываем последний удачный ответ этого же аккаунта.
+/// Кэш групповых чатов «Сообщество»: сервер не ответил — показываем последний удачный ответ этого же аккаунта.
 final class GroupsCacheTests: XCTestCase {
     private func payload(unread: Int = 2, text: String = "привет") -> Data {
         let last: [String: Any] = ["id": "m1", "chat_id": "public", "from": "mira", "text": text, "sent_at": 100]

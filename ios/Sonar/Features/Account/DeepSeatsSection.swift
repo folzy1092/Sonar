@@ -141,7 +141,7 @@ struct DeepSeatsSection: View {
 
     private var emptyText: String {
         switch DeepSeatsCore.emptyNote(friendsCount: friends.list?.count) {
-        case .noFriends: t("Места можно отдать только друзьям. Добавь друзей во «Вместе»")
+        case .noFriends: t("Места можно отдать только друзьям. Добавь друзей в «Сообществе»")
         case .allDeep: t("У всех друзей уже есть Sonar Deep")
         case .unknown: t("Здесь появятся друзья без Sonar Deep")
         }

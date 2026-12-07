@@ -6,7 +6,7 @@ export default {
   'Разделы словами и поиск': 'Secciones con nombre y búsqueda',
   'Для этого стиля место фиксировано': 'Este estilo tiene un lugar fijo',
   'Разделы': 'Secciones',
-  'Вместе': 'Juntos',
+  'Сообщество': 'Comunidad',
   'Трек, исполнитель, команда…': 'Canción, artista, comando…',
   'Закреплённое': 'Fijado',
   'Открепить правым кликом': 'Clic derecho para desfijar',

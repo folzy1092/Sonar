@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// «Вместе» — предпросмотр комнат и сообщений (как ПК `pages/SocialPage.svelte`). Друзья выдуманы
+/// «Сообщество» — предпросмотр комнат и сообщений (как ПК `pages/SocialPage.svelte`). Друзья выдуманы
 /// (`SocialDemo`), треки — из Любимых, всё в памяти экрана. Кнопки работают по правам роли того, чьими глазами
 /// смотрим (`RoomCore`); чат — `DMCore`. «Создать комнату» и «Пригласить» неактивны, пока комнаты в работе.
 struct SocialPreviewView: View {
@@ -40,7 +40,7 @@ struct SocialPreviewView: View {
     }
 
     var body: some View {
-        SystemScreen(title: t("Вместе")) {
+        SystemScreen(title: t("Сообщество")) {
             banner.cascade(0)
             SystemSegments(options: [SystemSegments<Tab>.Option(id: .room, title: t("Комната")),
                                      SystemSegments<Tab>.Option(id: .chat, title: t("Сообщения"))],

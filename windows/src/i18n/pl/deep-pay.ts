@@ -13,7 +13,7 @@ export default {
   "не действует: мест в тарифе меньше": "nieaktywne: taryfa ma mniej miejsc",
   "Забрать место у @{u}": "Odbierz miejsce @{u}",
   "Пригласить в подписку": "Zaproś do subskrypcji",
-  "Места можно отдать только друзьям. Добавь друзей во «Вместе»": "Miejsca można oddawać tylko znajomym. Dodaj znajomych w „Razem”",
+  "Места можно отдать только друзьям. Добавь друзей в «Сообществе»": "Miejsca można oddawać tylko znajomym. Dodaj znajomych w „Społeczność”",
   "У всех друзей уже есть Sonar Deep": "Wszyscy twoi znajomi mają już Sonar Deep",
   "Здесь появятся друзья без Sonar Deep": "Tu pojawią się znajomi bez Sonar Deep",
   "Отдать место": "Oddaj miejsce",

@@ -13,7 +13,7 @@ export default {
   "не действует: мест в тарифе меньше": "inaktiv: der Tarif hat weniger Plätze",
   "Забрать место у @{u}": "Platz von @{u} zurücknehmen",
   "Пригласить в подписку": "Zum Abo einladen",
-  "Места можно отдать только друзьям. Добавь друзей во «Вместе»": "Plätze können nur an Freunde vergeben werden. Füge Freunde unter „Zusammen“ hinzu",
+  "Места можно отдать только друзьям. Добавь друзей в «Сообществе»": "Plätze können nur an Freunde vergeben werden. Füge Freunde unter „Community“ hinzu",
   "У всех друзей уже есть Sonar Deep": "Alle deine Freunde haben schon Sonar Deep",
   "Здесь появятся друзья без Sonar Deep": "Hier erscheinen Freunde ohne Sonar Deep",
   "Отдать место": "Platz vergeben",

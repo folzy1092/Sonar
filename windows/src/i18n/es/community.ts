@@ -2,7 +2,7 @@
 export default {
   'Топ недели в Sonar': 'Lo más escuchado de la semana en Sonar',
   'Весь Sonar': 'Todo Sonar',
-  'Включён офлайн-режим: «Вместе» появится, когда вернётся сеть.': 'El modo sin conexión está activado: Juntos volverá con la red.',
+  'Включён офлайн-режим: «Сообщество» появится, когда вернётся сеть.': 'El modo sin conexión está activado: Comunidad volverá con la red.',
   'Все сообщения': 'Todos los mensajes',
   'Друзья за этот период ничего не слушали. Или прячут статистику.': 'Tus amigos no escucharon nada en este periodo, o esconden sus estadísticas.',
   'Друзья, чаты и слушатели живут на сервере Sonar. Войди в аккаунт.': 'Amigos, chats y oyentes viven en el servidor de Sonar. Inicia sesión.',

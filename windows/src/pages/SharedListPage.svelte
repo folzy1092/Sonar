@@ -100,7 +100,7 @@
       // уже сохраняли — тост «Уже в твоих плейлистах» с «Открыть» / «Ещё копия» (COMMUNITY Э10)
       const source = fromProfile ? `sonar:u/${code.slice(1)}` : listSource(code)
       const copy = await saveToMine({ name: snap.name, tracks: $state.snapshot(tracks) as Track[], source })
-      if (copy && !fromProfile) community.markSaved(code) // счётчик «сохранили» для популярных плейлистов «Вместе»
+      if (copy && !fromProfile) community.markSaved(code) // счётчик «сохранили» для популярных плейлистов «Сообщество»
     } finally {
       saving = false
     }

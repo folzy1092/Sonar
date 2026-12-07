@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// «Вместе» (COMMUNITY Э6, как ПК `pages/CommunityPage.svelte`): кто из друзей играет сейчас, чаты (групповые сверху,
+/// «Сообщество» (COMMUNITY Э6, как ПК `pages/CommunityPage.svelte`): кто из друзей играет сейчас, чаты (групповые сверху,
 /// потом личные), таблица «Слушатели» (Неделя · Месяц · Всё время, Друзья · Весь Sonar, своя строка внизу), чарты Sonar и
 /// популярные открытые плейлисты. Без входа, в офлайне или без сервера — одна заглушка. Вход — карточкой на Главной.
 struct CommunityScreen: View {
@@ -25,16 +25,19 @@ struct CommunityScreen: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: Sp.s6) {
-                HStack {
+                // кнопка и заголовок одной строкой, как у остальных вложенных экранов: без пустой полосы сверху
+                HStack(spacing: Sp.s3) {
                     CircleButton(icon: .back, label: "Назад") { dismiss() }
-                    Spacer()
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(t("Сообщество")).sonarFont(.h2).lineLimit(1)
+                        Text(t("Друзья, чаты и то, что слушают в Sonar")).sonarFont(.meta).foregroundStyle(Theme.textSecondary)
+                            .lineLimit(1).minimumScaleFactor(0.85)
+                    }
+                    Spacer(minLength: 0)
                 }
-                VStack(alignment: .leading, spacing: Sp.s1) {
-                    Text(t("Вместе")).sonarFont(.display)
-                    Text(t("Друзья, чаты и то, что слушают в Sonar")).sonarFont(.small).foregroundStyle(Theme.textSecondary)
-                }
+                .padding(.top, Sp.s2)
                 if !store.available {
-                    Text(OfflineFlag.isOn ? t("Включён офлайн-режим: «Вместе» появится, когда вернётся сеть.")
+                    Text(OfflineFlag.isOn ? t("Включён офлайн-режим: «Сообщество» появится, когда вернётся сеть.")
                                           : t("Друзья, чаты и слушатели живут на сервере Sonar. Войди в аккаунт."))
                         .sonarFont(.small).foregroundStyle(Theme.textSecondary)
                 } else {
@@ -48,6 +51,7 @@ struct CommunityScreen: View {
             .padding(.horizontal, Sp.gutter)
             .padding(.bottom, BottomChrome.nestedListInset)
         }
+        .pageBackground()
         .statusBarBackdrop(page: true)
         .task(id: "\(period.rawValue)|\(scope.rawValue)|\(limit)") {
             await store.loadListeners(period, scope, limit: limit)
@@ -117,7 +121,7 @@ struct CommunityScreen: View {
     // MARK: - Чаты
 
     private var chatsSection: some View {
-        VStack(alignment: .leading, spacing: Sp.s2) {
+        VStack(alignment: .leading, spacing: Sp.s3) {
             SectionTitle(t("Чаты"))
             if groups.stale {
                 // сервер не ответил: ниже последние известные групповые чаты из кэша
@@ -164,7 +168,7 @@ struct CommunityScreen: View {
             } else {
                 FriendAvatar(member: FriendMember(username: name, displayName: name, avatarURL: nil), size: Ctl.m)
             }
-            VStack(alignment: .leading, spacing: 1) {
+            VStack(alignment: .leading, spacing: 3) {
                 Text(title).sonarFont(.body, weight: .semibold).foregroundStyle(Theme.text).lineLimit(1)
                 Text(preview).sonarFont(.meta).foregroundStyle(Theme.textSecondary).lineLimit(1)
             }
@@ -175,6 +179,10 @@ struct CommunityScreen: View {
                     .foregroundStyle(Theme.accentInk).background(Theme.accent, in: Capsule())
             }
         }
+        // каждая строка — своя плашка с воздухом внутри, а не аватарки вплотную друг к другу
+        .padding(.horizontal, Sp.s3)
+        .padding(.vertical, Sp.s2 + 2)
+        .background(Theme.raised, in: RoundedRectangle(cornerRadius: Sp.s4, style: .continuous))
         .contentShape(Rectangle())
     }
 
@@ -328,7 +336,7 @@ struct CommunityScreen: View {
     }
 }
 
-/// Вход во «Вместе» на Главной (таб-бар не раздуваем — COMMUNITY Э6): только с аккаунтом и сетью; непрочитанные чатов —
+/// Вход в «Сообществе» на Главной (таб-бар не раздуваем — COMMUNITY Э6): только с аккаунтом и сетью; непрочитанные чатов —
 /// счётчиком справа.
 struct CommunityEntry: View {
     @Environment(Router.self) private var router
@@ -345,7 +353,7 @@ struct CommunityEntry: View {
                     SonarIcon(.globe, size: 22).foregroundStyle(Theme.accent)
                         .frame(width: Ctl.l, height: Ctl.l).background(Theme.accent.opacity(0.16), in: Circle())
                     VStack(alignment: .leading, spacing: 1) {
-                        Text(t("Вместе")).sonarFont(.body, weight: .semibold).foregroundStyle(Theme.text)
+                        Text(t("Сообщество")).sonarFont(.body, weight: .semibold).foregroundStyle(Theme.text)
                         Text(t("Друзья, чаты и то, что слушают в Sonar")).sonarFont(.meta).foregroundStyle(Theme.textSecondary).lineLimit(1)
                     }
                     Spacer(minLength: 0)
@@ -360,7 +368,7 @@ struct CommunityEntry: View {
                 .background(Theme.raised, in: RoundedRectangle(cornerRadius: Sp.s4, style: .continuous))
             }
             .buttonStyle(PressableStyle(scale: 0.98))
-            .accessibilityLabel(t("Открыть «Вместе»"))
+            .accessibilityLabel(t("Открыть «Сообщество»"))
             .task { await groups.load() }
         }
     }

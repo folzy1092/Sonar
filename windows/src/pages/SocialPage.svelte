@@ -1,6 +1,6 @@
 <script lang="ts">
   import { untrack } from 'svelte'
-  // «Вместе» — комнаты совместного прослушивания и личные сообщения (docs/ROOMS.md, docs/DM.md).
+  // «Сообщество» — комнаты совместного прослушивания и личные сообщения (docs/ROOMS.md, docs/DM.md).
   // Комнат на сервере пока нет (ждут замер docs/ROOMS_MEASURE.md), поэтому это предпросмотр: друзья выдуманы
   // (pages/social/social-demo.ts), всё живёт в памяти страницы и никуда не уходит. Правила настоящие — комнату
   // двигает lib/rooms/room-core, чат — lib/dm/dm-core. Настоящие ЛС — на странице друга (dm-live).
@@ -182,7 +182,7 @@
   {/if}
 
   <div class="head">
-    <div class="chips" role="tablist" aria-label={t('Вместе')} use:indicator={{ key: tab, kind: 'pill' }}>
+    <div class="chips" role="tablist" aria-label={t('Сообщество')} use:indicator={{ key: tab, kind: 'pill' }}>
       {#each [['room', 'Комната'], ['chat', 'Сообщения']] as const as [id, label] (id)}
         <button class="chip" class:on={tab === id} role="tab" aria-selected={tab === id} onclick={() => (tab = id)}>{t(label)}</button>
       {/each}

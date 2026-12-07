@@ -140,7 +140,7 @@
             </div>
           {:else}
             <small class="none">
-              {#if empty === 'no_friends'}{t('Места можно отдать только друзьям. Добавь друзей во «Вместе»')}
+              {#if empty === 'no_friends'}{t('Места можно отдать только друзьям. Добавь друзей в «Сообществе»')}
               {:else if empty === 'all_deep'}{t('У всех друзей уже есть Sonar Deep')}
               {:else}{t('Здесь появятся друзья без Sonar Deep')}{/if}
             </small>

@@ -156,7 +156,7 @@ struct APIClient: Sendable {
         }
     }
 
-    /// Запрос с ответом как есть — разбирает вызывающий («Вместе», групповые чаты: ядро с тестами читает JSON само).
+    /// Запрос с ответом как есть — разбирает вызывающий («Сообщество», групповые чаты: ядро с тестами читает JSON само).
     func data(_ method: String, _ path: String, query: [(String, String)] = [], headers: [(String, String)] = [],
               body: (some Encodable)? = Optional<Empty>.none) async throws -> Data {
         try await raw(method, path, query: query, headers: headers, body: body)

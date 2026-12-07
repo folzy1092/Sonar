@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// «Сообщения» (этап 6, как ПК «Вместе → Сообщения»): треды с друзьями, лента, карточка трека «Играть» в один тап.
+/// «Сообщения» (этап 6, как ПК «Сообщество → Сообщения»): треды с друзьями, лента, карточка трека «Играть» в один тап.
 struct MessagesScreen: View {
     @Environment(\.dismiss) private var dismiss
     @State private var store = DMStore.shared

@@ -2,7 +2,7 @@
 export default {
   'Топ недели в Sonar': 'Top tygodnia w Sonarze',
   'Весь Sonar': 'Cały Sonar',
-  'Включён офлайн-режим: «Вместе» появится, когда вернётся сеть.': 'Tryb offline jest włączony: „Razem” wróci, gdy wróci sieć.',
+  'Включён офлайн-режим: «Сообщество» появится, когда вернётся сеть.': 'Tryb offline jest włączony: „Społeczność” wróci, gdy wróci sieć.',
   'Все сообщения': 'Wszystkie wiadomości',
   'Друзья за этот период ничего не слушали. Или прячут статистику.': 'Znajomi nic nie słuchali w tym okresie. Albo ukrywają statystyki.',
   'Друзья, чаты и слушатели живут на сервере Sonar. Войди в аккаунт.': 'Znajomi, czaty i słuchacze są na serwerze Sonar. Zaloguj się.',

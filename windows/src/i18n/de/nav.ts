@@ -6,7 +6,7 @@ export default {
   'Разделы словами и поиск': 'Bereiche als Wörter und Suche',
   'Для этого стиля место фиксировано': 'Dieser Stil hat einen festen Platz',
   'Разделы': 'Bereiche',
-  'Вместе': 'Zusammen',
+  'Сообщество': 'Community',
   'Трек, исполнитель, команда…': 'Titel, Künstler, Befehl…',
   'Закреплённое': 'Angeheftet',
   'Открепить правым кликом': 'Rechtsklick zum Lösen',

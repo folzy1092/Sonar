@@ -13,7 +13,7 @@ export default {
   "не действует: мест в тарифе меньше": "inactive: the plan has fewer seats",
   "Забрать место у @{u}": "Take the seat back from @{u}",
   "Пригласить в подписку": "Invite to the subscription",
-  "Места можно отдать только друзьям. Добавь друзей во «Вместе»": "Seats can only be given to friends. Add friends in “Together”",
+  "Места можно отдать только друзьям. Добавь друзей в «Сообществе»": "Seats can only be given to friends. Add friends in “Community”",
   "У всех друзей уже есть Sonar Deep": "All your friends already have Sonar Deep",
   "Здесь появятся друзья без Sonar Deep": "Friends without Sonar Deep will show up here",
   "Отдать место": "Give seat",

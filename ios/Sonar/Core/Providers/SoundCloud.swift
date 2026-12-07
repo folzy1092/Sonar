@@ -32,7 +32,7 @@ struct SoundCloud: Sendable {
         return ServiceAccount()
     }
 
-    /// Поиск треков. Вместе с моделью — сырой JSON: в нём данные для потока.
+    /// Поиск треков. Сообщество с моделью — сырой JSON: в нём данные для потока.
     func search(_ query: String, limit: Int) async throws -> [(track: Track, json: JSONValue)] {
         let data = try await get("\(Self.api)/search/tracks", [("q", query), ("limit", "\(limit)")])
         return data["collection"].items.compactMap { json in Self.parseTrack(json).map { ($0, json) } }

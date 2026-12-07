@@ -3,7 +3,7 @@ import { hoursLabel, ownFooter, parseListeners, parsePlaylists, share } from './
 
 const row = (pos: number, username: string, hours = 1) => ({ pos, user: { username, display_name: username.toUpperCase(), avatar_url: null, deep: pos === 1, nick: null }, hours, plays: 3 })
 
-describe('«Вместе»: слушатели', () => {
+describe('«Сообщество»: слушатели', () => {
   it('разбор ответа и мусор', () => {
     const l = parseListeners({ period: 'month', scope: 'friends', updated_at: 5, items: [row(1, 'mira', 12.5), { pos: 2, user: {} }, row(3, 'lev')], me: { pos: 7, hours: 0.4, plays: 2 } })!
     expect(l.period).toBe('month')
@@ -35,7 +35,7 @@ describe('«Вместе»: слушатели', () => {
   })
 })
 
-describe('«Вместе»: популярные плейлисты', () => {
+describe('«Сообщество»: популярные плейлисты', () => {
   it('без кода — мимо, обложек не больше четырёх', () => {
     const p = parsePlaylists({ items: [{ code: 'ab12', kind: 'album', title: 'X', owner: { username: 'mira' }, covers: ['a', 'b', 'c', 'd', 'e', 5], opens: 3 }, { title: 'нет кода' }] })
     expect(p).toHaveLength(1)

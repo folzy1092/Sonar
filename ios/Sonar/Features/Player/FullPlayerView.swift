@@ -28,6 +28,11 @@ struct FullPlayerView: View {
     @State private var coverFrame: CGRect = .zero
     /// Ширина ряда транспорта — из неё шаг между кнопками (`PlayerControlsLayout.transportSpacing`).
     @State private var transportWidth: CGFloat = 0
+    /// Поле колонки под обложкой — защёлка: при той же ширине, стиле и треке только растёт. Без неё колонка и
+    /// обложка качают друг друга (уже колонка → название в две строки → ниже обложка → шире поле → …) и плеер
+    /// виснет на открытии (вылет 0x8BADF00D, 2026-12-07).
+    @State private var columnInset: CGFloat = 0
+    @State private var columnKey = ""
     /// Большое сердце по двойному тапу.
     @State private var likeBurst = 0
     @State private var burstShown = false
@@ -320,8 +325,20 @@ struct FullPlayerView: View {
     /// одной колонкой. Обложка ужата высотой экрана — колонка уже, но не уже кнопок (`PlayerControlsLayout`).
     private var belowInset: CGFloat {
         guard !showLyrics else { return Self.belowCoverInset }
-        return CoverColumn.inset(area: coverFrame.size, style: style, minimum: Self.belowCoverInset,
-                                 narrowest: PlayerControlsLayout.regular.columnMinimumWidth)
+        return max(Self.belowCoverInset, columnInset)
+    }
+
+    /// Пересчёт поля по новому месту обложки: новый ключ (ширина, стиль, трек) — с нуля, тот же — только вверх.
+    private func latchInset(_ area: CGSize) {
+        let key = "\(Int(area.width.rounded()))|\(style)|\(engine.current?.ref ?? "")"
+        let fresh = CoverColumn.inset(area: area, style: style, minimum: Self.belowCoverInset,
+                                      narrowest: PlayerControlsLayout.regular.columnMinimumWidth)
+        if key != columnKey {
+            columnKey = key
+            columnInset = fresh
+        } else if fresh > columnInset + 0.5 {
+            columnInset = fresh
+        }
     }
     /// Градусов в секунду: оборот за 24 с — спокойно, как на ПК (`Player.svelte` `vinyl-spin`).
     private static let spinSpeed = 15.0
@@ -444,7 +461,10 @@ struct FullPlayerView: View {
         .scaleEffect(tapSqueeze ? CoverTapFeedback.scale : 1)
         .gesture(coverTaps)
         .overlay { likeBurstView }
-        .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.space)) } action: { coverFrame = $0 }
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.space)) } action: { frame in
+            coverFrame = frame
+            latchInset(frame.size)
+        }
     }
 
     /// «Пластинка»: просто круглая обложка во всю площадь, медленно вращается, пока играет — без диска,

@@ -224,7 +224,7 @@ export interface ProfileLook {
   showcase: readonly ShowcaseItem[]
 }
 
-/** Стиль ника в списках «Вместе» (`user.nick` у `/community/listeners`). */
+/** Стиль ника в списках «Сообщество» (`user.nick` у `/community/listeners`). */
 export interface NickStyle {
   font: string
   effect: NickEffect

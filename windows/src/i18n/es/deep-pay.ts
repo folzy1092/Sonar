@@ -13,7 +13,7 @@ export default {
   "не действует: мест в тарифе меньше": "no activa: el plan tiene menos plazas",
   "Забрать место у @{u}": "Quitar la plaza a @{u}",
   "Пригласить в подписку": "Invitar a la suscripción",
-  "Места можно отдать только друзьям. Добавь друзей во «Вместе»": "Las plazas solo se pueden ceder a amigos. Añade amigos en «Juntos»",
+  "Места можно отдать только друзьям. Добавь друзей в «Сообществе»": "Las plazas solo se pueden ceder a amigos. Añade amigos en «Comunidad»",
   "У всех друзей уже есть Sonar Deep": "Todos tus amigos ya tienen Sonar Deep",
   "Здесь появятся друзья без Sonar Deep": "Aquí aparecerán los amigos sin Sonar Deep",
   "Отдать место": "Ceder plaza",

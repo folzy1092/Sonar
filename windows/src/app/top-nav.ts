@@ -1,5 +1,5 @@
 // Разделы для стилей без боковой панели (COMMUNITY Э2): «Чёлка» (notch) и «Вкладки в заголовке» (titlebar).
-// Подписи — ключи перевода, t() — при выводе. «Вместе» — страница сообщества (COMMUNITY Э3); чаты и друзья горят ею.
+// Подписи — ключи перевода, t() — при выводе. «Сообщество» — страница сообщества (COMMUNITY Э3); чаты и друзья горят ею.
 import type { NavIconName } from '../components/nav-icons'
 import type { Page } from './router.svelte'
 
@@ -16,7 +16,7 @@ const ALL: TopItem[] = [
   { page: 'player', icon: 'player', label: 'Плеер' },
   { page: 'search', icon: 'search', label: 'Поиск' },
   { page: 'library', icon: 'library', label: 'Медиатека' },
-  { page: 'community', icon: 'globe', label: 'Вместе' },
+  { page: 'community', icon: 'globe', label: 'Сообщество' },
 ]
 
 /** «Чёлка» — все пять; в заголовке «Поиска» нет: его заменяет поле поиска-команд посередине полосы. */

@@ -13,7 +13,7 @@ const { community } = await import('./community.svelte')
 const answer = (period: string) => ({ period, scope: 'all', updated_at: 1, items: [{ pos: 1, user: { username: period }, hours: 1, plays: 1 }], me: null })
 const tick = () => new Promise((r) => setTimeout(r, 0))
 
-describe('хранилище «Вместе»', () => {
+describe('хранилище «Сообщество»', () => {
   beforeEach(() => {
     calls.length = 0
     acc.user = { username: 'me' }

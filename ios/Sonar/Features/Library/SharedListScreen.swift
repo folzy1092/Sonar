@@ -146,7 +146,7 @@ struct SharedListScreen: View {
         let saved = SaveToMine.save(name: snap.name, tracks: tracks, source: source, router: router) { id in
             router.push(.sonarPlaylist(id: id), on: chrome.tab, chrome: chrome)
         }
-        // счётчик «сохранили» для популярных «Вместе» — только у ссылок
+        // счётчик «сохранили» для популярных «Сообщество» — только у ссылок
         if saved != nil, fromProfile == nil { CommunityStore.shared.markSaved(code) }
     }
 }

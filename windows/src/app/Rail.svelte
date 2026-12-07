@@ -58,7 +58,7 @@
     { page: 'player', icon: 'player', label: 'Плеер' },
     { page: 'search', icon: 'search', label: 'Поиск' },
     { page: 'library', icon: 'library', label: 'Медиатека' },
-    { page: 'community', icon: 'globe', label: 'Вместе' },
+    { page: 'community', icon: 'globe', label: 'Сообщество' },
   ]
 
   function go(page: Page, param: string | null = null) {

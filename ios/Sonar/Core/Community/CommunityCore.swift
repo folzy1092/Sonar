@@ -1,6 +1,6 @@
 import Foundation
 
-// «Вместе» (COMMUNITY Э3/Э6): разбор ответов `/api/community/*` и правила таблицы «Слушатели» — порт ПК
+// «Сообщество» (COMMUNITY Э3/Э6): разбор ответов `/api/community/*` и правила таблицы «Слушатели» — порт ПК
 // `windows/src/lib/community.ts`. Правила менять в обоих местах (тесты `CommunityCoreTests` и `community.test.ts`).
 
 enum CommunityPeriod: String, CaseIterable, Sendable {
