@@ -24,6 +24,7 @@ from .bot.deep import deep_chat_loop, payment_notice
 from .bot.people import broadcast
 from .bot.people import router as people_router
 from .bot.publishing import router as publishing_router
+from .bot.restore import router as restore_router
 from .bot.support import Support
 from .bot.ui import Shower
 from .db import connect, now_ms
@@ -231,6 +232,7 @@ async def main() -> Updater:
     ctx.github = builds.GitHub(os.getenv("GITHUB_TOKEN"))
     dp["ctx"] = ctx
     dp.include_router(chatmod_router)      # самым первым: /ban в группе — бан в чате, а не блокировка аккаунта Sonar
+    dp.include_router(restore_router)      # документ с /restore_likes — раньше moderation_router
     dp.include_router(moderation_router)   # раньше основного: там есть «поймать всё» для личных сообщений
     dp.include_router(publishing_router)
     dp.include_router(people_router)

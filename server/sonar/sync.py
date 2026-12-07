@@ -10,11 +10,14 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import sqlite3
 from dataclasses import dataclass, field
 
 from . import collab, profile_look
-from .db import now_ms, tx
+from .db import kv_get, kv_set, now_ms, tx
+
+log = logging.getLogger("sonar.sync")
 
 TYPES = frozenset({"like", "playlist", "playlist_item", "setting", "player_state", "track_pref", "dislike", "wave_event"})
 PUSH_MAX = 500
@@ -25,6 +28,11 @@ OPS_TTL_MS = 30 * 86400_000  # op_id помним месяц: повтор по�
 # Картинки профиля — data URL в настройке: base64 толще байтов на треть, плюс префикс `data:image/…;base64,`.
 # Лимит строки для них — от лимита самой картинки (`profile_look.IMAGE_MAX`), иначе большой фон рвёт весь push.
 IMAGE_VALUE_MAX = {key: profile_look.IMAGE_MAX[kind] * 4 // 3 + 256 for kind, key in profile_look.IMAGE_KEYS.items()}
+# Защита от массового удаления лайков: клиент с неполной библиотекой присылал сотни удалений разом (2026-12).
+# Больше MASS_DELETE_MIN удалений за окно И больше MASS_DELETE_SHARE от всех лайков — удаления не применяем.
+MASS_DELETE_MIN = 50
+MASS_DELETE_SHARE = 0.2
+MASS_DELETE_WINDOW_MS = 10 * 60_000
 
 
 def value_max(kind: str, key: str) -> int:
@@ -97,12 +105,56 @@ def put(con: sqlite3.Connection, user_id: str, kind: str, key: str, value, clien
     return rev
 
 
-def push(con: sqlite3.Connection, user_id: str, ops: list[Op], liked: list | None = None) -> tuple[int, list[str]]:
+def _recent_deletes(con: sqlite3.Connection, user_id: str, now: int) -> list[list[int]]:
+    """Удаления лайков, применённые пользователем за окно: `[[ts_ms, count], …]` из kv `massdel:<user_id>`."""
+    try:
+        raw = json.loads(kv_get(con, f"massdel:{user_id}") or "[]")
+    except ValueError:
+        return []
+    if not isinstance(raw, list):
+        return []
+    return [[p[0], p[1]] for p in raw
+            if isinstance(p, list) and len(p) == 2 and all(isinstance(x, int) for x in p)
+            and now - p[0] < MASS_DELETE_WINDOW_MS]
+
+
+def _is_like_delete(o: Op, row) -> bool:
+    return o.type == "like" and o.value is None and row is not None and row["value_json"] is not None
+
+
+def _mass_delete_keys(con: sqlite3.Connection, user_id: str, ops: list[Op], recent: int) -> set[str]:
+    """Ключи лайков, чьи удаления в этом push нужно не применять (пусто — всё как обычно)."""
+    seen = {r["op_id"] for r in con.execute(
+        f"SELECT op_id FROM sync_ops WHERE user_id = ? AND op_id IN ({','.join('?' for _ in ops)})",
+        (user_id, *(o.op_id for o in ops)))} if ops else set()
+    keys = set()
+    for o in ops:
+        if o.type != "like" or o.value is not None or o.op_id in seen:
+            continue
+        row = con.execute("SELECT value_json FROM sync_rows WHERE user_id = ? AND type = 'like' AND key = ?",
+                          (user_id, o.key)).fetchone()
+        if _is_like_delete(o, row):
+            keys.add(o.key)
+    total = len(keys) + recent
+    if len(keys) == 0 or total <= MASS_DELETE_MIN:
+        return set()
+    live = con.execute("SELECT COUNT(*) FROM sync_rows WHERE user_id = ? AND type = 'like' AND value_json IS NOT NULL",
+                       (user_id,)).fetchone()[0]
+    return keys if total > MASS_DELETE_SHARE * (live + recent) else set()
+
+
+def push(con: sqlite3.Connection, user_id: str, ops: list[Op], liked: list | None = None,
+         allow_mass_delete: bool = False) -> tuple[int, list[str]]:
     """→ (rev, applied): подтверждаются все op_id — и новые, и повторы, и проигравшие настройки.
-    `liked` — сюда складываются карточки треков, которые только что попали в Любимые (вебхук `track.liked`)."""
+    `liked` — сюда складываются карточки треков, которые только что попали в Любимые (вебхук `track.liked`).
+    Массовое удаление лайков (см. `MASS_DELETE_*`) не применяется: op подтверждается, а строка получает новый rev —
+    клиент заберёт живой лайк обратно. `allow_mass_delete` — обход, для «Отправить на сервер» целиком."""
     applied = []
     now = now_ms()
     with tx(con):
+        recent = _recent_deletes(con, user_id, now)
+        blocked_keys = set() if allow_mass_delete else _mass_delete_keys(con, user_id, ops, sum(c for _, c in recent))
+        blocked = done = 0
         for o in ops:
             fresh = con.execute("INSERT OR IGNORE INTO sync_ops (user_id, op_id, at) VALUES (?,?,?)",
                                 (user_id, o.op_id, now)).rowcount == 1
@@ -113,7 +165,13 @@ def push(con: sqlite3.Connection, user_id: str, ops: list[Op], liked: list | Non
                     # проигравший мог уже забрать победителя раньше — поднимаем rev, чтобы пришёл заново
                     con.execute("UPDATE sync_rows SET rev = ? WHERE user_id = ? AND type = ? AND key = ?",
                                 (next_rev(con), user_id, o.type, o.key))
+                elif o.key in blocked_keys and _is_like_delete(o, row):
+                    # массовое удаление: лайк остаётся, rev растёт — клиент получит его обратно следующим pull
+                    con.execute("UPDATE sync_rows SET rev = ? WHERE user_id = ? AND type = 'like' AND key = ?",
+                                (next_rev(con), user_id, o.key))
+                    blocked += 1
                 else:
+                    done += _is_like_delete(o, row)
                     before = collab.item_playlist(con, user_id, o.key) if o.type == "playlist_item" else None
                     put(con, user_id, o.type, o.key, o.value, o.client_ts)
                     if liked is not None and len(liked) < LIKES_PER_PUSH and _new_like(o, row, now):
@@ -122,6 +180,11 @@ def push(con: sqlite3.Connection, user_id: str, ops: list[Op], liked: list | Non
                         collab.fanout(con, user_id, o.type, o.key, o.value, before)
             applied.append(o.op_id)
         con.execute("DELETE FROM sync_ops WHERE user_id = ? AND at < ?", (user_id, now - OPS_TTL_MS))
+        if not allow_mass_delete and (done or recent):
+            kept = recent + ([[now, done]] if done else [])
+            kv_set(con, f"massdel:{user_id}", json.dumps(kept))
+        if blocked:
+            log.warning("sync.push: заблокировано %d удалений лайков (массовое удаление), user=%s", blocked, user_id)
     return current_rev(con), applied
 
 
@@ -240,6 +303,28 @@ def replace(con: sqlite3.Connection, user_id: str, items: list[Op]) -> int:
         for o in items:
             put(con, user_id, o.type, o.key, o.value, o.client_ts)
     return current_rev(con)
+
+
+def restore_likes(con: sqlite3.Connection, user_id: str, src: sqlite3.Connection, *, apply: bool) -> dict:
+    """Вернуть лайки из копии базы `src` (открыта на чтение). Живые лайки в `con` не трогает; чего нет или что снято —
+    записывает заново с новым rev (клиенты получат обычным pull). `apply=False` — только посчитать.
+    → `{backup, live_now, restore, keep}`. Ничего не удаляет, другие типы не трогает."""
+    if src.execute("SELECT COUNT(*) FROM sync_rows WHERE user_id = ? AND type = 'like'", (user_id,)).fetchone()[0] == 0:
+        raise ValueError("в бэкапе нет лайков этого пользователя")
+    old = src.execute("SELECT key, value_json FROM sync_rows WHERE user_id = ? AND type = 'like'"
+                      " AND value_json IS NOT NULL ORDER BY rev", (user_id,)).fetchall()
+    with tx(con):
+        live = {r[0] for r in con.execute("SELECT key FROM sync_rows WHERE user_id = ? AND type = 'like'"
+                                          " AND value_json IS NOT NULL", (user_id,))}
+        out = {"backup": len(old), "live_now": len(live), "restore": 0, "keep": 0}
+        for key, value_json in old:
+            if key in live:
+                out["keep"] += 1
+                continue
+            out["restore"] += 1
+            if apply:
+                put(con, user_id, "like", key, json.loads(value_json), now_ms())
+    return out
 
 
 # ---- прослушивания ----

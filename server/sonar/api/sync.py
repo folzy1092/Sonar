@@ -83,12 +83,15 @@ async def blob(request: Request, sha: str, s: Session = Depends(session)):
 
 @router.post("/sync/push")
 async def push(request: Request, s: Session = Depends(session)):
+    data = await body(request)
     try:
-        ops = sync.parse_ops(await body(request))
+        ops = sync.parse_ops(data)
     except sync.SyncError as err:
         raise _bad(err) from None
     liked: list = []
-    rev, applied = sync.push(request.app.state.con, s.user_id, ops, liked)
+    # «Отправить на сервер» целиком, нажатое человеком, — единственный путь обойти защиту от массового удаления лайков
+    rev, applied = sync.push(request.app.state.con, s.user_id, ops, liked,
+                             allow_mass_delete=data.get("allow_mass_delete") is True)
     for card in liked:
         request.app.state.webhooks.emit(s.user_id, "track.liked", card)
     return {"rev": rev, "applied": applied}

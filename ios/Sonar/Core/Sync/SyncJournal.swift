@@ -133,9 +133,31 @@ struct SyncJournal: Codable, Equatable, Sendable {
 
     // MARK: свои изменения
 
+    /// Защита от массового удаления — как на сервере `sync.MASS_DELETE_*`: если из хранилища разом пропало больше
+    /// `massDeleteMin` строк одного типа и больше `massDeleteShare` от живых строк этого типа, это не похоже на выбор
+    /// человека (скорее хранилище загрузилось пустым или неполным) — удаления не записываются.
+    static let massDeleteMin = 50
+    static let massDeleteShare = 0.2
+
+    /// Итог `reconcile`: сколько строк изменилось и по каким типам удаления пропущены (тип → сколько строк пропало).
+    struct RecordResult: Equatable, Sendable {
+        var changed = 0
+        var skipped: [String: Int] = [:]
+    }
+
     /// Сверить снимок хранилищ с журналом для типов `types`. Вернёт, сколько строк изменилось.
+    /// `allowMassDelete` — человек явно сказал «правда — телефон» («Отправить на сервер»): защита не действует.
     @discardableResult
-    mutating func record(_ snapshot: [SyncKey: JSONValue], types: Set<String>, now: Int64) -> Int {
+    mutating func record(_ snapshot: [SyncKey: JSONValue], types: Set<String>, now: Int64,
+                         allowMassDelete: Bool = false) -> Int {
+        reconcile(snapshot, types: types, now: now, allowMassDelete: allowMassDelete).changed
+    }
+
+    /// То же, что `record`, но ещё говорит, у каких типов удаления не записаны из-за защиты от массового удаления.
+    @discardableResult
+    mutating func reconcile(_ snapshot: [SyncKey: JSONValue], types: Set<String>, now: Int64,
+                            allowMassDelete: Bool = false) -> RecordResult {
+        var result = RecordResult()
         var changed = 0
         for (key, value) in snapshot.sorted(by: { $0.key < $1.key }) where types.contains(key.type) {
             if let row = rows[key], row.value == value, !row.foreign { continue }
@@ -148,13 +170,30 @@ struct SyncJournal: Codable, Equatable, Sendable {
             rows[key] = Row(value: value, rev: rev, ts: now)
             changed += 1
         }
+        // по каждому типу отдельно: сколько своих живых строк и сколько из них пропало в снимке
+        var live: [String: Int] = [:]
+        var gone: [String: Int] = [:]
+        for (key, row) in rows where types.contains(key.type) && !row.foreign && !row.value.isNull {
+            live[key.type, default: 0] += 1
+            if snapshot[key] == nil { gone[key.type, default: 0] += 1 }
+        }
+        var blocked = Set<String>()
+        if !allowMassDelete {
+            for (type, count) in gone where count > Self.massDeleteMin
+                && Double(count) > Self.massDeleteShare * Double(live[type] ?? 0) {
+                blocked.insert(type)
+                result.skipped[type] = count
+            }
+        }
         for (key, row) in rows.sorted(by: { $0.key < $1.key })
-        where types.contains(key.type) && !row.foreign && !row.value.isNull && snapshot[key] == nil {
+        where types.contains(key.type) && !row.foreign && !row.value.isNull && snapshot[key] == nil
+            && !blocked.contains(key.type) {
             rev += 1
             rows[key] = Row(value: .null, rev: rev, ts: now)
             changed += 1
         }
-        return changed
+        result.changed = changed
+        return result
     }
 
     /// Неотправленное, не больше `limit` операций.

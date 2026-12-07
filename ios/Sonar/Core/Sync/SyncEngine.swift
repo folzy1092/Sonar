@@ -33,6 +33,9 @@ extension SyncAdapter {
 /// Куда отправлять: сервер по HTTP (`HTTPSyncTransport`) или в памяти (`MemorySyncServer`, тесты).
 protocol SyncTransport: Sendable {
     func push(_ ops: [SyncOp]) async throws -> SyncPushReply
+    /// `allowMassDelete` — человек явно велел «правда — телефон»: серверу можно принять массовое удаление
+    /// (`"allow_mass_delete": true` в теле `POST /sync/push`). Сторона, которая поля не знает, шлёт как обычный `push`.
+    func push(_ ops: [SyncOp], allowMassDelete: Bool) async throws -> SyncPushReply
     func pull(since: Int) async throws -> SyncPullReply
     func plays(_ plays: [PlayUpload]) async throws -> Int
     /// Шлёт ли эта сторона прослушивания. ПК по Wi‑Fi — нет: их телефон отдаёт серверу сам (`LANSyncTransport`).
@@ -56,6 +59,7 @@ struct SnapshotPage: Equatable, Sendable {
 
 extension SyncTransport {
     var sendsPlays: Bool { true }
+    func push(_ ops: [SyncOp], allowMassDelete: Bool) async throws -> SyncPushReply { try await push(ops) }
     func snapshot() async throws -> SyncPullReply { throw SyncError.snapshotUnsupported }
     /// Сторона без страниц отдаёт снимок одной страницей.
     func snapshotPage(after: Int) async throws -> SnapshotPage {
@@ -111,12 +115,19 @@ final class SyncEngine {
     }
 
     /// Сверить хранилища с журналом (своё изменение → новый rev). Вернёт, сколько строк изменилось.
+    /// Массовое удаление (разом пропало больше половины сотни строк типа и больше пятой части) не отправляется:
+    /// похоже на неполную загрузку хранилища. `allowMassDelete` — только когда человек сам велел («Отправить на сервер»).
     @discardableResult
-    func scan() -> Int {
+    func scan(allowMassDelete: Bool = false) -> Int {
         var changed = 0
         for adapter in adapters where adapter.canScan {
             changed += journal.drop(types: adapter.types) { adapter.isExpired($0, value: $1) }
-            changed += journal.record(adapter.snapshot(journal: journal), types: adapter.types, now: now())
+            let result = journal.reconcile(adapter.snapshot(journal: journal), types: adapter.types, now: now(),
+                                           allowMassDelete: allowMassDelete)
+            changed += result.changed
+            for (type, count) in result.skipped.sorted(by: { $0.key < $1.key }) {
+                CrashLog.warn("синк: из хранилища разом пропало \(count) строк \(type) — удаления не отправлены, похоже на неполную загрузку")
+            }
         }
         if changed > 0 { save() }
         return changed
@@ -128,7 +139,7 @@ final class SyncEngine {
     /// (настройки-объекты ПК, старый журнал волны), не трогаются: телефон их просто не видел — поэтому не
     /// `POST /sync/replace`: тот стёр бы всё чужое и берёт до 500 строк одним телом. Дальше — обычный обмен пачками.
     func sendAll(_ transport: SyncTransport) async throws -> SyncReport {
-        scan()
+        scan(allowMassDelete: true)
         let remote = try await transport.snapshot()
         var gone: [SyncKey] = []
         for change in remote.changes where !change.value.isNull {
@@ -140,7 +151,7 @@ final class SyncEngine {
         }
         journal.republish(types: Set(adapters.flatMap(\.types)), deleting: gone, now: now())
         save()
-        return try await syncOnce(transport)
+        return try await syncOnce(transport, allowMassDelete: true)
     }
 
     /// «Получить с сервера» (SPEC §3.10): правда — сервер. Своё неотправленное отбрасывается, всё живое с сервера
@@ -386,10 +397,10 @@ final class SyncEngine {
         return apply(changes)
     }
 
-    /// Один полный обмен.
-    func syncOnce(_ transport: SyncTransport) async throws -> SyncReport {
+    /// Один полный обмен. `allowMassDelete` — явное «Отправить на сервер»: и сверка с хранилищем, и `push` идут с флагом.
+    func syncOnce(_ transport: SyncTransport, allowMassDelete: Bool = false) async throws -> SyncReport {
         var report = SyncReport()
-        scan()
+        scan(allowMassDelete: allowMassDelete)
         while true {
             let plan = pendingOps()
             if plan.ops.isEmpty {
@@ -399,7 +410,7 @@ final class SyncEngine {
             // тело ≤ 16 КБ: пачка режется по размеру, курсор сдвигается по каждой отправленной части
             let parts = Self.chunks(plan.ops)
             for (index, part) in parts.enumerated() {
-                let reply = try await transport.push(part)
+                let reply = try await transport.push(part, allowMassDelete: allowMassDelete)
                 let applied = Set(reply.applied)
                 // сервер подтверждает каждую операцию; не все — курсор не сдвигаем, повторим позже
                 if part.contains(where: { !applied.contains($0.opId) }) {
@@ -466,12 +477,25 @@ final class SyncEngine {
 struct HTTPSyncTransport: SyncTransport {
     let client: APIClient
 
-    private struct PushBody: Encodable { var ops: [SyncOp] }
+    private struct PushBody: Encodable {
+        var ops: [SyncOp]
+        /// `nil` — поле не пишется (обычный обмен); `true` — человек явно велел «Отправить на сервер».
+        var allowMassDelete: Bool?
+
+        enum CodingKeys: String, CodingKey {
+            case ops
+            case allowMassDelete = "allow_mass_delete"
+        }
+    }
     private struct PlaysBody: Encodable { var plays: [PlayUpload] }
     private struct Accepted: Decodable { var accepted: Int }
 
     func push(_ ops: [SyncOp]) async throws -> SyncPushReply {
-        try await client.send("POST", "sync/push", body: PushBody(ops: ops))
+        try await push(ops, allowMassDelete: false)
+    }
+
+    func push(_ ops: [SyncOp], allowMassDelete: Bool) async throws -> SyncPushReply {
+        try await client.send("POST", "sync/push", body: PushBody(ops: ops, allowMassDelete: allowMassDelete ? true : nil))
     }
 
     /// Страница `GET /sync/pull`: сервер отдаёт до `pullBytes` (старый — до ~1 МБ), `more` — просить ещё с `rev`.
