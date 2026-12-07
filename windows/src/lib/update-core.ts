@@ -206,7 +206,7 @@ export function mergeReleases(log: ChangelogEntry[], releases: GhRelease[]): Cha
   const have = new Set(log.map((e) => e.version))
   const extra: ChangelogEntry[] = []
   for (const r of releases) {
-    // тег CI — `windows-v0.5.0+12`: в истории версия без номера сборки, несколько сборок одной версии — одна запись
+    // тег CI — `windows-v0.5.363`; старые — `windows-v0.5.0+12`: у них номер сборки отбрасывается, сборки одной версии — одна запись
     const m = /^windows-v(\d+\.\d+\.\d+[\w.-]*)(?:\+\d+)?$/.exec(r.tag_name ?? '')
     if (!m || r.draft || have.has(m[1])) continue
     have.add(m[1])

@@ -60,8 +60,8 @@ pub fn run() {
     // Только одно окно Sonar: повторный запуск сразу завершается, а уже открытое окно
     // разворачивается и выходит вперёд. Плагин должен стоять первым.
     .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| tray::show_main(app)))
-    // автообновление (ROADMAP W6): проверка и установка — из интерфейса. Версия ленты — `X.Y.Z+N`, где N — номер
-    // сборки CI: при равных X.Y.Z решает он (build_info::is_newer), штатное сравнение «+N» не учитывает
+    // автообновление (ROADMAP W6): проверка и установка — из интерфейса. Версия ленты — `X.Y.Z` (старые — `X.Y.Z+N`,
+    // их при равных X.Y.Z решает номер сборки: build_info::is_newer)
     .plugin(
       tauri_plugin_updater::Builder::new()
         .default_version_comparator(|current, release| {

@@ -1,14 +1,15 @@
 name: Windows
 
 # Ветка dev — только проверка, тесты и сборка (артефакт), без релиза.
-# Сборка ПК-клиента (Tauri 2) → установщик NSIS. Версия `X.Y.Z` — из tauri.conf.json, её ставят руками (вместе с
-# Cargo.toml и package.json) и пишут заметки в updates/changelog.json; CI её не меняет. Номер сборки N — это
-# github.run_number: он зашивается в приложение (env SONAR_BUILD → build_info.rs) и стоит в теге `windows-v<X.Y.Z>+<N>`
-# и в ленте обновлений (`version` = `X.Y.Z+N`). Каждый пуш в main с изменениями windows/ публикует релиз-кандидат с
-# таким тегом (НЕ Latest) и объявляет его серверу — он попадает только в dev-канал. В бету и всем сборку выпускает
-# владелец в админке «Сборки»; клиенты и сайт берут обновления с сервера (`/api/updates/windows/<канал>.json`),
-# GitHub — запасной источник файла. Заметки: запись changelog.json для X.Y.Z, иначе сообщения коммитов с прошлого
-# тега `windows-v*`. С ключом подписи в секретах обновляем ещё latest.json в релизе `windows-latest`.
+# Сборка ПК-клиента (Tauri 2) → установщик NSIS. В tauri.conf.json (вместе с Cargo.toml и package.json) лежит база
+# `X.Y.Z`, её ставят руками; CI на время сборки подставляет `X.Y.(Z+N)`, где N — github.run_number (в репозиторий это
+# не коммитится). Эта версия одна на всё: exe, подпись, тег `windows-v<X.Y.Z'>` и лента обновлений — суффикса «+N»
+# нигде нет (апдейтер Tauri его не принимает). Номер сборки N по-прежнему зашивается в приложение (env SONAR_BUILD →
+# build_info.rs). Каждый пуш в main с изменениями windows/ публикует релиз-кандидат с таким тегом (НЕ Latest) и
+# объявляет его серверу — он попадает только в dev-канал. В бету и всем сборку выпускает владелец в админке «Сборки»;
+# клиенты и сайт берут обновления с сервера (`/api/updates/windows/<канал>.json`), GitHub — запасной источник файла.
+# Заметки: у первой сборки новой X.Y — запись changelog.json базовой версии, иначе сообщения коммитов с прошлого тега
+# `windows-v*`. С ключом подписи в секретах обновляем ещё latest.json в релизе `windows-latest`.
 # Новая версия с описанием = поднять `version` в tauri.conf.json, Cargo.toml, package.json и добавить запись в
 # updates/changelog.json.
 on:
@@ -103,9 +104,13 @@ jobs:
           fi
           # заметки: сообщения коммитов клиента с прошлого windows-релиза, без служебных (объявления сборок iOS,
           # [skip ci], доки, чистка) — тот же фильтр, что cleanChange в src/lib/update-core.ts.
-          # `--sort=-v:refname` теги с «+N» упорядочивает верно: 0.5.0+10 новее 0.5.0+9, 0.5.1+2 новее 0.5.0+10
+          # `--sort=-v:refname` упорядочивает версии по числам: 0.5.363 новее 0.5.99
           PREV=$(git tag -l 'windows-v*' --sort=-v:refname | head -1)
           RANGE=${PREV:+$PREV..}HEAD
+          # запись changelog.json базы X.Y — только у первой сборки новой X.Y, иначе она повторялась бы в каждой
+          # автосборке; дальше заметки — из коммитов
+          PREV_XY=$(echo "${PREV#windows-v}" | cut -d. -f1,2)
+          if [ "$PREV_XY" != "$(echo "$BASE" | cut -d. -f1,2)" ]; then echo "notes_base=$BASE" >> "$GITHUB_OUTPUT"; fi
           git log "$RANGE" --no-merges --pretty='- %s' -n 60 -- . ../updates \
             | grep -viE '^- (updates|docs|chore|ci|build|test|style)([(:!]|$)|\[skip ci\]' \
             | head -n 30 > ../commit-notes.md || true
@@ -132,6 +137,7 @@ jobs:
         run: |
           TAG='${{ steps.ver.outputs.tag }}'
           V='${{ steps.ver.outputs.version }}'
+          NOTES_BASE='${{ steps.ver.outputs.notes_base }}'
           N='${{ steps.ver.outputs.build }}'
           NSIS=src-tauri/target/release/bundle/nsis
           EXE=$(ls "$NSIS"/*"_${V}_"*-setup.exe | head -1)
@@ -140,13 +146,13 @@ jobs:
           ASSETS=("$EXE" Sonar-setup.exe)
           if [ -n "$TAURI_SIGNING_PRIVATE_KEY" ]; then
             ASSETS+=("$EXE.sig")
-            RELEASE_NOTES="$(cat ../commit-notes.md)" node scripts/latest-json.mjs "$TAG" > latest.json
+            RELEASE_NOTES="$(cat ../commit-notes.md)" SONAR_BASE_VERSION="$NOTES_BASE" node scripts/latest-json.mjs "$TAG" > latest.json
             node -e "process.stdout.write(require('./latest.json').notes || 'Sonar $V (сборка $N) для Windows')" > notes.md
           else
             echo "Ключа подписи нет в секретах — релиз без автообновления (latest.json не трогаем)"
             node -e "
               const fs=require('fs');let n='';
-              try{const e=JSON.parse(fs.readFileSync('../updates/changelog.json','utf8')).find(e=>e.version==='$V');if(e)n=e.changes.map(c=>'- '+c).join('\\n')}catch{}
+              try{const e=JSON.parse(fs.readFileSync('../updates/changelog.json','utf8')).find(e=>e.version==='$NOTES_BASE');if(e)n=e.changes.map(c=>'- '+c).join('\\n')}catch{}
               if(!n)n=fs.readFileSync('../commit-notes.md','utf8').trim();
               process.stdout.write(n||'Sonar $V (сборка $N) для Windows')" > notes.md
           fi

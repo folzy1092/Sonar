@@ -1,8 +1,9 @@
 // CI (windows.yml): собирает latest.json для tauri-plugin-updater из подписанного установщика NSIS.
-// Заметки берутся из updates/changelog.json (запись этой версии), иначе из env RELEASE_NOTES. Запуск из windows/:
-//   node scripts/latest-json.mjs <tag> [<номер сборки>] > latest.json
-// Номер сборки (CI: github.run_number) — второй аргумент или env SONAR_BUILD: `version` в ленте = `X.Y.Z+N`,
-// где X.Y.Z — из tauri.conf.json. Без номера — просто X.Y.Z. Установщик и заметки ищутся по X.Y.Z.
+// Заметки берутся из updates/changelog.json, иначе из env RELEASE_NOTES. Запуск из windows/:
+//   node scripts/latest-json.mjs <tag> > latest.json
+// `version` в ленте — всегда X.Y.Z из tauri.conf.json (в CI там уже версия сборки X.Y.(Z+N)): без суффикса «+N»,
+// иначе апдейтер отказывается принимать подпись. Установщик ищется по этой же версии. Запись changelog.json —
+// по env SONAR_BASE_VERSION (базовая версия до подстановки CI), без него — по version.
 import { readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 
@@ -11,18 +12,16 @@ if (!tag) throw new Error('нужен тег релиза, например wind
 
 const conf = JSON.parse(readFileSync('src-tauri/tauri.conf.json', 'utf8'))
 const version = conf.version
-const build = (process.argv[3] ?? process.env.SONAR_BUILD ?? '').trim()
-if (build && !/^\d+$/.test(build)) throw new Error(`номер сборки должен быть числом, а не «${build}»`)
-const feedVersion = build ? `${version}+${build}` : version
+const notesVersion = process.env.SONAR_BASE_VERSION || version
 const dir = process.env.NSIS_DIR ?? 'src-tauri/target/release/bundle/nsis'
-const exe = readdirSync(dir).find((f) => f.endsWith('-setup.exe') && f.includes(version))
+const exe = readdirSync(dir).find((f) => f.endsWith('-setup.exe') && f.includes(`_${version}_`))
 if (!exe) throw new Error(`нет установщика ${version} в ${dir}`)
 const signature = readFileSync(join(dir, `${exe}.sig`), 'utf8').trim()
 
 let notes = ''
 try {
   const log = JSON.parse(readFileSync('../updates/changelog.json', 'utf8'))
-  const entry = log.find((e) => e.version === version && (!e.platform || e.platform === 'windows'))
+  const entry = log.find((e) => e.version === notesVersion && (!e.platform || e.platform === 'windows'))
   if (entry) notes = entry.changes.map((c) => `- ${c}`).join('\n')
 } catch {
   // без заметок — клиент покажет «Описание обновления отсутствует»
@@ -32,7 +31,7 @@ if (!notes && process.env.RELEASE_NOTES) notes = process.env.RELEASE_NOTES.trim(
 
 const asset = exe.replaceAll(' ', '.')
 const out = {
-  version: feedVersion,
+  version,
   notes,
   pub_date: new Date().toISOString(),
   platforms: {
