@@ -468,7 +468,7 @@ def history(con: sqlite3.Connection, platform: str, channel: str, user_id: str |
     top = current(con, platform, channel, user_id)
     if top is None:
         return []
-    channels = ("release", "beta") if channel == "beta" else ("release",)
+    channels = ("release", "beta") if channel in ("beta", "dev") else ("release",)  # dev видит и бету (как `current`)
     marks = ",".join("?" * len(channels))
     rows = con.execute(f"SELECT {COLUMNS} FROM builds WHERE platform = ? AND channel IN ({marks}) AND revoked = 0 "
                        "ORDER BY published_at DESC, id DESC", (platform, *channels)).fetchall()

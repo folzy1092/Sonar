@@ -226,7 +226,7 @@ async function find(): Promise<Found | null> {
 async function serverHistory(): Promise<ChangelogEntry[] | null> {
   if (!isTauri) return null
   try {
-    const channel = updateChannel(settings.get('update.channel'), account.user?.login)
+    const channel = updateChannel(settings.get('update.channel'), account.user)
     const raw = await invoke<unknown>('update_history', { since: '', channel, lang: lang().slice(0, 2).toLowerCase() })
     return parseServerHistory(raw)
   } catch {

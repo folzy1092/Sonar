@@ -266,9 +266,10 @@ def _since(platform: str, raw: str | None) -> tuple[int, ...] | None:
         if not raw.isascii() or not raw.isdigit() or len(raw) > 9:
             raise ApiError(400, "bad_request", "since: номер сборки")
         return (int(raw),)
-    if not VERSION_RE.match(raw) or not (nums := re.findall(r"\d+", raw)):
+    if not VERSION_RE.match(raw) or not re.search(r"\d", raw):
         raise ApiError(400, "bad_request", "since: версия вида 0.3.12")
-    return tuple(int(n) for n in nums[:3])
+    # тот же ключ (X, Y, Z, N), что у сборок (`builds.windows_key`), иначе `0.1.10` < `0.1.10+0` и своя версия попадёт в историю
+    return builds.windows_key(raw)
 
 
 @router.get("/{platform}/history")
