@@ -1,4 +1,4 @@
-"""HTTP-часть сервера: админка (`/admin`), API под `/api` (`sonar/api/`) и сайт `try-sonar.ru` из корня.
+"""HTTP-часть сервера: админка (скрытая: свой поддомен и секретный путь), API под `/api` (`sonar/api/`) и сайт `try-sonar.ru` из корня.
 
 Сайт — собранный `site/dist`, который `deploy/sync.py` кладёт в `site/` рядом с `data/` (SERVER_PROMPT этап 6).
 Отдаётся только то, что не нашли API и админка: их ответы и ошибки не меняются.
@@ -15,6 +15,7 @@ import os
 import re
 import sqlite3
 import time
+from dataclasses import replace
 from pathlib import Path
 
 from cryptography.fernet import Fernet
@@ -27,7 +28,7 @@ from . import api, builds, config, diag, list_shares, live, payments, public_pro
 from .accounts import Accounts
 from .admin import prefs
 from .admin.auth import FACTORY_LOGIN, AdminAuth
-from .admin.web import BASE, HERE, _ip, router as admin_router, warm_site_addresses
+from .admin.web import HERE, _ip, router as admin_router, templates, warm_site_addresses
 from .config import Settings
 from .db import kv_set
 from .api.errors import is_api
@@ -50,6 +51,12 @@ DIAG_HEADERS = {"Cache-Control": "no-store", "Content-Security-Policy":
 IMMUTABLE = "public, max-age=31536000, immutable"
 NO_CACHE = "no-cache"
 ASSET_CACHE = "public, max-age=3600"
+
+
+def under_admin(app: FastAPI, path: str) -> bool:
+    """Путь внутри админки этого приложения (её нет или она выключена — никогда)."""
+    base = getattr(app.state, "admin_base", None)
+    return bool(base) and (path == base or path.startswith(base + "/"))
 
 
 def site_dir(settings: Settings) -> Path:
@@ -133,7 +140,7 @@ def install_site(app: FastAPI, directory: Path) -> None:
             return await call_next(request)  # сайта нет — только API и админка
         path = request.url.path
         reading = request.method in ("GET", "HEAD")
-        mine = reading and not is_api(path) and not path.startswith(BASE)
+        mine = reading and not is_api(path) and not under_admin(request.app, path)
         host = request.headers.get("host", "")
         if mine and host.startswith("www."):
             query = f"?{request.url.query}" if request.url.query else ""
@@ -162,6 +169,44 @@ def install_site(app: FastAPI, directory: Path) -> None:
             return page
         page.headers["Cache-Control"] = _cache_control(path, page.media_type)
         return page
+
+
+def _mount_admin(app: FastAPI, settings: Settings) -> None:
+    """Админка живёт только под секретным путём. Путь пуст (не задан в .env) — ни роутов, ни статики: для сервера
+    её нет, любой адрес отвечает 404 сайта."""
+    base = "/" + settings.admin_path if settings.admin_path else ""
+    app.state.admin_base = base
+    if not base:
+        return
+    templates.env.globals["BASE"] = base           # шаблоны пишут `{{ BASE }}/…`; процесс один — админка одна
+    app.mount(base + "/static", StaticFiles(directory=str(HERE / "static")), name="admin-static")
+    app.include_router(admin_router, prefix=base)
+
+
+# Путь, которого на сайте нет: запрос, которому админка «не положена», уходит на него и получает ту же 404, что и любой
+# неизвестный адрес (тело, заголовки и код считает сам сайт, а не копия здесь).
+MISSING_PATH = "/.missing"
+
+
+class AdminGuard:
+    """Админка — только на своём хосте, остальные хосты и остальные пути своего хоста её не видят: 404 сайта без
+    редиректов и подсказок. Хост сравнивается без порта и без учёта регистра."""
+
+    def __init__(self, app, base: str, host: str) -> None:
+        self.app, self.base, self.host = app, base, host.lower()
+
+    def _hidden(self, scope) -> bool:
+        if not self.host:                  # хост не задан (локально, тесты) — ограничения только по пути нет
+            return False
+        asked = dict(scope["headers"]).get(b"host", b"").decode("latin-1").lower().split(":")[0]
+        path = scope["path"]
+        inside = path == self.base or path.startswith(self.base + "/")
+        return inside != (asked == self.host)    # админка — только по своему хосту, а свой хост — только админка
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] in ("http", "websocket") and self._hidden(scope):
+            scope = {**scope, "path": MISSING_PATH, "raw_path": MISSING_PATH.encode()}
+        await self.app(scope, receive, send)
 
 
 def create_app(con: sqlite3.Connection, settings: Settings, status: Status | None = None,
@@ -199,15 +244,7 @@ def create_app(con: sqlite3.Connection, settings: Settings, status: Status | Non
         log.warning("создан заводской админ %s, пароль: %s — войди и смени его (показывается один раз)",
                     FACTORY_LOGIN, factory_password)
     prefs.apply(con, settings)
-    app.mount(BASE + "/static", StaticFiles(directory=str(HERE / "static")), name="admin-static")
-    app.include_router(admin_router)
-
-    @app.middleware("http")
-    async def admin_host(request: Request, call_next):
-        # Поддомен admin.* (Cloudflare Tunnel) смотрит в тот же процесс: корень ведёт в админку.
-        if request.headers.get("host", "").startswith("admin.") and not request.url.path.startswith(BASE):
-            return RedirectResponse(BASE + "/", status_code=303)
-        return await call_next(request)
+    _mount_admin(app, settings)
 
     @app.get("/diag", include_in_schema=False)
     async def diag_page():
@@ -215,6 +252,8 @@ def create_app(con: sqlite3.Connection, settings: Settings, status: Status | Non
 
     api.install(app)
     install_site(app, site or site_dir(settings))
+    if app.state.admin_base:
+        app.add_middleware(AdminGuard, base=app.state.admin_base, host=settings.admin_host)
     install_access_log(app)          # последним — снаружи всех: видит и ответы сайта, а не их внутренние 404
     warm_site_addresses()            # адреса прокси ищутся в фоне до первых запросов, а не на них
     return app
@@ -250,7 +289,8 @@ def _log_request(request: Request, status: int, started: float, sent: int, finis
             _log_player_state(request, status)
         return
     ua = (request.headers.get("user-agent") or "-")[:UA_MAX]
-    log.info("HTTP %s %s %s -> %s %d мс %d Б%s ua=%s", _ip(request), request.method, request.url.path[:120], status,
+    shown = "[админка]" if under_admin(request.app, request.url.path) else request.url.path[:120]   # путь секретный
+    log.info("HTTP %s %s %s -> %s %d мс %d Б%s ua=%s", _ip(request), request.method, shown, status,
              int((time.monotonic() - started) * 1000), sent, "" if finished else " ОБОРВАН", ua)
 
 
@@ -295,7 +335,8 @@ def main() -> None:
     ap.add_argument("--demo", action="store_true", help="тестовая база data/demo.db с выдуманными данными")
     ap.add_argument("--port", type=int, default=None)
     args = ap.parse_args()
-    s = config.load()
+    # Локальный запуск на 127.0.0.1 — админка открыта по простому адресу, секретный путь и хост не нужны.
+    s = replace(config.load(), admin_path="admin", admin_host="")
     path = s.data_dir / ("demo.db" if args.demo else "sonar.db")
     con = connect(path)
     if args.demo:
@@ -304,7 +345,7 @@ def main() -> None:
         # Демо всегда с заводским входом: пароль, сменённый при прошлом просмотре, не мешает зайти снова.
         con.execute("DELETE FROM admins")
     port = args.port or s.port
-    print(f"Админка: http://127.0.0.1:{port}{BASE}/  (база {path})")
+    print(f"Админка: http://127.0.0.1:{port}/{s.admin_path}/  (база {path})")
     uvicorn.run(create_app(con, s), host="127.0.0.1", port=port, log_level="warning")
 
 

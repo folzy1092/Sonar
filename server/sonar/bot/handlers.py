@@ -460,8 +460,9 @@ def _https_base(ctx: Ctx) -> str:
 
 
 def _admin_url(ctx: Ctx) -> str:
-    base = _https_base(ctx)
-    return f"{base}/admin/" if base else ""
+    """Ссылка на скрытую админку (свой хост и секретный путь); выключена — пусто, и кнопки «Открыть админку» нет."""
+    st = ctx.settings
+    return f"https://{st.admin_host}/{st.admin_path}/" if st.admin_host and st.admin_path else ""
 
 
 def _admin_menu(ctx: Ctx) -> Screen:

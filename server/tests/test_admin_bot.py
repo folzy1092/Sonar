@@ -9,6 +9,7 @@ from sonar.bot import handlers as H
 from sonar.config import Settings
 
 OWNER, STRANGER = 100, 200
+ADMIN_URL = "https://adm.example.test/" + "s" * 16 + "/"   # хост и секретный путь админки из настроек
 
 
 class FakeShower:
@@ -32,7 +33,8 @@ def ctx(con, monkeypatch):
 
     async def delete_message(chat_id, message_id):
         deleted.append((chat_id, message_id))
-    return SimpleNamespace(settings=Settings(owner_tg_id=OWNER, public_url="https://try-sonar.ru"), shower=FakeShower(),
+    return SimpleNamespace(settings=Settings(owner_tg_id=OWNER, public_url="https://try-sonar.ru", admin_host="adm.example.test",
+                                             admin_path="s" * 16), shower=FakeShower(),
                            accounts=SimpleNamespace(con=con), is_owner=lambda uid: uid == OWNER,
                            bot=SimpleNamespace(delete_message=delete_message), scheduled=scheduled, deleted=deleted)
 
@@ -90,13 +92,19 @@ def test_admin_command_is_owner_only_and_silent_for_others(ctx):
     asyncio.run(H.cmd_admin(message(STRANGER), ctx))
     assert ctx.shower.shown == []
     asyncio.run(H.cmd_admin(message(OWNER), ctx))
-    assert buttons(ctx.shower.shown[-1]) == ["https://try-sonar.ru/admin/", "https://try-sonar.ru/diag", "mod:list", "adm:help", "bld:list", "post:new", "adm:pw", "upd:chk", "status"]
+    assert buttons(ctx.shower.shown[-1]) == [ADMIN_URL, "https://try-sonar.ru/diag", "mod:list", "adm:help", "bld:list", "post:new", "adm:pw", "upd:chk", "status"]
 
 
 def test_no_https_address_no_link_button(ctx):
     ctx.settings = Settings(owner_tg_id=OWNER, public_url="", site_url="")
     asyncio.run(H.cmd_admin(message(OWNER), ctx))
     assert buttons(ctx.shower.shown[-1])[0] == "mod:list"
+
+
+def test_admin_off_no_link_button(ctx):
+    ctx.settings = Settings(owner_tg_id=OWNER, public_url="https://try-sonar.ru", admin_path="")
+    asyncio.run(H.cmd_admin(message(OWNER), ctx))
+    assert buttons(ctx.shower.shown[-1])[:2] == ["https://try-sonar.ru/diag", "mod:list"]
 
 
 def test_reset_needs_confirmation(ctx, con):
@@ -112,7 +120,7 @@ def test_confirmed_reset_shows_password_audits_and_schedules_deletion(ctx, con):
     asyncio.run(H.admin_button(query("adm:pw_yes", OWNER), ctx))
     html = ctx.shower.shown[-1].html
     password = html.split("Пароль: <code>")[1].split("</code>")[0]
-    assert "Логин: <code>folzy</code>" in html and "https://try-sonar.ru/admin/" in html and "2 мин" in html
+    assert "Логин: <code>folzy</code>" in html and ADMIN_URL in html and "2 мин" in html
     asyncio.run(AdminAuth(con).login(FACTORY_LOGIN, password, "1.1.1.1"))
     with pytest.raises(AuthError):
         asyncio.run(AdminAuth(con).login(FACTORY_LOGIN, old, "1.1.1.1"))

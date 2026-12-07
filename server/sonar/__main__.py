@@ -1,4 +1,4 @@
-"""python -m sonar — бот (polling) и в том же процессе HTTP: админка `/admin` и API (`sonar/web.py`)."""
+"""python -m sonar — бот (polling) и в том же процессе HTTP: скрытая админка и API (`sonar/web.py`)."""
 from __future__ import annotations
 
 import asyncio
@@ -56,7 +56,7 @@ async def serve_web(con, settings, status, ctx) -> None:
     app.state.on_report = logs.report if logs is not None else None
     app.state.support = getattr(ctx, "support", None)       # обращения с сайта → тема в группе поддержки (bot/support.py `create_web`)
     updater = ctx.updater
-    log.info("HTTP: http://%s:%s/admin/", host, settings.port)
+    log.info("HTTP: порт %s%s", settings.port, "" if settings.admin_path else ", админка выключена")
     reconcile = asyncio.create_task(pay.reconcile_loop(app.state))
     memory = asyncio.create_task(rss_loop())
     try:

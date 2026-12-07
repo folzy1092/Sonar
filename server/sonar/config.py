@@ -1,11 +1,15 @@
 """Настройки из окружения (server/.env, пример — server/env.example)."""
 from __future__ import annotations
 
+import logging
 import os
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from dotenv import load_dotenv
+
+log = logging.getLogger("sonar.config")
 
 SERVER_DIR = Path(__file__).resolve().parent.parent
 REPO_DIR = SERVER_DIR.parent
@@ -41,6 +45,10 @@ class Settings:
     log_chat_id: int | None = None
     data_thread_id: int | None = None   # тема «Data» лог-группы (бэкапы), создана другим ботом
     port: int = 8080
+    # Админка прячется: свой поддомен и секретный путь (SONAR_ADMIN_HOST, SONAR_ADMIN_PATH). Умолчания — для тестов,
+    # что собирают Settings руками (путь «admin», любой хост); `load()` без обоих значений админку выключает (путь "").
+    admin_path: str = "admin"
+    admin_host: str = ""
     # Правятся в админке без деплоя (admin/prefs.py, kv `setting:*`), здесь — умолчания до первого чтения базы.
     registration_open: bool = True
     maintenance: bool = False
@@ -75,6 +83,7 @@ def load(env_file: Path | None = None) -> Settings:
         port=_int("PORT") or 8080,
     )
     _payments(s)
+    s.admin_host, s.admin_path = _admin_hidden()
     s.deep_chat_id = _int("SONAR_DEEP_CHAT_ID")
     if os.getenv("SONAR_DATA_DIR"):
         s.data_dir = Path(os.environ["SONAR_DATA_DIR"])
@@ -93,6 +102,25 @@ def load(env_file: Path | None = None) -> Settings:
             key_file.write_text(Fernet.generate_key().decode())
         s.fernet_key = key_file.read_text().strip()
     return s
+
+
+ADMIN_PATH_MIN = 16
+_ADMIN_PATH_RE = re.compile(r"^[A-Za-z0-9_-]+$")
+_ADMIN_HOST_RE = re.compile(r"^[a-z0-9.-]+$")
+
+
+def _admin_hidden() -> tuple[str, str]:
+    """(хост, путь) админки из SONAR_ADMIN_HOST и SONAR_ADMIN_PATH. Нужны оба: нет хоста или путь короткий / с лишними
+    знаками — админка выключена (путь ""). Само значение пути в журнал не пишем."""
+    host = os.getenv("SONAR_ADMIN_HOST", "").strip().lower().split(":")[0]
+    path = os.getenv("SONAR_ADMIN_PATH", "").strip()
+    if not _ADMIN_HOST_RE.match(host):
+        log.warning("админка выключена: SONAR_ADMIN_HOST не задан")
+        return "", ""
+    if len(path) < ADMIN_PATH_MIN or not _ADMIN_PATH_RE.match(path):
+        log.warning("админка выключена: SONAR_ADMIN_PATH не задан или короче %d символов", ADMIN_PATH_MIN)
+        return host, ""
+    return host, path
 
 
 def _support_files_cap(default: int) -> int:

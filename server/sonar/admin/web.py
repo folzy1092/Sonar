@@ -1,4 +1,4 @@
-"""Страницы админки (`/admin/*`): FastAPI + Jinja, формы без JS.
+"""Страницы админки (секретный путь из SONAR_ADMIN_PATH, свой поддомен): FastAPI + Jinja, формы без JS.
 
 Защита: сессия — httpOnly cookie (SameSite=Strict, Secure за HTTPS), CSRF-токен в каждой форме
 (до входа — парный cookie), лимит попыток входа на IP и логин, пока не сменён заводской пароль —
@@ -31,7 +31,6 @@ from .auth import PASSWORD_MIN, AdminAuth, AuthError, Session
 HERE = Path(__file__).resolve().parent
 COOKIE = "sonar_admin"
 PRE_COOKIE = "sonar_admin_pre"
-BASE = "/admin"
 
 templates = Jinja2Templates(directory=str(HERE / "templates"))
 # Стили кладём прямо в страницу: на медленном и нестабильном канале (хостинг за прокси, мобильная сеть) второй запрос
@@ -106,7 +105,7 @@ ACTIONS = {"login": "Вход в админку", "password": "Смена пар
 PERIODS = {"today": 1, "7": 7, "30": 30, "90": 90}
 PAGE_MAX = 1_000_000  # дальше страниц всё равно нет, а огромный OFFSET роняет SQLite
 
-router = APIRouter(prefix=BASE)
+router = APIRouter()   # префикс — секретный путь из настроек, его ставит `web.create_app` при подключении
 
 
 # ---- общее ----
@@ -131,13 +130,18 @@ def _fmt_day(day: str) -> str:
 
 
 templates.env.filters.update(num=_fmt_num, dt=_fmt_dt, day=_fmt_day)
-templates.env.globals.update(BASE=BASE, ADMIN_CSS=ADMIN_CSS, SERVICE_NAMES=SERVICE_NAMES, PLATFORM_NAMES=PLATFORM_NAMES, PLANS=subs.PLANS,
+templates.env.globals.update(ADMIN_CSS=ADMIN_CSS, SERVICE_NAMES=SERVICE_NAMES, PLATFORM_NAMES=PLATFORM_NAMES, PLANS=subs.PLANS,
                              PLAN_NAMES={k: v[0] for k, v in subs.PLANS.items()},
                              MESSAGES=MESSAGES, ACTIONS=ACTIONS, PERMS=staff.PERMS, PERM_NAMES=staff.PERM_NAMES)
 
 
 def _state(request: Request):
     return request.app.state
+
+
+def _base(request: Request) -> str:
+    """Адрес админки на этом сервере: «/<секретный путь>» (задаётся при создании приложения, `web.create_app`)."""
+    return request.app.state.admin_base
 
 
 _DEFAULT_PROXIES = "127.0.0.0/8,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,100.64.0.0/10,198.18.0.0/15,fc00::/7"
@@ -247,9 +251,9 @@ def _secure(resp: Response) -> Response:
     return resp
 
 
-def _go(path: str, **q) -> RedirectResponse:
+def _go(request: Request, path: str, **q) -> RedirectResponse:
     q = {k: v for k, v in q.items() if v not in (None, "")}
-    return _secure(RedirectResponse(BASE + path + ("?" + urlencode(q) if q else ""), status_code=303))
+    return _secure(RedirectResponse(_base(request) + path + ("?" + urlencode(q) if q else ""), status_code=303))
 
 
 def _page(request: Request, name: str, s: Session | None, status: int = 200, **ctx) -> HTMLResponse:
@@ -262,7 +266,7 @@ def _page(request: Request, name: str, s: Session | None, status: int = 200, **c
 
 def _set_session_cookie(request: Request, resp: Response, token: str) -> None:
     resp.set_cookie(COOKIE, token, max_age=12 * 3600, httponly=True, samesite="strict", secure=_https(request),
-                    path=BASE)
+                    path=_base(request))
 
 
 def _auth(request: Request) -> AdminAuth:
@@ -307,14 +311,14 @@ def _guard(request: Request, need: str = "panel") -> Session | Response:
     """Вошёл, сменил заводской пароль и есть право `need` — сессия; иначе — куда отправить или 403."""
     s = _session(request)
     if s is None:
-        return _go("/login")
+        return _go(request, "/login")
     if s.admin.must_change:
-        return _go("/password")
+        return _go(request, "/password")
     perms = _perms(request, s)
     if "panel" not in perms:            # помощника заблокировали — сессия больше не нужна
         _auth(request).logout(s)
-        resp = _go("/login", e="no_access")
-        resp.delete_cookie(COOKIE, path=BASE)
+        resp = _go(request, "/login", e="no_access")
+        resp.delete_cookie(COOKIE, path=_base(request))
         return resp
     return s if need in perms else _forbidden(request, s)
 
@@ -324,10 +328,10 @@ def _guard(request: Request, need: str = "panel") -> Session | Response:
 @router.get("/login", response_class=HTMLResponse)
 async def login_page(request: Request):
     if _session(request):
-        return _go("/")
+        return _go(request, "/")
     pre = secrets.token_urlsafe(24)
     resp = _page(request, "login.html", None, pre=pre)
-    resp.set_cookie(PRE_COOKIE, pre, max_age=3600, httponly=True, samesite="strict", secure=_https(request), path=BASE)
+    resp.set_cookie(PRE_COOKIE, pre, max_age=3600, httponly=True, samesite="strict", secure=_https(request), path=_base(request))
     return resp
 
 
@@ -336,17 +340,17 @@ async def login_submit(request: Request):
     form = await _form(request)
     pre = request.cookies.get(PRE_COOKIE, "")
     if not pre or not _same(form.get("csrf", ""), pre):
-        return _go("/login", e="csrf")
+        return _go(request, "/login", e="csrf")
     try:
         token, s = await _auth(request).login(form.get("login", ""), form.get("password", ""), _ip(request),
                                         request.headers.get("user-agent", ""))
     except AuthError as err:
         users.login_failed(_state(request).con, form.get("login", ""), _ip(request), err.code)
-        return _go("/login", e=err.code)
+        return _go(request, "/login", e=err.code)
     users.audit(_state(request).con, s.admin.login, "login", None, ip=_ip(request))
-    resp = _go("/password" if s.admin.must_change else "/")
+    resp = _go(request, "/password" if s.admin.must_change else "/")
     _set_session_cookie(request, resp, token)
-    resp.delete_cookie(PRE_COOKIE, path=BASE)
+    resp.delete_cookie(PRE_COOKIE, path=_base(request))
     return resp
 
 
@@ -356,8 +360,8 @@ async def logout(request: Request):
     form = await _form(request)
     if s and _csrf_ok(s, form):
         _auth(request).logout(s)
-    resp = _go("/login")
-    resp.delete_cookie(COOKIE, path=BASE)
+    resp = _go(request, "/login")
+    resp.delete_cookie(COOKIE, path=_base(request))
     return resp
 
 
@@ -365,7 +369,7 @@ async def logout(request: Request):
 async def password_page(request: Request):
     s = _session(request)
     if s is None:
-        return _go("/login")
+        return _go(request, "/login")
     return _page(request, "password.html", s, forced=s.admin.must_change, min_len=PASSWORD_MIN,
                  sessions=_auth(request).sessions(s))
 
@@ -377,29 +381,29 @@ async def close_other_sessions(request: Request):
         return s
     form = await _form(request)
     if not _csrf_ok(s, form):
-        return _go("/password", e="csrf")
+        return _go(request, "/password", e="csrf")
     n = _auth(request).close_others(s)
     if not n:
-        return _go("/password", e="no_change")
+        return _go(request, "/password", e="no_change")
     users.audit(_state(request).con, s.admin.login, "close_sessions", None, sessions=n)
-    return _go("/password", m="sessions_closed")
+    return _go(request, "/password", m="sessions_closed")
 
 
 @router.post("/password")
 async def password_submit(request: Request):
     s = _session(request)
     if s is None:
-        return _go("/login")
+        return _go(request, "/login")
     form = await _form(request)
     if not _csrf_ok(s, form):
-        return _go("/password", e="csrf")
+        return _go(request, "/password", e="csrf")
     try:
         token, new = await _auth(request).change_password(s, form.get("old", ""), form.get("new", ""), form.get("again", ""),
                                                     _ip(request), request.headers.get("user-agent", ""))
     except AuthError as err:
-        return _go("/password", e=err.code)
+        return _go(request, "/password", e=err.code)
     users.audit(_state(request).con, new.admin.login, "password", None)
-    resp = _go("/", m="password_changed")
+    resp = _go(request, "/", m="password_changed")
     _set_session_cookie(request, resp, token)
     return resp
 
@@ -453,7 +457,7 @@ async def users_page(request: Request):
     page = _int(qp.get("page", "1"))
     rows, total = users.listing(_state(request).con, q, flt, sort, page)
     pages = max(1, (total + users.PAGE - 1) // users.PAGE)
-    link = lambda n: BASE + "/users?" + urlencode({"q": q, "f": flt, "sort": sort, "page": n})  # noqa: E731
+    link = lambda n: _base(request) + "/users?" + urlencode({"q": q, "f": flt, "sort": sort, "page": n})  # noqa: E731
     return _page(request, "users.html", s, rows=rows, total=total, q=q, f=flt, sort=sort, page=page, pages=pages,
                  link=link, nav="users")
 
@@ -493,32 +497,32 @@ async def user_action(request: Request, user_id: str, action: str):
     form = await _form(request)
     path = f"/users/{user_id}"
     if not _csrf_ok(s, form):
-        return _go(path, e="csrf")
+        return _go(request, path, e="csrf")
     perms = _perms(request, s)
     if (MOD_NEEDS.get(action) or staff.OWNER) not in perms:
         return _forbidden(request, s)
     refusal = _moderation_refusal(request, s, perms, user_id, action)
     if refusal:
-        return _go(path, e=refusal)
+        return _go(request, path, e=refusal)
     con, who = _state(request).con, s.admin.login
     try:
         if action == "ban":
             ok, duration = bans.parse_duration(form.get("duration", "") or "навсегда")
             if not ok:
-                return _go(path, e="bad_duration")
+                return _go(request, path, e="bad_duration")
             users.ban(con, who, user_id, form.get("reason", ""), bans.until_from(duration))
             msg = "banned"
         elif action in ("rblock", "runblock"):
             row = con.execute("SELECT tg_id FROM users WHERE id = ?", (user_id,)).fetchone()
             if row is None or not row["tg_id"]:
-                return _go(path, e="no_tg")
+                return _go(request, path, e="no_tg")
             if action == "runblock":
                 bans.report_unblock(con, who, row["tg_id"])
                 msg = "report_unblocked"
             else:
                 ok, duration = bans.parse_duration(form.get("duration", "") or "навсегда")
                 if not ok:
-                    return _go(path, e="bad_duration")
+                    return _go(request, path, e="bad_duration")
                 bans.report_block(con, who, row["tg_id"], form.get("reason", ""), bans.until_from(duration))
                 msg = "report_blocked"
         elif action == "unban":
@@ -531,12 +535,12 @@ async def user_action(request: Request, user_id: str, action: str):
             try:
                 days, amount = int(form.get("days", "")), int(form.get("amount", "0") or 0)
             except ValueError:
-                return _go(path, e="bad_days")
+                return _go(request, path, e="bad_days")
             users.grant_sub(con, who, user_id, form.get("plan", ""), days, amount, form.get("note", ""))
             msg = "sub_granted"
         elif action == "revoke_sub":
             if form.get("confirm") != "1":
-                return _go(path, e="no_confirm")
+                return _go(request, path, e="no_confirm")
             users.revoke_sub(con, who, user_id)
             msg = "sub_revoked"
         elif action == "device":
@@ -546,12 +550,12 @@ async def user_action(request: Request, user_id: str, action: str):
             users.logout_all(con, who, user_id)
             msg = "logged_out"
         else:
-            return _go(path)
+            return _go(request, path)
     except users.UserError as err:
-        return _go(path, e=err.code)
+        return _go(request, path, e=err.code)
     except bans.ModerationError as err:
-        return _go(path, e="no_change" if err.code == "no_change" else err.code)
-    return _go(path, m=msg)
+        return _go(request, path, e="no_change" if err.code == "no_change" else err.code)
+    return _go(request, path, m=msg)
 
 
 # ---- настройки и журнал ----
@@ -572,17 +576,17 @@ async def settings_submit(request: Request):
         return s
     form = await _form(request)
     if not _csrf_ok(s, form):
-        return _go("/settings", e="csrf")
+        return _go(request, "/settings", e="csrf")
     st = _state(request)
     try:
         new = prefs.parse(form)
     except prefs.PrefError as err:
-        return _go("/settings", e=err.code, k=err.key)
+        return _go(request, "/settings", e=err.code, k=err.key)
     changed = prefs.save(st.con, new)
     if changed:
         prefs.apply(st.con, st.settings)
         users.audit(st.con, s.admin.login, "settings", None, changed=changed)
-    return _go("/settings", m="saved" if changed else "no_change")
+    return _go(request, "/settings", m="saved" if changed else "no_change")
 
 
 def _audit_action(request: Request) -> str:
@@ -612,7 +616,7 @@ async def audit_page(request: Request):
     page = _int(request.query_params.get("page", "1"))
     rows, total = users.audit_page(_state(request).con, action or None, page)
     pages = max(1, (total + users.AUDIT_PAGE - 1) // users.AUDIT_PAGE)
-    link = lambda n: BASE + "/audit?" + urlencode({"a": action, "page": n})  # noqa: E731
+    link = lambda n: _base(request) + "/audit?" + urlencode({"a": action, "page": n})  # noqa: E731
     return _page(request, "audit.html", s, rows=rows, total=total, a=action, page=page, pages=pages, link=link,
                  nav="audit")
 
@@ -681,7 +685,7 @@ async def builds_publish(request: Request):
     form = await _form(request)
     tag = form.get("tag", "")
     if not _csrf_ok(s, form):
-        return _go("/builds", e="csrf")
+        return _go(request, "/builds", e="csrf")
     st = _state(request)
     notes = {lang: form.get(f"notes_{lang}", "") for lang in builds.LANGS}
     try:
@@ -689,12 +693,12 @@ async def builds_publish(request: Request):
         b = await builds.publish(st.con, st.settings.data_dir, st.github, tag, form.get("channel", ""), notes,
                                  s.admin.login, audience=audience, minimum=form.get("minimum", ""), rollout=rollout)
     except builds.BuildError as err:
-        return _go("/builds", e=err.code, tag=tag if builds.TAG_RE.match(tag) else None)
+        return _go(request, "/builds", e=err.code, tag=tag if builds.TAG_RE.match(tag) else None)
     users.audit(st.con, s.admin.login, "publish_build", b.tag, channel=b.channel, version=b.version, size=b.size,
                 sha256=b.sha256, audience=builds.audience_label(st.con, b) or None, minimum=b.minimum)
     if form.get("notify") and b.channel == "release":
         _broadcast(request, s, _bot_people().build_html(b), builds.recipient_ids(st.con, b), b.tag)
-    return _go("/builds", m="published")
+    return _go(request, "/builds", m="published")
 
 
 def _bot_people():
@@ -722,16 +726,16 @@ async def builds_configure(request: Request, build_id: int):
         return s
     form = await _form(request)
     if not _csrf_ok(s, form):
-        return _go("/builds", e="csrf", **_back(form))
+        return _go(request, "/builds", e="csrf", **_back(form))
     st = _state(request)
     try:
         audience, rollout = builds.parse_audience(st.con, form.get("audience", ""))
         b = builds.configure(st.con, build_id, audience, form.get("minimum", ""), rollout=rollout)
     except builds.BuildError as err:
-        return _go("/builds", e=err.code, **_back(form))
+        return _go(request, "/builds", e=err.code, **_back(form))
     users.audit(st.con, s.admin.login, "configure_build", b.tag, channel=b.channel,
                 audience=builds.audience_label(st.con, b) or "все", minimum=b.minimum)
-    return _go("/builds", m="configured", **_back(form))
+    return _go(request, "/builds", m="configured", **_back(form))
 
 
 @router.get("/broadcast", response_class=HTMLResponse)
@@ -752,19 +756,19 @@ async def broadcast_send(request: Request):
         return s
     form = await _form(request)
     if not _csrf_ok(s, form):
-        return _go("/broadcast", e="csrf")
+        return _go(request, "/broadcast", e="csrf")
     text = (form.get("text") or "").strip()
     if not text:
-        return _go("/broadcast", e="broadcast_empty")
+        return _go(request, "/broadcast", e="broadcast_empty")
     if len(text) > 3000:
-        return _go("/broadcast", e="too_long")
+        return _go(request, "/broadcast", e="too_long")
     st = _state(request)
     try:
         ids = builds.resolve_audience(st.con, form.get("audience", ""))
     except builds.BuildError as err:
-        return _go("/broadcast", e=err.code)
+        return _go(request, "/broadcast", e=err.code)
     code = _broadcast(request, s, _bot_people().broadcast_html(text), ids, None)
-    return _go("/broadcast", **({"m": code} if code == "broadcast_sent" else {"e": code}))
+    return _go(request, "/broadcast", **({"m": code} if code == "broadcast_sent" else {"e": code}))
 
 
 @router.post("/builds/{build_id}/{action}")
@@ -775,25 +779,25 @@ async def builds_action(request: Request, build_id: int, action: str):
     form = await _form(request)
     back = _back(form)
     if not _csrf_ok(s, form):
-        return _go("/builds", e="csrf", **back)
+        return _go(request, "/builds", e="csrf", **back)
     if action not in ("revoke", "restore", "promote", "site_show", "site_hide"):
-        return _go("/builds", e="no_build", **back)
+        return _go(request, "/builds", e="no_build", **back)
     st = _state(request)
     if action in ("site_show", "site_hide"):
         try:
             b = builds.set_on_site(st.con, build_id, action == "site_show")
         except builds.BuildError as err:
-            return _go("/builds", e=err.code, **back)
+            return _go(request, "/builds", e=err.code, **back)
         users.audit(st.con, s.admin.login, action, b.tag, channel=b.channel, version=b.version)
-        return _go("/builds", m="site_shown" if action == "site_show" else "site_hidden", **back)
+        return _go(request, "/builds", m="site_shown" if action == "site_show" else "site_hidden", **back)
     if action == "promote":
         return _promote(request, s, build_id, form, back)
     try:
         b = builds.set_revoked(st.con, build_id, action == "revoke")
     except builds.BuildError as err:
-        return _go("/builds", e=err.code, **back)
+        return _go(request, "/builds", e=err.code, **back)
     users.audit(st.con, s.admin.login, f"{action}_build", b.tag, channel=b.channel)
-    return _go("/builds", m="revoked" if action == "revoke" else "restored", **back)
+    return _go(request, "/builds", m="revoked" if action == "revoke" else "restored", **back)
 
 
 def _promote(request: Request, s: Session, build_id: int, form: dict, back: dict) -> RedirectResponse:
@@ -803,11 +807,11 @@ def _promote(request: Request, s: Session, build_id: int, form: dict, back: dict
     try:
         b = builds.promote(st.con, st.settings.data_dir, build_id, s.admin.login, target)
     except builds.BuildError as err:
-        return _go("/builds", e=err.code, **back)
+        return _go(request, "/builds", e=err.code, **back)
     users.audit(st.con, s.admin.login, "promote_build", b.tag, channel=b.channel, to=target)
     if form.get("notify") and b.channel == "release":
         _broadcast(request, s, _bot_people().build_html(b), None, b.tag)
-    return _go("/builds", m="to_beta" if b.channel == "beta" else "promoted", **back)
+    return _go(request, "/builds", m="to_beta" if b.channel == "beta" else "promoted", **back)
 
 
 @router.post("/beta/grant")
@@ -819,13 +823,13 @@ async def beta_grant(request: Request):
     form = await _form(request)
     back = _back(form)
     if not _csrf_ok(s, form):
-        return _go("/builds", e="csrf", **back)
+        return _go(request, "/builds", e="csrf", **back)
     login = form.get("login", "").strip()[:LOGIN_SHOWN_MAX]
     try:
         build_access.grant_beta(_state(request).con, login, True, s.admin.login)
     except builds.BuildError as err:
-        return _go("/builds", be=err.code, bl=login, **back)
-    return _go("/builds", m="beta_granted", **back)
+        return _go(request, "/builds", be=err.code, bl=login, **back)
+    return _go(request, "/builds", m="beta_granted", **back)
 
 
 @router.post("/beta/revoke")
@@ -836,12 +840,12 @@ async def beta_revoke(request: Request):
     form = await _form(request)
     back = _back(form)
     if not _csrf_ok(s, form):
-        return _go("/builds", e="csrf", **back)
+        return _go(request, "/builds", e="csrf", **back)
     try:
         build_access.grant_beta(_state(request).con, form.get("login", ""), False, s.admin.login)
     except builds.BuildError as err:
-        return _go("/builds", e=err.code, **back)
-    return _go("/builds", m="beta_revoked", **back)
+        return _go(request, "/builds", e=err.code, **back)
+    return _go(request, "/builds", m="beta_revoked", **back)
 
 
 # ---- сервер: обновление по частям без панели (sonar/updater.py) ----
@@ -871,22 +875,22 @@ async def server_update(request: Request, part: str):
         return s
     form = await _form(request)
     if not _csrf_ok(s, form):
-        return _go("/server", e="csrf")
+        return _go(request, "/server", e="csrf")
     st = _state(request)
     if part not in ("site", "server", "all", "restart"):
-        return _go("/server", e="bad_part")
+        return _go(request, "/server", e="bad_part")
     if not st.updater.available():
-        return _go("/server", e="no_restart")
+        return _go(request, "/server", e="no_restart")
     if part == "site":
         state = await st.updater.update_site()
         users.audit(st.con, s.admin.login, "update_site", state)
-        return _go("/server", m=SITE_RESULT[state])
+        return _go(request, "/server", m=SITE_RESULT[state])
     if part != "restart":
         await st.updater.check()   # нужна цель, с которой потом сверим коммит
     if not st.updater.request_restart(part, source="admin", by=s.admin.login):
-        return _go("/server", e="no_restart")
+        return _go(request, "/server", e="no_restart")
     users.audit(st.con, s.admin.login, "restart_server" if part == "restart" else "update_server", part)
-    return _go("/server", m="restarting")
+    return _go(request, "/server", m="restarting")
 
 
 # ---- доступ: права помощников (staff.py), только владелец ----
@@ -911,18 +915,18 @@ async def access_grant(request: Request):
         return s
     form = await _form(request)
     if not _csrf_ok(s, form):
-        return _go("/access", e="csrf")
+        return _go(request, "/access", e="csrf")
     st = _state(request)
     user = staff.find(st.con, form.get("user", ""))
     if user is None:
-        return _go("/access", e="no_user")
+        return _go(request, "/access", e="no_user")
     perms = {p for p in staff.PERMS if form.get("perm_" + p) == "1"}
     try:
         password = staff.grant(st.con, _auth(request), s.admin.login, user, perms, st.settings.owner_tg_id)
     except staff.StaffError as err:
-        return _go("/access", e=err.code)
+        return _go(request, "/access", e=err.code)
     if password is None:
-        return _go("/access", m="staff_saved" if perms else "staff_revoked")
+        return _go(request, "/access", m="staff_saved" if perms else "staff_revoked")
     return _access_page(request, s, new_login=user["login"], new_password=password)
 
 
@@ -933,16 +937,16 @@ async def access_revoke(request: Request):
         return s
     form = await _form(request)
     if not _csrf_ok(s, form):
-        return _go("/access", e="csrf")
+        return _go(request, "/access", e="csrf")
     st = _state(request)
     user = st.con.execute("SELECT * FROM users WHERE id = ?", (form.get("user", ""),)).fetchone()
     if user is None:
-        return _go("/access", e="no_user")
+        return _go(request, "/access", e="no_user")
     try:
         staff.revoke(st.con, _auth(request), s.admin.login, user)
     except staff.StaffError as err:
-        return _go("/access", e=err.code)
-    return _go("/access", m="staff_revoked")
+        return _go(request, "/access", e=err.code)
+    return _go(request, "/access", m="staff_revoked")
 
 
 # ---- тексты (PACK_1 §5) ----
@@ -992,7 +996,7 @@ async def lyrics_rules_submit(request: Request):
         return s
     form = await _form(request)
     if not _csrf_ok(s, form):
-        return _go("/lyrics", tab="rules", e="csrf")
+        return _go(request, "/lyrics", tab="rules", e="csrf")
     con = _state(request).con
     r = lyrics.rules(con)
     r["dash_artists"] = lyrics.split_names(form.get("dash_artists", ""))
@@ -1001,7 +1005,7 @@ async def lyrics_rules_submit(request: Request):
     lyrics.save_rules(con, r)
     users.audit(con, s.admin.login, "lyrics_rules", None, dash=len(r["dash_artists"]), reuploaders=len(r["reuploaders"]),
                 authors=len(r["authors"]))
-    return _go("/lyrics", tab="rules", m="lyrics_rules")
+    return _go(request, "/lyrics", tab="rules", m="lyrics_rules")
 
 
 @router.post("/lyrics/miss/{action}")
@@ -1012,16 +1016,16 @@ async def lyrics_miss_action(request: Request, action: str):
     form = await _form(request)
     back = form.get("back", "misses") if form.get("back") in LYRICS_TABS else "misses"
     if not _csrf_ok(s, form):
-        return _go("/lyrics", tab=back, e="csrf")
+        return _go(request, "/lyrics", tab=back, e="csrf")
     if action not in ("ignore", "unignore", "forget"):
-        return _go("/lyrics", tab=back)
+        return _go(request, "/lyrics", tab=back)
     con = _state(request).con
     ref = form.get("ref", "")
     if action == "forget":
         con.execute("DELETE FROM lyrics_misses WHERE ref = ?", (ref,))
     else:
         lyrics.set_ignored(con, ref, action == "ignore")
-    return _go("/lyrics", tab=back)
+    return _go(request, "/lyrics", tab=back)
 
 
 def _lyrics_card(request: Request, s: Session, ref: str, status: int = 200, **ctx) -> HTMLResponse:
@@ -1040,7 +1044,7 @@ async def lyrics_go(request: Request):
     if not isinstance(s, Session):
         return s
     ref = request.query_params.get("ref", "").strip()
-    return _go("/lyrics/" + ref) if lyrics.valid_ref(ref) else _go("/lyrics", e="bad_ref")
+    return _go(request, "/lyrics/" + ref) if lyrics.valid_ref(ref) else _go(request, "/lyrics", e="bad_ref")
 
 
 @router.get("/lyrics/{ref}", response_class=HTMLResponse)
@@ -1067,7 +1071,7 @@ async def lyrics_track_submit(request: Request, ref: str):
     raw = await request.form()
     form = {k: v for k, v in raw.items() if isinstance(v, str)}
     if not _csrf_ok(s, form):
-        return _go("/lyrics/" + ref, e="csrf")
+        return _go(request, "/lyrics/" + ref, e="csrf")
     con = _state(request).con
     scope = "self" if form.get("scope") == "self" else "all"
     # источник после предпросмотра файла или lrclib едет скрытым полем, иначе при сохранении стал бы «paste»
@@ -1090,10 +1094,10 @@ async def lyrics_track_submit(request: Request, ref: str):
                             scope=scope, source=source)
     who = _self_user(request, s) if scope == "self" else "all"
     if who is None:
-        return _go("/lyrics/" + ref, e="no_self")
+        return _go(request, "/lyrics/" + ref, e="no_self")
     lyrics.set_override(con, ref, who, text, source, s.admin.login)
     users.audit(con, s.admin.login, "lyrics_set", ref, scope=scope, source=source, synced=parsed.synced)
-    return _go("/lyrics/" + ref, m="lyrics_saved")
+    return _go(request, "/lyrics/" + ref, m="lyrics_saved")
 
 
 @router.post("/lyrics/{ref}/{action}")
@@ -1103,23 +1107,23 @@ async def lyrics_track_action(request: Request, ref: str, action: str):
         return s
     form = await _form(request)
     if not lyrics.valid_ref(ref):
-        return _go("/lyrics", e="bad_ref")
+        return _go(request, "/lyrics", e="bad_ref")
     if not _csrf_ok(s, form):
-        return _go("/lyrics/" + ref, e="csrf")
+        return _go(request, "/lyrics/" + ref, e="csrf")
     con = _state(request).con
     if action == "remove":
         scope = form.get("scope", "all")
         if scope != "all" and scope != _self_user(request, s):
-            return _go("/lyrics/" + ref)   # чужой «только себе» снимает только он сам
+            return _go(request, "/lyrics/" + ref)   # чужой «только себе» снимает только он сам
         if lyrics.remove_override(con, ref, scope):
             users.audit(con, s.admin.login, "lyrics_removed", ref, scope="all" if scope == "all" else "self")
-        return _go("/lyrics/" + ref, m="lyrics_removed")
+        return _go(request, "/lyrics/" + ref, m="lyrics_removed")
     if action == "pair":
         lyrics.set_pair(con, ref, form.get("artist", ""), form.get("title", ""), display=form.get("display") == "1")
         users.audit(con, s.admin.login, "lyrics_rules", ref, pair=bool(form.get("artist") and form.get("title")))
-        return _go("/lyrics/" + ref, m="lyrics_rules")
+        return _go(request, "/lyrics/" + ref, m="lyrics_rules")
     if action == "instrumental":
         lyrics.set_instrumental(con, ref, form.get("on") == "1")
         users.audit(con, s.admin.login, "lyrics_rules", ref, instrumental=form.get("on") == "1")
-        return _go("/lyrics/" + ref, m="lyrics_rules")
-    return _go("/lyrics/" + ref)
+        return _go(request, "/lyrics/" + ref, m="lyrics_rules")
+    return _go(request, "/lyrics/" + ref)

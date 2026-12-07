@@ -345,11 +345,6 @@ def test_events_endpoint(client, con):
     assert client.post("/events", content=b"{", headers={**h, "content-type": "application/json"}).status_code == 400
 
 
-def test_admin_host_redirect(client):
-    r = client.get("/", headers={"host": "admin.trysonar.ru"}, follow_redirects=False)
-    assert r.status_code == 303 and r.headers["location"] == "/admin/"
-
-
 def test_bot_notice_in_menus():
     from sonar.bot import screens as S
     s = Settings(bot_notice="Завтра <b>обновление</b>")
