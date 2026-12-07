@@ -77,12 +77,15 @@ export function fallbackNotice(via: Via | null | undefined, ref: string, shown: 
  *  двойника в другом сервисе — `via` (замена) или `source` («Играть из»). Не Spotify, звук ещё не найден или идёт
  *  со Spotify — null: подпись не нужна. Зеркало `PlaysFrom.service` на iPhone. */
 export function playsFromService(ref: string | null | undefined, via: Via | null | undefined, source: ServiceId | null = null): ServiceInfo | null {
-  if (serviceOf(ref) !== 'sp') return null
+  // любой трек, который играет не из своего сервиса (резерв), а не только Spotify (владелец 2026-12-07: «играет Яндекс,
+  // а показывает SoundCloud»); менять в обоих местах — iPhone `PlaysFrom` в Fallback.swift
+  const own = serviceOf(ref)
+  if (!own) return null
   const real = byId(via?.service ?? source)
-  return real && real.id !== 'sp' ? real : null
+  return real && real.id !== own ? real : null
 }
 
-/** Мелкая подпись «играет с SoundCloud» у трека Spotify в строке и в плеере (null — молчать). */
+/** Мелкая подпись «играет с SoundCloud» у трека, который играет из резерва, — в строке и в плеере (null — молчать). */
 export function playsFromLabel(ref: string | null | undefined, via: Via | null | undefined, source: ServiceId | null = null): string | null {
   const real = playsFromService(ref, via, source)
   return real ? t('играет с {service}', { service: t(real.name) }) : null

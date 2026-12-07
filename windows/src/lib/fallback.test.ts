@@ -157,8 +157,9 @@ describe('подпись «играет с …» у трека Spotify', () => {
     expect(playsFromLabel('sp:abc', null, null)).toBeNull()
   })
 
-  it('трек не Spotify или играет сам Spotify — молчим', () => {
-    expect(playsFromLabel('sc:1', { ref: 'ym:2', service: 'ym', from: 'sc', reason: 'unavailable' })).toBeNull()
+  it('резерв у любого сервиса — подпись; играет свой сервис — молчим', () => {
+    expect(playsFromLabel('sc:1', { ref: 'ym:2', service: 'ym', from: 'sc', reason: 'unavailable' })).toBe('играет с Яндекс Музыка')
+    expect(playsFromLabel('sc:1', null, 'sc')).toBeNull()
     expect(playsFromLabel('sp:abc', { ...via, service: 'sp' })).toBeNull()
     expect(playsFromLabel(null, via)).toBeNull()
   })

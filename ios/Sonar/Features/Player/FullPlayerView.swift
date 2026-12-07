@@ -933,7 +933,8 @@ struct FullPlayerView: View {
                 .textSelection(.enabled)
             artistLink(track)
             // трек Spotify играет из другого сервиса: мелкая подпись «играет с SoundCloud», пока источник не найден — нет
-            if let from = engine.playsFrom(for: track) {
+            // у резерва сервис уже назван в плашке качества — тут подпись только у Spotify, без повтора
+            if ServiceRegistry.service(of: track.ref) == .sp, let from = engine.playsFrom(for: track) {
                 Text(from)
                     .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(Theme.textTertiary)

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { compact, dateLong, durationLong, durationText, plural, tracksText } from './format'
+import { compact, dateLong, durationLong, durationText, localDay, plural, tracksText } from './format'
 
 describe('format', () => {
   it('склоняет', () => {
@@ -31,5 +31,8 @@ describe('format', () => {
     expect(durationLong(1_244_000)).toBe('20 мин 44 сек')
     expect(durationLong(3_780_000)).toBe('1 час 3 мин')
     expect(dateLong('2025-06-20')).toBe('20 июня 2025')
+    // срок подписки приходил полным ISO и выводился как есть (2026-12-07)
+    expect(dateLong('2027-01-05T17:46:21.701Z')).toBe('5 января 2027')
+    expect(localDay(new Date(2027, 0, 5, 23, 59).getTime())).toBe('2027-01-05')
   })
 })

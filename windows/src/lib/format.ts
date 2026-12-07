@@ -32,9 +32,16 @@ export function durationLong(ms: number): string {
 /** Месяцы в родительном падеже — один ключ словаря на все 12 («мая» отдельно — уже сокращение на главной). */
 const MONTHS = 'января|февраля|марта|апреля|мая|июня|июля|августа|сентября|октября|ноября|декабря'
 
+/** Момент (мс) → «ГГГГ-ММ-ДД» по местному времени: срок «до 5 января» — тот день, что у человека на часах, а не в UTC. */
+export function localDay(ms: number): string {
+  const d = new Date(ms)
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+}
+
 /** «2025-06-20» → «20 июня 2025» (на английском — «June 20, 2025»). */
 export function dateLong(iso: string): string {
-  const [y, mo, d] = iso.split('-').map(Number)
+  // полный ISO со временем («2027-01-05T17:46:21.701Z») — берём только дату, иначе день — NaN и на экран шла сырая строка
+  const [y, mo, d] = iso.slice(0, 10).split('-').map(Number)
   const month = t(MONTHS).split('|')[mo - 1]
   if (!y || !month || !d) return iso
   return t('{d} {month} {y}', { d, month, y })

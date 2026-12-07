@@ -204,11 +204,13 @@ final class FallbackTests: XCTestCase {
         XCTAssertEqual(PlaysFrom.service(ref: "sp:abc", served: .sc), .sc)
         XCTAssertEqual(PlaysFrom.label(ref: "sp:abc", served: .sc, lang: .ru), "играет с SoundCloud")
         XCTAssertEqual(PlaysFrom.label(ref: "sp:abc", served: .yt, lang: .ru), "играет с YouTube Music")
+        // резерв у любого сервиса, не только Spotify (2026-12-07)
+        XCTAssertEqual(PlaysFrom.label(ref: "sc:1", served: .ym, lang: .ru), "играет с Яндекс Музыка")
     }
 
     func testPlaysFromIsSilentWithoutSourceOrForOtherServices() {
         XCTAssertNil(PlaysFrom.label(ref: "sp:abc", served: nil, lang: .ru), "источник ещё не найден")
-        XCTAssertNil(PlaysFrom.label(ref: "sc:1", served: .ym, lang: .ru), "не трек Spotify")
+        XCTAssertNil(PlaysFrom.label(ref: "sc:1", served: .sc, lang: .ru), "играет свой сервис")
         XCTAssertNil(PlaysFrom.label(ref: "sp:abc", served: .sp, lang: .ru), "играет сам Spotify")
     }
 }

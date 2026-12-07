@@ -11,7 +11,7 @@
   import { PLANS, SUB_NAME, rub, type PeriodId, type PlanId } from '../../lib/subscription'
   import { errorText } from '../../lib/api'
   import { toast } from '../../lib/toast.svelte'
-  import { dateLong } from '../../lib/format'
+  import { dateLong, localDay } from '../../lib/format'
   import { friends } from '../../lib/friends.svelte'
   import { offline } from '../../lib/offline.svelte'
   import { candidatesOf, seatsEmpty } from './deep-seats'
@@ -39,7 +39,7 @@
   let busy = $state(false)
 
   const planName = (id: PlanId | null) => PLANS.find((p) => p.id === id)?.name ?? ''
-  const until = $derived(info?.ends_at ? dateLong(new Date(info.ends_at).toISOString()) : '')
+  const until = $derived(info?.ends_at ? dateLong(localDay(info.ends_at)) : '')
   const freeSeats = $derived(info?.seats ? info.seats.total - info.seats.members.length : 0)
   const candidates = $derived(candidatesOf(info?.seats))
   const empty = $derived(seatsEmpty(friends.list ? friends.list.length : null))

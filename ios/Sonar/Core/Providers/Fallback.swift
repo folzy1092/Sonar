@@ -171,7 +171,8 @@ enum FallbackPlan {
 /// играет сам Spotify — nil: подпись не нужна. Зеркало `playsFromService` / `playsFromLabel` в `lib/fallback.ts`.
 enum PlaysFrom {
     static func service(ref: String, served: ServiceID?) -> ServiceID? {
-        guard ServiceRegistry.service(of: ref) == .sp, let served, served != .sp else { return nil }
+        // любой трек из резерва, не только Spotify (владелец 2026-12-07); зеркало `playsFromService` в lib/fallback.ts
+        guard let own = ServiceRegistry.service(of: ref), let served, served != own else { return nil }
         return served
     }
 
