@@ -113,6 +113,43 @@ final class ListShareTests: XCTestCase {
         XCTAssertEqual(ListShare.parseShared(defaults.string(forKey: ListShareLive.storageKey)), [])
     }
 
+    @MainActor
+    func testLiveClearWipesDefaultsAndIds() throws {
+        let suite = "ListShareLiveClearTests"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defaults.removePersistentDomain(forName: suite)
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let live = ListShareLive(defaults: defaults)
+        live.remember(source: "pl:pl_1")
+        live.remember(source: "pl:pl_2")
+        XCTAssertNotNil(defaults.string(forKey: ListShareLive.storageKey))
+        live.clear()
+        XCTAssertFalse(live.isShared("pl_1"))
+        XCTAssertFalse(live.isShared("pl_2"))
+        XCTAssertNil(defaults.object(forKey: ListShareLive.storageKey))
+        XCTAssertFalse(ListShareLive(defaults: defaults).isShared("pl_1"))
+        // после очистки снова можно запоминать
+        live.remember(source: "pl:pl_3")
+        XCTAssertTrue(live.isShared("pl_3"))
+        // очередь пуста — сброс ничего не делает и не падает
+        live.flushPending()
+    }
+
+    /// Плейлист удалён на другом устройстве (синк `remove`) — живая ссылка про него забывается.
+    @MainActor
+    func testSyncedRemoveForgetsSharedPlaylist() {
+        let store = PlaylistStore(file: tempDirectory().appendingPathComponent("collections.json"))
+        let playlist = SonarPlaylist(id: "pl_live_forget", name: "Тест", tracks: [], hidden: false, sourceRef: nil,
+                                     createdAt: 1, updatedAt: 1)
+        store.applySynced(upsert: [playlist])
+        ListShareLive.shared.remember(source: "pl:pl_live_forget")
+        defer { ListShareLive.shared.forget("pl_live_forget") }
+        XCTAssertTrue(ListShareLive.shared.isShared("pl_live_forget"))
+        store.applySynced(upsert: [], remove: ["pl_live_forget"])
+        XCTAssertFalse(ListShareLive.shared.isShared("pl_live_forget"))
+        XCTAssertNil(store.playlist("pl_live_forget"))
+    }
+
     func testSnapshotTracksPlayable() throws {
         let snap = try XCTUnwrap(ListShare.snapshot(.object([
             "kind": .string("album"), "name": .string("А"),

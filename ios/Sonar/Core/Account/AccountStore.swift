@@ -200,6 +200,7 @@ final class AccountStore {
         banned = nil
         user = result.user
         onSessionChange?(true)
+        ListShareLive.shared.flushPending()
     }
 
     /// Сессия закончилась (выход, 401, завершили с другого устройства).
@@ -209,6 +210,7 @@ final class AccountStore {
         devices = []
         GroupsCache.clear()
         DMStore.shared.disconnect()
+        ListShareLive.shared.clear()
         onSessionChange?(false)
     }
 

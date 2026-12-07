@@ -342,9 +342,17 @@ final class PlaylistStore {
                 list.insert(playlist, at: at)
             }
         }
-        guard list != playlists else { return }
+        guard list != playlists else {
+            ListShareLive.shared.flushPending()
+            return
+        }
         playlists = list
         save()
+        // правка с другого устройства обновляет живую ссылку (для нерасшаренных `edited` ничего не делает);
+        // синк пришёл — значит, сеть вернулась: пропущенное раньше уходит
+        for id in remove { ListShareLive.shared.forget(id) }
+        for playlist in upsert { ListShareLive.shared.edited(playlist.id) }
+        ListShareLive.shared.flushPending()
     }
 
     /// Пришло с другого устройства (`like` с `kind` album / artist): вставить или обновить, убрать по ключу.
