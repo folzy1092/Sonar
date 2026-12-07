@@ -71,11 +71,11 @@ final class UpdateChecker {
         defer { isChecking = false }
         let installed = Self.installedBuild
         var result: UpdateStatus
-        // Релиз — всем и только с сайта (что владелец выпустил в админке), GitHub не опрашиваем. Бета (сборки CI с GitHub)
-        // идёт через тот же сервер и только своему логину, сборка с аудиторией — только её людям: сессия уходит только
-        // нашему серверу.
+        // Все каналы — только с нашего сервера (GitHub не опрашиваем), сессия уходит только ему. Какой канал доступен,
+        // решает сервер (`build_channels` из /me): выбранный в настройках понижается до разрешённого.
         let account = AccountStore.shared
-        let channel = UpdateFeed.channel(setting: SettingsStore.shared.string("update.channel"), login: account.user?.login)
+        let channel = UpdateFeed.channel(setting: SettingsStore.shared.string("update.channel"),
+                                         allowed: UpdateFeed.allowedChannels(account.user?.buildChannels))
         let token = account.sessionToken
         if let (data, code) = await Self.fetch(UpdateFeed.serverURL(channel: channel, lang: currentLang().rawValue), token: token) {
             if (200 ..< 300).contains(code), let manifest = UpdateManifest.parse(data) {

@@ -15,23 +15,75 @@ final class UpdateManifestTests: XCTestCase {
     }
 
     func testServerFeedURLMapsChannel() {
-        XCTAssertEqual(UpdateFeed.serverURL(channel: "stable", lang: "en").absoluteString,
+        XCTAssertEqual(UpdateFeed.serverURL(channel: "release", lang: "en").absoluteString,
                        "https://try-sonar.ru/api/updates/ios/release.json?lang=en")
         XCTAssertEqual(UpdateFeed.serverURL(channel: "beta", lang: "ru").absoluteString,
                        "https://try-sonar.ru/api/updates/ios/beta.json?lang=ru")
+        XCTAssertEqual(UpdateFeed.serverURL(channel: "dev", lang: "ru").absoluteString,
+                       "https://try-sonar.ru/api/updates/ios/dev.json?lang=ru")
+        XCTAssertEqual(UpdateFeed.serverURL(channel: "stable", lang: "uk").lastPathComponent, "release.json")
         XCTAssertEqual(UpdateFeed.serverURL(channel: "", lang: "uk").lastPathComponent, "release.json")
     }
 
-    /// Бета — только своему логину; всем остальным (и без входа, и со старой настройкой «beta») — релиз с сайта.
-    func testBetaChannelIsOwnerOnly() {
-        XCTAssertEqual(UpdateFeed.channel(setting: "beta", login: "folzy"), "beta")
-        XCTAssertEqual(UpdateFeed.channel(setting: "beta", login: " Folzy "), "beta")
-        XCTAssertEqual(UpdateFeed.channel(setting: "beta", login: "mira"), "release")
-        XCTAssertEqual(UpdateFeed.channel(setting: "beta", login: nil), "release")
-        XCTAssertEqual(UpdateFeed.channel(setting: "stable", login: "folzy"), "release")
-        XCTAssertEqual(UpdateFeed.channel(setting: "", login: "folzy"), "release")
-        XCTAssertFalse(UpdateFeed.betaAllowed(login: "folzy2"))
-        XCTAssertFalse(UpdateFeed.betaAllowed(login: nil))
+    /// Права с сервера (`build_channels`): три вида как пришли; пусто, нет поля и мусор — только релиз.
+    func testAllowedChannelsFollowServerRights() {
+        XCTAssertEqual(UpdateFeed.allowedChannels(["dev", "beta", "release"]), ["dev", "beta", "release"])
+        XCTAssertEqual(UpdateFeed.allowedChannels(["beta", "release"]), ["beta", "release"])
+        XCTAssertEqual(UpdateFeed.allowedChannels(["release"]), ["release"])
+        XCTAssertEqual(UpdateFeed.allowedChannels(nil), ["release"])
+        XCTAssertEqual(UpdateFeed.allowedChannels([]), ["release"])
+        XCTAssertEqual(UpdateFeed.allowedChannels(["nightly", "DEV"]), ["release"])
+    }
+
+    func testAllowedChannelsNormalizesOrderAndDuplicates() {
+        XCTAssertEqual(UpdateFeed.allowedChannels(["release", "dev", "dev", "beta"]), ["dev", "beta", "release"])
+        XCTAssertEqual(UpdateFeed.allowedChannels(["nightly", "beta"]), ["beta"])
+    }
+
+    /// Выбранный канал, но не выше прав: dev без прав на dev — beta, без прав на бету — релиз.
+    func testChannelIsClampedToRights() {
+        let all = ["dev", "beta", "release"]
+        XCTAssertEqual(UpdateFeed.channel(setting: "dev", allowed: all), "dev")
+        XCTAssertEqual(UpdateFeed.channel(setting: "beta", allowed: all), "beta")
+        XCTAssertEqual(UpdateFeed.channel(setting: "stable", allowed: all), "release")
+        XCTAssertEqual(UpdateFeed.channel(setting: "dev", allowed: ["beta", "release"]), "beta")
+        XCTAssertEqual(UpdateFeed.channel(setting: "stable", allowed: ["beta", "release"]), "release")
+        XCTAssertEqual(UpdateFeed.channel(setting: "beta", allowed: ["release"]), "release")
+        XCTAssertEqual(UpdateFeed.channel(setting: "dev", allowed: ["release"]), "release")
+        XCTAssertEqual(UpdateFeed.channel(setting: "beta", allowed: UpdateFeed.allowedChannels(nil)), "release")
+    }
+
+    func testUnknownSettingMeansRelease() {
+        let all = ["dev", "beta", "release"]
+        for setting in ["", "nightly", "DEV", "release"] {
+            XCTAssertEqual(UpdateFeed.channel(setting: setting, allowed: all), "release", setting)
+        }
+    }
+
+    func testPickerOnlyWhenThereIsAChoice() {
+        XCTAssertTrue(UpdateFeed.showsPicker(allowed: ["dev", "beta", "release"]))
+        XCTAssertTrue(UpdateFeed.showsPicker(allowed: ["beta", "release"]))
+        XCTAssertFalse(UpdateFeed.showsPicker(allowed: ["release"]))
+        XCTAssertFalse(UpdateFeed.showsPicker(allowed: []))
+    }
+
+    func testSettingValueForChannel() {
+        XCTAssertEqual(UpdateFeed.setting(forChannel: "release"), "stable")
+        XCTAssertEqual(UpdateFeed.setting(forChannel: "beta"), "beta")
+        XCTAssertEqual(UpdateFeed.setting(forChannel: "dev"), "dev")
+    }
+
+    /// `build_channels` в ответе сервера: есть — читаем, нет поля или мусор — nil, вход не ломается.
+    func testAccountUserDecodesBuildChannels() throws {
+        func decode(_ extra: String) throws -> AccountUser {
+            try JSONDecoder().decode(AccountUser.self, from: json(#"{"id": "u_1", "login": "folzy"\#(extra)}"#))
+        }
+        XCTAssertEqual(try decode(#", "build_channels": ["dev", "beta", "release"]"#).buildChannels, ["dev", "beta", "release"])
+        XCTAssertEqual(try decode(#", "build_channels": ["release"]"#).buildChannels, ["release"])
+        XCTAssertNil(try decode("").buildChannels)
+        XCTAssertNil(try decode(#", "build_channels": "dev""#).buildChannels)
+        XCTAssertNil(try decode(#", "build_channels": [1, {"a": 2}]"#).buildChannels)
+        XCTAssertEqual(try decode(#", "build_channels": "dev""#).login, "folzy", "мусор не ломает вход")
     }
 
     /// Ответ сервера (api/updates.py) разбирается тем же парсером, ссылки — на сайт.

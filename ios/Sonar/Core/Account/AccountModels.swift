@@ -21,6 +21,8 @@ struct AccountUser: Codable, Equatable, Sendable {
     var hasPassword: Bool
     /// Sonar Deep с сервера (своя или место в чужой) и включены ли пределы — `SonarDeep.subscriptionOf`.
     var subscription: SonarDeep.ServerSubscription?
+    /// Каналы обновлений, доступные аккаунту (от старшего к младшему); нет поля или мусор — nil, `UpdateFeed.allowedChannels`.
+    var buildChannels: [String]?
 
     enum CodingKeys: String, CodingKey {
         case id, login, username, number, telegram, subscription
@@ -28,10 +30,11 @@ struct AccountUser: Codable, Equatable, Sendable {
         case avatarURL = "avatar_url"
         case createdAt = "created_at"
         case hasPassword = "has_password"
+        case buildChannels = "build_channels"
     }
 
     init(id: String, login: String, username: String, displayName: String, number: Int? = nil, avatarURL: String? = nil,
-         createdAt: Int64? = nil, telegram: Telegram? = nil, hasPassword: Bool = true) {
+         createdAt: Int64? = nil, telegram: Telegram? = nil, hasPassword: Bool = true, buildChannels: [String]? = nil) {
         self.id = id
         self.login = login
         self.username = username
@@ -41,6 +44,7 @@ struct AccountUser: Codable, Equatable, Sendable {
         self.createdAt = createdAt
         self.telegram = telegram
         self.hasPassword = hasPassword
+        self.buildChannels = buildChannels
     }
 
     init(from decoder: Decoder) throws {
@@ -55,6 +59,7 @@ struct AccountUser: Codable, Equatable, Sendable {
         telegram = try c.decodeIfPresent(Telegram.self, forKey: .telegram)
         hasPassword = try c.decodeIfPresent(Bool.self, forKey: .hasPassword) ?? true
         subscription = try? c.decodeIfPresent(SonarDeep.ServerSubscription.self, forKey: .subscription)
+        buildChannels = try? c.decodeIfPresent([String].self, forKey: .buildChannels)
     }
 }
 

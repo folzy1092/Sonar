@@ -9,6 +9,21 @@ struct UpdatesSettingsView: View {
     @Environment(SettingsStore.self) private var settings
     @State private var account = AccountStore.shared
 
+    private var allowedChannels: [String] { UpdateFeed.allowedChannels(account.user?.buildChannels) }
+
+    /// Плитка канала: «Для всех» (release), «Бета», «Только мне» (dev). Выбранной считается понижённая до прав.
+    private func channelTile(_ channel: String) -> some View {
+        let current = UpdateFeed.channel(setting: settings.string("update.channel"), allowed: allowedChannels)
+        let look: (icon: String, title: String, subtitle: String) = switch channel {
+        case "dev": ("hammer", t("Только мне"), t("Свежие сборки CI"))
+        case "beta": ("flask", t("Бета"), t("Раньше всех, могут быть сырыми"))
+        default: ("checkmark.shield", t("Для всех"), t("Выпущенные сборки"))
+        }
+        return OptionTile(icon: look.icon, title: look.title, subtitle: look.subtitle, selected: current == channel) {
+            settings.set("update.channel", .string(UpdateFeed.setting(forChannel: channel)))
+        }
+    }
+
     var body: some View {
         SettingsScreen(title: "Обновления") {
             VStack(alignment: .leading, spacing: 14) {
@@ -68,26 +83,21 @@ struct UpdatesSettingsView: View {
             }
             .cascade(1)
 
-            VStack(alignment: .leading, spacing: 8) {
-                Text("Канал")
-                    .sonarFont(.small, weight: .medium)
-                    .foregroundStyle(Theme.textSecondary)
-                    .padding(.leading, 4)
-                HStack(spacing: 10) {
-                    OptionTile(icon: "checkmark.shield", title: "Стабильный", subtitle: "Объявленные сборки",
-                               selected: settings.string("update.channel") == "stable") {
-                        settings.set("update.channel", .string("stable"))
-                    }
-                    // Бета (сборки CI с GitHub) — только владельцу; остальным переключателя нет, у них только то, что выпущено на сайте
-                    if UpdateFeed.betaAllowed(login: account.user?.login) {
-                        OptionTile(icon: "flask", title: "Бета", subtitle: "Сборки CI с GitHub",
-                                   selected: settings.string("update.channel") == "beta") {
-                            settings.set("update.channel", .string("beta"))
+            // Канал — только тем, у кого сервер открыл больше одного (`build_channels`); у остальных блока нет
+            if UpdateFeed.showsPicker(allowed: allowedChannels) {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(t("Канал"))
+                        .sonarFont(.small, weight: .medium)
+                        .foregroundStyle(Theme.textSecondary)
+                        .padding(.leading, 4)
+                    HStack(spacing: 10) {
+                        ForEach(allowedChannels.reversed(), id: \.self) { channel in
+                            channelTile(channel)
                         }
                     }
                 }
+                .cascade(2)
             }
-            .cascade(2)
 
             SettingsSection(title: "Установка", footer: "Сертификат нужен, чтобы Sonar сам ставил обновления, без ESign. Без него «Обновить» откроет ссылку на IPA.") {
                 NavigationLink { SigningPairView() } label: {

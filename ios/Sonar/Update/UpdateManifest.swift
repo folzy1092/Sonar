@@ -1,8 +1,13 @@
 import Foundation
 
 // Проверка обновлений — порт ShadowUpdateCheck. Объявляет сборку человек: с 2026-11-26 — в админке сайта
-// (`GET /api/updates/ios/<release|beta>.json`, API.md §8, 404 — в канале ничего нет). Других источников нет:
-// GitHub только хранит файлы, CI объявляет сборки в бету через сервер (2026-12-02).
+// (`GET /api/updates/ios/<dev|beta|release>.json`, API.md §8, 404 — в канале ничего нет). Других источников нет:
+// GitHub только хранит файлы. CI кладёт сборки только в dev, в бету и всем выпускает владелец.
+//
+// Какие каналы доступны, решает сервер: `build_channels` в ответе /me — от старшего к младшему, ровно один из вариантов
+// ["dev","beta","release"] | ["beta","release"] | ["release"]. Клиент берёт выбранный в настройках канал и, как сервер,
+// понижает его до самого высокого разрешённого. Релиз доступен всем всегда.
+// Правило каналов — менять в обоих местах: ПК windows/src/lib/beta.ts, iPhone Update/UpdateManifest.swift (UpdateFeed).
 //
 // Формат ответа (тот же, что у `updates/ios-update.json`, из которого сервер читает бету):
 // {
@@ -17,18 +22,31 @@ import Foundation
 //
 // Только Foundation — проверяется тестами без симулятора.
 enum UpdateFeed {
-    /// Бета-обновления — только владельцу (решение 2026-11-26). Сборки CI с GitHub отдаёт свой сервер: он проверяет сессию
-    /// и логин (`SONAR_BETA_USERS`), остальным отвечает как на релиз. Список здесь — чтобы чужим не показывать переключатель.
-    static let betaLogins: Set<String> = ["folzy"]
+    /// Каналы от старшего к младшему.
+    static let channelOrder = ["dev", "beta", "release"]
 
-    static func betaAllowed(login: String?) -> Bool {
-        guard let login else { return false }
-        return betaLogins.contains(login.trimmingCharacters(in: .whitespaces).lowercased())
+    /// Каналы, доступные аккаунту (dev → beta → release, без повторов). Нет поля, пусто, мусор — только релиз.
+    static func allowedChannels(_ raw: [String]?) -> [String] {
+        let known = channelOrder.filter { raw?.contains($0) ?? false }
+        return known.isEmpty ? ["release"] : known
     }
 
-    /// Канал запроса: "beta" — включена в настройках **и** вошёл свой логин, иначе "release" (только то, что выпущено на сайте).
-    static func channel(setting: String, login: String?) -> String {
-        setting == "beta" && betaAllowed(login: login) ? "beta" : "release"
+    /// Канал запроса: выбранный в настройках ("stable" → release, "beta", "dev", другое → release), но не выше доступного.
+    static func channel(setting: String, allowed: [String]) -> String {
+        let wanted = setting == "dev" ? "dev" : setting == "beta" ? "beta" : "release"
+        let wantedRank = channelOrder.firstIndex(of: wanted) ?? channelOrder.count - 1
+        // первый из доступных, что не выше выбранного (доступные идут от старшего к младшему)
+        return allowedChannels(allowed).first { (channelOrder.firstIndex(of: $0) ?? 0) >= wantedRank } ?? "release"
+    }
+
+    /// Переключатель канала в настройках — только тем, у кого есть из чего выбирать.
+    static func showsPicker(allowed: [String]) -> Bool {
+        allowedChannels(allowed).count > 1
+    }
+
+    /// Значение настройки `update.channel` для канала.
+    static func setting(forChannel channel: String) -> String {
+        channel == "release" ? "stable" : channel
     }
 
     static let repo = "https://github.com/folzy1092/Sonar"
@@ -39,9 +57,9 @@ enum UpdateFeed {
     static let tagPrefix = "ios-build-"
     static let server = "https://try-sonar.ru"
 
-    /// Объявленная в админке сборка канала: `update.channel` "stable" → `release`, "beta" → `beta`.
+    /// Объявленная в админке сборка канала: dev / beta / release, любое другое значение → release.
     static func serverURL(channel: String, lang: String) -> URL {
-        let name = channel == "beta" ? "beta" : "release"
+        let name = channelOrder.contains(channel) ? channel : "release"
         var components = URLComponents(string: "\(server)/api/updates/ios/\(name).json")!
         components.queryItems = [URLQueryItem(name: "lang", value: lang)]
         return components.url!
