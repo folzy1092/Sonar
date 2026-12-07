@@ -6,7 +6,7 @@ import { invoke } from '@tauri-apps/api/core'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import { isTauri } from './tauri'
 import { settings } from './settings.svelte'
-import { autoStep, overlayLayout, type OverlayLayout, type OverlayLook } from './overlay'
+import { OverlayRequests, autoStep, overlayLayout, type OverlayLayout, type OverlayLook } from './overlay'
 import { player } from '../player/player.svelte'
 import { library } from './library.svelte'
 
@@ -32,6 +32,10 @@ class Mini {
   /** Оверлей открыл сам Sonar («Появляться само») — сам и закроет, когда окно вернётся. */
   private overlayAuto = false
   private started = false
+  /** Все `overlay_window` — через одну очередь (lib/overlay.ts), чтобы окно не строилось дважды. */
+  private requests = new OverlayRequests((args) => invoke<boolean>('overlay_window', args))
+  /** Предыдущая проверка «Появляться само» ещё идёт. */
+  private checking = false
 
   private layout(): OverlayLayout {
     const g = settings.get.bind(settings)
@@ -47,7 +51,7 @@ class Mini {
   async overlay(show = !this.overlayOpen, auto = false) {
     if (!isTauri || (show && settings.get('overlay.mode') === 'off')) return
     try {
-      this.overlayOpen = await invoke<boolean>('overlay_window', { show, layout: this.layout() })
+      this.overlayOpen = await this.requests.set(show, this.layout())
       this.overlayAuto = this.overlayOpen && auto
       if (this.overlayOpen) this.push()
     } catch {
@@ -87,7 +91,17 @@ class Mini {
   /** «Появляться само»: окно Sonar свернули или спрятали в трей — открыть, вернули — закрыть. */
   private async autoCheck() {
     const g = settings.get.bind(settings)
-    if (!g('overlay.auto') && !this.overlayAuto) return
+    if (this.checking || (!g('overlay.auto') && !this.overlayAuto)) return
+    this.checking = true
+    try {
+      await this.autoStepNow()
+    } finally {
+      this.checking = false
+    }
+  }
+
+  private async autoStepNow() {
+    const g = settings.get.bind(settings)
     const w = getCurrentWindow()
     const mainShown = (await w.isVisible()) && !(await w.isMinimized())
     const step = autoStep({
@@ -114,9 +128,17 @@ class Mini {
       $effect(() => {
         const layout = this.layout()
         const look = this.look()
-        if (!this.overlayOpen) return
-        if (look.mode === 'off') return void this.overlay(false)
-        void invoke('overlay_window', { show: true, layout }).catch(() => {})
+        // «Отключен» закрывает окно всегда, даже если мы считаем его закрытым (мог остаться сирота)
+        const sent = this.requests.onSettings(look.mode, this.overlayOpen, layout)
+        if (!sent) return
+        if (look.mode === 'off') {
+          // overlayAuto сбрасываем и после ответа: идущий автопоказ мог поставить его заново
+          const closed = (open: boolean) => ((this.overlayOpen = open), (this.overlayAuto = false))
+          void sent.then(closed, () => closed(false))
+          this.overlayAuto = false
+          return
+        }
+        void sent.catch(() => {})
         void emit('overlay:look', look).catch(() => {})
       })
     })
@@ -128,7 +150,7 @@ class Mini {
     void listen('overlay:bye', () => {
       this.overlayOpen = false
       this.overlayAuto = false
-      void invoke('overlay_window', { show: false }).catch(() => {})
+      void this.requests.set(false, this.layout()).catch(() => {})
     })
     void listen('mini:hello', () => {
       this.open = true

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { OVERLAY_ANCHORS, anchorAlign, autoStep, nearestAnchor, overlayLayout, type AutoState } from './overlay'
+import { OVERLAY_ANCHORS, OverlayRequests, anchorAlign, autoStep, nearestAnchor, overlayLayout, type AutoState, type OverlaySend } from './overlay'
 
 describe('оверлей: размер окна', () => {
   it('карточка — ширина и высота с масштабом', () => {
@@ -73,5 +73,89 @@ describe('оверлей: появляться само', () => {
 
   it('«само» выключили, пока оверлей висит, — закрыть', () => {
     expect(autoStep({ ...base, auto: false, overlayOpen: true, openedByAuto: true })).toBe('close')
+  })
+})
+
+describe('оверлей: очередь обращений к Rust', () => {
+  const layout = overlayLayout('card', 340, 58, 100, 'tc')
+
+  /** Подставной `overlay_window`: пишет вызовы, отвечает, когда скажем. */
+  function fake() {
+    const calls: { show: boolean }[] = []
+    const releases: (() => void)[] = []
+    const send: OverlaySend = (args) => {
+      calls.push({ show: args.show })
+      return new Promise<boolean>((resolve) => releases.push(() => resolve(args.show)))
+    }
+    const release = async () => {
+      await new Promise((r) => setTimeout(r, 0)) // дать очереди дойти до send
+      releases.shift()?.()
+      await new Promise((r) => setTimeout(r, 0))
+    }
+    return { calls, send, release }
+  }
+
+  it('два параллельных показа — один вызов создания', async () => {
+    const f = fake()
+    const q = new OverlayRequests(f.send)
+    const a = q.set(true, layout)
+    const b = q.set(true, layout)
+    await f.release()
+    expect(await Promise.all([a, b])).toEqual([true, true])
+    expect(f.calls).toEqual([{ show: true }])
+  })
+
+  it('показ и сразу закрытие — итог закрыт, последним уходит закрытие', async () => {
+    const f = fake()
+    const q = new OverlayRequests(f.send)
+    const a = q.set(true, layout)
+    const b = q.set(false, layout)
+    await f.release()
+    await f.release()
+    expect(await a).toBe(true)
+    expect(await b).toBe(false)
+    expect(f.calls).toEqual([{ show: true }, { show: false }])
+  })
+
+  it('вызовы, пока идёт прежний, сворачиваются в один — выигрывает последний', async () => {
+    const f = fake()
+    const q = new OverlayRequests(f.send)
+    const a = q.set(true, layout)
+    const b = q.set(false, layout)
+    const c = q.set(true, layout)
+    await f.release()
+    await f.release()
+    await Promise.all([a, b, c])
+    expect(f.calls).toEqual([{ show: true }, { show: true }])
+  })
+
+  it('режим «Отключен» шлёт закрытие, даже если оверлей считается закрытым', async () => {
+    const f = fake()
+    const q = new OverlayRequests(f.send)
+    const p = q.onSettings('off', false, layout)
+    expect(p).not.toBeNull()
+    await f.release()
+    expect(await p).toBe(false)
+    expect(f.calls).toEqual([{ show: false }])
+  })
+
+  it('другой режим и оверлей закрыт — ничего не шлём; открыт — переставляем', async () => {
+    const f = fake()
+    const q = new OverlayRequests(f.send)
+    expect(q.onSettings('card', false, layout)).toBeNull()
+    const p = q.onSettings('island', true, layout)
+    await f.release()
+    expect(await p).toBe(true)
+    expect(f.calls).toEqual([{ show: true }])
+  })
+
+  it('ошибка Rust доходит до вызвавшего и не клинит очередь', async () => {
+    let n = 0
+    const q = new OverlayRequests(async () => {
+      if (n++ === 0) throw new Error('boom')
+      return true
+    })
+    await expect(q.set(true, layout)).rejects.toThrow('boom')
+    expect(await q.set(true, layout)).toBe(true)
   })
 })

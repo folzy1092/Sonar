@@ -29,6 +29,11 @@ const WATCH_EVERY: Duration = Duration::from_secs(2);
 
 /// Последняя раскладка оверлея — по ней переставляем, когда мониторы поменялись.
 static LAST_LAYOUT: Mutex<Option<Layout>> = Mutex::new(None);
+/// Замки окон: команды `mini_window` / `overlay_window` — async и идут в пул потоков, два вызова подряд
+/// иначе оба видят «окна нет» и строят его дважды (второе в карту Tauri не попадает — «сирота», который
+/// не закрыть). Замок держат на всё время проверки и создания. `watch` и `place` его не берут.
+static MINI_LOCK: Mutex<()> = Mutex::new(());
+static OVERLAY_LOCK: Mutex<()> = Mutex::new(());
 /// Слежение за мониторами уже идёт.
 static WATCHING: AtomicBool = AtomicBool::new(false);
 
@@ -96,8 +101,14 @@ fn build(app: &AppHandle, label: &str, hash: &str, title: &str, w: f64, h: f64, 
   Ok(b.build()?)
 }
 
+/// Взять замок окна; отравленный (паника в другом потоке) не страшен — данных в нём нет.
+fn lock(m: &'static Mutex<()>) -> std::sync::MutexGuard<'static, ()> {
+  m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// Показать или закрыть мини-окно; вернёт, открыто ли оно теперь.
 pub fn toggle(app: &AppHandle, show: bool) -> Result<bool> {
+  let _guard = lock(&MINI_LOCK);
   if let Some(w) = app.get_webview_window(LABEL) {
     if show {
       let _ = w.show();
@@ -187,6 +198,7 @@ fn watch(app: &AppHandle) {
 
 /// Показать (или переставить по новому `layout`) или закрыть оверлей; вернёт, открыт ли он.
 pub fn overlay(app: &AppHandle, show: bool, layout: &Layout) -> Result<bool> {
+  let _guard = lock(&OVERLAY_LOCK);
   let existing = app.get_webview_window(OVERLAY);
   if !show {
     if let Some(w) = existing {
@@ -235,5 +247,17 @@ mod tests {
     assert_eq!(anchor_pos(right, 200.0, 50.0, "ml"), (1940.0, 335.0));
     // непонятная клетка — сверху по центру
     assert_eq!(anchor_pos(right, 200.0, 50.0, ""), (1920.0 + 540.0, 20.0));
+  }
+
+  #[test]
+  fn poisoned_window_lock_still_locks() {
+    static M: Mutex<()> = Mutex::new(());
+    let _ = std::thread::spawn(|| {
+      let _g = M.lock().unwrap();
+      panic!("отравляем замок");
+    })
+    .join();
+    assert!(M.is_poisoned());
+    drop(lock(&M));
   }
 }

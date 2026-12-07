@@ -63,7 +63,8 @@
   /** Закрыть плашку. Мини-окно возвращает Sonar на экран, оверлей — просто уходит. */
   function close() {
     void emit(`${kind}:bye`)
-    // закрывает Rust (destroy); не вышло — закрываемся сами
+    // закрывает Rust (destroy); не вышло — закрываемся сами. После успеха самим не надо: destroy ищет окно по
+    // имени и мог бы закрыть уже новый оверлей, открытый автопоказом между вызовами
     const command = kind === 'mini' ? 'mini_window' : 'overlay_window'
     void invoke(command, { show: false }).catch(() => getCurrentWindow().destroy())
   }

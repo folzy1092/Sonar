@@ -79,3 +79,63 @@ export function autoStep(s: AutoState): 'open' | 'close' | null {
   if (s.overlayOpen) return s.openedByAuto && (s.mainShown || !s.auto || s.mode === 'off') ? 'close' : null
   return s.auto && s.mode !== 'off' && !s.mainShown && !s.miniOpen ? 'open' : null
 }
+
+/**
+ * Очередь «последний побеждает»: пока идёт вызов, новые не стартуют параллельно. Такой же ключ, как у идущего,
+ * — тот же результат без второго вызова; другой — ждёт конца идущего и запускается один раз (все, кто
+ * ждал, получают его результат). Иначе два быстрых `overlay_window` строили бы два окна.
+ */
+export class LatestGate<T> {
+  private running: { key: string; promise: Promise<T> } | null = null
+  private next: { key: string; run: () => Promise<T>; promise: Promise<T>; resolve: (v: T) => void; reject: (e: unknown) => void } | null = null
+
+  call(key: string, run: () => Promise<T>): Promise<T> {
+    if (!this.running) return this.start(key, run)
+    if (this.next) {
+      this.next.key = key
+      this.next.run = run
+      return this.next.promise
+    }
+    if (this.running.key === key) return this.running.promise
+    let resolve!: (v: T) => void
+    let reject!: (e: unknown) => void
+    const promise = new Promise<T>((res, rej) => ((resolve = res), (reject = rej)))
+    this.next = { key, run, promise, resolve, reject }
+    return promise
+  }
+
+  private start(key: string, run: () => Promise<T>): Promise<T> {
+    const promise = Promise.resolve().then(run)
+    this.running = { key, promise }
+    const done = () => {
+      this.running = null
+      const next = this.next
+      this.next = null
+      if (next) this.start(next.key, next.run).then(next.resolve, next.reject)
+    }
+    promise.then(done, done)
+    return promise
+  }
+}
+
+/** Что уходит в Rust `overlay_window`. */
+export type OverlaySend = (args: { show: boolean; layout?: OverlayLayout }) => Promise<boolean>
+
+/** Все обращения к `overlay_window` идут через одну очередь; закрытие шлётся всегда, даже если «закрыт». */
+export class OverlayRequests {
+  private gate = new LatestGate<boolean>()
+
+  constructor(private send: OverlaySend) {}
+
+  /** Открыть / переставить (`show`) или закрыть. Вернёт, открыт ли оверлей. */
+  set(show: boolean, layout: OverlayLayout): Promise<boolean> {
+    if (!show) return this.gate.call('hide', () => this.send({ show: false }))
+    return this.gate.call(`show:${JSON.stringify(layout)}`, () => this.send({ show: true, layout }))
+  }
+
+  /** Поменяли настройки оверлея: «Отключен» — закрыть всегда; иначе переставить, если он на экране. */
+  onSettings(mode: OverlayMode, open: boolean, layout: OverlayLayout): Promise<boolean> | null {
+    if (mode === 'off') return this.set(false, layout)
+    return open ? this.set(true, layout) : null
+  }
+}
