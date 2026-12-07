@@ -5,8 +5,8 @@
   // (решение владельца 2026-11-17). Любимые — те же действия и «Очистить Любимые» с двойным подтверждением
   // окном по центру (второй раз — «Да» через 3 с). Треки сервиса грузятся один раз и запоминаются.
   // «Экспорт ›» у всех трёх — подменю M3U8 / CSV / JSON (ExportItems, export.ts), файл — в окне «Сохранить как».
-  // «Свести в сет» у всех трёх — сведение в своём порядке (player/blend/party.svelte.ts);
-  // «Собрать сет» — шторка сет-билдера (player/blend/set-builder.svelte.ts, docs/PACK_2.md §1).
+  // «Собрать сет» у всех трёх — шторка сет-билдера (player/blend/set-builder.svelte.ts, docs/PACK_2.md §1). «Свести в
+  // сет» отсюда убран (владелец 2026-12-07: два почти одинаковых пункта) — быстрый сет остался в «Сведении» плеера.
   import { settings } from '../lib/settings.svelte'
   import Cover from '../components/Cover.svelte'
   import Icon from '../components/Icon.svelte'
@@ -19,7 +19,6 @@
   import { toast } from '../lib/toast.svelte'
   import { tracksText } from '../lib/format'
   import { player } from '../player/player.svelte'
-  import { party } from '../player/blend/party.svelte'
   import { setBuilder } from '../player/blend/set-builder.svelte'
   import { router } from './router.svelte'
   import { pop, rise } from '../lib/motion'
@@ -362,7 +361,6 @@
       <div in:rise={{ y: 6, duration: 220 }}>
         {@render item('play', t('Слушать'), () => withFav((list) => player.playList(list, 0, 'favorites', t('Любимые'))))}
         {@render item('shuffle', t('Слушать вперемешку'), () => withFav((list) => player.playShuffled(list, 'favorites', t('Любимые'))))}
-        {@render item('vinyl', t('Свести в сет'), () => withFav((list) => party.start(list, 'favorites', t('Любимые'))))}
         {@render item('waveform', t('Собрать сет'), () => withFav((list) => setBuilder.start(list, t('Любимые'))))}
         <hr />
         {@render item('playNext', t('Следующими'), () => withFav((list) => player.addToQueue(list, true), t('Треки будут играть следующими')))}
@@ -420,7 +418,6 @@
       <div in:rise={{ y: 6, duration: 220 }}>
         {@render item('play', t('Слушать'), () => withOwn((list, pl) => player.playList(list, 0, ctx, pl.name)))}
         {@render item('shuffle', t('Слушать вперемешку'), () => withOwn((list, pl) => player.playShuffled(list, ctx, pl.name)))}
-        {@render item('vinyl', t('Свести в сет'), () => withOwn((list, pl) => party.start(list, ctx, pl.name)))}
         {@render item('waveform', t('Собрать сет'), () => withOwn((list, pl) => setBuilder.start(list, pl.name)))}
         <hr />
         {@render item('playNext', t('Следующими'), () => withOwn((list) => player.addToQueue(list, true), t('Треки будут играть следующими')))}
@@ -516,7 +513,6 @@
       <div in:rise={{ y: 6, duration: 220 }}>
         {@render item('play', t('Слушать'), () => withTracks((list, pl) => player.playList(list, 0, ctx, pl.title)))}
         {@render item('shuffle', t('Слушать вперемешку'), () => withTracks((list, pl) => player.playShuffled(list, ctx, pl.title)))}
-        {@render item('vinyl', t('Свести в сет'), () => withTracks((list, pl) => party.start(list, ctx, pl.title)))}
         {@render item('waveform', t('Собрать сет'), () => withTracks((list, pl) => setBuilder.start(list, pl.title)))}
         <hr />
         {@render item('playNext', t('Следующими'), () => withTracks((list) => player.addToQueue(list, true), t('Треки будут играть следующими')))}
