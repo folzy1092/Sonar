@@ -8,7 +8,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, Request, Response
 from fastapi.responses import JSONResponse
 
-from .. import bans, profile_look, public_profile, sessions, subs, web_login_codes, web_sessions
+from .. import bans, payments, profile_look, public_profile, sessions, subs, web_login_codes, web_sessions
 from ..accounts import AccountError
 from .auth import account_error, body, text_field
 from .deps import _reject, banned_error, client_ip
@@ -54,8 +54,10 @@ router = APIRouter(prefix="/web", dependencies=[Depends(same_origin)])
 def _signed_in(request: Request, user_id: str, token: str, extra: dict | None = None) -> JSONResponse:
     """Ответ «вошёл»: пользователь в теле, токен — только в cookie."""
     st = request.app.state
-    response = JSONResponse({**(extra or {}), "user": sessions.user_json(st.con, st.accounts.by_id(user_id))})
+    user = st.accounts.by_id(user_id)
+    response = JSONResponse({**(extra or {}), "user": sessions.user_json(st.con, user)})
     web_sessions.set_cookie(response, token)
+    web_sessions.set_who(response, user.username)
     return response
 
 
@@ -117,9 +119,31 @@ async def logout(request: Request):
 
 
 @router.get("/me")
-async def me(request: Request, s: sessions.Session = Depends(web_session)):
+async def me(request: Request, response: Response, s: sessions.Session = Depends(web_session)):
     st = request.app.state
-    return {"user": sessions.user_json(st.con, st.accounts.by_id(s.user_id)), "device_id": s.device_id}
+    user = st.accounts.by_id(s.user_id)
+    web_sessions.set_who(response, user.username)   # ник мог смениться — cookie для шапки перевыставляем
+    return {"user": sessions.user_json(st.con, user), "device_id": s.device_id}
+
+
+# ---- кабинет: рефералка (WEB_ACCOUNT Э12) ----
+
+@router.get("/referral")
+async def referral(request: Request, s: sessions.Session = Depends(web_session)):
+    """Приглашения: код и ссылка на сайт, сколько приглашено, сколько из них платили, баланс (как в боте)."""
+    st = request.app.state
+    user = _account(request, s)
+    code = user.referral_code
+    if not code:        # у старых аккаунтов кода может не быть — выдаём тем же генератором, что при регистрации
+        code = st.accounts._new_ref_code()
+        st.con.execute("UPDATE users SET referral_code = ? WHERE id = ?", (code, user.id))
+    marks = ",".join("?" * len(payments.PAID))
+    paid = st.con.execute(
+        f"SELECT COUNT(*) FROM users u WHERE u.referred_by = ? AND EXISTS "
+        f"(SELECT 1 FROM payments p WHERE p.user_id = u.id AND p.status IN ({marks}))",
+        (user.id, *payments.PAID)).fetchone()[0]
+    return {"code": code, "link": f"{st.settings.site_url.rstrip('/')}/?ref={code}",
+            "invited": st.accounts.referral_count(user), "paid": paid, "balance": payments.balance(st.con, user.id)}
 
 
 # ---- кабинет: вкладка «Профиль» ----

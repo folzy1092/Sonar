@@ -10,7 +10,7 @@ import hmac
 import re
 import secrets
 import sqlite3
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 from fastapi import Response
 
@@ -19,6 +19,7 @@ from .sessions import WEB_PLATFORM, DeviceInfo
 
 COOKIE = "sonar_web"
 COOKIE_MAX_AGE_S = 180 * 24 * 3600
+WHO_COOKIE = "sonar_who"                # ник для шапки сайта, не секрет (WEB_ACCOUNT Э12)
 TG_COOKIE = "sonar_tg_login"            # секрет входа через Telegram: связывает опрос с браузером, начавшим вход
 TG_COOKIE_PATH = "/api/web/telegram"
 UA_MAX = 512          # длиннее User-Agent не разбираем: он приходит от клиента
@@ -75,6 +76,20 @@ def set_cookie(response: Response, token: str) -> None:
 
 def clear_cookie(response: Response) -> None:
     response.delete_cookie(COOKIE, path="/", httponly=True, secure=True, samesite="lax")
+    clear_who(response)
+
+
+def set_who(response: Response, username: str | None) -> None:
+    """Не секретная cookie `sonar_who` (ник, URL-кодированный): по ней шапка сайта узнаёт, что пользователь вошёл,
+    без запроса на каждой странице. Читается скриптом (не HttpOnly). Нет ника — не ставим."""
+    if not username:
+        return
+    response.set_cookie(WHO_COOKIE, quote(username, safe=""), max_age=COOKIE_MAX_AGE_S, path="/", httponly=False,
+                        secure=True, samesite="lax")
+
+
+def clear_who(response: Response) -> None:
+    response.delete_cookie(WHO_COOKIE, path="/", httponly=False, secure=True, samesite="lax")
 
 
 # ---- секрет входа через Telegram (против login CSRF: id запроса виден в ссылке бота, секрет — только в cookie) ----

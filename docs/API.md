@@ -261,6 +261,10 @@ TasteMatch = {percent: 0…100, level: "very" | "similar" | "different",
   не узнали — «Браузер»), `os` — короткая ОС или `null`. В `GET /me/devices` приложений она видна как обычное устройство.
 - **Токен браузерной сессии не принимается как Bearer** (`401`) и не уходит в JSON: заявку, начатую с сайта (`/web/telegram/start`), не отдаёт и `/auth/telegram/poll`, `/auth/link/{id}/poll` (`404`). Так же Bearer браузера не годится для `/api/live`, `/api/sync/*`, `/api/public/*` (там он — как без входа) и обновлений (`sessions.app_session`).
 - **Ответы `/api/web/*` — `Cache-Control: no-store`.** Страницы сайта — с `X-Frame-Options: DENY`, `Content-Security-Policy: frame-ancestors 'none'` и `X-Content-Type-Options: nosniff` (ревью Э11).
+- **Cookie `sonar_who`** (Э12) — не секрет: URL-кодированный ник (`mira`), `Path=/; Secure; SameSite=Lax`, **без `HttpOnly`**, срок как у
+  `sonar_web` (180 дней). Ставится рядом с `sonar_web` при любом входе (`/web/login`, `/web/bot-login`, одобренный `/web/telegram/poll`),
+  перевыставляется на `GET /web/me`, стирается везде, где стирается `sonar_web` (выход, выход этой вкладки из «Устройств»,
+  удаление аккаунта). Шапка сайта читает её скриптом, чтобы показать аватар без запроса; доверять ей нельзя — доступ даёт только `sonar_web`.
 - **Cookie принимают только `/api/web/*`.** `/api/me/*`, `/api/auth/*` и остальное — по-прежнему только `Authorization: Bearer`.
   Cookie с токеном приложения (не `browser`) сессией не считается.
 - **Приложение не может назваться браузером:** `device.platform = "browser"` в `/auth/register|login|link|telegram/start`
@@ -276,8 +280,9 @@ TasteMatch = {percent: 0…100, level: "very" | "similar" | "different",
 |---|---|---|
 | `POST /web/login` | `{login, password}` | `200 {user}` + `Set-Cookie: sonar_web`; прежняя веб-сессия этого браузера (cookie) закрывается. Ошибки — как у `POST /auth/login` (`401 bad_credentials`, `429 too_many`, `403 account_banned`) |
 | `POST /web/bot-login` | `{code}` | Вход по одноразовому коду из бота («Профиль» → «Открыть кабинет», `/account?t=<код>`): `200 {user, username}` + `Set-Cookie: sonar_web`, `user` — как у `POST /web/login`. Код живёт 5 минут, одна попытка (строка стирается при любом исходе, в том числе просроченная), привязан к Telegram, которому выдан. Нет такого, просрочен, использован, Telegram с тех пор отвязан или сменён — `400 code_invalid` «Ссылка устарела — открой профиль в боте ещё раз»; заблокирован — `403 account_banned`; чужой `Origin` — `403 bad_origin` (код при этом не расходуется). Если в браузере уже есть веб-сессия (в том числе другого аккаунта) — она закрывается, входим новым |
-| `POST /web/logout` | — | `204`, сессия удалена, cookie стёрта; без сессии — тоже `204` |
-| `GET /web/me` | — | `200 {user, device_id}` (`device_id` — `web_…` текущей сессии); нет или неверная cookie — `401 unauthorized`, заблокирован — `403 account_banned` |
+| `POST /web/logout` | — | `204`, сессия удалена, cookie `sonar_web` и `sonar_who` стёрты; без сессии — тоже `204` |
+| `GET /web/me` | — | `200 {user, device_id}` (`device_id` — `web_…` текущей сессии) + перевыставляет `Set-Cookie: sonar_who` (ник мог смениться); нет или неверная cookie — `401 unauthorized`, заблокирован — `403 account_banned` |
+| `GET /web/referral` | — | `200 {code, link, invited, paid, balance}` — вкладка «Профиль», блок «Приглашения» (WEB_ACCOUNT Э12). `code` — `users.referral_code` (нет — выдаётся и сохраняется); `link` — `<site_url>/?ref=<code>`; `invited` — сколько зарегистрировалось по коду; `paid` — из них с хотя бы одной оплатой (`payments.status` из `paid` / `disputed`); `balance` — реферальный баланс, ₽ (тот же, что в боте). Нет сессии — `401 unauthorized` |
 | `GET /web/profile` | — | `200 {user, banner_url, api_key, seats}` — данные вкладки «Профиль» кабинета. `user` — как в `GET /web/me`, но `avatar_url` — настоящий адрес аватара (`…/api/public/users/<username>/avatar?v=…`, `null` — аватара нет); `banner_url` — адрес баннера или `null`; `api_key` — `{key, created_at}` (мс) или `null`, если ключ не выпускали; `seats` — `{used, total}` (отдано действующих мест / сколько раздаёт тариф) при своей подписке с местами (Echo и выше), иначе `null`. Нет сессии — `401 unauthorized` |
 | `POST /web/api-key` | — | `200 {key, created_at}` — выпустить ключ API или заменить прежний (старый сразу перестаёт работать в `/oauth/*`). Тот же ключ, что в боте и в `POST /integrations/api-key` приложений |
 | `DELETE /web/api-key` | — | `204` — ключ отозван; если ключа не было — тоже `204` |
