@@ -328,6 +328,9 @@ async def download_current(request: Request, channel: str, name: str):
     chan = _clamp(request, chan)    # dev и бета — только своим, остальным (и кнопкам «Скачать» на сайте) — релиз
     b = builds.current(request.app.state.con, platform, chan, _viewer_id(request))
     if b is None:
+        # на *-latest CI кладёт каждую сборку, то есть dev: отдаём её только тем, у кого есть dev
+        if chan != "dev":
+            return Response(status_code=404)
         return RedirectResponse(builds.FALLBACK[platform], status_code=302, headers=NO_CACHE)
     return _send(request, b)
 

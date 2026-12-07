@@ -257,3 +257,26 @@ def test_older_branch_released_later_does_not_win(tmp_path):
                     " published_by) VALUES ('windows', 'release', ?, ?, '{}', 'f', 1, 'x', ?, 'folzy')",
                     (tag, ver, 1000 + i))
     assert builds.current(con, "windows", "release").version == "1.2.0+5"
+
+
+# ---- запасной редирект на *-latest: только dev ----
+
+def test_fallback_redirect_only_for_dev_channel(client, con):
+    """Без живых сборок `*-latest` (туда CI кладёт каждую сборку, то есть dev) — только тем, у кого есть dev."""
+    owner = {"Authorization": login(con, "folzy", "t1")["Authorization"]}
+    beta = {"Authorization": login(con, "lev", "t2", beta=1)["Authorization"]}
+    for name, platform in (("Sonar.ipa", "ios"), ("Sonar-setup.exe", "windows")):
+        for who in ({}, beta, owner):
+            for chan in ("release", "beta"):
+                assert client.get(f"/downloads/{chan}/{name}", headers=who, follow_redirects=False).status_code == 404
+        r = client.get(f"/downloads/dev/{name}", headers=owner, follow_redirects=False)
+        assert (r.status_code, r.headers["location"]) == (302, builds.FALLBACK[platform])
+        # не-dev просит dev — получает то, что положено (релиз), а релиза нет → 404
+        assert client.get(f"/downloads/dev/{name}", headers=beta, follow_redirects=False).status_code == 404
+
+
+def test_revoking_all_releases_closes_fallback(client, con, tmp_path, gh):
+    b = pub(con, tmp_path, gh, "windows-v0.1.10")
+    assert client.get("/downloads/release/Sonar-setup.exe", follow_redirects=False).status_code == 200
+    builds.set_revoked(con, b.id, True)
+    assert client.get("/downloads/release/Sonar-setup.exe", follow_redirects=False).status_code == 404

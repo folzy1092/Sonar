@@ -219,8 +219,7 @@ def test_ios_feed_format(client, con, tmp_path, gh):
 
 
 def test_downloads_fallback_current_pinned_and_revoked(client, con, tmp_path, gh):
-    r = client.get("/downloads/release/Sonar-setup.exe", follow_redirects=False)
-    assert (r.status_code, r.headers["location"]) == (302, builds.FALLBACK["windows"])
+    assert client.get("/downloads/release/Sonar-setup.exe", follow_redirects=False).status_code == 404   # *-latest — только dev
     b = pub(con, tmp_path, gh, "windows-v0.1.10")
     r = client.get("/downloads/release/Sonar-setup.exe")
     assert r.content == EXE and r.headers["content-type"] == "application/octet-stream"
@@ -238,7 +237,7 @@ def test_downloads_fallback_current_pinned_and_revoked(client, con, tmp_path, gh
         assert client.get(path, follow_redirects=False).status_code == 404, path
     builds.set_revoked(con, b.id, True)
     assert client.get("/downloads/release/windows-v0.1.10/Sonar-setup.exe").status_code == 404
-    assert client.get("/downloads/release/Sonar-setup.exe", follow_redirects=False).status_code == 302
+    assert client.get("/downloads/release/Sonar-setup.exe", follow_redirects=False).status_code == 404
 
 
 def test_manifest_only_own_ipa_and_escaped(client):
@@ -564,9 +563,9 @@ def test_closed_build_files_need_signed_link_or_session(client, con, tmp_path, g
     q = dict(urllib.parse.parse_qsl(parts.query))
     assert client.get(f"{path}?{urllib.parse.urlencode({**q, 'u': 'u_mira'})}").status_code == 404   # чужой u — подпись не та
     assert client.get(f"{path}?{urllib.parse.urlencode({**q, 'e': '1'})}").status_code == 404        # просрочена
-    # сессия беты тоже открывает; кнопка «Скачать» беты без сессии — релиз (его нет → GitHub)
+    # сессия беты тоже открывает; кнопка «Скачать» беты без сессии — релиз (его нет → 404: запас на GitHub только dev)
     assert client.get(path, headers={"Authorization": owner["Authorization"]}).status_code == 200
-    assert client.get("/downloads/beta/Sonar-setup.exe", follow_redirects=False).status_code == 302
+    assert client.get("/downloads/beta/Sonar-setup.exe", follow_redirects=False).status_code == 404
     # манифест принимает подписанную ссылку
     r = client.get("/api/updates/manifest.plist", params={"fetchurl": url.replace("/Sonar-setup.exe", "/Sonar.ipa")})
     assert r.status_code == 200

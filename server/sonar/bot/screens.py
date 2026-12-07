@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 from ..accounts import User
 from ..posts import Draft
 from ..releases import AUDIENCES, PLATFORMS, Release, target_label
+from ..builds_view import CHANNEL_LABELS as BUILD_CHANNELS   # одна копия подписей каналов с админкой
 from ..config import REPO_DIR, Settings
 from ..status import DOWN, OK, PARTIAL, Item
 from .emoji import e, h
@@ -317,7 +318,6 @@ def build_publishing(tag: str) -> Screen:
     return Screen(html=f"{e('wait')} Скачиваю <code>{h(tag)}</code> с GitHub и выпускаю…")
 
 
-BUILD_CHANNELS = {"release": "Для всех", "beta": "Бета", "dev": "Только мне"}   # те же имена, что в админке (builds_view)
 CHANNEL_NOTE = {
     "release": "Приложения увидят обновление при следующей проверке, файл — на try-sonar.ru.",
     "beta": "Её видят тестеры беты и ты; всем — кнопкой «Выпустить всем».",

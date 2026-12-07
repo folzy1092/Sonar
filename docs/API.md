@@ -1293,7 +1293,7 @@ JSON, который читают selfbot и внешние виджеты:
 | GET | `/updates/windows/{release\|beta\|dev}.json` (без авт.) | формат `tauri-plugin-updater`, 404 — сборок нет |
 | GET | `/updates/ios/{release\|beta\|dev}.json` (без авт.) | формат прежнего `ios-update.json`, 404 — сборок нет |
 | GET | `/updates/manifest.plist?fetchurl=&bundleid=&name=&version=` (без авт.) | `manifest.plist` для `itms-services` |
-| GET, HEAD | `/downloads/{канал}/{Sonar-setup.exe\|Sonar.ipa}` (без `/api`) | текущая сборка; нет — 302 на релизы GitHub |
+| GET, HEAD | `/downloads/{канал}/{Sonar-setup.exe\|Sonar.ipa}` (без `/api`) | текущая сборка; нет — для dev 302 на релизы GitHub, для release и beta 404 |
 | GET, HEAD | `/downloads/{канал}/{тег}/{файл}` (без `/api`) | конкретная сборка (её адрес — в манифестах), отозвана — 404 |
 | GET | `/builds/site` (без авт., `Cache-Control: public, max-age=300`) | версии для «Скачать» на сайте (2026-12-06), формат ниже |
 | POST | `/updates/ci` (`Authorization: Bearer $SONAR_CI_TOKEN`) | `{tag}` → `202 {queued, tag, channel: "dev"}`: CI объявляет сборку, сервер в фоне качает её в **dev** (без аудитории — канал сам закрыт; объявления в канал / пост нет — только когда владелец выпускает выше); без `SONAR_CI_TOKEN` (≥ 32 символов) в окружении — 404, чужой токен — 401, две загрузки уже идут — 429 |
@@ -1328,7 +1328,7 @@ JSON, который читают selfbot и внешние виджеты:
   ни у iPhone (с 2026-12-02). CI `ios.yml` больше не пишет `updates/ios-update.json` и не делает Windows-сборки Latest:
   обе платформы объявляют бету только через `POST /api/updates/ci` (без секрета `SONAR_CI_TOKEN` — предупреждение в логе
   CI, сборку выпускает владелец в админке). Лента Windows с GitHub для беты берётся, только если она новее сборки на сервере.
-  Пока в админке ничего не выпущено, `/downloads/release/<файл>` ведёт 302 на постоянные `windows-latest` / `ios-latest`.
+  Пока в админке ничего не выпущено, `/downloads/dev/<файл>` (у кого есть dev) ведёт 302 на постоянные `windows-latest` / `ios-latest` (туда CI кладёт каждую сборку); `/downloads/release/<файл>` и `/downloads/beta/<файл>` — 404.
 - Установка на iPhone: манифест — свой `manifest.plist` (ниже), запасные — `api.palera.in/genPlist`, потом plist из репо
   для фиксированных портов (`InstallLinks.swift`).
 - Файлы — с Range и ETag (`FileResponse`). `Cache-Control: no-cache` у JSON.
