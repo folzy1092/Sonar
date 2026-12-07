@@ -732,6 +732,18 @@ const en: Dict = {
   "Удалить аккаунт": "Delete account",
   "Стираются профиль, лайки, плейлисты, история, друзья, сообщения и сессии на всех устройствах. Отменить нельзя.": "This erases your profile, likes, playlists, history, friends, messages and sessions on all devices. It can’t be undone.",
   "Удалить навсегда": "Delete forever",
+  "{n} мес.": "{n} mo.",
+  "Карта": "Card",
+  "С баланса": "From balance",
+  "ждёт оплаты": "awaiting payment",
+  "возврат": "refunded",
+  "оспорено": "disputed",
+  "Попробовать ещё раз": "Try again",
+  "Не получилось загрузить остальные покупки.": "Couldn’t load the rest of your purchases.",
+  "Загружаем покупки…": "Loading your purchases…",
+  "Не получилось загрузить покупки.": "Couldn’t load your purchases.",
+  "Покупок пока нет": "No purchases yet",
+  "Выбрать тариф": "Choose a plan",
 }
 
 export default en

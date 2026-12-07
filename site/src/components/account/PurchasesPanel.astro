@@ -1,0 +1,100 @@
+---
+// Вкладка «Покупки» (docs/WEB_ACCOUNT.md Э5): заказы оплаты и траты баланса страницами по `GET /api/web/purchases`.
+// Разметка готовая, scripts/account-purchases.ts рисует строки (данные — только textContent) и переключает состояния;
+// подписи для скрипта лежат в JSON внизу — он меняет текст без перезагрузки и говорит на языке страницы.
+import { useT, type Lang } from '../../i18n'
+import { PERIODS } from '../../lib/plans'
+import type { TabId } from '../../lib/account'
+
+interface Props {
+  lang: Lang
+  id: TabId
+  label: string
+}
+
+const { lang, id, label } = Astro.props
+const { t, tn } = useT(lang)
+
+const strings = {
+  lang,
+  terms: {
+    known: Object.fromEntries(PERIODS.map((p) => [String(p.months), tn(p.months, '{n} месяц|{n} месяца|{n} месяцев')])),
+    other: t('{n} мес.'),
+  },
+  methods: {
+    sbp: t('СБП'),
+    card: t('Карта'),
+    intl_card: t('Зарубежная карта'),
+    crypto: t('Криптовалюта'),
+    sberpay: 'SberPay',
+    erip: t('ЕРИП'),
+    balance: t('С баланса'),
+    other: 'Platega',
+  },
+  notes: {
+    pending: t('ждёт оплаты'),
+    refunded: t('возврат'),
+    disputed: t('оспорено'),
+  },
+  more: t('Показать ещё'),
+  moreLoading: t('Загружаем…'),
+  retry: t('Попробовать ещё раз'),
+  moreFailed: t('Не получилось загрузить остальные покупки.'),
+}
+---
+
+<section class="pane" id={id} role="tabpanel" aria-labelledby={`tab-${id}`} data-panel={id} tabindex="0" hidden>
+  <h2 class="sr-only">{label}</h2>
+
+  <p class="state muted" data-pur-loading>{t('Загружаем покупки…')}</p>
+
+  <div class="state" data-pur-failed hidden>
+    <p class="muted">{t('Не получилось загрузить покупки.')}</p>
+    <button class="btn" type="button" data-pur-retry>{t('Попробовать ещё раз')}</button>
+  </div>
+
+  <div class="body" data-pur-body hidden>
+    <div class="state" data-pur-empty hidden>
+      <p class="muted">{t('Покупок пока нет')}</p>
+      <a class="btn btn--primary" href="#subscription">{t('Выбрать тариф')}</a>
+    </div>
+
+    <ul class="list card" data-pur-list hidden></ul>
+
+    <div class="more" data-pur-more hidden>
+      <p class="error" role="alert" data-pur-more-error hidden></p>
+      <button class="btn" type="button" data-pur-more-btn></button>
+    </div>
+  </div>
+
+  <script type="application/json" data-pur-strings set:html={JSON.stringify(strings)} />
+</section>
+
+<style>
+  .pane { display: grid; gap: 16px; align-content: start; min-height: 160px; padding-block: 8px; min-width: 0; }
+  .state { display: grid; gap: 12px; justify-items: start; margin: 0; }
+  .state[hidden] { display: none; }
+  .body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; min-width: 0; }
+
+  .list { display: grid; margin: 0; padding: 4px clamp(16px, 3vw, 24px); list-style: none; min-width: 0; }
+  .list[hidden] { display: none; }
+  .list :global(.purchase) {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 6px 16px;
+    padding-block: 14px;
+    border-top: 1px solid var(--border);
+    min-width: 0;
+  }
+  .list :global(.purchase:first-child) { border-top: 0; }
+  .list :global(.purchase__text) { display: grid; gap: 2px; min-width: 0; }
+  .list :global(.purchase__title) { font-weight: 600; overflow-wrap: anywhere; }
+  .list :global(.purchase__meta) { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; margin: 0; font-size: 14px; color: var(--text-2); overflow-wrap: anywhere; }
+  .list :global(.purchase__amount) { flex: none; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+  .more { display: grid; gap: 10px; justify-items: start; }
+  .more[hidden] { display: none; }
+  .error { margin: 0; font-size: 14px; color: var(--down); }
+  .error[hidden] { display: none; }
+</style>

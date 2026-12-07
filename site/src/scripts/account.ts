@@ -22,6 +22,7 @@ import {
   type ApiKey,
   type TabId,
 } from '../lib/account'
+import { initPurchases } from './account-purchases'
 import { initSecurity } from './account-security'
 import { initSubscription } from './account-subscription'
 import type { Lang } from '../i18n'
@@ -100,6 +101,7 @@ export function initAccount(root: HTMLElement): void {
     profile.reset()
     subscription.reset()
     security.reset()
+    purchases.reset()
     setView('login')
     setError(pick('[data-login-error]'), message)
   }
@@ -113,11 +115,13 @@ export function initAccount(root: HTMLElement): void {
   const profile = initProfile(root, s, () => toLogin())
   const subscription = initSubscription(root, () => toLogin())
   const security = initSecurity(root, { onSessionLost: (message) => toLogin(message) })
+  const purchases = initPurchases(root, () => toLogin())
 
   async function enterApp(): Promise<void> {
     setView('app')
     void subscription.load()
     void security.load()
+    void purchases.load()
     await profile.load()
   }
 
