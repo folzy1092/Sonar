@@ -96,13 +96,6 @@ def test_broadcast_html_escapes_markup():
     assert "&lt;a href" in P.broadcast_html('<a href="x">клик</a>')
 
 
-def test_build_notice_gives_owner_promote_button(ctx):
-    b = SimpleNamespace(id=7, platform="windows", version="0.3.1", build=None, tag="windows-v0.3.1")
-    asyncio.run(P.build_notice(ctx, b))
-    chat, screen = ctx.shower.shown[-1]
-    assert chat == OWNER and cbs(screen) == ["bld:prom:7"]
-
-
 def press(uid, data, answers=None):
     async def answer(text=None, **_k):
         if answers is not None:

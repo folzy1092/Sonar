@@ -229,7 +229,6 @@ def create_app(con: sqlite3.Connection, settings: Settings, status: Status | Non
     app.state.on_group = None            # бот ставит: пуш о групповом чате (упоминание / notify.group_chats)
     app.state.on_friend = None           # бот ставит: заявка в друзья / приняли (bot/handlers.py `friend_notice`)
     app.state.on_broadcast = None        # бот ставит: рассылка из админки (bot/people.py `broadcast`), → число получателей
-    app.state.on_build = None            # бот ставит: CI выложил сборку в бету — владельцу кнопка «В релиз»
     app.state.on_report = None           # бот ставит: переслать «Отправить лог» владельцу (logs.LogGroup.report)
     app.state.on_payment = None          # бот ставит: оплата / возврат — владельцу, оплатившему — ссылка в группу Deep
     app.state.platega = (Platega(settings.platega_merchant_id, settings.platega_secret, settings.platega_base_url)

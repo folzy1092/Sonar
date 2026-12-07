@@ -257,19 +257,3 @@ async def bc_button(q: CallbackQuery, ctx):
                       recipients=count, audience="все", via="bot", text=text[:AUDIT_TEXT])
     await ctx.shower.edit(q.message, Screen(
         html=f"{e('success')} Рассылка пошла. Получателей: {count}." if count else "Получателей нет."))
-
-
-# ---- CI выложил бету ----
-
-async def build_notice(ctx, b) -> None:
-    """`app.state.on_build`: владельцу — что CI выложил в бету, и кнопка «В релиз»."""
-    if not ctx.settings.owner_tg_id:
-        return
-    name = {"windows": "Windows", "ios": "iPhone"}.get(b.platform, b.platform)
-    html = (f"{e('info')} <b>Бета: {name} {h(b.version)}</b>" + (f" ({b.build})" if b.build else "") + "\n"
-            + quote("CI собрал и выложил в бету — её видят только логины беты (SONAR_BETA_USERS). Проверил — переводи в релиз всем."))
-    kb = [[Btn("В релиз", "success", f"bld:prom:{b.id}", style="success")]]
-    try:
-        await ctx.shower.send(ctx.settings.owner_tg_id, Screen(html=html, kb=kb))
-    except Exception:  # noqa: BLE001
-        log.exception("не отправил владельцу о бете %s", b.tag)

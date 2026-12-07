@@ -518,11 +518,6 @@ def test_ci_announce_needs_token_and_publishes_to_dev(client, con, gh, monkeypat
                        headers={"Authorization": "Bearer nope"}).status_code == 401
     assert client.post("/api/updates/ci", json={"tag": "../x"},
                        headers={"Authorization": "Bearer " + "c" * 40}).status_code == 400
-    notified = []
-
-    async def on_build(b):
-        notified.append(b.tag)
-    client.app.state.on_build = on_build
     with client:   # фоновая задача живёт в цикле TestClient
         r = client.post("/api/updates/ci", json={"tag": "windows-v0.1.13"}, headers={"Authorization": "Bearer " + "c" * 40})
         assert r.status_code == 202 and r.json()["channel"] == "dev"
@@ -533,7 +528,6 @@ def test_ci_announce_needs_token_and_publishes_to_dev(client, con, gh, monkeypat
     b = builds.current(con, "windows", "dev")
     assert b is not None and b.tag == "windows-v0.1.13" and b.channel == "dev" and b.published_by == "ci"
     assert b.audience is None and b.notes == {"ru": "CI notes", "en": "CI notes"}
-    assert notified == []                                           # объявление — только когда владелец выпускает сам
     assert builds.current(con, "windows", "beta") is None and builds.current(con, "windows", "release") is None
 
 

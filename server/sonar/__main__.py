@@ -21,7 +21,7 @@ from .bot.handlers import Ctx, announce_part, announce_update, router
 from .bot.inline import router as inline_router
 from .bot.moderation import router as moderation_router
 from .bot.deep import deep_chat_loop, payment_notice
-from .bot.people import broadcast, build_notice
+from .bot.people import broadcast
 from .bot.people import router as people_router
 from .bot.publishing import router as publishing_router
 from .bot.support import Support
@@ -51,7 +51,6 @@ async def serve_web(con, settings, status, ctx) -> None:
     app.state.on_group = lambda tg_id, chat, msg, mention: group_notice(ctx, tg_id, chat, msg, mention)
     app.state.on_reaction = lambda tg_id, item: reaction_notice(ctx, tg_id, item)
     app.state.on_broadcast = lambda html, user_ids: broadcast(ctx, html, user_ids)
-    app.state.on_build = lambda b: build_notice(ctx, b)
     app.state.on_payment = lambda order_id, outcome: payment_notice(ctx, order_id, outcome)
     logs = getattr(ctx, "logs", None)
     app.state.on_report = logs.report if logs is not None else None
