@@ -231,15 +231,25 @@ export function defaultPlatform(userAgent: string, touchPoints = 0): TicketPlatf
 
 // ---- файлы ----
 
-const MEDIA_EXT = /\.(jpe?g|png|gif|webp|heic|heif|avif|bmp|mp4|m4v|mov|webm|mkv|avi|3gp)$/i
+/** Те же расширения, что принимает сервер (`server/sonar/support_store.py` `EXT_MIME`) — **менять в обоих местах**.
+ *  Иначе сервер режет файл 415 ещё на заголовках, а браузер видит обрыв и пишет «нет связи». */
+export const MEDIA_EXTENSIONS = ['jpg', 'jpeg', 'png', 'webp', 'gif', 'heic', 'mp4', 'mov', 'webm', 'm4v'] as const
+
+/** Значение `accept=` для выбора файла. */
+export const MEDIA_ACCEPT = MEDIA_EXTENSIONS.map((ext) => `.${ext}`).join(',')
 
 export type FileProblem = 'too_big' | 'bad_type'
 
-/** Подходит ли файл: картинка или видео, не больше 100 МБ. Тип браузер иногда не знает (`.mkv`) — тогда смотрим на
- *  расширение. Пустой файл тоже не годится. */
+function extensionOf(name: string): string {
+  const dot = name.lastIndexOf('.')
+  return dot < 0 ? '' : name.slice(dot + 1).toLowerCase()
+}
+
+/** Подходит ли файл: картинка или видео из списка сервера, не больше 100 МБ. Смотрим на расширение — тип браузер
+ *  иногда не знает (`.heic`); если тип есть, он должен быть картинкой или видео. Пустой файл тоже не годится. */
 export function fileProblem(file: { name: string; size: number; type: string }): FileProblem | null {
-  const typed = /^(image|video)\//.test(file.type)
-  if (!typed && !(file.type === '' && MEDIA_EXT.test(file.name))) return 'bad_type'
+  if (!(MEDIA_EXTENSIONS as readonly string[]).includes(extensionOf(file.name))) return 'bad_type'
+  if (file.type !== '' && !/^(image|video)\//.test(file.type)) return 'bad_type'
   if (file.size <= 0) return 'bad_type'
   if (file.size > MAX_FILE_BYTES) return 'too_big'
   return null

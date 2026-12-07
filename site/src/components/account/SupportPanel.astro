@@ -5,7 +5,7 @@
 // внизу — он меняет текст без перезагрузки и говорит на языке страницы.
 import { jsonForScript } from '../../lib/json-for-script'
 import { useT, type Lang } from '../../i18n'
-import { MAX_FILES, MAX_FILE_BYTES, MAX_TEXT, PLATFORMS, TOPICS, type TicketPlatform, type TicketTopic } from '../../lib/account-support'
+import { MAX_FILES, MAX_FILE_BYTES, MEDIA_ACCEPT, MAX_TEXT, PLATFORMS, TOPICS, type TicketPlatform, type TicketTopic } from '../../lib/account-support'
 import type { TabId } from '../../lib/account'
 
 interface Props {
@@ -220,7 +220,7 @@ const strings = {
       <div class="actions">
         <button class="btn" type="button" data-up-add>{t('Добавить файл')}</button>
       </div>
-      <input class="sr-only" type="file" accept="image/*,video/*" multiple tabindex="-1" aria-hidden="true" data-up-input />
+      <input class="sr-only" type="file" accept={MEDIA_ACCEPT} multiple tabindex="-1" aria-hidden="true" data-up-input />
     </div>
   </template>
 

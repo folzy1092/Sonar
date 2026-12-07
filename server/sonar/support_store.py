@@ -41,6 +41,7 @@ NAME_MAX = 120
 MESSAGES_MAX = 500
 FOLDER = "support_files"
 # расширение → тип. И то и другое проверяем: имя и заявленный тип легко подделать по отдельности
+# Список расширений повторён на сайте: `site/src/lib/account-support.ts` MEDIA_EXTENSIONS — **менять в обоих местах**.
 EXT_MIME = {"jpg": "image/jpeg", "jpeg": "image/jpeg", "png": "image/png", "webp": "image/webp", "gif": "image/gif",
             "heic": "image/heic", "mp4": "video/mp4", "mov": "video/quicktime", "webm": "video/webm",
             "m4v": "video/x-m4v"}

@@ -1,5 +1,8 @@
+import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import {
+  MEDIA_ACCEPT,
+  MEDIA_EXTENSIONS,
   MAX_FILES,
   MAX_FILE_BYTES,
   MAX_TEXT,
@@ -219,8 +222,22 @@ describe('проверка файла', () => {
   })
 
   it('тип неизвестен браузеру — смотрим на расширение', () => {
-    expect(fileProblem(f('clip.MKV', 1000, ''))).toBeNull()
+    expect(fileProblem(f('clip.MOV', 1000, ''))).toBeNull()
     expect(fileProblem(f('photo.heic', 1000, ''))).toBeNull()
+  })
+
+  it('расширения, которых нет на сервере, не берём, даже с типом картинки или видео', () => {
+    for (const name of ['clip.mkv', 'a.heif', 'a.avif', 'a.bmp', 'a.svg', 'a.3gp', 'a.avi', 'noext']) {
+      expect(fileProblem(f(name, 1000, 'video/x-matroska'))).toBe('bad_type')
+    }
+  })
+
+  it('список совпадает с серверным EXT_MIME', () => {
+    const py = readFileSync(new URL('../../../server/sonar/support_store.py', import.meta.url), 'utf8')
+    const block = py.slice(py.indexOf('EXT_MIME = {'), py.indexOf('}', py.indexOf('EXT_MIME = {')))
+    const server = [...block.matchAll(/"([a-z0-9]+)":/g)].map((m) => m[1]).sort()
+    expect([...MEDIA_EXTENSIONS].sort()).toEqual(server)
+    expect(MEDIA_ACCEPT).toContain('.heic')
   })
 })
 
