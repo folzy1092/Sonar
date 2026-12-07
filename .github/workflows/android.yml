@@ -1,0 +1,95 @@
+name: Android
+
+# Сборка Android-клиента (этап A0, docs/ANDROID.md): тесты генератора иконок, затем юнит-тесты и debug-APK.
+# Без подписи релизным ключом (этап A8) и без GitHub Release: сборки владелец выкладывает на своём хостинге,
+# здесь APK — только артефакт прогона.
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'android/**'
+      - 'windows/src/i18n/**'
+      - '.github/workflows/android.yml'
+  pull_request:
+    paths:
+      - 'android/**'
+      - 'windows/src/i18n/**'
+      - '.github/workflows/android.yml'
+
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  # генераторы: иконки (XML в res/drawable лежат в репо, тест проверяет, что они целы) и словари интерфейса
+  # (assets/i18n/*.json лежат в репо, после gen-i18n дерево не должно измениться). Пакеты не нужны:
+  # тест читает закоммиченные XML, gen-i18n — только Node и windows/src/i18n
+  scripts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: android/scripts
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Тесты генератора иконок
+        run: node --test
+
+      - name: Словари интерфейса свежие
+        run: node gen-i18n.mjs && git diff --exit-code -- ../app/src/main/assets/i18n
+
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    defaults:
+      run:
+        working-directory: android
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      # compileSdk 37.2 (android/app/build.gradle.kts) на раннере не предустановлен — ставим платформу и build-tools
+      # (версия — та, что AGP берёт у нас локально); лицензии action принимает сам (accept-android-sdk-licenses: true)
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools platforms;android-37.2 build-tools;36.0.0'
+
+      # кэш Gradle
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Права на gradlew
+        run: chmod +x ./gradlew
+
+      - name: Тесты и debug-сборка
+        run: ./gradlew testDebugUnitTest assembleDebug --no-daemon
+
+      - name: Артефакт — debug-APK
+        uses: actions/upload-artifact@v5
+        with:
+          name: sonar-android-debug-${{ github.run_number }}
+          path: android/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Артефакт — отчёты тестов (при падении)
+        if: failure()
+        uses: actions/upload-artifact@v5
+        with:
+          name: sonar-android-test-reports-${{ github.run_number }}
+          path: |
+            android/app/build/reports/tests
+            android/app/build/test-results
+          if-no-files-found: ignore
+          retention-days: 7

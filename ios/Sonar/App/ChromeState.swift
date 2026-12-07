@@ -4,6 +4,7 @@ import CoreGraphics
 /// Свёрнут ли таб-бар с мини-плеером (SPEC §4.5, `photo_28 → 29`). Экраны-списки сообщают смещение
 /// прокрутки; вниз больше 24 pt — свернуть, вверх больше 24 pt или у верхнего края — развернуть.
 /// Гистерезис: мелкие подёргивания пальца ничего не переключают.
+/// Пороги и правила сворачивания — менять во всех местах: Android `android/app/src/main/java/com/folzy/sonar/app/root/ChromeState.kt`.
 @MainActor
 @Observable
 final class ChromeState {

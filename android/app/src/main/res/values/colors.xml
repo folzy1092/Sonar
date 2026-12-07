@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Плитка значка приложения: середина градиента #1C1C20 → #050506 из brand/icon/sonar_icon_dark.svg -->
+    <color name="launcher_background">#0F0F12</color>
+</resources>

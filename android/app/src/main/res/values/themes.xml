@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Фон окна до первого кадра Compose — фон тёмной темы по умолчанию (Theme.kt, ThemeTokens.dark.bg) -->
+    <style name="Theme.Sonar" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#0E0E0E</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+    </style>
+</resources>

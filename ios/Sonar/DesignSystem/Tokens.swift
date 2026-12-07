@@ -3,6 +3,7 @@ import SwiftUI
 // Сетка интерфейса iPhone (IOS_COMPACT Э3, макет `design/ios-compact/`) — та же шкала, что у ПК (`theme/tokens.css`):
 // отступы `Sp` = `--sp-1…8`, кегли `TypeScale` = `--fs-*`, контролы `Ctl` = `--ctl-s/m/l`. Новые и переделанные экраны —
 // только на них (тест `TokensTests` следит, чтобы в переведённых файлах не было системного шрифта с размером числом).
+// Шкала общая — менять во всех местах: ПК `theme/tokens.css`, Android `android/app/src/main/java/com/folzy/sonar/ui/theme/Tokens.kt`.
 
 /// Отступы: 4 · 8 · 12 · 16 · 24 · 32 · 48 · 64.
 enum Sp {

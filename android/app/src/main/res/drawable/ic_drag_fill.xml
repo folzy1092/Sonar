@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Сгенерировано android/scripts/gen-icons.mjs. Руками не править: набор — MAP в генераторе. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M 2.666 19.462 C 1.985 19.305 1.502 18.699 1.5 18 C 1.5 17.134 2.17 16.547 3 16.5 L 21 16.5 C 21.83 16.547 22.5 17.134 22.5 18 C 22.5 18.866 21.83 19.453 21 19.5 L 3 19.5 Z M 2.666 13.462 C 1.985 13.305 1.502 12.699 1.5 12 C 1.5 11.134 2.17 10.547 3 10.5 L 21 10.5 C 21.83 10.547 22.5 11.134 22.5 12 C 22.5 12.866 21.83 13.453 21 13.5 L 3 13.5 Z M 2.666 7.462 C 1.985 7.305 1.502 6.699 1.5 6 C 1.5 5.134 2.17 4.547 3 4.5 L 21 4.5 C 21.83 4.547 22.5 5.134 22.5 6 C 22.5 6.866 21.83 7.453 21 7.5 L 3 7.5 Z" />
+</vector>

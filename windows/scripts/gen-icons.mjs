@@ -1,6 +1,8 @@
 // Генератор src/components/mingcute.ts: тела SVG MingCute (Apache-2.0)
 // и знаки брендов из Simple Icons (CC0)
 // для общих иконок интерфейса. Контур — `-line`, заливка (`filled`) — `-fill`.
+// Набор иконок менять во всех трёх генераторах: windows/scripts/gen-icons.mjs, ios/scripts/gen-icons.mjs,
+// android/scripts/gen-icons.mjs (у ПК свой MAP с другими именами — сверки тестом нет).
 // Запуск: node scripts/gen-icons.mjs (после правки MAP).
 import { readFileSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'

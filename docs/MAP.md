@@ -163,6 +163,18 @@ Sonar/
 │   │                         без OpenSSL), ZipArchive (SSZipArchive MIT + minizip zlib) — README в каждом
 │   └── SonarTests/           модели, синк, очередь, CoverColor; UpdateTests, SigningTests (пару даёт CI)
 │
+├── android/                Kotlin + Jetpack Compose, один в один с iPhone (docs/ANDROID.md, этапы A0–A9)
+│   ├── app/src/main/java/com/folzy/sonar/
+│   │   ├── MainActivity.kt   edge-to-edge, только портрет (как iPhone) → RootScreen
+│   │   ├── SonarApp.kt       Application: словари переводов
+│   │   ├── app/root/         ChromeState (порт iOS ChromeState), RootScreen, BottomChrome, MiniPlayer
+│   │   ├── core/i18n/        t("русская строка") — ключи и откаты как на iOS
+│   │   └── ui/theme/         Tokens (Sp, Ctl, TypeScale — порт Tokens.swift), Theme (тёмная по умолчанию)
+│   ├── app/src/main/assets/i18n/  словари en/uk/es/de/pl — генерирует scripts/gen-i18n.mjs из windows/src/i18n
+│   ├── app/src/main/res/drawable/ic_*.xml  иконки MingCute и знаки сервисов — генерирует scripts/gen-icons.mjs
+│   ├── i18n/extra.<язык>.json  строки, которых нет на ПК (главнее сгенерированных)
+│   └── scripts/              gen-i18n.mjs, gen-icons.mjs (+ node --test)
+│
 ├── windows/                  Tauri 2 — ПЕРВАЯ платформа (SPEC §9)
 │   ├── package.json          Svelte 5 + TS + Vite
 │   ├── src/                  интерфейс (WebView)
@@ -194,6 +206,7 @@ Sonar/
 │   └── README.md             стек и план (SPEC §9)
 │
 └── .github/workflows/
+    ├── android.yml           ubuntu: node --test генераторов + свежесть словарей, gradle testDebugUnitTest assembleDebug → APK (артефакт)
     ├── ios.yml               macOS: XcodeGen → тесты → archive без подписи → IPA → Release ios-build-N + ios-latest
     ├── windows.yml           windows-latest: tauri build → установщик NSIS (артефакт)
     ├── server.yml            pytest при изменениях в server/

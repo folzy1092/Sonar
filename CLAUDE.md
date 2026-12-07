@@ -135,6 +135,8 @@ iOS проверял кругами CI, а спросить в облаке бы
 
 - Сервер: `cd server && python -m pytest -q`.
 - Windows: `cd windows && npm run check && npm test`, `cd windows/src-tauri && cargo test`.
+- Android: `cd android && JAVA_HOME=/opt/homebrew/opt/openjdk@17 ./gradlew testDebugUnitTest assembleDebug`,
+  `cd android/scripts && node --test`. Строки ПК поменял — `node gen-i18n.mjs` там же (CI падает на несвежих словарях).
 - Сайт: `cd site && npm run check && npm test && npm run build` (тесты сверяют цены `data/plans.json` с
   `windows/src/lib/subscription.ts` и что каждая строка переведена на en и uk).
 - iOS: собирается только на CI (Mac нет) — пуш в `main` запускает `ios.yml`; смотреть лог сборки.

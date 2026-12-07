@@ -1,0 +1,16 @@
+{
+  "name": "sonar-android-scripts",
+  "private": true,
+  "type": "module",
+  "description": "Генераторы для Android: иконки MingCute → VectorDrawable XML (res/drawable/ic_*.xml) и словари интерфейса (app/src/main/assets/i18n/*.json)",
+  "scripts": {
+    "gen": "node gen-icons.mjs",
+    "i18n": "node gen-i18n.mjs",
+    "test": "node --test"
+  },
+  "devDependencies": {
+    "@iconify-json/mingcute": "^1.2.10",
+    "@iconify-json/simple-icons": "^1.2.0",
+    "svgpath": "^2.6.0"
+  }
+}

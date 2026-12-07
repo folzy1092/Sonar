@@ -1,0 +1,220 @@
+package com.folzy.sonar.app.root
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.res.painterResource
+import com.folzy.sonar.R
+import com.folzy.sonar.core.i18n.t
+import com.folzy.sonar.ui.theme.Sp
+import com.folzy.sonar.ui.theme.SonarTheme
+import com.folzy.sonar.ui.theme.Theme
+
+// Мини-плеер — порт ios/Sonar/Features/Player/MiniPlayer.swift и MiniPlayerSurface (MiniStyle.swift), вид «Капсула»
+// по умолчанию, компактный размер IOS_COMPACT Э4: обложка 40, название 15 semibold, исполнитель 13, ♥ и ⏯ по 40,
+// полоска прогресса 2 внизу внутри. Размер и место задаёт `BottomChrome` (modifier), скругление — половина высоты.
+// Менять в обоих местах: размеры и подложка.
+
+/** Что показывает мини-плеер; `null` у вызывающего — мини-плеера нет (ничего не играет). */
+data class MiniPlayerState(
+    val title: String,
+    val artist: String,
+    val isPlaying: Boolean,
+    val isLiked: Boolean,
+    /** Доля трека 0..1. */
+    val progress: Float,
+)
+
+private val CoverSide = 40.dp
+private val CoverRadius = 8.dp
+private val ButtonSide = 40.dp
+private val IconSide = 22.dp
+private val ProgressHeight = 2.dp
+private val ProgressBottom = 5.dp
+
+/** Отступы строки: свёрнутый — теснее (как `compact` на iPhone). */
+private val PadStartExpanded = Sp.s2
+private val PadStartCompact = 6.dp
+private val PadEndExpanded = 6.dp
+private val PadEndCompact = Sp.s1
+private val GapExpanded = 10.dp
+private val GapCompact = Sp.s2
+
+/** Подложка `raised` не прозрачнее 0.94 (MiniPlayerSurface.minAlpha); размытия под ней на Android нет — берём плотнее. */
+private const val SURFACE_ALPHA = 0.97f
+private const val BORDER_ALPHA = 0.08f
+private const val SHADOW_ALPHA = 0.3f
+private val ShadowElevation = 12.dp
+private const val TRACK_ALPHA = 0.12f
+private const val PROGRESS_SMOOTHING_MS = 250
+
+private val TitleStyle = TextStyle(fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+private val ArtistStyle = TextStyle(fontSize = 13.sp)
+
+@Composable
+fun MiniPlayer(
+    state: MiniPlayerState,
+    compact: Boolean,
+    onOpen: () -> Unit,
+    onToggleLike: () -> Unit,
+    onTogglePlay: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    BoxWithConstraints(modifier = modifier) {
+        val radius = maxHeight / 2
+        val shape = RoundedCornerShape(radius)
+        val padStart = if (compact) PadStartCompact else PadStartExpanded
+        val gap = if (compact) GapCompact else GapExpanded
+        Box(
+            Modifier
+                .fillMaxSize()
+                .shadow(ShadowElevation, shape, ambientColor = Color.Black.copy(SHADOW_ALPHA), spotColor = Color.Black.copy(SHADOW_ALPHA))
+                .background(Theme.raised.copy(alpha = SURFACE_ALPHA), shape)
+                .border(1.dp, Theme.text.copy(alpha = BORDER_ALPHA), shape)
+                .clip(shape)
+                .clickable(onClick = onOpen),
+        ) {
+            Row(
+                Modifier
+                    .fillMaxSize()
+                    .padding(start = padStart, end = if (compact) PadEndCompact else PadEndExpanded),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Cover()
+                Spacer(Modifier.width(gap))
+                Column(Modifier.weight(1f)) {
+                    Text(state.title, style = TitleStyle, color = Theme.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(state.artist, style = ArtistStyle, color = Theme.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 1.dp))
+                }
+                // зазор до кнопки едет вместе с ней: уезжающий лайк не оставляет пустого места
+                AnimatedVisibility(
+                    visible = !compact,
+                    enter = fadeIn() + expandHorizontally(),
+                    exit = fadeOut() + shrinkHorizontally(),
+                ) {
+                    val liked = state.isLiked
+                    Row {
+                        Spacer(Modifier.width(gap))
+                        MiniButton(
+                            icon = if (liked) R.drawable.ic_heart_fill else R.drawable.ic_heart,
+                            tint = if (liked) Theme.accent else Theme.text,
+                            description = if (liked) t("Убрать из Любимых") else t("В Любимые"),
+                            onClick = onToggleLike,
+                        )
+                    }
+                }
+                Spacer(Modifier.width(gap))
+                MiniButton(
+                    icon = if (state.isPlaying) R.drawable.ic_pause_fill else R.drawable.ic_play_fill,
+                    tint = Theme.text,
+                    description = if (state.isPlaying) t("Пауза") else t("Играть"),
+                    onClick = onTogglePlay,
+                )
+            }
+            ProgressLine(
+                progress = state.progress,
+                start = padStart + CoverSide + gap,
+                end = maxOf(radius, Sp.s4),
+                modifier = Modifier.align(Alignment.BottomStart),
+            )
+        }
+    }
+}
+
+/** Заглушка обложки: картинки появятся вместе с загрузкой (в `MiniPlayerState` пока нет адреса). */
+@Composable
+private fun Cover() {
+    Box(
+        Modifier.size(CoverSide).clip(RoundedCornerShape(CoverRadius)).background(Theme.raisedHigh),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(painterResource(R.drawable.ic_music), contentDescription = null, tint = Theme.placeholderInk, modifier = Modifier.size(IconSide))
+    }
+}
+
+@Composable
+private fun MiniButton(icon: Int, tint: Color, description: String, onClick: () -> Unit) {
+    Box(
+        Modifier.size(ButtonSide).clip(CircleShape).clickable(role = Role.Button, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(painterResource(icon), contentDescription = description, tint = tint, modifier = Modifier.size(IconSide))
+    }
+}
+
+/** Полоска прогресса внутри капсулы: начинается там же, где название, справа — от скругления. */
+@Composable
+private fun ProgressLine(progress: Float, start: Dp, end: Dp, modifier: Modifier = Modifier) {
+    val shown by animateFloatAsState(progress.coerceIn(0f, 1f), tween(PROGRESS_SMOOTHING_MS, easing = LinearEasing), label = "mini-progress")
+    Box(
+        modifier
+            .fillMaxWidth()
+            .padding(start = start, end = end, bottom = ProgressBottom)
+            .height(ProgressHeight)
+            .clip(CircleShape)
+            .background(Theme.text.copy(alpha = TRACK_ALPHA)),
+    ) {
+        Box(Modifier.fillMaxHeight().fillMaxWidth(shown).background(Theme.accent))
+    }
+}
+
+private val DemoState = MiniPlayerState(
+    title = "Demo track", artist = "Demo artist", isPlaying = true, isLiked = true, progress = 0.4f,
+)
+
+@Preview(widthDp = 360, heightDp = 80, showBackground = true, backgroundColor = 0xFF0E0E0E)
+@Composable
+private fun MiniPlayerPreview() {
+    SonarTheme {
+        MiniPlayer(DemoState, compact = false, onOpen = {}, onToggleLike = {}, onTogglePlay = {},
+            modifier = Modifier.padding(Sp.s4).height(ChromeLayout.MINI_HEIGHT.dp))
+    }
+}
+
+@Preview(widthDp = 360, heightDp = 80, showBackground = true, backgroundColor = 0xFF0E0E0E)
+@Composable
+private fun MiniPlayerCompactPreview() {
+    SonarTheme {
+        MiniPlayer(DemoState, compact = true, onOpen = {}, onToggleLike = {}, onTogglePlay = {},
+            modifier = Modifier.padding(Sp.s4).height(ChromeLayout.CIRCLE.dp))
+    }
+}

@@ -2,6 +2,8 @@
 // в Windows-клиенте — windows/scripts/gen-icons.mjs), знаки сервисов из Simple Icons (CC0) и знак Sonar
 // из brand/logo.svg. Каждый путь приводится к абсолютным M/L/C/Q/Z (дуги → кривые), Swift разбирает
 // строку один раз и кэширует Path.
+// НАБОР ИКОНОК (MAP, знаки сервисов) менять во всех трёх генераторах: ios/scripts/gen-icons.mjs,
+// windows/scripts/gen-icons.mjs, android/scripts/gen-icons.mjs (MAP iOS и Android сверяет android/scripts/gen-icons.test.mjs).
 // Запуск: cd ios/scripts && npm install && node gen-icons.mjs
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs'
 import { createRequire } from 'node:module'
