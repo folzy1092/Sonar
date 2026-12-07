@@ -117,6 +117,17 @@ jobs:
           name: Sonar-ios-${{ env.BUILD }}
           path: ios/build/Sonar.ipa
 
+      # символы сборки: без них журнал вылета — голые «Sonar + 3283496»; расшифровка — tools/symbolicate.py
+      - name: dSYM
+        run: |
+          (cd build/Sonar.xcarchive && zip -qry ../Sonar-dSYM.zip dSYMs)
+          for d in build/Sonar.xcarchive/dSYMs/*.dSYM; do dwarfdump --uuid "$d"; done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Sonar-ios-dsym-${{ env.BUILD }}
+          path: ios/build/Sonar-dSYM.zip
+          retention-days: 90
+
       - name: Релиз ios-build-${{ env.BUILD }}
         if: github.ref == 'refs/heads/main'
         run: |
