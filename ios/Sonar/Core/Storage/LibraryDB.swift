@@ -86,17 +86,36 @@ final class LibraryDB {
 
     // MARK: - Чтение
 
-    /// Пустая база — пустые списки. Строку с битым JSON пропускаем, остальное читается.
-    func load() -> Rows {
+    /// Итог чтения: что прочитано, дочитано ли до конца и сколько треков пришлось собрать из столбцов.
+    struct Loaded {
+        var rows: Rows
+        /// false — хоть один запрос не дошёл до `SQLITE_DONE` (ошибка `prepare` или шага посреди чтения): `rows` неполные,
+        /// и принимать их за «библиотека такая» нельзя.
+        var complete: Bool
+        /// Сколько треков не разобралось из `tracks.json` и собрано из столбцов (название, исполнитель, длина, обложка).
+        var rebuilt: Int
+    }
+
+    /// Пустая база, дочитанная до конца, — пустые списки и `complete`. Ошибка чтения посреди списка — `complete == false`
+    /// (список обрезан на первых строках). Трек с битым JSON не выкидываем, а собираем из столбцов.
+    func load() -> Loaded {
         var rows = Rows()
+        var rebuilt = 0
         let decoder = JSONDecoder()
-        query("SELECT l.ref, l.added_at, t.json FROM likes l JOIN tracks t ON t.ref = l.ref ORDER BY l.pos") { stmt in
-            guard let ref = Self.text(stmt, 0), let json = Self.text(stmt, 2),
-                  let track = try? decoder.decode(Track.self, from: Data(json.utf8)) else { return }
-            rows.liked.append(track)
+        let likesRead = query("""
+        SELECT l.ref, l.added_at, t.json, t.title, t.artist, t.duration_ms, t.cover_url
+        FROM likes l JOIN tracks t ON t.ref = l.ref ORDER BY l.pos
+        """) { stmt in
+            guard let ref = Self.text(stmt, 0) else { return }
+            if let json = Self.text(stmt, 2), let track = try? decoder.decode(Track.self, from: Data(json.utf8)) {
+                rows.liked.append(track)
+            } else {
+                rows.liked.append(Self.trackFromColumns(stmt, ref: ref))
+                rebuilt += 1
+            }
             if sqlite3_column_type(stmt, 1) != SQLITE_NULL { rows.likedAt[ref] = Int(sqlite3_column_int64(stmt, 1)) }
         }
-        query("SELECT ref, sound_json, source, moods FROM track_prefs") { stmt in
+        let prefsRead = query("SELECT ref, sound_json, source, moods FROM track_prefs") { stmt in
             guard let ref = Self.text(stmt, 0) else { return }
             if let json = Self.text(stmt, 1), let sound = try? decoder.decode(TrackSound.self, from: Data(json.utf8)) {
                 rows.sounds[ref] = sound
@@ -107,10 +126,17 @@ final class LibraryDB {
                 if !keys.isEmpty { rows.moods[ref] = keys }
             }
         }
-        query("SELECT ref FROM dislikes ORDER BY ref") { stmt in
+        let dislikesRead = query("SELECT ref FROM dislikes ORDER BY ref") { stmt in
             if let ref = Self.text(stmt, 0) { rows.disliked.append(ref) }
         }
-        return rows
+        return Loaded(rows: rows, complete: likesRead && prefsRead && dislikesRead, rebuilt: rebuilt)
+    }
+
+    /// Минимальный трек из столбцов `tracks` — когда `json` не разобрать. Остальное — как у трека без подробностей.
+    private static func trackFromColumns(_ stmt: OpaquePointer?, ref: String) -> Track {
+        Track(ref: ref, title: text(stmt, 3) ?? "", artist: text(stmt, 4) ?? "", artists: [], album: nil,
+              durationMs: Int(sqlite3_column_int64(stmt, 5)), coverURL: text(stmt, 6), url: nil, explicit: false,
+              available: true, plays: nil, tags: nil)
     }
 
     // MARK: - Запись
@@ -196,10 +222,17 @@ final class LibraryDB {
         return sqlite3_step(stmt) == SQLITE_DONE
     }
 
-    private func query(_ sql: String, _ row: (OpaquePointer?) -> Void) {
-        let stmt = prepare(sql)
+    /// true — запрос подготовился и все строки прочитаны (`SQLITE_DONE`). Ошибка `prepare` или шага — false.
+    private func query(_ sql: String, _ row: (OpaquePointer?) -> Void) -> Bool {
+        guard let stmt = prepare(sql) else { return false }
         defer { sqlite3_finalize(stmt) }
-        while stmt != nil, sqlite3_step(stmt) == SQLITE_ROW { row(stmt) }
+        while true {
+            switch sqlite3_step(stmt) {
+            case SQLITE_ROW: row(stmt)
+            case SQLITE_DONE: return true
+            default: return false
+            }
+        }
     }
 
     private static func text(_ stmt: OpaquePointer?, _ column: Int32) -> String? {

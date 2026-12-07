@@ -71,11 +71,11 @@ final class TrackMoodsTests: XCTestCase {
         sqlite3_close(raw)
 
         let db = try XCTUnwrap(LibraryDB(url: url))
-        XCTAssertEqual(db.load().sources, ["sc:1": "ym"], "старая запись на месте")
-        var rows = db.load()
+        XCTAssertEqual(db.load().rows.sources, ["sc:1": "ym"], "старая запись на месте")
+        var rows = db.load().rows
         rows.moods = ["sc:1": ["sad"]]
         XCTAssertTrue(db.save(rows))
-        XCTAssertEqual(try XCTUnwrap(LibraryDB(url: url)).load().moods, ["sc:1": ["sad"]])
+        XCTAssertEqual(try XCTUnwrap(LibraryDB(url: url)).load().rows.moods, ["sc:1": ["sad"]])
     }
 
     // MARK: - Волна

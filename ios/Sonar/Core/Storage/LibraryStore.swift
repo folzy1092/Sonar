@@ -53,8 +53,14 @@ final class LibraryStore {
     @ObservationIgnored private let db: LibraryDB?
     /// Базу открыть не удалось — медиатека живёт в JSON (`library.json`, а если его уже нет — `.migrated`).
     /// Такая медиатека может быть неполной, поэтому синк её снимок не снимает (`canScan` адаптеров), иначе пустая
-    /// медиатека разослала бы удаление всех Любимых.
-    var degraded: Bool { db == nil }
+    /// медиатека разослала бы удаление всех Любимых. То же, если база открылась, но не дочиталась (`loadFailed`).
+    var degraded: Bool { db == nil || loadFailed }
+    /// База открылась, но картина неполная: запрос чтения не дошёл до конца (ошибка шага посреди списка, защита данных до
+    /// первой разблокировки…), слияние со старым JSON не записалось или треки пришлось собрать из столбцов (нет artists,
+    /// album, url, tags — как правка они затёрли бы полные данные на сервере). В памяти — то, что есть. Пока флаг стоит, `save()` базу не трогает
+    /// (она заменяется снимком целиком и стёрла бы недочитанное) — пишет JSON с `degraded`, его при следующем
+    /// запуске с живой базой `merge` только допишет. До перезапуска не снимается.
+    @ObservationIgnored private(set) var loadFailed = false
     /// Часы — тесты подставляют свои.
     @ObservationIgnored var now: () -> Int = { Int(Date().timeIntervalSince1970 * 1000) }
 
@@ -70,13 +76,27 @@ final class LibraryStore {
             if let rows = (legacy ?? Self.readJSON(Self.migratedURL(for: file)))?.rows { apply(rows) }
             return
         }
+        var loaded = db.load()
         if let legacy {
             // JSON запуска без базы может быть неполным — он только дописывает новое; JSON старой сборки — полный
-            let stored = db.load()
-            let rows = legacy.degraded == true ? Self.merge(stored, legacy.rows) : legacy.rows
-            if db.save(rows) { Self.retire(file) }
+            let rows = legacy.degraded == true ? Self.merge(loaded.rows, legacy.rows) : legacy.rows
+            if loaded.complete, db.save(rows) {
+                Self.retire(file)
+                let reread = db.load()
+                // повторное чтение оборвалось — в памяти полное слияние, а не обрезанный список
+                loaded = reread.complete ? reread : LibraryDB.Loaded(rows: rows, complete: false, rebuilt: reread.rebuilt)
+            } else {
+                // база не дочиталась или слияние в неё не записалось: файл не убираем — он единственная копия нового,
+                // в памяти полное слияние, а не неполные строки базы; неполная картина — синк на паузе
+                loaded = LibraryDB.Loaded(rows: rows, complete: false, rebuilt: loaded.rebuilt)
+            }
         }
-        apply(db.load())
+        // трек, собранный из столбцов, урезан (нет artists, album, url, tags): такая медиатека — тоже неполная
+        if !loaded.complete || loaded.rebuilt > 0 {
+            loadFailed = true
+            CrashLog.warn("Медиатека: база не дочитана или с битыми треками (из столбцов собрано \(loaded.rebuilt)) — синк медиатеки на паузе до перезапуска")
+        }
+        apply(loaded.rows)
     }
 
     private static func readJSON(_ url: URL) -> Snapshot? {
@@ -262,7 +282,7 @@ final class LibraryStore {
     private func save() {
         let rows = LibraryDB.Rows(liked: liked, likedAt: likedAt, sounds: sounds, sources: sources.mapValues(\.rawValue),
                                   moods: moods, disliked: disliked.sorted())
-        if let db {
+        if let db, !loadFailed {
             db.save(rows)
         } else {
             saveJSON(rows)
