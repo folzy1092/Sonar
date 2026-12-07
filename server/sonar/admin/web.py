@@ -9,7 +9,9 @@ from __future__ import annotations
 import base64
 import contextlib
 import hashlib
+import inspect
 import ipaddress
+import logging
 import os
 import secrets
 import time
@@ -19,15 +21,17 @@ from datetime import date, datetime
 from pathlib import Path
 from urllib.parse import urlencode, urlsplit
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, BackgroundTasks, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
 
 from .. import bans, build_access, builds, builds_view, lyrics, staff, subs
 from ..events import tz
-from . import charts, dashboard, prefs, users
+from ..web_sessions import COOKIE as SITE_COOKIE
+from . import alarm, charts, dashboard, prefs, users
 from .auth import PASSWORD_MIN, AdminAuth, AuthError, Session
 
+log = logging.getLogger("sonar.admin")
 HERE = Path(__file__).resolve().parent
 COOKIE = "sonar_admin"
 PRE_COOKIE = "sonar_admin_pre"
@@ -335,8 +339,29 @@ async def login_page(request: Request):
     return resp
 
 
+async def _run_alarm(hook, attempt: alarm.Attempt) -> None:
+    """Тревога уходит после ответа; сбой отправки — в журнал, не наружу."""
+    try:
+        result = hook(attempt)
+        if inspect.isawaitable(result):
+            await result
+    except Exception:  # noqa: BLE001
+        log.exception("тревога админки не отправлена")
+
+
+def _raise_alarm(request: Request, background: BackgroundTasks, reason: str, login: str) -> None:
+    """Собрать попытку входа и поставить тревогу в фон. Нет обработчика (нет лог-группы) — ничего не делаем."""
+    hook = getattr(request.app.state, "on_admin_alarm", None)
+    if hook is None:
+        return
+    attempt = alarm.make_attempt(_state(request).con, reason, login, _ip(request),
+                                 request.headers.get("cf-ipcountry", ""), request.headers.get("user-agent", ""),
+                                 request.cookies.get(SITE_COOKIE))
+    background.add_task(_run_alarm, hook, attempt)
+
+
 @router.post("/login")
-async def login_submit(request: Request):
+async def login_submit(request: Request, background: BackgroundTasks):
     form = await _form(request)
     pre = request.cookies.get(PRE_COOKIE, "")
     if not pre or not _same(form.get("csrf", ""), pre):
@@ -346,7 +371,11 @@ async def login_submit(request: Request):
                                         request.headers.get("user-agent", ""))
     except AuthError as err:
         users.login_failed(_state(request).con, form.get("login", ""), _ip(request), err.code)
+        _raise_alarm(request, background, alarm.TOO_MANY if err.code == "too_many" else alarm.BAD,
+                     form.get("login", ""))
         return _go(request, "/login", e=err.code)
+    if not alarm.ip_seen(_state(request).con, s.admin.login, _ip(request)):   # до записи «login» в журнал
+        _raise_alarm(request, background, alarm.NEW_IP, s.admin.login)
     users.audit(_state(request).con, s.admin.login, "login", None, ip=_ip(request))
     resp = _go(request, "/password" if s.admin.must_change else "/")
     _set_session_cookie(request, resp, token)

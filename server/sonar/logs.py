@@ -32,9 +32,11 @@ log = logging.getLogger("sonar.logs")
 TOPIC = "Sonar"
 ERROR_TOPIC = f"{TOPIC} · Ошибки"
 REPORT_TOPIC = f"{TOPIC} · Отчёты"
+ADMIN_TOPIC = f"{TOPIC} · Админка"
 RETRY_S = 300
 GONE = ("thread not found", "topic_deleted", "topic_id_invalid")
-ICONS = {TOPIC: ("🎵", "🎧", "🎶"), ERROR_TOPIC: ("❗", "‼", "🔥"), REPORT_TOPIC: ("📝", "📄", "📎")}
+ICONS = {TOPIC: ("🎵", "🎧", "🎶"), ERROR_TOPIC: ("❗", "‼", "🔥"), REPORT_TOPIC: ("📝", "📄", "📎"),
+         ADMIN_TOPIC: ("🛡", "🚨", "🔐")}
 BACKUP_EVERY_S = 86400
 BACKUP_HOUR_MSK = 4  # одновременно с бэкапами lengubot и selfbot
 MSK = timezone(timedelta(hours=3))
@@ -161,6 +163,16 @@ class LogGroup:
         except Exception as e:  # noqa: BLE001
             log.warning("лог не отправлен: %s", e)
 
+    async def admin_alarm(self, text: str) -> None:
+        """Тревога о входе в админку — в свою тему «Админка» (admin/alarm.py). Текст — готовый HTML."""
+        if not self.chat_id:
+            return
+        try:
+            await self._send(ADMIN_TOPIC, self.bot.send_message, text=text[:4096],
+                             parse_mode="HTML", link_preview_options={"is_disabled": True})
+        except Exception as e:  # noqa: BLE001
+            log.warning("тревога админки не отправлена: %s", e)
+
     async def error(self, title: str, err: BaseException | str, user: TgUser | None = None) -> None:
         text = f"{type(err).__name__}: {err}" if isinstance(err, BaseException) else str(err)
         await self.event("❌", title, user, [f"<code>{escape(text[:3000])}</code>"], error=True)
@@ -169,7 +181,7 @@ class LogGroup:
         """При старте — иконки всем уже известным темам."""
         if not self.chat_id:
             return
-        for name in (TOPIC, ERROR_TOPIC):
+        for name in (TOPIC, ERROR_TOPIC, ADMIN_TOPIC):
             t = kv_get(self.con, f"topic:{self.chat_id}:{name}")
             if t:
                 await self._icon(name, int(t))

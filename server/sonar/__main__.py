@@ -15,6 +15,7 @@ from aiogram.types import BotCommand
 from . import config
 from .accounts import Accounts
 from . import bans, builds, live
+from .admin.alarm import DIGEST_EVERY_S, AlarmBox
 from .bot.chatmod import router as chatmod_router
 from .bot.handlers import Ctx, announce_part, announce_update, router
 from .bot.inline import router as inline_router
@@ -25,7 +26,7 @@ from .bot.people import router as people_router
 from .bot.publishing import router as publishing_router
 from .bot.support import Support
 from .bot.ui import Shower
-from .db import connect
+from .db import connect, now_ms
 from .logs import LogGroup
 from .releases import Releases
 from .status import Status
@@ -54,16 +55,42 @@ async def serve_web(con, settings, status, ctx) -> None:
     app.state.on_payment = lambda order_id, outcome: payment_notice(ctx, order_id, outcome)
     logs = getattr(ctx, "logs", None)
     app.state.on_report = logs.report if logs is not None else None
+    box = AlarmBox() if logs is not None else None     # тревога о входах в админку: сразу или сводкой (admin/alarm.py)
+    app.state.on_admin_alarm = admin_alarm_hook(box, logs) if box is not None else None
     app.state.support = getattr(ctx, "support", None)       # обращения с сайта → тема в группе поддержки (bot/support.py `create_web`)
     updater = ctx.updater
     log.info("HTTP: порт %s%s", settings.port, "" if settings.admin_path else ", админка выключена")
     reconcile = asyncio.create_task(pay.reconcile_loop(app.state))
     memory = asyncio.create_task(rss_loop())
+    digest = asyncio.create_task(alarm_digest_loop(box, logs)) if box is not None else None
     try:
         await _serve(app, host, settings, updater)
     finally:
         reconcile.cancel()
         memory.cancel()
+        if digest is not None:
+            digest.cancel()
+
+
+def admin_alarm_hook(box: AlarmBox, logs: LogGroup):
+    """Обработчик для `app.state.on_admin_alarm`: первая попытка с IP уходит сразу, остальные ждут сводки."""
+    async def hook(attempt) -> None:
+        text = box.add(attempt, now_ms())
+        if text:
+            await logs.admin_alarm(text)
+    return hook
+
+
+async def alarm_digest_loop(box: AlarmBox, logs: LogGroup, every_s: float = DIGEST_EVERY_S) -> None:
+    """Раз в 15 минут — сводка накопленных попыток входа в тему «Админка»."""
+    while True:
+        await asyncio.sleep(every_s)
+        try:
+            text = box.drain(now_ms())
+            if text:
+                await logs.admin_alarm(text)
+        except Exception:  # noqa: BLE001
+            log.exception("сводка попыток входа в админку")
 
 
 RSS_EVERY_S = 300         # память процесса в журнал раз в 5 минут (контейнер 512 МБ: OOM снаружи = «порт не отвечает»)
