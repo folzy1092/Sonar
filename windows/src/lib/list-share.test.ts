@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import type { Track } from './api'
-import { LIST_TRACKS_MAX, listShareBody, listShareCode, listShareUrl, parseSnapshot, snapshotTracks, type ListKind } from './list-share'
+import { LIST_TRACKS_MAX, listShareBody, listShareSource, listShareCode, listShareUrl, parseSnapshot, snapshotTracks, type ListKind } from './list-share'
 
 interface Fixture {
   body: {
@@ -10,6 +10,7 @@ interface Fixture {
     title: string
     artist: string | null
     cover: string | null
+    playlist_id?: string
     tracks: { ref: string; title: string; artist: string; duration_ms: number; cover_url: string | null }[]
     expect: unknown
   }[]
@@ -31,7 +32,7 @@ const track = (t: Fixture['body'][number]['tracks'][number]): Track => ({
 
 describe('list-share по общему примеру', () => {
   it.each(fixture.body)('тело: $name', (c) => {
-    expect(listShareBody(c.kind, c.title, c.tracks.map(track), { artist: c.artist, cover: c.cover })).toEqual(c.expect)
+    expect(listShareBody(c.kind, c.title, c.tracks.map(track), { artist: c.artist, cover: c.cover, playlistId: c.playlist_id })).toEqual(c.expect)
   })
   it.each(fixture.links)('код из «$input»', (c) => {
     expect(listShareCode(c.input)).toBe(c.code)
@@ -50,6 +51,22 @@ describe('list-share', () => {
     const body = listShareBody('playlist', 'Много', many)
     expect(body?.tracks).toHaveLength(LIST_TRACKS_MAX)
     expect(body?.total).toBe(230)
+  })
+
+  const one = [track({ ref: 'sc:1', title: 'Т', artist: '', duration_ms: 1000, cover_url: null })]
+
+  it('свой плейлист шлёт source pl:<id>, альбом и кривой id — нет', () => {
+    expect(listShareBody('playlist', 'Мой', one, { playlistId: 'pl_abc-1' })?.source).toBe('pl:pl_abc-1')
+    expect(listShareBody('playlist', 'Любимые', one)?.source).toBeUndefined()
+    expect(listShareBody('album', 'Альбом', one, { playlistId: 'pl_abc-1' })?.source).toBeUndefined()
+    expect(listShareBody('playlist', 'Мой', one, { playlistId: 'pl 1/x' })?.source).toBeUndefined()
+  })
+
+  it('source: пустой, длиннее 80 и не строка — не шлём', () => {
+    expect(listShareSource('')).toBeNull()
+    expect(listShareSource(null)).toBeNull()
+    expect(listShareSource('a'.repeat(77))).toBe(`pl:${'a'.repeat(77)}`)
+    expect(listShareSource('a'.repeat(78))).toBeNull()
   })
 
   it('снимок превращается в полные треки приложения', () => {

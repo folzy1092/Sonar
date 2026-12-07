@@ -76,6 +76,7 @@
   import { floating } from './lib/floating'
   import { offline } from './lib/offline.svelte'
   import { downloads } from './lib/downloads.svelte'
+  import { sharedLive } from './lib/list-share-live.svelte'
   import { dmLive } from './lib/dm/dm-live.svelte'
   import { groups } from './lib/groups/groups-live.svelte'
   import { inbox } from './lib/inbox.svelte'
@@ -128,6 +129,7 @@
     void settings.load()
     offline.init()
     void account.init()
+    sharedLive.init()
     void dmLive.listenGlobal()
     void groups.listenGlobal()
     void inbox.listenGlobal()

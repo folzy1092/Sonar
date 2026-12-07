@@ -25,12 +25,26 @@ export interface ListShareBody {
   artist?: string
   cover?: string
   total?: number
+  /** Только у своего плейлиста Sonar: `pl:<id>` — сервер по нему отдаёт ту же ссылку и перезаписывает состав. */
+  source?: string
   tracks: ListShareTrack[]
 }
 
 /** То, что отдаёт сервер: снимок + ник автора (`by`) от сервера. */
 export interface ListSnapshot extends ListShareBody {
   by?: string
+}
+
+const SOURCE_MAX = 80
+const SOURCE_PREFIX = 'pl:'
+const SOURCE_RE = /^[A-Za-z0-9:_-]+$/
+
+/** `pl:<id>` для сервера (символы `[A-Za-z0-9:_-]`, до 80); id с чужими символами или слишком длинный — null:
+ *  чистить такой id нельзя, два разных плейлиста слились бы в одну живую ссылку. */
+export function listShareSource(id: unknown): string | null {
+  if (typeof id !== 'string') return null
+  const source = SOURCE_PREFIX + id
+  return id && source.length <= SOURCE_MAX && SOURCE_RE.test(source) ? source : null
 }
 
 const text = (v: unknown) => (typeof v === 'string' ? clip(v) : '')
@@ -66,21 +80,24 @@ function shareTrack(raw: unknown): ListShareTrack | null {
   }
 }
 
-/** Тело для `POST /api/share`: только треки сервисов, которые умеет страница трека (локальные файлы и прочее —
+/** Тело для `POST /api/share`: `playlistId` — id своего плейлиста Sonar (не альбом, не Любимые, не чужой): по нему
+ *  ссылка остаётся живой. Только треки сервисов, которые умеет страница трека (локальные файлы и прочее —
  *  мимо), первые 200, `total` — если было больше. Делиться нечем — null. */
 export function listShareBody(
   kind: ListKind,
   name: string,
   tracks: readonly Track[],
-  extra: { artist?: string | null; cover?: string | null } = {},
+  extra: { artist?: string | null; cover?: string | null; playlistId?: string | null } = {},
 ): ListShareBody | null {
   const good = uniqueRefs(tracks.map(shareTrack).filter((t): t is ListShareTrack => t !== null))
   const title = text(name)
   if (!title || !good.length) return null
   const artist = text(extra.artist)
+  const source = kind === 'playlist' ? listShareSource(extra.playlistId) : null
   return {
     kind,
     name: title,
+    ...(source ? { source } : {}),
     ...(artist ? { artist } : {}),
     ...(validCover(extra.cover) ? { cover: extra.cover } : {}),
     ...(good.length > LIST_TRACKS_MAX ? { total: good.length } : {}),

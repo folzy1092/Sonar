@@ -335,7 +335,7 @@
    *  без входа или в офлайне — текст «Артист — Название». */
   async function share() {
     if ((kind === 'own' || kind === 'favorites') && account.signedIn && !offline.on) {
-      return shareList(listShareBody('playlist', heading, items))
+      return shareList(listShareBody('playlist', heading, items, { playlistId: kind === 'own' ? id : null }))
     }
     const url = kind === 'service' ? playlistWebUrl(id) : null
     try {

@@ -442,7 +442,7 @@
           {@render item('pencil', t('Переименовать'), () => ((newName = own.name), (view = 'rename')))}
         {/if}
         {@render item('copy', t('Копировать название'), copyOwnTitle)}
-        {@render item('share', t('Поделиться'), () => withOwn((list, pl) => shareList(listShareBody('playlist', pl.name, list))))}
+        {@render item('share', t('Поделиться'), () => withOwn((list, pl) => shareList(listShareBody('playlist', pl.name, list, { playlistId: pl.id }))))}
         {@render item('stack', t('Найти дубли'), () => {
           playlistMenu.close()
           router.go('dupes', own.id)

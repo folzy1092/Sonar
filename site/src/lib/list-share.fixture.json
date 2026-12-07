@@ -93,6 +93,94 @@
       }
     },
     {
+      "name": "свой плейлист Sonar: source pl:<id>",
+      "kind": "playlist",
+      "title": "Мой",
+      "artist": null,
+      "cover": null,
+      "playlist_id": "pl_01HXYZ-abc",
+      "tracks": [
+        {
+          "ref": "sc:42",
+          "title": "Песня",
+          "artist": "Группа",
+          "duration_ms": 1000,
+          "cover_url": null
+        }
+      ],
+      "expect": {
+        "kind": "playlist",
+        "name": "Мой",
+        "source": "pl:pl_01HXYZ-abc",
+        "tracks": [
+          {
+            "ref": "sc:42",
+            "title": "Песня",
+            "artist": "Группа",
+            "duration_ms": 1000
+          }
+        ]
+      }
+    },
+    {
+      "name": "альбом: source не нужен",
+      "kind": "album",
+      "title": "Альбом",
+      "artist": null,
+      "cover": null,
+      "playlist_id": "pl_1",
+      "tracks": [
+        {
+          "ref": "sc:42",
+          "title": "Песня",
+          "artist": "Группа",
+          "duration_ms": 1000,
+          "cover_url": null
+        }
+      ],
+      "expect": {
+        "kind": "album",
+        "name": "Альбом",
+        "tracks": [
+          {
+            "ref": "sc:42",
+            "title": "Песня",
+            "artist": "Группа",
+            "duration_ms": 1000
+          }
+        ]
+      }
+    },
+    {
+      "name": "кривой id: без source",
+      "kind": "playlist",
+      "title": "Мой",
+      "artist": null,
+      "cover": null,
+      "playlist_id": "pl 1/..",
+      "tracks": [
+        {
+          "ref": "sc:42",
+          "title": "Песня",
+          "artist": "Группа",
+          "duration_ms": 1000,
+          "cover_url": null
+        }
+      ],
+      "expect": {
+        "kind": "playlist",
+        "name": "Мой",
+        "tracks": [
+          {
+            "ref": "sc:42",
+            "title": "Песня",
+            "artist": "Группа",
+            "duration_ms": 1000
+          }
+        ]
+      }
+    },
+    {
       "name": "делиться нечем",
       "kind": "playlist",
       "title": "Только файлы",

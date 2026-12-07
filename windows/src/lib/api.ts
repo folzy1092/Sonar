@@ -579,7 +579,8 @@ export const api = {
   importLink: (link: string, job: string) => call<ImportResult>('import_link', { link, job }),
   importCancel: (job: string) => call<void>('import_cancel', { job }),
   /** Сохранить найденное смешанным плейлистом; тот же `source` второй раз дописывает прежний. */
-  importCreate: (name: string, source: string, tracks: Track[]) => call<Playlist>('import_create', { name, source, tracks }),
+  importCreate: (name: string, source: string, tracks: Track[]) =>
+    call<Playlist>('import_create', { name, source, tracks }).then((p) => (playlistEdited(p.id), p)),
 
   setLike: (itemRef: string, on: boolean, item?: Track | Album | Artist) => call<void>('set_like', { itemRef, on, item }),
   likedRefs: () => call<string[]>('liked_refs'),
@@ -590,18 +591,23 @@ export const api = {
   playlists: () => call<Playlist[]>('playlists'),
   playlist: (id: string) => call<Playlist>('playlist', { id }),
   createPlaylist: (name: string, tracks?: Track[]) => call<Playlist>('create_playlist', { name, tracks }),
-  updatePlaylist: (id: string, patch: { name?: string; hidden?: boolean }) => call<void>('update_playlist', { id, ...patch }),
-  deletePlaylist: (id: string) => call<void>('delete_playlist', { id }),
+  updatePlaylist: (id: string, patch: { name?: string; hidden?: boolean }) =>
+    call<void>('update_playlist', { id, ...patch }).then((r) => (patch.name !== undefined && playlistEdited(id), r)),
+  deletePlaylist: (id: string) => call<void>('delete_playlist', { id }).then((r) => (playlistEdited(id, true), r)),
   addToPlaylist: (id: string, tracks: Track[], position: 'start' | 'end' = 'end') =>
-    call<void>('add_to_playlist', { id, tracks, position }),
-  removeFromPlaylist: (id: string, itemIds: string[]) => call<void>('remove_from_playlist', { id, itemIds }),
-  reorderPlaylist: (id: string, itemIds: string[]) => call<void>('reorder_playlist', { id, itemIds }),
+    call<void>('add_to_playlist', { id, tracks, position }).then((r) => (playlistEdited(id), r)),
+  removeFromPlaylist: (id: string, itemIds: string[]) =>
+    call<void>('remove_from_playlist', { id, itemIds }).then((r) => (playlistEdited(id), r)),
+  reorderPlaylist: (id: string, itemIds: string[]) =>
+    call<void>('reorder_playlist', { id, itemIds }).then((r) => (playlistEdited(id), r)),
   /** Дубли в Любимых или своём плейлисте — офлайн, по сохранённым метаданным. */
   findDuplicates: (list: DupeListId) => call<DupeGroup[]>('find_duplicates', { list }),
   /** Убрать строки одной правкой; ответ — для «Отменить». */
-  removeDuplicates: (list: DupeListId, itemIds: string[]) => call<RemovedDupes>('remove_duplicates', { list, itemIds }),
+  removeDuplicates: (list: DupeListId, itemIds: string[]) =>
+    call<RemovedDupes>('remove_duplicates', { list, itemIds }).then((r) => (dupesEdited(list), r)),
   /** Вернуть убранное; вернёт, сколько строк вернулось. */
-  restoreDuplicates: (removed: RemovedDupes) => call<number>('restore_duplicates', { removed }),
+  restoreDuplicates: (removed: RemovedDupes) =>
+    call<number>('restore_duplicates', { removed }).then((n) => (dupesEdited(removed.list), n)),
   smartPlaylists: () => call<SmartPlaylist[]>('smart_playlists'),
   smartPlaylist: (id: string) => call<SmartPlaylist>('smart_playlist', { id }),
   smartPreview: (rules: SmartRules) => call<SmartPreview>('smart_preview', { rules }),
@@ -771,6 +777,20 @@ export interface LocalSummary {
   /** Файлов больше 50 000 — просканированы не все. */
   truncated: boolean
 }
+
+const playlistListeners = new Set<(id: string, gone: boolean) => void>()
+
+/** Свой плейлист Sonar поменялся (треки, порядок, имя) или удалён — для «живой» ссылки (lib/list-share-live). */
+export function onPlaylistEdited(cb: (id: string, gone: boolean) => void): () => void {
+  playlistListeners.add(cb)
+  return () => void playlistListeners.delete(cb)
+}
+
+function playlistEdited(id: string, gone = false) {
+  for (const cb of playlistListeners) cb(id, gone)
+}
+
+const dupesEdited = (list: DupeListId) => list !== 'favorites' && playlistEdited(list)
 
 /** Папки с музыкой изменились (скан после правки на диске или в настройках). */
 export function onLocalFilesChanged(cb: () => void): () => void {

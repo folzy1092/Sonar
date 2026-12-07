@@ -5,6 +5,7 @@ import { offline } from './offline.svelte'
 import { toast } from './toast.svelte'
 import { t, lang } from './i18n.svelte'
 import { listShareUrl, type ListShareBody } from './list-share'
+import { sharedLive } from './list-share-live.svelte'
 
 export async function shareList(body: ListShareBody | null) {
   if (!body) {
@@ -28,6 +29,7 @@ export async function shareList(body: ListShareBody | null) {
     toast.show(why === 'signed_out' ? t('Войди в аккаунт Sonar, чтобы делиться плейлистами') : t('Не получилось сделать ссылку: {error}', { error: why }))
     return
   }
+  sharedLive.remember(body.source)
   try {
     await navigator.clipboard.writeText(listShareUrl(code, lang()))
     toast.show(body.kind === 'album' ? t('Ссылка на альбом скопирована') : t('Ссылка на плейлист скопирована'))
