@@ -1,6 +1,6 @@
 <script lang="ts">
   // Строка трека (pc/Screenshot_28): обложка со значком источника, название, исполнители
-  // (ссылки на их страницы), прослушивания, ❤, длительность, ⋮. Правый клик — то же меню трека.
+  // (ссылки на их страницы), прослушивания, значки, ❤, длительность, ⋮. Правый клик — то же меню трека.
   import Cover from './Cover.svelte'
   import Icon from './Icon.svelte'
   import SourceIcon from './SourceIcon.svelte'
@@ -28,7 +28,7 @@
     track: Track
     index?: number
     /** list — поиск и списки (колонка альбома); queue — очередь плеера (компактно); top — популярное артиста;
-     *  album — внутри альбома (pc/album.png): номер, без обложки и ❤, длительность в капсуле. */
+     *  album — внутри альбома (pc/album.png): номер, без обложки, длительность в капсуле; ❤ есть (решение 2026-12-08). */
     variant?: 'list' | 'queue' | 'top' | 'album'
     /** Когда добавлен (Любимые, плейлист) — для шапки меню. */
     addedAt?: number
@@ -166,17 +166,6 @@
         {#if addedBy.avatar_url}<img src={offline.src(addedBy.avatar_url)} alt="" loading="lazy" draggable="false" />{:else}{[...who][0].toUpperCase()}{/if}
       </span>
     {/if}
-    {#if variant !== 'album'}
-    <button
-      class="like"
-      class:on={liked}
-      aria-label={liked ? t('Удалить из Любимых') : t('В Любимые')}
-      title={liked ? t('Удалить из Любимых') : t('В Любимые')}
-      onclick={(e) => (e.stopPropagation(), library.toggleLike(track))}
-    >
-      <span class="ic" use:pulse={liked}><Icon name="heart" size={15} filled={liked} /></span>
-    </button>
-    {/if}
     {#if settings.get('appearance.show_sources') && serviceOf(track.ref)}
       <!-- Интерфейс → Вид → «Показывать площадки»: откуда трек, рядом с длительностью -->
       <span class="src"><SourceIcon service={serviceOf(track.ref)!} size={14} /></span>
@@ -191,6 +180,17 @@
     {#if dl && dl !== 'unsupported'}
       <span class="dl {dl}" title={dlTitle} transition:pop={{ scale: 0.6 }}><Icon name={dl === 'failed' ? 'x' : 'cloudDown'} size={13} /></span>
     {/if}
+    <!-- быстрый лайк: тот же путь, что меню и нижний плеер; клик не запускает трек.
+         Вплотную к длительности: значки скачивания и звука появляются левее и ❤ не сдвигают -->
+    <button
+      class="like"
+      class:on={liked}
+      aria-label={liked ? t('Удалить из Любимых') : t('В Любимые')}
+      title={liked ? t('Удалить из Любимых') : t('В Любимые')}
+      onclick={(e) => (e.stopPropagation(), library.toggleLike(track))}
+    >
+      <span class="ic" use:pulse={liked}><Icon name="heart" size={15} filled={liked} /></span>
+    </button>
     {#if variant === 'list'}
       <span class="dur">{formatTime(track.duration_ms)}</span>
     {:else}
@@ -365,7 +365,7 @@
     transform: scale(0.88);
   }
   .like.on {
-    color: var(--text);
+    color: var(--accent);
   }
   /* ❤ без лайка и ⋮ — только при наведении, чтобы список был спокойным */
   .like:not(.on),
@@ -374,8 +374,10 @@
   }
   .row:hover .like,
   .row:hover .dots,
-  .row:focus-within .like,
-  .row:focus-within .dots {
+  .row:focus-visible .like,
+  .row:focus-visible .dots,
+  .row:has(:focus-visible) .like,
+  .row:has(:focus-visible) .dots {
     opacity: 1;
   }
   .pill {
