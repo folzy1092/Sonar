@@ -22,7 +22,7 @@ import {
   type ApiKey,
   type TabId,
 } from '../lib/account'
-import { readBotLogin, readLoginToken } from '../lib/account-bot-login'
+import { afterMe, readBotLogin, readLoginToken, type MeKind } from '../lib/account-bot-login'
 import { parseSupportHash } from '../lib/account-support'
 import { initDownload } from './account-download'
 import { initPurchases } from './account-purchases'
@@ -167,24 +167,32 @@ export function initAccount(root: HTMLElement): void {
 
   // ---- старт ----
 
-  /** Вход по коду из адреса. `true` — исход ясен (вошли, устарело, бан); `false` — идём обычным путём через `/me`. */
-  async function loginByCode(token: string): Promise<boolean> {
+  /** Вход по коду из адреса: `done` — исход ясен (вошли, бан); `expired` — ссылка устарела, но cookie могла остаться — идём в `/me`; `fallback` — обычный путь через `/me`. */
+  async function loginByCode(token: string): Promise<'done' | 'expired' | 'fallback'> {
     let res: ApiResult
     try {
       res = await api('/bot-login', { method: 'POST', body: { code: token } })
     } catch (err) {
       console.warn('account: вход по коду: нет связи', err)
-      return false
+      return 'fallback'
     }
     const result = readBotLogin(res.status, res.data)
-    if (result.kind === 'fallback') return false
-    if (result.kind === 'expired') toLogin(s.botLogin.expired, 'note')
-    else if (result.kind === 'banned') toLogin(s.loginErrors.banned)
+    if (result.kind === 'fallback') return 'fallback'
+    if (result.kind === 'expired') return 'expired'
+    if (result.kind === 'banned') toLogin(s.loginErrors.banned)
     else {
       signedNote.show(s.botLogin.signedIn.replace('{username}', result.username), result.username !== '')
       await enterApp()
     }
-    return true
+    return 'done'
+  }
+
+  /** Ответ `/me` → что нужно решению `afterMe`; остальные ответы — ошибка сервера (исключение). */
+  function readMeKind(res: ApiResult): MeKind {
+    if (res.ok) return 'ok'
+    const kind = apiErrorKind(res.status, res.data)
+    if (kind === 'unauthorized' || kind === 'banned') return kind
+    throw new Error(`me: ${res.status}`)
   }
 
   async function boot(): Promise<void> {
@@ -193,13 +201,12 @@ export function initAccount(root: HTMLElement): void {
     const { token, cleanUrl } = readLoginToken(location.href)
     if (cleanUrl !== location.href) history.replaceState(null, '', cleanUrl)
     try {
-      if (token && (await loginByCode(token))) return
-      const res = await api('/me')
-      if (res.ok) return await enterApp()
-      const kind = apiErrorKind(res.status, res.data)
-      if (kind === 'unauthorized') return toLogin()
-      if (kind === 'banned') return toLogin(s.loginErrors.banned)
-      throw new Error(`me: ${res.status}`)
+      const byCode = token ? await loginByCode(token) : 'fallback'
+      if (byCode === 'done') return
+      const next = afterMe(byCode === 'expired', readMeKind(await api('/me')))
+      if (next === 'app') return await enterApp()
+      if (next === 'banned') return toLogin(s.loginErrors.banned)
+      toLogin(next === 'login-expired' ? s.botLogin.expired : '', next === 'login-expired' ? 'note' : 'error')
     } catch (err) {
       console.warn('account: сервер не ответил', err)
       setView('unreachable')

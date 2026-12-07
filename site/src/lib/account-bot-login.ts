@@ -44,3 +44,16 @@ export function readBotLogin(status: number, data: unknown): BotLoginResult {
   if (apiErrorKind(status, data) === 'banned') return { kind: 'banned' }
   return { kind: 'fallback' }
 }
+
+/** Ответ `GET /me` в том виде, который нужен для решения: живая сессия, нет сессии, бан. Остальное — ошибка сервера, до сюда не доходит. */
+export type MeKind = 'ok' | 'unauthorized' | 'banned'
+
+/** Что показать после `/me`. `codeExpired` — в адресе был код из бота, но сервер его не принял (старая ссылка). */
+export type AfterMe = 'app' | 'login' | 'login-expired' | 'banned'
+
+/** Устаревшая ссылка из бота не должна выкидывать на вход, если cookie ещё живая: сначала смотрим `/me`, и только без сессии говорим «ссылка устарела». */
+export function afterMe(codeExpired: boolean, meKind: MeKind): AfterMe {
+  if (meKind === 'ok') return 'app'
+  if (meKind === 'banned') return 'banned'
+  return codeExpired ? 'login-expired' : 'login'
+}

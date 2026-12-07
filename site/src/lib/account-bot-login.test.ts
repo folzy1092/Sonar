@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { readBotLogin, readLoginToken } from './account-bot-login'
+import { afterMe, readBotLogin, readLoginToken } from './account-bot-login'
 
 const TOKEN = 'abcDEF123_-abcDEF123_-xyz'
 const BASE = 'https://try-sonar.ru/account'
@@ -76,5 +76,28 @@ describe('readBotLogin', () => {
     expect(readBotLogin(429, err('too_many'))).toEqual({ kind: 'fallback' })
     expect(readBotLogin(500, err('internal'))).toEqual({ kind: 'fallback' })
     expect(readBotLogin(400, null)).toEqual({ kind: 'fallback' })
+  })
+})
+
+describe('afterMe', () => {
+  it('ссылка устарела, cookie живая — сразу в кабинет', () => {
+    expect(afterMe(true, 'ok')).toBe('app')
+  })
+
+  it('ссылка устарела и сессии нет — вход с заметкой «ссылка устарела»', () => {
+    expect(afterMe(true, 'unauthorized')).toBe('login-expired')
+  })
+
+  it('кода не было, cookie живая — кабинет', () => {
+    expect(afterMe(false, 'ok')).toBe('app')
+  })
+
+  it('кода не было и сессии нет — обычный вход', () => {
+    expect(afterMe(false, 'unauthorized')).toBe('login')
+  })
+
+  it('бан — бан, устарела ссылка или нет', () => {
+    expect(afterMe(false, 'banned')).toBe('banned')
+    expect(afterMe(true, 'banned')).toBe('banned')
   })
 })
