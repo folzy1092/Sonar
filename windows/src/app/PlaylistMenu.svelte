@@ -21,7 +21,7 @@
   import { player } from '../player/player.svelte'
   import { party } from '../player/blend/party.svelte'
   import { setBuilder } from '../player/blend/set-builder.svelte'
-  import { openRef, router } from './router.svelte'
+  import { router } from './router.svelte'
   import { pop, rise } from '../lib/motion'
   import { t } from '../lib/i18n.svelte'
   import { byId, isTrackRef, playlistWebUrl, serviceOf } from '../lib/services'
@@ -418,10 +418,6 @@
       </form>
     {:else}
       <div in:rise={{ y: 6, duration: 220 }}>
-        {@render item('chevronRight', t('Открыть'), () => {
-          playlistMenu.close()
-          router.go('playlist', own.id)
-        })}
         {@render item('play', t('Слушать'), () => withOwn((list, pl) => player.playList(list, 0, ctx, pl.name)))}
         {@render item('shuffle', t('Слушать вперемешку'), () => withOwn((list, pl) => player.playShuffled(list, ctx, pl.name)))}
         {@render item('vinyl', t('Свести в сет'), () => withOwn((list, pl) => party.start(list, ctx, pl.name)))}
@@ -518,10 +514,6 @@
       <ExportItems onback={() => (view = 'main')} onpick={exportAs} />
     {:else}
       <div in:rise={{ y: 6, duration: 220 }}>
-        {@render item('chevronRight', t('Открыть'), () => {
-          playlistMenu.close()
-          openRef(p.ref)
-        })}
         {@render item('play', t('Слушать'), () => withTracks((list, pl) => player.playList(list, 0, ctx, pl.title)))}
         {@render item('shuffle', t('Слушать вперемешку'), () => withTracks((list, pl) => player.playShuffled(list, ctx, pl.title)))}
         {@render item('vinyl', t('Свести в сет'), () => withTracks((list, pl) => party.start(list, ctx, pl.title)))}
