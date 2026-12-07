@@ -700,10 +700,11 @@ struct FullPlayerView: View {
                 SonarIcon(.more, size: 26)
                     .foregroundStyle(Theme.text)
                     .frame(width: 44, height: 44)
+                    .overlay(alignment: .topTrailing) { downloadMark(engine.current?.ref) }
                     .contentShape(Rectangle())
             }
             .buttonStyle(PressableStyle(scale: 0.88))
-            .accessibilityLabel("Меню трека")
+            .accessibilityLabel(menuLabel(engine.current?.ref))
         }
         // промежутки между кнопками тоже шапка: тап — показать кнопки, а не перемотать строку под ней
         .contentShape(Rectangle())
@@ -897,21 +898,12 @@ struct FullPlayerView: View {
                 SonarIcon(.more, size: 26)
                     .foregroundStyle(Theme.text)
                     .frame(width: 44, height: 44)
-                    // ждёт оценка перехода сведения — точка на «⋯» (сама оценка — «⋯» → «Сведение»)
-                    .overlay(alignment: .topTrailing) {
-                        if BlendRatings.shared.ask != nil && BlendRatings.shared.answer == nil {
-                            Circle()
-                                .fill(Theme.accent)
-                                .frame(width: 7, height: 7)
-                                .offset(x: -8, y: 8)
-                                .transition(.scale.combined(with: .opacity))
-                        }
-                    }
+                    .overlay(alignment: .topTrailing) { downloadMark(engine.current?.ref) }
                     .contentShape(Rectangle())
             }
             .buttonStyle(PressableStyle(scale: 0.88))
             .disabled(engine.current == nil)
-            .accessibilityLabel(t("Меню трека"))
+            .accessibilityLabel(menuLabel(engine.current?.ref))
         }
     }
 
@@ -1115,7 +1107,7 @@ struct FullPlayerView: View {
         CGSize(width: layout.groupHeight, height: layout.groupHeight)
     }
 
-    /// ♥ · ＋ · ⋯.
+    /// ♥ · ＋.
     @ViewBuilder
     private func trackButtons(_ track: Track, _ layout: PlayerControlsLayout) -> some View {
         let cell = groupCell(layout)
@@ -1134,41 +1126,35 @@ struct FullPlayerView: View {
                 .contentShape(Rectangle())
         }
         .accessibilityLabel(t("Добавить в плейлист"))
-        moreButton(track, layout)
     }
 
-    /// ⋯: меню трека, то же, что у «⋯» в шапке. «Скачать» / «Удалить загрузку» живут в нём (`TrackSheet.downloadRow`).
-    /// Есть всегда: и у своих файлов, и в офлайне. Состояние загрузки — метка в углу значка: кольцо, пока качается,
-    /// точка акцента, когда скачан; подпись для VoiceOver — рядом с названием кнопки.
+    /// Метка загрузки на «⋮» шапки (там же «Скачать» / «Удалить загрузку», `TrackSheet.downloadRow`): кольцо, пока
+    /// качается, точка акцента, когда скачан. Раньше жила на «⋯» в нижней группе — его убрали (владелец 2026-12-07).
     @ViewBuilder
-    private func moreButton(_ track: Track, _ layout: PlayerControlsLayout) -> some View {
-        let cell = groupCell(layout)
+    private func downloadMark(_ ref: String?) -> some View {
         let downloads = DownloadStore.shared
-        let progress = downloads.progress[track.ref]
-        let isDownloaded = progress == nil && downloads.isDownloaded(track.ref)
-        let note: String? = progress != nil ? t("Скачивается…") : isDownloaded ? t("Скачано") : nil
-        Button { touched(); trackMenu = TrackMenuItem(track: track) } label: {
-            SonarIcon(.more, size: layout.groupIcon)
-                .frame(width: cell.width, height: cell.height)
-                .overlay(alignment: .topTrailing) {
-                    if let progress {
-                        ZStack {
-                            Circle().stroke(Theme.textSecondary.opacity(0.4), lineWidth: 2)
-                            Circle().trim(from: 0, to: max(0.12, progress))
-                                .stroke(Theme.accent, style: StrokeStyle(lineWidth: 2, lineCap: .round))
-                                .rotationEffect(.degrees(-90))
-                        }
-                        .frame(width: 10, height: 10)
-                        .padding(8)
-                    } else if isDownloaded {
-                        Circle().fill(Theme.accent)
-                            .frame(width: 7, height: 7)
-                            .padding(9)
-                    }
-                }
-                .contentShape(Rectangle())
+        if let ref, let progress = downloads.progress[ref] {
+            ZStack {
+                Circle().stroke(Theme.textSecondary.opacity(0.4), lineWidth: 2)
+                Circle().trim(from: 0, to: max(0.12, progress))
+                    .stroke(Theme.accent, style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                    .rotationEffect(.degrees(-90))
+            }
+            .frame(width: 10, height: 10)
+            .offset(x: -6, y: 6)
+        } else if let ref, downloads.isDownloaded(ref) {
+            Circle().fill(Theme.accent)
+                .frame(width: 7, height: 7)
+                .offset(x: -8, y: 8)
         }
-        .accessibilityLabel(note.map { "\(t("Меню трека")), \($0)" } ?? t("Меню трека"))
+    }
+
+    /// Подпись «⋮» для VoiceOver: «Меню трека» и состояние загрузки.
+    private func menuLabel(_ ref: String?) -> String {
+        let downloads = DownloadStore.shared
+        guard let ref else { return t("Меню трека") }
+        let note: String? = downloads.progress[ref] != nil ? t("Скачивается…") : downloads.isDownloaded(ref) ? t("Скачано") : nil
+        return note.map { "\(t("Меню трека")), \($0)" } ?? t("Меню трека")
     }
 
     /// Т · ⚙︎ · ⇄ (сведение). Т всегда в правой группе: тап — текст ⇄ обложка, зажать — меню текста; с открытым текстом подсвечена.
@@ -1224,6 +1210,15 @@ struct FullPlayerView: View {
             SonarIcon(.crossfade, size: layout.groupIcon)
                 .foregroundStyle(engine.blendOn ? Theme.accent : Theme.text)
                 .frame(width: cell.width, height: cell.height)
+                // ждёт оценка прошлого перехода — точка тут (раньше была на «⋮» шапки; сама оценка — в листе сведения)
+                .overlay(alignment: .topTrailing) {
+                    if BlendRatings.shared.ask != nil && BlendRatings.shared.answer == nil {
+                        Circle().fill(Theme.accent)
+                            .frame(width: 7, height: 7)
+                            .padding(9)
+                            .transition(.scale.combined(with: .opacity))
+                    }
+                }
                 .contentShape(Rectangle())
         }
         .accessibilityLabel(t("Сведение"))
