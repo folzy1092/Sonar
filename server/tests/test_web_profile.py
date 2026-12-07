@@ -56,9 +56,9 @@ def test_profile_without_key_or_images(client, cookie):
     r = client.get("/api/web/profile", headers=cookie)
     assert r.status_code == 200
     data = r.json()
-    assert set(data) == {"user", "banner_url", "api_key"}
+    assert set(data) == {"user", "banner_url", "api_key", "seats"}
     assert data["user"]["login"] == "mira" and data["user"]["avatar_url"] is None
-    assert data["banner_url"] is None and data["api_key"] is None
+    assert data["banner_url"] is None and data["api_key"] is None and data["seats"] is None
 
 
 def test_profile_shows_real_avatar_and_banner_urls(client, con, cookie):
@@ -68,6 +68,32 @@ def test_profile_shows_real_avatar_and_banner_urls(client, con, cookie):
     username = data["user"]["username"]
     assert data["user"]["avatar_url"].startswith(f"https://try-sonar.ru/api/public/users/{username}/avatar?v=")
     assert data["banner_url"].startswith(f"https://try-sonar.ru/api/public/users/{username}/banner?v=")
+
+
+def _mira_id(con):
+    return con.execute("SELECT id FROM users WHERE username = 'mira'").fetchone()["id"]
+
+
+def test_profile_seats_only_for_own_plan_with_seats(client, con, cookie):
+    from sonar import subs
+    uid = _mira_id(con)
+    subs.grant(con, uid, "ping", 30)                 # Ping мест не раздаёт
+    assert client.get("/api/web/profile", headers=cookie).json()["seats"] is None
+    subs.grant(con, uid, "pod", 30)
+    assert client.get("/api/web/profile", headers=cookie).json()["seats"] == {"used": 0, "total": 2}
+
+
+def test_profile_seats_count_given_places(client, con, cookie):
+    from sonar import subs
+    uid = _mira_id(con)
+    other = con.execute("SELECT id FROM users WHERE username != 'mira'").fetchone()
+    if other is None:
+        r = client.post("/api/auth/register", json={"login": "kolya", "password": "secret-pass", "device": {**PHONE, "id": "uuid-2"}})
+        assert r.status_code == 200, r.text
+        other = con.execute("SELECT id FROM users WHERE username != 'mira'").fetchone()
+    subs.grant(con, uid, "echo", 30)
+    con.execute("INSERT INTO sub_seats (member_id, owner_id, added_at) VALUES (?,?,?)", (other["id"], uid, 1))
+    assert client.get("/api/web/profile", headers=cookie).json()["seats"] == {"used": 1, "total": 1}
 
 
 def test_api_key_issue_replace_revoke(client, cookie):

@@ -8,7 +8,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, Request, Response
 from fastapi.responses import JSONResponse
 
-from .. import bans, profile_look, public_profile, sessions, web_login_codes, web_sessions
+from .. import bans, profile_look, public_profile, sessions, subs, web_login_codes, web_sessions
 from ..accounts import AccountError
 from .auth import account_error, body, text_field
 from .deps import _reject, banned_error, client_ip
@@ -139,15 +139,24 @@ def _api_key(request: Request, user) -> dict | None:
     return {"key": key, "created_at": _created_at(request, user.id)}
 
 
+def _seats(con, user_id: str) -> dict | None:
+    """Места своей подписки: `{used, total}` — сколько отдано (действуют сейчас) и сколько раздаёт тариф. `None` — своей
+    подписки нет или тариф мест не даёт (Ping)."""
+    own = subs.active(con, user_id)
+    total = subs.seats_of(own.plan) if own else 0
+    return {"used": len(subs.valid_seats(con, user_id)), "total": total} if total > 0 else None
+
+
 @router.get("/profile")
 async def profile(request: Request, s: sessions.Session = Depends(web_session)):
-    """Данные вкладки «Профиль»: пользователь с настоящим адресом аватара, баннер и ключ API."""
+    """Данные вкладки «Профиль»: пользователь с настоящим адресом аватара, баннер, ключ API и места подписки."""
     st = request.app.state
     user = _account(request, s)
     user_json = sessions.user_json(st.con, user)
     user_json["avatar_url"] = public_profile.avatar_url(user.username, public_profile.avatar(st.con, user.id))
     banner = profile_look.image_url(user.username, "banner", profile_look.image(st.con, user.id, "banner"))
-    return {"user": user_json, "banner_url": banner, "api_key": _api_key(request, user)}
+    return {"user": user_json, "banner_url": banner, "api_key": _api_key(request, user),
+            "seats": _seats(st.con, user.id)}
 
 
 @router.post("/api-key")

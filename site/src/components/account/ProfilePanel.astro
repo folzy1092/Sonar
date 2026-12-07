@@ -1,7 +1,9 @@
 ---
-// Вкладка «Профиль»: баннер, аватар, имя, @ник, «В Sonar с …», ссылка на публичный профиль и ключ API (для своих
-// виджетов и selfbot). Статуса подписки здесь нет (решение владельца): срок виден только во вкладке «Подписка».
+// Вкладка «Профиль»: баннер с аватаром и именем (справа сверху — «Выйти»), ряд подписей-цифр (ник, Telegram, места,
+// «В Sonar с»), карточка подписки и «Виджет для стрима» (ключ API для OBS и selfbot). Карточки «Итоги года» и
+// «Публичный профиль» не показываем: итогов на сайте нет, публичный профиль закрыт приватностью.
 // Разметка готовая, scripts/account.ts заполняет её данными `GET /api/web/profile` и переключает состояния.
+import { jsonForScript } from '../../lib/json-for-script'
 import { useT, type Lang } from '../../i18n'
 import type { TabId } from '../../lib/account'
 
@@ -13,6 +15,14 @@ interface Props {
 
 const { lang, id, label } = Astro.props
 const { t } = useT(lang)
+
+// Подписи, которые script ставит в разметку сам (после загрузки профиля).
+const strings = {
+  sub: { until: t('до {date}'), seat: t('Место в подписке друга до {date}'), none: t('Не подключена') },
+  actions: { renew: t('Продлить'), connect: t('Подключить') },
+  seats: t('{used} из {total}'),
+  telegram: { linked: t('Привязан'), none: t('Не привязан') },
+}
 ---
 
 <section class="pane" id={id} role="tabpanel" aria-labelledby={`tab-${id}`} data-panel={id} tabindex="0" hidden>
@@ -26,26 +36,48 @@ const { t } = useT(lang)
   </div>
 
   <div class="body" data-profile-body hidden>
-    <article class="who card">
-      <div class="who__banner" data-banner hidden><img data-banner-img alt="" decoding="async" /></div>
-      <div class="who__row">
+    <article class="hero card">
+      <div class="hero__banner" data-banner hidden><img data-banner-img alt="" decoding="async" /></div>
+      <button class="hero__logout" type="button" data-logout data-logout-icon aria-label={t('Выйти')} title={t('Выйти')}>
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M9 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h3" />
+          <path d="M16 8l4 4-4 4" />
+          <path d="M20 12H9" />
+        </svg>
+      </button>
+      <div class="hero__row">
         <div class="avatar" data-avatar>
           <span class="avatar__letter" data-avatar-letter aria-hidden="true"></span>
           <img class="avatar__img" data-avatar-img alt="" decoding="async" hidden />
         </div>
-        <div class="who__text">
-          <h3 class="who__name" data-name></h3>
-          <p class="who__nick">@<span data-nick></span></p>
-          <p class="muted who__since" data-since></p>
-        </div>
-        <a class="btn btn--ghost who__link" data-public-link href="#">{t('Публичный профиль')}</a>
+        <h3 class="hero__name" data-name></h3>
       </div>
+    </article>
+
+    <dl class="stats">
+      <div class="stat"><dt>{t('Ник')}</dt><dd data-stat-nick></dd></div>
+      <div class="stat"><dt>Telegram</dt><dd data-stat-telegram></dd></div>
+      <div class="stat" data-stat-seats-box hidden><dt>{t('Места')}</dt><dd data-stat-seats></dd></div>
+      <div class="stat" data-stat-since-box hidden><dt>{t('В Sonar с')}</dt><dd data-stat-since></dd></div>
+    </dl>
+
+    <article class="plan card">
+      <span class="plan__icon" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M3 12h3l2.5-6 4 12 2.5-6H21" />
+        </svg>
+      </span>
+      <div class="plan__text">
+        <h3 class="plan__name">Sonar Deep</h3>
+        <p class="muted plan__line" data-plan-line></p>
+      </div>
+      <a class="btn btn--primary plan__action" href="#subscription" data-plan-action hidden></a>
     </article>
 
     <article class="key card" aria-labelledby="key-title">
       <header class="key__head">
-        <h3 class="key__title" id="key-title">{t('Ключ API')}</h3>
-        <p class="muted">{t('Нужен для своих виджетов и selfbot. Не показывай его другим.')}</p>
+        <h3 class="key__title" id="key-title">{t('Виджет для стрима')}</h3>
+        <p class="muted">{t('Показывает в OBS, что ты слушаешь. Ключ никому не отправляй.')}</p>
       </header>
 
       <div class="key__none" data-key-none hidden>
@@ -74,6 +106,8 @@ const { t } = useT(lang)
       <p class="key__error" role="alert" data-key-error hidden></p>
     </article>
   </div>
+
+  <script type="application/json" data-profile-strings set:html={jsonForScript(strings)} />
 </section>
 
 <style>
@@ -81,32 +115,94 @@ const { t } = useT(lang)
   .state { display: grid; gap: 12px; justify-items: start; margin: 0; }
   .body { display: grid; gap: 16px; }
 
-  /* ——— шапка профиля ——— */
-  .who { overflow: hidden; }
-  .who__banner { aspect-ratio: 4 / 1; min-height: 96px; background: var(--surface-2); }
-  .who__banner img { width: 100%; height: 100%; object-fit: cover; }
-  .who__row { display: flex; align-items: center; gap: 18px; padding: 20px clamp(16px, 3vw, 28px); }
-  .who__banner:not([hidden]) + .who__row { margin-top: -36px; }
+  /* ——— баннер ——— */
+  .hero {
+    position: relative;
+    display: flex;
+    align-items: flex-end;
+    min-height: clamp(168px, 26vw, 220px);
+    overflow: hidden;
+    isolation: isolate;
+    background: linear-gradient(135deg, var(--surface-3), var(--surface-1) 70%);
+  }
+  .hero__banner { position: absolute; inset: 0; z-index: -2; }
+  .hero__banner img { width: 100%; height: 100%; object-fit: cover; filter: blur(14px) brightness(0.55); transform: scale(1.1); }
+  .hero::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    background: linear-gradient(to top, color-mix(in srgb, var(--bg) 70%, transparent), transparent 70%);
+  }
+  .hero__row { display: flex; align-items: center; gap: 18px; width: 100%; min-width: 0; padding: clamp(16px, 3vw, 28px); }
+  .hero__logout {
+    position: absolute;
+    top: 12px;
+    right: 12px;
+    display: grid;
+    place-items: center;
+    width: 44px;
+    height: 44px;
+    border: 1px solid var(--border-strong);
+    border-radius: var(--r-pill);
+    background: color-mix(in srgb, var(--bg) 55%, transparent);
+    color: var(--text);
+    cursor: pointer;
+    transition: background-color var(--t) var(--ease), transform var(--t-fast) var(--ease);
+  }
+  .hero__logout:hover { background: color-mix(in srgb, var(--bg) 80%, transparent); }
+  .hero__logout:active { transform: scale(0.94); }
+  .hero__logout:disabled { opacity: 0.5; cursor: default; }
   .avatar {
     position: relative;
     display: grid;
     place-items: center;
     flex: none;
-    width: 84px;
-    height: 84px;
+    width: 80px;
+    height: 80px;
     overflow: hidden;
     border-radius: 50%;
     background: var(--surface-3);
-    box-shadow: 0 0 0 4px var(--surface-0);
+    box-shadow: 0 0 0 3px var(--surface-0);
   }
-  .avatar__letter { font-family: var(--font-display); font-weight: 700; font-size: 32px; color: var(--text-2); }
+  .avatar__letter { font-family: var(--font-display); font-weight: 700; font-size: 30px; color: var(--text-2); }
   .avatar__img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
-  .who__text { display: grid; gap: 2px; flex: 1; min-width: 0; }
-  .who__banner:not([hidden]) + .who__row .who__text { padding-top: 36px; }
-  .who__name { font-size: clamp(22px, 3vw, 28px); overflow-wrap: anywhere; }
-  .who__nick { color: var(--text-2); overflow-wrap: anywhere; }
-  .who__since { font-size: 14px; }
-  .who__link { flex: none; }
+  .hero__name {
+    flex: 1;
+    min-width: 0;
+    font-family: var(--font-display);
+    font-size: clamp(22px, 3.4vw, 32px);
+    overflow-wrap: anywhere;
+  }
+
+  /* ——— ряд подписей ——— */
+  .stats {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+    gap: 16px 24px;
+    margin: 0;
+    padding-inline: 4px;
+  }
+  .stat { display: grid; gap: 4px; min-width: 0; margin: 0; }
+  .stat dt { font-size: 13px; color: var(--text-2); }
+  .stat dd { margin: 0; font-weight: 700; font-size: 17px; overflow-wrap: anywhere; }
+
+  /* ——— подписка ——— */
+  .plan { display: flex; align-items: center; gap: 16px; padding: clamp(16px, 3vw, 24px); }
+  .plan__icon {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: 48px;
+    height: 48px;
+    border-radius: var(--r-md);
+    background: var(--surface-2);
+    color: var(--deep);
+  }
+  .plan__text { display: grid; gap: 2px; flex: 1; min-width: 0; }
+  .plan__name { font-family: var(--font-display); font-size: clamp(18px, 2.6vw, 22px); }
+  .plan__line { margin: 0; font-size: 14px; overflow-wrap: anywhere; }
+  .plan__action { flex: none; }
 
   /* ——— ключ API ——— */
   .key { display: grid; gap: 18px; padding: clamp(18px, 3vw, 28px); }
@@ -131,10 +227,14 @@ const { t } = useT(lang)
   .key__confirm { display: grid; gap: 12px; padding: 16px; border-radius: var(--r-lg); border: 1px solid var(--border-strong); background: var(--surface-1); }
   .key__error { margin: 0; font-size: 14px; color: var(--down); }
 
+  /* «Выйти» живёт в баннере, поэтому кнопку из шапки кабинета на этой вкладке прячем: она одна на странице. */
+  :global(.app:has(#profile:not([hidden])) .head > [data-logout]) { display: none; }
+
   @media (max-width: 640px) {
-    .who__row { flex-wrap: wrap; align-items: flex-start; }
-    .who__text { flex-basis: calc(100% - 102px); }
-    .who__link { width: 100%; }
+    .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .hero__row { gap: 14px; }
+    .plan { flex-wrap: wrap; }
+    .plan__action { width: 100%; }
     .key__actions .btn { flex: 1 1 140px; }
   }
 </style>

@@ -10,20 +10,20 @@ import {
   maskKey,
   moveTab,
   parseTabHash,
-  profilePath,
   readApiKey,
   readProfile,
   readTelegramPoll,
   readTelegramStart,
-  sinceLabel,
   tabHash,
   TAB_IDS,
   type AccountProfile,
   type ApiKey,
   type TabId,
 } from '../lib/account'
+import { readProfileExtras, seatsLabel, subscriptionCard, telegramLabel, type ProfileExtras, type SubscriptionTemplates } from '../lib/account-profile'
 import { afterMe, decideLinkEntry, readBotLogin, readLoginToken, readMeUsername, type MeKind } from '../lib/account-bot-login'
 import { parseSupportHash } from '../lib/account-support'
+import { readPayments } from '../lib/pay-live'
 import { initDownload } from './account-download'
 import { initPurchases } from './account-purchases'
 import { initSecurity } from './account-security'
@@ -41,7 +41,6 @@ interface AccountStrings {
   logoutFailed: string
   loggingOut: string
   logout: string
-  since: string
   keyDate: string
   show: string
   hide: string
@@ -146,24 +145,28 @@ export function initAccount(root: HTMLElement): void {
 
   // ---- выход ----
 
-  const logoutBtn = pick<HTMLButtonElement>('[data-logout]')
+  // кнопок две: текстовая в шапке кабинета и значок в баннере профиля (на вкладке «Профиль» видна только вторая)
+  const logoutBtns = [...root.querySelectorAll<HTMLButtonElement>('[data-logout]')]
   const logoutError = pick('[data-logout-error]')
-  logoutBtn?.addEventListener('click', async () => {
-    logoutBtn.disabled = true
-    logoutBtn.textContent = s.loggingOut
-    setError(logoutError, '')
-    try {
-      const res = await api('/logout', { method: 'POST' })
-      if (!res.ok) throw new Error(`logout: ${res.status}`)
-      toLogin()
-    } catch (err) {
-      console.warn('account: выход не удался', err)
-      setError(logoutError, s.logoutFailed)
-    } finally {
-      logoutBtn.disabled = false
-      logoutBtn.textContent = s.logout
-    }
-  })
+  for (const btn of logoutBtns) {
+    const labelled = !btn.hasAttribute('data-logout-icon')
+    btn.addEventListener('click', async () => {
+      logoutBtns.forEach((b) => (b.disabled = true))
+      if (labelled) btn.textContent = s.loggingOut
+      setError(logoutError, '')
+      try {
+        const res = await api('/logout', { method: 'POST' })
+        if (!res.ok) throw new Error(`logout: ${res.status}`)
+        toLogin()
+      } catch (err) {
+        console.warn('account: выход не удался', err)
+        setError(logoutError, s.logoutFailed)
+      } finally {
+        logoutBtns.forEach((b) => (b.disabled = false))
+        if (labelled) btn.textContent = s.logout
+      }
+    })
+  }
 
   // ---- старт ----
 
@@ -449,6 +452,13 @@ function initLogin(root: HTMLElement, s: AccountStrings, onSignedIn: () => Promi
 
 // ---- «Профиль» и ключ API ----
 
+interface ProfileStrings {
+  sub: SubscriptionTemplates
+  actions: Record<'renew' | 'connect', string>
+  seats: string
+  telegram: Record<'linked' | 'none', string>
+}
+
 interface ProfileView {
   load: () => Promise<void>
   reset: () => void
@@ -459,6 +469,7 @@ function initProfile(root: HTMLElement, s: AccountStrings, onSessionLost: () => 
   const loading = q('[data-profile-loading]')
   const failed = q('[data-profile-failed]')
   const body = q('[data-profile-body]')
+  const ps = JSON.parse(q('[data-profile-strings]')?.textContent ?? 'null') as ProfileStrings | null
   const keyNone = q('[data-key-none]')
   const keyHas = q('[data-key-has]')
   const keyValue = q('[data-key-value]')
@@ -478,6 +489,8 @@ function initProfile(root: HTMLElement, s: AccountStrings, onSessionLost: () => 
   let revealed = false
   let pending: KeyAction | null = null
   let copiedTimer = 0
+  /** Номер загрузки: ответ устаревшего запроса (выход, повторная загрузка) ничего не рисует. */
+  let run = 0
 
   const showState = (state: 'loading' | 'failed' | 'body') => {
     show(loading, state === 'loading')
@@ -493,20 +506,33 @@ function initProfile(root: HTMLElement, s: AccountStrings, onSessionLost: () => 
       if (el) el.textContent = value
     }
     text('[data-name]', p.user.displayName)
-    text('[data-nick]', p.user.username)
     text('[data-head-nick]', `@${p.user.username}`)
     text('[data-avatar-letter]', avatarLetter(p.user))
-    text('[data-since]', p.user.createdAt ? s.since.replace('{since}', sinceLabel(p.user.createdAt, s.lang)) : '')
-    show(q('[data-since]'), p.user.createdAt !== null)
-
-    const link = q<HTMLAnchorElement>('[data-public-link]')
-    const path = profilePath(s.lang, p.user.username)
-    if (link && path) link.href = path
-    show(link, path !== null)
+    text('[data-stat-nick]', `@${p.user.username}`)
+    text('[data-stat-since]', p.user.createdAt ? dayLabel(p.user.createdAt, s.lang) : '')
+    show(q('[data-stat-since-box]'), p.user.createdAt !== null)
 
     const avatar = q<HTMLImageElement>('[data-avatar-img]')
     loadImage(avatar, p.user.avatarUrl, avatar)
     loadImage(q<HTMLImageElement>('[data-banner-img]'), p.bannerUrl, q('[data-banner]'))
+  }
+
+  /** Ряд цифр (Telegram, места) и карточка подписки: данные, которых нет в `readProfile`. */
+  function renderExtras(extra: ProfileExtras, paymentsEnabled: boolean): void {
+    if (!ps) return
+    const text = (selector: string, value: string) => {
+      const el = q(selector)
+      if (el) el.textContent = value
+    }
+    text('[data-stat-telegram]', telegramLabel(extra.telegram, ps.telegram.linked, ps.telegram.none))
+    text('[data-stat-seats]', extra.seats ? seatsLabel(extra.seats, ps.seats) : '')
+    show(q('[data-stat-seats-box]'), extra.seats !== null)
+
+    const card = subscriptionCard(extra.deep, Date.now(), s.lang, paymentsEnabled, ps.sub)
+    text('[data-plan-line]', card.line)
+    const action = q('[data-plan-action]')
+    if (action && card.action) action.textContent = ps.actions[card.action]
+    show(action, card.action !== null)
   }
 
   /** Картинка показывается, только когда загрузилась; нет адреса или ошибка — остаётся буква (у баннера — ничего). */
@@ -621,19 +647,34 @@ function initProfile(root: HTMLElement, s: AccountStrings, onSessionLost: () => 
 
   // ---- загрузка ----
 
+  /** Включена ли оплата — как во вкладке «Подписка»: `GET /api/config`; нет ответа — кнопки покупки не показываем. */
+  async function paymentsEnabled(): Promise<boolean> {
+    try {
+      const res = await fetch('/api/config', { cache: 'no-store', credentials: 'same-origin', headers: { Accept: 'application/json' } })
+      return res.ok ? readPayments(await res.json().catch(() => null)).enabled : false
+    } catch (err) {
+      console.warn('account: /api/config недоступен — кнопок оплаты в профиле нет', err)
+      return false
+    }
+  }
+
   async function load(): Promise<void> {
+    const me = ++run
     showState('loading')
     try {
-      const res = await api('/profile')
+      const [res, payments] = await Promise.all([api('/profile'), paymentsEnabled()])
+      if (me !== run) return
       if (!res.ok && apiErrorKind(res.status, res.data) === 'unauthorized') return onSessionLost()
       const data = res.ok ? readProfile(res.data) : null
       if (!data) throw new Error(`profile: ${res.status}`)
       key = data.apiKey
       revealed = false
       renderWho(data)
+      renderExtras(readProfileExtras(res.data), payments)
       renderKey()
       showState('body')
     } catch (err) {
+      if (me !== run) return
       console.warn('account: профиль не загрузился', err)
       showState('failed')
     }
@@ -642,6 +683,7 @@ function initProfile(root: HTMLElement, s: AccountStrings, onSessionLost: () => 
   q('[data-profile-retry]')?.addEventListener('click', () => void load())
 
   function reset(): void {
+    run++
     key = null
     revealed = false
     pending = null
