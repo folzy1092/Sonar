@@ -840,6 +840,25 @@ def test_owner_reply_with_tg_id_is_sent_and_saved(con, settings):
     assert con.execute("SELECT COUNT(*) FROM support_messages WHERE author = 'admin'").fetchone()[0] == 1
 
 
+def test_owner_reply_survives_telegram_refusal(con, settings):
+    sup = Support(FakeBot(fail=["send_message"]), con, settings)
+    t = web_ticket(con, tg_id=555)
+
+    result = asyncio.run(sup.reply(t, owner_message()))
+
+    assert result == bot_support.REPLY_FAILED
+    row = con.execute("SELECT author, text FROM support_messages WHERE ticket_id = 'w1'").fetchone()
+    assert (row["author"], row["text"]) == ("admin", "Ответ владельца"), "ответ виден на сайте, хоть Telegram и отказал"
+
+
+def test_owner_reply_result_tells_where_it_went(con, settings):
+    sup = Support(FakeBot(), con, settings)
+
+    assert asyncio.run(sup.reply(web_ticket(con, tg_id=555), owner_message())) == bot_support.REPLY_SENT
+    con.execute("UPDATE tickets SET tg_id = NULL")
+    assert asyncio.run(sup.reply(con.execute("SELECT * FROM tickets").fetchone(), owner_message())) == bot_support.REPLY_SITE_ONLY
+
+
 def test_owner_file_reply_keeps_telegram_file_id(con, settings):
     sup = Support(FakeBot(), con, settings)
     t = web_ticket(con)

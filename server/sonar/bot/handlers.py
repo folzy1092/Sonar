@@ -33,7 +33,7 @@ from ..updater import Updater, short
 from . import deep
 from . import screens as S
 from .emoji import e, h
-from .support import Support
+from .support import REPLY_FAILED, REPLY_SENT, REPLY_SITE_ONLY, Support
 from .ui import Btn, Screen, Shower
 
 router = Router()
@@ -1385,13 +1385,22 @@ async def pack_add(msg: Message, ctx: Ctx):
                      f"<code>{new.custom_emoji_id}</code>\nСледующий или /done.", parse_mode="HTML")
 
 
+def reply_result_text(result: str) -> str:
+    """Что сказать сотруднику после ответа пользователю (`Support.reply`)."""
+    if result == REPLY_FAILED:
+        return f"{e('warning')} В Telegram не дошло (бот заблокирован?) — ответ виден на сайте в кабинете"
+    if result == REPLY_SITE_ONLY:
+        return f"{e('sent')} Сохранено — человек увидит ответ на сайте"
+    return f"{e('sent')} Ушло пользователю"
+
+
 @router.message(F.chat.type == "private")
 async def any_message(msg: Message, ctx: Ctx):
     # Ответ владельца на пересланное обращение (пока нет группы поддержки).
     t = ctx.support.ticket_for_staff_message(msg)
     if t:
-        await ctx.support.reply(t, msg)
-        return await say(ctx, msg.chat.id, f"{e('sent')} Ушло пользователю", reply_to=msg.message_id)
+        result = await ctx.support.reply(t, msg)
+        return await say(ctx, msg.chat.id, reply_result_text(result), reply_to=msg.message_id)
     t = ctx.support.open_ticket(msg.from_user.id)
     if t:
         block = ctx.support.block_of(msg.from_user.id)
@@ -1415,7 +1424,9 @@ async def group_message(msg: Message, ctx: Ctx):
         return
     if msg.text and msg.text.strip().startswith("/close"):
         return await ctx.support.close(t["id"], notify_user=True)
-    await ctx.support.reply(t, msg)
+    result = await ctx.support.reply(t, msg)
+    if result == REPLY_FAILED:    # удачную доставку не комментируем; при сбое — коротко в тему
+        await say(ctx, msg.chat.id, reply_result_text(result), reply_to=msg.message_id)
 
 
 _started = time.monotonic()

@@ -28,6 +28,7 @@ TOPIC_NAME = {"error": "Ошибка", "payment": "Оплата", "account": "А
 PLATFORM_NAME = {**PLATFORMS, "web": "Сайт"}
 TELEGRAM_FILE_MAX = 50 * 1024 * 1024    # Bot API не шлёт файлы крупнее; дальше — ссылка на файл на сервере
 TELEGRAM_PHOTO_MAX = 10 * 1024 * 1024   # у send_photo предел меньше
+REPLY_SENT, REPLY_SITE_ONLY, REPLY_FAILED = "sent", "site_only", "failed"     # итог `Support.reply`
 PHOTO_MIME = ("image/jpeg", "image/png", "image/webp")
 
 
@@ -108,13 +109,22 @@ class Support:
             return msg.chat.id == self.s.owner_tg_id
         return msg.chat.id == self.s.support_group_id and not msg.message_thread_id
 
-    async def reply(self, t: sqlite3.Row, msg: Message) -> None:
-        """Ответ поддержки → пользователю: «💬 Поддержка:» + текст или медиа."""
-        if t["tg_id"]:      # обращение с сайта от аккаунта без Telegram: человек увидит ответ на сайте
-            await self._deliver(t["tg_id"], msg)
+    async def reply(self, t: sqlite3.Row, msg: Message) -> str:
+        """Ответ поддержки → пользователю: «💬 Поддержка:» + текст или медиа.
+        Сначала запись в базу — ответ виден на сайте, даже если Telegram доставку не принял.
+        Итог: REPLY_SENT (дошло в Telegram), REPLY_SITE_ONLY (у обращения нет Telegram — человек увидит ответ
+        на сайте), REPLY_FAILED (Telegram отказал: бот заблокирован и т. п.)."""
         file_id, kind = _file(msg)
         self.con.execute("INSERT INTO support_messages (ticket_id, author, text, file_id, file_kind, created_at) VALUES (?,?,?,?,?,?)",
                          (t["id"], "admin", msg.text or msg.caption, file_id, kind, now_ms()))
+        if not t["tg_id"]:
+            return REPLY_SITE_ONLY
+        try:
+            await self._deliver(t["tg_id"], msg)
+        except TelegramAPIError as err:
+            log.warning("ответ по обращению %s не дошёл в Telegram: %s", t["id"], type(err).__name__)  # текст сообщения не пишем
+            return REPLY_FAILED
+        return REPLY_SENT
 
     async def _deliver(self, tg_id: int, msg: Message) -> None:
         head = f"{e('support')} <b>Поддержка:</b>"

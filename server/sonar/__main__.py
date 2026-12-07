@@ -14,7 +14,7 @@ from aiogram.types import BotCommand
 
 from . import config
 from .accounts import Accounts
-from . import bans, builds, live
+from . import bans, builds, live, log_codes, support_store
 from .admin.alarm import DIGEST_EVERY_S, AlarmBox
 from .bot.chatmod import router as chatmod_router
 from .bot.handlers import Ctx, announce_part, announce_update, router
@@ -92,7 +92,8 @@ async def alarm_digest_loop(box: AlarmBox, logs: LogGroup, every_s: float = DIGE
             log.exception("сводка попыток входа в админку")
 
 
-RSS_EVERY_S = 300         # память процесса в журнал раз в 5 минут (контейнер 512 МБ: OOM снаружи = «порт не отвечает»)
+PRUNE_EVERY_S = 3600      # чистка файлов обращений и кодов журнала — раз в час (и при старте)
+RSS_EVERY_S = 300        # память процесса в журнал раз в 5 минут (контейнер 512 МБ: OOM снаружи = «порт не отвечает»)
 HTTP_PAUSE_S = 5          # пауза перед новым стартом HTTP после падения; дальше удваивается
 HTTP_PAUSE_MAX_S = 60
 HTTP_STABLE_S = 600       # проработал столько — прошлые падения забыты, пауза снова с начала
@@ -200,6 +201,18 @@ async def bans_loop(con, every_s: int = 60) -> None:
         await asyncio.sleep(every_s)
 
 
+async def prune_loop(con, every_s: float = PRUNE_EVERY_S) -> None:
+    """Файлы обращений и коды журнала чистятся по расписанию (при старте и раз в час), а не только при новой загрузке."""
+    while True:
+        try:
+            files, codes = support_store.prune(con), log_codes.prune(con)
+            if files or codes:
+                log.info("чистка: файлов обращений %s, кодов журнала %s", files, codes)
+        except Exception:  # noqa: BLE001 — сбой чистки не должен ронять цикл
+            log.exception("плановая чистка файлов обращений и кодов журнала")
+        await asyncio.sleep(every_s)
+
+
 async def main() -> Updater:
     """Возвращает Updater: если из бота или админки запросили перезапуск, `finish()` делает его после выхода из цикла."""
     settings = config.load()
@@ -247,6 +260,7 @@ async def main() -> Updater:
     checks = asyncio.create_task(status.loop())
     backups = asyncio.create_task(logs.backup_loop(str(settings.db_path)))
     expiry = asyncio.create_task(bans_loop(con))
+    pruning = asyncio.create_task(prune_loop(con))
     deep_chat = asyncio.create_task(deep_chat_loop(ctx))
     await logs.start_icons()
     await logs.event("▶️", "Бот запущен", lines=[f"@{me.username} · пользователей: {ctx.accounts.users_count()}"])
@@ -264,6 +278,7 @@ async def main() -> Updater:
         checks.cancel()
         backups.cancel()
         expiry.cancel()
+        pruning.cancel()
         deep_chat.cancel()
         web.cancel()
         await bot.session.close()
