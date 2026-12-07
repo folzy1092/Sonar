@@ -4,6 +4,8 @@
 из темы в лог-группе. Здесь — HTTP: список и карточка, новое обращение и сообщение, загрузка вложений по одному файлу
 (Cloudflare режет тело запроса на 100 МБ — пять файлов одним запросом не пролезут) и отдача файлов. Telegram зовём после
 записи в базу и только через `app.state.support` (нет бота — остаётся база); ошибка Telegram обращение не роняет.
+Отправка в Telegram идёт в фоне, после ответа: пять файлов по 50 МБ грузятся минутами, а Cloudflare обрывает запрос на
+100 с — человек видел бы 524 при уже созданном обращении и слал его второй раз.
 """
 from __future__ import annotations
 
@@ -13,7 +15,7 @@ from collections.abc import Awaitable, Callable
 from contextlib import contextmanager
 from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, Request
 from fastapi.responses import FileResponse
 
 from .. import bans, log_codes, support_store
@@ -93,22 +95,33 @@ def _choice(data: dict, key: str, allowed: tuple[str, ...]) -> str:
     return v
 
 
-async def _notify(request: Request, action: Callable[[object], Awaitable[None]]) -> None:
-    """Сообщить владельцу в Telegram. Обращение уже в базе: любая ошибка бота — в журнал, ответ клиенту прежний."""
-    support = getattr(request.app.state, "support", None)
-    if support is None:
-        return
+async def _run_notify(support: object, action: Callable[[object], Awaitable[None]]) -> None:
+    """Сообщить владельцу в Telegram. Обращение уже в базе: любая ошибка бота — в журнал, не молча."""
     try:
         await action(support)
     except Exception:  # noqa: BLE001 — Telegram может упасть как угодно, API из-за него не падает
         log.exception("обращение с сайта не дошло до Telegram")
 
 
+def _notify_later(request: Request, background: BackgroundTasks, action: Callable[[object], Awaitable[None]]) -> None:
+    """Поставить отправку в Telegram в фон: ответ клиенту уходит раньше, чем начнётся загрузка файлов."""
+    support = getattr(request.app.state, "support", None)
+    if support is not None:
+        background.add_task(_run_notify, support, action)
+
+
+def _content_length(request: Request) -> int:
+    try:
+        return int(request.headers.get("content-length") or 0)
+    except ValueError:
+        raise ApiError(400, "bad_request", "Некорректный Content-Length") from None
+
+
 @router.post("/support/uploads", status_code=201)
 async def upload(request: Request, s: Session = Depends(web_session)):
     """Один файл (поле `file`, multipart) → `{id, name, size, mime}`. Прикрепляется при создании обращения или сообщения."""
     st = request.app.state
-    if int(request.headers.get("content-length") or 0) > support_store.MAX_FILE_BYTES + BODY_OVERHEAD:
+    if _content_length(request) > support_store.MAX_FILE_BYTES + BODY_OVERHEAD:
         raise ApiError(413, "file_too_big", f"Файл больше {support_store.MAX_FILE_BYTES // (1024 * 1024)} МБ")
     _take(request, "uploads", s)
     with _api_errors():
@@ -130,51 +143,62 @@ async def ticket(tid: str, request: Request, s: Session = Depends(web_session)):
     return support_store.ticket_card(request.app.state.con, _own(request, s, tid))
 
 
-def _check_log_code(request: Request, data: dict) -> str | None:
+def _check_log_code(request: Request, data: dict, user_id: str) -> str | None:
+    """Код принимаем, только если журнал прислал этот же аккаунт; чужой отвечает так же, как неизвестный, —
+    по ответу не угадать, какие коды существуют."""
     raw = data.get("log_code")
     if raw is None or raw == "":
         return None
     row = log_codes.lookup(request.app.state.con, raw)
-    if row is None:
+    if row is None or row["user_id"] != user_id:
         raise ApiError(422, "log_code_unknown", "Такого кода журнала нет или он устарел — пришли журнал заново")
     return row["code"]
 
 
-def _check_new(request: Request, data: dict, tg_id: int | None) -> dict:
+def _is_blocked(request: Request, user_id: str, tg_id: int | None) -> bool:
+    """Блок по привязанному Telegram и по всем Telegram из прошлых обращений аккаунта: отвязка блок не снимает."""
+    con = request.app.state.con
+    past = con.execute("SELECT DISTINCT tg_id FROM tickets WHERE user_id = ? AND tg_id IS NOT NULL", (user_id,)).fetchall()
+    ids = {r["tg_id"] for r in past} | ({tg_id} if tg_id is not None else set())
+    return any(bans.report_block_of(con, i) is not None for i in ids)
+
+
+def _check_new(request: Request, data: dict, user_id: str, tg_id: int | None) -> dict:
     """Поля нового обращения по правилам Э6; всё, что не так, — 422, блок обращений — 403."""
     kind = _choice(data, "kind", support_store.KINDS)
     topic = _choice(data, "topic", support_store.TOPICS) if kind == "support" else None
     platform, text, ids = _choice(data, "platform", support_store.PLATFORMS), _text(data), _file_ids(data)
     if kind == "idea" and (ids or data.get("log_code")):
         raise ApiError(422, "idea_text_only", "У идеи — только текст")
-    if tg_id is not None and bans.report_block_of(request.app.state.con, tg_id) is not None:
+    if _is_blocked(request, user_id, tg_id):
         raise ApiError(403, "support_blocked", "Обращения с этого аккаунта отключены")
     return {"kind": kind, "topic": topic, "platform": platform, "text": text, "file_ids": ids,
-            "log_code": _check_log_code(request, data)}
+            "log_code": _check_log_code(request, data, user_id)}
 
 
 @router.post("/support/tickets", status_code=201)
-async def create_ticket(request: Request, s: Session = Depends(web_session)):
+async def create_ticket(request: Request, background: BackgroundTasks, s: Session = Depends(web_session)):
     st = request.app.state
     data, tg_id = await body(request), _tg_id(request, s)
-    fields = _check_new(request, data, tg_id)
+    fields = _check_new(request, data, s.user_id, tg_id)
     _take(request, "tickets", s)
     with _api_errors():
         t, files = support_store.create_ticket(st.con, user_id=s.user_id, tg_id=tg_id, **fields)
     user, code_row = st.accounts.by_id(s.user_id), log_codes.lookup(st.con, t["log_code"])
-    await _notify(request, lambda sup: sup.create_web(user, t, fields["text"], files, code_row))
+    _notify_later(request, background, lambda sup: sup.create_web(user, t, fields["text"], files, code_row))
     return {"id": t["id"]}
 
 
 @router.post("/support/tickets/{tid}/messages", status_code=201)
-async def add_message(tid: str, request: Request, s: Session = Depends(web_session)):
+async def add_message(tid: str, request: Request, background: BackgroundTasks, s: Session = Depends(web_session)):
     st = request.app.state
     t, data = _own(request, s, tid), await body(request)
     text, ids = _text(data), _file_ids(data)
     _take(request, "messages", s)
     with _api_errors():
         files = support_store.add_message(st.con, t, s.user_id, text, ids)
-    await _notify(request, lambda sup: sup.post_web(t, text, files))
+    user = st.accounts.by_id(s.user_id)
+    _notify_later(request, background, lambda sup: sup.post_web(user, t, text, files))
     return {"ok": True}
 
 

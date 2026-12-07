@@ -194,6 +194,12 @@ def test_upload_rejects_huge_content_length_upfront(client, cookie, monkeypatch)
     assert r.status_code == 413 and r.json()["error"]["code"] == "file_too_big"
 
 
+def test_upload_garbage_content_length_is_400(client, cookie):
+    r = client.post("/api/web/support/uploads", content=b"x", headers={**cookie, "content-length": "12abc"})
+
+    assert r.status_code == 400 and r.json()["error"]["code"] == "bad_request"
+
+
 def test_upload_folder_cap(client, cookie, app, con):
     app.state.settings.support_files_max_bytes = 100
 
@@ -303,6 +309,22 @@ def test_log_code_known_unknown_and_expired(client, cookie, con):
     assert expired.status_code == 422 and expired.json()["error"]["code"] == "log_code_unknown"
 
 
+def test_foreign_log_code_is_refused_like_unknown(client, cookie, con):
+    other = register(client, "oleg")
+    theirs = log_codes.issue(con, uid(con, "oleg"), None, "windows", "1.0")
+    anonymous = log_codes.issue(con, None, "dev", "windows", "1.0")
+
+    foreign = new_ticket(client, cookie, kind="bug", topic=None, log_code=theirs)
+    nobody = new_ticket(client, cookie, kind="bug", topic=None, log_code=anonymous)
+    unknown = new_ticket(client, cookie, kind="bug", topic=None, log_code="SN-AAAAA")
+    owner = new_ticket(client, other, kind="bug", topic=None, log_code=theirs)
+
+    assert foreign.status_code == nobody.status_code == unknown.status_code == 422
+    assert foreign.json() == unknown.json(), "чужой код неотличим от неизвестного"
+    assert owner.status_code == 201
+    assert con.execute("SELECT COUNT(*) FROM tickets").fetchone()[0] == 1
+
+
 def test_tg_id_comes_from_linked_telegram(client, cookie, app, con):
     app.state.accounts.link_tg(app.state.accounts.by_id(uid(con)), 555, "mira_tg")
 
@@ -323,6 +345,27 @@ def test_blocked_telegram_cannot_write(client, cookie, app, con):
 
 def test_account_without_telegram_is_not_blocked(client, cookie):
     assert new_ticket(client, cookie).status_code == 201
+
+
+def test_block_survives_unlinking_telegram(client, cookie, con):
+    con.execute("INSERT INTO tickets (id, user_id, tg_id, kind, platform, status, created_at) VALUES ('old', ?, 555, 'bug', 'ios', 'closed', 1)",
+                (uid(con),))
+    bans.report_block(con, "admin", 555, "спам")
+
+    r = new_ticket(client, cookie)
+
+    assert r.status_code == 403 and r.json()["error"]["code"] == "support_blocked"
+    assert con.execute("SELECT COUNT(*) FROM tickets").fetchone()[0] == 1
+
+
+def test_block_of_other_accounts_telegram_does_not_touch_me(client, cookie, con):
+    other = register(client, "oleg")
+    con.execute("INSERT INTO tickets (id, user_id, tg_id, kind, platform, status, created_at) VALUES ('old', ?, 555, 'bug', 'ios', 'closed', 1)",
+                (uid(con, "oleg"),))
+    bans.report_block(con, "admin", 555, "спам")
+
+    assert new_ticket(client, cookie).status_code == 201
+    assert new_ticket(client, other).status_code == 403
 
 
 def test_ticket_rate_limit_and_csrf_and_session(client, cookie, app):
@@ -626,6 +669,112 @@ def test_telegram_failure_does_not_break_api(client, cookie, app, con, settings)
     assert r.status_code == 201
     assert con.execute("SELECT COUNT(*) FROM tickets").fetchone()[0] == 1
     assert con.execute("SELECT COUNT(*) FROM support_messages").fetchone()[0] == 1
+
+
+def asgi_post(app, path, headers, payload):
+    """Дёргаем приложение «руками» и пишем порядок событий: TestClient дожидается и фоновых задач, по нему не видно,
+    ушёл ли ответ раньше отправки в Telegram."""
+    events, body = [], json.dumps(payload).encode()
+    raw = [(k.lower().encode(), v.encode()) for k, v in {**headers, "Content-Type": "application/json",
+                                                          "Content-Length": str(len(body)), "Host": "testserver"}.items()]
+    scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "POST", "scheme": "http", "path": path,
+             "raw_path": path.encode(), "query_string": b"", "headers": raw, "client": ("127.0.0.1", 1), "server": ("testserver", 80)}
+    sent = []
+
+    async def receive():
+        return {"type": "http.request", "body": body, "more_body": False}
+
+    async def send(message):
+        sent.append(message)
+        if message["type"] == "http.response.body" and not message.get("more_body"):
+            events.append("response_sent")
+
+    return scope, receive, send, events, sent
+
+
+class SlowSupport:
+    """Отправка в Telegram, которая тянется: пишет в `events` начало и конец."""
+
+    def __init__(self, events):
+        self.events = events
+
+    async def create_web(self, *args):
+        self.events.append("telegram_start")
+        await asyncio.sleep(0.2)
+        self.events.append("telegram_done")
+
+    async def post_web(self, *args):
+        await self.create_web()
+
+
+@pytest.mark.parametrize("path_of, payload, status", [
+    (lambda tid: "/api/web/support/tickets", {"kind": "support", "topic": "error", "platform": "web", "text": "Не работает"}, 201),
+    (lambda tid: f"/api/web/support/tickets/{tid}/messages", {"text": "Добавка"}, 201),
+])
+def test_response_does_not_wait_for_telegram(app, client, cookie, path_of, payload, status):
+    tid = new_ticket(client, cookie).json()["id"]
+    scope, receive, send, events, sent = asgi_post(app, path_of(tid), cookie, payload)
+    app.state.support = SlowSupport(events)
+
+    asyncio.run(app(scope, receive, send))
+
+    assert sent[0]["status"] == status
+    assert events == ["response_sent", "telegram_start", "telegram_done"], "ответ ушёл раньше, чем Telegram доделал"
+
+
+def test_background_telegram_error_goes_to_log_not_to_client(client, cookie, app, caplog):
+    class Broken:
+        async def create_web(self, *args):
+            raise RuntimeError("сеть упала")
+
+    app.state.support = Broken()
+
+    with caplog.at_level("ERROR", logger="sonar.support"):
+        r = new_ticket(client, cookie)
+
+    assert r.status_code == 201
+    assert any("не дошло до Telegram" in rec.message and rec.exc_info for rec in caplog.records)
+
+
+def test_topic_failure_sends_card_to_general_chat_with_ticket_number(client, cookie, app, con, settings):
+    bot = FakeBot(fail=("create_forum_topic",))
+    app.state.support = Support(bot, con, settings)
+
+    tid = new_ticket(client, cookie).json()["id"]
+
+    card, text = bot.named("send_message")
+    assert card["chat_id"] == settings.support_group_id and card["message_thread_id"] is None
+    assert f"#{tid}" in card["text"] and "реплаем" in card["text"]
+    assert text["text"] == f"#{tid}\nНе запускается" and text["message_thread_id"] is None
+    assert con.execute("SELECT topic_id FROM tickets WHERE id = ?", (tid,)).fetchone()[0] is None
+    assert con.execute("SELECT COUNT(*) FROM kv WHERE key LIKE ?", (f"relay:{settings.support_group_id}:%",)).fetchone()[0] == 2
+
+
+def test_owner_reply_in_general_chat_finds_ticket_after_topic_failure(client, cookie, app, con, settings):
+    bot = FakeBot(fail=("create_forum_topic",))
+    sup = app.state.support = Support(bot, con, settings)
+    tid = new_ticket(client, cookie).json()["id"]
+    card_id = int(con.execute("SELECT key FROM kv WHERE key LIKE 'relay:%' ORDER BY key LIMIT 1").fetchone()[0].rsplit(":", 1)[1])
+    reply = SimpleNamespace(chat=SimpleNamespace(id=GROUP), message_thread_id=None, reply_to_message=SimpleNamespace(message_id=card_id))
+    stray = SimpleNamespace(chat=SimpleNamespace(id=GROUP), message_thread_id=None, reply_to_message=SimpleNamespace(message_id=1))
+
+    assert sup.ticket_for_staff_message(reply)["id"] == tid
+    assert sup.ticket_for_staff_message(stray) is None
+
+
+def test_message_retries_topic_creation_when_ticket_has_none(client, cookie, app, con, settings):
+    app.state.support = Support(FakeBot(fail=("create_forum_topic",)), con, settings)
+    tid = new_ticket(client, cookie).json()["id"]
+    bot = FakeBot()
+    app.state.support = Support(bot, con, settings)
+
+    client.post(f"/api/web/support/tickets/{tid}/messages", json={"text": "Добавка"}, headers=cookie)
+
+    thread = con.execute("SELECT topic_id FROM tickets WHERE id = ?", (tid,)).fetchone()[0]
+    assert thread is not None and len(bot.named("create_forum_topic")) == 1
+    card, text = bot.named("send_message")
+    assert f"#{tid}" in card["text"] and card["message_thread_id"] == thread
+    assert text["text"] == "Добавка" and text["message_thread_id"] == thread
 
 
 def test_message_goes_to_same_topic(client, cookie, tg, con):
