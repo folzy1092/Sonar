@@ -54,6 +54,7 @@ async def serve_web(con, settings, status, ctx) -> None:
     app.state.on_payment = lambda order_id, outcome: payment_notice(ctx, order_id, outcome)
     logs = getattr(ctx, "logs", None)
     app.state.on_report = logs.report if logs is not None else None
+    app.state.support = getattr(ctx, "support", None)       # обращения с сайта → тема в группе поддержки (bot/support.py `create_web`)
     updater = ctx.updater
     log.info("HTTP: http://%s:%s/admin/", host, settings.port)
     reconcile = asyncio.create_task(pay.reconcile_loop(app.state))

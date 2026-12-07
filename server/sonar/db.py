@@ -203,14 +203,17 @@ CREATE TABLE IF NOT EXISTS auth_links (
 CREATE TABLE IF NOT EXISTS tickets (
   id            TEXT PRIMARY KEY,
   user_id       TEXT REFERENCES users(id),
-  tg_id         INTEGER NOT NULL,
-  kind          TEXT NOT NULL,
+  tg_id         INTEGER,                 -- NULL: обращение с сайта от аккаунта без привязанного Telegram
+  kind          TEXT NOT NULL,           -- support | bug | idea
   platform      TEXT NOT NULL,
   topic_id      INTEGER,
   status        TEXT NOT NULL,
   app_version   TEXT, os TEXT,
   created_at    INTEGER NOT NULL,
-  closed_at     INTEGER
+  closed_at     INTEGER,
+  topic         TEXT,                    -- error | payment | account | question; NULL у бота и у баг / идея
+  source        TEXT NOT NULL DEFAULT 'bot',   -- bot | web
+  log_code      TEXT                     -- код журнала SN-XXXXX, названный в обращении
 );
 CREATE TABLE IF NOT EXISTS support_messages (
   id            INTEGER PRIMARY KEY,
@@ -218,7 +221,21 @@ CREATE TABLE IF NOT EXISTS support_messages (
   author        TEXT NOT NULL,
   text          TEXT,
   file_id       TEXT, file_kind TEXT,
-  created_at    INTEGER NOT NULL
+  created_at    INTEGER NOT NULL,
+  files         TEXT                     -- JSON-список id из support_files (вложения с сайта)
+);
+-- Вложения обращений с сайта (support_store.py): сам файл — в data_dir/support_files, строка живёт до expires_at
+CREATE TABLE IF NOT EXISTS support_files (
+  id            TEXT PRIMARY KEY,
+  user_id       TEXT NOT NULL,
+  ticket_id     TEXT,                    -- NULL, пока загрузка не прикреплена к обращению
+  name          TEXT NOT NULL,
+  mime          TEXT NOT NULL,
+  size          INTEGER NOT NULL,
+  path          TEXT NOT NULL,
+  token         TEXT NOT NULL UNIQUE,    -- секрет ссылки /api/support/files/<token>
+  created_at    INTEGER NOT NULL,
+  expires_at    INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS support_blocks (tg_id INTEGER PRIMARY KEY, reason TEXT, until INTEGER);
 -- @ник → Telegram ID по сообщениям в группах: Bot API по нику не ищет (bot/chatmod.py, BOT.md §2.12м)
@@ -593,6 +610,11 @@ COLUMNS = [
     ("list_shares", "source", "TEXT"),
     # адрес вебхука (в нём токен Discord) — Fernet, как secret_enc; открытый `url` обнуляется в Webhooks.encrypt_old_urls
     ("webhooks", "url_enc", "TEXT"),
+    # обращения с сайта (support_store.py): тема, откуда пришло, код журнала; вложения сообщений
+    ("tickets", "topic", "TEXT"),
+    ("tickets", "source", "TEXT NOT NULL DEFAULT 'bot'"),
+    ("tickets", "log_code", "TEXT"),
+    ("support_messages", "files", "TEXT"),
 ]
 
 
@@ -607,8 +629,49 @@ def _migrate(con: sqlite3.Connection) -> None:
         have = {r["name"] for r in con.execute(f"PRAGMA table_info({table})")}
         if col not in have:
             con.execute(f"ALTER TABLE {table} ADD COLUMN {col} {decl}")
+    _tickets_tg_id_nullable(con)
     # индекс по добавленной колонке — только после ALTER (в SCHEMA на старой базе колонки ещё нет)
     con.execute("CREATE UNIQUE INDEX IF NOT EXISTS list_shares_source ON list_shares(user_id, source) WHERE source IS NOT NULL")
+    for name, on in SUPPORT_INDEXES:
+        con.execute(f"CREATE INDEX IF NOT EXISTS {name} ON {on}")
+
+
+# Индексы обращений — здесь, а не в SCHEMA: перестройка tickets их роняет, и создавать их надо после неё.
+SUPPORT_INDEXES = [
+    ("tickets_user", "tickets(user_id, created_at)"),
+    ("tickets_tg", "tickets(tg_id, created_at)"),
+    ("support_messages_ticket", "support_messages(ticket_id, created_at)"),
+    ("support_files_ticket", "support_files(ticket_id)"),
+    ("support_files_user", "support_files(user_id)"),
+    ("support_files_expires", "support_files(expires_at)"),
+]
+TICKET_COLUMNS = ("id, user_id, tg_id, kind, platform, topic_id, status, app_version, os, created_at, closed_at,"
+                  " topic, source, log_code")
+
+
+def _tickets_tg_id_nullable(con: sqlite3.Connection) -> None:
+    """tg_id обращения стал необязательным (с сайта пишет и аккаунт без Telegram). SQLite не снимает NOT NULL
+    через ALTER — перестройка таблицы по 12 шагам из документации SQLite («Making Other Kinds Of Table Schema Changes»).
+    Нужна только базе, где у tg_id ещё стоит NOT NULL; пустая таблица `tickets` из SCHEMA уже новая."""
+    notnull = {r["name"]: r["notnull"] for r in con.execute("PRAGMA table_info(tickets)")}
+    if not notnull.get("tg_id"):
+        return
+    con.execute("PRAGMA foreign_keys = OFF")       # вне транзакции: внутри неё PRAGMA молча ничего не делает
+    try:
+        with tx(con):
+            start = SCHEMA.index("CREATE TABLE IF NOT EXISTS tickets (")
+            ddl = SCHEMA[start:SCHEMA.index("\n);", start) + 3]
+            con.execute(ddl.replace("CREATE TABLE IF NOT EXISTS tickets", "CREATE TABLE new_tickets", 1))
+            con.execute(f"INSERT INTO new_tickets ({TICKET_COLUMNS}) SELECT {TICKET_COLUMNS} FROM tickets")
+            con.execute("DROP TABLE tickets")
+            con.execute("ALTER TABLE new_tickets RENAME TO tickets")
+            # только свои таблицы: чужие нарушения, если они были, к этой перестройке не относятся
+            broken = con.execute("PRAGMA foreign_key_check(tickets)").fetchall() + con.execute(
+                "PRAGMA foreign_key_check(support_messages)").fetchall()
+            if broken:
+                raise sqlite3.IntegrityError(f"после перестройки tickets нарушены внешние ключи: {len(broken)}")
+    finally:
+        con.execute("PRAGMA foreign_keys = ON")
 
 
 def kv_get(con: sqlite3.Connection, key: str) -> str | None:

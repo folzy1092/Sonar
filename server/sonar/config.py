@@ -36,6 +36,8 @@ class Settings:
     # ссылка на группу «Sonar Chat»: кнопка «+ Чат» и подвал постов канала (BOT.md §2.6д); пусто — их нет
     chat_url: str | None = None
     support_group_id: int | None = None
+    # общий предел папки вложений обращений с сайта (data_dir/support_files), байт; SONAR_SUPPORT_FILES_MAX_GB
+    support_files_max_bytes: int = 10 * 1024 ** 3
     log_chat_id: int | None = None
     data_thread_id: int | None = None   # тема «Data» лог-группы (бэкапы), создана другим ботом
     port: int = 8080
@@ -78,6 +80,7 @@ def load(env_file: Path | None = None) -> Settings:
         s.data_dir = Path(os.environ["SONAR_DATA_DIR"])
     if os.getenv("SONAR_CHANNEL"):
         s.channel = os.environ["SONAR_CHANNEL"].strip()
+    s.support_files_max_bytes = _support_files_cap(s.support_files_max_bytes)
     s.chat_url = os.getenv("SONAR_CHAT_URL", "").strip() or None
     if os.getenv("SONAR_SITE_URL"):
         s.site_url = os.environ["SONAR_SITE_URL"].rstrip("/")
@@ -90,6 +93,15 @@ def load(env_file: Path | None = None) -> Settings:
             key_file.write_text(Fernet.generate_key().decode())
         s.fernet_key = key_file.read_text().strip()
     return s
+
+
+def _support_files_cap(default: int) -> int:
+    """SONAR_SUPPORT_FILES_MAX_GB — число гигабайт (можно дробное); пусто или мусор — значение по умолчанию."""
+    try:
+        gb = float(os.getenv("SONAR_SUPPORT_FILES_MAX_GB", "").replace(",", ".") or 0)
+    except ValueError:
+        return default
+    return int(gb * 1024 ** 3) if gb > 0 else default
 
 
 def _payments(s: Settings) -> None:

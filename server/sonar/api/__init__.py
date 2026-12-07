@@ -9,7 +9,7 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.gzip import GZipMiddleware
 
-from . import auth, community, diag, dm, eq, errors, friends, groups, home, inbox, integrations, lyrics, me, misc, pay, playlists, public, reports, services, share, status, sync, updates, web, web_account, web_security, webhooks
+from . import auth, community, diag, dm, eq, errors, friends, groups, home, inbox, integrations, lyrics, me, misc, pay, playlists, public, reports, services, share, status, sync, updates, web, web_account, web_security, web_support, webhooks
 from .. import live
 from .deps import API_PER_IP, AUTH_PER_IP, ORDERS_PER_IP, ORDERS_WINDOW_S, WINDOW_S, Limiter, client_ip
 from .errors import PREFIX, error, is_api
@@ -41,6 +41,7 @@ def install(app: FastAPI) -> None:
     order_limit = Limiter(limit=ORDERS_PER_IP, window_s=ORDERS_WINDOW_S)
     app.state.api_limits = (api_limit, auth_limit)
     app.state.order_limit = order_limit
+    app.state.support_limits = web_support.make_limits()     # на аккаунт: обращения, сообщения, загрузки
 
     @app.middleware("http")
     async def rate_limit(request: Request, call_next):
@@ -69,7 +70,7 @@ def install(app: FastAPI) -> None:
 
     for router in (misc.router, status.router, auth.router, me.router, sync.router, services.router,
                    integrations.router, public.router, updates.router, updates.builds_router, diag.router, lyrics.router, share.router, reports.router,
-                   eq.router, friends.router, groups.router, playlists.router, dm.router, live.router, home.router, webhooks.router, inbox.router, community.router, pay.router, web.router, web_security.router, web_account.router):
+                   eq.router, friends.router, groups.router, playlists.router, dm.router, live.router, home.router, webhooks.router, inbox.router, community.router, pay.router, web.router, web_security.router, web_account.router, web_support.router, web_support.files_router):
         app.include_router(router, prefix=PREFIX)
     app.include_router(misc.router, include_in_schema=False)  # старые пути в корне — алиасы
     app.include_router(updates.downloads)  # файлы сборок — /downloads, вне /api и его лимита

@@ -866,6 +866,52 @@ CREATE INDEX log_codes_created ON log_codes(created_at);
 Сам журнал не хранится. Строки старше 30 дней (`RETENTION_MS`) стираются при выдаче кода, не чаще раза в час.
 Ссылка на сообщение — `https://t.me/c/<chat_id без -100>/<message_id>` (`log_codes.link`).
 
+## Обращения в поддержку (сервер, 2026-12-07, `server/sonar/support_store.py`, `bot/support.py`)
+
+Одно хранилище для бота и кабинета сайта (WEB_ACCOUNT Э6).
+
+```sql
+CREATE TABLE tickets (
+  id          TEXT PRIMARY KEY,                -- token_hex(4), он же номер «#id» в теме
+  user_id     TEXT REFERENCES users(id),       -- при удалении аккаунта обнуляется вручную (Accounts.delete)
+  tg_id       INTEGER,                         -- NULL: с сайта, Telegram не привязан (раньше NOT NULL)
+  kind        TEXT NOT NULL,                   -- support | bug | idea (у бота — bug | idea)
+  platform    TEXT NOT NULL,                   -- windows | ios | android | web
+  topic_id    INTEGER,                         -- тема форума в группе поддержки
+  status      TEXT NOT NULL,                   -- open | closed
+  app_version TEXT, os TEXT,
+  created_at  INTEGER NOT NULL, closed_at INTEGER,
+  topic       TEXT,                            -- error | payment | account | question; только у support с сайта
+  source      TEXT NOT NULL DEFAULT 'bot',     -- bot | web
+  log_code    TEXT                             -- SN-XXXXX из log_codes
+);
+CREATE TABLE support_messages (
+  id INTEGER PRIMARY KEY, ticket_id TEXT NOT NULL REFERENCES tickets(id) ON DELETE CASCADE,
+  author TEXT NOT NULL,                        -- user | admin
+  text TEXT, file_id TEXT, file_kind TEXT,     -- file_id — вложение из Telegram (в т. ч. ответ владельца файлом)
+  created_at INTEGER NOT NULL,
+  files TEXT                                   -- JSON-список id из support_files (вложения с сайта) или NULL
+);
+CREATE TABLE support_files (
+  id TEXT PRIMARY KEY,                         -- token_hex(8); на диске — <id>.<расширение>
+  user_id TEXT NOT NULL,                       -- чей файл; строки стираются вместе с аккаунтом (без внешнего ключа — файлы с диска стирает код)
+  ticket_id TEXT,                              -- NULL, пока загрузка не прикреплена к обращению
+  name TEXT NOT NULL, mime TEXT NOT NULL, size INTEGER NOT NULL,
+  path TEXT NOT NULL,                          -- абсолютный путь в data_dir/support_files
+  token TEXT NOT NULL UNIQUE,                  -- секрет ссылки /api/support/files/<token>
+  created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL   -- expires_at = created_at + 30 дней
+);
+-- индексы (создаются в _migrate, после возможной перестройки tickets): tickets(user_id, created_at), tickets(tg_id, created_at),
+-- support_messages(ticket_id, created_at), support_files(ticket_id), support_files(user_id), support_files(expires_at)
+```
+
+Миграция старой базы: `tg_id` был `NOT NULL`, а SQLite не снимает это через `ALTER`, поэтому `_migrate` перестраивает
+`tickets` по 12 шагам из документации SQLite (`PRAGMA foreign_keys = OFF` → `new_tickets` → копия строк → `DROP` →
+`RENAME` → `foreign_key_check`), только если у `tg_id` ещё стоит `NOT NULL`; `support_messages` с `ON DELETE CASCADE`
+остаётся рабочей. Бот пишет в самое свежее открытое обращение по `tg_id`. Файлы старше 30 дней и не прикреплённые
+старше суток стираются (`support_store.prune`, раз в час при загрузке); общий размер папки ограничен
+`SONAR_SUPPORT_FILES_MAX_GB` (10 ГБ).
+
 ## Групповые чаты (сервер, 2026-11-30, `server/sonar/groups.py`)
 
 ```sql

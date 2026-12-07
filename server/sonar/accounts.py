@@ -17,7 +17,7 @@ from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHashError, VerifyMismatchError
 from cryptography.fernet import Fernet, InvalidToken
 
-from . import bans
+from . import bans, support_store
 from .db import now_ms, tx
 
 LOGIN_RE = re.compile(r"^[a-z0-9_.]{3,24}$")
@@ -281,11 +281,15 @@ class Accounts:
         uid = user.id
         with tx(self.con):
             self.con.execute("UPDATE users SET referred_by = NULL WHERE referred_by = ?", (uid,))
+            # обращения с сайта без Telegram больше ничьи — стираем (сообщения каскадом); из бота остаются по tg_id
+            self.con.execute("DELETE FROM tickets WHERE user_id = ? AND tg_id IS NULL", (uid,))
             self.con.execute("UPDATE tickets SET user_id = NULL WHERE user_id = ?", (uid,))
+            files = support_store.take_user_files(self.con, uid)      # вложения обращений: строки здесь, файлы — после коммита
             for table, column in (("auth_links", "user_id"), ("deep_reminders", "user_id"),
                                   ("lyrics_translate_usage", "user_id"), ("lyrics_overrides", "scope")):
                 self.con.execute(f"DELETE FROM {table} WHERE {column} = ?", (uid,))
             self.con.execute("DELETE FROM users WHERE id = ?", (uid,))
+        support_store.unlink_files(files)
 
     def update_profile(self, user: User, username: str | None = None, display_name: str | None = None) -> User:
         """@username — по правилам логина, свободный (среди чужих логинов и ников); имя — 1…48 символов.

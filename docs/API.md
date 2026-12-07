@@ -304,6 +304,26 @@ TasteMatch = {percent: 0…100, level: "very" | "similar" | "different",
 браузера и «Разрешить» (активна через 3 с), разрешает тот, у кого Telegram привязан к аккаунту. Токена в теле ответов нет —
 только cookie.
 
+### Сайт: поддержка (`/api/web/support/*`, `/api/support/files/*`; сервер — 2026-12-07, WEB_ACCOUNT Э6, `server/sonar/support_store.py`, `api/web_support.py`)
+
+Одно хранилище обращений, два входа: бот (`bot/support.py`) и кабинет. Человек видит на сайте и свои обращения из бота
+(по `user_id`, а если Telegram привязан — и по его `tg_id`); ответ владельца из темы в группе поддержки уходит в Telegram
+(если `tg_id` есть) и всегда попадает на сайт. Сессия — cookie `sonar_web`; небезопасные методы — только с `Origin` сайта
+(иначе `403 bad_origin`). Ошибки — `{"error": {"code", "message"}}`.
+
+| Запрос | Тело | Ответ |
+|---|---|---|
+| `POST /web/support/uploads` | `multipart/form-data`, одно поле `file` — **один** файл за запрос (Cloudflare режет тело на 100 МБ) | `201 {id, name, size, mime}`. Только картинки и видео: расширение из `jpg jpeg png webp gif heic mp4 mov webm m4v` и заявленный тип `image/*` / `video/*` того же рода (пустой или `application/octet-stream` — тип берётся по расширению: Windows шлёт `.heic` без типа), иначе `415 bad_file_type`. Больше 100 МБ (`MAX_FILE_BYTES`) — `413 file_too_big` (тело читается кусками и обрывается на пределе); папка вложений полна (`SONAR_SUPPORT_FILES_MAX_GB`, по умолчанию 10 ГБ) — `507 storage_full`; нет файла или он пуст — `400 bad_request`. Файл лежит как `data_dir/support_files/<id>.<расширение>`; не прикреплённый за сутки — удаляется |
+| `GET /web/support/tickets?before=&limit=` | — | `200 {items, next_before}` — свои обращения, новые первыми. Элемент: `{id, kind: "support" \| "bug" \| "idea", topic: "error" \| "payment" \| "account" \| "question" \| null, platform: "windows" \| "ios" \| "android" \| "web", status: "waiting" \| "answered" \| "closed", source: "bot" \| "web", created_at, updated_at, preview}`. `status`: `closed` — закрыто; `answered` — последнее сообщение от владельца; иначе `waiting`. `updated_at` — время последнего сообщения, `preview` — начало первого текста человека (до 120 знаков). Курсор и `limit` — как у `GET /web/purchases` (`"<created_at>:<id>"`, 1–50, по умолчанию 20) |
+| `GET /web/support/tickets/{id}` | — | `200` — элемент списка + `log_code`, `closed_at`, `messages: [{id, author: "user" \| "admin", text, created_at, files: [{id, name, size, mime}], file_kind}]`. `file_kind` (`photo`, `video`, `document`…) — владелец ответил файлом в Telegram: на сайт он не скачивается, показываем текст и «вложение в Telegram». Чужое или нет такого — `404 not_found` |
+| `POST /web/support/tickets` | `{kind: "support" \| "bug" \| "idea", topic?, platform, text, log_code?, files?: [id, ≤ 5]}` | `201 {id}`. `topic` обязателен только у `support`. `text` — 1–4000 знаков после обрезки пробелов. У `idea` только текст: `files` и `log_code` — `422 idea_text_only`. `files` — только свои неприкреплённые живые загрузки, иначе `422 files_invalid`. `log_code` (в любом написании — `sn 7k4qx`) — известный и не старше 30 дней, иначе `422 log_code_unknown`. Другие ошибки полей — `422 bad_kind` / `bad_topic` / `bad_platform` / `bad_text`. Блок обращений по Telegram ID аккаунта — `403 support_blocked`. `tg_id` обращения — привязанный Telegram аккаунта или `NULL`. Обращение уходит темой в группу поддержки; сбой Telegram ответ не меняет |
+| `POST /web/support/tickets/{id}/messages` | `{text, files?}` | `201 {ok: true}`. Закрытое — `409 ticket_closed`. Остальные проверки — как выше |
+| `GET /web/support/files/{id}` | — | Своя загрузка файлом (автору, по сессии). Чужая, истёкшая, стёртая — `404` |
+| `GET /support/files/{token}` | — | **Без сессии** — ссылка для владельца в теме (файлы больше 50 МБ в Telegram не уходят, вместо них строка со ссылкой на 30 дней). `Content-Type` — из белого списка по расширению, `Content-Disposition: attachment`, `X-Content-Type-Options: nosniff`. Нет токена или срок вышел — `404`. Токен (`secrets.token_urlsafe(24)`) — секрет, `id` файла по этому пути не годится |
+
+Лимиты на аккаунт в час: 10 обращений, 60 сообщений, 30 загрузок — дальше `429 too_many`. Вложения живут 30 дней
+(`expires_at`), чистка ленивая, раз в час при загрузке. Удаление аккаунта стирает его вложения с диска и из базы.
+
 ## 2. Сервисы
 
 ### Префиксы ref

@@ -5,21 +5,30 @@
 """
 from __future__ import annotations
 
+import logging
 import secrets
 import sqlite3
 
 from aiogram import Bot
-from aiogram.exceptions import TelegramBadRequest
-from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message
+from aiogram.exceptions import TelegramAPIError, TelegramBadRequest
+from aiogram.types import FSInputFile, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
-from .. import bans
+from .. import bans, log_codes
 from ..accounts import User
 from ..config import Settings
 from ..db import kv_get, kv_set, now_ms
 from .emoji import e, h, icon
 from .screens import PLATFORMS, code, quote
 
-KIND = {"bug": "🐞 Баг", "idea": "💡 Идея"}
+log = logging.getLogger("sonar.support")
+
+KIND = {"bug": "🐞 Баг", "idea": "💡 Идея", "support": "💬 Поддержка"}
+KIND_NAME = {"bug": "Баг", "idea": "Идея", "support": "Поддержка"}          # для заголовка темы — без значка
+TOPIC_NAME = {"error": "Ошибка", "payment": "Оплата", "account": "Аккаунт", "question": "Вопрос"}
+PLATFORM_NAME = {**PLATFORMS, "web": "Сайт"}
+TELEGRAM_FILE_MAX = 50 * 1024 * 1024    # Bot API не шлёт файлы крупнее; дальше — ссылка на файл на сервере
+TELEGRAM_PHOTO_MAX = 10 * 1024 * 1024   # у send_photo предел меньше
+PHOTO_MIME = ("image/jpeg", "image/png", "image/webp")
 
 
 class Support:
@@ -35,7 +44,9 @@ class Support:
         return bool(self.s.support_group_id)
 
     def open_ticket(self, tg_id: int) -> sqlite3.Row | None:
-        return self.con.execute("SELECT * FROM tickets WHERE tg_id = ? AND status = 'open'", (tg_id,)).fetchone()
+        # открытых может быть несколько (с сайта обращение заводится и при открытом из бота): бот пишет в самое свежее
+        return self.con.execute("SELECT * FROM tickets WHERE tg_id = ? AND status = 'open' ORDER BY created_at DESC LIMIT 1",
+                                (tg_id,)).fetchone()
 
     def ticket(self, tid: str) -> sqlite3.Row | None:
         return self.con.execute("SELECT * FROM tickets WHERE id = ?", (tid,)).fetchone()
@@ -92,16 +103,20 @@ class Support:
 
     async def reply(self, t: sqlite3.Row, msg: Message) -> None:
         """Ответ поддержки → пользователю: «💬 Поддержка:» + текст или медиа."""
-        head = f"{e('support')} <b>Поддержка:</b>"
-        if msg.text:
-            await self.bot.send_message(t["tg_id"], f"{head}\n{h(msg.text)}", parse_mode="HTML")
-        else:
-            cap = f"{head}\n{h(msg.caption)}" if msg.caption else head
-            await self.bot.copy_message(chat_id=t["tg_id"], from_chat_id=msg.chat.id, message_id=msg.message_id,
-                                        caption=cap, parse_mode="HTML")
+        if t["tg_id"]:      # обращение с сайта от аккаунта без Telegram: человек увидит ответ на сайте
+            await self._deliver(t["tg_id"], msg)
         file_id, kind = _file(msg)
         self.con.execute("INSERT INTO support_messages (ticket_id, author, text, file_id, file_kind, created_at) VALUES (?,?,?,?,?,?)",
                          (t["id"], "admin", msg.text or msg.caption, file_id, kind, now_ms()))
+
+    async def _deliver(self, tg_id: int, msg: Message) -> None:
+        head = f"{e('support')} <b>Поддержка:</b>"
+        if msg.text:
+            await self.bot.send_message(tg_id, f"{head}\n{h(msg.text)}", parse_mode="HTML")
+        else:
+            cap = f"{head}\n{h(msg.caption)}" if msg.caption else head
+            await self.bot.copy_message(chat_id=tg_id, from_chat_id=msg.chat.id, message_id=msg.message_id,
+                                        caption=cap, parse_mode="HTML")
 
     async def verdict(self, tid: str, accepted: bool) -> bool:
         """«Принять» / «Отклонить»: сообщить пользователю. Обращение остаётся открытым до «Закрыть»."""
@@ -114,7 +129,8 @@ class Support:
             text = f"{e('success')} {what} {code('#' + tid)} {e('confirm')} {'принята' if idea else 'принят'}"
         else:
             text = f"{e('cancel')} {what} {code('#' + tid)} {'отклонена' if idea else 'отклонён'}"
-        await self.bot.send_message(t["tg_id"], text, parse_mode="HTML")
+        if t["tg_id"]:
+            await self.bot.send_message(t["tg_id"], text, parse_mode="HTML")
         return True
 
     async def close(self, tid: str, notify_user: bool) -> None:
@@ -122,7 +138,7 @@ class Support:
         t = self.ticket(tid)
         self.con.execute("UPDATE tickets SET status = CASE WHEN status = 'open' THEN 'closed' ELSE status END,"
                          " closed_at = COALESCE(closed_at, ?) WHERE id = ?", (now_ms(), tid))
-        if notify_user and t:
+        if notify_user and t and t["tg_id"]:
             await self.bot.send_message(t["tg_id"], ticket_closed(tid), parse_mode="HTML")
         if t and t["topic_id"]:
             try:
@@ -132,6 +148,75 @@ class Support:
         if t:
             await self.bot.send_message(self.staff_chat, f"{e('closed')} Обращение {code('#' + tid)} закрыто.",
                                         parse_mode="HTML", message_thread_id=t["topic_id"])
+
+    # ---- обращения с сайта (api/web_support.py): в базе они уже есть, здесь — тема в группе и файлы ----
+
+    async def create_web(self, user: User, t: sqlite3.Row, text: str, files: list[sqlite3.Row],
+                         code_row: sqlite3.Row | None = None) -> None:
+        """Новое обращение с сайта → тема форума (или личка владельца) с карточкой, текстом и файлами."""
+        if not self.staff_chat:
+            return
+        tid, topic_id = t["id"], None
+        if self.topics:
+            title = " · ".join([f"#{tid}", KIND_NAME[t["kind"]], *([TOPIC_NAME[t["topic"]]] if t["topic"] else []),
+                                PLATFORM_NAME.get(t["platform"], t["platform"])]) + f" — @{user.username}"
+            topic_id = (await self.bot.create_forum_topic(chat_id=self.staff_chat, name=title[:128])).message_thread_id
+            self.con.execute("UPDATE tickets SET topic_id = ? WHERE id = ?", (topic_id, tid))
+        sent = await self.bot.send_message(self.staff_chat, self._web_card(user, t, code_row), parse_mode="HTML",
+                                           message_thread_id=topic_id, reply_markup=self._staff_kb(tid),
+                                           disable_web_page_preview=True)
+        self._remember(sent, tid)
+        await self._to_staff(self.ticket(tid), text, files)
+
+    async def post_web(self, t: sqlite3.Row, text: str, files: list[sqlite3.Row]) -> None:
+        """Новое сообщение человека в обращение с сайта → в ту же тему."""
+        if self.staff_chat:
+            await self._to_staff(t, text, files)
+
+    def _web_card(self, user: User, t: sqlite3.Row, code_row: sqlite3.Row | None) -> str:
+        what = [KIND[t["kind"]]] + ([TOPIC_NAME[t["topic"]]] if t["topic"] else []) + [PLATFORM_NAME.get(t["platform"], t["platform"])]
+        tg = f"ID {code(user.tg_id)}" if t["tg_id"] else "не привязан"
+        who = f"Кто: {code('@' + user.username)} · {code(f'#{user.number}')} · Telegram: {tg} · с сайта"
+        lines = [who, f"Профиль: {self.s.site_url}/@{h(user.username)}"]
+        if t["log_code"]:
+            url, mark = log_codes.link(code_row), code(t["log_code"])
+            lines.append("Код журнала: " + (f'<a href="{url}">{mark}</a>' if url else mark))
+        hint = "" if self.topics else "\nОтветь реплаем на сообщение ниже — ответ уйдёт на сайт."
+        return f"{e('support')} <b>Обращение {code('#' + t['id'])}</b> · {' · '.join(what)}\n{quote(chr(10).join(lines))}{hint}"
+
+    async def _to_staff(self, t: sqlite3.Row, text: str, files: list[sqlite3.Row]) -> None:
+        body = text if self.topics else f"#{t['id']}\n{text}"      # в личке владельца тем нет — номер обращения в тексте
+        self._remember(await self.bot.send_message(self.staff_chat, body, message_thread_id=t["topic_id"]), t["id"])
+        for f in files:
+            await self._send_file(t, f)
+
+    def _remember(self, sent: Message, tid: str) -> None:
+        """Без тем ответ владельца реплаем находит обращение по сообщению (`ticket_for_staff_message`)."""
+        kv_set(self.con, f"relay:{self.staff_chat}:{sent.message_id}", tid)
+
+    async def _send_file(self, t: sqlite3.Row, f: sqlite3.Row) -> None:
+        """До 50 МБ — самим файлом, крупнее (или Telegram не принял) — ссылкой на файл на сервере."""
+        if f["size"] <= TELEGRAM_FILE_MAX:
+            try:
+                return self._remember(await self._upload(t, f), t["id"])
+            except TelegramAPIError:
+                log.warning("файл %s обращения %s не ушёл в Telegram, шлём ссылку", f["id"], t["id"], exc_info=True)
+        link = f"{self.s.site_url}/api/support/files/{f['token']}"
+        text = f"Файл {f['name']}, {_size(f['size'])}: {link} (30 дней)"
+        self._remember(await self.bot.send_message(self.staff_chat, text, message_thread_id=t["topic_id"]), t["id"])
+
+    async def _upload(self, t: sqlite3.Row, f: sqlite3.Row) -> Message:
+        media = FSInputFile(f["path"], filename=f["name"])
+        args = {"chat_id": self.staff_chat, "message_thread_id": t["topic_id"], "caption": f["name"]}
+        if f["mime"] in PHOTO_MIME and f["size"] <= TELEGRAM_PHOTO_MAX:
+            return await self.bot.send_photo(photo=media, **args)
+        if f["mime"] == "video/mp4":
+            return await self.bot.send_video(video=media, **args)
+        return await self.bot.send_document(document=media, **args)
+
+
+def _size(n: int) -> str:
+    return f"{n / 1024 ** 3:.1f} ГБ" if n >= 1024 ** 3 else f"{max(1, round(n / 1024 ** 2))} МБ"
 
 
 def _file(msg: Message) -> tuple[str | None, str | None]:
