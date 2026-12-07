@@ -180,4 +180,12 @@ export default {
   'Войди в аккаунт Sonar, лайки и плейлисты будут на всех устройствах': 'Inicia sesión en Sonar: tus me gusta y playlists estarán en todos tus dispositivos',
   'Синхронизировано: отправлено {a}, получено {b}': 'Sincronizado: enviados {a}, recibidos {b}',
   'Всё уже синхронизировано': 'Todo ya está sincronizado',
+  'Отправить журнал': 'Enviar registro',
+  'Отправляю…': 'Enviando…',
+  'Код {code} скопирован — вставь его в обращение': 'Código {code} copiado: pégalo en tu solicitud',
+  'Код {code} — вставь его в обращение': 'Código {code}: pégalo en tu solicitud',
+  'Скопировать ещё раз': 'Copiar otra vez',
+  'Не получилось отправить журнал. Проверь интернет и попробуй ещё раз': 'No se pudo enviar el registro. Revisa tu conexión e inténtalo de nuevo',
+  'Ещё раз': 'Otra vez',
+  'Конец журнала уйдёт на сервер, а ты получишь код для обращения': 'El final del registro se envía al servidor y recibes un código para tu solicitud',
 } satisfies Record<string, string>

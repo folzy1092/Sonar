@@ -346,14 +346,20 @@ final class CrashLogTests: XCTestCase {
 
     func testReportServerRequest() throws {
         let server = ReportServer(client: APIClient(base: URL(string: "https://try-sonar.ru/api")!, token: "sess"))
-        let request = try server.request(caption: "💥 Падение", fileName: "sonar.log", text: "PANIC боль")
+        let request = try server.request(caption: "💥 Падение", fileName: "sonar.log", text: "PANIC боль",
+                                         version: "0.4.0", deviceId: "dev-1")
         XCTAssertEqual(request.url?.absoluteString, "https://try-sonar.ru/api/reports")
         XCTAssertEqual(request.httpMethod, "POST")
         XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer sess")
         XCTAssertEqual(request.timeoutInterval, ReportServer.timeout)
         let body = try XCTUnwrap(request.httpBody)
         let json = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: String])
-        XCTAssertEqual(json, ["caption": "💥 Падение", "name": "sonar.log", "log": "PANIC боль"])
+        XCTAssertEqual(json, ["caption": "💥 Падение", "name": "sonar.log", "log": "PANIC боль",
+                              "platform": "ios", "version": "0.4.0", "device_id": "dev-1"])
+        // без id устройства поля нет вовсе
+        let noDevice = try server.request(caption: "c", fileName: "a.log", text: "x", version: "0.4.0")
+        let noDeviceJSON = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(noDevice.httpBody)) as? [String: String])
+        XCTAssertNil(noDeviceJSON["device_id"])
         // без входа — без заголовка сессии
         let anonymous = ReportServer(client: APIClient(base: URL(string: "https://try-sonar.ru/api")!))
         XCTAssertNil(try anonymous.request(caption: "", fileName: "a.log", text: "x").value(forHTTPHeaderField: "Authorization"))
@@ -370,6 +376,26 @@ final class CrashLogTests: XCTestCase {
             XCTFail("429 — это ошибка, отчёт должен уйти запасным путём")
         } catch let error as APIError {
             XCTAssertEqual(error.code, "too_many")
+        }
+    }
+
+    func testReportServerReadsJournalCode() async throws {
+        XCTAssertEqual(ReportServer.code(in: Data(#"{"code":"SN-7K4QX","expires_at":1800000000000}"#.utf8)), "SN-7K4QX")
+        XCTAssertEqual(ReportServer.code(in: Data(#"{"code":" SN-7K4QX "}"#.utf8)), "SN-7K4QX")
+        for bad in ["", "{}", #"{"code":""}"#, #"{"code":5}"#, "не json"] {
+            XCTAssertNil(ReportServer.code(in: Data(bad.utf8)), bad)
+        }
+        let ok = ReportServer(client: APIClient(base: URL(string: "https://x.test/api")!, fetch: { _ in
+            (Data(#"{"code":"SN-7K4QX","expires_at":1}"#.utf8), 200)
+        }))
+        let code = try await ok.sendJournal(text: "лог", deviceId: "dev-1", build: "12", stamp: 1)
+        XCTAssertEqual(code, "SN-7K4QX")
+        let noCode = ReportServer(client: APIClient(base: URL(string: "https://x.test/api")!, fetch: { _ in (Data(), 204) }))
+        do {
+            _ = try await noCode.sendJournal(text: "лог", deviceId: nil, build: "12", stamp: 1)
+            XCTFail("без кода кнопка «Отправить журнал» должна показать ошибку")
+        } catch let error as APIError {
+            XCTAssertEqual(error.code, "no_code")
         }
     }
 

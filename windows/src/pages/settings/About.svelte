@@ -3,6 +3,8 @@
   // ниже карточки — версия, приглашения · бета-версии · платежи, ссылки наружу со значком ↗ и сброс
   // настроек. Двойной клик по знаку — проверка обновлений: знак раскручивается, нет новых — на его месте
   // рисуется галочка; есть — открывается раздел «Обновления».
+  // «Отправить журнал» — конец журнала на сервер, в ответ код SN-XXXXX: показываем крупно и кладём в буфер
+  // (менять в обоих местах: iPhone — `AboutSection.swift`).
   import Icon from '../../components/Icon.svelte'
   import Card from '../../components/settings/Card.svelte'
   import Switch from '../../components/settings/Switch.svelte'
@@ -35,6 +37,9 @@
   let taps = 0
   let tapTimer: ReturnType<typeof setTimeout> | undefined
   let confirm = $state(false)
+
+  /** idle → sending → done (код получен) | failed */
+  let report = $state<{ phase: 'idle' | 'sending' | 'failed' } | { phase: 'done'; code: string; copied: boolean }>({ phase: 'idle' })
 
   const hasUpdate = $derived(['available', 'downloading', 'ready', 'installing'].includes(updater.phase))
   const status = $derived(
@@ -81,6 +86,33 @@
       toast.show(updater.error || t('Не удалось проверить обновления'))
     }
     mark = 'idle'
+  }
+
+  async function copyCode(code: string): Promise<boolean> {
+    try {
+      await navigator.clipboard.writeText(code)
+      return true
+    } catch {
+      toast.show(t('Не получилось скопировать'))
+      return false
+    }
+  }
+
+  async function sendLog() {
+    if (report.phase === 'sending') return
+    report = { phase: 'sending' }
+    try {
+      const code = await api.reportSendNow()
+      report = { phase: 'done', code, copied: await copyCode(code) }
+    } catch {
+      report = { phase: 'failed' }
+    }
+  }
+
+  async function recopy() {
+    if (report.phase !== 'done') return
+    const copied = await copyCode(report.code)
+    report = { phase: 'done', code: report.code, copied }
   }
 
   function versionClick() {
@@ -134,6 +166,29 @@
       <span class="out" aria-hidden="true">↗</span>
     </button>
   {/each}
+</Card>
+
+<Card>
+  {#if report.phase === 'done'}
+    <div class="sent">
+      <code class="code">{report.code}</code>
+      <small>{report.copied ? t('Код {code} скопирован — вставь его в обращение', { code: report.code }) : t('Код {code} — вставь его в обращение', { code: report.code })}</small>
+      <button class="again" onclick={recopy}><Icon name="copy" size={13} /> {t('Скопировать ещё раз')}</button>
+    </div>
+  {:else}
+    <button class="row link" onclick={sendLog} disabled={report.phase === 'sending'}>
+      <span class="ic"><Icon name="send" size={16} /></span>
+      <span class="txt">
+        <b>{report.phase === 'sending' ? t('Отправляю…') : t('Отправить журнал')}</b>
+        <small>
+          {report.phase === 'failed'
+            ? t('Не получилось отправить журнал. Проверь интернет и попробуй ещё раз')
+            : t('Конец журнала уйдёт на сервер, а ты получишь код для обращения')}
+        </small>
+      </span>
+      {#if report.phase === 'failed'}<span class="num retry">{t('Ещё раз')}</span>{/if}
+    </button>
+  {/if}
 </Card>
 
 <div class="reset">
@@ -308,6 +363,43 @@
   .link:hover .out {
     color: var(--text);
     transform: translate(2px, -2px);
+  }
+  .retry {
+    font-size: calc(13px * var(--fs, 1));
+    color: var(--accent);
+  }
+  .sent {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+    padding: 12px 0;
+    text-align: center;
+  }
+  .code {
+    font-family: var(--font-mono, ui-monospace, 'Cascadia Mono', Consolas, monospace);
+    font-size: calc(28px * var(--fs, 1));
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    user-select: all;
+  }
+  .sent small {
+    font-size: calc(12px * var(--fs, 1));
+    line-height: 1.45;
+    color: var(--text-3);
+  }
+  .again {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 6px 10px;
+    border-radius: 9px;
+    font-size: calc(12px * var(--fs, 1));
+    color: var(--text-2);
+    transition: background var(--fast) var(--ease);
+  }
+  .again:hover {
+    background: var(--hover);
   }
   .reset {
     display: flex;

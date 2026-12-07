@@ -500,6 +500,8 @@ export const api = {
   resolveLink: (url: string) => call<LinkItem>('resolve_link', { url }),
   reportPending: () => call<CrashReport | null>('report_pending'),
   reportSend: (context: { style: string; queue: number }) => call<ReportSent>('report_send', { context }),
+  /** «Отправить журнал» в «О приложении»: код `SN-XXXXX` от сервера (менять в обоих местах: iPhone — `AboutSection.swift`). */
+  reportSendNow: () => call<string>('report_send_now'),
   reportDismiss: () => call<void>('report_dismiss'),
   logFrontend: (level: 'error' | 'warn', message: string) => call<void>('log_frontend', { level, message }),
   syncNow: () => call<{ pushed: number; pulled: number; plays: number }>('sync_now'),

@@ -18,7 +18,9 @@ final class CrashReportCenter {
 
     private static func sendThroughServer(_ report: CrashReport) async throws {
         guard let server = ReportServer.live else { throw APIError.serverOff }
-        try await server.send(caption: report.caption, fileName: report.fileName, text: report.text)
+        // код журнала здесь не нужен: плашка сбоя его не показывает
+        _ = try await server.send(caption: report.caption, fileName: report.fileName, text: report.text,
+                                  deviceId: AccountStore.shared.deviceDescriptor.id)
     }
 
     enum Phase: Equatable {

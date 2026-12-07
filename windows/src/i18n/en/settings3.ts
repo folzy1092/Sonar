@@ -180,4 +180,12 @@ export default {
   'Войди в аккаунт Sonar, лайки и плейлисты будут на всех устройствах': 'Sign in to Sonar, your likes and playlists will be on every device',
   'Синхронизировано: отправлено {a}, получено {b}': 'Synced: sent {a}, received {b}',
   'Всё уже синхронизировано': 'Everything is already in sync',
+  'Отправить журнал': 'Send log',
+  'Отправляю…': 'Sending…',
+  'Код {code} скопирован — вставь его в обращение': 'Code {code} copied — paste it into your request',
+  'Код {code} — вставь его в обращение': 'Code {code} — paste it into your request',
+  'Скопировать ещё раз': 'Copy again',
+  'Не получилось отправить журнал. Проверь интернет и попробуй ещё раз': "Couldn't send the log. Check your internet and try again",
+  'Ещё раз': 'Try again',
+  'Конец журнала уйдёт на сервер, а ты получишь код для обращения': 'The end of the log goes to the server and you get a code for your request',
 }

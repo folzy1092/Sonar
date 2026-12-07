@@ -326,6 +326,7 @@ pub fn run() {
       commands::resolve_link,
       commands::report_pending,
       commands::report_send,
+      commands::report_send_now,
       commands::report_dismiss,
       commands::log_frontend,
       commands::connect_soundcloud,

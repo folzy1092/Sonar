@@ -1099,6 +1099,19 @@ pub async fn report_send(core: State<'_, Arc<Core>>, db: State<'_, Db>, context:
   Ok(sent)
 }
 
+/// «Отправить журнал» в «О приложении»: конец журнала этого запуска через сервер Sonar, в ответ — код `SN-XXXXX`.
+/// Без запасного пути в «Загрузки»: код нужен только от сервера, ошибка уходит в интерфейс.
+#[tauri::command]
+pub async fn report_send_now(core: State<'_, Arc<Core>>, db: State<'_, Db>) -> Res<String> {
+  crate::offline::guard()?;
+  let device = db.0.lock().unwrap().device_id().map_err(err)?;
+  let server = crate::crashlog::Server {
+    base: crate::account::base(&db.0),
+    token: crate::sync::configured(&db.0).map(|(_, token)| token),
+  };
+  crate::crashlog::send_now(core.sonar(), &server, &device).await.map_err(err)
+}
+
 #[tauri::command]
 pub fn report_dismiss() {
   crate::crashlog::dismiss()

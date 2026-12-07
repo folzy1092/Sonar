@@ -5,8 +5,13 @@ import UIKit
 /// ссылки (Сайт, Телеграм, Соглашение, Конфиденциальность), «Сбросить настройки» с подтверждением.
 /// Двойной тап по знаку — проверка обновлений: знак раскручивается; нового нет — на его месте галочка и
 /// «Новых обновлений не найдено»; есть — открывается «Обновление».
+/// «Отправить журнал» — конец журнала на сервер, в ответ код `SN-XXXXX`: показываем крупно и кладём в буфер
+/// (менять в обоих местах: ПК — `About.svelte`, `crashlog.rs` `send_now`).
 struct AboutSection: View {
     enum Mark { case idle, spin, done }
+
+    /// idle → sending → sent(код) | failed
+    enum LogSend: Equatable { case idle, sending, sent(String), failed }
 
     static let site = LocalProfile.siteURL
     static let links: [(title: String, icon: IconName, url: String)] = [
@@ -24,6 +29,7 @@ struct AboutSection: View {
     @State private var turns = 0.0
     @State private var confirmReset = false
     @State private var showUpdate = false
+    @State private var logSend: LogSend = .idle
 
     var body: some View {
         VStack(spacing: 18) {
@@ -86,6 +92,8 @@ struct AboutSection: View {
                 }
             }
 
+            journalBlock
+
             Button(role: .destructive) {
                 confirmReset = true
             } label: {
@@ -108,6 +116,85 @@ struct AboutSection: View {
         .frame(maxWidth: .infinity)
         .padding(.top, 10)
         .navigationDestination(isPresented: $showUpdate) { UpdateView() }
+    }
+
+    @ViewBuilder
+    private var journalBlock: some View {
+        if case let .sent(code) = logSend {
+            VStack(spacing: 8) {
+                Text(verbatim: code)
+                    .font(.system(size: 28, weight: .bold, design: .monospaced))
+                    .foregroundStyle(Theme.text)
+                    .textSelection(.enabled)
+                Text(t("Код {code} скопирован — вставь его в обращение", ["code": code]))
+                    .sonarFont(.meta)
+                    .foregroundStyle(Theme.textTertiary)
+                    .multilineTextAlignment(.center)
+                Button {
+                    UIPasteboard.general.string = code
+                    Haptics.tap()
+                } label: {
+                    HStack(spacing: 8) {
+                        SonarIcon(.copy, size: 16)
+                        Text(t("Скопировать ещё раз")).sonarFont(.small, weight: .semibold)
+                    }
+                    .foregroundStyle(Theme.text)
+                    .frame(maxWidth: .infinity, minHeight: 46)
+                    .background(Theme.card, in: Capsule())
+                    .overlay(Capsule().strokeBorder(Theme.line))
+                }
+                .buttonStyle(PressableStyle(scale: 0.96))
+            }
+            .frame(maxWidth: .infinity)
+        } else {
+            VStack(spacing: 6) {
+                Button {
+                    sendLog()
+                } label: {
+                    HStack(spacing: 8) {
+                        SonarIcon(.document, size: 18)
+                        Text(logSend == .sending ? t("Отправляю…") : logSend == .failed ? t("Ещё раз") : t("Отправить журнал"))
+                            .sonarFont(.small, weight: .semibold)
+                    }
+                    .foregroundStyle(Theme.text)
+                    .frame(maxWidth: .infinity, minHeight: 46)
+                    .background(Theme.card, in: Capsule())
+                    .overlay(Capsule().strokeBorder(Theme.line))
+                }
+                .buttonStyle(PressableStyle(scale: 0.96))
+                .disabled(logSend == .sending)
+                if logSend == .failed {
+                    Text(t("Не получилось отправить журнал. Проверь интернет и попробуй ещё раз"))
+                        .sonarFont(.meta)
+                        .foregroundStyle(Theme.danger)
+                        .multilineTextAlignment(.center)
+                }
+            }
+        }
+    }
+
+    /// Журнал этого запуска — на сервер; код — в буфер и на экран. Сеть — в `Task`, результат — в `@State` на главном акторе.
+    private func sendLog() {
+        guard logSend != .sending else { return }
+        guard let server = ReportServer.live else {
+            logSend = .failed
+            return
+        }
+        logSend = .sending
+        let deviceId = AccountStore.shared.deviceDescriptor.id
+        let build = DeviceInfo.build.map(String.init) ?? "?"
+        let stamp = Int(Date().timeIntervalSince1970)
+        Task {
+            do {
+                let code = try await server.sendJournal(text: CrashLog.sessionText(), deviceId: deviceId, build: build, stamp: stamp)
+                UIPasteboard.general.string = code
+                Haptics.success()
+                withAnimation(Motion.spring) { logSend = .sent(code) }
+            } catch {
+                CrashLog.warn("журнал из «О приложении» не отправился: \(error)")
+                logSend = .failed
+            }
+        }
     }
 
     private func check() {

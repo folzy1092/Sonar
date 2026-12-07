@@ -219,20 +219,36 @@ pub fn log_tail(body: &[u8], max: usize) -> String {
   }
 }
 
-/// Тело `POST /reports` (API.md «Отчёты об ошибках»).
-pub fn server_body(caption: &str, name: &str, body: &[u8]) -> serde_json::Value {
-  serde_json::json!({ "caption": caption, "name": name, "log": log_tail(body, SERVER_LOG_MAX) })
+/// Тело `POST /reports` (API.md §5г). Платформа, версия и id устройства — для подписи в лог-группе и кода журнала
+/// (менять в обоих местах: iPhone — `ReportServer.swift`).
+pub fn server_body(caption: &str, name: &str, body: &[u8], device: &str) -> serde_json::Value {
+  serde_json::json!({
+    "caption": caption,
+    "name": name,
+    "log": log_tail(body, SERVER_LOG_MAX),
+    "platform": "windows",
+    "version": env!("CARGO_PKG_VERSION"),
+    "device_id": device,
+  })
+}
+
+/// Код журнала (`SN-7K4QX`) из ответа сервера; нет или пустой — `None`.
+pub fn parse_code(reply: &serde_json::Value) -> Option<String> {
+  reply.get("code").and_then(|c| c.as_str()).map(str::trim).filter(|c| !c.is_empty()).map(str::to_owned)
 }
 
 /// Через сервер Sonar: он доступен там же, где работает приложение, а `api.telegram.org` у многих закрыт.
-async fn send_server(http: &reqwest::Client, server: &Server, caption: &str, name: &str, body: &[u8]) -> Result<()> {
-  let mut req = http.post(format!("{}/reports", server.base)).timeout(SERVER_TIMEOUT).json(&server_body(caption, name, body));
+/// Возвращает код журнала, если сервер его прислал.
+async fn send_server(http: &reqwest::Client, server: &Server, caption: &str, name: &str, body: &[u8], device: &str) -> Result<Option<String>> {
+  let mut req = http.post(format!("{}/reports", server.base)).timeout(SERVER_TIMEOUT).json(&server_body(caption, name, body, device));
   if let Some(token) = &server.token {
     req = req.bearer_auth(token);
   }
   let r = req.send().await.map_err(reqwest::Error::without_url)?;
   anyhow::ensure!(r.status().is_success(), "HTTP {}", r.status().as_u16());
-  Ok(())
+  // тело без кода (старый сервер, не JSON) отправку не ломает
+  let reply = r.json::<serde_json::Value>().await.unwrap_or(serde_json::Value::Null);
+  Ok(parse_code(&reply))
 }
 
 /// Что было в интерфейсе в момент отправки — помогает повторить ошибку.
@@ -269,8 +285,8 @@ pub async fn send(http: &reqwest::Client, server: Option<&Server>, device: &str,
   let caption = caption(&p, device, ctx);
   let name = format!("sonar-{}-{}.log", env!("CARGO_PKG_VERSION"), crate::store::now_ms());
   if let Some(server) = server {
-    match send_server(http, server, &caption, &name, &body).await {
-      Ok(()) => {
+    match send_server(http, server, &caption, &name, &body, device).await {
+      Ok(_) => {
         dismiss();
         return Ok(Sent::Telegram);
       }
@@ -278,6 +294,26 @@ pub async fn send(http: &reqwest::Client, server: Option<&Server>, device: &str,
     }
   }
   save_report(&caption, &name, &body)
+}
+
+/// «Отправить журнал» в «О приложении»: конец журнала этого запуска, без «ожидающего сбоя» (`report.log` не трогаем).
+/// Возвращает код `SN-…`, по которому владелец найдёт журнал. Сервер не ответил или кода нет — ошибка.
+pub async fn send_now(http: &reqwest::Client, server: &Server, device: &str) -> Result<String> {
+  let session = path("session.log").ok_or_else(|| anyhow!("журнал не запущен"))?;
+  let body = std::fs::read(&session).map_err(|e| anyhow!("журнал не прочитался: {e}"))?;
+  let caption = format!("📤 Журнал из «О приложении» Sonar {} · {}\nустройство {device}", env!("CARGO_PKG_VERSION"), os_line());
+  let name = format!("sonar-{}-{}.log", env!("CARGO_PKG_VERSION"), crate::store::now_ms());
+  match send_server(http, server, &caption, &name, &body, device).await {
+    Ok(Some(code)) => Ok(code),
+    Ok(None) => {
+      write("WARN", "журнал: сервер Sonar не прислал код");
+      Err(anyhow!("сервер не прислал код"))
+    }
+    Err(e) => {
+      write("WARN", &format!("журнал: сервер Sonar не принял — {e:#}"));
+      Err(e)
+    }
+  }
 }
 
 /// Лог — в «Загрузки» (или в папку журнала): его останется переслать вручную.
@@ -309,9 +345,29 @@ mod tests {
   }
 
   #[test]
-  fn server_body_has_caption_name_and_log() {
-    let b = server_body("Sonar 0.3 · сбой", "sonar.log", "PANIC боль".as_bytes());
-    assert_eq!(b, serde_json::json!({"caption": "Sonar 0.3 · сбой", "name": "sonar.log", "log": "PANIC боль"}));
+  fn server_body_has_caption_name_log_platform_version_and_device() {
+    let b = server_body("Sonar 0.3 · сбой", "sonar.log", "PANIC боль".as_bytes(), "dev-1");
+    assert_eq!(
+      b,
+      serde_json::json!({
+        "caption": "Sonar 0.3 · сбой",
+        "name": "sonar.log",
+        "log": "PANIC боль",
+        "platform": "windows",
+        "version": env!("CARGO_PKG_VERSION"),
+        "device_id": "dev-1",
+      })
+    );
+  }
+
+  #[test]
+  fn log_code_is_read_from_the_server_reply() {
+    let ok = serde_json::json!({"code": "SN-7K4QX", "expires_at": 1_800_000_000_000_i64});
+    assert_eq!(parse_code(&ok).as_deref(), Some("SN-7K4QX"));
+    assert_eq!(parse_code(&serde_json::json!({"code": " SN-7K4QX "})).as_deref(), Some("SN-7K4QX"));
+    for bad in [serde_json::json!({}), serde_json::json!({"code": ""}), serde_json::json!({"code": 5}), serde_json::Value::Null] {
+      assert_eq!(parse_code(&bad), None, "{bad}");
+    }
   }
 
   #[test]
