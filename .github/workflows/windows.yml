@@ -1,15 +1,16 @@
 name: Windows
 
 # Ветка dev — только проверка, тесты и сборка (артефакт), без релиза.
-# Сборка ПК-клиента (Tauri 2) → установщик NSIS. КАЖДЫЙ пуш в main с изменениями windows/ публикует
-# релиз-кандидат `windows-v<версия>` (НЕ Latest): пользователям его выпускает владелец в админке «Сборки», клиенты
-# и сайт берут обновления только с сервера (`/api/updates/windows/<канал>.json`); GitHub — запасной источник файла.
-# Версия: если `version` из tauri.conf.json ещё не выпущена — она (заметки из updates/changelog.json);
-# иначе автоматически <major>.<minor>.<patch + номер запуска> (заметки — сообщения коммитов с прошлого
-# релиза). С ключом подписи в секретах обновляем ещё latest.json в релизе `windows-latest`: из него сервер
-# собирает бету (только SONAR_BETA_USERS), клиенты GitHub напрямую не спрашивают.
-# Крупная версия с описанием = поднять `version` в tauri.conf.json, Cargo.toml, package.json и
-# добавить запись в updates/changelog.json.
+# Сборка ПК-клиента (Tauri 2) → установщик NSIS. Версия `X.Y.Z` — из tauri.conf.json, её ставят руками (вместе с
+# Cargo.toml и package.json) и пишут заметки в updates/changelog.json; CI её не меняет. Номер сборки N — это
+# github.run_number: он зашивается в приложение (env SONAR_BUILD → build_info.rs) и стоит в теге `windows-v<X.Y.Z>+<N>`
+# и в ленте обновлений (`version` = `X.Y.Z+N`). Каждый пуш в main с изменениями windows/ публикует релиз-кандидат с
+# таким тегом (НЕ Latest) и объявляет его серверу — он попадает только в dev-канал. В бету и всем сборку выпускает
+# владелец в админке «Сборки»; клиенты и сайт берут обновления с сервера (`/api/updates/windows/<канал>.json`),
+# GitHub — запасной источник файла. Заметки: запись changelog.json для X.Y.Z, иначе сообщения коммитов с прошлого
+# тега `windows-v*`. С ключом подписи в секретах обновляем ещё latest.json в релизе `windows-latest`.
+# Новая версия с описанием = поднять `version` в tauri.conf.json, Cargo.toml, package.json и добавить запись в
+# updates/changelog.json.
 on:
   push:
     branches: [main, dev]
@@ -79,28 +80,25 @@ jobs:
       - name: Версия релиза
         id: ver
         run: |
-          BASE=$(node -p "require('./src-tauri/tauri.conf.json').version")
-          if gh release view "windows-v$BASE" > /dev/null 2>&1; then
-            # базовая версия уже выпущена — авто-патч: растёт с каждым запуском, semver-больше прошлых
-            V=$(node -e "const [a,b,c]='$BASE'.split('.').map(Number);console.log(a+'.'+b+'.'+(c+${{ github.run_number }}))")
-          else
-            V=$BASE
-          fi
-          while gh release view "windows-v$V" > /dev/null 2>&1; do   # перезапуск того же run
-            V=$(node -e "const [a,b,c]='$V'.split('.').map(Number);console.log(a+'.'+b+'.'+(c+1))")
-          done
-          echo "Версия сборки: $V (в tauri.conf.json: $BASE)"
-          # только для сборки в CI, в репозиторий не коммитится
-          node -e "const f='src-tauri/tauri.conf.json',fs=require('fs'),c=JSON.parse(fs.readFileSync(f));c.version='$V';fs.writeFileSync(f,JSON.stringify(c,null,2))"
+          V=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          N=${{ github.run_number }}
+          TAG="windows-v$V+$N"
+          echo "Версия $V, сборка $N, тег $TAG"
           echo "version=$V" >> "$GITHUB_OUTPUT"
-          echo "tag=windows-v$V" >> "$GITHUB_OUTPUT"
+          echo "build=$N" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           if [ "${{ github.event_name }}" = "push" ] && [ "${{ github.ref }}" != "refs/heads/main" ]; then
+            echo "release=false" >> "$GITHUB_OUTPUT"
+          elif gh release view "$TAG" > /dev/null 2>&1; then
+            # перезапуск того же run: номер тот же, тег уже есть — второй раз не выпускаем
+            echo "::notice::Сборка $TAG уже выпущена"
             echo "release=false" >> "$GITHUB_OUTPUT"
           else
             echo "release=true" >> "$GITHUB_OUTPUT"
           fi
           # заметки: сообщения коммитов клиента с прошлого windows-релиза, без служебных (объявления сборок iOS,
-          # [skip ci], доки, чистка) — тот же фильтр, что cleanChange в src/lib/update-core.ts
+          # [skip ci], доки, чистка) — тот же фильтр, что cleanChange в src/lib/update-core.ts.
+          # `--sort=-v:refname` теги с «+N» упорядочивает верно: 0.5.0+10 новее 0.5.0+9, 0.5.1+2 новее 0.5.0+10
           PREV=$(git tag -l 'windows-v*' --sort=-v:refname | head -1)
           RANGE=${PREV:+$PREV..}HEAD
           git log "$RANGE" --no-merges --pretty='- %s' -n 60 -- . ../updates \
@@ -108,6 +106,9 @@ jobs:
             | head -n 30 > ../commit-notes.md || true
 
       - name: Сборка
+        env:
+          # номер сборки Rust зашивает через option_env! (build_info.rs): им отличаются сборки одной версии
+          SONAR_BUILD: ${{ steps.ver.outputs.build }}
         run: |
           if [ -n "$TAURI_SIGNING_PRIVATE_KEY" ]; then
             npx tauri build --bundles nsis --config '{"bundle":{"createUpdaterArtifacts":true}}'
@@ -117,7 +118,7 @@ jobs:
 
       - uses: actions/upload-artifact@v5
         with:
-          name: sonar-windows-${{ steps.ver.outputs.version }}-${{ github.run_number }}
+          name: sonar-windows-${{ steps.ver.outputs.version }}-b${{ steps.ver.outputs.build }}
           path: windows/src-tauri/target/release/bundle/nsis/*.exe*
           if-no-files-found: error
 
@@ -126,6 +127,7 @@ jobs:
         run: |
           TAG='${{ steps.ver.outputs.tag }}'
           V='${{ steps.ver.outputs.version }}'
+          N='${{ steps.ver.outputs.build }}'
           NSIS=src-tauri/target/release/bundle/nsis
           EXE=$(ls "$NSIS"/*"_${V}_"*-setup.exe | head -1)
           # постоянное имя: его ищет сервер в релизе (`builds.FILES`), им же лежит копия в `windows-latest`
@@ -133,34 +135,34 @@ jobs:
           ASSETS=("$EXE" Sonar-setup.exe)
           if [ -n "$TAURI_SIGNING_PRIVATE_KEY" ]; then
             ASSETS+=("$EXE.sig")
-            RELEASE_NOTES="$(cat ../commit-notes.md)" node scripts/latest-json.mjs "$TAG" > latest.json
-            node -e "process.stdout.write(require('./latest.json').notes || 'Sonar $V для Windows')" > notes.md
+            RELEASE_NOTES="$(cat ../commit-notes.md)" node scripts/latest-json.mjs "$TAG" "$N" > latest.json
+            node -e "process.stdout.write(require('./latest.json').notes || 'Sonar $V (сборка $N) для Windows')" > notes.md
           else
             echo "Ключа подписи нет в секретах — релиз без автообновления (latest.json не трогаем)"
             node -e "
               const fs=require('fs');let n='';
               try{const e=JSON.parse(fs.readFileSync('../updates/changelog.json','utf8')).find(e=>e.version==='$V');if(e)n=e.changes.map(c=>'- '+c).join('\\n')}catch{}
               if(!n)n=fs.readFileSync('../commit-notes.md','utf8').trim();
-              process.stdout.write(n||'Sonar $V для Windows')" > notes.md
+              process.stdout.write(n||'Sonar $V (сборка $N) для Windows')" > notes.md
           fi
           # релиз-кандидат: пользователям его выпускает владелец в админке («Сборки»), Latest на GitHub больше не ставим
           gh release create "$TAG" "${ASSETS[@]}" --target "$GITHUB_SHA" \
-            --title "Sonar $V для Windows" --notes-file notes.md --latest=false
+            --title "Sonar $V+$N для Windows" --notes-file notes.md --latest=false
           # постоянные адреса последней сборки (Latest на GitHub не ставим, `releases/latest/…` устарел бы):
           # .../releases/download/windows-latest/Sonar-setup.exe — запасная ссылка сервера (`builds.FALLBACK`), пока
-          # в админке ничего не выпущено; .../windows-latest/latest.json — бета-лента для владельца (`builds.BETA_FEEDS`)
+          # в админке ничего не выпущено; .../windows-latest/latest.json — лента dev-канала (`builds.BETA_FEEDS`)
           gh release view windows-latest > /dev/null 2>&1 || \
             gh release create windows-latest --title "Последняя сборка Windows" --latest=false \
-              --notes "Служебный релиз: последний установщик и latest.json для беты Sonar. Пользователям сборки выпускает сервер."
+              --notes "Служебный релиз: последний установщик и latest.json dev-канала Sonar. Пользователям сборки выпускает сервер."
           gh release upload windows-latest Sonar-setup.exe --clobber
           if [ -n "$TAURI_SIGNING_PRIVATE_KEY" ]; then
             gh release upload windows-latest latest.json --clobber
           fi
 
-      - name: Объявить на сервере (бета)
-        # SERVER_PROMPT этап 7 п. 4: сервер сам скачает сборку в бету (видит только SONAR_BETA_USERS), владельцу в боте —
-        # кнопка «В релиз». Без секрета SONAR_CI_TOKEN шаг молча пропускается; сервер недоступен — предупреждение, не ошибка.
-        # Только из main: ручной запуск с dev тоже делает релиз-кандидат, но в бету его не объявляем.
+      - name: Объявить на сервере (dev)
+        # WEB_ACCOUNT Э9: сервер сам скачает сборку в канал dev (видят только аккаунты разработчиков); в бету и всем её
+        # выпускает владелец в админке «Сборки» или в боте /builds. Без секрета SONAR_CI_TOKEN шаг молча пропускается;
+        # сервер недоступен — предупреждение, не ошибка. Только из main: ручной запуск с ветки dev на сервер не объявляем.
         if: steps.ver.outputs.release == 'true' && github.ref == 'refs/heads/main'
         env:
           SONAR_CI_TOKEN: ${{ secrets.SONAR_CI_TOKEN }}

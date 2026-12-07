@@ -5,6 +5,7 @@ mod artist_graph;
 mod autostart;
 mod background;
 mod blend;
+mod build_info;
 mod commands;
 mod crashlog;
 mod cred_sync;
@@ -59,8 +60,15 @@ pub fn run() {
     // Только одно окно Sonar: повторный запуск сразу завершается, а уже открытое окно
     // разворачивается и выходит вперёд. Плагин должен стоять первым.
     .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| tray::show_main(app)))
-    // автообновление из GitHub Releases (ROADMAP W6): проверка и установка — из интерфейса
-    .plugin(tauri_plugin_updater::Builder::new().build())
+    // автообновление (ROADMAP W6): проверка и установка — из интерфейса. Версия ленты — `X.Y.Z+N`, где N — номер
+    // сборки CI: при равных X.Y.Z решает он (build_info::is_newer), штатное сравнение «+N» не учитывает
+    .plugin(
+      tauri_plugin_updater::Builder::new()
+        .default_version_comparator(|current, release| {
+          build_info::is_newer(&current, build_info::build_number(), &release.version)
+        })
+        .build(),
+    )
     .plugin(tauri_plugin_process::init())
     // горячие клавиши по всей системе (hotkeys.rs); сочетания ставит интерфейс через `set_hotkeys`
     .plugin(hotkeys::plugin())
@@ -240,6 +248,7 @@ pub fn run() {
       Ok(())
     })
     .invoke_handler(tauri::generate_handler![
+      build_info::app_build,
       account::account_status,
       account::account_ping,
       account::account_login,

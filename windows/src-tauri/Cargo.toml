@@ -1,6 +1,6 @@
 [package]
 name = "sonar"
-version = "0.4.0"
+version = "0.5.0"
 description = "Sonar — музыкальный плеер: SoundCloud и Яндекс Музыка"
 authors = ["Folzy"]
 license-file = "../../LICENSE"
@@ -47,6 +47,8 @@ base64 = "0.22"
 tauri-plugin-single-instance = "2"
 discord-rich-presence = "1.1"
 tauri-plugin-updater = "2"
+# сравнение версий ленты с номером сборки (build_info.rs) — та же мажорная версия, что у плагина автообновления
+semver = "1"
 tauri-plugin-process = "2"
 # горячие клавиши по всей системе (hotkeys.rs, Система → Горячие клавиши)
 tauri-plugin-global-shortcut = "2"
