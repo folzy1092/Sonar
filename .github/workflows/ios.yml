@@ -1,6 +1,7 @@
 name: iOS
 
-# Сборка iPhone-клиента (Mac у владельца нет — только здесь): XcodeGen → тесты на симуляторе →
+# Сборка iPhone-клиента (Mac у владельца нет — только здесь). Две задачи параллельно: тесты на симуляторе (кэш
+# DerivedData + даты файлов по коммитам — пересобирается только изменённое) и IPA, потом релиз. Цепочка IPA:
 # `xcodebuild archive` без подписи → Payload/Sonar.app → Sonar.ipa.
 # Подписывает IPA пользователь своей парой (P12 + mobileprovision): ESign / Feather, а потом само
 # приложение при автообновлении (порт ShadowSelfUpdate, SPEC §4.6).
@@ -36,13 +37,10 @@ permissions:
   contents: write
 
 jobs:
-  build:
+  # тесты и IPA — параллельно (ждать вдвое меньше); релиз — только когда прошли оба
+  test:
     runs-on: macos-15
-    # секрет SONAR_CI_TOKEN (объявление сборки в бету) — в окружении default, как у windows.yml
-    environment: default
-    timeout-minutes: 45
-    env:
-      GH_TOKEN: ${{ github.token }}
+    timeout-minutes: 40
     defaults:
       run:
         working-directory: ios
@@ -66,6 +64,37 @@ jobs:
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
           echo "Sonar $VERSION ($BUILD)"
           xcodegen generate
+          echo "XCODE=$(xcodebuild -version | head -1 | tr ' ' '-')" >> "$GITHUB_ENV"
+
+      - name: Даты файлов по коммитам
+        # checkout ставит всем файлам «сейчас» — Xcode счёл бы изменённым всё и кэш DerivedData не помог бы.
+        # Дата файла = время последнего коммита, где он менялся: неизменённые файлы не пересобираются.
+        run: |
+          python3 - <<'PY'
+          import os, subprocess
+          seen, ts = set(), None
+          out = subprocess.run(["git", "log", "--format=@%ct", "--name-only", "--", "."],
+                               check=True, capture_output=True, text=True).stdout
+          root = subprocess.run(["git", "rev-parse", "--show-toplevel"], check=True, capture_output=True, text=True).stdout.strip()
+          for line in out.splitlines():
+              if line.startswith("@"):
+                  ts = int(line[1:])
+              elif line and line not in seen:
+                  seen.add(line)
+                  path = os.path.join(root, line)
+                  if os.path.exists(path):
+                      os.utime(path, (ts, ts))
+          print(f"даты: {len(seen)} файлов")
+          PY
+
+      - name: Кэш тестовой сборки
+        uses: actions/cache@v4
+        with:
+          path: ios/build/DD
+          # свой ключ на каждый коммит (кэш неизменяем), восстановление — с последнего того же Xcode и тех же пакетов
+          key: ios-dd-${{ env.XCODE }}-${{ hashFiles('ios/project.yml', 'ios/Packages/**/Package.swift') }}-${{ github.sha }}
+          restore-keys: |
+            ios-dd-${{ env.XCODE }}-${{ hashFiles('ios/project.yml', 'ios/Packages/**/Package.swift') }}-
 
       - name: Тестовая пара для подписи
         # самоподписанный сертификат на два дня — только для SigningTests (zsign подписывает фиктивный
@@ -87,12 +116,71 @@ jobs:
         run: |
           DEST=$(xcrun simctl list devices available -j | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; print(next(x['udid'] for k,v in d.items() if 'iOS' in k for x in v if 'iPhone' in x['name']))")
           xcodebuild test -project Sonar.xcodeproj -scheme Sonar -destination "id=$DEST" \
-            CODE_SIGNING_ALLOWED=NO | xcbeautify
+            -derivedDataPath build/DD CODE_SIGNING_ALLOWED=NO | xcbeautify
+
+
+  build:
+    runs-on: macos-15
+    timeout-minutes: 40
+    defaults:
+      run:
+        working-directory: ios
+        # с явным bash GitHub включает pipefail: падение xcodebuild не прячется за xcbeautify
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Xcode 16
+        run: sudo xcode-select -s /Applications/Xcode_16.4.app || sudo xcode-select -s /Applications/Xcode_16.app
+
+      - name: XcodeGen
+        run: |
+          brew install xcodegen
+          # номер сборки — число коммитов (SPEC §5), версия Г.О.Ф — MARKETING_VERSION из project.yml
+          BUILD=$(git rev-list --count HEAD)
+          VERSION=$(sed -n 's/^ *MARKETING_VERSION: *"\{0,1\}\([0-9.]*\)"\{0,1\}.*/\1/p' project.yml | head -1)
+          echo "BUILD=$BUILD" >> "$GITHUB_ENV"
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "Sonar $VERSION ($BUILD)"
+          xcodegen generate
+          echo "XCODE=$(xcodebuild -version | head -1 | tr ' ' '-')" >> "$GITHUB_ENV"
+
+      - name: Даты файлов по коммитам
+        # checkout ставит всем файлам «сейчас» — Xcode счёл бы изменённым всё и кэш DerivedData не помог бы.
+        # Дата файла = время последнего коммита, где он менялся: неизменённые файлы не пересобираются.
+        run: |
+          python3 - <<'PY'
+          import os, subprocess
+          seen, ts = set(), None
+          out = subprocess.run(["git", "log", "--format=@%ct", "--name-only", "--", "."],
+                               check=True, capture_output=True, text=True).stdout
+          root = subprocess.run(["git", "rev-parse", "--show-toplevel"], check=True, capture_output=True, text=True).stdout.strip()
+          for line in out.splitlines():
+              if line.startswith("@"):
+                  ts = int(line[1:])
+              elif line and line not in seen:
+                  seen.add(line)
+                  path = os.path.join(root, line)
+                  if os.path.exists(path):
+                      os.utime(path, (ts, ts))
+          print(f"даты: {len(seen)} файлов")
+          PY
+
+      - name: Кэш релизной сборки (пакеты Zsign, ZipArchive)
+        uses: actions/cache@v4
+        with:
+          path: ios/build/DDR
+          # свой ключ на каждый коммит (кэш неизменяем), восстановление — с последнего того же Xcode и тех же пакетов
+          key: ios-ddr-${{ env.XCODE }}-${{ hashFiles('ios/project.yml', 'ios/Packages/**/Package.swift') }}-${{ github.sha }}
+          restore-keys: |
+            ios-ddr-${{ env.XCODE }}-${{ hashFiles('ios/project.yml', 'ios/Packages/**/Package.swift') }}-
 
       - name: Сборка IPA
         run: |
           xcodebuild archive -project Sonar.xcodeproj -scheme Sonar -configuration Release \
-            -destination 'generic/platform=iOS' -archivePath build/Sonar.xcarchive \
+            -destination 'generic/platform=iOS' -archivePath build/Sonar.xcarchive -derivedDataPath build/DDR \
             CODE_SIGNING_ALLOWED=NO CURRENT_PROJECT_VERSION="$BUILD" | xcbeautify
           mkdir -p build/Payload
           cp -R build/Sonar.xcarchive/Products/Applications/Sonar.app build/Payload/
@@ -117,7 +205,7 @@ jobs:
           name: Sonar-ios-${{ env.BUILD }}
           path: ios/build/Sonar.ipa
 
-      # символы сборки: без них журнал вылета — голые «Sonar + 3283496»; расшифровка — tools/symbolicate.py
+      # символы сборки: без них журнал вылета — голые «Sonar + 3283496»; расшифровка — ios/scripts/symbolicate.py
       - name: dSYM
         run: |
           (cd build/Sonar.xcarchive && zip -qry ../Sonar-dSYM.zip dSYMs)
@@ -127,6 +215,34 @@ jobs:
           name: Sonar-ios-dsym-${{ env.BUILD }}
           path: ios/build/Sonar-dSYM.zip
           retention-days: 90
+
+  release:
+    needs: [test, build]
+    runs-on: ubuntu-latest
+    # секрет SONAR_CI_TOKEN (объявление сборки в бету) — в окружении default, как у windows.yml
+    environment: default
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+    defaults:
+      run:
+        working-directory: ios
+        # с явным bash GitHub включает pipefail: падение xcodebuild не прячется за xcbeautify
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Номер сборки
+        run: |
+          echo "BUILD=$(git rev-list --count HEAD)" >> "$GITHUB_ENV"
+          echo "VERSION=$(sed -n 's/^ *MARKETING_VERSION: *"\{0,1\}\([0-9.]*\)"\{0,1\}.*/\1/p' project.yml | head -1)" >> "$GITHUB_ENV"
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: Sonar-ios-${{ env.BUILD }}
+          path: ios/build
 
       - name: Релиз ios-build-${{ env.BUILD }}
         if: github.ref == 'refs/heads/main'

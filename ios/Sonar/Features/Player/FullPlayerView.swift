@@ -28,11 +28,10 @@ struct FullPlayerView: View {
     @State private var coverFrame: CGRect = .zero
     /// Ширина ряда транспорта — из неё шаг между кнопками (`PlayerControlsLayout.transportSpacing`).
     @State private var transportWidth: CGFloat = 0
-    /// Поле колонки под обложкой — защёлка: при той же ширине, стиле и треке только растёт. Без неё колонка и
-    /// обложка качают друг друга (уже колонка → название в две строки → ниже обложка → шире поле → …) и плеер
-    /// виснет на открытии (вылет 0x8BADF00D, 2026-12-07).
-    @State private var columnInset: CGFloat = 0
-    @State private var columnKey = ""
+    /// Размер всего плеера (экран без системных полос) — от него, а не от обложки, считается поле колонки под ней.
+    /// Поле от обложки качало раскладку по кругу (уже колонка → название в две строки → ниже обложка → шире поле → …):
+    /// плеер вис на открытии, вылеты 0x8BADF00D 2026-12-06/07, сборки 1107 и 1108.
+    @State private var playerSize: CGSize = .zero
     /// Большое сердце по двойному тапу.
     @State private var likeBurst = 0
     @State private var burstShown = false
@@ -173,6 +172,8 @@ struct FullPlayerView: View {
             .zIndex(2)
         }
         .coordinateSpace(.named(Self.space))
+        // размер всего плеера не зависит от того, что внутри, — поле колонки от него без обратной связи
+        .onGeometryChange(for: CGSize.self) { $0.size } action: { playerSize = $0 }
         .offset(y: max(0, dragDown))
         .gesture(
             // вниз — закрыть; вбок по обложке — жест из настроек (следующий / предыдущий / лайк)
@@ -324,22 +325,15 @@ struct FullPlayerView: View {
     /// Поле колонки под обложкой: тот же край, что у картинки (FIXES Э5б §1.3) — название, полоса, время и капсулы
     /// одной колонкой. Обложка ужата высотой экрана — колонка уже, но не уже кнопок (`PlayerControlsLayout`).
     private var belowInset: CGFloat {
-        guard !showLyrics else { return Self.belowCoverInset }
-        return max(Self.belowCoverInset, columnInset)
+        guard !showLyrics, playerSize.width > 0 else { return Self.belowCoverInset }
+        let area = CGSize(width: playerSize.width - 36, height: max(0, playerSize.height - Self.belowCoverReserve))
+        return CoverColumn.inset(area: area, style: style, minimum: Self.belowCoverInset,
+                                 narrowest: PlayerControlsLayout.regular.columnMinimumWidth)
     }
+    /// Сколько по высоте занимает всё, кроме обложки (шапка, название, строка текста, полоса, кнопки) — оценка с запасом
+    /// вниз: на больших iPhone обложка упирается в ширину, и поле = край картинки; на маленьких колонка чуть уже.
+    private static let belowCoverReserve: CGFloat = 340
 
-    /// Пересчёт поля по новому месту обложки: новый ключ (ширина, стиль, трек) — с нуля, тот же — только вверх.
-    private func latchInset(_ area: CGSize) {
-        let key = "\(Int(area.width.rounded()))|\(style)|\(engine.current?.ref ?? "")"
-        let fresh = CoverColumn.inset(area: area, style: style, minimum: Self.belowCoverInset,
-                                      narrowest: PlayerControlsLayout.regular.columnMinimumWidth)
-        if key != columnKey {
-            columnKey = key
-            columnInset = fresh
-        } else if fresh > columnInset + 0.5 {
-            columnInset = fresh
-        }
-    }
     /// Градусов в секунду: оборот за 24 с — спокойно, как на ПК (`Player.svelte` `vinyl-spin`).
     private static let spinSpeed = 15.0
 
@@ -461,10 +455,7 @@ struct FullPlayerView: View {
         .scaleEffect(tapSqueeze ? CoverTapFeedback.scale : 1)
         .gesture(coverTaps)
         .overlay { likeBurstView }
-        .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.space)) } action: { frame in
-            coverFrame = frame
-            latchInset(frame.size)
-        }
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.space)) } action: { coverFrame = $0 }
     }
 
     /// «Пластинка»: просто круглая обложка во всю площадь, медленно вращается, пока играет — без диска,
