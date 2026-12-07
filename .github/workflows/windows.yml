@@ -80,10 +80,15 @@ jobs:
       - name: Версия релиза
         id: ver
         run: |
-          V=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          BASE=$(node -p "require('./src-tauri/tauri.conf.json').version")
           N=${{ github.run_number }}
-          TAG="windows-v$V+$N"
-          echo "Версия $V, сборка $N, тег $TAG"
+          # версия только X.Y.Z (решение владельца 2026-12-07): Z = Z из tauri.conf.json + номер запуска. Та же версия
+          # уходит в exe, подпись, тег и ленту — иначе апдейтер Tauri отказывается («signed for version 0.5.0 but the
+          # endpoint announced 0.5.0+361»). В репозиторий не коммитится.
+          V=$(node -e "const [a,b,c]='$BASE'.split('.').map(Number);console.log(a+'.'+b+'.'+(c+$N))")
+          node -e "const f='src-tauri/tauri.conf.json',fs=require('fs'),c=JSON.parse(fs.readFileSync(f));c.version='$V';fs.writeFileSync(f,JSON.stringify(c,null,2))"
+          TAG="windows-v$V"
+          echo "Версия $V (в tauri.conf.json $BASE), сборка $N, тег $TAG"
           echo "version=$V" >> "$GITHUB_OUTPUT"
           echo "build=$N" >> "$GITHUB_OUTPUT"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
@@ -135,7 +140,7 @@ jobs:
           ASSETS=("$EXE" Sonar-setup.exe)
           if [ -n "$TAURI_SIGNING_PRIVATE_KEY" ]; then
             ASSETS+=("$EXE.sig")
-            RELEASE_NOTES="$(cat ../commit-notes.md)" node scripts/latest-json.mjs "$TAG" "$N" > latest.json
+            RELEASE_NOTES="$(cat ../commit-notes.md)" node scripts/latest-json.mjs "$TAG" > latest.json
             node -e "process.stdout.write(require('./latest.json').notes || 'Sonar $V (сборка $N) для Windows')" > notes.md
           else
             echo "Ключа подписи нет в секретах — релиз без автообновления (latest.json не трогаем)"
@@ -147,7 +152,7 @@ jobs:
           fi
           # релиз-кандидат: пользователям его выпускает владелец в админке («Сборки»), Latest на GitHub больше не ставим
           gh release create "$TAG" "${ASSETS[@]}" --target "$GITHUB_SHA" \
-            --title "Sonar $V+$N для Windows" --notes-file notes.md --latest=false
+            --title "Sonar $V для Windows" --notes-file notes.md --latest=false
           # постоянные адреса последней сборки (Latest на GitHub не ставим, `releases/latest/…` устарел бы):
           # .../releases/download/windows-latest/Sonar-setup.exe — запасная ссылка сервера (`builds.FALLBACK`), пока
           # в админке ничего не выпущено; .../windows-latest/latest.json — лента dev-канала (`builds.BETA_FEEDS`)
