@@ -19,7 +19,7 @@ from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import CallbackQuery, ChatJoinRequest, LinkPreviewOptions, Message
 
-from .. import builds, payments, sessions, staff
+from .. import builds, payments, sessions, staff, subs, web_login_codes
 from ..admin import users as admin_users
 from ..admin.auth import FACTORY_LOGIN, AdminAuth, AuthError
 from ..accounts import AccountError, Accounts, User, looks_like_token
@@ -93,6 +93,14 @@ class Ctx:
 
 
 # ---- общие шаги ----
+
+def profile_screen(ctx: Ctx, user: User, tg_id: int) -> Screen:
+    """Профиль со свежим кодом входа на сайт: код выдаётся на каждое открытие экрана (web_login_codes.py)."""
+    week = ctx.accounts.totals(user, now_ms() - 7 * 86400_000)
+    code = web_login_codes.issue(ctx.accounts.con, user.id, tg_id)
+    lounge = bool(ctx.settings.deep_chat_id) and subs.effective(ctx.accounts.con, user.id) is not None
+    return S.profile(user, ctx.accounts.services(user), week, ctx.settings, code, lounge)
+
 
 async def home(ctx: Ctx, tg_id: int) -> Screen:
     user = ctx.accounts.by_tg(tg_id)
@@ -589,8 +597,7 @@ async def on_button(q: CallbackQuery, state: FSMContext, ctx: Ctx):
         await state.clear()
         return await edit(S.main(user, ctx.settings))
     if head == "profile":
-        week = ctx.accounts.totals(user, now_ms() - 7 * 86400_000)
-        return await edit(S.profile(user, ctx.accounts.services(user), week, ctx.settings))
+        return await edit(profile_screen(ctx, user, q.from_user.id))
     if head == "integration":
         return await edit(S.integration(ctx.accounts.token(user), ctx.settings))
     if head == "token":
@@ -612,11 +619,11 @@ async def on_button(q: CallbackQuery, state: FSMContext, ctx: Ctx):
             if link is None:
                 return await edit(Screen(html=f"{e('warning')} <b>Sonar Deep Lounge</b>\n" + S.quote(
                     "Ссылку сейчас не выдать: нет действующей Deep или Telegram не ответил. Попробуй позже."),
-                    kb=[[Btn("Назад", "back", "deep")]]))
+                    kb=[[Btn("Назад", "back", "profile")]]))
             return await edit(Screen(html=f"{e('users')} <b>Sonar Deep Lounge</b>\n" + S.quote(
                 "Ссылка только для тебя, живёт сутки: бот пустит по ней лишь твой Telegram. Кончится Deep — выведет из чата."),
-                kb=[[Btn("Войти в Lounge", "users", url=link)], [Btn("Назад", "back", "deep")]]))
-        return await edit(deep.deep_screen(ctx.accounts.con, user, ctx.settings))
+                kb=[[Btn("Войти в Lounge", "users", url=link)], [Btn("Назад", "back", "profile")]]))
+        return await edit(profile_screen(ctx, user, q.from_user.id))
     if head == "versions":
         return await edit(versions_screen(ctx, user, q.from_user.id))
     if head == "rel":

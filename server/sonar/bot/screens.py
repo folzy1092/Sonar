@@ -159,7 +159,10 @@ def main(user: User, s: Settings) -> Screen:
     )
 
 
-def profile(user: User, services: dict[str, bool], week: tuple[int, int], s: Settings) -> Screen:
+def profile(user: User, services: dict[str, bool], week: tuple[int, int], s: Settings,
+            login_code: str | None = None, lounge: bool = False) -> Screen:
+    """Профиль. `login_code` — свежий одноразовый код: первой строкой «Открыть кабинет» с входом (web_login_codes.py);
+    `lounge` — у человека действующая Deep и есть закрытый чат: кнопка «Sonar Deep Lounge»."""
     mark = lambda ok: e("ok") if ok else e("down")  # noqa: E731
     svc = [f"{e('logo_soundcloud')} SoundCloud {mark(services['soundcloud'])}",
            f"{e('logo_yandex_music')} Яндекс Музыка {mark(services['yandex'])}"]
@@ -169,13 +172,15 @@ def profile(user: User, services: dict[str, bool], week: tuple[int, int], s: Set
                     f"{e('date')} с {date_ru(user.created_at)}", "Аккаунт")
             + quote("\n".join(svc), "Сервисы")
             + quote(f"{e('time')} {week[0]} мин · {e('track')} {week[1]} треков", "Неделя"))
-    return Screen(banner="profile", html=html, kb=[
-        [Btn("Рефералка", "referral", "referral"), Btn("Интеграция", "integration", "integration")],
-        [Btn("Sonar Deep", "badge_diamond", "deep")],
-        [Btn("Выйти", "logout", "logout")],
-        [Btn("Версии", "versions", "versions")],
-        [back("main")],
-    ])
+    kb = []
+    if login_code:
+        html += f"\n{e('info')} Ссылка входа живёт 5 минут и сработает один раз."
+        kb.append([Btn("Открыть кабинет", "profile", url=f"{s.site_url}/account?t={login_code}")])
+    kb += [[Btn("Рефералка", "referral", "referral"), Btn("Интеграция", "integration", "integration")]]
+    if lounge:
+        kb.append([Btn("Sonar Deep Lounge", "users", "deep:chat")])
+    kb += [[Btn("Выйти", "logout", "logout")], [Btn("Версии", "versions", "versions")], [back("main")]]
+    return Screen(banner="profile", html=html, kb=kb)
 
 
 def integration(token: str | None, s: Settings) -> Screen:
@@ -208,8 +213,8 @@ def referral(user: User, invited: int, bot_username: str, balance: int = 0) -> S
         html=f"{e('referral')} <b>Рефералка</b>\n"
         + quote(f"{e('key')} Код: {code(user.referral_code)}\n{e('integration')} <a href=\"{link}\">Открыть ссылку</a>\n"
                 f"{e('users')} Приглашено: <b>{invited}</b>\n{e('badge_diamond')} Баланс: <b>{balance} ₽</b>")
-        + quote(f"{e('info')} Друг пришёл по твоей ссылке — 20 % от его оплат Sonar Deep идут тебе на баланс. "
-                "Баланс тратится только на Deep, вывести его нельзя."),
+        + quote(f"{e('info')} Друг пришёл по твоей ссылке — 20 % от его оплат идут тебе на баланс. "
+                "Вывести баланс нельзя."),
         kb=[[Btn("Поделиться", "share", url=share)], [back("profile")]],
     )
 

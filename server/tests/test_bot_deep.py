@@ -1,4 +1,4 @@
-"""Бот и Sonar Deep (bot/deep.py): чек после оплаты, напоминания об окончании, экран без призыва платить."""
+"""Бот и Sonar Deep (bot/deep.py): чек после оплаты, напоминания об окончании."""
 import asyncio
 import itertools
 from types import SimpleNamespace
@@ -97,7 +97,7 @@ def test_week_reminder_sent_once(con, acc):
     (chat, screen), = ctx.shower.sent
     assert chat == 77 and "До конца Sonar Deep осталось 7 дней" in screen.html
     assert [b.text for row in screen.kb for b in row] == ["Статус подписки"]
-    assert screen.kb[0][0].url == "https://try-sonar.ru/subscription"
+    assert screen.kb[0][0].url == "https://try-sonar.ru/account#subscription"
     assert not any(w in texts(screen) for w in FORBIDDEN)
 
 
@@ -193,21 +193,6 @@ def test_no_tg_or_banned_gets_nothing(con, acc):
         subs.grant(con, uid, "ping", 30, now=t0)
     ctx = make_ctx(acc)
     assert asyncio.run(bot_deep.send_reminders(ctx, t0 + 29 * subs.DAY_MS)) == 0
-
-
-# ---- экран Deep ----
-
-def test_deep_screen_has_status_button_and_no_call_to_pay(con, acc):
-    uid = add_user(con, "ann")
-    user = acc.by_id(uid)
-    settings = Settings(deep_chat_id=-100)
-    scr = bot_deep.deep_screen(con, user, settings)
-    assert "Не подключена." in scr.html
-    assert [b.text for row in scr.kb for b in row] == ["Статус подписки", "Назад"]
-    assert "оформ" not in texts(scr) and "lounge" not in texts(scr)
-    subs.grant(con, uid, "ping", 30)
-    scr = bot_deep.deep_screen(con, user, settings)
-    assert [b.text for row in scr.kb for b in row] == ["Статус подписки", "Sonar Deep Lounge", "Назад"]
 
 
 # ---- сбой отправки, места, свежая выдача, способ оплаты ----

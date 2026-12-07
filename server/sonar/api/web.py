@@ -8,10 +8,10 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, Request, Response
 from fastapi.responses import JSONResponse
 
-from .. import profile_look, public_profile, sessions, web_sessions
+from .. import bans, profile_look, public_profile, sessions, web_login_codes, web_sessions
 from ..accounts import AccountError
 from .auth import account_error, body, text_field
-from .deps import _reject, client_ip
+from .deps import _reject, banned_error, client_ip
 from .errors import ApiError
 from .integrations import _created_at
 
@@ -70,6 +70,35 @@ async def login(request: Request):
         raise account_error(err) from None
     token = web_sessions.create(st.con, user.id, request.headers.get("user-agent"))
     return _signed_in(request, user.id, token)
+
+
+CODE_INVALID = "Ссылка устарела — открой профиль в боте ещё раз"
+CODE_MAX = 128
+
+
+@router.post("/bot-login")
+async def bot_login(request: Request):
+    """Вход по одноразовому коду из бота («Профиль» → «Открыть кабинет»). Код сгорает при любом исходе проверки."""
+    st = request.app.state
+    data = await body(request)
+    code = data.get("code")
+    grant = web_login_codes.consume(st.con, code) if isinstance(code, str) and 0 < len(code) <= CODE_MAX else None
+    if grant is None:
+        raise ApiError(400, "code_invalid", CODE_INVALID)
+    bans.expire(st.con)
+    row = st.con.execute("SELECT tg_id, banned, ban_reason, ban_until, banned_at FROM users WHERE id = ?",
+                         (grant.user_id,)).fetchone()
+    if row is None or row["tg_id"] != grant.tg_id:       # аккаунта нет или Telegram с тех пор отвязали / сменили
+        raise ApiError(400, "code_invalid", CODE_INVALID)
+    if row["banned"]:
+        # Код выдан тому, кто управляет привязанным Telegram, — о блокировке сказать можно, как после верного пароля.
+        raise banned_error(bans.Ban(row["ban_reason"], row["ban_until"], row["banned_at"]))
+    old = _current(request)
+    if old is not None:        # в браузере уже чей-то вход (в том числе другого аккаунта) — закрываем и входим заново
+        sessions.drop(st.con, old.id)
+    token = web_sessions.create(st.con, grant.user_id, request.headers.get("user-agent"))
+    # username — отдельным полем: сайт покажет «Ты вошёл как @ник»
+    return _signed_in(request, grant.user_id, token, {"username": st.accounts.by_id(grant.user_id).username})
 
 
 @router.post("/logout", status_code=204)

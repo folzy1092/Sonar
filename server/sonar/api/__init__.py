@@ -52,7 +52,7 @@ def install(app: FastAPI) -> None:
             post = request.method == "POST"
             # Туда же — смена пароля и удаление аккаунта с сайта: они проверяют пароль, значит, это тоже подбор.
             strict = ((post and (path.startswith((PREFIX + "/auth/", PREFIX + "/web/telegram/")) or
-                                 path in (PREFIX + "/pay/orders", PREFIX + "/web/login"))) or
+                                 path in (PREFIX + "/pay/orders", PREFIX + "/web/login", PREFIX + "/web/bot-login"))) or
                       (request.method == "PUT" and path == PREFIX + "/web/password") or
                       (request.method == "DELETE" and path == PREFIX + "/web/account"))
             if not api_limit.take(ip) or (strict and not auth_limit.take(ip)):

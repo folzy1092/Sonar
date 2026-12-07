@@ -533,6 +533,16 @@ CREATE TABLE IF NOT EXISTS log_codes (
   created_at    INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS log_codes_created ON log_codes(created_at);
+-- одноразовые коды входа на сайт с бота (web_login_codes.py, docs/WEB_ACCOUNT.md Э8): живёт 5 минут, одна попытка;
+-- хранится sha256 кода, не сам код
+CREATE TABLE IF NOT EXISTS web_login_codes (
+  code_hash   TEXT PRIMARY KEY,
+  user_id     TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  tg_id       INTEGER NOT NULL,                -- Telegram, которому бот выдал код: при отвязке или смене код не годится
+  created_at  INTEGER NOT NULL,
+  expires_at  INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS web_login_codes_expires ON web_login_codes(expires_at);
 CREATE TABLE IF NOT EXISTS lyrics_translate_usage (
   user_id       TEXT NOT NULL,
   day           TEXT NOT NULL,           -- YYYY-MM-DD (UTC)

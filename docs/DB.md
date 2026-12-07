@@ -866,6 +866,21 @@ CREATE INDEX log_codes_created ON log_codes(created_at);
 Сам журнал не хранится. Строки старше 30 дней (`RETENTION_MS`) стираются при выдаче кода, не чаще раза в час.
 Ссылка на сообщение — `https://t.me/c/<chat_id без -100>/<message_id>` (`log_codes.link`).
 
+## Коды входа с бота (сервер, 2026-12-07, `server/sonar/web_login_codes.py`)
+
+```sql
+CREATE TABLE web_login_codes (
+  code_hash   TEXT PRIMARY KEY,                       -- sha256 кода (token_urlsafe(24)); сам код не хранится
+  user_id     TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  tg_id       INTEGER NOT NULL,                       -- Telegram, которому бот выдал код; сменился или отвязан — код не годится
+  created_at  INTEGER NOT NULL,                       -- мс
+  expires_at  INTEGER NOT NULL                        -- created_at + 5 минут
+);
+CREATE INDEX web_login_codes_expires ON web_login_codes(expires_at);
+```
+
+Одна попытка: `POST /web/bot-login` стирает строку при любом исходе. Просроченные стираются при выдаче нового кода.
+
 ## Обращения в поддержку (сервер, 2026-12-07, `server/sonar/support_store.py`, `bot/support.py`)
 
 Одно хранилище для бота и кабинета сайта (WEB_ACCOUNT Э6).

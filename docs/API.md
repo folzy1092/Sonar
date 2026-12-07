@@ -263,13 +263,14 @@ TasteMatch = {percent: 0…100, level: "very" | "similar" | "different",
 - **CSRF — по `Origin`.** На каждом `POST` / `PUT` / `PATCH` / `DELETE` под `/api/web/*` заголовок `Origin` (нет — `Referer`)
   должен быть сайтом: origin из `site_url`, с `www.` и без. Нет обоих или не совпало (в том числе `null`, `http://`) —
   `403 bad_origin`; проверка идёт до разбора тела и сессии. Если `Origin` есть, `Referer` не смотрим. `GET` не проверяется.
-- **Лимиты** — как в приложении: `POST /web/login`, `POST /web/telegram/*`, `PUT /web/password` и `DELETE /web/account`
+- **Лимиты** — как в приложении: `POST /web/login`, `POST /web/bot-login`, `POST /web/telegram/*`, `PUT /web/password` и `DELETE /web/account`
   считаются в «строгом» лимите `/api/auth/*` (20 попыток в минуту на IP), неверные пароли — в лимите входа (5 за 15 минут
   на логин, 30 на IP; пароль при удалении аккаунта считается в том же лимите на логин).
 
 | Метод и путь | Тело | Ответ |
 |---|---|---|
 | `POST /web/login` | `{login, password}` | `200 {user}` + `Set-Cookie: sonar_web`; ошибки — как у `POST /auth/login` (`401 bad_credentials`, `429 too_many`, `403 account_banned`) |
+| `POST /web/bot-login` | `{code}` | Вход по одноразовому коду из бота («Профиль» → «Открыть кабинет», `/account?t=<код>`): `200 {user, username}` + `Set-Cookie: sonar_web`, `user` — как у `POST /web/login`. Код живёт 5 минут, одна попытка (строка стирается при любом исходе, в том числе просроченная), привязан к Telegram, которому выдан. Нет такого, просрочен, использован, Telegram с тех пор отвязан или сменён — `400 code_invalid` «Ссылка устарела — открой профиль в боте ещё раз»; заблокирован — `403 account_banned`; чужой `Origin` — `403 bad_origin` (код при этом не расходуется). Если в браузере уже есть веб-сессия (в том числе другого аккаунта) — она закрывается, входим новым |
 | `POST /web/logout` | — | `204`, сессия удалена, cookie стёрта; без сессии — тоже `204` |
 | `GET /web/me` | — | `200 {user, device_id}` (`device_id` — `web_…` текущей сессии); нет или неверная cookie — `401 unauthorized`, заблокирован — `403 account_banned` |
 | `GET /web/profile` | — | `200 {user, banner_url, api_key}` — данные вкладки «Профиль» кабинета. `user` — как в `GET /web/me`, но `avatar_url` — настоящий адрес аватара (`…/api/public/users/<username>/avatar?v=…`, `null` — аватара нет); `banner_url` — адрес баннера или `null`; `api_key` — `{key, created_at}` (мс) или `null`, если ключ не выпускали. Нет сессии — `401 unauthorized` |

@@ -1,13 +1,13 @@
-"""Sonar Deep в боте: экран подписки и баланса, уведомления об оплате, закрытая группа подписчиков (BOT.md §2.13).
+"""Sonar Deep в боте: уведомления об оплате, закрытая группа подписчиков (BOT.md §2.13).
 
 Группа — `SONAR_DEEP_CHAT_ID`, бот в ней админ с правом приглашать, банить и одобрять заявки. Ссылка — с заявкой
 на вступление (сутки): пустит только тот Telegram, которому бот её выдал, и только с действующей Deep (`join_request`),
 пересланная ссылка чужого не впустит. Кому бот её выдал — того он и выгонит, когда Deep кончится (`deep_chat_loop`).
-Без переменной группы нет — экран просто не показывает кнопку.
+Без переменной группы нет — профиль просто не показывает кнопку «Sonar Deep Lounge».
 
 Бот Deep не продаёт и не зовёт оплатить (решение 2026-12-06, правила Telegram: цифровое только за Stars): он держит
-в курсе. Чек после оплаты, напоминания об окончании (`send_reminders`), единственная кнопка про подписку — «Статус
-подписки» на сайт. Слов «продлить», «оплатить», «купить», тарифов и цен в напоминаниях нет.
+в курсе (экрана подписки и баланса в боте нет — всё в кабинете на сайте). Чек после оплаты, напоминания об
+окончании (`send_reminders`), единственная кнопка про подписку — «Статус подписки» на сайт (`/account#subscription`). Слов «продлить», «оплатить», «купить», тарифов и цен в напоминаниях нет.
 """
 from __future__ import annotations
 
@@ -45,26 +45,7 @@ def date_ru(ms: int) -> str:
 
 def status_btn(settings, user) -> Btn:
     """Единственная кнопка про подписку: бот не продаёт Deep и не зовёт оплатить (правила Telegram), только ведёт на сайт."""
-    return Btn("Статус подписки", "web", url=f"{settings.site_url}/subscription")
-
-
-def deep_screen(con, user, settings) -> Screen:
-    deep = subs.effective(con, user.id)
-    bal = payments.balance(con, user.id)
-    if deep is None:
-        state = "Не подключена."
-    elif deep.via == "seat":
-        owner = con.execute("SELECT username FROM users WHERE id = ?", (deep.owner_id,)).fetchone()
-        state = f"Место в подписке @{h(owner[0]) if owner else '?'} · до {date_ru(deep.ends_at)}"
-    else:
-        state = f"{subs.PLANS[deep.plan][0]} · до {date_ru(deep.ends_at)}"
-    html = (f"{e('badge_diamond')} <b>Sonar Deep</b>\n" + quote(state, "Подписка")
-            + quote(f"{bal} ₽ — копится с рефералки, тратится только на Deep, вывести нельзя.", "Баланс"))
-    kb = [[status_btn(settings, user)]]
-    if deep is not None and settings.deep_chat_id:
-        kb.append([Btn("Sonar Deep Lounge", "users", "deep:chat")])
-    kb.append([Btn("Назад", "back", "profile")])
-    return Screen(html=html, kb=kb)
+    return Btn("Статус подписки", "web", url=f"{settings.site_url}/account#subscription")
 
 
 async def invite(ctx, user) -> str | None:
