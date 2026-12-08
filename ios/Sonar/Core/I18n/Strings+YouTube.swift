@@ -12,7 +12,7 @@ extension I18n {
         "Cookie music.youtube.com": "music.youtube.com cookie",
         "YouTube::Обычное": "Normal",
         // ошибки (ServiceError) — экран «Сервисы» и плашка «Не играет» пропускают их через t()
-        "Не играет «{title}»: {reason}": "Can’t play «{title}»: {reason}",
+        "Не играет «{title}»: {reason}": "Can’t play “{title}”: {reason}",
         "Вставь cookie YouTube Music": "Paste your YouTube Music cookie",
         "В cookie нет SAPISID — войди на music.youtube.com и скопируй cookie заново": "The cookie has no SAPISID — sign in at music.youtube.com and copy the cookie again",
         "YouTube Music не подключён": "YouTube Music isn’t connected",

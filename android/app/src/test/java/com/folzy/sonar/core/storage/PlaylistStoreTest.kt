@@ -1,0 +1,373 @@
+package com.folzy.sonar.core.storage
+
+import com.folzy.sonar.core.model.Album
+import com.folzy.sonar.core.model.Artist
+import com.folzy.sonar.core.model.Track
+import java.io.File
+import java.nio.file.Files
+import java.util.concurrent.Executor
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+import org.junit.After
+import org.junit.Before
+import org.junit.Test
+
+/** Те же случаи, что `ios/SonarTests/PlaylistStoreTests.swift`, плюс файл и degraded. */
+class PlaylistStoreTest {
+    private lateinit var dir: File
+    private lateinit var file: File
+    private var clock = 1_000L
+    private val direct = Executor { it.run() }
+
+    @Before
+    fun setUp() {
+        dir = Files.createTempDirectory("playlist-store").toFile()
+        file = File(dir, "sub/collections.json")
+    }
+
+    @After
+    fun tearDown() {
+        dir.deleteRecursively()
+    }
+
+    private fun track(n: Int, duration: Int = 60_000, cover: String? = null) =
+        Track(ref = "sc:$n", title = "T$n", artist = "A$n", durationMs = duration, coverUrl = cover)
+
+    private fun store(): PlaylistStore = PlaylistStore(file, now = { clock++ }, writer = direct)
+
+    // region PlaylistMath
+
+    @Test
+    fun cleanNameTrimsCutsAndRejectsEmpty() {
+        assertNull(PlaylistMath.cleanName("  \n "))
+        assertEquals("Дорога", PlaylistMath.cleanName("  Дорога \n"))
+        assertEquals(100, PlaylistMath.cleanName("x".repeat(150))!!.length)
+    }
+
+    @Test
+    fun cleanNameDoesNotSplitSurrogatePairs() {
+        val name = PlaylistMath.cleanName("😀".repeat(150))!!
+        assertEquals(100, name.codePointCount(0, name.length))
+    }
+
+    @Test
+    fun addSkipsKnownAndDuplicatesAndRespectsPosition() {
+        val list = listOf(track(1), track(2))
+        val end = PlaylistMath.add(listOf(track(2), track(3), track(3), track(4)), list, atStart = false)
+        assertEquals(listOf("sc:1", "sc:2", "sc:3", "sc:4"), end.list.map { it.ref })
+        assertEquals(2, end.added)
+        val start = PlaylistMath.add(listOf(track(3), track(4)), list, atStart = true)
+        assertEquals(listOf("sc:3", "sc:4", "sc:1", "sc:2"), start.list.map { it.ref })
+        val none = PlaylistMath.add(listOf(track(1)), list, atStart = true)
+        assertEquals(0, none.added)
+        assertEquals(list, none.list)
+    }
+
+    @Test
+    fun reorderDropsMissingUnknownAndRepeats() {
+        val list = listOf(track(1), track(2), track(3))
+        assertEquals(
+            listOf("sc:3", "sc:1"),
+            PlaylistMath.reorder(list, listOf("sc:3", "sc:9", "sc:1", "sc:3")).map { it.ref },
+        )
+    }
+
+    @Test
+    fun removingByPlaceKeepsOtherCopies() {
+        val list = listOf(track(1), track(2), track(1), track(3))
+        val result = PlaylistMath.removing(listOf(PlaylistSpot(2, track(1))), list)
+        assertEquals(listOf("sc:1", "sc:2", "sc:3"), result.list.map { it.ref })
+        assertEquals(listOf(2), result.removed.map { it.index })
+    }
+
+    @Test
+    fun removingSkipsStaleAndRepeatedPlacesAndSorts() {
+        val list = listOf(track(1), track(2), track(3))
+        val result = PlaylistMath.removing(
+            listOf(PlaylistSpot(2, track(3)), PlaylistSpot(0, track(1)), PlaylistSpot(1, track(9)), PlaylistSpot(0, track(1)), PlaylistSpot(7, track(1))),
+            list,
+        )
+        assertEquals(listOf("sc:2"), result.list.map { it.ref })
+        assertEquals(listOf(0, 2), result.removed.map { it.index })
+        val nothing = PlaylistMath.removing(listOf(PlaylistSpot(1, track(9))), list)
+        assertEquals(list, nothing.list)
+        assertTrue(nothing.removed.isEmpty())
+    }
+
+    @Test
+    fun restoringPutsBackExactOrderOrAppendsWhenShorter() {
+        val list = listOf(track(1), track(2), track(1), track(3))
+        val removal = PlaylistMath.removing(listOf(PlaylistSpot(0, track(1)), PlaylistSpot(3, track(3))), list)
+        assertEquals(list, PlaylistMath.restoring(removal.removed, removal.list))
+        assertEquals(listOf("sc:5", "sc:7"), PlaylistMath.restoring(listOf(PlaylistSpot(9, track(7))), listOf(track(5))).map { it.ref })
+    }
+
+    @Test
+    fun freeNameFindsFirstFreeCaseInsensitive() {
+        assertEquals("Новый", PlaylistMath.freeName("Новый", emptyList()))
+        assertEquals("Новый 2", PlaylistMath.freeName("Новый", listOf("новый")))
+        assertEquals("Новый 3", PlaylistMath.freeName("Новый", listOf("Новый", "НОВЫЙ 2")))
+    }
+
+    @Test
+    fun durationPartsAndText() {
+        assertEquals(0 to 0, PlaylistDuration.parts(-5))
+        assertEquals(0 to 51, PlaylistDuration.parts(51 * 60_000L))
+        assertEquals(6 to 51, PlaylistDuration.parts((6 * 60 + 51) * 60_000L))
+        assertEquals(0 to 1, PlaylistDuration.parts(30_000))
+        assertEquals("51 мин", PlaylistDuration.text(51 * 60_000L))
+        assertEquals("6 часов 51 мин", PlaylistDuration.text((6 * 60 + 51) * 60_000L))
+        assertEquals("2 часа", PlaylistDuration.text(120 * 60_000L))
+    }
+
+    // endregion
+
+    // region PlaylistStore
+
+    @Test
+    fun createAddRemoveAndPersist() {
+        val store = store()
+        val id = assertNotNull(store.create("  Дорога  ", listOf(track(1), track(1), track(2))))
+        assertTrue(id.startsWith("pl_") && id.length == 19)
+        assertEquals(listOf("sc:1", "sc:2"), store.playlist(id)!!.tracks.map { it.ref })
+        assertEquals(2, store.add(listOf(track(2), track(3), track(4)), id, atStart = true))
+        assertEquals(listOf("sc:3", "sc:4", "sc:1", "sc:2"), store.playlist(id)!!.tracks.map { it.ref })
+        store.remove(setOf("sc:1"), id)
+        assertTrue(store.contains("sc:3", id))
+        assertFalse(store.contains("sc:1", id))
+        store.setHidden(id, true)
+
+        val reopened = store()
+        assertEquals(store.playlists.value, reopened.playlists.value)
+        assertEquals("Дорога", reopened.playlist(id)!!.name)
+        assertTrue(reopened.playlist(id)!!.hidden)
+        assertFalse(reopened.degraded)
+    }
+
+    @Test
+    fun emptyNameIsRejectedAndNewestFirst() {
+        val store = store()
+        assertNull(store.create("   "))
+        val a = store.create("A")!!
+        val b = store.create("B")!!
+        assertEquals(listOf(b, a), store.playlists.value.map { it.id })
+        store.rename(a, "  ")
+        assertEquals("A", store.playlist(a)!!.name)
+        store.rename(a, "Новое")
+        assertEquals("Новое", store.playlist(a)!!.name)
+    }
+
+    @Test
+    fun updatedAtMovesOnEditButNotOnNoOp() {
+        val store = store()
+        val id = store.create("A", listOf(track(1)))!!
+        val created = store.playlist(id)!!
+        assertEquals(created.createdAt, created.updatedAt)
+        assertEquals(0, store.add(listOf(track(1)), id, atStart = false))
+        assertEquals(created.updatedAt, store.playlist(id)!!.updatedAt)
+        store.rename(id, "B")
+        assertTrue(store.playlist(id)!!.updatedAt > created.updatedAt)
+        assertEquals(created.createdAt, store.playlist(id)!!.createdAt)
+    }
+
+    @Test
+    fun removeAtAndRestoreRoundTrip() {
+        val store = store()
+        val original = listOf(track(1), track(2), track(1), track(3))
+        val id = store.create("A")!!
+        store.applySynced(upsert = listOf(store.playlist(id)!!.copy(tracks = original)))
+        val removed = store.removeAt(listOf(PlaylistSpot(2, track(1)), PlaylistSpot(1, track(9))), id)
+        assertEquals(listOf(2), removed.map { it.index })
+        assertEquals(listOf("sc:1", "sc:2", "sc:3"), store.playlist(id)!!.tracks.map { it.ref })
+        assertEquals(1, store.restore(removed, id))
+        assertEquals(original, store.playlist(id)!!.tracks)
+        assertEquals(emptyList(), store.removeAt(listOf(PlaylistSpot(1, track(9))), id))
+        assertEquals(0, store.restore(emptyList(), id))
+        assertEquals(0, store.restore(removed, "нет"))
+    }
+
+    @Test
+    fun setOrderReordersAndSkipsSame() {
+        val store = store()
+        val id = store.create("A", listOf(track(1), track(2), track(3)))!!
+        val before = store.playlist(id)!!.updatedAt
+        store.setOrder(listOf("sc:1", "sc:2", "sc:3"), id)
+        assertEquals(before, store.playlist(id)!!.updatedAt)
+        store.setOrder(listOf("sc:3", "sc:1"), id)
+        assertEquals(listOf("sc:3", "sc:1"), store.playlist(id)!!.tracks.map { it.ref })
+    }
+
+    @Test
+    fun deleteAndSourceLookup() {
+        val store = store()
+        val id = store.create("Импорт", sourceRef = "scpl:5")!!
+        assertEquals(id, store.playlistBySource("scpl:5")!!.id)
+        store.delete(id)
+        assertNull(store.playlist(id))
+        assertNull(store.playlistBySource("scpl:5"))
+        store.delete("нет")
+    }
+
+    @Test
+    fun coversAreUniqueAndAtMostFour() {
+        val store = store()
+        val tracks = (1..6).map { track(it, cover = "https://c/$it.jpg") }
+        val id = store.create("A", tracks)!!
+        assertEquals(4, store.playlist(id)!!.covers.size)
+        val two = store.create("B", tracks.take(2))!!
+        assertEquals(listOf("https://c/1.jpg"), store.playlist(two)!!.covers)
+    }
+
+    @Test
+    fun savedAlbumsAndFollowedArtistsToggleAndPersist() {
+        val store = store()
+        val album = Album(ref = "scalb:1", title = "Альбом", artist = "A")
+        val artist = Artist(ref = "sca:1", name = "Артист")
+        assertTrue(store.toggleSave(album))
+        assertTrue(store.isSaved("scalb:1"))
+        assertTrue(store.toggleFollow(artist))
+        assertTrue(store.isFollowed("sca:1"))
+
+        val reopened = store()
+        assertTrue(reopened.isSaved("scalb:1"))
+        assertTrue(reopened.isFollowed("sca:1"))
+        assertFalse(reopened.toggleSave(album))
+        assertFalse(reopened.toggleFollow(artist))
+        assertFalse(reopened.isSaved("scalb:1"))
+        assertFalse(store().isFollowed("sca:1"))
+    }
+
+    @Test
+    fun fileUsesIosKeys() {
+        val store = store()
+        store.create("A", listOf(track(1)), sourceRef = "scpl:1")
+        store.toggleSave(Album(ref = "scalb:1", title = "X", artist = "A"))
+        val text = file.readText()
+        for (key in listOf("\"source_ref\"", "\"created_at\"", "\"updated_at\"", "\"added_at\"", "\"duration_ms\"")) {
+            assertTrue(text.contains(key), key)
+        }
+    }
+
+    @Test
+    fun readsIosFileWithoutAlbumsAndArtists() {
+        file.parentFile!!.mkdirs()
+        file.writeText(
+            """{"playlists":[{"id":"pl_1","name":"П","tracks":[],"hidden":false,"created_at":5,"updated_at":6,
+            "owner":"me","collaborators":["bob"]}]}""",
+        )
+        val store = store()
+        val playlist = store.playlist("pl_1")!!
+        assertEquals(5L, playlist.createdAt)
+        assertTrue(playlist.isCollab)
+        assertTrue(playlist.owned("me"))
+        assertFalse(playlist.owned("bob"))
+        assertTrue(store.albums.value.isEmpty())
+        assertFalse(store.degraded)
+    }
+
+    @Test
+    fun brokenFileIsDegradedAndNeverOverwritten() {
+        file.parentFile!!.mkdirs()
+        file.writeText("{не json")
+        val store = store()
+        assertTrue(store.degraded)
+        assertNotNull(store.create("В памяти"))
+        store.toggleSave(Album(ref = "scalb:1", title = "X", artist = "A"))
+        assertEquals("{не json", file.readText())
+        assertEquals(1, store.playlists.value.size)
+    }
+
+    @Test
+    fun writesAtomicallyWithoutLeftoverTempFile() {
+        val store = store()
+        store.create("A")
+        assertTrue(file.exists())
+        assertFalse(File(file.parentFile!!, "collections.json.tmp").exists())
+    }
+
+    @Test
+    fun onChangeFiresOnRealChangesOnly() {
+        val store = store()
+        var calls = 0
+        store.onChange = { calls++ }
+        val id = store.create("A", listOf(track(1)))!!
+        assertEquals(1, calls)
+        store.add(listOf(track(1)), id, atStart = false)
+        store.delete("нет")
+        store.rename(id, " ")
+        assertEquals(1, calls)
+        store.rename(id, "B")
+        store.toggleSave(Album(ref = "scalb:1", title = "X", artist = "A"))
+        assertEquals(3, calls)
+    }
+
+    @Test
+    fun writerRunsOffCallerAndCoalescesToLatestSnapshot() {
+        val queue = ArrayDeque<Runnable>()
+        val store = PlaylistStore(file, now = { clock++ }, writer = { queue.add(it) })
+        val id = store.create("A")!!
+        store.rename(id, "B")
+        assertFalse(file.exists())
+        queue.forEach { it.run() }
+        assertEquals("B", PlaylistStore(file, writer = direct).playlist(id)!!.name)
+    }
+
+    // endregion
+
+    // region Синк
+
+    @Test
+    fun applySyncedPlaylistsReplacesInsertsByCreatedAtAndRemoves() {
+        val store = store()
+        val a = SonarPlaylist("a", "A", createdAt = 10)
+        val c = SonarPlaylist("c", "C", createdAt = 30)
+        store.applySynced(upsert = listOf(a, c))
+        assertEquals(listOf("c", "a"), store.playlists.value.map { it.id })
+        store.applySynced(upsert = listOf(SonarPlaylist("b", "B", createdAt = 20), a.copy(name = "A2")))
+        assertEquals(listOf("c", "b", "a"), store.playlists.value.map { it.id })
+        assertEquals("A2", store.playlist("a")!!.name)
+        store.applySynced(upsert = emptyList(), remove = setOf("c"))
+        assertEquals(listOf("b", "a"), store.playlists.value.map { it.id })
+        assertEquals(store.playlists.value, store().playlists.value)
+    }
+
+    @Test
+    fun applySyncedWithoutChangeDoesNotWriteOrNotify() {
+        val store = store()
+        val a = SonarPlaylist("a", "A", createdAt = 10)
+        store.applySynced(upsert = listOf(a))
+        val stamp = file.lastModified()
+        file.delete()
+        var calls = 0
+        store.onChange = { calls++ }
+        store.applySynced(upsert = listOf(a))
+        store.applySynced(upsert = emptyList(), remove = setOf("нет"))
+        assertFalse(file.exists())
+        assertEquals(0, calls)
+        assertTrue(stamp > 0)
+    }
+
+    @Test
+    fun applySyncedAlbumsAndArtistsOrderByAddedAtAndKeepMissing() {
+        val store = store()
+        val a1 = SavedAlbum(Album(ref = "scalb:1", title = "1", artist = "A"), addedAt = 10)
+        val a2 = SavedAlbum(Album(ref = "scalb:2", title = "2", artist = "A"), addedAt = 20)
+        val f1 = FollowedArtist(Artist(ref = "sca:1", name = "x"), addedAt = 5)
+        store.applySynced(upsertAlbums = listOf(a1, a2), upsertArtists = listOf(f1))
+        assertEquals(listOf("scalb:2", "scalb:1"), store.albums.value.map { it.album.ref })
+        // обновлённое addedAt меняет место; чего нет в пачке — остаётся
+        store.applySynced(upsertAlbums = listOf(a1.copy(addedAt = 30)))
+        assertEquals(listOf("scalb:1", "scalb:2"), store.albums.value.map { it.album.ref })
+        assertTrue(store.isFollowed("sca:1"))
+        store.applySynced(removeAlbums = setOf("scalb:2"), removeArtists = setOf("sca:1"))
+        assertEquals(listOf("scalb:1"), store.albums.value.map { it.album.ref })
+        assertFalse(store.isFollowed("sca:1"))
+        val reopened = store()
+        assertEquals(store.albums.value, reopened.albums.value)
+    }
+
+    // endregion
+}

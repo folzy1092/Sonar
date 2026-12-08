@@ -1,0 +1,139 @@
+package com.folzy.sonar.features.library
+
+import android.widget.Toast
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import com.folzy.sonar.R
+import com.folzy.sonar.app.nav.PageEnv
+import com.folzy.sonar.core.i18n.t
+import com.folzy.sonar.core.model.Track
+import com.folzy.sonar.core.storage.SonarPlaylist
+import com.folzy.sonar.core.storage.PlaylistStore
+import com.folzy.sonar.ui.components.CircleButton
+import com.folzy.sonar.ui.components.ConfirmDialog
+import com.folzy.sonar.ui.components.MenuItem
+import com.folzy.sonar.ui.components.NameDialog
+import com.folzy.sonar.ui.components.PlaylistCollage
+import com.folzy.sonar.ui.components.PopupMenu
+import com.folzy.sonar.ui.theme.Ctl
+import com.folzy.sonar.ui.theme.Theme
+import kotlinx.coroutines.flow.Flow
+
+// Свой плейлист Sonar — порт ветки `.sonar` из `PlaylistScreen` iPhone: коллаж 220, «N треков, время», «⋯» с
+// «Переименовать», «Скрыть из «Все»» и «Удалить плейлист». Удалён плейлист (здесь или синком) — экран закрывается сам, когда плейлиста в хранилище больше нет.
+
+private val CollageSide = 220.dp
+private val CollageRadius = 24.dp
+private const val GLOW_ALPHA = 0.35f
+
+@Composable
+fun PlaylistScreen(
+    store: PlaylistStore,
+    id: String,
+    name: String,
+    currentRef: Flow<String?>,
+    env: PageEnv,
+    onPlay: (tracks: List<Track>, index: Int, context: String) -> Unit,
+    onClose: () -> Unit,
+) {
+    val playlist by remember(store, id) { store.playlistFlow(id) }.collectAsState(initial = store.playlist(id))
+    val playing by currentRef.collectAsState(initial = null)
+    val backend = remember(store, id) { TrackListBackend.playlist(store, id) }
+    val current = playlist
+    // плейлиста нет (удалили здесь или синк): закрыть экран
+    LaunchedEffect(current == null) { if (current == null) onClose() }
+    val tracks = current?.tracks.orEmpty()
+    val title = current?.name ?: name
+    TrackListScreen(
+        tracks = tracks,
+        title = title,
+        subtitle = current?.let(TrackListLogic::countLine) ?: "",
+        art = {
+            PlaylistCollage(
+                covers = current?.covers.orEmpty(),
+                size = CollageSide,
+                cornerRadius = CollageRadius,
+                modifier = Modifier.shadow(
+                    elevation = 24.dp,
+                    shape = RoundedCornerShape(CollageRadius),
+                    ambientColor = Theme.glow.copy(alpha = GLOW_ALPHA),
+                    spotColor = Theme.glow.copy(alpha = GLOW_ALPHA),
+                ),
+            )
+        },
+        empty = TrackListLogic.emptyKind(tracks, liked = false),
+        currentRef = playing,
+        env = env,
+        onPlay = { list, index -> onPlay(list, index, title) },
+        onRemove = { index, track -> TrackListLogic.undoFor(backend.remove(index, track)) },
+        onUndo = { backend.restore(it.spots) },
+        removeInMenu = true,
+        actions = { if (current != null && current.owned(null)) PlaylistMenu(store, current) },
+    )
+}
+
+/** «⋯»: переименовать, скрыть и удалить — свои диалоги и тосты, как алерты и плашки iPhone. */
+@Composable
+private fun PlaylistMenu(store: PlaylistStore, playlist: SonarPlaylist) {
+    val context = LocalContext.current
+    var menu by remember { mutableStateOf(false) }
+    var renaming by remember { mutableStateOf(false) }
+    var deleting by remember { mutableStateOf(false) }
+    fun say(text: String) = Toast.makeText(context, text, Toast.LENGTH_SHORT).show()
+
+    Box {
+        CircleButton(R.drawable.ic_more_h, t("Ещё"), onClick = { menu = true }, size = Ctl.l)
+        PopupMenu(
+            expanded = menu,
+            onDismiss = { menu = false },
+            items = listOf(
+                MenuItem(t("Переименовать"), onClick = { renaming = true }),
+                MenuItem(
+                    label = if (playlist.hidden) t("Показать в «Все»") else t("Скрыть из «Все»"),
+                    onClick = {
+                        store.setHidden(playlist.id, !playlist.hidden)
+                        say(if (playlist.hidden) t("Плейлист снова виден") else t("Плейлист скрыт из «Все»"))
+                    },
+                ),
+                MenuItem(t("Удалить плейлист"), onClick = { deleting = true }, destructive = true),
+            ),
+        )
+    }
+    if (renaming) {
+        NameDialog(
+            title = t("Переименовать"),
+            initial = playlist.name,
+            confirmLabel = t("Сохранить"),
+            onConfirm = {
+                store.rename(playlist.id, it)
+                renaming = false
+            },
+            onDismiss = { renaming = false },
+        )
+    }
+    if (deleting) {
+        ConfirmDialog(
+            title = t("Удалить плейлист?"),
+            message = t("Треки останутся в Любимых и сервисах — удалится только список"),
+            confirmLabel = t("Удалить"),
+            destructive = true,
+            onConfirm = {
+                deleting = false
+                store.delete(playlist.id)
+                say(t("Плейлист «{name}» удалён", mapOf("name" to playlist.name)))
+            },
+            onDismiss = { deleting = false },
+        )
+    }
+}

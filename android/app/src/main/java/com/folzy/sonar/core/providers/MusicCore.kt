@@ -52,6 +52,7 @@ import okhttp3.Response
 // `downloadSource` (скачивание, вместе с резервом).
 // Резервный сервис — `MusicCoreFallback.kt` (`playable`, `playSources`); его состояние (замены, пары ref → ref, настройки) —
 // `FallbackState`, одно поле `fallbackState`.
+// Свои плейлисты сервисов и открытие плейлиста по ref (`myPlaylists`, `playlist`) — расширения в `MusicCorePlaylists.kt`.
 // Вызовы SoundCloud с починкой ключей и тихий вход — в `SoundCloudSession.kt` (вынесено, чтобы файл не рос).
 // Актор Swift здесь — класс: состояние под одним замком (`lock`, короткие секции без приостановки), сетевые вызовы идут
 // мимо замка — как реентерабельный актор: пока один запрос ждёт сеть, остальные работают.
@@ -380,6 +381,18 @@ class MusicCore(
         return yandexClient()
     }
 
+    /** Подключённый SoundCloud (после чтения входа с диска); нет — null. Для `MusicCorePlaylists.kt`. */
+    internal suspend fun storedSoundCloud(): StoredService<SoundCloudCreds>? {
+        loaded.await()
+        return locked { soundCloud }
+    }
+
+    /** Подключённая Яндекс Музыка (после чтения входа с диска); нет — null. Для `MusicCorePlaylists.kt`. */
+    internal suspend fun storedYandex(): StoredService<YandexCreds>? {
+        loaded.await()
+        return locked { yandex }
+    }
+
     /** Вход с диска прочитан — до этого `hasYandex` ещё «нет» (резерв решает, где искать, до первого запроса потока). */
     internal suspend fun ready() {
         loaded.await()
@@ -567,80 +580,6 @@ class MusicCore(
         return yandex().newReleases(limit)
     }
 
-    /**
-     * Свои плейлисты подключённых сервисов для Медиатеки: сначала SoundCloud (первым — «Лайки SoundCloud», нужен OAuth-токен),
-     * потом Яндекс («Мне нравится» первым); YouTube Music и Spotify добавит A9. Ошибка одного сервиса не мешает другому.
-     */
-    suspend fun myPlaylists(): List<ServicePlaylist> {
-        loaded.await()
-        val out = mutableListOf<ServicePlaylist>()
-        val sc = locked { soundCloud }
-        val scUid = sc?.account?.uid
-        if (sc != null && !sc.creds.oauthToken.isNullOrEmpty() && scUid != null) {
-            out += ServicePlaylist("scpl:likes", SC_LIKES_TITLE, sc.account.name.orEmpty())
-            out += attempt { withSoundCloud { it.userPlaylists(scUid) } }.orEmpty()
-        }
-        val ym = locked { yandex }
-        val ymUid = ym?.account?.uid
-        if (ym != null && ymUid != null) {
-            out += ServicePlaylist("ympl:likes", YM_LIKES_TITLE, ym.account.name.orEmpty())
-            val lists = attempt { clients.yandex(ym.creds.token).userPlaylists(ymUid) }.orEmpty()
-            // «Мне нравится» в Яндексе — kind 3, он уже есть строкой выше; бывает и под другим kind — второй раз не показываем
-            out += lists.filter { !it.ref.endsWith(":3") && it.title != YM_LIKES_TITLE }
-        }
-        return out
-    }
-
-    /**
-     * Плейлист сервиса с треками: `scpl:<id>`, `scpl:likes`, `ympl:<uid>:<kind>`, `ympl:likes`
-     * (`ytpl:` и `sppl:` — A9).
-     */
-    suspend fun playlist(ref: String): PlaylistContents {
-        val (kind, id) = split(ref)
-        return when {
-            kind == "scpl" && id == "likes" -> scLikes(ref)
-            kind == "scpl" -> {
-                val page = withSoundCloud { it.playlist(id) }
-                val head = SoundCloud.parsePlaylist(page.head) ?: throw ServiceError("SoundCloud: плейлист не найден")
-                PlaylistContents(head, keep(page.tracks))
-            }
-            kind == "ympl" && id == "likes" -> yandexLikes(ref)
-            kind == "ympl" -> {
-                val ids = id.split(":").filter { it.isNotEmpty() }
-                if (ids.size != 2) throw ServiceError("Неверная ссылка на плейлист")
-                yandex().playlist(ids[0], ids[1]).let { PlaylistContents(it.head, it.tracks) }
-            }
-            kind == "ytpl" || kind == "sppl" -> throw laterOnAndroid(kind)
-            else -> throw ServiceError("Неизвестный плейлист $ref")
-        }
-    }
-
-    private suspend fun scLikes(ref: String): PlaylistContents {
-        loaded.await()
-        val stored = locked { soundCloud }
-        val uid = stored?.account?.uid
-        if (stored == null || stored.creds.oauthToken.isNullOrEmpty() || uid == null) {
-            throw ServiceError("Для лайков SoundCloud нужен OAuth-токен — Профиль → Сервисы")
-        }
-        // через withSoundCloud: на 401 — свежий client_id и тихий вход, а не голая ошибка
-        val tracks = keep(withSoundCloud { it.userLikes(uid, MAX_SERVICE_LIKES) })
-        return PlaylistContents(
-            ServicePlaylist(ref, SC_LIKES_TITLE, stored.account.name.orEmpty(), tracks.firstOrNull()?.coverUrl, tracks.size),
-            tracks,
-        )
-    }
-
-    private suspend fun yandexLikes(ref: String): PlaylistContents {
-        loaded.await()
-        val stored = locked { yandex }
-        val uid = stored?.account?.uid ?: throw ServiceError(YANDEX_NOT_CONNECTED)
-        val tracks = clients.yandex(stored.creds.token).likes(uid, MAX_SERVICE_LIKES)
-        return PlaylistContents(
-            ServicePlaylist(ref, YM_LIKES_TITLE, stored.account.name.orEmpty(), tracks.firstOrNull()?.coverUrl, tracks.size),
-            tracks,
-        )
-    }
-
     // Поток
 
     /**
@@ -748,9 +687,7 @@ class MusicCore(
         private const val SAFE_MAX_KBPS = 320
         private const val REFRESH_MAX_AGE_MS = 6 * 3600 * 1000L
         private const val VAULT_PREFIX = "service."
-        private const val SC_LIKES_TITLE = "Лайки SoundCloud"
-        private const val YM_LIKES_TITLE = "Мне нравится"
-        private const val YANDEX_NOT_CONNECTED = "Яндекс Музыка не подключена — открой Профиль → Сервисы"
+        internal const val YANDEX_NOT_CONNECTED = "Яндекс Музыка не подключена — открой Профиль → Сервисы"
         private const val SPOTIFY_NEEDS_FALLBACK = "Spotify: нужен резервный сервис"
         private const val SPOTIFY_TRACK_LINK =
             "Spotify: ссылки на отдельные треки пока не открываются — вставь ссылку на плейлист или альбом"
@@ -786,7 +723,7 @@ class MusicCore(
             retiredError(ref)?.let { throw it }
         }
 
-        private fun split(ref: String): Pair<String, String> {
+        internal fun split(ref: String): Pair<String, String> {
             val parts = ref.split(":", limit = 2)
             if (parts.size != 2 || parts[0].isEmpty() || parts[1].isEmpty()) throw ServiceError("Неверная ссылка $ref")
             rejectRetired(ref)
@@ -803,7 +740,7 @@ class MusicCore(
         private fun popular(list: List<ArtistTrack>): List<ArtistTrack> = list.sortedByDescending { it.track.plays ?: -1 }
 
         /** `try?` из Swift: ошибка — null, но отмену не глотаем. */
-        private suspend fun <T> attempt(block: suspend () -> T): T? = try {
+        internal suspend fun <T> attempt(block: suspend () -> T): T? = try {
             block()
         } catch (cancel: CancellationException) {
             throw cancel

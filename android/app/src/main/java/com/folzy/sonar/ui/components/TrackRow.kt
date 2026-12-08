@@ -10,16 +10,28 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalInspectionMode
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.folzy.sonar.R
+import com.folzy.sonar.SonarApp
+import com.folzy.sonar.core.i18n.t
+import com.folzy.sonar.core.library.RemovedTracks
 import com.folzy.sonar.core.model.Track
 import com.folzy.sonar.ui.format.formatDuration
 import com.folzy.sonar.ui.theme.Sp
@@ -27,58 +39,135 @@ import com.folzy.sonar.ui.theme.Theme
 import com.folzy.sonar.ui.theme.TypeScale
 
 // Строка трека компактного вида — порт `TrackRow` iPhone (`DesignSystem/Components/TrackRow.swift`): высота от 56,
-// обложка 44, название `body` medium, исполнитель `small`, длительность `meta` простым текстом. Меню «⋯», свайпы и
-// значки «скачан / удалён» — с этапами плеера и медиатеки (A2/A3).
+// обложка 44, название `body` medium, исполнитель `small`, длительность `meta` простым текстом, «⋯» 36×44. Меню трека
+// открывают «⋯» и долгое нажатие (как на iPhone) — через `LocalTrackMenu`. Свайпы и значок «скачан» — с этапом
+// «Скачанное». ✕ у удалённых на SoundCloud — `RemovedTracks` (правило CLAUDE.md). ♥ в строке на iPhone нет (лайк — в меню
+// и жесте), поэтому и здесь нет.
 
 val TrackCoverSide = 44.dp
 private val RowMinHeight = 56.dp
 private val CoverRadius = 6.dp
 private val DurationMinWidth = 32.dp
 private val ExplicitSide = 13.dp
+private val RemovedIconSide = 14.dp
+private val MoreWidth = 36.dp
+private val MoreHeight = 44.dp
+private val MoreIconSide = 20.dp
 private const val UNAVAILABLE_ALPHA = 0.4f
 private const val EXPLICIT_SP = 9f
 
-/** @param playing идёт ли этот трек — название акцентом; плеер подключит A2. */
+/** Открыть меню трека: ставит `TrackMenuHost` в корне. [remove] — «Удалить из плейлиста» для строки своего плейлиста. */
+fun interface TrackMenuOpener {
+    fun open(track: Track, remove: (() -> Unit)?)
+}
+
+/** Нет хоста (превью) — у строки нет ни «⋯», ни долгого нажатия. */
+val LocalTrackMenu = staticCompositionLocalOf<TrackMenuOpener?> { null }
+
+/**
+ * @param playing идёт ли этот трек — название акцентом.
+ * @param onRemove убрать трек из списка, где он показан (свой плейлист) — пункт «Удалить из плейлиста» в меню.
+ */
 @Composable
-fun TrackRow(track: Track, onClick: () -> Unit, modifier: Modifier = Modifier, playing: Boolean = false) {
+fun TrackRow(
+    track: Track,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    playing: Boolean = false,
+    onRemove: (() -> Unit)? = null,
+) {
+    val removed = isRemoved(track.ref)
+    val menu = LocalTrackMenu.current
+    val haptics = LocalHapticFeedback.current
+    val openMenu: (() -> Unit)? = menu?.let { opener -> { opener.open(track, onRemove) } }
     Row(
         modifier
             .fillMaxWidth()
             .heightIn(min = RowMinHeight)
-            .graphicsLayer { alpha = if (track.available) 1f else UNAVAILABLE_ALPHA }
-            .pressable(scale = 0.98f, onClick = onClick),
-        horizontalArrangement = Arrangement.spacedBy(Sp.s3),
+            .graphicsLayer { alpha = if (track.available) 1f else UNAVAILABLE_ALPHA },
+        horizontalArrangement = Arrangement.spacedBy(Sp.s1),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        CoverImage(track.coverUrl, TrackCoverSide, CoverRadius)
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-            Text(
-                text = track.title,
-                style = TypeScale.body.style(FontWeight.Medium),
-                color = if (playing) Theme.accent else Theme.text,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
-                if (track.explicit) ExplicitBadge()
-                Text(
-                    text = track.artist,
-                    style = TypeScale.small.style(),
-                    color = Theme.textSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+        Row(
+            Modifier
+                .weight(1f)
+                .heightIn(min = RowMinHeight)
+                .pressable(
+                    scale = 0.98f,
+                    onLongClick = openMenu?.let { open ->
+                        {
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            open()
+                        }
+                    },
+                    onClick = onClick,
+                ),
+            horizontalArrangement = Arrangement.spacedBy(Sp.s3),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            CoverImage(track.coverUrl, TrackCoverSide, CoverRadius)
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (removed) {
+                        Icon(
+                            painterResource(R.drawable.ic_close),
+                            contentDescription = RemovedTracks.label(),
+                            tint = Theme.danger,
+                            modifier = Modifier.size(RemovedIconSide),
+                        )
+                    }
+                    Text(
+                        text = track.title,
+                        style = TypeScale.body.style(FontWeight.Medium),
+                        color = if (playing) Theme.accent else Theme.text,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (track.explicit) ExplicitBadge()
+                    Text(
+                        text = track.artist,
+                        style = TypeScale.small.style(),
+                        color = Theme.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
+            Text(
+                text = formatDuration(track.durationMs),
+                style = TypeScale.meta.style(mono = true),
+                color = Theme.textTertiary,
+                textAlign = TextAlign.End,
+                maxLines = 1,
+                modifier = Modifier.widthIn(min = DurationMinWidth),
+            )
         }
-        Text(
-            text = formatDuration(track.durationMs),
-            style = TypeScale.meta.style(mono = true),
-            color = Theme.textTertiary,
-            textAlign = TextAlign.End,
-            maxLines = 1,
-            modifier = Modifier.widthIn(min = DurationMinWidth),
+        if (openMenu != null) MoreButton(openMenu)
+    }
+}
+
+/** «⋯» справа: то же меню, что у долгого нажатия. */
+@Composable
+private fun MoreButton(onClick: () -> Unit) {
+    Box(Modifier.size(MoreWidth, MoreHeight).pressable(scale = 0.85f, onClick = onClick), contentAlignment = Alignment.Center) {
+        Icon(
+            painterResource(R.drawable.ic_more_h),
+            contentDescription = t("Меню трека"),
+            tint = Theme.textSecondary,
+            modifier = Modifier.size(MoreIconSide),
         )
     }
+}
+
+/** Удалён ли трек на SoundCloud (метку ставит плеер при 404, живёт в `SonarApp.removedTracks`). В превью меток нет. */
+@Composable
+private fun isRemoved(ref: String): Boolean {
+    if (LocalInspectionMode.current) return false
+    val marked by SonarApp.removedTracks.refs.collectAsState()
+    return ref in marked
 }
 
 /** Квадратик «E» — явный текст. */

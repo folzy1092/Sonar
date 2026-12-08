@@ -21,7 +21,7 @@ extension I18n {
         "Здесь появятся сохранённые альбомы и альбомы треков из Любимых": "Saved albums and albums of your liked tracks will show up here",
         "Останется во вкладке «Плейлисты»": "Stays in the «Playlists» tab",
         "Открыть в Sonar": "Open in Sonar",
-        "Плейлист «{name}» удалён": "Playlist «{name}» deleted",
+        "Плейлист «{name}» удалён": "Playlist “{name}” deleted",
         "Плейлист перенесён в Sonar": "Playlist moved to Sonar",
         "Репосты": "Reposts",
         "Репосты {name}": "Reposts by {name}",
@@ -31,9 +31,9 @@ extension I18n {
         "Создать и сразу добавить": "Create and add right away",
         "Сыграют после текущего": "Will play after the current one",
         "Треки останутся в Любимых и сервисах — удалится только список": "Tracks stay in Liked and the services — only the list is deleted",
-        "Убрано из «{name}»": "Removed from «{name}»",
+        "Убрано из «{name}»": "Removed from “{name}”",
         "Удалить плейлист?": "Delete playlist?",
-        "Уже в «{name}»": "Already in «{name}»",
+        "Уже в «{name}»": "Already in “{name}”",
     ]
 
     static let libraryUK: [String: String] = [
@@ -67,6 +67,6 @@ extension I18n {
         "Треки останутся в Любимых и сервисах — удалится только список": "Треки залишаться в Улюблених і сервісах — видалиться лише список",
         "Убрано из «{name}»": "Прибрано з «{name}»",
         "Удалить плейлист?": "Видалити плейлист?",
-        "Уже в «{name}»": "Уже в «{name}»",
+        "Уже в «{name}»": "Вже в «{name}»",
     ]
 }

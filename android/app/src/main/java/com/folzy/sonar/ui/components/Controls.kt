@@ -5,7 +5,8 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -47,11 +48,13 @@ import com.folzy.sonar.ui.theme.TypeScale
 
 private val PressSpring = spring<Float>(dampingRatio = 0.7f, stiffness = 600f)
 
-/** Нажатие с сжатием до [scale] — `PressableStyle` iPhone. Без ripple: вид свой. */
+/** Нажатие с сжатием до [scale] — `PressableStyle` iPhone. Без ripple: вид свой. [onLongClick] — долгое нажатие (меню трека). */
+@OptIn(ExperimentalFoundationApi::class)
 fun Modifier.pressable(
     scale: Float = 0.96f,
     enabled: Boolean = true,
     role: Role? = Role.Button,
+    onLongClick: (() -> Unit)? = null,
     onClick: () -> Unit,
 ): Modifier = composed {
     val source = remember { MutableInteractionSource() }
@@ -62,7 +65,14 @@ fun Modifier.pressable(
             scaleX = factor
             scaleY = factor
         }
-        .clickable(interactionSource = source, indication = null, enabled = enabled, role = role, onClick = onClick)
+        .combinedClickable(
+            interactionSource = source,
+            indication = null,
+            enabled = enabled,
+            role = role,
+            onLongClick = onLongClick,
+            onClick = onClick,
+        )
 }
 
 /** Круглая кнопка экранов (назад, очистить, сервис): поверхность 2, как `CircleButton`. */

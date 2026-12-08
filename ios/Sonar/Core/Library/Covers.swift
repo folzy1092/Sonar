@@ -1,7 +1,7 @@
 import Foundation
 
 /// Обложки для коллажа без повторов (docs/POLISH_PROMPT.md п. 1). Зеркало ПК — `windows/src/lib/covers.ts`
-/// и `src-tauri/src/store/covers.rs`.
+/// и `src-tauri/src/store/covers.rs`; Android — `core/library/Covers.kt`. Менять во всех местах.
 ///
 /// Повтор — тот же альбом, тот же адрес картинки после нормализации (без размера, схемы и `?…`) или, у
 /// трека без альбома, тот же исполнитель + адрес. Идём по порядку и останавливаемся на четвёртой разной —

@@ -1,7 +1,7 @@
 import Foundation
 
 // Сверка пары одного трека при переносе по ссылке — порт `import_match` / `keeps_own` / `own_service` из
-// `windows/src-tauri/src/services/import.rs` и `search_twin` из `services/fallback.rs` — **менять в обоих местах**.
+// `windows/src-tauri/src/services/import.rs` и `search_twin` из `services/fallback.rs` — **менять в обоих местах** (и в Android `core/importer/PlaylistImportMatcher.kt`).
 // Сама оценка «название / исполнитель / длительность» — `TrackMatch` (`Matching.swift`, порт `providers/matching.rs`):
 // длительность ±3 с, исполнитель совпадает, название ≥ 0.9, «версии» (remix, live, sped up…) те же. Лучше «не нашёлся»,
 // чем чужая версия.

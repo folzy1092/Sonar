@@ -1,0 +1,162 @@
+package com.folzy.sonar.features.menus
+
+import androidx.annotation.DrawableRes
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.folzy.sonar.R
+import com.folzy.sonar.core.i18n.t
+import com.folzy.sonar.core.model.Track
+import com.folzy.sonar.ui.components.CoverImage
+import com.folzy.sonar.ui.components.pressable
+import com.folzy.sonar.ui.theme.Sp
+import com.folzy.sonar.ui.theme.Theme
+import com.folzy.sonar.ui.theme.TypeScale
+
+// Меню трека — порт `TrackSheet` iPhone (`Features/Menus/TrackSheet.swift`): шапка с обложкой, названием и исполнителем,
+// ниже строки действий. Состав — `TrackMenuLogic` (только то, что уже работает на Android). Лист показывает общий
+// `TrackMenuHost`, экраны меню не держат.
+
+private val HeaderCoverSide = 64.dp
+private val HeaderCoverRadius = 12.dp
+private val RowIconSide = 24.dp
+private val RowMinHeight = 56.dp
+
+/** Что сделать по пункту; закрытие листа и тост — на стороне [TrackMenuHost]. */
+class TrackSheetActions(
+    val onToggleLike: () -> Unit,
+    val onAddToPlaylist: () -> Unit,
+    val onOpenArtist: () -> Unit,
+    val onOpenAlbum: () -> Unit,
+    val onRemove: () -> Unit,
+    val onShare: () -> Unit,
+)
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun TrackSheet(
+    track: Track,
+    liked: Boolean,
+    canRemove: Boolean,
+    actions: TrackSheetActions,
+    onDismiss: () -> Unit,
+) {
+    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = Theme.background) {
+        Column(
+            Modifier.verticalScroll(rememberScrollState()).navigationBarsPadding().padding(horizontal = Sp.gutter),
+            verticalArrangement = Arrangement.spacedBy(Sp.s1),
+        ) {
+            Header(track, Modifier.padding(bottom = Sp.s3))
+            for (action in TrackMenuLogic.actions(track, canRemove)) {
+                when (action) {
+                    TrackMenuAction.Like -> SheetMenuRow(
+                        icon = if (liked) R.drawable.ic_heart_fill else R.drawable.ic_heart,
+                        title = if (liked) t("Убрать из Любимых") else t("В Любимые"),
+                        iconTint = if (liked) Theme.accent else Theme.text,
+                        onClick = actions.onToggleLike,
+                    )
+                    TrackMenuAction.AddToPlaylist -> SheetMenuRow(R.drawable.ic_plus, t("Добавить в плейлист"), actions.onAddToPlaylist)
+                    TrackMenuAction.GoToArtist -> SheetMenuRow(
+                        icon = R.drawable.ic_user,
+                        title = t("Перейти к артисту"),
+                        subtitle = TrackMenuLogic.artist(track)?.name,
+                        onClick = actions.onOpenArtist,
+                    )
+                    TrackMenuAction.GoToAlbum -> SheetMenuRow(
+                        icon = R.drawable.ic_album,
+                        title = t("Открыть альбом"),
+                        subtitle = TrackMenuLogic.album(track)?.title,
+                        onClick = actions.onOpenAlbum,
+                    )
+                    TrackMenuAction.RemoveFromPlaylist -> SheetMenuRow(
+                        icon = R.drawable.ic_minus_circle,
+                        title = t("Удалить из плейлиста"),
+                        tint = Theme.danger,
+                        onClick = actions.onRemove,
+                    )
+                    TrackMenuAction.Share -> SheetMenuRow(R.drawable.ic_share, t("Поделиться"), actions.onShare)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Header(track: Track, modifier: Modifier = Modifier) {
+    Row(modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Sp.s4), verticalAlignment = Alignment.CenterVertically) {
+        CoverImage(track.coverUrl, HeaderCoverSide, HeaderCoverRadius)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Sp.s1)) {
+            Text(
+                text = track.title,
+                style = TypeScale.sub.style(),
+                color = Theme.text,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = track.artist,
+                style = TypeScale.body.style(),
+                color = Theme.textSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+/** Строка действия листа: значок, название, при нужде подпись (`SheetMenuRow` iPhone). */
+@Composable
+internal fun SheetMenuRow(
+    @DrawableRes icon: Int,
+    title: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    subtitle: String? = null,
+    tint: Color = Theme.text,
+    iconTint: Color = tint,
+) {
+    Row(
+        modifier.fillMaxWidth().heightIn(min = RowMinHeight).pressable(scale = 0.98f, onClick = onClick),
+        horizontalArrangement = Arrangement.spacedBy(Sp.s4),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(painterResource(icon), contentDescription = null, tint = iconTint, modifier = Modifier.size(RowIconSide))
+        Column(Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = TypeScale.body.style(FontWeight.Medium),
+                color = tint,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (!subtitle.isNullOrEmpty()) {
+                Text(
+                    text = subtitle,
+                    style = TypeScale.small.style(),
+                    color = Theme.textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}

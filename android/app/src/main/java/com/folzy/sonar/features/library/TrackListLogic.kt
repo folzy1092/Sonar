@@ -1,0 +1,68 @@
+package com.folzy.sonar.features.library
+
+import com.folzy.sonar.core.model.Track
+import com.folzy.sonar.core.storage.LibraryStore
+import com.folzy.sonar.core.storage.PlaylistDuration
+import com.folzy.sonar.core.storage.PlaylistSpot
+import com.folzy.sonar.core.storage.PlaylistStore
+import com.folzy.sonar.core.storage.SonarPlaylist
+import com.folzy.sonar.ui.format.tracksCount
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+
+// Экраны Любимых и своего плейлиста — общая логика без Compose. Порт `PlaylistScreen` iPhone
+// (`ios/Sonar/Features/Library/PlaylistScreen.swift`: `countLine`, `emptyText`, удаление трека с возвратом).
+
+/** Что на экране списка, если треков нет. */
+enum class ListEmpty { Liked, Playlist, Service }
+
+/** Что нужно экрану списка от хранилища: удалить трек и вернуть его на то же место. */
+class TrackListBackend(
+    private val removeSpots: (List<PlaylistSpot>) -> List<PlaylistSpot>,
+    private val restoreSpots: (List<PlaylistSpot>) -> Int,
+) {
+    /** Убрать трек с места [index]; вернуть, что реально убрано (для «Отменить»). */
+    fun remove(index: Int, track: Track): List<PlaylistSpot> = removeSpots(listOf(PlaylistSpot(index, track)))
+
+    /** Вернуть убранное на прежние места. */
+    fun restore(spots: List<PlaylistSpot>): Int = if (spots.isEmpty()) 0 else restoreSpots(spots)
+
+    companion object {
+        fun liked(store: LibraryStore): TrackListBackend = TrackListBackend(store::removeLikedAt, store::restoreLiked)
+
+        fun playlist(store: PlaylistStore, id: String): TrackListBackend =
+            TrackListBackend({ store.removeAt(it, id) }, { store.restore(it, id) })
+    }
+}
+
+object TrackListLogic {
+    /** «217 треков, 6 ч 51 мин» у своего плейлиста, как на ПК; у Любимых и пустого — только число. */
+    fun countLine(count: Int, durationMs: Long, withDuration: Boolean): String =
+        if (withDuration && durationMs > 0) tracksCount(count) + ", " + PlaylistDuration.text(durationMs) else tracksCount(count)
+
+    fun countLine(playlist: SonarPlaylist): String = countLine(playlist.tracks.size, playlist.durationMs, withDuration = true)
+
+    /** Ключи строк: ref трека, а у повтора (синк мог принести дубль) — с номером, иначе LazyColumn упадёт. */
+    fun keys(tracks: List<Track>): List<String> {
+        val seen = HashMap<String, Int>()
+        return tracks.map { track ->
+            val n = seen.merge(track.ref, 1, Int::plus) ?: 1
+            if (n == 1) track.ref else "${track.ref}#$n"
+        }
+    }
+
+    /** Пустой экран: что сказать — отдельно от слов, их ставит экран через `t()`. */
+    fun emptyKind(tracks: List<Track>, liked: Boolean): ListEmpty? =
+        if (tracks.isNotEmpty()) null else if (liked) ListEmpty.Liked else ListEmpty.Playlist
+
+    /** Состояние «Отменить» после удаления: убрано ничего — плашки нет. */
+    fun undoFor(spots: List<PlaylistSpot>): UndoRemoval? = if (spots.isEmpty()) null else UndoRemoval(spots)
+}
+
+/** Убранное свайпом: плашка «Отменить» возвращает его на прежние места. */
+data class UndoRemoval(val spots: List<PlaylistSpot>) {
+    val track: Track get() = spots.first().track
+}
+
+/** Живой плейлист по id: `null` в потоке — плейлист удалили (экран закрывается). */
+fun PlaylistStore.playlistFlow(id: String): Flow<SonarPlaylist?> = playlists.map { list -> list.firstOrNull { it.id == id } }

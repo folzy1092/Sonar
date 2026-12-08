@@ -5,6 +5,7 @@ import com.folzy.sonar.core.model.Artist
 import com.folzy.sonar.core.model.Track
 import com.folzy.sonar.core.providers.AlbumPage
 import com.folzy.sonar.core.providers.ArtistPage
+import com.folzy.sonar.core.providers.ArtistTrack
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -24,6 +25,8 @@ class PageStateTest {
         var albumCalls = 0
         var failure: Exception? = null
         var similarFailure: Exception? = null
+        var repostsFailure: Exception? = null
+        var allTracksFailure: Exception? = null
         var duplicates = false
         val gate = CompletableDeferred<Unit>()
         var hold = false
@@ -49,6 +52,18 @@ class PageStateTest {
         override suspend fun similar(ref: String): List<Artist> {
             similarFailure?.let { throw it }
             return if (duplicates) listOf(Artist("sca:2", "B"), Artist("sca:2", "B")) else listOf(Artist("sca:2", "B"))
+        }
+
+        override suspend fun reposts(ref: String, limit: Int): List<Track> {
+            repostsFailure?.let { throw it }
+            val track = Track(ref = "sct:7", title = "R", artist = "X")
+            return if (duplicates) listOf(track, track) else listOf(track)
+        }
+
+        override suspend fun allTracks(ref: String): List<ArtistTrack> {
+            allTracksFailure?.let { throw it }
+            val track = Track(ref = "sct:8", title = "All", artist = "A")
+            return if (duplicates) listOf(ArtistTrack(track, null), ArtistTrack(track, null)) else listOf(ArtistTrack(track, "2024-01-02"))
         }
     }
 
@@ -104,6 +119,41 @@ class PageStateTest {
 
         assertIs<PageState.Loaded<ArtistPage>>(model.page.state.value)
         assertEquals(emptyList(), model.similar.value)
+    }
+
+    @Test
+    fun `artist page collects reposts and all tracks without duplicates`() = runTest {
+        val scope = TestScope(testScheduler)
+        val model = ArtistModel(scope, FakeBackend().apply { duplicates = true }, "sca:1")
+        scope.advanceUntilIdle()
+
+        assertEquals(listOf("sct:7"), model.reposts.value.map { it.ref })
+        val all = assertIs<PageState.Loaded<List<ArtistTrack>>>(model.allTracks!!.state.value)
+        assertEquals(listOf("sct:8"), all.value.map { it.track.ref })
+    }
+
+    @Test
+    fun `artist page has no reposts and all tracks when they fail`() = runTest {
+        val scope = TestScope(testScheduler)
+        val backend = FakeBackend().apply {
+            repostsFailure = RuntimeException("нет")
+            allTracksFailure = RuntimeException("нет")
+        }
+        val model = ArtistModel(scope, backend, "sca:1")
+        scope.advanceUntilIdle()
+
+        assertEquals(emptyList(), model.reposts.value)
+        assertIs<PageState.Failed>(model.allTracks!!.state.value)
+        assertIs<PageState.Loaded<ArtistPage>>(model.page.state.value)
+    }
+
+    @Test
+    fun `service without a full track list has no all tracks loader`() = runTest {
+        val scope = TestScope(testScheduler)
+        val model = ArtistModel(scope, FakeBackend(), "spa:1")
+        scope.advanceUntilIdle()
+
+        assertEquals(null, model.allTracks)
     }
 
     @Test

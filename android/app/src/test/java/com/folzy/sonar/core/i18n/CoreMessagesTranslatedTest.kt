@@ -25,7 +25,7 @@ class CoreMessagesTranslatedTest {
         Regex("""const val (?!JOURNAL_)(?!\w*_TITLE\b)\w+ =\s*"([^"]*[А-Яа-яЁё][^"]*)""""),
     )
 
-    private val scannedDirs = listOf("providers", "net", "model", "storage")
+    private val scannedDirs = listOf("providers", "net", "model", "storage", "importer")
 
     /** Тексты из исходников ядра → в каком файле. Без подстановок (`$`). */
     private fun coreMessages(): Map<String, String> {

@@ -11,14 +11,20 @@ import com.folzy.sonar.core.account.NowPushGate
 import com.folzy.sonar.core.account.NowPushTrigger
 import com.folzy.sonar.core.account.NowPusher
 import com.folzy.sonar.core.i18n.t
-import com.folzy.sonar.core.library.LikeStore
+import com.folzy.sonar.core.library.RemovedTracks
 import com.folzy.sonar.core.net.OfflineFlag
 import com.folzy.sonar.core.providers.FallbackAnnouncer
 import com.folzy.sonar.core.providers.MusicCore
 import com.folzy.sonar.core.providers.playable
+import com.folzy.sonar.core.storage.FileLibraryBackup
 import com.folzy.sonar.core.storage.KeystoreSecretStore
+import com.folzy.sonar.core.storage.LibraryDB
+import com.folzy.sonar.core.storage.LibraryStore
+import com.folzy.sonar.core.storage.PlaylistStore
+import com.folzy.sonar.core.storage.PrefsLegacyLikes
 import com.folzy.sonar.playback.PlaybackService
 import com.folzy.sonar.playback.PlaybackState
+import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -33,8 +39,36 @@ import kotlinx.coroutines.launch
 class SonarApp : Application() {
     val musicCore: MusicCore by lazy { MusicCore(KeystoreSecretStore(this)) }
 
-    /** Любимые до A3 (потом — Room): `SharedPreferences` читается при первом обращении. */
-    val likeStore: LikeStore by lazy { LikeStore(getSharedPreferences(LikeStore.PREFS_NAME, Context.MODE_PRIVATE)) }
+    /**
+     * Медиатека (`library.sqlite`): базу открывает и читает первое обращение — `connectPlayer` греет его на IO. Любимые из
+     * прежних `SharedPreferences` "likes" при первом запуске переезжают в неё.
+     */
+    val library: LibraryStore by lazy {
+        val log: (String) -> Unit = { Log.w(TAG, it) }
+        LibraryStore(
+            persistence = LibraryDB.open(this, log),
+            legacy = PrefsLegacyLikes(getSharedPreferences(PrefsLegacyLikes.PREFS_NAME, Context.MODE_PRIVATE)),
+            backup = FileLibraryBackup(File(filesDir, LibraryDB.BACKUP_FILE_NAME)),
+            log = log,
+        )
+    }
+
+    /**
+     * Свои плейлисты, сохранённые альбомы и подписки (`collections.json`). Файл читает первое обращение: `connectPlayer`
+     * греет его на IO, чтобы экран не ждал диск.
+     */
+    val playlists: PlaylistStore by lazy { PlaylistStore(File(filesDir, COLLECTIONS_FILE)) }
+
+    /**
+     * Треки, которые SoundCloud удалил (метка ✕ в строке). Помнятся в `SharedPreferences` — как iOS `UserDefaults` в
+     * `RemovedTracks.swift`: пишем на каждое изменение (метки редкие), читаем при первом обращении.
+     */
+    val removedTracks: RemovedTracks by lazy {
+        val prefs = getSharedPreferences(REMOVED_PREFS, Context.MODE_PRIVATE)
+        RemovedTracks(RemovedTracks.load(prefs.getString(RemovedTracks.PREFS_KEY, null))) { order ->
+            prefs.edit().putString(RemovedTracks.PREFS_KEY, RemovedTracks.save(order)).apply()
+        }
+    }
 
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -54,18 +88,23 @@ class SonarApp : Application() {
      */
     private fun connectPlayer() {
         PlaybackService.resolve = { track, fresh, safe, broken ->
-            val playable = musicCore.playable(track, fresh = fresh, safe = safe, broken = broken)
+            val playable = musicCore.playable(track, fresh = fresh, safe = safe, broken = broken, pin = library.source(track.ref))
             announcer.resolved(track.ref, playable.via)?.let(::showToast)
             playable.source
         }
-        // хук `isLiked` зовут с главного потока: список Любимых читаем заранее, а не по первому вызову оттуда
-        appScope.launch(Dispatchers.IO) { likeStore.liked.value }
-        PlaybackService.isLiked = { likeStore.isLiked(it.ref) }
-        PlaybackService.toggleLike = { likeStore.toggle(it) }
-        // читается не на главном потоке: список Любимых разбирается при первом обращении
+        // хуки `isLiked` и `resolve` зовут не с IO, а `removedTracks` читает TrackRow на главном потоке: открываем и читаем
+        // заранее, а не по первому вызову оттуда
+        appScope.launch(Dispatchers.IO) {
+            library.liked.value
+            playlists.playlists.value
+            removedTracks.refs.value
+        }
+        PlaybackService.isLiked = { library.isLiked(it.ref) }
+        PlaybackService.toggleLike = { library.toggleLike(it) }
+        // читается не на главном потоке: база открывается при первом обращении
         appScope.launch(Dispatchers.Default) {
             // сердце в приложении поменяло лайк — перерисовать ♥ в уведомлении (первое значение — просто начальное)
-            likeStore.liked.drop(1).collect { PlaybackService.commands.refreshLike() }
+            library.likedRefs.drop(1).collect { PlaybackService.commands.refreshLike() }
         }
         appScope.launch {
             PlaybackService.state.collect { state ->
@@ -93,12 +132,20 @@ class SonarApp : Application() {
 
     companion object {
         private const val TAG = "SonarApp"
+        private const val COLLECTIONS_FILE = "collections.json"
+        private const val REMOVED_PREFS = "removed_tracks"
         private lateinit var instance: SonarApp
 
         /** Общее ядро сервисов: экраны и плеер ходят в сервисы только через него. */
         val music: MusicCore get() = instance.musicCore
 
-        /** Любимые (временное хранилище до A3). */
-        val likes: LikeStore get() = instance.likeStore
+        /** Медиатека: Любимые, 👎, «Играть из», звук и настроение треков. */
+        val library: LibraryStore get() = instance.library
+
+        /** Свои плейлисты, сохранённые альбомы и подписки. */
+        val playlists: PlaylistStore get() = instance.playlists
+
+        /** Удалённые на SoundCloud треки: ✕ в строке трека. */
+        val removedTracks: RemovedTracks get() = instance.removedTracks
     }
 }

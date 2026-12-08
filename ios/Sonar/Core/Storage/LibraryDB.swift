@@ -5,6 +5,7 @@ import SQLite3
 /// журнал синка). Таблицы — те же имена и столбцы, что у клиента ПК (`store/mod.rs`):
 /// `likes` (+ `pos` — свой порядок Любимых), `tracks` (+ `json` — трек целиком), `track_prefs`, `dislikes`.
 /// Пишется снимком в одной транзакции: строк — единицы тысяч, это миллисекунды.
+/// Зеркало на Android — `android/.../core/storage/LibraryDB.kt`; схема — `docs/DB.md`, менять во всех местах.
 final class LibraryDB {
     /// Всё, что держит `LibraryStore`, в виде строк базы.
     struct Rows: Equatable {

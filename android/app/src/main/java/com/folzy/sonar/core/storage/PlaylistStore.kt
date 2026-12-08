@@ -1,0 +1,491 @@
+package com.folzy.sonar.core.storage
+
+import android.util.Log
+import com.folzy.sonar.core.i18n.t
+import com.folzy.sonar.core.library.Covers
+import com.folzy.sonar.core.model.Album
+import com.folzy.sonar.core.model.Artist
+import com.folzy.sonar.core.model.SonarJson
+import com.folzy.sonar.core.model.Track
+import com.folzy.sonar.ui.format.tn
+import java.io.File
+import java.io.IOException
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.util.UUID
+import java.util.concurrent.Executor
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.SerializationException
+
+// Зеркало iOS `Core/Storage/PlaylistStore.swift` (там же `PlaylistMath`, `PlaylistDuration`) и ПК `store/mod.rs`
+// «плейлисты» (DB.md `playlists` + `playlist_items`). **Менять во всех местах: iOS, Windows, Android.**
+// Имена полей JSON — как `CodingKeys` на iPhone: `collections.json` одинаковый.
+// Отличия от iOS: `ListShareLive` (живая ссылка «Поделиться») появится с экраном «Поделиться»; `now` — Long (мс).
+
+/**
+ * Свой плейлист Sonar — смешанный (`sc:`, `ym:`, `yt:` вместе). Треки лежат целиком, чтобы список открывался без сети.
+ */
+@Serializable
+data class SonarPlaylist(
+    val id: String,
+    val name: String,
+    val tracks: List<Track> = emptyList(),
+    /** Скрыт из «Все» в Медиатеке (во вкладке «Плейлисты» виден). */
+    val hidden: Boolean = false,
+    /** `scpl:…` / `ympl:…`, если перенесён из сервиса. */
+    @SerialName("source_ref") val sourceRef: String? = null,
+    /** Миллисекунды с 1970 — как `created_at` / `updated_at` в DB.md. */
+    @SerialName("created_at") val createdAt: Long = 0,
+    @SerialName("updated_at") val updatedAt: Long = 0,
+    /** Совместный плейлист (API.md «Совместные плейлисты»): ник владельца; состав ведёт сервер, приходит синком. */
+    val owner: String? = null,
+    val collaborators: List<String>? = null,
+) {
+    /** Совместный — есть хотя бы один участник кроме владельца. */
+    val isCollab: Boolean get() = !collaborators.isNullOrEmpty()
+
+    /** Я владелец (или плейлист обычный — тогда тоже я). */
+    fun owned(by: String?): Boolean = owner == null || owner == by
+
+    val durationMs: Long get() = tracks.sumOf { it.durationMs.toLong() }
+
+    /** Коллаж без повторов (`Covers`): 4 разные обложки или одна первая, как на ПК. */
+    val covers: List<String> get() = Covers.collage(tracks)
+}
+
+/** Сохранённый альбом — `likes` с `kind = album` (DB.md). */
+@Serializable
+data class SavedAlbum(
+    val album: Album,
+    @SerialName("added_at") val addedAt: Long,
+)
+
+/** Исполнитель, на которого подписан, — `likes` с `kind = artist` (DB.md). */
+@Serializable
+data class FollowedArtist(
+    val artist: Artist,
+    @SerialName("added_at") val addedAt: Long,
+)
+
+/** Итог [PlaylistMath.add]. */
+data class AddResult(val list: List<Track>, val added: Int)
+
+/** Итог [PlaylistMath.removing]: новый список и реально убранное — по возрастанию места. */
+data class RemoveResult(val list: List<Track>, val removed: List<PlaylistSpot>)
+
+/** Правила плейлистов без хранения — их гоняют тесты. */
+object PlaylistMath {
+    const val MAX_NAME = 100
+
+    /** Название без пробелов по краям, не длиннее 100 знаков (символов Unicode); пустое — null. */
+    fun cleanName(raw: String): String? {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return null
+        if (trimmed.codePointCount(0, trimmed.length) <= MAX_NAME) return trimmed
+        return trimmed.substring(0, trimmed.offsetByCodePoints(0, MAX_NAME))
+    }
+
+    /**
+     * Добавить треки в начало или в конец (`general.add_position`). Уже лежащие в списке и повторы внутри
+     * добавляемых пропускаются. Возвращает новый список и сколько добавилось.
+     */
+    fun add(new: List<Track>, to: List<Track>, atStart: Boolean): AddResult {
+        val refs = to.mapTo(HashSet()) { it.ref }
+        val fresh = new.filter { refs.add(it.ref) }
+        if (fresh.isEmpty()) return AddResult(to, 0)
+        return AddResult(if (atStart) fresh + to else to + fresh, fresh.size)
+    }
+
+    /** Новый порядок по ref: чего нет в order — убрано, неизвестные ref — пропущены. */
+    fun reorder(list: List<Track>, order: List<String>): List<Track> {
+        val byRef = HashMap<String, Track>()
+        for (track in list) byRef.putIfAbsent(track.ref, track)
+        val seen = HashSet<String>()
+        return order.mapNotNull { ref -> byRef[ref]?.takeIf { seen.add(ref) } }
+    }
+
+    /**
+     * Убрать треки по местам: чужие копии того же ref остаются. Место, где теперь лежит другой трек (список
+     * успел поменяться), пропускается. Возвращает новый список и реально убранное — по возрастанию места.
+     */
+    fun removing(spots: List<PlaylistSpot>, from: List<Track>): RemoveResult {
+        val seen = HashSet<Int>()
+        val valid = spots
+            .filter { it.index in from.indices && from[it.index].ref == it.track.ref && seen.add(it.index) }
+            .sortedBy { it.index }
+        if (valid.isEmpty()) return RemoveResult(from, emptyList())
+        val gone = valid.mapTo(HashSet()) { it.index }
+        return RemoveResult(from.filterIndexed { index, _ -> index !in gone }, valid)
+    }
+
+    /**
+     * Вернуть убранное на прежние места (по возрастанию места — порядок списка восстанавливается точно); если
+     * список короче, чем был, трек встаёт в конец.
+     */
+    fun restoring(spots: List<PlaylistSpot>, into: List<Track>): List<Track> {
+        val out = into.toMutableList()
+        for (spot in spots.sortedBy { it.index }) out.add(minOf(spot.index, out.size), spot.track)
+        return out
+    }
+
+    /** «Новый плейлист», «Новый плейлист 2», … — первое свободное название. */
+    fun freeName(base: String, taken: List<String>): String {
+        val names = taken.mapTo(HashSet()) { it.lowercase() }
+        if (base.lowercase() !in names) return base
+        var n = 2
+        while ("$base $n".lowercase() in names) n++
+        return "$base $n"
+    }
+}
+
+/** Длительность списка, как `durationText` на ПК (`lib/format.ts`): «51 мин», «6 часов 51 мин». */
+object PlaylistDuration {
+    private const val MS_IN_MINUTE = 60_000.0
+    private const val MINUTES_IN_HOUR = 60
+
+    /** Часы и минуты из миллисекунд (минуты округлены). */
+    fun parts(ms: Long): Pair<Int, Int> {
+        val total = Math.round(maxOf(0L, ms) / MS_IN_MINUTE).toInt()
+        return total / MINUTES_IN_HOUR to total % MINUTES_IN_HOUR
+    }
+
+    fun text(ms: Long): String {
+        val (h, m) = parts(ms)
+        val minutes = t("{m} мин", mapOf("m" to m.toString()))
+        if (h <= 0) return minutes
+        val hours = "$h " + tn(h, "час", "часа", "часов")
+        return if (m > 0) "$hours $minutes" else hours
+    }
+}
+
+/**
+ * Своя медиатека Sonar на телефоне (в синк — A4): плейлисты (смешанные, перенесённые из сервисов), сохранённые
+ * альбомы и исполнители с подпиской — как на ПК. JSON в `collections.json`. Новые сверху.
+ *
+ * Запись — на фоновом потоке ([writer], один поток, подряд идущие правки склеиваются в последний снимок), файл
+ * пишется через временный и переименование. Файл есть, а разобрать не вышло — [degraded]: пустые списки не
+ * правда, синк не должен слать из них удаления, а запись пропускается, чтобы не затереть файл.
+ */
+class PlaylistStore(
+    private val file: File,
+    /** Часы, мс Unix — тесты подставляют свои. */
+    var now: () -> Long = System::currentTimeMillis,
+    private val writer: Executor = defaultWriter,
+) {
+    @Serializable
+    private data class Snapshot(
+        val playlists: List<SonarPlaylist> = emptyList(),
+        val albums: List<SavedAlbum>? = null,
+        val artists: List<FollowedArtist>? = null,
+    )
+
+    private val lock = Any()
+    private val pendingWrite = AtomicReference<Snapshot?>(null)
+
+    private val playlistsFlow = MutableStateFlow<List<SonarPlaylist>>(emptyList())
+    private val albumsFlow = MutableStateFlow<List<SavedAlbum>>(emptyList())
+    private val artistsFlow = MutableStateFlow<List<FollowedArtist>>(emptyList())
+
+    /** Новые сверху. */
+    val playlists: StateFlow<List<SonarPlaylist>> = playlistsFlow.asStateFlow()
+    val albums: StateFlow<List<SavedAlbum>> = albumsFlow.asStateFlow()
+    val artists: StateFlow<List<FollowedArtist>> = artistsFlow.asStateFlow()
+
+    /** Файл медиатеки есть, но не разобрался: списки пусты не по-настоящему (синк не шлёт из них удаления). */
+    @Volatile
+    var degraded: Boolean = false
+        private set
+
+    /** Любое изменение — журнал синка сверяет снимок (A4). Вызывается на потоке, который менял. */
+    @Volatile
+    var onChange: (() -> Unit)? = null
+
+    init {
+        if (file.exists()) {
+            try {
+                val snapshot = SonarJson.decodeFromString(Snapshot.serializer(), file.readText(Charsets.UTF_8))
+                playlistsFlow.value = snapshot.playlists
+                albumsFlow.value = snapshot.albums.orEmpty()
+                artistsFlow.value = snapshot.artists.orEmpty()
+            } catch (e: SerializationException) {
+                degraded = true
+            } catch (e: IllegalArgumentException) {
+                degraded = true
+            } catch (e: IOException) {
+                degraded = true
+            }
+        }
+    }
+
+    // region Плейлисты
+
+    fun playlist(id: String): SonarPlaylist? = playlists.value.firstOrNull { it.id == id }
+
+    /** Перенесённый из сервиса (`scpl:…` / `ympl:…`), если он уже есть. */
+    fun playlistBySource(ref: String): SonarPlaylist? = playlists.value.firstOrNull { it.sourceRef == ref }
+
+    fun contains(ref: String, id: String): Boolean = playlist(id)?.tracks?.any { it.ref == ref } ?: false
+
+    /** Новый плейлист; пустое название — null. Возвращает id. */
+    fun create(name: String, tracks: List<Track> = emptyList(), sourceRef: String? = null): String? {
+        val clean = PlaylistMath.cleanName(name) ?: return null
+        val id = "pl_" + UUID.randomUUID().toString().replace("-", "").take(ID_LENGTH).lowercase()
+        synchronized(lock) {
+            val stamp = now()
+            val list = PlaylistMath.add(tracks, emptyList(), atStart = false).list
+            val created = SonarPlaylist(id, clean, list, hidden = false, sourceRef = sourceRef, createdAt = stamp, updatedAt = stamp)
+            playlistsFlow.value = listOf(created) + playlistsFlow.value
+            save()
+        }
+        notifyChanged()
+        return id
+    }
+
+    fun rename(id: String, name: String) {
+        val clean = PlaylistMath.cleanName(name) ?: return
+        edit(id) { it.copy(name = clean) }
+    }
+
+    fun setHidden(id: String, hidden: Boolean) {
+        edit(id) { it.copy(hidden = hidden) }
+    }
+
+    fun delete(id: String) {
+        synchronized(lock) {
+            if (playlistsFlow.value.none { it.id == id }) return
+            playlistsFlow.value = playlistsFlow.value.filter { it.id != id }
+            save()
+        }
+        notifyChanged()
+    }
+
+    /** Добавить треки; возвращает, сколько добавилось (уже лежащие пропускаются). */
+    fun add(tracks: List<Track>, id: String, atStart: Boolean): Int {
+        var added = 0
+        edit(id, skipIf = { PlaylistMath.add(tracks, it.tracks, atStart).added == 0 }) {
+            val result = PlaylistMath.add(tracks, it.tracks, atStart)
+            added = result.added
+            it.copy(tracks = result.list)
+        }
+        return added
+    }
+
+    fun remove(refs: Set<String>, id: String) {
+        if (refs.isEmpty()) return
+        edit(id, skipIf = { current -> current.tracks.none { it.ref in refs } }) { current ->
+            current.copy(tracks = current.tracks.filter { it.ref !in refs })
+        }
+    }
+
+    /**
+     * Убрать треки по местам ([PlaylistMath.removing]): остальные копии того же ref остаются. Возвращает убранное —
+     * с ним [restore] вернёт треки на те же места.
+     */
+    fun removeAt(spots: List<PlaylistSpot>, id: String): List<PlaylistSpot> {
+        var removed: List<PlaylistSpot> = emptyList()
+        edit(id, skipIf = { PlaylistMath.removing(spots, it.tracks).removed.isEmpty() }) {
+            val result = PlaylistMath.removing(spots, it.tracks)
+            removed = result.removed
+            it.copy(tracks = result.list)
+        }
+        return removed
+    }
+
+    /** «Отменить» после [removeAt]: треки встают на прежние места. Возвращает, сколько вернулось. */
+    fun restore(spots: List<PlaylistSpot>, id: String): Int {
+        if (spots.isEmpty() || playlist(id) == null) return 0
+        edit(id) { it.copy(tracks = PlaylistMath.restoring(spots, it.tracks)) }
+        return spots.size
+    }
+
+    /** Новый порядок (режим выбора): чего нет в order — убрано. */
+    fun setOrder(order: List<String>, id: String) {
+        edit(id, skipIf = { PlaylistMath.reorder(it.tracks, order) == it.tracks }) {
+            it.copy(tracks = PlaylistMath.reorder(it.tracks, order))
+        }
+    }
+
+    /** Одна правка плейлиста: [skipIf] — ничего не менять, [change] — новый вид; `updatedAt` обновляется. */
+    private fun edit(id: String, skipIf: (SonarPlaylist) -> Boolean = { false }, change: (SonarPlaylist) -> SonarPlaylist) {
+        synchronized(lock) {
+            val list = playlistsFlow.value
+            val index = list.indexOfFirst { it.id == id }
+            if (index < 0 || skipIf(list[index])) return
+            val edited = change(list[index]).copy(updatedAt = now())
+            playlistsFlow.value = list.toMutableList().also { it[index] = edited }
+            save()
+        }
+        notifyChanged()
+    }
+
+    // endregion
+
+    // region Альбомы и исполнители
+
+    fun isSaved(albumRef: String): Boolean = albums.value.any { it.album.ref == albumRef }
+
+    /** «Сохранить в медиатеку» / «Убрать из медиатеки». Возвращает, сохранён ли теперь. */
+    fun toggleSave(album: Album): Boolean {
+        val saved = synchronized(lock) {
+            val current = albumsFlow.value
+            val nowSaved = current.none { it.album.ref == album.ref }
+            albumsFlow.value =
+                if (nowSaved) listOf(SavedAlbum(album, now())) + current else current.filter { it.album.ref != album.ref }
+            save()
+            nowSaved
+        }
+        notifyChanged()
+        return saved
+    }
+
+    fun isFollowed(artistRef: String): Boolean = artists.value.any { it.artist.ref == artistRef }
+
+    /** «Подписаться» / «Вы подписаны». Возвращает, подписан ли теперь. */
+    fun toggleFollow(artist: Artist): Boolean {
+        val followed = synchronized(lock) {
+            val current = artistsFlow.value
+            val nowFollowed = current.none { it.artist.ref == artist.ref }
+            artistsFlow.value =
+                if (nowFollowed) listOf(FollowedArtist(artist, now())) + current else current.filter { it.artist.ref != artist.ref }
+            save()
+            nowFollowed
+        }
+        notifyChanged()
+        return followed
+    }
+
+    // endregion
+
+    // region Синк (A4)
+
+    /**
+     * Пришло с другого устройства: заменить плейлисты [upsert] целиком (новые встают по `createdAt`, новые сверху),
+     * убрать [remove]. Одна запись файла на всю пачку — 400 треков с ПК не пишутся 400 раз.
+     */
+    fun applySynced(upsert: List<SonarPlaylist>, remove: Set<String> = emptySet()) {
+        if (upsert.isEmpty() && remove.isEmpty()) return
+        synchronized(lock) {
+            val list = playlistsFlow.value.filter { it.id !in remove }.toMutableList()
+            for (playlist in upsert) {
+                val index = list.indexOfFirst { it.id == playlist.id }
+                if (index >= 0) {
+                    list[index] = playlist
+                } else {
+                    val at = list.indexOfFirst { it.createdAt < playlist.createdAt }
+                    list.add(if (at < 0) list.size else at, playlist)
+                }
+            }
+            if (list == playlistsFlow.value) return
+            playlistsFlow.value = list
+            save()
+        }
+        notifyChanged()
+    }
+
+    /**
+     * Пришло с другого устройства (`like` с `kind` album / artist): вставить или обновить, убрать по ключу.
+     * Порядок — по `addedAt` убыванию. Одна запись файла на пачку; ничего не поменялось — файл не пишется.
+     * Чего нет в пачке, не удаляется: удаляет только явный `remove*`.
+     */
+    fun applySynced(
+        upsertAlbums: List<SavedAlbum> = emptyList(),
+        removeAlbums: Set<String> = emptySet(),
+        upsertArtists: List<FollowedArtist> = emptyList(),
+        removeArtists: Set<String> = emptySet(),
+    ) {
+        synchronized(lock) {
+            val newAlbums = upsertByAdded(
+                albumsFlow.value.filter { it.album.ref !in removeAlbums }, upsertAlbums, key = { it.album.ref }, added = { it.addedAt },
+            )
+            val newArtists = upsertByAdded(
+                artistsFlow.value.filter { it.artist.ref !in removeArtists }, upsertArtists, key = { it.artist.ref }, added = { it.addedAt },
+            )
+            if (newAlbums == albumsFlow.value && newArtists == artistsFlow.value) return
+            albumsFlow.value = newAlbums
+            artistsFlow.value = newArtists
+            save()
+        }
+        notifyChanged()
+    }
+
+    /** Существующую убираем и ставим заново: новое `addedAt` меняет место в списке (новые сверху). */
+    private fun <T> upsertByAdded(base: List<T>, upsert: List<T>, key: (T) -> String, added: (T) -> Long): List<T> {
+        val out = base.toMutableList()
+        for (item in upsert) {
+            out.removeAll { key(it) == key(item) }
+            val at = out.indexOfFirst { added(it) < added(item) }
+            out.add(if (at < 0) out.size else at, item)
+        }
+        return out
+    }
+
+    // endregion
+
+    // region Файл
+
+    /** Под [lock]: снимок текущих списков уходит в очередь записи; в [degraded] файл не трогаем. */
+    private fun save() {
+        if (degraded) {
+            warn("файл collections.json не разобран, запись пропущена")
+            return
+        }
+        pendingWrite.set(Snapshot(playlistsFlow.value, albumsFlow.value, artistsFlow.value))
+        writer.execute(::flushPending)
+    }
+
+    private fun flushPending() {
+        val snapshot = pendingWrite.getAndSet(null) ?: return
+        try {
+            val text = SonarJson.encodeToString(Snapshot.serializer(), snapshot)
+            writeAtomically(text)
+        } catch (e: IOException) {
+            warn("не записалось: ${e.message}")
+        } catch (e: SerializationException) {
+            warn("не закодировалось: ${e.message}")
+        }
+    }
+
+    private fun writeAtomically(text: String) {
+        val dir = file.absoluteFile.parentFile
+        dir?.mkdirs()
+        val tmp = File(dir, file.name + ".tmp")
+        tmp.writeText(text, Charsets.UTF_8)
+        try {
+            Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+        } catch (e: AtomicMoveNotSupportedException) {
+            Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING)
+        }
+    }
+
+    private fun notifyChanged() {
+        onChange?.invoke()
+    }
+
+    private fun warn(message: String) {
+        // в JVM-тестах `Log` — заглушка без реализации
+        try {
+            Log.w(TAG, message)
+        } catch (_: RuntimeException) {
+            // без Android (JVM-тест) логировать некуда
+        }
+    }
+
+    // endregion
+
+    companion object {
+        private const val TAG = "PlaylistStore"
+        private const val ID_LENGTH = 16
+
+        /** Один фоновый поток на запись: правки пишутся строго по порядку, главный поток диск не трогает. */
+        private val defaultWriter: Executor = Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, "playlist-store-writer").apply { isDaemon = true }
+        }
+    }
+}

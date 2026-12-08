@@ -65,6 +65,39 @@ class FormatTest {
     }
 
     @Test
+    fun `compact number in every language of Sonar`() {
+        // 109 300 — «тысячи», 1 500 000 — «миллионы»: слово и десятичный разделитель по языку Sonar, не по региону телефона
+        val thousands = mapOf(
+            Lang.Ru to "109,3 тыс.",
+            Lang.En to "109.3K",
+            Lang.Uk to "109,3 тис.",
+            Lang.Es to "109,3 mil",
+            Lang.De to "109,3 Tsd.",
+            Lang.Pl to "109,3 tys.",
+        )
+        val millions = mapOf(
+            Lang.Ru to "1,5 млн",
+            Lang.En to "1.5M",
+            Lang.Uk to "1,5 млн",
+            Lang.Es to "1,5 M",
+            Lang.De to "1,5 Mio.",
+            Lang.Pl to "1,5 mln",
+        )
+        for (lang in Lang.entries) {
+            assertEquals(thousands.getValue(lang), CompactNumber.format(109_300, lang), "тысячи, $lang")
+            assertEquals(millions.getValue(lang), CompactNumber.format(1_500_000, lang), "миллионы, $lang")
+        }
+    }
+
+    @Test
+    fun `compact number keeps one digit after the comma at most`() {
+        assertEquals("1,2 тыс.", CompactNumber.format(1_234, Lang.Ru))
+        assertEquals("1,2 тыс.", CompactNumber.format(1_250, Lang.Ru)) // половина к чётному, как ICU
+        assertEquals("1,4 тыс.", CompactNumber.format(1_350, Lang.Ru))
+        assertEquals("71,6 тыс.", CompactNumber.format(71_600, Lang.Ru))
+    }
+
+    @Test
     fun `duration shows minutes and padded seconds`() {
         assertEquals("0:00", formatDuration(0))
         assertEquals("3:05", formatDuration(185_000))

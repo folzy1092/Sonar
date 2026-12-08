@@ -57,7 +57,7 @@ import kotlinx.serialization.json.Json
 /** Экран стека. Корень вкладки — тоже маршрут; ссылки на исполнителя и альбом несут `ref` и имя для шапки. */
 @Serializable
 sealed interface Route {
-    /** Корень вкладок, чьи экраны ещё не готовы (Главная, Медиатека): старая заглушка RootScreen. */
+    /** Корень вкладки, чей экран ещё не готов (Главная, A6): старая заглушка RootScreen. */
     @Serializable
     data object Placeholder : Route
 
@@ -76,12 +76,33 @@ sealed interface Route {
     @Serializable
     data object Services : Route
 
+    /** Корень вкладки «Медиатека». */
+    @Serializable
+    data object Library : Route
+
+    /** Любимые. */
+    @Serializable
+    data object Liked : Route
+
+    /** Свой плейлист; `name` — для шапки, пока плейлист читается из хранилища. */
+    @Serializable
+    data class Playlist(val id: String, val name: String) : Route
+
+    /** Плейлист или альбом сервиса из Медиатеки; `title` — для шапки, пока он читается. */
+    @Serializable
+    data class ServicePlaylist(val ref: String, val title: String) : Route
+
+    /** Перенос по ссылке. */
+    @Serializable
+    data object Import : Route
+
     companion object {
-        /** Корень вкладки: Поиск и Профиль уже живые, остальное — заглушка до A3. */
+        /** Корень вкладки: Поиск, Медиатека и Профиль уже живые, Главная — заглушка до A6. */
         fun root(tab: Tab): Route = when (tab) {
             Tab.search -> Search
             Tab.profile -> Settings
-            Tab.home, Tab.library -> Placeholder
+            Tab.library -> Library
+            Tab.home -> Placeholder
         }
     }
 }

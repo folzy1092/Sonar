@@ -6,6 +6,7 @@ import Observation
 /// звук трека «Для этого трека» (`track_prefs.sound_json`, `TrackSound`). Хранится в SQLite по DB.md (`LibraryDB`,
 /// `library.sqlite` рядом с прежним файлом); старый `library.json` при первом запуске переезжает в базу и остаётся
 /// копией `library.json.migrated`. Базу не открыть — работаем по-старому, на JSON.
+/// Зеркало на Android — `android/.../core/storage/LibraryStore.kt` / `LibraryDB.kt`; схема — `docs/DB.md`, менять во всех местах.
 @MainActor
 @Observable
 final class LibraryStore {

@@ -1,6 +1,7 @@
 package com.folzy.sonar.app.root
 
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.fadeIn
@@ -25,7 +26,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -46,9 +46,7 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.tooling.preview.Preview
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.folzy.sonar.SonarApp
 import com.folzy.sonar.app.nav.NavController
@@ -57,10 +55,19 @@ import com.folzy.sonar.app.nav.PageEnv
 import com.folzy.sonar.app.nav.PageScrollEffects
 import com.folzy.sonar.app.nav.Route
 import com.folzy.sonar.core.i18n.t
+import com.folzy.sonar.core.importer.CoreImportBackend
+import com.folzy.sonar.core.providers.myPlaylists
 import com.folzy.sonar.features.library.AlbumScreen
 import com.folzy.sonar.features.library.ArtistScreen
+import com.folzy.sonar.features.library.ImportScreen
+import com.folzy.sonar.features.library.LibraryTab
+import com.folzy.sonar.features.library.LikedScreen
 import com.folzy.sonar.features.library.MusicPageBackend
 import com.folzy.sonar.features.library.PageCache
+import com.folzy.sonar.features.library.PlaylistScreen
+import com.folzy.sonar.features.library.ServiceListsCache
+import com.folzy.sonar.features.library.ServicePlaylistScreen
+import com.folzy.sonar.features.menus.TrackMenuHost
 import com.folzy.sonar.features.search.MusicSearchBackend
 import com.folzy.sonar.features.search.PrefsSearchStore
 import com.folzy.sonar.features.search.SearchController
@@ -74,10 +81,12 @@ import com.folzy.sonar.ui.theme.SonarTheme
 import com.folzy.sonar.ui.theme.Sp
 import com.folzy.sonar.ui.theme.Theme
 import com.folzy.sonar.ui.theme.TypeScale
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 
 // Корневой экран: контент выбранной вкладки + нижняя панель (BottomChrome). Порт RootView iPhone (низ экрана,
-// IOS_COMPACT Э4). «Назад» на корне вкладки — системное (закрыть приложение): BackHandler нужен только когда есть что
-// закрывать (вложенный экран, плеер), в A0 таких нет.
+// IOS_COMPACT Э4). «Назад» на корне вкладки — системное (закрыть приложение): BackHandler включён, только когда есть что
+// закрывать (вложенный экран). Вложенный экран без мини-плеера прячет панель целиком — как на iPhone.
 
 /** Сколько затемнение под панелью заходит выше неё (BottomFade на iPhone). */
 private const val FADE_REACH = 28f
@@ -143,98 +152,167 @@ fun RootScreen(player: PlayerController, modifier: Modifier = Modifier) {
     LaunchedEffect(tab, nested) { chrome.setNested(nested) }
     // «назад» на вложенном экране закрывает его; на корне — системное (выйти из приложения)
     BackHandler(enabled = nested) { nav.pop(tab) }
+    val backDispatcher = LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
 
     val pages = rememberPages()
-    LaunchedEffect(nav.stacks) { pages.cache.retain(nav.stacks.liveIds()) }
+    val serviceLists = rememberServiceLists()
+    LaunchedEffect(nav.stacks) {
+        pages.cache.retain(nav.stacks.liveIds())
+        serviceLists.retain(nav.stacks.liveIds())
+    }
     val search = rememberSearch()
     val searchContext = t("Поиск")
     val services = rememberServicesController()
+    // ссылка играющего трека — строки списков подсвечивают его; без `distinctUntilChanged` каждый кадр прогресса будил бы списки
+    val currentRef = remember(player) { player.state.map { it.current?.ref }.distinctUntilChanged() }
 
-    Box(modifier.fillMaxSize().background(Theme.background)) {
-        NavHost(tab = tab, stacks = nav.stacks, onBack = { nav.pop(tab) }) { entry, topPadding ->
-            val density = LocalDensity.current.density
-            val connection = remember(entry.id, density) { ScrollOffsetConnection(density, chrome::scrolled) }
-            val env = PageEnv(
-                padding = PaddingValues(top = topPadding, bottom = chromeOffset + LIST_BOTTOM_RESERVE.dp),
-                modifier = Modifier.nestedScroll(connection),
-                active = entry.id == nav.stacks.top(tab).id,
-                toTopRequests = chrome.toTopRequests,
-                onAtTop = connection::reset,
-            )
-            when (val route = entry.route) {
-                Route.Placeholder -> PlaceholderRoot(tab, env)
-                Route.Search -> SearchScreen(
-                    controller = search,
-                    env = env,
-                    onOpenArtist = { nav.push(tab, Route.Artist(it.ref, it.name)) },
-                    onOpenAlbum = { nav.push(tab, Route.Album(it.ref, it.title)) },
-                    onOpenServices = { nav.push(tab, Route.Services) },
-                    onPlay = { tracks, index -> player.play(tracks, index, searchContext) },
+    // один хост меню трека на всё приложение: строки списков открывают его через `LocalTrackMenu`
+    TrackMenuHost(
+        library = SonarApp.library,
+        playlists = SonarApp.playlists,
+        onOpenArtist = { nav.push(tab, Route.Artist(it.ref, it.name)) },
+        onOpenAlbum = { nav.push(tab, Route.Album(it.ref, it.title)) },
+    ) {
+        Box(modifier.fillMaxSize().background(Theme.background)) {
+            // ‹ в шапке — то же, что системная «назад»: экран с локальным состоянием («Все треки» исполнителя) закроет только его
+            NavHost(tab = tab, stacks = nav.stacks, onBack = { backDispatcher?.onBackPressed() ?: nav.pop(tab) }) { entry, topPadding ->
+                val density = LocalDensity.current.density
+                val connection = remember(entry.id, density) { ScrollOffsetConnection(density, chrome::scrolled) }
+                val env = PageEnv(
+                    padding = PaddingValues(top = topPadding, bottom = chromeOffset + LIST_BOTTOM_RESERVE.dp),
+                    modifier = Modifier.nestedScroll(connection),
+                    active = entry.id == nav.stacks.top(tab).id,
+                    toTopRequests = chrome.toTopRequests,
+                    onAtTop = connection::reset,
                 )
-                is Route.Artist -> ArtistScreen(
-                    model = remember(entry.id) { pages.cache.artist(entry.id, route.ref) },
-                    ref = route.ref,
-                    name = route.name,
-                    env = env,
-                    onOpenAlbum = { nav.push(tab, Route.Album(it.ref, it.title)) },
-                    onOpenArtist = { nav.push(tab, Route.Artist(it.ref, it.name)) },
-                    onPlay = player::play,
-                )
-                is Route.Album -> AlbumScreen(
-                    model = remember(entry.id) { pages.cache.album(entry.id, route.ref) },
-                    title = route.title,
-                    env = env,
-                    onPlay = player::play,
-                )
-                Route.Settings -> SettingsScreen(
-                    onOpenServices = { nav.push(tab, Route.Services) },
-                    contentPadding = env.padding,
-                    modifier = env.modifier,
-                )
-                Route.Services -> ServicesScreen(controller = services, contentPadding = env.padding, modifier = env.modifier)
+                when (val route = entry.route) {
+                    Route.Placeholder -> PlaceholderRoot(tab, env)
+                    Route.Library -> LibraryTab(
+                        library = SonarApp.library,
+                        playlists = SonarApp.playlists,
+                        services = serviceLists,
+                        env = env,
+                        onOpenLiked = { nav.push(tab, Route.Liked) },
+                        onOpenPlaylist = { id, name -> nav.push(tab, Route.Playlist(id, name)) },
+                        onOpenAlbum = { nav.push(tab, Route.Album(it.ref, it.title)) },
+                        onOpenArtist = { nav.push(tab, Route.Artist(it.ref, it.name)) },
+                        onOpenServicePlaylist = { nav.push(tab, Route.ServicePlaylist(it.ref, it.title)) },
+                        onConnectService = { nav.push(tab, Route.Services) },
+                        onImportByLink = { nav.push(tab, Route.Import) },
+                    )
+                    is Route.ServicePlaylist -> ServicePlaylistScreen(
+                        model = remember(entry.id) { serviceLists.page(entry.id, route.ref) },
+                        ref = route.ref,
+                        title = route.title,
+                        store = SonarApp.playlists,
+                        currentRef = currentRef,
+                        env = env,
+                        onPlay = player::play,
+                        onOpenPlaylist = { id, name -> nav.push(tab, Route.Playlist(id, name)) },
+                    )
+                    Route.Import -> ImportScreen(
+                        session = remember(entry.id) { serviceLists.import(entry.id) },
+                        store = SonarApp.playlists,
+                        env = env,
+                        onOpenPlaylist = { id, name ->
+                            nav.pop(tab)
+                            nav.push(tab, Route.Playlist(id, name))
+                        },
+                        onSearch = { query ->
+                            search.setQuery(query, immediately = true)
+                            nav.pop(tab)
+                            chrome.tapped(Tab.search, hasMini)
+                        },
+                    )
+                    Route.Liked -> LikedScreen(
+                        store = SonarApp.library,
+                        currentRef = currentRef,
+                        env = env,
+                        onPlay = player::play,
+                    )
+                    is Route.Playlist -> PlaylistScreen(
+                        store = SonarApp.playlists,
+                        id = route.id,
+                        name = route.name,
+                        currentRef = currentRef,
+                        env = env,
+                        onPlay = player::play,
+                        onClose = { nav.pop(tab) },
+                    )
+                    Route.Search -> SearchScreen(
+                        controller = search,
+                        env = env,
+                        onOpenArtist = { nav.push(tab, Route.Artist(it.ref, it.name)) },
+                        onOpenAlbum = { nav.push(tab, Route.Album(it.ref, it.title)) },
+                        onOpenServices = { nav.push(tab, Route.Services) },
+                        onPlay = { tracks, index -> player.play(tracks, index, searchContext) },
+                    )
+                    is Route.Artist -> ArtistScreen(
+                        model = remember(entry.id) { pages.cache.artist(entry.id, route.ref) },
+                        ref = route.ref,
+                        name = route.name,
+                        env = env,
+                        onOpenAlbum = { nav.push(tab, Route.Album(it.ref, it.title)) },
+                        onOpenArtist = { nav.push(tab, Route.Artist(it.ref, it.name)) },
+                        onPlay = player::play,
+                        currentRef = currentRef,
+                    )
+                    is Route.Album -> AlbumScreen(
+                        model = remember(entry.id) { pages.cache.album(entry.id, route.ref) },
+                        title = route.title,
+                        env = env,
+                        onPlay = player::play,
+                    )
+                    Route.Settings -> SettingsScreen(
+                        onOpenServices = { nav.push(tab, Route.Services) },
+                        contentPadding = env.padding,
+                        modifier = env.modifier,
+                    )
+                    Route.Services -> ServicesScreen(controller = services, contentPadding = env.padding, modifier = env.modifier)
+                }
             }
-        }
 
-        // под панелью — затемнение к низу: строки списка не торчат между мини-плеером и краем
-        Box(
-            Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .height(chromeOffset + FADE_REACH.dp)
-                .background(Brush.verticalGradient(listOf(Theme.background.copy(alpha = 0f), Theme.background.copy(alpha = FADE_ALPHA)))),
-        )
-
-        // полоса фона под часами: строки списка не просвечивают сквозь строку состояния (`statusBarBackdrop` iPhone —
-        // плоский `Theme.background`, без градиента)
-        Box(
-            Modifier
-                .align(Alignment.TopCenter)
-                .fillMaxWidth()
-                .height(WindowInsets.statusBars.asPaddingValues().calculateTopPadding())
-                .background(Theme.background),
-        )
-
-        // на вложенном экране без мини-плеера панели нет (как на iPhone: opacity 0 и сдвиг вниз)
-        AnimatedVisibility(
-            visible = !(nested && !hasMini),
-            modifier = Modifier.align(Alignment.BottomCenter),
-            enter = fadeIn() + slideInVertically { it / 2 },
-            exit = fadeOut() + slideOutVertically { it / 2 },
-        ) {
-            BottomChrome(
-                selected = tab,
-                collapsed = collapsed,
-                mini = mini,
-                onTab = { tapped ->
-                    // повторный тап по активной вкладке с вложенным экраном — к её корню, а не «к началу» списка
-                    if (tapped == tab && nested) nav.popToRoot(tab) else chrome.tapped(tapped, hasMini)
-                },
-                // полный плеер — A5, пока нажатие на мини-плеер ничего не открывает
-                onMiniOpen = {},
-                onMiniToggleLike = player::toggleLike,
-                onMiniTogglePlay = player::toggle,
-                modifier = Modifier.padding(bottom = navBottom + ChromeLayout.EDGE_PADDING.dp),
+            // под панелью — затемнение к низу: строки списка не торчат между мини-плеером и краем
+            Box(
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .height(chromeOffset + FADE_REACH.dp)
+                    .background(Brush.verticalGradient(listOf(Theme.background.copy(alpha = 0f), Theme.background.copy(alpha = FADE_ALPHA)))),
             )
+
+            // полоса фона под часами: строки списка не просвечивают сквозь строку состояния (`statusBarBackdrop` iPhone —
+            // плоский `Theme.background`, без градиента)
+            Box(
+                Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .height(WindowInsets.statusBars.asPaddingValues().calculateTopPadding())
+                    .background(Theme.background),
+            )
+
+            // на вложенном экране без мини-плеера панели нет (как на iPhone: opacity 0 и сдвиг вниз)
+            AnimatedVisibility(
+                visible = !(nested && !hasMini),
+                modifier = Modifier.align(Alignment.BottomCenter),
+                enter = fadeIn() + slideInVertically { it / 2 },
+                exit = fadeOut() + slideOutVertically { it / 2 },
+            ) {
+                BottomChrome(
+                    selected = tab,
+                    collapsed = collapsed,
+                    mini = mini,
+                    onTab = { tapped ->
+                        // повторный тап по активной вкладке с вложенным экраном — к её корню, а не «к началу» списка
+                        if (tapped == tab && nested) nav.popToRoot(tab) else chrome.tapped(tapped, hasMini)
+                    },
+                    // полный плеер — A5, пока нажатие на мини-плеер ничего не открывает
+                    onMiniOpen = {},
+                    onMiniToggleLike = player::toggleLike,
+                    onMiniTogglePlay = player::toggle,
+                    modifier = Modifier.padding(bottom = navBottom + ChromeLayout.EDGE_PADDING.dp),
+                )
+            }
         }
     }
 }
@@ -246,6 +324,13 @@ private class Pages(val cache: PageCache)
 private fun rememberPages(): Pages {
     val scope = rememberCoroutineScope()
     return remember { Pages(PageCache(scope, MusicPageBackend(SonarApp.music))) }
+}
+
+/** Плейлисты сервисов, их страницы и переносы: живут, пока запись есть в стеке. */
+@Composable
+private fun rememberServiceLists(): ServiceListsCache {
+    val scope = rememberCoroutineScope()
+    return remember { ServiceListsCache(scope, CoreImportBackend(SonarApp.music)) { SonarApp.music.myPlaylists() } }
 }
 
 /** Поиск живёт в корне: строка, результаты и история не пропадают от push и смены вкладки. */
@@ -285,7 +370,7 @@ internal class ScrollOffsetConnection(
     }
 }
 
-/** Корень вкладки Главная и Медиатека — заглушка до A3: заголовок и длинный список, чтобы проверять сворачивание панели. */
+/** Корень вкладки Главная — заглушка до A6: заголовок и длинный список, чтобы проверять сворачивание панели. */
 @Composable
 private fun PlaceholderRoot(tab: Tab, env: PageEnv) {
     val listState = rememberLazyListState()
@@ -304,7 +389,7 @@ private fun PlaceholderRoot(tab: Tab, env: PageEnv) {
                 modifier = Modifier.padding(horizontal = Sp.gutter, vertical = Sp.s4),
             )
         }
-        // TODO A3: настоящие экраны вкладок вместо рыбы; «Строка N» — временный текст, не через t()
+        // TODO A6: настоящая Главная вместо рыбы; «Строка N» — временный текст, не через t()
         items((1..PLACEHOLDER_ROWS).toList()) { n ->
             Text(
                 text = "Строка $n",

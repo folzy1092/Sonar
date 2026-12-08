@@ -7,6 +7,7 @@ struct ArtistTrack: Hashable, Sendable {
 }
 
 /// Сортировка «Все треки» — как на ПК (`ArtistPage.svelte`): популярные · новые · название · длительность.
+/// Зеркало: Android `features/library/ArtistLogic.kt` (`ArtistTrackSort`) — менять в обоих местах.
 enum ArtistTrackSort: String, CaseIterable, Sendable {
     case popular, newest, title, duration
 
@@ -47,6 +48,7 @@ enum ArtistTrackSort: String, CaseIterable, Sendable {
 /// история: совместный трек = связь), по числу общих треков; потом похожие от сервиса. На ПК (`lib/artist-similar.ts`)
 /// источник шире — вся карта исполнителей (`artist_graph`: ещё подписки и похожие сервисов); iPhone — её подмножество
 /// «только общие треки», пока карты на телефоне нет. Порядок «свои → сервис» и правило без повторов — общие.
+/// Зеркало: Android `features/library/ArtistLogic.kt` (`SimilarArtists`) — менять в обоих местах.
 enum SimilarArtists {
     static let limit = 20
 
@@ -82,6 +84,7 @@ enum SimilarArtists {
 
 /// Число коротко, до одной цифры после запятой, на языке Sonar (не региона телефона): ru «109,3 тыс.», en «109.3K».
 /// Как ПК `lib/format.ts` `compact`.
+/// Зеркало: Android `ui/format/Format.kt` (`CompactNumber`) — менять в обоих местах.
 enum CompactNumber {
     static func format(_ n: Int, lang: Lang) -> String {
         n.formatted(.number.notation(.compactName).precision(.fractionLength(0 ... 1)).locale(Locale(identifier: lang.rawValue)))

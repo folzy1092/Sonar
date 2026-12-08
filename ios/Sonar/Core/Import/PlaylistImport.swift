@@ -2,7 +2,7 @@ import Foundation
 
 // Перенос плейлиста или альбома по ссылке (docs/NEXT_PROMPT.md, этап 5; FIXES Э7 п. 1). Порт ПК: `services/import.rs`
 // (чтение источника, шаги сверки, отмена) и `lib/import.ts` (сводка «Нашлось N из M», треки нового плейлиста,
-// запрос «Искать вручную») — **правила менять в обоих местах**. Сверка пары одного трека — `PlaylistImportMatcher.swift`
+// запрос «Искать вручную») — **правила менять в обоих местах** (и в Android `core/importer/PlaylistImport.kt`). Сверка пары одного трека — `PlaylistImportMatcher.swift`
 // (оценка «название / исполнитель / длительность» — `TrackMatch`, порт `providers/matching.rs`).
 //
 // Прогресс — `AsyncStream<ImportEvent>`: сначала шапка и треки источника, потом шаг на каждый трек (в любом порядке,

@@ -1,0 +1,434 @@
+package com.folzy.sonar.core.importer
+
+import com.folzy.sonar.core.i18n.t
+import com.folzy.sonar.core.model.RefKind
+import com.folzy.sonar.core.model.Service
+import com.folzy.sonar.core.model.ServiceError
+import com.folzy.sonar.core.model.ServiceID
+import com.folzy.sonar.core.model.ServicePlaylist
+import com.folzy.sonar.core.model.ServiceRegistry
+import com.folzy.sonar.core.model.Track
+import com.folzy.sonar.core.providers.AlbumPage
+import com.folzy.sonar.core.providers.Journal
+import com.folzy.sonar.core.providers.LinkItem
+import com.folzy.sonar.core.providers.MusicCore
+import com.folzy.sonar.core.providers.PlaylistContents
+import com.folzy.sonar.core.providers.ServiceErrorText
+import com.folzy.sonar.core.providers.ServiceLink
+import com.folzy.sonar.core.providers.canSearch
+import com.folzy.sonar.core.providers.playlist
+import com.folzy.sonar.core.storage.PlaylistStore
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.coroutines.cancellation.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.channelFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+
+// Перенос плейлиста или альбома в свой плейлист — зеркало iOS `Core/Import/PlaylistImport.swift`; на ПК —
+// `services/import.rs` (чтение источника, шаги сверки, отмена) и `lib/import.ts` (сводка «Нашлось N из M», треки нового
+// плейлиста, запрос «Искать вручную»). **Правила менять во всех местах: iOS, Windows, Android.** Сверка пары одного трека —
+// `PlaylistImportMatcher.kt`. Плейлисты сервисов (`myPlaylists`, `playlist(ref)`) — `core/providers/MusicCorePlaylists.kt`.
+//
+// Прогресс — `Flow<ImportEvent>` (`events`) или `StateFlow<ImportProgress>` у `PlaylistImporter` для экрана: сначала шапка и
+// треки источника, потом шаг на каждый трек (в любом порядке, по `PARALLEL` сразу), в конце `Finished`. Остановка — отмена
+// сборщика потока (у `PlaylistImporter` — `cancel()`).
+//
+// Повторный перенос того же источника — как на iPhone: всегда новый плейлист (`store.create` с `sourceRef`), в старый
+// ничего не дописывается. Плитка «Перенести» в списке сервиса для уже перенесённого плейлиста скрыта (✓ «Уже в Sonar»).
+// Apple Music: страницу плейлиста читает только ПК — отказ строкой, как на iPhone.
+
+/** Откуда переносим: шапка экрана (`ImportHead` в `services/import.rs`). */
+data class ImportHead(
+    val service: ServiceID,
+    val album: Boolean,
+    val title: String,
+    val owner: String,
+    val coverUrl: String?,
+    /** Сколько треков в источнике. */
+    val total: Int,
+    /** ref плейлиста или альбома сервиса — `sourceRef` нового плейлиста. */
+    val source: String,
+)
+
+/** Прочитанный источник: шапка и треки по порядку. */
+data class ImportSource(val head: ImportHead, val tracks: List<Track>)
+
+/** Что вышло с треком (`StepStatus`). */
+enum class ImportStatus {
+    /** Трек сервиса, который сам играет в Sonar, — без поиска. */
+    Kept,
+
+    /** Нашлась пара в другом сервисе. */
+    Found,
+
+    /** Пары нет ни в одном подключённом сервисе. */
+    Missing,
+}
+
+/** Шаг сверки: трек [index] источника и что с ним. [track] — что попадёт в плейлист: сам трек (`Kept`) или пара (`Found`). */
+data class ImportStep(val index: Int, val status: ImportStatus, val track: Track?)
+
+/** События потока прогресса (`import:progress` на ПК). */
+sealed interface ImportEvent {
+    data class Head(val head: ImportHead, val tracks: List<Track>) : ImportEvent
+
+    data class Step(val step: ImportStep) : ImportEvent
+
+    /** Источник не прочитался; текст уже на языке интерфейса (`ServiceErrorText`). */
+    data class Failed(val message: String) : ImportEvent
+
+    /** Все треки сверены. */
+    data object Finished : ImportEvent
+}
+
+/** Состояние экрана: шапка, треки источника и шаги (`null` — трек ещё ищется). Меняется только копией. */
+data class ImportState(
+    val head: ImportHead? = null,
+    val tracks: List<Track> = emptyList(),
+    val steps: List<ImportStep?> = emptyList(),
+) {
+    /** Новое состояние после события (`applyProgress`). */
+    fun applying(event: ImportEvent): ImportState = when (event) {
+        is ImportEvent.Head -> ImportState(event.head, event.tracks, List(event.tracks.size) { null })
+        is ImportEvent.Step -> if (event.step.index in steps.indices) {
+            copy(steps = steps.toMutableList().also { it[event.step.index] = event.step })
+        } else {
+            this
+        }
+        is ImportEvent.Failed, ImportEvent.Finished -> this
+    }
+
+    companion object {
+        val Empty = ImportState()
+    }
+}
+
+/** Сводка для верха экрана (`ImportSummary`). */
+data class ImportSummary(
+    /** Сколько треков уже проверено. */
+    val checked: Int,
+    /** Нашлось: свои треки играющих сервисов + найденные пары. */
+    val matched: Int,
+    /** Сколько треков прочитано из источника. */
+    val total: Int,
+    /** Номера ненайденных треков по порядку. */
+    val missing: List<Int>,
+    val done: Boolean,
+)
+
+/** Что сделал [PlaylistImport.save]: всегда новый плейлист, как `store.create` на iPhone. */
+sealed interface ImportSaved {
+    val id: String
+
+    /** Новый плейлист. */
+    data class Created(override val id: String) : ImportSaved
+}
+
+/** Где искать пары и откуда читать источник. В приложении — [CoreImportBackend] (`MusicCore`), в тестах — заглушка. */
+interface ImportBackend {
+    /** Ссылка SoundCloud → что за ней (адрес — имя, а не id, узнать можно только у API). */
+    suspend fun resolve(raw: String): LinkItem
+
+    suspend fun playlist(ref: String): PlaylistContents
+
+    suspend fun album(ref: String): AlbumPage
+
+    /** Где искать пары: порядок `audio.fallback_order`, только сервисы, которые могут искать сейчас. */
+    suspend fun order(): List<ServiceID>
+
+    /** Выдача поиска сервиса по запросу (не больше [PlaylistImport.SEARCH_LIMIT]). */
+    suspend fun search(query: String, service: ServiceID): List<Track>
+}
+
+object PlaylistImport {
+    /** Сколько треков ищется одновременно: быстрее, но без лишней нагрузки на поиск сервисов. */
+    const val PARALLEL = 4
+
+    /** Сколько найденных треков сверять на каждый запрос (`SEARCH_LIMIT` в `services/fallback.rs`). */
+    const val SEARCH_LIMIT = 8
+
+    /** Отказ для ссылок Apple Music (есть только на ПК). */
+    const val APPLE_REFUSAL = "Apple Music: перенос плейлиста по ссылке пока только на ПК"
+    const val NOT_A_LINK = "Это не ссылка на плейлист или альбом"
+    const val ONLY_COLLECTIONS = "Перенести можно только плейлист или альбом"
+    const val EMPTY_PLAYLIST = "Плейлист пуст"
+
+    // region Что за ссылка
+
+    /** Куда ведёт введённая строка (порт `import_source` до похода в сеть). */
+    sealed interface Target {
+        /** Готовый ref плейлиста или альбома сервиса. */
+        data class Collection(val ref: String) : Target
+
+        /** Ссылка SoundCloud: плейлист это или альбом, скажет API. */
+        data class SoundCloud(val url: String) : Target
+
+        /** Apple Music: на телефоне не читается. */
+        data object Apple : Target
+
+        /** Не ссылка музыкального сервиса. */
+        data object NotLink : Target
+
+        /** Ссылка на трек или исполнителя. */
+        data object NotCollection : Target
+    }
+
+    fun target(raw: String): Target {
+        val text = raw.trim()
+        if (ServiceRegistry.parse(text)?.kind?.let(::isCollection) == true) return Target.Collection(text)
+        return when (val link = ServiceLink.parse(text)) {
+            null -> Target.NotLink
+            is ServiceLink.Apple -> Target.Apple
+            is ServiceLink.Ref ->
+                if (ServiceRegistry.parse(link.ref)?.kind?.let(::isCollection) == true) Target.Collection(link.ref) else Target.NotCollection
+            is ServiceLink.SoundCloudUrl -> Target.SoundCloud(text)
+        }
+    }
+
+    private fun isCollection(kind: RefKind): Boolean = kind == RefKind.Playlist || kind == RefKind.Album
+
+    // endregion
+
+    // region Чтение источника
+
+    /** Прочитать источник по ссылке (или по готовому ref плейлиста / альбома сервиса). */
+    suspend fun source(raw: String, backend: ImportBackend): ImportSource = when (val target = target(raw)) {
+        Target.NotLink -> throw ServiceError(NOT_A_LINK)
+        Target.NotCollection -> throw ServiceError(ONLY_COLLECTIONS)
+        Target.Apple -> throw ServiceError(APPLE_REFUSAL)
+        is Target.Collection -> collection(target.ref, backend)
+        is Target.SoundCloud -> when (val item = backend.resolve(target.url)) {
+            is LinkItem.FoundPlaylist -> collection(item.playlist.ref, backend)
+            is LinkItem.FoundAlbum -> collection(item.album.ref, backend)
+            is LinkItem.FoundTrack, is LinkItem.FoundArtist -> throw ServiceError(ONLY_COLLECTIONS)
+        }
+    }
+
+    /** Плейлист или альбом сервиса по ref. */
+    private suspend fun collection(ref: String, backend: ImportBackend): ImportSource {
+        val parsed = ServiceRegistry.parse(ref) ?: throw ServiceError("Неверная ссылка $ref")
+        val service = parsed.info.id
+        return when (parsed.kind) {
+            RefKind.Playlist -> {
+                val page = backend.playlist(ref)
+                val head = ImportHead(service, false, page.head.title, page.head.owner, page.head.coverUrl, page.tracks.size, ref)
+                ImportSource(head, page.tracks)
+            }
+            RefKind.Album -> {
+                val page = backend.album(ref)
+                val head = ImportHead(service, true, page.album.title, page.album.artist, page.album.coverUrl, page.tracks.size, ref)
+                ImportSource(head, page.tracks)
+            }
+            RefKind.Track, RefKind.Artist -> throw ServiceError(ONLY_COLLECTIONS)
+        }
+    }
+
+    // endregion
+
+    // region Прогресс
+
+    /**
+     * Читает источник, потом ищет пары (по [parallel] сразу) и сообщает о каждом шаге. Остановили сборщика — остальные
+     * треки не ищутся (`cancel` на ПК). Ошибка источника — последним событием `Failed`, не исключением.
+     */
+    fun events(
+        raw: String,
+        backend: ImportBackend,
+        parallel: Int = PARALLEL,
+        journal: Journal = Journal.None,
+    ): Flow<ImportEvent> = channelFlow {
+        try {
+            val source = source(raw, backend)
+            send(ImportEvent.Head(source.head, source.tracks))
+            val order = backend.order()
+            matchAll(source.tracks, order, backend, parallel, journal) { send(ImportEvent.Step(it)) }
+            send(ImportEvent.Finished)
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (error: Exception) {
+            send(ImportEvent.Failed(ServiceErrorText.text(error, Service.fromRef(raw.trim()), ServiceErrorText.Subject.List)))
+        }
+    }
+
+    /** Сверить все треки по [parallel] сразу, каждый шаг — в [onStep] по мере готовности. */
+    suspend fun matchAll(
+        tracks: List<Track>,
+        order: List<ServiceID>,
+        backend: ImportBackend,
+        parallel: Int,
+        journal: Journal = Journal.None,
+        onStep: suspend (ImportStep) -> Unit,
+    ) = coroutineScope {
+        val gate = Semaphore(maxOf(parallel, 1))
+        tracks.forEachIndexed { index, track ->
+            launch {
+                val step = gate.withPermit { ImportMatcher.match(track, index, order, backend, journal) }
+                onStep(step)
+            }
+        }
+    }
+
+    // endregion
+
+    // region Сводка и результат (`lib/import.ts`)
+
+    fun summary(state: ImportState): ImportSummary {
+        val steps = state.steps.filterNotNull()
+        val missing = steps.filter { it.status == ImportStatus.Missing }.map { it.index }.sorted()
+        return ImportSummary(
+            checked = steps.size,
+            matched = steps.size - missing.size,
+            total = state.tracks.size,
+            missing = missing,
+            done = state.head != null && steps.size == state.tracks.size,
+        )
+    }
+
+    /** Треки нового плейлиста: по порядку источника, без повторов (две строки могли найти один трек). */
+    fun importTracks(state: ImportState): List<Track> {
+        val seen = HashSet<String>()
+        return state.steps.mapNotNull { it?.track }.filter { seen.add(it.ref) }
+    }
+
+    /** Источник отдал не все треки: сколько не прочиталось (источники отдают всё — обычно 0). */
+    fun unreadCount(state: ImportState): Int = state.head?.let { maxOf(0, it.total - state.tracks.size) } ?: 0
+
+    /** Запрос «Искать вручную»: «исполнитель название» без лишних пробелов (`servicesQuery`). */
+    fun manualQuery(track: Track): String =
+        "${track.artist} ${track.title}".split(Regex("""\s+""")).filter { it.isNotEmpty() }.joinToString(" ")
+
+    /** Доля проверенного для полоски прогресса, 0…1. */
+    fun progressShare(summary: ImportSummary): Double = when {
+        summary.total > 0 -> summary.checked.toDouble() / summary.total
+        summary.done -> 1.0
+        else -> 0.0
+    }
+
+    /** В строке показать пару другого сервиса: найдена и это не тот же трек (`pairOf` в `ImportPage.svelte`). */
+    fun pair(step: ImportStep?, source: Track): Track? {
+        val track = step?.takeIf { it.status == ImportStatus.Found }?.track ?: return null
+        return track.takeIf { it.ref != source.ref }
+    }
+
+    // endregion
+
+    // region Сохранение
+
+    /**
+     * Положить [tracks] в новый свой плейлист с источником [source]; источник уже переносили — всё равно новый, старый не
+     * трогается (как на iPhone). Нечего класть — null. Название — введённое [name], иначе [title] источника, иначе «Плейлист».
+     */
+    fun save(store: PlaylistStore, source: String, title: String, tracks: List<Track>, name: String = ""): ImportSaved? {
+        if (tracks.isEmpty()) return null
+        val chosen = name.trim().ifEmpty { title.trim() }.ifEmpty { t("Плейлист") }
+        return store.create(chosen, tracks, source)?.let { ImportSaved.Created(it) }
+    }
+
+    /**
+     * «Перенести» у плейлиста сервиса в Медиатеке (`ServicePlaylistsBlock.transfer` на iPhone): треки как есть, без поиска
+     * пар. Пустой плейлист — ошибка «Плейлист пуст».
+     */
+    suspend fun transfer(playlist: ServicePlaylist, backend: ImportBackend, store: PlaylistStore): ImportSaved {
+        val tracks = backend.playlist(playlist.ref).tracks
+        return save(store, playlist.ref, playlist.title, tracks) ?: throw ServiceError(EMPTY_PLAYLIST)
+    }
+
+    // endregion
+}
+
+/** Состояние переноса для экрана: шаги, идёт ли, ошибка источника и что сохранено. */
+data class ImportProgress(
+    val state: ImportState = ImportState.Empty,
+    val running: Boolean = false,
+    val error: String? = null,
+    val saved: ImportSaved? = null,
+) {
+    val summary: ImportSummary get() = PlaylistImport.summary(state)
+}
+
+/**
+ * Один перенос по ссылке для экрана: [start] читает источник и ищет пары, [progress] отдаёт состояние, [cancel] останавливает,
+ * [save] кладёт найденное в свой плейлист (повторный вызов того же переноса возвращает тот же результат).
+ */
+class PlaylistImporter(
+    private val backend: ImportBackend,
+    private val scope: CoroutineScope,
+    private val journal: Journal = Journal.None,
+    private val parallel: Int = PlaylistImport.PARALLEL,
+) {
+    private val flow = MutableStateFlow(ImportProgress())
+    private val runs = AtomicInteger()
+    private var job: Job? = null
+
+    val progress: StateFlow<ImportProgress> = flow.asStateFlow()
+
+    /** Новый перенос; прежний останавливается. */
+    fun start(raw: String) {
+        val run = runs.incrementAndGet()
+        job?.cancel()
+        flow.value = ImportProgress(running = true)
+        job = scope.launch {
+            PlaylistImport.events(raw, backend, parallel, journal).collect { event ->
+                if (run == runs.get()) flow.update { apply(it, event) }
+            }
+            if (run == runs.get()) flow.update { it.copy(running = false) }
+        }
+    }
+
+    /** Остановить: найденное остаётся, дальше не ищется. Шапка не пришла (и ошибки нет) — вернуться в исходное состояние. */
+    fun cancel() {
+        runs.incrementAndGet()
+        job?.cancel()
+        flow.update { if (it.state.head == null && it.error == null) ImportProgress() else it.copy(running = false) }
+    }
+
+    /** Сохранить найденное; нечего сохранять — null. */
+    fun save(store: PlaylistStore, name: String = ""): ImportSaved? {
+        flow.value.saved?.let { return it }
+        val state = flow.value.state
+        val head = state.head ?: return null
+        val saved = PlaylistImport.save(store, head.source, head.title, PlaylistImport.importTracks(state), name) ?: return null
+        flow.update { it.copy(saved = saved) }
+        return saved
+    }
+
+    private fun apply(current: ImportProgress, event: ImportEvent): ImportProgress = when (event) {
+        is ImportEvent.Failed -> current.copy(error = event.message)
+        else -> current.copy(state = current.state.applying(event))
+    }
+}
+
+// region MusicCore
+
+/** Где искать пары: порядок `audio.fallback_order`, только сервисы, которые могут искать сейчас (`import_order`). */
+suspend fun MusicCore.importOrder(): List<ServiceID> {
+    ready()
+    return fallbackState.settings.order.filter { canSearch(it) }
+}
+
+/** Источник и поиск переноса — настоящие сервисы телефона (`MusicCore`, их клиенты ходят через `Http.client`). */
+class CoreImportBackend(private val core: MusicCore) : ImportBackend {
+    override suspend fun resolve(raw: String): LinkItem = core.resolveLink(raw)
+
+    override suspend fun playlist(ref: String): PlaylistContents = core.playlist(ref)
+
+    override suspend fun album(ref: String): AlbumPage = core.album(ref)
+
+    override suspend fun order(): List<ServiceID> = core.importOrder()
+
+    override suspend fun search(query: String, service: ServiceID): List<Track> {
+        val target = Service.fromId(service) ?: return emptyList()
+        return core.search(query, target, PlaylistImport.SEARCH_LIMIT)
+    }
+}
+
+// endregion

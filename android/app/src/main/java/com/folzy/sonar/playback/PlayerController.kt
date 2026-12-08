@@ -57,7 +57,7 @@ class PlayerController internal constructor(
     val state: StateFlow<PlaybackState> get() = PlaybackService.state
 
     /** Ссылки треков в Любимых — для ♥ в мини-плеере. */
-    val liked: StateFlow<Set<String>> get() = SonarApp.likes.liked
+    val liked: StateFlow<Set<String>> get() = SonarApp.library.likedRefs
 
     private var connection: ListenableFuture<MediaController>? = null
 
@@ -78,7 +78,7 @@ class PlayerController internal constructor(
     /** ♥ текущего трека. */
     fun toggleLike() {
         val track = state.value.current ?: return
-        SonarApp.likes.toggle(track)
+        SonarApp.library.toggleLike(track)
     }
 
     /** Отпустить `MediaController`; сервис сам решает, жить ли дальше (играет — живёт). */

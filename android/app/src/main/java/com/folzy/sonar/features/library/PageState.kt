@@ -2,8 +2,10 @@ package com.folzy.sonar.features.library
 
 import com.folzy.sonar.core.model.Artist
 import com.folzy.sonar.core.model.Service
+import com.folzy.sonar.core.model.Track
 import com.folzy.sonar.core.providers.AlbumPage
 import com.folzy.sonar.core.providers.ArtistPage
+import com.folzy.sonar.core.providers.ArtistTrack
 import com.folzy.sonar.core.providers.MusicCore
 import com.folzy.sonar.core.providers.ServiceErrorText
 import kotlinx.coroutines.CancellationException
@@ -72,6 +74,12 @@ interface PageBackend {
     suspend fun album(ref: String): AlbumPage
 
     suspend fun similar(ref: String): List<Artist>
+
+    /** Что исполнитель репостнул (только SoundCloud, у остальных — пусто). */
+    suspend fun reposts(ref: String, limit: Int): List<Track>
+
+    /** Все треки исполнителя (до 1000) — «Все треки · N». */
+    suspend fun allTracks(ref: String): List<ArtistTrack>
 }
 
 class MusicPageBackend(private val music: MusicCore) : PageBackend {
@@ -80,13 +88,20 @@ class MusicPageBackend(private val music: MusicCore) : PageBackend {
     override suspend fun album(ref: String): AlbumPage = music.album(ref)
 
     override suspend fun similar(ref: String): List<Artist> = music.similarArtists(ref)
+
+    override suspend fun reposts(ref: String, limit: Int): List<Track> = music.artistReposts(ref, limit)
+
+    override suspend fun allTracks(ref: String): List<ArtistTrack> = music.artistTracks(ref)
 }
 
 /** Сервисы иногда отдают один трек или релиз дважды — второй раз показывать не нужно (и ключи списка должны быть уникальны). */
 internal fun ArtistPage.deduplicated(): ArtistPage =
     copy(tracks = tracks.distinctBy { it.ref }, albums = albums.distinctBy { it.ref })
 
-/** Страница исполнителя: основная загрузка и «Похожие» (дополнение: не открылись — раздела просто нет). */
+/**
+ * Страница исполнителя: основная загрузка и дополнения — «Похожие», «Репосты» (не открылись — раздела просто нет) и «Все
+ * треки» ([allTracks] — только у сервисов, где они есть; ради числа в «Все треки · N» и экрана со всеми треками).
+ */
 class ArtistModel(scope: CoroutineScope, backend: PageBackend, private val ref: String) {
     val page = PageLoader(scope, { ServiceErrorText.text(it, Service.fromRef(ref), ServiceErrorText.Subject.List) }) {
         backend.artist(ref).deduplicated()
@@ -102,12 +117,34 @@ class ArtistModel(scope: CoroutineScope, backend: PageBackend, private val ref: 
             emptyList()
         }
     }
+    private val repostsMutable = MutableStateFlow<List<Track>>(emptyList())
+    val reposts: StateFlow<List<Track>> = repostsMutable.asStateFlow()
+    internal val repostsJob = scope.launch {
+        repostsMutable.value = try {
+            backend.reposts(ref, RepostRows.LIMIT).distinctBy { it.ref }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    /** null — у сервиса нет полного списка (`MusicCore.hasAllTracks`). */
+    val allTracks: PageLoader<List<ArtistTrack>>? = if (MusicCore.hasAllTracks(ref)) {
+        PageLoader(scope, { ServiceErrorText.text(it, Service.fromRef(ref), ServiceErrorText.Subject.List) }) {
+            backend.allTracks(ref).distinctBy { it.track.ref }
+        }
+    } else {
+        null
+    }
 
     fun retry() = page.retry()
 
     fun cancel() {
         page.cancel()
         similarJob.cancel()
+        repostsJob.cancel()
+        allTracks?.cancel()
     }
 }
 

@@ -359,10 +359,13 @@ class PlaybackService : MediaSessionService() {
                 throw cancelled
             } catch (e: Exception) {
                 Log.w(TAG, "поток ${track.ref} не получен", e)
+                // зеркало iOS `PlaybackEngine.failed`: 404 SoundCloud — трек удалён, строку подпишет ✕
+                SonarApp.removedTracks.onStreamFailed(track.ref, e)
                 if (gen == loadGen) failCurrent(e)
                 return@launch
             }
             if (gen != loadGen) return@launch
+            SonarApp.removedTracks.onStreamResolved(track.ref)
             exo.setMediaItem(mediaItem(track, source), startMs.coerceAtLeast(0))
             exo.repeatMode = exoRepeatMode()
             exo.prepare()

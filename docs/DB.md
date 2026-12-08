@@ -493,6 +493,10 @@ CREATE TABLE dislikes (ref TEXT PRIMARY KEY, added_at INTEGER);
 битый JSON не трогаем. JSON, оставленный откатом на старую сборку, при следующем обновлении переезжает снова.
 База не открылась — `LibraryStore` живёт на JSON, как раньше.
 
+**Android** (A3, 2026-12-08, `android/.../core/storage/LibraryDB.kt`): та же схема и `user_version = 2`, WAL, файл
+`library.sqlite` в `filesDir`. Лайки из старого `LikeStore` (SharedPreferences, A2) переезжают один раз (`LegacyLikes`).
+Плейлисты — `collections.json`, как на iPhone.
+
 ## releases — проверенные версии (бот, BOT.md §2.6г, 2026-11-17)
 
 | Поле | Тип | Что |
