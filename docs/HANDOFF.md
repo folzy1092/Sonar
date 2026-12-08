@@ -1,5 +1,6 @@
 # Передача 2026-12-08 (Android A0 — каркас; крестик на сайте) → `main`
 
+- Windows CI `6962cf4d`: с `6f197c85` красный на каждом пуше — `track-row-like.test.ts` искал «\n», а раннер отдаёт CRLF. Тест нормализует переводы строк, сборка зелёная.
 - Сайт `4895d740`: ✕ на оборванной линии к SoundCloud в карточке «Резерв» — левее и выше.
 - Android A0 ✅ по `docs/ANDROID.md`:
   - `android/` — Kotlin + Compose, AGP 9.5.3, Gradle 9.9.3, Kotlin 2.5.0, BOM 2026.12.00, compileSdk 37.2 (Compose 1.13.1 требует ≥ 37.1), minSdk 26, `com.folzy.sonar`;
