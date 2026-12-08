@@ -4,6 +4,7 @@ import Observation
 import FoundationNetworking // тесты логики на Linux
 #endif
 
+// Android — core/downloads/DownloadStore.kt, HttpDownloadFetcher.kt, менять в обоих местах (только комментарий, код не менялся).
 /// Откуда качать трек целиком: прямой файл (mp3 / FLAC) или плейлист HLS SoundCloud, который склеивается в файл.
 struct DownloadSource: Sendable, Equatable {
     var url: URL
@@ -77,6 +78,10 @@ final class DownloadStore {
     @ObservationIgnored private let fetcher: DownloadFetcher
     /// Удалили, пока качался, — файл не сохранять.
     @ObservationIgnored private var cancelled: Set<String> = []
+    /// Не скачались, и новой попытки не было: автоскачивание Любимых такой трек не берёт (ручное `download` — пробует снова).
+    @ObservationIgnored private var failed: Set<String> = []
+    /// Поставлены автоскачиванием: ошибка — без тоста. Ручное `download` снимает метку.
+    @ObservationIgnored private var quiet: Set<String> = []
     /// Ждут своей очереди (уже в `progress` с 0).
     @ObservationIgnored private var pending: [Track] = []
     /// Качаются сейчас.
@@ -128,6 +133,10 @@ final class DownloadStore {
         entries[ref] != nil
     }
 
+    func isFailed(_ ref: String) -> Bool {
+        failed.contains(ref)
+    }
+
     /// Файл скачанного трека, если он на месте.
     func localURL(_ ref: String) -> URL? {
         guard let entry = entries[ref] else { return nil }
@@ -145,14 +154,17 @@ final class DownloadStore {
         entries.values.reduce(0) { $0 + $1.bytes }
     }
 
-    /// Скачать трек (в очередь). Уже скачан или в очереди — ничего.
-    func download(_ track: Track) {
+    /// Скачать трек (в очередь). Уже скачан или в очереди — ничего. `silent` — автоскачивание: без тостов.
+    func download(_ track: Track, silent: Bool = false) {
         let ref = track.ref
+        if !silent { quiet.remove(ref) }
         guard entries[ref] == nil, progress[ref] == nil else { return }
         guard !OfflineFlag.isOn else {
-            message = t("Нет доступа к сети: включён офлайн-режим")
+            if !silent { message = t("Нет доступа к сети: включён офлайн-режим") }
             return
         }
+        failed.remove(ref)
+        if silent { quiet.insert(ref) }
         progress[ref] = 0
         // отменили и тут же передумали, а прежняя загрузка ещё идёт — пусть она и докачает
         if cancelled.remove(ref) != nil, active.contains(ref) { return }
@@ -216,7 +228,8 @@ final class DownloadStore {
                 pending.insert(track, at: 0)
             } else {
                 progress[ref] = nil
-                message = "Не скачался «\(track.title)»: \(error.localizedDescription)"
+                failed.insert(ref)
+                if !quiet.contains(ref) { message = "Не скачался «\(track.title)»: \(error.localizedDescription)" }
             }
         }
     }
@@ -317,6 +330,8 @@ final class DownloadStore {
             pending.removeAll { $0.ref == ref }
             progress[ref] = nil
         }
+        failed.remove(ref)
+        quiet.remove(ref)
         guard let entry = entries.removeValue(forKey: ref) else { return }
         try? FileManager.default.removeItem(at: directory.appendingPathComponent(entry.file))
         // обложку — только если она больше ни у кого из скачанных

@@ -35,7 +35,7 @@ import com.folzy.sonar.ui.theme.TypeScale
 // Корень вкладки «Профиль» → настройки (iOS — `ProfileView.swift`: шапка, поиск по настройкам, разделы). Пока здесь аккаунт
 // (вход / выход, безопасность, устройства) и «Статистика» (раздел «Аккаунт» iPhone), «Сервисы», «Звук» (строка
 // «Эквалайзер» со сводкой, как в «Аудио» iPhone — `AudioSettingsView.swift`), «Вкус» (раздел «Плеер» iPhone) и
-// «Отправить журнал»; остальные разделы появятся по этапам вместе
+// «Отправить журнал», «Сеть» (офлайн-режим) и «Хранилище» (скачанное); остальные разделы появятся по этапам вместе
 // со своими экранами — пустых пунктов нет.
 
 @Composable
@@ -43,6 +43,7 @@ fun SettingsScreen(
     onOpenServices: () -> Unit,
     onOpenStats: () -> Unit,
     onOpenTaste: () -> Unit,
+    onOpenStorage: () -> Unit,
     contentPadding: PaddingValues,
     modifier: Modifier = Modifier,
 ) {
@@ -91,6 +92,8 @@ fun SettingsScreen(
                 LinkRow(icon = R.drawable.ic_dislike, title = t("Вкус"), value = null, onClick = onOpenTaste)
             }
         }
+        item { NetworkSection() }
+        item { SettingsCard { StorageLinkRow(onClick = onOpenStorage) } }
         (accountState as? AccountState.SignedIn)?.let { signedIn ->
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(Sp.s5)) {

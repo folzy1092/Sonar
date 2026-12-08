@@ -1,0 +1,99 @@
+package com.folzy.sonar.playback
+
+import android.net.Uri
+import com.folzy.sonar.SonarApp
+import com.folzy.sonar.core.i18n.t
+import com.folzy.sonar.core.model.ServiceError
+import com.folzy.sonar.core.model.StreamSource
+import com.folzy.sonar.core.model.Track
+import com.folzy.sonar.core.net.OfflineFlag
+import java.io.File
+
+// Откуда плеер берёт звук: файл с телефона или сеть. Порт `PlaybackEngine.source(for:)` (`ios/Sonar/Playback/PlaybackEngine.swift`) —
+// **менять в обоих местах: iOS и Android** (`docs/OFFLINE.md` §5). Скачанный (или из кэша волны) — из файла без сети; в офлайне
+// ничего кроме файла не играет (ExoPlayer ходит в сеть мимо сторожа только через `Http.client`, но запрос всё равно не
+// нужен). `fresh` / `safe` — прежняя ссылка не открылась: тогда файл, который не открылся, второй раз не берём — сеть.
+// Отличия от iOS: кэша прослушанных (`TrackCache`) и короткой памяти (`RecentCache`) на Android нет.
+
+/** Файл на телефоне и подпись качества для плашки плеера. */
+internal data class LocalAudio(val file: File, val quality: String)
+
+/** Решение «откуда играть». */
+internal sealed interface SourcePick {
+    data class Local(val audio: LocalAudio) : SourcePick
+
+    /** Файла нет (или он не открылся) — разрешать поток у сервиса. */
+    data object Network : SourcePick
+
+    /** Офлайн и файла нет — не играет. */
+    data object Unavailable : SourcePick
+}
+
+internal object PlaybackSourcePlan {
+    /**
+     * Файл берётся, если офлайн или попытка обычная (не `fresh` и не `safe`): сначала скачанный, потом из кэша волны.
+     * Нет файла: офлайн — [SourcePick.Unavailable], иначе сеть.
+     */
+    fun pick(offline: Boolean, fresh: Boolean, safe: Boolean, downloaded: LocalAudio?, waveCached: LocalAudio?): SourcePick {
+        if (offline || (!fresh && !safe)) {
+            (downloaded ?: waveCached)?.let { return SourcePick.Local(it) }
+        }
+        return if (offline) SourcePick.Unavailable else SourcePick.Network
+    }
+
+    /** Файл как поток ExoPlayer: `file:` с экранированием имени. */
+    fun streamOf(audio: LocalAudio): StreamSource = StreamSource.File(audio.file.toURI().toString(), audio.quality)
+}
+
+/** Что лежит на телефоне: скачанное и кэш волны. */
+internal interface LocalSources {
+    fun downloaded(ref: String): LocalAudio?
+
+    fun waveCached(ref: String): LocalAudio?
+
+    /** Трек сыграет без сети. */
+    fun isLocal(ref: String): Boolean = downloaded(ref) != null || waveCached(ref) != null
+}
+
+/** Приложение: `SonarApp.downloads` и `SonarApp.waveCache`. */
+internal object AppLocalSources : LocalSources {
+    override fun downloaded(ref: String): LocalAudio? {
+        val store = SonarApp.downloads
+        return store.localFile(ref)?.let { LocalAudio(it, store.quality(ref) ?: t("Скачан")) }
+    }
+
+    override fun waveCached(ref: String): LocalAudio? {
+        val cache = SonarApp.waveCache
+        return cache.localFile(ref)?.let { LocalAudio(it, cache.quality(ref) ?: t("Офлайн")) }
+    }
+
+    /** Обложка трека с телефона (скачанное или кэш волны) — в офлайне сеть её не отдаст; нет — null, берётся адрес трека. */
+    fun cover(track: Track): Uri? {
+        val url = track.coverUrl ?: return null
+        val file = SonarApp.downloads.localCover(url) ?: SonarApp.waveCache.localCover(url)
+        return file?.let(Uri::fromFile)
+    }
+}
+
+/**
+ * Обёртка над [network]: сначала файл с телефона (см. [PlaybackSourcePlan.pick]), иначе сеть; офлайн без файла — ошибка
+ * «Нет в офлайне». Годится и для текущего трека, и для подгрузки следующего.
+ */
+internal fun localFirst(
+    network: Resolver,
+    sources: LocalSources,
+    isOffline: () -> Boolean = { OfflineFlag.isOn },
+): Resolver = { track, fresh, safe, broken ->
+    val pick = PlaybackSourcePlan.pick(
+        offline = isOffline(),
+        fresh = fresh,
+        safe = safe,
+        downloaded = sources.downloaded(track.ref),
+        waveCached = sources.waveCached(track.ref),
+    )
+    when (pick) {
+        is SourcePick.Local -> PlaybackSourcePlan.streamOf(pick.audio)
+        SourcePick.Network -> network(track, fresh, safe, broken)
+        SourcePick.Unavailable -> throw ServiceError(t("Нет в офлайне — скачай трек, пока есть сеть"))
+    }
+}

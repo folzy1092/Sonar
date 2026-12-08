@@ -1,8 +1,6 @@
 package com.folzy.sonar.playback
 
-import android.app.PendingIntent
 import android.content.Intent
-import android.os.Bundle
 import android.util.Log
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
@@ -16,30 +14,24 @@ import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.CacheBitmapLoader
-import androidx.media3.session.CommandButton
 import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
-import androidx.media3.session.SessionCommand
-import androidx.media3.session.SessionResult
-import com.folzy.sonar.MainActivity
 import com.folzy.sonar.R
 import com.folzy.sonar.SonarApp
 import com.folzy.sonar.core.i18n.I18n
 import com.folzy.sonar.core.history.ListeningRecorder
-import com.folzy.sonar.core.i18n.t
 import com.folzy.sonar.core.model.Service
 import com.folzy.sonar.core.model.StreamSource
 import com.folzy.sonar.core.model.Track
 import com.folzy.sonar.core.net.Http
+import com.folzy.sonar.core.net.OfflineFlag
 import com.folzy.sonar.playback.wave.MyWave
 import com.folzy.sonar.playback.wave.SonarWaveInputs
 import com.folzy.sonar.playback.wave.SonarWaveSource
 import com.folzy.sonar.playback.wave.WaveMode
 import com.folzy.sonar.playback.wave.WaveState
 import com.folzy.sonar.playback.wave.WaveStore
-import com.google.common.util.concurrent.Futures
-import com.google.common.util.concurrent.ListenableFuture
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -134,6 +126,12 @@ class PlaybackService : MediaSessionService() {
     private val recap = RecapSession(ServiceRecapHost(this))
     private val waveHost = ServiceWaveHost(this, recap)
 
+    // волна без сети (A7): кэш следующих треков и переход к подкачанному — `ServiceWaveCache.kt`
+    private val waveCache = ServiceWaveCache(this, recap)
+
+    // офлайн включили (A7): недоступное уходит из «Далее», играющее недоступное затихает — `OfflinePlayback.kt`
+    private val offlineGuard = OfflineQueueGuard(this, scope)
+
     override fun onCreate() {
         super.onCreate()
         // сервис может подняться без окна (кнопка гарнитуры) — язык и словари ставим сами
@@ -153,13 +151,14 @@ class PlaybackService : MediaSessionService() {
         // скорость, тон и эквалайзер — из `SoundPrefs`: сразу как сохранены, потом на каждое изменение
         scope.launch { SoundPrefs.of(this@PlaybackService).state.collect { fx.apply(exo, it) } }
         session = MediaSession.Builder(this, QueuePlayer(exo, host))
-            .setCallback(SessionEvents())
+            .setCallback(SessionEvents(this))
             .setBitmapLoader(CacheBitmapLoader(DataSourceBitmapLoader.Builder(this).setDataSourceFactory(http).build()))
-            .setSessionActivity(openAppIntent())
+            .setSessionActivity(openAppIntent(this))
             .setMediaButtonPreferences(listOf(likeButton(liked = false, enabled = false)))
             .build()
         setMediaNotificationProvider(DefaultMediaNotificationProvider.Builder(this).build().also { it.setSmallIcon(R.drawable.ic_headphone_fill) })
         PlaybackCommands.attach(this)
+        scope.launch { SonarApp.offline.queuePrune.collect { offlineGuard.onOffline() } }
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = session
@@ -343,6 +342,7 @@ class PlaybackService : MediaSessionService() {
         val loaded = if (loading || exo.mediaItemCount < 2) null else exo.getMediaItemAt(1).mediaId
         val stale = PreloadSync.isStale(plannedBefore, plannedAfter, loaded) || exo.repeatMode != exoRepeatMode()
         if (stale) resyncPreloaded() else publish()
+        waveCache.refresh()
     }
 
     /** Ref трека, который плеер играет следом сам; null — следом ничего или тот же трек. Номер в списке не годится: после удаления следующего он тот же. */
@@ -351,7 +351,7 @@ class PlaybackService : MediaSessionService() {
 
     // Очередь
 
-    private val currentTrack: Track? get() = order.getOrNull(pos)?.let { tracks.getOrNull(it) }
+    internal val currentTrack: Track? get() = order.getOrNull(pos)?.let { tracks.getOrNull(it) }
 
     /** Пользователь сам запустил трек: прежние сбои и их текст не в счёт. */
     internal fun beginUserLoad() {
@@ -363,7 +363,7 @@ class PlaybackService : MediaSessionService() {
         queueView = order.mapNotNull { tracks.getOrNull(it) }
     }
 
-    private fun isWantingToPlay(): Boolean =
+    internal fun isWantingToPlay(): Boolean =
         if (loading) wantPlay else exo.playWhenReady && exo.playbackState != Player.STATE_IDLE && exo.playbackState != Player.STATE_ENDED
 
     /** Разрешить поток текущего трека и поставить его в ExoPlayer одним элементом. */
@@ -373,6 +373,7 @@ class PlaybackService : MediaSessionService() {
         startMs: Long,
         resetRate: Boolean = !newAttempt.fresh,
     ) {
+        waveCache.skipTarget(newAttempt.fresh)?.let { pos = it }
         val track = currentTrack ?: return
         loadGen += 1
         val gen = loadGen
@@ -390,7 +391,8 @@ class PlaybackService : MediaSessionService() {
         loadLock.acquire()
         exo.playWhenReady = false
         publish()
-        val resolver = resolve
+        val resolver = localFirst(resolve, AppLocalSources)
+        val offlineAtStart = OfflineFlag.isOn
         resolveJob = scope.launch {
             val source = try {
                 resolver(track, newAttempt.fresh, newAttempt.safe, newAttempt.broken)
@@ -398,6 +400,11 @@ class PlaybackService : MediaSessionService() {
                 throw cancelled
             } catch (e: Exception) {
                 Log.w(TAG, "поток ${track.ref} не получен", e)
+                // офлайн включили, пока шла сеть: запрос оборвал сторож — не ошибка трека, не пропускаем и не тостим
+                if (gen == loadGen && OfflineFailurePlan.pausesInstead(offlineAtStart, OfflineFlag.isOn)) {
+                    stopAtCurrent()
+                    return@launch
+                }
                 // зеркало iOS `PlaybackEngine.failed`: 404 SoundCloud — трек удалён, строку подпишет ✕
                 SonarApp.removedTracks.onStreamFailed(track.ref, e)
                 if (gen == loadGen) failCurrent(e)
@@ -405,7 +412,7 @@ class PlaybackService : MediaSessionService() {
             }
             if (gen != loadGen) return@launch
             SonarApp.removedTracks.onStreamResolved(track.ref)
-            exo.setMediaItem(mediaItemOf(track, source), startMs.coerceAtLeast(0))
+            exo.setMediaItem(mediaItemOf(track, source, AppLocalSources.cover(track)), startMs.coerceAtLeast(0))
             exo.repeatMode = exoRepeatMode()
             exo.prepare()
             fx.apply(exo, SoundPrefs.of(this@PlaybackService).state.value)
@@ -414,6 +421,7 @@ class PlaybackService : MediaSessionService() {
             // дальше звук держит сам ExoPlayer (`WAKE_MODE_NETWORK`)
             loadLock.release()
             publish()
+            waveCache.refresh()
         }
     }
 
@@ -425,16 +433,20 @@ class PlaybackService : MediaSessionService() {
         failure = track?.let { TrackFailure(it.title, Service.fromRef(it.ref), cause) }
         val skipTo = PlaybackPlan.skipAfterFailure(pos, order.size, repeat, failures)
         if (skipTo == null) {
-            loading = false
-            wantPlay = false
-            // ExoPlayer в IDLE: «играть» с уведомления откроет текущий трек заново (`QueuePlayer`), а не прежний
-            exo.stop()
-            loadLock.release()
-            publish()
+            stopAtCurrent()
             return
         }
         pos = skipTo
         loadCurrent(autoplay = true, newAttempt = Attempt.Plain, startMs = 0)
+    }
+
+    /** Встать на текущем треке без загрузки: ExoPlayer в IDLE — «играть» с уведомления откроет текущий трек заново (`QueuePlayer`), а не прежний. */
+    private fun stopAtCurrent() {
+        loading = false
+        wantPlay = false
+        exo.stop()
+        loadLock.release()
+        publish()
     }
 
     /** «Вперёд» на уже подгруженный трек: убрать текущий из ExoPlayer — он сам перейдёт на следующий, без паузы на сеть. */
@@ -448,6 +460,7 @@ class PlaybackService : MediaSessionService() {
         exo.play()
         maybePreload()
         publish()
+        waveCache.refresh()
     }
 
     private fun exoRepeatMode(): Int =
@@ -461,13 +474,14 @@ class PlaybackService : MediaSessionService() {
     }
 
     /** Повтор / перемешивание поменяли то, что играет следом: выкинуть подгруженный и взять заново. */
-    private fun resyncPreloaded() {
+    internal fun resyncPreloaded() {
         invalidatePreload()
         preloadFailedFor = null
         if (!loading && exo.mediaItemCount > 1) exo.removeMediaItems(1, exo.mediaItemCount)
         exo.repeatMode = exoRepeatMode()
         maybePreload()
         publish()
+        waveCache.refresh()
     }
 
     /** Пора подгружать следующий (`PlaybackPlan.shouldPreload`): зовётся из тикера и когда трек сменился или заиграл. */
@@ -487,7 +501,7 @@ class PlaybackService : MediaSessionService() {
         val track = order.getOrNull(target)?.let { tracks.getOrNull(it) } ?: return
         val gen = preloadGen
         val forPos = pos
-        val resolver = resolve
+        val resolver = localFirst(resolve, AppLocalSources)
         preloadJob = scope.launch {
             val source = resolveForPreload(resolver, track)
             if (gen != preloadGen) return@launch
@@ -497,7 +511,7 @@ class PlaybackService : MediaSessionService() {
                 return@launch
             }
             if (loading || exo.mediaItemCount != 1) return@launch
-            exo.addMediaItem(mediaItemOf(track, source))
+            exo.addMediaItem(mediaItemOf(track, source, AppLocalSources.cover(track)))
         }
     }
 
@@ -526,6 +540,7 @@ class PlaybackService : MediaSessionService() {
             }
             if (exo.currentMediaItemIndex > 0) exo.removeMediaItems(0, exo.currentMediaItemIndex)
             maybePreload()
+            waveCache.refresh()
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
@@ -646,51 +661,6 @@ class PlaybackService : MediaSessionService() {
         session?.setMediaButtonPreferences(listOf(likeButton(liked, enabled = track != null)))
     }
 
-    private fun likeButton(liked: Boolean, enabled: Boolean): CommandButton {
-        val label = if (liked) t("Убрать из Любимых") else t("В Любимые")
-        return CommandButton.Builder(if (liked) CommandButton.ICON_HEART_FILLED else CommandButton.ICON_HEART_UNFILLED)
-            .setCustomIconResId(if (liked) R.drawable.ic_heart_fill else R.drawable.ic_heart)
-            .setDisplayName(label)
-            .setSessionCommand(LIKE_COMMAND)
-            .setEnabled(enabled)
-            .build()
-    }
-
-    private fun openAppIntent(): PendingIntent {
-        val intent = Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
-        return PendingIntent.getActivity(this, 0, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-    }
-
-    private inner class SessionEvents : MediaSession.Callback {
-        override fun onConnectAsync(
-            session: MediaSession,
-            controller: MediaSession.ControllerInfo,
-        ): ListenableFuture<MediaSession.ConnectionResult> {
-            // ♥ — только уведомлению и самому приложению; чужим контроллерам (другие приложения) — обычные команды
-            val trusted = session.isMediaNotificationController(controller) || controller.packageName == packageName
-            val defaults = MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS
-            val commands = if (trusted) defaults.buildUpon().add(LIKE_COMMAND).build() else defaults
-            val result = MediaSession.ConnectionResult.AcceptedResultBuilder(session, controller)
-                .setAvailableSessionCommands(commands)
-                .build()
-            return Futures.immediateFuture(result)
-        }
-
-        override fun onCustomCommand(
-            session: MediaSession,
-            controller: MediaSession.ControllerInfo,
-            customCommand: SessionCommand,
-            args: Bundle,
-        ): ListenableFuture<SessionResult> {
-            if (customCommand.customAction != LIKE_ACTION) {
-                return Futures.immediateFuture(SessionResult(SessionResult.RESULT_ERROR_NOT_SUPPORTED))
-            }
-            currentTrack?.let(toggleLike)
-            refreshLikeButton()
-            return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
-        }
-    }
-
     /** Что сервис отдаёт `QueuePlayer` (см. [QueueHost]). */
     private val host = object : QueueHost {
         override val hasNext: Boolean get() = QueueMath.nextPos(pos, order.size, repeat, manual = true) != null
@@ -712,8 +682,6 @@ class PlaybackService : MediaSessionService() {
 
     companion object {
         private const val TAG = "SonarPlayback"
-        private const val LIKE_ACTION = "sonar.like"
-        private val LIKE_COMMAND = SessionCommand(LIKE_ACTION, Bundle.EMPTY)
         private const val POSITION_TICK_MS = 500L
 
         private val mutableState = MutableStateFlow(PlaybackState())

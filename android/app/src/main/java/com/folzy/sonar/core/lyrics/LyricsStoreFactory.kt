@@ -9,7 +9,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 
-/** Сборка `LyricsStore` для приложения: сеть — общие `Http.client` и `ApiClient`, кэш — `cacheDir/lyrics`, сдвиги — `SharedPreferences`. */
+/** Сборка `LyricsStore` для приложения: сеть — общие `Http.client` и `ApiClient`, кэш — `cacheDir/lyrics`, сдвиги — `SharedPreferences`;
+ * `pinnedDir` — тексты скачанных треков (`filesDir/Downloads/lyrics`). */
 object LyricsStoreFactory {
     fun create(
         cacheDir: File,
@@ -18,6 +19,7 @@ object LyricsStoreFactory {
         signedIn: () -> Boolean,
         isLiked: (String) -> Boolean,
         journal: Journal = Journal.None,
+        pinnedDir: File? = null,
     ): LyricsStore {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val transport = HttpLyricsTransport()
@@ -27,6 +29,6 @@ object LyricsStoreFactory {
         val offsets = LyricsOffsets(LyricsOffsets.load(prefs.getString(LyricsOffsets.PREFS_KEY, null))) { saved ->
             prefs.edit().putString(LyricsOffsets.PREFS_KEY, LyricsOffsets.save(saved)).apply()
         }
-        return LyricsStore(provider, LyricsCache(cacheDir), offsets, scope, isLiked, journal = journal)
+        return LyricsStore(provider, LyricsCache(cacheDir), offsets, scope, isLiked, journal = journal, pinned = pinnedDir?.let(::LyricsCache))
     }
 }

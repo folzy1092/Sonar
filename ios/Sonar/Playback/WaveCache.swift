@@ -2,6 +2,8 @@ import Foundation
 import Network
 import Observation
 
+// Android — core/downloads/NetworkStatus.kt, менять в обоих местах (только комментарий, код не менялся).
+// Android — playback/WaveCache.kt и playback/WaveCachePlan.kt (план — `WaveCachePlan` в PlayerExtras.swift), менять в обоих местах.
 /// Сеть телефона: есть ли связь и безлимитная ли она (Wi‑Fi — не «дорогая» и не «экономия трафика»).
 @MainActor
 @Observable

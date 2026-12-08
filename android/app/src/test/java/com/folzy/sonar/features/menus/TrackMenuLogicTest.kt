@@ -28,6 +28,7 @@ class TrackMenuLogicTest {
                 TrackMenuAction.PlayNext,
                 TrackMenuAction.GoToArtist,
                 TrackMenuAction.GoToAlbum,
+                TrackMenuAction.Download,
                 TrackMenuAction.Share,
             ),
             TrackMenuLogic.actions(full, canRemove = false),
@@ -74,9 +75,22 @@ class TrackMenuLogicTest {
     fun likeAndAddToPlaylistAreAlwaysThere() {
         val bare = Track(ref = "sc:2", title = "T", artist = "")
         assertEquals(
-            listOf(TrackMenuAction.Like, TrackMenuAction.AddToPlaylist, TrackMenuAction.AddToQueue, TrackMenuAction.PlayNext),
+            listOf(TrackMenuAction.Like, TrackMenuAction.AddToPlaylist, TrackMenuAction.AddToQueue, TrackMenuAction.PlayNext, TrackMenuAction.Download),
             TrackMenuLogic.actions(bare, canRemove = false),
         )
+    }
+
+    @Test
+    fun localFileHasNoDownloadItem() {
+        val local = Track(ref = "local:1", title = "T", artist = "")
+        assertEquals(false, TrackMenuAction.Download in TrackMenuLogic.actions(local, canRemove = false))
+    }
+
+    @Test
+    fun downloadGoesAfterNavigationAndBeforeRemove() {
+        val actions = TrackMenuLogic.actions(full, canRemove = true)
+        assertEquals(TrackMenuAction.GoToAlbum, actions[actions.indexOf(TrackMenuAction.Download) - 1])
+        assertEquals(TrackMenuAction.RemoveFromPlaylist, actions[actions.indexOf(TrackMenuAction.Download) + 1])
     }
 
     @Test

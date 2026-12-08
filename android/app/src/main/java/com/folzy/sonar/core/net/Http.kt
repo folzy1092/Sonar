@@ -4,10 +4,10 @@ import com.folzy.sonar.core.model.ServiceError
 import com.folzy.sonar.core.model.SonarJson
 import java.io.IOException
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
@@ -31,25 +31,27 @@ import okhttp3.Response
 // офлайна остался первым в цепочке (как `Net.configuration` на iPhone). Сервер Sonar аудио не трогает: сюда идут запросы
 // к сервисам и к серверу, играет устройство со своего IP.
 
-/** Флаг офлайн-режима (`general.offline`, `docs/OFFLINE.md` §4): читают потоки сети, пишет только настройка (появится в A7). */
+/** Флаг офлайн-режима (`general.offline`, `docs/OFFLINE.md` §4): читают потоки сети, пишет только `OfflineMode` (A7). */
 object OfflineFlag {
     private val on = MutableStateFlow(false)
-    private val blockedCount = AtomicInteger(0)
+    private val blockedFlow = MutableStateFlow(0)
 
     val state: StateFlow<Boolean> = on.asStateFlow()
 
     val isOn: Boolean get() = on.value
 
-    /** Сколько запросов сторож не пустил в сеть с последнего включения. */
-    val blocked: Int get() = blockedCount.get()
+    /** Сколько запросов сторож не пустил в сеть с последнего включения — потоком: счётчик в «Общих» живёт при открытом экране. */
+    val blockedState: StateFlow<Int> = blockedFlow.asStateFlow()
+
+    val blocked: Int get() = blockedFlow.value
 
     fun set(isOn: Boolean) {
-        if (!isOn) blockedCount.set(0)
+        if (!isOn) blockedFlow.value = 0
         on.value = isOn
     }
 
     fun noteBlocked() {
-        blockedCount.incrementAndGet()
+        blockedFlow.update { it + 1 }
     }
 }
 

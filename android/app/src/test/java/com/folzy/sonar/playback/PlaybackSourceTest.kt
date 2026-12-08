@@ -1,0 +1,125 @@
+package com.folzy.sonar.playback
+
+import com.folzy.sonar.core.model.ServiceError
+import com.folzy.sonar.core.model.StreamSource
+import com.folzy.sonar.core.model.Track
+import java.io.File
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertIs
+import kotlin.test.assertTrue
+import kotlinx.coroutines.runBlocking
+import org.junit.Test
+
+/** Откуда плеер берёт звук (`PlaybackSourcePlan`, `localFirst`) — порт правил `PlaybackEngine.source(for:)`. */
+class PlaybackSourceTest {
+    private val downloaded = LocalAudio(File("/data/Downloads/a.mp3"), "FLAC")
+    private val cached = LocalAudio(File("/data/WaveCache/a.mp3"), "MP3 · офлайн")
+
+    @Test
+    fun onlinePlainAttemptPlaysDownloadedFile() {
+        val pick = PlaybackSourcePlan.pick(offline = false, fresh = false, safe = false, downloaded = downloaded, waveCached = cached)
+        assertEquals(SourcePick.Local(downloaded), pick)
+    }
+
+    @Test
+    fun downloadedBeatsWaveCache() {
+        val pick = PlaybackSourcePlan.pick(offline = true, fresh = false, safe = false, downloaded = downloaded, waveCached = cached)
+        assertEquals(SourcePick.Local(downloaded), pick)
+    }
+
+    @Test
+    fun waveCacheIsUsedWhenNotDownloaded() {
+        val pick = PlaybackSourcePlan.pick(offline = false, fresh = false, safe = false, downloaded = null, waveCached = cached)
+        assertEquals(SourcePick.Local(cached), pick)
+    }
+
+    @Test
+    fun onlineFreshOrSafeAttemptSkipsFileThatDidNotOpen() {
+        assertEquals(SourcePick.Network, PlaybackSourcePlan.pick(false, fresh = true, safe = false, downloaded = downloaded, waveCached = cached))
+        assertEquals(SourcePick.Network, PlaybackSourcePlan.pick(false, fresh = true, safe = true, downloaded = downloaded, waveCached = null))
+    }
+
+    @Test
+    fun offlineAlwaysUsesFileEvenOnRetry() {
+        val pick = PlaybackSourcePlan.pick(offline = true, fresh = true, safe = true, downloaded = null, waveCached = cached)
+        assertEquals(SourcePick.Local(cached), pick)
+    }
+
+    @Test
+    fun offlineWithoutFileIsUnavailableAndOnlineWithoutFileIsNetwork() {
+        assertEquals(SourcePick.Unavailable, PlaybackSourcePlan.pick(true, fresh = false, safe = false, downloaded = null, waveCached = null))
+        assertEquals(SourcePick.Network, PlaybackSourcePlan.pick(false, fresh = false, safe = false, downloaded = null, waveCached = null))
+    }
+
+    @Test
+    fun streamIsFileUriWithQuality() {
+        val stream = PlaybackSourcePlan.streamOf(LocalAudio(File("/data/dir with space/a#1.mp3"), "FLAC"))
+        assertIs<StreamSource.File>(stream)
+        assertTrue(stream.url.startsWith("file:/"), stream.url)
+        assertTrue(stream.url.contains("dir%20with%20space"), stream.url)
+        assertTrue(stream.url.contains("a%231.mp3"), stream.url)
+        assertEquals("FLAC", stream.quality)
+    }
+
+    private class FakeSources(val downloaded: Map<String, LocalAudio> = emptyMap(), val cached: Map<String, LocalAudio> = emptyMap()) : LocalSources {
+        override fun downloaded(ref: String) = downloaded[ref]
+
+        override fun waveCached(ref: String) = cached[ref]
+    }
+
+    private class CountingNetwork {
+        var calls = 0
+        val resolver: Resolver = { _, _, _, _ ->
+            calls += 1
+            StreamSource.File("https://example.com/s.mp3", "MP3 320")
+        }
+    }
+
+    private val track = Track(ref = "sc:1", title = "t", artist = "a", durationMs = 1000)
+
+    @Test
+    fun resolverPlaysLocalFileWithoutTouchingNetworkOffline() = runBlocking {
+        val network = CountingNetwork()
+        val resolver = localFirst(network.resolver, FakeSources(downloaded = mapOf("sc:1" to downloaded)), isOffline = { true })
+
+        val source = resolver(track, false, false, false)
+
+        assertIs<StreamSource.File>(source)
+        assertTrue(source.url.startsWith("file:/"))
+        assertEquals("FLAC", source.quality)
+        assertEquals(0, network.calls)
+    }
+
+    @Test
+    fun resolverFallsToNetworkOnlineWithoutFile() = runBlocking {
+        val network = CountingNetwork()
+        val resolver = localFirst(network.resolver, FakeSources(), isOffline = { false })
+
+        val source = resolver(track, false, false, false)
+
+        assertEquals("https://example.com/s.mp3", source.url)
+        assertEquals(1, network.calls)
+    }
+
+    @Test
+    fun resolverUsesNetworkOnFreshRetryOnline() = runBlocking {
+        val network = CountingNetwork()
+        val resolver = localFirst(network.resolver, FakeSources(downloaded = mapOf("sc:1" to downloaded)), isOffline = { false })
+
+        resolver(track, true, false, false)
+
+        assertEquals(1, network.calls)
+    }
+
+    @Test
+    fun resolverFailsOfflineWithoutFile() {
+        val network = CountingNetwork()
+        val resolver = localFirst(network.resolver, FakeSources(), isOffline = { true })
+
+        val error = assertFailsWith<ServiceError> { runBlocking { resolver(track, false, false, false) } }
+
+        assertEquals("Нет в офлайне — скачай трек, пока есть сеть", error.message)
+        assertEquals(0, network.calls)
+    }
+}

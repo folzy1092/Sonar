@@ -14,7 +14,7 @@ import kotlinx.coroutines.flow.map
 // (`ios/Sonar/Features/Library/PlaylistScreen.swift`: `countLine`, `emptyText`, удаление трека с возвратом).
 
 /** Что на экране списка, если треков нет. */
-enum class ListEmpty { Liked, Playlist, Service }
+enum class ListEmpty { Liked, Playlist, Service, Downloaded }
 
 /** Что нужно экрану списка от хранилища: удалить трек и вернуть его на то же место. */
 class TrackListBackend(

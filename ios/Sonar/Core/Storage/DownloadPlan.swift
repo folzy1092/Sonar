@@ -1,5 +1,6 @@
 import Foundation
 
+// Android — core/downloads/DownloadPlan.kt, менять в обоих местах (только комментарий, код не менялся).
 /// Чистые правила «Скачать» на iPhone (`docs/OFFLINE.md` §8, зеркало ПК `windows/src/lib/downloads-core.ts`):
 /// оценка размера пачки, когда спрашивать, что из Любимых влезает в лимит, свободное место.
 enum DownloadPlan {

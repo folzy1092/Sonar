@@ -656,6 +656,8 @@ final class PlaybackEngine {
         return item
     }
 
+    // Android — playback/PlaybackSource.kt (выбор источника), playback/OfflinePlayback.kt (`offlineChanged`), менять в обоих местах
+    // (только комментарий, код не менялся).
     /// Скачанный (или из офлайн-кэша волны, или из короткой памяти `RecentCache`) — из файла, без сети; fresh (файл не открылся или ссылка
     /// протухла) — из сети.
     /// Не играет со своего сервиса — тот же трек из резервного (`MusicCore.playable`), broken — свой

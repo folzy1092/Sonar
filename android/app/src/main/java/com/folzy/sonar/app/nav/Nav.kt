@@ -85,6 +85,14 @@ sealed interface Route {
     @Serializable
     data object Liked : Route
 
+    /** «Скачанное» из Медиатеки или офлайн-Главной. */
+    @Serializable
+    data object Downloaded : Route
+
+    /** Профиль → «Хранилище»: скачанное, Wi-Fi, автоскачивание Любимых. */
+    @Serializable
+    data object Storage : Route
+
     /** Свой плейлист; `name` — для шапки, пока плейлист читается из хранилища. */
     @Serializable
     data class Playlist(val id: String, val name: String) : Route
@@ -287,6 +295,7 @@ private fun headerTitle(route: Route): String? = when (route) {
     Route.Services -> t("Сервисы")
     Route.Stats -> t("Статистика")
     Route.Taste -> t("Вкус")
+    Route.Storage -> t("Хранилище")
     else -> null
 }
 

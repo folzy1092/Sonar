@@ -13,10 +13,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import com.folzy.sonar.R
+import com.folzy.sonar.SonarApp
 import com.folzy.sonar.app.nav.PageEnv
 import com.folzy.sonar.core.i18n.t
 import com.folzy.sonar.core.model.Track
+import com.folzy.sonar.core.net.OfflineFlag
+import com.folzy.sonar.core.offline.OfflineFilter
 import com.folzy.sonar.core.storage.LibraryStore
+import com.folzy.sonar.features.offline.DownloadAllButton
 import com.folzy.sonar.ui.theme.Theme
 import kotlinx.coroutines.flow.Flow
 
@@ -33,14 +37,18 @@ fun LikedScreen(
     env: PageEnv,
     onPlay: (tracks: List<Track>, index: Int, context: String) -> Unit,
 ) {
-    val tracks by store.liked.collectAsState()
+    val allTracks by store.liked.collectAsState()
+    val offline by OfflineFlag.state.collectAsState()
+    val downloaded by SonarApp.downloads.downloaded.collectAsState()
+    // офлайн: только то, что есть на телефоне (`docs/OFFLINE.md` §6); ключ — скачанное, иначе список не обновится по ходу загрузки
+    val tracks = remember(allTracks, offline, downloaded) { if (offline) SonarApp.offline.filter.tracks(allTracks) else allTracks }
     val playing by currentRef.collectAsState(initial = null)
     val backend = remember(store) { TrackListBackend.liked(store) }
     val title = t("Любимые")
     TrackListScreen(
         tracks = tracks,
         title = title,
-        subtitle = TrackListLogic.countLine(tracks.size, durationMs = 0, withDuration = false),
+        subtitle = if (offline) OfflineFilter.countText(tracks.size, allTracks.size) else TrackListLogic.countLine(tracks.size, durationMs = 0, withDuration = false),
         art = {
             Box(Modifier.height(HeartBox), contentAlignment = Alignment.Center) {
                 Icon(
@@ -57,5 +65,8 @@ fun LikedScreen(
         onPlay = { list, index -> onPlay(list, index, title) },
         onRemove = { index, track -> TrackListLogic.undoFor(backend.remove(index, track)) },
         onUndo = { backend.restore(it.spots) },
+        // в офлайне список не правим: индексы отфильтрованного списка не совпадают с настоящими
+        removable = !offline,
+        actions = { DownloadAllButton(tracks) },
     )
 }

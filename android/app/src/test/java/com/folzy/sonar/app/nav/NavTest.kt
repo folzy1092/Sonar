@@ -163,6 +163,18 @@ class NavTest {
     }
 
     @Test
+    fun `downloaded and storage screens survive encode and decode and keep the bar`() {
+        val stacks = NavStacks().push(Tab.library, Route.Downloaded).push(Tab.profile, Route.Storage)
+
+        val restored = NavStacks.decode(stacks.encode())
+
+        assertEquals(stacks, restored)
+        assertEquals(Route.Downloaded, restored.top(Tab.library).route)
+        assertEquals(Route.Storage, restored.top(Tab.profile).route)
+        listOf(Route.Downloaded, Route.Storage).forEach { assertFalse(it.isFullScreen) }
+    }
+
+    @Test
     fun `stats with a recap survive encode and decode`() {
         val month = Route.Recap(RecapRef.month(2026, 3))
         val year = Route.Recap(RecapRef.year(2025))

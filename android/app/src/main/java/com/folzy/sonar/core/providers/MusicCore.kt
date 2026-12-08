@@ -49,7 +49,7 @@ import okhttp3.Response
 // страницы исполнителя / альбома / плейлиста. Экраны и плеер ходят в сервисы только через него. В сервисы ходит сам телефон,
 // со своего IP. Сеть — только через `Http`.
 // Не перенесено: YouTube Music и Spotify (A9) — места помечены «A9», кода нет; «Поделиться» и «Релизы» (`MusicCore+Share/Releases/Shared`);
-// `downloadSource` (скачивание, вместе с резервом).
+// Откуда качать трек файлом (`downloadSource`) — `core/downloads/MusicCoreDownload.kt` (читает `streamMaxKbps`).
 // Входы сервисов с сервера Sonar — `core/account/CredentialSync.kt` (здесь только `credentialSnapshot`).
 // Резервный сервис — `MusicCoreFallback.kt` (`playable`, `playSources`); его состояние (замены, пары ref → ref, настройки) —
 // `FallbackState`, одно поле `fallbackState`.
@@ -203,6 +203,9 @@ class MusicCore(
 
     /** Потолок битрейта Яндекса (`audio.quality`): 192 / 256 / 320 / 1411 (FLAC). */
     private var maxKbps = Yandex.LOSSLESS_KBPS
+
+    /** Потолок битрейта Яндекса сейчас — для `downloadSource` (скачивание берёт то же качество, что плеер). */
+    internal val streamMaxKbps: Int get() = locked { maxKbps }
 
     /** Трек SoundCloud играть с Яндекса, если там есть тот же (`audio.sc_via_yandex`): читает резерв (A2). */
     @Volatile

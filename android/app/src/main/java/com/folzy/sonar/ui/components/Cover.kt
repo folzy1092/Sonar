@@ -13,6 +13,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -22,6 +23,7 @@ import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import coil3.request.ImageRequest
 import coil3.request.crossfade
 import com.folzy.sonar.R
+import com.folzy.sonar.SonarApp
 import com.folzy.sonar.core.net.Http
 import com.folzy.sonar.ui.theme.Theme
 
@@ -58,7 +60,12 @@ fun CoverImage(url: String?, size: Dp, cornerRadius: Dp, modifier: Modifier = Mo
     ) {
         Icon(painterResource(R.drawable.ic_music), contentDescription = null, tint = Theme.textTertiary, modifier = Modifier.size(icon))
         if (!url.isNullOrBlank()) {
-            val request = remember(url) { ImageRequest.Builder(context).data(url).crossfade(FADE_MS).build() }
+            // скачанный трек: обложка из файла, сеть не нужна (в офлайне её и нет) — `DownloadStore.localCover`
+            val inspecting = LocalInspectionMode.current
+            val request = remember(url) {
+                val local = if (inspecting) null else SonarApp.downloads.localCover(url)
+                ImageRequest.Builder(context).data(local ?: url).crossfade(FADE_MS).build()
+            }
             AsyncImage(
                 model = request,
                 contentDescription = null,

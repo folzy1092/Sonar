@@ -14,6 +14,7 @@ import com.folzy.sonar.app.nav.PageEnv
 import com.folzy.sonar.app.nav.PageScrollEffects
 import com.folzy.sonar.core.i18n.I18n
 import com.folzy.sonar.core.model.Track
+import com.folzy.sonar.features.offline.DownloadAllButton
 import com.folzy.sonar.ui.components.SkeletonHost
 import com.folzy.sonar.ui.components.TrackRow
 import com.folzy.sonar.ui.components.TrackRowsSkeleton
@@ -54,6 +55,7 @@ fun AlbumScreen(
                 tracks = tracks,
                 onPlay = { list, index -> onPlay(list, index, shownTitle) },
                 modifier = Modifier.padding(horizontal = PageGutter),
+                actions = { DownloadAllButton(tracks) },
             )
         }
         when (val current = state) {

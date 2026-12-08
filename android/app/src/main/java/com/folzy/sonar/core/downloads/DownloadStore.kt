@@ -1,0 +1,651 @@
+package com.folzy.sonar.core.downloads
+
+import com.folzy.sonar.core.i18n.t
+import com.folzy.sonar.core.library.Covers
+import com.folzy.sonar.core.model.SonarJson
+import com.folzy.sonar.core.model.StreamSource
+import com.folzy.sonar.core.model.Track
+import com.folzy.sonar.core.net.OfflineFlag
+import com.folzy.sonar.core.providers.ServiceErrorText
+import java.io.File
+import java.io.IOException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import kotlin.coroutines.cancellation.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.builtins.ListSerializer
+
+// Порт `ios/Sonar/Core/Storage/DownloadStore.swift` — «Скачанные»: трек целиком в файл на телефоне, играет без сети
+// (плеер берёт файл, если он есть). **Менять в обоих местах: iOS и Android** (имена файлов, обложки, очередь, правила
+// «ждать, а не падать»). Файлы — `filesDir/Downloads` (не в бэкап: `allowBackup=false`), список — `downloads.json` там
+// же, новые сверху; обложка — рядом в `covers/` (одна на альбом). SoundCloud: Яндекс-двойник, прямой mp3 или склейка
+// HLS; шифрованный поток — честно «Этот трек нельзя скачать» (см. `MusicCoreDownload.kt`).
+//
+// Очередь (`docs/OFFLINE.md` §8.3): по `DownloadPlan.PARALLEL` за раз; `mayStart` — пускает ли сеть (только безлимитная
+// при `storage.download_wifi_only`), офлайн-режим держит очередь. Оборвалось из-за сети или офлайна — трек ждёт в
+// начале очереди (`resume()`), а не падает с ошибкой.
+// Отличия от iOS: Swift-актор здесь — состояние под одним замком `lock` (внутри замка нет приостановок), наружу —
+// неизменяемые снимки в `StateFlow`; `onSaved` вызывается, только если трек ещё скачан (удалили, пока качалась обложка —
+// текст песни не пинится); переноса готового файла с ПК (`adopt`) на Android нет. Диск читает `load()` на IO, а не конструктор.
+
+/** Откуда качать трек целиком: прямой файл (mp3 / FLAC) или плейлист HLS SoundCloud, который склеивается в файл. */
+data class DownloadSource(
+    val url: String,
+    /** `mp3` / `flac` / `m4a`. */
+    val fileExtension: String,
+    /** Что скачано — для плашки качества: «MP3 320», «FLAC · Яндекс». */
+    val quality: String,
+    /** `url` — плейлист HLS: куски склеиваются в один файл (`HLSPlaylist`). */
+    val isHls: Boolean = false,
+) {
+    companion object {
+        /** Ссылка на поток → источник для скачивания; HLS скачать файлом нельзя — null. */
+        fun from(stream: StreamSource): DownloadSource? {
+            if (stream !is StreamSource.File) return null
+            return DownloadSource(stream.url, fileExtension(stream.quality), stream.quality)
+        }
+
+        /** По плашке качества: «FLAC …» — flac, «AAC …» — m4a, остальное — mp3. */
+        fun fileExtension(quality: String): String {
+            val upper = quality.uppercase()
+            return when {
+                upper.startsWith("FLAC") -> "flac"
+                upper.startsWith("AAC") -> "m4a"
+                else -> "mp3"
+            }
+        }
+    }
+}
+
+/** Где взять ссылку и как скачать файл. В приложении — `MusicCore` + `HttpDownloadFetcher`, в тестах — заглушка. */
+interface DownloadFetcher {
+    suspend fun source(track: Track): DownloadSource
+
+    /** Скачать url в destination; progress — 0…1 (может звать с любого потока). */
+    suspend fun fetch(url: String, destination: File, progress: (Double) -> Unit)
+
+    /** Скачать источник целиком (HLS — склейкой). По умолчанию — как обычный файл. */
+    suspend fun fetch(source: DownloadSource, destination: File, progress: (Double) -> Unit) {
+        fetch(source.url, destination, progress)
+    }
+}
+
+/** Состояние трека в «Скачать» для экранов; скачанный трек — `DownloadStore.isDownloaded`. */
+sealed interface DownloadState {
+    /** Ждёт очереди (в том числе Wi-Fi или конца офлайн-режима). */
+    data object Queued : DownloadState
+
+    /** Качается, 0…1. */
+    data class Downloading(val progress: Double) : DownloadState
+
+    /** Не скачался; `reason` — для подписи, сбрасывается новой попыткой. */
+    data class Failed(val reason: String) : DownloadState
+}
+
+class DownloadStore(
+    private val fetcher: DownloadFetcher,
+    val directory: File,
+    private val scope: CoroutineScope,
+    /** Можно ли сейчас начинать (сеть подходит). */
+    private val mayStart: () -> Boolean = { true },
+    private val isOffline: () -> Boolean = { OfflineFlag.isOn },
+    private val io: CoroutineDispatcher = Dispatchers.IO,
+    /** Качать ли обложку рядом с треком (у короткой памяти последних треков — нет). */
+    private val fetchesCovers: Boolean = true,
+) {
+    @Serializable
+    data class Entry(
+        val track: Track,
+        /** Имя файла в папке загрузок. */
+        val file: String,
+        val quality: String,
+        val bytes: Long,
+        /** Обложка в `covers/` (null — не скачалась или у трека её нет). */
+        val cover: String? = null,
+    )
+
+    private val lock = Any()
+    private val loadLock = Any()
+
+    @Volatile
+    private var loaded = false
+    private val entries = HashMap<String, Entry>()
+    private var downloadedList: List<Track> = emptyList()
+
+    /** ref → 0…1: ждёт очереди (0) или качается. */
+    private val progress = HashMap<String, Double>()
+    private val failed = HashMap<String, String>()
+
+    /** Удалили, пока качался, — файл не сохранять. */
+    private val cancelled = HashSet<String>()
+
+    /** Ждут своей очереди (уже в `progress` с 0). */
+    private val pending = ArrayList<Track>()
+
+    /** Качаются сейчас. */
+    private val active = HashSet<String>()
+
+    /** Задачи, что качают сейчас: «Удалить» рвёт загрузку сразу, а не ждёт её конца. */
+    private val tasks = HashMap<String, Job>()
+
+    /** Поставлены автоскачиванием Любимых: молча, без тоста «Не скачалось». Ручное `download` снимает метку. */
+    private val quiet = HashSet<String>()
+
+    /** Имена файлов обложек, что лежат в `covers/`. */
+    private val coverFiles = HashSet<String>()
+
+    /** Обложки, что качаются сейчас: вторая загрузка того же альбома ждёт первую, а не пишет в тот же файл. */
+    private val coversInFlight = HashMap<String, CompletableDeferred<Unit>>()
+    private val lastPublished = HashMap<String, Double>()
+
+    private val downloadedFlow = MutableStateFlow<List<Track>>(emptyList())
+    private val statesFlow = MutableStateFlow<Map<String, DownloadState>>(emptyMap())
+    private val messageFlow = MutableStateFlow<String?>(null)
+
+    /** Скачанные треки, новые сверху. */
+    val downloaded: StateFlow<List<Track>> = downloadedFlow.asStateFlow()
+
+    /** Не скачанные пока: ref → в очереди / качается / ошибка. Скачанного здесь нет. */
+    val states: StateFlow<Map<String, DownloadState>> = statesFlow.asStateFlow()
+
+    /** Последняя ошибка — для тоста; показал — `consumeMessage()`. */
+    val message: StateFlow<String?> = messageFlow.asStateFlow()
+
+    /** Трек сохранён / удалён — текст песни рядом (`LyricsStore.pin` / `unpin`). У кэша волны — нет. */
+    @Volatile
+    var onSaved: ((Track) -> Unit)? = null
+
+    @Volatile
+    var onRemoved: ((String) -> Unit)? = null
+
+    /** Проверка перед записью трека в список, между переносом файла и записью (только для тестов гонки с «Удалить»). */
+    @Volatile
+    internal var beforeCommit: ((String) -> Unit)? = null
+
+    private val index: File get() = File(directory, INDEX_NAME)
+    private val coversDirectory: File get() = File(directory, COVERS_DIR)
+
+    /**
+     * Прочитать диск: чистка `.part`, `downloads.json`, `exists` по записям, обложки. Зовут на IO (`SonarApp.connectDownloads`),
+     * не в конструкторе — тот на главном потоке. До конца чтения `downloaded` / `states` пусты, `isDownloaded` / `localFile` /
+     * `localCover` отвечают «нет»; `download` и `remove` до него ждут чтения на IO. Повторный вызов — ничего.
+     */
+    fun load() {
+        if (loaded) return
+        synchronized(loadLock) {
+            if (loaded) return
+            directory.listFiles { file -> file.extension == PART_EXTENSION }?.forEach { it.delete() }
+            coversDirectory.listFiles { file -> file.extension == PART_EXTENSION }?.forEach { it.delete() }
+            // файл пропал (чистка, восстановление без загрузок) — трек больше не скачан
+            val present = readIndex().filter { File(directory, it.file).exists() }
+            val covers = present.mapNotNull { it.cover }.filter { File(coversDirectory, it).exists() }
+            synchronized(lock) {
+                downloadedList = present.map { it.track }
+                for (entry in present) entries.putIfAbsent(entry.track.ref, entry)
+                coverFiles.addAll(covers)
+                loaded = true
+                publish()
+            }
+        }
+    }
+
+    /** Диск уже прочитан; нет — [action] пойдёт на IO после чтения (пока список пуст, он соврал бы про «не скачан»). */
+    private fun afterLoad(action: () -> Unit): Boolean {
+        if (loaded) return false
+        scope.launch(io) {
+            load()
+            action()
+        }
+        return true
+    }
+
+    // MARK: - Чтение
+
+    /** Обложка скачанного трека на диске — для офлайна. Ключ — адрес без размера (`Covers.key`). */
+    fun localCover(url: String): File? {
+        val name = coverName(url)
+        val known = synchronized(lock) { name in coverFiles }
+        return if (known) File(coversDirectory, name).takeIf { it.exists() } else null
+    }
+
+    /** Ждёт очереди или качается. */
+    fun isQueued(ref: String): Boolean = synchronized(lock) { progress.containsKey(ref) }
+
+    fun isDownloaded(ref: String): Boolean = synchronized(lock) { entries.containsKey(ref) }
+
+    /** Не скачался, и новой попытки не было: автоскачивание такой трек не берёт (ручное `download` — пробует снова). */
+    fun isFailed(ref: String): Boolean = synchronized(lock) { failed.containsKey(ref) }
+
+    /** Состояние в очереди; нет в очереди — null (скачан — `isDownloaded`). */
+    fun state(ref: String): DownloadState? = statesFlow.value[ref]
+
+    /** Файл скачанного трека, если он на месте. */
+    fun localFile(ref: String): File? {
+        val entry = synchronized(lock) { entries[ref] } ?: return null
+        return File(directory, entry.file).takeIf { it.exists() }
+    }
+
+    /** Качество скачанного — для плашки в плеере. */
+    fun quality(ref: String): String? = synchronized(lock) { entries[ref]?.quality }
+
+    /** Сколько места занимают загрузки (для Хранилища). */
+    val totalBytes: Long get() = synchronized(lock) { entries.values.sumOf { it.bytes } }
+
+    fun consumeMessage() {
+        messageFlow.value = null
+    }
+
+    // MARK: - Очередь
+
+    /**
+     * Скачать трек (в очередь). Уже скачан или в очереди — ничего. [silent] — автоскачивание: ни тоста про офлайн,
+     * ни тоста «Не скачалось» (ошибка остаётся в `states` и в `isFailed`).
+     */
+    fun download(track: Track, silent: Boolean = false) {
+        if (afterLoad { download(track, silent) }) return
+        val ref = track.ref
+        synchronized(lock) {
+            if (!silent) quiet.remove(ref)
+            if (entries.containsKey(ref) || progress.containsKey(ref)) return
+            if (isOffline()) {
+                if (!silent) messageFlow.value = t("Нет доступа к сети: включён офлайн-режим")
+                return
+            }
+            failed.remove(ref)
+            if (silent) quiet.add(ref)
+            progress[ref] = 0.0
+            // отменили и тут же передумали, а прежняя загрузка ещё идёт — оборвётся и встанет в начало очереди
+            val resurrected = cancelled.remove(ref) && ref in active
+            if (!resurrected) pending.add(track)
+            publish()
+        }
+        pump()
+    }
+
+    fun download(tracks: List<Track>, silent: Boolean = false) {
+        if (afterLoad { download(tracks, silent) }) return
+        for (track in tracks) download(track, silent)
+    }
+
+    /** Сеть вернулась / офлайн выключили / сняли «только Wi-Fi» — продолжить очередь. */
+    fun resume() {
+        pump()
+    }
+
+    /** Офлайн включили: оборвать начатые загрузки — они встанут в начало очереди и дождутся сети. */
+    fun interruptAll() {
+        val jobs = synchronized(lock) { tasks.values.toList() }
+        jobs.forEach { it.cancel() }
+    }
+
+    private fun pump() {
+        while (true) {
+            val job = synchronized(lock) {
+                if (active.size >= DownloadPlan.PARALLEL || pending.isEmpty() || isOffline() || !mayStart()) return
+                val track = pending.removeAt(0)
+                active.add(track.ref)
+                scope.launch(io, start = CoroutineStart.LAZY) {
+                    try {
+                        run(track)
+                    } finally {
+                        synchronized(lock) {
+                            active.remove(track.ref)
+                            tasks.remove(track.ref)
+                            lastPublished.remove(track.ref)
+                            if (!progress.containsKey(track.ref)) quiet.remove(track.ref)
+                            publish()
+                        }
+                        pump()
+                    }
+                }.also { tasks[track.ref] = it }
+            }
+            job.start()
+        }
+    }
+
+    private suspend fun run(track: Track) {
+        val ref = track.ref
+        val part = File(directory, fileName(ref, PART_EXTENSION))
+        try {
+            // ссылку — прямо перед загрузкой: подписанные ссылки Яндекса протухают
+            val source = fetcher.source(track)
+            directory.mkdirs()
+            part.delete()
+            fetcher.fetch(source, part) { value -> noteProgress(ref, value) }
+            val wasCancelled = synchronized(lock) { cancelled.remove(ref) }
+            if (wasCancelled) {
+                part.delete()
+                synchronized(lock) {
+                    progress.remove(ref)
+                    publish()
+                }
+                return
+            }
+            // `run` уже на `io`: без `withContext`, чтобы отмена не выбросила уже записанный трек
+            val saved = save(track, part, source.fileExtension, source.quality)
+            synchronized(lock) {
+                progress.remove(ref)
+                publish()
+            }
+            if (saved) finishSaved(track)
+        } catch (error: Exception) {
+            part.delete()
+            handleFailure(track, error)
+        }
+    }
+
+    private fun handleFailure(track: Track, error: Exception) {
+        val ref = track.ref
+        synchronized(lock) {
+            if (entries.containsKey(ref)) {
+                // трек уже сохранён (упало после записи — обложка, текст песни): качать заново нечего
+                cancelled.remove(ref)
+                progress.remove(ref)
+            } else if (cancelled.remove(ref)) {
+                progress.remove(ref)
+            } else if (error is CancellationException) {
+                // загрузку оборвал «Удалить», а трек тут же попросили снова (`download`), или офлайн включили — первым
+                if (progress.containsKey(ref)) requeueFirst(track)
+            } else if (isOffline() || !mayStart()) {
+                // оборвал офлайн или ушли с Wi-Fi — ждать в начале очереди, без ошибки
+                requeueFirst(track)
+            } else {
+                progress.remove(ref)
+                val reason = ServiceErrorText.text(error, track.service)
+                failed[ref] = reason
+                if (ref !in quiet) messageFlow.value = t("Не скачалось: {n}", mapOf("n" to "«${track.title}» — $reason"))
+            }
+            publish()
+        }
+    }
+
+    private fun requeueFirst(track: Track) {
+        if (entries.containsKey(track.ref)) {
+            progress.remove(track.ref)
+            return
+        }
+        progress[track.ref] = 0.0
+        pending.add(0, track)
+    }
+
+    private fun noteProgress(ref: String, value: Double) {
+        val clamped = value.coerceIn(0.0, 1.0)
+        synchronized(lock) {
+            if (ref !in active || !progress.containsKey(ref)) return
+            progress[ref] = clamped
+            val last = lastPublished[ref] ?: -1.0
+            if (clamped - last < PROGRESS_STEP && clamped < 1.0) return
+            lastPublished[ref] = clamped
+            publish()
+        }
+    }
+
+    /** После сохранения: обложка рядом и `onSaved` (текст песни). */
+    private suspend fun finishSaved(track: Track) {
+        if (fetchesCovers) attachCover(track)
+        if (isDownloaded(track.ref)) onSaved?.invoke(track)
+    }
+
+    /**
+     * Обложка рядом с треком (одна на альбом): уже есть — та же; не скачалась — трек всё равно скачан. Качается в
+     * `name.part` и переносится целиком; та же обложка у другого трека в это время — одна загрузка, остальные ждут
+     * её конца и берут готовый файл (или качают сами, если её владельца удалили и файл убрали).
+     */
+    private suspend fun attachCover(track: Track) {
+        val raw = track.coverUrl ?: return
+        if (!raw.startsWith("http", ignoreCase = true)) return
+        val name = coverName(raw)
+        val target = File(coversDirectory, name)
+        while (true) {
+            val mine = CompletableDeferred<Unit>()
+            val other = synchronized(lock) {
+                if (name in coverFiles && target.exists()) {
+                    registerCover(track.ref, name)
+                    return
+                }
+                coversInFlight[name].also { if (it == null) coversInFlight[name] = mine }
+            }
+            if (other != null) {
+                other.await()
+                continue
+            }
+            try {
+                if (fetchCoverFile(raw, name)) synchronized(lock) { registerCover(track.ref, name) }
+            } finally {
+                synchronized(lock) { coversInFlight.remove(name) }
+                mine.complete(Unit)
+            }
+            return
+        }
+    }
+
+    /** Записать обложку в запись трека; трека уже нет, а обложка больше никому не нужна — стереть. Под `lock`. */
+    private fun registerCover(ref: String, cover: String) {
+        val entry = entries[ref]
+        if (entry != null) {
+            entries[ref] = entry.copy(cover = cover)
+            coverFiles.add(cover)
+            persist()
+        } else if (cover !in coverFiles && entries.values.none { it.cover == cover }) {
+            // удалили, пока качалась обложка
+            File(coversDirectory, cover).delete()
+        }
+    }
+
+    /** Скачать обложку в `name.part` и перенести на место; не скачалась — false. Чужой готовый файл не трогаем. */
+    private suspend fun fetchCoverFile(url: String, name: String): Boolean {
+        val part = File(coversDirectory, "$name.$PART_EXTENSION")
+        return try {
+            coversDirectory.mkdirs()
+            part.delete()
+            fetcher.fetch(url, part) { }
+            Files.move(part.toPath(), File(coversDirectory, name).toPath(), StandardCopyOption.REPLACE_EXISTING)
+            true
+        } catch (cancel: CancellationException) {
+            part.delete()
+            throw cancel
+        } catch (_: Exception) {
+            part.delete()
+            false
+        }
+    }
+
+    /**
+     * `.part` → файл с расширением по содержимому, запись в список. false — «Удалить» пришло, пока трек сохранялся:
+     * файл убран, записи нет.
+     */
+    private fun save(track: Track, part: File, fallbackExtension: String, quality: String): Boolean {
+        val ref = track.ref
+        // расширение — по содержимому: FLAC Яндекса бывает и в MP4-контейнере, а плеер узнаёт формат по первым байтам
+        val head = ByteArray(SNIFF_BYTES)
+        val read = part.inputStream().use { it.read(head).coerceAtLeast(0) }
+        val name = fileName(ref, sniffExtension(head.copyOf(read)) ?: fallbackExtension)
+        val target = File(directory, name)
+        Files.move(part.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
+        beforeCommit?.invoke(ref)
+        synchronized(lock) {
+            if (cancelled.remove(ref)) {
+                target.delete()
+                return false
+            }
+            entries[ref] = Entry(track, name, quality, target.length())
+            downloadedList = listOf(track) + downloadedList.filter { it.ref != ref }
+            persist()
+            publish()
+        }
+        return true
+    }
+
+    // MARK: - Удаление
+
+    /** Что убрать с диска после «Удалить»: файлы треков и обложки, которых больше ни у кого нет. */
+    private class Doomed {
+        val files = ArrayList<String>()
+        val covers = ArrayList<String>()
+        val removed = ArrayList<String>()
+    }
+
+    /** Удалить скачанный (или прервать загрузку). Память и снимки — сразу, файлы и список на диске — в фоне. */
+    fun remove(ref: String) {
+        if (afterLoad { remove(ref) }) return
+        val doomed = Doomed()
+        synchronized(lock) {
+            forget(ref, doomed)
+            publish()
+        }
+        finishRemoval(doomed)
+    }
+
+    /** Удалить все загрузки (Хранилище). */
+    fun removeAll() {
+        if (afterLoad { removeAll() }) return
+        val doomed = Doomed()
+        synchronized(lock) {
+            for (ref in (entries.keys + progress.keys).toList()) forget(ref, doomed)
+            publish()
+        }
+        finishRemoval(doomed)
+    }
+
+    /** Убрать ref из памяти; что стереть с диска — в [doomed]. Зовётся под `lock`. */
+    private fun forget(ref: String, doomed: Doomed) {
+        if (progress.containsKey(ref)) {
+            if (ref in active) {
+                cancelled.add(ref)
+                tasks[ref]?.cancel()
+            }
+            pending.removeAll { it.ref == ref }
+            progress.remove(ref)
+        }
+        failed.remove(ref)
+        quiet.remove(ref)
+        val entry = entries.remove(ref) ?: return
+        doomed.files.add(entry.file)
+        doomed.removed.add(ref)
+        // обложку — только если она больше ни у кого из скачанных
+        val cover = entry.cover
+        if (cover != null && entries.values.none { it.cover == cover }) {
+            doomed.covers.add(cover)
+            coverFiles.remove(cover)
+        }
+        downloadedList = downloadedList.filter { it.ref != ref }
+    }
+
+    private fun finishRemoval(doomed: Doomed) {
+        if (doomed.removed.isEmpty()) return
+        scope.launch(io) {
+            // имя могло понадобиться снова (скачали заново, пока стирали) — тогда не трогаем
+            for (name in doomed.files) {
+                synchronized(lock) { if (entries.values.none { it.file == name }) File(directory, name).delete() }
+            }
+            for (name in doomed.covers) {
+                synchronized(lock) { if (name !in coverFiles) File(coversDirectory, name).delete() }
+            }
+            synchronized(lock) { persist() }
+        }
+        val hook = onRemoved ?: return
+        doomed.removed.forEach(hook)
+    }
+
+    // MARK: - Снимки и диск
+
+    /** Выложить снимки наружу. Зовётся под `lock`. */
+    private fun publish() {
+        downloadedFlow.value = downloadedList
+        val next = HashMap<String, DownloadState>()
+        for ((ref, value) in progress) {
+            next[ref] = if (ref in active) DownloadState.Downloading(value) else DownloadState.Queued
+        }
+        for ((ref, reason) in failed) next.putIfAbsent(ref, DownloadState.Failed(reason))
+        statesFlow.value = next
+    }
+
+    private fun readIndex(): List<Entry> = try {
+        SonarJson.decodeFromString(ListSerializer(Entry.serializer()), index.readText())
+    } catch (_: IOException) {
+        emptyList()
+    } catch (_: IllegalArgumentException) {
+        emptyList()
+    } catch (_: kotlinx.serialization.SerializationException) {
+        emptyList()
+    }
+
+    /** Список — в `downloads.json` (новые сверху), атомарно. Зовётся под `lock`. */
+    private fun persist() {
+        val list = downloadedList.mapNotNull { entries[it.ref] }
+        try {
+            directory.mkdirs()
+            val temp = File(directory, "$INDEX_NAME.tmp")
+            temp.writeText(SonarJson.encodeToString(ListSerializer(Entry.serializer()), list))
+            Files.move(temp.toPath(), index.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+        } catch (_: IOException) {
+            // не записался — в следующий раз перезапишем; файлы лежат на месте
+        }
+    }
+
+    companion object {
+        const val INDEX_NAME = "downloads.json"
+        const val COVERS_DIR = "covers"
+        private const val PART_EXTENSION = "part"
+        private const val SNIFF_BYTES = 12
+        private const val PROGRESS_STEP = 0.01
+        private val FNV_OFFSET = 0xcbf29ce484222325uL.toLong()
+        private const val FNV_PRIME = 0x100000001b3L
+
+        /** Имя файла обложки: FNV-1a от адреса без размера — у треков одного альбома совпадает. */
+        fun coverName(url: String): String {
+            var hash = FNV_OFFSET
+            for (byte in Covers.key(url).toByteArray(Charsets.UTF_8)) {
+                hash = hash xor (byte.toLong() and 0xFF)
+                hash *= FNV_PRIME
+            }
+            return java.lang.Long.toHexString(hash) + ".jpg"
+        }
+
+        /** `sc:123` → `sc_123.mp3`: только буквы, цифры, «-» и «_». */
+        fun fileName(ref: String, ext: String): String {
+            val safe = buildString {
+                for (c in ref) append(if (c.code < ASCII_LIMIT && (c.isLetterOrDigit() || c == '-' || c == '_')) c else '_')
+            }
+            return "$safe.$ext"
+        }
+
+        private const val ASCII_LIMIT = 128
+
+        /** MIME файла → расширение, если по байтам не узнали. */
+        fun fileExtension(mime: String): String {
+            val lower = mime.lowercase()
+            return when {
+                lower.contains("flac") -> "flac"
+                lower.contains("mp4") || lower.contains("m4a") || lower.contains("aac") -> "m4a"
+                else -> "mp3"
+            }
+        }
+
+        /**
+         * Формат по первым байтам: `fLaC` — flac, `ftyp` на 4-м байте — m4a (MP4), `ID3` / кадр MPEG — mp3.
+         * Не узнали (или пришла страница ошибки) — null.
+         */
+        fun sniffExtension(head: ByteArray): String? {
+            fun starts(text: String, from: Int = 0): Boolean =
+                head.size >= from + text.length && text.indices.all { head[from + it] == text[it].code.toByte() }
+            return when {
+                starts("fLaC") -> "flac"
+                starts("ftyp", from = 4) -> "m4a"
+                starts("ID3") -> "mp3"
+                head.size >= 2 && head[0] == 0xFF.toByte() && (head[1].toInt() and 0xE0) == 0xE0 -> "mp3"
+                else -> null
+            }
+        }
+    }
+}

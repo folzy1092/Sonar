@@ -33,10 +33,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.folzy.sonar.R
+import com.folzy.sonar.SonarApp
 import com.folzy.sonar.app.nav.PageEnv
 import com.folzy.sonar.app.nav.PageScrollEffects
 import com.folzy.sonar.core.i18n.t
+import com.folzy.sonar.core.library.Covers
+import com.folzy.sonar.core.model.Track
 import com.folzy.sonar.core.net.OfflineFlag
+import com.folzy.sonar.core.offline.OfflineFilter
 import com.folzy.sonar.core.storage.LibraryStore
 import com.folzy.sonar.core.storage.PlaylistMath
 import com.folzy.sonar.core.storage.PlaylistStore
@@ -51,7 +55,7 @@ import com.folzy.sonar.ui.theme.Theme
 import com.folzy.sonar.ui.theme.TypeScale
 
 // Вкладка «Медиатека» — порт `LibraryView` iPhone (`ios/Sonar/Features/Library/LibraryView.swift`): сетка в две колонки —
-// Любимые, свои плейлисты, сохранённые альбомы и исполнители. Что в сетке — `LibraryLogic`. «Скачанное» (A7), умные
+// Любимые, «Скачанное», свои плейлисты, сохранённые альбомы и исполнители. Что в сетке — `LibraryLogic`. Умные
 // плейлисты, плейлисты сервисов и перенос — позже: для них оставлен слот [servicePlaylists].
 
 private const val GRID_GAP = 14
@@ -74,6 +78,7 @@ fun LibraryScreen(
     playlists: PlaylistStore,
     env: PageEnv,
     onOpenLiked: () -> Unit,
+    onOpenDownloaded: () -> Unit,
     onOpenPlaylist: (id: String, name: String) -> Unit,
     onOpenAlbum: (LibraryAlbum) -> Unit,
     onOpenArtist: (LibraryArtist) -> Unit,
@@ -86,6 +91,7 @@ fun LibraryScreen(
     val saved by playlists.albums.collectAsState()
     val followed by playlists.artists.collectAsState()
     val offline by OfflineFlag.state.collectAsState()
+    val downloaded by SonarApp.downloads.downloaded.collectAsState()
 
     var shelf by rememberSaveable { mutableStateOf(Shelf.All) }
     var sort by rememberSaveable { mutableStateOf(LibrarySort.Added) }
@@ -97,8 +103,11 @@ fun LibraryScreen(
 
     val likedTitle = t("Любимые")
     val filter = LibraryFilter(LibraryLogic.shelfFor(shelf, offline), sort, source, if (searching) query else "", offline)
-    val content = remember(filter, liked, own, saved, followed, likedTitle) {
-        LibraryLogic.content(filter, liked, own, saved, followed, likedTitle)
+    val downloadedTitle = t("Скачанное")
+    // фильтр офлайна читает скачанное «на лету»: ключ — число скачанных, иначе после загрузки плитки не пересчитаются
+    val offlineFilter = if (offline) SonarApp.offline.filter else OfflineFilter.all
+    val content = remember(filter, liked, own, saved, followed, likedTitle, downloaded, downloadedTitle) {
+        LibraryLogic.content(filter, liked, own, saved, followed, likedTitle, downloaded.size, downloadedTitle, offlineFilter)
     }
     val rows = remember(content) { content.tiles.chunked(2) }
     val side = (LocalConfiguration.current.screenWidthDp.dp - Sp.gutter * 2 - GRID_GAP.dp) / 2
@@ -137,7 +146,7 @@ fun LibraryScreen(
                 horizontalArrangement = Arrangement.spacedBy(GRID_GAP.dp),
             ) {
                 for (tile in rows[index]) {
-                    TileFor(tile, side, liked.size, onOpenLiked, onOpenPlaylist, onOpenAlbum, onOpenArtist)
+                    TileFor(tile, side, TileData(liked, downloaded, offline, offlineFilter), onOpenLiked, onOpenDownloaded, onOpenPlaylist, onOpenAlbum, onOpenArtist)
                 }
             }
         }
@@ -164,21 +173,30 @@ fun LibraryScreen(
     }
 }
 
+/** Что плиткам нужно знать для подписи: Любимые, скачанное и офлайн-фильтр. */
+private class TileData(val liked: List<Track>, val downloaded: List<Track>, val offline: Boolean, val filter: OfflineFilter) {
+    fun line(list: List<Track>) = LibraryLogic.countLine(list, offline, filter)
+}
+
 @Composable
 private fun TileFor(
     tile: LibraryTileItem,
     side: Dp,
-    likedCount: Int,
+    data: TileData,
     onOpenLiked: () -> Unit,
+    onOpenDownloaded: () -> Unit,
     onOpenPlaylist: (String, String) -> Unit,
     onOpenAlbum: (LibraryAlbum) -> Unit,
     onOpenArtist: (LibraryArtist) -> Unit,
 ) {
     when (tile) {
-        LibraryTileItem.Liked -> LibraryTile(t("Любимые"), tracksCount(likedCount), side, onOpenLiked) { HeartArt(side) }
+        LibraryTileItem.Liked -> LibraryTile(t("Любимые"), data.line(data.liked), side, onOpenLiked) { HeartArt(side) }
+        LibraryTileItem.Downloaded -> LibraryTile(t("Скачанное"), tracksCount(data.downloaded.size), side, onOpenDownloaded) {
+            PlaylistCollage(Covers.collage(data.downloaded), side, TILE_RADIUS.dp)
+        }
         is LibraryTileItem.Playlist -> {
             val playlist = tile.playlist
-            val count = tracksCount(playlist.tracks.size)
+            val count = data.line(playlist.tracks)
             val subtitle = if (playlist.hidden) count + " · " + t("скрыт") else count
             LibraryTile(playlist.name, subtitle, side, { onOpenPlaylist(playlist.id, playlist.name) }) {
                 PlaylistCollage(playlist.covers, side, TILE_RADIUS.dp)

@@ -15,11 +15,15 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.folzy.sonar.R
+import com.folzy.sonar.SonarApp
 import com.folzy.sonar.app.nav.PageEnv
 import com.folzy.sonar.core.i18n.t
 import com.folzy.sonar.core.model.Track
+import com.folzy.sonar.core.net.OfflineFlag
+import com.folzy.sonar.core.offline.OfflineFilter
 import com.folzy.sonar.core.storage.SonarPlaylist
 import com.folzy.sonar.core.storage.PlaylistStore
+import com.folzy.sonar.features.offline.DownloadAllButton
 import com.folzy.sonar.ui.components.CircleButton
 import com.folzy.sonar.ui.components.ConfirmDialog
 import com.folzy.sonar.ui.components.MenuItem
@@ -53,12 +57,20 @@ fun PlaylistScreen(
     val current = playlist
     // плейлиста нет (удалили здесь или синк): закрыть экран
     LaunchedEffect(current == null) { if (current == null) onClose() }
-    val tracks = current?.tracks.orEmpty()
+    val allTracks = current?.tracks.orEmpty()
+    val offline by OfflineFlag.state.collectAsState()
+    val downloaded by SonarApp.downloads.downloaded.collectAsState()
+    // офлайн: только то, что есть на телефоне (`docs/OFFLINE.md` §6)
+    val tracks = remember(allTracks, offline, downloaded) { if (offline) SonarApp.offline.filter.tracks(allTracks) else allTracks }
     val title = current?.name ?: name
     TrackListScreen(
         tracks = tracks,
         title = title,
-        subtitle = current?.let(TrackListLogic::countLine) ?: "",
+        subtitle = when {
+            current == null -> ""
+            offline -> OfflineFilter.countText(tracks.size, allTracks.size)
+            else -> TrackListLogic.countLine(current)
+        },
         art = {
             PlaylistCollage(
                 covers = current?.covers.orEmpty(),
@@ -78,8 +90,12 @@ fun PlaylistScreen(
         onPlay = { list, index -> onPlay(list, index, title) },
         onRemove = { index, track -> TrackListLogic.undoFor(backend.remove(index, track)) },
         onUndo = { backend.restore(it.spots) },
-        removeInMenu = true,
-        actions = { if (current != null && current.owned(null)) PlaylistMenu(store, current) },
+        removable = !offline,
+        removeInMenu = !offline,
+        actions = {
+            DownloadAllButton(tracks)
+            if (current != null && current.owned(null) && !offline) PlaylistMenu(store, current)
+        },
     )
 }
 

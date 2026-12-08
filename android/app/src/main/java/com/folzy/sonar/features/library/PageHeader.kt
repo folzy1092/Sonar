@@ -5,6 +5,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -55,6 +56,7 @@ private const val FOLLOW_SCALE_STEP = 0.05f
  * @param onPlay «Слушать» — с первого трека; «Перемешать» — те же треки вперемешку (плеер подключит A2).
  * @param followed подписка на исполнителя: null — кнопки нет (страница ещё грузится); иначе капсула «Подписаться» /
  * «Вы подписаны» в ряду кнопок, нажатие — [onFollow].
+ * @param actions круглые кнопки в конце ряда («Скачать всё» у альбома).
  */
 @Composable
 fun PageHeader(
@@ -67,6 +69,7 @@ fun PageHeader(
     modifier: Modifier = Modifier,
     followed: Boolean? = null,
     onFollow: () -> Unit = {},
+    actions: @Composable RowScope.() -> Unit = {},
 ) {
     val side = if (avatar) AvatarSide else AlbumSide
     val radius = if (avatar) AvatarRadius else AlbumRadius
@@ -121,6 +124,7 @@ fun PageHeader(
                 size = Ctl.l,
             )
             if (followed != null) FollowCapsule(followed, onFollow, Modifier.weight(FOLLOW_WEIGHT, fill = false))
+            actions()
         }
     }
 }

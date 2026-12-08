@@ -40,8 +40,8 @@ import com.folzy.sonar.ui.theme.TypeScale
 
 // Строка трека компактного вида — порт `TrackRow` iPhone (`DesignSystem/Components/TrackRow.swift`): высота от 56,
 // обложка 44, название `body` medium, исполнитель `small`, длительность `meta` простым текстом, «⋯» 36×44. Меню трека
-// открывают «⋯» и долгое нажатие (как на iPhone) — через `LocalTrackMenu`. Свайпы и значок «скачан» — с этапом
-// «Скачанное». ✕ у удалённых на SoundCloud — `RemovedTracks` (правило CLAUDE.md). ♥ в строке на iPhone нет (лайк — в меню
+// открывают «⋯» и долгое нажатие (как на iPhone) — через `LocalTrackMenu`. Значок «скачан» и кольцо прогресса —
+// `TrackRowBadge`; недоступный в офлайне трек приглушён. Свайпы — на экранах списков. ✕ у удалённых на SoundCloud — `RemovedTracks` (правило CLAUDE.md). ♥ в строке на iPhone нет (лайк — в меню
 // и жесте), поэтому и здесь нет.
 
 val TrackCoverSide = 44.dp
@@ -53,7 +53,6 @@ private val RemovedIconSide = 14.dp
 private val MoreWidth = 36.dp
 private val MoreHeight = 44.dp
 private val MoreIconSide = 20.dp
-private const val UNAVAILABLE_ALPHA = 0.4f
 private const val EXPLICIT_SP = 9f
 
 /** Открыть меню трека: ставит `TrackMenuHost` в корне. [remove] — «Удалить из плейлиста» для строки своего плейлиста. */
@@ -77,6 +76,8 @@ fun TrackRow(
     onRemove: (() -> Unit)? = null,
 ) {
     val removed = isRemoved(track.ref)
+    val badge = rememberTrackBadge(track.ref)
+    val rowAlpha = rememberRowAlpha(track.ref, track.available)
     val menu = LocalTrackMenu.current
     val haptics = LocalHapticFeedback.current
     val openMenu: (() -> Unit)? = menu?.let { opener -> { opener.open(track, onRemove) } }
@@ -84,7 +85,7 @@ fun TrackRow(
         modifier
             .fillMaxWidth()
             .heightIn(min = RowMinHeight)
-            .graphicsLayer { alpha = if (track.available) 1f else UNAVAILABLE_ALPHA },
+            .graphicsLayer { alpha = rowAlpha },
         horizontalArrangement = Arrangement.spacedBy(Sp.s1),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -108,6 +109,7 @@ fun TrackRow(
             CoverImage(track.coverUrl, TrackCoverSide, CoverRadius)
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    TrackBadgeView(badge)
                     if (removed) {
                         Icon(
                             painterResource(R.drawable.ic_close),

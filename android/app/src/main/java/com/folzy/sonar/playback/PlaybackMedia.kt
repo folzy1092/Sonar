@@ -17,12 +17,15 @@ import kotlinx.coroutines.delay
 
 private const val TAG = "SonarPlayback"
 
-/** Элемент ExoPlayer для [track] с готовым потоком [source]: ref — в `mediaId`, название и обложка — в метаданных. */
-internal fun mediaItemOf(track: Track, source: StreamSource): MediaItem {
+/**
+ * Элемент ExoPlayer для [track] с готовым потоком [source]: ref — в `mediaId`, название и обложка — в метаданных.
+ * [localCover] — обложка с телефона (скачанное, кэш волны): без неё в офлайне уведомление осталось бы без картинки.
+ */
+internal fun mediaItemOf(track: Track, source: StreamSource, localCover: Uri? = null): MediaItem {
     val metadata = MediaMetadata.Builder()
         .setTitle(track.title)
         .setArtist(track.artist)
-        .setArtworkUri(track.coverUrl?.let(Uri::parse))
+        .setArtworkUri(localCover ?: track.coverUrl?.let(Uri::parse))
         .setDurationMs(track.durationMs.takeIf { it > 0 }?.toLong())
         .build()
     val builder = MediaItem.Builder().setMediaId(track.ref).setUri(source.url).setMediaMetadata(metadata)

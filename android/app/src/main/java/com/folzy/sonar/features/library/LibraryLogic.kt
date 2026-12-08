@@ -3,13 +3,15 @@ package com.folzy.sonar.features.library
 import com.folzy.sonar.core.model.Track
 import com.folzy.sonar.core.model.ServiceID
 import com.folzy.sonar.core.model.ServiceRegistry
+import com.folzy.sonar.core.offline.OfflineFilter
 import com.folzy.sonar.core.storage.FollowedArtist
 import com.folzy.sonar.core.storage.SavedAlbum
 import com.folzy.sonar.core.storage.SonarPlaylist
+import com.folzy.sonar.ui.format.tracksCount
 
 // Что показывает вкладка «Медиатека» — чистая логика без Compose. Порт вычислений `LibraryView` iPhone
 // (`ios/Sonar/Features/Library/LibraryView.swift`: `ownPlaylists`, `albums`, `artists`, `likedArtists`, `shelves`,
-// `isEmpty`). Менять в обоих местах. «Скачанное» (A7), умные плейлисты и плейлисты сервисов — позже.
+// `isEmpty`). Менять в обоих местах. Плитка «Скачанное» (A7) — сразу под Любимыми; умные плейлисты и плейлисты сервисов — позже.
 
 /** Крупные вкладки сверху. */
 enum class Shelf { All, Playlists, Albums, Artists }
@@ -58,6 +60,11 @@ sealed interface LibraryTileItem {
         override val key = "liked"
     }
 
+    /** «Скачанное»: есть хоть один скачанный трек; сразу под Любимыми. */
+    data object Downloaded : LibraryTileItem {
+        override val key = "downloaded"
+    }
+
     data class Playlist(val playlist: SonarPlaylist) : LibraryTileItem {
         override val key = "playlist-${playlist.id}"
     }
@@ -97,13 +104,19 @@ object LibraryLogic {
      * Своя часть плиток: Любимые и свои плейлисты — на «Все» и «Плейлисты».
      * Скрытые — только на «Плейлисты». Фильтр сервиса — по происхождению (перенесённые) или по трекам.
      */
-    fun ownPlaylists(playlists: List<SonarPlaylist>, filter: LibraryFilter): List<SonarPlaylist> {
-        val list = playlists.filter { keepsOwn(it, filter) }
+    fun ownPlaylists(
+        playlists: List<SonarPlaylist>,
+        filter: LibraryFilter,
+        offlineFilter: OfflineFilter = OfflineFilter.all,
+    ): List<SonarPlaylist> {
+        val list = playlists.filter { keepsOwn(it, filter, offlineFilter) }
         return if (filter.sort == LibrarySort.Title) list.sortedWith(byName { it.name }) else list
     }
 
-    private fun keepsOwn(playlist: SonarPlaylist, filter: LibraryFilter): Boolean {
+    private fun keepsOwn(playlist: SonarPlaylist, filter: LibraryFilter, offlineFilter: OfflineFilter): Boolean {
         if (filter.shelf != Shelf.Playlists && playlist.hidden) return false
+        // офлайн: плейлист без единого трека на телефоне скрыт
+        if (filter.offline && offlineFilter.count(playlist.tracks) == 0) return false
         if (!matches(playlist.name, filter.query)) return false
         if (filter.source == SourceFilter.All) return true
         val origin = playlist.sourceRef
@@ -163,7 +176,8 @@ object LibraryLogic {
 
     /**
      * Плитки в порядке iPhone: Любимые, свои плейлисты, альбомы, исполнители. [likedTitle] — подпись плитки Любимых
-     * на языке интерфейса: поиск сверяется с тем, что видно на экране.
+     * на языке интерфейса: поиск сверяется с тем, что видно на экране. [downloadedCount] — сколько треков скачано
+     * (ноль — плитки «Скачанное» нет), [downloadedTitle] — её подпись; [offlineFilter] — что играет без сети.
      */
     fun content(
         filter: LibraryFilter,
@@ -172,6 +186,9 @@ object LibraryLogic {
         savedAlbums: List<SavedAlbum>,
         followed: List<FollowedArtist>,
         likedTitle: String,
+        downloadedCount: Int = 0,
+        downloadedTitle: String = "",
+        offlineFilter: OfflineFilter = OfflineFilter.all,
     ): LibraryContent {
         val shelf = shelfFor(filter.shelf, filter.offline)
         val view = filter.copy(shelf = shelf)
@@ -179,7 +196,8 @@ object LibraryLogic {
         val ownShelf = shelf == Shelf.All || shelf == Shelf.Playlists
         if (ownShelf) {
             if (matches(likedTitle, view.query)) tiles.add(LibraryTileItem.Liked)
-            ownPlaylists(playlists, view).forEach { tiles.add(LibraryTileItem.Playlist(it)) }
+            if (downloadedCount > 0 && matches(downloadedTitle, view.query)) tiles.add(LibraryTileItem.Downloaded)
+            ownPlaylists(playlists, view, offlineFilter).forEach { tiles.add(LibraryTileItem.Playlist(it)) }
         }
         if ((shelf == Shelf.All || shelf == Shelf.Albums) && !view.offline) {
             albums(savedAlbums, liked, view).take(limit(shelf)).forEach { tiles.add(LibraryTileItem.AlbumTile(it)) }
@@ -189,6 +207,10 @@ object LibraryLogic {
         }
         return LibraryContent(tiles, if (tiles.isEmpty()) emptyKind(shelf, view.query) else null)
     }
+
+    /** Подпись плитки: число треков, а в офлайне — «12 из 40 · офлайн». */
+    fun countLine(list: List<Track>, offline: Boolean, filter: OfflineFilter): String =
+        if (offline) OfflineFilter.countText(filter.count(list), list.size) else tracksCount(list.size)
 
     private fun limit(shelf: Shelf): Int = if (shelf == Shelf.All) PREVIEW_LIMIT else FULL_LIMIT
 

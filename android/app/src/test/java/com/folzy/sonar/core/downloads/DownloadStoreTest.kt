@@ -1,0 +1,631 @@
+package com.folzy.sonar.core.downloads
+
+import com.folzy.sonar.core.model.ServiceError
+import com.folzy.sonar.core.model.Track
+import java.io.File
+import java.io.IOException
+import java.nio.file.Files
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertIs
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Before
+import org.junit.Test
+
+/** Очередь «Скачать» с фальшивым загрузчиком (`docs/OFFLINE.md` §8.3) — порт `DownloadPlanTests.swift`. */
+class DownloadStoreTest {
+    private lateinit var directory: File
+    private lateinit var scope: CoroutineScope
+
+    @Before
+    fun setUp() {
+        directory = Files.createTempDirectory("downloads-test").toFile().resolve("Downloads")
+        scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    }
+
+    @After
+    fun tearDown() {
+        scope.cancel()
+        directory.parentFile?.deleteRecursively()
+    }
+
+    private fun track(ref: String, cover: String? = null, title: String = ref) =
+        Track(ref = ref, title = title, artist = "a", durationMs = 1000, coverUrl = cover)
+
+    private fun store(
+        fetcher: DownloadFetcher,
+        mayStart: () -> Boolean = { true },
+        isOffline: () -> Boolean = { false },
+        fetchesCovers: Boolean = true,
+        dir: File = directory,
+    ) = DownloadStore(fetcher, dir, scope, mayStart, isOffline, Dispatchers.IO, fetchesCovers).also { it.load() }
+
+    private fun poll(condition: () -> Boolean) = runBlocking {
+        repeat(500) {
+            if (condition()) return@runBlocking
+            delay(10)
+        }
+        throw AssertionError("не дождались")
+    }
+
+    private fun settle() = runBlocking { delay(80) }
+
+    /** Скачивает `body`; считает вызовы и держит загрузки, пока `gate` закрыт. */
+    private class FakeFetcher(
+        var body: ByteArray = "ID3".toByteArray(),
+        var gated: Boolean = false,
+        var failure: Exception? = null,
+        var extension: String = "mp3",
+    ) : DownloadFetcher {
+        val running = AtomicInteger()
+        val peak = AtomicInteger()
+        val entered = AtomicInteger()
+        val aborted = AtomicInteger()
+        val sources = AtomicInteger()
+        val coverFetches = AtomicInteger()
+
+        @Volatile
+        var open = !gated
+
+        /** Закрыт — обложка «качается» и ждёт. */
+        @Volatile
+        var coverOpen = true
+
+        /** Столько первых загрузок обложки падают. */
+        val coverFailures = AtomicInteger()
+
+        override suspend fun source(track: Track): DownloadSource {
+            sources.incrementAndGet()
+            return DownloadSource("https://example.com/${track.ref}", extension, "MP3 320")
+        }
+
+        override suspend fun fetch(url: String, destination: File, progress: (Double) -> Unit) {
+            if (url.endsWith(".jpg")) {
+                coverFetches.incrementAndGet()
+                while (!coverOpen) delay(5)
+                if (coverFailures.getAndUpdate { maxOf(0, it - 1) } > 0) throw IOException("обложка не скачалась")
+                destination.writeBytes(byteArrayOf(1, 2, 3))
+                return
+            }
+            entered.incrementAndGet()
+            peak.accumulateAndGet(running.incrementAndGet(), ::maxOf)
+            try {
+                while (!open) delay(5)
+                failure?.let { throw it }
+            } catch (cancel: CancellationException) {
+                aborted.incrementAndGet()
+                throw cancel
+            } finally {
+                running.decrementAndGet()
+            }
+            progress(1.0)
+            destination.writeBytes(body)
+        }
+    }
+
+    @Test
+    fun downloadsTrackToFileAndPersistsNewestFirst() {
+        val fetcher = FakeFetcher()
+        val first = store(fetcher)
+        first.download(track("sc:1"))
+        poll { first.isDownloaded("sc:1") }
+        first.download(track("sc:2"))
+        poll { first.isDownloaded("sc:2") }
+
+        assertEquals(listOf("sc:2", "sc:1"), first.downloaded.value.map { it.ref })
+        assertEquals("sc_1.mp3", first.localFile("sc:1")?.name)
+        assertEquals("MP3 320", first.quality("sc:1"))
+        assertEquals(6, first.totalBytes)
+        assertTrue(first.states.value.isEmpty())
+        assertEquals(0, directory.listFiles { f -> f.extension == "part" }!!.size)
+
+        val reloaded = store(FakeFetcher())
+        assertEquals(listOf("sc:2", "sc:1"), reloaded.downloaded.value.map { it.ref })
+        assertNotNull(reloaded.localFile("sc:1"))
+    }
+
+    @Test
+    fun missingFileDropsTrackOnReload() {
+        val first = store(FakeFetcher())
+        first.download(track("sc:1"))
+        poll { first.isDownloaded("sc:1") }
+        first.localFile("sc:1")!!.delete()
+        val reloaded = store(FakeFetcher())
+        assertFalse(reloaded.isDownloaded("sc:1"))
+        assertTrue(reloaded.downloaded.value.isEmpty())
+    }
+
+    @Test
+    fun extensionComesFromContent() {
+        val fetcher = FakeFetcher(body = "fLaC....".toByteArray(), extension = "mp3")
+        val store = store(fetcher)
+        store.download(track("ym:1"))
+        poll { store.isDownloaded("ym:1") }
+        assertEquals("ym_1.flac", store.localFile("ym:1")?.name)
+    }
+
+    @Test
+    fun queueRunsTwoAtATime() {
+        val fetcher = FakeFetcher(gated = true)
+        val store = store(fetcher)
+        val refs = listOf("sc:1", "sc:2", "sc:3")
+        refs.forEach { store.download(track(it)) }
+        assertEquals(3, store.states.value.size, "третий ждёт в очереди")
+        poll { fetcher.running.get() == 2 }
+        settle()
+        assertEquals(DownloadPlan.PARALLEL, fetcher.peak.get())
+        assertEquals(1, store.states.value.values.count { it == DownloadState.Queued })
+
+        fetcher.open = true
+        poll { refs.all(store::isDownloaded) }
+        assertEquals(DownloadPlan.PARALLEL, fetcher.peak.get())
+        assertTrue(store.states.value.isEmpty())
+    }
+
+    @Test
+    fun downloadingTwiceDoesNotDuplicate() {
+        val fetcher = FakeFetcher(gated = true)
+        val store = store(fetcher)
+        store.download(track("sc:1"))
+        store.download(track("sc:1"))
+        poll { fetcher.running.get() == 1 }
+        settle()
+        assertEquals(1, fetcher.entered.get())
+        fetcher.open = true
+        poll { store.isDownloaded("sc:1") }
+        store.download(track("sc:1"))
+        settle()
+        assertEquals(1, fetcher.entered.get(), "скачанный повторно не качается")
+    }
+
+    /** «Удалить» рвёт идущую загрузку, а снова «Скачать» начинает её заново — не параллельно. */
+    @Test
+    fun redownloadWhileCancelledRestartsAfterAbort() {
+        val fetcher = FakeFetcher(gated = true)
+        val store = store(fetcher)
+        store.download(track("sc:1"))
+        poll { fetcher.running.get() == 1 }
+        store.remove("sc:1")
+        assertNull(store.state("sc:1"))
+        store.download(track("sc:1"))
+        assertTrue(store.isQueued("sc:1"))
+        poll { fetcher.aborted.get() == 1 }
+        poll { fetcher.entered.get() == 2 }
+        assertEquals(1, fetcher.peak.get(), "двух загрузок того же трека сразу нет")
+
+        fetcher.open = true
+        poll { store.isDownloaded("sc:1") }
+    }
+
+    @Test
+    fun removeAbortsRunningFetchWithoutError() {
+        val fetcher = FakeFetcher(gated = true)
+        val store = store(fetcher)
+        store.download(track("sc:1"))
+        poll { fetcher.running.get() == 1 }
+        store.remove("sc:1")
+        poll { fetcher.aborted.get() == 1 }
+        settle()
+        assertNull(store.state("sc:1"))
+        assertFalse(store.isDownloaded("sc:1"))
+        assertNull(store.message.value, "отмена — не ошибка")
+    }
+
+    @Test
+    fun coversCanBeOff() {
+        val store = store(FakeFetcher(), fetchesCovers = false)
+        store.download(track("sc:1", cover = "https://example.com/cover.jpg"))
+        poll { store.isDownloaded("sc:1") }
+        settle()
+        assertNull(store.localCover("https://example.com/cover.jpg"))
+    }
+
+    @Test
+    fun oneCoverPerAlbumSurvivesUntilLastTrackGone() {
+        val fetcher = FakeFetcher()
+        val store = store(fetcher)
+        val cover = "https://i1.sndcdn.com/artworks-a-t500x500.jpg"
+        store.download(track("sc:1", cover = cover))
+        poll { store.localCover(cover) != null }
+        store.download(track("sc:2", cover = "https://i1.sndcdn.com/artworks-a-large.jpg"))
+        poll { store.isDownloaded("sc:2") }
+        settle()
+        assertEquals(1, fetcher.coverFetches.get(), "одна обложка на альбом")
+        val file = store.localCover(cover)!!
+        assertTrue(file.exists())
+
+        store.remove("sc:1")
+        assertTrue(file.exists(), "обложка нужна второму треку")
+        store.remove("sc:2")
+        assertNull(store.localCover(cover))
+        poll { !file.exists() }
+    }
+
+    @Test
+    fun queueWaitsForWifiWithoutError() {
+        var wifi = false
+        val fetcher = FakeFetcher()
+        val store = store(fetcher, mayStart = { wifi })
+        store.download(track("sc:1"))
+        settle()
+        assertEquals(DownloadState.Queued, store.state("sc:1"), "ждёт Wi-Fi в очереди")
+        assertFalse(store.isDownloaded("sc:1"))
+        assertNull(store.message.value, "ожидание — не ошибка")
+        assertEquals(0, fetcher.sources.get())
+
+        wifi = true
+        store.resume()
+        poll { store.isDownloaded("sc:1") }
+        assertNull(store.message.value)
+    }
+
+    @Test
+    fun offlineHoldsQueueAndRefusesNewDownloads() {
+        var offline = false
+        val fetcher = FakeFetcher()
+        val store = store(fetcher, isOffline = { offline })
+        offline = true
+        store.download(track("sc:1"))
+        assertFalse(store.isQueued("sc:1"))
+        assertNotNull(store.message.value)
+        store.consumeMessage()
+        assertNull(store.message.value)
+
+        offline = false
+        store.download(track("sc:1"))
+        poll { store.isDownloaded("sc:1") }
+    }
+
+    @Test
+    fun interruptAllPutsRunningTracksBackFirstAndResumeFinishesThem() {
+        var offline = false
+        val fetcher = FakeFetcher(gated = true)
+        val store = store(fetcher, isOffline = { offline })
+        store.download(track("sc:1"))
+        store.download(track("sc:2"))
+        poll { fetcher.running.get() == 2 }
+        offline = true
+        store.interruptAll()
+        poll { fetcher.running.get() == 0 }
+        settle()
+        assertEquals(DownloadState.Queued, store.state("sc:1"))
+        assertEquals(DownloadState.Queued, store.state("sc:2"))
+        assertNull(store.message.value, "обрыв из-за офлайна — не ошибка")
+
+        offline = false
+        fetcher.open = true
+        store.resume()
+        poll { store.isDownloaded("sc:1") && store.isDownloaded("sc:2") }
+    }
+
+    @Test
+    fun networkDropMidDownloadWaitsInsteadOfFailing() {
+        var wifi = true
+        val fetcher = FakeFetcher(gated = true, failure = IOException("обрыв"))
+        val store = store(fetcher, mayStart = { wifi })
+        store.download(track("sc:1"))
+        poll { fetcher.running.get() == 1 }
+        wifi = false
+        fetcher.open = true
+        poll { fetcher.entered.get() >= 1 && fetcher.running.get() == 0 }
+        settle()
+        assertEquals(DownloadState.Queued, store.state("sc:1"))
+        assertNull(store.message.value)
+
+        wifi = true
+        fetcher.failure = null
+        store.resume()
+        poll { store.isDownloaded("sc:1") }
+    }
+
+    @Test
+    fun cannotDownloadFailsOnceWithoutRetries() {
+        val fetcher = FakeFetcher(failure = ServiceError(CANNOT_DOWNLOAD))
+        val store = store(fetcher)
+        store.download(track("sc:1", title = "Песня"))
+        poll { store.state("sc:1") is DownloadState.Failed }
+        settle()
+        assertIs<DownloadState.Failed>(store.state("sc:1"))
+        assertEquals(1, fetcher.sources.get(), "без повторов")
+        assertTrue(store.message.value!!.contains("Песня"))
+        assertFalse(store.isQueued("sc:1"))
+        assertEquals(0, directory.listFiles { f -> f.extension == "part" }!!.size)
+
+        // новая попытка сбрасывает ошибку
+        fetcher.failure = null
+        store.download(track("sc:1", title = "Песня"))
+        poll { store.isDownloaded("sc:1") }
+        assertNull(store.state("sc:1"))
+    }
+
+    @Test
+    fun removeDeletesFileAndNotifiesHooks() {
+        val store = store(FakeFetcher())
+        val saved = mutableListOf<String>()
+        val removed = mutableListOf<String>()
+        store.onSaved = { saved.add(it.ref) }
+        store.onRemoved = { removed.add(it) }
+        store.download(track("sc:1"))
+        poll { store.isDownloaded("sc:1") && saved.isNotEmpty() }
+        val file = store.localFile("sc:1")!!
+
+        store.remove("sc:1")
+        assertFalse(store.isDownloaded("sc:1"), "в памяти — сразу")
+        assertEquals(listOf("sc:1"), saved)
+        assertEquals(listOf("sc:1"), removed)
+        poll { !file.exists() }
+        poll { store(FakeFetcher()).downloaded.value.isEmpty() }
+    }
+
+    @Test
+    fun removeAllClearsEverything() {
+        val store = store(FakeFetcher())
+        store.download(listOf(track("sc:1"), track("sc:2")))
+        poll { store.isDownloaded("sc:1") && store.isDownloaded("sc:2") }
+        val files = listOf("sc:1", "sc:2").map { store.localFile(it)!! }
+        store.removeAll()
+        assertTrue(store.downloaded.value.isEmpty(), "в памяти — сразу")
+        assertEquals(0L, store.totalBytes)
+        poll { files.none { it.exists() } }
+        poll { store(FakeFetcher()).downloaded.value.isEmpty() }
+    }
+
+    // MARK: гонки и повторы (ревью A7)
+
+    private fun coverParts() = File(directory, DownloadStore.COVERS_DIR).listFiles { f -> f.extension == "part" }!!.size
+
+    @Test
+    fun failedTrackIsRememberedAndManualDownloadRetries() {
+        val fetcher = FakeFetcher(failure = ServiceError(CANNOT_DOWNLOAD))
+        val store = store(fetcher)
+        assertFalse(store.isFailed("sc:1"))
+        store.download(track("sc:1"))
+        poll { store.isFailed("sc:1") }
+
+        fetcher.failure = null
+        store.download(track("sc:1"))
+        poll { store.isDownloaded("sc:1") }
+        assertFalse(store.isFailed("sc:1"), "новая попытка сбросила ошибку")
+    }
+
+    @Test
+    fun silentDownloadFailsWithoutToastButManualOneToasts() {
+        val fetcher = FakeFetcher(failure = ServiceError(CANNOT_DOWNLOAD))
+        val store = store(fetcher)
+        store.download(track("sc:1"), silent = true)
+        poll { store.isFailed("sc:1") }
+        settle()
+        assertNull(store.message.value, "автоскачивание — тихо")
+        assertIs<DownloadState.Failed>(store.state("sc:1"))
+
+        store.download(track("sc:1"))
+        poll { store.message.value != null }
+    }
+
+    @Test
+    fun silentDownloadWhileOfflineDoesNotToast() {
+        val store = store(FakeFetcher(), isOffline = { true })
+        store.download(track("sc:1"), silent = true)
+        assertFalse(store.isQueued("sc:1"))
+        assertNull(store.message.value)
+    }
+
+    @Test
+    fun likedFillSkipsFailedAndNeverToasts() {
+        val fetcher = FakeFetcher(failure = ServiceError(CANNOT_DOWNLOAD))
+        val store = store(fetcher)
+        val settings = object : DownloadSettings {
+            override val wifiOnly = true
+            override val autoDownloadLiked = true
+            override val limitGB = 5
+            override val quality = "lossless"
+            override val offlineSuggest = true
+        }
+        val liked = listOf(track("sc:1"), track("yt:2"), track("sp:3"), track("local:4"))
+        LikedAutoDownload.fill(liked, store, settings, isUnmetered = true, isOffline = false)
+        poll { store.isFailed("sc:1") }
+        settle()
+        assertEquals(1, fetcher.sources.get(), "yt / sp / local не берутся")
+        assertNull(store.message.value)
+
+        LikedAutoDownload.fill(liked, store, settings, isUnmetered = true, isOffline = false)
+        settle()
+        assertEquals(1, fetcher.sources.get(), "упавший не по кругу")
+        assertTrue(LikedAutoDownload.missing(liked, store).isEmpty())
+    }
+
+    @Test
+    fun parallelDownloadsOfOneAlbumShareOneWholeCover() {
+        val fetcher = FakeFetcher().apply { coverOpen = false }
+        val store = store(fetcher)
+        val cover = "https://i1.sndcdn.com/artworks-a-t500x500.jpg"
+        store.download(listOf(track("sc:1", cover = cover), track("sc:2", cover = cover)))
+        poll { store.isDownloaded("sc:1") && store.isDownloaded("sc:2") }
+        poll { fetcher.coverFetches.get() >= 1 }
+        settle()
+        assertEquals(1, fetcher.coverFetches.get(), "вторая загрузка ждёт первую, а не качает то же")
+        assertNull(store.localCover(cover), "недокачанной обложки нет")
+
+        fetcher.coverOpen = true
+        poll { store.localCover(cover) != null }
+        poll { store.quality("sc:2") != null && coverParts() == 0 }
+        settle()
+        val file = store.localCover(cover)!!
+        assertEquals(listOf<Byte>(1, 2, 3), file.readBytes().toList())
+        assertEquals(1, fetcher.coverFetches.get())
+        assertEquals(0, coverParts())
+        val reloaded = store(FakeFetcher())
+        assertNotNull(reloaded.localCover(cover), "обложка записана за обоими треками")
+        store.remove("sc:1")
+        settle()
+        assertTrue(file.exists(), "обложка нужна второму треку")
+    }
+
+    @Test
+    fun failedCoverOfOneDownloadDoesNotLeaveOrDeleteOthers() {
+        val fetcher = FakeFetcher().apply {
+            coverOpen = false
+            coverFailures.set(1)
+        }
+        val store = store(fetcher)
+        val cover = "https://i1.sndcdn.com/artworks-b-t500x500.jpg"
+        store.download(listOf(track("sc:1", cover = cover), track("sc:2", cover = cover)))
+        poll { store.isDownloaded("sc:1") && store.isDownloaded("sc:2") }
+        fetcher.coverOpen = true
+        poll { store.localCover(cover) != null }
+        settle()
+        assertEquals(2, fetcher.coverFetches.get(), "владелец не скачал — ждавший качает сам")
+        assertEquals(0, coverParts())
+        assertEquals(listOf<Byte>(1, 2, 3), store.localCover(cover)!!.readBytes().toList())
+    }
+
+    @Test
+    fun removingCoverOwnerWhileCoverFetchKeepsCoverForTheOther() {
+        val fetcher = FakeFetcher().apply { coverOpen = false }
+        val store = store(fetcher)
+        val cover = "https://i1.sndcdn.com/artworks-c-t500x500.jpg"
+        store.download(listOf(track("sc:1", cover = cover), track("sc:2", cover = cover)))
+        poll { store.isDownloaded("sc:1") && store.isDownloaded("sc:2") }
+        poll { fetcher.coverFetches.get() >= 1 }
+        store.remove("sc:1")
+        fetcher.coverOpen = true
+        poll { store.localCover(cover) != null }
+        assertTrue(store.isDownloaded("sc:2"))
+        settle()
+        assertTrue(store.localCover(cover)!!.exists())
+        assertEquals(0, coverParts())
+    }
+
+    @Test
+    fun localCoverIsNullWhenFileIsGone() {
+        val fetcher = FakeFetcher()
+        val store = store(fetcher)
+        val cover = "https://example.com/gone.jpg"
+        store.download(track("sc:1", cover = cover))
+        poll { store.localCover(cover) != null }
+        store.localCover(cover)!!.delete()
+        assertNull(store.localCover(cover))
+    }
+
+    @Test
+    fun removeRightBeforeSaveCommitLeavesNoEntryAndNoFile() {
+        val fetcher = FakeFetcher()
+        val store = store(fetcher)
+        val saved = mutableListOf<String>()
+        store.onSaved = { saved.add(it.ref) }
+        store.beforeCommit = { ref -> if (ref == "sc:1") store.remove(ref) }
+        store.download(track("sc:1"))
+        poll { !store.isQueued("sc:1") && fetcher.entered.get() == 1 }
+        settle()
+        assertFalse(store.isDownloaded("sc:1"))
+        assertTrue(store.downloaded.value.isEmpty())
+        assertNull(store.state("sc:1"))
+        assertNull(store.message.value)
+        assertTrue(saved.isEmpty())
+        assertEquals(emptyList(), directory.listFiles { f -> f.extension != "json" && f.isFile }!!.toList(), "файла не осталось")
+        assertTrue(store(FakeFetcher()).downloaded.value.isEmpty())
+    }
+
+    @Test
+    fun removeAllRightBeforeSaveCommitLeavesNothing() {
+        val fetcher = FakeFetcher()
+        val store = store(fetcher)
+        store.beforeCommit = { store.removeAll() }
+        store.download(track("sc:1"))
+        poll { !store.isQueued("sc:1") && fetcher.entered.get() == 1 }
+        settle()
+        assertFalse(store.isDownloaded("sc:1"))
+        assertEquals(emptyList(), directory.listFiles { f -> f.extension != "json" && f.isFile }!!.toList())
+    }
+
+    @Test
+    fun errorAfterSaveWhileOfflineDoesNotRequeueSavedTrack() {
+        var offline = false
+        val fetcher = FakeFetcher()
+        val store = store(fetcher, isOffline = { offline })
+        store.onSaved = {
+            offline = true
+            throw IOException("сломался текст песни")
+        }
+        store.download(track("sc:1"))
+        poll { store.isDownloaded("sc:1") }
+        poll { !store.isQueued("sc:1") }
+        settle()
+        offline = false
+        store.resume()
+        settle()
+        assertEquals(1, fetcher.entered.get(), "скачанный второй раз не качается")
+        assertTrue(store.isDownloaded("sc:1"))
+        assertTrue(store.states.value.isEmpty())
+    }
+
+    @Test
+    fun removeAndRemoveAllDoNotBlockOnDisk() {
+        val store = store(FakeFetcher())
+        store.download(listOf(track("sc:1"), track("sc:2"), track("sc:3")))
+        poll { listOf("sc:1", "sc:2", "sc:3").all(store::isDownloaded) }
+        store.remove("sc:1")
+        assertEquals(listOf("sc:3", "sc:2").toSet(), store.downloaded.value.map { it.ref }.toSet())
+        store.removeAll()
+        assertTrue(store.downloaded.value.isEmpty())
+        poll { directory.listFiles { f -> f.extension == "mp3" }!!.isEmpty() }
+        poll { store(FakeFetcher()).downloaded.value.isEmpty() }
+    }
+
+    @Test
+    fun diskIsReadOnLoadNotInConstructor() {
+        val first = store(FakeFetcher(), fetchesCovers = false)
+        first.download(track("sc:1", cover = "https://example.com/c.jpg"))
+        poll { first.isDownloaded("sc:1") }
+        val file = first.localFile("sc:1")!!
+
+        val cold = DownloadStore(FakeFetcher(), directory, scope, { true }, { false }, Dispatchers.IO, true)
+        assertTrue(cold.downloaded.value.isEmpty())
+        assertFalse(cold.isDownloaded("sc:1"))
+        assertNull(cold.localFile("sc:1"))
+        assertNull(cold.quality("sc:1"))
+        assertEquals(0L, cold.totalBytes)
+        assertTrue(cold.states.value.isEmpty())
+
+        cold.load()
+        assertEquals(listOf("sc:1"), cold.downloaded.value.map { it.ref })
+        assertEquals(file, cold.localFile("sc:1"))
+        cold.load()
+        assertEquals(1, cold.downloaded.value.size, "повторный load ничего не меняет")
+    }
+
+    @Test
+    fun downloadAndRemoveBeforeLoadWaitForIt() {
+        val first = store(FakeFetcher())
+        first.download(listOf(track("sc:1"), track("sc:2")))
+        poll { first.isDownloaded("sc:1") && first.isDownloaded("sc:2") }
+
+        val fetcher = FakeFetcher()
+        val cold = DownloadStore(fetcher, directory, scope, { true }, { false }, Dispatchers.IO, false)
+        cold.download(track("sc:1"))
+        cold.remove("sc:2")
+        poll { cold.downloaded.value.map { it.ref } == listOf("sc:1") }
+        settle()
+        assertEquals(0, fetcher.entered.get(), "скачанный до чтения диска не качается заново")
+        assertFalse(cold.isDownloaded("sc:2"))
+    }
+
+    @Test
+    fun leftoverPartFilesAreCleanedOnStart() {
+        directory.mkdirs()
+        val part = File(directory, "sc_9.part").also { it.writeText("хвост") }
+        store(FakeFetcher())
+        assertFalse(part.exists())
+    }
+}

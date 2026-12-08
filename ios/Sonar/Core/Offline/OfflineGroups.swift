@@ -1,5 +1,6 @@
 import Foundation
 
+// Android — core/offline/OfflineGroups.kt, менять в обоих местах (только комментарий, код не менялся).
 // Альбомы и исполнители в офлайне (`docs/OFFLINE.md` §6.3): не каталог сервисов, а группы из того, что играет без
 // сети. Порт ПК `windows/src/lib/offline-groups.ts` — **менять в обоих местах** (ключи, порядок, адрес группы,
 // тесты `OfflineGroupsTests` и `offline-groups.test.ts`). Ключ — по именам в нижнем регистре: один и тот же

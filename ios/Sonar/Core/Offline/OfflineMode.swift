@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 
+// Android — core/offline/OfflineMode.kt, менять в обоих местах (только комментарий, код не менялся).
 /// Офлайн-режим на iPhone (`general.offline`, `docs/OFFLINE.md` §4, §9): ни байта в сеть, видно и играет
 /// только то, что лежит на телефоне файлом. Не синхронизируется (`SyncPolicy.localSettings`).
 /// Экраны читают `isOn` и фильтруют через `filter`; сеть держат `OfflineGuard` и `PlaybackEngine`.

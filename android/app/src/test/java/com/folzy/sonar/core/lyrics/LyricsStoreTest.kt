@@ -73,6 +73,7 @@ class LyricsStoreTest {
         offline: Boolean = false,
         isLiked: (String) -> Boolean = { false },
         initial: Map<String, Int> = emptyMap(),
+        pinned: LyricsCache? = null,
     ) = LyricsStore(
         provider = provider,
         cache = cache,
@@ -82,9 +83,37 @@ class LyricsStoreTest {
         offline = { offline },
         clock = { now },
         io = Dispatchers.Default,
+        pinned = pinned,
     )
 
     private fun LyricsStore.foundText(): String? = (state.value as? LyricsState.Found)?.lyrics?.lines?.first()?.text
+
+    @Test
+    fun `pinned text of a downloaded track outlives the cache and plays offline`() = runBlocking {
+        val pinnedDir = File(dir, "pinned")
+        val pinned = LyricsCache(pinnedDir)
+        val online = store(Provider { lyrics("из сети") }, pinned = pinned)
+        online.pin(a)
+        assertIs<LyricsCache.Cached.Text>(pinned.lookup("sc:1", now))
+
+        // чистка кэша текстов пакет не трогает; без сети и без кэша текст берётся из пакета
+        cache.remove("sc:1")
+        val provider = Provider { throw IOException("нет сети") }
+        val offline = store(provider, offline = true, pinned = pinned)
+        offline.load(a)
+        assertEquals("из сети", offline.foundText())
+        assertTrue(provider.finds.isEmpty())
+    }
+
+    @Test
+    fun `unpin removes the pinned text`() = runBlocking {
+        val pinned = LyricsCache(File(dir, "pinned"))
+        val store = store(Provider { lyrics("x") }, pinned = pinned)
+        store.pin(a)
+        assertTrue(pinned.file("sc:1").exists())
+        store.unpin("sc:1")
+        assertTrue(!pinned.file("sc:1").exists())
+    }
 
     @Test
     fun `search result is shown and cached`() = runBlocking {

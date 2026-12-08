@@ -1,0 +1,75 @@
+package com.folzy.sonar.playback
+
+import com.folzy.sonar.core.model.Track
+import com.folzy.sonar.core.net.OfflineFlag
+import com.folzy.sonar.core.offline.OfflineQueue
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+// Офлайн включили (`OfflineMode.queuePrune`, `docs/OFFLINE.md` §9): из «Далее» и «Было» уходит недоступное; играет недоступный —
+// затихает и встаёт на паузу (следующий сам не стартует). Порт `PlaybackEngine.offlineChanged` (`ios/Sonar/Playback/
+// PlaybackEngine.swift`) — **менять в обоих местах: iOS и Android.** Правила — чистые функции [OfflinePrunePlan], сервис
+// только вызывает [OfflineQueueGuard.onOffline]. Отличие от iOS: снимка очереди на диск у Android-плеера пока нет.
+
+internal object OfflinePrunePlan {
+    /** Очередь после чистки и надо ли гасить звук текущего трека (недоступный и играет). */
+    data class Result(val order: List<Int>, val pos: Int, val fadeCurrent: Boolean)
+
+    fun plan(tracks: List<Track>, order: List<Int>, pos: Int, isPlaying: Boolean, isLocal: (String) -> Boolean): Result {
+        val pruned = OfflineQueue.prune(order, pos) { index -> tracks.getOrNull(index)?.let { isLocal(it.ref) } ?: false }
+        val current = pruned.order.getOrNull(pruned.pos)?.let(tracks::getOrNull)
+        val fade = isPlaying && current != null && !isLocal(current.ref)
+        return Result(pruned.order, pruned.pos, fade)
+    }
+
+    /** Громкость по шагам затухания: от почти [start] до нуля (`fadeSteps` × `fadeStepMs` на iPhone). */
+    fun fadeVolumes(start: Float): List<Float> =
+        (OfflineQueue.FADE_STEPS - 1 downTo 0).map { start * it / OfflineQueue.FADE_STEPS }
+}
+
+internal object OfflineFailurePlan {
+    /**
+     * Загрузка текущего трека кончилась ошибкой. Если офлайн включили, пока шёл запрос ([offlineAtStart] — был ли он включён
+     * при старте загрузки, [offlineNow] — сейчас), запрос оборвал сам режим: трек не виноват. Тогда не пропускаем на следующий и
+     * не показываем ошибку, а встаём на текущем (§9: «следующий сам не стартует»). Ошибку по типу не отличить: провайдеры
+     * заворачивают `IOException` в `ServiceError`. Офлайн был включён уже при старте — «Нет в офлайне» остаётся обычной ошибкой.
+     */
+    fun pausesInstead(offlineAtStart: Boolean, offlineNow: Boolean): Boolean = !offlineAtStart && offlineNow
+}
+
+/** Чистит очередь сервиса при включении офлайна; живёт на главном потоке сервиса. */
+internal class OfflineQueueGuard(
+    private val service: PlaybackService,
+    private val scope: CoroutineScope,
+    private val sources: LocalSources = AppLocalSources,
+) {
+    private var fade: Job? = null
+
+    fun onOffline() {
+        if (!OfflineFlag.isOn || service.order.isEmpty()) return
+        val plan = OfflinePrunePlan.plan(service.tracks, service.order, service.pos, service.isWantingToPlay(), sources::isLocal)
+        service.order = plan.order
+        service.pos = plan.pos
+        service.rebuildQueueView()
+        // подгруженный следующий — по старой очереди: выкинуть и взять заново
+        service.resyncPreloaded()
+        if (plan.fadeCurrent) fadeOutAndPause()
+    }
+
+    private fun fadeOutAndPause() {
+        if (fade?.isActive == true) return
+        val ref = service.currentTrack?.ref
+        val start = service.exo.volume
+        fade = scope.launch {
+            for (volume in OfflinePrunePlan.fadeVolumes(start)) {
+                service.exo.volume = volume
+                delay(OfflineQueue.FADE_STEP_MS.toLong())
+            }
+            // за время затухания включили другой трек — его не трогаем
+            if (service.currentTrack?.ref == ref) service.pause()
+            service.exo.volume = start
+        }
+    }
+}

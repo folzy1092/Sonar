@@ -31,6 +31,12 @@ import com.folzy.sonar.core.account.SessionHooks
 import com.folzy.sonar.core.account.SyncSwitch
 import com.folzy.sonar.core.account.SessionVault
 import com.folzy.sonar.core.account.MusicCoreCredentialHost
+import com.folzy.sonar.core.downloads.CoreDownloadFetcher
+import com.folzy.sonar.core.downloads.DownloadSettings
+import com.folzy.sonar.core.downloads.DownloadStore
+import com.folzy.sonar.core.downloads.LikedAutoDownload
+import com.folzy.sonar.core.downloads.NetworkStatus
+import com.folzy.sonar.core.downloads.PrefsDownloadSettings
 import com.folzy.sonar.core.i18n.t
 import com.folzy.sonar.core.history.PlayHistory
 import com.folzy.sonar.core.history.PlayLog
@@ -39,6 +45,9 @@ import com.folzy.sonar.core.lyrics.LyricsOffsets
 import com.folzy.sonar.core.lyrics.LyricsStore
 import com.folzy.sonar.core.lyrics.LyricsStoreFactory
 import com.folzy.sonar.core.net.OfflineFlag
+import com.folzy.sonar.core.offline.OfflineAvailability
+import com.folzy.sonar.core.offline.OfflineMode
+import com.folzy.sonar.core.offline.PrefsOfflineFlagStore
 import com.folzy.sonar.core.providers.FallbackAnnouncer
 import com.folzy.sonar.core.providers.Journal
 import com.folzy.sonar.core.providers.MusicCore
@@ -60,13 +69,16 @@ import com.folzy.sonar.core.sync.SyncTransport
 import com.folzy.sonar.core.sync.TrackPrefsSyncAdapter
 import com.folzy.sonar.playback.PlaybackService
 import com.folzy.sonar.playback.PlaybackState
+import com.folzy.sonar.playback.WaveCache
 import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 // Словари и язык ставит MainActivity при создании (`I18n.install`): язык системы мог смениться с прошлого запуска.
@@ -141,6 +153,73 @@ class SonarApp : Application() {
             signedIn = { accountStore.sessionToken != null },
             isLiked = { library.isLiked(it) },
             journal = appJournal,
+            pinnedDir = File(downloadsDir, "lyrics"),
+        )
+    }
+
+    private val downloadsDir: File by lazy { File(filesDir, DOWNLOADS_DIR) }
+
+    /** Настройки «Скачать» и офлайна, пока нет общего хранилища настроек (A7 шаг 3), — `SharedPreferences` "settings". */
+    val downloadSettings: DownloadSettings by lazy {
+        PrefsDownloadSettings(getSharedPreferences(SETTINGS_PREFS, Context.MODE_PRIVATE))
+    }
+
+    /** Сеть телефона: есть ли связь, безлимитная ли. Следит с `connectDownloads`. */
+    val networkStatus: NetworkStatus by lazy { NetworkStatus(this) }
+
+    /**
+     * Скачанные треки (A7): очередь «Скачать», `Downloads/downloads.json`, файлы, обложки. Начинать — только в безлимитной
+     * сети при `storage.download_wifi_only`; в офлайн-режиме очередь держит. Текст песни кладётся в пакет к треку.
+     */
+    val downloads: DownloadStore by lazy {
+        DownloadStore(
+            fetcher = CoreDownloadFetcher(musicCore),
+            directory = downloadsDir,
+            scope = downloadScope,
+            mayStart = { !downloadSettings.wifiOnly || networkStatus.isUnmetered },
+        ).also { store ->
+            store.onSaved = { track -> downloadScope.launch { lyricsStore.pin(track) } }
+            store.onRemoved = { ref -> lyricsStore.unpin(ref) }
+        }
+    }
+
+    /**
+     * Кэш волны без сети (A7): следующие треки волны в `filesDir/WaveCache` (не «Скачанные»), качает на безлимитной сети тем
+     * же `DownloadStore`. Включён настройкой `storage.wave_offline` (по умолчанию да, как iPhone).
+     */
+    val waveCache: WaveCache by lazy {
+        val store = DownloadStore(
+            fetcher = CoreDownloadFetcher(musicCore),
+            directory = File(filesDir, WAVE_CACHE_DIR),
+            scope = downloadScope,
+            mayStart = { networkStatus.isUnmetered },
+        ).also { downloadScope.launch(Dispatchers.IO) { it.load() } }
+        WaveCache(
+            store = store,
+            network = networkStatus.state,
+            downloadedRefs = { downloads.downloaded.value.mapTo(HashSet()) { it.ref } },
+            enabled = { getSharedPreferences(SETTINGS_PREFS, Context.MODE_PRIVATE).getBoolean(WaveCache.SETTING_KEY, true) },
+            scope = downloadScope,
+        )
+    }
+
+    /** Что играет без сети: скачанное и кэш волны. */
+    val offlineAvailability: OfflineAvailability by lazy {
+        OfflineAvailability(isDownloaded = downloads::isDownloaded, downloaded = { downloads.downloaded.value }).also {
+            it.addSource(has = waveCache::has, tracks = { waveCache.tracks })
+        }
+    }
+
+    /**
+     * Офлайн-режим (`general.offline`). Флаг уже поднят `OfflineMode.restore` в `onCreate`; здесь — переключение: синк и
+     * очередь «Скачать» подхватывают смену (`onChanged`).
+     */
+    val offlineMode: OfflineMode by lazy {
+        OfflineMode(
+            store = PrefsOfflineFlagStore(getSharedPreferences(SETTINGS_PREFS, Context.MODE_PRIVATE)),
+            availability = offlineAvailability,
+            suggestEnabled = { downloadSettings.offlineSuggest },
+            onChanged = ::offlineChanged,
         )
     }
 
@@ -179,6 +258,7 @@ class SonarApp : Application() {
     }
 
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val downloadScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     // обмен входами читает ключи из Keystore каждый цикл — не на главном потоке
     private val syncScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -284,11 +364,69 @@ class SonarApp : Application() {
     override fun onCreate() {
         super.onCreate()
         instance = this
+        // офлайн-флаг — самым первым делом, до любого сетевого запроса (docs/OFFLINE.md §4.1)
+        OfflineMode.restore(PrefsOfflineFlagStore(getSharedPreferences(SETTINGS_PREFS, Context.MODE_PRIVATE)))
         // аккаунт — первым: его чтение Keystore идёт на IO и должно начаться раньше, чем окно дойдёт до `SonarApp.account`
         connectAccount()
+        // загрузки — сразу следом: `DownloadStore.load()` читает индекс и проверяет файлы на IO, пока окно и плеер
+        // доходят до `SonarApp.downloads`
+        connectDownloads()
         connectPlayer()
         connectLifecycle()
         appScope.launch(Dispatchers.IO) { lyricsStore.prune() }
+    }
+
+    /**
+     * Скачанное и офлайн (A7): очередь «Скачать» продолжается с запуска; смена сети будит её и автоскачивание Любимых;
+     * пропажа сети — плашка «включить офлайн» (`OfflineMode.networkChanged`). Всё на IO: читает `downloads.json` и базу.
+     * Диск читает `DownloadStore.load()` на IO (не конструктор): пока он не кончил, экраны видят пустой список и «не скачан».
+     */
+    private fun connectDownloads() {
+        appScope.launch(Dispatchers.IO) {
+            try {
+                // первым делом — оба хранилища: `load()` читает диск (индекс, `exists` по записям, чистка `.part`)
+                val store = downloads
+                store.load()
+                waveCache
+                val offline = offlineMode
+                val network = networkStatus
+                network.start()
+                launch {
+                    network.state.map { it.isOnline }.distinctUntilChanged().collect { offline.networkChanged(it) }
+                }
+                launch {
+                    network.state.map { it.isUnmetered }.distinctUntilChanged().collect {
+                        store.resume()
+                        fillLikedDownloads()
+                    }
+                }
+                launch { library.liked.collect { fillLikedDownloads() } }
+                store.resume()
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (error: Exception) {
+                Log.w(TAG, "запуск загрузок не прошёл: ${error.javaClass.simpleName}")
+            }
+        }
+    }
+
+    private fun fillLikedDownloads() {
+        LikedAutoDownload.fill(library.liked.value, downloads, downloadSettings, networkStatus.isUnmetered)
+    }
+
+    /**
+     * Офлайн включили / выключили (флаг уже записан). Включили — синк стоп, начатые загрузки обрываются и ждут в очереди;
+     * выключили — синк снова (если вошли), очередь и автоскачивание продолжаются.
+     */
+    private fun offlineChanged(isOn: Boolean) {
+        if (isOn) {
+            if (syncServiceDelegate.isInitialized()) syncService.stop()
+            downloads.interruptAll()
+            return
+        }
+        if (accountStore.sessionToken != null) syncService.start()
+        downloads.resume()
+        fillLikedDownloads()
     }
 
     /**
@@ -419,6 +557,8 @@ class SonarApp : Application() {
         private const val SYNC_FILE = "sync.json"
         private const val SYNC_BLOBS = "sync-blobs"
         private const val REMOVED_PREFS = "removed_tracks"
+        private const val DOWNLOADS_DIR = "Downloads"
+        private const val WAVE_CACHE_DIR = "WaveCache"
         private lateinit var instance: SonarApp
         private const val SETTINGS_PREFS = "settings"
 
@@ -457,6 +597,15 @@ class SonarApp : Application() {
 
         /** Капсула дня. */
         val capsule: CapsuleStore get() = instance.capsule
+
+        /** Скачанные треки и очередь «Скачать». */
+        val downloads: DownloadStore get() = instance.downloads
+
+        /** Кэш волны без сети: файлы следующих треков волны. */
+        val waveCache: WaveCache get() = instance.waveCache
+
+        /** Офлайн-режим: флаг, плашка «Сеть пропала», что доступно без сети. */
+        val offline: OfflineMode get() = instance.offlineMode
 
         /** Синк медиатеки: «Синхронизировать», «Отправить / Получить целиком», защита от массового удаления. */
         val sync: SyncService get() = instance.syncService

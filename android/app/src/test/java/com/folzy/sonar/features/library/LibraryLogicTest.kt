@@ -5,6 +5,7 @@ import com.folzy.sonar.core.model.AlbumRef
 import com.folzy.sonar.core.model.Artist
 import com.folzy.sonar.core.model.ArtistRef
 import com.folzy.sonar.core.model.Track
+import com.folzy.sonar.core.offline.OfflineFilter
 import com.folzy.sonar.core.storage.FollowedArtist
 import com.folzy.sonar.core.storage.SavedAlbum
 import com.folzy.sonar.core.storage.SonarPlaylist
@@ -102,7 +103,7 @@ class LibraryLogicTest {
 
     @Test
     fun `offline with a removed shelf falls back to all`() {
-        val result = content(LibraryFilter(shelf = Shelf.Albums, offline = true), playlists = listOf(playlist("a")))
+        val result = content(LibraryFilter(shelf = Shelf.Albums, offline = true), playlists = listOf(playlist("a", tracks = listOf(track(1)))))
 
         assertEquals(listOf("liked", "playlist-a"), result.keys())
     }
@@ -254,6 +255,55 @@ class LibraryLogicTest {
 
         assertEquals(listOf("liked"), result.keys())
         assertNull(result.empty)
+    }
+
+    // endregion
+
+    // region скачанное и офлайн
+
+    @Test
+    fun `downloaded tile sits right after liked and only when something is downloaded`() {
+        val lists = listOf(playlist("a"))
+
+        val with = LibraryLogic.content(LibraryFilter(), emptyList(), lists, emptyList(), emptyList(), likedTitle = "Любимые", downloadedCount = 3, downloadedTitle = "Скачанное")
+        val without = LibraryLogic.content(LibraryFilter(), emptyList(), lists, emptyList(), emptyList(), likedTitle = "Любимые", downloadedCount = 0, downloadedTitle = "Скачанное")
+
+        assertEquals(listOf("liked", "downloaded", "playlist-a"), with.keys())
+        assertEquals(listOf("liked", "playlist-a"), without.keys())
+    }
+
+    @Test
+    fun `downloaded tile follows the search query`() {
+        val result = LibraryLogic.content(
+            LibraryFilter(query = "скач"), emptyList(), emptyList(), emptyList(), emptyList(),
+            likedTitle = "Любимые", downloadedCount = 1, downloadedTitle = "Скачанное",
+        )
+
+        assertEquals(listOf("downloaded"), result.keys())
+    }
+
+    @Test
+    fun `offline hides playlists with nothing on the phone`() {
+        val playable = track(1)
+        val away = track(2)
+        val lists = listOf(playlist("here", tracks = listOf(playable, away)), playlist("gone", tracks = listOf(away)), playlist("empty"))
+        val onPhone = OfflineFilter { it == playable.ref }
+
+        val offline = LibraryLogic.ownPlaylists(lists, LibraryFilter(offline = true), onPhone)
+        val online = LibraryLogic.ownPlaylists(lists, LibraryFilter(), onPhone)
+
+        assertEquals(listOf("here"), offline.map { it.id })
+        assertEquals(listOf("here", "gone", "empty"), online.map { it.id })
+    }
+
+    @Test
+    fun `count line shows available of total only offline`() {
+        val list = listOf(track(1), track(2), track(3))
+        val onPhone = OfflineFilter { it == "sc:1" }
+
+        assertEquals("1 из 3 · офлайн", LibraryLogic.countLine(list, offline = true, filter = onPhone))
+        assertEquals("3 трека", LibraryLogic.countLine(list, offline = false, filter = onPhone))
+        assertEquals("3 трека", LibraryLogic.countLine(list, offline = true, filter = OfflineFilter.all))
     }
 
     // endregion

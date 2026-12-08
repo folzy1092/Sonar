@@ -3,6 +3,7 @@ import Foundation
 import FoundationNetworking
 #endif
 
+// Android — core/downloads/MusicCoreDownload.kt, HttpDownloadFetcher.kt, менять в обоих местах (только комментарий, код не менялся).
 // Связка общих объектов с `MusicCore`. Отдельным файлом: подборки, волна, загрузки и конвертер
 // написаны против протоколов (`MusicSource`, `DownloadFetcher`) и проверяются без сети и без
 // Keychain — а здесь им дают настоящий источник.

@@ -1,5 +1,6 @@
 import Foundation
 
+// Android — core/offline/OfflineMix.kt, менять в обоих местах (только комментарий, код не менялся).
 // «Sonar Mix офлайн» (`docs/OFFLINE.md` §6.1): микс только из того, что играет без сети. Порт ПК
 // `windows/src/lib/offline-mix.ts` — **менять в обоих местах** (веса, пороги, порядок очков, тесты `OfflineMixTests` и
 // `offline-mix.test.ts`). Никаких похожих из сервисов: порядок по своим сигналам (лайк, прослушивания, давность,

@@ -28,6 +28,7 @@ import com.folzy.sonar.core.model.Track
 import com.folzy.sonar.core.net.OfflineFlag
 import com.folzy.sonar.core.providers.PlaylistContents
 import com.folzy.sonar.core.storage.PlaylistStore
+import com.folzy.sonar.features.offline.DownloadAllButton
 import com.folzy.sonar.ui.components.CircleButton
 import com.folzy.sonar.ui.components.CoverImage
 import com.folzy.sonar.ui.components.HintCard
@@ -96,6 +97,7 @@ fun ServicePlaylistScreen(
             removable = false,
             placeholder = placeholderFor(state, model::retry),
             actions = {
+                DownloadAllButton(tracks)
                 if (loaded != null && !offline && ServicePlaylistLogic.canSave(tracks.size)) {
                     SaveToMineButton(store, ref, shownTitle, tracks, onOpenPlaylist, onSaved = { saved = it })
                 }

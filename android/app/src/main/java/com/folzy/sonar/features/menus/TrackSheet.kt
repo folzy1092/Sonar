@@ -20,6 +20,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -29,6 +30,8 @@ import com.folzy.sonar.R
 import com.folzy.sonar.core.i18n.t
 import com.folzy.sonar.core.library.ArtistPrefs
 import com.folzy.sonar.core.model.Track
+import com.folzy.sonar.features.offline.DownloadMenuLogic
+import com.folzy.sonar.features.offline.DownloadRow
 import com.folzy.sonar.ui.components.CoverImage
 import com.folzy.sonar.ui.components.pressable
 import com.folzy.sonar.ui.theme.Sp
@@ -36,13 +39,14 @@ import com.folzy.sonar.ui.theme.Theme
 import com.folzy.sonar.ui.theme.TypeScale
 
 // Меню трека — порт `TrackSheet` iPhone (`Features/Menus/TrackSheet.swift`): шапка с обложкой, названием и исполнителем,
-// ниже строки действий. Состав — `TrackMenuLogic` (только то, что уже работает на Android). Лист показывает общий
+// ниже строки действий. Состав — `TrackMenuLogic` (только то, что уже работает на Android); состояние строки «Скачать» — `DownloadMenuLogic`. Лист показывает общий
 // `TrackMenuHost`, экраны меню не держат.
 
 private val HeaderCoverSide = 64.dp
 private val HeaderCoverRadius = 12.dp
 private val RowIconSide = 24.dp
 private val RowMinHeight = 56.dp
+private const val DISABLED_ALPHA = 0.5f
 
 /** Что сделать по пункту; закрытие листа и тост — на стороне [TrackMenuHost]. */
 class TrackSheetActions(
@@ -52,6 +56,8 @@ class TrackSheetActions(
     val onPlayNext: () -> Unit,
     val onOpenArtist: () -> Unit,
     val onOpenAlbum: () -> Unit,
+    val onDownload: () -> Unit,
+    val onRemoveDownload: () -> Unit,
     val onRemove: () -> Unit,
     val onShare: () -> Unit,
 )
@@ -62,6 +68,7 @@ fun TrackSheet(
     track: Track,
     liked: Boolean,
     canRemove: Boolean,
+    download: DownloadRow,
     actions: TrackSheetActions,
     onDismiss: () -> Unit,
 ) {
@@ -102,6 +109,7 @@ fun TrackSheet(
                         subtitle = TrackMenuLogic.album(track)?.title,
                         onClick = actions.onOpenAlbum,
                     )
+                    TrackMenuAction.Download -> DownloadMenuRow(download, actions)
                     TrackMenuAction.RemoveFromPlaylist -> SheetMenuRow(
                         icon = R.drawable.ic_minus_circle,
                         title = t("Удалить из плейлиста"),
@@ -113,6 +121,33 @@ fun TrackSheet(
             }
             if (TrackMenuAction.RemoveFromPlaylist !in menu) ArtistTaste(track, onDismiss)
         }
+    }
+}
+
+/** «Скачать» / «Скачивается… N %» / «Удалить загрузку» — `downloadRow` iPhone; в офлайне «Удалить загрузку» остаётся. */
+@Composable
+private fun DownloadMenuRow(row: DownloadRow, actions: TrackSheetActions) {
+    when (row) {
+        DownloadRow.Hidden -> Unit
+        DownloadRow.Download -> SheetMenuRow(
+            icon = R.drawable.ic_download,
+            title = t("Скачать"),
+            subtitle = t("В файл на телефоне — играет без интернета"),
+            onClick = actions.onDownload,
+        )
+        is DownloadRow.Downloading -> SheetMenuRow(
+            icon = R.drawable.ic_download,
+            title = t("Скачивается…"),
+            subtitle = DownloadMenuLogic.percentText(row.percent),
+            onClick = {},
+            enabled = false,
+        )
+        DownloadRow.Remove -> SheetMenuRow(
+            icon = R.drawable.ic_trash,
+            title = t("Удалить загрузку"),
+            subtitle = t("Освободит место на телефоне"),
+            onClick = actions.onRemoveDownload,
+        )
     }
 }
 
@@ -170,9 +205,14 @@ internal fun SheetMenuRow(
     subtitle: String? = null,
     tint: Color = Theme.text,
     iconTint: Color = tint,
+    enabled: Boolean = true,
 ) {
     Row(
-        modifier.fillMaxWidth().heightIn(min = RowMinHeight).pressable(scale = 0.98f, onClick = onClick),
+        modifier
+            .fillMaxWidth()
+            .heightIn(min = RowMinHeight)
+            .graphicsLayer { alpha = if (enabled) 1f else DISABLED_ALPHA }
+            .pressable(scale = 0.98f, enabled = enabled, onClick = onClick),
         horizontalArrangement = Arrangement.spacedBy(Sp.s4),
         verticalAlignment = Alignment.CenterVertically,
     ) {

@@ -28,7 +28,7 @@ import java.util.concurrent.atomic.AtomicInteger
 // Текст текущего трека — порт `ios/Sonar/Core/Lyrics/LyricsStore.swift` (на ПК — `windows/src/lyrics/lyrics.svelte.ts`):
 // память на ~100 треков → кэш на телефоне (`LyricsCache`) → поиск (`ServerFirstLyrics`: свой текст Sonar → lrclib →
 // Genius), предзагрузка следующего, сдвиг синхронизации на трек. Не перенесено (шаги A5 дальше): аннотации Genius, перевод,
-// транслитерация, настройки вида, скачанные треки (`pin`).
+// транслитерация, настройки вида. Скачанные треки (`pin` / `unpin`, A7) — текст рядом, в `Downloads/lyrics`.
 
 /** Что показывать на экране текста. */
 sealed interface LyricsState {
@@ -94,6 +94,8 @@ class LyricsStore(
     private val clock: () -> Long = System::currentTimeMillis,
     private val io: CoroutineDispatcher = Dispatchers.IO,
     private val journal: Journal = Journal.None,
+    /** Тексты скачанных треков (`Downloads/lyrics`, вне `cacheDir`): `prune` их не трогает. `null` — не хранить. */
+    private val pinned: LyricsCache? = null,
 ) {
     private val stateFlow = MutableStateFlow<LyricsState>(LyricsState.Idle)
     private val trackRefFlow = MutableStateFlow<String?>(null)
@@ -210,8 +212,15 @@ class LyricsStore(
             lyrics?.let { recheckOwn(track, it) }
             return lyrics
         }
+        // скачанный трек: текст рядом; без сети годится и «не найдено» любой давности
+        val offlineNow = offline()
+        val saved = pinned?.let { withContext(io) { it.get(ref, clock()) } }
+        if (saved != null && (saved.lyrics != null || offlineNow)) {
+            remember(ref, saved.lyrics)
+            return saved.lyrics
+        }
         // без сети годится и «не найдено» любой давности
-        if (offline()) {
+        if (offlineNow) {
             val old = withContext(io) { cache.get(ref, clock()) }
             if (old != null) {
                 remember(ref, old.lyrics)
@@ -229,6 +238,7 @@ class LyricsStore(
                 val found = provider.find(query)
                 val saved = found?.takeIf { it.lines.isNotEmpty() }
                 cache.put(ref, saved, clock())
+                if (pinned?.file(ref)?.exists() == true) pinned.put(ref, saved, clock())
                 remember(ref, saved)
                 saved
             }.also { created ->
@@ -246,6 +256,27 @@ class LyricsStore(
             currentCoroutineContext().ensureActive()
             throw LyricsSourceError(0, "поиск отменён")
         }
+    }
+
+    /**
+     * Трек скачан — текст рядом с ним. Текста нет — пустая запись: найдётся позже — поиск её обновит. Сеть упала — ничего
+     * не пишем.
+     */
+    suspend fun pin(track: Track) {
+        val store = pinned ?: return
+        val found = try {
+            fetch(track)
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (_: Exception) {
+            return
+        }
+        withContext(io) { store.put(track.ref, found, clock()) }
+    }
+
+    /** Скачанный трек удалён. */
+    fun unpin(ref: String) {
+        pinned?.remove(ref)
     }
 
     /** Свой текст могли добавить, поменять или снять в админке (PACK_1 §5): кэш показываем сразу, сверяем фоном. */

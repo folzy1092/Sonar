@@ -194,6 +194,7 @@ private fun EmptyList(kind: ListEmpty, modifier: Modifier = Modifier) {
         ListEmpty.Liked -> R.drawable.ic_heart to t("Нажми ♥ у трека — он появится здесь")
         ListEmpty.Playlist -> R.drawable.ic_music to t("Добавляй треки через меню трека: «Добавить в плейлист».")
         ListEmpty.Service -> R.drawable.ic_music to t("В плейлисте пусто")
+        ListEmpty.Downloaded -> R.drawable.ic_download to t("Скачанные треки играют без интернета. Скачать — в меню трека или плейлиста")
     }
     HintCard(icon, text, modifier.padding(top = Sp.s6))
 }

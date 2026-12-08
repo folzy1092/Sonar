@@ -5,6 +5,8 @@ import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.fadeIn
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
@@ -20,6 +22,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.LaunchedEffect
@@ -65,6 +68,11 @@ import com.folzy.sonar.features.library.PlaylistScreen
 import com.folzy.sonar.features.library.ServiceListsCache
 import com.folzy.sonar.features.library.ServicePlaylistScreen
 import com.folzy.sonar.features.menus.TrackMenuHost
+import com.folzy.sonar.features.offline.DownloadedScreen
+import com.folzy.sonar.features.offline.OfflineHome
+import com.folzy.sonar.features.offline.OfflinePill
+import com.folzy.sonar.features.offline.OfflineSuggestBanner
+import com.folzy.sonar.features.offline.toast
 import com.folzy.sonar.features.player.EqualizerSheet
 import com.folzy.sonar.features.player.FullPlayerScreen
 import com.folzy.sonar.features.player.LyricsPane
@@ -75,6 +83,7 @@ import com.folzy.sonar.features.search.SearchController
 import com.folzy.sonar.features.search.SearchScreen
 import com.folzy.sonar.features.settings.ServicesScreen
 import com.folzy.sonar.features.settings.SettingsScreen
+import com.folzy.sonar.features.settings.StorageScreen
 import com.folzy.sonar.features.settings.TasteScreen
 import com.folzy.sonar.features.settings.rememberServicesController
 import com.folzy.sonar.features.stats.RecapScreen
@@ -82,6 +91,7 @@ import com.folzy.sonar.features.stats.StatsScreen
 import com.folzy.sonar.playback.PlayerController
 import com.folzy.sonar.playback.collectMiniState
 import com.folzy.sonar.ui.theme.SonarTheme
+import com.folzy.sonar.ui.theme.Sp
 import com.folzy.sonar.ui.theme.Theme
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -93,6 +103,9 @@ import kotlinx.coroutines.flow.map
 /** Сколько затемнение под панелью заходит выше неё (BottomFade на iPhone). */
 private const val FADE_REACH = 28f
 private const val FADE_ALPHA = 0.92f
+
+/** Зазор между капсулой «Офлайн» и нижней панелью (`chromeHeight + 10` iPhone). */
+private const val OFFLINE_PILL_GAP = 10f
 
 /** Запас под последней строкой списка сверх панели — как `rootListInset` iPhone (`+ 30`): строка не прячется под затемнением. */
 private const val LIST_BOTTOM_RESERVE = 30f
@@ -169,6 +182,16 @@ private fun RootContent(player: PlayerController, modifier: Modifier = Modifier)
     val chromeOffset = chromeHeight.dp + ChromeLayout.EDGE_PADDING.dp + navBottom
 
     LaunchedEffect(tab, nested) { chrome.setNested(nested) }
+    val offlineOn by SonarApp.offline.state.collectAsState()
+    val suggestOffline by SonarApp.offline.suggesting.collectAsState()
+    val rootContext = LocalContext.current
+    // сообщения очереди «Скачать» («Нет места», «Нет доступа к сети» …) — тостом; прочитанное хранилище забывает
+    val downloadMessage by SonarApp.downloads.message.collectAsState()
+    LaunchedEffect(downloadMessage) {
+        val text = downloadMessage ?: return@LaunchedEffect
+        toast(rootContext, text)
+        SonarApp.downloads.consumeMessage()
+    }
     // «назад» на вложенном экране закрывает его; на корне — системное (выйти из приложения)
     BackHandler(enabled = nested && !playerOpen) { nav.pop(tab) }
     val backDispatcher = LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
@@ -208,19 +231,30 @@ private fun RootContent(player: PlayerController, modifier: Modifier = Modifier)
                     onAtTop = connection::reset,
                 )
                 when (val route = entry.route) {
-                    Route.Home -> HomeScreen(
-                        player = player,
-                        env = env,
-                        onOpenAlbum = { ref, title -> nav.push(tab, Route.Album(ref, title)) },
-                        onOpenArtist = { ref, name -> nav.push(tab, Route.Artist(ref, name)) },
-                        onOpenRecap = { nav.push(tab, Route.Recap(it)) },
-                    )
+                    Route.Home -> if (offlineOn) {
+                        OfflineHome(
+                            player = player,
+                            currentRef = currentRef,
+                            env = env,
+                            onOpenLiked = { nav.push(tab, Route.Liked) },
+                            onOpenDownloaded = { nav.push(tab, Route.Downloaded) },
+                        )
+                    } else {
+                        HomeScreen(
+                            player = player,
+                            env = env,
+                            onOpenAlbum = { ref, title -> nav.push(tab, Route.Album(ref, title)) },
+                            onOpenArtist = { ref, name -> nav.push(tab, Route.Artist(ref, name)) },
+                            onOpenRecap = { nav.push(tab, Route.Recap(it)) },
+                        )
+                    }
                     Route.Library -> LibraryTab(
                         library = SonarApp.library,
                         playlists = SonarApp.playlists,
                         services = serviceLists,
                         env = env,
                         onOpenLiked = { nav.push(tab, Route.Liked) },
+                        onOpenDownloaded = { nav.push(tab, Route.Downloaded) },
                         onOpenPlaylist = { id, name -> nav.push(tab, Route.Playlist(id, name)) },
                         onOpenAlbum = { nav.push(tab, Route.Album(it.ref, it.title)) },
                         onOpenArtist = { nav.push(tab, Route.Artist(it.ref, it.name)) },
@@ -257,6 +291,12 @@ private fun RootContent(player: PlayerController, modifier: Modifier = Modifier)
                         currentRef = currentRef,
                         env = env,
                         onPlay = player::play,
+                    )
+                    Route.Downloaded -> DownloadedScreen(
+                        currentRef = currentRef,
+                        env = env,
+                        onPlay = player::play,
+                        onClose = { nav.pop(tab) },
                     )
                     is Route.Playlist -> PlaylistScreen(
                         store = SonarApp.playlists,
@@ -295,9 +335,11 @@ private fun RootContent(player: PlayerController, modifier: Modifier = Modifier)
                         onOpenServices = { nav.push(tab, Route.Services) },
                         onOpenStats = { nav.push(tab, Route.Stats) },
                         onOpenTaste = { nav.push(tab, Route.Taste) },
+                        onOpenStorage = { nav.push(tab, Route.Storage) },
                         contentPadding = env.padding,
                         modifier = env.modifier,
                     )
+                    Route.Storage -> StorageScreen(contentPadding = env.padding, modifier = env.modifier)
                     Route.Services -> ServicesScreen(controller = services, contentPadding = env.padding, modifier = env.modifier)
                     Route.Stats -> StatsScreen(
                         currentRef = currentRef,
@@ -356,6 +398,14 @@ private fun RootContent(player: PlayerController, modifier: Modifier = Modifier)
                 )
             }
 
+            // офлайн-режим включён — капсула «Офлайн» над нижней панелью, тап выключает (там же, где на iPhone)
+            AnimatedVisibility(
+                visible = offlineOn && !(nested && !hasMini) && !fullScreen,
+                modifier = Modifier.align(Alignment.BottomStart).padding(start = Sp.gutter, bottom = chromeOffset + OFFLINE_PILL_GAP.dp),
+                enter = fadeIn() + scaleIn(initialScale = 0.9f),
+                exit = fadeOut() + scaleOut(targetScale = 0.9f),
+            ) { OfflinePill() }
+
             // полный плеер поверх панели; закрытие — в `FullPlayerScreen` (⌄, смахивание вниз, «назад»)
             AnimatedVisibility(
                 visible = playerOpen && hasMini,
@@ -369,6 +419,14 @@ private fun RootContent(player: PlayerController, modifier: Modifier = Modifier)
                     soundSheet = { dismiss -> SoundAndEqualizer(player, dismiss) },
                 )
             }
+
+            // пропала сеть — предложить офлайн-режим; сам режим не включается
+            AnimatedVisibility(
+                visible = suggestOffline,
+                modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(horizontal = Sp.s4, vertical = Sp.s2),
+                enter = fadeIn() + slideInVertically { -it },
+                exit = fadeOut() + slideOutVertically { -it },
+            ) { OfflineSuggestBanner() }
         }
     }
 }
