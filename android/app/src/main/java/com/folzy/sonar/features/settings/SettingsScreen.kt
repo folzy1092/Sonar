@@ -21,6 +21,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import com.folzy.sonar.R
 import com.folzy.sonar.SonarApp
+import com.folzy.sonar.features.update.UpdatesLinkRow
 import com.folzy.sonar.core.account.AccountState
 import com.folzy.sonar.core.i18n.t
 import com.folzy.sonar.features.player.EqualizerLogic
@@ -44,6 +45,7 @@ fun SettingsScreen(
     onOpenStats: () -> Unit,
     onOpenTaste: () -> Unit,
     onOpenStorage: () -> Unit,
+    onOpenUpdates: () -> Unit,
     contentPadding: PaddingValues,
     modifier: Modifier = Modifier,
 ) {
@@ -94,6 +96,7 @@ fun SettingsScreen(
         }
         item { NetworkSection() }
         item { SettingsCard { StorageLinkRow(onClick = onOpenStorage) } }
+        item { SettingsCard { UpdatesLinkRow(onClick = onOpenUpdates) } }
         (accountState as? AccountState.SignedIn)?.let { signedIn ->
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(Sp.s5)) {

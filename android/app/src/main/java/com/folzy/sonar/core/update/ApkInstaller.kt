@@ -1,0 +1,381 @@
+package com.folzy.sonar.core.update
+
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageInstaller
+import android.app.PendingIntent
+import com.folzy.sonar.core.i18n.t
+import java.io.File
+import java.io.IOException
+import kotlin.coroutines.coroutineContext
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.job
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
+
+// Установка обновления на устройстве: APK с сервера → файл `cacheDir/updates/Sonar-<сборка>.apk` → сессия PackageInstaller →
+// системное окно подтверждения. Только Android: на iPhone это `SelfUpdater` с подписью IPA и InstallServer (не переносится).
+// Нужно разрешение «Установка неизвестных приложений» (`REQUEST_INSTALL_PACKAGES`): без него «Обновить» ведёт в системные
+// настройки. Подпись у обновления должна совпадать с установленной — иначе установщик ответит `FAILURE_CONFLICT`.
+// Чистая часть (имена файлов, сверка размера, статусы установщика, стадии) проверяется юнит-тестами на JVM.
+
+/** Имена файлов обновления и сверка размера. */
+object ApkFiles {
+    const val DIRECTORY = "updates"
+
+    fun name(build: Int): String = "Sonar-$build.apk"
+
+    /** Недокачанное лежит рядом под этим именем и становится APK только после сверки. */
+    fun partName(build: Int): String = "${name(build)}.part"
+
+    /** Размер сошёлся с объявленным; размера нет — годится любой непустой файл. */
+    fun sizeMatches(expected: Long?, actual: Long): Boolean = if (expected != null && expected > 0) actual == expected else actual > 0
+
+    /** Чужие и недокачанные файлы каталога (кроме APK этой сборки) — на удаление. */
+    fun stale(names: List<String>, keepBuild: Int): List<String> = names.filter { it != name(keepBuild) }
+
+    private val NAME = Regex("""Sonar-(\d+)\.apk(\.part)?""")
+
+    /** Номер сборки из имени `Sonar-<сборка>.apk[.part]`; чужое имя — `null`. */
+    fun buildOf(name: String): Int? = NAME.matchEntire(name)?.groupValues?.get(1)?.toIntOrNull()
+
+    /**
+     * Что удалить на старте приложения: APK сборок не новее установленной (уже стоят, нужды в них нет) и любые `.part`
+     * (скачивание при старте не идёт, значит, это огрызки прерванной загрузки). Чужие имена не трогаем.
+     */
+    fun obsolete(names: List<String>, installedBuild: Int): List<String> = names.filter { name ->
+        val build = buildOf(name) ?: return@filter false
+        name.endsWith(".part") || build <= installedBuild
+    }
+}
+
+/** Что ответил системный установщик. */
+sealed interface InstallOutcome {
+    /** Нужно подтверждение пользователя — окно открывает приёмник. */
+    data object PendingUserAction : InstallOutcome
+
+    data object Success : InstallOutcome
+
+    /** `reason` — русский ключ словаря. */
+    data class Failure(val reason: String) : InstallOutcome
+
+    companion object {
+        /** Статус `PackageInstaller.EXTRA_STATUS` → итог. */
+        fun from(status: Int): InstallOutcome = when (status) {
+            PackageInstaller.STATUS_PENDING_USER_ACTION -> PendingUserAction
+            PackageInstaller.STATUS_SUCCESS -> Success
+            PackageInstaller.STATUS_FAILURE_ABORTED -> Failure("Установка отменена")
+            PackageInstaller.STATUS_FAILURE_BLOCKED -> Failure("Установку заблокировал телефон")
+            PackageInstaller.STATUS_FAILURE_CONFLICT, PackageInstaller.STATUS_FAILURE_INCOMPATIBLE ->
+                Failure("Сборка не подходит к установленному Sonar")
+            PackageInstaller.STATUS_FAILURE_INVALID -> Failure("Файл обновления повреждён, скачай заново")
+            PackageInstaller.STATUS_FAILURE_STORAGE -> Failure("Не хватает места на телефоне")
+            else -> Failure("Установка не удалась")
+        }
+    }
+}
+
+/** Стадия обновления на устройстве. */
+sealed interface InstallStage {
+    data object Idle : InstallStage
+
+    /** Нет разрешения «Установка неизвестных приложений»: сначала системные настройки. */
+    data object NeedsPermission : InstallStage
+
+    /** `total` — 0, если размер неизвестен. */
+    data class Downloading(val received: Long, val total: Long) : InstallStage {
+        val fraction: Float get() = if (total > 0) (received.toFloat() / total).coerceIn(0f, 1f) else 0f
+    }
+
+    /** APK у установщика; окно подтверждения открыто — ждём нажатия в нём. */
+    data object Confirming : InstallStage
+
+    /**
+     * Установщик просит подтверждение, но окно из фона Android 10+ не показывает. Окно ждёт здесь: экран открывает его,
+     * когда пользователь вернулся в приложение, или по кнопке «Открыть установщик».
+     */
+    data class AwaitingUser(val window: ConfirmWindow) : InstallStage
+
+    /** `reason` — русский ключ словаря, `params` — подстановки `{name}`. */
+    data class Failed(val reason: String, val params: Map<String, String> = emptyMap()) : InstallStage {
+        fun text(): String = t(reason, params)
+    }
+}
+
+/** Системное окно подтверждения установки (`Intent` из ответа установщика; за функцией, чтобы JVM-тесты не трогали `Intent`). */
+fun interface ConfirmWindow {
+    fun open(context: Context)
+}
+
+/** Ошибка скачивания с русским ключом словаря; `httpCode` — код ответа сервера, 0 — ответа не было. */
+class ApkDownloadException(val reason: String, val params: Map<String, String> = emptyMap(), val httpCode: Int = 0) : IOException(reason)
+
+interface ApkDownloading {
+    /** Скачивает APK сборки `build`; готовый файл с верным размером. `onProgress(получено, всего)`, всего 0 — неизвестно. */
+    suspend fun download(url: String, build: Int, expectedSize: Long?, onProgress: (Long, Long) -> Unit): File
+
+    /** Старт приложения: убрать файлы уже установленных сборок и висячие `.part` ([ApkFiles.obsolete]). Блокирующий. */
+    fun removeObsolete(installedBuild: Int) {}
+}
+
+/** Скачивание APK — потоком в `.part`, размер сверяется до переименования. Сеть — только через общий клиент. */
+class ApkDownloader(private val client: OkHttpClient, private val directory: File) : ApkDownloading {
+    override suspend fun download(url: String, build: Int, expectedSize: Long?, onProgress: (Long, Long) -> Unit): File =
+        withContext(Dispatchers.IO) {
+            directory.mkdirs()
+            directory.list()?.let { names -> ApkFiles.stale(names.toList(), build) }?.forEach { File(directory, it).delete() }
+            val target = File(directory, ApkFiles.name(build))
+            if (ApkFiles.sizeMatches(expectedSize, target.length()) && target.exists()) {
+                onProgress(target.length(), target.length())
+                return@withContext target
+            }
+            val part = File(directory, ApkFiles.partName(build))
+            val call = client.newCall(Request.Builder().url(url).build())
+            val cancelOnStop = coroutineContext.job.invokeOnCompletion { call.cancel() }
+            try {
+                call.execute().use { response ->
+                    if (!response.isSuccessful) {
+                        throw ApkDownloadException("Сервер обновлений ответил {code}", mapOf("code" to "${response.code}"), response.code)
+                    }
+                    val total = expectedSize ?: response.body.contentLength().takeIf { it > 0 } ?: 0L
+                    val written = copy(response.body.byteStream(), part, total, onProgress)
+                    if (!ApkFiles.sizeMatches(total.takeIf { it > 0 }, written)) {
+                        part.delete()
+                        throw ApkDownloadException("Файл скачался не целиком")
+                    }
+                }
+                target.delete()
+                if (!part.renameTo(target)) throw ApkDownloadException("Не удалось сохранить файл обновления")
+                target
+            } catch (error: Throwable) {
+                part.delete()
+                throw error
+            } finally {
+                cancelOnStop.dispose()
+            }
+        }
+
+    override fun removeObsolete(installedBuild: Int) {
+        directory.list()?.let { ApkFiles.obsolete(it.toList(), installedBuild) }?.forEach { File(directory, it).delete() }
+    }
+
+    private suspend fun copy(input: java.io.InputStream, out: File, total: Long, onProgress: (Long, Long) -> Unit): Long {
+        var written = 0L
+        var lastReport = 0L
+        val buffer = ByteArray(BUFFER_BYTES)
+        input.use { source ->
+            out.outputStream().use { sink ->
+                while (true) {
+                    coroutineContext.ensureActive()
+                    val read = source.read(buffer)
+                    if (read < 0) break
+                    sink.write(buffer, 0, read)
+                    written += read
+                    if (written - lastReport >= REPORT_STEP_BYTES) {
+                        lastReport = written
+                        onProgress(written, total)
+                    }
+                }
+            }
+        }
+        onProgress(written, total)
+        return written
+    }
+
+    private companion object {
+        const val BUFFER_BYTES = 64 * 1024
+        const val REPORT_STEP_BYTES = 256 * 1024L
+    }
+}
+
+/** Системная часть установки (у теста — подмена). */
+interface SystemInstaller {
+    fun canInstall(): Boolean
+
+    /** Отдать APK установщику. Блокирующий: вызывается не с главного потока. */
+    fun commit(apk: File)
+}
+
+/** `PackageInstaller`: сессия на весь APK, ответ — в [UpdateInstallReceiver]. */
+class PackageSessionInstaller(private val context: Context) : SystemInstaller {
+    override fun canInstall(): Boolean = context.packageManager.canRequestPackageInstalls()
+
+    override fun commit(apk: File) {
+        val installer = context.packageManager.packageInstaller
+        installer.mySessions.forEach { runCatching { installer.abandonSession(it.sessionId) } }
+        val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
+            setAppPackageName(context.packageName)
+            setSize(apk.length())
+        }
+        val id = installer.createSession(params)
+        try {
+            installer.openSession(id).use { session ->
+                apk.inputStream().use { input ->
+                    session.openWrite(APK_ENTRY, 0, apk.length()).use { out ->
+                        input.copyTo(out)
+                        session.fsync(out)
+                    }
+                }
+                session.commit(resultIntent().intentSender)
+            }
+        } catch (error: Exception) {
+            runCatching { installer.abandonSession(id) }
+            throw error
+        }
+    }
+
+    /** Явный приёмник и изменяемый PendingIntent: установщик дописывает в него статус. */
+    private fun resultIntent(): PendingIntent {
+        val intent = Intent(context, UpdateInstallReceiver::class.java).setPackage(context.packageName)
+        return PendingIntent.getBroadcast(context, REQUEST_CODE, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE)
+    }
+
+    private companion object {
+        const val APK_ENTRY = "sonar.apk"
+        const val REQUEST_CODE = 4117
+    }
+}
+
+/** Скачать → передать установщику, со стадиями для экрана. */
+class ApkInstaller(
+    private val downloader: ApkDownloading,
+    private val system: SystemInstaller,
+    private val scope: CoroutineScope,
+    private val io: CoroutineDispatcher = Dispatchers.IO,
+    /** Номер установленной сборки: файлы не новее неё на старте удаляются. */
+    private val installedBuild: Int = 0,
+    /**
+     * Свежая лента: объявленная сборка `build` с новой подписанной ссылкой; `null` — в ленте её больше нет. Не получилось
+     * спросить ленту — [ApkDownloadException] с причиной.
+     */
+    private val refreshRelease: suspend (build: Int) -> UpdateRelease? = { null },
+) {
+    private val stageFlow = MutableStateFlow<InstallStage>(InstallStage.Idle)
+    private var job: Job? = null
+
+    val stage: StateFlow<InstallStage> = stageFlow.asStateFlow()
+
+    val isRunning: Boolean get() = job?.isActive == true
+
+    /** На старте приложения, на IO: убрать APK установленных сборок и огрызки `.part`. Пока что-то качается — не трогаем. */
+    fun cleanUp() {
+        scope.launch(io) {
+            if (!isRunning) downloader.removeObsolete(installedBuild)
+        }
+    }
+
+    fun start(release: UpdateRelease) {
+        if (isRunning) return
+        val url = release.manifest.apkUrl
+        if (url == null) {
+            stageFlow.value = InstallStage.Failed("Установка не удалась")
+            return
+        }
+        if (!system.canInstall()) {
+            stageFlow.value = InstallStage.NeedsPermission
+            return
+        }
+        stageFlow.value = InstallStage.Downloading(0, release.manifest.size ?: 0)
+        // «Отменить» → «Обновить»: прежняя задача ещё сворачивается и удаляет свой `.part`; новая ждёт её конца
+        val previous = job
+        val next = scope.launch(start = CoroutineStart.LAZY) {
+            previous?.cancelAndJoin()
+            run(url, release, coroutineContext.job)
+        }
+        job = next
+        next.start()
+    }
+
+    /** Только текущая задача пишет в стадию: отменённая и вытесненная молчат. */
+    private fun isCurrent(self: Job): Boolean = job === self && self.isActive
+
+    private fun publish(self: Job, stage: InstallStage) {
+        if (isCurrent(self)) stageFlow.value = stage
+    }
+
+    private suspend fun run(url: String, release: UpdateRelease, self: Job) {
+        try {
+            val file = download(url, release) { received, total -> publish(self, InstallStage.Downloading(received, total)) }
+            publish(self, InstallStage.Confirming)
+            withContext(io) { system.commit(file) }
+        } catch (cancel: CancellationException) {
+            throw cancel // `Idle` выставил `cancel()`; новая стадия — уже не наша
+        } catch (error: ApkDownloadException) {
+            publish(self, InstallStage.Failed(error.reason, error.params))
+        } catch (error: IOException) {
+            publish(self, InstallStage.Failed("Нет связи с сервером обновлений"))
+        } catch (error: SecurityException) {
+            publish(self, InstallStage.Failed("Установку заблокировал телефон"))
+        } catch (error: Exception) {
+            // кривой URL (`IllegalArgumentException`), `createSession` / `openWrite` и всё прочее: приложение не падает
+            publish(self, InstallStage.Failed("Установка не удалась"))
+        }
+    }
+
+    /** Подписанная ссылка на закрытую сборку живёт сутки: на 403 / 404 один раз берём свежую из ленты и повторяем. */
+    private suspend fun download(url: String, release: UpdateRelease, onProgress: (Long, Long) -> Unit): File {
+        try {
+            return downloader.download(url, release.build, release.manifest.size, onProgress)
+        } catch (error: ApkDownloadException) {
+            if (error.httpCode != HTTP_FORBIDDEN && error.httpCode != HTTP_NOT_FOUND) throw error
+        }
+        val fresh = refreshRelease(release.build) ?: throw ApkDownloadException("Этой сборки в ленте больше нет, проверь обновления ещё раз")
+        val freshUrl = fresh.manifest.apkUrl ?: throw ApkDownloadException("Этой сборки в ленте больше нет, проверь обновления ещё раз")
+        return downloader.download(freshUrl, fresh.build, fresh.manifest.size, onProgress)
+    }
+
+    fun cancel() {
+        job?.cancel()
+        stageFlow.value = InstallStage.Idle
+    }
+
+    /** Вернулись из системных настроек: разрешение выдали — «Обновить» снова доступна. */
+    fun refreshPermission() {
+        if (stageFlow.value == InstallStage.NeedsPermission && system.canInstall()) stageFlow.value = InstallStage.Idle
+    }
+
+    /** Ответ установщика ([UpdateInstallReceiver]). Успех стадию не трогает: приложение вот-вот закроется и обновится. */
+    fun onOutcome(outcome: InstallOutcome) {
+        when (outcome) {
+            InstallOutcome.PendingUserAction -> stageFlow.value = InstallStage.Confirming
+            InstallOutcome.Success -> Unit
+            is InstallOutcome.Failure -> stageFlow.value = InstallStage.Failed(outcome.reason)
+        }
+    }
+
+    /**
+     * Установщик просит подтверждение. Приложение на экране — окно уже открыто приёмником ([InstallStage.Confirming]);
+     * в фоне Android 10+ его глушит — запоминаем окно ([InstallStage.AwaitingUser]) до возвращения в приложение.
+     */
+    fun onConfirmationNeeded(window: ConfirmWindow, appVisible: Boolean) {
+        stageFlow.value = if (appVisible) InstallStage.Confirming else InstallStage.AwaitingUser(window)
+    }
+
+    /** Окно, которое ждёт пользователя; забрали — стадия снова `Confirming`, чтобы не открыть его второй раз. */
+    fun takeConfirmation(): ConfirmWindow? {
+        val waiting = stageFlow.value as? InstallStage.AwaitingUser ?: return null
+        stageFlow.value = InstallStage.Confirming
+        return waiting.window
+    }
+
+    fun reset() {
+        if (!isRunning) stageFlow.value = InstallStage.Idle
+    }
+
+    private companion object {
+        const val HTTP_FORBIDDEN = 403
+        const val HTTP_NOT_FOUND = 404
+    }
+}

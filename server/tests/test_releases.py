@@ -81,6 +81,31 @@ def test_screens_render(rels, users):
     assert kb[1].url == s.download_url_ios and kb[0].url == s.download_url   # кнопки — файлы с сайта, не закреплённая ссылка
 
 
+def test_versions_android_only_with_current_build():
+    from types import SimpleNamespace
+    s = Settings()
+    build = SimpleNamespace(version="0.1.0", build=14, notes_for=lambda lang: "")
+    without = S.versions(s, {"windows": None, "ios": None, "android": None})
+    assert [b.text for b in without.kb[0]] == ["Windows", "iPhone"]       # APK не выпущен — ссылка дала бы 404
+    assert "Android: скачай APK" not in without.html and "Android: ещё не выпущено" in without.html
+    assert S.versions(s).kb[0] == without.kb[0]
+    with_android = S.versions(s, {"windows": None, "ios": None, "android": build})
+    apk = with_android.kb[0][2]
+    assert apk.text == "Android" and apk.url == "https://try-sonar.ru/downloads/release/Sonar.apk"
+    assert "Android: скачай APK" in with_android.html and "Android: <b>0.1.0</b> (14)" in with_android.html
+
+
+def test_android_is_a_release_platform(rels):
+    s = Settings()
+    apk = "https://github.com/folzy1092/Sonar/releases/download/android-build-300/Sonar.apk"
+    r = rels.add("android", "", apk)
+    assert r.version == "android-build-300" and r.platform_name == "Android"
+    assert version_from_url("https://github.com/folzy1092/Sonar/releases/download/android-latest/Sonar.apk") is None
+    screen = S.rel_admin({"windows": None, "ios": None, "android": None}, s)
+    assert "Android" in screen.html and "downloads/release/Sonar.apk" in screen.html
+    assert [b.cb for row in screen.kb[:2] for b in row if "android" in (b.cb or "")] == ["rel:new:android", "rel:list:android"]
+
+
 def test_post_draft_rows_and_presets():
     from sonar.posts import Draft
     d = Draft(chat_id=1, message_id=5)

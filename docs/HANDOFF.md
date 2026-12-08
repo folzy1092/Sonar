@@ -1,20 +1,21 @@
-# Передача 2026-12-08 (Android A7 — офлайн, «Скачать», автоскачивание Любимых) → `main`
+# Передача 2026-12-08 (Android A8 — автообновление, каналы, «Сборки» принимают Android) → `main`
 
-- Android A7 ✅ по `docs/ANDROID.md` и `docs/OFFLINE.md`, логика — порт iOS (шапки iOS-файлов указывают на зеркало, **менять в обоих местах**):
-  - офлайн-режим «ни байта»: `core/offline/` (`OfflineMode`, фильтры, группы, офлайн-волна), блок сети в `core/net/Http.kt` (`OfflineFlag`, счётчик заблокированных — живой поток);
-  - загрузки: `core/downloads/` (`DownloadStore` — очередь, обложки через `.part`, чтение диска — `load()` на IO из `SonarApp.connectDownloads()`; `HttpDownloadFetcher` — файл и HLS-склейка; `LikedAutoDownload` — неудачные и `yt:`/`sp:`/`local:` не гоняет по кругу), настройки качества и «Только Wi‑Fi» (`DownloadSettings`, `NetworkStatus`);
-  - плеер: сначала локальный файл (`playback/PlaybackSource.kt`), кэш волны `playback/WaveCache.kt` (окно 15, `storage.wave_offline`), офлайн во время загрузки нескачанного — пауза на нём, а не пропуск (`OfflineFailurePlan`); сервис — 717 строк (`ServiceWaveCache.kt`, `ServiceSession.kt`);
-  - экраны: `features/offline/` (офлайн-Главная, «Скачанное», группы, «Скачать всё», баннер-подсказка), значок и кольцо прогресса в строке трека (`ui/components/TrackRowBadge.kt`), Настройки → Хранилище (`features/settings/StorageSettings.kt`), «Скачать» / «Удалить загрузку» в меню трека;
-  - iOS попутно: `LikedAutoDownload.swift` + `DownloadStore.swift` — неудачные треки больше не ставятся заново по кругу (`failed`, `isFailed`, тихая очередь); проверка — только CI;
-  - проверки: `testDebugUnitTest assembleDebug` (1812 тестов), `node --test` (19) — зелёные; эмулятор: трек скачан (HLS → m4a), в самолёте играет, баннер включает офлайн, офлайн-Главная с «Перемешать всё».
-- Ревью A7: Must и Should (вечная очередь неудачных, гонка обложки альбома, «Удалить» во время записи, двойное скачивание, диск на главном потоке, офлайн во время загрузки, «Только Wi‑Fi» не обрывал загрузки, сервис у 800 строк, строки без `t()`, мёртвый счётчик) — исправлены.
+- Android A8 ✅ по `docs/ANDROID.md`:
+  - сервер: `builds.py` знает платформу `android` (`Sonar.apk`, теги `android-build-N`, номер сборки как у iOS), фид `GET /api/updates/android/{channel}.json` (`api/updates.py`, `.apk` отдаётся как `application/vnd.android.package-archive`), `/api/version` и `releases.py` — по списку платформ; админка «Сборки» — вкладка Android; бот «Версии» показывает Android, только когда он есть; `docs/API.md`, `docs/BOT.md`;
+  - CI: `android.yml`, задача `release` (только push в `main`, окружение `default`): подписанный `assembleRelease`, номер сборки = `git rev-list --count HEAD`, `apksigner verify`, релиз `android-build-N` + `android-latest`, ключ удаляется всегда, затем `POST /api/updates/ci`; без ключа — предупреждение и пропуск;
+  - ключ подписи: `~/.sonar-android-key/` на Mac владельца (jks + пароль + README), секреты репо `ANDROID_KEYSTORE_B64` / `_PASSWORD` / `ANDROID_KEY_ALIAS` / `ANDROID_KEY_PASSWORD` выставлены 2026-12-08; **потеряешь ключ — обновления поверх не встанут, только переустановка**;
+  - клиент: `core/update/` (`UpdateFeed` — модели и выбор канала, `UpdateChecker` — при запуске, раз в 6 ч и при возврате, офлайн молчит, «Позже» запоминает сборку; `ApkInstaller` — скачивание через `.part` в `cacheDir/updates`, проверка размера, PackageInstaller, окно подтверждения при возврате в приложение, 403/404 — один раз перечитать фид; `UpdateInstallReceiver`), `features/update/` (экран обновления, Настройки → Обновления, всплывашка), `REQUEST_INSTALL_PACKAGES`, `versionCode` из `SONAR_BUILD`;
+  - отличия от iPhone — 4 строки в `docs/PLATFORMS.md`;
+  - проверки: pytest 1589, `testDebugUnitTest` 1890, `assembleDebug assembleRelease`, `node --test` 19 — зелёные; эмулятор: Настройки → Обновления показывают версию и «сервер недоступен» (сервер выключен в обходной сборке).
+- Ревью A8: Must нет; Should (окружение и предупреждение CI, объявление в CI, окно установщика из фона, падение на `IllegalArgumentException`, мёртвая кнопка Android в «Версиях») и мелочи — исправлены.
 
 Открыто:
-- iOS: включение офлайна во время загрузки нескачанного трека перескакивает дальше (на Android исправлено) — перенести;
-- Android: офлайн во время ошибки загрузки ExoPlayer ещё может пропустить трек до конца затухания; `AppLocalSources` зовёт `File.exists` на главном потоке; `CoverImage` подхватывает локальную обложку только при перерисовке; у `WaveCache` нет потока изменений для офлайн-Главной; плитка исполнителя на офлайн-Главной — заглушка; тост удваивает кавычки, если название начинается с кавычки;
-- строки `MusicCoreDownload` / `HttpDownloadFetcher` пока без `t()`; переводы de / pl / es новых строк — проверить носителю;
-- не перенесено: загрузки YouTube Music и `adopt`; `MusicCore.configure` нигде не вызывается;
-- кольцо прогресса в строке трека — только Android (записано в `ANDROID_PARITY.md`);
-- хвосты A3–A6 — без изменений (см. архив).
+- установка из приложения целиком не проверена: нужен опубликованный в админке Android-билд — первая настоящая проверка после первого релиза `android-build-N`; release-APK подписан другим ключом, чем debug, — поверх debug-сборки на эмуляторе не встанет;
+- `isRequired` нигде (и на iPhone) не делает обновление обязательным, а подсказка в админке обещает «без Позже»;
+- `rel_admin` показывает «общую ссылку» на `.apk`, даже когда релиза нет; `IOException` из `commit` пишет «Нет связи…»; `freshRelease` тянет и историю; окно установщика может открыться дважды;
+- ~30 голых `dp` и `CardRadius` в экранах обновления — к токенам;
+- кнопки «Android» на сайте не делал — только после поста владельца; у `Draft.set_template` и пресета поста нет кнопки Android;
+- `bot/screens.py` (1061) и `bot/handlers.py` (1431) были за 800 строк и до A8;
+- хвосты A3–A7 — без изменений (см. архив).
 
-Следующее — A8: автообновление с сервера, каналы, админка «Сборки» принимает Android.
+Следующее — A9 (потом, по решению владельца) или неделя проверки.

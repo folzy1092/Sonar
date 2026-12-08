@@ -7,6 +7,7 @@
   владельца (`builds.promote`). Запрошенный канал понижается до самого высокого из разрешённых человеку
   (`build_access.channels_for`, по `Authorization: Bearer`) — не 404. Лента Windows `latest.json` с GitHub — только dev.
 - `GET /api/updates/ios/<канал>.json` — формат прежнего `updates/ios-update.json`.
+- `GET /api/updates/android/<канал>.json` — те же поля, что у iPhone, но `apk_url` вместо `ipa_url` и `size` файла в байтах.
 - `GET /api/updates/<платформа>/history?since=&channel=&lang=` — «Что нового» накопительно: сборки новее `since`.
 - `GET /api/updates/manifest.plist` — манифест `itms-services` с теми же параметрами, что у `api.palera.in/genPlist`.
 - `GET /api/builds/site` — версии для «Скачать» на сайте: те, что владелец отметил в админке, и текущая релизная; вошедшему
@@ -47,6 +48,7 @@ downloads = APIRouter(prefix="/downloads", include_in_schema=False)
 
 NO_CACHE = {"Cache-Control": "no-cache"}
 PLATFORM_BY_FILE = {name: platform for platform, name in FILES.items()}
+MEDIA_TYPES = {"android": "application/vnd.android.package-archive"}
 BUNDLE_RE = re.compile(r"^[A-Za-z0-9.-]{1,100}$")
 NAME_MAX = 64
 VERSION_RE = re.compile(r"^[0-9A-Za-z.+-]{1,32}$")
@@ -112,7 +114,7 @@ def _feed_ok(data) -> bool:
 
 
 async def _github_feed(request: Request, platform: str) -> dict | None:
-    """Бета с GitHub: `latest.json` Windows как есть (CI публикует его сам), кэш на 5 минут. У iPhone ленты нет — None.
+    """Бета с GitHub: `latest.json` Windows как есть (CI публикует его сам), кэш на 5 минут. У iPhone и Android ленты нет — None.
     GitHub не ответил или ответ не тот — None (дальше пробуем сборки из админки)."""
     url = builds.BETA_FEEDS.get(platform)
     if url is None:
@@ -257,12 +259,26 @@ async def ios_update(request: Request, channel: str):
     return JSONResponse(body, headers=NO_CACHE)
 
 
+@router.get("/android/{channel}.json")
+async def android_update(request: Request, channel: str):
+    """Лента Android — как у iPhone (номер сборки, `minimum_build`), файл — `apk_url`, плюс `size` в байтах."""
+    chan = _channel(request, channel)
+    b = _current(request, "android", chan)
+    site = request.app.state.settings.site_url
+    body = {"enabled": True, "build": b.build, "version": b.version, "minimum_build": int(b.minimum or 0),
+            "title": f"Sonar {b.version}", "notes": b.notes_for(_lang(request)), "apk_url": file_url(request, b),
+            "size": b.size, "url": f"{site}/#download"}
+    if sections := b.sections_for(_lang(request)):
+        body["sections"] = sections
+    return JSONResponse(body, headers=NO_CACHE)
+
+
 def _since(platform: str, raw: str | None) -> tuple[int, ...] | None:
-    """`since` — установленная версия клиента: Windows `0.3.12`, iPhone — номер сборки. Нет — вся хранимая история."""
+    """`since` — установленная версия клиента: Windows `0.3.12`, iPhone и Android — номер сборки. Нет — вся хранимая история."""
     raw = (raw or "").strip()
     if not raw:
         return None
-    if platform == "ios":
+    if platform in builds.BUILD_NUMBERED:
         if not raw.isascii() or not raw.isdigit() or len(raw) > 9:
             raise ApiError(400, "bad_request", "since: номер сборки")
         return (int(raw),)
@@ -373,7 +389,7 @@ def _send(request: Request, b: Build) -> Response:
     path = builds.file_path(request.app.state.settings.data_dir, b)
     if not path.is_file():
         return Response(status_code=404)
-    return FileResponse(path, media_type="application/octet-stream", filename=FILES[b.platform],
+    return FileResponse(path, media_type=MEDIA_TYPES.get(b.platform, "application/octet-stream"), filename=FILES[b.platform],
                         headers={"Cache-Control": "no-cache"})
 
 
@@ -433,7 +449,7 @@ async def ci_announce(request: Request):
         data = None
     tag = data.get("tag") if isinstance(data, dict) else None
     if not isinstance(tag, str) or not builds.TAG_RE.match(tag):
-        raise ApiError(400, "bad_request", "tag: windows-v… или ios-build-…")
+        raise ApiError(400, "bad_request", "tag: windows-v…, ios-build-… или android-build-…")
     st = request.app.state
     tasks = getattr(st, "ci_tasks", None)
     if tasks is None:

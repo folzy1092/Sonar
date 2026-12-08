@@ -15,6 +15,7 @@ from sonar.web import create_app
 NOTES = {"ru": "Новое", "en": "New", "uk": "", "es": "", "de": "Neu", "pl": ""}
 EXE = b"MZ-fake-installer" * 100
 IPA = b"PK-fake-ipa" * 100
+APK = b"PK-fake-apk" * 120
 
 
 def win_release(tag, size=len(EXE)):
@@ -27,6 +28,11 @@ def win_release(tag, size=len(EXE)):
 def ios_release(tag, version="0.2.0"):
     return {"tag_name": tag, "name": f"Sonar {version} ({tag.removeprefix('ios-build-')})", "assets": [
         {"name": "Sonar.ipa", "url": f"https://api.github.com/a/{tag}/ipa", "size": len(IPA)}]}
+
+
+def android_release(tag, version="0.1.0"):
+    return {"tag_name": tag, "name": f"Sonar {version} ({tag.removeprefix('android-build-')}) для Android", "assets": [
+        {"name": "Sonar.apk", "url": f"https://api.github.com/a/{tag}/apk", "size": len(APK)}]}
 
 
 class FakeGitHub(GitHub):
@@ -52,7 +58,8 @@ class FakeGitHub(GitHub):
         return self.by_tag[tag]
 
     async def download(self, url, dest, limit=builds.MAX_BYTES):
-        data = b"SIGNATURE-" + url.encode() if url.endswith("/sig") else IPA if url.endswith("/ipa") else EXE
+        data = (b"SIGNATURE-" + url.encode() if url.endswith("/sig") else IPA if url.endswith("/ipa")
+                else APK if url.endswith("/apk") else EXE)
         if len(data) > limit:
             raise BuildError("too_big")
         dest.write_bytes(data)
@@ -64,7 +71,7 @@ TAGS = ["windows-v0.1.10", "windows-v0.1.11", "windows-v0.1.12", "windows-v0.1.1
 
 @pytest.fixture
 def gh():
-    return FakeGitHub([win_release(t) for t in TAGS[:4]] + [ios_release(TAGS[4])])
+    return FakeGitHub([win_release(t) for t in TAGS[:4]] + [ios_release(TAGS[4]), android_release("android-build-12")])
 
 
 @pytest.fixture
@@ -874,3 +881,142 @@ def test_history_bad_input(client, con, tmp_path, gh):
     assert client.get("/api/updates/windows/history", params={"since": "abc"}).status_code == 400
     assert client.get("/api/updates/ios/history", params={"since": "0.2.0"}).status_code == 400
     assert _history(client, "ios") == []                    # сборок iPhone нет — пустой список, не ошибка
+
+
+# ---- Android: сборки устроены как у iPhone (номер сборки), файл — Sonar.apk ----
+
+def test_tag_re_and_platform_of_know_android():
+    assert builds.platform_of("android-build-1234") == "android"
+    assert builds.platform_of("ios-build-751") == "ios" and builds.platform_of("windows-v0.1.10") == "windows"
+    assert builds.FILES["android"] == "Sonar.apk"
+    assert builds.FALLBACK["android"].endswith("/releases/download/android-latest/Sonar.apk")
+    for bad in ("android-build-", "android-build-x", "android-v0.1.0", "android-build-1234567890", "android-build-1/../x"):
+        assert not builds.TAG_RE.match(bad)
+        with pytest.raises(BuildError, match="bad_tag"):
+            builds.platform_of(bad)
+
+
+def test_plan_android_release():
+    p = builds.plan(android_release("android-build-1234", "0.1.0"))
+    assert (p.platform, p.version, p.build, p.sig_url) == ("android", "0.1.0", 1234, None)
+    assert p.url == "https://api.github.com/a/android-build-1234/apk" and p.size == len(APK)
+
+
+def test_plan_android_needs_apk_and_title():
+    with pytest.raises(BuildError, match="no_assets"):
+        builds.plan({**android_release("android-build-1"), "assets": []})
+    with pytest.raises(BuildError, match="no_assets"):       # ipa вместо apk — не та платформа
+        builds.plan({**android_release("android-build-1"), "assets": ios_release("ios-build-1")["assets"]})
+    with pytest.raises(BuildError, match="no_version"):
+        builds.plan({**android_release("android-build-1"), "name": "whatever"})
+
+
+def test_clean_minimum_android_is_a_build_number():
+    assert builds.clean_minimum("android", " 880 ") == "880"
+    assert builds.clean_minimum("android", "") is None and builds.clean_minimum("android", "0") is None
+    for bad in ("0.3.0", "abc", "1234567890"):
+        with pytest.raises(BuildError, match="bad_minimum"):
+            builds.clean_minimum("android", bad)
+
+
+def test_publish_android_stores_apk_with_size(con, tmp_path, gh):
+    b = pub(con, tmp_path, gh, "android-build-12", "beta")
+    assert (b.platform, b.channel, b.version, b.build, b.signature) == ("android", "beta", "0.1.0", 12, None)
+    assert b.file == "beta/android/android-build-12/Sonar.apk" and b.size == len(APK)
+    assert builds.file_path(tmp_path, b).read_bytes() == APK
+    assert builds.platform_of(b.tag) == "android"
+
+
+def test_android_builds_are_ordered_by_build_number(con, tmp_path):
+    tags = ["android-build-9", "android-build-10"]
+    fake = FakeGitHub([android_release(t, "0.1.0") for t in tags])
+    for tag in tags:
+        pub(con, tmp_path, fake, tag)
+    pub(con, tmp_path, fake, "android-build-9")                  # повторный выпуск старой не делает её текущей
+    assert builds.current(con, "android", "release").build == 10
+
+
+def test_android_feed_format_and_minimum(client, con, tmp_path, gh):
+    assert client.get("/api/updates/android/release.json").status_code == 404
+    pub(con, tmp_path, gh, "android-build-12")
+    j = client.get("/api/updates/android/release.json?lang=ru").json()
+    assert j == {"enabled": True, "build": 12, "version": "0.1.0", "minimum_build": 0, "title": "Sonar 0.1.0",
+                 "notes": "Новое", "apk_url": "https://try-sonar.ru/downloads/release/android-build-12/Sonar.apk",
+                 "size": len(APK), "url": "https://try-sonar.ru/#download"}
+    assert client.get("/api/updates/android/release.json?lang=de").json()["notes"] == "Neu"
+    assert client.get("/api/updates/android/nightly.json").status_code == 404
+    b = builds.current(con, "android", "release")
+    builds.configure(con, b.id, None, "10")
+    assert client.get("/api/updates/android/release.json").json()["minimum_build"] == 10
+    assert client.get("/api/updates/android/release.json").headers["cache-control"] == "no-cache"
+
+
+def test_android_feed_sections_and_closed_build_gets_signed_link(client, con, tmp_path, gh):
+    run(builds.publish(con, tmp_path, gh, "android-build-12", "beta", HIST_NOTES, "folzy"))
+    headers = beta_headers(con, channel="beta")
+    j = client.get("/api/updates/android/beta.json?lang=en", headers=headers).json()
+    assert j["sections"] == {"added": ["Friends"], "fixed": ["Crash"]}
+    base = "https://try-sonar.ru/downloads/beta/android-build-12/Sonar.apk?"
+    assert j["apk_url"].startswith(base) and "&s=" in j["apk_url"] and "u=u_folzy" in j["apk_url"]
+    assert client.get("/api/updates/android/release.json").status_code == 404      # без беты — релиза нет
+    # закрытый файл: без подписи — 404, с подписью из ленты — отдаётся с типом apk
+    assert client.get("/downloads/beta/android-build-12/Sonar.apk").status_code == 404
+    r = client.get(j["apk_url"].removeprefix("https://try-sonar.ru"))
+    assert r.status_code == 200 and r.content == APK
+    assert r.headers["content-type"] == "application/vnd.android.package-archive"
+
+
+def test_android_downloads_current_and_pinned(client, con, tmp_path, gh):
+    assert client.get("/downloads/release/Sonar.apk", follow_redirects=False).status_code == 404
+    dev = client.get("/downloads/dev/Sonar.apk", headers=beta_headers(con), follow_redirects=False)
+    assert dev.status_code == 302 and dev.headers["location"] == builds.FALLBACK["android"]
+    pub(con, tmp_path, gh, "android-build-12")
+    for url in ("/downloads/release/Sonar.apk", "/downloads/release/android-build-12/Sonar.apk"):
+        r = client.get(url)
+        assert r.status_code == 200 and r.content == APK
+        assert r.headers["content-type"] == "application/vnd.android.package-archive"
+    assert client.get("/downloads/release/android-build-12/Sonar-setup.exe").status_code == 404
+
+
+def test_history_android_uses_build_numbers(client, con, tmp_path):
+    tags = [f"android-build-{n}" for n in (10, 11, 12)]
+    fake = FakeGitHub([android_release(t, f"0.1.{n}") for n, t in zip((10, 11, 12), tags)])
+    client.app.state.github = fake
+    for tag in tags:
+        pub(con, tmp_path, fake, tag, notes=HIST_NOTES)
+    items = _history(client, "android", lang="en")
+    assert [i["build"] for i in items] == [12, 11, 10] and items[0]["version"] == "0.1.12"
+    assert items[0]["sections"] == {"added": ["Friends"], "fixed": ["Crash"]}
+    assert [i["build"] for i in _history(client, "android", since="10")] == [12, 11]
+    assert _history(client, "android", since="12") == []
+    assert client.get("/api/updates/android/history", params={"since": "0.1.0"}).status_code == 400
+
+
+def test_android_in_site_builds_version_and_ci_announce(client, con, tmp_path, gh, monkeypatch):
+    assert client.get("/api/builds/site").json()["android"] == []
+    pub(con, tmp_path, gh, "android-build-12")
+    item = client.get("/api/builds/site").json()["android"][0]
+    assert item["tag"] == "android-build-12" and item["size"] == len(APK) and item["current"] is True
+    assert item["url"].endswith("/downloads/release/android-build-12/Sonar.apk")
+    monkeypatch.setenv("SONAR_CI_TOKEN", "x" * 40)
+    r = client.post("/api/updates/ci", json={"tag": "android-build-13"}, headers={"Authorization": "Bearer " + "x" * 40})
+    assert r.status_code == 202 and r.json() == {"queued": True, "tag": "android-build-13", "channel": "dev"}
+
+
+def test_admin_android_tab_lists_and_publishes(client, con, tmp_path, gh):
+    token = admin(client, con)
+    page = client.get("/admin/builds").text
+    assert "p=android" in page and ">Android<" in page and "android-build-12" in page   # вкладка и сборка CI на GitHub
+    assert "ничего нет" in client.get("/admin/builds?p=android&c=release").text
+    form = client.get("/admin/builds?tag=android-build-12").text
+    assert 'name="tag" value="android-build-12"' in form
+    data = {"csrf": token, "tag": "android-build-12", "channel": "release", "notes_ru": "Новое", "notes_en": "New",
+            "minimum": "5"}
+    r = client.post("/admin/builds/publish", data=data, follow_redirects=False)
+    assert r.headers["location"] == "/admin/builds?m=published"
+    b = builds.current(con, "android", "release")
+    assert (b.tag, b.build, b.minimum) == ("android-build-12", 12, "5")
+    shown = client.get("/admin/builds?p=android&c=release").text
+    assert "android-build-12" in shown and "0.1.0 (12)" in shown and "обязательно ниже 5" in shown
+    bad = client.post("/admin/builds/publish", data={**data, "minimum": "0.3.0"}, follow_redirects=False)
+    assert "e=bad_minimum" in bad.headers["location"]

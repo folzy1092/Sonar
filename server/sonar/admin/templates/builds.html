@@ -27,7 +27,7 @@
     <div class="field">
       <label for="minimum">Обязательно ниже</label>
       <input id="minimum" name="minimum" placeholder="{{ '0.3.0' if chosen.tag_name.startswith('windows-') else '880' }}" autocomplete="off">
-      <span class="hint">Кто на версии (ПК) или сборке (iPhone) ниже — обновляется без «Позже». Пусто — не обязательно.</span>
+      <span class="hint">Кто на версии (ПК) или сборке (iPhone, Android) ниже — обновляется без «Позже». Пусто — не обязательно.</span>
     </div>
     {% for lang in BUILD_LANGS %}
     <div class="field">
@@ -45,7 +45,7 @@
   <h2>Выпущенные</h2>
   <div class="row" style="margin-top:12px">
     <nav class="seg" aria-label="Платформа">
-      {% for plat in ('windows', 'ios') %}<a href="{{ BASE }}/builds?p={{ plat }}&amp;c={{ channel }}" class="{{ 'on' if plat == platform }}">{{ PLATFORM_NAMES.get(plat, plat) }}</a>{% endfor %}
+      {% for plat in BUILD_PLATFORMS %}<a href="{{ BASE }}/builds?p={{ plat }}&amp;c={{ channel }}" class="{{ 'on' if plat == platform }}">{{ PLATFORM_NAMES.get(plat, plat) }}</a>{% endfor %}
     </nav>
     <nav class="seg" aria-label="Канал">
       {% for k, name in CHANNEL_NAMES.items() %}<a href="{{ BASE }}/builds?p={{ platform }}&amp;c={{ k }}" class="{{ 'on' if k == channel }}">{{ name }}{% if counts.get((platform, k)) %} · {{ counts[(platform, k)] }}{% endif %}</a>{% endfor %}

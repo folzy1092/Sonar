@@ -57,7 +57,7 @@ async def version(request: Request):
     st = request.app.state
     current = _current_cached(st)
     out_builds = {}
-    for platform in ("windows", "ios"):
+    for platform in builds.FILES:
         b = builds.current(st.con, platform, "release")
         out_builds[platform] = None if b is None else {"version": b.version, "build": b.build,
                                                         "published_at": b.published_at}

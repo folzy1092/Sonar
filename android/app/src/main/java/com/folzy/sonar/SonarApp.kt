@@ -38,6 +38,16 @@ import com.folzy.sonar.core.downloads.LikedAutoDownload
 import com.folzy.sonar.core.downloads.NetworkStatus
 import com.folzy.sonar.core.downloads.PrefsDownloadSettings
 import com.folzy.sonar.core.i18n.t
+import com.folzy.sonar.core.update.ApiUpdateSource
+import com.folzy.sonar.core.update.ApkDownloader
+import com.folzy.sonar.core.update.ApkInstaller
+import com.folzy.sonar.core.update.PackageSessionInstaller
+import com.folzy.sonar.core.update.PrefsUpdatePopupMemory
+import com.folzy.sonar.core.update.PrefsUpdateSettings
+import com.folzy.sonar.core.update.ApkFiles
+import com.folzy.sonar.core.update.UpdateChecker
+import com.folzy.sonar.core.i18n.I18n
+import com.folzy.sonar.core.net.Http
 import com.folzy.sonar.core.history.PlayHistory
 import com.folzy.sonar.core.history.PlayLog
 import com.folzy.sonar.core.library.RemovedTracks
@@ -257,6 +267,35 @@ class SonarApp : Application() {
         capsuleStore(File(filesDir, "capsule.json"), library, homeFeed, playHistory, playLog, artistPrefs)
     }
 
+    /**
+     * Обновления (A8): настройки `update.*`, проверка ленты сервера и установка APK. Проверку запускает `connectAccount`:
+     * канал берётся из `build_channels` аккаунта, поэтому к ленте идём, когда аккаунт уже прочитан.
+     */
+    val updateSettings: PrefsUpdateSettings by lazy { PrefsUpdateSettings(getSharedPreferences(SETTINGS_PREFS, Context.MODE_PRIVATE)) }
+
+    val updateChecker: UpdateChecker by lazy {
+        UpdateChecker(
+            source = ApiUpdateSource { apiClient },
+            settings = updateSettings,
+            memory = PrefsUpdatePopupMemory(getSharedPreferences(SETTINGS_PREFS, Context.MODE_PRIVATE)),
+            installedBuild = BuildConfig.VERSION_CODE,
+            allowedChannels = { accountStore.user?.buildChannels },
+            lang = { I18n.lang.code },
+        )
+    }
+
+    /** Скачивание APK без общего лимита на вызов (файл в десятки МБ на медленной сети) и передача установщику. */
+    val apkInstaller: ApkInstaller by lazy {
+        val client = Http.client.newBuilder().callTimeout(0, java.util.concurrent.TimeUnit.SECONDS).build()
+        ApkInstaller(
+            downloader = ApkDownloader(client, File(cacheDir, ApkFiles.DIRECTORY)),
+            system = PackageSessionInstaller(this),
+            scope = appScope,
+            installedBuild = BuildConfig.VERSION_CODE,
+            refreshRelease = updateChecker::freshRelease,
+        )
+    }
+
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val downloadScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
@@ -444,7 +483,10 @@ class SonarApp : Application() {
                 appScope.launch(Dispatchers.IO) {
                     try {
                         syncService.appBecameActive()
-                        if (recheckServer) accountStore.checkServer()
+                        if (recheckServer) {
+                            accountStore.checkServer()
+                            updateChecker.checkIfStale()
+                        }
                     } catch (cancel: CancellationException) {
                         throw cancel
                     } catch (error: Exception) {
@@ -482,6 +524,9 @@ class SonarApp : Application() {
                     }
                 }
                 store.start()
+                // профиль свежий (`build_channels`) — можно спрашивать ленту обновлений
+                updateChecker.startAutomatic(appScope)
+                apkInstaller.cleanUp()
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (error: Exception) {
@@ -606,6 +651,15 @@ class SonarApp : Application() {
 
         /** Офлайн-режим: флаг, плашка «Сеть пропала», что доступно без сети. */
         val offline: OfflineMode get() = instance.offlineMode
+
+        /** Обновления: проверка ленты сервера, всплывашка, «Что нового». */
+        val updates: UpdateChecker get() = instance.updateChecker
+
+        /** Установка APK: скачивание, системный установщик, стадии для экрана «Обновление». */
+        val installer: ApkInstaller get() = instance.apkInstaller
+
+        /** Настройки `update.*` (автопроверка, канал). */
+        val updatePrefs: PrefsUpdateSettings get() = instance.updateSettings
 
         /** Синк медиатеки: «Синхронизировать», «Отправить / Получить целиком», защита от массового удаления. */
         val sync: SyncService get() = instance.syncService

@@ -1,0 +1,257 @@
+package com.folzy.sonar.core.update
+
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
+import kotlin.test.assertIs
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+import kotlinx.coroutines.test.runTest
+import org.junit.Test
+
+class UpdateCheckerTest {
+    private class FakeSource(var reply: (String, List<Pair<String, String>>) -> UpdateReply?) : UpdateSource {
+        val calls = mutableListOf<Pair<String, List<Pair<String, String>>>>()
+
+        override suspend fun get(path: String, query: List<Pair<String, String>>): UpdateReply? {
+            calls += path to query
+            return reply(path, query)
+        }
+    }
+
+    private class FakeSettings(override var autoCheck: Boolean = true, override var channel: String = "stable") : UpdateSettings
+
+    private class FakeMemory(override var shownBuild: Int = 0) : UpdatePopupMemory
+
+    private fun feed(build: Int) = UpdateReply(
+        200,
+        """{"enabled":true,"build":$build,"version":"0.2.0","minimum_build":0,"title":"t","notes":"- Новое",
+          |"apk_url":"https://try-sonar.ru/a.apk","url":"https://try-sonar.ru/"}""".trimMargin(),
+    )
+
+    private val emptyHistory = UpdateReply(200, """{"items":[]}""")
+
+    private fun source(build: Int = 30) = FakeSource { path, _ -> if (path.endsWith("history")) emptyHistory else feed(build) }
+
+    private var clock = 1_000L
+
+    private fun checker(
+        source: UpdateSource,
+        settings: UpdateSettings = FakeSettings(),
+        memory: UpdatePopupMemory = FakeMemory(),
+        installed: Int = 10,
+        allowed: List<String>? = listOf("dev", "beta", "release"),
+        offline: Boolean = false,
+    ) = UpdateChecker(source, settings, memory, installed, { allowed }, { offline }, { "ru" }, { clock })
+
+    @Test
+    fun `offline means no request at all`() = runTest {
+        val src = source()
+        val checker = checker(src, offline = true)
+
+        checker.check()
+        checker.check(silent = true)
+        checker.checkIfStale()
+
+        assertTrue(src.calls.isEmpty())
+        assertNull(checker.status.value)
+        assertNull(checker.lastChecked.value)
+    }
+
+    @Test
+    fun `newer build is available and asks the channel feed with the language`() = runTest {
+        val src = source(build = 30)
+        val checker = checker(src, settings = FakeSettings(channel = "beta"))
+
+        checker.check()
+
+        val status = assertIs<UpdateStatus.Available>(checker.status.value)
+        assertEquals(30, status.release.build)
+        assertEquals("updates/android/beta.json", src.calls.first().first)
+        assertEquals(listOf("lang" to "ru"), src.calls.first().second)
+        val history = src.calls[1]
+        assertEquals("updates/android/history", history.first)
+        assertEquals(listOf("since" to "10", "channel" to "beta", "lang" to "ru"), history.second)
+        assertEquals(1_000L, checker.lastChecked.value)
+    }
+
+    @Test
+    fun `same build is up to date`() = runTest {
+        val checker = checker(source(build = 10), installed = 10)
+
+        checker.check()
+
+        assertIs<UpdateStatus.UpToDate>(checker.status.value)
+        assertFalse(checker.isChecking.value)
+    }
+
+    @Test
+    fun `channel is lowered to what the account may use`() = runTest {
+        val src = source()
+        val checker = checker(src, settings = FakeSettings(channel = "dev"), allowed = listOf("release"))
+
+        checker.check()
+
+        assertEquals("release", checker.channel())
+        assertEquals("updates/android/release.json", src.calls.first().first)
+    }
+
+    @Test
+    fun `popup shows once per build and is remembered when it is closed`() = runTest {
+        val memory = FakeMemory()
+        val checker = checker(source(build = 30), memory = memory)
+
+        checker.check(silent = true)
+        assertEquals(30, checker.popup.value?.build)
+        assertEquals(0, memory.shownBuild)
+
+        checker.dismissPopup()
+        assertEquals(30, memory.shownBuild)
+        checker.check(silent = true)
+        assertNull(checker.popup.value)
+
+        val restarted = checker(source(build = 30), memory = memory)
+        restarted.check(silent = true)
+        assertNull(restarted.popup.value)
+
+        val next = checker(source(build = 31), memory = memory)
+        next.check(silent = true)
+        assertEquals(31, next.popup.value?.build)
+    }
+
+    @Test
+    fun `popup that was never closed comes back after a restart`() = runTest {
+        val memory = FakeMemory()
+        checker(source(build = 30), memory = memory).check(silent = true)
+
+        val restarted = checker(source(build = 30), memory = memory)
+        restarted.check(silent = true)
+
+        assertEquals(30, restarted.popup.value?.build)
+    }
+
+    @Test
+    fun `closing without a popup remembers nothing`() = runTest {
+        val memory = FakeMemory(shownBuild = 7)
+
+        checker(source(), memory = memory).dismissPopup()
+
+        assertEquals(7, memory.shownBuild)
+    }
+
+    @Test
+    fun `fresh release returns the same build with its new link`() = runTest {
+        val src = FakeSource { path, _ ->
+            if (path.endsWith("history")) emptyHistory else UpdateReply(200, feed(30).body.replace("a.apk", "b.apk"))
+        }
+        val checker = checker(src)
+
+        val release = checker.freshRelease(30)
+
+        assertEquals("https://try-sonar.ru/b.apk", release?.manifest?.apkUrl)
+        assertIs<UpdateStatus.Available>(checker.status.value)
+    }
+
+    @Test
+    fun `fresh release is null when the feed moved on to another build`() = runTest {
+        val checker = checker(source(build = 31))
+
+        assertNull(checker.freshRelease(30))
+        assertEquals(31, (checker.status.value as UpdateStatus.Available).release.build)
+    }
+
+    @Test
+    fun `fresh release explains why the feed could not be asked`() = runTest {
+        val unreachable = assertFailsWith<ApkDownloadException> { checker(FakeSource { _, _ -> null }).freshRelease(30) }
+        assertEquals("Нет связи с сервером обновлений", unreachable.reason)
+
+        val offline = assertFailsWith<ApkDownloadException> { checker(source(), offline = true).freshRelease(30) }
+        assertEquals("Офлайн-режим: проверка выключена", offline.reason)
+    }
+
+    @Test
+    fun `manual check never raises the popup`() = runTest {
+        val checker = checker(source(build = 30))
+
+        checker.check(silent = false)
+
+        assertNull(checker.popup.value)
+        assertIs<UpdateStatus.Available>(checker.status.value)
+    }
+
+    @Test
+    fun `history failure keeps the update`() = runTest {
+        val src = FakeSource { path, _ -> if (path.endsWith("history")) UpdateReply(500, "") else feed(30) }
+        val checker = checker(src)
+
+        checker.check()
+
+        assertIs<UpdateStatus.Available>(checker.status.value)
+    }
+
+    @Test
+    fun `failures say what went wrong`() = runTest {
+        val cases = listOf(
+            null to "Нет связи с сервером обновлений",
+            UpdateReply(404, "") to "Объявленных сборок пока нет",
+            UpdateReply(502, "") to "Сервер обновлений ответил 502",
+            UpdateReply(200, "мусор") to "Сервер ответил непонятно",
+        )
+        for ((reply, text) in cases) {
+            val checker = checker(FakeSource { _, _ -> reply })
+
+            checker.check()
+
+            assertEquals(text, assertIs<UpdateStatus.Failed>(checker.status.value).text())
+        }
+    }
+
+    @Test
+    fun `disabled feed is up to date without a manifest`() = runTest {
+        val checker = checker(FakeSource { _, _ -> UpdateReply(200, """{"enabled":false}""") })
+
+        checker.check()
+
+        assertNull(assertIs<UpdateStatus.UpToDate>(checker.status.value).manifest)
+    }
+
+    @Test
+    fun `check if stale waits for the interval and respects auto check`() = runTest {
+        val src = source()
+        val settings = FakeSettings()
+        val checker = checker(src, settings)
+
+        checker.checkIfStale()
+        val first = src.calls.size
+        clock += UpdateChecker.INTERVAL_MS - 1
+        checker.checkIfStale()
+        assertEquals(first, src.calls.size)
+
+        clock += 1
+        checker.checkIfStale()
+        assertTrue(src.calls.size > first)
+
+        val off = checker(source(), FakeSettings(autoCheck = false))
+        off.checkIfStale()
+        assertNull(off.status.value)
+    }
+
+    @Test
+    fun `archive is loaded newest first, limited, and empty when it fails or offline`() = runTest {
+        val items = (1..30).joinToString(",") { """{"version":"0.1.$it","build":$it,"notes":"- п$it"}""" }
+        val ok = checker(FakeSource { _, _ -> UpdateReply(200, """{"items":[$items]}""") })
+        ok.loadArchive()
+        assertEquals(UpdateHistoryEntry.LIMIT, ok.archive.value?.size)
+        assertEquals(30, ok.archive.value?.first()?.build)
+
+        val failing = checker(FakeSource { _, _ -> null })
+        failing.loadArchive()
+        assertEquals(emptyList(), failing.archive.value)
+
+        val src = source()
+        val offline = checker(src, offline = true)
+        offline.loadArchive()
+        assertEquals(emptyList(), offline.archive.value)
+        assertTrue(src.calls.isEmpty())
+    }
+}

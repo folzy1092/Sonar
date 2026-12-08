@@ -544,7 +544,7 @@ async def status_screen(ctx: Ctx, tg_id: int, fresh: bool = False, group: bool =
 
 # ---- кнопки ----
 
-GUEST_OK = {"login", "register", "cancel", "quick", "noop", "status", "android"}
+GUEST_OK = {"login", "register", "cancel", "quick", "noop", "status"}
 
 
 @router.callback_query()
@@ -572,8 +572,6 @@ async def on_button(q: CallbackQuery, state: FSMContext, ctx: Ctx):
 
     if head == "noop":
         return await q.answer()
-    if head == "android":
-        return await q.answer("Android-версия Sonar в разработке", show_alert=True)
     await q.answer()
 
     if head == "login":
@@ -670,7 +668,7 @@ async def report_button(q: CallbackQuery, rest: str, state: FSMContext, ctx: Ctx
     kind = parts[0] if parts[0] in ("bug", "idea") else "bug"
     if len(parts) == 1:
         return await edit(S.report_platform(kind))
-    platform = parts[1] if parts[1] in ("windows", "ios") else "windows"
+    platform = parts[1] if parts[1] in ("windows", "ios", "android") else "windows"
     await state.set_state(Report.first)
     await state.update_data(kind=kind, platform=platform)
     return await edit(S.report_prompt(kind))
@@ -695,7 +693,7 @@ async def report_gate(ctx: Ctx, chat_id: int, tg_id: int) -> bool:
 def versions_screen(ctx: Ctx, user: User, tg_id: int):
     """Актуальные версии — то, что выпущено на сайте (`builds`, канал релиз); раньше читалась старая таблица `releases`."""
     con = ctx.accounts.con
-    return S.versions(ctx.settings, {p: builds.current(con, p, "release") for p in ("windows", "ios")},
+    return S.versions(ctx.settings, {p: builds.current(con, p, "release") for p in S.VERSION_PLATFORMS},
                       owner=ctx.is_owner(tg_id))
 
 
@@ -764,7 +762,7 @@ def preset_url(ctx: Ctx, platform: str) -> str:
     rel = ctx.releases.current(platform, None) if ctx.releases else None
     if rel:
         return rel.url
-    return ctx.settings.download_url if platform == "windows" else ctx.settings.download_url_ios
+    return S.download_url(ctx.settings, platform)
 
 
 def post_markup(d: Draft):

@@ -17,7 +17,7 @@
 Сверх — `429 too_many` с `Retry-After: 60`. IP за прокси хостера — только из заголовков доверенного прокси (`SONAR_TRUSTED_PROXIES`).
 `GET /api/version` (без авторизации, `no-store`, 2026-12-06, `api/misc.py`) — что стоит на сервере: `sha` (коммит кода из
 `sync.py`, 12 знаков; вне хостинга `null`), `started_at` (секунды Unix, запуск процесса), `site` {`version` — хэш архива
-сайта, `installed_at` — когда поставлен}, `builds` {`windows`, `ios`: `version`, `build`, `published_at` текущего релиза или
+сайта, `installed_at` — когда поставлен}, `builds` {`windows`, `ios`, `android` (с 2026-12-08): `version`, `build`, `published_at` текущего релиза или
 `null`}. Агент сверяет `sha` с `git log origin/main` и сам видит, был ли `/update`.
 
 CORS — только сайт (`https://try-sonar.ru`, `https://www.try-sonar.ru`); приложениям он не нужен.
@@ -1306,12 +1306,13 @@ JSON, который читают selfbot и внешние виджеты:
 |---|---|---|
 | GET | `/updates/windows/{release\|beta\|dev}.json` (без авт.) | формат `tauri-plugin-updater`, 404 — сборок нет |
 | GET | `/updates/ios/{release\|beta\|dev}.json` (без авт.) | формат прежнего `ios-update.json`, 404 — сборок нет |
+| GET | `/updates/android/{release\|beta\|dev}.json` (без авт.) | лента Android (A8, 2026-12-08): поля как у iPhone, но `apk_url` вместо `ipa_url` и `size` (байты файла); 404 — сборок нет |
 | GET | `/updates/manifest.plist?fetchurl=&bundleid=&name=&version=` (без авт.) | `manifest.plist` для `itms-services` |
-| GET, HEAD | `/downloads/{канал}/{Sonar-setup.exe\|Sonar.ipa}` (без `/api`) | текущая сборка; нет — для dev 302 на релизы GitHub, для release и beta 404 |
+| GET, HEAD | `/downloads/{канал}/{Sonar-setup.exe\|Sonar.ipa\|Sonar.apk}` (без `/api`; `.apk` отдаётся как `application/vnd.android.package-archive`) | текущая сборка; нет — для dev 302 на релизы GitHub, для release и beta 404 |
 | GET, HEAD | `/downloads/{канал}/{тег}/{файл}` (без `/api`) | конкретная сборка (её адрес — в манифестах), отозвана — 404 |
 | GET | `/builds/site` (авт. необязательна — cookie `sonar_web`; гостю и вошедшему без беты `Cache-Control: public, max-age=300`, иначе `private, no-store`) | версии для «Скачать» на сайте (2026-12-06), формат ниже |
-| GET | `/updates/{windows\|ios}/history?since=&channel=&lang=` (без авт.) | история «Что нового»: сборки новее `since`, новые сверху, ≤ 50 (2026-12-06), формат ниже |
-| POST | `/updates/ci` (`Authorization: Bearer $SONAR_CI_TOKEN`) | `{tag}` → `202 {queued, tag, channel: "dev"}`: CI объявляет сборку, сервер в фоне качает её в **dev** (без аудитории — канал сам закрыт; объявления в канал / пост нет — только когда владелец выпускает выше); без `SONAR_CI_TOKEN` (≥ 32 символов) в окружении — 404, чужой токен — 401, две загрузки уже идут — 429 |
+| GET | `/updates/{windows\|ios\|android}/history?since=&channel=&lang=` (без авт.) | история «Что нового»: сборки новее `since`, новые сверху, ≤ 50 (2026-12-06), формат ниже |
+| POST | `/updates/ci` (`Authorization: Bearer $SONAR_CI_TOKEN`) | `{tag}` (`windows-v…`, `ios-build-…`, `android-build-…`) → `202 {queued, tag, channel: "dev"}`: CI объявляет сборку, сервер в фоне качает её в **dev** (без аудитории — канал сам закрыт; объявления в канал / пост нет — только когда владелец выпускает выше); без `SONAR_CI_TOKEN` (≥ 32 символов) в окружении — 404, чужой токен — 401, две загрузки уже идут — 429 |
 
 **Аудитория и обязательность (2026-11-30, ADMIN.md §2).** Клиенты шлют сессию (`Authorization: Bearer`) в запрос обновлений
 всегда, когда вошли (только нашему серверу). Сборка с аудиторией (`builds.audience_json`) видна только своим людям; с процентом (2026-12-02) — ещё и доле людей канала:
@@ -1343,7 +1344,7 @@ JSON, который читают selfbot и внешние виджеты:
   ни у iPhone (с 2026-12-02). CI `ios.yml` больше не пишет `updates/ios-update.json` и не делает Windows-сборки Latest:
   обе платформы объявляют бету только через `POST /api/updates/ci` (без секрета `SONAR_CI_TOKEN` — предупреждение в логе
   CI, сборку выпускает владелец в админке). Лента Windows с GitHub для беты берётся, только если она новее сборки на сервере.
-  Пока в админке ничего не выпущено, `/downloads/dev/<файл>` (у кого есть dev) ведёт 302 на постоянные `windows-latest` / `ios-latest` (туда CI кладёт каждую сборку); `/downloads/release/<файл>` и `/downloads/beta/<файл>` — 404.
+  Пока в админке ничего не выпущено, `/downloads/dev/<файл>` (у кого есть dev) ведёт 302 на постоянные `windows-latest` / `ios-latest` / `android-latest` (туда CI кладёт каждую сборку); `/downloads/release/<файл>` и `/downloads/beta/<файл>` — 404.
 - Установка на iPhone: манифест — свой `manifest.plist` (ниже), запасные — `api.palera.in/genPlist`, потом plist из репо
   для фиксированных портов (`InstallLinks.swift`).
 - Файлы — с Range и ETag (`FileResponse`). `Cache-Control: no-cache` у JSON.
@@ -1360,6 +1361,11 @@ JSON, который читают selfbot и внешние виджеты:
  "sections": {"added": ["Друзья"], "fixed": ["Крэш при выходе"]}, "pub_date": "2026-11-26T10:00:00Z",
  "platforms": {"windows-x86_64": {"signature": "<.sig из релиза>",
    "url": "https://try-sonar.ru/downloads/release/windows-v0.3.12/Sonar-setup.exe"}}}
+
+// GET /api/updates/android/release.json?lang=en  (A8: как у iPhone, файл — apk_url, плюс size в байтах)
+{"enabled": true, "build": 12, "version": "0.1.0", "minimum_build": 0, "title": "Sonar 0.1.0",
+ "notes": "What’s new", "apk_url": "https://try-sonar.ru/downloads/release/android-build-12/Sonar.apk",
+ "size": 48234496, "url": "https://try-sonar.ru/#download"}
 
 // GET /api/updates/ios/beta.json?lang=en
 {"enabled": true, "build": 760, "version": "0.2.1", "minimum_build": 0, "title": "Sonar 0.2.1",
@@ -1381,7 +1387,8 @@ JSON, который читают selfbot и внешние виджеты:
 **для всех** (сборки с аудиторией или процентом людей на сайт не попадают); `beta` и `dev` — никогда. Сверху новые (по версии у ПК, по номеру
 сборки у iPhone). `published_at` — мс Unix; `notes` — «Что нового» как хранится (`ru` и `en` есть всегда, остальные языки — если
 владелец их заполнил); `url` — тот же адрес файла, что в ответах обновлений (`/downloads/release/<тег>/<файл>`); `current` — это
-текущая релизная сборка платформы (она же `/downloads/release/<файл>`); `channel` — канал сборки. Нечего показывать — пустой список платформы.
+текущая релизная сборка платформы (она же `/downloads/release/<файл>`); `channel` — канал сборки. Нечего показывать — пустой список платформы. Платформ три — `windows`, `ios`, `android` (A8; Android — по номеру сборки,
+файл `Sonar.apk`).
 `channels` — каналы зрителя от старшего к младшему (гость — `["release"]`). Вошедшему на сайте с бетой или dev в начало
 списка платформы добавлена текущая сборка каждого его закрытого канала (`channel: "dev"`/`"beta"`, `current: true`; так же,
 как её отдаёт лента обновлений этому человеку). Главная сайта показывает только `channel: "release"`, вкладка «Скачать»
@@ -1400,20 +1407,21 @@ JSON, который читают selfbot и внешние виджеты:
    {"tag": "ios-build-751", "version": "0.2.0", "published_at": 1765000000000, "size": 9000000,
     "notes": {"ru": "…", "en": "…"},
     "url": "https://try-sonar.ru/downloads/release/ios-build-751/Sonar.ipa", "current": true, "channel": "release"}],
+ "android": [],
  "channels": ["release"]}
 ```
 
-**История для «Что нового» и «Архива версий» (2026-12-06).** `GET /api/updates/<windows|ios>/history` — сборки платформы
+**История для «Что нового» и «Архива версий» (2026-12-06).** `GET /api/updates/<windows|ios|android>/history` — сборки платформы
 новее `since` и не новее текущей для канала, без отозванных и без закрытых от этого человека (аудитория, процент, бета не из
 `SONAR_BETA_USERS`). Без авторизации, как соседние ответы; сессия (`Authorization: Bearer`) нужна только для беты и закрытых
 сборок. Новые сверху, не больше 50. Параметры:
 
-- `since` — установленная версия клиента: ПК `0.3.12`, iPhone — номер сборки (`760`); нет — всё, что хранится. Неверный — 400.
+- `since` — установленная версия клиента: ПК `0.3.12`, iPhone и Android — номер сборки (`760`); нет — всё, что хранится. Неверный — 400.
 - `channel` — `release` (по умолчанию) или `beta` (чужому — как релиз; бета видит и релизы, а версия, выпущенная и в бете, и в
   релизе, идёт одной записью). Заголовок `X-Sonar-Channel` перекрывает, как у `<канал>.json`. Нет такого канала или платформы — 404.
 - `lang` / `X-Sonar-Lang` — язык `notes` и `sections` (нет текста на языке — английский, потом русский).
 
-Запись: `version`, `build` (iPhone — номер сборки, ПК — `null`), `published_at` (мс Unix), `notes` (текст) и, если в тексте
+Запись: `version`, `build` (iPhone и Android — номер сборки, ПК — `null`), `published_at` (мс Unix), `notes` (текст) и, если в тексте
 есть заголовки разделов, `sections` (`added` / `changed` / `fixed`, как в ответах обновлений); нет заголовков (список коммитов
 CI) — поля `sections` нет, клиент разбирает `notes` сам. Нет сборок — `{"items": []}`. `Cache-Control: no-cache`.
 

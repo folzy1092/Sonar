@@ -1,6 +1,6 @@
 """Сборки, выпущенные из админки (SERVER_PROMPT этап 7, ADMIN.md «Сборки»).
 
-CI собирает релизы `windows-v*` и `ios-build-*` на GitHub; владелец в админке выбирает сборку, канал и описание,
+CI собирает релизы `windows-v*`, `ios-build-*` и `android-build-*` на GitHub; владелец в админке выбирает сборку, канал и описание,
 и сервер сам скачивает её файлы в `data/builds/<канал>/<платформа>/<тег>/` — так не упираемся в лимит загрузки у
 прокси хостера. Клиенты потом берут обновления и файлы у нас (`api/updates.py`), GitHub — запасной путь.
 
@@ -30,11 +30,15 @@ API = f"https://api.github.com/repos/{REPO}"
 # Каналы от младшего к старшему: CI кладёт сборку в dev, владелец руками двигает её в beta, затем в release.
 CHANNELS = ("release", "beta", "dev")
 RANK = {name: i for i, name in enumerate(CHANNELS)}
-FILES = {"windows": "Sonar-setup.exe", "ios": "Sonar.ipa"}
+FILES = {"windows": "Sonar-setup.exe", "ios": "Sonar.ipa", "android": "Sonar.apk"}
+# Платформы, у которых сборки различаются номером сборки CI (`Build.build`), а не версией X.Y.Z: iPhone и Android.
+BUILD_NUMBERED = frozenset({"ios", "android"})
 # Пока ничего не выпущено из админки — постоянные адреса последней сборки на GitHub.
 FALLBACK = {"windows": f"https://github.com/{REPO}/releases/download/windows-latest/Sonar-setup.exe",
-            "ios": f"https://github.com/{REPO}/releases/download/ios-latest/Sonar.ipa"}
-TAG_RE = re.compile(r"^(?:windows-v\d+\.\d+\.\d+[0-9A-Za-z.+-]{0,32}|ios-build-\d{1,9})$")
+            "ios": f"https://github.com/{REPO}/releases/download/ios-latest/Sonar.ipa",
+            "android": f"https://github.com/{REPO}/releases/download/android-latest/Sonar.apk"}
+TAG_RE = re.compile(r"^(?:windows-v\d+\.\d+\.\d+[0-9A-Za-z.+-]{0,32}|(?:ios|android)-build-\d{1,9})$")
+# заголовок релиза iPhone и Android: «Sonar 0.1.0 (1234)» (у Android — «… для Android», хвост не разбирается)
 IOS_TITLE = re.compile(r"^Sonar (\S{1,32}) \((\d{1,9})\)")
 KEEP = 3  # сборок на (платформу, канал); старше — удаляются с диском
 MAX_BYTES = 200 * 1024 * 1024
@@ -79,7 +83,7 @@ class Build:
     published_by: str
     revoked: bool
     audience: tuple[str, ...] | None = None   # id пользователей; None — все
-    minimum: str | None = None                 # ниже — обновление обязательное (iPhone — номер сборки, ПК — версия)
+    minimum: str | None = None                 # ниже — обновление обязательное (iPhone и Android — номер сборки, ПК — версия)
     rollout: int | None = None                 # процент людей (1…99): видят те, чья корзина `in_rollout` < процента
     on_site: bool = False                      # владелец показывает эту версию на сайте (текущая релизная — всегда)
 
@@ -115,7 +119,7 @@ def channel_of(name: str | None) -> str | None:
 def platform_of(tag: str) -> str:
     if not TAG_RE.match(tag or ""):
         raise BuildError("bad_tag")
-    return "windows" if tag.startswith("windows-") else "ios"
+    return tag.split("-", 1)[0]   # TAG_RE пускает только windows-v…, ios-build-…, android-build-…
 
 
 def allowed(url: str) -> bool:
@@ -237,13 +241,13 @@ def plan(release: dict) -> Plan:
         if not sig or not exe:
             raise BuildError("no_assets")  # без подписи tauri-plugin-updater обновление не поставит
         return Plan("windows", tag.removeprefix("windows-v"), None, exe["url"], int(exe.get("size") or 0), sig["url"])
-    ipa = assets.get(FILES["ios"])
+    package = assets.get(FILES[platform])      # iPhone — ipa, Android — apk; номер сборки — из тега
     title = IOS_TITLE.match(release.get("name") or "")
-    if not ipa:
+    if not package:
         raise BuildError("no_assets")
     if not title:
         raise BuildError("no_version")
-    return Plan("ios", title.group(1), int(tag.removeprefix("ios-build-")), ipa["url"], int(ipa.get("size") or 0), None)
+    return Plan(platform, title.group(1), int(tag.rsplit("-", 1)[1]), package["url"], int(package.get("size") or 0), None)
 
 
 class GitHub:
@@ -441,7 +445,7 @@ def windows_key(version: str | None) -> tuple[int, ...]:
 
 
 def _version_key(b: Build) -> tuple[int, ...]:
-    """iPhone сравниваем по номеру сборки, Windows — по (X, Y, Z, N) версии (`0.3.12` → (0, 3, 12, 0))."""
+    """iPhone и Android сравниваем по номеру сборки, Windows — по (X, Y, Z, N) версии (`0.3.12` → (0, 3, 12, 0))."""
     if b.build is not None:
         return (b.build,)
     return windows_key(b.version)
@@ -604,18 +608,18 @@ def set_revoked(con: sqlite3.Connection, build_id: int, revoked: bool) -> Build:
 # ---- аудитория, обязательность, бета → релиз (ADMIN.md §2) ----
 
 WIN_MIN_RE = re.compile(r"^\d{1,4}\.\d{1,4}\.\d{1,6}$")
-IOS_MIN_RE = re.compile(r"^\d{1,9}$")
+BUILD_MIN_RE = re.compile(r"^\d{1,9}$")
 AUDIENCE_MAX = 50
 ROLLOUT_MIN, ROLLOUT_MAX = 1, 99
 PERCENT_RE = re.compile(r"^(\d{1,3})%$")
 
 
 def clean_minimum(platform: str, raw: str | None) -> str | None:
-    """«Обязательное»: ПК — версия `0.3.0`, iPhone — номер сборки. Пусто — не обязательное."""
+    """«Обязательное»: ПК — версия `0.3.0`, iPhone и Android — номер сборки. Пусто — не обязательное."""
     raw = (raw or "").strip()
     if not raw or raw == "0":
         return None
-    if not (WIN_MIN_RE if platform == "windows" else IOS_MIN_RE).match(raw):
+    if not (BUILD_MIN_RE if platform in BUILD_NUMBERED else WIN_MIN_RE).match(raw):
         raise BuildError("bad_minimum")
     return raw
 

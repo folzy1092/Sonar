@@ -27,6 +27,7 @@ from aiogram.types import CallbackQuery, Message
 
 from .. import staff
 from ..admin import users as admin_users
+from ..releases import PLATFORMS
 from .emoji import e, h
 from .ui import Btn, Screen, quote
 
@@ -178,7 +179,7 @@ def broadcast_html(text: str) -> str:
 
 
 def build_html(b) -> str:
-    name = {"windows": "Windows", "ios": "iPhone"}.get(b.platform, b.platform)
+    name = PLATFORMS.get(b.platform, b.platform)
     notes = b.notes.get("ru") or b.notes.get("en") or ""
     # сборка части людей на сайте не лежит для всех — туда не отправляем
     tail = " само." if b.audience or b.rollout is not None else " само, файл — на try-sonar.ru."

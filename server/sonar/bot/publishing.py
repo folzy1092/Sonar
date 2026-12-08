@@ -26,7 +26,7 @@ from .emoji import e, h
 router = Router()
 log = logging.getLogger("sonar.publishing")
 SHOWN = 5        # последних сборок на платформу
-PLATFORMS = ("windows", "ios", "android")   # Android — в разработке (docs/ANDROID.md): сборок CI пока нет
+PLATFORMS = ("windows", "ios", "android")   # платформы, у которых бот показывает сборки CI (теги windows-v…, ios-build-…, android-build-…)
 BUILD_PLATFORMS = tuple(builds.FILES)        # платформы, у которых есть каналы сборок
 
 

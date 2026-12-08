@@ -9,6 +9,7 @@ from ..accounts import User
 from ..posts import Draft
 from ..releases import AUDIENCES, PLATFORMS, Release, target_label
 from ..builds_view import CHANNEL_LABELS as BUILD_CHANNELS   # одна копия подписей каналов с админкой
+from ..builds import FILES as BUILD_FILES
 from ..config import REPO_DIR, Settings
 from ..status import DOWN, OK, PARTIAL, Item
 from .emoji import e, h
@@ -228,6 +229,15 @@ def _latest_release() -> dict | None:
         return None
 
 
+VERSION_PLATFORMS = ("windows", "ios", "android")
+
+
+def download_url(s: Settings, platform: str) -> str:
+    """Общая ссылка «Скачать» платформы: Windows и iPhone — из настроек, остальные (Android) — файл выпущенной сборки на сайте."""
+    own = {"windows": s.download_url, "ios": s.download_url_ios}.get(platform)
+    return own or f"{s.site_url.rstrip('/')}/downloads/release/{BUILD_FILES[platform]}"
+
+
 def versions(s: Settings, current: dict | None = None, owner: bool = False) -> Screen:
     """«Версии»: то, что владелец выпустил на сайте (`builds`, канал «релиз»). Ничего не выпущено — так и пишем, а не прочерк.
     `current` — {платформа: Build | None}. Владельцу — кнопка «Выпустить сборку» (`bot/publishing.py`)."""
@@ -240,12 +250,17 @@ def versions(s: Settings, current: dict | None = None, owner: bool = False) -> S
         return f"{name}: <b>{h(b.version)}</b>" + (f" ({b.build})" if b.build else "")
 
     html = f"{e('versions')} <b>Версии</b>\n" + quote("Скачивай свежие сборки. Выбери платформу:")
-    html += quote("\n".join([line("windows", "Windows"), line("ios", "iOS")]), "Актуальные версии")
-    notes = next((b.notes_for("ru") for b in (cur.get("windows"), cur.get("ios")) if b and b.notes_for("ru")), "")
+    html += quote("\n".join([line("windows", "Windows"), line("ios", "iOS"), line("android", "Android")]), "Актуальные версии")
+    notes = next((b.notes_for("ru") for b in (cur.get(p) for p in VERSION_PLATFORMS) if b and b.notes_for("ru")), "")
     if notes:
         html += quote(f"{e('new')} <b>Что нового:</b>\n{h(notes[:700])}")
     html += quote("iPhone: ставь IPA через ESign / Feather своей парой, дальше Sonar обновляется сам.")
-    kb = [[Btn("Windows", "logo_windows", url=s.download_url), Btn("iPhone", "logo_apple", url=s.download_url_ios)]]
+    # Android: подсказка и кнопка — только когда сборка выпущена, иначе /downloads/release/Sonar.apk отдаёт 404
+    has_android = cur.get("android") is not None
+    if has_android:
+        html += quote("Android: скачай APK и поставь, разреши установку из этого источника; дальше Sonar обновляется сам.")
+    kb = [[Btn(name, icon, url=download_url(s, p)) for p, (name, icon) in BUILD_PLATFORMS.items()
+           if p != "android" or has_android]]
     if owner:
         kb.append([Btn("Выпустить сборку", "download", "bld:list")])
     kb.append([back("profile")])
@@ -283,8 +298,7 @@ def builds_list(rows: list[dict], platform: str, error: str | None = None) -> Sc
     for r in rows:
         mark = {"release": f"{e('ok')} на сайте", "part": f"{e('ok')} части людей", "revoked": f"{e('warning')} отозвана", "new": f"{e('new')} не выпущена"}[r["state"]]
         lines.append(f"<code>{h(r['tag'])}</code> · {mark}")
-    empty = "Android-версия в разработке — сборок пока нет." if platform == "android" else "Сборок CI на GitHub не нашлось."
-    body = "\n".join(lines) or empty
+    body = "\n".join(lines) or "Сборок CI на GitHub не нашлось."
     if error:
         body = f"{e('warning')} {h(error)}\n" + body
     kb = []
@@ -327,7 +341,7 @@ CHANNEL_NOTE = {
 
 def build_published(b) -> Screen:
     size = f"{b.size / 1048576:.1f} МБ"
-    name = {"windows": "Windows", "ios": "iPhone"}.get(b.platform, b.platform)
+    name = BUILD_PLATFORMS.get(b.platform, (b.platform, ""))[0]
     kb = []
     if b.channel == "release":    # объявление — только по кнопке, само не уходит
         kb += [[Btn("Разослать людям", "sent", f"bld:cast:{b.id}")], [Btn("Пост в канал", "sent", "post:new")]]
@@ -339,7 +353,7 @@ def build_published(b) -> Screen:
 
 def build_cast_confirm(b, people: int) -> Screen:
     """Подтверждение рассылки «вышла версия» всем, у кого привязан Telegram."""
-    name = {"windows": "Windows", "ios": "iPhone"}.get(b.platform, b.platform)
+    name = BUILD_PLATFORMS.get(b.platform, (b.platform, ""))[0]
     return Screen(html=f"{e('warning')} <b>Разослать о выходе?</b>\n" + quote(
         f"{name} <b>{h(b.version)}</b> — получателей: {people}. Так же, как галочка «разослать» в админке."),
         kb=[[Btn("Разослать", "success", f"bld:castok:{b.id}", style="success"), Btn("Отмена", None, f"bld:list:{b.platform}")]])
@@ -466,15 +480,15 @@ def rel_admin(current: dict[str, Release | None], s: Settings) -> Screen:
     rows = []
     for key, name in PLATFORMS.items():
         r = current.get(key)
-        fallback = s.download_url if key == "windows" else s.download_url_ios
+        fallback = download_url(s, key)
         rows.append(f"<b>{name}</b>: " + (f"{h(r.version)} · {_audience(r)}" if r else f"общая ссылка ({h(fallback)})"))
     return Screen(
         html=f"{e('versions')} <b>Управление версиями</b>\n"
         + quote("\n".join(rows), "Сейчас у всех")
         + quote("Закрепи проверенную сборку ссылкой — её увидят в «Версии» и «Скачать». Можно показать только "
                 "списку аккаунтов (тестерам) или скрыть от кого-то; алерт — сообщение всем, кому версия видна."),
-        kb=[[Btn("+ Windows", "logo_windows", "rel:new:windows"), Btn("+ iPhone", "logo_apple", "rel:new:ios")],
-            [Btn("История Windows", "logo_windows", "rel:list:windows"), Btn("История iPhone", "logo_apple", "rel:list:ios")],
+        kb=[[Btn(f"+ {name}", icon, f"rel:new:{p}") for p, (name, icon) in BUILD_PLATFORMS.items()],
+            [Btn(f"История {name}", icon, f"rel:list:{p}") for p, (name, icon) in BUILD_PLATFORMS.items()],
             [Btn("Пост в канал", "sent", "post:new")],
             [back("versions")]],
     )
@@ -482,7 +496,7 @@ def rel_admin(current: dict[str, Release | None], s: Settings) -> Screen:
 
 def rel_ask_url(platform: str) -> Screen:
     return Screen(html=f"{e('versions')} <b>Новая версия · {PLATFORMS[platform]}</b>\n"
-                  + quote("Пришли ссылку на сборку: прямую на файл (.exe / .ipa) или на страницу релиза GitHub."),
+                  + quote("Пришли ссылку на сборку: прямую на файл (.exe / .ipa / .apk) или на страницу релиза GitHub."),
                   kb=[[Btn("Отмена", "cancel", "rel:admin")]])
 
 
@@ -690,7 +704,7 @@ def report_platform(kind: str) -> Screen:
     title = "Где произошёл баг?" if kind == "bug" else "В какое приложение добавить?"
     return Screen(banner="main", html=f"<b>{title}</b>", kb=[
         [Btn("Windows", "logo_windows", f"report:{kind}:windows"), Btn("iOS", "logo_apple", f"report:{kind}:ios")],
-        [Btn("Android · в разработке", "logo_android", "android")],
+        [Btn("Android", "logo_android", f"report:{kind}:android")],
         [back("report")],
     ])
 

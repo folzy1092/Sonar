@@ -15,18 +15,34 @@ android {
         applicationId = "com.folzy.sonar"
         minSdk = 26
         targetSdk = 37
-        versionCode = 1
+        // Номер сборки задаёт CI (`SONAR_BUILD`): по нему клиент сравнивает себя с лентой обновлений сервера
+        versionCode = System.getenv("SONAR_BUILD")?.toIntOrNull() ?: 1
         versionName = "0.1.0"
+    }
+
+    // Подпись release — из окружения CI; без пути к хранилищу release остаётся неподписанным (локально не нужен)
+    val keystorePath = System.getenv("ANDROID_KEYSTORE_PATH")?.takeIf { it.isNotBlank() }
+    if (keystorePath != null) {
+        signingConfigs {
+            create("release") {
+                storeFile = file(keystorePath)
+                storePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("ANDROID_KEY_ALIAS")
+                keyPassword = System.getenv("ANDROID_KEY_PASSWORD")
+            }
+        }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = false
+            if (keystorePath != null) signingConfig = signingConfigs.getByName("release")
         }
     }
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     compileOptions {

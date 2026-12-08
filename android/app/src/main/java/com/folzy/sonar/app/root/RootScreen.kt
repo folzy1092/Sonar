@@ -84,6 +84,10 @@ import com.folzy.sonar.features.search.SearchScreen
 import com.folzy.sonar.features.settings.ServicesScreen
 import com.folzy.sonar.features.settings.SettingsScreen
 import com.folzy.sonar.features.settings.StorageScreen
+import com.folzy.sonar.core.update.UpdateRelease
+import com.folzy.sonar.features.update.UpdatePopup
+import com.folzy.sonar.features.update.UpdateScreen
+import com.folzy.sonar.features.update.UpdatesSettingsScreen
 import com.folzy.sonar.features.settings.TasteScreen
 import com.folzy.sonar.features.settings.rememberServicesController
 import com.folzy.sonar.features.stats.RecapScreen
@@ -106,6 +110,7 @@ private const val FADE_ALPHA = 0.92f
 
 /** Зазор между капсулой «Офлайн» и нижней панелью (`chromeHeight + 10` iPhone). */
 private const val OFFLINE_PILL_GAP = 10f
+private const val UPDATE_POPUP_GAP = 10f
 
 /** Запас под последней строкой списка сверх панели — как `rootListInset` iPhone (`+ 30`): строка не прячется под затемнением. */
 private const val LIST_BOTTOM_RESERVE = 30f
@@ -336,10 +341,17 @@ private fun RootContent(player: PlayerController, modifier: Modifier = Modifier)
                         onOpenStats = { nav.push(tab, Route.Stats) },
                         onOpenTaste = { nav.push(tab, Route.Taste) },
                         onOpenStorage = { nav.push(tab, Route.Storage) },
+                        onOpenUpdates = { nav.push(tab, Route.Updates) },
                         contentPadding = env.padding,
                         modifier = env.modifier,
                     )
                     Route.Storage -> StorageScreen(contentPadding = env.padding, modifier = env.modifier)
+                    Route.Updates -> UpdatesSettingsScreen(
+                        onOpenUpdate = { nav.push(tab, Route.Update) },
+                        contentPadding = env.padding,
+                        modifier = env.modifier,
+                    )
+                    Route.Update -> UpdateScreen(contentPadding = env.padding, modifier = env.modifier)
                     Route.Services -> ServicesScreen(controller = services, contentPadding = env.padding, modifier = env.modifier)
                     Route.Stats -> StatsScreen(
                         currentRef = currentRef,
@@ -405,6 +417,38 @@ private fun RootContent(player: PlayerController, modifier: Modifier = Modifier)
                 enter = fadeIn() + scaleIn(initialScale = 0.9f),
                 exit = fadeOut() + scaleOut(targetScale = 0.9f),
             ) { OfflinePill() }
+
+            // фоновая проверка нашла новую сборку — всплывашка над нижней панелью; на самих экранах обновления её нет
+            val updatePopup by SonarApp.updates.popup.collectAsState()
+            val onUpdateScreen = nav.stacks.top(tab).route.let { it == Route.Update || it == Route.Updates }
+            AnimatedVisibility(
+                visible = updatePopup != null && !fullScreen && !onUpdateScreen && !(nested && !hasMini),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(horizontal = Sp.gutter)
+                    .padding(bottom = chromeOffset + UPDATE_POPUP_GAP.dp),
+                enter = fadeIn() + slideInVertically { it / 2 },
+                exit = fadeOut() + slideOutVertically { it / 2 },
+            ) {
+                // при уходе всплывашки значение в потоке уже `null`: рисуем последнее, пока идёт анимация выхода
+                val shown = remember { mutableStateOf<UpdateRelease?>(null) }
+                updatePopup?.let { shown.value = it }
+                shown.value?.let { release ->
+                    UpdatePopup(
+                        release = release,
+                        onLater = SonarApp.updates::dismissPopup,
+                        onDetails = {
+                            SonarApp.updates.dismissPopup()
+                            nav.push(tab, Route.Update)
+                        },
+                        onUpdate = {
+                            SonarApp.updates.dismissPopup()
+                            SonarApp.installer.start(release)
+                            nav.push(tab, Route.Update)
+                        },
+                    )
+                }
+            }
 
             // полный плеер поверх панели; закрытие — в `FullPlayerScreen` (⌄, смахивание вниз, «назад»)
             AnimatedVisibility(

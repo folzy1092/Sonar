@@ -10,7 +10,7 @@ from sonar.bot import screens as S
 from sonar.bot.handlers import versions_screen
 from sonar.builds import BuildError
 from sonar.config import Settings
-from test_builds import EXE, FakeGitHub, ios_release, win_release
+from test_builds import APK, EXE, FakeGitHub, android_release, ios_release, win_release
 
 OWNER, STRANGER = 100, 200
 
@@ -26,7 +26,8 @@ class Shower:
 
 @pytest.fixture
 def ctx(con, tmp_path):
-    gh = FakeGitHub([win_release("windows-v0.3.0"), win_release("windows-v0.2.9"), ios_release("ios-build-776", "0.3.0")])
+    gh = FakeGitHub([win_release("windows-v0.3.0"), win_release("windows-v0.2.9"), ios_release("ios-build-776", "0.3.0"),
+                     android_release("android-build-14", "0.1.0")])
     gh.by_tag["windows-v0.3.0"]["body"] = "- Блокировки\n- Обновления с сайта"
     return SimpleNamespace(settings=Settings(owner_tg_id=OWNER, data_dir=tmp_path), shower=Shower(), github=gh,
                            accounts=SimpleNamespace(con=con), is_owner=lambda uid: uid == OWNER)
@@ -63,7 +64,9 @@ def test_list_starts_with_platforms_and_each_shows_only_its_builds(ctx, con, tmp
     press(ctx, "bld:gh:ios")
     assert "bld:pub:ios-build-776" in buttons(ctx.shower.shown[-1]) and "windows" not in ctx.shower.shown[-1].html
     press(ctx, "bld:gh:android")
-    assert "в разработке" in ctx.shower.shown[-1].html
+    screen = ctx.shower.shown[-1]
+    assert "android-build-14" in screen.html and "не выпущена" in screen.html and "windows" not in screen.html
+    assert "bld:pub:android-build-14" in buttons(screen) and "bld:fresh:android" in buttons(screen)
     asyncio.run(builds.publish(con, tmp_path, ctx.github, "windows-v0.3.0", "release", {"ru": "а", "en": "b"}, "x"))
     press(ctx, "bld:gh:windows")
     again = ctx.shower.shown[-1]
@@ -87,6 +90,17 @@ def test_publish_ios_build(ctx, con):
     press(ctx, "bld:pub:ios-build-776")
     b = builds.current(con, "ios", "release")
     assert (b.build, b.version) == (776, "0.3.0")
+
+
+def test_publish_android_build_from_bot(ctx, con, tmp_path):
+    press(ctx, "bld:pub:android-build-14")
+    shown = ctx.shower.shown
+    assert "Выпущено" in shown[-1].html and "Android" in shown[-1].html and "0.1.0" in shown[-1].html
+    b = builds.current(con, "android", "release")
+    assert (b.build, b.version, b.tag) == (14, "0.1.0", "android-build-14")
+    assert builds.file_path(tmp_path, b).read_bytes() == APK
+    press(ctx, "bld:gh:android")
+    assert "на сайте" in ctx.shower.shown[-1].html and "bld:del:android-build-14" in buttons(ctx.shower.shown[-1])
 
 
 def test_missing_body_still_gets_a_description(ctx, con):
@@ -125,14 +139,18 @@ def test_versions_screen_reflects_published_builds(ctx, con, tmp_path):
     user = SimpleNamespace()
     before = versions_screen(ctx, user, OWNER)
     assert "Windows: ещё не выпущено" in before.html and "iOS: ещё не выпущено" in before.html and "—" not in before.html
+    assert "Android: ещё не выпущено" in before.html
     assert "bld:list" in buttons(before)                                     # владельцу — кнопка выпуска
     press(ctx, "bld:pub:windows-v0.3.0")
     press(ctx, "bld:pub:ios-build-776")
+    press(ctx, "bld:pub:android-build-14")
     after = versions_screen(ctx, user, STRANGER)
     assert "Windows: <b>0.3.0</b>" in after.html and "iOS: <b>0.3.0</b> (776)" in after.html
+    assert "Android: <b>0.1.0</b> (14)" in after.html
     assert "Блокировки" in after.html and "bld:list" not in buttons(after)    # чужому кнопки выпуска нет, заметки видны
     s = ctx.settings
-    assert [b.url for row in after.kb for b in row if b.url] == [s.download_url, s.download_url_ios]
+    assert [b.url for row in after.kb for b in row if b.url] == [s.download_url, s.download_url_ios,
+                                                                              f"{s.site_url}/downloads/release/Sonar.apk"]
 
 
 def test_callbacks_fit_telegram_limit():
@@ -172,8 +190,9 @@ def test_fresh_everywhere_publishes_newest_of_each_platform(ctx, con):
     press(ctx, "bld:fresh:all")
     assert builds.current(con, "windows", "release").tag == "windows-v0.3.0"
     assert builds.current(con, "ios", "release").tag == "ios-build-776"
+    assert builds.current(con, "android", "release").tag == "android-build-14"
     assert "Выпущено" in ctx.shower.shown[-1].html
-    assert {b.tag for b in builds.listing(con)} == {"windows-v0.3.0", "ios-build-776"}   # старую 0.2.9 не трогали
+    assert {b.tag for b in builds.listing(con)} == {"windows-v0.3.0", "ios-build-776", "android-build-14"}   # старую 0.2.9 не трогали
     press(ctx, "bld:gh")
     assert ctx.shower.shown[-1].kb[0][0].cb != "bld:fresh:all"
 

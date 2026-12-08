@@ -93,6 +93,14 @@ sealed interface Route {
     @Serializable
     data object Storage : Route
 
+    /** Профиль → «Обновления»: версия, автопроверка, канал, «Что нового». */
+    @Serializable
+    data object Updates : Route
+
+    /** «Обновление»: текущая → новая версия, «Обновить», что нового. Открывается из «Обновлений» и всплывашки. */
+    @Serializable
+    data object Update : Route
+
     /** Свой плейлист; `name` — для шапки, пока плейлист читается из хранилища. */
     @Serializable
     data class Playlist(val id: String, val name: String) : Route
@@ -296,6 +304,8 @@ private fun headerTitle(route: Route): String? = when (route) {
     Route.Stats -> t("Статистика")
     Route.Taste -> t("Вкус")
     Route.Storage -> t("Хранилище")
+    Route.Updates -> t("Обновления")
+    Route.Update -> t("Обновление")
     else -> null
 }
 

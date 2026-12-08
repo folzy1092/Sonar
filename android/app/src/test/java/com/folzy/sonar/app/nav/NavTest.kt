@@ -175,6 +175,17 @@ class NavTest {
     }
 
     @Test
+    fun `updates screens open on top of the profile tab survive encode and decode and keep the bar`() {
+        val stacks = NavStacks().push(Tab.profile, Route.Updates).push(Tab.profile, Route.Update)
+
+        val restored = NavStacks.decode(stacks.encode())
+
+        assertEquals(stacks, restored)
+        assertEquals(listOf(Route.Settings, Route.Updates, Route.Update), restored.stack(Tab.profile).map { it.route })
+        listOf(Route.Updates, Route.Update).forEach { assertFalse(it.isFullScreen) }
+    }
+
+    @Test
     fun `stats with a recap survive encode and decode`() {
         val month = Route.Recap(RecapRef.month(2026, 3))
         val year = Route.Recap(RecapRef.year(2025))

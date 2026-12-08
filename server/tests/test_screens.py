@@ -57,9 +57,9 @@ def test_guest_has_no_report():
     assert not any("Баг" in b.text for row in S.guest().kb for b in row)
 
 
-def test_android_not_selectable():
+def test_android_is_selectable_in_report():
     android = [b for row in S.report_platform("bug").kb for b in row if "Android" in b.text][0]
-    assert android.cb == "android"
+    assert android.text == "Android" and android.cb == "report:bug:android"
 
 
 def test_status_header():

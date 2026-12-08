@@ -74,12 +74,12 @@ MESSAGES = {
     "site_shown": "Версия показывается на сайте", "site_hidden": "Версия скрыта с сайта (текущая релизная видна всегда)",
     "not_release": "На сайте показываются только релизные сборки",
     "no_file": "Файла сборки нет на диске — выпусти заново",
-    "bad_minimum": "«Обязательно ниже»: ПК — версия вида 0.3.0, iPhone — номер сборки",
+    "bad_minimum": "«Обязательно ниже»: ПК — версия вида 0.3.0, iPhone и Android — номер сборки",
     "bad_audience": "В аудитории незнакомый логин, больше 50 человек или процент не от 1 до 99",
     "broadcast_sent": "Рассылка пошла", "broadcast_dup": "Такая же рассылка ушла пару минут назад — повторно не шлю", "broadcast_empty": "Пустой текст", "broadcast_none": "Получателей нет: ни у кого не привязан Telegram",
     "no_bot": "Бот не запущен — рассылать некому",
     "bad_tag": "Нет такого тега сборки", "bad_channel": "Нет такого канала", "no_build": "Сборка не найдена",
-    "no_release": "На GitHub нет такого релиза", "no_assets": "В релизе нет файлов сборки (exe с .sig или Sonar.ipa)",
+    "no_release": "На GitHub нет такого релиза", "no_assets": "В релизе нет файлов сборки (exe с .sig, Sonar.ipa или Sonar.apk)",
     "no_version": "Не понял версию из названия релиза", "github": "GitHub не ответил или оборвал загрузку, попробуй ещё",
     "bad_host": "GitHub отправил на незнакомый адрес — загрузка остановлена", "too_big": "Файл больше 200 МБ",
     "no_notes": "Описание на русском и английском обязательно",
@@ -689,7 +689,7 @@ async def audit_page(request: Request):
 CHANNEL_NAMES = builds_view.CHANNEL_LABELS   # release · beta · dev → «Для всех», «Бета», «Только мне»
 LANG_NAMES = {"ru": "Русский", "en": "English", "uk": "Українська", "es": "Español", "de": "Deutsch", "pl": "Polski"}
 templates.env.globals.update(CHANNEL_NAMES=CHANNEL_NAMES, LANG_NAMES=LANG_NAMES, BUILD_LANGS=builds.LANGS,
-                             REQUIRED_LANGS=builds.REQUIRED_LANGS, BUILD_KEEP=builds.KEEP,
+                             REQUIRED_LANGS=builds.REQUIRED_LANGS, BUILD_KEEP=builds.KEEP, BUILD_PLATFORMS=tuple(builds.FILES),
                              branch_title=builds_view.branch_title, fresh_build=builds_view.fresh,
                              releasable_to=builds_view.releasable_to)
 LOGIN_SHOWN_MAX = 64

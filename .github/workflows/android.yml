@@ -1,8 +1,9 @@
 name: Android
 
-# Сборка Android-клиента (этап A0, docs/ANDROID.md): тесты генератора иконок, затем юнит-тесты и debug-APK.
-# Без подписи релизным ключом (этап A8) и без GitHub Release: сборки владелец выкладывает на своём хостинге,
-# здесь APK — только артефакт прогона.
+# Сборка Android-клиента (docs/ANDROID.md): тесты генератора иконок, затем юнит-тесты и debug-APK (артефакт прогона).
+# Пуш в main с секретом ANDROID_KEYSTORE_B64 — job `release`: подписанный release-APK → релиз `android-build-<N>`
+# и `android-latest` на GitHub (по образцу ios.yml). Без секрета job пропускается. Выпускает сборку владелец
+# в админке / боте, как у iPhone; на PR релиз не делается.
 on:
   push:
     branches: [main]
@@ -93,3 +94,130 @@ jobs:
             android/app/build/test-results
           if-no-files-found: ignore
           retention-days: 7
+
+  release:
+    needs: [build, scripts]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    # секрет SONAR_CI_TOKEN (объявление сборки в бету) — в окружении default, как у ios.yml и windows.yml
+    environment: default
+    timeout-minutes: 40
+    # запись нужна только здесь: создать релиз и загрузить APK
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      # секрет в `if:` шага не виден, поэтому флаг — через env
+      HAS_KEY: ${{ secrets.ANDROID_KEYSTORE_B64 != '' }}
+    defaults:
+      run:
+        working-directory: android
+        shell: bash
+    steps:
+      - name: Ключ подписи
+        # до checkout папки android ещё нет
+        working-directory: .
+        run: |
+          if [ "$HAS_KEY" != "true" ]; then
+            echo "::warning::нет ключа подписи ANDROID_KEYSTORE_B64 — Android-релиз пропущен"
+          fi
+
+      - uses: actions/checkout@v4
+        if: env.HAS_KEY == 'true'
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-java@v4
+        if: env.HAS_KEY == 'true'
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: android-actions/setup-android@v3
+        if: env.HAS_KEY == 'true'
+        with:
+          packages: 'platform-tools platforms;android-37.2 build-tools;36.0.0'
+
+      - uses: gradle/actions/setup-gradle@v4
+        if: env.HAS_KEY == 'true'
+
+      - name: Номер сборки
+        if: env.HAS_KEY == 'true'
+        run: |
+          echo "BUILD=$(git rev-list --count HEAD)" >> "$GITHUB_ENV"
+          echo "VERSION=$(sed -n 's/^ *versionName *= *"\([0-9][0-9A-Za-z.+-]*\)".*/\1/p' app/build.gradle.kts | head -1)" >> "$GITHUB_ENV"
+
+      - name: Ключ подписи из секрета
+        if: env.HAS_KEY == 'true'
+        env:
+          ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+        run: |
+          printf '%s' "$ANDROID_KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/sonar.jks"
+          echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/sonar.jks" >> "$GITHUB_ENV"
+
+      - name: Подписанный release-APK
+        if: env.HAS_KEY == 'true'
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          SONAR_BUILD: ${{ env.BUILD }}
+        run: |
+          test -n "$VERSION" || { echo "::error::нет versionName в app/build.gradle.kts"; exit 1; }
+          chmod +x ./gradlew
+          ./gradlew assembleRelease --no-daemon
+          mkdir -p build
+          APK=$(ls app/build/outputs/apk/release/*.apk | head -1)
+          cp "$APK" build/Sonar.apk
+          # подписан ли APK: verify падает без подписи или при битой
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose build/Sonar.apk
+          ls -lh build/Sonar.apk
+
+      - name: Релиз android-build-${{ env.BUILD }}
+        if: env.HAS_KEY == 'true'
+        run: |
+          TAG="android-build-$BUILD"
+          # заметки — коммиты android/ с прошлой Android-сборки
+          # первой сборке сравнивать не с чем: grep без совпадений не должен ронять шаг (pipefail)
+          PREV=$(git tag -l 'android-build-*' --sort=-v:refname | { grep -vx "$TAG" || true; } | head -1)
+          RANGE=${PREV:+$PREV..}HEAD
+          git log --no-merges --format='- %s' $RANGE -- . ../.github/workflows/android.yml | head -40 > ../notes.md
+          [ -s ../notes.md ] || echo "- Сборка $BUILD" > ../notes.md
+          { echo "Sonar $VERSION ($BUILD) для Android. Скачай APK и поставь (разреши установку из этого источника);"
+            echo "дальше Sonar обновляется сам."
+            echo; cat ../notes.md; } > ../release.md
+          # заголовок разбирает сервер: `^Sonar (\S+) \((\d+)\)` (server/sonar/builds.py)
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            # перезапуск того же коммита — просто заменить файл
+            gh release upload "$TAG" build/Sonar.apk --clobber
+          else
+            gh release create "$TAG" build/Sonar.apk --target "$GITHUB_SHA" \
+              --title "Sonar $VERSION ($BUILD) для Android" --notes-file ../release.md --latest=false
+          fi
+          # постоянная ссылка на самый свежий APK
+          gh release view android-latest > /dev/null 2>&1 || \
+            gh release create android-latest --target "$GITHUB_SHA" --latest=false \
+              --title "Sonar для Android — последняя сборка" \
+              --notes "Служебный релиз: здесь всегда самый свежий Sonar.apk из main. Все сборки — релизы android-build-*."
+          gh release upload android-latest build/Sonar.apk --clobber
+          gh release edit android-latest --latest=false \
+            --notes "Служебный релиз: здесь всегда Sonar.apk последней сборки, сейчас $VERSION ($BUILD), android-build-$BUILD. Все сборки — релизы android-build-*."
+
+      - name: Удалить ключ
+        if: always() && env.HAS_KEY == 'true'
+        run: rm -f "$RUNNER_TEMP/sonar.jks"
+
+      - name: Объявить обновление
+        if: env.HAS_KEY == 'true'
+        env:
+          SONAR_CI_TOKEN: ${{ secrets.SONAR_CI_TOKEN }}
+        run: |
+          if [ -z "$SONAR_CI_TOKEN" ]; then
+            echo "::warning::Нет SONAR_CI_TOKEN — android-build-$BUILD на сервер не объявлена, выпусти её в админке «Сборки» вручную"
+            exit 0
+          fi
+          # сервер сам скачает apk в бету
+          curl -fsS --max-time 30 -X POST https://try-sonar.ru/api/updates/ci \
+            -H "Authorization: Bearer $SONAR_CI_TOKEN" -H 'Content-Type: application/json' \
+            --data "{\"tag\": \"android-build-$BUILD\"}" \
+            || echo "::warning::Сервер не принял android-build-$BUILD — выпусти сборку в админке вручную"

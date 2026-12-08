@@ -1,7 +1,7 @@
 """Проверенные версии (BOT.md §2.12): владелец закрепляет в боте ссылку на сборку для платформы и решает,
 кому она видна — всем, только списку аккаунтов или всем, кроме списка. Пользователь в «Скачать» видит
 самую новую закреплённую версию, доступную ему; нет такой — общую ссылку из настроек (Windows —
-releases/latest, iPhone — ios-latest/Sonar.ipa). Алерт — сообщение ботом каждому, кому версия видна.
+releases/latest, iPhone — ios-latest/Sonar.ipa, Android — файл выпущенной сборки на сайте). Алерт — сообщение ботом каждому, кому версия видна.
 
 Аккаунт в списке записывается как `@username`, логин, `#номер` или Telegram id (число от 5 цифр).
 """
@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from .accounts import User
 from .db import now_ms
 
-PLATFORMS = {"windows": "Windows", "ios": "iPhone"}
+PLATFORMS = {"windows": "Windows", "ios": "iPhone", "android": "Android"}
 AUDIENCES = {"all": "Всем", "only": "Только списку", "except": "Всем, кроме списка"}
 
 SCHEMA = """
@@ -79,7 +79,7 @@ def check_url(text: str) -> str:
 def version_from_url(url: str) -> str | None:
     """`…/releases/download/windows-v0.1.42/Sonar-setup.exe` → `windows-v0.1.42`."""
     m = TAG_RE.search(url)
-    return m.group(1) if m and m.group(1) not in ("latest", "ios-latest") else None
+    return m.group(1) if m and m.group(1) not in ("latest", "ios-latest", "android-latest") else None
 
 
 def parse_targets(text: str) -> list[str]:
