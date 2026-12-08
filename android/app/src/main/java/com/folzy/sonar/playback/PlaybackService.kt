@@ -89,6 +89,9 @@ object PlaybackCommands {
     /** Пауза / продолжить. */
     fun toggle() = post { it.toggle() }
 
+    /** Только пауза: играет — остановить, грузится — не начинать играть, стоит — ничего. Блокировка аккаунта, например. */
+    fun pause() = post { it.pause() }
+
     /** Следующий по нашей очереди (повтор трека «вперёд» не держит). */
     fun next() = post { it.next() }
 
@@ -267,6 +270,15 @@ class PlaybackService : MediaSessionService() {
             exo.playWhenReady -> exo.pause()
             else -> exo.play()
         }
+    }
+
+    internal fun pause() {
+        if (loading) {
+            wantPlay = false
+            publish()
+            return
+        }
+        exo.pause()
     }
 
     internal fun next() {

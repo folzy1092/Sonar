@@ -48,8 +48,9 @@ import okhttp3.Response
 // **Правила менять во всех местах: iOS, Windows, Android.** Ключи (в хранилище секретов), поиск, ссылки на поток с кэшем,
 // страницы исполнителя / альбома / плейлиста. Экраны и плеер ходят в сервисы только через него. В сервисы ходит сам телефон,
 // со своего IP. Сеть — только через `Http`.
-// Не перенесено: YouTube Music и Spotify (A9) — места помечены «A9», кода нет; «Поделиться» и «Релизы» (`MusicCore+Share/Releases/Shared`); `CredentialSync` (A4);
+// Не перенесено: YouTube Music и Spotify (A9) — места помечены «A9», кода нет; «Поделиться» и «Релизы» (`MusicCore+Share/Releases/Shared`);
 // `downloadSource` (скачивание, вместе с резервом).
+// Входы сервисов с сервера Sonar — `core/account/CredentialSync.kt` (здесь только `credentialSnapshot`).
 // Резервный сервис — `MusicCoreFallback.kt` (`playable`, `playSources`); его состояние (замены, пары ref → ref, настройки) —
 // `FallbackState`, одно поле `fallbackState`.
 // Свои плейлисты сервисов и открытие плейлиста по ref (`myPlaylists`, `playlist`) — расширения в `MusicCorePlaylists.kt`.
@@ -349,6 +350,22 @@ class MusicCore(
     fun soundCloudToken(): String? = locked { soundCloud?.creds?.oauthToken }
 
     val hasYandex: Boolean get() = locked { yandex != null }
+
+    /** Ключи сервиса для обмена входами с сервером (`CredentialSync`): сырые поля (пустые отсеет вызывающий) и имя аккаунта. */
+    class ServiceKeys(val fields: Map<String, String?>, val accountName: String?)
+
+    /** Ключи подключённых сервисов; ждёт чтения с диска — иначе пустой снимок сочли бы «здесь всё отключено». YouTube Music — A9. */
+    suspend fun credentialSnapshot(): Map<Service, ServiceKeys> {
+        loaded.await()
+        return locked {
+            buildMap {
+                soundCloud?.let {
+                    put(Service.Soundcloud, ServiceKeys(mapOf("client_id" to it.creds.clientId, "oauth_token" to it.creds.oauthToken), it.account.name))
+                }
+                yandex?.let { put(Service.Yandex, ServiceKeys(mapOf("token" to it.creds.token), it.account.name)) }
+            }
+        }
+    }
 
     // Клиенты
 

@@ -301,14 +301,15 @@ struct LinkLoginView: View {
 
     var body: some View {
         VStack(spacing: 16) {
-            if let link {
+            // ошибка важнее ссылки: ожидание оборвалось уже после создания ссылки — не прячем сбой за «Жду подтверждения»
+            if let error {
+                AccountError(text: error)
+                SecondaryButton(title: t("Попробовать снова")) { attempt += 1 }
+            } else if let link {
                 TimelineView(.periodic(from: .now, by: 1)) { context in
                     content(link, now: context.date)
                 }
                 .transition(.opacity)
-            } else if let error {
-                AccountError(text: error)
-                SecondaryButton(title: t("Попробовать снова")) { attempt += 1 }
             } else {
                 ProgressView().tint(Theme.textSecondary).frame(height: 120)
             }

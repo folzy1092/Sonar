@@ -3,6 +3,7 @@ package com.folzy.sonar.core.storage
 import com.folzy.sonar.core.library.TrackSourcePlan
 import com.folzy.sonar.core.model.ServiceID
 import com.folzy.sonar.core.model.Track
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -20,13 +21,13 @@ import kotlinx.coroutines.launch
 // `degraded` (база не открылась, не прочиталась или в неё не записалось слияние) — как на iPhone: базу не пишем, а пишем
 // запасной снимок `library.json` (`LibraryBackup`), и следующий запуск с живой базой дописывает его в неё (`mergeRows`).
 // Отличия от iPhone: трек, собранный из столбцов (`rebuilt`), не делает медиатеку `degraded` — строки пересохраняются
-// в базу; кэша потоков (`TrackCache`) на Android нет, поэтому смена «Играть из» его не чистит; журнала синка пока нет
-// (`onChange` — с A4).
+// в базу; кэша потоков (`TrackCache`) на Android нет, поэтому смена «Играть из» его не чистит; `onChange` — свои правки для
+// журнала синка (пришедшее через `applySynced` не уведомляет).
 
 /** Правила настроений: порт `TrackMoods.keys` / `normalize` — ключи в порядке показа, чужие и повторы отбрасываются. */
 private val MOOD_KEYS = listOf("run", "work", "night", "sleep", "chill", "sad", "party")
 
-private fun normalizeMoods(list: List<String>): List<String> = MOOD_KEYS.filter(list::contains)
+internal fun normalizeMoods(list: List<String>): List<String> = MOOD_KEYS.filter(list::contains)
 
 private fun cleanMoods(raw: Map<String, List<String>>): Map<String, List<String>> =
     raw.mapValues { normalizeMoods(it.value) }.filterValues { it.isNotEmpty() }
@@ -36,7 +37,7 @@ private fun pins(raw: Map<String, String>): Map<String, ServiceID> =
     raw.mapNotNull { (ref, key) -> TrackSourcePlan.pin(key)?.let { ref to it } }.toMap()
 
 /** Всё содержимое медиатеки. Неизменяемое: каждая правка — новая копия. */
-private data class State(
+internal data class LibraryState(
     val liked: List<Track> = emptyList(),
     val likedAt: Map<String, Long> = emptyMap(),
     val sounds: Map<String, String> = emptyMap(),
@@ -47,9 +48,9 @@ private data class State(
     fun toRows() = Rows(liked, likedAt, sounds, sources.mapValues { it.value.raw }, moods, disliked.sorted())
 
     companion object {
-        fun of(rows: Rows): State {
+        fun of(rows: Rows): LibraryState {
             val refs = rows.liked.mapTo(HashSet()) { it.ref }
-            return State(
+            return LibraryState(
                 liked = rows.liked,
                 likedAt = rows.likedAt.filterKeys(refs::contains),
                 sounds = rows.sounds,
@@ -128,7 +129,7 @@ class LibraryStore(
     private val clock: () -> Long = System::currentTimeMillis,
 ) {
     private val lock = Any()
-    private var state: State
+    private var state: LibraryState
 
     private val likedFlow = MutableStateFlow<List<Track>>(emptyList())
     private val likedRefsFlow = MutableStateFlow<Set<String>>(emptySet())
@@ -205,7 +206,7 @@ class LibraryStore(
             legacyToClear = legacy.takeIf { old != null }
             log("Медиатека: база не открыта, не дочитана или не приняла слияние — пишем запасной снимок, база не трогается до перезапуска")
         }
-        state = State.of(rows)
+        state = LibraryState.of(rows)
         publish(state)
     }
 
@@ -223,7 +224,7 @@ class LibraryStore(
         false
     }
 
-    private fun publish(s: State) {
+    private fun publish(s: LibraryState) {
         likedFlow.value = s.liked
         likedRefsFlow.value = s.liked.mapTo(HashSet()) { it.ref }
         likedAtFlow.value = s.likedAt
@@ -233,8 +234,27 @@ class LibraryStore(
         moodsFlow.value = s.moods
     }
 
-    /** Новое состояние: в потоки и на запись. Только под [lock]. */
-    private fun commit(next: State) {
+    /** Своя правка (не пришедшая с другого устройства) — [onChange] позовут, когда [lock] уже отпущен. */
+    private val dirty = AtomicBoolean(false)
+
+    /**
+     * Любая своя правка — журнал синка сверяет снимок (A4). Вызывается на потоке, который менял, после того как замок
+     * хранилища отпущен (движок синка берёт свой замок раньше замка хранилища). Пришедшее с другого устройства
+     * ([applySynced]) не уведомляет.
+     */
+    @Volatile
+    var onChange: (() -> Unit)? = null
+
+    /** Мутатор: правка под [lock], затем — уведомление, если она была своей. */
+    private inline fun <R> mutating(block: () -> R): R {
+        val result = synchronized(lock, block)
+        if (dirty.getAndSet(false)) onChange?.invoke()
+        return result
+    }
+
+    /** Новое состояние: в потоки и на запись. Только под [lock]. [own] — своя правка, зовёт [onChange]. */
+    private fun commit(next: LibraryState, own: Boolean = true) {
+        if (own) dirty.set(true)
         state = next
         publish(next)
         val target = sink ?: return
@@ -262,7 +282,7 @@ class LibraryStore(
     fun isLiked(track: Track): Boolean = isLiked(track.ref)
 
     /** Переключает; true — теперь в Любимых. Новый лайк встаёт наверх. */
-    fun toggleLike(track: Track): Boolean = synchronized(lock) {
+    fun toggleLike(track: Track): Boolean = mutating {
         val s = state
         val now = s.liked.none { it.ref == track.ref }
         commit(
@@ -276,8 +296,8 @@ class LibraryStore(
     }
 
     /** Убрать из Любимых сразу несколько (режим редактирования). */
-    fun removeLiked(refs: Set<String>) = synchronized(lock) {
-        if (refs.isEmpty()) return@synchronized
+    fun removeLiked(refs: Set<String>) = mutating {
+        if (refs.isEmpty()) return@mutating
         val s = state
         commit(s.copy(liked = s.liked.filter { it.ref !in refs }, likedAt = s.likedAt.filterKeys { it !in refs }))
     }
@@ -286,10 +306,10 @@ class LibraryStore(
      * «Найти дубли» в Любимых: убрать треки по местам — другие копии того же ref остаются. Возвращает убранное; с ним
      * [restoreLiked] вернёт треки на те же места.
      */
-    fun removeLikedAt(spots: List<PlaylistSpot>): List<PlaylistSpot> = synchronized(lock) {
+    fun removeLikedAt(spots: List<PlaylistSpot>): List<PlaylistSpot> = mutating {
         val s = state
         val (list, removed) = removingSpots(spots, s.liked)
-        if (removed.isEmpty()) return@synchronized emptyList()
+        if (removed.isEmpty()) return@mutating emptyList()
         val refs = list.mapTo(HashSet()) { it.ref }
         val gone = removed.mapTo(HashSet()) { it.track.ref } - refs
         undoGone = gone
@@ -302,11 +322,11 @@ class LibraryStore(
      * «Отменить» после [removeLikedAt]: треки встают на прежние места, дата лайка — прежняя. Трек, который тем временем
      * снова лайкнули, второй раз не добавляется. Возвращает, сколько вернулось.
      */
-    fun restoreLiked(spots: List<PlaylistSpot>): Int = synchronized(lock) {
+    fun restoreLiked(spots: List<PlaylistSpot>): Int = mutating {
         val s = state
         val again = s.liked.mapTo(HashSet()) { it.ref }.intersect(undoGone)
         val fresh = spots.filter { it.track.ref !in again }
-        if (fresh.isEmpty()) return@synchronized 0
+        if (fresh.isEmpty()) return@mutating 0
         val dates = fresh.mapNotNull { spot -> undoDates[spot.track.ref]?.takeIf { spot.track.ref !in s.likedAt }?.let { spot.track.ref to it } }
         val refs = fresh.mapTo(HashSet()) { it.track.ref }
         undoGone = undoGone - refs
@@ -320,7 +340,7 @@ class LibraryStore(
      * элементом, который стоял на [toOffset] (`size` — в конец). Тянут один трек с `from` на `to` — `setOf(from)` и
      * `if (to > from) to + 1 else to`.
      */
-    fun moveLiked(fromOffsets: Collection<Int>, toOffset: Int) = synchronized(lock) {
+    fun moveLiked(fromOffsets: Collection<Int>, toOffset: Int) = mutating {
         val s = state
         val moved = movingItems(s.liked, fromOffsets, toOffset)
         if (moved != s.liked) commit(s.copy(liked = moved))
@@ -329,7 +349,7 @@ class LibraryStore(
     fun isDisliked(ref: String): Boolean = ref in dislikedFlow.value
 
     /** 👎 «Не интересно»; повторно — вернуть. Из Любимых трек не убирается: это разные списки. */
-    fun toggleDislike(track: Track) = synchronized(lock) {
+    fun toggleDislike(track: Track) = mutating {
         val s = state
         commit(s.copy(disliked = if (track.ref in s.disliked) s.disliked - track.ref else s.disliked + track.ref))
     }
@@ -338,9 +358,9 @@ class LibraryStore(
     fun sound(ref: String): String? = soundsFlow.value[ref]
 
     /** Запомнить звук для трека; null — забыть (трек снова по общим настройкам). */
-    fun rememberSound(soundJson: String?, ref: String) = synchronized(lock) {
+    fun rememberSound(soundJson: String?, ref: String) = mutating {
         val s = state
-        if (s.sounds[ref] == soundJson) return@synchronized
+        if (s.sounds[ref] == soundJson) return@mutating
         commit(s.copy(sounds = if (soundJson == null) s.sounds - ref else s.sounds + (ref to soundJson)))
     }
 
@@ -348,20 +368,20 @@ class LibraryStore(
     fun source(ref: String): ServiceID? = sourcesFlow.value[ref]
 
     /** «Играть из»: закрепить сервис за треком; null — «Авто». Сервис без потока не закрепляется. */
-    fun rememberSource(service: ServiceID?, ref: String) = synchronized(lock) {
+    fun rememberSource(service: ServiceID?, ref: String) = mutating {
         val s = state
         val pin = TrackSourcePlan.pin(service?.raw)
-        if (s.sources[ref] == pin) return@synchronized
+        if (s.sources[ref] == pin) return@mutating
         commit(s.copy(sources = if (pin == null) s.sources - ref else s.sources + (ref to pin)))
     }
 
     fun moods(ref: String): List<String> = moodsFlow.value[ref].orEmpty()
 
     /** Свои теги настроения трека; пустой список — снять все. Чужие ключи и повторы отбрасываются. */
-    fun rememberMoods(keys: List<String>, ref: String) = synchronized(lock) {
+    fun rememberMoods(keys: List<String>, ref: String) = mutating {
         val s = state
         val clean = normalizeMoods(keys)
-        if (s.moods[ref].orEmpty() == clean) return@synchronized
+        if (s.moods[ref].orEmpty() == clean) return@mutating
         commit(s.copy(moods = if (clean.isEmpty()) s.moods - ref else s.moods + (ref to clean)))
     }
 
@@ -369,7 +389,7 @@ class LibraryStore(
      * Добитые обложка и длина (`TrackBackfill`): только у треков, что ещё в Любимых. Из свежего берём только недостающее:
      * название, артист и остальное у старого не трогаем.
      */
-    fun fillMeta(tracks: List<Track>) = synchronized(lock) {
+    fun fillMeta(tracks: List<Track>) = mutating {
         val s = state
         val fresh = HashMap<String, Track>()
         for (t in tracks) fresh.putIfAbsent(t.ref, t)
@@ -385,29 +405,40 @@ class LibraryStore(
     }
 
     /**
-     * Пришло с другого устройства: заменить списки целиком (null — не трогать). [likedAt] — даты новых лайков; у оставшихся
-     * в Любимых даты сохраняются.
+     * Пришло с другого устройства: [transform] получает актуальное состояние и возвращает новое — чтение, сборка и запись идут
+     * под одним замком, поэтому параллельная правка из интерфейса не теряется (адаптеры синка считают списки внутри функции, а
+     * не снаружи). Внутри [transform] нельзя звать ничего, что берёт замок движка синка: порядок замков всегда движок →
+     * хранилище. Даты лайков оставшихся сохраняются (чужие ключи отбрасываются), теги настроения чистятся. Состояние не
+     * поменялось — ничего не пишется. Не уведомляет [onChange].
      */
-    fun applySynced(
+    internal fun applySynced(transform: (LibraryState) -> LibraryState) = synchronized(lock) {
+        val s = state
+        val next = transform(s)
+        val refs = next.liked.mapTo(HashSet()) { it.ref }
+        val clean = next.copy(likedAt = next.likedAt.filterKeys(refs::contains), moods = cleanMoods(next.moods))
+        if (clean != s) commit(clean, own = false)
+    }
+
+    /**
+     * Пришло с другого устройства: заменить списки целиком (null — не трогать). [likedAt] — даты новых лайков; у оставшихся
+     * в Любимых даты сохраняются. **Только для тестов:** готовые списки собраны снаружи замка, и параллельная правка из
+     * интерфейса потерялась бы — синк зовёт [applySynced] с функцией.
+     */
+    internal fun applySynced(
         liked: List<Track>? = null,
         disliked: Set<String>? = null,
         sounds: Map<String, String>? = null,
         sources: Map<String, ServiceID>? = null,
         moods: Map<String, List<String>>? = null,
         likedAt: Map<String, Long> = emptyMap(),
-    ) = synchronized(lock) {
-        val s = state
-        val list = liked ?: s.liked
-        val refs = list.mapTo(HashSet()) { it.ref }
-        commit(
-            s.copy(
-                liked = list,
-                likedAt = (s.likedAt + likedAt).filterKeys(refs::contains),
-                disliked = disliked ?: s.disliked,
-                sounds = sounds ?: s.sounds,
-                sources = sources ?: s.sources,
-                moods = moods?.let(::cleanMoods) ?: s.moods,
-            ),
+    ) = applySynced { s ->
+        s.copy(
+            liked = liked ?: s.liked,
+            likedAt = s.likedAt + likedAt,
+            disliked = disliked ?: s.disliked,
+            sounds = sounds ?: s.sounds,
+            sources = sources ?: s.sources,
+            moods = moods ?: s.moods,
         )
     }
 }

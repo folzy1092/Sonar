@@ -121,7 +121,7 @@ class SecretsTest {
     }
 
     @Test
-    fun encryptedStoreTreatsAnyKeystoreFailureOnGetAsLostSecret() {
+    fun encryptedStoreKeepsRecordWhenKeystoreFailsOnGet() {
         val keys = FakeKeys(softKey())
         val blobs = FakeBlobs()
         val store = EncryptedSecretStore(blobs, keys)
@@ -130,8 +130,48 @@ class SecretsTest {
 
         assertNull(store.get("a"))
 
-        assertTrue(blobs.blobs.isEmpty(), "битая запись должна быть удалена")
+        assertEquals(setOf("a"), blobs.blobs.keys, "разовый сбой Keystore не стирает запись")
         assertEquals(1, keys.forgets)
+        keys.failure = null
+        assertEquals("secret", store.get("a"), "когда Keystore ожил, запись читается")
+    }
+
+    @Test
+    fun encryptedStoreKeepsRecordWhenCipherFailsWithOtherSecurityException() {
+        val keys = FakeKeys(softKey())
+        val blobs = FakeBlobs()
+        val store = EncryptedSecretStore(blobs, keys)
+        store.put("a", "secret")
+        keys.failure = java.security.InvalidKeyException("ключ недоступен")
+
+        assertNull(store.get("a"))
+
+        assertEquals(setOf("a"), blobs.blobs.keys)
+    }
+
+    @Test
+    fun encryptedStoreDropsTamperedRecord() {
+        val key = softKey()
+        val blobs = FakeBlobs()
+        val store = EncryptedSecretStore(blobs, FakeKeys(key))
+        store.put("a", "secret")
+        val raw = java.util.Base64.getDecoder().decode(blobs.blobs.getValue("a").removePrefix("1."))
+        raw[raw.size - 1] = (raw[raw.size - 1].toInt() xor 1).toByte()
+        blobs.blobs["a"] = "1." + java.util.Base64.getEncoder().encodeToString(raw)
+
+        assertNull(store.get("a"))
+
+        assertTrue(blobs.blobs.isEmpty(), "порченая запись удаляется")
+    }
+
+    @Test
+    fun encryptedStoreDropsRecordOfUnknownFormat() {
+        val blobs = FakeBlobs().apply { blobs["a"] = "garbage" }
+        val store = EncryptedSecretStore(blobs, FakeKeys(softKey()))
+
+        assertNull(store.get("a"))
+
+        assertTrue(blobs.blobs.isEmpty())
     }
 
     @Test

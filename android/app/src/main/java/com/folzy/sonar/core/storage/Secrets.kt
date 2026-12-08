@@ -8,6 +8,7 @@ import java.security.GeneralSecurityException
 import java.security.KeyStore
 import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
+import javax.crypto.AEADBadTagException
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -60,8 +61,12 @@ internal object SecretBox {
         return VERSION + Base64.getEncoder().encodeToString(cipher.iv + encrypted)
     }
 
-    /** null — запись повреждена, чужая или не нашего формата. */
-    fun open(key: SecretKey, name: String, blob: String): String? {
+    /**
+     * null — запись не нашего формата или не разбирается (не base64, короче IV): её не починить. Тег GCM не сошёлся (порча,
+     * чужой ключ, чужое имя) — `AEADBadTagException`. Любой другой сбой шифра (Keystore, ключ) тоже уходит наверх: это не
+     * приговор записи, решает вызывающий.
+     */
+    fun openStrict(key: SecretKey, name: String, blob: String): String? {
         if (!blob.startsWith(VERSION)) return null
         return try {
             val raw = Base64.getDecoder().decode(blob.removePrefix(VERSION))
@@ -71,12 +76,18 @@ internal object SecretBox {
             }
             cipher.updateAAD(name.toByteArray(Charsets.UTF_8))
             cipher.doFinal(raw, IV_BYTES, raw.size - IV_BYTES).toString(Charsets.UTF_8)
-        } catch (_: GeneralSecurityException) {
-            null
         } catch (_: IllegalArgumentException) {
             null
         }
     }
+
+    /** null — запись повреждена, чужая или не нашего формата (любой сбой шифра — тоже: для тестов и тех, кому всё равно почему). */
+    fun open(key: SecretKey, name: String, blob: String): String? =
+        try {
+            openStrict(key, name, blob)
+        } catch (_: GeneralSecurityException) {
+            null
+        }
 }
 
 /** Не удалось записать секрет в хранилище (Keystore отказал). Причина — в `cause`; `message` — короткий текст для экрана. */
@@ -104,10 +115,12 @@ internal interface BlobStore {
 }
 
 /**
- * Хранилище секретов поверх `KeyProvider` и `BlobStore`. Ключ не нашёлся (стёрли данные, сменился ключ), запись не
- * расшифровалась или Keystore упал с любой ошибкой (не только `GeneralSecurityException`: `ProviderException` и другие
- * `RuntimeException` у Keystore обычное дело) — `get` отдаёт null и убирает запись: как на iPhone, нет секрета — значит,
- * нужно войти заново. `put` при отказе Keystore бросает `SecretStoreException`.
+ * Хранилище секретов поверх `KeyProvider` и `BlobStore`. Запись не нашего формата или с негодным тегом GCM (порча, чужой
+ * ключ после стирания данных) — `get` отдаёт null и убирает её: как на iPhone, нет секрета — значит, нужно войти заново.
+ * Любой другой сбой (Keystore упал: `ProviderException` и прочие `RuntimeException` у него обычное дело, разовый отказ
+ * ключа) — `get` отдаёт null, но запись **остаётся**: сбой разовый, а стереть сессию тихо значило бы выбросить пользователя
+ * из аккаунта без `SignedOut`; следующее чтение попробует заново (ключ при этом забывается и берётся из Keystore снова).
+ * `put` при отказе Keystore бросает `SecretStoreException`.
  */
 internal class EncryptedSecretStore(private val blobs: BlobStore, private val keys: KeyProvider) : SecretStore {
     private val lock = Any()
@@ -115,10 +128,12 @@ internal class EncryptedSecretStore(private val blobs: BlobStore, private val ke
     override fun get(key: String): String? = synchronized(lock) {
         val blob = blobs.get(key) ?: return null
         val plain = try {
-            SecretBox.open(keys.key(), key, blob)
+            SecretBox.openStrict(keys.key(), key, blob)
+        } catch (_: AEADBadTagException) {
+            null
         } catch (_: Exception) {
             keys.forget()
-            null
+            return null
         }
         if (plain == null) blobs.remove(key)
         plain

@@ -1,0 +1,343 @@
+package com.folzy.sonar.core.account
+
+import com.folzy.sonar.core.model.Service
+import com.folzy.sonar.core.model.ServiceError
+import com.folzy.sonar.core.model.SonarJson
+import com.folzy.sonar.core.providers.Journal
+import com.folzy.sonar.core.providers.MusicCore
+import com.folzy.sonar.core.providers.SoundCloudCreds
+import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
+import kotlin.coroutines.cancellation.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.builtins.MapSerializer
+import kotlinx.serialization.builtins.serializer
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+
+// Входы в сервисы на всех устройствах (docs/API.md «Сервисы», «Как клиенты обмениваются входами») — порт
+// `ios/Sonar/Core/Account/CredentialSync.swift` и `windows/src-tauri/src/cred_sync.rs`:
+// ключи сервисов на телефоне ↔ `GET/PUT /services/credentials`. **Правила слияния менять во всех местах: iOS, Windows, Android.**
+//
+// Слияние трёхстороннее: рядом с сессией (`SessionVault.credBaseJson`) лежит хэш того, что было на сервере после прошлого
+// обмена. Своё поменялось — едет на сервер, поменялся сервер — входим здесь, на одной стороне пропало, а другая не менялась —
+// отключаем и там. Первый обмен (базы нет) — своё побеждает, остальное берём с сервера. Значения ключей не пишутся ни в
+// журнал, ни в ошибки — только имена сервисов.
+//
+// Без сессии — ни одного запроса. `CredentialSyncer` не знает об `AccountStore` и `SonarApp`: приложение зовёт
+// `start(scope)` / `stop()` / `onSignedIn()` / `onSignedOut()`.
+
+/** Поля одного сервиса — как на сервере (`server/sonar/api/services.py` `FIELDS`), без пустых. */
+typealias CredentialFields = Map<String, String>
+
+/** Сервис → хэш полей на сервере после прошлого обмена. */
+typealias CredentialBase = Map<String, String>
+
+object CredentialSync {
+    /** Сервисы, которые знает сервер; остальные не синкаются. */
+    val services: Set<String> = setOf("soundcloud", "yandex", "youtube", "spotify")
+
+    /** Своё подключение: поля и имя аккаунта (сервер показывает его в «Сервисах» других устройств). */
+    data class Local(val fields: CredentialFields, val name: String?)
+
+    sealed interface Step {
+        val service: String
+
+        /** Своё — на сервер. */
+        data class Push(override val service: String) : Step
+
+        /** Отключили здесь — убрать и с сервера. */
+        data class Delete(override val service: String) : Step
+
+        /** С сервера — войти здесь. */
+        data class Apply(override val service: String) : Step
+
+        /** Отключили на другом устройстве — отключить здесь. */
+        data class Forget(override val service: String) : Step
+    }
+
+    fun hash(fields: CredentialFields): String {
+        val canon = fields.keys.sorted().joinToString("\n") { "$it=${fields[it]}" }
+        return MessageDigest.getInstance("SHA-256").digest(canon.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+    }
+
+    /** Что сделать по каждому сервису. Вся логика слияния — здесь (как `plan` в `cred_sync.rs`). */
+    fun plan(local: Map<String, CredentialFields>, remote: Map<String, CredentialFields>, base: CredentialBase): List<Step> =
+        (local.keys + remote.keys).sorted().mapNotNull { svc ->
+            val was = base[svc]
+            val mine = local[svc]?.let(::hash)
+            val theirs = remote[svc]?.let(::hash)
+            when {
+                mine != null && theirs != null -> when {
+                    mine == theirs -> null
+                    was == mine -> Step.Apply(svc)
+                    else -> Step.Push(svc)
+                }
+                mine != null -> if (was == mine) Step.Forget(svc) else Step.Push(svc)
+                theirs != null -> if (was == theirs) Step.Delete(svc) else Step.Apply(svc)
+                else -> null
+            }
+        }
+
+    /**
+     * База после обмена: хэш того, что теперь на сервере. `failed` — где войти по ключу с сервера не вышло:
+     * свой есть — базы нет, следующий обмен зальёт свой рабочий вместо протухшего; своего нет — база прежняя, иначе
+     * следующий обмен решит «у меня отключили» и удалит вход для всех.
+     */
+    fun nextBase(
+        local: Map<String, CredentialFields>,
+        remote: Map<String, CredentialFields>,
+        old: CredentialBase,
+        steps: List<Step>,
+        failed: Set<String>,
+    ): CredentialBase = buildMap {
+        for (svc in local.keys + remote.keys) {
+            if (svc in failed) {
+                val kept = old[svc]
+                if (local[svc] == null && kept != null) put(svc, kept)
+                continue
+            }
+            val hash = when (steps.firstOrNull { it.service == svc }) {
+                null, is Step.Apply -> remote[svc]?.let(::hash)
+                is Step.Push -> local[svc]?.let(::hash)
+                is Step.Delete, is Step.Forget -> null
+            }
+            if (hash != null) put(svc, hash)
+        }
+    }
+
+    /** Ответ `GET /services/credentials` → только известные сервисы. */
+    fun known(remote: Map<String, CredentialFields>): Map<String, CredentialFields> = remote.filterKeys { it in services }
+
+    /** Тело `PUT /services/credentials`: своё с именем аккаунта, отключённое — `null`. Пусто — PUT не нужен. */
+    fun pushBody(steps: List<Step>, local: Map<String, Local>): JsonObject {
+        val body = LinkedHashMap<String, JsonElement>()
+        for (step in steps) {
+            when (step) {
+                is Step.Push -> {
+                    val mine = local[step.service] ?: continue
+                    val fields = mine.fields.mapValues<String, String, JsonElement> { JsonPrimitive(it.value) }.toMutableMap()
+                    mine.name?.let { fields["name"] = JsonPrimitive(it) }
+                    body[step.service] = JsonObject(fields)
+                }
+                is Step.Delete -> body[step.service] = JsonNull
+                is Step.Apply, is Step.Forget -> Unit
+            }
+        }
+        return JsonObject(body)
+    }
+
+    /** Поля без пробелов по краям и без пустых — как `cred_snapshot` ПК. */
+    fun clean(raw: Map<String, String?>): CredentialFields =
+        raw.mapNotNull { (key, value) -> value?.trim()?.takeIf { it.isNotEmpty() }?.let { key to it } }.toMap()
+}
+
+/** Где живут ключи сервисов: в приложении — `MusicCore`, в тестах — подставной. */
+interface CredentialHost {
+    /** Сервисы, входы которых эта платформа умеет применять (YouTube Music и Spotify добавит A9); остальные с сервера не берём. */
+    val supported: Set<String>
+
+    /** Сигнал «свои входы поменялись» (вошли, вышли) — обмен идёт вне очереди. */
+    val changes: Flow<Unit>
+
+    /** Свои подключения. Должен дождаться чтения ключей с диска: пустой снимок до него — это «отключили всё». */
+    suspend fun snapshot(): Map<String, CredentialSync.Local>
+
+    suspend fun apply(service: String, fields: CredentialFields)
+
+    suspend fun forget(service: String)
+}
+
+/** Ключи сервисов в приложении: SoundCloud и Яндекс — `MusicCore`. */
+class MusicCoreCredentialHost(private val music: MusicCore) : CredentialHost {
+    override val supported: Set<String> = setOf("soundcloud", "yandex")
+
+    override val changes: Flow<Unit> = music.status.drop(1).map { }
+
+    override suspend fun snapshot(): Map<String, CredentialSync.Local> = buildMap {
+        for ((service, keys) in music.credentialSnapshot()) {
+            val fields = CredentialSync.clean(keys.fields)
+            if (fields.isNotEmpty()) put(service.raw, CredentialSync.Local(fields, keys.accountName))
+        }
+    }
+
+    override suspend fun apply(service: String, fields: CredentialFields) {
+        when (service) {
+            "soundcloud" -> music.connectSoundCloud(SoundCloudCreds(fields["client_id"].orEmpty(), fields["oauth_token"]))
+            "yandex" -> music.connectYandex(fields["token"].orEmpty())
+            else -> throw ServiceError("Неизвестный сервис")
+        }
+    }
+
+    override suspend fun forget(service: String) {
+        Service.entries.firstOrNull { it.raw == service }?.let(music::disconnect)
+    }
+}
+
+/**
+ * Обмен входами с сервером. Один на приложение: обмен после входа, по таймеру и по смене своих входов не идут одновременно.
+ * Не вошли в аккаунт — ничего не делает.
+ */
+class CredentialSyncer(
+    private val host: CredentialHost,
+    private val api: ApiClient,
+    private val vault: SessionVault,
+    private val journal: Journal = Journal.None,
+    /** Подключилось или отключилось здесь по данным с сервера — экраны перечитывают состояние сервисов. */
+    private val onServicesChanged: () -> Unit = {},
+    private val intervalMs: Long = INTERVAL_MS,
+    /** Пауза после смены своих входов: вошли в два сервиса подряд — один обмен. */
+    private val settleMs: Long = SETTLE_MS,
+) {
+    private val running = Mutex()
+
+    /** Не вошли по пришедшему ключу (протух, сервис лежит) — тот же ключ до перезапуска больше не пробуем. */
+    private val tried: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    private val kicks = Channel<Unit>(Channel.CONFLATED)
+    private var job: Job? = null
+
+    /** Запустить цикл: обмен сразу, потом каждые [INTERVAL_MS] и после смены своих входов. Повторный вызов ничего не делает. */
+    @Synchronized
+    fun start(scope: CoroutineScope) {
+        if (job?.isActive == true) return
+        job = scope.launch {
+            launch { host.changes.collect { kicks.trySend(Unit) } }
+            runQuietly()
+            while (true) {
+                withTimeoutOrNull(intervalMs) {
+                    kicks.receive()
+                    delay(settleMs)
+                }
+                runQuietly()
+            }
+        }
+    }
+
+    @Synchronized
+    fun stop() {
+        job?.cancel()
+        job = null
+    }
+
+    /** Вошли в аккаунт: прошлые неудачи ни о чём не говорят (базу стирает `SessionVault.save`), обмен — сразу. */
+    fun onSignedIn() {
+        reset()
+        kicks.trySend(Unit)
+    }
+
+    /** Вышли из аккаунта (базу стёр `SessionVault.clear`). Пока сессии нет, обмен в цикле пропускается. */
+    fun onSignedOut() {
+        reset()
+    }
+
+    fun reset() {
+        tried.clear()
+    }
+
+    /** Один обмен. → true, если здесь что-то подключилось или отключилось. Ошибки сервера — наружу ([ApiError]). */
+    suspend fun run(): Boolean {
+        val token = vault.token ?: return false
+        if (!running.tryLock()) return false
+        try {
+            return exchange(token)
+        } finally {
+            running.unlock()
+        }
+    }
+
+    private suspend fun exchange(token: String): Boolean {
+        val localFull = host.snapshot()
+        val local = localFull.mapValues { it.value.fields }
+        val remote = CredentialSync.known(api.send("GET", PATH, REMOTE_SERIALIZER)).filterKeys { it in host.supported }
+        val old = readBase()
+        val failed = mutableSetOf<String>()
+        val steps = CredentialSync.plan(local, remote, old).filter { step ->
+            val fields = remote[step.service]
+            val skip = step is CredentialSync.Step.Apply && fields != null && key(step.service, fields) in tried
+            if (skip) failed += step.service
+            !skip
+        }
+
+        val body = CredentialSync.pushBody(steps, localFull)
+        if (body.isNotEmpty()) api.call("PUT", PATH, body)
+
+        var changed = false
+        for (step in steps) {
+            when (step) {
+                is CredentialSync.Step.Apply -> if (applyRemote(step.service, remote[step.service])) changed = true else failed += step.service
+                is CredentialSync.Step.Forget -> {
+                    host.forget(step.service)
+                    changed = true
+                }
+                is CredentialSync.Step.Push, is CredentialSync.Step.Delete -> Unit
+            }
+        }
+        // за время обмена могли выйти из аккаунта или войти в другой — тогда базу не пишем (её уже стёр выход)
+        if (vault.token == token) writeBase(CredentialSync.nextBase(local, remote, old, steps, failed))
+        if (changed) onServicesChanged()
+        return changed
+    }
+
+    private suspend fun applyRemote(service: String, fields: CredentialFields?): Boolean {
+        if (fields == null) return true
+        return try {
+            host.apply(service, fields)
+            true
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (_: Exception) {
+            journal.warn("вход в $service с другого устройства не прошёл")
+            tried += key(service, fields)
+            false
+        }
+    }
+
+    private suspend fun runQuietly() {
+        try {
+            run()
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (error: ApiError) {
+            // 401 / бан уже стёрли сессию в `ApiClient` — тут только строка в журнал
+            journal.warn("обмен входами в сервисы не прошёл: ${error.code}")
+        } catch (error: Exception) {
+            journal.warn("обмен входами в сервисы не прошёл: ${error.javaClass.simpleName}")
+        }
+    }
+
+    /** Повреждённая или пустая база — как первый обмен. */
+    private fun readBase(): CredentialBase =
+        vault.credBaseJson?.let { runCatching { SonarJson.decodeFromString(BASE_SERIALIZER, it) }.getOrNull() } ?: emptyMap()
+
+    private fun writeBase(base: CredentialBase) {
+        try {
+            vault.credBaseJson = SonarJson.encodeToString(BASE_SERIALIZER, base)
+        } catch (_: Exception) {
+            // Keystore отказал — база останется прежней, следующий обмен сольёт по ней же
+            journal.warn("база обмена входами не записалась")
+        }
+    }
+
+    private fun key(service: String, fields: CredentialFields) = "$service:${CredentialSync.hash(fields)}"
+
+    companion object {
+        /** Как `SyncService.interval` на iPhone. */
+        const val INTERVAL_MS = 120_000L
+        const val SETTLE_MS = 1_500L
+        private const val PATH = "services/credentials"
+        private val BASE_SERIALIZER = MapSerializer(String.serializer(), String.serializer())
+        private val REMOTE_SERIALIZER = MapSerializer(String.serializer(), BASE_SERIALIZER)
+    }
+}

@@ -838,6 +838,33 @@ class MusicCoreTest {
     }
 
     @Test
+    fun credentialSnapshotHasKeysAndAccountNames() = runBlocking<Unit> {
+        seedSoundCloud(SoundCloudCreds(oldId, "tok"))
+        seedYandex()
+
+        val snapshot = core().credentialSnapshot()
+
+        assertEquals(setOf(Service.Soundcloud, Service.Yandex), snapshot.keys)
+        assertEquals(mapOf("client_id" to oldId, "oauth_token" to "tok"), snapshot.getValue(Service.Soundcloud).fields)
+        assertEquals("Ян", snapshot.getValue(Service.Soundcloud).accountName)
+        assertTrue(snapshot.getValue(Service.Yandex).fields.getValue("token")!!.isNotEmpty())
+    }
+
+    @Test
+    fun credentialSnapshotWaitsForStoredLogin() = runBlocking<Unit> {
+        seedYandex()
+        val gate = CountDownLatch(1)
+        val core = MusicCore(gatedStore(gate), clients(), clockMs = { now })
+        val snapshot = async(Dispatchers.Default) { core.credentialSnapshot() }
+
+        delay(100)
+        assertFalse(snapshot.isCompleted, "пустой снимок до чтения диска — это «всё отключено»")
+        gate.countDown()
+
+        assertEquals(setOf(Service.Yandex), withTimeout(5_000) { snapshot.await() }.keys)
+    }
+
+    @Test
     fun storedLoginIsReadOffCallerThreadAndStatusFillsLater() = runBlocking<Unit> {
         seedYandex()
         val gate = CountDownLatch(1)

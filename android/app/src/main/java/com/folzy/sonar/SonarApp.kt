@@ -6,14 +6,29 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import android.widget.Toast
+import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.ProcessLifecycleOwner
+import com.folzy.sonar.core.account.AccountAPI
+import com.folzy.sonar.core.account.AccountStore
+import com.folzy.sonar.core.account.ApiClient
+import com.folzy.sonar.core.account.CredentialSwitch
+import com.folzy.sonar.core.account.CredentialSyncer
+import com.folzy.sonar.core.account.DeviceInfo
 import com.folzy.sonar.core.account.NowPush
 import com.folzy.sonar.core.account.NowPushGate
 import com.folzy.sonar.core.account.NowPushTrigger
 import com.folzy.sonar.core.account.NowPusher
+import com.folzy.sonar.core.account.ServerAddress
+import com.folzy.sonar.core.account.SessionHooks
+import com.folzy.sonar.core.account.SyncSwitch
+import com.folzy.sonar.core.account.SessionVault
+import com.folzy.sonar.core.account.MusicCoreCredentialHost
 import com.folzy.sonar.core.i18n.t
 import com.folzy.sonar.core.library.RemovedTracks
 import com.folzy.sonar.core.net.OfflineFlag
 import com.folzy.sonar.core.providers.FallbackAnnouncer
+import com.folzy.sonar.core.providers.Journal
 import com.folzy.sonar.core.providers.MusicCore
 import com.folzy.sonar.core.providers.playable
 import com.folzy.sonar.core.storage.FileLibraryBackup
@@ -22,10 +37,21 @@ import com.folzy.sonar.core.storage.LibraryDB
 import com.folzy.sonar.core.storage.LibraryStore
 import com.folzy.sonar.core.storage.PlaylistStore
 import com.folzy.sonar.core.storage.PrefsLegacyLikes
+import com.folzy.sonar.core.sync.DislikesSyncAdapter
+import com.folzy.sonar.core.sync.HttpSyncTransport
+import com.folzy.sonar.core.sync.LikesSyncAdapter
+import com.folzy.sonar.core.sync.PlaylistSyncAdapter
+import com.folzy.sonar.core.sync.SyncAdapter
+import com.folzy.sonar.core.sync.SyncEngine
+import com.folzy.sonar.core.sync.SyncService
+import com.folzy.sonar.core.sync.SyncTransport
+import com.folzy.sonar.core.sync.TrackPrefsSyncAdapter
 import com.folzy.sonar.playback.PlaybackService
 import com.folzy.sonar.playback.PlaybackState
 import java.io.File
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.drop
@@ -70,16 +96,206 @@ class SonarApp : Application() {
         }
     }
 
+    /** Сессия Sonar (токен, профиль, id устройства) — в Android Keystore, отдельно от токенов сервисов. */
+    val sessionVault: SessionVault by lazy { SessionVault.forDevice(this) }
+
+    /**
+     * Клиент сервера Sonar. 401 и бан стирают сессию и приходят в `accountStore.sessionEnded` — обращение к нему внутри
+     * лямбды происходит уже при запросе, когда оба `lazy` созданы.
+     */
+    val apiClient: ApiClient by lazy {
+        ApiClient(sessionVault, baseUrl = ::serverBaseUrl, onSessionEnded = { accountStore.sessionEnded(it) })
+    }
+
+    /**
+     * Аккаунт Sonar: состояние входа, ворота, события входа / выхода (`events`). Сам по себе ничего не запрашивает:
+     * `start()` зовёт `connectAccount` при запуске. На события подписан `sessionHooks` (`NowPush`, `CredentialSync`).
+     */
+    val accountStore: AccountStore by lazy {
+        AccountStore(
+            vault = sessionVault,
+            api = AccountAPI(apiClient),
+            device = { DeviceInfo.current(this, it) },
+            enabled = ::serverEnabled,
+        )
+    }
+
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    // обмен входами читает ключи из Keystore каждый цикл — не на главном потоке
+    private val syncScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val mainHandler = Handler(Looper.getMainLooper())
     private val announcer = FallbackAnnouncer { key, params -> t(key, params) }
     private val nowPushTrigger = NowPushTrigger()
     private val nowPusher = NowPusher(scope = appScope, log = { Log.w(TAG, it) })
 
+    /** Журнал приложения (logcat): обмен входами и синк. */
+    private val appJournal = object : Journal {
+        override fun note(text: String) {
+            Log.i(TAG, text)
+        }
+
+        override fun warn(text: String) {
+            Log.w(TAG, text)
+        }
+    }
+
+    /** Входы в сервисы на всех устройствах: ключи `MusicCore` ↔ сервер. Создаётся при первом входе. */
+    private val credentialSyncer: CredentialSyncer by lazy {
+        CredentialSyncer(MusicCoreCredentialHost(musicCore), apiClient, sessionVault, appJournal)
+    }
+
+    /**
+     * Синк медиатеки с сервером (`SyncService`): Любимые, 👎, настройки треков, плейлисты, альбомы и подписки. Создаётся при
+     * первом входе (на IO: открывает базу и читает журнал); журнал — `filesDir/sync.json`. Транспорт есть, только пока есть
+     * сессия и не офлайн-режим: без них синк не стартует и не делает запросов.
+     */
+    private val syncServiceDelegate = lazy {
+        SyncService(
+            scope = syncScope,
+            makeEngine = ::makeSyncEngine,
+            transport = ::syncTransport,
+            attach = { onChange ->
+                library.onChange = onChange
+                playlists.onChange = onChange
+            },
+            detach = {
+                library.onChange = null
+                playlists.onChange = null
+            },
+            log = appJournal,
+        )
+    }
+    private val syncService: SyncService by syncServiceDelegate
+
+    private val syncSwitch = object : SyncSwitch {
+        override fun start() = syncService.start()
+
+        // выход создаёт службу, даже если синк не поднимался: журнал и очередь прошлого аккаунта сбрасываются в любом случае
+        override fun stopAndForget() = syncService.stopAndForget()
+    }
+
+    private fun makeSyncEngine(): SyncEngine {
+        val now = System::currentTimeMillis
+        // артист для 👎 берём из лайков и плейлистов (истории прослушиваний на Android ещё нет)
+        val artist: (String) -> String? = { ref ->
+            library.liked.value.firstOrNull { it.ref == ref }?.artist
+                ?: playlists.playlists.value.asSequence().flatMap { it.tracks }.firstOrNull { it.ref == ref }?.artist
+        }
+        val adapters: List<SyncAdapter> = listOf(
+            LikesSyncAdapter(library, playlists, now),
+            DislikesSyncAdapter(library, artist, now),
+            TrackPrefsSyncAdapter(library),
+            PlaylistSyncAdapter(playlists, now),
+        )
+        return SyncEngine(
+            deviceId = sessionVault.deviceId,
+            adapters = adapters,
+            file = File(filesDir, SYNC_FILE),
+            blobDir = File(filesDir, SYNC_BLOBS),
+            now = now,
+            log = appJournal,
+        )
+    }
+
+    private fun syncTransport(): SyncTransport? =
+        if (OfflineFlag.isOn || accountStore.sessionToken == null) null else HttpSyncTransport(apiClient)
+
+    private val credentialSwitch = object : CredentialSwitch {
+        override fun start() = credentialSyncer.start(syncScope)
+
+        override fun signedIn() = credentialSyncer.onSignedIn()
+
+        override fun signedOut() {
+            credentialSyncer.onSignedOut()
+            credentialSyncer.stop()
+        }
+    }
+
+    /** Что включать при входе и выключать при выходе: «сейчас играет», обмен входами, музыка при блокировке. */
+    private val sessionHooks: SessionHooks by lazy {
+        SessionHooks(
+            deviceId = { sessionVault.deviceId },
+            send = SessionHooks.nowPushSender(apiClient),
+            credentials = credentialSwitch,
+            stopPlayback = ::pausePlayback,
+            sync = syncSwitch,
+        )
+    }
+
     override fun onCreate() {
         super.onCreate()
         instance = this
+        // аккаунт — первым: его чтение Keystore идёт на IO и должно начаться раньше, чем окно дойдёт до `SonarApp.account`
+        connectAccount()
         connectPlayer()
+        connectLifecycle()
+    }
+
+    /**
+     * Приложение на переднем плане или нет — по процессу, а не по окну (поворот экрана «возвратом» не считается). Вернулись:
+     * синк меняется сразу, не ждёт круга цикла (до 2 минут), и заново спрашиваем сервер (ворота входа). Ушли — досылаем своё.
+     * Первый вход на передний план (запуск) сервер уже спрашивает `accountStore.start()`.
+     */
+    private fun connectLifecycle() {
+        ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
+            private var launched = false
+
+            override fun onStart(owner: LifecycleOwner) {
+                val recheckServer = launched
+                launched = true
+                appScope.launch(Dispatchers.IO) {
+                    try {
+                        syncService.appBecameActive()
+                        if (recheckServer) accountStore.checkServer()
+                    } catch (cancel: CancellationException) {
+                        throw cancel
+                    } catch (error: Exception) {
+                        Log.w(TAG, "возврат в приложение: ${error.javaClass.simpleName}")
+                    }
+                }
+            }
+
+            override fun onStop(owner: LifecycleOwner) {
+                if (syncServiceDelegate.isInitialized()) syncService.appWillLeave()
+            }
+        })
+    }
+
+    /**
+     * Аккаунт Sonar на старте (в фоне, на IO: хранилище сессии — Keystore): подписка на вход / выход и `start()`. Подписка —
+     * раньше `start()`: событие восстановленной сессии уходит только тем, кто уже подписан. Сбой запуска не роняет
+     * приложение — строка в журнал; без сети `start()` и так не бросает.
+     * Конструктор `AccountStore` читает токен и профиль из Keystore (сессия видна сразу, без мигания ворот), а `deviceId` —
+     * из него же: оба прогреваются здесь. Окно, дошедшее до `SonarApp.account` раньше, ждёт тот же `lazy`, а не создаёт второй.
+     */
+    private fun connectAccount() {
+        appScope.launch(Dispatchers.IO) {
+            try {
+                val store = accountStore
+                store.deviceId
+                val hooks = sessionHooks
+                launch(start = CoroutineStart.UNDISPATCHED) {
+                    store.events.collect { event ->
+                        try {
+                            hooks.handle(event)
+                        } catch (error: Exception) {
+                            Log.w(TAG, "событие аккаунта не обработано: ${error.javaClass.simpleName}")
+                        }
+                    }
+                }
+                store.start()
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (error: Exception) {
+                Log.w(TAG, "запуск аккаунта Sonar не прошёл: ${error.javaClass.simpleName}")
+            }
+        }
+    }
+
+    /** Блокировка аккаунта: музыку останавливаем — играет, грузится или нет (команды плееру идут на главный поток сами). */
+    private fun pausePlayback() {
+        PlaybackService.commands.pause()
     }
 
     /**
@@ -126,6 +342,11 @@ class SonarApp : Application() {
         appScope.launch { nowPusher.submit(body, send) }
     }
 
+    // Настроек сервера на Android ещё нет (A7: `server.enabled`, `server.url`) — пока сервер включён, адрес по умолчанию.
+    private fun serverEnabled(): Boolean = true
+
+    private fun serverBaseUrl(): String? = if (serverEnabled()) ServerAddress.resolve(null) else null
+
     private fun showToast(text: String) {
         mainHandler.post { Toast.makeText(this, text, Toast.LENGTH_LONG).show() }
     }
@@ -133,6 +354,8 @@ class SonarApp : Application() {
     companion object {
         private const val TAG = "SonarApp"
         private const val COLLECTIONS_FILE = "collections.json"
+        private const val SYNC_FILE = "sync.json"
+        private const val SYNC_BLOBS = "sync-blobs"
         private const val REMOVED_PREFS = "removed_tracks"
         private lateinit var instance: SonarApp
 
@@ -147,5 +370,11 @@ class SonarApp : Application() {
 
         /** Удалённые на SoundCloud треки: ✕ в строке трека. */
         val removedTracks: RemovedTracks get() = instance.removedTracks
+
+        /** Аккаунт Sonar: вход, ворота, события входа / выхода. */
+        val account: AccountStore get() = instance.accountStore
+
+        /** Синк медиатеки: «Синхронизировать», «Отправить / Получить целиком», защита от массового удаления. */
+        val sync: SyncService get() = instance.syncService
     }
 }

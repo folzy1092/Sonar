@@ -1,0 +1,83 @@
+package com.folzy.sonar.core.account
+
+// Что приложение включает и выключает, когда аккаунт Sonar входит и выходит (`AccountStore.events`): «сейчас играет» на
+// сервер (`NowPushGate`), обмен входами в сервисы (`CredentialSyncer`), музыка при блокировке. На iPhone те же подписки
+// на вход и выход живут в самих `NowPush` и `CredentialSync`; здесь — одним классом, чтобы проверять без Android.
+// Синк медиатеки (`core/sync`, `SyncService`) поднимается при входе и выключается при выходе — через [SyncSwitch].
+
+/** Включатель обмена входами: в приложении — `CredentialSyncer` (`SonarApp.credentialSwitch`), в тестах — подставной. */
+interface CredentialSwitch {
+    /** Запустить цикл обмена (повторный вызов ничего не делает). */
+    fun start()
+
+    /** Вошли новым входом: прошлые неудачи ни о чём не говорят, обмен — сразу. */
+    fun signedIn()
+
+    /** Вышли: цикл остановить. */
+    fun signedOut()
+}
+
+/** Включатель синка медиатеки: в приложении — `SyncService` (`SonarApp.syncSwitch`), в тестах — подставной. */
+interface SyncSwitch {
+    /** Поднять синк (вход, восстановленная сессия); повторный вызов ничего не ломает. */
+    fun start()
+
+    /** Вышли: остановить синк и забыть журнал (другой аккаунт — чистое слияние), данные на телефоне остаются. */
+    fun stopAndForget()
+
+    companion object {
+        /** Синка нет (тесты без него). */
+        val None: SyncSwitch = object : SyncSwitch {
+            override fun start() = Unit
+
+            override fun stopAndForget() = Unit
+        }
+    }
+}
+
+class SessionHooks(
+    /** `SessionVault.deviceId` — читается при входе, а не при создании (хранилище на диске). */
+    private val deviceId: () -> String,
+    /** Отправка `PUT /player/state`. */
+    private val send: suspend (NowPush.State) -> Unit,
+    private val credentials: CredentialSwitch,
+    /** Заблокированный аккаунт — музыку остановить. */
+    private val stopPlayback: () -> Unit,
+    private val sync: SyncSwitch = SyncSwitch.None,
+) {
+    fun handle(event: SessionEvent) {
+        when (event) {
+            is SessionEvent.SignedIn -> signedIn(event)
+            is SessionEvent.SignedOut -> signedOut(event)
+        }
+    }
+
+    private fun signedIn(event: SessionEvent.SignedIn) {
+        NowPushGate.deviceId = deviceId()
+        NowPushGate.sender = send
+        credentials.start()
+        // восстановленная сессия (запуск): цикл сам начинает с обмена; новый вход — сброс неудач и обмен вне очереди
+        if (!event.restored) credentials.signedIn()
+        sync.start()
+    }
+
+    private fun signedOut(event: SessionEvent.SignedOut) {
+        NowPushGate.sender = null
+        NowPushGate.deviceId = null
+        credentials.signedOut()
+        sync.stopAndForget()
+        // блокировка — музыку остановить без условий (играет, грузится или стоит на паузе — стоп всегда безопасен)
+        if (event.ban != null) stopPlayback()
+    }
+
+    companion object {
+        /** `PUT /player/state` через общий клиент; отказ — [NowPushHttpError], по нему `NowPusher` решает, повторять ли. */
+        fun nowPushSender(client: ApiClient): suspend (NowPush.State) -> Unit = { state ->
+            try {
+                client.call("PUT", "player/state", ApiClient.encode(NowPush.State.serializer(), state))
+            } catch (error: ApiError) {
+                throw NowPushHttpError(error.status, error.code, error.message, error.detail)
+            }
+        }
+    }
+}

@@ -1,0 +1,268 @@
+package com.folzy.sonar.core.sync
+
+import com.folzy.sonar.core.model.Track
+import com.folzy.sonar.core.model.array
+import com.folzy.sonar.core.model.bool
+import com.folzy.sonar.core.model.get
+import com.folzy.sonar.core.model.isNull
+import com.folzy.sonar.core.model.number
+import com.folzy.sonar.core.model.string
+import com.folzy.sonar.core.storage.PlaylistMath
+import com.folzy.sonar.core.storage.PlaylistStore
+import com.folzy.sonar.core.storage.SonarPlaylist
+import kotlin.math.abs
+import kotlin.math.nextUp
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+
+// Свои плейлисты Sonar в синке (API.md §6) — порт `ios/Sonar/Core/Sync/PlaylistSync.swift`: `playlist` `pl_…` {name, hidden,
+// source_ref, created_at, updated_at, owner, collaborators} и `playlist_item` <id элемента> {playlist_id, ref, position, added_at,
+// track}. На ПК это строки SQLite с дробной `position`; на телефоне — `PlaylistStore` со списком треков, без id элементов. Id и
+// позиции телефон берёт из журнала синка (что пришло или ушло раньше), новым — придумывает: id из плейлиста и ref, позицию
+// между соседями. **Менять во всех местах: iOS, Windows (`store/sync.rs`), Android.**
+
+/**
+ * Порядок элементов через дробную `position`, как на ПК (`add_to_playlist`, `reorder_playlist`): известные позиции по
+ * возможности не меняются — остаётся самая длинная возрастающая цепочка, остальные встают между её звеньями. Тогда перенос
+ * одного трека на телефоне — одна строка в синке, а не весь плейлист.
+ */
+object PlaylistOrder {
+    private const val EXACT_DOUBLE = 9e15
+    private const val FNV_OFFSET = -0x340d631b7bdddcdbL // 0xcbf29ce484222325
+    private const val FNV_PRIME = 0x100000001b3L
+
+    /** Позиции для списка, где `known[i]` — прошлая позиция i-го трека (null — новый). Строго возрастают. */
+    fun positions(known: List<Double?>): List<Double> {
+        val n = known.size
+        if (n == 0) return emptyList()
+        val anchors = longestIncreasing(known)
+        val out = DoubleArray(n)
+        for (i in anchors) out[i] = known[i] ?: 0.0
+        val bounds: List<Int?> = listOf<Int?>(null) + anchors + listOf<Int?>(null)
+        for (b in 0 until bounds.size - 1) {
+            val lower = bounds[b]
+            val upper = bounds[b + 1]
+            val start = (lower ?: -1) + 1
+            val end = upper ?: n
+            if (start >= end) continue
+            when {
+                lower != null && upper != null -> {
+                    val lo = out[lower]
+                    val hi = out[upper]
+                    val span = (upper - lower).toDouble()
+                    for (i in start until end) out[i] = lo + (hi - lo) * (i - lower).toDouble() / span
+                }
+                upper != null -> for (i in start until end) out[i] = out[upper] - (upper - i).toDouble()
+                lower != null -> for (i in start until end) out[i] = out[lower] + (i - lower).toDouble()
+                else -> for (i in start until end) out[i] = i.toDouble()
+            }
+        }
+        // промежуток кончился (сотни переносов в одно место) — чуть выше соседа
+        for (i in 1 until n) if (out[i] <= out[i - 1]) out[i] = out[i - 1].nextUp()
+        return out.toList()
+    }
+
+    /** Индексы самой длинной строго возрастающей подпоследовательности известных значений. */
+    fun longestIncreasing(values: List<Double?>): List<Int> {
+        val tails = ArrayList<Int>()
+        val prev = IntArray(values.size) { -1 }
+        for ((i, v) in values.withIndex()) {
+            if (v == null) continue
+            var lo = 0
+            var hi = tails.size
+            while (lo < hi) {
+                val mid = (lo + hi) / 2
+                if (values[tails[mid]]!! < v) lo = mid + 1 else hi = mid
+            }
+            if (lo > 0) prev[i] = tails[lo - 1]
+            if (lo == tails.size) tails.add(i) else tails[lo] = i
+        }
+        val out = ArrayList<Int>()
+        var k = tails.lastOrNull() ?: -1
+        while (k >= 0) {
+            out.add(k)
+            k = prev[k]
+        }
+        return out.reversed()
+    }
+
+    /** Число в JSON так, чтобы оно пережило запись журнала в файл: целое — целым (`1.0` и `1` журнал считает разными). */
+    fun json(value: Double): JsonElement =
+        if (value == Math.rint(value) && abs(value) < EXACT_DOUBLE) JsonPrimitive(value.toLong()) else JsonPrimitive(value)
+
+    /**
+     * Id элемента, добавленного на телефоне: один и тот же для пары (плейлист, трек), чтобы повторный снимок не плодил новых
+     * строк. FNV-1a, 64 бита — как на iPhone (`pi_` + шестнадцатеричное без знака).
+     */
+    fun itemId(playlist: String, ref: String): String {
+        var hash = FNV_OFFSET
+        for (byte in "$playlist|$ref".toByteArray(Charsets.UTF_8)) {
+            hash = hash xor (byte.toLong() and 0xff)
+            hash *= FNV_PRIME
+        }
+        return "pi_" + java.lang.Long.toUnsignedString(hash, 16)
+    }
+}
+
+/**
+ * `playlist` и `playlist_item` ↔ [PlaylistStore]. Пришедшее не применяется по одному: [apply] только помечает плейлист, а
+ * [finishApply] пересобирает помеченные из журнала разом (элемент может прийти раньше своего плейлиста — он ждёт в журнале
+ * «чужим»). Дубль трека в одном плейлисте ПК телефон показывает один раз, лишний элемент остаётся «чужим» и с ПК не удаляется.
+ */
+class PlaylistSyncAdapter(
+    private val store: PlaylistStore,
+    private val now: () -> Long,
+) : SyncAdapter {
+    override val types: Set<String> = setOf("playlist", "playlist_item")
+
+    /** Файл плейлистов не разобрался — пустой список не правда, снимок не снимаем. */
+    override val canScan: Boolean get() = !store.degraded
+
+    // оба поля — только под замком движка
+    private val dirty = HashSet<String>()
+    private val cards = TrackCards()
+
+    private class Item(val key: String, val value: JsonElement, val foreign: Boolean) {
+        val position: Double get() = value["position"].number ?: 0.0
+    }
+
+    /** Живые элементы журнала по плейлистам. */
+    private fun items(journal: SyncJournalView): Map<String, List<Item>> {
+        val out = HashMap<String, MutableList<Item>>()
+        for ((key, row) in journal.rows) {
+            if (key.type != "playlist_item" || row.value.isNull) continue
+            val playlist = row.value["playlist_id"].string ?: continue
+            if (row.value["ref"].string == null) continue
+            out.getOrPut(playlist) { ArrayList() } += Item(key.key, row.value, row.foreign)
+        }
+        return out
+    }
+
+    override fun snapshot(journal: SyncJournalView): Map<SyncKey, JsonElement> {
+        val items = items(journal)
+        val out = LinkedHashMap<SyncKey, JsonElement>()
+        for (playlist in store.playlists.value) {
+            out[SyncKey("playlist", playlist.id)] = playlistValue(playlist)
+            // id элемента по ref: своё (уже отправленное) важнее «чужого» дубля
+            val byRef = HashMap<String, Item>()
+            for (item in (items[playlist.id] ?: emptyList()).sortedBy { it.key }) {
+                val ref = item.value["ref"].string ?: continue
+                val have = byRef[ref]
+                if (have != null && (!have.foreign || item.foreign)) continue
+                byRef[ref] = item
+            }
+            val positions = PlaylistOrder.positions(playlist.tracks.map { byRef[it.ref]?.position })
+            for ((track, position) in playlist.tracks.zip(positions)) {
+                val prev = byRef[track.ref]
+                val id = prev?.key ?: PlaylistOrder.itemId(playlist.id, track.ref)
+                val at = prev?.value?.get("added_at")?.longValue
+                    ?: journal.value("playlist_item", id)?.get("added_at")?.longValue
+                    ?: now()
+                out[SyncKey("playlist_item", id)] = JsonObject(
+                    linkedMapOf(
+                        "playlist_id" to JsonPrimitive(playlist.id),
+                        "ref" to JsonPrimitive(track.ref),
+                        "position" to PlaylistOrder.json(position),
+                        "added_at" to JsonPrimitive(at),
+                        "track" to cards.of(track),
+                    ),
+                )
+            }
+        }
+        return out
+    }
+
+    private fun playlistValue(playlist: SonarPlaylist): JsonElement = JsonObject(
+        linkedMapOf(
+            "name" to JsonPrimitive(playlist.name),
+            "hidden" to JsonPrimitive(playlist.hidden),
+            "source_ref" to (playlist.sourceRef?.let { JsonPrimitive(it) } ?: JsonNull),
+            "created_at" to JsonPrimitive(playlist.createdAt),
+            "updated_at" to JsonPrimitive(playlist.updatedAt),
+            // состав совместного плейлиста ведёт сервер, но в снимке журнала он нужен: иначе следующий пересбор по одному
+            // `playlist_item` возьмёт строку без него и плейлист «станет обычным»
+            "owner" to (playlist.owner?.let { JsonObject(mapOf("username" to JsonPrimitive(it))) } ?: JsonNull),
+            "collaborators" to JsonArray(
+                playlist.collaborators.orEmpty().map { JsonObject(mapOf("username" to JsonPrimitive(it))) },
+            ),
+        ),
+    )
+
+    override fun apply(change: SyncChange, journal: SyncJournalView): Boolean {
+        if (change.type == "playlist") {
+            dirty += change.key
+            return false // применится в `finishApply`
+        }
+        val playlist = change.value["playlist_id"].string
+        if (playlist != null) {
+            dirty += playlist
+        } else {
+            // удалённый элемент: в журнале уже `null`, из какого он плейлиста — не узнать. Пересобрать все — безвредно
+            // (снимок уже в журнале), запись файла всё равно одна
+            dirty += store.playlists.value.map { it.id }
+        }
+        return false
+    }
+
+    override fun finishApply(journal: SyncJournalView): Set<SyncKey> {
+        if (dirty.isEmpty()) return emptySet()
+        val ids = dirty.sorted()
+        dirty.clear()
+        val items = items(journal)
+        val upsert = ArrayList<SonarPlaylist>()
+        val remove = HashSet<String>()
+        val adopted = HashSet<SyncKey>()
+        for (id in ids) {
+            val key = SyncKey("playlist", id)
+            // элементы есть, а самого плейлиста ещё нет — ждём его, элементы остаются «чужими»
+            val value = journal.value(key) ?: continue
+            adopted += key
+            if (value.isNull) {
+                if (store.playlist(id) != null) remove += id
+                continue
+            }
+            val existing = store.playlist(id)
+            val known = HashMap<String, Track>()
+            for (track in existing?.tracks.orEmpty()) known.putIfAbsent(track.ref, track)
+            val tracks = ArrayList<Track>()
+            val seen = HashSet<String>()
+            val sorted = (items[id] ?: emptyList()).sortedWith(
+                compareBy<Item>({ it.position }, { it.value["added_at"].longValue ?: 0L }, { it.key }),
+            )
+            for (item in sorted) {
+                val ref = item.value["ref"].string ?: continue
+                if (ref in seen) continue
+                val track = item.value["track"].decodeOrNull<Track>() ?: known[ref] ?: continue
+                seen += ref
+                tracks += track
+                adopted += SyncKey("playlist_item", item.key)
+            }
+            val stamp = now()
+            upsert += SonarPlaylist(
+                id = id,
+                name = value["name"].string?.let(PlaylistMath::cleanName) ?: existing?.name ?: DEFAULT_NAME,
+                tracks = tracks,
+                hidden = value["hidden"].bool ?: existing?.hidden ?: false,
+                sourceRef = value["source_ref"].string,
+                createdAt = value["created_at"].longValue ?: existing?.createdAt ?: stamp,
+                updatedAt = value["updated_at"].longValue ?: existing?.updatedAt ?: stamp,
+                owner = value["owner"]["username"].string,
+                collaborators = value["collaborators"].array?.mapNotNull { it["username"].string },
+            )
+        }
+        // удалённые элементы — тоже приняты (их уже нет в пересобранном списке)
+        for ((key, row) in journal.rows) {
+            if (key.type == "playlist_item" && row.value.isNull && row.foreign) adopted += key
+        }
+        store.applySynced(upsert = upsert, remove = remove)
+        return adopted
+    }
+
+    private companion object {
+        /** Имя плейлиста, которому сервер не прислал названия; сохраняется как данные, на экран идёт как есть. */
+        const val DEFAULT_NAME = "Плейлист"
+    }
+}

@@ -1,0 +1,412 @@
+package com.folzy.sonar.core.account
+
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+
+// Аккаунт Sonar на телефоне — порт `ios/Sonar/Core/Account/AccountStore.swift`: вход логином и паролем, регистрация,
+// вход быстрой ссылкой (бот или другое устройство), подтверждение чужого входа, профиль и устройства.
+//
+// Вход обязателен (решение владельца 2026-11-26, как на ПК и iPhone): `gateRequired` — сервер включён, отвечает на `/health`
+// (`checkServer`), а входа нет; тогда UI закрывает приложение воротами входа. Сервер лёг или офлайн-режим — ворот нет,
+// приложение работает без аккаунта. Сервер выключен (`enabled() == false`) — ни одного запроса, ворот нет.
+// **Условие ворот и правило «401 / бан → выход» — общие для ПК, iPhone и Android: менять во всех местах.**
+//
+// Сессия одна и долгоживущая, refresh-токена нет: 401 или `account_banned` стирает её `ApiClient` и зовёт `sessionEnded`
+// (SonarApp подключает его к `onSessionEnded` клиента). Заблокированный аккаунт — состояние `Banned` со сроком и причиной;
+// `SessionEvent.SignedOut(ban)` с `ban != null` — остановить музыку.
+//
+// Потоки: состояние можно трогать с любого потока (ответы сервера приходят не с главного).
+
+/** Что показать вместо аккаунта. `ServerOff` — только пока не вошли: вошедшему выключенный сервер не стирает профиль. */
+sealed interface AccountState {
+    data object SignedOut : AccountState
+
+    /** Идёт вход или регистрация логином и паролем. */
+    data object SigningIn : AccountState
+
+    data class SignedIn(val user: AccountUser) : AccountState
+
+    /** Сервер ответил `account_banned` на вход или на запрос с сессией; входом в другой аккаунт сбрасывается. */
+    data class Banned(val info: BanInfo) : AccountState
+
+    data object ServerOff : AccountState
+}
+
+/**
+ * Вошли / вышли — на это подписываются `NowPush`, `CredentialSync` и синк. Событие уходит только тем, кто уже подписан
+ * (без повтора для опоздавших): опоздавший читает `AccountStore.state`.
+ */
+sealed interface SessionEvent {
+    /** `restored` — сессия поднята с диска при запуске (`start`), а не новым входом. */
+    data class SignedIn(val user: AccountUser, val restored: Boolean = false) : SessionEvent
+
+    /** Сессии больше нет: выход, 401, завершили с другого устройства или заблокировали (`ban != null`). */
+    data class SignedOut(val ban: BanInfo? = null) : SessionEvent
+}
+
+class AccountStore(
+    private val vault: SessionVault,
+    private val api: AccountAPI,
+    /** Описание этого устройства для сервера по его постоянному id (`DeviceInfo.current`). */
+    private val device: (deviceId: String) -> JsonObject,
+    /** Включён ли сервер (настройка `server.enabled` и адрес заданы). Выключен — ни одного запроса. */
+    private val enabled: () -> Boolean = { true },
+    private val pollIntervalMs: Long = POLL_INTERVAL_MS,
+    private val now: () -> Long = System::currentTimeMillis,
+) {
+    private data class Core(
+        val user: AccountUser? = null,
+        val banned: BanInfo? = null,
+        val signingIn: Boolean = false,
+        val reachable: Boolean = false,
+    )
+
+    private val lock = Any()
+    private var core = Core(user = vault.token?.let { vault.user(AccountUser.serializer()) })
+
+    private val _state = MutableStateFlow<AccountState>(AccountState.SignedOut)
+    private val _reachable = MutableStateFlow(false)
+    private val _gateRequired = MutableStateFlow(false)
+    private val _devices = MutableStateFlow<List<AccountDevice>>(emptyList())
+    private val _pendingApproval = MutableStateFlow<String?>(null)
+    private val _events = MutableSharedFlow<SessionEvent>(extraBufferCapacity = EVENT_BUFFER)
+
+    val state: StateFlow<AccountState> = _state.asStateFlow()
+
+    /** Сервер ответил на `/health` при последней проверке (`checkServer`). */
+    val reachable: StateFlow<Boolean> = _reachable.asStateFlow()
+
+    /** Ворота входа: сервер включён и отвечает, а входа нет. */
+    val gateRequired: StateFlow<Boolean> = _gateRequired.asStateFlow()
+
+    /** Вход / выход — для `NowPush`, `CredentialSync`, синка. */
+    val events: SharedFlow<SessionEvent> = _events.asSharedFlow()
+
+    /** Устройства аккаунта, это — первым (после [loadDevices]). */
+    val devices: StateFlow<List<AccountDevice>> = _devices.asStateFlow()
+
+    /** Код быстрой ссылки, открытой на этом устройстве (`sonar://auth/<code>`) — показать окно подтверждения. */
+    val pendingApproval: StateFlow<String?> = _pendingApproval.asStateFlow()
+
+    val user: AccountUser? get() = synchronized(lock) { core.user }
+    val signedIn: Boolean get() = user != null
+
+    /** Токен для синка и других клиентов API (`null` — не вошли или сервер выключен). */
+    val sessionToken: String? get() = if (enabled()) vault.token else null
+
+    val deviceId: String get() = vault.deviceId
+
+    val currentDevice: AccountDevice? get() = _devices.value.firstOrNull { it.current }
+
+    init {
+        publish()
+    }
+
+    /** Можно ли сейчас выходить на других устройствах (своя сессия старше 24 ч). */
+    fun canRevokeOthers(nowMs: Long = now()): Boolean {
+        val current = currentDevice ?: return false
+        return DeviceRules.canRevokeOthers(current.createdAt, nowMs)
+    }
+
+    /** Настройка сервера поменялась — пересчитать состояние и ворота. */
+    fun refreshEnabled() {
+        change { it }
+    }
+
+    private fun api(): AccountAPI {
+        if (!enabled()) throw ApiError.serverOff
+        return api
+    }
+
+    private fun descriptor(): JsonObject = device(vault.deviceId)
+
+    // --- запуск и сервер
+
+    /**
+     * При запуске: спросить сервер, поднять сессию с диска (событие `SignedIn(restored = true)`), обновить `/me`, сообщить
+     * серверу версию и имя устройства. Нет сети — не ошибка: профиль остаётся тем, что был на диске.
+     */
+    suspend fun start() {
+        checkServer()
+        if (!enabled()) return
+        val restored = user
+        if (restored != null) _events.tryEmit(SessionEvent.SignedIn(restored, restored = true))
+        if (vault.token == null) return
+        try {
+            refreshMe()
+        } catch (_: ApiError) {
+            // сеть или сервер недоступны; 401 / бан уже обработал `sessionEnded`
+        }
+        val refreshed = user
+        if (restored == null && refreshed != null) _events.tryEmit(SessionEvent.SignedIn(refreshed, restored = true))
+        reportLaunch()
+    }
+
+    /** Спросить сервер, жив ли он: ворота входа встают только тогда (при запуске, на возврате в приложение, после офлайна). */
+    suspend fun checkServer() {
+        val alive = enabled() && api.ping()
+        change { it.copy(reachable = alive) }
+    }
+
+    // --- вход
+
+    suspend fun login(login: String, password: String) {
+        entering { api().login(login, password, descriptor()) }
+    }
+
+    suspend fun register(login: String, password: String) {
+        val problem = AccountValidation.loginProblem(login) ?: AccountValidation.passwordProblem(password)
+        if (problem != null) throw ApiError(400, "invalid", problem)
+        entering { api().register(login, password, descriptor()) }
+    }
+
+    /** Вход или регистрация: заблокированному сервер отвечает `account_banned` — запоминаем срок и причину для ворот. */
+    private suspend fun entering(work: suspend () -> AuthResult) {
+        change { it.copy(signingIn = true) }
+        try {
+            signedIn(work())
+        } catch (error: ApiError) {
+            val ban = BanInfo.from(error) ?: throw error
+            change { it.copy(banned = ban) }
+            throw ApiError(error.status, error.code, "Учётная запись заблокирована", until = error.until, reason = error.reason)
+        } finally {
+            change { it.copy(signingIn = false) }
+        }
+    }
+
+    /** Быстрая ссылка для входа этого устройства: показать её (бот / QR), потом [waitForLink]. */
+    suspend fun createLoginLink(): AuthLink = api().createLink(descriptor())
+
+    /** Ждать, пока ссылку подтвердят в боте или на другом устройстве. `Approved` — уже вошли; `Expired` — ссылка истекла. */
+    suspend fun waitForLink(link: AuthLink): AuthLinkPoll.Status {
+        val api = api()
+        while (true) {
+            currentCoroutineContext().ensureActive()
+            if (now() > link.expiresAt) return AuthLinkPoll.Status.Expired
+            // мобильная сеть теряет ответы: сбой одного опроса не конец ожидания — пробуем снова, пока не истечёт ссылка
+            val poll = lenient { api.pollLink(link.code) }
+            if (poll == null) {
+                delay(pollIntervalMs)
+                continue
+            }
+            when (poll.status) {
+                AuthLinkPoll.Status.Pending, AuthLinkPoll.Status.Unknown -> delay(pollIntervalMs)
+                AuthLinkPoll.Status.Approved -> {
+                    val session = poll.session
+                    val account = poll.user
+                    if (session == null || account == null) throw ApiError.badResponse
+                    signedIn(AuthResult(session, account))
+                    return AuthLinkPoll.Status.Approved
+                }
+                AuthLinkPoll.Status.Rejected, AuthLinkPoll.Status.Expired -> return poll.status
+            }
+        }
+    }
+
+    /** Один опрос по ненадёжной сети: сбой сети (`network`) — `null`, «повтори позже»; остальное (отказ сервера, 401, бан) — ошибка. */
+    private suspend fun <T> lenient(work: suspend () -> T): T? = try {
+        work()
+    } catch (error: ApiError) {
+        if (error.code == ApiError.NETWORK_CODE) null else throw error
+    }
+
+    suspend fun logout() {
+        // сервер мог быть недоступен — локально выходим всё равно
+        try {
+            api().logout()
+        } catch (_: ApiError) {
+        }
+        signedOut()
+    }
+
+    private fun signedIn(result: AuthResult) {
+        vault.save(result.session, result.user, AccountUser.serializer())
+        change { it.copy(user = result.user, banned = null, signingIn = false) }
+        _events.tryEmit(SessionEvent.SignedIn(result.user))
+    }
+
+    /** Сессия закончилась (выход, 401, завершили с другого устройства). */
+    fun signedOut() {
+        end(ban = null)
+    }
+
+    /**
+     * Сервер сказал, что сессии больше нет: 401 — отозвана, 403 `account_banned` — заблокирован (запоминаем срок и причину).
+     * `ApiClient` зовёт это сам через `onSessionEnded`; он уже стёр сессию в `SessionVault`.
+     */
+    fun sessionEnded(error: ApiError) {
+        end(ban = BanInfo.from(error))
+    }
+
+    private fun end(ban: BanInfo?) {
+        vault.clear()
+        val before = change { it.copy(user = null, banned = ban ?: it.banned) }
+        _devices.value = emptyList()
+        _pendingApproval.value = null
+        // `logout` после 401 и `sessionEnded` — одно и то же завершение: событие одно
+        if (before.user != null || ban != null) _events.tryEmit(SessionEvent.SignedOut(ban))
+    }
+
+    // --- подтверждение чужого входа (BOT.md §3)
+
+    /** `sonar://auth/<code>` открыт здесь: `true` — показать окно подтверждения (только если вошли). `false` — «Войди в Sonar, чтобы подтвердить вход». */
+    fun handleAuthLink(rawCode: String): Boolean {
+        val code = rawCode.trim('/', ' ')
+        if (!enabled() || code.isEmpty() || !signedIn) return false
+        _pendingApproval.value = code
+        return true
+    }
+
+    suspend fun linkInfo(code: String): AuthLinkInfo = api().linkInfo(code)
+
+    suspend fun approve(code: String) {
+        api().approveLink(code)
+        _pendingApproval.value = null
+    }
+
+    suspend fun reject(code: String) {
+        api().rejectLink(code)
+        _pendingApproval.value = null
+    }
+
+    // --- профиль, безопасность
+
+    suspend fun refreshMe() {
+        val me = api().me()
+        // пока шёл запрос, могли выйти: чужой профиль выходом не воскрешаем
+        if (vault.token == null) return
+        change { it.copy(user = me) }
+        vault.saveUser(me, AccountUser.serializer())
+    }
+
+    suspend fun changePassword(old: String?, new: String) {
+        val problem = AccountValidation.passwordProblem(new)
+        if (problem != null) throw ApiError(400, "invalid", problem)
+        api().changePassword(old, new)
+        updateUser { if (it.hasPassword) it else it.copy(hasPassword = true) }
+    }
+
+    /** Привязать Telegram: ссылка в бота (открыть через [open]), затем ждать подтверждения. `true` — привязан. */
+    suspend fun linkTelegram(open: (String) -> Unit): Boolean {
+        val api = api()
+        val start = api.startTelegramLink()
+        open(start.link)
+        while (true) {
+            currentCoroutineContext().ensureActive()
+            if (now() > start.expiresAt) return false
+            val poll = lenient { api.telegramPoll(start.requestId) }
+            if (poll == null) {
+                delay(pollIntervalMs)
+                continue
+            }
+            when (poll.status) {
+                AuthLinkPoll.Status.Pending, AuthLinkPoll.Status.Unknown -> delay(pollIntervalMs)
+                AuthLinkPoll.Status.Approved -> {
+                    refreshMe()
+                    return true
+                }
+                AuthLinkPoll.Status.Rejected, AuthLinkPoll.Status.Expired -> return false
+            }
+        }
+    }
+
+    suspend fun unlinkTelegram() {
+        api().unlinkTelegram()
+        updateUser { it.copy(telegram = null) }
+    }
+
+    private fun updateUser(transform: (AccountUser) -> AccountUser) {
+        change { core -> core.copy(user = core.user?.let(transform)) }
+        user?.let { vault.saveUser(it, AccountUser.serializer()) }
+    }
+
+    // --- устройства
+
+    suspend fun loadDevices() {
+        _devices.value = DeviceRules.sorted(api().devices())
+    }
+
+    suspend fun renameDevice(id: String, name: String) {
+        val trimmed = name.trim()
+        if (trimmed.isEmpty()) return
+        val updated = api().renameDevice(id, trimmed.take(DEVICE_NAME_MAX))
+        _devices.value = _devices.value.map { if (it.id == id) updated else it }
+    }
+
+    /** Выйти на устройстве. Своё — это обычный выход. */
+    suspend fun revokeDevice(id: String) {
+        if (_devices.value.firstOrNull { it.id == id }?.current == true) {
+            logout()
+            return
+        }
+        api().revokeDevice(id)
+        _devices.value = _devices.value.filterNot { it.id == id }
+    }
+
+    // --- ключ API и вебхуки (Интеграции)
+
+    suspend fun apiKey(): ApiKeyInfo = api().apiKey()
+
+    suspend fun newApiKey(): ApiKeyInfo = api().newApiKey()
+
+    suspend fun deleteApiKey() = api().deleteApiKey()
+
+    suspend fun webhooks(): JsonElement = api().webhooks()
+
+    suspend fun addWebhook(url: String, events: List<String>): JsonElement = api().addWebhook(url, events)
+
+    suspend fun deleteWebhook(id: String) = api().deleteWebhook(id)
+
+    suspend fun testWebhook(id: String): JsonElement = api().testWebhook(id)
+
+    /** При каждом запуске (если вошли): сообщить серверу версию Sonar, ОС и имя устройства. */
+    suspend fun reportLaunch() {
+        if (!signedIn || !enabled()) return
+        try {
+            val me = api().reportDevice(descriptor())
+            _devices.value = _devices.value.map { if (it.id == me.id) me else it }
+        } catch (_: ApiError) {
+            // не вышло — сообщим при следующем запуске
+        }
+    }
+
+    // --- состояние
+
+    /** Меняет состояние и публикует его; отдаёт состояние «до». */
+    private fun change(transform: (Core) -> Core): Core = synchronized(lock) {
+        val before = core
+        core = transform(before)
+        publish()
+        before
+    }
+
+    private fun publish() {
+        val current = core
+        val on = enabled()
+        val user = current.user
+        _state.value = when {
+            user != null -> AccountState.SignedIn(user)
+            !on -> AccountState.ServerOff
+            current.signingIn -> AccountState.SigningIn
+            current.banned != null -> AccountState.Banned(current.banned)
+            else -> AccountState.SignedOut
+        }
+        _reachable.value = current.reachable
+        _gateRequired.value = on && current.reachable && user == null
+    }
+
+    companion object {
+        const val POLL_INTERVAL_MS = 2_000L
+        private const val DEVICE_NAME_MAX = 48
+        private const val EVENT_BUFFER = 16
+    }
+}

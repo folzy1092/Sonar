@@ -57,6 +57,7 @@ import com.folzy.sonar.app.nav.Route
 import com.folzy.sonar.core.i18n.t
 import com.folzy.sonar.core.importer.CoreImportBackend
 import com.folzy.sonar.core.providers.myPlaylists
+import com.folzy.sonar.features.account.AuthGateScreen
 import com.folzy.sonar.features.library.AlbumScreen
 import com.folzy.sonar.features.library.ArtistScreen
 import com.folzy.sonar.features.library.ImportScreen
@@ -132,9 +133,24 @@ class ChromeController(initial: ChromeState = ChromeState()) {
     }
 }
 
-/** @param player плеер: из него мини-плеер (нет трека — мини-плеера нет, панель не сворачивается) и действия. */
+/**
+ * Корень приложения. Вход обязателен (как `RootView` на iPhone): пока сервер включён, отвечает, а входа нет
+ * (`AccountStore.gateRequired`), вместо приложения — ворота входа. Офлайн-режима на Android ещё нет (A7).
+ * @param player плеер: из него мини-плеер (нет трека — мини-плеера нет, панель не сворачивается) и действия.
+ */
 @Composable
 fun RootScreen(player: PlayerController, modifier: Modifier = Modifier) {
+    val account = SonarApp.account
+    val gateRequired by account.gateRequired.collectAsState()
+    if (gateRequired) {
+        AuthGateScreen(account, modifier)
+    } else {
+        RootContent(player, modifier)
+    }
+}
+
+@Composable
+private fun RootContent(player: PlayerController, modifier: Modifier = Modifier) {
     val mini = player.collectMiniState()
     val chrome = rememberSaveable(saver = ChromeController.Saver) { ChromeController() }
     val nav = rememberSaveable(saver = NavController.Saver) { NavController() }
