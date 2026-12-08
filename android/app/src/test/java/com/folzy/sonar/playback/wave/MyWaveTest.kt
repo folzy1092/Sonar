@@ -1,0 +1,185 @@
+package com.folzy.sonar.playback.wave
+
+import com.folzy.sonar.core.history.Taste
+import com.folzy.sonar.core.library.ArtistPrefsSplit
+import com.folzy.sonar.core.model.Track
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.Test
+
+/** Волна целиком на заглушках сервисов — порт `WaveTests.swift` («Волна целиком»). */
+class MyWaveTest {
+    private class FakeSource : WaveSource {
+        val similarByRef = HashMap<String, List<Track>>()
+        val topByRef = HashMap<String, List<Track>>()
+        var fresh: List<DatedTrack> = emptyList()
+        var freshCalls = 0
+        var failAll = false
+
+        override suspend fun similar(ref: String, limit: Int): List<Track> {
+            if (failAll) error("сеть не ответила")
+            return similarByRef[ref].orEmpty()
+        }
+
+        override suspend fun artistTop(ref: String, limit: Int): List<Track> {
+            if (failAll) error("сеть не ответила")
+            return topByRef[ref].orEmpty()
+        }
+
+        override suspend fun freshReleases(artists: List<String>): List<DatedTrack> {
+            freshCalls += 1
+            return fresh
+        }
+    }
+
+    private class FakeInputs : WaveInputs {
+        var liked = emptyList<Track>()
+        var disliked = emptySet<String>()
+        var recent = emptyList<Track>()
+
+        override fun liked() = liked
+
+        override fun disliked() = disliked
+
+        override fun moods() = emptyMap<String, List<String>>()
+
+        override fun recent() = recent
+
+        override fun finishedRefs(limit: Int) = emptyList<String>()
+
+        override fun allPlayedRefs() = emptySet<String>()
+
+        override fun playedRefs(withinDays: Double) = emptySet<String>()
+
+        override fun taste(liked: List<Track>) = Taste()
+
+        override fun artistPrefs() = ArtistPrefsSplit(emptyMap(), emptySet())
+
+        override fun followedArtists() = emptyList<String>()
+    }
+
+    private fun wave(source: WaveSource, inputs: WaveInputs, now: () -> Long = { 0L }) =
+        MyWave(source, inputs, random = zero, now = now)
+
+    @Test
+    fun startsFromLikesWithoutDislikes() = runBlocking {
+        val source = FakeSource()
+        val inputs = FakeInputs()
+        inputs.liked = listOf(makeTrack("sc:liked", "Fav"))
+        val similar = (0 until 30).map { makeTrack("sc:s$it", "Artist${it % 15}", plays = 10_000) }
+        source.similarByRef["sc:liked"] = similar
+        inputs.disliked = setOf("sc:s0")
+        val wave = wave(source, inputs)
+
+        val first = wave.start(null)
+        assertEquals(WaveMath.PORTION, first.size)
+        assertFalse("дизлайк не попадает", first.any { it.ref == "sc:s0" })
+        assertEquals(first.size, first.map { it.ref }.toSet().size)
+        val more = wave.more()
+        assertTrue("следующая порция без выданного", more.map { it.ref }.toSet().intersect(first.map { it.ref }.toSet()).isEmpty())
+    }
+
+    @Test
+    fun waveByTrackPlaysSeedFirst() = runBlocking {
+        val source = FakeSource()
+        val seed = makeTrack("ym:seed", "Seed")
+        source.similarByRef["ym:seed"] = (0 until 12).map { makeTrack("ym:s$it", "A$it") }
+        val wave = wave(source, FakeInputs())
+
+        val list = wave.start(seed)
+        assertEquals("ym:seed", list.first().ref)
+        assertEquals(1, list.count { it.ref == "ym:seed" })
+        assertTrue(list.size > 5)
+        assertTrue("сид выдан — повторно не попадёт", "ym:seed" in wave.session.served)
+    }
+
+    @Test
+    fun nothingToStartFromIsAnError() = runBlocking {
+        val wave = wave(FakeSource(), FakeInputs())
+        try {
+            wave.start(null)
+            fail("без Любимых и истории волне не от чего оттолкнуться")
+        } catch (e: WaveError) {
+            assertTrue(e.ru.contains("не от чего"))
+        }
+    }
+
+    @Test
+    fun networkFailureIsAnError() = runBlocking {
+        val source = FakeSource()
+        val inputs = FakeInputs()
+        inputs.liked = listOf(makeTrack("sc:1", "A"))
+        source.failAll = true
+        val wave = wave(source, inputs)
+        try {
+            wave.start(null)
+            fail("сеть не ответила")
+        } catch (e: WaveError) {
+            assertTrue(e.ru.isNotEmpty())
+        }
+    }
+
+    @Test
+    fun endedForwardsSessionAndRebuildFlag() = runBlocking {
+        val source = FakeSource()
+        val inputs = FakeInputs()
+        inputs.liked = listOf(makeTrack("sc:liked", "Fav"))
+        source.similarByRef["sc:liked"] = (0 until 30).map { makeTrack("sc:s$it", "Artist${it % 15}", plays = 10_000) }
+        var nowMs = 1_000_000L
+        val wave = wave(source, inputs) { nowMs }
+        wave.start(null)
+
+        assertFalse(wave.ended(makeTrack("sc:x1", "X"), -1.0, true))
+        assertTrue("две ранние подряд — пересборка", wave.ended(makeTrack("sc:x2", "Y"), -1.0, true))
+        assertTrue("x" in wave.session.skippedArtists)
+        nowMs += 10
+        wave.ended(makeTrack("sc:g", "Good"), 1.0, false)
+        assertEquals(listOf("sc:g"), wave.session.good.map { it.ref })
+    }
+
+    @Test
+    fun unserveReturnsTracksToPool() = runBlocking {
+        val source = FakeSource()
+        val inputs = FakeInputs()
+        inputs.liked = listOf(makeTrack("sc:liked", "Fav"))
+        source.similarByRef["sc:liked"] = (0 until 30).map { makeTrack("sc:s$it", "Artist${it % 15}", plays = 10_000) }
+        val wave = wave(source, inputs)
+        val first = wave.start(null)
+        assertEquals(first.size, wave.session.served.size)
+
+        wave.unserve(first)
+        assertTrue(wave.session.served.isEmpty())
+        assertTrue(wave.session.servedArtists.isEmpty())
+    }
+
+    @Test
+    fun restartReplacesSession() = runBlocking {
+        val source = FakeSource()
+        val inputs = FakeInputs()
+        inputs.liked = listOf(makeTrack("sc:liked", "Fav"))
+        source.similarByRef["sc:liked"] = (0 until 30).map { makeTrack("sc:s$it", "Artist${it % 15}", plays = 10_000) }
+        val wave = wave(source, inputs)
+        wave.start(null, WaveMode.Own)
+        wave.start(null, WaveMode.Fun)
+        assertEquals(WaveMode.Fun, wave.session.mode)
+    }
+
+    @Test
+    fun freshModeUsesNewReleasesAndCachesThem() = runBlocking {
+        val source = FakeSource()
+        val inputs = FakeInputs()
+        inputs.liked = listOf(makeTrack("sc:liked", "Fav"))
+        val nowMs = WaveMath.dayNumber("2026-11-30")!! * 86_400_000L
+        source.fresh = (0 until 12).map { DatedTrack(makeTrack("sc:f$it", "New$it"), "2026-11-29") }
+        val wave = wave(source, inputs) { nowMs }
+
+        val first = wave.start(null, WaveMode.Fresh)
+        assertTrue("новинок хватает — только они", first.all { it.ref.startsWith("sc:f") })
+        assertFalse("добора не было — плашки нет", wave.takeFreshNote())
+        wave.more()
+        assertEquals("кэш новинок держится полчаса", 1, source.freshCalls)
+    }
+}

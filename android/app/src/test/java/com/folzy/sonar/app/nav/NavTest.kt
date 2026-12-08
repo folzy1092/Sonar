@@ -1,9 +1,11 @@
 package com.folzy.sonar.app.nav
 
 import com.folzy.sonar.app.root.Tab
+import com.folzy.sonar.core.stats.RecapRef
 import org.junit.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
@@ -17,7 +19,7 @@ class NavTest {
 
         assertEquals(listOf(Route.Search), stacks.stack(Tab.search).map { it.route })
         assertEquals(Route.Settings, stacks.top(Tab.profile).route)
-        assertEquals(Route.Placeholder, stacks.top(Tab.home).route)
+        assertEquals(Route.Home, stacks.top(Tab.home).route)
         assertEquals(0, stacks.depth(Tab.search))
         assertFalse(stacks.isNested(Tab.search))
     }
@@ -133,5 +135,63 @@ class NavTest {
         val root = opened.popToRoot(Tab.search)
         assertFalse(artistKey in root.liveKeys())
         assertTrue(pageKey(Tab.search, NavStacks.rootEntry(Tab.search).id) in root.liveKeys())
+    }
+
+    @Test
+    fun `stats taste and recap routes open on top of the tab`() {
+        val recap = Route.Recap(RecapRef.month(2026, 11))
+
+        val stacks = NavStacks().push(Tab.profile, Route.Stats).push(Tab.profile, recap)
+        val home = NavStacks().push(Tab.home, Route.Recap(RecapRef.year(2026))).push(Tab.profile, Route.Taste)
+
+        assertEquals(listOf(Route.Settings, Route.Stats, recap), stacks.stack(Tab.profile).map { it.route })
+        assertEquals(Route.Recap(RecapRef.year(2026)), home.top(Tab.home).route)
+        assertEquals(Route.Taste, home.top(Tab.profile).route)
+    }
+
+    @Test
+    fun `recap routes of different periods are different screens`() {
+        val stacks = NavStacks().push(Tab.home, Route.Recap(RecapRef.month(2026, 11))).push(Tab.home, Route.Recap(RecapRef.month(2026, 10)))
+
+        assertEquals(2, stacks.depth(Tab.home))
+    }
+
+    @Test
+    fun `only recap hides the navigation header and the bottom bar`() {
+        assertTrue(Route.Recap(RecapRef.year(2026)).isFullScreen)
+        listOf(Route.Home, Route.Stats, Route.Taste, Route.Settings, Route.Services, artist, album).forEach { assertFalse(it.isFullScreen) }
+    }
+
+    @Test
+    fun `stats with a recap survive encode and decode`() {
+        val month = Route.Recap(RecapRef.month(2026, 3))
+        val year = Route.Recap(RecapRef.year(2025))
+        val stacks = NavStacks().push(Tab.profile, Route.Stats).push(Tab.profile, month).push(Tab.home, year).push(Tab.profile, Route.Taste)
+
+        val restored = NavStacks.decode(stacks.encode())
+
+        assertEquals(stacks, restored)
+        assertEquals(year, restored.top(Tab.home).route)
+        assertTrue("month-2026-03" in stacks.encode())
+    }
+
+    @Test
+    fun `saved recap with an unknown period gives clean stacks`() {
+        val good = NavStacks().push(Tab.home, Route.Recap(RecapRef.month(2026, 3))).encode()
+
+        assertEquals(NavStacks(), NavStacks.decode(good.replace("month-2026-03", "month-2026-13")))
+        assertEquals(NavStacks(), NavStacks.decode(good.replace("month-2026-03", "week-1")))
+    }
+
+    @Test
+    fun `parseRecapRef reads the recap key back`() {
+        assertEquals(RecapRef.month(2026, 11), parseRecapRef("month-2026-11"))
+        assertEquals(RecapRef.year(2025), parseRecapRef("year-2025"))
+        listOf("", "month", "month-2026", "month-2026-00", "month-2026-xx", "year-2026-1", "decade-2020", "year-x").forEach {
+            assertNull(parseRecapRef(it), it)
+        }
+        listOf(RecapRef.month(2026, 1), RecapRef.month(2026, 12), RecapRef.year(1999)).forEach {
+            assertEquals(it, parseRecapRef(it.id))
+        }
     }
 }

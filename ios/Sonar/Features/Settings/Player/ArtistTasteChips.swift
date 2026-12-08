@@ -1,5 +1,7 @@
 import SwiftUI
 
+// Android — features/menus/ArtistTasteChips.kt (чипы) и features/settings/TasteScreen.kt (экран «Вкус»).
+
 /// «Чаще · Реже · Никогда» для артиста (`ArtistPrefs`, зеркало ПК `components/ArtistTasteSeg.svelte`): лист трека
 /// и Профиль → Вкус. Нажатое ещё раз — снять. Выбранное подсвечено, «Никогда» — красным.
 struct ArtistTasteChips: View {

@@ -1,5 +1,12 @@
 package com.folzy.sonar
 
+import com.folzy.sonar.core.home.CapsuleStore
+import com.folzy.sonar.core.home.HomeFeed
+import com.folzy.sonar.core.home.HomeServer
+import com.folzy.sonar.core.home.capsuleStore
+import com.folzy.sonar.core.home.homeSource
+import com.folzy.sonar.core.library.ArtistPrefs
+import com.folzy.sonar.core.library.ArtistPrefsStore
 import android.app.Application
 import android.content.Context
 import android.os.Handler
@@ -25,6 +32,8 @@ import com.folzy.sonar.core.account.SyncSwitch
 import com.folzy.sonar.core.account.SessionVault
 import com.folzy.sonar.core.account.MusicCoreCredentialHost
 import com.folzy.sonar.core.i18n.t
+import com.folzy.sonar.core.history.PlayHistory
+import com.folzy.sonar.core.history.PlayLog
 import com.folzy.sonar.core.library.RemovedTracks
 import com.folzy.sonar.core.lyrics.LyricsOffsets
 import com.folzy.sonar.core.lyrics.LyricsStore
@@ -133,6 +142,40 @@ class SonarApp : Application() {
             isLiked = { library.isLiked(it) },
             journal = appJournal,
         )
+    }
+
+    /**
+     * Журнал прослушиваний для «Статистики» (`plays.json`) и история с сигналами вкуса (`history.json`) — A6. Файлы читает
+     * первое обращение: `connectPlayer` греет их на IO. Пишет плеер (`PlaybackService`, `ListeningRecorder`).
+     */
+    val playLog: PlayLog by lazy { PlayLog(File(filesDir, PlayLog.FILE_NAME)) }
+    val playHistory: PlayHistory by lazy { PlayHistory(File(filesDir, PlayHistory.FILE_NAME), log = playLog) }
+
+    /** Уровни артистов «Чаще / Реже / Никогда» (`wave.artist_prefs`); синка настроек на Android пока нет — только локально. */
+    val artistPrefs: ArtistPrefsStore by lazy {
+        val prefs = getSharedPreferences(SETTINGS_PREFS, Context.MODE_PRIVATE)
+        ArtistPrefsStore(prefs.getString(ArtistPrefs.KEY, null)) { prefs.edit().putString(ArtistPrefs.KEY, it).apply() }
+    }
+
+    /** Серверные блоки Главной: чарты Sonar и «Продолжить с другого устройства». */
+    val homeServer: HomeServer by lazy { HomeServer(apiClient, signedIn = { sessionVault.token != null }) }
+
+    /** Подборки Главной «Для вас», «Открытия», «Релизы» — кэш `home.json`, сеть не чаще раза в 6 ч. */
+    val homeFeed: HomeFeed by lazy {
+        HomeFeed(
+            source = musicCore.homeSource(),
+            liked = { library.liked.value },
+            recent = { playHistory.recent.value },
+            disliked = library.disliked,
+            taste = { playHistory.taste(it) },
+            scope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
+            file = File(filesDir, "home.json"),
+        )
+    }
+
+    /** Капсула дня на Главной. */
+    val capsule: CapsuleStore by lazy {
+        capsuleStore(File(filesDir, "capsule.json"), library, homeFeed, playHistory, playLog, artistPrefs)
     }
 
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -330,6 +373,7 @@ class SonarApp : Application() {
             library.liked.value
             playlists.playlists.value
             removedTracks.refs.value
+            playHistory.recent.value
         }
         PlaybackService.isLiked = { library.isLiked(it.ref) }
         PlaybackService.toggleLike = { library.toggleLike(it) }
@@ -340,6 +384,8 @@ class SonarApp : Application() {
         }
         appScope.launch {
             PlaybackService.state.collect { state ->
+                // трек итогов — не «сейчас играет»: ни тоста, ни сервера (как iOS)
+                if (state.isRecap) return@collect
                 announcer.currentChanged(state.current?.ref)?.let(::showToast)
                 pushNowPlaying(state)
             }
@@ -374,6 +420,7 @@ class SonarApp : Application() {
         private const val SYNC_BLOBS = "sync-blobs"
         private const val REMOVED_PREFS = "removed_tracks"
         private lateinit var instance: SonarApp
+        private const val SETTINGS_PREFS = "settings"
 
         /** Общее ядро сервисов: экраны и плеер ходят в сервисы только через него. */
         val music: MusicCore get() = instance.musicCore
@@ -392,6 +439,24 @@ class SonarApp : Application() {
 
         /** Тексты песен: состояние, загрузка, предзагрузка, сдвиг синхронизации. */
         val lyrics: LyricsStore get() = instance.lyricsStore
+
+        /** История прослушиваний: «Недавнее», сигналы вкуса для волны и «Для вас». */
+        val history: PlayHistory get() = instance.playHistory
+
+        /** Журнал прослушиваний для «Статистики». */
+        val playLog: PlayLog get() = instance.playLog
+
+        /** Уровни артистов для волны, Главной и «Вкуса». */
+        val artistPrefs: ArtistPrefsStore get() = instance.artistPrefs
+
+        /** Серверные блоки Главной. */
+        val homeServer: HomeServer get() = instance.homeServer
+
+        /** Подборки Главной. */
+        val homeFeed: HomeFeed get() = instance.homeFeed
+
+        /** Капсула дня. */
+        val capsule: CapsuleStore get() = instance.capsule
 
         /** Синк медиатеки: «Синхронизировать», «Отправить / Получить целиком», защита от массового удаления. */
         val sync: SyncService get() = instance.syncService

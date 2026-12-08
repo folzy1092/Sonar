@@ -41,6 +41,7 @@ import androidx.compose.ui.unit.dp
 import com.folzy.sonar.R
 import com.folzy.sonar.app.root.Tab
 import com.folzy.sonar.core.i18n.t
+import com.folzy.sonar.core.stats.RecapRef
 import com.folzy.sonar.ui.components.CircleButton
 import com.folzy.sonar.ui.theme.Ctl
 import com.folzy.sonar.ui.theme.Sp
@@ -57,9 +58,9 @@ import kotlinx.serialization.json.Json
 /** Экран стека. Корень вкладки — тоже маршрут; ссылки на исполнителя и альбом несут `ref` и имя для шапки. */
 @Serializable
 sealed interface Route {
-    /** Корень вкладки, чей экран ещё не готов (Главная, A6): старая заглушка RootScreen. */
+    /** Корень вкладки «Главная». */
     @Serializable
-    data object Placeholder : Route
+    data object Home : Route
 
     @Serializable
     data object Search : Route
@@ -96,16 +97,31 @@ sealed interface Route {
     @Serializable
     data object Import : Route
 
+    /** Профиль → «Статистика». */
+    @Serializable
+    data object Stats : Route
+
+    /** Профиль → «Вкус». */
+    @Serializable
+    data object Taste : Route
+
+    /** Итоги месяца или года на весь экран: своя шапка внутри экрана, панели внизу нет ([isFullScreen]). */
+    @Serializable
+    data class Recap(@Serializable(with = RecapRefSerializer::class) val ref: RecapRef) : Route
+
     companion object {
-        /** Корень вкладки: Поиск, Медиатека и Профиль уже живые, Главная — заглушка до A6. */
+        /** Корень вкладки. */
         fun root(tab: Tab): Route = when (tab) {
             Tab.search -> Search
             Tab.profile -> Settings
             Tab.library -> Library
-            Tab.home -> Placeholder
+            Tab.home -> Home
         }
     }
 }
+
+/** Экран на весь экран: без шапки навигации и нижней панели (итоги рисуют свою шапку и закрываются сами). */
+val Route.isFullScreen: Boolean get() = this is Route.Recap
 
 /** Запись стека; `id` растёт с каждым push и никогда не повторяется внутри вкладки (ключ сохранённого состояния). */
 @Serializable
@@ -250,8 +266,9 @@ fun NavHost(
                     .background(Theme.background)
                     .then(if (animating) Modifier.swallowTouches() else Modifier),
             ) {
-                content(page.entry, if (nested) statusBar + HeaderHeight + HeaderTop else statusBar)
-                if (nested) NavHeader(title = headerTitle(page.entry.route), onBack = onBack, statusBar = statusBar)
+                val header = nested && !page.entry.route.isFullScreen
+                content(page.entry, if (header) statusBar + HeaderHeight + HeaderTop else statusBar)
+                if (header) NavHeader(title = headerTitle(page.entry.route), onBack = onBack, statusBar = statusBar)
             }
         }
     }
@@ -268,6 +285,8 @@ private fun Modifier.swallowTouches(): Modifier = pointerInput(Unit) {
 @Composable
 private fun headerTitle(route: Route): String? = when (route) {
     Route.Services -> t("Сервисы")
+    Route.Stats -> t("Статистика")
+    Route.Taste -> t("Вкус")
     else -> null
 }
 

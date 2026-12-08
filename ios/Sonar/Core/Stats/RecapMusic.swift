@@ -1,5 +1,6 @@
 import Foundation
 
+// Зеркало — Android `core/stats/RecapMusic.kt` (сессия — `features/stats/RecapMusicSession.kt`, `playback/RecapSession.kt`): менять в обоих местах.
 /// Музыка итогов (docs/COMMUNITY.md Э7): с первого слайда играет трек №1 периода. Чистые правила —
 /// порт `windows/src/lib/recap-music.ts` (менять в обоих местах); сам плеер — `RecapMusicSession`.
 enum RecapMusic {

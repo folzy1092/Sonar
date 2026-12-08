@@ -1,3 +1,4 @@
+// Android — features/home/SonarField.kt, менять в обоих местах.
 import Combine
 import SwiftUI
 import UIKit

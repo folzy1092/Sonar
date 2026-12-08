@@ -2,14 +2,11 @@ package com.folzy.sonar.playback
 
 import android.app.PendingIntent
 import android.content.Intent
-import android.net.Uri
 import android.os.Bundle
 import android.util.Log
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
-import androidx.media3.common.MediaMetadata
-import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
@@ -29,12 +26,18 @@ import com.folzy.sonar.MainActivity
 import com.folzy.sonar.R
 import com.folzy.sonar.SonarApp
 import com.folzy.sonar.core.i18n.I18n
+import com.folzy.sonar.core.history.ListeningRecorder
 import com.folzy.sonar.core.i18n.t
 import com.folzy.sonar.core.model.Service
 import com.folzy.sonar.core.model.StreamSource
 import com.folzy.sonar.core.model.Track
 import com.folzy.sonar.core.net.Http
-import com.folzy.sonar.core.providers.ServiceErrorText
+import com.folzy.sonar.playback.wave.MyWave
+import com.folzy.sonar.playback.wave.SonarWaveInputs
+import com.folzy.sonar.playback.wave.SonarWaveSource
+import com.folzy.sonar.playback.wave.WaveMode
+import com.folzy.sonar.playback.wave.WaveState
+import com.folzy.sonar.playback.wave.WaveStore
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import kotlinx.coroutines.CancellationException
@@ -84,25 +87,28 @@ import kotlinx.coroutines.launch
 @OptIn(UnstableApi::class)
 class PlaybackService : MediaSessionService() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private lateinit var exo: ExoPlayer
+    internal lateinit var exo: ExoPlayer
+        private set
     private var session: MediaSession? = null
     private val fx = SoundFx()
 
     // наша очередь: tracks — как передали, order — индексы в порядке игры, pos — позиция в order
-    private var tracks: List<Track> = emptyList()
-    private var order: List<Int> = emptyList()
+    internal var tracks: List<Track> = emptyList()
+    internal var order: List<Int> = emptyList()
     private var queueView: List<Track> = emptyList()
-    private var pos = 0
-    private var repeat = RepeatMode.Off
-    private var shuffle = false
-    private var context: String? = null
+    internal var pos = 0
+    @set:JvmName("assignRepeat") // иначе клэш JVM-подписи с `setRepeat` / `setShuffle` ниже
+    internal var repeat = RepeatMode.Off
+    @set:JvmName("assignShuffle")
+    internal var shuffle = false
+    internal var context: String? = null
 
     // загрузка текущего трека
     private var loadGen = 0
     private var resolveJob: Job? = null
-    private var loading = false
+    internal var loading = false
     private var wantPlay = false
-    private var loadStartMs = 0L
+    internal var loadStartMs = 0L
     private var attempt = Attempt.Plain
     private var failures = 0
     private var failure: TrackFailure? = null
@@ -115,6 +121,18 @@ class PlaybackService : MediaSessionService() {
 
     private var ticker: Job? = null
     private var likeShownFor: String? = null
+
+    // история и журнал прослушиваний (A6): правила — `core/history/ListeningMeter.kt`; открывается при первом тике
+    private val listening by lazy {
+        ListeningRecorder(SonarApp.history, { SonarApp.library.isLiked(it) }, { SonarApp.library.isDisliked(it) })
+    }
+
+    // волна Sonar Mix (A6): подбор и правила — `WaveDriver`, здесь только короткие вызовы
+    private val waveDriver by lazy { WaveDriver(this, scope, waveHost, MyWave(SonarWaveSource(), SonarWaveInputs())) }
+
+    // музыка итогов и доступ волны к очереди (A6): `ServiceHosts.kt`
+    private val recap = RecapSession(ServiceRecapHost(this))
+    private val waveHost = ServiceWaveHost(this, recap)
 
     override fun onCreate() {
         super.onCreate()
@@ -153,6 +171,7 @@ class PlaybackService : MediaSessionService() {
 
     override fun onDestroy() {
         PlaybackCommands.detach(this)
+        waveDriver.reset()
         scope.cancel()
         loadLock.release()
         session?.release()
@@ -166,6 +185,9 @@ class PlaybackService : MediaSessionService() {
 
     internal fun startQueue(newTracks: List<Track>, index: Int, newContext: String?) {
         if (index !in newTracks.indices) return
+        recap.takenOver()
+        endListening(manualSkip = true, toWave = false)
+        waveDriver.queueReplaced()
         tracks = newTracks.toList()
         order = QueueMath.makeOrder(tracks.size, index, shuffle)
         pos = maxOf(0, order.indexOf(index))
@@ -219,6 +241,7 @@ class PlaybackService : MediaSessionService() {
 
     /** Пользователь выбрал позицию [target] (вперёд, тап в очереди): подгруженный следующий — без паузы, остальное — загрузкой. */
     private fun goTo(target: Int) {
+        endListening(manualSkip = true)
         beginUserLoad()
         val preloaded = PlaybackPlan.preloadPos(pos, order.size, repeat)
         if (!loading && target == preloaded && exo.mediaItemCount == 2) {
@@ -244,6 +267,7 @@ class PlaybackService : MediaSessionService() {
                 if (exo.playbackState == Player.STATE_ENDED) exo.play()
             }
             is PreviousAction.GoTo -> {
+                endListening(manualSkip = true)
                 beginUserLoad()
                 pos = action.pos
                 loadCurrent(autoplay = true, newAttempt = Attempt.Plain, startMs = 0)
@@ -278,10 +302,25 @@ class PlaybackService : MediaSessionService() {
         val wasEmpty = order.isEmpty()
         editQueue { it.enqueue(track, next) }
         if (!wasEmpty) return
+        waveDriver.queueReplaced()
         context = null
         beginUserLoad()
         loadCurrent(autoplay = true, newAttempt = Attempt.Plain, startMs = 0)
     }
+
+    /** «Нет» / «Никогда»: убрать из «Далее» треки этих артистов, поставленные волной; играет такой — дальше (`QueueDrop`). */
+    internal fun dropArtists(keys: Set<String>) {
+        val hit = { track: Track -> QueueDrop.hit(track, keys, WaveStore.state.value.active && !recap.isActive) }
+        editQueue { it.droppingUpcoming(hit) }
+        currentTrack?.takeIf(hit)?.let { next() }
+        waveDriver.topUpIfNeeded()
+    }
+
+    internal fun beginRecap(track: Track, title: String) = recap.begin(track, title)
+
+    internal fun setRecapGain(gain: Float) = recap.setGain(gain)
+
+    internal fun endRecap() = recap.end()
 
     internal fun removeUpcoming(offset: Int) = editQueue { it.removeUpcoming(offset) }
 
@@ -291,7 +330,7 @@ class PlaybackService : MediaSessionService() {
      * Применить правку к очереди. Текущий трек не трогается; если поменялся тот, что играет следом (или повтор одного
      * трека стал не тем), подгруженный в ExoPlayer выкидывается и берётся заново.
      */
-    private fun editQueue(edit: (QueueModel<Track>) -> QueueModel<Track>) {
+    internal fun editQueue(edit: (QueueModel<Track>) -> QueueModel<Track>) {
         val before = QueueModel(tracks, order, pos)
         val after = edit(before)
         if (after == before) return
@@ -315,12 +354,12 @@ class PlaybackService : MediaSessionService() {
     private val currentTrack: Track? get() = order.getOrNull(pos)?.let { tracks.getOrNull(it) }
 
     /** Пользователь сам запустил трек: прежние сбои и их текст не в счёт. */
-    private fun beginUserLoad() {
+    internal fun beginUserLoad() {
         failures = 0
         failure = null
     }
 
-    private fun rebuildQueueView() {
+    internal fun rebuildQueueView() {
         queueView = order.mapNotNull { tracks.getOrNull(it) }
     }
 
@@ -328,7 +367,7 @@ class PlaybackService : MediaSessionService() {
         if (loading) wantPlay else exo.playWhenReady && exo.playbackState != Player.STATE_IDLE && exo.playbackState != Player.STATE_ENDED
 
     /** Разрешить поток текущего трека и поставить его в ExoPlayer одним элементом. */
-    private fun loadCurrent(
+    internal fun loadCurrent(
         autoplay: Boolean,
         newAttempt: Attempt,
         startMs: Long,
@@ -366,7 +405,7 @@ class PlaybackService : MediaSessionService() {
             }
             if (gen != loadGen) return@launch
             SonarApp.removedTracks.onStreamResolved(track.ref)
-            exo.setMediaItem(mediaItem(track, source), startMs.coerceAtLeast(0))
+            exo.setMediaItem(mediaItemOf(track, source), startMs.coerceAtLeast(0))
             exo.repeatMode = exoRepeatMode()
             exo.prepare()
             fx.apply(exo, SoundPrefs.of(this@PlaybackService).state.value)
@@ -433,6 +472,7 @@ class PlaybackService : MediaSessionService() {
 
     /** Пора подгружать следующий (`PlaybackPlan.shouldPreload`): зовётся из тикера и когда трек сменился или заиграл. */
     private fun maybePreload() {
+        if (!recap.isActive) waveDriver.topUpIfNeeded()
         if (loading || exo.mediaItemCount != 1) return
         val exoDuration = exo.duration.takeIf { it != C.TIME_UNSET }
         val durationMs = exoDuration ?: currentTrack?.durationMs?.toLong() ?: 0
@@ -457,42 +497,20 @@ class PlaybackService : MediaSessionService() {
                 return@launch
             }
             if (loading || exo.mediaItemCount != 1) return@launch
-            exo.addMediaItem(mediaItem(track, source))
+            exo.addMediaItem(mediaItemOf(track, source))
         }
-    }
-
-    /** Поток следующего трека: с первого раза, иначе один повтор со свежей ссылкой через [PRELOAD_RETRY_MS]; null — не вышло. */
-    private suspend fun resolveForPreload(resolver: Resolver, track: Track): StreamSource? {
-        for (fresh in listOf(false, true)) {
-            if (fresh) delay(PRELOAD_RETRY_MS)
-            try {
-                return resolver(track, fresh, false, false)
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (e: Exception) {
-                Log.w(TAG, "следующий ${track.ref} не получен (свежая ссылка: $fresh)", e)
-            }
-        }
-        return null
-    }
-
-    private fun mediaItem(track: Track, source: StreamSource): MediaItem {
-        val metadata = MediaMetadata.Builder()
-            .setTitle(track.title)
-            .setArtist(track.artist)
-            .setArtworkUri(track.coverUrl?.let(Uri::parse))
-            .setDurationMs(track.durationMs.takeIf { it > 0 }?.toLong())
-            .build()
-        val builder = MediaItem.Builder().setMediaId(track.ref).setUri(source.url).setMediaMetadata(metadata)
-        if (source is StreamSource.Hls) builder.setMimeType(MimeTypes.APPLICATION_M3U8)
-        return builder.build()
     }
 
     // События ExoPlayer
 
     private inner class PlayerEvents : Player.Listener {
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
-            if (loading || reason != Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) return
+            if (loading) return
+            // доиграл сам (в том числе круг повтора одного трека) — не пропуск
+            if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO || reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT) {
+                endListening(manualSkip = false)
+            }
+            if (reason != Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) return
             val target = QueueMath.nextPos(pos, order.size, repeat, manual = false) ?: return
             if (target == pos) return
             pos = target
@@ -519,6 +537,7 @@ class PlaybackService : MediaSessionService() {
                     maybePreload()
                 }
                 Player.STATE_ENDED -> {
+                    endListening(manualSkip = false)
                     // дошёл до конца своего плейлиста: следующий не успел подгрузиться — берём обычным путём
                     val target = QueueMath.nextPos(pos, order.size, repeat, manual = false)
                     if (target != null && target != pos) {
@@ -556,6 +575,7 @@ class PlaybackService : MediaSessionService() {
                     delay(POSITION_TICK_MS)
                     publish()
                     maybePreload()
+                    countListening()
                 }
             }
         }
@@ -565,9 +585,38 @@ class PlaybackService : MediaSessionService() {
         }
     }
 
+    // История прослушиваний
+
+    /** Тик плеера: копим реально прослушанное; порог пройден — трек в историю и журнал. */
+    private fun countListening() {
+        if (loading || recap.isActive) return
+        val track = currentTrack ?: return
+        val duration = exo.duration.takeIf { it != C.TIME_UNSET } ?: 0
+        guardHistory { listening.tick(track, exo.currentPosition, exo.isPlaying, duration) }
+    }
+
+    /** Трек сменился (вызывать до смены позиции): дослушан или пропущен — в историю, оценка исхода — волне ([toWave]). */
+    internal fun endListening(manualSkip: Boolean, toWave: Boolean = true) {
+        val track = currentTrack
+        val reward = guardHistory { listening.end(manualSkip) }
+        if (toWave && track != null && reward != null) waveDriver.ended(track, reward, manualSkip)
+    }
+
+    // сбой диска или истории не должен ронять плеер
+    private inline fun <T> guardHistory(action: () -> T): T? =
+        try {
+            action()
+        } catch (e: Exception) {
+            Log.w(TAG, "история прослушиваний: ${e.javaClass.simpleName}")
+            null
+        }
+
+    /** Запуск волны Sonar Mix ([seed] — «Волна по треку»). Подбор — в [WaveDriver]; сеть и ошибки — там же. */
+    internal fun startWave(seed: Track?, mode: WaveMode) = waveDriver.start(seed, mode)
+
     // Состояние для приложения
 
-    private fun publish() {
+    internal fun publish() {
         val track = currentTrack
         val exoDuration = exo.duration.takeIf { !loading && it != C.TIME_UNSET && it > 0 }
         mutableState.value = PlaybackState(
@@ -580,16 +629,13 @@ class PlaybackService : MediaSessionService() {
             repeat = repeat,
             shuffle = shuffle,
             isLoading = loading,
-            error = failure?.let(::failureText),
+            error = failure?.let(TrackFailure::text) ?: waveDriver.notice,
             context = context,
+            isRecap = recap.isActive,
+            failedRef = if (failure != null && !loading) track?.ref else null,
         )
         if (track?.ref != likeShownFor) refreshLikeButton()
     }
-
-    private fun failureText(failed: TrackFailure): String = t(
-        "Не играет «{title}»: {reason}",
-        mapOf("title" to failed.title, "reason" to ServiceErrorText.text(failed.cause, failed.service)),
-    )
 
     // ♥ в уведомлении
 
@@ -675,6 +721,9 @@ class PlaybackService : MediaSessionService() {
         /** Состояние плеера для экранов (мини-плеер, полный плеер, строки треков). */
         val state: StateFlow<PlaybackState> = mutableState.asStateFlow()
 
+        /** Волна Sonar Mix: играет ли, режим, от какого трека, грузится ли — кнопка ▶ и подпись на Главной. */
+        val waveState: StateFlow<WaveState> get() = WaveStore.state
+
         /** Команды плееру из приложения; см. KDoc класса. */
         val commands: PlaybackCommands get() = PlaybackCommands
 
@@ -698,6 +747,3 @@ class PlaybackService : MediaSessionService() {
 
 /** Хук «откуда взять поток трека» (`PlaybackService.resolve`): `fresh`, `safe`, `broken` — см. [PlaybackService.resolve]. */
 typealias Resolver = suspend (track: Track, fresh: Boolean, safe: Boolean, broken: Boolean) -> StreamSource
-
-/** Почему трек не открылся: название, сервис (чьё имя впереди причины) и сама ошибка — текст строим при показе. */
-private class TrackFailure(val title: String, val service: Service?, val cause: Throwable)

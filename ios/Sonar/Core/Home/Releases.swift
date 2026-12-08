@@ -1,5 +1,7 @@
 import Foundation
 
+// Android — core/home/Releases.kt, менять в обоих местах (там же `releaseFeed` из `MusicCore+Releases.swift`).
+
 /// Новинка исполнителя (как Windows `ReleaseItem`, `commands.rs` `release_feed`): альбом или сингл
 /// (`kind == .album`, по тапу — страница альбома) либо трек SoundCloud (`.track`, по тапу играет).
 struct ReleaseItem: Codable, Hashable, Sendable {

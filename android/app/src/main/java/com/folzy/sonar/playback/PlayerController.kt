@@ -28,6 +28,9 @@ import com.folzy.sonar.app.root.MiniPlayerState
 import com.folzy.sonar.app.root.miniPlayerState
 import com.folzy.sonar.app.root.playbackProgress
 import com.folzy.sonar.core.model.Track
+import com.folzy.sonar.playback.wave.WaveMode
+import com.folzy.sonar.playback.wave.WaveState
+import com.folzy.sonar.playback.wave.WaveStore
 import com.google.common.util.concurrent.ListenableFuture
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
@@ -61,6 +64,10 @@ class PlayerController internal constructor(
 
     private var connection: ListenableFuture<MediaController>? = null
 
+    init {
+        WaveStore.loadMode(context)
+    }
+
     /** Играть [tracks] с [index]; [context] — подпись, откуда очередь («Поиск», название альбома). */
     fun play(tracks: List<Track>, index: Int, context: String?) {
         if (index !in tracks.indices) return
@@ -81,6 +88,42 @@ class PlayerController internal constructor(
 
     fun setShuffle(on: Boolean) = PlaybackService.commands.setShuffle(on)
 
+    // Волна Sonar Mix (Главная): `waveState` — играет ли и в каком режиме, `waveMode` — сохранённый (`wave.mode`)
+
+    /** Волна сейчас: играет, режим, от какого трека, грузится ли. */
+    val waveState: StateFlow<WaveState> get() = WaveStore.state
+
+    /** Сохранённый режим волны (настройка `wave.mode`). */
+    val waveMode: WaveMode get() = WaveStore.storedMode(context)
+
+    /** Волна по лайкам в сохранённом режиме; уже играет Sonar Mix — пауза / продолжить (как `playMyWave` на iPhone). */
+    fun playMyWave() {
+        val wave = waveState.value
+        if (wave.active && wave.seed == null && state.value.current != null) {
+            toggle()
+            return
+        }
+        startWave(null)
+    }
+
+    /** «Волна по треку»: он первым, дальше похожие на него; режим — сохранённый. */
+    fun playWave(from: Track) = startWave(from)
+
+    /** Запустить волну: [seed] — «Волна по треку» (null — Sonar Mix), [mode] — режим (по умолчанию сохранённый). */
+    fun startWave(seed: Track?, mode: WaveMode = waveMode) {
+        connect()
+        askNotificationsOnce()
+        PlaybackService.commands.startWave(seed, mode)
+    }
+
+    /** Сменить режим волны и запомнить; волна играет — перезапустить в новом режиме (по тому же треку, если была «по треку»). */
+    fun setWaveMode(mode: WaveMode) {
+        if (mode == waveMode) return
+        WaveStore.saveMode(context, mode)
+        val wave = waveState.value
+        if (wave.active) startWave(wave.seed, mode)
+    }
+
     // Очередь (экран очереди): `state.queue` — в порядке игры, `state.upcoming` — «Далее»
 
     /** Тап по треку в очереди: позиция в `state.queue`. */
@@ -97,6 +140,32 @@ class PlayerController internal constructor(
 
     /** Трек «Далее» — сразу следующим или в конец очереди. */
     fun moveUpcoming(offset: Int, toEnd: Boolean) = PlaybackService.commands.moveUpcoming(offset, toEnd)
+
+    /**
+     * «Нет» на оттенке «Вкуса» и «Никогда» артисту: убрать из «Далее» их треки, поставленные волной; играет такой —
+     * следующий. [keys] — ключи артистов (`ArtistPrefs.key`), как `PlaybackEngine.dropArtists` на iPhone.
+     */
+    fun dropArtists(keys: Set<String>) {
+        if (keys.isEmpty()) return
+        PlaybackService.commands.dropArtists(keys)
+    }
+
+    // Музыка итогов (`features/stats/RecapMusicSession.kt`): один трек поверх прежнего, прежнее возвращается по `endRecap`
+
+    /**
+     * Запомнить, что играло, и включить [track] итогов с нулевой громкостью (`PlaybackEngine.beginRecap` + `playRecap`).
+     * Повторный вызов (следующий трек топа, если первый не открылся) прежнюю очередь не затирает. [title] — подпись очереди.
+     */
+    fun beginRecap(track: Track, title: String) {
+        connect()
+        PlaybackService.commands.beginRecap(track, title)
+    }
+
+    /** Множитель громкости итогов 0…1 (`setRecapGain`); пользовательскую громкость не трогает. */
+    fun setRecapGain(gain: Float) = PlaybackService.commands.setRecapGain(gain)
+
+    /** Итоги закрыли: вернуть прежнюю очередь на паузе, с той же секунды; своё включили — не трогать. */
+    fun endRecap() = PlaybackService.commands.endRecap()
 
     // Скорость, тон, эквалайзер (лист скорости и экран эквалайзера): общие для всех треков, хранятся в `SoundPrefs`
 

@@ -1,5 +1,7 @@
 import Foundation
 
+// Android — core/library/TasteShades.kt, менять во всех местах (ПК, iPhone, Android).
+
 /// «Вкус» сам из статистики (docs/TASTE_AUTO.md) — порт ПК `windows/src/lib/taste-shades.ts`, **правила менять в обоих
 /// местах** (тесты — `TasteShadesTests.swift` и `taste-shades.test.ts`, одни и те же примеры). Оттенок — группа связанных
 /// артистов из твоей музыки за 90 дней; уровень оттенка пишется каждому его артисту в `wave.artist_prefs`.

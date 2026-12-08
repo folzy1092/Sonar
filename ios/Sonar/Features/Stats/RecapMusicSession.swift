@@ -1,5 +1,8 @@
 import Foundation
 
+// Android — `android/app/src/main/java/com/folzy/sonar/features/stats/RecapMusicSession.kt` (очередь и возврат прежнего —
+// `playback/RecapSession.kt`): менять в обоих местах.
+
 /// Музыка итогов: включает трек №1 периода через обычный плеер, плавно набирает громкость и при закрытии
 /// гасит и возвращает то, что играло до итогов (docs/COMMUNITY.md Э7). Листание карточек её не трогает.
 @MainActor

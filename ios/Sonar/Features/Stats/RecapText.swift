@@ -1,5 +1,6 @@
 import Foundation
 
+// Зеркало — Android `features/stats/RecapText.kt`: менять в обоих местах.
 /// Что написано на карточке итогов: надзаголовок, заголовок, большое число с подписью и строки под ним.
 /// Списки (топы, сервисы) и столбики часов карточка рисует сама. Как ПК `lib/recap-text.ts`.
 struct RecapCardText: Equatable {

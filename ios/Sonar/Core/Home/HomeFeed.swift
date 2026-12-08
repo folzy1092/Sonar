@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 
+// Android — core/home/HomeFeed.kt, менять в обоих местах.
 /// Подборки Главной на телефоне (считаются на устройстве, как Windows `home-data.svelte.ts` и
 /// `commands.rs` `home_releases`):
 /// - «Для вас» — похожее на Любимые и недавнее от привычных артистов и их популярное;
@@ -53,6 +54,7 @@ final class HomeFeed {
             releases = try c.decodeIfPresent([Album].self, forKey: .releases) ?? []
             reasons = try c.decodeIfPresent([String: [String]].self, forKey: .reasons) ?? [:]
             at = try c.decodeIfPresent(Date.self, forKey: .at)
+            version = try c.decodeIfPresent(Int.self, forKey: .version)
         }
 
         var isEmpty: Bool { forYou.isEmpty && discoveries.isEmpty && releases.isEmpty }

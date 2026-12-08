@@ -1,5 +1,7 @@
 import Foundation
 
+// Зеркало — Android `core/history/ListeningStats.kt`: менять в обоих местах.
+
 /// Период «Статистики» (как `Stats.svelte` / `store/stats.rs`, без «дня» и «полугода» на iPhone).
 enum StatsPeriod: String, CaseIterable, Identifiable, Sendable {
     case week, month, year, all

@@ -1,5 +1,7 @@
 import SwiftUI
 
+// Зеркало — Android `features/stats/RecapEntry.kt`: менять в обоих местах.
+
 /// Периоды с прослушиваниями — пересчёт вне главного потока на каждую запись журнала.
 @MainActor
 private func loadPeriods() async -> RecapPeriods {

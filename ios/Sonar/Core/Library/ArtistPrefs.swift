@@ -1,5 +1,7 @@
 import Foundation
 
+// Android — core/library/ArtistPrefs.kt, менять во всех местах (ПК, iPhone, Android).
+
 /// Вкус по артистам: «Чаще · Реже · Никогда» (docs/TASTE_ROOMS_PROMPT.md §1, настройка `wave.artist_prefs`) —
 /// зеркало ПК `lib/artist-prefs-core.ts` и `wave.rs` `artist_prefs`. На ПК значение — объект JSON
 /// `{ "<имя в нижнем регистре>": { "name": "Имя", "level": "more" | "less" | "never" } }`; `SettingValue` объектов не

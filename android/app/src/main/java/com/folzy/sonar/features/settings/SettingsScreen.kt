@@ -33,12 +33,19 @@ import com.folzy.sonar.ui.theme.Theme
 import com.folzy.sonar.ui.theme.TypeScale
 
 // Корень вкладки «Профиль» → настройки (iOS — `ProfileView.swift`: шапка, поиск по настройкам, разделы). Пока здесь аккаунт
-// (вход / выход, безопасность, устройства), «Сервисы», «Звук» (строка «Эквалайзер» со сводкой, как в «Аудио» iPhone —
-// `AudioSettingsView.swift`) и «Отправить журнал»; остальные разделы появятся по этапам вместе
+// (вход / выход, безопасность, устройства) и «Статистика» (раздел «Аккаунт» iPhone), «Сервисы», «Звук» (строка
+// «Эквалайзер» со сводкой, как в «Аудио» iPhone — `AudioSettingsView.swift`), «Вкус» (раздел «Плеер» iPhone) и
+// «Отправить журнал»; остальные разделы появятся по этапам вместе
 // со своими экранами — пустых пунктов нет.
 
 @Composable
-fun SettingsScreen(onOpenServices: () -> Unit, contentPadding: PaddingValues, modifier: Modifier = Modifier) {
+fun SettingsScreen(
+    onOpenServices: () -> Unit,
+    onOpenStats: () -> Unit,
+    onOpenTaste: () -> Unit,
+    contentPadding: PaddingValues,
+    modifier: Modifier = Modifier,
+) {
     val status by SonarApp.music.status.collectAsState()
     val account = SonarApp.account
     val accountState by account.state.collectAsState()
@@ -64,6 +71,11 @@ fun SettingsScreen(onOpenServices: () -> Unit, contentPadding: PaddingValues, mo
         }
         item { AccountCard(account, accountState, onSignIn = { showSignIn = true }) }
         item {
+            SettingsSection(title = t("Аккаунт")) {
+                LinkRow(icon = R.drawable.ic_stats, title = t("Статистика"), value = null, onClick = onOpenStats)
+            }
+        }
+        item {
             SettingsCard {
                 LinkRow(
                     icon = R.drawable.ic_layers,
@@ -74,6 +86,11 @@ fun SettingsScreen(onOpenServices: () -> Unit, contentPadding: PaddingValues, mo
             }
         }
         item { SoundSection() }
+        item {
+            SettingsSection(title = t("Плеер")) {
+                LinkRow(icon = R.drawable.ic_dislike, title = t("Вкус"), value = null, onClick = onOpenTaste)
+            }
+        }
         (accountState as? AccountState.SignedIn)?.let { signedIn ->
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(Sp.s5)) {

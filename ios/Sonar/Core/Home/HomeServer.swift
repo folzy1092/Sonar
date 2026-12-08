@@ -1,6 +1,8 @@
 import Foundation
 import Observation
 
+// Android — core/home/HomeServer.kt, менять в обоих местах (без `QueueHandoff` — пока не перенесён).
+
 /// Главная с сервером (этап 8, как ПК `lib/home-server.svelte.ts`): «Продолжить с другого устройства» (только предлагает:
 /// пауза на одном устройстве не запускает другое) и чарты Sonar (`GET /charts`).
 struct ChartTrack: Decodable, Hashable, Sendable, Identifiable {

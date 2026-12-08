@@ -1,6 +1,8 @@
 import Foundation
 import Observation
 
+// Зеркало — Android `core/history/PlayLog.kt`: менять в обоих местах.
+
 /// Одно засчитанное прослушивание — как строка `plays` в docs/DB.md (ref, артист, когда, сколько слушал).
 struct PlayRow: Codable, Equatable, Sendable {
     var ref: String

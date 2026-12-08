@@ -1,3 +1,4 @@
+// Android — features/home/HomeServerSection.kt, менять в обоих местах.
 import SwiftUI
 
 /// Строка колонки чартов: трек, плейлист, исполнитель или альбом.

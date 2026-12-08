@@ -1,6 +1,7 @@
 import SwiftUI
 import UIKit
 
+// Зеркало — Android `features/stats/RecapScreen.kt` (цвета обложки — `core/stats/RecapColors.kt`): менять в обоих местах.
 /// Итоги одного периода: подсчёт из журнала (`RecapEngine`, вне главного потока), цвета — из обложки
 /// первого трека топа, обложки и аватары — заранее, чтобы `ImageRenderer` нарисовал их на картинке.
 @MainActor

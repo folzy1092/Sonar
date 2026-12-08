@@ -20,11 +20,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBars
-import androidx.compose.foundation.layout.wrapContentHeight
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.LaunchedEffect
@@ -52,12 +47,13 @@ import com.folzy.sonar.SonarApp
 import com.folzy.sonar.app.nav.NavController
 import com.folzy.sonar.app.nav.NavHost
 import com.folzy.sonar.app.nav.PageEnv
-import com.folzy.sonar.app.nav.PageScrollEffects
 import com.folzy.sonar.app.nav.Route
+import com.folzy.sonar.app.nav.isFullScreen
 import com.folzy.sonar.core.i18n.t
 import com.folzy.sonar.core.importer.CoreImportBackend
 import com.folzy.sonar.core.providers.myPlaylists
 import com.folzy.sonar.features.account.AuthGateScreen
+import com.folzy.sonar.features.home.HomeScreen
 import com.folzy.sonar.features.library.AlbumScreen
 import com.folzy.sonar.features.library.ArtistScreen
 import com.folzy.sonar.features.library.ImportScreen
@@ -79,13 +75,14 @@ import com.folzy.sonar.features.search.SearchController
 import com.folzy.sonar.features.search.SearchScreen
 import com.folzy.sonar.features.settings.ServicesScreen
 import com.folzy.sonar.features.settings.SettingsScreen
+import com.folzy.sonar.features.settings.TasteScreen
 import com.folzy.sonar.features.settings.rememberServicesController
+import com.folzy.sonar.features.stats.RecapScreen
+import com.folzy.sonar.features.stats.StatsScreen
 import com.folzy.sonar.playback.PlayerController
 import com.folzy.sonar.playback.collectMiniState
 import com.folzy.sonar.ui.theme.SonarTheme
-import com.folzy.sonar.ui.theme.Sp
 import com.folzy.sonar.ui.theme.Theme
-import com.folzy.sonar.ui.theme.TypeScale
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 
@@ -99,8 +96,6 @@ private const val FADE_ALPHA = 0.92f
 
 /** Запас под последней строкой списка сверх панели — как `rootListInset` iPhone (`+ 30`): строка не прячется под затемнением. */
 private const val LIST_BOTTOM_RESERVE = 30f
-private const val PLACEHOLDER_ROWS = 40
-private val PlaceholderRowHeight = 56.dp
 private val ChromeHeightSpec = spring<Float>(dampingRatio = 0.84f, stiffness = 220f)
 
 /** Состояние панели для Compose: логика — неизменяемый [ChromeState], здесь она лежит в `mutableStateOf`. */
@@ -162,6 +157,8 @@ private fun RootContent(player: PlayerController, modifier: Modifier = Modifier)
     val tab = state.tab
     val hasMini = mini != null
     val nested = nav.stacks.isNested(tab)
+    // итоги — на весь экран: ни нижней панели, ни полосы фона под часами (шапку и крестик рисует сам экран)
+    val fullScreen = nav.stacks.top(tab).route.isFullScreen
     // полный плеер — слой поверх всего (A5): тап по мини-плееру открывает, ⌄ / свайп вниз / «назад» закрывают
     var playerOpen by rememberSaveable { mutableStateOf(false) }
     val collapsed = state.isCollapsed(hasMini)
@@ -211,7 +208,13 @@ private fun RootContent(player: PlayerController, modifier: Modifier = Modifier)
                     onAtTop = connection::reset,
                 )
                 when (val route = entry.route) {
-                    Route.Placeholder -> PlaceholderRoot(tab, env)
+                    Route.Home -> HomeScreen(
+                        player = player,
+                        env = env,
+                        onOpenAlbum = { ref, title -> nav.push(tab, Route.Album(ref, title)) },
+                        onOpenArtist = { ref, name -> nav.push(tab, Route.Artist(ref, name)) },
+                        onOpenRecap = { nav.push(tab, Route.Recap(it)) },
+                    )
                     Route.Library -> LibraryTab(
                         library = SonarApp.library,
                         playlists = SonarApp.playlists,
@@ -290,35 +293,50 @@ private fun RootContent(player: PlayerController, modifier: Modifier = Modifier)
                     )
                     Route.Settings -> SettingsScreen(
                         onOpenServices = { nav.push(tab, Route.Services) },
+                        onOpenStats = { nav.push(tab, Route.Stats) },
+                        onOpenTaste = { nav.push(tab, Route.Taste) },
                         contentPadding = env.padding,
                         modifier = env.modifier,
                     )
                     Route.Services -> ServicesScreen(controller = services, contentPadding = env.padding, modifier = env.modifier)
+                    Route.Stats -> StatsScreen(
+                        currentRef = currentRef,
+                        env = env,
+                        onPlay = player::play,
+                        onOpenArtist = { ref, name -> nav.push(tab, Route.Artist(ref, name)) },
+                        onOpenRecap = { nav.push(tab, Route.Recap(it)) },
+                    )
+                    Route.Taste -> TasteScreen(onPlayMix = player::playMyWave, contentPadding = env.padding, modifier = env.modifier)
+                    is Route.Recap -> RecapScreen(ref = route.ref, player = player, onBack = { nav.pop(tab) })
                 }
             }
 
             // под панелью — затемнение к низу: строки списка не торчат между мини-плеером и краем
-            Box(
-                Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .height(chromeOffset + FADE_REACH.dp)
-                    .background(Brush.verticalGradient(listOf(Theme.background.copy(alpha = 0f), Theme.background.copy(alpha = FADE_ALPHA)))),
-            )
+            if (!fullScreen) {
+                Box(
+                    Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .height(chromeOffset + FADE_REACH.dp)
+                        .background(Brush.verticalGradient(listOf(Theme.background.copy(alpha = 0f), Theme.background.copy(alpha = FADE_ALPHA)))),
+                )
+            }
 
             // полоса фона под часами: строки списка не просвечивают сквозь строку состояния (`statusBarBackdrop` iPhone —
             // плоский `Theme.background`, без градиента)
-            Box(
-                Modifier
-                    .align(Alignment.TopCenter)
-                    .fillMaxWidth()
-                    .height(WindowInsets.statusBars.asPaddingValues().calculateTopPadding())
-                    .background(Theme.background),
-            )
+            if (!fullScreen) {
+                Box(
+                    Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .height(WindowInsets.statusBars.asPaddingValues().calculateTopPadding())
+                        .background(Theme.background),
+                )
+            }
 
             // на вложенном экране без мини-плеера панели нет (как на iPhone: opacity 0 и сдвиг вниз)
             AnimatedVisibility(
-                visible = !(nested && !hasMini),
+                visible = !(nested && !hasMini) && !fullScreen,
                 modifier = Modifier.align(Alignment.BottomCenter),
                 enter = fadeIn() + slideInVertically { it / 2 },
                 exit = fadeOut() + slideOutVertically { it / 2 },
@@ -416,42 +434,7 @@ internal class ScrollOffsetConnection(
     }
 }
 
-/** Корень вкладки Главная — заглушка до A6: заголовок и длинный список, чтобы проверять сворачивание панели. */
-@Composable
-private fun PlaceholderRoot(tab: Tab, env: PageEnv) {
-    val listState = rememberLazyListState()
-    PageScrollEffects(listState, env)
-    val title = tab.title
-    LazyColumn(
-        state = listState,
-        modifier = env.modifier.fillMaxSize(),
-        contentPadding = env.padding,
-    ) {
-        item {
-            Text(
-                text = title,
-                style = TypeScale.display.style(),
-                color = Theme.text,
-                modifier = Modifier.padding(horizontal = Sp.gutter, vertical = Sp.s4),
-            )
-        }
-        // TODO A6: настоящая Главная вместо рыбы; «Строка N» — временный текст, не через t()
-        items((1..PLACEHOLDER_ROWS).toList()) { n ->
-            Text(
-                text = "Строка $n",
-                style = TypeScale.body.style(),
-                color = Theme.text,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(PlaceholderRowHeight)
-                    .padding(horizontal = Sp.gutter)
-                    .wrapContentHeight(Alignment.CenterVertically),
-            )
-        }
-    }
-}
-
-// Превью без SonarApp: сам RootScreen берёт из него поиск и страницы, поэтому рисуем каркас — вкладку и нижнюю панель.
+// Превью без SonarApp: сам RootScreen берёт из него поиск и страницы, поэтому рисуем только нижнюю панель.
 @Preview(widthDp = 360, heightDp = 720, showBackground = true, backgroundColor = 0xFF0E0E0E)
 @Composable
 private fun RootScreenPreview() {
@@ -460,14 +443,6 @@ private fun RootScreenPreview() {
     )
     SonarTheme {
         Box(Modifier.fillMaxSize().background(Theme.background)) {
-            val env = PageEnv(
-                padding = PaddingValues(top = 48.dp, bottom = ChromeLayout.TOTAL_HEIGHT.dp),
-                modifier = Modifier,
-                active = true,
-                toTopRequests = 0,
-                onAtTop = {},
-            )
-            PlaceholderRoot(Tab.home, env)
             BottomChrome(
                 selected = Tab.home,
                 collapsed = false,

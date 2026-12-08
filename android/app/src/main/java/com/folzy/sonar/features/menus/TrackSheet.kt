@@ -1,5 +1,6 @@
 package com.folzy.sonar.features.menus
 
+import android.widget.Toast
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -19,12 +20,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.folzy.sonar.R
 import com.folzy.sonar.core.i18n.t
+import com.folzy.sonar.core.library.ArtistPrefs
 import com.folzy.sonar.core.model.Track
 import com.folzy.sonar.ui.components.CoverImage
 import com.folzy.sonar.ui.components.pressable
@@ -68,7 +71,10 @@ fun TrackSheet(
             verticalArrangement = Arrangement.spacedBy(Sp.s1),
         ) {
             Header(track, Modifier.padding(bottom = Sp.s3))
-            for (action in TrackMenuLogic.actions(track, canRemove)) {
+            val menu = TrackMenuLogic.actions(track, canRemove)
+            for (action in menu) {
+                // «Чаще · Реже · Никогда» — перед «Удалить из плейлиста», как на iPhone
+                if (action == TrackMenuAction.RemoveFromPlaylist) ArtistTaste(track, onDismiss)
                 when (action) {
                     TrackMenuAction.Like -> SheetMenuRow(
                         icon = if (liked) R.drawable.ic_heart_fill else R.drawable.ic_heart,
@@ -105,6 +111,28 @@ fun TrackSheet(
                     TrackMenuAction.Share -> SheetMenuRow(R.drawable.ic_share, t("Поделиться"), actions.onShare)
                 }
             }
+            if (TrackMenuAction.RemoveFromPlaylist !in menu) ArtistTaste(track, onDismiss)
+        }
+    }
+}
+
+/** «{name} в Sonar Mix» и «Чаще · Реже · Никогда» для главного артиста; выбор закрывает лист и говорит тостом (`artistTaste` iPhone). */
+@Composable
+private fun ArtistTaste(track: Track, onDismiss: () -> Unit) {
+    val name = track.mainArtistName
+    if (ArtistPrefs.key(name).isEmpty()) return
+    val context = LocalContext.current
+    Column(Modifier.padding(vertical = Sp.s2), verticalArrangement = Arrangement.spacedBy(Sp.s2)) {
+        Text(
+            text = t("{name} в Sonar Mix", mapOf("name" to name)),
+            style = TypeScale.small.style(),
+            color = Theme.textSecondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        ArtistTasteChips(name) { level ->
+            onDismiss()
+            Toast.makeText(context, artistTasteMessage(level, name), Toast.LENGTH_SHORT).show()
         }
     }
 }

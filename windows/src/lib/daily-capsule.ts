@@ -2,8 +2,8 @@
 // исполнителей, один случайный из медиатеки. Меняется в полночь по местному времени (сид — дата).
 // От одного исполнителя — один трек, пока хватает выбора; «Никогда» (`wave.artist_prefs`) — мимо.
 // Не хватило одной доли — добиваем остальными, чтобы треков было пять.
-// **Правила менять в обоих местах** — iPhone `ios/Sonar/Core/Home/DailyCapsule.swift`, общий пример
-// `daily-capsule.fixture.json`.
+// **Правила менять во всех местах** — iPhone `ios/Sonar/Core/Home/DailyCapsule.swift`, Android
+// `core/home/DailyCapsule.kt`, общий пример `daily-capsule.fixture.json`.
 
 import { duoKey, fnv1a, rng, shuffled, type DuoTrack } from './duo-mix'
 

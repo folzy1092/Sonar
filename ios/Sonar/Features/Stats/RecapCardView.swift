@@ -1,6 +1,7 @@
 import SwiftUI
 import UIKit
 
+// Зеркало — Android `features/stats/RecapCards.kt`: менять в обоих местах.
 /// Обложки и аватары итогов, загруженные заранее (ссылка → картинка): `ImageRenderer` не ждёт `AsyncImage`.
 typealias RecapImages = [String: UIImage]
 

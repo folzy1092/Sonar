@@ -3,6 +3,7 @@ package com.folzy.sonar.playback
 import android.os.Handler
 import android.os.Looper
 import com.folzy.sonar.core.model.Track
+import com.folzy.sonar.playback.wave.WaveMode
 
 // Что `PlaybackService` отдаёт приложению: состояние (`PlaybackState`) и команды (`PlaybackCommands`).
 
@@ -11,7 +12,8 @@ import com.folzy.sonar.core.model.Track
  * текущего трека в `queue`. `isLoading` — ссылка на поток ещё разрешается. `error` — почему очередь
  * остановилась или трек пропущен («Не играет «…»: причина»); текст уже на языке интерфейса. Очищается, когда
  * следующий трек заиграл или пользователь сам запустил что-то. `context` — откуда очередь («Любимые», плейлист),
- * как передали в `play`.
+ * как передали в `play`. `isRecap` — играет трек итогов (`RecapSession`): в «сейчас играет» и историю он не идёт.
+ * `failedRef` — ref трека, который не открылся и очередь остановилась (ждёт музыка итогов).
  */
 data class PlaybackState(
     val current: Track? = null,
@@ -25,6 +27,8 @@ data class PlaybackState(
     val isLoading: Boolean = false,
     val error: String? = null,
     val context: String? = null,
+    val isRecap: Boolean = false,
+    val failedRef: String? = null,
 ) {
     /** «Далее»: что играет после текущего, в порядке игры (с учётом перемешивания) — экран очереди. */
     val upcoming: List<Track> get() = queue.drop(pos + 1)
@@ -76,6 +80,21 @@ object PlaybackCommands {
 
     /** Трек «Далее» с таким `offset` — сразу следующим или в конец очереди. */
     fun moveUpcoming(offset: Int, toEnd: Boolean) = post { it.moveUpcoming(offset, toEnd) }
+
+    /** Волна Sonar Mix: [seed] — «Волна по треку» (он первым), null — по лайкам; [mode] — режим. Состояние — `PlaybackService.waveState`. */
+    fun startWave(seed: Track?, mode: WaveMode) = post { it.startWave(seed, mode) }
+
+    /** «Нет» / «Никогда» артистам (`ArtistPrefs.key`): убрать из «Далее» их треки, поставленные волной; играет такой — дальше. */
+    fun dropArtists(keys: Set<String>) = post { it.dropArtists(keys) }
+
+    /** Музыка итогов: запомнить, что играло, и включить [track] с нулевой громкостью (`RecapSession.begin`). */
+    fun beginRecap(track: Track, title: String) = post { it.beginRecap(track, title) }
+
+    /** Множитель громкости итогов 0…1 (плавный вход и затухание). */
+    fun setRecapGain(gain: Float) = post { it.setRecapGain(gain) }
+
+    /** Итоги закрыли: вернуть прежнюю очередь на паузе, громкость — полная. */
+    fun endRecap() = post { it.endRecap() }
 
     /** Лайки поменялись снаружи (сердце в приложении) — перерисовать ♥ в уведомлении. */
     fun refreshLike() = post { it.refreshLikeButton() }

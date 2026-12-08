@@ -1,0 +1,59 @@
+package com.folzy.sonar.playback
+
+import com.folzy.sonar.core.model.Track
+
+// Доступ музыки итогов и волны к очереди и ExoPlayer сервиса. Правила — `RecapSession` и `WaveDriver`; здесь только
+// чтение и запись очереди `PlaybackService` (его `internal`-поля) — поведение то же, что было внутри сервиса.
+
+/** Музыка итогов: снимок очереди, возврат, громкость, пауза, закрытие прослушивания. */
+internal class ServiceRecapHost(private val service: PlaybackService) : RecapHost {
+    override fun capture() = with(service) {
+        RecapSnapshot(tracks, order, pos, context, repeat, shuffle, if (loading) loadStartMs else exo.currentPosition)
+    }
+
+    override fun load(snapshot: RecapSnapshot, autoplay: Boolean) = with(service) {
+        tracks = snapshot.tracks
+        order = snapshot.order
+        pos = snapshot.pos
+        context = snapshot.context
+        repeat = snapshot.repeat
+        shuffle = snapshot.shuffle
+        beginUserLoad()
+        rebuildQueueView()
+        loadCurrent(autoplay, Attempt.Plain, snapshot.positionMs)
+    }
+
+    override fun setVolume(volume: Float) {
+        service.exo.volume = volume
+    }
+
+    override fun pause() = service.pause()
+
+    override fun endListening() = service.endListening(manualSkip = true, toWave = false)
+}
+
+/** Волна: размер и позиция очереди, замена, порция в конец, обрезка «Далее». */
+internal class ServiceWaveHost(private val service: PlaybackService, private val recap: RecapSession) : WaveHost {
+    override val size: Int get() = service.order.size
+    override val position: Int get() = service.pos
+
+    override fun replace(tracks: List<Track>, context: String?) {
+        service.shuffle = false
+        service.startQueue(tracks, 0, context)
+    }
+
+    // пока играют итоги, порция волны в их очередь не дописывается; волна вернёт её в пул
+    override fun append(tracks: List<Track>): Boolean {
+        if (recap.isActive) return false
+        service.editQueue { it.appended(tracks) }
+        return true
+    }
+
+    override fun truncate(keep: Int): List<Track> = with(service) {
+        val gone = order.drop(keep).mapNotNull { tracks.getOrNull(it) }
+        editQueue { it.truncated(keep) }
+        gone
+    }
+
+    override fun refresh() = service.publish()
+}

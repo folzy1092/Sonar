@@ -1,3 +1,4 @@
+// Android — features/home/FieldFrame.kt, менять в обоих местах.
 import Foundation
 
 /// Кадр SonarField: всё, что зависит только от времени, строки или столбца, считается здесь раз на кадр,

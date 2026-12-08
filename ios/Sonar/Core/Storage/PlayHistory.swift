@@ -1,6 +1,8 @@
 import Foundation
 import Observation
 
+// Зеркало — Android `core/history/PlayHistory.kt` (там же `PlaySignal`, `Taste`): менять в обоих местах.
+
 /// Сигнал прослушивания — короткая запись для вкуса волны и подборок (аналог строк `plays` и `skips`
 /// в `docs/DB.md`; когда появится SQLite — переедут туда).
 struct PlaySignal: Codable, Equatable, Sendable {
