@@ -1,0 +1,261 @@
+package com.folzy.sonar.features.search
+
+import com.folzy.sonar.core.model.Album
+import com.folzy.sonar.core.model.Artist
+import com.folzy.sonar.core.model.SearchResults
+import com.folzy.sonar.core.model.Service
+import com.folzy.sonar.core.model.Track
+import com.folzy.sonar.core.providers.MusicCore
+import com.folzy.sonar.core.providers.ServiceAccount
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import org.junit.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertIs
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class SearchControllerTest {
+    private class FakeBackend : SearchBackend {
+        val calls = mutableListOf<String>()
+        var failure: Exception? = null
+        var moreFailure: Exception? = null
+        var gate: CompletableDeferred<Unit>? = null
+        var duplicates = false
+
+        override suspend fun tracks(query: String, service: Service): List<Track> {
+            calls += "tracks:$query:${service.name}"
+            gate?.await()
+            failure?.let { throw it }
+            val track = Track(ref = "sct:$query", title = query, artist = "A")
+            return if (duplicates) listOf(track, track) else listOf(track)
+        }
+
+        override suspend fun more(query: String, service: Service): SearchResults {
+            calls += "more:$query:${service.name}"
+            moreFailure?.let { throw it }
+            if (duplicates) {
+                val artist = Artist("sca:1", query)
+                val album = Album("sca:2", query, "A")
+                return SearchResults(artists = listOf(artist, artist), albums = listOf(album, album))
+            }
+            return SearchResults(
+                artists = listOf(Artist("sca:1", query)),
+                albums = listOf(Album("sca:2", query, "A")),
+            )
+        }
+    }
+
+    private class MemoryStore(override var history: List<String> = emptyList(), override var source: Service? = null) : SearchStore
+
+    private val sc = MusicCore.Status(soundCloud = ServiceAccount(name = "a"))
+    private val both = MusicCore.Status(soundCloud = ServiceAccount(name = "a"), yandex = ServiceAccount(name = "b"))
+
+    private fun controller(
+        scope: TestScope,
+        backend: FakeBackend = FakeBackend(),
+        store: MemoryStore = MemoryStore(),
+        status: MutableStateFlow<MusicCore.Status> = MutableStateFlow(sc),
+    ) = SearchController(scope, backend, store, status)
+
+    @Test
+    fun `typing waits for the pause and searches once`() = runTest {
+        val scope = TestScope(testScheduler)
+        val backend = FakeBackend()
+        val search = controller(scope, backend)
+
+        search.setQuery("r")
+        search.setQuery("ra")
+        search.setQuery("rad")
+        scope.advanceTimeBy(SearchController.DEBOUNCE_MS - 1)
+        assertTrue(backend.calls.isEmpty())
+        scope.advanceUntilIdle()
+
+        assertEquals(listOf("tracks:rad:Soundcloud", "more:rad:Soundcloud"), backend.calls.sorted().reversed())
+        assertEquals(1, search.state.value.tracks.size)
+        assertEquals(SearchBody.Results, search.state.value.body)
+    }
+
+    @Test
+    fun `immediate query skips the pause`() = runTest {
+        val scope = TestScope(testScheduler)
+        val backend = FakeBackend()
+        val search = controller(scope, backend)
+
+        search.setQuery("radiohead", immediately = true)
+        scope.runCurrent()
+
+        assertTrue(backend.calls.isNotEmpty())
+        assertEquals("radiohead", search.state.value.tracks.single().title)
+    }
+
+    @Test
+    fun `new query cancels the previous one`() = runTest {
+        val scope = TestScope(testScheduler)
+        val backend = FakeBackend()
+        val search = controller(scope, backend)
+
+        search.setQuery("first", immediately = true)
+        search.setQuery("second", immediately = true)
+        scope.advanceUntilIdle()
+
+        assertEquals("second", search.state.value.tracks.single().title)
+    }
+
+    @Test
+    fun `clearing the query empties results without a request`() = runTest {
+        val scope = TestScope(testScheduler)
+        val backend = FakeBackend()
+        val search = controller(scope, backend)
+        search.setQuery("abc", immediately = true)
+        scope.advanceUntilIdle()
+        backend.calls.clear()
+
+        search.setQuery("")
+        scope.advanceUntilIdle()
+
+        assertTrue(backend.calls.isEmpty())
+        assertEquals(SearchBody.Idle, search.state.value.body)
+        assertTrue(search.state.value.tracks.isEmpty())
+    }
+
+    @Test
+    fun `failure becomes a message and keeps the app alive`() = runTest {
+        val scope = TestScope(testScheduler)
+        val backend = FakeBackend().apply { failure = RuntimeException("ломается") }
+        val search = controller(scope, backend)
+
+        search.setQuery("abc", immediately = true)
+        scope.advanceUntilIdle()
+
+        val body = assertIs<SearchBody.Failed>(search.state.value.body)
+        assertTrue(body.message.isNotBlank())
+        assertEquals(false, search.state.value.loading)
+    }
+
+    @Test
+    fun `a new query clears the error of the previous one while it loads`() = runTest {
+        val scope = TestScope(testScheduler)
+        val backend = FakeBackend().apply { failure = RuntimeException("ломается") }
+        val search = controller(scope, backend)
+        search.setQuery("abc", immediately = true)
+        scope.advanceUntilIdle()
+        assertIs<SearchBody.Failed>(search.state.value.body)
+
+        backend.failure = null
+        backend.gate = CompletableDeferred()
+        search.setQuery("abcd", immediately = true)
+        scope.runCurrent()
+
+        assertNull(search.state.value.error)
+        assertEquals(true, search.state.value.loading)
+        assertIs<SearchBody.Loading>(search.state.value.body)
+    }
+
+    @Test
+    fun `repeated tracks artists and albums in the answer are shown once`() = runTest {
+        val scope = TestScope(testScheduler)
+        val backend = FakeBackend().apply { duplicates = true }
+        val search = controller(scope, backend)
+
+        search.setQuery("abc", immediately = true)
+        scope.advanceUntilIdle()
+
+        assertEquals(1, search.state.value.tracks.size)
+        assertEquals(1, search.state.value.more.artists.size)
+        assertEquals(1, search.state.value.more.albums.size)
+    }
+
+    @Test
+    fun `extra shelves failing does not fail the tracks`() = runTest {
+        val scope = TestScope(testScheduler)
+        val backend = FakeBackend().apply { moreFailure = RuntimeException("нет") }
+        val search = controller(scope, backend)
+
+        search.setQuery("abc", immediately = true)
+        scope.advanceUntilIdle()
+
+        assertEquals(SearchBody.Results, search.state.value.body)
+        assertTrue(search.state.value.more.artists.isEmpty())
+    }
+
+    @Test
+    fun `tracks only kind does not ask for extra shelves`() = runTest {
+        val scope = TestScope(testScheduler)
+        val backend = FakeBackend()
+        val search = controller(scope, backend)
+        search.setKind(SearchKind.Tracks)
+
+        search.setQuery("abc", immediately = true)
+        scope.advanceUntilIdle()
+
+        assertTrue(backend.calls.none { it.startsWith("more:") })
+    }
+
+    @Test
+    fun `cycling the service searches again and remembers the choice`() = runTest {
+        val scope = TestScope(testScheduler)
+        val backend = FakeBackend()
+        val store = MemoryStore()
+        val search = controller(scope, backend, store, MutableStateFlow(both))
+        search.setQuery("abc", immediately = true)
+        scope.advanceUntilIdle()
+        backend.calls.clear()
+
+        search.cycleService()
+        scope.advanceUntilIdle()
+
+        assertEquals(Service.Yandex, search.state.value.service)
+        assertEquals(Service.Yandex, store.source)
+        assertTrue(backend.calls.any { it == "tracks:abc:Yandex" })
+    }
+
+    @Test
+    fun `disconnecting the chosen service switches to the one left`() = runTest {
+        val scope = TestScope(testScheduler)
+        val status = MutableStateFlow(both)
+        val search = controller(scope, store = MemoryStore(source = Service.Yandex), status = status)
+        scope.runCurrent()
+        assertEquals(Service.Yandex, search.state.value.service)
+
+        status.value = sc
+        scope.runCurrent()
+
+        assertEquals(Service.Soundcloud, search.state.value.service)
+        assertEquals(listOf(Service.Soundcloud), search.state.value.available)
+    }
+
+    @Test
+    fun `history is saved on submit and survives a new controller`() = runTest {
+        val scope = TestScope(testScheduler)
+        val store = MemoryStore()
+        val search = controller(scope, store = store)
+
+        search.setQuery("radiohead", immediately = true)
+        search.submit()
+        scope.advanceUntilIdle()
+        search.forget("radiohead")
+
+        assertEquals(emptyList(), store.history)
+        search.remember("oasis")
+        assertEquals(listOf("oasis"), controller(scope, store = store).state.value.history)
+        search.clearHistory()
+        assertEquals(emptyList(), store.history)
+    }
+
+    @Test
+    fun `suggestion comes from history`() = runTest {
+        val scope = TestScope(testScheduler)
+        val search = controller(scope, store = MemoryStore(history = listOf("Radiohead")))
+
+        assertEquals("Radiohead", search.suggestion("radio")?.full)
+        assertNull(search.suggestion("zzz"))
+    }
+}

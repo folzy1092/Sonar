@@ -10,6 +10,7 @@ import FoundationNetworking
 
 /// Яндекс Музыка: поиск, трек, артист, альбом, плейлисты, лайки, похожие, ссылка на mp3 и FLAC.
 /// Заголовки и подписи — как `windows/src-tauri/src/providers/yandex.rs` и `server/tools/check_ym.py`.
+/// Зеркало Android: `android/app/src/main/java/com/folzy/sonar/core/providers/Yandex.kt` — менять во всех местах.
 /// Запросы — с телефона, не чаще, чем просит пользователь; rotor не используем (банит из-за границы).
 struct Yandex: Sendable {
     static let api = "https://api.music.yandex.net"

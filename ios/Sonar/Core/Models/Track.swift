@@ -7,6 +7,8 @@ import Foundation
 // Старые треки убранного VK (`vk:` …) разбираются реестром, но клиента у них нет.
 // Все префиксы — в реестре `ServiceRegistry.swift` (docs/API.md «Префиксы ref»).
 
+// Зеркало Android: `android/app/src/main/java/com/folzy/sonar/core/model/Track.kt` (модели, `Service`, `ServiceError`, `Outcome`) — менять во всех местах.
+
 struct Track: Codable, Hashable, Sendable, Identifiable {
     var ref: String
     var title: String

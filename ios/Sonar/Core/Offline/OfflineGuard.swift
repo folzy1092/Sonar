@@ -1,5 +1,7 @@
 import Foundation
 
+// Зеркало Android: `OfflineGuard` / `OfflineFlag` в `android/app/src/main/java/com/folzy/sonar/core/net/Http.kt` — менять во всех местах.
+
 /// Сторож «ни байта в сеть» (`docs/OFFLINE.md` §5): в офлайне перехватывает каждый http(s)-запрос
 /// `URLSession.shared` (регистрация в `SonarApp.init`) и своих сессий (`Net.configuration`). Отдаёт только
 /// уже лежащее в `URLCache` (обложки `AsyncImage`), остальное — «нет сети». Локальная сеть (пульт ПК,

@@ -1,6 +1,7 @@
 import SwiftUI
 import UIKit
 
+// Android-порт: android/app/src/main/java/com/folzy/sonar/features/search/ (SearchScreen, SearchLogic, SearchController) — менять в обоих местах.
 /// Поиск (`IMG_6767`): поле-капсула, справа круг сервиса (SoundCloud → Яндекс → YouTube Music → Spotify, если
 /// подключён) и круг «ссылка из буфера»;
 /// чипы Всё · Треки · Альбомы · Артисты · Плейлисты. Пустой запрос — «Недавнее» (история поиска, по

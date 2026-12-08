@@ -1,3 +1,4 @@
+// Android-зеркало: android/app/src/main/java/com/folzy/sonar/features/settings/SoundCloudLogin.kt (+ ServicesModel.kt, `SoundCloudSilent`) — менять в обоих местах.
 import SwiftUI
 import UIKit
 import WebKit

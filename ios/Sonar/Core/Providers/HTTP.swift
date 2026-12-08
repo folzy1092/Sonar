@@ -3,6 +3,8 @@ import Foundation
 import FoundationNetworking // тесты логики на Linux
 #endif
 
+// Зеркало Android: `android/app/src/main/java/com/folzy/sonar/core/net/Http.kt` — менять во всех местах.
+
 /// Запросы к сервисам прямо с телефона (сервер Sonar аудио не трогает, SPEC §9): GET с параметрами и заголовками,
 /// не-2xx → понятная ошибка сервиса.
 enum HTTP {

@@ -6,6 +6,7 @@ import FoundationNetworking
 /// Вход в Яндекс Музыку «в один клик» по коду — как в Windows (`login.rs` `yandex_device`, решение владельца
 /// 2026-11-16): OAuth device flow клиента Яндекс Музыки. Sonar показывает короткий код и открывает
 /// `ya.ru/device` в Safari, человек подтверждает — Sonar сам забирает токен `y0_…`.
+/// Зеркало Android: `android/app/src/main/java/com/folzy/sonar/core/providers/YandexLogin.kt` — менять во всех местах.
 enum YandexLogin {
     /// client_id приложения Яндекс Музыки (так входят официальный клиент и yandex-music-api).
     static let clientId = "23cabbbdc6cd418abb4b39c32c41195d"

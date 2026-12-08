@@ -3,8 +3,9 @@
 // «Сервис ограничил запросы (HTTP 429), попробуй позже», «Сервис недоступен (HTTP 503)». Название сервиса — впереди
 // («Spotify: …»), если оно есть в тексте Rust.
 // Rust несёт код в тексте «<сервис>: <причина> (HTTP <код>)» (providers/mod.rs `http_error`) — отсюда его и читаем.
-// Те же формулировки у iPhone (Core/Providers/ServiceErrorText.swift) — менять в обоих местах; таблицы случаев в
-// service-error.test.ts и ServiceErrorTextTests.swift одинаковые.
+// Те же формулировки у iPhone (Core/Providers/ServiceErrorText.swift) и Android
+// (android/app/src/main/java/com/folzy/sonar/core/providers/ServiceErrorText.kt) — менять во всех местах; таблицы
+// случаев в service-error.test.ts, ServiceErrorTextTests.swift и ServiceErrorTextTest.kt одинаковые.
 import { t } from './i18n.svelte'
 
 /** Что не загрузилось. «Удалено по жалобе правообладателя» — только про трек; у плейлиста и альбома — общее «не найдено». */

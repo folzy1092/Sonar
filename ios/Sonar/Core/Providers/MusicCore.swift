@@ -32,6 +32,7 @@ enum LinkItem: Sendable {
 /// поток с кэшем, резервный сервис (`MusicCore+Fallback.swift`): трек не играет — тот же из другого,
 /// трек SoundCloud → тот же на Яндексе ради FLAC / 320. Экраны и плеер ходят в сервисы
 /// только через него. В сервисы ходит сам телефон, со своего IP (SPEC §9).
+/// Android-порт: `android/app/src/main/java/com/folzy/sonar/core/providers/MusicCore.kt` (+ `SoundCloudSession.kt`, `Links.kt`) — **менять в обоих местах**.
 actor MusicCore {
     /// «Все треки» исполнителей, открытых последними (IOS_COMPACT Э6).
     var artistTracksCache: [String: [ArtistTrack]] = [:]

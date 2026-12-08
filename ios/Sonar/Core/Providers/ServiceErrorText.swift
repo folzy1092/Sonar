@@ -5,8 +5,9 @@ import FoundationNetworking
 
 /// Ошибка запроса к сервису → короткая причина человеческим языком, с кодом, если он есть (решение владельца
 /// 2026-12-06: приложение всегда говорит, почему трек или плейлист не загрузился). Одна функция на плеер, плейлисты
-/// и альбомы; на ПК те же формулировки — `windows/src/lib/service-error.ts`, менять в обоих местах (таблицы случаев в
-/// `ServiceErrorTextTests` и `service-error.test.ts` одинаковые).
+/// и альбомы; на ПК те же формулировки — `windows/src/lib/service-error.ts`, на Android —
+/// `android/app/src/main/java/com/folzy/sonar/core/providers/ServiceErrorText.kt`. Менять во всех местах: iOS, Windows,
+/// Android (таблицы случаев в `ServiceErrorTextTests`, `service-error.test.ts` и `ServiceErrorTextTest.kt` одинаковые).
 ///
 /// Откуда берём причину, по порядку:
 /// 1. `URLError` (и тот, что лежит внутри чужой ошибки, например `AVError` у плеера): нет сети, таймаут.

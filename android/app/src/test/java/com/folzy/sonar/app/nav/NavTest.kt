@@ -1,0 +1,137 @@
+package com.folzy.sonar.app.nav
+
+import com.folzy.sonar.app.root.Tab
+import org.junit.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertSame
+import kotlin.test.assertTrue
+
+class NavTest {
+    private val artist = Route.Artist("sca:1", "Radiohead")
+    private val album = Route.Album("ymb:2", "OK Computer")
+
+    @Test
+    fun `fresh stacks hold only the root of each tab`() {
+        val stacks = NavStacks()
+
+        assertEquals(listOf(Route.Search), stacks.stack(Tab.search).map { it.route })
+        assertEquals(Route.Settings, stacks.top(Tab.profile).route)
+        assertEquals(Route.Placeholder, stacks.top(Tab.home).route)
+        assertEquals(0, stacks.depth(Tab.search))
+        assertFalse(stacks.isNested(Tab.search))
+    }
+
+    @Test
+    fun `push adds a screen on top of the tab and leaves other tabs alone`() {
+        val stacks = NavStacks().push(Tab.search, artist).push(Tab.search, album)
+
+        assertEquals(listOf(Route.Search, artist, album), stacks.stack(Tab.search).map { it.route })
+        assertEquals(2, stacks.depth(Tab.search))
+        assertTrue(stacks.isNested(Tab.search))
+        assertEquals(0, stacks.depth(Tab.profile))
+    }
+
+    @Test
+    fun `pushing the same screen twice in a row opens it once`() {
+        val once = NavStacks().push(Tab.search, artist)
+
+        assertSame(once, once.push(Tab.search, artist))
+    }
+
+    @Test
+    fun `the same screen again after another one is a new entry with a new id`() {
+        val stacks = NavStacks().push(Tab.search, artist).push(Tab.search, album).push(Tab.search, artist)
+
+        val ids = stacks.stack(Tab.search).map { it.id }
+        assertEquals(ids.size, ids.toSet().size)
+    }
+
+    @Test
+    fun `pop closes the top screen and never the root`() {
+        val stacks = NavStacks().push(Tab.search, artist)
+
+        val popped = stacks.pop(Tab.search)
+
+        assertEquals(Route.Search, popped.top(Tab.search).route)
+        assertSame(popped, popped.pop(Tab.search))
+    }
+
+    @Test
+    fun `popToRoot drops the whole stack of the tab`() {
+        val stacks = NavStacks().push(Tab.search, artist).push(Tab.search, album).push(Tab.profile, Route.Services)
+
+        val reset = stacks.popToRoot(Tab.search)
+
+        assertEquals(0, reset.depth(Tab.search))
+        assertEquals(1, reset.depth(Tab.profile))
+        assertSame(reset, reset.popToRoot(Tab.search))
+    }
+
+    @Test
+    fun `ids of closed screens are not reused`() {
+        val first = NavStacks().push(Tab.search, artist)
+        val firstId = first.top(Tab.search).id
+
+        val next = first.pop(Tab.search).push(Tab.search, album)
+
+        assertTrue(next.top(Tab.search).id != firstId)
+    }
+
+    @Test
+    fun `liveIds lists every entry of every tab`() {
+        val stacks = NavStacks().push(Tab.search, artist).push(Tab.profile, Route.Services)
+
+        val live = stacks.liveIds()
+
+        assertTrue(stacks.top(Tab.search).id in live)
+        assertTrue(stacks.top(Tab.profile).id in live)
+        assertTrue(0 in live)
+        assertFalse(stacks.pop(Tab.search).liveIds().contains(stacks.top(Tab.search).id))
+    }
+
+    @Test
+    fun `stacks survive encode and decode`() {
+        val stacks = NavStacks().push(Tab.search, artist).push(Tab.search, album).push(Tab.profile, Route.Services)
+
+        val restored = NavStacks.decode(stacks.encode())
+
+        assertEquals(stacks, restored)
+        assertEquals(album, restored.top(Tab.search).route)
+    }
+
+    @Test
+    fun `broken saved text gives clean stacks`() {
+        assertEquals(NavStacks(), NavStacks.decode("{not json"))
+        assertEquals(NavStacks(), NavStacks.decode(""))
+    }
+
+    @Test
+    fun `controller reports whether there was anything to close`() {
+        val nav = NavController()
+
+        assertFalse(nav.pop(Tab.search))
+        nav.push(Tab.search, artist)
+        assertTrue(nav.stacks.isNested(Tab.search))
+        assertTrue(nav.pop(Tab.search))
+        nav.push(Tab.search, artist)
+        assertTrue(nav.popToRoot(Tab.search))
+        assertFalse(nav.popToRoot(Tab.search))
+    }
+
+    @Test
+    fun `keys of screens removed from the stack are no longer live`() {
+        val opened = NavStacks().push(Tab.search, artist).push(Tab.search, album)
+        val artistKey = pageKey(Tab.search, opened.stack(Tab.search)[1].id)
+        val albumKey = pageKey(Tab.search, opened.stack(Tab.search)[2].id)
+        assertTrue(artistKey in opened.liveKeys() && albumKey in opened.liveKeys())
+
+        val popped = opened.pop(Tab.search)
+        assertFalse(albumKey in popped.liveKeys())
+        assertTrue(artistKey in popped.liveKeys())
+
+        val root = opened.popToRoot(Tab.search)
+        assertFalse(artistKey in root.liveKeys())
+        assertTrue(pageKey(Tab.search, NavStacks.rootEntry(Tab.search).id) in root.liveKeys())
+    }
+}

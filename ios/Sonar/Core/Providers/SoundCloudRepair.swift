@@ -1,5 +1,6 @@
 import Foundation
 
+/// Зеркало на Android: `android/app/src/main/java/com/folzy/sonar/core/providers/SoundCloudRepair.kt` — порядок шагов и правило двух отказов менять в обоих местах.
 /// SoundCloud ответил 401/403 на своих ключах (docs/POLISH_PROMPT.md п. 8, как ПК `services/sc_repair.rs` — **порядок
 /// шагов менять в обоих местах**). Ключи при входе — публичный client_id с soundcloud.com и cookie `oauth_token`;
 /// SoundCloud время от времени меняет публичный client_id, и старый начинает отвечать 401. Порядок починки:

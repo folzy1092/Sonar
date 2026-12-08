@@ -1,6 +1,8 @@
 import Foundation
 import Security
 
+// Зеркало Android: `android/app/src/main/java/com/folzy/sonar/core/storage/Secrets.kt` (Android Keystore + AES-GCM).
+
 /// Секреты на устройстве: токены сервисов, пароль `.p12`. «Только это устройство» — не уходит в бэкап
 /// iCloud и на другой телефон.
 enum Keychain {

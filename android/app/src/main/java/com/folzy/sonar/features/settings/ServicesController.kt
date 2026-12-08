@@ -1,0 +1,217 @@
+package com.folzy.sonar.features.settings
+
+import com.folzy.sonar.core.model.Service
+import com.folzy.sonar.core.providers.MusicCore
+import com.folzy.sonar.core.providers.ServiceAccount
+import com.folzy.sonar.core.providers.ServiceErrorText
+import com.folzy.sonar.core.providers.SoundCloud
+import com.folzy.sonar.core.providers.SoundCloudCreds
+import com.folzy.sonar.core.providers.YandexLogin
+import kotlin.coroutines.cancellation.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+// Состояние и действия экрана «Сервисы» (`@State` из `ServicesView.swift`): подключение SoundCloud и Яндекса, вход по коду,
+// «Другой аккаунт», «Отключить». Без Android и Compose: всё, что трогает ядро, идёт через `ServicesBackend`.
+
+/** Где вход в Яндекс по коду. */
+sealed interface YandexStep {
+    data object Idle : YandexStep
+
+    /** Просим у Яндекса код. */
+    data object Starting : YandexStep
+
+    /** Код на экране, ждём подтверждения на ya.ru/device. */
+    data class Code(val code: YandexLogin.DeviceCode) : YandexStep
+
+    /** Токен получен, проверяем аккаунт. */
+    data object Connecting : YandexStep
+}
+
+data class ServicesState(
+    /** Сервис, с которым сейчас что-то делаем: кнопки на время выключены. */
+    val busy: Service? = null,
+    /** Текст последней ошибки, уже на языке интерфейса. */
+    val error: String? = null,
+    /** SoundCloud отверг сохранённый вход — вместо «Подключено» «Вход устарел» и «Войти заново». */
+    val soundCloudStale: Boolean = false,
+    val soundCloudLoginOpen: Boolean = false,
+    /** Токен, который SoundCloud уже не принимает, — окно входа его не возьмёт. */
+    val staleToken: String? = null,
+    val yandex: YandexStep = YandexStep.Idle,
+)
+
+/** Всё, что экран берёт у ядра и у WebView. Подмена нужна тестам. */
+interface ServicesBackend {
+    val status: StateFlow<MusicCore.Status>
+
+    suspend fun connectSoundCloud(creds: SoundCloudCreds): ServiceAccount
+
+    suspend fun connectYandex(token: String): ServiceAccount
+
+    /** Публичный client_id с soundcloud.com — к нему добавляется токен из окна входа. */
+    suspend fun publicClientId(): String
+
+    suspend fun soundCloudSignedIn(): Boolean
+
+    fun soundCloudToken(): String?
+
+    fun disconnect(service: Service)
+
+    /** «Отключить» SoundCloud — забываем и вход на сайте, иначе следующее окно входа сразу возьмёт его. */
+    fun forgetSoundCloudSession()
+
+    suspend fun yandexStart(deviceId: String): YandexLogin.DeviceCode
+
+    suspend fun yandexWaitToken(code: YandexLogin.DeviceCode): String
+}
+
+/** После входа в окне SoundCloud: публичный client_id с сайта + токен из cookie → подключение. */
+suspend fun ServicesBackend.connectSoundCloudWithToken(token: String): ServiceAccount =
+    connectSoundCloud(SoundCloudCreds(clientId = publicClientId(), oauthToken = token))
+
+/** Бэкенд на настоящем ядре и WebView. */
+class MusicServices(private val music: MusicCore) : ServicesBackend {
+    override val status: StateFlow<MusicCore.Status> get() = music.status
+
+    override suspend fun connectSoundCloud(creds: SoundCloudCreds) = music.connectSoundCloud(creds)
+
+    override suspend fun connectYandex(token: String) = music.connectYandex(token)
+
+    override suspend fun publicClientId() = SoundCloud.publicClientId()
+
+    override suspend fun soundCloudSignedIn() = music.soundCloudSignedIn()
+
+    override fun soundCloudToken() = music.soundCloudToken()
+
+    override fun disconnect(service: Service) = music.disconnect(service)
+
+    override fun forgetSoundCloudSession() = SoundCloudWeb.forget()
+
+    override suspend fun yandexStart(deviceId: String) = YandexLogin.start(deviceId)
+
+    override suspend fun yandexWaitToken(code: YandexLogin.DeviceCode) = YandexLogin.waitToken(code)
+}
+
+class ServicesController(
+    private val scope: CoroutineScope,
+    private val backend: ServicesBackend,
+    private val isOffline: () -> Boolean,
+    private val deviceId: () -> String,
+    /** Ошибка → причина человеческим языком (`ServiceErrorText`). */
+    private val describe: (Throwable, Service) -> String = { error, service -> ServiceErrorText.text(error, service) },
+) {
+    private val mutable = MutableStateFlow(ServicesState())
+    val state: StateFlow<ServicesState> = mutable.asStateFlow()
+
+    private var yandexJob: Job? = null
+
+    private val busy: Boolean get() = mutable.value.busy != null
+
+    /** «Подключено» — только если SoundCloud правда принимает вход (а не просто ключи сохранены). */
+    suspend fun refresh() {
+        if (isOffline() || backend.status.value.soundCloud == null) return
+        val signedIn = backend.soundCloudSignedIn()
+        mutable.update { it.copy(soundCloudStale = !signedIn) }
+    }
+
+    // SoundCloud
+
+    /** Окно входа SoundCloud; в офлайне не открываем (WebView ходит в сеть мимо сторожа). */
+    fun openSoundCloudLogin() {
+        if (isOffline() || busy) return
+        mutable.update { it.copy(error = null, staleToken = backend.soundCloudToken(), soundCloudLoginOpen = true) }
+    }
+
+    fun closeSoundCloudLogin() {
+        mutable.update { it.copy(soundCloudLoginOpen = false) }
+    }
+
+    /** Окно входа отдало `oauth_token`. */
+    fun soundCloudTokenReceived(token: String) {
+        closeSoundCloudLogin()
+        connect(Service.Soundcloud) { backend.connectSoundCloudWithToken(token) }
+    }
+
+    /** Свои ключи: client_id и, если есть, OAuth-токен. */
+    fun connectSoundCloud(clientId: String, oauthToken: String) {
+        connect(Service.Soundcloud) { backend.connectSoundCloud(SoundCloudCreds(clientId, oauthToken)) }
+    }
+
+    // Яндекс
+
+    fun connectYandex(token: String) {
+        connect(Service.Yandex) { backend.connectYandex(token) }
+    }
+
+    /** Код устройства → ya.ru/device → ждём подтверждения → токен → подключение. Отмена корутины — отмена входа. */
+    fun startYandexLogin() {
+        if (busy) return
+        mutable.update { it.copy(error = null, busy = Service.Yandex, yandex = YandexStep.Starting) }
+        yandexJob = scope.launch {
+            try {
+                val code = backend.yandexStart(deviceId())
+                mutable.update { it.copy(yandex = YandexStep.Code(code)) }
+                val token = backend.yandexWaitToken(code)
+                mutable.update { it.copy(yandex = YandexStep.Connecting) }
+                backend.connectYandex(token)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                mutable.update { it.copy(error = describe(error, Service.Yandex)) }
+            } finally {
+                mutable.update { it.copy(busy = null, yandex = YandexStep.Idle) }
+            }
+        }
+    }
+
+    /** «Отмена» под кодом и закрытие экрана. */
+    fun cancelYandexLogin() {
+        yandexJob?.cancel()
+    }
+
+    // Общее
+
+    /** «Отключить»: сервис отключаем, вход на сайте SoundCloud стираем (у Яндекса окна нет — стирать нечего). */
+    fun disconnect(service: Service) {
+        backend.disconnect(service)
+        if (service == Service.Soundcloud) {
+            backend.forgetSoundCloudSession()
+            mutable.update { it.copy(soundCloudStale = false, staleToken = null) }
+        }
+    }
+
+    /** «Другой аккаунт» и «Войти заново»: отключить, стереть и сразу открыть вход. */
+    fun switchAccount(service: Service) {
+        if (busy || isOffline()) return
+        mutable.update { it.copy(error = null) }
+        disconnect(service)
+        when (service) {
+            Service.Soundcloud -> openSoundCloudLogin()
+            Service.Yandex -> startYandexLogin()
+            Service.Youtube -> Unit // A9
+        }
+    }
+
+    private fun connect(service: Service, action: suspend () -> Unit) {
+        if (busy) return
+        mutable.update { it.copy(busy = service, error = null) }
+        scope.launch {
+            try {
+                action()
+                if (service == Service.Soundcloud) mutable.update { it.copy(soundCloudStale = false, staleToken = null) }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                mutable.update { it.copy(error = describe(error, service)) }
+            } finally {
+                mutable.update { it.copy(busy = null) }
+            }
+        }
+    }
+}

@@ -1,0 +1,937 @@
+package com.folzy.sonar.core.providers
+
+import com.folzy.sonar.core.model.Service
+import com.folzy.sonar.core.model.ServiceError
+import com.folzy.sonar.core.model.SonarJson
+import com.folzy.sonar.core.model.StreamSource
+import com.folzy.sonar.core.net.OfflineFlag
+import com.folzy.sonar.core.storage.InMemorySecretStore
+import com.folzy.sonar.core.storage.SecretStore
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.coroutines.cancellation.CancellationException
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
+import kotlin.test.assertIs
+import kotlin.test.assertNotEquals
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+import kotlinx.coroutines.async
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import mockwebserver3.Dispatcher
+import mockwebserver3.MockResponse
+import mockwebserver3.MockWebServer
+import mockwebserver3.RecordedRequest
+import okhttp3.HttpUrl
+import org.junit.After
+import org.junit.Before
+import org.junit.Test
+
+/**
+ * Фасад сервисов без настоящей сети: SoundCloud и Яндекс — на MockWebServer, часы и тихий вход — подставные.
+ * Те же случаи, что у `MusicCore.swift` и `SoundCloudRepairTests.swift`: ключи в хранилище, `Status`, починка 401, кэши, ссылки.
+ */
+class MusicCoreTest {
+    private class Hit(val path: String, val query: HttpUrl, val clientId: String?, val auth: String?)
+
+    private lateinit var server: MockWebServer
+    private val hits = CopyOnWriteArrayList<Hit>()
+
+    @Volatile
+    private var handler: (Hit) -> MockResponse = { reply(404, "{}") }
+
+    private val secrets = InMemorySecretStore()
+    private var now = 1_700_000_000_000L
+    private val oldId = "o".repeat(32)
+    private val newId = "n".repeat(32)
+
+    @Before
+    fun start() {
+        OfflineFlag.set(false)
+        server = MockWebServer().apply {
+            dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    val hit = Hit(
+                        path = request.url.encodedPath,
+                        query = request.url,
+                        clientId = request.url.queryParameter("client_id"),
+                        auth = request.headers["Authorization"],
+                    )
+                    hits += hit
+                    return handler(hit)
+                }
+            }
+            start()
+        }
+    }
+
+    @After
+    fun stop() {
+        OfflineFlag.set(false)
+        server.close()
+    }
+
+    // Вспомогательное
+
+    private fun reply(code: Int, body: String) = MockResponse.Builder().code(code).body(body).build()
+
+    private fun ok(body: String) = reply(200, body)
+
+    private fun count(path: String) = hits.count { it.path == path }
+
+    private fun base(path: String) = server.url(path).toString().trimEnd('/')
+
+    private fun clients(
+        publicId: suspend () -> String = { newId },
+        landed: suspend (String) -> String = { it },
+    ) = ServiceClients(
+        soundCloud = { SoundCloud(it.clientId, it.oauthToken, apiBase = base("/v2")) },
+        yandex = { Yandex(it, baseUrl = base("/ym")) },
+        publicClientId = publicId,
+        landedUrl = landed,
+    )
+
+    private fun core(
+        clients: ServiceClients = clients(),
+        serverCreds: suspend () -> SoundCloudCreds? = { null },
+    ) = MusicCore(secrets, clients, serverCreds, clockMs = { now }, ioDispatcher = Dispatchers.Unconfined)
+
+    private fun seedSoundCloud(creds: SoundCloudCreds, account: ServiceAccount = ServiceAccount(name = "Ян", uid = "42")) {
+        secrets.put(
+            "service.soundcloud",
+            SonarJson.encodeToString(StoredService.serializer(SoundCloudCreds.serializer()), StoredService(creds, account)),
+        )
+    }
+
+    private fun seedYandex(token: String = "y0_tok", account: ServiceAccount = ServiceAccount(name = "Ян", uid = "7")) {
+        secrets.put(
+            "service.yandex",
+            SonarJson.encodeToString(StoredService.serializer(YandexCreds.serializer()), StoredService(YandexCreds(token), account)),
+        )
+    }
+
+    private fun storedSoundCloud(): StoredService<SoundCloudCreds> =
+        SonarJson.decodeFromString(
+            StoredService.serializer(SoundCloudCreds.serializer()),
+            assertNotNull(secrets.get("service.soundcloud")),
+        )
+
+    private fun scTrack(id: Long, plays: Int = 0, policy: String = "ALLOW") =
+        """{"id": $id, "title": "T$id", "policy": "$policy", "playback_count": $plays, "track_authorization": "auth",
+            "user": {"id": 5, "username": "U"},
+            "media": {"transcodings": [{"url": "${base("/v2/media/$id")}", "preset": "aac_160k", "snipped": false,
+              "format": {"protocol": "hls", "mime_type": "audio/mp4; codecs=\"mp4a.40.2\""}}]}}"""
+
+    private fun collection(vararg items: String) = """{"collection": [${items.joinToString(",")}]}"""
+
+    private val me = """{"id": 42, "username": "Ян", "avatar_url": "https://a/x.jpg"}"""
+
+    private val yandexAccount = """{"result": {"account": {"uid": 7, "displayName": "Ян"}, "plus": {"hasPlus": true}}}"""
+
+    // Ключи: сохранение, чтение, выход
+
+    @Test
+    fun connectSoundCloudSavesKeysAndSurvivesRestart() = runBlocking<Unit> {
+        handler = { ok(me) }
+        val first = core()
+        val account = first.connectSoundCloud(SoundCloudCreds(oldId, "tok"))
+        assertEquals("42", account.uid)
+        assertEquals(account, first.status.value.soundCloud)
+        assertEquals(SoundCloudCreds(oldId, "tok"), storedSoundCloud().creds)
+
+        val restarted = core()
+        assertEquals(account, restarted.status.value.soundCloud)
+        assertEquals("tok", restarted.soundCloudToken())
+        assertNull(restarted.status.value.yandex)
+    }
+
+    @Test
+    fun connectSoundCloudTrimsAndDropsEmptyToken() = runBlocking<Unit> {
+        handler = { ok(collection()) }
+        val core = core()
+        core.connectSoundCloud(SoundCloudCreds("  $oldId \n", "   "))
+        assertEquals(SoundCloudCreds(oldId, null), storedSoundCloud().creds)
+        assertEquals("/v2/search/tracks", hits.single().path)
+        assertNull(hits.single().auth)
+    }
+
+    @Test
+    fun shortClientIdIsRejectedWithoutRequest() = runBlocking<Unit> {
+        val core = core()
+        assertFailsWith<ServiceError> { core.connectSoundCloud(SoundCloudCreds("short", "tok")) }
+        assertTrue(hits.isEmpty())
+        assertNull(secrets.get("service.soundcloud"))
+        assertNull(core.status.value.soundCloud)
+    }
+
+    @Test
+    fun rejectedKeysAreNotSaved() = runBlocking<Unit> {
+        handler = { reply(401, "{}") }
+        val core = core()
+        val error = assertFailsWith<ServiceError> { core.connectSoundCloud(SoundCloudCreds(oldId, "tok")) }
+        assertTrue(error.message.contains("HTTP 401"))
+        assertNull(secrets.get("service.soundcloud"))
+        assertNull(core.status.value.soundCloud)
+    }
+
+    @Test
+    fun connectYandexSavesTokenAndStatus() = runBlocking<Unit> {
+        handler = { ok(yandexAccount) }
+        val core = core()
+        val account = core.connectYandex("  y0_tok ")
+        assertEquals("7", account.uid)
+        assertEquals(true, account.premium)
+        assertEquals("OAuth y0_tok", hits.single().auth)
+        assertEquals(account, core.status.value.yandex)
+        assertTrue(core.hasYandex)
+        assertTrue(core().hasYandex)
+        assertFailsWith<ServiceError> { core.connectYandex("   ") }
+    }
+
+    @Test
+    fun disconnectErasesStoredKeysAndUpdatesStatus() = runBlocking<Unit> {
+        seedSoundCloud(SoundCloudCreds(oldId, "tok"))
+        seedYandex()
+        val core = core()
+        assertNotNull(core.status.value.soundCloud)
+        assertNotNull(core.status.value.yandex)
+
+        core.disconnect(Service.Soundcloud)
+        assertNull(secrets.get("service.soundcloud"))
+        assertNull(core.status.value.soundCloud)
+        assertNotNull(core.status.value.yandex)
+        assertNull(core().status.value.soundCloud)
+
+        core.disconnect(Service.Yandex)
+        assertNull(secrets.get("service.yandex"))
+        assertFalse(core.hasYandex)
+        assertEquals(MusicCore.Status(), core.status.value)
+    }
+
+    @Test
+    fun brokenStoredValueIsTreatedAsNotConnected() {
+        secrets.put("service.soundcloud", "не json")
+        assertNull(core().status.value.soundCloud)
+    }
+
+    @Test
+    fun configureKeepsSoundCloudViaYandexFlag() {
+        val core = core()
+        assertFalse(core.soundCloudViaYandex)
+        core.configure(maxKbps = 320, soundCloudViaYandex = true)
+        assertTrue(core.soundCloudViaYandex)
+    }
+
+    // Поиск
+
+    @Test
+    fun soundCloudSearchUsesPublicClientIdAndNeverAsksYandex() = runBlocking<Unit> {
+        handler = { ok(collection(scTrack(1))) }
+        val found = core(clients(publicId = { newId })).search("q", Service.Soundcloud)
+        assertEquals(listOf("sc:1"), found.map { it.ref })
+        val hit = hits.single()
+        assertEquals(newId, hit.clientId)
+        assertNull(hit.auth)
+        assertTrue(hits.none { it.path.startsWith("/ym") })
+    }
+
+    @Test
+    fun soundCloudSearchWithOwnKeysSendsToken() = runBlocking<Unit> {
+        seedSoundCloud(SoundCloudCreds(oldId, "tok"))
+        handler = { ok(collection(scTrack(1))) }
+        core().search("q", Service.Soundcloud)
+        assertEquals(oldId, hits.single().clientId)
+        assertEquals("OAuth tok", hits.single().auth)
+    }
+
+    @Test
+    fun yandexSearchWithoutConnectionFailsWithoutRequests() = runBlocking<Unit> {
+        val error = assertFailsWith<ServiceError> { core().search("q", Service.Yandex) }
+        assertEquals("Яндекс Музыка не подключена — открой Профиль → Сервисы", error.message)
+        assertTrue(hits.isEmpty())
+        assertFailsWith<ServiceError> { core().searchMore("q", Service.Yandex) }
+        assertTrue(hits.isEmpty())
+    }
+
+    @Test
+    fun yandexSearchAsksOnlyYandex() = runBlocking<Unit> {
+        seedYandex()
+        handler = {
+            ok("""{"result": {"tracks": {"results": [{"id": 1, "title": "T", "artists": [{"id": 2, "name": "N"}]}]}}}""")
+        }
+        val found = core().search("q", Service.Yandex)
+        assertEquals(listOf("ym:1"), found.map { it.ref })
+        assertTrue(hits.all { it.path.startsWith("/ym") })
+    }
+
+    @Test
+    fun soundCloudSearchMoreCollectsThreeTabs() = runBlocking<Unit> {
+        handler = { hit ->
+            when (hit.path) {
+                "/v2/search/users" -> ok(collection("""{"id": 1, "username": "A"}"""))
+                "/v2/search/albums" -> ok(collection("""{"id": 2, "title": "Al", "set_type": "album", "user": {"id": 1, "username": "A"}}"""))
+                "/v2/search/playlists_without_albums" -> ok(collection("""{"id": 3, "title": "P", "user": {"username": "A"}}"""))
+                else -> reply(404, "{}")
+            }
+        }
+        val more = core().searchMore("q", Service.Soundcloud)
+        assertEquals(listOf("sca:1"), more.artists.map { it.ref })
+        assertEquals(listOf("scalb:2"), more.albums.map { it.ref })
+        assertEquals(listOf("scpl:3"), more.playlists.map { it.ref })
+    }
+
+    @Test
+    fun youTubeAndSpotifyComeLater() = runBlocking<Unit> {
+        val core = core()
+        assertEquals("YouTube Music на Android появится позже", assertFailsWith<ServiceError> { core.search("q", Service.Youtube) }.message)
+        assertFailsWith<ServiceError> { core.searchMore("q", Service.Youtube) }
+        assertEquals("YouTube Music на Android появится позже", assertFailsWith<ServiceError> { core.artist("yta:x") }.message)
+        assertEquals("Spotify на Android появится позже", assertFailsWith<ServiceError> { core.album("spalb:x") }.message)
+        assertEquals("Spotify на Android появится позже", assertFailsWith<ServiceError> { core.playlist("sppl:x") }.message)
+        assertTrue(hits.isEmpty())
+    }
+
+    // Починка 401
+
+    @Test
+    fun publicClientId401IsRenewed() = runBlocking<Unit> {
+        val asked = AtomicInteger()
+        handler = { hit -> if (hit.clientId == oldId) reply(401, "{}") else ok(collection(scTrack(1))) }
+        val core = core(clients(publicId = { if (asked.getAndIncrement() == 0) oldId else newId }))
+        assertEquals(1, core.search("q", Service.Soundcloud).size)
+        assertEquals(2, asked.get())
+        assertEquals(listOf(oldId, newId), hits.map { it.clientId })
+    }
+
+    @Test
+    fun ownKeys401TakesNewClientIdAndSavesIt() = runBlocking<Unit> {
+        seedSoundCloud(SoundCloudCreds(oldId, "tok"))
+        handler = { hit -> if (hit.clientId == newId) ok(collection(scTrack(1))) else reply(401, "{}") }
+        val core = core(clients(publicId = { newId }))
+        assertEquals(1, core.search("q", Service.Soundcloud).size)
+        assertEquals(SoundCloudCreds(newId, "tok"), storedSoundCloud().creds)
+        assertEquals(42.toString(), storedSoundCloud().account.uid)
+        assertEquals("tok", core.soundCloudToken())
+    }
+
+    @Test
+    fun ownKeys401FallsBackToSilentLogin() = runBlocking<Unit> {
+        seedSoundCloud(SoundCloudCreds(oldId, "tok"))
+        handler = { hit -> if (hit.auth == "OAuth fresh") ok(collection(scTrack(1))) else reply(401, "{}") }
+        val asked = CopyOnWriteArrayList<String?>()
+        val core = core(clients(publicId = { oldId }))
+        core.setSoundCloudRelogin({ old -> asked += old; SoundCloudRepair.Silent.Fresh("fresh") }, { true })
+        assertEquals(1, core.search("q", Service.Soundcloud).size)
+        assertEquals(listOf<String?>("tok"), asked)
+        assertEquals(SoundCloudCreds(oldId, "fresh"), storedSoundCloud().creds)
+        assertEquals("fresh", core.soundCloudToken())
+    }
+
+    @Test
+    fun ownKeys401TakesLoginFromServer() = runBlocking<Unit> {
+        seedSoundCloud(SoundCloudCreds(oldId, "tok"))
+        handler = { hit -> if (hit.auth == "OAuth remote") ok(collection(scTrack(1))) else reply(401, "{}") }
+        val core = core(clients(publicId = { oldId }), serverCreds = { SoundCloudCreds(oldId, "remote") })
+        assertEquals(1, core.search("q", Service.Soundcloud).size)
+        assertEquals("remote", core.soundCloudToken())
+    }
+
+    @Test
+    fun secondRefusalShowsReloginBanner() = runBlocking<Unit> {
+        seedSoundCloud(SoundCloudCreds(oldId, "tok"))
+        handler = { reply(401, "{}") }
+        val asked = AtomicInteger()
+        val core = core(clients(publicId = { oldId }))
+        core.setSoundCloudRelogin({ asked.incrementAndGet(); SoundCloudRepair.Silent.Same }, { true })
+        val banner = async(start = CoroutineStart.UNDISPATCHED) { core.reloginNeeded.first() }
+
+        // первый отказ — плашки ещё нет
+        val first = assertFailsWith<ServiceError> { core.search("q", Service.Soundcloud) }
+        assertEquals(SoundCloudRepair.RETRY_MESSAGE, first.message)
+        assertFalse(banner.isCompleted)
+
+        // запрос той же пачки сразу после — отказом не считается и ничего не чинит
+        now += 10_000
+        val burst = assertFailsWith<ServiceError> { core.search("q", Service.Soundcloud) }
+        assertEquals(SoundCloudRepair.RETRY_MESSAGE, burst.message)
+        assertEquals(1, asked.get())
+
+        // отказ на следующей пачке — плашка
+        now += 31_000
+        val second = assertFailsWith<ServiceError> { core.search("q", Service.Soundcloud) }
+        assertEquals(SoundCloudRepair.RELOGIN_MESSAGE, second.message)
+        withTimeout(5_000) { banner.await() }
+
+        // дальше — без новых попыток, пока человек не войдёт заново
+        val askedBefore = asked.get()
+        val hitsBefore = hits.size
+        now += 120_000
+        val stale = assertFailsWith<ServiceError> { core.search("q", Service.Soundcloud) }
+        assertEquals(SoundCloudRepair.RELOGIN_MESSAGE, stale.message)
+        assertEquals(askedBefore, asked.get())
+        assertEquals(hitsBefore + 1, hits.size)
+    }
+
+    @Test
+    fun reconnectingClearsStaleState() = runBlocking<Unit> {
+        seedSoundCloud(SoundCloudCreds(oldId, "tok"))
+        handler = { reply(401, "{}") }
+        val core = core(clients(publicId = { oldId }))
+        core.setSoundCloudRelogin({ SoundCloudRepair.Silent.Same }, { true })
+        assertFailsWith<ServiceError> { core.search("q", Service.Soundcloud) }
+        now += 31_000
+        assertFailsWith<ServiceError> { core.search("q", Service.Soundcloud) }
+        assertFalse(core.soundCloudSignedIn())
+
+        handler = { hit -> if (hit.path == "/v2/me") ok(me) else ok(collection(scTrack(1))) }
+        core.connectSoundCloud(SoundCloudCreds(newId, "new-token"))
+        assertEquals(1, core.search("q", Service.Soundcloud).size)
+        assertTrue(core.soundCloudSignedIn())
+    }
+
+    @Test
+    fun relogin401InBackgroundKeepsOriginalErrorAndNoStrike() = runBlocking<Unit> {
+        seedSoundCloud(SoundCloudCreds(oldId, "tok"))
+        handler = { reply(401, "{}") }
+        var ready = false
+        val core = core(clients(publicId = { oldId }))
+        core.setSoundCloudRelogin({ SoundCloudRepair.Silent.Same }, { ready })
+
+        val background = assertFailsWith<ServiceError> { core.search("q", Service.Soundcloud) }
+        assertTrue(background.message.contains("HTTP 401"))
+
+        // Sonar открыли: это первый отказ, а не второй
+        ready = true
+        now += 31_000
+        val opened = assertFailsWith<ServiceError> { core.search("q", Service.Soundcloud) }
+        assertEquals(SoundCloudRepair.RETRY_MESSAGE, opened.message)
+    }
+
+    @Test
+    fun parallel401sShareOneSilentLogin() = runBlocking<Unit> {
+        seedSoundCloud(SoundCloudCreds(oldId, "tok"))
+        handler = { hit -> if (hit.auth == "OAuth fresh") ok(collection(scTrack(1))) else reply(401, "{}") }
+        val asked = AtomicInteger()
+        val core = core(clients(publicId = { oldId }))
+        core.setSoundCloudRelogin(
+            { asked.incrementAndGet(); delay(150); SoundCloudRepair.Silent.Fresh("fresh") },
+            { true },
+        )
+        val results = (1..3).map { async { core.search("q", Service.Soundcloud) } }.map { it.await() }
+        assertTrue(results.all { it.size == 1 })
+        assertEquals(1, asked.get())
+        assertEquals("fresh", core.soundCloudToken())
+    }
+
+    @Test
+    fun missingHookCountsAsFailedSilentLogin() = runBlocking<Unit> {
+        seedSoundCloud(SoundCloudCreds(oldId, "tok"))
+        handler = { reply(401, "{}") }
+        val error = assertFailsWith<ServiceError> { core(clients(publicId = { oldId })).search("q", Service.Soundcloud) }
+        assertEquals(SoundCloudRepair.RETRY_MESSAGE, error.message)
+    }
+
+    @Test
+    fun otherErrorsAreNotRepaired() = runBlocking<Unit> {
+        seedSoundCloud(SoundCloudCreds(oldId, "tok"))
+        handler = { reply(500, "{}") }
+        val core = core(clients(publicId = { error("client_id не нужен") }))
+        val error = assertFailsWith<ServiceError> { core.search("q", Service.Soundcloud) }
+        assertTrue(error.message.contains("HTTP 500"))
+        assertEquals(1, hits.size)
+    }
+
+    @Test
+    fun soundCloudSignedInOnlyFalseWhenRejected() = runBlocking<Unit> {
+        // без токена — не проверяем и не пугаем
+        seedSoundCloud(SoundCloudCreds(oldId, null))
+        assertTrue(core().soundCloudSignedIn())
+        assertTrue(hits.isEmpty())
+
+        seedSoundCloud(SoundCloudCreds(oldId, "tok"))
+        handler = { ok(me) }
+        assertTrue(core().soundCloudSignedIn())
+
+        handler = { reply(500, "{}") }
+        assertTrue(core().soundCloudSignedIn())
+
+        handler = { reply(401, "{}") }
+        val core = core(clients(publicId = { oldId }))
+        core.setSoundCloudRelogin({ SoundCloudRepair.Silent.Same }, { true })
+        assertTrue(core.soundCloudSignedIn()) // первый отказ — ещё не «вход слетел»
+        now += 31_000
+        assertFalse(core.soundCloudSignedIn())
+    }
+
+    @Test
+    fun refreshWhenOldTakesFreshTokenOncePerSixHours() = runBlocking<Unit> {
+        seedSoundCloud(SoundCloudCreds(oldId, "tok"))
+        handler = { ok(me) }
+        val outcomes = ArrayDeque(listOf<SoundCloudRepair.Silent>(SoundCloudRepair.Silent.Fresh("newtok"), SoundCloudRepair.Silent.Same))
+        val asked = CopyOnWriteArrayList<String?>()
+        val core = core()
+        core.setSoundCloudRelogin({ old -> asked += old; outcomes.removeFirst() }, { true })
+
+        core.refreshSoundCloudIfOld()
+        assertEquals(listOf<String?>("tok"), asked)
+        assertEquals("newtok", core.soundCloudToken())
+        assertEquals("newtok", storedSoundCloud().creds.oauthToken)
+
+        now += 3_600_000
+        core.refreshSoundCloudIfOld()
+        assertEquals(1, asked.size)
+
+        now += 7 * 3_600_000L
+        core.refreshSoundCloudIfOld()
+        assertEquals(listOf<String?>("tok", "newtok"), asked)
+        assertEquals("newtok", core.soundCloudToken())
+    }
+
+    @Test
+    fun refreshKeepsOldTokenWhenNewOneIsRejected() = runBlocking<Unit> {
+        seedSoundCloud(SoundCloudCreds(oldId, "tok"))
+        handler = { hit -> if (hit.auth == "OAuth bad") reply(401, "{}") else ok(me) }
+        val core = core()
+        core.setSoundCloudRelogin({ SoundCloudRepair.Silent.Fresh("bad") }, { true })
+        core.refreshSoundCloudIfOld()
+        assertEquals("tok", core.soundCloudToken())
+    }
+
+    // Страницы
+
+    @Test
+    fun artistPageSurvivesBrokenTopTracks() = runBlocking<Unit> {
+        handler = { hit ->
+            when (hit.path) {
+                "/v2/users/5" -> ok("""{"id": 5, "username": "Art", "followers_count": 10}""")
+                "/v2/users/5/toptracks" -> reply(500, "{}")
+                "/v2/users/5/albums" -> ok(collection("""{"id": 2, "title": "Al", "user": {"id": 5, "username": "Art"}}"""))
+                else -> reply(404, "{}")
+            }
+        }
+        val page = core().artist("sca:5")
+        assertEquals("sca:5", page.artist.ref)
+        assertTrue(page.tracks.isEmpty())
+        assertEquals(listOf("scalb:2"), page.albums.map { it.ref })
+    }
+
+    @Test
+    fun artistPageKeepsTracksForPlayback() = runBlocking<Unit> {
+        handler = { hit ->
+            when (hit.path) {
+                "/v2/users/5" -> ok("""{"id": 5, "username": "Art"}""")
+                "/v2/users/5/toptracks" -> ok(collection(scTrack(9)))
+                "/v2/users/5/albums" -> ok(collection())
+                "/v2/tracks/9" -> reply(500, "{}")
+                "/v2/media/9" -> ok("""{"url": "https://cdn.example/9.m3u8"}""")
+                else -> reply(404, "{}")
+            }
+        }
+        val core = core()
+        assertEquals(listOf("sc:9"), core.artist("sca:5").tracks.map { it.ref })
+        // JSON запомнен ядром: поток открывается без повторного запроса трека
+        assertEquals(StreamSource.Hls("https://cdn.example/9.m3u8", "AAC 160"), core.stream("sc:9"))
+        assertEquals(0, count("/v2/tracks/9"))
+    }
+
+    @Test
+    fun albumAndPlaylistFromSoundCloud() = runBlocking<Unit> {
+        handler = { hit ->
+            when (hit.path) {
+                "/v2/playlists/10" -> ok(
+                    """{"id": 10, "title": "Al", "set_type": "album", "user": {"id": 5, "username": "Art"}, "tracks": [${scTrack(1)}]}""",
+                )
+                else -> reply(404, "{}")
+            }
+        }
+        val core = core()
+        val album = core.album("scalb:10")
+        assertEquals("scalb:10", album.album.ref)
+        assertEquals(listOf("sc:1"), album.tracks.map { it.ref })
+        val playlist = core.playlist("scpl:10")
+        assertEquals("scpl:10", playlist.head.ref)
+        assertEquals(1, playlist.tracks.size)
+    }
+
+    @Test
+    fun wrongRefsAreServiceErrors() = runBlocking<Unit> {
+        val core = core()
+        assertEquals("Неверная ссылка bad", assertFailsWith<ServiceError> { core.artist("bad") }.message)
+        assertEquals("Неизвестный альбом zz:1", assertFailsWith<ServiceError> { core.album("zz:1") }.message)
+        assertEquals("Неизвестный плейлист zz:1", assertFailsWith<ServiceError> { core.playlist("zz:1") }.message)
+        assertEquals("Неверная ссылка на плейлист", assertFailsWith<ServiceError> { core.playlist("ympl:1") }.message)
+        assertTrue(core.similar("bad").isEmpty())
+        assertTrue(core.artistReposts("yma:1", 5).isEmpty())
+        assertTrue(core.similarArtists("bad").isEmpty())
+        assertTrue(core.newReleases(5).isEmpty())
+        assertTrue(hits.isEmpty())
+    }
+
+    @Test
+    fun retiredServiceReferencesAreUnplayable() = runBlocking<Unit> {
+        val core = core()
+        val page = assertFailsWith<Unplayable> { core.artist("vka:1") }
+        assertEquals(FallbackReason.Unavailable, page.reason)
+        assertEquals(FallbackReason.Unavailable, assertFailsWith<Unplayable> { core.stream("vk:1") }.reason)
+        assertNotNull(MusicCore.retiredError("vka:1"))
+        assertNull(MusicCore.retiredError("sc:1"))
+    }
+
+    @Test
+    fun artistTracksSortedByPlaysAndCached() = runBlocking<Unit> {
+        handler = { ok(collection(scTrack(1, plays = 10), scTrack(2, plays = 300), scTrack(3, plays = 50))) }
+        val core = core()
+        val list = core.artistTracks("sca:5")
+        assertEquals(listOf("sc:2", "sc:3", "sc:1"), list.map { it.track.ref })
+        assertEquals(1, count("/v2/users/5/tracks"))
+
+        core.artistTracks("sca:5")
+        assertEquals(1, count("/v2/users/5/tracks"))
+
+        handler = { ok(collection(scTrack(4, plays = 1))) }
+        assertEquals(listOf("sc:4"), core.artistTracks("sca:5", fresh = true).map { it.track.ref })
+        assertEquals(2, count("/v2/users/5/tracks"))
+        assertEquals(listOf("sc:4"), core.artistTracks("sca:5").map { it.track.ref })
+    }
+
+    @Test
+    fun similarArtistsHideErrors() = runBlocking<Unit> {
+        handler = { hit ->
+            if (hit.path == "/v2/users/5/relatedartists") ok(collection("""{"id": 6, "username": "B"}""")) else reply(500, "{}")
+        }
+        val core = core()
+        assertEquals(listOf("sca:6"), core.similarArtists("sca:5").map { it.ref })
+        assertTrue(core.similarArtists("sca:7").isEmpty())
+    }
+
+    @Test
+    fun myPlaylistsListsLikesFirstAndSkipsDuplicateOfYandexLikes() = runBlocking<Unit> {
+        seedSoundCloud(SoundCloudCreds(oldId, "tok"), ServiceAccount(name = "Ян", uid = "42"))
+        seedYandex()
+        handler = { hit ->
+            when (hit.path) {
+                "/v2/users/42/playlists_without_albums" -> ok(collection("""{"id": 1, "title": "Mix", "user": {"username": "u"}}"""))
+                "/ym/users/7/playlists/list" -> ok(
+                    """{"result": [{"uid": 7, "kind": 3, "title": "Мне нравится"}, {"uid": 7, "kind": 1000, "title": "Road", "owner": {"name": "me"}}]}""",
+                )
+                else -> reply(404, "{}")
+            }
+        }
+        val list = core().myPlaylists()
+        assertEquals(listOf("scpl:likes", "scpl:1", "ympl:likes", "ympl:7:1000"), list.map { it.ref })
+    }
+
+    @Test
+    fun myPlaylistsOfOneServiceSurvivesTheOtherFailing() = runBlocking<Unit> {
+        seedSoundCloud(SoundCloudCreds(oldId, "tok"))
+        seedYandex()
+        handler = { reply(500, "{}") }
+        assertEquals(listOf("scpl:likes", "ympl:likes"), core().myPlaylists().map { it.ref })
+    }
+
+    @Test
+    fun soundCloudLikesNeedAToken() = runBlocking<Unit> {
+        seedSoundCloud(SoundCloudCreds(oldId, null))
+        val error = assertFailsWith<ServiceError> { core().playlist("scpl:likes") }
+        assertEquals("Для лайков SoundCloud нужен OAuth-токен — Профиль → Сервисы", error.message)
+        assertTrue(hits.isEmpty())
+    }
+
+    @Test
+    fun soundCloudLikesPlaylist() = runBlocking<Unit> {
+        seedSoundCloud(SoundCloudCreds(oldId, "tok"), ServiceAccount(name = "Ян", uid = "42"))
+        handler = { ok("""{"collection": [{"track": ${scTrack(1)}}, {"track": ${scTrack(2)}}]}""") }
+        val page = core().playlist("scpl:likes")
+        assertEquals("scpl:likes", page.head.ref)
+        assertEquals(2, page.head.trackCount)
+        assertEquals(listOf("sc:1", "sc:2"), page.tracks.map { it.ref })
+    }
+
+    // Поток
+
+    private fun streamHandler(policy: String = "ALLOW") {
+        handler = { hit ->
+            when (hit.path) {
+                "/v2/tracks/9" -> ok(scTrack(9, policy = policy))
+                "/v2/media/9" -> ok("""{"url": "https://cdn.example/9.m3u8"}""")
+                else -> reply(404, "{}")
+            }
+        }
+    }
+
+    @Test
+    fun soundCloudStreamIsCachedForFourMinutes() = runBlocking<Unit> {
+        streamHandler()
+        val core = core()
+        val expected = StreamSource.Hls("https://cdn.example/9.m3u8", "AAC 160")
+        assertEquals(expected, core.stream("sc:9"))
+        assertEquals(expected, core.stream("sc:9"))
+        assertEquals(1, count("/v2/media/9"))
+
+        now += MusicCore.STREAM_TTL_MS - 1
+        core.stream("sc:9")
+        assertEquals(1, count("/v2/media/9"))
+
+        now += 2
+        core.stream("sc:9")
+        assertEquals(2, count("/v2/media/9"))
+    }
+
+    @Test
+    fun freshAndSafeSkipCacheAndAskTrackAgain() = runBlocking<Unit> {
+        streamHandler()
+        val core = core()
+        core.stream("sc:9")
+        assertEquals(1, count("/v2/tracks/9"))
+        core.stream("sc:9", fresh = true)
+        assertEquals(2, count("/v2/tracks/9"))
+        assertEquals(2, count("/v2/media/9"))
+        core.stream("sc:9", safe = true)
+        assertEquals(3, count("/v2/tracks/9"))
+    }
+
+    @Test
+    fun configureWithNewQualityDropsStreamCache() = runBlocking<Unit> {
+        streamHandler()
+        val core = core()
+        core.stream("sc:9")
+        core.configure(maxKbps = 192, soundCloudViaYandex = false)
+        core.stream("sc:9")
+        assertEquals(2, count("/v2/media/9"))
+        core.configure(maxKbps = 192, soundCloudViaYandex = true)
+        core.stream("sc:9")
+        assertEquals(2, count("/v2/media/9"))
+    }
+
+    @Test
+    fun snippetOnlyTrackIsUnplayableWithPreview() = runBlocking<Unit> {
+        streamHandler(policy = "SNIP")
+        val error = assertFailsWith<Unplayable> { core().stream("sc:9") }
+        assertEquals(FallbackReason.Preview, error.reason)
+        assertEquals(StreamSource.Hls("https://cdn.example/9.m3u8", "AAC 160"), error.preview)
+    }
+
+    @Test
+    fun streamOfUnsupportedOrBrokenRefs() = runBlocking<Unit> {
+        val core = core()
+        val spotify = assertFailsWith<Unplayable> { core.stream("sp:4cOdK2wGLETKBW3PvgPWqT") }
+        assertEquals(FallbackReason.Premium, spotify.reason)
+        assertEquals("Spotify: нужен резервный сервис", spotify.message)
+        assertEquals(FallbackReason.Unavailable, assertFailsWith<Unplayable> { core.stream("yt:dQw4w9WgXcQ") }.reason)
+        assertEquals("Неверный трек bad", assertFailsWith<ServiceError> { core.stream("bad") }.message)
+        assertEquals("Неверный трек sc:", assertFailsWith<ServiceError> { core.stream("sc:") }.message)
+        assertEquals("Неизвестный источник в zz:1", assertFailsWith<ServiceError> { core.stream("zz:1") }.message)
+        assertTrue(hits.isEmpty())
+    }
+
+    @Test
+    fun yandexStreamWithoutConnectionFails() = runBlocking<Unit> {
+        assertFailsWith<ServiceError> { core().stream("ym:1") }
+        assertTrue(hits.isEmpty())
+    }
+
+    // Ссылки
+
+    private fun resolveHandler(json: String) {
+        handler = { hit -> if (hit.path == "/v2/resolve") ok(json) else reply(404, "{}") }
+    }
+
+    @Test
+    fun resolvesSoundCloudTrack() = runBlocking<Unit> {
+        resolveHandler(scTrack(1).replaceFirst("{", """{"kind": "track","""))
+        val found = core().resolveLink("https://soundcloud.com/a/b?si=1")
+        assertEquals("sc:1", assertIs<LinkItem.FoundTrack>(found).track.ref)
+        assertEquals("https://soundcloud.com/a/b", hits.single().query.queryParameter("url"))
+    }
+
+    @Test
+    fun resolvesShortSoundCloudLinkThroughLandedPage() = runBlocking<Unit> {
+        resolveHandler(scTrack(1).replaceFirst("{", """{"kind": "track","""))
+        val asked = CopyOnWriteArrayList<String>()
+        val core = core(clients(landed = { asked += it; "https://soundcloud.com/a/b?ref=x" }))
+        assertIs<LinkItem.FoundTrack>(core.resolveLink("https://on.soundcloud.com/AbC123"))
+        assertEquals(listOf("https://on.soundcloud.com/AbC123"), asked)
+        assertEquals("https://soundcloud.com/a/b", hits.single().query.queryParameter("url"))
+    }
+
+    @Test
+    fun shortLinkThatLeadsNowhereIsNothingFound() = runBlocking<Unit> {
+        val core = core(clients(landed = { "https://soundcloud.com/" }))
+        val error = assertFailsWith<ServiceError> { core.resolveLink("https://on.soundcloud.com/AbC123") }
+        assertEquals("SoundCloud: по ссылке ничего не нашлось", error.message)
+        assertTrue(hits.isEmpty())
+    }
+
+    @Test
+    fun resolvesSoundCloudUserAlbumAndPlaylist() = runBlocking<Unit> {
+        val core = core()
+        resolveHandler("""{"kind": "user", "id": 5, "username": "Art"}""")
+        assertEquals("sca:5", assertIs<LinkItem.FoundArtist>(core.resolveLink("https://soundcloud.com/art")).artist.ref)
+
+        resolveHandler("""{"kind": "playlist", "id": 7, "title": "Al", "set_type": "ep", "user": {"id": 5, "username": "Art"}}""")
+        assertEquals("scalb:7", assertIs<LinkItem.FoundAlbum>(core.resolveLink("https://soundcloud.com/art/sets/al")).album.ref)
+
+        resolveHandler("""{"kind": "playlist", "id": 8, "title": "Mix", "set_type": "", "user": {"username": "Art"}}""")
+        assertEquals("scpl:8", assertIs<LinkItem.FoundPlaylist>(core.resolveLink("https://soundcloud.com/art/sets/mix")).playlist.ref)
+
+        resolveHandler("""{"kind": "group"}""")
+        assertFailsWith<ServiceError> { core.resolveLink("https://soundcloud.com/groups/x") }
+    }
+
+    @Test
+    fun resolvesYandexTrackAndRequiresConnection() = runBlocking<Unit> {
+        val missing = assertFailsWith<ServiceError> { core().resolveLink("https://music.yandex.ru/album/5/track/7") }
+        assertEquals("Яндекс Музыка не подключена — открой Профиль → Сервисы", missing.message)
+        assertTrue(hits.isEmpty())
+
+        seedYandex()
+        handler = { hit ->
+            if (hit.path == "/ym/tracks") ok("""{"result": [{"id": 7, "title": "T", "artists": [{"id": 2, "name": "N"}]}]}""") else reply(404, "{}")
+        }
+        val found = core().resolveLink("https://music.yandex.ru/album/5/track/7")
+        assertEquals("ym:7", assertIs<LinkItem.FoundTrack>(found).track.ref)
+    }
+
+    @Test
+    fun linksThatAreNotOpenedOnAndroid() = runBlocking<Unit> {
+        val core = core()
+        assertFailsWith<ServiceError> { core.resolveLink("просто текст") }
+        assertTrue(assertFailsWith<ServiceError> { core.resolveLink("https://music.apple.com/ru/album/x/123") }.message.contains("Apple Music"))
+        val track = assertFailsWith<ServiceError> { core.resolveLink("https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT") }
+        assertTrue(track.message.contains("ссылки на отдельные треки пока не открываются"))
+        assertFailsWith<ServiceError> { core.resolveLink("https://open.spotify.com/album/4cOdK2wGLETKBW3PvgPWqT") }
+        assertTrue(hits.isEmpty())
+    }
+
+    @Test
+    fun followRedirectsReturnsLandingAddress() = runBlocking<Unit> {
+        handler = { hit ->
+            if (hit.path == "/short") {
+                MockResponse.Builder().code(302).addHeader("Location", server.url("/final/page").toString()).build()
+            } else {
+                ok("<html></html>")
+            }
+        }
+        assertEquals(server.url("/final/page").toString(), followRedirects(server.url("/short").toString()))
+    }
+
+    // Чтение входа не на вызывающем потоке; отмена хука тихого входа
+
+    /** Хранилище, чьё чтение стоит на замке: читает значение сразу, а отдаёт после `gate` — чтобы поймать гонки с загрузкой. */
+    private fun gatedStore(gate: CountDownLatch, readOn: AtomicReference<Thread?> = AtomicReference()) = object : SecretStore by secrets {
+        override fun get(key: String): String? {
+            readOn.compareAndSet(null, Thread.currentThread())
+            val value = secrets.get(key)
+            gate.await(5, TimeUnit.SECONDS)
+            return value
+        }
+    }
+
+    @Test
+    fun storedLoginIsReadOffCallerThreadAndStatusFillsLater() = runBlocking<Unit> {
+        seedYandex()
+        val gate = CountDownLatch(1)
+        val readOn = AtomicReference<Thread?>()
+
+        val core = MusicCore(gatedStore(gate, readOn), clients(), clockMs = { now })
+
+        assertEquals(MusicCore.Status(), core.status.value) // создание не ждёт диск
+        gate.countDown()
+        val status = withTimeout(5_000) { core.status.first { it.yandex != null } }
+        assertEquals("7", status.yandex?.uid)
+        assertNotEquals(Thread.currentThread(), readOn.get())
+    }
+
+    @Test
+    fun requestWaitsForStoredLoginInsteadOfUsingPublicKey() = runBlocking<Unit> {
+        seedSoundCloud(SoundCloudCreds(oldId, "tok"))
+        handler = { ok(collection(scTrack(1))) }
+        val gate = CountDownLatch(1)
+        val core = MusicCore(gatedStore(gate), clients(), clockMs = { now })
+
+        val search = async { core.search("q", Service.Soundcloud) }
+        delay(100)
+        assertFalse(search.isCompleted)
+        gate.countDown()
+
+        assertEquals(1, withTimeout(5_000) { search.await() }.size)
+        assertEquals("OAuth tok", hits.single().auth)
+    }
+
+    @Test
+    fun disconnectBeforeLoadFinishesIsNotUndoneByLoad() = runBlocking<Unit> {
+        seedYandex()
+        val gate = CountDownLatch(1)
+        val core = MusicCore(gatedStore(gate), clients(), clockMs = { now })
+
+        core.disconnect(Service.Yandex)
+        gate.countDown()
+        core.withSoundCloud { } // дождаться конца чтения
+
+        assertFalse(core.hasYandex)
+        assertNull(core.status.value.yandex)
+        assertNull(secrets.get("service.yandex"))
+    }
+
+    @Test
+    fun cancelledReloginHookDoesNotBlockNextAttempt() = runBlocking<Unit> {
+        seedSoundCloud(SoundCloudCreds(oldId, "tok"))
+        handler = { hit -> if (hit.auth == "OAuth fresh") ok(collection(scTrack(1))) else reply(401, "{}") }
+        val asked = AtomicInteger()
+        val core = core(clients(publicId = { oldId }))
+        core.setSoundCloudRelogin(
+            { if (asked.incrementAndGet() == 1) throw CancellationException("окно закрыли") else SoundCloudRepair.Silent.Fresh("fresh") },
+            { true },
+        )
+
+        assertFailsWith<CancellationException> { core.search("q", Service.Soundcloud) }
+        assertEquals(1, asked.get())
+
+        assertEquals(1, core.search("q", Service.Soundcloud).size)
+        assertEquals(2, asked.get())
+        assertEquals("fresh", core.soundCloudToken())
+    }
+
+    @Test
+    fun crashedReloginHookDoesNotBlockNextAttempt() = runBlocking<Unit> {
+        seedSoundCloud(SoundCloudCreds(oldId, "tok"))
+        handler = { hit -> if (hit.auth == "OAuth fresh") ok(collection(scTrack(1))) else reply(401, "{}") }
+        val asked = AtomicInteger()
+        val core = core(clients(publicId = { oldId }))
+        core.setSoundCloudRelogin(
+            { if (asked.incrementAndGet() == 1) error("WebView упал") else SoundCloudRepair.Silent.Fresh("fresh") },
+            { true },
+        )
+
+        assertFailsWith<ServiceError> { core.search("q", Service.Soundcloud) }
+        now += 60_000 // мимо повтора исхода «окно не вышло»
+
+        assertEquals(1, core.search("q", Service.Soundcloud).size)
+        assertEquals(2, asked.get())
+    }
+
+    // Мелочи компаньона
+
+    @Test
+    fun helpers() {
+        assertEquals(192, MusicCore.qualityKbps("low"))
+        assertEquals(256, MusicCore.qualityKbps("medium"))
+        assertEquals(320, MusicCore.qualityKbps("high"))
+        assertEquals(Yandex.LOSSLESS_KBPS, MusicCore.qualityKbps(null))
+        assertTrue(MusicCore.hasAllTracks("sca:1"))
+        assertTrue(MusicCore.hasAllTracks("yma:1"))
+        assertFalse(MusicCore.hasAllTracks("yta:1"))
+        assertTrue(MusicCore.isAuthError(ServiceError("SoundCloud: HTTP 403")))
+        assertFalse(MusicCore.isAuthError(ServiceError("SoundCloud: HTTP 500")))
+    }
+}

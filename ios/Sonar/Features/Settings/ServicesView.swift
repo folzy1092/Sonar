@@ -1,3 +1,4 @@
+// Android-зеркало: android/app/src/main/java/com/folzy/sonar/features/settings/ServicesScreen.kt (+ ServiceCards.kt, ServicesController.kt) — менять в обоих местах.
 import UserNotifications
 import SwiftUI
 import UIKit

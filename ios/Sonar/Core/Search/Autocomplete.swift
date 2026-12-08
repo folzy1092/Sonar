@@ -4,6 +4,7 @@ import Foundation
 // `windows/src/lib/autocomplete.ts` (те же источники, приоритет и раскладки). Кандидаты — только то, что уже
 // есть у пользователя: артисты Любимых → история поиска → недавнее. Без сети, на каждую букву — поиск по
 // готовому списку. Тесты — `SonarTests/AutocompleteTests.swift`.
+// Android-порт: `android/app/src/main/java/com/folzy/sonar/core/search/Autocomplete.kt` — **менять в обоих местах**.
 enum Autocomplete {
     /// Подсказку показываем от стольких набранных символов.
     static let minTyped = 2

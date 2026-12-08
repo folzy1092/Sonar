@@ -1,0 +1,443 @@
+package com.folzy.sonar.features.search
+
+import androidx.annotation.DrawableRes
+import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import com.folzy.sonar.R
+import com.folzy.sonar.app.nav.PageEnv
+import com.folzy.sonar.app.nav.PageScrollEffects
+import com.folzy.sonar.core.i18n.t
+import com.folzy.sonar.core.model.Album
+import com.folzy.sonar.core.model.Artist
+import com.folzy.sonar.core.model.Service
+import com.folzy.sonar.core.model.Track
+import com.folzy.sonar.core.search.Autocomplete
+import com.folzy.sonar.ui.components.ChipPill
+import com.folzy.sonar.ui.components.CircleButton
+import com.folzy.sonar.ui.components.GridTile
+import com.folzy.sonar.ui.components.HintCard
+import com.folzy.sonar.ui.components.ReleaseCard
+import com.folzy.sonar.ui.components.RoundArtistCard
+import com.folzy.sonar.ui.components.SectionTitle
+import com.folzy.sonar.ui.components.TrackRow
+import com.folzy.sonar.ui.components.TrackRowsSkeleton
+import com.folzy.sonar.ui.components.pressable
+import com.folzy.sonar.ui.theme.Sp
+import com.folzy.sonar.ui.theme.Theme
+import com.folzy.sonar.ui.theme.TypeScale
+
+// Поиск — порт `SearchView` iPhone (`ios/Sonar/Features/Search/SearchView.swift`): поле-капсула, справа круг сервиса,
+// подсказка-дописывание, чипы Всё · Треки · Альбомы · Артисты, «Недавнее» при пустом запросе, выдача. Ссылки из буфера и
+// плейлисты в этом шаге не портированы. Логика — `SearchController`, здесь только вид.
+
+private const val FIELD_ALPHA = 0.92f
+private const val SUGGESTION_ALPHA = 0.7f
+private const val TOP_TRACKS = 5
+private const val SHELF_GAP = 16
+private const val GRID_GAP = 14
+private val FieldHeight = 52.dp
+private val HistoryRowHeight = 52.dp
+
+@Composable
+fun SearchScreen(
+    controller: SearchController,
+    env: PageEnv,
+    onOpenArtist: (Artist) -> Unit,
+    onOpenAlbum: (Album) -> Unit,
+    onOpenServices: () -> Unit,
+    onPlay: (tracks: List<Track>, index: Int) -> Unit,
+) {
+    val state by controller.state.collectAsState()
+    val listState = rememberLazyListState()
+    PageScrollEffects(listState, env)
+    var focused by remember { mutableStateOf(false) }
+    val focus = LocalFocusManager.current
+
+    Column(Modifier.fillMaxSize().padding(top = env.padding.calculateTopPadding())) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = Sp.gutter).padding(top = Sp.s2),
+            horizontalArrangement = Arrangement.spacedBy(Sp.s3),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            SearchField(
+                query = state.query,
+                onQuery = { controller.setQuery(it) },
+                onSubmit = {
+                    controller.submit()
+                    focus.clearFocus()
+                },
+                onFocus = { focused = it },
+                modifier = Modifier.weight(1f),
+            )
+            CircleButton(
+                icon = serviceIcon(state.service),
+                contentDescription = t("Искать в: {service}", mapOf("service" to t(state.service.info.name))),
+                onClick = controller::cycleService,
+            )
+        }
+        val suggestion = if (focused) controller.suggestion(state.query) else null
+        if (suggestion != null) {
+            SuggestionChip(state.query, suggestion, onAccept = {
+                controller.accept(suggestion)
+                focus.clearFocus()
+            })
+        }
+        KindChips(state.kind, controller::setKind, Modifier.padding(top = 14.dp))
+        LazyColumn(
+            state = listState,
+            modifier = env.modifier.fillMaxSize(),
+            contentPadding = PaddingValues(top = 10.dp, bottom = env.padding.calculateBottomPadding()),
+        ) {
+            body(state, controller, onOpenArtist, onOpenAlbum, onOpenServices, onPlay, { focus.clearFocus() })
+        }
+    }
+}
+
+@DrawableRes
+private fun serviceIcon(service: Service): Int = when (service) {
+    Service.Soundcloud -> R.drawable.ic_soundcloud
+    Service.Yandex -> R.drawable.ic_yandex_music
+    Service.Youtube -> R.drawable.ic_youtube_music
+}
+
+// region Поле и чипы
+
+@Composable
+private fun SearchField(
+    query: String,
+    onQuery: (String) -> Unit,
+    onSubmit: () -> Unit,
+    onFocus: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var value by remember { mutableStateOf(TextFieldValue(query)) }
+    val requester = remember { FocusRequester() }
+    // текст изменился снаружи (подсказка, «Недавнее»): поле берёт его и ставит курсор в конец
+    LaunchedEffect(query) {
+        if (value.text != query) value = TextFieldValue(query, TextRange(query.length))
+    }
+    Row(
+        modifier
+            .height(FieldHeight)
+            .background(Theme.raised.copy(alpha = FIELD_ALPHA), CircleShape)
+            .padding(horizontal = Sp.s5 - 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(Sp.s3),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(painterResource(R.drawable.ic_search), contentDescription = null, tint = Theme.text, modifier = Modifier.size(22.dp))
+        Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+            if (value.text.isEmpty()) {
+                Text(t("Поиск"), style = TypeScale.body.style(), color = Theme.textTertiary, maxLines = 1)
+            }
+            BasicTextField(
+                value = value,
+                onValueChange = {
+                    value = it
+                    onQuery(it.text)
+                },
+                singleLine = true,
+                textStyle = TypeScale.body.style().copy(color = Theme.text),
+                cursorBrush = SolidColor(Theme.text),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search, autoCorrectEnabled = false),
+                keyboardActions = KeyboardActions(onSearch = { onSubmit() }),
+                modifier = Modifier.fillMaxWidth().focusRequester(requester).onFocusChanged { onFocus(it.isFocused) },
+            )
+        }
+        if (value.text.isNotEmpty()) {
+            Box(
+                Modifier
+                    .size(28.dp)
+                    .pressable(scale = 0.85f) {
+                        value = TextFieldValue("")
+                        onQuery("")
+                        requester.requestFocus()
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(painterResource(R.drawable.ic_close), contentDescription = t("Очистить"), tint = Theme.textSecondary, modifier = Modifier.size(18.dp))
+            }
+        }
+    }
+}
+
+/** Чип «Onda Andar ↗»: набранное обычным, дописываемое бледным; тап — принять и искать. */
+@Composable
+private fun SuggestionChip(query: String, suggestion: Autocomplete.Suggestion, onAccept: () -> Unit) {
+    val text: AnnotatedString = buildAnnotatedString {
+        if (suggestion.relayout) {
+            withStyle(SpanStyle(color = Theme.text)) { append(suggestion.full) }
+        } else {
+            withStyle(SpanStyle(color = Theme.text)) { append(query) }
+            withStyle(SpanStyle(color = Theme.textSecondary)) { append(suggestion.tail) }
+        }
+    }
+    Row(
+        Modifier
+            .padding(horizontal = Sp.gutter)
+            .padding(top = 10.dp)
+            .height(36.dp)
+            .pressable(scale = 0.95f, onClick = onAccept)
+            .semantics { contentDescription = t("Дописать: {text}", mapOf("text" to suggestion.full)) }
+            .background(Theme.raised.copy(alpha = SUGGESTION_ALPHA), CircleShape)
+            .padding(horizontal = Sp.s4),
+        horizontalArrangement = Arrangement.spacedBy(Sp.s2),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(text, style = TypeScale.body.style(FontWeight.Medium), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+        Text("↗", style = TypeScale.body.style(FontWeight.Medium), color = Theme.textSecondary)
+    }
+}
+
+@Composable
+private fun KindChips(kind: SearchKind, onKind: (SearchKind) -> Unit, modifier: Modifier = Modifier) {
+    Row(
+        modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = Sp.gutter),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        for (item in SearchKind.entries) {
+            ChipPill(kindTitle(item), selected = kind == item, onClick = { onKind(item) })
+        }
+    }
+}
+
+/** Названия чипов — литералами, чтобы их видел сборщик словарей. */
+@Composable
+private fun kindTitle(kind: SearchKind): String = when (kind) {
+    SearchKind.All -> t("Всё")
+    SearchKind.Tracks -> t("Треки")
+    SearchKind.Albums -> t("Альбомы")
+    SearchKind.Artists -> t("Артисты")
+}
+
+// endregion
+
+// region Тело
+
+private val SideGutter = Modifier.padding(horizontal = Sp.gutter)
+
+private fun LazyListScope.body(
+    state: SearchState,
+    controller: SearchController,
+    onOpenArtist: (Artist) -> Unit,
+    onOpenAlbum: (Album) -> Unit,
+    onOpenServices: () -> Unit,
+    onPlay: (List<Track>, Int) -> Unit,
+    dismissKeyboard: () -> Unit,
+) {
+    when (val body = state.body) {
+        SearchBody.Idle -> idle(state, controller, onOpenServices, dismissKeyboard)
+        SearchBody.Loading -> item(key = "loading") { TrackRowsSkeleton(SideGutter) }
+        is SearchBody.Failed -> item(key = "failed") { HintCard(R.drawable.ic_info, body.message, SideGutter.padding(top = Sp.s2)) }
+        SearchBody.Empty -> item(key = "empty") { NothingFound() }
+        SearchBody.Results -> results(
+            state, onPlay = { list, index ->
+                dismissKeyboard()
+                controller.remember(state.query)
+                onPlay(list, index)
+            },
+            onOpenArtist = { controller.remember(state.query); onOpenArtist(it) },
+            onOpenAlbum = { controller.remember(state.query); onOpenAlbum(it) },
+        )
+    }
+}
+
+@Composable
+private fun NothingFound() {
+    Text(
+        text = t("Ничего не нашлось"),
+        style = TypeScale.small.style(),
+        color = Theme.textSecondary,
+        textAlign = TextAlign.Center,
+        modifier = Modifier.fillMaxWidth().padding(top = 30.dp),
+    )
+}
+
+// endregion
+
+// region Недавнее
+
+private fun LazyListScope.idle(state: SearchState, controller: SearchController, onOpenServices: () -> Unit, dismissKeyboard: () -> Unit) {
+    val needsConnect = state.available.isEmpty()
+    if (needsConnect) {
+        item(key = "connect") {
+            HintCard(
+                icon = R.drawable.ic_link,
+                text = t("Без входа ищу только в SoundCloud. Подключи сервис, чтобы искать со своим аккаунтом."),
+                modifier = SideGutter.padding(bottom = Sp.s3),
+                actionLabel = t("Подключить"),
+                onAction = onOpenServices,
+            )
+        }
+    }
+    if (state.history.isEmpty()) {
+        if (!needsConnect) {
+            item(key = "hint") {
+                HintCard(R.drawable.ic_search, t("Ищи треки, альбомы и артистов SoundCloud и Яндекс Музыки"), SideGutter.padding(top = 6.dp))
+            }
+        }
+        return
+    }
+    item(key = "history-title") {
+        Row(SideGutter.fillMaxWidth().padding(bottom = Sp.s1), verticalAlignment = Alignment.CenterVertically) {
+            Text(t("Недавнее"), style = TypeScale.small.style(), color = Theme.textSecondary, modifier = Modifier.weight(1f))
+            Text(
+                t("Очистить"), style = TypeScale.small.style(), color = Theme.textSecondary,
+                modifier = Modifier.pressable(scale = 0.95f, onClick = controller::clearHistory).padding(vertical = Sp.s2),
+            )
+        }
+    }
+    items(state.history, key = { "history-$it" }) { item ->
+        HistoryRow(item, onPick = {
+            dismissKeyboard()
+            controller.setQuery(item, immediately = true)
+            controller.remember(item)
+        }, onForget = { controller.forget(item) })
+    }
+}
+
+@Composable
+private fun HistoryRow(text: String, onPick: () -> Unit, onForget: () -> Unit) {
+    Row(
+        SideGutter.fillMaxWidth().height(HistoryRowHeight).pressable(scale = 0.98f, role = null, onClick = onPick),
+        horizontalArrangement = Arrangement.spacedBy(18.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(painterResource(R.drawable.ic_history), contentDescription = null, tint = Theme.textSecondary, modifier = Modifier.size(24.dp))
+        Text(text, style = TypeScale.body.style(), color = Theme.text, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+        Box(
+            Modifier.width(36.dp).height(44.dp).pressable(scale = 0.85f, onClick = onForget),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(painterResource(R.drawable.ic_close), contentDescription = t("Убрать из истории"), tint = Theme.textSecondary, modifier = Modifier.size(22.dp))
+        }
+    }
+}
+
+// endregion
+
+// region Выдача
+
+private fun LazyListScope.results(
+    state: SearchState,
+    onPlay: (List<Track>, Int) -> Unit,
+    onOpenArtist: (Artist) -> Unit,
+    onOpenAlbum: (Album) -> Unit,
+) {
+    when (state.kind) {
+        SearchKind.All -> {
+            trackRows(state.tracks.take(TOP_TRACKS), 0, state.tracks, onPlay)
+            if (state.more.artists.isNotEmpty()) artistsShelf(state.more.artists, onOpenArtist)
+            if (state.more.albums.isNotEmpty()) albumsShelf(state.more.albums, onOpenAlbum)
+            if (state.tracks.size > TOP_TRACKS) {
+                item(key = "more-title") { SectionTitle(t("Ещё треки"), SideGutter) }
+                trackRows(state.tracks.drop(TOP_TRACKS), TOP_TRACKS, state.tracks, onPlay)
+            }
+        }
+        SearchKind.Tracks -> trackRows(state.tracks, 0, state.tracks, onPlay)
+        SearchKind.Albums -> grid(state.more.albums, key = { it.ref }) { album, side ->
+            GridTile(album.title, album.artist, album.coverUrl, side, round = false, onClick = { onOpenAlbum(album) })
+        }
+        SearchKind.Artists -> grid(state.more.artists, key = { it.ref }) { artist, side ->
+            GridTile(artist.name, t("Исполнитель"), artist.avatarUrl, side, round = true, onClick = { onOpenArtist(artist) })
+        }
+    }
+}
+
+private fun LazyListScope.trackRows(list: List<Track>, offset: Int, all: List<Track>, onPlay: (List<Track>, Int) -> Unit) {
+    items(list.size, key = { "track-${list[it].ref}-${it + offset}" }) { index ->
+        TrackRow(list[index], onClick = { onPlay(all, index + offset) }, modifier = SideGutter)
+    }
+}
+
+private fun LazyListScope.artistsShelf(artists: List<Artist>, onOpen: (Artist) -> Unit) {
+    item(key = "artists-title") { SectionTitle(t("Артисты"), SideGutter) }
+    item(key = "artists") {
+        LazyRow(contentPadding = PaddingValues(horizontal = Sp.gutter), horizontalArrangement = Arrangement.spacedBy(SHELF_GAP.dp)) {
+            itemsIndexed(artists, key = { index, it -> "${it.ref}-$index" }) { _, artist -> RoundArtistCard(artist.name, artist.avatarUrl, onClick = { onOpen(artist) }) }
+        }
+    }
+}
+
+private fun LazyListScope.albumsShelf(albums: List<Album>, onOpen: (Album) -> Unit) {
+    item(key = "albums-title") { SectionTitle(t("Альбомы"), SideGutter) }
+    item(key = "albums") {
+        LazyRow(contentPadding = PaddingValues(horizontal = Sp.gutter), horizontalArrangement = Arrangement.spacedBy(SHELF_GAP.dp)) {
+            itemsIndexed(albums, key = { index, it -> "${it.ref}-$index" }) { _, album -> ReleaseCard(album, onClick = { onOpen(album) }) }
+        }
+    }
+}
+
+/** Сетка в две колонки: сторона плитки — половина ширины без полей и просвета. */
+private fun <T> LazyListScope.grid(
+    list: List<T>,
+    key: (T) -> String,
+    tile: @Composable (T, Dp) -> Unit,
+) {
+    if (list.isEmpty()) {
+        item(key = "grid-empty") { NothingFound() }
+        return
+    }
+    val rows = list.chunked(2)
+    items(rows.size, key = { "grid-${key(rows[it].first())}-$it" }) { index ->
+        val side = ((LocalConfiguration.current.screenWidthDp.dp - Sp.gutter * 2 - GRID_GAP.dp) / 2)
+        Row(SideGutter.fillMaxWidth().padding(top = if (index == 0) 6.dp else 22.dp), horizontalArrangement = Arrangement.spacedBy(GRID_GAP.dp)) {
+            for (item in rows[index]) tile(item, side)
+        }
+    }
+}
+
+// endregion

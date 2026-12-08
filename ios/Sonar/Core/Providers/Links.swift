@@ -4,6 +4,7 @@ import Foundation
 /// YouTube / YouTube Music и Apple Music. Яндекс, Spotify и YouTube разбираются по адресу; SoundCloud — только через
 /// `resolve` его API (в адресе имя, а не id), короткие `on.soundcloud.com` сначала раскрываются переходом
 /// (`MusicCore.expandedSoundCloud`). Порт `providers/links.rs` — **правила менять в обоих местах**.
+/// Android-порт: `android/app/src/main/java/com/folzy/sonar/core/providers/Links.kt`.
 enum ServiceLink: Equatable, Sendable {
     /// Готовый ref Sonar: `ym:…`, `ymalb:…`, `yma:…`, `ympl:<uid>:<kind>`, `sp…`, `yt…`.
     case ref(String)

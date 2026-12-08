@@ -1,6 +1,12 @@
 package com.folzy.sonar.app.root
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -19,16 +25,17 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -39,8 +46,27 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.folzy.sonar.SonarApp
+import com.folzy.sonar.app.nav.NavController
+import com.folzy.sonar.app.nav.NavHost
+import com.folzy.sonar.app.nav.PageEnv
+import com.folzy.sonar.app.nav.PageScrollEffects
+import com.folzy.sonar.app.nav.Route
+import com.folzy.sonar.features.library.AlbumScreen
+import com.folzy.sonar.features.library.ArtistScreen
+import com.folzy.sonar.features.library.MusicPageBackend
+import com.folzy.sonar.features.library.PageCache
+import com.folzy.sonar.features.search.MusicSearchBackend
+import com.folzy.sonar.features.search.PrefsSearchStore
+import com.folzy.sonar.features.search.SearchController
+import com.folzy.sonar.features.search.SearchScreen
+import com.folzy.sonar.features.settings.ServicesScreen
+import com.folzy.sonar.features.settings.SettingsScreen
+import com.folzy.sonar.features.settings.rememberServicesController
 import com.folzy.sonar.ui.theme.SonarTheme
 import com.folzy.sonar.ui.theme.Sp
 import com.folzy.sonar.ui.theme.Theme
@@ -74,6 +100,11 @@ class ChromeController(initial: ChromeState = ChromeState()) {
         state = state.scrolled(offsetDp)
     }
 
+    /** Корень вкладки показывает вложенный экран: панель перестаёт сворачиваться (`ChromeState.nested`). */
+    fun setNested(value: Boolean) {
+        state = state.withNested(value)
+    }
+
     fun tapped(tab: Tab, hasMini: Boolean) {
         val result = state.tapped(tab, hasMini)
         state = result.state
@@ -93,8 +124,11 @@ class ChromeController(initial: ChromeState = ChromeState()) {
 @Composable
 fun RootScreen(mini: MiniPlayerState? = null, modifier: Modifier = Modifier) {
     val chrome = rememberSaveable(saver = ChromeController.Saver) { ChromeController() }
+    val nav = rememberSaveable(saver = NavController.Saver) { NavController() }
     val state = chrome.state
+    val tab = state.tab
     val hasMini = mini != null
+    val nested = nav.stacks.isNested(tab)
     val collapsed = state.isCollapsed(hasMini)
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val chromeHeight by animateFloatAsState(
@@ -102,14 +136,62 @@ fun RootScreen(mini: MiniPlayerState? = null, modifier: Modifier = Modifier) {
     )
     val chromeOffset = chromeHeight.dp + ChromeLayout.EDGE_PADDING.dp + navBottom
 
+    LaunchedEffect(tab, nested) { chrome.setNested(nested) }
+    // «назад» на вложенном экране закрывает его; на корне — системное (выйти из приложения)
+    BackHandler(enabled = nested) { nav.pop(tab) }
+
+    val pages = rememberPages()
+    LaunchedEffect(nav.stacks) { pages.cache.retain(nav.stacks.liveIds()) }
+    val search = rememberSearch()
+    val services = rememberServicesController()
+
     Box(modifier.fillMaxSize().background(Theme.background)) {
-        // позиция прокрутки вкладки не хранится: при переключении список начинается сверху (iPhone держит все четыре живыми)
-        TabRoot(
-            tab = state.tab,
-            bottomPadding = chromeOffset + LIST_BOTTOM_RESERVE.dp,
-            toTopRequests = chrome.toTopRequests,
-            onScrolled = chrome::scrolled,
-        )
+        NavHost(tab = tab, stacks = nav.stacks, onBack = { nav.pop(tab) }) { entry, topPadding ->
+            val density = LocalDensity.current.density
+            val connection = remember(entry.id, density) { ScrollOffsetConnection(density, chrome::scrolled) }
+            val env = PageEnv(
+                padding = PaddingValues(top = topPadding, bottom = chromeOffset + LIST_BOTTOM_RESERVE.dp),
+                modifier = Modifier.nestedScroll(connection),
+                active = entry.id == nav.stacks.top(tab).id,
+                toTopRequests = chrome.toTopRequests,
+                onAtTop = connection::reset,
+            )
+            when (val route = entry.route) {
+                Route.Placeholder -> PlaceholderRoot(tab, env)
+                Route.Search -> SearchScreen(
+                    controller = search,
+                    env = env,
+                    onOpenArtist = { nav.push(tab, Route.Artist(it.ref, it.name)) },
+                    onOpenAlbum = { nav.push(tab, Route.Album(it.ref, it.title)) },
+                    onOpenServices = { nav.push(tab, Route.Services) },
+                    // TODO A2: плеер; пока тап по треку ничего не запускает
+                    onPlay = { _, _ -> },
+                )
+                is Route.Artist -> ArtistScreen(
+                    model = remember(entry.id) { pages.cache.artist(entry.id, route.ref) },
+                    ref = route.ref,
+                    name = route.name,
+                    env = env,
+                    onOpenAlbum = { nav.push(tab, Route.Album(it.ref, it.title)) },
+                    onOpenArtist = { nav.push(tab, Route.Artist(it.ref, it.name)) },
+                    // TODO A2: плеер
+                    onPlay = { _, _, _ -> },
+                )
+                is Route.Album -> AlbumScreen(
+                    model = remember(entry.id) { pages.cache.album(entry.id, route.ref) },
+                    title = route.title,
+                    env = env,
+                    // TODO A2: плеер
+                    onPlay = { _, _, _ -> },
+                )
+                Route.Settings -> SettingsScreen(
+                    onOpenServices = { nav.push(tab, Route.Services) },
+                    contentPadding = env.padding,
+                    modifier = env.modifier,
+                )
+                Route.Services -> ServicesScreen(controller = services, contentPadding = env.padding, modifier = env.modifier)
+            }
+        }
 
         // под панелью — затемнение к низу: строки списка не торчат между мини-плеером и краем
         Box(
@@ -130,22 +212,58 @@ fun RootScreen(mini: MiniPlayerState? = null, modifier: Modifier = Modifier) {
                 .background(Theme.background),
         )
 
-        BottomChrome(
-            selected = state.tab,
-            collapsed = collapsed,
-            mini = mini,
-            onTab = { chrome.tapped(it, hasMini) },
-            // плеера в A0 нет — колбэки подключит этап плеера
-            onMiniOpen = {},
-            onMiniToggleLike = {},
-            onMiniTogglePlay = {},
-            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = navBottom + ChromeLayout.EDGE_PADDING.dp),
-        )
+        // на вложенном экране без мини-плеера панели нет (как на iPhone: opacity 0 и сдвиг вниз)
+        AnimatedVisibility(
+            visible = !(nested && !hasMini),
+            modifier = Modifier.align(Alignment.BottomCenter),
+            enter = fadeIn() + slideInVertically { it / 2 },
+            exit = fadeOut() + slideOutVertically { it / 2 },
+        ) {
+            BottomChrome(
+                selected = tab,
+                collapsed = collapsed,
+                mini = mini,
+                onTab = { tapped ->
+                    // повторный тап по активной вкладке с вложенным экраном — к её корню, а не «к началу» списка
+                    if (tapped == tab && nested) nav.popToRoot(tab) else chrome.tapped(tapped, hasMini)
+                },
+                // плеера в A0 нет — колбэки подключит этап плеера
+                onMiniOpen = {},
+                onMiniToggleLike = {},
+                onMiniTogglePlay = {},
+                modifier = Modifier.padding(bottom = navBottom + ChromeLayout.EDGE_PADDING.dp),
+            )
+        }
     }
 }
 
+/** Модели страниц исполнителя и альбома: живут, пока запись есть в стеке, переживают переключение вкладок. */
+private class Pages(val cache: PageCache)
+
+@Composable
+private fun rememberPages(): Pages {
+    val scope = rememberCoroutineScope()
+    return remember { Pages(PageCache(scope, MusicPageBackend(SonarApp.music))) }
+}
+
+/** Поиск живёт в корне: строка, результаты и история не пропадают от push и смены вкладки. */
+@Composable
+private fun rememberSearch(): SearchController {
+    val context = LocalContext.current.applicationContext
+    val scope = rememberCoroutineScope()
+    var savedQuery by rememberSaveable { mutableStateOf("") }
+    val controller = remember {
+        SearchController(scope, MusicSearchBackend(SonarApp.music), PrefsSearchStore(context), SonarApp.music.status).also {
+            if (savedQuery.isNotEmpty()) it.setQuery(savedQuery, immediately = true)
+        }
+    }
+    val query = controller.state.collectAsState().value.query
+    LaunchedEffect(query) { savedQuery = query }
+    return controller
+}
+
 /** Смещение прокрутки из дельт, которые потратил список (в dp); новая вкладка — новый счёт с нуля. */
-private class ScrollOffsetConnection(
+internal class ScrollOffsetConnection(
     private val density: Float,
     private val onOffset: (Float) -> Unit,
 ) : NestedScrollConnection {
@@ -165,50 +283,37 @@ private class ScrollOffsetConnection(
     }
 }
 
-/** Корень вкладки — заглушка до A3: заголовок и длинный список, чтобы проверять сворачивание панели. */
+/** Корень вкладки Главная и Медиатека — заглушка до A3: заголовок и длинный список, чтобы проверять сворачивание панели. */
 @Composable
-private fun TabRoot(tab: Tab, bottomPadding: Dp, toTopRequests: Int, onScrolled: (Float) -> Unit) {
-    // key(tab): у каждой вкладки свой список и своя позиция прокрутки
-    key(tab) {
-        val density = LocalDensity.current.density
-        val connection = remember(tab, density) { ScrollOffsetConnection(density, onScrolled) }
-        val listState = rememberLazyListState()
-        LaunchedEffect(listState, connection) {
-            snapshotFlow { listState.canScrollBackward }.collect { if (!it) connection.reset() }
+private fun PlaceholderRoot(tab: Tab, env: PageEnv) {
+    val listState = rememberLazyListState()
+    PageScrollEffects(listState, env)
+    val title = tab.title
+    LazyColumn(
+        state = listState,
+        modifier = env.modifier.fillMaxSize(),
+        contentPadding = env.padding,
+    ) {
+        item {
+            Text(
+                text = title,
+                style = TypeScale.display.style(),
+                color = Theme.text,
+                modifier = Modifier.padding(horizontal = Sp.gutter, vertical = Sp.s4),
+            )
         }
-        LaunchedEffect(toTopRequests) {
-            if (toTopRequests > 0) listState.animateScrollToItem(0)
-        }
-        val title = tab.title
-        LazyColumn(
-            state = listState,
-            modifier = Modifier.fillMaxSize().nestedScroll(connection),
-            contentPadding = PaddingValues(
-                top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding(),
-                bottom = bottomPadding,
-            ),
-        ) {
-            item {
-                Text(
-                    text = title,
-                    style = TypeScale.display.style(),
-                    color = Theme.text,
-                    modifier = Modifier.padding(horizontal = Sp.gutter, vertical = Sp.s4),
-                )
-            }
-            // TODO A3: настоящие экраны вкладок вместо рыбы; «Строка N» — временный текст, не через t()
-            items((1..PLACEHOLDER_ROWS).toList()) { n ->
-                Text(
-                    text = "Строка $n",
-                    style = TypeScale.body.style(),
-                    color = Theme.text,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(PlaceholderRowHeight)
-                        .padding(horizontal = Sp.gutter)
-                        .wrapContentHeight(Alignment.CenterVertically),
-                )
-            }
+        // TODO A3: настоящие экраны вкладок вместо рыбы; «Строка N» — временный текст, не через t()
+        items((1..PLACEHOLDER_ROWS).toList()) { n ->
+            Text(
+                text = "Строка $n",
+                style = TypeScale.body.style(),
+                color = Theme.text,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(PlaceholderRowHeight)
+                    .padding(horizontal = Sp.gutter)
+                    .wrapContentHeight(Alignment.CenterVertically),
+            )
         }
     }
 }

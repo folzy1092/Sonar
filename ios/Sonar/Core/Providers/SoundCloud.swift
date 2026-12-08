@@ -3,6 +3,7 @@ import Foundation
 import FoundationNetworking // тесты логики на Linux
 #endif
 
+/// Зеркало на Android: `android/app/src/main/java/com/folzy/sonar/core/providers/SoundCloud.kt` — правила разбора и выбора потока менять в обоих местах.
 /// SoundCloud через api-v2: поиск, трек, ссылка на поток, похожие, плейлисты, лайки. Порт
 /// `windows/src-tauri/src/providers/soundcloud.rs` (опыт — selfbot `sc_api.py`, `sc_audio.py`).
 struct SoundCloud: Sendable {

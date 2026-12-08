@@ -1,0 +1,292 @@
+package com.folzy.sonar.app.nav
+
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.ContentTransform
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import com.folzy.sonar.R
+import com.folzy.sonar.app.root.Tab
+import com.folzy.sonar.core.i18n.t
+import com.folzy.sonar.ui.components.CircleButton
+import com.folzy.sonar.ui.theme.Ctl
+import com.folzy.sonar.ui.theme.Sp
+import com.folzy.sonar.ui.theme.Theme
+import com.folzy.sonar.ui.theme.TypeScale
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+
+// Навигация внутри вкладок — порт `Router` iPhone (`ios/Sonar/App/Router.swift`: свой стек на вкладку, `push(_:on:)`,
+// ‹ назад). Своя, без androidx.navigation: стек — неизменяемые данные `NavStacks`, их держит `NavController`, а JSON
+// в `rememberSaveable` переживает поворот и смерть процесса. Тап по активной вкладке при вложенном экране — к корню.
+
+/** Экран стека. Корень вкладки — тоже маршрут; ссылки на исполнителя и альбом несут `ref` и имя для шапки. */
+@Serializable
+sealed interface Route {
+    /** Корень вкладок, чьи экраны ещё не готовы (Главная, Медиатека): старая заглушка RootScreen. */
+    @Serializable
+    data object Placeholder : Route
+
+    @Serializable
+    data object Search : Route
+
+    @Serializable
+    data class Artist(val ref: String, val name: String) : Route
+
+    @Serializable
+    data class Album(val ref: String, val title: String) : Route
+
+    @Serializable
+    data object Settings : Route
+
+    @Serializable
+    data object Services : Route
+
+    companion object {
+        /** Корень вкладки: Поиск и Профиль уже живые, остальное — заглушка до A3. */
+        fun root(tab: Tab): Route = when (tab) {
+            Tab.search -> Search
+            Tab.profile -> Settings
+            Tab.home, Tab.library -> Placeholder
+        }
+    }
+}
+
+/** Запись стека; `id` растёт с каждым push и никогда не повторяется внутри вкладки (ключ сохранённого состояния). */
+@Serializable
+data class NavEntry(val id: Int, val route: Route)
+
+/** Стеки всех вкладок. Неизменяемые: каждое действие возвращает новый набор. Корень вкладки всегда на месте. */
+@Serializable
+data class NavStacks(
+    private val stacks: Map<String, List<NavEntry>> = emptyMap(),
+    private val nextId: Int = FIRST_PUSHED_ID,
+) {
+    /** Стек вкладки снизу вверх; пока ничего не открывали — один корень. */
+    fun stack(tab: Tab): List<NavEntry> = stacks[tab.name] ?: listOf(rootEntry(tab))
+
+    fun top(tab: Tab): NavEntry = stack(tab).last()
+
+    /** Сколько экранов поверх корня. */
+    fun depth(tab: Tab): Int = stack(tab).size - 1
+
+    fun isNested(tab: Tab): Boolean = depth(tab) > 0
+
+    /** Тот же экран подряд (двойной тап по карточке) второй раз не открываем. */
+    fun push(tab: Tab, route: Route): NavStacks {
+        if (top(tab).route == route) return this
+        val entry = NavEntry(nextId, route)
+        return NavStacks(stacks + (tab.name to stack(tab) + entry), nextId + 1)
+    }
+
+    /** Закрыть верхний экран; корень не закрывается. */
+    fun pop(tab: Tab): NavStacks {
+        val current = stack(tab)
+        if (current.size <= 1) return this
+        return NavStacks(stacks + (tab.name to current.dropLast(1)), nextId)
+    }
+
+    fun popToRoot(tab: Tab): NavStacks {
+        if (!isNested(tab)) return this
+        return NavStacks(stacks + (tab.name to listOf(rootEntry(tab))), nextId)
+    }
+
+    /** Все живые записи — чтобы убрать то, что держат закрытые экраны (кэш страниц). */
+    fun liveIds(): Set<Int> = Tab.entries.flatMapTo(HashSet()) { tab -> stack(tab).map { it.id } }
+
+    /** Ключи экранов в стеках (для `SaveableStateHolder`): снятые со стека теряют сохранённое состояние. */
+    fun liveKeys(): Set<String> = Tab.entries.flatMapTo(HashSet()) { tab -> stack(tab).map { pageKey(tab, it.id) } }
+
+    fun encode(): String = Json.encodeToString(this)
+
+    companion object {
+        private const val FIRST_PUSHED_ID = 1
+        private const val ROOT_ID = 0
+
+        fun rootEntry(tab: Tab): NavEntry = NavEntry(ROOT_ID, Route.root(tab))
+
+        /** Битая или чужая сохранёнка — чистые стеки, а не падение при запуске. */
+        fun decode(text: String): NavStacks = runCatching { Json.decodeFromString<NavStacks>(text) }.getOrDefault(NavStacks())
+    }
+}
+
+/** Состояние навигации для Compose; логика — в [NavStacks]. */
+@Stable
+class NavController(initial: NavStacks = NavStacks()) {
+    var stacks by mutableStateOf(initial)
+        private set
+
+    fun push(tab: Tab, route: Route) {
+        stacks = stacks.push(tab, route)
+    }
+
+    /** `true`, если был что закрывать (иначе «назад» — дело системы: закрыть приложение). */
+    fun pop(tab: Tab): Boolean {
+        if (!stacks.isNested(tab)) return false
+        stacks = stacks.pop(tab)
+        return true
+    }
+
+    fun popToRoot(tab: Tab): Boolean {
+        if (!stacks.isNested(tab)) return false
+        stacks = stacks.popToRoot(tab)
+        return true
+    }
+
+    companion object {
+        val Saver: Saver<NavController, String> = Saver(
+            save = { it.stacks.encode() },
+            restore = { NavController(NavStacks.decode(it)) },
+        )
+    }
+}
+
+private const val PUSH_MS = 280
+private const val PARALLAX_DIVIDER = 4
+private val HeaderHeight = 56.dp
+private val HeaderTop = Sp.s2
+
+/** Высота шапки вложенного экрана (без строки состояния): круг ‹ и заголовок. */
+val NavHeaderHeight: Dp = HeaderHeight
+
+internal fun pageKey(tab: Tab, entryId: Int): String = "${tab.name}:$entryId"
+
+private data class Page(val tab: Tab, val entry: NavEntry) {
+    val key: String get() = pageKey(tab, entry.id)
+}
+
+/**
+ * Показывает верхний экран стека [tab]. Новый экран выезжает справа, закрытый уходит вправо, смена вкладки — без
+ * анимации. Состояние закрытых из виду экранов (прокрутка) хранит `SaveableStateHolder`; остальное — хозяин экранов.
+ *
+ * @param content экран; получает отступ сверху (строка состояния и шапка, если экран вложенный).
+ */
+@Composable
+fun NavHost(
+    tab: Tab,
+    stacks: NavStacks,
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier,
+    content: @Composable (entry: NavEntry, topPadding: Dp) -> Unit,
+) {
+    val holder = rememberSaveableStateHolder()
+    val knownKeys = remember { HashSet<String>() }
+    LaunchedEffect(stacks) {
+        val live = stacks.liveKeys()
+        knownKeys.filter { it !in live }.forEach(holder::removeState)
+        knownKeys.clear()
+        knownKeys.addAll(live)
+    }
+    val statusBar = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val top = Page(tab, stacks.top(tab))
+    AnimatedContent(
+        targetState = top,
+        modifier = modifier.fillMaxSize(),
+        transitionSpec = { pageTransition(initialState, targetState) },
+        contentKey = { it.key },
+        label = "nav",
+    ) { page ->
+        holder.SaveableStateProvider(page.key) {
+            val nested = page.entry.id != NavStacks.rootEntry(page.tab).id
+            val animating = transition.isRunning
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .background(Theme.background)
+                    .then(if (animating) Modifier.swallowTouches() else Modifier),
+            ) {
+                content(page.entry, if (nested) statusBar + HeaderHeight + HeaderTop else statusBar)
+                if (nested) NavHeader(title = headerTitle(page.entry.route), onBack = onBack, statusBar = statusBar)
+            }
+        }
+    }
+}
+
+/** Пока идёт переход, касания не доходят до экранов: ни до уходящего, ни до въезжающего. */
+private fun Modifier.swallowTouches(): Modifier = pointerInput(Unit) {
+    awaitPointerEventScope {
+        while (true) awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() }
+    }
+}
+
+/** Заголовок в шапке вложенного экрана; у страниц исполнителя и альбома своё крупное имя — шапка только с ‹. */
+@Composable
+private fun headerTitle(route: Route): String? = when (route) {
+    Route.Services -> t("Сервисы")
+    else -> null
+}
+
+@Composable
+private fun NavHeader(title: String?, onBack: () -> Unit, statusBar: Dp) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .background(Theme.background)
+            .padding(top = statusBar + HeaderTop)
+            .height(HeaderHeight - HeaderTop)
+            .padding(horizontal = Sp.gutter),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        CircleButton(R.drawable.ic_back, t("навигация::Назад"), onBack, size = Ctl.m, iconSize = 20.dp)
+        if (title != null) {
+            Text(
+                text = title,
+                style = TypeScale.sub.style(FontWeight.SemiBold),
+                color = Theme.text,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(start = Sp.s3),
+            )
+        }
+    }
+}
+
+/** Вглубь — справа налево с лёгким сдвигом нижнего экрана, назад — наоборот; между вкладками анимации нет. */
+private fun pageTransition(from: Page, to: Page): ContentTransform {
+    val transform = when {
+        from.tab != to.tab -> EnterTransition.None togetherWith ExitTransition.None
+        to.entry.id > from.entry.id ->
+            (slideInHorizontally(tween(PUSH_MS)) { it } togetherWith
+                (slideOutHorizontally(tween(PUSH_MS)) { -it / PARALLAX_DIVIDER } + fadeOut(tween(PUSH_MS))))
+                .apply { targetContentZIndex = 1f }
+        else ->
+            (slideInHorizontally(tween(PUSH_MS)) { -it / PARALLAX_DIVIDER } + fadeIn(tween(PUSH_MS)) togetherWith
+                slideOutHorizontally(tween(PUSH_MS)) { it })
+                .apply { targetContentZIndex = -1f }
+    }
+    return transform
+}

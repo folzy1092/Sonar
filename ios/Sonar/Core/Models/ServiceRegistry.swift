@@ -5,6 +5,8 @@ import Foundation
 // Две записи имени: короткий id (`sc`, корень префиксов ref) и длинный key (`soundcloud`, имя в Keychain и
 // в `general.platform`). Сервисы с implemented = false пока только описаны: интерфейс их не показывает.
 
+// Зеркало Android: `android/app/src/main/java/com/folzy/sonar/core/model/ServiceRegistry.kt` — таблицу менять во всех местах.
+
 /// Короткий id сервиса — корень префиксов ref и источник поиска.
 enum ServiceID: String, Codable, Sendable, CaseIterable {
     case sc, ym, yt, vk, sp, local
