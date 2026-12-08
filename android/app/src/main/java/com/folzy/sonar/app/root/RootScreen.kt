@@ -56,6 +56,7 @@ import com.folzy.sonar.app.nav.NavHost
 import com.folzy.sonar.app.nav.PageEnv
 import com.folzy.sonar.app.nav.PageScrollEffects
 import com.folzy.sonar.app.nav.Route
+import com.folzy.sonar.core.i18n.t
 import com.folzy.sonar.features.library.AlbumScreen
 import com.folzy.sonar.features.library.ArtistScreen
 import com.folzy.sonar.features.library.MusicPageBackend
@@ -67,6 +68,8 @@ import com.folzy.sonar.features.search.SearchScreen
 import com.folzy.sonar.features.settings.ServicesScreen
 import com.folzy.sonar.features.settings.SettingsScreen
 import com.folzy.sonar.features.settings.rememberServicesController
+import com.folzy.sonar.playback.PlayerController
+import com.folzy.sonar.playback.collectMiniState
 import com.folzy.sonar.ui.theme.SonarTheme
 import com.folzy.sonar.ui.theme.Sp
 import com.folzy.sonar.ui.theme.Theme
@@ -120,9 +123,10 @@ class ChromeController(initial: ChromeState = ChromeState()) {
     }
 }
 
-/** @param mini что играет; `null` — ничего (A0: плеера ещё нет, поэтому панель не сворачивается — как на iPhone). */
+/** @param player плеер: из него мини-плеер (нет трека — мини-плеера нет, панель не сворачивается) и действия. */
 @Composable
-fun RootScreen(mini: MiniPlayerState? = null, modifier: Modifier = Modifier) {
+fun RootScreen(player: PlayerController, modifier: Modifier = Modifier) {
+    val mini = player.collectMiniState()
     val chrome = rememberSaveable(saver = ChromeController.Saver) { ChromeController() }
     val nav = rememberSaveable(saver = NavController.Saver) { NavController() }
     val state = chrome.state
@@ -143,6 +147,7 @@ fun RootScreen(mini: MiniPlayerState? = null, modifier: Modifier = Modifier) {
     val pages = rememberPages()
     LaunchedEffect(nav.stacks) { pages.cache.retain(nav.stacks.liveIds()) }
     val search = rememberSearch()
+    val searchContext = t("Поиск")
     val services = rememberServicesController()
 
     Box(modifier.fillMaxSize().background(Theme.background)) {
@@ -164,8 +169,7 @@ fun RootScreen(mini: MiniPlayerState? = null, modifier: Modifier = Modifier) {
                     onOpenArtist = { nav.push(tab, Route.Artist(it.ref, it.name)) },
                     onOpenAlbum = { nav.push(tab, Route.Album(it.ref, it.title)) },
                     onOpenServices = { nav.push(tab, Route.Services) },
-                    // TODO A2: плеер; пока тап по треку ничего не запускает
-                    onPlay = { _, _ -> },
+                    onPlay = { tracks, index -> player.play(tracks, index, searchContext) },
                 )
                 is Route.Artist -> ArtistScreen(
                     model = remember(entry.id) { pages.cache.artist(entry.id, route.ref) },
@@ -174,15 +178,13 @@ fun RootScreen(mini: MiniPlayerState? = null, modifier: Modifier = Modifier) {
                     env = env,
                     onOpenAlbum = { nav.push(tab, Route.Album(it.ref, it.title)) },
                     onOpenArtist = { nav.push(tab, Route.Artist(it.ref, it.name)) },
-                    // TODO A2: плеер
-                    onPlay = { _, _, _ -> },
+                    onPlay = player::play,
                 )
                 is Route.Album -> AlbumScreen(
                     model = remember(entry.id) { pages.cache.album(entry.id, route.ref) },
                     title = route.title,
                     env = env,
-                    // TODO A2: плеер
-                    onPlay = { _, _, _ -> },
+                    onPlay = player::play,
                 )
                 Route.Settings -> SettingsScreen(
                     onOpenServices = { nav.push(tab, Route.Services) },
@@ -227,10 +229,10 @@ fun RootScreen(mini: MiniPlayerState? = null, modifier: Modifier = Modifier) {
                     // повторный тап по активной вкладке с вложенным экраном — к её корню, а не «к началу» списка
                     if (tapped == tab && nested) nav.popToRoot(tab) else chrome.tapped(tapped, hasMini)
                 },
-                // плеера в A0 нет — колбэки подключит этап плеера
+                // полный плеер — A5, пока нажатие на мини-плеер ничего не открывает
                 onMiniOpen = {},
-                onMiniToggleLike = {},
-                onMiniTogglePlay = {},
+                onMiniToggleLike = player::toggleLike,
+                onMiniTogglePlay = player::toggle,
                 modifier = Modifier.padding(bottom = navBottom + ChromeLayout.EDGE_PADDING.dp),
             )
         }
@@ -318,12 +320,33 @@ private fun PlaceholderRoot(tab: Tab, env: PageEnv) {
     }
 }
 
+// Превью без SonarApp: сам RootScreen берёт из него поиск и страницы, поэтому рисуем каркас — вкладку и нижнюю панель.
 @Preview(widthDp = 360, heightDp = 720, showBackground = true, backgroundColor = 0xFF0E0E0E)
 @Composable
 private fun RootScreenPreview() {
+    val mini = MiniPlayerState(
+        title = "Demo track", artist = "Demo artist", isPlaying = true, isLiked = false, progress = { 0.4f },
+    )
     SonarTheme {
-        RootScreen(
-            mini = MiniPlayerState(title = "Demo track", artist = "Demo artist", isPlaying = true, isLiked = false, progress = 0.4f),
-        )
+        Box(Modifier.fillMaxSize().background(Theme.background)) {
+            val env = PageEnv(
+                padding = PaddingValues(top = 48.dp, bottom = ChromeLayout.TOTAL_HEIGHT.dp),
+                modifier = Modifier,
+                active = true,
+                toTopRequests = 0,
+                onAtTop = {},
+            )
+            PlaceholderRoot(Tab.home, env)
+            BottomChrome(
+                selected = Tab.home,
+                collapsed = false,
+                mini = mini,
+                onTab = {},
+                onMiniOpen = {},
+                onMiniToggleLike = {},
+                onMiniTogglePlay = {},
+                modifier = Modifier.align(Alignment.BottomCenter),
+            )
+        }
     }
 }

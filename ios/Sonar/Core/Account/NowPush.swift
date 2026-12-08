@@ -3,7 +3,7 @@ import Observation
 
 /// «Сейчас играет» на сервере (SERVER_PROMPT этап 5, API.md §5 и §7) — порт `now_push.rs` ПК: снимок плеера уходит
 /// `PUT /player/state` вместе с названием трека, из этого сервер собирает `GET /oauth/now` для selfbot.
-/// **Тело менять в обоих местах.**
+/// **Тело и повторы менять во всех местах: Windows, iOS, Android** (`android/.../core/account/NowPush.kt`).
 enum NowPush {
     /// Очередь серверу — окном вокруг текущего трека: длинная волна иначе не влезет в 64 КБ `PlayerState`.
     static let queueBefore = 50

@@ -3,7 +3,7 @@ import Foundation
 /// Тот же трек на другом сервисе: трек SoundCloud → Яндекс Музыка, чтобы играть его в FLAC / 320 (без Go+
 /// SoundCloud отдаёт максимум AAC 160). Правила строгие — лучше сыграть SoundCloud, чем чужую версию:
 /// длительность ±3 с, исполнитель совпадает, название почти одинаковое (≥ 0.9), а «версии» (remix, live,
-/// sped up, slowed…) совпадают с обеих сторон. Порт `providers/matching.rs`. Та же сверка ищет трек
+/// sped up, slowed…) совпадают с обеих сторон. Порт `providers/matching.rs`; зеркало на Android — `Matching.kt`. Та же сверка ищет трек
 /// в резервном сервисе (`Fallback.swift`): тот же трек на любом сервисе, не только на Яндексе.
 struct TrackMatch: Sendable {
     static let maxDurationDiffMs = 3000

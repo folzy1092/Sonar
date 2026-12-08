@@ -1,0 +1,262 @@
+package com.folzy.sonar.core.providers
+
+import com.folzy.sonar.core.model.ServiceID
+import com.folzy.sonar.core.model.SonarJson
+import com.folzy.sonar.core.model.StreamSource
+import com.folzy.sonar.core.model.Track
+import com.folzy.sonar.core.net.OfflineFlag
+import com.folzy.sonar.core.storage.InMemorySecretStore
+import java.util.concurrent.CopyOnWriteArrayList
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
+import mockwebserver3.Dispatcher
+import mockwebserver3.MockResponse
+import mockwebserver3.MockWebServer
+import mockwebserver3.RecordedRequest
+import org.junit.After
+import org.junit.Before
+import org.junit.Test
+
+/**
+ * `MusicCore.playable` с резервом на MockWebServer: SoundCloud (`/v2`) не отдаёт полный трек, Яндекс (`/ym`) отдаёт.
+ * Те же сценарии, что у `MusicCore+Fallback.swift`: отрывок → двойник, «Играть из», «SoundCloud через Яндекс», резерв выключен.
+ */
+class MusicCoreFallbackTest {
+    private lateinit var server: MockWebServer
+    private val paths = CopyOnWriteArrayList<String>()
+    private val secrets = InMemorySecretStore()
+
+    @Volatile
+    private var scPolicy = "ALLOW"
+
+    @Volatile
+    private var scTrackStatus = 200
+
+    @Volatile
+    private var yandexHasTwin = true
+
+    private val xml =
+        "<?xml version=\"1.0\"?><download-info><host>s1.storage.yandex.net</host><path>/rmusic/abc</path><ts>0005f</ts><region>-1</region><s>deadbeef</s></download-info>"
+    private val yandexLink = "https://s1.storage.yandex.net/get-mp3/95cd5ceba72fed3875fc62d06e9a219e/0005f/rmusic/abc"
+
+    @Before
+    fun start() {
+        OfflineFlag.set(false)
+        server = MockWebServer().apply {
+            dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    val path = request.url.encodedPath
+                    paths += path
+                    return route(path)
+                }
+            }
+            start()
+        }
+    }
+
+    @After
+    fun stop() {
+        server.close()
+    }
+
+    private fun reply(code: Int, body: String) = MockResponse.Builder().code(code).body(body).build()
+
+    private fun route(path: String): MockResponse = when (path) {
+        "/v2/tracks/9" -> if (scTrackStatus == 200) reply(200, scJson()) else reply(scTrackStatus, "{}")
+        "/v2/media/9" -> reply(200, """{"url": "https://cdn.example/9.m3u8"}""")
+        "/v2/search/tracks" -> reply(200, """{"collection": []}""")
+        "/ym/search" -> reply(200, yandexSearch())
+        "/ym/tracks/77/download-info" ->
+            reply(200, """{"result": [{"codec": "mp3", "bitrateInKbps": 320, "downloadInfoUrl": "${server.url("/dl")}"}]}""")
+        "/dl" -> reply(200, xml)
+        else -> reply(404, "{}")
+    }
+
+    private fun base(path: String) = server.url(path).toString().trimEnd('/')
+
+    private fun scJson() =
+        """{"id": 9, "title": "Song", "policy": "$scPolicy", "duration": 100000, "track_authorization": "auth",
+            "user": {"id": 5, "username": "A"},
+            "media": {"transcodings": [{"url": "${base("/v2/media/9")}", "preset": "aac_160k", "snipped": false,
+              "format": {"protocol": "hls", "mime_type": "audio/mp4; codecs=\"mp4a.40.2\""}}]}}"""
+
+    private fun yandexSearch(): String {
+        val items = if (yandexHasTwin) {
+            """{"id": 77, "title": "Song", "durationMs": 100500, "available": true, "artists": [{"id": 1, "name": "A"}]}"""
+        } else {
+            ""
+        }
+        return """{"result": {"tracks": {"results": [$items]}}}"""
+    }
+
+    private fun count(path: String) = paths.count { it == path }
+
+    private fun core(connectYandex: Boolean = true): MusicCore {
+        if (connectYandex) {
+            secrets.put(
+                "service.yandex",
+                SonarJson.encodeToString(
+                    StoredService.serializer(YandexCreds.serializer()),
+                    StoredService(YandexCreds("y0_tok"), ServiceAccount(name = "Ян", uid = "7")),
+                ),
+            )
+        }
+        val clients = ServiceClients(
+            soundCloud = { SoundCloud(it.clientId, it.oauthToken, apiBase = base("/v2")) },
+            yandex = { Yandex(it, baseUrl = base("/ym")) },
+            publicClientId = { "n".repeat(32) },
+            landedUrl = { it },
+        )
+        return MusicCore(secrets, clients, { null }, clockMs = { 1_700_000_000_000L }, ioDispatcher = Dispatchers.Unconfined)
+    }
+
+    private val song = Track(ref = "sc:9", title = "Song", artist = "A", durationMs = 100_000)
+
+    private val scStream = StreamSource.Hls("https://cdn.example/9.m3u8", "AAC 160")
+
+    @Test
+    fun ownStreamPlaysWithoutFallback() = runBlocking<Unit> {
+        val played = core().playable(song)
+        assertEquals(scStream, played.source)
+        assertNull(played.via)
+        assertEquals(0, count("/ym/search"))
+    }
+
+    @Test
+    fun localAndUnknownTracksSkipFallback() = runBlocking<Unit> {
+        assertFailsWith<Exception> { core().playable(Track(ref = "zz:1", title = "x", artist = "y")) }
+        assertEquals(0, count("/ym/search"))
+    }
+
+    @Test
+    fun snippetIsReplacedByFullTrackFromYandex() = runBlocking<Unit> {
+        scPolicy = "SNIP"
+        val core = core()
+        val played = core.playable(song)
+        assertEquals(StreamSource.File(yandexLink, "MP3 320 · Яндекс Музыка"), played.source)
+        assertEquals(FallbackVia("ym:77", ServiceID.Ym, ServiceID.Sc, FallbackReason.Preview), played.via)
+        // замена запомнена: повторный запрос играет её же и не ищет заново
+        val searches = count("/ym/search")
+        assertEquals(played.via, core.playable(song).via)
+        assertEquals(searches, count("/ym/search"))
+    }
+
+    @Test
+    fun snippetWithoutReplacementPlaysPreview() = runBlocking<Unit> {
+        scPolicy = "SNIP"
+        yandexHasTwin = false
+        val played = core().playable(song)
+        assertEquals(scStream, played.source)
+        assertNull(played.via)
+    }
+
+    @Test
+    fun snippetWithYandexNotConnectedPlaysPreview() = runBlocking<Unit> {
+        scPolicy = "SNIP"
+        val played = core(connectYandex = false).playable(song)
+        assertEquals(scStream, played.source)
+        assertNull(played.via)
+        assertEquals(0, count("/ym/search"))
+    }
+
+    @Test
+    fun disabledFallbackPlaysPreviewOnly() = runBlocking<Unit> {
+        scPolicy = "SNIP"
+        val core = core()
+        core.configure(maxKbps = 320, soundCloudViaYandex = false, fallback = FallbackSettings(enabled = false))
+        val played = core.playable(song)
+        assertNull(played.via)
+        assertEquals(0, count("/ym/search"))
+    }
+
+    @Test
+    fun failedStreamFallsBackOnlyForNonNetworkErrors() = runBlocking<Unit> {
+        scTrackStatus = 500
+        val played = core().playable(song)
+        assertEquals(FallbackVia("ym:77", ServiceID.Ym, ServiceID.Sc, FallbackReason.Failed), played.via)
+    }
+
+    @Test
+    fun pinnedServiceGoesFirst() = runBlocking<Unit> {
+        val played = core().playable(song, pin = ServiceID.Ym)
+        assertEquals(FallbackVia("ym:77", ServiceID.Ym, ServiceID.Sc, FallbackReason.Pinned), played.via)
+        assertEquals(0, count("/v2/media/9"), "свой поток не трогали")
+    }
+
+    @Test
+    fun pinnedOwnServiceIsLabeled() = runBlocking<Unit> {
+        val played = core().playable(song, pin = ServiceID.Sc)
+        assertNull(played.via)
+        assertEquals("AAC 160 · SoundCloud", played.source.quality)
+    }
+
+    @Test
+    fun soundCloudViaYandexPrefersYandexWithoutToast() = runBlocking<Unit> {
+        val core = core()
+        core.configure(maxKbps = 320, soundCloudViaYandex = true)
+        val played = core.playable(song)
+        assertEquals(FallbackVia("ym:77", ServiceID.Ym, ServiceID.Sc, FallbackReason.Preferred), played.via)
+        assertNull(FallbackPlan.toast(played.via))
+    }
+
+    @Test
+    fun safeModeSkipsSoundCloudViaYandex() = runBlocking<Unit> {
+        val core = core()
+        core.configure(maxKbps = 320, soundCloudViaYandex = true)
+        val played = core.playable(song, safe = true)
+        assertEquals(scStream, played.source)
+        assertNull(played.via)
+    }
+
+    @Test
+    fun brokenOwnStreamGoesStraightToReplacement() = runBlocking<Unit> {
+        val played = core().playable(song, broken = true)
+        assertEquals(FallbackReason.Failed, played.via?.reason)
+        assertEquals(ServiceID.Ym, played.via?.service)
+    }
+
+    @Test
+    fun aliasMemoryRemembersMissAndFound() = runBlocking<Unit> {
+        yandexHasTwin = false
+        val core = core()
+        val wanted = assertNotNull(core.fallbackMatch("sc:9", song))
+        assertNull(core.aliasRef("sc:9", wanted, ServiceID.Ym))
+        val searches = count("/ym/search")
+        assertNull(core.aliasRef("sc:9", wanted, ServiceID.Ym), "«нет» помнится на сеанс")
+        assertEquals(searches, count("/ym/search"))
+    }
+
+    @Test
+    fun playSourcesListsOwnAndFoundTwins() = runBlocking<Unit> {
+        val sources = core().playSources(song)
+        assertEquals(listOf(ServiceID.Sc, ServiceID.Ym), sources)
+        assertEquals(emptyList(), core().playSources(Track(ref = "local:1", title = "x", artist = "y")))
+    }
+
+    @Test
+    fun yandexTrackTwinIsSearchedOnSoundCloud() = runBlocking<Unit> {
+        val core = core()
+        val ym = Track(ref = "ym:77", title = "Song", artist = "A", durationMs = 100_000)
+        assertTrue(core.canSearch(ServiceID.Sc))
+        assertEquals(null, core.aliasRef("ym:77", assertNotNull(core.fallbackMatch("ym:77", ym)), ServiceID.Sc))
+        assertEquals(1, count("/v2/search/tracks"))
+    }
+
+    @Test
+    fun cancellationIsNotSwallowed() {
+        val core = core()
+        assertFailsWith<CancellationException> {
+            runBlocking {
+                val job = kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]!!
+                job.cancel()
+                core.playable(song)
+            }
+        }
+    }
+}

@@ -45,6 +45,8 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.res.painterResource
 import com.folzy.sonar.R
 import com.folzy.sonar.core.i18n.t
+import com.folzy.sonar.playback.PlaybackState
+import com.folzy.sonar.ui.components.CoverImage
 import com.folzy.sonar.ui.theme.Sp
 import com.folzy.sonar.ui.theme.SonarTheme
 import com.folzy.sonar.ui.theme.Theme
@@ -60,9 +62,36 @@ data class MiniPlayerState(
     val artist: String,
     val isPlaying: Boolean,
     val isLiked: Boolean,
-    /** Доля трека 0..1. */
-    val progress: Float,
+    /** Доля трека 0..1; лямбда, чтобы позицию читала только полоска и перерисовывалась она одна, а не вся панель. */
+    val progress: () -> Float,
+    val coverUrl: String? = null,
 )
+
+/** Доля трека 0..1; при неизвестной длине (0) — 0. */
+fun playbackProgress(playback: PlaybackState): Float {
+    val fraction = if (playback.durationMs > 0) playback.positionMs.toFloat() / playback.durationMs else 0f
+    return fraction.coerceIn(0f, 1f)
+}
+
+/**
+ * Состояние мини-плеера из состояния плеера: нет трека — `null` (мини-плеера нет). [likedRefs] — ссылки треков в
+ * Любимых. [progress] по умолчанию — доля из [playback] на момент вызова.
+ */
+fun miniPlayerState(
+    playback: PlaybackState,
+    likedRefs: Set<String>,
+    progress: () -> Float = { playbackProgress(playback) },
+): MiniPlayerState? {
+    val track = playback.current ?: return null
+    return MiniPlayerState(
+        title = track.title,
+        artist = track.artist,
+        isPlaying = playback.isPlaying,
+        isLiked = track.ref in likedRefs,
+        progress = progress,
+        coverUrl = track.coverUrl,
+    )
+}
 
 private val CoverSide = 40.dp
 private val CoverRadius = 8.dp
@@ -119,7 +148,7 @@ fun MiniPlayer(
                     .padding(start = padStart, end = if (compact) PadEndCompact else PadEndExpanded),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Cover()
+                CoverImage(state.coverUrl, CoverSide, CoverRadius)
                 Spacer(Modifier.width(gap))
                 Column(Modifier.weight(1f)) {
                     Text(state.title, style = TitleStyle, color = Theme.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -160,17 +189,6 @@ fun MiniPlayer(
     }
 }
 
-/** Заглушка обложки: картинки появятся вместе с загрузкой (в `MiniPlayerState` пока нет адреса). */
-@Composable
-private fun Cover() {
-    Box(
-        Modifier.size(CoverSide).clip(RoundedCornerShape(CoverRadius)).background(Theme.raisedHigh),
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(painterResource(R.drawable.ic_music), contentDescription = null, tint = Theme.placeholderInk, modifier = Modifier.size(IconSide))
-    }
-}
-
 @Composable
 private fun MiniButton(icon: Int, tint: Color, description: String, onClick: () -> Unit) {
     Box(
@@ -183,8 +201,9 @@ private fun MiniButton(icon: Int, tint: Color, description: String, onClick: () 
 
 /** Полоска прогресса внутри капсулы: начинается там же, где название, справа — от скругления. */
 @Composable
-private fun ProgressLine(progress: Float, start: Dp, end: Dp, modifier: Modifier = Modifier) {
-    val shown by animateFloatAsState(progress.coerceIn(0f, 1f), tween(PROGRESS_SMOOTHING_MS, easing = LinearEasing), label = "mini-progress")
+private fun ProgressLine(progress: () -> Float, start: Dp, end: Dp, modifier: Modifier = Modifier) {
+    // позицию читаем здесь, а не в `MiniPlayer`: от тиков перерисовывается только полоска
+    val shown by animateFloatAsState(progress().coerceIn(0f, 1f), tween(PROGRESS_SMOOTHING_MS, easing = LinearEasing), label = "mini-progress")
     Box(
         modifier
             .fillMaxWidth()
@@ -198,7 +217,7 @@ private fun ProgressLine(progress: Float, start: Dp, end: Dp, modifier: Modifier
 }
 
 private val DemoState = MiniPlayerState(
-    title = "Demo track", artist = "Demo artist", isPlaying = true, isLiked = true, progress = 0.4f,
+    title = "Demo track", artist = "Demo artist", isPlaying = true, isLiked = true, progress = { 0.4f },
 )
 
 @Preview(widthDp = 360, heightDp = 80, showBackground = true, backgroundColor = 0xFF0E0E0E)

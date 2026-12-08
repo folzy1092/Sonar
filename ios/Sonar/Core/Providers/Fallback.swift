@@ -4,6 +4,7 @@ import Foundation
 // свой поток трека не играет — тот же трек ищется в других сервисах по порядку `audio.fallback_order`
 // и играет оттуда. Сверка строгая (`TrackMatch`): не нашлось точно того же — лучше не играть ничего,
 // чем чужой ремикс. «SoundCloud через Яндекс» (`audio.sc_via_yandex`) — тот же механизм, Яндекс первым.
+// **Правила менять во всех местах: iOS, Windows, Android** (`android/.../core/providers/Fallback.kt`).
 
 /// Почему трек играет не со своего сервиса (`Reason` в `providers/unplayable.rs`).
 enum FallbackReason: String, Sendable, Codable {

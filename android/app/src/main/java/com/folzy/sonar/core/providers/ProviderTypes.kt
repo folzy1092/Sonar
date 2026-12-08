@@ -54,4 +54,12 @@ class Unplayable(
     val reason: FallbackReason,
     override val message: String,
     val preview: StreamSource? = null,
-) : Exception(message)
+) : Exception(message) {
+    companion object {
+        /** Причина ошибки потока: своя у `Unplayable`, остальное — «не открылся». */
+        fun reason(of: Throwable): FallbackReason = (of as? Unplayable)?.reason ?: FallbackReason.Failed
+
+        /** Отрывок из ошибки, если он есть. */
+        fun preview(of: Throwable): StreamSource? = (of as? Unplayable)?.preview
+    }
+}

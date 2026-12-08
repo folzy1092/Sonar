@@ -78,7 +78,7 @@ export function fallbackNotice(via: Via | null | undefined, ref: string, shown: 
  *  сервиса — null: подпись не нужна. Зеркало `PlaysFrom.service` на iPhone. */
 export function playsFromService(ref: string | null | undefined, via: Via | null | undefined, source: ServiceId | null = null): ServiceInfo | null {
   // любой трек, который играет не из своего сервиса (резерв), а не только Spotify (владелец 2026-12-07: «играет Яндекс,
-  // а показывает SoundCloud»); менять в обоих местах — iPhone `PlaysFrom` в Fallback.swift
+  // а показывает SoundCloud»); менять во всех местах — iPhone `PlaysFrom` в Fallback.swift, Android `PlaysFrom` в Fallback.kt
   const own = serviceOf(ref)
   if (!own) return null
   const real = byId(via?.service ?? source)

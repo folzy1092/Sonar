@@ -48,9 +48,10 @@ import okhttp3.Response
 // **Правила менять во всех местах: iOS, Windows, Android.** Ключи (в хранилище секретов), поиск, ссылки на поток с кэшем,
 // страницы исполнителя / альбома / плейлиста. Экраны и плеер ходят в сервисы только через него. В сервисы ходит сам телефон,
 // со своего IP. Сеть — только через `Http`.
-// Не перенесено: YouTube Music и Spotify (A9) — места помечены «A9», кода нет; резервный сервис
-// (`MusicCore+Fallback.swift`, A2); «Поделиться» и «Релизы» (`MusicCore+Share/Releases/Shared`); `CredentialSync` (A4);
+// Не перенесено: YouTube Music и Spotify (A9) — места помечены «A9», кода нет; «Поделиться» и «Релизы» (`MusicCore+Share/Releases/Shared`); `CredentialSync` (A4);
 // `downloadSource` (скачивание, вместе с резервом).
+// Резервный сервис — `MusicCoreFallback.kt` (`playable`, `playSources`); его состояние (замены, пары ref → ref, настройки) —
+// `FallbackState`, одно поле `fallbackState`.
 // Вызовы SoundCloud с починкой ключей и тихий вход — в `SoundCloudSession.kt` (вынесено, чтобы файл не рос).
 // Актор Swift здесь — класс: состояние под одним замком (`lock`, короткие секции без приостановки), сетевые вызовы идут
 // мимо замка — как реентерабельный актор: пока один запрос ждёт сеть, остальные работают.
@@ -141,7 +142,7 @@ class MusicCore(
     private val clients: ServiceClients = ServiceClients(),
     /** Вход SoundCloud с сервера Sonar (`GET /services/credentials`, шаг починки перед плашкой); нет входа в аккаунт, сервера или сети — null. Подставит A4. */
     private val serverCreds: suspend () -> SoundCloudCreds? = { null },
-    private val journal: Journal = Journal.None,
+    internal val journal: Journal = Journal.None,
     private val clockMs: () -> Long = System::currentTimeMillis,
     /** Где читаем и пишем секреты: Keystore медленный, на главном потоке ему не место. Тесты подставляют `Unconfined`. */
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
@@ -191,6 +192,9 @@ class MusicCore(
     /** Сырой JSON треков SoundCloud — в нём варианты потока. */
     private val soundCloudRaw = HashMap<String, JsonElement>()
     private val streams = HashMap<String, Pair<StreamSource, Long>>()
+
+    /** Состояние резерва: что играет вместо трека, найденные пары ref → ref, настройки (`MusicCoreFallback.kt`). */
+    internal val fallbackState = FallbackState()
 
     /** «Все треки» исполнителей, открытых последними. */
     private val artistTracksCache = HashMap<String, List<ArtistTrack>>()
@@ -259,13 +263,18 @@ class MusicCore(
 
     // Подключение
 
-    /** Потолок битрейта Яндекса и «SoundCloud через Яндекс» (`youTubeHigh` и резерв добавят A9 и A2). */
-    fun configure(maxKbps: Int, soundCloudViaYandex: Boolean) {
+    /**
+     * Потолок битрейта Яндекса, «SoundCloud через Яндекс» и настройки резерва (`youTubeHigh` добавит A9). `fallback` — null:
+     * оставить прежние. Поменялись правила — прежние замены не годятся, следующий трек решит заново.
+     */
+    fun configure(maxKbps: Int, soundCloudViaYandex: Boolean, fallback: FallbackSettings? = null) {
         locked {
             if (maxKbps != this.maxKbps) streams.clear()
             this.maxKbps = maxKbps
         }
+        val viaYandexChanged = soundCloudViaYandex != this.soundCloudViaYandex
         this.soundCloudViaYandex = soundCloudViaYandex
+        fallbackState.configure(fallback, rulesChanged = viaYandexChanged)
     }
 
     suspend fun connectSoundCloud(creds: SoundCloudCreds): ServiceAccount {
@@ -369,6 +378,26 @@ class MusicCore(
     private suspend fun yandex(): Yandex {
         loaded.await()
         return yandexClient()
+    }
+
+    /** Вход с диска прочитан — до этого `hasYandex` ещё «нет» (резерв решает, где искать, до первого запроса потока). */
+    internal suspend fun ready() {
+        loaded.await()
+    }
+
+    /** Забыть запомненную ссылку на поток `ref` (резерв: сломалась замена). */
+    internal fun forgetStream(ref: String) {
+        locked { streams.remove(ref) }
+    }
+
+    /** Сырой JSON трека SoundCloud, если он уже виден ядру (из поиска или потока). */
+    internal fun cachedRaw(ref: String): JsonElement? = locked { soundCloudRaw[ref] }
+
+    internal fun rememberRaw(ref: String, json: JsonElement) {
+        locked {
+            if (soundCloudRaw.size > RAW_LIMIT) soundCloudRaw.clear()
+            soundCloudRaw[ref] = json
+        }
     }
 
     /** Сырой JSON SoundCloud → модели; JSON запоминаем для потока. */
@@ -615,7 +644,7 @@ class MusicCore(
     // Поток
 
     /**
-     * Свой поток трека `sc:123` / `ym:456` — без резерва (его даст A2). `fresh` — не брать из кэша (ссылка протухла).
+     * Свой поток трека `sc:123` / `ym:456` — без резерва (с ним — `playable` в `MusicCoreFallback.kt`). `fresh` — не брать из кэша (ссылка протухла).
      * `safe` — запасной путь, если поток не открылся: без FLAC (Яндекс — mp3 до 320). Не играет — `Unplayable` с причиной.
      * YouTube Music (`yt:`) — A9: пока «не играет», трек сыграет резервный сервис.
      */

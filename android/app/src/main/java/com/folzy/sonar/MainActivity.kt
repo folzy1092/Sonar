@@ -12,6 +12,7 @@ import androidx.compose.ui.Modifier
 import com.folzy.sonar.app.root.RootScreen
 import com.folzy.sonar.core.i18n.I18n
 import com.folzy.sonar.features.settings.SoundCloudRelogin
+import com.folzy.sonar.playback.rememberPlayer
 import com.folzy.sonar.features.settings.SoundCloudReloginHost
 import com.folzy.sonar.ui.theme.SonarTheme
 
@@ -30,7 +31,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             SonarTheme {
                 Box(Modifier.fillMaxSize()) {
-                    RootScreen()
+                    RootScreen(rememberPlayer())
                     SoundCloudReloginHost()
                 }
             }

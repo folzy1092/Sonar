@@ -14,6 +14,7 @@ enum RepeatMode: String, Codable, Sendable {
 }
 
 /// Очередь без побочных эффектов — порт `windows/src/player/queue.ts` (с теми же тестами).
+/// Менять во всех местах: Windows (`queue.ts`), iOS (этот файл), Android (`playback/Queue.kt`).
 enum QueueMath {
     /// Порядок индексов треков. При перемешивании текущий трек остаётся первым.
     static func makeOrder(length: Int, current: Int, shuffle: Bool, random: () -> Double = { Double.random(in: 0 ..< 1) }) -> [Int] {

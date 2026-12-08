@@ -1,0 +1,104 @@
+package com.folzy.sonar.playback
+
+import android.content.Context
+import android.os.PowerManager
+import androidx.media3.common.ForwardingPlayer
+import androidx.media3.common.Player
+import androidx.media3.exoplayer.ExoPlayer
+
+/** Что `QueuePlayer` берёт у сервиса: нашу очередь и загрузку текущего трека. Все вызовы — на главном потоке. */
+internal interface QueueHost {
+    /** Есть куда «вперёд» по нашей очереди. */
+    val hasNext: Boolean
+
+    /** В очереди есть трек (работает «назад»). */
+    val hasQueue: Boolean
+
+    /** Ссылка на поток текущего трека ещё разрешается: в ExoPlayer пока лежит прошлый трек. */
+    val isLoading: Boolean
+
+    /** Трек не открылся или очередь остановилась: текущий трек в очереди есть, а ExoPlayer — в `STATE_IDLE`. */
+    val isStopped: Boolean
+
+    fun next()
+
+    fun previous()
+
+    /** Во время загрузки «играть / пауза» — только желание: ExoPlayer не трогаем, его запустит сама загрузка. */
+    fun setWantPlay(play: Boolean)
+
+    /** Открыть текущий трек заново (после остановки) и играть. */
+    fun reloadCurrent()
+}
+
+/**
+ * Плеер для сессии: «вперёд» / «назад» с уведомления, экрана блокировки и гарнитуры идут в нашу очередь, а не в
+ * двухэлементный плейлист ExoPlayer. «Играть» / «пауза» / `prepare` во время загрузки и после остановки тоже идут в
+ * сервис: у ExoPlayer в эти моменты лежит прошлый трек (или ничего), и его `play()` заиграл бы не то.
+ */
+internal class QueuePlayer(player: ExoPlayer, private val host: QueueHost) : ForwardingPlayer(player) {
+    private val nextCommands = intArrayOf(Player.COMMAND_SEEK_TO_NEXT, Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
+    private val previousCommands = intArrayOf(Player.COMMAND_SEEK_TO_PREVIOUS, Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
+
+    override fun getAvailableCommands(): Player.Commands {
+        val builder = super.getAvailableCommands().buildUpon()
+        nextCommands.forEach { builder.addIf(it, host.hasNext).removeIf(it, !host.hasNext) }
+        previousCommands.forEach { builder.addIf(it, host.hasQueue).removeIf(it, !host.hasQueue) }
+        return builder.build()
+    }
+
+    override fun isCommandAvailable(command: Int): Boolean = availableCommands.contains(command)
+
+    override fun hasNextMediaItem(): Boolean = host.hasNext
+
+    override fun seekToNext() = host.next()
+
+    override fun seekToNextMediaItem() = host.next()
+
+    override fun seekToPrevious() = host.previous()
+
+    override fun seekToPreviousMediaItem() = host.previous()
+
+    override fun play() = setPlayWhenReady(true)
+
+    override fun pause() = setPlayWhenReady(false)
+
+    override fun setPlayWhenReady(playWhenReady: Boolean) {
+        when {
+            host.isLoading -> host.setWantPlay(playWhenReady)
+            host.isStopped && playWhenReady -> host.reloadCurrent()
+            else -> super.setPlayWhenReady(playWhenReady)
+        }
+    }
+
+    override fun prepare() {
+        when {
+            host.isLoading -> Unit
+            host.isStopped -> host.reloadCurrent()
+            else -> super.prepare()
+        }
+    }
+}
+
+/**
+ * Не даёт процессору уснуть, пока разрешается ссылка на трек. ExoPlayer держит свой wake lock только когда играет, а
+ * на время загрузки мы его ставим на паузу — без этого при выключенном экране процессор засыпает посреди запроса.
+ * Как `BackgroundHold` на iPhone (`PlaybackEngine.swift`). Сам снимается через [TIMEOUT_MS], если о нём забыли.
+ */
+internal class LoadWakeLock(context: Context) {
+    private val lock = (context.getSystemService(Context.POWER_SERVICE) as PowerManager)
+        .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, TAG)
+        .apply { setReferenceCounted(false) }
+
+    /** Взять (или продлить, если уже взят). */
+    fun acquire() = lock.acquire(TIMEOUT_MS)
+
+    fun release() {
+        if (lock.isHeld) lock.release()
+    }
+
+    companion object {
+        private const val TAG = "sonar:load"
+        const val TIMEOUT_MS = 60_000L
+    }
+}

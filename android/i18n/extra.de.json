@@ -40,5 +40,12 @@
  "Яндекс Музыка не подключена — открой Профиль → Сервисы": "Yandex Music ist nicht verbunden — öffne Profil → Dienste",
  "SoundCloud: не нашёл client_id на сайте — вставь свой в Профиль → Сервисы": "SoundCloud: Auf der Seite wurde keine client_id gefunden — füge deine eigene unter Profil → Dienste ein",
  "SoundCloud: вход устарел — войди в SoundCloud заново": "SoundCloud: Die Anmeldung ist abgelaufen — melde dich bei SoundCloud neu an",
- "Не удалось сохранить вход в защищённом хранилище телефона — попробуй ещё раз": "Die Anmeldung konnte nicht im geschützten Speicher des Telefons gespeichert werden — versuche es erneut"
+ "Не удалось сохранить вход в защищённом хранилище телефона — попробуй ещё раз": "Die Anmeldung konnte nicht im geschützten Speicher des Telefons gespeichert werden — versuche es erneut",
+ "поток не открылся": "Stream ließ sich nicht öffnen",
+ "Трек не открылся": "Titel konnte nicht geöffnet werden",
+ "Отправлено в {time}": "Gesendet um {time}",
+ "Не уходит: {reason}": "Wird nicht gesendet: {reason}",
+ "Не уходит: {reason} · последний раз в {time}": "Wird nicht gesendet: {reason} · zuletzt um {time}",
+ "нет связи": "keine Verbindung",
+ "Не играет «{title}»: {reason}": "„{title}“ lässt sich nicht abspielen: {reason}"
 }
