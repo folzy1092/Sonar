@@ -1,5 +1,6 @@
 package com.folzy.sonar.features.settings
 
+import android.content.Context
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -16,17 +17,24 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import com.folzy.sonar.R
 import com.folzy.sonar.SonarApp
 import com.folzy.sonar.core.account.AccountState
 import com.folzy.sonar.core.i18n.t
+import com.folzy.sonar.features.player.EqualizerLogic
+import com.folzy.sonar.features.player.EqualizerSheet
+import com.folzy.sonar.features.player.EqualizerUserPresets
+import com.folzy.sonar.playback.SharedPrefsSoundStore
+import com.folzy.sonar.playback.SoundPrefs
 import com.folzy.sonar.ui.theme.Sp
 import com.folzy.sonar.ui.theme.Theme
 import com.folzy.sonar.ui.theme.TypeScale
 
 // Корень вкладки «Профиль» → настройки (iOS — `ProfileView.swift`: шапка, поиск по настройкам, разделы). Пока здесь аккаунт
-// (вход / выход, безопасность, устройства), «Сервисы» и «Отправить журнал»; остальные разделы появятся по этапам вместе
+// (вход / выход, безопасность, устройства), «Сервисы», «Звук» (строка «Эквалайзер» со сводкой, как в «Аудио» iPhone —
+// `AudioSettingsView.swift`) и «Отправить журнал»; остальные разделы появятся по этапам вместе
 // со своими экранами — пустых пунктов нет.
 
 @Composable
@@ -65,6 +73,7 @@ fun SettingsScreen(onOpenServices: () -> Unit, contentPadding: PaddingValues, mo
                 )
             }
         }
+        item { SoundSection() }
         (accountState as? AccountState.SignedIn)?.let { signedIn ->
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(Sp.s5)) {
@@ -76,4 +85,22 @@ fun SettingsScreen(onOpenServices: () -> Unit, contentPadding: PaddingValues, mo
         item { ReportLogSection() }
     }
     if (showSignIn) SignInDialog(account, onDismiss = { showSignIn = false })
+}
+
+/** Раздел «Звук»: строка «Эквалайзер» со сводкой («Выключен» · «Ровно» · пресет · «Своя кривая») — тап открывает лист. */
+@Composable
+private fun SoundSection() {
+    val context = LocalContext.current
+    val prefs = remember { SoundPrefs.of(context) }
+    val presets = remember { SharedPrefsSoundStore(context.getSharedPreferences(SoundPrefs.PREFS_NAME, Context.MODE_PRIVATE)) }
+    val sound by prefs.state.collectAsState()
+    var open by remember { mutableStateOf(false) }
+    // свои пресеты меняются только в листе: после его закрытия сводка читает их заново
+    val summary = remember(sound, open) {
+        EqualizerLogic.summary(sound.eqGains, sound.eqEnabled, EqualizerUserPresets.load(presets)) { t(it) }
+    }
+    SettingsSection(title = t("Звук")) {
+        LinkRow(icon = R.drawable.ic_sliders, title = t("Эквалайзер"), value = summary, onClick = { open = true })
+    }
+    if (open) EqualizerSheet(onDismiss = { open = false })
 }

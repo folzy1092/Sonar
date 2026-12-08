@@ -26,6 +26,9 @@ import com.folzy.sonar.core.account.SessionVault
 import com.folzy.sonar.core.account.MusicCoreCredentialHost
 import com.folzy.sonar.core.i18n.t
 import com.folzy.sonar.core.library.RemovedTracks
+import com.folzy.sonar.core.lyrics.LyricsOffsets
+import com.folzy.sonar.core.lyrics.LyricsStore
+import com.folzy.sonar.core.lyrics.LyricsStoreFactory
 import com.folzy.sonar.core.net.OfflineFlag
 import com.folzy.sonar.core.providers.FallbackAnnouncer
 import com.folzy.sonar.core.providers.Journal
@@ -117,6 +120,18 @@ class SonarApp : Application() {
             api = AccountAPI(apiClient),
             device = { DeviceInfo.current(this, it) },
             enabled = ::serverEnabled,
+        )
+    }
+
+    /** Тексты песен (A5): кэш в `cacheDir/lyrics`, сдвиги в `SharedPreferences` "lyrics"; сеть — общие клиенты. */
+    val lyricsStore: LyricsStore by lazy {
+        LyricsStoreFactory.create(
+            cacheDir = File(cacheDir, "lyrics"),
+            prefs = getSharedPreferences(LyricsOffsets.PREFS_NAME, Context.MODE_PRIVATE),
+            api = apiClient,
+            signedIn = { accountStore.sessionToken != null },
+            isLiked = { library.isLiked(it) },
+            journal = appJournal,
         )
     }
 
@@ -230,6 +245,7 @@ class SonarApp : Application() {
         connectAccount()
         connectPlayer()
         connectLifecycle()
+        appScope.launch(Dispatchers.IO) { lyricsStore.prune() }
     }
 
     /**
@@ -373,6 +389,9 @@ class SonarApp : Application() {
 
         /** Аккаунт Sonar: вход, ворота, события входа / выхода. */
         val account: AccountStore get() = instance.accountStore
+
+        /** Тексты песен: состояние, загрузка, предзагрузка, сдвиг синхронизации. */
+        val lyrics: LyricsStore get() = instance.lyricsStore
 
         /** Синк медиатеки: «Синхронизировать», «Отправить / Получить целиком», защита от массового удаления. */
         val sync: SyncService get() = instance.syncService

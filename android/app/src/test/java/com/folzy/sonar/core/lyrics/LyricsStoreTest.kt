@@ -1,0 +1,321 @@
+package com.folzy.sonar.core.lyrics
+
+import com.folzy.sonar.core.model.Track
+import java.io.File
+import java.io.IOException
+import kotlin.test.assertEquals
+import kotlin.test.assertIs
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Before
+import org.junit.Test
+
+/** `LyricsStore`: память → кэш → поиск, смена трека посреди загрузки, «не найдено», сбой, сдвиги. */
+class LyricsStoreTest {
+    private lateinit var dir: File
+    private lateinit var cache: LyricsCache
+    private lateinit var job: Job
+    private var now = 1_700_000_000_000L
+    private val saved = mutableListOf<Map<String, Int>>()
+
+    private val a = Track(ref = "sc:1", title = "A", artist = "X", durationMs = 100_000)
+    private val b = Track(ref = "sc:2", title = "B", artist = "X", durationMs = 100_000)
+
+    @Before
+    fun setUp() {
+        dir = File.createTempFile("lyrics-store", "").also { it.delete(); it.mkdirs() }
+        cache = LyricsCache(dir)
+        job = Job()
+    }
+
+    @After
+    fun tearDown() {
+        job.cancel()
+        dir.deleteRecursively()
+    }
+
+    private fun lyrics(text: String) =
+        Lyrics.build(listOf(LyricLine(0, 1.0, 2.0, text, emptyList())), synced = true, source = "lrclib")
+
+    /** Поставщик: ответ по ref через [answer], всё записывается. */
+    private class Provider(var answer: suspend (LyricsQuery) -> Lyrics?) : LyricsProviding {
+        val finds = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val rechecked = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val own = java.util.concurrent.CopyOnWriteArrayList<String>()
+        var ownResult: Lyrics? = null
+
+        override suspend fun find(query: LyricsQuery): Lyrics? {
+            finds += query.key
+            return answer(query)
+        }
+
+        override suspend fun recheck(key: String) {
+            rechecked += key
+        }
+
+        override suspend fun recheckOwn(query: LyricsQuery, cached: Lyrics): Lyrics? {
+            own += query.key
+            return ownResult
+        }
+    }
+
+    private fun store(
+        provider: LyricsProviding,
+        offline: Boolean = false,
+        isLiked: (String) -> Boolean = { false },
+        initial: Map<String, Int> = emptyMap(),
+    ) = LyricsStore(
+        provider = provider,
+        cache = cache,
+        offsetStore = LyricsOffsets(initial) { saved += it },
+        scope = CoroutineScope(job + Dispatchers.Default),
+        isLiked = isLiked,
+        offline = { offline },
+        clock = { now },
+        io = Dispatchers.Default,
+    )
+
+    private fun LyricsStore.foundText(): String? = (state.value as? LyricsState.Found)?.lyrics?.lines?.first()?.text
+
+    @Test
+    fun `search result is shown and cached`() = runBlocking {
+        val provider = Provider { lyrics("текст ${it.key}") }
+        val store = store(provider)
+        assertEquals(LyricsState.Idle, store.state.value)
+        store.load(a)
+        assertEquals("текст sc:1", store.foundText())
+        assertEquals("sc:1", store.trackRef.value)
+        assertIs<LyricsCache.Cached.Text>(cache.lookup("sc:1", now))
+        Unit
+    }
+
+    @Test
+    fun `second load of the same track does not search again`() = runBlocking {
+        val provider = Provider { lyrics("x") }
+        val store = store(provider)
+        store.load(a)
+        store.load(a)
+        assertEquals(listOf("sc:1"), provider.finds.toList())
+    }
+
+    @Test
+    fun `memory then cache then search`() = runBlocking {
+        val provider = Provider { lyrics("из сети") }
+        cache.put("sc:2", lyrics("из кэша"), now)
+        val store = store(provider)
+        store.load(b)
+        assertEquals("из кэша", store.foundText())
+        assertTrue(provider.finds.isEmpty())
+
+        store.load(a)
+        store.load(b) // теперь из памяти, даже если файл пропал
+        cache.remove("sc:2")
+        store.load(a)
+        store.load(b)
+        assertEquals("из кэша", store.foundText())
+        assertEquals(listOf("sc:1"), provider.finds.toList())
+    }
+
+    @Test
+    fun `track change mid load never shows the old text`() = runBlocking {
+        val gate = CompletableDeferred<Unit>()
+        val provider = Provider { query ->
+            if (query.key == "sc:1") gate.await()
+            lyrics("текст ${query.key}")
+        }
+        val store = store(provider)
+        val first = async(Dispatchers.Default) { store.load(a) }
+        while (provider.finds.isEmpty()) delay(5)
+        store.load(b)
+        assertEquals("текст sc:2", store.foundText())
+        gate.complete(Unit)
+        first.await()
+        assertEquals("sc:2", store.trackRef.value)
+        assertEquals("текст sc:2", store.foundText())
+        // старый текст всё равно лёг в кэш — пригодится, когда трек вернётся
+        assertIs<LyricsCache.Cached.Text>(cache.lookup("sc:1", now))
+        Unit
+    }
+
+    @Test
+    fun `not found is cached for 30 minutes`() = runBlocking {
+        val provider = Provider { null }
+        val store = store(provider)
+        store.load(a)
+        assertEquals(LyricsState.NotFound, store.state.value)
+
+        val again = store(provider) // новый запуск — память пуста, «не найдено» в кэше
+        again.load(a)
+        assertEquals(LyricsState.NotFound, again.state.value)
+        assertEquals(1, provider.finds.size)
+
+        now += LyricsCache.RECHECK_MS
+        val later = store(provider)
+        later.load(a)
+        assertEquals(2, provider.finds.size)
+    }
+
+    @Test
+    fun `empty lines count as not found`() = runBlocking {
+        val store = store(Provider { Lyrics(emptyList(), synced = false, source = "x") })
+        store.load(a)
+        assertEquals(LyricsState.NotFound, store.state.value)
+    }
+
+    @Test
+    fun `network failure is Failed and not cached and next load retries`() = runBlocking {
+        var broken = true
+        val provider = Provider { if (broken) throw IOException("нет сети") else lyrics("ок") }
+        val store = store(provider)
+        store.load(a)
+        assertEquals(LyricsState.Failed, store.state.value)
+        assertNull(cache.lookup("sc:1", now))
+        broken = false
+        store.load(a)
+        assertEquals("ок", store.foundText())
+        assertEquals(2, provider.finds.size)
+    }
+
+    @Test
+    fun `preload fills memory without touching the screen`() = runBlocking {
+        val provider = Provider { lyrics("предзагрузка") }
+        val store = store(provider)
+        store.preload(b)
+        assertEquals(LyricsState.Idle, store.state.value)
+        assertNull(store.trackRef.value)
+        store.load(b)
+        assertEquals("предзагрузка", store.foundText())
+        assertEquals(1, provider.finds.size)
+    }
+
+    @Test
+    fun `preload swallows failures`() = runBlocking {
+        val store = store(Provider { throw IOException("нет сети") })
+        store.preload(b)
+        assertEquals(LyricsState.Idle, store.state.value)
+    }
+
+    @Test
+    fun `reload goes past memory and cache and resets misses`() = runBlocking {
+        var text = "старый"
+        val provider = Provider { lyrics(text) }
+        val store = store(provider)
+        store.load(a)
+        text = "новый"
+        store.reload(a)
+        assertEquals("новый", store.foundText())
+        assertEquals(listOf("sc:1"), provider.rechecked.toList())
+        assertEquals(2, provider.finds.size)
+    }
+
+    @Test
+    fun `reset forgets the current track`() = runBlocking {
+        val store = store(Provider { lyrics("x") })
+        store.load(a)
+        store.reset()
+        assertEquals(LyricsState.Idle, store.state.value)
+        assertNull(store.trackRef.value)
+    }
+
+    @Test
+    fun `cancelled load does not leave Loading behind`() = runBlocking {
+        val gate = CompletableDeferred<Unit>()
+        val provider = Provider { gate.await(); lyrics("x") }
+        val store = store(provider)
+        val loading = async(Dispatchers.Default) { store.load(a) }
+        while (provider.finds.isEmpty()) delay(5)
+        assertEquals(LyricsState.Loading, store.state.value)
+        loading.cancelAndJoin()
+        assertEquals(LyricsState.Idle, store.state.value)
+        gate.complete(Unit)
+        Unit
+    }
+
+    @Test
+    fun `offline uses any cached entry even stale not found`() = runBlocking {
+        cache.put("sc:1", null, now - 10 * LyricsCache.RECHECK_MS)
+        val provider = Provider { lyrics("из сети") }
+        val store = store(provider, offline = true)
+        store.load(a)
+        assertEquals(LyricsState.NotFound, store.state.value)
+        assertTrue(provider.finds.isEmpty())
+    }
+
+    @Test
+    fun `cached text is rechecked against own text once in six hours`() = runBlocking {
+        val provider = Provider { lyrics("сеть") }
+        val own = lyrics("свой").copy(source = LyricsServer.SOURCE)
+        provider.ownResult = own
+        cache.put("sc:1", lyrics("старый"), now)
+        val store = store(provider)
+        store.load(a)
+        withTimeoutPoll { store.foundText() == "свой" }
+        assertEquals("свой", store.foundText())
+        assertEquals(own, (cache.lookup("sc:1", now) as LyricsCache.Cached.Text).lyrics)
+
+        store.reset()
+        store.load(a)
+        delay(50)
+        assertEquals(1, provider.own.size) // ещё не пора
+    }
+
+    private suspend fun withTimeoutPoll(condition: () -> Boolean) {
+        repeat(200) {
+            if (condition()) return
+            delay(10)
+        }
+    }
+
+    @Test
+    fun `prune is skipped offline and honours liked tracks`() {
+        val day = 86_400_000L
+        cache.put("sc:old", lyrics("x"), now - 10 * day)
+        cache.put("sc:liked", lyrics("y"), now - 10 * day)
+        assertEquals(0, store(Provider { null }, offline = true).prune())
+        assertEquals(1, store(Provider { null }, isLiked = { it == "sc:liked" }).prune())
+    }
+
+    @Test
+    fun `offsets persist and clamp`() {
+        val store = store(Provider { null }, initial = mapOf("sc:1" to 250))
+        assertEquals(0.25, store.offset("sc:1"), 1e-9)
+        assertEquals(0.0, store.offset("sc:2"), 1e-9)
+        store.setOffset(1.5, "sc:2")
+        assertEquals(1.5, store.offset("sc:2"), 1e-9)
+        assertEquals(mapOf("sc:1" to 250, "sc:2" to 1500), saved.last())
+        store.setOffset(99.0, "sc:2")
+        assertEquals(15.0, store.offset("sc:2"), 1e-9)
+        store.setOffset(0.0, "sc:2")
+        assertEquals(mapOf("sc:1" to 250), saved.last())
+        assertEquals(mapOf("sc:1" to 250), store.offsets.value)
+    }
+
+    @Test
+    fun `offsets json round trip tolerates garbage`() {
+        val map = mapOf("sc:1" to -250, "ym:5" to 100)
+        assertEquals(map, LyricsOffsets.load(LyricsOffsets.save(map)))
+        assertEquals(emptyMap(), LyricsOffsets.load("мусор"))
+        assertEquals(emptyMap(), LyricsOffsets.load(null))
+    }
+
+    @Test
+    fun `memory is bounded`() = runBlocking {
+        val provider = Provider { lyrics("x") }
+        val store = store(provider)
+        repeat(LyricsStore.MEMORY_MAX + 5) { store.preload(Track(ref = "sc:m$it", title = "t", artist = "a")) }
+        cache.prune(now + 100 * 86_400_000L) { false } // файлов нет — память единственный источник
+        store.preload(Track(ref = "sc:m${LyricsStore.MEMORY_MAX + 4}", title = "t", artist = "a"))
+        assertEquals(LyricsStore.MEMORY_MAX + 5, provider.finds.size) // последний в памяти — нового поиска нет
+        store.preload(Track(ref = "sc:m0", title = "t", artist = "a"))
+        assertEquals(LyricsStore.MEMORY_MAX + 6, provider.finds.size) // первый вытеснен и кэш пуст — снова ищем
+    }
+}

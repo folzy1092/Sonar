@@ -9,6 +9,7 @@ import Foundation
 // 3. NetEase и Genius — по `TitleSplit.searchPair` (настоящий артист + чистое название); у автора из `authors` — ник и название как есть;
 // 4. нет синхронного нигде — простой текст из lrclib.
 // Ручная пара из правил — вместо всех шагов; трек из «игнора» не ищется.
+// Зеркало — Android `core/lyrics/LyricsSearch.kt` (без NetEase): порядок поиска менять во всех местах — ПК, iOS, Android.
 
 extension LyricsFinder {
     /// Пары для lrclib и одна пара для NetEase / Genius.

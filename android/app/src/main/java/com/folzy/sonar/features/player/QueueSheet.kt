@@ -1,0 +1,195 @@
+package com.folzy.sonar.features.player
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.SwipeToDismissBox
+import androidx.compose.material3.SwipeToDismissBoxValue
+import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.rememberSwipeToDismissBoxState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.folzy.sonar.R
+import com.folzy.sonar.core.i18n.t
+import com.folzy.sonar.core.model.Track
+import com.folzy.sonar.playback.PlayerController
+import com.folzy.sonar.ui.components.LocalTrackMenu
+import com.folzy.sonar.ui.components.MenuItem
+import com.folzy.sonar.ui.components.PopupMenu
+import com.folzy.sonar.ui.components.TrackMenuOpener
+import com.folzy.sonar.ui.components.TrackRow
+import com.folzy.sonar.ui.theme.Sp
+import com.folzy.sonar.ui.theme.Theme
+import com.folzy.sonar.ui.theme.TypeScale
+
+// Лист очереди — порт `QueueSheet` iPhone (`Features/Player/FullPlayerView.swift`): заголовок — откуда играет,
+// разделы «Ранее» · «Сейчас играет» · «Далее», открыт на текущем треке. Тап по строке — играть с неё; у «Далее» ещё
+// меню («Следующим», «В конец», «Убрать») и свайп влево — убрать. «Сохранить очередь», «Авто похожие» и
+// перемешивание в шапке листа iPhone — не в этом этапе. Менять в обоих местах: состав разделов, прозрачность «Ранее».
+
+private const val HISTORY_ALPHA = 0.55f
+private val SwipeIconSide = 22.dp
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun QueueSheet(player: PlayerController, onDismiss: () -> Unit) {
+    // состав очереди читаем один раз на открытие позиции, дальше — живое состояние (убрали трек — строка исчезла)
+    val state by player.state.collectAsState()
+    val history = state.queue.take(state.pos.coerceAtLeast(0))
+    val upcoming = state.upcoming
+    val current = state.current
+    val realMenu = LocalTrackMenu.current
+    val listState = rememberLazyListState(initialFirstVisibleItemIndex = QueueLogic.currentSectionIndex(history.size))
+    val historyKeys = QueueLogic.keys(history.map { it.ref }, "h")
+    val upcomingKeys = QueueLogic.keys(upcoming.map { it.ref }, "u")
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = Theme.background,
+    ) {
+        Column(Modifier.navigationBarsPadding()) {
+            Text(
+                text = PlayerContext.label(state.context, t("Очередь")),
+                style = TypeScale.sub.style(),
+                color = Theme.text,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(horizontal = Sp.gutter, vertical = Sp.s2),
+            )
+            LazyColumn(state = listState, modifier = Modifier.fillMaxWidth()) {
+                if (history.isNotEmpty()) {
+                    item(key = "header-history") { SectionTitle(t("Ранее")) }
+                    itemsIndexed(history, key = { index, _ -> historyKeys[index] }) { index, track ->
+                        TrackRow(track, onClick = { player.jumpTo(index) }, modifier = Modifier.alpha(HISTORY_ALPHA))
+                    }
+                }
+                if (current != null) {
+                    item(key = "header-current") { SectionTitle(t("Сейчас играет")) }
+                    item(key = "current") { TrackRow(current, onClick = {}, playing = true) }
+                }
+                if (upcoming.isNotEmpty()) {
+                    item(key = "header-upcoming") { SectionTitle(t("Далее")) }
+                    itemsIndexed(upcoming, key = { index, _ -> upcomingKeys[index] }) { index, track ->
+                        UpcomingRow(
+                            track = track,
+                            offset = index,
+                            count = upcoming.size,
+                            player = player,
+                            pos = state.pos,
+                            openTrackMenu = realMenu,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SectionTitle(text: String) {
+    Text(
+        text = text,
+        style = TypeScale.small.style(FontWeight.SemiBold),
+        color = Theme.textSecondary,
+        modifier = Modifier.padding(start = Sp.gutter, end = Sp.gutter, top = Sp.s4, bottom = Sp.s1),
+    )
+}
+
+/** Строка «Далее»: тап — играть с неё, «⋯» и долгое нажатие — меню очереди, свайп влево — убрать. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun UpcomingRow(
+    track: Track,
+    offset: Int,
+    count: Int,
+    player: PlayerController,
+    pos: Int,
+    openTrackMenu: TrackMenuOpener?,
+) {
+    var menuOpen by remember { mutableStateOf(false) }
+    // лямбды живут дольше одной отрисовки: после удаления соседей номер строки меняется, берём актуальный
+    val currentOffset by rememberUpdatedState(offset)
+    val offsetNow = { upcomingOffset(player.state.value.upcoming.map { it.ref }, track.ref, currentOffset) }
+    val swipe = rememberSwipeToDismissBoxState(
+        confirmValueChange = { value ->
+            val remove = value == SwipeToDismissBoxValue.EndToStart
+            if (remove) offsetNow()?.let(player::removeUpcoming)
+            remove
+        },
+    )
+    val rowMenu = remember { TrackMenuOpener { _, _ -> menuOpen = true } }
+    SwipeToDismissBox(
+        state = swipe,
+        enableDismissFromStartToEnd = false,
+        backgroundContent = {
+            Box(Modifier.fillMaxWidth().background(Theme.danger).padding(end = Sp.gutter), contentAlignment = Alignment.CenterEnd) {
+                Icon(painterResource(R.drawable.ic_trash), contentDescription = t("Убрать из очереди"), tint = Theme.background, modifier = Modifier.size(SwipeIconSide))
+            }
+        },
+    ) {
+        Box(Modifier.background(Theme.background)) {
+            CompositionLocalProvider(LocalTrackMenu provides rowMenu) {
+                TrackRow(track, onClick = { player.jumpTo(QueueLogic.upcomingPos(pos, offset)) })
+            }
+            PopupMenu(
+                expanded = menuOpen,
+                onDismiss = { menuOpen = false },
+                items = queueMenuItems(track, offset, count, offsetNow, player, openTrackMenu) { menuOpen = false },
+            )
+        }
+    }
+}
+
+/**
+ * Номер строки среди «Далее» на момент команды: строки сдвигаются, пока лямбды ещё живы. Ищем [ref] в актуальном списке
+ * [refs]; если трек в очереди дважды — ближайший к прежнему номеру [hint]. null — трека уже нет.
+ */
+internal fun upcomingOffset(refs: List<String>, ref: String, hint: Int): Int? {
+    if (refs.getOrNull(hint) == ref) return hint
+    return refs.indices.filter { refs[it] == ref }.minByOrNull { kotlin.math.abs(it - hint) }
+}
+
+private fun queueMenuItems(
+    track: Track,
+    offset: Int,
+    count: Int,
+    offsetNow: () -> Int?,
+    player: PlayerController,
+    openTrackMenu: TrackMenuOpener?,
+    close: () -> Unit,
+): List<MenuItem> {
+    val items = QueueLogic.actions(offset, count).map { action ->
+        when (action) {
+            QueueAction.PlayNext -> MenuItem(t("Следующим"), onClick = { close(); offsetNow()?.let { player.moveUpcoming(it, toEnd = false) } })
+            QueueAction.ToEnd -> MenuItem(t("В конец очереди"), onClick = { close(); offsetNow()?.let { player.moveUpcoming(it, toEnd = true) } })
+            QueueAction.Remove -> MenuItem(t("Убрать из очереди"), onClick = { close(); offsetNow()?.let(player::removeUpcoming) }, destructive = true)
+        }
+    }
+    val more = openTrackMenu?.let { opener -> MenuItem(t("Меню трека"), onClick = { close(); opener.open(track, null) }) }
+    return if (more != null) items + more else items
+}

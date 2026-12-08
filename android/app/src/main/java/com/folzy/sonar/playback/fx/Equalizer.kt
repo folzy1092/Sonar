@@ -1,0 +1,170 @@
+package com.folzy.sonar.playback.fx
+
+import androidx.media3.common.C
+import androidx.media3.common.audio.AudioProcessor.AudioFormat
+import androidx.media3.common.audio.BaseAudioProcessor
+import androidx.media3.common.util.UnstableApi
+import java.nio.ByteBuffer
+import kotlin.math.abs
+
+// Эквалайзер как `AudioProcessor` Media3: 12 полос (`EqMath`), на каждую включённую — свой biquad на канал.
+// Документация: https://developer.android.com/media/media3/exoplayer/customization#custom-audio-processors —
+// процессор подключается через `DefaultAudioSink.Builder.setAudioProcessors` (см. `SoundFx.renderersFactory`).
+// **Формулы и кривая — менять во всех местах: ПК, iOS `PlayerDSP.swift`, Android (`EqMath`).**
+//
+// Потоки: `setGains` / `setEnabled` зовут с главного, `queueInput` и `onConfigure` идут на потоке воспроизведения.
+// Коэффициенты считаются вне звукового потока и приходят одним неизменяемым [Plan] через `@Volatile`; в `queueInput`
+// ничего не создаётся (кроме буфера Media3, который он растит сам, когда блок стал больше).
+
+@UnstableApi
+class Equalizer : BaseAudioProcessor() {
+    /** Готовая обработка: какие полосы работают и их коэффициенты (по 5 на полосу: b0 b1 b2 a1 a2). */
+    private class Plan(val bands: IntArray, val coefficients: FloatArray) {
+        val isProcessing: Boolean get() = bands.isNotEmpty()
+
+        companion object {
+            val OFF = Plan(IntArray(0), FloatArray(0))
+        }
+    }
+
+    private val lock = Any()
+    private var gains: List<Double> = EqMath.flat
+    private var enabled = true
+    private var sampleRate = 0
+
+    @Volatile
+    private var plan = Plan.OFF
+
+    // память фильтров: [канал][полоса][x1 x2 y1 y2]
+    private var memory = FloatArray(0)
+    private var channels = 0
+    private var isFloat = false
+
+    /** Кривая (12 чисел, ±12 дБ). Остальное — как в `EqMath.normalize`. */
+    fun setGains(newGains: List<Double>) {
+        synchronized(lock) {
+            gains = EqMath.normalize(newGains)
+            rebuild()
+        }
+    }
+
+    fun setEnabled(on: Boolean) {
+        synchronized(lock) {
+            enabled = on
+            rebuild()
+        }
+    }
+
+    /** Звук сейчас правится: включён, кривая не плоская, формат понятен. Иначе блоки идут насквозь. */
+    val isProcessing: Boolean get() = super.isActive() && plan.isProcessing
+
+    // Media3 читает `isActive` только при настройке и сбросе потока — переключатель посреди трека не успел бы сработать.
+    // Поэтому процессор «активен» для любого понятного формата, а плоскую кривую пропускает копированием блока.
+    override fun isActive(): Boolean = super.isActive()
+
+    override fun onConfigure(inputAudioFormat: AudioFormat): AudioFormat {
+        val encoding = inputAudioFormat.encoding
+        if (encoding != C.ENCODING_PCM_16BIT && encoding != C.ENCODING_PCM_FLOAT) return AudioFormat.NOT_SET
+        isFloat = encoding == C.ENCODING_PCM_FLOAT
+        channels = inputAudioFormat.channelCount
+        memory = FloatArray(channels * EqMath.BANDS * MEMORY_PER_BAND)
+        synchronized(lock) {
+            sampleRate = inputAudioFormat.sampleRate
+            rebuild()
+        }
+        return inputAudioFormat
+    }
+
+    override fun onFlush() {
+        memory.fill(0f)
+    }
+
+    override fun onReset() {
+        memory = FloatArray(0)
+        channels = 0
+        synchronized(lock) {
+            sampleRate = 0
+            plan = Plan.OFF
+        }
+    }
+
+    override fun queueInput(inputBuffer: ByteBuffer) {
+        val size = inputBuffer.remaining()
+        if (size == 0) return
+        val output = replaceOutputBuffer(size)
+        val current = plan
+        when {
+            !current.isProcessing -> output.put(inputBuffer)
+            isFloat -> processFloat(inputBuffer, output, current)
+            else -> processPcm16(inputBuffer, output, current)
+        }
+        output.flip()
+    }
+
+    private fun processPcm16(input: ByteBuffer, output: ByteBuffer, plan: Plan) {
+        var channel = 0
+        while (input.remaining() >= BYTES_PCM16) {
+            val y = filter(input.getShort().toFloat() * PCM16_SCALE, channel, plan)
+            output.putShort((y * PCM16_FULL).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort())
+            if (++channel == channels) channel = 0
+        }
+    }
+
+    private fun processFloat(input: ByteBuffer, output: ByteBuffer, plan: Plan) {
+        var channel = 0
+        while (input.remaining() >= BYTES_FLOAT) {
+            output.putFloat(filter(input.getFloat(), channel, plan))
+            if (++channel == channels) channel = 0
+        }
+    }
+
+    /** Один отсчёт через все включённые полосы (Direct Form I). */
+    private fun filter(sample: Float, channel: Int, plan: Plan): Float {
+        var x = sample
+        val bands = plan.bands
+        val c = plan.coefficients
+        for (k in bands.indices) {
+            val m = (channel * EqMath.BANDS + bands[k]) * MEMORY_PER_BAND
+            val o = k * COEFFICIENTS_PER_BAND
+            val y = c[o] * x + c[o + 1] * memory[m] + c[o + 2] * memory[m + 1] - c[o + 3] * memory[m + 2] - c[o + 4] * memory[m + 3]
+            memory[m + 1] = memory[m]
+            memory[m] = x
+            memory[m + 3] = memory[m + 2]
+            // денормалы на тихих хвостах тормозят процессор — гасим их
+            memory[m + 2] = if (abs(y) < DENORMAL) 0f else y
+            x = y
+        }
+        return x
+    }
+
+    /** Собрать [Plan] под текущую кривую и частоту дискретизации. Под `lock`. */
+    private fun rebuild() {
+        if (!enabled || sampleRate <= 0 || EqMath.isFlat(gains)) {
+            plan = Plan.OFF
+            return
+        }
+        val filters = EqMath.filters(gains, sampleRate.toDouble())
+        val bands = filters.indices.filter { !filters[it].isIdentity }.toIntArray()
+        val coefficients = FloatArray(bands.size * COEFFICIENTS_PER_BAND)
+        bands.forEachIndexed { k, band ->
+            val f = filters[band]
+            val o = k * COEFFICIENTS_PER_BAND
+            coefficients[o] = f.b0.toFloat()
+            coefficients[o + 1] = f.b1.toFloat()
+            coefficients[o + 2] = f.b2.toFloat()
+            coefficients[o + 3] = f.a1.toFloat()
+            coefficients[o + 4] = f.a2.toFloat()
+        }
+        plan = Plan(bands, coefficients)
+    }
+
+    private companion object {
+        const val MEMORY_PER_BAND = 4
+        const val COEFFICIENTS_PER_BAND = 5
+        const val BYTES_PCM16 = 2
+        const val BYTES_FLOAT = 4
+        const val PCM16_FULL = 32768f
+        const val PCM16_SCALE = 1f / PCM16_FULL
+        const val DENORMAL = 1e-20f
+    }
+}

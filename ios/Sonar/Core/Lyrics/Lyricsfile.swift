@@ -4,6 +4,7 @@ import Foundation
 /// Порт `windows/src-tauri/src/lyrics/lyricsfile.rs`: разбираем только то, что отдаёт lrclib (`lines:` →
 /// `- text / start_ms / end_ms / words:` → `  - text / start_ms`); другое — не наш формат, `nil`.
 /// **Правила менять в обоих местах**, общий пример — `windows/src-tauri/src/lyrics/lyricsfile.fixture.json`.
+/// Третье место — Android `core/lyrics/Lyricsfile.kt` (та же фикстура): менять и там.
 enum Lyricsfile {
     /// Промежуток между строками длиннее — вставляем пустую строку-паузу (как в обычном LRC lrclib).
     static let pauseMs = 3000

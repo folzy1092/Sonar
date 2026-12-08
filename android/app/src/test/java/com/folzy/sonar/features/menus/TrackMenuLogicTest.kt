@@ -24,6 +24,8 @@ class TrackMenuLogicTest {
             listOf(
                 TrackMenuAction.Like,
                 TrackMenuAction.AddToPlaylist,
+                TrackMenuAction.AddToQueue,
+                TrackMenuAction.PlayNext,
                 TrackMenuAction.GoToArtist,
                 TrackMenuAction.GoToAlbum,
                 TrackMenuAction.Share,
@@ -71,7 +73,27 @@ class TrackMenuLogicTest {
     @Test
     fun likeAndAddToPlaylistAreAlwaysThere() {
         val bare = Track(ref = "sc:2", title = "T", artist = "")
-        assertEquals(listOf(TrackMenuAction.Like, TrackMenuAction.AddToPlaylist), TrackMenuLogic.actions(bare, canRemove = false))
+        assertEquals(
+            listOf(TrackMenuAction.Like, TrackMenuAction.AddToPlaylist, TrackMenuAction.AddToQueue, TrackMenuAction.PlayNext),
+            TrackMenuLogic.actions(bare, canRemove = false),
+        )
+    }
+
+    @Test
+    fun queueItemsAreThereForAnyTrackEvenUnavailableOne() {
+        val dead = full.copy(available = false, url = null, album = null, artists = emptyList())
+        val actions = TrackMenuLogic.actions(dead, canRemove = false)
+        assertEquals(true, TrackMenuAction.AddToQueue in actions)
+        assertEquals(true, TrackMenuAction.PlayNext in actions)
+    }
+
+    @Test
+    fun queueItemsGoRightAfterPlaylistAndBeforeNavigation() {
+        val actions = TrackMenuLogic.actions(full, canRemove = true)
+        assertEquals(
+            listOf(TrackMenuAction.AddToPlaylist, TrackMenuAction.AddToQueue, TrackMenuAction.PlayNext, TrackMenuAction.GoToArtist),
+            actions.subList(1, 5),
+        )
     }
 
     @Test

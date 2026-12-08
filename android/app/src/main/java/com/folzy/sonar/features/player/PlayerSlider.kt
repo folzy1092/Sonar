@@ -1,0 +1,118 @@
+package com.folzy.sonar.features.player
+
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
+import com.folzy.sonar.core.i18n.t
+import com.folzy.sonar.ui.theme.Sp
+import com.folzy.sonar.ui.theme.Theme
+import com.folzy.sonar.ui.theme.TypeScale
+import kotlinx.coroutines.delay
+
+// Полоска перемотки полного плеера — порт ios/Sonar/Features/Player/PlayerSlider.swift (стиль «обычный») и timeRow из
+// FullPlayerView.swift, размеры IOS_COMPACT Э5 п.1: полоска 4 dp (под пальцем 8), время `meta` под ней — слева сколько
+// пройдено, справа длина трека. Палец — по всей высоте зоны 24 dp. Менять в обоих местах: размеры и время.
+
+private val TouchHeight = 24.dp
+private val BarHeight = 4.dp
+private val BarHeightScrubbing = 8.dp
+private const val TRACK_ALPHA = 0.18f
+private const val SCRUB_ANIM_MS = 120
+
+/** После отпускания полоска ещё держит место, куда перемотали, пока плеер не пришлёт новую позицию (тик — раз в 500 мс). */
+private const val HOLD_AFTER_SEEK_MS = 700L
+
+/**
+ * @param position позиция воспроизведения, мс; читается только здесь — экран выше от тиков не перерисовывается.
+ * @param onSeek палец отпущен: перемотать на позицию, мс.
+ */
+@Composable
+fun PlayerSlider(position: State<Long>, durationMs: Long, onSeek: (Long) -> Unit, modifier: Modifier = Modifier) {
+    var scrub by remember { mutableStateOf<Float?>(null) }
+    var held by remember { mutableStateOf<Long?>(null) }
+    val currentDuration by rememberUpdatedState(durationMs)
+    val currentSeek by rememberUpdatedState(onSeek)
+    LaunchedEffect(held) {
+        if (held == null) return@LaunchedEffect
+        delay(HOLD_AFTER_SEEK_MS)
+        held = null
+    }
+
+    val scrubbing = scrub != null
+    val shownMs = scrub?.let { PlayerTime.seekTarget(it, durationMs) } ?: held ?: position.value
+    val fraction = scrub ?: PlayerTime.fraction(shownMs, durationMs)
+    val barHeight by animateDpAsState(if (scrubbing) BarHeightScrubbing else BarHeight, tween(SCRUB_ANIM_MS), label = "slider-height")
+    val description = t("Перемотка")
+
+    Column(modifier) {
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .height(TouchHeight)
+                .semantics {
+                    contentDescription = description
+                    progressBarRangeInfo = ProgressBarRangeInfo(fraction, 0f..1f)
+                }
+                .pointerInput(Unit) {
+                    awaitEachGesture {
+                        val down = awaitFirstDown()
+                        down.consume()
+                        scrub = PlayerTime.scrubFraction(down.position.x, size.width.toFloat())
+                        while (true) {
+                            val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
+                            change.consume()
+                            if (!change.pressed) break
+                            scrub = PlayerTime.scrubFraction(change.position.x, size.width.toFloat())
+                        }
+                        val released = scrub
+                        scrub = null
+                        if (released != null) {
+                            val target = PlayerTime.seekTarget(released, currentDuration)
+                            held = target
+                            currentSeek(target)
+                        }
+                    }
+                },
+            contentAlignment = Alignment.CenterStart,
+        ) {
+            Box(Modifier.fillMaxWidth().height(barHeight).background(Theme.text.copy(alpha = TRACK_ALPHA), CircleShape)) {
+                Box(Modifier.fillMaxHeight().fillMaxWidth(fraction).background(Theme.text, CircleShape))
+            }
+        }
+        Row(
+            Modifier.fillMaxWidth().padding(top = Sp.s2),
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(PlayerTime.format(shownMs), style = TypeScale.meta.style(mono = true), color = Theme.textSecondary, maxLines = 1)
+            Text(PlayerTime.format(durationMs), style = TypeScale.meta.style(mono = true), color = Theme.textSecondary, maxLines = 1)
+        }
+    }
+}

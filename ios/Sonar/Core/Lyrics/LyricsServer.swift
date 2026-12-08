@@ -4,6 +4,7 @@ import Foundation
 /// местах: до lrclib → Genius спросить свой текст (`GET /lyrics/<ref>` — для этого пользователя или общий), не нашлось
 /// нигде — сказать серверу (`POST /lyrics/misses`, только ссылка, исполнитель и название), правила разбора перезаливов —
 /// `GET /lyrics/rules` (файл из репо — запасной, `LyricsRules`). Без входа и в офлайне — ничего не спрашиваем.
+/// Третье место — Android `core/lyrics/LyricsServer.kt`: менять во всех местах — ПК, iOS, Android.
 enum LyricsServer {
     /// Подпись источника: меню текста пишет «Текст добавлен в Sonar».
     static let source = "Sonar"

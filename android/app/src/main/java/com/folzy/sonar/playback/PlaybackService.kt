@@ -4,8 +4,6 @@ import android.app.PendingIntent
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
-import android.os.Handler
-import android.os.Looper
 import android.util.Log
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
@@ -53,86 +51,8 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 /**
- * Что видит приложение (`PlaybackService.state`). Очередь — в порядке игры (с учётом перемешивания), `pos` — индекс
- * текущего трека в `queue`. `isLoading` — ссылка на поток ещё разрешается. `error` — почему очередь
- * остановилась или трек пропущен («Не играет «…»: причина»); текст уже на языке интерфейса. Очищается, когда
- * следующий трек заиграл или пользователь сам запустил что-то. `context` — откуда очередь («Любимые», плейлист),
- * как передали в `play`.
- */
-data class PlaybackState(
-    val current: Track? = null,
-    val isPlaying: Boolean = false,
-    val positionMs: Long = 0,
-    val durationMs: Long = 0,
-    val queue: List<Track> = emptyList(),
-    val pos: Int = 0,
-    val repeat: RepeatMode = RepeatMode.Off,
-    val shuffle: Boolean = false,
-    val isLoading: Boolean = false,
-    val error: String? = null,
-    val context: String? = null,
-)
-
-/**
- * Команды приложения плееру (`PlaybackService.commands`). Можно звать с любого потока: исполняются на главном.
- * Если сервис ещё не запущен, команды ждут его запуска (не больше [MAX_WAITING]).
- */
-object PlaybackCommands {
-    private const val MAX_WAITING = 8
-    private val main = Handler(Looper.getMainLooper())
-    private val waiting = ArrayDeque<(PlaybackService) -> Unit>()
-    private var service: PlaybackService? = null
-
-    /** Играть [tracks] с позиции [index]; [context] — откуда очередь (для подписи). */
-    fun play(tracks: List<Track>, index: Int = 0, context: String? = null) = post { it.startQueue(tracks, index, context) }
-
-    /** Пауза / продолжить. */
-    fun toggle() = post { it.toggle() }
-
-    /** Только пауза: играет — остановить, грузится — не начинать играть, стоит — ничего. Блокировка аккаунта, например. */
-    fun pause() = post { it.pause() }
-
-    /** Следующий по нашей очереди (повтор трека «вперёд» не держит). */
-    fun next() = post { it.next() }
-
-    /** «Назад»: после 3 с — в начало трека, раньше — на предыдущий. */
-    fun previous() = post { it.previous() }
-
-    fun seek(positionMs: Long) = post { it.seek(positionMs) }
-
-    fun setRepeat(mode: RepeatMode) = post { it.setRepeat(mode) }
-
-    /** Перемешать / вернуть порядок; текущий трек остаётся тем же. */
-    fun setShuffle(on: Boolean) = post { it.setShuffle(on) }
-
-    /** Лайки поменялись снаружи (сердце в приложении) — перерисовать ♥ в уведомлении. */
-    fun refreshLike() = post { it.refreshLikeButton() }
-
-    private fun post(action: (PlaybackService) -> Unit) {
-        main.post {
-            val target = service
-            if (target != null) {
-                action(target)
-            } else {
-                // переполнение — выкидываем самую старую: свежая команда важнее
-                if (waiting.size >= MAX_WAITING) waiting.removeFirst()
-                waiting.addLast(action)
-            }
-        }
-    }
-
-    internal fun attach(target: PlaybackService) {
-        service = target
-        while (waiting.isNotEmpty()) waiting.removeFirst()(target)
-    }
-
-    internal fun detach(target: PlaybackService) {
-        if (service === target) service = null
-    }
-}
-
-/**
- * Фоновый плеер на Media3: ExoPlayer + `MediaSession` (уведомление, экран блокировки, гарнитура, ♥). Порт по смыслу
+ * Фоновый плеер на Media3: ExoPlayer + `MediaSession` (уведомление, экран блокировки, гарнитура, ♥). Состояние и команды — `PlaybackApi.kt`; правки
+ * очереди — `QueueOps.kt`; скорость, тон, эквалайзер — `SoundFx.kt` и `SoundPrefs.kt`. Порт по смыслу
  * `ios/Sonar/Playback/PlaybackEngine.swift`; правила очереди — `Queue.kt` и `PlaybackPlan.kt`.
  *
  * **Как пользоваться из приложения**
@@ -143,7 +63,8 @@ object PlaybackCommands {
  * 2. Читать состояние — `PlaybackService.state` (`StateFlow<PlaybackState>`, позиция обновляется раз в полсекунды,
  *    пока играет).
  * 3. Управлять — `PlaybackService.commands.play(tracks, index, context)`, `toggle()`, `next()`, `previous()`,
- *    `seek(ms)`, `setRepeat(mode)`, `setShuffle(on)`.
+ *    `seek(ms)`, `setRepeat(mode)`, `setShuffle(on)`; очередь — `jumpTo(pos)`, `playNext(track)`, `addToQueue(track)`,
+ *    `removeUpcoming(offset)`, `moveUpcoming(offset, toEnd)`. Скорость, тон и эквалайзер — через `SoundPrefs`.
  * 4. Подключить до первого `play`: `PlaybackService.resolve` (резерв `playable`), `isLiked` / `toggleLike` (хранилище
  *    лайков для ♥ в уведомлении); лайки поменялись в приложении — `commands.refreshLike()`.
  *
@@ -165,6 +86,7 @@ class PlaybackService : MediaSessionService() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private lateinit var exo: ExoPlayer
     private var session: MediaSession? = null
+    private val fx = SoundFx()
 
     // наша очередь: tracks — как передали, order — индексы в порядке игры, pos — позиция в order
     private var tracks: List<Track> = emptyList()
@@ -200,7 +122,7 @@ class PlaybackService : MediaSessionService() {
         I18n.install(assets)
         loadLock = LoadWakeLock(this)
         val http = DefaultDataSource.Factory(this, OkHttpDataSource.Factory(Http.client))
-        exo = ExoPlayer.Builder(this)
+        exo = ExoPlayer.Builder(this, fx.renderersFactory(this))
             .setMediaSourceFactory(DefaultMediaSourceFactory(http))
             .setAudioAttributes(
                 AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(),
@@ -210,6 +132,8 @@ class PlaybackService : MediaSessionService() {
             .setWakeMode(C.WAKE_MODE_NETWORK)
             .build()
         exo.addListener(PlayerEvents())
+        // скорость, тон и эквалайзер — из `SoundPrefs`: сразу как сохранены, потом на каждое изменение
+        scope.launch { SoundPrefs.of(this@PlaybackService).state.collect { fx.apply(exo, it) } }
         session = MediaSession.Builder(this, QueuePlayer(exo, host))
             .setCallback(SessionEvents())
             .setBitmapLoader(CacheBitmapLoader(DataSourceBitmapLoader.Builder(this).setDataSourceFactory(http).build()))
@@ -260,12 +184,19 @@ class PlaybackService : MediaSessionService() {
         }
         when {
             exo.playbackState == Player.STATE_ENDED -> {
-                exo.seekTo(0)
-                exo.play()
+                // очередь кончилась, а потом в неё добавили трек — играем его, а не старый заново
+                val following = PlaybackPlan.preloadPos(pos, order.size, repeat)
+                if (following != null) {
+                    goTo(following)
+                } else {
+                    exo.seekTo(0)
+                    exo.play()
+                }
             }
             exo.playbackState == Player.STATE_IDLE -> {
+                // тот же трек открываем заново: скорость не сбрасываем
                 beginUserLoad()
-                loadCurrent(autoplay = true, newAttempt = Attempt.Plain, startMs = 0)
+                loadCurrent(autoplay = true, newAttempt = Attempt.Plain, startMs = 0, resetRate = false)
             }
             exo.playWhenReady -> exo.pause()
             else -> exo.play()
@@ -283,6 +214,11 @@ class PlaybackService : MediaSessionService() {
 
     internal fun next() {
         val target = QueueMath.nextPos(pos, order.size, repeat, manual = true) ?: return
+        goTo(target)
+    }
+
+    /** Пользователь выбрал позицию [target] (вперёд, тап в очереди): подгруженный следующий — без паузы, остальное — загрузкой. */
+    private fun goTo(target: Int) {
         beginUserLoad()
         val preloaded = PlaybackPlan.preloadPos(pos, order.size, repeat)
         if (!loading && target == preloaded && exo.mediaItemCount == 2) {
@@ -291,6 +227,12 @@ class PlaybackService : MediaSessionService() {
             pos = target
             loadCurrent(autoplay = true, newAttempt = Attempt.Plain, startMs = 0)
         }
+    }
+
+    /** Тап по треку в очереди: позиция [target] в `PlaybackState.queue`. На текущем — ничего. */
+    internal fun jumpTo(target: Int) {
+        if (target !in order.indices || target == pos) return
+        goTo(target)
     }
 
     internal fun previous() {
@@ -329,6 +271,45 @@ class PlaybackService : MediaSessionService() {
         resyncPreloaded()
     }
 
+    // Правка очереди
+
+    /** «Следующим» / «В очередь». В пустую очередь трек становится текущим и играет. */
+    internal fun enqueue(track: Track, next: Boolean) {
+        val wasEmpty = order.isEmpty()
+        editQueue { it.enqueue(track, next) }
+        if (!wasEmpty) return
+        context = null
+        beginUserLoad()
+        loadCurrent(autoplay = true, newAttempt = Attempt.Plain, startMs = 0)
+    }
+
+    internal fun removeUpcoming(offset: Int) = editQueue { it.removeUpcoming(offset) }
+
+    internal fun moveUpcoming(offset: Int, toEnd: Boolean) = editQueue { it.moveUpcoming(offset, toEnd) }
+
+    /**
+     * Применить правку к очереди. Текущий трек не трогается; если поменялся тот, что играет следом (или повтор одного
+     * трека стал не тем), подгруженный в ExoPlayer выкидывается и берётся заново.
+     */
+    private fun editQueue(edit: (QueueModel<Track>) -> QueueModel<Track>) {
+        val before = QueueModel(tracks, order, pos)
+        val after = edit(before)
+        if (after == before) return
+        val plannedBefore = preloadTargetRef()
+        tracks = after.items
+        order = after.order
+        pos = after.pos
+        rebuildQueueView()
+        val plannedAfter = preloadTargetRef()
+        val loaded = if (loading || exo.mediaItemCount < 2) null else exo.getMediaItemAt(1).mediaId
+        val stale = PreloadSync.isStale(plannedBefore, plannedAfter, loaded) || exo.repeatMode != exoRepeatMode()
+        if (stale) resyncPreloaded() else publish()
+    }
+
+    /** Ref трека, который плеер играет следом сам; null — следом ничего или тот же трек. Номер в списке не годится: после удаления следующего он тот же. */
+    private fun preloadTargetRef(): String? =
+        PlaybackPlan.preloadPos(pos, order.size, repeat)?.let { order.getOrNull(it) }?.let { tracks.getOrNull(it)?.ref }
+
     // Очередь
 
     private val currentTrack: Track? get() = order.getOrNull(pos)?.let { tracks.getOrNull(it) }
@@ -347,7 +328,12 @@ class PlaybackService : MediaSessionService() {
         if (loading) wantPlay else exo.playWhenReady && exo.playbackState != Player.STATE_IDLE && exo.playbackState != Player.STATE_ENDED
 
     /** Разрешить поток текущего трека и поставить его в ExoPlayer одним элементом. */
-    private fun loadCurrent(autoplay: Boolean, newAttempt: Attempt, startMs: Long) {
+    private fun loadCurrent(
+        autoplay: Boolean,
+        newAttempt: Attempt,
+        startMs: Long,
+        resetRate: Boolean = !newAttempt.fresh,
+    ) {
         val track = currentTrack ?: return
         loadGen += 1
         val gen = loadGen
@@ -355,6 +341,8 @@ class PlaybackService : MediaSessionService() {
         invalidatePreload()
         if (newAttempt == Attempt.Plain) preloadFailedFor = null
         attempt = newAttempt
+        // новый трек — скорость 1×; повтор со свежей ссылкой того же трека (`fresh`) не трогает, как `load(fresh:)` на iPhone
+        if (resetRate) SoundPrefs.of(this).resetRate()
         loading = true
         wantPlay = autoplay
         loadStartMs = startMs
@@ -381,6 +369,7 @@ class PlaybackService : MediaSessionService() {
             exo.setMediaItem(mediaItem(track, source), startMs.coerceAtLeast(0))
             exo.repeatMode = exoRepeatMode()
             exo.prepare()
+            fx.apply(exo, SoundPrefs.of(this@PlaybackService).state.value)
             exo.playWhenReady = wantPlay
             loading = false
             // дальше звук держит сам ExoPlayer (`WAKE_MODE_NETWORK`)
@@ -414,6 +403,7 @@ class PlaybackService : MediaSessionService() {
         pos = target
         attempt = Attempt.Plain
         preloadFailedFor = null
+        SoundPrefs.of(this).resetRate()
         invalidatePreload()
         exo.removeMediaItem(0)
         exo.play()
@@ -508,6 +498,7 @@ class PlaybackService : MediaSessionService() {
             pos = target
             attempt = Attempt.Plain
             preloadFailedFor = null
+            SoundPrefs.of(this@PlaybackService).resetRate()
             invalidatePreload()
             val expected = currentTrack?.ref
             if (mediaItem?.mediaId != expected) {

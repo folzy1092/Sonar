@@ -32,6 +32,8 @@ fun TrackMenuHost(
     playlists: PlaylistStore,
     onOpenArtist: (ArtistRef) -> Unit,
     onOpenAlbum: (AlbumRef) -> Unit,
+    onPlayNext: (Track) -> Unit,
+    onAddToQueue: (Track) -> Unit,
     content: @Composable () -> Unit,
 ) {
     val context = LocalContext.current
@@ -57,6 +59,14 @@ fun TrackMenuHost(
             actions = TrackSheetActions(
                 onToggleLike = { library.toggleLike(track) },
                 onAddToPlaylist = closing { adding = track },
+                onAddToQueue = closing {
+                    onAddToQueue(track)
+                    say(t("Добавлено в очередь"))
+                },
+                onPlayNext = closing {
+                    onPlayNext(track)
+                    say(t("Сыграет следующим"))
+                },
                 onOpenArtist = closing { TrackMenuLogic.artist(track)?.let(onOpenArtist) },
                 onOpenAlbum = closing { TrackMenuLogic.album(track)?.let(onOpenAlbum) },
                 onRemove = closing { open.remove?.invoke() },

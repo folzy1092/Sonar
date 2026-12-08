@@ -75,6 +75,49 @@ class PlayerController internal constructor(
 
     fun previous() = PlaybackService.commands.previous()
 
+    fun seek(positionMs: Long) = PlaybackService.commands.seek(positionMs)
+
+    fun setRepeat(mode: RepeatMode) = PlaybackService.commands.setRepeat(mode)
+
+    fun setShuffle(on: Boolean) = PlaybackService.commands.setShuffle(on)
+
+    // Очередь (экран очереди): `state.queue` — в порядке игры, `state.upcoming` — «Далее»
+
+    /** Тап по треку в очереди: позиция в `state.queue`. */
+    fun jumpTo(pos: Int) = PlaybackService.commands.jumpTo(pos)
+
+    /** «Следующим». В пустую очередь — начать играть. */
+    fun playNext(track: Track) = enqueue { it.playNext(track) }
+
+    /** «В очередь». В пустую очередь — начать играть. */
+    fun addToQueue(track: Track) = enqueue { it.addToQueue(track) }
+
+    /** Убрать трек «Далее» (`offset` 0 — ближайший). */
+    fun removeUpcoming(offset: Int) = PlaybackService.commands.removeUpcoming(offset)
+
+    /** Трек «Далее» — сразу следующим или в конец очереди. */
+    fun moveUpcoming(offset: Int, toEnd: Boolean) = PlaybackService.commands.moveUpcoming(offset, toEnd)
+
+    // Скорость, тон, эквалайзер (лист скорости и экран эквалайзера): общие для всех треков, хранятся в `SoundPrefs`
+
+    private val soundPrefs: SoundPrefs get() = SoundPrefs.of(context)
+
+    /** Скорость, тон и эквалайзер сейчас. */
+    val sound: StateFlow<SoundState> get() = soundPrefs.state
+
+    /** Скорость 0.5…2. */
+    fun setRate(value: Double) = soundPrefs.setRate(value)
+
+    /** Тон в полутонах ±12; при связи со скоростью двигает скорость. */
+    fun setPitch(semitones: Double) = soundPrefs.setPitch(semitones)
+
+    fun setPitchLinked(on: Boolean) = soundPrefs.setPitchLinked(on)
+
+    /** Кривая эквалайзера: 12 чисел ±12 дБ (`EqMath.frequencies`). */
+    fun setEqGains(gains: List<Double>) = soundPrefs.setEqGains(gains)
+
+    fun setEqEnabled(on: Boolean) = soundPrefs.setEqEnabled(on)
+
     /** ♥ текущего трека. */
     fun toggleLike() {
         val track = state.value.current ?: return
@@ -85,6 +128,13 @@ class PlayerController internal constructor(
     fun release() {
         connection?.let(MediaController::releaseFuture)
         connection = null
+    }
+
+    /** Правка очереди: сервис должен быть поднят — в пустой очереди трек начнёт играть. */
+    private fun enqueue(command: (PlaybackCommands) -> Unit) {
+        connect()
+        if (state.value.current == null) askNotificationsOnce()
+        command(PlaybackService.commands)
     }
 
     private fun connect() {

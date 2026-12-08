@@ -6,6 +6,7 @@ import FoundationNetworking // тесты логики на Linux
 // Где искать текст (SPEC §3.7б, docs/LYRICS.md): lrclib → NetEase → Genius, всё прямо с телефона, без
 // ключей. Порт `windows/src-tauri/src/lyrics/{mod,lrclib,netease,genius,translate}.rs` — те же шаги,
 // пороги и запросы. Сеть — через `LyricsTransport`, чтобы порядок поиска проверялся тестами без сети.
+// Зеркало — Android `core/lyrics/LyricsSources.kt` и `LyricsGenius.kt` (без NetEase): шаги, пороги и запросы менять во всех местах — ПК, iOS, Android.
 
 /// Что ищем: исполнитель, название, длительность в секундах (0 — неизвестна).
 struct LyricsQuery: Sendable, Equatable {

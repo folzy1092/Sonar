@@ -69,6 +69,10 @@ import com.folzy.sonar.features.library.PlaylistScreen
 import com.folzy.sonar.features.library.ServiceListsCache
 import com.folzy.sonar.features.library.ServicePlaylistScreen
 import com.folzy.sonar.features.menus.TrackMenuHost
+import com.folzy.sonar.features.player.EqualizerSheet
+import com.folzy.sonar.features.player.FullPlayerScreen
+import com.folzy.sonar.features.player.LyricsPane
+import com.folzy.sonar.features.player.SoundSheet
 import com.folzy.sonar.features.search.MusicSearchBackend
 import com.folzy.sonar.features.search.PrefsSearchStore
 import com.folzy.sonar.features.search.SearchController
@@ -158,6 +162,8 @@ private fun RootContent(player: PlayerController, modifier: Modifier = Modifier)
     val tab = state.tab
     val hasMini = mini != null
     val nested = nav.stacks.isNested(tab)
+    // полный плеер — слой поверх всего (A5): тап по мини-плееру открывает, ⌄ / свайп вниз / «назад» закрывают
+    var playerOpen by rememberSaveable { mutableStateOf(false) }
     val collapsed = state.isCollapsed(hasMini)
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val chromeHeight by animateFloatAsState(
@@ -167,7 +173,7 @@ private fun RootContent(player: PlayerController, modifier: Modifier = Modifier)
 
     LaunchedEffect(tab, nested) { chrome.setNested(nested) }
     // «назад» на вложенном экране закрывает его; на корне — системное (выйти из приложения)
-    BackHandler(enabled = nested) { nav.pop(tab) }
+    BackHandler(enabled = nested && !playerOpen) { nav.pop(tab) }
     val backDispatcher = LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
 
     val pages = rememberPages()
@@ -186,8 +192,11 @@ private fun RootContent(player: PlayerController, modifier: Modifier = Modifier)
     TrackMenuHost(
         library = SonarApp.library,
         playlists = SonarApp.playlists,
-        onOpenArtist = { nav.push(tab, Route.Artist(it.ref, it.name)) },
-        onOpenAlbum = { nav.push(tab, Route.Album(it.ref, it.title)) },
+        // переход из меню полного плеера: сначала закрыть плеер, иначе экран откроется под ним
+        onOpenArtist = { playerOpen = false; nav.push(tab, Route.Artist(it.ref, it.name)) },
+        onOpenAlbum = { playerOpen = false; nav.push(tab, Route.Album(it.ref, it.title)) },
+        onPlayNext = player::playNext,
+        onAddToQueue = player::addToQueue,
     ) {
         Box(modifier.fillMaxSize().background(Theme.background)) {
             // ‹ в шапке — то же, что системная «назад»: экран с локальным состоянием («Все треки» исполнителя) закроет только его
@@ -322,15 +331,36 @@ private fun RootContent(player: PlayerController, modifier: Modifier = Modifier)
                         // повторный тап по активной вкладке с вложенным экраном — к её корню, а не «к началу» списка
                         if (tapped == tab && nested) nav.popToRoot(tab) else chrome.tapped(tapped, hasMini)
                     },
-                    // полный плеер — A5, пока нажатие на мини-плеер ничего не открывает
-                    onMiniOpen = {},
+                    onMiniOpen = { playerOpen = true },
                     onMiniToggleLike = player::toggleLike,
                     onMiniTogglePlay = player::toggle,
                     modifier = Modifier.padding(bottom = navBottom + ChromeLayout.EDGE_PADDING.dp),
                 )
             }
+
+            // полный плеер поверх панели; закрытие — в `FullPlayerScreen` (⌄, смахивание вниз, «назад»)
+            AnimatedVisibility(
+                visible = playerOpen && hasMini,
+                enter = slideInVertically { it },
+                exit = slideOutVertically { it },
+            ) {
+                FullPlayerScreen(
+                    player = player,
+                    onClose = { playerOpen = false },
+                    lyricsContent = { textModifier -> LyricsPane(player, textModifier) },
+                    soundSheet = { dismiss -> SoundAndEqualizer(player, dismiss) },
+                )
+            }
         }
     }
+}
+
+/** Лист «Звук»; «Эквалайзер» в нём меняет лист на эквалайзер (на iOS — лист поверх листа). */
+@Composable
+private fun SoundAndEqualizer(player: PlayerController, onDismiss: () -> Unit) {
+    var equalizer by remember { mutableStateOf(false) }
+    if (equalizer) EqualizerSheet(onDismiss = onDismiss)
+    else SoundSheet(player, onOpenEqualizer = { equalizer = true }, onDismiss = onDismiss)
 }
 
 /** Модели страниц исполнителя и альбома: живут, пока запись есть в стеке, переживают переключение вкладок. */

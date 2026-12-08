@@ -4,6 +4,7 @@ import Foundation
 /// Caches/Sonar/Lyrics. Хранится **неделю** с последнего показа, у треков из Любимых — **две**; показ
 /// продлевает срок (`usedAt`), старое удаляется при запуске (`prune`). «Не найдено» тоже кэшируется и
 /// перепроверяется через 30 мин (`recheck`). iOS может сама почистить Caches — тогда текст просто найдётся заново.
+/// Зеркало — Android `core/lyrics/LyricsCache.kt` (cacheDir/lyrics): сроки менять во всех местах — ПК, iOS, Android.
 struct LyricsCache: Sendable {
     /// «Текста нет» перепроверяется не чаще раза в 30 мин (как в Windows и selfbot).
     static let recheck: TimeInterval = 30 * 60

@@ -71,6 +71,15 @@ object TrackText {
     /** Первый артист из «A, B» / «A & B». */
     fun firstArtist(artist: String): String = artistSplit.split(artist).first().trimmedText()
 
+    /** «Big Baby Tape, Kizaru» → [«Big Baby Tape, Kizaru», «Big Baby Tape»]: в lrclib чаще только первый. */
+    fun artistVariants(artist: String): List<String> {
+        val whole = artist.trimmedText()
+        val first = firstArtist(artist)
+        val out = mutableListOf(whole)
+        if (first.isNotEmpty() && first != whole) out += first
+        return out.filter { it.isNotEmpty() }
+    }
+
     private fun isPictograph(point: Int): Boolean =
         point in 0x1F000..0x1FAFF || point in 0x2190..0x2BFF || point in 0x2600..0x27BF || point == 0xFE0F || point == 0x200D
 

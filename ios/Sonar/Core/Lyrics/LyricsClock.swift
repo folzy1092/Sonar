@@ -2,6 +2,7 @@ import Foundation
 
 /// Чистые функции синхронизации текста (docs/LYRICS.md §3–5): порт `find.ts`, `progress.ts`, `offset.ts`
 /// и пауз из `LyricsView.svelte`. Время `time` — секунды трека **уже со сдвигом** (`position + offset`).
+/// Зеркало — Android `core/lyrics/LyricsClock.kt` (часы караоке): менять во всех местах — ПК, iOS, Android.
 enum LyricsClock {
     /// Нулевая длительность считается как 50 мс — иначе деление на ноль.
     static let minDuration = 0.05

@@ -2,6 +2,7 @@ import Foundation
 
 /// Разбор текстов: LRC (lrclib, NetEase), YRC (пословный NetEase), обычный текст (plain lrclib, Genius).
 /// Порт `parse_lrc` / `plain_lines` из `windows/src-tauri/src/lyrics/mod.rs` и `parse_yrc` из `netease.rs`.
+/// Android — `core/lyrics/LyricsParser.kt` (без YRC): правила разбора менять в трёх местах: ПК, iOS, Android.
 enum LyricsParser {
     /// Последняя строка длится до конца трека, но не дольше 10 с.
     static let lastLineMax = 10.0

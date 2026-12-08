@@ -1,0 +1,32 @@
+package com.folzy.sonar.core.lyrics
+
+import android.content.SharedPreferences
+import com.folzy.sonar.core.account.ApiClient
+import com.folzy.sonar.core.net.OfflineFlag
+import com.folzy.sonar.core.providers.Journal
+import java.io.File
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+
+/** Сборка `LyricsStore` для приложения: сеть — общие `Http.client` и `ApiClient`, кэш — `cacheDir/lyrics`, сдвиги — `SharedPreferences`. */
+object LyricsStoreFactory {
+    fun create(
+        cacheDir: File,
+        prefs: SharedPreferences,
+        api: ApiClient,
+        signedIn: () -> Boolean,
+        isLiked: (String) -> Boolean,
+        journal: Journal = Journal.None,
+    ): LyricsStore {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val transport = HttpLyricsTransport()
+        val rules = LyricsRules(journal = journal)
+        val link = ApiLyricsServerLink(api, signedIn) { OfflineFlag.isOn }
+        val provider = ServerFirstLyrics(LyricsFinder(transport, rules, journal), link, rules, scope)
+        val offsets = LyricsOffsets(LyricsOffsets.load(prefs.getString(LyricsOffsets.PREFS_KEY, null))) { saved ->
+            prefs.edit().putString(LyricsOffsets.PREFS_KEY, LyricsOffsets.save(saved)).apply()
+        }
+        return LyricsStore(provider, LyricsCache(cacheDir), offsets, scope, isLiked, journal = journal)
+    }
+}

@@ -1,0 +1,364 @@
+package com.folzy.sonar.features.player
+
+import android.content.Context
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import com.folzy.sonar.R
+import com.folzy.sonar.core.i18n.t
+import com.folzy.sonar.playback.SharedPrefsSoundStore
+import com.folzy.sonar.playback.SoundPrefs
+import com.folzy.sonar.playback.fx.EqMath
+import com.folzy.sonar.ui.components.MenuItem
+import com.folzy.sonar.ui.components.NameDialog
+import com.folzy.sonar.ui.components.PopupMenu
+import com.folzy.sonar.ui.components.pressable
+import com.folzy.sonar.ui.theme.Ctl
+import com.folzy.sonar.ui.theme.Sp
+import com.folzy.sonar.ui.theme.Theme
+import com.folzy.sonar.ui.theme.TypeScale
+
+// Лист «Эквалайзер» — порт `EqualizerSheet` iPhone (`ios/Sonar/Features/Settings/Player/AudioSettingsView.swift`): 12 полос
+// ±12 дБ — каждая строкой с горизонтальным ползунком (слева частота, справа дБ; середина — 0), сверху кривая АЧХ, пресеты
+// чипами (свои — «Мои», `audio.eq_presets`, первыми; «+» сохраняет текущую кривую, долгое нажатие на свой — «Удалить»),
+// переключатель вкл / выкл и «Сбросить». Кривая — в `SoundPrefs.setEqGains`: плеер слышит сразу. Логика —
+// `EqualizerLogic`. **Менять в обоих местах: iOS, Android.**
+
+private val BandRowHeight = 36.dp
+private val FrequencyWidth = 40.dp
+private val GainWidth = 44.dp
+private val BandsRadius = 26.dp
+private val TrackHeight = 4.dp
+private val ZeroTickHeight = 14.dp
+private val ThumbRadius = 9.dp
+private val ActiveThumbRadius = 12.dp
+private val PlusSide = 40.dp
+private const val DISABLED_ALPHA = 0.4f
+private const val BANDS_ALPHA = 0.6f
+private const val CHIP_ALPHA = 0.8f
+private const val TRACK_ALPHA = 0.08f
+private const val FILL_ALPHA = 0.7f
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun EqualizerSheet(onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    val prefs = remember { SoundPrefs.of(context) }
+    val presetStore = remember { SharedPrefsSoundStore(context.getSharedPreferences(SoundPrefs.PREFS_NAME, Context.MODE_PRIVATE)) }
+    val sound by prefs.state.collectAsState()
+    var mine by remember { mutableStateOf(EqualizerUserPresets.load(presetStore)) }
+    var naming by remember { mutableStateOf(false) }
+    var active by remember { mutableStateOf<Int?>(null) }
+    val gains = sound.eqGains
+    val enabled = sound.eqEnabled
+    val current = EqualizerLogic.matching(gains, mine)
+
+    fun saveMine(list: List<EqMath.Preset>) {
+        mine = list
+        EqualizerUserPresets.save(presetStore, list)
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = Theme.background,
+    ) {
+        Column(Modifier.navigationBarsPadding(), verticalArrangement = Arrangement.spacedBy(Sp.s4)) {
+            Header(
+                enabled = enabled,
+                canReset = enabled && !EqMath.isFlat(gains),
+                onToggle = prefs::setEqEnabled,
+                onReset = { prefs.setEqGains(EqMath.flat) },
+                modifier = Modifier.padding(horizontal = Sp.gutter),
+            )
+            EqualizerCurve(gains = gains, active = active, enabled = enabled, modifier = Modifier.padding(horizontal = Sp.gutter))
+            Presets(
+                mine = mine,
+                current = current,
+                enabled = enabled,
+                onApply = { prefs.setEqGains(it.gains) },
+                onSave = { naming = true },
+                onDelete = { saveMine(EqualizerUserPresets.removing(it.name, mine)) },
+            )
+            Column(
+                Modifier
+                    .weight(1f, fill = false)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = Sp.gutter)
+                    .padding(bottom = Sp.s5)
+                    .alpha(if (enabled) 1f else DISABLED_ALPHA),
+            ) {
+                Bands(
+                    gains = gains,
+                    active = active,
+                    enabled = enabled,
+                    onActive = { active = it },
+                    onGain = { band, db ->
+                        val now = prefs.state.value.eqGains
+                        if (db != now[band]) prefs.setEqGains(EqualizerLogic.withGain(now, band, db))
+                    },
+                )
+            }
+        }
+    }
+    if (naming) {
+        NameDialog(
+            title = t("Сохранить текущий"),
+            initial = "",
+            confirmLabel = t("Сохранить"),
+            message = t("Подвигай полосы и сохрани кривую, и она появится здесь"),
+            onConfirm = {
+                saveMine(EqualizerUserPresets.adding(it, gains, mine))
+                naming = false
+            },
+            onDismiss = { naming = false },
+        )
+    }
+}
+
+@Composable
+private fun Header(enabled: Boolean, canReset: Boolean, onToggle: (Boolean) -> Unit, onReset: () -> Unit, modifier: Modifier = Modifier) {
+    Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Sp.s3)) {
+        Text(t("Эквалайзер"), style = TypeScale.sub.style(FontWeight.Bold), color = Theme.text, modifier = Modifier.weight(1f))
+        if (canReset) {
+            Text(
+                text = t("Сбросить"),
+                style = TypeScale.body.style(FontWeight.SemiBold),
+                color = Theme.accent,
+                modifier = Modifier.pressable(scale = 0.94f, onClick = onReset).padding(horizontal = Sp.s2, vertical = Sp.s2),
+            )
+        }
+        Switch(
+            checked = enabled,
+            onCheckedChange = onToggle,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = Theme.accentInk,
+                checkedTrackColor = Theme.accent,
+                checkedBorderColor = Theme.accent,
+                uncheckedThumbColor = Theme.textSecondary,
+                uncheckedTrackColor = Theme.raisedHigh,
+                uncheckedBorderColor = Theme.raisedHigh,
+            ),
+        )
+    }
+}
+
+/** Чипы пресетов: «+», свои, встроенные; подсвечен тот, что совпадает с кривой. */
+@Composable
+private fun Presets(
+    mine: List<EqMath.Preset>,
+    current: EqualizerMatch?,
+    enabled: Boolean,
+    onApply: (EqMath.Preset) -> Unit,
+    onSave: () -> Unit,
+    onDelete: (EqMath.Preset) -> Unit,
+) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = Sp.gutter)
+            .alpha(if (enabled) 1f else DISABLED_ALPHA),
+        horizontalArrangement = Arrangement.spacedBy(Sp.s2),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            Modifier
+                .size(PlusSide)
+                .pressable(scale = 0.9f, enabled = enabled, onClick = onSave)
+                .semantics { contentDescription = t("Сохранить текущий") }
+                .background(Theme.raised.copy(alpha = CHIP_ALPHA), CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(painterResource(R.drawable.ic_plus), contentDescription = null, tint = Theme.text, modifier = Modifier.size(18.dp))
+        }
+        for (preset in mine) {
+            UserChip(preset, on = current?.builtin == false && current.name == preset.name, enabled, onApply, onDelete)
+        }
+        for (preset in EqMath.presets) {
+            Chip(t(preset.name), on = current?.builtin == true && current.name == preset.name, enabled = enabled, onClick = { onApply(preset) })
+        }
+    }
+}
+
+/** Свой пресет: короткое нажатие применяет, долгое — меню «Удалить». */
+@Composable
+private fun UserChip(
+    preset: EqMath.Preset,
+    on: Boolean,
+    enabled: Boolean,
+    onApply: (EqMath.Preset) -> Unit,
+    onDelete: (EqMath.Preset) -> Unit,
+) {
+    var menu by remember { mutableStateOf(false) }
+    Box {
+        Chip(preset.name, on, enabled, onClick = { onApply(preset) }, onLongClick = { menu = true })
+        PopupMenu(
+            expanded = menu,
+            onDismiss = { menu = false },
+            items = listOf(MenuItem(label = t("Удалить"), onClick = { onDelete(preset) }, destructive = true)),
+        )
+    }
+}
+
+@Composable
+private fun Chip(label: String, on: Boolean, enabled: Boolean, onClick: () -> Unit, onLongClick: (() -> Unit)? = null) {
+    Box(
+        Modifier
+            .height(Ctl.m)
+            .pressable(scale = 0.94f, enabled = enabled, onLongClick = onLongClick, onClick = onClick)
+            .background(if (on) Theme.accent else Theme.raised.copy(alpha = CHIP_ALPHA), CircleShape)
+            .padding(horizontal = Sp.s4),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            style = TypeScale.small.style(FontWeight.SemiBold),
+            color = if (on) Theme.accentInk else Theme.text,
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
+private fun Bands(gains: List<Double>, active: Int?, enabled: Boolean, onActive: (Int?) -> Unit, onGain: (Int, Double) -> Unit) {
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .background(Theme.raised.copy(alpha = BANDS_ALPHA), RoundedCornerShape(BandsRadius))
+            .padding(horizontal = Sp.s3 + 2.dp, vertical = Sp.s3 - 2.dp),
+        verticalArrangement = Arrangement.spacedBy(Sp.s1),
+    ) {
+        EqMath.frequencies.forEachIndexed { band, frequency ->
+            val gain = gains.getOrElse(band) { 0.0 }
+            val on = active == band
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Sp.s3)) {
+                Text(
+                    text = EqMath.label(frequency),
+                    style = TypeScale.small.style(FontWeight.SemiBold, mono = true),
+                    color = if (on) Theme.text else Theme.textSecondary,
+                    maxLines = 1,
+                    modifier = Modifier.width(FrequencyWidth),
+                )
+                BandSlider(
+                    gain = gain,
+                    active = on,
+                    enabled = enabled,
+                    description = EqMath.label(frequency),
+                    onActive = { onActive(if (it) band else null) },
+                    onGain = { onGain(band, it) },
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    text = EqualizerLogic.gainLabel(gain),
+                    style = TypeScale.small.style(FontWeight.SemiBold, mono = true),
+                    color = if (on) Theme.text else Theme.textTertiary,
+                    textAlign = TextAlign.End,
+                    maxLines = 1,
+                    modifier = Modifier.width(GainWidth),
+                )
+            }
+        }
+    }
+}
+
+/** Горизонтальный ползунок ±12 дБ: середина — 0, заливка от нуля к значению; тап и протяжка по горизонтали. */
+@Composable
+private fun BandSlider(
+    gain: Double,
+    active: Boolean,
+    enabled: Boolean,
+    description: String,
+    onActive: (Boolean) -> Unit,
+    onGain: (Double) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val accent = Theme.accent
+    val thumb = if (active) Theme.accent else Theme.text
+    val trackColor = Theme.text.copy(alpha = TRACK_ALPHA)
+    val tick = Theme.line
+    val currentOnGain by rememberUpdatedState(onGain)
+    val currentOnActive by rememberUpdatedState(onActive)
+    val currentEnabled by rememberUpdatedState(enabled)
+    Canvas(
+        modifier
+            .height(BandRowHeight)
+            .semantics { contentDescription = description }
+            .pointerInput(Unit) {
+                detectTapGestures { offset -> if (currentEnabled) currentOnGain(EqualizerLogic.gainAt((offset.x / size.width).toDouble())) }
+            }
+            .pointerInput(Unit) {
+                detectHorizontalDragGestures(
+                    onDragStart = { offset ->
+                        if (!currentEnabled) return@detectHorizontalDragGestures
+                        currentOnActive(true)
+                        currentOnGain(EqualizerLogic.gainAt((offset.x / size.width).toDouble()))
+                    },
+                    onDragEnd = { currentOnActive(false) },
+                    onDragCancel = { currentOnActive(false) },
+                    onHorizontalDrag = { change, _ ->
+                        if (currentEnabled) currentOnGain(EqualizerLogic.gainAt((change.position.x / size.width).toDouble()))
+                    },
+                )
+            },
+    ) {
+        fun x(db: Double): Float = size.width * ((db + EqMath.MAX_DB) / (2 * EqMath.MAX_DB)).toFloat()
+        val centerY = size.height / 2
+        val trackHeight = TrackHeight.toPx()
+        drawRoundRect(trackColor, Offset(0f, centerY - trackHeight / 2), Size(size.width, trackHeight), CornerRadius(trackHeight / 2))
+        val from = minOf(x(gain), x(0.0))
+        drawRoundRect(
+            accent.copy(alpha = FILL_ALPHA),
+            Offset(from, centerY - trackHeight / 2),
+            Size(kotlin.math.abs(x(gain) - x(0.0)), trackHeight),
+            CornerRadius(trackHeight / 2),
+        )
+        val tickHeight = ZeroTickHeight.toPx()
+        drawLine(tick, Offset(x(0.0), centerY - tickHeight / 2), Offset(x(0.0), centerY + tickHeight / 2), strokeWidth = 1.dp.toPx())
+        drawCircle(thumb, (if (active) ActiveThumbRadius else ThumbRadius).toPx(), Offset(x(gain), centerY))
+    }
+}

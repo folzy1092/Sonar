@@ -45,6 +45,8 @@ private val RowMinHeight = 56.dp
 class TrackSheetActions(
     val onToggleLike: () -> Unit,
     val onAddToPlaylist: () -> Unit,
+    val onAddToQueue: () -> Unit,
+    val onPlayNext: () -> Unit,
     val onOpenArtist: () -> Unit,
     val onOpenAlbum: () -> Unit,
     val onRemove: () -> Unit,
@@ -75,6 +77,13 @@ fun TrackSheet(
                         onClick = actions.onToggleLike,
                     )
                     TrackMenuAction.AddToPlaylist -> SheetMenuRow(R.drawable.ic_plus, t("Добавить в плейлист"), actions.onAddToPlaylist)
+                    TrackMenuAction.AddToQueue -> SheetMenuRow(R.drawable.ic_queue, t("В очередь"), actions.onAddToQueue)
+                    TrackMenuAction.PlayNext -> SheetMenuRow(
+                        icon = R.drawable.ic_next,
+                        title = t("Следующим"),
+                        subtitle = t("Сыграет после текущего"),
+                        onClick = actions.onPlayNext,
+                    )
                     TrackMenuAction.GoToArtist -> SheetMenuRow(
                         icon = R.drawable.ic_user,
                         title = t("Перейти к артисту"),

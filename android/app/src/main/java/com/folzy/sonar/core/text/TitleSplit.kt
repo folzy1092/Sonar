@@ -3,7 +3,7 @@ package com.folzy.sonar.core.text
 // Перезаливы SoundCloud: «АРТИСТ - ТРЕК» в названии у чужого «исполнителя» (docs/TITLE_SPLIT.md). Порт
 // `ios/Sonar/Core/Lyrics/TitleSplit.swift` (на ПК — `windows/src-tauri/src/lyrics/title_split.rs`): те же шаблоны, слова и
 // порядок вариантов. **Менять во всех местах: iOS, Windows, Android.** Про отличия движка шаблонов (`(?iu)`, явные
-// классы вместо `\b` и `\w`) — в `TrackText.kt`. Не перенесено: `searchPair` (нужен поиску текста, его на Android пока нет).
+// классы вместо `\b` и `\w`) — в `TrackText.kt`. `searchPair` — для Genius (`core/lyrics/LyricsSearch.kt`).
 
 /** Пара «исполнитель — название». */
 data class TitlePair(val artist: String, val title: String)
@@ -270,6 +270,14 @@ object TitleSplit {
         val ordered = if (swappedFirst) swapped + raw + clean else raw + clean + swapped
         val seen = mutableSetOf(fold(artist) to fold(title))
         return ordered.filter { seen.add(fold(it.artist) to fold(it.title)) }
+    }
+
+    /** Одна пара для Genius: настоящий артист и чистое название, нет уверенности — исходная. */
+    fun searchPair(artist: String, title: String, dash: DashArtists = DashArtists.standard): TitlePair {
+        val original = TitlePair(artist, title)
+        val best = collect(artist, title, dash).firstOrNull() ?: return original
+        if (best.kind == Kind.Swap && fold(best.artist) != fold(artist)) return original
+        return TitlePair(best.artist, cleanTitle(best.title))
     }
 
     /** До четырёх пар «настоящий артист — название» по названию перезалива, лучшая первой; без исходной пары. */

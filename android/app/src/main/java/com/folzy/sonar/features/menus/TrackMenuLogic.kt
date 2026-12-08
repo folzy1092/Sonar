@@ -5,11 +5,13 @@ import com.folzy.sonar.core.model.ArtistRef
 import com.folzy.sonar.core.model.Track
 
 // Какие пункты в меню трека — без Compose, чтобы гонять в JVM-тесте. Порт состава `TrackSheet` iPhone
-// (`Features/Menus/TrackSheet.swift`) в части, которая работает на Android. Нет здесь: очередь («Следующим», «В очередь»),
-// Sonar Mix по треку, «Скачать», обложка и аватар, «Играть из», настроение, «Не интересно», «Чаще · Реже · Никогда» —
-// они появятся вместе со своими функциями.
+// (`Features/Menus/TrackSheet.swift`) в части, которая работает на Android: ♥, «+», «В очередь» (на iPhone — кнопки капсулы),
+// «Следующим», артист, альбом, «Удалить из плейлиста», «Поделиться». Очередь есть у любого трека, как на iPhone, — `available`
+// пункты не прячет (там только бледнеет строка). Нет здесь: Sonar Mix по треку, «Скачать», обложка и аватар, «Играть из»,
+// настроение, «Не интересно», «Чаще · Реже · Никогда» — они появятся вместе со своими функциями.
+// **Менять в обоих местах: iOS `TrackSheet.swift`, Android.**
 
-enum class TrackMenuAction { Like, AddToPlaylist, GoToArtist, GoToAlbum, RemoveFromPlaylist, Share }
+enum class TrackMenuAction { Like, AddToPlaylist, AddToQueue, PlayNext, GoToArtist, GoToAlbum, RemoveFromPlaylist, Share }
 
 object TrackMenuLogic {
     /**
@@ -19,6 +21,8 @@ object TrackMenuLogic {
     fun actions(track: Track, canRemove: Boolean): List<TrackMenuAction> = buildList {
         add(TrackMenuAction.Like)
         add(TrackMenuAction.AddToPlaylist)
+        add(TrackMenuAction.AddToQueue)
+        add(TrackMenuAction.PlayNext)
         if (artist(track) != null) add(TrackMenuAction.GoToArtist)
         if (album(track) != null) add(TrackMenuAction.GoToAlbum)
         if (canRemove) add(TrackMenuAction.RemoveFromPlaylist)
