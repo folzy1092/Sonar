@@ -59,6 +59,9 @@ import com.folzy.sonar.core.i18n.t
 import com.folzy.sonar.core.model.Track
 import com.folzy.sonar.core.net.OfflineFlag
 import com.folzy.sonar.core.stats.RecapRef
+import com.folzy.sonar.features.community.CommunityEntry
+import com.folzy.sonar.features.friends.FriendsHomePolling
+import com.folzy.sonar.features.friends.FriendsNowStrip
 import com.folzy.sonar.features.onboarding.onboardingTip
 import com.folzy.sonar.features.stats.RecapInvite
 import com.folzy.sonar.playback.PlayerController
@@ -80,15 +83,18 @@ import kotlinx.coroutines.withContext
 // Главная — порт `HomeView` iPhone (`ios/Sonar/Features/Home/HomeView.swift`): знак Sonar и колокольчик, поле точек, заголовок
 // Sonar Mix с вопросом под время суток и кнопкой ▶, «Продолжить с ПК» и чарты, подборки «Капсула дня» · «Для вас» ·
 // «Открытия», «Недавнее» страницами по четыре трека, «Релизы»; под Sonar Mix — приглашение на итоги (`RecapInvite`,
-// колбэк `onOpenRecap`). Данные — `HomeFeed`, `CapsuleStore`, `PlayHistory` на
+// колбэк `onOpenRecap`); следом — «Сейчас слушают друзья» (`FriendsNowStrip`, колбэк `onOpenFriends`; опрос друзей живёт в корне
+// экрана, пока Главная открыта, опрос входящих — общий, в `SonarApp`) и вход в «Сообщество» (`CommunityEntry`, колбэк `onOpenCommunity`). Данные — `HomeFeed`, `CapsuleStore`, `PlayHistory` на
 // устройстве. В офлайне — только шапка и поле (блок с сетью скрыт). Логика — `HomeLogic`.
-// Не перенесено: «Сейчас слушают друзья», вход в «Сообщество» (нет их экранов), обновление
+// Не перенесено: обновление
 // приложения и точка непрочитанного у колокольчика (A8), офлайн-главная (A7), страницы подборки и «Недавнего» (карточка
 // пока играет подборку с первого трека, у «Недавнего» нет ›). Свечения у кнопки ▶ нет — `docs/NOT_AI.md` п. 29.
 
 private val FieldHeight = 290.dp
 private val FieldTop = Sp.s1
 private val WaveTop = 6.dp
+private val FriendsTop = 24.dp
+private val CommunityTop = Sp.s4
 private val ServerTop = Sp.s5
 private val MixesTop = 34.dp
 private val RecentTop = 34.dp
@@ -116,6 +122,8 @@ fun HomeScreen(
     onOpenAlbum: (ref: String, title: String) -> Unit,
     onOpenArtist: (ref: String, name: String) -> Unit,
     onOpenRecap: (RecapRef) -> Unit,
+    onOpenFriends: () -> Unit,
+    onOpenCommunity: () -> Unit,
     modifier: Modifier = Modifier,
     onOpenMix: ((HomeMix) -> Unit)? = null,
     onOpenRecent: (() -> Unit)? = null,
@@ -136,6 +144,8 @@ fun HomeScreen(
         withContext(Dispatchers.Default) { capsule.refresh() }
     }
     LaunchedEffect(offline) { refreshAll(offline) }
+    // друзья «сейчас слушают» раз в 30 с — пока Главная открыта; входящие опрашивает SonarApp; в офлайне сервера нет
+    FriendsHomePolling(active = env.active && !offline)
     // лайк или снятие лайка — как `onChange(of: library.liked.count)`; первый показ уже обновил выше
     var seenLikes by remember { mutableIntStateOf(likedCount) }
     LaunchedEffect(likedCount) {
@@ -145,7 +155,7 @@ fun HomeScreen(
     }
 
     val list: @Composable () -> Unit = {
-        HomeList(player, env, offline, showModes, onOpenAlbum, onOpenArtist, onOpenRecap, onOpenMix, onOpenRecent, { showModes = true }, modifier)
+        HomeList(player, env, offline, showModes, onOpenAlbum, onOpenArtist, onOpenRecap, onOpenFriends, onOpenCommunity, onOpenMix, onOpenRecent, { showModes = true }, modifier)
     }
     if (offline) {
         list()
@@ -199,6 +209,8 @@ private fun HomeList(
     onOpenAlbum: (String, String) -> Unit,
     onOpenArtist: (String, String) -> Unit,
     onOpenRecap: (RecapRef) -> Unit,
+    onOpenFriends: () -> Unit,
+    onOpenCommunity: () -> Unit,
     onOpenMix: ((HomeMix) -> Unit)?,
     onOpenRecent: (() -> Unit)?,
     onOpenModes: () -> Unit,
@@ -236,6 +248,9 @@ private fun HomeList(
             )
         }
         item(key = "recap") { RecapInvite(onOpenRecap, Modifier.padding(horizontal = Sp.gutter)) }
+        item(key = "friends") { FriendsNowStrip(player, onOpenFriends, Modifier.padding(top = FriendsTop)) }
+        // вход в «Сообщество»: сам прячется без входа и в офлайне
+        item(key = "community") { CommunityEntry(onOpenCommunity, Modifier.padding(start = Sp.gutter, end = Sp.gutter, top = CommunityTop)) }
         item(key = "server") {
             HomeServerSection(player, onOpenAlbum, onOpenArtist, Modifier.padding(top = ServerTop))
         }

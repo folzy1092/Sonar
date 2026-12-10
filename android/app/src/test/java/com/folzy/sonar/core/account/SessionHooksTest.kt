@@ -1,5 +1,6 @@
 package com.folzy.sonar.core.account
 
+import com.folzy.sonar.core.dm.DMSwitch
 import com.folzy.sonar.core.model.Track
 import com.folzy.sonar.core.share.ShareLinks
 import com.folzy.sonar.core.share.ShareWho
@@ -46,9 +47,22 @@ class SessionHooksTest {
         }
     }
 
+    private class FakeDm : DMSwitch {
+        val calls = mutableListOf<String>()
+
+        override fun start() {
+            calls += "start"
+        }
+
+        override fun stopAndForget() {
+            calls += "stopAndForget"
+        }
+    }
+
     private val user = AccountUser(id = "u1", login = "folzy", username = "folzy", displayName = "Folzy")
     private val credentials = FakeCredentials()
     private val sync = FakeSync()
+    private val dm = FakeDm()
     private var paused = AtomicInteger()
     private val lyricsResets = AtomicInteger()
     private val hooks = SessionHooks(
@@ -58,6 +72,7 @@ class SessionHooksTest {
         stopPlayback = { paused.incrementAndGet() },
         sync = sync,
         resetLyrics = { lyricsResets.incrementAndGet() },
+        dm = dm,
     )
 
     @Before
@@ -149,6 +164,16 @@ class SessionHooksTest {
         hooks.handle(SessionEvent.SignedOut(BanInfo.of(null, "спам")))
 
         assertEquals(listOf("start", "stopAndForget", "stopAndForget"), sync.calls)
+    }
+
+    @Test
+    fun directMessagesStartOnSignInAndRestoreAndForgetOnSignOutAndBan() {
+        hooks.handle(SessionEvent.SignedIn(user))
+        hooks.handle(SessionEvent.SignedIn(user, restored = true))
+        hooks.handle(SessionEvent.SignedOut())
+        hooks.handle(SessionEvent.SignedOut(BanInfo.of(null, "спам")))
+
+        assertEquals(listOf("start", "start", "stopAndForget", "stopAndForget"), dm.calls)
     }
 
     @Test

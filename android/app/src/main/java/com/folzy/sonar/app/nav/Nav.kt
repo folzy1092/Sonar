@@ -24,6 +24,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -39,9 +40,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.folzy.sonar.R
+import com.folzy.sonar.SonarApp
 import com.folzy.sonar.app.root.Tab
+import com.folzy.sonar.core.community.GroupId
 import com.folzy.sonar.core.i18n.t
 import com.folzy.sonar.core.stats.RecapRef
+import com.folzy.sonar.features.social.SocialLogic
 import com.folzy.sonar.ui.components.CircleButton
 import com.folzy.sonar.ui.theme.Ctl
 import com.folzy.sonar.ui.theme.Sp
@@ -140,6 +144,30 @@ sealed interface Route {
     /** Профиль → «Подписка»: Sonar Deep, места, переход к оплате на сайте. */
     @Serializable
     data object Subscription : Route
+
+    /** «Друзья»: поиск по @нику, заявки, список, предложения; открывается с Главной («Все друзья») и из Приватности. */
+    @Serializable
+    data object Friends : Route
+
+    /** Профиль другого слушателя по @нику; своего заголовка в шапке нет — имя крупно на самом экране. */
+    @Serializable
+    data class User(val username: String) : Route
+
+    /** «Сообщения»: список личных переписок; открывается из «Друзей». */
+    @Serializable
+    data object Messages : Route
+
+    /** Личная переписка по id треда; в шапке — имя собеседника. */
+    @Serializable
+    data class Thread(val id: String) : Route
+
+    /** «Сообщество»: кто играет, чаты, «Слушатели», чарты, плейлисты; вход — карточка на Главной. */
+    @Serializable
+    data object Community : Route
+
+    /** Групповой чат («public» · «deep» · «news», `GroupId.raw`); в шапке — его название. */
+    @Serializable
+    data class Group(val raw: String) : Route
 
     /** Итоги месяца или года на весь экран: своя шапка внутри экрана, панели внизу нет ([isFullScreen]). */
     @Serializable
@@ -326,10 +354,22 @@ private fun headerTitle(route: Route): String? = when (route) {
     Route.Privacy -> t("Приватность")
     Route.AppIcon -> t("Значок приложения")
     Route.Subscription -> t("Подписка")
+    Route.Friends -> t("Друзья")
+    Route.Messages -> t("Сообщения")
+    Route.Community -> t("Сообщество")
+    is Route.Thread -> threadTitle(route.id)
+    is Route.Group -> GroupId.of(route.raw)?.let { t(it.title) }
     Route.Storage -> t("Хранилище")
     Route.Updates -> t("Обновления")
     Route.Update -> t("Обновление")
     else -> null
+}
+
+/** Имя собеседника; пока список тредов не загружен — шапка только с ‹. */
+@Composable
+private fun threadTitle(id: String): String? {
+    val state by SonarApp.dm.state.collectAsState()
+    return state.threads.firstOrNull { it.id == id }?.let { SocialLogic.threadName(it, state.names) }
 }
 
 @Composable

@@ -59,6 +59,7 @@ import com.folzy.sonar.app.nav.NavHost
 import com.folzy.sonar.app.nav.PageEnv
 import com.folzy.sonar.app.nav.Route
 import com.folzy.sonar.app.nav.isFullScreen
+import com.folzy.sonar.core.community.GroupId
 import com.folzy.sonar.core.i18n.t
 import com.folzy.sonar.core.importer.CoreImportBackend
 import com.folzy.sonar.core.onboarding.OnboardingCore
@@ -79,6 +80,13 @@ import com.folzy.sonar.features.library.SmartPlaylistScreen
 import com.folzy.sonar.features.menus.TrackMenuHost
 import com.folzy.sonar.features.offline.DownloadedScreen
 import com.folzy.sonar.features.offline.OfflineHome
+import com.folzy.sonar.features.community.CommunityScreen
+import com.folzy.sonar.features.community.GroupChatScreen
+import com.folzy.sonar.features.friends.FriendsScreen
+import com.folzy.sonar.features.friends.SuggestionOverlay
+import com.folzy.sonar.features.friends.UserProfileScreen
+import com.folzy.sonar.features.social.MessagesScreen
+import com.folzy.sonar.features.social.ThreadScreen
 import com.folzy.sonar.features.offline.OfflinePill
 import com.folzy.sonar.features.offline.OfflineSuggestBanner
 import com.folzy.sonar.features.offline.toast
@@ -130,6 +138,7 @@ private const val FADE_ALPHA = 0.92f
 /** Зазор между капсулой «Офлайн» и нижней панелью (`chromeHeight + 10` iPhone). */
 private const val OFFLINE_PILL_GAP = 10f
 private const val UPDATE_POPUP_GAP = 10f
+private const val SUGGESTION_GAP = 10f
 private const val OFFER_GAP = 8f
 
 /** Запас под последней строкой списка сверх панели — как `rootListInset` iPhone (`+ 30`): строка не прячется под затемнением. */
@@ -341,6 +350,8 @@ private fun RootContent(
                             onOpenAlbum = { ref, title -> nav.push(tab, Route.Album(ref, title)) },
                             onOpenArtist = { ref, name -> nav.push(tab, Route.Artist(ref, name)) },
                             onOpenRecap = { nav.push(tab, Route.Recap(it)) },
+                            onOpenFriends = { nav.push(tab, Route.Friends) },
+                            onOpenCommunity = { nav.push(tab, Route.Community) },
                         )
                     }
                     Route.Library -> LibraryTab(
@@ -472,7 +483,63 @@ private fun RootContent(
                         onOpenRecap = { nav.push(tab, Route.Recap(it)) },
                     )
                     Route.AppIcon -> AppIconScreen(contentPadding = env.padding, modifier = env.modifier)
-                    Route.Privacy -> PrivacyScreen(contentPadding = env.padding, modifier = env.modifier)
+                    Route.Privacy -> PrivacyScreen(
+                        onOpenFriends = { nav.push(tab, Route.Friends) },
+                        contentPadding = env.padding,
+                        modifier = env.modifier,
+                    )
+                    Route.Friends -> FriendsScreen(
+                        env = env,
+                        player = player,
+                        onOpenUser = { nav.push(tab, Route.User(it)) },
+                        onOpenMessages = { nav.push(tab, Route.Messages) },
+                        modifier = env.modifier,
+                    )
+                    is Route.User -> UserProfileScreen(
+                        username = route.username,
+                        env = env,
+                        player = player,
+                        currentRef = currentRef,
+                        onOpenUser = { nav.push(tab, Route.User(it)) },
+                        onOpenArtist = { ref, name -> nav.push(tab, Route.Artist(ref, name)) },
+                        onSearchArtist = { name ->
+                            search.setQuery(name, immediately = true)
+                            chrome.tapped(Tab.search, hasMini)
+                        },
+                        onOpenThread = { nav.push(tab, Route.Thread(it)) },
+                        modifier = env.modifier,
+                    )
+                    Route.Messages -> MessagesScreen(
+                        env = env,
+                        onOpenThread = { nav.push(tab, Route.Thread(it)) },
+                        modifier = env.modifier,
+                    )
+                    is Route.Thread -> ThreadScreen(
+                        env = env,
+                        threadId = route.id,
+                        player = player,
+                        onOpenShared = { nav.push(tab, Route.SharedList(it)) },
+                        modifier = env.modifier,
+                    )
+                    Route.Community -> CommunityScreen(
+                        env = env,
+                        player = player,
+                        onOpenGroup = { nav.push(tab, Route.Group(it.raw)) },
+                        onOpenThread = { nav.push(tab, Route.Thread(it)) },
+                        onOpenUser = { nav.push(tab, Route.User(it)) },
+                        onOpenShared = { nav.push(tab, Route.SharedList(it)) },
+                        onOpenFriends = { nav.push(tab, Route.Friends) },
+                        modifier = env.modifier,
+                    )
+                    is Route.Group -> GroupId.of(route.raw)?.let { chat ->
+                        GroupChatScreen(
+                            env = env,
+                            chat = chat,
+                            player = player,
+                            onOpenShared = { nav.push(tab, Route.SharedList(it)) },
+                            modifier = env.modifier,
+                        )
+                    }
                     Route.Subscription -> SonarDeepScreen(contentPadding = env.padding, modifier = env.modifier)
                     Route.Taste -> TasteScreen(onPlayMix = player::playMyWave, contentPadding = env.padding, modifier = env.modifier)
                     is Route.Recap -> RecapScreen(ref = route.ref, player = player, onBack = { nav.pop(tab) })
@@ -532,6 +599,16 @@ private fun RootContent(
                 enter = fadeIn() + scaleIn(initialScale = 0.9f),
                 exit = fadeOut() + scaleOut(targetScale = 0.9f),
             ) { OfflinePill() }
+
+            // друг предложил трек — карточка над нижней панелью, по одной (как `SuggestionCard` на iPhone)
+            SuggestionOverlay(
+                visible = !offlineOn && !updatePopupShown && !keyboardOpen && !fullScreen && !playerOpen,
+                player = player,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(horizontal = Sp.gutter)
+                    .padding(bottom = chromeOffset + SUGGESTION_GAP.dp),
+            )
 
             // всплывашка обновления над нижней панелью (условие показа — `updatePopupShown`)
             AnimatedVisibility(

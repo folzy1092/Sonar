@@ -218,12 +218,57 @@ class NavTest {
         }
     }
 
+    @Test
+    fun `friends and profile open in the same tab and come back`() {
+        val opened = NavStacks().push(Tab.home, Route.Friends).push(Tab.home, Route.User("kostya"))
+
+        assertEquals(Route.User("kostya"), opened.top(Tab.home).route)
+        assertEquals(Route.Friends, opened.pop(Tab.home).top(Tab.home).route)
+        assertEquals(Route.Home, opened.pop(Tab.home).pop(Tab.home).top(Tab.home).route)
+    }
+
+    @Test
+    fun `friends and profile are not full screen and keep the nick through restore`() {
+        assertFalse(Route.Friends.isFullScreen)
+        assertFalse(Route.User("kostya").isFullScreen)
+
+        val restored = NavStacks.decode(NavStacks().push(Tab.profile, Route.User("kostya")).encode())
+
+        assertEquals(Route.User("kostya"), restored.top(Tab.profile).route)
+    }
+
+    @Test
+    fun `messages, thread, community and group open in the same tab and come back`() {
+        val opened = NavStacks()
+            .push(Tab.home, Route.Community)
+            .push(Tab.home, Route.Group("deep"))
+        assertEquals(Route.Group("deep"), opened.top(Tab.home).route)
+        assertEquals(Route.Community, opened.pop(Tab.home).top(Tab.home).route)
+
+        val chain = NavStacks().push(Tab.home, Route.Friends).push(Tab.home, Route.Messages).push(Tab.home, Route.Thread("t_1"))
+        assertEquals(Route.Messages, chain.pop(Tab.home).top(Tab.home).route)
+        assertEquals(Route.Friends, chain.pop(Tab.home).pop(Tab.home).top(Tab.home).route)
+    }
+
+    @Test
+    fun `chat routes are not full screen and keep their ids through restore`() {
+        for (route in listOf(Route.Messages, Route.Thread("t_1"), Route.Community, Route.Group("news"))) assertFalse(route.isFullScreen)
+
+        val restored = NavStacks.decode(
+            NavStacks().push(Tab.home, Route.Thread("t_1")).push(Tab.profile, Route.Group("news")).encode(),
+        )
+
+        assertEquals(Route.Thread("t_1"), restored.top(Tab.home).route)
+        assertEquals(Route.Group("news"), restored.top(Tab.profile).route)
+    }
+
     /** По одному образцу на каждый маршрут. Новый `Route` без образца здесь — красный тест `every route has a sample`. */
     private val samples: List<Route> = listOf(
         Route.Home, Route.Search, Route.Artist("sca:1", "Radiohead"), Route.Album("ymb:2", "OK Computer"), Route.Settings,
         Route.Services, Route.Library, Route.Liked, Route.Downloaded, Route.Storage, Route.Updates, Route.Update,
         Route.Playlist("pl_1", "Дорога"), Route.SmartPlaylist("sm_1"), Route.ServicePlaylist("scpl:1", "Из сервиса"),
         Route.Import, Route.SharedList("abc123"), Route.Stats, Route.Taste, Route.Privacy, Route.AppIcon, Route.Subscription,
+        Route.Friends, Route.User("kostya"), Route.Messages, Route.Thread("t_1"), Route.Community, Route.Group("public"),
         Route.Recap(RecapRef.month(2026, 3)),
     )
 

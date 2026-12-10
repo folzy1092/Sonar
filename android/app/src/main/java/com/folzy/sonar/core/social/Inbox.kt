@@ -1,0 +1,344 @@
+package com.folzy.sonar.core.social
+
+import com.folzy.sonar.core.account.ApiClient
+import com.folzy.sonar.core.account.ApiError
+import com.folzy.sonar.core.model.SonarJson
+import com.folzy.sonar.core.model.Track
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.jsonObject
+
+// Входящие от друзей (docs/PACK_2.md §12–§13, API.md «Реакции и предложения») — порт `ios/Sonar/Core/Account/Inbox.swift`:
+// реакции на «сейчас играет» и «Предложить в очередь». Правила [InboxCore] — зеркало ПК `windows/src/lib/inbox-core.ts`,
+// **менять в обоих местах: ПК, iPhone, Android** (тесты `InboxCoreTest.kt` / `inbox-core.test.ts` / `InboxCoreTests.swift`).
+// Доставка: опрос `GET /inbox?since=` раз в минуту, пока Sonar на экране ([InboxStore.startPolling] — включает экран или
+// жизненный цикл приложения; пока опроса нет, сервер считает, что приложение «не слушает», и шлёт реакции в Telegram).
+// Живое событие `inbox.item` придёт из сообщений (`core/dm`) через [InboxStore.receive]. Очередь воспроизведения сервер не
+// трогает: «Играть следом» / «В очередь» ставит трек получатель сам (`enqueue` в [InboxStore.answer]).
+
+/** Карточка трека в реакции и предложении (и «любимые» профиля друга): `duration_ms` у сервера бывает `null`. */
+@Serializable
+data class InboxCard(
+    val ref: String,
+    val title: String,
+    val artist: String,
+    @SerialName("cover_url") val coverUrl: String? = null,
+    @SerialName("duration_ms") val durationMs: Int? = null,
+) {
+    fun toTrack(): Track = Track(ref = ref, title = title, artist = artist, durationMs = durationMs ?: 0, coverUrl = coverUrl)
+
+    companion object {
+        fun of(track: Track): InboxCard = InboxCard(track.ref, track.title, track.artist, track.coverUrl, track.durationMs)
+    }
+}
+
+@Serializable
+data class InboxItem(
+    val id: String,
+    /** `reaction` · `suggestion`. */
+    val kind: String,
+    val from: From,
+    val track: InboxCard? = null,
+    val emoji: String? = null,
+    /** `next` · `queue` · `no`; `null` — ещё не ответили. */
+    val answer: String? = null,
+    @SerialName("created_at") val createdAt: Long,
+    @SerialName("updated_at") val updatedAt: Long,
+) {
+    @Serializable
+    data class From(val username: String, @SerialName("display_name") val displayName: String = "")
+
+    val name: String get() = from.displayName.ifEmpty { from.username }
+}
+
+enum class InboxAnswer(val raw: String) { Next("next"), Queue("queue"), No("no") }
+
+/** Ответ на предложение: элемент и `repeat` — на этот вопрос уже так ответили (другое устройство, повтор запроса). */
+data class InboxAnswered(val item: InboxItem, val repeated: Boolean)
+
+object InboxCore {
+    /** Те же шесть, что `inbox.EMOJI` на сервере. */
+    val reactions: List<String> = listOf("🔥", "❤️", "😂", "😮", "😢", "👀")
+    const val KEEP_MS: Long = 7 * 86_400_000L
+
+    /** Не чаще раза в 30 с от одного к одному — сервер ответит 429, кнопки гасим заранее. */
+    const val REACT_GAP_MS: Long = 30_000L
+
+    /** Слить свежие элементы со старыми: по id побеждает больший `updatedAt`; новые сверху. */
+    fun merge(old: List<InboxItem>, fresh: List<InboxItem>): List<InboxItem> {
+        val byId = LinkedHashMap<String, InboxItem>()
+        old.forEach { byId[it.id] = it }
+        for (item in fresh) {
+            val was = byId[item.id]
+            if (was != null && item.updatedAt < was.updatedAt) continue
+            byId[item.id] = item
+        }
+        // при равных `createdAt` — по id как строка (UTF-16, как `<` в JS на ПК)
+        return byId.values.sortedWith(compareByDescending<InboxItem> { it.createdAt }.thenBy { it.id })
+    }
+
+    /** Курсор для `GET /inbox?since=`. */
+    fun cursor(items: List<InboxItem>): Long = items.fold(0L) { m, i -> maxOf(m, i.updatedAt) }
+
+    fun recent(items: List<InboxItem>, now: Long): List<InboxItem> = items.filter { now - it.createdAt < KEEP_MS && it.track != null }
+
+    /** Предложения, на которые ещё не ответили, — старые первыми (карточки по одной). */
+    fun pending(items: List<InboxItem>, now: Long): List<InboxItem> =
+        recent(items, now).filter { it.kind == "suggestion" && it.answer == null }.sortedBy { it.createdAt }
+
+    /** Реакции из свежей пачки, которых ещё не было, — для тоста после опроса (как ПК `newReactions`). */
+    fun newReactions(old: List<InboxItem>, fresh: List<InboxItem>): List<InboxItem> {
+        val known = old.mapTo(HashSet()) { it.id }
+        return fresh.filter { it.kind == "reaction" && it.id !in known }
+    }
+
+    fun canReact(lastSent: Long?, now: Long): Boolean = lastSent == null || now - lastSent >= REACT_GAP_MS
+
+    /** Тост о реакции: «Костя 🔥 «Трек»» — как ПК `reactionText`. */
+    fun reactionText(item: InboxItem): String = "${item.name} ${item.emoji.orEmpty()} «${item.track?.title.orEmpty()}»"
+}
+
+/** Запросы входящих: настоящий — [ApiInbox], в тестах — свой. Ошибки — [ApiError]. */
+interface InboxApi {
+    suspend fun list(since: Long): List<InboxItem>
+
+    suspend fun react(to: String, track: Track, emoji: String)
+
+    suspend fun suggest(to: String, track: Track)
+
+    suspend fun answer(id: String, action: InboxAnswer): InboxAnswered
+}
+
+class ApiInbox(private val client: ApiClient) : InboxApi {
+    @Serializable
+    private class ListBody(val items: List<InboxItem> = emptyList())
+
+    override suspend fun list(since: Long): List<InboxItem> =
+        client.send("GET", "inbox", ListBody.serializer(), query = listOf("since" to since.toString())).items
+
+    override suspend fun react(to: String, track: Track, emoji: String) {
+        val body = ApiClient.obj(
+            "to" to JsonPrimitive(to),
+            "ref" to JsonPrimitive(track.ref),
+            "emoji" to JsonPrimitive(emoji),
+            "track" to ApiClient.encode(InboxCard.serializer(), InboxCard.of(track)),
+        )
+        client.call("POST", "reactions", body)
+    }
+
+    override suspend fun suggest(to: String, track: Track) {
+        // карточка с `kind: "track"` — как ПК `{...card, kind: 'track'}`
+        val card = ApiClient.encode(InboxCard.serializer(), InboxCard.of(track)).jsonObject
+        val body = ApiClient.obj("to" to JsonPrimitive(to), "track" to JsonObject(card + ("kind" to JsonPrimitive("track"))))
+        client.call("POST", "suggestions", body)
+    }
+
+    override suspend fun answer(id: String, action: InboxAnswer): InboxAnswered {
+        // id — из сервера (`i_` + base64url), `ApiClient` кодирует путь сам
+        val json: JsonElement = client.send(
+            "POST",
+            "suggestions/$id/answer",
+            JsonElement.serializer(),
+            body = ApiClient.obj("action" to JsonPrimitive(action.raw)),
+        )
+        val item = try {
+            SonarJson.decodeFromJsonElement(InboxItem.serializer(), json)
+        } catch (_: IllegalArgumentException) {
+            throw ApiError.badResponse
+        }
+        val repeated = (json.jsonObject["repeat"] as? JsonPrimitive)?.booleanOrNull ?: false
+        return InboxAnswered(item, repeated)
+    }
+}
+
+/**
+ * Входящие от друзей (iPhone `InboxStore`). Без входа или в офлайне — тихо пусто; действия бросают [ApiError].
+ * Состояние привязано к аккаунту: другой пользователь — чистый лист ([myUsername], [reset] при выходе).
+ */
+class InboxStore(
+    private val api: InboxApi,
+    private val isOffline: () -> Boolean,
+    private val hasSession: () -> Boolean,
+    /** Ник вошедшего (`""` — никого): сменился — старые входящие не показываем. */
+    private val myUsername: () -> String,
+    /** `notify.reactions` (по умолчанию включено): показывать ли тост о реакции. */
+    private val notifyReactions: () -> Boolean = { true },
+    private val clock: () -> Long = System::currentTimeMillis,
+) {
+    private val lock = Any()
+    private val itemsFlow = MutableStateFlow<List<InboxItem>>(emptyList())
+    private val sentFlow = MutableStateFlow<Map<String, Long>>(emptyMap())
+    private val toastFlow = MutableStateFlow<InboxItem?>(null)
+    private val answeringFlow = MutableStateFlow<Set<String>>(emptySet())
+    private val loading = AtomicBoolean(false)
+    private var owner = ""
+
+    /** Первая загрузка прошла: дальше новые реакции из опроса — тостом (до неё — старьё за неделю, без тостов). */
+    private var primed = false
+    private var poller: Job? = null
+
+    /** Всё за неделю, новые сверху. */
+    val items: StateFlow<List<InboxItem>> = itemsFlow.asStateFlow()
+
+    /** Когда я последний раз реагировал другу (ник → мс). */
+    val sent: StateFlow<Map<String, Long>> = sentFlow.asStateFlow()
+
+    /** Свежая реакция для тоста: экран показывает и зовёт [consumeToast]. */
+    val toast: StateFlow<InboxItem?> = toastFlow.asStateFlow()
+
+    /** Предложения, на которые ответ уже ушёл: второй тап не ставит трек в очередь ещё раз. */
+    val answering: StateFlow<Set<String>> = answeringFlow.asStateFlow()
+
+    val available: Boolean get() = !isOffline() && hasSession()
+
+    /** Предложения без ответа — карточки по одной, старые первыми. */
+    fun waiting(): List<InboxItem> = InboxCore.pending(itemsFlow.value, clock())
+
+    /** Что предлагали мне за неделю (экран «Друзья»). */
+    fun suggested(): List<InboxItem> = InboxCore.recent(itemsFlow.value, clock()).filter { it.kind == "suggestion" }
+
+    fun canReact(username: String): Boolean = InboxCore.canReact(sentFlow.value[username], clock())
+
+    fun consumeToast() {
+        toastFlow.value = null
+    }
+
+    /** Выход из аккаунта: входящие, паузы реакций и тост уходят, опрос останавливается. */
+    fun reset() {
+        stopPolling()
+        synchronized(lock) { clearLocked("") }
+    }
+
+    private fun resetIfOtherAccount() {
+        val me = myUsername()
+        synchronized(lock) {
+            if (owner != me) clearLocked(me)
+        }
+    }
+
+    private fun clearLocked(newOwner: String) {
+        owner = newOwner
+        itemsFlow.value = emptyList()
+        sentFlow.value = emptyMap()
+        toastFlow.value = null
+        primed = false
+        answeringFlow.value = emptySet()
+    }
+
+    /** Забрать новое с сервера (с курсора). Ошибка запроса — тихо, прежнее остаётся. */
+    suspend fun load() {
+        if (!available || !loading.compareAndSet(false, true)) return
+        try {
+            resetIfOtherAccount()
+            val fetched = try {
+                api.list(InboxCore.cursor(itemsFlow.value))
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: ApiError) {
+                return
+            }
+            synchronized(lock) {
+                val old = itemsFlow.value
+                val fresh = InboxCore.newReactions(old, fetched)
+                itemsFlow.value = InboxCore.merge(old, fetched)
+                if (primed && fresh.isNotEmpty() && notifyReactions()) toastFlow.value = fresh.last()
+                primed = true
+            }
+        } finally {
+            loading.set(false)
+        }
+    }
+
+    /** Опрос, пока Sonar на экране (iPhone: `SonarApp` включает на `.active`, выключает в фоне). */
+    fun startPolling(scope: CoroutineScope) {
+        if (poller?.isActive == true) return
+        poller = scope.launch {
+            while (isActive) {
+                load()
+                delay(POLL_EVERY_MS)
+            }
+        }
+    }
+
+    fun stopPolling() {
+        poller?.cancel()
+        poller = null
+    }
+
+    /** Живое событие `inbox.item` (из сообщений). */
+    fun receive(item: InboxItem) {
+        resetIfOtherAccount()
+        synchronized(lock) {
+            val known = itemsFlow.value.any { it.id == item.id }
+            itemsFlow.value = InboxCore.merge(itemsFlow.value, listOf(item))
+            if (!known && item.kind == "reaction" && notifyReactions()) toastFlow.value = item
+        }
+    }
+
+    /** Реакция другу на трек, который у него играет. Чаще раза в 30 с — молча ничего (кнопки погашены). */
+    suspend fun react(username: String, track: Track, emoji: String) {
+        if (!canReact(username)) return
+        requireClient()
+        val at = clock()
+        sentFlow.update { it + (username to at) }
+        api.react(username, track, emoji)
+    }
+
+    suspend fun suggest(username: String, track: Track) {
+        requireClient()
+        api.suggest(username, track)
+    }
+
+    /**
+     * Сначала ответ серверу (карточка гаснет на всех моих устройствах), потом — [enqueue] (`next` — «Играть следом», иначе
+     * в конец). Уже отвечено (здесь, с другого устройства, `409 answered`) — в очередь не ставим, список подтягиваем заново.
+     */
+    suspend fun answer(item: InboxItem, action: InboxAnswer, enqueue: (Track, Boolean) -> Unit) {
+        val card = item.track ?: return
+        if (item.answer != null || item.id in answeringFlow.value) return
+        requireClient()
+        answeringFlow.update { it + item.id }
+        try {
+            val saved = try {
+                api.answer(item.id, action)
+            } catch (error: ApiError) {
+                if (error.code != ANSWERED_CODE) throw error
+                load()
+                return
+            }
+            synchronized(lock) { itemsFlow.value = InboxCore.merge(itemsFlow.value, listOf(saved.item)) }
+            if (action != InboxAnswer.No && !saved.repeated) enqueue(card.toTrack(), action == InboxAnswer.Next)
+        } finally {
+            answeringFlow.update { it - item.id }
+        }
+    }
+
+    private fun requireClient() {
+        if (isOffline()) throw SocialErrors.offline()
+        if (!hasSession()) throw SocialErrors.signedOut()
+    }
+
+    companion object {
+        const val POLL_EVERY_MS = 60_000L
+
+        /** Ключ настройки «показывать тост о реакции» (ПК и iPhone, синк). */
+        const val NOTIFY_KEY = "notify.reactions"
+
+        private const val ANSWERED_CODE = "answered"
+    }
+}

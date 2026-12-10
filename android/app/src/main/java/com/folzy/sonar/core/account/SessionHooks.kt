@@ -1,5 +1,6 @@
 package com.folzy.sonar.core.account
 
+import com.folzy.sonar.core.dm.DMSwitch
 import com.folzy.sonar.core.share.ShareLinks
 
 // Что приложение включает и выключает, когда аккаунт Sonar входит и выходит (`AccountStore.events`): «сейчас играет» на
@@ -48,6 +49,12 @@ class SessionHooks(
     private val sync: SyncSwitch = SyncSwitch.None,
     /** Выход — текст песни прошлого пользователя убрать с экрана (`LyricsStore.reset`). */
     private val resetLyrics: () -> Unit = {},
+    /** Выход — друзья, заявки и входящие прошлого пользователя убрать (`FriendsStore.reset`, `InboxStore.reset`). */
+    private val resetSocial: () -> Unit = {},
+    /** Личные сообщения: вход — живые события и опрос, выход — закрыть сокет и забыть ленты (`DMLive`). */
+    private val dm: DMSwitch = DMSwitch.None,
+    /** Выход — таблица «Слушатели», плейлисты «Сообщества», групповые чаты и их кэш на диске (`CommunityStore.reset`, `GroupsStore.reset`). */
+    private val resetCommunity: () -> Unit = {},
 ) {
     fun handle(event: SessionEvent) {
         when (event) {
@@ -63,15 +70,20 @@ class SessionHooks(
         // восстановленная сессия (запуск): цикл сам начинает с обмена; новый вход — сброс неудач и обмен вне очереди
         if (!event.restored) credentials.signedIn()
         sync.start()
+        dm.start()
     }
 
     private fun signedOut(event: SessionEvent.SignedOut) {
         NowPushGate.sender = null
         NowPushGate.deviceId = null
+        // сокет прошлого аккаунта — первым: иначе его события лягут в только что очищенные сторы
+        dm.stopAndForget()
         credentials.signedOut()
         sync.stopAndForget()
         ShareLinks.shared.clearCodes()
         resetLyrics()
+        resetSocial()
+        resetCommunity()
         // блокировка — музыку остановить без условий (играет, грузится или стоит на паузе — стоп всегда безопасен)
         if (event.ban != null) stopPlayback()
     }

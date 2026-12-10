@@ -1,0 +1,431 @@
+package com.folzy.sonar.core.dm
+
+import com.folzy.sonar.core.account.ApiClient
+import com.folzy.sonar.core.storage.InMemorySecretStore
+import com.folzy.sonar.core.account.SessionVault
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicLong
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
+import kotlin.test.fail
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.JsonObject
+import mockwebserver3.Dispatcher
+import mockwebserver3.MockResponse
+import mockwebserver3.MockWebServer
+import mockwebserver3.RecordedRequest
+import org.junit.After
+import org.junit.Before
+import org.junit.Test
+
+/** Цикл ЛС: сокет и опрос, офлайн, фон, выход, пауза после обрыва, запросы. Сервер — MockWebServer, сокет — подставной. */
+class DMLiveTest {
+    private class FakeSocket(val url: String, val token: String, val sink: LiveSink) : LiveSocket {
+        @Volatile
+        var closed = false
+
+        override fun close() {
+            closed = true
+        }
+    }
+
+    private class FakeConnector : LiveConnector {
+        val opened = CopyOnWriteArrayList<FakeSocket>()
+
+        override fun open(url: String, token: String, sink: LiveSink): LiveSocket = FakeSocket(url, token, sink).also { opened += it }
+    }
+
+    private lateinit var server: MockWebServer
+    private lateinit var scope: CoroutineScope
+    private val connector = FakeConnector()
+    private val offline = MutableStateFlow(false)
+    private val clock = AtomicLong(1_000_000)
+
+    @Volatile
+    private var token: String? = "tok-1"
+
+    @Volatile
+    private var me: String? = "me"
+
+    @Volatile
+    private var threadsReply = threadsJson()
+
+    @Volatile
+    private var threadsDelayMs = 0L
+
+    @Volatile
+    private var sendReply: MockResponse = MockResponse.Builder().code(201).body(messageJson("m_fixed", "t_1", "me", 7, "привет")).build()
+
+    private val requests = CopyOnWriteArrayList<String>()
+    private val bodies = CopyOnWriteArrayList<String>()
+
+    private fun messageJson(id: String, thread: String, from: String, at: Long, text: String) =
+        """{"id":"$id","thread_id":"$thread","from":"$from","text":"$text","attachments":[],"reply_to":null,"sent_at":$at,"edited_at":null,"deleted":false}"""
+
+    private fun threadsJson(unread: Int = 0) =
+        """{"threads":[{"id":"t_1","room_id":null,"peer":{"username":"mira","display_name":"Мира"},"last":${messageJson("m_last", "t_1", "mira", 5, "было")},"unread":$unread,"my_read_at":0,"peer_read_at":0}]}"""
+
+    @Before
+    fun start() {
+        server = MockWebServer().apply { start() }
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                requests += "${request.method} ${request.url.encodedPath}"
+                bodies += request.body?.utf8().orEmpty()
+                val path = request.url.encodedPath
+                if (threadsDelayMs > 0 && path == "/api/dm/threads" && request.method == "GET") Thread.sleep(threadsDelayMs)
+                return when {
+                    path == "/api/dm/threads" && request.method == "GET" ->
+                        if (threadsReply.isEmpty()) MockResponse.Builder().code(500).body("{}").build()
+                        else MockResponse.Builder().code(200).body(threadsReply).build()
+                    path == "/api/dm/threads" -> MockResponse.Builder().code(200).body("""{"id":"t_9"}""").build()
+                    path.endsWith("/messages") && request.method == "GET" -> MockResponse.Builder().code(200).body("""{"messages":[]}""").build()
+                    path.endsWith("/messages") -> sendReply
+                    path.endsWith("/read") -> MockResponse.Builder().code(200).body("""{"at":1}""").build()
+                    else -> MockResponse.Builder().code(404).body("{}").build()
+                }
+            }
+        }
+        scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    }
+
+    @After
+    fun stop() {
+        scope.cancel()
+        server.close()
+    }
+
+    private fun vault() = SessionVault(InMemorySecretStore()).also { it.save("tok-1", """{"login":"me","number":1}""") }
+
+    private fun live(foreground: Boolean = true) = DMLive(
+        api = ApiClient(vault(), baseUrl = { server.url("/api").toString() }),
+        scope = scope,
+        me = { me },
+        token = { token },
+        baseUrl = { server.url("/api").toString() },
+        offline = offline,
+        connector = connector,
+        now = clock::get,
+        newId = { "m_fixed" },
+        startsInForeground = foreground,
+        pollMs = POLL_MS,
+    )
+
+    private fun await(what: String, timeoutMs: Long = 5_000, condition: () -> Boolean) {
+        val end = System.currentTimeMillis() + timeoutMs
+        while (!condition()) {
+            if (System.currentTimeMillis() > end) fail("не дождались: $what")
+            Thread.sleep(10)
+        }
+    }
+
+    private fun quiet() = Thread.sleep(QUIET_MS)
+
+    private fun threadListRequests() = requests.count { it == "GET /api/dm/threads" }
+
+    private fun greet(socket: FakeSocket) {
+        socket.sink.onOpen()
+        socket.sink.onText("""{"type":"hello","server_ts":1}""")
+    }
+
+    private fun startedLive(): DMLive = live().also {
+        it.start()
+        await("первый сокет") { connector.opened.size == 1 }
+        greet(connector.opened[0])
+    }
+
+    // --- сокет и события
+
+    @Test
+    fun loadsThreadsThenOpensSocketOnBearerUrl() {
+        val live = startedLive()
+        await("список тредов") { live.state.value.loaded }
+        assertEquals(listOf("t_1"), live.state.value.threads.map { it.id })
+        assertEquals("Мира", live.state.value.nameOf("mira"))
+        assertEquals("ws://localhost:${server.port}/api/live", connector.opened[0].url)
+        assertEquals("tok-1", connector.opened[0].token)
+        await("connected") { live.connected.value }
+    }
+
+    @Test
+    fun liveMessageBecomesUnreadAndOpenThreadDoesNotCount() {
+        val live = startedLive()
+        await("список тредов") { live.state.value.loaded }
+        val event = """{"type":"dm.message","message":${messageJson("m_new", "t_1", "mira", 9, "эй")}}"""
+        connector.opened[0].sink.onText(event)
+        // m_last от Миры тоже не прочитано (курсор 0): считаем по ленте, а серверный счётчик вырос на одно
+        assertEquals(2, live.state.value.totalUnread)
+        assertEquals(1, live.state.value.serverUnread["t_1"])
+        live.setOpenThread("t_1")
+        connector.opened[0].sink.onText(event.replace("m_new", "m_new2"))
+        assertEquals(1, live.state.value.serverUnread["t_1"])
+        assertEquals(listOf("m_last", "m_new", "m_new2"), live.state.value.timeline("t_1").map { it.id })
+    }
+
+    @Test
+    fun leavingOldThreadDoesNotCloseTheNewOne() {
+        val live = startedLive()
+        await("список тредов") { live.state.value.loaded }
+        // переход тред → тред: новый экран назвал себя раньше, чем старый ушёл
+        live.setOpenThread("t_old")
+        live.setOpenThread("t_1")
+        live.clearOpenThread("t_old")
+        val before = live.state.value.serverUnread["t_1"] ?: 0
+        connector.opened[0].sink.onText("""{"type":"dm.message","message":${messageJson("m_a", "t_1", "mira", 9, "эй")}}""")
+        assertEquals(before, live.state.value.serverUnread["t_1"] ?: 0)
+
+        live.clearOpenThread("t_1")
+        connector.opened[0].sink.onText("""{"type":"dm.message","message":${messageJson("m_b", "t_1", "mira", 10, "эй")}}""")
+        assertEquals(before + 1, live.state.value.serverUnread["t_1"] ?: 0)
+    }
+
+    @Test
+    fun nonDmEventsGoToHooks() {
+        val live = startedLive()
+        val groups = CopyOnWriteArrayList<JsonObject>()
+        val inbox = CopyOnWriteArrayList<JsonObject>()
+        live.hooks = object : DMLiveHooks {
+            override fun onGroupEvent(event: JsonObject) {
+                groups += event
+            }
+
+            override fun onInboxItem(item: JsonObject) {
+                inbox += item
+            }
+        }
+        connector.opened[0].sink.onText("""{"type":"group.message","message":{"id":"g1","chat_id":"public"}}""")
+        connector.opened[0].sink.onText("""{"type":"inbox.item","item":{"id":"i1"}}""")
+        assertEquals(1, groups.size)
+        assertEquals(1, inbox.size)
+        assertEquals(emptyList(), live.state.value.messages.filter { it.id == "g1" })
+    }
+
+    @Test
+    fun burstOfEventsFromUnknownThreadsReloadsListOnceMore() {
+        startedLive()
+        await("первый круг кончился") { threadListRequests() >= 2 }
+        quiet()
+        val before = threadListRequests()
+        threadsDelayMs = RELOAD_DELAY_MS
+        // шесть событий из незнакомых тредов за время одной перезагрузки: одна идущая и одна дозагрузка, а не шесть
+        repeat(BURST) { i ->
+            connector.opened[0].sink.onText("""{"type":"dm.message","message":${messageJson("m_x$i", "t_new$i", "kai", 20L + i, "эй")}}""")
+        }
+        await("перезагрузка") { threadListRequests() >= before + 1 }
+        Thread.sleep(RELOAD_DELAY_MS * 4)
+        assertEquals(before + 2, threadListRequests())
+        threadsDelayMs = 0
+    }
+
+    @Test
+    fun openSocketMeansNoPolling() {
+        startedLive()
+        await("первый круг кончился") { threadListRequests() >= 2 }
+        val before = threadListRequests()
+        quiet()
+        assertEquals(before, threadListRequests())
+        assertEquals(1, connector.opened.size)
+    }
+
+    @Test
+    fun withoutSocketItPollsEveryRound() {
+        val live = live()
+        live.start()
+        await("первый сокет") { connector.opened.size == 1 }
+        connector.opened[0].sink.onEnded(null)
+        val before = threadListRequests()
+        await("опрос повторяется") { threadListRequests() >= before + 3 }
+        assertEquals(1, connector.opened.size)
+    }
+
+    // --- офлайн, фон, выход
+
+    @Test
+    fun offlineClosesSocketAtOnceAndStopsRequests() {
+        val live = startedLive()
+        await("connected") { live.connected.value }
+        offline.value = true
+        await("сокет закрыт") { connector.opened[0].closed }
+        assertFalse(live.connected.value)
+        quiet()
+        val requestsAfter = requests.size
+        quiet()
+        assertEquals(requestsAfter, requests.size)
+        assertEquals(1, connector.opened.size)
+        assertFalse(live.available)
+    }
+
+    @Test
+    fun comingBackOnlineReopensSocketWithoutWaitingForTheNextRound() {
+        startedLive()
+        offline.value = true
+        await("сокет закрыт") { connector.opened[0].closed }
+        offline.value = false
+        await("новый сокет") { connector.opened.size == 2 }
+    }
+
+    @Test
+    fun backgroundClosesSocketAndStopsLoop() {
+        val live = startedLive()
+        live.setForeground(false)
+        await("сокет закрыт") { connector.opened[0].closed }
+        quiet()
+        val requestsAfter = requests.size
+        quiet()
+        assertEquals(requestsAfter, requests.size)
+        live.setForeground(true)
+        await("сокет снова") { connector.opened.size == 2 }
+    }
+
+    @Test
+    fun doesNotStartWhileAppIsInBackground() {
+        val live = live(foreground = false)
+        live.start()
+        quiet()
+        assertEquals(0, requests.size)
+        assertEquals(0, connector.opened.size)
+        live.setForeground(true)
+        await("сокет") { connector.opened.size == 1 }
+    }
+
+    @Test
+    fun signedOutClosesSocketAndForgetsEverything() {
+        val live = startedLive()
+        await("список тредов") { live.state.value.loaded }
+        live.stopAndForget()
+        await("сокет закрыт") { connector.opened[0].closed }
+        assertEquals(DMState(), live.state.value)
+        quiet()
+        val requestsAfter = requests.size
+        quiet()
+        assertEquals(requestsAfter, requests.size)
+    }
+
+    @Test
+    fun otherAccountDoesNotSeeThePreviousOnesThreads() = runBlocking {
+        val live = startedLive()
+        await("список тредов") { live.state.value.loaded }
+        me = "bob"
+        threadsReply = ""
+        live.load()
+        assertEquals(DMState(me = "bob"), live.state.value)
+    }
+
+    // --- переподключение
+
+    @Test
+    fun brokenSocketWaitsOutThePauseThenReconnects() {
+        val live = startedLive()
+        connector.opened[0].sink.onEnded(null)
+        assertFalse(live.connected.value)
+        val polled = threadListRequests()
+        await("опрос без сокета") { threadListRequests() > polled + 1 }
+        assertEquals(1, connector.opened.size)
+        clock.addAndGet(2_100)
+        await("переподключение") { connector.opened.size == 2 }
+    }
+
+    @Test
+    fun pauseResetsAfterServerAnswers() {
+        startedLive()
+        connector.opened[0].sink.onEnded(null)
+        clock.addAndGet(2_100)
+        await("второй сокет") { connector.opened.size == 2 }
+        greet(connector.opened[1])
+        connector.opened[1].sink.onEnded(null)
+        clock.addAndGet(2_100)
+        await("третий сокет через 2 с, не 4") { connector.opened.size == 3 }
+    }
+
+    @Test
+    fun pauseGrowsWhileServerKeepsRefusing() {
+        startedLive()
+        connector.opened[0].sink.onEnded(null)
+        clock.addAndGet(2_100)
+        await("второй сокет") { connector.opened.size == 2 }
+        connector.opened[1].sink.onEnded(1008)
+        clock.addAndGet(2_100)
+        quiet()
+        assertEquals(2, connector.opened.size)
+        clock.addAndGet(2_000)
+        await("третий сокет после 4 с") { connector.opened.size == 3 }
+    }
+
+    @Test
+    fun revokedSessionIsNotRetriedUntilTokenChanges() {
+        startedLive()
+        connector.opened[0].sink.onEnded(4401)
+        clock.addAndGet(600_000)
+        quiet()
+        assertEquals(1, connector.opened.size)
+        token = "tok-2"
+        await("сокет с новым токеном") { connector.opened.size == 2 }
+        assertEquals("tok-2", connector.opened[1].token)
+    }
+
+    @Test
+    fun closingByUsDoesNotCountAsFailure() {
+        val live = startedLive()
+        live.disconnect()
+        connector.opened[0].sink.onEnded(1001)
+        await("сокет снова без паузы") { connector.opened.size == 2 }
+    }
+
+    // --- запросы
+
+    @Test
+    fun sendPutsDraftInTheTimelineAndKeepsServerAnswer() = runBlocking {
+        val live = startedLive()
+        val sent = live.send("t_1", "привет", listOf(DMAttachment.Track("sc:1", "T", "A", null)), replyTo = "m_last")
+        assertTrue(sent)
+        assertEquals(listOf("m_last", "m_fixed"), live.state.value.timeline("t_1").map { it.id })
+        val body = bodies[requests.indexOf("POST /api/dm/threads/t_1/messages")]
+        assertTrue("\"id\":\"m_fixed\"" in body && "\"reply_to\":\"m_last\"" in body && "\"kind\":\"track\"" in body, body)
+    }
+
+    @Test
+    fun failedSendRemovesDraftAndSetsError() = runBlocking {
+        val live = startedLive()
+        sendReply = MockResponse.Builder().code(403).body("""{"error":{"code":"not_allowed","message":"Нельзя писать этому человеку"}}""").build()
+        assertFalse(live.send("t_1", "привет", emptyList()))
+        assertEquals(listOf("m_last"), live.state.value.timeline("t_1").map { it.id })
+        assertTrue(live.lastError.value != null)
+        live.clearError()
+        assertEquals(null, live.lastError.value)
+    }
+
+    @Test
+    fun readMovesCursorAndPostsIt() = runBlocking {
+        val live = startedLive()
+        await("список тредов") { live.state.value.loaded }
+        threadsReply = threadsJson(unread = 3)
+        live.load()
+        assertEquals(3, live.state.value.totalUnread)
+        live.read("t_1")
+        assertEquals(0, live.state.value.totalUnread)
+        assertEquals(clock.get(), live.state.value.threads.single().myReadAt)
+        assertTrue(bodies[requests.indexOf("POST /api/dm/threads/t_1/read")].contains("\"at\":${clock.get()}"))
+    }
+
+    @Test
+    fun openThreadByNickCleansItAndRemembersTheThread() = runBlocking {
+        val live = startedLive()
+        val id = live.open("  @Mira ")
+        assertEquals("t_9", id)
+        assertTrue(bodies[requests.indexOf("POST /api/dm/threads")].contains("\"username\":\"mira\""))
+        await("лента открытого") { requests.contains("GET /api/dm/threads/t_9/messages") }
+    }
+
+    private companion object {
+        const val POLL_MS = 40L
+        const val QUIET_MS = 250L
+        const val RELOAD_DELAY_MS = 150L
+        const val BURST = 6
+    }
+}

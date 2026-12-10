@@ -1,0 +1,103 @@
+package com.folzy.sonar.features.social
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.font.FontWeight
+import com.folzy.sonar.SonarApp
+import com.folzy.sonar.app.nav.PageEnv
+import com.folzy.sonar.core.i18n.t
+import com.folzy.sonar.core.social.FriendMember
+import com.folzy.sonar.features.friends.FriendAvatar
+import com.folzy.sonar.playback.PlayerController
+import com.folzy.sonar.ui.components.pressable
+import com.folzy.sonar.ui.theme.Ctl
+import com.folzy.sonar.ui.theme.Sp
+import com.folzy.sonar.ui.theme.Theme
+import com.folzy.sonar.ui.theme.TypeScale
+import kotlinx.coroutines.launch
+
+// Переписка с одним человеком — порт `ThreadScreen` iPhone (`MessagesScreens.swift`): лента, «Отправить», скрепка с играющим
+// треком, «Играть» у карточки трека; долгое нажатие на пузырь — «Удалить». Имя собеседника — в шапке экрана (`Nav.kt`). Ответа и правки нет, как на iPhone (`replyTo: nil`).
+
+private const val CONTEXT_FROM_MESSAGES = "Из сообщений"
+
+/**
+ * @param threadId id треда (`DMThread.id`).
+ * @param onOpenShared открыть общий плейлист из карточки вложения.
+ */
+@Composable
+fun ThreadScreen(
+    env: PageEnv,
+    threadId: String,
+    player: PlayerController,
+    onOpenShared: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val dm = SonarApp.dm
+    val state by dm.state.collectAsState()
+    val error by dm.lastError.collectAsState()
+    val playback by player.state.collectAsState()
+    val feed = remember(state.messages, threadId) { state.timeline(threadId) }
+    var draft by rememberSaveable(threadId) { mutableStateOf("") }
+    var attach by rememberSaveable(threadId) { mutableStateOf(false) }
+
+    // открытый тред: его лента обновляется вместе со списком, чужие сообщения в нём не считаются непрочитанными
+    DisposableEffect(threadId) {
+        dm.setOpenThread(threadId)
+        onDispose { dm.clearOpenThread(threadId) }
+    }
+    LaunchedEffect(threadId) { dm.loadThread(threadId) }
+    LaunchedEffect(threadId, feed.size) { dm.read(threadId) }
+
+    fun submit() {
+        val attachments = SocialLogic.attachments(attach, playback.current)
+        val text = SocialLogic.textToSend(draft, attachments) ?: return
+        dm.clearError()
+        draft = ""
+        attach = false
+        chatScope.launch { dm.send(threadId, text, attachments, null) }
+    }
+
+    Column(
+        modifier.fillMaxSize().padding(top = env.padding.calculateTopPadding(), bottom = chatBottomInset(env)),
+    ) {
+        ChatFeed(feed, Modifier.weight(1f)) { message ->
+            MessageBubble(
+                message = message,
+                mine = SocialLogic.isMine(message, state.me),
+                context = t(CONTEXT_FROM_MESSAGES),
+                player = player,
+                onOpenShared = onOpenShared,
+                quote = SocialLogic.quoteOf(message, feed),
+                canDelete = SocialLogic.canDelete(message, state.me),
+                onDelete = { chatScope.launch { dm.delete(message) } },
+            )
+        }
+        Composer(
+            draft = draft,
+            onDraft = { draft = it },
+            onSend = ::submit,
+            error = error,
+            attachable = playback.current,
+            attached = attach,
+            onToggleAttach = { attach = !attach },
+        )
+    }
+}
