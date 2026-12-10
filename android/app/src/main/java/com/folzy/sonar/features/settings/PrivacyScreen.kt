@@ -1,0 +1,124 @@
+package com.folzy.sonar.features.settings
+
+import androidx.annotation.DrawableRes
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.calculateEndPadding
+import androidx.compose.foundation.layout.calculateStartPadding
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalLayoutDirection
+import com.folzy.sonar.R
+import com.folzy.sonar.SonarApp
+import com.folzy.sonar.core.account.FriendRequests
+import com.folzy.sonar.core.account.PrivacyKey
+import com.folzy.sonar.core.account.PrivacyStore
+import com.folzy.sonar.core.i18n.t
+import com.folzy.sonar.ui.theme.Sp
+import com.folzy.sonar.ui.theme.Theme
+
+// Аккаунт → Приватность — порт `ios/Sonar/Features/Account/PrivacySettingsView.swift` (на ПК — `pages/settings/Privacy.svelte`):
+// кто может позвать в друзья и что видят друзья, кто что видит по ссылке на профиль, кто может писать и звать в комнату.
+// Это настройки `privacy.*`; правила и ключи — `core/account/Privacy.kt`, на сервер едут синком (`core/sync/PrivacySync.kt`),
+// поэтому выбор работает и без сети: уйдёт при следующем обмене. Строки «Открыть друзей» и «Как это будет выглядеть» — когда на
+// Android появятся друзья и предпросмотр профиля (A9).
+
+@Composable
+fun PrivacyScreen(contentPadding: PaddingValues, modifier: Modifier = Modifier) {
+    val privacy = SonarApp.privacy
+    val values by privacy.values.collectAsState()
+    val direction = LocalLayoutDirection.current
+    LazyColumn(
+        modifier = modifier.fillMaxSize(),
+        contentPadding = PaddingValues(
+            start = Theme.gutter + contentPadding.calculateStartPadding(direction),
+            end = Theme.gutter + contentPadding.calculateEndPadding(direction),
+            top = Sp.s2 + contentPadding.calculateTopPadding(),
+            bottom = contentPadding.calculateBottomPadding(),
+        ),
+        verticalArrangement = Arrangement.spacedBy(Sp.s5),
+    ) {
+        item {
+            SettingsSection(title = t("Друзья"), footer = t("Кто может звать в друзья, что видят друзья в «Сейчас слушают друзья»")) {
+                ChoiceRow(
+                    icon = R.drawable.ic_user_add,
+                    title = t("Кто может добавить в друзья"),
+                    subtitle = t("Остальные не смогут отправить заявку"),
+                    options = FriendRequests.entries.map { it to t(it.title) },
+                    selected = FriendRequests.of(values[PrivacyKey.FRIEND_REQUESTS]),
+                    onSelect = { privacy.set(PrivacyKey.FRIEND_REQUESTS, it.raw) },
+                )
+                PrivacyKey.presence.forEach { row ->
+                    RowDivider()
+                    AudienceRow(privacy, row, values)
+                }
+            }
+        }
+        item {
+            SettingsSection(title = t("Профиль"), footer = t("Кто что видит по ссылке на твой профиль")) {
+                PrivacyKey.rows.forEachIndexed { index, row ->
+                    if (index > 0) RowDivider()
+                    AudienceRow(privacy, row, values)
+                }
+            }
+        }
+        item {
+            SettingsSection(title = t("Комнаты и сообщения"), footer = t("Кто может писать, звать в комнату и видит её")) {
+                PrivacyKey.social.forEachIndexed { index, row ->
+                    if (index > 0) RowDivider()
+                    AudienceRow(privacy, row, values)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AudienceRow(
+    privacy: PrivacyStore,
+    row: PrivacyKey.Row,
+    values: Map<String, kotlinx.serialization.json.JsonElement>,
+) {
+    ChoiceRow(
+        icon = privacyIcon(row.key),
+        title = t(row.title),
+        subtitle = t(row.hint),
+        options = row.audiences.map { it to t(it.title) },
+        selected = PrivacyKey.audience(row, values[row.key]),
+        onSelect = { privacy.set(row.key, it.raw) },
+    )
+}
+
+/** Строка выбора: значок, название и пояснение, ниже — сегменты (`SystemChoiceRow` iPhone). */
+@Composable
+private fun <T> ChoiceRow(
+    @DrawableRes icon: Int,
+    title: String,
+    subtitle: String,
+    options: List<Pair<T, String>>,
+    selected: T,
+    onSelect: (T) -> Unit,
+) {
+    Column {
+        InfoRow(icon = icon, title = title, subtitle = subtitle)
+        Segments(options = options, selected = selected, onSelect = onSelect)
+    }
+}
+
+@DrawableRes
+private fun privacyIcon(key: String): Int = when (key) {
+    "privacy.playlists" -> R.drawable.ic_library
+    "privacy.likes" -> R.drawable.ic_heart
+    "privacy.now_playing" -> R.drawable.ic_headphone
+    "privacy.messages", "privacy.queue_add" -> R.drawable.ic_share
+    "privacy.room_invites" -> R.drawable.ic_enter_door
+    "privacy.room_visible" -> R.drawable.ic_globe
+    "privacy.friends", "privacy.online" -> R.drawable.ic_user_heart
+    "privacy.device" -> R.drawable.ic_cellphone
+    else -> R.drawable.ic_stats
+}

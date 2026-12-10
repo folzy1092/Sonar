@@ -4,6 +4,7 @@ import Foundation
 // `pages/settings/Privacy.svelte`: кто что видит по ссылке на профиль и кто может позвать в друзья.
 // Это настройки `privacy.*` (docs/SETTINGS.md), едут синком; публичный профиль сервер отдаёт по тем же ключам.
 // `privacy.hidden_playlists` (скрыть один плейлист) — только на ПК: у настроек iPhone нет списков.
+// Менять в обоих местах: Android — `android/app/src/main/java/com/folzy/sonar/core/account/Privacy.kt` (+ `core/sync/PrivacySync.kt`).
 
 /// Кому открыт раздел профиля.
 enum Audience: String, CaseIterable, Sendable, Identifiable {
@@ -64,6 +65,11 @@ enum FriendRequests: String, CaseIterable, Sendable, Identifiable {
 /// Ключи и строки экрана «Приватность» — порядок как на ПК.
 enum PrivacyKey {
     static let friendRequests = "privacy.friend_requests"
+
+    /// Все ключи, которые телефон хранит и синхронизирует (при выходе из аккаунта стираются — `AccountStore.signedOut`).
+    static var all: Set<String> {
+        Set([friendRequests] + (rows + presence + social).map(\.key))
+    }
 
     struct Row: Identifiable, Sendable {
         let key: String

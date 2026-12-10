@@ -1,0 +1,209 @@
+package com.folzy.sonar.core.account
+
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonPrimitive
+import org.junit.Test
+
+/** Правила приватности — те же случаи, что `audienceOf` / `canSee` / `canRequestFriend` на ПК и `Privacy.swift` на iPhone. */
+class PrivacyTest {
+    private class MemoryPersistence(var saved: String? = null) : PrivacyPersistence {
+        var saves = 0
+
+        override fun load(): String? = saved
+
+        override fun save(json: String) {
+            saved = json
+            saves++
+        }
+    }
+
+    // --- Audience
+
+    @Test
+    fun audienceReadsStringsAndLegacyBooleans() {
+        assertEquals(Audience.Friends, Audience.of(JsonPrimitive("friends")))
+        assertEquals(Audience.Nobody, Audience.of(JsonPrimitive("nobody")))
+        assertEquals(Audience.Everyone, Audience.of(JsonPrimitive("everyone")))
+        assertEquals(Audience.Everyone, Audience.of(JsonPrimitive(true)), "старое «да» — все")
+        assertEquals(Audience.Nobody, Audience.of(JsonPrimitive(false)), "старое «нет» — никто")
+    }
+
+    @Test
+    fun audienceFallsBackToEveryone() {
+        assertEquals(Audience.Everyone, Audience.of(null))
+        assertEquals(Audience.Everyone, Audience.of(JsonNull))
+        assertEquals(Audience.Everyone, Audience.of(JsonPrimitive("visible")))
+        assertEquals(Audience.Everyone, Audience.of(JsonPrimitive(3)))
+        assertEquals(Audience.Everyone, Audience.of(JsonArray(emptyList())))
+    }
+
+    @Test
+    fun audienceVisibility() {
+        assertTrue(Audience.Everyone.visibleToFriend(false))
+        assertTrue(Audience.Friends.visibleToFriend(true))
+        assertFalse(Audience.Friends.visibleToFriend(false))
+        assertFalse(Audience.Nobody.visibleToFriend(true))
+    }
+
+    // --- FriendRequests
+
+    @Test
+    fun friendRequestsRules() {
+        assertEquals(FriendRequests.FriendsOfFriends, FriendRequests.of(JsonPrimitive("fof")))
+        assertEquals(FriendRequests.Everyone, FriendRequests.of(JsonPrimitive(false)), "bool для заявок не читаем")
+        assertEquals(FriendRequests.Everyone, FriendRequests.of(null))
+        assertTrue(FriendRequests.Everyone.allows(false))
+        assertTrue(FriendRequests.FriendsOfFriends.allows(true))
+        assertFalse(FriendRequests.FriendsOfFriends.allows(false))
+        assertFalse(FriendRequests.Nobody.allows(true))
+    }
+
+    // --- ключи и строки
+
+    @Test
+    fun twelveKeysAsOnServer() {
+        // API.md `/web/privacy`: 12 ключей `privacy.*`, `hidden_playlists` среди них нет
+        assertEquals(12, PrivacyKey.all.size)
+        assertEquals(
+            setOf(
+                "friend_requests", "playlists", "likes", "now_playing", "stats", "messages",
+                "room_invites", "room_visible", "friends", "online", "device", "queue_add",
+            ).map { "privacy.$it" }.toSet(),
+            PrivacyKey.all,
+        )
+        assertFalse("privacy.hidden_playlists" in PrivacyKey.all)
+    }
+
+    @Test
+    fun friendsOnlyRowsOfferTwoAudiences() {
+        val messages = PrivacyKey.social.first { it.key == "privacy.messages" }
+        assertEquals(listOf(Audience.Friends, Audience.Nobody), messages.audiences)
+        assertEquals(listOf(Audience.Friends, Audience.Nobody), PrivacyKey.presence.first { it.key == "privacy.queue_add" }.audiences)
+        assertEquals(Audience.entries, PrivacyKey.rows.first().audiences)
+        assertEquals(Audience.entries, PrivacyKey.social.first { it.key == "privacy.room_invites" }.audiences)
+    }
+
+    @Test
+    fun shownAudienceUsesFallbackAndHidesEveryoneForFriendsOnly() {
+        assertEquals(Audience.Friends, PrivacyKey.audience(null, friendsOnly = true, fallback = Audience.Friends))
+        assertEquals(Audience.Everyone, PrivacyKey.audience(null))
+        assertEquals(Audience.Friends, PrivacyKey.audience(JsonPrimitive("everyone"), friendsOnly = true), "«Все» у «только друзьям» — «Друзья»")
+        assertEquals(Audience.Nobody, PrivacyKey.audience(JsonPrimitive("nobody"), friendsOnly = true, fallback = Audience.Friends))
+        assertEquals(Audience.Nobody, PrivacyKey.audience(JsonPrimitive(false)))
+    }
+
+    @Test
+    fun defaultsMatchPcServerAndIphone() {
+        // `settings.svelte.ts` / `SettingsDefaults+System.swift`: профиль — «Все»; онлайн, устройство, очередь, комнаты и сообщения — «Друзья»
+        val defaults = (PrivacyKey.rows + PrivacyKey.presence + PrivacyKey.social).associate { it.key to it.default }
+        assertEquals(
+            mapOf(
+                "privacy.playlists" to Audience.Everyone,
+                "privacy.likes" to Audience.Everyone,
+                "privacy.now_playing" to Audience.Everyone,
+                "privacy.stats" to Audience.Everyone,
+                "privacy.friends" to Audience.Everyone,
+                "privacy.online" to Audience.Friends,
+                "privacy.device" to Audience.Friends,
+                "privacy.queue_add" to Audience.Friends,
+                "privacy.messages" to Audience.Friends,
+                "privacy.room_invites" to Audience.Friends,
+                "privacy.room_visible" to Audience.Friends,
+            ),
+            defaults,
+        )
+        assertEquals(FriendRequests.Everyone, FriendRequests.of(null))
+    }
+
+    @Test
+    fun screenShowsRowDefaultUntilValueIsSet() {
+        val rooms = PrivacyKey.social.first { it.key == "privacy.room_visible" }
+        assertEquals(Audience.Friends, PrivacyKey.audience(rooms, null), "комната без значения — «Друзья», не «Все»")
+        assertEquals(Audience.Everyone, PrivacyKey.audience(rooms, JsonPrimitive("everyone")))
+        assertEquals(Audience.Everyone, PrivacyKey.audience(PrivacyKey.rows.first(), null))
+    }
+
+    // --- PrivacyStore
+
+    @Test
+    fun clearErasesEverythingPersistsAndDoesNotNotify() {
+        val persistence = MemoryPersistence()
+        val store = PrivacyStore(persistence)
+        store.set("privacy.likes", "friends")
+        var notified = 0
+        store.onChange = { notified++ }
+
+        store.clear()
+
+        assertTrue(store.values.value.isEmpty())
+        assertTrue(PrivacyStore(persistence).values.value.isEmpty(), "после перезапуска тоже пусто")
+        assertEquals(0, notified, "выход — не правка, на сервер не уходит")
+    }
+
+    @Test
+    fun setStoresPersistsAndNotifiesOnce() {
+        val persistence = MemoryPersistence()
+        val store = PrivacyStore(persistence)
+        var notified = 0
+        store.onChange = { notified++ }
+
+        store.set("privacy.likes", "friends")
+        store.set("privacy.likes", "friends")
+
+        assertEquals(JsonPrimitive("friends"), store.value("privacy.likes"))
+        assertEquals(1, notified, "то же значение второй раз — не правка")
+        assertEquals(1, persistence.saves)
+        // после перезапуска значение на месте
+        assertEquals(JsonPrimitive("friends"), PrivacyStore(persistence).value("privacy.likes"))
+    }
+
+    @Test
+    fun foreignKeysAreNotStored() {
+        val store = PrivacyStore(MemoryPersistence())
+        store.set("privacy.hidden_playlists", "x")
+        store.set("appearance.cover_theme", "x")
+        store.applySynced("privacy.hidden_playlists", JsonPrimitive("x"))
+
+        assertTrue(store.values.value.isEmpty())
+    }
+
+    @Test
+    fun syncedValuesDoNotNotifyAndNullRemoves() {
+        val store = PrivacyStore(MemoryPersistence())
+        var notified = 0
+        store.onChange = { notified++ }
+
+        store.applySynced("privacy.stats", JsonPrimitive("nobody"))
+        assertEquals(JsonPrimitive("nobody"), store.value("privacy.stats"))
+        store.applySynced("privacy.stats", JsonNull)
+        assertNull(store.value("privacy.stats"))
+        store.applySynced("privacy.likes", JsonPrimitive(false))
+        store.applySynced("privacy.likes", null)
+
+        assertEquals(0, notified, "чужая правка — не повод отправлять")
+        assertTrue(store.values.value.isEmpty())
+    }
+
+    @Test
+    fun legacyBooleanSurvivesRestartAsIs() {
+        val persistence = MemoryPersistence()
+        PrivacyStore(persistence).applySynced("privacy.likes", JsonPrimitive(false))
+
+        val reloaded = PrivacyStore(persistence)
+        assertEquals(JsonPrimitive(false), reloaded.value("privacy.likes"))
+        assertEquals(Audience.Nobody, Audience.of(reloaded.value("privacy.likes")))
+    }
+
+    @Test
+    fun brokenOrAlienSavedJsonMeansEmpty() {
+        assertTrue(PrivacyStore(MemoryPersistence("не json")).values.value.isEmpty())
+        assertTrue(PrivacyStore(MemoryPersistence("[1,2]")).values.value.isEmpty())
+        val mixed = PrivacyStore(MemoryPersistence("""{"privacy.likes":"friends","other.key":"x","privacy.stats":null,"privacy.friends":[1]}"""))
+        assertEquals(mapOf("privacy.likes" to JsonPrimitive("friends")), mixed.values.value)
+    }
+}

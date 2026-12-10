@@ -295,4 +295,25 @@ final class AccountTests: XCTestCase {
         XCTAssertFalse(store.signedIn)
         XCTAssertNil(secrets.string(SessionVault.tokenAccount))
     }
+
+    func testLogoutErasesPrivacySettingsButKeepsOthers() async {
+        let secrets = MemorySecrets()
+        SessionVault(secrets: secrets).save(AuthResult(session: "t", user: AccountUser(id: "u_1", login: "folzy", username: "folzy", displayName: "F")))
+        let settings = settings(enabled: true)
+        settings.set(PrivacyKey.friendRequests, .string("nobody"))
+        settings.set("privacy.likes", .string("friends"))
+        settings.set("appearance.cover_theme", .bool(false))
+        let api = FakeAPI()
+        api.on("POST /auth/logout", 200, "{}")
+        let store = AccountStore(settings: settings, secrets: secrets, plistURL: "https://try-sonar.ru/api", fetch: api.fetch,
+                                 pollInterval: .milliseconds(1),
+                                 device: { DeviceDescriptor(id: $0, name: "iPhone 15 Pro", platform: .ios, os: "iOS 18.1", appVersion: "0.1.0", build: 7) })
+
+        await store.logout()
+
+        XCTAssertNil(settings.storedValues[PrivacyKey.friendRequests])
+        XCTAssertNil(settings.storedValues["privacy.likes"])
+        XCTAssertEqual(settings.storedValues["appearance.cover_theme"], .bool(false), "чужие настройки не трогаем")
+        XCTAssertEqual(PrivacyKey.all.count, 12)
+    }
 }

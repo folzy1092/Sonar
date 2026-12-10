@@ -45,6 +45,7 @@ fun SettingsScreen(
     onOpenServices: () -> Unit,
     onOpenStats: () -> Unit,
     onOpenTaste: () -> Unit,
+    onOpenPrivacy: () -> Unit,
     onOpenStorage: () -> Unit,
     onOpenUpdates: () -> Unit,
     contentPadding: PaddingValues,
@@ -77,6 +78,8 @@ fun SettingsScreen(
         item {
             SettingsSection(title = t("Аккаунт")) {
                 LinkRow(icon = R.drawable.ic_stats, title = t("Статистика"), value = null, onClick = onOpenStats)
+                RowDivider()
+                LinkRow(icon = R.drawable.ic_shield, title = t("Приватность"), value = null, onClick = onOpenPrivacy)
             }
         }
         item {

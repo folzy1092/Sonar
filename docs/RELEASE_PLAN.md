@@ -24,7 +24,7 @@
 | Подэтап | Что | Эталон iPhone |
 |---|---|---|
 | Р4а | таймер сна, «Сохранить обложку» — сделано 2026-12-10; правило: таймер «до конца трека» важнее повтора одного трека (на iPhone сейчас наоборот — поправить в iPhone-этапе) | `SleepTimerSheet.swift`, `Core/Share/CoverSave.swift` |
-| Р4б | приватность, подтверждение входа с другого устройства | `PrivacySettingsView.swift`, `ApproveLoginSheet.swift` |
+| Р4б | приватность, подтверждение входа с другого устройства — сделано 2026-12-10; заодно на iPhone: истёкшую ссылку можно закрыть, `privacy.*` стираются при выходе | `PrivacySettingsView.swift`, `ApproveLoginSheet.swift` |
 | Р4в | экспорт плейлиста, поиск дублей, общий плейлист по ссылке | `Core/Export`, `DupeFinder.swift`, `SharedListScreen.swift` |
 | Р4г | умные плейлисты, экран Sonar Deep, режим «в дорогу» | `Core/Smart`, `SonarDeepView.swift`, `TravelSet.swift` |
 | Р4д | первый запуск (как iPhone Р3 Э4–Э5) | `Features/Onboarding` |

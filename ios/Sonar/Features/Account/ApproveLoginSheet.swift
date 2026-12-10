@@ -7,6 +7,8 @@ import SwiftUI
 /// Показывать поверх всего, пока `AccountStore.shared.pendingApproval != nil`:
 /// `.overlay { if let code = account.pendingApproval { ApproveLoginSheet(code: code) } }` или
 /// `.approveLoginOverlay()` ниже.
+/// Менять в обоих местах (3 секунды до «Разрешить», текст предупреждения): Android —
+/// `android/app/src/main/java/com/folzy/sonar/features/account/ApproveLoginSheet.kt` и `ApproveLoginLogic.kt`.
 struct ApproveLoginSheet: View {
     let code: String
     var account: AccountStore = .shared
@@ -103,8 +105,8 @@ struct ApproveLoginSheet: View {
                         .contentShape(Capsule())
                 }
                 .buttonStyle(PressableStyle())
-                .disabled(busy || (expired && info != nil))
-                .opacity(expired && info != nil ? 0.4 : 1)
+                // истёкшая ссылка: «Отклонить» просто закрывает окно (без сети), иначе его не закрыть ничем
+                .disabled(busy)
             }
         }
         .padding(22)
@@ -142,9 +144,9 @@ struct ApproveLoginSheet: View {
     }
 
     private func decide(approve: Bool) {
-        // ошибка загрузки — «Отклонить» просто закрывает окно
-        guard info != nil else {
-            account.pendingApproval = nil
+        // ошибка загрузки или ссылка истекла — «Отклонить» просто закрывает окно, без запроса к серверу
+        guard let info, !(Double(info.expiresAt) / 1000 < Date().timeIntervalSince1970) else {
+            if !approve { account.pendingApproval = nil }
             return
         }
         busy = true

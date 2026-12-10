@@ -273,5 +273,14 @@
  "Сохранено в галерею": "Saved to gallery",
  "В галерею": "To gallery",
  "Разреши Sonar сохранять картинки в Настройках": "Allow Sonar to save images in Settings",
- "В меню трека и в листе «Звук»: остановить музыку через время или в конце трека": "In the track menu and the Sound sheet: stop the music after a while or at the end of the track"
+ "В меню трека и в листе «Звук»: остановить музыку через время или в конце трека": "In the track menu and the Sound sheet: stop the music after a while or at the end of the track",
+ "Все плейлисты разом": "All playlists at once",
+ "Авторизация в аккаунт": "Account sign-in",
+ "Разрешить доступ к аккаунту": "Allow access to account",
+ "для:": "for:",
+ "Запрос в {time} · ещё {left}": "Requested at {time} · {left} left",
+ "Если тебе прислали эту ссылку и просят нажать — не разрешай. Так получают доступ к чужим аккаунтам.": "If someone sent you this link and asks you to tap it — don’t allow. That’s how accounts get stolen.",
+ "Разрешить · {n}": "Allow · {n}",
+ "Станет активной через 3 секунды": "Becomes active in 3 seconds",
+ "Войди в Sonar, чтобы подтвердить вход": "Sign in to Sonar to confirm the sign-in"
 }

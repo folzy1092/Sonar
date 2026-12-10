@@ -1,7 +1,9 @@
 package com.folzy.sonar
 
+import android.content.Intent
 import android.graphics.Color as AndroidColor
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
@@ -11,6 +13,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.Modifier
 import com.folzy.sonar.app.root.RootScreen
 import com.folzy.sonar.core.i18n.I18n
+import com.folzy.sonar.core.i18n.t
+import com.folzy.sonar.features.account.ApproveLoginHost
+import com.folzy.sonar.features.account.ApproveLoginLogic
 import com.folzy.sonar.features.settings.SoundCloudRelogin
 import com.folzy.sonar.playback.rememberPlayer
 import com.folzy.sonar.features.settings.SoundCloudReloginHost
@@ -33,8 +38,30 @@ class MainActivity : ComponentActivity() {
                 Box(Modifier.fillMaxSize()) {
                     RootScreen(rememberPlayer())
                     SoundCloudReloginHost()
+                    ApproveLoginHost()
                 }
             }
+        }
+        // ссылка, которой открыли приложение; при пересоздании (язык системы) то же намерение второй раз не разбираем
+        if (savedInstanceState == null) handleLink(intent)
+    }
+
+    // приложение уже открыто, ссылку открыли поверх (`launchMode="singleTask"`)
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleLink(intent)
+    }
+
+    /** `sonar://auth/<код>` — окно подтверждения входа (как `DeepLink.handle` iPhone); не вошли — подсказка. */
+    private fun handleLink(intent: Intent?) {
+        // открыли из «Недавних»: намерение старое, ссылка уже использована
+        if (intent == null || intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
+        val uri = intent.data ?: return
+        val code = ApproveLoginLogic.codeFromLink(uri.scheme, uri.host, uri.path) ?: return
+        // сервер выключен — как на iPhone, молчим (ни окна, ни подсказки)
+        if (!SonarApp.account.handleAuthLink(code) && SonarApp.account.serverEnabled) {
+            Toast.makeText(this, t("Войди в Sonar, чтобы подтвердить вход"), Toast.LENGTH_LONG).show()
         }
     }
 

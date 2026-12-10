@@ -83,6 +83,7 @@ import com.folzy.sonar.features.search.SearchController
 import com.folzy.sonar.features.search.SearchScreen
 import com.folzy.sonar.features.settings.ServicesScreen
 import com.folzy.sonar.features.settings.SettingsScreen
+import com.folzy.sonar.features.settings.PrivacyScreen
 import com.folzy.sonar.features.settings.StorageScreen
 import com.folzy.sonar.core.update.UpdateRelease
 import com.folzy.sonar.features.update.UpdatePopup
@@ -340,6 +341,7 @@ private fun RootContent(player: PlayerController, modifier: Modifier = Modifier)
                         onOpenServices = { nav.push(tab, Route.Services) },
                         onOpenStats = { nav.push(tab, Route.Stats) },
                         onOpenTaste = { nav.push(tab, Route.Taste) },
+                        onOpenPrivacy = { nav.push(tab, Route.Privacy) },
                         onOpenStorage = { nav.push(tab, Route.Storage) },
                         onOpenUpdates = { nav.push(tab, Route.Updates) },
                         contentPadding = env.padding,
@@ -360,6 +362,7 @@ private fun RootContent(player: PlayerController, modifier: Modifier = Modifier)
                         onOpenArtist = { ref, name -> nav.push(tab, Route.Artist(ref, name)) },
                         onOpenRecap = { nav.push(tab, Route.Recap(it)) },
                     )
+                    Route.Privacy -> PrivacyScreen(contentPadding = env.padding, modifier = env.modifier)
                     Route.Taste -> TasteScreen(onPlayMix = player::playMyWave, contentPadding = env.padding, modifier = env.modifier)
                     is Route.Recap -> RecapScreen(ref = route.ref, player = player, onBack = { nav.pop(tab) })
                 }

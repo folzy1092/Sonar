@@ -25,8 +25,9 @@ import kotlinx.serialization.json.JsonPrimitive
 // Адаптеры синка для того, что уже есть на Android — порт `ios/Sonar/Core/Sync/StoreAdapters.swift`. Формат значений — как шлёт
 // Windows (API.md §6): `like` {kind, added_at, track | album | artist} (kind — track / album / artist; договор —
 // `windows/src/lib/like-sync.fixture.json`), `dislike` {artist, added_at}, `track_pref` {speed, lyrics_offset_ms, sound, source,
-// moods}. **Менять во всех местах: iOS, Windows, Android.** `setting` (`SettingsSyncAdapter`) и прослушивания
-// (`PlayUpload.from`) пока не портированы: на Android нет хранилища настроек (A7) и истории (A6/A7).
+// moods}. **Менять во всех местах: iOS, Windows, Android.** `setting` на Android — только `privacy.*` (`PrivacySyncAdapter`,
+// `PrivacySync.kt`): общего хранилища настроек нет (A7), остальные `setting` остаются в журнале чужими. Прослушивания
+// (`PlayUpload.from`) пока не портированы: истории на Android нет (A6/A7).
 // Адаптеры вызываются под замком движка из любого потока: хранилища потокобезопасны сами. Списки `LibraryStore` адаптеры
 // собирают внутри `applySynced { state -> … }` — под замком хранилища, из актуального состояния (правка из интерфейса не теряется).
 

@@ -258,12 +258,20 @@ class AccountStore(
 
     // --- подтверждение чужого входа (BOT.md §3)
 
+    /** Сервер включён (настройка и адрес): выключен — ссылка `sonar://auth/…` молча игнорируется, как на iPhone. */
+    val serverEnabled: Boolean get() = enabled()
+
     /** `sonar://auth/<code>` открыт здесь: `true` — показать окно подтверждения (только если вошли). `false` — «Войди в Sonar, чтобы подтвердить вход». */
     fun handleAuthLink(rawCode: String): Boolean {
         val code = rawCode.trim('/', ' ')
         if (!enabled() || code.isEmpty() || !signedIn) return false
         _pendingApproval.value = code
         return true
+    }
+
+    /** Закрыть окно подтверждения без ответа серверу (не загрузилось, «Отклонить» не дошло): iPhone пишет `pendingApproval = nil`. */
+    fun dismissApproval() {
+        _pendingApproval.value = null
     }
 
     suspend fun linkInfo(code: String): AuthLinkInfo = api().linkInfo(code)

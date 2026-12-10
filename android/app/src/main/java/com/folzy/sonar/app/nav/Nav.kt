@@ -121,6 +121,10 @@ sealed interface Route {
     @Serializable
     data object Taste : Route
 
+    /** Профиль → «Приватность»: кто что видит в профиле, кто может писать и звать в друзья. */
+    @Serializable
+    data object Privacy : Route
+
     /** Итоги месяца или года на весь экран: своя шапка внутри экрана, панели внизу нет ([isFullScreen]). */
     @Serializable
     data class Recap(@Serializable(with = RecapRefSerializer::class) val ref: RecapRef) : Route
@@ -303,6 +307,7 @@ private fun headerTitle(route: Route): String? = when (route) {
     Route.Services -> t("Сервисы")
     Route.Stats -> t("Статистика")
     Route.Taste -> t("Вкус")
+    Route.Privacy -> t("Приватность")
     Route.Storage -> t("Хранилище")
     Route.Updates -> t("Обновления")
     Route.Update -> t("Обновление")

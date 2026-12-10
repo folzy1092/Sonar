@@ -273,5 +273,14 @@
  "Сохранено в галерею": "Zapisano w galerii",
  "В галерею": "Do galerii",
  "Разреши Sonar сохранять картинки в Настройках": "Zezwól Sonar na zapisywanie obrazów w Ustawieniach",
- "В меню трека и в листе «Звук»: остановить музыку через время или в конце трека": "W menu utworu i w arkuszu „Dźwięk”: zatrzymaj muzykę po czasie lub na końcu utworu"
+ "В меню трека и в листе «Звук»: остановить музыку через время или в конце трека": "W menu utworu i w arkuszu „Dźwięk”: zatrzymaj muzykę po czasie lub na końcu utworu",
+ "Все плейлисты разом": "Wszystkie playlisty naraz",
+ "Авторизация в аккаунт": "Autoryzacja konta",
+ "Разрешить доступ к аккаунту": "Zezwól na dostęp do konta",
+ "для:": "dla:",
+ "Запрос в {time} · ещё {left}": "Prośba o {time} · jeszcze {left}",
+ "Если тебе прислали эту ссылку и просят нажать — не разрешай. Так получают доступ к чужим аккаунтам.": "Jeśli ktoś przysłał ci ten link i prosi, byś go stuknął – nie zezwalaj. W ten sposób zdobywa się dostęp do cudzych kont.",
+ "Разрешить · {n}": "Zezwól · {n}",
+ "Станет активной через 3 секунды": "Stanie się aktywny za 3 sekundy",
+ "Войди в Sonar, чтобы подтвердить вход": "Zaloguj się w Sonar, aby potwierdzić logowanie"
 }
