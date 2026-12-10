@@ -20,7 +20,7 @@ from .bot.chatmod import router as chatmod_router
 from .bot.handlers import Ctx, announce_part, announce_update, router
 from .bot.inline import router as inline_router
 from .bot.moderation import router as moderation_router
-from .bot.deep import deep_chat_loop, payment_notice
+from .bot.deep import deep_chat_loop, payment_notice, sub_notice
 from .bot.people import broadcast
 from .bot.people import router as people_router
 from .bot.publishing import router as publishing_router
@@ -53,6 +53,7 @@ async def serve_web(con, settings, status, ctx) -> None:
     app.state.on_reaction = lambda tg_id, item: reaction_notice(ctx, tg_id, item)
     app.state.on_broadcast = lambda html, user_ids: broadcast(ctx, html, user_ids)
     app.state.on_payment = lambda order_id, outcome: payment_notice(ctx, order_id, outcome)
+    app.state.on_sub_granted = lambda user_id, kind, by=None: sub_notice(ctx, user_id, kind, by)
     logs = getattr(ctx, "logs", None)
     app.state.on_report = logs.report if logs is not None else None
     box = AlarmBox() if logs is not None else None     # тревога о входах в админку: сразу или сводкой (admin/alarm.py)

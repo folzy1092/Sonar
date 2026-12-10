@@ -124,6 +124,50 @@ async def payment_notice(ctx, order_id: str, outcome: str) -> None:
         log.exception("оплатившему #%s", user.number)
 
 
+def _balance_months(con, user_id: str) -> int | None:
+    """Срок последней оплаты с баланса в месяцах (по длине периода в подписках)."""
+    row = con.execute("SELECT started_at, ends_at FROM subscriptions WHERE user_id = ? AND source = 'balance'"
+                      " ORDER BY id DESC LIMIT 1", (user_id,)).fetchone()
+    if row is None:
+        return None
+    return max(1, round((row["ends_at"] - row["started_at"]) / (subs.MONTH_DAYS * DAY_MS)))
+
+
+async def sub_notice(ctx, user_id: str, kind: str, by: str | None = None) -> None:
+    """`app.state.on_sub_granted`: Deep выдали не через Platega — тому, кому выдали, пишем в Telegram.
+
+    kind: admin — вручную из админки, balance — оплачено с баланса, seat — друг поделился местом (by — его ник).
+    Нет аккаунта или привязанного Telegram — молча выходим. Отзыв подписки и снятие места не уведомляем.
+    """
+    con = ctx.accounts.con
+    user = ctx.accounts.by_id(user_id)
+    if user is None or not user.tg_id:
+        return
+    deep = subs.effective(con, user.id)
+    lines = []
+    if kind == "seat":
+        title = f"@{h(by)} поделился местом в Sonar Deep" if by else "Тебе дали место в Sonar Deep"
+    else:
+        title = "Sonar Deep оплачена с баланса" if kind == "balance" else "Sonar Deep подключена"
+        if deep:
+            lines.append(f"Тариф: {subs.PLANS[deep.plan][0]}")
+        months = _balance_months(con, user.id) if kind == "balance" else None
+        if months:
+            lines.append(f"Срок: {months} мес.")
+    if deep:
+        lines.append(f"Действует до: {date_ru(deep.ends_at)}")
+    text = f"{e('success')} <b>{title}</b>\n" + (quote("\n".join(lines)) if lines else "")
+    kb = []
+    try:
+        link = await invite(ctx, user)
+        if link:
+            text += quote("Закрытый чат подписчиков. Ссылка действует 24 часа.", "Доступ в Sonar Deep Lounge")
+            kb.append([Btn("Sonar Deep Lounge", "users", url=link)])
+        await ctx.shower.send(user.tg_id, Screen(html=text, kb=kb))
+    except Exception:  # noqa: BLE001
+        log.exception("о выдаче Deep (%s) для #%s", kind, user.number)
+
+
 async def kick_expired(ctx) -> int:
     """Кого бот пускал в группу, а Deep у них кончился (или аккаунт удалён) — выгнать. Вернёт, скольких."""
     chat = ctx.settings.deep_chat_id

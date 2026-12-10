@@ -9,7 +9,7 @@ import asyncio
 import logging
 import re
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, Request
 from fastapi.responses import JSONResponse
 
 from .. import friends, payments, subs
@@ -61,6 +61,17 @@ async def _notify(st, order_id: str, outcome: str) -> None:
         await hook(order_id, outcome)
     except Exception:  # noqa: BLE001
         log.exception("оплата %s: уведомление не ушло", order_id)
+
+
+async def _notify_sub(st, user_id: str, kind: str, by: str | None = None) -> None:
+    """Получателю в бота — Deep выдана с баланса или местом от друга. Идёт фоном после ответа: Telegram не держит запрос."""
+    hook = getattr(st, "on_sub_granted", None)
+    if hook is None:
+        return
+    try:
+        await hook(user_id, kind, by)
+    except Exception:  # noqa: BLE001
+        log.exception("выдача Deep (%s) для %s: уведомление не ушло", kind, user_id)
 
 
 # ---- заказ с сайта ----
@@ -249,7 +260,7 @@ SEAT_ERRORS = {
 
 
 @router.post("/me/subscription/seats")
-async def add_seat(request: Request, s: Session = Depends(session)):
+async def add_seat(request: Request, tasks: BackgroundTasks, s: Session = Depends(session)):
     con = request.app.state.con
     member = _user_by_name(con, (await body(request)).get("username"))
     try:
@@ -257,6 +268,8 @@ async def add_seat(request: Request, s: Session = Depends(session)):
     except subs.SubError as err:
         status, message = SEAT_ERRORS.get(err.code, (400, "Не получилось"))
         raise ApiError(status, err.code, message) from None
+    owner = con.execute("SELECT username FROM users WHERE id = ?", (s.user_id,)).fetchone()
+    tasks.add_task(_notify_sub, request.app.state, member["id"], "seat", owner["username"] if owner else None)
     return subscription_json(request, s.user_id)
 
 
@@ -276,7 +289,7 @@ async def remove_seat(request: Request, username: str, s: Session = Depends(sess
 
 
 @router.post("/me/subscription/balance")
-async def pay_with_balance(request: Request, s: Session = Depends(session)):
+async def pay_with_balance(request: Request, tasks: BackgroundTasks, s: Session = Depends(session)):
     """Оплатить Deep с внутреннего баланса целиком (баланс копится с рефералки)."""
     data = await body(request)
     plan, period = data.get("plan"), data.get("period")
@@ -286,4 +299,5 @@ async def pay_with_balance(request: Request, s: Session = Depends(session)):
         payments.pay_from_balance(request.app.state.con, s.user_id, plan, period)
     except PayError as err:
         raise _pay_error(err) from None
+    tasks.add_task(_notify_sub, request.app.state, s.user_id, "balance")
     return subscription_json(request, s.user_id)

@@ -369,6 +369,23 @@ async def _run_alarm(hook, attempt: alarm.Attempt) -> None:
         log.exception("тревога админки не отправлена")
 
 
+async def _run_sub_notice(hook, user_id: str) -> None:
+    """Уведомление о выданной подписке уходит после ответа; сбой — в журнал, не наружу."""
+    try:
+        result = hook(user_id, "admin", None)
+        if inspect.isawaitable(result):
+            await result
+    except Exception:  # noqa: BLE001
+        log.exception("выдача Deep из админки: уведомление не ушло")
+
+
+def _notify_sub(request: Request, background: BackgroundTasks, user_id: str) -> None:
+    """Выдали Deep вручную — получателю в бота. Нет обработчика (бот не запущен) — ничего не делаем."""
+    hook = getattr(request.app.state, "on_sub_granted", None)
+    if hook is not None:
+        background.add_task(_run_sub_notice, hook, user_id)
+
+
 def _raise_alarm(request: Request, background: BackgroundTasks, reason: str, login: str) -> None:
     """Собрать попытку входа и поставить тревогу в фон. Нет обработчика (нет лог-группы) — ничего не делаем."""
     hook = getattr(request.app.state, "on_admin_alarm", None)
@@ -553,7 +570,7 @@ def _moderation_refusal(request: Request, s: Session, perms: frozenset[str], use
 
 
 @router.post("/users/{user_id}/{action}")
-async def user_action(request: Request, user_id: str, action: str):
+async def user_action(request: Request, user_id: str, action: str, background: BackgroundTasks):
     s = _guard(request)
     if not isinstance(s, Session):
         return s
@@ -600,6 +617,7 @@ async def user_action(request: Request, user_id: str, action: str):
             except ValueError:
                 return _go(request, path, e="bad_days")
             users.grant_sub(con, who, user_id, form.get("plan", ""), days, amount, form.get("note", ""))
+            _notify_sub(request, background, user_id)
             msg = "sub_granted"
         elif action == "revoke_sub":
             if form.get("confirm") != "1":

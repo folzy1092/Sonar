@@ -293,6 +293,7 @@ def create_app(con: sqlite3.Connection, settings: Settings, status: Status | Non
     app.state.on_broadcast = None        # бот ставит: рассылка из админки (bot/people.py `broadcast`), → число получателей
     app.state.on_report = None           # бот ставит: переслать «Отправить лог» владельцу (logs.LogGroup.report)
     app.state.on_payment = None          # бот ставит: оплата / возврат — владельцу, оплатившему — ссылка в группу Deep
+    app.state.on_sub_granted = None      # бот ставит: Deep выдана вручную / с баланса / местом — тому, кому выдали (bot/deep.py `sub_notice`)
     app.state.platega = (Platega(settings.platega_merchant_id, settings.platega_secret, settings.platega_base_url)
                          if settings.payments_enabled else None)  # оплата Sonar Deep (payments.py), без ключей — выкл.
     kv_set(con, payments.ENABLED_KEY, "1" if settings.payments_enabled else "0")   # пределы клиентов — только с оплатой

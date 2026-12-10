@@ -83,6 +83,61 @@ def test_receipt_unknown_method_is_platega(con, acc):
     assert "Способ: Platega" in ctx.shower.sent[0][1].html
 
 
+# ---- выдача не через Platega ----
+
+def test_sub_notice_admin_has_plan_until_and_lounge(con, acc):
+    uid = add_user(con, "ann")
+    subs.grant(con, uid, "echo", 30)
+    ctx = make_ctx(acc, deep_chat_id=-100)
+    asyncio.run(bot_deep.sub_notice(ctx, uid, "admin"))
+    (chat, screen), = ctx.shower.sent
+    assert chat == 77
+    assert "Sonar Deep подключена" in screen.html and "Echo" in screen.html and "Действует до" in screen.html
+    assert screen.kb[0][0].url == "https://t.me/+abc"
+
+
+def test_sub_notice_balance_has_term(con, acc):
+    uid = add_user(con, "ann")
+    subs.grant(con, uid, "ping", 3 * subs.MONTH_DAYS, source="balance")
+    ctx = make_ctx(acc)
+    asyncio.run(bot_deep.sub_notice(ctx, uid, "balance"))
+    (_, screen), = ctx.shower.sent
+    assert "оплачена с баланса" in screen.html and "Ping" in screen.html
+    assert "Срок: 3 мес." in screen.html and "Действует до" in screen.html
+    assert screen.kb == []
+
+
+def test_sub_notice_seat_names_owner(con, acc):
+    owner, uid = add_user(con, "olga", tg_id=None), add_user(con, "ann")
+    subs.grant(con, owner, "echo", 30)
+    con.execute("INSERT INTO sub_seats (member_id, owner_id, added_at) VALUES (?,?,?)", (uid, owner, now_ms()))
+    ctx = make_ctx(acc)
+    asyncio.run(bot_deep.sub_notice(ctx, uid, "seat", "olga"))
+    (chat, screen), = ctx.shower.sent
+    assert chat == 77
+    assert "@olga поделился местом в Sonar Deep" in screen.html and "Действует до" in screen.html
+
+
+def test_sub_notice_without_tg_or_user_is_silent(con, acc):
+    uid = add_user(con, "ann", tg_id=None)
+    subs.grant(con, uid, "echo", 30)
+    ctx = make_ctx(acc)
+    asyncio.run(bot_deep.sub_notice(ctx, uid, "admin"))
+    asyncio.run(bot_deep.sub_notice(ctx, "u_nobody", "admin"))
+    assert ctx.shower.sent == []
+
+
+def test_sub_notice_send_failure_is_swallowed(con, acc):
+    uid = add_user(con, "ann")
+    subs.grant(con, uid, "echo", 30)
+    ctx = make_ctx(acc)
+
+    async def boom(chat_id, screen):
+        raise RuntimeError("telegram лёг")
+    ctx.shower.send = boom
+    asyncio.run(bot_deep.sub_notice(ctx, uid, "admin"))
+
+
 # ---- напоминания ----
 
 def test_week_reminder_sent_once(con, acc):

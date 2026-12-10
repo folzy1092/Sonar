@@ -261,6 +261,47 @@ def test_seats_follow_plan_and_owner(client, con):
     assert subs.effective(con, a) is None
 
 
+def hook_calls(app):
+    """Ставит `on_sub_granted`, что запоминает вызовы; вернёт список вызовов."""
+    calls = []
+
+    async def on_sub_granted(user_id, kind, by=None):
+        calls.append((user_id, kind, by))
+    app.state.on_sub_granted = on_sub_granted
+    return calls
+
+
+def test_add_seat_notifies_member(app, client, con):
+    owner = add_user(con, "olga", token="t-olga")
+    ann = add_user(con, "ann")
+    befriend(con, owner, ann)
+    subs.grant(con, owner, "echo", 30)
+    calls = hook_calls(app)
+    r = client.post("/api/me/subscription/seats", json={"username": "ann"}, headers={"Authorization": "Bearer t-olga"})
+    assert r.status_code == 200 and calls == [(ann, "seat", "olga")]
+
+
+def test_add_seat_refused_does_not_notify(app, client, con):
+    add_user(con, "olga", token="t-olga")
+    add_user(con, "ann")
+    calls = hook_calls(app)
+    r = client.post("/api/me/subscription/seats", json={"username": "ann"}, headers={"Authorization": "Bearer t-olga"})
+    assert r.status_code != 200 and calls == []
+
+
+def test_add_seat_survives_failed_hook(app, client, con):
+    owner = add_user(con, "olga", token="t-olga")
+    ann = add_user(con, "ann")
+    befriend(con, owner, ann)
+    subs.grant(con, owner, "echo", 30)
+
+    async def boom(user_id, kind, by=None):
+        raise RuntimeError("бот лёг")
+    app.state.on_sub_granted = boom
+    r = client.post("/api/me/subscription/seats", json={"username": "ann"}, headers={"Authorization": "Bearer t-olga"})
+    assert r.status_code == 200 and r.json()["seats"]["members"][0]["username"] == "ann"
+
+
 def test_seat_member_can_leave(client, con):
     owner = add_user(con, "olga")
     a = add_user(con, "ann", token="t-ann")
@@ -307,6 +348,29 @@ def test_seat_candidates(client, con):
     seats = client.get("/api/me/subscription", headers=auth).json()["seats"]
     assert [c["username"] for c in seats["candidates"]] == ["cat"]
     assert [m["username"] for m in seats["members"]] == ["ann"]
+
+
+def test_balance_payment_notifies_and_survives_failed_hook(app, client, con):
+    ann = add_user(con, "ann", token="t-ann")
+    con.execute("INSERT INTO balance_ledger (user_id, delta, reason, created_at) VALUES (?, 400, 'referral', 1)", (ann,))
+    auth = {"Authorization": "Bearer t-ann"}
+    calls = hook_calls(app)
+    assert client.post("/api/me/subscription/balance", json={"plan": "ping", "period": "1m"}, headers=auth).status_code == 200
+    assert calls == [(ann, "balance", None)]
+
+    async def boom(user_id, kind, by=None):
+        raise RuntimeError("бот лёг")
+    app.state.on_sub_granted = boom
+    r = client.post("/api/me/subscription/balance", json={"plan": "ping", "period": "1m"}, headers=auth)
+    assert r.status_code == 200 and r.json()["deep"]
+
+
+def test_balance_payment_refused_does_not_notify(app, client, con):
+    add_user(con, "ann", token="t-ann")
+    calls = hook_calls(app)
+    r = client.post("/api/me/subscription/balance", json={"plan": "ping", "period": "1m"},
+                    headers={"Authorization": "Bearer t-ann"})
+    assert r.status_code == 402 and calls == []
 
 
 def test_pay_from_balance(client, con):

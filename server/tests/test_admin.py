@@ -7,7 +7,7 @@ from asyncio import run
 import pytest
 from fastapi.testclient import TestClient
 
-from sonar import events
+from sonar import events, subs
 from sonar.admin import prefs
 from sonar.admin.auth import (FACTORY_LOGIN, LOGIN_TRIES_PER_IP, LOGIN_TRIES_PER_LOGIN, PASSWORD_MIN, AdminAuth,
                               AuthError)
@@ -194,6 +194,34 @@ def test_empty_dashboard_is_honest_zeroes(client):
     html = client.get("/admin/").text
     assert "За период никто не открывал Sonar" in html and "Нет данных для оценки" in html
     assert "клиенты начнут слать" not in html and "Прямо сейчас никто не играет" in html
+
+
+def test_admin_grant_sub_notifies_user(client, con):
+    logged_in(client)
+    uid = add_user(con)
+    calls = []
+
+    async def on_sub_granted(user_id, kind, by=None):
+        calls.append((user_id, kind, by))
+    client.app.state.on_sub_granted = on_sub_granted
+    token = csrf_of(client.get(f"/admin/users/{uid}").text)
+    r = client.post(f"/admin/users/{uid}/sub", data={"csrf": token, "plan": "echo", "days": "30", "amount": "0"},
+                    follow_redirects=False)
+    assert "m=sub_granted" in r.headers["location"] and calls == [(uid, "admin", None)]
+    bad = client.post(f"/admin/users/{uid}/sub", data={"csrf": token, "plan": "echo", "days": "x"}, follow_redirects=False)
+    assert "e=bad_days" in bad.headers["location"] and len(calls) == 1
+
+
+def test_admin_grant_sub_survives_failed_hook(client, con):
+    logged_in(client)
+    uid = add_user(con)
+
+    async def boom(user_id, kind, by=None):
+        raise RuntimeError("бот лёг")
+    client.app.state.on_sub_granted = boom
+    token = csrf_of(client.get(f"/admin/users/{uid}").text)
+    r = client.post(f"/admin/users/{uid}/sub", data={"csrf": token, "plan": "echo", "days": "30"}, follow_redirects=False)
+    assert "m=sub_granted" in r.headers["location"] and subs.effective(con, uid) is not None
 
 
 def test_dashboard_users_card_and_actions(client, con):
