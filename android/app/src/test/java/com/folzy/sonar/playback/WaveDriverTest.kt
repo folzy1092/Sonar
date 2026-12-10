@@ -79,15 +79,16 @@ class WaveDriverTest {
     private val scope = CoroutineScope(Dispatchers.Unconfined)
     private val wave = MyWave(FakeSource(), FakeInputs(), random = zero, now = { 0L })
 
-    // драйвер пишет в общий `WaveStore` — после теста вернуть покой (`reset` читает настройки через контекст, которого нет)
+    // драйвер пишет в общий `WaveStore` — после теста вернуть покой
     @After
     fun tearDown() {
         WaveStore.update { WaveState() }
     }
 
     private fun startedDriver(host: WaveHost): WaveDriver {
-        // контекст не трогается: пока волна подбирает или играет, режим берётся из самого драйвера
-        val driver = WaveDriver(ContextWrapper(null), scope, host, wave)
+        // контекста нет, поэтому сохранённый режим подставляем сами: `getSharedPreferences` в юнит-тесте не замокан, а
+        // исключение из корутины утекало в следующий `runTest` (флак `BlendAnalysisHubTest`)
+        val driver = WaveDriver(ContextWrapper(null), scope, host, wave, storedMode = { WaveMode.Own })
         driver.start(null, WaveMode.Own)
         return driver
     }

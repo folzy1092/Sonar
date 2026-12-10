@@ -200,4 +200,15 @@ class TrackMenuLogicTest {
         assertEquals(current.indexOf(TrackMenuAction.SaveCover) + 1, current.indexOf(TrackMenuAction.Devices))
         assertEquals(current.indexOf(TrackMenuAction.Devices) + 1, current.indexOf(TrackMenuAction.SleepTimer))
     }
+
+    @Test
+    fun blendRowOnlyForCurrentTrackRightAfterDevices() {
+        val plain = TrackMenuLogic.actions(full, canRemove = false, coverAvailable = true, sleepTimer = true, devices = true)
+        assertEquals(false, TrackMenuAction.Blend in plain)
+        val current = TrackMenuLogic.actions(
+            full, canRemove = true, coverAvailable = true, sleepTimer = true, devices = true, blend = true,
+        )
+        assertEquals(current.indexOf(TrackMenuAction.Devices) + 1, current.indexOf(TrackMenuAction.Blend))
+        assertEquals(current.indexOf(TrackMenuAction.Blend) + 1, current.indexOf(TrackMenuAction.SleepTimer))
+    }
 }

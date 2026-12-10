@@ -24,7 +24,7 @@ internal class ServiceRecapHost(private val service: PlaybackService) : RecapHos
     }
 
     override fun setVolume(volume: Float) {
-        service.exo.volume = volume
+        service.externalVolume = volume
     }
 
     override fun pause() = service.pause()

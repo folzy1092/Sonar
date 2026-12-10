@@ -98,6 +98,14 @@ import com.folzy.sonar.features.widget.WidgetUpdater
 import com.folzy.sonar.playback.PlaybackService
 import com.folzy.sonar.playback.PlaybackState
 import com.folzy.sonar.playback.WaveCache
+import com.folzy.sonar.core.blend.BlendCoroutineTimer
+import com.folzy.sonar.core.blend.BlendKeyNames
+import com.folzy.sonar.core.blend.BlendRatings
+import com.folzy.sonar.playback.blend.BlendAnalysisHub
+import com.folzy.sonar.playback.blend.BlendPartyStore
+import com.folzy.sonar.playback.blend.BlendPlayerBridge
+import com.folzy.sonar.playback.blend.BlendRatingsFile
+import com.folzy.sonar.playback.blend.BlendSetStore
 import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -264,6 +272,51 @@ class SonarApp : Application() {
             downloadedRefs = { downloads.downloaded.value.mapTo(HashSet()) { it.ref } },
             enabled = { getSharedPreferences(SETTINGS_PREFS, Context.MODE_PRIVATE).getBoolean(WaveCache.SETTING_KEY, true) },
             scope = downloadScope,
+        )
+    }
+
+    /**
+     * Анализ сведения (`BlendAnalysisHub`): один на приложение, создаётся при первом обращении и сам ничего не считает —
+     * только по запросу. Своего файла нет — анализ берёт скачанный / кэшированный файл трека (`downloads`, `waveCache`).
+     */
+    val blendHub: BlendAnalysisHub by lazy {
+        BlendAnalysisHub.create(
+            filesDir, cacheDir, musicCore,
+            localFile = { ref -> downloads.localFile(ref) ?: waveCache.localFile(ref) },
+            mayDownload = { !downloadSettings.wifiOnly || networkStatus.isUnmetered },
+        ).also { hub ->
+            // трек для анализа: очередь плеера (снимок сервиса), потом пул «Свести в сет» и сет-билдер; сервис не держим
+            hub.trackOf = BlendAnalysisHub.lookup(
+                queue = { PlaybackService.queueSnapshot },
+                party = { ref -> blendParty.track(ref) },
+                sets = { ref -> blendSets.track(ref) },
+            )
+        }
+    }
+
+    /** Оценки переходов 👍/👎 (`filesDir/blend/ratings.json`): баланс видов для планировщика, вопрос после перехода. */
+    val blendRatings: BlendRatings by lazy {
+        val file = BlendRatingsFile.inside(filesDir)
+        BlendRatings(saved = file.load(), after = { sec, run -> BlendCoroutineTimer(appScope, sec, run) }, write = file::write)
+    }
+
+    /** Мост сета и «Свести в сет» к плееру: очередь, позиция, настройки сведения. */
+    internal val blendBridge: BlendPlayerBridge by lazy { BlendPlayerBridge(this) { blendRatings } }
+
+    /** Сет-билдер (кривая энергии): живёт, пока открыт лист; «Играть со сведением» включает `audio.blend`. */
+    val blendSets: BlendSetStore by lazy {
+        BlendSetStore(blendHub) {
+            getSharedPreferences(SETTINGS_PREFS, Context.MODE_PRIVATE).edit().putBoolean(BlendKeyNames.ENABLED, true).apply()
+        }
+    }
+
+    /** «Свести в сет» из очереди: следующий трек выбирается по плану перехода; тик зовёт `PlaybackService`. */
+    val blendParty: BlendPartyStore by lazy {
+        BlendPartyStore(
+            engine = blendBridge,
+            hub = blendHub,
+            isOffline = { offlineMode.isOn },
+            availableOffline = { offlineAvailability.isAvailableOffline(it) },
         )
     }
 
@@ -755,6 +808,21 @@ class SonarApp : Application() {
 
         /** Кэш волны без сети: файлы следующих треков волны. */
         val waveCache: WaveCache get() = instance.waveCache
+
+        /** Анализ сведения: очередь, готовые анализы, склеенные файлы SoundCloud. */
+        val blend: BlendAnalysisHub get() = instance.blendHub
+
+        /** Оценки переходов: вопрос после перехода, баланс видов. */
+        val blendRatings: BlendRatings get() = instance.blendRatings
+
+        /** Сет-билдер: анализ списка, порядок под кривую энергии. */
+        val blendSets: BlendSetStore get() = instance.blendSets
+
+        /** «Свести в сет» из очереди. */
+        val blendParty: BlendPartyStore get() = instance.blendParty
+
+        /** Мост сета к плееру (для `BlendSetStore.play`). */
+        internal val blendBridge: BlendPlayerBridge get() = instance.blendBridge
 
         /** Офлайн-режим: флаг, плашка «Сеть пропала», что доступно без сети. */
         val offline: OfflineMode get() = instance.offlineMode

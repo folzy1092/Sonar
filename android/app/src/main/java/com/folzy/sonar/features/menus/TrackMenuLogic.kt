@@ -11,13 +11,13 @@ import com.folzy.sonar.core.share.ShareLinkKind
 
 // Какие пункты в меню трека — без Compose, чтобы гонять в JVM-тесте. Порт состава `TrackSheet` iPhone
 // (`Features/Menus/TrackSheet.swift`) в части, которая работает на Android: ♥, «+», «В очередь» (на iPhone — кнопки капсулы),
-// «Следующим», артист, альбом, «Скачать» / «Удалить загрузку» (состояние строки — `DownloadMenuLogic`), «Скачать обложку», «Устройства» (где играет музыка — пульт ПК), «Таймер сна», «Удалить из плейлиста», «Поделиться» и «Копировать ссылку» (короткая ссылка Sonar — `core/share/ShareLink.kt`). Очередь есть у любого трека, как на iPhone, — `available`
+// «Следующим», артист, альбом, «Скачать» / «Удалить загрузку» (состояние строки — `DownloadMenuLogic`), «Скачать обложку», «Устройства» (где играет музыка — пульт ПК), «Сведение» (у играющего), «Таймер сна», «Удалить из плейлиста», «Поделиться» и «Копировать ссылку» (короткая ссылка Sonar — `core/share/ShareLink.kt`). Очередь есть у любого трека, как на iPhone, — `available`
 // пункты не прячет (там только бледнеет строка). Нет здесь: Sonar Mix по треку, аватары исполнителей, «Играть из»,
 // настроение, «Не интересно», «Чаще · Реже · Никогда» — они появятся вместе со своими функциями.
 // **Менять в обоих местах: iOS `TrackSheet.swift`, Android.**
 
 enum class TrackMenuAction {
-    Like, AddToPlaylist, AddToQueue, PlayNext, GoToArtist, GoToAlbum, Download, SaveCover, Devices, SleepTimer, RemoveFromPlaylist, Share, CopyLink,
+    Like, AddToPlaylist, AddToQueue, PlayNext, GoToArtist, GoToAlbum, Download, SaveCover, Devices, Blend, SleepTimer, RemoveFromPlaylist, Share, CopyLink,
 }
 
 object TrackMenuLogic {
@@ -26,7 +26,7 @@ object TrackMenuLogic {
      * ссылка — только если у трека они есть: пункт без цели ничего бы не открыл. [coverAvailable] — есть картинка и сеть
      * («Скачать обложку», после «Скачать» — как на iPhone); [sleepTimer] — трек играет сейчас и включена настройка
      * `player.sleep_button` («Таймер сна»); [devices] — трек играет сейчас («Устройства»: этот телефон или ПК, как `isCurrent`
-     * на iPhone).
+     * на iPhone); [blend] — тоже только у играющего: «Сведение» (лист сведения и сет), сразу после «Устройств».
      */
     fun actions(
         track: Track,
@@ -34,6 +34,7 @@ object TrackMenuLogic {
         coverAvailable: Boolean = false,
         sleepTimer: Boolean = false,
         devices: Boolean = false,
+        blend: Boolean = false,
     ): List<TrackMenuAction> = buildList {
         add(TrackMenuAction.Like)
         add(TrackMenuAction.AddToPlaylist)
@@ -44,6 +45,7 @@ object TrackMenuLogic {
         if (ServiceRegistry.serviceOf(track.ref) != ServiceID.Local) add(TrackMenuAction.Download)
         if (coverAvailable) add(TrackMenuAction.SaveCover)
         if (devices) add(TrackMenuAction.Devices)
+        if (blend) add(TrackMenuAction.Blend)
         if (sleepTimer) add(TrackMenuAction.SleepTimer)
         if (canRemove) add(TrackMenuAction.RemoveFromPlaylist)
         if (canShare(track)) add(TrackMenuAction.Share)

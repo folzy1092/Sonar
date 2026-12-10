@@ -1,0 +1,219 @@
+package com.folzy.sonar.playback.blend
+
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackParameters
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.ExoPlayer
+import com.folzy.sonar.core.blend.BlendController
+import com.folzy.sonar.core.blend.BlendDeckControl
+import com.folzy.sonar.core.blend.BlendDeckProgram
+import com.folzy.sonar.core.blend.BlendRamp
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+// Дек сведения поверх одного ExoPlayer (docs/BLEND.md §13): время, скорость и высота — у плеера, кривые перехода —
+// в `BlendDeckDsp`, который стоит в аудио-тракте этого плеера. Порт `ios/Sonar/Playback/BlendPlayerDeck.swift`;
+// **менять во всех местах: iOS `BlendPlayerDeck.swift`, ПК `windows/src/player/blend/*`.**
+//
+// Отличия от iPhone: у HLS на Android процессор тоже работает, поэтому отдельного «только громкость» для него нет.
+// Провал громкости перед перемоткой — через `ExoPlayer.volume` (он действует уже после буфера AudioTrack, а процессор
+// успевает обработать звук на буфер вперёд), см. [blendSeek].
+// Всё зовётся с главного потока.
+
+/** Дек глазами `ServiceDecks`: то, что нужно от плеера, без ExoPlayer — под фейки в тестах. */
+internal interface DeckPlayer : BlendDeckControl {
+    /** Позиция воспроизведения, мс. */
+    val positionMs: Long
+
+    /** Длительность, мс; < 0 — неизвестна. */
+    val durationMs: Long
+
+    /** Громкость плеера (поверх неё — кривые процессора). */
+    var volume: Float
+
+    /** ref загруженного трека (`MediaItem.mediaId`); null — пусто. */
+    val ref: String?
+
+    /** Трек загружен и готов играть. */
+    val isReady: Boolean
+
+    /** Играет прямо сейчас. */
+    val isPlaying: Boolean
+
+    /** Время файла для процессора после перемотки, сделанной не нами (пользователь, уведомление): якорь на [positionMs]. */
+    fun anchorTo(positionMs: Long)
+
+    /** Дек отпущен: стоп, трека нет, обычный звук без кривых. */
+    fun reset()
+}
+
+@UnstableApi
+internal class BlendPlayerDeck(
+    val exo: ExoPlayer,
+    val dsp: BlendDeckDsp,
+    private val scope: CoroutineScope,
+) : DeckPlayer {
+    private var seekToken = 0
+    private var dipped = false
+    private var savedVolume = 1f
+    private var seekJob: Job? = null
+    private var pitchPreserved = true
+
+    override val positionMs: Long get() = exo.currentPosition.coerceAtLeast(0)
+
+    override val durationMs: Long get() = exo.duration.takeIf { it != C.TIME_UNSET && it > 0 } ?: -1
+
+    override var volume: Float
+        get() = if (dipped) savedVolume else exo.volume
+        set(value) {
+            if (dipped) savedVolume = value else exo.volume = value
+        }
+
+    override val ref: String? get() = exo.currentMediaItem?.mediaId
+
+    override val isReady: Boolean get() = exo.playbackState == Player.STATE_READY
+
+    override val isPlaying: Boolean get() = exo.isPlaying
+
+    override var currentTime: Double
+        get() = positionMs / MS_IN_SEC
+        set(value) {
+            val ms = (value.coerceAtLeast(0.0) * MS_IN_SEC)
+            exo.seekTo(ms.toLong())
+            // якорь — после `seekTo`: `onPositionDiscontinuity` приходит синхронно, а сброс звука в процессоре — позже
+            dsp.anchor(ms)
+        }
+
+    override fun anchorTo(positionMs: Long) = dsp.anchor(positionMs.coerceAtLeast(0).toDouble())
+
+    override var rate: Double
+        get() = exo.playbackParameters.speed.toDouble()
+        set(value) = applyParams(value, pitchPreserved)
+
+    override var preservesPitch: Boolean
+        get() = pitchPreserved
+        set(value) {
+            pitchPreserved = value
+            applyParams(rate, value)
+        }
+
+    override val isPaused: Boolean get() = !exo.playWhenReady
+
+    override fun play() = exo.play()
+
+    override fun pause() = exo.pause()
+
+    override fun blendStart(program: BlendDeckProgram?, echoDelaySec: Double) {
+        if (program != null) syncPosition()
+        dsp.start(program, echoDelaySec)
+    }
+
+    override fun blendRamp(ramp: BlendRamp) = dsp.ramp(ramp)
+
+    override fun blendShift(ratio: Double) = dsp.setShift(ratio)
+
+    /**
+     * Перемотка в фазу: громкость плеера в ноль → через `DIP_SEC` перемотка точно (`seekTo` в ExoPlayer — точная по
+     * умолчанию) → громкость назад, когда новый кусок уже играет. Кривые процессора и рампы это не трогает.
+     */
+    override fun blendSeek(toSec: Double) {
+        seekToken += 1
+        val token = seekToken
+        if (!dipped) {
+            savedVolume = exo.volume
+            dipped = true
+        }
+        exo.volume = 0f
+        val seekRef = ref
+        seekJob?.cancel()
+        seekJob = scope.launch {
+            delay((BlendController.DIP_SEC * MS_IN_SEC).toLong())
+            if (token != seekToken) return@launch
+            // за 10 мс в деке мог оказаться другой трек (плеер сервиса ставит его мимо нас): не перематываем чужой
+            if (ref != seekRef) {
+                endDip(token)
+                return@launch
+            }
+            currentTime = toSec
+            delay(SEEK_SETTLE_MS)
+            endDip(token)
+        }
+    }
+
+    private fun endDip(token: Int) {
+        if (token != seekToken || !dipped) return
+        dipped = false
+        exo.volume = savedVolume
+    }
+
+    /** Плеер упал на этом треке (после [load] — повод бросить ожидание). */
+    val hasFailed: Boolean get() = exo.playerError != null
+
+    /**
+     * Поставить трек на паузе с [startMs]: свежий звук без кривых, громкость полная; время файла для процессора
+     * называем сразу — он возьмёт его на первом же блоке.
+     */
+    fun load(item: MediaItem, startMs: Long) {
+        seekToken += 1
+        seekJob?.cancel()
+        seekJob = null
+        dipped = false
+        exo.playWhenReady = false
+        dsp.start(null, 0.0)
+        dsp.setShift(1.0)
+        dsp.anchor(startMs.coerceAtLeast(0).toDouble())
+        exo.volume = 1f
+        exo.playbackParameters = PlaybackParameters.DEFAULT
+        pitchPreserved = true
+        exo.repeatMode = Player.REPEAT_MODE_OFF
+        exo.setMediaItem(item, startMs.coerceAtLeast(0))
+        exo.prepare()
+    }
+
+    override fun reset() {
+        seekToken += 1
+        seekJob?.cancel()
+        seekJob = null
+        if (dipped) exo.volume = savedVolume
+        dipped = false
+        dsp.start(null, 0.0)
+        dsp.setShift(1.0)
+        exo.stop()
+        exo.clearMediaItems()
+        exo.volume = 1f
+        exo.playbackParameters = PlaybackParameters.DEFAULT
+        pitchPreserved = true
+    }
+
+    /**
+     * Процессор считает время файла сам, и после неразмеченной перемотки или бесшовного перехода он мог сбиться.
+     * Расхождение с плеером больше буфера звука — ставим точку отсчёта по позиции плеера плюс типичную задержку
+     * вывода.
+     */
+    private fun syncPosition() {
+        val dspMs = dsp.positionMs
+        val playerMs = positionMs.toDouble()
+        val ahead = dspMs - playerMs
+        if (dspMs.isNaN() || ahead < -SYNC_BEHIND_MS || ahead > SYNC_AHEAD_MS) dsp.anchor(playerMs + OUTPUT_LATENCY_MS)
+    }
+
+    private fun applyParams(rate: Double, preservesPitch: Boolean) {
+        val speed = rate.toFloat()
+        val params = PlaybackParameters(speed, if (preservesPitch) 1f else speed)
+        if (exo.playbackParameters != params) exo.playbackParameters = params
+    }
+
+    private companion object {
+        const val MS_IN_SEC = 1000.0
+        const val SEEK_SETTLE_MS = 80L
+
+        /** Процессор опережает плеер на буфер вывода: до этого — норма. */
+        const val SYNC_AHEAD_MS = 3_000.0
+        const val SYNC_BEHIND_MS = 200.0
+        const val OUTPUT_LATENCY_MS = 150.0
+    }
+}

@@ -313,6 +313,7 @@ private fun RootContent(
 
     // один хост меню трека на всё приложение: строки списков открывают его через `LocalTrackMenu`
     TrackMenuHost(
+        player = player,
         library = SonarApp.library,
         playlists = SonarApp.playlists,
         // переход из меню полного плеера: сначала закрыть плеер, иначе экран откроется под ним

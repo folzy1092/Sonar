@@ -377,5 +377,22 @@
  "Этот телефон": "Ten telefon",
  "Не удаётся искать ПК в сети. Проверь, что телефон подключён к Wi-Fi, и разреши Sonar доступ к локальной сети в настройках телефона.": "Nie można szukać komputerów w sieci. Sprawdź, czy telefon jest połączony z Wi-Fi, i zezwól Sonar na dostęp do sieci lokalnej w ustawieniach telefonu.",
  "На ПК: Настройки → Система → Пульт → «Привязать iPhone».": "Na komputerze: Ustawienia → System → Pilot → „Sparuj iPhone’a”.",
- "Нет доступа к локальной сети — без него Sonar не найдёт ПК. Разреши его в настройках телефона: Приложения → Sonar → Разрешения.": "Brak dostępu do sieci lokalnej — bez niego Sonar nie znajdzie komputera. Zezwól na niego w ustawieniach telefonu: Aplikacje → Sonar → Uprawnienia."
+ "Нет доступа к локальной сети — без него Sonar не найдёт ПК. Разреши его в настройках телефона: Приложения → Sonar → Разрешения.": "Brak dostępu do sieci lokalnej — bez niego Sonar nie znajdzie komputera. Zezwól na niego w ustawieniach telefonu: Aplikacje → Sonar → Uprawnienia.",
+ "Анализа нет ни у одного трека, порядок как был": "Żaden utwór nie ma analizy, kolejność bez zmian",
+ "Закончить сет": "Zakończ set",
+ "Насколько можно ускорить или замедлить следующий трек, чтобы попасть в долю; дальше без бита": "Jak bardzo można przyspieszyć lub zwolnić następny utwór, by trafić w rytm; dalej bez bitu",
+ "Сколько треки звучат вместе: около 6, 10 или 16 секунд, точно по тактам": "Jak długo utwory grają razem: około 6, 10 lub 16 sekund, dokładnie w taktach",
+ "Сведение слушает доли и тональность треков.": "Miksowanie słucha bitów i tonacji utworów.",
+ "Сведение и сет": "Miksowanie i set",
+ "Повтор трека — сведение не работает": "Powtarzanie utworu: miksowanie nie działa",
+ "Последний трек — перехода не будет": "Ostatni utwór, nie będzie przejścia",
+ "Нет анализа — будет кроссфейд": "Brak analizy, będzie crossfade",
+ "Нет подходящего момента — будет кроссфейд": "Brak dobrego momentu, będzie crossfade",
+ "Поток этого сервиса не разобрать": "Nie da się odczytać strumienia tego serwisu",
+ "Офлайн — у трека нет своего файла": "Offline — ten utwór nie ma własnego pliku",
+ "Трек слишком длинный для анализа": "Utwór jest za długi do analizy",
+ "Не удалось прочитать звук трека": "Nie udało się odczytać dźwięku utworu",
+ "Трек пропал из очереди": "Utwór zniknął z kolejki",
+ "Не удалось скачать трек для анализа": "Nie udało się pobrać utworu do analizy",
+ "Играет ПК: переходами управляет он": "Gra komputer: to on steruje przejściami"
 }

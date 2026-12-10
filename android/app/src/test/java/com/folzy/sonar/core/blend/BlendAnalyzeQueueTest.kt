@@ -118,6 +118,26 @@ class BlendAnalyzeQueueTest {
     }
 
     @Test
+    fun noTrackFailureIsNotRemembered() = runTest {
+        val m = Manual()
+        val q = queue(m)
+        val first = async { q.request("x") }
+        runCurrent()
+        m.fail("x", BlendAnalyzeQueue.NO_TRACK_FAILURE)
+        runCurrent()
+        assertNull(first.await())
+        assertNull(q.failure("x"))
+        assertEquals(BlendAnalysisState.NONE, q.state("x"))
+        // повтор разрешён: трек мог появиться
+        q.enqueue("x")
+        runCurrent()
+        assertEquals(2, m.started.size)
+        m.ok("x")
+        runCurrent()
+        assertEquals(BlendAnalysisState.READY, q.state("x"))
+    }
+
+    @Test
     fun failureRememberedUntilForget() = runTest {
         val m = Manual()
         var changes = 0

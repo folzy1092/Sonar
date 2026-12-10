@@ -1,0 +1,757 @@
+package com.folzy.sonar.playback.blend
+
+import com.folzy.sonar.core.blend.BlendAnalysis
+import com.folzy.sonar.core.blend.BlendDeckControl
+import com.folzy.sonar.core.blend.BlendDeckProgram
+import com.folzy.sonar.core.blend.BlendFixtures
+import com.folzy.sonar.core.blend.BlendPhase
+import com.folzy.sonar.core.blend.BlendRamp
+import com.folzy.sonar.core.blend.BlendSettings
+import com.folzy.sonar.core.blend.BlendSound
+import com.folzy.sonar.core.blend.BlendTimer
+import com.folzy.sonar.core.model.Track
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import org.junit.Test
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.roundToInt
+import kotlin.math.sin
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertSame
+import kotlin.test.assertTrue
+
+// Логика двух деков плеера (`ServiceDecks`) на фейках: когда готовится и стартует кроссфейд, равная мощность, смена
+// главного дека, отмена на перемотке / паузе / новом треке / очереди, повтор подгрузки. Порт проверок iOS
+// `PlaybackEngine` (кроссфейд) и ПК `player/blend/*`; **менять во всех местах.** ExoPlayer не нужен.
+
+private const val STEP = 0.05
+
+private class FakeTimer(private val onCancel: () -> Unit) : BlendTimer {
+    override fun cancel() = onCancel()
+}
+
+/** Дек без плеера: время идёт только при игре, `reset` как у настоящего (пусто, громкость 1). */
+private class FakeDeck(val name: String) : DeckPlayer {
+    var timeSec = 0.0
+    override var currentTime: Double
+        get() = timeSec
+        set(value) {
+            timeSec = value
+        }
+    override var rate = 1.0
+    override var preservesPitch = true
+    override var isPaused = true
+        private set
+    override var volume = 1f
+    override var ref: String? = null
+    override var isReady = false
+    override var durationMs = -1L
+    var resets = 0
+        private set
+    val volumes = ArrayList<Float>()
+
+    override val positionMs: Long get() = (timeSec * 1000).toLong()
+    override val isPlaying: Boolean get() = !isPaused
+
+    override fun play() {
+        isPaused = false
+    }
+
+    override fun pause() {
+        isPaused = true
+    }
+
+    override fun blendStart(program: BlendDeckProgram?, echoDelaySec: Double) = Unit
+
+    override fun blendRamp(ramp: BlendRamp) = Unit
+
+    override fun blendShift(ratio: Double) = Unit
+
+    override fun blendSeek(toSec: Double) {
+        timeSec = toSec
+    }
+
+    val anchors = ArrayList<Long>()
+
+    override fun anchorTo(positionMs: Long) {
+        anchors.add(positionMs)
+    }
+
+    override fun reset() {
+        resets += 1
+        isPaused = true
+        ref = null
+        isReady = false
+        durationMs = -1
+        volume = 1f
+        timeSec = 0.0
+    }
+
+    fun load(track: Track, startMs: Long) {
+        ref = track.ref
+        isReady = true
+        durationMs = track.durationMs.toLong()
+        timeSec = startMs / 1000.0
+    }
+
+    fun step(dt: Double) {
+        if (!isPaused) timeSec += dt * rate
+    }
+}
+
+private class Prepare(val deck: DeckPlayer, val track: Track, val startMs: Long)
+
+private class FakeHost : DecksHost {
+    var tracks = listOf(track("a", 200_000), track("b", 180_000))
+    var index = 0
+    override var repeatOne = false
+    override var endOfTrack = false
+    override var isLoading = false
+    override var blendOn = false
+    override var crossfadeSec = 0.0
+    var prepareOk = true
+    var analyses = mapOf<String, BlendAnalysis>()
+    var nowValue = 0.0
+    val prepares = ArrayList<Prepare>()
+    var finishPlays = 0
+    var resyncs = 0
+
+    /** Сколько таймеров ждёт срабатывания. */
+    val activeTimers: Int get() = timers.size
+    val promotions = ArrayList<DeckPlayer>()
+    val holds = ArrayList<Boolean>()
+    val states = ArrayList<BlendUiState>()
+    private val timers = LinkedHashMap<Int, Pair<Double, () -> Unit>>()
+    private var seq = 0
+
+    override val currentTrack: Track? get() = tracks.getOrNull(index)
+    override val upcoming: Track? get() = if (repeatOne) null else tracks.getOrNull(index + 1)
+
+    override fun blendSettings(): BlendSettings = BlendSettings.defaults
+
+    override fun blendSound(ref: String): BlendSound = BlendSound.none
+
+    override fun analysis(ref: String): BlendAnalysis? = analyses[ref]
+
+    override fun warmUp(current: Track, next: Track?) = Unit
+
+    override fun nowSec(): Double = nowValue
+
+    override fun after(sec: Double, run: () -> Unit): BlendTimer {
+        seq += 1
+        val id = seq
+        timers[id] = (nowValue + sec) to run
+        return FakeTimer { timers.remove(id) }
+    }
+
+    override suspend fun prepareDeck(deck: DeckPlayer, track: Track, startMs: Long, stale: () -> Boolean): Boolean {
+        prepares.add(Prepare(deck, track, startMs))
+        if (stale() || !prepareOk) return false
+        (deck as FakeDeck).load(track, startMs)
+        return true
+    }
+
+    override fun finishPlay() {
+        finishPlays += 1
+    }
+
+    override fun promoted(main: DeckPlayer, listenedMs: Double) {
+        promotions.add(main)
+        index += 1
+    }
+
+    override fun resyncPreload() {
+        resyncs += 1
+    }
+
+    override fun holdRate(on: Boolean) {
+        holds.add(on)
+    }
+
+    override fun blendChanged(state: BlendUiState) {
+        states.add(state)
+    }
+
+    /** Шаг часов; таймеры срабатывают по порядку срока. */
+    fun advance(sec: Double, each: () -> Unit = {}) {
+        repeat((sec / STEP).roundToInt()) {
+            nowValue += STEP
+            val limit = nowValue + 1e-9
+            while (true) {
+                val due = timers.entries.filter { it.value.first <= limit }.minByOrNull { it.value.first } ?: break
+                timers.remove(due.key)
+                due.value.second()
+            }
+            each()
+        }
+    }
+
+    companion object {
+        fun track(ref: String, durationMs: Int) = Track(ref = ref, title = ref, artist = "x", durationMs = durationMs)
+    }
+}
+
+private class Rig(configure: FakeHost.() -> Unit = {}) {
+    val host = FakeHost().apply(configure)
+    val first = FakeDeck("first")
+    val second = FakeDeck("second")
+    val decks = ServiceDecks(host, CoroutineScope(Dispatchers.Unconfined), first, second)
+
+    init {
+        first.load(host.tracks[0], 0)
+        first.play()
+    }
+
+    val main: FakeDeck get() = decks.main as FakeDeck
+    val standby: FakeDeck get() = decks.standby as FakeDeck
+
+    /** Часы и главный дек идут вместе; решения — раз в 0,5 с, как общий тикер сервиса. */
+    fun run(sec: Double, rate: Double = 1.0, tickEverySec: Double = 0.5) {
+        var sinceTick = tickEverySec
+        host.advance(sec) {
+            main.step(STEP)
+            standby.step(STEP)
+            sinceTick += STEP
+            if (sinceTick + 1e-9 >= tickEverySec) {
+                sinceTick = 0.0
+                decks.tick(rate, false)
+            }
+        }
+    }
+
+    fun seekMain(sec: Double) {
+        main.timeSec = sec
+    }
+}
+
+class CrossfadeMathTest {
+    @Test
+    fun overlapUsesCrossfadeThenBlendFallbackThenZero() {
+        assertEquals(4.0, CrossfadeMath.overlapSec(4.0, blendOn = true))
+        assertEquals(4.0, CrossfadeMath.overlapSec(4.0, blendOn = false))
+        assertEquals(6.0, CrossfadeMath.overlapSec(0.0, blendOn = true))
+        assertEquals(0.0, CrossfadeMath.overlapSec(0.0, blendOn = false))
+    }
+
+    @Test
+    fun spanIsLimitedToThirdOfShorterTrack() {
+        assertEquals(6.0, CrossfadeMath.overlapSpan(6.0, 200.0, 200.0))
+        assertEquals(10.0, CrossfadeMath.overlapSpan(12.0, 30.0, 200.0))
+        assertEquals(5.0, CrossfadeMath.overlapSpan(12.0, 200.0, 15.0))
+        assertEquals(0.0, CrossfadeMath.overlapSpan(0.0, 200.0, 200.0))
+    }
+
+    @Test
+    fun startDependsOnRealSecondsLeftWithRateFloor() {
+        // 6 с до конца, перекрытие 6 с — пора; 6,1 — рано
+        assertTrue(CrossfadeMath.shouldStart(200_000, 194_000, 1.0, 6.0))
+        assertFalse(CrossfadeMath.shouldStart(200_000, 193_900, 1.0, 6.0))
+        // на скорости 2× те же 6 реальных секунд — это 12 секунд трека
+        assertTrue(CrossfadeMath.shouldStart(200_000, 188_000, 2.0, 6.0))
+        // медленнее 0,5× считается как 0,5×: 3 с до конца при span 6 — уже пора, 3,1 с — ещё нет (при 0,25× было бы 12,4)
+        assertTrue(CrossfadeMath.shouldStart(200_000, 197_000, 0.25, 6.0))
+        assertFalse(CrossfadeMath.shouldStart(200_000, 196_900, 0.25, 6.0))
+        assertFalse(CrossfadeMath.shouldStart(200_000, 199_000, 1.0, 0.0))
+    }
+
+    @Test
+    fun prepareWindowIsThirtySecondsOrOverlapPlusTen() {
+        assertTrue(CrossfadeMath.shouldPrepare(200_000, 171_000, 6.0))
+        assertFalse(CrossfadeMath.shouldPrepare(200_000, 169_000, 6.0))
+        // перекрытие 12 с → окно 22 с, но не меньше 30 с
+        assertFalse(CrossfadeMath.shouldPrepare(200_000, 169_000, 12.0))
+        assertTrue(CrossfadeMath.shouldPrepare(200_000, 171_000, 12.0))
+        // длинное перекрытие (25 с): окно 35 с
+        assertTrue(CrossfadeMath.shouldPrepare(200_000, 166_000, 25.0))
+    }
+
+    @Test
+    fun equalPowerKeepsSumOfSquares() {
+        for (i in 0..10) {
+            val t = i / 10.0
+            val sum = CrossfadeMath.crossIn(t).let { it * it } + CrossfadeMath.crossOut(t).let { it * it }
+            assertTrue(abs(sum - 1.0) < 1e-9)
+        }
+        assertEquals(0.0, CrossfadeMath.crossIn(-1.0))
+        assertEquals(0.0, CrossfadeMath.crossOut(2.0), 1e-9)
+        assertEquals(sin(PI / 4), CrossfadeMath.crossIn(0.5), 1e-9)
+        assertEquals(cos(PI / 4), CrossfadeMath.crossOut(0.5), 1e-9)
+    }
+}
+
+class ServiceDecksCrossfadeTest {
+    private fun rig(crossfade: Double = 6.0, configure: FakeHost.() -> Unit = {}) =
+        Rig { crossfadeSec = crossfade; configure() }
+
+    @Test
+    fun nothingHappensWithoutCrossfadeAndBlend() {
+        val r = rig(crossfade = 0.0)
+        r.seekMain(190.0)
+        r.run(3.0)
+        assertTrue(r.host.prepares.isEmpty())
+        assertEquals(0, r.host.finishPlays)
+        assertFalse(r.decks.overlapActive)
+    }
+
+    @Test
+    fun nextTrackIsPreparedInStandbyOnlyInsideWindow() {
+        val r = rig()
+        r.seekMain(100.0)
+        r.run(1.0)
+        assertTrue(r.host.prepares.isEmpty())
+        r.seekMain(171.0)
+        r.run(1.0)
+        assertEquals(1, r.host.prepares.size)
+        val p = r.host.prepares.first()
+        assertSame(r.second, p.deck)
+        assertEquals("b", p.track.ref)
+        assertEquals(0L, p.startMs)
+        // второй раз не грузим
+        r.run(2.0)
+        assertEquals(1, r.host.prepares.size)
+    }
+
+    @Test
+    fun crossfadeStartsSixSecondsBeforeEndAndSwapsDecks() {
+        val r = rig()
+        val a = r.main
+        val b = r.standby
+        r.seekMain(171.0)
+        r.run(1.0)
+        assertEquals(0, r.host.finishPlays)
+        r.seekMain(194.0)
+        r.run(0.5)
+        assertEquals(1, r.host.finishPlays)
+        assertSame(b, r.main)
+        assertSame(a, r.standby)
+        assertEquals(listOf<DeckPlayer>(b), r.host.promotions)
+        assertTrue(b.isPlaying)
+        // уходящий дек всё ещё играет и ждёт затухания
+        assertTrue(a.isPlaying)
+        assertEquals("a", a.ref)
+    }
+
+    @Test
+    fun fadeFollowsEqualPowerAndReleasesOutgoing() {
+        val r = rig(crossfade = 6.0)
+        val a = r.main
+        val b = r.standby
+        r.seekMain(171.0)
+        r.run(1.0)
+        r.seekMain(194.0)
+        r.run(0.5)
+        assertSame(b, r.main)
+        // середина перекрытия
+        r.host.advance(2.5)
+        assertEquals(sin(PI / 4), b.volume.toDouble(), 0.12)
+        assertEquals(cos(PI / 4), a.volume.toDouble(), 0.12)
+        assertTrue(b.volume > 0.3f && a.volume > 0.3f)
+        // конец
+        r.host.advance(4.0)
+        assertEquals(1f, b.volume)
+        assertEquals(1, a.resets)
+        assertNull(a.ref)
+    }
+
+    @Test
+    fun notStartedForRepeatOneEndOfTrackOrNoNext() {
+        for (case in listOf<FakeHost.() -> Unit>(
+            { repeatOne = true },
+            { endOfTrack = true },
+            { tracks = listOf(tracks[0]) },
+        )) {
+            val r = rig(configure = case)
+            r.seekMain(194.5)
+            r.run(2.0)
+            assertEquals(0, r.host.finishPlays)
+            assertTrue(r.host.promotions.isEmpty())
+        }
+    }
+
+    @Test
+    fun notStartedWhileLoadingCurrent() {
+        val r = rig { isLoading = true }
+        r.seekMain(194.5)
+        r.run(2.0)
+        assertTrue(r.host.prepares.isEmpty())
+        assertEquals(0, r.host.finishPlays)
+    }
+
+    @Test
+    fun notStartedUntilStandbyIsReady() {
+        val r = rig()
+        r.seekMain(171.0)
+        r.run(0.5)
+        r.standby.isReady = false
+        r.seekMain(194.5)
+        r.run(1.0)
+        assertEquals(0, r.host.finishPlays)
+    }
+
+    @Test
+    fun spanShrinksForShortNextTrack() {
+        // следующий 12 с: перекрытие 6 → 4 с (треть)
+        val r = rig { tracks = listOf(FakeHost.track("a", 200_000), FakeHost.track("b", 12_000)) }
+        r.seekMain(171.0)
+        r.run(0.5)
+        r.seekMain(195.0)
+        r.run(0.5)
+        assertEquals(0, r.host.finishPlays)
+        r.seekMain(196.1)
+        r.run(0.5)
+        assertEquals(1, r.host.finishPlays)
+    }
+
+    @Test
+    fun startsLaterOnFastRate() {
+        val r = rig()
+        r.seekMain(171.0)
+        r.run(0.5, rate = 2.0)
+        // 6 реальных секунд на 2× — 12 секунд трека до конца
+        r.seekMain(187.0)
+        r.run(0.5, rate = 2.0)
+        assertEquals(0, r.host.finishPlays)
+        r.seekMain(188.5)
+        r.run(0.5, rate = 2.0)
+        assertEquals(1, r.host.finishPlays)
+    }
+
+    @Test
+    fun failedPrepareResetsStandbyAndRetriesAfterFiveSeconds() {
+        val r = rig { prepareOk = false }
+        r.seekMain(171.0)
+        r.run(0.5)
+        assertEquals(1, r.host.prepares.size)
+        assertEquals(1, r.second.resets)
+        r.run(3.0)
+        assertEquals(1, r.host.prepares.size)
+        r.host.prepareOk = true
+        r.run(3.0)
+        assertEquals(2, r.host.prepares.size)
+    }
+
+    @Test
+    fun modeChangeDropsPreparedAndAsksServiceToResync() {
+        val r = rig()
+        r.seekMain(171.0)
+        r.run(0.5)
+        val before = r.host.resyncs
+        r.host.crossfadeSec = 0.0
+        r.run(0.5)
+        assertEquals(before + 1, r.host.resyncs)
+        assertEquals(1, r.second.resets)
+        assertNull(r.second.ref)
+    }
+
+    @Test
+    fun queueChangeDropsPreparedWhenNextChanged() {
+        val r = rig()
+        r.seekMain(171.0)
+        r.run(0.5)
+        assertNotNull(r.second.ref)
+        r.decks.onQueueChanged()
+        assertEquals("b", r.second.ref)
+        r.host.tracks = listOf(r.host.tracks[0], FakeHost.track("c", 100_000))
+        r.decks.onQueueChanged()
+        assertNull(r.second.ref)
+    }
+
+    @Test
+    fun sleepEndOfTrackDropsPreparedAndSilencesOutgoing() {
+        val r = rig()
+        r.seekMain(171.0)
+        r.run(0.5)
+        r.seekMain(194.5)
+        r.run(0.5)
+        val old = r.standby
+        assertTrue(old.isPlaying)
+        r.host.endOfTrack = true
+        r.decks.onSleepEndOfTrack()
+        assertEquals(1, old.resets)
+        assertNull(old.ref)
+    }
+}
+
+class ServiceDecksCancelTest {
+    private fun midFade(): Rig {
+        val r = Rig { crossfadeSec = 6.0 }
+        r.seekMain(171.0)
+        r.run(0.5)
+        r.seekMain(194.0)
+        r.run(0.5)
+        r.host.advance(1.0)
+        return r
+    }
+
+    @Test
+    fun seekDuringFadeSilencesOutgoingAndRestoresVolume() {
+        val r = midFade()
+        val outgoing = r.standby
+        assertTrue(outgoing.isPlaying)
+        r.decks.onSeek(40_000)
+        assertEquals(1, outgoing.resets)
+        assertEquals(1f, r.main.volume)
+        // фейд больше не трогает громкость
+        r.main.volume = 0.7f
+        r.host.advance(1.0)
+        assertEquals(0.7f, r.main.volume)
+    }
+
+    @Test
+    fun seekReanchorsDspOfMainDeckOnly() {
+        val r = midFade()
+        val outgoing = r.standby
+        r.decks.onSeek(73_500)
+        assertEquals(listOf(73_500L), r.main.anchors)
+        assertTrue(outgoing.anchors.isEmpty())
+    }
+
+    @Test
+    fun pauseDuringFadeSilencesOutgoing() {
+        val r = midFade()
+        val outgoing = r.standby
+        r.decks.onPause()
+        assertEquals(1, outgoing.resets)
+        assertNull(outgoing.ref)
+    }
+
+    @Test
+    fun loadCurrentResetsEverythingSecond() {
+        val r = midFade()
+        val outgoing = r.standby
+        r.decks.onLoadCurrent()
+        assertEquals(1, outgoing.resets)
+        assertEquals(1f, r.main.volume)
+        assertEquals(BlendPhase.IDLE, r.decks.blend.phase)
+    }
+
+    @Test
+    fun nextAndItemEndedAreNotHandledWithoutBlend() {
+        val r = Rig { crossfadeSec = 6.0 }
+        assertFalse(r.decks.onNext())
+        assertFalse(r.decks.onItemEnded())
+    }
+
+    @Test
+    fun errorOnPreparedStandbyDropsItAndWaitsBeforeRetry() {
+        val r = Rig { crossfadeSec = 6.0 }
+        r.seekMain(171.0)
+        r.run(0.5)
+        val standby = r.standby
+        assertTrue(r.decks.onDeckError(standby))
+        assertNull(standby.ref)
+        r.run(2.0)
+        assertEquals(1, r.host.prepares.size)
+        r.run(4.0)
+        assertEquals(2, r.host.prepares.size)
+    }
+
+    @Test
+    fun errorOnMainDeckIsNotHandled() {
+        val r = Rig { crossfadeSec = 6.0 }
+        assertFalse(r.decks.onDeckError(r.main))
+    }
+
+    @Test
+    fun releaseStopsFadeTimer() {
+        val r = midFade()
+        r.decks.release()
+        val volume = r.main.volume
+        r.host.advance(1.0)
+        assertEquals(volume, r.main.volume)
+    }
+}
+
+class ServiceDecksVolumeTest {
+    private fun startFade(): Rig {
+        val r = Rig { crossfadeSec = 6.0 }
+        r.seekMain(171.0)
+        r.run(0.5)
+        r.seekMain(194.0)
+        r.run(0.5)
+        return r
+    }
+
+    @Test
+    fun externalGainSetsMainVolumeWhenNoFade() {
+        val r = Rig { crossfadeSec = 6.0 }
+        r.decks.setExternalGain(0.4f)
+        assertEquals(0.4f, r.main.volume)
+        r.decks.setExternalGain(1f)
+        assertEquals(1f, r.main.volume)
+    }
+
+    @Test
+    fun sleepFadeDuringCrossfadeMultipliesFade() {
+        val r = startFade()
+        val incoming = r.main
+        val outgoing = r.standby
+        r.host.advance(2.5)
+        r.decks.setExternalGain(0.5f)
+        // сразу после записи сна громкость = фейд × сон, а не затёртая сном
+        val t = 2.5 / 6.0
+        assertEquals(CrossfadeMath.crossIn(t) * 0.5, incoming.volume.toDouble(), 0.05)
+        assertEquals(CrossfadeMath.crossOut(t) * 0.5, outgoing.volume.toDouble(), 0.05)
+        // и дальше тик фейда не сбрасывает сон
+        r.host.advance(1.0)
+        val t2 = 3.5 / 6.0
+        assertEquals(CrossfadeMath.crossIn(t2) * 0.5, incoming.volume.toDouble(), 0.05)
+        // после фейда остаётся только сон
+        r.host.advance(4.0)
+        assertEquals(0.5f, incoming.volume)
+    }
+
+    @Test
+    fun externalGainDuringFadeKeepsSingleFadeTimer() {
+        val r = startFade()
+        assertEquals(1, r.host.activeTimers)
+        repeat(5) { r.decks.setExternalGain(0.5f - it * 0.05f) }
+        assertEquals(1, r.host.activeTimers)
+        r.host.advance(0.5)
+        assertEquals(1, r.host.activeTimers)
+    }
+
+    @Test
+    fun seekDuringFadeKeepsExternalGain() {
+        val r = startFade()
+        r.decks.setExternalGain(0.3f)
+        r.decks.onSeek(40_000)
+        assertEquals(0.3f, r.main.volume)
+    }
+
+    @Test
+    fun blendPromoteKeepsExternalGain() {
+        val r = Rig {
+            blendOn = true
+            tracks = listOf(FakeHost.track("a", 122_000), FakeHost.track("b", 122_000))
+        }
+        r.decks.setExternalGain(0.6f)
+        assertEquals(0.6f, r.main.volume)
+        assertEquals(0.6f, r.decks.externalGain)
+    }
+
+    @Test
+    fun fastTickOnlyWhileOverlapRunsOrIsAboutToStart() {
+        val r = Rig { crossfadeSec = 6.0 }
+        assertFalse(r.decks.needsFastTick(1.0))
+        r.seekMain(171.0)
+        r.run(0.5)
+        // подготовлен, но до перекрытия ещё далеко
+        assertFalse(r.decks.needsFastTick(1.0))
+        // за секунду до старта (6 с + 1 с запаса)
+        r.seekMain(193.5)
+        assertTrue(r.decks.needsFastTick(1.0))
+        // перекрытие идёт
+        r.seekMain(194.0)
+        r.run(0.5)
+        assertTrue(r.decks.needsFastTick(1.0))
+        // кончилось
+        r.host.advance(7.0)
+        assertFalse(r.decks.needsFastTick(1.0))
+    }
+
+    @Test
+    fun noFastTickWithoutPreparedNextOrWithRepeatOne() {
+        val r = Rig { crossfadeSec = 6.0; repeatOne = true }
+        r.seekMain(195.0)
+        assertFalse(r.decks.needsFastTick(1.0))
+    }
+}
+
+class ServiceDecksBlendTest {
+    private val analyses: Map<String, BlendAnalysis> = mapOf(
+        "a" to BlendFixtures.track("a"),
+        "b" to BlendFixtures.track("b"),
+    )
+
+    private fun rig(): Rig = Rig {
+        blendOn = true
+        tracks = listOf(FakeHost.track("a", 122_000), FakeHost.track("b", 122_000))
+        analyses = this@ServiceDecksBlendTest.analyses
+    }
+
+    private fun loadedForBlend(r: Rig) {
+        r.main.durationMs = 122_000
+        r.seekMain(30.0)
+        var guard = 0
+        while (r.host.prepares.isEmpty() && guard++ < 400) {
+            r.main.timeSec += 0.5
+            r.run(0.5)
+        }
+    }
+
+    @Test
+    fun blendLoadsNextIntoStandbyAtPlannedPositionWithoutCrossfade() {
+        val r = rig()
+        loadedForBlend(r)
+        val p = r.host.prepares.firstOrNull()
+        assertNotNull(p)
+        assertSame(r.second, p.deck)
+        assertEquals("b", p.track.ref)
+        // B стоит там, где по плану входит в перекрытие, а не с нуля или как у кроссфейда
+        assertEquals(0L, p.startMs)
+        assertEquals(0, r.host.finishPlays)
+        assertEquals(listOf(true), r.host.holds.take(1))
+    }
+
+    @Test
+    fun blendIsNotTakenWithoutNextAndHoldsRateOnlyWhenActive() {
+        val r = Rig {
+            blendOn = true
+            tracks = listOf(FakeHost.track("a", 122_000))
+            analyses = this@ServiceDecksBlendTest.analyses
+        }
+        r.main.durationMs = 122_000
+        r.seekMain(60.0)
+        r.run(2.0)
+        assertTrue(r.host.prepares.isEmpty())
+        assertTrue(r.host.holds.isEmpty())
+        assertFalse(r.decks.snapshot().active)
+    }
+
+    @Test
+    fun repeatOneSkipsBlend() {
+        val r = rig()
+        r.host.repeatOne = true
+        r.main.durationMs = 122_000
+        r.seekMain(60.0)
+        r.run(3.0)
+        assertTrue(r.host.prepares.isEmpty())
+        assertEquals(BlendPhase.IDLE, r.decks.blend.phase)
+    }
+
+    @Test
+    fun snapshotReflectsSettings() {
+        val r = rig()
+        val s = r.decks.snapshot()
+        assertTrue(s.on)
+        assertEquals(BlendPhase.IDLE, s.phase)
+        assertFalse(s.failed)
+    }
+}
+
+class DecksPrefsTest {
+    private fun prefs(vararg pairs: Pair<String, Any?>) = DecksPrefs { key -> pairs.toMap()[key] }
+
+    @Test
+    fun defaultsAreOff() {
+        val p = prefs()
+        assertFalse(p.blendEnabled)
+        assertEquals(0.0, p.crossfadeSec)
+    }
+
+    @Test
+    fun readsBlendAndClampsCrossfade() {
+        assertTrue(prefs("audio.blend" to true).blendEnabled)
+        assertEquals(5.0, prefs("audio.crossfade" to 5).crossfadeSec)
+        assertEquals(12.0, prefs("audio.crossfade" to 40.0).crossfadeSec)
+        assertEquals(0.0, prefs("audio.crossfade" to -3).crossfadeSec)
+        assertEquals(7.0, prefs("audio.crossfade" to "7").crossfadeSec)
+        assertEquals(0.0, prefs("audio.crossfade" to "много").crossfadeSec)
+    }
+}

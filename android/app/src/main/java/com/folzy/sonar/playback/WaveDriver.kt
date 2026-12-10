@@ -45,6 +45,8 @@ internal class WaveDriver(
     private val host: WaveHost,
     private val wave: MyWave,
     private val nowMs: () -> Long = System::currentTimeMillis,
+    /** Сохранённый режим волны (настройки); в тестах подменяется, чтобы не трогать `SharedPreferences`. */
+    private val storedMode: () -> WaveMode = { WaveStore.storedMode(context) },
 ) {
     private var active = false
     private var seed: Track? = null
@@ -162,7 +164,7 @@ internal class WaveDriver(
         loading = false
         seed = null
         notice = null
-        WaveStore.update { it.copy(active = false, loading = false, seed = null, mode = WaveStore.storedMode(context)) }
+        WaveStore.update { it.copy(active = false, loading = false, seed = null, mode = storedMode()) }
     }
 
     /** Серия ранних пропусков: убрать ещё не игравшие треки волны, кроме ближайшего, и подобрать заново. */
@@ -185,7 +187,7 @@ internal class WaveDriver(
         val shown = when {
             loading -> pendingMode
             active -> mode
-            else -> WaveStore.storedMode(context)
+            else -> storedMode()
         }
         WaveStore.update { WaveState(active = active, mode = shown, seed = seed, loading = loading) }
     }

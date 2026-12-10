@@ -377,5 +377,22 @@
  "Этот телефон": "Dieses Telefon",
  "Не удаётся искать ПК в сети. Проверь, что телефон подключён к Wi-Fi, и разреши Sonar доступ к локальной сети в настройках телефона.": "PCs im Netzwerk lassen sich nicht suchen. Prüfe, ob das Telefon mit dem WLAN verbunden ist, und erlaube Sonar in den Telefoneinstellungen den Zugriff auf das lokale Netzwerk.",
  "На ПК: Настройки → Система → Пульт → «Привязать iPhone».": "Am PC: Einstellungen → System → Fernbedienung → „iPhone koppeln“.",
- "Нет доступа к локальной сети — без него Sonar не найдёт ПК. Разреши его в настройках телефона: Приложения → Sonar → Разрешения.": "Kein Zugriff auf das lokale Netzwerk – ohne ihn findet Sonar deinen PC nicht. Erlaube ihn in den Telefoneinstellungen: Apps → Sonar → Berechtigungen."
+ "Нет доступа к локальной сети — без него Sonar не найдёт ПК. Разреши его в настройках телефона: Приложения → Sonar → Разрешения.": "Kein Zugriff auf das lokale Netzwerk – ohne ihn findet Sonar deinen PC nicht. Erlaube ihn in den Telefoneinstellungen: Apps → Sonar → Berechtigungen.",
+ "Анализа нет ни у одного трека, порядок как был": "Kein Track ist analysiert, die Reihenfolge bleibt",
+ "Закончить сет": "Set beenden",
+ "Насколько можно ускорить или замедлить следующий трек, чтобы попасть в долю; дальше без бита": "Wie stark der nächste Titel schneller oder langsamer werden darf, um im Beat zu liegen; darüber ohne Beat",
+ "Сколько треки звучат вместе: около 6, 10 или 16 секунд, точно по тактам": "Wie lange die Titel zusammen klingen: etwa 6, 10 oder 16 Sekunden, genau in Takten",
+ "Сведение слушает доли и тональность треков.": "Der Übergang hört auf Beats und Tonart der Titel.",
+ "Сведение и сет": "Übergänge und Set",
+ "Повтор трека — сведение не работает": "Titel wiederholen ist an: kein Übergang",
+ "Последний трек — перехода не будет": "Letzter Titel, kein Übergang",
+ "Нет анализа — будет кроссфейд": "Keine Analyse, es gibt einen Crossfade",
+ "Нет подходящего момента — будет кроссфейд": "Kein passender Moment, es gibt einen Crossfade",
+ "Поток этого сервиса не разобрать": "Der Stream dieses Dienstes lässt sich nicht lesen",
+ "Офлайн — у трека нет своего файла": "Offline – dieser Titel hat keine eigene Datei",
+ "Трек слишком длинный для анализа": "Der Titel ist zu lang für die Analyse",
+ "Не удалось прочитать звук трека": "Der Ton des Titels ließ sich nicht lesen",
+ "Трек пропал из очереди": "Der Titel ist nicht mehr in der Warteschlange",
+ "Не удалось скачать трек для анализа": "Der Titel ließ sich für die Analyse nicht laden",
+ "Играет ПК: переходами управляет он": "Es spielt der PC: er steuert die Übergänge"
 }

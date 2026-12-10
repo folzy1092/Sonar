@@ -377,5 +377,22 @@
  "Этот телефон": "Este teléfono",
  "Не удаётся искать ПК в сети. Проверь, что телефон подключён к Wi-Fi, и разреши Sonar доступ к локальной сети в настройках телефона.": "No se pueden buscar PC en la red. Comprueba que el teléfono esté conectado a Wi-Fi y permite a Sonar el acceso a la red local en los ajustes del teléfono.",
  "На ПК: Настройки → Система → Пульт → «Привязать iPhone».": "En el PC: Ajustes → Sistema → Mando → «Vincular iPhone».",
- "Нет доступа к локальной сети — без него Sonar не найдёт ПК. Разреши его в настройках телефона: Приложения → Sonar → Разрешения.": "Sin acceso a la red local: sin él Sonar no encontrará tu PC. Permítelo en los ajustes del teléfono: Aplicaciones → Sonar → Permisos."
+ "Нет доступа к локальной сети — без него Sonar не найдёт ПК. Разреши его в настройках телефона: Приложения → Sonar → Разрешения.": "Sin acceso a la red local: sin él Sonar no encontrará tu PC. Permítelo en los ajustes del teléfono: Aplicaciones → Sonar → Permisos.",
+ "Анализа нет ни у одного трека, порядок как был": "Ninguna pista tiene análisis, el orden no cambia",
+ "Закончить сет": "Terminar la sesión",
+ "Насколько можно ускорить или замедлить следующий трек, чтобы попасть в долю; дальше без бита": "Cuánto se puede acelerar o frenar la siguiente pista para cuadrar el pulso; más allá, sin beat",
+ "Сколько треки звучат вместе: около 6, 10 или 16 секунд, точно по тактам": "Cuánto suenan juntas las pistas: unos 6, 10 o 16 segundos, exactamente por compases",
+ "Сведение слушает доли и тональность треков.": "La mezcla escucha los tiempos y la tonalidad de las pistas.",
+ "Сведение и сет": "Mezcla y sesión",
+ "Повтор трека — сведение не работает": "Repetir pista activado: sin mezcla",
+ "Последний трек — перехода не будет": "Última pista, no habrá transición",
+ "Нет анализа — будет кроссфейд": "Sin análisis, habrá fundido",
+ "Нет подходящего момента — будет кроссфейд": "No hay buen momento, habrá fundido",
+ "Поток этого сервиса не разобрать": "No se puede leer el flujo de este servicio",
+ "Офлайн — у трека нет своего файла": "Sin conexión: esta pista no tiene archivo propio",
+ "Трек слишком длинный для анализа": "La pista es demasiado larga para analizarla",
+ "Не удалось прочитать звук трека": "No se pudo leer el audio de la pista",
+ "Трек пропал из очереди": "La pista salió de la cola",
+ "Не удалось скачать трек для анализа": "No se pudo descargar la pista para analizarla",
+ "Играет ПК: переходами управляет он": "Suena en el PC: él controla las transiciones"
 }

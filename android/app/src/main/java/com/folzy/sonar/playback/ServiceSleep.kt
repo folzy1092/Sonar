@@ -89,7 +89,7 @@ internal class ServiceSleep(
         val durationSec = exo.duration.takeIf { it != C.TIME_UNSET && it > 0 }?.let { it / MS_IN_SECOND } ?: 0.0
         val factor = timer.factor(now, positionSec, durationSec).toFloat()
         if (factor < 1f) {
-            exo.volume = factor
+            service.externalVolume = factor
             lowered = true
         } else {
             restoreVolume()
@@ -101,7 +101,7 @@ internal class ServiceSleep(
     fun restoreVolume() {
         if (!lowered) return
         lowered = false
-        if (!recap.isActive) service.exo.volume = 1f
+        if (!recap.isActive) service.externalVolume = 1f
     }
 
     /** Начали грузить другой трек: громкость, опущенная к концу прошлого («до конца трека»), возвращается до его старта. */

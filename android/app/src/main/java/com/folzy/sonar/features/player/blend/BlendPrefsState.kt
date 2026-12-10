@@ -1,0 +1,87 @@
+package com.folzy.sonar.features.player.blend
+
+import android.content.Context
+import android.content.SharedPreferences
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
+import com.folzy.sonar.core.blend.BlendKeyNames
+import com.folzy.sonar.core.blend.BlendSettings
+import com.folzy.sonar.core.blend.TransitionMode
+import com.folzy.sonar.playback.blend.DecksPrefs
+
+// Настройки сведения для экранов: читаются из `SharedPreferences` "settings" теми же ключами и тем же разбором, что у плеера
+// (`DecksPrefs`, docs/SETTINGS.md), и обновляют экран на каждое изменение. Пишутся теми же типами, что `SettingsStore.set` на
+// iPhone: Boolean, Int, String. **Менять в обоих местах: iOS `SettingsStore`-ключи `audio.blend*`, Android.**
+
+private const val SETTINGS_PREFS = "settings"
+private const val DEBUG_KEY = "audio.blend_debug"
+
+/** Снимок настроек сведения на момент отрисовки. */
+internal class BlendPrefsSnapshot(
+    val enabled: Boolean,
+    val crossfadeSec: Double,
+    val settings: BlendSettings,
+    val debug: Boolean,
+) {
+    val mode: TransitionMode get() = BlendScreensLogic.modeOf(enabled, crossfadeSec)
+}
+
+/** Запись настроек сведения. */
+internal class BlendPrefsEditor(private val prefs: SharedPreferences) {
+    fun snapshot(): BlendPrefsSnapshot {
+        val read = DecksPrefs.of(prefs)
+        return BlendPrefsSnapshot(
+            enabled = read.blendEnabled,
+            crossfadeSec = read.crossfadeSec,
+            settings = read.blendSettings(),
+            debug = prefs.all[DEBUG_KEY] == true,
+        )
+    }
+
+    fun setEnabled(on: Boolean) = prefs.edit().putBoolean(BlendKeyNames.ENABLED, on).apply()
+
+    /** Выбор режима: `audio.blend` и `audio.crossfade` вместе, как `applyMode` на iPhone. */
+    fun setMode(mode: TransitionMode) {
+        val values = BlendScreensLogic.pick(mode, snapshot().crossfadeSec)
+        prefs.edit()
+            .putBoolean(BlendKeyNames.ENABLED, values.blend)
+            .putInt(BlendKeyNames.CROSSFADE, values.crossfade.toInt())
+            .apply()
+    }
+
+    fun setCrossfade(sec: Int) = prefs.edit().putInt(BlendKeyNames.CROSSFADE, sec).apply()
+
+    fun setType(raw: String) = prefs.edit().putString(BlendKeyNames.TYPE, raw).apply()
+
+    fun setLength(sec: Int) = prefs.edit().putInt(BlendKeyNames.LENGTH, sec).apply()
+
+    fun setCut(sec: Int) = prefs.edit().putInt(BlendKeyNames.CUT, sec).apply()
+
+    fun setTempo(pct: Int) = prefs.edit().putInt(BlendKeyNames.TEMPO, pct).apply()
+
+    fun setKeyShift(on: Boolean) = prefs.edit().putBoolean(BlendKeyNames.KEY, on).apply()
+
+    fun setDebug(on: Boolean) = prefs.edit().putBoolean(DEBUG_KEY, on).apply()
+}
+
+/** Редактор и живой снимок: экран перерисуется, когда любой ключ в "settings" поменялся (в том числе из другого листа). */
+@Composable
+internal fun rememberBlendPrefs(): Pair<BlendPrefsSnapshot, BlendPrefsEditor> {
+    val context = LocalContext.current
+    val prefs = remember { context.applicationContext.getSharedPreferences(SETTINGS_PREFS, Context.MODE_PRIVATE) }
+    val editor = remember(prefs) { BlendPrefsEditor(prefs) }
+    var version by remember { mutableIntStateOf(0) }
+    // слушатель держим в `remember`: `SharedPreferences` хранит его слабой ссылкой
+    val listener = remember { SharedPreferences.OnSharedPreferenceChangeListener { _, _ -> version += 1 } }
+    DisposableEffect(prefs) {
+        prefs.registerOnSharedPreferenceChangeListener(listener)
+        onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
+    val snapshot = remember(version, editor) { editor.snapshot() }
+    return snapshot to editor
+}

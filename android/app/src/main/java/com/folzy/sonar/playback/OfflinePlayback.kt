@@ -69,15 +69,15 @@ internal class OfflineQueueGuard(
     private fun fadeOutAndPause() {
         if (fade?.isActive == true) return
         val ref = service.currentTrack?.ref
-        val start = service.exo.volume
+        val start = service.externalVolume
         fade = scope.launch {
             for (volume in OfflinePrunePlan.fadeVolumes(start)) {
-                service.exo.volume = volume
+                service.externalVolume = volume
                 delay(OfflineQueue.FADE_STEP_MS.toLong())
             }
             // за время затухания включили другой трек — его не трогаем
             if (service.currentTrack?.ref == ref) service.pause()
-            service.exo.volume = start
+            service.externalVolume = start
         }
     }
 }

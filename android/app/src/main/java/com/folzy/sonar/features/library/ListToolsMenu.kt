@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -18,6 +19,7 @@ import com.folzy.sonar.R
 import com.folzy.sonar.core.i18n.t
 import com.folzy.sonar.core.model.Track
 import com.folzy.sonar.features.menus.ConvertSheet
+import com.folzy.sonar.features.player.blend.SetBuilderSheet
 import com.folzy.sonar.playback.PlaybackService
 import com.folzy.sonar.ui.components.CircleButton
 import com.folzy.sonar.ui.components.MenuItem
@@ -40,6 +42,9 @@ class ListToolsState(exporting: Boolean = false, finding: Boolean = false, conve
     var finding by mutableStateOf(finding)
     var converting by mutableStateOf(converting)
 
+    /** Лист «Собрать сет» — не сохраняется: сет живёт в памяти приложения, после пересоздания активности он пуст. */
+    var building by mutableStateOf(false)
+
     companion object {
         val Saver: Saver<ListToolsState, Any> = listSaver(
             save = { listOf(it.exporting, it.finding, it.converting) },
@@ -51,9 +56,18 @@ class ListToolsState(exporting: Boolean = false, finding: Boolean = false, conve
 @Composable
 fun rememberListToolsState(): ListToolsState = rememberSaveable(saver = ListToolsState.Saver) { ListToolsState() }
 
-/** Пункты меню. [dupes] — где ищем дубли (`null` — нигде: «Найти дубли» не показываем). */
-fun listToolsItems(state: ListToolsState, tracks: List<Track>, dupes: DupesSource?): List<MenuItem> = buildList {
+/**
+ * Пункты меню. [name] — название списка (подпись сета). [dupes] — где ищем дубли (`null` — нигде: «Найти дубли» не показываем).
+ * «Собрать сет» («Кривая энергии», как `PlaylistScreen.swift`) — от двух треков: порядок по темпу, тональности и энергии.
+ */
+fun listToolsItems(state: ListToolsState, name: String, tracks: List<Track>, dupes: DupesSource?): List<MenuItem> = buildList {
     if (tracks.isNotEmpty()) add(MenuItem(t("Конвертировать"), onClick = { state.converting = true }))
+    if (tracks.size >= 2) {
+        add(MenuItem(t("Собрать сет"), onClick = {
+            SonarApp.blendSets.start(tracks, name)
+            state.building = true
+        }))
+    }
     if (dupes != null && tracks.size >= 2) add(MenuItem(t("Найти дубли"), onClick = { state.finding = true }))
     if (tracks.isNotEmpty()) add(MenuItem(t("Экспорт"), onClick = { state.exporting = true }))
 }
@@ -69,6 +83,9 @@ fun ListToolsSheets(state: ListToolsState, name: String, tracks: List<Track>, du
     if (state.finding && dupes != null) DupesSheet(dupes, name, onRemoved = showUndo, onDismiss = { state.finding = false })
     if (state.exporting) ExportSheet(name, tracks, onDismiss = { state.exporting = false })
     if (state.converting) ConvertListSheet(name, tracks, onDismiss = { state.converting = false })
+    // сет собирается из списка по нажатию; без него (процесс пересоздан) лист не открываем — иначе он пустой
+    val setTracks by SonarApp.blendSets.state.collectAsState()
+    if (state.building && setTracks.tracks.isNotEmpty()) SetBuilderSheet(onDismiss = { state.building = false })
 }
 
 /** «Конвертировать» всего списка: ядро, Любимые и плеер — общие на приложение; тост — как у остальных листов списка. */
@@ -93,8 +110,8 @@ private fun ConvertListSheet(name: String, tracks: List<Track>, onDismiss: () ->
 fun ListToolsMenu(name: String, tracks: List<Track>, dupes: DupesSource?, showUndo: (ListUndo) -> Unit = {}) {
     val state = rememberListToolsState()
     var open by remember { mutableStateOf(false) }
-    val items = listToolsItems(state, tracks, dupes)
-    if (items.isEmpty() && !state.finding && !state.exporting && !state.converting) return
+    val items = listToolsItems(state, name, tracks, dupes)
+    if (items.isEmpty() && !state.finding && !state.exporting && !state.converting && !state.building) return
     Box {
         CircleButton(R.drawable.ic_more_h, t("Ещё"), onClick = { open = true }, size = Ctl.l)
         PopupMenu(expanded = open, onDismiss = { open = false }, items = items)

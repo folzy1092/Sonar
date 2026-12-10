@@ -29,6 +29,8 @@ import com.folzy.sonar.app.root.miniPlayerState
 import com.folzy.sonar.app.root.playbackProgress
 import com.folzy.sonar.core.model.Track
 import com.folzy.sonar.playback.wave.WaveMode
+import com.folzy.sonar.core.blend.BlendRatingView
+import com.folzy.sonar.playback.blend.BlendUiState
 import com.folzy.sonar.playback.wave.WaveState
 import com.folzy.sonar.playback.wave.WaveStore
 import com.google.common.util.concurrent.ListenableFuture
@@ -87,6 +89,25 @@ class PlayerController internal constructor(
     fun setRepeat(mode: RepeatMode) = PlaybackService.commands.setRepeat(mode)
 
     fun setShuffle(on: Boolean) = PlaybackService.commands.setShuffle(on)
+
+    /** Сведение для экрана: фаза, карточка «Следующий переход», итог (`engine.blend` на iPhone). */
+    val blend: StateFlow<BlendUiState> get() = PlaybackService.blendState
+
+    fun blendFinishNow() = PlaybackService.commands.blendFinishNow()
+
+    fun blendAnother() = PlaybackService.commands.blendAnother()
+
+    fun blendPreview() = PlaybackService.commands.blendPreview()
+
+    /** Вопрос «Как прошлый переход?»: о каком переходе и что ответили (`BlendRatings.ask` / `answer` на iPhone). */
+    val blendRating: StateFlow<BlendRatingView> get() = SonarApp.blendRatings.view
+
+    fun rateBlend(score: Int) = PlaybackService.commands.blendRate(score)
+
+    /** «Свести в сет» из очереди плеера / «Закончить сет». */
+    fun startBlendParty(list: List<Track>, name: String) = PlaybackService.commands.blendStartParty(list, name)
+
+    fun endBlendParty() = PlaybackService.commands.blendEndParty()
 
     // Волна Sonar Mix (Главная): `waveState` — играет ли и в каком режиме, `waveMode` — сохранённый (`wave.mode`)
 

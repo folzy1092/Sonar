@@ -1,0 +1,538 @@
+package com.folzy.sonar.playback.blend
+
+import com.folzy.sonar.core.blend.BlendAnalysis
+import com.folzy.sonar.core.blend.BlendConsider
+import com.folzy.sonar.core.blend.BlendController
+import com.folzy.sonar.core.blend.BlendCurrent
+import com.folzy.sonar.core.blend.BlendDeckControl
+import com.folzy.sonar.core.blend.BlendDone
+import com.folzy.sonar.core.blend.BlendHost
+import com.folzy.sonar.core.blend.BlendNext
+import com.folzy.sonar.core.blend.BlendPhase
+import com.folzy.sonar.core.blend.BlendPrefs
+import com.folzy.sonar.core.blend.BlendSettings
+import com.folzy.sonar.core.blend.BlendSound
+import com.folzy.sonar.core.blend.BlendTimer
+import com.folzy.sonar.core.model.Track
+import com.folzy.sonar.playback.PRELOAD_LEAD_MS
+import com.folzy.sonar.playback.PRELOAD_RETRY_MS
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.sin
+
+// Два дека плеера: второй ExoPlayer ждёт следующий трек, перекрёстный фейд (`audio.crossfade`) и сведение
+// (`audio.blend`, `BlendController`). Порт того, что в iOS `PlaybackEngine.swift` делают `tick`, `preloadNext`,
+// `startCrossfade`, `stopOutgoing` и `extension PlaybackEngine: BlendHost`; ПК — `windows/src/player/blend/*`.
+// **Менять во всех местах и в тестах (`ServiceDecksTest` ↔ iOS `PlaybackEngine` ↔ ПК).**
+//
+// Здесь только решения (когда грузить, когда начать перекрытие, когда отменить, кто главный дек); ExoPlayer, очередь
+// и звук — за интерфейсами [DeckPlayer] и [DecksHost], поэтому логика гоняется в юнит-тестах на фейках.
+// Изоляция: всё зовётся с главного потока, как контроллер сведения.
+
+/** Числа перекрытия — как `Fades` (`PlayerExtras.swift`) и `PlaybackEngine.tick`. */
+internal object CrossfadeMath {
+    /** Запасная длина перекрытия, когда кроссфейд не задан, а сведение включено (пара может не сложиться). */
+    fun overlapSec(crossfadeSec: Double, blendOn: Boolean): Double =
+        if (crossfadeSec > 0) crossfadeSec else if (blendOn) BlendPrefs.CROSSFADE_DEFAULT_SEC else 0.0
+
+    /** Длина наложения: не длиннее трети уходящего и трети следующего трека (короткие не съедаются целиком). */
+    fun overlapSpan(seconds: Double, outgoingSec: Double, incomingSec: Double): Double {
+        if (seconds <= 0) return 0.0
+        var span = seconds
+        if (outgoingSec > 0) span = min(span, outgoingSec / 3)
+        if (incomingSec > 0) span = min(span, incomingSec / 3)
+        return max(0.0, span)
+    }
+
+    /** Пора начать перекрытие: до конца (реальных секунд, со скоростью, не меньше 0,5×) не больше [span]. */
+    fun shouldStart(durationMs: Long, positionMs: Long, rate: Double, span: Double): Boolean =
+        span > 0 && (durationMs - positionMs) / MS_IN_SEC / max(rate, MIN_RATE) <= span
+
+    /** Пора готовить следующий во второй дек: до конца меньше `max(30 с, кроссфейд + 10 с)`. */
+    fun shouldPrepare(durationMs: Long, positionMs: Long, overlapSec: Double): Boolean =
+        durationMs - positionMs < max(PRELOAD_LEAD_MS.toDouble(), (overlapSec + PREPARE_MARGIN_SEC) * MS_IN_SEC)
+
+    /** Равная мощность: нарастание следующего и затухание уходящего — сумма громкостей не проседает в середине. */
+    fun crossIn(t: Double): Double = sin(t.coerceIn(0.0, 1.0) * PI / 2)
+
+    fun crossOut(t: Double): Double = cos(t.coerceIn(0.0, 1.0) * PI / 2)
+
+    private const val MS_IN_SEC = 1000.0
+    private const val MIN_RATE = 0.5
+    private const val PREPARE_MARGIN_SEC = 10.0
+}
+
+/** Что дек-менеджер берёт у сервиса: очередь, настройки, загрузку и смену главного плеера. Всё — на главном потоке. */
+internal interface DecksHost {
+    val currentTrack: Track?
+
+    /** Следующий по очереди сам (без ручного пропуска); null — нет, повтор одного или тот же трек. */
+    val upcoming: Track?
+    val repeatOne: Boolean
+
+    /** Таймер сна «до конца трека»: следующий не начинается. */
+    val endOfTrack: Boolean
+
+    /** Идёт загрузка текущего трека. */
+    val isLoading: Boolean
+    val blendOn: Boolean
+    val crossfadeSec: Double
+
+    fun blendSettings(): BlendSettings
+
+    /** Свой звук трека B: скорость, тон, связан ли тон со скоростью. */
+    fun blendSound(ref: String): BlendSound
+
+    /** Готовый анализ; нет — хозяин ставит трек в очередь анализа и отвечает null. */
+    fun analysis(ref: String): BlendAnalysis?
+
+    /** Каждый тик со сведением: анализ текущего и следующего заранее, склейка следующего. */
+    fun warmUp(current: Track, next: Track?)
+
+    fun nowSec(): Double
+
+    fun after(sec: Double, run: () -> Unit): BlendTimer
+
+    /**
+     * Разрешить поток [track], поставить его в [deck] на паузе с [startMs] и дождаться готовности. false — не вышло.
+     * [stale] — нужно бросить (дек уже отпустили или трек сменился): тогда в дек ничего не ставить.
+     */
+    suspend fun prepareDeck(deck: DeckPlayer, track: Track, startMs: Long, stale: () -> Boolean): Boolean
+
+    /** Играющий трек дослушан (для истории и волны), вызывается до смены позиции. */
+    fun finishPlay()
+
+    /** [main] стал главным: сдвинуть позицию очереди, сбросить скорость, переставить слушатели и сессию. */
+    fun promoted(main: DeckPlayer, listenedMs: Double)
+
+    /** Режим перекрытия включили или выключили: подгруженный в плейлист следующий выкинуть или взять заново. */
+    fun resyncPreload()
+
+    /** Скоростью дек сейчас правит сведение: не трогать её, пока `on`; на `false` — вернуть выбранную. */
+    fun holdRate(on: Boolean)
+
+    /** Состояние сведения поменялось — обновить [BlendUiState] для экранов. */
+    fun blendChanged(state: BlendUiState)
+}
+
+/** Что экран сведения читает с плеера (то, что на iPhone — `engine.blend`). */
+data class BlendUiState(
+    val on: Boolean = false,
+    val phase: BlendPhase = BlendPhase.IDLE,
+    val active: Boolean = false,
+    val next: BlendNext? = null,
+    val current: BlendCurrent? = null,
+    val done: BlendDone? = null,
+    val phaseErrMs: Double = 0.0,
+    /** Для пары «текущий → следующий» переход не сложился (B не загрузился или не нашлось места). */
+    val failed: Boolean = false,
+)
+
+internal class ServiceDecks(
+    private val host: DecksHost,
+    private val scope: CoroutineScope,
+    first: DeckPlayer,
+    second: DeckPlayer,
+) {
+    /** Дек, который слышно как текущий трек (его плеер — `exo` сервиса). */
+    var main: DeckPlayer = first
+        private set
+
+    /** Второй дек: ждёт следующий, играет его при перекрытии, отпущенный — пустой. */
+    var standby: DeckPlayer = second
+        private set
+
+    private class Prepared(val ref: String, val forBlend: Boolean, val durationSec: Double)
+
+    private class Outgoing(val deck: DeckPlayer, val startSec: Double, val span: Double)
+
+    private class FadeIn(val startSec: Double, val span: Double)
+
+    private val blendHost = BlendHostImpl()
+    val blend = BlendController(blendHost)
+
+    private var prepared: Prepared? = null
+    private var preparing = false
+    private var prepToken = 0
+    private var retryAtSec = Double.NEGATIVE_INFINITY
+    private var outgoing: Outgoing? = null
+    private var fadeIn: FadeIn? = null
+    private var fadeTimer: BlendTimer? = null
+    private var lastOverlap = false
+    private var lastPublishSec = Double.NEGATIVE_INFINITY
+
+    /**
+     * Внешняя громкость: таймер сна, итоги, затухание офлайна — один множитель на деку (iOS `sleepFactor * recapGain`).
+     * Фейд кроссфейда умножается на него, а не затирает.
+     */
+    var externalGain = 1f
+        private set
+
+    /** Скорость деку правит сведение (`BlendHost.hold`). */
+    var holdingRate = false
+        private set
+
+    val overlapSec: Double get() = CrossfadeMath.overlapSec(host.crossfadeSec, host.blendOn)
+
+    /**
+     * Тикеру сервиса нужен частый тик: идёт перекрытие или сведение, либо до старта перекрытия считанные секунды.
+     * Иначе хватает редкого (`BUSY_WINDOW_SEC` — запас на период редкого тика).
+     */
+    fun needsFastTick(rate: Double): Boolean {
+        if (outgoing != null || fadeIn != null || blend.isActive) return true
+        val overlap = overlapSec
+        if (overlap <= 0 || host.repeatOne || host.endOfTrack || host.isLoading) return false
+        val duration = main.durationMs
+        if (duration <= 0 || prepared == null) return false
+        val span = CrossfadeMath.overlapSpan(overlap, duration / MS_IN_SEC, prepared?.durationSec ?: 0.0)
+        return CrossfadeMath.shouldStart(duration, main.positionMs, rate, span + BUSY_WINDOW_SEC)
+    }
+
+    /** Следующий трек идёт через второй дек, а не через плейлист ExoPlayer. */
+    val overlapActive: Boolean get() = overlapSec > 0
+
+    // MARK: - тик текущего трека
+
+    /** Громкость от сна, итогов или офлайна: главный дек (и уходящий на перекрытии) берут её сразу, фейд — с множителем. */
+    fun setExternalGain(gain: Float) {
+        externalGain = gain.coerceIn(0f, 1f)
+        if (fadeIn == null) main.volume = externalGain
+        if (fadeIn != null || outgoing != null) applyFade()
+    }
+
+    /** Каждый тик играющего трека. true — переход ведёт сведение (обычная подгрузка не нужна). */
+    fun tick(rate: Double, linked: Boolean): Boolean {
+        syncMode()
+        val track = host.currentTrack
+        val durationMs = main.durationMs.takeIf { it > 0 } ?: track?.durationMs?.toLong() ?: 0
+        if (host.isLoading || track == null || durationMs <= 0) return false
+        val positionMs = main.positionMs
+        if (considerBlend(track, positionMs, durationMs, rate, linked)) return true
+        val overlap = overlapSec
+        if (overlap <= 0 || host.repeatOne || host.endOfTrack || outgoing != null) return false
+        if (CrossfadeMath.shouldPrepare(durationMs, positionMs, overlap)) prepareNext()
+        startCrossfadeIfDue(durationMs, positionMs, rate, overlap)
+        return false
+    }
+
+    private fun syncMode() {
+        val overlap = overlapActive
+        if (overlap == lastOverlap) return
+        lastOverlap = overlap
+        // перекрытие включили или выключили: подгруженное в другое место выкидываем и берём заново
+        dropPrepared()
+        host.resyncPreload()
+    }
+
+    private fun considerBlend(track: Track, positionMs: Long, durationMs: Long, rate: Double, linked: Boolean): Boolean {
+        if (host.repeatOne) return false
+        val on = host.blendOn
+        val next = host.upcoming
+        if (on) host.warmUp(track, next)
+        return blend.consider(
+            BlendConsider(
+                a = track.ref, b = next?.ref, deckA = main,
+                posMs = positionMs.toDouble(), durMs = durationMs.toDouble(),
+                enabled = on && !host.endOfTrack && outgoing == null,
+                rateA = rate, linkedA = linked,
+            ),
+        )
+    }
+
+    private fun startCrossfadeIfDue(durationMs: Long, positionMs: Long, rate: Double, overlap: Double) {
+        val next = prepared ?: return
+        if (next.forBlend || standby.ref != next.ref || !standby.isReady) return
+        val span = CrossfadeMath.overlapSpan(overlap, durationMs / MS_IN_SEC, next.durationSec)
+        if (CrossfadeMath.shouldStart(durationMs, positionMs, rate, span)) startCrossfade(span)
+    }
+
+    // MARK: - подгрузка во второй дек
+
+    private fun prepareNext() {
+        if (prepared != null || preparing || host.nowSec() < retryAtSec) return
+        val next = host.upcoming ?: return
+        val token = ++prepToken
+        val deck = standby
+        preparing = true
+        scope.launch {
+            val ok = host.prepareDeck(deck, next, 0) { token != prepToken }
+            if (token != prepToken) return@launch
+            preparing = false
+            if (ok) {
+                prepared = Prepared(next.ref, forBlend = false, durationSec = next.durationMs / MS_IN_SEC)
+            } else {
+                deck.reset()
+                retryAtSec = host.nowSec() + PRELOAD_RETRY_MS / MS_IN_SEC
+            }
+        }
+    }
+
+    /** Выкинуть подгруженное во второй дек. Это B сведения — контроллер сам затихает и отпускает его. */
+    fun dropPrepared() {
+        val wasPreparing = preparing
+        prepToken += 1
+        preparing = false
+        val p = prepared
+        prepared = null
+        when {
+            p != null && p.forBlend && blend.phase != BlendPhase.IDLE -> blend.cancel()
+            p != null || wasPreparing -> standby.reset()
+        }
+    }
+
+    // MARK: - кроссфейд
+
+    /** Ушедший затихает за [span] секунд, подгруженный во втором деке нарастает; для истории прежний трек дослушан. */
+    private fun startCrossfade(span: Double) {
+        val next = prepared ?: return
+        if (next.forBlend) return
+        host.finishPlay()
+        prepared = null
+        val old = main
+        swapDecks()
+        host.promoted(main, 0.0)
+        main.volume = 0f
+        main.play()
+        val now = host.nowSec()
+        outgoing = Outgoing(old, now, span)
+        fadeIn = FadeIn(now, span)
+        scheduleFade()
+    }
+
+    private fun scheduleFade() {
+        fadeTimer?.cancel()
+        fadeTimer = host.after(FADE_TICK_SEC) { applyFade() }
+    }
+
+    private fun applyFade() {
+        // зовут и таймер, и `setExternalGain`: старый отменяем, иначе цепочки таймеров множатся
+        fadeTimer?.cancel()
+        fadeTimer = null
+        val now = host.nowSec()
+        fadeIn?.let { fade ->
+            val t = if (fade.span > 0) (now - fade.startSec) / fade.span else 1.0
+            if (t >= 1) {
+                fadeIn = null
+                main.volume = externalGain
+            } else {
+                main.volume = (CrossfadeMath.crossIn(t) * externalGain).toFloat()
+            }
+        }
+        outgoing?.let { out ->
+            val t = if (out.span > 0) (now - out.startSec) / out.span else 1.0
+            if (t >= 1) stopOutgoing() else out.deck.volume = (CrossfadeMath.crossOut(t) * externalGain).toFloat()
+        }
+        if (fadeIn != null || outgoing != null) scheduleFade()
+    }
+
+    /** Уходящий дек замолкает сразу и отпускается (пауза, перемотка, новый трек). */
+    fun stopOutgoing() {
+        val out = outgoing ?: return
+        outgoing = null
+        out.deck.reset()
+        if (fadeIn == null) {
+            fadeTimer?.cancel()
+            fadeTimer = null
+        }
+    }
+
+    /** Нарастание нового трека отменяется: он дальше играет на полной громкости. */
+    private fun cancelFadeIn() {
+        if (fadeIn == null) return
+        fadeIn = null
+        main.volume = externalGain
+        if (outgoing == null) {
+            fadeTimer?.cancel()
+            fadeTimer = null
+        }
+    }
+
+    private fun swapDecks() {
+        val old = main
+        main = standby
+        standby = old
+    }
+
+    // MARK: - события плеера (точки отмены — как в iOS PlaybackEngine)
+
+    /** Пауза: уходящий затихает сразу; B уже текущий — довести переход, иначе часы перехода и B на паузу. */
+    fun onPause() {
+        stopOutgoing()
+        if (blend.phase == BlendPhase.PROMOTING) blend.abort() else blend.pause()
+        publish()
+    }
+
+    fun onResume() {
+        blend.resume()
+    }
+
+    /** «Следующий» при идущем сведении переводит на B. true — команда обработана. */
+    fun onNext(): Boolean = blend.isActive && blend.finishNow()
+
+    /** A доиграл посреди сведения — сразу на B. true — обработано. */
+    fun onItemEnded(): Boolean = blend.isActive && blend.finishNow()
+
+    /**
+     * Перемотка текущего на [positionMs]: уходящий замолкает, сведение отменено, нарастание снято, время файла для DSP
+     * переякорено (иначе кривые перехода считались бы от старой позиции).
+     */
+    fun onSeek(positionMs: Long) {
+        main.anchorTo(positionMs)
+        stopOutgoing()
+        blend.cancel()
+        cancelFadeIn()
+        publish()
+    }
+
+    /** Новый трек загружается обычным путём (выбрали сами, ушло по ошибке): всё второе — в покой. */
+    fun onLoadCurrent() {
+        blend.abort()
+        dropPrepared()
+        stopOutgoing()
+        cancelFadeIn()
+        publish()
+    }
+
+    /** Таймер «до конца трека» включили: следующий не начинается, уходящий замолкает. */
+    fun onSleepEndOfTrack() {
+        dropPrepared()
+        stopOutgoing()
+    }
+
+    /** Очередь или повтор поменялись: подгруженное во второй дек не то, что играет следом, — выкинуть. */
+    fun onQueueChanged() {
+        val p = prepared ?: return
+        if (host.upcoming?.ref != p.ref || host.repeatOne) dropPrepared()
+    }
+
+    /** Ошибка плеера [deck]. true — сведение или перекрытие обработали её сами. */
+    fun onDeckError(deck: DeckPlayer): Boolean {
+        if (blend.onDeckError(deck)) return true
+        if (deck !== standby || (prepared == null && !preparing)) return false
+        dropPrepared()
+        retryAtSec = host.nowSec() + PRELOAD_RETRY_MS / MS_IN_SEC
+        return true
+    }
+
+    // MARK: - команды сведения с экрана
+
+    /** «Свести сейчас». */
+    fun finishNow(): Boolean = blend.finishNow()
+
+    /** «Другой момент». */
+    fun another(): Boolean = blend.another()
+
+    /** С какой мс слушать предпросмотр перехода. */
+    fun previewAtMs(): Double? = blend.previewAtMs()
+
+    fun release() {
+        fadeTimer?.cancel()
+        fadeTimer = null
+        blend.abort()
+    }
+
+    fun snapshot(): BlendUiState {
+        val track = host.currentTrack
+        val next = blend.next
+        return BlendUiState(
+            on = host.blendOn,
+            phase = blend.phase,
+            active = blend.isActive,
+            next = next,
+            current = blend.current,
+            done = blend.done,
+            phaseErrMs = blend.phaseErrMs,
+            failed = track != null && next != null && blend.failedFor(track.ref, next.to),
+        )
+    }
+
+    private fun publish() = host.blendChanged(snapshot())
+
+    // MARK: - хозяин сведения
+
+    private inner class BlendHostImpl : BlendHost {
+        override fun now(): Double = host.nowSec()
+
+        override fun after(sec: Double, run: () -> Unit): BlendTimer = host.after(sec, run)
+
+        override fun settings(): BlendSettings = host.blendSettings()
+
+        override fun analysis(ref: String): BlendAnalysis? = host.analysis(ref)
+
+        override fun sound(ref: String): BlendSound = host.blendSound(ref)
+
+        override fun load(ref: String, startSec: Double, done: (BlendDeckControl?) -> Unit) {
+            val next = host.upcoming?.takeIf { it.ref == ref }
+            if (next == null) {
+                done(null)
+                return
+            }
+            dropPrepared()
+            stopOutgoing()
+            val token = ++prepToken
+            val deck = standby
+            scope.launch {
+                val ok = host.prepareDeck(deck, next, (max(0.0, startSec) * MS_IN_SEC).toLong()) { token != prepToken }
+                if (token != prepToken) {
+                    done(null)
+                    return@launch
+                }
+                if (!ok) {
+                    deck.reset()
+                    done(null)
+                    return@launch
+                }
+                prepared = Prepared(next.ref, forBlend = true, durationSec = next.durationMs / MS_IN_SEC)
+                deck.volume = 1f
+                done(deck)
+            }
+        }
+
+        override fun promote(deck: BlendDeckControl, listenedMs: Double) {
+            val next = prepared
+            if (next == null || !next.forBlend || deck !== standby) return
+            host.finishPlay()
+            prepared = null
+            swapDecks()
+            host.promoted(main, listenedMs)
+            main.volume = externalGain
+            publish()
+        }
+
+        override fun release(deck: BlendDeckControl) {
+            val target = deck as? DeckPlayer ?: return
+            // текущий трек не трогаем: отпускают только ушедший A или так и не ставший текущим B
+            if (target === main) return
+            if (target === standby && prepared?.forBlend == true) prepared = null
+            target.blendStart(null, 0.0)
+            target.pause()
+            target.reset()
+        }
+
+        override fun hold(on: Boolean) {
+            if (on == holdingRate) return
+            holdingRate = on
+            host.holdRate(on)
+        }
+
+        override fun trace() {
+            val now = host.nowSec()
+            if (now - lastPublishSec < PUBLISH_EVERY_SEC) return
+            lastPublishSec = now
+            publish()
+        }
+    }
+
+    private companion object {
+        const val FADE_TICK_SEC = 0.05
+        const val MS_IN_SEC = 1000.0
+        const val PUBLISH_EVERY_SEC = 0.25
+
+        /** Быстрый тик включается за столько секунд до старта перекрытия: хватает на период редкого тика и подготовку. */
+        const val BUSY_WINDOW_SEC = 1.0
+    }
+}

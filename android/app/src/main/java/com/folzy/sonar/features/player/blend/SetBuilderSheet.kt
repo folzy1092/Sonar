@@ -1,0 +1,235 @@
+package com.folzy.sonar.features.player.blend
+
+import android.widget.Toast
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.folzy.sonar.SonarApp
+import com.folzy.sonar.core.blend.SetCurve
+import com.folzy.sonar.core.i18n.t
+import com.folzy.sonar.core.blend.SetBuilder
+import com.folzy.sonar.features.library.PlaylistCopy
+import com.folzy.sonar.playback.blend.BlendSetItem
+import com.folzy.sonar.ui.components.CoverImage
+import com.folzy.sonar.ui.components.pressable
+import com.folzy.sonar.ui.theme.Sp
+import com.folzy.sonar.ui.theme.Theme
+import com.folzy.sonar.ui.theme.TypeScale
+
+// Лист сет-билдера (docs/PACK_2.md §1) — порт `ios/Sonar/Features/Player/SetBuilderSheet.swift` ↔
+// `windows/src/app/SetBuilder.svelte`: кривая энергии, прогресс анализа, порядок с темпом и тональностью у каждой строки,
+// «гладкий / есть скачки» и действия. Логика — `BlendSetStore` + `SetBuilder` (общий фикстур-тест с ПК). **Менять во всех
+// местах.** Сет живёт, пока лист открыт: закрыли — `BlendSetStore.close()` бросает недосчитанные анализы.
+// Отличие от iPhone: после «В мои плейлисты» вместо плашки с «Открыть» — тост (на Android общей плашки над листами нет).
+
+private const val COVER_SIDE_DP = 40
+private const val COVER_RADIUS_DP = 6
+private const val INDEX_WIDTH_DP = 22
+private const val DOT_DP = 6
+private const val TAG_ALPHA = 0.06f
+private const val DISABLED_ALPHA = 0.4f
+private const val UNANALYZED_ALPHA = 0.6f
+private const val ACTION_HEIGHT_DP = 48
+private const val SECONDARY_HEIGHT_DP = 40
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SetBuilderSheet(onDismiss: () -> Unit) {
+    val store = SonarApp.blendSets
+    // сет живёт, пока лист открыт (как `.onDisappear { store.close() }`)
+    DisposableEffect(Unit) { onDispose { store.close() } }
+    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = Theme.background) {
+        SetBuilderContent(onDismiss)
+    }
+}
+
+@Composable
+private fun SetBuilderContent(onDismiss: () -> Unit) {
+    val store = SonarApp.blendSets
+    val state by store.state.collectAsState()
+    val context = LocalContext.current
+    val result = if (state.analyzing) null else store.result()
+    val ready = result != null
+    val savedText = t("Сохранено в мои плейлисты")
+    val copyWord = t("копия")
+
+    Column(
+        Modifier.fillMaxWidth().navigationBarsPadding().padding(start = Sp.gutter, end = Sp.gutter, bottom = Sp.s5),
+        verticalArrangement = Arrangement.spacedBy(Sp.s3),
+    ) {
+        Text(store.title, style = TypeScale.sub.style(), color = Theme.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        BlendLabel(t("Кривая энергии"))
+        Curves(selected = state.curve, onPick = store::setCurve)
+        BlendScreensLogic.cutNote(state.cut, SetBuilder.MAX_TRACKS)?.let {
+            Text(it, style = TypeScale.meta.style(), color = Theme.textTertiary)
+        }
+        if (state.analyzing) {
+            Analyzing(state.done, state.total)
+        } else if (result != null) {
+            BlendScreensLogic.setSummary(result)?.let {
+                Text(it, style = TypeScale.small.style(), color = if (result.jumps > 0) Theme.text else Theme.textSecondary)
+            }
+            val rows = store.rows(result)
+            LazyColumn(Modifier.weight(1f, fill = false).heightIn(max = LIST_MAX_HEIGHT_DP.dp)) {
+                itemsIndexed(rows, key = { _, item -> item.track.ref }) { index, item -> SetRow(index, item) }
+            }
+        }
+        Actions(
+            ready = ready,
+            onPlay = {
+                store.play(SonarApp.blendBridge)
+                onDismiss()
+            },
+            onCancel = onDismiss,
+            onSave = {
+                store.take()?.let { set ->
+                    val playlists = SonarApp.playlists
+                    val name = PlaylistCopy.copyName(set.name, playlists.playlists.value.map { it.name }, copyWord)
+                    if (playlists.create(name, set.tracks) != null) Toast.makeText(context, savedText, Toast.LENGTH_SHORT).show()
+                }
+                onDismiss()
+            },
+        )
+    }
+}
+
+private const val LIST_MAX_HEIGHT_DP = 420
+
+@Composable
+private fun Curves(selected: SetCurve, onPick: (SetCurve) -> Unit) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Sp.s1)) {
+        for (curve in SetCurve.entries) {
+            BlendPill(t(curve.title), selected = selected == curve, modifier = Modifier.weight(1f)) { onPick(curve) }
+        }
+    }
+}
+
+@Composable
+private fun Analyzing(done: Int, total: Int) {
+    Column(Modifier.fillMaxWidth().padding(vertical = Sp.s4), verticalArrangement = Arrangement.spacedBy(Sp.s2)) {
+        Text(BlendScreensLogic.analyzingText(done, total), style = TypeScale.small.style(mono = true), color = Theme.text)
+        LinearProgressIndicator(
+            progress = { done.toFloat() / maxOf(total, 1) },
+            modifier = Modifier.fillMaxWidth(),
+            color = Theme.accent,
+            trackColor = Theme.raisedHigh,
+        )
+        Text(t("Темп, тональность и энергия считаются один раз и запоминаются"), style = TypeScale.meta.style(), color = Theme.textTertiary)
+    }
+}
+
+@Composable
+private fun SetRow(index: Int, item: BlendSetItem) {
+    val row = item.row
+    val track = item.track
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = Sp.s1).alpha(if (row.analyzed) 1f else UNANALYZED_ALPHA),
+        horizontalArrangement = Arrangement.spacedBy(Sp.s3),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            "${index + 1}",
+            style = TypeScale.meta.style(mono = true),
+            color = Theme.textTertiary,
+            textAlign = TextAlign.End,
+            modifier = Modifier.widthIn(min = INDEX_WIDTH_DP.dp),
+        )
+        CoverImage(track.coverUrl, COVER_SIDE_DP.dp, COVER_RADIUS_DP.dp)
+        Column(Modifier.weight(1f)) {
+            Text(track.title, style = TypeScale.small.style(FontWeight.SemiBold), color = Theme.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(track.artist, style = TypeScale.meta.style(), color = Theme.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        if (row.analyzed) {
+            Tag(BlendScreensLogic.bpmText(row.bpm), Theme.textSecondary)
+            Tag(BlendScreensLogic.keyText(row.key), Theme.text)
+        } else {
+            Tag(t("без анализа"), Theme.textTertiary)
+        }
+        if (row.jump) {
+            Box(
+                Modifier
+                    .size(DOT_DP.dp)
+                    .background(Theme.danger, CircleShape)
+                    .semantics { contentDescription = t("Скачок по темпу или тональности") },
+            )
+        }
+    }
+}
+
+@Composable
+private fun Tag(text: String, color: androidx.compose.ui.graphics.Color) {
+    Text(
+        text,
+        style = TypeScale.meta.style(mono = true),
+        color = color,
+        maxLines = 1,
+        modifier = Modifier
+            .background(Theme.text.copy(alpha = TAG_ALPHA), CircleShape)
+            .padding(horizontal = Sp.s2, vertical = 2.dp),
+    )
+}
+
+@Composable
+private fun Actions(ready: Boolean, onPlay: () -> Unit, onCancel: () -> Unit, onSave: () -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(Sp.s2)) {
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .heightIn(min = ACTION_HEIGHT_DP.dp)
+                .alpha(if (ready) 1f else DISABLED_ALPHA)
+                .pressable(scale = 0.96f, enabled = ready, onClick = onPlay)
+                .background(Theme.text, CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(t("Играть со сведением"), style = TypeScale.body.style(FontWeight.SemiBold), color = Theme.accentInk)
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Sp.s2)) {
+            Secondary(t("Отмена"), enabled = true, modifier = Modifier.weight(1f), onClick = onCancel)
+            Secondary(t("В мои плейлисты"), enabled = ready, modifier = Modifier.weight(1f), onClick = onSave)
+        }
+    }
+}
+
+@Composable
+private fun Secondary(title: String, enabled: Boolean, modifier: Modifier, onClick: () -> Unit) {
+    Box(
+        modifier
+            .heightIn(min = SECONDARY_HEIGHT_DP.dp)
+            .alpha(if (enabled) 1f else DISABLED_ALPHA)
+            .pressable(scale = 0.96f, enabled = enabled, onClick = onClick)
+            .background(Theme.text.copy(alpha = TAG_ALPHA), CircleShape)
+            .padding(horizontal = Sp.s2),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(title, style = TypeScale.small.style(FontWeight.SemiBold), color = Theme.text, maxLines = 1)
+    }
+}

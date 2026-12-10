@@ -1,0 +1,353 @@
+package com.folzy.sonar.features.player.blend
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import kotlinx.coroutines.flow.map
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.folzy.sonar.R
+import com.folzy.sonar.SonarApp
+import com.folzy.sonar.app.RemoteGraph
+import com.folzy.sonar.core.account.SonarDeep
+import com.folzy.sonar.core.blend.BlendAnalysisState
+import com.folzy.sonar.core.blend.BlendPrefs
+import com.folzy.sonar.core.blend.BlendView
+import com.folzy.sonar.core.i18n.t
+import com.folzy.sonar.core.model.Track
+import com.folzy.sonar.features.player.DrumRuler
+import com.folzy.sonar.playback.PlayerController
+import com.folzy.sonar.playback.RepeatMode
+import com.folzy.sonar.ui.components.pressable
+import com.folzy.sonar.ui.theme.Sp
+import com.folzy.sonar.ui.theme.Theme
+import com.folzy.sonar.ui.theme.TypeScale
+
+// Лист «Сведение» у полноэкранного плеера (docs/BLEND.md §10.1) — порт `ios/Sonar/Features/Player/BlendSheet.swift` ↔
+// ПК `BlendButton.svelte` / `BlendRate.svelte` / `BlendDebug.svelte`: включить, оценить прошлый переход, «Следующий
+// переход», вид, длина, срез, тональность, сет и отладка для Dev. **Менять во всех местах.** Что показать в карточке —
+// `BlendView.card`, строки — `BlendScreensLogic` (те же русские ключи `t()`, что на iPhone и ПК).
+// Не перенесено: «Отправить журнал сведения» (журнал приложения на Android пока нигде не отправляется) и подсказка про
+// потоки HLS (признака `isHLS` у плеера нет).
+
+private const val CUT_RULER_HEIGHT_DP = 50
+private const val TYPE_COLUMNS = 3
+private const val RATE_BUTTON_DP = 40
+private const val RATE_ICON_DP = 18
+private const val RATE_ALPHA = 0.08f
+private const val DISABLED_ALPHA = 0.4f
+private const val CUT_MEDIUM = 5
+private const val CUT_MAJOR = 15
+private const val FLIP = -1f
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun BlendSheet(player: PlayerController, onDismiss: () -> Unit) {
+    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = Theme.background) {
+        BlendSheetContent(player)
+    }
+}
+
+@Composable
+private fun BlendSheetContent(player: PlayerController) {
+    val (prefs, editor) = rememberBlendPrefs()
+    val playback by player.state.collectAsState()
+    val party by SonarApp.blendParty.title.collectAsState()
+    // сет идёт, пока контекст плеера — его название (`BlendPartyStore.isActive`)
+    val partyActive = BlendScreensLogic.isOn(false, party, playback.context)
+    val on = BlendScreensLogic.isOn(prefs.enabled, party, playback.context)
+    val rating by player.blendRating.collectAsState()
+    val account by SonarApp.account.state.collectAsState()
+    val isDev = remember(account) { SonarDeep.mine(SonarApp.account.user).tier == SonarDeep.Tier.Dev }
+    // пульт ПК включён: звук и переходы на ПК, команды сведения телефон не выполняет (`PlaybackCommands.postBlend`)
+    val remote by remember { RemoteGraph.controller.ui.map { it.isActive } }.collectAsState(false)
+
+    Column(
+        Modifier.verticalScroll(rememberScrollState()).navigationBarsPadding().padding(start = Sp.s4, end = Sp.s4, bottom = Sp.s5),
+        verticalArrangement = Arrangement.spacedBy(Sp.s4),
+    ) {
+        BlendCard {
+            BlendToggle(
+                title = t("Сведение"),
+                subtitle = t("Переход по долям, как у диджея, вместо кроссфейда"),
+                checked = on,
+                onChange = { value ->
+                    editor.setEnabled(value)
+                    if (BlendScreensLogic.endsPartyWhenOff(value, partyActive)) player.endBlendParty()
+                },
+            )
+        }
+        if (remote) Text(t("Играет ПК: переходами управляет он"), style = TypeScale.small.style(), color = Theme.textSecondary)
+        if (rating.ask != null) RateRow(rating, player, remote)
+        if (on) NextCard(player, isDev && prefs.debug, remote)
+        OptionsCard(prefs, editor)
+        PartyButton(player, partyActive, remote)
+        if (on && isDev && prefs.debug) DebugCard(player)
+    }
+}
+
+// MARK: - Оценка прошлого перехода
+
+@Composable
+private fun RateRow(view: com.folzy.sonar.core.blend.BlendRatingView, player: PlayerController, remote: Boolean) {
+    val row = BlendScreensLogic.rateRow(view) ?: return
+    BlendCard {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Sp.s3), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(t("Как прошлый переход?"), style = TypeScale.body.style(FontWeight.Medium), color = Theme.text)
+                Text(row.kindName, style = TypeScale.meta.style(), color = Theme.textSecondary)
+            }
+            RateButton(score = 1, chosen = row.chosen == 1, answered = row.chosen != null, locked = remote, player = player)
+            RateButton(score = -1, chosen = row.chosen == -1, answered = row.chosen != null, locked = remote, player = player)
+        }
+    }
+}
+
+@Composable
+private fun RateButton(score: Int, chosen: Boolean, answered: Boolean, locked: Boolean, player: PlayerController) {
+    // значка «нравится» нет — тот же палец, перевёрнутый вверх
+    Box(
+        Modifier
+            .size(RATE_BUTTON_DP.dp)
+            .alpha(if ((answered && !chosen) || locked) DISABLED_ALPHA else 1f)
+            .pressable(scale = 0.88f, enabled = !answered && !locked, onClick = { player.rateBlend(score) })
+            .background(Theme.text.copy(alpha = RATE_ALPHA), CircleShape)
+            .semantics { contentDescription = BlendScreensLogic.rateDescription(score) },
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            painterResource(if (chosen) R.drawable.ic_dislike_fill else R.drawable.ic_dislike),
+            contentDescription = null,
+            tint = if (chosen) Theme.accent else Theme.text,
+            modifier = Modifier.size(RATE_ICON_DP.dp).scale(scaleX = 1f, scaleY = if (score > 0) FLIP else 1f),
+        )
+    }
+}
+
+// MARK: - Следующий переход
+
+@Composable
+private fun NextCard(player: PlayerController, showDev: Boolean, remote: Boolean) {
+    val playback by player.state.collectAsState()
+    val blend by player.blend.collectAsState()
+    val sound by player.sound.collectAsState()
+    // анализ играющего и следующего мог дойти — перечитать
+    val tick by SonarApp.blend.tick.collectAsState()
+    val hub = SonarApp.blend
+    val current = playback.current
+    val next = playback.upcoming.firstOrNull()
+    val a = current?.ref
+    val b = next?.ref
+    val card = remember(blend, playback.repeat, a, b, sound.rate, tick) {
+        BlendView.card(
+            BlendView.CardInput(
+                on = true,
+                repeatOne = playback.repeat == RepeatMode.One,
+                a = a,
+                b = b,
+                stateA = a?.let(hub::state) ?: BlendAnalysisState.NONE,
+                stateB = b?.let(hub::state) ?: BlendAnalysisState.NONE,
+                failed = a != null && b != null && blend.failed,
+                next = blend.next,
+                anA = a?.let(hub::peek),
+                anB = b?.let(hub::peek),
+                rateA = sound.rate,
+            ),
+        )
+    }
+    val buttons = BlendScreensLogic.cardButtons(card, planned = blend.next != null, running = blend.active)
+    BlendCard {
+        BlendLabel(t("Следующий переход"))
+        if (card is BlendView.Card.Plan) {
+            PlanLines(BlendScreensLogic.planLines(card.card, current?.title.orEmpty(), next?.title.orEmpty()))
+        } else {
+            BlendScreensLogic.stateLine(card)?.let { Text(it, style = TypeScale.body.style(FontWeight.Medium), color = Theme.text) }
+            if (buttons.retry) FailureLines(listOfNotNull(a, b), showDev)
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Sp.s2)) {
+            if (buttons.retry) {
+                BlendPill(t("Повторить"), selected = false, modifier = Modifier.weight(1f)) { retryAnalysis(listOfNotNull(a, b)) }
+            } else {
+                BlendPill(t("Другой момент"), selected = false, enabled = buttons.canSwap && !remote, modifier = Modifier.weight(1f)) { player.blendAnother() }
+            }
+            BlendPill(t("К переходу"), selected = false, enabled = buttons.canPreview && !remote, modifier = Modifier.weight(1f)) { player.blendPreview() }
+        }
+    }
+}
+
+@Composable
+private fun PlanLines(lines: BlendScreensLogic.PlanLines) {
+    Text(lines.head, style = TypeScale.body.style(FontWeight.SemiBold), color = Theme.text)
+    Text(lines.route, style = TypeScale.small.style(), color = Theme.textSecondary)
+    Text(lines.tempoKey, style = TypeScale.small.style(mono = true), color = Theme.textSecondary)
+}
+
+/** Почему нет анализа — человеческими словами; Dev видит и саму ошибку. */
+@Composable
+private fun FailureLines(refs: List<String>, showDev: Boolean) {
+    val hub = SonarApp.blend
+    val failures = BlendScreensLogic.failures(refs.map(hub::failure))
+    Column(verticalArrangement = Arrangement.spacedBy(Sp.s1)) {
+        for (failure in failures) {
+            Text(failure.text, style = TypeScale.small.style(), color = Theme.textSecondary)
+            if (showDev) Text(failure.raw, style = TypeScale.meta.style(mono = true), color = Theme.textSecondary)
+        }
+    }
+}
+
+/** Забыть сбои и посчитать играющий и следующий заново (сеть вернулась, сервис ожил). */
+private fun retryAnalysis(refs: List<String>) {
+    SonarApp.blend.forgetFailures()
+    for (ref in refs) SonarApp.blend.request(ref)
+}
+
+// MARK: - Вид, длина, срез, тональность
+
+@Composable
+private fun OptionsCard(prefs: BlendPrefsSnapshot, editor: BlendPrefsEditor) {
+    val current = prefs.settings
+    // «Можно срезать» под пальцем — пока тянешь, настройка не пишется (запишется при отпускании)
+    var cutDrag by remember { mutableStateOf<Double?>(null) }
+    BlendCard {
+        BlendLabel(t("Сведение::Вид"))
+        for (row in BlendPrefs.types.chunked(TYPE_COLUMNS)) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Sp.s2)) {
+                for (type in row) {
+                    BlendPill(BlendScreensLogic.kindName(type), selected = current.type == type, modifier = Modifier.weight(1f)) {
+                        editor.setType(type.raw)
+                    }
+                }
+            }
+        }
+        Text(BlendScreensLogic.kindAbout(current.type), style = TypeScale.small.style(), color = Theme.textSecondary)
+        BlendLabel(t("Длина"))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Sp.s2)) {
+            for (sec in BlendPrefs.lengths) {
+                BlendPill(BlendScreensLogic.lengthName(sec), selected = current.lengthSec == sec, modifier = Modifier.weight(1f)) {
+                    editor.setLength(sec.toInt())
+                }
+            }
+        }
+        CutRuler(stored = current.cutSec, shown = cutDrag ?: current.cutSec, onPreview = { cutDrag = it }, onChange = { editor.setCut(it.toInt()) })
+        HorizontalDivider(color = Theme.line)
+        BlendToggle(
+            title = t("Подгонять тональность"),
+            subtitle = t("Сдвигает тон следующего трека на время перехода, если тональности не дружат"),
+            checked = current.keyShift,
+            onChange = editor::setKeyShift,
+        )
+    }
+}
+
+@Composable
+private fun CutRuler(stored: Double, shown: Double, onPreview: (Double?) -> Unit, onChange: (Double) -> Unit) {
+    val label = BlendScreensLogic.cutLabel(shown)
+    Column(verticalArrangement = Arrangement.spacedBy(Sp.s1)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            BlendLabel(t("Можно срезать"), Modifier.weight(1f))
+            Text(
+                label.text,
+                style = TypeScale.small.style(FontWeight.SemiBold, mono = true),
+                color = if (label.recommended) Theme.accent else Theme.text,
+            )
+        }
+        // шаг 1 с, деление каждые 5, подпись каждые 15; двойной тап — рекомендуемые 16 с
+        DrumRuler(
+            value = stored,
+            range = 0.0..BlendPrefs.CUT_MAX_SEC,
+            step = 1.0,
+            description = t("Можно срезать"),
+            medium = CUT_MEDIUM,
+            major = CUT_MAJOR,
+            label = { it.toInt().toString() },
+            reset = BlendPrefs.CUT_RECOMMENDED_SEC,
+            height = CUT_RULER_HEIGHT_DP.dp,
+            onPreview = onPreview,
+            onChange = onChange,
+        )
+    }
+}
+
+// MARK: - Сет
+
+@Composable
+private fun PartyButton(player: PlayerController, active: Boolean, remote: Boolean) {
+    val playback by player.state.collectAsState()
+    val button = BlendScreensLogic.partyButton(active, playback.queue.size, playback.context)
+    val enabled = button.enabled && !remote
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .alpha(if (enabled) 1f else DISABLED_ALPHA)
+            .pressable(scale = 0.96f, enabled = enabled, onClick = {
+                if (button.active) player.endBlendParty() else player.startBlendParty(playback.queue, button.startName)
+            })
+            .background(if (button.active) Theme.text else Theme.text.copy(alpha = RATE_ALPHA), CircleShape),
+        horizontalArrangement = Arrangement.spacedBy(Sp.s2, Alignment.CenterHorizontally),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        val tint = if (button.active) Theme.accentInk else Theme.text
+        Icon(painterResource(R.drawable.ic_crossfade), contentDescription = null, tint = tint, modifier = Modifier.size(18.dp))
+        Text(button.title, style = TypeScale.body.style(FontWeight.SemiBold), color = tint)
+    }
+}
+
+// MARK: - Отладка (Dev)
+
+@Composable
+private fun DebugCard(player: PlayerController) {
+    val playback by player.state.collectAsState()
+    val blend by player.blend.collectAsState()
+    val hub = SonarApp.blend
+    val tick by hub.tick.collectAsState()
+    val stats = remember(tick) { hub.stats() }
+    BlendCard {
+        BlendLabel(t("Отладочная панель"))
+        playback.current?.let { track -> DebugRow(t("Отладка::сейчас"), remember(track, tick) { trackLine(track, hub) }) }
+        playback.upcoming.firstOrNull()?.let { track -> DebugRow(t("Отладка::следующий"), remember(track, tick) { trackLine(track, hub) }) }
+        DebugRow(t("Отладка::переход"), BlendScreensLogic.phaseLine(blend.phase, blend.phaseErrMs))
+        DebugRow(t("Отладка::память"), BlendScreensLogic.statsLine(stats.ready, stats.waiting, stats.running, stats.failed, stats.computed))
+        blend.next?.let { DebugRow(t("Отладка::план"), BlendScreensLogic.planLine(it)) }
+    }
+}
+
+/** Строка трека в отладке; перечитывается, когда хаб сообщил об изменении (`tick` — ключ `remember` у вызывающего). */
+private fun trackLine(track: Track, hub: com.folzy.sonar.playback.blend.BlendAnalysisHub): String =
+    BlendScreensLogic.trackLine(track, hub.peek(track.ref), hub.state(track.ref), hub.failure(track.ref))
+
+@Composable
+private fun DebugRow(title: String, value: String) {
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(title, style = TypeScale.meta.style(FontWeight.SemiBold), color = Theme.textSecondary)
+        Text(value, style = TypeScale.meta.style(mono = true), color = Theme.text)
+    }
+}

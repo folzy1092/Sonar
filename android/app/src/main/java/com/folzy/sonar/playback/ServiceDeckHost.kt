@@ -1,0 +1,136 @@
+package com.folzy.sonar.playback
+
+import android.os.SystemClock
+import androidx.media3.common.util.UnstableApi
+import com.folzy.sonar.SonarApp
+import com.folzy.sonar.core.blend.BlendAnalysis
+import com.folzy.sonar.core.blend.BlendCoroutineTimer
+import com.folzy.sonar.core.blend.BlendSettings
+import com.folzy.sonar.core.blend.BlendSound
+import com.folzy.sonar.core.blend.BlendTimer
+import com.folzy.sonar.core.model.StreamSource
+import com.folzy.sonar.core.model.Track
+import com.folzy.sonar.playback.blend.BlendAnalysisHub
+import com.folzy.sonar.playback.blend.BlendPlayerBridge
+import com.folzy.sonar.playback.blend.BlendPlayerDeck
+import com.folzy.sonar.playback.blend.BlendStitchCache
+import com.folzy.sonar.playback.blend.BlendStitchPlan
+import com.folzy.sonar.playback.blend.BlendUiState
+import com.folzy.sonar.playback.blend.DeckPlayer
+import com.folzy.sonar.playback.blend.DecksHost
+import com.folzy.sonar.playback.blend.DecksPrefs
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import java.io.File
+
+/**
+ * Что [com.folzy.sonar.playback.blend.ServiceDecks] берёт у [PlaybackService]: очередь, настройки, анализ, загрузку во
+ * второй дек и смену главного плеера. Как `ServiceSleep.kt` — тонкая прослойка, правила живут в `ServiceDecks`.
+ * Порт `extension PlaybackEngine: BlendHost` (iOS `PlaybackEngine.swift`); менять во всех местах.
+ */
+@UnstableApi
+internal class ServiceDeckHost(
+    private val service: PlaybackService,
+    private val scope: CoroutineScope,
+    private val prefs: DecksPrefs,
+) : DecksHost {
+    private val stitches by lazy { BlendStitchCache(File(service.cacheDir, BlendAnalysisHub.STITCH_DIR)) }
+
+    override val currentTrack: Track? get() = service.currentTrack
+
+    override val upcoming: Track?
+        get() {
+            if (repeatOne) return null
+            val target = QueueMath.nextPos(service.pos, service.order.size, service.repeat, manual = false) ?: return null
+            if (target == service.pos) return null
+            return service.order.getOrNull(target)?.let { service.tracks.getOrNull(it) }
+        }
+
+    override val repeatOne: Boolean get() = service.repeat == RepeatMode.One
+
+    override val endOfTrack: Boolean get() = SleepStore.state.value?.isEndOfTrack == true
+
+    override val isLoading: Boolean get() = service.loading
+
+    // «Свести в сет» включает сведение на время сета, даже если в настройках оно выключено (`audio.blend || party.isActive`)
+    override val blendOn: Boolean get() = prefs.blendEnabled || SonarApp.blendParty.isActive
+
+    override val crossfadeSec: Double get() = prefs.crossfadeSec
+
+    override fun blendSettings(): BlendSettings = BlendPlayerBridge.settings(prefs, SonarApp.blendRatings)
+
+    override fun blendSound(ref: String): BlendSound {
+        val state = SoundPrefs.of(service).state.value
+        return BlendSound(rate = 1.0, pitch = state.pitch, linked = state.pitchLinked)
+    }
+
+    override fun analysis(ref: String): BlendAnalysis? {
+        val hub = SonarApp.blend
+        hub.peek(ref)?.let { return it }
+        hub.request(ref)
+        return null
+    }
+
+    override fun warmUp(current: Track, next: Track?) {
+        val hub = SonarApp.blend
+        if (hub.peek(current.ref) == null) hub.request(current.ref)
+        if (next == null) return
+        if (hub.peek(next.ref) == null) hub.request(next.ref)
+        // анализ следующего уже был, а склеенного файла нет — склеить, чтобы дек играл файл, а не HLS
+        hub.prefetchStitch(next)
+    }
+
+    override fun nowSec(): Double = SystemClock.elapsedRealtimeNanos() / NANOS_IN_SEC
+
+    override fun after(sec: Double, run: () -> Unit): BlendTimer = BlendCoroutineTimer(scope, sec, run)
+
+    override suspend fun prepareDeck(deck: DeckPlayer, track: Track, startMs: Long, stale: () -> Boolean): Boolean {
+        val player = deck as? BlendPlayerDeck ?: return false
+        val resolver = localFirst(PlaybackService.resolve, AppLocalSources)
+        val raw = resolveForPreload(resolver, track) ?: return false
+        val source = withStitch(track, raw, fresh = false)
+        val cover = AppLocalSources.coverOffMain(track)
+        if (stale()) return false
+        player.load(mediaItemOf(track, source, cover), startMs)
+        return awaitReady(player, stale)
+    }
+
+    private suspend fun awaitReady(player: BlendPlayerDeck, stale: () -> Boolean): Boolean {
+        var waited = 0L
+        while (waited < READY_TIMEOUT_MS) {
+            if (stale()) return false
+            if (player.isReady) return true
+            if (player.hasFailed) return false
+            delay(READY_POLL_MS)
+            waited += READY_POLL_MS
+        }
+        return false
+    }
+
+    /** Со сведением SoundCloud играет склеенный файл (`BlendStitchCache`), если он есть: сеть и локальные файлы — как были. */
+    suspend fun withStitch(track: Track, source: StreamSource, fresh: Boolean): StreamSource {
+        if (!blendOn || !source.url.startsWith("http")) return source
+        val file = withContext(Dispatchers.IO) { stitches.localFile(track.ref, touch = true) }
+        return BlendStitchPlan.source(track.ref, blendOn = true, fresh = fresh, stitched = file) ?: source
+    }
+
+    override fun finishPlay() = service.endListening(manualSkip = false)
+
+    override fun promoted(main: DeckPlayer, listenedMs: Double) {
+        service.onDecksPromoted(main as BlendPlayerDeck)
+    }
+
+    override fun resyncPreload() = service.resyncPreloaded()
+
+    override fun holdRate(on: Boolean) = service.holdRate(on)
+
+    override fun blendChanged(state: BlendUiState) = PlaybackService.publishBlend(state)
+
+    private companion object {
+        const val NANOS_IN_SEC = 1_000_000_000.0
+        const val READY_TIMEOUT_MS = 10_000L
+        const val READY_POLL_MS = 100L
+    }
+}

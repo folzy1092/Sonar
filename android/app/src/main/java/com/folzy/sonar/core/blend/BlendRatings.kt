@@ -2,6 +2,9 @@ package com.folzy.sonar.core.blend
 
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
@@ -35,6 +38,12 @@ data class BlendRatingEntry(
     /** Миллисекунды с 1970. */
     val at: Long,
 )
+
+/** Вопрос «Как прошлый переход?» глазами экрана: о каком переходе и что ответили (iOS читает `ask` / `answer` через `@Observable`). */
+data class BlendRatingView(val ask: BlendDone? = null, val answer: Int? = null) {
+    /** Ждёт ответа: на кнопке сведения горит точка. */
+    val waiting: Boolean get() = ask != null && answer == null
+}
 
 object BlendRatingMath {
     /** Средняя оценка каждого вида с `sinceMs`; вида без оценок в ответе нет. */
@@ -73,6 +82,10 @@ class BlendRatings(
 
     private var entries: List<BlendRatingEntry> = saved
     private var closer: BlendTimer? = null
+    private val viewFlow = MutableStateFlow(BlendRatingView())
+
+    /** То же, что [ask] и [answer], но наблюдаемое: экран подписывается на него. */
+    val view: StateFlow<BlendRatingView> = viewFlow.asStateFlow()
 
     init {
         reload()
@@ -83,6 +96,7 @@ class BlendRatings(
         closer?.cancel()
         ask = done
         answer = null
+        publish()
         closer = after(WINDOW_SEC) { close() }
     }
 
@@ -91,6 +105,7 @@ class BlendRatings(
         closer = null
         ask = null
         answer = null
+        publish()
     }
 
     /** 👍 (1) или 👎 (-1) — один раз на переход. */
@@ -98,11 +113,13 @@ class BlendRatings(
         val current = ask ?: return
         if (answer != null || (score != 1 && score != -1)) return
         answer = score
+        publish()
         val stamp = now()
         val since = stamp - DAYS * DAY_MS
         val next = entries.filter { it.at >= since } + BlendRatingEntry(current.from, current.to, current.kind, score, stamp)
         if (!write(next)) {
             answer = null
+            publish()
             return
         }
         entries = next
@@ -114,6 +131,10 @@ class BlendRatings(
         entries = emptyList()
         write(entries)
         reload()
+    }
+
+    private fun publish() {
+        viewFlow.value = BlendRatingView(ask, answer)
     }
 
     private fun reload() {

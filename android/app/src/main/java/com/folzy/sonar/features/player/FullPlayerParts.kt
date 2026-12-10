@@ -274,9 +274,33 @@ internal fun PlayerUpNext(next: Track?, onClick: () -> Unit, modifier: Modifier 
 
 /** Нижний ряд: «Т» (текст песни) слева, «Звук» справа. */
 @Composable
-internal fun PlayerBottomRow(lyricsOpen: Boolean, onLyrics: () -> Unit, onSound: () -> Unit, modifier: Modifier = Modifier) {
+internal fun PlayerBottomRow(
+    lyricsOpen: Boolean,
+    blendOn: Boolean,
+    ratingWaiting: Boolean,
+    onLyrics: () -> Unit,
+    onSound: () -> Unit,
+    onBlend: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
     Row(modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
         PlayerIconButton(R.drawable.ic_letter_t, t("Текст песни"), onLyrics, iconSide = 22.dp, active = lyricsOpen, tint = Theme.textSecondary)
         PlayerIconButton(R.drawable.ic_sliders, t("Звук"), onSound, iconSide = 22.dp, tint = Theme.textSecondary)
+        // сведение — правее «Звук» (как на iPhone); включено — значок акцентом, ждёт оценка прошлого перехода — точка
+        Box {
+            PlayerIconButton(
+                R.drawable.ic_crossfade,
+                t("Сведение"),
+                onBlend,
+                iconSide = 22.dp,
+                tint = if (blendOn) Theme.accent else Theme.textSecondary,
+            )
+            if (ratingWaiting) {
+                Box(Modifier.align(Alignment.TopEnd).padding(RatingDotInset).size(RatingDotSide).background(Theme.accent, CircleShape))
+            }
+        }
     }
 }
+
+private val RatingDotSide = 7.dp
+private val RatingDotInset = 9.dp

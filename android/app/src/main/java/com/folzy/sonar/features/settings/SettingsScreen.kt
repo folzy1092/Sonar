@@ -29,6 +29,7 @@ import com.folzy.sonar.features.player.EqualizerLogic
 import com.folzy.sonar.features.player.EqualizerSheet
 import com.folzy.sonar.features.player.EqualizerUserPresets
 import com.folzy.sonar.features.player.SleepButtonSetting
+import com.folzy.sonar.features.player.blend.TransitionSection
 import com.folzy.sonar.playback.SharedPrefsSoundStore
 import com.folzy.sonar.playback.SoundPrefs
 import com.folzy.sonar.ui.theme.Sp
@@ -100,6 +101,7 @@ fun SettingsScreen(
             }
         }
         item { SoundSection() }
+        item { TransitionSection() }
         if (onOpenAppIcon != null) {
             item { SettingsCard { LinkRow(icon = R.drawable.ic_palette, title = t("Значок приложения"), value = null, onClick = onOpenAppIcon) } }
         }

@@ -27,12 +27,18 @@ import com.folzy.sonar.core.model.Track
 import com.folzy.sonar.core.net.Http
 import com.folzy.sonar.core.net.OfflineFlag
 import com.folzy.sonar.core.providers.GVideo
+import com.folzy.sonar.core.blend.BlendPhase
+import com.folzy.sonar.playback.blend.BlendPlayerDeck
+import com.folzy.sonar.playback.blend.BlendUiState
+import com.folzy.sonar.playback.blend.DecksPrefs
+import com.folzy.sonar.playback.blend.ServiceDecks
 import com.folzy.sonar.playback.wave.MyWave
 import com.folzy.sonar.playback.wave.SonarWaveInputs
 import com.folzy.sonar.playback.wave.SonarWaveSource
 import com.folzy.sonar.playback.wave.WaveMode
 import com.folzy.sonar.playback.wave.WaveState
 import com.folzy.sonar.playback.wave.WaveStore
+import android.content.Context
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -80,13 +86,24 @@ import kotlinx.coroutines.launch
 @OptIn(UnstableApi::class)
 class PlaybackService : MediaLibraryService() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    // главный плеер: тот, что слышно как текущий трек. Второй (`decks.standby`) ждёт следующий и играет перекрытие —
+    // `ServiceDecks`; плееры меняются ролями, `exo` — всегда главный
     internal lateinit var exo: ExoPlayer
         private set
     private var session: MediaLibrarySession? = null
-    private val fx = SoundFx()
+    private val fxByPlayer = LinkedHashMap<ExoPlayer, SoundFx>()
+    private val queuePlayers = LinkedHashMap<ExoPlayer, QueuePlayer>()
+    private val events = PlayerEvents()
+    private val standbyEvents = StandbyEvents()
+    private lateinit var decks: ServiceDecks
+    private lateinit var deckHost: ServiceDeckHost
 
     // наша очередь: tracks — как передали, order — индексы в порядке игры, pos — позиция в order
     internal var tracks: List<Track> = emptyList()
+        set(value) {
+            field = value
+            queueSnapshot = value
+        }
     internal var order: List<Int> = emptyList()
     private var queueView: List<Track> = emptyList()
     internal var pos = 0
@@ -146,19 +163,26 @@ class PlaybackService : MediaLibraryService() {
         I18n.install(assets)
         loadLock = LoadWakeLock(this)
         val http = DefaultDataSource.Factory(this, OkHttpDataSource.Factory(GVideo.rangeClient(Http.client)))
-        exo = ExoPlayer.Builder(this, fx.renderersFactory(this))
-            .setMediaSourceFactory(DefaultMediaSourceFactory(http))
-            .setAudioAttributes(
-                AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(),
-                true,
-            )
-            .setHandleAudioBecomingNoisy(true)
-            .setWakeMode(C.WAKE_MODE_NETWORK)
-            .build()
-        exo.addListener(PlayerEvents())
+        val firstFx = SoundFx()
+        val secondFx = SoundFx()
+        val first = buildPlayer(firstFx, http, handlesFocus = true)
+        val second = buildPlayer(secondFx, http, handlesFocus = false)
+        exo = first
+        fxByPlayer[first] = firstFx
+        fxByPlayer[second] = secondFx
+        first.addListener(events)
+        first.addListener(standbyEvents)
+        second.addListener(standbyEvents)
+        queuePlayers[first] = QueuePlayer(first, host)
+        queuePlayers[second] = QueuePlayer(second, host)
+        deckHost = ServiceDeckHost(this, scope, DecksPrefs.of(getSharedPreferences(SETTINGS_PREFS, Context.MODE_PRIVATE)))
+        decks = ServiceDecks(
+            deckHost, scope,
+            BlendPlayerDeck(first, firstFx.dsp, scope), BlendPlayerDeck(second, secondFx.dsp, scope),
+        )
         // скорость, тон и эквалайзер — из `SoundPrefs`: сразу как сохранены, потом на каждое изменение
-        scope.launch { SoundPrefs.of(this@PlaybackService).state.collect { fx.apply(exo, it) } }
-        session = MediaLibrarySession.Builder(this, QueuePlayer(exo, host), AutoLibraryCallback(SessionEvents(this), this, scope))
+        scope.launch { SoundPrefs.of(this@PlaybackService).state.collect { applySound(it) } }
+        session = MediaLibrarySession.Builder(this, queuePlayers.getValue(first), AutoLibraryCallback(SessionEvents(this), this, scope))
             .setBitmapLoader(CacheBitmapLoader(DataSourceBitmapLoader.Builder(this).setDataSourceFactory(http).build()))
             .setSessionActivity(openAppIntent(this))
             .setMediaButtonPreferences(listOf(likeButton(liked = false, enabled = false)))
@@ -166,6 +190,25 @@ class PlaybackService : MediaLibraryService() {
         setMediaNotificationProvider(DefaultMediaNotificationProvider.Builder(this).build().also { it.setSmallIcon(R.drawable.ic_headphone_fill) })
         PlaybackCommands.attach(this)
         scope.launch { SonarApp.offline.queuePrune.collect { offlineGuard.onOffline() } }
+    }
+
+    private fun buildPlayer(fx: SoundFx, http: DefaultDataSource.Factory, handlesFocus: Boolean): ExoPlayer =
+        ExoPlayer.Builder(this, fx.renderersFactory(this))
+            .setMediaSourceFactory(DefaultMediaSourceFactory(http))
+            .setAudioAttributes(MUSIC_ATTRIBUTES, handlesFocus)
+            .setHandleAudioBecomingNoisy(true)
+            .setWakeMode(C.WAKE_MODE_NETWORK)
+            .build()
+
+    /** Эквалайзер — у обоих плееров, скорость и тон — только у главного (уходящий доигрывает со своей). */
+    private fun applySound(state: SoundState = SoundPrefs.of(this).state.value) {
+        fxByPlayer.values.forEach { it.applyEqualizer(state) }
+        if (!decks.holdingRate) fxByPlayer.getValue(exo).apply(exo, state)
+    }
+
+    /** Скоростью правит сведение (`hold`): пока идёт переход — не трогаем, потом возвращаем выбранную. */
+    internal fun holdRate(on: Boolean) {
+        if (!on) applySound()
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? = session
@@ -179,11 +222,13 @@ class PlaybackService : MediaLibraryService() {
         PlaybackCommands.detach(this)
         waveDriver.reset()
         sleep.reset()
+        decks.release()
         scope.cancel()
         loadLock.release()
         session?.release()
         session = null
-        exo.release()
+        queuePlayers.keys.forEach { it.release() }
+        mutableBlend.value = BlendUiState()
         mutableState.value = PlaybackState()
         super.onDestroy()
     }
@@ -242,6 +287,8 @@ class PlaybackService : MediaLibraryService() {
     }
 
     internal fun next() {
+        // идёт сведение — «Следующий» сразу переводит на B
+        if (decks.onNext()) return
         val target = QueueMath.nextPos(pos, order.size, repeat, manual = true) ?: return
         goTo(target)
     }
@@ -330,7 +377,23 @@ class PlaybackService : MediaLibraryService() {
     internal fun setSleep(option: SleepOption?) {
         val wasEndOfTrack = sleep.isEndOfTrack
         sleep.set(option)
+        if (sleep.isEndOfTrack) decks.onSleepEndOfTrack()
         if (wasEndOfTrack != sleep.isEndOfTrack) resyncPreloaded()
+    }
+
+    /** «Свести сейчас» / «Другой момент» / предпросмотр с экрана сведения — правила в [ServiceDecks]. */
+    internal fun blendFinishNow() {
+        decks.finishNow()
+    }
+
+    internal fun blendAnother() {
+        decks.another()
+    }
+
+    internal fun blendPreview() {
+        val ms = decks.previewAtMs() ?: return
+        seek(ms.toLong())
+        if (!exo.playWhenReady) exo.play()
     }
 
     internal fun beginRecap(track: Track, title: String) = recap.begin(track, title)
@@ -359,6 +422,7 @@ class PlaybackService : MediaLibraryService() {
         val plannedAfter = preloadTargetRef()
         val loaded = if (loading || exo.mediaItemCount < 2) null else exo.getMediaItemAt(1).mediaId
         val stale = PreloadSync.isStale(plannedBefore, plannedAfter, loaded) || exo.repeatMode != exoRepeatMode()
+        decks.onQueueChanged()
         if (stale) resyncPreloaded() else publish()
         waveCache.refresh()
     }
@@ -397,6 +461,8 @@ class PlaybackService : MediaLibraryService() {
         val gen = loadGen
         resolveJob?.cancel()
         invalidatePreload()
+        // новый трек обычным путём: сведение и второй дек — в покой (`blend.abort()` на iPhone)
+        decks.onLoadCurrent()
         if (newAttempt == Attempt.Plain) preloadFailedFor = null
         attempt = newAttempt
         // новый трек — скорость 1×; повтор со свежей ссылкой того же трека (`fresh`) не трогает, как `load(fresh:)` на iPhone
@@ -414,7 +480,7 @@ class PlaybackService : MediaLibraryService() {
         val resolver = localFirst(resolve, AppLocalSources)
         val offlineAtStart = OfflineFlag.isOn
         resolveJob = scope.launch {
-            val source = try {
+            val resolved = try {
                 resolver(track, newAttempt.fresh, newAttempt.safe, newAttempt.broken)
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -432,12 +498,14 @@ class PlaybackService : MediaLibraryService() {
             }
             // обложка — с диска, на IO; поколение сверяем уже после неё (за это время могли открыть другой трек)
             val cover = AppLocalSources.coverOffMain(track)
+            // со сведением SoundCloud играет склеенный файл, если он уже есть (звук идёт через фильтры и эхо перехода)
+            val source = deckHost.withStitch(track, resolved, newAttempt.fresh)
             if (gen != loadGen) return@launch
             SonarApp.removedTracks.onStreamResolved(track.ref)
             exo.setMediaItem(mediaItemOf(track, source, cover), startMs.coerceAtLeast(0))
             exo.repeatMode = exoRepeatMode()
             exo.prepare()
-            fx.apply(exo, SoundPrefs.of(this@PlaybackService).state.value)
+            applySound()
             exo.playWhenReady = wantPlay
             loading = false
             // дальше звук держит сам ExoPlayer (`WAKE_MODE_NETWORK`)
@@ -513,6 +581,7 @@ class PlaybackService : MediaLibraryService() {
 
     /** Повтор / перемешивание поменяли то, что играет следом: выкинуть подгруженный и взять заново. */
     internal fun resyncPreloaded() {
+        decks.onQueueChanged()
         invalidatePreload()
         preloadFailedFor = null
         if (!loading && exo.mediaItemCount > 1) exo.removeMediaItems(1, exo.mediaItemCount)
@@ -527,6 +596,8 @@ class PlaybackService : MediaLibraryService() {
         if (!recap.isActive) waveDriver.topUpIfNeeded()
         // «до конца трека»: следующий не подгружаем — после этого трека плеер должен остановиться
         if (loading || exo.mediaItemCount != 1 || sleep.isEndOfTrack) return
+        // с кроссфейдом или сведением следующий ждёт во втором деке (`ServiceDecks`), а не в плейлисте этого плеера
+        if (decks.overlapActive) return
         val exoDuration = exo.duration.takeIf { it != C.TIME_UNSET }
         val durationMs = exoDuration ?: currentTrack?.durationMs?.toLong() ?: 0
         if (PlaybackPlan.shouldPreload(durationMs, exo.currentPosition)) preloadNext()
@@ -592,6 +663,8 @@ class PlaybackService : MediaLibraryService() {
                     maybePreload()
                 }
                 Player.STATE_ENDED -> {
+                    // A доиграл посреди сведения — сразу на B
+                    if (decks.onItemEnded()) return
                     endListening(manualSkip = false)
                     if (sleep.isEndOfTrack) {
                         stopAfterTrack()
@@ -610,6 +683,7 @@ class PlaybackService : MediaLibraryService() {
         override fun onPlayerError(error: PlaybackException) {
             if (loading) return
             Log.w(TAG, "ошибка воспроизведения ${currentTrack?.ref}", error)
+            if (decks.onDeckError(decks.main)) return
             if (exo.mediaItemCount > 1) {
                 // ExoPlayer мог споткнуться о подгруженный следующий — убираем его и проверяем, играет ли текущий
                 preloadFailedFor = pos
@@ -636,19 +710,104 @@ class PlaybackService : MediaLibraryService() {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             ticker?.cancel()
             if (!isPlaying) return
-            ticker = scope.launch {
-                while (isActive) {
-                    delay(POSITION_TICK_MS)
-                    publish()
-                    maybePreload()
-                    countListening()
-                }
-            }
+            startTicker()
+        }
+
+        override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+            if (loading) return
+            if (playWhenReady) decks.onResume() else decks.onPause()
+        }
+
+        override fun onPositionDiscontinuity(
+            oldPosition: Player.PositionInfo,
+            newPosition: Player.PositionInfo,
+            reason: Int,
+        ) {
+            if (!loading && reason == Player.DISCONTINUITY_REASON_SEEK) decks.onSeek(newPosition.positionMs)
         }
 
         override fun onEvents(player: Player, events: Player.Events) {
             publish()
         }
+    }
+
+    /**
+     * Тикер, пока играет: решения второго дека — раз в 0,25 с, пока идёт или вот-вот начнётся перекрытие (как на iPhone),
+     * иначе раз в 0,5 с; позиция, подгрузка и история — всегда раз в 0,5 с.
+     */
+    private fun startTicker() {
+        ticker?.cancel()
+        ticker = scope.launch {
+            var sinceSlowMs = 0L
+            while (isActive) {
+                val fast = decksNeedFastTick()
+                val stepMs = if (fast) FAST_TICK_MS else POSITION_TICK_MS
+                delay(stepMs)
+                sinceSlowMs += stepMs
+                if (sinceSlowMs >= POSITION_TICK_MS) {
+                    sinceSlowMs = 0
+                    publish()
+                    maybePreload()
+                    countListening()
+                }
+                tickDecks()
+            }
+        }
+    }
+
+    /** Громкость от сна, итогов и офлайна (общий множитель деки): кроссфейд умножается на неё, а не затирает. */
+    internal var externalVolume: Float
+        get() = decks.externalGain
+        set(value) = decks.setExternalGain(value)
+
+    private fun decksNeedFastTick(): Boolean {
+        if (loading || recap.isActive) return false
+        return decks.needsFastTick(SoundPrefs.of(this).state.value.rate)
+    }
+
+    private fun tickDecks() {
+        if (loading || recap.isActive) return
+        val sound = SoundPrefs.of(this).state.value
+        decks.tick(sound.rate, sound.pitchLinked)
+        // «Свести в сет»: следующий из пула ставит сет сам; звук на ПК — телефон очередь не ведёт
+        if (PlaybackCommands.forwarder?.isActive != true) SonarApp.blendParty.step()
+    }
+
+    /** Второй плеер ошибся на подгруженном (или идущем на перекрытии) треке — решает [ServiceDecks]. */
+    private inner class StandbyEvents : Player.Listener {
+        override fun onPlayerError(error: PlaybackException) {
+            val deck = decks.standby as? BlendPlayerDeck ?: return
+            if (deck.hasFailed) decks.onDeckError(deck)
+        }
+    }
+
+    /**
+     * Дек [deck] стал главным (перекрытие началось или B сведения стал текущим): позиция очереди — на следующий, слушатели,
+     * сессия и фокус — на новый плеер. Уходящий доигрывает без фокуса и слушателей, пока его не отпустят.
+     */
+    internal fun onDecksPromoted(deck: BlendPlayerDeck) {
+        // сведение дошло до B — спросить «Как прошлый переход?» (кроссфейд и обычный переход оценок не открывают)
+        if (decks.blend.phase == BlendPhase.PROMOTING) decks.blend.done?.let { SonarApp.blendRatings.open(it) }
+        val target = QueueMath.nextPos(pos, order.size, repeat, manual = false)
+        if (target != null) pos = target
+        attempt = Attempt.Plain
+        preloadFailedFor = null
+        failures = 0
+        failure = null
+        invalidatePreload()
+        SoundPrefs.of(this).resetRate()
+        val old = exo
+        old.removeListener(events)
+        old.setAudioAttributes(MUSIC_ATTRIBUTES, false)
+        exo = deck.exo
+        exo.addListener(events)
+        exo.setAudioAttributes(MUSIC_ATTRIBUTES, true)
+        exo.repeatMode = exoRepeatMode()
+        session?.player = queuePlayers.getValue(exo)
+        applySound()
+        if (ticker?.isActive != true) startTicker()
+        publish()
+        waveCache.refresh()
     }
 
     // История прослушиваний
@@ -734,8 +893,27 @@ class PlaybackService : MediaLibraryService() {
     companion object {
         private const val TAG = "SonarPlayback"
         private const val POSITION_TICK_MS = 500L
+        private const val FAST_TICK_MS = 250L
+        private const val SETTINGS_PREFS = "settings"
+
+        /**
+         * Очередь плеера для анализа сведения (`SonarApp.blendHub.trackOf`): снимок, который сервис обновляет на каждую
+         * смену списка. Читается с потоков анализа; до запуска сервиса пуст — трек тогда берётся из сета или пула.
+         */
+        @Volatile
+        internal var queueSnapshot: List<Track> = emptyList()
+        private val MUSIC_ATTRIBUTES =
+            AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build()
 
         private val mutableState = MutableStateFlow(PlaybackState())
+        private val mutableBlend = MutableStateFlow(BlendUiState())
+
+        /** Сведение для экрана (карточка «Следующий переход», фаза): обновляется на каждом тике перехода. */
+        val blendState: StateFlow<BlendUiState> = mutableBlend.asStateFlow()
+
+        internal fun publishBlend(state: BlendUiState) {
+            mutableBlend.value = state
+        }
 
         /** Состояние плеера для экранов (мини-плеер, полный плеер, строки треков). */
         val state: StateFlow<PlaybackState> = mutableState.asStateFlow()

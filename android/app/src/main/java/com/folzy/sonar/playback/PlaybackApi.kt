@@ -2,6 +2,7 @@ package com.folzy.sonar.playback
 
 import android.os.Handler
 import android.os.Looper
+import com.folzy.sonar.SonarApp
 import com.folzy.sonar.core.model.Track
 import com.folzy.sonar.playback.wave.WaveMode
 
@@ -131,6 +132,30 @@ object PlaybackCommands {
 
     /** Таймер сна: [option] — включить (идущий заменяется), null — выключить. Состояние — `SleepStore.state`. */
     fun setSleep(option: SleepOption?) = post { it.setSleep(option) }
+
+    /**
+     * Сведение с экрана: «Свести сейчас» (сразу к B), «Другой момент» (следующий план из топа), предпросмотр (перемотать A к
+     * переходу). Пульт ПК включён — звук на ПК, телефон переходы не ведёт: команды молчат. Состояние — `PlaybackService.blendState`.
+     */
+    fun blendFinishNow() = postBlend { it.blendFinishNow() }
+
+    fun blendAnother() = postBlend { it.blendAnother() }
+
+    fun blendPreview() = postBlend { it.blendPreview() }
+
+    /** 👍 (1) / 👎 (-1) прошлому переходу — один раз на переход (`BlendRatings.rate`). */
+    fun blendRate(score: Int) = postBlend { SonarApp.blendRatings.rate(score) }
+
+    /** «Свести в сет» из очереди: [list] — что в пуле, [name] — название очереди. */
+    fun blendStartParty(list: List<Track>, name: String) = postBlend { SonarApp.blendParty.start(list, name) }
+
+    /** «Закончить сет»: очередь остаётся как есть, сет больше не подбирает следующих. */
+    fun blendEndParty() = postBlend { SonarApp.blendParty.end() }
+
+    private fun postBlend(action: (PlaybackService) -> Unit) {
+        if (forwarder?.isActive == true) return
+        post(action)
+    }
 
     /** Лайки поменялись снаружи (сердце в приложении) — перерисовать ♥ в уведомлении. */
     fun refreshLike() = post { it.refreshLikeButton() }

@@ -130,7 +130,7 @@ private fun PlaylistMenu(store: PlaylistStore, playlist: SonarPlaylist, showUndo
                         say(if (playlist.hidden) t("Плейлист снова виден") else t("Плейлист скрыт из «Все»"))
                     },
                 ),
-            ) + listToolsItems(tools, playlist.tracks, dupes) + MenuItem(t("Удалить плейлист"), onClick = { deleting = true }, destructive = true),
+            ) + listToolsItems(tools, playlist.name, playlist.tracks, dupes) + MenuItem(t("Удалить плейлист"), onClick = { deleting = true }, destructive = true),
         )
     }
     ListToolsSheets(tools, playlist.name, playlist.tracks, dupes, showUndo)

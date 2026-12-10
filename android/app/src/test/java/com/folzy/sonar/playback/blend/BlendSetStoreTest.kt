@@ -1,0 +1,212 @@
+package com.folzy.sonar.playback.blend
+
+import com.folzy.sonar.core.blend.BlendAnalysis
+import com.folzy.sonar.core.blend.BlendAnalysisState
+import com.folzy.sonar.core.blend.BlendFixtures
+import com.folzy.sonar.core.blend.SetBuilder
+import com.folzy.sonar.core.blend.SetCurve
+import com.folzy.sonar.core.model.Track
+import org.junit.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertSame
+import kotlin.test.assertTrue
+
+// Сет-билдер (docs/PACK_2.md §1) — порт `BlendSetStore.swift`: прогресс анализа «7 из 23», порядок после всех ответов,
+// закрытие отменяет ждущих и глушит поздние ответы, «Играть» и ⊕ «В мои плейлисты». На диск сет ничего не пишет (как на
+// iPhone), поэтому проверяется логика, а не JSON.
+
+/** Хаб руками: ответы выдаёт тест. */
+class FakeAccess : BlendAnalysisAccess {
+    val answers = LinkedHashMap<String, (BlendAnalysis?) -> Unit>()
+    val ready = HashMap<String, BlendAnalysis>()
+    val failed = HashSet<String>()
+    val cancelled = ArrayList<String>()
+    val partyCalls = ArrayList<List<String>>()
+
+    override fun peek(ref: String) = ready[ref]
+
+    override fun state(ref: String) = when {
+        ref in ready -> BlendAnalysisState.READY
+        ref in failed -> BlendAnalysisState.FAILED
+        else -> BlendAnalysisState.NONE
+    }
+
+    override fun requestLow(ref: String, done: (BlendAnalysis?) -> Unit) {
+        answers[ref] = done
+    }
+
+    override fun party(refs: List<String>) {
+        partyCalls.add(refs)
+    }
+
+    override fun cancel(refs: List<String>) {
+        cancelled.addAll(refs)
+    }
+
+    fun answer(ref: String, bpm: Double? = 124.0, key: Int? = 0) {
+        val analysis = bpm?.let { BlendFixtures.an(ref, -10.0, it).copy(key = key) }
+        answers.getValue(ref)(analysis)
+    }
+}
+
+class BlendSetStoreTest {
+    private fun tracks(n: Int) = (0 until n).map { Track(ref = "sc:$it", title = "t$it", artist = "a") }
+
+    private class Player : BlendSetPlayer {
+        var played: Triple<List<Track>, Int, String>? = null
+        override fun play(list: List<Track>, at: Int, context: String) {
+            played = Triple(list, at, context)
+        }
+    }
+
+    @Test
+    fun startAsksEveryTrackOnceAndCountsProgress() {
+        val access = FakeAccess()
+        var blend = 0
+        val store = BlendSetStore(access) { blend += 1 }
+
+        store.start(tracks(3) + tracks(1), "Лето")
+
+        assertEquals(listOf("sc:0", "sc:1", "sc:2"), access.answers.keys.toList(), "повтор отброшен")
+        assertEquals(3, store.state.value.total)
+        assertTrue(store.state.value.analyzing)
+        assertNull(store.result())
+
+        access.answer("sc:0")
+        access.answer("sc:1", bpm = null)
+        assertEquals(2, store.state.value.done)
+        assertTrue(store.state.value.analyzing)
+        assertNull(store.result())
+        assertNull(store.state.value.found["sc:1"], "не вышло — null, но трек посчитан")
+        assertEquals(0, blend)
+    }
+
+    @Test
+    fun resultAppearsAfterAllAnswersAndIsCachedPerState() {
+        val access = FakeAccess()
+        val store = BlendSetStore(access) {}
+        store.start(tracks(3), "Лето")
+        for (ref in access.answers.keys.toList()) access.answer(ref)
+
+        val result = store.result()
+
+        assertNotNull(result)
+        assertEquals(3, result.rows.size)
+        assertSame(result, store.result(), "шторка читает несколько раз за кадр")
+        assertEquals(3, store.rows(result).size)
+        store.setCurve(SetCurve.FLAT)
+        assertEquals(SetCurve.FLAT, store.state.value.curve)
+        assertNotNull(store.result())
+    }
+
+    @Test
+    fun unanalyzedTracksStillGetRows() {
+        val access = FakeAccess()
+        val store = BlendSetStore(access) {}
+        store.start(tracks(2), "Лето")
+        access.answer("sc:0", bpm = null)
+        access.answer("sc:1")
+
+        val rows = store.rows(store.result()!!)
+
+        assertEquals(2, rows.size)
+        assertEquals(setOf(true, false), rows.map { it.row.analyzed }.toSet())
+    }
+
+    @Test
+    fun hugeListIsCutToLimit() {
+        val access = FakeAccess()
+        val store = BlendSetStore(access) {}
+
+        store.start(tracks(SetBuilder.MAX_TRACKS + 25), "Любимые")
+
+        assertEquals(SetBuilder.MAX_TRACKS, store.state.value.total)
+        assertEquals(25, store.state.value.cut)
+        assertEquals(SetBuilder.MAX_TRACKS, access.answers.size)
+    }
+
+    @Test
+    fun emptyListChangesNothing() {
+        val access = FakeAccess()
+        val store = BlendSetStore(access) {}
+        store.start(tracks(2), "Лето")
+        store.start(emptyList(), "Пусто")
+        assertEquals("Лето", store.state.value.name)
+    }
+
+    @Test
+    fun closeCancelsWaitingAndIgnoresLateAnswers() {
+        val access = FakeAccess()
+        val store = BlendSetStore(access) {}
+        store.start(tracks(2), "Лето")
+        val late = access.answers.getValue("sc:0")
+
+        store.close()
+        late(BlendFixtures.an("sc:0", -10.0))
+
+        assertEquals(listOf("sc:0", "sc:1"), access.cancelled)
+        assertEquals(0, store.state.value.total)
+        assertEquals(0, store.state.value.done)
+        assertTrue(store.state.value.found.isEmpty())
+    }
+
+    @Test
+    fun restartDropsAnswersOfOldSetAndKeepsCurve() {
+        val access = FakeAccess()
+        val store = BlendSetStore(access) {}
+        store.start(tracks(2), "Старый")
+        store.setCurve(SetCurve.WAVE)
+        store.setCurve(SetCurve.FLAT)
+        val old = access.answers.getValue("sc:0")
+
+        store.start(listOf(Track(ref = "ym:9", title = "n", artist = "a")), "Новый")
+        old(BlendFixtures.an("sc:0", -10.0))
+
+        assertEquals("Новый", store.state.value.name)
+        assertEquals(SetCurve.FLAT, store.state.value.curve)
+        assertEquals(0, store.state.value.done)
+        assertEquals("ym:9", store.track("ym:9")?.ref)
+        assertNull(store.track("sc:0"))
+    }
+
+    @Test
+    fun playEnablesBlendQueuesInSetOrderAndCloses() {
+        val access = FakeAccess()
+        var blend = 0
+        val store = BlendSetStore(access) { blend += 1 }
+        val player = Player()
+        store.start(tracks(3), "Лето")
+
+        store.play(player)
+        assertNull(player.played, "пока считается — не играем")
+
+        for (ref in access.answers.keys.toList()) access.answer(ref)
+        store.play(player)
+
+        val (list, at, context) = player.played!!
+        assertEquals(3, list.size)
+        assertEquals(0, at)
+        assertEquals("Сет · Лето", context)
+        assertEquals(1, blend)
+        assertEquals(0, store.state.value.total, "сборщик закрылся")
+    }
+
+    @Test
+    fun takeGivesNamedSetAndCloses() {
+        val access = FakeAccess()
+        val store = BlendSetStore(access) {}
+        assertNull(store.take())
+        store.start(tracks(2), "Лето")
+        for (ref in access.answers.keys.toList()) access.answer(ref)
+
+        val take = store.take()
+
+        assertEquals("Сет · Лето", take?.name)
+        assertEquals(2, take?.tracks?.size)
+        assertFalse(store.state.value.analyzing)
+        assertEquals(0, store.state.value.total)
+    }
+}

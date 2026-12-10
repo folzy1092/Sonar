@@ -275,7 +275,8 @@ class BlendAnalyzeQueue(
             if (current && analysis != null) {
                 ready[job.ref] = analysis
                 result = analysis
-            } else if (current && failure != null) {
+            } else if (current && failure != null && failure != NO_TRACK_FAILURE) {
+                // «нет трека» — временное: трека ещё не знают (сервис не запущен, сет не собран), не запоминаем
                 failed[job.ref] = failure
             }
             started = takeRunnable()
@@ -307,5 +308,8 @@ class BlendAnalyzeQueue(
 
     companion object {
         const val DEFAULT_CONCURRENCY = 2
+
+        /** Причина «трека по ref нет» (`BlendAnalysisError.NO_TRACK`): в `failed` не попадает, повтор разрешён. */
+        const val NO_TRACK_FAILURE = "noTrack"
     }
 }

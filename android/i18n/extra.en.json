@@ -377,5 +377,22 @@
  "Этот телефон": "This phone",
  "Не удаётся искать ПК в сети. Проверь, что телефон подключён к Wi-Fi, и разреши Sonar доступ к локальной сети в настройках телефона.": "Can't search for PCs on the network. Check that the phone is connected to Wi-Fi and allow Sonar local network access in the phone settings.",
  "На ПК: Настройки → Система → Пульт → «Привязать iPhone».": "On the PC: Settings → System → Remote → “Pair iPhone”.",
- "Нет доступа к локальной сети — без него Sonar не найдёт ПК. Разреши его в настройках телефона: Приложения → Sonar → Разрешения.": "No local network access — without it Sonar can’t find your PC. Allow it in phone settings: Apps → Sonar → Permissions."
+ "Нет доступа к локальной сети — без него Sonar не найдёт ПК. Разреши его в настройках телефона: Приложения → Sonar → Разрешения.": "No local network access — without it Sonar can’t find your PC. Allow it in phone settings: Apps → Sonar → Permissions.",
+ "Анализа нет ни у одного трека, порядок как был": "No track has an analysis, order unchanged",
+ "Закончить сет": "End set",
+ "Насколько можно ускорить или замедлить следующий трек, чтобы попасть в долю; дальше без бита": "How much the next track may be sped up or slowed down to match the beat; beyond that, no beatmatch",
+ "Сколько треки звучат вместе: около 6, 10 или 16 секунд, точно по тактам": "How long the tracks play together: about 6, 10 or 16 seconds, exactly by bars",
+ "Сведение слушает доли и тональность треков.": "Blend listens to the beats and key of tracks.",
+ "Сведение и сет": "Blend and set",
+ "Повтор трека — сведение не работает": "Repeat one is on: no blending",
+ "Последний трек — перехода не будет": "Last track, no transition",
+ "Нет анализа — будет кроссфейд": "No analysis, will crossfade",
+ "Нет подходящего момента — будет кроссфейд": "No good moment, will crossfade",
+ "Поток этого сервиса не разобрать": "Can’t read this service’s stream",
+ "Офлайн — у трека нет своего файла": "Offline — this track has no file of its own",
+ "Трек слишком длинный для анализа": "The track is too long to analyse",
+ "Не удалось прочитать звук трека": "Couldn’t read the track’s audio",
+ "Трек пропал из очереди": "The track left the queue",
+ "Не удалось скачать трек для анализа": "Couldn’t download the track for analysis",
+ "Играет ПК: переходами управляет он": "Playing on the PC: it controls the transitions"
 }

@@ -39,8 +39,12 @@ import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
+import com.folzy.sonar.SonarApp
 import com.folzy.sonar.app.RemoteGraph
 import com.folzy.sonar.core.i18n.t
+import com.folzy.sonar.features.player.blend.BlendScreensLogic
+import com.folzy.sonar.features.player.blend.BlendSheet
+import com.folzy.sonar.features.player.blend.rememberBlendPrefs
 import com.folzy.sonar.playback.PlayerController
 import com.folzy.sonar.ui.components.LocalTrackMenu
 import com.folzy.sonar.ui.theme.Sp
@@ -123,6 +127,10 @@ private fun LocalFullPlayerScreen(
     val trackMenu = LocalTrackMenu.current
     var showQueue by remember { mutableStateOf(false) }
     var showSound by remember { mutableStateOf(false) }
+    var showBlend by remember { mutableStateOf(false) }
+    val blendRating by player.blendRating.collectAsState()
+    val (blendPrefs, _) = rememberBlendPrefs()
+    val partyTitle by SonarApp.blendParty.title.collectAsState()
     val track = state.current
 
     BackHandler(onBack = onClose)
@@ -204,8 +212,11 @@ private fun LocalFullPlayerScreen(
                 if (!lyricsOpen) PlayerUpNext(upNext, onClick = { showQueue = true })
                 PlayerBottomRow(
                     lyricsOpen = lyricsOpen,
+                    blendOn = BlendScreensLogic.isOn(blendPrefs.enabled, partyTitle, state.context),
+                    ratingWaiting = blendRating.waiting,
                     onLyrics = { lyrics.set(!lyricsOpen) },
                     onSound = { showSound = true },
+                    onBlend = { showBlend = true },
                 )
             }
             Spacer(Modifier.height(BottomGap))
@@ -214,6 +225,7 @@ private fun LocalFullPlayerScreen(
 
     if (showQueue) QueueSheet(player) { showQueue = false }
     if (showSound) soundSheet { showSound = false }
+    if (showBlend) BlendSheet(player) { showBlend = false }
 }
 
 /** Смахивание плеера вниз: [offset] — текущий сдвиг, [modifier] ловит вертикальный жест (порог — [PlayerClose]). */
