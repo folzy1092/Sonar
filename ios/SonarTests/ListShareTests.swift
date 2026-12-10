@@ -162,3 +162,313 @@ final class ListShareTests: XCTestCase {
         XCTAssertEqual(ListShare.source("Ab3xY9z"), "sonar:p/Ab3xY9z")
     }
 }
+
+// «Поделиться» плейлистом без долгого ожидания (OWNER_TASK Э4): кэш кода, порог первого тапа, fallback, поздний ответ.
+
+@MainActor
+final class ListShareFlowTests: XCTestCase {
+    private let suite = "ListShareFlowTests"
+    private var defaults: UserDefaults!
+    private var cache: ListCodeCache!
+
+    override func setUp() async throws {
+        defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defaults.removePersistentDomain(forName: suite)
+        cache = ListCodeCache(defaults: defaults)
+        ListShareFlow.forgetInflight()
+    }
+
+    override func tearDown() async throws {
+        defaults.removePersistentDomain(forName: suite)
+        ListShareFlow.forgetInflight()
+    }
+
+    private final class Probe {
+        var fetches = 0
+        var remembered = 0
+        var resendFailed: [String] = []
+    }
+
+    /// Запрос «на сервере»: висит, пока тест сам не отпустит, — часы в тестах не участвуют.
+    @MainActor
+    private final class Latch {
+        private var waiters: [CheckedContinuation<Void, Never>] = []
+        private var isOpen = false
+
+        func wait() async {
+            if isOpen { return }
+            await withCheckedContinuation { waiters.append($0) }
+        }
+
+        func open() {
+            isOpen = true
+            let all = waiters
+            waiters = []
+            for waiter in all { waiter.resume() }
+        }
+    }
+
+    private func body(_ name: String = "Мой", playlistID: String? = nil, ref: String = "sc:42") -> JSONValue {
+        let items = [ListShare.item(ref: ref, title: "Песня", artist: "Группа", durationMs: nil, cover: nil)]
+        return ListShare.body(kind: "playlist", name: name, items: items, playlistID: playlistID) ?? .null
+    }
+
+    private func waitFor(_ condition: @MainActor () -> Bool) async {
+        for _ in 0..<200 where !condition() { try? await Task.sleep(for: .milliseconds(10)) }
+    }
+
+    private func share(
+        _ body: JSONValue, user: String? = "u1", current: String? = "u1", wait: Duration = .seconds(5), probe: Probe,
+        fetch: @escaping @MainActor () async -> ListShareFlow.Fetched
+    ) async -> ListShareOutcome {
+        await ListShareFlow.share(
+            body: body, userId: user, cache: cache, wait: wait, currentUserId: { current },
+            fetch: { probe.fetches += 1; return await fetch() },
+            onCode: { probe.remembered += 1 },
+            onLiveResendFailed: { probe.resendFailed.append($0) })
+    }
+
+    // MARK: ключ кэша
+
+    func testKeyLiveListIgnoresBodyChanges() {
+        let a = ListCodeCache.key(userId: "u1", body: body("Мой", playlistID: "pl_1"))
+        let b = ListCodeCache.key(userId: "u1", body: body("Переименован", playlistID: "pl_1", ref: "sc:99"))
+        XCTAssertEqual(a, b)
+        XCTAssertEqual(a, "u1:pl:pl_1")
+        XCTAssertNotEqual(a, ListCodeCache.key(userId: "u1", body: body("Мой", playlistID: "pl_2")))
+    }
+
+    func testKeySnapshotFollowsBody() {
+        let a = ListCodeCache.key(userId: "u1", body: body("Альбом"))
+        XCTAssertEqual(a, ListCodeCache.key(userId: "u1", body: body("Альбом")))
+        XCTAssertNotEqual(a, ListCodeCache.key(userId: "u1", body: body("Альбом 2")))
+        XCTAssertNotEqual(a, ListCodeCache.key(userId: "u1", body: body("Альбом", ref: "sc:43")))
+        XCTAssertTrue(a.hasPrefix("u1:h:"))
+        XCTAssertEqual(ListCodeCache.digest(body("Альбом")).count, 64)
+    }
+
+    func testKeyOtherUserMisses() {
+        let live = body("Мой", playlistID: "pl_1")
+        cache.store("AbC1234", for: ListCodeCache.key(userId: "u1", body: live))
+        XCTAssertEqual(cache.code(for: ListCodeCache.key(userId: "u1", body: live)), "AbC1234")
+        XCTAssertNil(cache.code(for: ListCodeCache.key(userId: "u2", body: live)))
+    }
+
+    // MARK: кэш
+
+    func testCachePersistsAndClears() {
+        cache.store("AbC1234", for: "u1:pl:pl_1")
+        cache.store("bad", for: "u1:pl:pl_2")
+        XCTAssertNil(cache.code(for: "u1:pl:pl_2"), "невалидный код не кладём")
+        XCTAssertEqual(ListCodeCache(defaults: defaults).code(for: "u1:pl:pl_1"), "AbC1234")
+        cache.clear()
+        XCTAssertNil(cache.code(for: "u1:pl:pl_1"))
+        XCTAssertNil(defaults.object(forKey: ListCodeCache.storageKey))
+        XCTAssertNil(ListCodeCache(defaults: defaults).code(for: "u1:pl:pl_1"))
+    }
+
+    func testCacheKeepsNewestWithinLimit() {
+        for i in 0..<(ListCodeCache.limit + 5) { cache.store("AbC\(1000 + i)", for: "k\(i)") }
+        XCTAssertNil(cache.code(for: "k0"))
+        XCTAssertEqual(cache.code(for: "k\(ListCodeCache.limit + 4)"), "AbC\(1000 + ListCodeCache.limit + 4)")
+        cache.store("Zzz9999", for: "k10")
+        XCTAssertEqual(cache.code(for: "k10"), "Zzz9999")
+    }
+
+    func testSignOutClearsSharedCache() {
+        ListCodeCache.shared.store("AbC1234", for: "u1:pl:pl_signout")
+        ShareLinkClient.clearCodes()
+        XCTAssertNil(ListCodeCache.shared.code(for: "u1:pl:pl_signout"))
+    }
+
+    // MARK: первый и повторный тап
+
+    func testFirstTapInTimeIsReadyAndCached() async {
+        let probe = Probe()
+        let list = body("Первый", playlistID: "pl_a")
+        let out = await share(list, probe: probe) { .success("AbC1234") }
+        XCTAssertEqual(out, .ready(code: "AbC1234", cached: false))
+        XCTAssertEqual(cache.code(for: ListCodeCache.key(userId: "u1", body: list)), "AbC1234")
+        XCTAssertEqual(probe.remembered, 1)
+    }
+
+    func testSecondTapOfSnapshotNeedsNoNetwork() async {
+        let probe = Probe()
+        let list = body("Альбом")
+        _ = await share(list, probe: probe) { .success("AbC1234") }
+        let again = await share(list, probe: probe) { .failure(.offline) }
+        XCTAssertEqual(again, .ready(code: "AbC1234", cached: true))
+        XCTAssertEqual(probe.fetches, 1, "снимок не менялся — сервер второй раз не зовём")
+    }
+
+    func testSecondTapOfLiveListIsInstantAndResendsInBackground() async {
+        let probe = Probe()
+        let list = body("Мой", playlistID: "pl_b")
+        cache.store("AbC1234", for: ListCodeCache.key(userId: "u1", body: list))
+        let server = Latch()
+        let out = await share(list, probe: probe) {
+            await server.wait()
+            return .success("AbC1234")
+        }
+        XCTAssertEqual(out, .ready(code: "AbC1234", cached: true), "ответ сервера не ждём")
+        await waitFor { probe.fetches == 1 }
+        XCTAssertEqual(probe.fetches, 1, "тело живого списка уходит в фоне")
+        XCTAssertEqual(probe.remembered, 0)
+        server.open()
+        await ListShareFlow.settled()
+        XCTAssertEqual(probe.remembered, 1)
+        XCTAssertTrue(probe.resendFailed.isEmpty)
+    }
+
+    func testLiveBackgroundResendFailureQueuesResendLater() async {
+        let probe = Probe()
+        let list = body("Мой", playlistID: "pl_g")
+        cache.store("AbC1234", for: ListCodeCache.key(userId: "u1", body: list))
+        let out = await share(list, probe: probe) { .failure(.offline) }
+        XCTAssertEqual(out, .ready(code: "AbC1234", cached: true))
+        await waitFor { !probe.resendFailed.isEmpty }
+        XCTAssertEqual(probe.resendFailed, ["pl_g"], "не дошло — состав досылает ListShareLive")
+        XCTAssertEqual(probe.remembered, 0)
+    }
+
+    func testChangedLiveListDuringInflightStartsNewRequest() async {
+        let probe = Probe()
+        let old = Latch()
+        let before = body("Мой", playlistID: "pl_f", ref: "sc:42")
+        let after = body("Мой", playlistID: "pl_f", ref: "sc:99")
+        XCTAssertEqual(ListCodeCache.key(userId: "u1", body: before), ListCodeCache.key(userId: "u1", body: after))
+        let first = await share(before, wait: .milliseconds(10), probe: probe) {
+            await old.wait()
+            return .success("AbC1234")
+        }
+        XCTAssertEqual(first, .slow)
+        let second = await share(after, probe: probe) { .success("AbC1234") }
+        XCTAssertEqual(second, .ready(code: "AbC1234", cached: false))
+        XCTAssertEqual(probe.fetches, 2, "изменённый состав не присоединяется к старому запросу")
+        old.open()
+        await ListShareFlow.settled()
+    }
+
+    func testFinishedRequestDoesNotDropNewerInflight() async {
+        let probe = Probe()
+        let list = body("Один", playlistID: "pl_h")
+        let first = Latch()
+        let second = Latch()
+        _ = await share(list, wait: .milliseconds(10), probe: probe) { await first.wait(); return .success("AbC1234") }
+        ListShareFlow.forgetInflight()
+        _ = await share(list, wait: .milliseconds(10), probe: probe) { await second.wait(); return .success("AbC1234") }
+        await waitFor { probe.fetches == 2 }
+        first.open()
+        await waitFor { self.cache.code(for: ListCodeCache.key(userId: "u1", body: list)) != nil }
+        // код первого уже в кэше, но запись второго запроса жива — тап с тем же телом к нему присоединяется
+        cache.clear()
+        _ = await share(list, wait: .milliseconds(10), probe: probe) { .success("Zzz9999") }
+        XCTAssertEqual(probe.fetches, 2)
+        second.open()
+        await ListShareFlow.settled()
+    }
+
+    func testChangedSnapshotAsksAgainAndNeverReturnsOldCode() async {
+        let probe = Probe()
+        _ = await share(body("Альбом"), probe: probe) { .success("AbC1234") }
+        let out = await share(body("Альбом", ref: "sc:43"), probe: probe) { .success("Xyz7777") }
+        XCTAssertEqual(out, .ready(code: "Xyz7777", cached: false))
+        XCTAssertEqual(probe.fetches, 2)
+    }
+
+    func testOtherUserDoesNotGetCachedCode() async {
+        let probe = Probe()
+        let list = body("Мой", playlistID: "pl_c")
+        _ = await share(list, user: "u1", probe: probe) { .success("AbC1234") }
+        let out = await share(list, user: "u2", current: "u2", probe: probe) { .success("Qqq1111") }
+        XCTAssertEqual(out, .ready(code: "Qqq1111", cached: false))
+    }
+
+    // MARK: порог, fallback, поздний ответ
+
+    func testSlowAnswerIsFallbackAndLateCodeOnlyGoesToCache() async {
+        let probe = Probe()
+        let list = body("Медленный", playlistID: "pl_d")
+        let server = Latch()
+        let out = await share(list, wait: .milliseconds(10), probe: probe) {
+            await server.wait()
+            return .success("AbC1234")
+        }
+        XCTAssertEqual(out, .slow)
+        XCTAssertNil(cache.code(for: ListCodeCache.key(userId: "u1", body: list)))
+        server.open()
+        await ListShareFlow.settled()
+        XCTAssertEqual(cache.code(for: ListCodeCache.key(userId: "u1", body: list)), "AbC1234")
+        // следующий тап — мгновенный, без ожидания запроса
+        let again = await share(list, wait: .milliseconds(10), probe: probe) { .failure(.offline) }
+        XCTAssertEqual(again, .ready(code: "AbC1234", cached: true))
+    }
+
+    func testTapWhileRequestRunsDoesNotStartSecondRequest() async {
+        let probe = Probe()
+        let list = body("Один запрос")
+        let server = Latch()
+        let slow: @MainActor () async -> ListShareFlow.Fetched = {
+            await server.wait()
+            return .success("AbC1234")
+        }
+        let first = await share(list, wait: .milliseconds(10), probe: probe, fetch: slow)
+        XCTAssertEqual(first, .slow)
+        let second = await share(list, wait: .milliseconds(10), probe: probe, fetch: slow)
+        XCTAssertEqual(second, .slow)
+        server.open()
+        await ListShareFlow.settled()
+        XCTAssertEqual(probe.fetches, 1, "второй тап присоединился к идущему запросу")
+        let third = await share(list, probe: probe, fetch: slow)
+        XCTAssertEqual(third, .ready(code: "AbC1234", cached: true))
+    }
+
+    func testFailuresAreFallbackAndNothingIsCached() async {
+        let probe = Probe()
+        let list = body("Сбой")
+        let offline = await share(list, probe: probe) { .failure(.offline) }
+        XCTAssertEqual(offline, .failed(.offline))
+        let server = await share(list, probe: probe) { .failure(.server("boom")) }
+        XCTAssertEqual(server, .failed(.server("boom")))
+        XCTAssertNil(cache.code(for: ListCodeCache.key(userId: "u1", body: list)))
+        XCTAssertEqual(probe.remembered, 0)
+    }
+
+    func testSignedOutIsFailureWithoutRequest() async {
+        let probe = Probe()
+        let out = await share(body("Без входа"), user: nil, probe: probe) { .success("AbC1234") }
+        XCTAssertEqual(out, .failed(.signedOut))
+        XCTAssertEqual(probe.fetches, 0)
+    }
+
+    func testLateCodeAfterAccountSwitchIsNotCached() async {
+        let probe = Probe()
+        let list = body("Смена аккаунта", playlistID: "pl_e")
+        let server = Latch()
+        let out = await share(list, current: "u2", wait: .milliseconds(10), probe: probe) {
+            await server.wait()
+            return .success("AbC1234")
+        }
+        XCTAssertEqual(out, .slow)
+        server.open()
+        await ListShareFlow.settled()
+        XCTAssertEqual(probe.fetches, 1)
+        XCTAssertNil(cache.code(for: ListCodeCache.key(userId: "u1", body: list)))
+        XCTAssertEqual(probe.remembered, 0)
+    }
+
+    // MARK: номерок попытки на кнопке
+
+    func testAttemptGateRejectsStaleAndRepeatedAnswers() {
+        var gate = ShareAttemptGate()
+        let first = gate.begin()
+        XCTAssertTrue(gate.claim(first))
+        XCTAssertFalse(gate.claim(first), "ответ принимается один раз")
+        let second = gate.begin()
+        gate.invalidate()
+        XCTAssertFalse(gate.claim(second), "ушли с экрана или показан fallback — ответ не нужен")
+        let third = gate.begin()
+        XCTAssertFalse(gate.isCurrent(first))
+        XCTAssertTrue(gate.claim(third))
+    }
+}

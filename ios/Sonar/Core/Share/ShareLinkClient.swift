@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// Короткая ссылка «Поделиться» (docs/PACK_1.md §2): код у сервера `POST /api/share` — тело как хэш длинной ссылки
@@ -60,7 +61,11 @@ enum ShareLinkClient {
 
     /// Выход из аккаунта (`AccountStore.signedOut`) и тесты: коды прежнего пользователя забываем.
     @MainActor
-    static func clearCodes() { codeCache = [:] }
+    static func clearCodes() {
+        codeCache = [:]
+        ListCodeCache.shared.clear()
+        ListShareFlow.forgetInflight()
+    }
 
     /// Кто сейчас в аккаунте; `nil` — не вошёл (кэш не трогаем).
     @MainActor
@@ -213,6 +218,17 @@ enum ShareLinkClient {
         }
     }
 
+    /// «Поделиться» списком без долгого ожидания: код из кэша — сразу, иначе не дольше `ListShareFlow.firstWait`
+    /// (дальше fallback, а запрос идёт дальше и кладёт код в кэш). Публичный код создаётся только отсюда — по тапу.
+    @MainActor
+    static func shareList(body: JSONValue) async -> ListShareOutcome {
+        await ListShareFlow.share(
+            body: body, userId: signedInUserId(), cache: .shared, wait: ListShareFlow.firstWait,
+            currentUserId: { signedInUserId() },
+            fetch: { await listCode(body: body) },
+            onCode: { ListShareLive.shared.remember(source: body["source"].string) })
+    }
+
     /// Чем кончилось открытие `/p/<код>`: снимок, такого кода нет или сервер не ответил.
     enum Opened: Equatable {
         case ready(ListShare.Snapshot)
@@ -263,6 +279,238 @@ enum ShareLinkClient {
             return .missing
         } catch {
             return .failed
+        }
+    }
+}
+
+// MARK: - «Поделиться» плейлистом: кэш кода и быстрый ответ
+
+/// Чем кончилось «Поделиться» списком. Лист со ссылкой открывается только на `ready`; `slow` и `failed` — fallback.
+enum ListShareOutcome: Equatable, Sendable {
+    /// Короткая ссылка готова: из кэша (`cached`) или от сервера в пределах порога.
+    case ready(code: String, cached: Bool)
+    /// Код не пришёл за `firstWait`; запрос идёт дальше, пришедший код ляжет в кэш, но лист уже не откроется.
+    case slow
+    /// Офлайн, без входа или ошибка сервера.
+    case failed(ShareLinkClient.ListFailure)
+}
+
+/// Номерок попытки «Поделиться» на кнопке: поздний ответ или ответ после ухода с экрана не должен ничего показать.
+/// `claim` принимает ответ только свежей попытки и сразу закрывает её.
+struct ShareAttemptGate: Equatable, Sendable {
+    private(set) var current = 0
+
+    mutating func begin() -> Int {
+        current += 1
+        return current
+    }
+
+    mutating func invalidate() { current += 1 }
+
+    func isCurrent(_ ticket: Int) -> Bool { ticket == current }
+
+    mutating func claim(_ ticket: Int) -> Bool {
+        guard isCurrent(ticket) else { return false }
+        current += 1
+        return true
+    }
+}
+
+/// Коды коротких ссылок на списки: в памяти и в `UserDefaults`, ключ с id пользователя. Живой список (`source: pl:<id>`)
+/// — ключ (пользователь, source): сервер отдаёт один код навсегда, состав обновляет каждая отправка. Снимок без
+/// `source` — ключ (пользователь, хеш тела): изменённый список — другой ключ, старый код ему не отдаём.
+/// Выход из аккаунта — `ShareLinkClient.clearCodes`.
+@MainActor
+final class ListCodeCache {
+    static let shared = ListCodeCache()
+
+    nonisolated static let storageKey = "sonar.list_share_codes"
+    /// Сколько кодов помним (новые вытесняют старые).
+    nonisolated static let limit = 300
+
+    private struct Entry: Codable, Equatable {
+        var key: String
+        var code: String
+    }
+
+    private let defaults: UserDefaults
+    private var entries: [Entry]
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        let saved = defaults.data(forKey: Self.storageKey).flatMap { try? JSONDecoder().decode([Entry].self, from: $0) }
+        entries = Array((saved ?? []).filter { ShareLinkCodec.validCode($0.code) }.suffix(Self.limit))
+    }
+
+    /// Ключ кэша для тела `POST /api/share`.
+    nonisolated static func key(userId: String, body: JSONValue) -> String {
+        if let source = body["source"].string, ListShare.playlistID(ofSource: source) != nil {
+            return "\(userId):\(source)"
+        }
+        return "\(userId):h:\(digest(body))"
+    }
+
+    /// SHA-256 канонического тела (ключи по алфавиту) — одинаков между запусками.
+    nonisolated static func digest(_ body: JSONValue) -> String {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        let data = (try? encoder.encode(body)) ?? Data()
+        return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    }
+
+    func code(for key: String) -> String? {
+        entries.last(where: { $0.key == key })?.code
+    }
+
+    func store(_ code: String, for key: String) {
+        guard ShareLinkCodec.validCode(code) else { return }
+        entries.removeAll { $0.key == key }
+        entries.append(Entry(key: key, code: code))
+        if entries.count > Self.limit { entries.removeFirst(entries.count - Self.limit) }
+        if let data = try? JSONEncoder().encode(entries) { defaults.set(data, forKey: Self.storageKey) }
+    }
+
+    func clear() {
+        entries = []
+        defaults.removeObject(forKey: Self.storageKey)
+    }
+}
+
+/// Быстрый «Поделиться» списком: кэш → запрос с коротким порогом → fallback. Запрос порогом не отменяется: код,
+/// пришедший позже, ложится в кэш (следующий тап мгновенный), но результат первого тапа уже отдан — лист не откроется.
+@MainActor
+enum ListShareFlow {
+    typealias Fetched = Result<String, ShareLinkClient.ListFailure>
+
+    /// Сколько первый тап ждёт код, прежде чем показать fallback.
+    static let firstWait: Duration = ShareLinkClient.quickTimeout
+
+    /// Идущие запросы: ключ кэша + digest тела (у живого списка ключ кэша от состава не зависит, а запрос — зависит).
+    /// Повторный тап с тем же телом, пока запрос идёт, не плодит второй; с изменённым — уходит новый.
+    /// `token` — чья это запись: завершившийся запрос не стирает запись более нового.
+    private struct Running {
+        let token: UUID
+        let task: Task<Fetched, Never>
+    }
+
+    private static var inflight: [String: Running] = [:]
+
+    static func forgetInflight() { inflight = [:] }
+
+    /// Для тестов: дождаться всех идущих запросов (вместе с их записью в кэш).
+    static func settled() async {
+        for running in Array(inflight.values) { _ = await running.task.value }
+    }
+
+    /// Разовая отдача результата гонки «ответ или таймер»: continuation резюмится ровно один раз.
+    @MainActor
+    private final class Gate {
+        private var continuation: CheckedContinuation<Fetched?, Never>?
+        var timer: Task<Void, Never>?
+
+        init(_ continuation: CheckedContinuation<Fetched?, Never>) {
+            self.continuation = continuation
+        }
+
+        func finish(_ value: Fetched?) {
+            guard let continuation = continuation else { return }
+            self.continuation = nil
+            timer?.cancel()
+            continuation.resume(returning: value)
+        }
+    }
+
+    private static func millis(_ duration: Duration) -> Int {
+        let parts = duration.components
+        return Int(parts.seconds) * 1000 + Int(parts.attoseconds / 1_000_000_000_000_000)
+    }
+
+    /// Запрос кода (один на ключ). Ответ сам кладёт код в кэш, если аккаунт тот же; в журнал — только время и исход.
+    private static func request(
+        key: String,
+        inflightKey: String,
+        userId: String,
+        cache: ListCodeCache,
+        currentUserId: @escaping @MainActor () -> String?,
+        fetch: @escaping @MainActor () async -> Fetched,
+        onCode: @escaping @MainActor () -> Void
+    ) -> Task<Fetched, Never> {
+        if let running = inflight[inflightKey] { return running.task }
+        let started = ContinuousClock.now
+        let token = UUID()
+        let task = Task { @MainActor () -> Fetched in
+            let result = await fetch()
+            if ListShareFlow.inflight[inflightKey]?.token == token { ListShareFlow.inflight[inflightKey] = nil }
+            let took = ListShareFlow.millis(started.duration(to: .now))
+            switch result {
+            case let .success(code):
+                CrashLog.note("«Поделиться» списком: код от сервера за \(took) мс")
+                if currentUserId() == userId, ShareLinkCodec.validCode(code) {
+                    cache.store(code, for: key)
+                    onCode()
+                }
+            case let .failure(why):
+                CrashLog.warn("«Поделиться» списком: запрос кода не удался за \(took) мс (\(String(describing: why)))")
+            }
+            return result
+        }
+        inflight[inflightKey] = Running(token: token, task: task)
+        return task
+    }
+
+    private static func race(_ task: Task<Fetched, Never>, wait: Duration) async -> Fetched? {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Fetched?, Never>) in
+            let gate = Gate(continuation)
+            Task { @MainActor in gate.finish(await task.value) }
+            gate.timer = Task { @MainActor in
+                try? await Task.sleep(for: wait)
+                gate.finish(nil)
+            }
+        }
+    }
+
+    /// Не вошёл — `failed(.signedOut)`. Код в кэше — `ready` сразу (у живого списка состав в фоне обновится тем же
+    /// кодом). Иначе — запрос и ожидание не дольше `wait`: успел — `ready`, ошибка — `failed`, не успел — `slow`.
+    static func share(
+        body: JSONValue,
+        userId: String?,
+        cache: ListCodeCache,
+        wait: Duration,
+        currentUserId: @escaping @MainActor () -> String?,
+        fetch: @escaping @MainActor () async -> Fetched,
+        onCode: @escaping @MainActor () -> Void,
+        onLiveResendFailed: @escaping @MainActor (String) -> Void = { ListShareLive.shared.edited($0) }
+    ) async -> ListShareOutcome {
+        let started = ContinuousClock.now
+        func logged(_ outcome: ListShareOutcome, _ what: String) -> ListShareOutcome {
+            CrashLog.note("«Поделиться» списком: \(what), \(millis(started.duration(to: .now))) мс от тапа")
+            return outcome
+        }
+        guard let userId = userId else { return logged(.failed(.signedOut), "fallback, нет входа") }
+        let key = ListCodeCache.key(userId: userId, body: body)
+        let inflightKey = "\(key)|\(ListCodeCache.digest(body))"
+        let startRequest = {
+            request(key: key, inflightKey: inflightKey, userId: userId, cache: cache, currentUserId: currentUserId,
+                    fetch: fetch, onCode: onCode)
+        }
+        if let hit = cache.code(for: key) {
+            // живой список: сервер отдаст тот же код и обновит состав — старый снимок по ссылке не остаётся;
+            // не дошло — состав досылает `ListShareLive` позже (как при обычной правке плейлиста)
+            if let id = ListShare.playlistID(ofSource: body["source"].string) {
+                let running = startRequest()
+                Task { @MainActor in
+                    if case .failure = await running.value { onLiveResendFailed(id) }
+                }
+            }
+            return logged(.ready(code: hit, cached: true), "ссылка из кэша")
+        }
+        guard let result = await race(startRequest(), wait: wait) else { return logged(.slow, "fallback, код не успел") }
+        switch result {
+        case let .success(code):
+            guard ShareLinkCodec.validCode(code) else { return logged(.failed(.server("bad_code")), "fallback, плохой код") }
+            return logged(.ready(code: code, cached: false), "ссылка от сервера")
+        case let .failure(why):
+            return logged(.failed(why), "fallback, ошибка")
         }
     }
 }

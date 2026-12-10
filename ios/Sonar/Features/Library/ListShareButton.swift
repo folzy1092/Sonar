@@ -1,8 +1,10 @@
 import SwiftUI
 
 /// «Поделиться» плейлистом или альбомом (`docs/PACK_2.md` §7, ПК — `lib/list-share-action.ts`): снимок уходит на
-/// сервер, в лист «Поделиться» — ссылка `try-sonar.ru/p/<код>`. Без входа и в офлайне кода не выдать — тогда прежнее:
-/// `fallback` (текст списка или ссылка сервиса) обычным `ShareLink`.
+/// сервер, в лист «Поделиться» — ссылка `try-sonar.ru/p/<код>`. Повторный тап — код из кэша без сети
+/// (`ListCodeCache`); первый ждёт код не дольше `ListShareFlow.firstWait`, иначе сразу `fallback` (текст списка или
+/// ссылка сервиса), а запрос доходит в фоне и кладёт код в кэш. Без входа и в офлайне — `fallback` обычным `ShareLink`.
+/// (ПК кэш кода пока не держит.)
 struct ListShareButton: View {
     let kind: String
     let name: String
@@ -17,6 +19,7 @@ struct ListShareButton: View {
     @Environment(Router.self) private var router
     @State private var sharing = false
     @State private var shareItem: ListShareItem?
+    @State private var gate = ShareAttemptGate()
 
     private var online: Bool { !offline.isOn && AccountStore.shared.signedIn }
 
@@ -45,37 +48,64 @@ struct ListShareButton: View {
         }
         .buttonStyle(PressableStyle(scale: 0.92))
         .accessibilityLabel(t("Поделиться"))
+        .onDisappear {
+            gate.invalidate()
+            sharing = false
+        }
         .sheet(item: $shareItem) { item in
-            ActivitySheet(items: [item.url]) { _ in }
+            ActivitySheet(items: item.items) { _ in }
                 .presentationDetents([.medium, .large])
         }
     }
 
     private func share() {
+        guard !sharing else { return }
         guard let body = ListShare.body(kind: kind, name: name, tracks: tracks, artist: artist, cover: cover,
                                      playlistID: playlistID) else {
             router.say(t("Нечем делиться — в списке нет треков из сервисов"))
             return
         }
         sharing = true
+        let ticket = gate.begin()
         let lang = currentLang().rawValue
         Task {
-            let result = await ShareLinkClient.listCode(body: body)
+            let outcome = await ShareLinkClient.shareList(body: body)
+            // ушли с экрана или попытка уже закрыта — ничего не показываем (поздний код лишь лёг в кэш)
+            guard gate.claim(ticket) else { return }
             sharing = false
-            switch result {
-            case let .success(code):
-                ListShareLive.shared.remember(source: body["source"].string)
-                if let url = ListShare.url(code: code, lang: lang) { shareItem = ListShareItem(url: url) }
-            case .failure(.offline): router.say(t("В офлайне ссылку не сделать"))
-            case .failure(.signedOut): router.say(t("Войди в аккаунт Sonar, чтобы делиться плейлистами"))
-            case .failure(.timeout): router.say(t("Сервер Sonar не ответил. Попробуй ещё раз чуть позже."))
-            case let .failure(.server(why)): router.say(t("Не получилось сделать ссылку: {error}", ["error": why]))
+            present(outcome, lang: lang)
+        }
+    }
+
+    /// Короткая ссылка — в лист «Поделиться»; не успели, офлайн или сбой — сразу fallback (текст списка или ссылка
+    /// сервиса), а если его нет — тост.
+    private func present(_ outcome: ListShareOutcome, lang: String) {
+        switch outcome {
+        case let .ready(code, _):
+            if let url = ListShare.url(code: code, lang: lang) {
+                shareItem = ListShareItem(items: [url])
+            } else {
+                showFallback(t("Не получилось сделать ссылку: {error}", ["error": "bad_code"]))
             }
+        // запрос ещё идёт и дойдёт в фоне — «не ответил» тут было бы неправдой
+        case .slow: showFallback(t("Готовим ссылку…"))
+        case .failed(.offline): showFallback(t("В офлайне ссылку не сделать"))
+        case .failed(.signedOut): showFallback(t("Войди в аккаунт Sonar, чтобы делиться плейлистами"))
+        case .failed(.timeout): showFallback(t("Сервер Sonar не ответил. Попробуй ещё раз чуть позже."))
+        case let .failed(.server(why)): showFallback(t("Не получилось сделать ссылку: {error}", ["error": why]))
+        }
+    }
+
+    private func showFallback(_ message: String) {
+        if let fallback, !fallback.isEmpty {
+            shareItem = ListShareItem(items: [fallback])
+        } else {
+            router.say(message)
         }
     }
 }
 
 private struct ListShareItem: Identifiable {
-    let url: URL
-    var id: String { url.absoluteString }
+    let id = UUID()
+    let items: [Any]
 }
