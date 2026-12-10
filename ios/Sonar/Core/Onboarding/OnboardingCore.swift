@@ -3,7 +3,7 @@ import Foundation
 // Ядро первого запуска (docs/ONBOARDING.md §2–4): кому что показывать, порядок подсказок, ключи настроек.
 // Чистая логика, без SwiftUI и стора. Правила менять в обоих местах (+ onboarding.fixture.json): ПК —
 // `windows/src/lib/onboarding-core.ts`, оба теста гоняют один и тот же `windows/src/lib/onboarding.fixture.json`.
-// Тексты подсказок здесь не хранятся — только id и порядок (тексты — `Strings+Onboarding.swift`, этап Э5).
+// Тексты подсказок здесь не хранятся — только id и порядок (тексты — `windows/src/i18n/*/onboarding.ts`, в iPhone попадают через `gen-i18n.mjs`).
 
 enum OnboardingCore {
     /// Поток пройден или пропущен на этом устройстве. Локальный ключ, не синкается.

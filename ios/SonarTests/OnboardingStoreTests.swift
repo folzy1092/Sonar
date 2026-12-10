@@ -307,6 +307,163 @@ final class OnboardingStoreTests: XCTestCase {
         XCTAssertNil(store.connectedServices)
     }
 
+    // MARK: подсказки (шаг 3)
+
+    private func tipsStore(newAccount: Bool = true) async -> OnboardingStore {
+        source.signedIn = true
+        source.services = [.sc]
+        let store = makeStore()
+        if newAccount { store.markCreatedHere() }
+        await store.refresh()
+        return store
+    }
+
+    func testAcceptOfferStartsTips() async {
+        let store = await tipsStore(newAccount: false)
+        XCTAssertEqual(store.step, .tipsOffer)
+        XCTAssertTrue(store.offerOn)
+        XCTAssertFalse(store.tipsOn)
+        store.acceptOffer()
+        XCTAssertEqual(store.step, .tips)
+        XCTAssertTrue(store.tipsOn)
+        XCTAssertFalse(store.done)
+    }
+
+    func testDeclineOfferFinishesFlow() async {
+        let store = await tipsStore(newAccount: false)
+        store.declineOffer()
+        XCTAssertEqual(store.step, .hidden)
+        XCTAssertTrue(store.done, "«Не надо» — поток пройден")
+    }
+
+    func testOfferAnswersDoNothingOutsideTheOffer() async {
+        let store = await tipsStore()
+        XCTAssertEqual(store.step, .tips)
+        store.declineOffer()
+        XCTAssertEqual(store.step, .tips, "новый аккаунт без плашки: «Не надо» ничего не закрывает")
+        XCTAssertFalse(store.done)
+        store.acceptOffer()
+        XCTAssertEqual(store.step, .tips)
+    }
+
+    func testTipsGoInCoreOrderAndSkipInvisibleOnes() async {
+        let store = await tipsStore()
+        let onScreen: Set<String> = ["search", "library", "settings"]
+        let visible: (String) -> Bool = { onScreen.contains($0) }
+        XCTAssertEqual(store.pickTip(visible: visible), "search")
+        store.advanceTip("search", visible: visible)
+        XCTAssertEqual(store.seenTips, ["search"])
+        XCTAssertEqual(store.pickTip(visible: visible), "library", "mix и player не на экране — пропущены")
+        store.advanceTip("library", visible: visible)
+        XCTAssertEqual(store.step, .tips)
+        store.advanceTip("settings", visible: visible)
+        XCTAssertEqual(store.seenTips, ["search", "library", "settings"])
+        XCTAssertEqual(store.step, .hidden, "показывать нечего — поток пройден")
+        XCTAssertTrue(store.done)
+    }
+
+    func testAdvanceTipKeepsFlowWhileSomethingVisibleIsLeft() async {
+        let store = await tipsStore()
+        store.advanceTip("search", visible: { _ in true })
+        XCTAssertEqual(store.step, .tips)
+        XCTAssertFalse(store.done)
+        XCTAssertEqual(store.pickTip(visible: { _ in true }), "mix")
+    }
+
+    func testMarkTipSeenHasNoDuplicatesAndPersistsAsJSON() {
+        let store = makeStore()
+        store.markTipSeen("mix")
+        store.markTipSeen("mix")
+        store.markTipSeen("sync")
+        XCTAssertEqual(store.seenTips, ["mix", "sync"])
+        XCTAssertEqual(settings.string(OnboardingCore.tipsKey), #"["mix","sync"]"#)
+    }
+
+    func testAdvanceTipOutsideTipsStepDoesNothing() async {
+        let store = await tipsStore(newAccount: false)
+        XCTAssertEqual(store.step, .tipsOffer)
+        store.advanceTip("search", visible: { _ in false })
+        XCTAssertEqual(store.seenTips, [])
+        XCTAssertEqual(store.step, .tipsOffer)
+    }
+
+    func testShowTipsAgainReplaysInMemoryAndKeepsDoneOnDisk() async {
+        settings.set(OnboardingCore.doneKey, true)
+        source.signedIn = true
+        let store = makeStore()
+        store.markTipSeen("search")
+        XCTAssertTrue(store.canShowTipsAgain)
+        store.showTipsAgain()
+        XCTAssertEqual(store.step, .tips)
+        XCTAssertEqual(store.seenTips, [], "показанные забыты")
+        XCTAssertTrue(store.replay)
+        XCTAssertTrue(store.done, "done на диске не сбрасываем: закрыли посреди повтора — плашка не вернётся")
+        XCTAssertTrue(settings.bool(OnboardingCore.doneKey))
+
+        store.advanceTip("search", visible: { $0 == "search" })
+        XCTAssertEqual(store.step, .hidden)
+        XCTAssertFalse(store.replay)
+        XCTAssertTrue(store.done)
+    }
+
+    func testShowTipsAgainSurvivesRestartAsNothing() async {
+        settings.set(OnboardingCore.doneKey, true)
+        source.signedIn = true
+        makeStore().showTipsAgain()
+        let next = makeStore()   // новый запуск: память пуста, на диске done
+        XCTAssertEqual(next.step, .hidden)
+        await next.refresh()
+        XCTAssertEqual(next.step, .hidden)
+    }
+
+    func testShowTipsAgainIsBlockedOfflineAndSignedOut() {
+        settings.set(OnboardingCore.doneKey, true)
+        let store = makeStore()
+        XCTAssertFalse(store.canShowTipsAgain, "без входа")
+        store.showTipsAgain()
+        XCTAssertFalse(store.replay)
+        XCTAssertEqual(store.step, .account, "подсказки не начались: человеку по-прежнему нужен вход")
+        source.signedIn = true
+        source.offline = true
+        XCTAssertFalse(store.canShowTipsAgain, "офлайн-режим")
+        store.showTipsAgain()
+        XCTAssertFalse(store.replay)
+        XCTAssertEqual(store.step, .hidden)
+        source.offline = false
+        XCTAssertTrue(store.canShowTipsAgain)
+    }
+
+    func testOfflineHidesReplayAndLeavingItBringsItBack() {
+        settings.set(OnboardingCore.doneKey, true)
+        source.signedIn = true
+        let store = makeStore()
+        store.showTipsAgain()
+        source.offline = true
+        XCTAssertEqual(store.step, .hidden)
+        source.offline = false
+        XCTAssertEqual(store.step, .tips)
+    }
+
+    func testResetEndsReplay() {
+        settings.set(OnboardingCore.doneKey, true)
+        source.signedIn = true
+        let store = makeStore()
+        store.showTipsAgain()
+        store.reset()
+        XCTAssertFalse(store.replay)
+        XCTAssertEqual(store.step, .hidden)
+    }
+
+    func testShowTipsAgainAfterPostponeReplaysToo() async {
+        source.signedIn = true
+        let store = makeStore()
+        await store.refresh()
+        store.postpone()
+        XCTAssertEqual(store.step, .hidden)
+        store.showTipsAgain()
+        XCTAssertEqual(store.step, .tips)
+    }
+
     // MARK: хуки AccountStore
 
     private func makeAccount(api: FakeAPI) -> AccountStore {

@@ -101,4 +101,15 @@ enum Tab: String, CaseIterable, Identifiable {
         case .profile: .settings
         }
     }
+
+    /// Подсказка первого запуска на значке вкладки (`OnboardingCore.tipIDs`); у Главной своей нет (там «mix» — на самой Главной).
+    /// Профиль — это настройки: подсказка «Настройки» стоит на нём.
+    var tipID: String? {
+        switch self {
+        case .home: nil
+        case .library: "library"
+        case .search: "search"
+        case .profile: "settings"
+        }
+    }
 }

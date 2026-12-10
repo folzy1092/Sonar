@@ -3,7 +3,9 @@ import Observation
 
 // Поток первого запуска на iPhone (docs/ONBOARDING.md §2–§3, этап Э4): состояние поверх ядра. Кому и что показывать,
 // решает только `OnboardingCore.startStep`; здесь — на каком шаге мы, создан ли аккаунт в этом потоке, ждём ли синк.
-// Зеркало — ПК `windows/src/lib/onboarding.svelte.ts`, **менять в обоих местах**. Экраны — Э4 шаг b (RootView / карточки).
+// Зеркало — ПК `windows/src/lib/onboarding.svelte.ts`, **менять в обоих местах**. Экраны шагов 1–2 — `OnboardingView`,
+// подсказки (шаг 3, Э5) — `OnboardingTips.swift`: берут отсюда `step` (`tips` / `tipsOffer`), `pickTip` и `advanceTip` (порядок и
+// пропуск невидимых — `OnboardingCore.nextTip`), `acceptOffer` / `declineOffer`, `finish` («Пропустить») и `showTipsAgain`.
 
 /// То, что стор знает не сам: аккаунт, офлайн-режим, сервисы. Протокол — чтобы тестировать логику без сети и Keychain.
 @MainActor
@@ -34,6 +36,8 @@ final class OnboardingStore {
     private(set) var postponed = false
     /// Идёт ожидание первого синка (≤ `syncWaitSeconds`): экран держит загрузку, а не карточки.
     private(set) var waitingSync = false
+    /// Идёт повтор подсказок из «О приложении»: `done` на диске не трогаем, а потоку считаем его снятым — только в памяти.
+    private(set) var replay = false
     /// Какие сервисы подключены; nil — ещё не читали. Единственное место подсчёта: экран шага 2 читает отсюда.
     private(set) var connectedServices: [ServiceID]?
     /// Сколько сервисов подключено; nil — ещё не читали.
@@ -92,7 +96,7 @@ final class OnboardingStore {
     private func input(connected: Int, offline: Bool? = nil) -> OnboardingCore.StartInput {
         // сервер выключен — для потока он всё равно что не отвечает (как `AccountStore.needsGate`)
         OnboardingCore.StartInput(signedIn: sources.signedIn, serverReachable: sources.serverEnabled && sources.serverReachable,
-                                  isNewAccount: createdHere, connectedServices: connected, done: done,
+                                  isNewAccount: createdHere, connectedServices: connected, done: done && !replay,
                                   offline: offline ?? sources.offline)
     }
 
@@ -174,7 +178,59 @@ final class OnboardingStore {
     /// Поток пройден или пропущен: больше не показывать.
     func finish() {
         settings.set(OnboardingCore.doneKey, OnboardingCore.skipAll())
+        replay = false
         held = nil
+    }
+
+    // MARK: подсказки (шаг 3)
+
+    /// Подсказки идут прямо сейчас.
+    var tipsOn: Bool { step == .tips }
+
+    /// Старому аккаунту показано «Показать, что где?» (ждёт ответа).
+    var offerOn: Bool { step == .tipsOffer }
+
+    /// «Показать» на предложении: подсказки начинаются.
+    func acceptOffer() {
+        if held == .tipsOffer { held = .tips }
+    }
+
+    /// «Не надо» на предложении: поток считается пройденным.
+    func declineOffer() {
+        if held == .tipsOffer { finish() }
+    }
+
+    /// Подсказка показана: запомнить (список без дублей, на диск — JSON-строкой).
+    func markTipSeen(_ id: String) {
+        let list = OnboardingCore.markSeen(seenTips, id)
+        let json = (try? JSONEncoder().encode(list)).flatMap { String(data: $0, encoding: .utf8) } ?? "[]"
+        settings.set(OnboardingCore.tipsKey, .string(json))
+    }
+
+    /// Следующая не показанная подсказка, чей элемент сейчас на экране; nil — показывать нечего.
+    func pickTip(visible: (String) -> Bool) -> String? {
+        OnboardingCore.nextTip(seen: seenTips, visible: visible)
+    }
+
+    /// «Дальше»: подсказка показана. Дальше показывать нечего (остальные скрыты или кончились) — поток пройден.
+    func advanceTip(_ id: String, visible: (String) -> Bool) {
+        guard held == .tips else { return }
+        markTipSeen(id)
+        if pickTip(visible: visible) == nil { finish() }
+    }
+
+    /// Можно ли запустить подсказки: вошёл и не офлайн-режим (правило ядра `startStep`).
+    var canShowTipsAgain: Bool { sources.signedIn && !sources.offline }
+
+    /// «Показать подсказки снова» в «О приложении»: забыть показанные, начать сразу. Повтор держится в памяти
+    /// (`replay`, `held`), `done` на диске остаётся: закрыли приложение посреди повтора — следующий запуск не вернёт плашку.
+    func showTipsAgain() {
+        guard canShowTipsAgain else { return }
+        settings.set(OnboardingCore.tipsKey, .string("[]"))
+        replay = true
+        postponed = false
+        decided = true
+        held = .tips
     }
 
     /// Выход из аккаунта, отозванная сессия или бан: следующий вход решает заново.
@@ -183,6 +239,7 @@ final class OnboardingStore {
         timer?.cancel()
         timer = nil
         held = nil
+        replay = false
         createdHere = false
         postponed = false
         decided = false

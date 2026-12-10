@@ -27,6 +27,7 @@ struct RootView: View {
         // Сервер лёг или включён офлайн-режим — потока нет. Заблокированному шаг 1 показывает срок и причину.
         // Какой шаг и есть ли он, решает `OnboardingStore.step` (аккаунт, сервер и офлайн-режим ядро читает само).
         app
+            .onboardingTips(blocked: tipsBlocked, lift: chromeHeight)
             .onboardingFlow()
             .onChange(of: offline.isOn) { _, on in
                 // выключили офлайн — заново спросить сервер: может, пора показать вход
@@ -120,6 +121,11 @@ struct RootView: View {
 
     /// Панели нет: экран сам её прячет или открыта клавиатура.
     private var barGone: Bool { chrome.barHidden || keyboardUp }
+
+    /// Подсказки первого запуска молчат: панели нет или поверх приложения лист, плеер, вход SoundCloud.
+    private var tipsBlocked: Bool {
+        barGone || router.playerOpen || router.trackMenu != nil || showUpdate || SoundCloudRelogin.shared.signingIn
+    }
 
     /// Сколько нижняя панель занимает сейчас — по тому же правилу сворачивания, что и сама панель.
     private var chromeHeight: CGFloat {
@@ -473,6 +479,8 @@ struct BottomChrome: View {
                     TabIcon(tab: tab, selected: selected, title: titles, small: style == .compact || titles)
                         .frame(width: collapsed ? Self.circle : cell, height: collapsed ? Self.circle : barH)
                         .contentShape(Rectangle())
+                        // подсказка первого запуска: значок виден (не спрятан в круг) и панель не ушла вниз
+                        .onboardingTip(tab.tipID, active: visible && !nested)
                         .onTapGesture { tapped(tab, collapsed: collapsed) }
                         .scaleEffect(visible ? 1 : 0.5)
                         .opacity(visible ? 1 : 0)
@@ -494,6 +502,7 @@ struct BottomChrome: View {
                     MiniPlayer(compact: collapsed, open: openPlayer)
                         .background(MiniPlayerSurface(height: miniHeight))
                         .frame(width: max(0, miniRight - miniLeft), height: miniHeight)
+                        .onboardingTip("player")
                         .position(x: (miniLeft + miniRight) / 2, y: miniY)
                         .transition(.offset(y: 40).combined(with: .opacity))
                         .zIndex(3)

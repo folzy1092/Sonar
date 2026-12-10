@@ -79,6 +79,8 @@ struct HomeView: View {
     private var online: some View {
         VStack(alignment: .leading, spacing: 0) {
             waveTitle
+                // подсказка первого запуска: Главная открыта и на её корне (под другой вкладкой или вложенной страницей — нет)
+                .onboardingTip("mix", active: active && router.depth(.home) == 0)
                 .padding(.top, 6)
             RecapInvite()
             // «Сейчас слушают друзья» — только когда кто-то из друзей играет (сам прячется)

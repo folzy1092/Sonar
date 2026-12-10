@@ -24,6 +24,8 @@ struct AboutSection: View {
     @Environment(UpdateChecker.self) private var checker
     @Environment(SettingsStore.self) private var settings
     @Environment(Router.self) private var router
+    @Environment(ChromeState.self) private var chrome
+    @Environment(OfflineMode.self) private var offline
     @Environment(\.openURL) private var openURL
     @State private var mark: Mark = .idle
     @State private var turns = 0.0
@@ -92,6 +94,8 @@ struct AboutSection: View {
                 }
             }
 
+            tipsAgainBlock
+
             journalBlock
 
             Button(role: .destructive) {
@@ -116,6 +120,39 @@ struct AboutSection: View {
         .frame(maxWidth: .infinity)
         .padding(.top, 10)
         .navigationDestination(isPresented: $showUpdate) { UpdateView() }
+    }
+
+    /// «Показать подсказки снова» (docs/ONBOARDING.md §3): повтор шага 3 с Главной. Без входа и в офлайн-режиме выключена,
+    /// под кнопкой — почему (как на ПК, `About.svelte`).
+    private var tipsAgainBlock: some View {
+        let store = OnboardingStore.shared
+        let allowed = store.canShowTipsAgain
+        let note = allowed ? "Коротко покажу, что где в приложении"
+            : offline.isOn ? "В офлайн-режиме подсказки не показываются" : "Подсказки покажутся после входа"
+        return VStack(spacing: 6) {
+            Button {
+                // подсказки стоят на настоящем интерфейсе: на Главную, панель развёрнута, корень прокручен к началу
+                store.showTipsAgain()
+                chrome.select(.home)
+                router.goToTop(.home)
+            } label: {
+                HStack(spacing: 8) {
+                    SonarIcon(.refresh, size: 18)
+                    Text(t("Показать подсказки снова")).sonarFont(.small, weight: .semibold)
+                }
+                .foregroundStyle(Theme.text)
+                .frame(maxWidth: .infinity, minHeight: 46)
+                .background(Theme.card, in: Capsule())
+                .overlay(Capsule().strokeBorder(Theme.line))
+                .opacity(allowed ? 1 : 0.45)
+            }
+            .buttonStyle(PressableStyle(scale: 0.96))
+            .disabled(!allowed)
+            Text(t(note))
+                .sonarFont(.meta)
+                .foregroundStyle(Theme.textTertiary)
+                .multilineTextAlignment(.center)
+        }
     }
 
     @ViewBuilder
