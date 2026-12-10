@@ -87,14 +87,19 @@ jobs:
           print(f"даты: {len(seen)} файлов")
           PY
 
+      - name: Версия образа раннера
+        # новый образ меняет даты заголовков Xcode — модули Clang из старого кэша тогда не собираются
+        id: image
+        run: echo "v=${ImageVersion:-unknown}" >> "$GITHUB_OUTPUT"
+
       - name: Кэш тестовой сборки
         uses: actions/cache@v4
         with:
           path: ios/build/DD
-          # свой ключ на каждый коммит (кэш неизменяем), восстановление — с последнего того же Xcode и тех же пакетов
-          key: ios-dd-${{ env.XCODE }}-${{ hashFiles('ios/project.yml', 'ios/Packages/**/Package.swift') }}-${{ github.sha }}
+          # свой ключ на каждый коммит (кэш неизменяем), восстановление — с последнего того же образа, Xcode и пакетов
+          key: ios-dd-${{ steps.image.outputs.v }}-${{ env.XCODE }}-${{ hashFiles('ios/project.yml', 'ios/Packages/**/Package.swift') }}-${{ github.sha }}
           restore-keys: |
-            ios-dd-${{ env.XCODE }}-${{ hashFiles('ios/project.yml', 'ios/Packages/**/Package.swift') }}-
+            ios-dd-${{ steps.image.outputs.v }}-${{ env.XCODE }}-${{ hashFiles('ios/project.yml', 'ios/Packages/**/Package.swift') }}-
 
       - name: Тестовая пара для подписи
         # самоподписанный сертификат на два дня — только для SigningTests (zsign подписывает фиктивный
