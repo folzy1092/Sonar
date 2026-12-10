@@ -4,7 +4,7 @@ import SwiftUI
 /// скринах `IMG_6770..6774`.
 struct CircleButton: View {
     let icon: IconName
-    var size: CGFloat = 52
+    var size: CGFloat = ListenCapsuleMetrics.circleSide
     var iconSize: CGFloat = 22
     var filled = false
     var label: String = ""
@@ -54,23 +54,27 @@ struct AccentCapsuleButton: View {
 struct ListenCapsuleButton: View {
     let playing: Bool
     var height: CGFloat = 52
+    /// Нижняя граница ширины капсулы; 0 — как раньше, по месту (экран подборки передаёт `ListenCapsuleMetrics.minimumWidth`).
+    var minWidth: CGFloat = 0
     let action: @MainActor () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 10) {
+            HStack(spacing: ListenCapsuleMetrics.iconSpacing) {
                 ZStack {
                     morphIcon(.play, shown: !playing, angle: 30)
                     morphIcon(.pause, shown: playing, angle: -30)
                 }
-                .frame(width: 24, height: 24)
+                .frame(width: ListenCapsuleMetrics.iconSide, height: ListenCapsuleMetrics.iconSide)
                 Text(playing ? t("Пауза") : t("Слушать"))
-                    .font(.system(size: 18, weight: .semibold))
+                    .font(.system(size: ListenCapsuleMetrics.fontSize, weight: .semibold))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
                     .contentTransition(.opacity)
             }
             .foregroundStyle(Theme.accentInk)
-            .frame(maxWidth: .infinity)
+            .frame(minWidth: minWidth, maxWidth: .infinity)
             .frame(height: height)
             .background(Theme.accent, in: Capsule())
             .contentShape(Capsule())

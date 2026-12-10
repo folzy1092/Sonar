@@ -32,6 +32,8 @@ struct PlaylistScreen: View {
     @State private var query = ""
     @State private var filter: LibraryView.SourceFilter = .all
     @State private var showMenu = false
+    /// Ширина ряда действий (`onGeometryChange`) — по ней `actions` выбирает один ряд или два.
+    @State private var actionsWidth: CGFloat = 0
     /// Лист «Пригласить друга» для своего плейлиста (id).
     @State private var inviteFor: String?
     /// «Выйти из совместного плейлиста?» — подтверждение, как на ПК (id, мой ник).
@@ -409,36 +411,59 @@ struct PlaylistScreen: View {
             .opacity(editing ? 0 : 1)
     }
 
+    /// Один ряд, если капсуле «Слушать» остаётся не меньше `ListenCapsuleMetrics.minimumWidth`; иначе капсула во всю
+    /// ширину, а все круглые кнопки — вторым рядом по центру. Иерархия одна (`AnyLayout` меняет только раскладку),
+    /// поэтому `@State` кнопок (крутилка «Поделиться», открытый лист) переживает смену раскладки.
     private var actions: some View {
-        HStack(spacing: 12) {
-            ListenCapsuleButton(playing: listen.showsPause) {
-                switch listen {
-                case .pause: engine.pause()
-                case .resume: engine.resume()
-                case .start: play(shuffle: false)
-                }
+        let oneRow = ListenCapsuleMetrics.fitsInOneRow(available: actionsWidth, circleCount: circleCount)
+        let layout = oneRow
+            ? AnyLayout(HStackLayout(spacing: ListenCapsuleMetrics.rowSpacing))
+            : AnyLayout(VStackLayout(spacing: ListenCapsuleMetrics.rowSpacing))
+        return layout {
+            listenButton
+            HStack(spacing: ListenCapsuleMetrics.rowSpacing) { secondaryActions }
+        }
+        .frame(maxWidth: .infinity)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { actionsWidth = $0 }
+    }
+
+    /// Сколько круглых кнопок в `secondaryActions` (условия — те же, что там).
+    private var circleCount: Int {
+        1 + (editable ? 1 : 0) + (canSaveMine ? 1 : 0) + (tracks.isEmpty ? 0 : 1)
+    }
+
+    private var listenButton: some View {
+        ListenCapsuleButton(playing: listen.showsPause, minWidth: ListenCapsuleMetrics.minimumWidth) {
+            switch listen {
+            case .pause: engine.pause()
+            case .resume: engine.resume()
+            case .start: play(shuffle: false)
+            }
+        }
+        .disabled(tracks.isEmpty)
+    }
+
+    @ViewBuilder
+    private var secondaryActions: some View {
+        CircleButton(icon: .shuffle, label: t("Перемешать")) { play(shuffle: true) }
+            .disabled(tracks.isEmpty)
+        if editable {
+            CircleButton(icon: .edit, label: "Редактировать", action: startEditing)
+                .disabled(tracks.isEmpty)
+        }
+        // «В медиатеку» и «Поделиться» — рядом со «Слушать» (просьба владельца 2026-11-30)
+        if canSaveMine {
+            // ⊕ — одна кнопка «в свои» везде (COMMUNITY Э10); у своего плейлиста — новая копия
+            CircleButton(icon: .addCircle, label: isOwnList ? t("Сделать копию") : t("В мои плейлисты")) {
+                saveMine()
+                Haptics.select()
             }
             .disabled(tracks.isEmpty)
-            CircleButton(icon: .shuffle, label: "Перемешать") { play(shuffle: true) }
-                .disabled(tracks.isEmpty)
-            if editable {
-                CircleButton(icon: .edit, label: "Редактировать", action: startEditing)
-                    .disabled(tracks.isEmpty)
-            }
-            // «В медиатеку» и «Поделиться» — рядом со «Слушать» (просьба владельца 2026-11-30)
-            if canSaveMine {
-                // ⊕ — одна кнопка «в свои» везде (COMMUNITY Э10); у своего плейлиста — новая копия
-                CircleButton(icon: .addCircle, label: isOwnList ? t("Сделать копию") : t("В мои плейлисты")) {
-                    saveMine()
-                    Haptics.select()
-                }
-                .disabled(tracks.isEmpty)
-                .transition(.scale.combined(with: .opacity))
-            }
-            if !tracks.isEmpty {
-                ListShareButton(kind: "playlist", name: exportName, tracks: tracks, fallback: shareText,
-                                playlistID: ownPlaylistID)
-            }
+            .transition(.scale.combined(with: .opacity))
+        }
+        if !tracks.isEmpty {
+            ListShareButton(kind: "playlist", name: exportName, tracks: tracks, fallback: shareText,
+                            playlistID: ownPlaylistID)
         }
     }
 
