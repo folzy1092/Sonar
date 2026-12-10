@@ -26,6 +26,7 @@ import com.folzy.sonar.core.model.StreamSource
 import com.folzy.sonar.core.model.Track
 import com.folzy.sonar.core.net.Http
 import com.folzy.sonar.core.net.OfflineFlag
+import com.folzy.sonar.core.providers.GVideo
 import com.folzy.sonar.playback.wave.MyWave
 import com.folzy.sonar.playback.wave.SonarWaveInputs
 import com.folzy.sonar.playback.wave.SonarWaveSource
@@ -144,7 +145,7 @@ class PlaybackService : MediaLibraryService() {
         // сервис может подняться без окна (кнопка гарнитуры) — язык и словари ставим сами
         I18n.install(assets)
         loadLock = LoadWakeLock(this)
-        val http = DefaultDataSource.Factory(this, OkHttpDataSource.Factory(Http.client))
+        val http = DefaultDataSource.Factory(this, OkHttpDataSource.Factory(GVideo.rangeClient(Http.client)))
         exo = ExoPlayer.Builder(this, fx.renderersFactory(this))
             .setMediaSourceFactory(DefaultMediaSourceFactory(http))
             .setAudioAttributes(

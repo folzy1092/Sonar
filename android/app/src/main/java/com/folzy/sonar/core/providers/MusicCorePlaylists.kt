@@ -6,7 +6,7 @@ import com.folzy.sonar.core.model.ServicePlaylist
 // Плейлисты сервисов в ядре — зеркало iOS `ios/Sonar/Core/Providers/MusicCore.swift` (`myPlaylists`, `playlist(_ ref)`),
 // на ПК — `services.rs`. **Правила менять во всех местах: iOS, Windows, Android.** Расширения `MusicCore` в своём файле,
 // чтобы `MusicCore.kt` не рос. Перенос плейлиста в свой — `core/importer/PlaylistImport.kt`.
-// YouTube Music и Spotify (`ytpl:`, `sppl:`) — A9: пока «появится позже».
+// YouTube Music (`ytpl:`) — `YouTube.kt`; Spotify (`sppl:`) — `SpotifyCore.kt`, `MusicCoreSpotify.kt`.
 
 private const val SC_LIKES_TITLE = "Лайки SoundCloud"
 private const val YM_LIKES_TITLE = "Мне нравится"
@@ -17,9 +17,15 @@ private const val YM_LIKES_KIND_SUFFIX = ":3"
 /** `ympl:<uid>:<kind>` — столько частей после префикса. */
 private const val YM_REF_PARTS = 2
 
+/** «Лайки YouTube Music» («Понравившиеся», нужен вход). */
+const val YOUTUBE_LIKES_REF = "ytpl:${YouTube.LIKES_ID}"
+
+/** Обычный плейлист YouTube Music — не больше стольких треков. */
+private const val MAX_YOUTUBE_PLAYLIST = 1000
+
 /**
  * Свои плейлисты подключённых сервисов для Медиатеки: сначала SoundCloud (первым — «Лайки SoundCloud», нужен OAuth-токен),
- * потом Яндекс («Мне нравится» первым); YouTube Music и Spotify добавит A9. Ошибка одного сервиса не мешает другому.
+ * потом Яндекс («Мне нравится» первым), потом YouTube Music («Лайки YouTube Music» первыми, нужен вход), последним Spotify («Любимые треки» первыми). Ошибка одного сервиса не мешает другому.
  */
 suspend fun MusicCore.myPlaylists(): List<ServicePlaylist> {
     val out = mutableListOf<ServicePlaylist>()
@@ -37,12 +43,16 @@ suspend fun MusicCore.myPlaylists(): List<ServicePlaylist> {
         // «Мне нравится» в Яндексе — kind 3, он уже есть строкой выше; бывает и под другим kind — второй раз не показываем
         out += lists.filter { !it.ref.endsWith(YM_LIKES_KIND_SUFFIX) && it.title != YM_LIKES_TITLE }
     }
-    return out
+    storedYouTube()?.let { yt ->
+        out += ServicePlaylist(YOUTUBE_LIKES_REF, YouTube.LIKES_TITLE, yt.account.name.orEmpty())
+        out += MusicCore.attempt { clients.youtube(yt.creds).libraryPlaylists() }.orEmpty()
+    }
+    return out + spotify.playlists()
 }
 
 /**
  * Плейлист сервиса с треками: `scpl:<id>`, `scpl:likes`, `ympl:<uid>:<kind>`, `ympl:likes`
- * (`ytpl:` и `sppl:` — A9).
+ * `ytpl:<id>`, `ytpl:likes`, `sppl:<id>`, `sppl:likes`.
  */
 suspend fun MusicCore.playlist(ref: String): PlaylistContents {
     val (kind, id) = MusicCore.split(ref)
@@ -60,8 +70,9 @@ suspend fun MusicCore.playlist(ref: String): PlaylistContents {
             ready()
             yandexClient().playlist(ids[0], ids[1]).let { PlaylistContents(it.head, it.tracks) }
         }
-        kind == "ytpl" -> throw ServiceError("YouTube Music на Android появится позже")
-        kind == "sppl" -> throw ServiceError("Spotify на Android появится позже")
+        kind == "ytpl" && id == YouTube.LIKES_ID -> youTubeLikes(ref)
+        kind == "ytpl" -> youTubeClient().playlist(id, MAX_YOUTUBE_PLAYLIST)
+        kind == "sppl" -> spotifyPlaylist(id)
         else -> throw ServiceError("Неизвестный плейлист $ref")
     }
 }
@@ -88,4 +99,15 @@ private suspend fun MusicCore.yandexLikes(ref: String): PlaylistContents {
         ServicePlaylist(ref, YM_LIKES_TITLE, stored.account.name.orEmpty(), tracks.firstOrNull()?.coverUrl, tracks.size),
         tracks,
     )
+}
+
+private suspend fun MusicCore.youTubeLikes(ref: String): PlaylistContents {
+    val stored = storedYouTube() ?: throw ServiceError(YouTube.NOT_CONNECTED)
+    val page = clients.youtube(stored.creds).playlist(YouTube.LIKES_ID, MusicCore.MAX_SERVICE_LIKES)
+    val head = page.head.copy(
+        ref = ref,
+        owner = stored.account.name.orEmpty(),
+        coverUrl = page.head.coverUrl ?: page.tracks.firstOrNull()?.coverUrl,
+    )
+    return PlaylistContents(head, page.tracks)
 }

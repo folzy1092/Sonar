@@ -382,12 +382,14 @@ class OnboardingStore(
         const val SYNC_WAIT_MS = 8_000L
 
         /**
-         * Какие сервисы подключены по статусу `MusicCore`, по порядку реестра. Чистая функция — для теста. YouTube Music и
-         * Spotify на Android появятся в A9: добавить сюда же, `Yt` перед `Sp`, как на iPhone.
+         * Какие сервисы подключены по статусу `MusicCore`, по порядку реестра (Spotify после YouTube Music, как на iPhone).
+         * Чистая функция — для теста.
          */
         fun connectedIds(status: MusicCore.Status): List<ServiceID> = buildList {
             if (status.soundCloud != null) add(ServiceID.Sc)
             if (status.yandex != null) add(ServiceID.Ym)
+            if (status.youtube != null) add(ServiceID.Yt)
+            if (status.spotify != null) add(ServiceID.Sp)
         }
     }
 }

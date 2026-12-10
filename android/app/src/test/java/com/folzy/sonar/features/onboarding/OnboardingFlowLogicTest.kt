@@ -97,21 +97,23 @@ class OnboardingFlowLogicTest {
 
     @Test
     fun `cards are the services with a login on android in registry order`() {
-        assertEquals(listOf(ServiceID.Sc, ServiceID.Ym), OnboardingFlowLogic.cards().map { it.id })
+        assertEquals(listOf(ServiceID.Sc, ServiceID.Ym, ServiceID.Yt, ServiceID.Sp), OnboardingFlowLogic.cards().map { it.id })
     }
 
     @Test
     fun `connected services come back in card order without strangers`() {
-        val connected = listOf(ServiceID.Ym, ServiceID.Sp, ServiceID.Sc)
+        val connected = listOf(ServiceID.Yt, ServiceID.Ym, ServiceID.Sp, ServiceID.Sc)
 
-        assertEquals(listOf(ServiceID.Sc, ServiceID.Ym), OnboardingFlowLogic.connectedInOrder(connected))
+        assertEquals(listOf(ServiceID.Sc, ServiceID.Ym, ServiceID.Yt, ServiceID.Sp), OnboardingFlowLogic.connectedInOrder(connected))
+        assertEquals(listOf(ServiceID.Sp), OnboardingFlowLogic.connectedInOrder(listOf(ServiceID.Sp, ServiceID.Vk)))
         assertEquals(emptyList(), OnboardingFlowLogic.connectedInOrder(null))
     }
 
     @Test
-    fun `login windows exist only for soundcloud and yandex`() {
+    fun `login windows exist for soundcloud, yandex and youtube, spotify has its own section`() {
         assertEquals(Service.Soundcloud, OnboardingFlowLogic.serviceOf(ServiceID.Sc))
         assertEquals(Service.Yandex, OnboardingFlowLogic.serviceOf(ServiceID.Ym))
+        assertEquals(Service.Youtube, OnboardingFlowLogic.serviceOf(ServiceID.Yt))
         assertNull(OnboardingFlowLogic.serviceOf(ServiceID.Sp))
     }
 

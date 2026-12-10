@@ -1,5 +1,6 @@
 package com.folzy.sonar
 
+import com.folzy.sonar.app.SocialGraph
 import com.folzy.sonar.core.home.CapsuleStore
 import com.folzy.sonar.core.home.HomeFeed
 import com.folzy.sonar.core.home.HomeServer
@@ -14,6 +15,7 @@ import android.os.Looper
 import android.util.Log
 import android.widget.Toast
 import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
 import com.folzy.sonar.core.account.AccountAPI
@@ -33,6 +35,9 @@ import com.folzy.sonar.core.account.PrivacyStore
 import com.folzy.sonar.core.account.SyncSwitch
 import com.folzy.sonar.core.account.SessionVault
 import com.folzy.sonar.core.account.MusicCoreCredentialHost
+import com.folzy.sonar.core.community.CommunityStore
+import com.folzy.sonar.core.community.GroupsStore
+import com.folzy.sonar.core.dm.DMLive
 import com.folzy.sonar.core.downloads.CoreDownloadFetcher
 import com.folzy.sonar.core.downloads.DownloadSettings
 import com.folzy.sonar.core.downloads.DownloadStore
@@ -75,6 +80,9 @@ import com.folzy.sonar.core.storage.LibraryStore
 import com.folzy.sonar.core.smart.SmartPlaylistStore
 import com.folzy.sonar.core.storage.PlaylistStore
 import com.folzy.sonar.core.storage.PrefsLegacyLikes
+import com.folzy.sonar.core.social.CollabClient
+import com.folzy.sonar.core.social.FriendsStore
+import com.folzy.sonar.core.social.InboxStore
 import com.folzy.sonar.core.sync.DislikesSyncAdapter
 import com.folzy.sonar.core.sync.HttpSyncTransport
 import com.folzy.sonar.core.sync.LikesSyncAdapter
@@ -106,7 +114,16 @@ import kotlinx.coroutines.launch
 // Ключи лежат в Android Keystore: само создание его не трогает, вход читается с диска на `Dispatchers.IO` внутри `MusicCore`.
 // Здесь же плеер связывается с приложением (`connectPlayer`): резерв с тостом, Любимые и «сейчас играет» на сервер.
 class SonarApp : Application() {
-    val musicCore: MusicCore by lazy { MusicCore(KeystoreSecretStore(this)) }
+    val musicCore: MusicCore by lazy {
+        MusicCore(KeystoreSecretStore(this)).also { core ->
+            // качество YouTube Music из настроек (`audio.yt_quality`); потолок Яндекса и «SoundCloud через Яндекс» остаются как были
+            core.configure(
+                maxKbps = core.streamMaxKbps,
+                soundCloudViaYandex = core.soundCloudViaYandex,
+                youTubeHigh = MusicCore.youTubeHigh(downloadSettings.ytQuality),
+            )
+        }
+    }
 
     /**
      * Медиатека (`library.sqlite`): базу открывает и читает первое обращение — `connectPlayer` греет его на IO. Любимые из
@@ -433,6 +450,22 @@ class SonarApp : Application() {
         }
     }
 
+    /** Друзья, входящие, ЛС, «Сообщество», группы — в одном месте (`app/SocialGraph`). */
+    private val social: SocialGraph by lazy {
+        SocialGraph(
+            api = { apiClient },
+            scope = syncScope,
+            filesDir = filesDir,
+            hasSession = { accountStore.sessionToken != null },
+            sessionToken = { accountStore.sessionToken },
+            username = { accountStore.user?.username },
+            baseUrl = ::serverBaseUrl,
+            syncNow = { syncService.syncNow() },
+            startsInForeground = { ProcessLifecycleOwner.get().lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) },
+            log = { Log.w(TAG, it) },
+        )
+    }
+
     /** Что включать при входе и выключать при выходе: «сейчас играет», обмен входами, музыка при блокировке. */
     private val sessionHooks: SessionHooks by lazy {
         SessionHooks(
@@ -442,6 +475,9 @@ class SonarApp : Application() {
             stopPlayback = ::pausePlayback,
             sync = syncSwitch,
             resetLyrics = { lyricsStore.reset() },
+            resetSocial = social::resetSocial,
+            dm = social.dm,
+            resetCommunity = social::resetCommunity,
         )
     }
 
@@ -503,6 +539,7 @@ class SonarApp : Application() {
      * выключили — синк снова (если вошли), очередь и автоскачивание продолжаются.
      */
     private fun offlineChanged(isOn: Boolean) {
+        social.syncInboxPolling()
         if (isOn) {
             if (syncServiceDelegate.isInitialized()) syncService.stop()
             downloads.interruptAll()
@@ -525,6 +562,9 @@ class SonarApp : Application() {
             override fun onStart(owner: LifecycleOwner) {
                 val recheckServer = launched
                 launched = true
+                social.appForeground(true)
+                // синхронно, как и `setForeground(false)` в onStop: запоздавшая IO-корутина не включит ЛС в фоне
+                social.dmForeground(true)
                 appScope.launch(Dispatchers.IO) {
                     try {
                         syncService.appBecameActive()
@@ -541,7 +581,10 @@ class SonarApp : Application() {
             }
 
             override fun onStop(owner: LifecycleOwner) {
+                social.appForeground(false)
                 if (syncServiceDelegate.isInitialized()) syncService.appWillLeave()
+                // в фоне сокет ЛС закрыт и опроса нет; вернулись — `onStart` поднимет заново
+                social.dmForeground(false)
             }
         })
     }
@@ -719,6 +762,24 @@ class SonarApp : Application() {
 
         /** Первый запуск: шаг потока, метка «создан здесь», подсказки. */
         val onboarding: OnboardingStore get() = instance.onboardingStore
+
+        /** Друзья: список, заявки, «Сейчас слушают друзья», отношение, профиль и «Схожесть» друга. */
+        val friends: FriendsStore get() = instance.social.friends
+
+        /** Входящие от друзей: реакции, предложения в очередь. */
+        val inbox: InboxStore get() = instance.social.inbox
+
+        /** Совместные плейлисты: позвать друга, выйти. */
+        val collaboration: CollabClient get() = instance.social.collab
+
+        /** Личные сообщения: треды, ленты, непрочитанные, отправка; живые события и опрос идут сами, пока вошли. */
+        val dm: DMLive get() = instance.social.dm
+
+        /** «Сообщество»: таблица «Слушатели», популярные плейлисты. */
+        val community: CommunityStore get() = instance.social.community
+
+        /** Групповые чаты «Общий», «Deep», «Новости». */
+        val groups: GroupsStore get() = instance.social.groups
 
         /** Синк медиатеки: «Синхронизировать», «Отправить / Получить целиком», защита от массового удаления. */
         val sync: SyncService get() = instance.syncService

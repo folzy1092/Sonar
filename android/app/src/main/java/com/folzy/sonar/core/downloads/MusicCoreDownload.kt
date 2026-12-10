@@ -16,7 +16,8 @@ import com.folzy.sonar.core.providers.fallbackMatch
 // Порт `MusicCore.downloadSource` (`ios/Sonar/Core/Providers/MusicCore.swift`) — **менять в обоих местах: iOS и Android.**
 // Откуда скачать трек файлом. Яндекс — mp3 / FLAC как для плеера. SoundCloud: Яндекс-двойник (если включено
 // «SoundCloud в качестве Яндекса»), иначе прямой mp3 SoundCloud, иначе HLS склейкой (`HttpFileDownloader.fetchHls`),
-// иначе двойник всё равно; ничего — «Этот трек нельзя скачать». YouTube Music и Spotify — A9 / резерв: пока нельзя.
+// иначе двойник всё равно; ничего — «Этот трек нельзя скачать». YouTube Music — прямая ссылка googlevideo (AAC), файл берётся
+// кусками (`HttpFileDownloader`, `GVideo`). Spotify — резерв: сам не скачивается.
 
 /** Текст ошибки, когда файлом трек не взять (экран переводит его через `t`). */
 const val CANNOT_DOWNLOAD = "Этот трек нельзя скачать"
@@ -30,7 +31,8 @@ suspend fun MusicCore.downloadSource(ref: String): DownloadSource {
         "sp" -> throw Unplayable(FallbackReason.Premium, SPOTIFY_NEEDS_FALLBACK)
         "ym" -> DownloadSource.from(yandexClient().stream(id, streamMaxKbps)) ?: throw ServiceError(CANNOT_DOWNLOAD)
         "sc" -> soundCloudDownload(ref, id)
-        "yt" -> throw ServiceError(CANNOT_DOWNLOAD)
+        // ссылка на googlevideo живёт недолго — берём свежую, не из кэша плеера
+        "yt" -> DownloadSource.from(stream(ref, fresh = true)) ?: throw ServiceError(CANNOT_DOWNLOAD)
         else -> throw ServiceError("Неизвестный источник в $ref")
     }
 }

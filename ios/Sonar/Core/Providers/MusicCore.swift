@@ -651,6 +651,11 @@ actor MusicCore {
         case "ym":
             guard let source = DownloadSource.from(try await yandexClient().stream(id, maxKbps: maxKbps)) else { throw cannot }
             return source
+        case "yt":
+            // свежая ссылка googlevideo, качается кусками (`CoreDownloadFetcher.fetch` → `GVideo`); менять в обоих местах
+            // (Android `MusicCoreDownload.kt`). Автоскачивание лайков YouTube не трогает (`LikedAutoDownload.canDownload`).
+            guard let source = DownloadSource.from(try await youTubeStream(id, fresh: true)) else { throw cannot }
+            return source
         case "sc":
             if soundCloudViaYandex, let source = await twinDownload(ref, id: id) { return source }
             var json = soundCloudRaw[ref]

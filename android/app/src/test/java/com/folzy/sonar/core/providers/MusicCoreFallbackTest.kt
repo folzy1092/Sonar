@@ -111,6 +111,8 @@ class MusicCoreFallbackTest {
         val clients = ServiceClients(
             soundCloud = { SoundCloud(it.clientId, it.oauthToken, apiBase = base("/v2")) },
             yandex = { Yandex(it, baseUrl = base("/ym")) },
+            youtube = { YouTube(it, apiBase = base("/yt"), playerUrl = base("/ytp")) },
+            youTubeVisitor = { "VISITOR" },
             publicClientId = { "n".repeat(32) },
             landedUrl = { it },
         )

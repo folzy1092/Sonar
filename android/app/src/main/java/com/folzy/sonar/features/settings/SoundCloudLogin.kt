@@ -24,7 +24,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.clickable
@@ -46,8 +45,6 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import com.folzy.sonar.R
 import com.folzy.sonar.core.i18n.t
 import com.folzy.sonar.core.model.Service
@@ -209,37 +206,8 @@ private class LoginWebHost(context: Context) : FrameLayout(context) {
 /** Полноэкранное окно входа в SoundCloud. `ignore` — устаревший токен: его cookie не принимаем, ждём новую. */
 @Composable
 fun SoundCloudLoginDialog(ignore: String?, onToken: (String) -> Unit, onDismiss: () -> Unit) {
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnClickOutside = false),
-    ) {
-        Column(
-            Modifier
-                .fillMaxSize()
-                .background(Theme.background)
-                .safeDrawingPadding(),
-        ) {
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 52.dp)
-                    .padding(horizontal = Sp.s4),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Text(t("Вход в SoundCloud"), style = TypeScale.body.style(FontWeight.SemiBold), color = Theme.text)
-                Text(
-                    t("Отмена"),
-                    style = TypeScale.body.style(),
-                    color = Theme.accent,
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .clickable(onClick = onDismiss)
-                        .padding(horizontal = Sp.s3, vertical = Sp.s3),
-                )
-            }
-            LoginWebView(ignore = ignore, onToken = onToken, modifier = Modifier.weight(1f).fillMaxWidth())
-        }
+    LoginWindowFrame(title = t("Вход в SoundCloud"), onDismiss = onDismiss) {
+        LoginWebView(ignore = ignore, onToken = onToken, modifier = Modifier.weight(1f).fillMaxWidth())
     }
 }
 
@@ -271,30 +239,10 @@ private fun LoginWebView(ignore: String?, onToken: (String) -> Unit, modifier: M
     BackHandler(enabled = canGoBack) { host?.goBack() }
     Column(modifier) {
         if (failed) {
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = Sp.s4, vertical = Sp.s2),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(Sp.s3),
-            ) {
-                Text(
-                    t("Не удалось открыть страницу входа. Проверь интернет и попробуй ещё раз"),
-                    style = TypeScale.small.style(),
-                    color = Theme.text,
-                    modifier = Modifier.weight(1f),
-                )
-                Text(
-                    t("Повторить"),
-                    style = TypeScale.small.style(FontWeight.SemiBold),
-                    color = Theme.accent,
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .clickable {
-                            failed = false
-                            host?.restart()
-                        }
-                        .padding(horizontal = Sp.s2, vertical = Sp.s3),
-                )
-            }
+            LoginFailedBar(onRetry = {
+                failed = false
+                host?.restart()
+            })
         }
         AndroidView(
             modifier = Modifier.weight(1f).fillMaxWidth(),

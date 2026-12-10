@@ -97,6 +97,8 @@ class MusicCoreTest {
     ) = ServiceClients(
         soundCloud = { SoundCloud(it.clientId, it.oauthToken, apiBase = base("/v2")) },
         yandex = { Yandex(it, baseUrl = base("/ym")) },
+        youtube = { YouTube(it, apiBase = base("/yt"), playerUrl = base("/ytp")) },
+        youTubeVisitor = { "VISITOR" },
         publicClientId = publicId,
         landedUrl = landed,
     )
@@ -291,13 +293,12 @@ class MusicCoreTest {
     }
 
     @Test
-    fun youTubeAndSpotifyComeLater() = runBlocking<Unit> {
+    fun spotifyWithoutConnectionAsksToConnect() = runBlocking<Unit> {
         val core = core()
-        assertEquals("YouTube Music на Android появится позже", assertFailsWith<ServiceError> { core.search("q", Service.Youtube) }.message)
-        assertFailsWith<ServiceError> { core.searchMore("q", Service.Youtube) }
-        assertEquals("YouTube Music на Android появится позже", assertFailsWith<ServiceError> { core.artist("yta:x") }.message)
-        assertEquals("Spotify на Android появится позже", assertFailsWith<ServiceError> { core.album("spalb:x") }.message)
-        assertEquals("Spotify на Android появится позже", assertFailsWith<ServiceError> { core.playlist("sppl:x") }.message)
+        val id = "4cOdK2wGLETKBW3PvgPWqT"
+        assertEquals(Spotify.NOT_CONNECTED, assertFailsWith<ServiceError> { core.album("spalb:$id") }.message)
+        assertEquals(Spotify.NOT_CONNECTED, assertFailsWith<ServiceError> { core.playlist("sppl:$id") }.message)
+        assertEquals(Spotify.NOT_CONNECTED, assertFailsWith<ServiceError> { core.artist("spa:$id") }.message)
         assertTrue(hits.isEmpty())
     }
 
@@ -727,7 +728,6 @@ class MusicCoreTest {
         val spotify = assertFailsWith<Unplayable> { core.stream("sp:4cOdK2wGLETKBW3PvgPWqT") }
         assertEquals(FallbackReason.Premium, spotify.reason)
         assertEquals("Spotify: нужен резервный сервис", spotify.message)
-        assertEquals(FallbackReason.Unavailable, assertFailsWith<Unplayable> { core.stream("yt:dQw4w9WgXcQ") }.reason)
         assertEquals("Неверный трек bad", assertFailsWith<ServiceError> { core.stream("bad") }.message)
         assertEquals("Неверный трек sc:", assertFailsWith<ServiceError> { core.stream("sc:") }.message)
         assertEquals("Неизвестный источник в zz:1", assertFailsWith<ServiceError> { core.stream("zz:1") }.message)
@@ -809,7 +809,9 @@ class MusicCoreTest {
         assertTrue(assertFailsWith<ServiceError> { core.resolveLink("https://music.apple.com/ru/album/x/123") }.message.contains("Apple Music"))
         val track = assertFailsWith<ServiceError> { core.resolveLink("https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT") }
         assertTrue(track.message.contains("ссылки на отдельные треки пока не открываются"))
-        assertFailsWith<ServiceError> { core.resolveLink("https://open.spotify.com/album/4cOdK2wGLETKBW3PvgPWqT") }
+        // альбом Spotify открывается через ядро Spotify: без входа — просьба подключить, без запросов
+        val album = assertFailsWith<ServiceError> { core.resolveLink("https://open.spotify.com/album/4cOdK2wGLETKBW3PvgPWqT") }
+        assertEquals(Spotify.NOT_CONNECTED, album.message)
         assertTrue(hits.isEmpty())
     }
 

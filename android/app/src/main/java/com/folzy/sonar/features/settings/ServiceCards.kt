@@ -23,6 +23,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -46,7 +47,7 @@ import com.folzy.sonar.ui.theme.Sp
 import com.folzy.sonar.ui.theme.Theme
 import com.folzy.sonar.ui.theme.TypeScale
 
-// Карточки SoundCloud и Яндекса на экране «Сервисы» — `ServicesView.swift` (разделы SoundCloud и Яндекс Музыка).
+// Карточки SoundCloud, Яндекса, YouTube Music и Spotify на экране «Сервисы» — `ServicesView.swift` (разделы SoundCloud, Яндекс Музыка, YouTube Music) и `SpotifyServiceSection.swift`.
 
 /** client_id SoundCloud короче этого не бывает (на деле — 32 символа): кнопка «Подключить» ждёт. */
 private const val MIN_CLIENT_ID = 20
@@ -66,7 +67,7 @@ internal fun SoundCloudSection(
     // ключи — только в памяти экрана, в сохранённое состояние не попадают
     var clientId by remember { mutableStateOf("") }
     var oauth by remember { mutableStateOf("") }
-    val busy = state.busy != null || locked
+    val busy = state.anyBusy || locked
     SettingsSection(
         title = t("SoundCloud"),
         modifier = modifier,
@@ -112,7 +113,7 @@ internal fun YandexSection(
     modifier: Modifier = Modifier,
 ) {
     var token by remember { mutableStateOf("") }
-    val busy = state.busy != null || locked
+    val busy = state.anyBusy || locked
     val step = state.yandex
     SettingsSection(
         title = t("Яндекс Музыка"),
@@ -136,6 +137,101 @@ internal fun YandexSection(
                     checking = state.busy == Service.Yandex,
                     enabled = token.isNotEmpty() && !busy,
                     onClick = { controller.connectYandex(token) },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+internal fun YouTubeSection(
+    card: ServiceCard,
+    state: ServicesState,
+    controller: ServicesController,
+    /** Офлайн: всё выключено (как `.disabled(offline.isOn)` на iPhone). */
+    locked: Boolean,
+    onDisconnect: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    // cookie — только в памяти экрана, в сохранённое состояние не попадает; подключилось — поле очищаем
+    var cookie by remember { mutableStateOf("") }
+    LaunchedEffect(card is ServiceCard.Connected) { if (card is ServiceCard.Connected) cookie = "" }
+    val busy = state.anyBusy || locked
+    SettingsSection(
+        title = t("YouTube Music"),
+        modifier = modifier,
+        footer = if (card == ServiceCard.SignedOut) {
+            t("Без входа работают поиск, исполнители, альбомы и прослушивание. Вход нужен для «Лайков» и твоих плейлистов. Если Google не пустит во встроенный браузер, вставь cookie music.youtube.com вручную.")
+        } else {
+            null
+        },
+    ) {
+        when (card) {
+            is ServiceCard.Connected ->
+                ConnectedBlock(card, busy, onDisconnect, onSwitch = { controller.switchAccount(Service.Youtube) })
+            ServiceCard.SignedOut -> {
+                ActionRow(t("Войти в YouTube Music"), onClick = controller::openYouTubeLogin, enabled = !busy)
+                RowDivider()
+                FieldRow(cookie, { cookie = it }, placeholder = t("Cookie music.youtube.com"), secret = true, enabled = !busy)
+                RowDivider()
+                ConnectRow(
+                    checking = state.busy == Service.Youtube,
+                    enabled = cookie.isNotEmpty() && !busy,
+                    onClick = { controller.connectYouTube(cookie) },
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Spotify: вход окном accounts.spotify.com или ключ `sp_dc` руками (порт `SpotifyServiceSection.swift`). Spotify не в `Service`,
+ * поэтому «Отключить» и «Другой аккаунт» идут своими действиями контроллера.
+ */
+@Composable
+internal fun SpotifySection(
+    card: ServiceCard,
+    state: ServicesState,
+    controller: ServicesController,
+    /** Офлайн: всё выключено (как `.disabled(offline.isOn)` на iPhone). */
+    locked: Boolean,
+    onDisconnect: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    // ключ — только в памяти экрана, в сохранённое состояние не попадает
+    var spDc by remember { mutableStateOf("") }
+    // подключилось — поле очищаем; не вышло — ключ остаётся, можно поправить
+    val connected = card is ServiceCard.Connected
+    LaunchedEffect(connected) { if (connected) spDc = "" }
+    val busy = state.anyBusy || locked
+    SettingsSection(
+        title = t("Spotify"),
+        modifier = modifier,
+        footer = t("Лайки, плейлисты и поиск Spotify работают здесь, но сам трек на телефоне сыграет резервный сервис. На ПК с Premium Spotify играет сам."),
+    ) {
+        when (card) {
+            is ServiceCard.Connected -> {
+                ConnectedRow(card, busy, onDisconnect)
+                RowDivider()
+                ActionRow(t("Другой аккаунт"), onClick = controller::switchSpotifyAccount, enabled = !busy)
+            }
+            ServiceCard.SignedOut -> {
+                // подписка Sonar-у не нужна: звук берётся из других сервисов (на ПК — то же в «Сервисах»)
+                Text(
+                    t("Premium не нужен: звук берётся из других сервисов"),
+                    style = TypeScale.small.style(),
+                    color = Theme.textSecondary,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = Sp.s4, vertical = Sp.s3),
+                )
+                RowDivider()
+                ActionRow(t("Войти в Spotify"), onClick = controller::openSpotifyLogin, enabled = !busy)
+                RowDivider()
+                FieldRow(spDc, { spDc = it }, placeholder = t("Ключ sp_dc"), secret = true, enabled = !busy)
+                RowDivider()
+                ConnectRow(
+                    checking = state.spotifyBusy,
+                    enabled = spDc.isNotEmpty() && !busy,
+                    onClick = { controller.connectSpotify(spDc) },
                 )
             }
         }
@@ -178,7 +274,11 @@ private fun ConnectedRow(card: ServiceCard.Connected, busy: Boolean, onDisconnec
                 maxLines = 1,
             )
             Text(
-                text = if (card.stale) t("Вход устарел") else t("Подключено"),
+                text = when {
+                    card.stale -> t("Вход устарел")
+                    card.premium -> t("Подключено · Premium")
+                    else -> t("Подключено")
+                },
                 style = TypeScale.small.style(),
                 color = if (card.stale) Theme.danger else Theme.success,
             )

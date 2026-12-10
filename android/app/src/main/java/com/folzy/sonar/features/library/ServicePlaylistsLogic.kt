@@ -21,9 +21,8 @@ private const val RELOAD_INTERVAL_MS = 300_000L
 private const val LIKES_SUFFIX = ":likes"
 
 object LibraryServices {
-    // YouTube Music и Spotify (A9): их плейлисты ядро Android пока не читает — блок их не показывает, чтобы не звать
-    // «войти» там, где входа ещё нет.
-    private val shown = listOf(ServiceID.Sc, ServiceID.Ym)
+    // Сервисы, чьи плейлисты читает ядро (`MusicCore.myPlaylists`); VK и «Локальные файлы» плейлистов не имеют.
+    private val shown = listOf(ServiceID.Sc, ServiceID.Ym, ServiceID.Yt, ServiceID.Sp)
 
     /** Сервисы блока по порядку реестра. */
     val all: List<ServiceInfo> get() = ServiceRegistry.all.filter { it.implemented && it.caps.playlists && it.id in shown }
@@ -69,10 +68,11 @@ object LibraryServices {
 
     /** Ключ перезагрузки: смена аккаунта (uid, иначе имя) заставляет список читаться заново. */
     fun reloadKey(status: MusicCore.Status): String =
-        listOf(status.soundCloud, status.yandex).joinToString("|") { it?.uid ?: it?.name ?: "-" }
+        listOf(status.soundCloud, status.yandex, status.youtube, status.spotify).joinToString("|") { it?.uid ?: it?.name ?: "-" }
 
     /** Подключён ли хоть один сервис (в `status` есть аккаунт) — без этого блока в Медиатеке нет. */
-    fun anyConnected(status: MusicCore.Status): Boolean = status.soundCloud != null || status.yandex != null
+    fun anyConnected(status: MusicCore.Status): Boolean =
+        status.soundCloud != null || status.yandex != null || status.youtube != null || status.spotify != null
 
     /** Читать ли список: принудительно (потянули), сменился аккаунт или прошло больше 5 минут; пока грузится — нет. */
     fun shouldReload(force: Boolean, key: String, loadedFor: String?, nowMs: Long, loadedAtMs: Long, loading: Boolean): Boolean {

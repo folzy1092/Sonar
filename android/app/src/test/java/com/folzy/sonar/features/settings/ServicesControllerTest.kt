@@ -1,6 +1,7 @@
 package com.folzy.sonar.features.settings
 
 import com.folzy.sonar.core.model.Service
+import com.folzy.sonar.core.model.ServiceID
 import com.folzy.sonar.core.providers.MusicCore
 import com.folzy.sonar.core.providers.ServiceAccount
 import com.folzy.sonar.core.providers.SoundCloudCreds
@@ -46,6 +47,23 @@ class ServicesControllerTest {
             return ServiceAccount(name = "ya").also { status.value = status.value.copy(yandex = it) }
         }
 
+        override suspend fun connectYouTube(cookie: String): ServiceAccount {
+            calls += "yt:$cookie"
+            failure?.let { throw it }
+            return ServiceAccount(name = "yt").also { status.value = status.value.copy(youtube = it) }
+        }
+
+        override suspend fun connectSpotify(spDc: String): ServiceAccount {
+            calls += "sp:$spDc"
+            failure?.let { throw it }
+            return ServiceAccount(name = "sp").also { status.value = status.value.copy(spotify = it) }
+        }
+
+        override fun disconnectSpotify() {
+            calls += "disconnectSpotify"
+            status.value = status.value.copy(spotify = null)
+        }
+
         override suspend fun publicClientId() = "public-id"
 
         override suspend fun soundCloudSignedIn() = signedIn.also { calls += "signedIn" }
@@ -57,6 +75,7 @@ class ServicesControllerTest {
             status.value = when (service) {
                 Service.Soundcloud -> status.value.copy(soundCloud = null)
                 Service.Yandex -> status.value.copy(yandex = null)
+                Service.Youtube -> status.value.copy(youtube = null)
                 else -> status.value
             }
         }
@@ -255,5 +274,166 @@ class ServicesControllerTest {
         assertEquals("ya", backend.status.value.yandex?.name)
         assertEquals(YandexStep.Idle, controller.state.value.yandex)
         returned.cancel()
+    }
+
+    @Test
+    fun youTubeLoginWindowOpensAndClosesWithoutTouchingNetwork() = runTest {
+        val backend = FakeBackend()
+        val controller = controller(this, backend)
+
+        controller.openYouTubeLogin()
+        assertTrue(controller.state.value.youTubeLoginOpen)
+        controller.closeYouTubeLogin()
+        assertFalse(controller.state.value.youTubeLoginOpen)
+        assertTrue(backend.calls.isEmpty())
+    }
+
+    @Test
+    fun youTubeLoginDoesNotOpenOffline() = runTest {
+        val controller = controller(this, FakeBackend(), offline = true)
+        controller.openYouTubeLogin()
+        assertFalse(controller.state.value.youTubeLoginOpen)
+    }
+
+    @Test
+    fun youTubeCookieFromWindowClosesItAndConnects() = runTest {
+        val backend = FakeBackend()
+        val controller = controller(this, backend)
+        controller.openYouTubeLogin()
+
+        controller.youTubeCookieReceived("SAPISID=abc")
+        advanceUntilIdle()
+
+        assertFalse(controller.state.value.youTubeLoginOpen)
+        assertEquals(listOf("yt:SAPISID=abc"), backend.calls)
+        assertEquals("yt", backend.status.value.youtube?.name)
+        assertNull(controller.state.value.busy)
+        assertNull(controller.state.value.error)
+    }
+
+    @Test
+    fun youTubeConnectFailureShowsTextAndFreesButtons() = runTest {
+        val backend = FakeBackend().apply { failure = IllegalStateException("нет связи") }
+        val controller = controller(this, backend)
+
+        controller.connectYouTube("SAPISID=abc")
+        advanceUntilIdle()
+
+        assertEquals("ошибка: нет связи", controller.state.value.error)
+        assertNull(controller.state.value.busy)
+        assertNull(backend.status.value.youtube)
+    }
+
+    @Test
+    fun switchingYouTubeAccountOpensLoginWindow() = runTest {
+        val backend = FakeBackend().apply { status.value = MusicCore.Status(youtube = ServiceAccount(name = "yt")) }
+        val controller = controller(this, backend)
+
+        controller.switchAccount(Service.Youtube)
+
+        assertTrue(controller.state.value.youTubeLoginOpen)
+    }
+
+    @Test
+    fun spotifyLoginWindowOpensAndClosesWithoutTouchingNetwork() = runTest {
+        val backend = FakeBackend()
+        val controller = controller(this, backend)
+
+        controller.openSpotifyLogin()
+        assertTrue(controller.state.value.spotifyLoginOpen)
+        controller.closeSpotifyLogin()
+        assertFalse(controller.state.value.spotifyLoginOpen)
+        assertTrue(backend.calls.isEmpty())
+    }
+
+    @Test
+    fun spotifyLoginDoesNotOpenOfflineOrWhileBusy() = runTest {
+        val offline = controller(this, FakeBackend(), offline = true)
+        offline.openSpotifyLogin()
+        assertFalse(offline.state.value.spotifyLoginOpen)
+
+        val backend = FakeBackend().apply { tokenWait = CompletableDeferred() }
+        val busy = controller(this, backend)
+        busy.startYandexLogin()
+        runCurrent()
+        busy.openSpotifyLogin()
+        assertFalse(busy.state.value.spotifyLoginOpen)
+        busy.cancelYandexLogin()
+        advanceUntilIdle()
+    }
+
+    @Test
+    fun spotifyKeyFromWindowClosesItAndConnects() = runTest {
+        val backend = FakeBackend()
+        val controller = controller(this, backend)
+        controller.openSpotifyLogin()
+
+        controller.spotifyKeyReceived("AQCkey")
+        assertTrue(controller.state.value.spotifyBusy, "пока проверяем ключ, кнопки выключены")
+        assertTrue(controller.state.value.anyBusy)
+        advanceUntilIdle()
+
+        assertFalse(controller.state.value.spotifyLoginOpen)
+        assertEquals(listOf("sp:AQCkey"), backend.calls)
+        assertEquals("sp", backend.status.value.spotify?.name)
+        assertFalse(controller.state.value.spotifyBusy)
+        assertNull(controller.state.value.busy, "Spotify не занимает сервис из `Service`")
+        assertNull(controller.state.value.error)
+    }
+
+    @Test
+    fun spotifyBusyBlocksOtherConnections() = runTest {
+        val backend = FakeBackend()
+        val controller = controller(this, backend)
+        controller.connectSpotify("AQCkey")
+        controller.connectYandex("y0_other")
+        controller.openYouTubeLogin()
+        advanceUntilIdle()
+        assertEquals(listOf("sp:AQCkey"), backend.calls)
+        assertFalse(controller.state.value.youTubeLoginOpen)
+    }
+
+    @Test
+    fun spotifyConnectFailureShowsTextAndFreesButtons() = runTest {
+        val backend = FakeBackend().apply { failure = IllegalStateException("нет связи") }
+        val controller = controller(this, backend)
+
+        controller.connectSpotify("AQCkey")
+        advanceUntilIdle()
+
+        assertEquals("ошибка: нет связи", controller.state.value.error)
+        assertFalse(controller.state.value.spotifyBusy)
+        assertNull(backend.status.value.spotify)
+    }
+
+    @Test
+    fun disconnectingSpotifyByIdForgetsTheKeyOnly() = runTest {
+        val backend = FakeBackend().apply { status.value = MusicCore.Status(spotify = ServiceAccount(name = "sp")) }
+        val controller = controller(this, backend)
+
+        controller.disconnect(ServiceID.Sp)
+
+        assertEquals(listOf("disconnectSpotify"), backend.calls)
+        assertNull(backend.status.value.spotify)
+    }
+
+    @Test
+    fun disconnectByIdRoutesServicesWithStreamToTheirOwnAction() = runTest {
+        val backend = FakeBackend()
+        val controller = controller(this, backend)
+        controller.disconnect(ServiceID.Yt)
+        controller.disconnect(ServiceID.Vk)
+        assertEquals(listOf("disconnect:${Service.Youtube}"), backend.calls)
+    }
+
+    @Test
+    fun switchingSpotifyAccountDisconnectsAndOpensLoginWindow() = runTest {
+        val backend = FakeBackend().apply { status.value = MusicCore.Status(spotify = ServiceAccount(name = "sp")) }
+        val controller = controller(this, backend)
+
+        controller.switchSpotifyAccount()
+
+        assertEquals(listOf("disconnectSpotify"), backend.calls)
+        assertTrue(controller.state.value.spotifyLoginOpen)
     }
 }

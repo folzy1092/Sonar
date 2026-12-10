@@ -31,16 +31,17 @@ import androidx.compose.ui.unit.dp
 import com.folzy.sonar.R
 import com.folzy.sonar.SonarApp
 import com.folzy.sonar.core.i18n.t
-import com.folzy.sonar.core.model.Service
+import com.folzy.sonar.core.model.ServiceID
+import com.folzy.sonar.core.model.ServiceRegistry
 import com.folzy.sonar.core.net.OfflineFlag
 import com.folzy.sonar.ui.theme.Sp
 import com.folzy.sonar.ui.theme.Theme
 import com.folzy.sonar.ui.theme.TypeScale
 import java.util.UUID
 
-// Экран «Сервисы» (`ServicesView.swift`): SoundCloud и Яндекс Музыка — подключить, отключить, войти заново. Шапку и
-// «Назад» рисует навигация. YouTube Music и Spotify, «Качество» и проверка сервисов — позже (A9, A2).
-// Ключи лежат только в хранилище секретов этого телефона. Сеть — только через `Http`; окно входа SoundCloud (WebView)
+// Экран «Сервисы» (`ServicesView.swift`): SoundCloud, Яндекс Музыка, YouTube Music и Spotify — подключить, отключить, войти заново.
+// Шапку и «Назад» рисует навигация. «Качество» и проверка сервисов — позже (A2).
+// Ключи лежат только в хранилище секретов этого телефона. Сеть — только через `Http`; окна входа SoundCloud, YouTube и Spotify (WebView)
 // в офлайне не открываем, весь экран тогда светлее и недоступен — как на iPhone.
 
 private const val DEVICE_ID_PREFS = "sonar.services"
@@ -80,7 +81,7 @@ fun ServicesScreen(controller: ServicesController, contentPadding: PaddingValues
     val status by SonarApp.music.status.collectAsState()
     val state by controller.state.collectAsState()
     val offline by OfflineFlag.state.collectAsState()
-    var confirmDisconnect by remember { mutableStateOf<Service?>(null) }
+    var confirmDisconnect by remember { mutableStateOf<ServiceID?>(null) }
 
     LaunchedEffect(offline) { if (!offline) controller.refresh() }
     // вход по коду переживает уход с экрана: отменяется кнопкой «Отмена» или заканчивается сам
@@ -106,7 +107,7 @@ fun ServicesScreen(controller: ServicesController, contentPadding: PaddingValues
                 state = state,
                 controller = controller,
                 locked = offline,
-                onDisconnect = { confirmDisconnect = Service.Soundcloud },
+                onDisconnect = { confirmDisconnect = ServiceID.Sc },
                 modifier = Modifier.dimmed(offline),
             )
         }
@@ -116,7 +117,27 @@ fun ServicesScreen(controller: ServicesController, contentPadding: PaddingValues
                 state = state,
                 controller = controller,
                 locked = offline,
-                onDisconnect = { confirmDisconnect = Service.Yandex },
+                onDisconnect = { confirmDisconnect = ServiceID.Ym },
+                modifier = Modifier.dimmed(offline),
+            )
+        }
+        item {
+            YouTubeSection(
+                card = serviceCard(status.youtube),
+                state = state,
+                controller = controller,
+                locked = offline,
+                onDisconnect = { confirmDisconnect = ServiceID.Yt },
+                modifier = Modifier.dimmed(offline),
+            )
+        }
+        item {
+            SpotifySection(
+                card = serviceCard(status.spotify, withPremium = true),
+                state = state,
+                controller = controller,
+                locked = offline,
+                onDisconnect = { confirmDisconnect = ServiceID.Sp },
                 modifier = Modifier.dimmed(offline),
             )
         }
@@ -132,12 +153,18 @@ fun ServicesScreen(controller: ServicesController, contentPadding: PaddingValues
             onDismiss = controller::closeSoundCloudLogin,
         )
     }
-    confirmDisconnect?.let { service ->
+    if (state.youTubeLoginOpen) {
+        YouTubeLoginDialog(onCookie = controller::youTubeCookieReceived, onDismiss = controller::closeYouTubeLogin)
+    }
+    if (state.spotifyLoginOpen) {
+        SpotifyLoginDialog(onSpDc = controller::spotifyKeyReceived, onDismiss = controller::closeSpotifyLogin)
+    }
+    confirmDisconnect?.let { id ->
         DisconnectDialog(
-            service = service,
+            serviceName = ServiceRegistry.info(id).name,
             onConfirm = {
                 confirmDisconnect = null
-                controller.disconnect(service)
+                controller.disconnect(id)
             },
             onDismiss = { confirmDisconnect = null },
         )
@@ -158,13 +185,13 @@ private fun ErrorLine(message: String) {
 
 /** «Отключить» с подтверждением: вход на этом телефоне сотрётся, подключить снова можно в любой момент. */
 @Composable
-internal fun DisconnectDialog(service: Service, onConfirm: () -> Unit, onDismiss: () -> Unit) {
+internal fun DisconnectDialog(serviceName: String, onConfirm: () -> Unit, onDismiss: () -> Unit) {
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = Theme.raised,
         titleContentColor = Theme.text,
         textContentColor = Theme.textSecondary,
-        title = { Text(t("Отключить {name}?", mapOf("name" to t(service.info.name)))) },
+        title = { Text(t("Отключить {name}?", mapOf("name" to t(serviceName)))) },
         text = { Text(t("Sonar забудет вход на этом телефоне. Подключить снова можно в любой момент.")) },
         confirmButton = {
             TextButton(onClick = onConfirm) { Text(t("Отключить"), color = Theme.danger) }

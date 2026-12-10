@@ -385,6 +385,16 @@ class OnboardingStoreTest {
             OnboardingStore.connectedIds(MusicCore.Status(soundCloud = account, yandex = account)),
         )
         assertEquals(listOf(ServiceID.Ym), OnboardingStore.connectedIds(MusicCore.Status(yandex = account)))
+        assertEquals(listOf(ServiceID.Yt), OnboardingStore.connectedIds(MusicCore.Status(youtube = account)))
+        assertEquals(
+            listOf(ServiceID.Sc, ServiceID.Ym, ServiceID.Yt),
+            OnboardingStore.connectedIds(MusicCore.Status(soundCloud = account, yandex = account, youtube = account)),
+        )
+        assertEquals(listOf(ServiceID.Sp), OnboardingStore.connectedIds(MusicCore.Status(spotify = account)))
+        assertEquals(
+            listOf(ServiceID.Sc, ServiceID.Ym, ServiceID.Yt, ServiceID.Sp),
+            OnboardingStore.connectedIds(MusicCore.Status(soundCloud = account, yandex = account, youtube = account, spotify = account)),
+        )
     }
 
     @Test

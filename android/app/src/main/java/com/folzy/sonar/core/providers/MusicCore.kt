@@ -14,13 +14,9 @@ import com.folzy.sonar.core.model.Track
 import com.folzy.sonar.core.model.bool
 import com.folzy.sonar.core.model.get
 import com.folzy.sonar.core.model.string
-import com.folzy.sonar.core.net.Http
 import com.folzy.sonar.core.storage.SecretStore
 import com.folzy.sonar.core.storage.SecretStoreException
-import java.io.IOException
-import java.util.concurrent.TimeUnit
 import kotlin.coroutines.cancellation.CancellationException
-import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -35,24 +31,21 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonElement
-import okhttp3.Call
-import okhttp3.Callback
-import okhttp3.Response
 
 // Общее ядро сервисов — порт `ios/Sonar/Core/Providers/MusicCore.swift` (на ПК — `windows/src-tauri/src/services.rs`).
 // **Правила менять во всех местах: iOS, Windows, Android.** Ключи (в хранилище секретов), поиск, ссылки на поток с кэшем,
 // страницы исполнителя / альбома / плейлиста. Экраны и плеер ходят в сервисы только через него. В сервисы ходит сам телефон,
 // со своего IP. Сеть — только через `Http`.
-// Не перенесено: YouTube Music и Spotify (A9) — места помечены «A9», кода нет; «Поделиться» и «Релизы» (`MusicCore+Share/Releases/Shared`);
+// YouTube Music — `YouTube.kt`, `YouTubeParse.kt`, `MusicCoreYouTube.kt`; Spotify — `SpotifyCore.kt`, `Spotify.kt`, `SpotifyGQL.kt`, `MusicCoreSpotify.kt`; «Поделиться» и «Релизы» (`MusicCore+Share/Releases/Shared`);
 // Откуда качать трек файлом (`downloadSource`) — `core/downloads/MusicCoreDownload.kt` (читает `streamMaxKbps`).
 // Входы сервисов с сервера Sonar — `core/account/CredentialSync.kt` (здесь только `credentialSnapshot`).
 // Резервный сервис — `MusicCoreFallback.kt` (`playable`, `playSources`); его состояние (замены, пары ref → ref, настройки) —
 // `FallbackState`, одно поле `fallbackState`.
+// Фабрики клиентов (`ServiceClients`) — `ServiceClients.kt`.
 // Свои плейлисты сервисов и открытие плейлиста по ref (`myPlaylists`, `playlist`) — расширения в `MusicCorePlaylists.kt`.
 // Вызовы SoundCloud с починкой ключей и тихий вход — в `SoundCloudSession.kt` (вынесено, чтобы файл не рос).
 // Актор Swift здесь — класс: состояние под одним замком (`lock`, короткие секции без приостановки), сетевые вызовы идут
@@ -101,47 +94,9 @@ interface Journal {
     }
 }
 
-/**
- * Как ядро создаёт клиентов сервисов и ходит за чужими ключами. Подмена нужна тестам (MockWebServer вместо настоящих
- * адресов); приложение берёт значения по умолчанию.
- */
-class ServiceClients(
-    val soundCloud: (SoundCloudCreds) -> SoundCloud = { SoundCloud(it.clientId, it.oauthToken) },
-    val yandex: (String) -> Yandex = { Yandex(it) },
-    /** Публичный client_id с soundcloud.com. */
-    val publicClientId: suspend () -> String = { SoundCloud.publicClientId() },
-    /** Куда привёл переход по адресу (короткие ссылки SoundCloud). */
-    val landedUrl: suspend (String) -> String = { followRedirects(it) },
-)
-
-private const val REDIRECT_TIMEOUT_SECONDS = 15L
-
-/**
- * Адрес, на который привёл переход по `url`: тело страницы не читаем — хватает заголовков (как `bytes.task.cancel()` на iPhone).
- * Клиент — общий `Http.client` (сторож офлайна первым в цепочке).
- */
-internal suspend fun followRedirects(url: String): String = suspendCancellableCoroutine { continuation ->
-    val call = Http.client.newCall(Http.get(url, headers = mapOf("User-Agent" to Http.DESKTOP_AGENT)))
-    call.timeout().timeout(REDIRECT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
-    continuation.invokeOnCancellation { call.cancel() }
-    call.enqueue(
-        object : Callback {
-            override fun onFailure(call: Call, e: IOException) {
-                continuation.resumeWithException(e)
-            }
-
-            override fun onResponse(call: Call, response: Response) {
-                val landed = response.request.url.toString()
-                response.close()
-                continuation.resumeWith(Result.success(landed))
-            }
-        },
-    )
-}
-
 class MusicCore(
     private val secrets: SecretStore,
-    private val clients: ServiceClients = ServiceClients(),
+    internal val clients: ServiceClients = ServiceClients(),
     /** Вход SoundCloud с сервера Sonar (`GET /services/credentials`, шаг починки перед плашкой); нет входа в аккаунт, сервера или сети — null. Подставит A4. */
     private val serverCreds: suspend () -> SoundCloudCreds? = { null },
     internal val journal: Journal = Journal.None,
@@ -149,8 +104,13 @@ class MusicCore(
     /** Где читаем и пишем секреты: Keystore медленный, на главном потоке ему не место. Тесты подставляют `Unconfined`. */
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) {
-    /** Подключённые аккаунты — для экрана «Сервисы» (YouTube Music добавит A9). */
-    data class Status(val soundCloud: ServiceAccount? = null, val yandex: ServiceAccount? = null)
+    /** Подключённые аккаунты — для экрана «Сервисы». */
+    data class Status(
+        val soundCloud: ServiceAccount? = null,
+        val yandex: ServiceAccount? = null,
+        val youtube: ServiceAccount? = null,
+        val spotify: ServiceAccount? = null,
+    )
 
     private val lock = Any()
 
@@ -160,10 +120,23 @@ class MusicCore(
     // Вход читается с диска на `ioDispatcher` (Keystore) — до конца чтения поля пусты, `status` пустой; запросы ждут `loaded`.
     private var soundCloud: StoredService<SoundCloudCreds>? = null
     private var yandex: StoredService<YandexCreds>? = null
+    private var youtube: StoredService<YouTubeCreds>? = null
+
+    /** `visitorData` гостя и качество потока YouTube Music (`MusicCoreYouTube.kt`). */
+    internal val youTubeState = YouTubeState()
 
     /** Сервисы, которые уже отключили или подключили до конца чтения: прочитанное с диска их не перезапишет. */
     private val touched = mutableSetOf<Service>()
     private val loaded = CompletableDeferred<Unit>()
+
+    /** Spotify: отдельное ядро (как `SpotifyCore` на iPhone) — ключ, токен, метаданные; потока нет, играет резерв. */
+    val spotify = SpotifyCore(
+        secrets = secrets,
+        clients = clients,
+        ioDispatcher = ioDispatcher,
+        awaitLoaded = { loaded.await() },
+        onChange = { locked { publishStatus() } },
+    )
 
     private val session = SoundCloudSession(
         host = object : SoundCloudHost {
@@ -212,7 +185,7 @@ class MusicCore(
     var soundCloudViaYandex: Boolean = false
         private set
 
-    private val statusFlow = MutableStateFlow(Status(soundCloud?.account, yandex?.account))
+    private val statusFlow = MutableStateFlow(Status(soundCloud?.account, yandex?.account, youtube?.account, spotify.account))
     private val reloginNeededFlow = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
 
     /** Подключённые аккаунты; обновляется при входе, выходе и починке ключей. */
@@ -226,9 +199,12 @@ class MusicCore(
             try {
                 val soundCloudStored = loadStored(Service.Soundcloud, SoundCloudCreds.serializer())
                 val yandexStored = loadStored(Service.Yandex, YandexCreds.serializer())
+                val youtubeStored = loadStored(Service.Youtube, YouTubeCreds.serializer())
+                spotify.load()
                 locked {
                     if (Service.Soundcloud !in touched) soundCloud = soundCloudStored
                     if (Service.Yandex !in touched) yandex = yandexStored
+                    if (Service.Youtube !in touched) youtube = youtubeStored
                     publishStatus()
                 }
             } finally {
@@ -240,7 +216,7 @@ class MusicCore(
     private inline fun <R> locked(block: () -> R): R = synchronized(lock, block)
 
     private fun publishStatus() {
-        statusFlow.value = Status(soundCloud?.account, yandex?.account)
+        statusFlow.value = Status(soundCloud?.account, yandex?.account, youtube?.account, spotify.account)
     }
 
     // Хранилище ключей (`ServiceVault` на iPhone: один JSON на сервис)
@@ -269,13 +245,16 @@ class MusicCore(
     // Подключение
 
     /**
-     * Потолок битрейта Яндекса, «SoundCloud через Яндекс» и настройки резерва (`youTubeHigh` добавит A9). `fallback` — null:
-     * оставить прежние. Поменялись правила — прежние замены не годятся, следующий трек решит заново.
+     * Потолок битрейта Яндекса, «SoundCloud через Яндекс», качество YouTube Music (`youTubeHigh`, см. [youTubeHigh]; null —
+     * прежнее) и настройки резерва. `fallback` — null: оставить прежние. Поменялись правила — прежние замены не годятся,
+     * следующий трек решит заново.
      */
-    fun configure(maxKbps: Int, soundCloudViaYandex: Boolean, fallback: FallbackSettings? = null) {
+    fun configure(maxKbps: Int, soundCloudViaYandex: Boolean, fallback: FallbackSettings? = null, youTubeHigh: Boolean? = null) {
         locked {
-            if (maxKbps != this.maxKbps) streams.clear()
+            val high = youTubeHigh ?: youTubeState.high
+            if (maxKbps != this.maxKbps || high != youTubeState.high) streams.clear()
             this.maxKbps = maxKbps
+            youTubeState.high = high
         }
         val viaYandexChanged = soundCloudViaYandex != this.soundCloudViaYandex
         this.soundCloudViaYandex = soundCloudViaYandex
@@ -313,13 +292,28 @@ class MusicCore(
         return account
     }
 
+    /** Cookie music.youtube.com (из окна входа или вставленный) → проверка аккаунтом → защищённое хранилище. */
+    suspend fun connectYouTube(cookie: String): ServiceAccount {
+        loaded.await()
+        val creds = YouTubeCreds(YouTubeAuth.normalize(cookie))
+        val account = clients.youtube(creds).account()
+        val stored = StoredService(creds, account)
+        saveStored(Service.Youtube, YouTubeCreds.serializer(), stored)
+        locked {
+            youtube = stored
+            streams.clear()
+            publishStatus()
+        }
+        return account
+    }
+
     fun disconnect(service: Service) {
         locked {
             touched += service
             when (service) {
                 Service.Soundcloud -> soundCloud = null
                 Service.Yandex -> yandex = null
-                Service.Youtube -> Unit // A9
+                Service.Youtube -> youtube = null
             }
             secrets.remove(vaultKey(service))
             streams.clear()
@@ -357,7 +351,7 @@ class MusicCore(
     /** Ключи сервиса для обмена входами с сервером (`CredentialSync`): сырые поля (пустые отсеет вызывающий) и имя аккаунта. */
     class ServiceKeys(val fields: Map<String, String?>, val accountName: String?)
 
-    /** Ключи подключённых сервисов; ждёт чтения с диска — иначе пустой снимок сочли бы «здесь всё отключено». YouTube Music — A9. */
+    /** Ключи подключённых сервисов; ждёт чтения с диска — иначе пустой снимок сочли бы «здесь всё отключено». */
     suspend fun credentialSnapshot(): Map<Service, ServiceKeys> {
         loaded.await()
         return locked {
@@ -366,6 +360,7 @@ class MusicCore(
                     put(Service.Soundcloud, ServiceKeys(mapOf("client_id" to it.creds.clientId, "oauth_token" to it.creds.oauthToken), it.account.name))
                 }
                 yandex?.let { put(Service.Yandex, ServiceKeys(mapOf("token" to it.creds.token), it.account.name)) }
+                youtube?.let { put(Service.Youtube, ServiceKeys(mapOf("cookie" to it.creds.cookie), it.account.name)) }
             }
         }
     }
@@ -413,6 +408,12 @@ class MusicCore(
         return locked { yandex }
     }
 
+    /** Подключённый YouTube Music (после чтения входа с диска); нет — null: каталог и поток работают гостем. */
+    internal suspend fun storedYouTube(): StoredService<YouTubeCreds>? {
+        loaded.await()
+        return locked { youtube }
+    }
+
     /** Вход с диска прочитан — до этого `hasYandex` ещё «нет» (резерв решает, где искать, до первого запроса потока). */
     internal suspend fun ready() {
         loaded.await()
@@ -446,7 +447,7 @@ class MusicCore(
     suspend fun search(query: String, service: Service, limit: Int = 30): List<Track> = when (service) {
         Service.Soundcloud -> keep(withSoundCloud { it.search(query, limit) }.map { it.json })
         Service.Yandex -> yandex().search(query, limit)
-        Service.Youtube -> throw youTubeLater()
+        Service.Youtube -> youTubeClient().search(query, limit)
     }
 
     suspend fun searchMore(query: String, service: Service, limit: Int = 12): SearchResults = when (service) {
@@ -454,7 +455,7 @@ class MusicCore(
             .let { SearchResults(artists = it.artists, albums = it.albums, playlists = it.playlists) }
         Service.Yandex -> yandex().searchMore(query, limit)
             .let { SearchResults(artists = it.artists, albums = it.albums, playlists = it.playlists) }
-        Service.Youtube -> throw youTubeLater()
+        Service.Youtube -> youTubeClient().searchMore(query, limit)
     }
 
     /** Ссылка из строки поиска → что за ней. */
@@ -521,13 +522,14 @@ class MusicCore(
         return when (parts[0]) {
             "sc" -> keep(withSoundCloud { it.related(parts[1], limit) })
             "ym" -> yandex().similar(parts[1])
-            else -> emptyList() // yt — A9
+            "yt" -> youTubeClient().similar(parts[1]).take(limit)
+            else -> emptyList()
         }
     }
 
     // Страницы: исполнитель, альбом, плейлисты
 
-    /** Страница исполнителя (`sca:` / `yma:`; `yta:` и `spa:` — A9): шапка, популярные треки, альбомы и синглы. */
+    /** Страница исполнителя (`sca:` / `yma:` / `yta:`; `spa:`): шапка, популярные треки, альбомы и синглы. */
     suspend fun artist(ref: String): ArtistPage {
         val (kind, id) = split(ref)
         return when (kind) {
@@ -544,12 +546,13 @@ class MusicCore(
                 ArtistPage(artist, keep(top), albums)
             }
             "yma" -> yandex().artist(id).let { ArtistPage(it.artist, it.top, it.albums) }
-            "yta", "spa" -> throw laterOnAndroid(kind)
+            "yta" -> youTubeClient().artist(id).let { ArtistPage(it.artist, it.top, it.albums) }
+            "spa" -> spotify.artist(id)
             else -> throw ServiceError("Неизвестный исполнитель $ref")
         }
     }
 
-    /** Альбом или релиз (`scalb:` / `ymalb:`; `ytalb:` и `spalb:` — A9) с треками. */
+    /** Альбом или релиз (`scalb:` / `ymalb:` / `ytalb:` / `spalb:`) с треками. */
     suspend fun album(ref: String): AlbumPage {
         val (kind, id) = split(ref)
         return when (kind) {
@@ -559,7 +562,8 @@ class MusicCore(
                 AlbumPage(album, keep(page.tracks))
             }
             "ymalb" -> yandex().album(id).let { AlbumPage(it.album, it.tracks) }
-            "ytalb", "spalb" -> throw laterOnAndroid(kind)
+            "ytalb" -> youTubeClient().album(id)
+            "spalb" -> spotify.album(id)
             else -> throw ServiceError("Неизвестный альбом $ref")
         }
     }
@@ -570,7 +574,8 @@ class MusicCore(
         return when (kind) {
             "sca" -> keep(withSoundCloud { it.topTracks(id, limit) })
             "yma" -> yandex().artist(id).top.take(limit)
-            "yta", "spa" -> throw laterOnAndroid(kind)
+            "yta" -> youTubeClient().artist(id).top.take(limit)
+            "spa" -> spotify.artist(id).tracks.take(limit)
             else -> throw ServiceError("Неизвестный исполнитель $ref")
         }
     }
@@ -588,7 +593,8 @@ class MusicCore(
         return when (kind) {
             "sca" -> withSoundCloud { it.userAlbums(id) }
             "yma" -> yandex().artist(id).albums
-            "yta", "spa" -> throw laterOnAndroid(kind)
+            "yta" -> youTubeClient().artist(id).albums
+            "spa" -> spotify.artistAlbums(id)
             else -> throw ServiceError("Неизвестный исполнитель $ref")
         }
     }
@@ -605,11 +611,11 @@ class MusicCore(
     /**
      * Свой поток трека `sc:123` / `ym:456` — без резерва (с ним — `playable` в `MusicCoreFallback.kt`). `fresh` — не брать из кэша (ссылка протухла).
      * `safe` — запасной путь, если поток не открылся: без FLAC (Яндекс — mp3 до 320). Не играет — `Unplayable` с причиной.
-     * YouTube Music (`yt:`) — A9: пока «не играет», трек сыграет резервный сервис.
+     * YouTube Music (`yt:`) — гостем, AAC (`MusicCoreYouTube.kt`).
      */
     suspend fun stream(ref: String, fresh: Boolean = false, safe: Boolean = false): StreamSource {
         // Spotify на телефоне не играет — трек сыграет резервный сервис
-        if (ServiceRegistry.serviceOf(ref) == ServiceID.Sp) throw Unplayable(FallbackReason.Premium, SPOTIFY_NEEDS_FALLBACK)
+        if (ServiceRegistry.serviceOf(ref) == ServiceID.Sp) throw Unplayable(FallbackReason.Premium, Spotify.NEEDS_FALLBACK)
         rejectRetired(ref)
         val parts = ref.split(":", limit = 2)
         if (parts.size != 2 || parts[0].isEmpty() || parts[1].isEmpty()) throw ServiceError("Неверный трек $ref")
@@ -621,7 +627,7 @@ class MusicCore(
         val source = when (parts[0]) {
             "sc" -> soundCloudStream(ref, id, fresh = fresh || safe)
             "ym" -> yandex().stream(id, if (safe) minOf(locked { maxKbps }, SAFE_MAX_KBPS) else locked { maxKbps })
-            "yt" -> throw Unplayable(FallbackReason.Unavailable, YOUTUBE_NOT_PLAYING)
+            "yt" -> youTubeStream(id, fresh = fresh || safe)
             else -> if (safe) soundCloudStream(ref, id, fresh = true) else throw ServiceError("Неизвестный источник в $ref")
         }
         locked { streams[ref] = source to clockMs() }
@@ -708,12 +714,10 @@ class MusicCore(
         private const val REFRESH_MAX_AGE_MS = 6 * 3600 * 1000L
         private const val VAULT_PREFIX = "service."
         internal const val YANDEX_NOT_CONNECTED = "Яндекс Музыка не подключена — открой Профиль → Сервисы"
-        private const val SPOTIFY_NEEDS_FALLBACK = "Spotify: нужен резервный сервис"
         private const val SPOTIFY_TRACK_LINK =
             "Spotify: ссылки на отдельные треки пока не открываются — вставь ссылку на плейлист или альбом"
         private const val YOUTUBE_TRACK_LINK =
             "YouTube Music: ссылки на отдельные треки пока не открываются — вставь ссылку на плейлист или альбом"
-        private const val YOUTUBE_NOT_PLAYING = "YouTube Music на Android пока не играет"
         private val ALBUM_SET_TYPES = setOf("album", "ep", "single", "compilation")
 
         /** 401/403 — ключ не подошёл (публичный client_id SoundCloud время от времени меняется). */
@@ -726,6 +730,9 @@ class MusicCore(
             "high" -> 320
             else -> Yandex.LOSSLESS_KBPS
         }
+
+        /** `audio.yt_quality` → «Высокое»: всё, кроме `normal` (как `youTubeHigh` на iPhone). */
+        fun youTubeHigh(value: String?): Boolean = value != "normal"
 
         /** Есть ли у сервиса полный список треков исполнителя («Все треки · N»): SoundCloud и Яндекс. */
         fun hasAllTracks(ref: String): Boolean = ref.startsWith("sca:") || ref.startsWith("yma:")
@@ -749,12 +756,6 @@ class MusicCore(
             rejectRetired(ref)
             return parts[0] to parts[1]
         }
-
-        private fun youTubeLater() = ServiceError("YouTube Music на Android появится позже")
-
-        /** `yta:` / `ytalb:` / `ytpl:` (YouTube Music) и `spa:` / `spalb:` / `sppl:` (Spotify) — A9. */
-        private fun laterOnAndroid(kind: String): ServiceError =
-            if (kind.startsWith("yt")) youTubeLater() else ServiceError("Spotify на Android появится позже")
 
         /** «Популярные»: по числу прослушиваний, при равенстве — исходный порядок сервиса (как `ArtistTrackSort.popular`). */
         private fun popular(list: List<ArtistTrack>): List<ArtistTrack> = list.sortedByDescending { it.track.plays ?: -1 }

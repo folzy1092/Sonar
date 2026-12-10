@@ -4,6 +4,7 @@ import com.folzy.sonar.core.model.ServiceError
 import com.folzy.sonar.core.model.Track
 import com.folzy.sonar.core.net.Http
 import com.folzy.sonar.core.net.HttpStatus
+import com.folzy.sonar.core.providers.GVideo
 import com.folzy.sonar.core.providers.MusicCore
 import java.io.File
 import java.io.IOException
@@ -14,6 +15,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
+import okhttp3.Request
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
@@ -23,21 +25,39 @@ import kotlin.coroutines.resumeWithException
 // очередь живёт, пока живёт процесс (`DownloadStore.resume()` при старте). Отмена корутины рвёт вызов (`Call.cancel`).
 // HLS SoundCloud (`docs/OFFLINE.md` §8.1, как ПК `cache_hls`) склеивается в один файл: init fMP4 (если есть) и куски
 // подряд; мастер-плейлист — первый вариант; шифрованный и MPEG-TS — «Этот трек нельзя скачать».
-// Не перенесено: куски GVideo для YouTube Music (A9).
+// YouTube Music: без диапазона googlevideo режет скорость, поэтому файл с известной длиной (`clen` в ссылке) берётся кусками по
+// `GVideo.CHUNK` (`Range: bytes=a-b`), как `fetchInChunks` на iPhone; неполный кусок — ошибка, недописанный файл удаляется.
 
 /** Скачивание файла и склейка HLS поверх `OkHttpClient` (в тестах — `MockWebServer`). */
 class HttpFileDownloader(
     private val client: OkHttpClient = DEFAULT_CLIENT,
     private val io: CoroutineDispatcher = Dispatchers.IO,
+    /** Длина файла, если его надо брать кусками (googlevideo с `clen`); null — одним запросом. Подмена — для тестов. */
+    private val chunkedLength: (String) -> Long? = { url -> if (GVideo.isGVideo(url)) GVideo.contentLength(url) else null },
+    private val chunk: Long = GVideo.CHUNK,
 ) {
     /** Скачать [url] в [destination]; [progress] — 0…1 (известна длина ответа). Оборвалось — файл удаляется. */
     suspend fun download(url: String, destination: File, progress: (Double) -> Unit = {}) {
         destination.parentFile?.mkdirs()
         try {
-            destination.outputStream().buffered().use { out -> copy(url, out) { done, total -> progress(done / total) } }
+            destination.outputStream().buffered().use { out ->
+                val total = chunkedLength(url)
+                if (total != null) copyInChunks(url, total, out, progress) else copy(url, out) { done, size -> progress(done / size) }
+            }
         } catch (error: Exception) {
             destination.delete()
             throw error
+        }
+    }
+
+    /** Файл [total] байт кусками по [chunk]: каждый — свой запрос с `Range`, подряд в [out]; неполный кусок — ошибка. */
+    private suspend fun copyInChunks(url: String, total: Long, out: OutputStream, progress: (Double) -> Unit) {
+        for (span in GVideo.spans(total, chunk)) {
+            val before = span.first
+            copy(url, out, range = span, expected = GVideo.length(span)) { done, size ->
+                progress((before + done / size * GVideo.length(span)) / total)
+            }
+            progress((span.last + 1.0) / total)
         }
     }
 
@@ -74,17 +94,32 @@ class HttpFileDownloader(
         return HLSPlaylist.parse(text, url)
     }
 
-    private fun request(url: String) = Http.get(url, headers = mapOf("User-Agent" to Http.BROWSER_AGENT))
+    private fun request(url: String, range: LongRange? = null): Request {
+        val headers = mutableMapOf("User-Agent" to Http.BROWSER_AGENT)
+        if (range != null) headers["Range"] = GVideo.rangeHeader(range)
+        return Http.get(url, headers = headers)
+    }
 
-    /** Тело ответа [url] — в [out]. Не 2xx — `HttpStatus`; длина неизвестна — прогресса нет. */
-    private suspend fun copy(url: String, out: OutputStream, onBytes: (done: Double, total: Double) -> Unit) {
-        val call = client.newCall(request(url))
+    /**
+     * Тело ответа [url] — в [out]. Не 2xx — `HttpStatus`; длина неизвестна — прогресса нет. [range] — один кусок (`Range`),
+     * [expected] — сколько байт в нём должно прийти: меньше или больше — «файл скачался не целиком».
+     */
+    private suspend fun copy(
+        url: String,
+        out: OutputStream,
+        range: LongRange? = null,
+        expected: Long? = null,
+        onBytes: (done: Double, total: Double) -> Unit,
+    ) {
+        val call = client.newCall(request(url, range))
         withContext(io) {
             suspendCancellableCoroutine { continuation ->
                 continuation.invokeOnCancellation { call.cancel() }
                 try {
                     call.execute().use { response ->
                         if (!response.isSuccessful) throw HttpStatus(response.code, "")
+                        // кусок без 206 — CDN проигнорировал Range и шлёт файл целиком: не тянуть зря
+                        if (range != null && response.code != HTTP_PARTIAL) throw HttpStatus(response.code, "")
                         val total = response.body.contentLength().toDouble()
                         val buffer = ByteArray(BUFFER_BYTES)
                         var done = 0L
@@ -98,6 +133,7 @@ class HttpFileDownloader(
                             }
                         }
                         if (total > 0 && done < total) throw IOException("файл скачался не целиком")
+                        if (expected != null && done != expected) throw ServiceError(INCOMPLETE_YOUTUBE)
                     }
                     continuation.resume(Unit)
                 } catch (error: Exception) {
@@ -109,6 +145,10 @@ class HttpFileDownloader(
 
     companion object {
         private const val BUFFER_BYTES = 64 * 1024
+        private const val HTTP_PARTIAL = 206
+
+        /** Кусок googlevideo пришёл не той длины (экран переводит текст через `t`). */
+        const val INCOMPLETE_YOUTUBE = "YouTube Music: файл скачался не целиком"
 
         /** Общий клиент без общего лимита на вызов (60 с режут большой FLAC); таймаут на тишину остаётся. */
         val DEFAULT_CLIENT: OkHttpClient by lazy { Http.client.newBuilder().callTimeout(0, TimeUnit.SECONDS).build() }

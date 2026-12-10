@@ -1,5 +1,6 @@
 package com.folzy.sonar.features.library
 
+import android.widget.Toast
 import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -11,16 +12,21 @@ import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
+import com.folzy.sonar.SonarApp
 import com.folzy.sonar.R
 import com.folzy.sonar.core.i18n.t
 import com.folzy.sonar.core.model.Track
+import com.folzy.sonar.features.menus.ConvertSheet
+import com.folzy.sonar.playback.PlaybackService
 import com.folzy.sonar.ui.components.CircleButton
 import com.folzy.sonar.ui.components.MenuItem
 import com.folzy.sonar.ui.components.PopupMenu
 import com.folzy.sonar.ui.theme.Ctl
 
-// Точки входа «Найти дубли» (`DupesSheet`) и «Экспорт» (`ExportSheet`) в меню списка — как на iPhone (`PlaylistScreen.swift`):
-// дубли — в Любимых и своих плейлистах, когда в списке есть что сравнивать (и не офлайн: список не правим); экспорт — в любом
+// Точки входа «Конвертировать» (`ConvertSheet`), «Найти дубли» (`DupesSheet`) и «Экспорт» (`ExportSheet`) в меню списка — как на
+// iPhone (`PlaylistScreen.swift`, `PlaylistSheet`): «Конвертировать» — для всего списка, у непустого (на iPhone пункт есть и у
+// пустого, но кнопка поиска в листе там выключена — здесь пустой список пункта не получает); дубли — в Любимых и своих плейлистах, когда в списке есть что сравнивать (и не офлайн: список не правим); экспорт — в любом
 // непустом списке (совместном, где ты участник, и офлайн тоже). В «⋯» своего плейлиста (`PlaylistMenu`) пункты встают в общий
 // ряд, в остальные списки — отдельным «⋯» (`ListToolsMenu`).
 
@@ -29,14 +35,15 @@ import com.folzy.sonar.ui.theme.Ctl
  * пересоздаться — без этого лист пропал бы, а результат выбора остался без получателя (пустой файл).
  */
 @Stable
-class ListToolsState(exporting: Boolean = false, finding: Boolean = false) {
+class ListToolsState(exporting: Boolean = false, finding: Boolean = false, converting: Boolean = false) {
     var exporting by mutableStateOf(exporting)
     var finding by mutableStateOf(finding)
+    var converting by mutableStateOf(converting)
 
     companion object {
         val Saver: Saver<ListToolsState, Any> = listSaver(
-            save = { listOf(it.exporting, it.finding) },
-            restore = { ListToolsState(exporting = it[0], finding = it[1]) },
+            save = { listOf(it.exporting, it.finding, it.converting) },
+            restore = { ListToolsState(exporting = it[0], finding = it[1], converting = it[2]) },
         )
     }
 }
@@ -46,6 +53,7 @@ fun rememberListToolsState(): ListToolsState = rememberSaveable(saver = ListTool
 
 /** Пункты меню. [dupes] — где ищем дубли (`null` — нигде: «Найти дубли» не показываем). */
 fun listToolsItems(state: ListToolsState, tracks: List<Track>, dupes: DupesSource?): List<MenuItem> = buildList {
+    if (tracks.isNotEmpty()) add(MenuItem(t("Конвертировать"), onClick = { state.converting = true }))
     if (dupes != null && tracks.size >= 2) add(MenuItem(t("Найти дубли"), onClick = { state.finding = true }))
     if (tracks.isNotEmpty()) add(MenuItem(t("Экспорт"), onClick = { state.exporting = true }))
 }
@@ -60,6 +68,24 @@ fun ListToolsSheets(state: ListToolsState, name: String, tracks: List<Track>, du
     LaunchedEffect(dupes == null) { if (dupes == null) state.finding = false }
     if (state.finding && dupes != null) DupesSheet(dupes, name, onRemoved = showUndo, onDismiss = { state.finding = false })
     if (state.exporting) ExportSheet(name, tracks, onDismiss = { state.exporting = false })
+    if (state.converting) ConvertListSheet(name, tracks, onDismiss = { state.converting = false })
+}
+
+/** «Конвертировать» всего списка: ядро, Любимые и плеер — общие на приложение; тост — как у остальных листов списка. */
+@Composable
+private fun ConvertListSheet(name: String, tracks: List<Track>, onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    val library = SonarApp.library
+    ConvertSheet(
+        title = name,
+        tracks = tracks,
+        core = SonarApp.music,
+        isLiked = library::isLiked,
+        onLike = { library.toggleLike(it) },
+        onPlay = { found, via -> PlaybackService.commands.play(found, 0, via) },
+        onSay = { Toast.makeText(context, it, Toast.LENGTH_SHORT).show() },
+        onDismiss = onDismiss,
+    )
 }
 
 /** Отдельное «⋯» списка (Любимые, плейлист сервиса, Скачанное); пусто — кнопки нет. [showUndo] нужен только там, где есть [dupes]. */
@@ -68,7 +94,7 @@ fun ListToolsMenu(name: String, tracks: List<Track>, dupes: DupesSource?, showUn
     val state = rememberListToolsState()
     var open by remember { mutableStateOf(false) }
     val items = listToolsItems(state, tracks, dupes)
-    if (items.isEmpty() && !state.finding && !state.exporting) return
+    if (items.isEmpty() && !state.finding && !state.exporting && !state.converting) return
     Box {
         CircleButton(R.drawable.ic_more_h, t("Ещё"), onClick = { open = true }, size = Ctl.l)
         PopupMenu(expanded = open, onDismiss = { open = false }, items = items)

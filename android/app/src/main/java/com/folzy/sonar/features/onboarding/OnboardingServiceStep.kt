@@ -37,7 +37,7 @@ import androidx.compose.ui.text.style.TextAlign
 import com.folzy.sonar.R
 import com.folzy.sonar.SonarApp
 import com.folzy.sonar.core.i18n.t
-import com.folzy.sonar.core.model.Service
+import com.folzy.sonar.core.model.ServiceID
 import com.folzy.sonar.core.model.ServiceInfo
 import com.folzy.sonar.core.model.ServiceRegistry
 import com.folzy.sonar.core.net.OfflineFlag
@@ -51,7 +51,11 @@ import com.folzy.sonar.features.settings.ServicesController
 import com.folzy.sonar.features.settings.ServicesState
 import com.folzy.sonar.features.settings.SoundCloudLoginDialog
 import com.folzy.sonar.features.settings.SoundCloudSection
+import com.folzy.sonar.features.settings.SpotifyLoginDialog
+import com.folzy.sonar.features.settings.SpotifySection
 import com.folzy.sonar.features.settings.YandexSection
+import com.folzy.sonar.features.settings.YouTubeLoginDialog
+import com.folzy.sonar.features.settings.YouTubeSection
 import com.folzy.sonar.features.settings.rememberServicesController
 import com.folzy.sonar.features.settings.serviceCard
 import com.folzy.sonar.ui.components.pressable
@@ -63,8 +67,8 @@ import com.folzy.sonar.ui.theme.Theme
 import com.folzy.sonar.ui.theme.TypeScale
 
 // Шаг 2 первого запуска (docs/ONBOARDING.md §2) — порт `OnboardingServiceStep.swift`: первый сервис. Карточки по реестру (сервис
-// без входа на Android в списке нет — пока SoundCloud и Яндекс Музыка); тап открывает те же окна входа, что в «Сервисах»
-// (`SoundCloudSection`, `YandexSection`, окно SoundCloud, вход Яндекса по коду) — логику входа здесь не повторяем. Пока ни один
+// без входа на Android в списке нет — SoundCloud, Яндекс Музыка, YouTube Music и Spotify); тап открывает те же окна входа, что в «Сервисах»
+// (`SoundCloudSection`, `YandexSection`, `YouTubeSection`, `SpotifySection`, окна SoundCloud, YouTube и Spotify, вход Яндекса по коду) — логику входа здесь не повторяем. Пока ни один
 // не подключён, «Дальше» нет. Подключили (или вход приехал с другого устройства) — карточки сворачиваются в строку «Подключено:
 // …», рядом «Дальше» и «Подключить ещё». «Позже» — только старому аккаунту. «Слушать офлайн без входа» — у всех.
 
@@ -76,7 +80,7 @@ private val CardTextGap = Sp.s1
 fun OnboardingServiceStep(store: OnboardingStore, modifier: Modifier = Modifier) {
     val state by store.state.collectAsState()
     val controller = rememberServicesController()
-    var sheet by remember { mutableStateOf<Service?>(null) }
+    var sheet by remember { mutableStateOf<ServiceID?>(null) }
     // человек сам подключил сервис на этом шаге (иначе вход пришёл с сервера: «Уже подключено»)
     var touched by remember { mutableStateOf(false) }
     // «Подключить ещё»: карточки снова на экране и больше не сворачиваются
@@ -109,7 +113,7 @@ fun OnboardingServiceStep(store: OnboardingStore, modifier: Modifier = Modifier)
                 } else {
                     Column(verticalArrangement = Arrangement.spacedBy(Sp.s3)) {
                         OnboardingFlowLogic.cards().forEach { info ->
-                            ServiceCardRow(info, isConnected = info.id in connected, onClick = { sheet = OnboardingFlowLogic.serviceOf(info.id) })
+                            ServiceCardRow(info, isConnected = info.id in connected, onClick = { sheet = info.id })
                         }
                     }
                 }
@@ -207,7 +211,7 @@ private fun Footer(store: OnboardingStore, view: ServiceStepView, onMore: () -> 
 /** Окно входа сервиса: те же карточки и окна, что на экране «Сервисы». */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ConnectSheet(service: Service, controller: ServicesController, onDismiss: () -> Unit) {
+private fun ConnectSheet(id: ServiceID, controller: ServicesController, onDismiss: () -> Unit) {
     val status by SonarApp.music.status.collectAsState()
     val state by controller.state.collectAsState()
     val offline by OfflineFlag.state.collectAsState()
@@ -227,46 +231,61 @@ private fun ConnectSheet(service: Service, controller: ServicesController, onDis
                 .padding(bottom = Sp.s5),
             verticalArrangement = Arrangement.spacedBy(Sp.s3),
         ) {
-            ConnectBody(service, status, state, controller, locked = offline, onDisconnect = { confirmDisconnect = true })
+            ConnectBody(id, status, state, controller, locked = offline, onDisconnect = { confirmDisconnect = true })
         }
     }
-    ConnectDialogs(service, state, controller, confirmDisconnect, onConfirmClosed = { confirmDisconnect = false })
+    ConnectDialogs(id, state, controller, confirmDisconnect, onConfirmClosed = { confirmDisconnect = false })
 }
 
 /** Содержимое окна входа: секция сервиса и ошибка под ней. */
 @Composable
 private fun ColumnScope.ConnectBody(
-    service: Service,
+    id: ServiceID,
     status: MusicCore.Status,
     state: ServicesState,
     controller: ServicesController,
     locked: Boolean,
     onDisconnect: () -> Unit,
 ) {
-    when (service) {
-        Service.Soundcloud -> SoundCloudSection(
+    when (id) {
+        ServiceID.Sc -> SoundCloudSection(
             card = serviceCard(status.soundCloud, state.soundCloudStale),
             state = state,
             controller = controller,
             locked = locked,
             onDisconnect = onDisconnect,
         )
-        Service.Yandex -> YandexSection(
+        ServiceID.Ym -> YandexSection(
             card = serviceCard(status.yandex),
             state = state,
             controller = controller,
             locked = locked,
             onDisconnect = onDisconnect,
         )
-        Service.Youtube -> Unit // A9
+        ServiceID.Yt -> YouTubeSection(
+            card = serviceCard(status.youtube),
+            state = state,
+            controller = controller,
+            locked = locked,
+            onDisconnect = onDisconnect,
+        )
+        ServiceID.Sp -> SpotifySection(
+            card = serviceCard(status.spotify, withPremium = true),
+            state = state,
+            controller = controller,
+            locked = locked,
+            onDisconnect = onDisconnect,
+        )
+        // карточек без входа в списке нет (`OnboardingFlowLogic.cards`)
+        ServiceID.Vk, ServiceID.Local -> Unit
     }
     state.error?.let { Text(it, style = TypeScale.small.style(), color = Theme.danger) }
 }
 
-/** Окна поверх листа: вход в SoundCloud и подтверждение «Отключить». */
+/** Окна поверх листа: вход в SoundCloud, YouTube Music и Spotify, подтверждение «Отключить». */
 @Composable
 private fun ConnectDialogs(
-    service: Service,
+    id: ServiceID,
     state: ServicesState,
     controller: ServicesController,
     confirmDisconnect: Boolean,
@@ -279,12 +298,18 @@ private fun ConnectDialogs(
             onDismiss = controller::closeSoundCloudLogin,
         )
     }
+    if (state.youTubeLoginOpen) {
+        YouTubeLoginDialog(onCookie = controller::youTubeCookieReceived, onDismiss = controller::closeYouTubeLogin)
+    }
+    if (state.spotifyLoginOpen) {
+        SpotifyLoginDialog(onSpDc = controller::spotifyKeyReceived, onDismiss = controller::closeSpotifyLogin)
+    }
     if (confirmDisconnect) {
         DisconnectDialog(
-            service = service,
+            serviceName = ServiceRegistry.info(id).name,
             onConfirm = {
                 onConfirmClosed()
-                controller.disconnect(service)
+                controller.disconnect(id)
             },
             onDismiss = onConfirmClosed,
         )

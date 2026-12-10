@@ -2,6 +2,8 @@ package com.folzy.sonar.features.settings
 
 import com.folzy.sonar.core.i18n.t
 import com.folzy.sonar.core.model.Service
+import com.folzy.sonar.core.model.ServiceID
+import com.folzy.sonar.core.model.ServiceRegistry
 import com.folzy.sonar.core.providers.MusicCore
 import com.folzy.sonar.core.providers.ServiceAccount
 import com.folzy.sonar.core.providers.SoundCloudRepair
@@ -15,11 +17,12 @@ import kotlinx.coroutines.delay
 sealed interface ServiceCard {
     data object SignedOut : ServiceCard
 
-    data class Connected(val name: String?, val avatarUrl: String?, val stale: Boolean) : ServiceCard
+    /** [premium] — подпись «Подключено · Premium»: только у Spotify (у Яндекса и других подписку не показываем). */
+    data class Connected(val name: String?, val avatarUrl: String?, val stale: Boolean, val premium: Boolean = false) : ServiceCard
 }
 
 /** Карточка по аккаунту из `MusicCore.Status`. Имя пустое — подпись «Подключено» (как `account.name ?? "Подключено"`). */
-fun serviceCard(account: ServiceAccount?, stale: Boolean = false): ServiceCard =
+fun serviceCard(account: ServiceAccount?, stale: Boolean = false, withPremium: Boolean = false): ServiceCard =
     if (account == null) {
         ServiceCard.SignedOut
     } else {
@@ -27,20 +30,28 @@ fun serviceCard(account: ServiceAccount?, stale: Boolean = false): ServiceCard =
             name = account.name?.trim()?.takeIf { it.isNotEmpty() },
             avatarUrl = account.avatarUrl?.takeIf { it.isNotBlank() },
             stale = stale,
+            premium = withPremium && account.premium == true,
         )
     }
 
-/** Подключённые сервисы по порядку показа: SoundCloud, потом Яндекс. */
+/** Подключённые сервисы по порядку показа: SoundCloud, Яндекс, YouTube Music. Spotify не в `Service` — см. [connectedNames]. */
 fun connectedServices(status: MusicCore.Status): List<Service> = buildList {
     if (status.soundCloud != null) add(Service.Soundcloud)
     if (status.yandex != null) add(Service.Yandex)
+    if (status.youtube != null) add(Service.Youtube)
+}
+
+/** Имена подключённых сервисов (ключи словаря) по порядку показа: сервисы с потоком, потом Spotify. */
+fun connectedNames(status: MusicCore.Status): List<String> = buildList {
+    connectedServices(status).forEach { add(it.info.name) }
+    if (status.spotify != null) add(ServiceRegistry.info(ServiceID.Sp).name)
 }
 
 /** Значение строки «Сервисы» в настройках: кто подключён. */
 fun servicesSummary(status: MusicCore.Status): String {
-    val connected = connectedServices(status)
+    val connected = connectedNames(status)
     if (connected.isEmpty()) return t("Не подключены")
-    return connected.joinToString(" · ") { t(it.info.name) }
+    return connected.joinToString(" · ") { t(it) }
 }
 
 /** `oauth_token` из cookie soundcloud.com — отдаёт его только окно входа; значение никуда, кроме подключения, не уходит. */

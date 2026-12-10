@@ -1,11 +1,14 @@
 package com.folzy.sonar.features.settings
 
 import com.folzy.sonar.core.model.Service
+import com.folzy.sonar.core.model.ServiceID
 import com.folzy.sonar.core.providers.MusicCore
 import com.folzy.sonar.core.providers.ServiceAccount
 import com.folzy.sonar.core.providers.ServiceErrorText
 import com.folzy.sonar.core.providers.SoundCloud
 import com.folzy.sonar.core.providers.SoundCloudCreds
+import com.folzy.sonar.core.providers.connectSpotify
+import com.folzy.sonar.core.providers.disconnectSpotify
 import com.folzy.sonar.core.providers.YandexLogin
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -16,7 +19,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
-// Состояние и действия экрана «Сервисы» (`@State` из `ServicesView.swift`): подключение SoundCloud и Яндекса, вход по коду,
+// Состояние и действия экрана «Сервисы» (`@State` из `ServicesView.swift`): подключение SoundCloud, Яндекса, YouTube Music и Spotify, вход по коду,
 // «Другой аккаунт», «Отключить». Без Android и Compose: всё, что трогает ядро, идёт через `ServicesBackend`.
 
 /** Где вход в Яндекс по коду. */
@@ -44,7 +47,16 @@ data class ServicesState(
     /** Токен, который SoundCloud уже не принимает, — окно входа его не возьмёт. */
     val staleToken: String? = null,
     val yandex: YandexStep = YandexStep.Idle,
-)
+    /** Окно входа Google для YouTube Music открыто. */
+    val youTubeLoginOpen: Boolean = false,
+    /** Spotify не в `Service`, поэтому у него свой флаг «занят» и окно входа. */
+    val spotifyBusy: Boolean = false,
+    /** Окно входа Spotify открыто. */
+    val spotifyLoginOpen: Boolean = false,
+) {
+    /** Что-то подключается: кнопки всех сервисов на это время выключены. */
+    val anyBusy: Boolean get() = busy != null || spotifyBusy
+}
 
 /** Всё, что экран берёт у ядра и у WebView. Подмена нужна тестам. */
 interface ServicesBackend {
@@ -54,6 +66,12 @@ interface ServicesBackend {
 
     suspend fun connectYandex(token: String): ServiceAccount
 
+    /** Cookie music.youtube.com (из окна входа или вставленный) → проверка аккаунта → хранилище секретов. */
+    suspend fun connectYouTube(cookie: String): ServiceAccount
+
+    /** `sp_dc` (из окна входа или вставленный: `sp_dc=…`, вся строка Cookie) → проверка профилем → хранилище секретов. */
+    suspend fun connectSpotify(spDc: String): ServiceAccount
+
     /** Публичный client_id с soundcloud.com — к нему добавляется токен из окна входа. */
     suspend fun publicClientId(): String
 
@@ -62,6 +80,8 @@ interface ServicesBackend {
     fun soundCloudToken(): String?
 
     fun disconnect(service: Service)
+
+    fun disconnectSpotify()
 
     /** «Отключить» SoundCloud — забываем и вход на сайте, иначе следующее окно входа сразу возьмёт его. */
     fun forgetSoundCloudSession()
@@ -83,6 +103,10 @@ class MusicServices(private val music: MusicCore) : ServicesBackend {
 
     override suspend fun connectYandex(token: String) = music.connectYandex(token)
 
+    override suspend fun connectYouTube(cookie: String) = music.connectYouTube(cookie)
+
+    override suspend fun connectSpotify(spDc: String) = music.connectSpotify(spDc)
+
     override suspend fun publicClientId() = SoundCloud.publicClientId()
 
     override suspend fun soundCloudSignedIn() = music.soundCloudSignedIn()
@@ -90,6 +114,8 @@ class MusicServices(private val music: MusicCore) : ServicesBackend {
     override fun soundCloudToken() = music.soundCloudToken()
 
     override fun disconnect(service: Service) = music.disconnect(service)
+
+    override fun disconnectSpotify() = music.disconnectSpotify()
 
     override fun forgetSoundCloudSession() = SoundCloudWeb.forget()
 
@@ -103,15 +129,15 @@ class ServicesController(
     private val backend: ServicesBackend,
     private val isOffline: () -> Boolean,
     private val deviceId: () -> String,
-    /** Ошибка → причина человеческим языком (`ServiceErrorText`). */
-    private val describe: (Throwable, Service) -> String = { error, service -> ServiceErrorText.text(error, service) },
+    /** Ошибка → причина человеческим языком (`ServiceErrorText`); `null` вместо сервиса — Spotify. */
+    private val describe: (Throwable, Service?) -> String = { error, service -> ServiceErrorText.text(error, service) },
 ) {
     private val mutable = MutableStateFlow(ServicesState())
     val state: StateFlow<ServicesState> = mutable.asStateFlow()
 
     private var yandexJob: Job? = null
 
-    private val busy: Boolean get() = mutable.value.busy != null
+    private val busy: Boolean get() = mutable.value.anyBusy
 
     /** «Подключено» — только если SoundCloud правда принимает вход (а не просто ключи сохранены). */
     suspend fun refresh() {
@@ -175,15 +201,83 @@ class ServicesController(
         yandexJob?.cancel()
     }
 
+    // YouTube Music
+
+    /** Окно входа Google; в офлайне не открываем (WebView ходит в сеть мимо сторожа). */
+    fun openYouTubeLogin() {
+        if (isOffline() || busy) return
+        mutable.update { it.copy(error = null, youTubeLoginOpen = true) }
+    }
+
+    fun closeYouTubeLogin() {
+        mutable.update { it.copy(youTubeLoginOpen = false) }
+    }
+
+    /** Окно входа отдало cookie music.youtube.com. */
+    fun youTubeCookieReceived(cookie: String) {
+        closeYouTubeLogin()
+        connectYouTube(cookie)
+    }
+
+    /** Cookie из окна входа или вставленный руками (если Google не пустил во встроенный браузер). */
+    fun connectYouTube(cookie: String) {
+        connect(Service.Youtube) { backend.connectYouTube(cookie) }
+    }
+
+    // Spotify
+
+    /** Окно входа Spotify; в офлайне не открываем (WebView ходит в сеть мимо сторожа). */
+    fun openSpotifyLogin() {
+        if (isOffline() || busy) return
+        mutable.update { it.copy(error = null, spotifyLoginOpen = true) }
+    }
+
+    fun closeSpotifyLogin() {
+        mutable.update { it.copy(spotifyLoginOpen = false) }
+    }
+
+    /** Окно входа отдало `sp_dc`. */
+    fun spotifyKeyReceived(spDc: String) {
+        closeSpotifyLogin()
+        connectSpotify(spDc)
+    }
+
+    /** Ключ из окна входа или вставленный руками. */
+    fun connectSpotify(spDc: String) {
+        connect(null) { backend.connectSpotify(spDc) }
+    }
+
+    /** «Отключить» Spotify: ключ и токен забыты; окно входа стирает свой вход при закрытии. */
+    fun disconnectSpotify() {
+        backend.disconnectSpotify()
+    }
+
+    /** «Другой аккаунт» Spotify: отключить и сразу открыть вход. */
+    fun switchSpotifyAccount() {
+        if (busy || isOffline()) return
+        mutable.update { it.copy(error = null) }
+        disconnectSpotify()
+        openSpotifyLogin()
+    }
+
     // Общее
 
-    /** «Отключить»: сервис отключаем, вход на сайте SoundCloud стираем (у Яндекса окна нет — стирать нечего). */
+    /**
+     * «Отключить»: сервис отключаем, вход на сайте SoundCloud стираем (у Яндекса окна нет — стирать нечего; окна YouTube и
+     * Spotify стирают свой вход при закрытии).
+     */
     fun disconnect(service: Service) {
         backend.disconnect(service)
         if (service == Service.Soundcloud) {
             backend.forgetSoundCloudSession()
             mutable.update { it.copy(soundCloudStale = false, staleToken = null) }
         }
+    }
+
+    /** «Отключить» по id реестра: Spotify — своим действием, остальные — через [disconnect]. */
+    fun disconnect(id: ServiceID) {
+        val service = Service.fromId(id)
+        if (service != null) disconnect(service) else if (id == ServiceID.Sp) disconnectSpotify()
     }
 
     /** «Другой аккаунт» и «Войти заново»: отключить, стереть и сразу открыть вход. */
@@ -194,13 +288,14 @@ class ServicesController(
         when (service) {
             Service.Soundcloud -> openSoundCloudLogin()
             Service.Yandex -> startYandexLogin()
-            Service.Youtube -> Unit // A9
+            Service.Youtube -> openYouTubeLogin()
         }
     }
 
-    private fun connect(service: Service, action: suspend () -> Unit) {
+    /** [service] — `null` для Spotify: его «занят» — отдельный флаг. */
+    private fun connect(service: Service?, action: suspend () -> Unit) {
         if (busy) return
-        mutable.update { it.copy(busy = service, error = null) }
+        mutable.update { it.copy(busy = service, spotifyBusy = service == null, error = null) }
         scope.launch {
             try {
                 action()
@@ -210,7 +305,7 @@ class ServicesController(
             } catch (error: Exception) {
                 mutable.update { it.copy(error = describe(error, service)) }
             } finally {
-                mutable.update { it.copy(busy = null) }
+                mutable.update { it.copy(busy = null, spotifyBusy = false) }
             }
         }
     }

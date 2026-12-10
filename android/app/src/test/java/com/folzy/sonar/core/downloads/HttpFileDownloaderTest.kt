@@ -33,6 +33,13 @@ class HttpFileDownloaderTest {
     private val requested = java.util.Collections.synchronizedList(ArrayList<String>())
     private val downloader = HttpFileDownloader()
 
+    /** Пути, которые отдают тело кусками по `Range` (как googlevideo): путь → весь файл. */
+    private val ranged = HashMap<String, ByteArray>()
+    private val rangeHeaders = java.util.Collections.synchronizedList(ArrayList<String>())
+
+    /** Отдаёт на каждый `Range` на один байт меньше, чем просили, — «кусок пришёл неполным». */
+    private var shortChunks = false
+
     @Before
     fun start() {
         OfflineFlag.set(false)
@@ -42,11 +49,24 @@ class HttpFileDownloaderTest {
                 override fun dispatch(request: RecordedRequest): MockResponse {
                     val path = request.url.encodedPath
                     requested.add(path)
+                    val full = ranged[path]
+                    if (full != null) return rangeResponse(full, request.headers["Range"])
                     return routes[path] ?: MockResponse.Builder().code(404).build()
                 }
             }
             start()
         }
+    }
+
+    private fun rangeResponse(full: ByteArray, header: String?): MockResponse {
+        val match = header?.let { Regex("bytes=(\\d+)-(\\d+)").matchEntire(it) }
+            ?: return MockResponse.Builder().code(403).build()
+        rangeHeaders.add(header)
+        val first = match.groupValues[1].toInt()
+        val last = minOf(match.groupValues[2].toInt(), full.size - 1)
+        val end = if (shortChunks) last - 1 else last
+        val body = okio.Buffer().write(full, first, end - first + 1)
+        return MockResponse.Builder().code(206).body(body).build()
     }
 
     @After
@@ -197,4 +217,70 @@ class HttpFileDownloaderTest {
             scope.cancel()
         }
     }
+
+    // region YouTube: куски googlevideo
+
+    private fun chunked(size: Long = 10, whole: Long) =
+        HttpFileDownloader(chunkedLength = { whole }, chunk = size)
+
+    @Test
+    fun youTubeFileComesInChunksWithRangeHeaders() = run {
+        val full = ByteArray(25) { it.toByte() }
+        ranged["/yt.m4a"] = full
+        val seen = ArrayList<Double>()
+        val target = File(dir, "yt.m4a")
+
+        chunked(whole = 25).download(url("/yt.m4a"), target) { seen.add(it) }
+
+        assertEquals(full.toList(), target.readBytes().toList())
+        assertEquals(listOf("bytes=0-9", "bytes=10-19", "bytes=20-24"), rangeHeaders)
+        assertEquals(1.0, seen.last())
+        assertEquals(seen.sorted(), seen, "прогресс не откатывается")
+        assertTrue(seen.all { it in 0.0..1.0 }, "$seen")
+    }
+
+    @Test
+    fun youTubeShortChunkFailsAndDeletesFile() = run {
+        ranged["/yt.m4a"] = ByteArray(25) { 1 }
+        shortChunks = true
+        val target = File(dir, "yt.m4a")
+
+        val error = assertFailsWith<ServiceError> { chunked(whole = 25).download(url("/yt.m4a"), target) }
+
+        assertEquals(HttpFileDownloader.INCOMPLETE_YOUTUBE, error.message)
+        assertFalse(target.exists())
+    }
+
+    @Test
+    fun youTubeChunkErrorDeletesFile() = run {
+        val target = File(dir, "yt.m4a")
+        val error = assertFailsWith<HttpStatus> { chunked(whole = 25).download(url("/missing"), target) }
+        assertEquals(404, error.code)
+        assertFalse(target.exists())
+    }
+
+    @Test
+    fun filesWithoutKnownLengthAreFetchedWholeWithoutRange() = run {
+        routes["/a.mp3"] = MockResponse.Builder().code(200).body("ID3abc").build()
+        val target = File(dir, "a.mp3")
+
+        HttpFileDownloader(chunkedLength = { null }).download(url("/a.mp3"), target)
+
+        assertEquals("ID3abc", target.readText())
+        assertTrue(rangeHeaders.isEmpty())
+    }
+
+    @Test
+    fun nonGoogleVideoLinksAreFetchedWholeEvenWithClen() = run {
+        // по умолчанию в куски идут только https://*.googlevideo.com; MockWebServer — http://localhost
+        routes["/a.m4a"] = MockResponse.Builder().code(200).body("0123456789").build()
+        val target = File(dir, "a.m4a")
+
+        downloader.download(url("/a.m4a") + "?clen=10", target)
+
+        assertEquals("0123456789", target.readText())
+        assertTrue(rangeHeaders.isEmpty())
+    }
+
+    // endregion
 }

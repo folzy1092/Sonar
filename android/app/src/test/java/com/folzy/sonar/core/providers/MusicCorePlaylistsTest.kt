@@ -58,6 +58,8 @@ class MusicCorePlaylistsTest {
         ServiceClients(
             soundCloud = { SoundCloud(it.clientId, it.oauthToken, apiBase = base("/v2")) },
             yandex = { Yandex(it, baseUrl = base("/ym")) },
+            youtube = { YouTube(it, apiBase = base("/yt"), playerUrl = base("/ytp")) },
+            youTubeVisitor = { "VISITOR" },
             publicClientId = { "n".repeat(32) },
         ),
         ioDispatcher = Dispatchers.Unconfined,
@@ -209,9 +211,8 @@ class MusicCorePlaylistsTest {
     }
 
     @Test
-    fun youTubeAndSpotifyPlaylistsComeLaterOnAndroid() = runBlocking {
-        assertEquals("YouTube Music на Android появится позже", assertFailsWith<ServiceError> { core().playlist("ytpl:x") }.message)
-        assertEquals("Spotify на Android появится позже", assertFailsWith<ServiceError> { core().playlist("sppl:x") }.message)
+    fun spotifyPlaylistWithoutConnectedServiceIsAnError() = runBlocking {
+        assertEquals(Spotify.NOT_CONNECTED, assertFailsWith<ServiceError> { core().playlist("sppl:4cOdK2wGLETKBW3PvgPWqT") }.message)
         assertNull(paths.firstOrNull())
     }
 }

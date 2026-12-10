@@ -209,13 +209,12 @@ private suspend fun MusicCore.ownStream(ref: String, fresh: Boolean, safe: Boole
 }
 
 /**
- * Можно ли сейчас искать в сервисе: SoundCloud — без входа, Яндекс — если подключён. YouTube Music (`Yt`) в Swift ищет без
- * входа, а на Android поиск и поток YouTube Music — A9: пока не искать, чтобы не терять попытку.
+ * Можно ли сейчас искать в сервисе: SoundCloud и YouTube Music — без входа, Яндекс — если подключён (как `canSearch` на
+ * iPhone).
  */
 fun MusicCore.canSearch(service: ServiceID): Boolean = when (service) {
-    ServiceID.Sc -> true
+    ServiceID.Sc, ServiceID.Yt -> true
     ServiceID.Ym -> hasYandex
-    ServiceID.Yt -> false // A9: включить вместе с поиском и потоком YouTube Music
     ServiceID.Vk, ServiceID.Sp, ServiceID.Local -> false
 }
 

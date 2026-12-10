@@ -6,6 +6,9 @@ import com.folzy.sonar.core.model.SonarJson
 import com.folzy.sonar.core.providers.Journal
 import com.folzy.sonar.core.providers.MusicCore
 import com.folzy.sonar.core.providers.SoundCloudCreds
+import com.folzy.sonar.core.providers.connectSpotify
+import com.folzy.sonar.core.providers.disconnectSpotify
+import com.folzy.sonar.core.providers.spotifyKeys
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.coroutines.cancellation.CancellationException
@@ -146,7 +149,7 @@ object CredentialSync {
 
 /** Где живут ключи сервисов: в приложении — `MusicCore`, в тестах — подставной. */
 interface CredentialHost {
-    /** Сервисы, входы которых эта платформа умеет применять (YouTube Music и Spotify добавит A9); остальные с сервера не берём. */
+    /** Сервисы, входы которых эта платформа умеет применять; остальные с сервера не берём. */
     val supported: Set<String>
 
     /** Сигнал «свои входы поменялись» (вошли, вышли) — обмен идёт вне очереди. */
@@ -160,9 +163,9 @@ interface CredentialHost {
     suspend fun forget(service: String)
 }
 
-/** Ключи сервисов в приложении: SoundCloud и Яндекс — `MusicCore`. */
+/** Ключи сервисов в приложении: SoundCloud, Яндекс, YouTube Music и Spotify — `MusicCore`. */
 class MusicCoreCredentialHost(private val music: MusicCore) : CredentialHost {
-    override val supported: Set<String> = setOf("soundcloud", "yandex")
+    override val supported: Set<String> = setOf("soundcloud", "yandex", "youtube", "spotify")
 
     override val changes: Flow<Unit> = music.status.drop(1).map { }
 
@@ -171,17 +174,24 @@ class MusicCoreCredentialHost(private val music: MusicCore) : CredentialHost {
             val fields = CredentialSync.clean(keys.fields)
             if (fields.isNotEmpty()) put(service.raw, CredentialSync.Local(fields, keys.accountName))
         }
+        music.spotifyKeys()?.let { keys ->
+            val fields = CredentialSync.clean(keys.fields)
+            if (fields.isNotEmpty()) put("spotify", CredentialSync.Local(fields, keys.accountName))
+        }
     }
 
     override suspend fun apply(service: String, fields: CredentialFields) {
         when (service) {
             "soundcloud" -> music.connectSoundCloud(SoundCloudCreds(fields["client_id"].orEmpty(), fields["oauth_token"]))
             "yandex" -> music.connectYandex(fields["token"].orEmpty())
+            "youtube" -> music.connectYouTube(fields["cookie"].orEmpty())
+            "spotify" -> music.connectSpotify(fields["sp_dc"].orEmpty())
             else -> throw ServiceError("Неизвестный сервис")
         }
     }
 
     override suspend fun forget(service: String) {
+        if (service == "spotify") music.disconnectSpotify()
         Service.entries.firstOrNull { it.raw == service }?.let(music::disconnect)
     }
 }

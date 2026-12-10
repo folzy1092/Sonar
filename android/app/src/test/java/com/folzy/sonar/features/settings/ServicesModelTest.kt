@@ -7,6 +7,7 @@ import com.folzy.sonar.core.providers.SoundCloudRepair
 import kotlinx.coroutines.test.runTest
 import org.junit.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -70,6 +71,28 @@ class ServicesModelTest {
         assertEquals("Не подключены", servicesSummary(MusicCore.Status()))
         assertEquals(listOf(Service.Yandex), connectedServices(MusicCore.Status(yandex = ServiceAccount(name = "b"))))
         assertTrue(servicesSummary(both).contains(" · "))
+        val all = both.copy(youtube = ServiceAccount(name = "c"))
+        assertEquals(listOf(Service.Soundcloud, Service.Yandex, Service.Youtube), connectedServices(all))
+        assertEquals(listOf(Service.Youtube), connectedServices(MusicCore.Status(youtube = ServiceAccount(name = "c"))))
+    }
+
+    @Test
+    fun spotifyIsInTheSummaryLastButNotInStreamServices() {
+        val spotifyOnly = MusicCore.Status(spotify = ServiceAccount(name = "s"))
+        assertEquals(emptyList(), connectedServices(spotifyOnly), "Spotify не в `Service`: потока нет")
+        assertEquals("Spotify", servicesSummary(spotifyOnly))
+        val mixed = MusicCore.Status(yandex = ServiceAccount(name = "b"), spotify = ServiceAccount(name = "s"))
+        assertEquals(listOf("Яндекс Музыка", "Spotify"), connectedNames(mixed))
+        assertEquals(listOf("Яндекс Музыка", "Spotify"), servicesSummary(mixed).split(" · "))
+    }
+
+    @Test
+    fun premiumLabelIsOnlyForCardsThatAskForIt() {
+        val account = ServiceAccount(name = "x", premium = true)
+        assertTrue(assertIs<ServiceCard.Connected>(serviceCard(account, withPremium = true)).premium)
+        assertFalse(assertIs<ServiceCard.Connected>(serviceCard(account)).premium, "у Яндекса подписку не показываем")
+        assertFalse(assertIs<ServiceCard.Connected>(serviceCard(ServiceAccount(name = "x", premium = false), withPremium = true)).premium)
+        assertFalse(assertIs<ServiceCard.Connected>(serviceCard(ServiceAccount(name = "x"), withPremium = true)).premium)
     }
 
     @Test

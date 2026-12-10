@@ -44,8 +44,8 @@ object OnboardingFlowLogic {
     /** Предложение «Показать, что где?» появляется через 0,5 с: шаг 2 ещё закрывается. */
     const val OFFER_DELAY_MS = 500L
 
-    /** Сервисы, в которые на Android уже можно войти. YouTube Music и Spotify добавятся в A9 — здесь же, `OnboardingStore.connectedIds`. */
-    private val loginServices = setOf(ServiceID.Sc, ServiceID.Ym)
+    /** Сервисы, в которые на Android можно войти. Подключённые видит `OnboardingStore.connectedIds` — список там же. */
+    private val loginServices = setOf(ServiceID.Sc, ServiceID.Ym, ServiceID.Yt, ServiceID.Sp)
 
     /** Карточки шага 2: по порядку реестра, только с возможностью входа. */
     fun cards(): List<ServiceInfo> =
@@ -85,10 +85,11 @@ object OnboardingFlowLogic {
         return cards().map { it.id }.filter { it in ids }
     }
 
-    /** Сервис ядра для окон входа «Сервисов»; `null` — войти на Android пока нельзя. */
+    /** Сервис ядра для окон входа «Сервисов»; `null` — Spotify (не в `Service`: у него свой раздел [ServiceID.Sp]) и сервисы без входа. */
     fun serviceOf(id: ServiceID): Service? = when (id) {
         ServiceID.Sc -> Service.Soundcloud
         ServiceID.Ym -> Service.Yandex
+        ServiceID.Yt -> Service.Youtube
         else -> null
     }
 

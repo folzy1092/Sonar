@@ -30,7 +30,7 @@ class ServicePlaylistsLogicTest {
 
     @Test
     fun `block shows only services with playlists`() {
-        assertEquals(listOf(ServiceID.Sc, ServiceID.Ym), LibraryServices.all.map { it.id })
+        assertEquals(listOf(ServiceID.Sc, ServiceID.Ym, ServiceID.Yt, ServiceID.Sp), LibraryServices.all.map { it.id })
     }
 
     @Test
@@ -43,7 +43,9 @@ class ServicePlaylistsLogicTest {
     @Test
     fun `next service goes round`() {
         assertEquals(ServiceID.Ym, LibraryServices.next(ServiceID.Sc))
-        assertEquals(ServiceID.Sc, LibraryServices.next(ServiceID.Ym))
+        assertEquals(ServiceID.Yt, LibraryServices.next(ServiceID.Ym))
+        assertEquals(ServiceID.Sp, LibraryServices.next(ServiceID.Yt))
+        assertEquals(ServiceID.Sc, LibraryServices.next(ServiceID.Sp))
     }
 
     @Test
@@ -102,6 +104,19 @@ class ServicePlaylistsLogicTest {
     }
 
     @Test
+    fun `spotify playlists get their own tiles and a connected mark`() {
+        val likesSp = ServicePlaylist("sppl:likes", "Любимые треки", "Ли", null, 40)
+        val mine = ServicePlaylist("sppl:37i9dQZF1DXcBWIGoYBM5M", "Дорога", "Ли", null, 12)
+        val all = listOf(sc("1"), likesSp, mine)
+
+        assertTrue(LibraryServices.connected(all, ServiceID.Sp))
+        assertEquals(LibraryServices.Content.Tiles(listOf(likesSp, mine)), LibraryServices.content(all, ServiceID.Sp, emptySet(), loading = false))
+        assertEquals(LibraryServices.Content.NotConnected, LibraryServices.content(listOf(sc("1")), ServiceID.Sp, emptySet(), loading = false))
+        assertEquals("Spotify", LibraryServices.caption(likesSp, "Spotify"))
+        assertEquals("12 треков", LibraryServices.caption(mine, "Spotify"))
+    }
+
+    @Test
     fun `content lists tiles`() {
         val all = listOf(sc("1"), sc("2"))
         val content = LibraryServices.content(all, ServiceID.Sc, setOf("scpl:1"), loading = false)
@@ -112,20 +127,29 @@ class ServicePlaylistsLogicTest {
 
     // region загрузка и видимость
 
-    private fun status(sc: String? = null, ym: String? = null) =
-        MusicCore.Status(sc?.let { ServiceAccount(name = it, uid = it) }, ym?.let { ServiceAccount(name = it) })
+    private fun status(sc: String? = null, ym: String? = null, yt: String? = null, sp: String? = null) =
+        MusicCore.Status(
+            sc?.let { ServiceAccount(name = it, uid = it) },
+            ym?.let { ServiceAccount(name = it) },
+            yt?.let { ServiceAccount(name = it) },
+            sp?.let { ServiceAccount(name = it) },
+        )
 
     @Test
     fun `reload key follows accounts`() {
-        assertEquals("-|-", LibraryServices.reloadKey(status()))
-        assertEquals("u1|-", LibraryServices.reloadKey(status(sc = "u1")))
-        assertEquals("u1|Мила", LibraryServices.reloadKey(status(sc = "u1", ym = "Мила")))
+        assertEquals("-|-|-|-", LibraryServices.reloadKey(status()))
+        assertEquals("u1|-|-|-", LibraryServices.reloadKey(status(sc = "u1")))
+        assertEquals("u1|Мила|-|-", LibraryServices.reloadKey(status(sc = "u1", ym = "Мила")))
+        assertEquals("-|-|Ян|-", LibraryServices.reloadKey(status(yt = "Ян")))
+        assertEquals("-|-|-|Ли", LibraryServices.reloadKey(status(sp = "Ли")))
     }
 
     @Test
     fun `block is absent without a connected service`() {
         assertFalse(LibraryServices.anyConnected(status()))
         assertTrue(LibraryServices.anyConnected(status(ym = "Мила")))
+        assertTrue(LibraryServices.anyConnected(status(yt = "Ян")))
+        assertTrue(LibraryServices.anyConnected(status(sp = "Ли")))
         assertFalse(LibraryServices.visible(connected = false, loadedOnce = false, playlists = emptyList()))
     }
 
