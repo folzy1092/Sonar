@@ -1,6 +1,7 @@
 //! Правила умного плейлиста и движок, который по ним отбирает треки. Чистая логика без базы:
 //! на вход — кандидаты из источника и история прослушиваний, на выход — готовый список.
 //! JSON правил общий для ПК и iPhone — описан в docs/PLATFORMS.md «Умные плейлисты».
+//! Android — тот же порт: `android/app/src/main/java/com/folzy/sonar/core/smart/SmartRules.kt`. Менять во всех местах.
 
 use crate::providers::registry::{parse_ref, service_of, RefKind};
 use crate::providers::Track;

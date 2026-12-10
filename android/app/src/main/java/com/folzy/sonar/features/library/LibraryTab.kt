@@ -24,6 +24,7 @@ fun LibraryTab(
     onOpenLiked: () -> Unit,
     onOpenDownloaded: () -> Unit,
     onOpenPlaylist: (id: String, name: String) -> Unit,
+    onOpenSmart: (id: String) -> Unit,
     onOpenAlbum: (LibraryAlbum) -> Unit,
     onOpenArtist: (LibraryArtist) -> Unit,
     onOpenServicePlaylist: (ServicePlaylist) -> Unit,
@@ -49,6 +50,7 @@ fun LibraryTab(
         onOpenLiked = onOpenLiked,
         onOpenDownloaded = onOpenDownloaded,
         onOpenPlaylist = onOpenPlaylist,
+        onOpenSmart = onOpenSmart,
         onOpenAlbum = onOpenAlbum,
         onOpenArtist = onOpenArtist,
         servicePlaylists = { shelf, query ->

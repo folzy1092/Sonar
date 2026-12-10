@@ -1,0 +1,177 @@
+package com.folzy.sonar.core.account
+
+import java.util.Locale
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonPrimitive
+
+// Места в Sonar Deep — порт `ios/Sonar/Core/Account/DeepSeats.swift` (ПК — `pages/settings/DeepStatus.svelte` + `deep-seats.ts`):
+// место отдают только другу, список «Пригласить в подписку» — друзья без Deep (сервер кладёт его в `seats.candidates`).
+// Запросы — общий `ApiClient` с сессией аккаунта (docs/API.md «Оплата и Sonar Deep»). **Правила менять в обоих местах: ПК,
+// iPhone, Android.** Не перенесено: список друзей (`FriendsStore`) — друзей на Android ещё нет (A9), поэтому пустой список
+// кандидатов всегда подписан «Здесь появятся друзья без Sonar Deep».
+
+/** Человек в подписке: владелец, занятое место или кандидат на место. */
+@Serializable
+data class DeepSeatMember(
+    val username: String,
+    @SerialName("display_name") val displayName: String = "",
+    @SerialName("avatar_url") val avatarUrl: String? = null,
+    /** Только у занятых мест: `false` — тариф сейчас даёт меньше мест, это место не действует. */
+    val active: Boolean? = null,
+)
+
+/** Места подписки — только у владельца своей подписки. */
+@Serializable
+data class DeepSeats(
+    val total: Int,
+    val members: List<DeepSeatMember> = emptyList(),
+    /** Нет поля (старый сервер) — пусто. */
+    val candidates: List<DeepSeatMember>? = null,
+) {
+    val free: Int get() = total - members.size
+}
+
+/** Ответ `GET /me/subscription` и действий с местами (`POST` / `DELETE /me/subscription/seats…`). */
+@Serializable
+data class DeepSubscriptionState(
+    val deep: Boolean,
+    val plan: String? = null,
+    /** Конец срока, мс Unix. */
+    @SerialName("ends_at") val endsAt: Long? = null,
+    /** `own` — своя подписка, `seat` — место в чужой. */
+    val via: String? = null,
+    val owner: DeepSeatMember? = null,
+    val seats: DeepSeats? = null,
+) {
+    val isSeat: Boolean get() = via == "seat" && owner != null
+}
+
+object DeepSeatsCore {
+    /** Что написать, когда отдавать некому: нет друзей, у всех друзей уже есть Deep или мы не знаем (список друзей не загрузился). */
+    enum class Empty { NoFriends, AllDeep, Unknown }
+
+    /** Как ПК `candidatesOf`: кандидаты из ответа сервера; нет поля (старый сервер) — пустой список. */
+    fun candidates(seats: DeepSeats?): List<DeepSeatMember> = seats?.candidates.orEmpty()
+
+    /** Как ПК `seatsEmpty`: `friendsCount` — сколько друзей у пользователя в клиенте, `null`, пока список не загрузился. */
+    fun emptyNote(friendsCount: Int?): Empty = when {
+        friendsCount == null -> Empty.Unknown
+        friendsCount == 0 -> Empty.NoFriends
+        else -> Empty.AllDeep
+    }
+
+    /** Ник для запроса: без пробелов и «@», в нижнем регистре (iPhone `FriendsCore.cleanNick`). */
+    fun cleanNick(raw: String): String = raw.trim().removePrefix("@").lowercase(Locale.ROOT)
+
+    private val nickChars = Regex("[a-z0-9_.]+")
+
+    /** Ник можно класть в путь запроса: логины сервера — только `a-z 0-9 _ .` (чужое из ссылки в запросы не пускаем). */
+    fun validNick(raw: String): Boolean = nickChars.matches(cleanNick(raw))
+}
+
+/** Запросы подписки и мест: настоящий — [ApiDeepSeats], в тестах — свой. */
+interface DeepSeatsApi {
+    suspend fun state(): DeepSubscriptionState
+
+    suspend fun give(username: String): DeepSubscriptionState
+
+    /** Забрать место; свой ник — уйти с чужого. */
+    suspend fun take(username: String): DeepSubscriptionState
+}
+
+class ApiDeepSeats(private val client: ApiClient) : DeepSeatsApi {
+    override suspend fun state(): DeepSubscriptionState =
+        client.send("GET", "me/subscription", DeepSubscriptionState.serializer())
+
+    override suspend fun give(username: String): DeepSubscriptionState = client.send(
+        "POST",
+        "me/subscription/seats",
+        DeepSubscriptionState.serializer(),
+        body = ApiClient.obj("username" to JsonPrimitive(DeepSeatsCore.cleanNick(username))),
+    )
+
+    override suspend fun take(username: String): DeepSubscriptionState {
+        if (!DeepSeatsCore.validNick(username)) throw ApiError(400, "invalid", AccountValidation.LOGIN_CHARS_PROBLEM)
+        return client.send("DELETE", "me/subscription/seats/${DeepSeatsCore.cleanNick(username)}", DeepSubscriptionState.serializer())
+    }
+}
+
+/**
+ * Состояние мест и запросы (iPhone `DeepSeatsStore`). Без входа или в офлайне — тихо пусто; действия бросают [ApiError] с
+ * ключом перевода в `message` (на экран — `text()`).
+ */
+class DeepSeatsStore(
+    private val api: DeepSeatsApi,
+    private val isOffline: () -> Boolean,
+    private val hasSession: () -> Boolean,
+    private val myUsername: () -> String?,
+    /** `/me` перечитываем после действия — замки Deep пересчитаются. */
+    private val refreshMe: suspend () -> Unit,
+) {
+    private val infoFlow = MutableStateFlow<DeepSubscriptionState?>(null)
+    private val busyFlow = MutableStateFlow(false)
+
+    val info: StateFlow<DeepSubscriptionState?> = infoFlow.asStateFlow()
+    val busy: StateFlow<Boolean> = busyFlow.asStateFlow()
+
+    /** Подписка с сервера. Сервер молчит — карточку не показываем, тарифы на экране работают и так (как ПК). */
+    suspend fun load() {
+        if (isOffline() || !hasSession()) {
+            infoFlow.value = null
+            return
+        }
+        infoFlow.value = try {
+            api.state()
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (_: ApiError) {
+            null
+        }
+    }
+
+    /**
+     * Отдать место другу. `403 not_friends` и остальные ошибки — с текстом сервера. Результат: `true` — сделано,
+     * `false` — пропущено, потому что другое действие ещё идёт (тост «готово» тогда не нужен).
+     */
+    suspend fun give(username: String): Boolean = act { api.give(username) }
+
+    /** Владелец забирает место. Результат — как у [give]. */
+    suspend fun take(username: String): Boolean = act { api.take(username) }
+
+    /** Уйти с чужого места: тот же запрос со своим ником. Результат — как у [give]. */
+    suspend fun leave(): Boolean {
+        val me = myUsername()
+        if (me.isNullOrEmpty()) throw ApiError(0, "signed_out", SIGNED_OUT)
+        return take(me)
+    }
+
+    /** Действие: сервер отвечает новым состоянием; пока идёт одно — второе не запускаем (`false`). */
+    private suspend fun act(run: suspend () -> DeepSubscriptionState): Boolean {
+        if (!busyFlow.compareAndSet(expect = false, update = true)) return false
+        try {
+            if (isOffline()) throw ApiError(0, "offline", OFFLINE)
+            if (!hasSession()) throw ApiError(0, "signed_out", SIGNED_OUT)
+            infoFlow.value = run()
+            try {
+                refreshMe()
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: ApiError) {
+                // состояние мест уже новое; `/me` дочитается при следующем запуске
+            }
+            return true
+        } finally {
+            busyFlow.value = false
+        }
+    }
+
+    companion object {
+        const val OFFLINE = "Нет доступа к сети: включён офлайн-режим"
+        const val SIGNED_OUT = "Войди в аккаунт Sonar"
+    }
+}

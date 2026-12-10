@@ -69,6 +69,7 @@ import com.folzy.sonar.features.library.PlaylistScreen
 import com.folzy.sonar.features.library.ServiceListsCache
 import com.folzy.sonar.features.library.ServicePlaylistScreen
 import com.folzy.sonar.features.library.SharedListScreen
+import com.folzy.sonar.features.library.SmartPlaylistScreen
 import com.folzy.sonar.features.menus.TrackMenuHost
 import com.folzy.sonar.features.offline.DownloadedScreen
 import com.folzy.sonar.features.offline.OfflineHome
@@ -86,6 +87,7 @@ import com.folzy.sonar.features.search.SearchScreen
 import com.folzy.sonar.features.settings.ServicesScreen
 import com.folzy.sonar.features.settings.SettingsScreen
 import com.folzy.sonar.features.settings.PrivacyScreen
+import com.folzy.sonar.features.account.SonarDeepScreen
 import com.folzy.sonar.features.settings.StorageScreen
 import com.folzy.sonar.core.update.UpdateRelease
 import com.folzy.sonar.features.update.UpdatePopup
@@ -272,6 +274,7 @@ private fun RootContent(player: PlayerController, modifier: Modifier = Modifier)
                         onOpenLiked = { nav.push(tab, Route.Liked) },
                         onOpenDownloaded = { nav.push(tab, Route.Downloaded) },
                         onOpenPlaylist = { id, name -> nav.push(tab, Route.Playlist(id, name)) },
+                        onOpenSmart = { nav.push(tab, Route.SmartPlaylist(it)) },
                         onOpenAlbum = { nav.push(tab, Route.Album(it.ref, it.title)) },
                         onOpenArtist = { nav.push(tab, Route.Artist(it.ref, it.name)) },
                         onOpenServicePlaylist = { nav.push(tab, Route.ServicePlaylist(it.ref, it.title)) },
@@ -332,6 +335,14 @@ private fun RootContent(player: PlayerController, modifier: Modifier = Modifier)
                         onPlay = player::play,
                         onClose = { nav.pop(tab) },
                     )
+                    is Route.SmartPlaylist -> SmartPlaylistScreen(
+                        id = route.id,
+                        currentRef = currentRef,
+                        env = env,
+                        onPlay = player::play,
+                        onOpenPlaylist = { id, name -> nav.push(tab, Route.Playlist(id, name)) },
+                        onClose = { nav.pop(tab) },
+                    )
                     Route.Search -> SearchScreen(
                         controller = search,
                         env = env,
@@ -361,6 +372,7 @@ private fun RootContent(player: PlayerController, modifier: Modifier = Modifier)
                         onOpenStats = { nav.push(tab, Route.Stats) },
                         onOpenTaste = { nav.push(tab, Route.Taste) },
                         onOpenPrivacy = { nav.push(tab, Route.Privacy) },
+                        onOpenSubscription = { nav.push(tab, Route.Subscription) },
                         onOpenStorage = { nav.push(tab, Route.Storage) },
                         onOpenUpdates = { nav.push(tab, Route.Updates) },
                         contentPadding = env.padding,
@@ -382,6 +394,7 @@ private fun RootContent(player: PlayerController, modifier: Modifier = Modifier)
                         onOpenRecap = { nav.push(tab, Route.Recap(it)) },
                     )
                     Route.Privacy -> PrivacyScreen(contentPadding = env.padding, modifier = env.modifier)
+                    Route.Subscription -> SonarDeepScreen(contentPadding = env.padding, modifier = env.modifier)
                     Route.Taste -> TasteScreen(onPlayMix = player::playMyWave, contentPadding = env.padding, modifier = env.modifier)
                     is Route.Recap -> RecapScreen(ref = route.ref, player = player, onBack = { nav.pop(tab) })
                 }

@@ -282,5 +282,9 @@
  "Если тебе прислали эту ссылку и просят нажать — не разрешай. Так получают доступ к чужим аккаунтам.": "If someone sent you this link and asks you to tap it — don’t allow. That’s how accounts get stolen.",
  "Разрешить · {n}": "Allow · {n}",
  "Станет активной через 3 секунды": "Becomes active in 3 seconds",
- "Войди в Sonar, чтобы подтвердить вход": "Sign in to Sonar to confirm the sign-in"
+ "Войди в Sonar, чтобы подтвердить вход": "Sign in to Sonar to confirm the sign-in",
+ "Итого": "Total",
+ "Ты разработчик Sonar: всё Sonar Deep открыто, лимитов нет. Тарифы ниже — для остальных.": "You’re a Sonar developer: all of Sonar Deep is unlocked, no limits. The plans below are for everyone else.",
+ "Собрать нечего: Sonar Mix не ответил, Любимых нет": "Nothing to build from: Sonar Mix didn’t answer and you have no Favorites",
+ "Добавить условие": "Add a condition"
 }

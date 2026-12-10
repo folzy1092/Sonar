@@ -6,6 +6,9 @@ import com.folzy.sonar.core.model.Artist
 import com.folzy.sonar.core.model.ArtistRef
 import com.folzy.sonar.core.model.Track
 import com.folzy.sonar.core.offline.OfflineFilter
+import com.folzy.sonar.core.smart.SmartPlaylistDef
+import com.folzy.sonar.core.smart.SmartRules
+import com.folzy.sonar.core.smart.SmartRulesJson
 import com.folzy.sonar.core.storage.FollowedArtist
 import com.folzy.sonar.core.storage.SavedAlbum
 import com.folzy.sonar.core.storage.SonarPlaylist
@@ -304,6 +307,33 @@ class LibraryLogicTest {
         assertEquals("1 из 3 · офлайн", LibraryLogic.countLine(list, offline = true, filter = onPhone))
         assertEquals("3 трека", LibraryLogic.countLine(list, offline = false, filter = onPhone))
         assertEquals("3 трека", LibraryLogic.countLine(list, offline = true, filter = OfflineFilter.all))
+    }
+
+    // endregion
+
+    // region умные плейлисты
+
+    private fun smart(id: String, name: String) = SmartPlaylistDef(id, name, SmartRulesJson.encode(SmartRules.blank), 0, 0)
+
+    @Test
+    fun `smart playlists follow own playlists on all and playlists shelves`() {
+        val defs = listOf(smart("sm_1", "Вечер"))
+        val tiles = { shelf: Shelf ->
+            LibraryLogic.content(LibraryFilter(shelf = shelf), emptyList(), listOf(playlist("pl_1")), emptyList(), emptyList(), likedTitle = "Любимые", smart = defs).keys()
+        }
+
+        assertEquals(listOf("liked", "playlist-pl_1", "smart-sm_1"), tiles(Shelf.All))
+        assertEquals(listOf("liked", "playlist-pl_1", "smart-sm_1"), tiles(Shelf.Playlists))
+        assertEquals(emptyList(), tiles(Shelf.Albums).filter { it.startsWith("smart") })
+    }
+
+    @Test
+    fun `smart playlists are hidden by query miss offline and service filter`() {
+        val defs = listOf(smart("sm_1", "Вечер"), smart("sm_2", "Бег"))
+
+        assertEquals(listOf("sm_1"), LibraryLogic.smartPlaylists(defs, LibraryFilter(query = "веч")).map { it.id })
+        assertEquals(emptyList(), LibraryLogic.smartPlaylists(defs, LibraryFilter(offline = true)))
+        assertEquals(emptyList(), LibraryLogic.smartPlaylists(defs, LibraryFilter(source = SourceFilter.SoundCloud)))
     }
 
     // endregion

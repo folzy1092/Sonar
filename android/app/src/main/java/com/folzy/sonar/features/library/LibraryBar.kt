@@ -62,6 +62,7 @@ fun LibraryTopBar(
     onSource: (SourceFilter) -> Unit,
     onToggleSearch: () -> Unit,
     onCreate: () -> Unit,
+    onCreateSmart: () -> Unit,
     modifier: Modifier = Modifier,
     /** Пункты переноса в меню «+»: `null` — пункта нет (в офлайне оба `null`). */
     onImportFromServices: (() -> Unit)? = null,
@@ -79,14 +80,15 @@ fun LibraryTopBar(
             onClick = onToggleSearch,
             size = BarButton,
         )
-        PlusMenu(onCreate, onImportFromServices, onImportByLink, Modifier.padding(start = Sp.s3))
+        PlusMenu(onCreate, onCreateSmart, onImportFromServices, onImportByLink, Modifier.padding(start = Sp.s3))
     }
 }
 
-/** «+»: без пунктов переноса сразу создаёт плейлист, с ними — меню «Новый плейлист / Импорт из сервисов / Перенести по ссылке». */
+/** «+»: меню «Новый плейлист / Умный плейлист — по правилам / Импорт из сервисов / Перенести по ссылке» (последние два — не в офлайне). */
 @Composable
 private fun PlusMenu(
     onCreate: () -> Unit,
+    onCreateSmart: () -> Unit,
     onImportFromServices: (() -> Unit)?,
     onImportByLink: (() -> Unit)?,
     modifier: Modifier = Modifier,
@@ -94,6 +96,7 @@ private fun PlusMenu(
     var open by remember { mutableStateOf(false) }
     val items = buildList {
         add(MenuItem(t("Новый плейлист"), onCreate))
+        add(MenuItem(t("Умный плейлист — по правилам"), onCreateSmart))
         onImportFromServices?.let { add(MenuItem(t("Импорт из сервисов"), it)) }
         onImportByLink?.let { add(MenuItem(t("Перенести по ссылке"), it)) }
     }
@@ -101,7 +104,7 @@ private fun PlusMenu(
         CircleButton(
             icon = R.drawable.ic_plus,
             contentDescription = t("Новый плейлист"),
-            onClick = if (items.size == 1) onCreate else ({ open = true }),
+            onClick = { open = true },
             size = BarButton,
         )
         PopupMenu(expanded = open, onDismiss = { open = false }, items = items)

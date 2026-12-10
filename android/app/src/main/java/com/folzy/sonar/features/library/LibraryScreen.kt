@@ -1,5 +1,6 @@
 package com.folzy.sonar.features.library
 
+import androidx.annotation.DrawableRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -41,6 +42,8 @@ import com.folzy.sonar.core.library.Covers
 import com.folzy.sonar.core.model.Track
 import com.folzy.sonar.core.net.OfflineFlag
 import com.folzy.sonar.core.offline.OfflineFilter
+import com.folzy.sonar.core.smart.SmartPlaylistDef
+import com.folzy.sonar.core.smart.SmartPlaylistStore
 import com.folzy.sonar.core.storage.LibraryStore
 import com.folzy.sonar.core.storage.PlaylistMath
 import com.folzy.sonar.core.storage.PlaylistStore
@@ -55,8 +58,8 @@ import com.folzy.sonar.ui.theme.Theme
 import com.folzy.sonar.ui.theme.TypeScale
 
 // Вкладка «Медиатека» — порт `LibraryView` iPhone (`ios/Sonar/Features/Library/LibraryView.swift`): сетка в две колонки —
-// Любимые, «Скачанное», свои плейлисты, сохранённые альбомы и исполнители. Что в сетке — `LibraryLogic`. Умные
-// плейлисты, плейлисты сервисов и перенос — позже: для них оставлен слот [servicePlaylists].
+// Любимые, «Скачанное», свои плейлисты, умные плейлисты, сохранённые альбомы и исполнители. Что в сетке — `LibraryLogic`.
+// Плейлисты сервисов и перенос — слот [servicePlaylists].
 
 private const val GRID_GAP = 14
 private const val ROW_GAP = 22
@@ -80,8 +83,10 @@ fun LibraryScreen(
     onOpenLiked: () -> Unit,
     onOpenDownloaded: () -> Unit,
     onOpenPlaylist: (id: String, name: String) -> Unit,
+    onOpenSmart: (id: String) -> Unit,
     onOpenAlbum: (LibraryAlbum) -> Unit,
     onOpenArtist: (LibraryArtist) -> Unit,
+    smartStore: SmartPlaylistStore = SonarApp.smart,
     servicePlaylists: (@Composable (Shelf, String) -> Unit)? = null,
     importSheet: (@Composable (onDismiss: () -> Unit) -> Unit)? = null,
     onImportByLink: (() -> Unit)? = null,
@@ -90,6 +95,7 @@ fun LibraryScreen(
     val own by playlists.playlists.collectAsState()
     val saved by playlists.albums.collectAsState()
     val followed by playlists.artists.collectAsState()
+    val smart by smartStore.lists.collectAsState()
     val offline by OfflineFlag.state.collectAsState()
     val downloaded by SonarApp.downloads.downloaded.collectAsState()
 
@@ -100,14 +106,15 @@ fun LibraryScreen(
     var query by rememberSaveable { mutableStateOf("") }
     var creating by remember { mutableStateOf(false) }
     var importing by remember { mutableStateOf(false) }
+    var smartDraft by remember { mutableStateOf<SmartDraft?>(null) }
 
     val likedTitle = t("Любимые")
     val filter = LibraryFilter(LibraryLogic.shelfFor(shelf, offline), sort, source, if (searching) query else "", offline)
     val downloadedTitle = t("Скачанное")
     // фильтр офлайна читает скачанное «на лету»: ключ — число скачанных, иначе после загрузки плитки не пересчитаются
     val offlineFilter = if (offline) SonarApp.offline.filter else OfflineFilter.all
-    val content = remember(filter, liked, own, saved, followed, likedTitle, downloaded, downloadedTitle) {
-        LibraryLogic.content(filter, liked, own, saved, followed, likedTitle, downloaded.size, downloadedTitle, offlineFilter)
+    val content = remember(filter, liked, own, saved, followed, likedTitle, downloaded, downloadedTitle, smart) {
+        LibraryLogic.content(filter, liked, own, saved, followed, likedTitle, downloaded.size, downloadedTitle, offlineFilter, smart)
     }
     val rows = remember(content) { content.tiles.chunked(2) }
     val side = (LocalConfiguration.current.screenWidthDp.dp - Sp.gutter * 2 - GRID_GAP.dp) / 2
@@ -131,6 +138,7 @@ fun LibraryScreen(
                         if (!searching) query = ""
                     },
                     onCreate = { creating = true },
+                    onCreateSmart = { smartDraft = SmartDraft.blank },
                     onImportFromServices = if (importSheet != null && !offline) ({ importing = true }) else null,
                     onImportByLink = if (onImportByLink != null && !offline) onImportByLink else null,
                 )
@@ -146,7 +154,7 @@ fun LibraryScreen(
                 horizontalArrangement = Arrangement.spacedBy(GRID_GAP.dp),
             ) {
                 for (tile in rows[index]) {
-                    TileFor(tile, side, TileData(liked, downloaded, offline, offlineFilter), onOpenLiked, onOpenDownloaded, onOpenPlaylist, onOpenAlbum, onOpenArtist)
+                    TileFor(tile, side, TileData(liked, downloaded, offline, offlineFilter), onOpenLiked, onOpenDownloaded, onOpenPlaylist, onOpenSmart, onOpenAlbum, onOpenArtist)
                 }
             }
         }
@@ -157,6 +165,8 @@ fun LibraryScreen(
     }
 
     if (importing && importSheet != null) importSheet { importing = false }
+
+    smartDraft?.let { draft -> SmartEditorSheet(draft = draft, onDone = onOpenSmart, onDismiss = { smartDraft = null }) }
 
     if (creating) {
         NameDialog(
@@ -186,11 +196,12 @@ private fun TileFor(
     onOpenLiked: () -> Unit,
     onOpenDownloaded: () -> Unit,
     onOpenPlaylist: (String, String) -> Unit,
+    onOpenSmart: (String) -> Unit,
     onOpenAlbum: (LibraryAlbum) -> Unit,
     onOpenArtist: (LibraryArtist) -> Unit,
 ) {
     when (tile) {
-        LibraryTileItem.Liked -> LibraryTile(t("Любимые"), data.line(data.liked), side, onOpenLiked) { HeartArt(side) }
+        LibraryTileItem.Liked -> LibraryTile(t("Любимые"), data.line(data.liked), side, onOpenLiked) { IconArt(R.drawable.ic_heart_fill, side) }
         LibraryTileItem.Downloaded -> LibraryTile(t("Скачанное"), tracksCount(data.downloaded.size), side, onOpenDownloaded) {
             PlaylistCollage(Covers.collage(data.downloaded), side, TILE_RADIUS.dp)
         }
@@ -201,6 +212,11 @@ private fun TileFor(
             LibraryTile(playlist.name, subtitle, side, { onOpenPlaylist(playlist.id, playlist.name) }) {
                 PlaylistCollage(playlist.covers, side, TILE_RADIUS.dp)
             }
+        }
+        is LibraryTileItem.Smart -> {
+            val def: SmartPlaylistDef = tile.def
+            val subtitle = if (def.parsed == null) t("Правила не читаются") else t("Умный плейлист")
+            LibraryTile(def.name, subtitle, side, { onOpenSmart(def.id) }) { IconArt(R.drawable.ic_sliders_fill, side) }
         }
         is LibraryTileItem.AlbumTile -> LibraryTile(tile.album.title, tile.album.artist, side, { onOpenAlbum(tile.album) }) {
             CoverImage(tile.album.cover, side, TILE_RADIUS.dp)
@@ -237,15 +253,15 @@ private fun LibraryTile(title: String, subtitle: String, side: Dp, onClick: () -
     }
 }
 
-/** Любимые: сердце в углу поверхности (на iPhone — значок вместо обложки). */
+/** Любимые и умные плейлисты: значок в углу поверхности (на iPhone — значок вместо обложки). */
 @Composable
-private fun HeartArt(side: Dp) {
+private fun IconArt(@DrawableRes icon: Int, side: Dp) {
     Box(
         Modifier.size(side).clip(RoundedCornerShape(TILE_RADIUS.dp)).background(Theme.raised.copy(alpha = ART_ALPHA)),
         contentAlignment = Alignment.BottomStart,
     ) {
         Icon(
-            painterResource(R.drawable.ic_heart_fill),
+            painterResource(icon),
             contentDescription = null,
             tint = Theme.text,
             modifier = Modifier.padding(HeartInset).size(HeartIcon),

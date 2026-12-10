@@ -68,6 +68,7 @@ import com.folzy.sonar.core.storage.FileLibraryBackup
 import com.folzy.sonar.core.storage.KeystoreSecretStore
 import com.folzy.sonar.core.storage.LibraryDB
 import com.folzy.sonar.core.storage.LibraryStore
+import com.folzy.sonar.core.smart.SmartPlaylistStore
 import com.folzy.sonar.core.storage.PlaylistStore
 import com.folzy.sonar.core.storage.PrefsLegacyLikes
 import com.folzy.sonar.core.sync.DislikesSyncAdapter
@@ -121,6 +122,9 @@ class SonarApp : Application() {
      * греет его на IO, чтобы экран не ждал диск.
      */
     val playlists: PlaylistStore by lazy { PlaylistStore(File(filesDir, COLLECTIONS_FILE)) }
+
+    /** Умные плейлисты (`smart.json`): правила, не треки; в синк не ходят — как на iPhone. */
+    val smartPlaylists: SmartPlaylistStore by lazy { SmartPlaylistStore(File(filesDir, SmartPlaylistStore.FILE_NAME)) }
 
     /** Настройки `privacy.*` (Аккаунт → Приватность): в `SharedPreferences` "settings", с сервером едут синком (`PrivacySyncAdapter`). */
     val privacy: PrivacyStore by lazy { PrivacyStore(PrefsPrivacyPersistence(getSharedPreferences(SETTINGS_PREFS, Context.MODE_PRIVATE))) }
@@ -632,6 +636,9 @@ class SonarApp : Application() {
 
         /** Свои плейлисты, сохранённые альбомы и подписки. */
         val playlists: PlaylistStore get() = instance.playlists
+
+        /** Умные плейлисты: правила и их пересчёт. */
+        val smart: SmartPlaylistStore get() = instance.smartPlaylists
 
         /** Настройки приватности `privacy.*`. */
         val privacy: PrivacyStore get() = instance.privacy

@@ -1,6 +1,7 @@
 // Умные плейлисты (NEXT_PROMPT, этап 6): правила в JSON — общие для ПК и iPhone
 // (docs/PLATFORMS.md «Умные плейлисты»). Считает их Rust (`store/smart_rules.rs`) при открытии,
 // здесь — типы, готовые шаблоны, проверка формы конструктора и описание правил текстом.
+// Android: `android/app/src/main/java/com/folzy/sonar/core/smart/SmartRules.kt` (движок и шаблоны), `features/library/SmartEditorSheet.kt` (конструктор).
 
 import { isMoodKey } from './track-moods'
 

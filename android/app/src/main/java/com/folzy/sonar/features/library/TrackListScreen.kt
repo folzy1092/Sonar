@@ -66,6 +66,7 @@ class ListUndo(val text: String, val visibleMs: Long = UNDO_VISIBLE_MS, val onUn
  * @param removable свайп «убрать» у строк; у чужого плейлиста сервиса его нет.
  * @param removeInMenu «Удалить из плейлиста» в меню трека (свой плейлист); убирает так же, как свайп, с «Отменить».
  * @param placeholder вместо строк и «пусто»: каркас или ошибка, пока треки читаются (плейлист сервиса).
+ * @param kicker строка между названием и числом треков (умный плейлист: «из Любимых · 2 условия»); `null` — нет.
  */
 @Composable
 fun TrackListScreen(
@@ -83,6 +84,7 @@ fun TrackListScreen(
     removable: Boolean = true,
     removeInMenu: Boolean = false,
     placeholder: (@Composable () -> Unit)? = null,
+    kicker: String? = null,
     actions: @Composable RowScope.(showUndo: (ListUndo) -> Unit) -> Unit = {},
 ) {
     val listState = rememberLazyListState()
@@ -99,7 +101,7 @@ fun TrackListScreen(
             contentPadding = PaddingValues(top = env.padding.calculateTopPadding(), bottom = env.padding.calculateBottomPadding()),
         ) {
             item(key = "header") {
-                ListHeader(title, subtitle, art, tracks, onPlay, actions, { undo = it }, Modifier.padding(horizontal = PageGutter))
+                ListHeader(title, subtitle, kicker, art, tracks, onPlay, actions, { undo = it }, Modifier.padding(horizontal = PageGutter))
             }
             if (placeholder != null) {
                 item(key = "placeholder") { placeholder() }
@@ -146,6 +148,7 @@ fun TrackListScreen(
 private fun ListHeader(
     title: String,
     subtitle: String,
+    kicker: String?,
     art: @Composable () -> Unit,
     tracks: List<Track>,
     onPlay: (List<Track>, Int) -> Unit,
@@ -163,6 +166,16 @@ private fun ListHeader(
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(top = Sp.s5),
         )
+        if (kicker != null) {
+            Text(
+                text = kicker,
+                style = TypeScale.small.style(),
+                color = Theme.textSecondary,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(top = Sp.s1),
+            )
+        }
         Text(
             text = subtitle,
             style = TypeScale.small.style(),

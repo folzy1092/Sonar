@@ -105,6 +105,10 @@ sealed interface Route {
     @Serializable
     data class Playlist(val id: String, val name: String) : Route
 
+    /** Умный плейлист (правила, треки считаются при открытии); `id` — `sm_…`. */
+    @Serializable
+    data class SmartPlaylist(val id: String) : Route
+
     /** Плейлист или альбом сервиса из Медиатеки; `title` — для шапки, пока он читается. */
     @Serializable
     data class ServicePlaylist(val ref: String, val title: String) : Route
@@ -128,6 +132,10 @@ sealed interface Route {
     /** Профиль → «Приватность»: кто что видит в профиле, кто может писать и звать в друзья. */
     @Serializable
     data object Privacy : Route
+
+    /** Профиль → «Подписка»: Sonar Deep, места, переход к оплате на сайте. */
+    @Serializable
+    data object Subscription : Route
 
     /** Итоги месяца или года на весь экран: своя шапка внутри экрана, панели внизу нет ([isFullScreen]). */
     @Serializable
@@ -312,6 +320,7 @@ private fun headerTitle(route: Route): String? = when (route) {
     Route.Stats -> t("Статистика")
     Route.Taste -> t("Вкус")
     Route.Privacy -> t("Приватность")
+    Route.Subscription -> t("Подписка")
     Route.Storage -> t("Хранилище")
     Route.Updates -> t("Обновления")
     Route.Update -> t("Обновление")

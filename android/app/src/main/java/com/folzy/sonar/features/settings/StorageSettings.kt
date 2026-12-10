@@ -158,6 +158,8 @@ fun StorageScreen(contentPadding: PaddingValues, modifier: Modifier = Modifier) 
                     )
                 }
                 RowDivider()
+                TravelSetRow()
+                RowDivider()
                 ActionRow(
                     title = t("Удалить все скачанные"),
                     onClick = { confirmClear = true },

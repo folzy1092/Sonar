@@ -25,7 +25,7 @@ import kotlinx.coroutines.launch
 // журнала синка (пришедшее через `applySynced` не уведомляет).
 
 /** Правила настроений: порт `TrackMoods.keys` / `normalize` — ключи в порядке показа, чужие и повторы отбрасываются. */
-private val MOOD_KEYS = listOf("run", "work", "night", "sleep", "chill", "sad", "party")
+internal val MOOD_KEYS = listOf("run", "work", "night", "sleep", "chill", "sad", "party")
 
 internal fun normalizeMoods(list: List<String>): List<String> = MOOD_KEYS.filter(list::contains)
 

@@ -23,6 +23,7 @@ import com.folzy.sonar.R
 import com.folzy.sonar.SonarApp
 import com.folzy.sonar.features.update.UpdatesLinkRow
 import com.folzy.sonar.core.account.AccountState
+import com.folzy.sonar.core.account.SonarDeep
 import com.folzy.sonar.core.i18n.t
 import com.folzy.sonar.features.player.EqualizerLogic
 import com.folzy.sonar.features.player.EqualizerSheet
@@ -49,6 +50,7 @@ fun SettingsScreen(
     onOpenStorage: () -> Unit,
     onOpenUpdates: () -> Unit,
     contentPadding: PaddingValues,
+    onOpenSubscription: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val status by SonarApp.music.status.collectAsState()
@@ -80,6 +82,10 @@ fun SettingsScreen(
                 LinkRow(icon = R.drawable.ic_stats, title = t("Статистика"), value = null, onClick = onOpenStats)
                 RowDivider()
                 LinkRow(icon = R.drawable.ic_shield, title = t("Приватность"), value = null, onClick = onOpenPrivacy)
+                if (onOpenSubscription != null) {
+                    RowDivider()
+                    LinkRow(icon = R.drawable.ic_wave_line, title = t("Подписка"), value = SonarDeep.NAME, onClick = onOpenSubscription)
+                }
             }
         }
         item {

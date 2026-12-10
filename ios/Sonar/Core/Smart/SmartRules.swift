@@ -3,6 +3,7 @@ import Foundation
 // Правила умного плейлиста и движок — порт `windows/src-tauri/src/store/smart_rules.rs`. JSON правил общий
 // для ПК и iPhone (docs/PLATFORMS.md «Умные плейлисты»): те же ключи, те же значения по умолчанию, тот же
 // смысл. Чистая логика без хранилищ — её гоняют XCTest (`SmartRulesTests`).
+// Android — тот же порт: `android/app/src/main/java/com/folzy/sonar/core/smart/SmartRules.kt`. Менять во всех местах.
 
 /// Откуда берутся треки: Любимые, свой плейлист или всё, что слушал.
 enum SmartSource: Hashable, Sendable {

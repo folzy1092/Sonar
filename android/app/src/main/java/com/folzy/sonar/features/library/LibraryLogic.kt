@@ -4,6 +4,7 @@ import com.folzy.sonar.core.model.Track
 import com.folzy.sonar.core.model.ServiceID
 import com.folzy.sonar.core.model.ServiceRegistry
 import com.folzy.sonar.core.offline.OfflineFilter
+import com.folzy.sonar.core.smart.SmartPlaylistDef
 import com.folzy.sonar.core.storage.FollowedArtist
 import com.folzy.sonar.core.storage.SavedAlbum
 import com.folzy.sonar.core.storage.SonarPlaylist
@@ -11,7 +12,7 @@ import com.folzy.sonar.ui.format.tracksCount
 
 // Что показывает вкладка «Медиатека» — чистая логика без Compose. Порт вычислений `LibraryView` iPhone
 // (`ios/Sonar/Features/Library/LibraryView.swift`: `ownPlaylists`, `albums`, `artists`, `likedArtists`, `shelves`,
-// `isEmpty`). Менять в обоих местах. Плитка «Скачанное» (A7) — сразу под Любимыми; умные плейлисты и плейлисты сервисов — позже.
+// `isEmpty`). Менять в обоих местах. Плитка «Скачанное» (A7) — сразу под Любимыми; умные плейлисты — после своих плейлистов; плейлисты сервисов — слот в `LibraryScreen`.
 
 /** Крупные вкладки сверху. */
 enum class Shelf { All, Playlists, Albums, Artists }
@@ -69,6 +70,11 @@ sealed interface LibraryTileItem {
         override val key = "playlist-${playlist.id}"
     }
 
+    /** Умный плейлист: после своих плейлистов, только без фильтра сервиса и не в офлайне ([LibraryLogic.smartPlaylists]). */
+    data class Smart(val def: SmartPlaylistDef) : LibraryTileItem {
+        override val key = "smart-${def.id}"
+    }
+
     data class AlbumTile(val album: LibraryAlbum) : LibraryTileItem {
         override val key = "album-${album.ref}"
     }
@@ -122,6 +128,13 @@ object LibraryLogic {
         val origin = playlist.sourceRef
         if (origin != null && filter.source.keeps(origin)) return true
         return playlist.tracks.any { filter.source.keeps(it.ref) }
+    }
+
+    /** Умные плейлисты: только без фильтра сервиса и не офлайн (треки считаются по правилам); поиск — по названию. */
+    fun smartPlaylists(defs: List<SmartPlaylistDef>, filter: LibraryFilter): List<SmartPlaylistDef> {
+        if (filter.source != SourceFilter.All || filter.offline) return emptyList()
+        val list = defs.filter { matches(it.name, filter.query) }
+        return if (filter.sort == LibrarySort.Title) list.sortedWith(byName { it.name }) else list
     }
 
     /** Альбомы: сохранённые, затем из Любимых — по ref альбома, обложка от первого трека. */
@@ -189,6 +202,7 @@ object LibraryLogic {
         downloadedCount: Int = 0,
         downloadedTitle: String = "",
         offlineFilter: OfflineFilter = OfflineFilter.all,
+        smart: List<SmartPlaylistDef> = emptyList(),
     ): LibraryContent {
         val shelf = shelfFor(filter.shelf, filter.offline)
         val view = filter.copy(shelf = shelf)
@@ -198,6 +212,7 @@ object LibraryLogic {
             if (matches(likedTitle, view.query)) tiles.add(LibraryTileItem.Liked)
             if (downloadedCount > 0 && matches(downloadedTitle, view.query)) tiles.add(LibraryTileItem.Downloaded)
             ownPlaylists(playlists, view, offlineFilter).forEach { tiles.add(LibraryTileItem.Playlist(it)) }
+            smartPlaylists(smart, view).forEach { tiles.add(LibraryTileItem.Smart(it)) }
         }
         if ((shelf == Shelf.All || shelf == Shelf.Albums) && !view.offline) {
             albums(savedAlbums, liked, view).take(limit(shelf)).forEach { tiles.add(LibraryTileItem.AlbumTile(it)) }

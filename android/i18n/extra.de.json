@@ -282,5 +282,9 @@
  "Если тебе прислали эту ссылку и просят нажать — не разрешай. Так получают доступ к чужим аккаунтам.": "Wenn dir jemand diesen Link geschickt hat und dich bittet, ihn zu tippen – erlaube es nicht. So gelangt man an fremde Konten.",
  "Разрешить · {n}": "Erlauben · {n}",
  "Станет активной через 3 секунды": "Wird in 3 Sekunden aktiv",
- "Войди в Sonar, чтобы подтвердить вход": "Melde dich bei Sonar an, um die Anmeldung zu bestätigen"
+ "Войди в Sonar, чтобы подтвердить вход": "Melde dich bei Sonar an, um die Anmeldung zu bestätigen",
+ "Итого": "Gesamt",
+ "Ты разработчик Sonar: всё Sonar Deep открыто, лимитов нет. Тарифы ниже — для остальных.": "Du bist Sonar-Entwickler: Ganz Sonar Deep ist freigeschaltet, ohne Limits. Die Tarife unten sind für alle anderen.",
+ "Собрать нечего: Sonar Mix не ответил, Любимых нет": "Nichts zum Zusammenstellen: Sonar Mix hat nicht geantwortet, Favoriten gibt es keine",
+ "Добавить условие": "Bedingung hinzufügen"
 }

@@ -217,4 +217,33 @@ class NavTest {
             assertEquals(it, parseRecapRef(it.id))
         }
     }
+
+    /** По одному образцу на каждый маршрут. Новый `Route` без образца здесь — красный тест `every route has a sample`. */
+    private val samples: List<Route> = listOf(
+        Route.Home, Route.Search, Route.Artist("sca:1", "Radiohead"), Route.Album("ymb:2", "OK Computer"), Route.Settings,
+        Route.Services, Route.Library, Route.Liked, Route.Downloaded, Route.Storage, Route.Updates, Route.Update,
+        Route.Playlist("pl_1", "Дорога"), Route.SmartPlaylist("sm_1"), Route.ServicePlaylist("scpl:1", "Из сервиса"),
+        Route.Import, Route.SharedList("abc123"), Route.Stats, Route.Taste, Route.Privacy, Route.Subscription,
+        Route.Recap(RecapRef.month(2026, 3)),
+    )
+
+    @Test
+    fun `every route has a sample`() {
+        // kotlin-reflect в тестах нет: подклассы — это вложенные в Route классы, которые его реализуют
+        val all = Route::class.java.declaredClasses.filter { Route::class.java.isAssignableFrom(it) }.toSet()
+
+        assertEquals(all, samples.map { it.javaClass }.toSet(), "образцы и подклассы Route разошлись")
+    }
+
+    @Test
+    fun `every route survives encode and decode in a stack`() {
+        samples.forEach { route ->
+            val stacks = NavStacks().push(Tab.search, route)
+
+            val restored = NavStacks.decode(stacks.encode())
+
+            assertEquals(stacks, restored, "маршрут ${route::class.simpleName} не пережил encode/decode (забыт @Serializable?)")
+            assertEquals(route, restored.top(Tab.search).route)
+        }
+    }
 }
