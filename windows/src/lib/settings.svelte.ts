@@ -44,6 +44,10 @@ export const DEFAULTS = {
   'general.offline': false,
   /** Пропала сеть, а режим выключен — одна плашка «Включить офлайн-режим» (сам режим не включается). Только это устройство. */
   'general.offline_suggest': true,
+  /** Первый запуск (docs/ONBOARDING.md §4, lib/onboarding-core.ts): поток пройден или пропущен на этом устройстве. Только это устройство. */
+  'onboarding.done': false,
+  /** Какие подсказки уже показаны: JSON-список id (разбор — `parseSeenTips`). Только это устройство. */
+  'onboarding.tips': '[]' as string,
   'general.add_position': 'start' as 'start' | 'end',
   /** Тема: тёмная / светлая / как в системе (меняется на лету). */
   'appearance.mode': 'dark' as 'dark' | 'light' | 'system',

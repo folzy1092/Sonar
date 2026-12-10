@@ -648,6 +648,13 @@ iOS (2026-11-17, Система → **Хранилище**, `StorageSettingsView
 |---|---|---|---|
 | `storage.covers_limit_mb` (iOS) | 128 / 256 / 512 / 1024 — потолок кэша обложек на диске | `256` | нет |
 
+## Первый запуск — `onboarding.*` (docs/ONBOARDING.md §4, ядро — ПК `lib/onboarding-core.ts` = iPhone `Core/Onboarding/OnboardingCore.swift`)
+
+| Ключ | Значения | По умолч. | sync |
+|---|---|---|---|
+| `onboarding.done` | bool — поток первого запуска пройден или пропущен на этом устройстве; «Показать подсказки снова» в «О приложении» сбрасывает | `false` | нет |
+| `onboarding.tips` | id подсказок, которые уже видел: `search`, `mix`, `library`, `player`, `settings`, `sync` (JSON-массив; мусор и неизвестные id отбрасываются) | `[]` | нет |
+
 ## Автообновление — `update.*`
 
 `update.auto_check` (true) — при запуске и раз в 6 ч, `update.auto_download` (true, Windows) —

@@ -107,6 +107,12 @@ class Account {
   server = $state('')
   /** Аккаунт заблокирован (`403 account_banned`): ворота показывают срок и причину вместо обычного входа. */
   banned = $state<Ban | null>(null)
+  /**
+   * Первый синк после входа или регистрации (`account_sync`): закончился — значит, входы в сервисы с других устройств
+   * уже приехали (`services-changed` уходит до ответа команды). Не падает: сбой синка тоже «закончился». `null` — после
+   * входа синк не запускали (сессия поднята при старте приложения, дальше работает фоновый).
+   */
+  firstSync: Promise<void> | null = null
 
   readonly gate = $derived(needsGate({ signedIn: this.signedIn, reachable: this.reachable, offline: offline.on }))
 
@@ -146,6 +152,7 @@ class Account {
   private dropLocal() {
     this.signedIn = false
     this.user = null
+    this.firstSync = null
     this.watchExpiry(null)
     clearShareCodes() // коды коротких ссылок — по аккаунту: выход, отзыв сессии и бан их стирают
     for (const cb of this.signedOutHooks) {
@@ -179,10 +186,11 @@ class Account {
     const fresh = !this.signedIn
     this.banned = null
     this.user = user
+    // только что вошли — сразу синк с сервером (лайки, плейлисты, настройки с других устройств); промис — до `signedIn`,
+    // чтобы тот, кто среагирует на вход, уже мог его ждать
+    if (fresh) this.firstSync = call('account_sync').then(() => {}, () => {})
     this.signedIn = true
     this.watchExpiry(user)
-    // только что вошли — сразу синк с сервером (лайки, плейлисты, настройки с других устройств)
-    if (fresh) void call('account_sync').catch(() => {})
     // Профиль на ПК — из аккаунта: имя и @username те же, что видят друзья и сайт.
     settings.set('profile.name', user.display_name)
     settings.set('profile.username', user.username)

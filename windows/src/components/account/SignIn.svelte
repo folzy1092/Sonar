@@ -1,8 +1,8 @@
 <script lang="ts">
   // Вход в аккаунт Sonar (API.md §1): логин и пароль, регистрация, вход через Telegram (бот подтверждает,
   // если Telegram привязан) и вход с другого устройства (ссылку открывают там, где уже вошли). Одна форма —
-  // и в воротах при запуске (app/AuthGate), и в «Аккаунт → Вход».
-  import { onDestroy } from 'svelte'
+  // и в первом запуске (app/onboarding, шаг 1), и в «Аккаунт → Вход».
+  import { onDestroy, untrack } from 'svelte'
   import Icon from '../Icon.svelte'
   import { account, loginProblem, passwordProblem, type PollStatus } from '../../lib/account.svelte'
   import { api, errorText } from '../../lib/api'
@@ -10,7 +10,17 @@
   import { slide, xfade } from '../../lib/motion'
   import { t } from '../../lib/i18n.svelte'
 
-  let mode = $state<'login' | 'register'>('login')
+  let {
+    initialMode = 'login',
+    register = (login: string, password: string) => account.register(login, password),
+  }: {
+    /** С какой вкладки начать: первый запуск открывает ту, что выбрали на приветствии. */
+    initialMode?: 'login' | 'register'
+    /** Регистрация: первый запуск подставляет свою (помечает аккаунт новым), остальные места — `account.register`. */
+    register?: (login: string, password: string) => Promise<void>
+  } = $props()
+
+  let mode = $state<'login' | 'register'>(untrack(() => initialMode))
   let login = $state('')
   let password = $state('')
   let again = $state('')
@@ -40,7 +50,7 @@
     error = ''
     try {
       if (mode === 'login') await account.login(login, password)
-      else await account.register(login, password)
+      else await register(login, password)
       password = again = ''
     } catch (e) {
       error = errorText(e)

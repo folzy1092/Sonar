@@ -1,0 +1,56 @@
+{
+  "keys": { "done": "onboarding.done", "tips": "onboarding.tips" },
+  "tipOrder": ["search", "mix", "library", "player", "settings", "sync"],
+  "startStep": [
+    { "name": "не вошёл, сервер отвечает", "input": { "offline": false, "signedIn": false, "serverReachable": true, "isNewAccount": false, "connectedServices": 0, "done": false }, "expect": "account" },
+    { "name": "не вошёл, сервер не отвечает: поток начнётся позже", "input": { "offline": false, "signedIn": false, "serverReachable": false, "isNewAccount": false, "connectedServices": 0, "done": false }, "expect": "none" },
+    { "name": "не вошёл, есть локальный сервис, сервер отвечает", "input": { "offline": false, "signedIn": false, "serverReachable": true, "isNewAccount": false, "connectedServices": 2, "done": false }, "expect": "account" },
+    { "name": "не вошёл, поток уже пройден: ворота как раньше", "input": { "offline": false, "signedIn": false, "serverReachable": true, "isNewAccount": false, "connectedServices": 0, "done": true }, "expect": "account" },
+    { "name": "вошёл, поток пройден", "input": { "offline": false, "signedIn": true, "serverReachable": true, "isNewAccount": false, "connectedServices": 1, "done": true }, "expect": "none" },
+    { "name": "вошёл, поток пройден, сервиса нет", "input": { "offline": false, "signedIn": true, "serverReachable": true, "isNewAccount": false, "connectedServices": 0, "done": true }, "expect": "none" },
+    { "name": "новый аккаунт без сервиса", "input": { "offline": false, "signedIn": true, "serverReachable": true, "isNewAccount": true, "connectedServices": 0, "done": false }, "expect": "service" },
+    { "name": "новый аккаунт с сервисом", "input": { "offline": false, "signedIn": true, "serverReachable": true, "isNewAccount": true, "connectedServices": 1, "done": false }, "expect": "tips" },
+    { "name": "новый аккаунт, сервер перестал отвечать, сервиса нет", "input": { "offline": false, "signedIn": true, "serverReachable": false, "isNewAccount": true, "connectedServices": 0, "done": false }, "expect": "service" },
+    { "name": "новый аккаунт на устройстве, где поток уже пройден: весь поток, сервиса нет", "input": { "offline": false, "signedIn": true, "serverReachable": true, "isNewAccount": true, "connectedServices": 0, "done": true }, "expect": "service" },
+    { "name": "новый аккаунт на устройстве, где поток уже пройден, сервис есть", "input": { "offline": false, "signedIn": true, "serverReachable": true, "isNewAccount": true, "connectedServices": 1, "done": true }, "expect": "tips" },
+    { "name": "старый аккаунт без сервиса", "input": { "offline": false, "signedIn": true, "serverReachable": true, "isNewAccount": false, "connectedServices": 0, "done": false }, "expect": "service" },
+    { "name": "старый аккаунт с одним сервисом: предложить подсказки", "input": { "offline": false, "signedIn": true, "serverReachable": true, "isNewAccount": false, "connectedServices": 1, "done": false }, "expect": "tipsOffer" },
+    { "name": "старый аккаунт с четырьмя сервисами", "input": { "offline": false, "signedIn": true, "serverReachable": true, "isNewAccount": false, "connectedServices": 4, "done": false }, "expect": "tipsOffer" },
+    { "name": "старый аккаунт, отрицательное число сервисов считается нулём", "input": { "offline": false, "signedIn": true, "serverReachable": true, "isNewAccount": false, "connectedServices": -1, "done": false }, "expect": "service" },
+    { "name": "офлайн, не вошёл, сервер отвечает", "input": { "offline": true, "signedIn": false, "serverReachable": true, "isNewAccount": false, "connectedServices": 0, "done": false }, "expect": "none" },
+    { "name": "офлайн, вошёл, сервиса нет", "input": { "offline": true, "signedIn": true, "serverReachable": true, "isNewAccount": false, "connectedServices": 0, "done": false }, "expect": "none" },
+    { "name": "офлайн, новый аккаунт", "input": { "offline": true, "signedIn": true, "serverReachable": true, "isNewAccount": true, "connectedServices": 0, "done": false }, "expect": "none" },
+    { "name": "офлайн, старый аккаунт с сервисом", "input": { "offline": true, "signedIn": true, "serverReachable": true, "isNewAccount": false, "connectedServices": 2, "done": false }, "expect": "none" }
+  ],
+  "canContinueFromService": [
+    { "name": "сервисов нет", "connected": 0, "expect": false },
+    { "name": "один сервис", "connected": 1, "expect": true },
+    { "name": "три сервиса", "connected": 3, "expect": true }
+  ],
+  "nextTip": [
+    { "name": "ничего не видел, всё на экране", "seen": [], "visible": ["search", "mix", "library", "player", "settings", "sync"], "expect": "search" },
+    { "name": "после поиска идёт Sonar Mix", "seen": ["search"], "visible": ["search", "mix", "library", "player", "settings", "sync"], "expect": "mix" },
+    { "name": "невидимая подсказка пропускается", "seen": [], "visible": ["mix", "library"], "expect": "mix" },
+    { "name": "видел и невидимое пропускается", "seen": ["search", "mix"], "visible": ["player", "sync"], "expect": "player" },
+    { "name": "порядок задан списком, а не порядком в seen", "seen": ["library", "search"], "visible": ["search", "mix", "library", "player", "settings", "sync"], "expect": "mix" },
+    { "name": "всё показано", "seen": ["search", "mix", "library", "player", "settings", "sync"], "visible": ["search", "mix", "library", "player", "settings", "sync"], "expect": null },
+    { "name": "на экране ничего нет", "seen": [], "visible": [], "expect": null },
+    { "name": "на экране только уже показанное", "seen": ["search"], "visible": ["search"], "expect": null },
+    { "name": "неизвестный id в seen не мешает", "seen": ["nope"], "visible": ["search"], "expect": "search" }
+  ],
+  "markSeen": [
+    { "name": "новый id дописывается в конец", "seen": ["search"], "id": "mix", "expect": ["search", "mix"] },
+    { "name": "дубль не добавляется", "seen": ["search", "mix"], "id": "search", "expect": ["search", "mix"] },
+    { "name": "в пустой список", "seen": [], "id": "sync", "expect": ["sync"] },
+    { "name": "неизвестный id не проверяется: дописывается как есть (чистит parseTips при чтении)", "seen": ["search"], "id": "nope", "expect": ["search", "nope"] }
+  ],
+  "parseTips": [
+    { "name": "обычный список", "raw": "[\"search\",\"mix\"]", "expect": ["search", "mix"] },
+    { "name": "пусто: ключа нет", "raw": null, "expect": [] },
+    { "name": "пустая строка", "raw": "", "expect": [] },
+    { "name": "не JSON", "raw": "{мусор", "expect": [] },
+    { "name": "JSON, но не список", "raw": "{\"search\":true}", "expect": [] },
+    { "name": "неизвестные id и не строки отброшены", "raw": "[\"search\",\"nope\",3,null,\"sync\"]", "expect": ["search", "sync"] },
+    { "name": "дубли убраны, порядок первого вхождения", "raw": "[\"mix\",\"search\",\"mix\"]", "expect": ["mix", "search"] }
+  ]
+}

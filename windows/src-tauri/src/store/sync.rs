@@ -52,7 +52,7 @@ const LOCAL_SETTINGS: &[&str] = &[
   // порядок очереди и отметки автоплея для восстановления после перезапуска — только на этом устройстве
   "player.queue_extra",
 ];
-const LOCAL_PREFIXES: &[&str] = &["system.", "update.", "storage.", "sync.", "remote."];
+const LOCAL_PREFIXES: &[&str] = &["system.", "update.", "storage.", "sync.", "remote.", "onboarding."];
 
 pub fn setting_syncs(key: &str) -> bool {
   !LOCAL_SETTINGS.contains(&key) && !LOCAL_PREFIXES.iter().any(|p| key.starts_with(p))
@@ -919,6 +919,7 @@ mod unpushed_tests {
     assert!(!setting_syncs("player.volume"), "громкость — локальная настройка");
     assert!(!setting_syncs("player.queue_extra"), "порядок очереди — локальный");
     assert!(!setting_syncs("audio.headphones") && !setting_syncs("audio.headphones_on"), "наушники у каждого устройства свои");
+    assert!(!setting_syncs("onboarding.done") && !setting_syncs("onboarding.tips"), "первый запуск — у каждого устройства свой");
     assert!(!s.has_unpushed().unwrap(), "локальная настройка на сервер не уходит — слать нечего");
     // состояние плеера пишется раз в 30 с, пока играет, и тоже поднимает общий счётчик — это не повод для обмена
     let st = crate::store::PlayerState {

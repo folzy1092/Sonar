@@ -44,7 +44,7 @@
   import Tooltip from './app/Tooltip.svelte'
   import UpdatePopup from './app/UpdatePopup.svelte'
   import CrashNotice from './app/CrashNotice.svelte'
-  import AuthGate from './app/AuthGate.svelte'
+  import Onboarding from './app/onboarding/Onboarding.svelte'
   import { account } from './lib/account.svelte'
   import { updater } from './lib/updater.svelte'
   import { listen } from '@tauri-apps/api/event'
@@ -347,7 +347,7 @@
 <RecapViewer />
 <UpdatePopup />
 <CrashNotice />
-<AuthGate />
+<Onboarding />
 <InboxCard />
 <Toast />
 <BlendDebug />

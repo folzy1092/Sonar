@@ -1,0 +1,347 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+const store = new Map<string, unknown>()
+const fakeAccount = {
+  signedIn: false,
+  reachable: true,
+  firstSync: null as Promise<void> | null,
+  register: vi.fn(async (_login: string, _password: string) => {}),
+  onSignedOut: vi.fn((_cb: () => void) => () => {}),
+}
+const fakeOffline = { on: false }
+const servicesStatus = vi.fn()
+
+vi.mock('./account.svelte', () => ({ account: fakeAccount }))
+vi.mock('./offline.svelte', () => ({ offline: fakeOffline }))
+vi.mock('./settings.svelte', () => ({
+  settings: {
+    get: (key: string) => (store.has(key) ? store.get(key) : key === 'onboarding.tips' ? '[]' : false),
+    set: (key: string, value: unknown) => void store.set(key, value),
+  },
+}))
+vi.mock('./api', () => ({ api: { servicesStatus: () => servicesStatus() }, onServicesChanged: () => () => {} }))
+
+const { onboarding, SYNC_WAIT_MS } = await import('./onboarding.svelte')
+const { ACCOUNT_SERVICES } = await import('./services')
+
+const off = { connected: false, name: null, avatar_url: null }
+const on = { connected: true, name: 'Тест', avatar_url: null }
+const statusWith = (connected: string[]) => ({
+  soundcloud: connected.includes('soundcloud') ? on : off,
+  yandex: connected.includes('yandex') ? on : off,
+  youtube: connected.includes('youtube') ? on : off,
+  spotify: connected.includes('spotify') ? on : off,
+})
+const info = (key: string) => ACCOUNT_SERVICES.find((s) => s.key === key)!
+
+beforeEach(() => {
+  store.clear()
+  onboarding.reset()
+  fakeAccount.signedIn = false
+  fakeAccount.reachable = true
+  fakeAccount.firstSync = null
+  fakeAccount.register.mockReset()
+  fakeAccount.register.mockResolvedValue(undefined)
+  fakeOffline.on = false
+  servicesStatus.mockReset()
+})
+
+describe('поток первого запуска: старт', () => {
+  it('не вошёл и сервер отвечает — шаг 1; сервер молчит или офлайн — ничего', () => {
+    expect(onboarding.phase).toBe('account')
+    expect(onboarding.screen).toBe('account')
+    fakeAccount.reachable = false
+    expect(onboarding.phase).toBe('none')
+    fakeAccount.reachable = true
+    fakeOffline.on = true
+    expect(onboarding.phase).toBe('none')
+    expect(onboarding.screen).toBeNull()
+  })
+
+  it('вошёл: пока статус сервисов не прочитан — загрузка, потом шаг 2, если сервисов нет', async () => {
+    fakeAccount.signedIn = true
+    expect(onboarding.phase).toBe('loading')
+    servicesStatus.mockResolvedValue(statusWith([]))
+    await onboarding.refresh()
+    expect(onboarding.phase).toBe('service')
+    expect(onboarding.screen).toBe('service')
+    expect(onboarding.canContinue).toBe(false)
+  })
+
+  it('старый пользователь с сервисом поток не рисует: предложение подсказок оставлено Э3, done не ставится', async () => {
+    fakeAccount.signedIn = true
+    servicesStatus.mockResolvedValue(statusWith(['soundcloud']))
+    await onboarding.refresh()
+    expect(onboarding.phase).toBe('tipsOffer')
+    expect(onboarding.screen).toBeNull()
+    expect(onboarding.done).toBe(false)
+  })
+
+  it('пройдено на этом устройстве — поток не трогает', async () => {
+    store.set('onboarding.done', true)
+    fakeAccount.signedIn = true
+    expect(onboarding.phase).toBe('none')
+    servicesStatus.mockResolvedValue(statusWith([]))
+    await onboarding.refresh()
+    expect(onboarding.phase).toBe('none')
+  })
+
+  it('статус не прочитался: у старого пользователя ничего не показываем, у нового — шаг 2', async () => {
+    fakeAccount.signedIn = true
+    servicesStatus.mockRejectedValue(new Error('нет ответа'))
+    await onboarding.refresh()
+    expect(onboarding.phase).toBe('loading')
+    await onboarding.register('anna', 'password1')
+    await onboarding.refresh()
+    expect(onboarding.phase).toBe('service')
+  })
+})
+
+describe('поток первого запуска: шаг 2', () => {
+  beforeEach(async () => {
+    fakeAccount.signedIn = true
+    servicesStatus.mockResolvedValue(statusWith([]))
+    await onboarding.refresh()
+  })
+
+  it('подключили сервис: шаг не закрывается сам, «Дальше» становится доступно', () => {
+    onboarding.update(info('yandex'), on)
+    expect(onboarding.phase).toBe('service')
+    expect(onboarding.canContinue).toBe(true)
+    expect(onboarding.connected.map((s) => s.key)).toEqual(['yandex'])
+  })
+
+  it('«Дальше» без сервисов ничего не делает', () => {
+    onboarding.next()
+    expect(onboarding.phase).toBe('service')
+  })
+
+  it('вход пришёл с сервера (services-changed): сервис засчитан, шаг на месте', async () => {
+    servicesStatus.mockResolvedValue(statusWith(['soundcloud', 'spotify']))
+    await onboarding.refresh()
+    expect(onboarding.phase).toBe('service')
+    expect(onboarding.connected.map((s) => s.key)).toEqual(['soundcloud', 'spotify'])
+    expect(onboarding.canContinue).toBe(true)
+  })
+
+  it('отключили единственный сервис — «Дальше» снова нет', () => {
+    onboarding.update(info('yandex'), on)
+    onboarding.update(info('yandex'), off)
+    expect(onboarding.canContinue).toBe(false)
+  })
+
+  it('«Дальше» у старого аккаунта — предложение подсказок, поток закрывается', () => {
+    onboarding.update(info('soundcloud'), on)
+    onboarding.next()
+    expect(onboarding.phase).toBe('tipsOffer')
+    expect(onboarding.screen).toBeNull()
+    expect(onboarding.done).toBe(false)
+  })
+})
+
+describe('поток первого запуска: «Позже» на шаге 2', () => {
+  beforeEach(async () => {
+    fakeAccount.signedIn = true
+    servicesStatus.mockResolvedValue(statusWith([]))
+  })
+
+  it('старый аккаунт: поток закрывается до следующего запуска, done не ставится', async () => {
+    await onboarding.refresh()
+    expect(onboarding.phase).toBe('service')
+    onboarding.postpone()
+    expect(onboarding.phase).toBe('none')
+    expect(onboarding.screen).toBeNull()
+    expect(store.has('onboarding.done')).toBe(false)
+    await onboarding.refresh()
+    expect(onboarding.phase).toBe('none')
+    // следующий запуск — состояние с нуля
+    onboarding.reset()
+    await onboarding.refresh()
+    expect(onboarding.phase).toBe('service')
+  })
+
+  it('новый аккаунт: «Позже» ничего не делает', async () => {
+    await onboarding.register('anna', 'password1')
+    await onboarding.refresh()
+    onboarding.postpone()
+    expect(onboarding.phase).toBe('service')
+  })
+
+  it('офлайн-режим закрывает шаг 2, выход из него возвращает', async () => {
+    await onboarding.refresh()
+    fakeOffline.on = true
+    expect(onboarding.phase).toBe('none')
+    fakeOffline.on = false
+    expect(onboarding.phase).toBe('service')
+  })
+})
+
+describe('поток первого запуска: ожидание первого синка', () => {
+  const deferred = () => {
+    let resolve!: () => void
+    const promise = new Promise<void>((r) => (resolve = r))
+    return { promise, resolve }
+  }
+
+  beforeEach(() => {
+    fakeAccount.signedIn = true
+  })
+
+  it('входы с другого устройства приехали во время синка: шага 2 нет', async () => {
+    const sync = deferred()
+    fakeAccount.firstSync = sync.promise
+    servicesStatus.mockResolvedValueOnce(statusWith([]))
+    const pending = onboarding.refresh()
+    await vi.waitFor(() => expect(servicesStatus).toHaveBeenCalledTimes(1))
+    expect(onboarding.phase).toBe('loading')
+    servicesStatus.mockResolvedValue(statusWith(['spotify']))
+    sync.resolve()
+    await pending
+    expect(onboarding.phase).toBe('tipsOffer')
+    expect(onboarding.connected.map((s) => s.key)).toEqual(['spotify'])
+  })
+
+  it('синк закончился, а входов нет — шаг 2', async () => {
+    const sync = deferred()
+    fakeAccount.firstSync = sync.promise
+    servicesStatus.mockResolvedValue(statusWith([]))
+    const pending = onboarding.refresh()
+    await vi.waitFor(() => expect(servicesStatus).toHaveBeenCalledTimes(1))
+    expect(onboarding.phase).toBe('loading')
+    sync.resolve()
+    await pending
+    expect(onboarding.phase).toBe('service')
+  })
+
+  it('синк упал (промис аккаунта не падает, но завершается) — карточки', async () => {
+    fakeAccount.firstSync = Promise.resolve()
+    servicesStatus.mockResolvedValue(statusWith([]))
+    await onboarding.refresh()
+    expect(onboarding.phase).toBe('service')
+  })
+
+  it('синк завис дольше срока — карточки', async () => {
+    vi.useFakeTimers()
+    try {
+      fakeAccount.firstSync = new Promise<void>(() => {})
+      servicesStatus.mockResolvedValue(statusWith([]))
+      const pending = onboarding.refresh()
+      await vi.advanceTimersByTimeAsync(SYNC_WAIT_MS - 1)
+      expect(onboarding.phase).toBe('loading')
+      await vi.advanceTimersByTimeAsync(2)
+      await pending
+      expect(onboarding.phase).toBe('service')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('сервис уже есть локально — синк не ждём', async () => {
+    fakeAccount.firstSync = new Promise<void>(() => {})
+    servicesStatus.mockResolvedValue(statusWith(['soundcloud']))
+    await onboarding.refresh()
+    expect(onboarding.phase).toBe('tipsOffer')
+  })
+
+  it('новый аккаунт синк не ждёт: у него нечего приезжать', async () => {
+    await onboarding.register('anna', 'password1')
+    fakeAccount.firstSync = new Promise<void>(() => {})
+    servicesStatus.mockResolvedValue(statusWith([]))
+    await onboarding.refresh()
+    expect(onboarding.phase).toBe('service')
+  })
+
+  it('вышли, пока ждали синк: старый ответ состояние не трогает', async () => {
+    const sync = deferred()
+    fakeAccount.firstSync = sync.promise
+    servicesStatus.mockResolvedValue(statusWith([]))
+    const pending = onboarding.refresh()
+    await vi.waitFor(() => expect(servicesStatus).toHaveBeenCalledTimes(1))
+    onboarding.reset()
+    fakeAccount.signedIn = false
+    sync.resolve()
+    await pending
+    fakeAccount.signedIn = true
+    expect(onboarding.phase).toBe('loading')
+  })
+})
+
+describe('поток первого запуска: новый аккаунт', () => {
+  it('на устройстве, где поток уже пройден, новый аккаунт получает весь поток', async () => {
+    store.set('onboarding.done', true)
+    fakeAccount.signedIn = true
+    servicesStatus.mockResolvedValue(statusWith([]))
+    await onboarding.register('anna', 'password1')
+    expect(onboarding.closed).toBe(false)
+    await onboarding.refresh()
+    expect(onboarding.phase).toBe('service')
+    onboarding.update(info('spotify'), on)
+    onboarding.next()
+    expect(onboarding.phase).toBe('tips')
+    onboarding.finish()
+    expect(onboarding.phase).toBe('none')
+  })
+
+  it('регистрация помечает аккаунт новым до ответа сервера, ошибка снимает метку', async () => {
+    let flagDuringCall = false
+    fakeAccount.register.mockImplementation(async () => {
+      flagDuringCall = onboarding.isNewAccount
+    })
+    await onboarding.register('anna', 'password1')
+    expect(flagDuringCall).toBe(true)
+    expect(fakeAccount.register).toHaveBeenCalledWith('anna', 'password1')
+
+    onboarding.reset()
+    fakeAccount.register.mockRejectedValue(new Error('занято'))
+    await expect(onboarding.register('anna', 'password1')).rejects.toThrow('занято')
+    expect(onboarding.isNewAccount).toBe(false)
+  })
+
+  it('после шага 2 новый аккаунт идёт в подсказки без предложения', async () => {
+    await onboarding.register('anna', 'password1')
+    fakeAccount.signedIn = true
+    servicesStatus.mockResolvedValue(statusWith([]))
+    await onboarding.refresh()
+    expect(onboarding.phase).toBe('service')
+    onboarding.update(info('spotify'), on)
+    onboarding.next()
+    expect(onboarding.phase).toBe('tips')
+  })
+
+  it('выход из аккаунта сбрасывает поток: следующий вход решает заново', async () => {
+    await onboarding.register('anna', 'password1')
+    fakeAccount.signedIn = true
+    servicesStatus.mockResolvedValue(statusWith([]))
+    await onboarding.refresh()
+    onboarding.reset()
+    fakeAccount.signedIn = false
+    expect(onboarding.isNewAccount).toBe(false)
+    expect(onboarding.status).toBeNull()
+    expect(onboarding.phase).toBe('account')
+  })
+})
+
+describe('поток первого запуска: настройки', () => {
+  it('мусор в onboarding.tips — пустой список', () => {
+    for (const junk of ['не json', '{"a":1}', '[1,2]', '["unknown"]', 42, null, undefined]) {
+      store.set('onboarding.tips', junk)
+      expect(onboarding.seenTips, String(junk)).toEqual([])
+    }
+  })
+
+  it('список без мусора и дублей; сохранённый массив тоже читается', () => {
+    store.set('onboarding.tips', '["search","search","bogus","mix"]')
+    expect(onboarding.seenTips).toEqual(['search', 'mix'])
+    store.set('onboarding.tips', ['player'])
+    expect(onboarding.seenTips).toEqual(['player'])
+  })
+
+  it('markTipSeen дописывает id один раз, finish ставит done', () => {
+    onboarding.markTipSeen('search')
+    onboarding.markTipSeen('search')
+    onboarding.markTipSeen('mix')
+    expect(store.get('onboarding.tips')).toBe('["search","mix"]')
+    onboarding.finish()
+    expect(store.get('onboarding.done')).toBe(true)
+  })
+})
