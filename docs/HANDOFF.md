@@ -11,6 +11,7 @@
 - Проверки: pytest 1606, ПК check 0 / vitest 1811 / cargo 711, Android `testDebugUnitTest assembleDebug` и `node --test` 19 — зелёные. iOS — только CI после пуша. На устройствах ничего не проверено.
 
 Открыто:
+- **iOS CI не прошёл ни разу**: верхний коммит пуша с `[skip ci]`, сборки по пушу не было; ручной запуск `ios.yml` (run 48567421389) дважды отменён — GitHub не выдал раннер macOS («capacity constraints»), до компиляции не дошло. Swift-правки (`ShareLinkClient`, `TrackSheet`, `NowPush`, `PlaybackEngine`, `AccountStore`, тесты) не собраны: перезапустить `gh workflow run ios.yml --ref main` и смотреть лог. Windows CI (run 48567428588) — зелёный. Android и сервер в CI не гонялись (нет `workflow_dispatch`), локально зелёные.
 - **Вход SC на Android на телефоне** — ручная проверка по `docs/ANDROID.md` §6 (с установленным приложением SC и без); юнит-тесты не проверка входа.
 - **Поиск SC вместо Яндекса/Spotify**: доказано только для общего поиска ПК (iPhone ищет по сервису). Нужен точный запрос и трек со скрина владельца, чтобы проверить на нём.
 - iPhone: `listCode` и `code(for:)` в `ShareLinkClient.swift` всё ещё на `withTaskGroup` — таймаут ждёт запрос (у списка до 8 с вместо таймаута); `played.url` на iPhone и Android всегда nil (нет карточки трека-замены); тесты гонки зависят от времени.
