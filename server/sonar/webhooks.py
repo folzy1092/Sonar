@@ -66,9 +66,7 @@ _CGNAT = ipaddress.ip_network("100.64.0.0/10")
 _LOCAL_SUFFIXES = (".localhost", ".local", ".internal", ".lan", ".home.arpa")
 _DISCORD_HOSTS = ("discord.com", "discordapp.com", "ptb.discord.com", "canary.discord.com")
 
-# Ссылка трека в сервисе — по ref (у SoundCloud в ref число, ссылку берём из карточки клиента).
-_SERVICE_URL = {"ym": "https://music.yandex.ru/track/{}", "yt": "https://music.youtube.com/watch?v={}",
-                "sp": "https://open.spotify.com/track/{}"}
+# Ссылка трека в сервисе — по ref (у SoundCloud в ref число, ссылку берём из карточки клиента): `shares.SERVICE_URL`.
 
 
 class WebhookError(ValueError):
@@ -225,8 +223,8 @@ async def send(url: str, body: bytes, headers: dict[str, str], *, lookup: Lookup
 
 def _track_url(ref: str, card: dict) -> str | None:
     service, _, ident = ref.partition(":")
-    if service in _SERVICE_URL and shares.ID_RE[service].fullmatch(ident):
-        return _SERVICE_URL[service].format(ident)
+    if service in shares.SERVICE_URL and shares.ID_RE[service].fullmatch(ident):
+        return shares.SERVICE_URL[service].format(ident)
     u = card.get("url")
     return u if isinstance(u, str) and u.startswith("https://") and len(u) <= URL_MAX else None
 

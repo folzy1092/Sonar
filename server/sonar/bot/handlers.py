@@ -95,6 +95,7 @@ from .h_emoji import (  # noqa: F401
     patient,
     swap_badges,
 )
+from .h_share import share_button, share_message, share_screen  # noqa: F401
 from .h_support import ack, _albums, report_first  # noqa: F401
 from .h_pack import cmd_pack, pack_add, pack_done, PACK_HELP, _placeholder  # noqa: F401
 from .h_tail import any_message, group_message, reply_result_text, _started  # noqa: F401

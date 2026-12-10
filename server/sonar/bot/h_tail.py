@@ -10,6 +10,7 @@ from ..accounts import looks_like_token
 from . import screens as S
 from .emoji import e
 from .h_base import Ctx, delete_quietly, router, say
+from .h_share import share_message
 from .h_support import ack
 from .support import REPLY_FAILED, REPLY_SITE_ONLY
 
@@ -39,6 +40,8 @@ async def any_message(msg: Message, ctx: Ctx):
     if msg.text and looks_like_token(msg.text):
         await delete_quietly(msg)
         return await say(ctx, msg.chat.id, f"{e('warning')} Токены вставляй в приложении, не сюда. Сообщение удалил.")
+    if msg.text and await share_message(ctx, msg):    # ссылка на трек или плейлист — карточкой (BOT.md §2.14)
+        return
     await say(ctx, msg.chat.id, f"Не понял тебя {e('info')} Нажми /start — там всё кнопками.")
 
 

@@ -15,6 +15,7 @@ from .emoji import e
 from .h_admin import admin_button, status_screen, update_button
 from .h_base import Ctx, Login, Reg, Report, home, profile_screen, report_gate, router, say
 from .h_link import dm_button, friend_button, link_button, quick_link
+from .h_share import share_button
 from .h_releases import post_button, rel_button, staff_button, versions_screen
 from .ui import Btn, Screen
 
@@ -37,6 +38,8 @@ async def on_button(q: CallbackQuery, state: FSMContext, ctx: Ctx):
         return await friend_button(q, ctx)
     if data.startswith("dm:"):
         return await dm_button(q, ctx)
+    if data.startswith("sh:"):    # список по ссылке из личного чата — и гостям (BOT.md §2.14)
+        return await share_button(q, ctx)
     user = ctx.accounts.by_tg(q.from_user.id)
     head, _, rest = data.partition(":")
     if user is None and head not in GUEST_OK:
