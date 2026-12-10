@@ -37,22 +37,8 @@ export function shareLink(track: Track, twins: ShareTwins | null | undefined, la
   return data ? shareUrl(data, lang) : null
 }
 
-/** Сколько ждём код короткой ссылки от сервера, потом — длинная. */
+/** Сколько ждёт код короткой ссылки карточка строк (`shortLinkOnly`). */
 export const SHORT_WAIT_MS = 4000
-
-/** Короткая ссылка `try-sonar.ru/t/<код>` (docs/PACK_1.md §2): код спрашиваем у сервера (`getCode`), не вошли,
- *  офлайн, ошибка или дольше `SHORT_WAIT_MS` — длинная ссылка с данными в хэше (она тоже работает). */
-export async function shareLinkShort(
-  track: Track,
-  twins: ShareTwins | null | undefined,
-  lang: string,
-  getCode: ((body: Record<string, unknown>) => Promise<string>) | null,
-  wait = SHORT_WAIT_MS,
-): Promise<string | null> {
-  const data = shareData(track, twins)
-  if (!data) return null
-  return (await shortOf(data, lang, getCode, wait)) ?? shareUrl(data, lang)
-}
 
 async function shortOf(
   data: ShareData,
@@ -60,10 +46,107 @@ async function shortOf(
   getCode: ((body: Record<string, unknown>) => Promise<string>) | null,
   wait: number,
 ): Promise<string | null> {
-  if (!getCode) return null
-  const timeout = new Promise<null>((ok) => setTimeout(() => ok(null), wait))
-  const code = await Promise.race([getCode(shareBody(data)).catch(() => null), timeout])
+  const code = await codeOf(data, getCode, wait)
   return code ? shortUrl(code, lang) : null
+}
+
+/** Сколько «Поделиться → Ссылкой» ждёт код до копирования: дальше — длинная ссылка с честным тостом. */
+export const QUICK_WAIT_MS = 1500
+
+type CodeGetter = (body: Record<string, unknown>) => Promise<string>
+
+// `${userId}:${ref}` → код короткой ссылки; живёт до перезапуска или выхода из аккаунта (`clearShareCodes`).
+// Код стабилен по src + id (сервер), но принадлежит аккаунту: у другого пользователя кэш не читаем и не пишем.
+const codeCache = new Map<string, string>()
+const cacheKey = (userId: string, ref: string) => `${userId}:${ref}`
+
+/** Выход из аккаунта (отозванная сессия, бан): коды прежнего пользователя забываем. */
+export const clearShareCodes = () => codeCache.clear()
+
+/** Кто сейчас делится: `userId` — на момент нажатия (null — не вошёл, кэш не трогаем); `currentUserId` — кто в аккаунте
+ *  сейчас: код, пришедший после выхода или смены аккаунта, в кэш не попадает. */
+export interface ShareWho {
+  userId: string | null
+  currentUserId?: () => string | null
+}
+
+const storeCode = (who: ShareWho, ref: string, code: string) => {
+  if (!who.userId || !shortUrl(code)) return
+  if ((who.currentUserId ? who.currentUserId() : who.userId) !== who.userId) return
+  codeCache.set(cacheKey(who.userId, ref), code)
+}
+
+/** Быстрая ссылка для буфера: код из кэша — сразу; иначе спрашиваем сервер по данным без двойников и параллельно
+ *  ищем двойников (`getTwins`), всё в одном бюджете `wait`. Код не получили (не вошёл, офлайн, ошибка, таймаут) —
+ *  длинная ссылка, `short: false`, с теми двойниками, что успели. */
+export async function quickShareLink(
+  track: Track,
+  lang: string,
+  getCode: CodeGetter | null,
+  who: ShareWho,
+  getTwins: ((track: Track) => Promise<ShareTwins | null>) | null = null,
+  wait = QUICK_WAIT_MS,
+): Promise<{ url: string; short: boolean } | null> {
+  const data = shareData(track)
+  if (!data) return null
+  const cached = who.userId ? codeCache.get(cacheKey(who.userId, track.ref)) : undefined
+  const cachedUrl = cached ? shortUrl(cached, lang) : null
+  if (cachedUrl) return { url: cachedUrl, short: true }
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const deadline = new Promise<null>((ok) => {
+    timer = setTimeout(() => ok(null), wait)
+  })
+  try {
+    // код кладём в кэш и когда он пришёл после таймаута: повторное «Скопировать» отдаст короткую сразу
+    const codeP = getCode
+      ? getCode(shareBody(data)).then(
+          (c) => (storeCode(who, track.ref, c), c),
+          () => null,
+        )
+      : Promise.resolve(null)
+    const twinsP = getTwins ? getTwins(track).catch(() => null) : Promise.resolve(null)
+    const code = await Promise.race([codeP, deadline])
+    const url = code ? shortUrl(code, lang) : null
+    if (url) return { url, short: true }
+    const twins = await Promise.race([twinsP, deadline])
+    return { url: shareUrl(shareData(track, twins) ?? data, lang), short: false }
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+/** Фон после копирования: ищем двойников, и если появились новые сервисы — повторный запрос кода, чтобы страница
+ *  ссылки получила их (сервер вернёт тот же код и обновит данные). Лучшее усилие: ошибки глушим. */
+export async function enrichShare(
+  track: Track,
+  getTwins: (track: Track) => Promise<ShareTwins | null>,
+  getCode: CodeGetter,
+  who: ShareWho,
+): Promise<void> {
+  try {
+    const base = shareData(track)
+    if (!base) return
+    const twins = await getTwins(track)
+    const enriched = shareData(track, twins)
+    if (!enriched || Object.keys(enriched.ids).length <= Object.keys(base.ids).length) return
+    storeCode(who, track.ref, await getCode(shareBody(enriched)))
+  } catch {
+    // лучшее усилие: ссылка уже в буфере, страница просто останется без двойников
+  }
+}
+
+/** Код короткой ссылки или null (нет getCode, ошибка, не уложились в `wait`). */
+async function codeOf(data: ShareData, getCode: CodeGetter | null, wait: number): Promise<string | null> {
+  if (!getCode) return null
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const timeout = new Promise<null>((ok) => {
+    timer = setTimeout(() => ok(null), wait)
+  })
+  try {
+    return await Promise.race([getCode(shareBody(data)).catch(() => null), timeout])
+  } finally {
+    clearTimeout(timer)
+  }
 }
 
 /** Только короткая ссылка (карточка строк, PACK_2 §5): сервер не ответил — null, длинную на картинку не пишем. */

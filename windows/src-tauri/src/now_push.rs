@@ -18,6 +18,23 @@ const QUEUE_MAX: usize = 200;
 /// Отправки по очереди (tokio-мьютекс честный): старое состояние не перетрёт новое.
 static SENDING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
+/// Ссылку серверу шлём только https: сервер всё равно отбросит остальное, а клиентский мусор — лишние байты.
+fn https_url(t: &Track) -> Option<&str> {
+  t.url.as_deref().filter(|u| u.starts_with("https://"))
+}
+
+/// `played` для `PUT /player/state`: звук идёт с другого сервиса (фолбэк). `alias_ref` — ref замены, `alias` — её карточка
+/// из кэша треков (если есть): ссылка берётся из `Track.url`, из id адрес не строим. Сервис — тот же ключ, что префикс ref.
+pub fn played(alias_ref: &str, alias: Option<&Track>) -> Option<Value> {
+  use crate::providers::registry::{parse_ref, RefKind};
+  let id = parse_ref(alias_ref).filter(|(_, k)| *k == RefKind::Track).map(|(s, _)| s.id)?;
+  let mut out = json!({ "source": id.as_str() });
+  if let Some(url) = alias.filter(|a| a.ref_ == alias_ref).and_then(https_url) {
+    out["url"] = json!(url);
+  }
+  Some(out)
+}
+
 /// Тело `PUT /player/state`: состояние с окном очереди и `track` (если трек есть в кэше).
 /// Длительность — из кэша, нет там — какую знает плеер (`player_duration_ms`); неизвестна — поля нет вовсе,
 /// как и пустой обложки: бот должен видеть «не знаю», а не 0 (docs/NOW_ACCURACY_PROMPT.md §2).
@@ -44,6 +61,10 @@ pub fn body(state: &PlayerState, track: Option<&Track>, player_duration_ms: Opti
     if let Some(cover) = t.cover_url.as_deref().filter(|c| !c.is_empty()) {
       card["cover_url"] = json!(cover);
     }
+    // каноническая ссылка выбранного трека — только та, что дал сервис (`Track.url`)
+    if let Some(url) = https_url(t) {
+      card["url"] = json!(url);
+    }
     if let Some(ms) = Some(t.duration_ms).filter(|&ms| ms > 0).or(player_duration_ms.filter(|&ms| ms > 0)) {
       card["duration_ms"] = json!(ms);
     }
@@ -66,7 +87,15 @@ pub fn spawn(app: AppHandle, state: PlayerState, player_duration_ms: Option<u64>
     let db = &app.state::<Db>().0;
     let core = app.state::<Arc<Core>>().inner().clone();
     let track = state.ref_.as_ref().and_then(|r| db.lock().unwrap().tracks(std::slice::from_ref(r)).ok()?.into_iter().next());
-    let body = body(&state, track.as_ref(), player_duration_ms);
+    let mut body = body(&state, track.as_ref(), player_duration_ms);
+    // звук идёт с другого сервиса — какого и откуда (замена уже в кэше треков: `stream_url` кладёт её туда)
+    let routed = state.ref_.as_deref().and_then(|r| core.fallback.routed_ref(r));
+    if let Some(alias_ref) = routed {
+      let alias = db.lock().unwrap().tracks(std::slice::from_ref(&alias_ref)).ok().and_then(|t| t.into_iter().next());
+      if let Some(p) = played(&alias_ref, alias.as_ref()) {
+        body["played"] = p;
+      }
+    }
     if let Err(e) = crate::account::call(&core, db, reqwest::Method::PUT, "player/state", Some(body), true).await {
       log::debug!("«сейчас играет» на сервер не ушло: {e}");
       crate::account::notify_ended(&app, &e);
@@ -137,6 +166,31 @@ mod tests {
     assert_eq!(b["track"]["album"], json!({ "ref": "scalb:7", "title": "дом" }));
     let blank = Track { album: Some(crate::providers::AlbumRef { ref_: "scalb:7".into(), title: " ".into() }), ..track("sc:1") };
     assert!(body(&state(3, Some(1)), Some(&blank), None)["track"].get("album").is_none());
+  }
+
+  #[test]
+  fn track_url_goes_only_when_known_and_https() {
+    assert!(body(&state(3, Some(1)), Some(&track("sc:1")), None)["track"].get("url").is_none());
+    let with = |u: &str| Track { url: Some(u.into()), ..track("sc:1") };
+    let b = body(&state(3, Some(1)), Some(&with("https://soundcloud.com/odissea/more")), None);
+    assert_eq!(b["track"]["url"], "https://soundcloud.com/odissea/more");
+    assert!(body(&state(3, Some(1)), Some(&with("http://soundcloud.com/a/b")), None)["track"].get("url").is_none());
+    assert!(body(&state(3, Some(1)), Some(&with("")), None)["track"].get("url").is_none());
+    assert!(body(&state(3, Some(1)), Some(&track("sc:1")), None).get("played").is_none(), "без фолбэка played нет");
+  }
+
+  #[test]
+  fn played_names_service_and_url_of_replacement() {
+    let twin = Track { url: Some("https://music.yandex.ru/album/5/track/2".into()), ..track("ym:2") };
+    assert_eq!(
+      played("ym:2", Some(&twin)),
+      Some(json!({ "source": "ym", "url": "https://music.yandex.ru/album/5/track/2" }))
+    );
+    assert_eq!(played("ym:2", Some(&track("ym:2"))), Some(json!({ "source": "ym" })), "ссылки нет — только сервис");
+    assert_eq!(played("yt:9", None), Some(json!({ "source": "yt" })));
+    assert_eq!(played("ym:2", Some(&Track { url: Some("https://x.y/z".into()), ..track("ym:3") })), Some(json!({ "source": "ym" })), "чужая карточка не подходит");
+    assert_eq!(played("мусор", None), None);
+    assert_eq!(played("scalb:7", None), None, "не трек — не играет");
   }
 
   #[test]

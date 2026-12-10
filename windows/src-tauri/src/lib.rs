@@ -409,6 +409,7 @@ pub fn run() {
       commands::set_track_sound,
       commands::track_sound_refs,
       commands::track_sources,
+      commands::preferred_twins,
       commands::set_track_source,
       commands::track_moods,
       commands::set_track_moods,

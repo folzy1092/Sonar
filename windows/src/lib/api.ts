@@ -642,6 +642,8 @@ export const api = {
   /** Все ref со своим звуком — значок в списках одним запросом. */
   trackSoundRefs: () => call<string[]>('track_sound_refs'),
   trackSources: (trackRef: string, track?: Track) => call<TrackSources>('track_sources', { trackRef, track: track ?? null }),
+  /** Версии чужих треков в приоритетном сервисе поиска: ref исходного → трек сервиса (офлайн и закреплённые — пусто). */
+  preferredTwins: (tracks: Track[], service: ServiceId) => call<Record<string, Track>>('preferred_twins', { tracks, service }),
   setTrackSource: (trackRef: string, service: ServiceId | null) => call<void>('set_track_source', { trackRef, service }),
   /** Свои теги настроения трека (`lib/track-moods.ts`); запись возвращает нормализованный список. */
   trackMoods: (trackRef: string) => call<string[]>('track_moods', { trackRef }),

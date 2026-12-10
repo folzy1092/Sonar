@@ -224,4 +224,6 @@ export default {
   'список::Свернуть': 'Show less',
   'Репосты': 'Reposts',
   'Репосты {name}': 'Reposts by {name}',
+  '{name}: нет ответа — треков оттуда в выдаче нет': '{name}: no response — its tracks are missing from the results',
+  'Не ответили: {names}': 'No response from: {names}',
 } satisfies Record<string, string>

@@ -25,7 +25,7 @@
   import { api, errorText, type Track } from '../lib/api'
   import { offline } from '../lib/offline.svelte'
   import { account } from '../lib/account.svelte'
-  import { canShare, shareLinkShort } from '../lib/share'
+  import { canShare, enrichShare, quickShareLink } from '../lib/share'
   import { isChosen, sourceChoices, sourceName, sourceValue, type SourceChoice } from '../lib/track-source'
   import type { TrackSources } from '../lib/api'
   import { saveArtistAvatar, saveCover, trackCoverName } from '../lib/cover-save'
@@ -124,21 +124,29 @@
     }
   }
 
-  /** «Поделиться» — ссылка на страницу трека на сайте: сначала ищем трек в других сервисах (≤ 4 с),
-   *  не нашли или нет сети — делимся тем, что знаем. */
+  /** «Поделиться» — ссылка на страницу трека на сайте: в буфер быстро (код и двойники — в одном бюджете 1,5 с, иначе
+   *  длинная с тем, что успело, — и тост это говорит), остальные двойники докладываются в фоне уже после копирования. */
   async function shareTrack(track: Track) {
-    toast.show(t('Готовим ссылку…'), 5000)
-    const twins = offline.on ? null : await api.shareTwins(track.ref, track).catch(() => null)
-    const link = await shareLinkShort(track, twins, lang(), offline.on ? null : (body) => account.shareCode(body))
-    if (link) await copy(link, t('Ссылка на трек скопирована'))
+    toast.show(t('Готовим ссылку…'), 1600)
+    const userId = account.user?.id ?? null
+    const who = { userId, currentUserId: () => account.user?.id ?? null }
+    const getCode = offline.on || !account.signedIn ? null : (body: Record<string, unknown>) => account.shareCode(body)
+    const getTwins = offline.on ? null : (tr: Track) => api.shareTwins(tr.ref, tr)
+    const r = await quickShareLink(track, lang(), getCode, who, getTwins)
+    if (!r) return
+    const copied = await copy(r.url, r.short ? t('Ссылка на трек скопирована') : t('Короткую ссылку получить не удалось — скопирована длинная'))
+    if (copied && getCode && getTwins) void enrichShare(track, getTwins, getCode, who)
   }
 
-  async function copy(text: string, done: string) {
+  /** Кладёт текст в буфер; успех в тосте — только если буфер сработал. */
+  async function copy(text: string, done: string): Promise<boolean> {
     try {
       await navigator.clipboard.writeText(text)
       toast.show(done)
+      return true
     } catch {
       toast.show(t('Не получилось скопировать'))
+      return false
     }
   }
 

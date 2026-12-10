@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Track } from './api'
-import { mergeMore, mergeTracks, normalizeName, searchOrder, serviceOfRef, trackKey } from './unified-search'
+import { mergeMore, mergeTracks, normalizeName, searchOrder, serviceOfRef, trackKey, upgradeCandidates, upgradeToPreferred } from './unified-search'
 
 const tr = (ref: string, title: string, artist: string, duration_ms = 200_000): Track =>
   ({ ref, title, artist, artists: [], album: null, duration_ms, cover_url: null, url: null, explicit: false, available: true }) as Track
@@ -46,5 +46,54 @@ describe('unified search', () => {
   it('узнаёт сервис по ref', () => {
     expect(serviceOfRef('ym:5')).toBe('ym')
     expect(serviceOfRef('???:1')).toBeNull()
+  })
+
+  describe('подмена версией приоритетного сервиса', () => {
+    it('трек только в SoundCloud — кандидатов нет, выдача не меняется', () => {
+      const results = [tr('sc:1', 'Song', 'A'), tr('sc:2', 'Other', 'B')]
+      expect(upgradeCandidates(results, 'sc')).toEqual([])
+      expect(upgradeToPreferred(results, {})).toEqual(results)
+    })
+
+    it('трек есть в Spotify и Яндексе, SC-двойник найден — строка заменена на том же месте', () => {
+      const results = mergeTracks(
+        { ym: [tr('ym:1', 'Song', 'A'), tr('ym:2', 'Two', 'B')], sp: [tr('sp:1', 'Song', 'A'), tr('sp:3', 'Three', 'C')] },
+        ['sc', 'ym', 'sp'],
+      )
+      expect(results.map((t) => t.ref)).toEqual(['ym:1', 'ym:2', 'sp:3'])
+      const twin = tr('sc:9', 'Song', 'A')
+      const out = upgradeToPreferred(results, { 'ym:1': twin })
+      expect(out.map((t) => t.ref)).toEqual(['sc:9', 'ym:2', 'sp:3'])
+      expect(out[0]).toBe(twin)
+      expect(results.map((t) => t.ref)).toEqual(['ym:1', 'ym:2', 'sp:3'])
+    })
+
+    it('двойник уже есть в выдаче — строка убирается, без дубля', () => {
+      const results = [tr('ym:1', 'Song', 'A'), tr('ym:2', 'Two', 'B'), tr('sc:9', 'Song', 'A', 260_000)]
+      const out = upgradeToPreferred(results, { 'ym:1': tr('sc:9', 'Song', 'A', 260_000) })
+      expect(out.map((t) => t.ref)).toEqual(['ym:2', 'sc:9'])
+      const dup = upgradeToPreferred([tr('ym:1', 'S', 'A'), tr('sp:1', 'S', 'A')], { 'ym:1': tr('sc:9', 'S', 'A'), 'sp:1': tr('sc:9', 'S', 'A') })
+      expect(dup.map((t) => t.ref)).toEqual(['sc:9'])
+    })
+
+    it('одноимённые треки разных артистов не склеиваются и меняются только по точному ref', () => {
+      const a = tr('ym:1', 'Intro', 'Артист А')
+      const b = tr('sp:1', 'Intro', 'Артист Б')
+      const merged = mergeTracks({ ym: [a], sp: [b] }, ['ym', 'sp'])
+      expect(merged.map((t) => t.ref)).toEqual(['ym:1', 'sp:1'])
+      const out = upgradeToPreferred(merged, { 'ym:1': tr('sc:5', 'Intro', 'Артист А') })
+      expect(out.map((t) => t.ref)).toEqual(['sc:5', 'sp:1'])
+      expect(upgradeToPreferred(merged, { 'ym:2': tr('sc:5', 'Intro', 'Артист А'), constructor: tr('sc:6', 'x', 'y') })).toEqual(merged)
+    })
+
+    it('кандидатов не больше пяти, свой сервис и локальные пропускаются', () => {
+      const results = [
+        tr('sc:0', 'Own', 'A'),
+        tr('local:1', 'File', 'A'),
+        ...Array.from({ length: 8 }, (_, i) => tr(`ym:${i}`, `T${i}`, 'A')),
+      ]
+      const got = upgradeCandidates(results, 'sc')
+      expect(got.map((t) => t.ref)).toEqual(['ym:0', 'ym:1', 'ym:2', 'ym:3', 'ym:4'])
+    })
   })
 })

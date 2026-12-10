@@ -69,6 +69,39 @@ export function mergeTracks(byService: Partial<Record<ServiceId, Track[]>>, orde
   return out
 }
 
+/** Сколько первых чужих треков выдачи просим найти в приоритетном сервисе (столько же берёт Rust-команда). */
+export const UPGRADE_LIMIT = 5
+
+/** Кандидаты на замену версией приоритетного сервиса: первые строки не из него и не локальные файлы. */
+export function upgradeCandidates(results: readonly Track[], preferred: ServiceId): Track[] {
+  return results
+    .filter((t) => {
+      const owner = serviceOfRef(t.ref)
+      return owner !== preferred && owner !== 'local'
+    })
+    .slice(0, UPGRADE_LIMIT)
+}
+
+/** Подмена строк двойниками из приоритетного сервиса (ключ — ref исходного трека): двойник встаёт на то же место;
+ *  если он уже есть в выдаче под своим ref — строка просто убирается, без дубля. Порядок сохраняется. */
+export function upgradeToPreferred(results: readonly Track[], twins: Readonly<Record<string, Track>>): Track[] {
+  const present = new Set(results.map((t) => t.ref))
+  const emitted = new Set<string>()
+  const out: Track[] = []
+  for (const row of results) {
+    const twin = Object.hasOwn(twins, row.ref) ? twins[row.ref] : undefined
+    if (!twin || twin.ref === row.ref) {
+      out.push(row)
+      emitted.add(row.ref)
+      continue
+    }
+    if (present.has(twin.ref) || emitted.has(twin.ref)) continue
+    out.push(twin)
+    emitted.add(twin.ref)
+  }
+  return out
+}
+
 function mergeBy<T>(lists: (T[] | undefined)[], key: (x: T) => string): T[] {
   const out: T[] = []
   const seen = new Set<string>()

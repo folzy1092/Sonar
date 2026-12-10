@@ -25,7 +25,7 @@
   import { searchHistory } from '../lib/search-history.svelte'
   import { t } from '../lib/i18n.svelte'
   import { byId, type ServiceId } from '../lib/services'
-  import { mergeMore, mergeTracks, searchOrder } from '../lib/unified-search'
+  import { mergeMore, mergeTracks, searchOrder, upgradeCandidates, upgradeToPreferred } from '../lib/unified-search'
   import { offline } from '../lib/offline.svelte'
   import { searchOffline } from '../lib/offline-core'
 
@@ -47,6 +47,15 @@
   let error = $state<string | null>(null)
   /** Сервис не подключён (узнаём по исходному тексту ошибки, на любом языке) — кнопка «Сервисы». */
   let notConnected = $state(false)
+  /** Сервисы единого поиска, что подключены, но не ответили (ошибка, а не «не подключён») — строка под вкладками. */
+  let unresponsive = $state<ServiceId[]>([])
+  const unresponsiveNote = $derived(
+    unresponsive.length === 1
+      ? t('{name}: нет ответа — треков оттуда в выдаче нет', { name: byId(unresponsive[0])?.name ?? unresponsive[0] })
+      : unresponsive.length
+        ? t('Не ответили: {names}', { names: unresponsive.map((id) => byId(id)?.name ?? id).join(', ') })
+        : '',
+  )
   let seq = 0
 
   /** Трек из поиска: с «Авто похожими» — как в SoundCloud, он и следом похожие на него;
@@ -79,6 +88,7 @@
     const src = search.source
     const off = offline.on
     error = null
+    unresponsive = []
     if (!q || (!off && looksLikeLink(q))) {
       results = []
       localHits = []
@@ -133,6 +143,7 @@
     const extra: Partial<Record<ServiceId, SearchMore>> = {}
     let failed = 0
     let lastError: unknown = null
+    const broken: ServiceId[] = []
     const one = async (id: ServiceId) => {
       api
         .searchMore(q, id)
@@ -147,16 +158,36 @@
       } catch (e) {
         failed++
         lastError = e
+        if (!rawError(e).includes('не подключ')) broken.push(id)
       }
     }
     await Promise.all(order.map(one))
     if (my !== seq) return
     results = mergeTracks(tracks, order)
+    if (failed < order.length) unresponsive = order.filter((id) => broken.includes(id))
     if (failed === order.length && lastError) {
       error = errorText(lastError)
       notConnected = true
     } else if (results.length) setTimeout(() => my === seq && searchHistory.add({ kind: 'query', query: q }), 1200)
     loading = false
+    // точные версии приоритетного сервиса — уже поверх показанной выдачи, она не ждёт Rust
+    upgradeResults(order, tracks, my).catch(() => {})
+  }
+
+  /** Приоритетный сервис не всегда поднимает трек в своём сыром поиске — просим точные версии первых строк
+   *  у Rust (`preferred_twins`) и подменяем ими чужие. Ошибка команды — выдача остаётся как была. */
+  async function upgradeResults(order: ServiceId[], tracks: Partial<Record<ServiceId, Track[]>>, my: number) {
+    const raw = settings.get('search.preferred')
+    const preferred = typeof raw === 'string' ? byId(raw)?.id : undefined
+    if (!preferred || !order.includes(preferred) || !tracks[preferred]) return
+    const candidates = upgradeCandidates(results, preferred)
+    if (!candidates.length) return
+    try {
+      const twins = await api.preferredTwins(candidates, preferred)
+      if (my === seq) results = upgradeToPreferred(results, twins)
+    } catch {
+      /* выдача остаётся как была */
+    }
   }
 
   /** Офлайн: только скачанное и локальное, без сети и без вкладок сервисов. */
@@ -202,6 +233,10 @@
       <button class="chip" class:on={tab === tb} onclick={() => (tab = tb)}>{t(tb)}</button>
     {/each}
   </div>
+{/if}
+
+{#if unresponsiveNote && !link && !offline.on && !error && search.query.trim()}
+  <p class="degraded">{unresponsiveNote}</p>
 {/if}
 
 {#if link}
@@ -330,6 +365,11 @@
     margin: 22px 0 10px;
     font-size: calc(20px * var(--fs, 1));
     font-weight: 800;
+  }
+  .degraded {
+    margin: 10px 0 0;
+    font-size: calc(12px * var(--fs, 1));
+    color: var(--text-2);
   }
   .more {
     font-family: var(--font);

@@ -7,7 +7,7 @@ use crate::providers::{soundcloud, yandex, AlbumPage, ArtistPage, SearchResults,
 use crate::services::{Core, PlaylistPage, ServiceEntry, ServiceStatus, ServicesStatus};
 use crate::store::{like_kind, ListTrack, Play, PlayerState, Playlist, Store};
 use serde::Serialize;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use tauri::{Emitter, Manager, State};
@@ -358,6 +358,59 @@ pub async fn track_sources(core: State<'_, Arc<Core>>, db: State<'_, Db>, track_
     services.push(p);
   }
   Ok(TrackSources { services, pinned })
+}
+
+/// Общий поиск: двойники первых чужих строк выдачи в приоритетном сервисе (`search.preferred`).
+/// Ответ — `{ "<ref исходного трека>": <Track двойника>, … }`; нет двойника — ключа нет. Закреплённые
+/// «Играть из» треки не трогаем. Офлайн и неизвестный сервис — пустой ответ. Найденное — в `tracks`,
+/// пары (и «нет») — в `track_alias`.
+#[tauri::command]
+pub async fn preferred_twins(
+  core: State<'_, Arc<Core>>,
+  db: State<'_, Db>,
+  tracks: Vec<Track>,
+  service: String,
+) -> Res<BTreeMap<String, Track>> {
+  let Some(svc) = by_key(&service).map(|s| s.id).filter(|s| *s != ServiceId::Local) else {
+    return Ok(BTreeMap::new());
+  };
+  if crate::offline::is_on() {
+    return Ok(BTreeMap::new());
+  }
+  let mut cached = BTreeMap::new();
+  let mut rest: Vec<Track> = Vec::new();
+  {
+    let db = db.0.lock().unwrap();
+    let free = crate::services::priority::unpinned(tracks, |r| matches!(db.track_source(r), Ok(Some(_))));
+    for t in crate::services::priority::candidates(&free, svc) {
+      core.fallback.remember(&db.track_aliases(&t.ref_).unwrap_or_default());
+      let lookup = |r: &str| db.tracks(&[r.to_owned()]).ok().and_then(|v| v.into_iter().next());
+      match crate::services::priority::cached_twin(&core.fallback, &t.ref_, svc, lookup) {
+        Some(twin) => {
+          cached.insert(t.ref_.clone(), twin);
+        }
+        None => rest.push(t.clone()),
+      }
+    }
+  }
+  let found = core.preferred_twins(&rest, svc).await;
+  let writes = core.fallback.take_writes();
+  {
+    let mut db = db.0.lock().unwrap();
+    if !writes.is_empty() {
+      if let Err(e) = db.apply_track_alias_writes(&writes) {
+        log::warn!("[preferred] track_alias: {e}");
+      }
+    }
+    let new: Vec<Track> = found.values().cloned().collect();
+    if !new.is_empty() {
+      if let Err(e) = db.upsert_tracks(&new) {
+        log::warn!("[preferred] tracks: {e}");
+      }
+    }
+  }
+  cached.extend(found);
+  Ok(cached)
 }
 
 /// Закрепить сервис за треком (`service` — ключ, None — «Авто»). Поменялось — копия в автокэше уходит:

@@ -19,6 +19,7 @@ use tokio::sync::RwLock;
 pub mod backfill;
 pub mod fallback;
 pub mod import;
+pub mod priority;
 pub mod share;
 mod local;
 mod provider;

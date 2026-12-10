@@ -9,6 +9,7 @@ import { listen } from '@tauri-apps/api/event'
 import { parseBan, sessionEnded, type Ban } from './account-ban'
 import { t } from './i18n.svelte'
 import { expiryDelay, type ServerSubscription } from './subscription'
+import { clearShareCodes } from './share'
 
 export interface AccountUser {
   id: string
@@ -146,6 +147,7 @@ class Account {
     this.signedIn = false
     this.user = null
     this.watchExpiry(null)
+    clearShareCodes() // коды коротких ссылок — по аккаунту: выход, отзыв сессии и бан их стирают
     for (const cb of this.signedOutHooks) {
       try {
         cb()
@@ -305,7 +307,7 @@ class Account {
   /** Код короткой ссылки «Поделиться» (`POST /api/share`); без входа — сразу ошибка, фронт делает длинную. */
   shareCode(body: Record<string, unknown>) {
     if (!this.signedIn) return Promise.reject(new Error('signed_out'))
-    // отозванная сессия или бан — guard выводит из аккаунта; ссылка всё равно уходит длинной (shareLinkShort)
+    // отозванная сессия или бан — guard выводит из аккаунта; ссылка всё равно уходит длинной (quickShareLink)
     return call<{ code: string }>('account_share', { body }).catch(this.guard).then((r) => r.code)
   }
 
