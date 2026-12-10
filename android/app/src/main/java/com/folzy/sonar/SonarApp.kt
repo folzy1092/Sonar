@@ -1,5 +1,6 @@
 package com.folzy.sonar
 
+import com.folzy.sonar.app.RemoteGraph
 import com.folzy.sonar.app.SocialGraph
 import com.folzy.sonar.core.home.CapsuleStore
 import com.folzy.sonar.core.home.HomeFeed
@@ -435,8 +436,12 @@ class SonarApp : Application() {
         )
     }
 
-    private fun syncTransport(): SyncTransport? =
-        if (OfflineFlag.isOn || accountStore.sessionToken == null) null else HttpSyncTransport(apiClient)
+    /** Сервер Sonar главнее; без него — ПК, привязанный пультом, по Wi‑Fi (`app/RemoteGraph`); иначе никого. */
+    private fun syncTransport(): SyncTransport? {
+        val serverReady = serverEnabled() && accountStore.sessionToken != null
+        RemoteGraph.syncTransportOrNull(serverReady)?.let { return it }
+        return if (OfflineFlag.isOn || !serverReady) null else HttpSyncTransport(apiClient)
+    }
 
     private val credentialSwitch = object : CredentialSwitch {
         override fun start() = credentialSyncer.start(syncScope)
@@ -492,6 +497,7 @@ class SonarApp : Application() {
         // доходят до `SonarApp.downloads`
         connectDownloads()
         connectPlayer()
+        RemoteGraph.init(this, notice = ::showToast)
         connectLifecycle()
         appScope.launch(Dispatchers.IO) { lyricsStore.prune() }
     }
@@ -545,7 +551,8 @@ class SonarApp : Application() {
             downloads.interruptAll()
             return
         }
-        if (accountStore.sessionToken != null) syncService.start()
+        // без сервера и ПК транспорта нет — `start` сам остановит цикл (как iOS `OfflineMode`); выбор ПК читает Keystore — не на главном
+        syncScope.launch(Dispatchers.IO) { syncService.start() }
         downloads.resume()
         fillLikedDownloads()
     }
@@ -563,6 +570,7 @@ class SonarApp : Application() {
                 val recheckServer = launched
                 launched = true
                 social.appForeground(true)
+                RemoteGraph.appForeground()
                 // синхронно, как и `setForeground(false)` в onStop: запоздавшая IO-корутина не включит ЛС в фоне
                 social.dmForeground(true)
                 appScope.launch(Dispatchers.IO) {

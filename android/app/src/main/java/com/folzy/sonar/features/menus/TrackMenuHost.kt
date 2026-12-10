@@ -37,6 +37,7 @@ import com.folzy.sonar.core.storage.LibraryStore
 import com.folzy.sonar.core.storage.PlaylistStore
 import com.folzy.sonar.features.library.AddToPlaylistSheet
 import com.folzy.sonar.features.offline.DownloadMenuLogic
+import com.folzy.sonar.features.player.DevicePickerSheet
 import com.folzy.sonar.features.player.SleepButtonSetting
 import com.folzy.sonar.features.player.SleepTimerSheet
 import com.folzy.sonar.playback.PlaybackService
@@ -68,6 +69,7 @@ fun TrackMenuHost(
     var request by remember { mutableStateOf<TrackMenuRequest?>(null) }
     var adding by remember { mutableStateOf<Track?>(null) }
     var sleepOpen by remember { mutableStateOf(false) }
+    var devicesOpen by remember { mutableStateOf(false) }
     val opener = remember { TrackMenuOpener { track, remove -> request = TrackMenuRequest(track, remove) } }
     // новый тост гасит прежний: «Готовим ссылку…» не должна задерживать итоговый
     val lastToast = remember { arrayOfNulls<Toast>(1) }
@@ -105,7 +107,7 @@ fun TrackMenuHost(
         }
     }
 
-    val anyOpen = request != null || adding != null || sleepOpen
+    val anyOpen = request != null || adding != null || sleepOpen || devicesOpen
     LaunchedEffect(anyOpen) { onOpenChanged(anyOpen) }
     // хост ушёл из композиции с открытым листом — не оставляем корню «открыто»
     DisposableEffect(Unit) { onDispose { onOpenChanged(false) } }
@@ -138,6 +140,7 @@ fun TrackMenuHost(
             canRemove = open.remove != null,
             download = downloadRow,
             sleepTimerOn = sleepRow,
+            isCurrent = playing.current?.ref == track.ref,
             actions = TrackSheetActions(
                 onToggleLike = { library.toggleLike(track) },
                 onAddToPlaylist = closing { adding = track },
@@ -165,11 +168,13 @@ fun TrackMenuHost(
                 onCopyLink = closing { prepareLink { say(copyLink(context, track)) } },
                 onSaveCover = closing { saveCover(track.coverUrl) },
                 onSleepTimer = closing { sleepOpen = true },
+                onDevices = closing { devicesOpen = true },
             ),
             onDismiss = { request = null },
         )
     }
     if (sleepOpen) SleepTimerSheet(onDismiss = { sleepOpen = false })
+    if (devicesOpen) DevicePickerSheet(onDismiss = { devicesOpen = false })
     adding?.let { track ->
         AddToPlaylistSheet(
             track = track,

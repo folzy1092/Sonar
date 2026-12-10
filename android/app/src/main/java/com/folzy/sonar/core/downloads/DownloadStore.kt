@@ -18,10 +18,12 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
 
@@ -36,7 +38,7 @@ import kotlinx.serialization.builtins.ListSerializer
 // начале очереди (`resume()`), а не падает с ошибкой.
 // Отличия от iOS: Swift-актор здесь — состояние под одним замком `lock` (внутри замка нет приостановок), наружу —
 // неизменяемые снимки в `StateFlow`; `onSaved` вызывается, только если трек ещё скачан (удалили, пока качалась обложка —
-// текст песни не пинится); переноса готового файла с ПК (`adopt`) на Android нет. Диск читает `load()` на IO, а не конструктор.
+// текст песни не пинится); файлы с ПК переносит `adopt` (`core/remote/DownloadPCFileSink`). Диск читает `load()` на IO, а не конструктор.
 
 /** Откуда качать трек целиком: прямой файл (mp3 / FLAC) или плейлист HLS SoundCloud, который склеивается в файл. */
 data class DownloadSource(
@@ -406,6 +408,28 @@ class DownloadStore(
         }
     }
 
+    /**
+     * Принять готовый файл [part] (его перемещают, не копируют) как скачанный [track] — например, забранный с ПК по Wi‑Fi
+     * (`PCFileTransfer`). Дальше всё как после обычной загрузки: расширение по содержимому ([mime] — запасной вариант),
+     * обложка рядом, текст песни. Трек уже скачан или качается из сервиса — файл просто убираем: два писателя в один файл
+     * не пускаем. Диск прочитан до записи (`load` на IO), поэтому звать можно до `SonarApp.connectDownloads`.
+     */
+    suspend fun adopt(track: Track, part: File, mime: String = "", quality: String) {
+        val ref = track.ref
+        // уже записанный трек отмена не выбрасывает: перенос файла и запись в список — одно целое
+        val saved = withContext(io + NonCancellable) {
+            load()
+            val busy = synchronized(lock) { entries.containsKey(ref) || progress.containsKey(ref) }
+            if (busy) {
+                part.delete()
+                return@withContext false
+            }
+            directory.mkdirs()
+            save(track, part, fileExtension(mime), quality)
+        }
+        if (saved) finishSaved(track)
+    }
+
     /** После сохранения: обложка рядом и `onSaved` (текст песни). */
     private suspend fun finishSaved(track: Track) {
         if (fetchesCovers) attachCover(track)
@@ -614,6 +638,7 @@ class DownloadStore(
     companion object {
         const val INDEX_NAME = "downloads.json"
         const val COVERS_DIR = "covers"
+
         private const val PART_EXTENSION = "part"
         private const val SNIFF_BYTES = 12
         private const val PROGRESS_STEP = 0.01

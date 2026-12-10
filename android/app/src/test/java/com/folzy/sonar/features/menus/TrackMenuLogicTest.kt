@@ -191,4 +191,13 @@ class TrackMenuLogicTest {
         assertEquals(download + 2, both.indexOf(TrackMenuAction.SleepTimer))
         assertEquals(true, both.indexOf(TrackMenuAction.SleepTimer) < both.indexOf(TrackMenuAction.RemoveFromPlaylist))
     }
+
+    @Test
+    fun devicesRowOnlyForCurrentTrackBetweenCoverAndSleep() {
+        val plain = TrackMenuLogic.actions(full, canRemove = false, coverAvailable = true, sleepTimer = true)
+        assertEquals(false, TrackMenuAction.Devices in plain)
+        val current = TrackMenuLogic.actions(full, canRemove = true, coverAvailable = true, sleepTimer = true, devices = true)
+        assertEquals(current.indexOf(TrackMenuAction.SaveCover) + 1, current.indexOf(TrackMenuAction.Devices))
+        assertEquals(current.indexOf(TrackMenuAction.Devices) + 1, current.indexOf(TrackMenuAction.SleepTimer))
+    }
 }

@@ -56,12 +56,15 @@ class WaveDriverTest {
 
     private class FakeHost(var accepts: Boolean) : WaveHost {
         val appended = mutableListOf<List<Track>>()
+        var replaced = 0
 
         // очередь «почти кончилась», чтобы тик сразу просил порцию
         override val size = 1
         override val position = 0
 
-        override fun replace(tracks: List<Track>, context: String?) = Unit
+        override fun replace(tracks: List<Track>, context: String?) {
+            replaced += 1
+        }
 
         override fun append(tracks: List<Track>): Boolean {
             appended += tracks
@@ -113,5 +116,31 @@ class WaveDriverTest {
         val portion = host.appended.single().map { it.ref }.toSet()
         assertTrue(portion.isNotEmpty())
         assertEquals("принята — треки отданы", servedBefore + portion, wave.session.served)
+    }
+
+    @Test
+    fun waveListGoesToPcWhenRemoteIsActive() {
+        val sent = mutableListOf<List<Track>>()
+        PlaybackCommands.forwarder = object : PlaybackForwarder {
+            override val isActive = true
+
+            override fun forward(list: List<Track>, index: Int): Boolean {
+                sent += list
+                return true
+            }
+
+            override fun forwardEnqueue(track: Track, next: Boolean) = true
+
+            override fun forwardWave() = true
+        }
+        try {
+            val host = FakeHost(accepts = true)
+            startedDriver(host)
+
+            assertTrue("список волны ушёл на ПК", sent.single().isNotEmpty())
+            assertEquals("телефон очередь не меняет", 0, host.replaced)
+        } finally {
+            PlaybackCommands.forwarder = null
+        }
     }
 }

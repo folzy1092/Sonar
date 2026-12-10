@@ -12,9 +12,11 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.lifecycleScope
+import com.folzy.sonar.app.RemoteGraph
 import com.folzy.sonar.app.root.RootScreen
 import com.folzy.sonar.core.i18n.I18n
 import com.folzy.sonar.core.i18n.t
+import com.folzy.sonar.core.remote.RemotePairLink
 import com.folzy.sonar.core.share.SharedList
 import com.folzy.sonar.core.share.SharedListInbox
 import com.folzy.sonar.features.account.ApproveLoginHost
@@ -67,7 +69,8 @@ class SonarActivity : ComponentActivity() {
     }
 
     /**
-     * Ссылки, которыми открыли приложение (как `DeepLink.handle` iPhone): `sonar://auth/<код>` — окно подтверждения входа
+     * Ссылки, которыми открыли приложение (как `DeepLink.handle` iPhone): `sonar://remote/pair?…` — QR с экрана ПК
+     * («Система → Пульт»): привязка к ПК и подключение пульта (`RemoteController.pair`), разбираем первой; `sonar://auth/<код>` — окно подтверждения входа
      * (не вошли — подсказка); `sonar://playlist/<код>` и `try-sonar.ru[/язык]/p/<код>` — экран «Плейлист по ссылке»
      * (`SharedListInbox` → корень, пока не вошли — ждёт ворот входа); `sonar://play/<liked|wave|capsule>` — ярлыки значка и
      * кнопки виджета — явный intent без внешнего фильтра (`PlayLinkInbox` → `PlayLinkHost`). Чужое и битое — молча.
@@ -76,6 +79,8 @@ class SonarActivity : ComponentActivity() {
         // открыли из «Недавних»: намерение старое, ссылка уже использована
         if (intent == null || intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
         val uri = intent.data ?: return
+        // привязка к ПК: битая ссылка — молча
+        RemotePairLink.parse(uri.toString())?.let { RemoteGraph.controller.pair(it); return }
         val code = ApproveLoginLogic.codeFromLink(uri.scheme, uri.host, uri.path)
         if (code == null) {
             PlayTarget.fromLink(uri.scheme, uri.host, uri.path)?.let { PlayLinkInbox.offer(it); return }

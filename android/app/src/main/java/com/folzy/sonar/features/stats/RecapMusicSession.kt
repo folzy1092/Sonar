@@ -83,7 +83,8 @@ object RecapMusicSession {
             val track = RecapMusic.pick(top, allowed = { !OfflineFlag.isOn }, skip = tried) ?: break
             tried.add(track.ref)
             if (run != generation) return
-            player.beginRecap(track, t("Итоги"))
+            // пульт включён (звук на ПК) — музыки итогов не будет, остальные треки топа не пробуем
+            if (!player.beginRecap(track, t("Итоги"))) break
             when (waitStarted(track, run)) {
                 RecapStart.Started -> return ramp(rising = true, RecapMusic.FADE_IN_SECONDS, run)
                 RecapStart.TakenOver -> {

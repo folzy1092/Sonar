@@ -656,4 +656,60 @@ class DownloadStoreTest {
         store.remove("sc:1")
         assertTrue(store.coversVersion.value > afterCover, "обложку стёрли — версия снова выросла")
     }
+
+    // MARK: - Готовый файл (с ПК)
+
+    @Test
+    fun adoptedFileBecomesDownloadedWithItsQualityAndSavedHook() = runBlocking {
+        val store = store(FakeFetcher(), fetchesCovers = false)
+        val saved = mutableListOf<String>()
+        store.onSaved = { saved += it.ref }
+        val part = File(directory.parentFile, "pc.part").also { it.writeBytes("fLaC-тело".toByteArray()) }
+
+        store.adopt(track("sc:7"), part, mime = "audio/mpeg", quality = "С ПК")
+
+        assertTrue(store.isDownloaded("sc:7"))
+        assertEquals("С ПК", store.quality("sc:7"))
+        assertEquals("flac", store.localFile("sc:7")?.extension, "расширение — по содержимому, а не по MIME")
+        assertEquals(listOf("sc:7"), saved)
+        assertEquals(listOf("sc:7"), store.downloaded.value.map { it.ref })
+        assertFalse(part.exists(), "файл перемещён, а не скопирован")
+    }
+
+    @Test
+    fun adoptFallsBackToMimeExtensionAndKeepsGivenQuality() = runBlocking {
+        val store = store(FakeFetcher(), fetchesCovers = false)
+        val part = File(directory.parentFile, "pc.part").also { it.writeBytes("???".toByteArray()) }
+
+        store.adopt(track("sc:8"), part, mime = "audio/mp4", quality = "FLAC")
+
+        assertEquals("m4a", store.localFile("sc:8")?.extension)
+        assertEquals("FLAC", store.quality("sc:8"))
+    }
+
+    @Test
+    fun adoptWorksBeforeTheDiskWasRead() = runBlocking {
+        val cold = DownloadStore(FakeFetcher(), directory, scope, { true }, { false }, Dispatchers.IO, false)
+        val part = File(directory.parentFile, "pc.part").also { it.writeBytes("ID3".toByteArray()) }
+
+        cold.adopt(track("sc:9"), part, quality = "С ПК")
+
+        assertTrue(cold.isDownloaded("sc:9"))
+        assertTrue(File(directory, DownloadStore.INDEX_NAME).exists(), "запись попала в индекс")
+    }
+
+    @Test
+    fun adoptOfAlreadyDownloadedTrackJustDropsTheFile() = runBlocking {
+        val store = store(FakeFetcher(), fetchesCovers = false)
+        val first = File(directory.parentFile, "one.part").also { it.writeBytes("ID3-one".toByteArray()) }
+        store.adopt(track("sc:1"), first, quality = "MP3")
+        val original = store.localFile("sc:1")!!.readBytes()
+        val second = File(directory.parentFile, "two.part").also { it.writeBytes("ID3-two".toByteArray()) }
+
+        store.adopt(track("sc:1"), second, quality = "С ПК")
+
+        assertFalse(second.exists(), "лишний файл убран")
+        assertEquals(original.toList(), store.localFile("sc:1")!!.readBytes().toList(), "скачанное не тронуто")
+        assertEquals("MP3", store.quality("sc:1"))
+    }
 }

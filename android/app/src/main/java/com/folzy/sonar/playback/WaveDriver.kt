@@ -84,6 +84,8 @@ internal class WaveDriver(
         startJob = scope.launch {
             try {
                 val list = wave.start(seed, mode)
+                // пульт включён: список собран здесь, играет ПК (как `forward` в iOS `startWave`)
+                if (PlaybackCommands.forwarder?.forward(list, 0) == true) return@launch
                 replacing = true
                 try {
                     host.replace(list, label(seed))

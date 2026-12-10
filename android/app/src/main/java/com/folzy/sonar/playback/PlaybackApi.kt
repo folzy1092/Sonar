@@ -40,12 +40,26 @@ data class PlaybackState(
  */
 object PlaybackCommands {
     private const val MAX_WAITING = 8
-    private val main = Handler(Looper.getMainLooper())
+    private val main by lazy { Handler(Looper.getMainLooper()) }
+
+    /** Выход на главный поток; тест подменяет на «сразу» (в JVM-тестах `Looper` не настоящий). */
+    internal var poster: (() -> Unit) -> Unit = { run -> main.post { run() } }
     private val waiting = ArrayDeque<(PlaybackService) -> Unit>()
     private var service: PlaybackService? = null
 
-    /** Играть [tracks] с позиции [index]; [context] — откуда очередь (для подписи). */
-    fun play(tracks: List<Track>, index: Int = 0, context: String? = null) = post { it.startQueue(tracks, index, context) }
+    /**
+     * Пульт ПК (`RemoteGraph.init`): включён — play / «Следующим» / «В очередь» / волна уходят на ПК, телефон молчит
+     * (как `RemoteControl.forward*` в iOS `PlaybackEngine`, **менять в обоих местах**). `null` — пульта нет (юнит-тесты,
+     * приложение ещё не поднялось): всё играет телефон, как раньше.
+     */
+    @Volatile
+    var forwarder: PlaybackForwarder? = null
+
+    /** Играть [tracks] с позиции [index]; [context] — откуда очередь (для подписи). Пульт включён — играет ПК. */
+    fun play(tracks: List<Track>, index: Int = 0, context: String? = null) {
+        if (forwarder?.forward(tracks, index) == true) return
+        post { it.startQueue(tracks, index, context) }
+    }
 
     /** Пауза / продолжить. */
     fun toggle() = post { it.toggle() }
@@ -70,10 +84,15 @@ object PlaybackCommands {
     fun jumpTo(pos: Int) = post { it.jumpTo(pos) }
 
     /** «Следующим»: сразу после текущего. В пустую очередь — начать играть. */
-    fun playNext(track: Track) = post { it.enqueue(track, next = true) }
+    fun playNext(track: Track) = enqueue(track, next = true)
 
     /** «В очередь»: в конец. В пустую очередь — начать играть. */
-    fun addToQueue(track: Track) = post { it.enqueue(track, next = false) }
+    fun addToQueue(track: Track) = enqueue(track, next = false)
+
+    private fun enqueue(track: Track, next: Boolean) {
+        if (forwarder?.forwardEnqueue(track, next) == true) return
+        post { it.enqueue(track, next) }
+    }
 
     /** Убрать трек «Далее» (`offset` 0 — ближайший, как в `PlaybackState.upcoming`). */
     fun removeUpcoming(offset: Int) = post { it.removeUpcoming(offset) }
@@ -81,14 +100,28 @@ object PlaybackCommands {
     /** Трек «Далее» с таким `offset` — сразу следующим или в конец очереди. */
     fun moveUpcoming(offset: Int, toEnd: Boolean) = post { it.moveUpcoming(offset, toEnd) }
 
-    /** Волна Sonar Mix: [seed] — «Волна по треку» (он первым), null — по лайкам; [mode] — режим. Состояние — `PlaybackService.waveState`. */
-    fun startWave(seed: Track?, mode: WaveMode) = post { it.startWave(seed, mode) }
+    /**
+     * Волна Sonar Mix: [seed] — «Волна по треку» (он первым), null — по лайкам; [mode] — режим. Состояние — `PlaybackService.waveState`.
+     * Пульт включён: «Моя волна» (null) запускает ПК сама; «Волна по треку» собирается здесь, а готовый список уходит на ПК
+     * (`WaveDriver.start`), как в iOS `startWave`.
+     */
+    fun startWave(seed: Track?, mode: WaveMode) {
+        if (seed == null && forwarder?.forwardWave() == true) return
+        post { it.startWave(seed, mode) }
+    }
 
     /** «Нет» / «Никогда» артистам (`ArtistPrefs.key`): убрать из «Далее» их треки, поставленные волной; играет такой — дальше. */
     fun dropArtists(keys: Set<String>) = post { it.dropArtists(keys) }
 
-    /** Музыка итогов: запомнить, что играло, и включить [track] с нулевой громкостью (`RecapSession.begin`). */
-    fun beginRecap(track: Track, title: String) = post { it.beginRecap(track, title) }
+    /**
+     * Музыка итогов: запомнить, что играло, и включить [track] с нулевой громкостью (`RecapSession.begin`). `false` — не играем:
+     * пульт включён, звук на ПК (как `playRecap` iPhone) — итоги идут без музыки, пробовать другие треки не надо.
+     */
+    fun beginRecap(track: Track, title: String): Boolean {
+        if (forwarder?.isActive == true) return false
+        post { it.beginRecap(track, title) }
+        return true
+    }
 
     /** Множитель громкости итогов 0…1 (плавный вход и затухание). */
     fun setRecapGain(gain: Float) = post { it.setRecapGain(gain) }
@@ -103,7 +136,7 @@ object PlaybackCommands {
     fun refreshLike() = post { it.refreshLikeButton() }
 
     private fun post(action: (PlaybackService) -> Unit) {
-        main.post {
+        poster {
             val target = service
             if (target != null) {
                 action(target)
@@ -114,6 +147,9 @@ object PlaybackCommands {
             }
         }
     }
+
+    /** Сколько команд ждёт запуска сервиса — только для тестов (сервис в юнит-тесте не поднять). */
+    internal val waitingCount: Int get() = waiting.size
 
     internal fun attach(target: PlaybackService) {
         service = target

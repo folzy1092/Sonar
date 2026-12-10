@@ -99,6 +99,8 @@ import com.folzy.sonar.features.onboarding.OnboardingTips
 import com.folzy.sonar.features.onboarding.TipFrames
 import com.folzy.sonar.features.player.EqualizerSheet
 import com.folzy.sonar.features.player.FullPlayerScreen
+import com.folzy.sonar.features.player.collectRemoteMiniState
+import com.folzy.sonar.features.player.remoteMiniToggle
 import com.folzy.sonar.features.player.LyricsPane
 import com.folzy.sonar.features.player.SoundSheet
 import com.folzy.sonar.features.search.MusicSearchBackend
@@ -229,7 +231,10 @@ private fun RootContent(
     /** Слой поверх всего приложения (предложение и подсказки первого запуска). */
     overlay: @Composable BoxScope.(RootOverlay) -> Unit = {},
 ) {
-    val mini = player.collectMiniState()
+    // играет ПК (пульт) — мини-плеер пульта главнее локального, даже когда локального трека нет
+    val localMini = player.collectMiniState()
+    val remoteMini = collectRemoteMiniState()
+    val mini = remoteMini ?: localMini
     val chrome = rememberSaveable(saver = ChromeController.Saver) { ChromeController() }
     val nav = rememberSaveable(saver = NavController.Saver) { NavController() }
     val state = chrome.state
@@ -586,7 +591,7 @@ private fun RootContent(
                     },
                     onMiniOpen = { playerOpen = true },
                     onMiniToggleLike = player::toggleLike,
-                    onMiniTogglePlay = player::toggle,
+                    onMiniTogglePlay = if (remoteMini != null) ::remoteMiniToggle else player::toggle,
                     modifier = Modifier.padding(bottom = navBottom + ChromeLayout.EDGE_PADDING.dp).then(behindTips),
                     nested = nested,
                 )

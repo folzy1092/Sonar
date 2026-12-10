@@ -39,6 +39,7 @@ import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
+import com.folzy.sonar.app.RemoteGraph
 import com.folzy.sonar.core.i18n.t
 import com.folzy.sonar.playback.PlayerController
 import com.folzy.sonar.ui.components.LocalTrackMenu
@@ -79,11 +80,32 @@ private class LyricsOpenFlag(context: Context) {
 }
 
 /**
+ * Играет ПК (пульт `RemoteController.ui.isActive`) — вместо локального плеера экран пульта (`RemotePlayerScreen`), как
+ * `FullPlayerView` на iPhone; лист «Где играть» живёт здесь, чтобы им владел один экран из двух.
  * @param lyricsContent вместо обложки при открытом тексте (получает место под обложку).
  * @param soundSheet лист «Звук»; [soundSheet] вызывается, пока он открыт, `onDismiss` скрывает его.
  */
 @Composable
 fun FullPlayerScreen(
+    player: PlayerController,
+    onClose: () -> Unit,
+    lyricsContent: @Composable (Modifier) -> Unit,
+    soundSheet: @Composable (onDismiss: () -> Unit) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val remoteUi = RemoteGraph.controller.ui
+    val remoteActive by remember { remoteUi.map { it.isActive }.distinctUntilChanged() }.collectAsState(remoteUi.value.isActive)
+    var showDevices by remember { mutableStateOf(false) }
+    if (remoteActive) {
+        RemotePlayerScreen(onClose = onClose, onDevices = { showDevices = true }, modifier = modifier)
+    } else {
+        LocalFullPlayerScreen(player, onClose, lyricsContent, soundSheet, modifier)
+    }
+    if (showDevices) DevicePickerSheet(onDismiss = { showDevices = false })
+}
+
+@Composable
+private fun LocalFullPlayerScreen(
     player: PlayerController,
     onClose: () -> Unit,
     lyricsContent: @Composable (Modifier) -> Unit,

@@ -16,7 +16,8 @@ import kotlinx.coroutines.sync.Mutex
 
 // Синк в приложении — порт `ios/Sonar/Core/Sync/SyncService.swift`: обмен раз в 2 минуты и через несколько секунд после своей
 // правки. Сервер Sonar, если вошли, сервер включён и не офлайн-режим ([transport] не null); иначе — ничего (ни одного запроса).
-// ПК по Wi‑Fi (`LANSyncTransport`) на Android не делаем — только сервер. **Интервалы и порядок — как на iPhone.**
+// Если сервер недоступен, а «ПК для синка» выбран и привязан — обмен идёт с ПК по Wi‑Fi (`LANSyncTransport`; выбор — `RemoteGraph.syncTransportOrNull`).
+// **Интервалы и порядок — как на iPhone.**
 // Без Android: хранилища и сеть приходят параметрами, поэтому класс проверяется на JVM.
 //
 // Потоки: вызывать можно с любого. Правка хранилища приходит с потока, который её сделал (чаще главный) — `noteLocalChange`
@@ -28,6 +29,8 @@ data class SyncStatus(
     val lastSyncAt: Long? = null,
     val lastReport: SyncReport? = null,
     val lastError: String? = null,
+    /** С кем был последний обмен (`SyncTransport.target`): `"server"` или `"lan:<id>"`; пока обменов не было — `null`. */
+    val target: String? = null,
 )
 
 class SyncService(
@@ -148,8 +151,8 @@ class SyncService(
     private suspend fun exchangeOnce(current: SyncEngine, server: SyncTransport): Boolean {
         if (synchronized(lock) { engine } !== current) return true // вышли, пока ждали: движок сброшен, журнал уже чужой
         try {
-            statusFlow.update { it.copy(syncing = true) }
-            current.use(TARGET_SERVER)
+            statusFlow.update { it.copy(syncing = true, target = server.target) }
+            current.use(server.target)
             val report = current.syncOnce(server)
             // вышли из аккаунта посреди обмена: «синхронизировано только что» показывать нельзя (статус уже сброшен)
             if (synchronized(lock) { engine } === current) {
@@ -161,7 +164,11 @@ class SyncService(
             throw cancel
         } catch (error: Exception) {
             failed(error)
+            // ПК отвязал телефон: ключ больше не подходит — не стучимся каждые 2 минуты, пока не привяжут заново
+            if (server.endsSyncing(error)) stop()
             return false
+        } finally {
+            server.close()
         }
     }
 
@@ -172,7 +179,8 @@ class SyncService(
     suspend fun syncWhole(direction: Whole): Boolean {
         val current = synchronized(lock) { engine }
         val server = transport()
-        if (current == null || server == null) {
+        if (current == null || server == null || server.target != TARGET_SERVER) { // ПК по Wi‑Fi целиком не умеет
+            server?.close()
             statusFlow.update { it.copy(lastError = SyncError.SnapshotUnsupported.message) }
             return false
         }
@@ -195,6 +203,7 @@ class SyncService(
             return false
         } finally {
             exchange.unlock()
+            server.close()
         }
     }
 

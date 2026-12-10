@@ -156,9 +156,9 @@ class PlayerController internal constructor(
      * Запомнить, что играло, и включить [track] итогов с нулевой громкостью (`PlaybackEngine.beginRecap` + `playRecap`).
      * Повторный вызов (следующий трек топа, если первый не открылся) прежнюю очередь не затирает. [title] — подпись очереди.
      */
-    fun beginRecap(track: Track, title: String) {
+    fun beginRecap(track: Track, title: String): Boolean {
         connect()
-        PlaybackService.commands.beginRecap(track, title)
+        return PlaybackService.commands.beginRecap(track, title)
     }
 
     /** Множитель громкости итогов 0…1 (`setRecapGain`); пользовательскую громкость не трогает. */

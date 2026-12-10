@@ -1,0 +1,123 @@
+package com.folzy.sonar.playback
+
+import com.folzy.sonar.core.model.Track
+import com.folzy.sonar.playback.wave.WaveMode
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
+import org.junit.After
+import org.junit.Before
+import org.junit.Test
+
+// Пульт включён — команды плеера уходят на ПК и телефон молчит; пульта нет — команда идёт сервису, как раньше
+// (сервис в JVM не поднять: смотрим, что команда встала в очередь ожидания запуска).
+
+class PlaybackForwardTest {
+    private class FakeForwarder(var active: Boolean) : PlaybackForwarder {
+        val calls = mutableListOf<String>()
+        override val isActive get() = active
+
+        override fun forward(list: List<Track>, index: Int): Boolean {
+            if (!active) return false
+            calls += "play:${list.map { it.ref }}@$index"
+            return true
+        }
+
+        override fun forwardEnqueue(track: Track, next: Boolean): Boolean {
+            if (!active) return false
+            calls += "enqueue:${track.ref}:$next"
+            return true
+        }
+
+        override fun forwardWave(): Boolean {
+            if (!active) return false
+            calls += "wave"
+            return true
+        }
+    }
+
+    private val a = Track(ref = "a", title = "A", artist = "X", durationMs = 1000)
+    private val b = Track(ref = "b", title = "B", artist = "X", durationMs = 1000)
+    private var waitingBefore = 0
+
+    @Before
+    fun setUp() {
+        PlaybackCommands.poster = { it() }
+        waitingBefore = PlaybackCommands.waitingCount
+    }
+
+    @After
+    fun tearDown() {
+        PlaybackCommands.forwarder = null
+    }
+
+    private val queuedForService get() = PlaybackCommands.waitingCount - waitingBefore
+
+    @Test
+    fun playGoesToPcAndNotToService() {
+        val pc = FakeForwarder(active = true).also { PlaybackCommands.forwarder = it }
+
+        PlaybackCommands.play(listOf(a, b), 1)
+
+        assertEquals(listOf("play:[a, b]@1"), pc.calls)
+        assertEquals(0, queuedForService)
+    }
+
+    @Test
+    fun playWithoutActiveRemoteGoesToService() {
+        PlaybackCommands.forwarder = FakeForwarder(active = false)
+        PlaybackCommands.play(listOf(a))
+        assertEquals(1, queuedForService)
+
+        PlaybackCommands.forwarder = null
+        PlaybackCommands.play(listOf(a))
+        assertEquals(2, queuedForService, "пульта нет (юнит-тест, приложение не поднято) — как раньше")
+    }
+
+    @Test
+    fun enqueueGoesToPcWithNextFlag() {
+        val pc = FakeForwarder(active = true).also { PlaybackCommands.forwarder = it }
+
+        PlaybackCommands.playNext(a)
+        PlaybackCommands.addToQueue(b)
+
+        assertEquals(listOf("enqueue:a:true", "enqueue:b:false"), pc.calls)
+        assertEquals(0, queuedForService)
+    }
+
+    @Test
+    fun enqueueWithoutRemoteGoesToService() {
+        PlaybackCommands.forwarder = FakeForwarder(active = false)
+
+        PlaybackCommands.playNext(a)
+        PlaybackCommands.addToQueue(b)
+
+        assertEquals(2, queuedForService)
+    }
+
+    @Test
+    fun myWaveGoesToPcButWaveByTrackStaysForTheService() {
+        val pc = FakeForwarder(active = true).also { PlaybackCommands.forwarder = it }
+
+        PlaybackCommands.startWave(null, WaveMode.Own)
+        assertEquals(listOf("wave"), pc.calls)
+        assertEquals(0, queuedForService)
+
+        // «Волна по треку»: список собирает сервис (`WaveDriver`) и сам отправляет на ПК
+        PlaybackCommands.startWave(a, WaveMode.Own)
+        assertEquals(listOf("wave"), pc.calls)
+        assertEquals(1, queuedForService)
+    }
+
+    @Test
+    fun recapIsSilentWhileRemoteIsActiveAndSaysSo() {
+        val pc = FakeForwarder(active = true).also { PlaybackCommands.forwarder = it }
+        assertFalse(PlaybackCommands.beginRecap(a, "Итоги"), "false — музыки итогов не будет, другие треки не пробуем")
+        assertEquals(0, queuedForService)
+        assertTrue(pc.calls.isEmpty())
+
+        pc.active = false
+        assertTrue(PlaybackCommands.beginRecap(a, "Итоги"))
+        assertEquals(1, queuedForService)
+    }
+}

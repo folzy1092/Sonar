@@ -65,6 +65,8 @@ data class MiniPlayerState(
     /** Доля трека 0..1; лямбда, чтобы позицию читала только полоска и перерисовывалась она одна, а не вся панель. */
     val progress: () -> Float,
     val coverUrl: String? = null,
+    /** Играет ПК (пульт): под названием «Играет на {имя}» акцентом вместо исполнителя, ♥ нет (на iPhone — `RemoteMiniPlayer`). */
+    val remoteName: String? = null,
 )
 
 /** Доля трека 0..1; при неизвестной длине (0) — 0. */
@@ -99,6 +101,8 @@ private val ButtonSide = 40.dp
 private val IconSide = 22.dp
 private val ProgressHeight = 2.dp
 private val ProgressBottom = 5.dp
+private val RemoteIconSide = 12.dp
+private val RemoteIconGap = 5.dp
 
 /** Отступы строки: свёрнутый — теснее (как `compact` на iPhone). */
 private val PadStartExpanded = Sp.s2
@@ -152,11 +156,25 @@ fun MiniPlayer(
                 Spacer(Modifier.width(gap))
                 Column(Modifier.weight(1f)) {
                     Text(state.title, style = TitleStyle, color = Theme.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(state.artist, style = ArtistStyle, color = Theme.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 1.dp))
+                    if (state.remoteName != null) {
+                        Row(Modifier.padding(top = 1.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Icon(painterResource(R.drawable.ic_computer), contentDescription = null, tint = Theme.accent, modifier = Modifier.size(RemoteIconSide))
+                            Spacer(Modifier.width(RemoteIconGap))
+                            Text(
+                                t("Играет на {name}", mapOf("name" to state.remoteName)),
+                                style = ArtistStyle.copy(fontWeight = FontWeight.Medium),
+                                color = Theme.accent,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    } else {
+                        Text(state.artist, style = ArtistStyle, color = Theme.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 1.dp))
+                    }
                 }
                 // зазор до кнопки едет вместе с ней: уезжающий лайк не оставляет пустого места
                 AnimatedVisibility(
-                    visible = !compact,
+                    visible = !compact && state.remoteName == null,
                     enter = fadeIn() + expandHorizontally(),
                     exit = fadeOut() + shrinkHorizontally(),
                 ) {

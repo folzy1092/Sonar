@@ -23,6 +23,15 @@ interface SyncTransport {
 
     suspend fun plays(plays: List<PlayUpload>): Int
 
+    /** С кем обмен — метка журнала (`SyncTarget.tag`): сменилась сторона — курсоры с нуля. Сервер — `"server"`, ПК по Wi‑Fi — `"lan:<id>"`. */
+    val target: String get() = "server"
+
+    /** Обмен закончен: связь, открытая на него, закрывается. Сервер по HTTP держать нечего. */
+    fun close() {}
+
+    /** Ошибка такого рода повторится при каждом круге (ПК отвязал телефон) — цикл синка стоит остановить. */
+    fun endsSyncing(error: Exception): Boolean = false
+
     /** Шлёт ли эта сторона прослушивания. ПК по Wi‑Fi — нет: их телефон отдаёт серверу сам. */
     val sendsPlays: Boolean get() = true
 

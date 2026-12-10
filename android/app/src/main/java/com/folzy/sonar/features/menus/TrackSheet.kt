@@ -63,6 +63,7 @@ class TrackSheetActions(
     val onCopyLink: () -> Unit,
     val onSaveCover: () -> Unit,
     val onSleepTimer: () -> Unit,
+    val onDevices: () -> Unit,
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -74,6 +75,8 @@ fun TrackSheet(
     download: DownloadRow,
     /** «Таймер сна»: `null` — строки нет (трек не играет или настройка выключена), иначе — идёт ли таймер. */
     sleepTimerOn: Boolean?,
+    /** Трек играет сейчас — есть строка «Устройства» (куда играть: этот телефон или ПК). */
+    isCurrent: Boolean,
     actions: TrackSheetActions,
     onDismiss: () -> Unit,
 ) {
@@ -83,7 +86,7 @@ fun TrackSheet(
             verticalArrangement = Arrangement.spacedBy(Sp.s1),
         ) {
             Header(track, Modifier.padding(bottom = Sp.s3))
-            val menu = TrackMenuLogic.actions(track, canRemove, CoverSaveAction.available(track.coverUrl), sleepTimer = sleepTimerOn != null)
+            val menu = TrackMenuLogic.actions(track, canRemove, CoverSaveAction.available(track.coverUrl), sleepTimer = sleepTimerOn != null, devices = isCurrent)
             for (action in menu) {
                 // «Чаще · Реже · Никогда» — перед «Удалить из плейлиста», как на iPhone
                 if (action == TrackMenuAction.RemoveFromPlaylist) ArtistTaste(track, onDismiss)
@@ -120,6 +123,12 @@ fun TrackSheet(
                         title = t("Скачать обложку"),
                         subtitle = t("В галерею"),
                         onClick = actions.onSaveCover,
+                    )
+                    TrackMenuAction.Devices -> SheetMenuRow(
+                        icon = R.drawable.ic_computer,
+                        title = t("Устройства"),
+                        subtitle = t("Выбрать, где играет музыка"),
+                        onClick = actions.onDevices,
                     )
                     TrackMenuAction.SleepTimer -> SheetMenuRow(
                         icon = if (sleepTimerOn == true) R.drawable.ic_moon_fill else R.drawable.ic_moon,

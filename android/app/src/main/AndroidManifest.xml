@@ -7,6 +7,11 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- Пульт ПК и синк по Wi‑Fi (`core/remote`): поиск `_sonar._tcp` и сырой сокет к ПК — это локальная сеть. С targetSdk 37
+         (Android 17) без этого разрешения система режет подключение к адресам локальной сети; оно runtime, из группы
+         «Устройства поблизости»: просить его надо на экране «Где играть». ACCESS_WIFI_STATE и CHANGE_WIFI_MULTICAST_STATE не
+         нужны: NsdManager ищет службы через системный mDNS-демон, а не через свой сокет приложения, и MulticastLock ему не требуется. -->
+    <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
     <!-- Сохранить обложку в «Pictures/Sonar»: на API 29+ не нужно (MediaStore), только на Android 8–9 -->
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
     <!-- Установка скачанного обновления (экран «Обновление») -->
@@ -40,6 +45,13 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="sonar" android:host="playlist" />
+            </intent-filter>
+            <!-- `sonar://remote/pair?…`: QR с экрана ПК («Система → Пульт») — привязка пульта (`SonarActivity.handleLink`) -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="sonar" android:host="remote" />
             </intent-filter>
             <!-- `sonar://play/…` (ярлыки значка и виджет) фильтра не требует: они шлют явный intent на эту активити -->
             <!-- `https://try-sonar.ru[/язык]/p/<код>`: без autoVerify — на сервере и сайте нет `assetlinks.json`, поэтому
