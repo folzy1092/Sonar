@@ -51,6 +51,9 @@ final class PlaybackEngine {
     /// Сервис, чей поток реально играет вместо своего (`FallbackVia.service`); nil — играет свой или поток ещё не найден.
     /// От него подпись «играет с SoundCloud» у трека из резерва (`playsFrom(for:)`).
     private(set) var servedBy: ServiceID?
+    /// Замена текущего трека для «сейчас играет» (`NowPush.played`): за какой трек (`ref`) и что играет вместо него.
+    /// Ставит `announce` вместе с `servedBy`; сбрасывается с новой загрузкой.
+    @ObservationIgnored private var servedAlias: (ref: String, via: FallbackVia)?
     /// Идёт установка обновления (`SelfUpdateStage.blocksAudio`): звук не стартует — ни автозапуск после load(),
     /// ни «Играть» с экрана блокировки.
     var holdForUpdate = false
@@ -772,6 +775,7 @@ final class PlaybackEngine {
         duration = Double(track.durationMs) / 1000
         quality = nil
         servedBy = nil
+        servedAlias = nil
         isLoading = true
         // свой звук трека («Для этого трека»), иначе общий тон и реверб и 1× (SPEC §4.3)
         if !fresh { applyTrackSound(for: track.ref) }
@@ -863,6 +867,7 @@ final class PlaybackEngine {
     /// Всплывашка «Играет из … — в … недоступен»: одна на трек (`FallbackNotice`).
     private func announce(_ via: FallbackVia?, ref: String) {
         servedBy = via?.service
+        servedAlias = via.map { (ref: ref, via: $0) }
         let notice = FallbackNotice.next(via, ref: ref, shown: fallbackShown, lang: currentLang())
         fallbackShown = notice.shown
         guard let text = notice.text, !isRecapQueue else { return }
@@ -1741,8 +1746,11 @@ final class PlaybackEngine {
     private func pushNowPlaying(_ snapshot: PlaybackSnapshot?) {
         let account = AccountStore.shared
         guard !OfflineFlag.isOn, let base = account.apiBaseURL, let token = account.sessionToken else { return }
+        // звук идёт с другого сервиса — какого: ref замены из `FallbackVia` (её ссылки у плеера нет — только сервис)
+        var alias: (ref: String, url: String?)?
+        if let served = servedAlias, served.ref == snapshot?.current?.ref { alias = (ref: served.via.ref, url: nil) }
         let state = NowPush.state(snapshot, isPlaying: isPlaying, deviceId: account.vault.deviceId, now: Date(),
-                                  playerDurationMs: Int(duration * 1000))
+                                  playerDurationMs: Int(duration * 1000), playedAlias: alias)
         Task { await NowPusher.shared.submit(state, client: APIClient(base: base, token: token)) }
     }
 }

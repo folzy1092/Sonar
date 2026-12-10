@@ -1,5 +1,8 @@
 package com.folzy.sonar.core.account
 
+import com.folzy.sonar.core.model.Track
+import com.folzy.sonar.core.share.ShareLinks
+import com.folzy.sonar.core.share.ShareWho
 import com.folzy.sonar.core.storage.InMemorySecretStore
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
@@ -91,6 +94,21 @@ class SessionHooksTest {
         assertNull(NowPushGate.deviceId)
         assertEquals("signedOut", credentials.calls.last())
         assertEquals(0, paused.get())
+    }
+
+    @Test
+    fun signOutForgetsShareCodes() = runBlocking {
+        val track = Track(ref = "sc:247755542", title = "Star Shopping", artist = "Lil Peep")
+        val who = ShareWho("u1")
+        var calls = 0
+        ShareLinks.shared.quick(track, "ru", { calls++; "aB3dE9z" }, who)
+        ShareLinks.shared.quick(track, "ru", { calls++; "aB3dE9z" }, who)
+        assertEquals(1, calls)
+
+        hooks.handle(SessionEvent.SignedOut())
+
+        ShareLinks.shared.quick(track, "ru", { calls++; "aB3dE9z" }, who)
+        assertEquals(2, calls)
     }
 
     @Test

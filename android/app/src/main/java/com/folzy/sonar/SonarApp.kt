@@ -582,7 +582,10 @@ class SonarApp : Application() {
         if (OfflineFlag.isOn) return
         val now = System.currentTimeMillis()
         if (!nowPushTrigger.shouldPush(state, now)) return
-        val body = NowPush.state(state, deviceId, now)
+        // звук идёт с другого сервиса (резерв) — сервер узнает, с какого (`played`, docs/API.md, PlayerState)
+        val ref = state.current?.ref
+        val played = NowPush.played(ref, ref?.let { musicCore.fallbackState.route(it) })
+        val body = NowPush.state(state, deviceId, now, played)
         // отправка не держит сбор состояний: пока идёт запрос, `NowPusher` копит и шлёт только последнее
         appScope.launch { nowPusher.submit(body, send) }
     }

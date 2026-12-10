@@ -57,6 +57,53 @@ final class NowPushTests: XCTestCase {
         XCTAssertNil(NowPush.meta(t, playerDurationMs: 0).album, "без названия не шлём")
     }
 
+    func testTrackUrlGoesOnlyWhenHttps() throws {
+        var t = track("sc:5")
+        XCTAssertNil(NowPush.meta(t, playerDurationMs: 0).url, "ссылки нет — из id не собираем")
+        t.url = "https://soundcloud.com/a/b"
+        let meta = NowPush.meta(t, playerDurationMs: 0)
+        XCTAssertEqual(meta.url, "https://soundcloud.com/a/b")
+        guard case let .object(o) = try JSONValue(data: APIClient.encoder.encode(meta)) else { return XCTFail("не объект") }
+        XCTAssertEqual(o["url"], .string("https://soundcloud.com/a/b"))
+        t.url = "http://soundcloud.com/a/b"
+        XCTAssertNil(NowPush.meta(t, playerDurationMs: 0).url, "http не проходит")
+        t.url = "javascript:alert(1)"
+        XCTAssertNil(NowPush.meta(t, playerDurationMs: 0).url)
+        t.url = ""
+        XCTAssertNil(NowPush.meta(t, playerDurationMs: 0).url)
+        guard case let .object(none) = try JSONValue(data: APIClient.encoder.encode(NowPush.meta(t, playerDurationMs: 0))) else {
+            return XCTFail("не объект")
+        }
+        XCTAssertNil(none["url"], "нет ссылки — ключа нет вовсе")
+    }
+
+    func testPlayedOnlyWithReplacement() throws {
+        let plain = NowPush.state(snap(2, pos: 0), isPlaying: true, deviceId: "d1", now: now)
+        XCTAssertNil(plain.played, "без замены played не шлём")
+        guard case let .object(plainBody) = try JSONValue(data: APIClient.encoder.encode(plain)) else { return XCTFail("не объект") }
+        XCTAssertNil(plainBody["played"])
+
+        let routed = NowPush.state(snap(2, pos: 0), isPlaying: true, deviceId: "d1", now: now,
+                                   playedAlias: (ref: "ym:77", url: "https://music.yandex.ru/album/5/track/77"))
+        XCTAssertEqual(routed.played, .init(source: "ym", url: "https://music.yandex.ru/album/5/track/77"))
+        XCTAssertEqual(routed.ref, "sc:0", "ref выбранного трека не меняется")
+        guard case let .object(o) = try JSONValue(data: APIClient.encoder.encode(routed)),
+              case let .object(p)? = o["played"] else { return XCTFail("нет played") }
+        XCTAssertEqual(p["source"], .string("ym"))
+        XCTAssertEqual(p["url"], .string("https://music.yandex.ru/album/5/track/77"))
+    }
+
+    func testPlayedWithoutKnownUrlHasOnlySource() throws {
+        XCTAssertEqual(NowPush.played(aliasRef: "yt:abcdefghijk", url: nil), .init(source: "yt"))
+        XCTAssertEqual(NowPush.played(aliasRef: "yt:abcdefghijk", url: "http://youtu.be/x"), .init(source: "yt"), "http не проходит")
+        guard case let .object(p) = try JSONValue(data: APIClient.encoder.encode(NowPush.Played(source: "sc"))) else {
+            return XCTFail("не объект")
+        }
+        XCTAssertNil(p["url"])
+        XCTAssertNil(NowPush.played(aliasRef: "мусор", url: nil))
+        XCTAssertNil(NowPush.played(aliasRef: "scalb:7", url: nil), "не трек — не играет")
+    }
+
     func testLongQueueIsCutAroundCurrent() {
         let state = NowPush.state(snap(500, pos: 300), isPlaying: false, deviceId: "d1", now: now)
         XCTAssertEqual(state.queue.count, NowPush.queueMax)

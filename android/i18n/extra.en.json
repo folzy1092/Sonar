@@ -262,5 +262,9 @@
  "Открыть установщик": "Open installer",
  "Установщик ждёт подтверждения": "The installer is waiting for confirmation",
  "Android не показал окно, пока Sonar был в фоне. Нажми «Открыть установщик».": "Android did not show the window while Sonar was in the background. Tap “Open installer”.",
- "Этой сборки в ленте больше нет, проверь обновления ещё раз": "This build is no longer in the feed, check for updates again"
+ "Этой сборки в ленте больше нет, проверь обновления ещё раз": "This build is no longer in the feed, check for updates again",
+ "Не удалось открыть страницу входа. Проверь интернет и попробуй ещё раз": "Couldn't open the sign-in page. Check your internet and try again",
+ "Копировать ссылку": "Copy link",
+ "Не удалось скопировать ссылку": "Couldn't copy the link",
+ "Короткую ссылку получить не удалось — отправляю длинную": "Could not get a short link — sending the long one"
 }

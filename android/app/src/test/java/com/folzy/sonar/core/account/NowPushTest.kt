@@ -1,8 +1,11 @@
 package com.folzy.sonar.core.account
 
 import com.folzy.sonar.core.model.AlbumRef
+import com.folzy.sonar.core.model.ServiceID
 import com.folzy.sonar.core.model.SonarJson
 import com.folzy.sonar.core.model.Track
+import com.folzy.sonar.core.providers.FallbackReason
+import com.folzy.sonar.core.providers.FallbackVia
 import com.folzy.sonar.playback.PlaybackState
 import com.folzy.sonar.playback.RepeatMode
 import java.io.IOException
@@ -85,6 +88,32 @@ class NowPushTest {
         assertEquals("дом", album.getValue("title").jsonPrimitive.content)
         assertNull(NowPush.meta(track("sc:2", album = AlbumRef("scalb:7", " ")), 0).album, "без названия не шлём")
         assertNull(NowPush.meta(track("sc:2", album = AlbumRef("", "дом")), 0).album, "без ref не шлём")
+    }
+
+    @Test
+    fun trackUrlGoesOnlyWhenHttps() {
+        fun metaUrl(url: String?) = NowPush.meta(track("sc:2").copy(url = url), 0)
+        assertEquals("https://soundcloud.com/a/b", metaUrl("https://soundcloud.com/a/b").url)
+        assertNull(metaUrl("http://soundcloud.com/a/b").url, "http не шлём")
+        assertNull(metaUrl(null).url)
+        assertNull(metaUrl("").url)
+        val json = SonarJson.parseToJsonElement(SonarJson.encodeToString(NowPush.Meta.serializer(), metaUrl("https://soundcloud.com/a/b"))).jsonObject
+        assertEquals("https://soundcloud.com/a/b", json.getValue("url").jsonPrimitive.content)
+        val bare = SonarJson.parseToJsonElement(SonarJson.encodeToString(NowPush.Meta.serializer(), metaUrl(null))).jsonObject
+        assertFalse("url" in bare, "неизвестной ссылки в теле нет вовсе")
+    }
+
+    @Test
+    fun playedNamesServiceOnlyWhenSoundComesFromAnotherOne() {
+        val via = FallbackVia(ref = "ym:9", service = ServiceID.Ym, from = ServiceID.Sc, reason = FallbackReason.Unavailable)
+        assertEquals(NowPush.Played(source = "ym"), NowPush.played("sc:1", via))
+        assertNull(NowPush.played("sc:1", null))
+        assertNull(NowPush.played(null, via))
+        assertNull(NowPush.played("ym:1", via), "тот же сервис — не фолбэк")
+        val body = encode(NowPush.state(snap(1, pos = 0), "d1", now, NowPush.played("sc:0", via)))
+        assertEquals("ym", body.getValue("played").jsonObject.getValue("source").jsonPrimitive.content)
+        assertFalse("url" in body.getValue("played").jsonObject)
+        assertFalse("played" in encode(NowPush.state(snap(1, pos = 0), "d1", now)))
     }
 
     @Test

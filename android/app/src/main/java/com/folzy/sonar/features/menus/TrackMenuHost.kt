@@ -1,5 +1,8 @@
 package com.folzy.sonar.features.menus
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.widget.Toast
 import androidx.compose.runtime.Composable
@@ -8,19 +11,28 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import com.folzy.sonar.SonarApp
+import com.folzy.sonar.core.i18n.I18n
 import com.folzy.sonar.core.i18n.t
 import com.folzy.sonar.core.model.AlbumRef
 import com.folzy.sonar.core.model.ArtistRef
 import com.folzy.sonar.core.model.Track
+import com.folzy.sonar.core.net.OfflineFlag
+import com.folzy.sonar.core.share.QuickLink
+import com.folzy.sonar.core.share.ShareCodeGetter
+import com.folzy.sonar.core.share.ShareLinks
+import com.folzy.sonar.core.share.ShareWho
+import com.folzy.sonar.core.share.requestShareCode
 import com.folzy.sonar.core.storage.LibraryStore
 import com.folzy.sonar.core.storage.PlaylistStore
 import com.folzy.sonar.features.library.AddToPlaylistSheet
 import com.folzy.sonar.features.offline.DownloadMenuLogic
 import com.folzy.sonar.ui.components.LocalTrackMenu
 import com.folzy.sonar.ui.components.TrackMenuOpener
+import kotlinx.coroutines.launch
 
 // Один хост меню трека на всё приложение (корень, над вкладками): строки списков открывают его через `LocalTrackMenu`,
 // а он держит состояние «меню для трека X, а убрать из списка — вот так» и показывает `TrackSheet` или
@@ -39,10 +51,30 @@ fun TrackMenuHost(
     content: @Composable () -> Unit,
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var request by remember { mutableStateOf<TrackMenuRequest?>(null) }
     var adding by remember { mutableStateOf<Track?>(null) }
     val opener = remember { TrackMenuOpener { track, remove -> request = TrackMenuRequest(track, remove) } }
-    fun say(text: String) = Toast.makeText(context, text, Toast.LENGTH_SHORT).show()
+    // новый тост гасит прежний: «Готовим ссылку…» не должна задерживать итоговый
+    val lastToast = remember { arrayOfNulls<Toast>(1) }
+    fun say(text: String) {
+        lastToast[0]?.cancel()
+        lastToast[0] = Toast.makeText(context, text, Toast.LENGTH_SHORT).also { it.show() }
+    }
+    // пока ссылка готовится, повторное «Поделиться» / «Копировать ссылку» игнорируем
+    var preparing by remember { mutableStateOf(false) }
+    fun prepareLink(work: suspend () -> Unit) {
+        if (preparing) return
+        preparing = true
+        say(t("Готовим ссылку…"))
+        scope.launch {
+            try {
+                work()
+            } finally {
+                preparing = false
+            }
+        }
+    }
 
     CompositionLocalProvider(LocalTrackMenu provides opener) { content() }
 
@@ -89,7 +121,8 @@ fun TrackMenuHost(
                     say(t("Загрузка удалена"))
                 },
                 onRemove = closing { open.remove?.invoke() },
-                onShare = closing { share(context, track) },
+                onShare = closing { prepareLink { share(context, track, ::say) } },
+                onCopyLink = closing { prepareLink { say(copyLink(context, track)) } },
             ),
             onDismiss = { request = null },
         )
@@ -107,9 +140,42 @@ fun TrackMenuHost(
     }
 }
 
-/** Системное «Поделиться»: «Исполнитель — Трек» и ссылка сервиса. */
-private fun share(context: android.content.Context, track: Track) {
-    val text = TrackMenuLogic.shareText(track) ?: return
+/** Откуда брать код короткой ссылки: офлайн-режим или нет входа — сервер не спрашиваем (`null`, длинная ссылка сразу). */
+private fun shareCodeGetter(context: Context): ShareCodeGetter? {
+    if (OfflineFlag.isOn || SonarApp.account.sessionToken == null) return null
+    val api = (context.applicationContext as SonarApp).apiClient
+    return { body -> api.requestShareCode(body) }
+}
+
+private suspend fun quickLink(context: Context, track: Track): QuickLink? {
+    val userId = SonarApp.account.user?.id
+    // без входа getter тоже `null` — кэш и сервер не трогаем
+    val who = ShareWho(userId) { SonarApp.account.user?.id }
+    return ShareLinks.shared.quick(track, I18n.lang.code, shareCodeGetter(context), who)
+}
+
+/** Системное «Поделиться»: «Исполнитель — Трек» и короткая ссылка Sonar; нет её — длинная, нет данных — ссылка сервиса. */
+private suspend fun share(context: Context, track: Track, say: (String) -> Unit) {
+    val link = quickLink(context, track)
+    TrackMenuLogic.shareFailureToast(link?.kind)?.let(say)
+    val text = TrackMenuLogic.shareText(track, link?.url) ?: return
     val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text)
     context.startActivity(Intent.createChooser(send, t("Поделиться")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+}
+
+/** «Копировать ссылку»: ссылка Sonar в буфер; текст тоста — по факту (см. [TrackMenuLogic.copyLinkToast]). */
+private suspend fun copyLink(context: Context, track: Track): String {
+    val link = quickLink(context, track) ?: return t("Не удалось скопировать ссылку")
+    return TrackMenuLogic.copyLinkToast(link.kind, copyText(context, link.url))
+}
+
+/** Кладёт текст в буфер; `false` — буфера нет или он отказал (`setPrimaryClip` бросает, например, при запрете системы). */
+private fun copyText(context: Context, text: String): Boolean {
+    val manager = context.getSystemService(ClipboardManager::class.java) ?: return false
+    return try {
+        manager.setPrimaryClip(ClipData.newPlainText("Sonar", text))
+        true
+    } catch (_: RuntimeException) {
+        false
+    }
 }

@@ -211,6 +211,7 @@ final class AccountStore {
         GroupsCache.clear()
         DMStore.shared.disconnect()
         ListShareLive.shared.clear()
+        ShareLinkClient.clearCodes()
         onSessionChange?(false)
     }
 

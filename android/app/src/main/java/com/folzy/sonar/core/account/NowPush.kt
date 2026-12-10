@@ -2,8 +2,10 @@ package com.folzy.sonar.core.account
 
 import com.folzy.sonar.core.i18n.t
 import com.folzy.sonar.core.model.AlbumRef
+import com.folzy.sonar.core.model.ServiceRegistry
 import com.folzy.sonar.core.model.Track
 import com.folzy.sonar.core.net.OfflineFlag
+import com.folzy.sonar.core.providers.FallbackVia
 import com.folzy.sonar.playback.PlaybackState
 import com.folzy.sonar.playback.RepeatMode
 import java.io.IOException
@@ -54,7 +56,16 @@ object NowPush {
         @SerialName("duration_ms") val durationMs: Int? = null,
         /** Альбом — для чарта альбомов на сервере (charts.py); пустой не шлём. */
         val album: AlbumRef? = null,
+        /** Ссылка выбранного трека на его сервисе (`Track.url`), только `https://`; нет — не шлём (`/oauth/now` → `track.url`). */
+        val url: String? = null,
     )
+
+    /**
+     * Звук идёт с другого сервиса (фолбэк): `source` — сервис, откуда играет (`sc|ym|yt|sp|vk|local`), `url` — ссылка на
+     * нём, если известна (docs/API.md, PlayerState). Верхний уровень тела, не в `track`.
+     */
+    @Serializable
+    data class Played(val source: String, val url: String? = null)
 
     /** `PlayerState` из API.md §5 (+ необязательный `track`). Ключи JSON — как у Swift `Encodable`. */
     @Serializable
@@ -72,6 +83,7 @@ object NowPush {
         @SerialName("repeat") val repeatMode: String,
         @SerialName("client_ts") val clientTs: Long,
         val track: Meta? = null,
+        val played: Played? = null,
     )
 
     /**
@@ -79,7 +91,7 @@ object NowPush {
      * Очередь у нас уже в порядке игры, `pos` — индекс текущего в ней. Длину, которую узнал сам плеер
      * (`PlaybackState.durationMs`), берём, если в карточке трека её нет.
      */
-    fun state(snap: PlaybackState?, deviceId: String, nowMs: Long): State {
+    fun state(snap: PlaybackState?, deviceId: String, nowMs: Long, played: Played? = null): State {
         val current = snap?.current
         if (snap == null || current == null) {
             return State(
@@ -104,8 +116,25 @@ object NowPush {
             repeatMode = snap.repeat.raw,
             clientTs = nowMs,
             track = meta(current, playerDurationMs = snap.durationMs.toInt()),
+            played = played,
         )
     }
+
+    /**
+     * `played` для тела: трек играет с другого сервиса — [via] (`FallbackState.route`). Карточки замены у Android нет, поэтому
+     * ссылка на её сервисе не идёт — только `source`. Нет замены или она на том же сервисе, что трек, — `null`.
+     */
+    fun played(ref: String?, via: FallbackVia?): Played? {
+        if (ref == null || via == null) return null
+        val own = ServiceRegistry.serviceOf(ref)
+        if (via.service == own) return null
+        return Played(source = via.service.raw)
+    }
+
+    /** Ссылку серверу шлём только https: остальное он всё равно отбросит. */
+    fun httpsUrl(url: String?): String? = url?.takeIf { it.startsWith(HTTPS_PREFIX) }
+
+    private const val HTTPS_PREFIX = "https://"
 
     /** Карточка трека для сервера: длина — из трека, иначе из плеера, иначе не шлём; пустая обложка — не шлём. */
     fun meta(track: Track, playerDurationMs: Int): Meta {
@@ -117,6 +146,7 @@ object NowPush {
             coverUrl = track.coverUrl?.takeIf { it.isNotEmpty() },
             durationMs = duration.takeIf { it > 0 },
             album = album,
+            url = httpsUrl(track.url),
         )
     }
 }

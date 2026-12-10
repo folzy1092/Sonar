@@ -18,15 +18,25 @@ enum NowPush {
         var durationMs: Int?
         /// Альбом — для чарта альбомов на сервере (charts.py); пустой не шлём.
         var album: AlbumRef? = nil
+        /// Каноническая ссылка выбранного трека на его сервисе — только `https://` и только та, что дал сервис
+        /// (`Track.url`); из id адрес не собираем. Как `https_url` в `now_push.rs`.
+        var url: String? = nil
 
         enum CodingKeys: String, CodingKey {
-            case title, artist, album
+            case title, artist, album, url
             case coverURL = "cover_url"
             case durationMs = "duration_ms"
         }
     }
 
-    /// `PlayerState` из API.md §5 (+ необязательный `track`).
+    /// Звук идёт с другого сервиса (резерв): `source` — префикс ref замены (`sc|ym|yt|sp|vk`), `url` — https-ссылка
+    /// трека-замены, если известна. Как `played` в `now_push.rs`; без резерва в теле нет вовсе.
+    struct Played: Encodable, Equatable, Sendable {
+        var source: String
+        var url: String? = nil
+    }
+
+    /// `PlayerState` из API.md §5 (+ необязательные `track` и `played`).
     struct State: Encodable, Equatable, Sendable {
         var deviceId: String
         var ref: String?
@@ -41,9 +51,10 @@ enum NowPush {
         var repeatMode: String
         var clientTs: Int
         var track: Meta?
+        var played: Played? = nil
 
         enum CodingKeys: String, CodingKey {
-            case ref, context, queue, shuffle, track
+            case ref, context, queue, shuffle, track, played
             case deviceId = "device_id"
             case isPlaying = "is_playing"
             case positionMs = "position_ms"
@@ -56,8 +67,10 @@ enum NowPush {
 
     /// Снимок плеера → тело. Ничего не играет (`nil` или битый снимок) — `ref` пустой, сервер покажет «остановлено».
     /// `playerDurationMs` — длина, которую узнал сам плеер: у перенесённого трека в карточке её может не быть.
+    /// `playedAlias` — ref трека-замены, если звук идёт с другого сервиса (плеер знает это из `FallbackVia`), и её
+    /// ссылка, если известна; без замены `played` в теле нет.
     static func state(_ snap: PlaybackSnapshot?, isPlaying: Bool, deviceId: String, now: Date,
-                      playerDurationMs: Int = 0) -> State {
+                      playerDurationMs: Int = 0, playedAlias: (ref: String, url: String?)? = nil) -> State {
         let ts = Int(now.timeIntervalSince1970 * 1000)
         guard let snap, let current = snap.current else {
             return State(deviceId: deviceId, ref: nil, context: nil, isPlaying: false, positionMs: 0, queue: [],
@@ -70,7 +83,19 @@ enum NowPush {
                      isPlaying: isPlaying, positionMs: max(0, Int(snap.position * 1000)), queue: window,
                      queueIndex: snap.pos - start, queueTotal: refs.count, shuffle: snap.shuffle, repeatMode: snap.repeatMode.rawValue,
                      clientTs: ts,
-                     track: meta(current, playerDurationMs: playerDurationMs))
+                     track: meta(current, playerDurationMs: playerDurationMs),
+                     played: playedAlias.flatMap { played(aliasRef: $0.ref, url: $0.url) })
+    }
+
+    /// `https://`-ссылка или nil: сервер всё равно отбросит остальное, а клиентский мусор — лишние байты.
+    static func httpsURL(_ url: String?) -> String? {
+        url.flatMap { $0.hasPrefix("https://") ? $0 : nil }
+    }
+
+    /// `played` для замены: сервис — префикс ref (тот же ключ, что у сервисов); не трек сервиса — nil.
+    static func played(aliasRef: String, url: String?) -> Played? {
+        guard let parsed = ServiceRegistry.parse(ref: aliasRef), parsed.kind == .track else { return nil }
+        return Played(source: parsed.info.id.rawValue, url: httpsURL(url))
     }
 
     /// Карточка трека для сервера: длина — из трека, иначе из плеера, иначе не шлём; пустая обложка — не шлём.
@@ -81,7 +106,7 @@ enum NowPush {
             a.ref.isEmpty || a.title.trimmingCharacters(in: .whitespaces).isEmpty ? nil : a
         }
         return Meta(title: track.title, artist: track.artist, coverURL: cover, durationMs: duration > 0 ? duration : nil,
-                    album: album)
+                    album: album, url: httpsURL(track.url))
     }
 }
 

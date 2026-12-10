@@ -60,6 +60,7 @@ class TrackSheetActions(
     val onRemoveDownload: () -> Unit,
     val onRemove: () -> Unit,
     val onShare: () -> Unit,
+    val onCopyLink: () -> Unit,
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -117,6 +118,7 @@ fun TrackSheet(
                         onClick = actions.onRemove,
                     )
                     TrackMenuAction.Share -> SheetMenuRow(R.drawable.ic_share, t("Поделиться"), actions.onShare)
+                    TrackMenuAction.CopyLink -> SheetMenuRow(R.drawable.ic_link, t("Копировать ссылку"), actions.onCopyLink)
                 }
             }
             if (TrackMenuAction.RemoveFromPlaylist !in menu) ArtistTaste(track, onDismiss)

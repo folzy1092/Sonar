@@ -1,19 +1,22 @@
 package com.folzy.sonar.features.menus
 
+import com.folzy.sonar.core.i18n.t
 import com.folzy.sonar.core.model.AlbumRef
 import com.folzy.sonar.core.model.ArtistRef
 import com.folzy.sonar.core.model.ServiceID
 import com.folzy.sonar.core.model.ServiceRegistry
 import com.folzy.sonar.core.model.Track
+import com.folzy.sonar.core.share.ShareLinkCodec
+import com.folzy.sonar.core.share.ShareLinkKind
 
 // Какие пункты в меню трека — без Compose, чтобы гонять в JVM-тесте. Порт состава `TrackSheet` iPhone
 // (`Features/Menus/TrackSheet.swift`) в части, которая работает на Android: ♥, «+», «В очередь» (на iPhone — кнопки капсулы),
-// «Следующим», артист, альбом, «Скачать» / «Удалить загрузку» (состояние строки — `DownloadMenuLogic`), «Удалить из плейлиста», «Поделиться». Очередь есть у любого трека, как на iPhone, — `available`
+// «Следующим», артист, альбом, «Скачать» / «Удалить загрузку» (состояние строки — `DownloadMenuLogic`), «Удалить из плейлиста», «Поделиться» и «Копировать ссылку» (короткая ссылка Sonar — `core/share/ShareLink.kt`). Очередь есть у любого трека, как на iPhone, — `available`
 // пункты не прячет (там только бледнеет строка). Нет здесь: Sonar Mix по треку, обложка и аватар, «Играть из»,
 // настроение, «Не интересно», «Чаще · Реже · Никогда» — они появятся вместе со своими функциями.
 // **Менять в обоих местах: iOS `TrackSheet.swift`, Android.**
 
-enum class TrackMenuAction { Like, AddToPlaylist, AddToQueue, PlayNext, GoToArtist, GoToAlbum, Download, RemoveFromPlaylist, Share }
+enum class TrackMenuAction { Like, AddToPlaylist, AddToQueue, PlayNext, GoToArtist, GoToAlbum, Download, RemoveFromPlaylist, Share, CopyLink }
 
 object TrackMenuLogic {
     /**
@@ -29,7 +32,8 @@ object TrackMenuLogic {
         if (album(track) != null) add(TrackMenuAction.GoToAlbum)
         if (ServiceRegistry.serviceOf(track.ref) != ServiceID.Local) add(TrackMenuAction.Download)
         if (canRemove) add(TrackMenuAction.RemoveFromPlaylist)
-        if (shareText(track) != null) add(TrackMenuAction.Share)
+        if (canShare(track)) add(TrackMenuAction.Share)
+        if (canCopyLink(track)) add(TrackMenuAction.CopyLink)
     }
 
     /** Главный артист с настоящей страницей: у SoundCloud без id приходит `sca:0` — такого исполнителя нет. */
@@ -40,6 +44,30 @@ object TrackMenuLogic {
     /** «Исполнитель — Трек» — как `CopyText.track` iPhone. */
     fun line(track: Track): String = if (track.artist.isEmpty()) track.title else "${track.artist} — ${track.title}"
 
-    /** Текст для системного «Поделиться»: название и ссылка сервиса; ссылки нет — делиться нечем (`null`). */
-    fun shareText(track: Track): String? = track.url?.takeIf { it.isNotBlank() }?.let { "${line(track)}\n$it" }
+    /** «Поделиться»: есть ссылка Sonar (нужны данные трека) или хотя бы ссылка сервиса. */
+    fun canShare(track: Track): Boolean = canCopyLink(track) || !track.url.isNullOrBlank()
+
+    /** «Копировать ссылку»: только ссылка Sonar — ссылку сервиса и так видно в самом сервисе. Локальный файл — нет. */
+    fun canCopyLink(track: Track): Boolean = ShareLinkCodec.data(track) != null
+
+    /**
+     * Текст для системного «Поделиться»: название и ссылка. [link] — ссылка Sonar (короткая или длинная); её нет —
+     * ссылка сервиса; нет и её — делиться нечем (`null`).
+     */
+    fun shareText(track: Track, link: String? = null): String? =
+        (link ?: track.url?.takeIf { it.isNotBlank() })?.let { "${line(track)}\n$it" }
+
+    /**
+     * Тост после «Копировать ссылку» — только по факту. Буфер не принял — об этом, успех не показываем. Короткую просили и не
+     * получили — говорим, что скопирована длинная; сервер не спрашивали (офлайн, не вошли) — это не неудача.
+     */
+    fun copyLinkToast(kind: ShareLinkKind, copied: Boolean): String = when {
+        !copied -> t("Не удалось скопировать ссылку")
+        kind == ShareLinkKind.LongAfterFailure -> t("Короткую ссылку получить не удалось — скопирована длинная")
+        else -> t("Ссылка на трек скопирована")
+    }
+
+    /** Тост перед системным «Поделиться»: короткую не получили, уходит длинная; иначе молчим (как на iPhone). */
+    fun shareFailureToast(kind: ShareLinkKind?): String? =
+        if (kind == ShareLinkKind.LongAfterFailure) t("Короткую ссылку получить не удалось — отправляю длинную") else null
 }

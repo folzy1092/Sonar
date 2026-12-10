@@ -262,5 +262,9 @@
  "Открыть установщик": "Otwórz instalator",
  "Установщик ждёт подтверждения": "Instalator czeka na potwierdzenie",
  "Android не показал окно, пока Sonar был в фоне. Нажми «Открыть установщик».": "Android nie pokazał okna, gdy Sonar był w tle. Dotknij „Otwórz instalator”.",
- "Этой сборки в ленте больше нет, проверь обновления ещё раз": "Tej kompilacji nie ma już w kanale, sprawdź aktualizacje ponownie"
+ "Этой сборки в ленте больше нет, проверь обновления ещё раз": "Tej kompilacji nie ma już w kanale, sprawdź aktualizacje ponownie",
+ "Не удалось открыть страницу входа. Проверь интернет и попробуй ещё раз": "Nie udało się otworzyć strony logowania. Sprawdź internet i spróbuj ponownie",
+ "Копировать ссылку": "Kopiuj link",
+ "Не удалось скопировать ссылку": "Nie udało się skopiować linku",
+ "Короткую ссылку получить не удалось — отправляю длинную": "Nie udało się pobrać krótkiego linku — wysyłam długi"
 }

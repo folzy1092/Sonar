@@ -1,5 +1,7 @@
 package com.folzy.sonar.core.account
 
+import com.folzy.sonar.core.share.ShareLinks
+
 // Что приложение включает и выключает, когда аккаунт Sonar входит и выходит (`AccountStore.events`): «сейчас играет» на
 // сервер (`NowPushGate`), обмен входами в сервисы (`CredentialSyncer`), музыка при блокировке. На iPhone те же подписки
 // на вход и выход живут в самих `NowPush` и `CredentialSync`; здесь — одним классом, чтобы проверять без Android.
@@ -66,6 +68,7 @@ class SessionHooks(
         NowPushGate.deviceId = null
         credentials.signedOut()
         sync.stopAndForget()
+        ShareLinks.shared.clearCodes()
         // блокировка — музыку остановить без условий (играет, грузится или стоит на паузе — стоп всегда безопасен)
         if (event.ban != null) stopPlayback()
     }

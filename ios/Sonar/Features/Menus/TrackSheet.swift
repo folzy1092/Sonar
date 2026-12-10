@@ -160,8 +160,19 @@ struct TrackSheet: View {
         .scrollBounceBehavior(.basedOnSize)
         .background(Theme.background)
         .sheet(item: $shareItem) { item in
-            ActivitySheet(items: [CopyText.track(track), item.url]) { _ in }
-                .presentationDetents([.medium, .large])
+            VStack(spacing: 0) {
+                if let note = item.note {
+                    Text(note)
+                        .font(.system(size: 13.5))
+                        .foregroundStyle(Theme.textSecondary)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, Theme.gutter)
+                        .padding(.top, 16)
+                        .padding(.bottom, 8)
+                }
+                ActivitySheet(items: [CopyText.track(track), item.url]) { _ in }
+            }
+            .presentationDetents([.medium, .large])
         }
         .sheet(isPresented: $showDevices) {
             DevicePickerSheet()
@@ -377,21 +388,33 @@ struct TrackSheet: View {
         }
     }
 
-    /// Ссылка на страницу трека `try-sonar.ru/t/<код>` или `/t/#…` (docs/SPACE_SHARE_PROMPT.md §3, PACK_1 §2): сначала тот же трек
-    /// в YouTube, SoundCloud и Яндексе (`MusicCore+Share.swift`), не нашли за 4 с — делимся тем, что есть.
+    /// Ссылка на страницу трека `try-sonar.ru/t/<код>` или `/t/#…` (docs/SPACE_SHARE_PROMPT.md §3, PACK_1 §2). Как на ПК
+    /// (`quickShareLink`): лист открывается сразу по данным самого трека — код у сервера ≤ 1,5 с (повтор — из кэша),
+    /// не вышло — длинная ссылка с честной подписью. Двойников (YouTube, SoundCloud, Яндекс — `MusicCore+Share.swift`)
+    /// ищем уже после открытия и дописываем на сервер: код тот же, страница ссылки получает новые сервисы.
     private func share() {
         sharing = true
         let track = track
         let lang = currentLang().rawValue
+        let by = AccountStore.shared.signedIn ? AccountStore.shared.user?.username : nil
         Task {
-            let twins = await MusicCore.shared.shareTwins(for: track)
-            let data = ShareLinkCodec.data(track, refs: twins.refs, urls: twins.urls, scFull: twins.scFull,
-                                            by: AccountStore.shared.signedIn ? AccountStore.shared.user?.username : nil)
+            guard let base = ShareLinkCodec.data(track, by: by) else {
+                sharing = false
+                return
+            }
             // короткая `try-sonar.ru/t/<код>` от сервера; не вышло — длинная с данными в хэше
-            var code: String?
-            if let data { code = await ShareLinkClient.code(for: data) }
+            let quick = await ShareLinkClient.quickCode(for: base)
             sharing = false
-            if let url = data.flatMap({ ShareLinkCodec.link($0, lang: lang, code: code) }) { shareItem = ShareItem(url: url) }
+            guard let url = ShareLinkCodec.link(base, lang: lang, code: quick.code) else { return }
+            // подпись внутри листа: тост роутера рисуется под листом трека и системным «Поделиться»
+            let note = quick.failed ? t("Короткую ссылку получить не удалось — отправляю длинную") : nil
+            shareItem = ShareItem(url: url, note: note)
+            // не вошёл или офлайн — дописывать двойников на сервер некуда
+            guard quick.asked else { return }
+            let twins = await MusicCore.shared.shareTwins(for: track)
+            guard let full = ShareLinkCodec.data(track, refs: twins.refs, urls: twins.urls, scFull: twins.scFull, by: by),
+                  full != base else { return }
+            await ShareLinkClient.enrich(full)
         }
     }
 
@@ -431,5 +454,7 @@ struct TrackSheet: View {
 /// Ссылка для системного листа «Поделиться».
 private struct ShareItem: Identifiable {
     let url: URL
+    /// Подпись над системным листом (например, «короткую получить не удалось»).
+    let note: String?
     var id: String { url.absoluteString }
 }

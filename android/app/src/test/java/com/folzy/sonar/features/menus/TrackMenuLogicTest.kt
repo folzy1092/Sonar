@@ -3,6 +3,7 @@ package com.folzy.sonar.features.menus
 import com.folzy.sonar.core.model.AlbumRef
 import com.folzy.sonar.core.model.ArtistRef
 import com.folzy.sonar.core.model.Track
+import com.folzy.sonar.core.share.ShareLinkKind
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
 import org.junit.Test
@@ -30,6 +31,7 @@ class TrackMenuLogicTest {
                 TrackMenuAction.GoToAlbum,
                 TrackMenuAction.Download,
                 TrackMenuAction.Share,
+                TrackMenuAction.CopyLink,
             ),
             TrackMenuLogic.actions(full, canRemove = false),
         )
@@ -75,7 +77,15 @@ class TrackMenuLogicTest {
     fun likeAndAddToPlaylistAreAlwaysThere() {
         val bare = Track(ref = "sc:2", title = "T", artist = "")
         assertEquals(
-            listOf(TrackMenuAction.Like, TrackMenuAction.AddToPlaylist, TrackMenuAction.AddToQueue, TrackMenuAction.PlayNext, TrackMenuAction.Download),
+            listOf(
+                TrackMenuAction.Like,
+                TrackMenuAction.AddToPlaylist,
+                TrackMenuAction.AddToQueue,
+                TrackMenuAction.PlayNext,
+                TrackMenuAction.Download,
+                TrackMenuAction.Share,
+                TrackMenuAction.CopyLink,
+            ),
             TrackMenuLogic.actions(bare, canRemove = false),
         )
     }
@@ -115,6 +125,54 @@ class TrackMenuLogicTest {
         assertEquals("Артист — Трек\nhttps://soundcloud.com/a/t", TrackMenuLogic.shareText(full))
         assertNull(TrackMenuLogic.shareText(full.copy(url = null)))
         assertNull(TrackMenuLogic.shareText(full.copy(url = "  ")))
+    }
+
+    @Test
+    fun shareTextPrefersSonarLinkAndFallsBackToServiceLink() {
+        assertEquals("Артист — Трек\nhttps://try-sonar.ru/t/aB3dE9z", TrackMenuLogic.shareText(full, "https://try-sonar.ru/t/aB3dE9z"))
+        assertEquals("Артист — Трек\nhttps://soundcloud.com/a/t", TrackMenuLogic.shareText(full, null))
+        assertNull(TrackMenuLogic.shareText(full.copy(url = null), null))
+    }
+
+    @Test
+    fun localTrackWithServiceLinkCanOnlyShare() {
+        val local = Track(ref = "local:1", title = "T", artist = "", url = "https://example.org/a")
+        val actions = TrackMenuLogic.actions(local, canRemove = false)
+        assertEquals(true, TrackMenuAction.Share in actions)
+        assertEquals(false, TrackMenuAction.CopyLink in actions)
+    }
+
+    @Test
+    fun localTrackWithoutLinkHasNoShareItems() {
+        val actions = TrackMenuLogic.actions(Track(ref = "local:1", title = "T", artist = ""), canRemove = false)
+        assertEquals(false, TrackMenuAction.Share in actions)
+        assertEquals(false, TrackMenuAction.CopyLink in actions)
+    }
+
+    @Test
+    fun copyToastTellsShortLongAndClipboardFailure() {
+        assertEquals("Ссылка на трек скопирована", TrackMenuLogic.copyLinkToast(ShareLinkKind.Short, copied = true))
+        // сервер не спрашивали (офлайн, не вошли) — это не неудача
+        assertEquals("Ссылка на трек скопирована", TrackMenuLogic.copyLinkToast(ShareLinkKind.Long, copied = true))
+        assertEquals(
+            "Короткую ссылку получить не удалось — скопирована длинная",
+            TrackMenuLogic.copyLinkToast(ShareLinkKind.LongAfterFailure, copied = true),
+        )
+        // буфер отказал — успеха не показываем, как бы ни получили ссылку
+        for (kind in ShareLinkKind.entries) {
+            assertEquals("Не удалось скопировать ссылку", TrackMenuLogic.copyLinkToast(kind, copied = false))
+        }
+    }
+
+    @Test
+    fun shareToastOnlyWhenShortLinkFailed() {
+        assertEquals(
+            "Короткую ссылку получить не удалось — отправляю длинную",
+            TrackMenuLogic.shareFailureToast(ShareLinkKind.LongAfterFailure),
+        )
+        assertNull(TrackMenuLogic.shareFailureToast(ShareLinkKind.Short))
+        assertNull(TrackMenuLogic.shareFailureToast(ShareLinkKind.Long))
+        assertNull(TrackMenuLogic.shareFailureToast(null))
     }
 
     @Test
