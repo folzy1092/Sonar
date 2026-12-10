@@ -121,14 +121,14 @@ object NowPush {
     }
 
     /**
-     * `played` для тела: трек играет с другого сервиса — [via] (`FallbackState.route`). Карточки замены у Android нет, поэтому
-     * ссылка на её сервисе не идёт — только `source`. Нет замены или она на том же сервисе, что трек, — `null`.
+     * `played` для тела: трек играет с другого сервиса — [via] (`FallbackState.route`). Ссылка — из карточки замены (`via.url`,
+     * только https), из id адрес не строится. Нет замены или она на том же сервисе, что трек, — `null`.
      */
     fun played(ref: String?, via: FallbackVia?): Played? {
         if (ref == null || via == null) return null
         val own = ServiceRegistry.serviceOf(ref)
         if (via.service == own) return null
-        return Played(source = via.service.raw)
+        return Played(source = via.service.raw, url = httpsUrl(via.url))
     }
 
     /** Ссылку серверу шлём только https: остальное он всё равно отбросит. */

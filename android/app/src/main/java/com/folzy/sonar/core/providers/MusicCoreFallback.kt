@@ -43,7 +43,7 @@ private const val SECOND_ATTEMPT = 2
  */
 internal class FallbackState {
     /** Найденный ref двойника; `ref == null` — искали, там нет. */
-    class Alias(val ref: String?)
+    class Alias(val ref: String?, val url: String? = null)
 
     private val lock = Any()
     private val aliases = HashMap<String, HashMap<ServiceID, Alias>>()
@@ -80,12 +80,15 @@ internal class FallbackState {
         synchronized(lock) { aliases[ref]?.remove(service) }
     }
 
-    fun remember(ref: String, service: ServiceID, alias: String?) {
+    fun remember(ref: String, service: ServiceID, alias: String?, url: String? = null) {
         synchronized(lock) {
             if (aliases.size > MAX_ALIASES) aliases.clear()
-            aliases.getOrPut(ref) { HashMap() }[service] = Alias(alias)
+            aliases.getOrPut(ref) { HashMap() }[service] = Alias(alias, url)
         }
     }
+
+    /** Ссылка карточки найденной замены; пары нет или ссылки у карточки не было — null. */
+    fun aliasUrl(ref: String, service: ServiceID): String? = synchronized(lock) { aliases[ref]?.get(service)?.url }
 
     companion object {
         /** Сколько пар держать в памяти, дальше — начать заново. */
@@ -232,7 +235,7 @@ private suspend fun MusicCore.tryAlias(
         fallbackState.forget(track.ref, service)
         return null
     }
-    val via = FallbackVia(alias, service, from, reason)
+    val via = FallbackVia(alias, service, from, reason, url = fallbackState.aliasUrl(track.ref, service))
     fallbackState.setRoute(track.ref, via)
     return Playable(FallbackPlan.labeled(source, service), via)
 }
@@ -262,12 +265,14 @@ suspend fun MusicCore.aliasRef(ref: String, wanted: TrackMatch, service: Service
     val target = Service.fromId(service) ?: return null
     var failed = false
     var found: String? = null
+    var foundUrl: String? = null
     for (query in wanted.queries) {
         try {
             val candidates = search(query, target, ALIAS_SEARCH_LIMIT)
             val match = wanted.best(candidates, reuploads = service == ServiceID.Sc)
             if (match != null) {
                 found = match.ref
+                foundUrl = match.url?.takeIf { it.isNotEmpty() }
                 break
             }
         } catch (cancel: CancellationException) {
@@ -276,7 +281,7 @@ suspend fun MusicCore.aliasRef(ref: String, wanted: TrackMatch, service: Service
             failed = true
         }
     }
-    if (found != null || !failed) fallbackState.remember(ref, service, found)
+    if (found != null || !failed) fallbackState.remember(ref, service, found, foundUrl)
     return found
 }
 

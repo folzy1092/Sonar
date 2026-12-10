@@ -117,6 +117,17 @@ class NowPushTest {
     }
 
     @Test
+    fun playedCarriesReplacementUrlOnlyOverHttps() {
+        fun via(url: String?) = FallbackVia("ym:2", ServiceID.Ym, ServiceID.Sc, FallbackReason.Unavailable, url = url)
+        val https = "https://music.yandex.ru/track/2"
+        assertEquals(NowPush.Played(source = "ym", url = https), NowPush.played("sc:1", via(https)))
+        assertEquals(NowPush.Played(source = "ym"), NowPush.played("sc:1", via("http://music.yandex.ru/track/2")))
+        assertEquals(NowPush.Played(source = "ym"), NowPush.played("sc:1", via(null)))
+        val body = encode(NowPush.state(snap(1, pos = 0), "d1", now, NowPush.played("sc:0", via(https))))
+        assertEquals(https, body.getValue("played").jsonObject.getValue("url").jsonPrimitive.content)
+    }
+
+    @Test
     fun longQueueIsCutAroundCurrent() {
         val state = NowPush.state(snap(500, pos = 300, playing = false), "d1", now)
         assertEquals(NowPush.QUEUE_MAX, state.queue.size)

@@ -1746,9 +1746,9 @@ final class PlaybackEngine {
     private func pushNowPlaying(_ snapshot: PlaybackSnapshot?) {
         let account = AccountStore.shared
         guard !OfflineFlag.isOn, let base = account.apiBaseURL, let token = account.sessionToken else { return }
-        // звук идёт с другого сервиса — какого: ref замены из `FallbackVia` (её ссылки у плеера нет — только сервис)
+        // звук идёт с другого сервиса — какого и откуда: ref замены и ссылка её карточки из поиска (`FallbackVia.url`)
         var alias: (ref: String, url: String?)?
-        if let served = servedAlias, served.ref == snapshot?.current?.ref { alias = (ref: served.via.ref, url: nil) }
+        if let served = servedAlias, served.ref == snapshot?.current?.ref { alias = (ref: served.via.ref, url: served.via.url) }
         let state = NowPush.state(snapshot, isPlaying: isPlaying, deviceId: account.vault.deviceId, now: Date(),
                                   playerDurationMs: Int(duration * 1000), playedAlias: alias)
         Task { await NowPusher.shared.submit(state, client: APIClient(base: base, token: token)) }

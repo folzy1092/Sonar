@@ -68,6 +68,8 @@ actor MusicCore {
     var streams: [String: (source: StreamSource, at: Date)] = [:]
     /// Резерв: найденные пары ref → (сервис → ref того же трека; nil — искали, нет), на сеанс.
     var aliases: [String: [ServiceID: String?]] = [:]
+    /// Ссылки карточек замен из поиска: ref замены → https-адрес трека на её сервисе (для `played.url`).
+    var aliasURLs: [String: String] = [:]
     /// Что сейчас играет вместо исходного трека (повтор и свежая ссылка берут ту же замену).
     var routed: [String: FallbackVia] = [:]
     /// `audio.fallback` и `audio.fallback_order`.

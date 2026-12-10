@@ -154,7 +154,7 @@ extension MusicCore {
             forget(track.ref, service)
             return nil
         }
-        let via = FallbackVia(ref: alias, service: service, from: from, reason: reason)
+        let via = FallbackVia(ref: alias, service: service, from: from, reason: reason, url: aliasURLs[alias])
         routed[track.ref] = via
         return Playable(source: FallbackPlan.labeled(source, service), via: via)
     }
@@ -190,6 +190,7 @@ extension MusicCore {
                 let candidates = try await search(query, in: target, limit: Self.aliasSearchLimit)
                 if let match = wanted.best(candidates, reuploads: service == .sc) {
                     found = match.ref
+                    if let url = match.url, !url.isEmpty { aliasURLs[match.ref] = url }
                     break
                 }
             } catch {
@@ -202,11 +203,15 @@ extension MusicCore {
 
     /// Пара перестала играть — забыть (и найденное, и «нет»).
     private func forget(_ ref: String, _ service: ServiceID) {
+        if let known = aliases[ref]?[service], let alias = known { aliasURLs[alias] = nil }
         aliases[ref]?[service] = nil
     }
 
     private func remember(_ ref: String, _ service: ServiceID, _ alias: String?) {
-        if aliases.count > Self.maxAliases { aliases.removeAll() }
+        if aliases.count > Self.maxAliases {
+            aliases.removeAll()
+            aliasURLs.removeAll()
+        }
         aliases[ref, default: [:]][service] = .some(alias)
     }
 }

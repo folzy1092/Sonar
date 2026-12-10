@@ -83,6 +83,15 @@ final class FallbackTests: XCTestCase {
         XCTAssertEqual(FallbackPlan.toast(failed, lang: .ru), "Играет из VK Музыка: YouTube Music не отдал поток")
     }
 
+    func testViaCarriesUrlOnlyWhenGiven() {
+        let plain = FallbackVia(ref: "ym:2", service: .ym, from: .sc, reason: .unavailable)
+        XCTAssertNil(plain.url)
+        let withUrl = FallbackVia(ref: "ym:2", service: .ym, from: .sc, reason: .unavailable, url: "https://music.yandex.ru/track/2")
+        XCTAssertEqual(withUrl.url, "https://music.yandex.ru/track/2")
+        XCTAssertEqual(NowPush.played(aliasRef: withUrl.ref, url: withUrl.url), .init(source: "ym", url: "https://music.yandex.ru/track/2"))
+        XCTAssertEqual(NowPush.played(aliasRef: "ym:2", url: "http://music.yandex.ru/track/2"), .init(source: "ym"), "http не проходит")
+    }
+
     func testPreferredHasNoToast() {
         let via = FallbackVia(ref: "ym:1", service: .ym, from: .sc, reason: .preferred)
         XCTAssertNil(FallbackPlan.toast(via, lang: .ru))

@@ -58,6 +58,7 @@ extension MusicCore {
             guard let candidates = try? await search(query, in: target, limit: Self.aliasSearchLimit) else { continue }
             if let match = wanted.best(candidates, reuploads: service == .sc) {
                 aliases[ref, default: [:]][service] = .some(match.ref)
+                if let url = match.url, !url.isEmpty { aliasURLs[match.ref] = url }
                 return (service, match, nil)
             }
         }

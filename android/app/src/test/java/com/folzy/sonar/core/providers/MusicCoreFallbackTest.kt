@@ -1,5 +1,6 @@
 package com.folzy.sonar.core.providers
 
+import com.folzy.sonar.core.account.NowPush
 import com.folzy.sonar.core.model.ServiceID
 import com.folzy.sonar.core.model.SonarJson
 import com.folzy.sonar.core.model.StreamSource
@@ -140,7 +141,7 @@ class MusicCoreFallbackTest {
         val core = core()
         val played = core.playable(song)
         assertEquals(StreamSource.File(yandexLink, "MP3 320 · Яндекс Музыка"), played.source)
-        assertEquals(FallbackVia("ym:77", ServiceID.Ym, ServiceID.Sc, FallbackReason.Preview), played.via)
+        assertEquals(FallbackVia("ym:77", ServiceID.Ym, ServiceID.Sc, FallbackReason.Preview, YM_77_URL), played.via)
         // замена запомнена: повторный запрос играет её же и не ищет заново
         val searches = count("/ym/search")
         assertEquals(played.via, core.playable(song).via)
@@ -179,13 +180,13 @@ class MusicCoreFallbackTest {
     fun failedStreamFallsBackOnlyForNonNetworkErrors() = runBlocking<Unit> {
         scTrackStatus = 500
         val played = core().playable(song)
-        assertEquals(FallbackVia("ym:77", ServiceID.Ym, ServiceID.Sc, FallbackReason.Failed), played.via)
+        assertEquals(FallbackVia("ym:77", ServiceID.Ym, ServiceID.Sc, FallbackReason.Failed, YM_77_URL), played.via)
     }
 
     @Test
     fun pinnedServiceGoesFirst() = runBlocking<Unit> {
         val played = core().playable(song, pin = ServiceID.Ym)
-        assertEquals(FallbackVia("ym:77", ServiceID.Ym, ServiceID.Sc, FallbackReason.Pinned), played.via)
+        assertEquals(FallbackVia("ym:77", ServiceID.Ym, ServiceID.Sc, FallbackReason.Pinned, YM_77_URL), played.via)
         assertEquals(0, count("/v2/media/9"), "свой поток не трогали")
     }
 
@@ -201,7 +202,7 @@ class MusicCoreFallbackTest {
         val core = core()
         core.configure(maxKbps = 320, soundCloudViaYandex = true)
         val played = core.playable(song)
-        assertEquals(FallbackVia("ym:77", ServiceID.Ym, ServiceID.Sc, FallbackReason.Preferred), played.via)
+        assertEquals(FallbackVia("ym:77", ServiceID.Ym, ServiceID.Sc, FallbackReason.Preferred, YM_77_URL), played.via)
         assertNull(FallbackPlan.toast(played.via))
     }
 
@@ -219,6 +220,27 @@ class MusicCoreFallbackTest {
         val played = core().playable(song, broken = true)
         assertEquals(FallbackReason.Failed, played.via?.reason)
         assertEquals(ServiceID.Ym, played.via?.service)
+    }
+
+    @Test
+    fun aliasKeepsReplacementCardUrlForPlayed() = runBlocking<Unit> {
+        val core = core()
+        val played = core.playable(song, broken = true)
+        assertEquals(YM_77_URL, played.via?.url)
+        assertEquals(YM_77_URL, core.fallbackState.aliasUrl("sc:9", ServiceID.Ym))
+        assertEquals(YM_77_URL, NowPush.played("sc:9", played.via)?.url)
+    }
+
+    @Test
+    fun fallbackStateKeepsAliasUrlUntilForgotten() {
+        val state = FallbackState()
+        assertNull(state.aliasUrl("sc:1", ServiceID.Ym))
+        state.remember("sc:1", ServiceID.Ym, "ym:2", "https://music.yandex.ru/track/2")
+        assertEquals("https://music.yandex.ru/track/2", state.aliasUrl("sc:1", ServiceID.Ym))
+        state.remember("sc:3", ServiceID.Ym, "ym:4")
+        assertNull(state.aliasUrl("sc:3", ServiceID.Ym), "карточка без ссылки — ссылки нет")
+        state.forget("sc:1", ServiceID.Ym)
+        assertNull(state.aliasUrl("sc:1", ServiceID.Ym))
     }
 
     @Test
@@ -258,5 +280,9 @@ class MusicCoreFallbackTest {
                 core.playable(song)
             }
         }
+    }
+
+    private companion object {
+        const val YM_77_URL = "https://music.yandex.ru/track/77"
     }
 }

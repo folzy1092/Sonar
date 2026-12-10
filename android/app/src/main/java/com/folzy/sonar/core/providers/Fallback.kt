@@ -54,6 +54,8 @@ data class FallbackVia(
     val service: ServiceID,
     val from: ServiceID,
     val reason: FallbackReason,
+    /** Ссылка карточки замены из поиска; из id адрес не строится. */
+    val url: String? = null,
 )
 
 /** Настройки резерва для ядра: включено ли и порядок сервисов. */

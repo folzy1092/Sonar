@@ -70,6 +70,8 @@ struct FallbackVia: Equatable, Sendable {
     let service: ServiceID
     let from: ServiceID
     let reason: FallbackReason
+    /// Ссылка карточки замены из поиска; может быть nil. Из id адрес не строим.
+    var url: String? = nil
 }
 
 /// Настройки резерва для ядра: включено ли и порядок сервисов.
