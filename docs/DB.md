@@ -948,38 +948,52 @@ CREATE TABLE group_mutes (user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELET
 CREATE TABLE group_reads (user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, chat_id TEXT NOT NULL REFERENCES group_chats(id) ON DELETE CASCADE, read_at INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (user_id, chat_id)) WITHOUT ROWID;
 ```
 
-## Комнаты и личные сообщения (черновик, 2026-11-25; ЛС — сделаны, см. выше)
+## Комнаты (сделаны 2026-12-11) и личные сообщения (сделаны, см. выше)
 
-Модель — `docs/ROOMS.md` §1 и `docs/DM.md` §1, ядра клиентов — `lib/rooms/`, `lib/dm/` (ПК), `Core/Rooms/`, `Core/DM/`
-(iPhone). Схема — набросок под сервер, миграции нет.
+Модель — `docs/ROOMS.md` §1 и `docs/DM.md` §1, код — `server/sonar/rooms.py`, `dm.py`; ядра клиентов — `lib/rooms/`,
+`lib/dm/` (ПК), `Core/Rooms/`, `Core/DM/` (iPhone). Таблицы создаются `CREATE TABLE IF NOT EXISTS` в `db.SCHEMA` —
+отдельной миграции старой базе не нужно. Снимок `Room` для клиентов собирает `rooms.load()`: `host` / `leader` — ники,
+`members` — по `joined_at`, `djs` — те, у кого `dj = 1`, `queue` — по `idx`, `closed = closed_at IS NOT NULL`.
 
 ```sql
 CREATE TABLE rooms (
-  id            TEXT PRIMARY KEY,
-  host_id       TEXT NOT NULL REFERENCES users(id),
-  leader_id     TEXT NOT NULL REFERENCES users(id),
+  id            TEXT PRIMARY KEY,               -- r_…
+  host_id       TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  leader_id     TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   pos           INTEGER NOT NULL DEFAULT 0,
   playing       INTEGER NOT NULL DEFAULT 0,
   anchor_ts     INTEGER NOT NULL,               -- часы сервера, мс
   anchor_pos    INTEGER NOT NULL DEFAULT 0,     -- мс
-  rev           INTEGER NOT NULL DEFAULT 1,
-  closed_at     INTEGER,
+  rev           INTEGER NOT NULL DEFAULT 1,     -- +1 на каждую принятую операцию, в одной транзакции с ней
+  closed_at     INTEGER,                        -- закрыта; через 7 дней строка стирается (rooms.prune)
   created_at    INTEGER NOT NULL
-);
-CREATE TABLE room_members (
+);              -- индекс (host_id): «одна открытая комната у хоста»
+CREATE TABLE room_members (                     -- ушёл (leave) — строка удаляется; у ушедшего хоста тоже
   room_id       TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
-  user_id       TEXT NOT NULL REFERENCES users(id),
+  user_id       TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   dj            INTEGER NOT NULL DEFAULT 0,
   joined_at     INTEGER NOT NULL,
   PRIMARY KEY (room_id, user_id)
-);
-CREATE TABLE room_queue (
+) WITHOUT ROWID;  -- индекс (user_id)
+CREATE TABLE room_queue (                       -- до 500 строк; при любой правке очереди переписывается целиком
   room_id       TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
   idx           INTEGER NOT NULL,
-  ref           TEXT NOT NULL,
-  added_by      TEXT NOT NULL REFERENCES users(id),
+  ref           TEXT NOT NULL,                  -- до 200 символов
+  added_by      TEXT REFERENCES users(id) ON DELETE SET NULL,   -- удалённый аккаунт: в снимке added_by = ''
   PRIMARY KEY (room_id, idx)
-);
+) WITHOUT ROWID;
+CREATE TABLE room_invites (                     -- позвали и ещё не вошёл; войти в комнату можно только по приглашению
+  room_id       TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+  user_id       TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  from_id       TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  created_at    INTEGER NOT NULL,
+  PRIMARY KEY (room_id, user_id)
+) WITHOUT ROWID;  -- индекс (user_id)
+```
+
+Таблицы личных сообщений:
+
+```sql
 CREATE TABLE dm_threads (
   id            TEXT PRIMARY KEY,
   room_id       TEXT REFERENCES rooms(id) ON DELETE CASCADE,  -- чат комнаты; NULL — личный

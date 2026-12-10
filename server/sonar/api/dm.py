@@ -2,7 +2,6 @@
 **Без сквозного шифрования** — сервер видит текст (написано в API.md и на сайте /privacy). Хранение — 30 дней."""
 from __future__ import annotations
 
-import asyncio
 import time
 
 from fastapi import APIRouter, Depends, Request, Response
@@ -11,7 +10,7 @@ from .. import dm
 from .. import friends as F
 from ..sessions import Session
 from .auth import body as small_body
-from .deps import session
+from .deps import _keep, session
 from .errors import ApiError
 
 router = APIRouter()
@@ -23,13 +22,6 @@ _pushed: dict[tuple[str, str], float] = {}
 
 def _err(e: dm.DMError) -> ApiError:
     return ApiError(e.status, e.code, e.message)
-
-
-def _keep(request: Request, coro) -> None:
-    pending = request.app.state.__dict__.setdefault("bg_tasks", set())
-    task = asyncio.ensure_future(coro)
-    pending.add(task)
-    task.add_done_callback(lambda t: (pending.discard(t), None if t.cancelled() else t.exception()))
 
 
 def _publish(request: Request, thread_id: str, event: dict, sender: str | None = None) -> None:

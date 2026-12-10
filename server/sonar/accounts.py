@@ -288,6 +288,8 @@ class Accounts:
             for table, column in (("auth_links", "user_id"), ("deep_reminders", "user_id"),
                                   ("lyrics_translate_usage", "user_id"), ("lyrics_overrides", "scope")):
                 self.con.execute(f"DELETE FROM {table} WHERE {column} = ?", (uid,))
+            # лидер комнаты — не хост: `rooms.leader_id` с каскадом, и без этого удаление унесло бы чужую комнату целиком
+            self.con.execute("UPDATE rooms SET leader_id = host_id, rev = rev + 1 WHERE leader_id = ? AND host_id != ?", (uid, uid))
             self.con.execute("DELETE FROM users WHERE id = ?", (uid,))
         support_store.unlink_files(files)
 

@@ -115,6 +115,44 @@ CREATE TABLE IF NOT EXISTS playlist_collab (
   added_at      INTEGER NOT NULL,
   PRIMARY KEY (playlist_id, user_id)
 ) WITHOUT ROWID;
+-- комнаты совместного прослушивания (rooms.py, docs/ROOMS.md): состояние и очередь; закрытые чистятся через 7 дней
+CREATE TABLE IF NOT EXISTS rooms (
+  id            TEXT PRIMARY KEY,
+  host_id       TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  leader_id     TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  pos           INTEGER NOT NULL DEFAULT 0,
+  playing       INTEGER NOT NULL DEFAULT 0,
+  anchor_ts     INTEGER NOT NULL,               -- часы сервера, мс
+  anchor_pos    INTEGER NOT NULL DEFAULT 0,     -- мс
+  rev           INTEGER NOT NULL DEFAULT 1,
+  closed_at     INTEGER,
+  created_at    INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS rooms_host ON rooms(host_id);
+CREATE TABLE IF NOT EXISTS room_members (
+  room_id       TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+  user_id       TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  dj            INTEGER NOT NULL DEFAULT 0,
+  joined_at     INTEGER NOT NULL,
+  PRIMARY KEY (room_id, user_id)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS room_members_user ON room_members(user_id);
+CREATE TABLE IF NOT EXISTS room_queue (
+  room_id       TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+  idx           INTEGER NOT NULL,
+  ref           TEXT NOT NULL,
+  added_by      TEXT REFERENCES users(id) ON DELETE SET NULL,
+  PRIMARY KEY (room_id, idx)
+) WITHOUT ROWID;
+-- кого позвали и ещё не вошёл: войти в комнату можно только по приглашению
+CREATE TABLE IF NOT EXISTS room_invites (
+  room_id       TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+  user_id       TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  from_id       TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  created_at    INTEGER NOT NULL,
+  PRIMARY KEY (room_id, user_id)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS room_invites_user ON room_invites(user_id);
 -- личные сообщения (dm.py, docs/DM.md): хранение 30 дней, без сквозного шифрования
 CREATE TABLE IF NOT EXISTS dm_threads (
   id            TEXT PRIMARY KEY,

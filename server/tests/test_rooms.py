@@ -1,0 +1,823 @@
+"""Комнаты совместного прослушивания (docs/ROOMS.md, API.md «Комнаты»): ядро, REST и протокол `room.*` по `WS /api/live`.
+Ядро — порт `room-core.ts` / `RoomCore.swift`; тесты те же по смыслу, что `room-core.test.ts`."""
+import json
+import time
+
+import pytest
+from fastapi.testclient import TestClient
+
+from sonar import rooms
+from sonar.api import auth as api_auth
+from sonar.config import Settings
+from sonar.db import now_ms
+from sonar.web import create_app
+
+DEV = {"id": "d1", "name": "PC", "platform": "windows"}
+NOW = 1_000_000
+
+
+# ---- ядро ----
+
+def member(name):
+    return {"username": name, "display_name": name, "avatar_url": None}
+
+
+def fresh(queue=("sc:1", "sc:2", "sc:3"), members=("kostya", "lev", "dasha")):
+    """mira — хост и лидер; kostya — диджей; lev, dasha — слушатели."""
+    room = rooms.new_room("r1", member("mira"), NOW)
+    room["members"] = [member("mira"), *(member(m) for m in members)]
+    room["djs"] = ["kostya"]
+    room["queue"] = [{"ref": r, "added_by": "mira"} for r in queue]
+    return room
+
+
+def op(room, by, kind, now=NOW, **kw):
+    return rooms.apply_op(room, by, {"type": kind, **kw}, now)
+
+
+def ok(res):
+    new, err = res
+    assert err is None and new is not None, err
+    return new
+
+
+def err(res):
+    new, code = res
+    assert new is None
+    return code
+
+
+def test_new_room_is_paused_host_leads():
+    room = rooms.new_room("r1", member("mira"), NOW)
+    assert (room["host"], room["leader"], room["playing"], room["rev"], room["closed"]) == ("mira", "mira", False, 1, False)
+    assert room["anchor"] == {"server_ts_ms": NOW, "position_ms": 0} and room["pos"] == 0
+
+
+def test_roles():
+    room = fresh()
+    assert rooms.roles_of(room, "mira") == ["host", "leader"]
+    assert rooms.roles_of(room, "kostya") == ["dj"]
+    assert rooms.roles_of(room, "lev") == ["listener"]
+    assert rooms.roles_of(room, "stranger") == []
+    assert rooms.can_control(room, "mira") and not rooms.can_control(room, "kostya")
+    assert rooms.can_edit_queue(room, "kostya") and not rooms.can_edit_queue(room, "lev")
+    assert rooms.can_manage_roles(room, "mira") and not rooms.can_manage_roles(room, "kostya")
+
+
+def test_only_leader_controls_playback():
+    room = fresh()
+    for who in ("kostya", "lev"):
+        for kind, kw in (("play", {}), ("seek", {"position_ms": 5}), ("next", {}), ("prev", {}), ("jump", {"index": 1})):
+            assert err(op(room, who, kind, **kw)) == "forbidden", (who, kind)
+    assert err(op(room, "stranger", "play")) == "not_member"
+
+
+def test_every_accepted_op_bumps_rev_and_does_not_mutate():
+    room = fresh()
+    snapshot = json.dumps(room, sort_keys=True)
+    new = ok(op(room, "mira", "play"))
+    assert new["rev"] == room["rev"] + 1 and json.dumps(room, sort_keys=True) == snapshot
+
+
+def test_play_pause_seek_anchor():
+    room = fresh()
+    playing = ok(op(room, "mira", "play", now=NOW + 10))
+    assert playing["playing"] and playing["anchor"] == {"server_ts_ms": NOW + 10, "position_ms": 0}
+    assert rooms.anchor_position(playing, NOW + 2010) == 2000
+    paused = ok(op(playing, "mira", "pause", now=NOW + 2010, position_ms=2000))
+    assert not paused["playing"] and rooms.anchor_position(paused, NOW + 99999) == 2000
+    sought = ok(op(paused, "mira", "seek", now=NOW + 3000, position_ms=30_000))
+    assert sought["anchor"] == {"server_ts_ms": NOW + 3000, "position_ms": 30_000} and not sought["playing"]
+    resumed = ok(op(sought, "mira", "play", now=NOW + 4000, position_ms=1000))
+    assert resumed["playing"] and resumed["anchor"]["position_ms"] == 1000
+
+
+def test_play_resumes_from_anchor_position():
+    paused = ok(op(fresh(), "mira", "seek", position_ms=7000))
+    assert ok(op(paused, "mira", "play", now=NOW + 5))["anchor"] == {"server_ts_ms": NOW + 5, "position_ms": 7000}
+
+
+def test_noop_cases():
+    room = fresh()
+    assert err(op(room, "mira", "pause", position_ms=0)) == "noop"           # уже на паузе
+    playing = ok(op(room, "mira", "play"))
+    assert err(op(playing, "mira", "play")) == "noop"                        # уже играет, позиции нет
+    assert err(op(room, "mira", "queue.move", **{"from": 1, "to": 1})) == "noop"
+    assert err(op(room, "mira", "leader.set", username="mira")) == "noop"
+    assert err(op(room, "mira", "dj.set", username="kostya", on=True)) == "noop"
+    assert err(op(room, "mira", "dj.set", username="lev", on=False)) == "noop"
+    assert err(op(room, "lev", "suggest", ref="sc:9")) == "noop"             # предложение состояния не меняет
+
+
+def test_next_prev_jump_start_in_future():
+    room = fresh()
+    nxt = ok(op(room, "mira", "next", now=NOW + 100))
+    assert nxt["pos"] == 1 and nxt["anchor"] == {"server_ts_ms": NOW + 100 + rooms.START_DELAY_MS, "position_ms": 0}
+    jumped = ok(op(room, "mira", "jump", now=NOW, index=2))
+    assert jumped["pos"] == 2 and jumped["anchor"]["server_ts_ms"] == NOW + rooms.START_DELAY_MS
+    assert err(op(jumped, "mira", "next")) == "bad_index"                    # дальше очереди нет
+    assert err(op(room, "mira", "jump", index=3)) == "bad_index"
+    assert err(op(room, "mira", "jump", index=-1)) == "bad_index"
+
+
+def test_prev_after_three_seconds_restarts_track():
+    on_second = ok(op(fresh(), "mira", "jump", index=1))
+    playing = ok(op(on_second, "mira", "play", now=NOW, position_ms=0))
+    restart = ok(op(playing, "mira", "prev", now=NOW + 3001))
+    assert restart["pos"] == 1 and restart["anchor"] == {"server_ts_ms": NOW + 3001, "position_ms": 0} and restart["playing"]
+    back = ok(op(playing, "mira", "prev", now=NOW + 3000))                   # ровно 3 с — ещё предыдущий
+    assert back["pos"] == 0 and back["anchor"]["server_ts_ms"] == NOW + 3000 + rooms.START_DELAY_MS
+
+
+def test_prev_on_first_track_restarts():
+    room = ok(op(fresh(), "mira", "play", now=NOW, position_ms=500))
+    new = ok(op(room, "mira", "prev", now=NOW + 100))
+    assert new["pos"] == 0 and new["anchor"]["position_ms"] == 0 and new["anchor"]["server_ts_ms"] == NOW + 100
+
+
+def test_queue_edit_rights_and_playing_track_cannot_be_removed():
+    room = fresh()
+    added = ok(op(room, "kostya", "queue.add", ref="sc:4"))
+    assert added["queue"][-1] == {"ref": "sc:4", "added_by": "kostya"}
+    assert err(op(room, "lev", "queue.add", ref="sc:4")) == "forbidden"
+    assert err(op(room, "lev", "queue.remove", index=1)) == "forbidden"
+    assert err(op(room, "mira", "queue.remove", index=0)) == "bad_index"      # играет
+    assert err(op(room, "mira", "queue.remove", index=9)) == "bad_index"
+    on_two = ok(op(room, "mira", "jump", index=2))
+    removed = ok(op(on_two, "kostya", "queue.remove", index=0))
+    assert [q["ref"] for q in removed["queue"]] == ["sc:2", "sc:3"] and removed["pos"] == 1
+    after = ok(op(room, "mira", "queue.remove", index=2))
+    assert after["pos"] == 0 and len(after["queue"]) == 2
+
+
+def test_queue_limit():
+    room = fresh(queue=[f"sc:{i}" for i in range(rooms.QUEUE_MAX)])
+    assert err(op(room, "mira", "queue.add", ref="sc:x")) == "full"
+
+
+def test_moved_pos_and_queue_move_keeps_playing_track():
+    assert rooms.moved_pos(2, 2, 0) == 0     # едем сами
+    assert rooms.moved_pos(2, 0, 2) == 1     # трек перед нами уехал за нас
+    assert rooms.moved_pos(2, 0, 1) == 2
+    assert rooms.moved_pos(1, 3, 0) == 2     # трек из-за нас встал перед нами
+    assert rooms.moved_pos(1, 3, 2) == 1
+    room = ok(op(fresh(), "mira", "jump", index=1))
+    moved = ok(op(room, "kostya", "queue.move", **{"from": 0, "to": 2}))
+    assert [q["ref"] for q in moved["queue"]] == ["sc:2", "sc:3", "sc:1"] and moved["pos"] == 0
+    assert moved["queue"][moved["pos"]]["ref"] == "sc:2"
+    assert err(op(room, "mira", "queue.move", **{"from": 0, "to": 5})) == "bad_index"
+
+
+def test_leader_and_dj_management():
+    room = fresh()
+    new = ok(op(ok(op(room, "mira", "play", now=NOW)), "mira", "leader.set", now=NOW + 4000, username="lev"))
+    assert new["leader"] == "lev" and new["anchor"] == {"server_ts_ms": NOW + 4000, "position_ms": 4000} and new["playing"]
+    assert err(op(room, "mira", "leader.set", username="ghost")) == "no_user"
+    assert err(op(room, "mira", "dj.set", username="ghost", on=True)) == "no_user"
+    assert err(op(room, "lev", "leader.set", username="lev")) == "forbidden"
+    assert err(op(room, "kostya", "dj.set", username="lev", on=True)) == "forbidden"
+    assert ok(op(room, "mira", "dj.set", username="lev", on=True))["djs"] == ["kostya", "lev"]
+    assert ok(op(room, "mira", "dj.set", username="kostya", on=False))["djs"] == []
+    # новый лидер сам раздаёт роли
+    assert ok(op(new, "lev", "dj.set", username="dasha", on=True))["djs"] == ["kostya", "dasha"]
+
+
+def test_leader_leaves_host_takes_remote_at_same_second():
+    led = ok(op(ok(op(fresh(), "mira", "play", now=NOW)), "mira", "leader.set", now=NOW + 1000, username="lev"))
+    left = ok(op(led, "lev", "leave", now=NOW + 6000))
+    assert left["leader"] == "mira" and [m["username"] for m in left["members"]] == ["mira", "kostya", "dasha"]
+    assert left["anchor"] == {"server_ts_ms": NOW + 6000, "position_ms": 6000} and left["playing"] and not left["closed"]
+
+
+def test_listener_and_dj_leave():
+    left = ok(op(fresh(), "kostya", "leave"))
+    assert left["djs"] == [] and "kostya" not in [m["username"] for m in left["members"]] and left["leader"] == "mira"
+    assert err(op(left, "kostya", "play")) == "not_member"
+
+
+def test_host_leave_and_close_close_the_room():
+    room = ok(op(fresh(), "mira", "play"))
+    left = ok(op(room, "mira", "leave"))
+    assert left["closed"] and not left["playing"] and "mira" not in [m["username"] for m in left["members"]]
+    closed = ok(op(room, "mira", "close"))
+    assert closed["closed"] and not closed["playing"] and len(closed["members"]) == 4
+    assert err(op(room, "kostya", "close")) == "forbidden"
+    assert err(op(closed, "mira", "play")) == "closed"
+    assert err(op(closed, "lev", "leave")) == "closed"
+
+
+def test_join_rules_and_limit():
+    room = rooms.new_room("r1", member("mira"), NOW)
+    join = lambda r, name, limit=4: rooms.apply_op(r, name, {"type": "join", "member": member(name)}, NOW, limit)
+    for name in ("a", "b", "c"):
+        room = ok(join(room, name))
+    assert len(room["members"]) == 4
+    assert err(join(room, "d")) == "full"
+    assert err(join(room, "a")) == "noop"
+    assert err(rooms.apply_op(room, "d", {"type": "join", "member": member("e")}, NOW)) == "forbidden"
+    assert len(ok(join(room, "d", rooms.room_limit(True)))["members"]) == 5
+    assert (rooms.room_limit(False), rooms.room_limit(True)) == (4, 8)
+    assert rooms.limits() == {"free": 4, "deep": 8}
+
+
+def test_parse_op():
+    assert rooms.parse_op({"type": "play"}) == {"type": "play", "position_ms": None}
+    assert rooms.parse_op({"type": "play", "position_ms": 1500.6, "x": 1}) == {"type": "play", "position_ms": 1501}
+    assert rooms.parse_op({"type": "pause"}) is None
+    assert rooms.parse_op({"type": "seek", "position_ms": -1}) is None
+    assert rooms.parse_op({"type": "seek", "position_ms": True}) is None
+    assert rooms.parse_op({"type": "jump", "index": 1.5}) is None
+    assert rooms.parse_op({"type": "jump", "index": 2.0}) == {"type": "jump", "index": 2}
+    assert rooms.parse_op({"type": "queue.add", "ref": "x" * 201}) is None
+    assert rooms.parse_op({"type": "queue.add", "ref": "  sc:1 "}) == {"type": "queue.add", "ref": "sc:1"}
+    assert rooms.parse_op({"type": "queue.move", "from": 0, "to": 1}) == {"type": "queue.move", "from": 0, "to": 1}
+    assert rooms.parse_op({"type": "dj.set", "username": "@Lev", "on": "yes"}) is None
+    assert rooms.parse_op({"type": "dj.set", "username": "@Lev", "on": True}) == {"type": "dj.set", "username": "lev", "on": True}
+    assert rooms.parse_op({"type": "join"}) is None and rooms.parse_op({"type": "nuke"}) is None and rooms.parse_op("x") is None
+
+
+# ---- REST и протокол ----
+
+@pytest.fixture(autouse=True)
+def fresh_limits(monkeypatch):
+    monkeypatch.setattr(api_auth, "_register_limit", api_auth.RateLimit(limit=1000, window_s=3600))
+
+
+@pytest.fixture
+def client(con, tmp_path):
+    with TestClient(create_app(con, Settings(data_dir=tmp_path)), base_url="http://testserver") as c:
+        yield c
+
+
+def h(tok):
+    return {"Authorization": f"Bearer {tok}"}
+
+
+def register(client, name):
+    return client.post("/api/auth/register", json={"login": name, "password": "secret-pass", "device": {**DEV, "id": name}}).json()["session"]
+
+
+def befriend(client, tok, a, b):
+    rid = client.post("/api/friends/requests", headers=h(tok[a]), json={"username": b}).json()["request_id"]
+    assert client.post(f"/api/friends/requests/{rid}/accept", headers=h(tok[b])).status_code == 200
+
+
+@pytest.fixture
+def tok(client):
+    """mira дружит с kostya, lev и nik; dasha ей не друг."""
+    out = {name: register(client, name) for name in ("mira", "kostya", "lev", "dasha", "nik")}
+    for friend in ("kostya", "lev", "nik"):
+        befriend(client, out, "mira", friend)
+    return out
+
+
+def uid(con, name):
+    return con.execute("SELECT id FROM users WHERE username = ?", (name,)).fetchone()["id"]
+
+
+def put_setting(con, name, key, value):
+    con.execute("INSERT OR REPLACE INTO sync_rows (user_id, type, key, value_json, rev, client_ts) VALUES (?, 'setting', ?, ?, 1, 0)",
+                (uid(con, name), key, json.dumps(value)))
+
+
+def make_room(client, tok, invite=(), who="mira"):
+    r = client.post("/api/rooms", headers=h(tok[who]), json={"invite": list(invite)})
+    assert r.status_code == 201, r.text
+    return r.json()
+
+
+def err_code(r):
+    return r.json()["error"]["code"]
+
+
+_SOCKETS = []
+
+
+@pytest.fixture(autouse=True)
+def close_sockets(client):
+    """Сокеты, открытые тестом, закрываются до остановки приложения (иначе `with TestClient` ждёт их вечно)."""
+    yield
+    while _SOCKETS:
+        try:
+            _SOCKETS.pop().__exit__(None, None, None)
+        except Exception:  # noqa: BLE001 — уже закрыт тестом
+            pass
+
+
+def open_ws(client, tok, who):
+    cm = client.websocket_connect("/api/live", headers=h(tok[who]))
+    ws = cm.__enter__()
+    _SOCKETS.append(cm)
+    assert ws.receive_json()["type"] == "hello"
+    return ws
+
+
+def join(ws, room_id):
+    ws.send_json({"type": "room.join", "room": room_id})
+    return ws.receive_json()
+
+
+def send_op(ws, room_id, **o):
+    ws.send_json({"type": "room.op", "room": room_id, "op": o, "client_rev": 0})
+
+
+def quiet(ws):
+    """Ничего лишнего не пришло: следующий ответ — `pong`, а не состояние или ошибка."""
+    ws.send_json({"type": "ping", "t0": 42})
+    msg = ws.receive_json()
+    assert msg["type"] == "pong" and msg["t0"] == 42, msg
+
+
+def test_create_room_snapshot(client, tok, con):
+    room = make_room(client, tok, ["kostya"])
+    assert room["host"] == "mira" and room["leader"] == "mira" and room["djs"] == [] and room["queue"] == []
+    assert [m["username"] for m in room["members"]] == ["mira"] and room["members"][0]["display_name"]
+    assert (room["playing"], room["rev"], room["closed"], room["pos"]) == (False, 1, False, 0)
+    assert room["anchor"]["position_ms"] == 0 and abs(room["anchor"]["server_ts_ms"] - now_ms()) < 5000
+    assert set(room) == {"id", "host", "leader", "djs", "members", "queue", "pos", "playing", "anchor", "rev", "closed"}
+    assert con.execute("SELECT user_id FROM room_invites WHERE room_id = ?", (room["id"],)).fetchone()["user_id"] == uid(con, "kostya")
+
+
+def test_one_open_room_per_host(client, tok):
+    room = make_room(client, tok)
+    r = client.post("/api/rooms", headers=h(tok["mira"]), json={})
+    assert r.status_code == 409 and err_code(r) == "already_open"
+    with_ws = open_ws(client, tok, "mira")
+    join(with_ws, room["id"])
+    send_op(with_ws, room["id"], type="close")
+    assert with_ws.receive_json()["room"]["closed"]
+    make_room(client, tok)   # прошлая закрыта — можно новую
+
+
+def test_invite_rules_on_create(client, tok, con):
+    r = client.post("/api/rooms", headers=h(tok["mira"]), json={"invite": ["dasha"]})
+    assert r.status_code == 403 and err_code(r) == "not_allowed"               # не друг
+    assert err_code(client.post("/api/rooms", headers=h(tok["mira"]), json={"invite": ["ghost"]})) == "not_found"
+    assert err_code(client.post("/api/rooms", headers=h(tok["mira"]), json={"invite": ["mira"]})) == "self"
+    assert err_code(client.post("/api/rooms", headers=h(tok["mira"]), json={"invite": "kostya"})) == "bad_request"
+    # один плохой — комнаты нет вовсе
+    assert client.post("/api/rooms", headers=h(tok["mira"]), json={"invite": ["kostya", "dasha"]}).status_code == 403
+    assert con.execute("SELECT COUNT(*) FROM rooms").fetchone()[0] == 0
+    assert err_code(client.post("/api/rooms", headers=h(tok["mira"]), json={"invite": [f"u{i}" for i in range(8)]})) == "too_many"
+
+
+def test_invite_blocked_either_way(client, tok):
+    client.post("/api/users/nik/block", headers=h(tok["mira"]))
+    assert err_code(client.post("/api/rooms", headers=h(tok["mira"]), json={"invite": ["nik"]})) == "not_allowed"
+    client.delete("/api/users/nik/block", headers=h(tok["mira"]))
+    client.post("/api/users/mira/block", headers=h(tok["nik"]))               # теперь заблокировал он
+    assert err_code(client.post("/api/rooms", headers=h(tok["mira"]), json={"invite": ["nik"]})) == "not_allowed"
+
+
+def test_invite_respects_room_invites_privacy(client, tok, con):
+    put_setting(con, "kostya", "privacy.room_invites", "nobody")
+    assert err_code(client.post("/api/rooms", headers=h(tok["mira"]), json={"invite": ["kostya"]})) == "not_allowed"
+    put_setting(con, "kostya", "privacy.room_invites", "friends")
+    put_setting(con, "lev", "privacy.room_invites", "everyone")
+    make_room(client, tok, ["kostya", "lev"])
+
+
+def test_invite_endpoint(client, tok, con):
+    room = make_room(client, tok)
+    url = f"/api/rooms/{room['id']}/invite"
+    assert client.post(url, headers=h(tok["mira"]), json={"username": "@Kostya"}).json() == {"username": "kostya", "sent": True}
+    assert err_code(client.post(url, headers=h(tok["mira"]), json={"username": "dasha"})) == "not_allowed"
+    assert err_code(client.post(url, headers=h(tok["mira"]), json={})) == "bad_request"
+    assert client.post(url, headers=h(tok["kostya"]), json={"username": "lev"}).status_code == 404   # kostya ещё не в комнате
+    assert client.post(url, headers=h(tok["mira"]), json={"username": "mira"}).status_code == 400
+    # приглашённый — участник: звать повторно некого
+    ws = open_ws(client, tok, "kostya")
+    join(ws, room["id"])
+    assert client.post(url, headers=h(tok["mira"]), json={"username": "kostya"}).json()["sent"] is False
+    # участник зовёт своих друзей: kostya дружит с lev?
+    befriend(client, tok, "kostya", "lev")
+    assert client.post(url, headers=h(tok["kostya"]), json={"username": "lev"}).json()["sent"] is True
+    wm = open_ws(client, tok, "mira")
+    join(wm, room["id"])
+    send_op(wm, room["id"], type="close")
+    assert wm.receive_json()["room"]["closed"]
+    r = client.post(url, headers=h(tok["mira"]), json={"username": "nik"})
+    assert r.status_code == 409 and err_code(r) == "closed"
+
+
+def test_invite_to_full_room(client, tok):
+    room = make_room(client, tok, ["kostya", "lev", "nik"])
+    wss = {n: open_ws(client, tok, n) for n in ("mira", "kostya", "lev", "nik")}
+    for n in wss:
+        join(wss[n], room["id"])
+    befriend(client, tok, "kostya", "dasha")
+    r = client.post(f"/api/rooms/{room['id']}/invite", headers=h(tok["kostya"]), json={"username": "dasha"})
+    assert r.status_code == 409 and err_code(r) == "full"
+
+
+def test_invite_event_reaches_invitee(client, tok):
+    ws = open_ws(client, tok, "kostya")
+    room = make_room(client, tok, ["kostya"])
+    assert ws.receive_json() == {"type": "room.invite", "room_id": room["id"], "from": "mira"}
+    client.post(f"/api/rooms/{room['id']}/invite", headers=h(tok["mira"]), json={"username": "lev"})
+    ws2 = open_ws(client, tok, "lev")
+    quiet(ws2)    # приглашение до подключения не повторяется — его читают через GET /rooms
+
+
+def test_get_room_and_list(client, tok):
+    room = make_room(client, tok, ["kostya"])
+    assert client.get(f"/api/rooms/{room['id']}", headers=h(tok["mira"])).json() == room
+    assert client.get(f"/api/rooms/{room['id']}", headers=h(tok["kostya"])).status_code == 404   # приглашён, но не вошёл
+    assert client.get(f"/api/rooms/{room['id']}", headers=h(tok["lev"])).status_code == 404
+    assert client.get("/api/rooms/r_nope", headers=h(tok["mira"])).status_code == 404
+    assert client.get("/api/rooms").status_code == 401
+    mine = client.get("/api/rooms", headers=h(tok["mira"])).json()
+    assert mine == {"rooms": [room], "invites": []}
+    assert client.get("/api/rooms", headers=h(tok["kostya"])).json() == {"rooms": [], "invites": [{"room_id": room["id"], "from": "mira"}]}
+
+
+def test_config_has_room_limit(client):
+    assert client.get("/api/config").json()["room_limit"] == {"free": 4, "deep": 8}
+
+
+def test_join_requires_invite(client, tok):
+    room = make_room(client, tok, ["kostya"])
+    ws = open_ws(client, tok, "lev")
+    assert join(ws, room["id"]) == {"type": "room.error", "room": room["id"], "code": "not_member"}
+    assert join(ws, "r_unknown")["code"] == "not_member"
+    quiet(ws)
+
+
+def test_join_flow_and_state_broadcast(client, tok, con):
+    room = make_room(client, tok, ["kostya"])
+    wm, wk = open_ws(client, tok, "mira"), open_ws(client, tok, "kostya")
+    first = join(wm, room["id"])
+    assert first["type"] == "room.state" and first["room"] == room                 # участник: снимок без rev + 1
+    state = join(wk, room["id"])
+    assert state["type"] == "room.state" and state["room"]["rev"] == 2
+    assert [m["username"] for m in state["room"]["members"]] == ["mira", "kostya"]
+    assert wm.receive_json() == state                                              # хозяин видит нового участника
+    assert con.execute("SELECT COUNT(*) FROM room_invites").fetchone()[0] == 0     # приглашение потрачено
+    assert join(wk, room["id"])["room"]["rev"] == 2                                # повторный join — тот же снимок
+    quiet(wm)
+
+
+def test_op_broadcasts_state_with_next_rev(client, tok, con):
+    room = make_room(client, tok, ["kostya"])
+    wm, wk = open_ws(client, tok, "mira"), open_ws(client, tok, "kostya")
+    join(wm, room["id"])
+    join(wk, room["id"])
+    wm.receive_json()
+    send_op(wm, room["id"], type="queue.add", ref="sc:1")
+    a, b = wm.receive_json(), wk.receive_json()
+    assert a == b and a["room"]["rev"] == 3 and a["room"]["queue"] == [{"ref": "sc:1", "added_by": "mira"}]
+    send_op(wm, room["id"], type="play")
+    st = wm.receive_json()["room"]
+    wk.receive_json()
+    assert st["rev"] == 4 and st["playing"]
+    row = con.execute("SELECT rev, playing, pos FROM rooms WHERE id = ?", (room["id"],)).fetchone()
+    assert (row["rev"], row["playing"], row["pos"]) == (4, 1, 0)
+    assert [r["ref"] for r in con.execute("SELECT ref FROM room_queue WHERE room_id = ?", (room["id"],))] == ["sc:1"]
+
+
+def test_forbidden_for_listener_and_noop_is_silent(client, tok):
+    room = make_room(client, tok, ["kostya"])
+    wm, wk = open_ws(client, tok, "mira"), open_ws(client, tok, "kostya")
+    join(wm, room["id"])
+    join(wk, room["id"])
+    wm.receive_json()
+    send_op(wk, room["id"], type="play")
+    assert wk.receive_json() == {"type": "room.error", "room": room["id"], "code": "forbidden"}
+    quiet(wm)                                                                      # другим — ничего
+    send_op(wm, room["id"], type="pause", position_ms=0)                           # уже на паузе — noop
+    quiet(wm)
+    quiet(wk)
+    send_op(wm, room["id"], type="jump", index=4)
+    assert wm.receive_json()["code"] == "bad_index"
+    wm.send_json({"type": "room.op", "room": room["id"], "op": {"type": "seek", "position_ms": -5}})  # мусор — игнор
+    wm.send_json({"type": "room.op", "room": room["id"], "op": "nope"})
+    wm.send_json({"type": "room.op", "op": {"type": "play"}})
+    quiet(wm)
+
+
+def test_roles_over_socket(client, tok, con):
+    room = make_room(client, tok, ["kostya"])
+    wm, wk = open_ws(client, tok, "mira"), open_ws(client, tok, "kostya")
+    join(wm, room["id"])
+    join(wk, room["id"])
+    wm.receive_json()
+    send_op(wk, room["id"], type="queue.add", ref="sc:1")
+    assert wk.receive_json()["code"] == "forbidden"
+    send_op(wm, room["id"], type="dj.set", username="kostya", on=True)
+    wm.receive_json(), wk.receive_json()
+    assert con.execute("SELECT dj FROM room_members WHERE user_id = ?", (uid(con, "kostya"),)).fetchone()["dj"] == 1
+    send_op(wk, room["id"], type="queue.add", ref="sc:1")
+    assert wk.receive_json()["room"]["queue"][0]["added_by"] == "kostya"
+    wm.receive_json()
+    send_op(wm, room["id"], type="leader.set", username="ghost")
+    assert wm.receive_json()["code"] == "no_user"
+    send_op(wm, room["id"], type="leader.set", username="kostya")
+    assert wm.receive_json()["room"]["leader"] == "kostya"
+    wk.receive_json()
+    assert client.get(f"/api/rooms/{room['id']}", headers=h(tok["kostya"])).json()["leader"] == "kostya"
+
+
+def test_leader_leaves_then_host_leads(client, tok, con):
+    room = make_room(client, tok, ["kostya", "lev"])
+    wm, wk = open_ws(client, tok, "mira"), open_ws(client, tok, "kostya")
+    wl = open_ws(client, tok, "lev")
+    for ws in (wm, wk, wl):
+        join(ws, room["id"])
+    wm.receive_json(), wm.receive_json(), wk.receive_json()
+    send_op(wm, room["id"], type="leader.set", username="kostya")
+    for ws in (wm, wk, wl):
+        assert ws.receive_json()["room"]["leader"] == "kostya"
+    wk.send_json({"type": "room.leave", "room": room["id"]})
+    for ws in (wm, wk, wl):                                                        # вышедший тоже видит свой выход
+        st = ws.receive_json()["room"]
+    assert st["leader"] == "mira" and [m["username"] for m in st["members"]] == ["mira", "lev"] and not st["closed"]
+    send_op(wk, room["id"], type="play")                                           # уже не в комнате и не слушает канал
+    assert wk.receive_json()["code"] == "not_member"
+    quiet(wm)
+    assert client.get(f"/api/rooms/{room['id']}", headers=h(tok["kostya"])).status_code == 404
+    assert con.execute("SELECT leader_id FROM rooms WHERE id = ?", (room["id"],)).fetchone()["leader_id"] == uid(con, "mira")
+
+
+def test_host_leave_closes_room_for_everyone(client, tok, con):
+    room = make_room(client, tok, ["kostya"])
+    wm, wk = open_ws(client, tok, "mira"), open_ws(client, tok, "kostya")
+    join(wm, room["id"])
+    join(wk, room["id"])
+    wm.receive_json()
+    wm.send_json({"type": "room.leave", "room": room["id"]})
+    for ws in (wm, wk):
+        st = ws.receive_json()["room"]
+        assert st["closed"] and not st["playing"] and st["rev"] == 3
+    assert con.execute("SELECT closed_at FROM rooms WHERE id = ?", (room["id"],)).fetchone()["closed_at"] is not None
+    assert client.get("/api/rooms", headers=h(tok["mira"])).json()["rooms"] == []
+    # участнику закрытая комната видна как закрытая, join даёт её снимок
+    assert client.get(f"/api/rooms/{room['id']}", headers=h(tok["kostya"])).json()["closed"] is True
+    assert join(wk, room["id"])["room"]["closed"] is True
+    send_op(wk, room["id"], type="leave")
+    assert wk.receive_json()["code"] == "closed"
+    quiet(wk)
+
+
+def test_close_op_host_only(client, tok):
+    room = make_room(client, tok, ["kostya"])
+    wm, wk = open_ws(client, tok, "mira"), open_ws(client, tok, "kostya")
+    join(wm, room["id"])
+    join(wk, room["id"])
+    wm.receive_json()
+    send_op(wk, room["id"], type="close")
+    assert wk.receive_json()["code"] == "forbidden"
+    send_op(wm, room["id"], type="close")
+    assert wm.receive_json()["room"]["closed"] and wk.receive_json()["room"]["closed"]
+
+
+def test_join_closed_room_by_invitee(client, tok):
+    room = make_room(client, tok, ["kostya"])
+    wm = open_ws(client, tok, "mira")
+    join(wm, room["id"])
+    send_op(wm, room["id"], type="close")
+    wm.receive_json()
+    wk = open_ws(client, tok, "kostya")
+    assert join(wk, room["id"])["code"] == "closed"
+
+
+def test_member_limit_free_and_deep(client, tok, con):
+    for n in ("uma", "vera", "yana", "zoya"):
+        tok[n] = register(client, n)
+        befriend(client, tok, "mira", n)
+    room = make_room(client, tok, ["kostya", "lev", "nik", "uma"])
+    wss = {n: open_ws(client, tok, n) for n in ("mira", "kostya", "lev", "nik", "uma")}
+    for n in ("mira", "kostya", "lev", "nik"):
+        assert join(wss[n], room["id"])["type"] == "room.state"
+    assert join(wss["uma"], room["id"]) == {"type": "room.error", "room": room["id"], "code": "full"}
+    # с Sonar Deep у хоста — до 8
+    con.execute("INSERT INTO subscriptions (user_id, plan, kind, source, started_at, ends_at, amount, note, created_at)"
+                " VALUES (?, 'ping', 'paid', 'admin', 0, ?, 0, '', 0)", (uid(con, "mira"), now_ms() + 86_400_000))
+    assert join(wss["uma"], room["id"])["room"]["members"][-1]["username"] == "uma"
+
+
+def test_suggest_goes_to_leader_and_djs(client, tok):
+    room = make_room(client, tok, ["kostya", "lev"])
+    wm, wk, wl = (open_ws(client, tok, n) for n in ("mira", "kostya", "lev"))
+    for ws in (wm, wk, wl):
+        join(ws, room["id"])
+    wm.receive_json(), wm.receive_json(), wk.receive_json()
+    send_op(wm, room["id"], type="dj.set", username="kostya", on=True)
+    for ws in (wm, wk, wl):
+        ws.receive_json()
+    wl.send_json({"type": "room.suggest", "room": room["id"], "ref": "sc:77"})
+    expect = {"type": "room.suggested", "room": room["id"], "by": "lev", "ref": "sc:77"}
+    assert wm.receive_json() == expect and wk.receive_json() == expect
+    quiet(wl)                                                                      # самому предложившему — не приходит
+    send_op(wl, room["id"], type="suggest", ref="sc:78")                          # то же через room.op
+    assert wm.receive_json()["ref"] == "sc:78" and wk.receive_json()["ref"] == "sc:78"
+    wl.send_json({"type": "room.suggest", "room": room["id"], "ref": "x" * 201})  # слишком длинный — игнор
+    quiet(wl)
+    wd = open_ws(client, tok, "dasha")
+    wd.send_json({"type": "room.suggest", "room": room["id"], "ref": "sc:1"})
+    assert wd.receive_json()["code"] == "not_member"
+
+
+def test_host_without_connection_closes_room_after_grace(client, tok, con, monkeypatch):
+    monkeypatch.setattr(rooms, "HOST_GRACE_S", 0.3)
+    room = make_room(client, tok, ["kostya"])
+    wm, wk = open_ws(client, tok, "mira"), open_ws(client, tok, "kostya")
+    join(wm, room["id"])
+    join(wk, room["id"])
+    wm.receive_json()
+    wm.close()                                                                     # обрыв — не выход
+    st = wk.receive_json()["room"]                                                 # через grace — закрыта, kostya узнаёт
+    assert st["closed"] and st["rev"] == 3
+    assert con.execute("SELECT closed_at FROM rooms WHERE id = ?", (room["id"],)).fetchone()["closed_at"] is not None
+
+
+def test_host_reconnect_in_time_keeps_room(client, tok, con, monkeypatch):
+    monkeypatch.setattr(rooms, "HOST_GRACE_S", 0.6)
+    room = make_room(client, tok, ["kostya"])
+    wm = open_ws(client, tok, "mira")
+    join(wm, room["id"])
+    wm.close()
+    wm2 = open_ws(client, tok, "mira")
+    assert join(wm2, room["id"])["room"]["rev"] == 1                               # снимок, не выход
+    time.sleep(1.0)
+    assert con.execute("SELECT closed_at FROM rooms WHERE id = ?", (room["id"],)).fetchone()["closed_at"] is None
+    quiet(wm2)
+
+
+def test_room_nobody_ever_joined_closes(client, tok, con, monkeypatch):
+    monkeypatch.setattr(rooms, "HOST_GRACE_S", 0.1)
+    room = make_room(client, tok)
+    for _ in range(50):
+        if con.execute("SELECT closed_at FROM rooms WHERE id = ?", (room["id"],)).fetchone()["closed_at"] is not None:
+            return
+        time.sleep(0.05)
+    pytest.fail("комната без хоста в сокете не закрылась")
+
+
+def test_listener_disconnect_is_not_leaving(client, tok, con):
+    room = make_room(client, tok, ["kostya"])
+    wm, wk = open_ws(client, tok, "mira"), open_ws(client, tok, "kostya")
+    join(wm, room["id"])
+    join(wk, room["id"])
+    wm.receive_json()
+    wk.close()
+    time.sleep(0.1)
+    assert [m["username"] for m in client.get(f"/api/rooms/{room['id']}", headers=h(tok["mira"])).json()["members"]] == ["mira", "kostya"]
+    wk2 = open_ws(client, tok, "kostya")
+    assert join(wk2, room["id"])["room"]["rev"] == 2                               # вернулся без нового rev
+
+
+def test_prune_closed_rooms_after_a_week(client, tok, con):
+    old = make_room(client, tok)
+    con.execute("UPDATE rooms SET closed_at = ? WHERE id = ?", (now_ms() - rooms.CLOSED_KEEP_MS - 1, old["id"]))
+    second = make_room(client, tok)
+    con.execute("UPDATE rooms SET closed_at = ? WHERE id = ?", (now_ms() - 1000, second["id"]))
+    third = make_room(client, tok)
+    assert rooms.prune(con) == 1
+    ids = {r["id"] for r in con.execute("SELECT id FROM rooms")}
+    assert ids == {second["id"], third["id"]}
+    assert con.execute("SELECT COUNT(*) FROM room_members WHERE room_id = ?", (old["id"],)).fetchone()[0] == 0
+
+
+# ---- правки по ревью Р5-1 ----
+
+def join_room(client, tok, room_id, names):
+    """Все `names` входят в комнату по сокету; возвращает их сокеты."""
+    wss = {n: open_ws(client, tok, n) for n in names}
+    for ws in wss.values():
+        join(ws, room_id)
+    return wss
+
+
+def test_block_with_host_forbids_invite_by_another_member(client, tok):
+    room = make_room(client, tok, ["kostya"])
+    join_room(client, tok, room["id"], ["kostya"])
+    befriend(client, tok, "kostya", "dasha")
+    client.post("/api/users/dasha/block", headers=h(tok["mira"]))                  # хост заблокировал dasha
+    r = client.post(f"/api/rooms/{room['id']}/invite", headers=h(tok["kostya"]), json={"username": "dasha"})
+    assert r.status_code == 403 and err_code(r) == "not_allowed"
+    client.delete("/api/users/dasha/block", headers=h(tok["mira"]))
+    client.post("/api/users/mira/block", headers=h(tok["dasha"]))                  # тот же отказ, если блок поставила она
+    r = client.post(f"/api/rooms/{room['id']}/invite", headers=h(tok["kostya"]), json={"username": "dasha"})
+    assert r.status_code == 403 and err_code(r) == "not_allowed"
+
+
+def test_block_with_any_member_forbids_invite(client, tok):
+    room = make_room(client, tok, ["kostya", "lev"])
+    join_room(client, tok, room["id"], ["kostya", "lev"])
+    befriend(client, tok, "mira", "dasha")
+    client.post("/api/users/dasha/block", headers=h(tok["lev"]))                  # блок не с хостом, а с рядовым участником
+    r = client.post(f"/api/rooms/{room['id']}/invite", headers=h(tok["mira"]), json={"username": "dasha"})
+    assert err_code(r) == "not_allowed"
+
+
+def test_block_with_host_after_invite_forbids_join(client, tok):
+    room = make_room(client, tok, ["kostya"])
+    join_room(client, tok, room["id"], ["kostya"])
+    befriend(client, tok, "kostya", "dasha")
+    url = f"/api/rooms/{room['id']}/invite"
+    assert client.post(url, headers=h(tok["kostya"]), json={"username": "dasha"}).json()["sent"] is True
+    client.post("/api/users/dasha/block", headers=h(tok["mira"]))                  # приглашение уже лежит — потом блок с хостом
+    wd = open_ws(client, tok, "dasha")
+    assert join(wd, room["id"]) == {"type": "room.error", "room": room["id"], "code": "not_member"}   # тот же ответ, без причины
+    quiet(wd)
+
+
+def test_join_after_unfriend_is_refused(client, tok):
+    room = make_room(client, tok, ["kostya"])
+    assert client.delete("/api/friends/kostya", headers=h(tok["mira"])).status_code == 204
+    wk = open_ws(client, tok, "kostya")
+    assert join(wk, room["id"])["code"] == "not_member"
+
+
+def test_join_after_closing_room_invites_is_refused(client, tok, con):
+    room = make_room(client, tok, ["kostya", "lev"])
+    put_setting(con, "kostya", "privacy.room_invites", "nobody")
+    wk = open_ws(client, tok, "kostya")
+    assert join(wk, room["id"])["code"] == "not_member"
+    put_setting(con, "lev", "privacy.room_invites", "friends")                    # открытые приглашения входу не мешают
+    wl = open_ws(client, tok, "lev")
+    assert join(wl, room["id"])["type"] == "room.state"
+
+
+def test_outsider_gets_not_member_even_in_closed_room(client, tok):
+    room = make_room(client, tok)
+    wm = open_ws(client, tok, "mira")
+    join(wm, room["id"])
+    send_op(wm, room["id"], type="close")
+    assert wm.receive_json()["room"]["closed"]
+    wd = open_ws(client, tok, "dasha")
+    send_op(wd, room["id"], type="play")
+    assert wd.receive_json() == {"type": "room.error", "room": room["id"], "code": "not_member"}
+
+
+def test_invite_limit_on_create_is_deep_room_size_minus_host(client, tok):
+    most = rooms.room_limit(True) - 1
+    too_many = [f"ghost{i}" for i in range(most + 1)]
+    r = client.post("/api/rooms", headers=h(tok["mira"]), json={"invite": too_many})
+    assert r.status_code == 400 and err_code(r) == "too_many"
+    # дубли считаются как есть, но ровно `most` имён лимит проходят (дальше — обычные проверки каждого)
+    r = client.post("/api/rooms", headers=h(tok["mira"]), json={"invite": too_many[:most]})
+    assert err_code(r) == "not_found"
+
+
+def test_delete_leader_account_returns_lead_to_host(client, tok, con):
+    room = make_room(client, tok, ["kostya"])
+    wm, wk = join_room(client, tok, room["id"], ["mira", "kostya"]).values()
+    wm.receive_json()
+    send_op(wm, room["id"], type="leader.set", username="kostya")
+    assert wm.receive_json()["room"]["leader"] == "kostya"
+    rev = rooms.load(con, room["id"])["rev"]
+    accounts = client.app.state.accounts
+    accounts.delete(accounts.by_id(uid(con, "kostya")))
+    after = rooms.load(con, room["id"])
+    assert after is not None and not after["closed"]                                  # комната жива
+    assert after["leader"] == "mira" and after["rev"] == rev + 1
+    assert [m["username"] for m in after["members"]] == ["mira"]
+
+
+def test_delete_host_account_removes_room(client, tok, con):
+    room = make_room(client, tok, ["kostya"])
+    accounts = client.app.state.accounts
+    accounts.delete(accounts.by_id(uid(con, "mira")))
+    assert rooms.load(con, room["id"]) is None
+
+
+def test_open_rooms_get_host_timer_on_startup(con, tmp_path, tok, monkeypatch):
+    monkeypatch.setattr(rooms, "HOST_GRACE_S", 0.2)
+    room, _ = rooms.create(con, uid(con, "mira"), [])      # как после перезапуска: комната в базе, таймера в памяти нет
+    closed, _ = rooms.create(con, uid(con, "kostya"), [])
+    con.execute("UPDATE rooms SET closed_at = 1 WHERE id = ?", (closed["id"],))
+    with TestClient(create_app(con, Settings(data_dir=tmp_path)), base_url="http://testserver") as fresh_app:
+        assert set(fresh_app.app.state.hub.room_timers) == {room["id"]}               # закрытой таймер не нужен
+        for _ in range(60):
+            if rooms.load(con, room["id"])["closed"]:
+                return
+            time.sleep(0.05)
+    pytest.fail("комната без хоста после старта не закрылась")
+
+
+def test_op_rate_limit_per_user_in_room_is_silent(client, tok):
+    room = make_room(client, tok, ["kostya"])
+    wm, wk = join_room(client, tok, room["id"], ["mira", "kostya"]).values()
+    wm.receive_json()
+    for pos in range(rooms.OPS_PER_WINDOW + 3):
+        send_op(wm, room["id"], type="seek", position_ms=pos * 1000)
+    revs = [wm.receive_json()["room"]["rev"] for _ in range(rooms.OPS_PER_WINDOW)]
+    assert revs == list(range(3, 3 + rooms.OPS_PER_WINDOW))                           # принято ровно OPS_PER_WINDOW
+    quiet(wm)                                                                         # лишнее — ни ошибки, ни рассылки
+    # лимит — на человека: другой участник в той же комнате не страдает
+    wk.send_json({"type": "room.suggest", "room": room["id"], "ref": "sc:5"})
+    assert wm.receive_json()["type"] == "room.suggested"
+
+
+def test_throttled_window_slides(monkeypatch):
+    class FakeHub:
+        room_hits: dict = {}
+
+    hub, clock = FakeHub(), [100.0]
+    monkeypatch.setattr(rooms.time, "monotonic", lambda: clock[0])
+    assert [rooms.throttled(hub, "r", "u") for _ in range(rooms.OPS_PER_WINDOW + 1)] == [False] * rooms.OPS_PER_WINDOW + [True]
+    assert rooms.throttled(hub, "r", "other") is False                                # у другого свой счёт
+    assert rooms.throttled(hub, "r2", "u") is False                                   # и в другой комнате — свой
+    clock[0] += rooms.OPS_WINDOW_S + 0.1
+    assert rooms.throttled(hub, "r", "u") is False

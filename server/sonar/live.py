@@ -2,7 +2,7 @@
 
 Устройство держит одно соединение `WS /api/live` (сессия — заголовком `Authorization: Bearer` или первым сообщением
 `{"type": "auth", "token": …}`, чтобы токен не попадал в журнал адресов). Сервер шлёт события `{type, …}`:
-`dm.message`, `dm.edit`, `dm.delete`, `dm.read`, `group.message`, `group.edit`, `group.delete`, `friend.request`, `room.state`, `room.error`, `room.suggested`, `pong`.
+`dm.message`, `dm.edit`, `dm.delete`, `dm.read`, `group.message`, `group.edit`, `group.delete`, `friend.request`, `room.state`, `room.error`, `room.suggested`, `room.invite`, `pong`.
 Клиент шлёт `ping {t0}` (часы для комнат: ответ `pong {t0, server_ts}`) и сообщения каналов (`room.*` — `rooms.py`).
 
 Хаб в памяти процесса: пользователь → соединения, канал (`room:<id>`) → соединения. На Velt один процесс, поэтому без
@@ -21,7 +21,7 @@ from typing import Awaitable, Callable
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
-from . import sessions
+from . import rooms, sessions
 from .db import now_ms
 
 log = logging.getLogger("sonar.live")
@@ -59,6 +59,10 @@ class Hub:
         self.handlers: dict[str, Handler] = {}
         self.on_leave: list[Callable[[Conn], Awaitable[None]]] = []
         self.pending = 0     # приняты, но ещё без входа: тоже в пределе TOTAL
+        self.room_timers: dict[str, asyncio.Task] = {}               # комната → отсчёт «хоста нет» (rooms.watch)
+        self.room_hits: dict[tuple[str, str], deque[float]] = {}     # (комната, пользователь) → время последних операций
+        self.handle("room.", rooms.handle)           # комнаты — sonar/rooms.py
+        self.on_leave.append(rooms.on_leave)
 
     def online(self, user_id: str) -> bool:
         return bool(self.users.get(user_id))

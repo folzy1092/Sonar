@@ -1,0 +1,712 @@
+"""Комнаты совместного прослушивания (docs/ROOMS.md, API.md «Комнаты»): модель, права, хранение, живой обработчик.
+
+Правила ядра — порт `windows/src/lib/rooms/room-core.ts` (ПК) и `ios/Sonar/Core/Rooms/RoomCore.swift` (iPhone):
+**менять во всех трёх местах**, в docs/ROOMS.md и в тестах (`room-core.test.ts`, `RoomCoreTests.swift`, `test_rooms.py`).
+Сервер — источник истины: клиент шлёт намерение (`room.op`), показывает его только после `room.state` с бо́льшим `rev`.
+
+Что сверх ядра клиентов (только сервер):
+- очередь не длиннее `QUEUE_MAX`, `ref` — строка до `REF_MAX`; лишнее — `full` / молчание (битое сообщение игнорируется,
+  как в `live.py`);
+- хост держит не больше одной открытой комнаты; войти можно только по приглашению (`room_invites`) или участнику;
+- отвалившееся соединение — не выход: хост без живого соединения в комнате дольше `HOST_GRACE_S` закрывает её;
+- закрытые комнаты стираются через `CLOSED_KEEP_MS` (`prune`).
+
+Комната в памяти — обычный `dict` формы `Room` из `room-core.ts` (снимок уходит клиентам как есть): ядро чистое, ничего
+не меняет, каждая принятая операция возвращает новый `dict` с `rev + 1`.
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+import math
+import secrets
+import sqlite3
+import time
+from collections import deque
+from typing import TYPE_CHECKING, Callable
+
+from . import friends as F
+from . import subs
+from .db import now_ms, tx
+
+if TYPE_CHECKING:  # live.py сам подключает обработчик — импортировать его здесь нельзя (цикл)
+    from .live import Conn, Hub
+
+log = logging.getLogger("sonar.rooms")
+
+# Участников бесплатно и с Sonar Deep у хоста (решение владельца 2026-11-25) — как `ROOM_MAX_MEMBERS(_DEEP)` у клиентов.
+ROOM_MAX_MEMBERS = 4
+ROOM_MAX_MEMBERS_DEEP = 8
+START_DELAY_MS = 1500          # новый трек стартует у всех через столько: поток успевает прогреться
+PREV_RESTART_MS = 3000         # «назад» дальше 3 с — в начало трека, иначе предыдущий
+QUEUE_MAX = 500
+REF_MAX = 200
+MAX_POSITION_MS = 24 * 3600_000
+HOST_GRACE_S = 120             # хост без соединения в комнате дольше этого — комната закрывается
+CLOSED_KEEP_MS = 7 * 86_400_000
+PRUNE_EVERY_S = 3600
+OPS_PER_WINDOW = 5             # `room.op` / `room.suggest` от одного человека в одной комнате: не чаще 5 за OPS_WINDOW_S,
+OPS_WINDOW_S = 1.0             # лишнее — молча (иначе один клиент гонит запись в базу и рассылку всем)
+HITS_PRUNE_AT = 1000           # столько ключей учёта частоты — вычистить давно молчавших
+_last_prune = 0.0
+
+OPS = ("play", "pause", "seek", "next", "prev", "jump", "queue.add", "queue.remove", "queue.move",
+       "leader.set", "dj.set", "close", "leave", "suggest")
+
+Room = dict
+Result = tuple[Room | None, str | None]    # (новая комната, None) | (None, код ошибки)
+
+
+def room_limit(host_has_deep: bool) -> int:
+    """Предел комнаты решает подписка хоста, а не того, кто заходит."""
+    return ROOM_MAX_MEMBERS_DEEP if host_has_deep else ROOM_MAX_MEMBERS
+
+
+def limits() -> dict:
+    """`GET /config` → `room_limit`."""
+    return {"free": ROOM_MAX_MEMBERS, "deep": ROOM_MAX_MEMBERS_DEEP}
+
+
+# ---- ядро: роли и права (чистые функции) ----
+
+def _is_member(room: Room, username: str) -> bool:
+    return any(m["username"] == username for m in room["members"])
+
+
+def roles_of(room: Room, username: str) -> list[str]:
+    """Роли участника, сильнейшая первой. Не участник — пустой список."""
+    if not _is_member(room, username):
+        return []
+    roles = [r for r, on in (("host", room["host"] == username), ("leader", room["leader"] == username),
+                             ("dj", username in room["djs"])) if on]
+    return roles or ["listener"]
+
+
+def can_control(room: Room, username: str) -> bool:
+    return _is_member(room, username) and room["leader"] == username
+
+
+def can_edit_queue(room: Room, username: str) -> bool:
+    return _is_member(room, username) and (room["host"] == username or room["leader"] == username
+                                           or username in room["djs"])
+
+
+def can_manage_roles(room: Room, username: str) -> bool:
+    return _is_member(room, username) and (room["host"] == username or room["leader"] == username)
+
+
+def can(room: Room, username: str, op: str) -> bool:
+    """Разрешена ли операция (без проверки аргументов — их проверяет `apply_op`)."""
+    if op == "join":
+        return not room["closed"]
+    if not _is_member(room, username):
+        return False
+    if op in ("leave", "suggest"):
+        return True
+    if op in ("play", "pause", "seek", "next", "prev", "jump"):
+        return can_control(room, username)
+    if op in ("queue.add", "queue.remove", "queue.move"):
+        return can_edit_queue(room, username)
+    if op in ("leader.set", "dj.set"):
+        return can_manage_roles(room, username)
+    return op == "close" and room["host"] == username
+
+
+def anchor_position(room: Room, server_now: int) -> int:
+    """Позиция лидера сейчас по якорю (часы сервера)."""
+    a = room["anchor"]
+    return a["position_ms"] + max(0, server_now - a["server_ts_ms"]) if room["playing"] else a["position_ms"]
+
+
+def moved_pos(pos: int, src: int, dst: int) -> int:
+    """Куда уезжает играющий трек после перестановки `src → dst`."""
+    if src == pos:
+        return dst
+    if src < pos <= dst:
+        return pos - 1
+    if dst <= pos < src:
+        return pos + 1
+    return pos
+
+
+def _ok(room: Room, **patch) -> Result:
+    return {**room, **patch, "rev": room["rev"] + 1}, None
+
+
+def _fail(code: str) -> Result:
+    return None, code
+
+
+def _in_range(items: list, i) -> bool:
+    return isinstance(i, int) and not isinstance(i, bool) and 0 <= i < len(items)
+
+
+def _at(room: Room, now: int, position_ms: int, playing: bool | None = None) -> dict:
+    """Якорь «сейчас» на позиции; `playing` не задан — как было."""
+    return {"anchor": {"server_ts_ms": now, "position_ms": max(0, position_ms)},
+            "playing": room["playing"] if playing is None else playing}
+
+
+def _start_track(now: int, pos: int) -> dict:
+    """Новый трек: якорь в будущем на нуле, у каждого успевает прогреться поток."""
+    return {"pos": pos, "anchor": {"server_ts_ms": now + START_DELAY_MS, "position_ms": 0}}
+
+
+def _op_play(room: Room, by: str, op: dict, now: int) -> Result:
+    if room["playing"] and op.get("position_ms") is None:
+        return _fail("noop")
+    pos = op["position_ms"] if op.get("position_ms") is not None else anchor_position(room, now)
+    return _ok(room, **_at(room, now, pos, True))
+
+
+def _op_pause(room: Room, by: str, op: dict, now: int) -> Result:
+    return _fail("noop") if not room["playing"] else _ok(room, **_at(room, now, op["position_ms"], False))
+
+
+def _op_seek(room: Room, by: str, op: dict, now: int) -> Result:
+    return _ok(room, **_at(room, now, op["position_ms"]))
+
+
+def _op_next(room: Room, by: str, op: dict, now: int) -> Result:
+    if room["pos"] + 1 >= len(room["queue"]):
+        return _fail("bad_index")
+    return _ok(room, **_start_track(now, room["pos"] + 1))
+
+
+def _op_prev(room: Room, by: str, op: dict, now: int) -> Result:
+    # как у плеера: дальше 3 с — в начало трека, иначе — предыдущий
+    if anchor_position(room, now) > PREV_RESTART_MS or room["pos"] == 0:
+        return _ok(room, **_at(room, now, 0))
+    return _ok(room, **_start_track(now, room["pos"] - 1))
+
+
+def _op_jump(room: Room, by: str, op: dict, now: int) -> Result:
+    return _ok(room, **_start_track(now, op["index"])) if _in_range(room["queue"], op["index"]) else _fail("bad_index")
+
+
+def _op_queue_add(room: Room, by: str, op: dict, now: int) -> Result:
+    if len(room["queue"]) >= QUEUE_MAX:
+        return _fail("full")
+    return _ok(room, queue=[*room["queue"], {"ref": op["ref"], "added_by": by}])
+
+
+def _op_queue_remove(room: Room, by: str, op: dict, now: int) -> Result:
+    i = op["index"]
+    if not _in_range(room["queue"], i) or i == room["pos"]:   # играющий трек убрать нельзя
+        return _fail("bad_index")
+    return _ok(room, queue=[q for n, q in enumerate(room["queue"]) if n != i],
+               pos=room["pos"] - 1 if i < room["pos"] else room["pos"])
+
+
+def _op_queue_move(room: Room, by: str, op: dict, now: int) -> Result:
+    src, dst = op["from"], op["to"]
+    if not _in_range(room["queue"], src) or not _in_range(room["queue"], dst):
+        return _fail("bad_index")
+    if src == dst:
+        return _fail("noop")
+    queue = list(room["queue"])
+    queue.insert(dst, queue.pop(src))
+    return _ok(room, queue=queue, pos=moved_pos(room["pos"], src, dst))
+
+
+def _op_leader_set(room: Room, by: str, op: dict, now: int) -> Result:
+    if not _is_member(room, op["username"]):
+        return _fail("no_user")
+    if room["leader"] == op["username"]:
+        return _fail("noop")
+    # новый лидер подхватывает с той же точки — у слушателей ничего не дёргается
+    return _ok(room, leader=op["username"], **_at(room, now, anchor_position(room, now)))
+
+
+def _op_dj_set(room: Room, by: str, op: dict, now: int) -> Result:
+    name, on = op["username"], op["on"]
+    if not _is_member(room, name):
+        return _fail("no_user")
+    if (name in room["djs"]) == on:
+        return _fail("noop")
+    return _ok(room, djs=[*room["djs"], name] if on else [u for u in room["djs"] if u != name])
+
+
+def _op_close(room: Room, by: str, op: dict, now: int) -> Result:
+    return _ok(room, closed=True, playing=False)
+
+
+def _op_suggest(room: Room, by: str, op: dict, now: int) -> Result:
+    return _fail("noop")   # состояние не меняет: предложение уходит лидеру и диджеям отдельным событием
+
+
+def _op_leave(room: Room, by: str, op: dict, now: int) -> Result:
+    members = [m for m in room["members"] if m["username"] != by]
+    if room["host"] == by:   # ушёл хост — комната закрывается: чужую комнату без хозяина никто не закроет
+        return _ok(room, closed=True, playing=False, members=members)
+    djs = [u for u in room["djs"] if u != by]
+    if room["leader"] != by:
+        return _ok(room, members=members, djs=djs)
+    # ушёл лидер — пульт возвращается хосту с той же точки
+    return _ok(room, members=members, djs=djs, leader=room["host"],
+               anchor={"server_ts_ms": now, "position_ms": anchor_position(room, now)})
+
+
+_OP_HANDLERS: dict[str, Callable[[Room, str, dict, int], Result]] = {
+    "play": _op_play, "pause": _op_pause, "seek": _op_seek, "next": _op_next, "prev": _op_prev, "jump": _op_jump,
+    "queue.add": _op_queue_add, "queue.remove": _op_queue_remove, "queue.move": _op_queue_move,
+    "leader.set": _op_leader_set, "dj.set": _op_dj_set, "close": _op_close, "leave": _op_leave, "suggest": _op_suggest,
+}
+
+
+def apply_op(room: Room, by: str, op: dict, server_now: int, max_members: int = ROOM_MAX_MEMBERS) -> Result:
+    """Применить операцию участника `by` в момент `server_now`. Исходную комнату не меняет.
+    Принятая — `rev + 1`; отказ — `(None, код)`; `noop` — «ничего не поменялось» (молча, без рассылки)."""
+    if room["closed"]:
+        return _fail("closed")
+    if op["type"] == "join":
+        member = op["member"]
+        if member["username"] != by:
+            return _fail("forbidden")
+        if _is_member(room, by):
+            return _fail("noop")
+        if len(room["members"]) >= max_members:
+            return _fail("full")
+        return _ok(room, members=[*room["members"], member])
+    if not _is_member(room, by):
+        return _fail("not_member")
+    if not can(room, by, op["type"]):
+        return _fail("forbidden")
+    return _OP_HANDLERS[op["type"]](room, by, op, server_now)
+
+
+def new_room(room_id: str, host: dict, server_now: int) -> Room:
+    """Пустая комната хоста: он же лидер и единственный участник; открывается на паузе."""
+    return {"id": room_id, "host": host["username"], "leader": host["username"], "djs": [], "members": [host],
+            "queue": [], "pos": 0, "playing": False, "anchor": {"server_ts_ms": server_now, "position_ms": 0},
+            "rev": 1, "closed": False}
+
+
+# ---- разбор сообщения клиента ----
+
+def _num(v, integral: bool = False) -> int | None:
+    """Число из JSON → int. Дробное (позиция из `currentTime * 1000`) округляется; `integral` — только целые."""
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or (isinstance(v, float) and not math.isfinite(v)):
+        return None
+    if integral and v != int(v):
+        return None
+    return int(round(v))
+
+
+def _position(v) -> int | None:
+    n = _num(v)
+    return n if n is not None and 0 <= n <= MAX_POSITION_MS else None
+
+
+def _ref(v) -> str | None:
+    return v.strip() if isinstance(v, str) and 0 < len(v.strip()) <= REF_MAX else None
+
+
+def _name(v) -> str | None:
+    return v.strip().removeprefix("@").lower() if isinstance(v, str) and v.strip() else None
+
+
+def parse_op(raw) -> dict | None:
+    """Операция клиента → чистая форма (лишние поля выкидываются); мусор — None (сервер его игнорирует)."""
+    if not isinstance(raw, dict) or raw.get("type") not in OPS:
+        return None
+    t = raw["type"]
+    if t == "play":
+        pos = _position(raw.get("position_ms"))
+        return None if raw.get("position_ms") is not None and pos is None else {"type": t, "position_ms": pos}
+    if t in ("pause", "seek"):
+        pos = _position(raw.get("position_ms"))
+        return None if pos is None else {"type": t, "position_ms": pos}
+    if t in ("jump", "queue.remove"):
+        i = _num(raw.get("index"), True)
+        return None if i is None else {"type": t, "index": i}
+    if t == "queue.move":
+        a, b = _num(raw.get("from"), True), _num(raw.get("to"), True)
+        return None if a is None or b is None else {"type": t, "from": a, "to": b}
+    if t in ("queue.add", "suggest"):
+        ref = _ref(raw.get("ref"))
+        return None if ref is None else {"type": t, "ref": ref}
+    if t == "leader.set":
+        name = _name(raw.get("username"))
+        return None if name is None else {"type": t, "username": name}
+    if t == "dj.set":
+        name = _name(raw.get("username"))
+        return None if name is None or not isinstance(raw.get("on"), bool) else {"type": t, "username": name, "on": raw["on"]}
+    return {"type": t}
+
+
+# ---- хранение ----
+
+class RoomError(Exception):
+    def __init__(self, status: int, code: str, message: str):
+        super().__init__(message)
+        self.status, self.code, self.message = status, code, message
+
+
+def load(con: sqlite3.Connection, room_id: str) -> Room | None:
+    """Снимок комнаты — ровно `Room` из `room-core.ts`."""
+    r = con.execute("SELECT r.*, h.username AS host, l.username AS leader FROM rooms r"
+                    " JOIN users h ON h.id = r.host_id JOIN users l ON l.id = r.leader_id WHERE r.id = ?",
+                    (room_id,)).fetchone()
+    if r is None:
+        return None
+    rows = con.execute("SELECT u.id, u.username, u.display_name, m.dj FROM room_members m JOIN users u ON u.id = m.user_id"
+                       " WHERE m.room_id = ? ORDER BY m.joined_at, u.username", (room_id,)).fetchall()
+    queue = con.execute("SELECT q.ref, COALESCE(u.username, '') AS added_by FROM room_queue q"
+                        " LEFT JOIN users u ON u.id = q.added_by WHERE q.room_id = ? ORDER BY q.idx", (room_id,)).fetchall()
+    return {"id": r["id"], "host": r["host"], "leader": r["leader"], "djs": [m["username"] for m in rows if m["dj"]],
+            "members": [F.member(con, m) for m in rows], "queue": [{"ref": q["ref"], "added_by": q["added_by"]} for q in queue],
+            "pos": r["pos"], "playing": bool(r["playing"]),
+            "anchor": {"server_ts_ms": r["anchor_ts"], "position_ms": r["anchor_pos"]},
+            "rev": r["rev"], "closed": r["closed_at"] is not None}
+
+
+def _ids(con: sqlite3.Connection, names: set[str]) -> dict[str, str]:
+    if not names:
+        return {}
+    q = ",".join("?" * len(names))
+    return {r["username"]: r["id"] for r in con.execute(f"SELECT id, username FROM users WHERE username IN ({q})", tuple(names))}
+
+
+def _commit(con: sqlite3.Connection, old: Room, new: Room, now: int) -> None:
+    """Записать принятую операцию (`old → new`) одной транзакцией: `rev + 1` и всё, что поменялось."""
+    names = {new["leader"], *(m["username"] for m in new["members"]), *(m["username"] for m in old["members"]),
+             *(q["added_by"] for q in new["queue"] if q["added_by"])}
+    ids = _ids(con, names)
+    with tx(con):
+        con.execute("UPDATE rooms SET leader_id = ?, pos = ?, playing = ?, anchor_ts = ?, anchor_pos = ?, rev = ?,"
+                    " closed_at = COALESCE(closed_at, ?) WHERE id = ?",
+                    (ids[new["leader"]], new["pos"], int(new["playing"]), new["anchor"]["server_ts_ms"],
+                     new["anchor"]["position_ms"], new["rev"], now if new["closed"] else None, new["id"]))
+        before = {m["username"] for m in old["members"]}
+        after = {m["username"] for m in new["members"]}
+        for name in before - after:
+            con.execute("DELETE FROM room_members WHERE room_id = ? AND user_id = ?", (new["id"], ids[name]))
+        for name in after - before:
+            con.execute("INSERT OR IGNORE INTO room_members (room_id, user_id, dj, joined_at) VALUES (?,?,0,?)",
+                        (new["id"], ids[name], now))
+        if old["djs"] != new["djs"] or after != before:
+            for name in after:
+                con.execute("UPDATE room_members SET dj = ? WHERE room_id = ? AND user_id = ?",
+                            (int(name in new["djs"]), new["id"], ids[name]))
+        if old["queue"] != new["queue"]:
+            con.execute("DELETE FROM room_queue WHERE room_id = ?", (new["id"],))
+            con.executemany("INSERT INTO room_queue (room_id, idx, ref, added_by) VALUES (?,?,?,?)",
+                            [(new["id"], i, q["ref"], ids.get(q["added_by"])) for i, q in enumerate(new["queue"])])
+
+
+def _host_id(con: sqlite3.Connection, room_id: str) -> str | None:
+    r = con.execute("SELECT host_id FROM rooms WHERE id = ?", (room_id,)).fetchone()
+    return r["host_id"] if r else None
+
+
+def members_limit(con: sqlite3.Connection, room_id: str) -> int:
+    host = _host_id(con, room_id)
+    return room_limit(host is not None and host in subs.deep_ids(con, [host]))
+
+
+def apply(con: sqlite3.Connection, room_id: str, user_id: str, op: dict, now: int | None = None) -> Result:
+    """Операция участника: загрузить → ядро → записать. Комнаты нет или человек не в ней — `not_member`."""
+    now = now or now_ms()
+    room, me = load(con, room_id), F.user_row(con, user_id)
+    if room is None or me is None or not _is_member(room, me["username"]):
+        return _fail("not_member")      # постороннему — `not_member` раньше `closed`: закрытая комната не выдаётся
+    new, err = apply_op(room, me["username"], op, now, members_limit(con, room_id))
+    if new is None:
+        return _fail(err)
+    _commit(con, room, new, now)
+    return new, None
+
+
+def join(con: sqlite3.Connection, room_id: str, user_id: str, now: int | None = None) -> tuple[Room | None, str | None, bool]:
+    """Вход: участник — получает снимок (без `rev + 1`); приглашённый — становится участником; чужой — `not_member`.
+    → (комната, ошибка, поменялась ли комната: нужна ли рассылка всем)."""
+    now = now or now_ms()
+    room, me = load(con, room_id), F.user_row(con, user_id)
+    if room is None or me is None:
+        return None, "not_member", False
+    if _is_member(room, me["username"]):
+        return room, None, False
+    invite = con.execute("SELECT from_id FROM room_invites WHERE room_id = ? AND user_id = ?", (room_id, user_id)).fetchone()
+    # с приглашения могло пройти время: дружбу, блоки и `privacy.room_invites` сверяем заново, а не верим старой записи
+    if invite is None or not _may_invite(con, invite["from_id"], user_id, room_id):
+        return None, "not_member", False
+    new, err = apply_op(room, me["username"], {"type": "join", "member": F.member(con, me)}, now, members_limit(con, room_id))
+    if new is None:
+        return None, err, False
+    with tx(con):
+        _commit(con, room, new, now)
+        con.execute("DELETE FROM room_invites WHERE room_id = ? AND user_id = ?", (room_id, user_id))
+    return new, None, True
+
+
+def mine(con: sqlite3.Connection, user_id: str) -> dict:
+    """Мои открытые комнаты и приглашения, на которые я ещё не ответил."""
+    ids = [r[0] for r in con.execute("SELECT m.room_id FROM room_members m JOIN rooms r ON r.id = m.room_id"
+                                     " WHERE m.user_id = ? AND r.closed_at IS NULL ORDER BY r.created_at", (user_id,))]
+    invites = con.execute("SELECT i.room_id, u.username AS \"from\" FROM room_invites i JOIN rooms r ON r.id = i.room_id"
+                          " JOIN users u ON u.id = i.from_id WHERE i.user_id = ? AND r.closed_at IS NULL"
+                          " ORDER BY i.created_at", (user_id,)).fetchall()
+    return {"rooms": [load(con, i) for i in ids], "invites": [{"room_id": i["room_id"], "from": i["from"]} for i in invites]}
+
+
+def for_member(con: sqlite3.Connection, room_id: str, user_id: str) -> Room:
+    """Снимок участнику (и в закрытой комнате); не участник — 404, чтобы не выдавать, что комната есть."""
+    room, me = load(con, room_id), F.user_row(con, user_id)
+    if room is None or me is None or not _is_member(room, me["username"]):
+        raise RoomError(404, "not_found", "Такой комнаты нет")
+    return room
+
+
+# ---- создание и приглашения ----
+
+def _may_invite(con: sqlite3.Connection, inviter: str, peer: str, room_id: str | None = None) -> bool:
+    """Можно ли `inviter` звать `peer`: друзья, нет блока между ними и с любым участником комнаты (хост — минимум: звать
+    в комнату к тому, кто тебя заблокировал, нельзя, даже если зовёт третий), `peer` не закрыл `privacy.room_invites`."""
+    if not F.are_friends(con, inviter, peer) or F.either_blocked(con, inviter, peer):
+        return False
+    if room_id is not None:
+        members = [r[0] for r in con.execute("SELECT user_id FROM room_members WHERE room_id = ?", (room_id,))]
+        host = _host_id(con, room_id)
+        if any(F.either_blocked(con, m, peer) for m in {*members, *([host] if host else [])}):
+            return False
+    return F.visible(con, peer, inviter, F.setting(con, peer, "privacy.room_invites", F.FRIENDS))
+
+
+def invitable(con: sqlite3.Connection, me: str, username: str, room_id: str | None = None) -> str:
+    """→ id того, кого можно позвать (`room_id` — уже существующая комната, иначе зовём в новую). Позвать можно только
+    друга без блокировок в любую сторону, в том числе с участниками комнаты, который не закрыл приглашения
+    (`privacy.room_invites`). Причину не раскрываем: не друг, блок и закрытые приглашения — один `not_allowed`."""
+    try:
+        peer = F.user_by_name(con, username)["id"]
+    except F.FriendError:
+        raise RoomError(404, "not_found", "Такого пользователя нет") from None
+    if peer == me:
+        raise RoomError(400, "self", "Себя звать не нужно")
+    if not _may_invite(con, me, peer, room_id):
+        raise RoomError(403, "not_allowed", "Позвать можно только друга, который не закрыл приглашения")
+    return peer
+
+
+def create(con: sqlite3.Connection, host_id: str, invite: list[str], now: int | None = None) -> tuple[Room, list[str]]:
+    """Новая комната (хост = я, на паузе). Все приглашённые проверяются до создания: один отказ — комнаты нет.
+    → (снимок, id приглашённых)."""
+    now = now or now_ms()
+    most = room_limit(True) - 1       # потолок самой большой комнаты без хоста; сколько войдёт на деле, решает `full` при входе
+    if len(invite) > most:
+        raise RoomError(400, "too_many", f"Позвать сразу можно не больше {most}")
+    peers = list(dict.fromkeys(invitable(con, host_id, name) for name in invite))
+    rid = "r_" + secrets.token_urlsafe(9)
+    with tx(con):
+        if con.execute("SELECT 1 FROM rooms WHERE host_id = ? AND closed_at IS NULL", (host_id,)).fetchone():
+            raise RoomError(409, "already_open", "У тебя уже есть открытая комната")
+        con.execute("INSERT INTO rooms (id, host_id, leader_id, anchor_ts, created_at) VALUES (?,?,?,?,?)",
+                    (rid, host_id, host_id, now, now))
+        con.execute("INSERT INTO room_members (room_id, user_id, joined_at) VALUES (?,?,?)", (rid, host_id, now))
+        con.executemany("INSERT INTO room_invites (room_id, user_id, from_id, created_at) VALUES (?,?,?,?)",
+                        [(rid, p, host_id, now) for p in peers])
+    maybe_prune(con)
+    return load(con, rid), peers
+
+
+def invite_to(con: sqlite3.Connection, room_id: str, me: str, username: str, now: int | None = None) -> str | None:
+    """Позвать друга в комнату (может любой участник). → id приглашённого; уже в комнате — None (молча)."""
+    now = now or now_ms()
+    room = for_member(con, room_id, me)
+    if room["closed"]:
+        raise RoomError(409, "closed", "Комната закрыта")
+    peer = invitable(con, me, username, room_id)
+    if con.execute("SELECT 1 FROM room_members WHERE room_id = ? AND user_id = ?", (room_id, peer)).fetchone():
+        return None
+    if len(room["members"]) >= members_limit(con, room_id):
+        raise RoomError(409, "full", "В комнате нет мест")
+    con.execute("INSERT OR REPLACE INTO room_invites (room_id, user_id, from_id, created_at) VALUES (?,?,?,?)",
+                (room_id, peer, me, now))
+    return peer
+
+
+def prune(con: sqlite3.Connection, now: int | None = None) -> int:
+    """Стереть закрытые комнаты старше недели (участники, очередь и приглашения — каскадом)."""
+    cutoff = (now or now_ms()) - CLOSED_KEEP_MS
+    with tx(con):
+        return con.execute("DELETE FROM rooms WHERE closed_at IS NOT NULL AND closed_at < ?", (cutoff,)).rowcount
+
+
+def maybe_prune(con: sqlite3.Connection) -> None:
+    global _last_prune
+    if time.monotonic() - _last_prune >= PRUNE_EVERY_S:
+        _last_prune = time.monotonic()
+        prune(con)
+
+
+# ---- живые события ----
+
+def channel(room_id: str) -> str:
+    return f"room:{room_id}"
+
+
+def _state(room: Room) -> dict:
+    return {"type": "room.state", "room": room}
+
+
+def _error(room_id: str, code: str) -> dict:
+    return {"type": "room.error", "room": room_id, "code": code}
+
+
+def _timers(hub: Hub) -> dict[str, asyncio.Task]:
+    return hub.room_timers
+
+
+def throttled(hub: Hub, room_id: str, user_id: str) -> bool:
+    """Человек шлёт операции в комнату чаще `OPS_PER_WINDOW` за `OPS_WINDOW_S` — это учтённое сообщение лишнее.
+    Принятое сообщение записывается; отклонённое — нет (поток не продлевает себе блокировку)."""
+    now = time.monotonic()
+    if len(hub.room_hits) >= HITS_PRUNE_AT:
+        for k in [k for k, q in hub.room_hits.items() if not q or now - q[-1] > OPS_WINDOW_S]:
+            del hub.room_hits[k]
+    hits = hub.room_hits.setdefault((room_id, user_id), deque())
+    while hits and now - hits[0] > OPS_WINDOW_S:
+        hits.popleft()
+    if len(hits) >= OPS_PER_WINDOW:
+        return True
+    hits.append(now)
+    return False
+
+
+def watch_open(con: sqlite3.Connection, hub: Hub) -> None:
+    """На старте процесса: у каждой открытой комнаты начинается отсчёт `HOST_GRACE_S` — хост успеет переподключиться, иначе
+    после перезапуска сервера комната висела бы открытой вечно (таймеры живут в памяти и пропали вместе с процессом)."""
+    for r in con.execute("SELECT id FROM rooms WHERE closed_at IS NULL").fetchall():
+        watch(con, hub, r["id"])
+
+
+def host_present(hub: Hub, room_id: str, host_id: str) -> bool:
+    """У хоста есть живое соединение, подписанное на комнату."""
+    return any(c.user_id == host_id for c in hub.channels.get(channel(room_id), ()))
+
+
+def unwatch(hub: Hub, room_id: str) -> None:
+    task = _timers(hub).pop(room_id, None)
+    if task is not None and task is not asyncio.current_task():
+        task.cancel()
+
+
+def watch(con: sqlite3.Connection, hub: Hub, room_id: str) -> None:
+    """Если хоста нет в комнате — запустить отсчёт `HOST_GRACE_S`; идёт уже — не трогать. Без соединения хоста
+    комната не живёт: он вернулся (`room.join`) — отсчёт снимается, нет — комната закрывается."""
+    host = _host_id(con, room_id)
+    timers = _timers(hub)
+    running = timers.get(room_id)
+    if host is None or host_present(hub, room_id, host) or (running is not None and not running.done()):
+        return
+    timers[room_id] = asyncio.ensure_future(_grace(con, hub, room_id))
+
+
+async def _grace(con: sqlite3.Connection, hub: Hub, room_id: str) -> None:
+    try:
+        await asyncio.sleep(HOST_GRACE_S)
+        host, room = _host_id(con, room_id), load(con, room_id)
+        if room is None or room["closed"] or host is None or host_present(hub, room_id, host):
+            return
+        log.info("комната %s: хоста нет дольше %s с — закрываем", room_id, HOST_GRACE_S)
+        new, err = apply(con, room_id, host, {"type": "close"})
+        if new is not None:
+            await publish(hub, new)
+    except asyncio.CancelledError:
+        raise
+    except Exception:  # noqa: BLE001 — сбой таймера не должен ронять цикл событий
+        log.exception("комната %s: таймер хоста упал", room_id)
+    finally:
+        timers = _timers(hub)
+        if timers.get(room_id) is asyncio.current_task():
+            del timers[room_id]
+
+
+async def publish(hub: Hub, room: Room, left: str | None = None) -> None:
+    """Снимок всем в комнате. Ушёл `left` — его соединения отписываются; комната закрыта — отписываются все."""
+    ch = channel(room["id"])
+    await hub.to_channel(ch, _state(room))
+    if room["closed"]:
+        unwatch(hub, room["id"])
+        for key in [k for k in hub.room_hits if k[0] == room["id"]]:
+            del hub.room_hits[key]
+        for c in list(hub.channels.get(ch, ())):
+            hub.leave(c, ch)
+    elif left is not None:
+        for c in list(hub.channels.get(ch, ())):
+            if c.user_id == left:
+                hub.leave(c, ch)
+
+
+async def _on_join(conn: Conn, con: sqlite3.Connection, hub: Hub, room_id: str) -> None:
+    room, err, changed = join(con, room_id, conn.user_id)
+    if room is None:
+        await conn.send(_error(room_id, err or "not_member"))
+        return
+    if room["closed"]:
+        await conn.send(_state(room))
+        return
+    hub.join(conn, channel(room_id))
+    if _host_id(con, room_id) == conn.user_id:
+        unwatch(hub, room_id)
+    else:
+        watch(con, hub, room_id)
+    if changed:
+        await hub.to_channel(channel(room_id), _state(room))
+    else:
+        await conn.send(_state(room))
+
+
+async def _on_op(conn: Conn, con: sqlite3.Connection, hub: Hub, room_id: str, op: dict) -> None:
+    room, err = apply(con, room_id, conn.user_id, op)
+    if room is None:
+        if err != "noop":    # «ничего не поменялось» — молча
+            await conn.send(_error(room_id, err or "forbidden"))
+        return
+    if channel(room_id) not in conn.channels:    # операция до `room.join` на этом соединении — ответ всё равно ему
+        await conn.send(_state(room))
+    await publish(hub, room, left=conn.user_id if op["type"] == "leave" else None)
+
+
+async def _on_suggest(conn: Conn, con: sqlite3.Connection, hub: Hub, room_id: str, ref: str) -> None:
+    room, me = load(con, room_id), F.user_row(con, conn.user_id)
+    if room is None or me is None or not _is_member(room, me["username"]):
+        await conn.send(_error(room_id, "not_member"))
+        return
+    if room["closed"]:
+        await conn.send(_error(room_id, "closed"))
+        return
+    # решают очередь лидер, диджеи и хост
+    to = {room["host"], room["leader"], *room["djs"]} - {me["username"]}
+    await hub.to_users(_ids(con, to).values(), {"type": "room.suggested", "room": room_id, "by": me["username"], "ref": ref})
+
+
+async def handle(conn: Conn, msg: dict) -> None:
+    """`room.join | room.leave | room.op | room.suggest` с `room` = id комнаты (хаб `live.py`)."""
+    room_id = msg.get("room")
+    if not isinstance(room_id, str) or not room_id or len(room_id) > 100:
+        return
+    st = conn.ws.app.state
+    con, hub, kind = st.con, st.hub, msg["type"]
+    if kind == "room.join":
+        await _on_join(conn, con, hub, room_id)
+    elif kind == "room.leave":
+        await _on_op(conn, con, hub, room_id, {"type": "leave"})
+    elif kind == "room.suggest" or kind == "room.op":
+        op = {"type": "suggest", "ref": _ref(msg.get("ref"))} if kind == "room.suggest" else parse_op(msg.get("op"))
+        if op is None or (op["type"] == "suggest" and op["ref"] is None):
+            return      # битое сообщение игнорируем
+        if throttled(hub, room_id, conn.user_id):
+            return      # слишком часто — молча
+        if op["type"] == "suggest":
+            await _on_suggest(conn, con, hub, room_id, op["ref"])
+        else:
+            await _on_op(conn, con, hub, room_id, op)
+
+
+async def on_leave(conn: Conn) -> None:
+    """Соединение оборвалось — это не выход из комнаты (клиент переподключится и пришлёт `room.join`), но если у хоста
+    больше нет ни одного соединения в комнате, начинается отсчёт `HOST_GRACE_S`."""
+    st = conn.ws.app.state
+    for r in st.con.execute("SELECT id FROM rooms WHERE host_id = ? AND closed_at IS NULL", (conn.user_id,)).fetchall():
+        watch(st.con, st.hub, r["id"])

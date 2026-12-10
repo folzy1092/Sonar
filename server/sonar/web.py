@@ -15,6 +15,7 @@ import os
 import re
 import sqlite3
 import time
+from contextlib import asynccontextmanager
 from dataclasses import replace
 from pathlib import Path
 
@@ -24,7 +25,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException
 
-from . import api, builds, config, diag, list_shares, live, payments, public_profile, shares, webhooks
+from . import api, builds, config, diag, list_shares, live, payments, public_profile, rooms, shares, webhooks
 from .accounts import Accounts
 from .admin import prefs
 from .admin.access import AccessVerifier
@@ -276,7 +277,13 @@ def create_app(con: sqlite3.Connection, settings: Settings, status: Status | Non
                admin_access: AccessVerifier | None = None) -> FastAPI:
     """status и accounts — общие с ботом (`python -m sonar`): одни лимиты входа и одна сводка статуса.
     Без них (`python -m sonar.web`, тесты) — свои; `/api/status` тогда читает последние проверки из базы."""
-    app = FastAPI(title="Sonar", docs_url=None, redoc_url=None, openapi_url=None)
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        # таймеры «хоста нет» живут в памяти: после перезапуска открытые комнаты берём на отсчёт заново (нужен цикл событий)
+        rooms.watch_open(con, _app.state.hub)
+        yield
+
+    app = FastAPI(title="Sonar", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
     app.state.con, app.state.settings = con, settings
     app.state.status = status or Status(con, settings.data_dir, settings)
     # Ключ Fernet есть всегда, кроме тестов: config.load() создаёт локальный, на сервере он в .env.

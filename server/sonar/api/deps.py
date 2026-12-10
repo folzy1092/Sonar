@@ -1,6 +1,7 @@
 """Общие зависимости API: IP клиента за прокси, лимит запросов, сессия `Bearer`."""
 from __future__ import annotations
 
+import asyncio
 import time
 
 from fastapi import Request
@@ -86,3 +87,12 @@ def session(request: Request) -> sessions.Session:
         raise _reject(con, token)
     sessions.seen(con, s)
     return s
+
+
+def _keep(request: Request, coro) -> None:
+    """Фоновая задача (живое событие, пуш): ссылка на неё держится в `app.state`, чтобы её не собрал сборщик мусора,
+    а ошибка не потерялась в «Task exception was never retrieved»."""
+    pending = request.app.state.__dict__.setdefault("bg_tasks", set())
+    task = asyncio.ensure_future(coro)
+    pending.add(task)
+    task.add_done_callback(lambda t: (pending.discard(t), None if t.cancelled() else t.exception()))
