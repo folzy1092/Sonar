@@ -478,14 +478,15 @@ final class OnboardingStoreTests: XCTestCase {
         OnboardingStore.shared.reset()
         defer { OnboardingStore.shared.reset() }
         let api = FakeAPI()
+        // Очередь ответов: первый снимается, последний повторяется (FakeAPI.on).
         api.on("POST /auth/register", 409, #"{"error":{"code":"login_taken","message":"Логин занят"}}"#)
+        api.on("POST /auth/register", 200, #"{"session":"tok_1","user":\#(userJSON)}"#)
         let account = makeAccount(api: api)
         do {
             try await account.register("anna", password: "password1")
             XCTFail("сервер отказал")
         } catch {}
         XCTAssertFalse(OnboardingStore.shared.createdHere, "ошибка снимает метку")
-        api.on("POST /auth/register", 200, #"{"session":"tok_1","user":\#(userJSON)}"#)
         try await account.register("anna", password: "password1")
         XCTAssertTrue(OnboardingStore.shared.createdHere)
         XCTAssertTrue(account.signedIn)
