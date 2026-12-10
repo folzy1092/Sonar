@@ -36,6 +36,13 @@ class ServicesModelTest {
     }
 
     @Test
+    fun cookieUrlsIncludeMobileHosts() {
+        assertTrue("https://m.soundcloud.com/" in SoundCloudCookie.URLS)
+        assertTrue("https://mobi.soundcloud.com/" in SoundCloudCookie.URLS)
+        assertTrue("https://soundcloud.com/" in SoundCloudCookie.URLS)
+    }
+
+    @Test
     fun cardIsSignedOutWithoutAccount() {
         assertEquals(ServiceCard.SignedOut, serviceCard(null))
         assertEquals(ServiceCard.SignedOut, serviceCard(null, stale = true), "устаревший вход без аккаунта — просто не подключён")

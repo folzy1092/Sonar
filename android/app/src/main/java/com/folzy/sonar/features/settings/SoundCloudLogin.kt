@@ -8,6 +8,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebStorage
 import android.webkit.WebView
@@ -31,6 +32,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -108,8 +110,8 @@ internal object SoundCloudWeb {
             domStorageEnabled = true
             allowFileAccess = false
             allowContentAccess = false
-            // мобильный Chrome: со «встроенным браузером» Google и Apple вход иногда не пускают
-            userAgentString = Http.BROWSER_AGENT
+            // десктопный агент: с мобильным soundcloud.com/signin уводит на m.soundcloud.com и в воронку «скачай приложение»
+            userAgentString = Http.DESKTOP_AGENT
         }
         CookieManager.getInstance().apply {
             setAcceptCookie(true)
@@ -120,6 +122,9 @@ internal object SoundCloudWeb {
 
 /** Окно входа: страница soundcloud.com/signin; вход через Google / Apple / Facebook открывается всплывающим окном — поверх. */
 private class LoginWebHost(context: Context) : FrameLayout(context) {
+    /** Главный фрейм любого окна не загрузился (нет сети, сертификат). Только повод показать плашку: вход решает cookie. */
+    var onMainFrameError: () -> Unit = {}
+
     /** История активного окна (основное или всплывающее) изменилась: «Назад» может стать доступной или недоступной. */
     var onNavigationChanged: () -> Unit = {}
     private var popup: WebView? = null
@@ -141,9 +146,13 @@ private class LoginWebHost(context: Context) : FrameLayout(context) {
         view.settings.javaScriptCanOpenWindowsAutomatically = true
         view.settings.setSupportMultipleWindows(true)
         view.webViewClient = object : WebViewClient() {
-            // только сайты: ссылки вида intent:// и file:// не открываем
+            // только сайты: intent://, market://, file:// и магазин с app-link воронками не открываем
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =
-                request.url.scheme !in WEB_SCHEMES
+                SoundCloudLoginRules.blocked(request.url.scheme, request.url.host)
+
+            override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
+                if (request.isForMainFrame) onMainFrameError()
+            }
 
             override fun onPageFinished(view: WebView, url: String?) {
                 CookieManager.getInstance().flush()
@@ -171,6 +180,12 @@ private class LoginWebHost(context: Context) : FrameLayout(context) {
         }
     }
 
+    /** «Повторить»: закрыть всплывающее окно входа и открыть страницу входа в основном заново. */
+    fun restart() {
+        closePopup()
+        main.loadUrl(SoundCloudCookie.SIGN_IN_URL)
+    }
+
     private fun closePopup() {
         popup?.let(::discard)
         popup = null
@@ -185,12 +200,9 @@ private class LoginWebHost(context: Context) : FrameLayout(context) {
 
     fun release() {
         onNavigationChanged = {}
+        onMainFrameError = {}
         closePopup()
         discard(main)
-    }
-
-    private companion object {
-        val WEB_SCHEMES = setOf("http", "https")
     }
 }
 
@@ -233,15 +245,23 @@ fun SoundCloudLoginDialog(ignore: String?, onToken: (String) -> Unit, onDismiss:
 
 private const val COOKIE_POLL_MS = 1_000L
 
-/** Cookie проверяем раз в секунду: она общая для всех окон, ждать конца загрузки страницы не нужно. */
+/**
+ * Cookie проверяем раз в секунду: она общая для всех окон, ждать конца загрузки страницы не нужно. Токен выходит наружу
+ * только через [SoundCloudLoginAttempt.accept] — один раз. Закрытие окна отменяет попытку; страница не загрузилась —
+ * плашка и «Повторить», опрос cookie при этом не останавливается (ошибку шлют и всплывающие окна Google / Apple).
+ */
 @Composable
 private fun LoginWebView(ignore: String?, onToken: (String) -> Unit, modifier: Modifier = Modifier) {
     val latestToken by rememberUpdatedState(onToken)
-    LaunchedEffect(ignore) {
-        while (true) {
+    // значение, а не состояние: onDispose и опрос работают именно с этой попыткой
+    val attempt = remember(ignore) { SoundCloudLoginAttempt(stale = ignore) }
+    var failed by remember(ignore) { mutableStateOf(false) }
+    DisposableEffect(attempt) { onDispose { attempt.cancel() } }
+    LaunchedEffect(attempt) {
+        while (attempt.isWaiting) {
             delay(COOKIE_POLL_MS)
-            val token = SoundCloudWeb.token(ignore) ?: continue
-            latestToken(token)
+            val token = SoundCloudWeb.token(attempt.stale) ?: continue
+            if (attempt.accept(token)) latestToken(token)
             return@LaunchedEffect
         }
     }
@@ -249,20 +269,49 @@ private fun LoginWebView(ignore: String?, onToken: (String) -> Unit, modifier: M
     var canGoBack by remember { mutableStateOf(false) }
     // «Назад» ходит по страницам входа; некуда — не перехватываем, и окно закрывается как обычно
     BackHandler(enabled = canGoBack) { host?.goBack() }
-    AndroidView(
-        modifier = modifier,
-        factory = { context ->
-            LoginWebHost(context).also { created ->
-                created.onNavigationChanged = { canGoBack = created.canGoBack() }
-                created.main.loadUrl(SoundCloudCookie.SIGN_IN_URL)
-                host = created
+    Column(modifier) {
+        if (failed) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = Sp.s4, vertical = Sp.s2),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(Sp.s3),
+            ) {
+                Text(
+                    t("Не удалось открыть страницу входа. Проверь интернет и попробуй ещё раз"),
+                    style = TypeScale.small.style(),
+                    color = Theme.text,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    t("Повторить"),
+                    style = TypeScale.small.style(FontWeight.SemiBold),
+                    color = Theme.accent,
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .clickable {
+                            failed = false
+                            host?.restart()
+                        }
+                        .padding(horizontal = Sp.s2, vertical = Sp.s3),
+                )
             }
-        },
-        onRelease = {
-            host = null
-            it.release()
-        },
-    )
+        }
+        AndroidView(
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+            factory = { context ->
+                LoginWebHost(context).also { created ->
+                    created.onNavigationChanged = { canGoBack = created.canGoBack() }
+                    created.onMainFrameError = { failed = true }
+                    created.main.loadUrl(SoundCloudCookie.SIGN_IN_URL)
+                    host = created
+                }
+            },
+            onRelease = {
+                host = null
+                it.release()
+            },
+        )
+    }
 }
 
 /** Тихий вход: скрытое окно soundcloud.com. Если SoundCloud ещё помнит сессию, сайт сам ставит свежую cookie. */

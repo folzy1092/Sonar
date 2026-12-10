@@ -54,7 +54,13 @@ object SoundCloudCookie {
      * Адреса, по которым спрашиваем CookieManager: он отдаёт cookie только под конкретный адрес (на iPhone — `hasSuffix`
      * по домену). Cookie с `Domain=.soundcloud.com` видна на всех, одноимённая «только для хоста» — на своём.
      */
-    val URLS: List<String> = listOf(SITE_URL, "https://www.soundcloud.com/", "https://api-v2.soundcloud.com/")
+    val URLS: List<String> = listOf(
+        SITE_URL,
+        "https://www.soundcloud.com/",
+        "https://api-v2.soundcloud.com/",
+        "https://m.soundcloud.com/",
+        "https://mobi.soundcloud.com/",
+    )
 
     /**
      * Из строки `Cookie` (`a=b; oauth_token=…`, как отдаёт `CookieManager.getCookie`) — значение `oauth_token`, если оно
