@@ -1288,7 +1288,7 @@ final class PlaybackEngine {
                 self.refreshWaveCache()
                 if self.wave.takeFreshNote() { self.message = t("Свежего мало — добавил незнакомое") }
             } catch {
-                self.message = error.localizedDescription
+                self.message = t(error.localizedDescription)
             }
         }
     }

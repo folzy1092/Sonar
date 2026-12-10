@@ -122,4 +122,27 @@ class PlaybackSourceTest {
         assertEquals("Нет в офлайне — скачай трек, пока есть сеть", error.message)
         assertEquals(0, network.calls)
     }
+
+    @Test
+    fun resolverLooksUpFilesOffTheCallingThread() {
+        val callerThread = Thread.currentThread()
+        val seen = mutableListOf<Thread>()
+        val sources = object : LocalSources {
+            override fun downloaded(ref: String): LocalAudio? {
+                seen += Thread.currentThread()
+                return null
+            }
+
+            override fun waveCached(ref: String): LocalAudio? {
+                seen += Thread.currentThread()
+                return null
+            }
+        }
+        val resolver = localFirst(CountingNetwork().resolver, sources, isOffline = { false })
+
+        runBlocking { resolver(track, false, false, false) }
+
+        assertEquals(2, seen.size)
+        assertTrue(seen.none { it === callerThread }, "File.exists не на потоке вызывающего (главном)")
+    }
 }

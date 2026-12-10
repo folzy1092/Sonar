@@ -646,7 +646,7 @@ final class MyWave {
             log?.served(sessionId: sessionId, mode: mode.rawValue, items: [(seed, "seed", nil)])
             reasons[seed.ref] = "С него началась волна"
         }
-        guard !list.isEmpty else { throw ServiceError(message: "Волне пока нечего предложить") }
+        guard !list.isEmpty else { throw ServiceError(message: "Sonar Mix пока нечего предложить") }
         return list
     }
 
@@ -727,7 +727,7 @@ final class MyWave {
                                                        finished: history.finishedRefs(limit: 10), recent: history.recent.map(\.ref),
                                                        mode: session.mode, random: random)
         guard !seedRefs.isEmpty || freshOnly else {
-            throw ServiceError(message: "Волне пока не от чего оттолкнуться — лайкни или послушай пару треков.")
+            throw ServiceError(message: "Sonar Mix пока не от чего оттолкнуться — лайкни или послушай пару треков.")
         }
         // знакомое в котёл: популярное 1–2 привычных артистов (у волны по треку — его артиста)
         let artists: [String] = if freshOnly {

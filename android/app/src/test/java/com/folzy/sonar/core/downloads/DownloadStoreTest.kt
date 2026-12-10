@@ -232,6 +232,19 @@ class DownloadStoreTest {
     }
 
     @Test
+    fun knownCoverAnswersFromMemoryWithoutTouchingDisk() {
+        val store = store(FakeFetcher())
+        val cover = "https://example.com/known.jpg"
+        assertNull(store.knownCover(cover))
+        store.download(track("sc:1", cover = cover))
+        poll { store.localCover(cover) != null }
+        val file = store.knownCover(cover)!!
+        file.delete()
+        assertNotNull(store.knownCover(cover), "по памяти: файл мог пропасть, но обложка числится")
+        assertNull(store.localCover(cover), "localCover сверяется с диском")
+    }
+
+    @Test
     fun oneCoverPerAlbumSurvivesUntilLastTrackGone() {
         val fetcher = FakeFetcher()
         val store = store(fetcher)
@@ -627,5 +640,20 @@ class DownloadStoreTest {
         val part = File(directory, "sc_9.part").also { it.writeText("хвост") }
         store(FakeFetcher())
         assertFalse(part.exists())
+    }
+
+    @Test
+    fun coversVersionGrowsWhenCoverArrivesAndWhenItIsRemoved() {
+        val store = store(FakeFetcher())
+        val cover = "https://i1.sndcdn.com/artworks-v-t500x500.jpg"
+        val before = store.coversVersion.value
+
+        store.download(track("sc:1", cover = cover))
+        poll { store.localCover(cover) != null }
+        val afterCover = store.coversVersion.value
+        assertTrue(afterCover > before, "докачалась обложка — версия выросла, CoverImage подхватит файл")
+
+        store.remove("sc:1")
+        assertTrue(store.coversVersion.value > afterCover, "обложку стёрли — версия снова выросла")
     }
 }

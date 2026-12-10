@@ -50,12 +50,14 @@ class SessionHooksTest {
     private val credentials = FakeCredentials()
     private val sync = FakeSync()
     private var paused = AtomicInteger()
+    private val lyricsResets = AtomicInteger()
     private val hooks = SessionHooks(
         deviceId = { "device-1" },
         send = {},
         credentials = credentials,
         stopPlayback = { paused.incrementAndGet() },
         sync = sync,
+        resetLyrics = { lyricsResets.incrementAndGet() },
     )
 
     @Before
@@ -109,6 +111,17 @@ class SessionHooksTest {
 
         ShareLinks.shared.quick(track, "ru", { calls++; "aB3dE9z" }, who)
         assertEquals(2, calls)
+    }
+
+    @Test
+    fun signOutAndBanResetLyricsButSignInDoesNot() {
+        hooks.handle(SessionEvent.SignedIn(user))
+        assertEquals(0, lyricsResets.get())
+
+        hooks.handle(SessionEvent.SignedOut())
+        hooks.handle(SessionEvent.SignedOut(BanInfo.of(null, "спам")))
+
+        assertEquals(2, lyricsResets.get())
     }
 
     @Test

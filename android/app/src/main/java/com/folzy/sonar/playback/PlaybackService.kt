@@ -102,6 +102,7 @@ class PlaybackService : MediaSessionService() {
     private var wantPlay = false
     internal var loadStartMs = 0L
     private var attempt = Attempt.Plain
+
     private var failures = 0
     private var failure: TrackFailure? = null
     private lateinit var loadLock: LoadWakeLock
@@ -410,9 +411,11 @@ class PlaybackService : MediaSessionService() {
                 if (gen == loadGen) failCurrent(e)
                 return@launch
             }
+            // обложка — с диска, на IO; поколение сверяем уже после неё (за это время могли открыть другой трек)
+            val cover = AppLocalSources.coverOffMain(track)
             if (gen != loadGen) return@launch
             SonarApp.removedTracks.onStreamResolved(track.ref)
-            exo.setMediaItem(mediaItemOf(track, source, AppLocalSources.cover(track)), startMs.coerceAtLeast(0))
+            exo.setMediaItem(mediaItemOf(track, source, cover), startMs.coerceAtLeast(0))
             exo.repeatMode = exoRepeatMode()
             exo.prepare()
             fx.apply(exo, SoundPrefs.of(this@PlaybackService).state.value)
@@ -510,8 +513,9 @@ class PlaybackService : MediaSessionService() {
                 preloadFailedFor = forPos
                 return@launch
             }
-            if (loading || exo.mediaItemCount != 1) return@launch
-            exo.addMediaItem(mediaItemOf(track, source, AppLocalSources.cover(track)))
+            val cover = AppLocalSources.coverOffMain(track)
+            if (gen != preloadGen || loading || exo.mediaItemCount != 1) return@launch
+            exo.addMediaItem(mediaItemOf(track, source, cover))
         }
     }
 
@@ -572,6 +576,13 @@ class PlaybackService : MediaSessionService() {
                 invalidatePreload()
                 exo.removeMediaItems(1, exo.mediaItemCount)
                 exo.prepare()
+                return
+            }
+            // офлайн включили, пока трек грузился / играл из сети, и поток оборвался: не повторяем и не пропускаем (иначе трек
+            // «проезжается» до конца затухания и стартует следующий) — встаём на нём, как при ошибке запроса в `loadCurrent`
+            val ref = currentTrack?.ref
+            if (ref != null && OfflineFailurePlan.pausesOnPlayerError(OfflineFlag.isOn, AppLocalSources.isLocal(ref))) {
+                stopAtCurrent()
                 return
             }
             val retry = attempt.afterFailure

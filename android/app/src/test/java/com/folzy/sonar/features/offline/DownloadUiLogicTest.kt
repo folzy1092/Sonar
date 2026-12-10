@@ -100,4 +100,28 @@ class DownloadUiLogicTest {
         assertEquals("1 трек · ~" + DownloadPlan.bytesText(batch.bytes) + " · лимит 5.0 ГБ", summary)
         assertTrue(DownloadClearLogic.likedConfirmMessage(batch, 5).endsWith("\nНе закрывай Sonar, пока качается"))
     }
+
+    @Test
+    fun unwrapQuotesStripsQuotesAroundWholeTitle() {
+        assertEquals("Название", DownloadMenuLogic.unwrapQuotes("«Название»"))
+        assertEquals("Name", DownloadMenuLogic.unwrapQuotes("\"Name\""))
+        assertEquals("Name", DownloadMenuLogic.unwrapQuotes("\u201EName\u201C"))
+        assertEquals("Name", DownloadMenuLogic.unwrapQuotes("  \u201CName\u201D "))
+    }
+
+    @Test
+    fun unwrapQuotesKeepsPartialQuotesAndPlainTitles() {
+        assertEquals("\"Heroes\" (Remastered)", DownloadMenuLogic.unwrapQuotes("\"Heroes\" (Remastered)"))
+        assertEquals("Say \"Hi\"", DownloadMenuLogic.unwrapQuotes("Say \"Hi\""))
+        assertEquals("Плохой", DownloadMenuLogic.unwrapQuotes("Плохой"))
+        assertEquals("\"", DownloadMenuLogic.unwrapQuotes("\""))
+        assertEquals("\"\"", DownloadMenuLogic.unwrapQuotes("\"\""))
+        assertEquals("\"Heroes\" / \"V-2 Schneider\"", DownloadMenuLogic.unwrapQuotes("\"Heroes\" / \"V-2 Schneider\""))
+    }
+
+    @Test
+    fun startedToastHasOwnQuotesOnly() {
+        val quoted = Track(ref = "sc:1", title = "«Название»", artist = "A", durationMs = 1000)
+        assertEquals("Скачиваю «Название»", DownloadMenuLogic.startedToast(quoted))
+    }
 }

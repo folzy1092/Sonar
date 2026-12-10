@@ -397,6 +397,7 @@ class SonarApp : Application() {
             credentials = credentialSwitch,
             stopPlayback = ::pausePlayback,
             sync = syncSwitch,
+            resetLyrics = { lyricsStore.reset() },
         )
     }
 

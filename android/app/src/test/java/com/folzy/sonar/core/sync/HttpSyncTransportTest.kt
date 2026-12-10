@@ -2,11 +2,13 @@ package com.folzy.sonar.core.sync
 
 import com.folzy.sonar.core.account.ApiClient
 import com.folzy.sonar.core.account.ApiError
+import com.folzy.sonar.core.account.ApiHttp
 import com.folzy.sonar.core.account.SessionVault
 import com.folzy.sonar.core.model.SonarJson
 import com.folzy.sonar.core.net.OfflineFlag
 import com.folzy.sonar.core.storage.InMemorySecretStore
 import java.io.File
+import java.util.concurrent.TimeUnit
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
@@ -21,7 +23,9 @@ import kotlinx.serialization.json.jsonPrimitive
 import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
+import mockwebserver3.QueueDispatcher
 import mockwebserver3.RecordedRequest
+import okhttp3.OkHttpClient
 import org.junit.After
 import org.junit.Before
 import org.junit.Test
@@ -29,6 +33,10 @@ import org.junit.Test
 // Порт `HTTPSyncPagingTests`, `SyncMassDeleteTransportTests` и HTTP-частей `SyncBlobTests` (iPhone) на MockWebServer.
 
 class HttpSyncTransportTest {
+    private companion object {
+        const val TEST_TIMEOUT_SECONDS = 120L
+    }
+
     private lateinit var server: MockWebServer
     private lateinit var vault: SessionVault
     private val ended = mutableListOf<ApiError>()
@@ -36,7 +44,11 @@ class HttpSyncTransportTest {
     @Before
     fun start() {
         OfflineFlag.set(false)
-        server = MockWebServer().apply { start() }
+        // пустая очередь — сразу 404, а не молчание до таймаута клиента
+        server = MockWebServer().apply {
+            dispatcher = QueueDispatcher().apply { setFailFast(true) }
+            start()
+        }
         vault = SessionVault(InMemorySecretStore())
         vault.save("tok-1", """{"login":"ann","number":1}""")
         ended.clear()
@@ -48,8 +60,21 @@ class HttpSyncTransportTest {
         server.close()
     }
 
+    /** Свой клиент с большим запасом по таймаутам: общий `ApiHttp.client` (15 с на чтение) под нагрузкой сборок рвал тест («Нет связи»). */
+    private val slackClient: OkHttpClient = ApiHttp.client.newBuilder()
+        .connectTimeout(TEST_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+        .readTimeout(TEST_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+        .writeTimeout(TEST_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+        .callTimeout(0, TimeUnit.SECONDS)
+        .build()
+
     private fun transport() = HttpSyncTransport(
-        ApiClient(vault, baseUrl = { server.url("/api").toString() }, onSessionEnded = { synchronized(ended) { ended += it } }),
+        ApiClient(
+            vault,
+            baseUrl = { server.url("/api").toString() },
+            client = slackClient,
+            onSessionEnded = { synchronized(ended) { ended += it } },
+        ),
     )
 
     private fun json(body: String, code: Int = 200) = MockResponse.Builder().code(code).body(body).build()

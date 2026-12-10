@@ -36,8 +36,22 @@ object DownloadMenuLogic {
 
     fun percentText(percent: Int): String = "$percent %"
 
-    fun startedToast(track: Track): String = t("Скачиваю «{title}»", mapOf("title" to track.title))
+    fun startedToast(track: Track): String = t("Скачиваю «{title}»", mapOf("title" to unwrapQuotes(track.title)))
 
+    /**
+     * Название, которое целиком в кавычках («Название», "Name", „Name“), — без крайних: тост ставит свои, иначе выйдет
+     * «« Название »». Кавычка только с одной стороны (`"Heroes" (Remastered)`) — часть названия, её не трогаем.
+     * **Менять в обоих местах: iOS (`TrackSheet.unwrapQuotes`) и Android.**
+     */
+    fun unwrapQuotes(title: String): String {
+        val trimmed = title.trim()
+        if (trimmed.length < 2 || trimmed.first() !in QUOTES || trimmed.last() !in QUOTES) return title
+        val inner = trimmed.substring(1, trimmed.length - 1).trim()
+        if (inner.any { it in QUOTES }) return title
+        return inner.ifEmpty { title }
+    }
+
+    private const val QUOTES = "«»\"\u201C\u201D\u201E\u201F\u2018\u2019\u201A\u2039\u203A"
     private const val PERCENT = 100
 }
 

@@ -8,6 +8,9 @@ import com.folzy.sonar.core.model.StreamSource
 import com.folzy.sonar.core.model.Track
 import com.folzy.sonar.core.net.OfflineFlag
 import java.io.File
+import kotlin.coroutines.CoroutineContext
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 // Откуда плеер берёт звук: файл с телефона или сеть. Порт `PlaybackEngine.source(for:)` (`ios/Sonar/Playback/PlaybackEngine.swift`) —
 // **менять в обоих местах: iOS и Android** (`docs/OFFLINE.md` §5). Скачанный (или из кэша волны) — из файла без сети; в офлайне
@@ -51,12 +54,18 @@ internal interface LocalSources {
 
     fun waveCached(ref: String): LocalAudio?
 
-    /** Трек сыграет без сети. */
+    /** Трек сыграет без сети. Зовут и с главного потока — реализация не должна ходить на диск без нужды. */
     fun isLocal(ref: String): Boolean = downloaded(ref) != null || waveCached(ref) != null
 }
 
 /** Приложение: `SonarApp.downloads` и `SonarApp.waveCache`. */
 internal object AppLocalSources : LocalSources {
+    /**
+     * Из памяти (список скачанного и кэша волны, `DownloadStore.isDownloaded`), без `File.exists`: зовут с главного потока
+     * (чистка очереди при офлайне, ошибка ExoPlayer). Файл пропал с диска — запись уйдёт при следующем чтении диска.
+     */
+    override fun isLocal(ref: String): Boolean = SonarApp.downloads.isDownloaded(ref) || SonarApp.waveCache.has(ref)
+
     override fun downloaded(ref: String): LocalAudio? {
         val store = SonarApp.downloads
         return store.localFile(ref)?.let { LocalAudio(it, store.quality(ref) ?: t("Скачан")) }
@@ -67,12 +76,18 @@ internal object AppLocalSources : LocalSources {
         return cache.localFile(ref)?.let { LocalAudio(it, cache.quality(ref) ?: t("Офлайн")) }
     }
 
-    /** Обложка трека с телефона (скачанное или кэш волны) — в офлайне сеть её не отдаст; нет — null, берётся адрес трека. */
+    /**
+     * Обложка трека с телефона (скачанное или кэш волны) — в офлайне сеть её не отдаст; нет — null, берётся адрес трека.
+     * Ходит на диск (`File.exists`) — звать не с главного потока.
+     */
     fun cover(track: Track): Uri? {
         val url = track.coverUrl ?: return null
         val file = SonarApp.downloads.localCover(url) ?: SonarApp.waveCache.localCover(url)
         return file?.let(Uri::fromFile)
     }
+
+    /** [cover] на IO: вызывающий — корутина сервиса на главном потоке. */
+    suspend fun coverOffMain(track: Track): Uri? = withContext(Dispatchers.IO) { cover(track) }
 }
 
 /**
@@ -83,14 +98,18 @@ internal fun localFirst(
     network: Resolver,
     sources: LocalSources,
     isOffline: () -> Boolean = { OfflineFlag.isOn },
+    io: CoroutineContext = Dispatchers.IO,
 ): Resolver = { track, fresh, safe, broken ->
-    val pick = PlaybackSourcePlan.pick(
-        offline = isOffline(),
-        fresh = fresh,
-        safe = safe,
-        downloaded = sources.downloaded(track.ref),
-        waveCached = sources.waveCached(track.ref),
-    )
+    // `File.exists` в `downloaded` / `waveCached` — не на главном потоке (вызывает корутина сервиса на Main)
+    val pick = withContext(io) {
+        PlaybackSourcePlan.pick(
+            offline = isOffline(),
+            fresh = fresh,
+            safe = safe,
+            downloaded = sources.downloaded(track.ref),
+            waveCached = sources.waveCached(track.ref),
+        )
+    }
     when (pick) {
         is SourcePick.Local -> PlaybackSourcePlan.streamOf(pick.audio)
         SourcePick.Network -> network(track, fresh, safe, broken)

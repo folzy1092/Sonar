@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -60,12 +61,12 @@ fun CoverImage(url: String?, size: Dp, cornerRadius: Dp, modifier: Modifier = Mo
     ) {
         Icon(painterResource(R.drawable.ic_music), contentDescription = null, tint = Theme.textTertiary, modifier = Modifier.size(icon))
         if (!url.isNullOrBlank()) {
-            // скачанный трек: обложка из файла, сеть не нужна (в офлайне её и нет) — `DownloadStore.localCover`
+            // скачанный трек: обложка из файла, сеть не нужна (в офлайне её и нет) — `DownloadStore.knownCover` (по памяти, без диска)
             val inspecting = LocalInspectionMode.current
-            val request = remember(url) {
-                val local = if (inspecting) null else SonarApp.downloads.localCover(url)
-                ImageRequest.Builder(context).data(local ?: url).crossfade(FADE_MS).build()
-            }
+            // версия обложек растёт, когда обложка докачалась или стёрлась — картинка обновится сама, без перерисовки
+            val coversVersion = if (inspecting) 0 else SonarApp.downloads.coversVersion.collectAsState().value
+            val local = remember(url, coversVersion) { if (inspecting) null else SonarApp.downloads.knownCover(url) }
+            val request = remember(url, local) { ImageRequest.Builder(context).data(local ?: url).crossfade(FADE_MS).build() }
             AsyncImage(
                 model = request,
                 contentDescription = null,

@@ -383,9 +383,23 @@ struct TrackSheet: View {
         } else {
             SheetMenuRow(icon: .download, title: "Скачать", subtitle: "В файл на телефоне — играет без интернета") {
                 downloads.download(track)
-                done("Скачиваю «\(track.title)»")
+                done(t("Скачиваю «{title}»", ["title": Self.unwrapQuotes(track.title)]))
             }
         }
+    }
+
+    /// Название целиком в кавычках («Название», "Name", „Name“) — без крайних: тост ставит свои, иначе выйдет «««Название»».
+    /// Кавычка только с одной стороны (`"Heroes" (Remastered)`) или внутри (`"Heroes" / "V-2 Schneider"`) — часть названия, не трогаем.
+    /// **Менять в обоих местах: iOS и Android** (`DownloadMenuLogic.unwrapQuotes`).
+    nonisolated static func unwrapQuotes(_ title: String) -> String {
+        let quotes: Set<Character> = ["«", "»", "\"", "\u{201C}", "\u{201D}", "\u{201E}", "\u{201F}",
+                                      "\u{2018}", "\u{2019}", "\u{201A}", "\u{2039}", "\u{203A}"]
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count >= 2, let first = trimmed.first, let last = trimmed.last,
+              quotes.contains(first), quotes.contains(last) else { return title }
+        let inner = String(trimmed.dropFirst().dropLast()).trimmingCharacters(in: .whitespacesAndNewlines)
+        if inner.contains(where: { quotes.contains($0) }) { return title }
+        return inner.isEmpty ? title : inner
     }
 
     /// Ссылка на страницу трека `try-sonar.ru/t/<код>` или `/t/#…` (docs/SPACE_SHARE_PROMPT.md §3, PACK_1 §2). Как на ПК

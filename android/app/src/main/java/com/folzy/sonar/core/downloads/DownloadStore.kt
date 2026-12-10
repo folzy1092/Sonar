@@ -151,12 +151,19 @@ class DownloadStore(
     private val downloadedFlow = MutableStateFlow<List<Track>>(emptyList())
     private val statesFlow = MutableStateFlow<Map<String, DownloadState>>(emptyMap())
     private val messageFlow = MutableStateFlow<String?>(null)
+    private val coversVersionFlow = MutableStateFlow(0)
 
     /** Скачанные треки, новые сверху. */
     val downloaded: StateFlow<List<Track>> = downloadedFlow.asStateFlow()
 
     /** Не скачанные пока: ref → в очереди / качается / ошибка. Скачанного здесь нет. */
     val states: StateFlow<Map<String, DownloadState>> = statesFlow.asStateFlow()
+
+    /**
+     * Растёт, когда набор обложек на диске поменялся (докачалась, стёрлась, прочитан диск): `CoverImage` по ней берёт
+     * локальную обложку, а не ждёт перерисовки. Меняется только под `lock`.
+     */
+    val coversVersion: StateFlow<Int> = coversVersionFlow.asStateFlow()
 
     /** Последняя ошибка — для тоста; показал — `consumeMessage()`. */
     val message: StateFlow<String?> = messageFlow.asStateFlow()
@@ -193,6 +200,7 @@ class DownloadStore(
                 downloadedList = present.map { it.track }
                 for (entry in present) entries.putIfAbsent(entry.track.ref, entry)
                 coverFiles.addAll(covers)
+                coversVersionFlow.value += 1
                 loaded = true
                 publish()
             }
@@ -213,9 +221,17 @@ class DownloadStore(
 
     /** Обложка скачанного трека на диске — для офлайна. Ключ — адрес без размера (`Covers.key`). */
     fun localCover(url: String): File? {
+        return knownCover(url)?.takeIf { it.exists() }
+    }
+
+    /**
+     * Обложка скачанного трека — только по памяти (`coverFiles`), без обращения к диску: для UI на главном потоке
+     * (`CoverImage`). Файл мог пропасть извне — тогда Coil покажет заглушку; сверка с диском — в [localCover].
+     */
+    fun knownCover(url: String): File? {
         val name = coverName(url)
         val known = synchronized(lock) { name in coverFiles }
-        return if (known) File(coversDirectory, name).takeIf { it.exists() } else null
+        return if (known) File(coversDirectory, name) else null
     }
 
     /** Ждёт очереди или качается. */
@@ -435,6 +451,7 @@ class DownloadStore(
         if (entry != null) {
             entries[ref] = entry.copy(cover = cover)
             coverFiles.add(cover)
+            coversVersionFlow.value += 1
             persist()
         } else if (cover !in coverFiles && entries.values.none { it.cover == cover }) {
             // удалили, пока качалась обложка
@@ -537,6 +554,7 @@ class DownloadStore(
         if (cover != null && entries.values.none { it.cover == cover }) {
             doomed.covers.add(cover)
             coverFiles.remove(cover)
+            coversVersionFlow.value += 1
         }
         downloadedList = downloadedList.filter { it.ref != ref }
     }

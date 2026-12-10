@@ -46,6 +46,8 @@ class SessionHooks(
     /** Заблокированный аккаунт — музыку остановить. */
     private val stopPlayback: () -> Unit,
     private val sync: SyncSwitch = SyncSwitch.None,
+    /** Выход — текст песни прошлого пользователя убрать с экрана (`LyricsStore.reset`). */
+    private val resetLyrics: () -> Unit = {},
 ) {
     fun handle(event: SessionEvent) {
         when (event) {
@@ -69,6 +71,7 @@ class SessionHooks(
         credentials.signedOut()
         sync.stopAndForget()
         ShareLinks.shared.clearCodes()
+        resetLyrics()
         // блокировка — музыку остановить без условий (играет, грузится или стоит на паузе — стоп всегда безопасен)
         if (event.ban != null) stopPlayback()
     }

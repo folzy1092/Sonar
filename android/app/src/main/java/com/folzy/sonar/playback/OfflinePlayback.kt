@@ -37,6 +37,14 @@ internal object OfflineFailurePlan {
      * заворачивают `IOException` в `ServiceError`. Офлайн был включён уже при старте — «Нет в офлайне» остаётся обычной ошибкой.
      */
     fun pausesInstead(offlineAtStart: Boolean, offlineNow: Boolean): Boolean = !offlineAtStart && offlineNow
+
+    /**
+     * Ошибка самого ExoPlayer (`onPlayerError`). Нелокальный элемент попадает в ExoPlayer только при выключенном офлайне, так что
+     * «офлайн включён сейчас, а трек не с телефона» — сеть оборвал сам режим (в том числе после бесшовного перехода, когда флаг
+     * «был ли офлайн при загрузке» устарел): встаём на текущем, без повтора и пропуска. [trackIsLocal] — файл с телефона не
+     * открылся: это обычная ошибка трека.
+     */
+    fun pausesOnPlayerError(offlineNow: Boolean, trackIsLocal: Boolean): Boolean = offlineNow && !trackIsLocal
 }
 
 /** Чистит очередь сервиса при включении офлайна; живёт на главном потоке сервиса. */

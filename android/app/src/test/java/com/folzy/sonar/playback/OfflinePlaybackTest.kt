@@ -82,4 +82,22 @@ class OfflinePlaybackTest {
         assertFalse(OfflineFailurePlan.pausesInstead(offlineAtStart = false, offlineNow = false))
         assertFalse(OfflineFailurePlan.pausesInstead(offlineAtStart = true, offlineNow = false))
     }
+
+    @Test
+    fun exoErrorOnLocalFileIsAnOrdinaryTrackError() {
+        // файл с телефона не открылся: не сеть оборвана — обычная ошибка, пропуск как раньше
+        assertFalse(OfflineFailurePlan.pausesOnPlayerError(offlineNow = true, trackIsLocal = true))
+    }
+
+    @Test
+    fun exoErrorOnNetworkTrackWithOfflineOnPausesInsteadOfSkipping() {
+        // офлайн включили посреди трека, что подгрузился из сети (в том числе бесшовным переходом): встаём на нём
+        assertTrue(OfflineFailurePlan.pausesOnPlayerError(offlineNow = true, trackIsLocal = false))
+    }
+
+    @Test
+    fun exoErrorWithOfflineOffIsAnOrdinaryError() {
+        assertFalse(OfflineFailurePlan.pausesOnPlayerError(offlineNow = false, trackIsLocal = false))
+        assertFalse(OfflineFailurePlan.pausesOnPlayerError(offlineNow = false, trackIsLocal = true))
+    }
 }
