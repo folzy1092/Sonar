@@ -23,11 +23,11 @@ extension RoomLiveDeps {
     private struct CreateBody: Encodable { var invite: [String] }
     private struct InviteBody: Encodable { var username: String }
     private struct InviteReply: Decodable { var sent: Bool }
-    private struct Lossy<T: Decodable>: Decodable {
+    private struct Lossy<T: Decodable & Sendable>: Decodable, Sendable {
         var value: T?
         init(from decoder: Decoder) throws { value = try? T(from: decoder) }
     }
-    private struct ListReply: Decodable {
+    private struct ListReply: Decodable, Sendable {
         var rooms: [Lossy<Room>]?
         var invites: [Lossy<RoomInvite>]?
     }
