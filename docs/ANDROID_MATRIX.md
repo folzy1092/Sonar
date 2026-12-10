@@ -126,7 +126,7 @@
 
 | Возможность iPhone | Что в iPhone | Ближайший вариант на Android | Состояние |
 |---|---|---|---|
-| CarPlay | `Playback` + сцена CarPlay | Android Auto: `MediaLibraryService` Media3 с деревом каталога | нет (A9); в `AndroidManifest.xml` служба обычная `MediaSessionService` |
+| CarPlay | `Playback` + сцена CarPlay | Android Auto: `MediaLibraryService` Media3 с деревом каталога | есть (Р4е): `PlaybackService` — `MediaLibraryService`, дерево Sonar Mix / Любимые / Плейлисты / Недавнее (`AutoBrowseTree.kt`, `AutoLibrary.kt`), медиатека — только Auto, системе и Ассистенту (`LibraryAccess.kt`); на DHU не проверено |
 | Виджеты | `ios/SonarWidget` | Glance-виджет с ссылками `sonar://play/liked|wave|quick` | нет (A9), Glance в коде не найден |
 | Live Activity / остров | ActivityKit (на iPhone тоже не сделан, FIXES Э5б п.4) | постоянное уведомление MediaStyle (уже есть) | ограничение Android |
 | Siri, Shortcuts (`Core/Shortcuts/OpenWaveIntent.swift`, `PlayTarget.swift`) | App Intents | ярлыки приложения (`shortcuts.xml`) и App Actions / Google Assistant | нет (A9) |

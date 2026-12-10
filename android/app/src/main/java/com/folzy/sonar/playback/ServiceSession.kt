@@ -42,7 +42,13 @@ internal class SessionEvents(private val service: PlaybackService) : MediaSessio
     ): ListenableFuture<MediaSession.ConnectionResult> {
         // ♥ — только уведомлению и самому приложению; чужим контроллерам (другие приложения) — обычные команды
         val trusted = session.isMediaNotificationController(controller) || controller.packageName == service.packageName
-        val defaults = MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS
+        // `..._AND_LIBRARY_`: без них машина (Android Auto) не сможет листать дерево `MediaLibrarySession`
+        val browses = mayBrowseLibrary(trusted, controller.isTrusted, controller.packageName)
+        val defaults = if (browses) {
+            MediaSession.ConnectionResult.DEFAULT_SESSION_AND_LIBRARY_COMMANDS
+        } else {
+            MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS
+        }
         val commands = if (trusted) defaults.buildUpon().add(LIKE_COMMAND).build() else defaults
         val result = MediaSession.ConnectionResult.AcceptedResultBuilder(session, controller)
             .setAvailableSessionCommands(commands)

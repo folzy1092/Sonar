@@ -15,8 +15,8 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.CacheBitmapLoader
 import androidx.media3.session.DefaultMediaNotificationProvider
+import androidx.media3.session.MediaLibraryService
 import androidx.media3.session.MediaSession
-import androidx.media3.session.MediaSessionService
 import com.folzy.sonar.R
 import com.folzy.sonar.SonarApp
 import com.folzy.sonar.core.i18n.I18n
@@ -46,7 +46,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 /**
- * Фоновый плеер на Media3: ExoPlayer + `MediaSession` (уведомление, экран блокировки, гарнитура, ♥). Состояние и команды — `PlaybackApi.kt`; правки
+ * Фоновый плеер на Media3: ExoPlayer + `MediaLibrarySession` (уведомление, экран блокировки, гарнитура, ♥, Android Auto — `AutoLibrary.kt`). Состояние и команды — `PlaybackApi.kt`; правки
  * очереди — `QueueOps.kt`; скорость, тон, эквалайзер — `SoundFx.kt` и `SoundPrefs.kt`. Порт по смыслу
  * `ios/Sonar/Playback/PlaybackEngine.swift`; правила очереди — `Queue.kt` и `PlaybackPlan.kt`.
  *
@@ -77,11 +77,11 @@ import kotlinx.coroutines.launch
  * ошибке — `Attempt`: обычная → свежая → безопасная → резерв; не открылся — пропуск на следующий.
  */
 @OptIn(UnstableApi::class)
-class PlaybackService : MediaSessionService() {
+class PlaybackService : MediaLibraryService() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     internal lateinit var exo: ExoPlayer
         private set
-    private var session: MediaSession? = null
+    private var session: MediaLibrarySession? = null
     private val fx = SoundFx()
 
     // наша очередь: tracks — как передали, order — индексы в порядке игры, pos — позиция в order
@@ -100,6 +100,9 @@ class PlaybackService : MediaSessionService() {
     private var resolveJob: Job? = null
     internal var loading = false
     private var wantPlay = false
+
+    /** Выбрали «Sonar Mix» в машине: пока волна подбирает очередь, `play()` сессии идёт в [QueueHost.setWantPlay], а не в старый трек. */
+    internal var autoHold = false
     internal var loadStartMs = 0L
     private var attempt = Attempt.Plain
 
@@ -154,8 +157,7 @@ class PlaybackService : MediaSessionService() {
         exo.addListener(PlayerEvents())
         // скорость, тон и эквалайзер — из `SoundPrefs`: сразу как сохранены, потом на каждое изменение
         scope.launch { SoundPrefs.of(this@PlaybackService).state.collect { fx.apply(exo, it) } }
-        session = MediaSession.Builder(this, QueuePlayer(exo, host))
-            .setCallback(SessionEvents(this))
+        session = MediaLibrarySession.Builder(this, QueuePlayer(exo, host), AutoLibraryCallback(SessionEvents(this), this, scope))
             .setBitmapLoader(CacheBitmapLoader(DataSourceBitmapLoader.Builder(this).setDataSourceFactory(http).build()))
             .setSessionActivity(openAppIntent(this))
             .setMediaButtonPreferences(listOf(likeButton(liked = false, enabled = false)))
@@ -165,7 +167,7 @@ class PlaybackService : MediaSessionService() {
         scope.launch { SonarApp.offline.queuePrune.collect { offlineGuard.onOffline() } }
     }
 
-    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = session
+    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? = session
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         // играет — остаёмся в фоне; не играет — сервис больше не нужен
@@ -713,7 +715,7 @@ class PlaybackService : MediaSessionService() {
     private val host = object : QueueHost {
         override val hasNext: Boolean get() = QueueMath.nextPos(pos, order.size, repeat, manual = true) != null
         override val hasQueue: Boolean get() = order.isNotEmpty()
-        override val isLoading: Boolean get() = loading
+        override val isLoading: Boolean get() = loading || autoHold
         override val isStopped: Boolean get() = !loading && currentTrack != null && exo.playbackState == Player.STATE_IDLE
 
         override fun next() = this@PlaybackService.next()

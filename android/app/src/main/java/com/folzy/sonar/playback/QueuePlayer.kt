@@ -3,6 +3,7 @@ package com.folzy.sonar.playback
 import android.content.Context
 import android.os.PowerManager
 import androidx.media3.common.ForwardingPlayer
+import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 
@@ -70,6 +71,21 @@ internal class QueuePlayer(player: ExoPlayer, private val host: QueueHost) : For
             else -> super.setPlayWhenReady(playWhenReady)
         }
     }
+
+    // Выбор в машине (и любой другой `setMediaItems` контроллера извне) приходит без ссылок на поток: очередь уже построил сервис
+    // в `AutoLibraryCallback.onSetMediaItems`, а ExoPlayer наполняет только `PlaybackService`. Эти вызовы глушим; `addMediaItems`
+    // чужих контроллеров не доходят — `onAddMediaItems` сессии по умолчанию отказывает.
+    override fun setMediaItem(mediaItem: MediaItem) = Unit
+
+    override fun setMediaItem(mediaItem: MediaItem, startPositionMs: Long) = Unit
+
+    override fun setMediaItem(mediaItem: MediaItem, resetPosition: Boolean) = Unit
+
+    override fun setMediaItems(mediaItems: MutableList<MediaItem>) = Unit
+
+    override fun setMediaItems(mediaItems: MutableList<MediaItem>, resetPosition: Boolean) = Unit
+
+    override fun setMediaItems(mediaItems: MutableList<MediaItem>, startIndex: Int, startPositionMs: Long) = Unit
 
     override fun prepare() {
         when {

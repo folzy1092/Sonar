@@ -58,13 +58,19 @@
             </intent-filter>
         </activity>
 
-        <!-- Фоновый плеер: уведомление, экран блокировки, гарнитура (Media3 MediaSessionService) -->
+        <!-- Android Auto: Sonar — медиаприложение, машина читает дерево плеера (`AutoLibrary.kt`) -->
+        <meta-data
+            android:name="com.google.android.gms.car.application"
+            android:resource="@xml/automotive_app_desc" />
+
+        <!-- Фоновый плеер: уведомление, экран блокировки, гарнитура, Android Auto (Media3 MediaLibraryService) -->
         <service
             android:name=".playback.PlaybackService"
             android:exported="true"
             android:foregroundServiceType="mediaPlayback">
             <intent-filter>
-                <action android:name="androidx.media3.session.MediaSessionService" />
+                <action android:name="androidx.media3.session.MediaLibraryService" />
+                <action android:name="android.media.browse.MediaBrowserService" />
             </intent-filter>
         </service>
 
