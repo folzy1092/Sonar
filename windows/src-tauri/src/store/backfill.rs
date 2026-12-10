@@ -10,15 +10,27 @@ use crate::providers::Track;
 use anyhow::Result;
 use rusqlite::params;
 
-/// Старая карточка, дополненная свежей: обложка — если своей нет, длительность — если своя 0. Название, артист и
-/// остальное не трогаем (их мог поправить пользователь или перенос). `None` — добавить нечего.
+/// Старая карточка, дополненная свежей: обложка — если своей нет, длительность — если своя 0, название и артист —
+/// если свои пустые (заглушка). Непустое название и артиста не трогаем (их мог поправить пользователь или перенос),
+/// остальное тоже. `None` — добавить нечего.
 pub fn merge_missing(old: &Track, fresh: &Track) -> Option<Track> {
   let cover = old.cover_url.as_deref().is_none_or(str::is_empty).then(|| fresh.cover_url.clone()).flatten().filter(|c| !c.is_empty());
   let duration = (old.duration_ms == 0 && fresh.duration_ms > 0).then_some(fresh.duration_ms);
-  if cover.is_none() && duration.is_none() {
+  let title = old.title.trim().is_empty().then(|| fresh.title.clone()).filter(|s| !s.trim().is_empty());
+  let artist = old.artist.trim().is_empty().then(|| fresh.artist.clone()).filter(|s| !s.trim().is_empty());
+  if cover.is_none() && duration.is_none() && title.is_none() && artist.is_none() {
     return None;
   }
-  Some(Track { cover_url: cover.or_else(|| old.cover_url.clone()), duration_ms: duration.unwrap_or(old.duration_ms), ..old.clone() })
+  // пустой артист заполняется вместе со списком исполнителей — иначе строка покажет имя без ссылки на страницу
+  let artists = if artist.is_some() && old.artists.is_empty() { fresh.artists.clone() } else { old.artists.clone() };
+  Some(Track {
+    cover_url: cover.or_else(|| old.cover_url.clone()),
+    duration_ms: duration.unwrap_or(old.duration_ms),
+    title: title.unwrap_or_else(|| old.title.clone()),
+    artist: artist.unwrap_or_else(|| old.artist.clone()),
+    artists,
+    ..old.clone()
+  })
 }
 
 impl Store {
@@ -78,6 +90,21 @@ mod tests {
     assert_eq!((m.cover_url.as_deref(), m.duration_ms), (Some("https://old"), 90_000), "своя обложка остаётся");
     assert!(merge_missing(&card("sc:1", Some("https://old"), 5), &fresh).is_none());
     assert!(merge_missing(&card("sc:1", None, 0), &card("sc:1", None, 0)).is_none(), "свежая тоже пустая — нечего");
+  }
+
+  #[test]
+  fn merge_fills_empty_title_and_artist() {
+    let stub = Track { title: String::new(), artist: String::new(), ..card("sc:1", None, 0) };
+    let fresh = Track {
+      title: "Название".into(),
+      artist: "Артист".into(),
+      artists: vec![crate::providers::ArtistRef { ref_: "sca:1".into(), name: "Артист".into(), avatar_url: None }],
+      ..card("sc:1", None, 0)
+    };
+    let m = merge_missing(&stub, &fresh).unwrap();
+    assert_eq!((m.title.as_str(), m.artist.as_str()), ("Название", "Артист"));
+    assert_eq!(m.artists.len(), 1);
+    assert!(merge_missing(&stub, &Track { title: String::new(), artist: String::new(), ..fresh }).is_none(), "свежая тоже пустая");
   }
 
   #[test]

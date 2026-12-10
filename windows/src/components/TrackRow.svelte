@@ -132,7 +132,7 @@
     </span>
   {/if}
   <span class="meta">
-    <span class="title">{track.title}{#if track.explicit}<span class="e" title={t('Нецензурная лексика')}>E</span>{/if}</span>
+    <span class="title">{track.title.trim() ? track.title : t('Неизвестный трек')}{#if track.explicit}<span class="e" title={t('Нецензурная лексика')}>E</span>{/if}</span>
     <span class="artist">
       {#each track.artists as a, i (a.ref + i)}{#if i},&nbsp;{/if}<span
           class="link"

@@ -18,12 +18,22 @@ enum TrackBackfill {
         supported(track.ref) && ((track.coverURL ?? "").isEmpty || track.durationMs <= 0)
     }
 
-    /// Из свежего берём только недостающее: название, артист и остальное у старого не трогаем.
+    /// Из свежего берём только недостающее: обложка, длина, а пустые название и артист (заглушка) — тоже; непустое не трогаем.
+    /// Пустой артист заполняется вместе со списком исполнителей (если свой пуст) — иначе строка покажет имя без ссылки на страницу.
     static func merge(_ old: Track, _ fresh: Track) -> Track {
         var out = old
         if (old.coverURL ?? "").isEmpty, let cover = fresh.coverURL, !cover.isEmpty { out.coverURL = cover }
         if old.durationMs <= 0, fresh.durationMs > 0 { out.durationMs = fresh.durationMs }
+        if isBlank(old.title), !isBlank(fresh.title) { out.title = fresh.title }
+        if isBlank(old.artist), !isBlank(fresh.artist) {
+            out.artist = fresh.artist
+            if old.artists.isEmpty { out.artists = fresh.artists }
+        }
         return out
+    }
+
+    private static func isBlank(_ s: String) -> Bool {
+        s.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     /// Очередь следующей пачки: текущий трек первым, дальше по списку, без повторов и без уже спрошенных.

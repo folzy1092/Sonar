@@ -20,8 +20,16 @@ final class SyncService {
     /// С кем был последний обмен (для настроек).
     private(set) var target: SyncTarget = .none
 
-    /// Неотправленных строк.
-    var pending: Int { engine?.journal.pendingCount ?? 0 }
+    /// Неотправленных строк. Хранится, а не считается из журнала: журнал не наблюдаемый, и карточка в настройках
+    /// иначе не узнала бы, что после правки (до обмена) «всё синхронизировано» уже неправда. Обновляется — `refreshPending`.
+    private(set) var pending = 0
+
+    /// Файл плейлистов или лайков на телефоне не разобрался: они не синкаются (`canScan` адаптеров), пока его не починят.
+    var storageDegraded: Bool { PlaylistStore.shared.degraded || LibraryStore.shared.degraded }
+
+    /// С кем синкаемся сейчас — наблюдаемая копия `currentTarget()` для экрана (тот лезет в Связку ключей и не наблюдается).
+    /// Обновляется при `start` / выходе и `refreshTarget`.
+    private(set) var activeTarget: SyncTarget = .none
 
     @ObservationIgnored private var engine: SyncEngine?
     @ObservationIgnored private var loop: Task<Void, Never>?
@@ -37,6 +45,16 @@ final class SyncService {
         self.account = account ?? .shared
     }
 
+    private func refreshPending() {
+        pending = engine?.journal.pendingCount ?? 0
+    }
+
+    /// Пересчитать `activeTarget` (экран зовёт при появлении: настройки сервера и привязка ПК меняются вне `start`).
+    func refreshTarget() {
+        let now = currentTarget()
+        if now != activeTarget { activeTarget = now }
+    }
+
     /// С кем синкаться сейчас.
     func currentTarget() -> SyncTarget {
         SyncTarget.choose(serverReady: account.enabled() && account.signedIn, offline: OfflineFlag.isOn,
@@ -48,7 +66,8 @@ final class SyncService {
         account.onSessionChange = { [weak self] signedIn in
             if signedIn { self?.startAfterSignIn() } else { self?.stopAndForget() }
         }
-        guard currentTarget() != .none else {
+        refreshTarget()
+        guard activeTarget != .none else {
             stop()
             return
         }
@@ -56,6 +75,7 @@ final class SyncService {
             let made = makeEngine()
             made.replayForeign()
             engine = made
+            refreshPending()
         }
         hookStores()
         guard loop == nil else { return }
@@ -99,6 +119,8 @@ final class SyncService {
         stop()
         engine?.reset()
         engine = nil
+        refreshPending()
+        refreshTarget()
         AppOpen.clear()
         Task { await CredentialSyncer.shared.reset() }
     }
@@ -133,7 +155,11 @@ final class SyncService {
         let target = currentTarget()
         guard !syncing, let engine, let tag = target.tag else { return true }
         syncing = true
-        defer { syncing = false }
+        // остаток считаем до снятия `syncing`: иначе карточка на миг покажет «готово» при ещё не ушедших правках
+        defer {
+            refreshPending()
+            syncing = false
+        }
         engine.use(target: tag)
         self.target = target
         do {
@@ -187,7 +213,10 @@ final class SyncService {
             return false
         }
         syncing = true
-        defer { syncing = false }
+        defer {
+            refreshPending()
+            syncing = false
+        }
         soon?.cancel()
         engine.use(target: tag)
         target = .server
@@ -249,6 +278,7 @@ final class SyncService {
     func noteLocalChange() {
         guard let engine, !engine.isApplying else { return }
         engine.scan()
+        refreshPending()
         soon?.cancel()
         soon = Task { [weak self] in
             try? await Task.sleep(for: Self.debounce)

@@ -417,19 +417,73 @@ impl Transport for Http<'_> {
   }
 }
 
-/// Адрес API (`account::base`: `sync.server` или `https://try-sonar.ru/api`) и сессия (`account::token`, память поверх
-/// keyring). Не вошли в аккаунт — обмена с сервером нет (Wi‑Fi с телефоном работает как раньше).
-pub(crate) fn configured(db: &Mutex<Store>) -> Option<(String, String)> {
-  let token = crate::account::token()?;
-  Some((crate::account::base(db), token))
+/// Что синк знает о входе: можно обмениваться, не вошли или вход есть, но keyring его сейчас не отдал.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Access {
+  Ready { base: String, token: String },
+  SignedOut,
+  Unreadable,
 }
 
-/// Обмен сейчас (команда `sync_now`): не вошли в аккаунт — понятная ошибка.
+impl Access {
+  /// Ошибка для `sync_now`: «не вошёл» и «Windows не отдал вход» — разные тексты.
+  fn refusal(&self) -> Option<&'static str> {
+    match self {
+      Access::Ready { .. } => None,
+      Access::SignedOut => Some("Войди в аккаунт Sonar — тогда синхронизация включится"),
+      Access::Unreadable => Some(crate::account::UNREADABLE),
+    }
+  }
+}
+
+/// Токена нет — это «не вошёл» только если keyring не жаловался (`unreadable` спрашивается лениво).
+fn pick_access(token: Option<String>, unreadable: impl FnOnce() -> bool, base: impl FnOnce() -> String) -> Access {
+  match token {
+    Some(token) => Access::Ready { base: base(), token },
+    None if unreadable() => Access::Unreadable,
+    None => Access::SignedOut,
+  }
+}
+
+pub(crate) fn access(db: &Mutex<Store>) -> Access {
+  pick_access(crate::account::token(), crate::account::session_unreadable, || crate::account::base(db))
+}
+
+/// Адрес API (`account::base`: `sync.server` или `https://try-sonar.ru/api`) и сессия (`account::token`, память поверх
+/// keyring). Не вошли в аккаунт — обмена с сервером нет (Wi‑Fi с телефоном работает как раньше).
+/// Сбой keyring (`Access::Unreadable`) здесь тоже `None`: кто должен его отличать — берёт [`access`].
+pub(crate) fn configured(db: &Mutex<Store>) -> Option<(String, String)> {
+  match access(db) {
+    Access::Ready { base, token } => Some((base, token)),
+    _ => None,
+  }
+}
+
+/// Обмен сейчас (команда `sync_now`): не вошли в аккаунт или Windows не отдал вход — понятная ошибка.
 pub async fn sync_now(http: &reqwest::Client, db: &Mutex<Store>) -> Result<SyncReport> {
-  let Some((base, token)) = configured(db) else { bail!("Войди в аккаунт Sonar — тогда синхронизация включится") };
+  let (base, token) = match access(db) {
+    Access::Ready { base, token } => (base, token),
+    other => bail!("{}", other.refusal().unwrap_or_default()),
+  };
   // без входа ПК менялся с хабом в локальной сети — курсоры того обмена серверу не подходят
   db.lock().unwrap().sync_target("server")?;
   sync_once(db, &Http { http, base, token }).await
+}
+
+/// Не чаще раза в `every`: пропуски фонового обмена из-за сбоя keyring пишем в журнал по разу в минуту, не каждые 5 с.
+struct WarnGate {
+  every: std::time::Duration,
+  last: Option<std::time::Instant>,
+}
+
+impl WarnGate {
+  fn due(&mut self, now: std::time::Instant) -> bool {
+    if self.last.is_some_and(|t| now.saturating_duration_since(t) < self.every) {
+      return false;
+    }
+    self.last = Some(now);
+    true
+  }
 }
 
 /// Фоновый обмен: через 10 с после запуска, дальше раз в 2 минуты, когда вошли в аккаунт (`lib.rs`).
@@ -449,6 +503,7 @@ pub async fn background(app: tauri::AppHandle) {
   let mut last_try: Option<Instant> = None;
   let mut failed = false;
   let mut tick: u32 = 0;
+  let mut unreadable_warn = WarnGate { every: Duration::from_secs(60), last: None };
   loop {
     let due_full = last_full.map_or(true, |t| t.elapsed() >= FULL_EVERY);
     let (Some(core), Some(db)) = (app.try_state::<std::sync::Arc<crate::services::Core>>(), app.try_state::<crate::commands::Db>()) else {
@@ -471,9 +526,24 @@ pub async fn background(app: tauri::AppHandle) {
       }
     }
     last_try = Some(Instant::now());
-    if crate::offline::is_on() || configured(&db.0).is_none() {
+    if crate::offline::is_on() {
       tokio::time::sleep(NUDGE_TICK).await;
       continue;
+    }
+    match access(&db.0) {
+      Access::Ready { .. } => {}
+      Access::SignedOut => {
+        tokio::time::sleep(NUDGE_TICK).await;
+        continue;
+      }
+      Access::Unreadable => {
+        // вход есть, но Windows его не отдал: молча пропускать нельзя — правки копятся, а синк «стоит»
+        if unreadable_warn.due(Instant::now()) {
+          log::warn!("синхронизация пропущена: Windows не отдал сохранённый вход (повторим)");
+        }
+        tokio::time::sleep(NUDGE_TICK).await;
+        continue;
+      }
     }
     if due_full {
       // Доступность Яндекса с этого устройства — серверу (статус судит по устройствам, с сервера Яндекс отвечает 451):
@@ -624,6 +694,33 @@ mod tests {
 
   fn block<F: std::future::Future>(f: F) -> F::Output {
     tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(f)
+  }
+
+  #[test]
+  fn unreadable_keyring_is_not_signed_out() {
+    let ready = pick_access(Some("t".into()), || panic!("токен есть — keyring не спрашиваем"), || "b".into());
+    assert_eq!(ready, Access::Ready { base: "b".into(), token: "t".into() });
+    assert_eq!(pick_access(None, || true, || unreachable!()), Access::Unreadable);
+    assert_eq!(pick_access(None, || false, || unreachable!()), Access::SignedOut);
+
+    let signed_out = Access::SignedOut.refusal().unwrap();
+    let unreadable = Access::Unreadable.refusal().unwrap();
+    assert!(signed_out.starts_with("Войди в аккаунт"));
+    assert_eq!(unreadable, crate::account::UNREADABLE);
+    assert_ne!(unreadable, signed_out);
+    assert!(Access::Ready { base: String::new(), token: String::new() }.refusal().is_none());
+  }
+
+  #[test]
+  fn unreadable_warning_is_throttled_to_once_a_minute() {
+    use std::time::{Duration, Instant};
+    let t0 = Instant::now();
+    let mut gate = WarnGate { every: Duration::from_secs(60), last: None };
+    assert!(gate.due(t0));
+    assert!(!gate.due(t0 + Duration::from_secs(5)));
+    assert!(!gate.due(t0 + Duration::from_secs(59)));
+    assert!(gate.due(t0 + Duration::from_secs(60)));
+    assert!(!gate.due(t0 + Duration::from_secs(61)));
   }
 
   #[test]

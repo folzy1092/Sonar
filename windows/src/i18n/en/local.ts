@@ -12,6 +12,7 @@ export default {
   'Музыка с этого компьютера: mp3, flac, m4a, ogg, opus и wav. Треки появятся в Медиатеке, в разделе «На этом компьютере». Их можно лайкать и добавлять в плейлисты.':
     'Music from this computer: mp3, flac, m4a, ogg, opus and wav. Tracks show up in Library → “On this computer”; you can like them and add them to playlists.',
   'Неизвестный исполнитель': 'Unknown artist',
+  'Неизвестный трек': 'Unknown track',
   'Файл не найден': 'File not found',
   'Найти в сервисах': 'Find in services',
   'Найти «{query}» в сервисах': 'Find “{query}” in services',

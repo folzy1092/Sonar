@@ -97,6 +97,22 @@ pub struct Op {
   pub rev: i64,
 }
 
+/// Ошибка из-за самой строки (нарушено ограничение таблицы, значение не записывается), а не из-за недоступной базы.
+/// Ошибки чтения (`FromSqlConversionFailure`, `InvalidColumnType`) сюда не входят: это сбой чтения своей базы, а не
+/// битые входящие данные — пакет падает целиком, ревизия не двигается.
+/// Текст ошибки SQLite содержимого строки не несёт, но в журнал идёт только он и тип с ключом.
+fn is_bad_row(e: &anyhow::Error) -> bool {
+  use rusqlite::{Error as E, ErrorCode};
+  if e.downcast_ref::<serde_json::Error>().is_some() {
+    return true;
+  }
+  match e.downcast_ref::<E>() {
+    Some(E::SqliteFailure(f, _)) => f.code == ErrorCode::ConstraintViolation,
+    Some(E::ToSqlConversionFailure(_) | E::IntegralValueOutOfRange(..)) => true,
+    _ => false,
+  }
+}
+
 /// Изменение из `GET /sync/pull`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Change {
@@ -408,6 +424,8 @@ impl Store {
       let cards: std::collections::HashMap<String, Value> = self
         .tracks(&refs)?
         .into_iter()
+        // карточка без названия (заглушка) на сервер не идёт: элемент уходит без неё
+        .filter(|t| !t.title.trim().is_empty())
         .filter_map(|t| serde_json::to_value(&t).ok().map(|v| (t.ref_.clone(), v)))
         .collect();
       for o in ops.iter_mut() {
@@ -505,12 +523,31 @@ impl Store {
   }
 
   /// Применить пришедшие изменения; вернёт, сколько применено. Неизвестные типы пропускаются —
-  /// сервер новее клиента.
+  /// сервер новее клиента. Плохая строка (данные, которые база не принимает) — в журнал и мимо: иначе одна такая
+  /// строка не пускала бы ревизию вперёд и все следующие плейлисты не применялись бы никогда. Сбой самой базы
+  /// (занята, диск, повреждена) — по-прежнему ошибка всего пакета: ревизия не двигается, пакет придёт снова.
   pub fn apply_changes(&mut self, changes: &[Change]) -> Result<usize> {
+    self.apply_changes_with(changes, Self::apply_one)
+  }
+
+  fn apply_changes_with(&mut self, changes: &[Change], mut apply: impl FnMut(&mut Self, &Change) -> Result<bool>) -> Result<usize> {
     let mut applied = 0;
     for c in changes {
-      if self.apply_one(c)? {
-        applied += 1;
+      // каждая строка — в своём SAVEPOINT: пропущенная или упавшая строка не оставляет полузаписи
+      // (например, заглушку «Плейлист» без элементов)
+      self.db.execute_batch("SAVEPOINT sync_row")?;
+      let result = apply(self, c);
+      let close = if result.is_ok() { "RELEASE sync_row" } else { "ROLLBACK TO sync_row; RELEASE sync_row" };
+      if let Err(e) = self.db.execute_batch(close) {
+        log::warn!("синк: не закрыть SAVEPOINT строки {} {} — {e}", c.kind, c.key);
+        result?;
+        return Err(e.into());
+      }
+      match result {
+        Ok(true) => applied += 1,
+        Ok(false) => {}
+        Err(e) if is_bad_row(&e) => log::warn!("синк: строка {} {} пропущена — {e}", c.kind, c.key),
+        Err(e) => return Err(e),
       }
     }
     let max = changes.iter().map(|c| c.rev).max().unwrap_or(0);
@@ -523,8 +560,12 @@ impl Store {
   fn apply_one(&mut self, c: &Change) -> Result<bool> {
     let v = c.value.as_ref();
     // карточка трека, если приехала, — в кэш (иначе лайк и плейлист на этом устройстве без названий)
-    if let Some(card) = v.and_then(|v| v.get("track")).and_then(|t| serde_json::from_value::<crate::providers::Track>(t.clone()).ok()) {
-      self.upsert_tracks(std::slice::from_ref(&card))?;
+    if let Some(t) = v.and_then(|v| v.get("track")) {
+      match serde_json::from_value::<crate::providers::Track>(t.clone()) {
+        Ok(card) => Self::upsert_tracks_on(&self.db, std::slice::from_ref(&card))?,
+        // карточка не разобралась — лайк и элемент всё равно применяются; в журнал только тип и ключ
+        Err(_) => log::warn!("синк: карточка трека в {} {} не разобралась", c.kind, c.key),
+      }
     }
     let get_i = |k: &str| v.and_then(|v| v[k].as_i64()).unwrap_or_else(now_ms);
     match c.kind.as_str() {
@@ -1010,5 +1051,172 @@ mod app_open_tests {
     assert_eq!(s.app_opens(later), vec![later], "ушедшие убраны, новые остались");
     s.clear_app_opens().unwrap();
     assert!(s.app_opens(later).is_empty());
+  }
+}
+
+#[cfg(test)]
+mod playlist_apply_tests {
+  use super::*;
+  use serde_json::json;
+
+  fn change(kind: &str, key: &str, value: Option<Value>, rev: i64) -> Change {
+    Change { kind: kind.into(), key: key.into(), value, rev }
+  }
+
+  fn playlist(id: &str, rev: i64) -> Change {
+    change("playlist", id, Some(json!({ "name": "Из очереди", "created_at": 1, "updated_at": 1 })), rev)
+  }
+
+  fn item(id: &str, pl: &str, r: &str, pos: f64, rev: i64) -> Change {
+    change("playlist_item", id, Some(json!({ "playlist_id": pl, "ref": r, "position": pos, "added_at": 1 })), rev)
+  }
+
+  /// Триггер «базе не нравится строка с этим ref» — настоящее нарушение ограничения, как от битых данных.
+  fn reject_ref(s: &Store, r: &str) {
+    s.db
+      .execute_batch(&format!(
+        "CREATE TRIGGER bad_item BEFORE INSERT ON playlist_items WHEN NEW.ref = '{r}' BEGIN SELECT RAISE(ABORT, 'bad'); END;"
+      ))
+      .unwrap();
+  }
+
+  #[test]
+  fn bad_row_is_skipped_and_the_rest_applies_and_revision_moves() {
+    let mut s = Store::memory().unwrap();
+    reject_ref(&s, "sc:bad");
+    let batch = [item("i0", "pl", "sc:bad", 0.0, 1), playlist("pl", 2), item("i1", "pl", "sc:1", 1.0, 3)];
+
+    let applied = s.apply_changes(&batch).unwrap();
+
+    assert_eq!(applied, 2, "битая строка не посчитана");
+    assert_eq!(s.pulled_rev().unwrap(), 3);
+    let p = s.playlist("pl").unwrap().unwrap();
+    assert_eq!(p.name, "Из очереди");
+    assert_eq!(p.tracks.unwrap().iter().map(|t| t.track.ref_.as_str()).collect::<Vec<_>>(), ["sc:1"]);
+  }
+
+  #[test]
+  fn database_failure_still_fails_the_batch_and_keeps_revision() {
+    let mut s = Store::memory().unwrap();
+    s.db.execute_batch("DROP TABLE likes").unwrap();
+    let batch = [change("like", "sc:1", Some(json!({ "added_at": 1 })), 5), playlist("pl", 6)];
+
+    assert!(s.apply_changes(&batch).is_err());
+    assert_eq!(s.pulled_rev().unwrap(), 0);
+  }
+
+  #[test]
+  fn bad_row_classification_separates_data_from_database() {
+    let s = Store::memory().unwrap();
+    reject_ref(&s, "x");
+    let constraint: anyhow::Error = s
+      .db
+      .execute("INSERT INTO playlist_items (id, playlist_id, ref, position, added_at, rev) VALUES ('a', 'p', 'x', 0, 0, 0)", [])
+      .unwrap_err()
+      .into();
+    assert!(is_bad_row(&constraint));
+    let missing_table: anyhow::Error = s.db.execute("DELETE FROM nope", []).unwrap_err().into();
+    assert!(!is_bad_row(&missing_table));
+    assert!(!is_bad_row(&anyhow::anyhow!("что-то другое")));
+  }
+
+  #[test]
+  fn skipped_row_leaves_no_half_written_placeholder_playlist() {
+    let mut s = Store::memory().unwrap();
+    reject_ref(&s, "sc:bad");
+    let batch = [item("i0", "pl_bad", "sc:bad", 0.0, 1), item("i1", "pl_ok", "sc:1", 0.0, 2)];
+
+    assert_eq!(s.apply_changes(&batch).unwrap(), 1);
+
+    let count = |id: &str| -> i64 { s.db.query_row("SELECT COUNT(*) FROM playlists WHERE id = ?1", [id], |r| r.get(0)).unwrap() };
+    assert_eq!(count("pl_bad"), 0, "заглушка «Плейлист» от пропущенной строки откатилась");
+    assert_eq!(count("pl_ok"), 1);
+  }
+
+  #[test]
+  fn read_failure_of_own_database_fails_the_batch() {
+    let mut s = Store::memory().unwrap();
+    let batch = [playlist("pl", 4)];
+    let read_failure = |_: &mut Store, _: &Change| -> Result<bool> {
+      Err(rusqlite::Error::InvalidColumnType(0, "x".into(), rusqlite::types::Type::Null).into())
+    };
+
+    assert!(s.apply_changes_with(&batch, read_failure).is_err());
+    assert_eq!(s.pulled_rev().unwrap(), 0, "ревизия не сдвинулась");
+    let conversion: anyhow::Error =
+      rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, "x".into()).into();
+    assert!(!is_bad_row(&conversion));
+  }
+
+  #[test]
+  fn card_without_title_is_not_attached_to_outgoing_ops() {
+    let mut s = Store::memory().unwrap();
+    let mut stub = crate::providers::Track {
+      ref_: "sc:1".into(),
+      title: String::new(),
+      artist: String::new(),
+      artists: vec![],
+      album: None,
+      duration_ms: 0,
+      cover_url: None,
+      url: None,
+      explicit: false,
+      available: true,
+      plays: None,
+      tags: None,
+    };
+    s.upsert_tracks(&[stub.clone()]).unwrap();
+    s.set_like("sc:1", true).unwrap();
+    assert!(s.pending_ops(100).unwrap().ops[0].value.as_ref().unwrap().get("track").is_none(), "пустое название — без карточки");
+    stub.title = "Имя".into();
+    s.upsert_tracks(&[stub]).unwrap();
+    assert!(s.pending_ops(100).unwrap().ops[0].value.as_ref().unwrap().get("track").is_some());
+  }
+
+  #[test]
+  fn playlist_item_without_card_keeps_place_and_order() {
+    let mut s = Store::memory().unwrap();
+    let card = crate::providers::Track {
+      ref_: "sc:2".into(),
+      title: "Второй".into(),
+      artist: "a".into(),
+      artists: vec![],
+      album: None,
+      duration_ms: 1000,
+      cover_url: None,
+      url: None,
+      explicit: false,
+      available: true,
+      plays: None,
+      tags: None,
+    };
+    s.upsert_tracks(&[card]).unwrap();
+    let batch = [
+      playlist("pl", 1),
+      item("i1", "pl", "sc:1", 0.0, 2),
+      item("i2", "pl", "sc:2", 1.0, 3),
+      item("i3", "pl", "ym:3", 2.0, 4),
+    ];
+    s.apply_changes(&batch).unwrap();
+
+    let tracks = s.playlist("pl").unwrap().unwrap().tracks.unwrap();
+
+    assert_eq!(tracks.iter().map(|t| t.track.ref_.as_str()).collect::<Vec<_>>(), ["sc:1", "sc:2", "ym:3"]);
+    assert_eq!(tracks.iter().map(|t| t.item_id.as_str()).collect::<Vec<_>>(), ["i1", "i2", "i3"]);
+    assert_eq!(tracks[0].track.title, "", "карточки нет — заглушка");
+    assert_eq!(tracks[1].track.title, "Второй");
+  }
+
+  #[test]
+  fn applying_the_same_batch_twice_makes_no_duplicates() {
+    let mut s = Store::memory().unwrap();
+    let batch = [playlist("pl", 1), item("i1", "pl", "sc:1", 0.0, 2), item("i2", "pl", "sc:2", 1.0, 3)];
+
+    s.apply_changes(&batch).unwrap();
+    s.apply_changes(&batch).unwrap();
+
+    assert_eq!(s.playlists().unwrap().len(), 1);
+    let ids: Vec<String> = s.playlist("pl").unwrap().unwrap().tracks.unwrap().into_iter().map(|t| t.item_id).collect();
+    assert_eq!(ids, ["i1", "i2"]);
   }
 }

@@ -12,6 +12,9 @@ export const BACKFILL_PREFIXES = ['sc:', 'ym:'] as const
 
 interface Card {
   ref: string
+  title?: string | null
+  artist?: string | null
+  artists?: readonly unknown[] | null
   cover_url?: string | null
   duration_ms?: number | null
 }
@@ -25,13 +28,24 @@ export function needsBackfill(t: Card): boolean {
   return !t.cover_url || !((t.duration_ms ?? 0) > 0)
 }
 
-/** Старая карточка + только недостающее из свежей: обложка — если своей нет, длительность — если своя ≤ 0.
+/** Старая карточка + только недостающее из свежей: обложка — если своей нет, длительность — если своя ≤ 0,
+ *  название и артист — если свои пустые (заглушка). Непустое не трогаем.
  *  Добавить нечего — тот же объект (по ссылке), иначе новый. */
 export function mergeMissing<T extends Card>(old: T, fresh: Card): T {
+  const blank = (s?: string | null) => !s || s.trim() === ''
   const cover = !old.cover_url && fresh.cover_url ? fresh.cover_url : null
   const duration = !((old.duration_ms ?? 0) > 0) && (fresh.duration_ms ?? 0) > 0 ? fresh.duration_ms! : null
-  if (cover === null && duration === null) return old
-  return { ...old, ...(cover !== null && { cover_url: cover }), ...(duration !== null && { duration_ms: duration }) }
+  const title = blank(old.title) && !blank(fresh.title) ? fresh.title! : null
+  const artist = blank(old.artist) && !blank(fresh.artist) ? fresh.artist! : null
+  if (cover === null && duration === null && title === null && artist === null) return old
+  return {
+    ...old,
+    ...(cover !== null && { cover_url: cover }),
+    ...(duration !== null && { duration_ms: duration }),
+    ...(title !== null && { title }),
+    // пустой артист заполняется вместе со списком исполнителей — иначе строка покажет имя без ссылки на страницу
+    ...(artist !== null && { artist, ...(!old.artists?.length && fresh.artists && { artists: fresh.artists }) }),
+  }
 }
 
 /** Кого спрашивать: текущий трек первым, дальше список по порядку, без повторов; только `sc:` / `ym:`,

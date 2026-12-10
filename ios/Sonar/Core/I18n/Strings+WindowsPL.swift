@@ -1129,6 +1129,7 @@ extension I18n {
         "Неделя": "Tydzień",
         "Недоступно в офлайне": "Niedostępne offline",
         "Неизвестный исполнитель": "Nieznany wykonawca",
+        "Неизвестный трек": "Nieznany utwór",
         "Неизвестный формат экспорта": "Nieznany format eksportu",
         "Нейтральный": "Płaski",
         "Некого звать: добавь друзей в «Друзьях»": "Nie ma kogo zaprosić: dodaj znajomych w „Znajomych”",

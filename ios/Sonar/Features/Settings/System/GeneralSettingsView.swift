@@ -20,7 +20,8 @@ struct GeneralSettingsView: View {
     private var lang: Lang { currentLang() }
 
     private var syncState: SyncCardState {
-        SyncCardState.of(signedIn: account.signedIn, syncing: sync.syncing, lastSyncAt: sync.lastSyncAt, lastError: sync.lastError)
+        SyncCardState.of(signedIn: account.signedIn, syncing: sync.syncing, lastSyncAt: sync.lastSyncAt, lastError: sync.lastError,
+                         pending: sync.pending, target: sync.activeTarget, lastTarget: sync.target, storageBroken: sync.storageDegraded)
     }
 
     /// Синхронизация через сервер Sonar: лайки, плейлисты и настройки едут сами, как только вошёл (обмен раз в пару минут);
@@ -34,7 +35,7 @@ struct GeneralSettingsView: View {
                       value: syncSummary(state))
             RowDivider()
             // «сейчас играет» для selfbot: видно, уходит ли и что мешает (IOS_COMPACT Б2)
-            if state != .signedOut, let line = nowPush.status.line(time: { $0.formatted(.dateTime.hour().minute()) }) {
+            if state != .signedOut, sync.activeTarget == .server, let line = nowPush.status.line(time: { $0.formatted(.dateTime.hour().minute()) }) {
                 SystemRow(icon: .wave, title: t("«Сейчас играет» на сервере"), subtitle: line)
                 RowDivider()
             }
@@ -45,7 +46,7 @@ struct GeneralSettingsView: View {
                     Task { await sync.syncNow() }
                 }
                 // целиком — только с сервером: у ПК по Wi‑Fi снимка нет (`SyncTransport.snapshot`)
-                if sync.currentTarget() == .server {
+                if sync.activeTarget == .server {
                     RowDivider()
                     SystemButtonRow(icon: .arrowUp, title: t("Отправить всё на сервер"), subtitle: t("Сервер станет как этот iPhone"),
                                     enabled: state.canSyncNow) { confirmWhole = .send }
@@ -68,7 +69,9 @@ struct GeneralSettingsView: View {
             }
         }
         .sheet(isPresented: $showSignIn) { AuthGateView() }
+        .onAppear { sync.refreshTarget() }
         .onChange(of: account.signedIn) { _, signed in
+            sync.refreshTarget()
             if signed { showSignIn = false }
         }
     }
@@ -83,13 +86,17 @@ struct GeneralSettingsView: View {
         case .signedOut: t("Лайки, плейлисты и настройки на всех твоих устройствах")
         case .syncing: t("Синхронизирую…")
         case let .failed(message): t(message)
+        case .storageBroken: t("Лайки или плейлисты не синхронизируются: файл повреждён")
+        case .noTarget: t("Не с кем синхронизировать")
+        case let .pending(count): t("Не отправлено: {count}", ["count": String(count)])
         case .never: t("Ещё не синхронизировалось")
         case let .done(date): t("Последний обмен: {time}", ["time": date.formatted(.dateTime.hour().minute())])
+        case let .doneLan(date): t("Обмен с ПК по Wi‑Fi: {time}", ["time": date.formatted(.dateTime.hour().minute())])
         }
     }
 
     private func syncSummary(_ state: SyncCardState) -> String? {
-        guard case .done = state, let report = sync.lastReport, report.pushed + report.pulled > 0 else { return nil }
+        guard state.isDone, let report = sync.lastReport, report.pushed + report.pulled > 0 else { return nil }
         return "↑\(report.pushed) ↓\(report.pulled)"
     }
 

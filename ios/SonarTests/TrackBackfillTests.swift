@@ -30,6 +30,32 @@ final class TrackBackfillTests: XCTestCase {
         XCTAssertEqual(TrackBackfill.merge(old, track("sc:1")), old, "пустой ответ ничего не портит")
     }
 
+    func testMergeFillsBlankTitleAndArtistOnly() {
+        let ref = ArtistRef(ref: "sc:u1", name: "Артист", avatarURL: nil)
+        var stub = track("sc:1", cover: "https://c", ms: 1000, title: " ")
+        stub.artist = ""
+        var fresh = track("sc:1", cover: "https://new", ms: 5000, title: "Новое")
+        fresh.artist = "Артист"
+        fresh.artists = [ref]
+        let merged = TrackBackfill.merge(stub, fresh)
+        XCTAssertEqual(merged.title, "Новое")
+        XCTAssertEqual(merged.artist, "Артист")
+        XCTAssertEqual(merged.artists, [ref], "пустой артист берёт и список исполнителей")
+        XCTAssertEqual(merged.coverURL, "https://c")
+        XCTAssertEqual(merged.durationMs, 1000)
+
+        var own = stub
+        own.artist = "Свой"
+        own.artists = [ArtistRef(ref: "sc:own", name: "Свой", avatarURL: nil)]
+        let kept = TrackBackfill.merge(own, fresh)
+        XCTAssertEqual(kept.artist, "Свой", "непустой артист не трогаем")
+        XCTAssertEqual(kept.artists, own.artists)
+        XCTAssertEqual(kept.title, "Новое")
+
+        let named = track("sc:1", cover: "https://c", ms: 1000, title: "Своё")
+        XCTAssertEqual(TrackBackfill.merge(named, fresh).title, "Своё", "непустое название не трогаем")
+    }
+
     func testPlanPutsCurrentFirstSkipsTriedAndLimits() {
         let list = (0 ..< 30).map { track("sc:\($0)") } + [track("sc:full", cover: "c", ms: 1)]
         let batch = TrackBackfill.plan(list, first: "sc:7", tried: ["sc:0"], limit: 20)

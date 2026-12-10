@@ -193,7 +193,8 @@ impl Remote {
       return protocol::error("offline", re);
     }
     let Some(db) = self.app.try_state::<crate::commands::Db>() else { return protocol::error("sync_failed", re) };
-    if crate::sync::configured(&db.0).is_some() {
+    // сбой keyring — не выход из аккаунта: вход есть, обмен с сервером, Wi‑Fi не подменяет его
+    if !matches!(crate::sync::access(&db.0), crate::sync::Access::SignedOut) {
       return protocol::error("server_sync", re);
     }
     match sync_hub::answer(&db.0, device_id, req, re, crate::store::now_ms() / 1000).await {
@@ -293,7 +294,7 @@ pub async fn remote_set_enabled(remote: State<'_, Arc<Remote>>, on: bool) -> Res
 
 #[tauri::command]
 pub fn remote_status(remote: State<'_, Arc<Remote>>, db: State<'_, crate::commands::Db>) -> Status {
-  let lan_sync = crate::sync::configured(&db.0).is_none();
+  let lan_sync = matches!(crate::sync::access(&db.0), crate::sync::Access::SignedOut);
   let synced = db.0.lock().unwrap().hub_peers().unwrap_or_default();
   let mut g = remote.inner.lock().unwrap();
   let online = g.online();

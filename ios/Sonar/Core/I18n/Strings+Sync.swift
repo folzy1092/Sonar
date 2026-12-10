@@ -13,6 +13,10 @@ extension I18n {
         "sync::Получить": "Get",
         "Сервер теперь как этот iPhone": "The server now matches this iPhone",
         "iPhone теперь как сервер": "This iPhone now matches the server",
+        "Не отправлено: {count}": "Not sent yet: {count}",
+        "Лайки или плейлисты не синхронизируются: файл повреждён": "Likes or playlists are not syncing: the file is damaged",
+        "Не с кем синхронизировать": "Nothing to sync with",
+        "Обмен с ПК по Wi‑Fi: {time}": "Last exchange with your PC over Wi‑Fi: {time}",
     ]
     static let syncUK: [String: String] = [
         "Отправить или получить всё целиком можно только с сервером Sonar": "Надіслати чи отримати все цілком можна лише із сервером Sonar",
@@ -26,6 +30,10 @@ extension I18n {
         "sync::Получить": "Отримати",
         "Сервер теперь как этот iPhone": "Сервер тепер як цей iPhone",
         "iPhone теперь как сервер": "iPhone тепер як сервер",
+        "Не отправлено: {count}": "Не надіслано: {count}",
+        "Лайки или плейлисты не синхронизируются: файл повреждён": "Лайки або плейлисти не синхронізуються: файл пошкоджено",
+        "Не с кем синхронизировать": "Немає з ким синхронізуватися",
+        "Обмен с ПК по Wi‑Fi: {time}": "Останній обмін із ПК по Wi‑Fi: {time}",
     ]
     static let syncES: [String: String] = [
         "Отправить или получить всё целиком можно только с сервером Sonar": "Enviar o recibir todo de una vez solo funciona con el servidor de Sonar",
@@ -39,6 +47,10 @@ extension I18n {
         "sync::Получить": "Recibir",
         "Сервер теперь как этот iPhone": "El servidor ya coincide con este iPhone",
         "iPhone теперь как сервер": "El iPhone ya coincide con el servidor",
+        "Не отправлено: {count}": "Sin enviar: {count}",
+        "Лайки или плейлисты не синхронизируются: файл повреждён": "Los me gusta o las playlists no se sincronizan: el archivo está dañado",
+        "Не с кем синхронизировать": "No hay con qué sincronizar",
+        "Обмен с ПК по Wi‑Fi: {time}": "Último intercambio con el PC por Wi‑Fi: {time}",
     ]
     static let syncDE: [String: String] = [
         "Отправить или получить всё целиком можно только с сервером Sonar": "Alles auf einmal senden oder abrufen geht nur mit dem Sonar-Server",
@@ -52,6 +64,10 @@ extension I18n {
         "sync::Получить": "Abrufen",
         "Сервер теперь как этот iPhone": "Der Server entspricht jetzt diesem iPhone",
         "iPhone теперь как сервер": "Das iPhone entspricht jetzt dem Server",
+        "Не отправлено: {count}": "Noch nicht gesendet: {count}",
+        "Лайки или плейлисты не синхронизируются: файл повреждён": "Likes oder Playlists werden nicht synchronisiert: Datei beschädigt",
+        "Не с кем синхронизировать": "Es gibt nichts zum Synchronisieren",
+        "Обмен с ПК по Wi‑Fi: {time}": "Letzter Abgleich mit dem PC per WLAN: {time}",
     ]
     static let syncPL: [String: String] = [
         "Отправить или получить всё целиком можно только с сервером Sonar": "Wysłać lub pobrać wszystko naraz można tylko z serwerem Sonar",
@@ -65,5 +81,9 @@ extension I18n {
         "sync::Получить": "Pobierz",
         "Сервер теперь как этот iPhone": "Serwer jest teraz taki jak ten iPhone",
         "iPhone теперь как сервер": "iPhone jest teraz taki jak serwer",
+        "Не отправлено: {count}": "Niewysłane: {count}",
+        "Лайки или плейлисты не синхронизируются: файл повреждён": "Polubienia lub playlisty się nie synchronizują: plik jest uszkodzony",
+        "Не с кем синхронизировать": "Nie ma z czym synchronizować",
+        "Обмен с ПК по Wi‑Fi: {time}": "Ostatnia wymiana z komputerem przez Wi‑Fi: {time}",
     ]
 }

@@ -377,6 +377,11 @@ pub(crate) fn token() -> Option<String> {
   }
 }
 
+/// Вход есть, но Windows сейчас не отдал его (`Unreadable`): для синка это не «не вошёл».
+pub(crate) fn session_unreadable() -> bool {
+  matches!(local_session(), Local::Unreadable)
+}
+
 /// Текст ошибки, если запрос с входом отправлять нельзя. `Missing` — `signed_out` (после настоящего 401 токен уже
 /// стёрт); `Unreadable` — обычная ошибка, не выход: сессия цела, просто Windows её сейчас не отдал.
 fn local_refusal(local: &Local) -> Option<&'static str> {
@@ -387,7 +392,7 @@ fn local_refusal(local: &Local) -> Option<&'static str> {
   }
 }
 
-const UNREADABLE: &str = "Windows не отдал сохранённый вход Sonar — повтори через минуту";
+pub(crate) const UNREADABLE: &str = "Windows не отдал сохранённый вход Sonar — повтори через минуту";
 
 /// Настоящий `401 unauthorized`: сессию отозвали. 401 HTML от прокси (код не `unauthorized`) и неверный пароль
 /// (`bad_credentials`) — нет. Один предикат и для текста во фронт, и для стирания сессии.

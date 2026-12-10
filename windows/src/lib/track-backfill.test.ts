@@ -38,6 +38,15 @@ describe('track-backfill', () => {
     expect(mergeMissing(bare, card('sc:1', '', 0))).toBe(bare)
   })
 
+  it('merge fills empty title and artist from the fresh card', () => {
+    const stub = { ...card('sc:1'), title: '', artist: '', artists: [] as unknown[] }
+    const fresh = { ...card('sc:1'), title: 'Название', artist: 'Артист', artists: [{ ref: 'sca:1', name: 'Артист' }] }
+    expect(mergeMissing(stub, fresh)).toEqual({ ...stub, title: 'Название', artist: 'Артист', artists: fresh.artists })
+    const named = { ...card('sc:1'), title: 'Своё', artist: 'Свой' }
+    expect(mergeMissing(named, fresh)).toBe(named)
+    expect(mergeMissing(stub, { ...card('sc:1'), title: '', artist: '' })).toBe(stub)
+  })
+
   it('merge does not mutate the old card', () => {
     const old = card('sc:1')
     mergeMissing(old, card('sc:1', 'https://new', 1))

@@ -9,6 +9,7 @@ export default {
   'Добавь папку с музыкой в Настройках → Хранилище — mp3, flac, m4a, ogg, opus и wav появятся здесь.': 'Füge in Einstellungen → Speicher einen Musikordner hinzu – mp3-, flac-, m4a-, ogg-, opus- und wav-Dateien erscheinen dann hier.',
   'Музыка с этого компьютера: mp3, flac, m4a, ogg, opus и wav. Треки появятся в Медиатеке, в разделе «На этом компьютере». Их можно лайкать и добавлять в плейлисты.': 'Musik von diesem Computer: mp3, flac, m4a, ogg, opus und wav. Die Titel erscheinen in der Mediathek unter „Auf diesem Computer“; du kannst sie liken und zu Playlists hinzufügen.',
   'Неизвестный исполнитель': 'Unbekannter Künstler',
+  'Неизвестный трек': 'Unbekannter Titel',
   'Файл не найден': 'Datei nicht gefunden',
   'Найти в сервисах': 'In Diensten suchen',
   'Найти «{query}» в сервисах': '„{query}“ in Diensten suchen',

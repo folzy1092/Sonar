@@ -314,7 +314,7 @@ final class PlaylistStore {
     private func save() {
         // файл не разобрался — не затираем его пустыми списками: правки живут в памяти до перезапуска
         guard !degraded else {
-            NSLog("PlaylistStore: файл collections.json не разобран, запись пропущена")
+            CrashLog.warn("плейлисты: файл collections.json не разобран, запись пропущена, синк плейлистов отключён")
             return
         }
         let snapshot = Snapshot(playlists: playlists, albums: albums, artists: artists)

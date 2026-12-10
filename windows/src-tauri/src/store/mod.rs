@@ -249,6 +249,26 @@ pub struct Play {
   pub listened_ms: i64,
 }
 
+/// Заглушка для строки списка без карточки в кэше: только `ref`, остальное пустое. Играется по ref (`sc:` / `ym:`);
+/// у `yt:` / `sp:` дозаполнения нет, а запасное воспроизведение ищет по названию — их заглушка недоступна.
+/// В кэш заглушка не кладётся никогда, а если попала в `upsert_tracks` — пустое название ничего не затирает.
+fn stub_track(ref_: &str) -> Track {
+  Track {
+    ref_: ref_.to_owned(),
+    title: String::new(),
+    artist: String::new(),
+    artists: Vec::new(),
+    album: None,
+    duration_ms: 0,
+    cover_url: None,
+    url: None,
+    explicit: false,
+    available: !(ref_.starts_with("yt:") || ref_.starts_with("sp:")),
+    plays: None,
+    tags: None,
+  }
+}
+
 /// Трек в списке (Любимые или плейлист): сам трек + id строки и время добавления.
 /// В JSON поля трека лежат на верхнем уровне — интерфейс работает с ним как с обычным `Track`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -385,13 +405,22 @@ impl Store {
 
   pub fn upsert_tracks(&mut self, tracks: &[Track]) -> Result<()> {
     let tx = self.db.transaction()?;
+    Self::upsert_tracks_on(&tx, tracks)?;
+    tx.commit()?;
+    Ok(())
+  }
+
+  /// То же без своей транзакции: вызывается внутри уже открытой (`SAVEPOINT` синка, где `BEGIN` не вложится).
+  pub(crate) fn upsert_tracks_on(db: &Connection, tracks: &[Track]) -> Result<()> {
     {
-      let mut st = tx.prepare(
-        // теги, обложка и длительность: пустое значение известное не затирает (трек из кэша или очереди приходит
-        // без тегов, перенесённая карточка — без обложки и длительности, а дозаполненную может перебить эхо синка)
+      let mut st = db.prepare(
+        // теги, обложка, длительность, название и артист: пустое значение известное не затирает (трек из кэша или очереди
+        // приходит без тегов, перенесённая карточка — без обложки и длительности, заглушка — без названия, а
+        // дозаполненную может перебить эхо синка)
         "INSERT INTO tracks (ref, title, artist, artists_json, album_json, duration_ms, cover_url, url, fetched_at, tags)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, NULLIF(?10, ''))
-         ON CONFLICT(ref) DO UPDATE SET title = ?2, artist = ?3, artists_json = ?4, album_json = ?5,
+         ON CONFLICT(ref) DO UPDATE SET title = COALESCE(NULLIF(?2, ''), title), artist = COALESCE(NULLIF(?3, ''), artist),
+           artists_json = CASE WHEN ?3 <> '' THEN ?4 ELSE artists_json END, album_json = ?5,
            duration_ms = CASE WHEN ?6 > 0 THEN ?6 ELSE duration_ms END,
            cover_url = COALESCE(NULLIF(?7, ''), cover_url), url = ?8, fetched_at = ?9,
            tags = COALESCE(NULLIF(?10, ''), tags)",
@@ -412,7 +441,6 @@ impl Store {
         ])?;
       }
     }
-    tx.commit()?;
     Ok(())
   }
 
@@ -745,11 +773,15 @@ impl Store {
     let refs: Vec<String> = items.iter().map(|i| i.1.clone()).collect();
     let by_ref: std::collections::HashMap<String, Track> =
       self.tracks(&refs)?.into_iter().map(|t| (t.ref_.clone(), t)).collect();
+    // Карточки нет (элемент приехал раньше карточки или она не дошла) — не теряем строку и порядок: заглушка с одним
+    // ref. Название и исполнителя дотянет `track-backfill` (только `sc:` / `ym:`), по ref трек играет и так.
     p.tracks = Some(
       items
         .into_iter()
-        .filter_map(|(item_id, r, added_at, added_by)| {
-          by_ref.get(&r).map(|t| ListTrack { item_id, added_at, added_by, track: t.clone() })
+        .filter(|(_, r, _, _)| !r.is_empty())
+        .map(|(item_id, r, added_at, added_by)| {
+          let track = by_ref.get(&r).cloned().unwrap_or_else(|| stub_track(&r));
+          ListTrack { item_id, added_at, added_by, track }
         })
         .collect(),
     );
@@ -1037,6 +1069,24 @@ mod tests {
     )
     .unwrap();
     assert_eq!(s.wave_stats(30).unwrap().by_mode[0].served, 1);
+  }
+
+  #[test]
+  fn upsert_with_empty_title_and_artist_keeps_known_ones() {
+    let mut s = Store::memory().unwrap();
+    s.upsert_tracks(&[track("sc:1")]).unwrap();
+
+    s.upsert_tracks(&[Track { title: String::new(), artist: String::new(), artists: vec![], ..track("sc:1") }]).unwrap();
+
+    let got = &s.tracks(&["sc:1".into()]).unwrap()[0];
+    assert_eq!((got.title.as_str(), got.artist.as_str()), ("t", "a"));
+    assert_eq!(got.artists[0].name, "a", "список исполнителей тоже остался");
+  }
+
+  #[test]
+  fn stub_of_yt_and_sp_is_unavailable() {
+    assert!(stub_track("sc:1").available && stub_track("ym:1:2").available);
+    assert!(!stub_track("yt:abc").available && !stub_track("sp:abc").available);
   }
 
   #[test]
