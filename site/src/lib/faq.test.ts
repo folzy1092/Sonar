@@ -57,7 +57,7 @@ describe('FAQ data', () => {
 
   test('anchors linked from the site exist', () => {
     const ids = new Set(items.map((i) => i.id))
-    for (const id of ['ios', 'smartscreen', 'delete', 'report']) expect(ids.has(id)).toBe(true)
+    for (const id of ['ios', 'android', 'smartscreen', 'delete', 'report']) expect(ids.has(id)).toBe(true)
   })
 
   test('internal links in answers point to faq anchors that exist', () => {

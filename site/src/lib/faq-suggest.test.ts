@@ -29,6 +29,7 @@ describe('подбор вопросов', () => {
   it('находит вопрос по слову из заголовка', () => {
     expect(ids('Антивирус ругается на установщик')[0]).toBe('smartscreen')
     expect(ids('не могу поставить на iPhone')).toContain('ios')
+    expect(ids('как поставить на Android')).toContain('android')
     expect(ids('как удалить аккаунт')[0]).toBe('delete')
   })
 

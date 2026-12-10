@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest'
-import { compareVersions, latestEntry, megabytes, parseIosManifest, parseUpdateManifest, windowsVersionFromTag, type ChangelogEntry } from './releases'
+import { compareVersions, latestEntry, megabytes, parseAndroidManifest, parseIosManifest, parseUpdateManifest, windowsVersionFromTag, type ChangelogEntry } from './releases'
 
 const entry = (version: string, platform: 'windows' | 'ios'): ChangelogEntry => ({
   version,
@@ -75,5 +75,27 @@ describe('parseIosManifest', () => {
     expect(parseIosManifest({ build: 0, version: '0.4.1' })).toBeNull()
     expect(parseIosManifest({ build: 3, version: '<b>' })).toBeNull()
     expect(parseIosManifest(null)).toBeNull()
+  })
+})
+
+describe('parseAndroidManifest', () => {
+  test('версия, сборка и размер APK из ответа сервера', () => {
+    expect(parseAndroidManifest({ enabled: true, build: 1250, version: '0.5.0', size: 48_000_000, apk_url: 'x' })).toEqual({
+      version: '0.5.0',
+      build: 1250,
+      size: 48_000_000,
+    })
+  })
+
+  test('размера нет или он мусор — 0', () => {
+    expect(parseAndroidManifest({ build: 7, version: '0.5.0' })?.size).toBe(0)
+    expect(parseAndroidManifest({ build: 7, version: '0.5.0', size: '48' })?.size).toBe(0)
+    expect(parseAndroidManifest({ build: 7, version: '0.5.0', size: -1 })?.size).toBe(0)
+  })
+
+  test('выключено, 404 и мусор — null', () => {
+    expect(parseAndroidManifest({ enabled: false, build: 7, version: '0.5.0' })).toBeNull()
+    expect(parseAndroidManifest({ error: { code: 'not_found' } })).toBeNull()
+    expect(parseAndroidManifest(undefined)).toBeNull()
   })
 })

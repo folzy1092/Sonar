@@ -7,6 +7,7 @@ export const LINKS = {
   // выпущенная в админке сборка; пока её нет, сервер отвечает 302 на сборку CI (api/updates.py)
   windowsExe: `${SITE_URL}/downloads/release/Sonar-setup.exe`,
   iosIpa: `${SITE_URL}/downloads/release/Sonar.ipa`,
+  androidApk: `${SITE_URL}/downloads/release/Sonar.apk`,
   channel: 'https://t.me/SonarUpdates',
   bot: 'https://t.me/SonarMusicApp',
   /** «Баг / Идея» в боте открывается кнопкой; deep link ведёт прямо к ней. */

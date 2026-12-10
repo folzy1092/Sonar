@@ -10,6 +10,6 @@ const lang = langParam(Astro.params.lang)
 const { t } = useT(lang)
 ---
 
-<Base lang={lang} path="/download" title={t('Скачать')} description={t('Скачать Sonar для Windows и iPhone.')}>
+<Base lang={lang} path="/download" title={t('Скачать')} description={t('Скачать Sonar для Windows, iPhone и Android.')}>
   <Download lang={lang} headingLevel={1} />
 </Base>

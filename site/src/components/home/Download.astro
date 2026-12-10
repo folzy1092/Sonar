@@ -1,11 +1,11 @@
 ---
-// Скачать `#download` (SITE.md §3.5): вкладки Windows и iOS с бегущим индикатором и третья, Android, приглушённая:
-// сборки нет, по нажатию рядом появляется «В разработке». `#ios` / `#windows` в адресе выбирают вкладку, на iPhone
-// сразу открыта iOS. «Что нового» в блоке нет — оно в Telegram.
+// Скачать `#download` (SITE.md §3.5): вкладки Windows, iOS и Android с бегущим индикатором. `#ios` / `#windows` /
+// `#android` в адресе выбирают вкладку, на iPhone сразу открыта iOS, на Android — Android. «Что нового» в блоке нет —
+// оно в Telegram.
 import { LINKS } from '../../config'
 import { href, useT, type Lang } from '../../i18n'
 import { iosInstallSteps } from '../../lib/ios-install'
-import { IOS, latestEntry } from '../../lib/releases'
+import { ANDROID_MIN_OS, IOS, latestEntry } from '../../lib/releases'
 import Icon from '../Icon.astro'
 import VersionPick from './VersionPick.astro'
 
@@ -27,11 +27,10 @@ const IOS_STEPS = iosInstallSteps(t)
   <div class="wrap dl__wrap">
     <div class="dl__head" data-reveal>
       <p class="eyebrow">{t('Скачать')}</p>
-      <H id="dl-title" class="h2">{t('Sonar для Windows и iPhone')}</H>
+      <H id="dl-title" class="h2">{t('Sonar для Windows, iPhone и Android')}</H>
     </div>
 
     <div class="dl__box card" data-reveal style="--i: 1" data-dl>
-      <div class="dl__bar">
       <div class="dl__tabs" role="tablist" aria-label={t('Платформа')}>
         <span class="dl__indicator" aria-hidden="true"></span>
         <button type="button" role="tab" id="tab-windows" aria-controls="panel-windows" aria-selected="true" data-tab="windows">
@@ -42,14 +41,10 @@ const IOS_STEPS = iosInstallSteps(t)
           <Icon name="mc:apple-fill" />
           iPhone
         </button>
-        <button type="button" role="tab" aria-selected="false" class="dl__soon-tab" aria-disabled="true" aria-describedby="dl-soon" data-soon>
+        <button type="button" role="tab" id="tab-android" aria-controls="panel-android" aria-selected="false" tabindex="-1" data-tab="android">
           <Icon name="mc:android-fill" />
           Android
         </button>
-      </div>
-      <p class="dl__soon" id="dl-soon" role="status">
-        <span data-soon-text hidden>{t('В разработке')}</span>
-      </p>
       </div>
 
       <div class="dl__panels">
@@ -101,6 +96,30 @@ const IOS_STEPS = iosInstallSteps(t)
             </span>
           </p>
         </div>
+
+        <div class="dl__panel" role="tabpanel" id="panel-android" aria-labelledby="tab-android" data-panel="android" hidden>
+          <div class="dl__main">
+            <div>
+              <p class="dl__name">{t('APK для Android')}</p>
+              <p class="muted">{t('Android {v} и новее', { v: ANDROID_MIN_OS })}<span data-meta hidden> · <span data-android-version data-template={t('версия {v}, сборка {b}', { v: '{v}', b: '{b}' })} data-template-short={t('версия {v}', { v: '{v}' })}></span><span data-android-size data-unit={t('МБ')}></span></span></p>
+            </div>
+            <a class="btn btn--primary" href={LINKS.androidApk} download data-dl-btn>
+              <Icon name="mc:download-2-line" />
+              {t('Скачать APK')}
+            </a>
+          </div>
+          <VersionPick lang={lang} platform="android" />
+          <p class="dl__note">
+            <Icon name="mc:information-line" size={18} />
+            <span>{t('Открой скачанный APK и разреши установку из неизвестных источников, когда Android спросит.')}</span>
+          </p>
+          <p class="dl__note">
+            <Icon name="mc:question-line" size={18} />
+            <span>
+              {t('Подробно, с ответами на частые проблемы, —')} <a class="link" href={href(lang, '/faq#android')}>{t('как установить на Android')}</a>
+            </span>
+          </p>
+        </div>
       </div>
 
       <div class="dl__links">
@@ -114,12 +133,12 @@ const IOS_STEPS = iosInstallSteps(t)
 
 <script>
   import { API_URL, LINKS } from '../../config'
+  import { browserPlatform } from '../../lib/account-download'
   import { splitBuildVersion, versionText } from '../../lib/build-version'
-  import { megabytes, parseIosManifest, parseUpdateManifest } from '../../lib/releases'
+  import { megabytes, parseAndroidManifest, parseIosManifest, parseUpdateManifest } from '../../lib/releases'
   import { initBuildsLive } from '../../scripts/builds'
 
-  type Tab = 'windows' | 'ios'
-  const IOS_RE = /iPhone|iPad|iPod/i
+  type Tab = 'windows' | 'ios' | 'android'
 
   function select(box: HTMLElement, tab: Tab, focus = false): void {
     box.dataset.tab = tab
@@ -140,29 +159,22 @@ const IOS_STEPS = iosInstallSteps(t)
   function tabFromHash(): Tab | null {
     if (location.hash === '#ios') return 'ios'
     if (location.hash === '#windows') return 'windows'
+    if (location.hash === '#android') return 'android'
     return null
   }
 
-  const ua = navigator.userAgent
-  const onIos = IOS_RE.test(ua) || (ua.includes('Macintosh') && navigator.maxTouchPoints > 1)
+  const detected = browserPlatform(navigator.userAgent, navigator.maxTouchPoints)
 
   for (const box of document.querySelectorAll<HTMLElement>('[data-dl]')) {
-    select(box, tabFromHash() ?? (onIos ? 'ios' : 'windows'))
+    select(box, tabFromHash() ?? detected ?? 'windows')
     const tabs = [...box.querySelectorAll<HTMLButtonElement>('[data-tab]')]
-    // Android: сборки нет — вкладка не открывается, рядом показываем «В разработке» (фокус с клавиатуры работает)
-    const soon = box.querySelector<HTMLButtonElement>('[data-soon]')
-    const soonText = box.querySelector<HTMLElement>('[data-soon-text]')
-    soon?.addEventListener('click', () => {
-      if (soonText) soonText.hidden = false
-    })
-    // выбрали другую платформу — подпись убираем
-    tabs.forEach((btn) => btn.addEventListener('click', () => soonText && (soonText.hidden = true)))
     tabs.forEach((btn) => {
       btn.addEventListener('click', () => select(box, btn.dataset.tab as Tab))
       btn.addEventListener('keydown', (e) => {
         if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return
         e.preventDefault()
-        const next = tabs[(tabs.indexOf(btn) + 1) % tabs.length]
+        const step = e.key === 'ArrowRight' ? 1 : -1
+        const next = tabs[(tabs.indexOf(btn) + step + tabs.length) % tabs.length]
         select(box, next.dataset.tab as Tab, true)
       })
     })
@@ -225,6 +237,29 @@ const IOS_STEPS = iosInstallSteps(t)
         /* нет сети — показываем версию из сборки */
       })
   }
+
+  // Android — то же: версия и размер выпущенной сборки (`/api/updates/android/release.json`); сборки нет — строка с версией скрыта.
+  const androidEls = document.querySelectorAll<HTMLElement>('[data-android-version]')
+  if (androidEls.length > 0 && API_URL) {
+    fetch(`${API_URL}/updates/android/release.json`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((json) => {
+        const apk = parseAndroidManifest(json)
+        if (!apk) return
+        androidEls.forEach((el) => {
+          if (pickOpen(el)) return
+          el.textContent = (el.dataset.template ?? '{v} ({b})').replace('{v}', apk.version).replace('{b}', String(apk.build))
+          el.closest<HTMLElement>('[data-meta]')?.removeAttribute('hidden')
+        })
+        document.querySelectorAll<HTMLElement>('[data-android-size]').forEach((el) => {
+          if (pickOpen(el) || !apk.size) return
+          el.textContent = ` · ${megabytes(apk.size)} ${el.dataset.unit ?? ''}`
+        })
+      })
+      .catch(() => {
+        /* нет сети — версию не показываем */
+      })
+  }
 </script>
 
 <style>
@@ -272,20 +307,7 @@ const IOS_STEPS = iosInstallSteps(t)
     transition: transform 380ms var(--ease);
   }
   [data-tab='ios'] .dl__indicator { transform: translateX(100%); }
-
-  .dl__tabs .dl__soon-tab { opacity: 0.45; cursor: default; }
-  .dl__soon-tab:focus-visible { opacity: 0.8; }
-  .dl__bar { position: relative; }
-  /* подпись под вкладкой Android, в зазоре между вкладками и панелью: раскладку не двигает */
-  .dl__soon {
-    position: absolute;
-    top: calc(100% + 3px);
-    right: 14px;
-    margin: 0;
-    font-size: 13px;
-    line-height: 1.3;
-    color: var(--text-2);
-  }
+  [data-tab='android'] .dl__indicator { transform: translateX(200%); }
 
   .dl__panel {
     display: grid;

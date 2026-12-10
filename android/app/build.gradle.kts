@@ -17,7 +17,7 @@ android {
         targetSdk = 37
         // Номер сборки задаёт CI (`SONAR_BUILD`): по нему клиент сравнивает себя с лентой обновлений сервера
         versionCode = System.getenv("SONAR_BUILD")?.toIntOrNull() ?: 1
-        versionName = "0.1.0"
+        versionName = "0.6.0"
     }
 
     // Подпись release — из окружения CI; без пути к хранилищу release остаётся неподписанным (локально не нужен)

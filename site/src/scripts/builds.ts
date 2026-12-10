@@ -14,7 +14,7 @@ import { versionText } from '../lib/build-version'
 import type { Platform } from '../lib/releases'
 
 const TIMEOUT_MS = 5000
-const PLATFORMS: readonly Platform[] = ['windows', 'ios']
+const PLATFORMS: readonly Platform[] = ['windows', 'ios', 'android']
 
 async function fetchBuilds(): Promise<SiteBuilds | null> {
   if (!API_URL) return null
@@ -36,8 +36,8 @@ function initPicker(panel: HTMLElement, list: readonly SiteBuild[], lang: string
   if (!pick || !select || !button || list.length < 2) return
 
   // версия и размер — над кнопкой, один раз на блок; у выбора их не повторяем
-  const versionEl = panel.querySelector<HTMLElement>('[data-win-version], [data-ios-version]')
-  const sizeEl = panel.querySelector<HTMLElement>('[data-win-size], [data-ios-size]')
+  const versionEl = panel.querySelector<HTMLElement>('[data-win-version], [data-ios-version], [data-android-version]')
+  const sizeEl = panel.querySelector<HTMLElement>('[data-win-size], [data-ios-size], [data-android-size]')
   const currentWord = pick.dataset.currentWord ?? ''
 
   select.replaceChildren(
@@ -55,6 +55,7 @@ function initPicker(panel: HTMLElement, list: readonly SiteBuild[], lang: string
     if (versionEl) {
       const { template = '{v}', templateShort = template } = versionEl.dataset
       versionEl.textContent = versionText(b.version, b.build, template, templateShort)
+      versionEl.closest<HTMLElement>('[data-meta]')?.removeAttribute('hidden')
     }
     if (sizeEl) {
       const size = sizeLabel(b.size, sizeEl.dataset.unit ?? '')

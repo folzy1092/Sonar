@@ -21,7 +21,7 @@ const LOGO_VIEWBOX = logoRaw.match(/viewBox="([^"]+)"/)?.[1] ?? '0 0 100 100'
 <section class="hero" aria-labelledby="hero-title">
   <div class="hero__inner wrap">
     <div class="hero__text">
-      <p class="eyebrow hero__kicker" data-reveal>{t('Музыкальный плеер для Windows и iPhone')}</p>
+      <p class="eyebrow hero__kicker" data-reveal>{t('Музыкальный плеер для Windows, iPhone и Android')}</p>
       <h1 id="hero-title" class="hero__title" data-reveal style="--i: 1">
         {t('Вся твоя музыка — в одном плеере')}
       </h1>
@@ -36,6 +36,8 @@ const LOGO_VIEWBOX = logoRaw.match(/viewBox="([^"]+)"/)?.[1] ?? '0 0 100 100'
           data-download
           data-ios-href={href(lang, '/download#ios')}
           data-ios-label={t('Скачать для iPhone')}
+          data-android-href={href(lang, '/download#android')}
+          data-android-label={t('Скачать для Android')}
         >
           <Icon name="mc:download-2-line" />
           <span data-download-label>{t('Скачать для Windows')}</span>
@@ -70,21 +72,19 @@ const LOGO_VIEWBOX = logoRaw.match(/viewBox="([^"]+)"/)?.[1] ?? '0 0 100 100'
 </section>
 
 <script>
+  import { browserPlatform } from '../../lib/account-download'
   import { mountField } from '../../scripts/sonar-field'
 
-  const IOS_RE = /iPhone|iPad|iPod/i
-
-  /** iPhone и iPad (у iPadOS «Macintosh» в строке, но есть касания) → страница iOS, остальное — exe. */
-  function isIos(): boolean {
-    const ua = navigator.userAgent
-    return IOS_RE.test(ua) || (ua.includes('Macintosh') && navigator.maxTouchPoints > 1)
-  }
-
-  if (isIos()) {
+  // iPhone и iPad → страница iOS, Android → страница Android, остальное — exe.
+  const platform = browserPlatform(navigator.userAgent, navigator.maxTouchPoints)
+  if (platform === 'ios' || platform === 'android') {
     for (const a of document.querySelectorAll<HTMLAnchorElement>('[data-download]')) {
-      a.href = a.dataset.iosHref ?? a.href
+      const { iosHref, iosLabel, androidHref, androidLabel } = a.dataset
+      const href = platform === 'ios' ? iosHref : androidHref
+      const text = platform === 'ios' ? iosLabel : androidLabel
+      a.href = href ?? a.href
       const label = a.querySelector('[data-download-label]')
-      if (label && a.dataset.iosLabel) label.textContent = a.dataset.iosLabel
+      if (label && text) label.textContent = text
     }
   }
 

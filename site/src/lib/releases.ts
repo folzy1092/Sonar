@@ -4,7 +4,7 @@
 import changelog from '../../../updates/changelog.json'
 import iosUpdate from '../../../updates/ios-update.json'
 
-/** Платформы со сборками. `android` — сборок пока нет: сервер отдаёт пустой список или не отдаёт вовсе. */
+/** Платформы со сборками. Сборку Android выпускает владелец в админке; пока её нет, сервер отдаёт пустой список. */
 export type Platform = 'windows' | 'ios' | 'android'
 
 export interface ChangelogEntry {
@@ -16,6 +16,9 @@ export interface ChangelogEntry {
 }
 
 export const CHANGELOG = changelog as readonly ChangelogEntry[]
+
+/** Старшая версия Android, с которой работает приложение: minSdk 26 = Android 8.0 (`android/app/build.gradle.kts`). */
+export const ANDROID_MIN_OS = '8'
 
 export const IOS = {
   version: iosUpdate.version,
@@ -76,4 +79,17 @@ export function parseIosManifest(json: unknown): IosRelease | null {
   if (typeof version !== 'string' || !/^\d+\.\d+\.\d+$/.test(version)) return null
   if (typeof build !== 'number' || !Number.isInteger(build) || build <= 0) return null
   return { version, build }
+}
+
+export interface AndroidRelease extends IosRelease {
+  /** Размер APK в байтах; сервер не прислал — 0. */
+  size: number
+}
+
+/** Сборка из `GET /api/updates/android/release.json` (поля как у iPhone, плюс `size` в байтах); выключено, нет сборки или мусор → null. */
+export function parseAndroidManifest(json: unknown): AndroidRelease | null {
+  const base = parseIosManifest(json)
+  if (!base) return null
+  const size = (json as { size?: unknown }).size
+  return { ...base, size: typeof size === 'number' && Number.isFinite(size) && size > 0 ? size : 0 }
 }
