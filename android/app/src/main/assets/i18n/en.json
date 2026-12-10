@@ -1205,6 +1205,7 @@
  "Не удалось обновить": "Couldn't refresh",
  "Не удалось отключить: {reason}": "Could not disconnect: {reason}",
  "Не удалось открыть страницу входа. Проверь интернет и попробуй ещё раз": "Couldn't open the sign-in page. Check your internet and try again",
+ "Не удалось передать сборку установщику": "Could not hand the build to the installer",
  "Не удалось проверить обновления": "Couldn’t check for updates",
  "Не удалось проверить: {reason}": "Could not check: {reason}",
  "Не удалось прочитать cookie YouTube Music — вставь cookie вручную в «Сервисах»": "Couldn’t read the YouTube Music cookie — paste it manually in Services",

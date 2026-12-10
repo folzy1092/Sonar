@@ -1205,6 +1205,7 @@
  "Не удалось обновить": "Aktualisieren fehlgeschlagen",
  "Не удалось отключить: {reason}": "Trennen fehlgeschlagen: {reason}",
  "Не удалось открыть страницу входа. Проверь интернет и попробуй ещё раз": "Die Anmeldeseite konnte nicht geöffnet werden. Prüfe dein Internet und versuche es erneut",
+ "Не удалось передать сборку установщику": "Der Build konnte nicht an das Installationsprogramm übergeben werden",
  "Не удалось проверить обновления": "Updates konnten nicht geprüft werden",
  "Не удалось проверить: {reason}": "Prüfung fehlgeschlagen: {reason}",
  "Не удалось прочитать cookie YouTube Music — вставь cookie вручную в «Сервисах»": "Das YouTube-Music-Cookie konnte nicht gelesen werden — füg es manuell unter „Dienste“ ein",

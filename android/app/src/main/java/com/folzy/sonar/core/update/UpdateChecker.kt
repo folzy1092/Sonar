@@ -87,6 +87,18 @@ class PrefsUpdatePopupMemory(private val prefs: SharedPreferences) : UpdatePopup
     }
 }
 
+/** Всплывашка «Доступно обновление»: что с ней можно делать — чистые правила. Обязательная сборка — без «Позже». */
+object UpdatePopupRules {
+    /** Есть ли у всплывашки «Позже» (крестик). */
+    fun canPostpone(release: UpdateRelease): Boolean = !release.isRequired
+
+    /** Запоминать ли сборку как показанную при закрытии: обязательная возвращается при каждой проверке. */
+    fun remembersOnDismiss(release: UpdateRelease): Boolean = !release.isRequired
+
+    /** Показывать ли всплывашку: необязательную — один раз на сборку, обязательную — всегда. */
+    fun shouldShow(release: UpdateRelease, shownBuild: Int): Boolean = release.isRequired || shownBuild != release.build
+}
+
 /** Итог проверки. */
 sealed interface UpdateStatus {
     /** Новее нет или ничего не объявлено (`manifest == null`). */
@@ -169,7 +181,8 @@ class UpdateChecker(
         }
     }
 
-    private suspend fun fetchStatus(): UpdateStatus {
+    /** `withHistory = false` — только сама сборка, без запроса истории («что изменилось» не заполняется). */
+    private suspend fun fetchStatus(withHistory: Boolean = true): UpdateStatus {
         val channel = channel()
         val reply = source.get("updates/android/$channel.json", listOf("lang" to lang()))
             ?: return UpdateStatus.Failed("Нет связи с сервером обновлений")
@@ -179,20 +192,21 @@ class UpdateChecker(
         }
         val manifest = UpdateManifest.parse(reply.body) ?: return UpdateStatus.Failed("Сервер ответил непонятно")
         val release = UpdateRules.release(manifest, installedBuild) ?: return UpdateStatus.UpToDate(manifest.takeIf { it.enabled })
+        if (!withHistory) return UpdateStatus.Available(release)
         // что изменилось с установленной сборки; не скачалось — обновление всё равно показываем
         val entries = loadHistory(channel, since = installedBuild) ?: return UpdateStatus.Available(release)
         return UpdateStatus.Available(release.withChanges(UpdateHistoryEntry.between(installedBuild, release.build, entries)))
     }
 
-    /** Всплывашка на экране, пока её не закроют; сборка, которую уже закрывали, второй раз не показывается. */
+    /** Всплывашка на экране, пока её не закроют; сборка, которую уже закрывали, второй раз не показывается (обязательная — показывается). */
     private fun showPopup(release: UpdateRelease) {
-        if (memory.shownBuild == release.build) return
+        if (!UpdatePopupRules.shouldShow(release, memory.shownBuild)) return
         popupFlow.value = release
     }
 
-    /** «Позже» или переход к экрану — всплывашка закрыта, сборка запомнена как показанная (как на iPhone). */
+    /** «Позже» или переход к экрану — всплывашка закрыта, сборка запомнена как показанная (как на iPhone); обязательная — не запоминается. */
     fun dismissPopup() {
-        popupFlow.value?.let { memory.shownBuild = it.build }
+        popupFlow.value?.takeIf(UpdatePopupRules::remembersOnDismiss)?.let { memory.shownBuild = it.build }
         popupFlow.value = null
     }
 
@@ -203,8 +217,15 @@ class UpdateChecker(
      */
     suspend fun freshRelease(build: Int): UpdateRelease? {
         if (isOffline()) throw ApkDownloadException("Офлайн-режим: проверка выключена")
-        val result = fetchStatus()
-        if (result is UpdateStatus.Failed) throw ApkDownloadException(result.reason, result.params)
+        val fetched = fetchStatus(withHistory = false)
+        if (fetched is UpdateStatus.Failed) throw ApkDownloadException(fetched.reason, fetched.params)
+        // истории в этом ответе нет: у той же сборки оставляем уже загруженную, чтобы «Что нового» не опустело
+        val known = (statusFlow.value as? UpdateStatus.Available)?.release
+        val result = if (fetched is UpdateStatus.Available && known != null && known.build == fetched.release.build) {
+            UpdateStatus.Available(fetched.release.withChanges(known.changes))
+        } else {
+            fetched
+        }
         statusFlow.value = result
         return (result as? UpdateStatus.Available)?.release?.takeIf { it.build == build }
     }

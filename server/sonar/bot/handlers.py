@@ -699,6 +699,27 @@ def versions_screen(ctx: Ctx, user: User, tg_id: int):
 
 # ---- проверенные версии: только владелец (BOT.md §2.12) ----
 
+def published(ctx: Ctx, platform: str):
+    """Что у платформы выпущено: (закреплённый релиз | None, выпущенная на сайте сборка | None). Единственное место,
+    где решается «есть ли что скачать»: им пользуются «Управление версиями», «Шаблон Sonar» и кнопки поста."""
+    rel = ctx.releases.current(platform, None) if ctx.releases else None
+    return rel, builds.current(ctx.accounts.con, platform, "release")
+
+
+def published_url(ctx: Ctx, platform: str) -> str | None:
+    """Ссылка «Скачать»: закреплённый релиз, иначе файл выпущенной сборки на сайте, иначе None (ссылка дала бы 404)."""
+    rel, build = published(ctx, platform)
+    if rel:
+        return rel.url
+    return S.download_url(ctx.settings, platform) if build is not None else None
+
+
+def rel_admin_screen(ctx: Ctx) -> Screen:
+    """«Управление версиями»: закреплённые релизы + что реально выпущено на сайте (общая ссылка без сборки — «нет сборки»)."""
+    found = {p: published(ctx, p) for p in PLATFORMS}
+    return S.rel_admin({p: r for p, (r, _) in found.items()}, ctx.settings, {p: b for p, (_, b) in found.items()})
+
+
 async def rel_button(q: CallbackQuery, rest: str, state: FSMContext, ctx: Ctx):
     if not ctx.is_owner(q.from_user.id) or ctx.releases is None:
         return None
@@ -707,7 +728,7 @@ async def rel_button(q: CallbackQuery, rest: str, state: FSMContext, ctx: Ctx):
     rels = ctx.releases
     if action == "admin":
         await state.clear()
-        return await edit(S.rel_admin({p: rels.current(p, None) for p in PLATFORMS}, ctx.settings))
+        return await edit(rel_admin_screen(ctx))
     if action == "new" and arg in PLATFORMS:
         await state.clear()
         await state.set_state(RelAdd.url)
@@ -738,7 +759,7 @@ async def rel_button(q: CallbackQuery, rest: str, state: FSMContext, ctx: Ctx):
                            d.get("targets") or [])
         except (ReleaseError, KeyError) as err:
             await q.answer(getattr(err, "text", "Не хватает данных — начни заново"), show_alert=True)
-            return await edit(S.rel_admin({p: rels.current(p, None) for p in PLATFORMS}, ctx.settings))
+            return await edit(rel_admin_screen(ctx))
         await ctx.logs.event("📦", f"Версия {rel.platform_name} {rel.version}", q.from_user, [rel.url])
         if arg == "1":
             await send_alert(ctx, q, rel)
@@ -758,10 +779,11 @@ async def rel_button(q: CallbackQuery, rest: str, state: FSMContext, ctx: Ctx):
 
 # ---- пост в канал: только владелец ----
 
-def preset_url(ctx: Ctx, platform: str) -> str:
-    rel = ctx.releases.current(platform, None) if ctx.releases else None
-    if rel:
-        return rel.url
+def preset_url(ctx: Ctx, platform: str) -> str | None:
+    """Ссылка для кнопки поста. У Windows и iPhone без выпуска — ссылка из настроек; у Android без сборки — None."""
+    url = published_url(ctx, platform)
+    if url or platform == "android":
+        return url
     return S.download_url(ctx.settings, platform)
 
 
@@ -835,14 +857,18 @@ async def post_button(q: CallbackQuery, rest: str, state: FSMContext, ctx: Ctx):
         await state.set_state(Post.button_text)
         return await edit(S.post_ask_button_text())
     if action == "preset" and arg in PLATFORMS:
+        url = preset_url(ctx, arg)
+        if url is None:
+            await q.answer(f"Сборки {PLATFORMS[arg]} ещё нет", show_alert=True)
+            return await save_and_show()
         try:
-            d.add(PLATFORMS[arg], preset_url(ctx, arg))
+            d.add(PLATFORMS[arg], url)
         except ReleaseError as err:
             await q.answer(err.text, show_alert=True)
         return await save_and_show()
     if action == "template":
         try:
-            d.set_template(preset_url(ctx, "windows"), preset_url(ctx, "ios"))
+            d.set_template(preset_url(ctx, "windows"), preset_url(ctx, "ios"), published_url(ctx, "android"))
         except ReleaseError as err:
             await q.answer(err.text, show_alert=True)
         return await save_and_show()
@@ -874,7 +900,7 @@ async def post_button(q: CallbackQuery, rest: str, state: FSMContext, ctx: Ctx):
         await state.clear()
         await ctx.logs.event("📢", f"Пост в {channel}", q.from_user, [f"Кнопок: {len(d.buttons)} · id {sent.message_id}"])
         await q.answer("Опубликовано")
-        return await edit(S.rel_admin({p: ctx.releases.current(p, None) for p in PLATFORMS}, ctx.settings))
+        return await edit(rel_admin_screen(ctx))
     return None
 
 

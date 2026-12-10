@@ -10,6 +10,7 @@ from aiogram.types import Chat, Message, Update, User
 from sonar.bot import handlers as H
 from sonar.bot import screens as S
 from sonar.config import Settings
+from sonar.db import connect
 from sonar.posts import Draft
 
 CHAT = "https://t.me/sonarchat"
@@ -60,15 +61,24 @@ class Query:
         self.from_user = SimpleNamespace(id=owner)
         self.message = SimpleNamespace(chat=SimpleNamespace(id=owner))
         self.answers = []
+        self.alerts = []
 
     async def answer(self, text="", show_alert=False):
         self.answers.append(text)
+        if show_alert:
+            self.alerts.append(text)
 
 
-def ctx(chat_url=CHAT):
+def ctx(chat_url=CHAT, con=None, android_build=False):
+    """`android_build` — в базе выпущена сборка Android (канал «релиз»): без неё кнопки Android в посте нет."""
+    con = con or connect(":memory:")
+    if android_build:
+        con.execute("INSERT INTO builds (platform, channel, tag, version, notes_json, file, size, sha256, published_at,"
+                    " published_by) VALUES ('android', 'release', 'android-build-1', '0.1.0', '{}', 'f', 1, 'x', 1000,"
+                    " 'folzy')")
     s = Settings(owner_tg_id=1, chat_url=chat_url)
     return SimpleNamespace(settings=s, shower=Shower(), bot=Bot(), bot_username="SonarMusicApp", releases=None,
-                           is_owner=lambda tg: tg == 1)
+                           accounts=SimpleNamespace(con=con), is_owner=lambda tg: tg == 1)
 
 
 def run_post(c, action, post):
@@ -225,13 +235,21 @@ def test_only_owner_in_private_forces_fresh_status():
 # ---- шаблон и подвал поста ----
 
 def test_template_sets_download_buttons_and_turns_on_footer():
-    d, _ = run_post(ctx(), "template", Draft(chat_id=1, message_id=2))
-    assert [[t for t, _ in row] for row in d.rows()] == [["Windows", "iPhone"]]
+    d, _ = run_post(ctx(android_build=True), "template", Draft(chat_id=1, message_id=2))
+    assert [[t for t, _ in row] for row in d.rows()] == [["Windows", "iPhone", "Android"]]
     assert d.footer is True                      # чат, бот, сайт — ссылками в тексте поста, не кнопками
+
+
+def test_template_without_android_build_has_two_buttons():
+    d, q = run_post(ctx(), "template", Draft(chat_id=1, message_id=2))
+    assert [[t for t, _ in row] for row in d.rows()] == [["Windows", "iPhone"]]
+    assert d.footer is True and q.alerts == []   # тихо: шаблон просто без Android, не ошибка
 
 
 def test_template_replaces_old_buttons_and_resets_row_width():
     old = Draft(chat_id=1, message_id=2, buttons=[["Свой", "https://a.ru/x"]], per_row=3)
+    d, _ = run_post(ctx(android_build=True), "template", old)
+    assert len(d.buttons) == 3 and d.per_row == 3
     d, _ = run_post(ctx(), "template", old)
     assert len(d.buttons) == 2 and d.per_row == 2
 
@@ -241,6 +259,24 @@ def test_no_chat_button_preset():
     assert d.buttons == []
     labels = [b.text for b in buttons(S.post_builder(Draft(message_id=2), "@c", CHAT))]
     assert "+ Чат" not in labels and "Шаблон Sonar" in labels
+
+
+def test_template_and_android_preset_handlers():
+    d, _ = run_post(ctx(android_build=True), "template", Draft(chat_id=1, message_id=2))
+    assert [b[0] for b in d.buttons] == ["Windows", "iPhone", "Android"] and d.footer is True
+    assert d.buttons[2][1].endswith("/downloads/release/Sonar.apk")
+    d, q = run_post(ctx(android_build=True), "preset:android", Draft(chat_id=1, message_id=2))
+    assert d.buttons == [["Android", "https://try-sonar.ru/downloads/release/Sonar.apk"]] and q.alerts == []
+
+
+def test_android_preset_without_build_alerts_and_adds_no_button():
+    d, q = run_post(ctx(), "preset:android", Draft(chat_id=1, message_id=2))
+    assert d.buttons == [] and q.alerts == ["Сборки Android ещё нет"]
+
+
+def test_windows_and_ios_presets_keep_settings_link_without_build():
+    d, q = run_post(ctx(), "preset:windows", Draft(chat_id=1, message_id=2))
+    assert len(d.buttons) == 1 and q.alerts == []
 
 
 def test_footer_toggle_and_builder_label():

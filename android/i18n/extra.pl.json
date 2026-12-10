@@ -252,6 +252,7 @@
  "Файл обновления повреждён, скачай заново": "Plik aktualizacji jest uszkodzony, pobierz go ponownie",
  "Не хватает места на телефоне": "Brak miejsca w telefonie",
  "Установка не удалась": "Instalacja nie powiodła się",
+ "Не удалось передать сборку установщику": "Nie udało się przekazać wersji instalatorowi",
  "Файл скачался не целиком": "Plik nie pobrał się w całości",
  "Не удалось сохранить файл обновления": "Nie udało się zapisać pliku aktualizacji",
  "новая функция|новые функции|новых функций": "nowa funkcja|nowe funkcje|nowych funkcji",

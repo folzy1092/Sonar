@@ -408,3 +408,35 @@ final class SelfUpdateCoreTests: XCTestCase {
         XCTAssertEqual(seen.line, "HTTP 127.0.0.1 · манифест ✓ · Safari ✓ · сервер запуск · подкл. 0 · ipa —")
     }
 }
+
+/// Всплывашка «Доступно обновление»: правила один в один с Android `UpdatePopupRules`.
+final class UpdatePopupRulesTests: XCTestCase {
+    private func release(build: Int, required: Bool) -> UpdateRelease {
+        UpdateRelease(build: build, version: nil, title: nil, pageURL: UpdateFeed.pageURL(build: build), notes: "", isRequired: required)
+    }
+
+    func testOptionalReleaseCanBePostponedAndIsRemembered() {
+        let optional = release(build: 20, required: false)
+        XCTAssertTrue(UpdatePopupRules.canPostpone(optional))
+        XCTAssertTrue(UpdatePopupRules.remembersOnDismiss(optional))
+    }
+
+    func testRequiredReleaseHasNoPostponeAndIsNotRemembered() {
+        let required = release(build: 20, required: true)
+        XCTAssertFalse(UpdatePopupRules.canPostpone(required))
+        XCTAssertFalse(UpdatePopupRules.remembersOnDismiss(required))
+    }
+
+    func testOptionalReleaseShownOncePerBuild() {
+        let optional = release(build: 20, required: false)
+        XCTAssertTrue(UpdatePopupRules.shouldShow(optional, dismissedBuild: 0))
+        XCTAssertTrue(UpdatePopupRules.shouldShow(optional, dismissedBuild: 19))
+        XCTAssertFalse(UpdatePopupRules.shouldShow(optional, dismissedBuild: 20))
+    }
+
+    func testRequiredReleaseAlwaysShown() {
+        let required = release(build: 20, required: true)
+        XCTAssertTrue(UpdatePopupRules.shouldShow(required, dismissedBuild: 0))
+        XCTAssertTrue(UpdatePopupRules.shouldShow(required, dismissedBuild: 20))
+    }
+}

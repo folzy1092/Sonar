@@ -169,6 +169,73 @@ class UpdateCheckerTest {
         assertEquals("Офлайн-режим: проверка выключена", offline.reason)
     }
 
+    private fun requiredSource(build: Int = 30) = FakeSource { path, _ ->
+        if (path.endsWith("history")) emptyHistory else UpdateReply(200, feed(build).body.replace("\"minimum_build\":0", "\"minimum_build\":20"))
+    }
+
+    @Test
+    fun `popup rules - required build has no later and is always shown`() {
+        val optional = UpdateRelease(requireNotNull(UpdateManifest.parse(feed(30).body)), isRequired = false)
+        val required = optional.copy(isRequired = true)
+
+        assertTrue(UpdatePopupRules.canPostpone(optional))
+        assertFalse(UpdatePopupRules.canPostpone(required))
+        assertTrue(UpdatePopupRules.remembersOnDismiss(optional))
+        assertFalse(UpdatePopupRules.remembersOnDismiss(required))
+        assertFalse(UpdatePopupRules.shouldShow(optional, shownBuild = 30))
+        assertTrue(UpdatePopupRules.shouldShow(optional, shownBuild = 29))
+        assertTrue(UpdatePopupRules.shouldShow(required, shownBuild = 30))
+    }
+
+    @Test
+    fun `required popup is not remembered when it is dismissed and comes back on the next check`() = runTest {
+        val memory = FakeMemory()
+        val checker = checker(requiredSource(30), memory = memory, installed = 10)
+
+        checker.check(silent = true)
+        assertEquals(true, checker.popup.value?.isRequired)
+        checker.dismissPopup()
+
+        assertEquals(0, memory.shownBuild)
+        assertNull(checker.popup.value)
+        checker.check(silent = true)
+        assertEquals(30, checker.popup.value?.build)
+    }
+
+    @Test
+    fun `required popup shows even if the build was remembered before it became required`() = runTest {
+        val checker = checker(requiredSource(30), memory = FakeMemory(shownBuild = 30), installed = 10)
+
+        checker.check(silent = true)
+
+        assertEquals(30, checker.popup.value?.build)
+    }
+
+    @Test
+    fun `fresh release asks only the feed and keeps the history that is already loaded`() = runTest {
+        val history = UpdateReply(200, """{"items":[{"version":"0.1.9","build":25,"notes":"","sections":{"added":["А"],"changed":[],"fixed":[]}}]}""")
+        val src = FakeSource { path, _ -> if (path.endsWith("history")) history else feed(30) }
+        val checker = checker(src)
+        checker.check()
+        src.calls.clear()
+
+        val release = checker.freshRelease(30)
+
+        assertEquals(listOf("updates/android/release.json"), src.calls.map { it.first })
+        assertEquals(1, release?.changes?.size)
+        assertEquals(1, (checker.status.value as UpdateStatus.Available).release.changes.size)
+    }
+
+    @Test
+    fun `fresh release without a loaded history does not request it`() = runTest {
+        val src = source(30)
+        val checker = checker(src)
+
+        checker.freshRelease(30)
+
+        assertTrue(src.calls.none { it.first.endsWith("history") })
+    }
+
     @Test
     fun `manual check never raises the popup`() = runTest {
         val checker = checker(source(build = 30))

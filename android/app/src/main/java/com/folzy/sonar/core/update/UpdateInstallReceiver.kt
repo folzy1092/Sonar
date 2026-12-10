@@ -4,14 +4,16 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageInstaller
+import android.os.Build
 import androidx.core.content.IntentCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ProcessLifecycleOwner
 import com.folzy.sonar.SonarApp
 
 // Ответ системного установщика на сессию из `PackageSessionInstaller` (не exported, вызывается только PendingIntent'ом
-// нашей сессии). Нужно подтверждение — пробуем открыть системное окно; из фона Android 10+ его глушит, поэтому окно ещё
-// и запоминается в стадии `AwaitingUser`: экран «Обновление» откроет его, когда пользователь вернётся в приложение.
+// нашей сессии). Нужно подтверждение — `ApkInstaller.confirmationPlan` решает: на экране и в фоне Android 8–9 окно
+// открываем сразу; из фона Android 10+ его глушит, поэтому окно только запоминается в стадии `AwaitingUser`, а экран
+// «Обновление» откроет его, когда пользователь вернётся в приложение.
 // Остальное — в стадию экрана «Обновление». Зеркала нет: iPhone ставит через InstallServer.
 
 class UpdateInstallReceiver : BroadcastReceiver() {
@@ -25,8 +27,8 @@ class UpdateInstallReceiver : BroadcastReceiver() {
             return
         }
         val window = ConfirmWindow { host -> host.startActivity(Intent(confirm).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
-        runCatching { window.open(context) }
         val visible = ProcessLifecycleOwner.get().lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
-        installer.onConfirmationNeeded(window, appVisible = visible)
+        // `true` — открыть сейчас; первое окно в работе, окно в ожидании или фон Android 10+ — `false`
+        if (installer.onConfirmationNeeded(window, appVisible = visible, sdk = Build.VERSION.SDK_INT)) runCatching { window.open(context) }
     }
 }

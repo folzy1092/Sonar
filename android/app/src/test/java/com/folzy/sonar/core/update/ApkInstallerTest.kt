@@ -22,6 +22,10 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
+// Android 9 (API 28) и Android 10 (API 29): граница, с которой фон глушит запуск окна
+private const val SDK_P = 28
+private const val SDK_Q = 29
+
 class ApkInstallerTest {
     @get:Rule
     val folder = TemporaryFolder()
@@ -320,6 +324,95 @@ class ApkInstallerTest {
 
     @OptIn(ExperimentalCoroutinesApi::class)
     @Test
+    fun `io error from the system installer is not reported as no connection`() = runTest {
+        val file = folder.newFile("Sonar-44.apk")
+        val installer = installer(FakeDownloader { file }, FakeSystem(failure = IOException("disk")))
+
+        installer.start(release())
+        advanceUntilIdle()
+
+        assertEquals(InstallStage.Failed("Не удалось передать сборку установщику"), installer.stage.value)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `installer window opens once while the first one is in work and again after the result`() = runTest {
+        val file = folder.newFile("Sonar-45.apk")
+        val system = FakeSystem()
+        val installer = installer(FakeDownloader { file }, system)
+        val window = ConfirmWindow { }
+
+        assertTrue(installer.onConfirmationNeeded(window, appVisible = true, sdk = SDK_P))
+        assertFalse(installer.onConfirmationNeeded(window, appVisible = true, sdk = SDK_P))
+        installer.start(release())
+        advanceUntilIdle()
+        assertTrue(system.committed.isEmpty())
+        assertEquals(InstallStage.Confirming, installer.stage.value)
+
+        installer.onOutcome(InstallOutcome.Failure("Установка отменена"))
+        assertFalse(installer.isHandedOver)
+        installer.start(release())
+        advanceUntilIdle()
+        assertEquals(listOf(file), system.committed)
+        assertTrue(installer.onConfirmationNeeded(window, appVisible = true, sdk = SDK_P))
+    }
+
+    @Test
+    fun `confirmation plan opens at once on screen and in the background before Android 10, waits otherwise`() {
+        assertEquals(ConfirmationPlan.OpenNow, confirmationPlan(appVisible = true, sdk = SDK_P))
+        assertEquals(ConfirmationPlan.OpenNow, confirmationPlan(appVisible = true, sdk = SDK_Q))
+        assertEquals(ConfirmationPlan.OpenNow, confirmationPlan(appVisible = false, sdk = SDK_P))
+        assertEquals(ConfirmationPlan.WaitForReturn, confirmationPlan(appVisible = false, sdk = SDK_Q))
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `window waiting in the background on Android 10 is not opened twice by repeated answers or taken twice`() = runTest {
+        val installer = installer(FakeDownloader { folder.newFile("w2.apk") }, FakeSystem())
+        val window = ConfirmWindow { }
+
+        assertFalse(installer.onConfirmationNeeded(window, appVisible = false, sdk = SDK_Q))
+        assertEquals(InstallStage.AwaitingUser(window), installer.stage.value)
+        assertFalse(installer.onConfirmationNeeded(window, appVisible = false, sdk = SDK_Q))
+        assertEquals(window, installer.takeConfirmation())
+        assertNull(installer.takeConfirmation())
+        assertFalse(installer.onConfirmationNeeded(window, appVisible = true, sdk = SDK_Q))
+
+        installer.cancel()
+        assertTrue(installer.onConfirmationNeeded(window, appVisible = true, sdk = SDK_Q))
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `background on Android 9 opens the window at once and return to the app does not open a second one`() = runTest {
+        val installer = installer(FakeDownloader { folder.newFile("w3.apk") }, FakeSystem())
+        val window = ConfirmWindow { }
+
+        assertTrue(installer.onConfirmationNeeded(window, appVisible = false, sdk = SDK_P))
+        assertEquals(InstallStage.Confirming, installer.stage.value)
+        assertTrue(installer.isHandedOver)
+        assertNull(installer.takeConfirmation())
+        assertFalse(installer.onConfirmationNeeded(window, appVisible = false, sdk = SDK_P))
+        assertNull(installer.takeConfirmation())
+
+        installer.onOutcome(InstallOutcome.Failure("Установка отменена"))
+        assertTrue(installer.onConfirmationNeeded(window, appVisible = false, sdk = SDK_P))
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `on screen the window opens once on any Android`() = runTest {
+        val installer = installer(FakeDownloader { folder.newFile("w4.apk") }, FakeSystem())
+        val window = ConfirmWindow { }
+
+        assertTrue(installer.onConfirmationNeeded(window, appVisible = true, sdk = SDK_Q))
+        assertEquals(InstallStage.Confirming, installer.stage.value)
+        assertNull(installer.takeConfirmation())
+        assertFalse(installer.onConfirmationNeeded(window, appVisible = true, sdk = SDK_Q))
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
     fun `any other exception ends in failed instead of crashing the app`() = runTest {
         val file = folder.newFile("Sonar-42.apk")
         for (error in listOf(IllegalArgumentException("bad url"), UnsupportedOperationException(), NullPointerException())) {
@@ -518,7 +611,7 @@ class ApkInstallerTest {
         val installer = installer(FakeDownloader { folder.newFile("w.apk") }, FakeSystem())
         val window = ConfirmWindow { }
 
-        installer.onConfirmationNeeded(window, appVisible = false)
+        installer.onConfirmationNeeded(window, appVisible = false, sdk = SDK_Q)
         assertEquals(InstallStage.AwaitingUser(window), installer.stage.value)
 
         assertEquals(window, installer.takeConfirmation())
@@ -531,7 +624,7 @@ class ApkInstallerTest {
     fun `confirmation with the app on screen is already open`() = runTest {
         val installer = installer(FakeDownloader { folder.newFile("v.apk") }, FakeSystem())
 
-        installer.onConfirmationNeeded(ConfirmWindow { }, appVisible = true)
+        installer.onConfirmationNeeded(ConfirmWindow { }, appVisible = true, sdk = SDK_Q)
 
         assertEquals(InstallStage.Confirming, installer.stage.value)
         assertNull(installer.takeConfirmation())

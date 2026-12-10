@@ -4,6 +4,21 @@ import FoundationNetworking // тесты логики на Linux
 #endif
 import Observation
 
+/// Всплывашка «Доступно обновление»: что с ней можно делать — чистые правила. Обязательная сборка — без «Позже».
+/// Менять в обоих местах: Android `UpdateChecker.kt` `UpdatePopupRules`.
+enum UpdatePopupRules {
+    /// Есть ли у всплывашки «Позже» (крестик).
+    nonisolated static func canPostpone(_ release: UpdateRelease) -> Bool { !release.isRequired }
+
+    /// Запоминать ли сборку как показанную при закрытии: обязательная возвращается при каждой проверке.
+    nonisolated static func remembersOnDismiss(_ release: UpdateRelease) -> Bool { !release.isRequired }
+
+    /// Показывать ли всплывашку: необязательную — один раз на сборку, обязательную — всегда.
+    nonisolated static func shouldShow(_ release: UpdateRelease, dismissedBuild: Int) -> Bool {
+        release.isRequired || dismissedBuild != release.build
+    }
+}
+
 /// Проверка обновлений (SETTINGS.md «Автообновление»): при запуске и раз в 6 часов, если включено
 /// `update.auto_check`. Спрашивает только сервер Sonar (канал `update.channel`). Нашлась новая
 /// сборка — всплывашка снизу (один раз на сборку) и бейдж на «Обновлениях» в профиле.
@@ -97,14 +112,15 @@ final class UpdateChecker {
         }
         status = result
         lastChecked = Date()
-        if case let .available(release) = result, silent, defaults.integer(forKey: Self.dismissedKey) != release.build {
+        if case let .available(release) = result, silent,
+           UpdatePopupRules.shouldShow(release, dismissedBuild: defaults.integer(forKey: Self.dismissedKey)) {
             popup = release
         }
     }
 
-    /// «Позже» — больше не показывать всплывашку для этой сборки (бейдж остаётся).
+    /// «Позже» — больше не показывать всплывашку для этой сборки (бейдж остаётся). Обязательную сборку не запоминаем.
     func dismissPopup() {
-        if let popup { defaults.set(popup.build, forKey: Self.dismissedKey) }
+        if let popup, UpdatePopupRules.remembersOnDismiss(popup) { defaults.set(popup.build, forKey: Self.dismissedKey) }
         popup = nil
     }
 

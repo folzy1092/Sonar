@@ -1205,6 +1205,7 @@
  "Не удалось обновить": "No se pudo actualizar",
  "Не удалось отключить: {reason}": "No se pudo desconectar: {reason}",
  "Не удалось открыть страницу входа. Проверь интернет и попробуй ещё раз": "No se pudo abrir la página de inicio de sesión. Comprueba tu conexión e inténtalo de nuevo",
+ "Не удалось передать сборку установщику": "No se pudo pasar la versión al instalador",
  "Не удалось проверить обновления": "No se pudo buscar actualizaciones",
  "Не удалось проверить: {reason}": "No se pudo comprobar: {reason}",
  "Не удалось прочитать cookie YouTube Music — вставь cookie вручную в «Сервисах»": "No se pudo leer la cookie de YouTube Music — pégala a mano en Servicios",

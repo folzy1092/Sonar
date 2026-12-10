@@ -476,12 +476,20 @@ def _audience(r: Release) -> str:
     return ("только: " if r.audience == "only" else "всем, кроме: ") + h(names)
 
 
-def rel_admin(current: dict[str, Release | None], s: Settings) -> Screen:
+def rel_admin(current: dict[str, Release | None], s: Settings, published: dict | None = None) -> Screen:
+    """`current` — закреплённые релизы; `published` — {платформа: Build | None}, выпущенные на сайте (`builds`, канал
+    «релиз»). Общую ссылку показываем, только если по ней есть сборка, иначе — «нет сборки» (ссылка дала бы 404)."""
+    published = published or {}
     rows = []
     for key, name in PLATFORMS.items():
         r = current.get(key)
-        fallback = download_url(s, key)
-        rows.append(f"<b>{name}</b>: " + (f"{h(r.version)} · {_audience(r)}" if r else f"общая ссылка ({h(fallback)})"))
+        if r:
+            rest = f"{h(r.version)} · {_audience(r)}"
+        elif published.get(key) is not None:
+            rest = f"общая ссылка ({h(download_url(s, key))})"
+        else:
+            rest = "нет сборки"
+        rows.append(f"<b>{name}</b>: {rest}")
     return Screen(
         html=f"{e('versions')} <b>Управление версиями</b>\n"
         + quote("\n".join(rows), "Сейчас у всех")
@@ -586,7 +594,8 @@ def post_builder(d: Draft, channel: str, chat_url: str | None = None) -> Screen:
         + quote(f"Подвал со ссылками в тексте «бот · сайт · Sonar Chat · Баг или идея»: <b>{footer}</b>.\n"
                 f"Канал: {h(channel)}. «Предпросмотр» пришлёт пост сюда — так он будет выглядеть."),
         kb=[[Btn("+ Своя кнопка", "success", "post:add")],
-            [Btn("+ Windows", "logo_windows", "post:preset:windows"), Btn("+ iPhone", "logo_apple", "post:preset:ios")],
+            [Btn("+ Windows", "logo_windows", "post:preset:windows"), Btn("+ iPhone", "logo_apple", "post:preset:ios"),
+             Btn("+ Android", "logo_android", "post:preset:android")],
             presets,
             [Btn(f"В ряд: {d.per_row}", "refresh", "post:row"), Btn("Убрать последнюю", "revoke", "post:pop")],
             [Btn("Подвал: вкл" if d.footer else "Подвал: выкл", "info", "post:footer")],

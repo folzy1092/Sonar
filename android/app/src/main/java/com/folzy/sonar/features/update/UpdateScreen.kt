@@ -60,6 +60,8 @@ import com.folzy.sonar.core.update.UpdateRelease
 import com.folzy.sonar.core.update.UpdateStatus
 import com.folzy.sonar.features.account.AuthPrimaryButton
 import com.folzy.sonar.features.account.AuthSecondaryButton
+import com.folzy.sonar.ui.theme.IconSize
+import com.folzy.sonar.ui.theme.Line
 import com.folzy.sonar.ui.theme.Sp
 import com.folzy.sonar.ui.theme.Theme
 import com.folzy.sonar.ui.theme.TypeScale
@@ -69,8 +71,12 @@ import kotlinx.coroutines.launch
 // скачивания и «Что нового» по пропущенным выпускам. Открывается из всплывашки и из «Обновлений» в профиле. Подписи IPA и
 // сертификата нет: «Обновить» качает APK и открывает системный установщик Android.
 
+// 22 — как у всплывашки обновления; Theme.cardRadius (18) отличается на 4dp
 private val CardRadius = 22.dp
-private val ProgressHeight = 6.dp
+// 18 — поле карточки, как у iPhone (`UpdateView.swift`); у `Sp` такого шага нет (s4 = 16)
+private val CardPadding = 18.dp
+private val StatusIconSide = 22.dp // как `.frame(width: 22)` строки статуса на iPhone
+private val ProgressHeight = 6.dp // высота полосы, не отступ
 
 /** Отступы списка экрана под шапку и панель: поле экрана + то, что заняла оболочка. */
 @Composable
@@ -141,7 +147,7 @@ private fun VersionHeader(release: UpdateRelease?) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Sp.s3)) {
             VersionBlock(t("Текущая"), installedLabel(), accent = false)
             if (release != null) {
-                Icon(painterResource(R.drawable.ic_arrow_right), contentDescription = null, tint = Theme.textTertiary, modifier = Modifier.size(20.dp))
+                Icon(painterResource(R.drawable.ic_arrow_right), contentDescription = null, tint = Theme.textTertiary, modifier = Modifier.size(IconSize.m))
                 VersionBlock(t("Новая"), release.label, accent = true)
             }
         }
@@ -164,7 +170,7 @@ internal fun installedLabel(): String = UpdateUiLogic.installedLabel(BuildConfig
 
 @Composable
 private fun VersionBlock(caption: String, value: String, accent: Boolean) {
-    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) { // 2 — как на iPhone, не шаг `Sp`
         Text(caption, style = TypeScale.meta.style(FontWeight.Medium), color = Theme.textTertiary)
         Text(value, style = TypeScale.sub.style(FontWeight.Bold, mono = true), color = if (accent) Theme.accent else Theme.text)
     }
@@ -180,12 +186,12 @@ internal fun StatusBlock() {
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     Column(verticalArrangement = Arrangement.spacedBy(Sp.s3)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Sp.s3)) {
-            Box(Modifier.size(22.dp), contentAlignment = Alignment.Center) {
+            Box(Modifier.size(StatusIconSide), contentAlignment = Alignment.Center) {
                 when {
-                    checking -> CircularProgressIndicator(color = Theme.textSecondary, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
-                    offline && status !is UpdateStatus.Available -> Icon(painterResource(R.drawable.ic_info), null, tint = Theme.textSecondary, modifier = Modifier.size(22.dp))
-                    status is UpdateStatus.Failed -> Icon(painterResource(R.drawable.ic_info), null, tint = Theme.danger, modifier = Modifier.size(22.dp))
-                    else -> Icon(painterResource(R.drawable.ic_check_fill), null, tint = Theme.success, modifier = Modifier.size(22.dp))
+                    checking -> CircularProgressIndicator(color = Theme.textSecondary, strokeWidth = Line.strong, modifier = Modifier.size(18.dp))
+                    offline && status !is UpdateStatus.Available -> Icon(painterResource(R.drawable.ic_info), null, tint = Theme.textSecondary, modifier = Modifier.size(StatusIconSide))
+                    status is UpdateStatus.Failed -> Icon(painterResource(R.drawable.ic_info), null, tint = Theme.danger, modifier = Modifier.size(StatusIconSide))
+                    else -> Icon(painterResource(R.drawable.ic_check_fill), null, tint = Theme.success, modifier = Modifier.size(StatusIconSide))
                 }
             }
             Text(UpdateUiLogic.statusText(status, checking, offline), style = TypeScale.body.style(FontWeight.Medium), color = Theme.text)
@@ -304,7 +310,7 @@ internal fun ReleaseCard(entry: UpdateHistoryEntry, installed: Boolean) {
                     t("УСТАНОВЛЕНА"),
                     style = TypeScale.meta.style(FontWeight.Bold),
                     color = Theme.accentInk,
-                    modifier = Modifier.background(Theme.accent, CircleShape).padding(horizontal = 6.dp, vertical = 2.dp),
+                    modifier = Modifier.background(Theme.accent, CircleShape).padding(horizontal = 6.dp, vertical = 2.dp) // 6/2 — как плашка «УСТАНОВЛЕНА» на iPhone,
                 )
             }
         }
@@ -336,7 +342,7 @@ private fun Badge(text: String, tint: Color) {
         text,
         style = TypeScale.meta.style(FontWeight.Bold),
         color = tint,
-        modifier = Modifier.background(tint.copy(alpha = 0.14f), CircleShape).padding(horizontal = Sp.s2, vertical = 3.dp),
+        modifier = Modifier.background(tint.copy(alpha = 0.14f), CircleShape).padding(horizontal = Sp.s2, vertical = 3.dp) // 3 — как на iPhone,
     )
 }
 
@@ -351,8 +357,8 @@ internal fun CardColumn(
     Column(
         modifier
             .background(Theme.card, shape)
-            .border(BorderStroke(1.dp, Theme.line), shape)
-            .padding(Sp.s4 + 2.dp),
+            .border(BorderStroke(Line.hair, Theme.line), shape)
+            .padding(CardPadding),
         verticalArrangement = Arrangement.spacedBy(spacing),
         content = content,
     )

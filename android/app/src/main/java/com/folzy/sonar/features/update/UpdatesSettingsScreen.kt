@@ -42,6 +42,8 @@ import com.folzy.sonar.features.settings.LinkRow
 import com.folzy.sonar.features.settings.SettingsSection
 import com.folzy.sonar.features.settings.ToggleRow
 import com.folzy.sonar.ui.components.pressable
+import com.folzy.sonar.ui.theme.IconSize
+import com.folzy.sonar.ui.theme.Line
 import com.folzy.sonar.ui.theme.Sp
 import com.folzy.sonar.ui.theme.Theme
 import com.folzy.sonar.ui.theme.TypeScale
@@ -51,9 +53,13 @@ import kotlinx.coroutines.launch
 // автоматически», канал (только тем, кому сервер открыл больше одного — `build_channels`), «Что нового» по последним
 // выпускам канала. Сертификата и архива IPA на Android нет: ставится APK через системный установщик.
 
+// 52 — плитка под значок: токена такого размера нет (Ctl.l = 48, разница 4dp)
 private val IconBadge = 52.dp
+// Радиусы и размеры — не отступы, `Sp` не подставлять: значок 14 как на iPhone, плитка канала 16 (на iPhone плиток нет).
+private val IconBadgeRadius = 14.dp
 private val TileRadius = 16.dp
 private val TileIcon = 22.dp
+private val TileSelectedBorder = 1.5.dp
 
 /** Ссылка из настроек на экран «Обновления»: справа — установленная версия, а если есть новее — «Доступно». */
 @Composable
@@ -150,10 +156,10 @@ fun UpdatesSettingsScreen(onOpenUpdate: () -> Unit, contentPadding: PaddingValue
 @Composable
 private fun AppHeader() {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Sp.s3)) {
-        Box(Modifier.size(IconBadge).background(Theme.accent, RoundedCornerShape(14.dp)), contentAlignment = Alignment.Center) {
-            Icon(painterResource(R.drawable.ic_wave), contentDescription = null, tint = Theme.accentInk, modifier = Modifier.size(28.dp))
+        Box(Modifier.size(IconBadge).background(Theme.accent, RoundedCornerShape(IconBadgeRadius)), contentAlignment = Alignment.Center) {
+            Icon(painterResource(R.drawable.ic_wave), contentDescription = null, tint = Theme.accentInk, modifier = Modifier.size(28.dp)) // 28: между IconSize.l (24) и Ctl.s (32), токена нет
         }
-        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) { // 3 — как на iPhone
             Text("Sonar ${installedLabel()}", style = TypeScale.sub.style(FontWeight.Bold, mono = true), color = Theme.text)
             Text(t("для Android"), style = TypeScale.meta.style(), color = Theme.textSecondary)
         }
@@ -169,7 +175,7 @@ private fun AvailableCard(title: String, subtitle: String, onClick: () -> Unit) 
             .fillMaxWidth()
             .pressable(scale = 0.99f, onClick = onClick)
             .background(Theme.accent.copy(alpha = 0.14f), shape)
-            .border(BorderStroke(1.dp, Theme.accent.copy(alpha = 0.5f)), shape)
+            .border(BorderStroke(Line.hair, Theme.accent.copy(alpha = 0.5f)), shape)
             .padding(Sp.s4),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(Sp.s3),
@@ -178,7 +184,7 @@ private fun AvailableCard(title: String, subtitle: String, onClick: () -> Unit) 
             Text(title, style = TypeScale.body.style(FontWeight.SemiBold), color = Theme.text)
             if (subtitle.isNotEmpty()) Text(subtitle, style = TypeScale.meta.style(), color = Theme.textSecondary)
         }
-        Icon(painterResource(R.drawable.ic_chevron_right), contentDescription = null, tint = Theme.textTertiary, modifier = Modifier.size(24.dp))
+        Icon(painterResource(R.drawable.ic_chevron_right), contentDescription = null, tint = Theme.textTertiary, modifier = Modifier.size(IconSize.l))
     }
 }
 
@@ -209,7 +215,7 @@ private fun ChannelTile(channel: String, selected: Boolean, onClick: () -> Unit,
         modifier
             .pressable(scale = 0.97f, onClick = onClick)
             .background(if (selected) Theme.accent.copy(alpha = 0.14f) else Theme.card, shape)
-            .border(BorderStroke(if (selected) 1.5.dp else 1.dp, border), shape)
+            .border(BorderStroke(if (selected) TileSelectedBorder else Line.hair, border), shape)
             .padding(Sp.s3),
         verticalArrangement = Arrangement.spacedBy(Sp.s1),
     ) {
@@ -222,6 +228,6 @@ private fun ChannelTile(channel: String, selected: Boolean, onClick: () -> Unit,
 @Composable
 private fun Loading() {
     Box(Modifier.fillMaxWidth().padding(top = Sp.s5), contentAlignment = Alignment.Center) {
-        CircularProgressIndicator(color = Theme.textSecondary, strokeWidth = 2.dp, modifier = Modifier.size(24.dp))
+        CircularProgressIndicator(color = Theme.textSecondary, strokeWidth = Line.strong, modifier = Modifier.size(IconSize.l))
     }
 }

@@ -26,20 +26,27 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.folzy.sonar.R
 import com.folzy.sonar.core.i18n.t
+import com.folzy.sonar.core.update.UpdatePopupRules
 import com.folzy.sonar.core.update.UpdateRelease
 import com.folzy.sonar.features.account.AuthPrimaryButton
 import com.folzy.sonar.features.account.AuthSecondaryButton
 import com.folzy.sonar.ui.components.pressable
+import com.folzy.sonar.ui.theme.IconSize
+import com.folzy.sonar.ui.theme.Line
 import com.folzy.sonar.ui.theme.Sp
 import com.folzy.sonar.ui.theme.Theme
 import com.folzy.sonar.ui.theme.TypeScale
 
 // Всплывашка «Доступно обновление» над нижней панелью (`UpdatePopup.swift` iPhone): появляется, когда фоновая проверка нашла
-// новую сборку; закрывается только нажатием — «Позже» (крестик), «Подробнее» или «Обновить». Позицию задаёт корень приложения.
+// новую сборку; закрывается только нажатием — «Позже» (крестик), «Подробнее» или «Обновить»; у обязательной сборки («Позже» нет) — только «Подробнее» и «Обновить». Позицию задаёт корень приложения.
 
+// 22 — свой радиус всплывашки: ближайший токен Theme.cardRadius (18) сдвинул бы больше чем на 2dp
 private val PopupRadius = 22.dp
+// Размеры как в `UpdatePopup.swift`: значок 38, крестик 30, радиус значка 12, тень 24 (это не отступы — `Sp` не годится).
 private val BadgeSide = 38.dp
+private val BadgeRadius = 12.dp
 private val CloseSide = 30.dp
+private val ShadowElevation = 24.dp
 private const val PREVIEW_LINES = 3
 
 @Composable
@@ -56,29 +63,31 @@ fun UpdatePopup(
     Column(
         modifier
             .fillMaxWidth()
-            .shadow(24.dp, shape)
+            .shadow(ShadowElevation, shape)
             .background(Theme.raisedHigh, shape)
-            .border(BorderStroke(1.dp, Theme.line), shape)
+            .border(BorderStroke(Line.hair, Theme.line), shape)
             .padding(Sp.s3),
         verticalArrangement = Arrangement.spacedBy(Sp.s3),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Sp.s3)) {
-            Box(Modifier.size(BadgeSide).background(Theme.accent, RoundedCornerShape(12.dp)), contentAlignment = Alignment.Center) {
-                Icon(painterResource(R.drawable.ic_arrow_down), contentDescription = null, tint = Theme.accentInk, modifier = Modifier.size(20.dp))
+            Box(Modifier.size(BadgeSide).background(Theme.accent, RoundedCornerShape(BadgeRadius)), contentAlignment = Alignment.Center) {
+                Icon(painterResource(R.drawable.ic_arrow_down), contentDescription = null, tint = Theme.accentInk, modifier = Modifier.size(IconSize.m))
             }
             Column(Modifier.weight(1f)) {
                 Text(t("Доступно обновление"), style = TypeScale.body.style(FontWeight.SemiBold), color = Theme.text, maxLines = 1)
                 Text("Sonar ${release.label}", style = TypeScale.small.style(mono = true), color = Theme.textSecondary, maxLines = 1)
             }
-            Box(
-                Modifier
-                    .size(CloseSide)
-                    .background(Theme.line, CircleShape)
-                    .pressable(scale = 0.9f, onClick = onLater)
-                    .semantics { contentDescription = later },
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(painterResource(R.drawable.ic_close), contentDescription = null, tint = Theme.textSecondary, modifier = Modifier.size(16.dp))
+            if (UpdatePopupRules.canPostpone(release)) {
+                Box(
+                    Modifier
+                        .size(CloseSide)
+                        .background(Theme.line, CircleShape)
+                        .pressable(scale = 0.9f, onClick = onLater)
+                        .semantics { contentDescription = later },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(painterResource(R.drawable.ic_close), contentDescription = null, tint = Theme.textSecondary, modifier = Modifier.size(IconSize.s))
+                }
             }
         }
         if (lines.isNotEmpty()) {

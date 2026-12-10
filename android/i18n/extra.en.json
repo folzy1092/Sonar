@@ -252,6 +252,7 @@
  "Файл обновления повреждён, скачай заново": "The update file is damaged, download it again",
  "Не хватает места на телефоне": "Not enough space on the phone",
  "Установка не удалась": "Install failed",
+ "Не удалось передать сборку установщику": "Could not hand the build to the installer",
  "Файл скачался не целиком": "The file did not download completely",
  "Не удалось сохранить файл обновления": "Could not save the update file",
  "новая функция|новые функции|новых функций": "new feature|new features",

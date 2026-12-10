@@ -101,9 +101,64 @@ def test_android_is_a_release_platform(rels):
     r = rels.add("android", "", apk)
     assert r.version == "android-build-300" and r.platform_name == "Android"
     assert version_from_url("https://github.com/folzy1092/Sonar/releases/download/android-latest/Sonar.apk") is None
-    screen = S.rel_admin({"windows": None, "ios": None, "android": None}, s)
-    assert "Android" in screen.html and "downloads/release/Sonar.apk" in screen.html
+    screen = S.rel_admin({"windows": None, "ios": None, "android": r}, s)
+    assert "Android</b>: android-build-300" in screen.html
     assert [b.cb for row in screen.kb[:2] for b in row if "android" in (b.cb or "")] == ["rel:new:android", "rel:list:android"]
+
+
+def _admin_rows(screen) -> dict[str, str]:
+    lines = screen.html.split("<b>")[1:]
+    return {ln.split("</b>")[0]: ln.split("</b>: ", 1)[1].split("\n")[0].removesuffix("</blockquote>") for ln in lines if "</b>: " in ln}
+
+
+def test_rel_admin_shows_general_link_only_when_build_is_published(rels):
+    from types import SimpleNamespace
+    s = Settings()
+    pinned = rels.add("ios", "build 229", IPA)
+    build = SimpleNamespace(version="0.1.0", build=14)
+    screen = S.rel_admin({"windows": None, "ios": pinned, "android": None}, s, {"windows": build, "ios": None, "android": None})
+    rows = _admin_rows(screen)
+    assert rows["Windows"] == f"общая ссылка ({s.download_url})"      # релиза нет, но сборка выпущена
+    assert rows["iOS"] == "build 229 · всем"   # закреплённый релиз важнее
+    assert rows["Android"] == "нет сборки"                               # ни релиза, ни сборки — без выдуманной ссылки
+    assert "Sonar.apk" not in screen.html
+
+
+def test_rel_admin_without_published_info_never_invents_a_link():
+    s = Settings()
+    screen = S.rel_admin({"windows": None, "ios": None, "android": None}, s)
+    assert _admin_rows(screen) == {"Windows": "нет сборки", "iOS": "нет сборки", "Android": "нет сборки"}
+    assert "downloads/release" not in screen.html
+
+
+def test_rel_admin_screen_reads_published_builds_from_db(con, rels):
+    from types import SimpleNamespace
+    from sonar.bot import handlers as H
+    con.execute("INSERT INTO builds (platform, channel, tag, version, notes_json, file, size, sha256, published_at,"
+                " published_by) VALUES ('android', 'release', 'android-build-1', '0.1.0', '{}', 'f', 1, 'x', 1000, 'folzy')")
+    ctx = SimpleNamespace(accounts=SimpleNamespace(con=con), releases=rels, settings=Settings())
+    rows = _admin_rows(H.rel_admin_screen(ctx))
+    assert rows["Android"] == "общая ссылка (https://try-sonar.ru/downloads/release/Sonar.apk)"
+    assert rows["Windows"] == rows["iOS"] == "нет сборки"
+    rels.add("windows", "", WIN)
+    assert _admin_rows(H.rel_admin_screen(ctx))["Windows"].startswith("windows-v0.1.42")
+
+
+def test_post_template_has_android_button():
+    from sonar.posts import Draft
+    apk = "https://try-sonar.ru/downloads/release/Sonar.apk"
+    d = Draft(chat_id=1, message_id=5, buttons=[["x", WIN]])
+    d.set_template(WIN, IPA, apk)
+    assert d.buttons == [["Windows", WIN], ["iPhone", IPA], ["Android", apk]]
+    assert d.footer is True and [len(r) for r in d.rows()] == [3]
+    assert Draft.of(d.dump()) == d
+    old = Draft()
+    old.set_template(WIN, IPA)                                           # старый вызов без Android не ломается
+    assert [b[0] for b in old.buttons] == ["Windows", "iPhone"] and old.per_row == 2
+    s = Settings()
+    builder = [b for row in S.post_builder(Draft(message_id=2), s.channel).kb for b in row]
+    android = [b for b in builder if b.cb == "post:preset:android"]
+    assert len(android) == 1 and android[0].text == "+ Android" and android[0].icon == "logo_android"
 
 
 def test_post_draft_rows_and_presets():

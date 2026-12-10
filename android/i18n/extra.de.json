@@ -252,6 +252,7 @@
  "Файл обновления повреждён, скачай заново": "Die Update-Datei ist beschädigt, lade sie erneut herunter",
  "Не хватает места на телефоне": "Nicht genug Speicherplatz auf dem Telefon",
  "Установка не удалась": "Installation fehlgeschlagen",
+ "Не удалось передать сборку установщику": "Der Build konnte nicht an das Installationsprogramm übergeben werden",
  "Файл скачался не целиком": "Die Datei wurde nicht vollständig geladen",
  "Не удалось сохранить файл обновления": "Die Update-Datei konnte nicht gespeichert werden",
  "новая функция|новые функции|новых функций": "neue Funktion|neue Funktionen",

@@ -9,6 +9,8 @@ import androidx.compose.ui.unit.sp
 // Сетка интерфейса (IOS_COMPACT Э3, макет `design/ios-compact/`) — та же шкала, что у ПК (`theme/tokens.css`) и
 // iPhone: отступы `Sp` = `--sp-1…8`, кегли `TypeScale` = `--fs-*`, контролы `Ctl` = `--ctl-s/m/l`.
 // Менять в обоих местах: ios/Sonar/DesignSystem/Tokens.swift (имена и значения те же).
+// Исключение — только Android: `IconSize` и `Line` ниже в Tokens.swift не зеркалятся. Радиусов, теней и размеров значков
+// в `Sp` нет и быть не должно: `Sp` — только отступы и промежутки.
 
 /** Отступы: 4 · 8 · 12 · 16 · 24 · 32 · 48 · 64. */
 object Sp {
@@ -30,6 +32,19 @@ object Ctl {
     val s: Dp = 32.dp
     val m: Dp = 40.dp
     val l: Dp = 48.dp
+}
+
+/** Размеры иконок (только Android: на iPhone иконки — SF Symbols по кеглю текста): 16 · 20 · 24. */
+object IconSize {
+    val s: Dp = 16.dp
+    val m: Dp = 20.dp
+    val l: Dp = 24.dp
+}
+
+/** Толщина линий (только Android): тонкая рамка и акцентная рамка / кольцо загрузки. */
+object Line {
+    val hair: Dp = 1.dp
+    val strong: Dp = 2.dp
 }
 
 /**

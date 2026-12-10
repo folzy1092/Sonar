@@ -3,6 +3,7 @@ package com.folzy.sonar.core.update
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageInstaller
+import android.os.Build
 import android.app.PendingIntent
 import com.folzy.sonar.core.i18n.t
 import java.io.File
@@ -118,6 +119,22 @@ sealed interface InstallStage {
 fun interface ConfirmWindow {
     fun open(context: Context)
 }
+
+/** Что делать с окном подтверждения установщика, когда пришёл ответ. */
+enum class ConfirmationPlan {
+    /** Открыть окно в приёмнике сразу и считать его открытым. */
+    OpenNow,
+
+    /** Только запомнить окно: его откроет экран, когда пользователь вернётся в приложение. */
+    WaitForReturn,
+}
+
+/**
+ * На переднем плане окно открываем всегда. В фоне Android 10+ (Q) запуск окна глушит, поэтому ждём возвращения;
+ * на Android 8–9 фон его не глушит — открываем сразу, иначе при возврате откроется второе окно той же сессии.
+ */
+fun confirmationPlan(appVisible: Boolean, sdk: Int): ConfirmationPlan =
+    if (appVisible || sdk < Build.VERSION_CODES.Q) ConfirmationPlan.OpenNow else ConfirmationPlan.WaitForReturn
 
 /** Ошибка скачивания с русским ключом словаря; `httpCode` — код ответа сервера, 0 — ответа не было. */
 class ApkDownloadException(val reason: String, val params: Map<String, String> = emptyMap(), val httpCode: Int = 0) : IOException(reason)
@@ -265,6 +282,9 @@ class ApkInstaller(
     private val stageFlow = MutableStateFlow<InstallStage>(InstallStage.Idle)
     private var job: Job? = null
 
+    /** Системное окно установщика открыто и ждёт ответа; второе открывать нельзя, пока не пришёл итог установки. */
+    private var windowBusy = false
+
     val stage: StateFlow<InstallStage> = stageFlow.asStateFlow()
 
     val isRunning: Boolean get() = job?.isActive == true
@@ -276,8 +296,11 @@ class ApkInstaller(
         }
     }
 
+    /** Установка уже у установщика (окно открыто или ждёт пользователя): новую не начинаем, иначе откроется второе окно. */
+    val isHandedOver: Boolean get() = windowBusy || stageFlow.value is InstallStage.AwaitingUser
+
     fun start(release: UpdateRelease) {
-        if (isRunning) return
+        if (isRunning || isHandedOver) return
         val url = release.manifest.apkUrl
         if (url == null) {
             stageFlow.value = InstallStage.Failed("Установка не удалась")
@@ -309,7 +332,12 @@ class ApkInstaller(
         try {
             val file = download(url, release) { received, total -> publish(self, InstallStage.Downloading(received, total)) }
             publish(self, InstallStage.Confirming)
-            withContext(io) { system.commit(file) }
+            try {
+                withContext(io) { system.commit(file) }
+            } catch (error: IOException) {
+                // запись сессии установщика, а не сеть: «Нет связи» тут было бы враньём
+                publish(self, InstallStage.Failed(HANDOVER_FAILED))
+            }
         } catch (cancel: CancellationException) {
             throw cancel // `Idle` выставил `cancel()`; новая стадия — уже не наша
         } catch (error: ApkDownloadException) {
@@ -338,6 +366,7 @@ class ApkInstaller(
 
     fun cancel() {
         job?.cancel()
+        windowBusy = false
         stageFlow.value = InstallStage.Idle
     }
 
@@ -350,31 +379,51 @@ class ApkInstaller(
     fun onOutcome(outcome: InstallOutcome) {
         when (outcome) {
             InstallOutcome.PendingUserAction -> stageFlow.value = InstallStage.Confirming
-            InstallOutcome.Success -> Unit
-            is InstallOutcome.Failure -> stageFlow.value = InstallStage.Failed(outcome.reason)
+            InstallOutcome.Success -> windowBusy = false
+            is InstallOutcome.Failure -> {
+                windowBusy = false
+                stageFlow.value = InstallStage.Failed(outcome.reason)
+            }
         }
     }
 
     /**
-     * Установщик просит подтверждение. Приложение на экране — окно уже открыто приёмником ([InstallStage.Confirming]);
-     * в фоне Android 10+ его глушит — запоминаем окно ([InstallStage.AwaitingUser]) до возвращения в приложение.
+     * Установщик просит подтверждение; [confirmationPlan] решает, открывать окно сейчас ([InstallStage.Confirming],
+     * окно считается открытым) или ждать возвращения в приложение ([InstallStage.AwaitingUser]).
+     * Возвращает `true`, только если приёмник должен открыть окно прямо сейчас; первое окно ещё в работе
+     * (повторный ответ установщика) или окно ждёт пользователя — `false`: второе окно той же сессии не открывается.
      */
-    fun onConfirmationNeeded(window: ConfirmWindow, appVisible: Boolean) {
-        stageFlow.value = if (appVisible) InstallStage.Confirming else InstallStage.AwaitingUser(window)
+    fun onConfirmationNeeded(window: ConfirmWindow, appVisible: Boolean, sdk: Int): Boolean {
+        if (isHandedOver) return false
+        return when (confirmationPlan(appVisible, sdk)) {
+            ConfirmationPlan.OpenNow -> {
+                windowBusy = true
+                stageFlow.value = InstallStage.Confirming
+                true
+            }
+            ConfirmationPlan.WaitForReturn -> {
+                stageFlow.value = InstallStage.AwaitingUser(window)
+                false
+            }
+        }
     }
 
     /** Окно, которое ждёт пользователя; забрали — стадия снова `Confirming`, чтобы не открыть его второй раз. */
     fun takeConfirmation(): ConfirmWindow? {
         val waiting = stageFlow.value as? InstallStage.AwaitingUser ?: return null
+        windowBusy = true
         stageFlow.value = InstallStage.Confirming
         return waiting.window
     }
 
     fun reset() {
-        if (!isRunning) stageFlow.value = InstallStage.Idle
+        if (isRunning) return
+        windowBusy = false
+        stageFlow.value = InstallStage.Idle
     }
 
     private companion object {
+        const val HANDOVER_FAILED = "Не удалось передать сборку установщику"
         const val HTTP_FORBIDDEN = 403
         const val HTTP_NOT_FOUND = 404
     }
