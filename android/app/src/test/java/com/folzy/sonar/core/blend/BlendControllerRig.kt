@@ -1,0 +1,240 @@
+package com.folzy.sonar.core.blend
+
+import kotlin.math.max
+import kotlin.math.roundToInt
+
+// Стенд для тестов контроллера сведения — порт приватных `FakeTimer` / `FakeDeck` / `Rig` из
+// `ios/SonarTests/BlendControllerTests.swift`; менять во всех местах. Время ручное: шаг 50 мс, таймеры срабатывают
+// из `advance`, дека и плеера нет.
+
+const val RIG_STEP = 0.05
+
+class RigTimeout : Exception("не дождались условия")
+
+private class FakeTimer(private val onCancel: () -> Unit) : BlendTimer {
+    override fun cancel() = onCancel()
+}
+
+/** Дек с ручками сведения: время файла идёт только при игре, кривые — по времени файла, рампы — всегда. */
+class FakeDeck : BlendDeckControl {
+    /** Перемотка как у медленного плеера: время стоит столько секунд после записи (0 — мгновенная). */
+    var seekFreezeSec = 0.0
+    var seeks = 0
+        private set
+    private var time = 0.0
+    private var frozen = 0.0
+
+    override var currentTime: Double
+        get() = time
+        set(value) {
+            time = value
+            seeks += 1
+            frozen = seekFreezeSec
+        }
+
+    override var rate: Double = 1.0
+        set(value) {
+            field = value
+            rateWrites += 1
+        }
+
+    /** Сколько раз скорость писали (в том числе тем же значением). */
+    var rateWrites = 0
+        private set
+
+    /** Цели перемоток через `blendSeek` (с провалом громкости), с. */
+    val seekTargets = ArrayList<Double>()
+    override var preservesPitch = true
+    override var isPaused = true
+        private set
+    var shift = 1.0
+        private set
+    val ramps = ArrayList<BlendRamp>()
+    private val automation = BlendDeckAutomation()
+
+    val gain: Double get() = automation.current.gain
+
+    override fun play() {
+        isPaused = false
+    }
+
+    override fun pause() {
+        isPaused = true
+    }
+
+    override fun blendStart(program: BlendDeckProgram?, echoDelaySec: Double) {
+        automation.start(program)
+        // как у настоящего дека: новая программа сразу со своего значения, B не хлопает на старте
+        automation.step(currentTime * 1000, 0.0)
+    }
+
+    override fun blendRamp(ramp: BlendRamp) {
+        ramps.add(ramp)
+        automation.enqueue(ramp)
+    }
+
+    override fun blendShift(ratio: Double) {
+        shift = ratio
+    }
+
+    override fun blendSeek(toSec: Double) {
+        seekTargets.add(toSec)
+        currentTime = toSec
+    }
+
+    fun tick(dt: Double) {
+        if (frozen > 0) {
+            frozen = max(0.0, frozen - dt)
+        } else if (!isPaused) {
+            time += dt * rate
+        }
+        automation.step(currentTime * 1000, dt)
+    }
+}
+
+data class RigSetup(
+    val type: BlendType = BlendType.BASS,
+    val loadDelaySec: Double = 0.0,
+    val bpmA: Double = 128.0,
+    val bpmB: Double = 128.0,
+    /** Громкость B, LUFS (у A −10): разница даёт поправку громкости B. */
+    val loudB: Double = -10.0,
+    /** Тональность B (у A — 0): другая даёт сдвиг тона, который снимается после перехода. */
+    val keyB: Int = 0,
+)
+
+class Promoted(val deck: FakeDeck, val listenedMs: Double)
+
+/** Плеер и часы вокруг контроллера: A играет трек `a`, следующий — `b`. */
+class Rig(private val setup: RigSetup = RigSetup()) : BlendHost {
+    private val analyses = mapOf(
+        "a" to BlendFixtures.track("a", bpm = setup.bpmA),
+        "b" to BlendFixtures.track("b", bpm = setup.bpmB, key = setup.keyB, loudness = setup.loudB),
+    )
+    val deckA = FakeDeck()
+    val loaded = ArrayList<FakeDeck>()
+    val held = ArrayList<Boolean>()
+    var loads = 0
+        private set
+
+    /** Сколько раз контроллер позвал журнал перехода (по разу за тик). */
+    var traces = 0
+        private set
+    val promoted = ArrayList<Promoted>()
+    val released = ArrayList<FakeDeck>()
+    var enabled = true
+    var nextRef = "b"
+    val ctl: BlendController
+    private var ticks = 0
+    private val timers = LinkedHashMap<Int, Pair<Double, () -> Unit>>()
+    private var timerSeq = 0
+    private var currentDeck: FakeDeck = deckA
+
+    init {
+        deckA.play()
+        ctl = BlendController(this)
+    }
+
+    val durMs: Double get() = analyses.getValue("a").durationMs
+    val deckB: FakeDeck? get() = loaded.firstOrNull()
+    val bPlaying: Boolean get() = deckB?.let { !it.isPaused } ?: false
+
+    // MARK: BlendHost
+
+    override fun now(): Double = ticks.toDouble() * RIG_STEP
+
+    override fun after(sec: Double, run: () -> Unit): BlendTimer {
+        timerSeq += 1
+        val id = timerSeq
+        timers[id] = (now() + sec) to run
+        return FakeTimer { timers.remove(id) }
+    }
+
+    override fun settings(): BlendSettings = BlendSettings.defaults.copy(type = setup.type)
+
+    override fun analysis(ref: String): BlendAnalysis? = analyses[ref]
+
+    override fun sound(ref: String): BlendSound = BlendSound.none
+
+    override fun load(ref: String, startSec: Double, done: (BlendDeckControl?) -> Unit) {
+        loads += 1
+        val deck = FakeDeck()
+        deck.currentTime = startSec
+        loaded.add(deck)
+        after(setup.loadDelaySec) { done(deck) }
+    }
+
+    override fun promote(deck: BlendDeckControl, listenedMs: Double) {
+        promoted.add(Promoted(deck as FakeDeck, listenedMs))
+    }
+
+    override fun release(deck: BlendDeckControl) {
+        val d = deck as FakeDeck
+        d.pause()
+        released.add(d)
+    }
+
+    override fun hold(on: Boolean) {
+        held.add(on)
+    }
+
+    override fun trace() {
+        traces += 1
+    }
+
+    // MARK: ход времени
+
+    fun consider(): Boolean =
+        ctl.consider(
+            BlendConsider(
+                a = "a", b = nextRef, deckA = deckA, posMs = deckA.currentTime * 1000, durMs = durMs,
+                enabled = enabled, rateA = 1.0, linkedA = false,
+            ),
+        )
+
+    /**
+     * Как плеер: шаг времени, тик текущего трека → `consider`, пока A текущий; потом таймеры контроллера.
+     * `player = false` — только часы и таймеры (как `vi.advanceTimersByTimeAsync` на ПК).
+     */
+    fun advance(sec: Double, player: Boolean = true) {
+        repeat((sec / RIG_STEP).roundToInt()) {
+            ticks += 1
+            for (deck in listOf(deckA) + loaded) deck.tick(RIG_STEP)
+            if (player && currentDeck === deckA) consider()
+            fireTimers()
+            promoted.lastOrNull()?.let { currentDeck = it.deck }
+        }
+    }
+
+    fun until(maxSec: Double = 60.0, done: () -> Boolean) {
+        var t = 0.0
+        while (!done()) {
+            if (t > maxSec) throw RigTimeout()
+            advance(RIG_STEP)
+            t += RIG_STEP
+        }
+    }
+
+    /** Встать на середину A, дождаться плана и промотать A к самому прероллу. */
+    fun toPreroll() {
+        deckA.currentTime = 60.0
+        advance(RIG_STEP)
+        if (ctl.phase != BlendPhase.PLANNED) throw RigTimeout()
+        while (ctl.phase == BlendPhase.PLANNED) {
+            deckA.currentTime += 0.5
+            advance(RIG_STEP)
+        }
+        if (ctl.phase != BlendPhase.PREROLLING) throw RigTimeout()
+    }
+
+    private fun fireTimers() {
+        val limit = now() + 1e-9
+        while (true) {
+            val due = timers.entries
+                .filter { it.value.first <= limit }
+                .minWithOrNull(compareBy({ it.value.first }, { it.key })) ?: return
+            timers.remove(due.key)
+            due.value.second()
+        }
+    }
+}

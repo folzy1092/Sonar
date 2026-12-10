@@ -1,0 +1,189 @@
+package com.folzy.sonar.core.blend
+
+import kotlin.math.abs
+import kotlin.math.ceil
+import kotlin.math.max
+import kotlin.math.min
+
+// Оценка одной тройки «якорь A · вход B · вид» (docs/BLEND.md §7.2, §7.5) — порт
+// `ios/Sonar/Core/Blend/BlendPlanner+Score.swift` ↔ `evaluate` и соседей из `windows/src/player/blend/planner.ts`;
+// менять во всех местах и в тестах.
+
+/** Сколько тактов идёт переход, сколько тактов A до якоря и на каком такте стартует B. */
+data class PlanShape(val bars: Int, val lead: Int, val inAtBar: Int)
+
+/** Что известно о паре в этой точке — по этому вид получает бонус (§7.5). */
+data class BlendFacts(
+    val syncOk: Boolean,
+    val clash: Boolean,
+    val calm: Boolean,
+    val loud: Boolean,
+    val outroA: Boolean,
+    val introB: Boolean,
+    val dropB: Boolean,
+    val spectrumGap: Boolean,
+)
+
+/** Форма вида при длине `base` тактов: все виды растут с настройкой длины. */
+fun BlendPlanner.shapeOf(kind: BlendKind, base: Int): PlanShape =
+    when (kind) {
+        BlendKind.ECHO -> {
+            // эхо набирается `lead` тактов до «раз», хвост — половина длины
+            val lead = if (base >= ECHO_LEAD_LONG_FROM) 2 else 1
+            PlanShape(lead + max(MIN_BARS, BlendMath.jsRoundInt(base.toDouble() / 2)), lead, lead)
+        }
+        BlendKind.DROP -> {
+            val bars = max(MIN_BARS, ceil(base.toDouble() / 2).toInt())
+            PlanShape(bars, bars, bars)
+        }
+        BlendKind.SMOOTH -> {
+            val bars = min(MAX_BARS, base * SMOOTH_FACTOR)
+            PlanShape(bars, bars, 0)
+        }
+        BlendKind.BASS, BlendKind.FILTER -> PlanShape(base, base, 0)
+    }
+
+/** Среднее `xs[from until to]`; за краем массива — нули, отрицательные индексы не считаются. */
+fun BlendPlanner.mean(xs: List<Double>, from: Int, to: Int): Double {
+    val lo = max(0, from)
+    if (to <= lo) return 0.0
+    var sum = 0.0
+    for (i in lo until to) sum += if (i < xs.size) xs[i] else 0.0
+    return sum / (to - lo).toDouble()
+}
+
+fun BlendPlanner.startScore(phrases: Map<Int, PhraseKind>, bar: Int): Double {
+    if (phrases[bar] == PhraseKind.OUTRO) return 1.0
+    if (phrases[bar] != null) return 0.8
+    return if (bar % 4 == 0) 0.4 else 0.1
+}
+
+fun BlendPlanner.endScore(phrases: Map<Int, PhraseKind>, nBars: Int, bar: Int): Double {
+    // замолкнуть к концу музыки или прямо перед аутро (аутро срезаем — для этого и «Можно срезать»)
+    if (bar == nBars || phrases[bar] == PhraseKind.OUTRO) return 1.0
+    if (bar > nBars) return 0.6
+    if (phrases[bar] != null) return 0.9
+    return if (bar % 4 == 0) 0.4 else 0.1
+}
+
+fun BlendPlanner.inScore(phrases: Map<Int, PhraseKind>, bar: Int, kind: BlendKind): Double {
+    val at = phrases[bar]
+    val perfect = if (kind == BlendKind.DROP) at == PhraseKind.DROP else (bar == 0 || at == PhraseKind.INTRO)
+    if (perfect) return 1.0
+    if (at != null) return 0.8
+    return if (bar % 4 == 0) 0.4 else 0.1
+}
+
+/** Вид фразы, в которой лежит такт. */
+fun BlendPlanner.phraseAt(t: BlendAnalysis, bar: Int): PhraseKind? {
+    var kind: PhraseKind? = null
+    for (p in t.phrases) if (p.bar <= bar) kind = p.kind
+    return kind
+}
+
+/** Насколько вид подходит паре (§7.5): не правило, а бонус. */
+fun BlendPlanner.kindFit(kind: BlendKind, f: BlendFacts): Double {
+    val fit = when (kind) {
+        // эхо — для несовместимых тональностей; просто разный темп мягче проходит фильтром
+        BlendKind.ECHO -> if (f.clash) 1.0 else 0.3
+        BlendKind.SMOOTH -> if (f.calm) 1.0 else 0.4
+        BlendKind.BASS -> if (f.outroA && f.introB) 1.0 else 0.5
+        BlendKind.DROP -> if (f.dropB) (if (f.loud) 1.0 else 0.6) else 0.1
+        // без синка фильтр — самый мягкий: сетки расходятся, но басы и верх не дерутся
+        BlendKind.FILTER -> if (f.syncOk) (if (f.spectrumGap) 1.0 else 0.5) else 0.7
+    }
+    return if (kind in overlapKinds && f.clash) fit * CLASH_FIT else fit
+}
+
+class KeyTerm(val term: Double, val match: CamelotMatch)
+
+fun BlendPlanner.keyFor(p: BlendPair, kind: BlendKind, sync: Boolean): KeyTerm {
+    if (kind !in overlapKinds) {
+        // наложения нет или оно — хвост эха: тон не сдвигаем, а несовместимость почти не слышна
+        return KeyTerm(max(0.5, p.keyFixed.score), p.keyFixed.copy(shift = 0.0))
+    }
+    val match = if (sync) p.keySync else p.keyFree
+    return KeyTerm(match.score, match)
+}
+
+fun BlendPlanner.evaluate(p: BlendPair, kind: BlendKind, anchor: Int, entry: Int): TransitionPlan? {
+    val a = p.a
+    val b = p.b
+    val shape = shapeOf(kind, p.base)
+    val outBar = anchor - shape.lead
+    val outMs = barTime(a, outBar)
+    if (outBar < 0 || outMs < a.startMs) return null
+    // где A замолкает на самом деле: у «Эха» сухой A ещё гаснет полтакта после «раз»
+    val silentMs = barTime(a, anchor) + (if (kind == BlendKind.ECHO) ECHO_DRY_FADE_BARS * barMs(a) else 0.0)
+    if (silentMs > a.durationMs - END_SAFE_MS) return null
+    val sync = if (kind == BlendKind.ECHO) false else p.syncOk
+    val nA = a.bars.energy.size
+    val overlapB = max(1, BlendMath.jsRound(shape.bars.toDouble() * p.beatRatio).toInt())
+    val energyA = mean(a.bars.energy, anchor - EDGE_BARS, anchor)
+    val energyB = mean(b.bars.energy, entry, entry + EDGE_BARS)
+    val midA = mean(a.bars.mid, outBar, anchor)
+    val midB = mean(b.bars.mid, entry, entry + overlapB)
+    val key = keyFor(p, kind, sync)
+    val endAMs = barTime(a, anchor)
+    val inMs = barTime(b, entry)
+    val cutOutMs = max(0.0, a.endMs - endAMs)
+    val cutInMs = max(0.0, inMs - b.startMs)
+    val cutMs = p.opts.cutSec * 1000
+    // у бас-свапа B входит тихо, а слышно, где меняются басы: свап на начале фразы B (лучше всего — на дропе)
+    // ценится не меньше входа на интро
+    val inPhrase = if (kind == BlendKind.BASS) {
+        max(
+            inScore(p.phrasesB, entry, kind),
+            inScore(p.phrasesB, entry + BlendMath.jsRoundInt(shape.bars.toDouble() / 2 * p.beatRatio), BlendKind.DROP),
+        )
+    } else {
+        inScore(p.phrasesB, entry, kind)
+    }
+    val phraseA = if (shape.inAtBar == 0) {
+        (startScore(p.phrasesA, outBar) + endScore(p.phrasesA, nA, anchor)) / 2
+    } else {
+        endScore(p.phrasesA, nA, anchor)
+    }
+    val lowGap = abs(mean(a.bars.low, outBar, anchor) - mean(b.bars.low, entry, entry + overlapB))
+    val facts = BlendFacts(
+        syncOk = p.syncOk,
+        clash = p.keySync.clash,
+        calm = energyA < CALM && energyB < CALM,
+        loud = energyA > LOUD,
+        outroA = phraseAt(a, outBar) == PhraseKind.OUTRO,
+        introB = entry == 0 || phraseAt(b, entry) == PhraseKind.INTRO,
+        dropB = p.phrasesB[entry] == PhraseKind.DROP,
+        spectrumGap = lowGap > SPECTRUM_GAP,
+    )
+    val rating = BlendMath.clamp(p.opts.ratings[kind] ?: 0.0, -1.0, 1.0)
+    val parts = mapOf(
+        ScorePart.TEMPO to p.tempoScore,
+        ScorePart.KEY to key.term,
+        ScorePart.ENERGY to 1 - abs(energyA - energyB),
+        ScorePart.PHRASES to (phraseA + inPhrase) / 2,
+        ScorePart.CUT to (if (cutMs > 0) 1 - (cutOutMs + cutInMs) / (2 * cutMs) else 1.0),
+        ScorePart.VOCAL to (if (kind in overlapKinds) 1 - BlendMath.clamp((min(midA, midB) - VOCAL_FROM) * 2, 0.0, 1.0) else 1.0),
+        ScorePart.FIT to kindFit(kind, facts),
+        ScorePart.RATING to 1 + min(0.0, rating),
+    )
+    var total = 0.0
+    for (part in ScorePart.entries) total += part.weight * (parts[part] ?: 0.0)
+    return TransitionPlan(
+        kind = kind,
+        sync = sync,
+        bars = shape.bars,
+        outMs = BlendMath.round(outMs, 1),
+        endAMs = BlendMath.round(endAMs, 1),
+        inMs = BlendMath.round(inMs, 1),
+        inAtBar = shape.inAtBar,
+        tempoA = BlendMath.round(p.tempoA, 2),
+        tempoB = BlendMath.round(p.tempoB, 2),
+        beatRatio = p.beatRatio,
+        shift = key.match.shift,
+        gainDb = p.gainDb,
+        cutOutMs = BlendMath.jsRound(cutOutMs),
+        cutInMs = BlendMath.jsRound(cutInMs),
+        score = BlendMath.round(total / weightSum, 4),
+        parts = parts,
+    )
+}

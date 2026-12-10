@@ -1,0 +1,314 @@
+package com.folzy.sonar.core.blend
+
+import kotlin.math.max
+import kotlin.math.pow
+
+// Контроллер сведения на Android (docs/BLEND.md §6, §13) — порт `ios/Sonar/Core/Blend/BlendController.swift`
+// ↔ `windows/src/player/blend/controller.svelte.ts`; менять во всех местах и в тестах (`BlendControllerTest` ↔
+// `BlendControllerTests` ↔ `controller.test.ts`). Этот файл — состояние, команды снаружи и выбор плана; ход
+// перехода (тики, B, промоут, конец) — `BlendControllerRun.kt`, типы и интерфейсы — `BlendControllerTypes.kt`.
+//
+// Как на iPhone: кривые не кладутся рампами по часам, а считаются в деке по времени файла (`BlendDeckProgram`),
+// поэтому нет `schedule` / `freeze`; при уходе фазы B — перемотка деком (`blendSeek`: свой провал громкости 10 мс
+// поверх кривых, не рамп — они «держатся» и перебили бы программу); свой звук трека B (`sound`) берётся сразу.
+//
+// Изоляция: один поток (главный), как `@MainActor` на iPhone. Состояние `internal` — для `BlendControllerRun.kt`;
+// снаружи его читают, но не меняют. Не Observable: экран читает поля по тику плеера.
+
+/** Пара A → B с выбранным планом. */
+internal class Pairing(
+    val a: String,
+    val b: String,
+    val deckA: BlendDeckControl,
+    val anA: BlendAnalysis,
+    val anB: BlendAnalysis,
+    /** Пара, скорость A и настройки — поменялось что-то из этого, план считается заново. */
+    val key: String,
+    val settings: BlendSettings,
+    val rateA: Double,
+    val soundB: BlendSound,
+    val plan: TransitionPlan,
+) {
+    val curves: BlendCurves = BlendMix.curvesFor(plan, BlendDeckAutomation.NYQUIST)
+    val gainMul: Double = 10.0.pow(plan.gainDb / 20)
+    val bStartBar: Double = BlendTimeline.startBar(plan, anB)
+    val pairKey: String get() = "$a>$b"
+
+    fun with(plan: TransitionPlan): Pairing = Pairing(a, b, deckA, anA, anB, key, settings, rateA, soundB, plan)
+}
+
+/** Идущий переход. Класс, как объект на ПК: отложенные дела держат его и после `reset()`. */
+internal class Live(var bar: Double, var lastNow: Double) {
+    var deckB: BlendDeckControl? = null
+    var bPlaying = false
+    var bStartedAt = 0.0
+    var promoted = false
+    var aReleased = false
+    var settleFrom: Double? = null
+    var paused = false
+    var bWasPlaying = false
+    var seeks = 0
+    var lastSeekAt = Double.NEGATIVE_INFINITY
+}
+
+internal class PreferredMoment(val pairKey: String, val plan: TransitionPlan)
+
+internal class BlendJob(val timer: BlendTimer, val run: () -> Unit)
+
+class BlendController(internal val host: BlendHost) {
+    var phase: BlendPhase = BlendPhase.IDLE
+        internal set
+    var current: BlendCurrent? = null
+        internal set
+    var next: BlendNext? = null
+        private set
+    var phaseErrMs: Double = 0.0
+        internal set
+    var done: BlendDone? = null
+        internal set
+
+    /** Сколько раз B перемотали в текущем переходе — для журнала. */
+    val seekCount: Int get() = live?.seeks ?: 0
+
+    internal var pair: Pairing? = null
+    internal var live: Live? = null
+    internal var failed: String? = null
+    internal var options: List<TransitionPlan> = emptyList()
+    internal var prefer: PreferredMoment? = null
+    internal var token = 0
+    internal var timer: BlendTimer? = null
+    internal val jobs = LinkedHashMap<Int, BlendJob>()
+    internal var jobSeq = 0
+
+    // MARK: - снаружи
+
+    /** Каждый тик текущего трека. true — переход запланирован или идёт. */
+    fun consider(c: BlendConsider): Boolean {
+        if (started()) {
+            // очередь поменяли, пока B ещё не текущий: B уже не следующий — переход гасим
+            if (live?.promoted != true && c.b != pair?.b) {
+                cancel()
+                return false
+            }
+            return true
+        }
+        val b = c.b
+        if (!c.enabled || b == null || c.durMs < MIN_TRACK_MS) return drop()
+        val pairKey = "${c.a}>$b"
+        if (failed == pairKey) return false
+        val key = "$pairKey|${c.rateA}|${c.linkedA}"
+        val settings = host.settings()
+        val old = pair
+        if (old != null && (old.key != key || old.settings != settings)) drop()
+        if (pair == null) return prepare(c, b, key, settings)
+        if (phase == BlendPhase.PLANNED && prerollDue(c.posMs)) preroll()
+        return true
+    }
+
+    /** Пауза: деки и часы перехода стоят (кривые идут по времени файла — им стоять не надо). */
+    fun pause() {
+        val l = live ?: return
+        if (l.paused || l.settleFrom != null) return
+        l.paused = true
+        stopTimer()
+        l.bWasPlaying = l.deckB != null && !l.promoted && l.deckB?.isPaused == false
+        if (l.bWasPlaying) l.deckB?.pause()
+    }
+
+    fun resume() {
+        val l = live ?: return
+        if (!l.paused) return
+        l.paused = false
+        l.lastNow = host.now()
+        if (l.bWasPlaying) l.deckB?.play()
+        loop()
+    }
+
+    /** Отменить переход (перемотка, «Следующий», выключили): A возвращается, B затихает. */
+    fun cancel() {
+        val p = pair
+        val l = live
+        if (p == null || l == null) {
+            reset()
+            return
+        }
+        if (l.settleFrom != null) return
+        if (l.promoted) {
+            wrapUp(CANCEL_SEC)
+            return
+        }
+        val deckB = l.deckB
+        if (deckB != null) {
+            deckB.blendRamp(BlendRamp.gain(0.0, CANCEL_SEC))
+            later(CANCEL_SEC) { host.release(deckB) }
+        }
+        p.deckA.blendRamp(BlendRamp.values(p.curves.rest, CANCEL_SEC))
+        setRate(p.deckA, p.rateA)
+        reset()
+    }
+
+    /** «Сразу к B»: false — B ещё не играет (тогда переход отменён) или уже текущий. */
+    fun finishNow(): Boolean {
+        if (live?.promoted == true) return false
+        if (live?.bPlaying != true) {
+            cancel()
+            return false
+        }
+        promote()
+        wrapUp(CANCEL_SEC)
+        return true
+    }
+
+    /** Жёсткий стоп (трек сменили вручную после промоута): всё в покой сразу. */
+    fun abort() {
+        val p = pair
+        val l = live
+        if (p == null || l == null || !l.promoted) {
+            cancel()
+            return
+        }
+        releaseA(l, p.deckA)
+        p.deckA.blendStart(null, 0.0)
+        l.deckB?.blendStart(null, 0.0)
+        l.deckB?.blendShift(1.0)
+        reset()
+    }
+
+    /** Ошибка элемента дека. true — сведение обработало её само. */
+    fun onDeckError(deck: BlendDeckControl): Boolean {
+        val p = pair ?: return false
+        val l = live ?: return false
+        val deckB = l.deckB
+        if (deckB != null && deckB === deck && !l.promoted) {
+            failed = p.pairKey
+            cancel()
+            return true
+        }
+        if (p.deckA === deck && l.promoted) {
+            releaseA(l, p.deckA)
+            return true
+        }
+        return false
+    }
+
+    /** «Другой момент»: следующий план из топа, у которого старт ещё впереди. */
+    fun another(): Boolean {
+        val p = pair ?: return false
+        if (started()) return false
+        val posMs = p.deckA.currentTime * 1000
+        val plans = options
+        val n = plans.size
+        val from = plans.indexOf(p.plan)
+        if (from < 0 || n <= 1) return false
+        for (k in 1 until n) {
+            val plan = plans[(from + k) % n]
+            if (!ahead(plan, p.anA, p.anB, posMs, p.rateA)) continue
+            prefer = PreferredMoment(p.pairKey, plan)
+            if (live != null) drop() else choosePair(p.with(plan))
+            return true
+        }
+        return false
+    }
+
+    /** С какой мс A слушать предпросмотр перехода (за 8 с до старта B). */
+    fun previewAtMs(): Double? {
+        val p = pair ?: return null
+        if (started()) return null
+        return max(0.0, prerollAtMs(p))
+    }
+
+    /** Переход идёт (B играет или уже текущий). */
+    val isActive: Boolean get() = started()
+
+    fun failedFor(a: String, b: String): Boolean = failed == "$a>$b"
+
+    // MARK: - план
+
+    internal fun started(): Boolean = phase == BlendPhase.RUNNING || phase == BlendPhase.PROMOTING
+
+    private fun prepare(c: BlendConsider, b: String, key: String, settings: BlendSettings): Boolean {
+        val anA = host.analysis(c.a) ?: return false
+        val anB = host.analysis(b) ?: return false
+        val soundB = host.sound(b)
+        val opts = PlanOpts(
+            type = settings.type, lengthSec = settings.lengthSec, cutSec = settings.cutSec,
+            tempoTolPct = settings.tempoTolPct, keyShift = settings.keyShift,
+            rateA = c.rateA, rateB = soundB.rate, linkedA = c.linkedA, linkedB = soundB.linked,
+            ratings = settings.ratings,
+        )
+        options = BlendPlanner.plan(anA, anB, opts)
+        val pairKey = "${c.a}>$b"
+        // первый из топа, у которого старт B ещё впереди (§7.1), или момент, выбранный «Другим моментом»
+        val fits = options.filter { ahead(it, anA, anB, c.posMs, c.rateA) }
+        val pref = prefer
+        val wanted = if (pref != null && pref.pairKey == pairKey) fits.firstOrNull { sameMoment(it, pref.plan) } else null
+        val plan = wanted ?: fits.firstOrNull()
+        if (plan == null) {
+            choosePair(null)
+            failed = pairKey
+            return true
+        }
+        choosePair(Pairing(c.a, b, c.deckA, anA, anB, key, settings, c.rateA, soundB, plan))
+        phase = BlendPhase.PLANNED
+        return true
+    }
+
+    internal fun choosePair(p: Pairing?) {
+        pair = p
+        next = p?.let {
+            BlendNext(
+                from = it.a, to = it.b, plan = it.plan,
+                rank = max(0, options.indexOf(it.plan)) + 1, total = options.size,
+            )
+        }
+    }
+
+    private fun prerollDue(posMs: Double): Boolean {
+        val p = pair ?: return false
+        return posMs >= prerollAtMs(p)
+    }
+
+    companion object {
+        const val TICK_SEC = 0.05
+        const val PREROLL_SEC = 8.0
+        const val MIN_LEAD_SEC = 1.5
+        const val PLAY_LEAD_SEC = 0.15
+        const val MIN_TRACK_MS = 60_000.0
+        const val PHASE_OK_MS = 8.0
+        const val PHASE_SEEK_MS = 120.0
+
+        /**
+         * После перемотки B столько секунд фазу перемоткой не трогаем: перемотка асинхронная и глушит звук,
+         * время B пока стоит, ошибка растёт — без паузы каждая следующая перемотка отменяла прошлую, и звук B шёл
+         * «ёлочкой» до конца перехода (жалоба владельца 2026-12-03).
+         */
+        const val SEEK_HOLD_SEC = 0.6
+
+        /** Больше стольких перемоток за переход не делаем: дальше расхождение догоняет только скорость. */
+        const val MAX_SEEKS = 2
+        const val CORR_MIN = 0.005
+        const val CORR_MAX = 0.02
+        const val CANCEL_SEC = 0.3
+        const val GAIN_SETTLE_SEC = 2.0
+        const val SHIFT_SETTLE_BARS = 8.0
+        const val A_REST_SEC = 1.0
+
+        /** Скорость дека меняем, только если она ушла больше чем на 0,1 % от новой: дёрганье на каждом тике слышно. */
+        const val RATE_EPS_REL = 1e-3
+
+        /** Провал громкости B перед перемоткой, с — как `DIP_SEC` в `controller.svelte.ts`; цель сдвинута на `base * dipSec`. */
+        const val DIP_SEC = 0.01
+
+        fun ratio(semitones: Double): Double = 2.0.pow(semitones / 12)
+
+        fun sameMoment(x: TransitionPlan, y: TransitionPlan): Boolean =
+            x.kind == y.kind && x.outMs == y.outMs && x.inMs == y.inMs
+
+        /** Старт B ещё впереди хотя бы на полторы секунды. */
+        fun ahead(plan: TransitionPlan, anA: BlendAnalysis, anB: BlendAnalysis, posMs: Double, rateA: Double): Boolean =
+            plan.outMs + BlendTimeline.startBar(plan, anB) * BlendPlanner.barMs(anA) - posMs >= MIN_LEAD_SEC * 1000 * rateA
+
+        internal fun prerollAtMs(pair: Pairing): Double =
+            pair.plan.outMs + pair.bStartBar * BlendPlanner.barMs(pair.anA) - PREROLL_SEC * 1000 * pair.rateA
+    }
+}

@@ -1,0 +1,103 @@
+package com.folzy.sonar.core.blend
+
+// Типы контроллера сведения (docs/BLEND.md §6, §13) — порт верхней части
+// `ios/Sonar/Core/Blend/BlendController.swift` ↔ типы и `BlendSettings` / `BlendHost` из
+// `windows/src/player/blend/controller.svelte.ts`; менять во всех местах и в тестах. Интерфейсы — без Android API:
+// реальный дек на ExoPlayer и плеер-хозяин подключаются отдельно.
+//
+// Изоляция: всё, что здесь, зовётся с одного потока (главного) — как `@MainActor` на iPhone. Контроллер, дек и
+// хозяин потокобезопасными не делаются; звуковой поток дека читает только `BlendDeckAutomation`, у которого
+// свой владелец.
+
+enum class BlendPhase { IDLE, PLANNED, PREROLLING, RUNNING, PROMOTING, FALLBACK }
+
+/** Свой звук трека (`track_pref.sound`): скорость, тон в полутонах, связана ли высота со скоростью. */
+data class BlendSound(val rate: Double, val pitch: Double, val linked: Boolean) {
+    companion object {
+        val none = BlendSound(rate = 1.0, pitch = 0.0, linked = false)
+    }
+}
+
+/** Отложенный вызов хозяина; `cancel` снимает его, если ещё не сработал. */
+interface BlendTimer {
+    fun cancel()
+}
+
+/** Дек плеера глазами контроллера: элемент со временем и скоростью плюс цепочка сведения. */
+interface BlendDeckControl {
+    var currentTime: Double
+    var rate: Double
+
+    /** Скорость без смены высоты (у связанного трека — как пластинка). */
+    var preservesPitch: Boolean
+    val isPaused: Boolean
+
+    fun play()
+
+    fun pause()
+
+    /** Новая программа кривых (null — дек снова обычный). */
+    fun blendStart(program: BlendDeckProgram?, echoDelaySec: Double)
+
+    fun blendRamp(ramp: BlendRamp)
+
+    /** Сдвиг тона сведения, множитель частоты. */
+    fun blendShift(ratio: Double)
+
+    /** Перемотка B в фазу: провал громкости (отдельно от кривых и рамп), перемотка на `sec`, громкость назад. */
+    fun blendSeek(toSec: Double)
+}
+
+interface BlendHost {
+    /** Монотонные часы, с. */
+    fun now(): Double
+
+    fun after(sec: Double, run: () -> Unit): BlendTimer
+
+    fun settings(): BlendSettings
+
+    /** Готовый анализ или null (тогда хозяин сам ставит трек в очередь анализа). */
+    fun analysis(ref: String): BlendAnalysis?
+
+    fun sound(ref: String): BlendSound
+
+    /** Загрузить трек во второй дек на паузе с позиции `startSec`; null — не вышло. */
+    fun load(ref: String, startSec: Double, done: (BlendDeckControl?) -> Unit)
+
+    /** B стал текущим; он играет уже `listenedMs`. */
+    fun promote(deck: BlendDeckControl, listenedMs: Double)
+
+    /** Дек больше не нужен: остановить (хвост эха уже отзвучал или срезан рампой). */
+    fun release(deck: BlendDeckControl)
+
+    /** Выравниватель громкости не трогает деки, пока идёт переход. */
+    fun hold(on: Boolean)
+
+    /** Каждый тик контроллера (50 мс): хозяин пишет журнал перехода сам, не чаще, чем нужно. */
+    fun trace()
+}
+
+/** Что плеер знает на каждом тике текущего трека. */
+data class BlendConsider(
+    val a: String,
+    val b: String?,
+    val deckA: BlendDeckControl,
+    val posMs: Double,
+    val durMs: Double,
+    val enabled: Boolean,
+    val rateA: Double,
+    val linkedA: Boolean,
+)
+
+data class BlendCurrent(val from: String, val to: String, val plan: TransitionPlan)
+
+data class BlendNext(
+    val from: String,
+    val to: String,
+    val plan: TransitionPlan,
+    /** Место в топе планировщика, с 1. */
+    val rank: Int,
+    val total: Int,
+)
+
+data class BlendDone(val from: String, val to: String, val kind: BlendKind)
