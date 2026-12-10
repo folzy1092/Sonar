@@ -16,7 +16,19 @@ const HEADER: &str = "sonar-parts:";
 
 /// Где лежат записи: keyring в приложении, словарь в тестах.
 trait Vault {
-  fn get(&self, name: &str) -> Option<String>;
+  /// `Ok(None)` — записи нет; `Err` — Диспетчер учётных данных не отдал (текст без значения секрета).
+  fn try_get(&self, name: &str) -> Result<Option<String>, String>;
+  /// Как раньше: сбой читается как «нет записи», но попадает в журнал.
+  fn get(&self, name: &str) -> Option<String> {
+    match self.try_get(name) {
+      Ok(v) => v,
+      // сбой Диспетчера учётных данных, а не «записи нет» — в журнал: так выглядел вылет из аккаунта на ПК
+      Err(e) => {
+        log::warn!("keyring: не прочитал {name}: {e}");
+        None
+      }
+    }
+  }
   fn set(&self, name: &str, value: &str) -> Result<()>;
   fn remove(&self, name: &str) -> Result<()>;
 }
@@ -24,16 +36,8 @@ trait Vault {
 struct Keyring;
 
 impl Vault for Keyring {
-  fn get(&self, name: &str) -> Option<String> {
-    match keyring::Entry::new(SERVICE, name).and_then(|e| e.get_password()) {
-      Ok(v) => Some(v),
-      Err(keyring::Error::NoEntry) => None,
-      // сбой Диспетчера учётных данных, а не «записи нет» — в журнал: так выглядел вылет из аккаунта на ПК
-      Err(e) => {
-        log::warn!("keyring: не прочитал {name}: {e}");
-        None
-      }
-    }
+  fn try_get(&self, name: &str) -> Result<Option<String>, String> {
+    classify(name, keyring::Entry::new(SERVICE, name).and_then(|e| e.get_password()))
   }
   fn set(&self, name: &str, value: &str) -> Result<()> {
     keyring::Entry::new(SERVICE, name)?.set_password(value)?;
@@ -47,8 +51,36 @@ impl Vault for Keyring {
   }
 }
 
+/// Итог чтения keyring. Временными (`Err`, стоит повторить) считаем только сбой платформы и закрытое хранилище;
+/// остальное (кривая кодировка, лишние записи, плохие атрибуты) от повтора не пройдёт — это «записи нет» с записью
+/// в журнал (без значения секрета и без текста ошибки: он может нести данные записи).
+fn classify(name: &str, res: Result<String, keyring::Error>) -> Result<Option<String>, String> {
+  match res {
+    Ok(v) => Ok(Some(v)),
+    Err(keyring::Error::NoEntry) => Ok(None),
+    Err(e @ (keyring::Error::PlatformFailure(_) | keyring::Error::NoStorageAccess(_))) => Err(e.to_string()),
+    Err(e) => {
+      let kind = match e {
+        keyring::Error::BadEncoding(_) => "не UTF-8",
+        keyring::Error::TooLong(..) => "атрибут длиннее предела",
+        keyring::Error::Invalid(..) => "неверный атрибут",
+        keyring::Error::Ambiguous(_) => "несколько записей",
+        _ => "прочее",
+      };
+      log::warn!("keyring: запись {name} не читается ({kind}) — считаю, что её нет");
+      Ok(None)
+    }
+  }
+}
+
 pub fn load<T: DeserializeOwned>(name: &str) -> Option<T> {
   serde_json::from_str(&read(&Keyring, name)?).ok()
+}
+
+/// Как [`load`], но «не прочитал» (сбой keyring) отличает от «записи нет»: `Err` — сбой, `Ok(None)` — записи нет
+/// или она битая. Для решений вроде «сессия кончилась», где сбой чтения нельзя принимать за отсутствие.
+pub fn load_checked<T: DeserializeOwned>(name: &str) -> Result<Option<T>, String> {
+  Ok(read_checked(&Keyring, name)?.and_then(|s| serde_json::from_str(&s).ok()))
 }
 
 pub fn save<T: Serialize>(name: &str, value: &T) -> Result<()> {
@@ -89,6 +121,21 @@ fn read(v: &impl Vault, name: &str) -> Option<String> {
   let head = v.get(name)?;
   let Some(n) = parts_in(&head) else { return Some(head) };
   (1..=n).map(|i| v.get(&part_name(name, i))).collect()
+}
+
+/// Как [`read`], но сбой Vault (в заголовке или в любой части) — `Err`, а не «записи нет».
+fn read_checked(v: &impl Vault, name: &str) -> Result<Option<String>, String> {
+  let Some(head) = v.try_get(name).map_err(|e| format!("{name}: {e}"))? else { return Ok(None) };
+  let Some(n) = parts_in(&head) else { return Ok(Some(head)) };
+  let mut whole = String::new();
+  for i in 1..=n {
+    let part = part_name(name, i);
+    match v.try_get(&part).map_err(|e| format!("{part}: {e}"))? {
+      Some(p) => whole.push_str(&p),
+      None => return Ok(None),
+    }
+  }
+  Ok(Some(whole))
 }
 
 fn write(v: &impl Vault, name: &str, json: &str) -> Result<()> {
@@ -145,8 +192,8 @@ mod tests {
   struct Memory(RefCell<BTreeMap<String, String>>);
 
   impl Vault for Memory {
-    fn get(&self, name: &str) -> Option<String> {
-      self.0.borrow().get(name).cloned()
+    fn try_get(&self, name: &str) -> Result<Option<String>, String> {
+      Ok(self.0.borrow().get(name).cloned())
     }
     fn set(&self, name: &str, value: &str) -> Result<()> {
       anyhow::ensure!(value.encode_utf16().count() * 2 <= 2560, "password encoded as UTF-16 is longer than 2560 chars");
@@ -157,6 +204,81 @@ mod tests {
       self.0.borrow_mut().remove(name);
       Ok(())
     }
+  }
+
+  /// Memory, у которого чтение выбранных имён падает, как при сбое Диспетчера учётных данных.
+  struct Flaky {
+    inner: Memory,
+    broken: Vec<&'static str>,
+  }
+
+  impl Vault for Flaky {
+    fn try_get(&self, name: &str) -> Result<Option<String>, String> {
+      if self.broken.contains(&name) {
+        return Err("Windows не отдал запись".into());
+      }
+      self.inner.try_get(name)
+    }
+    fn set(&self, name: &str, value: &str) -> Result<()> {
+      self.inner.set(name, value)
+    }
+    fn remove(&self, name: &str) -> Result<()> {
+      self.inner.remove(name)
+    }
+  }
+
+  #[test]
+  fn only_platform_failures_are_transient() {
+    let boxed = || -> Box<dyn std::error::Error + Send + Sync> { "busy".into() };
+    assert_eq!(classify("x", Ok("v".into())), Ok(Some("v".into())));
+    assert_eq!(classify("x", Err(keyring::Error::NoEntry)), Ok(None));
+    assert!(classify("x", Err(keyring::Error::PlatformFailure(boxed()))).is_err());
+    assert!(classify("x", Err(keyring::Error::NoStorageAccess(boxed()))).is_err());
+    assert_eq!(classify("x", Err(keyring::Error::BadEncoding(vec![0xff]))), Ok(None));
+    assert_eq!(classify("x", Err(keyring::Error::TooLong("target".into(), 10))), Ok(None));
+    assert_eq!(classify("x", Err(keyring::Error::Invalid("a".into(), "b".into()))), Ok(None));
+    assert_eq!(classify("x", Err(keyring::Error::Ambiguous(vec![]))), Ok(None));
+  }
+
+  #[test]
+  fn keyring_failure_is_error_not_absent() {
+    let v = Flaky { inner: Memory::default(), broken: vec!["sonar_session"] };
+    v.inner.set("sonar_session", r#""tok""#).unwrap();
+    assert!(read_checked(&v, "sonar_session").is_err());
+    // прежнее чтение сбой по-старому сводит к «нет записи»
+    assert_eq!(read(&v, "sonar_session"), None);
+  }
+
+  #[test]
+  fn no_entry_is_ok_none_and_present_is_ok_some() {
+    let v = Flaky { inner: Memory::default(), broken: vec![] };
+    assert_eq!(read_checked(&v, "sonar_session"), Ok(None));
+    v.inner.set("sonar_session", r#""tok""#).unwrap();
+    assert_eq!(read_checked(&v, "sonar_session"), Ok(Some(r#""tok""#.to_owned())));
+  }
+
+  #[test]
+  fn failed_part_of_split_entry_is_error() {
+    let v = Flaky { inner: Memory::default(), broken: vec!["youtube#2"] };
+    let json = cookie_json(5 * 1024);
+    write(&v.inner, "youtube", &json).unwrap();
+    assert!(read_checked(&v, "youtube").is_err());
+    // сбой заголовка — тоже ошибка
+    let head = Flaky { inner: Memory::default(), broken: vec!["youtube"] };
+    write(&head.inner, "youtube", &json).unwrap();
+    assert!(read_checked(&head, "youtube").is_err());
+    // все части читаются — запись собирается целиком
+    let ok = Flaky { inner: Memory::default(), broken: vec![] };
+    write(&ok.inner, "youtube", &json).unwrap();
+    assert_eq!(read_checked(&ok, "youtube"), Ok(Some(json)));
+  }
+
+  #[test]
+  fn missing_part_is_ok_none_for_checked_read() {
+    let v = Memory::default();
+    write(&v, "youtube", &cookie_json(5 * 1024)).unwrap();
+    v.remove(&part_name("youtube", 2)).unwrap();
+    assert_eq!(read_checked(&v, "youtube"), Ok(None));
   }
 
   fn cookie_json(bytes: usize) -> String {

@@ -97,6 +97,7 @@ extension I18n {
         "VK Музыке": "VK Music",
         "WAV · файл": "WAV · plik",
         "Windows не даёт программе закрепить себя тихо, поэтому панель задач в два клика: покажем ярлык, останется нажать «Закрепить».": "Windows nie pozwala programowi przypiąć się po cichu, więc pasek zadań to dwa kliknięcia: pokażemy skrót, a ty tylko klikniesz „Przypnij”.",
+        "Windows не отдал сохранённый вход Sonar — повтори через минуту": "Windows nie oddał zapisanego logowania Sonar — spróbuj za minutę",
         "YouTube Music": "YouTube Music",
         "YouTube Music не подключён": "YouTube Music nie jest połączony",
         "YouTube Music не подключён — открой Настройки → Сервисы": "YouTube Music nie jest połączony — otwórz Ustawienia → Serwisy",

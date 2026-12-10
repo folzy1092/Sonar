@@ -69,6 +69,7 @@ export default {
   "Пароли не совпадают": "Passwörter stimmen nicht überein",
   "Нет связи с сервером Sonar": "Keine Verbindung zum Sonar-Server",
   "Сессия сменилась — повтори": "Sitzung hat sich geändert — versuch es erneut",
+  "Windows не отдал сохранённый вход Sonar — повтори через минуту": "Windows hat die gespeicherte Sonar-Anmeldung nicht herausgegeben — versuch es in einer Minute erneut",
   "Сервер Sonar не отвечает — попробуй позже": "Der Sonar-Server antwortet nicht — versuch es später",
   "Сервер Sonar ответил ошибкой": "Der Sonar-Server hat einen Fehler gemeldet",
   "Сервер Sonar ответил не JSON": "Der Sonar-Server hat kein JSON geliefert",

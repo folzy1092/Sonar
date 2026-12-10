@@ -97,6 +97,7 @@ extension I18n {
         "VK Музыке": "VK Music",
         "WAV · файл": "WAV · Datei",
         "Windows не даёт программе закрепить себя тихо, поэтому панель задач в два клика: покажем ярлык, останется нажать «Закрепить».": "Windows lässt Programme sich nicht still selbst anheften, deshalb braucht die Taskleiste zwei Klicks: Wir zeigen die Verknüpfung, du klickst nur noch auf „Anheften“.",
+        "Windows не отдал сохранённый вход Sonar — повтори через минуту": "Windows hat die gespeicherte Sonar-Anmeldung nicht herausgegeben — versuch es in einer Minute erneut",
         "YouTube Music": "YouTube Music",
         "YouTube Music не подключён": "YouTube Music ist nicht verbunden",
         "YouTube Music не подключён — открой Настройки → Сервисы": "YouTube Music ist nicht verbunden — öffne Einstellungen → Dienste",

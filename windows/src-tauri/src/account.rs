@@ -40,11 +40,11 @@ pub const BANNED_PREFIX: &str = "banned:";
 
 impl ApiError {
   fn is_banned(&self) -> bool {
-    self.status == 403 && self.code == "account_banned"
+    is_banned(self.status, &self.code)
   }
 
   fn to_front(&self) -> String {
-    if self.status == 401 && self.code == "unauthorized" {
+    if is_unauthorized(self.status, &self.code) {
       return "signed_out".into();
     }
     if self.is_banned() {
@@ -60,12 +60,24 @@ pub fn session_ended(err: &str) -> bool {
 }
 
 /// Окну: сессии больше нет (`account-ended`, текст — как у ошибки). Зовёт фон, который не ходит через [`call`] сам.
+///
+/// `signed_out` шлём, только если локально сессии и правда нет ([`Local::Missing`]): её стёр сервер (настоящий 401), и
+/// нового входа с тех пор не было. Сбой чтения keyring и опоздавшее событие после нового входа окно не выкидывают.
 pub fn notify_ended(app: &tauri::AppHandle, err: &str) {
   use tauri::Emitter;
-  if session_ended(err) {
+  if should_notify_ended(err, local_session) {
     log::warn!("аккаунт: окно выходит из Sonar ({})", if err == "signed_out" { "сессии нет" } else { "аккаунт заблокирован" });
     let _ = app.emit("account-ended", err.to_owned());
   }
+}
+
+/// Слать ли окну `account-ended`. Бан — всегда; `signed_out` — только когда локальной сессии нет (состояние читается
+/// лениво: для бана и прочих ошибок keyring не трогаем).
+fn should_notify_ended(err: &str, local: impl FnOnce() -> Local) -> bool {
+  if !session_ended(err) {
+    return false;
+  }
+  err != "signed_out" || matches!(local(), Local::Missing)
 }
 
 /// Значение заголовка `Authorization` для запроса **беты** (сервер отдаёт бету только своим логинам, 2026-11-26). Окно
@@ -172,22 +184,252 @@ pub fn device(db: &Mutex<Store>) -> Value {
   })
 }
 
+/// Что известно о локальной сессии: токен есть, записи нет (вышли или не входили) или Windows её не отдал.
+#[derive(Clone, PartialEq)]
+enum Local {
+  Present(String),
+  Missing,
+  Unreadable,
+}
+
+// Debug вручную: токен не должен попасть ни в журнал, ни в текст паники теста.
+impl std::fmt::Debug for Local {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    match self {
+      Local::Present(_) => f.write_str("Present(..)"),
+      Local::Missing => f.write_str("Missing"),
+      Local::Unreadable => f.write_str("Unreadable"),
+    }
+  }
+}
+
+/// Где лежит сессия: keyring в приложении, заглушка в тестах.
+trait SessionStore {
+  /// `Err` — сбой keyring, `Ok(None)` — записи нет.
+  fn load(&self) -> Result<Option<String>, String>;
+  fn delete(&self) -> Result<(), String>;
+}
+
+struct KeyringSession;
+
+impl SessionStore for KeyringSession {
+  fn load(&self) -> Result<Option<String>, String> {
+    crate::secrets::load_checked::<String>(SESSION)
+  }
+  fn delete(&self) -> Result<(), String> {
+    crate::secrets::delete(SESSION).map_err(|e| e.to_string())
+  }
+}
+
+/// Попыток прочитать keyring, прежде чем считать его недоступным, и пауза между ними.
+const READ_ATTEMPTS: usize = 3;
+const READ_PAUSE: Duration = Duration::from_millis(50);
+/// Сколько после сбоя не дёргать keyring заново: каждый запрос с повторами был бы долгим и шумным.
+const UNREADABLE_MEMO: Duration = Duration::from_secs(5);
+/// Запись в журнал о сбое keyring — не чаще раза в это время (как `note_unreachable`).
+const WARN_EVERY: Duration = Duration::from_secs(60);
+
+/// Прочитать состояние (`Err` у `load` — сбой keyring): до [`READ_ATTEMPTS`] попыток с паузой. Вместе с состоянием
+/// отдаёт последнюю ошибку — для журнала.
+fn read_local(mut load: impl FnMut() -> Result<Option<String>, String>, pause: Duration) -> (Local, Option<String>) {
+  let mut last = None;
+  for attempt in 1..=READ_ATTEMPTS {
+    match load() {
+      Ok(Some(t)) if !t.is_empty() => return (Local::Present(t), None),
+      Ok(_) => return (Local::Missing, None),
+      Err(e) => last = Some(e),
+    }
+    if attempt < READ_ATTEMPTS {
+      std::thread::sleep(pause);
+    }
+  }
+  (Local::Unreadable, last)
+}
+
+/// Пора ли писать в журнал: не раньше чем через `every` после прошлой записи.
+fn warn_due(last: &mut Option<std::time::Instant>, now: std::time::Instant, every: Duration) -> bool {
+  if last.is_some_and(|t| now.duration_since(t) < every) {
+    return false;
+  }
+  *last = Some(now);
+  true
+}
+
+fn warn_unreadable(e: &str) {
+  static LAST: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+  let mut last = LAST.lock().unwrap_or_else(|p| p.into_inner());
+  if warn_due(&mut last, std::time::Instant::now(), WARN_EVERY) {
+    log::warn!("аккаунт: keyring не отдал сессию за {READ_ATTEMPTS} попытки, из аккаунта не выхожу: {e}");
+  }
+}
+
+#[derive(Default)]
+struct CacheState {
+  token: Option<String>,
+  /// Сессию стёрли (выход или настоящий 401), нового входа не было: keyring не перечитываем, это `Missing` — даже если
+  /// удалить запись не вышло (иначе окно не узнало бы о настоящем 401, а при следующем чтении токен «воскрес» бы).
+  revoked: bool,
+  /// Растёт с каждым входом и выходом: чтение keyring, начатое до них, устарело и в кэш не попадает.
+  generation: u64,
+  /// До этого момента отвечаем `Unreadable`, не читая keyring.
+  unreadable_until: Option<std::time::Instant>,
+}
+
+impl CacheState {
+  fn known(&self) -> Option<Local> {
+    match (&self.token, self.revoked) {
+      (Some(t), _) => Some(Local::Present(t.clone())),
+      (None, true) => Some(Local::Missing),
+      (None, false) => None,
+    }
+  }
+}
+
 /// Токен сессии в памяти: Диспетчер учётных данных читался на каждый запрос, и один неудачный вызов (`None`) окно
 /// принимало за «сессии нет» — Ctrl+R посреди музыки выкидывал на экран входа (жалоба владельца 2026-12-03).
-/// Читаем keyring, пока не получим токен; дальше — только память, её меняют вход и выход.
-static TOKEN: Mutex<Option<String>> = Mutex::new(None);
+/// Читаем keyring, пока не получим токен; дальше — только память, её меняют вход и выход. Замок держится только на
+/// проверку и запись кэша: keyring читается и ждёт повторов вне замка.
+struct SessionCache(Mutex<CacheState>);
+
+static SESSION_CACHE: SessionCache = SessionCache(Mutex::new(CacheState { token: None, revoked: false, generation: 0, unreadable_until: None }));
+
+impl SessionCache {
+  fn state(&self) -> std::sync::MutexGuard<'_, CacheState> {
+    self.0.lock().unwrap_or_else(|p| p.into_inner())
+  }
+
+  /// Локальная сессия: из памяти, иначе из keyring. `Unreadable` в кэш не попадает — только запоминается на
+  /// [`UNREADABLE_MEMO`], потом keyring перечитается.
+  fn local(&self, store: &impl SessionStore, pause: Duration, now: std::time::Instant) -> Local {
+    let generation = {
+      let s = self.state();
+      if let Some(known) = s.known() {
+        return known;
+      }
+      if s.unreadable_until.is_some_and(|until| now < until) {
+        return Local::Unreadable;
+      }
+      s.generation
+    };
+    let (local, error) = read_local(|| store.load(), pause);
+    if let Some(e) = error {
+      warn_unreadable(&e);
+    }
+    let mut s = self.state();
+    if s.generation != generation {
+      // пока читали, случился вход или выход — прочитанное устарело
+      return s.known().unwrap_or(local);
+    }
+    match &local {
+      Local::Present(t) => {
+        s.token = Some(t.clone());
+        s.unreadable_until = None;
+      }
+      Local::Unreadable => s.unreadable_until = Some(now + UNREADABLE_MEMO),
+      Local::Missing => {}
+    }
+    local
+  }
+
+  /// Вошли: токен — в память.
+  fn set(&self, token: &str) {
+    let mut s = self.state();
+    s.token = Some(token.to_owned());
+    s.revoked = false;
+    s.unreadable_until = None;
+    s.generation += 1;
+  }
+
+  /// Выход. `sent` — токен, с которым ушёл запрос, получивший 401: выходим, только если сессия всё ещё та же (поздний
+  /// 401 со старого токена после нового входа новую сессию не стирает). Замок держится, пока стирается keyring, —
+  /// параллельный вход не потеряется. Ошибка удаления — в журнал, но сессия в памяти уже стёрта (`revoked`).
+  fn forget_if(&self, store: &impl SessionStore, sent: Option<&str>) -> bool {
+    let mut s = self.state();
+    if let Some(sent) = sent {
+      let current = match (&s.token, s.revoked) {
+        (Some(t), _) => Some(t.clone()),
+        (None, true) => None,
+        (None, false) => store.load().ok().flatten().filter(|t| !t.is_empty()),
+      };
+      if current.as_deref() != Some(sent) {
+        return false;
+      }
+    }
+    if let Err(e) = store.delete() {
+      log::warn!("аккаунт: не стёр сессию из keyring: {e}");
+    }
+    s.token = None;
+    s.revoked = true;
+    s.unreadable_until = None;
+    s.generation += 1;
+    true
+  }
+}
+
+fn local_session() -> Local {
+  SESSION_CACHE.local(&KeyringSession, READ_PAUSE, std::time::Instant::now())
+}
 
 pub(crate) fn token() -> Option<String> {
-  let mut cached = TOKEN.lock().unwrap_or_else(|p| p.into_inner());
-  if cached.is_none() {
-    *cached = crate::secrets::load::<String>(SESSION).filter(|t| !t.is_empty());
+  match local_session() {
+    Local::Present(t) => Some(t),
+    Local::Missing | Local::Unreadable => None,
   }
-  cached.clone()
+}
+
+/// Текст ошибки, если запрос с входом отправлять нельзя. `Missing` — `signed_out` (после настоящего 401 токен уже
+/// стёрт); `Unreadable` — обычная ошибка, не выход: сессия цела, просто Windows её сейчас не отдал.
+fn local_refusal(local: &Local) -> Option<&'static str> {
+  match local {
+    Local::Present(_) => None,
+    Local::Missing => Some("signed_out"),
+    Local::Unreadable => Some(UNREADABLE),
+  }
+}
+
+const UNREADABLE: &str = "Windows не отдал сохранённый вход Sonar — повтори через минуту";
+
+/// Настоящий `401 unauthorized`: сессию отозвали. 401 HTML от прокси (код не `unauthorized`) и неверный пароль
+/// (`bad_credentials`) — нет. Один предикат и для текста во фронт, и для стирания сессии.
+fn is_unauthorized(status: u16, code: &str) -> bool {
+  status == 401 && code == "unauthorized"
+}
+
+fn is_banned(status: u16, code: &str) -> bool {
+  status == 403 && code == "account_banned"
+}
+
+/// Сервер закончил сессию: настоящий 401 или бан. 5xx, таймаут и прочее вход не стирают.
+fn ends_session(status: u16, code: &str) -> bool {
+  is_unauthorized(status, code) || is_banned(status, code)
+}
+
+/// Что делать с входом после ответа сервера на запрос с токеном `sent`.
+#[derive(Debug, PartialEq)]
+enum Verdict {
+  /// Ответ не про сессию (или запрос без входа) — вход не трогаем.
+  Keep,
+  /// Сессия кончилась и стёрта локально.
+  Erased,
+  /// Поздний ответ на запрос со старым токеном, а уже вошли заново — новую сессию не трогаем.
+  Superseded,
+}
+
+fn judge(cache: &SessionCache, store: &impl SessionStore, auth: bool, e: &ApiError, sent: Option<&str>) -> Verdict {
+  if !auth || !ends_session(e.status, &e.code) {
+    return Verdict::Keep;
+  }
+  if cache.forget_if(store, sent) { Verdict::Erased } else { Verdict::Superseded }
+}
+
+/// `signed_in` для окна: «не знаем» (`Unreadable`) считаем «вошли» — не выкидываем из-за сбоя keyring.
+fn counts_as_signed_in(local: &Local) -> bool {
+  !matches!(local, Local::Missing)
 }
 
 fn signed_in(session: &str, user: &Value) -> Res<()> {
   crate::secrets::save(SESSION, &session.to_owned()).map_err(|e| e.to_string())?;
-  *TOKEN.lock().unwrap_or_else(|p| p.into_inner()) = Some(session.to_owned());
+  SESSION_CACHE.set(session);
   crate::cred_sync::reset(); // другой аккаунт — прошлый обмен входами ни о чём не говорит
   let _ = crate::secrets::save(USER, user);
   crate::live::wake(); // живые события — сразу с новой сессией
@@ -195,28 +437,16 @@ fn signed_in(session: &str, user: &Value) -> Res<()> {
 }
 
 fn forget() {
-  forget_if(None);
+  if SESSION_CACHE.forget_if(&KeyringSession, None) {
+    after_forget();
+  }
 }
 
-/// Выход. `sent` — токен, с которым ушёл запрос, получивший 401: выходим, только если сессия всё ещё та же (поздний
-/// 401 со старого токена после нового входа новую сессию не стирает). Замок кэша держится, пока стирается keyring, —
-/// параллельный `token()` не перечитает старый токен обратно в память.
-fn forget_if(sent: Option<&str>) -> bool {
-  {
-    let mut cached = TOKEN.lock().unwrap_or_else(|p| p.into_inner());
-    if let Some(sent) = sent {
-      let current = cached.clone().or_else(|| crate::secrets::load::<String>(SESSION).filter(|t| !t.is_empty()));
-      if current.as_deref() != Some(sent) {
-        return false;
-      }
-    }
-    let _ = crate::secrets::delete(SESSION);
-    *cached = None;
-  }
+/// После локального выхода: последний `User`, обмен входами, живое соединение.
+fn after_forget() {
   let _ = crate::secrets::delete(USER);
   crate::cred_sync::reset();
   crate::live::wake(); // вышли — живое соединение рвём сразу
-  true
 }
 
 pub(crate) async fn call(core: &Core, db: &Mutex<Store>, method: reqwest::Method, path: &str, body: Option<Value>, auth: bool) -> Res<Value> {
@@ -282,9 +512,15 @@ pub(crate) async fn request(
   let mut req = core.sonar().request(method, &url).timeout(timeout);
   let mut sent = None;
   if auth {
-    let Some(tok) = token() else {
-      log::warn!("аккаунт: локального входа нет — запрос не отправлен");
-      return Err(CallError::Other("signed_out".into()));
+    let tok = match local_session() {
+      Local::Present(t) => t,
+      other => {
+        // о сбое keyring уже записано (раз в минуту) — здесь только «нет входа»
+        if other == Local::Missing {
+          log::warn!("аккаунт: локального входа нет — запрос не отправлен");
+        }
+        return Err(CallError::Other(local_refusal(&other).unwrap_or(UNREADABLE).into()));
+      }
     };
     req = req.bearer_auth(&tok);
     sent = Some(tok);
@@ -302,12 +538,15 @@ pub(crate) async fn request(
     let e = parse_error(status, &text);
     // выходим по тому же условию, по которому окно узнаёт о выходе (`to_front`): 401 от прокси хостера HTML-ом —
     // не повод стирать вход
-    if auth && ((e.status == 401 && e.code == "unauthorized") || e.is_banned()) {
-      let head = path.trim_start_matches('/').split(['/', '?']).next().unwrap_or("");
-      // сессию отозвали или аккаунт заблокирован — локально тоже выходим (при бане токен сервер хранит, но не пускает)
-      if forget_if(sent.as_deref()) {
+    let head = path.trim_start_matches('/').split(['/', '?']).next().unwrap_or("");
+    // сессию отозвали или аккаунт заблокирован — локально тоже выходим (при бане токен сервер хранит, но не пускает)
+    match judge(&SESSION_CACHE, &KeyringSession, auth, &e, sent.as_deref()) {
+      Verdict::Keep => {}
+      Verdict::Erased => {
+        after_forget();
         log::warn!("аккаунт: сервер ответил {} на {head}/… ({}) — выхожу из Sonar", e.status, e.code);
-      } else {
+      }
+      Verdict::Superseded => {
         // ответ на запрос со старым токеном, а уже вошли заново — новую сессию не трогаем и окну не говорим
         log::warn!("аккаунт: поздний {} на {head}/… со старой сессии — вход не трогаю", e.status);
         return Err(CallError::Other("Сессия сменилась — повтори".into()));
@@ -331,7 +570,8 @@ pub struct AccountStatus {
 /// Что показать сразу при запуске: вошли ли и последний известный `User` (без сети).
 #[tauri::command]
 pub fn account_status(db: State<'_, Db>) -> AccountStatus {
-  let signed = token().is_some();
+  // сбой keyring `local_session` уже записал в журнал; «не знаем» считаем «вошли», окно проверит по /me
+  let signed = counts_as_signed_in(&local_session());
   AccountStatus { server: base(&db.0), signed_in: signed, user: if signed { crate::secrets::load(USER) } else { None } }
 }
 
@@ -791,6 +1031,261 @@ mod tests {
     assert_eq!(timed.to_front(), r#"banned:{"reason":null,"until":1795000000000}"#);
     // Обычный 403 (закрытая регистрация) — не бан: просто текст.
     assert!(!parse_error(403, r#"{"error":{"code":"registration_closed","message":"Закрыта"}}"#).is_banned());
+  }
+
+  #[test]
+  fn unreadable_keyring_is_not_signed_out() {
+    let msg = local_refusal(&Local::Unreadable).unwrap();
+    assert_ne!(msg, "signed_out");
+    assert!(!session_ended(msg), "сбой keyring не должен выглядеть как конец сессии");
+    assert_eq!(local_refusal(&Local::Missing), Some("signed_out"));
+    assert!(session_ended(local_refusal(&Local::Missing).unwrap()));
+    assert_eq!(local_refusal(&Local::Present("t".into())), None);
+  }
+
+  #[test]
+  fn status_keeps_user_in_when_keyring_unreadable() {
+    assert!(counts_as_signed_in(&Local::Present("t".into())));
+    assert!(counts_as_signed_in(&Local::Unreadable));
+    assert!(!counts_as_signed_in(&Local::Missing));
+  }
+
+  #[test]
+  fn only_real_401_and_ban_end_the_session() {
+    let ended = |status, body: &str| {
+      let e = parse_error(status, body);
+      ends_session(e.status, &e.code)
+    };
+    assert!(ended(401, r#"{"error":{"code":"unauthorized","message":"x"}}"#));
+    assert!(ended(403, r#"{"error":{"code":"account_banned","message":"x","until":null,"reason":null}}"#));
+    assert!(!ended(401, "<html>Unauthorized</html>"), "401 от прокси хостера — не выход");
+    assert!(!ended(401, r#"{"error":{"code":"bad_credentials","message":"x"}}"#));
+    assert!(!ended(403, r#"{"error":{"code":"registration_closed","message":"x"}}"#));
+    assert!(!ended(502, "<html>"));
+    assert!(!ended(500, r#"{"error":{"code":"internal","message":"x"}}"#));
+    assert!(!ended(429, ""));
+  }
+
+  #[test]
+  fn account_ended_only_when_session_really_gone() {
+    let present = || Local::Present("t".into());
+    assert!(should_notify_ended("signed_out", || Local::Missing));
+    assert!(!should_notify_ended("signed_out", || Local::Unreadable));
+    assert!(!should_notify_ended("signed_out", present), "опоздавшее событие после нового входа");
+    let banned = r#"banned:{"reason":null,"until":null}"#;
+    assert!(should_notify_ended(banned, present));
+    assert!(should_notify_ended(banned, || Local::Unreadable));
+    assert!(!should_notify_ended("Нет связи с сервером Sonar", || Local::Missing));
+    assert!(!should_notify_ended(UNREADABLE, || Local::Missing));
+  }
+
+  #[test]
+  fn local_read_retries_then_gives_up() {
+    use std::cell::Cell;
+    let calls = Cell::new(0);
+    let none = Duration::ZERO;
+    // сбой дважды, на третьей попытке токен
+    let (l, err) = read_local(|| { calls.set(calls.get() + 1); if calls.get() < 3 { Err("busy".into()) } else { Ok(Some("tok".into())) } }, none);
+    assert_eq!((l, err), (Local::Present("tok".into()), None));
+    assert_eq!(calls.get(), 3);
+    // сбой всегда — Unreadable после READ_ATTEMPTS попыток, с последней ошибкой для журнала
+    calls.set(0);
+    let (l, err) = read_local(|| { calls.set(calls.get() + 1); Err("busy".into()) }, none);
+    assert_eq!((l, err.as_deref()), (Local::Unreadable, Some("busy")));
+    assert_eq!(calls.get(), READ_ATTEMPTS);
+    // записи нет или пустой токен — Missing сразу, без повторов
+    calls.set(0);
+    assert_eq!(read_local(|| { calls.set(calls.get() + 1); Ok(None) }, none).0, Local::Missing);
+    assert_eq!(read_local(|| Ok(Some(String::new())), none).0, Local::Missing);
+    assert_eq!(calls.get(), 1);
+  }
+
+  #[test]
+  fn warning_is_rate_limited() {
+    use std::time::Instant;
+    let t0 = Instant::now();
+    let mut last = None;
+    assert!(warn_due(&mut last, t0, WARN_EVERY));
+    assert!(!warn_due(&mut last, t0 + Duration::from_secs(30), WARN_EVERY));
+    assert!(warn_due(&mut last, t0 + Duration::from_secs(61), WARN_EVERY));
+  }
+
+  #[test]
+  fn debug_of_local_hides_token() {
+    assert_eq!(format!("{:?}", Local::Present("секрет".into())), "Present(..)");
+    assert_eq!(format!("{:?}", Local::Unreadable), "Unreadable");
+  }
+
+  #[test]
+  fn one_predicate_for_front_text_and_erasing() {
+    let body = r#"{"error":{"code":"unauthorized","message":"x"}}"#;
+    let e = parse_error(401, body);
+    assert!(is_unauthorized(e.status, &e.code) && e.to_front() == "signed_out" && ends_session(e.status, &e.code));
+    let html = parse_error(401, "<html>");
+    assert!(!is_unauthorized(html.status, &html.code) && html.to_front() != "signed_out");
+  }
+
+  /// Заглушка keyring для сессии: токен, сбой чтения/удаления, счётчик чтений.
+  #[derive(Default)]
+  struct FakeStore {
+    token: std::cell::RefCell<Option<String>>,
+    read_fails: std::cell::Cell<bool>,
+    delete_fails: std::cell::Cell<bool>,
+    reads: std::cell::Cell<usize>,
+  }
+
+  impl FakeStore {
+    fn with(token: &str) -> Self {
+      let s = Self::default();
+      *s.token.borrow_mut() = Some(token.into());
+      s
+    }
+    /// Вход, как в `signed_in`: keyring, потом память.
+    fn sign_in(&self, cache: &SessionCache, token: &str) {
+      *self.token.borrow_mut() = Some(token.into());
+      cache.set(token);
+    }
+  }
+
+  impl SessionStore for FakeStore {
+    fn load(&self) -> Result<Option<String>, String> {
+      self.reads.set(self.reads.get() + 1);
+      if self.read_fails.get() {
+        return Err("Windows не отдал".into());
+      }
+      Ok(self.token.borrow().clone())
+    }
+    fn delete(&self) -> Result<(), String> {
+      if self.delete_fails.get() {
+        return Err("нет доступа".into());
+      }
+      *self.token.borrow_mut() = None;
+      Ok(())
+    }
+  }
+
+  fn cache() -> SessionCache {
+    SessionCache(Mutex::new(CacheState::default()))
+  }
+
+  fn after(cache: &SessionCache, store: &FakeStore, status: u16, body: &str, sent: &str) -> Verdict {
+    judge(cache, store, true, &parse_error(status, body), Some(sent))
+  }
+
+  const UNAUTH: &str = r#"{"error":{"code":"unauthorized","message":"x"}}"#;
+
+  #[test]
+  fn proxy_and_server_errors_keep_the_stored_session() {
+    let (c, st) = (cache(), FakeStore::with("tok"));
+    assert_eq!(c.local(&st, Duration::ZERO, std::time::Instant::now()), Local::Present("tok".into()));
+    for (status, body) in [(502, "<html>"), (401, "<html>Unauthorized</html>"), (500, r#"{"error":{"code":"internal","message":"x"}}"#), (429, "")] {
+      assert_eq!(after(&c, &st, status, body, "tok"), Verdict::Keep, "{status}");
+      assert_eq!(st.token.borrow().as_deref(), Some("tok"), "{status}: запись в keyring цела");
+      assert_eq!(c.local(&st, Duration::ZERO, std::time::Instant::now()), Local::Present("tok".into()));
+    }
+    // запрос без входа ничего не стирает, даже с 401
+    assert_eq!(judge(&c, &st, false, &parse_error(401, UNAUTH), None), Verdict::Keep);
+    assert!(st.token.borrow().is_some());
+  }
+
+  #[test]
+  fn real_401_erases_and_window_is_told() {
+    let (c, st) = (cache(), FakeStore::with("tok"));
+    let now = std::time::Instant::now();
+    c.local(&st, Duration::ZERO, now);
+    assert_eq!(after(&c, &st, 401, UNAUTH, "tok"), Verdict::Erased);
+    assert_eq!(*st.token.borrow(), None);
+    assert_eq!(c.local(&st, Duration::ZERO, now), Local::Missing);
+    assert!(should_notify_ended("signed_out", || c.local(&st, Duration::ZERO, now)));
+  }
+
+  #[test]
+  fn ban_erases_like_401() {
+    let (c, st) = (cache(), FakeStore::with("tok"));
+    let ban = r#"{"error":{"code":"account_banned","message":"x","until":null,"reason":null}}"#;
+    assert_eq!(after(&c, &st, 403, ban, "tok"), Verdict::Erased);
+    assert_eq!(*st.token.borrow(), None);
+  }
+
+  #[test]
+  fn failed_delete_still_ends_session_for_the_window() {
+    let (c, st) = (cache(), FakeStore::with("tok"));
+    let now = std::time::Instant::now();
+    c.local(&st, Duration::ZERO, now);
+    st.delete_fails.set(true);
+    assert_eq!(after(&c, &st, 401, UNAUTH, "tok"), Verdict::Erased);
+    // запись в keyring осталась, но сессию мы уже забыли: Missing, окно узнает о настоящем 401
+    assert!(st.token.borrow().is_some());
+    assert_eq!(c.local(&st, Duration::ZERO, now), Local::Missing);
+    assert!(should_notify_ended("signed_out", || c.local(&st, Duration::ZERO, now)));
+    // новый вход снимает «забыли»
+    st.sign_in(&c, "new");
+    assert_eq!(c.local(&st, Duration::ZERO, now), Local::Present("new".into()));
+  }
+
+  #[test]
+  fn late_401_from_old_token_leaves_new_session_alone() {
+    let (c, st) = (cache(), FakeStore::with("old"));
+    let now = std::time::Instant::now();
+    c.local(&st, Duration::ZERO, now);
+    st.sign_in(&c, "new");
+    assert_eq!(after(&c, &st, 401, UNAUTH, "old"), Verdict::Superseded);
+    assert_eq!(st.token.borrow().as_deref(), Some("new"));
+    assert_eq!(c.local(&st, Duration::ZERO, now), Local::Present("new".into()));
+    assert!(!should_notify_ended("signed_out", || c.local(&st, Duration::ZERO, now)), "опоздавшее событие нового входа не выкидывает");
+    // поздний 401 после «забыли» и нового входа — то же
+    assert_eq!(after(&c, &st, 401, UNAUTH, "new"), Verdict::Erased);
+    st.sign_in(&c, "newer");
+    assert_eq!(after(&c, &st, 401, UNAUTH, "new"), Verdict::Superseded);
+    assert_eq!(st.token.borrow().as_deref(), Some("newer"));
+  }
+
+  #[test]
+  fn unreadable_is_remembered_briefly_and_never_cached() {
+    let (c, st) = (cache(), FakeStore::with("tok"));
+    st.read_fails.set(true);
+    let t0 = std::time::Instant::now();
+    assert_eq!(c.local(&st, Duration::ZERO, t0), Local::Unreadable);
+    assert_eq!(st.reads.get(), READ_ATTEMPTS);
+    // пока помним сбой, keyring не трогаем
+    st.read_fails.set(false);
+    assert_eq!(c.local(&st, Duration::ZERO, t0 + Duration::from_secs(1)), Local::Unreadable);
+    assert_eq!(st.reads.get(), READ_ATTEMPTS);
+    // память о сбое прошла — перечитали и получили токен: в кэш не попало ничего ошибочного
+    assert_eq!(c.local(&st, Duration::ZERO, t0 + UNREADABLE_MEMO + Duration::from_secs(1)), Local::Present("tok".into()));
+    // сбой не делает сессию «стёртой» ни для запросов, ни для события окну
+    let (c2, st2) = (cache(), FakeStore::with("tok"));
+    st2.read_fails.set(true);
+    let l = c2.local(&st2, Duration::ZERO, t0);
+    assert!(!should_notify_ended("signed_out", || l.clone()));
+    assert_eq!(local_refusal(&l), Some(UNREADABLE));
+  }
+
+  /// Выход случается посреди чтения keyring: читающий успел получить старый токен.
+  struct RacingStore<'a> {
+    cache: &'a SessionCache,
+    inner: FakeStore,
+  }
+
+  impl SessionStore for RacingStore<'_> {
+    fn load(&self) -> Result<Option<String>, String> {
+      let read = self.inner.load();
+      self.cache.forget_if(&self.inner, None);
+      read
+    }
+    fn delete(&self) -> Result<(), String> {
+      self.inner.delete()
+    }
+  }
+
+  #[test]
+  fn read_started_before_sign_out_does_not_resurrect_token() {
+    // keyring читается вне замка: выход посреди чтения перекрывает прочитанное, старый токен в кэш не возвращается
+    let c = cache();
+    let st = RacingStore { cache: &c, inner: FakeStore::with("old") };
+    assert_eq!(c.local(&st, Duration::ZERO, std::time::Instant::now()), Local::Missing);
+    assert_eq!(c.state().token, None);
+    assert_eq!(c.local(&st, Duration::ZERO, std::time::Instant::now()), Local::Missing);
   }
 
   #[test]
