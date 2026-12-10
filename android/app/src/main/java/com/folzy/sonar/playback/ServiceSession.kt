@@ -8,7 +8,7 @@ import androidx.media3.session.CommandButton
 import androidx.media3.session.MediaSession
 import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionResult
-import com.folzy.sonar.MainActivity
+import com.folzy.sonar.SonarActivity
 import com.folzy.sonar.R
 import com.folzy.sonar.core.i18n.t
 import com.google.common.util.concurrent.Futures
@@ -31,7 +31,7 @@ internal fun likeButton(liked: Boolean, enabled: Boolean): CommandButton {
 
 /** Тап по уведомлению открывает приложение. */
 internal fun openAppIntent(context: Context): PendingIntent {
-    val intent = Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
+    val intent = Intent(context, SonarActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
     return PendingIntent.getActivity(context, 0, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
 }
 

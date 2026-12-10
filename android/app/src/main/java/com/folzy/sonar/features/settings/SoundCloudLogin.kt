@@ -427,12 +427,12 @@ object SoundCloudRelogin {
         if (!signingIn) staleToken = null
     }
 
-    /** Sonar на экране: `MainActivity.onStart`. */
+    /** Sonar на экране: `SonarActivity.onStart`. */
     fun attach(activity: Activity) {
         foreground = WeakReference(activity)
     }
 
-    /** Sonar ушёл с экрана: `MainActivity.onStop`. */
+    /** Sonar ушёл с экрана: `SonarActivity.onStop`. */
     fun detach(activity: Activity) {
         if (foreground?.get() === activity) foreground = null
     }
@@ -475,7 +475,7 @@ object SoundCloudRelogin {
 
 private const val NOTICE_MS = 3_500L
 
-/** Плашка сверху (поверх всего приложения) и окно входа по ней. Кладётся рядом с корнем в `MainActivity`. */
+/** Плашка сверху (поверх всего приложения) и окно входа по ней. Кладётся рядом с корнем в `SonarActivity`. */
 @Composable
 fun SoundCloudReloginHost(modifier: Modifier = Modifier) {
     val notice = SoundCloudRelogin.notice

@@ -85,6 +85,7 @@ import com.folzy.sonar.core.sync.SyncEngine
 import com.folzy.sonar.core.sync.SyncService
 import com.folzy.sonar.core.sync.SyncTransport
 import com.folzy.sonar.core.sync.TrackPrefsSyncAdapter
+import com.folzy.sonar.features.widget.WidgetUpdater
 import com.folzy.sonar.playback.PlaybackService
 import com.folzy.sonar.playback.PlaybackState
 import com.folzy.sonar.playback.WaveCache
@@ -99,9 +100,9 @@ import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
-// Словари и язык ставит MainActivity при создании (`I18n.install`): язык системы мог смениться с прошлого запуска.
+// Словари и язык ставит SonarActivity при создании (`I18n.install`): язык системы мог смениться с прошлого запуска.
 // Ядро сервисов — одно на приложение (на iPhone — `MusicCore.shared`). `lazy` — оно создаётся при первом обращении
-// (`MainActivity.onCreate` обращается сразу, так что фактически — при открытии окна), а не в `Application.onCreate`.
+// (`SonarActivity.onCreate` обращается сразу, так что фактически — при открытии окна), а не в `Application.onCreate`.
 // Ключи лежат в Android Keystore: само создание его не трогает, вход читается с диска на `Dispatchers.IO` внутри `MusicCore`.
 // Здесь же плеер связывается с приложением (`connectPlayer`): резерв с тостом, Любимые и «сейчас играет» на сервер.
 class SonarApp : Application() {
@@ -609,6 +610,8 @@ class SonarApp : Application() {
             // сердце в приложении поменяло лайк — перерисовать ♥ в уведомлении (первое значение — просто начальное)
             library.likedRefs.drop(1).collect { PlaybackService.commands.refreshLike() }
         }
+        // виджет «Домой» следит за плеером с запуска процесса, а не только пока открыто окно (музыка идёт и в фоне)
+        WidgetUpdater.connect(this)
         appScope.launch {
             PlaybackService.state.collect { state ->
                 // трек итогов — не «сейчас играет»: ни тоста, ни сервера (как iOS)

@@ -223,7 +223,7 @@ class NavTest {
         Route.Home, Route.Search, Route.Artist("sca:1", "Radiohead"), Route.Album("ymb:2", "OK Computer"), Route.Settings,
         Route.Services, Route.Library, Route.Liked, Route.Downloaded, Route.Storage, Route.Updates, Route.Update,
         Route.Playlist("pl_1", "Дорога"), Route.SmartPlaylist("sm_1"), Route.ServicePlaylist("scpl:1", "Из сервиса"),
-        Route.Import, Route.SharedList("abc123"), Route.Stats, Route.Taste, Route.Privacy, Route.Subscription,
+        Route.Import, Route.SharedList("abc123"), Route.Stats, Route.Taste, Route.Privacy, Route.AppIcon, Route.Subscription,
         Route.Recap(RecapRef.month(2026, 3)),
     )
 

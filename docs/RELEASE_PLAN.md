@@ -27,8 +27,8 @@
 | Р4б | приватность, подтверждение входа с другого устройства — сделано 2026-12-10; заодно на iPhone: истёкшую ссылку можно закрыть, `privacy.*` стираются при выходе | `PrivacySettingsView.swift`, `ApproveLoginSheet.swift` |
 | Р4в | экспорт плейлиста, поиск дублей, общий плейлист по ссылке | `Core/Export`, `DupeFinder.swift`, `SharedListScreen.swift` — сделано 2026-12-10 |
 | Р4г | умные плейлисты, экран Sonar Deep, режим «в дорогу» — сделано 2026-12-10 | `Core/Smart`, `SonarDeepView.swift`, `TravelSet.swift` |
-| Р4д | первый запуск (как iPhone Р3 Э4–Э5) | `Features/Onboarding` |
-| Р4е | A9: YouTube Music, Spotify, друзья / ЛС / группы, пульт ПК, сведение, Android Auto, виджет, ярлыки, значок | по `ANDROID.md` A9 |
+| Р4д | первый запуск (как iPhone Р3 Э4–Э5) — сделано 2026-12-10 | `Features/Onboarding` |
+| Р4е | A9: YouTube Music, Spotify, друзья / ЛС / группы, пульт ПК, сведение, Android Auto, виджет, ярлыки, значок — Auto, виджет, ярлыки, значок сделаны 2026-12-10 | по `ANDROID.md` A9 |
 
 ## Решения по открытым вопросам спеков (дёшево переделать)
 

@@ -84,6 +84,7 @@ import com.folzy.sonar.features.offline.OfflineSuggestBanner
 import com.folzy.sonar.features.offline.toast
 import com.folzy.sonar.features.onboarding.OnboardingFlow
 import com.folzy.sonar.features.onboarding.OnboardingFlowLogic
+import com.folzy.sonar.features.shortcuts.PlayLinkHost
 import com.folzy.sonar.features.onboarding.OnboardingOffer
 import com.folzy.sonar.features.onboarding.OnboardingRefreshEffect
 import com.folzy.sonar.features.onboarding.OnboardingTips
@@ -96,6 +97,7 @@ import com.folzy.sonar.features.search.MusicSearchBackend
 import com.folzy.sonar.features.search.PrefsSearchStore
 import com.folzy.sonar.features.search.SearchController
 import com.folzy.sonar.features.search.SearchScreen
+import com.folzy.sonar.features.settings.AppIconScreen
 import com.folzy.sonar.features.settings.ServicesScreen
 import com.folzy.sonar.features.settings.SettingsScreen
 import com.folzy.sonar.features.settings.PrivacyScreen
@@ -187,7 +189,10 @@ fun RootScreen(player: PlayerController, modifier: Modifier = Modifier) {
     val onboarding = SonarApp.onboarding
     OnboardingRefreshEffect(onboarding)
     val step by onboarding.steps.collectAsState(initial = onboarding.step)
-    if (OnboardingFlowLogic.isOpen(step)) {
+    val flowOpen = OnboardingFlowLogic.isOpen(step)
+    // ссылка `sonar://play/…` (ярлык значка, кнопка виджета) ждёт, пока поток первого запуска открыт
+    PlayLinkHost(player, flowOpen)
+    if (flowOpen) {
         OnboardingFlow(onboarding, step, modifier)
     } else {
         RootContent(player, tipsOn = step == OnboardingCore.Step.Tips, modifier) { root ->
@@ -445,6 +450,7 @@ private fun RootContent(
                         onOpenTaste = { nav.push(tab, Route.Taste) },
                         onOpenPrivacy = { nav.push(tab, Route.Privacy) },
                         onOpenSubscription = { nav.push(tab, Route.Subscription) },
+                        onOpenAppIcon = { nav.push(tab, Route.AppIcon) },
                         onOpenStorage = { nav.push(tab, Route.Storage) },
                         onOpenUpdates = { nav.push(tab, Route.Updates) },
                         contentPadding = env.padding,
@@ -465,6 +471,7 @@ private fun RootContent(
                         onOpenArtist = { ref, name -> nav.push(tab, Route.Artist(ref, name)) },
                         onOpenRecap = { nav.push(tab, Route.Recap(it)) },
                     )
+                    Route.AppIcon -> AppIconScreen(contentPadding = env.padding, modifier = env.modifier)
                     Route.Privacy -> PrivacyScreen(contentPadding = env.padding, modifier = env.modifier)
                     Route.Subscription -> SonarDeepScreen(contentPadding = env.padding, modifier = env.modifier)
                     Route.Taste -> TasteScreen(onPlayMix = player::playMyWave, contentPadding = env.padding, modifier = env.modifier)

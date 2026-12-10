@@ -51,7 +51,7 @@ import kotlinx.coroutines.launch
  * `ios/Sonar/Playback/PlaybackEngine.swift`; правила очереди — `Queue.kt` и `PlaybackPlan.kt`.
  *
  * **Как пользоваться из приложения**
- * 1. Один раз (например в `MainActivity`) подключить `MediaController`: он запускает и держит сервис:
+ * 1. Один раз (например в `SonarActivity`) подключить `MediaController`: он запускает и держит сервис:
  *    `MediaController.Builder(ctx, SessionToken(ctx, ComponentName(ctx, PlaybackService::class.java))).buildAsync()`;
  *    отпустить в `onStop` / `onDestroy` (`MediaController.releaseFuture`). Разрешение `POST_NOTIFICATIONS` (API 33+)
  *    запрашивает приложение — без него уведомления не будет, звук играет.

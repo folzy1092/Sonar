@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Сгенерировано android/scripts/gen-app-icons.mjs. Руками не править. -->
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@drawable/launcher_bg_block" />
+    <foreground android:drawable="@android:color/transparent" />
+    <monochrome android:drawable="@drawable/launcher_monochrome" />
+</adaptive-icon>

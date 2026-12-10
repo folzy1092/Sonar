@@ -11,6 +11,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.Modifier
+import androidx.lifecycle.lifecycleScope
 import com.folzy.sonar.app.root.RootScreen
 import com.folzy.sonar.core.i18n.I18n
 import com.folzy.sonar.core.i18n.t
@@ -19,11 +20,17 @@ import com.folzy.sonar.core.share.SharedListInbox
 import com.folzy.sonar.features.account.ApproveLoginHost
 import com.folzy.sonar.features.account.ApproveLoginLogic
 import com.folzy.sonar.features.settings.SoundCloudRelogin
+import com.folzy.sonar.features.shortcuts.AppShortcuts
+import com.folzy.sonar.features.shortcuts.PlayLinkInbox
+import com.folzy.sonar.features.shortcuts.PlayTarget
+import com.folzy.sonar.features.widget.WidgetUpdater
 import com.folzy.sonar.playback.rememberPlayer
 import com.folzy.sonar.features.settings.SoundCloudReloginHost
 import com.folzy.sonar.ui.theme.SonarTheme
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 
-class MainActivity : ComponentActivity() {
+class SonarActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         // тема только тёмная (светлая и «как в системе» — вместе с настройкой Вида): светлые значки панелей не нужны
         enableEdgeToEdge(
@@ -35,6 +42,10 @@ class MainActivity : ComponentActivity() {
         I18n.install(assets)
         // ядру — тихий вход SoundCloud (скрытый WebView), приложению — плашка «Войди заново»
         SoundCloudRelogin.install(SonarApp.music)
+        // ярлыки значка (долгое нажатие) и виджет «Домой» следит за плеером
+        // ярлыки рисуют плитки и ходят в PackageManager — не на главном потоке
+        lifecycleScope.launch(Dispatchers.IO) { AppShortcuts.publish(this@SonarActivity) }
+        WidgetUpdater.connect(this)
         setContent {
             SonarTheme {
                 Box(Modifier.fillMaxSize()) {
@@ -58,7 +69,8 @@ class MainActivity : ComponentActivity() {
     /**
      * Ссылки, которыми открыли приложение (как `DeepLink.handle` iPhone): `sonar://auth/<код>` — окно подтверждения входа
      * (не вошли — подсказка); `sonar://playlist/<код>` и `try-sonar.ru[/язык]/p/<код>` — экран «Плейлист по ссылке»
-     * (`SharedListInbox` → корень, пока не вошли — ждёт ворот входа). Чужое и битое — молча.
+     * (`SharedListInbox` → корень, пока не вошли — ждёт ворот входа); `sonar://play/<liked|wave|capsule>` — ярлыки значка и
+     * кнопки виджета — явный intent без внешнего фильтра (`PlayLinkInbox` → `PlayLinkHost`). Чужое и битое — молча.
      */
     private fun handleLink(intent: Intent?) {
         // открыли из «Недавних»: намерение старое, ссылка уже использована
@@ -66,6 +78,7 @@ class MainActivity : ComponentActivity() {
         val uri = intent.data ?: return
         val code = ApproveLoginLogic.codeFromLink(uri.scheme, uri.host, uri.path)
         if (code == null) {
+            PlayTarget.fromLink(uri.scheme, uri.host, uri.path)?.let { PlayLinkInbox.offer(it); return }
             SharedList.codeFromLink(uri.toString())?.let(SharedListInbox::offer)
             return
         }

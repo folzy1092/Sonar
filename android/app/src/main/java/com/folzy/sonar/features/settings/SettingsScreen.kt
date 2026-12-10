@@ -51,6 +51,7 @@ fun SettingsScreen(
     onOpenUpdates: () -> Unit,
     contentPadding: PaddingValues,
     onOpenSubscription: (() -> Unit)? = null,
+    onOpenAppIcon: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val status by SonarApp.music.status.collectAsState()
@@ -99,6 +100,9 @@ fun SettingsScreen(
             }
         }
         item { SoundSection() }
+        if (onOpenAppIcon != null) {
+            item { SettingsCard { LinkRow(icon = R.drawable.ic_palette, title = t("Значок приложения"), value = null, onClick = onOpenAppIcon) } }
+        }
         item {
             SettingsSection(title = t("Плеер")) {
                 LinkRow(icon = R.drawable.ic_dislike, title = t("Вкус"), value = null, onClick = onOpenTaste)

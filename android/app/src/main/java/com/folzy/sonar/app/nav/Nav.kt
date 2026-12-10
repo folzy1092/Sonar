@@ -133,6 +133,10 @@ sealed interface Route {
     @Serializable
     data object Privacy : Route
 
+    /** Профиль → «Значок приложения»: выбор значка в лаунчере. */
+    @Serializable
+    data object AppIcon : Route
+
     /** Профиль → «Подписка»: Sonar Deep, места, переход к оплате на сайте. */
     @Serializable
     data object Subscription : Route
@@ -320,6 +324,7 @@ private fun headerTitle(route: Route): String? = when (route) {
     Route.Stats -> t("Статистика")
     Route.Taste -> t("Вкус")
     Route.Privacy -> t("Приватность")
+    Route.AppIcon -> t("Значок приложения")
     Route.Subscription -> t("Подписка")
     Route.Storage -> t("Хранилище")
     Route.Updates -> t("Обновления")

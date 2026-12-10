@@ -95,7 +95,7 @@
 | Вход и регистрация (`Features/Account/AuthGateView.swift`, `Core/Account/AccountStore.swift`) | `features/account/AuthGateScreen.kt`, `core/account/AccountStore.kt` | есть | бот Telegram | вход по коду | на устройстве |
 | Сессия, ключи, Keychain (`SessionVault`, `KeychainSecrets`, `CredentialSync`) | `core/account/SessionVault.kt`, `CredentialSync.kt`, `core/storage/Secrets.kt` | есть | — | токены в защищённом хранилище | на устройстве |
 | Бан (`AccountBan.swift`, `Strings+Ban`) | `core/account/BanInfo.kt` | есть | — | экран блокировки | тест с забаненным аккаунтом |
-| Подтверждение входа с другого устройства (`ApproveLoginSheet.swift`) | `features/account/ApproveLoginSheet.kt`, `ApproveLoginLogic.kt`, `MainActivity.kt` (ссылка `sonar://auth/<код>`), `core/account/AccountStore.kt` | есть (Р4б, 2026-12-10) | `GET /auth/link/{code}`, `POST …/approve`, `…/reject` | окно «Авторизация в аккаунт», «Разрешить» через 3 секунды | два устройства, настоящая ссылка |
+| Подтверждение входа с другого устройства (`ApproveLoginSheet.swift`) | `features/account/ApproveLoginSheet.kt`, `ApproveLoginLogic.kt`, `SonarActivity.kt` (ссылка `sonar://auth/<код>`), `core/account/AccountStore.kt` | есть (Р4б, 2026-12-10) | `GET /auth/link/{code}`, `POST …/approve`, `…/reject` | окно «Авторизация в аккаунт», «Разрешить» через 3 секунды | два устройства, настоящая ссылка |
 | Устройства, безопасность (`DevicesView.swift`, `AccountSecurityView.swift`, `Core/Account/DeviceInfo.swift`) | `features/settings/AccountDevices.kt`, `AccountSettings.kt`, `core/account/DeviceInfo.kt` | частично: «Безопасность» отдельно не найдена | — | список устройств, выход | на устройстве |
 | Приватность (`PrivacySettingsView.swift`, `Core/Account/Privacy.swift`) | `features/settings/PrivacyScreen.kt`, `core/account/Privacy.kt`, `core/sync/PrivacySync.kt` | есть (Р4б, 2026-12-10) | настройки `privacy.*` едут синком (`setting`), отдельного эндпоинта нет | выбор «кому» по разделам | на устройстве, обмен с сервером |
 | Sonar Deep: подписка, места (`SonarDeepView.swift`, `DeepSeatsSection.swift`, `Core/Account/MySubscription`, `SonarDeep`, `DeepSeats`) | есть (Р4г) `SonarDeepScreen.kt`, `DeepSeatsSection.kt`, `core/account/SonarDeep.kt`, `DeepSeats.kt`; оплата — сайт `/pay` | есть | оплата за флагом | экран подписки, места | на устройстве |
@@ -114,7 +114,7 @@
 | Статистика (`Core/Stats/ListeningStats.swift`, `PlayLog`) | `core/history/ListeningStats.kt`, `ListeningMeter.kt`, `PlayLog.kt`, `features/stats/StatsScreen.kt`, `StatsCharts.kt` | есть | — | числа совпадают с iPhone на одних данных | юнит-тесты |
 | Итоги периода, Recap (`Features/Stats/Recap*`, `Core/Stats/Recap*`) | `features/stats/Recap*.kt`, `core/stats/Recap*.kt` | есть | — | карточки, музыка итогов | на устройстве |
 | Настройки: поиск, разделы (`Features/Settings/*`, `Core/Settings/*`) | `features/settings/SettingsScreen.kt`, `SettingsKit.kt`, `SettingsToggles.kt` | частично: поиск по настройкам (`SettingsSearch`) и разделы «Вид», «Система» не найдены | `docs/SETTINGS.md` | все ключи каталога настроек | сверка со списком в каталоге |
-| Значок приложения на выбор (`Core/Settings/AppIcon.swift`) | нет (`activity-alias` в манифесте нет) | нет (A9) | иконки в `brand/` | выбор значка | на устройстве |
+| Значок приложения на выбор (`Core/Settings/AppIcon.swift`) | `core/appicon/AppIcon.kt`, `features/settings/AppIconScreen.kt`, 12 `activity-alias` в манифесте (по умолчанию — `.MainActivity` → `SonarActivity`) | есть (Р4е); на устройстве не проверено | иконки в `brand/` | выбор значка | на устройстве |
 | Свои стили (`Core/Appearance/CustomStyles.swift`) | тема `ui/theme/*` | частично | — | свои цвета | на устройстве |
 | Языки интерфейса (`Core/I18n/*`) | `core/i18n/I18n.kt`, `assets/i18n/*.json` | есть | — | en, uk, es, de, pl | переключить язык |
 | Обновление, каналы (`Update/*`, `Features/Update/*`, `Features/Settings/UpdatesSettingsView.swift`) | `core/update/*`, `features/update/*` | есть; установка не проверена на устройстве (HANDOFF) | первый `android-build-N` | обновиться из приложения | на устройстве |
@@ -127,10 +127,10 @@
 | Возможность iPhone | Что в iPhone | Ближайший вариант на Android | Состояние |
 |---|---|---|---|
 | CarPlay | `Playback` + сцена CarPlay | Android Auto: `MediaLibraryService` Media3 с деревом каталога | есть (Р4е): `PlaybackService` — `MediaLibraryService`, дерево Sonar Mix / Любимые / Плейлисты / Недавнее (`AutoBrowseTree.kt`, `AutoLibrary.kt`), медиатека — только Auto, системе и Ассистенту (`LibraryAccess.kt`); на DHU не проверено |
-| Виджеты | `ios/SonarWidget` | Glance-виджет с ссылками `sonar://play/liked|wave|quick` | нет (A9), Glance в коде не найден |
+| Виджеты | `ios/SonarWidget` | Glance-виджет с ссылками `sonar://play/liked|wave|quick` | есть (Р4е): `features/widget/*` — 4×2, трек, ⏮ ⏯ ⏭, «Любимые / Sonar Mix / Капсула дня»; на устройстве не проверено |
 | Live Activity / остров | ActivityKit (на iPhone тоже не сделан, FIXES Э5б п.4) | постоянное уведомление MediaStyle (уже есть) | ограничение Android |
-| Siri, Shortcuts (`Core/Shortcuts/OpenWaveIntent.swift`, `PlayTarget.swift`) | App Intents | ярлыки приложения (`shortcuts.xml`) и App Actions / Google Assistant | нет (A9) |
-| Значок приложения | `UIApplication.setAlternateIconName` | `activity-alias` с переключением компонента | нет (A9) |
+| Siri, Shortcuts (`Core/Shortcuts/OpenWaveIntent.swift`, `PlayTarget.swift`) | App Intents | ярлыки приложения (`shortcuts.xml`) и App Actions / Google Assistant | есть (Р4е): динамические ярлыки `features/shortcuts/AppShortcuts.kt` (те же три), запуск ждёт поток первого запуска; App Actions нет |
+| Значок приложения | `UIApplication.setAlternateIconName` | `activity-alias` с переключением компонента | есть (Р4е), см. раздел «Настройки» |
 | Установка обновлений | TestFlight / IPA через CI | APK и `PackageInstaller` (`ApkInstaller.kt`) | есть, не проверено на устройстве |
 | Фоновая работа | фоновое аудио | служба переднего плана `FOREGROUND_SERVICE_MEDIA_PLAYBACK` (в манифесте есть) | есть |
 | Системная кнопка «назад» | жест | обработка в `app/nav/Nav.kt` | есть |

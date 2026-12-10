@@ -286,5 +286,7 @@
  "Итого": "Razem",
  "Ты разработчик Sonar: всё Sonar Deep открыто, лимитов нет. Тарифы ниже — для остальных.": "Jesteś deweloperem Sonar: całe Sonar Deep jest otwarte, bez limitów. Plany poniżej są dla pozostałych.",
  "Собрать нечего: Sonar Mix не ответил, Любимых нет": "Nie ma z czego złożyć: Sonar Mix nie odpowiedział, Ulubionych brak",
- "Добавить условие": "Dodaj warunek"
+ "Добавить условие": "Dodaj warunek",
+ "Меняет значок на домашнем экране. Лаунчер может на пару секунд перезапуститься. Это нормально": "Zmienia ikonę na ekranie głównym. Launcher może na kilka sekund się zrestartować. To normalne",
+ "Не получилось сменить значок": "Nie udało się zmienić ikony"
 }

@@ -117,6 +117,14 @@ class I18n(private val dictionaries: Map<Lang, Map<String, String>>) {
             current = Installed(lang, i18n)
         }
 
+        /**
+         * Язык и словари стоят и совпадают с языком системы — ничего не делать. Для тех, у кого нет окна (виджет): окно ставит
+         * язык при создании, а виджет мог обновиться раньше или после смены языка системы.
+         */
+        fun ensureInstalled(assets: AssetManager) {
+            if (current.lang != Lang.fromTags(systemTags())) install(assets)
+        }
+
         fun translate(ru: String, params: Map<String, String> = emptyMap()): String {
             val installed = current
             return installed.i18n.translate(ru, installed.lang, params)

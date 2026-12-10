@@ -21,15 +21,12 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.Sonar">
         <activity
-            android:name=".MainActivity"
+            android:name=".SonarActivity"
             android:exported="true"
             android:launchMode="singleTask"
             android:screenOrientation="portrait"
             android:windowSoftInputMode="adjustResize">
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
+            <!-- Значок в лаунчере — у `activity-alias` ниже (выбор значка): у самой активити LAUNCHER-фильтра нет -->
             <!-- `sonar://auth/<код>`: вход с другого устройства или из бота — окно «Авторизация в аккаунт» (как на iPhone) -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
@@ -44,6 +41,7 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="sonar" android:host="playlist" />
             </intent-filter>
+            <!-- `sonar://play/…` (ярлыки значка и виджет) фильтра не требует: они шлют явный intent на эту активити -->
             <!-- `https://try-sonar.ru[/язык]/p/<код>`: без autoVerify — на сервере и сайте нет `assetlinks.json`, поэтому
                  Android спросит, чем открыть, либо откроет в браузере; код всё равно проверяет `SharedList.codeFromLink` -->
             <intent-filter>
@@ -57,6 +55,178 @@
                 <data android:pathPattern="/../p/.*" />
             </intent-filter>
         </activity>
+
+        <!-- Выбор значка приложения (Вид → «Значок приложения», `core/appicon/AppIcon.kt`): по алиасу на значок, включён
+             один — «Стекло» (`.MainActivity`: так звалась активити раньше, под этим именем её знают ярлыки рабочего стола); `AppIconSwitcher` переключает их через PackageManager. Список и порядок — как на iPhone -->
+        <activity-alias
+            android:name=".MainActivity"
+            android:enabled="true"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher"
+            android:label="Sonar"
+            android:roundIcon="@mipmap/ic_launcher_round"
+            android:targetActivity=".SonarActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".icon.Flat"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_flat"
+            android:label="Sonar"
+            android:roundIcon="@mipmap/ic_launcher_flat"
+            android:targetActivity=".SonarActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".icon.Bevel"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_bevel"
+            android:label="Sonar"
+            android:roundIcon="@mipmap/ic_launcher_bevel"
+            android:targetActivity=".SonarActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".icon.Puff"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_puff"
+            android:label="Sonar"
+            android:roundIcon="@mipmap/ic_launcher_puff"
+            android:targetActivity=".SonarActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".icon.Block"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_block"
+            android:label="Sonar"
+            android:roundIcon="@mipmap/ic_launcher_block"
+            android:targetActivity=".SonarActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".icon.Echo"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_echo"
+            android:label="Sonar"
+            android:roundIcon="@mipmap/ic_launcher_echo"
+            android:targetActivity=".SonarActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".icon.Well"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_well"
+            android:label="Sonar"
+            android:roundIcon="@mipmap/ic_launcher_well"
+            android:targetActivity=".SonarActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".icon.Chrome"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_chrome"
+            android:label="Sonar"
+            android:roundIcon="@mipmap/ic_launcher_chrome"
+            android:targetActivity=".SonarActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".icon.Carved"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_carved"
+            android:label="Sonar"
+            android:roundIcon="@mipmap/ic_launcher_carved"
+            android:targetActivity=".SonarActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".icon.Light"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_light"
+            android:label="Sonar"
+            android:roundIcon="@mipmap/ic_launcher_light"
+            android:targetActivity=".SonarActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".icon.Black"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_black"
+            android:label="Sonar"
+            android:roundIcon="@mipmap/ic_launcher_black"
+            android:targetActivity=".SonarActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".icon.White"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_white"
+            android:label="Sonar"
+            android:roundIcon="@mipmap/ic_launcher_white"
+            android:targetActivity=".SonarActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <!-- Виджет «Домой»: что играет и кнопки запуска (`features/widget/`) -->
+        <receiver
+            android:name=".features.widget.SonarWidgetReceiver"
+            android:exported="true"
+            android:label="Sonar">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/sonar_widget_info" />
+        </receiver>
 
         <!-- Android Auto: Sonar — медиаприложение, машина читает дерево плеера (`AutoLibrary.kt`) -->
         <meta-data

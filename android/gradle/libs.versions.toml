@@ -10,6 +10,7 @@ coroutines = "1.11.0"
 okhttp = "5.5.1"
 media3 = "1.11.1"
 coil = "3.6.3"
+glance = "1.2.0"
 junit = "4.13.2"
 
 [libraries]
@@ -33,6 +34,7 @@ androidx-media3-exoplayer = { module = "androidx.media3:media3-exoplayer", versi
 androidx-media3-exoplayer-hls = { module = "androidx.media3:media3-exoplayer-hls", version.ref = "media3" }
 androidx-media3-session = { module = "androidx.media3:media3-session", version.ref = "media3" }
 androidx-media3-datasource-okhttp = { module = "androidx.media3:media3-datasource-okhttp", version.ref = "media3" }
+androidx-glance-appwidget = { module = "androidx.glance:glance-appwidget", version.ref = "glance" }
 junit = { module = "junit:junit", version.ref = "junit" }
 
 [plugins]

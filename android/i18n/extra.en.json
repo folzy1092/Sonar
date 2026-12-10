@@ -286,5 +286,7 @@
  "Итого": "Total",
  "Ты разработчик Sonar: всё Sonar Deep открыто, лимитов нет. Тарифы ниже — для остальных.": "You’re a Sonar developer: all of Sonar Deep is unlocked, no limits. The plans below are for everyone else.",
  "Собрать нечего: Sonar Mix не ответил, Любимых нет": "Nothing to build from: Sonar Mix didn’t answer and you have no Favorites",
- "Добавить условие": "Add a condition"
+ "Добавить условие": "Add a condition",
+ "Меняет значок на домашнем экране. Лаунчер может на пару секунд перезапуститься. Это нормально": "Changes the icon on the home screen. The launcher may restart for a couple of seconds. That’s normal",
+ "Не получилось сменить значок": "Couldn’t change the icon"
 }

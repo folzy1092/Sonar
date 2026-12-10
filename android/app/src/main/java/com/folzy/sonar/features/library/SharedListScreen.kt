@@ -56,7 +56,7 @@ import kotlinx.coroutines.launch
 
 // «Плейлист по ссылке» — порт `SharedListScreen.swift` iPhone (на ПК — `pages/SharedListPage.svelte`): снимок
 // `try-sonar.ru/p/<код>` — обложка, название, «Слушать» и треки, ⊕ «В мои плейлисты». Открывается из `sonar://playlist/<код>`
-// и ссылки сайта (`MainActivity.handleLink` → `SharedListInbox` → корень). Сохранённый раз снимок второй раз не плодит копию
+// и ссылки сайта (`SonarActivity.handleLink` → `SharedListInbox` → корень). Сохранённый раз снимок второй раз не плодит копию
 // молча: плашка «Уже в твоих плейлистах» с «Открыть» и «Ещё копия». Плейлист из профиля друга (`@ник/id`) — когда на Android
 // появятся друзья.
 
