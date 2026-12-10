@@ -37,6 +37,25 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="sonar" android:host="auth" />
             </intent-filter>
+            <!-- `sonar://playlist/<код>`: «Открыть в Sonar» со страницы плейлиста сайта — экран «Плейлист по ссылке» (как на iPhone) -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="sonar" android:host="playlist" />
+            </intent-filter>
+            <!-- `https://try-sonar.ru[/язык]/p/<код>`: без autoVerify — на сервере и сайте нет `assetlinks.json`, поэтому
+                 Android спросит, чем открыть, либо откроет в браузере; код всё равно проверяет `SharedList.codeFromLink` -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" />
+                <data android:host="try-sonar.ru" />
+                <data android:host="www.try-sonar.ru" />
+                <data android:pathPattern="/p/.*" />
+                <data android:pathPattern="/../p/.*" />
+            </intent-filter>
         </activity>
 
         <!-- Фоновый плеер: уведомление, экран блокировки, гарнитура (Media3 MediaSessionService) -->

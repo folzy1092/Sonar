@@ -113,6 +113,10 @@ sealed interface Route {
     @Serializable
     data object Import : Route
 
+    /** Плейлист или альбом по ссылке `try-sonar.ru/p/<код>` (`sonar://playlist/<код>`); код проверен при открытии. */
+    @Serializable
+    data class SharedList(val code: String) : Route
+
     /** Профиль → «Статистика». */
     @Serializable
     data object Stats : Route

@@ -92,20 +92,28 @@ fun PlaylistScreen(
         onUndo = { backend.restore(it.spots) },
         removable = !offline,
         removeInMenu = !offline,
-        actions = {
+        actions = { showUndo ->
             DownloadAllButton(tracks)
-            if (current != null && current.owned(null) && !offline) PlaylistMenu(store, current)
+            when {
+                current == null -> Unit
+                // свой плейлист: «⋯» с правками и инструментами списка
+                current.owned(null) && !offline -> PlaylistMenu(store, current, showUndo)
+                // чужой (совместный, где ты участник) и офлайн: правок нет, экспорт — как на iPhone; дубли — не в офлайне
+                else -> ListToolsMenu(title, tracks, DupesSource.Playlist(current.id).takeIf { !offline }, showUndo)
+            }
         },
     )
 }
 
 /** «⋯»: переименовать, скрыть и удалить — свои диалоги и тосты, как алерты и плашки iPhone. */
 @Composable
-private fun PlaylistMenu(store: PlaylistStore, playlist: SonarPlaylist) {
+private fun PlaylistMenu(store: PlaylistStore, playlist: SonarPlaylist, showUndo: (ListUndo) -> Unit) {
     val context = LocalContext.current
     var menu by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf(false) }
+    val tools = rememberListToolsState()
+    val dupes = DupesSource.Playlist(playlist.id)
     fun say(text: String) = Toast.makeText(context, text, Toast.LENGTH_SHORT).show()
 
     Box {
@@ -122,10 +130,10 @@ private fun PlaylistMenu(store: PlaylistStore, playlist: SonarPlaylist) {
                         say(if (playlist.hidden) t("Плейлист снова виден") else t("Плейлист скрыт из «Все»"))
                     },
                 ),
-                MenuItem(t("Удалить плейлист"), onClick = { deleting = true }, destructive = true),
-            ),
+            ) + listToolsItems(tools, playlist.tracks, dupes) + MenuItem(t("Удалить плейлист"), onClick = { deleting = true }, destructive = true),
         )
     }
+    ListToolsSheets(tools, playlist.name, playlist.tracks, dupes, showUndo)
     if (renaming) {
         NameDialog(
             title = t("Переименовать"),

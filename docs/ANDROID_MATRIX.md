@@ -80,10 +80,10 @@
 | Плейлисты сервисов (`ServicePlaylistsBlock.swift`) | `features/library/ServicePlaylist*.kt`, `ServiceListsModel.kt` | есть | — | список по сервису | на устройстве |
 | Исполнитель, альбом (`ArtistAlbumScreens.swift`, `Core/Library/ArtistPageCore.swift`, `ArtistPrefs`, `ArtistWalk`) | `features/library/ArtistScreen.kt`, `ArtistSections.kt`, `AlbumScreen.kt`, `core/library/ArtistPrefs.kt` | частично: «прогулки по исполнителям» (`ArtistWalk`) нет | — | страница исполнителя | на устройстве |
 | Умные плейлисты (`Core/Smart/*`, `SmartEditorSheet.swift`, `SmartPlaylistScreen.swift`) | нет | нет | — | правила, редактор, пересчёт | на устройстве |
-| Поиск дублей (`DupeFinder.swift`, `DupesSheet.swift`) | нет | нет | — | список дублей и слияние | на устройстве |
+| Поиск дублей (`DupeFinder.swift`, `DupesSheet.swift`) | `core/library/DupeFinder.kt`, `features/library/DupesSheet.kt` | есть (Р4в, 2026-12-10) | — | список дублей и слияние | на устройстве |
 | Импорт плейлистов по ссылке (`Core/Import/*`, `ImportScreen.swift`) | `core/importer/*`, `features/library/ImportScreen.kt`, `ImportPlaylistsSheet.kt` | есть | — | вставить ссылку, получить плейлист | на устройстве |
-| Экспорт плейлиста (`Core/Export/PlaylistExport.swift`, `ExportSheet.swift`) | нет | нет | — | файл или текст из плейлиста | на устройстве |
-| Общий плейлист по ссылке (`SharedListScreen.swift`, `SaveToMine.swift`) | нет | нет | `shares.py`, ссылка `try-sonar.ru` | открыть и сохранить к себе | по ссылке |
+| Экспорт плейлиста (`Core/Export/PlaylistExport.swift`, `ExportSheet.swift`) | `core/export/PlaylistExport.kt`, `features/library/ExportSheet.kt` | есть (Р4в, 2026-12-10); вместо листа «Поделиться» — системное «Сохранить как» | — | файл или текст из плейлиста | на устройстве |
+| Общий плейлист по ссылке (`SharedListScreen.swift`, `SaveToMine.swift`) | `core/share/SharedList.kt`, `features/library/SharedListScreen.kt`, `SharedListSave.kt` | есть (Р4в, 2026-12-10); без плейлистов из профиля друзей (друзей на Android нет), https-ссылки без `autoVerify` (нет `assetlinks.json`) | `shares.py`, ссылка `try-sonar.ru` | открыть и сохранить к себе | по ссылке |
 | Удалённые треки (`Core/Library/RemovedTracks.swift`) | `core/library/RemovedTracks.kt` | есть | — | подпись «удалено — возможно, по жалобе…» и значок ✕ | на устройстве |
 | Обложки (`Core/Library/Covers.swift`, `Core/Images/*`) | `core/library/Covers.kt`, `ui/components/Cover.kt`, `Collage.kt` (Coil) | есть | — | коллаж, размеры | на устройстве |
 | База и хранилище (`Core/Storage/LibraryDB.swift`, `LibraryStore.swift`, `PlayHistory.swift`) | `core/storage/LibraryDB.kt`, `LibraryStore.kt`, `core/history/PlayHistory.kt` | есть | — | миграции, история | юнит-тесты |

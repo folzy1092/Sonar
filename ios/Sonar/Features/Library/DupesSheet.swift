@@ -20,7 +20,8 @@ enum DupeReason: Sendable, Equatable { case same, service, similar }
 /// Почему по умолчанию остаётся первый трек группы (как `KeepReason` на ПК).
 enum DupeKeepReason: Sendable, Equatable { case available, quality, earlier }
 
-/// Отметки «Найти дубли» без интерфейса — порт `windows/src/lib/dupes.ts` (менять в обоих местах). Отмечены
+/// Отметки «Найти дубли» без интерфейса — порт `windows/src/lib/dupes.ts` (менять во всех местах; Android — `DupePick` в
+/// `android/.../core/library/DupeFinder.kt`). Отмечены
 /// места в списке (`DupeItem.index`) — то, что уберётся. Сами группы и кого оставить решает `DupeFinder`.
 enum DupePick {
     /// Группы дублей с местами. Порядок и состав — как у `DupeFinder.groups`; место каждого трека — то, на котором
@@ -133,8 +134,11 @@ extension DupesSource {
         switch self {
         case let .playlist(id): return PlaylistStore.shared.removeAt(spots, from: id)
         case .liked:
-            // явное массовое действие: защита от массового удаления лайков на 10 минут снимается (до самого удаления)
-            SyncService.shared.allowMassDelete(removing: spots.count)
+            // явное массовое действие: защита от массового удаления лайков на 10 минут снимается (до самого удаления),
+            // но только если есть что убирать: считаем места, которые ещё совпадают со списком (как `removeLikedAt`)
+            let real = PlaylistMath.removing(spots, from: LibraryStore.shared.liked).removed
+            guard !real.isEmpty else { return [] }
+            SyncService.shared.allowMassDelete(removing: real.count)
             return LibraryStore.shared.removeLikedAt(spots)
         }
     }

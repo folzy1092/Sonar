@@ -47,6 +47,7 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.folzy.sonar.SonarApp
+import com.folzy.sonar.core.share.SharedListInbox
 import com.folzy.sonar.app.nav.NavController
 import com.folzy.sonar.app.nav.NavHost
 import com.folzy.sonar.app.nav.PageEnv
@@ -67,6 +68,7 @@ import com.folzy.sonar.features.library.PageCache
 import com.folzy.sonar.features.library.PlaylistScreen
 import com.folzy.sonar.features.library.ServiceListsCache
 import com.folzy.sonar.features.library.ServicePlaylistScreen
+import com.folzy.sonar.features.library.SharedListScreen
 import com.folzy.sonar.features.menus.TrackMenuHost
 import com.folzy.sonar.features.offline.DownloadedScreen
 import com.folzy.sonar.features.offline.OfflineHome
@@ -201,6 +203,14 @@ private fun RootContent(player: PlayerController, modifier: Modifier = Modifier)
     // «назад» на вложенном экране закрывает его; на корне — системное (выйти из приложения)
     BackHandler(enabled = nested && !playerOpen) { nav.pop(tab) }
     val backDispatcher = LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
+    // ссылка на плейлист (`sonar://playlist/<код>`, `try-sonar.ru/p/<код>`) открывает экран поверх текущей вкладки, как `DeepLink` iPhone
+    val sharedCode by SharedListInbox.pending.collectAsState()
+    LaunchedEffect(sharedCode) {
+        val code = sharedCode ?: return@LaunchedEffect
+        playerOpen = false
+        nav.push(tab, Route.SharedList(code))
+        SharedListInbox.take(code)
+    }
 
     val pages = rememberPages()
     val serviceLists = rememberServiceLists()
@@ -291,6 +301,15 @@ private fun RootContent(player: PlayerController, modifier: Modifier = Modifier)
                             nav.pop(tab)
                             chrome.tapped(Tab.search, hasMini)
                         },
+                    )
+                    is Route.SharedList -> SharedListScreen(
+                        code = route.code,
+                        store = SonarApp.playlists,
+                        api = (rootContext.applicationContext as SonarApp).apiClient,
+                        currentRef = currentRef,
+                        env = env,
+                        onPlay = player::play,
+                        onOpenPlaylist = { id, name -> nav.push(tab, Route.Playlist(id, name)) },
                     )
                     Route.Liked -> LikedScreen(
                         store = SonarApp.library,

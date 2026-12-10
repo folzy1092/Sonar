@@ -56,9 +56,12 @@ import kotlinx.coroutines.delay
 private const val UNDO_VISIBLE_MS = 5_000L
 private val ListGap = Sp.s4
 
+/** Плашка «Отменить» на экране списка, поставленная извне (лист «Найти дубли»): что сказать, сколько висит и что вернуть. */
+class ListUndo(val text: String, val visibleMs: Long = UNDO_VISIBLE_MS, val onUndo: () -> Unit)
+
 /**
  * @param art обложка: значок ♥ у Любимых или коллаж плейлиста.
- * @param actions кнопки справа от «Перемешать» (⋯ плейлиста).
+ * @param actions кнопки справа от «Перемешать» (⋯ плейлиста); получают `showUndo` — поставить на экран плашку «Отменить».
  * @param onRemove убрать трек с места; вернуть, что убрано, для «Отменить» (`null` — не вышло).
  * @param removable свайп «убрать» у строк; у чужого плейлиста сервиса его нет.
  * @param removeInMenu «Удалить из плейлиста» в меню трека (свой плейлист); убирает так же, как свайп, с «Отменить».
@@ -80,11 +83,14 @@ fun TrackListScreen(
     removable: Boolean = true,
     removeInMenu: Boolean = false,
     placeholder: (@Composable () -> Unit)? = null,
-    actions: @Composable RowScope.() -> Unit = {},
+    actions: @Composable RowScope.(showUndo: (ListUndo) -> Unit) -> Unit = {},
 ) {
     val listState = rememberLazyListState()
     PageScrollEffects(listState, env)
-    var undo by remember { mutableStateOf<UndoRemoval?>(null) }
+    var undo by remember { mutableStateOf<ListUndo?>(null) }
+    val showRemoval = { removal: UndoRemoval? ->
+        undo = removal?.let { ListUndo(t("Убрано из «{name}»", mapOf("name" to title))) { onUndo(it) } }
+    }
     val keys = remember(tracks) { TrackListLogic.keys(tracks) }
     Box(modifier.fillMaxSize()) {
         LazyColumn(
@@ -93,7 +99,7 @@ fun TrackListScreen(
             contentPadding = PaddingValues(top = env.padding.calculateTopPadding(), bottom = env.padding.calculateBottomPadding()),
         ) {
             item(key = "header") {
-                ListHeader(title, subtitle, art, tracks, onPlay, actions, Modifier.padding(horizontal = PageGutter))
+                ListHeader(title, subtitle, art, tracks, onPlay, actions, { undo = it }, Modifier.padding(horizontal = PageGutter))
             }
             if (placeholder != null) {
                 item(key = "placeholder") { placeholder() }
@@ -108,24 +114,24 @@ fun TrackListScreen(
                             track,
                             onClick = { onPlay(tracks, index) },
                             playing = track.ref == currentRef,
-                            onRemove = if (removeInMenu) ({ undo = onRemove(index, track) }) else null,
+                            onRemove = if (removeInMenu) ({ showRemoval(onRemove(index, track)) }) else null,
                             modifier = Modifier.background(Theme.background).padding(horizontal = PageGutter),
                         )
                     }
-                    if (removable) SwipeToRemove(onRemove = { undo = onRemove(index, track) }, content = row) else row()
+                    if (removable) SwipeToRemove(onRemove = { showRemoval(onRemove(index, track)) }, content = row) else row()
                 }
             }
         }
-        undo?.let { removal ->
-            LaunchedEffect(removal) {
-                delay(UNDO_VISIBLE_MS)
+        undo?.let { bar ->
+            LaunchedEffect(bar) {
+                delay(bar.visibleMs)
                 undo = null
             }
             UndoBar(
-                text = t("Убрано из «{name}»", mapOf("name" to title)),
+                text = bar.text,
                 onUndo = {
                     undo = null
-                    onUndo(removal)
+                    bar.onUndo()
                 },
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
@@ -143,7 +149,8 @@ private fun ListHeader(
     art: @Composable () -> Unit,
     tracks: List<Track>,
     onPlay: (List<Track>, Int) -> Unit,
-    actions: @Composable RowScope.() -> Unit,
+    actions: @Composable RowScope.(showUndo: (ListUndo) -> Unit) -> Unit,
+    showUndo: (ListUndo) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Column(modifier.fillMaxWidth()) {
@@ -182,7 +189,7 @@ private fun ListHeader(
                 onClick = { if (tracks.isNotEmpty()) onPlay(tracks.shuffled(), 0) },
                 size = Ctl.l,
             )
-            actions()
+            actions(showUndo)
         }
     }
 }

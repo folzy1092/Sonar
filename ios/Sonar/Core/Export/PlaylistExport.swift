@@ -4,6 +4,7 @@ import Foundation
 // имя файла — и `src-tauri/src/export.rs`): M3U8 (`#EXTINF:<сек>,<артист> - <название>` + ссылка на трек
 // в сервисе), CSV (title, artist, album, duration, service, link, added) и JSON (массив `Track` как в
 // docs/API.md + `added_at`). Только Foundation: текст файла и имя, лист «Поделиться» — `ExportSheet`.
+// Менять во всех местах: iOS, Windows, Android (`android/.../core/export/PlaylistExport.kt`).
 
 enum ExportFormat: String, CaseIterable, Identifiable, Sendable {
     case m3u8, csv, json

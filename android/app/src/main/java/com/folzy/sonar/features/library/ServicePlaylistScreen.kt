@@ -98,6 +98,7 @@ fun ServicePlaylistScreen(
             placeholder = placeholderFor(state, model::retry),
             actions = {
                 DownloadAllButton(tracks)
+                if (loaded != null) ListToolsMenu(shownTitle, tracks, dupes = null)
                 if (loaded != null && !offline && ServicePlaylistLogic.canSave(tracks.size)) {
                     SaveToMineButton(store, ref, shownTitle, tracks, onOpenPlaylist, onSaved = { saved = it })
                 }

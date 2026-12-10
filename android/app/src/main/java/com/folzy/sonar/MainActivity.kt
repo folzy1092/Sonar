@@ -14,6 +14,8 @@ import androidx.compose.ui.Modifier
 import com.folzy.sonar.app.root.RootScreen
 import com.folzy.sonar.core.i18n.I18n
 import com.folzy.sonar.core.i18n.t
+import com.folzy.sonar.core.share.SharedList
+import com.folzy.sonar.core.share.SharedListInbox
 import com.folzy.sonar.features.account.ApproveLoginHost
 import com.folzy.sonar.features.account.ApproveLoginLogic
 import com.folzy.sonar.features.settings.SoundCloudRelogin
@@ -53,12 +55,20 @@ class MainActivity : ComponentActivity() {
         handleLink(intent)
     }
 
-    /** `sonar://auth/<код>` — окно подтверждения входа (как `DeepLink.handle` iPhone); не вошли — подсказка. */
+    /**
+     * Ссылки, которыми открыли приложение (как `DeepLink.handle` iPhone): `sonar://auth/<код>` — окно подтверждения входа
+     * (не вошли — подсказка); `sonar://playlist/<код>` и `try-sonar.ru[/язык]/p/<код>` — экран «Плейлист по ссылке»
+     * (`SharedListInbox` → корень, пока не вошли — ждёт ворот входа). Чужое и битое — молча.
+     */
     private fun handleLink(intent: Intent?) {
         // открыли из «Недавних»: намерение старое, ссылка уже использована
         if (intent == null || intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
         val uri = intent.data ?: return
-        val code = ApproveLoginLogic.codeFromLink(uri.scheme, uri.host, uri.path) ?: return
+        val code = ApproveLoginLogic.codeFromLink(uri.scheme, uri.host, uri.path)
+        if (code == null) {
+            SharedList.codeFromLink(uri.toString())?.let(SharedListInbox::offer)
+            return
+        }
         // сервер выключен — как на iPhone, молчим (ни окна, ни подсказки)
         if (!SonarApp.account.handleAuthLink(code) && SonarApp.account.serverEnabled) {
             Toast.makeText(this, t("Войди в Sonar, чтобы подтвердить вход"), Toast.LENGTH_LONG).show()

@@ -67,6 +67,9 @@ fun LikedScreen(
         onUndo = { backend.restore(it.spots) },
         // в офлайне список не правим: индексы отфильтрованного списка не совпадают с настоящими
         removable = !offline,
-        actions = { DownloadAllButton(tracks) },
+        actions = { showUndo ->
+            DownloadAllButton(tracks)
+            ListToolsMenu(title, tracks, DupesSource.Liked.takeIf { !offline }, showUndo)
+        },
     )
 }

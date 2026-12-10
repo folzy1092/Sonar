@@ -3,9 +3,9 @@ import Foundation
 /// «Поделиться» плейлистом или альбомом (docs/PACK_2.md §7, API.md «Ссылки»): снимок до 200 треков →
 /// `POST /api/share` с `kind` → ссылка `try-sonar.ru/p/<код>`; открыть — `sonar://playlist/<код>` или ссылка сайта,
 /// снимок с сервера (`GET /api/share/p/<код>`) превращается обратно в треки. Правила — как ПК `lib/list-share.ts`
-/// (**менять в обоих местах**), общий пример — `site/src/lib/list-share.fixture.json`.
+/// (**менять в обоих местах**; Android — `core/share/SharedList.kt`), общий пример — `site/src/lib/list-share.fixture.json`.
 /// Живая ссылка своего плейлиста (`source: "pl:<id>"`, `liveSource`, множество «расшарено») — тоже как ПК
-/// (`lib/list-share.ts`, `lib/list-share-live.ts`), **менять в обоих местах**; рабочая часть — `ListShareLive`.
+/// (`lib/list-share.ts`, `lib/list-share-live.ts`), **менять в обоих местах**; Android живую ссылку пока не делает; рабочая часть — `ListShareLive`.
 enum ListShare {
     static let tracksMax = 200
     static let maxDurationMs = 6 * 3600 * 1000

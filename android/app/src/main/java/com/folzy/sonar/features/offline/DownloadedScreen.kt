@@ -22,6 +22,7 @@ import com.folzy.sonar.core.downloads.DownloadState
 import com.folzy.sonar.core.i18n.t
 import com.folzy.sonar.core.model.Track
 import com.folzy.sonar.features.library.ListEmpty
+import com.folzy.sonar.features.library.ListToolsMenu
 import com.folzy.sonar.features.library.TrackListLogic
 import com.folzy.sonar.features.library.TrackListScreen
 import com.folzy.sonar.ui.components.CircleButton
@@ -75,6 +76,7 @@ fun DownloadedScreen(
         },
         onUndo = {},
         actions = {
+            ListToolsMenu(title, tracks, dupes = null)
             if (tracks.isNotEmpty()) {
                 CircleButton(R.drawable.ic_trash, t("Удалить скачанное"), onClick = { asking = true }, size = Ctl.l)
             }
