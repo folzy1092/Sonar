@@ -49,40 +49,46 @@ final class RoomLiveTests: XCTestCase {
         var live: RoomLive!
 
         init() {
+            // Задачи `RoomLive` (`fillTracks`, `sendJoin`, `load`…) переживают тест и зовут эти замыкания, когда `Rig` уже
+            // освобождён: `unowned` тут роняет весь процесс тестов, поэтому только `weak` и безобидные значения по умолчанию.
             let deps = RoomLiveDeps(
-                me: { [unowned self] in self.me },
-                usable: { [unowned self] in self.usable },
-                localNow: { [unowned self] in self.localNow },
-                send: { [unowned self] text in
+                me: { [weak self] in self?.me ?? "" },
+                usable: { [weak self] in self?.usable ?? false },
+                localNow: { [weak self] in self?.localNow ?? 0 },
+                send: { [weak self] text in
+                    guard let self else { return }
                     if let error = self.sendError { throw error }
                     self.sent.append(text)
                 },
-                list: { [unowned self] in
+                list: { [weak self] in
+                    guard let self else { return RoomList(rooms: [], invites: []) }
                     self.listCalls += 1
                     return RoomList(rooms: self.rooms, invites: self.invites)
                 },
                 limits: { nil },
-                create: { [unowned self] _ in
-                    guard let room = self.created else { throw APIError(status: 409, code: "already_open", message: "") }
+                create: { [weak self] _ in
+                    guard let room = self?.created else { throw APIError(status: 409, code: "already_open", message: "") }
                     return room
                 },
                 invite: { _, _ in true },
-                after: { [unowned self] ms, work in
+                after: { [weak self] ms, work in
+                    guard let self else { return {} }
                     let timer = FakeTimer(ms: ms, work: work)
                     self.timers.append(timer)
                     return { timer.cancelled = true }
                 },
                 pause: { _ in await Task.yield() },
-                fetchTracks: { [unowned self] refs in
+                fetchTracks: { [weak self] refs in
                     var out: [String: Track] = [:]
+                    guard let self else { return out }
                     for ref in refs { if let track = self.tracks[ref] { out[ref] = track } }
                     return out
                 },
-                keepSocket: { [unowned self] on in self.keep.append(on) },
-                connected: { [unowned self] in self.socketOn },
-                say: { [unowned self] text, actions in
-                    self.said.append(text)
-                    self.saidActions.append(actions)
+                keepSocket: { [weak self] on in self?.keep.append(on) },
+                connected: { [weak self] in self?.socketOn ?? false },
+                say: { [weak self] text, actions in
+                    self?.said.append(text)
+                    self?.saidActions.append(actions)
                 })
             live = RoomLive(deps: deps, follower: follower)
         }
