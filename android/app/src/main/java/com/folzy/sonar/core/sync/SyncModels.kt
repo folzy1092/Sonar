@@ -156,8 +156,11 @@ object SyncPolicy {
         "lyrics.view",
     )
 
-    /** `server.` и `account.` — адрес и флаг сервера на этом телефоне. */
-    val localPrefixes: List<String> = listOf("system.", "update.", "storage.", "sync.", "server.", "account.")
+    /**
+     * `server.` и `account.` — адрес и флаг сервера на этом телефоне. `onboarding.` — первый запуск у каждого устройства
+     * свой (ПК: `src-tauri/src/store/sync.rs` `LOCAL_PREFIXES`, iPhone: `SyncModels.swift`) — менять во всех местах.
+     */
+    val localPrefixes: List<String> = listOf("system.", "update.", "storage.", "sync.", "server.", "account.", "onboarding.")
 
     fun settingSyncs(key: String): Boolean =
         key !in localSettings && localPrefixes.none { key.startsWith(it) }

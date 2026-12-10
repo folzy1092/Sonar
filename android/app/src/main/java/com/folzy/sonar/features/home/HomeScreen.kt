@@ -59,6 +59,7 @@ import com.folzy.sonar.core.i18n.t
 import com.folzy.sonar.core.model.Track
 import com.folzy.sonar.core.net.OfflineFlag
 import com.folzy.sonar.core.stats.RecapRef
+import com.folzy.sonar.features.onboarding.onboardingTip
 import com.folzy.sonar.features.stats.RecapInvite
 import com.folzy.sonar.playback.PlayerController
 import com.folzy.sonar.playback.wave.WaveState
@@ -227,7 +228,12 @@ private fun HomeList(
         }
         if (offline) return@LazyColumn
         item(key = "wave") {
-            WaveTitle(wave, myWavePlaying, onOpenModes, onPlay = player::playMyWave, Modifier.padding(top = WaveTop))
+            WaveTitle(
+                wave, myWavePlaying, onOpenModes, onPlay = player::playMyWave,
+                // подсказка первого запуска «Sonar Mix»: Главная открыта и на её корне (`env.active`)
+                tipActive = env.active,
+                modifier = Modifier.padding(top = WaveTop),
+            )
         }
         item(key = "recap") { RecapInvite(onOpenRecap, Modifier.padding(horizontal = Sp.gutter)) }
         item(key = "server") {
@@ -265,10 +271,17 @@ private fun HomeHeader() {
 }
 
 @Composable
-private fun WaveTitle(wave: WaveState, myWavePlaying: Boolean, onOpenModes: () -> Unit, onPlay: () -> Unit, modifier: Modifier = Modifier) {
+private fun WaveTitle(
+    wave: WaveState,
+    myWavePlaying: Boolean,
+    onOpenModes: () -> Unit,
+    onPlay: () -> Unit,
+    tipActive: Boolean,
+    modifier: Modifier = Modifier,
+) {
     val hour = remember { LocalTime.now().hour }
     Row(
-        modifier.fillMaxWidth().padding(horizontal = Sp.gutter),
+        modifier.fillMaxWidth().padding(horizontal = Sp.gutter).onboardingTip("mix", active = tipActive),
         horizontalArrangement = Arrangement.spacedBy(Sp.s3),
         verticalAlignment = Alignment.CenterVertically,
     ) {

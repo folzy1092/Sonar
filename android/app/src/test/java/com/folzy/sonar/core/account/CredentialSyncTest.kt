@@ -317,6 +317,19 @@ class CredentialSyncTest {
     }
 
     @Test
+    fun roundDoneIsReportedAfterEveryLoopRoundEvenWhenServerFails() = runBlocking {
+        getStatus = 500
+        val rounds = java.util.concurrent.atomic.AtomicInteger()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val syncer = CredentialSyncer(host, api(), vault, intervalMs = 30, onRoundDone = { rounds.incrementAndGet() })
+        syncer.start(scope)
+
+        withTimeout(5_000) { while (rounds.get() < 2) delay(10) }
+        syncer.stop()
+        scope.cancel()
+    }
+
+    @Test
     fun loopDoesNothingWithoutSession() = runBlocking {
         vault.clear()
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)

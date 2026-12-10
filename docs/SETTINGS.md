@@ -648,7 +648,7 @@ iOS (2026-11-17, Система → **Хранилище**, `StorageSettingsView
 |---|---|---|---|
 | `storage.covers_limit_mb` (iOS) | 128 / 256 / 512 / 1024 — потолок кэша обложек на диске | `256` | нет |
 
-## Первый запуск — `onboarding.*` (docs/ONBOARDING.md §4, ядро — ПК `lib/onboarding-core.ts` = iPhone `Core/Onboarding/OnboardingCore.swift`)
+## Первый запуск — `onboarding.*` (docs/ONBOARDING.md §4, ядро — ПК `lib/onboarding-core.ts` = iPhone `Core/Onboarding/OnboardingCore.swift` = Android `core/onboarding/OnboardingCore.kt`)
 
 | Ключ | Значения | По умолч. | sync |
 |---|---|---|---|

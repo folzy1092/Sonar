@@ -17,12 +17,15 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import com.folzy.sonar.SonarApp
+import com.folzy.sonar.core.account.AccountState
 import com.folzy.sonar.core.account.DeviceInfo
 import com.folzy.sonar.core.i18n.t
 import com.folzy.sonar.core.model.get
 import com.folzy.sonar.core.model.int
 import com.folzy.sonar.core.model.string
+import com.folzy.sonar.core.net.OfflineFlag
 import com.folzy.sonar.features.account.copyToClipboard
+import com.folzy.sonar.features.onboarding.OnboardingTipText
 import com.folzy.sonar.ui.theme.Sp
 import com.folzy.sonar.ui.theme.Theme
 import com.folzy.sonar.ui.theme.TypeScale
@@ -43,6 +46,8 @@ internal fun ReportLogSection(modifier: Modifier = Modifier) {
     val state by controller.state.collectAsState()
 
     SettingsSection(title = t("О приложении"), modifier = modifier) {
+        TipsAgainRow()
+        RowDivider()
         when (val current = state) {
             is LogSend.Sent -> SentCode(current.code, onCopy = { copyToClipboard(context, current.code) })
             else -> {
@@ -69,6 +74,27 @@ internal fun ReportLogSection(modifier: Modifier = Modifier) {
             }
         }
     }
+}
+
+/**
+ * «Показать подсказки снова» (docs/ONBOARDING.md §3, iPhone — `AboutSection.tipsAgainBlock`): повтор шага 3 с Главной. Без входа и
+ * в офлайн-режиме выключена, под кнопкой — почему (как на ПК, `About.svelte`). На Главную переводит корень: шаг стал «подсказки».
+ */
+@Composable
+private fun TipsAgainRow() {
+    // вход и офлайн-режим читаем из потоков: подпись под кнопкой меняется сразу
+    val signedIn = SonarApp.account.state.collectAsState().value is AccountState.SignedIn
+    val offline by OfflineFlag.state.collectAsState()
+    val onboarding = SonarApp.onboarding
+    val allowed = signedIn && onboarding.canShowTipsAgain
+    ActionRow(title = t("Показать подсказки снова"), onClick = onboarding::showTipsAgain, enabled = allowed)
+    Text(
+        t(OnboardingTipText.tipsAgainNote(allowed, offline)),
+        style = TypeScale.meta.style(),
+        color = Theme.textTertiary,
+        textAlign = TextAlign.Center,
+        modifier = Modifier.fillMaxWidth().padding(start = Sp.s4, end = Sp.s4, bottom = Sp.s3),
+    )
 }
 
 @Composable

@@ -200,6 +200,8 @@ class CredentialSyncer(
     private val intervalMs: Long = INTERVAL_MS,
     /** Пауза после смены своих входов: вошли в два сервиса подряд — один обмен. */
     private val settleMs: Long = SETTLE_MS,
+    /** Круг цикла кончился (успехом или нет): первый после входа ждёт поток первого запуска (`FirstSyncSignal`). */
+    private val onRoundDone: () -> Unit = {},
 ) {
     private val running = Mutex()
 
@@ -315,6 +317,7 @@ class CredentialSyncer(
         } catch (error: Exception) {
             journal.warn("обмен входами в сервисы не прошёл: ${error.javaClass.simpleName}")
         }
+        onRoundDone()
     }
 
     /** Повреждённая или пустая база — как первый обмен. */

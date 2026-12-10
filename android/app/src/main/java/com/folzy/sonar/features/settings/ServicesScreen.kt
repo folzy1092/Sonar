@@ -158,7 +158,7 @@ private fun ErrorLine(message: String) {
 
 /** «Отключить» с подтверждением: вход на этом телефоне сотрётся, подключить снова можно в любой момент. */
 @Composable
-private fun DisconnectDialog(service: Service, onConfirm: () -> Unit, onDismiss: () -> Unit) {
+internal fun DisconnectDialog(service: Service, onConfirm: () -> Unit, onDismiss: () -> Unit) {
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = Theme.raised,

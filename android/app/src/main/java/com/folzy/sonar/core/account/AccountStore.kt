@@ -1,5 +1,6 @@
 package com.folzy.sonar.core.account
 
+import com.folzy.sonar.core.onboarding.OnboardingHooks
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -62,6 +63,11 @@ class AccountStore(
     private val enabled: () -> Boolean = { true },
     private val pollIntervalMs: Long = POLL_INTERVAL_MS,
     private val now: () -> Long = System::currentTimeMillis,
+    /**
+     * Поток первого запуска: метка «создан здесь» при регистрации и сброс при выходе. Провайдер, а не сам объект: стор потока
+     * читает аккаунт, а аккаунт — стор потока; обращение случается уже при регистрации или выходе, когда оба созданы.
+     */
+    private val onboarding: () -> OnboardingHooks = { OnboardingHooks.None },
 ) {
     private data class Core(
         val user: AccountUser? = null,
@@ -166,7 +172,15 @@ class AccountStore(
     suspend fun register(login: String, password: String) {
         val problem = AccountValidation.loginProblem(login) ?: AccountValidation.passwordProblem(password)
         if (problem != null) throw ApiError(400, "invalid", problem)
-        entering { api().register(login, password, descriptor()) }
+        // метка «создан здесь» — до запроса: иначе поток первого запуска выберет шаг раньше, чем придёт ответ
+        val flow = onboarding()
+        flow.markCreatedHere()
+        try {
+            entering { api().register(login, password, descriptor()) }
+        } catch (error: Throwable) {
+            flow.unmarkCreatedHere()
+            throw error
+        }
     }
 
     /** Вход или регистрация: заблокированному сервер отвечает `account_banned` — запоминаем срок и причину для ворот. */
@@ -230,6 +244,8 @@ class AccountStore(
 
     private fun signedIn(result: AuthResult) {
         vault.save(result.session, result.user, AccountUser.serializer())
+        // ожидание первого обмена — до «вошёл»: поток первого запуска читает его, как только увидит вход (не из асинхронного сборщика событий)
+        onboarding().beginFirstSync()
         change { it.copy(user = result.user, banned = null, signingIn = false) }
         _events.tryEmit(SessionEvent.SignedIn(result.user))
     }
@@ -250,6 +266,7 @@ class AccountStore(
     private fun end(ban: BanInfo?) {
         vault.clear()
         val before = change { it.copy(user = null, banned = ban ?: it.banned) }
+        onboarding().reset()
         _devices.value = emptyList()
         _pendingApproval.value = null
         // `logout` после 401 и `sessionEnded` — одно и то же завершение: событие одно

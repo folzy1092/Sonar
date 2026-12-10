@@ -1,6 +1,7 @@
 package com.folzy.sonar.core.account
 
 import com.folzy.sonar.core.net.OfflineFlag
+import com.folzy.sonar.core.onboarding.OnboardingHooks
 import com.folzy.sonar.core.storage.InMemorySecretStore
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -58,6 +59,33 @@ class AccountStoreTest {
         server.close()
     }
 
+    private class RecordingOnboarding : OnboardingHooks {
+        val calls = mutableListOf<String>()
+
+        override fun markCreatedHere() {
+            calls += "mark"
+        }
+
+        override fun unmarkCreatedHere() {
+            calls += "unmark"
+        }
+
+        /** Что видел стор в момент вызова: «вошёл» уже опубликован или ещё нет. */
+        var signedInAtBegin: Boolean? = null
+        var probe: (() -> Boolean)? = null
+
+        override fun beginFirstSync() {
+            signedInAtBegin = probe?.invoke()
+            calls += "begin"
+        }
+
+        override fun reset() {
+            calls += "reset"
+        }
+    }
+
+    private val onboarding = RecordingOnboarding()
+
     private fun newStore(base: () -> String? = { server.url("/api").toString() }): AccountStore {
         lateinit var created: AccountStore
         val client = ApiClient(vault, baseUrl = base, onSessionEnded = { created.sessionEnded(it) })
@@ -68,6 +96,7 @@ class AccountStoreTest {
             enabled = { serverOn },
             pollIntervalMs = 5,
             now = { nowMs },
+            onboarding = { onboarding },
         )
         return created
     }
@@ -184,6 +213,87 @@ class AccountStoreTest {
         assertEquals("tok-reg", vault.token)
     }
 
+    @Test
+    fun registerMarksAccountAsCreatedHereBeforeTheRequest() = runBlocking {
+        var markedBeforeRequest = false
+        dispatch {
+            markedBeforeRequest = onboarding.calls == listOf("mark")
+            reply(200, authResult())
+        }
+
+        store.register("ann", "secret-pass")
+
+        assertTrue(markedBeforeRequest, "метка ставится до запроса")
+        assertEquals(listOf("mark", "begin"), onboarding.calls)
+    }
+
+    @Test
+    fun failedRegisterTakesTheMarkOff() = runBlocking {
+        dispatch { reply(409, errorBody("login_taken", "Логин занят")) }
+
+        assertFailsWith<ApiError> { store.register("ann", "secret-pass") }
+
+        assertEquals(listOf("mark", "unmark"), onboarding.calls)
+    }
+
+    @Test
+    fun invalidRegistrationNeverMarksTheAccount() = runBlocking {
+        assertFailsWith<ApiError> { store.register("ab", "1") }
+
+        assertTrue(onboarding.calls.isEmpty())
+    }
+
+    @Test
+    fun loginDoesNotMarkTheAccount() = runBlocking {
+        dispatch { reply(200, authResult()) }
+
+        store.login("ann", "secret-pass")
+
+        assertEquals(listOf("begin"), onboarding.calls)
+    }
+
+    @Test
+    fun newSignInBeginsFirstSyncBeforeTheStateSaysSignedIn() = runBlocking {
+        dispatch { reply(200, authResult()) }
+        onboarding.probe = { store.signedIn }
+
+        store.login("ann", "secret-pass")
+
+        assertEquals(false, onboarding.signedInAtBegin, "ожидание обмена — до публикации «вошёл»")
+        assertTrue(store.signedIn)
+    }
+
+    @Test
+    fun failedLoginNeverBeginsFirstSync() = runBlocking {
+        dispatch { reply(401, errorBody("bad_credentials", "Неверный пароль")) }
+
+        assertFailsWith<ApiError> { store.login("ann", "wrong") }
+
+        assertTrue(onboarding.calls.isEmpty())
+    }
+
+    @Test
+    fun logoutResetsOnboarding() = runBlocking {
+        saveSession()
+        store = newStore()
+        subscribe()
+        dispatch { reply(204) }
+
+        store.logout()
+
+        assertEquals(listOf("reset"), onboarding.calls)
+    }
+
+    @Test
+    fun revokedSessionResetsOnboarding() = runBlocking {
+        saveSession()
+        store = newStore()
+
+        store.sessionEnded(ApiError(401, "unauthorized", "x"))
+
+        assertEquals(listOf("reset"), onboarding.calls)
+    }
+
     // --- сессия
 
     @Test
@@ -226,6 +336,7 @@ class AccountStoreTest {
         assertEquals("ann", (store.state.value as AccountState.SignedIn).user.login)
         assertTrue(store.signedIn)
         assertEquals(0, server.requestCount)
+        assertTrue(onboarding.calls.isEmpty(), "восстановление с диска — не новый вход, обмен не ждём")
     }
 
     @Test

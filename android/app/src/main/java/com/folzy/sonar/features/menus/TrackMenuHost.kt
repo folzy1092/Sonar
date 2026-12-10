@@ -10,6 +10,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -57,6 +59,8 @@ fun TrackMenuHost(
     onOpenAlbum: (AlbumRef) -> Unit,
     onPlayNext: (Track) -> Unit,
     onAddToQueue: (Track) -> Unit,
+    /** Любой лист меню (меню трека, «В плейлист», таймер сна) открылся или закрылся: подсказки первого запуска на это молчат. */
+    onOpenChanged: (Boolean) -> Unit = {},
     content: @Composable () -> Unit,
 ) {
     val context = LocalContext.current
@@ -100,6 +104,11 @@ fun TrackMenuHost(
             }
         }
     }
+
+    val anyOpen = request != null || adding != null || sleepOpen
+    LaunchedEffect(anyOpen) { onOpenChanged(anyOpen) }
+    // хост ушёл из композиции с открытым листом — не оставляем корню «открыто»
+    DisposableEffect(Unit) { onDispose { onOpenChanged(false) } }
 
     CompositionLocalProvider(LocalTrackMenu provides opener) { content() }
 

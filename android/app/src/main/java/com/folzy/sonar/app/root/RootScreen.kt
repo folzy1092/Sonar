@@ -13,6 +13,7 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
@@ -23,10 +24,13 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.ime
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -42,8 +46,10 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.folzy.sonar.SonarApp
@@ -55,8 +61,8 @@ import com.folzy.sonar.app.nav.Route
 import com.folzy.sonar.app.nav.isFullScreen
 import com.folzy.sonar.core.i18n.t
 import com.folzy.sonar.core.importer.CoreImportBackend
+import com.folzy.sonar.core.onboarding.OnboardingCore
 import com.folzy.sonar.core.providers.myPlaylists
-import com.folzy.sonar.features.account.AuthGateScreen
 import com.folzy.sonar.features.home.HomeScreen
 import com.folzy.sonar.features.library.AlbumScreen
 import com.folzy.sonar.features.library.ArtistScreen
@@ -76,6 +82,12 @@ import com.folzy.sonar.features.offline.OfflineHome
 import com.folzy.sonar.features.offline.OfflinePill
 import com.folzy.sonar.features.offline.OfflineSuggestBanner
 import com.folzy.sonar.features.offline.toast
+import com.folzy.sonar.features.onboarding.OnboardingFlow
+import com.folzy.sonar.features.onboarding.OnboardingFlowLogic
+import com.folzy.sonar.features.onboarding.OnboardingOffer
+import com.folzy.sonar.features.onboarding.OnboardingRefreshEffect
+import com.folzy.sonar.features.onboarding.OnboardingTips
+import com.folzy.sonar.features.onboarding.TipFrames
 import com.folzy.sonar.features.player.EqualizerSheet
 import com.folzy.sonar.features.player.FullPlayerScreen
 import com.folzy.sonar.features.player.LyricsPane
@@ -116,6 +128,7 @@ private const val FADE_ALPHA = 0.92f
 /** Зазор между капсулой «Офлайн» и нижней панелью (`chromeHeight + 10` iPhone). */
 private const val OFFLINE_PILL_GAP = 10f
 private const val UPDATE_POPUP_GAP = 10f
+private const val OFFER_GAP = 8f
 
 /** Запас под последней строкой списка сверх панели — как `rootListInset` iPhone (`+ 30`): строка не прячется под затемнением. */
 private const val LIST_BOTTOM_RESERVE = 30f
@@ -140,6 +153,12 @@ class ChromeController(initial: ChromeState = ChromeState()) {
         state = state.withNested(value)
     }
 
+    /** Подсказки стоят на настоящем интерфейсе: Главная, панель развёрнута, список к началу (`chrome.select(.home)` iPhone). */
+    fun showHome() {
+        state = state.select(Tab.home)
+        toTopRequests++
+    }
+
     fun tapped(tab: Tab, hasMini: Boolean) {
         val result = state.tapped(tab, hasMini)
         state = result.state
@@ -156,23 +175,46 @@ class ChromeController(initial: ChromeState = ChromeState()) {
 }
 
 /**
- * Корень приложения. Вход обязателен (как `RootView` на iPhone): пока сервер включён, отвечает, а входа нет
- * (`AccountStore.gateRequired`), вместо приложения — ворота входа. Офлайн-режима на Android ещё нет (A7).
+ * Корень приложения. Вход обязателен (как `RootView` на iPhone): пока сервер отвечает, а входа нет, и пока вошедший не подключил
+ * ни одного сервиса, вместо приложения — поток первого запуска (`OnboardingFlow`: шаг 1 «аккаунт», шаг 2 «первый сервис»).
+ * Какой шаг и есть ли он, решает `OnboardingStore.step` (аккаунт, сервер и офлайн-режим ядро читает само); остальные шаги —
+ * обычное приложение, а старому аккаунту над панелью — предложение «Показать, что где?»; шаг 3 — подсказки поверх приложения
+ * (`OnboardingTips`: корень переводит на Главную и прячет приложение от TalkBack, пока подсказка на экране).
  * @param player плеер: из него мини-плеер (нет трека — мини-плеера нет, панель не сворачивается) и действия.
  */
 @Composable
 fun RootScreen(player: PlayerController, modifier: Modifier = Modifier) {
-    val account = SonarApp.account
-    val gateRequired by account.gateRequired.collectAsState()
-    if (gateRequired) {
-        AuthGateScreen(account, modifier)
+    val onboarding = SonarApp.onboarding
+    OnboardingRefreshEffect(onboarding)
+    val step by onboarding.steps.collectAsState(initial = onboarding.step)
+    if (OnboardingFlowLogic.isOpen(step)) {
+        OnboardingFlow(onboarding, step, modifier)
     } else {
-        RootContent(player, modifier)
+        RootContent(player, tipsOn = step == OnboardingCore.Step.Tips, modifier) { root ->
+            when (step) {
+                // плеер, клавиатура, лист меню или всплывашка обновления поверх приложения — слой молчит (`tipsBlocked` iPhone)
+                OnboardingCore.Step.TipsOffer -> if (!root.tipsBlocked) OnboardingOffer(
+                    onboarding,
+                    Modifier.align(Alignment.BottomCenter).padding(horizontal = Sp.gutter).padding(bottom = root.chromeOffset + OFFER_GAP.dp),
+                )
+                OnboardingCore.Step.Tips -> if (!root.tipsBlocked) OnboardingTips(onboarding, root.chromeOffset)
+                else -> Unit
+            }
+        }
     }
 }
 
+/** Что корень сообщает слою поверх приложения: на сколько выше края стоит нижняя панель и не закрыто ли приложение плеером, клавиатурой, листом меню или всплывашкой обновления. */
+private class RootOverlay(val chromeOffset: Dp, val tipsBlocked: Boolean)
+
 @Composable
-private fun RootContent(player: PlayerController, modifier: Modifier = Modifier) {
+private fun RootContent(
+    player: PlayerController,
+    tipsOn: Boolean,
+    modifier: Modifier = Modifier,
+    /** Слой поверх всего приложения (предложение и подсказки первого запуска). */
+    overlay: @Composable BoxScope.(RootOverlay) -> Unit = {},
+) {
     val mini = player.collectMiniState()
     val chrome = rememberSaveable(saver = ChromeController.Saver) { ChromeController() }
     val nav = rememberSaveable(saver = NavController.Saver) { NavController() }
@@ -192,6 +234,30 @@ private fun RootContent(player: PlayerController, modifier: Modifier = Modifier)
     val chromeOffset = chromeHeight.dp + ChromeLayout.EDGE_PADDING.dp + navBottom
 
     LaunchedEffect(tab, nested) { chrome.setNested(nested) }
+    // подсказки начались («Показать» на предложении, «Показать подсказки снова», новый аккаунт): на Главную, к её началу
+    LaunchedEffect(tipsOn) {
+        if (!tipsOn) return@LaunchedEffect
+        nav.popToRoot(Tab.home)
+        chrome.showHome()
+    }
+    // клавиатура — через derivedStateOf: корень пересчитывается при открытии и закрытии, а не на каждом кадре её анимации
+    // рамки элементов под подсказки пишутся только на шаге «подсказки»
+    DisposableEffect(tipsOn) {
+        TipFrames.record(tipsOn)
+        onDispose { TipFrames.record(false) }
+    }
+    val imeInsets = WindowInsets.ime
+    val imeDensity = LocalDensity.current
+    val keyboardOpen by remember(imeInsets, imeDensity) { derivedStateOf { imeInsets.getBottom(imeDensity) > 0 } }
+    // лист меню трека («В плейлист», таймер сна) — окно поверх приложения; корню о нём сообщает `TrackMenuHost`
+    var menuOpen by remember { mutableStateOf(false) }
+    // фоновая проверка нашла новую сборку — всплывашка над нижней панелью; на самих экранах обновления её нет
+    val updatePopup by SonarApp.updates.popup.collectAsState()
+    val onUpdateScreen = nav.stacks.top(tab).route.let { it == Route.Update || it == Route.Updates }
+    val updatePopupShown = updatePopup != null && !fullScreen && !onUpdateScreen && !(nested && !hasMini)
+    val tipsBlocked = playerOpen || keyboardOpen || menuOpen || updatePopupShown
+    // пока подсказки на экране, TalkBack не должен добраться до приложения под слоем (касания закрывает сам слой)
+    val behindTips = if (tipsOn && !tipsBlocked) Modifier.clearAndSetSemantics { } else Modifier
     val offlineOn by SonarApp.offline.state.collectAsState()
     val suggestOffline by SonarApp.offline.suggesting.collectAsState()
     val rootContext = LocalContext.current
@@ -235,10 +301,16 @@ private fun RootContent(player: PlayerController, modifier: Modifier = Modifier)
         onOpenAlbum = { playerOpen = false; nav.push(tab, Route.Album(it.ref, it.title)) },
         onPlayNext = player::playNext,
         onAddToQueue = player::addToQueue,
+        onOpenChanged = { menuOpen = it },
     ) {
         Box(modifier.fillMaxSize().background(Theme.background)) {
             // ‹ в шапке — то же, что системная «назад»: экран с локальным состоянием («Все треки» исполнителя) закроет только его
-            NavHost(tab = tab, stacks = nav.stacks, onBack = { backDispatcher?.onBackPressed() ?: nav.pop(tab) }) { entry, topPadding ->
+            NavHost(
+                tab = tab,
+                stacks = nav.stacks,
+                onBack = { backDispatcher?.onBackPressed() ?: nav.pop(tab) },
+                modifier = behindTips,
+            ) { entry, topPadding ->
                 val density = LocalDensity.current.density
                 val connection = remember(entry.id, density) { ScrollOffsetConnection(density, chrome::scrolled) }
                 val env = PageEnv(
@@ -441,7 +513,8 @@ private fun RootContent(player: PlayerController, modifier: Modifier = Modifier)
                     onMiniOpen = { playerOpen = true },
                     onMiniToggleLike = player::toggleLike,
                     onMiniTogglePlay = player::toggle,
-                    modifier = Modifier.padding(bottom = navBottom + ChromeLayout.EDGE_PADDING.dp),
+                    modifier = Modifier.padding(bottom = navBottom + ChromeLayout.EDGE_PADDING.dp).then(behindTips),
+                    nested = nested,
                 )
             }
 
@@ -453,11 +526,9 @@ private fun RootContent(player: PlayerController, modifier: Modifier = Modifier)
                 exit = fadeOut() + scaleOut(targetScale = 0.9f),
             ) { OfflinePill() }
 
-            // фоновая проверка нашла новую сборку — всплывашка над нижней панелью; на самих экранах обновления её нет
-            val updatePopup by SonarApp.updates.popup.collectAsState()
-            val onUpdateScreen = nav.stacks.top(tab).route.let { it == Route.Update || it == Route.Updates }
+            // всплывашка обновления над нижней панелью (условие показа — `updatePopupShown`)
             AnimatedVisibility(
-                visible = updatePopup != null && !fullScreen && !onUpdateScreen && !(nested && !hasMini),
+                visible = updatePopupShown,
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .padding(horizontal = Sp.gutter)
@@ -506,6 +577,8 @@ private fun RootContent(player: PlayerController, modifier: Modifier = Modifier)
                 enter = fadeIn() + slideInVertically { -it },
                 exit = fadeOut() + slideOutVertically { -it },
             ) { OfflineSuggestBanner() }
+
+            overlay(RootOverlay(chromeOffset, tipsBlocked))
         }
     }
 }

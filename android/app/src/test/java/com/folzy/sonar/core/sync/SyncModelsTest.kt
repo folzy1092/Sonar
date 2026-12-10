@@ -186,6 +186,14 @@ class SyncModelsTest {
     }
 
     @Test
+    fun onboardingKeysAreLocal() {
+        for (key in listOf("onboarding.done", "onboarding.tips")) {
+            assertFalse(SyncPolicy.settingSyncs(key), "у каждого устройства свой первый запуск: $key")
+        }
+        assertTrue(SyncPolicy.settingSyncs("general.haptics"), "остальное синкается как раньше")
+    }
+
+    @Test
     fun sharedSettingsSync() {
         for (key in listOf("appearance.cover_theme", "profile.name", "privacy.friends", "player.crossfade")) {
             assertTrue(SyncPolicy.settingSyncs(key), key)

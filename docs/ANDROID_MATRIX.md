@@ -119,7 +119,7 @@
 | Языки интерфейса (`Core/I18n/*`) | `core/i18n/I18n.kt`, `assets/i18n/*.json` | есть | — | en, uk, es, de, pl | переключить язык |
 | Обновление, каналы (`Update/*`, `Features/Update/*`, `Features/Settings/UpdatesSettingsView.swift`) | `core/update/*`, `features/update/*` | есть; установка не проверена на устройстве (HANDOFF) | первый `android-build-N` | обновиться из приложения | на устройстве |
 | Сборки / подписание (`Features/Settings/SigningPairView.swift`) | не нужно | ограничение Android | — | — | — |
-| Первый запуск (спек `ONBOARDING.md`) | нет | нет (не начато на всех платформах) | после недели проверки | — | — |
+| Первый запуск (спек `ONBOARDING.md`, `Features/Onboarding/*`, `Core/Onboarding/*`) | `core/onboarding/*` (ядро, стор, первый обмен), `features/onboarding/*` (шаги «аккаунт» и «сервис», предложение, подсказки `OnboardingTips*`), `app/root/RootScreen.kt`, кнопка «Показать подсказки снова» — `features/settings/ReportLogSection.kt` | есть (Р4д); на устройстве не проверено; подсказки `sync` нет на обоих (нет элемента), «Назад» на подсказке = «Дальше» | — | регистрация → сервис → подсказки; старый аккаунт — предложение | на устройстве |
 | Сетевой слой, офлайн-флаг (`Net.configuration`) | `core/net/Http.kt`, `core/downloads/NetworkStatus.kt` | есть | — | офлайн блокирует сеть | режим «в самолёте» |
 
 ## 7. Платформенные возможности и ограничения Android

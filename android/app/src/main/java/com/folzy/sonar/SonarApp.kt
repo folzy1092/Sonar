@@ -58,6 +58,10 @@ import com.folzy.sonar.core.lyrics.LyricsStore
 import com.folzy.sonar.core.lyrics.LyricsStoreFactory
 import com.folzy.sonar.core.net.OfflineFlag
 import com.folzy.sonar.core.offline.OfflineAvailability
+import com.folzy.sonar.core.onboarding.FirstSyncSignal
+import com.folzy.sonar.core.onboarding.LiveOnboardingSources
+import com.folzy.sonar.core.onboarding.OnboardingStore
+import com.folzy.sonar.core.onboarding.PrefsOnboardingSettings
 import com.folzy.sonar.core.offline.OfflineMode
 import com.folzy.sonar.core.offline.PrefsOfflineFlagStore
 import com.folzy.sonar.core.providers.FallbackAnnouncer
@@ -161,8 +165,29 @@ class SonarApp : Application() {
             api = AccountAPI(apiClient),
             device = { DeviceInfo.current(this, it) },
             enabled = ::serverEnabled,
+            onboarding = { onboardingStore },
         )
     }
+
+    /**
+     * Первый запуск (docs/ONBOARDING.md): на каком шаге человек, создан ли аккаунт в потоке, ждём ли первый обмен входами.
+     * `onboarding.done` и `onboarding.tips` — в `SharedPreferences` "settings", с сервером не едут (`SyncPolicy.localPrefixes`).
+     */
+    val onboardingStore: OnboardingStore by lazy {
+        OnboardingStore(
+            sources = LiveOnboardingSources(
+                account = accountStore,
+                music = musicCore,
+                firstSyncJob = { firstSyncSignal.job },
+                firstSyncBegin = firstSyncSignal::begin,
+                offlineState = OfflineFlag.state,
+            ),
+            settings = PrefsOnboardingSettings(getSharedPreferences(SETTINGS_PREFS, Context.MODE_PRIVATE)),
+        )
+    }
+
+    /** Первый круг обмена входами после нового входа: его ждёт поток первого запуска (`OnboardingStore.refresh`). */
+    private val firstSyncSignal = FirstSyncSignal()
 
     /** Тексты песен (A5): кэш в `cacheDir/lyrics`, сдвиги в `SharedPreferences` "lyrics"; сеть — общие клиенты. */
     val lyricsStore: LyricsStore by lazy {
@@ -329,7 +354,7 @@ class SonarApp : Application() {
 
     /** Входы в сервисы на всех устройствах: ключи `MusicCore` ↔ сервер. Создаётся при первом входе. */
     private val credentialSyncer: CredentialSyncer by lazy {
-        CredentialSyncer(MusicCoreCredentialHost(musicCore), apiClient, sessionVault, appJournal)
+        CredentialSyncer(MusicCoreCredentialHost(musicCore), apiClient, sessionVault, appJournal, onRoundDone = firstSyncSignal::finish)
     }
 
     /**
@@ -401,6 +426,7 @@ class SonarApp : Application() {
         override fun signedIn() = credentialSyncer.onSignedIn()
 
         override fun signedOut() {
+            firstSyncSignal.clear()
             credentialSyncer.onSignedOut()
             credentialSyncer.stop()
         }
@@ -687,6 +713,9 @@ class SonarApp : Application() {
 
         /** Настройки `update.*` (автопроверка, канал). */
         val updatePrefs: PrefsUpdateSettings get() = instance.updateSettings
+
+        /** Первый запуск: шаг потока, метка «создан здесь», подсказки. */
+        val onboarding: OnboardingStore get() = instance.onboardingStore
 
         /** Синк медиатеки: «Синхронизировать», «Отправить / Получить целиком», защита от массового удаления. */
         val sync: SyncService get() = instance.syncService

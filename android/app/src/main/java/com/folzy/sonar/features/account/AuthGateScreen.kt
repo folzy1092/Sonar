@@ -138,7 +138,7 @@ private suspend fun submitAccount(
 }
 
 @Composable
-private fun LoginForm(account: AccountStore, back: () -> Unit, register: () -> Unit, banned: Boolean) {
+internal fun LoginForm(account: AccountStore, back: (() -> Unit)?, register: () -> Unit, banned: Boolean) {
     var fields by remember { mutableStateOf(LoginFields()) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -178,15 +178,16 @@ private fun LoginForm(account: AccountStore, back: () -> Unit, register: () -> U
         // при блокировке причину уже показывает плашка сверху
         error?.takeIf { !banned }?.let { AuthError(it) }
         AuthPrimaryButton(if (busy) t("Вхожу…") else t("Войти"), onClick = ::submit, enabled = ready, busy = busy)
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            AuthTextLink(t("навигация::Назад"), onClick = back)
+        // заблокированному «Назад» не даём (`back == nil` на iPhone): ссылка «Создать аккаунт» остаётся справа
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = if (back == null) Arrangement.End else Arrangement.SpaceBetween) {
+            back?.let { AuthTextLink(t("навигация::Назад"), onClick = it) }
             AuthTextLink(t("Создать аккаунт"), onClick = register)
         }
     }
 }
 
 @Composable
-private fun RegisterForm(account: AccountStore, back: () -> Unit, banned: Boolean) {
+internal fun RegisterForm(account: AccountStore, back: () -> Unit, banned: Boolean) {
     var fields by remember { mutableStateOf(RegisterFields()) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -245,7 +246,7 @@ private fun RegisterForm(account: AccountStore, back: () -> Unit, banned: Boolea
  * адрес ссылки для устройства, где уже вошли, и отсчёт 5 минут. Подтвердили — [AccountStore.waitForLink] входит сам.
  */
 @Composable
-private fun LinkLogin(account: AccountStore, back: () -> Unit) {
+internal fun LinkLogin(account: AccountStore, back: () -> Unit) {
     var link by remember { mutableStateOf<AuthLink?>(null) }
     var outcome by remember { mutableStateOf<AuthLinkPoll.Status?>(null) }
     var error by remember { mutableStateOf<String?>(null) }

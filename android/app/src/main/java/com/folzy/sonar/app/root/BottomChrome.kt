@@ -30,6 +30,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.lerp
 import androidx.compose.ui.zIndex
+import com.folzy.sonar.features.onboarding.onboardingTip
 import com.folzy.sonar.ui.theme.Theme
 import kotlin.math.max
 
@@ -54,6 +55,18 @@ private const val HIGHLIGHT_INSET_X = 12f
 private const val HIGHLIGHT_INSET_Y = 12f
 private const val HIGHLIGHT_INSET_CIRCLE = 8f
 
+/**
+ * Подсказка первого запуска на значке вкладки (`OnboardingCore.tipIds`); у Главной своей нет (там «mix» — на самой Главной).
+ * Профиль — это настройки: подсказка «Настройки» стоит на нём. Как `Tab.tipID` iPhone (`ChromeState.swift`).
+ */
+internal val Tab.tipId: String?
+    get() = when (this) {
+        Tab.home -> null
+        Tab.library -> "library"
+        Tab.search -> "search"
+        Tab.profile -> "settings"
+    }
+
 /** Положить элемент по центру (cx, cy) заданного размера; координаты в dp от левого верхнего угла области панели. */
 private fun Modifier.placed(cx: Float, cy: Float, width: Float, height: Float): Modifier =
     offset((cx - width / 2).dp, (cy - height / 2).dp).size(max(0f, width).dp, max(0f, height).dp)
@@ -61,6 +74,7 @@ private fun Modifier.placed(cx: Float, cy: Float, width: Float, height: Float): 
 /**
  * @param collapsed видимая форма (уже с учётом наличия мини-плеера, см. [ChromeLayout.isCollapsed])
  * @param mini `null` — мини-плеера нет, остаётся только таб-бар
+ * @param nested открыт вложенный экран: значки вкладок не получают подсказок (`visible && !nested`, как `.onboardingTip(tab.tipID, active:)` iPhone)
  */
 @Composable
 fun BottomChrome(
@@ -72,6 +86,7 @@ fun BottomChrome(
     onMiniToggleLike: () -> Unit,
     onMiniTogglePlay: () -> Unit,
     modifier: Modifier = Modifier,
+    nested: Boolean = false,
 ) {
     val tabs = Tab.entries
     val searchCircle = collapsed && selected != Tab.search
@@ -126,6 +141,7 @@ fun BottomChrome(
                 tab = tab,
                 selected = isSelected,
                 visible = !collapsed || isSelected || toRight,
+                tipActive = !nested,
                 centerX = when {
                     !collapsed -> cellX(index.toFloat())
                     toRight -> rightX
@@ -162,6 +178,8 @@ fun BottomChrome(
                         width = miniRight - miniLeft,
                         height = lerp(ChromeLayout.MINI_HEIGHT, circle, collapse),
                     )
+                    // подсказка первого запуска «Плеер» (как `.onboardingTip("player")` на iPhone)
+                    .onboardingTip("player")
                     .zIndex(3f),
             )
         }
@@ -186,6 +204,7 @@ private fun TabButton(
     tab: Tab,
     selected: Boolean,
     visible: Boolean,
+    tipActive: Boolean,
     centerX: Float,
     width: Float,
     centerY: Float,
@@ -199,6 +218,8 @@ private fun TabButton(
     Box(
         Modifier
             .placed(x, centerY, wide, height)
+            // подсказка первого запуска: значок виден (не спрятан в круг свёрнутой панели) и открыт не вложенный экран
+            .onboardingTip(tab.tipId, active = visible && tipActive)
             .zIndex(if (selected) 2f else 1f)
             .graphicsLayer {
                 alpha = shown
