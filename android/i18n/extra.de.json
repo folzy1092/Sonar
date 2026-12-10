@@ -267,5 +267,11 @@
  "Не удалось открыть страницу входа. Проверь интернет и попробуй ещё раз": "Die Anmeldeseite konnte nicht geöffnet werden. Prüfe dein Internet und versuche es erneut",
  "Копировать ссылку": "Link kopieren",
  "Не удалось скопировать ссылку": "Link konnte nicht kopiert werden",
- "Короткую ссылку получить не удалось — отправляю длинную": "Kurzer Link nicht verfügbar – ich sende den langen"
+ "Короткую ссылку получить не удалось — отправляю длинную": "Kurzer Link nicht verfügbar – ich sende den langen",
+ "Остановить музыку через заданное время": "Musik nach einer festen Zeit stoppen",
+ "Включён — нажми, чтобы изменить": "An – tippe zum Ändern",
+ "Сохранено в галерею": "In der Galerie gespeichert",
+ "В галерею": "In die Galerie",
+ "Разреши Sonar сохранять картинки в Настройках": "Erlaube Sonar in den Einstellungen, Bilder zu speichern",
+ "В меню трека и в листе «Звук»: остановить музыку через время или в конце трека": "Im Titelmenü und im Blatt „Ton“: Musik nach einer Weile oder am Ende des Titels stoppen"
 }

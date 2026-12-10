@@ -19,6 +19,17 @@
 | Р6 | Новый вид iPhone — по прототипу из `docs/REDESIGN_PROMPT.md` (прототип делает владелец в Claude Design) | iPhone | ждёт прототип |
 | Р7 | Подготовка к релизу: `BETA_CHECKLIST.md` (что проверяется без устройства), версии и «Что нового», кнопки Android на сайте, шаблон поста | все | — |
 
+## Р4 по подэтапам (2026-12-10; пробелы — `ANDROID_MATRIX.md`)
+
+| Подэтап | Что | Эталон iPhone |
+|---|---|---|
+| Р4а | таймер сна, «Сохранить обложку» — сделано 2026-12-10; правило: таймер «до конца трека» важнее повтора одного трека (на iPhone сейчас наоборот — поправить в iPhone-этапе) | `SleepTimerSheet.swift`, `Core/Share/CoverSave.swift` |
+| Р4б | приватность, подтверждение входа с другого устройства | `PrivacySettingsView.swift`, `ApproveLoginSheet.swift` |
+| Р4в | экспорт плейлиста, поиск дублей, общий плейлист по ссылке | `Core/Export`, `DupeFinder.swift`, `SharedListScreen.swift` |
+| Р4г | умные плейлисты, экран Sonar Deep, режим «в дорогу» | `Core/Smart`, `SonarDeepView.swift`, `TravelSet.swift` |
+| Р4д | первый запуск (как iPhone Р3 Э4–Э5) | `Features/Onboarding` |
+| Р4е | A9: YouTube Music, Spotify, друзья / ЛС / группы, пульт ПК, сведение, Android Auto, виджет, ярлыки, значок | по `ANDROID.md` A9 |
+
 ## Решения по открытым вопросам спеков (дёшево переделать)
 
 - ONBOARDING §7: на шаге 1 сразу кнопки, без показа «что умеет Sonar»; звук приветствия не включаем

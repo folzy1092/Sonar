@@ -3,8 +3,11 @@ package com.folzy.sonar.features.menus
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.Manifest
 import android.content.Intent
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
@@ -12,6 +15,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import com.folzy.sonar.SonarApp
@@ -21,6 +25,7 @@ import com.folzy.sonar.core.model.AlbumRef
 import com.folzy.sonar.core.model.ArtistRef
 import com.folzy.sonar.core.model.Track
 import com.folzy.sonar.core.net.OfflineFlag
+import com.folzy.sonar.core.share.CoverSave
 import com.folzy.sonar.core.share.QuickLink
 import com.folzy.sonar.core.share.ShareCodeGetter
 import com.folzy.sonar.core.share.ShareLinks
@@ -30,6 +35,10 @@ import com.folzy.sonar.core.storage.LibraryStore
 import com.folzy.sonar.core.storage.PlaylistStore
 import com.folzy.sonar.features.library.AddToPlaylistSheet
 import com.folzy.sonar.features.offline.DownloadMenuLogic
+import com.folzy.sonar.features.player.SleepButtonSetting
+import com.folzy.sonar.features.player.SleepTimerSheet
+import com.folzy.sonar.playback.PlaybackService
+import com.folzy.sonar.playback.SleepStore
 import com.folzy.sonar.ui.components.LocalTrackMenu
 import com.folzy.sonar.ui.components.TrackMenuOpener
 import kotlinx.coroutines.launch
@@ -54,12 +63,28 @@ fun TrackMenuHost(
     val scope = rememberCoroutineScope()
     var request by remember { mutableStateOf<TrackMenuRequest?>(null) }
     var adding by remember { mutableStateOf<Track?>(null) }
+    var sleepOpen by remember { mutableStateOf(false) }
     val opener = remember { TrackMenuOpener { track, remove -> request = TrackMenuRequest(track, remove) } }
     // новый тост гасит прежний: «Готовим ссылку…» не должна задерживать итоговый
     val lastToast = remember { arrayOfNulls<Toast>(1) }
     fun say(text: String) {
         lastToast[0]?.cancel()
         lastToast[0] = Toast.makeText(context, text, Toast.LENGTH_SHORT).also { it.show() }
+    }
+    // API 26–28: без права на запись в «Pictures» картинку не положить; ссылка ждёт ответа системы
+    var coverWaiting by rememberSaveable { mutableStateOf<String?>(null) }
+    val coverPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        val url = coverWaiting
+        coverWaiting = null
+        if (granted) CoverSaveAction.run(scope, context, url, ::say) else say(CoverSaveAction.message(CoverSave.Outcome.Denied))
+    }
+    fun saveCover(url: String?) {
+        if (CoverSave.needsWritePermission(context)) {
+            coverWaiting = url
+            coverPermission.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+        } else {
+            CoverSaveAction.run(scope, context, url, ::say)
+        }
     }
     // пока ссылка готовится, повторное «Поделиться» / «Копировать ссылку» игнорируем
     var preparing by remember { mutableStateOf(false) }
@@ -88,6 +113,11 @@ fun TrackMenuHost(
         val downloadRow = remember(track, states, downloaded) {
             DownloadMenuLogic.row(track, downloads.isDownloaded(track.ref), states[track.ref])
         }
+        // таймер сна — только у играющего трека и с настройкой `player.sleep_button` (как на iPhone)
+        val playing by PlaybackService.state.collectAsState()
+        val sleepSetting = SleepButtonSetting.rememberIsOn()
+        val sleep by SleepStore.state.collectAsState()
+        val sleepRow: Boolean? = if (sleepSetting && playing.current?.ref == track.ref) sleep != null else null
         // действия закрывают лист и только потом делают дело: переход или тост поверх открытого листа не нужен
         fun closing(action: () -> Unit): () -> Unit = {
             request = null
@@ -98,6 +128,7 @@ fun TrackMenuHost(
             liked = track.ref in liked,
             canRemove = open.remove != null,
             download = downloadRow,
+            sleepTimerOn = sleepRow,
             actions = TrackSheetActions(
                 onToggleLike = { library.toggleLike(track) },
                 onAddToPlaylist = closing { adding = track },
@@ -123,10 +154,13 @@ fun TrackMenuHost(
                 onRemove = closing { open.remove?.invoke() },
                 onShare = closing { prepareLink { share(context, track, ::say) } },
                 onCopyLink = closing { prepareLink { say(copyLink(context, track)) } },
+                onSaveCover = closing { saveCover(track.coverUrl) },
+                onSleepTimer = closing { sleepOpen = true },
             ),
             onDismiss = { request = null },
         )
     }
+    if (sleepOpen) SleepTimerSheet(onDismiss = { sleepOpen = false })
     adding?.let { track ->
         AddToPlaylistSheet(
             track = track,

@@ -27,6 +27,7 @@ import com.folzy.sonar.core.i18n.t
 import com.folzy.sonar.features.player.EqualizerLogic
 import com.folzy.sonar.features.player.EqualizerSheet
 import com.folzy.sonar.features.player.EqualizerUserPresets
+import com.folzy.sonar.features.player.SleepButtonSetting
 import com.folzy.sonar.playback.SharedPrefsSoundStore
 import com.folzy.sonar.playback.SoundPrefs
 import com.folzy.sonar.ui.theme.Sp
@@ -92,6 +93,15 @@ fun SettingsScreen(
         item {
             SettingsSection(title = t("Плеер")) {
                 LinkRow(icon = R.drawable.ic_dislike, title = t("Вкус"), value = null, onClick = onOpenTaste)
+                RowDivider()
+                val context = LocalContext.current
+                ToggleRow(
+                    icon = R.drawable.ic_moon,
+                    title = t("Таймер сна в плеере"),
+                    subtitle = t("В меню трека и в листе «Звук»: остановить музыку через время или в конце трека"),
+                    checked = SleepButtonSetting.rememberIsOn(),
+                    onChange = { SleepButtonSetting.set(context, it) },
+                )
             }
         }
         item { NetworkSection() }

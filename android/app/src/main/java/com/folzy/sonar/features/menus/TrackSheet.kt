@@ -61,6 +61,8 @@ class TrackSheetActions(
     val onRemove: () -> Unit,
     val onShare: () -> Unit,
     val onCopyLink: () -> Unit,
+    val onSaveCover: () -> Unit,
+    val onSleepTimer: () -> Unit,
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -70,6 +72,8 @@ fun TrackSheet(
     liked: Boolean,
     canRemove: Boolean,
     download: DownloadRow,
+    /** «Таймер сна»: `null` — строки нет (трек не играет или настройка выключена), иначе — идёт ли таймер. */
+    sleepTimerOn: Boolean?,
     actions: TrackSheetActions,
     onDismiss: () -> Unit,
 ) {
@@ -79,7 +83,7 @@ fun TrackSheet(
             verticalArrangement = Arrangement.spacedBy(Sp.s1),
         ) {
             Header(track, Modifier.padding(bottom = Sp.s3))
-            val menu = TrackMenuLogic.actions(track, canRemove)
+            val menu = TrackMenuLogic.actions(track, canRemove, CoverSaveAction.available(track.coverUrl), sleepTimer = sleepTimerOn != null)
             for (action in menu) {
                 // «Чаще · Реже · Никогда» — перед «Удалить из плейлиста», как на iPhone
                 if (action == TrackMenuAction.RemoveFromPlaylist) ArtistTaste(track, onDismiss)
@@ -111,6 +115,19 @@ fun TrackSheet(
                         onClick = actions.onOpenAlbum,
                     )
                     TrackMenuAction.Download -> DownloadMenuRow(download, actions)
+                    TrackMenuAction.SaveCover -> SheetMenuRow(
+                        icon = R.drawable.ic_image_plus,
+                        title = t("Скачать обложку"),
+                        subtitle = t("В галерею"),
+                        onClick = actions.onSaveCover,
+                    )
+                    TrackMenuAction.SleepTimer -> SheetMenuRow(
+                        icon = if (sleepTimerOn == true) R.drawable.ic_moon_fill else R.drawable.ic_moon,
+                        title = t("Таймер сна"),
+                        subtitle = if (sleepTimerOn == true) t("Включён — нажми, чтобы изменить") else t("Остановить музыку через заданное время"),
+                        iconTint = if (sleepTimerOn == true) Theme.accent else Theme.text,
+                        onClick = actions.onSleepTimer,
+                    )
                     TrackMenuAction.RemoveFromPlaylist -> SheetMenuRow(
                         icon = R.drawable.ic_minus_circle,
                         title = t("Удалить из плейлиста"),

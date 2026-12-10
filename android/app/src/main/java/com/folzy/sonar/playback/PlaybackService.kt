@@ -127,6 +127,9 @@ class PlaybackService : MediaSessionService() {
     private val recap = RecapSession(ServiceRecapHost(this))
     private val waveHost = ServiceWaveHost(this, recap)
 
+    // таймер сна (Р4а): затухание, пауза и «до конца трека» — `ServiceSleep.kt`, правила — `SleepTimer.kt`
+    private val sleep = ServiceSleep(this, scope, recap)
+
     // волна без сети (A7): кэш следующих треков и переход к подкачанному — `ServiceWaveCache.kt`
     private val waveCache = ServiceWaveCache(this, recap)
 
@@ -172,6 +175,7 @@ class PlaybackService : MediaSessionService() {
     override fun onDestroy() {
         PlaybackCommands.detach(this)
         waveDriver.reset()
+        sleep.reset()
         scope.cancel()
         loadLock.release()
         session?.release()
@@ -316,6 +320,16 @@ class PlaybackService : MediaSessionService() {
         waveDriver.topUpIfNeeded()
     }
 
+    /**
+     * Таймер сна: [option] — включить (идущий заменяется), null — выключить. «Конец трека» убирает подгруженный следующий
+     * (иначе ExoPlayer перешёл бы на него сам), снятие — подгружает заново.
+     */
+    internal fun setSleep(option: SleepOption?) {
+        val wasEndOfTrack = sleep.isEndOfTrack
+        sleep.set(option)
+        if (wasEndOfTrack != sleep.isEndOfTrack) resyncPreloaded()
+    }
+
     internal fun beginRecap(track: Track, title: String) = recap.begin(track, title)
 
     internal fun setRecapGain(gain: Float) = recap.setGain(gain)
@@ -391,6 +405,8 @@ class PlaybackService : MediaSessionService() {
         // отпускает — держим свой, пока идёт запрос
         loadLock.acquire()
         exo.playWhenReady = false
+        // «до конца трека» опустил громкость к концу прошлого — новый трек не должен стартовать тихим
+        sleep.restoreOnTrackChange()
         publish()
         val resolver = localFirst(resolve, AppLocalSources)
         val offlineAtStart = OfflineFlag.isOn
@@ -443,6 +459,21 @@ class PlaybackService : MediaSessionService() {
         loadCurrent(autoplay = true, newAttempt = Attempt.Plain, startMs = 0)
     }
 
+    /** Таймер «до конца трека» сработал: следующий трек открывается на паузе (нет следующего — тот же, с начала). */
+    private fun stopAfterTrack() {
+        sleep.set(null)
+        val target = QueueMath.nextPos(pos, order.size, repeat, manual = false)
+        if (target != null && target != pos) {
+            pos = target
+            loadCurrent(autoplay = false, newAttempt = Attempt.Plain, startMs = 0)
+            return
+        }
+        exo.pause()
+        exo.seekTo(0)
+        // таймер снят мимо `setSleep`: вернуть повтор одного трека и подгрузку следующего, которые «конец трека» отключал
+        resyncPreloaded()
+    }
+
     /** Встать на текущем треке без загрузки: ExoPlayer в IDLE — «играть» с уведомления откроет текущий трек заново (`QueuePlayer`), а не прежний. */
     private fun stopAtCurrent() {
         loading = false
@@ -466,8 +497,9 @@ class PlaybackService : MediaSessionService() {
         waveCache.refresh()
     }
 
+    // таймер «до конца трека» важнее повтора одного трека: круг не начинаем, трек доигрывает и встаёт
     private fun exoRepeatMode(): Int =
-        if (PlaybackPlan.loopsCurrent(pos, order.size, repeat)) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+        if (!sleep.isEndOfTrack && PlaybackPlan.loopsCurrent(pos, order.size, repeat)) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
 
     // Подгрузка следующего
 
@@ -490,7 +522,8 @@ class PlaybackService : MediaSessionService() {
     /** Пора подгружать следующий (`PlaybackPlan.shouldPreload`): зовётся из тикера и когда трек сменился или заиграл. */
     private fun maybePreload() {
         if (!recap.isActive) waveDriver.topUpIfNeeded()
-        if (loading || exo.mediaItemCount != 1) return
+        // «до конца трека»: следующий не подгружаем — после этого трека плеер должен остановиться
+        if (loading || exo.mediaItemCount != 1 || sleep.isEndOfTrack) return
         val exoDuration = exo.duration.takeIf { it != C.TIME_UNSET }
         val durationMs = exoDuration ?: currentTrack?.durationMs?.toLong() ?: 0
         if (PlaybackPlan.shouldPreload(durationMs, exo.currentPosition)) preloadNext()
@@ -557,6 +590,10 @@ class PlaybackService : MediaSessionService() {
                 }
                 Player.STATE_ENDED -> {
                     endListening(manualSkip = false)
+                    if (sleep.isEndOfTrack) {
+                        stopAfterTrack()
+                        return
+                    }
                     // дошёл до конца своего плейлиста: следующий не успел подгрузиться — берём обычным путём
                     val target = QueueMath.nextPos(pos, order.size, repeat, manual = false)
                     if (target != null && target != pos) {

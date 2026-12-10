@@ -50,7 +50,7 @@ import com.folzy.sonar.ui.theme.TypeScale
 // Лист «Звук» — порт `SpeedSheet` iPhone (`ios/Sonar/Features/Player/FullPlayerView.swift`): крупная скорость, пресеты
 // 0.75 · 1 · 1.25 · 1.5 · 2, линейка скорости, тон ± (полтона, двойной тап по числу — 0), «Связать тон со скоростью»,
 // переход к эквалайзеру. **Менять в обоих местах: iOS, Android** (подписи и пресеты — `SoundSheetLogic`).
-// Не перенесено: реверб, пространство, таймер сна, «Для этого трека», линейка тона (на Android этого пока нет).
+// Таймер сна — блок внизу, с настройкой `player.sleep_button` (`SleepTimerSheet.kt`). Не перенесено: реверб, пространство, «Для этого трека», линейка тона (на Android этого пока нет).
 
 private val RateFontSp = 54.sp
 private val PresetHeight = 38.dp
@@ -107,6 +107,8 @@ fun SoundSheet(player: PlayerController, onOpenEqualizer: () -> Unit, onDismiss:
                 HorizontalDivider(color = Theme.line)
                 EqualizerRow(onClick = onOpenEqualizer)
             }
+            // таймер сна — только с настройкой `player.sleep_button` (выключили — запущенный отменяется)
+            if (SleepButtonSetting.rememberIsOn()) SleepTimerSection(Modifier.padding(top = Sp.s1))
         }
     }
 }

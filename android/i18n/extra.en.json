@@ -267,5 +267,11 @@
  "Не удалось открыть страницу входа. Проверь интернет и попробуй ещё раз": "Couldn't open the sign-in page. Check your internet and try again",
  "Копировать ссылку": "Copy link",
  "Не удалось скопировать ссылку": "Couldn't copy the link",
- "Короткую ссылку получить не удалось — отправляю длинную": "Could not get a short link — sending the long one"
+ "Короткую ссылку получить не удалось — отправляю длинную": "Could not get a short link — sending the long one",
+ "Остановить музыку через заданное время": "Stop the music after a set time",
+ "Включён — нажми, чтобы изменить": "On — tap to change",
+ "Сохранено в галерею": "Saved to gallery",
+ "В галерею": "To gallery",
+ "Разреши Sonar сохранять картинки в Настройках": "Allow Sonar to save images in Settings",
+ "В меню трека и в листе «Звук»: остановить музыку через время или в конце трека": "In the track menu and the Sound sheet: stop the music after a while or at the end of the track"
 }

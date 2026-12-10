@@ -179,4 +179,16 @@ class TrackMenuLogicTest {
     fun lineWithoutArtistIsTitleOnly() {
         assertEquals("Трек", TrackMenuLogic.line(full.copy(artist = "")))
     }
+
+    @Test
+    fun coverAndSleepRowsOnlyWhenAsked() {
+        val plain = TrackMenuLogic.actions(full, canRemove = false)
+        assertEquals(false, TrackMenuAction.SaveCover in plain)
+        assertEquals(false, TrackMenuAction.SleepTimer in plain)
+        val both = TrackMenuLogic.actions(full, canRemove = true, coverAvailable = true, sleepTimer = true)
+        val download = both.indexOf(TrackMenuAction.Download)
+        assertEquals(download + 1, both.indexOf(TrackMenuAction.SaveCover))
+        assertEquals(download + 2, both.indexOf(TrackMenuAction.SleepTimer))
+        assertEquals(true, both.indexOf(TrackMenuAction.SleepTimer) < both.indexOf(TrackMenuAction.RemoveFromPlaylist))
+    }
 }

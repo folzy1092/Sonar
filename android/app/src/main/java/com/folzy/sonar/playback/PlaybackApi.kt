@@ -96,6 +96,9 @@ object PlaybackCommands {
     /** Итоги закрыли: вернуть прежнюю очередь на паузе, громкость — полная. */
     fun endRecap() = post { it.endRecap() }
 
+    /** Таймер сна: [option] — включить (идущий заменяется), null — выключить. Состояние — `SleepStore.state`. */
+    fun setSleep(option: SleepOption?) = post { it.setSleep(option) }
+
     /** Лайки поменялись снаружи (сердце в приложении) — перерисовать ♥ в уведомлении. */
     fun refreshLike() = post { it.refreshLikeButton() }
 

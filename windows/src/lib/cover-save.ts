@@ -1,7 +1,7 @@
 // Скачать обложку трека, плейлиста, альбома или аватар исполнителя (решение владельца 2026-11-29, docs/COVER_SAVE.md):
 // сначала просим у сервиса крупную копию, не вышло — исходную ссылку. Качает и сохраняет Rust (`save_cover`):
 // интерфейс в сеть мимо сторожа офлайна не ходит. Правила крупной копии — `coverCandidates`, **на iPhone то же —
-// `Core/Share/CoverSave.swift`, менять в обоих местах**.
+// `Core/Share/CoverSave.swift`, на Android — `core/share/CoverSave.kt`, менять везде**.
 import { api, errorText, type Track } from './api'
 import { t } from './i18n.svelte'
 import { toast } from './toast.svelte'

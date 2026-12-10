@@ -75,7 +75,7 @@ enum SleepOption: Hashable, Sendable, Identifiable {
 }
 
 /// Выбор минут в листе таймера: ползунок 5…180 с шагом 1 и пресеты, связанные с ним (зеркало ПК
-/// `player/sleep-core.ts` — меняются вместе).
+/// `player/sleep-core.ts` — меняются вместе; на Android — `playback/SleepTimer.kt`, тоже вместе).
 enum SleepPick {
     static let presets = [15, 30, 45, 60, 90]
     static let min = 5
@@ -106,6 +106,7 @@ enum SleepPick {
 
 /// Таймер сна: к концу громкость плавно уходит в ноль, потом пауза. Минуты — затухание последние 30 с,
 /// «конец трека» — последние ≤ 12 с трека, и следующий не начинается (загружается на паузе).
+/// Правила те же на Android (`playback/SleepTimer.kt`) — менять в обоих местах.
 struct SleepTimer: Equatable, Sendable {
     enum Mode: Equatable, Sendable {
         case deadline(Date)
