@@ -343,6 +343,7 @@ struct RouteScreen: View {
         case let .user(username): UserProfileScreen(username: username)
         case let .sharedList(code): SharedListScreen(code: code)
         case .community: CommunityScreen()
+        case .rooms: SocialPreviewView()
         }
     }
 }

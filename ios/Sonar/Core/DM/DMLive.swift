@@ -276,6 +276,18 @@ final class DMStore {
     func disconnect() {
         socket?.cancel(with: .goingAway, reason: nil)
         socket = nil
+        // вышли из аккаунта или включили офлайн — комната (она ездит тем же сокетом) забывается сразу
+        RoomLive.shared.syncUsable()
+    }
+
+    /// Сокет открыт и работает (комнатам, `RoomLive.watch`: пока он жив, запасной опрос REST не нужен).
+    var isLive: Bool { socket?.state == .running }
+
+    /// Сырое сообщение в сокет (комнаты, `RoomLive`): сокета нет — ошибка, а не молчание. Тот же сокет, что у сообщений,
+    /// второго соединения не открываем.
+    func sendRaw(_ text: String) async throws {
+        guard let task = socket, task.state == .running else { throw APIError(status: 0, code: "no_live", message: "") }
+        try await task.send(.string(text))
     }
 
     private var shouldConnect: Bool {
@@ -319,6 +331,8 @@ final class DMStore {
         socket = task
         task.resume()
         receive(task)
+        // отправки до рукопожатия URLSession держит в очереди; пинг часов и повторный вход в комнату — на каждое открытие
+        RoomLive.shared.onConnected()
     }
 
     private func receive(_ task: URLSessionWebSocketTask) {
@@ -356,8 +370,14 @@ final class DMStore {
     private func handle(_ data: Data) {
         // групповые чаты (COMMUNITY Э6) — тем же сокетом; разбираем их до `LiveEvent`: у группового сообщения нет
         // `thread_id`, и разбор как ЛС падал бы целиком — событие терялось
-        if let kind = try? JSONDecoder().decode(EventKind.self, from: data), kind.type.hasPrefix("group.") {
+        guard let kind = try? JSONDecoder().decode(EventKind.self, from: data) else { return }
+        if kind.type.hasPrefix("group.") {
             GroupsStore.shared.receive(data)
+            return
+        }
+        // комнаты (Р5) — тем же сокетом: `room.*` и ответ на пинг часов
+        if kind.type.hasPrefix("room.") || kind.type == "pong" {
+            RoomLive.shared.receive(data)
             return
         }
         guard let ev = try? JSONDecoder().decode(LiveEvent.self, from: data) else { return }

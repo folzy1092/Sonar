@@ -1,0 +1,615 @@
+import XCTest
+@testable import Sonar
+
+/// Живая комната (`RoomLive`) — те же случаи, что ПК `room-live.test.ts`: предсказание и откат, чужой снимок поверх
+/// неподтверждённого, `not_member`, повтор `leave` после переподключения, автопереход только у лидера.
+/// Сеть и таймеры — подделки: время идёт, только когда тест сам «стреляет» таймером.
+@MainActor
+final class RoomLiveTests: XCTestCase {
+    // MARK: стенд
+
+    @MainActor
+    final class FakeTimer {
+        let ms: Int
+        let work: @MainActor () -> Void
+        var cancelled = false
+        var fired = false
+        init(ms: Int, work: @escaping @MainActor () -> Void) {
+            self.ms = ms
+            self.work = work
+        }
+    }
+
+    @MainActor
+    final class Follower: RoomFollower {
+        var followed: [Room] = []
+        var stops = 0
+        func follow(_ room: Room) { followed.append(room) }
+        func stop() { stops += 1 }
+    }
+
+    @MainActor
+    final class Rig {
+        var me = "host"
+        var usable = true
+        var localNow = 1000
+        var sent: [String] = []
+        var sendError: Error?
+        var rooms: [Room] = []
+        var invites: [RoomInvite] = []
+        var timers: [FakeTimer] = []
+        var said: [String] = []
+        var saidActions: [[RoomToastAction]] = []
+        var socketOn = false
+        var listCalls = 0
+        var keep: [Bool] = []
+        var tracks: [String: Track] = [:]
+        var created: Room?
+        let follower = Follower()
+        var live: RoomLive!
+
+        init() {
+            let deps = RoomLiveDeps(
+                me: { [unowned self] in self.me },
+                usable: { [unowned self] in self.usable },
+                localNow: { [unowned self] in self.localNow },
+                send: { [unowned self] text in
+                    if let error = self.sendError { throw error }
+                    self.sent.append(text)
+                },
+                list: { [unowned self] in
+                    self.listCalls += 1
+                    return RoomList(rooms: self.rooms, invites: self.invites)
+                },
+                limits: { nil },
+                create: { [unowned self] _ in
+                    guard let room = self.created else { throw APIError(status: 409, code: "already_open", message: "") }
+                    return room
+                },
+                invite: { _, _ in true },
+                after: { [unowned self] ms, work in
+                    let timer = FakeTimer(ms: ms, work: work)
+                    self.timers.append(timer)
+                    return { timer.cancelled = true }
+                },
+                pause: { _ in await Task.yield() },
+                fetchTracks: { [unowned self] refs in
+                    var out: [String: Track] = [:]
+                    for ref in refs { if let track = self.tracks[ref] { out[ref] = track } }
+                    return out
+                },
+                keepSocket: { [unowned self] on in self.keep.append(on) },
+                connected: { [unowned self] in self.socketOn },
+                say: { [unowned self] text, actions in
+                    self.said.append(text)
+                    self.saidActions.append(actions)
+                })
+            live = RoomLive(deps: deps, follower: follower)
+        }
+
+        func fire(_ ms: Int) {
+            for timer in timers where timer.ms == ms && !timer.cancelled && !timer.fired {
+                timer.fired = true
+                timer.work()
+            }
+        }
+
+        var liveTimers: [FakeTimer] { timers.filter { !$0.cancelled && !$0.fired } }
+
+        var sentTypes: [String] { sent.compactMap { Self.object($0)?["type"] as? String } }
+
+        /// Типы операций, ушедших в `room.op`.
+        var sentOps: [String] {
+            sent.compactMap { text in
+                guard let obj = Self.object(text), obj["type"] as? String == "room.op" else { return nil }
+                return (obj["op"] as? [String: Any])?["type"] as? String
+            }
+        }
+
+        static func object(_ text: String) -> [String: Any]? {
+            (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [String: Any]
+        }
+    }
+
+    private func settle() async {
+        for _ in 0 ..< 30 { await Task.yield() }
+    }
+
+    private func room(host: String = "host", leader: String? = nil, members: [String] = [], queue: [String] = ["sc:1", "sc:2"],
+                      playing: Bool = false, rev: Int = 1) -> Room {
+        var r = RoomCore.newRoom(id: "r1", host: RoomMember(username: host), queue: queue, serverNow: 1000)
+        r.members += members.map { RoomMember(username: $0) }
+        r.playing = playing
+        r.rev = rev
+        if let leader { r.leader = leader }
+        return r
+    }
+
+    private func state(_ room: Room) -> Data {
+        var out = Data(#"{"type":"room.state","room":"#.utf8)
+        out.append((try? JSONEncoder().encode(room)) ?? Data())
+        out.append(Data("}".utf8))
+        return out
+    }
+
+    private func event(_ json: String) -> Data { Data(json.utf8) }
+
+    /// Стенд с уже открытой моей комнатой (она пришла из REST).
+    private func joined(_ source: Room? = nil) async -> Rig {
+        let rig = Rig()
+        rig.rooms = [source ?? room()]
+        await rig.live.load()
+        await settle()
+        return rig
+    }
+
+    // MARK: вход и предсказание
+
+    func testOpensMyRoomFromListAndJoinsBySocket() async {
+        let rig = await joined()
+        XCTAssertEqual(rig.live.room?.id, "r1")
+        XCTAssertTrue(rig.live.loaded)
+        XCTAssertEqual(rig.sentTypes, ["room.join"])
+        XCTAssertEqual(rig.follower.followed.last?.id, "r1")
+        XCTAssertEqual(rig.keep.last, true)
+    }
+
+    func testPredictionShownAtOnceAndSentWithClientRev() async {
+        let rig = await joined()
+        rig.live.op(.play(position: nil))
+        XCTAssertEqual(rig.live.room?.playing, true)
+        await settle()
+        XCTAssertEqual(rig.sentOps, ["play"])
+        let message = Rig.object(rig.sent.last ?? "")
+        XCTAssertEqual(message?["client_rev"] as? Int, 1)
+        XCTAssertEqual(message?["room"] as? String, "r1")
+    }
+
+    func testPredictionRollsBackAfterTTL() async {
+        let rig = await joined()
+        rig.live.op(.play(position: nil))
+        XCTAssertEqual(rig.live.room?.playing, true)
+        rig.fire(RoomLive.predictTTLMs)
+        XCTAssertEqual(rig.live.room?.playing, false)
+        XCTAssertEqual(rig.follower.followed.last?.playing, false)
+    }
+
+    func testPredictionRollsBackOnServerError() async {
+        let rig = await joined()
+        rig.live.op(.play(position: nil))
+        rig.live.receive(event(#"{"type":"room.error","room":"r1","code":"forbidden"}"#))
+        XCTAssertEqual(rig.live.room?.playing, false)
+        XCTAssertEqual(rig.said.last, RoomLive.roomErrorText("forbidden"))
+    }
+
+    func testPredictionRollsBackWhenSendFails() async {
+        let rig = await joined()
+        rig.sendError = APIError(status: 0, code: "no_live", message: "")
+        rig.live.op(.play(position: nil))
+        await settle()
+        XCTAssertEqual(rig.live.room?.playing, false)
+        XCTAssertEqual(rig.said.last, RoomLive.roomErrorText("no_live"))
+    }
+
+    func testOperationWithoutRightsIsRefusedWithoutSending() async {
+        let rig = Rig()
+        rig.me = "ann"
+        rig.rooms = [room(members: ["ann"])]
+        await rig.live.load()
+        await settle()
+        let before = rig.sent.count
+        rig.live.op(.play(position: nil))
+        await settle()
+        XCTAssertEqual(rig.sent.count, before)
+        XCTAssertEqual(rig.said.last, RoomLive.roomErrorText("forbidden"))
+        XCTAssertEqual(rig.live.room?.playing, false)
+    }
+
+    // MARK: чужие снимки
+
+    func testForeignSnapshotKeepsUnconfirmedOperationOnTop() async throws {
+        let rig = await joined()
+        let base = try XCTUnwrap(rig.live.room)
+        rig.live.op(.queueAdd(ref: "sc:9"))
+        rig.live.op(.play(position: nil))
+        XCTAssertEqual(rig.live.room?.queue.count, 3)
+        XCTAssertEqual(rig.live.room?.playing, true)
+        // сервер принял только первую операцию: rev вырос на 1, «play» ещё ждёт
+        var snapshot = base
+        snapshot.queue.append(RoomItem(ref: "sc:9", addedBy: "host"))
+        snapshot.rev = 2
+        rig.live.receive(state(snapshot))
+        XCTAssertEqual(rig.live.room?.queue.count, 3)
+        XCTAssertEqual(rig.live.room?.playing, true)
+        // подтвердили и «play»: предсказания нет, остаётся правда сервера
+        var confirmed = snapshot
+        confirmed.playing = true
+        confirmed.rev = 3
+        rig.live.receive(state(confirmed))
+        XCTAssertEqual(rig.live.room?.rev, 3)
+        XCTAssertEqual(rig.live.room?.playing, true)
+        rig.fire(RoomLive.predictTTLMs)
+        XCTAssertEqual(rig.live.room?.playing, true)
+    }
+
+    func testForeignSnapshotWithoutOurOperationsReplacesRoom() async throws {
+        let rig = await joined(room(members: ["ann"]))
+        var snapshot = try XCTUnwrap(rig.live.room)
+        snapshot.members.append(RoomMember(username: "bob"))
+        snapshot.rev = 2
+        rig.live.receive(state(snapshot))
+        XCTAssertEqual(rig.live.room?.members.count, 3)
+    }
+
+    func testStaleSnapshotDoesNotTouchRoomOrPrediction() async throws {
+        let rig = await joined()
+        let base = try XCTUnwrap(rig.live.room)
+        rig.live.op(.play(position: nil))
+        var stale = base
+        stale.queue = []
+        rig.live.receive(state(stale)) // тот же rev — повтор, не новее
+        XCTAssertEqual(rig.live.room?.queue.count, 2)
+        XCTAssertEqual(rig.live.room?.playing, true)
+    }
+
+    func testSnapshotOfOtherRoomIsIgnored() async throws {
+        let rig = await joined()
+        var other = room()
+        other.id = "zzz"
+        other.rev = 9
+        rig.live.receive(state(other))
+        XCTAssertEqual(rig.live.room?.id, "r1")
+    }
+
+    // MARK: not_member, закрытие, выход из аккаунта
+
+    func testNotMemberForgetsRoomAndStopsPlayer() async {
+        let rig = await joined()
+        let stops = rig.follower.stops
+        rig.live.receive(event(#"{"type":"room.error","room":"r1","code":"not_member"}"#))
+        XCTAssertNil(rig.live.room)
+        XCTAssertGreaterThan(rig.follower.stops, stops)
+        XCTAssertEqual(rig.said.last, RoomLive.roomErrorText("not_member"))
+    }
+
+    func testClosedSnapshotStaysOnScreenAndStopsPlayerUntilDismissed() async throws {
+        let rig = await joined()
+        var closed = try XCTUnwrap(rig.live.room)
+        closed.closed = true
+        closed.rev = 2
+        let stops = rig.follower.stops
+        rig.live.receive(state(closed))
+        XCTAssertEqual(rig.live.room?.closed, true)
+        XCTAssertGreaterThan(rig.follower.stops, stops)
+        rig.live.dismissClosed()
+        XCTAssertNil(rig.live.room)
+    }
+
+    func testLostSignInForgetsRoom() async {
+        let rig = await joined()
+        rig.usable = false
+        rig.live.syncUsable()
+        XCTAssertNil(rig.live.room)
+        XCTAssertEqual(rig.keep.last, false)
+    }
+
+    func testOtherAccountDoesNotInheritRoom() async {
+        let rig = await joined()
+        rig.me = "ann"
+        rig.rooms = []
+        await rig.live.load()
+        XCTAssertNil(rig.live.room)
+    }
+
+    // MARK: вход по приглашению
+
+    func testAcceptJoinsAndWaitsForSnapshot() async throws {
+        let rig = Rig()
+        rig.me = "ann"
+        await rig.live.load() // как в приложении: экран сначала опрашивает комнаты
+        await rig.live.accept("r1")
+        XCTAssertEqual(rig.sentTypes, ["room.join"])
+        XCTAssertNil(rig.live.room)
+        rig.live.receive(state(room(members: ["ann"])))
+        XCTAssertEqual(rig.live.room?.id, "r1")
+        XCTAssertTrue(rig.liveTimers.allSatisfy { $0.ms != RoomLive.joinTTLMs }) // таймер входа снят
+    }
+
+    func testJoinTimeoutGivesUpAndIgnoresLateSnapshot() async {
+        let rig = Rig()
+        rig.me = "ann"
+        await rig.live.load() // как в приложении: экран сначала опрашивает комнаты
+        await rig.live.accept("r1")
+        rig.fire(RoomLive.joinTTLMs)
+        XCTAssertEqual(rig.said.last, RoomLive.roomErrorText("timeout"))
+        rig.live.receive(state(room(members: ["ann"])))
+        XCTAssertNil(rig.live.room)
+    }
+
+    func testJoinRefusedShowsReasonAndNoRoom() async {
+        let rig = Rig()
+        rig.me = "ann"
+        await rig.live.load() // как в приложении: экран сначала опрашивает комнаты
+        await rig.live.accept("r1")
+        rig.live.receive(event(#"{"type":"room.error","room":"r1","code":"full"}"#))
+        XCTAssertNil(rig.live.room)
+        XCTAssertEqual(rig.said.last, RoomLive.roomErrorText("full"))
+    }
+
+    func testAcceptRefusedWhileMyOwnRoomIsOpen() async {
+        let rig = await joined()
+        await rig.live.accept("other")
+        XCTAssertEqual(rig.live.room?.id, "r1")
+        XCTAssertEqual(rig.sentTypes, ["room.join"]) // второго join нет
+    }
+
+    func testInviteEventAddsCardAndDeclineHidesIt() async {
+        let rig = Rig()
+        rig.me = "ann"
+        rig.live.receive(event(#"{"type":"room.invite","room_id":"r7","from":"host"}"#))
+        XCTAssertEqual(rig.live.invites, [RoomInvite(roomId: "r7", from: "host")])
+        rig.live.receive(event(#"{"type":"room.invite","room_id":"r7","from":"host"}"#))
+        XCTAssertEqual(rig.live.invites.count, 1)
+        rig.live.decline("r7")
+        XCTAssertTrue(rig.live.invites.isEmpty)
+        rig.invites = [RoomInvite(roomId: "r7", from: "host")]
+        await rig.live.load()
+        XCTAssertTrue(rig.live.invites.isEmpty) // отказанное не возвращается опросом
+    }
+
+    // MARK: выход
+
+    func testLeaveIsRepeatedAfterReconnectUntilConfirmed() async throws {
+        let rig = await joined(room(members: ["ann"]))
+        rig.live.leave()
+        await settle()
+        XCTAssertNil(rig.live.room)
+        XCTAssertEqual(rig.sentTypes.filter { $0 == "room.leave" }.count, 1)
+        // связь оборвалась и вернулась, а выход не подтверждён — шлём ещё раз
+        rig.live.onConnected()
+        await settle()
+        XCTAssertEqual(rig.sentTypes.filter { $0 == "room.leave" }.count, 2)
+        // сервер прислал снимок без меня — выход подтверждён
+        var after = room(members: ["ann"])
+        after.members.removeAll { $0.username == "host" }
+        after.rev = 2
+        rig.live.receive(state(after))
+        rig.rooms = []
+        rig.live.onConnected()
+        await settle()
+        XCTAssertEqual(rig.sentTypes.filter { $0 == "room.leave" }.count, 2)
+        XCTAssertNil(rig.live.room)
+    }
+
+    func testLeaveConfirmedByNotMemberError() async {
+        let rig = await joined()
+        rig.live.leave()
+        await settle()
+        rig.live.receive(event(#"{"type":"room.error","room":"r1","code":"not_member"}"#))
+        rig.rooms = []
+        rig.live.onConnected()
+        await settle()
+        XCTAssertEqual(rig.sentTypes.filter { $0 == "room.leave" }.count, 1)
+    }
+
+    func testStateOfRoomWeAreLeavingDoesNotBringItBack() async {
+        let rig = await joined()
+        rig.live.leave()
+        await settle()
+        var late = room()
+        late.rev = 5
+        rig.live.receive(state(late)) // опоздавший снимок, где я ещё участник
+        XCTAssertNil(rig.live.room)
+    }
+
+    // MARK: автопереход
+
+    func testOnlyLeaderAdvancesWhenTrackEnds() async {
+        let rig = Rig()
+        rig.tracks = ["sc:1": makeTrack("sc:1", "A", durationMs: 200_000), "sc:2": makeTrack("sc:2", "B")]
+        rig.localNow = 191_000
+        rig.rooms = [room(playing: true)] // якорь: 1000 мс, позиция 0 — к 191 000 играет 190 с из 200 с
+        await rig.live.load()
+        await settle()
+        let waits = rig.liveTimers.map(\.ms).filter { $0 != RoomLive.predictTTLMs }
+        XCTAssertEqual(waits, [10_000])
+        rig.fire(10_000)
+        await settle()
+        XCTAssertEqual(rig.sentOps, ["next"])
+        XCTAssertEqual(rig.live.room?.pos, 1)
+    }
+
+    func testListenerNeverAdvances() async {
+        let rig = Rig()
+        rig.me = "ann"
+        rig.tracks = ["sc:1": makeTrack("sc:1", "A", durationMs: 200_000)]
+        rig.localNow = 191_000
+        rig.rooms = [room(members: ["ann"], playing: true)]
+        await rig.live.load()
+        await settle()
+        XCTAssertTrue(rig.liveTimers.isEmpty)
+        XCTAssertEqual(rig.sentOps, [])
+    }
+
+    func testAdvanceIsSentOncePerSnapshot() async {
+        let rig = Rig()
+        rig.tracks = ["sc:1": makeTrack("sc:1", "A", durationMs: 200_000)]
+        rig.localNow = 191_000
+        rig.rooms = [room(playing: true)]
+        await rig.live.load()
+        await settle()
+        rig.fire(10_000)
+        await settle()
+        rig.fire(RoomLive.predictTTLMs) // сервер молчит — откат на тот же снимок
+        await settle()
+        XCTAssertEqual(rig.live.room?.pos, 0)
+        XCTAssertTrue(rig.liveTimers.isEmpty, "на тот же rev и трек второй `next` не планируем")
+        XCTAssertEqual(rig.sentOps, ["next"])
+    }
+
+    func testLastTrackDoesNotScheduleAdvance() async {
+        let rig = Rig()
+        rig.tracks = ["sc:1": makeTrack("sc:1", "A", durationMs: 200_000)]
+        rig.localNow = 191_000
+        rig.rooms = [room(queue: ["sc:1"], playing: true)]
+        await rig.live.load()
+        await settle()
+        XCTAssertTrue(rig.liveTimers.isEmpty)
+    }
+
+    // MARK: предложения, часы, прочее
+
+    func testSuggestionsAreDedupedAndLimitedToMyRoom() async {
+        let rig = await joined()
+        let json = #"{"type":"room.suggested","room":"r1","by":"ann","ref":"sc:5"}"#
+        rig.live.receive(event(json))
+        rig.live.receive(event(json))
+        rig.live.receive(event(#"{"type":"room.suggested","room":"zzz","by":"ann","ref":"sc:6"}"#))
+        XCTAssertEqual(rig.live.suggestions, [RoomSuggestion(by: "ann", ref: "sc:5")])
+        rig.live.resolveSuggestion(RoomSuggestion(by: "ann", ref: "sc:5"), toQueue: true)
+        XCTAssertTrue(rig.live.suggestions.isEmpty)
+        XCTAssertEqual(rig.live.room?.queue.last?.ref, "sc:5")
+    }
+
+    func testPongsGiveServerClock() async {
+        let rig = Rig()
+        rig.localNow = 1100 // пинг ушёл в 1000, ответ пришёл в 1100: сервер ответил посередине, на 1050
+        rig.live.receive(event(#"{"type":"pong","t0":1000,"server_ts":6050}"#))
+        XCTAssertEqual(rig.live.clock, ClockEstimate(offset: 5000, rtt: 100))
+        XCTAssertEqual(rig.live.now(), 6100)
+    }
+
+    func testCreateOpensRoomAndReportsRefusal() async {
+        let rig = Rig()
+        let refused = await rig.live.create()
+        XCTAssertFalse(refused)
+        XCTAssertEqual(rig.said.last, RoomLive.roomErrorText("already_open"))
+        rig.created = room()
+        let made = await rig.live.create()
+        XCTAssertTrue(made)
+        await settle()
+        XCTAssertEqual(rig.live.room?.id, "r1")
+        XCTAssertEqual(rig.sentTypes, ["room.join"])
+    }
+
+    func testClosedRoomReleasesSocket() async {
+        let rig = await joined()
+        XCTAssertEqual(rig.keep.last, true)
+        var closed = room(rev: 2)
+        closed.closed = true
+        rig.live.receive(state(closed))
+        XCTAssertEqual(rig.live.room?.closed, true) // закрытая комната остаётся на экране
+        XCTAssertEqual(rig.keep.last, false) // но сокет ей больше не нужен
+    }
+
+    private func watchedListCalls(socketOn: Bool) async -> Int {
+        let rig = Rig()
+        rig.socketOn = socketOn
+        let watcher = Task { await rig.live.watch() }
+        for _ in 0 ..< 60 { await Task.yield() }
+        watcher.cancel()
+        await watcher.value
+        return rig.listCalls
+    }
+
+    func testWatchPollsRestOnlyWithoutSocket() async {
+        let withSocket = await watchedListCalls(socketOn: true)
+        XCTAssertEqual(withSocket, 1) // только первое чтение при открытии экрана
+        let withoutSocket = await watchedListCalls(socketOn: false)
+        XCTAssertGreaterThan(withoutSocket, 1)
+    }
+
+    func testInviteToastEnterAcceptsAndOpensRoomsScreen() async {
+        let rig = Rig()
+        rig.me = "ann"
+        var opened = 0
+        RoomLive.openHook = { opened += 1 }
+        defer { RoomLive.openHook = nil }
+        rig.live.receive(event(#"{"type":"room.invite","room_id":"r7","from":"host"}"#))
+        let action = rig.saidActions.last?.first
+        XCTAssertNotNil(action)
+        action?.run()
+        await settle()
+        XCTAssertEqual(opened, 1)
+        // экран комнат уже открыт — второй раз не открываем
+        rig.live.screenOpened()
+        action?.run()
+        await settle()
+        XCTAssertEqual(opened, 1)
+    }
+
+    func testSocketIsKeptOnlyWhileScreenOrRoomExists() async {
+        let rig = Rig()
+        rig.live.screenOpened()
+        XCTAssertEqual(rig.keep.last, true)
+        rig.live.screenClosed()
+        XCTAssertEqual(rig.keep.last, false)
+        rig.rooms = [room()]
+        await rig.live.load()
+        XCTAssertEqual(rig.keep.last, true)
+    }
+
+    // MARK: чистые функции
+
+    func testParseKnownEventsAndRejectGarbage() {
+        XCTAssertEqual(RoomWire.parse(event(#"{"type":"pong","t0":1,"server_ts":2}"#)), .pong(t0: 1, serverTs: 2))
+        XCTAssertEqual(RoomWire.parse(event(#"{"type":"room.error","room":"r","code":"full"}"#)), .error(room: "r", code: "full"))
+        XCTAssertEqual(RoomWire.parse(event(#"{"type":"room.suggested","room":"r","by":"a","ref":"sc:1"}"#)),
+                       .suggested(room: "r", by: "a", ref: "sc:1"))
+        XCTAssertEqual(RoomWire.parse(event(#"{"type":"room.invite","room_id":"r","from":"a"}"#)), .invite(roomId: "r", from: "a"))
+        XCTAssertEqual(RoomWire.parse(state(room())), .state(room()))
+        XCTAssertNil(RoomWire.parse(event(#"{"type":"dm.message"}"#)))
+        XCTAssertNil(RoomWire.parse(event(#"{"type":"pong","t0":1e30,"server_ts":2}"#))) // не влезает в Int — не падаем
+        XCTAssertNil(RoomWire.parse(event(#"{"type":"room.error","room":"r"}"#)))
+        XCTAssertNil(RoomWire.parse(event(#"{"type":"room.state","room":{}}"#)))
+        XCTAssertNil(RoomWire.parse(event("не json")))
+    }
+
+    func testOpMessageShape() throws {
+        let pause = try XCTUnwrap(Rig.object(RoomWire.opMessage(room: "r1", op: .pause(position: 1234), clientRev: 3)))
+        XCTAssertEqual(pause["type"] as? String, "room.op")
+        XCTAssertEqual(pause["room"] as? String, "r1")
+        XCTAssertEqual(pause["client_rev"] as? Int, 3)
+        let op = try XCTUnwrap(pause["op"] as? [String: Any])
+        XCTAssertEqual(op["type"] as? String, "pause")
+        XCTAssertEqual(op["position_ms"] as? Int, 1234)
+
+        let play = try XCTUnwrap(Rig.object(RoomWire.opMessage(room: "r1", op: .play(position: nil), clientRev: 1))?["op"] as? [String: Any])
+        XCTAssertNil(play["position_ms"])
+        let dj = try XCTUnwrap(Rig.object(RoomWire.opMessage(room: "r1", op: .djSet(username: "ann", on: true), clientRev: 1))?["op"] as? [String: Any])
+        XCTAssertEqual(dj["username"] as? String, "ann")
+        XCTAssertEqual(dj["on"] as? Bool, true)
+        let move = try XCTUnwrap(Rig.object(RoomWire.opMessage(room: "r1", op: .queueMove(from: 2, to: 0), clientRev: 1))?["op"] as? [String: Any])
+        XCTAssertEqual(move["type"] as? String, "queue.move")
+        XCTAssertEqual(move["from"] as? Int, 2)
+        XCTAssertEqual(move["to"] as? Int, 0)
+        XCTAssertEqual(RoomWire.join("r1"), #"{"room":"r1","type":"room.join"}"#)
+        XCTAssertEqual(RoomWire.leave("r1"), #"{"room":"r1","type":"room.leave"}"#)
+    }
+
+    func testCapacityFollowsHostSubscription() {
+        let limit = RoomLimit(free: 4, deep: 8)
+        XCTAssertEqual(RoomLive.roomCapacity(limit, memberCount: 2, hostIsMeAndDeep: false), 4)
+        XCTAssertEqual(RoomLive.roomCapacity(limit, memberCount: 2, hostIsMeAndDeep: true), 8)
+        XCTAssertEqual(RoomLive.roomCapacity(limit, memberCount: 5, hostIsMeAndDeep: false), 8)
+    }
+
+    func testErrorTextsHideTechnicalCodes() {
+        let fallback = RoomLive.roomErrorText("")
+        for code in ["forbidden", "full", "already_open", "not_allowed", "closed", "not_member", "bad_index", "no_user", "not_found",
+                     "self", "too_many", "no_live", "signed_out"] {
+            XCTAssertNotEqual(RoomLive.roomErrorText(code), fallback, code)
+        }
+        XCTAssertEqual(RoomLive.roomErrorText("weird_code"), fallback)
+        XCTAssertEqual(RoomLive.failText(APIError(status: 409, code: "already_open", message: "x")), RoomLive.roomErrorText("already_open"))
+        XCTAssertEqual(RoomLive.failText(APIError(status: 0, code: "account_banned", message: "бан")), fallback)
+        XCTAssertEqual(RoomLive.failText(URLError(.timedOut)), fallback)
+    }
+
+    func testToastKeysAreTranslated() {
+        for key in ["{name} предлагает трек в комнату", "{name} зовёт тебя в комнату", "{name} позван в комнату",
+                    "{name} уже в комнате", "Сначала закрой свою комнату", "Предложение отправлено", "Войти"] {
+            XCTAssertNotNil(I18n.windowsEN[key] ?? I18n.iosEN[key], key)
+        }
+    }
+}

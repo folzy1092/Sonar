@@ -1,0 +1,748 @@
+import Foundation
+import Observation
+
+// Живая комната совместного прослушивания (docs/ROOMS.md, API.md «Комнаты») — порт ПК
+// `windows/src/lib/rooms/room-live.svelte.ts`; менять в обоих местах. REST (`APIClient`) — создать, позвать, найти мою
+// открытую комнату; игра — тот же сокет `WS /api/live`, что у личных сообщений (`DMStore`): `room.*` приходят в
+// `receive`, отправка — `DMStore.sendRaw`. Сервер — источник истины. Своё действие показываем сразу как предсказание
+// (`RoomCore.apply`) и держим в очереди неподтверждённых (`pending`); настоящее состояние принимаем только по
+// `room.state` с бо́льшим `rev` — не новее последнего снимка, он ничего не трогает. `rev` растёт на 1 за принятую
+// операцию, поэтому новый снимок «съедает» столько наших операций, на сколько вырос `rev`, остальные накатываются
+// поверх заново. `room.error` или тишина дольше `predictTTLMs` откатывают на последний снимок сервера. Оборвалась
+// связь — при каждом открытии сокета шлём `room.join` заново (участник из комнаты не выходил, сервер отдаёт свежий
+// снимок) и `room.leave`, если выход ещё не подтверждён. Часы сервера — по `pong` на пинги (`RoomSync`).
+//
+// Правила порта: выход не теряем (`leaving`, повтор после переподключения, пока сервер не пришлёт снимок без меня /
+// `closed` / `not_member`); `not_member` у принятой комнаты — комнату забываем; вход по приглашению ждёт ответа
+// `joinTTLMs`; пропал вход или включён офлайн — комнату забываем, плеер отпускаем; автопереход делает только лидер
+// (один раз на `rev` и трек); трек доиграл, а следующего нет — плеер стоит на конце; повтор в комнате не работает.
+//
+// Изоляция: состояние — `@MainActor`; снимок и операции — `Sendable` значения; разбор и сборка JSON — чистые функции
+// `RoomWire` без состояния. Сокет живёт, пока открыт экран «Комнаты» или есть комната (`keepSocket`).
+
+struct RoomInvite: Codable, Equatable, Sendable {
+    var roomId: String
+    var from: String
+
+    enum CodingKeys: String, CodingKey {
+        case roomId = "room_id"
+        case from
+    }
+}
+
+struct RoomSuggestion: Equatable, Hashable, Sendable {
+    var by: String
+    var ref: String
+}
+
+struct RoomLimit: Equatable, Sendable {
+    var free: Int
+    var deep: Int
+
+    static let standard = RoomLimit(free: 4, deep: 8)
+}
+
+struct RoomList: Sendable {
+    var rooms: [Room]
+    var invites: [RoomInvite]
+}
+
+/// Кнопка тоста («Войти»).
+struct RoomToastAction: Sendable {
+    var label: String
+    var run: @MainActor @Sendable () -> Void
+}
+
+/// То, что приходит по сокету.
+enum RoomEvent: Equatable, Sendable {
+    case pong(t0: Int, serverTs: Int)
+    case state(Room)
+    case error(room: String, code: String)
+    case suggested(room: String, by: String, ref: String)
+    case invite(roomId: String, from: String)
+}
+
+/// Сообщения сокета комнат: сборка и разбор без состояния (тесты — `RoomLiveTests`).
+enum RoomWire {
+    static func json(_ object: [String: Any]) -> String {
+        guard let data = try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]) else { return "{}" }
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    static func op(_ op: RoomOp) -> [String: Any] {
+        var out: [String: Any] = ["type": op.name]
+        switch op {
+        case let .play(position): if let position { out["position_ms"] = position }
+        case let .pause(position), let .seek(position): out["position_ms"] = position
+        case let .jump(index), let .queueRemove(index): out["index"] = index
+        case let .queueAdd(ref), let .suggest(ref): out["ref"] = ref
+        case let .queueMove(from, to):
+            out["from"] = from
+            out["to"] = to
+        case let .leaderSet(username): out["username"] = username
+        case let .djSet(username, on):
+            out["username"] = username
+            out["on"] = on
+        case .join, .leave, .next, .prev, .close: break
+        }
+        return out
+    }
+
+    static func opMessage(room: String, op operation: RoomOp, clientRev: Int) -> String {
+        json(["type": "room.op", "room": room, "op": op(operation), "client_rev": clientRev])
+    }
+
+    static func join(_ room: String) -> String { json(["type": "room.join", "room": room]) }
+    static func leave(_ room: String) -> String { json(["type": "room.leave", "room": room]) }
+    static func suggest(_ room: String, ref: String) -> String { json(["type": "room.suggest", "room": room, "ref": ref]) }
+    static func ping(_ t0: Int) -> String { json(["type": "ping", "t0": t0]) }
+
+    private struct Head: Decodable { var type: String }
+    private struct StateBody: Decodable { var room: Room }
+    private struct ErrorBody: Decodable { var room: String; var code: String }
+    private struct SuggestedBody: Decodable { var room: String; var by: String; var ref: String }
+    private struct InviteBody: Decodable {
+        var roomId: String
+        var from: String
+        enum CodingKeys: String, CodingKey {
+            case roomId = "room_id"
+            case from
+        }
+    }
+    private struct PongBody: Decodable {
+        var t0: Double
+        var serverTs: Double
+        enum CodingKeys: String, CodingKey {
+            case t0
+            case serverTs = "server_ts"
+        }
+    }
+
+    /// Событие комнат; чужое, битое или неполное — nil.
+    static func parse(_ data: Data) -> RoomEvent? {
+        let decoder = JSONDecoder()
+        guard let head = try? decoder.decode(Head.self, from: data) else { return nil }
+        switch head.type {
+        case "pong":
+            guard let b = try? decoder.decode(PongBody.self, from: data), b.t0.isFinite, b.serverTs.isFinite,
+                  let t0 = Int(exactly: b.t0.rounded()), let serverTs = Int(exactly: b.serverTs.rounded()) else { return nil }
+            return .pong(t0: t0, serverTs: serverTs)
+        case "room.state":
+            return (try? decoder.decode(StateBody.self, from: data)).map { .state($0.room) }
+        case "room.error":
+            return (try? decoder.decode(ErrorBody.self, from: data)).map { .error(room: $0.room, code: $0.code) }
+        case "room.suggested":
+            return (try? decoder.decode(SuggestedBody.self, from: data)).map { .suggested(room: $0.room, by: $0.by, ref: $0.ref) }
+        case "room.invite":
+            return (try? decoder.decode(InviteBody.self, from: data)).map { .invite(roomId: $0.roomId, from: $0.from) }
+        default:
+            return nil
+        }
+    }
+}
+
+/// Отмена таймера.
+typealias RoomCancel = @MainActor () -> Void
+
+/// Всё, что `RoomLive` берёт снаружи: аккаунт, сеть, часы и таймеры. Тесты подставляют своё.
+struct RoomLiveDeps {
+    var me: @MainActor () -> String
+    var usable: @MainActor () -> Bool
+    /// Наши часы, мс.
+    var localNow: @MainActor () -> Int
+    /// Текст в сокет; нет соединения — ошибка (`no_live`).
+    var send: @MainActor (String) async throws -> Void
+    var list: @MainActor () async throws -> RoomList
+    var limits: @MainActor () async throws -> RoomLimit?
+    var create: @MainActor ([String]) async throws -> Room
+    /// (комната, ник) → позвали (`true`) или он уже в комнате.
+    var invite: @MainActor (String, String) async throws -> Bool
+    var after: @MainActor (Int, @escaping @MainActor () -> Void) -> RoomCancel
+    var pause: @MainActor (Int) async -> Void
+    /// Карточки по ref (кэш, потом сервис); нет карточки — нет ключа.
+    var fetchTracks: @MainActor ([String]) async -> [String: Track]
+    /// Нужен ли сокет (экран открыт или есть комната) — включает и выключает его.
+    var keepSocket: @MainActor (Bool) -> Void
+    /// Сокет сейчас открыт: тогда запасной опрос REST не нужен (как ПК `live_connected`).
+    var connected: @MainActor () -> Bool
+    var say: @MainActor (String, [RoomToastAction]) -> Void
+}
+
+@MainActor
+protocol RoomFollower: AnyObject {
+    func follow(_ room: Room)
+    func stop()
+}
+
+extension RoomPlayback: RoomFollower {}
+
+@MainActor
+@Observable
+final class RoomLive {
+    /// Предсказание держится не дольше: сервер молчит (`noop` без ответа) — возвращаем снимок сервера.
+    static let predictTTLMs = 3000
+    /// Запасной опрос REST, пока экран открыт.
+    static let pollMs = 15_000
+    /// Вошли по приглашению, а сервер молчит (`room.state` / `room.error` нет) — не ждём вечно.
+    static let joinTTLMs = 8000
+    static let toastMs = 8000
+    private static let pingGapMs = 250
+    private static let suggestionsMax = 20
+    private static let fillChunk = 20
+
+    /// Что показываем: снимок сервера или наше предсказание поверх него.
+    private(set) var room: Room?
+    private(set) var invites: [RoomInvite] = []
+    private(set) var suggestions: [RoomSuggestion] = []
+    private(set) var limit = RoomLimit.standard
+    /// Карточки треков очереди (ref → трек), дозаполняются по мере прихода состояния.
+    private(set) var tracks: [String: Track] = [:]
+    private(set) var loaded = false
+    private(set) var busy = false
+    private(set) var clock: ClockEstimate?
+
+    @ObservationIgnored private let deps: RoomLiveDeps
+    @ObservationIgnored var follower: RoomFollower?
+    @ObservationIgnored private var roomId: String?
+    @ObservationIgnored private var confirmed: Room?
+    /// Наши операции, которых сервер ещё не подтвердил (уже показаны поверх `confirmed`).
+    @ObservationIgnored private var pending: [RoomOp] = []
+    /// Комната, из которой вышли, но сервер ещё не подтвердил выход: `room.leave` повторяем после переподключения.
+    @ObservationIgnored private var leaving: String?
+    @ObservationIgnored private var cancelJoin: RoomCancel?
+    @ObservationIgnored private var cancelAdvanceTimer: RoomCancel?
+    @ObservationIgnored private var cancelRollbackTimer: RoomCancel?
+    /// Для какого `комната:rev:трек` автопереход уже отправлен — второй раз на тот же снимок не шлём.
+    @ObservationIgnored private var advancedKey = ""
+    @ObservationIgnored private var dismissed = Set<String>()
+    @ObservationIgnored private var samples: [ClockSample] = []
+    @ObservationIgnored private var owner = ""
+    @ObservationIgnored private var asking = Set<String>()
+    @ObservationIgnored private var limitLoaded = false
+    @ObservationIgnored private var screens = 0
+
+    init(deps: RoomLiveDeps, follower: RoomFollower? = nil) {
+        self.deps = deps
+        self.follower = follower
+    }
+
+    static let shared: RoomLive = {
+        let live = RoomLive(deps: .live)
+        live.follower = RoomPlayback(
+            player: PlaybackEngine.shared,
+            resolve: { [weak live] ref in await live?.track(ref) },
+            serverNow: { [weak live] in live?.now() ?? 0 })
+        return live
+    }()
+
+    /// Показ тоста роутера — ставит `SonarApp` при запуске (роутер живёт там, не синглтон), чтобы приглашение
+    /// дошло и без открытого экрана комнат.
+    static var sayHook: (@MainActor (String, [RoomToastAction]) -> Void)?
+    /// Открыть экран комнат (после «Войти» в тосте) — тоже ставит `SonarApp`.
+    static var openHook: (@MainActor () -> Void)?
+
+    /// Экран комнат уже на экране.
+    var screenIsOpen: Bool { screens > 0 }
+
+    var usable: Bool { deps.usable() }
+    var me: String { deps.me() }
+
+    /// Часы сервера сейчас (по лучшему из пингов).
+    func now() -> Int { RoomSync.serverTime(localNow: deps.localNow(), clock: clock) }
+
+    private func say(_ text: String, actions: [RoomToastAction] = []) {
+        deps.say(text, actions)
+    }
+
+    private func resetIfOtherAccount() {
+        guard owner != me else { return }
+        owner = me
+        clear()
+        leaving = nil
+        invites = []
+        dismissed = []
+        loaded = false
+    }
+
+    /// Забыть текущую комнату (вышли, закрыли, сменили аккаунт); плеер останавливаем.
+    private func clear() {
+        roomId = nil
+        confirmed = nil
+        room = nil
+        suggestions = []
+        pending = []
+        cancelRollback()
+        cancelJoinTimer()
+        cancelAdvance()
+        follower?.stop()
+        keepSocket()
+    }
+
+    private func cancelJoinTimer() {
+        cancelJoin?()
+        cancelJoin = nil
+    }
+
+    private func cancelAdvance() {
+        cancelAdvanceTimer?()
+        cancelAdvanceTimer = nil
+    }
+
+    private func cancelRollback() {
+        cancelRollbackTimer?()
+        cancelRollbackTimer = nil
+    }
+
+    /// Сокет нужен, пока открыт экран, есть комната или выход ещё не подтверждён.
+    private func keepSocket() {
+        deps.keepSocket(usable && (screens > 0 || roomId != nil || room?.closed == false || leaving != nil))
+    }
+
+    // MARK: экран и сокет
+
+    /// Экран «Комнаты» открыт: сокет держим, а пока соединения нет — опрашиваем REST (`watch`).
+    func screenOpened() {
+        screens += 1
+        keepSocket()
+    }
+
+    func screenClosed() {
+        screens = max(0, screens - 1)
+        keepSocket()
+    }
+
+    /// Пока экран открыт: комнаты и приглашения с сервера сразу и раз в `pollMs` (запасной путь без сокета).
+    func watch() async {
+        screenOpened()
+        defer { screenClosed() }
+        await load()
+        while !Task.isCancelled {
+            await deps.pause(Self.pollMs)
+            if Task.isCancelled { return }
+            // сокет жив — всё приходит событиями; опрашиваем, только пока соединения нет
+            if !deps.connected() { await load() }
+        }
+    }
+
+    /// Нет входа в аккаунт или включён офлайн — комнаты у нас нет, плеер отпускаем.
+    func syncUsable() {
+        if !usable { clear() }
+    }
+
+    /// Сокет открылся (в том числе после обрыва): часы, повторный вход и выход, свежее состояние.
+    func onConnected() {
+        guard usable else { return }
+        Task { await measureClock() }
+        Task { await sendJoin() }
+        Task { await sendLeave() }
+        Task { await load() }
+    }
+
+    private func measureClock() async {
+        for i in 0 ..< RoomSync.clockSamples {
+            if i > 0 { await deps.pause(Self.pingGapMs) }
+            try? await deps.send(RoomWire.ping(deps.localNow()))
+        }
+    }
+
+    private func sendJoin() async {
+        guard let id = roomId else { return }
+        try? await deps.send(RoomWire.join(id)) // связи нет — уйдёт при следующем открытии сокета
+    }
+
+    func receive(_ data: Data) {
+        guard usable else { return syncUsable() }
+        resetIfOtherAccount()
+        guard let event = RoomWire.parse(data) else { return }
+        switch event {
+        case let .pong(t0, serverTs): onPong(sent: t0, server: serverTs)
+        case let .state(snapshot): onState(snapshot)
+        case let .error(room, code): onError(room, code)
+        case let .suggested(room, by, ref): onSuggested(room: room, by: by, ref: ref)
+        case let .invite(roomId, from): onInvite(roomId: roomId, from: from)
+        }
+    }
+
+    // MARK: события
+
+    private func onPong(sent: Int, server: Int) {
+        samples = Array((samples + [ClockSample(sent: sent, server: server, received: deps.localNow())]).suffix(RoomSync.clockSamples * 2))
+        clock = RoomSync.clockOffset(samples)
+    }
+
+    func onState(_ snapshot: Room) {
+        if snapshot.id == leaving { return onLeaveState(snapshot) }
+        guard snapshot.id == roomId else { return }
+        cancelJoinTimer()
+        let base = confirmed
+        // не новее последнего снимка — это повтор или опоздавший: наше предсказание и таймер отката не трогаем
+        if let base, base.id == snapshot.id, snapshot.rev <= base.rev { return }
+        // `rev` растёт на 1 за принятую операцию: сервер принял столько наших, на сколько вырос `rev`; остальные — поверх
+        let taken = base.map { max(0, snapshot.rev - $0.rev) } ?? 0
+        confirmed = snapshot
+        pending = Array(pending.dropFirst(taken))
+        if pending.isEmpty { cancelRollback() }
+        adopt(predicted(from: snapshot))
+    }
+
+    /// Снимок сервера с нашими неподтверждёнными операциями поверх; операция, которая больше не проходит, и всё после неё — отброшены.
+    private func predicted(from base: Room) -> Room {
+        var room = base
+        var kept: [RoomOp] = []
+        for op in pending {
+            guard case let .success(next) = RoomCore.apply(room, by: me, op, serverNow: now(), maxMembers: Int.max) else { break }
+            room = next
+            kept.append(op)
+        }
+        pending = kept
+        return room
+    }
+
+    /// Показать комнату (снимок сервера или предсказание), подтянуть карточки треков, плеер — под комнату.
+    private func adopt(_ room: Room) {
+        self.room = room
+        let refs = room.queue.map(\.ref)
+        Task { await fillTracks(refs) }
+        if room.closed {
+            roomId = nil // сервер отписал нас сам; закрытую комнату оставляем на экране
+            pending = []
+            cancelAdvance()
+            follower?.stop()
+        } else {
+            follower?.follow(room)
+            scheduleAdvance()
+        }
+        keepSocket()
+    }
+
+    private func onError(_ errorRoom: String, _ code: String) {
+        if errorRoom == leaving {
+            leaving = nil // `not_member` / `closed`: нас там уже нет — выход состоялся
+            keepSocket()
+            return
+        }
+        guard errorRoom == roomId else { return }
+        say(Self.roomErrorText(code))
+        cancelRollback()
+        cancelJoinTimer()
+        pending = []
+        guard let known = confirmed else {
+            // не пустили (нет мест, закрыта, не звали): комнаты у нас нет
+            roomId = nil
+            room = nil
+            keepSocket()
+            return
+        }
+        if code == "not_member" { return clear() } // убрали, пока нас не было на связи: комнаты больше нет
+        if code == "closed" {
+            if !known.members.contains(where: { $0.username == me }) { return clear() }
+            var closed = known
+            closed.closed = true
+            closed.playing = false
+            confirmed = closed
+            return adopt(closed)
+        }
+        adopt(known) // откат предсказания
+    }
+
+    /// Снимок комнаты, из которой выходим: без меня (или закрытая) — выход подтверждён, иначе опоздавший.
+    private func onLeaveState(_ snapshot: Room) {
+        guard snapshot.closed || !snapshot.members.contains(where: { $0.username == me }) else { return }
+        leaving = nil
+        keepSocket()
+    }
+
+    private func onSuggested(room id: String, by: String, ref: String) {
+        guard id == roomId else { return }
+        if suggestions.contains(where: { $0.by == by && $0.ref == ref }) { return }
+        suggestions = Array((suggestions + [RoomSuggestion(by: by, ref: ref)]).suffix(Self.suggestionsMax))
+        Task { await fillTracks([ref]) }
+        say(t("{name} предлагает трек в комнату", ["name": nameOf(by)]))
+    }
+
+    private func onInvite(roomId id: String, from: String) {
+        dismissed.remove(id)
+        if !invites.contains(where: { $0.roomId == id }) { invites.append(RoomInvite(roomId: id, from: from)) }
+        say(t("{name} зовёт тебя в комнату", ["name": from]),
+            actions: [RoomToastAction(label: t("Войти")) { [weak self] in
+                Task {
+                    guard let self else { return }
+                    await self.accept(id)
+                    if !self.screenIsOpen { Self.openHook?() }
+                }
+            }])
+    }
+
+    // MARK: REST
+
+    /// Моя открытая комната и приглашения; лимиты мест — раз за запуск.
+    func load() async {
+        guard usable else { return }
+        resetIfOtherAccount()
+        await loadLimit()
+        guard let mine = try? await deps.list() else { return }
+        invites = mine.invites.filter { !dismissed.contains($0.roomId) }
+        // в моих открытых комнатах той, из которой выходим, уже нет — выход состоялся
+        if let leaving, !mine.rooms.contains(where: { $0.id == leaving }) { self.leaving = nil }
+        let open = mine.rooms.first { !$0.closed && $0.id != leaving }
+        if roomId == nil, room == nil, let open {
+            openRoom(open)
+        } else if let id = roomId, let fresh = mine.rooms.first(where: { $0.id == id }) {
+            onState(fresh) // живого соединения нет — снимок из REST (тот же `rev`-фильтр)
+        }
+        loaded = true
+        keepSocket()
+    }
+
+    private func loadLimit() async {
+        guard !limitLoaded, let found = try? await deps.limits() else { return }
+        limitLoaded = true
+        limit = found
+    }
+
+    /// Принять комнату с сервера как свою и подписаться на неё по сокету.
+    private func openRoom(_ room: Room) {
+        clear()
+        roomId = room.id
+        confirmed = room
+        adopt(room)
+        Task { await sendJoin() }
+    }
+
+    /// Новая комната (я — хост). `invite` — ники друзей: все проверяются до создания. → удалось ли.
+    func create(invite: [String] = []) async -> Bool {
+        guard usable, !busy else { return false }
+        busy = true
+        defer { busy = false }
+        do {
+            openRoom(try await deps.create(invite))
+            return true
+        } catch {
+            say(Self.failText(error))
+            return false
+        }
+    }
+
+    /// Позвать друга в текущую комнату.
+    func invite(_ username: String, name: String? = nil) async {
+        guard let id = roomId, usable else { return }
+        let shown = name ?? username
+        do {
+            let sent = try await deps.invite(id, username)
+            say(sent ? t("{name} позван в комнату", ["name": shown]) : t("{name} уже в комнате", ["name": shown]))
+        } catch {
+            say(Self.failText(error))
+        }
+    }
+
+    // MARK: вход, выход, операции
+
+    /// Войти в комнату, куда позвали. Свою открытую (я хост) не бросаем — закрыть её надо явно.
+    func accept(_ roomId: String) async {
+        guard usable else { return }
+        if let cur = room, !cur.closed, cur.id != roomId {
+            if cur.host == me { return say(t("Сначала закрой свою комнату")) }
+            leave()
+        }
+        invites.removeAll { $0.roomId == roomId }
+        if leaving == roomId { leaving = nil } // передумали выходить
+        cancelRollback()
+        cancelJoinTimer()
+        pending = []
+        self.roomId = roomId
+        confirmed = nil
+        room = nil
+        cancelJoin = deps.after(Self.joinTTLMs) { [weak self] in self?.joinExpired(roomId) }
+        keepSocket()
+        do {
+            try await deps.send(RoomWire.join(roomId))
+        } catch {
+            cancelJoinTimer()
+            self.roomId = nil
+            say(Self.failText(error))
+            keepSocket()
+        }
+    }
+
+    /// Ответа на `room.join` нет: комнату не показываем и не ждём (переподключение пришлёт `room.join` снова, если надо).
+    private func joinExpired(_ id: String) {
+        cancelJoin = nil
+        guard roomId == id, confirmed == nil else { return }
+        roomId = nil
+        room = nil
+        say(Self.roomErrorText("timeout"))
+        keepSocket()
+    }
+
+    /// «Не сейчас»: убираем карточку (сервер отказа не знает — приглашение живёт, пока комната открыта).
+    func decline(_ roomId: String) {
+        dismissed.insert(roomId)
+        invites.removeAll { $0.roomId == roomId }
+    }
+
+    /// Выйти из комнаты (хост — закрывает её: так решает сервер).
+    func leave() {
+        let id = roomId
+        clear()
+        guard let id else { return }
+        leaving = id
+        keepSocket()
+        Task { await sendLeave() }
+    }
+
+    /// `room.leave`, пока выход не подтверждён: нет связи — сказать, дальше повторит `onConnected`.
+    private func sendLeave() async {
+        guard let id = leaving else { return }
+        do { try await deps.send(RoomWire.leave(id)) } catch { say(Self.failText(error)) }
+    }
+
+    /// Убрать закрытую комнату с экрана.
+    func dismissClosed() {
+        if room?.closed == true { clear() }
+    }
+
+    /// Действие участника: предсказание сразу, отправка — сервер скажет `room.state` или `room.error`.
+    func op(_ operation: RoomOp) {
+        guard let cur = room, let id = roomId else { return }
+        if case let .suggest(ref) = operation {
+            Task { await suggest(ref) }
+            return
+        }
+        if case .leave = operation { return leave() }
+        switch RoomCore.apply(cur, by: me, operation, serverNow: now(), maxMembers: Int.max) {
+        case let .failure(error):
+            if error != .noop { say(Self.roomErrorText(error.rawValue)) }
+        case let .success(next):
+            pending.append(operation)
+            room = next
+            follower?.follow(next)
+            scheduleAdvance()
+            cancelRollback()
+            cancelRollbackTimer = deps.after(Self.predictTTLMs) { [weak self] in self?.revert() }
+            let message = RoomWire.opMessage(room: id, op: operation, clientRev: confirmed?.rev ?? cur.rev)
+            Task {
+                do { try await deps.send(message) } catch {
+                    say(Self.failText(error))
+                    revert()
+                }
+            }
+        }
+    }
+
+    private func revert() {
+        cancelRollback()
+        pending = []
+        if let confirmed { adopt(confirmed) }
+    }
+
+    /// Лидер: трек доиграл по часам сервера — `next`. Таймер ставим на каждое новое состояние и когда пришла длительность.
+    private func scheduleAdvance() {
+        cancelAdvance()
+        guard let room, !room.closed, room.playing, room.leader == me, room.queue.indices.contains(room.pos),
+              room.pos + 1 < room.queue.count else { return }
+        let duration = tracks[room.queue[room.pos].ref]?.durationMs ?? 0
+        let key = "\(room.id):\(room.rev):\(room.pos)"
+        guard duration > 0, key != advancedKey else { return }
+        let now = now()
+        let wait = max(0, room.anchor.serverTs - now) + max(0, duration - RoomCore.anchorPosition(room, serverNow: now))
+        cancelAdvanceTimer = deps.after(wait) { [weak self] in self?.advance(key) }
+    }
+
+    private func advance(_ key: String) {
+        cancelAdvanceTimer = nil
+        guard let room, "\(room.id):\(room.rev):\(room.pos)" == key else { return }
+        advancedKey = key
+        op(.next)
+    }
+
+    /// Предложить трек лидеру и диджеям (состояние комнаты не меняет).
+    func suggest(_ ref: String) async {
+        guard let id = roomId else { return }
+        do {
+            try await deps.send(RoomWire.suggest(id, ref: ref))
+            say(t("Предложение отправлено"))
+        } catch {
+            say(Self.failText(error))
+        }
+    }
+
+    /// Предложение разобрано: в очередь (если могу) или просто убрать.
+    func resolveSuggestion(_ suggestion: RoomSuggestion, toQueue: Bool) {
+        suggestions.removeAll { $0 == suggestion }
+        if toQueue { op(.queueAdd(ref: suggestion.ref)) }
+    }
+
+    func nameOf(_ username: String) -> String {
+        if let name = room?.members.first(where: { $0.username == username })?.displayName, !name.isEmpty { return name }
+        return username
+    }
+
+    // MARK: треки очереди
+
+    /// Карточка трека: кэш, потом сервис.
+    func track(_ ref: String) async -> Track? {
+        if let known = tracks[ref] { return known }
+        let found = await deps.fetchTracks([ref]).filter { !$0.value.title.isEmpty }
+        remember(found)
+        return found[ref]
+    }
+
+    private func remember(_ found: [String: Track]) {
+        guard !found.isEmpty else { return }
+        tracks.merge(found) { _, new in new }
+        scheduleAdvance() // могла прийти длительность играющего трека
+    }
+
+    /// Недостающие карточки очереди — пачками: из кэша, остальное у сервиса (плеер ждёт их через `track`).
+    private func fillTracks(_ refs: [String]) async {
+        var seen = Set<String>()
+        let need = refs.filter { tracks[$0] == nil && !asking.contains($0) && seen.insert($0).inserted }
+        guard !need.isEmpty else { return }
+        asking.formUnion(need)
+        defer { asking.subtract(need) }
+        for start in stride(from: 0, to: need.count, by: Self.fillChunk) {
+            let chunk = Array(need[start ..< min(start + Self.fillChunk, need.count)])
+            remember(await deps.fetchTracks(chunk).filter { !$0.value.title.isEmpty })
+        }
+    }
+
+    // MARK: тексты
+
+    /// Сколько мест в комнате: решает подписка хоста. Свою знаем, чужую — только по тому, что уже сидит больше `free`.
+    static func roomCapacity(_ limit: RoomLimit, memberCount: Int, hostIsMeAndDeep: Bool) -> Int {
+        hostIsMeAndDeep || memberCount > limit.free ? limit.deep : limit.free
+    }
+
+    /// Коды ошибок комнат, у которых есть свой текст.
+    private static let knownCodes: Set<String> = [
+        "forbidden", "full", "already_open", "not_allowed", "closed", "not_member", "bad_index", "no_user", "not_found",
+        "self", "too_many", "no_live", "signed_out",
+    ]
+
+    /// Код ошибки сервера или ядра → текст без технических кодов.
+    static func roomErrorText(_ code: String) -> String {
+        switch code {
+        case "forbidden": t("У этой роли нет на это прав")
+        case "full": t("В комнате нет мест")
+        case "already_open": t("У тебя уже есть открытая комната — закрой её или выйди")
+        case "not_allowed": t("Этого человека нельзя позвать: он не в друзьях или закрыл приглашения")
+        case "closed": t("Комната закрыта")
+        case "not_member": t("Ты не в комнате")
+        case "bad_index": t("Так нельзя: этот трек играет или очередь кончилась")
+        case "no_user": t("Этого участника уже нет в комнате")
+        case "not_found": t("Не нашлось: комнаты или человека нет")
+        case "self": t("Себя звать не нужно")
+        case "too_many": t("Столько людей сразу позвать нельзя")
+        case "no_live": t("Нет связи с сервером — комната подключится, когда она появится")
+        case "signed_out": t("Нужно войти в аккаунт")
+        default: t("Не получилось: попробуй ещё раз")
+        }
+    }
+
+    /// Ошибка запроса → текст для тоста: код комнат — его текст, сеть и офлайн — готовое сообщение клиента.
+    static func failText(_ error: Error) -> String {
+        guard let api = error as? APIError else { return roomErrorText("") }
+        if knownCodes.contains(api.code) || api.message.isEmpty { return roomErrorText(api.code) }
+        return api.code.hasPrefix("banned") || api.code == "account_banned" ? roomErrorText("") : t(api.message)
+    }
+}

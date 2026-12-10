@@ -25,6 +25,20 @@ struct SonarApp: App {
     @State private var offline = OfflineMode.shared
     @Environment(\.scenePhase) private var scenePhase
 
+    /// Приглашение в комнату — тост роутера и переход на экран комнат: хуки нужны с запуска, а не с открытого экрана.
+    private func installRoomHooks() {
+        let router = router, chrome = chrome
+        RoomLive.sayHook = { [weak router] text, actions in
+            router?.say(text, seconds: Double(RoomLive.toastMs) / 1000, actions: actions.map { action in
+                Router.ToastAction(label: action.label, run: action.run)
+            })
+        }
+        RoomLive.openHook = { [weak router, weak chrome] in
+            guard let router, let chrome else { return }
+            router.push(.rooms, on: .home, chrome: chrome)
+        }
+    }
+
     var body: some Scene {
         WindowGroup {
             RootView()
@@ -41,6 +55,7 @@ struct SonarApp: App {
                 .task {
                     // аккаунт заблокировали — музыка стоп (экран бана показывают ворота входа)
                     AccountStore.shared.onBanned = { PlaybackEngine.shared.pause() }
+                    installRoomHooks()
                     // сервер жив? — ворота входа встают только тогда (AccountStore.needsGate)
                     if !offline.isOn { await AccountStore.shared.checkServer() }
                     // «Классика» — основной вид: один раз переключаем и прежних пользователей

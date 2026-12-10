@@ -66,6 +66,15 @@ final class PlaybackEngine {
     /// Трек, у тоста резерва которого есть «Вернуть» (замена после сбоя своего потока).
     @ObservationIgnored private var returnRef: String?
     var repeatMode: RepeatMode = .off
+    /// Повтор, который реально работает: в комнате (`room:`) очередь ведёт сервер — повтора нет (`repeatIn` на ПК).
+    private var loopMode: RepeatMode { RoomRules.loop(repeatMode, inRoom: inRoom) }
+    /// Играет комната (`RoomPlayback`): контекст `room:<id>`. Скорость — комнаты, тон не меняется, автоплея и Волны нет.
+    var inRoom: Bool { RoomContext.isRoom(contextTitle) }
+    /// Скорость, которую просит синхронизация комнаты (подтяжка 0.97–1.03×); nil — 1×. Тон не трогает.
+    @ObservationIgnored private(set) var roomRate: Float?
+    /// Пауза не от комнаты: наушники, таймер сна, звонок, кнопка «пауза». Пока она стоит, комната плеер не возобновляет
+    /// (иначе её секундный тик отменял бы системные паузы); снимает её новое состояние комнаты или «Play» самого человека.
+    @ObservationIgnored private(set) var pausedOutsideRoom = false
     private(set) var shuffle = false
     /// Скорость 0.5–2× (тон не меняется — `.timeDomain`; связан со скоростью — `.varispeed`).
     private(set) var rate: Float = 1
@@ -118,6 +127,7 @@ final class PlaybackEngine {
 
     /// Название источника очереди для плашки: с «Похожее ·», когда играют похожие автоплея.
     var contextLabel: String {
+        if inRoom { return t("Комната") }
         let base = contextTitle.isEmpty ? t("Очередь") : contextTitle
         return isInAuto ? "\(t("Похожее")) · \(base)" : base
     }
@@ -283,9 +293,10 @@ final class PlaybackEngine {
             play([list[index]], at: 0, context: context, mix: mix)
             return
         }
-        if !recap { tapFeedback() }
-        // пульт: играет ПК — список уходит туда, этот iPhone молчит
-        if RemoteControl.shared.forward(list, from: index) { return }
+        if !recap, !RoomContext.isRoom(context) { tapFeedback() }
+        pausedOutsideRoom = false
+        // пульт: играет ПК — список уходит туда, этот iPhone молчит (комната — со своими часами, играет здесь)
+        if !RoomContext.isRoom(context), RemoteControl.shared.forward(list, from: index) { return }
         // новая очередь — прошлая волна (если была) закончилась, её сессии исход уже не нужен
         finishPlay(skipped: true, toWave: false)
         // флаг — до load: сохранение очереди и «Авто похожие» уже знают, что это итоги
@@ -312,6 +323,7 @@ final class PlaybackEngine {
 
     func resume() {
         guard current != nil, !holdForUpdate else { return }
+        pausedOutsideRoom = false
         if currentItem == nil {
             load(autoplay: true)
             return
@@ -324,6 +336,7 @@ final class PlaybackEngine {
 
     /// Пауза; идёт кроссфейд — уходящий трек замолкает сразу.
     func pause() {
+        pausedOutsideRoom = true
         stopOutgoing()
         // B уже текущий — довести переход сразу, иначе — часы перехода и B на паузу
         if blend.phase == .promoting { blend.abort() } else { blend.pause() }
@@ -333,7 +346,7 @@ final class PlaybackEngine {
     func next() {
         // идёт сведение — «Следующий» сразу переводит на B
         if blend.isActive && blend.finishNow() { return }
-        guard let target = QueueMath.nextPos(pos, length: order.count, repeat: repeatMode, manual: true) else { return }
+        guard let target = QueueMath.nextPos(pos, length: order.count, repeat: loopMode, manual: true) else { return }
         finishPlay(skipped: true)
         pos = target
         load(autoplay: true)
@@ -352,13 +365,13 @@ final class PlaybackEngine {
             return
         }
         finishPlay(skipped: true)
-        pos = QueueMath.prevPos(pos, length: order.count, repeat: repeatMode)
+        pos = QueueMath.prevPos(pos, length: order.count, repeat: loopMode)
         load(autoplay: true)
     }
 
     /// Соседний трек для карусели обложки (COMMUNITY Э9): куда уйдёт свайп с этим действием; nil — соседа нет.
     func neighbor(for action: GestureAction) -> Track? {
-        guard let target = CoverCarousel.neighborPos(action, pos: pos, length: order.count, repeat: repeatMode),
+        guard let target = CoverCarousel.neighborPos(action, pos: pos, length: order.count, repeat: loopMode),
               order.indices.contains(target) else { return nil }
         return tracks[order[target]]
     }
@@ -372,7 +385,7 @@ final class PlaybackEngine {
         case .previous:
             guard pos > 0 else { return previous() }
             finishPlay(skipped: true)
-            pos = QueueMath.prevPos(pos, length: order.count, repeat: repeatMode)
+            pos = QueueMath.prevPos(pos, length: order.count, repeat: loopMode)
             load(autoplay: true)
         default:
             return
@@ -398,8 +411,9 @@ final class PlaybackEngine {
         player.seek(to: CMTime(seconds: position, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
         nowPlaying.update()
         updateFades()
-        // «сейчас играет» на сервере — сразу с новой позицией, а не через 10 с (NOW_ACCURACY_PROMPT §1)
-        saveSnapshot(force: true)
+        // «сейчас играет» на сервере — сразу с новой позицией, а не через 10 с (NOW_ACCURACY_PROMPT §1);
+        // в комнате позицию ведут часы сервера, её подстройки снимок и «сейчас играет» не дёргают
+        if !inRoom { saveSnapshot(force: true) }
     }
 
     func toggleShuffle() {
@@ -422,9 +436,46 @@ final class PlaybackEngine {
         Haptics.tap()
     }
 
+    /// В комнате скорость всегда комнатная (`roomRate`): своя не действует и в звук трека не пишется.
     func setRate(_ value: Float) {
+        guard !inRoom else {
+            applyRate(RoomRules.rate(own: value, inRoom: true, roomRate: roomRate))
+            return
+        }
         applyRate(value)
         persistTempo()
+    }
+
+    /// Скорость комнаты (`RoomSync`: подтяжка к часам сервера) или nil — снова 1× / звук трека. Своя скорость и тон
+    /// в комнате не действуют (`applyTrackSound`, `applyTempo`).
+    func setRoomRate(_ value: Float?) {
+        guard value != roomRate else { return }
+        roomRate = value
+        if inRoom {
+            applyRate(value ?? 1)
+        } else if value == nil {
+            applyTrackSound(for: current?.ref)
+            return
+        }
+        applyTempo()
+    }
+
+    /// Пауза по воле комнаты (лидер остановил, трек ещё не стартовал): это не «пауза не от комнаты».
+    func pauseForRoom() {
+        pause()
+        pausedOutsideRoom = false
+    }
+
+    /// Пришло новое состояние комнаты — снова ведёт она.
+    func releaseRoomHold() { pausedOutsideRoom = false }
+
+    /// Вышли из комнаты (или она закрылась): если играл её трек — пауза и контекст сброшен, звук — по своим настройкам.
+    func endRoom() {
+        roomRate = nil
+        guard inRoom else { return }
+        pauseForRoom()
+        contextTitle = ""
+        applyTrackSound(for: current?.ref)
     }
 
     private func applyRate(_ value: Float) {
@@ -449,6 +500,8 @@ final class PlaybackEngine {
     func setPitch(_ semitones: Double) {
         let value = min(12, max(-12, (semitones * 10).rounded() / 10))
         if pitchLinked {
+            // связанный тон двигает скорость, а она в комнате чужая
+            guard !inRoom else { return }
             var next = Float(TrackSound.pitchRatio(value))
             // шаг тона 0.1 пт мельче шага скорости 0.01 — сдвигаем скорость хотя бы на 0.01 в ту же сторону
             let rounded = (min(2, max(0.5, next)) * 100).rounded() / 100
@@ -464,7 +517,7 @@ final class PlaybackEngine {
     /// Связать тон со скоростью. Отвязали — тон остаётся тем, что звучал, и дальше двигается сам.
     func setPitchLinked(_ on: Bool) {
         guard on != pitchLinked else { return }
-        if !on { pitch = TrackSound.linkedSemitones(Double(rate)) }
+        if !on { pitch = TrackSound.linkedSemitones(soundRate) }
         pitchLinked = on
         applyTempo()
         persistTempo()
@@ -493,7 +546,7 @@ final class PlaybackEngine {
 
     /// Всё как было: 1×, без сдвига тона, реверба и пространства.
     func resetTempo() {
-        applyRate(1)
+        applyRate(RoomRules.rate(own: 1, inRoom: inRoom, roomRate: roomRate))
         pitch = 0
         reverb = 0
         space = 0
@@ -555,6 +608,8 @@ final class PlaybackEngine {
             space = SpaceParams.clamp(settings.double("audio.space"))
             applyRate(1)
         }
+        // в комнате скорость ведут часы сервера, а не звук трека
+        if inRoom { applyRate(RoomRules.rate(own: rate, inRoom: true, roomRate: roomRate)) }
         applyTempo()
     }
 
@@ -571,7 +626,12 @@ final class PlaybackEngine {
 
     /// Звук, который сейчас звучит, — для записи в трек.
     private var currentSound: TrackSound {
-        TrackSound(rate: Double(rate), pitch: pitch, linked: pitchLinked, reverb: reverb, eq: trackEq, space: space)
+        TrackSound(rate: soundRate, pitch: pitch, linked: pitchLinked, reverb: reverb, eq: trackEq, space: space)
+    }
+
+    /// Скорость звука трека для записи: в комнате `rate` — комнатная, пишем сохранённую скорость трека (или 1×).
+    private var soundRate: Double {
+        RoomRules.soundRate(current: rate, inRoom: inRoom, saved: current.flatMap { LibraryStore.shared.sound(for: $0.ref)?.rate })
     }
 
     private func persistTempo() {
@@ -592,7 +652,7 @@ final class PlaybackEngine {
         // Sonar Deep (docs/DEEP.md): пространство с 3D и реверб — с подпиской, когда сервер включил оплату
         let sub = SonarDeep.mine()
         let heard = SonarDeep.gatedSpace(space, sub)
-        AudioTap.params.updateEffects(pitchRatio: pitchLinked ? 1 : TrackSound.pitchRatio(pitch),
+        AudioTap.params.updateEffects(pitchRatio: pitchLinked || inRoom ? 1 : TrackSound.pitchRatio(pitch),
                                       reverb: SpaceParams.reverb(SonarDeep.gatedReverb(reverb, sub), space: heard), space: heard)
         guard !blendHold else { return }
         let algorithm = pitchAlgorithm
@@ -604,7 +664,7 @@ final class PlaybackEngine {
         if let item = preloaded?.item, item.audioTimePitchAlgorithm != algorithm { item.audioTimePitchAlgorithm = algorithm }
     }
 
-    private var pitchAlgorithm: AVAudioTimePitchAlgorithm { pitchLinked ? .varispeed : .timeDomain }
+    private var pitchAlgorithm: AVAudioTimePitchAlgorithm { pitchLinked && !inRoom ? .varispeed : .timeDomain }
 
     /// «Следующим» / «В очередь».
     func enqueue(_ track: Track, next: Bool) {
@@ -912,7 +972,7 @@ final class PlaybackEngine {
             return
         }
         // пропустить трек; очередь кончилась — просто стоп
-        if let target = QueueMath.nextPos(pos, length: order.count, repeat: repeatMode == .one ? .off : repeatMode, manual: true),
+        if let target = QueueMath.nextPos(pos, length: order.count, repeat: loopMode == .one ? .off : loopMode, manual: true),
            target != pos {
             pos = target
             load(autoplay: true)
@@ -975,10 +1035,10 @@ final class PlaybackEngine {
     /// Таймер сна «конец трека» — следующий не подгружается.
     private func preloadNext() {
         let crossfade = overlapSec
-        guard gapless || crossfade > 0, preloaded == nil, !preloading, outgoing == nil, repeatMode != .one,
+        guard gapless || crossfade > 0, preloaded == nil, !preloading, outgoing == nil, loopMode != .one,
               Date() >= preloadRetryAt,
               sleep?.isEndOfTrack != true, let currentItem,
-              let target = QueueMath.nextPos(pos, length: order.count, repeat: repeatMode, manual: false), target != pos else { return }
+              let target = QueueMath.nextPos(pos, length: order.count, repeat: loopMode, manual: false), target != pos else { return }
         let track = tracks[order[target]]
         let token = loadToken
         let overlap = crossfade > 0
@@ -1090,7 +1150,7 @@ final class PlaybackEngine {
         // A доиграл посреди сведения — сразу на B
         if blend.isActive && blend.finishNow() { return }
         finishPlay(skipped: false)
-        if repeatMode == .one {
+        if loopMode == .one {
             seek(to: 0)
             player.playImmediately(atRate: rate)
             return
@@ -1099,7 +1159,7 @@ final class PlaybackEngine {
         if sleep?.isEndOfTrack == true {
             sleep = nil
             dropPreload()
-            if let target = QueueMath.nextPos(pos, length: order.count, repeat: repeatMode, manual: false) {
+            if let target = QueueMath.nextPos(pos, length: order.count, repeat: loopMode, manual: false) {
                 pos = target
                 load(autoplay: false)
             } else {
@@ -1127,7 +1187,7 @@ final class PlaybackEngine {
             updateFades()
             return
         }
-        let target = QueueMath.nextPos(pos, length: order.count, repeat: repeatMode, manual: false)
+        let target = QueueMath.nextPos(pos, length: order.count, repeat: loopMode, manual: false)
         let nextRef = target.map { tracks[order[$0]].ref }
         if let reason = PreloadMiss.reason(PreloadMiss.Facts(
             hasNext: target != nil, gapless: gapless || overlapSec > 0, preloading: preloading,
@@ -1148,8 +1208,8 @@ final class PlaybackEngine {
 
     /// «Авто похожие»: до конца очереди меньше трёх треков — дописать похожие (повтор трека — не надо).
     private func topUpAutoplay() {
-        // офлайн: похожие и волна — из сети, не добираем
-        guard !OfflineFlag.isOn else { return }
+        // офлайн: похожие и волна — из сети, не добираем; в комнате очередь только общая
+        guard !OfflineFlag.isOn, !inRoom else { return }
         if isWave {
             topUpWave()
             return
@@ -1158,7 +1218,7 @@ final class PlaybackEngine {
             topUpWalk(walk)
             return
         }
-        guard !isRecapQueue, SettingsStore.shared.bool("general.similar_autoplay"), repeatMode != .one, !autoplayLoading,
+        guard !isRecapQueue, SettingsStore.shared.bool("general.similar_autoplay"), loopMode != .one, !autoplayLoading,
               order.count - pos - 1 < Autoplay.left else { return }
         let queue = order.map { tracks[$0] }
         let key = "\(queueId):\(queue.count)"
@@ -1329,7 +1389,7 @@ final class PlaybackEngine {
 
     /// Прогулка: до конца очереди меньше трёх — следующая остановка. Идти некуда — дальше «Авто похожие».
     private func topUpWalk(_ feed: ArtistWalkFeed) {
-        guard !walkMoreLoading, repeatMode != .one, order.count - pos - 1 < Autoplay.left else { return }
+        guard !walkMoreLoading, loopMode != .one, order.count - pos - 1 < Autoplay.left else { return }
         let id = queueId
         walkMoreLoading = true
         Task {
@@ -1406,6 +1466,7 @@ final class PlaybackEngine {
         switch type {
         case .began?:
             playingBeforeInterruption = isPlaying || playingBeforeInterruption
+            if isPlaying { pausedOutsideRoom = true }
             isPlaying = false
         case .ended?:
             defer { playingBeforeInterruption = false }
@@ -1420,6 +1481,7 @@ final class PlaybackEngine {
             }
             // трек сменили во время звонка и он ещё грузится — в деке прежний элемент; запустит сама загрузка
             guard currentItem != nil else { return }
+            pausedOutsideRoom = false
             player.playImmediately(atRate: rate)
             updateFades()
         default:
@@ -1676,7 +1738,7 @@ final class PlaybackEngine {
         tracks = snapshot.tracks
         order = snapshot.order
         pos = snapshot.pos
-        contextTitle = snapshot.context
+        contextTitle = RoomRules.restoredContext(snapshot.context)
         shuffle = snapshot.shuffle
         repeatMode = snapshot.repeatMode
         autoRefs = Set(snapshot.autoRefs)
@@ -1698,7 +1760,7 @@ final class PlaybackEngine {
         tracks = snapshot.tracks
         order = snapshot.order
         pos = snapshot.pos
-        contextTitle = snapshot.context
+        contextTitle = RoomRules.restoredContext(snapshot.context)
         shuffle = snapshot.shuffle
         repeatMode = snapshot.repeatMode
         autoRefs = Set(snapshot.autoRefs)
@@ -1783,7 +1845,7 @@ extension PlaybackEngine: BlendHost {
 
     /// Тик текущего трека → контроллер. true — переход ведёт сведение.
     fileprivate func considerBlend(seconds: Double) -> Bool {
-        guard let track = current, let currentItem, repeatMode != .one else { return false }
+        guard let track = current, let currentItem, loopMode != .one else { return false }
         BlendPartyStore.shared.step()
         let next = upNext.first?.ref
         let on = blendOn
@@ -1876,7 +1938,7 @@ extension PlaybackEngine: BlendHost {
     }
 
     func load(_ ref: String, startSec: Double, done: @escaping @MainActor ((any BlendDeckControl)?) -> Void) {
-        guard let target = QueueMath.nextPos(pos, length: order.count, repeat: repeatMode, manual: false),
+        guard let target = QueueMath.nextPos(pos, length: order.count, repeat: loopMode, manual: false),
               target != pos, tracks[order[target]].ref == ref else {
             done(nil)
             return

@@ -1,0 +1,271 @@
+import Foundation
+
+// Что делать плееру под состояние комнаты (docs/ROOMS.md §2) — порт ПК `windows/src/lib/rooms/room-playback.ts`,
+// `room-playback.svelte.ts` и `room-context.ts`: чистый план без плеера и сети (его гоняют тесты) и «ведение» —
+// раз в секунду и на каждое новое состояние сверяем плеер с якорем и делаем то, что скажет план.
+// Менять в обоих местах. Звук, эквалайзер и эффекты у каждого свои; скорость в комнате — 1× (или ±3 % на подстройку).
+
+/// Контекст плеера в комнате: `room:<id>`. По нему плеер не дописывает «похожие» к очереди из одного трека, не включает
+/// Волну и повтор, а слушатель понимает, что играет под комнату.
+enum RoomContext {
+    static let prefix = "room:"
+
+    static func of(_ roomId: String) -> String { prefix + roomId }
+
+    static func isRoom(_ context: String?) -> Bool { context?.hasPrefix(prefix) == true }
+}
+
+/// Решения плеера в комнате — чистые функции (движок тяжёлый для теста, правило проверяем отдельно).
+enum RoomRules {
+    /// Повтор в комнате не работает: очередь ведёт сервер.
+    static func loop(_ mode: RepeatMode, inRoom: Bool) -> RepeatMode { inRoom ? .off : mode }
+
+    /// Контекст из снимка очереди: комнаты там не бывает (комната живёт только пока мы в ней) — срезаем.
+    static func restoredContext(_ context: String) -> String { RoomContext.isRoom(context) ? "" : context }
+
+    /// Скорость, с которой играет плеер: в комнате всегда комнатная (1× или подстройка), своя не действует.
+    static func rate(own: Float, inRoom: Bool, roomRate: Float?) -> Float { inRoom ? (roomRate ?? 1) : own }
+
+    /// Скорость, которую пишем в звук трека: в комнате `current` — комнатная, пишем сохранённую скорость трека (или 1×).
+    static func soundRate(current: Float, inRoom: Bool, saved: Double?) -> Double {
+        inRoom ? (saved ?? 1) : Double(current)
+    }
+}
+
+/// Что сейчас у нас в плеере.
+struct RoomLocal: Equatable, Sendable {
+    var ref: String?
+    var positionMs: Int
+    /// Длительность трека в плеере; 0 — ещё не знаем.
+    var durationMs: Int
+    var playing: Bool
+}
+
+struct RoomPlan: Equatable, Sendable {
+    /// Нужного трека в плеере нет — загрузить его (потом план строится заново).
+    var load: String?
+    /// Должен ли звук идти прямо сейчас.
+    var play: Bool
+    /// Куда перемотать; nil — не трогать.
+    var seekMs: Int?
+    /// Скорость: в комнате 1×, подстройка — 1 ± 3 %.
+    var rate: Double
+    /// Трек ещё не стартовал: через сколько мс включить; nil — не ждём.
+    var startInMs: Int?
+
+    /// Запас у конца трека: позиция ближе этого к реальной длине — трек у лидера кончился, хвост не крутим.
+    static let endEpsilonMs = 300
+
+    static let idle = RoomPlan(load: nil, play: false, seekMs: nil, rate: 1, startInMs: nil)
+
+    /// Играющий трек комнаты (`queue[pos]`); закрытая или пустая комната — nil.
+    nonisolated static func currentRef(_ room: Room) -> String? {
+        guard !room.closed, room.queue.indices.contains(room.pos) else { return nil }
+        return room.queue[room.pos].ref
+    }
+
+    nonisolated static func make(_ room: Room, local: RoomLocal, serverNow: Int) -> RoomPlan {
+        guard let ref = currentRef(room) else { return .idle }
+        if local.ref != ref {
+            var plan = RoomPlan.idle
+            plan.load = ref
+            return plan
+        }
+        // трек у лидера доиграл (а следующего ещё нет или лидер не успел нажать): стоим на конце, трек не перезагружаем
+        if room.playing, local.durationMs > 0,
+           RoomCore.anchorPosition(room, serverNow: serverNow) >= local.durationMs - endEpsilonMs {
+            return .idle
+        }
+        var plan = RoomPlan.idle
+        switch RoomSync.action(room, localPosition: local.positionMs, serverNow: serverNow) {
+        case let .wait(startIn):
+            // якорь в будущем: встаём в начало и включаем ровно к старту
+            plan.seekMs = local.positionMs > RoomSync.okMs || local.playing ? 0 : nil
+            plan.startInMs = startIn
+        case let .seek(position, _):
+            plan.play = room.playing
+            plan.seekMs = position
+        case let .nudge(rate, _):
+            plan.play = true
+            plan.rate = rate
+        case .none:
+            plan.play = room.playing
+        }
+        return plan
+    }
+}
+
+/// Плеер, каким его видит комната. На iPhone — `PlaybackEngine` (расширение ниже), в тестах — подделка.
+@MainActor
+protocol RoomPlayer: AnyObject {
+    /// Играет трек этой комнаты (контекст `room:<id>`) — его состояние; иначе nil (в плеере чужая музыка или пусто).
+    func local(inRoom id: String) -> RoomLocal?
+    /// Плеер ещё открывает трек — пока не трогаем.
+    var isOpening: Bool { get }
+    /// Трек комнаты в плеер, с паузой на старте; true — плеер его взял.
+    func open(_ track: Track, inRoom id: String) -> Bool
+    func syncRate(_ rate: Double?)
+    func seek(toMs ms: Int)
+    func resume()
+    /// Пауза по воле комнаты (лидер остановил, трек ещё не стартовал).
+    func pauseForRoom()
+    /// Плеер на паузе не от комнаты (наушники, таймер сна, звонок, сам человек): не возобновляем, пока она не снята.
+    var pausedOutsideRoom: Bool { get }
+    /// Новое состояние комнаты — снова ведёт она.
+    func releaseRoomHold()
+    /// Трек, который плеер последним не смог открыть.
+    var lastFailedRef: String? { get }
+    /// Комната кончилась для плеера: если играл её трек — пауза и контекст сброшен.
+    func endRoom()
+}
+
+@MainActor
+final class RoomPlayback {
+    static let tickMs = 1000
+
+    /// Карточка трека по ref (кэш, потом сервис); нет — nil, трек у нас пропускается.
+    typealias Resolve = @MainActor (String) async -> Track?
+
+    private let player: RoomPlayer
+    private let resolve: Resolve
+    private let serverNow: @MainActor () -> Int
+    private var room: Room?
+    private var ticker: Task<Void, Never>?
+    private var startTimer: Task<Void, Never>?
+    private var busy = false
+    private var again = false
+    /// Ref, который не удалось найти: не долбим сервис каждую секунду, пока трек в комнате не сменится.
+    private var missing: String?
+    /// Трек в плеере не открылся (404): повторяем только когда комната дала новое состояние (rev), а не каждую секунду.
+    private var stalled: (ref: String, rev: Int)?
+
+    init(player: RoomPlayer, resolve: @escaping Resolve, serverNow: @escaping @MainActor () -> Int) {
+        self.player = player
+        self.resolve = resolve
+        self.serverNow = serverNow
+    }
+
+    /// Следовать за комнатой; новый снимок — сразу сверка.
+    func follow(_ room: Room) {
+        if let known = self.room, known.rev != room.rev { player.releaseRoomHold() }
+        self.room = room
+        if room.closed {
+            stop()
+            return
+        }
+        if ticker == nil {
+            ticker = Task { [weak self] in
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .milliseconds(Self.tickMs))
+                    if Task.isCancelled { return }
+                    await self?.run()
+                }
+            }
+        }
+        Task { await run() }
+    }
+
+    /// Вышли из комнаты или её закрыли: плеер останавливаем, если он играл под комнату.
+    func stop() {
+        room = nil
+        stalled = nil
+        ticker?.cancel()
+        ticker = nil
+        clearStart()
+        player.syncRate(nil)
+        player.endRoom()
+    }
+
+    private func clearStart() {
+        startTimer?.cancel()
+        startTimer = nil
+    }
+
+    func run() async {
+        if busy {
+            again = true
+            return
+        }
+        busy = true
+        defer { busy = false }
+        repeat {
+            again = false
+            await step()
+        } while again
+    }
+
+    private func step() async {
+        guard let room, !player.isOpening else { return }
+        let local = player.local(inRoom: room.id)
+        let plan = RoomPlan.make(room, local: local ?? RoomLocal(ref: nil, positionMs: 0, durationMs: 0, playing: false),
+                                 serverNow: serverNow())
+        // нечего грузить, а в плеере не комната (комната пустая, лидер ждёт): чужую музыку не трогаем
+        if plan.load == nil, local == nil { return }
+        if let ref = plan.load {
+            await load(ref, in: room)
+            return
+        }
+        clearStart()
+        player.syncRate(plan.rate)
+        if let seek = plan.seekMs { player.seek(toMs: seek) }
+        if let startIn = plan.startInMs {
+            player.pauseForRoom()
+            startTimer = Task { [weak self] in
+                try? await Task.sleep(for: .milliseconds(startIn))
+                if Task.isCancelled { return }
+                await self?.run()
+            }
+            return
+        }
+        let playing = local?.playing ?? false
+        if plan.play, !playing {
+            if mayResume(local, in: room) { player.resume() }
+        } else if !plan.play, playing {
+            player.pauseForRoom()
+        }
+    }
+
+    /// Можно ли включать плеер: не стоит ли на нём чужая пауза и не лежит ли трек, который только что не открылся.
+    private func mayResume(_ local: RoomLocal?, in room: Room) -> Bool {
+        if player.pausedOutsideRoom { return false }
+        guard let ref = local?.ref, ref == player.lastFailedRef else {
+            stalled = nil
+            return true
+        }
+        let known = stalled
+        stalled = (ref, room.rev)
+        // первый провал уже показан тостом; повтор — только на новом состоянии комнаты
+        return known != nil && known?.ref == ref && known?.rev != room.rev
+    }
+
+    private func load(_ ref: String, in room: Room) async {
+        if ref == missing { return }
+        let track = await resolve(ref)
+        if self.room?.id != room.id { return } // пока искали, комната сменилась
+        guard let track else {
+            missing = ref
+            return
+        }
+        missing = nil
+        // плеер мог не взять трек (файл пропал, офлайн) — тогда не крутимся по кругу
+        if player.open(track, inRoom: room.id) { again = true } else { missing = ref }
+    }
+}
+
+extension PlaybackEngine: RoomPlayer {
+    func local(inRoom id: String) -> RoomLocal? {
+        guard contextTitle == RoomContext.of(id) else { return nil }
+        return RoomLocal(ref: current?.ref, positionMs: Int(position * 1000), durationMs: Int(duration * 1000), playing: isPlaying)
+    }
+
+    var isOpening: Bool { isLoading }
+
+    func open(_ track: Track, inRoom id: String) -> Bool {
+        play([track], at: 0, context: RoomContext.of(id))
+        return current?.ref == track.ref
+    }
+
+    func syncRate(_ rate: Double?) { setRoomRate(rate.map { Float($0) }) }
+
+    func seek(toMs ms: Int) { seek(to: Double(ms) / 1000) }
+}

@@ -179,24 +179,6 @@ final class RoomCoreTests: XCTestCase {
         XCTAssertNil(RoomError.noop.message)
     }
 
-    func testDemoRoomAndChat() {
-        let me = RoomMember(username: "me")
-        let members = SocialDemo.members(me: me, friendName: "Друг", friend2Name: "Второй друг")
-        let tracks = (1 ... 10).map { makeTrack("sc:\($0)", "A\($0)") }
-        let room = SocialDemo.room(members: members, tracks: tracks, now: 1000)
-        XCTAssertEqual(room.members.count, 3)
-        XCTAssertEqual(room.queue.count, 8)
-        XCTAssertEqual(room.queue[1].addedBy, SocialDemo.friend)
-        XCTAssertTrue(room.playing)
-        XCTAssertEqual(RoomCore.mainRole(room, SocialDemo.friend), .dj)
-        XCTAssertEqual(RoomCore.mainRole(room, SocialDemo.friend2), .listener)
-        let lines = SocialDemo.Lines(hey: "a", fire: "b", join: "c", room: "d")
-        let chat = SocialDemo.chat(me: "me", tracks: tracks, roomTitle: "R", lines: lines, now: 10_000_000)
-        XCTAssertEqual(DMCore.unreadCount(chat.threads[0], chat.messages, me: "me"), 1)
-        XCTAssertEqual(DMCore.timeline(chat.messages, thread: "dm_friend").map(\.id), ["m1", "m2", "m3", "m4"])
-        XCTAssertTrue(SocialDemo.room(members: members, tracks: [], now: 0).queue.isEmpty)
-    }
-
     // MARK: синхронизация
 
     func testClockOffsetPicksMinRtt() {

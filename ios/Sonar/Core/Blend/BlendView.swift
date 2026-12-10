@@ -108,11 +108,11 @@ enum BlendView {
         var stateText: String? {
             switch self {
             case .idle: "Ничего не играет"
-            case .repeatOne: "Повтор трека — сведение не работает"
-            case .last: "Последний трек — перехода не будет"
+            case .repeatOne: "Повтор трека: сведение не работает"
+            case .last: "Последний трек, перехода не будет"
             case .counting: "Считаю следующий трек…"
-            case .noAnalysis: "Нет анализа — будет кроссфейд"
-            case .noPlan: "Нет подходящего момента — будет кроссфейд"
+            case .noAnalysis: "Нет анализа, будет кроссфейд"
+            case .noPlan: "Нет подходящего момента, будет кроссфейд"
             case .waiting: "Подбираю момент…"
             case .off, .plan: nil
             }
