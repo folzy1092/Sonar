@@ -83,24 +83,76 @@ def normalize(raw) -> dict | None:
 
 
 def _key(d: dict) -> str:
-    # без id (их не прошло ни одного) — по названию и исполнителю, чтобы два «Intro» разных людей не склеились
-    who = {"t": d["t"], "a": d["a"]} if not d["ids"] else {}
-    return json.dumps({"src": d["src"], "ids": d["ids"], **who}, sort_keys=True, ensure_ascii=False)
+    """Ключ «тот же трек» — сервис, с которого поделились, и id на нём: список копий на других сервисах (`ids` / twins)
+    дополняется со временем и ключ менять не должен. Нет id выбранного сервиса — прежняя логика: без ids вовсе — по
+    названию и исполнителю (два «Intro» разных людей не склеиваются), иначе по всем ids.
+    До 2026-12-10 ключом были все ids; такие строки находит `_legacy_row` и переводит на новый ключ, так что код,
+    выданный до обновления, сохраняется."""
+    src, ids = d["src"], d["ids"]
+    if src in ids:
+        return json.dumps({"src": src, "id": ids[src]}, sort_keys=True, ensure_ascii=False)
+    who = {"t": d["t"], "a": d["a"]} if not ids else {}
+    return json.dumps({"src": src, "ids": ids, **who}, sort_keys=True, ensure_ascii=False)
+
+
+def _legacy_row(con: sqlite3.Connection, user_id: str, d: dict):
+    """Строка того же человека со старым ключом (`{"ids": {все id}, "src": …}`, до 2026-12-10), где у `src` тот же id:
+    набор ids в ней мог быть другим (двойники добавлялись позже), поэтому ищем по id выбранного сервиса, а не по
+    точному совпадению. Несколько — берём самую раннюю. Нет id выбранного сервиса — старый ключ и есть нынешний."""
+    src, ids = d["src"], d["ids"]
+    if src not in ids:
+        return None
+    for row in con.execute("SELECT code, track_key, data_json FROM shares WHERE user_id = ? AND track_key LIKE ?"
+                           " ORDER BY created_at, code", (user_id, '{"ids": %')):
+        try:
+            old = json.loads(row["track_key"])
+        except ValueError:
+            continue
+        old_ids = old.get("ids") if isinstance(old, dict) else None
+        if isinstance(old_ids, dict) and old.get("src") == src and old_ids.get(src) == ids[src]:
+            return row
+    return None
+
+
+def _merge(old_json: str, new: dict) -> dict:
+    """Освежение: название и исполнитель — из нового тела; `ids` объединяются (новые значения поверх старых); `sl`, `play`,
+    `c`, `d` не стираем, если в новом теле их нет — iPhone без двойников не затрёт то, что выдал ПК с тремя сервисами."""
+    try:
+        old = json.loads(old_json)
+    except ValueError:
+        old = None
+    if not isinstance(old, dict) or old.get("src") != new["src"]:
+        return new
+    old_ids = old.get("ids") if isinstance(old.get("ids"), dict) else {}
+    ids = {**old_ids, **new["ids"]}
+    out = {**{k: old[k] for k in ("c", "d", "sl", "play") if k in old}, **new}
+    out["ids"] = {s: ids[s] for s in SERVICES if s in ids}
+    if out.get("play") not in out["ids"]:
+        out.pop("play", None)
+    return out
 
 
 def create(con: sqlite3.Connection, user_id: str, raw, now: int | None = None, refresh: bool = True) -> str:
-    """Код короткой ссылки: тот же трек от того же человека — прежний код (данные освежаются; `refresh=False` — не
-    трогать готовый: инлайн бота не должен затирать `sl` / `play` ссылки, которой хозяин поделился сам). Ник не храним:
-    его подставляет `get` из `users` — сменил @username, старые ссылки показывают новый."""
+    """Код короткой ссылки: тот же трек (сервис и id на нём) от того же человека — прежний код. Данные освежаются
+    слиянием со старыми (`_merge`: не теряем двойников, `sl`, `play`); `refresh=False` — не трогать готовый: инлайн бота
+    не должен затирать `sl` / `play` ссылки, которой хозяин поделился сам. Строка со старым ключом (выдана до
+    2026-12-10, ключом были все ids) переводится на новый — её код сохраняется. Ник не храним: его подставляет `get`
+    из `users` — сменил @username, старые ссылки показывают новый."""
     d = normalize(raw)
     if d is None:
         raise ShareError("Нечем делиться")
-    key, data = _key(d), json.dumps(d, ensure_ascii=False)
-    row = con.execute("SELECT code FROM shares WHERE user_id = ? AND track_key = ?", (user_id, key)).fetchone()
+    key = _key(d)
+    row = con.execute("SELECT code, data_json FROM shares WHERE user_id = ? AND track_key = ?", (user_id, key)).fetchone()
+    if row is None:
+        row = _legacy_row(con, user_id, d)   # строки с новым ключом нет (иначе UNIQUE) — можно переименовать старую
+        if row is not None:
+            con.execute("UPDATE shares SET track_key = ? WHERE code = ?", (key, row["code"]))
     if row:
         if refresh:
+            data = json.dumps(_merge(row["data_json"], d), ensure_ascii=False)
             con.execute("UPDATE shares SET data_json = ? WHERE code = ?", (data, row["code"]))
         return row["code"]
+    data = json.dumps(d, ensure_ascii=False)
     for _ in range(8):
         code = "".join(secrets.choice(ALPHABET) for _ in range(CODE_LEN))
         try:

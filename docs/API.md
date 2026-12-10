@@ -872,7 +872,11 @@ iPhone: `Core/Export/PlaylistExport.swift` (те же правила; ключи
  "is_playing": true, "position_ms": 41000, "queue": ["sc:1", "ym:2"], "queue_index": 0,
  "shuffle": false, "repeat": "off", "client_ts": 1794340534779,
  "track": {"title": "zombie", "artist": "cowboyclicker", "cover_url": "https://…", "duration_ms": 180000,
-           "album": {"ref": "ymalb:9", "title": "Come Over"}}}
+           "album": {"ref": "ymalb:9", "title": "Come Over"},
+           "url": "https://soundcloud.com/cowboyclicker/zombie"},
+ "played": {"source": "sc", "url": "https://soundcloud.com/cowboyclicker/zombie"}}
+// track.url (необязательно) — каноническая ссылка выбранного трека на его сервисе; played (необязательно, на верхнем
+// уровне) — только когда звук идёт с другого сервиса (фолбэк): source — `sc|ym|yt|sp|vk|local`, url — https. Для `/oauth/now`.
 // track — необязательно: метаданные текущего трека для `/oauth/now` (§7). Неизвестных `cover_url`, `duration_ms` и
 // `album` в нём нет вовсе (не `null` и не `0`); `album` (с 2026-12-02) — для чарта альбомов (§5а), ref — только
 // `<сервис>alb:`; клиент дозаполняет карточку (ПК `services/backfill.rs`, iPhone `TrackBackfill.swift`)
@@ -1194,6 +1198,7 @@ JSON, который читают selfbot и внешние виджеты:
   "position_ms": 0,
   "state": "paused",
   "track": {
+    "album": {"title": "Come Over"},
     "artist": "одиссея",
     "context": "favorites",
     "cover_art": "https://i1.sndcdn.com/artworks-m48chaKIzyvbEVpS-V42PYA-t500x500.png",
@@ -1201,11 +1206,14 @@ JSON, который читают selfbot и внешние виджеты:
     "duration_ms": 123000,
     "id": "2296053116",
     "is_playing": false,
+    "played_source": null,
+    "played_url": null,
     "position_ms": 0,
     "source": "soundcloud",
     "title": "море стало моим домом.",
     "track_id": "2296053116",
-    "updated_at": 1794340534779
+    "updated_at": 1794340534779,
+    "url": "https://soundcloud.com/odissea/more"
   },
   "updated_at": 1794340534779
 }
@@ -1216,6 +1224,16 @@ JSON, который читают selfbot и внешние виджеты:
 - `position_ms` — позиция на момент `updated_at` (когда пришёл последний снимок плеера): досчитывает читатель (`+ (сейчас − updated_at)`, пока `is_playing`); не больше `duration_ms`. Сервер сам не досчитывает (до 2026-11-26 досчитывал — читатель прибавлял второй раз и спешил).
 - `source`: key сервиса из §2 «Префиксы ref» (`soundcloud` / `yandex` / `vk` / `spotify`; позже `youtube`). `id` и `track_id` — id без префикса трека (`sc:`/`ym:`/`vk:`/`sp:`).
 - `duration` — секунды (целое), `duration_ms` — миллисекунды.
+- `track.url` (с 2026-12-10) — ссылка на **выбранный** трек на сервисе `source` (тот, что в `id` / `track_id`). Её присылает
+  клиент (`PUT /player/state`, `track.url`), сервер её не строит из id, поэтому она **может быть `null`** (старый клиент,
+  `local`, ссылка не прошла проверку). Проверка: только `https`, без логина / пароля / порта, без пробелов, кавычек, `<`, `>`, бэктика и обратной косой, длина ≤ 400, хост из списка
+  своего сервиса — SoundCloud `soundcloud.com`, `www.`, `m.` и `on.soundcloud.com`; Яндекс `music.yandex.ru` / `.com` / `.by` / `.kz`;
+  Spotify `open.spotify.com`; YouTube `music.youtube.com`, `www.youtube.com`, `youtube.com`, `m.youtube.com`, `youtu.be`; VK `vk.com`. Не прошла — `null`, не ошибка.
+- `track.played_source` / `track.played_url` — сервис, **откуда реально играет звук**, когда выбранный трек играет с другого
+  сервиса (фолбэк, клиент шлёт `played: {source, url}`). `played_source` — key в том же формате, что `source`; `played_url` —
+  ссылка на этом сервисе (проверка та же, хост — своего сервиса, может быть `null`). Фолбэка нет или он совпадает с `source` —
+  оба `null`. `id`, `track_id`, `source` всегда про выбранный трек, не про тот, что звучит.
+- `track.album` — `{title}` или `null` (из `track.album` снимка плеера; `ref` альбома наружу не отдаётся).
 
 ```json
 // Config — GET /config
@@ -1636,7 +1654,12 @@ Sonar). Телефон шлёт `pair` с кодом → ПК отвечает `
 | GET | `/share/{code}` | данные для страницы трека, без входа: `{v: 1, t, a, d?, c?, src, ids, sl?, play?, by?}` или `404` |
 | GET | `/t/{code}`, `/<язык>/t/{code}` | не API: страница трека сайта с Open Graph этого трека (отдаёт `web.py`) |
 
-- Код — 7 знаков base62. Один и тот же трек (сервис + id) от того же человека — тот же код, данные освежаются.
+- Код — 7 знаков base62. Один и тот же трек от того же человека — тот же код, данные освежаются. «Тот же» — это сервис `src`
+  и id на нём (`ids[src]`): когда у трека позже появляются копии на других сервисах (`ids` дополняется), код не меняется.
+  Нет id выбранного сервиса — ключ как раньше (без `ids` вовсе — название + исполнитель, иначе все `ids`). Повторный share
+  освежает данные слиянием: `ids` объединяются, `sl` / `play` / `c` / `d` не стираются, если их нет в новом теле, `t` и `a`
+  берутся из нового. Коды, выданные до 2026-12-10 (ключом были все `ids`), сохраняются: при первом повторном share строка
+  с тем же `src` и id переводится на новый ключ, код тот же (инлайн бота, `refresh=False`, данные не трогает).
   Ник (`by`) сервер берёт из сессии, телу не верит; битое и лишнее выкидывает тем же правилом, что сайт (`shares.py`).
 - Превью: `og:title` «Название — Артист», `og:description` «Слушать в Sonar · сервисы», `og:image` — обложка трека
   (крупный вариант SoundCloud / Яндекса) или карточка сайта `/og/<язык>/track.png`, `twitter:card` — `summary_large_image`.

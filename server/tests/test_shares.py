@@ -72,6 +72,87 @@ def test_create_same_track_same_code_and_server_sets_nick(api, con):
     assert c.get("/api/share/zzzzzzz").status_code == 404 and c.get("/api/share/bad").status_code == 404
 
 
+def test_code_stable_when_twins_added(con):
+    con.execute("INSERT INTO users (id, number, login, username, display_name, created_at)"
+                " VALUES ('u1', 1, 'mira', 'mira', 'Mira', 1)")
+    base = {"v": 1, "t": "Intro", "a": "xx", "src": "sc"}
+    first = shares.create(con, "u1", {**base, "ids": {"sc": "123"}})
+    second = shares.create(con, "u1", {**base, "ids": {"sc": "123", "ym": "456"}})
+    assert first == second
+    assert shares.get(con, first)["ids"] == {"sc": "123", "ym": "456"}, "данные обновились"
+    # refresh=False готовое не трогает
+    shares.create(con, "u1", {**base, "ids": {"sc": "123", "yt": "abcdefghijk"}}, refresh=False)
+    assert shares.get(con, first)["ids"] == {"sc": "123", "ym": "456"}
+    # другой id или другой сервис — другой код
+    assert shares.create(con, "u1", {**base, "ids": {"sc": "124"}}) != first
+    assert shares.create(con, "u1", {**base, "src": "ym", "ids": {"sc": "123", "ym": "456"}}) != first
+    # без ids — по названию и исполнителю; id выбранного сервиса нет — по всем ids
+    a = shares.create(con, "u1", {**base, "ids": {}})
+    assert shares.create(con, "u1", {**base, "ids": {}}) == a
+    assert shares.create(con, "u1", {**base, "t": "Outro", "ids": {}}) != a
+    b = shares.create(con, "u1", {**base, "ids": {"ym": "456"}})
+    assert shares.create(con, "u1", {**base, "ids": {"ym": "456"}}) == b
+    assert shares.create(con, "u1", {**base, "ids": {"ym": "457"}}) != b
+
+
+def _user(con):
+    con.execute("INSERT INTO users (id, number, login, username, display_name, created_at)"
+                " VALUES ('u1', 1, 'mira', 'mira', 'Mira', 1)")
+
+
+def test_refresh_merges_instead_of_overwriting(con):
+    _user(con)
+    pc = {"v": 1, "t": "Intro", "a": "xx", "src": "sc", "ids": {"sc": "123", "ym": "456", "yt": "abcdefghijk"},
+          "sl": "xx/intro", "play": "yt", "c": "https://i1.sndcdn.com/a-large.jpg", "d": 180}
+    code = shares.create(con, "u1", pc)
+    # айфон без двойников и без sl / play / c / d: название новое, остальное — как выдал ПК
+    assert shares.create(con, "u1", {"v": 1, "t": "Intro (2024)", "a": "xx2", "src": "sc", "ids": {"sc": "123"}}) == code
+    got = shares.get(con, code)
+    assert (got["t"], got["a"]) == ("Intro (2024)", "xx2")
+    assert got["ids"] == {"sc": "123", "ym": "456", "yt": "abcdefghijk"}
+    assert (got["sl"], got["play"], got["c"], got["d"]) == ("xx/intro", "yt", "https://i1.sndcdn.com/a-large.jpg", 180)
+    # новые значения поверх старых, свежие поля берутся из нового тела
+    shares.create(con, "u1", {"v": 1, "t": "Intro", "a": "xx", "src": "sc", "ids": {"sc": "123", "ym": "999"}, "d": 181})
+    got = shares.get(con, code)
+    assert got["ids"] == {"sc": "123", "ym": "999", "yt": "abcdefghijk"} and got["d"] == 181 and got["sl"] == "xx/intro"
+
+
+def test_legacy_code_survives_key_change(con):
+    _user(con)
+    old_data = {"t": "Intro", "a": "xx", "src": "sc", "ids": {"sc": "123", "ym": "456"}, "sl": "xx/intro"}
+    legacy_key = json.dumps({"src": "sc", "ids": old_data["ids"]}, sort_keys=True, ensure_ascii=False)
+    con.execute("INSERT INTO shares (code, user_id, track_key, data_json, created_at) VALUES ('OldCode', 'u1', ?, ?, 1)",
+                (legacy_key, json.dumps(old_data)))
+    # инлайн бота (refresh=False): код тот же, новой строки нет, данные не тронуты, ключ переведён
+    new = {"v": 1, "t": "Intro", "a": "xx", "src": "sc", "ids": {"sc": "123"}}
+    assert shares.create(con, "u1", new, refresh=False) == "OldCode"
+    assert con.execute("SELECT COUNT(*) FROM shares").fetchone()[0] == 1
+    row = con.execute("SELECT track_key, data_json FROM shares").fetchone()
+    assert json.loads(row["track_key"]) == {"src": "sc", "id": "123"} and json.loads(row["data_json"]) == old_data
+    # дальше — как обычно: тот же код и слияние
+    assert shares.create(con, "u1", {**new, "ids": {"sc": "123", "yt": "abcdefghijk"}}) == "OldCode"
+    assert shares.get(con, "OldCode")["ids"] == {"sc": "123", "ym": "456", "yt": "abcdefghijk"}
+    assert shares.get(con, "OldCode")["sl"] == "xx/intro"
+    # чужой человек и другой id старую строку не забирают
+    con.execute("INSERT INTO users (id, number, login, username, display_name, created_at)"
+                " VALUES ('u2', 2, 'bob', 'bob', 'Bob', 1)")
+    assert shares.create(con, "u2", new) != "OldCode"
+    assert shares.create(con, "u1", {**new, "ids": {"sc": "124"}}) != "OldCode"
+    assert con.execute("SELECT COUNT(*) FROM shares").fetchone()[0] == 3
+
+
+def test_legacy_row_with_new_key_row_already_present(con):
+    _user(con)
+    new = {"v": 1, "t": "Intro", "a": "xx", "src": "sc", "ids": {"sc": "123"}}
+    fresh = shares.create(con, "u1", new)
+    legacy_key = json.dumps({"src": "sc", "ids": {"sc": "123", "ym": "456"}}, sort_keys=True)
+    con.execute("INSERT INTO shares (code, user_id, track_key, data_json, created_at) VALUES ('OldCode', 'u1', ?, '{}', 1)",
+                (legacy_key,))
+    # строка с новым ключом уже есть: UNIQUE не нарушаем, берём её; старая остаётся как была (по коду открывается)
+    assert shares.create(con, "u1", new) == fresh
+    assert con.execute("SELECT track_key FROM shares WHERE code = 'OldCode'").fetchone()[0] == legacy_key
+
+
 def test_short_page_has_track_open_graph(api):
     c, h = api
     code = c.post("/api/share", headers=h, json=body()).json()["code"]

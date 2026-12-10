@@ -102,6 +102,56 @@ def test_now_json_rules():
     assert (junk["title"], junk["duration_ms"], junk["cover_art"]) == ("", 0, None)
 
 
+def test_now_json_canonical_url_and_fallback():
+    base = 1_000_000
+    sc = "https://soundcloud.com/odissea/more"
+
+    def track(state_over=None, **meta):
+        st = {**STATE, **(state_over or {}), "track": {**STATE["track"], **meta}}
+        return now_json(st, base, base)["track"]
+
+    t = track(url=sc)
+    assert (t["url"], t["played_source"], t["played_url"], t["album"]) == (sc, None, None, None)
+    assert (t["id"], t["track_id"], t["source"]) == ("2296053116", "2296053116", "soundcloud")
+    # нет полей — null; метаданные старого клиента не ломаются
+    assert track()["url"] is None
+    assert track(album={"ref": "ymalb:9", "title": "Come Over"})["album"] == {"title": "Come Over"}
+    assert track(album={"ref": "ymalb:9"})["album"] is None and track(album="x")["album"] is None
+    # url не от своего сервиса, http, логин, порт, мусор, длина — null
+    ok_len = "https://soundcloud.com/" + "a" * 377
+    assert track(url=ok_len)["url"] == ok_len and track(url=ok_len + "a")["url"] is None
+    for bad in ("https://evil.example/x", "https://open.spotify.com/track/1", "http://soundcloud.com/a/b",
+                "https://user@soundcloud.com/a/b", "https://user:pw@soundcloud.com/a/b", "https://soundcloud.com:8443/a/b",
+                "https://soundcloud.com.evil.example/a", "https://soundcloud.com/a b", "https://soundcloud.com:x/a", 5, "",
+                "https://soundcloud.com@evil.com/x", "https://evil.com\\@soundcloud.com/", "https://soundcloud.com.evil.com/",
+                "https://s\u043eundcloud.com/x", "https://xn--sundcloud-9ng.com/x", "https://evil.com#@soundcloud.com",
+                "https://evil.com?@soundcloud.com/", "https://soundcloud.com/a\"onmouseover=1", "https://soundcloud.com/<b>",
+                "https://soundcloud.com/a'b", "https://soundcloud.com/a`b", "https://soundcloud.com/a>b",
+                "https://www.music.yandex.ru/x"):
+        assert track(url=bad)["url"] is None, bad
+    # хосты других сервисов и local
+    for prefix, url in (("ym", "https://music.yandex.by/album/1/track/2"), ("yt", "https://youtu.be/abc"),
+                        ("yt", "https://m.youtube.com/watch?v=abc"), ("yt", "https://youtube.com/watch?v=abc"),
+                        ("sc", "https://on.soundcloud.com/abc"), ("sc", "https://www.soundcloud.com/a/b"),
+                        ("sp", "https://open.spotify.com/track/1"), ("vk", "https://vk.com/audio1_2")):
+        st = {**STATE, "ref": f"{prefix}:1", "track": {**STATE["track"], "url": url}}
+        assert now_json(st, base, base)["track"]["url"] == url, prefix
+    local = {**STATE, "ref": "local:1", "track": {**STATE["track"], "url": sc}}
+    assert now_json(local, base, base)["track"]["url"] is None
+    # фолбэк: выбран Spotify, звук идёт с SoundCloud — source остаётся выбранным
+    spot = {**STATE, "ref": "sp:4uLU6hMCjMI75M1A2tKUQC", "track": {**STATE["track"], "url": "https://open.spotify.com/track/4uLU"},
+            "played": {"source": "sc", "url": sc}}
+    f = now_json(spot, base, base)["track"]
+    assert (f["source"], f["id"], f["url"]) == ("spotify", "4uLU6hMCjMI75M1A2tKUQC", "https://open.spotify.com/track/4uLU")
+    assert (f["played_source"], f["played_url"]) == ("soundcloud", sc)
+    # played.url чужого сервиса — played_url null, played_source остаётся; тот же сервис или мусор — оба null
+    wrong = now_json({**spot, "played": {"source": "sc", "url": "https://open.spotify.com/track/1"}}, base, base)["track"]
+    assert (wrong["played_source"], wrong["played_url"]) == ("soundcloud", None)
+    for played in ({"source": "sp", "url": "https://open.spotify.com/track/1"}, {"source": "zz", "url": sc}, "sc", {}, None):
+        t = now_json({**spot, "played": played}, base, base)["track"]
+        assert (t["played_source"], t["played_url"]) == (None, None), played
+
+
 def test_now_is_never_cached(client, sess):
     """IOS_COMPACT Б2: прокси хостинга не должен отдавать старое «сейчас играет»."""
     key = client.post("/api/integrations/api-key", headers=h(sess)).json()["key"]
