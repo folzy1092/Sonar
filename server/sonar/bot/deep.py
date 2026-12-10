@@ -7,7 +7,8 @@
 
 Бот Deep не продаёт и не зовёт оплатить (решение 2026-12-06, правила Telegram: цифровое только за Stars): он держит
 в курсе (экрана подписки и баланса в боте нет — всё в кабинете на сайте). Чек после оплаты, напоминания об
-окончании (`send_reminders`), единственная кнопка про подписку — «Статус подписки» на сайт (`/account#subscription`). Слов «продлить», «оплатить», «купить», тарифов и цен в напоминаниях нет.
+окончании (`send_reminders`), единственная кнопка про подписку — «Статус подписки» на сайт (`/account#subscription`);
+в напоминаниях кнопка «Продлить» на тот же адрес. Слов «оплатить», «купить» и цен в напоминаниях нет.
 """
 from __future__ import annotations
 
@@ -198,25 +199,36 @@ def _days_word(n: int) -> str:
     return "дня" if n % 10 in (2, 3, 4) and n % 100 not in (12, 13, 14) else "дней"
 
 
+def renew_btn(settings) -> Btn:
+    """«Продлить» в напоминании: ведёт в кабинет на сайте, оплаты и цен в боте нет (правила Telegram)."""
+    return Btn("Продлить", "web", url=f"{settings.site_url}/account#subscription")
+
+
 def reminder_screen(kind: str, user, settings, plan: str, ends_at: int, now: int) -> Screen:
-    """Текст напоминания. Без слов про оплату и цены: бот Deep не продаёт (правила Telegram), только ведёт на сайт."""
-    name = subs.PLANS[plan][0]
+    """Карточка напоминания (BOT.md §2.13): заголовок, выделенная строка с тарифом и сроком, фраза, кнопка «Продлить».
+
+    kind: week (до 7 дней), day (меньше суток), ended (закончилась). Без цен и слов про оплату: бот Deep не продаёт.
+    """
+    name = f"Sonar Deep · {subs.PLANS[plan][0]}"
+    until = date_ru(ends_at)
     if kind == "ended":
         lost = ["эффекты звука: объёмный звук и реверб", "сведение треков", "безлимит плейлистов"]
         if settings.deep_chat_id:
             lost.append("чат подписчиков Sonar Deep Lounge")
-        html = (f"{e('warning')} <b>Sonar Deep закончилась</b>\n"
-                + quote("\n".join(f"· {x}" for x in lost), "Что перестало работать"))
+        html = (f"{e('warning')} <b>Подписка истекла</b>\n"
+                + quote(f"{name} — закончилась {until}")
+                + quote("\n".join(f"· {x}" for x in lost), "Что перестало работать")
+                + "Продлить можно в кабинете на сайте.")
     else:
         if kind == "day":
-            title = "Sonar Deep закончится в течение суток"
+            left = "меньше суток"
         else:
             n = max(1, -(-(ends_at - now) // DAY_MS))
-            title = f"До конца Sonar Deep осталось {n} {_days_word(n)}"
-        html = (f"{e('time')} <b>{title}</b>\n"
-                + quote(f"Подписка {name} действует до {date_ru(ends_at)}."))
-    html += "\nПодробности и управление подпиской на сайте Sonar."
-    return Screen(html=html, kb=[[status_btn(settings, user)]])
+            left = f"осталось {n} {_days_word(n)}"
+        html = (f"{e('time')} <b>Подписка скоро закончится</b>\n"
+                + quote(f"{name} — {left}, до {until}")
+                + "Продли в кабинете, чтобы ничего не отключилось.")
+    return Screen(html=html, kb=[[renew_btn(settings)]])
 
 
 def _has_seat(con, user_id: str, now: int) -> bool:

@@ -4,10 +4,11 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import math
 import secrets
 from datetime import datetime, timedelta
 
-from aiogram.exceptions import TelegramBadRequest
+from aiogram.exceptions import TelegramAPIError, TelegramBadRequest
 from aiogram.types import CallbackQuery, Message
 
 from .. import sessions
@@ -18,6 +19,34 @@ from .emoji import h
 from .h_base import LINK_TTL_S, Ctx
 
 LINK_GONE = "Ссылка истекла или уже использована — сделай новую в приложении"
+_countdowns: set[asyncio.Task] = set()  # ссылки на задачи отсчёта, чтобы сборщик мусора не снял их на середине
+APPROVE_DELAY_MS = 3000  # «Разрешить» принимается не раньше, чем через столько от создания ссылки: защита от «нажми, не глядя»
+
+
+def approve_left_s(link: sessions.Link) -> int:
+    """Сколько целых секунд до «Разрешить»: от серверного `created_at`, а не от запуска процесса; 0 — можно."""
+    left_ms = link.created_at + APPROVE_DELAY_MS - now_ms()
+    return min(math.ceil(APPROVE_DELAY_MS / 1000), max(0, math.ceil(left_ms / 1000)))
+
+
+async def count_down_approve(ctx: Ctx, shown, login: str, who: str, code: str, shown_left: int) -> None:
+    """Раз в секунду правит кнопки экрана входа: (3) → (2) → (1) → «Разрешить». Остаток — каждый раз от `created_at`.
+    Потолок итераций — на случай прыжка часов; любой сбой Telegram просто кончает отсчёт (кнопка и так работает
+    после порога — сервер проверяет время сам)."""
+    for _ in range(APPROVE_DELAY_MS // 1000 + 2):
+        link = sessions.get_link(ctx.accounts.con, code)
+        if link is None or link.status != "pending":
+            return
+        left = approve_left_s(link)
+        if left != shown_left:
+            try:
+                await ctx.shower.edit_markup(shown, S.link_approve(login, who, left, code))
+            except TelegramAPIError:
+                return
+        shown_left = left
+        if left == 0:
+            return
+        await asyncio.sleep(1)
 
 
 async def start_link(ctx: Ctx, msg: Message, arg: str) -> None:
@@ -37,22 +66,21 @@ async def start_link(ctx: Ctx, msg: Message, arg: str) -> None:
                                                        "логином и паролем, а Telegram привяжи в «Аккаунте».", ok=False))
         return
     who = sessions.DeviceInfo.parse(link.data, internal=True).label()
-    shown = await ctx.shower.send(msg.chat.id, S.link_approve(user.login, who, False, code))
-
-    async def arm():
-        await asyncio.sleep(3)  # «Разрешить» — не сразу: защита от «нажми, не глядя»
-        try:
-            await ctx.shower.edit(shown, S.link_approve(user.login, who, True, code))
-        except TelegramBadRequest:
-            pass
-
-    asyncio.create_task(arm())
+    left = approve_left_s(link)
+    shown = await ctx.shower.send(msg.chat.id, S.link_approve(user.login, who, left, code))
+    task = asyncio.create_task(count_down_approve(ctx, shown, user.login, who, code, left))
+    _countdowns.add(task)
+    task.add_done_callback(_countdowns.discard)
 
 
 async def link_button(q: CallbackQuery, ctx: Ctx) -> None:
     _, action, code = (q.data.split(":", 2) + ["", ""])[:3]
     con = ctx.accounts.con
     link = sessions.get_link(con, code)
+    if link is not None and link.status == "pending" and action == "a" and link.kind == "device":
+        left = approve_left_s(link)
+        if left > 0:  # ранний «Разрешить»: сервер не доверяет виду кнопки, статус и экран не трогаем
+            return await q.answer(f"Подожди ещё {left} сек., потом можно разрешить вход", show_alert=False)
     await q.answer()
     if link is None or link.status != "pending":
         return await ctx.shower.edit(q.message, S.link_done(LINK_GONE, ok=False))

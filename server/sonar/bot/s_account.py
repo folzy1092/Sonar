@@ -59,9 +59,11 @@ def success_linked(login: str) -> Screen:
     return Screen(html=f"<b>Успешно!</b> {e('success')}\n" + quote(f"Аккаунт {code(login)} теперь привязан к Telegram"))
 
 
-def link_approve(login: str, who: str, ready: bool, code_: str) -> Screen:
-    """Вход нового устройства через бота (BOT.md §3): «Разрешить» появляется через 3 секунды."""
-    kb = ([[Btn("Разрешить", "confirm", f"lk:a:{code_}")]] if ready else []) + [[Btn("Отклонить", "cancel", f"lk:r:{code_}")]]
+def link_approve(login: str, who: str, left_s: int, code_: str) -> Screen:
+    """Вход нового устройства через бота (BOT.md §3): «Разрешить» видна сразу, с отсчётом «(3)» → «(1)»; пока left_s > 0,
+    сервер отвергает нажатие (`h_link.link_button`). «Отклонить» активно всегда."""
+    allow = f"Разрешить ({left_s})" if left_s > 0 else "Разрешить"
+    kb = [[Btn(allow, "confirm", f"lk:a:{code_}")], [Btn("Отклонить", "cancel", f"lk:r:{code_}")]]
     return Screen(banner="login",
                   html=f"{e('status_down')} <b>Авторизация в аккаунт</b>\n"
                        + quote(f"Разрешить доступ к аккаунту {code('@' + login)} для: <b>{h(who)}</b>")

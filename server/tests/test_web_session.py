@@ -376,7 +376,7 @@ def test_bot_shows_browser_name(acc, con):
     code, _ = sessions.new_link(con, "device", web_sessions.new_device(CHROME_WIN).__dict__)
     msg = SimpleNamespace(chat=SimpleNamespace(id=777), from_user=SimpleNamespace(id=777, username="mira_tg"))
     orig = H.asyncio.create_task
-    H.asyncio.create_task = lambda coro: coro.close()
+    H.asyncio.create_task = lambda coro: (coro.close(), loop.create_future())[1]  # отсчёт «Разрешить» не запускаем
     try:
         loop.run_until_complete(H.start_link(ctx, msg, f"link_{code}"))
     finally:

@@ -9,7 +9,7 @@ from sonar.config import Settings
 from sonar.db import now_ms
 
 _numbers = itertools.count(1)
-FORBIDDEN = ("продл", "оплат", "купи", "₽", "тариф")
+FORBIDDEN = ("оплат", "купи", "₽", "цен", "касс", "тариф")
 
 
 def add_user(con, name, tg_id=77):
@@ -150,8 +150,9 @@ def test_week_reminder_sent_once(con, acc):
     assert asyncio.run(bot_deep.send_reminders(ctx, soon)) == 1
     assert asyncio.run(bot_deep.send_reminders(ctx, soon + 1800_000)) == 0              # повторно не шлём
     (chat, screen), = ctx.shower.sent
-    assert chat == 77 and "До конца Sonar Deep осталось 7 дней" in screen.html
-    assert [b.text for row in screen.kb for b in row] == ["Статус подписки"]
+    assert chat == 77 and "Подписка скоро закончится" in screen.html
+    assert "Sonar Deep · Ping — осталось 7 дней, до " in screen.html
+    assert [b.text for row in screen.kb for b in row] == ["Продлить"]
     assert screen.kb[0][0].url == "https://try-sonar.ru/account#subscription"
     assert not any(w in texts(screen) for w in FORBIDDEN)
 
@@ -164,7 +165,8 @@ def test_day_reminder_after_week_one(con, acc):
     asyncio.run(bot_deep.send_reminders(ctx, t0 + 23 * subs.DAY_MS + 3600_000))
     asyncio.run(bot_deep.send_reminders(ctx, t0 + 29 * subs.DAY_MS + 3600_000))
     assert len(ctx.shower.sent) == 2
-    assert "Sonar Deep закончится в течение суток" in ctx.shower.sent[1][1].html
+    assert "Подписка скоро закончится" in ctx.shower.sent[1][1].html
+    assert "Sonar Deep · Ping — меньше суток, до " in ctx.shower.sent[1][1].html
     assert not any(w in texts(s) for _, s in ctx.shower.sent for w in FORBIDDEN)
 
 
@@ -177,7 +179,7 @@ def test_no_reminder_when_extension_is_paid(con, acc):
     assert asyncio.run(bot_deep.send_reminders(ctx, t0 + 25 * subs.DAY_MS)) == 0
     assert asyncio.run(bot_deep.send_reminders(ctx, t0 + 29 * subs.DAY_MS + 3600_000)) == 0
     assert asyncio.run(bot_deep.send_reminders(ctx, t0 + 55 * subs.DAY_MS)) == 1     # у нового конца своё напоминание
-    assert ctx.shower.sent[0][1].html.count("До конца Sonar Deep осталось") == 1
+    assert ctx.shower.sent[0][1].html.count("Подписка скоро закончится") == 1
 
 
 def test_ended_message_once_after_end_only(con, acc):
@@ -193,9 +195,9 @@ def test_ended_message_once_after_end_only(con, acc):
     assert asyncio.run(bot_deep.send_reminders(ctx, end + 3600_000)) == 1
     assert asyncio.run(bot_deep.send_reminders(ctx, end + 7200_000)) == 0
     (_, screen), = ctx.shower.sent
-    assert "Sonar Deep закончилась" in screen.html and "Что перестало работать" in screen.html
+    assert "Подписка истекла" in screen.html and "Что перестало работать" in screen.html
     assert "сведение" in screen.html and "эффекты звука" in screen.html and "Lounge" in screen.html
-    assert [b.text for row in screen.kb for b in row] == ["Статус подписки"]
+    assert [b.text for row in screen.kb for b in row] == ["Продлить"]
     assert not any(w in texts(screen) for w in FORBIDDEN)
 
 
@@ -311,7 +313,7 @@ def test_no_week_or_day_right_after_short_manual_grant(con, acc):
     ctx = make_ctx(acc)
     assert asyncio.run(bot_deep.send_reminders(ctx, t0 + 3600_000)) == 0            # выдали час назад
     assert asyncio.run(bot_deep.send_reminders(ctx, t0 + subs.DAY_MS + 3600_000)) == 1   # сутки прошли — осталось меньше суток
-    assert "в течение суток" in ctx.shower.sent[0][1].html
+    assert "меньше суток" in ctx.shower.sent[0][1].html
 
 
 def test_renewal_right_now_is_not_a_fresh_grant(con, acc):
@@ -320,6 +322,68 @@ def test_renewal_right_now_is_not_a_fresh_grant(con, acc):
     subs.grant(con, uid, "ping", 30, now=t0)
     subs.grant(con, uid, "ping", 3, now=t0 + 29 * subs.DAY_MS)         # продлили; новый период начнётся на стыке
     assert not bot_deep._just_started(con, uid, t0 + 30 * subs.DAY_MS + 3600_000)
+
+
+def test_renewal_after_week_reminder_silences_day_and_ended(con, acc):
+    uid = add_user(con, "ann")
+    t0 = now_ms()
+    subs.grant(con, uid, "ping", 30, now=t0)
+    ctx = make_ctx(acc)
+    assert asyncio.run(bot_deep.send_reminders(ctx, t0 + 23 * subs.DAY_MS + 3600_000)) == 1   # неделя ушла
+    subs.grant(con, uid, "ping", 30, now=t0 + 24 * subs.DAY_MS)                                # потом продлили
+    assert asyncio.run(bot_deep.send_reminders(ctx, t0 + 29 * subs.DAY_MS + 3600_000)) == 0   # сутки старого конца не шлём
+    assert asyncio.run(bot_deep.send_reminders(ctx, t0 + 30 * subs.DAY_MS + 3600_000)) == 0   # и «закончилась» тоже
+    assert len(ctx.shower.sent) == 1
+
+
+def test_each_stage_goes_once(con, acc):
+    uid = add_user(con, "ann")
+    t0 = now_ms()
+    subs.grant(con, uid, "ping", 30, now=t0)
+    ctx = make_ctx(acc)
+    for when in (23 * subs.DAY_MS + 3600_000, 29 * subs.DAY_MS + 3600_000, 30 * subs.DAY_MS + 3600_000):
+        assert asyncio.run(bot_deep.send_reminders(ctx, t0 + when)) == 1
+        assert asyncio.run(bot_deep.send_reminders(ctx, t0 + when + 1800_000)) == 0
+    assert len(ctx.shower.sent) == 3
+
+
+# ---- экран напоминания ----
+
+def card(kind, now_offset, group=None):
+    settings = Settings(deep_chat_id=group) if group else Settings()
+    ends = 1_800_000_000_000
+    return bot_deep.reminder_screen(kind, None, settings, "echo", ends, ends - now_offset)
+
+
+def test_card_week_has_title_plan_days_and_renew_button():
+    screen = card("week", 5 * subs.DAY_MS - 1000)
+    assert "<b>Подписка скоро закончится</b>" in screen.html
+    assert "Sonar Deep · Echo — осталось 5 дней, до " in screen.html
+    assert "<blockquote>" in screen.html
+    btn, = screen.kb[0]
+    assert btn.text == "Продлить" and btn.url == "https://try-sonar.ru/account#subscription"
+    assert not any(w in texts(screen) for w in FORBIDDEN)
+
+
+def test_card_day_says_less_than_a_day():
+    screen = card("day", 3600_000)
+    assert "<b>Подписка скоро закончится</b>" in screen.html
+    assert "Sonar Deep · Echo — меньше суток, до " in screen.html
+    assert screen.kb[0][0].url.endswith("/account#subscription")
+    assert not any(w in texts(screen) for w in FORBIDDEN)
+
+
+def test_card_ended_lists_lost_features_and_lounge_only_with_group():
+    plain = card("ended", -3600_000)
+    assert "<b>Подписка истекла</b>" in plain.html
+    assert "Sonar Deep · Echo — закончилась " in plain.html
+    assert "Продлить можно в кабинете на сайте." in plain.html
+    assert "эффекты звука" in plain.html and "lounge" not in texts(plain)
+    grouped = card("ended", -3600_000, group=-100)
+    assert "Lounge" in grouped.html
+    for screen in (plain, grouped):
+        assert screen.kb[0][0].text == "Продлить" and screen.kb[0][0].url.endswith("/account#subscription")
+        assert not any(w in texts(screen) for w in FORBIDDEN)
 
 
 def test_method_names_cover_payments_methods():

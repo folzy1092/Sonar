@@ -91,6 +91,15 @@ class Shower:
             return msg
         return await self.bot.send_message(text=s.html, link_preview_options={"is_disabled": True}, **common)
 
+    async def edit_markup(self, msg: Message, s: Screen) -> None:
+        """Правит только кнопки — без перезаливки баннера и текста (отсчёт «Разрешить (N)»)."""
+        try:
+            await self.bot.edit_message_reply_markup(chat_id=msg.chat.id, message_id=msg.message_id,
+                                                     reply_markup=s.markup())
+        except TelegramBadRequest as e:
+            if "not modified" not in str(e):
+                raise
+
     async def edit(self, msg: Message, s: Screen) -> Message:
         """Правит то же сообщение; фото ↔ текст в Telegram не правится — тогда удаляем и шлём новое."""
         try:
