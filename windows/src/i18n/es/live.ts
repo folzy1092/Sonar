@@ -2,9 +2,6 @@
 export default {
   'Под твой вкус': 'A tu gusto',
   'Отправлено: {name}': 'Enviado: {name}',
-  'В предпросмотре предложение никуда не уходит': 'En la vista previa, la sugerencia no se envía',
-  'Комнаты ещё в работе. Здесь друзья выдуманы, а треки — из твоих Любимых; никуда ничего не уходит.': 'Las salas aún están en desarrollo. Aquí los amigos son inventados y las pistas vienen de tus Favoritos; nada sale de tu equipo.',
-  'Комнаты ещё в работе': 'Las salas aún están en desarrollo',
   'В офлайне уведомления не приходят': 'Sin conexión no llegan notificaciones',
   'Войди в аккаунт Sonar: сюда придут заявки в друзья, реакции и треки от друзей': 'Inicia sesión en Sonar: aquí llegarán solicitudes de amistad, reacciones y pistas de amigos',
   'Здесь появятся заявки в друзья, реакции и треки, которые тебе предложили друзья': 'Aquí aparecerán solicitudes de amistad, reacciones y pistas que te sugirieron tus amigos',

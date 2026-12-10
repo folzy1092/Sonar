@@ -5,6 +5,10 @@
 //! занято, 1008) — тоже с растущей паузой, а при 4401 ждём другую сессию. TLS — общий `tls::client_config` (один
 //! провайдер aws-lc и встроенные корни, если антивирус подменяет сертификат). Тишина дольше двух пингов — соединение
 //! полуоткрыто (сменили Wi‑Fi), рвём. Фронт без событий сам опрашивает REST — живое лишь ускоряет.
+//!
+//! Обратно, во фронт → сервер: `live_send` кладёт сообщение (`room.*` и `ping`) в очередь текущей сессии; нет связи —
+//! ошибка `no_live`, фронт покажет текст и повторит `room.join` по событию `live-state` (комнаты, docs/ROOMS.md).
+//! REST комнат и `GET /config` — `room_api`: путь из узкого белого списка, ошибка сервера уходит кодом `room:<code>`.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
@@ -12,24 +16,122 @@ use std::time::{Duration, Instant};
 
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
-use tauri::{Emitter, Manager};
+use tauri::{Emitter, Manager, State};
+use tokio::sync::mpsc::{channel, Sender};
 use tokio::sync::Notify;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::HeaderValue;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::Connector;
 
+use crate::account::CallError;
 use crate::commands::Db;
+use crate::services::Core;
 
 const PING_EVERY: Duration = Duration::from_secs(25);
 const IDLE_WAIT: Duration = Duration::from_secs(20);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_BACKOFF: u64 = 60;
+/// Сообщение фронта по сокету: комнатам хватает десятков байт.
+const MAX_OUT_BYTES: usize = 4096;
+/// Сколько сообщений фронта ждёт отправки: сокет не успевает — лишнее отклоняем (`no_live`), память не растёт.
+const OUT_QUEUE: usize = 64;
+const API_TIMEOUT: Duration = Duration::from_secs(15);
 
 static CONNECTED: AtomicBool = AtomicBool::new(false);
 static WAKE: LazyLock<Notify> = LazyLock::new(Notify::new);
 /// Сессия, которую сервер отверг (4401): с ней не стучимся, ждём новую.
 static REJECTED: Mutex<Option<String>> = Mutex::new(None);
+/// Очередь исходящих текущей сессии; вне сессии — `None`.
+static OUT: Mutex<Option<Sender<String>>> = Mutex::new(None);
+
+/// Можно ли слать это сообщение с фронта: объект с `type` — `ping` или `room.*`, не длиннее [`MAX_OUT_BYTES`].
+/// Остальное (чаты, права) — только через REST; сервер сам игнорирует чужие типы, но лишнего не пускаем.
+pub fn outgoing_ok(msg: &Value) -> Result<String, String> {
+  let kind = msg.get("type").and_then(Value::as_str).unwrap_or("");
+  if kind != "ping" && !kind.starts_with("room.") {
+    return Err("bad_message".into());
+  }
+  let text = msg.to_string();
+  if text.len() > MAX_OUT_BYTES {
+    return Err("bad_message".into());
+  }
+  Ok(text)
+}
+
+/// Положить сообщение в очередь сессии из `slot`; сессии нет или она закрылась — `no_live`.
+fn push(slot: &Mutex<Option<Sender<String>>>, msg: &Value) -> Result<(), String> {
+  let text = outgoing_ok(msg)?;
+  let guard = slot.lock().map_err(|_| "no_live".to_string())?;
+  match guard.as_ref() {
+    Some(tx) => tx.try_send(text).map_err(|_| "no_live".into()), // очередь полна или сессия закрылась
+    None => Err("no_live".into()),
+  }
+}
+
+/// Держатель очереди исходящих: снимает её из [`OUT`], когда сессия кончилась.
+struct OutSlot;
+
+impl OutSlot {
+  fn set(tx: Sender<String>) -> Self {
+    if let Ok(mut slot) = OUT.lock() {
+      *slot = Some(tx);
+    }
+    OutSlot
+  }
+}
+
+impl Drop for OutSlot {
+  fn drop(&mut self) {
+    if let Ok(mut slot) = OUT.lock() {
+      *slot = None;
+    }
+  }
+}
+
+/// Фронт → сервер по живому сокету (`room.join`, `room.op`, `ping`…). Нет соединения — `Err("no_live")`.
+#[tauri::command]
+pub fn live_send(msg: Value) -> Result<(), String> {
+  push(&OUT, &msg)
+}
+
+/// REST комнат (API.md «Комнаты») и `GET /config` (`room_limit`) — только эти пути и методы.
+pub fn room_route_ok(method: &str, path: &str) -> bool {
+  let p = path.strip_prefix('/').unwrap_or(path);
+  let segs: Vec<&str> = p.split('/').collect();
+  let id_ok = |s: &str| !s.is_empty() && s.len() <= 64 && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+  match (method.to_ascii_uppercase().as_str(), segs.as_slice()) {
+    ("GET", ["config"]) => true,
+    ("GET" | "POST", ["rooms"]) => true,
+    ("GET", ["rooms", id]) => id_ok(id),
+    ("POST", ["rooms", id, "invite"]) => id_ok(id),
+    _ => false,
+  }
+}
+
+/// Ошибка комнатного запроса для фронта: вход закончился — как везде (`signed_out`, `banned:`), ответ сервера —
+/// `room:<code>` (код фронт переводит в текст), сеть и офлайн — готовым текстом.
+fn room_front(e: CallError) -> String {
+  match e {
+    CallError::Api(api) => {
+      let code = api.code.clone();
+      let front = CallError::Api(api).into_front();
+      if crate::account::session_ended(&front) { front } else { format!("room:{code}") }
+    }
+    other => other.into_front(),
+  }
+}
+
+#[tauri::command]
+pub async fn room_api(core: State<'_, std::sync::Arc<Core>>, db: State<'_, Db>, method: String, path: String, body: Option<Value>) -> Result<Value, String> {
+  if !room_route_ok(&method, &path) {
+    return Err("bad_path".into());
+  }
+  let m = if method.eq_ignore_ascii_case("POST") { reqwest::Method::POST } else { reqwest::Method::GET };
+  // `config` открыт и без входа; комнаты — с сессией
+  let auth = !path.trim_start_matches('/').starts_with("config");
+  crate::account::request(&core, &db.0, m, &path, body, auth, API_TIMEOUT).await.map_err(room_front)
+}
 
 /// Подключено ли сейчас (для фронта: опрашивать REST чаще или нет).
 #[tauri::command]
@@ -157,6 +259,10 @@ async fn session(app: &tauri::AppHandle, url: &str, token: &str) -> End {
     Err(_) => return End::Failed("подключение дольше 15 с".into()),
   };
   let (mut tx, mut rx) = ws.split();
+  let (out_tx, mut out_rx) = channel::<String>(OUT_QUEUE);
+  // очередь живёт, пока живёт сессия (при любом `return` ниже — снимется); неотправленное не копим: после
+  // переподключения фронт сам повторит `room.join`
+  let _out = OutSlot::set(out_tx);
   CONNECTED.store(true, Ordering::Relaxed);
   let _ = app.emit("live-state", true);
   let mut ping = tokio::time::interval(PING_EVERY);
@@ -167,6 +273,11 @@ async fn session(app: &tauri::AppHandle, url: &str, token: &str) -> End {
         if !should_stay() {
           let _ = tx.send(Message::Close(None)).await;
           return End::Clean;
+        }
+      }
+      Some(text) = out_rx.recv() => {
+        if let Err(e) = tx.send(Message::Text(text.into())).await {
+          return End::Failed(e.to_string());
         }
       }
       _ = ping.tick() => {
@@ -236,6 +347,57 @@ mod tests {
     assert!(usable(&Some("new".into())));
     assert!(!usable(&None));
     *REJECTED.lock().unwrap() = None;
+  }
+
+  #[test]
+  fn live_send_without_session_is_an_error_not_a_panic() {
+    let none = Mutex::new(None);
+    assert_eq!(push(&none, &json!({"type": "room.join", "room": "r_1"})), Err("no_live".into()));
+    // сессия закрылась (приёмник брошен) — тоже ошибка
+    let (tx, rx) = channel::<String>(OUT_QUEUE);
+    drop(rx);
+    assert_eq!(push(&Mutex::new(Some(tx)), &json!({"type": "ping", "t0": 1})), Err("no_live".into()));
+  }
+
+  #[test]
+  fn live_send_rejects_when_queue_is_full() {
+    let (tx, mut rx) = channel::<String>(2);
+    let slot = Mutex::new(Some(tx));
+    let ping = json!({"type": "ping", "t0": 1});
+    assert_eq!(push(&slot, &ping), Ok(()));
+    assert_eq!(push(&slot, &ping), Ok(()));
+    assert_eq!(push(&slot, &ping), Err("no_live".into()));
+    rx.try_recv().unwrap();
+    assert_eq!(push(&slot, &ping), Ok(()));
+  }
+
+  #[test]
+  fn live_send_queues_only_room_and_ping_messages() {
+    let (tx, mut rx) = channel::<String>(OUT_QUEUE);
+    let slot = Mutex::new(Some(tx));
+    assert_eq!(push(&slot, &json!({"type": "room.op", "room": "r_1", "op": {"type": "next"}, "client_rev": 3})), Ok(()));
+    let sent: Value = serde_json::from_str(&rx.try_recv().unwrap()).unwrap();
+    assert_eq!(sent["op"]["type"], "next");
+    assert_eq!(push(&slot, &json!({"type": "dm.message"})), Err("bad_message".into()));
+    assert_eq!(push(&slot, &json!({"room": "r_1"})), Err("bad_message".into()));
+    assert_eq!(push(&slot, &json!({"type": "room.suggest", "ref": "x".repeat(5000)})), Err("bad_message".into()));
+    assert!(rx.try_recv().is_err());
+  }
+
+  #[test]
+  fn room_bridge_allows_only_room_routes() {
+    assert!(room_route_ok("POST", "rooms"));
+    assert!(room_route_ok("GET", "/rooms"));
+    assert!(room_route_ok("GET", "rooms/r_abc-1"));
+    assert!(room_route_ok("post", "rooms/r_abc-1/invite"));
+    assert!(room_route_ok("GET", "config"));
+    assert!(!room_route_ok("POST", "config"));
+    assert!(!room_route_ok("DELETE", "rooms/r_1"));
+    assert!(!room_route_ok("GET", "rooms/../me"));
+    assert!(!room_route_ok("GET", "rooms/r_1/invite"));
+    assert!(!room_route_ok("GET", "rooms/r_1/x/y"));
+    assert!(!room_route_ok("GET", "rooms//"));
+    assert!(!room_route_ok("GET", "me/devices"));
   }
 
   #[test]

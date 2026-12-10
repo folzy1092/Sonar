@@ -2,9 +2,6 @@
 export default {
   'Под твой вкус': 'Pod twój gust',
   'Отправлено: {name}': 'Wysłano: {name}',
-  'В предпросмотре предложение никуда не уходит': 'W podglądzie propozycja nigdzie nie trafia',
-  'Комнаты ещё в работе. Здесь друзья выдуманы, а треки — из твоих Любимых; никуда ничего не уходит.': 'Pokoje są jeszcze w pracy. Znajomi są tu zmyśleni, a utwory pochodzą z Ulubionych; nic nie opuszcza komputera.',
-  'Комнаты ещё в работе': 'Pokoje są jeszcze w pracy',
   'В офлайне уведомления не приходят': 'W trybie offline powiadomienia nie przychodzą',
   'Войди в аккаунт Sonar: сюда придут заявки в друзья, реакции и треки от друзей': 'Zaloguj się do Sonar: tu trafią zaproszenia do znajomych, reakcje i utwory od znajomych',
   'Здесь появятся заявки в друзья, реакции и треки, которые тебе предложили друзья': 'Tu pojawią się zaproszenia do znajomych, reakcje i utwory polecone przez znajomych',

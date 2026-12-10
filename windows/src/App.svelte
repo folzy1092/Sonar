@@ -80,6 +80,7 @@
   import { dmLive } from './lib/dm/dm-live.svelte'
   import { groups } from './lib/groups/groups-live.svelte'
   import { inbox } from './lib/inbox.svelte'
+  import { roomLive } from './lib/rooms/room-live.svelte'
 
   const pages = {
     home: Home,
@@ -133,6 +134,7 @@
     void dmLive.listenGlobal()
     void groups.listenGlobal()
     void inbox.listenGlobal()
+    void roomLive.listenGlobal()
     downloads.init()
     player.init()
     wave.init()

@@ -1,7 +1,7 @@
 <script lang="ts">
-  // Комната (демо): что играет у лидера, участники с ролями, общая очередь с «кто добавил».
-  // Кнопки видны всем, но работают по правам роли того, чьими глазами смотрим (`canControl` и т. д.);
-  // каждое нажатие — операция `applyOp`, как её потом примет сервер.
+  // Комната: что играет у лидера, участники с ролями, общая очередь с «кто добавил», приглашение друзей и предложения.
+  // Кнопки видны всем, но работают по правам роли зрителя (`canControl` и т. д.); каждое нажатие — операция,
+  // которую страница отдаёт в `room-live` (предсказание сразу, правда — от сервера).
   import { onMount, untrack } from 'svelte'
   import Cover from '../../components/Cover.svelte'
   import Icon from '../../components/Icon.svelte'
@@ -9,23 +9,35 @@
   import { t } from '../../lib/i18n.svelte'
   import { player } from '../../player/player.svelte'
   import { offline } from '../../lib/offline.svelte'
-  import type { ListTrack } from '../../lib/api'
+  import type { Track } from '../../lib/api'
   import { anchorPosition, canControl, canEditQueue, canManageRoles, mainRole, type Room, type RoomOp, type RoomRole } from '../../lib/rooms/room-core'
+  import type { RoomSuggestion } from '../../lib/rooms/room-live.svelte'
+  import type { Member } from '../../lib/friends-core'
 
   interface Props {
     room: Room
     viewer: string
-    byRef: Map<string, ListTrack>
+    byRef: Map<string, Track>
     names: Map<string, string>
     title: string
+    /** Сколько мест в комнате (решает подписка хоста). */
+    capacity: number
+    /** Друзья, которых можно позвать (уже сидящих в комнате страница убирает). */
+    friends: Member[]
+    suggestions: RoomSuggestion[]
+    /** Часы сервера сейчас: позиция и пауза считаются по ним, а не по часам этого компьютера. */
+    serverNow: () => number
     onop: (op: RoomOp) => void
-    onrebuild: () => void
+    onleave: () => void
+    oninvite: (username: string, name: string) => void
+    onsuggestion: (s: RoomSuggestion, toQueue: boolean) => void
+    onnew: () => void
   }
-  let { room, viewer, byRef, names, title, onop, onrebuild }: Props = $props()
+  let { room, viewer, byRef, names, title, capacity, friends, suggestions, serverNow, onop, onleave, oninvite, onsuggestion, onnew }: Props = $props()
 
-  let now = $state(Date.now())
+  let now = $state(untrack(() => serverNow()))
   onMount(() => {
-    const id = setInterval(() => (now = Date.now()), 500)
+    const id = setInterval(() => (now = serverNow()), 500)
     return () => clearInterval(id)
   })
 
@@ -44,10 +56,9 @@
     return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`
   }
 
-  // трек кончился у лидера — следующий (сервер делает это сам по длительности)
-  $effect(() => {
-    if (room.playing && duration && position >= duration && control && room.pos + 1 < room.queue.length) untrack(() => onop({ type: 'next' }))
-  })
+  // Паузу ставим на позиции по часам сервера в момент нажатия, а не на последней отрисованной.
+  const pauseAt = () => Math.min(duration || Number.MAX_SAFE_INTEGER, anchorPosition(room, serverNow()))
+  // Конец трека у лидера и переход на следующий — в `room-live` (по часам сервера), не здесь.
 
   function addCurrent() {
     const tr = player.current
@@ -60,7 +71,7 @@
   <div class="closed">
     <Icon name="x" size={22} />
     <b>{t('Комната закрыта')}</b>
-    <button class="primary press" onclick={onrebuild}>{t('Собрать демо заново')}</button>
+    <button class="primary press" onclick={onnew}>{t('Создать комнату')}</button>
   </div>
 {:else}
   <div class="room">
@@ -79,7 +90,7 @@
               class="round big press"
               disabled={!control}
               aria-label={room.playing ? t('Пауза') : t('Играть')}
-              onclick={() => onop(room.playing ? { type: 'pause', position_ms: position } : { type: 'play' })}
+              onclick={() => onop(room.playing ? { type: 'pause', position_ms: pauseAt() } : { type: 'play' })}
             >
               <Icon name={room.playing ? 'pause' : 'play'} size={20} filled />
             </button>
@@ -93,7 +104,7 @@
     </section>
 
     <section class="members card">
-      <h3>{t('Участники')} <span class="count">{room.members.length}</span></h3>
+      <h3>{t('Участники')} <span class="count">{room.members.length} / {capacity}</span></h3>
       <ul use:cascade>
         {#each room.members as m (m.username)}
           {@const role = mainRole(room, m.username)}
@@ -124,6 +135,29 @@
       <p class="note">{t('Звук у каждого свой: эквалайзер и эффекты не синхронизируются, скорость в комнате — всегда 1×.')}</p>
       {#if viewer === room.host}
         <button class="danger press" onclick={() => onop({ type: 'close' })}><Icon name="x" size={14} />{t('Закрыть комнату')}</button>
+      {:else}
+        <button class="danger press" onclick={onleave}><Icon name="x" size={14} />{t('Выйти из комнаты')}</button>
+      {/if}
+    </section>
+
+    <section class="invite card">
+      <h3>{t('Позвать друга')}</h3>
+      {#if room.members.length >= capacity}
+        <p class="note">{t('В комнате нет мест')}</p>
+      {:else if friends.length}
+        <ul>
+          {#each friends as f (f.username)}
+            <li>
+              <span class="ava">
+                {#if f.avatar_url}<img src={offline.src(f.avatar_url)} alt="" />{:else}{(f.display_name || f.username).slice(0, 1).toUpperCase()}{/if}
+              </span>
+              <span class="who"><b>{f.display_name || f.username}</b></span>
+              <button class="pill press" onclick={() => oninvite(f.username, f.display_name || f.username)}>{t('Позвать')}</button>
+            </li>
+          {/each}
+        </ul>
+      {:else}
+        <p class="note">{t('Позвать некого: все друзья уже здесь или список пуст')}</p>
       {/if}
     </section>
 
@@ -134,6 +168,23 @@
           <Icon name="plus" size={14} />{editQueue ? t('Добавить, что играет у меня') : t('Предложить, что играет у меня')}
         </button>
       </div>
+      {#if suggestions.length}
+        <ul class="suggest">
+          {#each suggestions as s (s.by + s.ref)}
+            {@const tr = byRef.get(s.ref)}
+            <li>
+              <span class="tt">
+                <b>{tr?.title ?? s.ref}</b>
+                <small>{t('{name} предлагает', { name: nameOf(s.by) })}{tr?.artist ? ` · ${tr.artist}` : ''}</small>
+              </span>
+              {#if editQueue}
+                <button class="pill press" onclick={() => onsuggestion(s, true)}>{t('В очередь')}</button>
+              {/if}
+              <button class="icon press" aria-label={t('Не надо')} title={t('Не надо')} onclick={() => onsuggestion(s, false)}><Icon name="x" size={14} /></button>
+            </li>
+          {/each}
+        </ul>
+      {/if}
       <ol use:cascade>
         {#each room.queue as item, i (item.ref + ':' + i)}
           {@const tr = byRef.get(item.ref)}
@@ -161,14 +212,14 @@
   .room {
     display: grid;
     grid-template-columns: minmax(0, 1.4fr) minmax(260px, 1fr);
-    grid-template-areas: 'now members' 'queue members';
+    grid-template-areas: 'now members' 'queue members' 'queue invite';
     align-items: start;
     gap: 16px;
   }
   @media (max-width: 860px) {
     .room {
       grid-template-columns: 1fr;
-      grid-template-areas: 'now' 'members' 'queue';
+      grid-template-areas: 'now' 'members' 'invite' 'queue';
     }
   }
   .card {
@@ -192,6 +243,32 @@
   }
   .queue {
     grid-area: queue;
+  }
+  .invite {
+    grid-area: invite;
+  }
+  .invite ul,
+  .suggest {
+    list-style: none;
+    margin: 0 0 10px;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .invite li,
+  .suggest li {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .suggest li {
+    padding: 6px 8px;
+    border-radius: var(--radius-m);
+    background: var(--hover);
+  }
+  .suggest .tt {
+    flex: 1;
   }
   .meta {
     display: flex;

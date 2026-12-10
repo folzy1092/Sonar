@@ -424,6 +424,8 @@ pub fn run() {
       commands::taste_sources,
       account::account_api,
       live::live_connected,
+      live::live_send,
+      live::room_api,
       commands::daypart_mix,
       commands::stats,
       commands::recap,

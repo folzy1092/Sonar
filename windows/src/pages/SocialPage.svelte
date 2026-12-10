@@ -1,9 +1,8 @@
 <script lang="ts">
   import { untrack } from 'svelte'
   // «Сообщество» — комнаты совместного прослушивания и личные сообщения (docs/ROOMS.md, docs/DM.md).
-  // Комнат на сервере пока нет (ждут замер docs/ROOMS_MEASURE.md), поэтому это предпросмотр: друзья выдуманы
-  // (pages/social/social-demo.ts), всё живёт в памяти страницы и никуда не уходит. Правила настоящие — комнату
-  // двигает lib/rooms/room-core, чат — lib/dm/dm-core. Настоящие ЛС — на странице друга (dm-live).
+  // Комната живая: состояние и права — на сервере (`lib/rooms/room-live`), плеер идёт под якорь комнаты
+  // (`room-sync` / `room-playback`); сообщения — `dm-live` и `groups-live`. Без входа и в офлайне — только подсказка.
   import Icon from '../components/Icon.svelte'
   import EmptyState from '../components/EmptyState.svelte'
   import RoomView from './social/RoomView.svelte'
@@ -11,11 +10,10 @@
   import { api, type ListTrack } from '../lib/api'
   import { t } from '../lib/i18n.svelte'
   import { indicator } from '../lib/indicator'
-  import { settings } from '../lib/settings.svelte'
-  import { toast } from '../lib/toast.svelte'
-  import { applyOp, type Room, type RoomError, type RoomMember, type RoomOp } from '../lib/rooms/room-core'
-  import type { DMMessage } from '../lib/dm/dm-core'
-  import { demoChat, demoMembers, demoRoom, FRIEND, FRIEND2, type DemoChat } from './social/social-demo'
+  import { friends } from '../lib/friends.svelte'
+  import { mySubscription } from '../lib/my-subscription.svelte'
+  import { roomLive, roomCapacity } from '../lib/rooms/room-live.svelte'
+  import { offline } from '../lib/offline.svelte'
   import { router } from '../app/router.svelte'
   import { dmLive } from '../lib/dm/dm-live.svelte'
   import { groups } from '../lib/groups/groups-live.svelte'
@@ -26,76 +24,36 @@
 
   type Tab = 'room' | 'chat'
   let tab = $state<Tab>(router.param === 'chat' ? 'chat' : 'room')
-  let tracks = $state<ListTrack[] | null>(null)
-  let room = $state<Room | null>(null)
-  let chat = $state<DemoChat | null>(null)
-  /** Чьими глазами смотреть на комнату: я (хост) или один из демо-друзей. */
-  let viewer = $state('')
+  /** Любимые — для карточек треков, приложенных к сообщениям. */
+  let tracks = $state<ListTrack[]>([])
 
-  const me = $derived<RoomMember>({
-    username: settings.get('profile.username') || 'me',
-    display_name: settings.get('profile.name') || t('вместе::Я'),
-    avatar_url: settings.get('profile.avatar') || null,
+  const byRef = $derived(new Map(tracks.map((tr) => [tr.ref, tr])))
+  const room = $derived(roomLive.room)
+  const names = $derived(new Map((room?.members ?? []).map((m) => [m.username, m.display_name ?? m.username])))
+  const roomTitle = $derived.by(() => {
+    const host = room?.members.find((m) => m.username === room.host)
+    const name = host?.display_name || host?.username
+    return name ? t('Комната {name}', { name }) : t('Моя комната')
   })
-  const members = $derived(demoMembers(me, t('Друг'), t('Второй друг')))
-  const byRef = $derived(new Map((tracks ?? []).map((tr) => [tr.ref, tr])))
-  const names = $derived(new Map(members.map((m) => [m.username, m.display_name ?? m.username])))
-  const roomTitle = $derived(settings.get('profile.name') ? t('Комната {name}', { name: settings.get('profile.name') }) : t('Моя комната'))
-
-  function build() {
-    const list = tracks ?? []
-    const now = Date.now()
-    room = list.length ? demoRoom(members, list, now) : null
-    chat = demoChat(
-      me.username,
-      list,
-      roomTitle,
-      {
-        hey: t('Слушай, что скажешь про этот?'),
-        fire: t('Огонь, кинул в Любимые'),
-        join: t('Залетай, включил свои любимые'),
-        room: t('Я тут, слышу всё синхронно'),
-      },
-      now,
-    )
-    viewer = me.username
-  }
+  const capacity = $derived(room ? roomCapacity(roomLive.limit, room.members.length, room.host === roomLive.me && mySubscription().deep) : roomLive.limit.free)
+  /** Друзья, которых ещё нет в комнате. */
+  const invitable = $derived((friends.list ?? []).filter((f) => !room?.members.some((m) => m.username === f.username)))
 
   void api
     .favorites()
     .catch(() => [] as ListTrack[])
-    .then((list) => {
-      tracks = list.filter((tr) => tr.available)
-      build()
-    })
+    .then((list) => (tracks = list.filter((tr) => tr.available)))
 
-  const ERRORS: Record<Exclude<RoomError, 'noop'>, string> = {
-    closed: 'Комната закрыта',
-    forbidden: 'У этой роли нет на это прав',
-    full: 'В комнате нет мест',
-    not_member: 'Ты не в комнате',
-    bad_index: 'Так нельзя: этот трек играет или очередь кончилась',
-    no_user: 'Этого участника уже нет в комнате',
-  }
+  $effect(() => {
+    if (!roomLive.usable) return
+    roomLive.start()
+    untrack(() => void friends.refresh())
+    return () => roomLive.stop()
+  })
 
-  function act(op: RoomOp) {
-    if (!room) return
-    const res = applyOp(room, viewer, op, Date.now())
-    if (res.ok) room = res.room
-    else if (res.error !== 'noop') toast.show(t(ERRORS[res.error]))
-    else if (op.type === 'suggest') toast.show(t('В предпросмотре предложение никуда не уходит'))
-  }
-
-  function send(msg: DMMessage) {
-    if (chat) chat = { ...chat, messages: [...chat.messages, msg] }
-  }
-  function replace(msg: DMMessage) {
-    if (chat) chat = { ...chat, messages: chat.messages.map((m) => (m.id === msg.id ? msg : m)) }
-  }
-  function read(threadId: string) {
-    if (!chat) return
-    const now = Date.now()
-    chat = { ...chat, threads: chat.threads.map((th) => (th.id === threadId ? { ...th, my_read_at: now } : th)) }
+  async function createRoom() {
+    roomLive.dismissClosed()
+    await roomLive.create()
   }
 
   $effect(() => {
@@ -157,81 +115,82 @@
     return lock.until ? t('Ты в муте в чатах до {date}', { date: when }) : t('Ты в муте в чатах')
   }
   const unreadOf = (id: string) => (isGroupThread(id) ? groups.unreadOf(chatOf(id) as GroupId, dmLive.me) : dmLive.unreadOf(id))
-
-  const viewers = $derived([
-    { id: me.username, label: t('вместе::Я') },
-    { id: FRIEND, label: t('Друг') },
-    { id: FRIEND2, label: t('Второй друг') },
-  ])
 </script>
 
 <div class="social">
-  <!-- плашка «предпросмотр» — только над демо (комната всегда демо; сообщения — пока нет входа / сети) -->
-  {#if tab === 'room' || !dmLive.usable}
-  <div class="bar">
-    <span class="badge"><Icon name="group" size={18} /></span>
-    <span class="text">
-      <b>{t('Комнаты и сообщения — предпросмотр')}</b>
-      <small>{t('Комнаты ещё в работе. Здесь друзья выдуманы, а треки — из твоих Любимых; никуда ничего не уходит.')}</small>
-    </span>
-    <span class="actions">
-      <button class="ghost" disabled title={t('Комнаты ещё в работе')}><Icon name="plus" size={16} />{t('Создать комнату')}</button>
-      <button class="ghost" disabled title={t('Комнаты ещё в работе')}><Icon name="share" size={16} />{t('Пригласить')}</button>
-    </span>
-  </div>
-  {/if}
-
   <div class="head">
     <div class="chips" role="tablist" aria-label={t('Сообщество')} use:indicator={{ key: tab, kind: 'pill' }}>
       {#each [['room', 'Комната'], ['chat', 'Сообщения']] as const as [id, label] (id)}
         <button class="chip" class:on={tab === id} role="tab" aria-selected={tab === id} onclick={() => (tab = id)}>{t(label)}</button>
       {/each}
     </div>
-    {#if tab === 'room' && room}
-      <div class="chips small" role="radiogroup" aria-label={t('Чьими глазами')} use:indicator={{ key: viewer, kind: 'pill' }}>
-        <span class="label">{t('Чьими глазами')}</span>
-        {#each viewers as v (v.id)}
-          <button class="chip" class:on={viewer === v.id} role="radio" aria-checked={viewer === v.id} onclick={() => (viewer = v.id)}>{v.label}</button>
-        {/each}
-      </div>
-    {/if}
   </div>
 
-  {#if tracks === null}
-    <p class="loading">{t('Загружаю…')}</p>
+  {#if !roomLive.usable}
+    <EmptyState
+      icon="group"
+      title={offline.on ? t('Офлайн: сообщество недоступно') : t('Нужен вход в аккаунт')}
+      text={offline.on ? t('Выключи офлайн-режим, чтобы слушать вместе и переписываться.') : t('Войди в аккаунт Sonar: комнаты и сообщения живут на сервере.')}
+    />
   {:else if tab === 'room'}
+    {#each roomLive.invites as invite (invite.room_id)}
+      <div class="bar">
+        <span class="badge"><Icon name="group" size={18} /></span>
+        <span class="text">
+          <b>{t('{name} зовёт тебя в комнату', { name: invite.from })}</b>
+          <small>{t('Войдёшь — у вас будет общая очередь, играет у всех одновременно.')}</small>
+        </span>
+        <span class="actions">
+          <button class="ghost" onclick={() => roomLive.decline(invite.room_id)}>{t('Не сейчас')}</button>
+          <button class="primary press" onclick={() => roomLive.accept(invite.room_id)}>{t('Войти')}</button>
+        </span>
+      </div>
+    {/each}
     {#if room}
       {#key room.id}
-        <RoomView {room} {viewer} {byRef} {names} title={roomTitle} onop={act} onrebuild={build} />
+        <RoomView
+          {room}
+          viewer={roomLive.me}
+          byRef={roomLive.tracks}
+          {names}
+          title={roomTitle}
+          {capacity}
+          friends={invitable}
+          suggestions={roomLive.suggestions}
+          serverNow={() => roomLive.now()}
+          onop={(op) => roomLive.op(op)}
+          onleave={() => roomLive.leave()}
+          oninvite={(u, name) => roomLive.invite(u, name)}
+          onsuggestion={(s, toQueue) => roomLive.resolveSuggestion(s, toQueue)}
+          onnew={createRoom}
+        />
       {/key}
-    {:else}
-      <EmptyState icon="heart" title={t('Нужны Любимые')} text={t('Поставь лайк паре треков — на них соберётся демо-комната.')} />
-    {/if}
-  {:else if dmLive.usable}
-    <!-- настоящие сообщения с сервера (этап 6); комнаты пока — предпросмотр -->
-    {#if !dmLive.loaded}
+    {:else if !roomLive.loaded}
       <p class="loading">{t('Загружаю…')}</p>
-    {:else if !allThreads.length}
-      <EmptyState icon="group" title={t('Сообщений пока нет')} text={t('Открой профиль друга и нажми «Написать». Там же можно кинуть трек.')} />
     {:else}
-      <ChatView
-        chat={{ threads: allThreads, messages: allMessages }}
-        me={dmLive.me}
-        names={allNames}
-        {byRef}
-        bind:active={dmLive.active}
-        titleOf={groupTitle}
-        lockOf={groupLock}
-        {unreadOf}
-        onsend={(m) => (isGroupThread(m.thread_id) ? groups.send(m) : dmLive.send(m))}
-        onreplace={(m) => (isGroupThread(m.thread_id) ? groups.replace(m) : dmLive.replace(m))}
-        onread={(id) => (isGroupThread(id) ? groups.read(chatOf(id) as GroupId) : dmLive.read(id))}
-        onopenroom={() => (tab = 'room')}
-      />
-      <p class="e2e">{t('Сообщения не защищены сквозным шифрованием: сервер видит текст и хранит его 30 дней.')}</p>
+      <EmptyState icon="group" title={t('Своей комнаты пока нет')} text={t('Создай комнату и позови друзей: очередь общая, играет у всех в одно время.')} />
+      <button class="primary press create" disabled={roomLive.busy} onclick={createRoom}><Icon name="plus" size={16} />{t('Создать комнату')}</button>
     {/if}
-  {:else if chat}
-    <ChatView {chat} me={me.username} {names} {byRef} onsend={send} onreplace={replace} onread={read} onopenroom={() => (tab = 'room')} />
+  {:else if !dmLive.loaded}
+    <p class="loading">{t('Загружаю…')}</p>
+  {:else if !allThreads.length}
+    <EmptyState icon="group" title={t('Сообщений пока нет')} text={t('Открой профиль друга и нажми «Написать». Там же можно кинуть трек.')} />
+  {:else}
+    <ChatView
+      chat={{ threads: allThreads, messages: allMessages }}
+      me={dmLive.me}
+      names={allNames}
+      {byRef}
+      bind:active={dmLive.active}
+      titleOf={groupTitle}
+      lockOf={groupLock}
+      {unreadOf}
+      onsend={(m) => (isGroupThread(m.thread_id) ? groups.send(m) : dmLive.send(m))}
+      onreplace={(m) => (isGroupThread(m.thread_id) ? groups.replace(m) : dmLive.replace(m))}
+      onread={(id) => (isGroupThread(id) ? groups.read(chatOf(id) as GroupId) : dmLive.read(id))}
+      onopenroom={() => (tab = 'room')}
+    />
+    <p class="e2e">{t('Сообщения не защищены сквозным шифрованием: сервер видит текст и хранит его 30 дней.')}</p>
   {/if}
 </div>
 
@@ -249,7 +208,7 @@
     gap: 14px;
     padding: 12px 14px;
     border-radius: var(--radius-l);
-    border: 1px dashed var(--border-strong);
+    border: 1px solid var(--card-line);
     background: var(--plate);
   }
   .badge {
@@ -294,9 +253,24 @@
     font-weight: 600;
     color: var(--text-2);
   }
-  .ghost:disabled {
+  .primary {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    height: 36px;
+    padding: 0 16px;
+    border-radius: 10px;
+    background: var(--accent);
+    color: var(--accent-ink);
+    font-size: calc(13px * var(--fs, 1));
+    font-weight: 600;
+  }
+  .primary:disabled {
     opacity: 0.5;
     cursor: default;
+  }
+  .create {
+    align-self: center;
   }
   .head {
     display: flex;
@@ -310,11 +284,6 @@
     align-items: center;
     gap: 8px;
   }
-  .label {
-    color: var(--text-3);
-    font-size: calc(12px * var(--fs, 1));
-    margin-right: 2px;
-  }
   .chip {
     height: 34px;
     padding: 0 16px;
@@ -327,11 +296,6 @@
     transition:
       color var(--fast) var(--ease),
       background var(--fast) var(--ease);
-  }
-  .small .chip {
-    height: 30px;
-    padding: 0 12px;
-    font-size: calc(13px * var(--fs, 1));
   }
   .chip:hover {
     color: var(--text);

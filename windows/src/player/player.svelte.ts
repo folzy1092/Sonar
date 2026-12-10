@@ -35,6 +35,7 @@ import { toast } from '../lib/toast.svelte'
 import { trackBackfill } from '../lib/track-backfill-run'
 import { mergeMissing } from '../lib/track-backfill'
 import { RECAP_CONTEXT } from '../lib/recap-music'
+import { isRoomContext, repeatIn } from '../lib/rooms/room-context'
 import { recentWindow } from './recent-window'
 
 
@@ -202,6 +203,21 @@ class Player {
   })
   /** Сведение (DJ-переходы, docs/BLEND.md): ведёт переход вместо кроссфейда, когда есть анализ обоих треков. */
   readonly blend = new BlendController<Track, PlayerDeck>(this.blendHost)
+
+  /** Скорость комнаты (`lib/rooms/room-playback.svelte.ts`): 1× или 1 ± 3 % на подстройку, тон не трогаем. null — обычная
+   *  скорость из меню. Действует только пока играет контекст `room:`. */
+  private roomRate: number | null = null
+
+  setRoomRate(rate: number | null) {
+    if (this.roomRate === rate) return
+    this.roomRate = rate
+    this.applySpeed()
+  }
+
+  /** Повтор с учётом комнаты: там очередь общая, и «повтор» её не зацикливает. */
+  private get repeatMode(): Repeat {
+    return repeatIn(this.context, this.repeat)
+  }
 
   /** Сам <audio> — тексту нужны его события для своих часов (lyrics/LyricsView). */
   get media(): HTMLAudioElement | null {
@@ -515,7 +531,7 @@ class Player {
     // идёт сведение и B уже звучит — он сразу становится текущим (§6.4)
     if (this.blend.started()) this.finishPlay(manual)
     if (this.blend.finishNow()) return
-    const p = nextPos(this.pos, this.order.length, this.repeat, manual)
+    const p = nextPos(this.pos, this.order.length, this.repeatMode, manual)
     const last = this.current
     this.finishPlay(manual)
     if (p === null && last && this.onQueueEnd?.(last)) return
@@ -707,11 +723,13 @@ class Player {
     this.effects?.setReverb(withSpaceReverb(gatedReverb(tempo.reverbOn, sub) ? tempo.reverb : 0, space))
     this.effects?.setSpace(space)
     if (this.blendHeld) return
-    const rate = tempo.rate
-    this.audio.preservesPitch = !tempo.linked
+    // в комнате скорость и тон не наши: 1× (или подстройка к лидеру) без смены тона
+    const inRoom = this.roomRate !== null && isRoomContext(this.context)
+    const rate = inRoom ? (this.roomRate as number) : tempo.rate
+    this.audio.preservesPitch = inRoom || !tempo.linked
     this.audio.defaultPlaybackRate = rate
     this.audio.playbackRate = rate
-    void this.chains.get(this.audio)?.setUserPitch(tempo.linked ? 1 : pitchRatio(tempo.pitch))
+    void this.chains.get(this.audio)?.setUserPitch(inRoom || tempo.linked ? 1 : pitchRatio(tempo.pitch))
   }
 
   /** Сыгранные по порядку (последний — текущий) — для короткой памяти последних треков. */
@@ -909,10 +927,10 @@ class Player {
   /** Конец трека близко — кроссфейд (`audio.crossfade`, с) или бесшовная стыковка (`audio.gapless`).
    *  За 6 с до перехода поток следующего трека запрашивается заранее, чтобы старт был мгновенным. */
   private maybeCrossfade(a: HTMLAudioElement, ms: number) {
-    if (this.crossing || this.loading || !this.playing || !this.ctx || this.repeat === 'one') return
+    if (this.crossing || this.loading || !this.playing || !this.ctx || this.repeatMode === 'one') return
     const dur = Number.isFinite(a.duration) && a.duration > 0 ? a.duration * 1000 : this.durationMs
     if (!dur || dur < 20_000) return
-    const p = nextPos(this.pos, this.order.length, this.repeat, false)
+    const p = nextPos(this.pos, this.order.length, this.repeatMode, false)
     const next = p === null ? null : (this.tracks[this.order[p]] ?? null)
     const blendOn = this.blendOn
     const chain = this.chains.get(a)
@@ -1007,7 +1025,7 @@ class Player {
 
   /** Где в порядке воспроизведения трек, который сведение сделало текущим (очередь могли поменять). */
   private posOf(track: Track): number {
-    const p = nextPos(this.pos, this.order.length, this.repeat, false)
+    const p = nextPos(this.pos, this.order.length, this.repeatMode, false)
     if (p !== null && this.tracks[this.order[p]]?.ref === track.ref) return p
     const after = this.order.findIndex((i, k) => k > this.pos && this.tracks[i]?.ref === track.ref)
     return after >= 0 ? after : (p ?? this.pos)
