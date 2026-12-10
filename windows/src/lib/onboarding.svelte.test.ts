@@ -345,3 +345,162 @@ describe('поток первого запуска: настройки', () => {
     expect(store.get('onboarding.done')).toBe(true)
   })
 })
+
+describe('подсказки (шаг 3)', () => {
+  const everywhere = () => true
+  const only = (...ids: string[]) => (id: string) => ids.includes(id)
+
+  /** Старый аккаунт с сервисом: на экране предложение «Показать, что где?». */
+  async function toOffer() {
+    fakeAccount.signedIn = true
+    servicesStatus.mockResolvedValue(statusWith(['soundcloud']))
+    await onboarding.refresh()
+  }
+
+  /** Новый аккаунт после шага 2: подсказки идут сразу. */
+  async function toTips() {
+    await onboarding.register('anna', 'password1')
+    fakeAccount.signedIn = true
+    servicesStatus.mockResolvedValue(statusWith(['spotify']))
+    await onboarding.refresh()
+    onboarding.next()
+  }
+
+  it('предложение: «Показать» запускает подсказки, done не ставится', async () => {
+    await toOffer()
+    expect(onboarding.offerOn).toBe(true)
+    expect(onboarding.tipsOn).toBe(false)
+    onboarding.acceptOffer()
+    expect(onboarding.tipsOn).toBe(true)
+    expect(onboarding.offerOn).toBe(false)
+    expect(store.get('onboarding.done')).toBeUndefined()
+  })
+
+  it('предложение: «Не надо» — done, больше не показываем', async () => {
+    await toOffer()
+    onboarding.declineOffer()
+    expect(store.get('onboarding.done')).toBe(true)
+    expect(onboarding.offerOn).toBe(false)
+    expect(onboarding.tipsOn).toBe(false)
+    expect(onboarding.phase).toBe('none')
+  })
+
+  it('«Показать» и «Не надо» без предложения ничего не делают', async () => {
+    await toTips()
+    onboarding.declineOffer()
+    expect(onboarding.tipsOn).toBe(true)
+    expect(store.get('onboarding.done')).toBeUndefined()
+    onboarding.reset()
+    onboarding.acceptOffer()
+    expect(onboarding.tipsOn).toBe(false)
+  })
+
+  it('подсказки идут по порядку ядра и пропускают невидимые', async () => {
+    await toTips()
+    expect(onboarding.pickTip(everywhere)).toBe('search')
+    onboarding.advanceTip('search', everywhere)
+    expect(onboarding.pickTip(everywhere)).toBe('mix')
+    // «Любимые» и «Плеер» сейчас не на экране — после «Sonar Mix» идут «Настройки»
+    const visible = only('settings', 'sync')
+    onboarding.advanceTip('mix', visible)
+    expect(onboarding.pickTip(visible)).toBe('settings')
+    expect(store.get('onboarding.tips')).toBe('["search","mix"]')
+    expect(onboarding.tipsOn).toBe(true)
+  })
+
+  it('показанные подсказки не повторяются', async () => {
+    await toTips()
+    onboarding.advanceTip('search', everywhere)
+    onboarding.advanceTip('mix', everywhere)
+    expect(onboarding.pickTip(everywhere)).toBe('library')
+  })
+
+  it('последняя видимая: «Дальше» завершает поток — done и больше ничего', async () => {
+    await toTips()
+    const visible = only('search', 'sync')
+    onboarding.advanceTip('search', visible)
+    expect(onboarding.tipsOn).toBe(true)
+    onboarding.advanceTip('sync', visible)
+    expect(store.get('onboarding.done')).toBe(true)
+    expect(onboarding.tipsOn).toBe(false)
+    expect(onboarding.phase).toBe('none')
+  })
+
+  it('пройдены все шесть: done', async () => {
+    await toTips()
+    for (const id of ['search', 'mix', 'library', 'player', 'settings', 'sync'] as const) {
+      expect(onboarding.pickTip(everywhere)).toBe(id)
+      onboarding.advanceTip(id, everywhere)
+    }
+    expect(store.get('onboarding.done')).toBe(true)
+    expect(onboarding.pickTip(everywhere)).toBeNull()
+  })
+
+  it('«Пропустить»: finish ставит done, показанные остаются как есть', async () => {
+    await toTips()
+    onboarding.advanceTip('search', everywhere)
+    onboarding.finish()
+    expect(store.get('onboarding.done')).toBe(true)
+    expect(store.get('onboarding.tips')).toBe('["search"]')
+    expect(onboarding.tipsOn).toBe(false)
+  })
+
+  it('«Дальше» вне подсказок (поток на шаге 2) ничего не отмечает', async () => {
+    fakeAccount.signedIn = true
+    servicesStatus.mockResolvedValue(statusWith([]))
+    await onboarding.refresh()
+    onboarding.advanceTip('search', everywhere)
+    expect(store.has('onboarding.tips')).toBe(false)
+    expect(onboarding.phase).toBe('service')
+  })
+
+  it('«Показать подсказки снова»: забывает показанные, снимает done, подсказки идут сразу', () => {
+    fakeAccount.signedIn = true
+    store.set('onboarding.done', true)
+    store.set('onboarding.tips', '["search","mix","sync"]')
+    expect(onboarding.phase).toBe('none')
+    onboarding.showTipsAgain()
+    expect(store.get('onboarding.tips')).toBe('[]')
+    expect(onboarding.tipsOn).toBe(true)
+    expect(onboarding.pickTip(everywhere)).toBe('search')
+  })
+
+  it('«Показать снова» не пишет done=false на диск: закрыли посреди повтора — следующий запуск ничего не покажет', () => {
+    fakeAccount.signedIn = true
+    store.set('onboarding.done', true)
+    onboarding.showTipsAgain()
+    expect(store.get('onboarding.done')).toBe(true)
+    onboarding.advanceTip('search', everywhere)
+    expect(onboarding.tipsOn).toBe(true)
+    expect(store.get('onboarding.done')).toBe(true)
+    // новый запуск приложения: память потока пуста, на диске done
+    onboarding.reset()
+    expect(onboarding.phase).toBe('none')
+    expect(onboarding.tipsOn).toBe(false)
+    expect(onboarding.offerOn).toBe(false)
+    expect(store.get('onboarding.done')).toBe(true)
+  })
+
+  it('«Показать снова» не работает в офлайн-режиме и без входа', () => {
+    store.set('onboarding.done', true)
+    store.set('onboarding.tips', '["search"]')
+    expect(onboarding.canShowTipsAgain).toBe(false)
+    onboarding.showTipsAgain()
+    expect(store.get('onboarding.done')).toBe(true)
+    fakeAccount.signedIn = true
+    fakeOffline.on = true
+    expect(onboarding.canShowTipsAgain).toBe(false)
+    onboarding.showTipsAgain()
+    expect(store.get('onboarding.tips')).toBe('["search"]')
+    expect(onboarding.tipsOn).toBe(false)
+  })
+
+  it('после повторного запуска подсказки заканчиваются так же: done', () => {
+    fakeAccount.signedIn = true
+    store.set('onboarding.done', true)
+    onboarding.showTipsAgain()
+    onboarding.advanceTip('search', only('search'))
+    expect(store.get('onboarding.done')).toBe(true)
+    expect(onboarding.tipsOn).toBe(false)
+  })
+})

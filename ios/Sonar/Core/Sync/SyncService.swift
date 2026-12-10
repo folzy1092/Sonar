@@ -25,6 +25,11 @@ final class SyncService {
 
     @ObservationIgnored private var engine: SyncEngine?
     @ObservationIgnored private var loop: Task<Void, Never>?
+    /// Первый обмен текущего цикла: после входа его ждёт первый запуск (`AccountStore.firstSync`).
+    @ObservationIgnored private var firstRound: Task<Void, Never>?
+    /// Идущий обмен (`syncNow`): `stop` его отменяет, а первый круг нового цикла дожидается его конца, прежде чем
+    /// начать свой, — иначе отменённый обмен с ПК по Wi‑Fi (до 26 с) делал бы «первый обмен» мгновенным пустым.
+    @ObservationIgnored private var running: Task<Bool, Never>?
     @ObservationIgnored private var soon: Task<Void, Never>?
     @ObservationIgnored private let account: AccountStore
 
@@ -41,7 +46,7 @@ final class SyncService {
     /// Поднять синк, если есть с кем; иначе — ничего. Можно звать повторно (вход / выход, привязка пульта).
     func start() {
         account.onSessionChange = { [weak self] signedIn in
-            if signedIn { self?.start() } else { self?.stopAndForget() }
+            if signedIn { self?.startAfterSignIn() } else { self?.stopAndForget() }
         }
         guard currentTarget() != .none else {
             stop()
@@ -54,8 +59,16 @@ final class SyncService {
         }
         hookStores()
         guard loop == nil else { return }
+        let first = Task<Void, Never> { [weak self] in
+            guard !Task.isCancelled else { return }
+            // прошлый (отменённый) обмен ещё может идти: ждём его, потом — свой; между ожиданием и `syncNow` нет паузы
+            while let previous = self?.running { _ = await previous.value }
+            guard !Task.isCancelled else { return }
+            _ = await self?.syncNow()
+        }
+        firstRound = first
         loop = Task { [weak self] in
-            await self?.syncNow()
+            await first.value
             while !Task.isCancelled {
                 try? await Task.sleep(for: Self.interval)
                 await self?.syncNow()
@@ -63,11 +76,22 @@ final class SyncService {
         }
     }
 
+    /// Вошли: цикл мог остаться от прошлой цели (ПК по Wi‑Fi) — начинаем заново, чтобы первый обмен с сервером был
+    /// отдельной задачей. Её ждёт первый запуск, чтобы не показать «Подключи сервис» тому, у кого входы ещё едут (`CredentialSync`).
+    private func startAfterSignIn() {
+        stop()
+        start()
+        account.firstSync = loop == nil ? nil : firstRound
+    }
+
     func stop() {
         loop?.cancel()
         loop = nil
+        firstRound?.cancel()
+        firstRound = nil
         soon?.cancel()
         soon = nil
+        running?.cancel()
     }
 
     /// Выход из аккаунта: журнал забывается (другой аккаунт — чистое слияние), данные на телефоне остаются.
@@ -96,6 +120,16 @@ final class SyncService {
     /// не удался (не прошлая ошибка); не с кем или уже идёт — `true`, показывать нечего.
     @discardableResult
     func syncNow() async -> Bool {
+        guard running == nil else { return true }
+        let task = Task { [self] in
+            defer { running = nil }
+            return await runExchange()
+        }
+        running = task
+        return await task.value
+    }
+
+    private func runExchange() async -> Bool {
         let target = currentTarget()
         guard !syncing, let engine, let tag = target.tag else { return true }
         syncing = true
@@ -122,6 +156,9 @@ final class SyncService {
             }
             lastSyncAt = Date()
             lastError = nil
+            return true
+        } catch where Task.isCancelled {
+            // отменили (`stop`, новый цикл): ошибка обрыва — не ошибка синка, `lastError` не трогаем, показывать нечего
             return true
         } catch let error as APIError where error.endsSession {
             account.sessionEnded(error)

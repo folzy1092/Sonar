@@ -3,7 +3,7 @@
   // Sonar отвечает, а человек не вошёл (шаг 1), или когда вошёл, но ни одного сервиса нет (шаг 2). Какой шаг и
   // показывать ли вообще — решает lib/onboarding.svelte.ts по правилам onboarding-core.ts. Офлайн-режим и недоступный
   // сервер пускают в плеер как раньше. Пока после входа едет первый синк (входы с других устройств), вместо шага 2 —
-  // «Проверяю входы…». Кнопки окна остаются: окно можно свернуть или спрятать в трей.
+  // «Проверяю входы…». Кнопки окна остаются: окно можно свернуть или спрятать в трей. Шаг 3 (подсказки) — `Tips.svelte`.
   import { onMount, untrack } from 'svelte'
   import { fade } from 'svelte/transition'
   import { account } from '../../lib/account.svelte'
@@ -15,6 +15,7 @@
   import WindowControls from '../WindowControls.svelte'
   import AccountStep from './AccountStep.svelte'
   import ServiceStep from './ServiceStep.svelte'
+  import Tips from './Tips.svelte'
 
   // Выключили офлайн-режим — заново спросить сервер: может, пора показать вход.
   $effect(() => {
@@ -67,6 +68,9 @@
     </div>
   </div>
 {/if}
+
+<!-- шаг 3: подсказки поверх настоящего интерфейса; сами ждут, пока поток шагов 1–2 и модальные окна закрыты -->
+<Tips />
 
 <style>
   .flow {

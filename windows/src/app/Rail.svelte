@@ -20,6 +20,7 @@
   import { openRef } from './router.svelte'
   import { wave } from '../player/my-wave.svelte'
   import { pop } from '../lib/motion'
+  import { navTip } from '../lib/tip-anchor'
   import { flip } from 'svelte/animate'
 
   // «Плавающий» стиль: панель — капсула над окном, её тянут куда угодно (lib/floating); за неё окно
@@ -206,6 +207,7 @@
     aria-label={label}
     title={sonar && !open ? null : label}
     aria-current={on ? 'page' : undefined}
+    data-onboard-tip={navTip(page)}
     onclick={() => go(page)}
   >
     <NavIcon name={icon} active={on} />
@@ -335,11 +337,12 @@
       aria-label={t('Настройки')}
       title={t('Настройки')}
       aria-expanded={settingsPanel.open}
+      data-onboard-tip="settings"
       onclick={() => settingsPanel.toggle()}
     >
       <NavIcon name="settings" active={settingsPanel.open} />
     </button>
-    <button class="avatar" aria-label={t('Профиль')} title={open ? null : t('Профиль')} onclick={() => settingsPanel.show('account', 'profile')}>
+    <button class="avatar" aria-label={t('Профиль')} title={open ? null : t('Профиль')} data-onboard-tip="sync" onclick={() => settingsPanel.show('account', 'profile')}>
       <span class="face">
         {#if settings.get('profile.avatar')}
           <img class="me" src={offline.src(settings.get('profile.avatar'))} alt="" />

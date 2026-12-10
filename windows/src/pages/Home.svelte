@@ -120,7 +120,7 @@
     <span class="kind">
       {t('Sonar Mix')} · {t(mode.title)}{#if wave.loading} · {t('подбираю…')}{:else if wave.active && wave.seed} · {t('в стиле «{title}»', { title: wave.seed.title })}{/if}
     </span>
-    <div class="actions">
+    <div class="actions" data-onboard-tip="mix">
       <button
         class="listen press"
         class:busy={wave.loading && !wave.active}

@@ -111,6 +111,7 @@
 
 <footer
   data-fx-frame
+  data-onboard-tip="player"
   class="mini bg-{settings.get('mini.background')}"
   class:round-cover={settings.get('mini.cover_round') >= 100}
   class:seekable={!!track}

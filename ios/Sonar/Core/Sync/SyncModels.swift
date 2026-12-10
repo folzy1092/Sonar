@@ -165,8 +165,9 @@ enum SyncPolicy {
         "obs.token",
         "lyrics.view",
     ]
-    /// `server.` и `account.` — адрес и флаг сервера на этом телефоне.
-    static let localPrefixes = ["system.", "update.", "storage.", "sync.", "server.", "account."]
+    /// `server.` и `account.` — адрес и флаг сервера на этом телефоне. `onboarding.` — первый запуск у каждого устройства
+    /// свой (ПК: `src-tauri/src/store/sync.rs` `LOCAL_PREFIXES`) — менять в обоих местах.
+    static let localPrefixes = ["system.", "update.", "storage.", "sync.", "server.", "account.", "onboarding."]
 
     static func settingSyncs(_ key: String) -> Bool {
         !localSettings.contains(key) && !localPrefixes.contains { key.hasPrefix($0) }

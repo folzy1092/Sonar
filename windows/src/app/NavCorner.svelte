@@ -15,11 +15,12 @@
     aria-label={t('Настройки')}
     title={t('Настройки')}
     aria-expanded={settingsPanel.open}
+    data-onboard-tip="settings"
     onclick={() => settingsPanel.toggle()}
   >
     <NavIcon name="settings" active={settingsPanel.open} size={20} />
   </button>
-  <button class="btn face press" aria-label={t('Профиль')} title={t('Профиль')} onclick={() => settingsPanel.show('account', 'profile')}>
+  <button class="btn face press" aria-label={t('Профиль')} title={t('Профиль')} data-onboard-tip="sync" onclick={() => settingsPanel.show('account', 'profile')}>
     {#if settings.get('profile.avatar')}
       <img src={offline.src(settings.get('profile.avatar'), 64)} alt="" />
     {:else}

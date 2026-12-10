@@ -8,6 +8,7 @@
   import { indicator } from '../lib/indicator'
   import { t } from '../lib/i18n.svelte'
   import { activeTop, topItems } from './top-nav'
+  import { navTip } from '../lib/tip-anchor'
 
   let { el = $bindable() }: { el?: HTMLElement } = $props()
 
@@ -30,6 +31,7 @@
         aria-label={t(i.label)}
         title={active ? null : t(i.label)}
         aria-current={active ? 'page' : undefined}
+        data-onboard-tip={navTip(i.page)}
         onclick={() => go(i.page)}
       >
         <NavIcon name={i.icon} {active} size={20} />

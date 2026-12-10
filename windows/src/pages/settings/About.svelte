@@ -4,7 +4,8 @@
   // настроек. Двойной клик по знаку — проверка обновлений: знак раскручивается, нет новых — на его месте
   // рисуется галочка; есть — открывается раздел «Обновления».
   // «Отправить журнал» — конец журнала на сервер, в ответ код SN-XXXXX: показываем крупно и кладём в буфер
-  // (менять в обоих местах: iPhone — `AboutSection.swift`).
+  // (менять в обоих местах: iPhone — `AboutSection.swift`). «Показать подсказки снова» — подсказки первого запуска
+  // (docs/ONBOARDING.md, `onboarding.showTipsAgain`).
   import Icon from '../../components/Icon.svelte'
   import Card from '../../components/settings/Card.svelte'
   import Choice from '../../components/settings/Choice.svelte'
@@ -18,6 +19,7 @@
   import { t } from '../../lib/i18n.svelte'
   import { SITE_URL as SITE } from '../../lib/site'
   import { offline } from '../../lib/offline.svelte'
+  import { onboarding } from '../../lib/onboarding.svelte'
   import { account } from '../../lib/account.svelte'
   import { allowedChannels, channelSetting, showChannelPicker, updateChannel, type Channel } from '../../lib/beta'
   import { isTauri } from '../../lib/tauri'
@@ -144,6 +146,22 @@
     report = { phase: 'done', code: report.code, copied }
   }
 
+  /** Закрыть настройки и пройти подсказки заново (docs/ONBOARDING.md): забывает показанные («пройдено» на диске остаётся). */
+  /** Подпись кнопки: когда выключена — по какой причине (офлайн-режим или нет входа). */
+  const tipsHint = $derived(
+    onboarding.canShowTipsAgain
+      ? t('Коротко покажу, что где в приложении')
+      : offline.on
+        ? t('В офлайн-режиме подсказки не показываются')
+        : t('Подсказки покажутся после входа'),
+  )
+
+  function showTips() {
+    if (!onboarding.canShowTipsAgain) return
+    settingsPanel.close()
+    onboarding.showTipsAgain()
+  }
+
   function versionClick() {
     if (hasUpdate) settingsPanel.show('system', 'update')
     else void check()
@@ -200,6 +218,16 @@
       <span class="out" aria-hidden="true">↗</span>
     </button>
   {/each}
+</Card>
+
+<Card>
+  <button class="row link" onclick={showTips} disabled={!onboarding.canShowTipsAgain}>
+    <span class="ic"><Icon name="info" size={16} /></span>
+    <span class="txt">
+      <b>{t('Показать подсказки снова')}</b>
+      <small>{tipsHint}</small>
+    </span>
+  </button>
 </Card>
 
 <Card>

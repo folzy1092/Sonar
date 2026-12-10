@@ -1,7 +1,8 @@
 // Поток первого запуска на ПК (docs/ONBOARDING.md, Э2): шаг 1 «аккаунт», шаг 2 «первый сервис». Кому и что
 // показывать, решает только `onboarding-core.ts` (`startStep`); здесь — состояние потока: на каком шаге мы,
-// аккаунт создан в этом потоке или нет, какие сервисы подключены. Подсказки (шаг 3, Э3) берут отсюда `phase`
-// (`tips` / `tipsOffer`), `seenTips`, `markTipSeen` и `finish`.
+// аккаунт создан в этом потоке или нет, какие сервисы подключены. Подсказки (шаг 3, Э3, `Tips.svelte`) берут отсюда
+// `phase` (`tips` / `tipsOffer`), `pickTip` и `advanceTip` (порядок и пропуск невидимых — `nextTip` из ядра),
+// `acceptOffer` / `declineOffer`, `finish` («Пропустить всё») и `showTipsAgain` («О приложении»).
 import { account } from './account.svelte'
 import { api, onServicesChanged, type ServiceStatus, type ServicesStatus } from './api'
 import { offline } from './offline.svelte'
@@ -9,12 +10,14 @@ import {
   ONBOARDING_DONE_KEY,
   ONBOARDING_TIPS_KEY,
   markSeen,
+  nextTip,
   parseSeenTips,
   skipAll,
   startStep,
   canContinueFromService,
   type StartInput,
   type StartStep,
+  type TipId,
 } from './onboarding-core'
 import { settings } from './settings.svelte'
 import { ACCOUNT_SERVICES, statusOf, type ServiceInfo } from './services'
@@ -54,6 +57,8 @@ class Onboarding {
   private createdHere = $state(false)
   /** Первый статус сервисов прочитан, шаг выбран. */
   private decided = $state(false)
+  /** Идёт повтор подсказок из «О приложении»: `done` на диске не трогаем, а потоку считаем его снятым — только в памяти. */
+  private replay = $state(false)
   /** Номер «жизни» потока: выход из аккаунта обнуляет состояние, а ждущий ответа `refresh` его не трогает. */
   private epoch = 0
   /** Статус из `services_status` (вход, отключение и синк входов обновляют его). */
@@ -99,7 +104,7 @@ class Onboarding {
       serverReachable: account.reachable,
       isNewAccount: this.createdHere,
       connectedServices: this.connectedCount ?? 0,
-      done: this.done,
+      done: this.done && !this.replay,
       offline: offline.on,
     }
   }
@@ -188,6 +193,7 @@ class Onboarding {
   /** Поток пройден или пропущен: больше не показывать. */
   finish(): void {
     settings.set(ONBOARDING_DONE_KEY, skipAll())
+    this.replay = false
     this.held = null
   }
 
@@ -195,9 +201,59 @@ class Onboarding {
     settings.set(ONBOARDING_TIPS_KEY, JSON.stringify(markSeen(this.seenTips, id)))
   }
 
+  /** Подсказки идут прямо сейчас (шаг 3). */
+  get tipsOn(): boolean {
+    return this.phase === 'tips'
+  }
+
+  /** Старому аккаунту показано «Показать, что где?» (ждёт ответа). */
+  get offerOn(): boolean {
+    return this.phase === 'tipsOffer'
+  }
+
+  /** «Показать» на предложении: подсказки начинаются. */
+  acceptOffer(): void {
+    if (this.held === 'tipsOffer') this.held = 'tips'
+  }
+
+  /** «Не надо» на предложении: поток считается пройденным. */
+  declineOffer(): void {
+    if (this.held === 'tipsOffer') this.finish()
+  }
+
+  /** Следующая не показанная подсказка, чей элемент сейчас на экране; `null` — показывать нечего. */
+  pickTip(visible: (id: TipId) => boolean): TipId | null {
+    return nextTip(this.seenTips, visible)
+  }
+
+  /** «Дальше»: подсказка показана. Дальше показывать нечего (остальные скрыты или кончились) — поток пройден. */
+  advanceTip(id: TipId, visible: (id: TipId) => boolean): void {
+    if (this.held !== 'tips') return
+    this.markTipSeen(id)
+    if (this.pickTip(visible) === null) this.finish()
+  }
+
+  /** Можно ли запустить подсказки (вошёл и не офлайн-режим: правило ядра `startStep`). */
+  get canShowTipsAgain(): boolean {
+    return account.signedIn && !offline.on
+  }
+
+  /**
+   * «Показать подсказки снова» в «О приложении»: забыть показанные, начать сразу. Повтор держится в памяти
+   * (`replay`, `held`), `done` на диске остаётся: закрыли окно посреди повтора — следующий запуск не вернёт плашку.
+   */
+  showTipsAgain(): void {
+    if (!this.canShowTipsAgain) return
+    settings.set(ONBOARDING_TIPS_KEY, '[]')
+    this.replay = true
+    this.decided = true
+    this.held = 'tips'
+  }
+
   /** Выход из аккаунта, отозванная сессия или бан: следующий вход решает заново. */
   reset(): void {
     this.epoch += 1
+    this.replay = false
     this.held = null
     this.createdHere = false
     this.decided = false

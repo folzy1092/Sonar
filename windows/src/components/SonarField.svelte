@@ -1,7 +1,7 @@
 <script lang="ts">
   // Поле точек героя Главной (lib/sonar-field.ts; порт iPhone SonarField). Canvas, в покое не больше 30 кадров/с
   // (клик и курсор над полем — каждый кадр экрана, иначе пружина клика идёт рывками);
-  // вне экрана, в свёрнутом окне и в фоне при экономии ресурсов (класс .idle) — не рисуем. Цвет — акцент
+  // вне экрана, в свёрнутом окне, в фоне при экономии ресурсов (класс .idle) и пока идут подсказки первого запуска — не рисуем. Цвет — акцент
   // темы (под обложку). Клик — волна-разлёт / вихрь / подскок по кругу, наведение — лёгкое притяжение,
   // под музыку — спектр общего анализатора плеера (player/analyser.ts): низы — дыхание, размер капель и
   // надувание точек сверх полного, середина — размах течения, верха — рябь, бит — встряска и кольцо-пинг
@@ -35,6 +35,7 @@
   } from '../lib/sonar-field'
   import { BEAT_PING, TRACK_PING, addPing, dotRadius, prunePings, stackPings, type Ping } from '../lib/sonar-ping'
   import { reducedMotion } from '../lib/motion'
+  import { onboarding } from '../lib/onboarding.svelte'
   import { settings } from '../lib/settings.svelte'
   import { readSpectrum } from '../player/analyser'
   import { player } from '../player/player.svelte'
@@ -239,8 +240,8 @@
 
     const loop = (now: number) => {
       raf = requestAnimationFrame(loop)
-      // вне экрана, свёрнуто или в фоне при экономии ресурсов — ни одного кадра
-      if (!visible || document.hidden || root.classList.contains('idle')) {
+      // вне экрана, свёрнуто, в фоне при экономии ресурсов или идут подсказки первого запуска — ни одного кадра
+      if (!visible || document.hidden || root.classList.contains('idle') || onboarding.tipsOn) {
         lastT = Number.NaN
         return
       }

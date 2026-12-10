@@ -25,7 +25,7 @@ struct AuthGateView: View {
             ScrollView {
                 VStack(spacing: 28) {
                     header
-                    banNotice
+                    BanNotice(account: account)
                     Group {
                         switch step {
                         case .welcome: welcome
@@ -48,43 +48,6 @@ struct AuthGateView: View {
             .scrollIndicators(.hidden)
         }
         .preferredColorScheme(.dark)
-    }
-
-    /// «Учётная запись заблокирована»: срок и причина из ответа сервера; вход в другой аккаунт остаётся возможным.
-    @ViewBuilder
-    private var banNotice: some View {
-        if let ban = account.banned {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 8) {
-                    SonarIcon(.shield, filled: true, size: 20)
-                    Text(t("Учётная запись заблокирована"))
-                        .font(.system(size: 17, weight: .semibold))
-                }
-                .foregroundStyle(Theme.danger)
-                Text(banTerm(ban))
-                    .font(.system(size: 15))
-                    .foregroundStyle(Theme.text)
-                if let reason = ban.reason {
-                    Text(t("Причина: {reason}", ["reason": reason]))
-                        .font(.system(size: 15))
-                        .foregroundStyle(Theme.text)
-                }
-                Text(t("Если это ошибка — напиши в @SonarMusicApp."))
-                    .font(.system(size: 13))
-                    .foregroundStyle(Theme.textSecondary)
-                    .padding(.top, 2)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(16)
-            .background(Theme.danger.opacity(0.12), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Theme.danger.opacity(0.4)))
-            .transition(.opacity.combined(with: .move(edge: .top)))
-        }
-    }
-
-    private func banTerm(_ ban: BanInfo) -> String {
-        if let until = ban.untilText(locale: currentLang().locale) { return t("Срок: до {date}", ["date": until]) }
-        return t("Срок: навсегда")
     }
 
     private func go(_ next: Step) {
@@ -159,6 +122,47 @@ struct AuthGateView: View {
     }
 }
 
+/// «Учётная запись заблокирована»: срок и причина из ответа сервера; вход в другой аккаунт остаётся возможным.
+/// Общая плашка: ворота входа (`AuthGateView`) и первый запуск (`OnboardingView`, шаг 1).
+struct BanNotice: View {
+    let account: AccountStore
+
+    var body: some View {
+        if let ban = account.banned {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 8) {
+                    SonarIcon(.shield, filled: true, size: 20)
+                    Text(t("Учётная запись заблокирована"))
+                        .font(.system(size: 17, weight: .semibold))
+                }
+                .foregroundStyle(Theme.danger)
+                Text(banTerm(ban))
+                    .font(.system(size: 15))
+                    .foregroundStyle(Theme.text)
+                if let reason = ban.reason {
+                    Text(t("Причина: {reason}", ["reason": reason]))
+                        .font(.system(size: 15))
+                        .foregroundStyle(Theme.text)
+                }
+                Text(t("Если это ошибка — напиши в @SonarMusicApp."))
+                    .font(.system(size: 13))
+                    .foregroundStyle(Theme.textSecondary)
+                    .padding(.top, 2)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(16)
+            .background(Theme.danger.opacity(0.12), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Theme.danger.opacity(0.4)))
+            .transition(.opacity.combined(with: .move(edge: .top)))
+        }
+    }
+
+    private func banTerm(_ ban: BanInfo) -> String {
+        if let until = ban.untilText(locale: currentLang().locale) { return t("Срок: до {date}", ["date": until]) }
+        return t("Срок: навсегда")
+    }
+}
+
 /// Текст ошибки для форм входа: перевод сообщения плюс причина сетевого сбоя в скобках («… (таймаут, -1001)»).
 @MainActor
 enum AccountErrorText {
@@ -170,9 +174,10 @@ enum AccountErrorText {
 }
 
 /// Вход логином и паролем.
-private struct LoginForm: View {
+struct LoginForm: View {
     let account: AccountStore
-    let back: @MainActor () -> Void
+    /// nil — «Назад» нет (заблокированному в первом запуске возвращаться некуда).
+    let back: (@MainActor () -> Void)?
     let register: @MainActor () -> Void
 
     @State private var login = ""
@@ -193,7 +198,7 @@ private struct LoginForm: View {
             PrimaryButton(title: busy ? t("Вхожу…") : t("Войти"), enabled: ready) { submit() }
                 .padding(.top, 4)
             HStack {
-                Button(t("навигация::Назад"), action: back)
+                if let back { Button(t("навигация::Назад"), action: back) }
                 Spacer()
                 Button(t("Создать аккаунт"), action: register)
             }
@@ -224,7 +229,7 @@ private struct LoginForm: View {
 }
 
 /// Регистрация: логин (3–24, `a-z 0-9 _ .`) → пароль (от 8) → ещё раз — как в боте.
-private struct RegisterForm: View {
+struct RegisterForm: View {
     let account: AccountStore
     let back: @MainActor () -> Void
 

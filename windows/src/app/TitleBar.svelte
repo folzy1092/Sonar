@@ -15,6 +15,7 @@
   import { indicator } from '../lib/indicator'
   import { t } from '../lib/i18n.svelte'
   import { activeTop, topItems } from './top-nav'
+  import { navTip } from '../lib/tip-anchor'
 
   const items = topItems('titlebar')
   const on = $derived(activeTop(router.page, items))
@@ -33,14 +34,14 @@
   <nav class="tabs" aria-label={t('Разделы')} use:indicator={{ key: on, kind: 'pill' }}>
     {#each items as i (i.page)}
       {@const active = on === i.page}
-      <button class="tab" class:on={active} aria-current={active ? 'page' : undefined} title={t(i.label)} onclick={() => go(i.page)}>
+      <button class="tab" class:on={active} aria-current={active ? 'page' : undefined} title={t(i.label)} data-onboard-tip={navTip(i.page)} onclick={() => go(i.page)}>
         <span class="ic"><NavIcon name={i.icon} {active} size={18} /></span>
         <span class="word">{t(i.label)}</span>
       </button>
     {/each}
   </nav>
   <div class="mid" data-tauri-drag-region>
-    <button class="find" onclick={() => quick.show()}>
+    <button class="find" data-onboard-tip="search" onclick={() => quick.show()}>
       <Icon name="search" size={16} />
       <span class="hint">{t('Трек, исполнитель, команда…')}</span>
       {#if keys.length}<span class="keys">{#each keys as k (k)}<kbd>{k}</kbd>{/each}</span>{/if}

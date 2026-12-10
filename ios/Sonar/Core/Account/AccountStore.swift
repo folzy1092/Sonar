@@ -70,6 +70,9 @@ final class AccountStore {
 
     /// Вошли / вышли — `SyncService` запускается или останавливается.
     @ObservationIgnored var onSessionChange: (@MainActor (Bool) -> Void)?
+    /// Первый обмен с сервером после входа в этом запуске (ставит `SyncService`, пока идёт `onSessionChange(true)`);
+    /// nil — входа не было или синка нет. Его ждёт `OnboardingStore`: входы в сервисы с других устройств приезжают после него.
+    @ObservationIgnored var firstSync: Task<Void, Never>?
 
     @ObservationIgnored let vault: SessionVault
     @ObservationIgnored private let settings: SettingsStore
@@ -135,7 +138,14 @@ final class AccountStore {
         if let problem = AccountValidation.loginProblem(login) ?? AccountValidation.passwordProblem(password) {
             throw APIError(status: 400, code: "invalid", message: problem)
         }
-        try await entering { try await api().register(login: login, password: password, device: deviceDescriptor) }
+        // метка «создан здесь» — до запроса: иначе поток первого запуска выберет шаг раньше, чем придёт ответ
+        OnboardingStore.shared.markCreatedHere()
+        do {
+            try await entering { try await api().register(login: login, password: password, device: deviceDescriptor) }
+        } catch {
+            OnboardingStore.shared.unmarkCreatedHere()
+            throw error
+        }
     }
 
     /// Вход или регистрация: заблокированному сервер отвечает `account_banned` — запоминаем срок и причину для ворот.
@@ -207,6 +217,8 @@ final class AccountStore {
     func signedOut() {
         vault.clear()
         user = nil
+        firstSync = nil
+        OnboardingStore.shared.reset()
         devices = []
         GroupsCache.clear()
         DMStore.shared.disconnect()
