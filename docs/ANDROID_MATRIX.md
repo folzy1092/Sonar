@@ -102,7 +102,7 @@
 | Синхронизация (`Core/Sync/*`) | `core/sync/*` (SyncEngine, Journal, Transport, PlaylistSync) | есть | сервер | лайки и плейлисты совпадают между устройствами | два устройства |
 | Друзья, ЛС, группы (`Features/Friends/*`, `Features/Social/MessagesScreens.swift`, `Features/Community/*`, `Core/DM/*`, `Core/Community/*`, `Core/Account/Friends.swift`, `Inbox.swift`) | `core/social/*`, `core/dm/*`, `core/community/*`, `features/{friends,social,community}/*`, `app/SocialGraph.kt` | есть (Р4е-3, 2026-12-10); «Предложить другу» и «Пригласить» к меню не подключены | сервер `COMMUNITY`/`DM` | список друзей, диалог, группа | два аккаунта |
 | «Совпадение вкусов» (`Core/Account/TasteMatch.swift`, `SuggestionCard`) | `features/settings/TasteScreen.kt` (мой вкус); сравнения с другом нет | частично | друзья | карточка совпадения | на устройстве |
-| Комнаты (`Core/Rooms/*`, `Features/Social/RoomMeasureCard.swift`) | нет | нет: сервер, ПК и iPhone готовы 2026-12-11 (Р5), Android не начат | серверные комнаты | совместное прослушивание | два устройства |
+| Комнаты (`Core/Rooms/*`, `Features/Social/RoomMeasureCard.swift`) | нет | есть 2026-12-11: ядро К1 `7e603b35`, живая связь и плеер К2 `031f0826`, экран, вход и тост К3 `1eb0a1b4`; замер `RoomMeasureCard` не перенесён (инструмент разработчика); на двух устройствах не проверено | серверные комнаты | совместное прослушивание | два устройства |
 | Профиль, публичная страница (`Features/Profile/ProfileView.swift`, `Features/Social/SocialPreviewView.swift`) | только секция аккаунта в `features/settings/SettingsScreen.kt` | частично | — | профиль с аватаром, предпросмотр | на устройстве |
 | Вебхуки, интеграции (`Core/Account/Webhooks.swift`) | `core/account/AccountAPI.kt`, `AccountStore.kt` (вызовы) | частично: экрана нет | — | настройка вебхука | на устройстве |
 | Жалоба о сбое (`Features/Crash/CrashReportSheet.swift`, `Core/Diagnostics/*`) | `features/settings/ReportLog.kt`, `ReportLogSection.kt` | частично: нет перехвата падений и маркера | `POST /api/reports` | отправка журнала | на устройстве |
@@ -141,9 +141,9 @@
 ## Сводка
 
 Строк в матрице: 81 (разделы 1–6) плюс 11 строк раздела 7.
-- Есть: 40.
+- Есть: 41.
 - Частично: 14.
-- Нет: 26 (в том числе закреплены за A9: YouTube Music, Spotify, сведение, пульт ПК, друзья/ЛС/комнаты, значок приложения).
+- Нет: 25 (в том числе закреплены за A9: YouTube Music, Spotify, сведение, пульт ПК, друзья/ЛС, значок приложения).
 - Ограничение Android: 1 в разделах 1–6 (подписание сборок), ещё несколько в разделе 7 (Live Activity, горячие клавиши, оверлей, трей).
 
 Главные пробелы вне A9, которые сейчас не запланированы ни в ANDROID.md, ни в ANDROID_PARITY.md: таймер сна, умные плейлисты, дубли, экспорт, общие ссылки и карточка-цитата, сохранение обложки, подтверждение входа, приватность, экран Sonar Deep, режим «в дорогу», перевод текста, «Пространство» и эквалайзер наушников.
