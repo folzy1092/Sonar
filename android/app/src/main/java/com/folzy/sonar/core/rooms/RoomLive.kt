@@ -1,0 +1,699 @@
+package com.folzy.sonar.core.rooms
+
+import com.folzy.sonar.core.account.ApiError
+import com.folzy.sonar.core.i18n.t
+import com.folzy.sonar.core.model.Track
+import kotlin.coroutines.cancellation.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+// Живая комната совместного прослушивания (docs/ROOMS.md, API.md «Комнаты») — порт iPhone `ios/Sonar/Core/Rooms/RoomLive.swift`
+// и ПК `windows/src/lib/rooms/room-live.svelte.ts`; **менять во всех трёх местах**. REST (`ApiClient`) — создать, позвать,
+// найти мою открытую комнату; игра — тот же сокет `WS /api/live`, что у личных сообщений (`DMLive`): `room.*` приходят в
+// [RoomLive.receive], отправка — [RoomLiveDeps.send]. Сервер — источник истины. Своё действие показываем сразу как предсказание
+// (`RoomCore.apply`) и держим в очереди неподтверждённых (`pending`); настоящее состояние принимаем только по `room.state` с
+// бо́льшим `rev` — не новее последнего снимка, он ничего не трогает. `rev` растёт на 1 за принятую операцию, поэтому новый
+// снимок «съедает» столько наших операций, на сколько вырос `rev`, остальные накатываются поверх заново. `room.error` или
+// тишина дольше [RoomLive.PREDICT_TTL_MS] откатывают на последний снимок сервера. Оборвалась связь — при каждом открытии
+// сокета шлём `room.join` заново (участник из комнаты не выходил, сервер отдаёт свежий снимок) и `room.leave`, если выход
+// ещё не подтверждён. Часы сервера — по `pong` на пинги (`RoomSync`).
+//
+// Правила порта: выход не теряем (`leaving`, повтор после переподключения, пока сервер не пришлёт снимок без меня /
+// `closed` / `not_member`); `not_member` у принятой комнаты — комнату забываем; вход по приглашению ждёт ответа
+// [RoomLive.JOIN_TTL_MS]; пропал вход или включён офлайн — комнату забываем, плеер отпускаем; автопереход делает только лидер
+// (один раз на `rev` и трек); трек доиграл, а следующего нет — плеер стоит на конце; повтор в комнате не работает.
+//
+// Потоки: все методы зовутся с одного потока (в приложении — Main), внутри блокировок нет; `suspend`-методы — как `async`
+// на iPhone, фоновые шаги идут в [scope] (на Main). Состояние наружу — `StateFlow`, как у `DMLive`.
+//
+// Сокет: `keepSocket` держит его, пока открыт экран «Комнаты» или есть комната, — и на iPhone (`RoomSocketKeeper`), и на Android
+// (`DMLive.keep`: сверх переднего плана, чтобы сокет не закрылся с погасшим экраном).
+
+/** Куда играет комната: плеер, который подстраивается под якорь (`RoomPlayback`). */
+interface RoomFollower {
+    fun follow(room: Room)
+
+    fun stop()
+}
+
+/** Всё, что [RoomLive] берёт снаружи: аккаунт, сеть, часы и таймеры. Тесты подставляют своё. */
+interface RoomLiveDeps {
+    fun me(): String
+
+    fun usable(): Boolean
+
+    /** Наши часы, мс. */
+    fun localNow(): Long
+
+    /** Текст в сокет; нет соединения — исключение (`ApiError` с кодом `no_live`). */
+    suspend fun send(text: String)
+
+    suspend fun list(): RoomList
+
+    suspend fun limits(): RoomLimit?
+
+    suspend fun create(invite: List<String>): Room
+
+    /** (комната, ник) → позвали (`true`) или он уже в комнате. */
+    suspend fun invite(room: String, username: String): Boolean
+
+    /** Через [ms] мс выполнить [work]; вернуть отмену. */
+    fun after(ms: Long, work: () -> Unit): () -> Unit
+
+    suspend fun pause(ms: Long)
+
+    /** Карточки по ref (кэш, потом сервис); нет карточки — нет ключа. */
+    suspend fun fetchTracks(refs: List<String>): Map<String, Track>
+
+    /** Нужен ли сокет — включает и выключает его. */
+    fun keepSocket(on: Boolean)
+
+    /** Сокет сейчас открыт: тогда запасной опрос REST не нужен. */
+    fun connected(): Boolean
+
+    fun say(text: String, actions: List<RoomToastAction>)
+}
+
+class RoomLive(
+    private val deps: RoomLiveDeps,
+    /** Фоновые шаги (`fillTracks`, `sendJoin`, отправка операций): на том же потоке, что и все вызовы. */
+    private val scope: CoroutineScope,
+    var follower: RoomFollower? = null,
+) {
+    /** Что показываем: снимок сервера или наше предсказание поверх него. */
+    val room: StateFlow<Room?> get() = _room.asStateFlow()
+    val invites: StateFlow<List<RoomInvite>> get() = _invites.asStateFlow()
+    val suggestions: StateFlow<List<RoomSuggestion>> get() = _suggestions.asStateFlow()
+    val limit: StateFlow<RoomLimit> get() = _limit.asStateFlow()
+
+    /** Карточки треков очереди (ref → трек), дозаполняются по мере прихода состояния. */
+    val tracks: StateFlow<Map<String, Track>> get() = _tracks.asStateFlow()
+    val loaded: StateFlow<Boolean> get() = _loaded.asStateFlow()
+    val busy: StateFlow<Boolean> get() = _busy.asStateFlow()
+    val clock: StateFlow<ClockEstimate?> get() = _clock.asStateFlow()
+
+    /** Открыть экран комнат (после «Войти» в тосте): ставит приложение при запуске. */
+    var openHook: (() -> Unit)? = null
+
+    private val _room = MutableStateFlow<Room?>(null)
+    private val _invites = MutableStateFlow<List<RoomInvite>>(emptyList())
+    private val _suggestions = MutableStateFlow<List<RoomSuggestion>>(emptyList())
+    private val _limit = MutableStateFlow(RoomLimit.standard)
+    private val _tracks = MutableStateFlow<Map<String, Track>>(emptyMap())
+    private val _loaded = MutableStateFlow(false)
+    private val _busy = MutableStateFlow(false)
+    private val _clock = MutableStateFlow<ClockEstimate?>(null)
+
+    private var roomId: String? = null
+    private var confirmed: Room? = null
+
+    /** Наши операции, которых сервер ещё не подтвердил (уже показаны поверх `confirmed`). */
+    private var pending: List<RoomOp> = emptyList()
+
+    /** Комната, из которой вышли, но сервер ещё не подтвердил выход: `room.leave` повторяем после переподключения. */
+    private var leaving: String? = null
+    private var cancelJoin: (() -> Unit)? = null
+    private var cancelAdvanceTimer: (() -> Unit)? = null
+    private var cancelRollbackTimer: (() -> Unit)? = null
+
+    /** Для какого `комната:rev:трек` автопереход уже отправлен — второй раз на тот же снимок не шлём. */
+    private var advancedKey = ""
+    private var dismissed = emptySet<String>()
+    private var samples: List<ClockSample> = emptyList()
+    private var owner = ""
+    private val asking = mutableSetOf<String>()
+    private var limitLoaded = false
+    private var screens = 0
+
+    /** Экран комнат уже на экране. */
+    val screenIsOpen: Boolean get() = screens > 0
+
+    val usable: Boolean get() = deps.usable()
+    val me: String get() = deps.me()
+
+    /** Часы сервера сейчас (по лучшему из пингов). */
+    fun now(): Long = RoomSync.serverTime(deps.localNow(), _clock.value)
+
+    private fun say(text: String, actions: List<RoomToastAction> = emptyList()) {
+        deps.say(text, actions)
+    }
+
+    private fun resetIfOtherAccount() {
+        if (owner == me) return
+        owner = me
+        clear()
+        leaving = null
+        _invites.value = emptyList()
+        dismissed = emptySet()
+        _loaded.value = false
+    }
+
+    /** Забыть текущую комнату (вышли, закрыли, сменили аккаунт); плеер останавливаем. */
+    private fun clear() {
+        roomId = null
+        confirmed = null
+        _room.value = null
+        _suggestions.value = emptyList()
+        pending = emptyList()
+        cancelRollback()
+        cancelJoinTimer()
+        cancelAdvance()
+        follower?.stop()
+        keepSocket()
+    }
+
+    private fun cancelJoinTimer() {
+        cancelJoin?.invoke()
+        cancelJoin = null
+    }
+
+    private fun cancelAdvance() {
+        cancelAdvanceTimer?.invoke()
+        cancelAdvanceTimer = null
+    }
+
+    private fun cancelRollback() {
+        cancelRollbackTimer?.invoke()
+        cancelRollbackTimer = null
+    }
+
+    /** Сокет нужен, пока открыт экран, есть комната или выход ещё не подтверждён. */
+    private fun keepSocket() {
+        deps.keepSocket(usable && (screens > 0 || roomId != null || _room.value?.closed == false || leaving != null))
+    }
+
+    /** Шаг, чей сбой не показываем (повтор придёт позже); отмена идёт дальше. */
+    private suspend inline fun <T> attempt(block: () -> T): T? = try {
+        block()
+    } catch (cancel: CancellationException) {
+        throw cancel
+    } catch (_: Exception) {
+        null
+    }
+
+    // --- экран и сокет
+
+    /** Экран «Комнаты» открыт: сокет держим, а пока соединения нет — опрашиваем REST (`watch`). */
+    fun screenOpened() {
+        screens += 1
+        keepSocket()
+    }
+
+    fun screenClosed() {
+        screens = maxOf(0, screens - 1)
+        keepSocket()
+    }
+
+    /** Пока экран открыт: комнаты и приглашения с сервера сразу и раз в [POLL_MS] (запасной путь без сокета). Кончается отменой. */
+    suspend fun watch() {
+        screenOpened()
+        try {
+            load()
+            while (true) {
+                deps.pause(POLL_MS)
+                currentCoroutineContext().ensureActive()
+                // сокет жив — всё приходит событиями; опрашиваем, только пока соединения нет
+                if (!deps.connected()) load()
+            }
+        } finally {
+            screenClosed()
+        }
+    }
+
+    /** Нет входа в аккаунт или включён офлайн — комнаты у нас нет, плеер отпускаем. */
+    fun syncUsable() {
+        if (!usable) clear()
+    }
+
+    /** Сокет открылся (в том числе после обрыва): часы, повторный вход и выход, свежее состояние. */
+    fun onConnected() {
+        if (!usable) return
+        scope.launch { measureClock() }
+        scope.launch { sendJoin() }
+        scope.launch { sendLeave() }
+        scope.launch { load() }
+    }
+
+    private suspend fun measureClock() {
+        for (i in 0 until RoomSync.CLOCK_SAMPLES) {
+            if (i > 0) deps.pause(PING_GAP_MS)
+            attempt { deps.send(RoomWire.ping(deps.localNow())) }
+        }
+    }
+
+    private suspend fun sendJoin() {
+        val id = roomId ?: return
+        attempt { deps.send(RoomWire.join(id)) } // связи нет — уйдёт при следующем открытии сокета
+    }
+
+    /** Кадр сокета (`room.*` и `pong`); чужие типы молча отбрасываются. */
+    fun receive(text: String) {
+        if (!usable) return syncUsable()
+        resetIfOtherAccount()
+        when (val event = RoomWire.parse(text) ?: return) {
+            is RoomEvent.Pong -> onPong(sent = event.t0, server = event.serverTs)
+            is RoomEvent.State -> onState(event.room)
+            is RoomEvent.Error -> onError(event.room, event.code)
+            is RoomEvent.Suggested -> onSuggested(event.room, event.by, event.ref)
+            is RoomEvent.Invite -> onInvite(event.roomId, event.from)
+        }
+    }
+
+    // --- события
+
+    private fun onPong(sent: Long, server: Long) {
+        samples = (samples + ClockSample(sent = sent, server = server, received = deps.localNow()))
+            .takeLast(RoomSync.CLOCK_SAMPLES * 2)
+        _clock.value = RoomSync.clockOffset(samples)
+    }
+
+    fun onState(snapshot: Room) {
+        if (snapshot.id == leaving) return onLeaveState(snapshot)
+        if (snapshot.id != roomId) return
+        cancelJoinTimer()
+        val base = confirmed
+        // не новее последнего снимка — это повтор или опоздавший: наше предсказание и таймер отката не трогаем
+        if (base != null && base.id == snapshot.id && snapshot.rev <= base.rev) return
+        // `rev` растёт на 1 за принятую операцию: сервер принял столько наших, на сколько вырос `rev`; остальные — поверх
+        val taken = if (base == null) 0 else maxOf(0, snapshot.rev - base.rev)
+        confirmed = snapshot
+        pending = pending.drop(taken)
+        if (pending.isEmpty()) cancelRollback()
+        adopt(predicted(snapshot))
+    }
+
+    /** Снимок сервера с нашими неподтверждёнными операциями поверх; операция, которая больше не проходит, и всё после неё — отброшены. */
+    private fun predicted(base: Room): Room {
+        var current = base
+        val kept = mutableListOf<RoomOp>()
+        for (op in pending) {
+            val next = RoomCore.apply(current, me, op, now(), Int.MAX_VALUE).roomOrNull ?: break
+            current = next
+            kept += op
+        }
+        pending = kept
+        return current
+    }
+
+    /** Показать комнату (снимок сервера или предсказание), подтянуть карточки треков, плеер — под комнату. */
+    private fun adopt(room: Room) {
+        _room.value = room
+        val refs = room.queue.map { it.ref }
+        scope.launch { fillTracks(refs) }
+        if (room.closed) {
+            roomId = null // сервер отписал нас сам; закрытую комнату оставляем на экране
+            pending = emptyList()
+            cancelAdvance()
+            follower?.stop()
+        } else {
+            follower?.follow(room)
+            scheduleAdvance()
+        }
+        keepSocket()
+    }
+
+    private fun onError(errorRoom: String, code: String) {
+        if (errorRoom == leaving) {
+            leaving = null // `not_member` / `closed`: нас там уже нет — выход состоялся
+            keepSocket()
+            return
+        }
+        if (errorRoom != roomId) return
+        say(roomErrorText(code))
+        cancelRollback()
+        cancelJoinTimer()
+        pending = emptyList()
+        val known = confirmed
+        if (known == null) {
+            // не пустили (нет мест, закрыта, не звали): комнаты у нас нет
+            roomId = null
+            _room.value = null
+            keepSocket()
+            return
+        }
+        if (code == "not_member") return clear() // убрали, пока нас не было на связи: комнаты больше нет
+        if (code == "closed") {
+            if (!known.isMember(me)) return clear()
+            val closed = known.copy(closed = true, playing = false)
+            confirmed = closed
+            return adopt(closed)
+        }
+        adopt(known) // откат предсказания
+    }
+
+    /** Снимок комнаты, из которой выходим: без меня (или закрытая) — выход подтверждён, иначе опоздавший. */
+    private fun onLeaveState(snapshot: Room) {
+        if (!snapshot.closed && snapshot.isMember(me)) return
+        leaving = null
+        keepSocket()
+    }
+
+    private fun onSuggested(id: String, by: String, ref: String) {
+        if (id != roomId) return
+        if (_suggestions.value.any { it.by == by && it.ref == ref }) return
+        _suggestions.value = (_suggestions.value + RoomSuggestion(by, ref)).takeLast(SUGGESTIONS_MAX)
+        scope.launch { fillTracks(listOf(ref)) }
+        say(t("{name} предлагает трек в комнату", mapOf("name" to nameOf(by))))
+    }
+
+    private fun onInvite(id: String, from: String) {
+        dismissed = dismissed - id
+        if (_invites.value.none { it.roomId == id }) _invites.value = _invites.value + RoomInvite(id, from)
+        say(
+            t("{name} зовёт тебя в комнату", mapOf("name" to from)),
+            listOf(
+                RoomToastAction(t("Войти")) {
+                    scope.launch {
+                        accept(id)
+                        if (!screenIsOpen) openHook?.invoke()
+                    }
+                },
+            ),
+        )
+    }
+
+    // --- REST
+
+    /** Моя открытая комната и приглашения; лимиты мест — раз за запуск. */
+    suspend fun load() {
+        if (!usable) return
+        resetIfOtherAccount()
+        loadLimit()
+        val mine = attempt { deps.list() } ?: return
+        _invites.value = mine.invites.filter { it.roomId !in dismissed }
+        // в моих открытых комнатах той, из которой выходим, уже нет — выход состоялся
+        val leavingId = leaving
+        if (leavingId != null && mine.rooms.none { it.id == leavingId }) leaving = null
+        val open = mine.rooms.firstOrNull { !it.closed && it.id != leaving }
+        val id = roomId
+        if (id == null && _room.value == null && open != null) {
+            openRoom(open)
+        } else if (id != null) {
+            // живого соединения нет — снимок из REST (тот же `rev`-фильтр)
+            mine.rooms.firstOrNull { it.id == id }?.let(::onState)
+        }
+        _loaded.value = true
+        keepSocket()
+    }
+
+    private suspend fun loadLimit() {
+        if (limitLoaded) return
+        val found = attempt { deps.limits() } ?: return
+        limitLoaded = true
+        _limit.value = found
+    }
+
+    /** Принять комнату с сервера как свою и подписаться на неё по сокету. */
+    private fun openRoom(room: Room) {
+        clear()
+        roomId = room.id
+        confirmed = room
+        adopt(room)
+        scope.launch { sendJoin() }
+    }
+
+    /** Новая комната (я — хост). [invite] — ники друзей: все проверяются до создания. → удалось ли. */
+    suspend fun create(invite: List<String> = emptyList()): Boolean {
+        if (!usable || _busy.value) return false
+        _busy.value = true
+        try {
+            openRoom(deps.create(invite))
+            return true
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (error: Exception) {
+            say(failText(error))
+            return false
+        } finally {
+            _busy.value = false
+        }
+    }
+
+    /** Позвать друга в текущую комнату. */
+    suspend fun invite(username: String, name: String? = null) {
+        val id = roomId ?: return
+        if (!usable) return
+        val shown = name ?: username
+        try {
+            val sent = deps.invite(id, username)
+            say(if (sent) t("{name} позван в комнату", mapOf("name" to shown)) else t("{name} уже в комнате", mapOf("name" to shown)))
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (error: Exception) {
+            say(failText(error))
+        }
+    }
+
+    // --- вход, выход, операции
+
+    /** Войти в комнату, куда позвали. Свою открытую (я хост) не бросаем — закрыть её надо явно. */
+    suspend fun accept(id: String) {
+        if (!usable) return
+        val cur = _room.value
+        if (cur != null && !cur.closed && cur.id != id) {
+            if (cur.host == me) return say(t("Сначала закрой свою комнату"))
+            leave()
+        }
+        _invites.update { list -> list.filter { it.roomId != id } }
+        if (leaving == id) leaving = null // передумали выходить
+        cancelRollback()
+        cancelJoinTimer()
+        pending = emptyList()
+        roomId = id
+        confirmed = null
+        _room.value = null
+        cancelJoin = deps.after(JOIN_TTL_MS) { joinExpired(id) }
+        keepSocket()
+        try {
+            deps.send(RoomWire.join(id))
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (error: Exception) {
+            cancelJoinTimer()
+            roomId = null
+            say(failText(error))
+            keepSocket()
+        }
+    }
+
+    /** Ответа на `room.join` нет: комнату не показываем и не ждём (переподключение пришлёт `room.join` снова, если надо). */
+    private fun joinExpired(id: String) {
+        cancelJoin = null
+        if (roomId != id || confirmed != null) return
+        roomId = null
+        _room.value = null
+        say(roomErrorText("timeout"))
+        keepSocket()
+    }
+
+    /** «Не сейчас»: убираем карточку (сервер отказа не знает — приглашение живёт, пока комната открыта). */
+    fun decline(id: String) {
+        dismissed = dismissed + id
+        _invites.update { list -> list.filter { it.roomId != id } }
+    }
+
+    /** Выйти из комнаты (хост — закрывает её: так решает сервер). */
+    fun leave() {
+        val id = roomId
+        clear()
+        if (id == null) return
+        leaving = id
+        keepSocket()
+        scope.launch { sendLeave() }
+    }
+
+    /** `room.leave`, пока выход не подтверждён: нет связи — сказать, дальше повторит [onConnected]. */
+    private suspend fun sendLeave() {
+        val id = leaving ?: return
+        try {
+            deps.send(RoomWire.leave(id))
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (error: Exception) {
+            say(failText(error))
+        }
+    }
+
+    /** Убрать закрытую комнату с экрана. */
+    fun dismissClosed() {
+        if (_room.value?.closed == true) clear()
+    }
+
+    /** Действие участника: предсказание сразу, отправка — сервер скажет `room.state` или `room.error`. */
+    fun op(operation: RoomOp) {
+        val cur = _room.value ?: return
+        val id = roomId ?: return
+        if (operation is RoomOp.Suggest) {
+            scope.launch { suggest(operation.ref) }
+            return
+        }
+        if (operation == RoomOp.Leave) return leave()
+        when (val result = RoomCore.apply(cur, me, operation, now(), Int.MAX_VALUE)) {
+            is RoomResult.Failure -> if (result.error != RoomError.Noop) say(roomErrorText(result.error.code))
+            is RoomResult.Ok -> {
+                val next = result.room
+                pending = pending + operation
+                _room.value = next
+                follower?.follow(next)
+                scheduleAdvance()
+                cancelRollback()
+                cancelRollbackTimer = deps.after(PREDICT_TTL_MS) { revert() }
+                val message = RoomWire.opMessage(id, operation, confirmed?.rev ?: cur.rev)
+                scope.launch {
+                    try {
+                        deps.send(message)
+                    } catch (cancel: CancellationException) {
+                        throw cancel
+                    } catch (error: Exception) {
+                        say(failText(error))
+                        revert()
+                    }
+                }
+            }
+        }
+    }
+
+    private fun revert() {
+        cancelRollback()
+        pending = emptyList()
+        confirmed?.let(::adopt)
+    }
+
+    /** Лидер: трек доиграл по часам сервера — `next`. Таймер ставим на каждое новое состояние и когда пришла длительность. */
+    private fun scheduleAdvance() {
+        cancelAdvance()
+        val room = _room.value ?: return
+        if (room.closed || !room.playing || room.leader != me || room.pos !in room.queue.indices ||
+            room.pos + 1 >= room.queue.size
+        ) {
+            return
+        }
+        val duration = (_tracks.value[room.queue[room.pos].ref]?.durationMs ?: 0).toLong()
+        val key = advanceKey(room)
+        if (duration <= 0 || key == advancedKey) return
+        val now = now()
+        val wait = maxOf(0L, room.anchor.serverTs - now) + maxOf(0L, duration - RoomCore.anchorPosition(room, now))
+        cancelAdvanceTimer = deps.after(wait) { advance(key) }
+    }
+
+    private fun advanceKey(room: Room): String = "${room.id}:${room.rev}:${room.pos}"
+
+    private fun advance(key: String) {
+        cancelAdvanceTimer = null
+        val room = _room.value ?: return
+        if (advanceKey(room) != key) return
+        advancedKey = key
+        op(RoomOp.Next)
+    }
+
+    /** Предложить трек лидеру и диджеям (состояние комнаты не меняет). */
+    suspend fun suggest(ref: String) {
+        val id = roomId ?: return
+        try {
+            deps.send(RoomWire.suggest(id, ref))
+            say(t("Предложение отправлено"))
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (error: Exception) {
+            say(failText(error))
+        }
+    }
+
+    /** Предложение разобрано: в очередь (если могу) или просто убрать. */
+    fun resolveSuggestion(suggestion: RoomSuggestion, toQueue: Boolean) {
+        _suggestions.update { list -> list.filter { it != suggestion } }
+        if (toQueue) op(RoomOp.QueueAdd(suggestion.ref))
+    }
+
+    fun nameOf(username: String): String {
+        val name = _room.value?.members?.firstOrNull { it.username == username }?.displayName
+        return if (!name.isNullOrEmpty()) name else username
+    }
+
+    // --- треды очереди
+
+    /** Карточка трека: кэш, потом сервис. */
+    suspend fun track(ref: String): Track? {
+        _tracks.value[ref]?.let { return it }
+        val found = deps.fetchTracks(listOf(ref)).withTitles()
+        remember(found)
+        return found[ref]
+    }
+
+    private fun Map<String, Track>.withTitles(): Map<String, Track> = filterValues { it.title.isNotEmpty() }
+
+    private fun remember(found: Map<String, Track>) {
+        if (found.isEmpty()) return
+        _tracks.update { it + found }
+        scheduleAdvance() // могла прийти длительность играющего трека
+    }
+
+    /** Недостающие карточки очереди — пачками: из кэша, остальное у сервиса (плеер ждёт их через [track]). */
+    private suspend fun fillTracks(refs: List<String>) {
+        val seen = mutableSetOf<String>()
+        val need = refs.filter { _tracks.value[it] == null && it !in asking && seen.add(it) }
+        if (need.isEmpty()) return
+        asking.addAll(need)
+        try {
+            for (chunk in need.chunked(FILL_CHUNK)) remember(deps.fetchTracks(chunk).withTitles())
+        } finally {
+            asking.removeAll(need.toSet())
+        }
+    }
+
+    companion object {
+        /** Предсказание держится не дольше: сервер молчит (`noop` без ответа) — возвращаем снимок сервера. */
+        const val PREDICT_TTL_MS = 3000L
+
+        /** Запасной опрос REST, пока экран открыт. */
+        const val POLL_MS = 15_000L
+
+        /** Вошли по приглашению, а сервер молчит (`room.state` / `room.error` нет) — не ждём вечно. */
+        const val JOIN_TTL_MS = 8000L
+        const val TOAST_MS = 8000L
+        private const val PING_GAP_MS = 250L
+        private const val SUGGESTIONS_MAX = 20
+        private const val FILL_CHUNK = 20
+
+        /** Сколько мест в комнате: решает подписка хоста. Свою знаем, чужую — только по тому, что уже сидит больше `free`. */
+        fun roomCapacity(limit: RoomLimit, memberCount: Int, hostIsMeAndDeep: Boolean): Int =
+            if (hostIsMeAndDeep || memberCount > limit.free) limit.deep else limit.free
+
+        /** Коды ошибок комнат, у которых есть свой текст. */
+        private val knownCodes = setOf(
+            "forbidden", "full", "already_open", "not_allowed", "closed", "not_member", "bad_index", "no_user", "not_found",
+            "self", "too_many", "no_live", "signed_out",
+        )
+
+        /** Код ошибки сервера или ядра → текст без технических кодов. */
+        fun roomErrorText(code: String): String = when (code) {
+            "forbidden" -> t("У этой роли нет на это прав")
+            "full" -> t("В комнате нет мест")
+            "already_open" -> t("У тебя уже есть открытая комната — закрой её или выйди")
+            "not_allowed" -> t("Этого человека нельзя позвать: он не в друзьях или закрыл приглашения")
+            "closed" -> t("Комната закрыта")
+            "not_member" -> t("Ты не в комнате")
+            "bad_index" -> t("Так нельзя: этот трек играет или очередь кончилась")
+            "no_user" -> t("Этого участника уже нет в комнате")
+            "not_found" -> t("Не нашлось: комнаты или человека нет")
+            "self" -> t("Себя звать не нужно")
+            "too_many" -> t("Столько людей сразу позвать нельзя")
+            "no_live" -> t("Нет связи с сервером — комната подключится, когда она появится")
+            "signed_out" -> t("Нужно войти в аккаунт")
+            else -> t("Не получилось: попробуй ещё раз")
+        }
+
+        /** Ошибка запроса → текст для тоста: код комнат — его текст, сеть и офлайн — готовое сообщение клиента. */
+        fun failText(error: Throwable): String {
+            val api = error as? ApiError ?: return roomErrorText("")
+            if (api.code in knownCodes || api.message.isEmpty()) return roomErrorText(api.code)
+            return if (api.code.startsWith("banned") || api.code == ApiError.BANNED_CODE) roomErrorText("") else api.text()
+        }
+    }
+}

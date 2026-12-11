@@ -27,6 +27,8 @@ import com.folzy.sonar.core.model.Track
 import com.folzy.sonar.core.net.Http
 import com.folzy.sonar.core.net.OfflineFlag
 import com.folzy.sonar.core.providers.GVideo
+import com.folzy.sonar.core.rooms.RoomContext
+import com.folzy.sonar.core.rooms.RoomRules
 import com.folzy.sonar.core.blend.BlendPhase
 import com.folzy.sonar.playback.blend.BlendPlayerDeck
 import com.folzy.sonar.playback.blend.BlendUiState
@@ -107,11 +109,25 @@ class PlaybackService : MediaLibraryService() {
     internal var order: List<Int> = emptyList()
     private var queueView: List<Track> = emptyList()
     internal var pos = 0
+    /** Повтор, который выбрал человек (его видит экран); в комнате не действует — [repeat]. */
+    internal var ownRepeat = RepeatMode.Off
+
+    /** Повтор, который работает: в комнате очередь ведёт сервер — повтора нет (`RoomRules.loop`). */
     @set:JvmName("assignRepeat") // иначе клэш JVM-подписи с `setRepeat` / `setShuffle` ниже
-    internal var repeat = RepeatMode.Off
+    internal var repeat: RepeatMode
+        get() = RoomRules.loop(ownRepeat, inRoom)
+        set(value) {
+            ownRepeat = value
+        }
     @set:JvmName("assignShuffle")
     internal var shuffle = false
     internal var context: String? = null
+
+    /** Играет комната (`RoomPlayback`): контекст `room:<id>`. Скорость — комнатная, тон не меняется, повтора и Волны нет. */
+    internal val inRoom: Boolean get() = RoomContext.isRoom(context)
+
+    // комната со стороны плеера: подстройка скорости и «пауза не от комнаты» — `ServiceRoom.kt`
+    private val room = ServiceRoom()
 
     // загрузка текущего трека
     private var loadGen = 0
@@ -201,7 +217,8 @@ class PlaybackService : MediaLibraryService() {
             .build()
 
     /** Эквалайзер — у обоих плееров, скорость и тон — только у главного (уходящий доигрывает со своей). */
-    private fun applySound(state: SoundState = SoundPrefs.of(this).state.value) {
+    private fun applySound(own: SoundState = SoundPrefs.of(this).state.value) {
+        val state = RoomSound.effective(own, inRoom, room.rate)
         fxByPlayer.values.forEach { it.applyEqualizer(state) }
         if (!decks.holdingRate) fxByPlayer.getValue(exo).apply(exo, state)
     }
@@ -244,6 +261,7 @@ class PlaybackService : MediaLibraryService() {
         order = QueueMath.makeOrder(tracks.size, index, shuffle)
         pos = maxOf(0, order.indexOf(index))
         context = newContext
+        room.release()
         beginUserLoad()
         rebuildQueueView()
         loadCurrent(autoplay = true, newAttempt = Attempt.Plain, startMs = 0)
@@ -253,6 +271,7 @@ class PlaybackService : MediaLibraryService() {
         if (currentTrack == null) return
         if (loading) {
             wantPlay = !wantPlay
+            room.onPlayWanted(wantPlay, inRoom)
             publish()
             return
         }
@@ -280,10 +299,50 @@ class PlaybackService : MediaLibraryService() {
     internal fun pause() {
         if (loading) {
             wantPlay = false
+            room.onPlayWanted(false, inRoom)
             publish()
             return
         }
         exo.pause()
+    }
+
+    // Комната (`ServiceRoom.kt`)
+
+    /** Включить, если не играет. */
+    internal fun resume() {
+        if (!isWantingToPlay()) toggle()
+    }
+
+    internal fun livePositionMs(): Long? = if (loading || currentTrack == null) null else exo.currentPosition.coerceAtLeast(0)
+
+    /** Скорость комнаты (подтяжка к часам сервера); null — 1×. Свои скорость и тон в комнате не действуют (`RoomSound`). */
+    internal fun setRoomRate(rate: Float?) {
+        if (room.setRate(rate)) applySound()
+    }
+
+    /** Пауза по воле комнаты (лидер остановил, трек ещё не стартовал): это не «пауза не от комнаты». */
+    internal fun pauseForRoom() {
+        room.pauseForRoom { pause() }
+        publish()
+    }
+
+    /** Пришло новое состояние комнаты — снова ведёт она. */
+    internal fun releaseRoomHold() {
+        room.release()
+        publish()
+    }
+
+    /** Вышли из комнаты (или она закрылась): играл её трек — пауза и контекст сброшен, звук снова свой, повтор — свой. */
+    internal fun endRoom() {
+        room.end()
+        if (!inRoom) {
+            applySound()
+            return
+        }
+        pauseForRoom()
+        context = null
+        applySound()
+        resyncPreloaded()
     }
 
     internal fun next() {
@@ -358,6 +417,7 @@ class PlaybackService : MediaLibraryService() {
         if (!wasEmpty) return
         waveDriver.queueReplaced()
         context = null
+        room.release()
         beginUserLoad()
         loadCurrent(autoplay = true, newAttempt = Attempt.Plain, startMs = 0)
     }
@@ -367,7 +427,7 @@ class PlaybackService : MediaLibraryService() {
         val hit = { track: Track -> QueueDrop.hit(track, keys, WaveStore.state.value.active && !recap.isActive) }
         editQueue { it.droppingUpcoming(hit) }
         currentTrack?.takeIf(hit)?.let { next() }
-        waveDriver.topUpIfNeeded()
+        if (!inRoom) waveDriver.topUpIfNeeded()
     }
 
     /**
@@ -593,7 +653,8 @@ class PlaybackService : MediaLibraryService() {
 
     /** Пора подгружать следующий (`PlaybackPlan.shouldPreload`): зовётся из тикера и когда трек сменился или заиграл. */
     private fun maybePreload() {
-        if (!recap.isActive) waveDriver.topUpIfNeeded()
+        // в комнате очередь общая: Волна и «похожие» к ней не дописываются
+        if (!recap.isActive && !inRoom) waveDriver.topUpIfNeeded()
         // «до конца трека»: следующий не подгружаем — после этого трека плеер должен остановиться
         if (loading || exo.mediaItemCount != 1 || sleep.isEndOfTrack) return
         // с кроссфейдом или сведением следующий ждёт во втором деке (`ServiceDecks`), а не в плейлисте этого плеера
@@ -715,6 +776,7 @@ class PlaybackService : MediaLibraryService() {
 
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
             if (loading) return
+            room.onPlayWanted(playWhenReady, inRoom)
             if (playWhenReady) decks.onResume() else decks.onPause()
         }
 
@@ -760,14 +822,17 @@ class PlaybackService : MediaLibraryService() {
         get() = decks.externalGain
         set(value) = decks.setExternalGain(value)
 
+    /** Звук, который слышно: свой, а в комнате — комнатная скорость без тона (`RoomSound`). */
+    private fun heardSound(): SoundState = RoomSound.effective(SoundPrefs.of(this).state.value, inRoom, room.rate)
+
     private fun decksNeedFastTick(): Boolean {
         if (loading || recap.isActive) return false
-        return decks.needsFastTick(SoundPrefs.of(this).state.value.rate)
+        return decks.needsFastTick(heardSound().rate)
     }
 
     private fun tickDecks() {
         if (loading || recap.isActive) return
-        val sound = SoundPrefs.of(this).state.value
+        val sound = heardSound()
         decks.tick(sound.rate, sound.pitchLinked)
         // «Свести в сет»: следующий из пула ставит сет сам; звук на ПК — телефон очередь не ведёт
         if (PlaybackCommands.forwarder?.isActive != true) SonarApp.blendParty.step()
@@ -857,13 +922,14 @@ class PlaybackService : MediaLibraryService() {
             durationMs = exoDuration ?: track?.durationMs?.toLong() ?: 0,
             queue = queueView,
             pos = pos,
-            repeat = repeat,
+            repeat = ownRepeat,
             shuffle = shuffle,
             isLoading = loading,
             error = failure?.let(TrackFailure::text) ?: waveDriver.notice,
             context = context,
             isRecap = recap.isActive,
             failedRef = if (failure != null && !loading) track?.ref else null,
+            pausedOutsideRoom = room.pausedOutside,
         )
         if (track?.ref != likeShownFor) refreshLikeButton()
     }
@@ -890,6 +956,7 @@ class PlaybackService : MediaLibraryService() {
 
         override fun setWantPlay(play: Boolean) {
             wantPlay = play
+            room.onPlayWanted(play, inRoom)
             publish()
         }
 

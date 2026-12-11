@@ -3,7 +3,9 @@ package com.folzy.sonar.playback
 import android.os.Handler
 import android.os.Looper
 import com.folzy.sonar.SonarApp
+import com.folzy.sonar.core.i18n.t
 import com.folzy.sonar.core.model.Track
+import com.folzy.sonar.core.rooms.RoomContext
 import com.folzy.sonar.playback.wave.WaveMode
 
 // Что `PlaybackService` отдаёт приложению: состояние (`PlaybackState`) и команды (`PlaybackCommands`).
@@ -14,7 +16,8 @@ import com.folzy.sonar.playback.wave.WaveMode
  * остановилась или трек пропущен («Не играет «…»: причина»); текст уже на языке интерфейса. Очищается, когда
  * следующий трек заиграл или пользователь сам запустил что-то. `context` — откуда очередь («Любимые», плейлист),
  * как передали в `play`. `isRecap` — играет трек итогов (`RecapSession`): в «сейчас играет» и историю он не идёт.
- * `failedRef` — ref трека, который не открылся и очередь остановилась (ждёт музыка итогов).
+ * `failedRef` — ref трека, который не открылся и очередь остановилась (ждёт музыка итогов). `pausedOutsideRoom` — в комнате
+ * (`context` = `room:<id>`) плеер на паузе не по воле комнаты: кнопка, гарнитура, фокус (`ServiceRoom.pausedOutside`).
  */
 data class PlaybackState(
     val current: Track? = null,
@@ -30,7 +33,11 @@ data class PlaybackState(
     val context: String? = null,
     val isRecap: Boolean = false,
     val failedRef: String? = null,
+    val pausedOutsideRoom: Boolean = false,
 ) {
+    /** Подпись источника очереди для плашки: в комнате — «Комната», а не служебный `room:<id>` (`contextLabel` iPhone). */
+    val contextLabel: String? get() = if (RoomContext.isRoom(context)) t("Комната") else context
+
     /** «Далее»: что играет после текущего, в порядке игры (с учётом перемешивания) — экран очереди. */
     val upcoming: List<Track> get() = queue.drop(pos + 1)
 }
@@ -45,7 +52,14 @@ object PlaybackCommands {
 
     /** Выход на главный поток; тест подменяет на «сразу» (в JVM-тестах `Looper` не настоящий). */
     internal var poster: (() -> Unit) -> Unit = { run -> main.post { run() } }
-    private val waiting = ArrayDeque<(PlaybackService) -> Unit>()
+
+    /** Мы на главном потоке? Тест подменяет (в JVM-тестах `Looper` не настоящий). */
+    internal var onMain: () -> Boolean = { Looper.myLooper() == Looper.getMainLooper() }
+
+    /** Команда, ждущая сервис. [roomKey] (комната + ref) — только у play комнаты: он в очереди один (`playRoom`). */
+    private class Waiting(val roomKey: Pair<String, String>?, val run: (PlaybackService) -> Unit)
+
+    private val waiting = ArrayDeque<Waiting>()
     private var service: PlaybackService? = null
 
     /**
@@ -58,9 +72,63 @@ object PlaybackCommands {
 
     /** Играть [tracks] с позиции [index]; [context] — откуда очередь (для подписи). Пульт включён — играет ПК. */
     fun play(tracks: List<Track>, index: Int = 0, context: String? = null) {
-        if (forwarder?.forward(tracks, index) == true) return
+        // комната играет на этом устройстве со своими часами: пульт её не перехватывает (как `RoomContext.isRoom` в iOS `play`)
+        if (!RoomContext.isRoom(context) && forwarder?.forward(tracks, index) == true) return
         post { it.startQueue(tracks, index, context) }
     }
+
+    /**
+     * Играть сразу, а не через очередь главного потока: только если мы на нём и сервис поднят; `false` — не вышло, ничего
+     * не сделано. Нужно комнате: ей надо знать, взял ли плеер трек, прямо сейчас (`ServiceRoomPlayer.open`).
+     * Пульт ПК не спрашиваем — так открывают только комнату.
+     */
+    internal fun startNow(tracks: List<Track>, index: Int, context: String?): Boolean {
+        val target = service ?: return false
+        if (!onMain()) return false
+        target.startQueue(tracks, index, context)
+        return true
+    }
+
+    /**
+     * Play комнаты (без пульта ПК) для `ServiceRoomPlayer.open`, когда сразу играть нельзя. Сервис поднят — играет сразу.
+     * Нет — ждёт его запуска, но один: тот же трек уже ждёт — не дублируем, другой — заменяет прежний (старый не сыграет
+     * после нового). Выкинутый переполнением очереди — комната пришлёт снова на следующем шаге.
+     */
+    internal fun playRoom(track: Track, context: String) {
+        val key = context to track.ref
+        poster {
+            val target = service
+            when {
+                target != null -> target.startQueue(listOf(track), 0, context)
+                waiting.any { it.roomKey == key } -> Unit
+                else -> {
+                    waiting.removeAll { it.roomKey != null }
+                    enqueueWaiting(Waiting(key) { it.startQueue(listOf(track), 0, context) })
+                }
+            }
+        }
+    }
+
+    /** Живая позиция ExoPlayer, мс; null — сервис не поднят, мы не на главном потоке или трек ещё открывается. */
+    internal fun livePositionMs(): Long? {
+        val target = service ?: return null
+        return if (onMain()) target.livePositionMs() else null
+    }
+
+    /** Комната: включить плеер (нажали бы play). */
+    fun resume() = post { it.resume() }
+
+    /** Комната: скорость подстройки (1 ± 3 %); null — 1×. Своя скорость и тон в комнате не действуют. */
+    fun setRoomRate(rate: Float?) = post { it.setRoomRate(rate) }
+
+    /** Комната: пауза по воле комнаты — не «пауза не от комнаты». */
+    fun pauseForRoom() = post { it.pauseForRoom() }
+
+    /** Комната: пришло новое состояние — снова ведёт она, чужая пауза снята. */
+    fun releaseRoomHold() = post { it.releaseRoomHold() }
+
+    /** Комната кончилась: играл её трек — пауза и контекст сброшен, звук снова свой. */
+    fun endRoom() = post { it.endRoom() }
 
     /** Пауза / продолжить. */
     fun toggle() = post { it.toggle() }
@@ -166,19 +234,26 @@ object PlaybackCommands {
             if (target != null) {
                 action(target)
             } else {
-                // переполнение — выкидываем самую старую: свежая команда важнее
-                if (waiting.size >= MAX_WAITING) waiting.removeFirst()
-                waiting.addLast(action)
+                enqueueWaiting(Waiting(null, action))
             }
         }
+    }
+
+    // переполнение — выкидываем самую старую: свежая команда важнее
+    private fun enqueueWaiting(command: Waiting) {
+        if (waiting.size >= MAX_WAITING) waiting.removeFirst()
+        waiting.addLast(command)
     }
 
     /** Сколько команд ждёт запуска сервиса — только для тестов (сервис в юнит-тесте не поднять). */
     internal val waitingCount: Int get() = waiting.size
 
+    /** Забыть ждущие команды — только для тестов: очередь ожидания общая на процесс и держит не больше [MAX_WAITING]. */
+    internal fun clearWaiting() = waiting.clear()
+
     internal fun attach(target: PlaybackService) {
         service = target
-        while (waiting.isNotEmpty()) waiting.removeFirst()(target)
+        while (waiting.isNotEmpty()) waiting.removeFirst().run(target)
     }
 
     internal fun detach(target: PlaybackService) {

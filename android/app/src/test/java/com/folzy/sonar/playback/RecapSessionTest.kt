@@ -67,6 +67,19 @@ class RecapSessionTest {
     }
 
     @Test
+    fun ownRepeatSurvivesRecapAndReturnsAfterIt() {
+        // захват отдаёт свой повтор человека (в комнате рабочий всегда Off — `ServiceRecapHost.capture` берёт `ownRepeat`)
+        val host = FakeHost(playing.copy(repeat = RepeatMode.One))
+        val session = RecapSession(host)
+
+        session.begin(track("sc:top"), "Итоги")
+        assertEquals(RepeatMode.One, host.loaded!!.repeat)
+
+        session.end()
+        assertEquals(RepeatMode.One, host.loaded!!.repeat)
+    }
+
+    @Test
     fun endRestoresPreviousQueueOnPauseAtTheSameSecondWithFullVolume() {
         val host = FakeHost(playing)
         val session = RecapSession(host)

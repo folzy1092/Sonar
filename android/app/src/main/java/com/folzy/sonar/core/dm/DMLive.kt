@@ -31,9 +31,10 @@ import okhttp3.WebSocketListener
 // Сторож офлайна (`OfflineGuard`) сокет видит только при рукопожатии, поэтому офлайн и выход закрывают сокет сами —
 // сразу, а не через круг цикла. Мёртвый TCP (сменили сеть) ловит пинг OkHttp раз в 15 с. Сквозного шифрования нет — сервер видит текст.
 //
-// Отличие от iPhone: там цикл идёт, пока открыт экран сообщений; здесь — пока вошли в аккаунт и приложение на переднем плане
-// (`start` / `stopAndForget` по событиям аккаунта, `setForeground` по процессу), чтобы счётчик непрочитанных и значок жили
-// и вне экрана — как подписка `listenGlobal` на ПК. Хранилища друзей и групповых чатов сюда не вшиты: что в сокете не про ЛС,
+// Отличие от iPhone: там цикл идёт, пока открыт экран сообщений или комнаты держат сокет (`RoomSocketKeeper`); здесь — пока
+// вошли в аккаунт и приложение на переднем плане (`start` / `stopAndForget` по событиям аккаунта, `setForeground` по процессу)
+// или комнаты держат сокет и в фоне (`keep`), чтобы счётчик непрочитанных и значок жили и вне экрана — как подписка
+// `listenGlobal` на ПК. Хранилища друзей и групповых чатов сюда не вшиты: что в сокете не про ЛС,
 // уходит в [DMLiveHooks].
 
 /** Включатель ЛС для `SessionHooks`: в приложении — [DMLive], в тестах — подставной. */
@@ -66,6 +67,9 @@ interface DMLiveHooks {
 
     /** Шаг опроса без сокета: тем же шагом перечитать открытый групповой чат (на iPhone — `GroupsStore.loadChat`). */
     suspend fun onPollWithoutSocket() = Unit
+
+    /** Сокет открылся (и после каждого переподключения): комнатам пора мерить часы и входить заново. */
+    fun onLiveOpen() = Unit
 }
 
 /** События одного соединения. */
@@ -79,6 +83,9 @@ interface LiveSink {
 }
 
 interface LiveSocket {
+    /** Текст в сокет; `false` — не принят (соединение закрыто или очередь переполнена). */
+    fun send(text: String): Boolean
+
     fun close()
 }
 
@@ -121,6 +128,8 @@ object OkHttpLiveConnector : LiveConnector {
             },
         )
         return object : LiveSocket {
+            override fun send(text: String): Boolean = ws.send(text)
+
             override fun close() {
                 ws.close(CLOSE_GOING_AWAY, null)
             }
@@ -171,6 +180,9 @@ class DMLive(
 
     private var started = false
     private var foreground = startsInForeground
+
+    /** Сокет нужен и в фоне (комнаты: хост заблокировал экран — через `HOST_GRACE_S` сервер закроет комнату у всех). */
+    private var keepAlive = false
     private var loop: Job? = null
 
     // Состояние соединения — только под `lock`.
@@ -218,6 +230,7 @@ class DMLive(
             failures = 0
             retryAtMs = 0
             rejectedToken = null
+            keepAlive = false
         }
         reconcile()
         disconnect()
@@ -225,16 +238,35 @@ class DMLive(
         _lastError.value = null
     }
 
-    /** Приложение на переднем плане или нет — по процессу: в фоне сокет закрыт и цикл стоит. */
+    /** Приложение на переднем плане или нет — по процессу: в фоне сокет закрыт и цикл стоит, если комнаты его не держат ([keep]). */
     fun setForeground(on: Boolean) {
-        synchronized(lock) { foreground = on }
+        val hold = synchronized(lock) {
+            foreground = on
+            keepAlive
+        }
         reconcile()
-        if (!on) disconnect()
+        if (!on && !hold) disconnect()
     }
+
+    /**
+     * Держать сокет и цикл и в фоне — пока нужен комнатам (как `RoomSocketKeeper` на iPhone). `false` в фоне закрывает сокет.
+     * Выход из аккаунта ([stopAndForget]) снимает удержание.
+     */
+    fun keep(on: Boolean) {
+        val background = synchronized(lock) {
+            keepAlive = on
+            !foreground
+        }
+        reconcile()
+        if (!on && background) disconnect()
+    }
+
+    /** Цикл и сокет идут: вошли, и приложение на переднем плане или его держат комнаты. Только под `lock`. */
+    private fun isActive(): Boolean = started && (foreground || keepAlive)
 
     private fun reconcile() {
         synchronized(lock) {
-            val active = started && foreground
+            val active = isActive()
             if (active && loop == null) {
                 loop = scope.launch { run() }
             } else if (!active) {
@@ -422,7 +454,7 @@ class DMLive(
         val link = Link(tok)
         synchronized(lock) {
             // пока шёл опрос, ушли в фон или вышли из аккаунта — сокет не открывать
-            if (current != null || !started || !foreground) return
+            if (current != null || !isActive()) return
             current = link
         }
         link.socket = connector.open(url, tok, link)
@@ -432,10 +464,24 @@ class DMLive(
 
     /** Закрыть сокет сразу: зовёт офлайн, выход и уход в фон. Это наше закрытие — паузу переподключения не растит. */
     fun disconnect() {
-        val link = synchronized(lock) { current.also { current = null } } ?: return
+        val link = synchronized(lock) {
+            current.also {
+                current = null
+                _connected.value = false
+            }
+        } ?: return
         link.dead = true
         link.socket?.close()
-        _connected.value = false
+    }
+
+    /**
+     * Сырое сообщение в открытый сокет (комнаты, `RoomLive`): сокета нет или он не открыт — [ApiError] `no_live`, а не молчание
+     * (как `DMStore.sendRaw` на iPhone). Второго соединения не открываем.
+     */
+    fun sendRaw(text: String) {
+        val link = synchronized(lock) { current }
+        val sent = link != null && link.open && link.socket?.send(text) == true
+        if (!sent) throw ApiError(0, NO_LIVE_CODE, "")
     }
 
     private fun handle(text: String) {
@@ -483,8 +529,18 @@ class DMLive(
         @Volatile
         var dead = false
 
+        /** Рукопожатие прошло: в сокет уже можно писать. */
+        @Volatile
+        var open = false
+
         override fun onOpen() {
-            if (!dead) _connected.value = true
+            // `open` и `connected` — под тем же замком, что и `disconnect`: закрытая ссылка «открытой» уже не станет
+            synchronized(lock) {
+                if (dead || current !== this) return
+                open = true
+                _connected.value = true
+            }
+            hooks.onLiveOpen()
         }
 
         override fun onText(text: String) {
@@ -506,9 +562,13 @@ class DMLive(
                 failures += 1
                 retryAtMs = now() + LivePolicy.backoffMs(failures)
                 if (code == LivePolicy.CLOSE_UNAUTHORIZED) rejectedToken = token
+                _connected.value = false
             }
-            _connected.value = false
         }
     }
 
+    companion object {
+        /** Код ошибки [sendRaw]: сокет не открыт. */
+        const val NO_LIVE_CODE = "no_live"
+    }
 }

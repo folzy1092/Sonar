@@ -4,11 +4,12 @@ import com.folzy.sonar.core.model.Track
 
 // Доступ музыки итогов и волны к очереди и ExoPlayer сервиса. Правила — `RecapSession` и `WaveDriver`; здесь только
 // чтение и запись очереди `PlaybackService` (его `internal`-поля) — поведение то же, что было внутри сервиса.
+// Повтор в снимке — свой (`ownRepeat`), а не рабочий `repeat`: в комнате тот всегда Off, итоги затёрли бы выбор человека.
 
 /** Музыка итогов: снимок очереди, возврат, громкость, пауза, закрытие прослушивания. */
 internal class ServiceRecapHost(private val service: PlaybackService) : RecapHost {
     override fun capture() = with(service) {
-        RecapSnapshot(tracks, order, pos, context, repeat, shuffle, if (loading) loadStartMs else exo.currentPosition)
+        RecapSnapshot(tracks, order, pos, context, ownRepeat, shuffle, if (loading) loadStartMs else exo.currentPosition)
     }
 
     override fun load(snapshot: RecapSnapshot, autoplay: Boolean) = with(service) {
@@ -16,7 +17,7 @@ internal class ServiceRecapHost(private val service: PlaybackService) : RecapHos
         order = snapshot.order
         pos = snapshot.pos
         context = snapshot.context
-        repeat = snapshot.repeat
+        ownRepeat = snapshot.repeat
         shuffle = snapshot.shuffle
         beginUserLoad()
         rebuildQueueView()

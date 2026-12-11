@@ -74,7 +74,7 @@ fun QueueSheet(player: PlayerController, onDismiss: () -> Unit) {
     ) {
         Column(Modifier.navigationBarsPadding()) {
             Text(
-                text = PlayerContext.label(state.context, t("Очередь")),
+                text = PlayerContext.label(state.contextLabel, t("Очередь")),
                 style = TypeScale.sub.style(),
                 color = Theme.text,
                 maxLines = 1,

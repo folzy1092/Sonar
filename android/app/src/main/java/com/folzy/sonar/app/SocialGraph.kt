@@ -6,14 +6,27 @@ import com.folzy.sonar.core.community.GroupsCache
 import com.folzy.sonar.core.community.GroupsStore
 import com.folzy.sonar.core.dm.DMLive
 import com.folzy.sonar.core.dm.LiveWiring
+import com.folzy.sonar.core.model.Track
 import com.folzy.sonar.core.net.OfflineFlag
+import com.folzy.sonar.core.providers.MusicCore
+import com.folzy.sonar.core.rooms.RoomFollower
+import com.folzy.sonar.core.rooms.RoomLive
+import com.folzy.sonar.core.rooms.RoomLiveDepsLive
+import com.folzy.sonar.core.rooms.RoomToast
+import com.folzy.sonar.core.rooms.RoomTracks
 import com.folzy.sonar.core.social.ApiFriends
 import com.folzy.sonar.core.social.ApiInbox
 import com.folzy.sonar.core.social.CollabClient
 import com.folzy.sonar.core.social.FriendsStore
 import com.folzy.sonar.core.social.InboxStore
+import com.folzy.sonar.core.storage.LibraryStore
+import com.folzy.sonar.playback.PlaybackService
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
 
 /**
  * Всё, что про людей: друзья, входящие, совместные плейлисты, личные сообщения (с сокетом `/api/live`), «Сообщество» и
@@ -32,6 +45,16 @@ class SocialGraph(
     /** Процесс уже на переднем плане в момент создания сокета ЛС (вход после запуска окна). */
     private val startsInForeground: () -> Boolean,
     private val log: (String) -> Unit,
+    /** Ядро сервисов: карточки треков комнат, которых нет на телефоне. */
+    private val music: () -> MusicCore,
+    /** Медиатека: Любимые — первый источник карточек для комнат. */
+    private val library: () -> LibraryStore,
+    /** Очередь плеера — второй источник карточек для комнат. */
+    private val playerQueue: () -> List<Track> = { PlaybackService.state.value.queue },
+    /** Главный поток: `RoomLive` однопоточный, а хуки сокета приходят с потока OkHttp. */
+    private val mainScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
+    /** Плеер-«ведомый» комнаты (`RoomPlayback` поверх сервиса) — ставит `SonarApp`; в тестах нет. */
+    private val roomFollower: (RoomLive) -> RoomFollower? = { null },
 ) {
     @Volatile
     private var appInForeground = false
@@ -98,15 +121,52 @@ class SocialGraph(
                 onGroup = groups::receive,
                 onInbox = inbox::receive,
                 pollOpenChat = groups::pollOpenChat,
+                onRoom = { frame -> mainScope.launch { rooms.receive(frame) } },
+                onOpened = { mainScope.launch { rooms.onConnected() } },
+                roomsCreated = { roomsDelegate.isInitialized() },
             )
         }
     }
     val dm: DMLive by dmDelegate
 
+    private val roomDeps: RoomLiveDepsLive by lazy {
+        RoomLiveDepsLive(
+            api = api,
+            dm = { dm },
+            scope = mainScope,
+            username = username,
+            hasSession = hasSession,
+            knownTracks = { library().liked.value + playerQueue() },
+            serviceTracks = { refs -> RoomTracks.fromServices(music(), refs) },
+        )
+    }
+
+    /**
+     * Комнаты совместного прослушивания (К2): REST и сокет `/api/live` через [dm] (`room.*` и `pong` приходят из `LiveWiring`
+     * на главном потоке, открытие сокета — `onConnected`). Создаются по первому обращению (экран комнат, приглашение): сокет
+     * и кадры `LiveWiring` им шлёт, только когда они уже есть. Плеер-«ведомый» — [roomFollower] от `SonarApp`. Офлайн или выход
+     * из аккаунта забывают комнату сразу (`syncUsable`), как `DMStore.disconnect` на iPhone.
+     */
+    private val roomsDelegate = lazy {
+        RoomLive(roomDeps, mainScope).also { live ->
+            live.follower = roomFollower(live)
+            mainScope.launch { OfflineFlag.state.collect { live.syncUsable() } }
+            // созданы, когда сокет уже открыт (первый экран комнат, приглашение), — `onLiveOpen` мы пропустили: часы и список сейчас
+            mainScope.launch { if (dm.connected.value) live.onConnected() }
+        }
+    }
+    val rooms: RoomLive by roomsDelegate
+
+    /** Последний тост комнат («зовёт тебя в комнату», ошибки); экран комнат показывает его и закрывает через [dismissRoomToast]. */
+    val roomToasts: StateFlow<RoomToast?> get() = roomDeps.toasts
+
+    fun dismissRoomToast(id: Long) = roomDeps.dismissToast(id)
+
     /** Вышли из аккаунта: друзья и входящие прошлого пользователя уходят. */
     fun resetSocial() {
         friends.reset()
         inbox.reset()
+        if (roomsDelegate.isInitialized()) mainScope.launch { rooms.syncUsable() }
         // `reset` остановил опрос входящих; приложение на переднем плане — он нужен и без входа (запросы сами молчат)
         syncInboxPolling()
     }

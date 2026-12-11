@@ -170,7 +170,7 @@ private fun LocalFullPlayerScreen(
                 lyricsContent(Modifier.weight(1f).fillMaxWidth())
             } else {
                 PlayerTopBar(
-                    contextLabel = PlayerContext.label(state.context, t("Очередь")),
+                    contextLabel = PlayerContext.label(state.contextLabel, t("Очередь")),
                     contextIcon = PlayerContext.icon(state.context, likedLabel = t("Любимые"), mixLabel = t("Sonar Mix")),
                     hasTrack = true,
                     onClose = onClose,

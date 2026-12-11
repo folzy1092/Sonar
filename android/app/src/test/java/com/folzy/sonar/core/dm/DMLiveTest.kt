@@ -1,11 +1,14 @@
 package com.folzy.sonar.core.dm
 
 import com.folzy.sonar.core.account.ApiClient
+import com.folzy.sonar.core.account.ApiError
 import com.folzy.sonar.core.storage.InMemorySecretStore
 import com.folzy.sonar.core.account.SessionVault
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 import kotlin.test.fail
@@ -29,6 +32,16 @@ class DMLiveTest {
     private class FakeSocket(val url: String, val token: String, val sink: LiveSink) : LiveSocket {
         @Volatile
         var closed = false
+
+        val sent = CopyOnWriteArrayList<String>()
+
+        @Volatile
+        var accepts = true
+
+        override fun send(text: String): Boolean {
+            if (accepts) sent += text
+            return accepts
+        }
 
         override fun close() {
             closed = true
@@ -186,6 +199,60 @@ class DMLiveTest {
     }
 
     @Test
+    fun sendRawWithoutSocketThrowsNoLive() {
+        val live = live()
+        val error = assertFailsWith<ApiError> { live.sendRaw("""{"type":"ping"}""") }
+        assertEquals(DMLive.NO_LIVE_CODE, error.code)
+    }
+
+    @Test
+    fun sendRawBeforeHandshakeThrowsAndAfterGoesToSocket() {
+        val live = live()
+        live.start()
+        await("первый сокет") { connector.opened.size == 1 }
+        val socket = connector.opened[0]
+        assertFailsWith<ApiError> { live.sendRaw("early") }
+        socket.sink.onOpen()
+        // `Link.socket` привязывается сразу после `connector.open` — даём ему секунду
+        await("отправка в открытый сокет") { runCatching { live.sendRaw("""{"type":"ping"}""") }.isSuccess }
+        assertEquals(listOf("""{"type":"ping"}"""), socket.sent.toList())
+    }
+
+    @Test
+    fun sendRawRejectedBySocketThrowsNoLive() {
+        val live = startedLive()
+        connector.opened[0].accepts = false
+        assertEquals(DMLive.NO_LIVE_CODE, assertFailsWith<ApiError> { live.sendRaw("x") }.code)
+    }
+
+    @Test
+    fun sendRawAfterDisconnectThrows() {
+        val live = startedLive()
+        live.disconnect()
+        assertFailsWith<ApiError> { live.sendRaw("x") }
+    }
+
+    @Test
+    fun onLiveOpenFiresOnEachOpenOfCurrentSocketOnly() {
+        val live = live()
+        val opened = AtomicInteger()
+        live.hooks = object : DMLiveHooks {
+            override fun onLiveOpen() {
+                opened.incrementAndGet()
+            }
+        }
+        live.start()
+        await("первый сокет") { connector.opened.size == 1 }
+        assertEquals(0, opened.get())
+        connector.opened[0].sink.onOpen()
+        assertEquals(1, opened.get())
+        // чужое (уже закрытое нами) соединение хук не зовёт
+        live.disconnect()
+        connector.opened[0].sink.onOpen()
+        assertEquals(1, opened.get())
+    }
+
+    @Test
     fun nonDmEventsGoToHooks() {
         val live = startedLive()
         val groups = CopyOnWriteArrayList<JsonObject>()
@@ -281,6 +348,71 @@ class DMLiveTest {
         assertEquals(requestsAfter, requests.size)
         live.setForeground(true)
         await("сокет снова") { connector.opened.size == 2 }
+    }
+
+    @Test
+    fun keepHoldsSocketOpenInBackground() {
+        val live = startedLive()
+        live.keep(true)
+        live.setForeground(false)
+        quiet()
+        assertFalse(connector.opened[0].closed)
+        assertEquals(1, connector.opened.size)
+        assertTrue(live.connected.value)
+    }
+
+    @Test
+    fun keepOpensSocketInBackgroundWhenStarted() {
+        val live = live(foreground = false)
+        live.start()
+        quiet()
+        assertEquals(0, connector.opened.size)
+        live.keep(true)
+        await("сокет в фоне") { connector.opened.size == 1 }
+    }
+
+    @Test
+    fun releasingKeepInBackgroundClosesSocket() {
+        val live = startedLive()
+        live.keep(true)
+        live.setForeground(false)
+        quiet()
+        live.keep(false)
+        await("сокет закрыт") { connector.opened[0].closed }
+        assertFalse(live.connected.value)
+    }
+
+    @Test
+    fun releasingKeepInForegroundLeavesSocketAlone() {
+        val live = startedLive()
+        live.keep(true)
+        live.keep(false)
+        quiet()
+        assertFalse(connector.opened[0].closed)
+    }
+
+    @Test
+    fun signedOutDropsKeep() {
+        val live = startedLive()
+        live.keep(true)
+        live.setForeground(false)
+        live.stopAndForget()
+        await("сокет закрыт") { connector.opened[0].closed }
+        live.start()
+        quiet()
+        assertEquals(1, connector.opened.size)
+    }
+
+    @Test
+    fun openAfterDisconnectDoesNotMarkConnected() {
+        val live = live()
+        live.start()
+        await("первый сокет") { connector.opened.size == 1 }
+        val sink = connector.opened[0].sink
+        live.disconnect()
+        sink.onOpen()
+        assertFalse(live.connected.value)
+        assertFailsWith<ApiError> { live.sendRaw("x") }
     }
 
     @Test

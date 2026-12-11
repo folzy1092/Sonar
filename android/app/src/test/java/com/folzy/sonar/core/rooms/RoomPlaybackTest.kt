@@ -1,0 +1,474 @@
+package com.folzy.sonar.core.rooms
+
+import com.folzy.sonar.core.model.Track
+import com.folzy.sonar.playback.RepeatMode
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import org.junit.Test
+import kotlin.math.abs
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+// Плеер под комнату: чистый план (`RoomPlan`) и «ведение» (`RoomPlayback`) с подделкой плеера — те же случаи,
+// что iPhone `RoomPlaybackTests` и ПК `room-playback.test.ts`. Время виртуальное (runTest), ничего не спит.
+@OptIn(ExperimentalCoroutinesApi::class)
+class RoomPlaybackTest {
+    // --- помощники
+
+    private fun room(
+        queue: List<String> = listOf("sc:1", "sc:2"),
+        playing: Boolean = true,
+        serverTs: Long = 1000,
+        position: Long = 0,
+        pos: Int = 0,
+        closed: Boolean = false,
+        rev: Int = 1,
+    ): Room = RoomCore.newRoom("r1", RoomMember(username = "host"), queue, serverTs).copy(
+        playing = playing,
+        anchor = RoomAnchor(serverTs = serverTs, position = position),
+        pos = pos,
+        closed = closed,
+        rev = rev,
+    )
+
+    private fun local(
+        ref: String? = "sc:1",
+        at: Long = 0,
+        duration: Long = 200_000,
+        playing: Boolean = false,
+    ) = RoomLocal(ref = ref, positionMs = at, durationMs = duration, playing = playing)
+
+    // --- контекст
+
+    @Test
+    fun contextMarksRoomPlayback() {
+        assertEquals("room:abc", RoomContext.of("abc"))
+        assertTrue(RoomContext.isRoom("room:abc"))
+        assertFalse(RoomContext.isRoom("Любимые"))
+        assertFalse(RoomContext.isRoom(""))
+        assertFalse(RoomContext.isRoom(null))
+    }
+
+    // --- план
+
+    @Test
+    fun planIsIdleForEmptyOrClosedRoom() {
+        assertEquals(RoomPlan.idle, RoomPlan.make(room(queue = emptyList()), local(null), 5000))
+        assertEquals(RoomPlan.idle, RoomPlan.make(room(closed = true), local(), 5000))
+        assertNull(RoomPlan.currentRef(room(queue = emptyList())))
+        assertNull(RoomPlan.currentRef(room(closed = true)))
+        assertEquals("sc:2", RoomPlan.currentRef(room(pos = 1)))
+    }
+
+    @Test
+    fun planLoadsTrackOfRoomWhenPlayerHasAnother() {
+        val plan = RoomPlan.make(room(), local("sc:9"), 5000)
+        assertEquals("sc:1", plan.load)
+        assertFalse(plan.play)
+        assertNull(plan.seekMs)
+        assertEquals("sc:1", RoomPlan.make(room(), local(null), 5000).load)
+    }
+
+    @Test
+    fun planStopsAtTrackEndWithoutReloading() {
+        // лидер играет с 1000, к 5000 прошло 4 с, а трек всего 3 с — стоим, трек не перезагружаем
+        val plan = RoomPlan.make(room(), local(at = 3000, duration = 3000, playing = true), 5000)
+        assertEquals(RoomPlan.idle, plan)
+        assertNull(plan.load)
+        assertFalse(plan.play)
+    }
+
+    @Test
+    fun planWaitsAtRealTrackEndWithinEpsilon() {
+        // до конца реального трека меньше запаса — трек у лидера кончился, хвост не крутим и не перезагружаем
+        val near = RoomPlan.make(room(), local(at = 199_000, duration = 200_000, playing = true), 200_900)
+        assertEquals(RoomPlan.idle, near)
+        // заметно раньше конца — играем как обычно
+        val early = RoomPlan.make(room(), local(at = 198_000, duration = 200_000, playing = true), 199_000)
+        assertTrue(early.play)
+    }
+
+    @Test
+    fun planKeepsPlayingWhenInSync() {
+        val plan = RoomPlan.make(room(), local(at = 4100, playing = true), 5000)
+        assertTrue(plan.play)
+        assertNull(plan.seekMs)
+        assertEquals(1.0, plan.rate)
+        assertNull(plan.startInMs)
+    }
+
+    @Test
+    fun planNudgesRateForSmallDrift() {
+        val behind = RoomPlan.make(room(), local(at = 3000, playing = true), 5000) // цель 4000, отстаём на 1 с
+        assertTrue(behind.play)
+        assertTrue(abs(behind.rate - (1 + RoomSync.RATE)) < 1e-9)
+        assertNull(behind.seekMs)
+        val ahead = RoomPlan.make(room(), local(at = 5000, playing = true), 5000) // убежали на 1 с
+        assertTrue(abs(ahead.rate - (1 - RoomSync.RATE)) < 1e-9)
+    }
+
+    @Test
+    fun planSeeksForBigDriftAndOnPause() {
+        val far = RoomPlan.make(room(), local(at = 0, playing = true), 30_000)
+        assertEquals(29_000L, far.seekMs)
+        assertTrue(far.play)
+        val paused = RoomPlan.make(room(playing = false, position = 12_000), local(at = 0, playing = true), 30_000)
+        assertEquals(12_000L, paused.seekMs)
+        assertFalse(paused.play)
+    }
+
+    @Test
+    fun planWaitsForFutureAnchor() {
+        val plan = RoomPlan.make(room(serverTs = 7000), local(at = 0), 6000)
+        assertEquals(1000L, plan.startInMs)
+        assertFalse(plan.play)
+        assertNull(plan.seekMs)
+        // трек уже тронулся с места или играет — сначала в начало
+        assertEquals(0L, RoomPlan.make(room(serverTs = 7000), local(at = 5000), 6000).seekMs)
+        assertEquals(0L, RoomPlan.make(room(serverTs = 7000), local(at = 0, playing = true), 6000).seekMs)
+    }
+
+    // --- ведение
+
+    private class FakePlayer : RoomPlayer {
+        var state: RoomLocal? = null
+        var opening = false
+        var result = RoomOpen.Opened
+        val calls = mutableListOf<String>()
+        override var pausedOutsideRoom = false
+        override var lastFailedRef: String? = null
+
+        /** resume ничего не включает: трек не открывается. */
+        var stuck = false
+
+        override fun local(inRoom: String): RoomLocal? = state
+        override val isOpening: Boolean get() = opening
+
+        override fun open(track: Track, inRoom: String): RoomOpen {
+            calls += "open:${track.ref}"
+            if (result != RoomOpen.Opened) return result
+            state = RoomLocal(ref = track.ref, positionMs = 0, durationMs = track.durationMs.toLong(), playing = false)
+            return RoomOpen.Opened
+        }
+
+        override fun syncRate(rate: Double?) {
+            calls += "rate:${rate?.toString() ?: "nil"}"
+        }
+
+        override fun seek(toMs: Long) {
+            calls += "seek:$toMs"
+        }
+
+        override fun resume() {
+            calls += "resume"
+            pausedOutsideRoom = false
+            if (!stuck) state = state?.copy(playing = true)
+        }
+
+        override fun pauseForRoom() {
+            calls += "pause"
+            state = state?.copy(playing = false)
+        }
+
+        override fun releaseRoomHold() {
+            calls += "release"
+            pausedOutsideRoom = false
+        }
+
+        override fun endRoom() {
+            calls += "end"
+        }
+    }
+
+    private class Counter {
+        val resolved = mutableListOf<String>()
+    }
+
+    private fun makeTrack(ref: String) = Track(ref = ref, title = ref, artist = "A", durationMs = 200_000)
+
+    /** Следовать за комнатой в `backgroundScope`: секундный цикл гаснет вместе с тестом. */
+    private suspend fun TestScope.follow(
+        room: Room,
+        player: FakePlayer,
+        serverNow: Long = 1000,
+        counter: Counter = Counter(),
+        found: Boolean = true,
+    ): RoomPlayback {
+        val playback = RoomPlayback(
+            player = player,
+            resolve = { ref ->
+                counter.resolved += ref
+                if (found) makeTrack(ref) else null
+            },
+            serverNow = { serverNow },
+            scope = backgroundScope,
+        )
+        playback.follow(room)
+        playback.run()
+        runCurrent()
+        return playback
+    }
+
+    @Test
+    fun loadsRoomTrackAndStartsPlaying() = runTest {
+        val player = FakePlayer()
+        val playback = follow(room(), player)
+        assertEquals("open:sc:1", player.calls.first())
+        assertTrue("resume" in player.calls)
+        assertEquals(true, player.state?.playing)
+        playback.stop()
+    }
+
+    @Test
+    fun doesNothingForRoomWithoutTrack() = runTest {
+        val player = FakePlayer()
+        val playback = follow(room(queue = emptyList()), player)
+        assertEquals(emptyList(), player.calls)
+        playback.stop()
+    }
+
+    @Test
+    fun stopsAtTrackEnd() = runTest {
+        val player = FakePlayer()
+        player.state = RoomLocal(ref = "sc:1", positionMs = 3000, durationMs = 3000, playing = true)
+        val playback = follow(room(), player, serverNow = 5000)
+        assertTrue("pause" in player.calls)
+        assertFalse(player.calls.any { it.startsWith("open") || it == "resume" })
+        playback.stop()
+    }
+
+    @Test
+    fun pausedRoomPausesPlayerAndSeeksToAnchor() = runTest {
+        val player = FakePlayer()
+        player.state = RoomLocal(ref = "sc:1", positionMs = 0, durationMs = 200_000, playing = true)
+        val playback = follow(room(playing = false, position = 12_000), player, serverNow = 5000)
+        assertTrue("seek:12000" in player.calls)
+        assertTrue("pause" in player.calls)
+        playback.stop()
+    }
+
+    @Test
+    fun waitsForPlayerWhileItOpensTrack() = runTest {
+        val player = FakePlayer()
+        player.opening = true
+        val counter = Counter()
+        val playback = follow(room(), player, counter = counter)
+        assertEquals(emptyList(), player.calls)
+        assertEquals(emptyList(), counter.resolved)
+        playback.stop()
+    }
+
+    @Test
+    fun missingTrackIsNotRequestedAgain() = runTest {
+        val player = FakePlayer()
+        val counter = Counter()
+        val playback = follow(room(), player, counter = counter, found = false)
+        playback.run()
+        playback.run()
+        assertEquals(listOf("sc:1"), counter.resolved)
+        assertEquals(emptyList(), player.calls)
+        playback.stop()
+    }
+
+    @Test
+    fun refusedOpenDoesNotLoop() = runTest {
+        val player = FakePlayer()
+        player.result = RoomOpen.Failed
+        val counter = Counter()
+        val playback = follow(room(), player, counter = counter)
+        playback.run()
+        assertEquals(1, player.calls.count { it.startsWith("open") })
+        playback.stop()
+    }
+
+    @Test
+    fun queuedOpenIsNotMarkedMissingAndNextStepOpensAgain() = runTest {
+        val player = FakePlayer()
+        player.result = RoomOpen.Queued
+        val playback = follow(room(), player)
+        val opens = { player.calls.count { it == "open:sc:1" } }
+        val first = opens()
+        assertTrue(first >= 1)
+
+        // сервис ещё не поднят: каждый следующий шаг пробует снова, а не сидит в тишине
+        playback.run()
+        assertEquals(first + 1, opens())
+
+        // сервис поднялся и взял команду — трек играет под комнату
+        player.result = RoomOpen.Opened
+        playback.run()
+        assertEquals(first + 2, opens())
+        assertTrue("resume" in player.calls)
+        playback.stop()
+    }
+
+    @Test
+    fun queuedOpenDoesNotSpinInsideOneStep() = runTest {
+        val player = FakePlayer()
+        player.result = RoomOpen.Queued
+        val playback = follow(room(), player)
+        val before = player.calls.count { it.startsWith("open") }
+        // `again` не ставится: один проход — один open
+        playback.run()
+        assertEquals(before + 1, player.calls.count { it.startsWith("open") })
+        playback.stop()
+    }
+
+    @Test
+    fun failedOpenIsMarkedMissingUntilTrackChanges() = runTest {
+        val player = FakePlayer()
+        player.result = RoomOpen.Failed
+        val playback = follow(room(), player)
+        val before = player.calls.count { it == "open:sc:1" }
+        playback.run()
+        playback.run()
+        assertEquals(before, player.calls.count { it == "open:sc:1" })
+        playback.stop()
+    }
+
+    @Test
+    fun closedRoomStopsPlayerAndReleasesRate() = runTest {
+        val player = FakePlayer()
+        val playback = follow(room(), player)
+        player.calls.clear()
+        playback.follow(room(closed = true))
+        assertEquals(listOf("rate:nil", "end"), player.calls)
+        playback.stop()
+    }
+
+    @Test
+    fun stopReleasesRateAndEndsRoom() = runTest {
+        val player = FakePlayer()
+        val playback = follow(room(queue = emptyList()), player)
+        playback.stop()
+        assertEquals(listOf("rate:nil", "end"), player.calls)
+    }
+
+    @Test
+    fun failedTrackIsRetriedOnlyOnNewRoomState() = runTest {
+        val player = FakePlayer()
+        player.state = RoomLocal(ref = "sc:1", positionMs = 0, durationMs = 200_000, playing = false)
+        player.lastFailedRef = "sc:1"
+        player.stuck = true
+        val playback = follow(room(rev = 1), player)
+        playback.run()
+        playback.run()
+        assertFalse("resume" in player.calls) // провал уже показан, каждую секунду не повторяем
+        playback.follow(room(rev = 2))
+        playback.run()
+        playback.run()
+        playback.run()
+        assertEquals(1, player.calls.count { it == "resume" }) // новое состояние — одна попытка
+        playback.stop()
+    }
+
+    @Test
+    fun healthyTrackResumesAfterEarlierFailureOfAnother() = runTest {
+        val player = FakePlayer()
+        player.state = RoomLocal(ref = "sc:1", positionMs = 0, durationMs = 200_000, playing = false)
+        player.lastFailedRef = "sc:9"
+        val playback = follow(room(), player)
+        assertTrue("resume" in player.calls)
+        playback.stop()
+    }
+
+    @Test
+    fun systemPauseIsNotLiftedByTickUntilNewRoomState() = runTest {
+        val player = FakePlayer()
+        player.state = RoomLocal(ref = "sc:1", positionMs = 0, durationMs = 200_000, playing = false)
+        player.pausedOutsideRoom = true // наушники, таймер сна, звонок или сам человек
+        val playback = follow(room(rev = 1), player)
+        playback.run()
+        playback.run()
+        assertFalse("resume" in player.calls)
+        playback.follow(room(rev = 1)) // тот же rev — повтор снимка, пауза остаётся
+        playback.run()
+        assertFalse("resume" in player.calls)
+        playback.follow(room(rev = 2))
+        playback.run()
+        assertTrue("release" in player.calls)
+        assertTrue("resume" in player.calls)
+        playback.stop()
+    }
+
+    @Test
+    fun roomPauseStillPausesPlayerDespiteHold() = runTest {
+        val player = FakePlayer()
+        player.state = RoomLocal(ref = "sc:1", positionMs = 0, durationMs = 200_000, playing = true)
+        player.pausedOutsideRoom = true
+        val playback = follow(room(playing = false), player)
+        assertTrue("pause" in player.calls)
+        playback.stop()
+    }
+
+    // --- цикл раз в секунду и таймер старта (виртуальное время)
+
+    @Test
+    fun tickSyncsPlayerEverySecondUntilStopped() = runTest {
+        val player = FakePlayer()
+        player.state = RoomLocal(ref = "sc:1", positionMs = 0, durationMs = 200_000, playing = true)
+        val playback = follow(room(), player)
+        player.calls.clear()
+        advanceTimeBy(RoomPlayback.TICK_MS + 1)
+        assertEquals(listOf("rate:1.0"), player.calls)
+        advanceTimeBy(RoomPlayback.TICK_MS)
+        assertEquals(listOf("rate:1.0", "rate:1.0"), player.calls)
+        playback.stop()
+        player.calls.clear()
+        advanceTimeBy(5 * RoomPlayback.TICK_MS)
+        assertEquals(emptyList(), player.calls)
+    }
+
+    @Test
+    fun futureAnchorPausesAndStartsPlayerOnTime() = runTest {
+        val player = FakePlayer()
+        player.state = RoomLocal(ref = "sc:1", positionMs = 0, durationMs = 200_000, playing = false)
+        var now = 6000L
+        val playback = RoomPlayback(player, { makeTrack(it) }, { now }, backgroundScope)
+        playback.follow(room(serverTs = 7000))
+        runCurrent()
+        assertTrue("pause" in player.calls)
+        assertFalse("resume" in player.calls)
+        now = 7000
+        advanceTimeBy(1000)
+        runCurrent()
+        assertTrue("resume" in player.calls)
+        playback.stop()
+    }
+
+    // --- правила плеера в комнате (движок тяжёлый — решения вынесены в чистые функции)
+
+    @Test
+    fun loopIsOffInRoomOnly() {
+        assertEquals(RepeatMode.Off, RoomRules.loop(RepeatMode.All, inRoom = true))
+        assertEquals(RepeatMode.Off, RoomRules.loop(RepeatMode.One, inRoom = true))
+        assertEquals(RepeatMode.All, RoomRules.loop(RepeatMode.All, inRoom = false))
+        assertEquals(RepeatMode.One, RoomRules.loop(RepeatMode.One, inRoom = false))
+    }
+
+    @Test
+    fun roomContextIsCutFromRestoredSnapshot() {
+        assertEquals("", RoomRules.restoredContext("room:abc"))
+        assertEquals("Любимые", RoomRules.restoredContext("Любимые"))
+        assertEquals("", RoomRules.restoredContext(""))
+    }
+
+    @Test
+    fun rateInRoomIsAlwaysRoomRate() {
+        assertEquals(1f, RoomRules.rate(own = 1.5f, inRoom = true, roomRate = null))
+        assertEquals(1.03f, RoomRules.rate(own = 1.5f, inRoom = true, roomRate = 1.03f))
+        assertEquals(1.5f, RoomRules.rate(own = 1.5f, inRoom = false, roomRate = 1.03f))
+    }
+
+    @Test
+    fun soundRateWrittenToTrackIsSavedOneNotRoomRate() {
+        assertEquals(0.8, RoomRules.soundRate(current = 1.03f, inRoom = true, saved = 0.8))
+        assertEquals(1.0, RoomRules.soundRate(current = 1.03f, inRoom = true, saved = null))
+        assertEquals(1.25, RoomRules.soundRate(current = 1.25f, inRoom = false, saved = 0.8))
+    }
+}

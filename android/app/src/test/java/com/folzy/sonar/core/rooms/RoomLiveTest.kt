@@ -1,0 +1,707 @@
+package com.folzy.sonar.core.rooms
+
+import com.folzy.sonar.core.account.ApiError
+import com.folzy.sonar.core.i18n.I18n
+import com.folzy.sonar.core.i18n.Lang
+import com.folzy.sonar.core.model.SonarJson
+import com.folzy.sonar.core.model.Track
+import com.folzy.sonar.core.model.string
+import java.io.File
+import java.io.IOException
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.boolean
+import kotlinx.serialization.json.int
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import org.junit.Test
+
+/**
+ * Живая комната (`RoomLive`) — те же случаи, что iPhone `RoomLiveTests` и ПК `room-live.test.ts`: предсказание и откат,
+ * чужой снимок поверх неподтверждённого, `not_member`, повтор `leave` после переподключения, автопереход только у лидера.
+ * Сеть, часы и таймеры — подделки: время идёт, только когда тест сам «стреляет» таймером; фоновые шаги идут в
+ * тестовом планировщике (`settle` = `runCurrent`).
+ */
+@OptIn(ExperimentalCoroutinesApi::class)
+class RoomLiveTest {
+    // --- стенд
+
+    private class FakeTimer(val ms: Long, val work: () -> Unit) {
+        var cancelled = false
+        var fired = false
+    }
+
+    private class Follower : RoomFollower {
+        val followed = mutableListOf<Room>()
+        var stops = 0
+
+        override fun follow(room: Room) {
+            followed += room
+        }
+
+        override fun stop() {
+            stops += 1
+        }
+    }
+
+    private class Rig(scope: CoroutineScope) : RoomLiveDeps {
+        var me = "host"
+        var usable = true
+        var localNow = 1000L
+        val sent = mutableListOf<String>()
+        var sendError: Throwable? = null
+        var rooms: List<Room> = emptyList()
+        var invites: List<RoomInvite> = emptyList()
+        val timers = mutableListOf<FakeTimer>()
+        val said = mutableListOf<String>()
+        val saidActions = mutableListOf<List<RoomToastAction>>()
+        var socketOn = false
+        var listCalls = 0
+        val keep = mutableListOf<Boolean>()
+        val tracks = mutableMapOf<String, Track>()
+        var created: Room? = null
+        val follower = Follower()
+        val live = RoomLive(this, scope, follower)
+
+        override fun me() = me
+
+        override fun usable() = usable
+
+        override fun localNow() = localNow
+
+        override suspend fun send(text: String) {
+            sendError?.let { throw it }
+            sent += text
+        }
+
+        override suspend fun list(): RoomList {
+            listCalls += 1
+            return RoomList(rooms, invites)
+        }
+
+        override suspend fun limits(): RoomLimit? = null
+
+        override suspend fun create(invite: List<String>): Room = created ?: throw ApiError(409, "already_open", "")
+
+        override suspend fun invite(room: String, username: String) = true
+
+        override fun after(ms: Long, work: () -> Unit): () -> Unit {
+            val timer = FakeTimer(ms, work)
+            timers += timer
+            return { timer.cancelled = true }
+        }
+
+        override suspend fun pause(ms: Long) = delay(ms)
+
+        override suspend fun fetchTracks(refs: List<String>): Map<String, Track> =
+            refs.mapNotNull { ref -> tracks[ref]?.let { ref to it } }.toMap()
+
+        override fun keepSocket(on: Boolean) {
+            keep += on
+        }
+
+        override fun connected() = socketOn
+
+        override fun say(text: String, actions: List<RoomToastAction>) {
+            said += text
+            saidActions += actions
+        }
+
+        fun fire(ms: Long) {
+            for (timer in timers.toList()) {
+                if (timer.ms == ms && !timer.cancelled && !timer.fired) {
+                    timer.fired = true
+                    timer.work()
+                }
+            }
+        }
+
+        val liveTimers: List<FakeTimer> get() = timers.filter { !it.cancelled && !it.fired }
+
+        val sentTypes: List<String> get() = sent.mapNotNull { obj(it)["type"]?.string }
+
+        /** Типы операций, ушедших в `room.op`. */
+        val sentOps: List<String>
+            get() = sent.mapNotNull { text ->
+                val o = obj(text)
+                if (o["type"]?.string != "room.op") null else o["op"]?.jsonObject?.get("type")?.string
+            }
+    }
+
+    private companion object {
+        fun obj(text: String): JsonObject = SonarJson.parseToJsonElement(text).jsonObject
+
+        fun makeTrack(ref: String, title: String, durationMs: Int = 0) =
+            Track(ref = ref, title = title, artist = "Артист", durationMs = durationMs)
+
+        fun room(
+            host: String = "host",
+            leader: String? = null,
+            members: List<String> = emptyList(),
+            queue: List<String> = listOf("sc:1", "sc:2"),
+            playing: Boolean = false,
+            rev: Int = 1,
+        ): Room {
+            val r = RoomCore.newRoom("r1", RoomMember(host), queue, 1000)
+            return r.copy(
+                members = r.members + members.map { RoomMember(it) },
+                playing = playing,
+                rev = rev,
+                leader = leader ?: r.leader,
+            )
+        }
+
+        fun state(room: Room): String =
+            """{"type":"room.state","room":${SonarJson.encodeToString(Room.serializer(), room)}}"""
+    }
+
+    private fun TestScope.settle() = runCurrent()
+
+    /** Стенд с уже открытой моей комнатой (она пришла из REST). */
+    private suspend fun TestScope.joined(source: Room? = null): Rig {
+        val rig = Rig(backgroundScope)
+        rig.rooms = listOf(source ?: room())
+        rig.live.load()
+        settle()
+        return rig
+    }
+
+    // --- вход и предсказание
+
+    @Test
+    fun opensMyRoomFromListAndJoinsBySocket() = runTest {
+        val rig = joined()
+        assertEquals("r1", rig.live.room.value?.id)
+        assertTrue(rig.live.loaded.value)
+        assertEquals(listOf("room.join"), rig.sentTypes)
+        assertEquals("r1", rig.follower.followed.last().id)
+        assertEquals(true, rig.keep.last())
+    }
+
+    @Test
+    fun predictionShownAtOnceAndSentWithClientRev() = runTest {
+        val rig = joined()
+        rig.live.op(RoomOp.Play())
+        assertEquals(true, rig.live.room.value?.playing)
+        settle()
+        assertEquals(listOf("play"), rig.sentOps)
+        val message = obj(rig.sent.last())
+        assertEquals(1, message["client_rev"]?.jsonPrimitive?.int)
+        assertEquals("r1", message["room"]?.string)
+    }
+
+    @Test
+    fun predictionRollsBackAfterTTL() = runTest {
+        val rig = joined()
+        rig.live.op(RoomOp.Play())
+        assertEquals(true, rig.live.room.value?.playing)
+        rig.fire(RoomLive.PREDICT_TTL_MS)
+        assertEquals(false, rig.live.room.value?.playing)
+        assertEquals(false, rig.follower.followed.last().playing)
+    }
+
+    @Test
+    fun predictionRollsBackOnServerError() = runTest {
+        val rig = joined()
+        rig.live.op(RoomOp.Play())
+        rig.live.receive("""{"type":"room.error","room":"r1","code":"forbidden"}""")
+        assertEquals(false, rig.live.room.value?.playing)
+        assertEquals(RoomLive.roomErrorText("forbidden"), rig.said.last())
+    }
+
+    @Test
+    fun predictionRollsBackWhenSendFails() = runTest {
+        val rig = joined()
+        rig.sendError = ApiError(0, "no_live", "")
+        rig.live.op(RoomOp.Play())
+        settle()
+        assertEquals(false, rig.live.room.value?.playing)
+        assertEquals(RoomLive.roomErrorText("no_live"), rig.said.last())
+    }
+
+    @Test
+    fun operationWithoutRightsIsRefusedWithoutSending() = runTest {
+        val rig = Rig(backgroundScope)
+        rig.me = "ann"
+        rig.rooms = listOf(room(members = listOf("ann")))
+        rig.live.load()
+        settle()
+        val before = rig.sent.size
+        rig.live.op(RoomOp.Play())
+        settle()
+        assertEquals(before, rig.sent.size)
+        assertEquals(RoomLive.roomErrorText("forbidden"), rig.said.last())
+        assertEquals(false, rig.live.room.value?.playing)
+    }
+
+    // --- чужие снимки
+
+    @Test
+    fun foreignSnapshotKeepsUnconfirmedOperationOnTop() = runTest {
+        val rig = joined()
+        val base = assertNotNull(rig.live.room.value)
+        rig.live.op(RoomOp.QueueAdd("sc:9"))
+        rig.live.op(RoomOp.Play())
+        assertEquals(3, rig.live.room.value?.queue?.size)
+        assertEquals(true, rig.live.room.value?.playing)
+        // сервер принял только первую операцию: rev вырос на 1, «play» ещё ждёт
+        val snapshot = base.copy(queue = base.queue + RoomItem("sc:9", "host"), rev = 2)
+        rig.live.receive(state(snapshot))
+        assertEquals(3, rig.live.room.value?.queue?.size)
+        assertEquals(true, rig.live.room.value?.playing)
+        // подтвердили и «play»: предсказания нет, остаётся правда сервера
+        rig.live.receive(state(snapshot.copy(playing = true, rev = 3)))
+        assertEquals(3, rig.live.room.value?.rev)
+        assertEquals(true, rig.live.room.value?.playing)
+        rig.fire(RoomLive.PREDICT_TTL_MS)
+        assertEquals(true, rig.live.room.value?.playing)
+    }
+
+    @Test
+    fun foreignSnapshotWithoutOurOperationsReplacesRoom() = runTest {
+        val rig = joined(room(members = listOf("ann")))
+        val snapshot = assertNotNull(rig.live.room.value).let { it.copy(members = it.members + RoomMember("bob"), rev = 2) }
+        rig.live.receive(state(snapshot))
+        assertEquals(3, rig.live.room.value?.members?.size)
+    }
+
+    @Test
+    fun staleSnapshotDoesNotTouchRoomOrPrediction() = runTest {
+        val rig = joined()
+        val base = assertNotNull(rig.live.room.value)
+        rig.live.op(RoomOp.Play())
+        rig.live.receive(state(base.copy(queue = emptyList()))) // тот же rev — повтор, не новее
+        assertEquals(2, rig.live.room.value?.queue?.size)
+        assertEquals(true, rig.live.room.value?.playing)
+    }
+
+    @Test
+    fun snapshotOfOtherRoomIsIgnored() = runTest {
+        val rig = joined()
+        rig.live.receive(state(room().copy(id = "zzz", rev = 9)))
+        assertEquals("r1", rig.live.room.value?.id)
+    }
+
+    // --- not_member, закрытие, выход из аккаунта
+
+    @Test
+    fun notMemberForgetsRoomAndStopsPlayer() = runTest {
+        val rig = joined()
+        val stops = rig.follower.stops
+        rig.live.receive("""{"type":"room.error","room":"r1","code":"not_member"}""")
+        assertNull(rig.live.room.value)
+        assertTrue(rig.follower.stops > stops)
+        assertEquals(RoomLive.roomErrorText("not_member"), rig.said.last())
+    }
+
+    @Test
+    fun closedSnapshotStaysOnScreenAndStopsPlayerUntilDismissed() = runTest {
+        val rig = joined()
+        val closed = assertNotNull(rig.live.room.value).copy(closed = true, rev = 2)
+        val stops = rig.follower.stops
+        rig.live.receive(state(closed))
+        assertEquals(true, rig.live.room.value?.closed)
+        assertTrue(rig.follower.stops > stops)
+        rig.live.dismissClosed()
+        assertNull(rig.live.room.value)
+    }
+
+    @Test
+    fun lostSignInForgetsRoom() = runTest {
+        val rig = joined()
+        rig.usable = false
+        rig.live.syncUsable()
+        assertNull(rig.live.room.value)
+        assertEquals(false, rig.keep.last())
+    }
+
+    @Test
+    fun otherAccountDoesNotInheritRoom() = runTest {
+        val rig = joined()
+        rig.me = "ann"
+        rig.rooms = emptyList()
+        rig.live.load()
+        assertNull(rig.live.room.value)
+    }
+
+    // --- вход по приглашению
+
+    @Test
+    fun acceptJoinsAndWaitsForSnapshot() = runTest {
+        val rig = Rig(backgroundScope)
+        rig.me = "ann"
+        rig.live.load() // как в приложении: экран сначала опрашивает комнаты
+        rig.live.accept("r1")
+        assertEquals(listOf("room.join"), rig.sentTypes)
+        assertNull(rig.live.room.value)
+        rig.live.receive(state(room(members = listOf("ann"))))
+        assertEquals("r1", rig.live.room.value?.id)
+        assertTrue(rig.liveTimers.all { it.ms != RoomLive.JOIN_TTL_MS }) // таймер входа снят
+    }
+
+    @Test
+    fun joinTimeoutGivesUpAndIgnoresLateSnapshot() = runTest {
+        val rig = Rig(backgroundScope)
+        rig.me = "ann"
+        rig.live.load()
+        rig.live.accept("r1")
+        rig.fire(RoomLive.JOIN_TTL_MS)
+        assertEquals(RoomLive.roomErrorText("timeout"), rig.said.last())
+        rig.live.receive(state(room(members = listOf("ann"))))
+        assertNull(rig.live.room.value)
+    }
+
+    @Test
+    fun joinRefusedShowsReasonAndNoRoom() = runTest {
+        val rig = Rig(backgroundScope)
+        rig.me = "ann"
+        rig.live.load()
+        rig.live.accept("r1")
+        rig.live.receive("""{"type":"room.error","room":"r1","code":"full"}""")
+        assertNull(rig.live.room.value)
+        assertEquals(RoomLive.roomErrorText("full"), rig.said.last())
+    }
+
+    @Test
+    fun acceptRefusedWhileMyOwnRoomIsOpen() = runTest {
+        val rig = joined()
+        rig.live.accept("other")
+        assertEquals("r1", rig.live.room.value?.id)
+        assertEquals(listOf("room.join"), rig.sentTypes) // второго join нет
+    }
+
+    @Test
+    fun inviteEventAddsCardAndDeclineHidesIt() = runTest {
+        val rig = Rig(backgroundScope)
+        rig.me = "ann"
+        rig.live.receive("""{"type":"room.invite","room_id":"r7","from":"host"}""")
+        assertEquals(listOf(RoomInvite("r7", "host")), rig.live.invites.value)
+        rig.live.receive("""{"type":"room.invite","room_id":"r7","from":"host"}""")
+        assertEquals(1, rig.live.invites.value.size)
+        rig.live.decline("r7")
+        assertTrue(rig.live.invites.value.isEmpty())
+        rig.invites = listOf(RoomInvite("r7", "host"))
+        rig.live.load()
+        assertTrue(rig.live.invites.value.isEmpty()) // отказанное не возвращается опросом
+    }
+
+    // --- выход
+
+    @Test
+    fun leaveIsRepeatedAfterReconnectUntilConfirmed() = runTest {
+        val rig = joined(room(members = listOf("ann")))
+        rig.live.leave()
+        settle()
+        assertNull(rig.live.room.value)
+        assertEquals(1, rig.sentTypes.count { it == "room.leave" })
+        // связь оборвалась и вернулась, а выход не подтверждён — шлём ещё раз
+        rig.live.onConnected()
+        settle()
+        assertEquals(2, rig.sentTypes.count { it == "room.leave" })
+        // сервер прислал снимок без меня — выход подтверждён
+        val after = room(members = listOf("ann")).let { it.copy(members = it.members.filter { m -> m.username != "host" }, rev = 2) }
+        rig.live.receive(state(after))
+        rig.rooms = emptyList()
+        rig.live.onConnected()
+        settle()
+        assertEquals(2, rig.sentTypes.count { it == "room.leave" })
+        assertNull(rig.live.room.value)
+    }
+
+    @Test
+    fun leaveConfirmedByNotMemberError() = runTest {
+        val rig = joined()
+        rig.live.leave()
+        settle()
+        rig.live.receive("""{"type":"room.error","room":"r1","code":"not_member"}""")
+        rig.rooms = emptyList()
+        rig.live.onConnected()
+        settle()
+        assertEquals(1, rig.sentTypes.count { it == "room.leave" })
+    }
+
+    @Test
+    fun stateOfRoomWeAreLeavingDoesNotBringItBack() = runTest {
+        val rig = joined()
+        rig.live.leave()
+        settle()
+        rig.live.receive(state(room(rev = 5))) // опоздавший снимок, где я ещё участник
+        assertNull(rig.live.room.value)
+    }
+
+    // --- автопереход
+
+    @Test
+    fun onlyLeaderAdvancesWhenTrackEnds() = runTest {
+        val rig = Rig(backgroundScope)
+        rig.tracks["sc:1"] = makeTrack("sc:1", "A", durationMs = 200_000)
+        rig.tracks["sc:2"] = makeTrack("sc:2", "B")
+        rig.localNow = 191_000
+        rig.rooms = listOf(room(playing = true)) // якорь: 1000 мс, позиция 0 — к 191 000 играет 190 с из 200 с
+        rig.live.load()
+        settle()
+        val waits = rig.liveTimers.map { it.ms }.filter { it != RoomLive.PREDICT_TTL_MS }
+        assertEquals(listOf(10_000L), waits)
+        rig.fire(10_000)
+        settle()
+        assertEquals(listOf("next"), rig.sentOps)
+        assertEquals(1, rig.live.room.value?.pos)
+    }
+
+    @Test
+    fun listenerNeverAdvances() = runTest {
+        val rig = Rig(backgroundScope)
+        rig.me = "ann"
+        rig.tracks["sc:1"] = makeTrack("sc:1", "A", durationMs = 200_000)
+        rig.localNow = 191_000
+        rig.rooms = listOf(room(members = listOf("ann"), playing = true))
+        rig.live.load()
+        settle()
+        assertTrue(rig.liveTimers.isEmpty())
+        assertEquals(emptyList(), rig.sentOps)
+    }
+
+    @Test
+    fun advanceIsSentOncePerSnapshot() = runTest {
+        val rig = Rig(backgroundScope)
+        rig.tracks["sc:1"] = makeTrack("sc:1", "A", durationMs = 200_000)
+        rig.localNow = 191_000
+        rig.rooms = listOf(room(playing = true))
+        rig.live.load()
+        settle()
+        rig.fire(10_000)
+        settle()
+        rig.fire(RoomLive.PREDICT_TTL_MS) // сервер молчит — откат на тот же снимок
+        settle()
+        assertEquals(0, rig.live.room.value?.pos)
+        assertTrue(rig.liveTimers.isEmpty(), "на тот же rev и трек второй `next` не планируем")
+        assertEquals(listOf("next"), rig.sentOps)
+    }
+
+    @Test
+    fun lastTrackDoesNotScheduleAdvance() = runTest {
+        val rig = Rig(backgroundScope)
+        rig.tracks["sc:1"] = makeTrack("sc:1", "A", durationMs = 200_000)
+        rig.localNow = 191_000
+        rig.rooms = listOf(room(queue = listOf("sc:1"), playing = true))
+        rig.live.load()
+        settle()
+        assertTrue(rig.liveTimers.isEmpty())
+    }
+
+    // --- предложения, часы, прочее
+
+    @Test
+    fun suggestionsAreDedupedAndLimitedToMyRoom() = runTest {
+        val rig = joined()
+        val json = """{"type":"room.suggested","room":"r1","by":"ann","ref":"sc:5"}"""
+        rig.live.receive(json)
+        rig.live.receive(json)
+        rig.live.receive("""{"type":"room.suggested","room":"zzz","by":"ann","ref":"sc:6"}""")
+        assertEquals(listOf(RoomSuggestion("ann", "sc:5")), rig.live.suggestions.value)
+        rig.live.resolveSuggestion(RoomSuggestion("ann", "sc:5"), toQueue = true)
+        assertTrue(rig.live.suggestions.value.isEmpty())
+        assertEquals("sc:5", rig.live.room.value?.queue?.last()?.ref)
+    }
+
+    @Test
+    fun pongsGiveServerClock() = runTest {
+        val rig = Rig(backgroundScope)
+        rig.localNow = 1100 // пинг ушёл в 1000, ответ пришёл в 1100: сервер ответил посередине, на 1050
+        rig.live.receive("""{"type":"pong","t0":1000,"server_ts":6050}""")
+        assertEquals(ClockEstimate(offset = 5000, rtt = 100), rig.live.clock.value)
+        assertEquals(6100L, rig.live.now())
+    }
+
+    @Test
+    fun createOpensRoomAndReportsRefusal() = runTest {
+        val rig = Rig(backgroundScope)
+        assertFalse(rig.live.create())
+        assertEquals(RoomLive.roomErrorText("already_open"), rig.said.last())
+        rig.created = room()
+        assertTrue(rig.live.create())
+        settle()
+        assertEquals("r1", rig.live.room.value?.id)
+        assertEquals(listOf("room.join"), rig.sentTypes)
+        assertFalse(rig.live.busy.value)
+    }
+
+    @Test
+    fun closedRoomReleasesSocket() = runTest {
+        val rig = joined()
+        assertEquals(true, rig.keep.last())
+        rig.live.receive(state(room(rev = 2).copy(closed = true)))
+        assertEquals(true, rig.live.room.value?.closed) // закрытая комната остаётся на экране
+        assertEquals(false, rig.keep.last()) // но сокет ей больше не нужен
+    }
+
+    private suspend fun TestScope.watchedListCalls(socketOn: Boolean): Int {
+        val rig = Rig(backgroundScope)
+        rig.socketOn = socketOn
+        val watcher = launch { rig.live.watch() }
+        settle()
+        advanceTimeBy(RoomLive.POLL_MS + 1)
+        settle()
+        watcher.cancel()
+        watcher.join()
+        return rig.listCalls
+    }
+
+    @Test
+    fun watchPollsRestOnlyWithoutSocket() = runTest {
+        assertEquals(1, watchedListCalls(socketOn = true)) // только первое чтение при открытии экрана
+        assertTrue(watchedListCalls(socketOn = false) > 1)
+    }
+
+    @Test
+    fun watchClosesScreenWhenCancelled() = runTest {
+        val rig = Rig(backgroundScope)
+        val watcher = launch { rig.live.watch() }
+        settle()
+        assertTrue(rig.live.screenIsOpen)
+        watcher.cancel()
+        watcher.join()
+        assertFalse(rig.live.screenIsOpen)
+    }
+
+    @Test
+    fun inviteToastEnterAcceptsAndOpensRoomsScreen() = runTest {
+        val rig = Rig(backgroundScope)
+        rig.me = "ann"
+        var opened = 0
+        rig.live.openHook = { opened += 1 }
+        rig.live.receive("""{"type":"room.invite","room_id":"r7","from":"host"}""")
+        val action = rig.saidActions.last().firstOrNull()
+        assertNotNull(action)
+        action.run()
+        settle()
+        assertEquals(1, opened)
+        // экран комнат уже открыт — второй раз не открываем
+        rig.live.screenOpened()
+        action.run()
+        settle()
+        assertEquals(1, opened)
+    }
+
+    @Test
+    fun socketIsKeptOnlyWhileScreenOrRoomExists() = runTest {
+        val rig = Rig(backgroundScope)
+        rig.live.screenOpened()
+        assertEquals(true, rig.keep.last())
+        rig.live.screenClosed()
+        assertEquals(false, rig.keep.last())
+        rig.rooms = listOf(room())
+        rig.live.load()
+        assertEquals(true, rig.keep.last())
+    }
+
+    @Test
+    fun connectedSendsJoinAndFivePingsOverTime() = runTest {
+        val rig = joined()
+        rig.live.onConnected()
+        advanceTimeBy(1001) // пинги — с паузой 250 мс
+        settle()
+        assertEquals(5, rig.sentTypes.count { it == "ping" })
+        assertEquals(2, rig.sentTypes.count { it == "room.join" }) // при открытии комнаты и при подключении
+    }
+
+    // --- чистые функции
+
+    @Test
+    fun parseKnownEventsAndRejectGarbage() {
+        assertEquals(RoomEvent.Pong(1, 2), RoomWire.parse("""{"type":"pong","t0":1,"server_ts":2}"""))
+        assertEquals(RoomEvent.Error("r", "full"), RoomWire.parse("""{"type":"room.error","room":"r","code":"full"}"""))
+        assertEquals(
+            RoomEvent.Suggested("r", "a", "sc:1"),
+            RoomWire.parse("""{"type":"room.suggested","room":"r","by":"a","ref":"sc:1"}"""),
+        )
+        assertEquals(RoomEvent.Invite("r", "a"), RoomWire.parse("""{"type":"room.invite","room_id":"r","from":"a"}"""))
+        assertEquals(RoomEvent.State(room()), RoomWire.parse(state(room())))
+        assertNull(RoomWire.parse("""{"type":"dm.message"}"""))
+        assertNull(RoomWire.parse("""{"type":"pong","t0":1e30,"server_ts":2}""")) // не влезает в Long — не падаем
+        assertNull(RoomWire.parse("""{"type":"pong","t0":"1","server_ts":2}"""))
+        assertNull(RoomWire.parse("""{"type":"room.error","room":"r"}"""))
+        assertNull(RoomWire.parse("""{"type":"room.state","room":{}}"""))
+        assertNull(RoomWire.parse("не json"))
+        assertNull(RoomWire.parse("[1]"))
+    }
+
+    @Test
+    fun opMessageShape() {
+        val pause = obj(RoomWire.opMessage("r1", RoomOp.Pause(1234), clientRev = 3))
+        assertEquals("room.op", pause["type"]?.string)
+        assertEquals("r1", pause["room"]?.string)
+        assertEquals(3, pause["client_rev"]?.jsonPrimitive?.int)
+        val op = pause["op"]?.jsonObject
+        assertEquals("pause", op?.get("type")?.string)
+        assertEquals(1234, op?.get("position_ms")?.jsonPrimitive?.int)
+
+        val play = obj(RoomWire.opMessage("r1", RoomOp.Play(), clientRev = 1))["op"]?.jsonObject
+        assertNull(play?.get("position_ms"))
+        val dj = obj(RoomWire.opMessage("r1", RoomOp.DjSet("ann", true), clientRev = 1))["op"]?.jsonObject
+        assertEquals("ann", dj?.get("username")?.string)
+        assertEquals(true, (dj?.get("on") as? JsonPrimitive)?.boolean)
+        val move = obj(RoomWire.opMessage("r1", RoomOp.QueueMove(2, 0), clientRev = 1))["op"]?.jsonObject
+        assertEquals("queue.move", move?.get("type")?.string)
+        assertEquals(2, move?.get("from")?.jsonPrimitive?.int)
+        assertEquals(0, move?.get("to")?.jsonPrimitive?.int)
+        assertEquals("""{"room":"r1","type":"room.join"}""", RoomWire.join("r1"))
+        assertEquals("""{"room":"r1","type":"room.leave"}""", RoomWire.leave("r1"))
+        assertEquals("""{"ref":"sc:1","room":"r1","type":"room.suggest"}""", RoomWire.suggest("r1", "sc:1"))
+        assertEquals("""{"t0":1000,"type":"ping"}""", RoomWire.ping(1000))
+    }
+
+    @Test
+    fun capacityFollowsHostSubscription() {
+        val limit = RoomLimit(free = 4, deep = 8)
+        assertEquals(4, RoomLive.roomCapacity(limit, memberCount = 2, hostIsMeAndDeep = false))
+        assertEquals(8, RoomLive.roomCapacity(limit, memberCount = 2, hostIsMeAndDeep = true))
+        assertEquals(8, RoomLive.roomCapacity(limit, memberCount = 5, hostIsMeAndDeep = false))
+        assertEquals(RoomLimit(4, 8), RoomLimit.standard)
+    }
+
+    @Test
+    fun errorTextsHideTechnicalCodes() {
+        val fallback = RoomLive.roomErrorText("")
+        for (code in listOf(
+            "forbidden", "full", "already_open", "not_allowed", "closed", "not_member", "bad_index", "no_user", "not_found",
+            "self", "too_many", "no_live", "signed_out",
+        )) {
+            assertTrue(RoomLive.roomErrorText(code) != fallback, code)
+        }
+        assertEquals(fallback, RoomLive.roomErrorText("weird_code"))
+        assertEquals(RoomLive.roomErrorText("already_open"), RoomLive.failText(ApiError(409, "already_open", "x")))
+        assertEquals(fallback, RoomLive.failText(ApiError(0, "account_banned", "бан")))
+        assertEquals(fallback, RoomLive.failText(IOException("timeout")))
+    }
+
+    @Test
+    fun toastKeysAreTranslated() {
+        val keys = listOf(
+            "{name} предлагает трек в комнату", "{name} зовёт тебя в комнату", "{name} позван в комнату",
+            "{name} уже в комнате", "Сначала закрой свою комнату", "Предложение отправлено", "Войти",
+        ) + listOf(
+            "forbidden", "full", "already_open", "not_allowed", "closed", "not_member", "bad_index", "no_user", "not_found",
+            "self", "too_many", "no_live", "signed_out", "",
+        ).map { RoomLive.roomErrorText(it) }
+        val dir = File(requireNotNull(System.getProperty("sonar.assets")), "i18n")
+        for (lang in Lang.translated) {
+            val dictionary = I18n.parseDictionary(File(dir, "${lang.code}.json").inputStream())
+            val missing = keys.filter { dictionary[it].isNullOrBlank() }
+            assertTrue(missing.isEmpty(), "${lang.code}: нет перевода — $missing")
+        }
+    }
+}

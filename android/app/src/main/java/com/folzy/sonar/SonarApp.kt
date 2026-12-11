@@ -74,6 +74,7 @@ import com.folzy.sonar.core.providers.FallbackAnnouncer
 import com.folzy.sonar.core.providers.Journal
 import com.folzy.sonar.core.providers.MusicCore
 import com.folzy.sonar.core.providers.playable
+import com.folzy.sonar.core.rooms.RoomPlayback
 import com.folzy.sonar.core.storage.FileLibraryBackup
 import com.folzy.sonar.core.storage.KeystoreSecretStore
 import com.folzy.sonar.core.storage.LibraryDB
@@ -96,6 +97,8 @@ import com.folzy.sonar.core.sync.SyncTransport
 import com.folzy.sonar.core.sync.TrackPrefsSyncAdapter
 import com.folzy.sonar.features.widget.WidgetUpdater
 import com.folzy.sonar.playback.PlaybackService
+import com.folzy.sonar.playback.PlayerController
+import com.folzy.sonar.playback.ServiceRoomPlayer
 import com.folzy.sonar.playback.PlaybackState
 import com.folzy.sonar.playback.WaveCache
 import com.folzy.sonar.core.blend.BlendCoroutineTimer
@@ -521,6 +524,16 @@ class SonarApp : Application() {
             syncNow = { syncService.syncNow() },
             startsInForeground = { ProcessLifecycleOwner.get().lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) },
             log = { Log.w(TAG, it) },
+            music = { musicCore },
+            library = { library },
+            roomFollower = { live ->
+                RoomPlayback(
+                    player = ServiceRoomPlayer(ensureService = PlayerController::ensureService),
+                    resolve = live::track,
+                    serverNow = live::now,
+                    scope = appScope,
+                )
+            },
         )
     }
 

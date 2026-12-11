@@ -68,6 +68,7 @@ class PlayerController internal constructor(
 
     init {
         WaveStore.loadMode(context)
+        active = this
     }
 
     /** Играть [tracks] с [index]; [context] — подпись, откуда очередь («Поиск», название альбома). */
@@ -218,6 +219,7 @@ class PlayerController internal constructor(
     fun release() {
         connection?.let(MediaController::releaseFuture)
         connection = null
+        if (active === this) active = null
     }
 
     /** Правка очереди: сервис должен быть поднят — в пустой очереди трек начнёт играть. */
@@ -254,8 +256,16 @@ class PlayerController internal constructor(
         requestNotifications()
     }
 
-    private companion object {
-        const val TAG = "SonarPlayer"
+    companion object {
+        private const val TAG = "SonarPlayer"
+
+        /** Последний открытый плеер окна: через него комната поднимает сервис (`ServiceRoomPlayer.ensureService`). */
+        private var active: PlayerController? = null
+
+        /** Поднять сервис плеера, если открыто окно (только с главного потока). Окна нет — комната подождёт. */
+        fun ensureService() {
+            active?.connect()
+        }
     }
 }
 
