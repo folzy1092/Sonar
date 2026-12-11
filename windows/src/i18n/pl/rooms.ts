@@ -1,5 +1,6 @@
 // Польский словарь (rooms).
 export default {
+  'Комнаты': 'Pokoje',
   'Замер синхронизации комнат': 'Pomiar synchronizacji pokojów',
   'Включи трек на ПК, подключи этот iPhone пультом и нажми «Замерить»: минуту телефон играет то же и считает расхождение.': 'Włącz utwór na PC, podłącz ten iPhone jako pilot i naciśnij „Zmierz”: przez minutę telefon gra to samo i liczy rozjazd.',
   'Замеряю… {n} с': 'Mierzę… {n} s',

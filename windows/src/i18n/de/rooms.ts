@@ -1,5 +1,6 @@
 // Немецкий словарь (rooms).
 export default {
+  'Комнаты': 'Räume',
   'Замер синхронизации комнат': 'Raum-Sync messen',
   'Включи трек на ПК, подключи этот iPhone пультом и нажми «Замерить»: минуту телефон играет то же и считает расхождение.': 'Spiel einen Titel am PC, verbinde dieses iPhone als Fernbedienung und tippe auf „Messen“: Eine Minute spielt das Handy dasselbe und misst die Abweichung.',
   'Замеряю… {n} с': 'Messe… {n} s',

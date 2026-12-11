@@ -28,7 +28,7 @@ struct SocialPreviewView: View {
     }
 
     var body: some View {
-        SystemScreen(title: t("Сообщество")) {
+        SystemScreen(title: t("Комнаты")) {
             if !live.usable {
                 unavailable.cascade(0)
             } else {
