@@ -1,6 +1,7 @@
 // Синхронизация слушателя с якорем комнаты (docs/ROOMS.md §2): смещение часов с сервером по пингам и
 // решение «ничего / подстроить скорость / перемотать». Без сети и без плеера — только числа, чтобы
-// одну и ту же логику прогонять на ПК (vitest) и iPhone (`Core/Rooms/RoomSync.swift`, XCTest).
+// одну и ту же логику прогонять на ПК (vitest) и iPhone (`Core/Rooms/RoomSync.swift`, XCTest)
+// и Android (`core/rooms/RoomSync.kt`, JUnit) — менять во всех трёх местах.
 
 import { anchorPosition, type Room } from './room-core'
 

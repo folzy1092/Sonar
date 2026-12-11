@@ -2,6 +2,7 @@ import Foundation
 
 // Синхронизация слушателя с якорем комнаты (docs/ROOMS.md §2) — порт ПК `windows/src/lib/rooms/room-sync.ts`:
 // смещение часов по пингам и решение «ничего / подстроить скорость / перемотать». Только числа, без плеера.
+// Android — `core/rooms/RoomSync.kt`: менять во всех трёх местах.
 
 /// Один пинг: `sent` и `received` — наши часы, `server` — часы сервера в момент ответа (мс).
 struct ClockSample: Equatable, Sendable {

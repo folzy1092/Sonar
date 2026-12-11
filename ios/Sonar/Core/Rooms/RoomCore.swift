@@ -2,7 +2,8 @@ import Foundation
 
 // Комната совместного прослушивания (docs/ROOMS.md) — порт ПК `windows/src/lib/rooms/room-core.ts`: состояние,
 // роли и права, операции с `rev`. Без сети: пока им живёт демо-экран, сервер комнат будет следовать тем же правилам.
-// Правила менять в обоих местах, в docs/ROOMS.md и в тестах (`RoomCoreTests`).
+// Правила менять во всех четырёх местах (ПК, iPhone, Android `core/rooms/RoomCore.kt`, сервер `rooms.py`), в docs/ROOMS.md
+// и в тестах (`RoomCoreTests`).
 
 struct RoomMember: Codable, Hashable, Sendable {
     var username: String

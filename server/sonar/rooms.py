@@ -1,7 +1,8 @@
 """Комнаты совместного прослушивания (docs/ROOMS.md, API.md «Комнаты»): модель, права, хранение, живой обработчик.
 
-Правила ядра — порт `windows/src/lib/rooms/room-core.ts` (ПК) и `ios/Sonar/Core/Rooms/RoomCore.swift` (iPhone):
-**менять во всех трёх местах**, в docs/ROOMS.md и в тестах (`room-core.test.ts`, `RoomCoreTests.swift`, `test_rooms.py`).
+Правила ядра — порт `windows/src/lib/rooms/room-core.ts` (ПК) и `ios/Sonar/Core/Rooms/RoomCore.swift` (iPhone),
+`android/.../core/rooms/RoomCore.kt` (Android): **менять во всех четырёх местах**, в docs/ROOMS.md и в тестах
+(`room-core.test.ts`, `RoomCoreTests.swift`, `RoomCoreTest.kt`, `test_rooms.py`).
 Сервер — источник истины: клиент шлёт намерение (`room.op`), показывает его только после `room.state` с бо́льшим `rev`.
 
 Что сверх ядра клиентов (только сервер):

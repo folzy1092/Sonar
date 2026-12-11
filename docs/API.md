@@ -753,7 +753,7 @@ sent_at, edited_at, deleted}`; вложения — только `track {ref, ti
 Совместное прослушивание: сервер хранит **состояние** комнаты (очередь, роли, якорь времени), не звук. Создание и
 приглашения — REST ниже, сама игра — тот же сокет `WS /api/live`, что у личных сообщений, события `room.*`. Правила ядра
 (роли, права, `rev`, якорь, `prev` дальше 3 с, играющий трек не убрать, `movedPos`) — порт `lib/rooms/room-core.ts` и
-`Core/Rooms/RoomCore.swift`: **менять во всех трёх местах** (+ `rooms.py`, `test_rooms.py`).
+`Core/Rooms/RoomCore.swift`, Android `core/rooms/RoomCore.kt`: **менять во всех четырёх местах** (+ `rooms.py`, `test_rooms.py`).
 
 **Снимок** `Room` — те же поля, что в `room-core.ts` (клиенты принимают его через `acceptSnapshot`: только с бо́льшим `rev`):
 

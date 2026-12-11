@@ -8,14 +8,14 @@
 
 ## 0. Что уже есть (2026-11-25, до сервера)
 
-| Что | ПК | iPhone |
-|---|---|---|
-| Ядро: роли, права, операции, `rev`, якорь | `windows/src/lib/rooms/room-core.ts` | `ios/Sonar/Core/Rooms/RoomCore.swift` |
-| Часы и подстройка | `windows/src/lib/rooms/room-sync.ts` | `ios/Sonar/Core/Rooms/RoomSync.swift` |
-| Тесты | `room-core.test.ts`, `room-sync.test.ts` (vitest) | `SonarTests/RoomCoreTests.swift` (только CI) |
-| Демо-экран | `pages/SocialPage.svelte` + `pages/social/RoomView.svelte`, демо — `pages/social/social-demo.ts` | `Features/Social/SocialPreviewView.swift`, демо — `Core/Rooms/SocialDemo.swift` |
-| Вход в демо | Ctrl+K «Комнаты и сообщения», Аккаунт → Приватность → «Как это будет выглядеть» | Профиль → Приватность → «Как это будет выглядеть» |
-| Приватность | `privacy.room_invites`, `privacy.room_visible` (docs/SETTINGS.md) | те же ключи |
+| Что | ПК | iPhone | Android |
+|---|---|---|---|
+| Ядро: роли, права, операции, `rev`, якорь | `windows/src/lib/rooms/room-core.ts` | `ios/Sonar/Core/Rooms/RoomCore.swift` | `android/.../core/rooms/RoomCore.kt` |
+| Часы и подстройка | `windows/src/lib/rooms/room-sync.ts` | `ios/Sonar/Core/Rooms/RoomSync.swift` | `android/.../core/rooms/RoomSync.kt` |
+| Тесты | `room-core.test.ts`, `room-sync.test.ts` (vitest) | `SonarTests/RoomCoreTests.swift` (только CI) | `RoomCoreTest.kt`, `RoomSyncTest.kt` |
+| Демо-экран | `pages/SocialPage.svelte` + `pages/social/RoomView.svelte`, демо — `pages/social/social-demo.ts` | `Features/Social/SocialPreviewView.swift`, демо — `Core/Rooms/SocialDemo.swift` | — |
+| Вход в демо | Ctrl+K «Комнаты и сообщения», Аккаунт → Приватность → «Как это будет выглядеть» | Профиль → Приватность → «Как это будет выглядеть» | — |
+| Приватность | `privacy.room_invites`, `privacy.room_visible` (docs/SETTINGS.md) | те же ключи | те же ключи |
 
 Демо — на моих Любимых и двух выдуманных друзьях, всё в памяти, сети нет. «Чьими глазами»: Я (хост) · Друг (диджей) ·
 Второй друг (слушатель) — кнопки работают ровно по правам этой роли, через `applyOp` / `RoomCore.apply`.

@@ -1,7 +1,7 @@
 // Комната совместного прослушивания (docs/ROOMS.md): состояние, роли и права, операции с `rev`.
 // Чистое ядро без сети: пока комнат на сервере нет, им пользуется демо-экран, потом тем же правилам следует сервер
 // (он — источник истины, клиент только принимает снимки с бо́льшим `rev`). iPhone — `Core/Rooms/RoomCore.swift`,
-// правила менять в обоих местах и в docs/ROOMS.md.
+// Android — `core/rooms/RoomCore.kt`, сервер — `server/sonar/rooms.py`: правила менять во всех четырёх местах и в docs/ROOMS.md.
 
 export interface RoomMember {
   username: string

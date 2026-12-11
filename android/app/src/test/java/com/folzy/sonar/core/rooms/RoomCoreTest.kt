@@ -1,0 +1,227 @@
+package com.folzy.sonar.core.rooms
+
+import com.folzy.sonar.core.i18n.I18n
+import com.folzy.sonar.core.i18n.Lang
+import com.folzy.sonar.core.model.SonarJson
+import java.io.File
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+import kotlin.test.fail
+import kotlinx.serialization.decodeFromString
+import org.junit.Test
+
+/** Комнаты (`RoomCore`) — те же случаи, что iPhone `RoomCoreTests` и ПК `room-core.test.ts`. (`RoomSync` — в своём тесте.) */
+class RoomCoreTest {
+    private fun m(username: String) = RoomMember(username)
+
+    private fun ok(result: RoomResult): Room = when (result) {
+        is RoomResult.Ok -> result.room
+        is RoomResult.Failure -> fail("ошибка ${result.error}")
+    }
+
+    private fun err(room: Room, by: String, op: RoomOp, now: Long = 2000): RoomError? =
+        RoomCore.apply(room, by, op, now).errorOrNull
+
+    private fun room(): Room {
+        var r = RoomCore.newRoom("r1", m("host"), listOf("sc:1", "ym:2", "sc:3"), 1000)
+        for (u in listOf("dj", "ann")) r = ok(RoomCore.apply(r, u, RoomOp.Join(m(u)), 1000))
+        return ok(RoomCore.apply(r, "host", RoomOp.DjSet("dj", true), 1000))
+    }
+
+    @Test
+    fun roles() {
+        val r = room()
+        assertEquals(listOf(RoomRole.Host, RoomRole.Leader), RoomCore.roles(r, "host"))
+        assertEquals(RoomRole.Dj, RoomCore.mainRole(r, "dj"))
+        assertEquals(RoomRole.Listener, RoomCore.mainRole(r, "ann"))
+        assertEquals(emptyList(), RoomCore.roles(r, "stranger"))
+    }
+
+    @Test
+    fun rights() {
+        val r = room()
+        assertTrue(RoomCore.can(r, "host", RoomOp.Play()))
+        assertFalse(RoomCore.can(r, "dj", RoomOp.Play()))
+        assertTrue(RoomCore.can(r, "dj", RoomOp.QueueAdd("a")))
+        assertFalse(RoomCore.can(r, "ann", RoomOp.QueueAdd("a")))
+        assertTrue(RoomCore.can(r, "ann", RoomOp.Suggest("a")))
+        assertFalse(RoomCore.can(r, "dj", RoomOp.Close))
+        assertFalse(RoomCore.can(r, "stranger", RoomOp.Suggest("a")))
+    }
+
+    @Test
+    fun opensPausedAndRevGrowsOnlyOnAccepted() {
+        val r = room()
+        assertFalse(r.playing)
+        assertEquals(RoomError.Forbidden, err(r, "ann", RoomOp.Play()))
+        val played = ok(RoomCore.apply(r, "host", RoomOp.Play(), 2000))
+        assertEquals(r.rev + 1, played.rev)
+        assertEquals(RoomError.Noop, err(played, "host", RoomOp.Play()))
+    }
+
+    @Test
+    fun passLeaderKeepsPosition() {
+        val r = ok(RoomCore.apply(room(), "host", RoomOp.Play(10_000), 2000))
+        val passed = ok(RoomCore.apply(r, "host", RoomOp.LeaderSet("ann"), 5000))
+        assertEquals("ann", passed.leader)
+        assertEquals(13_000L, RoomCore.anchorPosition(passed, 5000))
+        assertTrue(RoomCore.can(passed, "ann", RoomOp.Pause(0)))
+        assertFalse(RoomCore.can(passed, "host", RoomOp.Pause(0)))
+        assertTrue(RoomCore.can(passed, "host", RoomOp.LeaderSet("dj")))
+        assertEquals(RoomError.NoUser, err(passed, "host", RoomOp.LeaderSet("nope")))
+    }
+
+    @Test
+    fun leaderLeavesThenHostLeaves() {
+        val r = ok(RoomCore.apply(room(), "host", RoomOp.LeaderSet("dj"), 2000))
+        val left = ok(RoomCore.apply(r, "dj", RoomOp.Leave, 3000))
+        assertEquals("host", left.leader)
+        assertEquals(emptyList(), left.djs)
+        val closed = ok(RoomCore.apply(left, "host", RoomOp.Leave, 3000))
+        assertTrue(closed.closed)
+        assertFalse(closed.playing)
+        assertFalse(closed.members.any { it.username == "host" })
+        assertEquals(RoomError.Closed, err(closed, "ann", RoomOp.Suggest("x")))
+    }
+
+    @Test
+    fun plainDjLeavesAndLosesDjRole() {
+        val r = room()
+        val left = ok(RoomCore.apply(r, "dj", RoomOp.Leave, 3000))
+        assertEquals(emptyList(), left.djs)
+        assertEquals(r.leader, left.leader)
+        assertEquals(r.rev + 1, left.rev)
+        assertFalse(left.members.any { it.username == "dj" })
+    }
+
+    @Test
+    fun freeFourDeepEight() {
+        var r = room()
+        r = ok(RoomCore.apply(r, "n4", RoomOp.Join(m("n4")), 1))
+        assertEquals(RoomError.Full, err(r, "n5", RoomOp.Join(m("n5"))))
+        val deep = RoomCore.apply(r, "n5", RoomOp.Join(m("n5")), 1, RoomCore.limit(hostHasDeep = true))
+        assertNotNull(deep.roomOrNull)
+        assertEquals(listOf(4, 8), listOf(RoomCore.limit(hostHasDeep = false), RoomCore.limit(hostHasDeep = true)))
+    }
+
+    @Test
+    fun memberLimitAndRejoin() {
+        var r = room()
+        assertEquals(RoomError.Noop, err(r, "ann", RoomOp.Join(m("ann"))))
+        assertEquals(RoomError.Forbidden, err(r, "x", RoomOp.Join(m("y"))))
+        r = ok(RoomCore.apply(r, "n4", RoomOp.Join(m("n4")), 1, 4))
+        val fifth = RoomCore.apply(r, "n5", RoomOp.Join(m("n5")), 1, 4)
+        assertEquals(RoomError.Full, fifth.errorOrNull, "пятый зашёл в комнату на четверых")
+    }
+
+    @Test
+    fun pauseAndResume() {
+        var r = ok(RoomCore.apply(room(), "host", RoomOp.Play(0), 1000))
+        assertEquals(3000L, RoomCore.anchorPosition(r, 4000))
+        r = ok(RoomCore.apply(r, "host", RoomOp.Pause(3000), 4000))
+        assertEquals(3000L, RoomCore.anchorPosition(r, 9000))
+        r = ok(RoomCore.apply(r, "host", RoomOp.Play(), 9000))
+        assertEquals(4000L, RoomCore.anchorPosition(r, 10_000))
+    }
+
+    @Test
+    fun nextStartsAfterWarmup() {
+        val playing = ok(RoomCore.apply(room(), "host", RoomOp.Play(), 1000))
+        val r = ok(RoomCore.apply(playing, "host", RoomOp.Next, 5000))
+        assertEquals(1, r.pos)
+        assertEquals(RoomAnchor(5000 + RoomCore.START_DELAY_MS, 0), r.anchor)
+        assertEquals(0L, RoomCore.anchorPosition(r, 5000))
+        assertEquals(200L, RoomCore.anchorPosition(r, 5000 + RoomCore.START_DELAY_MS + 200))
+    }
+
+    @Test
+    fun prevRestartsOrGoesBack() {
+        var r = ok(RoomCore.apply(room(), "host", RoomOp.Jump(2), 0))
+        r = ok(RoomCore.apply(r, "host", RoomOp.Seek(60_000), 1000))
+        val restart = ok(RoomCore.apply(r, "host", RoomOp.Prev, 1000))
+        assertEquals(2, restart.pos)
+        assertEquals(0L, restart.anchor.position)
+        assertEquals(1, ok(RoomCore.apply(restart, "host", RoomOp.Prev, 1000)).pos)
+        assertEquals(RoomError.BadIndex, err(r, "host", RoomOp.Next))
+    }
+
+    @Test
+    fun queueEditKeepsPlayingTrack() {
+        var r = ok(RoomCore.apply(room(), "host", RoomOp.Jump(1), 0))
+        r = ok(RoomCore.apply(r, "dj", RoomOp.QueueAdd("sc:9"), 0))
+        assertEquals(RoomItem("sc:9", "dj"), r.queue.last())
+        assertEquals(RoomError.BadIndex, err(r, "dj", RoomOp.QueueRemove(1)))
+        r = ok(RoomCore.apply(r, "dj", RoomOp.QueueRemove(0), 0))
+        assertEquals("ym:2", r.queue[r.pos].ref)
+        assertEquals(0, r.pos)
+        r = ok(RoomCore.apply(r, "dj", RoomOp.QueueMove(2, 0), 0))
+        assertEquals(listOf("sc:9", "ym:2", "sc:3"), r.queue.map { it.ref })
+        assertEquals("ym:2", r.queue[r.pos].ref)
+    }
+
+    @Test
+    fun movedPos() {
+        assertEquals(0, RoomCore.movedPos(2, 2, 0))
+        assertEquals(1, RoomCore.movedPos(2, 0, 3))
+        assertEquals(3, RoomCore.movedPos(2, 4, 1))
+        assertEquals(2, RoomCore.movedPos(2, 3, 4))
+    }
+
+    @Test
+    fun suggestAndClose() {
+        val r = room()
+        assertEquals(RoomError.Noop, err(r, "ann", RoomOp.Suggest("sc:7")))
+        assertEquals(RoomError.Forbidden, err(r, "dj", RoomOp.Close))
+        assertTrue(ok(RoomCore.apply(r, "host", RoomOp.Close, 0)).closed)
+    }
+
+    @Test
+    fun snapshotOnlyNewer() {
+        val r = room()
+        val newer = r.copy(rev = r.rev + 1, pos = 2)
+        assertEquals(newer, RoomCore.accept(r, newer))
+        assertEquals(newer, RoomCore.accept(newer, r))
+        assertEquals(r, RoomCore.accept(null, r))
+        val other = r.copy(id = "other", rev = 0)
+        assertEquals("other", RoomCore.accept(r, other).id)
+    }
+
+    @Test
+    fun snapshotDecodesPcJson() {
+        val json = """{"id":"r","host":"h","leader":"h","djs":[],"members":[{"username":"h","display_name":null,"avatar_url":null}],"queue":[{"ref":"sc:1","added_by":"h"}],"pos":0,"playing":true,"anchor":{"server_ts_ms":5,"position_ms":7},"rev":3,"closed":false}"""
+        val room = SonarJson.decodeFromString<Room>(json)
+        assertEquals(RoomAnchor(5, 7), room.anchor)
+        assertEquals("h", room.queue.firstOrNull()?.addedBy)
+    }
+
+    @Test
+    fun snapshotEncodesSnakeCaseNames() {
+        val text = SonarJson.encodeToString(Room.serializer(), RoomCore.newRoom("r", RoomMember("h", "Аш"), listOf("sc:1"), 5))
+        assertTrue("\"server_ts_ms\":5" in text && "\"position_ms\":0" in text, text)
+        assertTrue("\"added_by\":\"h\"" in text && "\"display_name\":\"Аш\"" in text, text)
+        assertEquals(RoomCore.newRoom("r", RoomMember("h", "Аш"), listOf("sc:1"), 5), SonarJson.decodeFromString<Room>(text))
+    }
+
+    @Test
+    fun opNamesMatchProtocol() {
+        assertEquals("queue.add", RoomOp.QueueAdd("a").name)
+        assertEquals("leader.set", RoomOp.LeaderSet("a").name)
+        assertEquals("dj.set", RoomOp.DjSet("a", true).name)
+        assertEquals("not_member", RoomError.NotMember.code)
+    }
+
+    @Test
+    fun errorsHaveTranslatedMessages() {
+        val keys = listOf(RoomError.Closed, RoomError.Forbidden, RoomError.Full, RoomError.NotMember, RoomError.BadIndex, RoomError.NoUser)
+            .mapNotNull { it.message } + RoomRole.entries.map { it.title }
+        val dir = File(requireNotNull(System.getProperty("sonar.assets")), "i18n")
+        for (lang in Lang.translated) {
+            val dictionary = File(dir, "${lang.code}.json").inputStream().use(I18n::parseDictionary)
+            for (key in keys) assertTrue(key in dictionary, "${lang.code}: нет перевода «$key»")
+        }
+        assertNull(RoomError.Noop.message)
+    }
+}
