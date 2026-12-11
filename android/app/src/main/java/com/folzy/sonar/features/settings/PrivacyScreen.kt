@@ -25,11 +25,11 @@ import com.folzy.sonar.ui.theme.Theme
 // Аккаунт → Приватность — порт `ios/Sonar/Features/Account/PrivacySettingsView.swift` (на ПК — `pages/settings/Privacy.svelte`):
 // кто может позвать в друзья и что видят друзья, кто что видит по ссылке на профиль, кто может писать и звать в комнату.
 // Это настройки `privacy.*`; правила и ключи — `core/account/Privacy.kt`, на сервер едут синком (`core/sync/PrivacySync.kt`),
-// поэтому выбор работает и без сети: уйдёт при следующем обмене. Строка «Открыть друзей» ведёт на экран друзей; строки «Как это
-// будет выглядеть» (предпросмотр своего профиля) пока нет.
+// поэтому выбор работает и без сети: уйдёт при следующем обмене. Строка «Открыть друзей» ведёт на экран друзей, «Как это
+// будет выглядеть» (секция «Комнаты и сообщения») — на экран комнат.
 
 @Composable
-fun PrivacyScreen(onOpenFriends: () -> Unit, contentPadding: PaddingValues, modifier: Modifier = Modifier) {
+fun PrivacyScreen(onOpenFriends: () -> Unit, onOpenRooms: () -> Unit, contentPadding: PaddingValues, modifier: Modifier = Modifier) {
     val privacy = SonarApp.privacy
     val values by privacy.values.collectAsState()
     val direction = LocalLayoutDirection.current
@@ -75,6 +75,8 @@ fun PrivacyScreen(onOpenFriends: () -> Unit, contentPadding: PaddingValues, modi
                     if (index > 0) RowDivider()
                     AudienceRow(privacy, row, values)
                 }
+                RowDivider()
+                LinkRow(R.drawable.ic_user_heart, t("Как это будет выглядеть"), null, onOpenRooms)
             }
         }
     }

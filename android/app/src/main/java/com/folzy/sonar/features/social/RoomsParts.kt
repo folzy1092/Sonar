@@ -1,0 +1,467 @@
+package com.folzy.sonar.features.social
+
+import androidx.annotation.DrawableRes
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.folzy.sonar.R
+import com.folzy.sonar.core.i18n.t
+import com.folzy.sonar.core.model.Track
+import com.folzy.sonar.core.rooms.Room
+import com.folzy.sonar.core.rooms.RoomCore
+import com.folzy.sonar.core.rooms.RoomInvite
+import com.folzy.sonar.core.rooms.RoomLive
+import com.folzy.sonar.core.rooms.RoomMember
+import com.folzy.sonar.core.rooms.RoomOp
+import com.folzy.sonar.core.rooms.RoomSuggestion
+import com.folzy.sonar.core.social.FriendMember
+import com.folzy.sonar.features.friends.FriendAvatar
+import com.folzy.sonar.features.settings.RowDivider
+import com.folzy.sonar.features.settings.SettingsSection
+import com.folzy.sonar.ui.components.CircleButton
+import com.folzy.sonar.ui.components.CoverImage
+import com.folzy.sonar.ui.components.pressable
+import com.folzy.sonar.ui.theme.Ctl
+import com.folzy.sonar.ui.theme.IconSize
+import com.folzy.sonar.ui.theme.Line
+import com.folzy.sonar.ui.theme.Sp
+import com.folzy.sonar.ui.theme.Theme
+import com.folzy.sonar.ui.theme.TypeScale
+import kotlinx.coroutines.delay
+
+// Карточки экрана «Комнаты» — порт `SocialPreviewView` iPhone (`ios/Sonar/Features/Social/SocialPreviewView.swift`).
+// Решения — в `RoomsLogic`; здесь только вид и отправка операций в `RoomLive`.
+
+private val ListenCover = 72.dp
+private val ListenCoverRadius = 12.dp
+private val QueueCover = 40.dp
+private val QueueCoverRadius = 8.dp
+private val SideButton = 38.dp
+private val SideIcon = 18.dp
+private val MainButton = 44.dp
+private val MainIcon = 20.dp
+private val SmallIcon = 16.dp
+private val InfoRowHeight = 52.dp
+
+// Промежутки, которых нет среди `Sp` (4 · 8 · 12 · 16 · 24 …): взяты как на iPhone.
+private val ListenGap = 14.dp
+private val TitleGap = 3.dp
+private val ProgressGap = 6.dp
+private val LineGap = 2.dp
+private const val TICK_MS = 500L
+private const val CONTROLS_OFF_ALPHA = 0.4f
+private const val ROW_OFF_ALPHA = 0.45f
+
+// --- кирпичики (на iPhone — `SystemRow`, `SystemButtonRow`, `chip`)
+
+/** Строка-сообщение в карточке: значок (необязательный) и текст. */
+@Composable
+internal fun RoomInfoRow(title: String, modifier: Modifier = Modifier, @DrawableRes icon: Int? = null) {
+    Row(
+        modifier.fillMaxWidth().heightIn(min = InfoRowHeight).padding(horizontal = Sp.s4),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(Sp.s4),
+    ) {
+        if (icon != null) {
+            Icon(painterResource(icon), contentDescription = null, tint = Theme.textSecondary, modifier = Modifier.size(IconSize.l))
+        }
+        Text(title, style = TypeScale.body.style(), color = Theme.text)
+    }
+}
+
+/** Строка-кнопка: значок и текст слева, как `SystemButtonRow`; `tint` красит оба. */
+@Composable
+internal fun RoomActionRow(
+    @DrawableRes icon: Int,
+    title: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    tint: Color? = null,
+) {
+    Row(
+        modifier
+            .fillMaxWidth()
+            .alpha(if (enabled) 1f else ROW_OFF_ALPHA)
+            .heightIn(min = InfoRowHeight)
+            .pressable(scale = 0.99f, enabled = enabled, onClick = onClick)
+            .padding(horizontal = Sp.s4),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(Sp.s4),
+    ) {
+        Icon(painterResource(icon), contentDescription = null, tint = tint ?: Theme.textSecondary, modifier = Modifier.size(IconSize.l))
+        Text(title, style = TypeScale.body.style(), color = tint ?: Theme.text)
+    }
+}
+
+/** Капсула-выбор: включённая — на подложке акцента, выключенная — тонкий контур. */
+@Composable
+internal fun RoomChip(title: String, on: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    Box(
+        modifier
+            .height(Ctl.s)
+            .pressable(scale = 0.95f, onClick = onClick)
+            .then(if (on) Modifier.background(Theme.accentSoft, CircleShape) else Modifier.border(Line.hair, Theme.line, CircleShape))
+            .padding(horizontal = Sp.s3),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            title,
+            style = TypeScale.small.style(FontWeight.SemiBold),
+            color = if (on) Theme.text else Theme.textSecondary,
+            maxLines = 1,
+        )
+    }
+}
+
+/** «✕» в строке очереди: убрать трек или отклонить предложение. */
+@Composable
+private fun RoomRemoveButton(label: String, onClick: () -> Unit) {
+    Box(
+        Modifier
+            .size(Ctl.s)
+            .pressable(scale = 0.85f, onClick = onClick)
+            .semantics { contentDescription = label },
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(painterResource(R.drawable.ic_close), contentDescription = null, tint = Theme.textTertiary, modifier = Modifier.size(SmallIcon))
+    }
+}
+
+// --- приглашения ко мне
+
+@Composable
+internal fun InviteCard(invite: RoomInvite, live: RoomLive) {
+    SettingsSection(title = null, footer = t("Войдёшь — у вас будет общая очередь, играет у всех одновременно.")) {
+        RoomInfoRow(t("{name} зовёт тебя в комнату", mapOf("name" to invite.from)), icon = R.drawable.ic_user_heart)
+        RowDivider()
+        Row(
+            Modifier.padding(horizontal = Sp.s4, vertical = Sp.s3),
+            horizontalArrangement = Arrangement.spacedBy(Sp.s3),
+        ) {
+            RoomChip(t("Не сейчас"), on = false, onClick = { live.decline(invite.roomId) })
+            RoomChip(t("Войти"), on = true, onClick = { live.acceptInvite(invite.roomId) })
+        }
+    }
+}
+
+// --- нет комнаты / закрыта / грузится
+
+@Composable
+internal fun NoRoomCard(live: RoomLive, busy: Boolean) {
+    SettingsSection(
+        title = t("Своей комнаты пока нет"),
+        footer = t("Создай комнату и позови друзей: очередь общая, играет у всех в одно время."),
+    ) {
+        RoomActionRow(R.drawable.ic_plus, t("Создать комнату"), enabled = !busy, onClick = { live.createRoom() })
+    }
+}
+
+@Composable
+internal fun ClosedRoomCard(live: RoomLive, busy: Boolean) {
+    SettingsSection(title = null) {
+        RoomInfoRow(t("Комната закрыта"), icon = R.drawable.ic_close)
+        RowDivider()
+        RoomActionRow(R.drawable.ic_plus, t("Создать комнату"), enabled = !busy, onClick = { live.createRoom() })
+    }
+}
+
+@Composable
+internal fun LoadingNote() {
+    Text(
+        t("Загружаю…"),
+        style = TypeScale.small.style(),
+        color = Theme.textTertiary,
+        textAlign = TextAlign.Center,
+        modifier = Modifier.fillMaxWidth().padding(vertical = Sp.s5),
+    )
+}
+
+// --- «Сейчас играет»
+
+@Composable
+internal fun NowPlayingCard(room: Room, track: Track?, live: RoomLive) {
+    val control = RoomCore.canControl(room, live.me)
+    SettingsSection(
+        title = RoomsLogic.roomTitle(room, live::nameOf),
+        footer = RoomsLogic.nowPlayingFooter(room, live.me, live::nameOf),
+    ) {
+        Column(Modifier.padding(Sp.s4), verticalArrangement = Arrangement.spacedBy(Sp.s3)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(ListenGap)) {
+                CoverImage(track?.coverUrl, ListenCover, ListenCoverRadius)
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(TitleGap)) {
+                    Text(
+                        RoomsLogic.trackTitle(track),
+                        style = TypeScale.body.style(FontWeight.SemiBold),
+                        color = Theme.text,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        RoomsLogic.trackArtist(track),
+                        style = TypeScale.small.style(),
+                        color = Theme.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            NowPlayingProgress(room, track, control, live)
+        }
+    }
+}
+
+/** Шкала и кнопки пульта; позиция пересчитывается раз в секунду (`TimelineView` на iPhone). */
+@Composable
+private fun NowPlayingProgress(room: Room, track: Track?, control: Boolean, live: RoomLive) {
+    var tick by remember { mutableLongStateOf(0L) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(TICK_MS)
+            tick += 1
+        }
+    }
+    val duration = (track?.durationMs ?: 0).toLong()
+    val position = remember(tick, room, track) { RoomsLogic.position(room, track, live.now()) }
+    Column(verticalArrangement = Arrangement.spacedBy(ProgressGap)) {
+        LinearProgressIndicator(
+            progress = { RoomsLogic.progress(position, duration) },
+            modifier = Modifier.fillMaxWidth(),
+            color = Theme.accent,
+            trackColor = Theme.raisedHigh,
+        )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                RoomsLogic.timeLine(position, duration),
+                style = TypeScale.meta.style(mono = true),
+                color = Theme.textTertiary,
+                modifier = Modifier.weight(1f),
+            )
+            Row(
+                Modifier.alpha(if (control) 1f else CONTROLS_OFF_ALPHA),
+                horizontalArrangement = Arrangement.spacedBy(Sp.s2),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                CircleButton(
+                    R.drawable.ic_prev,
+                    t("Предыдущий трек"),
+                    { live.op(RoomOp.Prev) },
+                    size = SideButton,
+                    iconSize = SideIcon,
+                    enabled = control,
+                )
+                CircleButton(
+                    icon = if (room.playing) R.drawable.ic_pause_fill else R.drawable.ic_play_fill,
+                    contentDescription = if (room.playing) t("Пауза") else t("Играть"),
+                    onClick = { live.op(RoomsLogic.playPauseOp(room, track, live.now())) },
+                    size = MainButton,
+                    iconSize = MainIcon,
+                    enabled = control,
+                )
+                CircleButton(
+                    R.drawable.ic_next,
+                    t("Следующий трек"),
+                    { live.op(RoomOp.Next) },
+                    size = SideButton,
+                    iconSize = SideIcon,
+                    enabled = control,
+                )
+            }
+        }
+    }
+}
+
+// --- участники
+
+@Composable
+internal fun MembersCard(room: Room, capacity: Int, live: RoomLive) {
+    SettingsSection(
+        title = RoomsLogic.membersTitle(room, capacity),
+        footer = t("Звук у каждого свой: эквалайзер и эффекты не синхронизируются, скорость в комнате — всегда 1×."),
+    ) {
+        room.members.forEachIndexed { index, member ->
+            if (index > 0) RowDivider()
+            MemberRow(room, member, live)
+        }
+        RowDivider()
+        if (RoomsLogic.leaveClosesRoom(room, live.me)) {
+            RoomActionRow(R.drawable.ic_close, t("Закрыть комнату"), onClick = { live.op(RoomOp.Close) }, tint = Theme.danger)
+        } else {
+            RoomActionRow(R.drawable.ic_close, t("Выйти из комнаты"), onClick = { live.leave() }, tint = Theme.danger)
+        }
+    }
+}
+
+@Composable
+private fun MemberRow(room: Room, member: RoomMember, live: RoomLive) {
+    val name = live.nameOf(member.username)
+    val mine = member.username == live.me
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .background(if (mine) Theme.accentSoft else Color.Transparent)
+            .padding(horizontal = Sp.s4, vertical = Sp.s3),
+        verticalArrangement = Arrangement.spacedBy(Sp.s2),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Sp.s3)) {
+            FriendAvatar(RoomsLogic.avatarOf(name, member.username), Ctl.m)
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(LineGap)) {
+                Text(name, style = TypeScale.body.style(FontWeight.Medium), color = Theme.text)
+                Text(RoomsLogic.memberSubtitle(room, member.username), style = TypeScale.small.style(), color = Theme.textTertiary)
+            }
+        }
+        if (RoomsLogic.canGiveRoles(room, live.me, member)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(Sp.s2)) {
+                RoomChip(t("Отдать пульт"), on = false, onClick = { live.op(RoomOp.LeaderSet(member.username)) })
+                if (RoomsLogic.canToggleDj(room, member)) {
+                    val dj = RoomsLogic.isDj(room, member.username)
+                    RoomChip(t("Диджей"), on = dj, onClick = { live.op(RoomOp.DjSet(member.username, !dj)) })
+                }
+            }
+        }
+    }
+}
+
+// --- «Позвать друга»
+
+@Composable
+internal fun InviteFriendsCard(room: Room, capacity: Int, friends: List<FriendMember>?, live: RoomLive) {
+    SettingsSection(title = t("Позвать друга")) {
+        when (val state = RoomsLogic.inviteState(room, capacity, friends)) {
+            RoomsLogic.InviteState.Full -> RoomInfoRow(t("В комнате нет мест"))
+            RoomsLogic.InviteState.Nobody -> RoomInfoRow(t("Позвать некого: все друзья уже здесь или список пуст"))
+            is RoomsLogic.InviteState.Friends -> state.list.forEachIndexed { index, friend ->
+                if (index > 0) RowDivider()
+                val name = RoomsLogic.friendName(friend)
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = Sp.s4, vertical = Sp.s2),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(Sp.s3),
+                ) {
+                    FriendAvatar(RoomsLogic.avatarOf(name, friend.username), Ctl.m)
+                    Text(
+                        name,
+                        style = TypeScale.body.style(FontWeight.Medium),
+                        color = Theme.text,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    RoomChip(t("Позвать"), on = false, onClick = { live.inviteFriend(friend.username, name) })
+                }
+            }
+        }
+    }
+}
+
+// --- очередь и предложения
+
+@Composable
+internal fun QueueCard(
+    room: Room,
+    suggestions: List<RoomSuggestion>,
+    tracks: Map<String, Track>,
+    playingRef: String?,
+    live: RoomLive,
+) {
+    val edit = RoomCore.canEditQueue(room, live.me)
+    SettingsSection(title = t("Очередь комнаты")) {
+        RoomActionRow(
+            icon = R.drawable.ic_plus,
+            title = RoomsLogic.queueAddTitle(edit),
+            enabled = playingRef != null,
+            onClick = { playingRef?.let { live.op(RoomsLogic.queueAddOp(edit, it)) } },
+        )
+        suggestions.forEach { suggestion ->
+            RowDivider()
+            SuggestionRow(suggestion, tracks[suggestion.ref], edit, live)
+        }
+        room.queue.forEachIndexed { index, item ->
+            RowDivider()
+            QueueRow(RoomsLogic.queueRow(room, index, item, tracks[item.ref], live.me, live::nameOf), index, live)
+        }
+    }
+}
+
+@Composable
+private fun SuggestionRow(suggestion: RoomSuggestion, track: Track?, edit: Boolean, live: RoomLive) {
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = Sp.s4, vertical = Sp.s2),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(Sp.s3),
+    ) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(LineGap)) {
+            Text(
+                RoomsLogic.suggestionTitle(suggestion, track),
+                style = TypeScale.body.style(FontWeight.Medium),
+                color = Theme.text,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                RoomsLogic.suggestionSubtitle(suggestion, track, live::nameOf),
+                style = TypeScale.meta.style(),
+                color = Theme.textTertiary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (edit) RoomChip(t("В очередь"), on = false, onClick = { live.resolveSuggestion(suggestion, toQueue = true) })
+        RoomRemoveButton(t("Не надо")) { live.resolveSuggestion(suggestion, toQueue = false) }
+    }
+}
+
+@Composable
+private fun QueueRow(row: RoomsLogic.QueueRow, index: Int, live: RoomLive) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .alpha(if (row.played) RoomsLogic.PLAYED_ALPHA else 1f)
+            .background(if (row.current) Theme.accentSoft else Color.Transparent)
+            .padding(horizontal = Sp.s4, vertical = Sp.s2),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(Sp.s3),
+    ) {
+        Row(
+            Modifier.weight(1f).pressable(scale = 0.99f, enabled = row.canJump) { live.op(RoomOp.Jump(index)) },
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(Sp.s3),
+        ) {
+            CoverImage(row.coverUrl, QueueCover, QueueCoverRadius)
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(LineGap)) {
+                Text(row.title, style = TypeScale.body.style(FontWeight.Medium), color = Theme.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(row.subtitle, style = TypeScale.meta.style(), color = Theme.textTertiary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+        if (row.canRemove) RoomRemoveButton(t("Убрать")) { live.op(RoomOp.QueueRemove(index)) }
+    }
+}

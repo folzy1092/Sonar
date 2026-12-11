@@ -525,6 +525,26 @@ class RoomLive(
         if (_room.value?.closed == true) clear()
     }
 
+    // Запросы, которые ждут сеть, экран запускает отсюда, в [scope] комнаты: карточка может уйти из композиции
+    // (закрытая комната убрана, приглашение принято), и её собственный scope оборвал бы запрос на полпути.
+    // На iPhone это неструктурированный `Task {}`.
+
+    /** «Создать комнату»: убрать закрытую и создать новую; доводится до конца, даже если карточка ушла с экрана. */
+    fun createRoom() {
+        dismissClosed()
+        scope.launch { create() }
+    }
+
+    /** «Позвать»: приглашение уходит, даже если карточка успела исчезнуть. */
+    fun inviteFriend(username: String, name: String? = null) {
+        scope.launch { invite(username, name) }
+    }
+
+    /** «Войти» в комнату, куда позвали. */
+    fun acceptInvite(id: String) {
+        scope.launch { accept(id) }
+    }
+
     /** Действие участника: предсказание сразу, отправка — сервер скажет `room.state` или `room.error`. */
     fun op(operation: RoomOp) {
         val cur = _room.value ?: return

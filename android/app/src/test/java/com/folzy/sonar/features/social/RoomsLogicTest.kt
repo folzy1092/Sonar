@@ -1,0 +1,244 @@
+package com.folzy.sonar.features.social
+
+import com.folzy.sonar.core.model.Track
+import com.folzy.sonar.core.rooms.Room
+import com.folzy.sonar.core.rooms.RoomAnchor
+import com.folzy.sonar.core.rooms.RoomItem
+import com.folzy.sonar.core.rooms.RoomLimit
+import com.folzy.sonar.core.rooms.RoomMember
+import com.folzy.sonar.core.rooms.RoomOp
+import com.folzy.sonar.core.rooms.RoomSuggestion
+import com.folzy.sonar.core.social.FriendMember
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+import org.junit.Test
+
+class RoomsLogicTest {
+    private fun member(name: String, display: String? = null) = RoomMember(name, display)
+
+    private fun room(
+        host: String = "ann",
+        leader: String = host,
+        djs: List<String> = emptyList(),
+        members: List<RoomMember> = listOf(member("ann"), member("bob"), member("cat")),
+        queue: List<RoomItem> = listOf(RoomItem("sc:1", "ann"), RoomItem("sc:2", "bob"), RoomItem("sc:3", "cat")),
+        pos: Int = 1,
+        playing: Boolean = false,
+        anchor: RoomAnchor = RoomAnchor(10_000, 5_000),
+        closed: Boolean = false,
+    ) = Room("r1", host, leader, djs, members, queue, pos, playing, anchor, rev = 1, closed = closed)
+
+    private fun track(ref: String, durationMs: Int = 200_000) =
+        Track(ref = ref, title = "Песня $ref", artist = "Артист", durationMs = durationMs, coverUrl = "http://c/$ref.jpg")
+
+    private val names = { u: String -> if (u == "bob") "Боб" else u }
+
+    @Test
+    fun `content follows iPhone order of conditions`() {
+        assertEquals(RoomsLogic.Content.Unavailable, RoomsLogic.content(false, room(), true))
+        assertEquals(RoomsLogic.Content.Room, RoomsLogic.content(true, room(), false))
+        assertEquals(RoomsLogic.Content.Closed, RoomsLogic.content(true, room(closed = true), false))
+        assertEquals(RoomsLogic.Content.Loading, RoomsLogic.content(true, null, false))
+        assertEquals(RoomsLogic.Content.NoRoom, RoomsLogic.content(true, null, true))
+    }
+
+    @Test
+    fun `unavailable text depends on offline`() {
+        assertEquals("Офлайн: сообщество недоступно", RoomsLogic.unavailable(true).title)
+        assertEquals("Нужен вход в аккаунт", RoomsLogic.unavailable(false).title)
+        assertTrue(RoomsLogic.unavailable(true).footer.startsWith("Выключи офлайн-режим"))
+        assertTrue(RoomsLogic.unavailable(false).footer.startsWith("Войди в аккаунт Sonar"))
+    }
+
+    @Test
+    fun `room title names the host or says my room`() {
+        assertEquals("Моя комната", RoomsLogic.roomTitle(null, names))
+        assertEquals("Комната Боб", RoomsLogic.roomTitle(room(host = "bob"), names))
+    }
+
+    @Test
+    fun `capacity is deep only for my own deep room or an already big one`() {
+        val limit = RoomLimit(free = 4, deep = 8)
+        assertEquals(4, RoomsLogic.capacity(limit, room(), me = "ann", meHasDeep = false))
+        assertEquals(8, RoomsLogic.capacity(limit, room(), me = "ann", meHasDeep = true))
+        // Deep у меня, но комната чужая — своих мест она не прибавляет
+        assertEquals(4, RoomsLogic.capacity(limit, room(), me = "bob", meHasDeep = true))
+        val five = (1..5).map { member("u$it") }
+        assertEquals(8, RoomsLogic.capacity(limit, room(members = five), me = "bob", meHasDeep = false))
+    }
+
+    @Test
+    fun `invitable drops friends already in the room`() {
+        val friends = listOf(FriendMember("bob"), FriendMember("dan", "Дэн"), FriendMember("eve"))
+        assertEquals(listOf("dan", "eve"), RoomsLogic.invitable(room(), friends).map { it.username })
+        assertTrue(RoomsLogic.invitable(room(), null).isEmpty())
+    }
+
+    @Test
+    fun `invite state is full first, then nobody, then friends`() {
+        val friends = listOf(FriendMember("dan"))
+        assertEquals(RoomsLogic.InviteState.Full, RoomsLogic.inviteState(room(), capacity = 3, friends = friends))
+        assertEquals(RoomsLogic.InviteState.Nobody, RoomsLogic.inviteState(room(), capacity = 4, friends = emptyList()))
+        assertEquals(RoomsLogic.InviteState.Nobody, RoomsLogic.inviteState(room(), capacity = 4, friends = listOf(FriendMember("bob"))))
+        assertEquals(RoomsLogic.InviteState.Friends(friends), RoomsLogic.inviteState(room(), capacity = 4, friends = friends))
+    }
+
+    @Test
+    fun `friend name falls back to username`() {
+        assertEquals("Дэн", RoomsLogic.friendName(FriendMember("dan", "Дэн")))
+        assertEquals("dan", RoomsLogic.friendName(FriendMember("dan")))
+    }
+
+    @Test
+    fun `current track is looked up by queue position`() {
+        val tracks = mapOf("sc:2" to track("sc:2"))
+        assertEquals("sc:2", RoomsLogic.currentTrack(room(pos = 1), tracks)?.ref)
+        assertNull(RoomsLogic.currentTrack(room(pos = 0), tracks))
+        assertNull(RoomsLogic.currentTrack(room(pos = 9), tracks))
+        assertNull(RoomsLogic.currentTrack(room(queue = emptyList(), pos = 0), tracks))
+        assertEquals("—", RoomsLogic.trackTitle(null))
+        assertEquals("", RoomsLogic.trackArtist(null))
+    }
+
+    @Test
+    fun `position follows anchor while playing and is capped by duration`() {
+        val t = track("sc:2", durationMs = 60_000)
+        assertEquals(5_000, RoomsLogic.position(room(playing = false), t, serverNow = 50_000))
+        assertEquals(25_000, RoomsLogic.position(room(playing = true), t, serverNow = 30_000))
+        assertEquals(60_000, RoomsLogic.position(room(playing = true), t, serverNow = 500_000))
+        // карточки трека ещё нет — длительности нет, позиция 0
+        assertEquals(0, RoomsLogic.position(room(playing = true), null, serverNow = 30_000))
+    }
+
+    @Test
+    fun `progress is clamped and survives zero duration`() {
+        assertEquals(0.5f, RoomsLogic.progress(30_000, 60_000))
+        assertEquals(1f, RoomsLogic.progress(90_000, 60_000))
+        assertEquals(0f, RoomsLogic.progress(0, 0))
+    }
+
+    @Test
+    fun `clock shows minutes and two digit seconds`() {
+        assertEquals("0:00", RoomsLogic.clock(0))
+        assertEquals("0:09", RoomsLogic.clock(9_999))
+        assertEquals("1:05", RoomsLogic.clock(65_000))
+        assertEquals("61:01", RoomsLogic.clock(3_661_000))
+        assertEquals("1:05 / 3:20", RoomsLogic.timeLine(65_000, 200_000))
+    }
+
+    @Test
+    fun `play pause button pauses at server position and plays from the anchor`() {
+        val t = track("sc:2", durationMs = 60_000)
+        assertEquals(RoomOp.Play(null), RoomsLogic.playPauseOp(room(playing = false), t, 30_000))
+        assertEquals(RoomOp.Pause(25_000), RoomsLogic.playPauseOp(room(playing = true), t, 30_000))
+        assertEquals(RoomOp.Pause(60_000), RoomsLogic.playPauseOp(room(playing = true), t, 500_000))
+        // длительность неизвестна — сверху не режем
+        assertEquals(RoomOp.Pause(490_000), RoomsLogic.playPauseOp(room(playing = true), null, 495_000))
+    }
+
+    @Test
+    fun `now playing footer tells who holds the remote`() {
+        assertEquals("Пульт у тебя: пауза и перемотка — у всех сразу", RoomsLogic.nowPlayingFooter(room(), "ann", names))
+        assertEquals("Пультом управляет ann", RoomsLogic.nowPlayingFooter(room(), "bob", names))
+        assertEquals("Пультом управляет Боб", RoomsLogic.nowPlayingFooter(room(leader = "bob"), "ann", names))
+    }
+
+    @Test
+    fun `members title counts members and capacity`() {
+        assertEquals("Участники · 3 / 4", RoomsLogic.membersTitle(room(), 4))
+    }
+
+    @Test
+    fun `roles and subtitles`() {
+        val r = room(host = "ann", leader = "bob", djs = listOf("cat"))
+        assertEquals("Хост", RoomsLogic.roleText(r, "ann"))
+        assertEquals("Лидер", RoomsLogic.roleText(r, "bob"))
+        assertEquals("Диджей", RoomsLogic.roleText(r, "cat"))
+        assertEquals("Слушатель", RoomsLogic.roleText(room(), "bob"))
+        assertEquals("", RoomsLogic.roleText(room(), "stranger"))
+        // хост отдал пульт — это видно в подписи
+        assertEquals("Хост · пульт отдан", RoomsLogic.memberSubtitle(r, "ann"))
+        assertEquals("Лидер", RoomsLogic.memberSubtitle(r, "bob"))
+        assertEquals("Хост", RoomsLogic.memberSubtitle(room(), "ann"))
+    }
+
+    @Test
+    fun `role buttons show for host and leader, not for the leader row, dj not for host`() {
+        val r = room(host = "ann", leader = "bob")
+        val ann = member("ann")
+        val bob = member("bob")
+        val cat = member("cat")
+        assertTrue(RoomsLogic.canGiveRoles(r, "ann", ann))
+        assertFalse(RoomsLogic.canGiveRoles(r, "ann", bob))
+        assertTrue(RoomsLogic.canGiveRoles(r, "bob", cat))
+        assertFalse(RoomsLogic.canGiveRoles(r, "cat", ann))
+        assertFalse(RoomsLogic.canToggleDj(r, ann))
+        assertTrue(RoomsLogic.canToggleDj(r, cat))
+        assertTrue(RoomsLogic.isDj(room(djs = listOf("cat")), "cat"))
+        assertFalse(RoomsLogic.isDj(room(), "cat"))
+    }
+
+    @Test
+    fun `host closes the room, others leave`() {
+        assertTrue(RoomsLogic.leaveClosesRoom(room(), "ann"))
+        assertFalse(RoomsLogic.leaveClosesRoom(room(), "bob"))
+    }
+
+    @Test
+    fun `queue add means add for editors and suggest for the rest`() {
+        assertEquals("Добавить, что играет у меня", RoomsLogic.queueAddTitle(true))
+        assertEquals("Предложить, что играет у меня", RoomsLogic.queueAddTitle(false))
+        assertEquals(RoomOp.QueueAdd("sc:9"), RoomsLogic.queueAddOp(true, "sc:9"))
+        assertEquals(RoomOp.Suggest("sc:9"), RoomsLogic.queueAddOp(false, "sc:9"))
+    }
+
+    @Test
+    fun `suggestion lines name the author and the artist when the track is known`() {
+        val s = RoomSuggestion(by = "bob", ref = "sc:9")
+        assertEquals("sc:9", RoomsLogic.suggestionTitle(s, null))
+        assertEquals("Боб предлагает", RoomsLogic.suggestionSubtitle(s, null, names))
+        val t = track("sc:9")
+        assertEquals("Песня sc:9", RoomsLogic.suggestionTitle(s, t))
+        assertEquals("Боб предлагает · Артист", RoomsLogic.suggestionSubtitle(s, t, names))
+    }
+
+    @Test
+    fun `queue row for the leader jumps, current and played rows differ`() {
+        val r = room(host = "ann", pos = 1)
+        val past = RoomsLogic.queueRow(r, 0, r.queue[0], track("sc:1"), "ann", names)
+        assertTrue(past.played)
+        assertFalse(past.current)
+        assertTrue(past.canJump)
+        assertTrue(past.canRemove)
+        assertEquals("Артист · Ты", past.subtitle)
+        assertEquals("Песня sc:1", past.title)
+
+        val now = RoomsLogic.queueRow(r, 1, r.queue[1], track("sc:2"), "ann", names)
+        assertTrue(now.current)
+        assertFalse(now.played)
+        assertFalse(now.canJump)
+        assertFalse(now.canRemove)
+        assertEquals("Артист · Боб", now.subtitle)
+    }
+
+    @Test
+    fun `queue row for a plain listener is read only and falls back to ref without a card`() {
+        val r = room(host = "ann", pos = 0)
+        val row = RoomsLogic.queueRow(r, 2, r.queue[2], null, "bob", names)
+        assertEquals("sc:3", row.title)
+        assertEquals(" · cat", row.subtitle)
+        assertNull(row.coverUrl)
+        assertFalse(row.canJump)
+        assertFalse(row.canRemove)
+    }
+
+    @Test
+    fun `dj may edit the queue but not jump`() {
+        val r = room(host = "ann", djs = listOf("bob"), pos = 0)
+        val row = RoomsLogic.queueRow(r, 2, r.queue[2], null, "bob", names)
+        assertFalse(row.canJump)
+        assertTrue(row.canRemove)
+    }
+}

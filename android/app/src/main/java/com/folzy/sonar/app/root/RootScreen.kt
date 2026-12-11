@@ -86,6 +86,7 @@ import com.folzy.sonar.features.friends.FriendsScreen
 import com.folzy.sonar.features.friends.SuggestionOverlay
 import com.folzy.sonar.features.friends.UserProfileScreen
 import com.folzy.sonar.features.social.MessagesScreen
+import com.folzy.sonar.features.social.RoomsScreen
 import com.folzy.sonar.features.social.ThreadScreen
 import com.folzy.sonar.features.offline.OfflinePill
 import com.folzy.sonar.features.offline.OfflineSuggestBanner
@@ -142,6 +143,7 @@ private const val OFFLINE_PILL_GAP = 10f
 private const val UPDATE_POPUP_GAP = 10f
 private const val SUGGESTION_GAP = 10f
 private const val OFFER_GAP = 8f
+private const val ROOM_TOAST_GAP = 10f
 
 /** Запас под последней строкой списка сверх панели — как `rootListInset` iPhone (`+ 30`): строка не прячется под затемнением. */
 private const val LIST_BOTTOM_RESERVE = 30f
@@ -170,6 +172,14 @@ class ChromeController(initial: ChromeState = ChromeState()) {
     fun showHome() {
         state = state.select(Tab.home)
         toTopRequests++
+    }
+
+    /**
+     * Перейти на вкладку без «к началу» (тост комнат ведёт на «Главную»). На iPhone `router.push(_, on: .home)` вкладку не
+     * переключает; на Android переключаем намеренно: экран комнат открывается на «Главной», и человек должен его увидеть.
+     */
+    fun select(tab: Tab) {
+        state = state.select(tab)
     }
 
     fun tapped(tab: Tab, hasMini: Boolean) {
@@ -297,6 +307,18 @@ private fun RootContent(
         playerOpen = false
         nav.push(tab, Route.SharedList(code))
         SharedListInbox.take(code)
+    }
+
+    // «Войти» в тосте комнат: на «Главную» и экран комнат (`router.push(.rooms, on: .home)` iPhone); хук лежит в `SocialGraph`,
+    // комнаты при этом не создаются. Второй `Route.Rooms` подряд `NavStacks.push` не кладёт; снимаем только свой хук
+    DisposableEffect(Unit) {
+        val hook: () -> Unit = {
+            playerOpen = false
+            chrome.select(Tab.home)
+            nav.push(Tab.home, Route.Rooms)
+        }
+        SonarApp.setRoomOpenHook(hook)
+        onDispose { SonarApp.clearRoomOpenHook(hook) }
     }
 
     val pages = rememberPages()
@@ -491,6 +513,7 @@ private fun RootContent(
                     Route.AppIcon -> AppIconScreen(contentPadding = env.padding, modifier = env.modifier)
                     Route.Privacy -> PrivacyScreen(
                         onOpenFriends = { nav.push(tab, Route.Friends) },
+                        onOpenRooms = { nav.push(tab, Route.Rooms) },
                         contentPadding = env.padding,
                         modifier = env.modifier,
                     )
@@ -546,6 +569,7 @@ private fun RootContent(
                             modifier = env.modifier,
                         )
                     }
+                    Route.Rooms -> RoomsScreen(env = env, modifier = env.modifier)
                     Route.Subscription -> SonarDeepScreen(contentPadding = env.padding, modifier = env.modifier)
                     Route.Taste -> TasteScreen(onPlayMix = player::playMyWave, contentPadding = env.padding, modifier = env.modifier)
                     is Route.Recap -> RecapScreen(ref = route.ref, player = player, onBack = { nav.pop(tab) })
@@ -667,6 +691,16 @@ private fun RootContent(
                 enter = fadeIn() + slideInVertically { -it },
                 exit = fadeOut() + slideOutVertically { -it },
             ) { OfflineSuggestBanner() }
+
+            // тост комнат («зовёт тебя в комнату» с «Войти») — над нижней панелью и мини-плеером; поверх карточек и всплывашек.
+            // Под полным плеером и итогами его не видно, и таймер не идёт: он покажется и начнёт отсчёт, когда они закроются
+            RoomToastHost(
+                visible = !fullScreen && !playerOpen,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(horizontal = Sp.gutter)
+                    .padding(bottom = chromeOffset + ROOM_TOAST_GAP.dp),
+            )
 
             overlay(RootOverlay(chromeOffset, tipsBlocked))
         }

@@ -165,6 +165,10 @@ sealed interface Route {
     @Serializable
     data object Community : Route
 
+    /** «Комнаты» — совместное прослушивание (К3, `Route.rooms` iPhone): список, приглашения, очередь; вход — «Приватность» и тост «Войти». */
+    @Serializable
+    data object Rooms : Route
+
     /** Групповой чат («public» · «deep» · «news», `GroupId.raw`); в шапке — его название. */
     @Serializable
     data class Group(val raw: String) : Route
@@ -357,6 +361,8 @@ private fun headerTitle(route: Route): String? = when (route) {
     Route.Friends -> t("Друзья")
     Route.Messages -> t("Сообщения")
     Route.Community -> t("Сообщество")
+    // на iPhone экран комнат озаглавлен так же (`SocialPreviewView`: `SystemScreen(title: t("Сообщество"))`)
+    Route.Rooms -> t("Сообщество")
     is Route.Thread -> threadTitle(route.id)
     is Route.Group -> GroupId.of(route.raw)?.let { t(it.title) }
     Route.Storage -> t("Хранилище")

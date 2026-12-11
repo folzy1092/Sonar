@@ -15,6 +15,8 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
@@ -73,6 +75,7 @@ class RoomLiveTest {
         val keep = mutableListOf<Boolean>()
         val tracks = mutableMapOf<String, Track>()
         var created: Room? = null
+        var createDelayMs = 0L
         val follower = Follower()
         val live = RoomLive(this, scope, follower)
 
@@ -94,7 +97,10 @@ class RoomLiveTest {
 
         override suspend fun limits(): RoomLimit? = null
 
-        override suspend fun create(invite: List<String>): Room = created ?: throw ApiError(409, "already_open", "")
+        override suspend fun create(invite: List<String>): Room {
+            delay(createDelayMs)
+            return created ?: throw ApiError(409, "already_open", "")
+        }
 
         override suspend fun invite(room: String, username: String) = true
 
@@ -537,6 +543,51 @@ class RoomLiveTest {
         assertEquals("r1", rig.live.room.value?.id)
         assertEquals(listOf("room.join"), rig.sentTypes)
         assertFalse(rig.live.busy.value)
+    }
+
+    @Test
+    fun createRoomWrapperFinishesEvenIfCallerScopeIsCancelled() = runTest {
+        val rig = Rig(backgroundScope)
+        rig.created = room()
+        rig.createDelayMs = 300 // POST /rooms ещё в пути
+        val callerScope = CoroutineScope(coroutineContext + Job())
+        callerScope.launch { rig.live.createRoom() }
+        settle()
+        assertTrue(rig.live.busy.value)
+        callerScope.cancel() // карточка ушла из композиции, пока комната создавалась
+        advanceTimeBy(400)
+        settle()
+        assertEquals("r1", rig.live.room.value?.id)
+        assertEquals(listOf("room.join"), rig.sentTypes)
+        assertFalse(rig.live.busy.value)
+    }
+
+    @Test
+    fun createRoomWrapperDismissesClosedRoomBeforeCreating() = runTest {
+        val rig = joined()
+        rig.live.receive(state(room(rev = 2).copy(closed = true)))
+        assertEquals(true, rig.live.room.value?.closed)
+        rig.created = room(rev = 5)
+        rig.live.createRoom()
+        settle()
+        assertEquals(false, rig.live.room.value?.closed)
+        assertEquals(5, rig.live.room.value?.rev)
+    }
+
+    @Test
+    fun acceptWrapperJoinsRoomInRoomScope() = runTest {
+        val rig = Rig(backgroundScope)
+        rig.live.acceptInvite("r7")
+        settle()
+        assertEquals(listOf("room.join"), rig.sentTypes)
+    }
+
+    @Test
+    fun inviteWrapperTellsWhoWasInvited() = runTest {
+        val rig = joined()
+        rig.live.inviteFriend("ann", "Аня")
+        settle()
+        assertEquals("Аня позван в комнату", rig.said.last())
     }
 
     @Test

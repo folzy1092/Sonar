@@ -262,13 +262,31 @@ class NavTest {
         assertEquals(Route.Group("news"), restored.top(Tab.profile).route)
     }
 
+    @Test
+    fun `rooms screen opens on top of home and survives encode and decode`() {
+        val stacks = NavStacks().push(Tab.home, Route.Rooms)
+
+        assertEquals(Route.Rooms, NavStacks.decode(stacks.encode()).top(Tab.home).route)
+        assertTrue(stacks.isNested(Tab.home))
+    }
+
+    @Test
+    fun `second rooms push in a row keeps one rooms screen`() {
+        val once = NavStacks().push(Tab.home, Route.Rooms)
+
+        val twice = once.push(Tab.home, Route.Rooms)
+
+        assertEquals(once, twice)
+        assertEquals(1, twice.depth(Tab.home))
+    }
+
     /** По одному образцу на каждый маршрут. Новый `Route` без образца здесь — красный тест `every route has a sample`. */
     private val samples: List<Route> = listOf(
         Route.Home, Route.Search, Route.Artist("sca:1", "Radiohead"), Route.Album("ymb:2", "OK Computer"), Route.Settings,
         Route.Services, Route.Library, Route.Liked, Route.Downloaded, Route.Storage, Route.Updates, Route.Update,
         Route.Playlist("pl_1", "Дорога"), Route.SmartPlaylist("sm_1"), Route.ServicePlaylist("scpl:1", "Из сервиса"),
         Route.Import, Route.SharedList("abc123"), Route.Stats, Route.Taste, Route.Privacy, Route.AppIcon, Route.Subscription,
-        Route.Friends, Route.User("kostya"), Route.Messages, Route.Thread("t_1"), Route.Community, Route.Group("public"),
+        Route.Friends, Route.User("kostya"), Route.Messages, Route.Thread("t_1"), Route.Community, Route.Rooms, Route.Group("public"),
         Route.Recap(RecapRef.month(2026, 3)),
     )
 

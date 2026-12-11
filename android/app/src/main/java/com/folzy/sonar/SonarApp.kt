@@ -74,7 +74,9 @@ import com.folzy.sonar.core.providers.FallbackAnnouncer
 import com.folzy.sonar.core.providers.Journal
 import com.folzy.sonar.core.providers.MusicCore
 import com.folzy.sonar.core.providers.playable
+import com.folzy.sonar.core.rooms.RoomLive
 import com.folzy.sonar.core.rooms.RoomPlayback
+import com.folzy.sonar.core.rooms.RoomToast
 import com.folzy.sonar.core.storage.FileLibraryBackup
 import com.folzy.sonar.core.storage.KeystoreSecretStore
 import com.folzy.sonar.core.storage.LibraryDB
@@ -115,6 +117,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
@@ -869,6 +872,22 @@ class SonarApp : Application() {
 
         /** Групповые чаты «Общий», «Deep», «Новости». */
         val groups: GroupsStore get() = instance.social.groups
+
+        /** Комнаты — совместное прослушивание: создаётся лениво, при первом обращении (экран или приглашение). */
+        val rooms: RoomLive get() = instance.social.rooms
+
+        /** Последний тост комнат («зовёт тебя в комнату» с «Войти», ошибки); корень показывает и закрывает его. */
+        val roomToasts: StateFlow<RoomToast?> get() = instance.social.roomToasts
+
+        fun dismissRoomToast(id: Long) = instance.social.dismissRoomToast(id)
+
+        /** Корень ставит «открыть экран комнат» (после «Войти» в тосте); комнаты при этом не создаются. */
+        fun setRoomOpenHook(hook: (() -> Unit)?) {
+            instance.social.roomOpenHook = hook
+        }
+
+        /** Корень снимает свой хук при уходе; хук, поставленный другим корнем после него, остаётся. */
+        fun clearRoomOpenHook(hook: () -> Unit) = instance.social.clearRoomOpenHook(hook)
 
         /** Синк медиатеки: «Синхронизировать», «Отправить / Получить целиком», защита от массового удаления. */
         val sync: SyncService get() = instance.syncService

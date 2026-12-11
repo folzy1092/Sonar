@@ -84,11 +84,12 @@ fun CircleButton(
     modifier: Modifier = Modifier,
     size: Dp = 52.dp,
     iconSize: Dp = 22.dp,
+    enabled: Boolean = true,
 ) {
     Box(
         modifier
             .size(size)
-            .pressable(scale = 0.9f, onClick = onClick)
+            .pressable(scale = 0.9f, enabled = enabled, onClick = onClick)
             .semantics { this.contentDescription = contentDescription }
             .background(Theme.raised.copy(alpha = SURFACE_ALPHA), CircleShape),
         contentAlignment = Alignment.Center,

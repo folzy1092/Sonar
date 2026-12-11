@@ -150,6 +150,7 @@ class SocialGraph(
     private val roomsDelegate = lazy {
         RoomLive(roomDeps, mainScope).also { live ->
             live.follower = roomFollower(live)
+            live.openHook = { roomOpenHook?.invoke() }
             mainScope.launch { OfflineFlag.state.collect { live.syncUsable() } }
             // созданы, когда сокет уже открыт (первый экран комнат, приглашение), — `onLiveOpen` мы пропустили: часы и список сейчас
             mainScope.launch { if (dm.connected.value) live.onConnected() }
@@ -157,7 +158,22 @@ class SocialGraph(
     }
     val rooms: RoomLive by roomsDelegate
 
-    /** Последний тост комнат («зовёт тебя в комнату», ошибки); экран комнат показывает его и закрывает через [dismissRoomToast]. */
+    /** Комнаты уже созданы (хук и сокет ничего не создают заранее). */
+    internal val roomsCreated: Boolean get() = roomsDelegate.isInitialized()
+
+    /**
+     * «Войти» в тосте приглашения открывает экран комнат: хук ставит корень при запуске, а лежит он здесь, чтобы не
+     * создавать [rooms] (они ходят на сервер) ради одной лямбды; `RoomLive.openHook` зовёт его при создании.
+     */
+    @Volatile
+    var roomOpenHook: (() -> Unit)? = null
+
+    /** Снять [hook], только если он всё ещё текущий (по ссылке): новый корень мог уже поставить свой. Зовётся с главного потока. */
+    fun clearRoomOpenHook(hook: () -> Unit) {
+        if (roomOpenHook === hook) roomOpenHook = null
+    }
+
+    /** Последний тост комнат («зовёт тебя в комнату», ошибки); показывает его корень (`RoomToastHost`) и закрывает через [dismissRoomToast]. */
     val roomToasts: StateFlow<RoomToast?> get() = roomDeps.toasts
 
     fun dismissRoomToast(id: Long) = roomDeps.dismissToast(id)

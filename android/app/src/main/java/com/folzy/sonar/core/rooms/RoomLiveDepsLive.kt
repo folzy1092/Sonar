@@ -27,7 +27,7 @@ import kotlinx.serialization.json.intOrNull
 // Боевые зависимости комнат (`RoomLive`) — порт iPhone `ios/Sonar/Core/Rooms/RoomLiveDeps.swift`: REST через `ApiClient`,
 // сокет — `DMLive.sendRaw`, часы и таймеры — корутины в Main-scope. Менять вместе с iPhone.
 
-/** Тост комнат («{name} зовёт тебя в комнату» с кнопкой «Войти»): экран комнат показывает его и зовёт [RoomLiveDepsLive.dismissToast]. */
+/** Тост комнат («{name} зовёт тебя в комнату» с кнопкой «Войти»): его показывает корень приложения (`RoomToastHost`) и зовёт [RoomLiveDepsLive.dismissToast]. */
 data class RoomToast(val text: String, val actions: List<RoomToastAction>, val id: Long)
 
 /** Разбор ответов сервера комнат без сети — чистые функции (`RoomLiveDepsLiveTest`). */
@@ -115,7 +115,7 @@ object RoomTracks {
 
 /**
  * Боевые [RoomLiveDeps]. Все вызовы — с главного потока (так их зовёт [RoomLive]); [scope] — Main-scope приложения.
- * Тосты комнат кладутся в [toasts] — экран комнат (К3) показывает последний.
+ * Тосты комнат кладутся в [toasts] — последний показывает корень приложения (`RoomToastHost`, К3).
  */
 class RoomLiveDepsLive(
     private val api: () -> ApiClient,
