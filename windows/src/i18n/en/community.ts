@@ -23,4 +23,9 @@ export default {
   'по часам музыки': 'by hours of music',
   'Сервер Sonar не отвечает': 'The Sonar server isn\'t responding',
   'Друзья, чаты и слушатели появятся, когда он вернётся.': 'Friends, chats and listeners will show up when it\'s back.',
+  'Друзья и сообщения': 'Friends and messages',
+  'слушает|слушают|слушают': 'listening|listening',
+  '{name} зовёт в комнату': '{name} invites you to a room',
+  'Мой профиль': 'My profile',
+  'Друзья и сообщения, есть непрочитанные': 'Friends and messages, unread',
 } satisfies Record<string, string>

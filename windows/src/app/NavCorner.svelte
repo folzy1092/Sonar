@@ -1,11 +1,19 @@
 <script lang="ts">
   // Шестерёнка и аватар для стилей без боковой панели (COMMUNITY Э2): «Чёлка» ставит их в островок кнопок окна,
-  // «Вкладки в заголовке» — в правый конец полосы. То же, что внизу колонки Rail: настройки и профиль.
+  // «Вкладки в заголовке» — в правый конец полосы. То же, что внизу колонки Rail: настройки и панель аватара
+  // (друзья, сообщения; точка на аватаре — есть непрочитанное).
   import NavIcon from '../components/NavIcon.svelte'
   import { settingsPanel } from '../pages/settings-section.svelte'
   import { settings } from '../lib/settings.svelte'
   import { offline } from '../lib/offline.svelte'
   import { t } from '../lib/i18n.svelte'
+  import AvatarPanel from './AvatarPanel.svelte'
+  import { avatarUnread } from './avatar-unread.svelte'
+
+  let avatarOpen = $state(false)
+  let avatarBtn = $state<HTMLElement | undefined>()
+  const unread = $derived(avatarUnread.on)
+  const avatarLabel = $derived(unread ? t('Друзья и сообщения, есть непрочитанные') : t('Друзья и сообщения'))
 </script>
 
 <div class="corner">
@@ -15,19 +23,35 @@
     aria-label={t('Настройки')}
     title={t('Настройки')}
     aria-expanded={settingsPanel.open}
-    data-onboard-tip="settings"
+    data-onboard-tip="settings sync"
     onclick={() => settingsPanel.toggle()}
   >
     <NavIcon name="settings" active={settingsPanel.open} size={20} />
   </button>
-  <button class="btn face press" aria-label={t('Профиль')} title={t('Профиль')} data-onboard-tip="sync" onclick={() => settingsPanel.show('account', 'profile')}>
-    {#if settings.get('profile.avatar')}
-      <img src={offline.src(settings.get('profile.avatar'), 64)} alt="" />
-    {:else}
-      <NavIcon name="user" size={18} />
-    {/if}
-  </button>
+  <span class="who">
+    <button
+      class="btn press"
+      class:on={avatarOpen}
+      bind:this={avatarBtn}
+      aria-label={avatarLabel}
+      title={avatarLabel}
+      aria-expanded={avatarOpen}
+      aria-haspopup="dialog"
+      onclick={() => (avatarOpen = !avatarOpen)}
+    >
+      <span class="face">
+        {#if settings.get('profile.avatar')}
+          <img src={offline.src(settings.get('profile.avatar'), 64)} alt="" />
+        {:else}
+          <NavIcon name="user" size={18} />
+        {/if}
+      </span>
+    </button>
+    {#if unread}<span class="unread-dot" aria-hidden="true"></span>{/if}
+  </span>
 </div>
+
+<AvatarPanel open={avatarOpen} anchor={avatarBtn} placement="below" onclose={() => (avatarOpen = false)} />
 
 <style>
   .corner {
@@ -51,9 +75,29 @@
     background: var(--hover);
     color: var(--text);
   }
+  .who {
+    position: relative;
+    display: grid;
+  }
   .face {
+    display: grid;
+    place-items: center;
+    width: 100%;
+    height: 100%;
+    border-radius: 999px;
     overflow: hidden;
     background: var(--plate);
+  }
+  .unread-dot {
+    position: absolute;
+    top: 2px;
+    right: 2px;
+    width: 9px;
+    height: 9px;
+    border-radius: 50%;
+    background: var(--text);
+    border: 2px solid var(--bg);
+    pointer-events: none;
   }
   .face img {
     width: 100%;

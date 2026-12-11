@@ -36,10 +36,11 @@ export interface Anchor {
 /**
  * Якорь подсказки, если он сейчас на экране. Элементов с одним id может быть несколько (плеер: пункт «Плеер» в
  * навигации и нижняя полоса) — берём последний видимый в порядке документа: нижняя полоса стоит позже навигации.
+ * Один элемент может якорить несколько подсказок: id через пробел (`data-onboard-tip="settings sync"`).
  */
 export function findAnchor(id: TipId): Anchor | null {
   const win = { width: window.innerWidth, height: window.innerHeight }
-  const found = [...document.querySelectorAll(`[${TIP_ATTR}="${id}"]`)]
+  const found = [...document.querySelectorAll(`[${TIP_ATTR}~="${id}"]`)]
     .filter(shown)
     .map((el) => ({ el, rect: rectOf(el) }))
     .filter((a) => isRectVisible(a.rect, win))

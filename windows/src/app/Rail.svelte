@@ -7,6 +7,9 @@
   import Icon from '../components/Icon.svelte'
   import { settingsPanel } from '../pages/settings-section.svelte'
   import { settings } from '../lib/settings.svelte'
+  import AvatarPanel from './AvatarPanel.svelte'
+  import { avatarUnread } from './avatar-unread.svelte'
+  import type { PanelPlacement } from './avatar-panel'
   import { t } from '../lib/i18n.svelte'
   import { floating } from '../lib/floating'
   import { offline } from '../lib/offline.svelte'
@@ -54,12 +57,19 @@
   const likedCount = $derived([...library.liked].filter(isTrackRef).length)
   const name = $derived(settings.get('profile.name') || settings.get('profile.username') || t('Профиль'))
 
+  let avatarOpen = $state(false)
+  let avatarBtn = $state<HTMLElement | undefined>()
+  const unread = $derived(avatarUnread.on)
+  const avatarLabel = $derived(unread ? t('Друзья и сообщения, есть непрочитанные') : t('Друзья и сообщения'))
+  // Панель открывается в сторону окна от колонки (у плавающей капсулы, лежащей вдоль, — вниз или вверх)
+  const PANEL_SIDE: Record<string, PanelPlacement> = { left: 'right', right: 'left', top: 'below', bottom: 'above' }
+  const panelPlacement = $derived(PANEL_SIDE[settings.get('tabs.position')] ?? 'right')
+
   // подписи — ключи перевода, t() — при выводе
   const middle: { page: Page; icon: NavIconName; label: string }[] = [
     { page: 'player', icon: 'player', label: 'Плеер' },
     { page: 'search', icon: 'search', label: 'Поиск' },
     { page: 'library', icon: 'library', label: 'Медиатека' },
-    { page: 'community', icon: 'globe', label: 'Сообщество' },
   ]
 
   function go(page: Page, param: string | null = null) {
@@ -200,7 +210,7 @@
 <svelte:window onpointermove={onPointerMove} onpointerup={onPointerUp} onpointercancel={onPointerUp} onpointerdown={onWindowDown} />
 
 {#snippet item(page: Page, icon: NavIconName, label: string)}
-  {@const on = router.page === page || (page === 'home' && router.page === 'mix') || (page === 'library' && ['playlist', 'artist', 'album', 'import'].includes(router.page) && !pinOpen) || (page === 'community' && ['social', 'friends', 'user'].includes(router.page))}
+  {@const on = router.page === page || (page === 'home' && router.page === 'mix') || (page === 'library' && ['playlist', 'artist', 'album', 'import'].includes(router.page) && !pinOpen)}
   <button
     class="item"
     class:active={on}
@@ -337,12 +347,21 @@
       aria-label={t('Настройки')}
       title={t('Настройки')}
       aria-expanded={settingsPanel.open}
-      data-onboard-tip="settings"
+      data-onboard-tip="settings sync"
       onclick={() => settingsPanel.toggle()}
     >
       <NavIcon name="settings" active={settingsPanel.open} />
     </button>
-    <button class="avatar" aria-label={t('Профиль')} title={open ? null : t('Профиль')} data-onboard-tip="sync" onclick={() => settingsPanel.show('account', 'profile')}>
+    <button
+      class="avatar"
+      class:on={avatarOpen}
+      bind:this={avatarBtn}
+      aria-label={avatarLabel}
+      title={open ? null : avatarLabel}
+      aria-expanded={avatarOpen}
+      aria-haspopup="dialog"
+      onclick={() => (avatarOpen = !avatarOpen)}
+    >
       <span class="face">
         {#if settings.get('profile.avatar')}
           <img class="me" src={offline.src(settings.get('profile.avatar'))} alt="" />
@@ -350,11 +369,14 @@
           <NavIcon name="user" size={20} />
         {/if}
         <span class="online" aria-hidden="true"></span>
+        {#if unread}<span class="unread-dot" aria-hidden="true"></span>{/if}
       </span>
       {#if open}<span class="who">{name}</span>{/if}
     </button>
   </div>
 </nav>
+
+<AvatarPanel open={avatarOpen} anchor={avatarBtn} placement={panelPlacement} onclose={() => (avatarOpen = false)} />
 
 {#if morePins && restPins.length}
   <div
@@ -526,8 +548,20 @@
     border-radius: 50%;
     object-fit: cover;
   }
-  .avatar:hover .face {
+  .avatar:hover .face,
+  .avatar.on .face {
     transform: scale(1.06);
+  }
+  .unread-dot {
+    position: absolute;
+    top: -1px;
+    right: -1px;
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    background: var(--text);
+    border: 2px solid var(--surface-1);
+    pointer-events: none;
   }
   .online {
     position: absolute;
