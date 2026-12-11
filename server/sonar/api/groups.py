@@ -2,7 +2,6 @@
 `group.message` / `group.edit` / `group.delete` через `live.Hub`. Правила — в `sonar/groups.py`."""
 from __future__ import annotations
 
-import asyncio
 import time
 
 from fastapi import APIRouter, Depends, Request, Response
@@ -10,7 +9,7 @@ from fastapi import APIRouter, Depends, Request, Response
 from .. import groups
 from ..sessions import Session
 from .auth import body as small_body
-from .deps import session
+from .deps import _keep, session
 from .errors import ApiError
 
 router = APIRouter()
@@ -26,13 +25,6 @@ _mentions: dict[str, list[float]] = {}
 def _err(e: groups.GroupError) -> ApiError:
     headers = {"Retry-After": str(e.extra["retry_after"])} if e.extra and "retry_after" in e.extra else None
     return ApiError(e.status, e.code, e.message, headers=headers, extra=e.extra)
-
-
-def _keep(request: Request, coro) -> None:
-    pending = request.app.state.__dict__.setdefault("bg_tasks", set())
-    task = asyncio.ensure_future(coro)
-    pending.add(task)
-    task.add_done_callback(lambda t: (pending.discard(t), None if t.cancelled() else t.exception()))
 
 
 def _owner(request: Request) -> int | None:

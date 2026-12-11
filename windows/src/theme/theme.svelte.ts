@@ -8,6 +8,7 @@ import { offline } from '../lib/offline.svelte'
 import { player } from '../player/player.svelte'
 import { COVER_STRENGTH, coverLightness, DECOR_VARS, oklch, pickAccent, pickBase, themeFrom, TINTS, type CoverStrength, type RGB, type Surface, type Tint } from './palette'
 import { settings } from '../lib/settings.svelte'
+import { titlebarSwitchTarget } from '../lib/settings-migrate'
 import { setAnimations } from '../lib/motion'
 import { CUSTOM_PREFIX, fontStack, RADII, WIDE_FONTS } from './look'
 import { AXES, axisKey, CUSTOM_STYLE_PREFIX, DISPLAY_TUNING, matchStyle, newCustom, styleAxes, WDTH_FONTS, type StyleAxes } from './style'
@@ -180,6 +181,7 @@ class Theme {
     void settings.load().then(() => {
       this.switchToClassic()
       this.switchToSonarRail()
+      this.switchToTitlebar()
     })
     $effect.root(() => {
       $effect(() => {
@@ -299,6 +301,16 @@ class Theme {
     if (settings.get('tabs.sonar_switched')) return
     if (settings.get('tabs.style') === 'default') settings.set('tabs.style', 'sonar')
     settings.set('tabs.sonar_switched', true)
+  }
+
+  /** Один раз переводит с прежнего умолчательного «Чёлка» на «Вкладки в заголовке»; после — выбор за человеком.
+   *  Идёт после switchToSonarRail: тот трогает только `default`, этот только `notch` — друг другу не мешают. */
+  private switchToTitlebar() {
+    // база не ответила — в values умолчания: флаг не ставим, иначе сохранённая «Чёлка» не переведётся никогда
+    if (settings.loadFailed || settings.get('tabs.titlebar_switched')) return
+    const target = titlebarSwitchTarget(settings.get('tabs.titlebar_switched'), settings.get('tabs.style'))
+    if (target) settings.set('tabs.style', target)
+    settings.set('tabs.titlebar_switched', true)
   }
 
   /** Выбрать готовый или свой стиль — ставит все оси. */

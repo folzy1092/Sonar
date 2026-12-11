@@ -110,6 +110,45 @@ class ListeningMeterTest {
     fun noFireWhenNotPlaying() {
         assertFalse(meter.tick(track, 0, false))
     }
+
+    @Test
+    fun beginContinuesCountFromCarriedTime() {
+        assertFalse(meter.begin(track, listenedMs = 10_000, positionMs = 10_000))
+        play(track, 10_500, 12_000)
+
+        assertEquals(12_000, meter.finish()?.listenedMs)
+    }
+
+    @Test
+    fun beginAboveThresholdFiresOnceOnly() {
+        assertTrue(meter.begin(track, listenedMs = 31_000, positionMs = 31_000))
+
+        assertEquals(0, play(track, 31_500, 60_000))
+    }
+
+    @Test
+    fun beginBelowThresholdStillFiresWhenCrossed() {
+        meter.begin(track, listenedMs = 28_000, positionMs = 28_000)
+
+        assertEquals(1, play(track, 28_500, 40_000))
+    }
+
+    @Test
+    fun finishAfterBeginReturnsSum() {
+        meter.begin(track, listenedMs = 10_000, positionMs = 10_000)
+        play(track, 10_500, 13_000)
+        val done = meter.finish()
+
+        assertEquals("sc:1", done?.track?.ref)
+        assertEquals(13_000, done?.listenedMs)
+    }
+
+    @Test
+    fun finishRightAfterBeginReturnsCarriedTime() {
+        meter.begin(track, listenedMs = 6_000, positionMs = 6_000)
+
+        assertEquals(6_000, meter.finish()?.listenedMs)
+    }
 }
 
 class ListeningRecorderTest {
@@ -187,6 +226,27 @@ class ListeningRecorderTest {
         val (recorder, history) = recorder()
 
         assertNull(recorder.end(manualSkip = true))
+        assertTrue(history.signals.isEmpty())
+    }
+
+    @Test
+    fun beginAboveThresholdRecordsPlayOnce() {
+        val (recorder, history) = recorder()
+        recorder.begin(track, listenedMs = 31_000, positionMs = 31_000)
+        var position = 31_500L
+        while (position <= 40_000) {
+            recorder.tick(track, position, true)
+            position += 500
+        }
+
+        assertEquals(listOf(PlaySignal.Kind.Play), history.signals.map { it.kind })
+    }
+
+    @Test
+    fun beginBelowThresholdWritesNothingUntilCrossed() {
+        val (recorder, history) = recorder()
+        recorder.begin(track, listenedMs = 10_000, positionMs = 10_000)
+
         assertTrue(history.signals.isEmpty())
     }
 

@@ -47,6 +47,21 @@ class ListeningMeter {
         return true
     }
 
+    /**
+     * Трек уже играет [listenedMs] (дек сведения доиграл до промоута): счёт идёт от них, а не с нуля; [positionMs] — где он
+     * сейчас, чтобы первый тик не принял скачок за перемотку. true — порог пройден уже здесь (`record` в историю), один раз:
+     * следующие тики с тем же ref его не повторят. Порт `self.listenedMs = listenedMs` из `promote` (`PlaybackEngine.swift`).
+     */
+    fun begin(track: Track, listenedMs: Long, positionMs: Long, durationHintMs: Long = 0): Boolean {
+        ref = track.ref
+        this.track = track
+        this.listenedMs = listenedMs.coerceAtLeast(0)
+        lastPositionMs = positionMs
+        val duration = if (track.durationMs > 0) track.durationMs else durationHintMs.toInt()
+        counted = QueueMath.countsAsPlay(this.listenedMs.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(), duration)
+        return counted
+    }
+
     /** Трек сменился: что он наиграл. null — ничего не слушали (`listenedMs == 0`). Счёт обнуляется в любом случае. */
     fun finish(): EndedListening? {
         val done = track?.let { EndedListening(it, listenedMs.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()) }
@@ -80,6 +95,11 @@ class ListeningRecorder(
 ) {
     fun tick(track: Track, positionMs: Long, playing: Boolean, durationHintMs: Long = 0) {
         if (meter.tick(track, positionMs, playing, durationHintMs)) history.record(track)
+    }
+
+    /** Новый текущий трек уже наиграл [listenedMs] (сведение): счёт продолжается, порог пройден — запись в историю. */
+    fun begin(track: Track, listenedMs: Long, positionMs: Long, durationHintMs: Long = 0) {
+        if (meter.begin(track, listenedMs, positionMs, durationHintMs)) history.record(track)
     }
 
     /**

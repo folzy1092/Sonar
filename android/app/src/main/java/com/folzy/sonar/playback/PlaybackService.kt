@@ -783,9 +783,10 @@ class PlaybackService : MediaLibraryService() {
 
     /**
      * Дек [deck] стал главным (перекрытие началось или B сведения стал текущим): позиция очереди — на следующий, слушатели,
-     * сессия и фокус — на новый плеер. Уходящий доигрывает без фокуса и слушателей, пока его не отпустят.
+     * сессия и фокус — на новый плеер. Уходящий доигрывает без фокуса и слушателей, пока его не отпустят. [listenedMs] — сколько
+     * новый уже сыграл (сведение): счёт прослушанного идёт от них; прошлый трек к этому моменту уже записан (`finishPlay`).
      */
-    internal fun onDecksPromoted(deck: BlendPlayerDeck) {
+    internal fun onDecksPromoted(deck: BlendPlayerDeck, listenedMs: Long = 0) {
         // сведение дошло до B — спросить «Как прошлый переход?» (кроссфейд и обычный переход оценок не открывают)
         if (decks.blend.phase == BlendPhase.PROMOTING) decks.blend.done?.let { SonarApp.blendRatings.open(it) }
         val target = QueueMath.nextPos(pos, order.size, repeat, manual = false)
@@ -805,6 +806,11 @@ class PlaybackService : MediaLibraryService() {
         exo.repeatMode = exoRepeatMode()
         session?.player = queuePlayers.getValue(exo)
         applySound()
+        // как countListening: итоги не накручивают историю сами себе
+        if (listenedMs > 0 && !recap.isActive) currentTrack?.let { track ->
+            val duration = exo.duration.takeIf { it != C.TIME_UNSET } ?: 0
+            guardHistory { listening.begin(track, listenedMs, exo.currentPosition, duration) }
+        }
         if (ticker?.isActive != true) startTicker()
         publish()
         waveCache.refresh()

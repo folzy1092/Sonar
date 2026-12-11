@@ -782,6 +782,70 @@ def test_delete_host_account_removes_room(client, tok, con):
     assert rooms.load(con, room["id"]) is None
 
 
+WEB_ORIGIN = {"Origin": "https://try-sonar.ru"}
+
+
+def delete_via_web(client, who):
+    """Удаление аккаунта так, как его делает человек на сайте: вход по cookie и `DELETE /api/web/account`."""
+    r = client.post("/api/web/login", json={"login": who, "password": "secret-pass"}, headers=WEB_ORIGIN)
+    assert r.status_code == 200, r.text
+    cookie = {"Cookie": "sonar_web=" + r.headers["set-cookie"].split("sonar_web=", 1)[1].split(";", 1)[0]}
+    return client.request("DELETE", "/api/web/account", json={"username": who, "password": "secret-pass"},
+                          headers={**WEB_ORIGIN, **cookie})
+
+
+def state_until(ws, done):
+    """Дочитать сокет до первого `room.state`, где `done(room)`: до него лежат рассылки о входах участников."""
+    for _ in range(6):
+        msg = ws.receive_json()
+        if msg["type"] == "room.state" and done(msg["room"]):
+            return msg["room"]
+    pytest.fail("нужный room.state не пришёл")
+
+
+def test_delete_member_account_sends_room_state_without_him(client, tok, con):
+    room = make_room(client, tok, ["kostya", "lev"])
+    wss = join_room(client, tok, room["id"], ["mira", "kostya", "lev"])
+    rev = rooms.load(con, room["id"])["rev"]
+    assert delete_via_web(client, "kostya").status_code == 204
+    for who in ("mira", "lev"):
+        after = state_until(wss[who], lambda r: "kostya" not in [m["username"] for m in r["members"]])
+        assert after["rev"] == rev + 1 and not after["closed"]
+        assert sorted(m["username"] for m in after["members"]) == ["lev", "mira"]
+    assert [m["username"] for m in rooms.load(con, room["id"])["members"]] == ["mira", "lev"]
+
+
+def test_delete_leader_member_account_returns_lead_to_host_and_notifies(client, tok, con):
+    room = make_room(client, tok, ["kostya"])
+    wm, wk = join_room(client, tok, room["id"], ["mira", "kostya"]).values()
+    send_op(wm, room["id"], type="leader.set", username="kostya")
+    state_until(wm, lambda r: r["leader"] == "kostya")
+    assert delete_via_web(client, "kostya").status_code == 204
+    after = state_until(wm, lambda r: r["leader"] == "mira")
+    assert not after["closed"] and [m["username"] for m in after["members"]] == ["mira"]
+
+
+def test_delete_host_account_closes_room_for_members_like_host_leave(client, tok, con):
+    room = make_room(client, tok, ["kostya", "lev"])
+    wss = join_room(client, tok, room["id"], ["mira", "kostya", "lev"])
+    assert delete_via_web(client, "mira").status_code == 204
+    for who in ("kostya", "lev"):
+        after = state_until(wss[who], lambda r: r["closed"])
+        assert after["playing"] is False and "mira" not in [m["username"] for m in after["members"]]
+
+
+def test_delete_account_survives_broadcast_failure(client, tok, con, monkeypatch):
+    room = make_room(client, tok, ["kostya"])
+    join_room(client, tok, room["id"], ["mira", "kostya"])
+
+    async def boom(*args, **kwargs):
+        raise RuntimeError("рассылка упала")
+
+    monkeypatch.setattr(rooms, "publish", boom)
+    assert delete_via_web(client, "kostya").status_code == 204
+    assert con.execute("SELECT 1 FROM users WHERE username = 'kostya'").fetchone() is None
+
+
 def test_open_rooms_get_host_timer_on_startup(con, tmp_path, tok, monkeypatch):
     monkeypatch.setattr(rooms, "HOST_GRACE_S", 0.2)
     room, _ = rooms.create(con, uid(con, "mira"), [])      # как после перезапуска: комната в базе, таймера в памяти нет

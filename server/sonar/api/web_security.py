@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, Request, Response
 
-from .. import friends, sessions, sync, web_sessions
+from .. import friends, rooms, sessions, sync, web_sessions
 from ..accounts import AccountError, User
 from ..db import now_ms, tx
 from ..sessions import REVOKE_DELAY_MS, Session
@@ -221,6 +221,7 @@ async def delete_account(request: Request, s: Session = Depends(web_session)):
             if err.code == "bad_password":
                 raise ApiError(403, "bad_password", "Пароль не подходит") from None
             raise account_error(err) from None
+    await rooms.leave_all(st.con, st.hub, user.id)      # оставшимся в комнатах — `room.state` без него, пока он ещё есть в базе
     st.accounts.delete(user)
     response = Response(status_code=204)
     web_sessions.clear_cookie(response)

@@ -29,3 +29,10 @@ export function migrateSettings(values: Record<string, unknown>): Record<string,
   const all = [...fixes, ...renamed]
   return all.length ? { ...values, ...Object.fromEntries(all) } : values
 }
+
+/** Разовый перевод стиля вкладок с прежнего умолчательного «Чёлка» на «Вкладки в заголовке» (умолчание сменилось
+ *  2026-12-11). Чистая функция: `switched` — флаг `tabs.titlebar_switched`, `style` — текущий `tabs.style`.
+ *  Возвращает новый стиль или `null`, если стиль менять не надо; флаг ставит вызывающий после первой проверки. */
+export function titlebarSwitchTarget(switched: boolean, style: string): 'titlebar' | null {
+  return !switched && style === 'notch' ? 'titlebar' : null
+}

@@ -638,6 +638,24 @@ async def publish(hub: Hub, room: Room, left: str | None = None) -> None:
                 hub.leave(c, ch)
 
 
+async def leave_all(con: sqlite3.Connection, hub: Hub, user_id: str) -> None:
+    """Человек уходит из Sonar насовсем (удаление аккаунта): выходит из каждой своей открытой комнаты обычным `leave` —
+    оставшимся уходит `room.state`, ушёл хост — комната закрывается, ушёл лидер — пульт возвращается хосту.
+    Сбой рассылки не должен срывать удаление аккаунта: пишем в лог и идём дальше."""
+    ids = [r["room_id"] for r in con.execute(
+        "SELECT m.room_id FROM room_members m JOIN rooms r ON r.id = m.room_id WHERE m.user_id = ? AND r.closed_at IS NULL",
+        (user_id,)).fetchall()]
+    for room_id in ids:
+        try:
+            room, err = apply(con, room_id, user_id, {"type": "leave"})
+            if room is not None:
+                await publish(hub, room, left=user_id)
+            else:
+                log.warning("комната %s: выход при удалении аккаунта не принят (%s)", room_id, err)
+        except Exception:  # noqa: BLE001
+            log.exception("комната %s: выход при удалении аккаунта упал", room_id)
+
+
 async def _on_join(conn: Conn, con: sqlite3.Connection, hub: Hub, room_id: str) -> None:
     room, err, changed = join(con, room_id, conn.user_id)
     if room is None:

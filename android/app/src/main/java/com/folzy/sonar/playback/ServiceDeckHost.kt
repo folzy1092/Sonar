@@ -119,7 +119,7 @@ internal class ServiceDeckHost(
     override fun finishPlay() = service.endListening(manualSkip = false)
 
     override fun promoted(main: DeckPlayer, listenedMs: Double) {
-        service.onDecksPromoted(main as BlendPlayerDeck)
+        service.onDecksPromoted(main as BlendPlayerDeck, listenedMs.toLong())
     }
 
     override fun resyncPreload() = service.resyncPreloaded()

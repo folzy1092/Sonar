@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { migrateSettings } from './settings-migrate'
+import { migrateSettings, titlebarSwitchTarget } from './settings-migrate'
+import { DEFAULTS } from './settings.svelte'
 
 describe('старые значения настроек', () => {
   it('сохранённое «Незнакомое» (wave.mode = new) читается как «Обычное»', () => {
@@ -40,5 +41,25 @@ describe('старые значения настроек', () => {
     expect(migrateSettings({ 'mini.progress': 'cover' })['mini.progress']).toEqual(['cover'])
     const list = { 'mini.progress': ['line', 'cover'] }
     expect(migrateSettings(list)).toBe(list)
+  })
+})
+
+describe('разовый перевод «Чёлки» на «Вкладки в заголовке»', () => {
+  it('свежая установка: умолчание — titlebar, переводить нечего', () => {
+    expect(DEFAULTS['tabs.style']).toBe('titlebar')
+    expect(DEFAULTS['tabs.titlebar_switched']).toBe(false)
+    expect(titlebarSwitchTarget(false, DEFAULTS['tabs.style'])).toBeNull()
+  })
+
+  it('сохранённая «Чёлка» без флага переводится на titlebar', () => {
+    expect(titlebarSwitchTarget(false, 'notch')).toBe('titlebar')
+  })
+
+  it('«Чёлка» с флагом (выбрана руками после перехода) остаётся', () => {
+    expect(titlebarSwitchTarget(true, 'notch')).toBeNull()
+  })
+
+  it.each(['sonar', 'compact', 'round', 'floating', 'default', 'titlebar'])('выбранный руками %s не трогаем', (style) => {
+    expect(titlebarSwitchTarget(false, style)).toBeNull()
   })
 })
