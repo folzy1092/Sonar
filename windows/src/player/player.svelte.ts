@@ -19,6 +19,7 @@ import { Effects } from './effects'
 import { HeadphoneStage } from './headphones'
 import { headphones } from './headphones.svelte'
 import { pitchRatio, tempo } from './tempo.svelte'
+import { GLIDE_MS, GLIDE_STEP_MS, glideRate, needsGlide } from './rate-glide'
 import { withSpaceReverb } from './space'
 import { mySubscription } from '../lib/my-subscription.svelte'
 import { gatedReverb, gatedSpace } from '../lib/subscription'
@@ -194,7 +195,9 @@ class Player {
     hold: (on) => {
       this.blendHeld = on
       this.leveler?.hold(on)
-      if (!on) this.applySpeed()
+      if (on) this.endGlide(true)
+      // конец сведения: скорость B съезжает к скорости из меню плавно, а не прыжком
+      else this.applySpeed(true)
     },
     deckError: (el) => {
       if (!this.blend.onDeckError(el) && el === this.audio) void this.onMediaError('HLS')
@@ -593,6 +596,7 @@ class Player {
   pause() {
     this.blend.pause()
     this.endFade()
+    this.endGlide(true)
     this.audio?.pause()
   }
 
@@ -607,6 +611,7 @@ class Player {
     const t = Math.max(0, Math.min(ms, max))
     this.blend.cancel()
     this.endFade()
+    this.endGlide(true)
     this.place(t)
     if (this.audio.src) this.audio.currentTime = t / 1000
     this.saveState()
@@ -715,7 +720,7 @@ class Player {
   /** Скорость, тон и реверб из меню скорости (`tempo.svelte.ts`). Тон связан со скоростью — его
    *  двигает сам <audio> (slowed / sped up); не связан — <audio> держит тон, а сдвиг делает цепочка
    *  активного дека (затухающий дек при переходе держит тон своего трека). */
-  private applySpeed() {
+  private applySpeed(glide = false) {
     if (!this.audio) return
     // Sonar Deep (docs/DEEP.md): пространство с 3D и реверб — с подпиской, когда сервер включил оплату
     const sub = mySubscription()
@@ -726,10 +731,41 @@ class Player {
     // в комнате скорость и тон не наши: 1× (или подстройка к лидеру) без смены тона
     const inRoom = this.roomRate !== null && isRoomContext(this.context)
     const rate = inRoom ? (this.roomRate as number) : tempo.rate
+    this.endGlide(false)
     this.audio.preservesPitch = inRoom || !tempo.linked
     this.audio.defaultPlaybackRate = rate
-    this.audio.playbackRate = rate
+    if (glide && !this.audio.paused && needsGlide(this.audio.playbackRate, rate)) this.startGlide(this.audio, rate)
+    else this.audio.playbackRate = rate
     void this.chains.get(this.audio)?.setUserPitch(inRoom || tempo.linked ? 1 : pitchRatio(tempo.pitch))
+  }
+
+  /** Идущий выезд скорости после сведения (`rate-glide.ts`): дек, цель и таймер шагов. */
+  private glide: { el: HTMLAudioElement; to: number; timer: number } | null = null
+
+  private startGlide(el: HTMLAudioElement, to: number) {
+    const from = el.playbackRate
+    const t0 = performance.now()
+    const g = { el, to, timer: 0 }
+    this.glide = g
+    // таймер, а не кадры: окно может быть свёрнуто в трей, а кадры там не идут
+    const step = () => {
+      if (this.glide !== g) return
+      const elapsed = performance.now() - t0
+      el.playbackRate = glideRate(from, to, elapsed)
+      if (elapsed < GLIDE_MS) g.timer = window.setTimeout(step, GLIDE_STEP_MS)
+      else this.glide = null
+    }
+    step()
+  }
+
+  /** Оборвать выезд скорости: `finish` — сразу поставить цель (пауза, перемотка), иначе скорость остаётся
+   *  как есть (дальше её выставит `applySpeed` или новый трек). */
+  private endGlide(finish: boolean) {
+    const g = this.glide
+    if (!g) return
+    clearTimeout(g.timer)
+    this.glide = null
+    if (finish) g.el.playbackRate = g.to
   }
 
   /** Сыгранные по порядку (последний — текущий) — для короткой памяти последних треков. */
@@ -753,6 +789,7 @@ class Player {
       this.freshDeck(this.audio, 1)
     }
     this.leveler?.trackChanged()
+    this.endGlide(false)
     tempo.trackChanged(this.current?.ref ?? null)
     const a = this.audio
     const track = this.current
@@ -1006,6 +1043,7 @@ class Player {
     this.keepRecent(track.ref)
     ++this.loadToken
     this.leveler?.trackChanged()
+    this.endGlide(false)
     tempo.trackChanged(track.ref)
     this.ended = false
     this.error = null

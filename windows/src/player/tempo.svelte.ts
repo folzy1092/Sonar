@@ -170,6 +170,14 @@ class Tempo {
     eq.useGlobal()
   }
 
+  /** Звук, который получит следующий трек без своего звука (сведение берёт его для B заранее): у трека
+   *  со своим звуком — общие настройки, а не трековые; без «Сохранять для след. треков» — 1× и тон 0
+   *  (как в `trackChanged`). */
+  get nextSound(): { rate: number; pitch: number; linked: boolean } {
+    const m = this.perTrack && this.general ? this.general : this.mix()
+    return this.keep ? { rate: m.rate, pitch: m.pitch, linked: m.linked } : { rate: 1, pitch: 0, linked: m.linked }
+  }
+
   /** Звук трека пришёл из базы — звучит он. */
   private enterTrack(s: TrackSound) {
     if (this.timer) {

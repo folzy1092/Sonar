@@ -157,7 +157,8 @@ export function createBlendHost(side: HostSide): BlendHost<Track, PlayerDeck> {
     settings: currentBlendSettings,
     analysis: (ref) => side.analysis(ref),
     sound: async (ref) => {
-      const cur = { rate: tempo.rate, pitch: tempo.pitch, linked: tempo.linked }
+      // не текущие значения: у A может быть свой звук, а B его не получит (tempo.trackChanged вернёт общий)
+      const cur = tempo.nextSound
       const s = await api.trackSound(ref).catch(() => null)
       return ownSound(s, tempo.keep, cur)
     },
