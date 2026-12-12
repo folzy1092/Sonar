@@ -123,6 +123,62 @@ final class PlayerAudioTests: XCTestCase {
         XCTAssertEqual(state.gain, pow(10, -9.0 / 20), accuracy: 0.02, "громкий −6 дБ опускается на 9 дБ (предел)")
     }
 
+    func testLevelerHeldFreezesLevelGainAndElapsed() {
+        var state = Leveler.State()
+        for _ in 0 ..< 20 { _ = state.step(blockDb: -30, dt: 0.05, enabled: true) }
+        let level = state.level, gain = state.gain, elapsed = state.elapsed
+        // сведение: входящий нарастает от тишины, уходящий затухает — выравниватель стоит
+        for db in [-60.0, -40, -30, -20, -12, -6, -3, -80, -.infinity] {
+            let returned = state.step(blockDb: db, dt: 0.05, enabled: true, held: true)
+            XCTAssertEqual(returned, gain)
+        }
+        XCTAssertEqual(state.level, level)
+        XCTAssertEqual(state.gain, gain)
+        XCTAssertEqual(state.elapsed, elapsed)
+    }
+
+    func testLevelerAfterHoldGainMovesSlowly() {
+        var state = Leveler.State()
+        state.level = -30 // цель — +6 дБ, усиление пока 1
+        state.elapsed = 100
+        _ = state.step(blockDb: -30, dt: 0.05, enabled: true, held: true)
+        // отпустили: быстрое окно оценки открыто заново, но усиление идёт с τ = 1 с
+        _ = state.step(blockDb: -30, dt: 0.1, enabled: true, held: false)
+        XCTAssertEqual(state.elapsed, 0.1, accuracy: 1e-9, "быстрое окно после перехода открыто заново")
+        XCTAssertTrue(state.afterHold)
+        let target = pow(10, Leveler.maxGainDb / 20)
+        let progress = (state.gain - 1) / (target - 1)
+        XCTAssertGreaterThan(progress, 0)
+        XCTAssertLessThanOrEqual(progress, 0.1, "за 0.1 с — не больше ~10 % пути к цели")
+    }
+
+    func testLevelerWithoutHoldKeepsFastGainInFirstSeconds() {
+        var state = Leveler.State()
+        state.level = -30
+        _ = state.step(blockDb: -30, dt: 0.1, enabled: true)
+        XCTAssertFalse(state.afterHold)
+        let target = pow(10, Leveler.maxGainDb / 20)
+        let progress = (state.gain - 1) / (target - 1)
+        XCTAssertEqual(progress, 1 - exp(-0.1 / Leveler.gainFastTau), accuracy: 1e-9, "τ = gainFastTau, как раньше")
+        // после первых 4 с — медленное усиление
+        var late = Leveler.State()
+        late.level = -30
+        late.elapsed = Leveler.fastForSeconds + 1
+        _ = late.step(blockDb: -30, dt: 0.1, enabled: true)
+        let lateProgress = (late.gain - 1) / (target - 1)
+        XCTAssertEqual(lateProgress, 1 - exp(-0.1 / Leveler.gainSlowTau), accuracy: 1e-9)
+    }
+
+    func testLevelerGainTauTable() {
+        XCTAssertEqual(Leveler.gainTau(fast: false, afterHold: false, enabled: true), Leveler.gainSlowTau)
+        XCTAssertEqual(Leveler.gainTau(fast: false, afterHold: true, enabled: true), Leveler.gainSlowTau)
+        XCTAssertEqual(Leveler.gainTau(fast: true, afterHold: false, enabled: false), Leveler.gainSlowTau)
+        XCTAssertEqual(Leveler.gainTau(fast: true, afterHold: true, enabled: false), Leveler.gainSlowTau)
+        XCTAssertEqual(Leveler.gainTau(fast: true, afterHold: true, enabled: true), Leveler.afterHoldGainTau)
+        XCTAssertEqual(Leveler.gainTau(fast: true, afterHold: false, enabled: true), Leveler.gainFastTau)
+        XCTAssertEqual(Leveler.afterHoldGainTau, 1)
+    }
+
     // MARK: - Переходы
 
     func testCrossfadeFactor() {

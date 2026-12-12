@@ -6,7 +6,9 @@ import Observation
 //
 // Отличия от ПК: кривые не кладутся рампами по часам, а считаются в деке по времени файла (`BlendDeckProgram`),
 // поэтому нет `schedule` / `freeze`; при уходе фазы B — перемотка деком (`blendSeek`: свой провал громкости 10 мс
-// поверх кривых, не рамп — они «держатся» и перебили бы программу); свой звук трека B (`sound`) берётся сразу.
+// поверх кривых, не рамп — они «держатся» и перебили бы программу), но только пока B тихий; слышимый B — только
+// медленной подстройкой скорости с мёртвой зоной; молчащий B ставится на место заранее (`blendCue`); свой звук
+// трека B (`sound`) берётся сразу.
 
 enum BlendPhase: String, Sendable {
     case idle, planned, prerolling, running, promoting, fallback
@@ -42,7 +44,12 @@ protocol BlendDeckControl: AnyObject {
     /// Сдвиг тона сведения, множитель частоты.
     func blendShift(_ ratio: Double)
     /// Перемотка B в фазу: провал громкости (отдельно от кривых и рамп), перемотка на `sec`, громкость назад.
-    func blendSeek(toSec sec: Double)
+    /// `done` — когда перемотка кончилась (на главном акторе): задержка от запроса, с; nil — перемотка не вышла
+    /// (элемент не готов или её отменила другая).
+    func blendSeek(toSec sec: Double, done: @escaping @MainActor @Sendable (Double?) -> Void)
+    /// Поставить молчащий B (на паузе) на `sec` заранее: точная перемотка без провала громкости и, если можно, прогрев
+    /// (`preroll`). `done` — задержка перемотки, с; nil — «cue» не вышел (дек не готов): тогда B ставят перемоткой на старте.
+    func blendCue(toSec sec: Double, done: @escaping @MainActor @Sendable (Double?) -> Void)
 }
 
 @MainActor
@@ -64,6 +71,12 @@ protocol BlendHost: AnyObject {
     func hold(_ on: Bool)
     /// Каждый тик контроллера (50 мс): хозяин пишет журнал перехода сам, не чаще, чем нужно.
     func trace()
+    /// Строка журнала от контроллера (перемотки, остановки деков). По умолчанию — `CrashLog.note`.
+    func blendNote(_ text: String)
+}
+
+extension BlendHost {
+    func blendNote(_ text: String) { CrashLog.note(text) }
 }
 
 /// Что плеер знает на каждом тике текущего трека.
@@ -105,9 +118,9 @@ final class BlendController {
     static let tickSec = 0.05
     static let prerollSec = 8.0
     static let minLeadSec = 1.5
-    static let playLeadSec = 0.15
+    /// Стартовая оценка задержки старта `play()` → первый рост времени (дальше — замер, `startLatencySec`).
+    static let playLeadSec = 0.25
     static let minTrackMs = 60_000.0
-    static let phaseOkMs = 8.0
     static let phaseSeekMs = 120.0
     /// После перемотки B столько секунд фазу перемоткой не трогаем: в AVPlayer перемотка асинхронная и глушит звук,
     /// время B пока стоит, ошибка растёт — без паузы каждая следующая перемотка отменяла прошлую, и звук B шёл
@@ -115,8 +128,26 @@ final class BlendController {
     static let seekHoldSec = 0.6
     /// Больше стольких перемоток за переход не делаем: дальше расхождение догоняет только скорость.
     static let maxSeeks = 2
-    static let corrMin = 0.005
     static let corrMax = 0.02
+    /// Мёртвая зона регулятора скорости B: внутри — ровно базовая скорость, поправки нет. Каждая смена `rate` у
+    /// `AVPlayer` с `.timeDomain` — микро-дыра, поэтому мелкую фазу не гоним (docs/BLEND_FIX_1211.md §8.1 п. 5).
+    static let deadZoneMs = 40.0
+    /// Поправку скорости меняем не чаще раза за столько секунд и не больше чем на `rateStepMax` (доля скорости) за шаг.
+    static let rateStepHoldSec = 1.0
+    static let rateStepMax = 0.005
+    /// B тише этого усиления — «тихий»: его ещё можно перематывать. Слышимого B не перематываем никогда.
+    static let audibleGain = 0.1
+    /// Перемотка тихого B кончается через сотни мс — тишина должна оставаться тихой и к её концу.
+    static let seekLookaheadSec = 0.8
+    /// За сколько секунд до старта B ставим его на место (cue). С запасом на перемотку 0,3–0,7 с и задержку старта.
+    static let cueLeadSec = 2.0
+    /// Границы и вес замеренной задержки старта `play()` → первый рост времени.
+    static let startLatencyMin = 0.05
+    static let startLatencyMax = 0.6
+    static let startLatencyWeight = 0.3
+    /// Остановка дека: прирост времени файла меньше этой доли хода часов за окно — пишем в журнал.
+    static let stallWindowSec = 0.15
+    static let stallRatio = 0.7
     static let cancelSec = 0.3
     static let gainSettleSec = 2.0
     static let shiftSettleBars = 8.0
@@ -158,7 +189,19 @@ final class BlendController {
         }
     }
 
+    private enum Cue { case idle, pending, ready, failed }
+
+    /// Окно замера хода дека для журнала остановок.
+    private struct Watch {
+        var valid = false
+        var t0 = 0.0
+        var pos0 = 0.0
+        /// Начало остановки (host.now()), пока она идёт.
+        var since: Double?
+    }
+
     /// Идущий переход. Класс, как объект на ПК: отложенные дела держат его и после `reset()`.
+    @MainActor
     private final class Live {
         var deckB: (any BlendDeckControl)?
         var bPlaying = false
@@ -172,6 +215,20 @@ final class BlendController {
         var bWasPlaying = false
         var seeks = 0
         var lastSeekAt = -Double.infinity
+        /// B поставлен на место заранее: нет / идёт / готов / не вышел.
+        var cue = Cue.idle
+        /// Идёт перемотка B (`blendSeek`): пока она не кончилась, фазу не меряем.
+        var seeking = false
+        /// B реально поехал (время файла пошло) — до этого фазу не меряем: после `play()` время ещё стоит.
+        var bRolling = false
+        var measuring = false
+        var playAt = 0.0
+        var cuePos = 0.0
+        /// Текущая поправка скорости B (доля, + — замедлить: B впереди), когда меняли в последний раз.
+        var corr = 0.0
+        var lastCorrAt = -Double.infinity
+        var watchA = Watch()
+        var watchB = Watch()
 
         init(bar: Double, lastNow: Double) {
             self.bar = bar
@@ -197,6 +254,10 @@ final class BlendController {
     @ObservationIgnored private var timer: BlendTimer?
     @ObservationIgnored private var jobs: [Int: (timer: BlendTimer, run: @MainActor () -> Void)] = [:]
     @ObservationIgnored private var jobSeq = 0
+    /// Задержка старта `play()` → первый рост времени, с: скользящее среднее по переходам (живёт между ними).
+    @ObservationIgnored private(set) var startLatencySec = BlendController.playLeadSec
+    /// Задержка точной перемотки B, с: скользящее среднее по cue и перемоткам. Нужна запасному старту (цель вперёд).
+    @ObservationIgnored private(set) var seekLatencyEstSec = 0.4
 
     init(host: any BlendHost) {
         self.host = host
@@ -243,6 +304,10 @@ final class BlendController {
         guard let l = live, l.paused else { return }
         l.paused = false
         l.lastNow = host.now()
+        // часы стояли: замер задержки старта и окна остановок начинаем заново
+        l.measuring = false
+        l.watchA = Watch()
+        l.watchB = Watch()
         if l.bWasPlaying { l.deckB?.play() }
         loop()
     }
@@ -478,13 +543,25 @@ final class BlendController {
         }
         let secPerBar = advance(pair, l, now: now)
         if !l.promoted { syncA(pair, bar: l.bar) }
+        if !l.paused && !l.promoted { watchStall(&l.watchA, "A", pair.deckA, l, now: now) }
         guard let deckB = l.deckB else { return }
-        if !l.bPlaying && (pair.bStartBar - l.bar) * secPerBar <= Self.playLeadSec {
-            startB(pair, deckB)
+        if !l.bPlaying {
+            let untilStart = (pair.bStartBar - l.bar) * secPerBar
+            // тик грубый (50 мс): стартуем на тик раньше, если до срока меньше полтика, — иначе опоздание до 50 мс
+            let due = untilStart - Self.tickSec / 2 <= startLatencySec
+            if l.cue == .idle && untilStart <= Self.cueLeadSec && !due { cueB(pair, l, deckB) }
+            if due { startB(pair, deckB, secPerBar: secPerBar) }
         }
         guard let after = live else { return }
+        if after.bPlaying && !after.bRolling && !after.seeking { checkRolling(after, deckB, now: now) }
         if after.bPlaying && phase == .prerolling && after.bar >= min(0, pair.bStartBar) { phase = .running }
-        if after.bPlaying && !after.promoted { syncB(pair, deckB, bar: after.bar) }
+        if after.bPlaying && !after.promoted && after.bRolling {
+            syncB(pair, deckB, bar: after.bar, secPerBar: secPerBar)
+            if let l = live {
+                // во время перемотки время B стоит по делу — окно остановок начинаем заново
+                if l.seeking { l.watchB = Watch() } else { watchStall(&l.watchB, "B", deckB, l, now: now) }
+            }
+        }
         if after.bPlaying && !after.promoted && after.bar >= pair.curves.promoteBar { promote() }
         if let end = live, end.promoted, end.settleFrom == nil, end.bar >= pair.curves.endBar {
             wrapUp(Self.aRestSec)
@@ -519,56 +596,195 @@ final class BlendController {
         return tempo * pair.plan.beatRatio / pair.anB.bpm
     }
 
-    private func startB(_ pair: Pair, _ deck: any BlendDeckControl) {
+    /// Усиление B (кривая × поправка) на такте — «слышен ли он».
+    private func gainB(_ pair: Pair, bar: Double) -> Double {
+        BlendTimeline.deckValue(pair.curves, side: .b, .gain, bar: bar, gainMul: pair.gainMul)
+    }
+
+    /// Поставить молчащий B на место заранее: к старту он уже стоит на нужной секунде, и старт — один `play()`.
+    private func cueB(_ pair: Pair, _ l: Live, _ deck: any BlendDeckControl) {
+        l.cue = .pending
+        let sec = max(0, BlendTimeline.expectedB(pair.plan, pair.anB, bar: pair.bStartBar)) / 1000
+        deck.blendCue(toSec: sec) { [weak self, weak l] latency in
+            guard let self, let l, self.live === l else { return }
+            l.cue = latency == nil ? .failed : .ready
+            guard let pair = self.pair else { return }
+            self.noteSeek(pair, l, what: "перемотка B (заранее)", latency: latency)
+        }
+    }
+
+    /// Строка журнала про перемотку / cue: задержка, такт и усиление B в момент, когда она кончилась.
+    private func noteSeek(_ pair: Pair, _ l: Live, what: String, latency: Double?) {
+        let bar = String(format: "%.2f", l.bar)
+        let gain = String(format: "%.2f", gainB(pair, bar: l.bar))
+        if let latency {
+            seekLatencyEstSec = BlendMath.clamp(seekLatencyEstSec * 0.7 + latency * 0.3, 0.05, 1.5)
+            host.blendNote("\(what): запрос → готово \(Int((latency * 1000).rounded())) мс, такт \(bar), усиление B \(gain)")
+        } else {
+            host.blendNote("\(what): не вышла (дек не готов или отменена), такт \(bar), усиление B \(gain)")
+        }
+    }
+
+    /// Старт B. B на месте (cue готов, либо cue не вышел, но `load` уже поставил элемент на нужную секунду) — только
+    /// `play()`. Иначе запасной путь: перемотка с прицелом вперёд на замеренные задержки перемотки и старта, `play()`
+    /// сразу; фазу начинаем мерить, когда перемотка кончилась и время пошло. B при этом ещё тихий.
+    private func startB(_ pair: Pair, _ deck: any BlendDeckControl, secPerBar: Double) {
         guard let l = live else { return }
-        let atMs = BlendTimeline.expectedB(pair.plan, pair.anB, bar: l.bar)
-        if atMs < 0 { return }
-        deck.currentTime = atMs / 1000
+        let now = host.now()
+        let targetSec = max(0, BlendTimeline.expectedB(pair.plan, pair.anB, bar: pair.bStartBar)) / 1000
+        let inPlace = abs(deck.currentTime - targetSec) < 0.005
+        if l.cue == .ready || (l.cue != .pending && inPlace) {
+            l.cuePos = deck.currentTime
+            l.measuring = true
+            l.playAt = now
+        } else {
+            let lead = seekLatencyEstSec + startLatencySec
+            let aimMs = BlendTimeline.expectedB(pair.plan, pair.anB, bar: l.bar + lead / max(1e-3, secPerBar))
+            if aimMs < 0 { return }
+            l.seeking = true
+            l.playAt = now
+            deck.blendSeek(toSec: aimMs / 1000) { [weak self, weak l] latency in
+                guard let self, let l else { return }
+                l.seeking = false
+                // играющий дек после перемотки ещё стартует: считаем время от конца перемотки
+                l.cuePos = l.deckB?.currentTime ?? l.cuePos
+                l.playAt = self.host.now()
+                guard self.live === l, let pair = self.pair else { return }
+                self.noteSeek(pair, l, what: "перемотка B (старт)", latency: latency)
+            }
+        }
         l.bPlaying = true
-        l.bStartedAt = host.now()
+        l.bStartedAt = now
         deck.play()
     }
 
-    /// Доли B держатся за сеткой перехода: мелкий уход — подстройкой скорости, крупный — перемоткой.
-    private func syncB(_ pair: Pair, _ deck: any BlendDeckControl, bar: Double) {
+    /// После cue-старта: время B пошло — меряем задержку старта (EWMA) и разрешаем следить за фазой.
+    private func checkRolling(_ l: Live, _ deck: any BlendDeckControl, now: Double) {
+        let waited = now - l.playAt
+        if deck.currentTime > l.cuePos + 0.003 {
+            l.bRolling = true
+            if l.measuring {
+                // рост видим на тике, а не в момент старта: в среднем с запозданием в пол-тика
+                let measured = max(0, waited - Self.tickSec / 2)
+                let w = Self.startLatencyWeight
+                let next = startLatencySec * (1 - w) + measured * w
+                startLatencySec = BlendMath.clamp(next, Self.startLatencyMin, Self.startLatencyMax)
+            }
+        } else if waited > 1.0 {
+            // дек так и не поехал (буфер): дальше как обычно, замер не трогаем
+            l.bRolling = true
+        }
+    }
+
+    /// Доли B держатся за сеткой перехода: мелкий уход — не трогаем, средний — медленной подстройкой скорости,
+    /// крупный — перемоткой, но только пока B тихий (слышимого B перемотка роняет в ноль на сотни мс).
+    private func syncB(_ pair: Pair, _ deck: any BlendDeckControl, bar: Double, secPerBar: Double) {
         let base = rateB(pair, bar: bar)
-        guard pair.plan.sync else {
+        guard pair.plan.sync, let l = live else {
             setRate(deck, base)
+            return
+        }
+        // страховка: дек, которого отпустили посреди перемотки, колбэк мог не позвать
+        if l.seeking && host.now() - l.lastSeekAt > 3 { l.seeking = false }
+        if l.seeking {
+            // перемотка идёт: время B стоит, фазу не меряем и скорость не трогаем
+            setRate(deck, base * (1 - l.corr))
             return
         }
         let wantMs = BlendTimeline.expectedB(pair.plan, pair.anB, bar: bar)
         let rate = deck.rate > 0 ? deck.rate : 1
         let errMs = (deck.currentTime * 1000 - wantMs) / rate
         phaseErrMs = errMs
+        let now = host.now()
         if abs(errMs) > Self.phaseSeekMs && wantMs >= 0 {
-            let now = host.now()
-            if let l = live, l.seeks < Self.maxSeeks, now - l.lastSeekAt >= Self.seekHoldSec {
+            // тихий сейчас и к концу перемотки (кривая может и падать, не только расти)
+            let ahead = bar + Self.seekLookaheadSec / max(1e-3, secPerBar)
+            let quiet = max(gainB(pair, bar: bar), gainB(pair, bar: ahead)) < Self.audibleGain
+            if quiet && l.seeks < Self.maxSeeks && now - l.lastSeekAt >= Self.seekHoldSec {
                 l.seeks += 1
                 l.lastSeekAt = now
-                // провал громкости на 10 мс, потом перемотка (дек сам): как на ПК, цель — с запасом на этот провал
-                deck.blendSeek(toSec: (wantMs + base * Self.dipSec * 1000) / 1000)
-                setRate(deck, base)
-                return
-            }
-            // перемотка ещё идёт или лимит вышел — только скорость, звук не рвём
-            if let l = live, now - l.lastSeekAt < Self.seekHoldSec {
-                setRate(deck, base)
+                l.seeking = true
+                // провал громкости на 10 мс, потом перемотка (дек сам). Пока она идёт, время B стоит, а сетка уходит:
+                // цель берём на такт, где сетка будет к её концу (провал + замеренная задержка), иначе B садится позади
+                let leadBars = (Self.dipSec + seekLatencyEstSec) / max(1e-3, secPerBar)
+                let aimMs = BlendTimeline.expectedB(pair.plan, pair.anB, bar: bar + leadBars)
+                deck.blendSeek(toSec: aimMs / 1000) { [weak self, weak l] latency in
+                    guard let self, let l else { return }
+                    l.seeking = false
+                    guard self.live === l, let pair = self.pair else { return }
+                    self.noteSeek(pair, l, what: "перемотка B", latency: latency)
+                }
+                setRate(deck, base * (1 - l.corr))
                 return
             }
         }
-        if abs(errMs) <= Self.phaseOkMs {
-            setRate(deck, base)
+        regulate(l, deck, base: base, errMs: errMs, now: now)
+    }
+
+    /// Регулятор скорости B: мёртвая зона, цель — `|err|/1000` (не больше `corrMax`) со знаком ошибки; к цели идём
+    /// шагами не больше `rateStepMax` и не чаще раза в `rateStepHoldSec`. В зоне цель — 0 (поправка тоже уходит шагами).
+    private func regulate(_ l: Live, _ deck: any BlendDeckControl, base: Double, errMs: Double, now: Double) {
+        var target = 0.0
+        if abs(errMs) > Self.deadZoneMs {
+            // ошибка > 0 — B впереди, замедляем
+            target = BlendMath.clamp(abs(errMs) / 1000, 0, Self.corrMax) * (errMs > 0 ? 1 : -1)
+        }
+        if abs(target - l.corr) > 1e-9 && now - l.lastCorrAt >= Self.rateStepHoldSec - 1e-9 {
+            l.corr += BlendMath.clamp(target - l.corr, -Self.rateStepMax, Self.rateStepMax)
+            l.lastCorrAt = now
+        }
+        setRate(deck, base * (1 - l.corr))
+    }
+
+    /// Журнал остановок: прирост времени файла за окно ≥ 150 мс меньше 0,7 от хода часов — дек встал. Одна запись
+    /// на эпизод (пишем, когда ход вернулся или дек остановили).
+    private func watchStall(_ w: inout Watch, _ name: String, _ deck: any BlendDeckControl, _ l: Live, now: Double) {
+        guard !deck.isPaused else {
+            closeStall(&w, name, deck, l, endAt: now)
+            w.valid = false
             return
         }
-        let corr = BlendMath.clamp(errMs / 1000, -Self.corrMax, Self.corrMax)
-        let sign: Double = corr > 0 ? 1 : -1
-        setRate(deck, base * (1 - sign * max(Self.corrMin, abs(corr))))
+        let pos = deck.currentTime
+        guard w.valid else {
+            w = Watch(valid: true, t0: now, pos0: pos, since: nil)
+            return
+        }
+        let dt = now - w.t0
+        guard dt >= Self.stallWindowSec - 1e-9 else { return }
+        let grown = pos - w.pos0
+        let windowStart = w.t0
+        w.t0 = now
+        w.pos0 = pos
+        if grown < 0 {
+            // перемотка назад — не остановка
+            closeStall(&w, name, deck, l, endAt: windowStart)
+        } else if grown < Self.stallRatio * dt * deck.rate {
+            if w.since == nil { w.since = windowStart }
+        } else {
+            closeStall(&w, name, deck, l, endAt: windowStart)
+        }
+    }
+
+    /// Незакрытые остановки — в журнал (дек перестали сторожить: промоут, конец или отмена перехода).
+    private func flushStalls(_ l: Live) {
+        let now = host.now()
+        if let pair { closeStall(&l.watchA, "A", pair.deckA, l, endAt: now) }
+        if let deckB = l.deckB { closeStall(&l.watchB, "B", deckB, l, endAt: now) }
+    }
+
+    private func closeStall(_ w: inout Watch, _ name: String, _ deck: any BlendDeckControl, _ l: Live, endAt: Double) {
+        guard let since = w.since else { return }
+        w.since = nil
+        let ms = max(0, Int(((endAt - since) * 1000).rounded()))
+        let rate = String(format: "%.3f", deck.rate)
+        host.blendNote("дек \(name) встал на \(ms) мс (скорость \(rate), перемоток \(l.seeks))")
     }
 
     /// B стал текущим: плеер принимает играющий дек; A догорает по кривой и через 300 мс освобождается.
     private func promote() {
         guard let pair, let l = live, let deckB = l.deckB else { return }
         let deckA = pair.deckA
+        flushStalls(l)
         l.promoted = true
         phase = .promoting
         done = BlendDone(from: pair.a, to: pair.b, kind: pair.plan.kind)
@@ -643,6 +859,7 @@ final class BlendController {
     }
 
     private func reset() {
+        if let l = live { flushStalls(l) }
         let held = live != nil && live?.settleFrom == nil
         token += 1
         stopTimer()

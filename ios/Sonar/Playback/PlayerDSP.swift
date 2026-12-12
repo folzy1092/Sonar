@@ -205,6 +205,17 @@ enum Leveler {
     /// Само усиление идёт к цели с такой постоянной времени.
     static let gainFastTau: Double = 0.3
     static let gainSlowTau: Double = 1.2
+    /// После перехода (сведение, кроссфейд) новый трек уже звучит: быстрый догон усиления слышен как резкий
+    /// спад громкости, поэтому усиление едет к цели за такую постоянную времени в обе стороны (как
+    /// `AFTER_HOLD_TAU_SEC` в `leveler.ts`; оценка при этом догоняет быстро, как в начале трека).
+    static let afterHoldGainTau: Double = 1
+
+    /// Постоянная времени усиления: не в быстром окне или выключено — медленная; быстрое окно после
+    /// перехода — `afterHoldGainTau`; быстрое окно нового трека — `gainFastTau`.
+    static func gainTau(fast: Bool, afterHold: Bool, enabled: Bool) -> Double {
+        guard enabled, fast else { return gainSlowTau }
+        return afterHold ? afterHoldGainTau : gainFastTau
+    }
 
     static func gainDb(for levelDb: Double) -> Double {
         max(minGainDb, min(maxGainDb, targetDb - levelDb))
@@ -233,10 +244,25 @@ enum Leveler {
         var gain: Double = 1
         /// Сколько секунд звука уже прошло через трек.
         var elapsed: Double = 0
+        /// Прошлый блок был в удержании (идёт сведение / кроссфейд).
+        var wasHeld = false
+        /// Быстрое окно открыто концом перехода, а не новым треком: усиление — без резкого догона.
+        var afterHold = false
 
         /// Новый блок: `db` — его RMS, `dt` — длительность. Возвращает усиление, к которому плавно
-        /// подойти к концу блока.
-        mutating func step(blockDb db: Double, dt: Double, enabled: Bool) -> Double {
+        /// подойти к концу блока. `held` — идёт переход, где громкость уже ведёт кривая сведения: оценка,
+        /// время и усиление стоят (иначе нарастающий вход тянет усиление вверх, а потом его сбрасывает —
+        /// слышимый спад). После перехода быстрое окно оценки открывается заново.
+        mutating func step(blockDb db: Double, dt: Double, enabled: Bool, held: Bool = false) -> Double {
+            if held {
+                wasHeld = true
+                return gain
+            }
+            if wasHeld {
+                wasHeld = false
+                elapsed = 0
+                afterHold = true
+            }
             elapsed += dt
             let fast = elapsed < Leveler.fastForSeconds
             var target = 1.0
@@ -246,7 +272,7 @@ enum Leveler {
                 }
                 if let level { target = pow(10, Leveler.gainDb(for: level) / 20) }
             }
-            gain = Leveler.smooth(gain, toward: target, dt: dt, tau: enabled && fast ? Leveler.gainFastTau : Leveler.gainSlowTau)
+            gain = Leveler.smooth(gain, toward: target, dt: dt, tau: Leveler.gainTau(fast: fast, afterHold: afterHold, enabled: enabled))
             return gain
         }
     }

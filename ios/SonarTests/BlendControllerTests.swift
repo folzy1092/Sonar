@@ -8,6 +8,13 @@ import XCTest
 
 private let step = 0.05
 
+private extension Double {
+    /// −1 / 0 / 1 с порогом: «ровно база» не считается ни плюсом, ни минусом.
+    func signum(eps: Double) -> Double {
+        abs(self) <= eps ? 0 : (self > 0 ? 1 : -1)
+    }
+}
+
 private struct Timeout: Error {}
 
 @MainActor
@@ -28,12 +35,27 @@ private final class FakeTimer: BlendTimer {
 private final class FakeDeck: BlendDeckControl {
     /// Перемотка как у AVPlayer: время стоит столько секунд после записи (0 — мгновенная, как раньше).
     var seekFreezeSec = 0.0
+    /// `blendSeek` / `blendCue` применяются через столько секунд по часам дека (0 — сразу, `done` в том же вызове).
+    var seekLatencySec = 0.0
+    var cueLatencySec = 0.0
+    /// После `play()` время файла стоит столько секунд.
+    var startDelaySec = 0.0
+    /// Дек идёт чуть быстрее или медленнее заказанной скорости (дрейф, который держит регулятор).
+    var speedError = 1.0
+    /// `blendCue` сразу отвечает «не вышел» (в том же вызове).
+    var cueFails = false
     private(set) var seeks = 0
     private var time = 0.0
     private var frozen = 0.0
+    private var startWait = 0.0
+    /// Часы дека, с (идут в `tick`, пока дек жив).
+    private(set) var clock = 0.0
+    private var pending: (due: Double, target: Double, latency: Double, dip: Bool, done: @MainActor @Sendable (Double?) -> Void)?
     var currentTime: Double {
         get { time }
         set {
+            // новая перемотка отменяет идущую, как в AVPlayer
+            cancelPending()
             time = newValue
             seeks += 1
             frozen = seekFreezeSec
@@ -46,6 +68,12 @@ private final class FakeDeck: BlendDeckControl {
     private(set) var rateWrites = 0
     /// Цели перемоток через `blendSeek` (с провалом громкости), с.
     private(set) var seekTargets: [Double] = []
+    /// Усиление дека в момент запроса каждой такой перемотки.
+    private(set) var seekGains: [Double] = []
+    /// Цели заранее поставленных `blendCue`, с.
+    private(set) var cueTargets: [Double] = []
+    /// Идёт провал громкости перед перемоткой (до её конца дек молчит).
+    private(set) var dipped = false
     var preservesPitch = true
     private(set) var isPaused = true
     private(set) var shift = 1.0
@@ -54,8 +82,16 @@ private final class FakeDeck: BlendDeckControl {
 
     var gain: Double { automation.current.gain }
 
-    func play() { isPaused = false }
+    func play() {
+        if isPaused { startWait = startDelaySec }
+        isPaused = false
+    }
     func pause() { isPaused = true }
+
+    /// Сдвинуть время файла без перемотки (дрейф): не считается перемоткой.
+    func nudge(_ sec: Double) { time += sec }
+    /// Остановить время файла на `sec` (как буферизация).
+    func stall(_ sec: Double) { frozen = sec }
 
     func blendStart(_ program: BlendDeckProgram?, echoDelaySec: Double) {
         automation.start(program)
@@ -70,16 +106,59 @@ private final class FakeDeck: BlendDeckControl {
 
     func blendShift(_ ratio: Double) { shift = ratio }
 
-    func blendSeek(toSec sec: Double) {
+    func blendSeek(toSec sec: Double, done: @escaping @MainActor @Sendable (Double?) -> Void) {
         seekTargets.append(sec)
-        currentTime = sec
+        seekGains.append(gain)
+        if seekLatencySec <= 0 {
+            currentTime = sec
+            done(0)
+            return
+        }
+        cancelPending()
+        seeks += 1
+        dipped = true
+        pending = (clock + seekLatencySec, sec, seekLatencySec, true, done)
+    }
+
+    func blendCue(toSec sec: Double, done: @escaping @MainActor @Sendable (Double?) -> Void) {
+        cueTargets.append(sec)
+        if cueFails {
+            done(nil)
+            return
+        }
+        if cueLatencySec <= 0 {
+            time = sec
+            done(0)
+            return
+        }
+        cancelPending()
+        pending = (clock + cueLatencySec, sec, cueLatencySec, false, done)
+    }
+
+    private func cancelPending() {
+        guard let p = pending else { return }
+        pending = nil
+        dipped = false
+        p.done(nil)
     }
 
     func tick(_ dt: Double) {
-        if frozen > 0 {
+        clock += dt
+        if let p = pending, clock >= p.due - 1e-9 {
+            pending = nil
+            dipped = false
+            time = p.target
+            p.done(p.latency)
+        } else if pending != nil {
+            // перемотка идёт — время стоит
+        } else if frozen > 0 {
             frozen = max(0, frozen - dt)
         } else if !isPaused {
-            time += dt * rate
+            if startWait > 1e-9 {
+                startWait -= dt
+            } else {
+                time += dt * rate * speedError
+            }
         }
         _ = automation.step(ms: currentTime * 1000, dt: dt)
     }
@@ -97,6 +176,16 @@ private final class Rig: BlendHost {
         var loudB = -10.0
         /// Тональность B (у A — 0): другая даёт сдвиг тона, который снимается после перехода.
         var keyB = 0
+        /// Как у AVPlayer на сетевом треке: перемотка и cue B идут 0,4 с (0 — мгновенно, как раньше); старт — `startDelaySec` ниже.
+        var seekLatencySec = 0.0
+        var cueLatencySec = 0.0
+        /// По умолчанию — стартовая оценка контроллера (`BlendController.playLeadSec`, см. `testRigStartDelayMatchesLead`):
+        /// B уходит ровно на сетку. Литерал, потому что `Setup` не на главном акторе.
+        var startDelaySec = 0.25
+        /// `blendCue` сразу отвечает nil.
+        var cueFails = false
+        /// B идёт чуть быстрее заказанного: 1,02 — на 2 % (дрейф для регулятора).
+        var speedError = 1.0
     }
 
     let setup: Setup
@@ -107,6 +196,8 @@ private final class Rig: BlendHost {
     private(set) var loads = 0
     /// Сколько раз контроллер позвал журнал перехода (по разу за тик).
     private(set) var traces = 0
+    /// Строки журнала контроллера (перемотки, остановки).
+    private(set) var notes: [String] = []
     private(set) var promoted: [(deck: FakeDeck, listenedMs: Double)] = []
     private(set) var released: [FakeDeck] = []
     var enabled = true
@@ -155,6 +246,11 @@ private final class Rig: BlendHost {
     func load(_ ref: String, startSec: Double, done: @escaping @MainActor ((any BlendDeckControl)?) -> Void) {
         loads += 1
         let deck = FakeDeck()
+        deck.seekLatencySec = setup.seekLatencySec
+        deck.cueLatencySec = setup.cueLatencySec
+        deck.startDelaySec = setup.startDelaySec
+        deck.speedError = setup.speedError
+        deck.cueFails = setup.cueFails
         deck.currentTime = startSec
         loaded.append(deck)
         _ = after(setup.loadDelaySec) { done(deck) }
@@ -173,6 +269,8 @@ private final class Rig: BlendHost {
     func hold(_ on: Bool) { held.append(on) }
 
     func trace() { traces += 1 }
+
+    func blendNote(_ text: String) { notes.append(text) }
 
     // MARK: ход времени
 
@@ -203,6 +301,13 @@ private final class Rig: BlendHost {
             advance(step)
             t += step
         }
+    }
+
+    /// B уже играет (`play()` был), но время файла ещё стоит (задержка старта): ждём первого роста. К этому тику
+    /// контроллер уже промерил фазу и разрешил слежение за ней — дальше тест может сдвигать B.
+    func untilRolling(_ deck: FakeDeck) throws {
+        let pos = deck.currentTime
+        try until(maxSec: 5) { deck.currentTime > pos + 0.001 }
     }
 
     /// Встать на середину A, дождаться плана и промотать A к самому прероллу.
@@ -287,46 +392,102 @@ final class BlendControllerTests: XCTestCase {
         XCTAssertEqual(b.gain, 1, accuracy: 1e-6)
     }
 
-    func testPhaseConvergesAfterThirtyMsDrift() throws {
-        let s = Rig(.init(bpmB: 126))
+    /// Дрейф 30 мс — внутри мёртвой зоны ±40 мс: скорость не трогаем, фаза остаётся как есть.
+    func testDriftInsideDeadZoneIsLeftAlone() throws {
+        let s = Rig()
         try s.toPreroll()
         try s.until { s.bPlaying }
         s.advance(0.5)
         let b = try XCTUnwrap(s.deckB)
-        b.currentTime += 0.03
+        b.nudge(0.03)
         s.advance(step)
         XCTAssertGreaterThan(s.ctl.phaseErrMs, 20)
-        s.advance(3)
+        let written = b.rateWrites
+        s.advance(1)
         XCTAssertTrue(s.promoted.isEmpty)
-        XCTAssertLessThanOrEqual(abs(s.ctl.phaseErrMs), 10)
+        XCTAssertLessThanOrEqual(abs(s.ctl.phaseErrMs), BlendController.deadZoneMs)
+        XCTAssertGreaterThan(s.ctl.phaseErrMs, 20)
+        // темп перехода ровный (одинаковые bpm) — скорость B вообще не писали
+        XCTAssertEqual(b.rateWrites, written)
     }
 
-    func testBigPhaseErrorSeeksInsteadOfChasingByRate() throws {
+    /// Дрейф 60 мс — за зоной: скорость подстраивается медленными шагами, и фаза возвращается в зону без перемотки.
+    func testDriftOutsideDeadZoneConvergesBySlowRateSteps() throws {
         let s = Rig()
         try s.toPreroll()
         try s.until { s.bPlaying }
+        s.advance(0.5)
         let b = try XCTUnwrap(s.deckB)
-        b.currentTime += 0.5
-        s.advance(step)
-        s.advance(step)
-        XCTAssertLessThan(abs(s.ctl.phaseErrMs), 30)
+        b.nudge(0.06)
+        s.advance(3.5)
+        // расчёт по шагам регулятора: 60 → 55 → 45 → 30 → ~25 мс к концу, без перемотки
+        XCTAssertTrue(s.promoted.isEmpty)
+        XCTAssertLessThanOrEqual(abs(s.ctl.phaseErrMs), BlendController.deadZoneMs)
+        XCTAssertTrue(b.seekTargets.isEmpty)
     }
 
-    /// Перемотка B — через `blendSeek` (провал громкости 10 мс внутри дека), цель — `want + base * 10` мс:
-    /// сразу после неё B опережает сетку ровно на эти 10 мс (дек перематывает через `dipSec` после провала).
+    /// План «Плавный»: B входит тихо (усиление через 0,8 с после старта ≈ 0,056), поэтому в первые ~0,6 с он ещё
+    /// «тихий» и его можно перематывать. У «Баса» усиление через 0,8 с — 0,114: там перемоток нет вообще.
+    /// Перемотка у фейка идёт 0,4 с (как оценка контроллера): цель с упреждением, и после неё B в фазе.
+    func testBigPhaseErrorSeeksInsteadOfChasingByRate() throws {
+        let s = Rig(.init(type: .smooth, seekLatencySec: 0.4))
+        try s.toPreroll()
+        try s.until { s.bPlaying }
+        let b = try XCTUnwrap(s.deckB)
+        try s.untilRolling(b)
+        b.currentTime += 0.5
+        s.advance(0.5)
+        XCTAssertEqual(b.seekTargets.count, 1)
+        XCTAssertLessThan(abs(s.ctl.phaseErrMs), 50)
+    }
+
+    /// Перемотка B — через `blendSeek` (провал громкости 10 мс внутри дека), цель — сетка на такте, где она будет к
+    /// концу провала и перемотки (0,01 + 0,4 с): x = 0,10 с (запрос) → цель 0,51 с. Перемотка кончается на x = 0,50 с,
+    /// и B опережает сетку ровно на эти 10 мс.
     func testPhaseSeekGoesThroughDipWithTenMsLead() throws {
-        let s = Rig()
+        let s = Rig(.init(type: .smooth, seekLatencySec: 0.4))
         try s.toPreroll()
         try s.until { s.bPlaying }
         let b = try XCTUnwrap(s.deckB)
         XCTAssertTrue(b.seekTargets.isEmpty)
+        try s.untilRolling(b)
         b.currentTime += 0.5
         s.advance(step)
         XCTAssertEqual(b.seekTargets.count, 1)
-        s.advance(step)
+        XCTAssertEqual(try XCTUnwrap(b.seekTargets.first), 0.51, accuracy: 0.002)
+        s.advance(0.4)
         XCTAssertEqual(b.seekTargets.count, 1)
-        // фаза B после перемотки: ушла вперёд на `base * dipSec` = 10 мс (`base` ≈ 1 при одинаковом темпе)
+        // фаза B после перемотки: ушла вперёд на `dipSec` = 10 мс (оценка задержки 0,4 с совпала с настоящей)
         XCTAssertEqual(s.ctl.phaseErrMs, BlendController.dipSec * 1000, accuracy: 2)
+        XCTAssertEqual(s.ctl.seekLatencyEstSec, 0.4, accuracy: 1e-6)
+    }
+
+    /// Настоящая задержка перемотки (0,2 с) короче оценки (0,4 с): после первой перемотки оценка сдвигается к
+    /// замеру — 0,4·0,7 + 0,2·0,3 = 0,34 с.
+    func testSeekLatencyEstimateFollowsMeasuredLatency() throws {
+        let s = Rig(.init(type: .smooth, seekLatencySec: 0.2))
+        try s.toPreroll()
+        try s.until { s.bPlaying }
+        let b = try XCTUnwrap(s.deckB)
+        try s.untilRolling(b)
+        b.currentTime += 0.5
+        s.advance(0.5)
+        XCTAssertEqual(b.seekTargets.count, 1)
+        XCTAssertEqual(s.ctl.seekLatencyEstSec, 0.34, accuracy: 0.001)
+        XCTAssertTrue(s.notes.contains { $0.hasPrefix("перемотка B: запрос → готово 200 мс") })
+    }
+
+    /// У «Баса» B слышен уже через 0,8 с после старта: на уход фазы в 500 мс перемоткой не отвечаем.
+    func testBassBIsNotSeekedEvenOnBigPhaseError() throws {
+        let s = Rig()
+        try s.toPreroll()
+        try s.until { s.bPlaying }
+        let b = try XCTUnwrap(s.deckB)
+        try s.untilRolling(b)
+        b.nudge(0.5)
+        s.advance(1)
+        XCTAssertTrue(b.seekTargets.isEmpty)
+        XCTAssertGreaterThan(s.ctl.phaseErrMs, 300)
     }
 
     /// Скорость дека не трогаем при разнице меньше 0,1 %: `AVPlayer.rate` на каждом тике дёргает звук.
@@ -357,15 +518,15 @@ final class BlendControllerTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(s.traces - before, 15)
     }
 
-    /// Медленная перемотка (AVPlayer, 0,3 с) не уходит в петлю «перемотка отменяет перемотку»: за весь переход —
-    /// не больше `maxSeeks`, и между ними B играет.
+    /// Медленная перемотка (AVPlayer, 0,4 с) не уходит в петлю «перемотка отменяет перемотку»: за весь переход —
+    /// не больше `maxSeeks`, и между ними B играет. План «Плавный» — у него B тихий в первые ~0,6 с.
     func testSlowSeekDoesNotLoopAndCapsSeeks() throws {
-        let s = Rig()
+        let s = Rig(.init(type: .smooth, seekLatencySec: 0.4))
         try s.toPreroll()
         try s.until { s.bPlaying }
         let b = try XCTUnwrap(s.deckB)
+        try s.untilRolling(b)
         b.currentTime += 0.5 // дрейф на полсекунды
-        b.seekFreezeSec = 0.3
         let start = b.seeks
         try s.until(maxSec: 60) { !s.promoted.isEmpty }
         XCTAssertGreaterThan(b.seeks - start, 0, "большой уход — перемотка была")
@@ -603,6 +764,167 @@ final class BlendControllerTests: XCTestCase {
         s.advance(step)
         XCTAssertEqual(s.ctl.phase, .idle)
         XCTAssertEqual(s.held, [true, false])
+    }
+
+    // MARK: лесенка: cue, перемотка только тихого B, регулятор с мёртвой зоной (docs/BLEND_FIX_1211.md §8)
+
+    /// Стартовая задержка фейкового дека по умолчанию = стартовая оценка контроллера: B уходит ровно на сетку.
+    func testRigStartDelayMatchesLead() {
+        XCTAssertEqual(Rig.Setup().startDelaySec, BlendController.playLeadSec)
+    }
+
+    /// B поставлен заранее (cue 0,4 с): на старте нет ни одной перемотки, фаза сразу в пределах 50 мс. Расчёт: сетка
+    /// тиков даёт старт за 0,25 с до такта 0 при задержке 0,25 — ошибка 0; допуск 50 мс = пол-тика (25) + запас.
+    func testCuedBStartsWithoutSeekAndInPhase() throws {
+        let s = Rig(.init(seekLatencySec: 0.4, cueLatencySec: 0.4))
+        try s.toPreroll()
+        try s.until { s.bPlaying }
+        let b = try XCTUnwrap(s.deckB)
+        XCTAssertEqual(b.cueTargets.count, 1)
+        XCTAssertTrue(b.seekTargets.isEmpty)
+        // единственная запись времени — установка на загрузке (`Rig.load`); старт её не повторил
+        XCTAssertEqual(b.seeks, 1)
+        // первый тик, на котором время B пошло: фазу контроллер уже промерил на этом же тике
+        try s.untilRolling(b)
+        XCTAssertLessThan(abs(s.ctl.phaseErrMs), 50)
+        XCTAssertTrue(b.seekTargets.isEmpty)
+        // задержку старта контроллер замерил (0,25 с + смещение тика) и запомнил для следующих переходов
+        XCTAssertGreaterThan(s.ctl.startLatencySec, 0.2)
+        XCTAssertLessThan(s.ctl.startLatencySec, 0.3)
+        XCTAssertTrue(s.notes.contains { $0.hasPrefix("перемотка B (заранее): запрос → готово 400 мс") })
+    }
+
+    /// Cue ещё идёт (5 с), а старт пора: запасной путь — перемотка с прицелом вперёд на задержки перемотки (0,4 с) и
+    /// старта (0,25 с), `play()` сразу. Цель = 0,25 с до такта 0 + 0,65 с = 0,40 с; B идёт в фазу к концу задержек.
+    func testStartFallsBackToAimedSeekWhenCueNotReady() throws {
+        let s = Rig(.init(seekLatencySec: 0.4, cueLatencySec: 5))
+        try s.toPreroll()
+        try s.until { s.bPlaying }
+        let b = try XCTUnwrap(s.deckB)
+        XCTAssertEqual(b.cueTargets.count, 1)
+        XCTAssertEqual(b.seekTargets.count, 1)
+        XCTAssertEqual(try XCTUnwrap(b.seekTargets.first), 0.4, accuracy: 0.01)
+        XCTAssertGreaterThan(b.seeks, 1)
+        XCTAssertLessThan(b.gain, BlendController.audibleGain)
+        // фазу начинаем мерить, только когда перемотка кончилась и время пошло — ложных остановок и ухода нет:
+        // перемотка кончается на 0,15 с, время B идёт с 0,40 с (старт ещё 0,25 с), первый рост — на тике 0,45 с
+        try s.until(maxSec: 5) { b.currentTime > 0.401 }
+        XCTAssertLessThan(abs(s.ctl.phaseErrMs), 50)
+        XCTAssertTrue(s.notes.contains { $0.hasPrefix("перемотка B (заранее): не вышла") })
+        XCTAssertTrue(s.notes.contains { $0.hasPrefix("перемотка B (старт): запрос → готово 400 мс") })
+        XCTAssertTrue(s.notes.filter { $0.hasPrefix("дек") }.isEmpty)
+    }
+
+    /// `blendCue` сразу (в том же вызове) отвечает nil, а `load` уже поставил B на нужную секунду: старт — только
+    /// `play()`, без перемотки.
+    func testCueFailingSynchronouslyStartsPlayOnlyWhenAlreadyInPlace() throws {
+        let s = Rig(.init(cueFails: true))
+        try s.toPreroll()
+        try s.until { s.bPlaying }
+        let b = try XCTUnwrap(s.deckB)
+        XCTAssertEqual(b.cueTargets.count, 1)
+        XCTAssertTrue(b.seekTargets.isEmpty)
+        XCTAssertEqual(b.seeks, 1)
+        XCTAssertTrue(s.notes.contains { $0.hasPrefix("перемотка B (заранее): не вышла") })
+        try s.untilRolling(b)
+        XCTAssertLessThan(abs(s.ctl.phaseErrMs), 50)
+    }
+
+    /// Слышимого B не перематываем: даже при уходе фазы на 300 мс дыры в громкости B нет, перемотки были только тихие.
+    func testAudibleBIsNeverSeekedAndNeverDips() throws {
+        // «Плавный»: первый толчок (такт 0,3 с) — в тихой части, одна перемотка; остальные — уже на слышимом B
+        let s = Rig(.init(type: .smooth, seekLatencySec: 0.4, cueLatencySec: 0.4))
+        try s.toPreroll()
+        try s.until { s.bPlaying }
+        let b = try XCTUnwrap(s.deckB)
+        var tickNo = 0
+        var dipLoudSec = 0.0
+        var longestDipLoudSec = 0.0
+        while s.promoted.isEmpty {
+            // каждые 1,2 с B уезжает на 300 мс (то вперёд, то назад)
+            if tickNo >= 10 && (tickNo - 10) % 24 == 0 { b.nudge((tickNo - 10) % 48 == 0 ? 0.3 : -0.3) }
+            s.advance(step)
+            tickNo += 1
+            if b.dipped && b.gain > BlendController.audibleGain {
+                dipLoudSec += step
+                longestDipLoudSec = max(longestDipLoudSec, dipLoudSec)
+            } else {
+                dipLoudSec = 0
+            }
+            if tickNo > 2000 { throw Timeout() }
+        }
+        XCTAssertTrue(b.seekGains.allSatisfy { $0 < BlendController.audibleGain }, "\(b.seekGains)")
+        XCTAssertLessThanOrEqual(longestDipLoudSec, 0.06)
+        XCTAssertEqual(b.seekTargets.count, 1)
+    }
+
+    /// Регулятор скорости: мёртвая зона, шаг ≤ 0,5 %, не чаще раза в секунду, без смены знака внутри зоны.
+    func testRateRegulatorDeadZoneSlowStepsNoSignFlipInsideZone() throws {
+        let s = Rig(.init(speedError: 1.02))
+        try s.toPreroll()
+        try s.until { s.bPlaying }
+        let b = try XCTUnwrap(s.deckB)
+        var lastRate = b.rate
+        var lastChangeAt: Double?
+        var tickNo = 0
+        var changes = 0
+        var maxErr = 0.0
+        while s.promoted.isEmpty {
+            s.advance(step)
+            tickNo += 1
+            if tickNo > 2000 { throw Timeout() }
+            maxErr = max(maxErr, abs(s.ctl.phaseErrMs))
+            guard b.rate != lastRate else { continue }
+            let at = Double(tickNo) * step
+            if let prev = lastChangeAt { XCTAssertGreaterThanOrEqual(at - prev, 0.95, "смена скорости чаще раза в секунду") }
+            XCTAssertLessThanOrEqual(abs(b.rate - lastRate), 0.005 + 1e-9, "шаг больше 0,5 %")
+            let oldSign = (lastRate - 1).signum(eps: 1e-6)
+            let newSign = (b.rate - 1).signum(eps: 1e-6)
+            if abs(s.ctl.phaseErrMs) <= BlendController.deadZoneMs {
+                XCTAssertFalse(oldSign * newSign < 0, "смена знака поправки внутри мёртвой зоны")
+            }
+            lastRate = b.rate
+            lastChangeAt = at
+            changes += 1
+        }
+        XCTAssertGreaterThan(changes, 0, "дрейф 2 % регулятор должен был поймать")
+        XCTAssertTrue(b.seekTargets.isEmpty)
+        XCTAssertLessThan(maxErr, BlendController.phaseSeekMs)
+    }
+
+    /// Остановка дека пишется в журнал одной строкой на эпизод.
+    func testStallOfBIsNotedOncePerEpisode() throws {
+        let s = Rig()
+        try s.toPreroll()
+        try s.until { s.bPlaying }
+        s.advance(1)
+        let b = try XCTUnwrap(s.deckB)
+        XCTAssertTrue(s.notes.filter { $0.hasPrefix("дек") }.isEmpty)
+        // два тика стоит (0,1 с): ошибка фазы −100 мс — меньше порога перемотки, остановка ловится по окну в 150 мс
+        b.stall(0.06)
+        s.advance(1.5)
+        let lines = s.notes.filter { $0.hasPrefix("дек B встал на") }
+        XCTAssertEqual(lines.count, 1, "\(s.notes)")
+        let ms = try XCTUnwrap(lines.first.flatMap { Int($0.split(separator: " ")[4]) })
+        XCTAssertGreaterThanOrEqual(ms, 100)
+        XCTAssertLessThanOrEqual(ms, 450)
+        XCTAssertTrue(b.seekTargets.isEmpty)
+        XCTAssertTrue(s.notes.filter { $0.hasPrefix("дек A встал") }.isEmpty)
+    }
+
+    /// Остановка, которая не успела кончиться к отмене перехода, всё равно попадает в журнал.
+    func testOpenStallIsFlushedOnCancel() throws {
+        let s = Rig()
+        try s.toPreroll()
+        try s.until { s.bPlaying }
+        s.advance(1)
+        let b = try XCTUnwrap(s.deckB)
+        b.stall(0.3)
+        s.advance(0.2)
+        XCTAssertTrue(s.notes.filter { $0.hasPrefix("дек B встал на") }.isEmpty)
+        s.ctl.cancel()
+        let lines = s.notes.filter { $0.hasPrefix("дек B встал на") }
+        XCTAssertEqual(lines.count, 1, "\(s.notes)")
     }
 
     func testSemitoneRatio() {

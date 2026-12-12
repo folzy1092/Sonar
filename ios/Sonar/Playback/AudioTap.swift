@@ -307,7 +307,8 @@ private final class TapContext: @unchecked Sendable {
         // 2. выравниватель: усиление плавно от прошлого к новому за блок; громче 0 дБ — мягкий предел
         let before = Float(leveler.gain)
         let after = Float(leveler.step(blockDb: Leveler.rmsDb(sumOfSquares: sum, count: count),
-                                       dt: Double(frames) / sampleRate, enabled: normalize))
+                                       dt: Double(frames) / sampleRate, enabled: normalize,
+                                       held: blending))
         let boosting = eqOn || effectsOn || after > 1 || before > 1
         guard levelerBusy || boosting else { return }
         for buffer in buffers {

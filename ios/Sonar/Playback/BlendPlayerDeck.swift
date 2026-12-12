@@ -98,24 +98,69 @@ final class BlendPlayerDeck: BlendDeckControl {
 
     /// Перемотка в фазу: провал громкости 10 мс → перемотка точно (без допуска) → громкость обратно за 10 мс.
     /// Провал — не рампа кривых: у файла отдельный множитель в `BlendDeckDSP`, у HLS — флаг поверх `player.volume`.
-    func blendSeek(toSec sec: Double) {
+    /// `done` зовётся всегда (если дек жив): задержка от запроса до конца перемотки, с; nil — не вышла или отменена.
+    func blendSeek(toSec sec: Double, done: @escaping @MainActor @Sendable (Double?) -> Void) {
         seekToken &+= 1
         let token = seekToken
         setDip(true)
         let target = CMTime(seconds: max(0, sec), preferredTimescale: 600)
+        let asked = ProcessInfo.processInfo.systemUptime
         Task { [weak self] in
             try? await Task.sleep(nanoseconds: UInt64(BlendController.dipSec * 1_000_000_000))
-            guard let self, token == self.seekToken else { return }
+            guard let self else { return }
+            guard token == self.seekToken else {
+                done(nil)
+                return
+            }
             // seek у элемента не в `.readyToPlay` бросает NSException — тогда просто возвращаем громкость
             guard self.item.status == .readyToPlay else {
                 self.endDip(token)
+                done(nil)
                 return
             }
-            self.item.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
-                // обработчик AVPlayerItem — не на главном потоке
-                Task { @MainActor in self?.endDip(token) }
+            self.item.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] finished in
+                // обработчик AVPlayerItem — не на главном потоке: время берём тут, всё остальное — на главном акторе
+                let ready = ProcessInfo.processInfo.systemUptime
+                Task { @MainActor in
+                    self?.endDip(token)
+                    done(finished ? ready - asked : nil)
+                }
             }
         }
+    }
+
+    /// Поставить молчащий B на место заранее (дек на паузе): точная перемотка без провала громкости, потом прогрев
+    /// (`preroll`) — к `play()` буфер уже полный. Не `.readyToPlay` — `done(nil)`, старт поставит B перемоткой сам.
+    func blendCue(toSec sec: Double, done: @escaping @MainActor @Sendable (Double?) -> Void) {
+        guard item.status == .readyToPlay else {
+            done(nil)
+            return
+        }
+        // `load` уже поставил элемент на эту секунду: перемотка не нужна, только прогрев
+        if abs(currentTime - sec) < 0.001 {
+            prerollIfPossible()
+            done(0)
+            return
+        }
+        let target = CMTime(seconds: max(0, sec), preferredTimescale: 600)
+        let asked = ProcessInfo.processInfo.systemUptime
+        item.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] finished in
+            let ready = ProcessInfo.processInfo.systemUptime
+            Task { @MainActor in
+                guard let self else {
+                    done(nil)
+                    return
+                }
+                if finished { self.prerollIfPossible() }
+                done(finished ? ready - asked : nil)
+            }
+        }
+    }
+
+    /// `preroll` бросает исключение, если игрок не `.readyToPlay`, уже играет или элемент уже не его текущий.
+    private func prerollIfPossible() {
+        guard player.status == .readyToPlay, player.rate == 0, player.currentItem === item else { return }
+        player.preroll(atRate: player.defaultRate, completionHandler: nil)
     }
 
     private func setDip(_ down: Bool) {
