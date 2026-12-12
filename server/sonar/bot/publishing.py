@@ -3,7 +3,8 @@
 `/builds` (кнопка «Выпустить сборку» в /admin): платформа → канал «Для всех · Бета · Только мне» → свежая ветка `X.Y.x`
 списком по Z, «Другие ветки» → список веток. У сборки — «Выдать в бету» / «Выпустить всем» (`builds.promote`), у ветки —
 «Выпустить свежую». CI кладёт сборки только в dev, дальше — руками. Объявление «вышла версия» — только кнопкой
-«Разослать людям» после выпуска всем, само не уходит. `/beta логин` выдаёт бету, «Бета-тестеры» — список и «Убрать».
+«Разослать …» после выпуска, само не уходит; у сборки для Deep — «Выпустить Deep» (видят подписчики Deep, пока их список
+живой), потом «Открыть всем» (`builds.open_to_all`), рассылка — всем, только Deep или людям сборки. `/beta логин` выдаёт бету, «Бета-тестеры» — список и «Убрать».
 «Сборки с GitHub» — прежний путь: сервер сам скачивает сборку CI и выпускает её в релиз (`builds.publish`); «Убрать с
 сайта» удаляет сборку с сервера целиком (`builds.remove`, без «Вернуть»).
 Роутер подключается раньше основного, как у `moderation.py`.
@@ -85,11 +86,12 @@ def _freshest(rows: list[dict], platforms) -> list[str]:
 async def _publish(ctx, q, tag: str) -> builds.Build:
     who = f"telegram:{q.from_user.id}"
     release = await ctx.github.release(tag)
-    # уже выпущенная (процентом или людям из админки) — аудиторию не сбрасываем на «всем»
+    # уже выпущенная (процентом, людям или Deep) — аудиторию не сбрасываем на «всем»
     was = builds.pinned(ctx.accounts.con, builds.platform_of(tag), "release", tag, any_state=True)
     b = await builds.publish(ctx.accounts.con, ctx.settings.data_dir, ctx.github, tag, "release", _notes(release, tag), who,
                              audience=list(was.audience) if was and was.audience else None,
-                             minimum=was.minimum if was else None, rollout=was.rollout if was else None)
+                             minimum=was.minimum if was else None, rollout=was.rollout if was else None,
+                             deep=was.deep if was else False)
     admin_users.audit(ctx.accounts.con, who, "publish_build", b.tag, channel=b.channel, version=b.version, size=b.size,
                       sha256=b.sha256, via="bot")
     return b
@@ -146,36 +148,68 @@ def _db_screen(ctx, act: str, arg: str) -> S.Screen | None:
     return None
 
 
-async def _promote(ctx, q, build_id: int, target: str) -> S.Screen:
-    """«Выдать в бету» / «Выпустить всем»: те же файлы выше по каналам, запись в журнал админки."""
+async def _promote(ctx, q, build_id: int, target: str, deep: bool = False) -> S.Screen:
+    """«Выдать в бету» / «Выпустить всем» / «Выпустить Deep»: те же файлы выше по каналам, запись в журнал админки."""
     who = f"telegram:{q.from_user.id}"
     try:
-        b = builds.promote(ctx.accounts.con, ctx.settings.data_dir, build_id, who, target)
+        b = builds.promote(ctx.accounts.con, ctx.settings.data_dir, build_id, who, target, deep=deep)
     except builds.BuildError as err:
         return S.build_failed(MESSAGES.get(err.code, err.code))
-    admin_users.audit(ctx.accounts.con, who, "promote_build", b.tag, channel=b.channel, to=target, version=b.version, via="bot")
+    extra = {"audience": "deep"} if deep else {}
+    admin_users.audit(ctx.accounts.con, who, "promote_build", b.tag, channel=b.channel, to=target, version=b.version, via="bot", **extra)
     return S.build_published(b)
 
 
+def _open(ctx, q, build_id: int) -> S.Screen:
+    """«Открыть всем»: релизная сборка с аудиторией (Deep, люди, процент) становится сборкой для всех."""
+    who = f"telegram:{q.from_user.id}"
+    try:
+        b = builds.open_to_all(ctx.accounts.con, build_id)
+    except builds.BuildError as err:
+        if err.code == "not_release":
+            return S.build_failed("Открыть всем можно только сборку из канала «Для всех».")
+        return S.build_failed(MESSAGES.get(err.code, err.code))
+    admin_users.audit(ctx.accounts.con, who, "configure_build", b.tag, channel=b.channel, audience="все", minimum=b.minimum, via="bot")
+    return S.build_published(b)
+
+
+NOT_CASTABLE = "Рассылать можно только сборку из канала «Для всех»: выпущенную всем или Deep."
+
+
 def _cast_target(ctx, arg: str) -> builds.Build | None:
-    """Сборка для рассылки: только выпущенная всем и не отозванная."""
+    """Сборка для рассылки: только выпущенная в релиз (всем, Deep или части людей) и не отозванная."""
     b = builds.get(ctx.accounts.con, int(arg)) if arg.isdigit() else None
     return b if b is not None and b.channel == "release" and not b.revoked else None
 
 
-def _cast_confirm(ctx, arg: str) -> S.Screen:
-    b = _cast_target(ctx, arg)
-    if b is None:
-        return S.build_failed("Рассылать можно только сборку, выпущенную всем.")
-    return S.build_cast_confirm(b, len(people.recipients(ctx.accounts.con, None)))
+def _cast_plan(ctx, b: builds.Build, only_deep: bool) -> tuple[list[str] | None, str]:
+    """Кому слать: (id людей или None — всем, вид получателей `all` / `deep` / `people`). Раньше о сборке для части людей
+    рассылка шла всем — теперь только тем, кому она видна."""
+    ids = builds.recipient_ids(ctx.accounts.con, b)
+    if only_deep:
+        deep = builds.deep_user_ids(ctx.accounts.con)
+        return (deep if ids is None else [i for i in deep if i in set(ids)]), "deep"   # сборка не для всех — только те, кому она видна
+    if ids is None:
+        return None, "all"
+    return ids, "deep" if b.deep and not b.audience and b.rollout is None else "people"
 
 
-def _cast(ctx, q, arg: str) -> S.Screen:
+def _cast_confirm(ctx, arg: str, only_deep: bool = False) -> S.Screen:
     b = _cast_target(ctx, arg)
     if b is None:
-        return S.build_failed("Рассылать можно только сборку, выпущенную всем.")
-    count = people.broadcast(ctx, people.build_html(b), None)
-    admin_users.audit(ctx.accounts.con, f"telegram:{q.from_user.id}", "broadcast", b.tag, recipients=count, audience="все", via="bot")
+        return S.build_failed(NOT_CASTABLE)
+    ids, who = _cast_plan(ctx, b, only_deep)
+    return S.build_cast_confirm(b, len(people.recipients(ctx.accounts.con, ids)), "deep" if only_deep else who)
+
+
+def _cast(ctx, q, arg: str, only_deep: bool = False) -> S.Screen:
+    b = _cast_target(ctx, arg)
+    if b is None:
+        return S.build_failed(NOT_CASTABLE)
+    ids, who = _cast_plan(ctx, b, only_deep)
+    count = people.broadcast(ctx, people.build_html(b), ids)
+    admin_users.audit(ctx.accounts.con, f"telegram:{q.from_user.id}", "broadcast", b.tag, recipients=count,
+                      audience={"all": "все", "deep": "deep", "people": "люди"}[who], via="bot")
     return S.build_cast_done(count)
 
 
@@ -262,13 +296,15 @@ async def bld_button(q: CallbackQuery, ctx):
         builds.remove(ctx.accounts.con, ctx.settings.data_dir, found.id)
         admin_users.audit(ctx.accounts.con, who, "delete_build", found.tag, channel=found.channel, via="bot")
         return await edit(await _list(ctx, found.platform) if ctx.github else _home(ctx))
-    if act in ("prom", "tobeta") and arg.isdigit():
-        # «Выпустить всем» (и «В релиз» под сообщением CI) / «Выдать в бету»: те же файлы выше по каналам
-        return await edit(await _promote(ctx, q, int(arg), "beta" if act == "tobeta" else "release"))
-    if act == "cast":
-        return await edit(_cast_confirm(ctx, arg))
-    if act == "castok":
-        return await edit(_cast(ctx, q, arg))
+    if act in ("prom", "tobeta", "deep") and arg.isdigit():
+        # «Выпустить всем» (и «В релиз» под сообщением CI) / «Выпустить Deep» / «Выдать в бету»: те же файлы выше по каналам
+        return await edit(await _promote(ctx, q, int(arg), "beta" if act == "tobeta" else "release", deep=act == "deep"))
+    if act == "open" and arg.isdigit():
+        return await edit(_open(ctx, q, int(arg)))
+    if act in ("cast", "castd"):
+        return await edit(_cast_confirm(ctx, arg, only_deep=act == "castd"))
+    if act in ("castok", "castdok"):
+        return await edit(_cast(ctx, q, arg, only_deep=act == "castdok"))
     if act == "tstx":
         return await edit(_revoke_beta(ctx, q, arg))
     if act == "gh" or act == "fresh" or (act == "pub" and builds.TAG_RE.match(arg)):

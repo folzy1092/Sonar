@@ -3,7 +3,7 @@ import asyncio
 from asyncio import run
 from types import SimpleNamespace
 
-from sonar import build_access, builds
+from sonar import build_access, builds, subs
 from sonar.bot import people
 from sonar.bot import publishing as P
 from sonar.bot import screens as S
@@ -46,7 +46,8 @@ def test_branch_screen_lists_builds_and_release_buttons(ctx, con):
     press(ctx, "bld:br:windows:dev:0")
     screen = ctx.shower.shown[-1]
     assert "0.3.x — 1 сборка" in screen.html and "windows-v0.3.0" in screen.html
-    assert buttons(screen)[:3] == [f"bld:prom:{b.id}", f"bld:tobeta:{b.id}", f"bld:prom:{b.id}"]   # свежая, в бету, всем
+    assert buttons(screen)[:5] == [f"bld:prom:{b.id}", f"bld:deep:{b.id}", f"bld:tobeta:{b.id}", f"bld:prom:{b.id}",
+                                   f"bld:deep:{b.id}"]   # свежая (всем, Deep), потом сама сборка: в бету, всем, Deep
     assert any(x.text.startswith("Выпустить свежую") and x.style == "success" for row in screen.kb for x in row)
 
 
@@ -109,7 +110,7 @@ def test_announce_needs_confirmation_and_goes_only_on_button(ctx, con, monkeypat
     press(ctx, f"bld:castok:{released.id}")
     assert len(sent) == 1 and "0.3.0" in sent[0][0] and sent[0][1] is None and "Получателей: 3" in ctx.shower.shown[-1].html
     press(ctx, f"bld:cast:{b.id}")                                 # из dev рассылать нельзя
-    assert "только сборку, выпущенную всем" in ctx.shower.shown[-1].html
+    assert "только сборку из канала «Для всех»" in ctx.shower.shown[-1].html
 
 
 def test_beta_command_grants_lists_and_revokes(ctx, con):
@@ -139,9 +140,10 @@ def test_commands_and_buttons_are_owner_only(ctx, con):
     asyncio.run(P.cmd_builds(msg, ctx))
     assert sent == [] and build_access.beta_holders(con) == []
     b = dev(ctx, con)
-    for data in (f"bld:tobeta:{b.id}", f"bld:prom:{b.id}", "bld:tst", "bld:tstx:lev", f"bld:cast:{b.id}"):
+    for data in (f"bld:tobeta:{b.id}", f"bld:prom:{b.id}", "bld:tst", "bld:tstx:lev", f"bld:cast:{b.id}",
+                 f"bld:deep:{b.id}", f"bld:open:{b.id}", f"bld:castd:{b.id}", f"bld:castdok:{b.id}"):
         assert press(ctx, data, STRANGER).answers == ["Только для владельца"]
-    assert builds.pinned(con, "windows", "beta", b.tag) is None
+    assert builds.pinned(con, "windows", "beta", b.tag) is None and builds.pinned(con, "windows", "release", b.tag) is None
 
 
 def test_builds_command_opens_home(ctx, con):
@@ -156,8 +158,162 @@ def test_screens_fit_telegram_and_stay_readable(ctx, con):
     login(con, "lev", "t1")
     build_access.grant_beta(con, "lev", True, "x")
     for data in ("bld:list", "bld:list:windows", "bld:br:windows:dev:0", "bld:brs:windows:dev", "bld:tst",
-                 f"bld:prom:{b.id}"):
+                 f"bld:prom:{b.id}", f"bld:deep:{b.id}"):
         press(ctx, data)
         screen = ctx.shower.shown[-1]
         assert all(len((x.cb or "").encode()) <= 64 for row in screen.kb for x in row), data
         assert all(len(x.text) <= 13 for row in screen.kb if len(row) > 1 for x in row), data
+
+
+# ---- аудитория Deep: выпуск, «Открыть всем», рассылка ----
+
+def deep_user(con, name):
+    login(con, name, f"t_{name}")
+    subs.grant(con, f"u_{name}", "ping", 30)
+    return f"u_{name}"
+
+
+def tg(con, name, tg_id):
+    login(con, name, f"t_{name}")
+    con.execute("UPDATE users SET tg_id = ? WHERE id = ?", (tg_id, f"u_{name}"))
+    return f"u_{name}"
+
+
+def capture(monkeypatch):
+    sent = []
+    monkeypatch.setattr(people, "broadcast", lambda c, html, ids: sent.append((html, ids)) or 3)
+    return sent
+
+
+def test_deep_button_releases_to_deep_only_with_audit_and_then_open_to_all(ctx, con):
+    b = dev(ctx, con)
+    press(ctx, f"bld:deep:{b.id}")
+    rel = builds.pinned(con, "windows", "release", b.tag)
+    assert rel.deep and rel.audience is None and not builds.visible_to(rel, None)
+    done = ctx.shower.shown[-1]
+    assert "только Deep" in done.html and f"bld:castd:{rel.id}" in buttons(done)
+    assert not any(c.startswith("bld:cast:") for c in buttons(done)) and "post:new" in buttons(done)
+    row = con.execute("SELECT admin, detail FROM admin_audit WHERE action = 'promote_build'").fetchone()
+    assert row["admin"] == f"telegram:{OWNER}" and '"to": "release"' in row["detail"] and '"audience": "deep"' in row["detail"]
+    press(ctx, "bld:br:windows:release:0")                       # у сборки только для Deep — «Открыть всем»
+    cb = buttons(ctx.shower.shown[-1])
+    assert f"bld:open:{rel.id}" in cb and f"bld:prom:{rel.id}" not in cb and f"bld:deep:{rel.id}" not in cb
+    press(ctx, f"bld:open:{rel.id}")
+    opened = builds.get(con, rel.id)
+    assert not opened.deep and opened.audience is None and builds.visible_to(opened, None)
+    cb = buttons(ctx.shower.shown[-1])
+    assert f"bld:cast:{rel.id}" in cb and f"bld:castd:{rel.id}" in cb
+    assert con.execute("SELECT detail FROM admin_audit WHERE action = 'configure_build'").fetchone()["detail"].count("все") == 1
+    press(ctx, "bld:br:windows:release:0")
+    assert not any(c.startswith("bld:open:") for c in buttons(ctx.shower.shown[-1]))     # открывать больше нечего
+
+
+def test_open_all_release_has_no_open_button_and_dev_cannot_be_opened(ctx, con):
+    b = dev(ctx, con)
+    press(ctx, f"bld:open:{b.id}")
+    assert "Открыть всем можно только сборку из канала «Для всех»" in ctx.shower.shown[-1].html
+    assert builds.get(con, b.id).channel == "dev"
+    press(ctx, "bld:open:9999")
+    assert "не найдена" in ctx.shower.shown[-1].html
+
+
+def test_cast_of_partial_build_goes_only_to_its_people_not_everyone(ctx, con, monkeypatch):
+    sent = capture(monkeypatch)
+    b = dev(ctx, con)
+    lev = tg(con, "lev", 501)
+    tg(con, "mira", 502)
+    press(ctx, f"bld:prom:{b.id}")
+    rel = builds.pinned(con, "windows", "release", b.tag)
+    builds.configure(con, rel.id, [lev], "")                                   # людям: только lev
+    press(ctx, f"bld:cast:{rel.id}")
+    assert "людям сборки" in ctx.shower.shown[-1].html and "получателей: 1" in ctx.shower.shown[-1].html
+    press(ctx, f"bld:castok:{rel.id}")
+    assert sent[-1][1] == [lev] and "файл — на try-sonar.ru" not in sent[-1][0]
+    assert '"audience": "люди"' in con.execute("SELECT detail FROM admin_audit WHERE action = 'broadcast'").fetchone()["detail"]
+
+
+def test_cast_for_everyone_and_only_deep(ctx, con, monkeypatch):
+    sent = capture(monkeypatch)
+    b = dev(ctx, con)
+    gold = deep_user(con, "gold")
+    con.execute("UPDATE users SET tg_id = 601 WHERE id = ?", (gold,))
+    tg(con, "mira", 602)
+    press(ctx, f"bld:prom:{b.id}")
+    rel = builds.pinned(con, "windows", "release", b.tag)
+    press(ctx, f"bld:cast:{rel.id}")
+    assert "кому: всем" in ctx.shower.shown[-1].html and "получателей: 2" in ctx.shower.shown[-1].html
+    press(ctx, f"bld:castok:{rel.id}")
+    assert sent[-1][1] is None
+    press(ctx, f"bld:castd:{rel.id}")
+    screen = ctx.shower.shown[-1]
+    assert "подписчикам Deep" in screen.html and "получателей: 1" in screen.html and f"bld:castdok:{rel.id}" in buttons(screen)
+    assert sent[-1][1] is None and len(sent) == 1                               # подтверждение само ничего не шлёт
+    press(ctx, f"bld:castdok:{rel.id}")
+    assert sent[-1][1] == [gold] and len(sent) == 2
+    audiences = [r["detail"] for r in con.execute("SELECT detail FROM admin_audit WHERE action = 'broadcast' ORDER BY id")]
+    assert '"audience": "все"' in audiences[0] and '"audience": "deep"' in audiences[1]
+
+
+def test_cast_of_deep_build_goes_to_deep_with_own_hint(ctx, con, monkeypatch):
+    sent = capture(monkeypatch)
+    b = dev(ctx, con)
+    gold = deep_user(con, "gold")
+    tg(con, "mira", 602)
+    press(ctx, f"bld:deep:{b.id}")
+    rel = builds.pinned(con, "windows", "release", b.tag)
+    press(ctx, f"bld:cast:{rel.id}")
+    assert "подписчикам Deep" in ctx.shower.shown[-1].html and f"bld:castdok:{rel.id}" in buttons(ctx.shower.shown[-1])
+    press(ctx, f"bld:castdok:{rel.id}")
+    assert sent[-1][1] == [gold] and "файл — на try-sonar.ru" not in sent[-1][0]
+
+
+def test_fresh_card_offers_deep_and_open_buttons_fit_telegram(ctx, con):
+    b = dev(ctx, con)
+    press(ctx, f"bld:deep:{b.id}")
+    for data in ("bld:br:windows:dev:0", "bld:br:windows:release:0", f"bld:castd:{b.id + 1}"):
+        press(ctx, data)
+        screen = ctx.shower.shown[-1]
+        assert all(len((x.cb or "").encode()) <= 64 for row in screen.kb for x in row), data
+
+
+def test_published_screen_of_partial_build_offers_open_all_and_branch_marks_it(ctx, con):
+    b = dev(ctx, con)
+    press(ctx, f"bld:deep:{b.id}")
+    rel = builds.pinned(con, "windows", "release", b.tag)
+    assert f"bld:open:{rel.id}" in buttons(ctx.shower.shown[-1])
+    press(ctx, "bld:br:windows:release:0")
+    assert "· Deep" in ctx.shower.shown[-1].html
+    builds.configure(con, rel.id, None, "", rollout=10)
+    press(ctx, "bld:br:windows:release:0")
+    assert "часть людей" in ctx.shower.shown[-1].html
+    press(ctx, f"bld:open:{rel.id}")
+    assert "Разослать всем" in "".join(x.text for row in ctx.shower.shown[-1].kb for x in row)
+    press(ctx, "bld:br:windows:release:0")
+    assert "· Deep" not in ctx.shower.shown[-1].html and "часть людей" not in ctx.shower.shown[-1].html
+
+
+def test_deep_release_from_github_path_keeps_deep(ctx, con):
+    b = dev(ctx, con)
+    press(ctx, f"bld:deep:{b.id}")
+    press(ctx, f"bld:pub:{b.tag}")                                                  # перевыпуск с GitHub
+    assert builds.pinned(con, "windows", "release", b.tag).deep is True
+
+
+def test_deep_cast_of_partial_build_is_limited_to_people_who_see_it(ctx, con, monkeypatch):
+    sent = capture(monkeypatch)
+    b = dev(ctx, con)
+    gold, silver = deep_user(con, "gold"), deep_user(con, "silver")
+    lev = tg(con, "lev", 701)
+    press(ctx, f"bld:prom:{b.id}")
+    rel = builds.pinned(con, "windows", "release", b.tag)
+    builds.configure(con, rel.id, [gold, lev], "")                                  # людям: gold и lev; silver — Deep, но не из списка
+    press(ctx, f"bld:castd:{rel.id}")
+    press(ctx, f"bld:castdok:{rel.id}")
+    assert sent[-1][1] == [gold] and silver not in sent[-1][1]
+
+
+def test_promote_deep_of_public_release_is_explained(ctx, con):
+    b = dev(ctx, con)
+    press(ctx, f"bld:prom:{b.id}")
+    press(ctx, f"bld:deep:{b.id}")
+    assert "уже выпущена всем" in ctx.shower.shown[-1].html and builds.pinned(con, "windows", "release", b.tag).deep is False

@@ -182,7 +182,7 @@ def build_html(b) -> str:
     name = PLATFORMS.get(b.platform, b.platform)
     notes = b.notes.get("ru") or b.notes.get("en") or ""
     # сборка части людей на сайте не лежит для всех — туда не отправляем
-    tail = " само." if b.audience or b.rollout is not None else " само, файл — на try-sonar.ru."
+    tail = " само." if b.audience or b.rollout is not None or b.deep else " само, файл — на try-sonar.ru."
     return (f"{e('success')} <b>Вышла Sonar {h(b.version)} для {name}</b>\n" + quote(h(notes[:1500]))
             + "\nОбновление придёт в приложении" + tail)
 

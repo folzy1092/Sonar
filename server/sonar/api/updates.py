@@ -153,8 +153,8 @@ LINK_TTL_MS = 24 * 3600 * 1000   # подписанная ссылка на за
 
 
 def _closed(b: Build) -> bool:
-    """Файл не для всех: бета и dev (по правам на канал) или сборка с аудиторией / процентом людей."""
-    return b.channel != "release" or bool(b.audience) or b.rollout is not None
+    """Файл не для всех: бета и dev (по правам на канал) или сборка с аудиторией / процентом людей / для Deep."""
+    return b.channel != "release" or bool(b.audience) or b.rollout is not None or b.deep
 
 
 def _link_key(request: Request) -> bytes:
@@ -201,11 +201,7 @@ def _visible(request: Request, b: Build, uid: str) -> bool:
         return False
     if b.channel not in build_access.channels_for(request.app.state.con, user):
         return False                              # канал закрыт человеку — аудитория и процент его не открывают
-    if b.audience and uid in b.audience:
-        return True
-    if b.rollout is not None:
-        return builds.in_rollout(b.platform, uid, b.rollout)
-    return not b.audience
+    return builds.visible_to(b, uid, request.app.state.con)   # люди, процент, Deep (у кого действует сейчас)
 
 
 def _iso(ms: int) -> str:

@@ -74,24 +74,48 @@ CHANNEL_NOTE = {
 }
 
 
+def _only_part(b) -> bool:
+    """Сборка в релизе, но не для всех: подписчики Deep, люди или процент."""
+    return b.channel == "release" and bool(b.deep or b.audience or b.rollout is not None)
+
+
 def build_published(b) -> Screen:
     size = f"{b.size / 1048576:.1f} МБ"
     name = BUILD_PLATFORMS.get(b.platform, (b.platform, ""))[0]
     kb = []
+    channel = BUILD_CHANNELS.get(b.channel, b.channel)
+    note = CHANNEL_NOTE.get(b.channel, "")
     if b.channel == "release":    # объявление — только по кнопке, само не уходит
-        kb += [[Btn("Разослать людям", "sent", f"bld:cast:{b.id}")], [Btn("Пост в канал", "sent", "post:new")]]
+        if b.deep and not b.audience and b.rollout is None:
+            channel += " · только Deep"
+            note = "Её видят подписчики Deep; всем — кнопкой «Открыть всем» в карточке сборки."
+            kb.append([Btn("Разослать Deep", "sent", f"bld:castd:{b.id}")])
+            kb.append([Btn(f"Открыть всем · {b.version}", "download", f"bld:open:{b.id}")])
+        elif _only_part(b):
+            note = "Её видит только часть людей; всем — кнопкой «Открыть всем» в карточке сборки."
+            kb.append([Btn("Разослать людям", "sent", f"bld:cast:{b.id}")])
+            kb.append([Btn(f"Открыть всем · {b.version}", "download", f"bld:open:{b.id}")])
+        else:
+            kb += [[Btn("Разослать всем", "sent", f"bld:cast:{b.id}")], [Btn("Разослать только Deep", "sent", f"bld:castd:{b.id}")]]
+        kb.append([Btn("Пост в канал", "sent", "post:new")])
     kb.append([Btn("К сборкам", "back", f"bld:list:{b.platform}")])
     return Screen(html=f"{e('success')} <b>Выпущено</b>\n" + quote(
         f"{name} <b>{h(b.version)}</b>" + (f" ({b.build})" if b.build else "") + f" · {size}\n"
-        f"Канал: {BUILD_CHANNELS.get(b.channel, b.channel)}. {CHANNEL_NOTE.get(b.channel, '')}"), kb=kb)
+        f"Канал: {channel}. {note}"), kb=kb)
 
 
-def build_cast_confirm(b, people: int) -> Screen:
-    """Подтверждение рассылки «вышла версия» всем, у кого привязан Telegram."""
+CAST_WHO = {"all": "всем", "deep": "подписчикам Deep", "people": "людям сборки"}
+
+
+def build_cast_confirm(b, people: int, who: str = "all") -> Screen:
+    """Подтверждение рассылки «вышла версия»: `who` — `all` / `deep` / `people`. Получатели — у кого привязан Telegram.
+    Рассылка только Deep уходит по своей кнопке (`bld:castdok`), остальные — `bld:castok`."""
     name = BUILD_PLATFORMS.get(b.platform, (b.platform, ""))[0]
+    ok = f"bld:castdok:{b.id}" if who == "deep" else f"bld:castok:{b.id}"
     return Screen(html=f"{e('warning')} <b>Разослать о выходе?</b>\n" + quote(
-        f"{name} <b>{h(b.version)}</b> — получателей: {people}. Так же, как галочка «разослать» в админке."),
-        kb=[[Btn("Разослать", "success", f"bld:castok:{b.id}", style="success"), Btn("Отмена", None, f"bld:list:{b.platform}")]])
+        f"{name} <b>{h(b.version)}</b> — кому: {CAST_WHO.get(who, who)}, получателей: {people}. "
+        "Так же, как галочка «разослать» в админке."),
+        kb=[[Btn("Разослать", "success", ok, style="success"), Btn("Отмена", None, f"bld:list:{b.platform}")]])
 
 
 def build_cast_done(count: int | None) -> Screen:
@@ -143,6 +167,8 @@ def _build_line(b, also: list[str]) -> str:
     line = f"<code>{h(b.tag)}</code> · <b>{_ver(b)}</b>"
     if b.revoked:
         line += f" · {e('warning')} отозвана"
+    elif b.channel == "release" and _only_part(b):
+        line += " · Deep" if b.deep and not b.audience and b.rollout is None else " · часть людей"
     if also:
         line += " · уже: " + ", ".join(BUILD_CHANNELS[c] for c in also)
     return line
@@ -156,6 +182,9 @@ def _build_buttons(b, channel: str, also: list[str]) -> list[list[Btn]]:
         rows.append([Btn(f"Выдать в бету · {b.version}", "download", f"bld:tobeta:{b.id}")])
     if channel in ("dev", "beta") and "release" not in also:
         rows.append([Btn(f"Выпустить всем · {b.version}", "download", f"bld:prom:{b.id}")])
+        rows.append([Btn(f"Выпустить Deep · {b.version}", "download", f"bld:deep:{b.id}")])
+    if channel == "release" and _only_part(b):
+        rows.append([Btn(f"Открыть всем · {b.version}", "download", f"bld:open:{b.id}")])
     return rows
 
 
@@ -175,6 +204,7 @@ def builds_branch(platform: str, channel: str, branch: dict | None, others: int,
     kb: list[list[Btn]] = []
     if fresh is not None and channel in ("dev", "beta") and "release" not in branch["released_in"][fresh.tag]:
         kb.append([Btn(f"Выпустить свежую · {fresh.version}", "download", f"bld:prom:{fresh.id}", style="success")])
+        kb.append([Btn(f"Выпустить Deep · {fresh.version}", "download", f"bld:deep:{fresh.id}")])
     for b in shown:
         kb += _build_buttons(b, channel, also[b.tag])
     if others:

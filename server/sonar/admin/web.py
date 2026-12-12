@@ -73,6 +73,7 @@ MESSAGES = {
     "no_user": "Нет аккаунта с таким логином", "beta_granted": "Бета выдана", "beta_revoked": "Бета убрана", "configured": "Аудитория и обязательность сохранены",
     "site_shown": "Версия показывается на сайте", "site_hidden": "Версия скрыта с сайта (текущая релизная видна всегда)",
     "not_release": "На сайте показываются только релизные сборки",
+    "already_public": "Эта сборка уже выпущена всем — для Deep её не сузить",
     "no_file": "Файла сборки нет на диске — выпусти заново",
     "bad_minimum": "«Обязательно ниже»: ПК — версия вида 0.3.0, iPhone и Android — номер сборки",
     "bad_audience": "В аудитории незнакомый логин, больше 50 человек или процент не от 1 до 99",
@@ -770,9 +771,9 @@ async def builds_publish(request: Request):
     st = _state(request)
     notes = {lang: form.get(f"notes_{lang}", "") for lang in builds.LANGS}
     try:
-        audience, rollout = builds.parse_audience(st.con, form.get("audience", ""))
+        audience, rollout, deep = builds.parse_audience(st.con, form.get("audience", ""))
         b = await builds.publish(st.con, st.settings.data_dir, st.github, tag, form.get("channel", ""), notes,
-                                 s.admin.login, audience=audience, minimum=form.get("minimum", ""), rollout=rollout)
+                                 s.admin.login, audience=audience, minimum=form.get("minimum", ""), rollout=rollout, deep=deep)
     except builds.BuildError as err:
         return _go(request, "/builds", e=err.code, tag=tag if builds.TAG_RE.match(tag) else None)
     users.audit(st.con, s.admin.login, "publish_build", b.tag, channel=b.channel, version=b.version, size=b.size,
@@ -810,8 +811,8 @@ async def builds_configure(request: Request, build_id: int):
         return _go(request, "/builds", e="csrf", **_back(form))
     st = _state(request)
     try:
-        audience, rollout = builds.parse_audience(st.con, form.get("audience", ""))
-        b = builds.configure(st.con, build_id, audience, form.get("minimum", ""), rollout=rollout)
+        audience, rollout, deep = builds.parse_audience(st.con, form.get("audience", ""))
+        b = builds.configure(st.con, build_id, audience, form.get("minimum", ""), rollout=rollout, deep=deep)
     except builds.BuildError as err:
         return _go(request, "/builds", e=err.code, **_back(form))
     users.audit(st.con, s.admin.login, "configure_build", b.tag, channel=b.channel,

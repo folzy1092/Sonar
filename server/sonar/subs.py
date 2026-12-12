@@ -174,6 +174,16 @@ def deep_ids(con: sqlite3.Connection, user_ids, now: int | None = None) -> set[s
     return out
 
 
+def all_deep_ids(con: sqlite3.Connection, now: int | None = None) -> set[str]:
+    """Все, у кого Sonar Deep действует сейчас: свои подписки и места в действующих чужих — без перебора всех людей."""
+    now = now or now_ms()
+    out = {r[0] for r in con.execute("SELECT DISTINCT user_id FROM subscriptions WHERE started_at <= ? AND ends_at > ?",
+                                     (now, now))}
+    for (owner,) in con.execute("SELECT DISTINCT owner_id FROM sub_seats").fetchall():
+        out |= valid_seats(con, owner, now)
+    return out
+
+
 def add_seat(con: sqlite3.Connection, owner_id: str, member_id: str, now: int | None = None) -> None:
     """Отдать место — только взаимному другу (решение владельца 2026-12-06).
     Ошибки: no_subscription · self · not_friends · already · seat_taken · no_free_seats."""

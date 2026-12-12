@@ -22,7 +22,7 @@
     <div class="field">
       <label for="audience">Кому</label>
       <input id="audience" name="audience" placeholder="все" autocomplete="off">
-      <span class="hint">Пусто — всем в канале. Логины или @username через пробел — только им (до 50); «25%» — четверти людей канала, следующим сборкам процентом — тем же людям первыми.</span>
+      <span class="hint">Пусто — всем в канале. Логины или @username через пробел — только им (до 50); «25%» — четверти людей канала, следующим сборкам процентом — тем же людям первыми; «deep» — подписчикам Sonar Deep (у кого Deep действует сейчас).</span>
     </div>
     <div class="field">
       <label for="minimum">Обязательно ниже</label>
@@ -76,6 +76,7 @@
           {% if b.id in on_site %}<span class="tag" title="Видна в «Скачать» на сайте{{ ' — текущая релизная видна всегда' if b.id in current_ids and not b.on_site }}">на сайте</span>{% endif %}
           {% if b.audience %}<span class="tag" title="{{ names.get(b.id, []) | join(', ') }}">кому: {{ b.audience | length }}</span>{% endif %}
           {% if b.rollout is not none %}<span class="tag">{{ b.rollout }}% людей</span>{% endif %}
+          {% if b.deep %}<span class="tag">Deep</span>{% endif %}
           {% if b.minimum %}<span class="tag">обязательно ниже {{ b.minimum }}</span>{% endif %}
           {% for c in elsewhere %}<span class="tag" title="Эта сборка уже есть в канале «{{ CHANNEL_NAMES[c] }}»">уже: {{ CHANNEL_NAMES[c] }}</span>{% endfor %}</td>
         <td class="num">{{ b.version }}{% if b.build %} ({{ b.build }}){% endif %}</td>

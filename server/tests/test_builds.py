@@ -415,9 +415,11 @@ def test_resolve_audience_refuses_unknown_and_empty_means_everyone(con):
 
 def test_parse_audience_splits_percent_and_names(con):
     beta_headers(con, login="lev", token="l1")
-    assert builds.parse_audience(con, "") == (None, None)
-    assert builds.parse_audience(con, "25%") == (None, 25)
-    assert builds.parse_audience(con, "lev 10%") == (["u_lev"], 10)
+    assert builds.parse_audience(con, "") == (None, None, False)
+    assert builds.parse_audience(con, "25%") == (None, 25, False)
+    assert builds.parse_audience(con, "lev 10%") == (["u_lev"], 10, False)
+    assert builds.parse_audience(con, "DEEP") == (None, None, True)
+    assert builds.parse_audience(con, "lev, deep 10%") == (["u_lev"], 10, True)
     for bad in ("0%", "100%", "150%", "10% 20%", "ghost 10%"):
         with pytest.raises(BuildError, match="bad_audience"):
             builds.parse_audience(con, bad)
@@ -454,8 +456,8 @@ def test_rollout_and_names_together_and_promote_resets(con, tmp_path, gh):
     lev = beta_headers(con, login="lev", token="l1")
     assert lev
     b = pub(con, tmp_path, gh, "windows-v0.1.13", "beta")
-    ids, pct = builds.parse_audience(con, "lev 1%")
-    b = builds.configure(con, b.id, ids, "", rollout=pct)
+    ids, pct, deep = builds.parse_audience(con, "lev 1%")
+    b = builds.configure(con, b.id, ids, "", rollout=pct, deep=deep)
     assert b.audience == ("u_lev",) and b.rollout == 1
     assert builds.visible_to(b, "u_lev") and not builds.visible_to(b, None)
     assert builds.audience_label(con, b) == "lev 1%"
@@ -1020,3 +1022,143 @@ def test_admin_android_tab_lists_and_publishes(client, con, tmp_path, gh):
     assert "android-build-12" in shown and "0.1.0 (12)" in shown and "обязательно ниже 5" in shown
     bad = client.post("/admin/builds/publish", data={**data, "minimum": "0.3.0"}, follow_redirects=False)
     assert "e=bad_minimum" in bad.headers["location"]
+
+
+# ---- аудитория Deep ----
+
+def deep_for(con, login, token, days=30):
+    from sonar import subs
+    h = beta_headers(con, login=login, token=token)
+    subs.grant(con, f"u_{login}", "ping", days)
+    return h
+
+
+def test_deep_build_is_visible_only_to_current_deep(con, tmp_path, gh):
+    from sonar import subs
+    pub(con, tmp_path, gh, "windows-v0.1.10")
+    deep_for(con, "gold", "g1")
+    beta_headers(con, login="mira", token="m1")
+    b = pub(con, tmp_path, gh, "windows-v0.1.11", "beta")
+    b = builds.configure(con, b.id, None, "", deep=True)
+    assert b.deep and b.audience is None and b.rollout is None
+    assert builds.visible_to(b, "u_gold", con) and not builds.visible_to(b, "u_mira", con)
+    assert not builds.visible_to(b, "u_gold") and not builds.visible_to(b, None, con)     # без базы и без сессии — нет
+    assert builds.audience_label(con, b) == "deep"
+    assert builds.parse_audience(con, builds.audience_label(con, b)) == (None, None, True)
+    # «люди» и Deep — вместе: видно и тем, и другим
+    both = builds.configure(con, b.id, ["u_mira"], "", deep=True)
+    assert builds.visible_to(both, "u_mira", con) and builds.visible_to(both, "u_gold", con)
+    assert builds.audience_label(con, both) == "mira deep"
+    # Deep кончился — сборка исчезает (динамически, список на момент выпуска не хранится)
+    con.execute("UPDATE subscriptions SET ends_at = 1 WHERE user_id = 'u_gold'")
+    assert not builds.visible_to(b, "u_gold", con) and subs.effective(con, "u_gold") is None
+
+
+def test_current_and_history_give_deep_build_only_to_deep(con, tmp_path, gh):
+    deep_for(con, "gold", "g1")
+    beta_headers(con, login="mira", token="m1")
+    pub(con, tmp_path, gh, "windows-v0.1.10")
+    new = pub(con, tmp_path, gh, "windows-v0.1.11")
+    builds.configure(con, new.id, None, "", deep=True)
+    assert builds.current(con, "windows", "release", "u_gold").tag == "windows-v0.1.11"
+    assert builds.current(con, "windows", "release", "u_mira").tag == "windows-v0.1.10"
+    assert builds.current(con, "windows", "release").tag == "windows-v0.1.10"
+    assert [x.tag for x in builds.history(con, "windows", "release", "u_gold")] == ["windows-v0.1.11", "windows-v0.1.10"]
+    assert [x.tag for x in builds.history(con, "windows", "release", "u_mira")] == ["windows-v0.1.10"]
+    assert [b.tag for b, _ in builds.site_builds(con, "windows")] == ["windows-v0.1.10"]     # на сайте для всех её нет
+
+
+def test_deep_build_feed_and_download_only_for_deep(client, con, tmp_path, gh):
+    pub(con, tmp_path, gh, "windows-v0.1.10")
+    gold = deep_for(con, "gold", "g1")
+    mira = beta_headers(con, login="mira", token="m1")
+    dev_b = pub(con, tmp_path, gh, "windows-v0.1.11", "dev")
+    rel = builds.promote(con, tmp_path, dev_b.id, "folzy", "release", deep=True)
+    get = lambda h: client.get("/api/updates/windows/release.json", headers={**h, "X-Sonar-Channel": "release"}).json()["version"]  # noqa: E731
+    assert get(gold) == "0.1.11" and get(mira) == "0.1.10"
+    url = f"/downloads/release/{rel.tag}/Sonar-setup.exe"
+    assert client.get(url, headers=gold).status_code == 200
+    assert client.get(url, headers=mira).status_code in (401, 403, 404)
+    assert client.get(url).status_code in (401, 403, 404)
+
+
+def test_promote_deep_and_open_to_all(con, tmp_path, gh):
+    dev = pub(con, tmp_path, gh, "windows-v0.1.12", "dev")
+    beta = builds.promote(con, tmp_path, dev.id, "folzy", "beta", deep=True)      # Deep касается только релиза
+    assert not beta.deep and beta.audience is None
+    rel = builds.promote(con, tmp_path, dev.id, "folzy", "release", deep=True)
+    assert rel.deep and rel.audience is None and rel.rollout is None
+    assert con.execute("SELECT audience_json FROM builds WHERE id = ?", (rel.id,)).fetchone()[0] == '{"ids": [], "deep": true}'
+    guarded = builds.configure(con, rel.id, None, "0.1.5", deep=True)
+    assert guarded.minimum == "0.1.5"
+    opened = builds.open_to_all(con, rel.id)
+    assert not opened.deep and opened.audience is None and opened.rollout is None and builds.visible_to(opened, None)
+    assert opened.minimum == "0.1.5"                                              # «обязательность» сохраняется
+    with pytest.raises(BuildError, match="not_release"):
+        builds.open_to_all(con, dev.id)
+    with pytest.raises(BuildError, match="no_build"):
+        builds.open_to_all(con, 9999)
+
+
+def test_promote_deep_does_not_narrow_a_public_release(con, tmp_path, gh):
+    dev = pub(con, tmp_path, gh, "windows-v0.1.12", "dev")
+    pub(con, tmp_path, gh, "windows-v0.1.12", "release")                         # уже у всех
+    with pytest.raises(BuildError, match="already_public"):
+        builds.promote(con, tmp_path, dev.id, "folzy", "release", deep=True)
+    assert builds.pinned(con, "windows", "release", "windows-v0.1.12").deep is False
+    # сборка для Deep (или людей) — снова выпустить для Deep можно, всем — по-прежнему
+    other = pub(con, tmp_path, gh, "windows-v0.1.13", "dev")
+    first = builds.promote(con, tmp_path, other.id, "folzy", "release", deep=True)
+    assert builds.promote(con, tmp_path, other.id, "folzy", "release", deep=True).id == first.id
+
+
+def test_deep_user_ids_take_own_subscriptions_and_valid_seats(con):
+    from sonar import subs
+    for name in ("owner", "mate", "extra", "none"):
+        beta_headers(con, login=name, token=f"t_{name}")
+    subs.grant(con, "u_owner", "echo", 30)                                         # Echo: владелец + 1 место
+    for at, member in enumerate(("mate", "extra"), 1):
+        con.execute("INSERT INTO sub_seats (owner_id, member_id, added_at) VALUES (?,?,?)", ("u_owner", f"u_{member}", at))
+    assert builds.deep_user_ids(con) == sorted(["u_owner", "u_mate"])              # лишнее место сверх тарифа не действует
+    assert subs.all_deep_ids(con) == set(builds.deep_user_ids(con))
+
+
+def test_open_to_all_also_clears_people_and_percent(con, tmp_path, gh):
+    beta_headers(con, login="lev", token="l1")
+    b = pub(con, tmp_path, gh, "windows-v0.1.13")
+    b = builds.configure(con, b.id, ["u_lev"], "", rollout=10)
+    assert b.rollout == 10
+    out = builds.open_to_all(con, b.id)
+    assert out.audience is None and out.rollout is None and not out.deep
+
+
+def test_recipient_ids_for_deep_have_no_duplicates(con, tmp_path, gh):
+    deep_for(con, "gold", "g1")
+    deep_for(con, "silver", "s1")
+    beta_headers(con, login="mira", token="m1")
+    b = pub(con, tmp_path, gh, "windows-v0.1.13")
+    only = builds.configure(con, b.id, None, "", deep=True)
+    assert sorted(builds.recipient_ids(con, only)) == ["u_gold", "u_silver"]
+    mixed = builds.configure(con, b.id, ["u_gold", "u_mira"], "", deep=True)
+    got = builds.recipient_ids(con, mixed)
+    assert sorted(got) == ["u_gold", "u_mira", "u_silver"] and len(got) == 3
+    assert builds.deep_user_ids(con) == ["u_gold", "u_silver"]
+    assert builds.recipient_ids(con, builds.configure(con, b.id, None, "")) is None
+
+
+def test_deep_audience_json_roundtrip_and_broken_percent():
+    assert builds._audience(builds._audience_json(None, None, True)) == (None, None, True)
+    assert builds._audience(builds._audience_json(["a"], 30, True)) == (("a",), 30, True)
+    assert builds._audience(builds._audience_json(["a"], None)) == (("a",), None, False)
+    assert builds._audience('{"ids": [], "percent": 500}') == (None, 0, False)         # битый процент — закрыто
+    assert builds._audience('{"ids": [], "deep": "yes"}') == (None, 0, False)          # битое — закрыто, не «всем»
+    assert builds._audience('{}') == (None, 0, False)
+    assert builds._audience('{"ids": ["a"]}') == (("a",), None, False)
+    assert builds._audience_json(None, None) is None
+
+
+def test_build_html_for_deep_build_has_no_site_tail(con, tmp_path, gh):
+    from sonar.bot import people
+    b = pub(con, tmp_path, gh, "windows-v0.1.13")
+    assert "try-sonar.ru" in people.build_html(b)
+    assert "try-sonar.ru" not in people.build_html(builds.configure(con, b.id, None, "", deep=True))

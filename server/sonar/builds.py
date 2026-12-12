@@ -23,6 +23,7 @@ from urllib.parse import quote, urljoin, urlsplit
 
 import aiohttp
 
+from . import subs
 from .db import now_ms, tx
 
 REPO = "folzy1092/Sonar"
@@ -86,6 +87,7 @@ class Build:
     minimum: str | None = None                 # ниже — обновление обязательное (iPhone и Android — номер сборки, ПК — версия)
     rollout: int | None = None                 # процент людей (1…99): видят те, чья корзина `in_rollout` < процента
     on_site: bool = False                      # владелец показывает эту версию на сайте (текущая релизная — всегда)
+    deep: bool = False                         # видят подписчики Sonar Deep — те, у кого Deep действует сейчас (не список на день выпуска)
 
     def notes_for(self, lang: str) -> str:
         """Описание на языке клиента; нет такого — английское, потом русское."""
@@ -359,35 +361,45 @@ def file_path(data_dir: Path, b: Build) -> Path:
     return build_dir(data_dir, b.channel, b.platform, b.tag) / FILES[b.platform]
 
 
-def _audience(raw: str | None) -> tuple[tuple[str, ...] | None, int | None]:
-    """`audience_json`: список id (только люди) или `{"ids": [...], "percent": n}` (с процентом)."""
+def _audience(raw: str | None) -> tuple[tuple[str, ...] | None, int | None, bool]:
+    """`audience_json`: список id (только люди) или `{"ids": [...], "percent": n, "deep": true}` (процент и Deep — по желанию)."""
     try:
         data = json.loads(raw) if raw else None
     except ValueError:
-        return None, None
-    percent = None
+        return None, None, False
+    percent, deep = None, False
+    raw_data = data
     if isinstance(data, dict):
-        p = data.get("percent")
-        valid = isinstance(p, int) and not isinstance(p, bool) and ROLLOUT_MIN <= p <= ROLLOUT_MAX
-        # битый процент — закрыто (0 %: только люди из списка), а не «всем»
-        percent = p if valid else 0
+        deep = data.get("deep") is True
+        if "percent" in data:
+            p = data["percent"]
+            valid = isinstance(p, int) and not isinstance(p, bool) and ROLLOUT_MIN <= p <= ROLLOUT_MAX
+            # битый процент — закрыто (0 %: только люди из списка), а не «всем»
+            percent = p if valid else 0
         data = data.get("ids")
     ids = tuple(str(x) for x in data) if isinstance(data, list) and data else None
-    return ids, percent
+    if isinstance(raw_data, dict) and not ids and percent is None and not deep:
+        percent = 0   # словарь без людей, процента и Deep — битые данные: закрыто, а не «всем»
+    return ids, percent, deep
 
 
-def _audience_json(ids: list[str] | tuple[str, ...] | None, percent: int | None) -> str | None:
-    if percent is not None:
-        return json.dumps({"ids": list(ids or []), "percent": percent})
+def _audience_json(ids: list[str] | tuple[str, ...] | None, percent: int | None, deep: bool = False) -> str | None:
+    if percent is not None or deep:
+        out: dict = {"ids": list(ids or [])}
+        if percent is not None:
+            out["percent"] = percent
+        if deep:
+            out["deep"] = True
+        return json.dumps(out)
     return json.dumps(list(ids)) if ids else None
 
 
 def _row(r: sqlite3.Row | tuple) -> Build:
     (id_, platform, channel, tag, version, build, notes_json, signature, file, size, sha256, published_at,
      published_by, revoked, audience_json, minimum, on_site) = r
-    ids, percent = _audience(audience_json)
+    ids, percent, deep = _audience(audience_json)
     return Build(id_, platform, channel, tag, version, build, json.loads(notes_json), signature, file, size, sha256,
-                 published_at, published_by, bool(revoked), ids, minimum or None, percent, bool(on_site))
+                 published_at, published_by, bool(revoked), ids, minimum or None, percent, bool(on_site), deep)
 
 
 def in_rollout(platform: str, user_id: str, percent: int) -> bool:
@@ -397,13 +409,16 @@ def in_rollout(platform: str, user_id: str, percent: int) -> bool:
     return bucket < percent
 
 
-def visible_to(b: Build, user_id: str | None) -> bool:
-    """Видна ли сборка пользователю по аудитории. Без сессии — только сборки для всех."""
-    if b.audience is None and b.rollout is None:
+def visible_to(b: Build, user_id: str | None, con: sqlite3.Connection | None = None) -> bool:
+    """Видна ли сборка пользователю по аудитории. Без сессии — только сборки для всех. Сборка для Deep видна, если передана
+    база (`con`) и у пользователя Deep действует сейчас; без базы — как «часть людей» (на сайте для всех её нет)."""
+    if b.audience is None and b.rollout is None and not b.deep:
         return True
     if user_id is None:
         return False
     if b.audience and user_id in b.audience:
+        return True
+    if b.deep and con is not None and subs.effective(con, user_id):
         return True
     return b.rollout is not None and in_rollout(b.platform, user_id, b.rollout)
 
@@ -427,7 +442,7 @@ def _latest(con: sqlite3.Connection, platform: str, channel: str, user_id: str |
     # а не по дате выпуска: выпуск сборки старой ветки 1.1.x после 1.2.0 не откатывает людей назад (откат — «Отозвать»)
     rows = con.execute(f"SELECT {COLUMNS} FROM builds WHERE platform = ? AND channel = ? AND revoked = 0 "
                        "ORDER BY published_at DESC, id DESC", (platform, channel)).fetchall()
-    seen = [b for b in map(_row, rows) if visible_to(b, user_id)]
+    seen = [b for b in map(_row, rows) if visible_to(b, user_id, con)]
     return max(seen, key=_version_key) if seen else None
 
 
@@ -480,7 +495,7 @@ def history(con: sqlite3.Connection, platform: str, channel: str, user_id: str |
     by_key: dict[tuple[int, ...], Build] = {}
     for b in map(_row, rows):
         key = _version_key(b)
-        if not visible_to(b, user_id) or key > ceiling or (since is not None and key <= since):
+        if not visible_to(b, user_id, con) or key > ceiling or (since is not None and key <= since):
             continue
         if key not in by_key or b.channel == "release":
             by_key[key] = b
@@ -538,7 +553,7 @@ def prune(con: sqlite3.Connection, data_dir: Path, platform: str, channel: str, 
 
 async def publish(con: sqlite3.Connection, data_dir: Path, gh: GitHub, tag: str, channel: str,
                   notes: dict[str, str], admin: str, audience: list[str] | None = None,
-                  minimum: str | None = None, rollout: int | None = None) -> Build:
+                  minimum: str | None = None, rollout: int | None = None, deep: bool = False) -> Build:
     """Скачать сборку `tag` с GitHub и выпустить в канал. Повторный выпуск того же тега обновляет описание,
     перекачивает файлы и снимает отзыв; дата выпуска не меняется — старая сборка не становится «текущей»."""
     chan = channel_of(channel)
@@ -575,7 +590,7 @@ async def publish(con: sqlite3.Connection, data_dir: Path, gh: GitHub, tag: str,
             "size = excluded.size, sha256 = excluded.sha256, published_by = excluded.published_by, revoked = 0, "
             "audience_json = excluded.audience_json, minimum = excluded.minimum",
             (p.platform, chan, tag, p.version, p.build, json.dumps(clean, ensure_ascii=False), signature, rel, size,
-             sha256, now_ms(), admin, _audience_json(audience, rollout), minimum))
+             sha256, now_ms(), admin, _audience_json(audience, rollout, deep), minimum))
     prune(con, data_dir, p.platform, chan)
     b = pinned(con, p.platform, chan, tag)
     assert b is not None
@@ -644,9 +659,12 @@ def resolve_audience(con: sqlite3.Connection, raw: str | None) -> list[str] | No
     return ids
 
 
-def parse_audience(con: sqlite3.Connection, raw: str | None) -> tuple[list[str] | None, int | None]:
-    """«Кому» у сборки: логины / `@username` и, по желанию, один процент `25%` (1…99) — доля людей канала."""
+def parse_audience(con: sqlite3.Connection, raw: str | None) -> tuple[list[str] | None, int | None, bool]:
+    """«Кому» у сборки: логины / `@username`, по желанию один процент `25%` (1…99) — доля людей канала — и слово `deep`
+    (без учёта регистра) — подписчики Sonar Deep. → (id людей, процент, deep)."""
     tokens = [t for t in re.split(r"[\s,;]+", raw or "") if t]
+    deep = any(t.lower() == "deep" for t in tokens)
+    tokens = [t for t in tokens if t.lower() != "deep"]
     percents = [m for m in (PERCENT_RE.match(t) for t in tokens) if m]
     if len(percents) > 1:
         raise BuildError("bad_audience")
@@ -654,23 +672,31 @@ def parse_audience(con: sqlite3.Connection, raw: str | None) -> tuple[list[str] 
     if percent is not None and not ROLLOUT_MIN <= percent <= ROLLOUT_MAX:
         raise BuildError("bad_audience")
     names = " ".join(t for t in tokens if not PERCENT_RE.match(t))
-    return resolve_audience(con, names), percent
+    return resolve_audience(con, names), percent, deep
+
+
+def deep_user_ids(con: sqlite3.Connection) -> list[str]:
+    """Все, у кого Sonar Deep действует сейчас (своя подписка или место)."""
+    return sorted(subs.all_deep_ids(con))
 
 
 def recipient_ids(con: sqlite3.Connection, b: Build) -> list[str] | None:
-    """Кому разослать о выходе: `None` — всем; иначе люди сборки и те, кто попал в процент."""
-    if b.audience is None and b.rollout is None:
+    """Кому разослать о выходе: `None` — всем; иначе люди сборки, попавшие в процент и (у сборки для Deep) подписчики Deep."""
+    if b.audience is None and b.rollout is None and not b.deep:
         return None
     ids = list(b.audience or ())
     if b.rollout is not None:
         ids += [r[0] for r in con.execute("SELECT id FROM users")
                 if r[0] not in ids and in_rollout(b.platform, r[0], b.rollout)]
+    if b.deep:
+        ids += [i for i in deep_user_ids(con) if i not in ids]
     return ids
 
 
 def audience_label(con: sqlite3.Connection, b: Build) -> str:
-    """Значение поля «Кому» в админке: логины и процент."""
-    return " ".join([*audience_names(con, b), *([f"{b.rollout}%"] if b.rollout is not None else [])])
+    """Значение поля «Кому» в админке: логины, процент и `deep`."""
+    return " ".join([*audience_names(con, b), *([f"{b.rollout}%"] if b.rollout is not None else []),
+                     *(["deep"] if b.deep else [])])
 
 
 def audience_names(con: sqlite3.Connection, b: Build) -> list[str]:
@@ -682,14 +708,14 @@ def audience_names(con: sqlite3.Connection, b: Build) -> list[str]:
 
 
 def configure(con: sqlite3.Connection, build_id: int, audience: list[str] | None, minimum: str | None,
-              rollout: int | None = None) -> Build:
+              rollout: int | None = None, deep: bool = False) -> Build:
     b = get(con, build_id)
     if b is None:
         raise BuildError("no_build")
     minimum = clean_minimum(b.platform, minimum)
     with tx(con):
         con.execute("UPDATE builds SET audience_json = ?, minimum = ? WHERE id = ?",
-                    (_audience_json(audience, rollout), minimum, build_id))
+                    (_audience_json(audience, rollout, deep), minimum, build_id))
     b = get(con, build_id)
     assert b is not None
     return b
@@ -704,10 +730,25 @@ def _link_or_copy(src: Path, dst: Path) -> None:
         shutil.copy2(src, dst)
 
 
-def promote(con: sqlite3.Connection, data_dir: Path, build_id: int, admin: str, target: str = "release") -> Build:
+def open_to_all(con: sqlite3.Connection, build_id: int) -> Build:
+    """Релизную сборку с аудиторией (Deep, люди, процент) — открыть всем; «обязательность» остаётся. Не релиз — `not_release`."""
+    b = get(con, build_id)
+    if b is None or b.revoked:
+        raise BuildError("no_build")
+    if b.channel != "release":
+        raise BuildError("not_release")
+    with tx(con):
+        con.execute("UPDATE builds SET audience_json = NULL WHERE id = ?", (build_id,))
+    out = get(con, build_id)
+    assert out is not None
+    return out
+
+
+def promote(con: sqlite3.Connection, data_dir: Path, build_id: int, admin: str, target: str = "release",
+            deep: bool = False) -> Build:
     """Сборку — выше по каналам: dev → beta, dev → release, beta → release. Те же файлы (жёсткие ссылки), описание и
     «обязательность», аудитория — все. Понижение и тот же канал — `bad_target`. Без `target` — в релиз (прежняя
-    кнопка «Бета → релиз»)."""
+    кнопка «Бета → релиз»). `deep=True` и релиз — выпуск только подписчикам Deep (потом `open_to_all`)."""
     b = get(con, build_id)
     if b is None or b.revoked:
         raise BuildError("no_build")
@@ -722,15 +763,21 @@ def promote(con: sqlite3.Connection, data_dir: Path, build_id: int, admin: str, 
         if f.is_file():
             _link_or_copy(f, dst / f.name)
     rel = f"{target}/{b.platform}/{b.tag}/{FILES[b.platform]}"
+    audience_json = None
+    if deep and target == "release":
+        old = pinned(con, b.platform, "release", b.tag)
+        if old is not None and visible_to(old, None):
+            raise BuildError("already_public")   # уже у всех — Deep её не сузит; «Отозвать» — в админке
+        audience_json = _audience_json(None, None, True)
     with tx(con):
         con.execute(
             "INSERT INTO builds (platform, channel, tag, version, build, notes_json, signature, file, size, sha256, "
-            "published_at, published_by, audience_json, minimum) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?) "
+            "published_at, published_by, audience_json, minimum) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
             "ON CONFLICT (platform, channel, tag) DO UPDATE SET notes_json = excluded.notes_json, "
             "signature = excluded.signature, size = excluded.size, sha256 = excluded.sha256, "
-            "published_by = excluded.published_by, revoked = 0, audience_json = NULL, minimum = excluded.minimum",
+            "published_by = excluded.published_by, revoked = 0, audience_json = excluded.audience_json, minimum = excluded.minimum",
             (b.platform, target, b.tag, b.version, b.build, json.dumps(b.notes, ensure_ascii=False), b.signature, rel,
-             b.size, b.sha256, now_ms(), admin, b.minimum))
+             b.size, b.sha256, now_ms(), admin, audience_json, b.minimum))
     prune(con, data_dir, b.platform, target)
     out = pinned(con, b.platform, target, b.tag)
     assert out is not None
