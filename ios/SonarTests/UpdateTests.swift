@@ -171,6 +171,9 @@ final class UpdateManifestTests: XCTestCase {
         XCTAssertEqual(UpdateCounts(release).text, "2 новые функции · 1 исправление · 1 изменение · 2 выпуска")
         release.changelog = []
         XCTAssertEqual(UpdateCounts(release).text, "1 выпуск")
+        // «Удалено» отдельного счётчика не имеет — идёт в «изменения»
+        release.changelog = [ChangelogEntry(build: 4, date: "", items: ["а"], removedItems: ["б", "в"])]
+        XCTAssertEqual(UpdateCounts(release).text, "3 изменения · 1 выпуск")
     }
 
     func testRussianPlural() {

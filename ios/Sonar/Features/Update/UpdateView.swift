@@ -280,32 +280,60 @@ struct ProgressCard: View {
     }
 }
 
-/// «Что нового» накопительно: Добавлено, Изменено, Исправлено — пункты всех пропущенных сборок, новые выше.
+/// Пункты по разделам: заголовок (Добавлено / Исправлено / Изменено / Удалено) и список под ним; порядок и пустые
+/// разделы решает вызывающий (`ChangeKind.displayOrder`, `ChangelogEntry.groups`). Общий для «Что нового» и архива версий.
+struct ChangeGroupsView: View {
+    let groups: [MergedChanges]
+
+    var body: some View {
+        ForEach(groups, id: \.kind) { group in
+            VStack(alignment: .leading, spacing: 8) {
+                Text(title(group.kind))
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundStyle(tint(group.kind))
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(tint(group.kind).opacity(0.14), in: Capsule())
+                ForEach(Array(group.items.enumerated()), id: \.offset) { _, item in
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Circle().fill(Theme.textTertiary).frame(width: 4, height: 4).offset(y: -3)
+                        Text(item)
+                            .font(.system(size: 15))
+                            .foregroundStyle(Theme.text.opacity(0.88))
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+        }
+    }
+
+    private func title(_ kind: ChangeKind) -> String {
+        switch kind {
+        case .added: return t("Добавлено")
+        case .fixed: return t("Исправлено")
+        case .changed: return t("Изменено")
+        case .removed: return t("Удалено")
+        }
+    }
+
+    private func tint(_ kind: ChangeKind) -> Color {
+        switch kind {
+        case .added: return Theme.accent
+        case .fixed: return Theme.success
+        case .changed: return Theme.textSecondary
+        case .removed: return Theme.danger
+        }
+    }
+}
+
+/// «Что нового» накопительно: Добавлено, Исправлено, Изменено, Удалено — пункты всех пропущенных сборок, новые выше.
 @MainActor
 struct WhatsNewCard: View {
     let sections: [MergedChanges]
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            ForEach(sections, id: \.kind) { section in
-                VStack(alignment: .leading, spacing: 8) {
-                    Text(title(section.kind))
-                        .font(.system(size: 12, weight: .bold))
-                        .foregroundStyle(tint(section.kind))
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
-                        .background(tint(section.kind).opacity(0.14), in: Capsule())
-                    ForEach(Array(section.items.enumerated()), id: \.offset) { _, item in
-                        HStack(alignment: .firstTextBaseline, spacing: 8) {
-                            Circle().fill(Theme.textTertiary).frame(width: 4, height: 4).offset(y: -3)
-                            Text(item)
-                                .font(.system(size: 15))
-                                .foregroundStyle(Theme.text.opacity(0.88))
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                    }
-                }
-            }
+            ChangeGroupsView(groups: ordered)
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -313,24 +341,16 @@ struct WhatsNewCard: View {
         .overlay(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous).strokeBorder(Theme.line))
     }
 
-    private func title(_ kind: ChangeKind) -> String {
-        switch kind {
-        case .added: return t("Добавлено")
-        case .changed: return t("Изменено")
-        case .fixed: return t("Исправлено")
-        }
-    }
-
-    private func tint(_ kind: ChangeKind) -> Color {
-        switch kind {
-        case .added: return Theme.accent
-        case .changed: return Theme.textSecondary
-        case .fixed: return Theme.success
+    /// `WhatsNew.merge` отдаёт разделы в порядке слияния (общем с ПК); на экране — порядок показа, пустых нет.
+    private var ordered: [MergedChanges] {
+        ChangeKind.displayOrder.compactMap { kind in
+            let items = sections.filter { $0.kind == kind }.flatMap(\.items)
+            return items.isEmpty ? nil : MergedChanges(kind: kind, items: items)
         }
     }
 }
 
-/// Изменения одной сборки: заголовок и строки с метками НОВОЕ / ИСПРАВЛЕНО.
+/// Изменения одной сборки: заголовок и пункты по разделам Добавлено / Исправлено / Изменено / Удалено.
 struct ChangelogCard: View {
     let entry: ChangelogEntry
     var installed = false
@@ -356,24 +376,7 @@ struct ChangelogCard: View {
                     .font(.system(size: 17, weight: .semibold))
                     .foregroundStyle(Theme.text)
             }
-            ForEach(Array(entry.lines.enumerated()), id: \.offset) { _, line in
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    if let label = line.label {
-                        Text(label)
-                            .font(.system(size: 10, weight: .bold))
-                            .foregroundStyle(label == "НОВОЕ" ? Theme.accent : Theme.success)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background((label == "НОВОЕ" ? Theme.accent : Theme.success).opacity(0.14), in: Capsule())
-                    } else {
-                        Circle().fill(Theme.textTertiary).frame(width: 4, height: 4).offset(y: -3)
-                    }
-                    Text(line.text)
-                        .font(.system(size: 15))
-                        .foregroundStyle(Theme.text.opacity(0.88))
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
+            ChangeGroupsView(groups: entry.groups)
             if let download {
                 Link(destination: download) {
                     Label("Скачать IPA", systemImage: "arrow.down.circle")

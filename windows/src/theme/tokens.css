@@ -176,6 +176,8 @@
   --tint: #0b0b0d;
   --online: #22c55e;
   --danger: #ef4444;
+  /* «Исправлено» в патчноутах и прочее успешное: тот же зелёный, что Theme.success на iPhone / Android */
+  --success: #6bdb8f;
 
   --radius-s: 8px;
   --radius-m: 12px;
@@ -250,6 +252,7 @@
   --press: rgba(0, 0, 0, 0.1);
   --plate: rgba(0, 0, 0, 0.035);
   --on-text: #fafafa;
+  --success: #1f9d55;
   --accent-word: #6b5638;
   --cover-glow: 0 14px 34px rgba(0, 0, 0, 0.18);
 }

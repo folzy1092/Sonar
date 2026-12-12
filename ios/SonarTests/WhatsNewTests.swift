@@ -80,4 +80,56 @@ final class WhatsNewTests: XCTestCase {
         release.notes = ""
         XCTAssertEqual(release.whatsNew, [])
     }
+
+    func testRemovedSectionNames() {
+        for name in ["Удалено", "удалено:", "Убрано", "Убраны", "Убрали", "Removed", "removed.", "deleted"] {
+            XCTAssertEqual(WhatsNew.kind(of: name), .removed, name)
+        }
+        XCTAssertEqual(ChangeKind.displayOrder, [.added, .fixed, .changed, .removed])
+    }
+
+    /// Тело релиза CI: инструкция установки не попадает в пункты, тип коммита срезается и раскладывает по разделам.
+    func testNoteLinesDropInstallTextAndSplitByCommitType() {
+        let body = "Sonar 0.4.0 (1197) для iPhone. Ставится через ESign / Feather своей парой P12 + mobileprovision;\nдальше Sonar обновляется сам (Профиль → Автообновление)\n\n- fix(ios): a\n- feat: b\n- docs: c"
+        XCTAssertEqual(WhatsNew.noteLines(body), NoteLines(added: ["B"], changed: [], fixed: ["A"]))
+        // служебные и слияния — мимо; перф и обычный текст — «Изменено»; «iPhone …» не превращается в «IPhone …»
+        let more = "- ci: x [skip ci]\n- Merge branch main\n- perf(player): быстрее старт\n- Обычная правка\n- fix: iPhone не падает"
+        XCTAssertEqual(WhatsNew.noteLines(more), NoteLines(added: [], changed: ["Быстрее старт", "Обычная правка"], fixed: ["iPhone не падает"]))
+        // нет строк списка — берём строки как есть, кроме инструкции установки
+        XCTAssertEqual(WhatsNew.noteLines("Новый плеер\nСтавится через ESign").changed, ["Новый плеер"])
+        XCTAssertTrue(WhatsNew.noteLines("").isEmpty)
+    }
+
+    /// Экран «Что нового»: заметки объявленной сборки без записи в истории раскладываются по разделам.
+    func testWhatsNewFromCINotes() {
+        let release = UpdateRelease(build: 5, version: "0.4.0", title: nil, pageURL: UpdateFeed.releasesPageURL,
+                                    notes: "Ставится через ESign\n- fix: a\n- feat: b")
+        XCTAssertEqual(release.whatsNew, [
+            MergedChanges(kind: .added, items: ["B"]),
+            MergedChanges(kind: .fixed, items: ["A"]),
+        ])
+    }
+
+    /// Сервер пишет notes с заголовками разделов: пункты идут в раздел заголовка, он сильнее типа коммита.
+    func testNoteLinesWithSectionHeaders() {
+        let notes = "Добавлено:\n- X\n- fix: Ф\n\nИсправлено:\n- Y\n\nИзменено:\n- Ч\n- feat: Н\n\nУдалено:\n- Z\n- docs: служебное"
+        XCTAssertEqual(WhatsNew.noteLines(notes), NoteLines(added: ["X", "Ф"], changed: ["Ч", "Н"], fixed: ["Y"], removed: ["Z"]))
+        // заголовок без двоеточия, «Убраны:» → removed, «Changes» → changed; вступление без маркера отброшено
+        let loose = "Sonar 0.5.0 для iPhone.\nУбраны:\n- Старый экран\nChanges\n- Новый вид\nremoved.\n- Ещё"
+        XCTAssertEqual(WhatsNew.noteLines(loose), NoteLines(added: [], changed: ["Новый вид"], fixed: [], removed: ["Старый экран", "Ещё"]))
+        // без заголовков — по типу коммита, как раньше
+        XCTAssertEqual(WhatsNew.noteLines("- feat: a\n- fix: b"), NoteLines(added: ["A"], changed: [], fixed: ["B"]))
+        XCTAssertFalse(WhatsNew.noteLines("Удалено:\n- Z").isEmpty)
+    }
+
+    /// История с сервера без `sections`: заголовки в notes раскладывают пункты, в том числе в «Удалено»;
+    /// «Что нового» для объявленной сборки без записи в истории показывает все четыре раздела.
+    func testNotesWithHeadersReachRemovedGroup() {
+        let notes = "Добавлено:\n- Плеер\n\nУдалено:\n- Старый экран"
+        let release = UpdateRelease(build: 9, version: "0.5.0", title: nil, pageURL: UpdateFeed.releasesPageURL, notes: notes)
+        XCTAssertEqual(release.whatsNew, [
+            MergedChanges(kind: .added, items: ["Плеер"]),
+            MergedChanges(kind: .removed, items: ["Старый экран"]),
+        ])
+    }
 }

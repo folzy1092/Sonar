@@ -68,9 +68,13 @@ async def _list(ctx, platform: str):
 
 
 def _notes(release: dict, tag: str) -> dict[str, str]:
-    """Заметки сборки CI (для Windows — из changelog, для iPhone — список коммитов); русский и английский — один текст."""
-    body = (release.get("body") or "").strip() or f"Сборка {tag}"
-    return {"ru": body[:builds.NOTES_MAX], "en": body[:builds.NOTES_MAX]}
+    """Заметки сборки CI, как у `builds.ci_notes`: коммиты — разделами «Добавлено: / Исправлено: …» без инструкции ESign,
+    описание из changelog (Windows) — как есть; пусто — «Сборка <тег>». Русский и английский — один текст."""
+    release = {**release, "tag_name": release.get("tag_name") or tag}
+    if not (release.get("body") or "").strip():
+        release["body"] = ""
+        release["name"] = f"Сборка {tag}"
+    return builds.ci_notes(release)
 
 
 def _freshest(rows: list[dict], platforms) -> list[str]:

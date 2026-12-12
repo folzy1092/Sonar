@@ -87,7 +87,7 @@ export function parseChangelog(raw: unknown): ChangelogEntry[] {
 }
 
 /** Ответ сервера `GET /api/updates/windows/history` (API.md §8) → записи истории, новые сверху. `sections` сервера
- *  (`added` / `changed` / `fixed`) идут в разделы как есть; нет их (список коммитов CI) — раздел по типу коммита из `notes`,
+ *  (`added` / `changed` / `fixed` / `removed`) идут в разделы как есть; нет их (список коммитов CI) — раздел по типу коммита из `notes`,
  *  как у релизов GitHub. Ответ не тот или записей нет — `null`: вызывающий идёт к запасному источнику. */
 export function parseServerHistory(raw: unknown): ChangelogEntry[] | null {
   const items = raw && typeof raw === 'object' ? (raw as { items?: unknown }).items : null
@@ -98,10 +98,10 @@ export function parseServerHistory(raw: unknown): ChangelogEntry[] | null {
     const e = r as { version?: unknown; published_at?: unknown; notes?: unknown; sections?: unknown }
     if (typeof e.version !== 'string' || !e.version) continue
     const given = e.sections && typeof e.sections === 'object' ? (e.sections as Record<string, unknown>) : {}
-    let sections: ChangeSection[] = (['added', 'changed', 'fixed'] as const).map((name) => ({ name, items: strings(given[name]) }))
+    let sections: ChangeSection[] = CHANGE_KINDS.map((name) => ({ name, items: strings(given[name]) }))
     if (!sections.some((s) => s.items.length)) {
       const found = releaseChanges(typeof e.notes === 'string' ? e.notes : '')
-      sections = (['added', 'changed', 'fixed'] as const).map((kind) => ({ name: kind, items: found.filter((i) => i.kind === kind).map((i) => i.text) }))
+      sections = CHANGE_KINDS.map((kind) => ({ name: kind, items: found.filter((i) => i.kind === kind).map((i) => i.text) }))
     }
     if (!sections.some((s) => s.items.length)) continue
     const ms = typeof e.published_at === 'number' && Number.isFinite(e.published_at) ? e.published_at : null
@@ -128,7 +128,12 @@ export interface ReleaseChanges {
   sections: ChangeSection[]
 }
 
-export type ChangeKind = 'added' | 'changed' | 'fixed'
+export type ChangeKind = 'added' | 'changed' | 'fixed' | 'removed'
+
+/** Порядок слияния (общий с iPhone и фикстурами): Добавлено → Изменено → Исправлено → Удалено. */
+export const CHANGE_KINDS = ['added', 'changed', 'fixed', 'removed'] as const
+/** Порядок показа на экране (решение владельца 2026-12-12): Добавлено, Исправлено, Изменено, Удалено. */
+export const CHANGE_DISPLAY_ORDER = ['added', 'fixed', 'changed', 'removed'] as const
 
 /** Объединённый раздел «Что нового». */
 export interface MergedChanges {
@@ -136,26 +141,40 @@ export interface MergedChanges {
   items: string[]
 }
 
-// Названия разделов из changelog.json, GitHub-релизов и ответов сервера → три раздела экрана. Всё незнакомое — «Изменено».
+// Названия разделов из changelog.json, GitHub-релизов и ответов сервера → четыре раздела экрана. Всё незнакомое — «Изменено».
 // Менять в обоих местах: ios/Sonar/Update/UpdateManifest.swift (WhatsNew), общий пример — update-changes.fixture.json.
 const ADDED_NAMES = new Set(['добавлено', 'добавлен', 'новое', 'новые функции', 'новинки', 'added', 'new', 'feature', 'features', 'feat'])
+const REMOVED_NAMES = new Set(['удалено', 'удалены', 'удалённое', 'убрано', 'убраны', 'убрали', 'removed', 'remove', 'removals', 'deleted'])
+const CHANGED_NAMES = new Set(['изменено', 'изменения', 'изменение', 'изменены', 'changed', 'changes', 'change'])
 const FIXED_NAMES = new Set(['исправлено', 'исправления', 'исправление', 'исправлены', 'фиксы', 'фикс', 'баги', 'fixed', 'fixes', 'fix', 'bugfix', 'bugfixes'])
 
-export function sectionKind(name: string): ChangeKind {
+/** Раздел по названию, если оно известно; незнакомое — `null` (так отличают заголовок раздела от обычной строки). */
+function knownSection(name: string): ChangeKind | null {
   const key = name.trim().replace(/[:.]+$/, '').toLowerCase()
   if (ADDED_NAMES.has(key)) return 'added'
   if (FIXED_NAMES.has(key)) return 'fixed'
-  return 'changed'
+  if (REMOVED_NAMES.has(key)) return 'removed'
+  if (CHANGED_NAMES.has(key)) return 'changed'
+  return null
+}
+
+export function sectionKind(name: string): ChangeKind {
+  return knownSection(name) ?? 'changed'
+}
+
+/** Подпись раздела на языке интерфейса (всплывашка обновления и История версий). */
+export function kindTitle(kind: ChangeKind): string {
+  return kind === 'added' ? t('Добавлено') : kind === 'fixed' ? t('Исправлено') : kind === 'removed' ? t('Удалено') : t('Изменено')
 }
 
 const sameItem = (s: string) => s.trim().replace(/\s+/g, ' ').toLowerCase()
 
 /** «Что нового» накопительно: все версии строго новее `installed` и не новее `target` (нет границы — не режем),
- *  пункты по разделам Добавлено → Изменено → Исправлено, от новой версии к старой, одинаковые пункты (без учёта
+ *  пункты по разделам Добавлено → Изменено → Исправлено → Удалено, от новой версии к старой, одинаковые пункты (без учёта
  *  регистра и лишних пробелов) — один раз, пустые разделы не возвращаются. `entries` — от новой версии к старой. */
 export function mergeChanges(entries: ReleaseChanges[], installed?: string | null, target?: string | null): MergedChanges[] {
-  const buckets: Record<ChangeKind, string[]> = { added: [], changed: [], fixed: [] }
-  const seen: Record<ChangeKind, Set<string>> = { added: new Set(), changed: new Set(), fixed: new Set() }
+  const buckets: Record<ChangeKind, string[]> = { added: [], changed: [], fixed: [], removed: [] }
+  const seen: Record<ChangeKind, Set<string>> = { added: new Set(), changed: new Set(), fixed: new Set(), removed: new Set() }
   for (const e of entries) {
     if (installed && compareVersions(e.version, installed) <= 0) continue
     if (target && compareVersions(e.version, target) > 0) continue
@@ -169,7 +188,17 @@ export function mergeChanges(entries: ReleaseChanges[], installed?: string | nul
       }
     }
   }
-  return (['added', 'changed', 'fixed'] as const).filter((kind) => buckets[kind].length).map((kind) => ({ kind, items: buckets[kind] }))
+  return CHANGE_KINDS.filter((kind) => buckets[kind].length).map((kind) => ({ kind, items: buckets[kind] }))
+}
+
+/** Разделы в порядке показа на экране (Добавлено, Исправлено, Изменено, Удалено); пустые не возвращаются. */
+export function displayGroups(groups: MergedChanges[]): MergedChanges[] {
+  return CHANGE_DISPLAY_ORDER.map((kind) => ({ kind, items: groups.filter((g) => g.kind === kind).flatMap((g) => g.items) })).filter((g) => g.items.length)
+}
+
+/** Пункты одной записи истории по разделам, в порядке показа. */
+export function entryGroups(e: ChangelogEntry): MergedChanges[] {
+  return displayGroups(mergeChanges([entryChanges(e)]))
 }
 
 /** Запись истории → заметки версии: свои разделы или плоский список (`changes`). */
@@ -217,33 +246,44 @@ export function mergeReleases(log: ChangelogEntry[], releases: GhRelease[]): Cha
       date: (r.published_at ?? '').slice(0, 10),
       platform: 'windows',
       changes: items.map((i) => i.text),
-      sections: (['added', 'changed', 'fixed'] as const).map((kind) => ({ name: kind, items: items.filter((i) => i.kind === kind).map((i) => i.text) })),
+      sections: CHANGE_KINDS.map((kind) => ({ name: kind, items: items.filter((i) => i.kind === kind).map((i) => i.text) })),
     })
   }
   return [...log, ...extra].sort((a, b) => compareVersions(b.version, a.version))
 }
 
 /** Служебный коммит, а не изменение для людей: объявления сборок iOS, `[skip ci]`, слияния, доки и чистка. */
-const SERVICE = /^(?:updates|docs|chore|ci|build|test|style|merge)\b|\[skip ci\]|^Merge /i
-/** Тип коммита в начале строки: `feat: `, `fix(ios): `, `refactor!: `. */
-const KIND = /^(?:feat|fix|perf|refactor|revert)(?:\([^)]*\))?!?:\s*/i
+const SERVICE = /^(?:(?:updates|docs|tests?|chore|ci|build|style|refactor)(?:\([^)]*\))?!?:|Merge )|\[skip ci\]/i
+/** Тип коммита в начале строки: `feat: `, `fix(ios): `, `perf!: `. */
+const KIND = /^(?:feat|fix|perf|revert)(?:\([^)]*\))?!?:\s*/i
 
-/** Строка заметок → пункт истории версий: служебное — `null`, у остального снят тип коммита и первая буква
- *  заглавная («fix: сведение — …» → «Сведение — …»). */
-export function cleanChange(line: string): string | null {
+/** Строка заметок → пункт с разделом: служебное — `null`. Тип коммита снят (`feat` — добавлено, `fix` — исправлено,
+ *  остальное — изменено); первая буква заглавная, только если срезали тип и вторая не заглавная («fix: сведение» →
+ *  «Сведение», но «iPhone …» остаётся). Строка без типа — «Изменено» как есть. */
+function parseNote(line: string): { kind: ChangeKind; text: string } | null {
   const text = line.trim()
   if (!text || SERVICE.test(text)) return null
-  const bare = text.replace(KIND, '')
-  return bare ? bare.charAt(0).toUpperCase() + bare.slice(1) : null
+  const m = KIND.exec(text)
+  if (!m) return { kind: 'changed', text }
+  let bare = text.slice(m[0].length).trim()
+  if (!bare) return null
+  const second = bare[1]
+  if (!second || second === second.toLowerCase()) bare = bare.charAt(0).toUpperCase() + bare.slice(1)
+  const type = /^[a-z]+/i.exec(text)?.[0].toLowerCase()
+  return { kind: type === 'feat' ? 'added' : type === 'fix' ? 'fixed' : 'changed', text: bare }
 }
 
-/** Заметки релиза → пункты с разделом по типу коммита: `feat` — добавлено, `fix` — исправлено, остальное — изменено. */
+/** Строка заметок → пункт истории версий: служебное — `null`, у остального снят тип коммита (см. `parseNote`). */
+export function cleanChange(line: string): string | null {
+  return parseNote(line)?.text ?? null
+}
+
+/** Заметки релиза → пункты с разделом. Под заголовком раздела («Добавлено:», «Удалено:») пункты идут в него; без
+ *  заголовка — по типу коммита: `feat` — добавлено, `fix` — исправлено, остальное — изменено. */
 export function releaseChanges(notes: string | undefined | null): { kind: ChangeKind; text: string }[] {
-  return noteLines(notes).flatMap((line) => {
-    const text = cleanChange(line)
-    if (text === null) return []
-    const kind: ChangeKind = /^feat(?:\([^)]*\))?!?:/i.test(line) ? 'added' : /^fix(?:\([^)]*\))?!?:/i.test(line) ? 'fixed' : 'changed'
-    return [{ kind, text }]
+  return noteItems(notes).flatMap(({ section, text }) => {
+    const p = parseNote(text)
+    return p ? [{ kind: section ?? p.kind, text: p.text }] : []
   })
 }
 
@@ -252,13 +292,43 @@ export function releaseNotes(notes: string | undefined | null): string[] {
   return noteLines(notes).map(cleanChange).filter((c): c is string => c !== null)
 }
 
-/** Заметки релиза (`notes` в latest.json) → пункты списка: строки «- …», «• …» или просто строки. */
-export function noteLines(notes: string | undefined | null): string[] {
+const BULLET = /^\s*(?:[-*•]|\d+[.)])\s*/
+/** Строка про установку сборки («Ставится через ESign…», «дальше Sonar обновляется сам») — не изменение. */
+const INSTALL_LINE = /esign|feather|ставится через|обновляется сам/i
+
+/** Заметки релиза (`notes`) → пункты с разделом, если он задан заголовком. Есть строки списка («- …», «• …», «1. …») —
+ *  только они (вступление вроде «Sonar 0.4.0 (1197) для Windows. …» и инструкция установки отбрасываются); нет — все
+ *  строки, кроме строк про установку. Строка без маркера, которую `sectionKind` узнаёт («Добавлено:», «Удалено»),
+ *  — заголовок: следующие пункты идут в этот раздел. Без заголовков `section` — `null`.
+ *  Менять в обоих местах: ios/Sonar/Update/UpdateManifest.swift (`WhatsNew.noteLines`). */
+function noteItems(notes: string | undefined | null): { section: ChangeKind | null; text: string }[] {
   if (!notes) return []
-  return notes
+  const all = notes
     .split(/\r?\n/)
-    .map((l) => l.replace(/^\s*(?:[-*•]|\d+[.)])\s*/, '').trim())
+    .map((l) => l.trim())
     .filter(Boolean)
+  const hasList = all.some((l) => BULLET.test(l))
+  const out: { section: ChangeKind | null; text: string }[] = []
+  let section: ChangeKind | null = null
+  for (const line of all) {
+    const listed = BULLET.test(line)
+    if (!listed) {
+      const head = knownSection(line)
+      if (head) {
+        section = head
+        continue
+      }
+      if (hasList || INSTALL_LINE.test(line)) continue
+    }
+    const text = line.replace(BULLET, '').trim()
+    if (text) out.push({ section, text })
+  }
+  return out
+}
+
+/** Заметки релиза (`notes` в latest.json) → пункты списка без заголовков разделов (см. `noteItems`). */
+export function noteLines(notes: string | undefined | null): string[] {
+  return noteItems(notes).map((i) => i.text)
 }
 
 /** «только что», «5 мин назад», «3 ч назад», «2 дн назад». */

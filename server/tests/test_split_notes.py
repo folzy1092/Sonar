@@ -89,3 +89,15 @@ def test_publish_keeps_text_notes_whole(con, tmp_path, gh):  # noqa: F811
     assert b.sections_for("ru") == split_notes(POST)
     assert b.sections_for("fr") == split_notes(POST)  # нет языка — английское описание
     assert run(builds.publish(con, tmp_path, gh, "windows-v0.1.11", "release", {"ru": "x", "en": "y"}, "f")).sections_for("ru") == {}
+
+
+def test_history_and_site_derive_sections_from_raw_commits(client, con, tmp_path, gh):  # noqa: F811
+    raw = ("Sonar 0.4.0 (751) для iPhone. Ставится через ESign.\n\n- feat(ios): Друзья\n- feat(windows): Трей\n"
+           "- fix(server): лимит\n- fix: крэш\n- docs: доки [skip ci]")
+    pub(con, tmp_path, gh, "ios-build-751", notes={"ru": raw, "en": raw})
+    item = client.get("/api/updates/ios/history?lang=ru").json()["items"][0]
+    assert item["notes"] == raw                                       # хранимый текст не тронут
+    assert item["sections"] == {"added": ["Друзья"], "fixed": ["Крэш"]}
+    # лента обновлений — старое поведение: без заголовков раздела нет
+    assert "sections" not in client.get("/api/updates/ios/release.json?lang=ru").json()
+    assert client.get("/api/builds/site").json()["ios"][0]["sections"]["ru"] == {"added": ["Друзья"], "fixed": ["Крэш"]}

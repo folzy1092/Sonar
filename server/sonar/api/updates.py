@@ -296,7 +296,7 @@ async def history(request: Request, platform: str, since: str = "", channel: str
     items = []
     for b in builds.history(request.app.state.con, platform, chan, _viewer_id(request), _since(platform, since)):
         item = {"version": b.version, "build": b.build, "published_at": b.published_at, "notes": b.notes_for(lang)}
-        if sections := b.sections_for(lang):
+        if sections := b.sections_for(lang, platform):
             item["sections"] = sections
         items.append(item)
     return JSONResponse({"items": items}, headers=NO_CACHE)
@@ -307,7 +307,7 @@ SITE_CACHE = "public, max-age=300"
 
 def _site_sections(b: Build) -> dict[str, dict[str, list[str]]]:
     """`notes` по языкам → разделы по языкам; язык без заголовков разделов в ответ не попадает."""
-    return {lang: found for lang, text in b.notes.items() if (found := builds.note_sections(text))}
+    return {lang: found for lang, text in b.notes.items() if (found := builds.note_sections(text, b.platform))}
 
 
 def _site_item(request: Request, b: Build, is_current: bool) -> dict:

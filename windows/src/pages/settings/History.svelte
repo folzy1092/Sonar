@@ -1,10 +1,12 @@
 <script lang="ts">
   // Sonar → История версий: что менялось в каждой версии, новые сверху, «У вас» — у установленной.
+  // Пункты каждой версии — по разделам Добавлено, Исправлено, Изменено, Удалено (lib/update-core.ts `entryGroups`).
   // Записи — `changelog.json` + заметки релизов `windows-v*` без служебных коммитов (update-core `mergeReleases`).
   import { onMount } from 'svelte'
   import { updater } from '../../lib/updater.svelte'
   import { cascade } from '../../lib/cascade'
   import { lang, t } from '../../lib/i18n.svelte'
+  import { entryGroups, kindTitle } from '../../lib/update-core'
 
   onMount(() => void updater.loadChangelog())
 
@@ -29,9 +31,12 @@
             {#if e.title}<span class="title">{e.title}</span>{/if}
             <small>{dateText(e.date)}</small>
           </header>
-          <ul>
-            {#each e.changes as c, i (i)}<li>{c}</li>{/each}
-          </ul>
+          {#each entryGroups(e) as g (g.kind)}
+            <h4 class={g.kind}>{kindTitle(g.kind)}</h4>
+            <ul>
+              {#each g.items as c, i (i)}<li>{c}</li>{/each}
+            </ul>
+          {/each}
         </article>
       {/each}
     </div>
@@ -42,6 +47,29 @@
     margin: 0;
     padding: 0;
     list-style: none;
+  }
+  article h4 {
+    display: inline-block;
+    margin: 8px 0 2px;
+    padding: 1px 8px;
+    border-radius: 6px;
+    background: var(--accent-soft);
+    color: var(--accent);
+    font-size: calc(11px * var(--fs, 1));
+    font-weight: 700;
+    letter-spacing: 0.02em;
+  }
+  article h4.changed {
+    background: var(--surface-3);
+    color: var(--text-2);
+  }
+  article h4.fixed {
+    background: color-mix(in srgb, var(--success) 16%, transparent);
+    color: var(--success);
+  }
+  article h4.removed {
+    background: color-mix(in srgb, var(--danger) 16%, transparent);
+    color: var(--danger);
   }
   .empty {
     margin: 4px 0;

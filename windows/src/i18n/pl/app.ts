@@ -88,6 +88,7 @@ export default {
   'Добавлено': 'Dodano',
   'Изменено': 'Zmieniono',
   'Исправлено': 'Naprawiono',
+  'Удалено': 'Usunięto',
   'Все версии': 'Wszystkie wersje',
   'Загрузка {percent}%': 'Pobieranie {percent}%',
   'Установить': 'Zainstaluj',

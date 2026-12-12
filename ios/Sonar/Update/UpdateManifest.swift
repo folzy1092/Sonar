@@ -123,6 +123,7 @@ struct ChangelogEntry: Equatable, Sendable, Identifiable {
     var items: [String]
     var newItems: [String] = []
     var fixedItems: [String] = []
+    var removedItems: [String] = []
     var ipaURL: URL?
 
     var id: Int { build }
@@ -162,8 +163,9 @@ struct ChangelogEntry: Equatable, Sendable, Identifiable {
     }
 
     /// Ответ сервера `GET /api/updates/ios/history` (API.md §8) → записи, новые сверху. `sections` сервера идут в свои
-    /// поля: `added` → `newItems`, `changed` → `items`, `fixed` → `fixedItems`; их нет (список коммитов CI) — заметки
-    /// `notes` построчно в `items`. Менять в обоих местах: ПК `update-core.ts` (`parseServerHistory`), общий пример —
+    /// поля: `added` → `newItems`, `changed` → `items`, `fixed` → `fixedItems`, `removed` → `removedItems`; их нет
+    /// (список коммитов CI) — `notes` разбираются `WhatsNew.noteLines`: без инструкции установки, по типу коммита.
+    /// Менять в обоих местах: ПК `update-core.ts` (`parseServerHistory`), общий пример —
     /// `windows/src/lib/update-history.fixture.json`. Ответ не тот или записей нет — nil: дальше запасной путь через GitHub.
     static func parseServerHistory(_ data: Data) -> [ChangelogEntry]? {
         guard let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
@@ -176,16 +178,21 @@ struct ChangelogEntry: Equatable, Sendable, Identifiable {
         for case let entry as [String: Any] in list {
             guard let build = entry["build"] as? Int, build > 0 else { continue }
             let given = entry["sections"] as? [String: Any] ?? [:]
-            let added = strings(given["added"]), fixed = strings(given["fixed"])
+            var added = strings(given["added"]), fixed = strings(given["fixed"])
             var changed = strings(given["changed"])
-            if added.isEmpty, changed.isEmpty, fixed.isEmpty {
-                changed = WhatsNew.noteLines((entry["notes"] as? String) ?? "")
+            var removed = strings(given["removed"])
+            if added.isEmpty, changed.isEmpty, fixed.isEmpty, removed.isEmpty {
+                let parsed = WhatsNew.noteLines((entry["notes"] as? String) ?? "")
+                added = parsed.added
+                changed = parsed.changed
+                fixed = parsed.fixed
+                removed = parsed.removed
             }
-            if added.isEmpty, changed.isEmpty, fixed.isEmpty { continue }
+            if added.isEmpty, changed.isEmpty, fixed.isEmpty, removed.isEmpty { continue }
             let date = (entry["published_at"] as? Double).map { day.string(from: Date(timeIntervalSince1970: $0 / 1000)) } ?? ""
             result.append(ChangelogEntry(
                 build: build, date: date, version: nonEmpty(entry["version"]),
-                items: changed, newItems: added, fixedItems: fixed
+                items: changed, newItems: added, fixedItems: fixed, removedItems: removed
             ))
         }
         return result.isEmpty ? nil : result.sorted { $0.build > $1.build }
@@ -193,7 +200,27 @@ struct ChangelogEntry: Equatable, Sendable, Identifiable {
 
     /// Пункты для экрана: типизированные с метками, остальные — как есть.
     var lines: [(label: String?, text: String)] {
-        newItems.map { ("НОВОЕ", $0) } + fixedItems.map { ("ИСПРАВЛЕНО", $0) } + items.map { (nil, $0) }
+        var out: [(label: String?, text: String)] = []
+        for text in newItems { out.append((label: "НОВОЕ", text: text)) }
+        for text in fixedItems { out.append((label: "ИСПРАВЛЕНО", text: text)) }
+        for text in items { out.append((label: nil, text: text)) }
+        for text in removedItems { out.append((label: "УДАЛЕНО", text: text)) }
+        return out
+    }
+
+    /// Пункты записи группами для экрана, в порядке показа: Добавлено, Исправлено, Изменено, Удалено; пустые — нет.
+    /// Пункты без раздела (`items`) — «Изменено».
+    var groups: [MergedChanges] {
+        ChangeKind.displayOrder.compactMap { kind in
+            let list: [String]
+            switch kind {
+            case .added: list = newItems
+            case .fixed: list = fixedItems
+            case .changed: list = items
+            case .removed: list = removedItems
+            }
+            return list.isEmpty ? nil : MergedChanges(kind: kind, items: list)
+        }
     }
 
     /// Новее установленной и не новее объявленной. Сборка неизвестна (переподписанная IPA без числа в
@@ -234,9 +261,13 @@ struct ReleaseChanges: Equatable, Sendable {
     var sections: [ChangeSection]
 }
 
-/// Три раздела экрана обновления в порядке показа.
+/// Четыре раздела экрана обновления. Порядок `allCases` (Добавлено → Изменено → Исправлено → Удалено) — порядок слияния,
+/// общий с ПК; на экране — `displayOrder`.
 enum ChangeKind: String, CaseIterable, Sendable {
-    case added, changed, fixed
+    case added, changed, fixed, removed
+
+    /// Порядок показа на экране (решение владельца 2026-12-12): Добавлено, Исправлено, Изменено, Удалено.
+    static let displayOrder: [ChangeKind] = [.added, .fixed, .changed, .removed]
 }
 
 /// Объединённый раздел «Что нового».
@@ -249,14 +280,25 @@ enum WhatsNew {
     private static let addedNames: Set<String> = ["добавлено", "добавлен", "новое", "новые функции", "новинки", "added", "new", "feature", "features", "feat"]
     private static let fixedNames: Set<String> = ["исправлено", "исправления", "исправление", "исправлены", "фиксы", "фикс", "баги", "fixed", "fixes", "fix", "bugfix", "bugfixes"]
 
-    /// Название раздела → один из трёх; всё незнакомое — «Изменено».
-    nonisolated static func kind(of name: String) -> ChangeKind {
+    private static let removedNames: Set<String> = ["удалено", "удалены", "удалённое", "убрано", "убраны", "убрали", "removed", "remove", "removals", "deleted"]
+    private static let changedNames: Set<String> = ["изменено", "изменения", "изменение", "изменены", "changed", "changes", "change"]
+
+    /// Раздел по названию, если оно известно; незнакомое — nil (так отличают заголовок раздела от обычной строки).
+    /// Менять в обоих местах: ПК `update-core.ts` (`knownSection`).
+    nonisolated static func knownSection(_ name: String) -> ChangeKind? {
         var key = name.trimmingCharacters(in: .whitespacesAndNewlines)
         while let last = key.last, last == ":" || last == "." { key.removeLast() }
         key = key.lowercased()
         if addedNames.contains(key) { return .added }
         if fixedNames.contains(key) { return .fixed }
-        return .changed
+        if removedNames.contains(key) { return .removed }
+        if changedNames.contains(key) { return .changed }
+        return nil
+    }
+
+    /// Название раздела → один из четырёх; всё незнакомое — «Изменено».
+    nonisolated static func kind(of name: String) -> ChangeKind {
+        knownSection(name) ?? .changed
     }
 
     /// Сравнение версий «1.2.3» (Г.О.Ф): < 0 — a старше, 0 — равны, > 0 — a новее.
@@ -275,7 +317,7 @@ enum WhatsNew {
     }
 
     /// Все версии строго новее `installed` и не новее `target` (нет границы — не режем), пункты по разделам
-    /// Добавлено → Изменено → Исправлено, от новой версии к старой, одинаковые пункты (без учёта регистра и лишних
+    /// Добавлено → Изменено → Исправлено → Удалено, от новой версии к старой, одинаковые пункты (без учёта регистра и лишних
     /// пробелов) — один раз, пустые разделы не возвращаются. `entries` — от новой версии к старой.
     nonisolated static func merge(_ entries: [ReleaseChanges], installed: String?, target: String?) -> [MergedChanges] {
         var buckets: [ChangeKind: [String]] = [:]
@@ -300,22 +342,85 @@ enum WhatsNew {
         }
     }
 
-    /// Заметки сборки (`notes` ответа сервера) → пункты: строки «- …», «• …» или просто строки.
-    nonisolated static func noteLines(_ notes: String) -> [String] {
-        notes.split(whereSeparator: \.isNewline)
-            .map { $0.replacingOccurrences(of: #"^\s*(?:[-*•]|\d+[.)])\s*"#, with: "", options: .regularExpression)
-                .trimmingCharacters(in: .whitespacesAndNewlines) }
+    /// Типы коммитов CI без пользы для человека: такие пункты не показываем (как `beta_lines` на сервере).
+    private static let serviceTypes: Set<String> = ["updates", "docs", "test", "tests", "chore", "ci", "build", "style", "refactor"]
+
+    /// Заметки сборки (`notes` ответа сервера) по разделам. Есть строки списка («- …», «• …», «1. …») — берутся только они
+    /// (остальное — «Sonar 0.4.0 (1197) для iPhone. Ставится через ESign…», инструкция живёт на сайте); нет — все строки,
+    /// кроме строк про установку. Строка без маркера, которую узнаёт `knownSection` («Добавлено:», «Удалено», «Изменено»),
+    /// — заголовок: следующие пункты идут в этот раздел, и он сильнее типа коммита. Без заголовка у пункта срезается тип
+    /// коммита: `feat` → Добавлено, `fix` → Исправлено, остальное — Изменено; служебные (docs, test, ci, chore …,
+    /// `[skip ci]`, слияния) выкидываются. Пункт без типа — Изменено как есть.
+    /// Менять в обоих местах: ПК `update-core.ts` (`noteItems`, `releaseChanges`).
+    nonisolated static func noteLines(_ notes: String) -> NoteLines {
+        let bullet = #"^\s*(?:[-*•]|\d+[.)])\s*"#
+        func isListed(_ line: String) -> Bool { line.range(of: bullet, options: .regularExpression) != nil }
+        let all = notes.split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
+        let hasList = all.contains(where: isListed)
+        var out = NoteLines()
+        var section: ChangeKind?
+        for line in all {
+            if !isListed(line) {
+                if let head = knownSection(line) {
+                    section = head
+                    continue
+                }
+                if hasList || isInstallLine(line) { continue }
+            }
+            var text = line.replacingOccurrences(of: bullet, with: "", options: .regularExpression)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if text.isEmpty { continue }
+            var kind: ChangeKind = .changed
+            if let range = text.range(of: #"^(?:feat|fix|perf|revert|updates|docs|tests?|chore|ci|build|style|refactor)(?:\([^)]*\))?!?:\s*"#,
+                                      options: [.regularExpression, .caseInsensitive]) {
+                let commitType = String(text[range].prefix { $0.isLetter }).lowercased()
+                if serviceTypes.contains(commitType) { continue }
+                kind = commitType == "feat" ? .added : commitType == "fix" ? .fixed : .changed
+                text = String(text[range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+                // заглавная — только у обычного слова: «iPhone …» не превращать в «IPhone …»
+                if let first = text.first, first.isLowercase, !(text.count > 1 && text[text.index(after: text.startIndex)].isUppercase) {
+                    text = String(first).uppercased() + String(text.dropFirst())
+                }
+            }
+            let low = text.lowercased()
+            if text.isEmpty || low.contains("[skip ci]") || low.hasPrefix("merge ") { continue }
+            switch section ?? kind {
+            case .added: out.added.append(text)
+            case .fixed: out.fixed.append(text)
+            case .removed: out.removed.append(text)
+            case .changed: out.changed.append(text)
+            }
+        }
+        return out
+    }
+
+    /// Строка про установку сборки («Ставится через ESign / Feather…», «дальше Sonar обновляется сам (Профиль → Автообновление)»).
+    private nonisolated static func isInstallLine(_ line: String) -> Bool {
+        let low = line.lowercased()
+        return ["esign", "feather", "ставится через", "обновляется сам"].contains { low.contains($0) }
     }
 }
 
+/// Пункты заметок сборки, разобранные из текста `notes`: четыре раздела («Удалено» — только под заголовком в тексте).
+struct NoteLines: Equatable, Sendable {
+    var added: [String] = []
+    var changed: [String] = []
+    var fixed: [String] = []
+    var removed: [String] = []
+
+    var isEmpty: Bool { added.isEmpty && changed.isEmpty && fixed.isEmpty && removed.isEmpty }
+}
+
 extension ChangelogEntry {
-    /// Пункты записи по разделам: `new` → Добавлено, `fixed` → Исправлено, остальное → Изменено.
+    /// Пункты записи по разделам: `new` → Добавлено, `fixed` → Исправлено, `removed` → Удалено, остальное → Изменено.
     var releaseChanges: ReleaseChanges {
         ReleaseChanges(version: version ?? "", sections: [
             ChangeSection(name: "added", items: newItems),
             ChangeSection(name: "changed", items: items),
             ChangeSection(name: "fixed", items: fixedItems),
+            ChangeSection(name: "removed", items: removedItems),
         ])
     }
 }
@@ -340,7 +445,12 @@ struct UpdateRelease: Equatable, Sendable {
         var records = changelog.map(\.releaseChanges)
         let lines = WhatsNew.noteLines(notes)
         if !lines.isEmpty, !changelog.contains(where: { $0.build == build }) {
-            records.insert(ReleaseChanges(version: version ?? "", sections: [ChangeSection(name: "changes", items: lines)]), at: 0)
+            records.insert(ReleaseChanges(version: version ?? "", sections: [
+                ChangeSection(name: "added", items: lines.added),
+                ChangeSection(name: "changes", items: lines.changed),
+                ChangeSection(name: "fixed", items: lines.fixed),
+                ChangeSection(name: "removed", items: lines.removed),
+            ]), at: 0)
         }
         return WhatsNew.merge(records, installed: nil, target: nil)
     }
@@ -387,6 +497,7 @@ struct UpdateCounts: Equatable {
 
     init(_ release: UpdateRelease) {
         for entry in release.changelog {
+            otherCount += entry.removedItems.count  // отдельного счётчика «удалено» нет — идёт в «изменения»
             if entry.newItems.isEmpty, entry.fixedItems.isEmpty {
                 otherCount += entry.items.count
             } else {

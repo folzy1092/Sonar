@@ -1,6 +1,6 @@
 <script lang="ts">
   // «Подробнее» из всплывашки обновления: окно по центру с тем, что придёт с новой версией — «Что нового»
-  // накопительно: все версии между установленной и найденной слиты в три раздела (Добавлено, Изменено, Исправлено),
+  // накопительно: все версии между установленной и найденной слиты в четыре раздела (Добавлено, Исправлено, Изменено, Удалено),
   // новые пункты выше (lib/update-core.ts `whatsNew`, то же правило у iPhone). Записей нет — блока нет.
   // Закрывается только кликом: крестик или клик мимо окна.
   import { onMount } from 'svelte'
@@ -9,7 +9,7 @@
   import { pop } from '../lib/motion'
   import { cascade } from '../lib/cascade'
   import { updater } from '../lib/updater.svelte'
-  import { whatsNew, type ChangeKind } from '../lib/update-core'
+  import { displayGroups, kindTitle, whatsNew } from '../lib/update-core'
   import { settingsPanel } from '../pages/settings-section.svelte'
   import { t, lang } from '../lib/i18n.svelte'
 
@@ -18,9 +18,8 @@
   onMount(() => void updater.loadChangelog())
 
   const p = $derived(updater.phase)
-  const sections = $derived(updater.changelog ? whatsNew(updater.changelog, updater.current, updater.version, updater.notes) : [])
+  const sections = $derived(updater.changelog ? displayGroups(whatsNew(updater.changelog, updater.current, updater.version, updater.notes)) : [])
 
-  const title = (kind: ChangeKind) => (kind === 'added' ? t('Добавлено') : kind === 'fixed' ? t('Исправлено') : t('Изменено'))
 
   const LOCALES = { ru: 'ru-RU', en: 'en-GB', uk: 'uk-UA', es: 'es-ES', de: 'de-DE', pl: 'pl-PL' } as const
   const dateText = (d: string) => {
@@ -55,7 +54,7 @@
         <div use:cascade>
           {#each sections as s (s.kind)}
             <section>
-              <h3>{title(s.kind)}</h3>
+              <h3 class={s.kind}>{kindTitle(s.kind)}</h3>
               <ul>
                 {#each s.items as c, i (i)}<li>{c}</li>{/each}
               </ul>
@@ -164,6 +163,18 @@
     font-size: calc(11px * var(--fs, 1));
     font-weight: 700;
     letter-spacing: 0.02em;
+  }
+  h3.changed {
+    background: var(--surface-3);
+    color: var(--text-2);
+  }
+  h3.fixed {
+    background: color-mix(in srgb, var(--success) 16%, transparent);
+    color: var(--success);
+  }
+  h3.removed {
+    background: color-mix(in srgb, var(--danger) 16%, transparent);
+    color: var(--danger);
   }
   ul {
     margin: 0;

@@ -94,9 +94,10 @@ class Build:
         lang = (lang or "").lower()[:2]
         return self.notes.get(lang) or self.notes.get("en") or self.notes.get("ru", "")
 
-    def sections_for(self, lang: str) -> dict[str, list[str]]:
-        """Описание на языке клиента по разделам `added` / `changed` / `fixed`; пусто — в тексте нет «Добавлено:» и т. п."""
-        return note_sections(self.notes_for(lang))
+    def sections_for(self, lang: str, platform: str | None = None) -> dict[str, list[str]]:
+        """Описание на языке клиента по разделам `added` / `changed` / `fixed` / `removed`; пусто — в тексте нет «Добавлено:»
+        и т. п. (и коммитов CI, если `platform` не передана — см. `note_sections`)."""
+        return note_sections(self.notes_for(lang), platform)
 
 
 @dataclass(frozen=True)
@@ -146,6 +147,7 @@ _SECTION_NAMES = {
                 "improvements", "updated"),
     "fixed": ("исправлено", "исправления", "исправление", "исправлены", "фиксы", "фикс", "баги", "fixed", "fixes", "fix",
               "bugfix", "bugfixes"),
+    "removed": ("удалено", "удалены", "удалённое", "убрано", "убраны", "убрали", "removed", "remove", "removals", "deleted"),
 }
 _SECTION_OF = {name: kind for kind, names in _SECTION_NAMES.items() for name in names}
 _HTML_TAG = re.compile(r"<tg-emoji\b[^>]*>.*?</tg-emoji>|<[^>]+>", re.I | re.S)
@@ -193,7 +195,7 @@ def _block_line(lines: list[str]) -> list[str]:
 
 
 def _parse_notes(text: str) -> tuple[dict[str, list[str]], bool]:
-    out: dict[str, list[str]] = {"added": [], "changed": [], "fixed": []}
+    out: dict[str, list[str]] = {"added": [], "changed": [], "fixed": [], "removed": []}
     blocks: list[list[str]] = [[]]
     kind: str | None = None
     for raw in _plain(text).splitlines():
@@ -218,18 +220,21 @@ def _parse_notes(text: str) -> tuple[dict[str, list[str]], bool]:
 
 
 def split_notes(text: str) -> dict[str, list[str]]:
-    """Пост об обновлении → `{"added": [...], "changed": [...], "fixed": [...]}`. Разделы — по заголовкам «Добавлено:» /
-    «Изменено:» / «Исправлено:» (и англ. Added / Changed / Fixed, без учёта регистра, двоеточие и значок перед ним не нужны);
+    """Пост об обновлении → `{"added": [...], "changed": [...], "fixed": [...], "removed": [...]}`. Разделы — по заголовкам
+    «Добавлено:» / «Изменено:» / «Исправлено:» / «Удалено:» (и англ. Added / Changed / Fixed / Removed, без учёта регистра, двоеточие и значок перед ним не нужны);
     пункты — строки списка без маркера. Тематические блоки до первого раздела — в «Изменено», по строке на блок.
     Пустые разделы не возвращаются."""
     return _parse_notes(text)[0]
 
 
-def note_sections(text: str) -> dict[str, list[str]]:
-    """То же для ответов обновлений: есть в тексте заголовок раздела — разделы, нет (список коммитов CI, одна строка) —
-    `{}`, клиент разберёт плоский текст сам (по типу коммита `feat:` / `fix:`)."""
+def note_sections(text: str, platform: str | None = None) -> dict[str, list[str]]:
+    """То же для ответов обновлений: есть в тексте заголовок раздела — разделы по заголовкам. Нет заголовков: без `platform` —
+    `{}` (клиент разберёт плоский текст сам, по типу коммита `feat:` / `fix:`); с `platform` (`windows` / `ios` / `android`) —
+    разделы из строк коммитов CI «- feat(scope): …» (`commit_sections`), без чужих платформ и служебных; нет таких — `{}`."""
     parsed, titled = _parse_notes(text)
-    return parsed if titled else {}
+    if titled or not platform:
+        return parsed if titled else {}
+    return commit_sections(text, platform)
 
 
 def plan(release: dict) -> Plan:
@@ -786,16 +791,70 @@ def promote(con: sqlite3.Connection, data_dir: Path, build_id: int, admin: str, 
 
 # «Что нового» беты (FIXES Э5б §3.9): заголовки коммитов без `fix:` / `feat(scope):`, без служебных, не больше пяти.
 NOTES_ITEMS = 5
+SECTION_ITEMS = 8   # пунктов в разделе `commit_sections`
 # только известные типы: «Spotify: ссылки в поиске» — не тип коммита
 _COMMIT_TYPE = re.compile(
-    r"^(feat|fix|perf|revert|docs|test|tests|chore|ci|build|style|refactor)(?:\([^)]*\))?!?:\s*", re.I)
+    r"^(feat|fix|perf|revert|docs|test|tests|chore|ci|build|style|refactor|ui|change|remove)(?:\(([^)]*)\))?!?:\s*", re.I)
 _SERVICE_TYPES = {"docs", "test", "tests", "chore", "ci", "build", "style", "refactor"}
+# тип коммита → раздел «Что нового» (docs, test, chore, ci, build, refactor, style — служебные, как у клиентов)
+_COMMIT_SECTION = {"feat": "added", "fix": "fixed", "perf": "changed", "ui": "changed", "change": "changed",
+                   "remove": "removed", "revert": "removed"}
+_REMOVAL_TEXT = re.compile(r"^(?:убрал\w*|убран[оы]?|удалил\w*|удален[оы]|удалён)\b", re.I)   # не «удалось», не «удалённые треки»
+# в scope коммита платформы клиентов; scope чужой платформы или серверный/сайтовый — не для патчноута этой платформы
+_PLATFORM_SCOPES = {"windows": {"windows", "win", "pc", "desktop", "tauri"}, "ios": {"ios", "iphone"}, "android": {"android"}}
+_OTHER_SCOPES = {"server", "bot", "site", "admin", "ci", "api", "backend", "web"}
 
 
 def _service(text: str, kind: str | None) -> bool:
     """Служебная строка: тип без пользы для человека, `[skip ci]`, слияние, правки по ревью."""
     low = text.lower()
     return (kind or "") in _SERVICE_TYPES or "[skip ci]" in low or low.startswith("merge ") or "правки ревью" in low
+
+
+def _capital(text: str) -> str:
+    # заглавная — только у обычного слова: «iPhone …» не превращать в «IPhone …»
+    if text[0].islower() and not (len(text) > 1 and text[1].isupper()):
+        return text[0].upper() + text[1:]
+    return text
+
+
+def _foreign_scope(scope: str | None, platform: str) -> bool:
+    """Scope коммита не про `platform`: чужая платформа или сервер / сайт / бот / админка / CI. Свой scope перевешивает."""
+    tokens = {t for t in re.split(r"[\s,/+&|]+", (scope or "").lower()) if t}
+    if tokens & _PLATFORM_SCOPES.get(platform, set()):
+        return False
+    return bool(tokens & (_OTHER_SCOPES | set().union(*_PLATFORM_SCOPES.values())))
+
+
+def commit_sections(body: str, platform: str) -> dict[str, list[str]]:
+    """Тело релиза CI → разделы `added` / `changed` / `fixed` / `removed` для `platform`. Берутся только строки «- …»:
+    вступление («Ставится через ESign …») отбрасывается. Тип коммита → раздел (`_COMMIT_SECTION`; refactor и style — служебные); строка без типа — в «Изменено»;
+    служебные (`_service`), чужие по scope и повторы — вон; «убрал / удалил …» — в «Удалено». Не больше `SECTION_ITEMS` на раздел.
+    Нет ни одной строки с типом коммита (описание из `changelog.json`) — `{}`."""
+    out: dict[str, list[str]] = {"added": [], "changed": [], "fixed": [], "removed": []}
+    typed = False
+    for raw in _plain(body).splitlines():
+        line = raw.strip()
+        if not line.startswith("- "):
+            continue
+        text = line[2:].strip()
+        match = _COMMIT_TYPE.match(text)
+        kind = match.group(1).lower() if match else None
+        typed = typed or match is not None
+        if _service(text, None) or (kind is not None and kind not in _COMMIT_SECTION):
+            continue
+        if match and _foreign_scope(match.group(2), platform):
+            continue
+        text = text[match.end():].strip() if match else text
+        if not text:
+            continue
+        section = _COMMIT_SECTION.get(kind or "", "changed")
+        if section != "fixed" and _REMOVAL_TEXT.match(text):
+            section = "removed"
+        text = _capital(text)
+        if text not in out[section] and len(out[section]) < SECTION_ITEMS:
+            out[section].append(text)
+    return {k: v for k, v in out.items() if v} if typed else {}
 
 
 def beta_lines(body: str) -> list[str]:
@@ -814,9 +873,7 @@ def beta_lines(body: str) -> list[str]:
         text = text[match.end():].strip() if match else text
         if not text:
             continue
-        # заглавная — только у обычного слова: «iPhone …» не превращать в «IPhone …»
-        if text[0].islower() and not (len(text) > 1 and text[1].isupper()):
-            text = text[0].upper() + text[1:]
+        text = _capital(text)
         if text not in out:
             out.append(text)
         if len(out) == NOTES_ITEMS:
@@ -824,15 +881,43 @@ def beta_lines(body: str) -> list[str]:
     return out
 
 
+# порядок разделов в тексте описания сборки CI и их заголовки (их разбирает `_parse_notes`)
+_SECTION_TITLES = (("added", "Добавлено"), ("fixed", "Исправлено"), ("changed", "Изменено"), ("removed", "Удалено"))
+
+
+def _titled(sections: dict[str, list[str]]) -> str:
+    return "\n\n".join(f"{title}:\n" + "\n".join(f"- {x}" for x in sections[kind])
+                       for kind, title in _SECTION_TITLES if sections.get(kind))
+
+
+def _cut(text: str, limit: int = NOTES_MAX) -> str:
+    """Обрезка до `limit` по границе строки (нет перевода строки — по пробелу), не посреди слова."""
+    if len(text) <= limit:
+        return text
+    head = text[:limit]
+    if text[limit] in "\n ":
+        return head.rstrip()   # граница пришлась ровно на разрыв
+    for sep in ("\n", " "):
+        if sep in head:
+            return head[:head.rindex(sep)].rstrip()
+    return head
+
+
 def ci_notes(release: dict) -> dict[str, str]:
-    """Описание сборки, объявленной CI. Тело из заголовков коммитов (есть строки `- fix: …`) — чистится `beta_lines`;
-    описание крупной версии из `changelog.json` (строки без типа коммита) — как есть; пусто — название релиза.
-    Русский и английский одинаковые — правятся в админке."""
+    """Описание сборки, объявленной CI. Тело из заголовков коммитов (есть строки `- fix: …`) — разделы «Добавлено: / Исправлено: /
+    Изменено: / Удалено:» этой платформы (`commit_sections`, платформа — из `tag_name`), чтобы `note_sections` и ленты
+    `<канал>.json` разбирали их по заголовкам. Все коммиты чужие по scope — разделов нет, остаётся название релиза; тег не
+    распознан — плоский список `beta_lines`. Описание крупной версии из `changelog.json` (строки без типа коммита) — как есть;
+    пусто — название релиза. Русский и английский одинаковые — правятся в админке."""
     raw = (release.get("body") or "").strip()
     commits = any(_COMMIT_TYPE.match(line.strip()[2:].strip()) for line in raw.splitlines() if line.strip().startswith("- "))
     if commits:
-        body = "\n".join(f"- {x}" for x in beta_lines(raw[:NOTES_MAX * 4]))[:NOTES_MAX]
+        tag = release.get("tag_name") or ""
+        if TAG_RE.match(tag):
+            body = _titled(commit_sections(raw[:NOTES_MAX * 4], platform_of(tag)))
+        else:
+            body = "\n".join(f"- {x}" for x in beta_lines(raw[:NOTES_MAX * 4]))
     else:
-        body = raw[:NOTES_MAX]
-    body = body or (release.get("name") or release.get("tag_name") or "Sonar")
+        body = raw
+    body = _cut(body) or (release.get("name") or release.get("tag_name") or "Sonar")
     return {"ru": body, "en": body}

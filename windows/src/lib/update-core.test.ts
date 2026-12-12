@@ -5,6 +5,8 @@ import {
   agoText,
   buildOf,
   cleanChange,
+  displayGroups,
+  entryGroups,
   compareVersions,
   isBeta,
   isMandatory,
@@ -93,7 +95,8 @@ describe('parseChangelog', () => {
 
 describe('noteLines', () => {
   it('режет маркеры списка и пустые строки', () => {
-    expect(noteLines('- Раз\n\n• Два\r\n3) Три\nЧетыре')).toEqual(['Раз', 'Два', 'Три', 'Четыре'])
+    expect(noteLines('- Раз\n\n• Два\r\n3) Три\nЧетыре')).toEqual(['Раз', 'Два', 'Три'])
+    expect(noteLines('Раз\nСтавится через ESign\nДва')).toEqual(['Раз', 'Два'])
     expect(noteLines(undefined)).toEqual([])
   })
 })
@@ -137,7 +140,7 @@ describe('история версий из релизов', () => {
       { tag_name: 'windows-v0.1.42', published_at: '2026-11-16T10:00:00Z', body: '' },
     ])
     expect(all.map((e) => e.version)).toEqual(['0.1.55', '0.1.42', '0.1.1'])
-    expect(all[0].changes).toEqual(['Windows: эквалайзер', 'Вкладки'])
+    expect(all[0].changes).toEqual(['windows: эквалайзер', 'вкладки'])
     expect(all[0].date).toBe('2026-11-16')
     expect(all[2].title).toBe('Плавнее')
   })
@@ -192,7 +195,7 @@ describe('«Что нового» накопительно (общий прим�
     })
   }
 
-  it('названия разделов сводятся к трём, незнакомое — «Изменено»', () => {
+  it('названия разделов сводятся к четырём, незнакомое — «Изменено»', () => {
     for (const [kind, names] of Object.entries(fixture.sectionNames)) {
       for (const n of names) expect(sectionKind(n), n).toBe(kind)
     }
@@ -204,14 +207,21 @@ describe('«Что нового» накопительно (общий прим�
       { kind: 'added', text: 'Эквалайзер' },
       { kind: 'fixed', text: 'Сведение' },
       { kind: 'changed', text: 'Быстрее' },
-      { kind: 'changed', text: 'Вкладки' },
+      { kind: 'changed', text: 'вкладки' },
     ])
     const all = mergeReleases([], [{ tag_name: 'windows-v0.1.9', body }])
     expect(mergeChanges([{ version: '0.1.9', sections: all[0].sections ?? [] }], '0.1.0', '0.1.9')).toEqual([
       { kind: 'added', items: ['Эквалайзер'] },
-      { kind: 'changed', items: ['Быстрее', 'Вкладки'] },
+      { kind: 'changed', items: ['Быстрее', 'вкладки'] },
       { kind: 'fixed', items: ['Сведение'] },
     ])
+  })
+
+  it('refactor, tests, style — служебные; «iPhone …» не превращается в «IPhone …»', () => {
+    expect(cleanChange('refactor(pc): чистка')).toBeNull()
+    expect(cleanChange('tests: тест')).toBeNull()
+    expect(cleanChange('style: пробелы')).toBeNull()
+    expect(cleanChange('feat: iPhone — новый экран')).toBe('iPhone — новый экран')
   })
 
   it('changelog.json: `new` и `fixed` идут в свои разделы, плоский `changes` — в «Изменено»', () => {
@@ -267,9 +277,59 @@ describe('история с сервера (общий пример с iPhone �
     const log = parseServerHistory({ items: [{ version: '0.5.0', published_at: 0, notes: ['- feat: эквалайзер', '- fix: сведение', '- вкладки'].join('\n') }] }) ?? []
     expect(whatsNew(log, '0.4.0', '0.5.0')).toEqual([
       { kind: 'added', items: ['Эквалайзер'] },
-      { kind: 'changed', items: ['Вкладки'] },
+      { kind: 'changed', items: ['вкладки'] },
       { kind: 'fixed', items: ['Сведение'] },
     ])
+  })
+
+  it('«Удалено»: sections.removed читается, названия раздела узнаются, на экране порядок Добавлено, Исправлено, Изменено, Удалено', () => {
+    for (const n of ['Удалено', 'Удалены', 'Убрано', 'Убраны', 'Removed', 'Remove', 'Removals', 'Deleted']) expect(sectionKind(n), n).toBe('removed')
+    const log =
+      parseServerHistory({
+        items: [{ version: '0.5.0', published_at: 0, sections: { added: ['Раз'], changed: ['Два'], fixed: ['Три'], removed: ['Четыре'] } }],
+      }) ?? []
+    expect(log[0].sections?.find((s) => s.name === 'removed')?.items).toEqual(['Четыре'])
+    const merged = whatsNew(log, '0.4.0', '0.5.0')
+    expect(merged.map((g) => g.kind)).toEqual(['added', 'changed', 'fixed', 'removed'])
+    expect(displayGroups(merged).map((g) => g.kind)).toEqual(['added', 'fixed', 'changed', 'removed'])
+    expect(entryGroups(log[0]).map((g) => g.kind)).toEqual(['added', 'fixed', 'changed', 'removed'])
+    expect(displayGroups([{ kind: 'removed', items: ['x'] }])).toEqual([{ kind: 'removed', items: ['x'] }])
+  })
+
+  it('notes с заголовками разделов от сервера: пункты идут в свой раздел, «Удалено:» и «Убраны:» — removed', () => {
+    const notes = 'Добавлено:\n- Эквалайзер\n- feat: Вкладки\n\nИсправлено:\n- Сведение\n\nУдалено:\n- Старый экран\n\nУбраны\n- Заглушка'
+    expect(noteLines(notes)).toEqual(['Эквалайзер', 'feat: Вкладки', 'Сведение', 'Старый экран', 'Заглушка'])
+    expect(releaseChanges(notes)).toEqual([
+      { kind: 'added', text: 'Эквалайзер' },
+      { kind: 'added', text: 'Вкладки' },
+      { kind: 'fixed', text: 'Сведение' },
+      { kind: 'removed', text: 'Старый экран' },
+      { kind: 'removed', text: 'Заглушка' },
+    ])
+    const log = parseServerHistory({ items: [{ version: '0.5.0', published_at: 0, notes }] }) ?? []
+    expect(whatsNew(log, '0.4.0', '0.5.0')).toEqual([
+      { kind: 'added', items: ['Эквалайзер', 'Вкладки'] },
+      { kind: 'fixed', items: ['Сведение'] },
+      { kind: 'removed', items: ['Старый экран', 'Заглушка'] },
+    ])
+  })
+
+  it('заголовок раздела без списка и без двоеточия; без заголовков — по типу коммита, как раньше', () => {
+    expect(releaseChanges('Removed\nСтарый экран')).toEqual([{ kind: 'removed', text: 'Старый экран' }])
+    expect(releaseChanges('Sonar 0.4.0 для Windows.\n\n- fix: a\n- б')).toEqual([
+      { kind: 'fixed', text: 'A' },
+      { kind: 'changed', text: 'б' },
+    ])
+  })
+
+  it('notes без разделов: вступление и инструкция выкинуты, берутся только пункты списка', () => {
+    const notes = 'Sonar 0.4.0 (1197) для Windows. Ставится через установщик.\n\n- fix(pc): a\n- feat: b\n- docs: c'
+    const log = parseServerHistory({ items: [{ version: '0.4.0', published_at: 0, notes }] }) ?? []
+    const items = (name: string) => log[0].sections?.find((s) => s.name === name)?.items
+    expect(items('fixed')).toEqual(['A'])
+    expect(items('added')).toEqual(['B'])
+    expect(items('changed')).toEqual([])
+    expect(log[0].changes.length).toBe(2)
   })
 
   it('мусор и пустой ответ — null: дальше идёт запасной путь через GitHub', () => {

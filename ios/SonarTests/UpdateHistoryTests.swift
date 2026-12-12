@@ -44,6 +44,40 @@ final class UpdateHistoryTests: XCTestCase {
         ])
     }
 
+    /// `sections.removed` сервера → «Удалено»; пункты на экране идут Добавлено → Исправлено → Изменено → Удалено, пустых нет.
+    func testRemovedSectionAndGroupOrder() throws {
+        let answer: [String: Any] = ["items": [[
+            "build": 60, "version": "0.5.0",
+            "sections": ["added": ["А"], "changed": ["Ч"], "fixed": ["Ф"], "removed": ["У"]],
+        ]]]
+        let entry = try XCTUnwrap(ChangelogEntry.parseServerHistory(body(answer))?.first)
+        XCTAssertEqual(entry.removedItems, ["У"])
+        XCTAssertEqual(entry.groups, [
+            MergedChanges(kind: .added, items: ["А"]),
+            MergedChanges(kind: .fixed, items: ["Ф"]),
+            MergedChanges(kind: .changed, items: ["Ч"]),
+            MergedChanges(kind: .removed, items: ["У"]),
+        ])
+        // только «Удалено» — тоже запись, остальные группы пустые и не показываются
+        let only: [String: Any] = ["items": [["build": 61, "sections": ["removed": ["Старое"]]]]]
+        let removedOnly = try XCTUnwrap(ChangelogEntry.parseServerHistory(body(only))?.first)
+        XCTAssertEqual(removedOnly.groups, [MergedChanges(kind: .removed, items: ["Старое"])])
+        var release = UpdateRelease(build: 61, version: nil, title: nil, pageURL: UpdateFeed.pageURL(build: 61), notes: "")
+        release.changelog = [removedOnly]
+        XCTAssertEqual(release.whatsNew, [MergedChanges(kind: .removed, items: ["Старое"])])
+    }
+
+    /// Нет `sections` — `notes` CI: без инструкции установки, по типу коммита.
+    func testNotesWithoutSectionsAreSplitByCommitType() throws {
+        let notes = "Sonar 0.4.0 (1197) для iPhone. Ставится через ESign / Feather своей парой.\nдальше Sonar обновляется сам (Профиль → Автообновление)\n\n- fix(ios): a\n- feat: b\n- docs: c"
+        let answer: [String: Any] = ["items": [["build": 1197, "version": "0.4.0", "notes": notes]]]
+        let entry = try XCTUnwrap(ChangelogEntry.parseServerHistory(body(answer))?.first)
+        XCTAssertEqual(entry.fixedItems, ["A"])
+        XCTAssertEqual(entry.newItems, ["B"])
+        XCTAssertEqual(entry.items, [])
+        XCTAssertEqual(entry.removedItems, [])
+    }
+
     func testGarbageAndEmptyAnswerMeanFallbackToGitHub() throws {
         let unusable = try XCTUnwrap(try fixture()["unusable"] as? [Any])
         XCTAssertFalse(unusable.isEmpty)

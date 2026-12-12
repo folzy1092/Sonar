@@ -92,6 +92,15 @@ def test_publish_ios_build(ctx, con):
     assert (b.build, b.version) == (776, "0.3.0")
 
 
+def test_publish_ios_build_notes_are_sections_without_install_text(ctx, con):
+    ctx.github.by_tag["ios-build-776"]["body"] = (
+        "Sonar 0.3.0 (776) для iPhone. Ставится через ESign / Feather.\n\n- feat(ios): новый плеер\n"
+        "- fix(sync): курсор\n- fix(server): лимит\n- docs: доки [skip ci]")
+    press(ctx, "bld:pub:ios-build-776")
+    notes = builds.current(con, "ios", "release").notes_for("ru")
+    assert notes == "Добавлено:\n- Новый плеер\n\nИсправлено:\n- Курсор" and "ESign" not in notes
+
+
 def test_publish_android_build_from_bot(ctx, con, tmp_path):
     press(ctx, "bld:pub:android-build-14")
     shown = ctx.shower.shown

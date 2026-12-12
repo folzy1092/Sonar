@@ -21,7 +21,7 @@ import kotlinx.serialization.json.JsonPrimitive
 // `GET <сервер>/api/updates/android/<канал>.json` (docs/API.md §8):
 // {"enabled": true, "build": 1234, "version": "0.1.0", "minimum_build": 0, "title": "…", "notes": "…",
 //  "apk_url": "https://…/Sonar.apk?…", "size": 12345678 (может не быть), "url": "https://try-sonar.ru/#download",
-//  "sections": {"added": […], "changed": […], "fixed": […]} (может не быть)}
+//  "sections": {"added": […], "changed": […], "fixed": […], "removed": […]} (может не быть)}
 // `GET …/api/updates/android/history?since=<build>&channel=<канал>` → {"items": [{"version", "build", "published_at",
 //  "notes", "sections"?}]}.
 // Только Kotlin / kotlinx без Android — проверяется юнит-тестами на JVM.
@@ -60,9 +60,14 @@ object UpdateChannels {
     fun setting(forChannel: String): String = if (forChannel == RELEASE) "stable" else forChannel
 }
 
-/** Разделы заметок: сервер присылает их, только если в тексте были заголовки «Добавлено / Изменено / Исправлено». */
-data class UpdateSections(val added: List<String>, val changed: List<String>, val fixed: List<String>) {
-    val isEmpty: Boolean get() = added.isEmpty() && changed.isEmpty() && fixed.isEmpty()
+/** Разделы заметок: сервер присылает их, только если в тексте были заголовки «Добавлено / Изменено / Исправлено / Удалено». */
+data class UpdateSections(
+    val added: List<String>,
+    val changed: List<String>,
+    val fixed: List<String>,
+    val removed: List<String> = emptyList(),
+) {
+    val isEmpty: Boolean get() = added.isEmpty() && changed.isEmpty() && fixed.isEmpty() && removed.isEmpty()
 }
 
 /** Объявленная сборка канала. Выключенная (`enabled = false`) разбирается тоже: «ничего не объявлено». */
@@ -124,18 +129,19 @@ data class UpdateHistoryEntry(
     val added: List<String>,
     val changed: List<String>,
     val fixed: List<String>,
+    val removed: List<String> = emptyList(),
 ) {
-    /** Строки карточки выпуска: «НОВОЕ» и «ИСПРАВЛЕНО» с метками, остальное — просто пункты. */
-    val lines: List<UpdateLine>
-        get() = added.map { UpdateLine(LineKind.New, it) } + fixed.map { UpdateLine(LineKind.Fixed, it) } +
-            changed.map { UpdateLine(LineKind.Plain, it) }
+    /** Пункты карточки выпуска группами в порядке показа: Добавлено, Исправлено, Изменено, Удалено; пустые — нет. */
+    val groups: List<MergedChanges>
+        get() = UpdateWhatsNew.displayGroups(UpdateWhatsNew.merge(listOf(this)))
 
     companion object {
         /** Предел выпусков в «Что нового». */
         const val LIMIT = 20
 
         /**
-         * Ответ истории → выпуски, новые сверху. Нет `sections` — заметки `notes` построчно в «Изменено». Пустые выпуски и
+         * Ответ истории → выпуски, новые сверху. Нет `sections` — заметки `notes` по типу коммита
+         * (`noteLines`: заголовки разделов или тип коммита; служебное и инструкция установки — мимо). Пустые выпуски и
          * записи без `build` пропускаются. Ответ не тот — `null`.
          */
         fun parseHistory(text: String): List<UpdateHistoryEntry>? {
@@ -148,7 +154,7 @@ data class UpdateHistoryEntry(
                 val sections = if (given != null && !given.isEmpty) {
                     given
                 } else {
-                    UpdateSections(emptyList(), noteLines(entry["notes"].string.orEmpty()), emptyList())
+                    noteLines(entry["notes"].string.orEmpty())
                 }
                 if (sections.isEmpty) return@mapNotNull null
                 UpdateHistoryEntry(
@@ -158,6 +164,7 @@ data class UpdateHistoryEntry(
                     added = sections.added,
                     changed = sections.changed,
                     fixed = sections.fixed,
+                    removed = sections.removed,
                 )
             }
             return entries.sortedByDescending { it.build }
@@ -184,7 +191,7 @@ data class UpdateRelease(
         get() = manifest.version?.let { "$it ($build)" } ?: t("сборка {build}", mapOf("build" to "$build"))
 
     /**
-     * «Что нового» с установленной сборки до этой: пункты пропущенных выпусков слиты в Добавлено / Изменено / Исправлено,
+     * «Что нового» с установленной сборки до этой: пункты пропущенных выпусков слиты в Добавлено / Изменено / Исправлено / Удалено,
      * новые выше, повторы (без учёта регистра и пробелов) — один раз. Записи объявленной сборки в истории ещё нет —
      * вместо неё её `sections` или `notes` из ленты. Ничего нет — пусто, блока на экране нет.
      */
@@ -196,9 +203,9 @@ data class UpdateRelease(
 
     private fun ownEntry(): UpdateHistoryEntry? {
         val sections = manifest.sections?.takeIf { !it.isEmpty }
-            ?: UpdateSections(emptyList(), noteLines(manifest.notes), emptyList())
+            ?: noteLines(manifest.notes)
         if (sections.isEmpty) return null
-        return UpdateHistoryEntry(build, manifest.version, null, sections.added, sections.changed, sections.fixed)
+        return UpdateHistoryEntry(build, manifest.version, null, sections.added, sections.changed, sections.fixed, sections.removed)
     }
 
     fun withChanges(entries: List<UpdateHistoryEntry>): UpdateRelease = copy(changes = entries)
@@ -218,17 +225,49 @@ object UpdateRules {
 
 }
 
-enum class LineKind { New, Fixed, Plain }
+/**
+ * Раздел «Что нового». Порядок значений (Добавлено → Изменено → Исправлено → Удалено) — порядок слияния, общий с ПК и
+ * iPhone; на экране — [displayOrder].
+ */
+enum class ChangeKind {
+    Added, Changed, Fixed, Removed;
 
-data class UpdateLine(val kind: LineKind, val text: String)
-
-/** Раздел «Что нового». */
-enum class ChangeKind { Added, Changed, Fixed }
+    companion object {
+        /** Порядок показа на экране (решение владельца 2026-12-12): Добавлено, Исправлено, Изменено, Удалено. */
+        val displayOrder = listOf(Added, Fixed, Changed, Removed)
+    }
+}
 
 data class MergedChanges(val kind: ChangeKind, val items: List<String>)
 
 object UpdateWhatsNew {
-    /** Выпуски от новых к старым → три раздела; пустые не возвращаются. */
+    // Названия разделов → четыре раздела. Менять в обоих местах: ПК `update-core.ts` (ADDED_NAMES …), iPhone `UpdateManifest.swift` (`WhatsNew`).
+    private val addedNames = setOf("добавлено", "добавлен", "новое", "новые функции", "новинки", "added", "new", "feature", "features", "feat")
+    private val removedNames = setOf("удалено", "удалены", "удалённое", "убрано", "убраны", "убрали", "removed", "remove", "removals", "deleted")
+    private val changedNames = setOf("изменено", "изменения", "изменение", "изменены", "changed", "changes", "change")
+    private val fixedNames = setOf("исправлено", "исправления", "исправление", "исправлены", "фиксы", "фикс", "баги", "fixed", "fixes", "fix", "bugfix", "bugfixes")
+
+    /** Раздел по названию, если оно известно («Добавлено:», «Fixes», «Убраны.»); незнакомое — `null` (так отличают заголовок от обычной строки). */
+    fun knownSection(name: String): ChangeKind? {
+        val key = name.trim().trimEnd(':', '.').lowercase()
+        return when {
+            key in addedNames -> ChangeKind.Added
+            key in fixedNames -> ChangeKind.Fixed
+            key in removedNames -> ChangeKind.Removed
+            key in changedNames -> ChangeKind.Changed
+            else -> null
+        }
+    }
+
+    /** Название раздела → один из четырёх; всё незнакомое — «Изменено». */
+    fun kind(name: String): ChangeKind = knownSection(name) ?: ChangeKind.Changed
+
+    /** Разделы в порядке показа на экране (Добавлено, Исправлено, Изменено, Удалено); пустые не возвращаются. */
+    fun displayGroups(groups: List<MergedChanges>): List<MergedChanges> =
+        ChangeKind.displayOrder.map { kind -> MergedChanges(kind, groups.filter { it.kind == kind }.flatMap { it.items }) }
+            .filter { it.items.isNotEmpty() }
+
+    /** Выпуски от новых к старым → четыре раздела (порядок слияния); пустые не возвращаются. */
     fun merge(entries: List<UpdateHistoryEntry>): List<MergedChanges> {
         fun bucket(pick: (UpdateHistoryEntry) -> List<String>): List<String> {
             val seen = mutableSetOf<String>()
@@ -240,6 +279,7 @@ object UpdateWhatsNew {
             MergedChanges(ChangeKind.Added, bucket { it.added }),
             MergedChanges(ChangeKind.Changed, bucket { it.changed }),
             MergedChanges(ChangeKind.Fixed, bucket { it.fixed }),
+            MergedChanges(ChangeKind.Removed, bucket { it.removed }),
         ).filter { it.items.isNotEmpty() }
     }
 }
@@ -257,12 +297,13 @@ data class UpdateCounts(val added: Int, val fixed: Int, val other: Int, val rele
     }
 
     companion object {
-        /** Выпуск с «новым» или «исправлениями» считает их, остальные — «изменения» (как `UpdateCounts` на iPhone). */
+        /** Выпуск с «новым» или «исправлениями» считает их, остальные — «изменения»; «удалено» всегда идёт в «изменения» (как `UpdateCounts` на iPhone). */
         fun of(release: UpdateRelease): UpdateCounts {
             var added = 0
             var fixed = 0
             var other = 0
             for (entry in release.changes) {
+                other += entry.removed.size // отдельного счётчика «удалено» нет — идёт в «изменения»
                 if (entry.added.isEmpty() && entry.fixed.isEmpty()) {
                     other += entry.changed.size
                 } else {
@@ -277,9 +318,67 @@ data class UpdateCounts(val added: Int, val fixed: Int, val other: Int, val rele
 
 private val BULLET = Regex("""^\s*(?:[-*•]|\d+[.)])\s*""")
 
-/** Заметки сборки (`notes` ответа сервера) → пункты: строки «- …», «• …» или просто строки. */
-internal fun noteLines(notes: String): List<String> =
-    notes.lines().map { BULLET.replaceFirst(it, "").trim() }.filter { it.isNotEmpty() }
+/** Строка про установку сборки («Ставится через ESign / Feather…», «дальше Sonar обновляется сам») — не изменение. */
+private val INSTALL_LINE = Regex("esign|feather|ставится через|обновляется сам", RegexOption.IGNORE_CASE)
+
+/** Служебный коммит, а не изменение для людей: `[skip ci]`, слияния, доки, тесты, чистка, объявления сборок. */
+private val SERVICE = Regex(
+    """^(?:(?:updates|docs|tests?|chore|ci|build|style|refactor)(?:\([^)]*\))?!?:|Merge )|\[skip ci]""",
+    RegexOption.IGNORE_CASE,
+)
+
+/** Тип коммита в начале строки: `feat: `, `fix(android): `, `perf!: `. */
+private val COMMIT_TYPE = Regex("""^(feat|fix|perf|revert)(?:\([^)]*\))?!?:\s*""", RegexOption.IGNORE_CASE)
+
+/**
+ * Заметки сборки (`notes` ответа сервера) → пункты по разделам. Есть строки списка («- …», «• …», «1. …») — берутся только
+ * они (вступление «Sonar 0.6.0 (50) для Android. Ставится…» отбрасывается); нет — все строки, кроме строк про установку.
+ * Строка без маркера, которую узнаёт [UpdateWhatsNew.knownSection] («Добавлено:», «Удалено», «Изменения.»), — заголовок:
+ * следующие пункты идут в этот раздел, сама строка в пункты не попадает; заголовок сильнее типа коммита.
+ * Без заголовка — по типу коммита: `feat` → Добавлено, `fix` → Исправлено, остальное → Изменено; служебные — мимо.
+ * У пункта срезается тип коммита; заглавная буква — только если срезали тип и вторая буква не заглавная
+ * («fix: сведение» → «Сведение», «iPhone …» как есть). Пункт без типа и заголовка — «Изменено» как есть.
+ * Зеркало: ПК `update-core.ts` (`noteItems`, `parseNote`), iPhone `UpdateManifest.swift` (`WhatsNew.noteLines`).
+ */
+internal fun noteLines(notes: String): UpdateSections {
+    val all = notes.lines().map { it.trim() }.filter { it.isNotEmpty() }
+    val hasList = all.any { BULLET.containsMatchIn(it) }
+    val buckets = ChangeKind.entries.associateWith { mutableListOf<String>() }
+    var section: ChangeKind? = null
+    for (line in all) {
+        if (!BULLET.containsMatchIn(line)) {
+            val head = UpdateWhatsNew.knownSection(line)
+            if (head != null) {
+                section = head
+                continue
+            }
+            if (hasList || INSTALL_LINE.containsMatchIn(line)) continue
+        }
+        val text = BULLET.replaceFirst(line, "").trim()
+        if (text.isEmpty() || SERVICE.containsMatchIn(text)) continue
+        val match = COMMIT_TYPE.find(text)
+        if (match == null) {
+            buckets.getValue(section ?: ChangeKind.Changed).add(text)
+            continue
+        }
+        var bare = text.substring(match.value.length).trim()
+        if (bare.isEmpty()) continue
+        val second = bare.getOrNull(1)
+        if (second == null || !second.isUpperCase()) bare = bare.replaceFirstChar { it.uppercaseChar() }
+        val byType = when (match.groupValues[1].lowercase()) {
+            "feat" -> ChangeKind.Added
+            "fix" -> ChangeKind.Fixed
+            else -> ChangeKind.Changed
+        }
+        buckets.getValue(section ?: byType).add(bare)
+    }
+    return UpdateSections(
+        added = buckets.getValue(ChangeKind.Added),
+        changed = buckets.getValue(ChangeKind.Changed),
+        fixed = buckets.getValue(ChangeKind.Fixed),
+        removed = buckets.getValue(ChangeKind.Removed),
+    )
+}
 
 /** Объект как `JsonElement`: ключи читаются расширением `get` (нет ключа — `JsonNull`), а не `Map.get`. */
 private fun parseObject(text: String): JsonElement? =
@@ -291,6 +390,7 @@ private fun parseSections(element: JsonElement): UpdateSections? {
         added = strings(element["added"]),
         changed = strings(element["changed"]),
         fixed = strings(element["fixed"]),
+        removed = strings(element["removed"]),
     )
 }
 

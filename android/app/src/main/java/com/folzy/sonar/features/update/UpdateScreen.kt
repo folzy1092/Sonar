@@ -52,12 +52,12 @@ import com.folzy.sonar.core.net.OfflineFlag
 import com.folzy.sonar.core.update.ChangeKind
 import com.folzy.sonar.core.update.InstallOutcome
 import com.folzy.sonar.core.update.InstallStage
-import com.folzy.sonar.core.update.LineKind
 import com.folzy.sonar.core.update.MergedChanges
 import com.folzy.sonar.core.update.UpdateCounts
 import com.folzy.sonar.core.update.UpdateHistoryEntry
 import com.folzy.sonar.core.update.UpdateRelease
 import com.folzy.sonar.core.update.UpdateStatus
+import com.folzy.sonar.core.update.UpdateWhatsNew
 import com.folzy.sonar.features.account.AuthPrimaryButton
 import com.folzy.sonar.features.account.AuthSecondaryButton
 import com.folzy.sonar.ui.theme.IconSize
@@ -267,15 +267,21 @@ private fun ProgressLine(fraction: Float, indeterminate: Boolean) {
 
 private const val INDETERMINATE_SHARE = 0.25f
 
-/** «Что нового» накопительно: Добавлено, Изменено, Исправлено — пункты всех пропущенных сборок, новые выше. */
+/** «Что нового» накопительно: Добавлено, Исправлено, Изменено, Удалено — пункты всех пропущенных сборок, новые выше. */
 @Composable
 internal fun WhatsNewCard(sections: List<MergedChanges>) {
     CardColumn(Modifier.fillMaxWidth(), spacing = Sp.s4) {
-        sections.forEach { section ->
-            Column(verticalArrangement = Arrangement.spacedBy(Sp.s2)) {
-                Badge(sectionTitle(section.kind), sectionTint(section.kind))
-                section.items.forEach { Bullet(it) }
-            }
+        ChangeGroups(UpdateWhatsNew.displayGroups(sections))
+    }
+}
+
+/** Группы пунктов с метками разделов; порядок и пустые группы — забота вызывающего (`displayGroups`). */
+@Composable
+private fun ChangeGroups(groups: List<MergedChanges>) {
+    groups.forEach { group ->
+        Column(verticalArrangement = Arrangement.spacedBy(Sp.s2)) {
+            Badge(sectionTitle(group.kind), sectionTint(group.kind))
+            group.items.forEach { Bullet(it) }
         }
     }
 }
@@ -285,6 +291,7 @@ private fun sectionTitle(kind: ChangeKind): String = when (kind) {
     ChangeKind.Added -> t("Добавлено")
     ChangeKind.Changed -> t("Изменено")
     ChangeKind.Fixed -> t("Исправлено")
+    ChangeKind.Removed -> t("Удалено")
 }
 
 @Composable
@@ -292,9 +299,10 @@ private fun sectionTint(kind: ChangeKind): Color = when (kind) {
     ChangeKind.Added -> Theme.accent
     ChangeKind.Changed -> Theme.textSecondary
     ChangeKind.Fixed -> Theme.success
+    ChangeKind.Removed -> Theme.danger
 }
 
-/** Выпуск из истории: шапка «СБОРКА 15 · 0.1.1 · дата» и пункты, у новых и исправлений — метки. */
+/** Выпуск из истории: шапка «СБОРКА 15 · 0.1.1 · дата» и пункты группами: Добавлено, Исправлено, Изменено, Удалено. */
 @Composable
 internal fun ReleaseCard(entry: UpdateHistoryEntry, installed: Boolean) {
     CardColumn(Modifier.fillMaxWidth(), spacing = Sp.s2) {
@@ -314,24 +322,14 @@ internal fun ReleaseCard(entry: UpdateHistoryEntry, installed: Boolean) {
                 )
             }
         }
-        entry.lines.forEach { line ->
-            when (line.kind) {
-                LineKind.New -> Bullet(line.text, label = t("НОВОЕ"), tint = Theme.accent)
-                LineKind.Fixed -> Bullet(line.text, label = t("ИСПРАВЛЕНО"), tint = Theme.success)
-                LineKind.Plain -> Bullet(line.text)
-            }
-        }
+        ChangeGroups(entry.groups)
     }
 }
 
 @Composable
-private fun Bullet(text: String, label: String? = null, tint: Color = Theme.textTertiary) {
+private fun Bullet(text: String) {
     Row(horizontalArrangement = Arrangement.spacedBy(Sp.s2), verticalAlignment = Alignment.Top) {
-        if (label != null) {
-            Badge(label, tint)
-        } else {
-            Box(Modifier.padding(top = 8.dp).size(4.dp).background(Theme.textTertiary, CircleShape))
-        }
+        Box(Modifier.padding(top = 8.dp).size(4.dp).background(Theme.textTertiary, CircleShape))
         Text(text, style = TypeScale.body.style(), color = Theme.text.copy(alpha = 0.88f), modifier = Modifier.weight(1f))
     }
 }

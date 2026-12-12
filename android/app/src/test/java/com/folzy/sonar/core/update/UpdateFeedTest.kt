@@ -189,6 +189,18 @@ class UpdateFeedTest {
     }
 
     @Test
+    fun `counts put removed items into changes`() {
+        val release = UpdateRules.release(manifest(build = 20), 15)!!.withChanges(
+            listOf(
+                entry(20, added = listOf("а"), fixed = listOf("в")).copy(removed = listOf("у1", "у2")),
+                entry(19).copy(removed = listOf("у3")),
+            ),
+        )
+
+        assertEquals(UpdateCounts(added = 1, fixed = 1, other = 3, releases = 2), UpdateCounts.of(release))
+    }
+
+    @Test
     fun `whats new merges releases newest first without repeats`() {
         val release = UpdateRules.release(manifest(build = 20), 15)!!.withChanges(
             listOf(
@@ -226,6 +238,140 @@ class UpdateFeedTest {
 
     @Test
     fun `note lines drop bullets and blanks`() {
-        assertEquals(listOf("один", "два", "три"), noteLines("- один\n\n• два\n3. три\n  "))
+        assertEquals(listOf("один", "два", "три"), noteLines("- один\n\n• два\n3. три\n  ").changed)
+    }
+
+    @Test
+    fun `note lines keep only list items and sort them by commit type`() {
+        val parsed = noteLines(
+            "Sonar 0.6.0 (50) для Android. Ставится через APK.\n\n- fix(android): a\n- feat: b\n- docs: c\n- perf!: быстрее\n" +
+                "- fix: iPhone и AirPods\n- chore(ci): d [skip ci]\n- Merge branch main\n- без типа",
+        )
+
+        assertEquals(listOf("A", "iPhone и AirPods"), parsed.fixed)
+        assertEquals(listOf("B"), parsed.added)
+        assertEquals(listOf("Быстрее", "без типа"), parsed.changed)
+        assertTrue(parsed.removed.isEmpty())
+    }
+
+    @Test
+    fun `note lines without a list drop the install instruction`() {
+        val parsed = noteLines("Ставится через APK\nдальше Sonar обновляется сам\nПоставь через ESign\nfix: сведение")
+
+        assertEquals(UpdateSections(emptyList(), emptyList(), listOf("Сведение")), parsed)
+        assertTrue(noteLines("docs: только доки\n- ci: сборка").isEmpty)
+    }
+
+    @Test
+    fun `history sections read removed and notes fall back by commit type`() {
+        val entries = assertNotNull(
+            UpdateHistoryEntry.parseHistory(
+                historyJson(
+                    """{"version":"0.6.0","build":50,"sections":{"removed":["Старое"]}}""",
+                    """{"version":"0.5.9","build":49,"notes":"Sonar 0.5.9 (49) для Android. Ставится…\n\n- fix(android): a\n- feat: b\n- docs: c"}""",
+                ),
+            ),
+        )
+
+        assertEquals(listOf("Старое"), entries[0].removed)
+        assertEquals(listOf("A"), entries[1].fixed)
+        assertEquals(listOf("B"), entries[1].added)
+        assertTrue(entries[1].changed.isEmpty())
+    }
+
+    @Test
+    fun `manifest sections read removed`() {
+        val m = manifest(extra = ""","sections":{"removed":["Убрали"]}""")
+
+        assertEquals(listOf("Убрали"), m.sections?.removed)
+        assertEquals(listOf(MergedChanges(ChangeKind.Removed, listOf("Убрали"))), UpdateRules.release(m, 1)!!.whatsNew)
+    }
+
+    @Test
+    fun `groups show added fixed changed removed and hide empty ones`() {
+        val e = entry(5, added = listOf("а"), changed = listOf("и"), fixed = listOf("ф")).copy(removed = listOf("у"))
+
+        assertEquals(
+            listOf(ChangeKind.Added, ChangeKind.Fixed, ChangeKind.Changed, ChangeKind.Removed),
+            e.groups.map { it.kind },
+        )
+        assertEquals(listOf(ChangeKind.Fixed), entry(6, fixed = listOf("ф")).groups.map { it.kind })
+        assertEquals(
+            listOf(ChangeKind.Added, ChangeKind.Fixed, ChangeKind.Changed, ChangeKind.Removed),
+            UpdateWhatsNew.displayGroups(UpdateWhatsNew.merge(listOf(e))).map { it.kind },
+        )
+        // порядок слияния прежний: Добавлено, Изменено, Исправлено, Удалено
+        assertEquals(
+            listOf(ChangeKind.Added, ChangeKind.Changed, ChangeKind.Fixed, ChangeKind.Removed),
+            UpdateWhatsNew.merge(listOf(e)).map { it.kind },
+        )
+    }
+
+    @Test
+    fun `section names map to four kinds`() {
+        assertEquals(ChangeKind.Removed, UpdateWhatsNew.kind("Удалено"))
+        assertEquals(ChangeKind.Removed, UpdateWhatsNew.kind("Убраны:"))
+        assertEquals(ChangeKind.Removed, UpdateWhatsNew.kind("Removals"))
+        assertEquals(ChangeKind.Removed, UpdateWhatsNew.kind(" deleted. "))
+        assertEquals(ChangeKind.Added, UpdateWhatsNew.kind("Новое"))
+        assertEquals(ChangeKind.Fixed, UpdateWhatsNew.kind("Fixes"))
+        assertEquals(ChangeKind.Changed, UpdateWhatsNew.kind("что-то"))
+    }
+
+    // --- заголовки разделов в notes
+
+    @Test
+    fun `note lines read section headings from the server`() {
+        val parsed = noteLines(
+            "Sonar 0.6.0 (50) для Android. Ставится…\n\nДобавлено:\n- X\n\nИсправлено:\n- Y\n\nИзменено:\n- Z\n\nУдалено:\n- W",
+        )
+
+        assertEquals(UpdateSections(listOf("X"), listOf("Z"), listOf("Y"), listOf("W")), parsed)
+    }
+
+    @Test
+    fun `note lines take headings with or without colon and in other spellings`() {
+        val parsed = noteLines("Убраны:\n- a\nИзменения.\n- b\nFixes\n- c\nadded:\n- d\nChange\n- e")
+
+        assertEquals(listOf("a"), parsed.removed)
+        assertEquals(listOf("b", "e"), parsed.changed)
+        assertEquals(listOf("c"), parsed.fixed)
+        assertEquals(listOf("d"), parsed.added)
+    }
+
+    @Test
+    fun `note lines heading beats commit type and unknown line is not a heading`() {
+        val parsed = noteLines("Удалено:\n- fix: старое\n- feat: ещё\n\nДобавлено:\n- chore: служебное\n- Что-то: новое")
+
+        assertEquals(listOf("Старое", "Ещё"), parsed.removed)
+        assertEquals(listOf("Что-то: новое"), parsed.added)
+        assertTrue(parsed.fixed.isEmpty() && parsed.changed.isEmpty())
+    }
+
+    @Test
+    fun `note lines headings work without bullets too`() {
+        val parsed = noteLines("Ставится через APK\nУдалено\nстарый экран\nДобавлено\nновый экран")
+
+        assertEquals(listOf("старый экран"), parsed.removed)
+        assertEquals(listOf("новый экран"), parsed.added)
+    }
+
+    @Test
+    fun `note lines without headings still go by commit type`() {
+        val parsed = noteLines("- feat: b\n- fix: a\n- c")
+
+        assertEquals(UpdateSections(listOf("B"), listOf("c"), listOf("A")), parsed)
+    }
+
+    @Test
+    fun `history notes with headings fill removed`() {
+        val entries = assertNotNull(
+            UpdateHistoryEntry.parseHistory(
+                historyJson("""{"version":"0.6.0","build":50,"notes":"Добавлено:\n- X\n\nУбрали:\n- Y"}"""),
+            ),
+        )
+
+        assertEquals(listOf("X"), entries[0].added)
+        assertEquals(listOf("Y"), entries[0].removed)
     }
 }
