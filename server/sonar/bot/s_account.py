@@ -79,7 +79,8 @@ def tg_link_confirm(login: str, code_: str) -> Screen:
 
 
 def link_done(text: str, ok: bool = True) -> Screen:
-    return Screen(html=(f"<b>Готово</b> {e('success')}\n" if ok else f"{e('cancel')} ") + quote(text))
+    # у отказа тоже заголовок: голый значок над цитатой выглядит как обломок (владелец, 2026-12-12)
+    return Screen(html=(f"<b>Готово</b> {e('success')}\n" if ok else f"<b>Не вышло</b> {e('cancel')}\n") + quote(text))
 
 
 def register_ask() -> Screen:
