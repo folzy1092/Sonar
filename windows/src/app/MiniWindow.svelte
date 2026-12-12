@@ -3,7 +3,8 @@
   // Тянется мышью за любое место, кроме кнопок; перемотки нет. Двойной клик по обложке — открыть
   // Sonar, крестик при наведении — закрыть. Оверлей (Интерфейс → Оверлей) рисуется по виду из главного
   // окна (`overlay:look`): Карточка — та же плашка, Остров — капсула, Полноэкранный — затемнение и большая
-  // карточка по центру (клик мимо или Esc — закрыть).
+  // карточка по центру (клик мимо или Esc — закрыть). Мини-окно тянется мышью по ширине и высоте (mini.rs):
+  // содержимое растёт пропорционально (`miniScale`), обложка — квадрат по высоте, текст занимает свободную ширину.
   import { onMount } from 'svelte'
   import { emit, listen } from '@tauri-apps/api/event'
   import { invoke } from '@tauri-apps/api/core'
@@ -15,6 +16,7 @@
   import { settings } from '../lib/settings.svelte'
   import { t } from '../lib/i18n.svelte'
   import { offline } from '../lib/offline.svelte'
+  import { miniScale, miniTall } from '../lib/mini-fit'
 
   let { kind = 'mini' }: { kind?: 'mini' | 'overlay' } = $props()
 
@@ -24,7 +26,12 @@
   let s = $state<MiniState>({ title: null, artist: null, cover_url: null, playing: false, liked: false, has: false })
   let look = $state<OverlayLook | null>(null)
   const shown = $derived(kind === 'mini' ? MINI_LOOK : (look ?? MINI_LOOK))
-  const zoom = $derived(shown.scale / 100)
+  // размер окна: мини-окно подгоняет вёрстку под него, оверлей задаётся настройками
+  let winW = $state(window.innerWidth)
+  let winH = $state(window.innerHeight)
+  const fit = $derived(kind === 'mini')
+  const zoom = $derived(fit ? miniScale(winW, winH) : shown.scale / 100)
+  const tall = $derived(fit && miniTall(winH, zoom))
 
   const cmd = (c: MiniCmd) => void emit('mini:cmd', c)
 
@@ -60,6 +67,13 @@
     }
   })
 
+  /** Растягивание мини-окна за уголок. */
+  function resize(e: PointerEvent) {
+    if (e.button !== 0) return
+    e.preventDefault()
+    void getCurrentWindow().startResizeDragging('SouthEast').catch(() => {})
+  }
+
   /** Закрыть плашку. Мини-окно возвращает Sonar на экран, оверлей — просто уходит. */
   function close() {
     void emit(`${kind}:bye`)
@@ -70,10 +84,10 @@
   }
 </script>
 
-{#snippet art(size: number)}
-  <button class="art" style:--size="{size}px" title={t('Открыть Sonar (двойной клик)')} ondblclick={() => invoke('show_main')}>
+{#snippet art(size: number | null)}
+  <button class="art" style:--size={size == null ? null : `${size}px`} title={t('Открыть Sonar (двойной клик)')} ondblclick={() => invoke('show_main')}>
     {#key s.cover_url}
-      {#if s.cover_url}<img src={offline.src(s.cover_url)} alt="" draggable="false" />{:else}<span class="ph"><Icon name="music" size={size * 0.4} /></span>{/if}
+      {#if s.cover_url}<img src={offline.src(s.cover_url)} alt="" draggable="false" />{:else}<span class="ph"><Icon name="music" size={(size ?? 44) * 0.4} /></span>{/if}
     {/key}
   </button>
 {/snippet}
@@ -93,6 +107,8 @@
     <button class="ic" disabled={!s.has} aria-label={t('Вперёд')} onclick={() => cmd('next')}><Icon name="next" size={17 * k} filled /></button>
   </div>
 {/snippet}
+
+<svelte:window bind:innerWidth={winW} bind:innerHeight={winH} />
 
 {#if shown.mode === 'fullscreen'}
   <!-- клик мимо карточки закрывает; с клавиатуры — Esc -->
@@ -115,12 +131,14 @@
     class="mini"
     class:island
     class:square={shown.shape === 'square'}
+    class:fit
+    class:tall
     style:--a={shown.opacity}
     style:--k={zoom}
     style:zoom
     data-tauri-drag-region
   >
-    {@render art(island ? 26 : 44)}
+    {@render art(island ? 26 : fit ? null : 44)}
     <div class="meta" data-tauri-drag-region>
       {#key s.title}
         <b data-tauri-drag-region>{s.title ?? t('Ничего не играет')}</b>
@@ -129,6 +147,10 @@
     </div>
     {@render controls(false, !island)}
     <button class="x" aria-label={kind === 'mini' ? t('Закрыть мини-плеер') : t('Закрыть оверлей')} title={t('Закрыть')} onclick={close}><Icon name="x" size={11} /></button>
+    {#if fit}
+      <!-- уголок для растягивания: края окна тоже тянутся, но они тонкие -->
+      <button class="grip" tabindex="-1" aria-label={t('Изменить размер')} title={t('Изменить размер')} onpointerdown={resize}></button>
+    {/if}
   </div>
 {/if}
 
@@ -160,6 +182,34 @@
   }
   .mini.square {
     border-radius: 4px;
+  }
+  /* Мини-окно с растягиванием: обложка — квадрат по высоте плашки, название и артист — на всю свободную ширину */
+  .mini.fit {
+    --size: calc(100vh / var(--k, 1) - 20px);
+    gap: 12px;
+  }
+  .mini.fit.tall .meta b {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  /* уголок растягивания: виден при наведении */
+  .grip {
+    position: absolute;
+    right: 0;
+    bottom: 0;
+    width: 16px;
+    height: 16px;
+    cursor: nwse-resize;
+    opacity: 0;
+    background: linear-gradient(135deg, transparent 55%, var(--text-3) 55% 62%, transparent 62% 76%, var(--text-3) 76% 83%, transparent 83%);
+    transition: opacity var(--fast) var(--ease);
+  }
+  .mini:hover .grip {
+    opacity: 0.7;
   }
   /* Остров — капсула: обложка-кружок, название и две кнопки */
   .mini.island {

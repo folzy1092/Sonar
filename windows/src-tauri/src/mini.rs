@@ -4,6 +4,10 @@
 //! закрыли плашку — Sonar возвращается. Звук остаётся в главном окне: мини-окно получает состояние событием
 //! `mini:state` и шлёт команды `mini:cmd` (интерфейс — `src/app/MiniWindow.svelte`).
 //!
+//! Размер плашки (просьба владельца 2026-12-12): тянется мышью по ширине и высоте в пределах `MIN`…`MAX`,
+//! запоминается в `mini-size.json` рядом с базой (через 300 мс после последнего изменения) и восстанавливается
+//! при открытии, но не больше монитора. Позицию плашка не хранит — всегда сверху по центру.
+//!
 //! Оверлей (решение владельца 2026-11-18, SETTINGS_NEXT «Оверлей») — то же окно-плашка, но отдельное
 //! (`overlay`, `index.html#overlay`): режим Остров / Карточка / Полноэкранный, место на экране — сетка 3×3,
 //! размер задаёт Интерфейс → Оверлей. Открывается горячей клавишей или само, когда Sonar свёрнут;
@@ -13,15 +17,22 @@
 
 use anyhow::Result;
 use serde::Deserialize;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
-use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, Monitor, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, Monitor, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
 
 pub const LABEL: &str = "mini";
 pub const OVERLAY: &str = "overlay";
 const W: f64 = 340.0;
 const H: f64 = 64.0;
+/// Предел, до которого мини-окно тянется мышью (логические пиксели); меньше стандартного `W`×`H` не бывает.
+const MAX_W: f64 = 900.0;
+const MAX_H: f64 = 300.0;
+/// Через сколько после последнего изменения размера мини-окна его запоминать.
+const SAVE_AFTER: Duration = Duration::from_millis(300);
+/// Файл с запомненным размером мини-окна (в папке данных приложения).
+const SIZE_FILE: &str = "mini-size.json";
 /// Отступ плашки от края экрана.
 const MARGIN: f64 = 20.0;
 /// Как часто, пока оверлей открыт, проверять, не поменялись ли мониторы.
@@ -34,6 +45,9 @@ static LAST_LAYOUT: Mutex<Option<Layout>> = Mutex::new(None);
 /// не закрыть). Замок держат на всё время проверки и создания. `watch` и `place` его не берут.
 static MINI_LOCK: Mutex<()> = Mutex::new(());
 static OVERLAY_LOCK: Mutex<()> = Mutex::new(());
+/// Номер последнего изменения размера мини-окна: запись на диск делает только тот отложенный вызов, за которым
+/// новых изменений не было.
+static SIZE_GEN: AtomicU64 = AtomicU64::new(0);
 /// Слежение за мониторами уже идёт.
 static WATCHING: AtomicBool = AtomicBool::new(false);
 
@@ -63,6 +77,71 @@ pub fn anchor_pos(area: (f64, f64, f64, f64), w: f64, h: f64, anchor: &str) -> (
   crate::monitors::anchor_in(area, w, h, anchor, MARGIN)
 }
 
+/// Запомненный размер мини-окна на диске.
+#[derive(Debug, Clone, Copy, serde::Serialize, Deserialize)]
+struct SavedSize {
+  width: f64,
+  height: f64,
+}
+
+/// Размер мини-окна по запомненному `saved` (или стандартный), зажатый в `MIN`…`MAX` и в область монитора
+/// `area`: на меньшем экране плашка не вылезет за край, но и меньше стандартной не станет.
+pub fn clamp_size(saved: Option<(f64, f64)>, area: (f64, f64, f64, f64)) -> (f64, f64) {
+  let (w, h) = match saved {
+    Some((w, h)) if w.is_finite() && h.is_finite() => (w, h),
+    _ => (W, H),
+  };
+  let max_w = MAX_W.min(area.2 - 2.0 * MARGIN).max(W);
+  let max_h = MAX_H.min(area.3 - 2.0 * MARGIN).max(H);
+  (w.clamp(W, max_w), h.clamp(H, max_h))
+}
+
+fn size_path(app: &AppHandle) -> Option<std::path::PathBuf> {
+  app.path().app_data_dir().ok().map(|d| d.join(SIZE_FILE))
+}
+
+fn load_size(app: &AppHandle) -> Option<(f64, f64)> {
+  let raw = std::fs::read_to_string(size_path(app)?).ok()?;
+  let s: SavedSize = serde_json::from_str(&raw).ok()?;
+  Some((s.width, s.height))
+}
+
+fn save_size(app: &AppHandle, w: f64, h: f64) {
+  let Some(path) = size_path(app) else { return };
+  if let Ok(json) = serde_json::to_string(&SavedSize { width: w, height: h }) {
+    if let Some(dir) = path.parent() {
+      let _ = std::fs::create_dir_all(dir);
+    }
+    let _ = std::fs::write(path, json);
+  }
+}
+
+/// Следить за размером мини-окна: через `SAVE_AFTER` после последнего изменения записать его на диск.
+fn remember_size(app: &AppHandle, w: &WebviewWindow) {
+  let (app, win) = (app.clone(), w.clone());
+  w.on_window_event(move |e| {
+    if !matches!(e, WindowEvent::Resized(_)) {
+      return;
+    }
+    let seq = SIZE_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+    let (app, win) = (app.clone(), win.clone());
+    std::thread::spawn(move || {
+      std::thread::sleep(SAVE_AFTER);
+      if SIZE_GEN.load(Ordering::SeqCst) != seq {
+        return;
+      }
+      // окно уже закрыли — размера не узнать
+      let (Ok(size), Ok(sc)) = (win.inner_size(), win.scale_factor()) else { return };
+      let (lw, lh) = (size.width as f64 / sc, size.height as f64 / sc);
+      // свёрнутое окно отдаёт нулевой размер — такой не запоминаем
+      if lw + 1.0 < W || lh + 1.0 < H {
+        return;
+      }
+      save_size(&app, lw, lh);
+    });
+  });
+}
+
 /// Логическая область монитора: `(x, y, ширина, высота)`.
 fn area(m: &Monitor) -> (f64, f64, f64, f64) {
   let sc = m.scale_factor();
@@ -80,13 +159,15 @@ fn monitor(app: &AppHandle, w: &WebviewWindow) -> Option<Monitor> {
 }
 
 /// Окно-плашка поверх всех окон: без рамки, прозрачное, не в панели задач.
-fn build(app: &AppHandle, label: &str, hash: &str, title: &str, w: f64, h: f64, focused: bool) -> Result<WebviewWindow> {
+/// `resizable` — только мини-окно: тянется мышью в пределах `W`×`H`…`MAX_W`×`MAX_H`; оверлею размер задают настройки.
+#[allow(clippy::too_many_arguments)]
+fn build(app: &AppHandle, label: &str, hash: &str, title: &str, w: f64, h: f64, focused: bool, resizable: bool) -> Result<WebviewWindow> {
   // у второго окна WebView2 те же флаги браузера, что у главного: иначе общая папка данных не откроется
   let args = app.config().app.windows.first().and_then(|w| w.additional_browser_args.clone());
   let mut b = WebviewWindowBuilder::new(app, label, WebviewUrl::App(format!("index.html#{hash}").into()))
     .title(title)
     .inner_size(w, h)
-    .resizable(false)
+    .resizable(resizable)
     .maximizable(false)
     .minimizable(false)
     .decorations(false)
@@ -95,6 +176,9 @@ fn build(app: &AppHandle, label: &str, hash: &str, title: &str, w: f64, h: f64, 
     .always_on_top(true)
     .skip_taskbar(true)
     .focused(focused);
+  if resizable {
+    b = b.min_inner_size(W, H).max_inner_size(MAX_W, MAX_H);
+  }
   if let Some(a) = args {
     b = b.additional_browser_args(&a);
   }
@@ -124,12 +208,19 @@ pub fn toggle(app: &AppHandle, show: bool) -> Result<bool> {
   if !show {
     return Ok(false);
   }
-  let w = build(app, LABEL, "mini", "Sonar — мини-плеер", W, H, false)?;
+  // запомненный размер, зажатый в монитор главного окна (или основной)
+  let mon = app
+    .get_webview_window("main")
+    .and_then(|m| m.current_monitor().ok().flatten())
+    .or_else(|| app.primary_monitor().ok().flatten());
+  let (mw, mh) = clamp_size(load_size(app), mon.as_ref().map(area).unwrap_or((0.0, 0.0, f64::INFINITY, f64::INFINITY)));
+  let w = build(app, LABEL, "mini", "Sonar — мини-плеер", mw, mh, false, true)?;
   // сверху по центру экрана, с отступом от края (решение владельца 2026-11-16)
   if let Some(m) = monitor(app, &w) {
-    let (x, y) = anchor_pos(area(&m), W, H, "tc");
+    let (x, y) = anchor_pos(area(&m), mw, mh, "tc");
     let _ = w.set_position(LogicalPosition::new(x, y));
   }
+  remember_size(app, &w);
   // большое окно уходит — вместо него мини-окно
   if let Some(main) = app.get_webview_window("main") {
     let _ = main.minimize();
@@ -208,7 +299,7 @@ pub fn overlay(app: &AppHandle, show: bool, layout: &Layout) -> Result<bool> {
   }
   let w = match existing {
     Some(w) => w,
-    None => build(app, OVERLAY, "overlay", "Sonar — оверлей", layout.width, layout.height, layout.fullscreen)?,
+    None => build(app, OVERLAY, "overlay", "Sonar — оверлей", layout.width, layout.height, layout.fullscreen, false)?,
   };
   if let Ok(mut last) = LAST_LAYOUT.lock() {
     *last = Some(layout.clone());
@@ -247,6 +338,24 @@ mod tests {
     assert_eq!(anchor_pos(right, 200.0, 50.0, "ml"), (1940.0, 335.0));
     // непонятная клетка — сверху по центру
     assert_eq!(anchor_pos(right, 200.0, 50.0, ""), (1920.0 + 540.0, 20.0));
+  }
+
+  #[test]
+  fn mini_size_default_and_limits() {
+    let a = (0.0, 0.0, 1920.0, 1080.0);
+    assert_eq!(clamp_size(None, a), (W, H));
+    assert_eq!(clamp_size(Some((f64::NAN, 100.0)), a), (W, H));
+    // меньше стандартного не бывает, больше предела — тоже
+    assert_eq!(clamp_size(Some((100.0, 10.0)), a), (W, H));
+    assert_eq!(clamp_size(Some((5000.0, 5000.0)), a), (MAX_W, MAX_H));
+    assert_eq!(clamp_size(Some((500.0, 120.0)), a), (500.0, 120.0));
+  }
+
+  #[test]
+  fn mini_size_fits_small_monitor() {
+    // монитор уже предела: плашка влезает с отступами, но не меньше стандартной
+    assert_eq!(clamp_size(Some((900.0, 300.0)), (0.0, 0.0, 800.0, 600.0)), (760.0, 300.0));
+    assert_eq!(clamp_size(Some((900.0, 300.0)), (0.0, 0.0, 300.0, 100.0)), (W, H));
   }
 
   #[test]

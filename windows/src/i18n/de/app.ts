@@ -30,6 +30,7 @@ export default {
   'Открыть Sonar (двойной клик)': 'Sonar öffnen (Doppelklick)',
   'Убрать из Любимых': 'Aus Favoriten entfernen',
   'Закрыть мини-плеер': 'Mini-Player schließen',
+  'Изменить размер': 'Größe ändern',
   'В плейлисте нет треков': 'Die Playlist enthält keine Titel',
   'Плейлист «{name}» теперь в Sonar': 'Die Playlist „{name}“ ist jetzt in Sonar',
   'Название скопировано': 'Titel kopiert',
