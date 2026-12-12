@@ -353,6 +353,17 @@
       <NavIcon name="settings" active={settingsPanel.open} />
     </button>
     <button
+      class="item gear"
+      class:active={router.page === 'community'}
+      aria-label={t('Сообщество')}
+      title={t('Сообщество')}
+      aria-current={router.page === 'community' ? 'page' : undefined}
+      onclick={() => go('community')}
+    >
+      <NavIcon name="globe" active={router.page === 'community'} />
+      {#if unread}<span class="unread-dot" aria-hidden="true"></span>{/if}
+    </button>
+    <button
       class="avatar"
       class:on={avatarOpen}
       bind:this={avatarBtn}
@@ -562,6 +573,11 @@
     background: var(--text);
     border: 2px solid var(--surface-1);
     pointer-events: none;
+  }
+  .item .unread-dot {
+    top: 7px;
+    right: 7px;
+    border-color: var(--surface-1);
   }
   .online {
     position: absolute;

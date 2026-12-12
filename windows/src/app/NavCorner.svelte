@@ -1,8 +1,9 @@
 <script lang="ts">
-  // Шестерёнка и аватар для стилей без боковой панели (COMMUNITY Э2): «Чёлка» ставит их в островок кнопок окна,
-  // «Вкладки в заголовке» — в правый конец полосы. То же, что внизу колонки Rail: настройки и панель аватара
-  // (друзья, сообщения; точка на аватаре — есть непрочитанное).
+  // «Сообщество», шестерёнка и аватар для стилей без боковой панели (COMMUNITY Э2): «Чёлка» ставит их в островок
+  // кнопок окна, «Вкладки в заголовке» — в правый конец полосы. То же, что внизу колонки Rail: страница сообщества,
+  // настройки и панель аватара (друзья, сообщения; точка — есть непрочитанное, на кнопке «Сообщество» и на аватаре).
   import NavIcon from '../components/NavIcon.svelte'
+  import { router } from './router.svelte'
   import { settingsPanel } from '../pages/settings-section.svelte'
   import { settings } from '../lib/settings.svelte'
   import { offline } from '../lib/offline.svelte'
@@ -17,6 +18,22 @@
 </script>
 
 <div class="corner">
+  <span class="who">
+    <button
+      class="btn press"
+      class:on={router.page === 'community'}
+      aria-label={t('Сообщество')}
+      title={t('Сообщество')}
+      aria-current={router.page === 'community' ? 'page' : undefined}
+      onclick={() => {
+        settingsPanel.close()
+        router.go('community')
+      }}
+    >
+      <NavIcon name="globe" active={router.page === 'community'} size={20} />
+    </button>
+    {#if unread}<span class="unread-dot" aria-hidden="true"></span>{/if}
+  </span>
   <button
     class="btn press"
     class:on={settingsPanel.open}
