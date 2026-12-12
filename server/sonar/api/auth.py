@@ -211,7 +211,7 @@ async def telegram_start(request: Request):
         code, link = sessions.new_link(st.con, "device", dev.__dict__)
         prefix = "link"
     elif purpose == "link":
-        s = session(request)
+        s = await session(request)
         code, link = sessions.new_link(st.con, "tg_link", {}, s.user_id)
         prefix = "tg"
     else:
@@ -225,7 +225,7 @@ async def telegram_poll(request: Request, request_id: str):
     if link.kind == "device":
         return _poll_answer(request, link)
     # Привязка — только тот, кто её начал.
-    s = session(request)
+    s = await session(request)
     if link.kind != "tg_link" or link.user_id != s.user_id:
         raise ApiError(404, "not_found", "Запрос не найден")
     if link.status != "approved":

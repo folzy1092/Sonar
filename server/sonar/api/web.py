@@ -38,7 +38,7 @@ def _current(request: Request) -> sessions.Session | None:
     return s if s and s.platform == sessions.WEB_PLATFORM else None
 
 
-def web_session(request: Request) -> sessions.Session:
+async def web_session(request: Request) -> sessions.Session:
     """Зависимость FastAPI: веб-сессия по cookie `sonar_web`, иначе 401 (заблокирован — 403)."""
     con = request.app.state.con
     s = _current(request)

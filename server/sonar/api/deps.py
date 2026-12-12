@@ -64,7 +64,7 @@ def _reject(con, token: str | None) -> ApiError:
     return banned_error(ban) if ban else ApiError(401, "unauthorized", "Нет или неверная сессия")
 
 
-def device(request: Request) -> Device:
+async def device(request: Request) -> Device:
     """Зависимость FastAPI: сессия клиента → пользователь и устройство, иначе 401 (заблокирован — 403)."""
     token = bearer(request)
     dev = session_device(request.app.state.con, token) if token else None
@@ -76,7 +76,7 @@ def device(request: Request) -> Device:
 
 
 
-def session(request: Request) -> sessions.Session:
+async def session(request: Request) -> sessions.Session:
     """Зависимость FastAPI: сессия клиента целиком (id, создана когда) — для /me и устройств; иначе 401."""
     token = bearer(request)
     con = request.app.state.con
