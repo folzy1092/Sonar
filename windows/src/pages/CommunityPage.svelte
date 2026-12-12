@@ -322,6 +322,8 @@
     padding: 0;
     list-style: none;
     display: grid;
+    /* колонка не шире карточки: иначе длинное превью чата («Новости») растягивает строку и вылезает за край */
+    grid-template-columns: minmax(0, 1fr);
     gap: var(--sp-1);
   }
   .line {
