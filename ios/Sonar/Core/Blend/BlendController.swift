@@ -158,6 +158,8 @@ final class BlendController {
     /// Провал громкости B перед перемоткой, с — как `DIP_SEC` в `controller.svelte.ts`. В AVPlayer перемотка
     /// идёт сразу после провала, поэтому цель сдвинута на `base * dipSec`: за это время B «ушёл» бы вперёд.
     static let dipSec = 0.01
+    /// Короче этого «перемотка» не считается замером задержки (cue без перемотки отвечает 0).
+    static let realSeekMinSec = 0.005
 
     /// Пара A → B с выбранным планом.
     private struct Pair {
@@ -618,7 +620,10 @@ final class BlendController {
         let bar = String(format: "%.2f", l.bar)
         let gain = String(format: "%.2f", gainB(pair, bar: l.bar))
         if let latency {
-            seekLatencyEstSec = BlendMath.clamp(seekLatencyEstSec * 0.7 + latency * 0.3, 0.05, 1.5)
+            // cue «уже на месте» отвечает `done(0)` без перемотки — это не замер задержки, оценку не трогаем
+            if latency >= Self.realSeekMinSec {
+                seekLatencyEstSec = BlendMath.clamp(seekLatencyEstSec * 0.7 + latency * 0.3, 0.05, 1.5)
+            }
             host.blendNote("\(what): запрос → готово \(Int((latency * 1000).rounded())) мс, такт \(bar), усиление B \(gain)")
         } else {
             host.blendNote("\(what): не вышла (дек не готов или отменена), такт \(bar), усиление B \(gain)")

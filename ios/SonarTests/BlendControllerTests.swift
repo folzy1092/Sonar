@@ -873,6 +873,8 @@ final class BlendControllerTests: XCTestCase {
             s.advance(step)
             tickNo += 1
             if tickNo > 2000 { throw Timeout() }
+            // промоут сам ставит B на скорость после перехода — это не шаг регулятора
+            if !s.promoted.isEmpty { break }
             maxErr = max(maxErr, abs(s.ctl.phaseErrMs))
             guard b.rate != lastRate else { continue }
             let at = Double(tickNo) * step
