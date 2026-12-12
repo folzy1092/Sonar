@@ -38,6 +38,26 @@ def test_parse_like_client_skips_and_warns():
     assert not plain.synced and not plain.errors and plain.lines[-1] == (None, "Вторая")
 
 
+WORD_TAGS = ("[00:22.064]Я,[00:22.064] [00:00.000]а[00:23.774]\n"
+             "[00:24.329]BU[00:24.329]SHI,[00:24.631] [00:00.000]а,[00:25.241] [00:00.000]слу[00:25.943]шай,")
+
+
+def test_timecodes_never_reach_line_text(con):
+    assert lyrics.strip_timecodes("а  [00:01.5] б <00:02.00> , в") == "а б, в"
+    p = lyrics.parse(WORD_TAGS)
+    assert p.lines == [(22.06, "Я, а"), (24.33, "BUSHI, а, слушай,")]
+    assert lyrics.parse("[00:10.00]Привет [00:00.000]мир").lines == [(10.0, "Привет мир")]
+    assert lyrics.parse("[00:05.00]<00:05.00>а <00:05.50>б<00:06.00>").lines == [(5.0, "а б")]
+    # обычный текст (без строк с таймкодом в начале) — тоже чистый
+    plain = lyrics.parse("Строка [00:12.345] раз\nДва <00:01.00>")
+    assert not plain.synced and plain.lines == [(None, "Строка раз"), (None, "Два")]
+    # клиентам синхронный текст уходит как есть, обычный — без таймкодов
+    lyrics.set_override(con, "sc:9", "all", WORD_TAGS, "paste", "folzy")
+    assert lyrics.for_user(con, "sc:9", "u_x")["text"] == WORD_TAGS
+    lyrics.set_override(con, "sc:8", "all", "Строка [00:12.345] раз\nДва", "paste", "folzy")
+    assert lyrics.for_user(con, "sc:8", "u_x")["text"] == "Строка раз\nДва"
+
+
 def test_upload_limits():
     assert lyrics.read_upload("[00:01.00]раз".encode(), "a.LRC") == "[00:01.00]раз"
     assert lyrics.read_upload("﻿текст".encode("utf-8"), "a.txt") == "текст"     # BOM снимается

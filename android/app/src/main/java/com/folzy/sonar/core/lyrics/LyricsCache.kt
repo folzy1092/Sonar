@@ -78,7 +78,8 @@ class LyricsCache(private val directory: File) {
     /** Запись из кэша; попадание продлевает срок хранения. */
     fun get(ref: String, now: Long = System.currentTimeMillis()): Entry? {
         val entry = read(file(ref))?.takeIf { it.ref == ref } ?: return null
-        val used = entry.copy(usedAt = now)
+        // файл, записанный старым разбором, мог хранить таймкоды в тексте — чистим при чтении (и перезаписываем чистым)
+        val used = entry.copy(lyrics = entry.lyrics?.let(LyricsParser::sanitize), usedAt = now)
         write(used)
         return used
     }

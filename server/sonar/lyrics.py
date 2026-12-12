@@ -31,10 +31,22 @@ TIME_TAG = re.compile(r"\[(\d+):(\d+)(?:[.:](\d+))?\]\s*")
 OFFSET_TAG = re.compile(r"^\[offset:\s*([+-]?\d+)\s*\]$", re.I)
 # метаданные LRC: [ar:], [ti:], [tool:], [id:], [re:]… — клиенты их пропускают
 META_TAG = re.compile(r"^\[[A-Za-z#][\w#-]*:[^\]]*\]$")
+# любой остаток таймкода в тексте строки: `[mm:ss.xxx]` и `<mm:ss.xx>` (слова enhanced-LRC и мусор вроде [00:00.000])
+STRAY_TAG = re.compile(r"\[\d+:\d+(?:[.:]\d+)?\]|<\d+:\d+(?:[.:]\d+)?>")
+SPACE_RUN = re.compile(r"\s{2,}")
+SPACE_BEFORE_COMMA = re.compile(r"\s+,")
 
 
 class LyricsError(ValueError):
     """Ошибка для владельца — по-русски, без стека."""
+
+
+def strip_timecodes(s: str) -> str:
+    """Текст для показа без таймкодов: вырезает `[mm:ss.xxx]` и `<mm:ss.xx>`, схлопывает пробелы, убирает пробел
+    перед запятой. Тот же порядок, что `strip_timecodes` на ПК (`windows/src-tauri/src/lyrics/mod.rs`) — **менять в
+    обоих местах** (и на iOS, Android). Сервер слова не считает, ему нужен только чистый текст строки."""
+    t = SPACE_RUN.sub(" ", STRAY_TAG.sub("", s))
+    return SPACE_BEFORE_COMMA.sub(",", t).strip()
 
 
 def valid_ref(ref: str) -> bool:
@@ -60,7 +72,7 @@ def parse(text: str) -> Parsed:
     synced = any(TIME_TAG.match(x.strip()) for x in raw)
     out = Parsed(synced=synced)
     if not synced:
-        out.lines = [(None, x.strip()) for x in raw]
+        out.lines = [(None, strip_timecodes(x)) for x in raw]
         while out.lines and not out.lines[-1][1]:
             out.lines.pop()
         return out
@@ -90,7 +102,7 @@ def parse(text: str) -> Parsed:
             out.warnings.append((n, "без таймкода — клиент пропустит строку"))
             continue
         for at in stamps:
-            timed.append((max(0.0, at - shift), rest.strip()))
+            timed.append((max(0.0, at - shift), strip_timecodes(rest)))
     timed.sort(key=lambda x: x[0])
     out.lines = [(round(a, 2), t) for a, t in timed]
     if not out.lines:
@@ -160,7 +172,10 @@ def for_user(con: sqlite3.Connection, ref: str, user_id: str) -> dict | None:
                     " ORDER BY scope = 'all' LIMIT 1", (ref, user_id)).fetchone()
     if r is None:
         return None
-    return {"ref": ref, "synced": bool(r["synced"]), "text": r["text"], "source": "sonar", "updated_at": r["set_at"]}
+    text = r["text"]
+    if not r["synced"]:   # обычный текст клиенты показывают как есть — таймкодов в нём быть не должно
+        text = "\n".join(strip_timecodes(x) for x in text.split("\n"))
+    return {"ref": ref, "synced": bool(r["synced"]), "text": text, "source": "sonar", "updated_at": r["set_at"]}
 
 
 # ---- промахи клиентов ----

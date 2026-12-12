@@ -95,6 +95,12 @@ def test_own_text_for_all_wins_and_drops_timecodes(con):
     assert net.calls == []
 
 
+def test_public_text_has_no_word_timecodes(con):
+    lyrics.set_override(con, "sc:2", "all", "[00:24.329]BU[00:24.329]SHI,[00:24.631] [00:00.000]а,[00:25.241] "
+                        "[00:00.000]слу[00:25.943]шай,", "admin", "folzy")
+    assert find(pl.PublicLyrics(FakeNet()), con, ref="sc:2") == {"source": "sonar", "plain": "BUSHI, а, слушай,"}
+
+
 def test_personal_override_is_not_public(con):
     lyrics.set_override(con, "sc:1", "42", "Только моё", "admin", "folzy")
     net = FakeNet(hits=[hit("Дежавю", "Кизару", SONG)])
