@@ -24,6 +24,17 @@ export function tauFor(fast: boolean, louder: boolean): number {
   return louder ? RISE_MS : FAST_MS
 }
 
+/** Постоянная времени усиления, с. В начале трека убавляем быстро (0,1 с), прибавляем за 0,3 с. После перехода
+ *  (сведение, кроссфейд) новый трек уже звучит — быстрый догон слышен как резкий спад громкости на 1–2 дБ, поэтому
+ *  там усиление едет за `AFTER_HOLD_TAU_SEC` в обе стороны (оценка при этом догоняет так же быстро). */
+export function gainTauSec(fast: boolean, down: boolean, afterHold: boolean): number {
+  if (!fast) return 1.2
+  if (afterHold) return AFTER_HOLD_TAU_SEC
+  return down ? 0.1 : 0.3
+}
+
+export const AFTER_HOLD_TAU_SEC = 1
+
 /** Сглаживание оценки: за `dtMs` к новому замеру с постоянной времени `tauMs`. */
 export function smooth(prev: number, sample: number, dtMs: number, tauMs: number): number {
   const k = 1 - Math.exp(-dtMs / tauMs)
@@ -55,6 +66,8 @@ export class Leveler {
   private timer: ReturnType<typeof setInterval> | null = null
   private on = false
   private held = false
+  /** Быстрое окно открыто концом перехода, а не новым треком: усиление — без резкого догона. */
+  private afterHold = false
 
   constructor(private ctx: AudioContext) {
     this.node = ctx.createGain()
@@ -86,13 +99,17 @@ export class Leveler {
    *  хвост старого трека иначе тянет усиление вверх, и новый трек стартует громче нужного. После перехода
    *  оценка снова догоняет быстро. */
   hold(on: boolean) {
-    if (this.held && !on) this.since = performance.now()
+    if (this.held && !on) {
+      this.since = performance.now()
+      this.afterHold = true
+    }
     this.held = on
   }
 
   /** Новый трек — первые секунды оценка догоняет быстрее. */
   trackChanged() {
     this.since = performance.now()
+    this.afterHold = false
   }
 
   private step() {
@@ -104,8 +121,8 @@ export class Leveler {
     const louder = this.level === null || db > this.level
     this.level = this.level === null ? db : smooth(this.level, db, STEP_MS, tauFor(fast, louder))
     const gain = 10 ** (gainFor(this.level) / 20)
-    // убавить в начале трека — быстро, прибавить — как раньше
+    // убавить в начале трека — быстро, прибавить — как раньше; после перехода — плавно (`gainTauSec`)
     const down = gain < this.node.gain.value
-    this.node.gain.setTargetAtTime(gain, this.ctx.currentTime, fast ? (down ? 0.1 : 0.3) : 1.2)
+    this.node.gain.setTargetAtTime(gain, this.ctx.currentTime, gainTauSec(fast, down, this.afterHold))
   }
 }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { gainFor, MAX_GAIN_DB, MIN_GAIN_DB, rmsDb, smooth, TARGET_DB, tauFor } from './leveler'
+import { AFTER_HOLD_TAU_SEC, gainFor, gainTauSec, MAX_GAIN_DB, MIN_GAIN_DB, rmsDb, smooth, TARGET_DB, tauFor } from './leveler'
 
 describe('нормализация громкости', () => {
   it('тихое поднимает, громкое опускает, с пределами', () => {
@@ -29,5 +29,23 @@ describe('нормализация громкости', () => {
     // а тихий после громкого прибавляется не спеша, как раньше
     expect(tauFor(true, false)).toBeGreaterThan(tauFor(true, true))
     expect(tauFor(false, true)).toBe(tauFor(false, false))
+  })
+})
+
+describe('усиление после перехода', () => {
+  it('в начале нового трека убавляет быстро, прибавляет за 0,3 с', () => {
+    expect(gainTauSec(true, true, false)).toBe(0.1)
+    expect(gainTauSec(true, false, false)).toBe(0.3)
+  })
+
+  it('после сведения или кроссфейда не даёт резкого спада: обе стороны плавно', () => {
+    expect(gainTauSec(true, true, true)).toBe(AFTER_HOLD_TAU_SEC)
+    expect(gainTauSec(true, false, true)).toBe(AFTER_HOLD_TAU_SEC)
+    expect(AFTER_HOLD_TAU_SEC).toBeGreaterThanOrEqual(0.8)
+  })
+
+  it('вне быстрого окна — медленно', () => {
+    expect(gainTauSec(false, true, true)).toBe(1.2)
+    expect(gainTauSec(false, false, false)).toBe(1.2)
   })
 })
