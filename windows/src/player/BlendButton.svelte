@@ -346,6 +346,7 @@
   }
   .card {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: 3px;
     padding: 10px 12px;
     border-radius: 12px;
@@ -359,10 +360,10 @@
     color: var(--text);
     font-size: calc(13px * var(--fs, 1));
   }
+  /* длинные названия переносятся, а не режутся многоточием (владелец, 2026-12-12) */
   .card span {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    overflow-wrap: anywhere;
+    line-height: 1.35;
   }
   .acts {
     display: grid;
