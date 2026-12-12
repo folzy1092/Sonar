@@ -173,6 +173,14 @@ final class LyricsStoreTests: XCTestCase {
         XCTAssertNotNil(cache.get("sc:fresh"))
     }
 
+    func testCacheSanitizesOldTimecodes() {
+        let cache = LyricsCache(directory: tempDirectory())
+        let dirty = Lyrics(lines: [LyricLine(id: 0, start: 1, end: 2, text: "Я,[00:22.064] [00:00.000]а", words: [])],
+                           synced: true, source: Lyrics.lrclib)
+        cache.put("sc:dirty", dirty)
+        XCTAssertEqual(cache.get("sc:dirty")?.lyrics?.lines.first?.text, "Я, а")
+    }
+
     func testShowingExtendsCacheLife() {
         let dir = tempDirectory()
         let cache = LyricsCache(directory: dir)

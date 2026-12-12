@@ -47,6 +47,8 @@ struct LyricsCache: Sendable {
     /// Запись из кэша; попадание продлевает срок хранения.
     func get(_ ref: String, now: Date = Date()) -> Entry? {
         guard var entry = read(file(for: ref)), entry.ref == ref else { return nil }
+        // файл, записанный старым разбором, мог хранить таймкоды в тексте — чистим при чтении (и перезаписываем чистым)
+        entry.lyrics = entry.lyrics.map(LyricsParser.sanitize)
         entry.usedAt = now
         write(entry)
         return entry

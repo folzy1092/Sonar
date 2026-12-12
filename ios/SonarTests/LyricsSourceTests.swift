@@ -83,7 +83,68 @@ final class LyricsSourceTests: XCTestCase {
 
     func testLRCCarriageReturnsAndJunk() {
         let l = LyricsParser.parseLRC("[00:00.50]\r\n[00:01.00]Раз\r\nмусор без тега\r\n[00:02.00]Два [00:03.00] не тег", trackLength: 0)
-        XCTAssertEqual(l.map(\.text), ["Раз", "Два [00:03.00] не тег"]) // пустая строка в начале убрана
+        // пустая строка в начале убрана; [00:03.00] посреди строки — тег слова, в текст он не попадает
+        XCTAssertEqual(l.map(\.text), ["Раз", "Два не тег"])
+    }
+
+    private func wordTexts(_ line: LyricLine) -> [String] { line.words.map(\.text) }
+
+    func testSquareWordTagsBecomeWords() {
+        let lrc = "[00:22.064]Я,[00:22.064] [00:00.000]а[00:23.774]\n"
+            + "[00:24.329]BU[00:24.329]SHI,[00:24.631] [00:00.000]а,[00:25.241] [00:00.000]слу[00:25.943]шай,"
+        let l = LyricsParser.parseLRC(lrc, trackLength: 60)
+        XCTAssertEqual(l.count, 2)
+        XCTAssertEqual(l[0].text, "Я, а")
+        XCTAssertEqual(l[1].text, "BUSHI, а, слушай,")
+        for line in l {
+            XCTAssertFalse(line.text.contains("[") || line.text.contains("]"))
+            XCTAssertTrue(zip(line.words, line.words.dropFirst()).allSatisfy { $1.start >= $0.start }, "время слов по порядку")
+            XCTAssertTrue(line.words.allSatisfy { !$0.text.contains("[") })
+        }
+        XCTAssertEqual(wordTexts(l[0]), ["Я,", "а"])
+        XCTAssertEqual(wordTexts(l[1]), ["BU", "SHI,", "а,", "слу", "шай,"])
+        XCTAssertEqual(l[0].words[1].duration, 1.71, accuracy: 1e-6) // конец «а» — 00:23.774
+        let w = l[1].words
+        XCTAssertEqual(w[4].start, 25.943, accuracy: 1e-6)
+        XCTAssertTrue(w[2].spaceAfter)
+        XCTAssertFalse(w[3].spaceAfter)
+        // мусорный 00:00.000 слова не даёт
+        XCTAssertTrue(l.flatMap(\.words).allSatisfy { $0.start > 20 })
+    }
+
+    func testGarbageAndOutOfOrderTagsGiveCleanText() {
+        // только мусор — слов нет, текст чистый
+        var l = LyricsParser.parseLRC("[00:10.00]Привет [00:00.000]мир", trackLength: 0)
+        XCTAssertEqual(l[0].text, "Привет мир")
+        XCTAssertTrue(l[0].words.isEmpty)
+        // время слов не по порядку — без пословной синхронизации
+        l = LyricsParser.parseLRC("[00:30.00]раз[00:31.00] два[00:30.50] три", trackLength: 0)
+        XCTAssertEqual(l[0].text, "раз два три")
+        XCTAssertTrue(l[0].words.isEmpty)
+        // время раньше строки больше чем на секунду — мусор
+        l = LyricsParser.parseLRC("[01:00.00]а[00:20.00]б", trackLength: 0)
+        XCTAssertEqual(l[0].text, "аб")
+        XCTAssertTrue(l[0].words.isEmpty)
+        // угловые теги вне порядка
+        l = LyricsParser.parseLRC("[00:05.00]<00:06.00>а <00:05.50>б", trackLength: 0)
+        XCTAssertEqual(l[0].text, "а б")
+        XCTAssertTrue(l[0].words.isEmpty)
+    }
+
+    func testTimecodesNeverReachText() {
+        XCTAssertEqual(LyricsParser.stripTimecodes("а  [00:01.5] б <00:02.00> , в"), "а б, в")
+        let p = LyricsParser.plainLines("Строка [00:12.345] раз\n<00:01.00>Два")
+        XCTAssertEqual(p.map(\.text), ["Строка раз", "Два"])
+        // кэш со старым разбором
+        let old = Lyrics(
+            lines: [LyricLine(id: 0, start: 22, end: 23, text: "Я,[00:22.064] [00:00.000]а[00:23.774]",
+                              words: [LyricWord(start: 22, end: 23, text: "Я,[00:22.064]"),
+                                      LyricWord(start: 23, end: 23.5, text: "[00:00.000]")])],
+            synced: true, wordSynced: true, source: Lyrics.lrclib)
+        let clean = LyricsParser.sanitize(old)
+        XCTAssertEqual(clean.lines[0].text, "Я, а")
+        XCTAssertEqual(wordTexts(clean.lines[0]), ["Я,"])
+        XCTAssertTrue(clean.wordSynced)
     }
 
     func testPlainTextCollapsesBlankLines() {

@@ -3,13 +3,24 @@ import Foundation
 /// Разбор текстов: LRC (lrclib, NetEase), YRC (пословный NetEase), обычный текст (plain lrclib, Genius).
 /// Порт `parse_lrc` / `plain_lines` из `windows/src-tauri/src/lyrics/mod.rs` и `parse_yrc` из `netease.rs`.
 /// Android — `core/lyrics/LyricsParser.kt` (без YRC): правила разбора менять в трёх местах: ПК, iOS, Android.
+/// Слова в строке: `<мм:сс.xx>` и `[мм:сс.xxx]`, таймкоды в показанный текст не попадают никогда (`stripTimecodes`, `sanitize`).
 enum LyricsParser {
     /// Последняя строка длится до конца трека, но не дольше 10 с.
     static let lastLineMax = 10.0
 
+    /// Квадратный тег со временем раньше строки больше чем на столько секунд — мусор.
+    private static let garbageMargin = 1.0
+
     private static let timeTag = Pattern(#"\[(\d+):(\d+(?:[.:]\d+)?)\]"#)
-    private static let wordTag = Pattern(#"<(\d+):(\d+(?:[.:]\d+)?)>"#)
+    /// Тег слова внутри строки: `<мм:сс.xx>` (enhanced-LRC) или `[мм:сс.xxx]` (так отдают часть источников).
+    /// Группы 1–2 — угловой, 3–4 — квадратный.
+    private static let wordTag = Pattern(#"<(\d+):(\d+(?:[.:]\d+)?)>|\[(\d+):(\d+(?:[.:]\d+)?)\]"#)
     private static let offsetTag = Pattern(#"(?i)^\[offset:\s*([+-]?\d+)\s*\]"#)
+
+    /// Любой остаток таймкода в тексте: `[мм:сс.xxx]` и `<мм:сс.xx>`.
+    private static let strayTag = Pattern(#"\[\d+:\d+(?:[.:]\d+)?\]|<\d+:\d+(?:[.:]\d+)?>"#)
+    private static let spaceRun = Pattern(#"\s{2,}"#)
+    private static let spaceBeforeComma = Pattern(#"\s+,"#)
 
     private static func seconds(_ m: String, _ s: String) -> Double {
         (Double(m) ?? 0) * 60 + (Double(s.replacingOccurrences(of: ":", with: ".")) ?? 0)
@@ -35,27 +46,79 @@ enum LyricsParser {
         var words: [RawWord]
     }
 
-    /// Слова enhanced-LRC (`<mm:ss.xx>слово`). Нет тегов — пустой список.
-    private static func parseWords(_ raw: String, shift: Double) -> (String, [RawWord]) {
+    /// Кусок текста строки между тегами; `time` — тег перед ним (`nil` — текст до первого тега).
+    private struct Segment {
+        var time: Double?
+        var text: String
+    }
+
+    /// Текст для показа без таймкодов: вырезает `[мм:сс.xxx]` и `<мм:сс.xx>`, схлопывает пробелы,
+    /// убирает пробел перед запятой.
+    static func stripTimecodes(_ s: String) -> String {
+        let t = spaceRun.replaceAll(strayTag.replaceAll(s, with: ""), with: " ")
+        return spaceBeforeComma.replaceAll(t, with: ",").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Вычистить таймкоды из готового текста (кэш, записанный старым разбором). Слова, ставшие пустыми, выбрасываются.
+    static func sanitize(_ lyrics: Lyrics) -> Lyrics {
+        var out = lyrics
+        out.lines = lyrics.lines.map { line in
+            var line = line
+            line.words = line.words.compactMap { word in
+                guard strayTag.matches(word.text) else { return word }
+                var word = word
+                word.text = strayTag.replaceAll(word.text, with: "").trimmingCharacters(in: .whitespacesAndNewlines)
+                return word.text.isEmpty ? nil : word
+            }
+            line.text = stripTimecodes(line.text)
+            return line
+        }
+        return out
+    }
+
+    /// Слова внутри строки: теги `<мм:сс.xx>` (enhanced-LRC) и `[мм:сс.xxx]` — тег стоит перед своим словом.
+    /// `lineStart` — время строки (сырое, без `[offset]`), `shift` — сдвиг. Нет тегов — пустой список.
+    ///
+    /// Мусор не показываем никогда: квадратный тег `[00:00.000]` и с временем раньше строки минус 1 с выбрасывается,
+    /// а текст вокруг него склеивается. Текст до первого тега — слово на времени строки. Время слов не по порядку —
+    /// пословной синхронизации нет, текст чистый.
+    private static func parseWords(_ raw: String, shift: Double, lineStart: Double) -> (String, [RawWord]) {
         let text = raw as NSString
-        let tags = wordTag.matchRanges(raw)
-        if tags.isEmpty { return (raw.trimmingCharacters(in: .whitespaces), []) }
-        var words: [RawWord] = []
-        for (i, tag) in tags.enumerated() {
+        var segments = [Segment(time: nil, text: "")]
+        var pos = 0
+        for tag in wordTag.matchRanges(raw) {
             let whole = tag[0]
-            let chunkStart = whole.location + whole.length
-            let chunkEnd = i + 1 < tags.count ? tags[i + 1][0].location : text.length
-            let chunk = text.substring(with: NSRange(location: chunkStart, length: chunkEnd - chunkStart))
-            let body = chunk.trimmingCharacters(in: .whitespaces)
-            let time = max(0, seconds(text.substring(with: tag[1]), text.substring(with: tag[2])) - shift)
+            segments[segments.count - 1].text += text.substring(with: NSRange(location: pos, length: whole.location - pos))
+            pos = whole.location + whole.length
+            let square = tag[3].location != NSNotFound
+            let time = square
+                ? seconds(text.substring(with: tag[3]), text.substring(with: tag[4]))
+                : seconds(text.substring(with: tag[1]), text.substring(with: tag[2]))
+            if square, time <= 0 || time < lineStart - garbageMargin { continue }
+            segments.append(Segment(time: time, text: ""))
+        }
+        segments[segments.count - 1].text += text.substring(from: pos)
+        if segments.count == 1 { return (stripTimecodes(segments[0].text), []) }
+        let tagTimes = segments.compactMap(\.time)
+        if zip(tagTimes, tagTimes.dropFirst()).contains(where: { $1 < $0 }) {
+            return (stripTimecodes(segments.map(\.text).joined()), [])
+        }
+        let firstTime = min(tagTimes[0], lineStart)
+        var words: [RawWord] = []
+        for segment in segments {
+            let time = max(0, (segment.time ?? firstTime) - shift)
+            let chunk = segment.text
+            let body = chunk.trimmingCharacters(in: .whitespacesAndNewlines)
+            // пробел в начале куска — пробел после предыдущего слова
+            if chunk.first?.isWhitespace == true, !words.isEmpty { words[words.count - 1].spaceAfter = true }
             if body.isEmpty {
                 // пустой тег в конце строки — конец последнего слова
-                if !words.isEmpty { words[words.count - 1].end = max(time, words[words.count - 1].start) }
+                if segment.time != nil, !words.isEmpty { words[words.count - 1].end = max(time, words[words.count - 1].start) }
                 continue
             }
-            words.append(RawWord(start: time, end: -1, text: body, spaceAfter: chunk.hasSuffix(" ") || chunk.hasSuffix("\t")))
+            words.append(RawWord(start: time, end: -1, text: body, spaceAfter: chunk.last?.isWhitespace == true))
         }
-        let joined = words.map { $0.spaceAfter ? $0.text + " " : $0.text }.joined().trimmingCharacters(in: .whitespaces)
+        let joined = stripTimecodes(words.map { $0.spaceAfter ? $0.text + " " : $0.text }.joined())
         return (joined, words)
     }
 
@@ -83,7 +146,7 @@ enum LyricsParser {
                 times.append(seconds(text.substring(with: tag[1]), text.substring(with: tag[2])))
             }
             if times.isEmpty { continue }
-            let (body, words) = parseWords(text.substring(from: end), shift: shift)
+            let (body, words) = parseWords(text.substring(from: end), shift: shift, lineStart: times.min() ?? 0)
             for t in times {
                 let time = max(0, t - shift)
                 // у повтора строки (несколько таймкодов) слова сдвигаются вместе с ней
@@ -141,7 +204,7 @@ enum LyricsParser {
     static func plainLines(_ text: String) -> [LyricLine] {
         var out: [LyricLine] = []
         for raw in text.split(omittingEmptySubsequences: false, whereSeparator: { $0 == "\n" || $0 == "\r\n" }) {
-            let t = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            let t = stripTimecodes(String(raw))
             if t.isEmpty, out.last.map({ $0.text.isEmpty }) ?? true { continue }
             out.append(LyricLine(id: out.count, start: 0, end: 0, text: t, words: [], isBackground: isBackground(t)))
         }
