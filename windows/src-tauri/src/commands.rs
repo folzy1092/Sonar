@@ -840,7 +840,9 @@ pub async fn lyrics(
   if let Some((json, at)) = cached {
     match json {
       Some(j) => {
-        if let Ok(l) = serde_json::from_str::<Lyrics>(&j) {
+        if let Ok(mut l) = serde_json::from_str::<Lyrics>(&j) {
+          // кэш мог записать старый разбор с таймкодами в тексте
+          lyrics::sanitize(&mut l);
           // свой текст могли добавить, поменять или снять в админке — сверяем фоном, кэш отдаём сразу
           if !crate::offline::is_on() && lyrics::server::take_recheck(&track.ref_, crate::store::now_ms()) {
             tauri::async_runtime::spawn(recheck_own(app.clone(), core.inner().clone(), track.clone(), l.clone()));

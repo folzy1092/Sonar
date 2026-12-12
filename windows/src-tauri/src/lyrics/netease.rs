@@ -41,7 +41,8 @@ pub fn parse_yrc(text: &str) -> Vec<Line> {
       let next = after.find('(').unwrap_or(after.len());
       let chunk = &after[..next];
       if let (Some(ws), Some(wd)) = (tag.first().and_then(|v| v.parse::<f64>().ok()), tag.get(1).and_then(|v| v.parse::<f64>().ok())) {
-        let w = chunk.trim();
+        let w = super::strip_timecodes(chunk);
+        let w = w.as_str();
         if !w.is_empty() {
           words.push(Word {
             time: ws / 1000.0,

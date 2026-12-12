@@ -83,11 +83,44 @@ impl Meta {
 // ——— LRC ———
 
 static TIME_TAG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\[(\d+):(\d+(?:[.:]\d+)?)\]").unwrap());
-static WORD_TAG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"<(\d+):(\d+(?:[.:]\d+)?)>").unwrap());
+/// Тег слова внутри строки: `<mm:ss.xx>` (enhanced-LRC) или `[mm:ss.xxx]` (так отдают часть источников).
+/// Группы 1–2 — угловой тег, 3–4 — квадратный.
+static WORD_TAG: LazyLock<Regex> =
+  LazyLock::new(|| Regex::new(r"<(\d+):(\d+(?:[.:]\d+)?)>|\[(\d+):(\d+(?:[.:]\d+)?)\]").unwrap());
 static OFFSET_TAG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^\[offset:\s*([+-]?\d+)\s*\]").unwrap());
+/// Любой остаток таймкода в тексте: `[mm:ss.xxx]` и `<mm:ss.xx>`.
+static STRAY_TAG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\[\d+:\d+(?:[.:]\d+)?\]|<\d+:\d+(?:[.:]\d+)?>").unwrap());
+static SPACE_RUN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\s{2,}").unwrap());
+static SPACE_BEFORE_COMMA: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\s+,").unwrap());
 
 fn seconds(m: &str, s: &str) -> f64 {
   m.parse::<f64>().unwrap_or(0.0) * 60.0 + s.replace(':', ".").parse::<f64>().unwrap_or(0.0)
+}
+
+/// Текст для показа без таймкодов: вырезает `[mm:ss.xxx]` и `<mm:ss.xx>`, схлопывает пробелы, убирает пробел
+/// перед запятой. Единственное место, где это делается: `parse_lrc`, `plain_lines`, YRC, чтение кэша.
+pub fn strip_timecodes(s: &str) -> String {
+  let t = STRAY_TAG.replace_all(s, "");
+  let t = SPACE_RUN.replace_all(&t, " ");
+  SPACE_BEFORE_COMMA.replace_all(&t, ",").trim().to_string()
+}
+
+/// Вычистить таймкоды из готового текста (кэш, записанный старым разбором). Слова, ставшие пустыми, выбрасываются.
+pub fn sanitize(l: &mut Lyrics) {
+  for line in &mut l.lines {
+    line.text = strip_timecodes(&line.text);
+    if let Some(ws) = line.words.as_mut() {
+      for w in ws.iter_mut() {
+        if STRAY_TAG.is_match(&w.text) {
+          w.text = STRAY_TAG.replace_all(&w.text, "").trim().to_string();
+        }
+      }
+      ws.retain(|w| !w.text.is_empty());
+      if ws.is_empty() {
+        line.words = None;
+      }
+    }
+  }
 }
 
 /// Строка целиком в скобках — бэк-вокал.
@@ -96,24 +129,51 @@ fn is_background(text: &str) -> bool {
   t.len() > 2 && t.starts_with('(') && t.ends_with(')')
 }
 
-/// Слова enhanced-LRC (`<mm:ss.xx>слово`). Нет тегов — None. Длительности слов считаются потом.
-fn parse_words(raw: &str, shift: f64) -> (String, Option<Vec<Word>>) {
-  let tags: Vec<_> = WORD_TAG.captures_iter(raw).collect();
-  if tags.is_empty() {
-    return (raw.trim().to_string(), None);
-  }
-  let mut words = Vec::new();
-  for (i, c) in tags.iter().enumerate() {
+/// Слова внутри строки: теги `<mm:ss.xx>` (enhanced-LRC) и `[mm:ss.xxx]` — тег стоит перед своим словом.
+/// `line_t` — время строки (сырое, без `[offset]`), `shift` — сдвиг. Нет тегов — None.
+///
+/// Мусор не показываем никогда: квадратный тег `[00:00.000]` и с временем раньше строки минус 1 с выбрасывается,
+/// а текст вокруг него склеивается. Текст до первого тега — слово на времени строки. Время слов не по порядку —
+/// пословной синхронизации нет, текст чистый. Длительности слов считаются потом (`fill_durations`).
+fn parse_words(raw: &str, shift: f64, line_t: f64) -> (String, Option<Vec<Word>>) {
+  let mut segs: Vec<(Option<f64>, String)> = vec![(None, String::new())];
+  let mut pos = 0;
+  for c in WORD_TAG.captures_iter(raw) {
     let m = c.get(0).unwrap();
-    let end = tags.get(i + 1).map(|n| n.get(0).unwrap().start()).unwrap_or(raw.len());
-    let chunk = &raw[m.end()..end];
+    segs.last_mut().unwrap().1.push_str(&raw[pos..m.start()]);
+    pos = m.end();
+    let square = c.get(3).is_some();
+    let t = if square { seconds(&c[3], &c[4]) } else { seconds(&c[1], &c[2]) };
+    if square && (t <= 0.0 || t < line_t - 1.0) {
+      continue;
+    }
+    segs.push((Some(t), String::new()));
+  }
+  segs.last_mut().unwrap().1.push_str(&raw[pos..]);
+  if segs.len() == 1 {
+    return (strip_timecodes(&segs[0].1), None);
+  }
+  let plain = || strip_timecodes(&segs.iter().map(|s| s.1.as_str()).collect::<String>());
+  let tag_times: Vec<f64> = segs.iter().filter_map(|s| s.0).collect();
+  if tag_times.windows(2).any(|w| w[1] < w[0]) {
+    return (plain(), None);
+  }
+  let first_t = tag_times[0].min(line_t);
+  let mut words: Vec<Word> = Vec::new();
+  for (t, chunk) in &segs {
+    let time = (t.unwrap_or(first_t) - shift).max(0.0);
     let text = chunk.trim();
-    let time = (seconds(&c[1], &c[2]) - shift).max(0.0);
+    if chunk.starts_with(char::is_whitespace) {
+      if let Some(w) = words.last_mut() {
+        w.has_space_after = true;
+      }
+    }
     if text.is_empty() {
       // пустой тег в конце строки — конец последнего слова
-      if let Some(last) = words.last_mut() {
-        let w: &mut Word = last;
-        w.duration = (time - w.time).max(0.0);
+      if t.is_some() {
+        if let Some(w) = words.last_mut() {
+          w.duration = (time - w.time).max(0.0);
+        }
       }
       continue;
     }
@@ -122,11 +182,11 @@ fn parse_words(raw: &str, shift: f64) -> (String, Option<Vec<Word>>) {
       duration: -1.0,
       text: text.to_string(),
       is_background: is_background(text),
-      has_space_after: chunk.ends_with(' ') || chunk.ends_with('\t'),
+      has_space_after: chunk.ends_with(char::is_whitespace),
     });
   }
   let text = words.iter().map(|w| if w.has_space_after { format!("{} ", w.text) } else { w.text.clone() }).collect::<String>();
-  let text = text.trim().to_string();
+  let text = strip_timecodes(&text);
   if words.is_empty() { (text, None) } else { (text, Some(words)) }
 }
 
@@ -159,7 +219,8 @@ pub fn parse_lrc(text: &str, track_len: f64) -> Vec<Line> {
     if times.is_empty() {
       continue;
     }
-    let (body, words) = parse_words(&raw[end..], shift);
+    let line_t = times.iter().copied().fold(f64::INFINITY, f64::min);
+    let (body, words) = parse_words(&raw[end..], shift, line_t);
     for t in times {
       let time = (t - shift).max(0.0);
       // у повтора строки (несколько таймкодов) слова сдвигаются вместе с ней
@@ -218,7 +279,8 @@ fn fill_durations(lines: &mut [Line], track_len: f64) {
 pub fn plain_lines(text: &str) -> Vec<Line> {
   let mut out: Vec<Line> = Vec::new();
   for raw in text.lines() {
-    let t = raw.trim();
+    let t = strip_timecodes(raw);
+    let t = t.as_str();
     if t.is_empty() && out.last().is_none_or(|l| l.text.is_empty()) {
       continue;
     }
@@ -394,6 +456,78 @@ mod tests {
     assert!((w[1].duration - 0.9).abs() < 1e-9);
     let w2 = l[1].words.as_ref().unwrap();
     assert!((w2[0].duration - 2.0).abs() < 1e-9);
+  }
+
+  fn word_texts(l: &Line) -> Vec<&str> {
+    l.words.as_ref().unwrap().iter().map(|w| w.text.as_str()).collect()
+  }
+
+  #[test]
+  fn lrc_square_word_tags_become_words() {
+    let lrc = "[00:22.064]Я,[00:22.064] [00:00.000]а[00:23.774]\n\
+               [00:24.329]BU[00:24.329]SHI,[00:24.631] [00:00.000]а,[00:25.241] [00:00.000]слу[00:25.943]шай,";
+    let l = parse_lrc(lrc, 60.0);
+    assert_eq!(l.len(), 2);
+    assert_eq!(l[0].text, "Я, а");
+    assert_eq!(l[1].text, "BUSHI, а, слушай,");
+    for line in &l {
+      assert!(!line.text.contains('[') && !line.text.contains(']'));
+      let w = line.words.as_ref().unwrap();
+      assert!(w.windows(2).all(|p| p[1].time >= p[0].time), "время слов по порядку: {w:?}");
+      assert!(w.iter().all(|x| !x.text.contains('[')));
+    }
+    assert_eq!(word_texts(&l[0]), vec!["Я,", "а"]);
+    assert_eq!(word_texts(&l[1]), vec!["BU", "SHI,", "а,", "слу", "шай,"]);
+    assert!((l[0].words.as_ref().unwrap()[1].duration - 1.71).abs() < 1e-9); // конец «а» — 00:23.774
+    let w = l[1].words.as_ref().unwrap();
+    assert!((w[4].time - 25.943).abs() < 1e-9);
+    assert!(w[2].has_space_after && !w[3].has_space_after);
+    // мусорный 00:00.000 слова не даёт
+    assert!(l.iter().flat_map(|x| x.words.iter().flatten()).all(|w| w.time > 20.0));
+  }
+
+  #[test]
+  fn lrc_garbage_and_out_of_order_tags_give_clean_text() {
+    // только мусор — слов нет, текст чистый
+    let l = parse_lrc("[00:10.00]Привет [00:00.000]мир", 0.0);
+    assert_eq!(l[0].text, "Привет мир");
+    assert_eq!(l[0].words.as_ref().map(|w| w.len()), None);
+    // время слов не по порядку — без пословной синхронизации
+    let l = parse_lrc("[00:30.00]раз[00:31.00] два[00:30.50] три", 0.0);
+    assert_eq!(l[0].text, "раз два три");
+    assert!(l[0].words.is_none());
+    // время раньше строки больше чем на секунду — мусор
+    let l = parse_lrc("[01:00.00]а[00:20.00]б", 0.0);
+    assert_eq!(l[0].text, "аб");
+    assert!(l[0].words.is_none());
+    // угловые теги вне порядка
+    let l = parse_lrc("[00:05.00]<00:06.00>а <00:05.50>б", 0.0);
+    assert_eq!(l[0].text, "а б");
+    assert!(l[0].words.is_none());
+  }
+
+  #[test]
+  fn timecodes_never_reach_text() {
+    assert_eq!(strip_timecodes("а  [00:01.5] б <00:02.00> , в"), "а б, в");
+    let p = plain_lines("Строка [00:12.345] раз\n<00:01.00>Два");
+    assert_eq!(p[0].text, "Строка раз");
+    assert_eq!(p[1].text, "Два");
+    // кэш со старым разбором
+    let mut l = Lyrics {
+      is_synced: true,
+      source: "lrclib".into(),
+      lines: vec![Line {
+        time: 22.0,
+        duration: 1.0,
+        text: "Я,[00:22.064] [00:00.000]а[00:23.774]".into(),
+        translation: None,
+        agent: None,
+        is_background: false,
+        words: None,
+      }],
+    };
+    sanitize(&mut l);
+    assert_eq!(l.lines[0].text, "Я, а");
   }
 
   #[test]
