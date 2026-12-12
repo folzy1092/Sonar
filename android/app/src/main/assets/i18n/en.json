@@ -606,6 +606,7 @@
  "Далее": "Up next",
  "Далее · {name}": "Up next · {name}",
  "Дальше": "Next",
+ "Дальше: {title} · {artist}": "Next: {title} · {artist}",
  "Данные": "Data",
  "Дата выхода": "Release date",
  "Два цвета": "Two colours",

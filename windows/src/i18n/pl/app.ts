@@ -103,6 +103,7 @@ export default {
   'Восстановить': 'Przywróć',
   'Развернуть': 'Maksymalizuj',
   'Дальше': 'Dalej',
+  'Дальше: {title} · {artist}': 'Dalej: {title} · {artist}',
   'Sonar Mix': 'Sonar Mix',
   'Играет': 'Gra teraz',
   'Нецензурная лексика': 'Wulgarne treści',

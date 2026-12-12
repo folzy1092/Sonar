@@ -144,11 +144,13 @@
     opacity: 1;
   }
   /* Тонкий: волосок, ручка только при наведении */
+  /* высота ряда не меняется при наведении / перетаскивании (иначе всё ниже дёргается на 1 px) — толще через transform */
   .s-thin input {
-    height: 2px;
+    height: 3px;
+    transform: scaleY(0.67);
   }
   .s-thin:hover input {
-    height: 3px;
+    transform: none;
   }
   /* Плавный: толстая мягкая полоса без ручки, светится заливка */
   .s-smooth input {

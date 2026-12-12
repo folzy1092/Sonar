@@ -10,11 +10,14 @@
   import { sidePane } from '../app/side-pane.svelte'
   import { player } from '../player/player.svelte'
   import { settings } from '../lib/settings.svelte'
+  import { fade } from 'svelte/transition'
   import { pop } from '../lib/motion'
   import { t } from '../lib/i18n.svelte'
   import { nextUpRise, nextUpSide } from './next-up'
 
-  let { float = false }: { float?: boolean } = $props()
+  // `line` — страница плеера: не карточка, а одна мелкая строка «Дальше: название · артист» под артистом;
+  // место под неё занято всегда (фиксированная высота), чтобы шапка не прыгала, когда строка появляется
+  let { float = false, line = false }: { float?: boolean; line?: boolean } = $props()
 
   const next = $derived(player.upNext[0] ?? null)
   const left = $derived((player.durationMs || player.current?.duration_ms || 0) - player.positionMs)
@@ -23,7 +26,15 @@
   const rise = $derived(nextUpRise(side))
 </script>
 
-{#if shown && next}
+{#if line}
+  <div class="slot" data-no-seek>
+    {#if shown && next}
+      <p class="line" title={`${next.title} · ${next.artist}`} transition:fade={{ duration: 200 }}>
+        {t('Дальше: {title} · {artist}', { title: next.title, artist: next.artist })}
+      </p>
+    {/if}
+  </div>
+{:else if shown && next}
   <div class="next" data-no-seek class:float class:below={side === 'below'} in:pop={{ y: rise, duration: 240 }} out:pop={{ y: rise, duration: 240 }}>
     <Cover url={next.cover_url} size={32} radius="8px" />
     <span class="meta">
@@ -35,6 +46,24 @@
 {/if}
 
 <style>
+  .slot {
+    position: relative;
+    align-self: stretch;
+    height: calc(12px * var(--fs, 1) * 1.5);
+    margin-top: 2px;
+    min-width: 0;
+  }
+  .line {
+    position: absolute;
+    inset: 0;
+    margin: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    font-size: calc(12px * var(--fs, 1));
+    line-height: 1.5;
+    color: var(--text-2);
+  }
   .next {
     display: inline-flex;
     align-items: center;

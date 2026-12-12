@@ -45,10 +45,15 @@
   // стиль страницы (Плеер → Вид): обычный — обложка 320 px; большой — на всю колонку; пластинка —
   // круглая наклейка на виниле (≈ 62 % диска)
   const pstyle = $derived(settings.get('player.style'))
-  let artW = $state(320)
-  /** Высота правой колонки — «Большая» обложка вровень с ней (не длиннее). */
+  /** Ширина блока «обложка + колонка» — обложка не шире 48 % (узкое окно). */
+  let topW = $state(0)
+  /** Высота правой колонки вместе с верхним отступом — обложка квадратная вровень с ней. */
   let sideH = $state(0)
-  const coverSize = $derived(pstyle === 'large' ? Math.max(320, artW) : pstyle === 'vinyl' ? Math.max(320, artW) : 320)
+  /** Верхний отступ колонки (`.side` padding-top): обложка начинается вровень с названием. */
+  const SIDE_TOP = 30
+  const queueSide = $derived(settings.get('queue.show') && settings.get('queue.position') !== 'bottom')
+  const coverMax = $derived(queueSide ? 280 : topW ? Math.floor(topW * 0.48) : 320)
+  const coverSize = $derived(sideH ? Math.max(200, Math.min(sideH - SIDE_TOP, Math.max(200, coverMax))) : 320)
   // очередь: «Ранее» (последние сыгранные), «Сейчас играет», «Далее» как в SoundCloud — своя очередь,
   // ниже тумблер «Авто похожие» и похожие автоплея. Ключ строки — стабильный id элемента очереди:
   // при «вперёд / назад» строки переезжают (animate:glide), а не появляются заново
@@ -92,8 +97,8 @@
 </script>
 
 <div class="layout q-{settings.get('queue.position')}" class:with-queue={settings.get('queue.show')}>
-<div class="top st-{settings.get('player.style')}" style:--side-h={sideH ? `${sideH}px` : null} class:flip={settings.get('player.cover_position') === 'right'}>
-  <div class="art" class:vinyl={pstyle === 'vinyl'} class:spin={player.playing} bind:clientWidth={artW} data-fx-cover data-fx-frame>
+<div class="top st-{settings.get('player.style')}" style:--cover="{coverSize}px" bind:clientWidth={topW} class:flip={settings.get('player.cover_position') === 'right'}>
+  <div class="art" class:vinyl={pstyle === 'vinyl'} class:spin={player.playing} data-fx-cover data-fx-frame>
     <button class="open-full" aria-label={t('Полноэкранный плеер')} title={t('Полноэкранный плеер')} disabled={!track} onclick={() => lyrics.open()}>
       <Cover url={track?.cover_url} size={coverSize} radius={pstyle === 'vinyl' ? '50%' : '18px'} />
       <LoadFx url={track?.cover_url} />
@@ -154,16 +159,7 @@
         {#key playsFrom}<p class="plays-from">{playsFrom}</p>{/key}
       {/if}
       <WhyLine {track} />
-      <NextUp />
-      <!-- что реально играет — своё место под артистом, а не под полосой -->
-      <span class="chips">
-        {#if player.quality}
-          {#key qualityLabel(player.quality, player.via, player.source)}
-            <span class="quality" title={player.source ? t('Выбрано в меню трека: «Играть из»') : t('Что реально играет')}>{qualityLabel(player.quality, player.via, player.source)}</span>
-          {/key}
-        {/if}
-        <OwnSoundChip onopen={() => speed?.show()} />
-      </span>
+      <NextUp line />
     </div>
 
     <div class="seek" class:viz-under={settings.get('player.visualizer') === 'slider'}>
@@ -174,7 +170,16 @@
       <SeekBar times={false} />
       <div class="times">
         <span>{formatTime(player.positionMs)}</span>
-        <span>{formatTime(duration)}</span>
+        <!-- что реально играет и «Свой звук» — маленькими метками у времени окончания -->
+        <span class="end">
+          <OwnSoundChip onopen={() => speed?.show()} />
+          {#if player.quality}
+            {#key qualityLabel(player.quality, player.via, player.source)}
+              <span class="quality" title={player.source ? t('Выбрано в меню трека: «Играть из»') : t('Что реально играет')}>{qualityLabel(player.quality, player.via, player.source)}</span>
+            {/key}
+          {/if}
+          <span>{formatTime(duration)}</span>
+        </span>
       </div>
     </div>
 
@@ -288,15 +293,6 @@
 
 <style>
   /* ---- стиль плеера (Плеер → Вид, player.style) ---- */
-  /* «Большой»: обложка вровень с правой колонкой — верх с названием, низ с громкостью (владелец
-     2026-11-22: раньше тянулась на 48 % ширины и торчала вниз); не меньше обычных 320 px и не шире 48 % */
-  .top.st-large {
-    grid-template-columns: max(320px, min(var(--side-h, 320px), 48%)) minmax(0, 1fr);
-  }
-  .top.st-large .art {
-    margin-top: 0;
-  }
-
   /* «Пластинка»: просто круглая обложка во всю площадь, медленно вращается, пока играет (без диска и
      иглы — владелец 2026-11-22: «не в буквальном смысле»). Пауза — замирает там, где была. */
   .art.vinyl {
@@ -374,7 +370,7 @@
   }
   .layout.q-left .top,
   .layout.q-right .top {
-    grid-template-columns: minmax(200px, 280px) minmax(0, 1fr);
+    grid-template-columns: var(--cover, 280px) minmax(0, 1fr);
   }
   /* обычный вид очереди — компактные строки без обложек */
   .queue.compact :global(.row .art) {
@@ -386,21 +382,22 @@
   }
   .top {
     display: grid;
-    grid-template-columns: 320px minmax(0, 1fr);
+    /* обложка — квадрат высотой с правую колонку (--cover считает скрипт) */
+    grid-template-columns: var(--cover, 320px) minmax(0, 1fr);
     gap: 18px;
     align-items: start;
   }
   /* «Позиция обложки: справа» (player.cover_position) */
   .top.flip {
-    grid-template-columns: minmax(0, 1fr) 320px;
+    grid-template-columns: minmax(0, 1fr) var(--cover, 320px);
   }
   .top.flip .art {
     order: 2;
   }
   .art {
     position: relative;
-    /* обложка чуть ниже — под ней не остаётся пустоты до нижних панелей (решение владельца 2026-11-17) */
-    margin-top: 12px;
+    /* верх обложки — вровень с названием (отступ колонки), низ — с баром громкости */
+    margin-top: 30px;
     border-radius: 18px;
     overflow: hidden;
     box-shadow: var(--mono-glow, none);
@@ -556,38 +553,46 @@
   .times {
     display: flex;
     justify-content: space-between;
+    align-items: baseline;
+    gap: 10px;
+    /* высота не зависит от меток качества и «Свой звук» — строка не прыгает, когда они появляются */
+    height: calc(18px * var(--fs, 1));
     margin-top: 6px;
     font-size: calc(11px * var(--fs, 1));
     color: var(--text-3);
     font-variant-numeric: tabular-nums;
   }
-  /* качество и «Свой звук» — одной строкой под артистом */
+  /* метки качества / «Свой звук» и время окончания — справа, на одной базовой линии */
+  .end {
+    display: flex;
+    align-items: baseline;
+    justify-content: flex-end;
+    gap: 8px;
+    min-width: 0;
+  }
+  .end :global(.own) {
+    flex-shrink: 1;
+    min-width: 0;
+    padding: 0 6px;
+    font-size: calc(9.5px * var(--fs, 1));
+    line-height: 1.4;
+  }
   .plays-from {
     margin: 2px 0 0;
     animation: tab-in var(--normal) var(--ease);
     font-size: calc(12px * var(--fs, 1));
     color: var(--text-3);
   }
-  .chips {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: var(--justify, center);
-    gap: 6px;
-    max-width: 100%;
-  }
-  .chips :global(.own) {
-    margin-top: 8px;
-  }
   .quality {
-    margin-top: 8px;
+    flex-shrink: 0;
     animation: tab-in var(--normal) var(--ease);
-    padding: 1px 7px;
+    padding: 0 6px;
     border-radius: 999px;
     border: 1px solid var(--border-strong);
-    font-size: calc(10px * var(--fs, 1));
+    font-size: calc(9.5px * var(--fs, 1));
     font-weight: 600;
     letter-spacing: 0.02em;
+    line-height: 1.4;
     color: var(--text-2);
   }
   .panel {
