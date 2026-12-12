@@ -193,6 +193,14 @@ struct PlaylistScreen: View {
         .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y + $0.contentInsets.top } action: { _, offset in
             if !editing { chrome.scrolled(to: offset) }
         }
+        // «‹» и «⋯» закреплены поверх списка: на 500 треках не нужно мотать наверх, чтобы выйти
+        .pinnedTopBar(visible: !editing) {
+            HStack(spacing: 12) {
+                CircleButton(icon: .back, label: "Назад") { dismiss() }
+                Spacer()
+                CircleButton(icon: .more, label: "Меню списка") { showMenu = true }
+            }
+        }
         .pageBackground()
         .statusBarBackdrop(page: true)
         .overlay(alignment: .bottom) {
@@ -345,8 +353,8 @@ struct PlaylistScreen: View {
                 CircleButton(icon: .check, label: "Готово") { finishEditing(apply: true) }
                     .transition(.scale.combined(with: .opacity))
             } else {
-                CircleButton(icon: .back, label: "Назад") { dismiss() }
-                    .transition(.scale.combined(with: .opacity))
+                // «‹» и «⋯» рисует закреплённая панель (`pinnedTopBar` на ScrollView); здесь — место под них
+                PinnedBarSlot()
                 Spacer()
                 CircleButton(icon: searching ? .close : .search, label: "Поиск в списке") {
                     searching.toggle()
@@ -363,7 +371,7 @@ struct PlaylistScreen: View {
                         .background(Theme.raised.opacity(0.92), in: Circle())
                 }
                 .accessibilityLabel("Фильтр")
-                CircleButton(icon: .more, label: "Меню списка") { showMenu = true }
+                PinnedBarSlot()
             }
         }
     }

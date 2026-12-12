@@ -25,13 +25,6 @@ struct PageHeader: View {
     var listKind: String?
     var listArtist: String?
     @Environment(PlaybackEngine.self) private var engine
-    @Environment(OfflineMode.self) private var offline
-    @Environment(Router.self) private var router
-    @Environment(\.dismiss) private var dismiss
-
-    private var canSaveCover: Bool { !offline.isOn && CoverSaveAction.available(cover) }
-    /// «⋯» сверху: «В очередь» (альбом), «Поделиться» (исполнитель) и картинка шапки в «Фото».
-    private var hasMenu: Bool { canSaveCover || (!avatar && !tracks.isEmpty) || (avatar && shareURL != nil) }
 
     /// «Слушать» ⇄ «Пауза»: играет эта подборка — пауза, на паузе — продолжить с места.
     private var listen: ListenAction {
@@ -40,44 +33,10 @@ struct PageHeader: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            // сверху — только «‹» и «⋯»; «В медиатеку» и «Поделиться» — в ряду со «Слушать» (просьба владельца 2026-11-30)
-            HStack(spacing: 12) {
-                CircleButton(icon: .back, label: "Назад") { dismiss() }
-                Spacer()
-                if hasMenu {
-                    Menu {
-                        if !avatar, !tracks.isEmpty {
-                            Button {
-                                for track in tracks { engine.enqueue(track, next: false) }
-                                router.say(t("Треки добавлены в очередь"))
-                            } label: {
-                                Label(t("В очередь"), systemImage: "text.line.last.and.arrowtriangle.forward")
-                            }
-                        }
-                        if avatar, let shareURL {
-                            ShareLink(item: shareURL) {
-                                Label(t("Поделиться"), systemImage: "square.and.arrow.up")
-                            }
-                        }
-                        // картинка шапки в «Фото» — обложка альбома или аватар исполнителя (`docs/COVER_SAVE.md`)
-                        if canSaveCover {
-                            Button {
-                                let url = cover
-                                CoverSaveAction.run({ url }) { router.say($0) }
-                            } label: {
-                                Label(avatar ? t("Скачать аватар") : t("Скачать обложку"), systemImage: "photo")
-                            }
-                        }
-                    } label: {
-                        SonarIcon(.more, size: 22)
-                            .foregroundStyle(Theme.text)
-                            .frame(width: 52, height: 52)
-                            .background(Theme.raised.opacity(0.92), in: Circle())
-                    }
-                    .accessibilityLabel(t("Ещё"))
-                }
-            }
-            .padding(.top, 8)
+            // «‹» и «⋯» рисует `PageTopBar`, закреплённый на ScrollView экрана (`pinnedTopBar`); здесь — место под них.
+            // «В медиатеку» и «Поделиться» — в ряду со «Слушать» (просьба владельца 2026-11-30)
+            PinnedBarSlot()
+                .padding(.top, 8)
             CoverImage(url: cover, cornerRadius: avatar ? 12 : 24)
                 .frame(width: avatar ? 200 : 220, height: avatar ? 200 : 220)
                 .shadow(color: Theme.glow.opacity(0.35), radius: 24, y: 10)
@@ -147,6 +106,62 @@ struct PageHeader: View {
             }
             .padding(.top, Sp.s5)
             .animation(Motion.spring, value: saved)
+        }
+    }
+}
+
+/// «‹» и «⋯» страниц артиста и альбома — закреплены поверх прокрутки (`pinnedTopBar`), чтобы из длинного списка
+/// выйти, не мотая наверх. «⋯»: «В очередь» (альбом), «Поделиться» (исполнитель) и картинка шапки в «Фото».
+/// Аргументы — те же, что у `PageHeader` (cover, avatar, tracks, shareURL).
+private struct PageTopBar: View {
+    let cover: String?
+    var avatar = false
+    let tracks: [Track]
+    var shareURL: URL?
+    @Environment(PlaybackEngine.self) private var engine
+    @Environment(OfflineMode.self) private var offline
+    @Environment(Router.self) private var router
+    @Environment(\.dismiss) private var dismiss
+
+    private var canSaveCover: Bool { !offline.isOn && CoverSaveAction.available(cover) }
+    private var hasMenu: Bool { canSaveCover || (!avatar && !tracks.isEmpty) || (avatar && shareURL != nil) }
+
+    var body: some View {
+        HStack(spacing: 12) {
+            CircleButton(icon: .back, label: "Назад") { dismiss() }
+            Spacer()
+            if hasMenu {
+                Menu {
+                    if !avatar, !tracks.isEmpty {
+                        Button {
+                            for track in tracks { engine.enqueue(track, next: false) }
+                            router.say(t("Треки добавлены в очередь"))
+                        } label: {
+                            Label(t("В очередь"), systemImage: "text.line.last.and.arrowtriangle.forward")
+                        }
+                    }
+                    if avatar, let shareURL {
+                        ShareLink(item: shareURL) {
+                            Label(t("Поделиться"), systemImage: "square.and.arrow.up")
+                        }
+                    }
+                    // картинка шапки в «Фото» — обложка альбома или аватар исполнителя (`docs/COVER_SAVE.md`)
+                    if canSaveCover {
+                        Button {
+                            let url = cover
+                            CoverSaveAction.run({ url }) { router.say($0) }
+                        } label: {
+                            Label(avatar ? t("Скачать аватар") : t("Скачать обложку"), systemImage: "photo")
+                        }
+                    }
+                } label: {
+                    SonarIcon(.more, size: 22)
+                        .foregroundStyle(Theme.text)
+                        .frame(width: 52, height: 52)
+                        .background(Theme.raised.opacity(0.92), in: Circle())
+                }
+                .accessibilityLabel(t("Ещё"))
+            }
         }
     }
 }
@@ -271,6 +286,10 @@ struct ArtistScreen: View {
         .scrollIndicators(.hidden)
         .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y + $0.contentInsets.top } action: { _, offset in
             chrome.scrolled(to: offset)
+        }
+        .pinnedTopBar {
+            PageTopBar(cover: page?.artist.avatarURL, avatar: true, tracks: page?.tracks ?? [],
+                       shareURL: page?.artist.url.flatMap(URL.init(string:)))
         }
         .pageBackground()
         .statusBarBackdrop(page: true)
@@ -541,8 +560,9 @@ struct ArtistTracksScreen: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
+                // «‹» рисует закреплённая панель (`pinnedTopBar` ниже на ScrollView); здесь — место под неё
                 HStack(spacing: Sp.s3) {
-                    CircleButton(icon: .back, size: Ctl.m, label: t("Назад")) { dismiss() }
+                    PinnedBarSlot(width: Ctl.m, height: Ctl.m)
                     Spacer()
                 }
                 .padding(.top, Sp.s2)
@@ -592,6 +612,12 @@ struct ArtistTracksScreen: View {
             .padding(.bottom, BottomChrome.nestedListInset)
         }
         .scrollIndicators(.hidden)
+        .pinnedTopBar {
+            HStack(spacing: Sp.s3) {
+                CircleButton(icon: .back, size: Ctl.m, label: t("Назад")) { dismiss() }
+                Spacer()
+            }
+        }
         .pageBackground()
         .statusBarBackdrop(page: true)
         .onChange(of: sort) { _, value in list = value.apply(tracks ?? []).map(\.track) }
@@ -661,6 +687,10 @@ struct AlbumScreen: View {
         .scrollIndicators(.hidden)
         .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y + $0.contentInsets.top } action: { _, offset in
             chrome.scrolled(to: offset)
+        }
+        .pinnedTopBar {
+            PageTopBar(cover: page?.album.coverURL, tracks: page?.tracks ?? [],
+                       shareURL: page?.album.url.flatMap(URL.init(string:)))
         }
         .pageBackground()
         .statusBarBackdrop(page: true)
