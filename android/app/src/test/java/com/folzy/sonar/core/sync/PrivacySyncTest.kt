@@ -54,12 +54,40 @@ class PrivacySyncTest {
         assertTrue(adapter.apply(SyncChange("setting", "privacy.stats", JsonPrimitive("nobody"), rev = 1), noJournal))
         assertTrue(adapter.apply(SyncChange("setting", "privacy.likes", JsonPrimitive(false), rev = 2), noJournal), "старое «нет» с ПК")
         assertFalse(adapter.apply(SyncChange("setting", "appearance.cover_theme", JsonPrimitive(true), rev = 3), noJournal))
-        assertFalse(adapter.apply(SyncChange("setting", "privacy.hidden_playlists", JsonArray(listOf(JsonPrimitive("p1"))), rev = 4), noJournal))
+        assertFalse(adapter.apply(SyncChange("setting", "privacy.hidden_playlists", JsonPrimitive("p1"), rev = 4), noJournal), "список скрытых — только массив")
         assertFalse(adapter.apply(SyncChange("setting", "privacy.friends", JsonArray(emptyList()), rev = 5), noJournal), "массив в ключе аудитории — не наш")
 
         assertEquals(JsonPrimitive("nobody"), store.value("privacy.stats"))
         assertEquals(JsonPrimitive(false), store.value("privacy.likes"))
         assertNull(store.value("privacy.hidden_playlists"))
+    }
+
+    @Test
+    fun hiddenPlaylistsListSyncsBothWays() = runBlocking {
+        val store = PrivacyStore(MemoryPersistence())
+        val engine = engineOf(store)
+
+        // своя правка уходит как `setting` с массивом id (формат ПК)
+        store.toggleHiddenPlaylist("p1")
+        assertEquals(1, engine.scan())
+        val op = engine.pendingOps().ops.single()
+        assertEquals("setting", op.type)
+        assertEquals("privacy.hidden_playlists", op.key)
+        assertEquals(JsonArray(listOf(JsonPrimitive("p1"))), op.value)
+        assertEquals(
+            mapOf(SyncKey("setting", "privacy.hidden_playlists") to JsonArray(listOf(JsonPrimitive("p1")))),
+            PrivacySyncAdapter(store).snapshot(noJournal),
+        )
+
+        // список с ПК принимается и обратно не отправляется
+        val other = PrivacyStore(MemoryPersistence())
+        val otherEngine = engineOf(other)
+        val applied = otherEngine.apply(
+            listOf(SyncChange("setting", "privacy.hidden_playlists", JsonArray(listOf(JsonPrimitive("a"), JsonPrimitive("b"))), rev = 7)),
+        )
+        assertEquals(1, applied)
+        assertEquals(listOf("a", "b"), other.hiddenPlaylists())
+        assertEquals(0, otherEngine.scan())
     }
 
     @Test

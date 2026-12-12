@@ -41,13 +41,14 @@ extension SettingsDefaults {
         "widget.quick_playlist": .string("liked"),
         "widget.quick_playlist_title": .string(""),
         // Приватность: кто может позвать в друзья (everyone / fof / nobody) и кто видит разделы профиля
-        // (everyone / friends / nobody); `privacy.hidden_playlists` — только ПК (у iPhone нет списков)
+        // (everyone / friends / nobody); `privacy.hidden_playlists` — id скрытых плейлистов, JSON-строкой (`HiddenPlaylists`)
         "privacy.friend_requests": .string("everyone"),
         "privacy.playlists": .string("everyone"),
         "privacy.likes": .string("everyone"),
         "privacy.now_playing": .string("everyone"),
         "privacy.stats": .string("everyone"),
         "privacy.friends": .string("everyone"),
+        "privacy.hidden_playlists": .string("[]"),
         // Комнаты и сообщения (docs/ROOMS.md, docs/DM.md): кто может писать, звать в комнату, видит мою комнату
         "privacy.messages": .string("friends"),
         "privacy.room_invites": .string("friends"),

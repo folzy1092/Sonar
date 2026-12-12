@@ -3,7 +3,8 @@ import Foundation
 // Аккаунт → Приватность (решение владельца 2026-11-18), порт ПК `lib/public-profile.ts` и
 // `pages/settings/Privacy.svelte`: кто что видит по ссылке на профиль и кто может позвать в друзья.
 // Это настройки `privacy.*` (docs/SETTINGS.md), едут синком; публичный профиль сервер отдаёт по тем же ключам.
-// `privacy.hidden_playlists` (скрыть один плейлист) — только на ПК: у настроек iPhone нет списков.
+// `privacy.hidden_playlists` (скрыть один плейлист, меню плейлиста → «Скрыть от других») — массив id на ПК, на iPhone
+// JSON-строка (`HiddenPlaylists`), синк переводит её в массив и обратно (`SettingsSyncAdapter`).
 // Менять в обоих местах: Android — `android/app/src/main/java/com/folzy/sonar/core/account/Privacy.kt` (+ `core/sync/PrivacySync.kt`).
 
 /// Кому открыт раздел профиля.
@@ -59,6 +60,77 @@ enum FriendRequests: String, CaseIterable, Sendable, Identifiable {
     /// Можно ли позвать в друзья (ПК `canRequestFriend`): «Друзья друзей» — только при общих друзьях.
     func allows(hasMutualFriends: Bool) -> Bool {
         self == .everyone || (self == .fof && hasMutualFriends)
+    }
+}
+
+/// Плейлисты, скрытые ото всех (`privacy.hidden_playlists`): на ПК массив id, у телефона — тот же JSON строкой
+/// (`SettingValue` массивов не хранит). Сервер прячет их в публичном профиле, витрине и счётчиках
+/// (`server/sonar/public_profile.py` `hidden_playlists`). Не путать с `hidden` самого плейлиста («Скрыть из «Все»»).
+/// Менять в обоих местах: ПК — `app/PlaylistMenu.svelte` `togglePrivate`; Android — `android/app/src/main/java/com/folzy/sonar/core/account/Privacy.kt` `HiddenPlaylists`.
+/// Чистые функции без изоляции; `@MainActor` только у `isHidden` и `toggle` (они ходят в `SettingsStore`).
+enum HiddenPlaylists {
+    static let key = "privacy.hidden_playlists"
+
+    /// Массив с ПК или строка с телефона → список id; не строки и повторы отбрасываются, порядок сохраняется.
+    static func parse(_ json: JSONValue?) -> [String] {
+        switch json {
+        case let .array(items)?:
+            return unique(items.compactMap { $0.string })
+        case let .string(raw)?:
+            return decode(raw)
+        default:
+            return []
+        }
+    }
+
+    /// Разбор строки с JSON-массивом. Мусор — пустой список.
+    static func decode(_ raw: String) -> [String] {
+        guard let data = raw.data(using: .utf8), let json = try? JSONValue(data: data), json.array != nil else { return [] }
+        return parse(json)
+    }
+
+    /// Массив для синка — тот же вид, что пишет ПК.
+    static func json(_ ids: [String]) -> JSONValue {
+        .array(ids.map { JSONValue.string($0) })
+    }
+
+    /// Строка для `SettingValue.string` на телефоне.
+    static func encode(_ ids: [String]) -> String {
+        guard let data = try? JSONEncoder().encode(ids) else { return "[]" }
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    /// Список из значения настройки.
+    static func ids(_ value: SettingValue?) -> [String] {
+        if case let .string(raw)? = value { return decode(raw) }
+        return []
+    }
+
+    /// Переключить id: был — убрать, не было — добавить в конец. Повторов не бывает. `hidden` — скрыт ли теперь.
+    static func toggled(_ ids: [String], id: String) -> (ids: [String], hidden: Bool) {
+        let list = unique(ids)
+        if list.contains(id) { return (list.filter { $0 != id }, false) }
+        return (list + [id], true)
+    }
+
+    private static func unique(_ ids: [String]) -> [String] {
+        var seen = Set<String>()
+        return ids.filter { seen.insert($0).inserted }
+    }
+
+    /// Скрыт ли плейлист от других.
+    @MainActor
+    static func isHidden(_ id: String, in settings: SettingsStore = .shared) -> Bool {
+        ids(settings.value(key)).contains(id)
+    }
+
+    /// Переключить плейлист в настройках (дальше — обычный синк). Возвращает, скрыт ли он теперь.
+    @MainActor
+    @discardableResult
+    static func toggle(_ id: String, in settings: SettingsStore = .shared) -> Bool {
+        let next = toggled(ids(settings.value(key)), id: id)
+        settings.set(key, .string(encode(next.ids)))
+        return next.hidden
     }
 }
 

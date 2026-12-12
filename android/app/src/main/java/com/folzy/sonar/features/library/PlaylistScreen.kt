@@ -17,6 +17,8 @@ import androidx.compose.ui.unit.dp
 import com.folzy.sonar.R
 import com.folzy.sonar.SonarApp
 import com.folzy.sonar.app.nav.PageEnv
+import com.folzy.sonar.core.account.HiddenPlaylists
+import com.folzy.sonar.core.account.PrivacyKey
 import com.folzy.sonar.core.i18n.t
 import com.folzy.sonar.core.model.Track
 import com.folzy.sonar.core.net.OfflineFlag
@@ -35,7 +37,7 @@ import com.folzy.sonar.ui.theme.Theme
 import kotlinx.coroutines.flow.Flow
 
 // Свой плейлист Sonar — порт ветки `.sonar` из `PlaylistScreen` iPhone: коллаж 220, «N треков, время», «⋯» с
-// «Переименовать», «Скрыть из «Все»» и «Удалить плейлист». Удалён плейлист (здесь или синком) — экран закрывается сам, когда плейлиста в хранилище больше нет.
+// «Переименовать», «Скрыть из «Все»», «Скрыть от других» / «Показать другим» (`privacy.hidden_playlists`, как на ПК) и «Удалить плейлист». Удалён плейлист (здесь или синком) — экран закрывается сам, когда плейлиста в хранилище больше нет.
 
 private val CollageSide = 220.dp
 private val CollageRadius = 24.dp
@@ -114,6 +116,9 @@ private fun PlaylistMenu(store: PlaylistStore, playlist: SonarPlaylist, showUndo
     var deleting by remember { mutableStateOf(false) }
     val tools = rememberListToolsState()
     val dupes = DupesSource.Playlist(playlist.id)
+    // скрыт ли от других в публичном профиле: id в `privacy.hidden_playlists`, уходит на сервер синком
+    val privacyValues by SonarApp.privacy.values.collectAsState()
+    val hiddenFromOthers = playlist.id in HiddenPlaylists.ids(privacyValues[PrivacyKey.HIDDEN_PLAYLISTS])
     fun say(text: String) = Toast.makeText(context, text, Toast.LENGTH_SHORT).show()
 
     Box {
@@ -128,6 +133,13 @@ private fun PlaylistMenu(store: PlaylistStore, playlist: SonarPlaylist, showUndo
                     onClick = {
                         store.setHidden(playlist.id, !playlist.hidden)
                         say(if (playlist.hidden) t("Плейлист снова виден") else t("Плейлист скрыт из «Все»"))
+                    },
+                ),
+                MenuItem(
+                    label = if (hiddenFromOthers) t("Показать другим") else t("Скрыть от других"),
+                    onClick = {
+                        val hidden = SonarApp.privacy.toggleHiddenPlaylist(playlist.id)
+                        say(if (hidden) t("Плейлист скрыт от других") else t("Плейлист снова виден в профиле"))
                     },
                 ),
             ) + listToolsItems(tools, playlist.name, playlist.tracks, dupes) + MenuItem(t("Удалить плейлист"), onClick = { deleting = true }, destructive = true),

@@ -314,7 +314,7 @@ extension ReleaseMemory {
 
 /// Настройки (`setting`) — только синхронизируемые ключи (`SyncPolicy`). Значения-объекты ПК
 /// (`player.tempo` и т.п.) телефон не хранит — они остаются «чужими» строками журнала. Исключение —
-/// `wave.artist_prefs` (объект), `appearance.custom_styles` и `notify.releases_seen` / `_toasted` (массивы): у телефона
+/// `wave.artist_prefs` (объект), `appearance.custom_styles`, `notify.releases_seen` / `_toasted` и `privacy.hidden_playlists` (массивы): у телефона
 /// это тот же JSON строкой, здесь он переводится туда и обратно.
 @MainActor
 final class SettingsSyncAdapter: SyncAdapter {
@@ -362,6 +362,11 @@ final class SettingsSyncAdapter: SyncAdapter {
                 out[SyncKey("setting", key)] = ReleaseMemory.json(ReleaseMemory.decode(raw))
                 continue
             }
+            // скрытые от других плейлисты на ПК — массив id, у телефона он строкой (`HiddenPlaylists`)
+            if key == HiddenPlaylists.key, case let .string(raw) = value {
+                out[SyncKey("setting", key)] = HiddenPlaylists.json(HiddenPlaylists.decode(raw))
+                continue
+            }
             out[SyncKey("setting", key)] = Self.json(value)
         }
         return out
@@ -380,6 +385,17 @@ final class SettingsSyncAdapter: SyncAdapter {
         }
         if change.key == CustomStyles.key {
             let value = SettingValue.string(CustomStyles.encode(CustomStyles.parse(change.value)))
+            if settings.storedValues[change.key] != value { settings.set(change.key, value) }
+            return true
+        }
+        if change.key == HiddenPlaylists.key {
+            // только массив (ПК) или строка (телефон); число и объект — мусор, не применяем (как Android)
+            switch change.value {
+            case .array, .string: break
+            default: return false
+            }
+            // список целиком (последняя правка побеждает, как на ПК): убранный id не должен вернуться слиянием
+            let value = SettingValue.string(HiddenPlaylists.encode(HiddenPlaylists.parse(change.value)))
             if settings.storedValues[change.key] != value { settings.set(change.key, value) }
             return true
         }

@@ -5,18 +5,21 @@ import com.folzy.sonar.core.model.SonarJson
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.contentOrNull
 
 // Аккаунт → Приватность — порт `ios/Sonar/Core/Account/Privacy.swift` (на ПК — `lib/public-profile.ts` и
 // `pages/settings/Privacy.svelte`): кто что видит по ссылке на профиль и кто может позвать в друзья. Это настройки
 // `privacy.*` (docs/SETTINGS.md), отдельного эндпоинта у сервера нет: они едут обычным синком строками `setting`
 // (`core/sync/PrivacySync.kt`), публичный профиль сервер режет по тем же ключам. **Менять в обоих местах: iPhone
 // (`Privacy.swift`) и Android (этот файл); правила видимости и список ключей — как на ПК.**
-// `privacy.hidden_playlists` (скрыть один плейлист) — только на ПК: у настроек телефона нет списков.
+// `privacy.hidden_playlists` (скрыть один плейлист от других) — список id в одной настройке, как на ПК (`PlaylistMenu.svelte`,
+// сервер `public_profile.hidden_playlists`); телефон хранит и синхронизирует его так же ([HiddenPlaylists], [PrivacyKey.stored]).
 
 /** Кому открыт раздел профиля. */
 enum class Audience(val raw: String, val title: String) {
@@ -68,6 +71,9 @@ enum class FriendRequests(val raw: String, val title: String) {
 object PrivacyKey {
     const val FRIEND_REQUESTS = "privacy.friend_requests"
 
+    /** Список id плейлистов, скрытых от других (массив строк, не аудитория). */
+    const val HIDDEN_PLAYLISTS = "privacy.hidden_playlists"
+
     /** Строка выбора «кому». `title` и `hint` — ключи перевода (`t(...)`). */
     data class Row(
         val key: String,
@@ -104,10 +110,20 @@ object PrivacyKey {
         Row("privacy.room_visible", "Кто видит мою комнату", "Можно зайти без приглашения", default = Audience.Friends),
     )
 
-    /** Все ключи, которые телефон хранит и синхронизирует (`hidden_playlists` — только ПК). */
+    /** Ключи с выбором «кому» (12 штук, как у сервера в `/web/privacy`); `hidden_playlists` среди них нет. */
     val all: Set<String> = buildSet {
         add(FRIEND_REQUESTS)
         (rows + presence + social).forEach { add(it.key) }
+    }
+
+    /** Все ключи, которые телефон хранит и синхронизирует: выбор «кому» и список скрытых плейлистов. */
+    val stored: Set<String> = all + HIDDEN_PLAYLISTS
+
+    /** Подходит ли значение ключу: у `hidden_playlists` — массив, у остальных — строка или старое «да / нет». */
+    fun accepts(key: String, value: JsonElement): Boolean = when (key) {
+        HIDDEN_PLAYLISTS -> value is JsonArray
+        in all -> value is JsonPrimitive && value !is JsonNull
+        else -> false
     }
 
     /**
@@ -120,6 +136,16 @@ object PrivacyKey {
         val value = if (raw == null) fallback else Audience.of(raw)
         return if (friendsOnly && value == Audience.Everyone) Audience.Friends else value
     }
+}
+
+/** Список скрытых от других плейлистов (`privacy.hidden_playlists`): чтение и переключение — как `togglePrivate` на ПК. */
+object HiddenPlaylists {
+    /** id из значения настройки; не массив — пусто, не строки внутри пропускаем (как сервер), повторы убираем (как iPhone). */
+    fun ids(raw: JsonElement?): List<String> =
+        (raw as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.contentOrNull }?.distinct().orEmpty()
+
+    /** Был id в списке — убрать, не было — добавить в конец. Остальные id и их порядок не трогаем. */
+    fun toggled(ids: List<String>, id: String): List<String> = if (id in ids) ids.filter { it != id } else ids + id
 }
 
 /** Где телефон хранит значения `privacy.*` между запусками (`SharedPreferences` — `PrefsPrivacyPersistence`). */
@@ -162,7 +188,7 @@ class PrivacyStore(private val persistence: PrivacyPersistence) {
 
     fun value(key: String): JsonElement? = flow.value[key]
 
-    /** Человек выбрал значение. Чужой ключ не пишем: телефон хранит только [PrivacyKey.all]. */
+    /** Человек выбрал значение «кому». Чужой ключ не пишем: сюда идут только [PrivacyKey.all]. */
     fun set(key: String, value: String) {
         if (key !in PrivacyKey.all) return
         val changed = synchronized(lock) {
@@ -174,6 +200,23 @@ class PrivacyStore(private val persistence: PrivacyPersistence) {
         if (changed) onChange?.invoke()
     }
 
+    /** id плейлистов, скрытых от других; нет значения — никто не скрыт. */
+    fun hiddenPlaylists(): List<String> = HiddenPlaylists.ids(flow.value[PrivacyKey.HIDDEN_PLAYLISTS])
+
+    /**
+     * Скрыть плейлист от других или показать снова (ПК `togglePrivate`). Возвращает, скрыт ли он теперь. Читает и пишет
+     * под одним замком, чтобы быстрые нажатия и синк не затёрли друг друга.
+     */
+    fun toggleHiddenPlaylist(id: String): Boolean {
+        val hiddenNow = synchronized(lock) {
+            val next = HiddenPlaylists.toggled(HiddenPlaylists.ids(flow.value[PrivacyKey.HIDDEN_PLAYLISTS]), id)
+            write(flow.value + (PrivacyKey.HIDDEN_PLAYLISTS to JsonArray(next.map(::JsonPrimitive))))
+            id in next
+        }
+        onChange?.invoke()
+        return hiddenNow
+    }
+
     /** Выход из аккаунта: значения — копия настроек аккаунта, стираются. Не «правка»: `onChange` не зовём (движок уже отцеплен). */
     fun clear() {
         synchronized(lock) { if (flow.value.isNotEmpty()) write(emptyMap()) }
@@ -181,7 +224,8 @@ class PrivacyStore(private val persistence: PrivacyPersistence) {
 
     /** Пришло с сервера (`null` или `JsonNull` — удалено): без уведомления синку, это не правка человека. */
     fun applySynced(key: String, value: JsonElement?) {
-        if (key !in PrivacyKey.all) return
+        if (key !in PrivacyKey.stored) return
+        if (value != null && value !is JsonNull && !PrivacyKey.accepts(key, value)) return
         synchronized(lock) {
             val next = if (value == null || value is JsonNull) flow.value - key else flow.value + (key to value)
             if (next != flow.value) write(next)
@@ -198,7 +242,7 @@ class PrivacyStore(private val persistence: PrivacyPersistence) {
         fun parse(raw: String?): Map<String, JsonElement> {
             if (raw.isNullOrEmpty()) return emptyMap()
             val parsed = runCatching { SonarJson.decodeFromString(JsonObject.serializer(), raw) }.getOrNull() ?: return emptyMap()
-            return parsed.filter { (key, value) -> key in PrivacyKey.all && value is JsonPrimitive && value !is JsonNull }
+            return parsed.filter { (key, value) -> PrivacyKey.accepts(key, value) }
         }
     }
 }

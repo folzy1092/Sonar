@@ -931,6 +931,12 @@ struct PlaylistScreen: View {
                 store.setHidden(id, !hidden)
                 router.say(hidden ? t("Плейлист снова виден") : t("Плейлист скрыт из «Все»"))
             })
+            // «от других» — ото всех в публичном профиле (`privacy.hidden_playlists`, как на ПК); здесь только свой плейлист
+            let privateNow = HiddenPlaylists.isHidden(id)
+            rows.append(.init(icon: .lock, title: privateNow ? t("Показать другим") : t("Скрыть от других")) {
+                let nowHidden = HiddenPlaylists.toggle(id)
+                router.say(nowHidden ? t("Плейлист скрыт от других") : t("Плейлист снова виден в профиле"))
+            })
             rows.append(.init(icon: .trash, title: t("Удалить плейлист"), tint: Theme.danger) {
                 confirmDelete = true
             })

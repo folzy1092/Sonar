@@ -4,12 +4,12 @@ import com.folzy.sonar.core.account.PrivacyKey
 import com.folzy.sonar.core.account.PrivacyStore
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
-import kotlinx.serialization.json.JsonPrimitive
 
 // Настройки `privacy.*` в синке (`setting`, API.md §6) — часть `SettingsSyncAdapter` iPhone (`StoreAdapters.swift`): общего
-// хранилища настроек на Android пока нет (A7), поэтому адаптер берёт только ключи приватности ([PrivacyKey.all]). Остальные
+// хранилища настроек на Android пока нет (A7), поэтому адаптер берёт только ключи приватности ([PrivacyKey.stored]: выбор «кому» и список `privacy.hidden_playlists`). Остальные
 // `setting` с ПК и iPhone он не принимает (`false`) — они остаются в журнале «чужими», как раньше, и вернутся на сервер как есть.
-// **Формат значений — как у ПК и iPhone: строка `everyone` / `friends` / `fof` / `nobody` (старое «да / нет» читается).**
+// **Формат значений — как у ПК и iPhone: строка `everyone` / `friends` / `fof` / `nobody` (старое «да / нет» читается);
+// `privacy.hidden_playlists` — массив строк-id.**
 
 /** `setting` / `privacy.*` ↔ [PrivacyStore]. */
 class PrivacySyncAdapter(private val privacy: PrivacyStore) : SyncAdapter {
@@ -19,13 +19,13 @@ class PrivacySyncAdapter(private val privacy: PrivacyStore) : SyncAdapter {
         privacy.values.value.mapKeys { (key, _) -> SyncKey(TYPE, key) }
 
     override fun apply(change: SyncChange, journal: SyncJournalView): Boolean {
-        if (change.key !in PrivacyKey.all) return false
+        if (change.key !in PrivacyKey.stored) return false
         if (change.value is JsonNull) {
             privacy.applySynced(change.key, null)
             return true
         }
-        // объект или массив в ключе приватности телефон хранить не умеет
-        if (change.value !is JsonPrimitive) return false
+        // не та форма (массив в ключе аудитории, строка в списке скрытых) телефон хранить не умеет
+        if (!PrivacyKey.accepts(change.key, change.value)) return false
         privacy.applySynced(change.key, change.value)
         return true
     }

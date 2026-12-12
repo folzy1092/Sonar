@@ -76,7 +76,8 @@ class PrivacyTest {
             ).map { "privacy.$it" }.toSet(),
             PrivacyKey.all,
         )
-        assertFalse("privacy.hidden_playlists" in PrivacyKey.all)
+        assertFalse("privacy.hidden_playlists" in PrivacyKey.all, "это не выбор «кому», а список")
+        assertEquals(PrivacyKey.all + "privacy.hidden_playlists", PrivacyKey.stored, "но телефон его хранит и синхронизирует")
     }
 
     @Test
@@ -165,7 +166,7 @@ class PrivacyTest {
     @Test
     fun foreignKeysAreNotStored() {
         val store = PrivacyStore(MemoryPersistence())
-        store.set("privacy.hidden_playlists", "x")
+        store.set("privacy.hidden_playlists", "x") // список пишут только через toggleHiddenPlaylist
         store.set("appearance.cover_theme", "x")
         store.applySynced("privacy.hidden_playlists", JsonPrimitive("x"))
 
@@ -205,5 +206,61 @@ class PrivacyTest {
         assertTrue(PrivacyStore(MemoryPersistence("[1,2]")).values.value.isEmpty())
         val mixed = PrivacyStore(MemoryPersistence("""{"privacy.likes":"friends","other.key":"x","privacy.stats":null,"privacy.friends":[1]}"""))
         assertEquals(mapOf("privacy.likes" to JsonPrimitive("friends")), mixed.values.value)
+    }
+
+    // --- privacy.hidden_playlists
+
+    @Test
+    fun toggledAddsThenRemovesAndKeepsOrder() {
+        assertEquals(listOf("a", "b"), HiddenPlaylists.toggled(listOf("a"), "b"))
+        assertEquals(listOf("a", "c"), HiddenPlaylists.toggled(listOf("a", "b", "c"), "b"))
+        assertEquals(listOf("a"), HiddenPlaylists.toggled(emptyList(), "a"))
+        assertEquals(emptyList(), HiddenPlaylists.toggled(listOf("a"), "a"))
+    }
+
+    @Test
+    fun idsReadOnlyStringsFromArray() {
+        assertEquals(listOf("a", "b"), HiddenPlaylists.ids(JsonArray(listOf(JsonPrimitive("a"), JsonPrimitive(1), JsonPrimitive("b")))))
+        assertEquals(
+            listOf("a", "b"),
+            HiddenPlaylists.ids(JsonArray(listOf("a", "b", "a").map(::JsonPrimitive))),
+            "повторы убираются, порядок первого вхождения",
+        )
+        assertEquals(emptyList(), HiddenPlaylists.ids(null))
+        assertEquals(emptyList(), HiddenPlaylists.ids(JsonPrimitive("a")))
+    }
+
+    @Test
+    fun toggleHiddenPlaylistStoresArrayPersistsAndNotifies() {
+        val persistence = MemoryPersistence()
+        val store = PrivacyStore(persistence)
+        var notified = 0
+        store.onChange = { notified++ }
+
+        assertTrue(store.toggleHiddenPlaylist("p1"))
+        assertTrue(store.toggleHiddenPlaylist("p2"))
+        assertEquals(JsonArray(listOf(JsonPrimitive("p1"), JsonPrimitive("p2"))), store.value("privacy.hidden_playlists"))
+        assertFalse(store.toggleHiddenPlaylist("p1"))
+
+        assertEquals(listOf("p2"), store.hiddenPlaylists())
+        assertEquals(3, notified, "каждое переключение — правка для синка")
+        assertEquals(listOf("p2"), PrivacyStore(persistence).hiddenPlaylists(), "после перезапуска на месте")
+    }
+
+    @Test
+    fun hiddenPlaylistsFromServerAreStoredWithoutNotifyAndWrongShapeIgnored() {
+        val store = PrivacyStore(MemoryPersistence())
+        var notified = 0
+        store.onChange = { notified++ }
+
+        store.applySynced("privacy.hidden_playlists", JsonArray(listOf(JsonPrimitive("p1"))))
+        assertEquals(listOf("p1"), store.hiddenPlaylists())
+        store.applySynced("privacy.hidden_playlists", JsonPrimitive("p2"))
+        assertEquals(listOf("p1"), store.hiddenPlaylists(), "строка вместо массива — мимо")
+        store.applySynced("privacy.likes", JsonArray(emptyList()))
+        assertNull(store.value("privacy.likes"), "массив в ключе аудитории — мимо")
+        store.applySynced("privacy.hidden_playlists", JsonNull)
+        assertTrue(store.hiddenPlaylists().isEmpty())
+        assertEquals(0, notified)
     }
 }
