@@ -24,6 +24,8 @@ enum LookKey {
     static let profileName = "profile.name"
     static let profileUsername = "profile.username"
     static let profileAvatar = "profile.avatar"
+    static let profileBackground = "profile.background"
+    static let profileColor = "profile.color"
 }
 
 /// Тема: тёмная, светлая или как в системе (`appearance.mode`).

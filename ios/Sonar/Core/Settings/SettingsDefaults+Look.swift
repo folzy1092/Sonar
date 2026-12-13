@@ -27,5 +27,7 @@ extension SettingsDefaults {
         "profile.name": .string(""),
         "profile.username": .string(""),
         "profile.avatar": .string(""),
+        "profile.background": .string(""),
+        "profile.color": .string(""),
     ]
 }

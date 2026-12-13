@@ -6,6 +6,8 @@ import UIKit
 /// картинки — первая буква имени на акценте темы. Смена — плавно.
 struct ProfileAvatar: View {
     var size: CGFloat = 72
+    /// Цвет обводки; nil — акцент темы (в шапке профиля — `profile.color`).
+    var ring: Color?
     @Environment(SettingsStore.self) private var settings
 
     var body: some View {
@@ -32,7 +34,7 @@ struct ProfileAvatar: View {
         .frame(width: inner, height: inner)
         .clipShape(Circle())
         .frame(width: size, height: size)
-        .overlay(Circle().strokeBorder(Theme.accent, lineWidth: line))
+        .overlay(Circle().strokeBorder(ring ?? Theme.accent, lineWidth: line))
         .animation(.easeInOut(duration: 0.35), value: raw.count)
         .accessibilityHidden(true)
     }

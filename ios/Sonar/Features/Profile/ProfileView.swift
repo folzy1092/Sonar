@@ -54,6 +54,7 @@ struct ProfileView: View {
         }
         .onAppear { router.profileOnTop = instance }
         .onDisappear { if router.profileOnTop == instance { router.profileOnTop = nil } }
+        .background { ProfileBackdrop() }
         .pageBackground()
         .toolbar(.hidden, for: .navigationBar)
         .animation(Motion.spring, value: checker.available)
@@ -181,16 +182,19 @@ struct ProfileView: View {
         SonarDeep.deepBadgeText(SonarDeep.minePaid())
     }
 
+    /// Цвет профиля из оформления на ПК (`profile.color`); не задан — цвета темы.
+    private var profileTint: Color? { ProfileLook.color(settings.string(LookKey.profileColor)) }
+
     /// Шапка (`photo_1`): аватар в обводке акцентом, имя, подпись; «Поделиться» — широкая кнопка акцентом, ✎ — профиль.
     private var header: some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack(spacing: 16) {
-                ProfileAvatar(size: 76)
+                ProfileAvatar(size: 76, ring: profileTint)
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 10) {
                         Text(LocalProfile.name(settings))
                             .font(.system(size: 24, weight: .bold))
-                            .foregroundStyle(Theme.text)
+                            .foregroundStyle(profileTint ?? Theme.text)
                             .lineLimit(1)
                         if let deepBadge { DevBadge(size: 12, label: deepBadge, hint: t("Подписка Sonar Deep")) }
                     }
