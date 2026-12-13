@@ -198,8 +198,17 @@ final class PlaybackEngine {
     @ObservationIgnored private var autoplayLoading = false
     /// Очередь, для которой похожих не нашлось, — не долбить сервис, пока она не изменится.
     @ObservationIgnored private var deadQueue = ""
-    @ObservationIgnored private lazy var wave = MyWave(source: MusicCore.shared, library: .shared, history: .shared, telemetry: TelemetryLive.shared)
+    // Собирается функцией со всеми аргументами явно: Swift 6.1 падал в SILGen на ленивом инициализаторе с умолчаниями
+    // `MyWave.init` (CI 4537cf9).
+    @ObservationIgnored private lazy var wave: MyWave = makeWave()
     @ObservationIgnored private var waveMoreLoading = false
+
+    private func makeWave() -> MyWave {
+        let log: WaveEventLog? = WaveEventLog.shared
+        let telemetry: TelemetryLive? = TelemetryLive.shared
+        return MyWave(source: MusicCore.shared, library: LibraryStore.shared, history: PlayHistory.shared, log: log,
+                      telemetry: telemetry, random: { Double.random(in: 0 ..< 1) })
+    }
     /// «Прогулка» от исполнителя (`ArtistWalkFeed`): пока не nil, конец очереди добирает она, а не «Авто похожие».
     @ObservationIgnored private var walk: ArtistWalkFeed?
     @ObservationIgnored private var walkMoreLoading = false
