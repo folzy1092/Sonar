@@ -3,6 +3,7 @@ package com.folzy.sonar.app.nav
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
@@ -53,6 +54,9 @@ fun listGlowFor(route: Route): ListGlowSpec? = when (route) {
 /** Место справа в шапке страницы: экран кладёт туда кнопки через [HeaderActions] (у iPhone это закреплённая панель «‹ … ⋯»). */
 class HeaderSlot {
     var content by mutableStateOf<(@Composable () -> Unit)?>(null)
+
+    /** Прокрутка списка страницы в пикселях: по ней уезжает свечение сверху (`ListGlow`), чтобы не стоять на экране. */
+    var scroll by mutableIntStateOf(0)
 }
 
 val LocalHeaderSlot = staticCompositionLocalOf<HeaderSlot?> { null }

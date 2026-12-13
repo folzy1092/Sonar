@@ -346,7 +346,7 @@ fun NavHost(
             ) {
                 val header = nested && !page.entry.route.isFullScreen
                 val glow = listGlowFor(page.entry.route)
-                if (glow != null) ListGlow(glow, Modifier.align(Alignment.TopStart))
+                if (glow != null) ListGlow(glow, Modifier.align(Alignment.TopStart), scroll = { slot.scroll })
                 content(page.entry, if (header) statusBar + HeaderHeight + HeaderTop else statusBar)
                 if (header) {
                     NavHeader(
@@ -405,7 +405,7 @@ private fun NavHeader(title: String?, capsule: String?, glow: ListGlowSpec?, slo
     // он стоит наверху страницы, швов под строкой состояния нет (как `ListGlowStrip` на iPhone)
     Box(Modifier.fillMaxWidth().background(Theme.background)) {
         if (glow != null) {
-            Box(Modifier.matchParentSize().clipToBounds()) { ListGlow(glow, Modifier.wrapContentHeight(align = Alignment.Top, unbounded = true)) }
+            Box(Modifier.matchParentSize().clipToBounds()) { ListGlow(glow, Modifier.wrapContentHeight(align = Alignment.Top, unbounded = true), scroll = { slot.scroll }) }
         }
         NavHeaderRow(title, capsule, slot, onBack, statusBar)
     }

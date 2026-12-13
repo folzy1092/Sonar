@@ -34,6 +34,7 @@ struct PlaylistScreen: View {
     @State private var showMenu = false
     /// Цвета обложек последних лайков для верха «Любимых» (`systemGlow`); пусто — статичный цвет.
     @State private var likedGlow: [Color] = []
+    @State private var glowScroll = GlowScroll()
     /// Ширина ряда действий (`onGeometryChange`) — по ней `actions` выбирает один ряд или два.
     @State private var actionsWidth: CGFloat = 0
     /// Лист «Пригласить друга» для своего плейлиста (id).
@@ -197,6 +198,7 @@ struct PlaylistScreen: View {
         .scrollDismissesKeyboard(.immediately)
         .scrollDisabled(dragRef != nil)
         .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y + $0.contentInsets.top } action: { _, offset in
+            glowScroll.update(offset)
             if !editing { chrome.scrolled(to: offset) }
         }
         // «‹» и «⋯» закреплены поверх списка: на 500 треках не нужно мотать наверх, чтобы выйти
@@ -207,10 +209,10 @@ struct PlaylistScreen: View {
                 CircleButton(icon: .more, label: "Меню списка") { showMenu = true }
             }
         }
-        .background { if let glow = systemGlow { ListGlow(colors: glow, covers: meltCovers).ignoresSafeArea() } }
+        .background { if let glow = systemGlow { ScrollingGlow(colors: glow, covers: meltCovers, scroll: glowScroll) } }
         .pageBackground()
         .statusBarBackdrop(page: true)
-        .overlay(alignment: .top) { if let glow = systemGlow { ListGlowStrip(colors: glow, covers: meltCovers) } }
+        .overlay(alignment: .top) { if let glow = systemGlow { ScrollingGlow(colors: glow, covers: meltCovers, scroll: glowScroll, strip: true) } }
         .overlay(alignment: .bottom) {
             if editing {
                 selectionPanel

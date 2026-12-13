@@ -1,15 +1,25 @@
+import Observation
 import SwiftUI
 
 /// Плавный цвет сверху страницы системного списка (Любимые, Скачанные, Недавние): у каждого свой, чтобы страницы
-/// не были одинаково чёрными. Рисуется поверх `AppBackdrop` и уходит в фон к 60 % высоты. Без линий и колец.
+/// не были одинаково чёрными. Рисуется поверх `AppBackdrop`, уходит в фон у кнопки «Слушать» (`reach`) и едет вместе
+/// с содержимым при прокрутке (`scroll`), а не стоит на экране. Без линий и колец.
 /// Несколько цветов перетекают слева направо (у Любимых — обложки последних лайков), один цвет — ровный.
 struct ListGlow: View {
+    /// Высота от верха экрана до нижнего края кнопки «Слушать»: ниже цвета нет, строки лежат на тёмном фоне.
+    static let reach: CGFloat = 440
+
     let colors: [Color]
     /// Обложки (у Любимых — трёх последних лайков): есть — вместо градиента они сами, размытые и перетекающие друг в друга.
     var covers: [String] = []
+    /// Насколько прокручен список (≥ 0): свечение уезжает вверх на столько же.
+    var scroll: CGFloat = 0
 
     var body: some View {
-        if covers.isEmpty { gradient } else { ListMelt(covers: covers) }
+        Group {
+            if covers.isEmpty { gradient } else { ListMelt(covers: covers) }
+        }
+        .offset(y: -max(0, scroll))
     }
 
     @ViewBuilder private var gradient: some View {
@@ -20,11 +30,13 @@ struct ListGlow: View {
                 LinearGradient(
                     stops: [
                         .init(color: .black.opacity(peak), location: 0),
-                        .init(color: .black.opacity(peak * 0.42), location: 0.30),
-                        .init(color: .black.opacity(0), location: 0.62),
+                        .init(color: .black.opacity(peak * 0.42), location: 0.35),
+                        .init(color: .black.opacity(0), location: 1),
                     ],
                     startPoint: .top, endPoint: .bottom)
             )
+            .frame(height: Self.reach)
+            .frame(maxHeight: .infinity, alignment: .top)
             .allowsHitTesting(false)
             .accessibilityHidden(true)
     }
@@ -35,11 +47,12 @@ struct ListGlow: View {
 struct ListGlowStrip: View {
     let colors: [Color]
     var covers: [String] = []
+    var scroll: CGFloat = 0
 
     var body: some View {
         GeometryReader { proxy in
             let insets = proxy.safeAreaInsets
-            ListGlow(colors: colors, covers: covers)
+            ListGlow(colors: colors, covers: covers, scroll: scroll)
                 .frame(width: proxy.size.width, height: proxy.size.height + insets.top + insets.bottom)
                 .frame(height: insets.top, alignment: .top)
                 .clipped()
@@ -50,10 +63,10 @@ struct ListGlowStrip: View {
 }
 
 /// «Расплав» (макет владельца 2026-12-13): настоящие обложки, сильно размытые, перетекают друг в друга сверху страницы
-/// и тают в фон к половине высоты. Только обложки пользователя, без пятен и свечений от себя.
+/// и тают в фон у кнопки «Слушать». Только обложки пользователя, без пятен и свечений от себя.
 struct ListMelt: View {
     let covers: [String]
-    private static let height: CGFloat = 460
+    private static let height: CGFloat = ListGlow.reach
 
     var body: some View {
         GeometryReader { proxy in
@@ -73,11 +86,39 @@ struct ListMelt: View {
             .frame(width: w, height: Self.height, alignment: .topLeading)
             .clipped()
             .opacity(Theme.isLight ? 0.7 : 1)
-            .mask(LinearGradient(stops: [.init(color: .black, location: 0.5), .init(color: .clear, location: 1)],
+            .mask(LinearGradient(stops: [.init(color: .black, location: 0.4), .init(color: .clear, location: 1)],
                                  startPoint: .top, endPoint: .bottom))
             .frame(maxHeight: .infinity, alignment: .top)
         }
         .allowsHitTesting(false)
         .accessibilityHidden(true)
+    }
+}
+
+/// Смещение прокрутки списка для свечения. Отдельный объект, чтобы покадровое изменение перерисовывало только свечение,
+/// а не весь экран с сотнями строк.
+@MainActor @Observable final class GlowScroll {
+    var y: CGFloat = 0
+
+    /// Дальше `ListGlow.reach` свечения на экране уже нет — не перерисовываем зря.
+    func update(_ offset: CGFloat) {
+        let v = min(max(offset, 0), ListGlow.reach + 80)
+        if v != y { y = v }
+    }
+}
+
+/// Свечение, привязанное к прокрутке: читает `GlowScroll` в своём `body`, экран-владелец от него не зависит.
+struct ScrollingGlow: View {
+    let colors: [Color]
+    var covers: [String] = []
+    let scroll: GlowScroll
+    var strip = false
+
+    var body: some View {
+        if strip {
+            ListGlowStrip(colors: colors, covers: covers, scroll: scroll.y)
+        } else {
+            ListGlow(colors: colors, covers: covers, scroll: scroll.y).ignoresSafeArea()
+        }
     }
 }

@@ -27,12 +27,14 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import com.folzy.sonar.app.nav.HeaderActions
+import com.folzy.sonar.app.nav.LocalHeaderSlot
 import com.folzy.sonar.ui.components.MenuItem
 import com.folzy.sonar.ui.components.PopupMenu
 import androidx.compose.ui.text.font.FontWeight
@@ -98,6 +100,13 @@ fun TrackListScreen(
 ) {
     val listState = rememberLazyListState()
     PageScrollEffects(listState, env)
+    // свечение сверху страницы едет вместе со списком: дальше первого элемента его на экране уже нет
+    val headerSlot = LocalHeaderSlot.current
+    LaunchedEffect(listState, headerSlot) {
+        if (headerSlot == null) return@LaunchedEffect
+        snapshotFlow { if (listState.firstVisibleItemIndex > 0) Int.MAX_VALUE / 2 else listState.firstVisibleItemScrollOffset }
+            .collect { headerSlot.scroll = it }
+    }
     var undo by remember { mutableStateOf<ListUndo?>(null) }
     val showRemoval = { removal: UndoRemoval? ->
         undo = removal?.let { ListUndo(t("Убрано из «{name}»", mapOf("name" to title))) { onUndo(it) } }

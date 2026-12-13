@@ -31,8 +31,9 @@ import com.folzy.sonar.ui.theme.Theme
 // Любимые: «Расплав» — настоящие обложки трёх последних лайков, размытые и перетекающие друг в друга; Скачанные — один цвет.
 // Без линий, колец и пятен от себя. Размытие (`Modifier.blur`) работает с Android 12; ниже — ровный цвет темы.
 
-private val MeltHeight = 460.dp
-private val GlowHeight = 520.dp
+/** От верха экрана до нижнего края кнопки «Слушать»: ниже цвета нет, строки лежат на тёмном фоне. */
+private val MeltHeight = 440.dp
+private val GlowHeight = 440.dp
 private val MeltBlur = 34.dp
 private const val DARK_PEAK = 0.62f
 private const val LIGHT_PEAK = 0.40f
@@ -40,11 +41,17 @@ private const val LIGHT_PEAK = 0.40f
 /** Что рисовать сверху страницы: цвета (один — ровный) и, если есть, обложки для «Расплава». */
 class ListGlowSpec(val colors: List<Color>, val covers: List<String> = emptyList())
 
-/** Свечение сверху страницы; стоит под содержимым и шапкой, к низу тает в фон. */
+/** Свечение сверху страницы; стоит под содержимым и шапкой, к низу тает в фон. [scroll] — на сколько пикселей прокручен список: свечение уезжает вверх вместе с ним. */
 @Composable
-fun ListGlow(spec: ListGlowSpec, modifier: Modifier = Modifier) {
+fun ListGlow(spec: ListGlowSpec, modifier: Modifier = Modifier, scroll: () -> Int = { 0 }) {
     val melt = spec.covers.isNotEmpty() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
-    Box(modifier.fillMaxWidth().height(if (melt) MeltHeight else GlowHeight).clipToBounds()) {
+    Box(
+        modifier
+            .fillMaxWidth()
+            .height(if (melt) MeltHeight else GlowHeight)
+            .clipToBounds()
+            .graphicsLayer { translationY = -scroll().coerceAtLeast(0).toFloat() },
+    ) {
         if (melt) Melt(spec.covers) else Gradient(spec.colors.ifEmpty { listOf(Theme.accent) })
     }
 }
@@ -61,7 +68,7 @@ private fun Gradient(colors: List<Color>) {
             .drawWithContent {
                 drawRect(Brush.horizontalGradient(row))
                 drawRect(
-                    Brush.verticalGradient(0f to Color.Black.copy(alpha = peak), 0.30f to Color.Black.copy(alpha = peak * 0.42f), 0.62f to Color.Transparent),
+                    Brush.verticalGradient(0f to Color.Black.copy(alpha = peak), 0.35f to Color.Black.copy(alpha = peak * 0.42f), 1f to Color.Transparent),
                     blendMode = BlendMode.DstIn,
                 )
             },
@@ -92,7 +99,7 @@ private fun Melt(covers: List<String>) {
             }
             .drawWithContent {
                 drawContent()
-                drawRect(Brush.verticalGradient(0.5f to Color.Black, 1f to Color.Transparent), blendMode = BlendMode.DstIn)
+                drawRect(Brush.verticalGradient(0.4f to Color.Black, 1f to Color.Transparent), blendMode = BlendMode.DstIn)
             },
     ) {
         covers.forEachIndexed { index, url ->
