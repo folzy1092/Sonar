@@ -390,7 +390,7 @@ class Theme {
     root.classList.toggle('light', light)
     root.style.colorScheme = light ? 'light' : 'dark'
     const st = root.style
-    const SHADE = ['--bg', '--surface-0', '--surface-1', '--surface-2', '--surface-3']
+    const SHADE = ['--bg', '--surface-0', '--surface-0-solid', '--surface-1', '--surface-2', '--surface-3']
     // все цвета — по формулам OKLCH выбранной поверхности (palette.ts): обложка или готовая тема
     // дают оттенок, серая — монохром
     // под обложку поверхности ещё и уходят за её светлотой (Интерфейс → Тема → Сила)

@@ -229,8 +229,12 @@
   const away = $derived(settingsPanel.open && !shutter)
   const veiled = $derived(settingsPanel.open && shutter)
   // настройки открылись посреди смены трека — эффекты слоя (кольца, дуга) не остаются поверх панели
+  // и пока они открыты, класс `settings-open` на <html>: слой эффектов (z 10000, над всем) рисует
+  // только внутри панели (`data-fx-panel`) — кольца и дуга смены трека не просвечивают сквозь неё,
+  // а примеры «Показать» в Стиле работают (баг владельца 2026-12-12, RELEASE_1.0 §Б1, lib/fx-layer.ts `visible`)
   $effect(() => {
     if (settingsPanel.open) clearFx()
+    document.documentElement.classList.toggle('settings-open', settingsPanel.open)
   })
   function slotAlive(node: HTMLElement) {
     slotUp = true

@@ -26,6 +26,10 @@ cd brand/app-icons && npm install && node build.mjs
 cd ../../windows && npx tauri icon ../brand/icon/sonar_icon_windows.svg
 ```
 
+Плитка «Пуска» Windows (`windows/src-tauri/visual/`, манифест `sonar.VisualElementsManifest.xml` рядом с exe) — после
+`tauri icon` скопировать `icons/Square150x150Logo.png` → `visual/tile-150.png` и `Square71x71Logo.png`, уменьшенный до 70×70,
+→ `visual/tile-70.png`, иначе в «Пуске» останется старый знак.
+
 Скрипт пишет: `app-icons/<id>.svg`, основной значок (`icon/sonar_icon_dark.*`, `icon/sonar_icon_windows.svg`),
 `site/public/apple-touch-icon.png`, PNG для Windows (`windows/src-tauri/icons/app/`, `windows/public/app-icons/`) и наборы
 iOS в `ios/Sonar/Resources/Assets.xcassets` (`AppIcon`, `AppIcon-<Имя>`, `IconPreview-<id>`). Новый вариант — запись в

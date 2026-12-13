@@ -497,6 +497,8 @@ function build(src: RGB | null, surface: Surface, light: boolean, shade: Shade, 
   const vars: Record<string, string> = {
     '--bg': s(lch.bg),
     '--surface-0': s(lch.s0),
+    // та же поверхность без альфы «Прозрачности» — для панелей, сквозь которые окно просвечивать не должно
+    '--surface-0-solid': s(lch.s0),
     '--surface-1': s(lch.s1),
     '--surface-2': s(lch.s2),
     '--surface-3': s(lch.s3),

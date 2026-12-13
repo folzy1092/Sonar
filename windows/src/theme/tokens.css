@@ -31,6 +31,11 @@
   inherits: true;
   initial-value: #0b0b0d;
 }
+@property --surface-0-solid {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: #0b0b0d;
+}
 @property --surface-1 {
   syntax: '<color>';
   inherits: true;
@@ -121,6 +126,7 @@
     --tint 0.6s ease,
     --bg 0.6s ease,
     --surface-0 0.6s ease,
+    --surface-0-solid 0.6s ease,
     --surface-1 0.6s ease,
     --surface-2 0.6s ease,
     --surface-3 0.6s ease,
@@ -138,6 +144,7 @@
     --ph-ink 0.6s ease;
   --bg: #050506;
   --surface-0: #0b0b0d;
+  --surface-0-solid: #0b0b0d;
   --surface-1: #121215;
   --surface-2: #1a1a1e;
   --surface-3: #232328;
@@ -259,6 +266,7 @@
 :root.amoled {
   --bg: #000;
   --surface-0: #000;
+  --surface-0-solid: #000;
   --surface-1: #070708;
   --surface-2: #0e0e10;
   --surface-3: #18181b;

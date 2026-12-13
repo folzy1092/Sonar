@@ -62,6 +62,15 @@ export function skipped(el: Pick<Element, 'closest'>): boolean {
   return el.closest(FX_SKIP) !== null
 }
 
+/** Панель настроек (`SettingsPanel.svelte`): живые примеры «Показать» в Интерфейс → Стиль рисуют в слой и при открытых настройках. */
+export const FX_PANEL = '[data-fx-panel]'
+
+/** Открыты настройки — рисовать можно только внутри панели: окно под ней (мини-плеер, обложки) закрыто,
+ *  кольца и дуга смены трека просвечивали бы сквозь неё. Настройки закрыты — ограничений нет. */
+export function outsidePanel(el: Pick<Element, 'closest'>, settingsOpen: boolean): boolean {
+  return settingsOpen && el.closest(FX_PANEL) === null
+}
+
 export interface VisibleOptions {
   /** Ещё и стоит ли на своём месте: окно уехало под панель настроек, предок сдвинут или сейчас
    *  двигается — эффект не рисуем, иначе кольца и дуга смены трека повисли бы мимо мини-плеера
@@ -70,11 +79,12 @@ export interface VisibleOptions {
   steady?: boolean
 }
 
-/** Виден ли элемент: есть размер, попадает в окно, не в `data-fx-skip` и не закрыт полноэкранным
+/** Виден ли элемент: есть размер, попадает в окно, не в `data-fx-skip`, при открытых настройках — внутри панели, и не закрыт полноэкранным
  *  слоем `data-fx-overlay` (иначе дуга мини-плеера рисовалась бы поверх полноэкранного плеера).
  *  `steady` — см. VisibleOptions. */
 export function visible(el: Element, { steady = false }: VisibleOptions = {}): DOMRect | null {
   if (skipped(el)) return null
+  if (outsidePanel(el, document.documentElement.classList.contains('settings-open'))) return null
   const overlay = document.querySelector('[data-fx-overlay]')
   if (overlay && !overlay.contains(el)) return null
   const r = el.getBoundingClientRect()

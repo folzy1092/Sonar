@@ -60,6 +60,11 @@
         "template": "installer.nsi"
       }
     },
+    "resources": {
+      "visual/sonar.VisualElementsManifest.xml": "sonar.VisualElementsManifest.xml",
+      "visual/tile-150.png": "visual/tile-150.png",
+      "visual/tile-70.png": "visual/tile-70.png"
+    },
     "createUpdaterArtifacts": false
   },
   "plugins": {

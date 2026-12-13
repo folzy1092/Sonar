@@ -138,6 +138,7 @@
   style:--shutter-ease={easing}
   inert={!settingsPanel.open}
   data-fx-skip={settingsPanel.open ? undefined : ''}
+  data-fx-panel
   aria-label={t('Настройки')}
 >
   <div class="layout">
@@ -275,7 +276,8 @@
     flex-direction: column;
     width: var(--settings-w);
     container-type: inline-size;
-    background: var(--surface-0);
+    /* непрозрачный фон: при включённой «Прозрачности» --surface-0 с альфой, и сквозь панель виден экран */
+    background: var(--surface-0-solid);
     border-right: 1px solid var(--border);
     /* панель выезжает слева одновременно с уходом окна вглубь и так же уезжает */
     transform: translateX(-100%);

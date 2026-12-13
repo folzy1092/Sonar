@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { FX_SKIP, skipped, visible } from './fx-layer'
+import { FX_PANEL, FX_SKIP, outsidePanel, skipped, visible } from './fx-layer'
 
 // Без DOM: элемент и предки — простые объекты с тем, что читает `visible` (lib/fx-layer.ts).
 interface FakeNode {
@@ -25,8 +25,16 @@ function node(parent: FakeNode | null, transform = 'none', animations: Animation
 /** Обратный переход transform у кнопки после `:active { scale(0.9) }` — идёт 140 мс. */
 const pressTransition = { playState: 'running', transitionProperty: 'transform', effect: null } as unknown as Animation
 
+/** `document` без DOM: `settingsOpen` — стоит ли `settings-open` на <html>. */
+function stubDoc(settingsOpen: boolean) {
+  vi.stubGlobal('document', {
+    querySelector: () => null,
+    documentElement: { classList: { contains: (c: string) => settingsOpen && c === 'settings-open' } },
+  })
+}
+
 beforeEach(() => {
-  vi.stubGlobal('document', { querySelector: () => null })
+  stubDoc(false)
   vi.stubGlobal('innerWidth', 1280)
   vi.stubGlobal('innerHeight', 800)
   vi.stubGlobal('KeyframeEffect', class {})
@@ -82,5 +90,37 @@ describe('слой эффектов: пропуск живых примеров 
   it('visible: элемент в data-fx-skip не рисуется даже на виду', () => {
     const el = { ...node(null), closest: (sel: string) => (sel === FX_SKIP ? ({} as Element) : null) }
     expect(visible(el as unknown as Element)).toBeNull()
+  })
+})
+
+describe('открытые настройки: эффекты только внутри панели', () => {
+  /** Элемент в панели (`inPanel`) или вне её: `closest` находит только `[data-fx-panel]`. */
+  const el = (inPanel: boolean) => ({
+    ...node(null),
+    closest: (sel: string) => (sel === FX_PANEL && inPanel ? ({} as Element) : null),
+  })
+
+  it('outsidePanel: настройки открыты — вне панели true, внутри false', () => {
+    expect(outsidePanel(el(false), true)).toBe(true)
+    expect(outsidePanel(el(true), true)).toBe(false)
+  })
+
+  it('outsidePanel: настройки закрыты — ограничений нет', () => {
+    expect(outsidePanel(el(false), false)).toBe(false)
+  })
+
+  it('visible: настройки открыты, элемент вне панели (мини-плеер) — null', () => {
+    stubDoc(true)
+    expect(visible(el(false) as unknown as Element)).toBeNull()
+  })
+
+  it('visible: настройки открыты, пример «Показать» внутри панели — прямоугольник', () => {
+    stubDoc(true)
+    expect(visible(el(true) as unknown as Element)).not.toBeNull()
+  })
+
+  it('visible: настройки закрыты — как раньше, элемент вне панели рисуется', () => {
+    stubDoc(false)
+    expect(visible(el(false) as unknown as Element)).not.toBeNull()
   })
 })
