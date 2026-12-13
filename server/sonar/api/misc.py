@@ -8,7 +8,7 @@ from pathlib import Path
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
 
-from .. import builds, events, payments, rooms
+from .. import builds, events, payments, rooms, subsign
 from ..admin import prefs
 from ..events import Device
 from .deps import client_ip, device
@@ -65,6 +65,13 @@ async def version(request: Request):
                          "site": {"version": (current.get("site") or "")[:12] or None,
                                   "installed_at": _site_installed_at()},
                          "builds": out_builds}, headers={"Cache-Control": "no-store"})
+
+
+@router.get("/sub-key")
+async def sub_key(request: Request):
+    """Открытый ключ, которым проверяется подпись `subscription` в `/me` (`subsign.py`). Публично: ключ не секрет."""
+    return JSONResponse({"alg": "ed25519", "key": subsign.public_key(request.app.state.con)},
+                        headers={"Cache-Control": "no-store"})
 
 
 @router.get("/whoami")

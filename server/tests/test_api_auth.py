@@ -50,7 +50,11 @@ def test_register_and_me(client, con):
     u = out["user"]
     assert u["login"] == "mira" and u["username"] == "mira" and u["has_password"] is True and u["telegram"] is None
     assert u["services"] == {"soundcloud": {"connected": False}, "yandex": {"connected": False}}
-    assert client.get("/api/me", headers=bearer(out["session"])).json() == u
+    again = client.get("/api/me", headers=bearer(out["session"])).json()
+    # подпись подписки зависит от времени выдачи — сверяем остальное (проверка подписи — test_subsign.py)
+    for user in (u, again):
+        assert user["subscription"].pop("sig") and user["subscription"].pop("iat")
+    assert again == u
     # В базе — только хэш токена.
     row = con.execute("SELECT token_hash, device_name, build FROM sessions").fetchone()
     assert row["token_hash"] != out["session"] and row["device_name"] == "Windows 10 (Folzy)" and row["build"] == 5

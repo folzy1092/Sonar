@@ -207,10 +207,10 @@ struct PlaylistScreen: View {
                 CircleButton(icon: .more, label: "Меню списка") { showMenu = true }
             }
         }
-        .background { if let glow = systemGlow { ListGlow(colors: glow).ignoresSafeArea() } }
+        .background { if let glow = systemGlow { ListGlow(colors: glow, covers: meltCovers).ignoresSafeArea() } }
         .pageBackground()
         .statusBarBackdrop(page: true)
-        .overlay(alignment: .top) { if let glow = systemGlow { ListGlowStrip(colors: glow) } }
+        .overlay(alignment: .top) { if let glow = systemGlow { ListGlowStrip(colors: glow, covers: meltCovers) } }
         .overlay(alignment: .bottom) {
             if editing {
                 selectionPanel
@@ -404,6 +404,9 @@ struct PlaylistScreen: View {
         guard case .liked = source else { return [] }
         return library.liked.prefix(3).compactMap(\.coverURL)
     }
+
+    /// Обложки для «Расплава» сверху Любимых: пока цвета не посчитаны — страница без картинок, потом они плавно появляются.
+    private var meltCovers: [String] { likedGlow.isEmpty ? [] : glowCovers }
 
     private func loadLikedGlow() async {
         guard case .liked = source else { return }
