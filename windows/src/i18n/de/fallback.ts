@@ -14,4 +14,5 @@ export default {
   'Настройки → Аудио': 'Einstellungen → Audio',
   'SoundCloud: доступен только отрывок': 'SoundCloud: nur ein Ausschnitt verfügbar',
   'Яндекс Музыка: доступно только превью': 'Yandex Music: nur eine Vorschau verfügbar',
+  'Только отрывок': 'Nur ein Ausschnitt',
 } satisfies Record<string, string>

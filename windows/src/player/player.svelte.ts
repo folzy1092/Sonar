@@ -38,6 +38,7 @@ import { mergeMissing } from '../lib/track-backfill'
 import { RECAP_CONTEXT } from '../lib/recap-music'
 import { isRoomContext, repeatIn } from '../lib/rooms/room-context'
 import { recentWindow } from './recent-window'
+import { isCutShort, isShortStream } from './truncated'
 
 
 const HEARTBEAT_MS = 30_000
@@ -159,6 +160,10 @@ class Player {
   private warmedFor: string | null = null
   private hls: Hls | null = null
   private loadToken = 0
+  /** Загрузка, для которой обрезку потока уже лечили (тот же трек из резерва с места обрыва): второй раз — дальше. */
+  private truncatedTried = -1
+  /** Свой поток короче трека из метаданных (<60%) — похоже на отрывок; до его конца сведение и кроссфейд не стартуют. */
+  private shortStream = false
   private listenedMs = 0
   private startedAt = 0
   private lastTick = 0
@@ -274,6 +279,8 @@ class Player {
     })
     addEventListener('durationchange', () => {
       if (Number.isFinite(a.duration) && a.duration > 0) this.durationMs = a.duration * 1000
+      // свой поток короче трека из метаданных — отрывок без флага: сведение не стартуем, на конце пойдём в резерв
+      this.shortStream = this.via === null && !!this.current && isShortStream(this.current.duration_ms, a.duration * 1000)
     })
     addEventListener('timeupdate', () => this.onTime())
     // до метаданных currentTime = 0 ничего не значит (смена src) — держим позицию из place()
@@ -801,6 +808,7 @@ class Player {
     this.error = null
     this.fallbackNeeded = false
     this.via = null
+    this.shortStream = false
     this.source = null
     this.loading = true
     this.stage(0)
@@ -892,15 +900,17 @@ class Player {
 
   /** Свой поток открылся, но не играет (ошибка <audio> или hls.js) — тот же трек из резервного
    *  сервиса (`stream_fallback`), с того же места. Не нашёлся или резерв выключен — ошибка как раньше. */
-  private async onMediaError(message: string) {
+  private async onMediaError(message: string, orNext = false) {
     const track = this.current
     const token = this.loadToken
     const tries = this.fallbackTried === token ? this.fallbackCount : 0
     const canRetry = track && !isLocalRef(track.ref) && tries < 2 && settings.get('audio.fallback')
-    if (!track || !canRetry) return this.onError(message)
+    // `orNext` — отрывок дослушан до конца, а не сбой: замены нет — идём дальше, трек в ошибке не залипает
+    if (!track || !canRetry) return orNext && track ? void this.next(false) : this.onError(message)
     this.fallbackTried = token
     this.fallbackCount = tries + 1
-    const resume = this.playing || this.loading
+    // на конце потока <audio> уже на паузе (`playing` false), но слушали до этого — продолжаем играть
+    const resume = orNext || this.playing || this.loading
     const startMs = this.positionMs
     this.loading = resume
     try {
@@ -912,7 +922,9 @@ class Player {
       this.announce(s, track.ref)
       await this.attach(s, token, resume, startMs)
     } catch {
-      if (token === this.loadToken) this.onError(message)
+      if (token !== this.loadToken) return
+      if (orNext) void this.next(false)
+      else this.onError(message)
     }
   }
 
@@ -965,6 +977,8 @@ class Player {
    *  За 6 с до перехода поток следующего трека запрашивается заранее, чтобы старт был мгновенным. */
   private maybeCrossfade(a: HTMLAudioElement, ms: number) {
     if (this.crossing || this.loading || !this.playing || !this.ctx || this.repeatMode === 'one') return
+    // отрывок вместо трека: дать дойти до конца — там onEnded продолжит этот же трек из резерва, а не уйдёт на другой
+    if (this.shortStream && this.via === null && this.truncatedTried !== this.loadToken && settings.get('audio.fallback')) return
     const dur = Number.isFinite(a.duration) && a.duration > 0 ? a.duration * 1000 : this.durationMs
     if (!dur || dur < 20_000) return
     const p = nextPos(this.pos, this.order.length, this.repeatMode, false)
@@ -1050,6 +1064,7 @@ class Player {
     this.fallbackNeeded = false
     this.loading = false
     this.durationMs = Number.isFinite(el.duration) && el.duration > 0 ? el.duration * 1000 : track.duration_ms
+    this.shortStream = s.via === null && isShortStream(track.duration_ms, el.duration * 1000)
     this.announce(s, track.ref)
     this.listenedMs = listenedMs
     this.startedAt = Date.now() - listenedMs
@@ -1070,7 +1085,24 @@ class Player {
   }
 
   private onEnded() {
+    if (this.cutShortAtEnd()) return
     void this.next(false)
+  }
+
+  /** Поток кончился, не доиграв и 60% трека из метаданных: это отрывок без флага. Тот же трек из резервного сервиса
+   *  с места обрыва (`onMediaError`); замены нет — дальше по очереди. Один раз на загрузку (`truncatedTried`). */
+  private cutShortAtEnd(): boolean {
+    const track = this.current
+    const a = this.audio
+    if (!track || !a || isLocalRef(track.ref) || this.via !== null || this.crossing || this.blend.started()) return false
+    if (!settings.get('audio.fallback') || this.truncatedTried === this.loadToken) return false
+    // на конце потока currentTime = длительность элемента; если уже сброшен — последняя позиция из timeupdate
+    const endMs = a.currentTime * 1000 > 0 ? a.currentTime * 1000 : this.positionMs
+    if (!isCutShort(track.duration_ms, endMs)) return false
+    this.truncatedTried = this.loadToken
+    this.positionMs = endMs
+    void this.onMediaError(t('Только отрывок'), true)
+    return true
   }
 
   private onError(message: string) {
