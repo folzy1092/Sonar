@@ -58,15 +58,6 @@ struct MiniPlayer: View {
             // компактный вид (IOS_COMPACT Э4): обложка 40, название 15 semibold, исполнитель 13, ♥ и ⏯ по 40
             HStack(spacing: compact ? Sp.s2 : 10) {
                 carousel(current: track)
-                    .overlay(alignment: .leading) {
-                        // эхо от обложки при смене трека (Эхо, IOS_LOOK_R6): над каруселью, а не в строке — карусель режет
-                        // всё, что вышло за полосу, а у соседних страниц эха быть не должно. Обложки нет — нет и эха.
-                        if style.cover != .hidden {
-                            Color.clear
-                                .frame(width: 40, height: 40)
-                                .echoPulse(on: track.ref, enabled: settings.bool(LookKey.animations), clip: 6)
-                        }
-                    }
                 if !compact {
                     Button {
                         withAnimation(Motion.spring) { library.toggleLike(track) }

@@ -323,23 +323,6 @@ extension View {
     }
 }
 
-/// «Глубина» (Эхо, IOS_LOOK_R6): оттенок обложки поверх фона приложения. Сама читает настройку фона,
-/// поэтому пересчитывается только она, а не большой экран, на который её повесили. Кладётся на корень
-/// вкладки так: `.background { DepthLayer() }` СРАЗУ ПЕРЕД `.pageBackground()` — тогда она рисуется над ним.
-/// Нужна именно на экранах: у каждого свой непрозрачный `pageBackground()`, общий слой в `RootView` он бы закрыл.
-/// Только при фоне «Стандартный» и «Цвет обложки»: поверх обложки и своей картинки оттенок лишний.
-struct DepthLayer: View {
-    @Environment(SettingsStore.self) private var settings
-
-    var body: some View {
-        let mode = BackdropMode(rawValue: settings.string(LookKey.background)) ?? .coverColor
-        if mode == .standard || mode == .coverColor {
-            DepthBackdrop()
-                .ignoresSafeArea()
-        }
-    }
-}
-
 /// Страница по маршруту.
 struct RouteScreen: View {
     let route: Route
@@ -396,8 +379,6 @@ struct BottomChrome: View {
     @Environment(Router.self) private var router
     @Environment(SettingsStore.self) private var settings
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    /// Сколько раз вкладка становилась выбранной: счётчик — запуск эхо значка (`TabIcon.pulse`).
-    @State private var pulses: [Tab: Int] = [:]
 
     static let barHeight: CGFloat = 52
     static let circle: CGFloat = 52
@@ -435,7 +416,6 @@ struct BottomChrome: View {
         let collapsed = Self.isCollapsed(chrome.collapsed, hasMini: hasMini, nested: nested,
                                          allowed: settings.bool(LookKey.tabsCollapse))
         let tint: Color? = settings.bool(LookKey.tabsAdapt) ? Theme.tint : nil
-        let animationsOn = settings.bool(LookKey.animations)
         GeometryReader { geo in
             let w = geo.size.width
             let h = geo.size.height
@@ -462,6 +442,7 @@ struct BottomChrome: View {
             let top: CGFloat = collapsed ? r : CGFloat(corners.top)
             let bottom: CGFloat = collapsed ? r : CGFloat(corners.bottom)
             let titles = style.showsTitles && !collapsed
+            let selectedIndex = tabs.firstIndex(of: chrome.tab) ?? 0
             let searchIndex = tabs.firstIndex(of: .search) ?? 2
 
             ZStack(alignment: .topLeading) {
@@ -471,6 +452,16 @@ struct BottomChrome: View {
                 BarSurface(top: top, bottom: bottom, tint: tint, edge: style.fullWidth && !collapsed, solid: collapsed)
                     .frame(width: collapsed ? Self.circle : barW, height: collapsed ? Self.circle : barH + extra)
                     .position(x: collapsed ? leftX : w / 2, y: collapsed ? rowCenterY : barCenterY + extra / 2)
+
+                // подсветка выбранной вкладки — едет за выбором
+                Capsule()
+                    .fill(Theme.text.opacity(0.09))
+                    .frame(width: collapsed ? Self.circle - 8 : cell - 12, height: collapsed ? Self.circle - 8 : barH - 12)
+                    .position(collapsed
+                        ? CGPoint(x: leftX, y: rowCenterY)
+                        : CGPoint(x: barLeft + cell * (CGFloat(selectedIndex) + 0.5), y: barCenterY))
+                    .opacity(collapsed ? 0 : 1)
+                    .allowsHitTesting(false)
 
                 // круг поиска: вырастает из лупы панели
                 BarSurface(top: r, bottom: r, tint: tint, solid: true)
@@ -486,8 +477,7 @@ struct BottomChrome: View {
                     let selected = chrome.tab == tab
                     let toRight = collapsed && tab == .search && !selected
                     let visible = !collapsed || selected || toRight
-                    TabIcon(tab: tab, selected: selected, title: titles, small: style == .compact || titles,
-                            pulse: pulses[tab, default: 0], echo: animationsOn && !titles)
+                    TabIcon(tab: tab, selected: selected, title: titles, small: style == .compact || titles)
                         .frame(width: collapsed ? Self.circle : cell, height: collapsed ? Self.circle : barH)
                         .contentShape(Rectangle())
                         // подсказка первого запуска: значок виден (не спрятан в круг) и панель не ушла вниз
@@ -526,11 +516,6 @@ struct BottomChrome: View {
         .animation(Self.morph, value: hasMini)
         .animation(reduceMotion ? .easeInOut(duration: 0.2) : Self.morph, value: nested)
         .onChange(of: nested, initial: true) { _, value in chrome.nested = value }
-        // эхо — только от значка, который стал выбранным (не от того, с которого ушли); «Анимации» выключены или
-        // стиль с подписями — эхо гасит сам значок (`TabIcon.echo`)
-        .onChange(of: chrome.tab) { _, new in
-            pulses[new, default: 0] += 1
-        }
         .animation(reduceMotion ? .easeInOut(duration: 0.2) : Self.morph, value: style)
     }
 
@@ -569,16 +554,10 @@ private struct TabIcon: View {
     let selected: Bool
     var title = false
     var small = false
-    /// Счётчик «вкладка стала выбранной» — по смене кольцо-эхо от значка (Echo).
-    var pulse = 0
-
-    /// Эхо включено: «Анимации» вкл и подписей нет (с подписями кольцо прошло бы по тексту).
-    var echo = true
 
     var body: some View {
         VStack(spacing: 3) {
             SonarIcon(tab.icon, filled: selected, size: small ? 24 : 27)
-                .echoPulse(on: pulse, enabled: echo)
             if title {
                 Text(tab.title)
                     .font(.system(size: 10, weight: .semibold))

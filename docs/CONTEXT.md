@@ -364,7 +364,5 @@ ROADMAP — «Блок O». **ПК сделан 2026-11-23 (этапы 0–1):**
   `resyncNow` / `canResync` (ПК `room-playback.ts`, iPhone `RoomPlayback.swift`, Android `RoomPlayback.kt`).
   Android «Новинки исполнителей» — `core/home/ReleaseNotifier.kt` + `ReleasesWorker.kt` (WorkManager, 3 ч).
   Бот «Версии» разбирает пост на разделы (`bot/s_releases.py` `notes_html`, `builds._parse_notes`).
-- 2026-12-13: Р6 — вид iPhone «Эхо» (решение владельца 2026-12-12: без прототипа, делает агент): спек
-  `docs/IOS_LOOK_R6.md`, компоненты `ios/Sonar/DesignSystem/Echo.swift` (`echoPulse`, `EchoRings`, `DepthBackdrop`),
-  фон «глубина» — `DepthLayer` в `RootView.swift`, ставится на каждый корневой экран до `.pageBackground()`.
-  Android — после того, как владелец посмотрит.
+- 2026-12-13: Р6 — вид iPhone «Эхо» сделан агентом без прототипа и в тот же день откачен: владелец посмотрел на телефоне,
+  не понравился (`docs/IOS_LOOK_R6.md` — для истории). Новый вид iPhone — только с прототипом или референсом от владельца.
