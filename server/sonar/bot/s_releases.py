@@ -3,10 +3,10 @@ from __future__ import annotations
 
 import json
 
-from ..builds import FILES as BUILD_FILES
+from ..builds import FILES as BUILD_FILES, _parse_notes
 from ..config import REPO_DIR, Settings
 from ..posts import Draft
-from ..releases import AUDIENCES, Release, target_label
+from ..releases import AUDIENCES, NOTES_MAX, Release, target_label
 from .emoji import e, h
 from .s_base import BUILD_PLATFORMS, PLATFORMS, Btn, Screen, back, date_ru, quote
 
@@ -19,6 +19,9 @@ def _latest_release() -> dict | None:
 
 
 VERSION_PLATFORMS = ("windows", "ios", "android")
+ITEM_NOTES_SHOWN = 3300   # заметки в карточке версии: вместе с остальными строками должны влезть в 4096 знаков Telegram
+URL_SHOWN = 300           # ссылка в карточке версии (в БД лежит целиком)
+ALERT_NOTES_SHOWN = 3800  # то же в алерте (заголовок и версия до ~120 знаков)
 
 
 def download_url(s: Settings, platform: str) -> str:
@@ -105,7 +108,9 @@ def rel_ask_version(platform: str, guess: str | None) -> Screen:
 
 
 def rel_ask_notes() -> Screen:
-    return Screen(html=f"{e('new')} <b>Что нового</b>\n" + quote("Коротко, что в этой версии (покажется в «Версии» и в алерте)."),
+    return Screen(html=f"{e('new')} <b>Что нового</b>\n"
+                  + quote(f"Вставь текст поста целиком, до {NOTES_MAX} знаков (покажется в «Версии» и в алерте). "
+                          "Разделы «Добавлено», «Изменено», «Исправлено» разберу сам, на следующем шаге покажу как."),
                   kb=[[Btn("Без описания", "noop", "rel:nonotes")], [Btn("Отмена", "cancel", "rel:admin")]])
 
 
@@ -126,12 +131,61 @@ def rel_ask_targets(audience: str) -> Screen:
                   kb=[[Btn("Отмена", "cancel", "rel:admin")]])
 
 
+NOTE_TITLES = {"added": "Добавлено", "changed": "Изменено", "fixed": "Исправлено", "removed": "Удалено"}
+NOTE_PREVIEW_ITEMS = 3   # пунктов раздела в подтверждении
+NOTE_PREVIEW_CHARS = 70  # длина пункта в подтверждении
+
+
+def _clip(text: str, n: int) -> str:
+    return text if len(text) <= n else text[:n - 1].rstrip() + "…"
+
+
+def notes_html(notes: str, limit: int) -> str:
+    """Заметки версии для карточки и алерта: разделы жирным («Добавлено», «Изменено», «Исправлено», «Удалено» только если есть),
+    пункты «•». Разбор — `builds._parse_notes` (один вызов). Пунктов нет совсем — сырой текст. Длиннее `limit` знаков — с «…»."""
+    parts, _ = _parse_notes(notes)
+    if not parts:
+        return h(_clip(notes.strip(), limit))
+    rows: list[tuple[str, str]] = []   # (видимый текст, html)
+    for kind, title in NOTE_TITLES.items():
+        if items := parts.get(kind):
+            rows += [(title, f"<b>{title}</b>")] + [(i, f"• {h(i)}") for i in items]
+    out, used = [], 0
+    for text, html in rows:
+        used += len(text) + 2
+        if used > limit:
+            out.append("…")
+            break
+        out.append(html)
+    return "\n".join(out)
+
+
+def notes_preview(notes: str) -> str:
+    """Как бот разобрал пост: по непустому разделу — число пунктов и первые три (`builds._parse_notes`, тот же разбор, что
+    у ответов обновлений). Заголовков разделов в тексте нет: тематические блоки всё равно идут в «Изменено», так и пишем."""
+    parts, titled = _parse_notes(notes)
+    if not parts:
+        return "Разбор: пунктов не нашёл, текст уйдёт как есть."
+    lines = ["Разбор:" if titled else "Разделов нет, пункты пойдут в «Изменено»:"]
+    for kind, title in NOTE_TITLES.items():
+        items = parts.get(kind)
+        if not items:
+            continue
+        lines.append(f"<b>{title}</b>: {len(items)}")
+        lines += [f"• {h(_clip(i, NOTE_PREVIEW_CHARS))}" for i in items[:NOTE_PREVIEW_ITEMS]]
+        if len(items) > NOTE_PREVIEW_ITEMS:
+            lines.append(f"и ещё {len(items) - NOTE_PREVIEW_ITEMS}")
+    return "\n".join(lines)
+
+
 def rel_confirm(d: dict) -> Screen:
     aud = AUDIENCES[d["audience"]] + (": " + ", ".join(target_label(t) for t in d.get("targets", [])) if d.get("targets") else "")
+    notes = d.get("notes") or ""
     return Screen(
         html=f"{e('versions')} <b>Проверь</b>\n"
         + quote(f"Платформа: <b>{PLATFORMS[d['platform']]}</b>\nВерсия: <b>{h(d['version'])}</b>\n"
-                f"Ссылка: {h(d['url'])}\nКому: {h(aud)}" + (f"\n\n{h(d['notes'])}" if d.get("notes") else "")),
+                f"Ссылка: {h(d['url'])}\nКому: {h(aud)}")
+        + (quote(f"{e('new')} <b>Что нового</b> ({len(notes)} из {NOTES_MAX} знаков)\n{notes_preview(notes)}") if notes else ""),
         kb=[[Btn("Сохранить", "confirm", "rel:save:0"), Btn("Сохранить и разослать", "sent", "rel:save:1")],
             [Btn("Отмена", "cancel", "rel:admin")]],
     )
@@ -153,8 +207,8 @@ def rel_item(r: Release, recipients: int) -> Screen:
     alerted = f"\nАлерт: {date_ru(r.alerted_at)}" if r.alerted_at else ""
     return Screen(
         html=f"{e('versions')} <b>{r.platform_name} · {h(r.version)}</b>\n"
-        + quote(f"Статус: {state}\nКому: {_audience(r)}\nПолучат алерт: <b>{recipients}</b>{alerted}\nСсылка: {h(r.url)}")
-        + (quote(h(r.notes)) if r.notes else ""),
+        + quote(f"Статус: {state}\nКому: {_audience(r)}\nПолучат алерт: <b>{recipients}</b>{alerted}\nСсылка: {h(_clip(r.url, URL_SHOWN))}")
+        + (quote(notes_html(r.notes, ITEM_NOTES_SHOWN)) if r.notes else ""),
         kb=[[Btn("Разослать алерт", "sent", f"rel:alert:{r.id}")],
             [Btn("Снять" if r.active else "Вернуть", "revoke" if r.active else "refresh", f"rel:toggle:{r.id}")],
             [back(f"rel:list:{r.platform}")]],
@@ -218,6 +272,6 @@ def rel_alert(r: Release) -> Screen:
     """Само сообщение пользователю о новой версии."""
     return Screen(
         html=f"{e('new')} <b>Новая версия Sonar · {r.platform_name}</b>\n"
-        + quote(f"<b>{h(r.version)}</b>" + (f"\n{h(r.notes)}" if r.notes else "")),
+        + quote(f"<b>{h(r.version)}</b>" + (f"\n{notes_html(r.notes, ALERT_NOTES_SHOWN)}" if r.notes else "")),
         kb=[[Btn("Скачать", "download", url=r.url)]],
     )

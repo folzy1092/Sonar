@@ -17,6 +17,7 @@ from .db import now_ms
 
 PLATFORMS = {"windows": "Windows", "ios": "iPhone", "android": "Android"}
 AUDIENCES = {"all": "Всем", "only": "Только списку", "except": "Всем, кроме списка"}
+NOTES_MAX = 4000   # «Что нового» версии: пост целиком, лимит сообщения Telegram — 4096
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS releases (
@@ -141,7 +142,7 @@ class Releases:
         version = version.strip() or version_from_url(url) or "без номера"
         cur = self.con.execute(
             "INSERT INTO releases (platform, version, url, notes, audience, targets, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (platform, version[:60], url, notes.strip()[:1500], audience, json.dumps(targets or []), now_ms()),
+            (platform, version[:60], url, notes.strip()[:NOTES_MAX], audience, json.dumps(targets or []), now_ms()),
         )
         return self.get(cur.lastrowid)
 

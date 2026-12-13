@@ -178,3 +178,89 @@ def test_post_draft_rows_and_presets():
     for screen in [S.post_ask(s.channel), S.post_builder(d, s.channel), S.post_builder(Draft(), s.channel),
                    S.post_ask_button_text(), S.post_ask_button_url("Windows"), S.post_confirm(s.channel, 2)]:
         assert screen.html and all(len(b.cb or "") <= 64 for row in screen.kb for b in row)
+
+
+# ---- «Что нового» целиком: лимит и разбор поста в подтверждении ----
+
+OWNER_POST = """Sonar 2.4.0
+
+Новый плеер
+Теперь плеер сворачивается в мини-режим, а очередь открывается свайпом.
+
+Друзья
+- Профиль друга открывается с главной
+- Видно, что он слушает сейчас
+
+Добавлено:
+- Мини-плеер
+- Свайп очереди
+- Статистика за год
+- Экспорт лайков
+
+Исправлено:
+- Крэш при пустой очереди
+"""
+
+
+def test_owner_post_sections_and_title_not_an_item():
+    from sonar.builds import split_notes
+    parts = split_notes(OWNER_POST)
+    assert parts["added"] == ["Мини-плеер", "Свайп очереди", "Статистика за год", "Экспорт лайков"]
+    assert parts["fixed"] == ["Крэш при пустой очереди"]
+    assert [i.split(":")[0] for i in parts["changed"]] == ["Новый плеер", "Друзья"]
+    assert "Видно, что он слушает сейчас" in parts["changed"][1]           # пункты тематического блока не потеряны
+    assert not any("2.4.0" in i for items in parts.values() for i in items)  # «Sonar 2.4.0» — название поста
+
+
+def test_rel_confirm_shows_parsed_notes():
+    d = {"platform": "ios", "version": "2.4.0", "url": IPA, "audience": "all", "targets": [], "notes": OWNER_POST}
+    html = S.rel_confirm(d).html
+    assert "<b>Добавлено</b>: 4" in html and "и ещё 1" in html            # показаны первые три, остальное числом
+    assert "<b>Изменено</b>: 2" in html and "<b>Исправлено</b>: 1" in html and "Удалено" not in html
+    assert "Мини-плеер" in html and "Экспорт лайков" not in html and "Sonar 2.4.0" not in html
+    assert "Разделов нет" not in html and "—" not in html
+
+
+def test_rel_confirm_without_section_titles_says_so():
+    d = {"platform": "ios", "version": "b", "url": IPA, "audience": "all", "targets": [], "notes": "- Новый экран\n- Быстрее поиск"}
+    html = S.rel_confirm(d).html
+    assert "Разделов нет, пункты пойдут в «Изменено»" in html and "Новый экран" in html
+
+
+def test_rel_confirm_long_post_fits_telegram(rels):
+    long_post = "Добавлено:\n" + "\n".join(f"- Пункт номер {i} " + "очень длинный текст " * 10 for i in range(60))
+    saved = rels.add("ios", "2.4.0", IPA, notes=long_post)
+    assert len(saved.notes) == 4000                                       # не 1500
+    for screen in (S.rel_confirm({"platform": "ios", "version": "v" * 60, "url": IPA, "audience": "all", "targets": [],
+                                  "notes": saved.notes}), S.rel_item(saved, 1), S.rel_alert(saved)):
+        assert len(screen.html) < 4096
+
+
+def test_alert_and_item_show_notes_by_sections(rels):
+    saved = rels.add("ios", "2.4.0", IPA, notes=OWNER_POST)
+    for html in (S.rel_alert(saved).html, S.rel_item(saved, 1).html):
+        assert "<b>Добавлено</b>\n• Мини-плеер\n• Свайп очереди\n• Статистика за год\n• Экспорт лайков" in html
+        assert "<b>Изменено</b>\n• Новый плеер: Теперь" in html and "<b>Исправлено</b>\n• Крэш при пустой очереди" in html
+        assert "Удалено" not in html and "Sonar 2.4.0\n" not in html and "Добавлено:" not in html   # не сырой текст
+        assert html.index("Добавлено") < html.index("Изменено") < html.index("Исправлено")
+
+
+def test_alert_without_items_keeps_raw_text(rels):
+    saved = rels.add("ios", "2.4.0", IPA, notes="Sonar 2.4.0")        # одно название поста: пунктов нет
+    assert "Sonar 2.4.0" in S.rel_alert(saved).html.split("</b>", 2)[-1]
+
+
+def test_alert_long_post_with_sections_fits_telegram(rels):
+    post = ("Добавлено:\n" + "\n".join(f"- Новая штука номер {i} " + "подробное описание " * 8 for i in range(40))
+            + "\n\nИсправлено:\n" + "\n".join(f"- Починили {i} " + "ещё один длинный текст " * 8 for i in range(40)))
+    saved = rels.add("ios", "v" * 60, IPA, notes=post)
+    for screen in (S.rel_alert(saved), S.rel_item(saved, 1)):
+        assert len(screen.html) < 4096 and "…" in screen.html
+
+
+def test_rel_item_clips_long_url(rels):
+    saved = rels.add("ios", "2.4.0", IPA + "?" + "a" * 800, notes=OWNER_POST)
+    html = S.rel_item(saved, 1).html
+    assert "a" * 301 not in html and len(html) < 4096
+    long_notes = rels.add("ios", "2.5.0", IPA + "?" + "a" * 800, notes="Добавлено:\n" + "\n".join(f"- Пункт {i} " + "текст " * 40 for i in range(40)))
+    assert len(S.rel_item(long_notes, 1).html) < 4096

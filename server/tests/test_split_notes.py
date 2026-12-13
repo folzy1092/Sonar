@@ -101,3 +101,9 @@ def test_history_and_site_derive_sections_from_raw_commits(client, con, tmp_path
     # лента обновлений — старое поведение: без заголовков раздела нет
     assert "sections" not in client.get("/api/updates/ios/release.json?lang=ru").json()
     assert client.get("/api/builds/site").json()["ios"][0]["sections"]["ru"] == {"added": ["Друзья"], "fixed": ["Крэш"]}
+
+
+def test_version_title_without_blank_line_is_not_an_item():
+    from sonar.builds import split_notes
+    got = split_notes("Sonar 2.4.0\nНовый плеер\nТеперь сворачивается\n\nДобавлено:\n- Мини-плеер")
+    assert got == {"added": ["Мини-плеер"], "changed": ["Новый плеер: Теперь сворачивается"]}

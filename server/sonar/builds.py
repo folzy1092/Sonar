@@ -213,8 +213,9 @@ def _parse_notes(text: str) -> tuple[dict[str, list[str]], bool]:
         elif item := _item(line):
             out[kind].append(item)
     blocks = [b for b in blocks if b]
-    if blocks and len(blocks[0]) == 1 and _VERSION_TITLE.match(blocks[0][0]):
-        blocks = blocks[1:]   # «Sonar 0.5.0» — название поста, не изменение
+    if blocks and _VERSION_TITLE.match(blocks[0][0]):
+        # «Sonar 0.5.0» — название поста, не изменение (и когда после него нет пустой строки)
+        blocks = [blocks[0][1:]] + blocks[1:] if len(blocks[0]) > 1 else blocks[1:]
     out["changed"] = [i for b in blocks for i in _block_line(b)] + out["changed"]
     return {k: v for k, v in out.items() if v}, kind is not None
 

@@ -12,7 +12,7 @@ from aiogram.types import CallbackQuery, LinkPreviewOptions, Message
 from .. import builds
 from ..accounts import User
 from ..posts import Draft
-from ..releases import PLATFORMS, ReleaseError, check_url, parse_targets, version_from_url
+from ..releases import NOTES_MAX, PLATFORMS, ReleaseError, check_url, parse_targets, version_from_url
 from . import screens as S
 from .emoji import e, h
 from .h_base import Ctx, Post, RelAdd, router, say
@@ -328,7 +328,7 @@ async def rel_version(msg: Message, state: FSMContext, ctx: Ctx):
 async def rel_notes(msg: Message, state: FSMContext, ctx: Ctx):
     if not ctx.is_owner(msg.from_user.id):
         return
-    await state.update_data(notes=msg.text.strip()[:1500])
+    await state.update_data(notes=msg.text.strip()[:NOTES_MAX])
     await state.set_state(None)
     await ctx.shower.send(msg.chat.id, S.rel_ask_audience())
 
