@@ -128,6 +128,13 @@ jobs:
         if: failure()
         run: |
           grep -E "(error|fatal error): " -A4 "$RUNNER_TEMP/xcodebuild.log" | head -150 || true
+          grep -nE "Stack dump|Segmentation|signal|Abort|Please submit|swift-frontend|SwiftCompile|Command .* failed" "$RUNNER_TEMP/xcodebuild.log" | head -80 || true
+          cp "$RUNNER_TEMP/xcodebuild.log" "$RUNNER_TEMP/test.log"
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: xcodebuild-test
+          path: ${{ runner.temp }}/test.log
 
 
   build:
@@ -216,6 +223,13 @@ jobs:
         if: failure()
         run: |
           grep -E "(error|fatal error): " -A4 "$RUNNER_TEMP/xcodebuild.log" | head -150 || true
+          grep -nE "Stack dump|Segmentation|signal|Abort|Please submit|swift-frontend|SwiftCompile|Command .* failed" "$RUNNER_TEMP/xcodebuild.log" | head -80 || true
+          cp "$RUNNER_TEMP/xcodebuild.log" "$RUNNER_TEMP/build.log"
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: xcodebuild-build
+          path: ${{ runner.temp }}/build.log
 
       - uses: actions/upload-artifact@v4
         with:
