@@ -24,18 +24,6 @@ enum Echo {
     nonisolated static let ringScaleMax: Double = 1.2
     nonisolated static let ringOpacityMax: Double = 0.35
 
-    /// Изобаты: 3 линии 1 pt; прозрачность тёмной / светлой темы.
-    nonisolated static let isobathCount = 3
-    nonisolated static let isobathWidth: CGFloat = 1
-    nonisolated static let isobathOpacityDark: Double = 0.06
-    nonisolated static let isobathOpacityLight: Double = 0.08
-    /// Положение линий по высоте (доля), шаг между ними; отклонение формы — не больше 6 % высоты.
-    nonisolated static let isobathTop: Double = 0.30
-    nonisolated static let isobathStep: Double = 0.15
-    nonisolated static let isobathAmplitude: Double = 0.06
-    /// Сколько отрезков в линии (точек на одну больше).
-    nonisolated static let isobathSegments = 40
-
     /// Глубина: сверху `Theme.tint` с прозрачностью 0,1, к 60 % высоты прозрачно.
     nonisolated static let depthTint: Double = 0.1
     nonisolated static let depthFade: Double = 0.6
@@ -71,65 +59,7 @@ enum Echo {
         ringOpacityMax * (1 - clamp01(t))
     }
 
-    // MARK: Изобаты
-
-    /// Точки i-й изобаты (0 ..< `isobathCount`) в рамке `width × height`, слева направо. Форма — сумма трёх синусоид
-    /// с фазами и амплитудами из детерминированного ГПСЧ по зерну: одно зерно — одна и та же линия. Линии идут на
-    /// 30 / 45 / 60 % высоты, отклонение ≤ 6 % высоты, шаг между линиями 15 %, поэтому не пересекаются.
-    nonisolated static func isobath(seed: UInt64, index: Int, width: Double, height: Double) -> [CGPoint] {
-        var rng = SplitMix64(state: seed &+ UInt64(truncatingIfNeeded: index) &* 0x9E37_79B9_7F4A_7C15)
-        let weights = [0.5, 0.3, 0.2]
-        var waves: [(amp: Double, freq: Double, phase: Double)] = []
-        for (k, weight) in weights.enumerated() {
-            let amp = height * isobathAmplitude * weight * (0.6 + 0.4 * rng.nextUnit())
-            let freq = 0.6 + Double(k) * 0.5 + 0.4 * rng.nextUnit()
-            let phase = 2 * Double.pi * rng.nextUnit()
-            waves.append((amp, freq, phase))
-        }
-        let base = height * (isobathTop + isobathStep * Double(index))
-        var points: [CGPoint] = []
-        points.reserveCapacity(isobathSegments + 1)
-        for s in 0...isobathSegments {
-            let u = Double(s) / Double(isobathSegments)
-            var y = base
-            for w in waves { y += w.amp * sin(2 * Double.pi * w.freq * u + w.phase) }
-            points.append(CGPoint(x: width * u, y: min(max(y, 0), height)))
-        }
-        return points
-    }
-
-    /// Зерно формы изобат из ссылки трека: FNV-1a 64 по UTF-8 (`hashValue` между запусками разный). Нет трека — 0.
-    nonisolated static func seed(for ref: String?) -> UInt64 {
-        guard let ref, !ref.isEmpty else { return 0 }
-        var h: UInt64 = 14_695_981_039_346_656_037
-        for byte in ref.utf8 {
-            h ^= UInt64(byte)
-            h = h &* 1_099_511_628_211
-        }
-        return h
-    }
-
     private nonisolated static func clamp01(_ x: Double) -> Double { min(max(x, 0), 1) }
-}
-
-/// SplitMix64: маленький детерминированный ГПСЧ (одно зерно — одна последовательность на всех платформах).
-struct SplitMix64: Sendable {
-    var state: UInt64
-
-    nonisolated init(state: UInt64) { self.state = state }
-
-    nonisolated mutating func next() -> UInt64 {
-        state = state &+ 0x9E37_79B9_7F4A_7C15
-        var z = state
-        z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
-        z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
-        return z ^ (z >> 31)
-    }
-
-    /// Число в [0, 1).
-    nonisolated mutating func nextUnit() -> Double {
-        Double(next() >> 11) / 9_007_199_254_740_992
-    }
 }
 
 /// Часы расходящихся колец: на паузе время замирает, после паузы идёт с того же места (кольца не прыгают).
@@ -284,37 +214,17 @@ struct EchoRings: View {
 
 // MARK: - Глубина
 
-/// Фон корневых экранов поверх `Theme.background`: сверху оттенок обложки (`Theme.tint` 0,18 → 0 к 60 % высоты) и
-/// 3 изобаты (линии равной глубины), свои для каждого зерна. Смена зерна — кроссфейд 450 мс. Низ прозрачный.
+/// Фон корневых экранов поверх `Theme.background`: сверху оттенок обложки (`Theme.tint` 0,1 → 0 к 60 % высоты).
+/// Низ прозрачный. Линий («изобат») нет: владелец 2026-12-13 — «как волос на экране», да ещё менялись с каждым треком.
 struct DepthBackdrop: View {
-    let seed: UInt64
-
     var body: some View {
-        let tint = Theme.tint
-        let ink = Theme.text.opacity(Theme.isLight ? Echo.isobathOpacityLight : Echo.isobathOpacityDark)
-        let shape = seed
-        ZStack {
-            LinearGradient(
-                stops: [
-                    .init(color: tint.opacity(Echo.depthTint), location: 0),
-                    .init(color: tint.opacity(0), location: Echo.depthFade),
-                ],
-                startPoint: .top, endPoint: .bottom)
-            Canvas { ctx, size in
-                for i in 0..<Echo.isobathCount {
-                    let points = Echo.isobath(seed: shape, index: i, width: Double(size.width), height: Double(size.height))
-                    guard let first = points.first else { continue }
-                    var path = Path()
-                    path.move(to: first)
-                    for p in points.dropFirst() { path.addLine(to: p) }
-                    ctx.stroke(path, with: .color(ink), lineWidth: Echo.isobathWidth)
-                }
-            }
-            .id(seed)
-            .transition(.opacity)
-        }
-        .animation(Motion.settle, value: seed)
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
+        LinearGradient(
+            stops: [
+                .init(color: Theme.tint.opacity(Echo.depthTint), location: 0),
+                .init(color: Theme.tint.opacity(0), location: Echo.depthFade),
+            ],
+            startPoint: .top, endPoint: .bottom)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
     }
 }

@@ -1,55 +1,9 @@
 import XCTest
 @testable import Sonar
 
-/// Р6 «Эхо»: токены и математика колец и изобат (`DesignSystem/Echo.swift`).
+/// Р6 «Эхо»: токены и математика колец (`DesignSystem/Echo.swift`).
 @MainActor
 final class EchoTests: XCTestCase {
-    func testSeedStableAndDistinct() {
-        XCTAssertEqual(Echo.seed(for: nil), 0, "нет трека — зерно 0")
-        XCTAssertEqual(Echo.seed(for: "a"), 0xaf63_dc4c_8601_ec8c, "FNV-1a 64, известное значение")
-        XCTAssertEqual(Echo.seed(for: "foobar"), 0x8594_4171_f739_67e8, "FNV-1a 64, известное значение")
-        XCTAssertEqual(Echo.seed(for: "sc:123"), Echo.seed(for: "sc:123"))
-        XCTAssertNotEqual(Echo.seed(for: "sc:123"), Echo.seed(for: "sc:124"))
-        XCTAssertNotEqual(Echo.seed(for: "sc:123"), 0)
-    }
-
-    func testIsobathDeterministicAndInsideFrame() {
-        let w = 390.0, h = 844.0
-        for seed in [UInt64(0), Echo.seed(for: "sc:1"), Echo.seed(for: "ym:42"), UInt64.max] {
-            for i in 0..<Echo.isobathCount {
-                let a = Echo.isobath(seed: seed, index: i, width: w, height: h)
-                let b = Echo.isobath(seed: seed, index: i, width: w, height: h)
-                XCTAssertEqual(a, b, "одно зерно — одна линия")
-                XCTAssertEqual(a.count, Echo.isobathSegments + 1)
-                XCTAssertEqual(a.first?.x ?? -1, 0, accuracy: 1e-9)
-                XCTAssertEqual(a.last?.x ?? -1, w, accuracy: 1e-9)
-                for p in a {
-                    XCTAssertTrue(p.x >= 0 && p.x <= w)
-                    XCTAssertTrue(p.y >= 0 && p.y <= h)
-                    let base = h * (Echo.isobathTop + Echo.isobathStep * Double(i))
-                    XCTAssertLessThanOrEqual(abs(p.y - base), h * Echo.isobathAmplitude + 1e-9, "отклонение ≤ 6 % высоты")
-                }
-            }
-        }
-    }
-
-    func testIsobathShapeDependsOnSeed() {
-        let a = Echo.isobath(seed: 1, index: 0, width: 300, height: 600)
-        let b = Echo.isobath(seed: 2, index: 0, width: 300, height: 600)
-        XCTAssertNotEqual(a, b)
-    }
-
-    func testIsobathsNeverCross() {
-        for seed in [UInt64(0), 7, Echo.seed(for: "yt:abc"), Echo.seed(for: "sp:xyz"), UInt64.max] {
-            let lines = (0..<Echo.isobathCount).map { Echo.isobath(seed: seed, index: $0, width: 390, height: 844) }
-            for i in 0..<(lines.count - 1) {
-                for s in 0..<lines[i].count {
-                    XCTAssertLessThan(lines[i][s].y, lines[i + 1][s].y, "линии \(i) и \(i + 1) пересеклись, seed \(seed)")
-                }
-            }
-        }
-    }
-
     func testRingPhaseRangeAndOffset() {
         for time in [-5.3, -0.0001, 0, 0.7, 2.4, 100.123, 8e8] {
             for i in 0..<Echo.ringCount {

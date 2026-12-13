@@ -323,19 +323,18 @@ extension View {
     }
 }
 
-/// «Глубина» (Эхо, IOS_LOOK_R6): оттенок обложки и изобаты поверх фона приложения. Сама читает трек и настройку фона,
-/// поэтому при смене трека пересчитывается только она, а не большой экран, на который её повесили. Кладётся на корень
+/// «Глубина» (Эхо, IOS_LOOK_R6): оттенок обложки поверх фона приложения. Сама читает настройку фона,
+/// поэтому пересчитывается только она, а не большой экран, на который её повесили. Кладётся на корень
 /// вкладки так: `.background { DepthLayer() }` СРАЗУ ПЕРЕД `.pageBackground()` — тогда она рисуется над ним.
 /// Нужна именно на экранах: у каждого свой непрозрачный `pageBackground()`, общий слой в `RootView` он бы закрыл.
-/// Только при фоне «Стандартный» и «Цвет обложки»: поверх обложки и своей картинки линии лишние.
+/// Только при фоне «Стандартный» и «Цвет обложки»: поверх обложки и своей картинки оттенок лишний.
 struct DepthLayer: View {
-    @Environment(PlaybackEngine.self) private var engine
     @Environment(SettingsStore.self) private var settings
 
     var body: some View {
         let mode = BackdropMode(rawValue: settings.string(LookKey.background)) ?? .coverColor
         if mode == .standard || mode == .coverColor {
-            DepthBackdrop(seed: Echo.seed(for: engine.current?.ref))
+            DepthBackdrop()
                 .ignoresSafeArea()
         }
     }
@@ -400,13 +399,6 @@ struct BottomChrome: View {
     /// Сколько раз вкладка становилась выбранной: счётчик — запуск эхо значка (`TabIcon.pulse`).
     @State private var pulses: [Tab: Int] = [:]
 
-    /// Кольцо выбранной вкладки (только iPhone, Эхо): диаметр, с подписями — меньше, и точка-«контакт».
-    static let ring: CGFloat = 42
-    static let ringTitled: CGFloat = 30
-    /// С подписями значок стоит выше середины панели (значок + подпись по центру): кольцо поднимается к значку.
-    static let ringTitledLift: CGFloat = -7.5
-    static let contactDot: CGFloat = 4
-
     static let barHeight: CGFloat = 52
     static let circle: CGFloat = 52
     static let miniHeight: CGFloat = 56
@@ -470,7 +462,6 @@ struct BottomChrome: View {
             let top: CGFloat = collapsed ? r : CGFloat(corners.top)
             let bottom: CGFloat = collapsed ? r : CGFloat(corners.bottom)
             let titles = style.showsTitles && !collapsed
-            let selectedIndex = tabs.firstIndex(of: chrome.tab) ?? 0
             let searchIndex = tabs.firstIndex(of: .search) ?? 2
 
             ZStack(alignment: .topLeading) {
@@ -480,27 +471,6 @@ struct BottomChrome: View {
                 BarSurface(top: top, bottom: bottom, tint: tint, edge: style.fullWidth && !collapsed, solid: collapsed)
                     .frame(width: collapsed ? Self.circle : barW, height: collapsed ? Self.circle : barH + extra)
                     .position(x: collapsed ? leftX : w / 2, y: collapsed ? rowCenterY : barCenterY + extra / 2)
-
-                // выбранная вкладка (Эхо, IOS_LOOK_R6): кольцо 1 pt цветом акцента вокруг значка и точка-«контакт» внутри
-                // кольца снизу — едут за выбором. С подписями кольцо меньше и стоит вокруг самого значка, точки нет
-                // (она налезла бы на подпись). В свёрнутом виде кольца нет.
-                let ringSize = titles ? Self.ringTitled : Self.ring
-                ZStack {
-                    Circle()
-                        .stroke(Theme.accent, lineWidth: Echo.ringWidth)
-                    if !titles {
-                        Circle()
-                            .fill(Theme.accent)
-                            .frame(width: Self.contactDot, height: Self.contactDot)
-                            .offset(y: ringSize / 2 - Self.contactDot / 2 - 2.5)
-                    }
-                }
-                .frame(width: ringSize, height: ringSize)
-                .position(collapsed
-                    ? CGPoint(x: leftX, y: rowCenterY)
-                    : CGPoint(x: barLeft + cell * (CGFloat(selectedIndex) + 0.5), y: barCenterY + (titles ? Self.ringTitledLift : 0)))
-                .opacity(collapsed ? 0 : 1)
-                .allowsHitTesting(false)
 
                 // круг поиска: вырастает из лупы панели
                 BarSurface(top: r, bottom: r, tint: tint, solid: true)
