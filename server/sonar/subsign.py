@@ -43,13 +43,13 @@ def public_key(con: sqlite3.Connection) -> str:
 
 
 def message(uid: str, sub: dict, iat: int) -> bytes:
-    """Что подписано: `sonar-sub1|uid|deep|plan|until|via|limits|iat`, deep и limits — 1/0, пустое поле — пустая строка."""
+    """Что подписано: `sonar-sub1|uid|deep|plan|until|via|limits|dev|iat`, deep, limits и dev — 1/0, пустое поле — пустая строка."""
     def part(v) -> str:
         if isinstance(v, bool):
             return "1" if v else "0"
         return "" if v is None else str(v)
     return "|".join([PREFIX, uid, part(sub.get("deep")), part(sub.get("plan")), part(sub.get("until")),
-                     part(sub.get("via")), part(sub.get("limits")), str(iat)]).encode()
+                     part(sub.get("via")), part(sub.get("limits")), part(sub.get("dev")), str(iat)]).encode()
 
 
 def sign(con: sqlite3.Connection, uid: str, sub: dict, now: int | None = None) -> dict:

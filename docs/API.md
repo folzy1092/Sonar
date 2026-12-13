@@ -240,7 +240,7 @@ TasteMatch = {percent: 0…100, level: "very" | "similar" | "different",
  "telegram": {"id": 123, "username": "cocainemodel"}, "has_password": true,
  "services": {"soundcloud": {"connected": true, "name": "Folzy", "premium": null},
               "yandex": {"connected": false}},
- "subscription": {"deep": true, "plan": "echo", "until": 1796000000000, "via": "own", "limits": false,
+ "subscription": {"deep": true, "plan": "echo", "until": 1796000000000, "via": "own", "limits": false, "dev": false,
                   "iat": 1796000000000, "sig": "<base64url Ed25519>"},
  "build_channels": ["dev", "beta", "release"]}
 // build_channels (2026-12-07, WEB_ACCOUNT Э9) — каналы сборок аккаунта от старшего к младшему: аккаунт разработчика —
@@ -248,9 +248,9 @@ TasteMatch = {percent: 0…100, level: "very" | "similar" | "different",
 // переключатель канала в «Обновлениях», только если каналов больше одного (§8).
 // subscription (2026-12-02) — Sonar Deep: своя (via = own) или место в чужой (seat); limits — сервер включил оплату
 // (PAYMENTS_ENABLED), только тогда клиенты включают бесплатные пределы и замки Deep (ПК / iPhone `subscriptionOf`).
-// subscription.sig / iat (2026-12-13, `server/sonar/subsign.py`) — подпись Ed25519 блока. Подписана строка `sonar-sub1|<user.id>|<deep 1/0>|<plan>|<until>|<via>|<limits 1/0>|<iat>`
+// subscription.sig / iat (2026-12-13, `server/sonar/subsign.py`) — подпись Ed25519 блока. Подписана строка `sonar-sub1|<user.id>|<deep 1/0>|<plan>|<until>|<via>|<limits 1/0>|<dev 1/0>|<iat>`
 // (пустое поле — пустая строка). Ключ — `GET /api/sub-key` → `{"alg":"ed25519","key":"<base64url, 32 байта>"}` (публично). Клиент
-// проверяет подпись; клиенты со старым кодом поля не читают.
+// проверяет подпись; клиенты со старым кодом поля не читают. `dev` — аккаунт разработчика (`users.dev`, `SONAR_DEV_USERS`): статус «Dev» клиент берёт отсюда, а не по нику.
 ```
 
 ## 1а. Сайт: веб-сессии (`/api/web/*`; сервер — 2026-12-07, WEB_ACCOUNT Э1, `server/sonar/web_sessions.py`, `api/web.py`)

@@ -15,7 +15,7 @@ def con():
     return c
 
 
-SUB = {"deep": True, "plan": "echo", "until": 1_796_000_000_000, "via": "own", "limits": False}
+SUB = {"deep": True, "plan": "echo", "until": 1_796_000_000_000, "via": "own", "limits": False, "dev": False}
 
 
 def test_signed_subscription_verifies(con):
@@ -26,9 +26,9 @@ def test_signed_subscription_verifies(con):
 
 def test_any_edit_breaks_signature(con):
     key = subsign.public_key(con)
-    signed = subsign.sign(con, "u1", {"deep": False, "plan": None, "until": None, "via": None, "limits": False})
+    signed = subsign.sign(con, "u1", {"deep": False, "plan": None, "until": None, "via": None, "limits": False, "dev": False})
     assert subsign.verify(key, "u1", signed)
-    for field, value in [("deep", True), ("until", 59_000_000_000_000), ("plan", "fleet"), ("via", "own"), ("limits", True),
+    for field, value in [("deep", True), ("until", 59_000_000_000_000), ("plan", "fleet"), ("via", "own"), ("limits", True), ("dev", True),
                          ("iat", signed["iat"] + 1)]:
         assert not subsign.verify(key, "u1", {**signed, field: value}), field
 
