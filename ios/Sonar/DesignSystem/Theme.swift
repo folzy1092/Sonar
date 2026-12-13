@@ -138,6 +138,11 @@ final class ThemeStore {
     nonisolated static func sample(of url: URL) async -> CoverSample? {
         guard let (data, _) = try? await URLSession.shared.data(from: url),
               let image = UIImage(data: data)?.cgImage else { return nil }
+        return sample(cgImage: image)
+    }
+
+    /// То же по уже загруженной картинке: список Любимых берёт цвета из кэша картинок, без второй загрузки.
+    nonisolated static func sample(cgImage image: CGImage) -> CoverSample? {
         let side = 48
         var px = [UInt8](repeating: 0, count: side * side * 4)
         let drawn: Bool = px.withUnsafeMutableBytes { buffer in

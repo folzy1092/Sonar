@@ -32,6 +32,8 @@ struct PlaylistScreen: View {
     @State private var query = ""
     @State private var filter: LibraryView.SourceFilter = .all
     @State private var showMenu = false
+    /// Цвета обложек последних лайков для верха «Любимых» (`systemGlow`); пусто — статичный цвет.
+    @State private var likedGlow: [Color] = []
     /// Ширина ряда действий (`onGeometryChange`) — по ней `actions` выбирает один ряд или два.
     @State private var actionsWidth: CGFloat = 0
     /// Лист «Пригласить друга» для своего плейлиста (id).
@@ -205,10 +207,10 @@ struct PlaylistScreen: View {
                 CircleButton(icon: .more, label: "Меню списка") { showMenu = true }
             }
         }
-        .background { if let glow = systemGlow { ListGlow(color: glow).ignoresSafeArea() } }
+        .background { if let glow = systemGlow { ListGlow(colors: glow).ignoresSafeArea() } }
         .pageBackground()
         .statusBarBackdrop(page: true)
-        .overlay(alignment: .top) { if let glow = systemGlow { ListGlowStrip(color: glow) } }
+        .overlay(alignment: .top) { if let glow = systemGlow { ListGlowStrip(colors: glow) } }
         .overlay(alignment: .bottom) {
             if editing {
                 selectionPanel
@@ -221,6 +223,7 @@ struct PlaylistScreen: View {
         .animation(Motion.spring, value: searching)
         .animation(Motion.spring, value: tracks.count)
         .task(id: source) { await load() }
+        .task(id: glowCovers) { await loadLikedGlow() }
         .pullRefresh(enabled: canRefresh) { await refresh() }
         .onChange(of: own == nil) { _, gone in
             // свой плейлист удалили (здесь или синком) — назад
@@ -385,14 +388,33 @@ struct PlaylistScreen: View {
 
     private var hasBigTitle: Bool { isSystemList || editing }
 
-    /// Свой цвет у каждого системного списка: Любимые — розово-красный, Скачанные — зелёный, Недавние — синий.
-    private var systemGlow: Color? {
+    /// Цвет сверху у системных списков. Любимые — смесь цветов обложек трёх последних лайков (серые обложки
+    /// пропускаются), нет цветных — один розово-красный. Скачанные — зелёный, Недавние — синий.
+    private var systemGlow: [Color]? {
         switch source {
-        case .liked: Color(red: 0.86, green: 0.22, blue: 0.32)
-        case .downloaded: Color(red: 0.16, green: 0.66, blue: 0.48)
-        case .recent: Color(red: 0.28, green: 0.46, blue: 0.92)
+        case .liked: likedGlow.isEmpty ? [Color(red: 0.86, green: 0.22, blue: 0.32)] : likedGlow
+        case .downloaded: [Color(red: 0.16, green: 0.66, blue: 0.48)]
+        case .recent: [Color(red: 0.28, green: 0.46, blue: 0.92)]
         case .service, .sonar, .mix: nil
         }
+    }
+
+    /// Обложки трёх последних лайков (верх списка Любимых): по смене пересчитывается `likedGlow`.
+    private var glowCovers: [String] {
+        guard case .liked = source else { return [] }
+        return library.liked.prefix(3).compactMap(\.coverURL)
+    }
+
+    private func loadLikedGlow() async {
+        guard case .liked = source else { return }
+        var colors: [Color] = []
+        for raw in glowCovers {
+            guard let url = URL(string: raw),
+                  let image = await ImageLoader.shared.image(url, px: 48)?.cgImage,
+                  let accent = ThemeStore.sample(cgImage: image)?.accent else { continue }
+            colors.append(Color(accent))
+        }
+        withAnimation(.easeInOut(duration: 0.6)) { likedGlow = colors }
     }
 
     private var searchButton: some View {
