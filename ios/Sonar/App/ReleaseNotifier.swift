@@ -12,6 +12,8 @@ import Observation
 /// «У … вышел «…»» (без APNs; с сервером — пуши). Тап: альбом открывается (`sonar://album/<ref>`),
 /// трек играет (`sonar://track/<ref>`, трек — из сохранённой ленты).
 /// Выключатель — Система → Общее → «Новинки исполнителей» (`notify.releases`, общий ключ с ПК).
+/// Android-зеркало — `android/app/src/main/java/com/folzy/sonar/core/home/ReleaseNotifier.kt` (WorkManager вместо
+/// `BGAppRefreshTask`): правила менять в обоих местах.
 @MainActor
 @Observable
 final class ReleaseNotifier {
