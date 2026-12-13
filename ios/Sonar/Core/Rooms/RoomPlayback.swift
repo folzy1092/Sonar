@@ -64,7 +64,10 @@ struct RoomPlan: Equatable, Sendable {
         return room.queue[room.pos].ref
     }
 
-    nonisolated static func make(_ room: Room, local: RoomLocal, serverNow: Int) -> RoomPlan {
+    /// - Parameter force: «Синхронизировать» — слушатель просит встать на якорь прямо сейчас, даже если расхождение
+    ///   мелкое (подстройка скоростью и «всё хорошо» заменяются перемоткой на позицию лидера, скорость 1×). Загрузка
+    ///   трека, будущий якорь и конец трека остаются как есть. Зеркало ПК и Android (менять везде сразу).
+    nonisolated static func make(_ room: Room, local: RoomLocal, serverNow: Int, force: Bool = false) -> RoomPlan {
         guard let ref = currentRef(room) else { return .idle }
         if local.ref != ref {
             var plan = RoomPlan.idle
@@ -87,11 +90,22 @@ struct RoomPlan: Equatable, Sendable {
             plan.seekMs = position
         case let .nudge(rate, _):
             plan.play = true
-            plan.rate = rate
+            if force {
+                plan.seekMs = RoomCore.anchorPosition(room, serverNow: serverNow)
+            } else {
+                plan.rate = rate
+            }
         case .none:
             plan.play = room.playing
+            if force { plan.seekMs = RoomCore.anchorPosition(room, serverNow: serverNow) }
         }
         return plan
+    }
+
+    /// «Синхронизировать» видна слушателю: он в комнате, пульт не у него (у ведущего якорь — он сам) и есть что играть.
+    /// Зеркало ПК `canResync` и Android `RoomsLogic.canResync` (менять везде сразу).
+    nonisolated static func canResync(_ room: Room, me: String) -> Bool {
+        room.isMember(me) && !RoomCore.canControl(room, me) && currentRef(room) != nil
     }
 }
 
@@ -134,6 +148,8 @@ final class RoomPlayback {
     private var startTimer: Task<Void, Never>?
     private var busy = false
     private var again = false
+    /// «Синхронизировать» нажата: ближайший шаг перематывает на якорь, даже если расхождение мелкое.
+    private var forceSeek = false
     /// Ref, который не удалось найти: не долбим сервис каждую секунду, пока трек в комнате не сменится.
     private var missing: String?
     /// Трек в плеере не открылся (404): повторяем только когда комната дала новое состояние (rev), а не каждую секунду.
@@ -165,9 +181,19 @@ final class RoomPlayback {
         Task { await run() }
     }
 
+    /// Жёсткая подстройка прямо сейчас: на якорь лидера, не дожидаясь секундного тика (кнопка «Синхронизировать»).
+    func resyncNow() {
+        guard room != nil else { return }
+        // нажатие — явное желание вернуться в комнату: чужую паузу (наушники, звонок) снимаем, как при новом состоянии комнаты
+        player.releaseRoomHold()
+        forceSeek = true
+        Task { await run() }
+    }
+
     /// Вышли из комнаты или её закрыли: плеер останавливаем, если он играл под комнату.
     func stop() {
         room = nil
+        forceSeek = false
         stalled = nil
         ticker?.cancel()
         ticker = nil
@@ -198,7 +224,9 @@ final class RoomPlayback {
         guard let room, !player.isOpening else { return }
         let local = player.local(inRoom: room.id)
         let plan = RoomPlan.make(room, local: local ?? RoomLocal(ref: nil, positionMs: 0, durationMs: 0, playing: false),
-                                 serverNow: serverNow())
+                                 serverNow: serverNow(), force: forceSeek)
+        // флаг гасим, когда шаг дошёл до плеера: пока грузим трек или плеер открывает его, просьба ждёт
+        if plan.load == nil { forceSeek = false }
         // нечего грузить, а в плеере не комната (комната пустая, лидер ждёт): чужую музыку не трогаем
         if plan.load == nil, local == nil { return }
         if let ref = plan.load {
@@ -239,16 +267,26 @@ final class RoomPlayback {
     }
 
     private func load(_ ref: String, in room: Room) async {
-        if ref == missing { return }
+        // трека не достать (не нашли / плеер не взял) — просьба «Синхронизировать» уходит вместе с ним, а не ждёт до следующего трека
+        if ref == missing {
+            forceSeek = false
+            return
+        }
         let track = await resolve(ref)
         if self.room?.id != room.id { return } // пока искали, комната сменилась
         guard let track else {
             missing = ref
+            forceSeek = false
             return
         }
         missing = nil
         // плеер мог не взять трек (файл пропал, офлайн) — тогда не крутимся по кругу
-        if player.open(track, inRoom: room.id) { again = true } else { missing = ref }
+        if player.open(track, inRoom: room.id) {
+            again = true
+        } else {
+            missing = ref
+            forceSeek = false
+        }
     }
 }
 

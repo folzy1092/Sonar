@@ -25,9 +25,14 @@ final class AttachmentActionTests: XCTestCase {
         XCTAssertEqual(AttachmentAction.of(a), .none)
     }
 
-    func testRoomHasNoClickWhileThereAreNoRooms() {
+    func testRoomInviteOpensRoomsScreen() {
         let a = DMAttachment.room(roomID: "r42", host: "ann", title: "Тусовка")
-        XCTAssertEqual(AttachmentAction.of(a), .none)
-        XCTAssertFalse(AttachmentAction.of(a).isClickable)
+        XCTAssertEqual(AttachmentAction.of(a), .openRoom)
+        XCTAssertTrue(AttachmentAction.of(a).isClickable)
+    }
+
+    func testRoomInviteOpensRoomsScreenEvenWithoutTitle() {
+        let a = DMAttachment.room(roomID: "", host: "", title: "")
+        XCTAssertEqual(AttachmentAction.of(a), .openRoom)
     }
 }

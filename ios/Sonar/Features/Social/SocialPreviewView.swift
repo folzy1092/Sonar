@@ -143,6 +143,10 @@ struct SocialPreviewView: View {
                         }
                     }
                 }
+                if RoomPlan.canResync(room, me: me) {
+                    // слушатель уехал от ведущего (пауза, звонок, плохая сеть) — встать на его позицию сейчас, не ждать подстройки
+                    chip(t("Синхронизировать"), on: false) { live.resyncNow() }
+                }
             }
             .padding(16)
         }

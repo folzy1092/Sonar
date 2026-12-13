@@ -172,6 +172,8 @@ struct RoomLiveDeps {
 protocol RoomFollower: AnyObject {
     func follow(_ room: Room)
     func stop()
+    /// «Синхронизировать»: встать на якорь комнаты сейчас.
+    func resyncNow()
 }
 
 extension RoomPlayback: RoomFollower {}
@@ -578,6 +580,12 @@ final class RoomLive {
     func decline(_ roomId: String) {
         dismissed.insert(roomId)
         invites.removeAll { $0.roomId == roomId }
+    }
+
+    /// «Синхронизировать» у слушателя: плеер встаёт на якорь комнаты сразу (`RoomPlayback.resyncNow`); вне комнаты — ничего.
+    func resyncNow() {
+        guard let room, !room.closed else { return }
+        follower?.resyncNow()
     }
 
     /// Выйти из комнаты (хост — закрывает её: так решает сервер).

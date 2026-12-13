@@ -2,13 +2,15 @@ import Foundation
 
 /// Что делает тап по вложению в сообщении (NOT_AI №28: что выглядит кликабельным — кликается; что не кликается —
 /// без вида кнопки). Чистое решение без плеера и экранов — исполняет его `AttachmentCard`.
-/// Зеркало ПК: `windows/src/lib/attachment-action.ts` (менять в обоих местах).
+/// Зеркало ПК и Android: `windows/src/lib/attachment-action.ts`, `AttachmentAction.kt` (менять везде сразу).
 enum AttachmentAction: Equatable, Sendable {
     /// Трек играет по ref (долгое нажатие — лист трека).
     case playTrack(ref: String)
     /// Плейлист по коду из `sonar://playlist/<код>` — страница `SharedListScreen`.
     case openShared(code: String)
-    /// Клика нет: пустой ref/код, а приглашение в комнату — пока комнат на iPhone нет (`DeepLink`: «только узнаём»).
+    /// Приглашение в комнату — экран комнат (комнату выбирает владелец экрана: приглашение — карточка «зовёт тебя в комнату» вверху экрана).
+    case openRoom
+    /// Клика нет: пустой ref или код плейлиста.
     case none
 
     nonisolated static func of(_ attachment: DMAttachment) -> AttachmentAction {
@@ -18,7 +20,7 @@ enum AttachmentAction: Equatable, Sendable {
         case let .playlist(id, _, _, _):
             return id.isEmpty ? .none : .openShared(code: id)
         case .room:
-            return .none
+            return .openRoom
         }
     }
 

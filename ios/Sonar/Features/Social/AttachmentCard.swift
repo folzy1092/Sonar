@@ -1,8 +1,8 @@
 import SwiftUI
 
 /// Вложение в сообщении — одна карточка для ЛС и групповых чатов (`MessagesScreens`, `GroupChatScreen`).
-/// Трек: тап — играет, долгое нажатие — «Меню трека». Плейлист: тап — общий плейлист по коду. Комната: комнат на
-/// iPhone нет — просто строка без вида кнопки. Решает `AttachmentAction`.
+/// Трек: тап — играет, долгое нажатие — «Меню трека». Плейлист: тап — общий плейлист по коду. Комната: тап — экран
+/// комнат (приглашение там же). Решает `AttachmentAction`.
 struct AttachmentCard: View {
     let attachment: DMAttachment
     /// Откуда играет трек (контекст очереди).
@@ -49,8 +49,25 @@ struct AttachmentCard: View {
                 if let onDelete { Button(t("Удалить"), role: .destructive, action: onDelete) }
             }
         case let .room(_, _, title):
-            Text(t("Приглашение в комнату: {title}", ["title": title]))
-                .sonarFont(.small).foregroundStyle(Theme.textSecondary)
+            let label = HStack(spacing: Sp.s3) {
+                Text(t("Приглашение в комнату: {title}", ["title": title]))
+                    .sonarFont(.small).lineLimit(2)
+                SonarIcon(.chevronRight, size: 16)
+            }
+            Group {
+                // экран комнат открываем ссылкой изнутри карточки (как плейлист): `router.push` сбросил бы стек чата
+                if case .openRoom = AttachmentAction.of(attachment) {
+                    NavigationLink(destination: SocialPreviewView()) { cardStyle(label) }
+                        .buttonStyle(PressableStyle(scale: 0.97))
+                        .foregroundStyle(Theme.text)
+                } else {
+                    tappable { label }
+                }
+            }
+            .accessibilityLabel(t("Открыть комнату") + ": " + title)
+            .contextMenu {
+                if let onDelete { Button(t("Удалить"), role: .destructive, action: onDelete) }
+            }
         }
     }
 
@@ -86,8 +103,8 @@ struct AttachmentCard: View {
             let track = Track(ref: ref, title: title, artist: artist, artists: [], album: nil, durationMs: 0,
                               coverURL: cover, url: nil, explicit: false, available: true)
             engine.play([track], at: 0, context: context)
-        case .openShared, .none:
-            break // плейлист открывает `NavigationLink` в `body`
+        case .openShared, .openRoom, .none:
+            break // плейлист и экран комнат открывает `NavigationLink` в `body`
         }
     }
 }

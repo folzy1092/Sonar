@@ -103,6 +103,72 @@ final class RoomPlaybackTests: XCTestCase {
         XCTAssertEqual(RoomPlan.make(room(serverTs: 7000), local: local(at: 0, playing: true), serverNow: 6000).seekMs, 0)
     }
 
+    // «Синхронизировать»: force заменяет подстройку и «всё хорошо» перемоткой на якорь (зеркало ПК `room-playback.test.ts`).
+
+    func testForceSeeksToAnchorInsteadOfKeepingSyncedPlayback() {
+        let plan = RoomPlan.make(room(), local: local(at: 4100, playing: true), serverNow: 5000, force: true)
+        XCTAssertEqual(plan.seekMs, 4000)
+        XCTAssertTrue(plan.play)
+        XCTAssertEqual(plan.rate, 1)
+        XCTAssertNil(plan.startInMs)
+    }
+
+    func testForceReplacesRateNudgeWithSeekAtNormalSpeed() {
+        let plan = RoomPlan.make(room(), local: local(at: 3000, playing: true), serverNow: 5000, force: true)
+        XCTAssertEqual(plan.seekMs, 4000)
+        XCTAssertTrue(plan.play)
+        XCTAssertEqual(plan.rate, 1)
+    }
+
+    func testForceOnPausedRoomSeeksAndStaysPaused() {
+        let paused = room(playing: false, position: 30_000)
+        let plan = RoomPlan.make(paused, local: local(at: 30_000, playing: false), serverNow: 40_000, force: true)
+        XCTAssertEqual(plan.seekMs, 30_000)
+        XCTAssertFalse(plan.play)
+    }
+
+    func testForceKeepsLoadFutureAnchorAndTrackEnd() {
+        XCTAssertEqual(RoomPlan.make(room(), local: local("sc:9"), serverNow: 5000, force: true).load, "sc:1")
+        XCTAssertNil(RoomPlan.make(room(), local: local("sc:9"), serverNow: 5000, force: true).seekMs)
+        let future = RoomPlan.make(room(serverTs: 7000), local: local(at: 0), serverNow: 6000, force: true)
+        XCTAssertEqual(future.startInMs, 1000)
+        XCTAssertNil(future.seekMs)
+        XCTAssertFalse(future.play)
+        let end = RoomPlan.make(room(), local: local(at: 199_900, duration: 200_000, playing: true), serverNow: 201_000, force: true)
+        XCTAssertEqual(end, .idle)
+    }
+
+    func testNoForceKeepsOldPlan() {
+        XCTAssertEqual(RoomPlan.make(room(), local: local(at: 4100, playing: true), serverNow: 5000),
+                       RoomPlan.make(room(), local: local(at: 4100, playing: true), serverNow: 5000, force: false))
+        XCTAssertNil(RoomPlan.make(room(), local: local(at: 4100, playing: true), serverNow: 5000).seekMs)
+    }
+
+    // «Синхронизировать» — кому видна (зеркало ПК `canResync`, Android `RoomsLogic.canResync`).
+
+    private func roomWithMembers(leader: String = "host", queue: [String] = ["sc:1", "sc:2"], closed: Bool = false) -> Room {
+        var r = room(queue: queue, closed: closed)
+        r.members = [RoomMember(username: "host"), RoomMember(username: "bob"), RoomMember(username: "cat")]
+        r.leader = leader
+        return r
+    }
+
+    func testListenerWithCurrentTrackCanResync() {
+        XCTAssertTrue(RoomPlan.canResync(roomWithMembers(), me: "bob"))
+        XCTAssertTrue(RoomPlan.canResync(roomWithMembers(leader: "bob"), me: "cat"))
+    }
+
+    func testLeaderAndNonMemberCannotResync() {
+        XCTAssertFalse(RoomPlan.canResync(roomWithMembers(), me: "host"))
+        XCTAssertFalse(RoomPlan.canResync(roomWithMembers(leader: "bob"), me: "bob"))
+        XCTAssertFalse(RoomPlan.canResync(roomWithMembers(), me: "zed"))
+    }
+
+    func testNobodyCanResyncWithoutTrackOrInClosedRoom() {
+        XCTAssertFalse(RoomPlan.canResync(roomWithMembers(queue: []), me: "bob"))
+        XCTAssertFalse(RoomPlan.canResync(roomWithMembers(closed: true), me: "bob"))
+    }
+
     // MARK: ведение
 
     @MainActor
@@ -115,6 +181,8 @@ final class RoomPlaybackTests: XCTestCase {
         var lastFailedRef: String?
         /// resume ничего не включает: трек не открывается.
         var stuck = false
+        /// С какой позиции плеер открывает трек (по умолчанию с начала).
+        var openPosition = 0
 
         func local(inRoom id: String) -> RoomLocal? { state }
         var isOpening: Bool { opening }
@@ -122,7 +190,7 @@ final class RoomPlaybackTests: XCTestCase {
         func open(_ track: Track, inRoom id: String) -> Bool {
             calls.append("open:\(track.ref)")
             guard accepts else { return false }
-            state = RoomLocal(ref: track.ref, positionMs: 0, durationMs: track.durationMs, playing: false)
+            state = RoomLocal(ref: track.ref, positionMs: openPosition, durationMs: track.durationMs, playing: false)
             return true
         }
 
@@ -298,6 +366,68 @@ final class RoomPlaybackTests: XCTestCase {
         let playback = await follow(room(playing: false), player: player)
         XCTAssertTrue(player.calls.contains("pause"))
         playback.stop()
+    }
+
+    // MARK: «Синхронизировать» в ведении
+
+    private func seeks(_ player: FakePlayer) -> [String] { player.calls.filter { $0.hasPrefix("seek") } }
+
+    func testResyncNowSeeksToAnchorOnceThenStepsAreOrdinary() async {
+        let player = FakePlayer()
+        player.state = RoomLocal(ref: "sc:1", positionMs: 4100, durationMs: 200_000, playing: true) // цель 4000, расхождение мелкое
+        let playback = await follow(room(), player: player, serverNow: 5000)
+        XCTAssertEqual(seeks(player), [])
+        playback.resyncNow()
+        for _ in 0 ..< 20 { await Task.yield() }
+        XCTAssertEqual(seeks(player), ["seek:4000"])
+        XCTAssertTrue(player.calls.contains("release")) // чужая пауза снята
+        XCTAssertEqual(player.calls.last(where: { $0.hasPrefix("rate") }), "rate:1.0")
+        playback.follow(room(rev: 2)) // следующий шаг обычный: перемотки по кругу нет
+        await playback.run()
+        XCTAssertEqual(seeks(player), ["seek:4000"])
+        playback.stop()
+    }
+
+    func testResyncNowWaitsForTrackLoadAndThenSeeks() async {
+        let player = FakePlayer()
+        player.openPosition = 4100
+        // в плеере пусто: комната грузит трек; плеер открывает его на позиции 4100 (цель 4000, расхождение мелкое)
+        let playback = RoomPlayback(player: player, resolve: { ref in makeTrack(ref, "A") }, serverNow: { 5000 })
+        playback.follow(room())
+        playback.resyncNow() // попали во время загрузки: просьба не теряется
+        await playback.run()
+        for _ in 0 ..< 20 { await Task.yield() }
+        XCTAssertTrue(player.calls.contains("open:sc:1"))
+        XCTAssertEqual(seeks(player), ["seek:4000"])
+        playback.stop()
+    }
+
+    func testResyncNowIsDroppedWhenTrackCannotBeFound() async {
+        let player = FakePlayer()
+        let playback = await follow(room(), player: player, serverNow: 5000, found: false)
+        playback.resyncNow() // шаг выходит по `missing`: флаг гасится
+        for _ in 0 ..< 20 { await Task.yield() }
+        player.state = RoomLocal(ref: "sc:1", positionMs: 4100, durationMs: 200_000, playing: true) // трек появился сам
+        playback.follow(room(rev: 2))
+        await playback.run()
+        XCTAssertEqual(seeks(player), []) // по старой просьбе не перематываем
+        playback.stop()
+    }
+
+    func testResyncNowDoesNothingBeforeFollowAndAfterStop() async {
+        let player = FakePlayer()
+        player.state = RoomLocal(ref: "sc:1", positionMs: 4100, durationMs: 200_000, playing: true)
+        let playback = RoomPlayback(player: player, resolve: { ref in makeTrack(ref, "A") }, serverNow: { 5000 })
+        playback.resyncNow() // комнаты ещё нет
+        for _ in 0 ..< 20 { await Task.yield() }
+        XCTAssertEqual(player.calls, [])
+        playback.follow(room())
+        await playback.run()
+        playback.stop()
+        player.calls = []
+        playback.resyncNow() // после stop комнаты уже нет
+        for _ in 0 ..< 20 { await Task.yield() }
+        XCTAssertEqual(player.calls, [])
     }
 
     // MARK: правила плеера в комнате (движок тяжёлый — решения вынесены в чистые функции)

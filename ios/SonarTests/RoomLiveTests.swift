@@ -24,8 +24,10 @@ final class RoomLiveTests: XCTestCase {
     final class Follower: RoomFollower {
         var followed: [Room] = []
         var stops = 0
+        var resyncs = 0
         func follow(_ room: Room) { followed.append(room) }
         func stop() { stops += 1 }
+        func resyncNow() { resyncs += 1 }
     }
 
     @MainActor
@@ -289,6 +291,21 @@ final class RoomLiveTests: XCTestCase {
         XCTAssertGreaterThan(rig.follower.stops, stops)
         rig.live.dismissClosed()
         XCTAssertNil(rig.live.room)
+    }
+
+    func testResyncNowReachesPlayerOnlyInsideOpenRoom() async throws {
+        let rig = Rig()
+        rig.live.resyncNow() // комнаты ещё нет
+        XCTAssertEqual(rig.follower.resyncs, 0)
+        let joinedRig = await joined()
+        joinedRig.live.resyncNow()
+        XCTAssertEqual(joinedRig.follower.resyncs, 1)
+        var closed = try XCTUnwrap(joinedRig.live.room)
+        closed.closed = true
+        closed.rev = 2
+        joinedRig.live.receive(state(closed))
+        joinedRig.live.resyncNow() // закрытая комната — слушать нечего
+        XCTAssertEqual(joinedRig.follower.resyncs, 1)
     }
 
     func testLostSignInForgetsRoom() async {
@@ -614,8 +631,17 @@ final class RoomLiveTests: XCTestCase {
 
     func testToastKeysAreTranslated() {
         for key in ["{name} предлагает трек в комнату", "{name} зовёт тебя в комнату", "{name} позван в комнату",
-                    "{name} уже в комнате", "Сначала закрой свою комнату", "Предложение отправлено", "Войти"] {
+                    "{name} уже в комнате", "Сначала закрой свою комнату", "Предложение отправлено", "Войти", "Синхронизировать"] {
             XCTAssertNotNil(I18n.windowsEN[key] ?? I18n.iosEN[key], key)
+        }
+    }
+
+    func testRoomInviteCardKeyIsTranslatedEverywhere() {
+        for dict in [I18n.communityEN, I18n.communityUK, I18n.communityES, I18n.communityDE, I18n.communityPL] {
+            XCTAssertNotNil(dict["Открыть комнату"])
+        }
+        for dict in [I18n.windowsEN, I18n.windowsUK, I18n.windowsES, I18n.windowsDE, I18n.windowsPL] {
+            XCTAssertNotNil(dict["Синхронизировать"])
         }
     }
 }
