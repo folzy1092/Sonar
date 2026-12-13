@@ -138,6 +138,14 @@ enum CommunityCore {
         top > 0 ? min(1, max(0, hours / top)) : 0
     }
 
+    /// Ширина полосы доли: доля × доступная ширина, но не уже двух радиусов (= толщины, у капсулы радиус — половина
+    /// толщины), чтобы у малой доли полоса оставалась скруглённой, а не обрубком; и не шире доступного.
+    /// Менять в обоих местах: ПК `.lrow::after` (min-width), Android `CommunityCore.barWidth`.
+    nonisolated static func barWidth(share: Double, available: Double, thickness: Double) -> Double {
+        let room = max(0, available)
+        return min(room, max(thickness, room * share))
+    }
+
     /// Часы: «12,5» до сотни с одной цифрой после запятой, дальше — целые; меньше 0,1 — «< 0,1».
     static func hoursLabel(_ hours: Double, locale: Locale) -> String {
         let f = NumberFormatter()

@@ -48,7 +48,7 @@
 <Group title={t('Новинки исполнителей')} hint={t('Колокольчик справа сверху')}>
   <Switch
     title={t('Новинки исполнителей')}
-    hint={t('Вышел трек, сингл или альбом у исполнителя, на которого ты подписан или чьи треки лайкаешь, — покажем при запуске и раз в 3 часа')}
+    hint={t('Если у исполнителя, на которого ты подписан или чьи треки лайкаешь, вышел трек, сингл или альбом, покажем при запуске и раз в 3 часа')}
     on={settings.get('notify.releases')}
     onchange={(v) => {
       settings.set('notify.releases', v)
@@ -66,7 +66,7 @@
   />
   <Switch
     title={t('Реакции друзей на твой трек')}
-    hint={t('Тост в Sonar, а когда Sonar закрыт — сообщение бота в Telegram.')}
+    hint={t('Тост в Sonar, а когда Sonar закрыт, сообщение бота в Telegram.')}
     on={settings.get('notify.reactions')}
     onchange={(v) => settings.set('notify.reactions', v)}
   />

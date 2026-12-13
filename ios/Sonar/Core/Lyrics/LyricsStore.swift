@@ -23,7 +23,7 @@ final class LyricsStore {
     /// На какой язык переводим (`ru`, `en`, `uk`). Не nil — следующие треки переводятся сами, пока не
     /// `clearTranslation()` (как «Перевести» в Windows держится между треками).
     private(set) var translationLanguage: String?
-    /// Сообщение о переводе для тоста: «Текст уже на этом языке», «Перевод не удался — попробуй позже».
+    /// Сообщение о переводе для тоста: «Текст уже на этом языке», «Перевод не удался, попробуй позже».
     var translationMessage: String?
     /// id строки → транслитерация (только с сервера Sonar, PACK_2 §3: CJK, хангыль, арабский, кириллица не для ru/uk).
     private(set) var transliteration: [Int: String] = [:]
@@ -322,7 +322,7 @@ final class LyricsStore {
             if translationCache.count > 30, let any = translationCache.keys.first(where: { $0 != key }) { translationCache[any] = nil }
             translation = map
         } catch {
-            if token == generation, !quiet { translationMessage = "Перевод не удался — попробуй позже" }
+            if token == generation, !quiet { translationMessage = "Перевод не удался, попробуй позже" }
         }
     }
 

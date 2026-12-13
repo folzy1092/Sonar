@@ -12,7 +12,7 @@ export function waveWhyText(w: WaveWhy | undefined | null): string {
     case 'artist':
       return w.artist ? t('Ты часто слушаешь {artist}', { artist: w.artist }) : t('Популярное у любимого артиста')
     case 'fresh':
-      return t('Свежий релиз — ты его ещё не слышал')
+      return t('Свежий релиз: ты его ещё не слышал')
     case 'explore':
       return t('Разведка: новое рядом с твоим вкусом')
     case 'session':

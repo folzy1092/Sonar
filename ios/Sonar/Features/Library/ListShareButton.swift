@@ -62,7 +62,7 @@ struct ListShareButton: View {
         guard !sharing else { return }
         guard let body = ListShare.body(kind: kind, name: name, tracks: tracks, artist: artist, cover: cover,
                                      playlistID: playlistID) else {
-            router.say(t("Нечем делиться — в списке нет треков из сервисов"))
+            router.say(t("Нечем делиться: в списке нет треков из сервисов"))
             return
         }
         sharing = true

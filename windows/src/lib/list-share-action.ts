@@ -9,7 +9,7 @@ import { sharedLive } from './list-share-live.svelte'
 
 export async function shareList(body: ListShareBody | null) {
   if (!body) {
-    toast.show(t('Нечем делиться — в списке нет треков из сервисов'))
+    toast.show(t('Нечем делиться: в списке нет треков из сервисов'))
     return
   }
   if (offline.on) {

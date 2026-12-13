@@ -110,7 +110,7 @@ private fun SharedListNotice(opened: SharedOpened?, env: PageEnv, onRetry: () ->
             is SharedOpened.Offline ->
                 HintCard(R.drawable.ic_info, "${t("Нужна сеть")}. ${t("Ссылку на плейлист открою, когда выключишь офлайн-режим.")}")
             is SharedOpened.Missing ->
-                HintCard(R.drawable.ic_info, "${t("Такой ссылки нет")}. ${t("Проверь адрес — или её автор удалил аккаунт.")}")
+                HintCard(R.drawable.ic_info, "${t("Такой ссылки нет")}. ${t("Проверь адрес. Возможно, её автор удалил аккаунт.")}")
             is SharedOpened.Failed, is SharedOpened.Ready -> HintCard(
                 R.drawable.ic_info,
                 "${t("Не получилось открыть ссылку")}. ${t("Сервер Sonar не ответил. Попробуй ещё раз чуть позже.")}",

@@ -236,7 +236,7 @@ final class LyricsStoreTests: XCTestCase {
         XCTAssertNil(store.translationLanguage)
         provider.translation = nil
         await store.translate(to: "en")
-        XCTAssertEqual(store.translationMessage, "Перевод не удался — попробуй позже")
+        XCTAssertEqual(store.translationMessage, "Перевод не удался, попробуй позже")
         XCTAssertNotNil(store.lyrics, "ошибка перевода текст не прячет")
     }
 

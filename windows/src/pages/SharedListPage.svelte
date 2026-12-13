@@ -148,7 +148,7 @@
   {:else if status === 'missing' && fromProfile}
     <EmptyState icon="playlist" title={t('Плейлист скрыт или удалён')} />
   {:else if status === 'missing'}
-    <EmptyState icon="link" title={t('Такой ссылки нет')} text={t('Проверь адрес — или её автор удалил аккаунт.')} />
+    <EmptyState icon="link" title={t('Такой ссылки нет')} text={t('Проверь адрес. Возможно, её автор удалил аккаунт.')} />
   {:else if status === 'error'}
     <EmptyState icon="link" title={t('Не получилось открыть ссылку')} text={t('Сервер Sonar не ответил. Попробуй ещё раз чуть позже.')} />
   {:else if !tracks.length}

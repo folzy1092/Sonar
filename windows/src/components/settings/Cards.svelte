@@ -36,7 +36,7 @@
         class:off={o.soon}
         disabled={soon || o.soon}
         onclick={() => onchange?.(o.id)}
-        title={o.soon ? t('{label} — скоро', { label: o.label }) : o.label}
+        title={o.soon ? t('{label}: скоро', { label: o.label }) : o.label}
       >
         {#if o.icon}<span class="ic"><Icon name={o.icon} size={list ? 17 : 16} /></span>{/if}
         <span class="txt">

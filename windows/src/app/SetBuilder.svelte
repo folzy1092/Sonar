@@ -19,7 +19,7 @@
 
   const summary = $derived.by(() => {
     if (!result) return ''
-    if (result.analyzed === 0) return t('Анализа нет ни у одного трека — порядок как был')
+    if (result.analyzed === 0) return t('Анализа нет ни у одного трека, порядок как был')
     if (result.jumps === 0) return t('Гладкий сет')
     const n = result.jumps
     return t('Есть скачки: {n} {word}', { n, word: tn(n, ['переход', 'перехода', 'переходов']) })

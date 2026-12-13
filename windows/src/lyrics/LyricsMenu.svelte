@@ -154,7 +154,7 @@
     <button
       class="wide"
       class:on={lyrics.translitOn}
-      title={t('Как читается строка — латиницей')}
+      title={t('Как читается строка латиницей')}
       onclick={() => lyrics.toggleTranslit()}
       transition:slide={{ duration: 200 }}
     >
@@ -164,7 +164,7 @@
   <button
     class="wide"
     disabled={!hasText}
-    title={t('Выбери до четырёх строк — получится картинка, как у Genius')}
+    title={t('Выбери до четырёх строк, и получится картинка, как у Genius')}
     onclick={() => {
       lyricPick.start()
       onclose()

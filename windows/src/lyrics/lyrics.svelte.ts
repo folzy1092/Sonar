@@ -295,7 +295,7 @@ class LyricsStore {
       }
       this.translation = r.lines
     } catch {
-      if (this.ref === ref && !quiet) toast.show(t('Перевод не удался — попробуй позже'))
+      if (this.ref === ref && !quiet) toast.show(t('Перевод не удался, попробуй позже'))
     } finally {
       if (this.ref === ref) this.translating = false
     }

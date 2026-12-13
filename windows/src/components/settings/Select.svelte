@@ -54,7 +54,7 @@
             role="option"
             aria-selected={o.id === value}
             disabled={o.soon}
-            title={o.soon ? t('{label} — скоро', { label: o.label }) : undefined}
+            title={o.soon ? t('{label}: скоро', { label: o.label }) : undefined}
             onclick={() => {
               onchange(o.id)
               open = false

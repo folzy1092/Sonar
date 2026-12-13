@@ -426,7 +426,7 @@
         {@render item('heart', t('Лайкнуть все треки'), () =>
           withOwn(async (list) => {
             const n = await library.likeAll(list)
-            return n ? t('{tracks} — в Любимых', { tracks: tracksText(n) }) : t('Все треки уже в Любимых')
+            return n ? t('Добавлено в Любимые: {tracks}', { tracks: tracksText(n) }) : t('Все треки уже в Любимых')
           }),
         )}
         <!-- ⊕ — одна кнопка «в свои» везде (COMMUNITY Э10); у своего это новая копия «(копия)» -->

@@ -118,7 +118,7 @@
       const never = prefList(artistTaste.prefs).filter((p) => p.level === 'never').map((p) => p.name)
       const mix = duoMix({ day: today(), me: account.user?.username ?? '', friend: username, mine, theirs, theirArtists, near, extra, never })
       if (!mix.length) {
-        toast.show(t('Пока не из чего собрать — лайкни что-нибудь'))
+        toast.show(t('Пока не из чего собрать: лайкни что-нибудь'))
         return
       }
       void player.playList(mix.map(cardTrack), 0, `duo:${username}`, t('Микс на двоих'))

@@ -163,6 +163,16 @@ object CommunityCore {
     /** Доля полосы строки: часы относительно лидера. */
     fun share(hours: Double, top: Double): Double = if (top > 0) min(1.0, max(0.0, hours / top)) else 0.0
 
+    /**
+     * Ширина полосы доли: доля × доступная ширина, но не уже двух радиусов (= толщины, у капсулы радиус — половина
+     * толщины), чтобы у малой доли полоса оставалась скруглённой, а не обрубком; и не шире доступного.
+     * Менять в обоих местах: ПК `.lrow::after` (min-width), iPhone `CommunityCore.barWidth`.
+     */
+    fun barWidth(share: Double, available: Double, thickness: Double): Double {
+        val room = max(0.0, available)
+        return min(room, max(thickness, room * share))
+    }
+
     /** Часы: «12,5» до сотни с одной цифрой после запятой, дальше — целые; меньше 0,1 — «< 0,1». */
     fun hoursLabel(hours: Double, locale: Locale): String {
         // разделитель тысяч, как `toLocaleString` ПК: «1 234»

@@ -110,7 +110,7 @@ struct CrashReportSheet: View {
         switch center.phase {
         case .sent: return t("Разберёмся и починим")
         case let .failed(message): return t("Не вышло отправить: {reason}", ["reason": t(message)])
-        case .idle, .sending: return t("Отправь лог — так быстрее найдём причину")
+        case .idle, .sending: return t("Отправь лог: так быстрее найдём причину")
         }
     }
 

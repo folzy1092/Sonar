@@ -79,6 +79,16 @@ class CommunityCoreTest {
     }
 
     @Test
+    fun barWidthKeepsTwoRadiiAndStaysInside() {
+        assertEquals(100.0, CommunityCore.barWidth(0.5, 200.0, 3.0), 0.0)
+        assertEquals(3.0, CommunityCore.barWidth(0.0, 200.0, 3.0), 0.0)
+        assertEquals(3.0, CommunityCore.barWidth(0.001, 200.0, 3.0), 0.0)
+        assertEquals(200.0, CommunityCore.barWidth(1.0, 200.0, 3.0), 0.0)
+        assertEquals(2.0, CommunityCore.barWidth(1.0, 2.0, 3.0), 0.0)
+        assertEquals(0.0, CommunityCore.barWidth(0.5, -5.0, 3.0), 0.0)
+    }
+
+    @Test
     fun hoursLabelRules() {
         assertEquals("12.5", CommunityCore.hoursLabel(12.5, Locale.US))
         assertEquals("0", CommunityCore.hoursLabel(0.0, Locale.US))

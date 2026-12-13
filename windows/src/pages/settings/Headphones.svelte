@@ -66,7 +66,7 @@
   const formText = (f?: string) => (f && FORM[f] ? t(FORM[f]) : '')
 </script>
 
-<Group title={t('Наушники')} hint={t('Коррекция под модель наушников из открытой базы AutoEq — звучит до твоего эквалайзера')}>
+<Group title={t('Наушники')} hint={t('Коррекция под модель наушников из открытой базы AutoEq. Звучит до твоего эквалайзера')}>
   {#if profile && !picking}
     <div class="model" in:pop={{ y: 6 }}>
       <span class="ic"><Icon name="headphones" size={20} /></span>
@@ -84,7 +84,7 @@
     <div class="scale" aria-hidden="true"><span>20 {t('Гц')}</span><span>1 {t('кГц')}</span><span>20 {t('кГц')}</span></div>
     <Switch
       title={t('Коррекция')}
-      hint={t('Выключена — модель помнится, звук ровный')}
+      hint={t('Выключена: модель помнится, звук ровный')}
       on={headphones.on}
       onchange={(v) => settings.set('audio.headphones_on', v)}
     />
@@ -94,7 +94,7 @@
       disabled={!headphones.on}
       use:holdPreview={{ onhold: () => (headphones.preview = true), onrelease: () => (headphones.preview = false) }}
     >
-      {headphones.preview ? t('Сейчас без коррекции') : t('Удержи — послушать без коррекции')}
+      {headphones.preview ? t('Сейчас без коррекции') : t('Удержи, чтобы послушать без коррекции')}
     </button>
   {:else}
     <label class="field" in:pop={{ y: 6 }}>
@@ -107,7 +107,7 @@
     {:else if error}
       <p class="note bad" transition:slide={{ duration: 180 }}>{error}</p>
     {:else if query.trim().length >= 2 && !searching && !hits.length}
-      <p class="note" transition:slide={{ duration: 180 }}>{t('Такой модели в AutoEq нет — попробуй короче, без цвета и года')}</p>
+      <p class="note" transition:slide={{ duration: 180 }}>{t('Такой модели в AutoEq нет. Попробуй короче, без цвета и года')}</p>
     {/if}
     {#if hits.length}
       <ul class="hits" transition:slide={{ duration: 220 }}>

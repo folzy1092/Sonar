@@ -66,7 +66,7 @@ struct DuoMixButton: View {
     private func play() {
         let mix = DuoMix.mix(Self.input(friend: username, profile: profile))
         guard !mix.isEmpty else {
-            router.say(t("Пока не из чего собрать — лайкни что-нибудь"))
+            router.say(t("Пока не из чего собрать: лайкни что-нибудь"))
             return
         }
         PlaybackEngine.shared.play(mix.map(\.track), at: 0, context: "duo:\(username)", tapped: true)

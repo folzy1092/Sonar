@@ -156,7 +156,7 @@ struct HeadphoneClient: Sendable {
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard status == 200 else {
             let message = (try? JSONValue(data: data))?["error"]["message"].string
-            throw ServiceError(message: message ?? "Сервер Sonar не отвечает — попробуй позже")
+            throw ServiceError(message: message ?? "Сервер Sonar не отвечает. Попробуй позже")
         }
         return data
     }

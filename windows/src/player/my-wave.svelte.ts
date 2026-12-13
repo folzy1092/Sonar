@@ -304,7 +304,7 @@ class Wave {
   private noteFresh(tracks: Track[]) {
     if (this.freshNoted || !freshShort(this.mode, tracks)) return
     this.freshNoted = true
-    toast.show(t('Свежего мало — добавил незнакомое'))
+    toast.show(t('Свежего мало, добавил незнакомое'))
   }
 
   /** Серия ранних пропусков: «Далее» подобрано под вкус, которого сейчас нет. Убираем ещё не

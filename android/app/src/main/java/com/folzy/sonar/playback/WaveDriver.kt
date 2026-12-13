@@ -202,6 +202,6 @@ internal class WaveDriver(
         const val LEFT = 3
         const val KEEP_AFTER_CURRENT = 2
         const val RETRY_MS = 15_000L
-        const val FRESH_SHORT = "Свежего мало — добавил незнакомое"
+        const val FRESH_SHORT = "Свежего мало, добавил незнакомое"
     }
 }

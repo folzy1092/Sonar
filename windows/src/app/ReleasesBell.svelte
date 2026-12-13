@@ -35,7 +35,7 @@
     <div class="pop" role="dialog" aria-label={t('Новинки')} in:pop={{ y: -6 }} out:pop={{ y: -6 }}>
       <b>{t('Новинки')}</b>
       {#if !newReleases.fresh.length}
-        <p class="empty">{t('За неделю у любимых исполнителей ничего нового. Подпишись на исполнителя или лайкни его треки — его релизы появятся здесь.')}</p>
+        <p class="empty">{t('За неделю у любимых исполнителей ничего нового. Подпишись на исполнителя или лайкни его треки: его релизы появятся здесь.')}</p>
       {:else}
         <div class="rows app-scroll" use:cascade>
           {#each newReleases.fresh as r (r.key)}

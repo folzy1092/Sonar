@@ -34,6 +34,15 @@ final class CommunityCoreTests: XCTestCase {
         XCTAssertEqual(CommunityCore.hoursLabel(0.04, locale: Locale(identifier: "en")), "< 0.1")
     }
 
+    func testBarWidthKeepsTwoRadiiAndStaysInside() {
+        XCTAssertEqual(CommunityCore.barWidth(share: 0.5, available: 200, thickness: 3), 100)
+        XCTAssertEqual(CommunityCore.barWidth(share: 0, available: 200, thickness: 3), 3)
+        XCTAssertEqual(CommunityCore.barWidth(share: 0.001, available: 200, thickness: 3), 3)
+        XCTAssertEqual(CommunityCore.barWidth(share: 1, available: 200, thickness: 3), 200)
+        XCTAssertEqual(CommunityCore.barWidth(share: 1, available: 2, thickness: 3), 2)
+        XCTAssertEqual(CommunityCore.barWidth(share: 0.5, available: -5, thickness: 3), 0)
+    }
+
     func testJunkNumbersAndFlagsLikePC() {
         XCTAssertNil(CommunityCore.parseListeners(Data("null".utf8)))
         let l = CommunityCore.parseListeners(json(["items": [["pos": true, "user": ["username": "a", "deep": 1], "hours": 1, "plays": 1e300],

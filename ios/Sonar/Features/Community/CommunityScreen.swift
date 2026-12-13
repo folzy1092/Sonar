@@ -72,6 +72,8 @@ struct CommunityScreen: View {
 
     /// Сторона карточки полки — как у полок Главной (3 × Ctl.l − Sp.s1).
     private static let cardSide: CGFloat = Ctl.l * 3 - Sp.s1
+    /// Толщина полосы доли в строке «Слушателей» (3 pt, как на ПК).
+    private static let barThickness: CGFloat = 3
 
     // MARK: - Сейчас
 
@@ -214,7 +216,7 @@ struct CommunityScreen: View {
                 }
                 if let mine = CommunityCore.ownFooter(data, me: store.me, shown: limit) {
                     Divider().overlay(Theme.textTertiary.opacity(0.3))
-                    listenerRow(pos: mine.pos, name: t("Ты"), avatar: nil, deep: false, hours: mine.hours, plays: mine.plays, share: 0, mine: true)
+                    listenerRow(pos: mine.pos, name: t("Ты"), avatar: nil, deep: false, hours: mine.hours, plays: mine.plays, share: nil, mine: true)
                 }
                 if data.items.count >= CommunityCore.top && !more {
                     Button(t("Показать до {n}", ["n": "\(CommunityCore.topMore)"])) { more = true }
@@ -231,7 +233,7 @@ struct CommunityScreen: View {
         }
     }
 
-    private func listenerRow(pos: Int, name: String, avatar: String?, deep: Bool, hours: Double, plays: Int, share: Double, mine: Bool) -> some View {
+    private func listenerRow(pos: Int, name: String, avatar: String?, deep: Bool, hours: Double, plays: Int, share: Double?, mine: Bool) -> some View {
         HStack(spacing: Sp.s3) {
             Text("\(pos)").sonarFont(.small, weight: .bold).monospacedDigit()
                 .foregroundStyle(pos <= 3 ? Theme.accent : Theme.textSecondary)
@@ -255,16 +257,27 @@ struct CommunityScreen: View {
         }
         .padding(Sp.s2)
         .background {
-            // доля часов от лидера — полоса за строкой. Режется формой строки: раньше у малой доли скругление 12 pt на
-            // полосе в пару точек рисовало обрубки и «капли» (скрин владельца 2026-12-03)
-            GeometryReader { geo in
-                Rectangle()
-                    .fill(Theme.accent.opacity(0.08))
-                    .frame(width: geo.size.width * share)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .animation(Motion.quick, value: share)
+            // плашка строки — всегда целиком, со своим скруглением (у своей строки внизу плашки нет, как на ПК)
+            if share != nil {
+                RoundedRectangle(cornerRadius: Sp.s3, style: .continuous).fill(Theme.accent.opacity(0.06))
             }
-            .clipShape(RoundedRectangle(cornerRadius: Sp.s3, style: .continuous))
+        }
+        .overlay(alignment: .bottomLeading) {
+            // доля часов от лидера — отдельная тонкая полоса внизу строки, скруглена со всех сторон; у короткой доли
+            // ширина не меньше двух радиусов, поэтому не обрезается и не превращается в «каплю» (как `.lrow::after` на ПК)
+            if let share {
+                GeometryReader { geo in
+                    Capsule()
+                        .fill(Theme.accent.opacity(0.55))
+                        .frame(width: CommunityCore.barWidth(share: share, available: geo.size.width, thickness: Self.barThickness),
+                               height: Self.barThickness)
+                        .frame(maxHeight: .infinity, alignment: .bottom)
+                        .animation(Motion.quick, value: share)
+                }
+                .padding(.horizontal, Sp.s2)
+                .padding(.bottom, Self.barThickness)
+                .allowsHitTesting(false)
+            }
         }
         .overlay {
             if mine { RoundedRectangle(cornerRadius: Sp.s3, style: .continuous).stroke(Theme.accent.opacity(0.45)) }

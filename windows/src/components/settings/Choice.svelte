@@ -44,7 +44,7 @@
         class:off={o.soon}
         disabled={soon || o.soon}
         onclick={() => onchange?.(o.id)}
-        title={o.soon ? t('{label} — скоро', { label: o.label }) : o.label}
+        title={o.soon ? t('{label}: скоро', { label: o.label }) : o.label}
         aria-label={o.label}
       >
         {#if o.flag}<Flag lang={o.flag} size={18} />{:else if o.svg}<span class="svg" aria-hidden="true">{@html o.svg}</span>{:else if o.icon}<Icon name={o.icon} size={15} />{/if}

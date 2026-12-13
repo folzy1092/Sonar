@@ -134,7 +134,7 @@ struct SharedListScreen: View {
         case .missing where fromProfile != nil:
             HintCard(icon: .info, text: t("Плейлист скрыт или удалён"))
         case .missing:
-            HintCard(icon: .info, text: "\(t("Такой ссылки нет")). \(t("Проверь адрес — или её автор удалил аккаунт."))")
+            HintCard(icon: .info, text: "\(t("Такой ссылки нет")). \(t("Проверь адрес. Возможно, её автор удалил аккаунт."))")
         case .failed, .ready:
             HintCard(icon: .info, text: "\(t("Не получилось открыть ссылку")). \(t("Сервер Sonar не ответил. Попробуй ещё раз чуть позже."))")
         }

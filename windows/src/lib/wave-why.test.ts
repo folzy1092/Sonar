@@ -14,6 +14,6 @@ describe('«Свежее» в Sonar Mix', () => {
     expect(freshShort('fresh', [{}])).toBe(true)
   })
   it('причина у свежего трека', () => {
-    expect(waveWhyText({ kind: 'fresh' })).toBe('Свежий релиз — ты его ещё не слышал')
+    expect(waveWhyText({ kind: 'fresh' })).toBe('Свежий релиз: ты его ещё не слышал')
   })
 })

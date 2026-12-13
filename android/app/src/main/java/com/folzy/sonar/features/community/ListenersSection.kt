@@ -13,12 +13,14 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
 import com.folzy.sonar.core.community.CommunityCore
 import com.folzy.sonar.core.community.CommunityPeriod
 import com.folzy.sonar.core.community.CommunityScope
@@ -44,7 +46,9 @@ import java.util.Locale
 
 private val RankWidth = Sp.s5
 private val RowRadius = Sp.s3
-private const val BAR_ALPHA = 0.08f
+private const val PLATE_ALPHA = 0.06f
+private const val BAR_ALPHA = 0.55f
+private val BarThickness = 3.dp
 private const val MINE_BORDER_ALPHA = 0.45f
 private const val SKELETON_ROWS = 3
 
@@ -115,7 +119,7 @@ private fun Table(
             deep = false,
             hours = CommunityLogic.hours(mine.hours, locale),
             plays = CommunityLogic.plays(mine.plays),
-            share = 0.0,
+            share = null,
             mine = true,
         )
     }
@@ -138,18 +142,32 @@ private fun ListenerLine(
     deep: Boolean,
     hours: String,
     plays: String,
-    share: Double,
+    share: Double?,
     mine: Boolean,
     modifier: Modifier = Modifier,
 ) {
     val shape = RoundedCornerShape(RowRadius)
+    val plate = Theme.accent.copy(alpha = PLATE_ALPHA)
     val bar = Theme.accent.copy(alpha = BAR_ALPHA)
-    // полоса режется формой строки: у малой доли скругление на полосе в пару точек рисовало бы обрубки и «капли»
+    // плашка строки рисуется целиком (без clip), доля — отдельная тонкая скруглённая полоса внизу с теми же боковыми
+    // отступами; у короткой доли ширина не меньше двух радиусов (= толщины), поэтому не обрубок и не «капля».
+    // У своей строки внизу (share == null) плашки и полосы нет — как на ПК.
     Row(
         modifier
             .fillMaxWidth()
-            .clip(shape)
-            .drawBehind { drawRect(bar, size = Size((size.width * share).toFloat().coerceAtLeast(0f), size.height)) }
+            .drawBehind {
+                if (share == null) return@drawBehind
+                drawRoundRect(plate, cornerRadius = CornerRadius(RowRadius.toPx()))
+                val thickness = BarThickness.toPx()
+                val inset = Sp.s2.toPx()
+                val width = CommunityCore.barWidth(share, (size.width - 2 * inset).toDouble(), thickness.toDouble()).toFloat()
+                drawRoundRect(
+                    bar,
+                    topLeft = Offset(inset, size.height - 2 * thickness),
+                    size = Size(width, thickness),
+                    cornerRadius = CornerRadius(thickness / 2),
+                )
+            }
             .then(if (mine) Modifier.border(Line.hair, Theme.accent.copy(alpha = MINE_BORDER_ALPHA), shape) else Modifier)
             .padding(Sp.s2),
         horizontalArrangement = Arrangement.spacedBy(Sp.s3),

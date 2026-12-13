@@ -96,7 +96,7 @@ class Library {
       const n = await api.clearFavorites()
       await this.load(true)
       this.version++
-      toast.show(n ? t('Любимые очищены — убрано {tracks}', { tracks: tracksText(n) }) : t('В Любимых и так пусто'))
+      toast.show(n ? t('Любимые очищены, убрано {tracks}', { tracks: tracksText(n) }) : t('В Любимых и так пусто'))
     } catch (e) {
       toast.show(errorText(e))
     }

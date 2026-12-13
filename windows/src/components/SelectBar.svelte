@@ -78,7 +78,7 @@
 
   async function like() {
     const k = await library.likeAll(tracks)
-    toast.show(k ? t('{tracks} — в Любимых', { tracks: tracksText(k) }) : t('Все треки уже в Любимых'))
+    toast.show(k ? t('Добавлено в Любимые: {tracks}', { tracks: tracksText(k) }) : t('Все треки уже в Любимых'))
   }
 
   async function addTo(p: (typeof playlists)[number]) {

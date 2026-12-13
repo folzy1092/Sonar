@@ -146,7 +146,7 @@
 
     <h2>{t('Мои друзья')} {#if friends.list?.length}<span class="count">{friends.list.length}</span>{/if}</h2>
     {#if friends.list === null && friends.trouble === 'error'}
-      <p class="none">{t('Сервер Sonar не отвечает — попробуй позже')}</p>
+      <p class="none">{t('Сервер Sonar не отвечает. Попробуй позже')}</p>
     {:else if friends.list === null}
       <p class="none">{t('Загружаю…')}</p>
     {:else if !friends.list.length}
