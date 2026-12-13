@@ -14,7 +14,7 @@ from aiogram.types import BotCommand
 
 from . import config
 from .accounts import Accounts
-from . import bans, builds, live, log_codes, support_store
+from . import bans, builds, live, log_codes, support_store, telemetry
 from .admin.alarm import DIGEST_EVERY_S, AlarmBox
 from .bot.chatmod import router as chatmod_router
 from .bot.handlers import Ctx, announce_part, announce_update, router
@@ -207,11 +207,11 @@ async def prune_loop(con, every_s: float = PRUNE_EVERY_S) -> None:
     """Файлы обращений и коды журнала чистятся по расписанию (при старте и раз в час), а не только при новой загрузке."""
     while True:
         try:
-            files, codes = support_store.prune(con), log_codes.prune(con)
-            if files or codes:
-                log.info("чистка: файлов обращений %s, кодов журнала %s", files, codes)
+            files, codes, summaries = support_store.prune(con), log_codes.prune(con), telemetry.prune(con)
+            if files or codes or summaries:
+                log.info("чистка: файлов обращений %s, кодов журнала %s, сводок обучения %s", files, codes, summaries)
         except Exception:  # noqa: BLE001 — сбой чистки не должен ронять цикл
-            log.exception("плановая чистка файлов обращений и кодов журнала")
+            log.exception("плановая чистка файлов обращений, кодов журнала и сводок обучения")
         await asyncio.sleep(every_s)
 
 

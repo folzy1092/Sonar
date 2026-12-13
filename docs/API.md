@@ -1805,6 +1805,41 @@ Sonar). Телефон шлёт `pair` с кодом → ПК отвечает `
 - `GET /eq/headphones/{id}` (`id` — 12 hex) → `{id, name, source, form, preamp_db, filters: [{type: PK|LSC|HSC, fc, q, gain_db}]}`
   (`Cache-Control: public, max-age=86400`); нет такой — `404`; файл не скачался или не разобрался — `502 eq_upstream`.
 
+## 5е. Данные для обучения Mix и сведения (сделано на сервере 2026-12-13, RELEASE_1.0 §Д)
+
+| Метод | Путь | Тело → ответ |
+|---|---|---|
+| POST | `/telemetry/daily` | сводка за день (ниже) → `204`; нужна сессия (`Authorization: Bearer`) |
+
+Раз в сутки клиент шлёт одну обезличенную сводку (настройка `privacy.improve_mix`, по умолчанию вкл; выключили —
+не собирает и не шлёт). Тело — несжатый JSON до 256 КБ (без `Content-Encoding`), схема строгая: любое лишнее поле — `422`.
+
+```
+{ "v": 1, "platform": "windows"|"ios"|"android", "app_version": "0.6.387",   // ≤ 32 знаков: буквы, цифры, . _ + -
+  "day": "2026-12-12",           // YYYY-MM-DD, не в будущем (UTC+1 день запаса) и не старше 7 дней
+  "mix": { "modes": { "<режим>": {"served": 0, "skipped": 0, "finished": 0} },          // ≤ 16, ключ [a-z0-9_-]{1,32}
+           "tracks": [ {"mode", "outcome": "skip"|"finish"|"partial", "bpm": >0..400|null, "key": "8A"|null,
+                        "genre": ≤32 знаков|null, "source": "sc"|"ym"|"yt"|"sp"|"local"|"other"} ] },   // ≤ 500
+  "blend": [ {"kind": [a-z0-9_-]{1,32}, "len_s": 0..120, "beatmatch": bool, "bpm_a", "bpm_b": >0..400|null,
+              "key_a", "key_b": Camelot 1A..12B|null, "pitch_shift": -12..12, "rating": 1|-1|null, "fallback": bool} ] }  // ≤ 300
+```
+
+`mix` и `blend` (и `mix.modes`, `mix.tracks`) можно не слать или слать `null` — будут пустыми. skipped — пропущено до 30 с, finished — дослушано (≥ 90 % или до конца),
+partial — пропуск после 30 с. Названий, id треков, ссылок и логина в сводке нет.
+
+- Сервер **не хранит user_id и IP** (`docs/DB.md` «Данные для обучения»): таблица `telemetry_daily` — день, платформа,
+  версия, время приёма (округлено до начала суток UTC), сводка. Повтор того же дня с того же устройства (аккаунт + устройство
+  сессии) — `204` без записи (HMAC в памяти процесса); ПК и iPhone одного аккаунта пишутся оба. IP и User-Agent запроса
+  в журнал доступа не попадают (`QUIET` в `web.py`).
+  Пустая сводка — `204` без записи. Хранение — 30 дней, чистка в `prune_loop`.
+- Ошибки: `400 bad_json` (не JSON), `401 unauthorized`, `413 too_large` (больше 256 КБ), `422 invalid_summary`
+  (`message` — путь и причина первого неверного поля), `429 too_many` (10 запросов в час на аккаунт, `Retry-After: 3600`).
+- Выгрузка для владельца — админка, страница «Журнал»: `GET /admin/telemetry/mix.csv` (строка на трек, `row` = `track`, и
+  строка на режим дня, `row` = `mode`: day, platform, app_version, row, mode, outcome, bpm, key, genre, source, served,
+  skipped, finished) и `GET /admin/telemetry/blend.csv` (строка на переход: day, platform, app_version, kind, len_s,
+  beatmatch, bpm_a, bpm_b, key_a, key_b, pitch_shift, rating, fallback). За 30 дней, UTF-8 с BOM, строки с «=», «+»,
+  «-», «@» в начале защищены апострофом (числа — как есть).
+
 ## 11. Админка (сделано 2026-11-22, адрес скрыт 2026-12-07)
 
 Серверные HTML-страницы (FastAPI + Jinja, без JS), не JSON API. Живут только на хосте `SONAR_ADMIN_HOST` и под путём

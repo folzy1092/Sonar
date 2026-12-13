@@ -25,7 +25,7 @@ from fastapi import APIRouter, BackgroundTasks, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
 
-from .. import bans, build_access, builds, builds_view, lyrics, staff, subs
+from .. import bans, build_access, builds, builds_view, lyrics, staff, subs, telemetry
 from ..events import tz
 from ..web_sessions import COOKIE as SITE_COOKIE
 from . import alarm, charts, dashboard, prefs, users
@@ -687,6 +687,20 @@ async def audit_csv(request: Request):
     name = f"sonar-audit{'-' + action if action else ''}-{date.today().isoformat()}.csv"
     return Response(body, media_type="text/csv; charset=utf-8",
                     headers={"Content-Disposition": f'attachment; filename="{name}"', "Cache-Control": "no-store"})
+
+
+@router.get("/telemetry/{kind}.csv")
+async def telemetry_csv(request: Request, kind: str):
+    """Сводки для обучения Mix и сведения за 30 дней (telemetry.py): `mix` — треки и режимы, `blend` — переходы."""
+    s = _guard(request)
+    if not isinstance(s, Session):
+        return s
+    if kind not in ("mix", "blend"):
+        return Response(status_code=404)
+    con = _state(request).con
+    body = "\ufeff" + (telemetry.mix_csv(con) if kind == "mix" else telemetry.blend_csv(con))  # BOM — Excel узнаёт UTF-8
+    return Response(body, media_type="text/csv; charset=utf-8", headers={
+        "Content-Disposition": f'attachment; filename="sonar-{kind}-{date.today().isoformat()}.csv"', "Cache-Control": "no-store"})
 
 
 @router.get("/audit", response_class=HTMLResponse)

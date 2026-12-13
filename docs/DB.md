@@ -872,6 +872,28 @@ CREATE INDEX log_codes_created ON log_codes(created_at);
 Сам журнал не хранится. Строки старше 30 дней (`RETENTION_MS`) стираются при выдаче кода, не чаще раза в час.
 Ссылка на сообщение — `https://t.me/c/<chat_id без -100>/<message_id>` (`log_codes.link`).
 
+## Данные для обучения Mix и сведения (сервер, 2026-12-13, `server/sonar/telemetry.py`, RELEASE_1.0 §Д)
+
+```sql
+CREATE TABLE telemetry_daily (
+  id           INTEGER PRIMARY KEY,
+  day          TEXT NOT NULL,                         -- день сводки, YYYY-MM-DD (локальный у клиента)
+  platform     TEXT NOT NULL,                         -- windows | ios | android
+  app_version  TEXT NOT NULL,                         -- до 32 знаков
+  received_at  INTEGER NOT NULL,                      -- мс, округлено до начала суток UTC
+  payload      TEXT NOT NULL                          -- компактный JSON: {"v":1,"mix":{modes,tracks},"blend":[…]}
+);
+CREATE INDEX telemetry_daily_received ON telemetry_daily(received_at);
+```
+
+**Ни user_id, ни device_id, ни IP, ни User-Agent в таблице нет** — и не должно быть. Повтор дня с того же устройства
+сервер отсекает по HMAC(случайный секрет процесса, `user_id|device_id|day`) в памяти; секрет и множество в базу не пишутся,
+после перезапуска процесса забываются (повтор дня тогда запишется — приемлемо). `received_at` округлён до начала суток
+UTC, чтобы строку нельзя было сопоставить с `sessions.last_seen_at` по миллисекундам. Это не полная анонимность: день,
+платформа и версия остаются, а у небольшой группы друзей они могут быть почти уникальны. Пустая сводка (нет ни режимов,
+ни треков, ни переходов) не пишется. Строки с `received_at` старше 30 дней (`RETENTION_DAYS`) стираются в `prune_loop`
+(раз в час). IP и User-Agent запроса в журнал доступа не пишутся (`QUIET` в `web.py`).
+
 ## Коды входа с бота (сервер, 2026-12-07, `server/sonar/web_login_codes.py`)
 
 ```sql

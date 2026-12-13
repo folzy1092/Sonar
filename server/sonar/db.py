@@ -432,6 +432,16 @@ CREATE TABLE IF NOT EXISTS admin_audit (
   detail        TEXT
 );
 CREATE INDEX IF NOT EXISTS admin_audit_target ON admin_audit(target, at);
+-- Суточные обезличенные сводки Mix и сведения (telemetry.py, RELEASE_1.0 §Д): без user_id, IP и User-Agent, хранятся 30 дней.
+CREATE TABLE IF NOT EXISTS telemetry_daily (
+  id            INTEGER PRIMARY KEY,
+  day           TEXT NOT NULL,
+  platform      TEXT NOT NULL,
+  app_version   TEXT NOT NULL,
+  received_at   INTEGER NOT NULL,
+  payload       TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS telemetry_daily_received ON telemetry_daily(received_at);
 -- Помощники владельца (staff.py, ADMIN.md «Доступ»): права через запятую — panel, server, moderation.
 CREATE TABLE IF NOT EXISTS staff (
   user_id       TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
