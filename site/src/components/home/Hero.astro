@@ -1,6 +1,6 @@
 ---
 // Герой главной (SITE.md §3.1): заголовок, сервисы, «Скачать» под систему, живое поле точек как на iPhone.
-import { LINKS } from '../../config'
+import { API_URL, LINKS } from '../../config'
 import { href, useT, type Lang } from '../../i18n'
 import Icon from '../Icon.astro'
 import ServiceIcon, { SERVICE_NAMES, type ServiceId } from '../ServiceIcon.astro'
@@ -21,6 +21,23 @@ const LOGO_VIEWBOX = logoRaw.match(/viewBox="([^"]+)"/)?.[1] ?? '0 0 100 100'
 <section class="hero" aria-labelledby="hero-title">
   <div class="hero__inner wrap">
     <div class="hero__text">
+      <!-- Счётчик: место под него занято сразу (без сдвига вёрстки), таблетка скрыта, пока `GET /status` не ответил числом ≥ 1 -->
+      <div class="hero__count-slot">
+        <div
+          class="hero__count"
+          data-glass
+          data-users
+          data-api={API_URL ?? ''}
+          data-lang={lang}
+          data-template={t('Пользователей: {n}')}
+          hidden
+        >
+          <span class="hero__count-icons" aria-hidden="true">
+            {SERVICES.map((id) => <ServiceIcon id={id} size={18} />)}
+          </span>
+          <span class="hero__count-text" data-users-text></span>
+        </div>
+      </div>
       <p class="eyebrow hero__kicker" data-reveal>{t('Музыкальный плеер для Windows, iPhone и Android')}</p>
       <h1 id="hero-title" class="hero__title" data-reveal style="--i: 1">
         {t('Все твои музыкальные сервисы — в одном плеере')}
@@ -73,6 +90,8 @@ const LOGO_VIEWBOX = logoRaw.match(/viewBox="([^"]+)"/)?.[1] ?? '0 0 100 100'
 
 <script>
   import { browserPlatform } from '../../lib/account-download'
+  import type { Lang } from '../../i18n'
+  import { usersFromStatus, usersText } from '../../lib/hero-users'
   import { mountField } from '../../scripts/sonar-field'
 
   // iPhone и iPad → страница iOS, Android → страница Android, остальное — exe.
@@ -89,6 +108,28 @@ const LOGO_VIEWBOX = logoRaw.match(/viewBox="([^"]+)"/)?.[1] ?? '0 0 100 100'
   }
 
   document.querySelectorAll<HTMLCanvasElement>('canvas[data-field]').forEach(mountField)
+
+  // «Пользователей: N» — один запрос к своему же серверу; нет ответа, ошибка или меньше одного — таблетка остаётся скрытой.
+  async function showUsers(pill: HTMLElement): Promise<void> {
+    const { api, lang, template } = pill.dataset
+    const text = pill.querySelector<HTMLElement>('[data-users-text]')
+    if (!api || !template || !text) return
+    try {
+      const res = await fetch(`${api.replace(/\/+$/, '')}/status`, {
+        signal: AbortSignal.timeout(8_000),
+        headers: { Accept: 'application/json' },
+      })
+      if (!res.ok) return
+      const n = usersFromStatus(await res.json())
+      if (n === null) return
+      text.textContent = usersText(template, n, (lang ?? 'ru') as Lang)
+      pill.hidden = false
+      requestAnimationFrame(() => pill.classList.add('is-in'))
+    } catch {
+      // сервер недоступен — счётчика просто нет
+    }
+  }
+  document.querySelectorAll<HTMLElement>('[data-users]').forEach((pill) => void showUsers(pill))
 </script>
 
 <style>
@@ -105,6 +146,37 @@ const LOGO_VIEWBOX = logoRaw.match(/viewBox="([^"]+)"/)?.[1] ?? '0 0 100 100'
     gap: clamp(24px, 4vw, 56px);
   }
   .hero__text { display: grid; gap: 22px; justify-items: start; }
+  .hero__count-slot { height: 34px; display: flex; align-items: center; }
+  .hero__count {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    height: 34px;
+    padding: 0 14px 0 8px;
+    border-radius: var(--r-pill);
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--text-2);
+    opacity: 0;
+    transition: opacity 500ms var(--ease);
+  }
+  .hero__count.is-in { opacity: 1; }
+  /* запас, пока у `data-glass` нет своего стиля: нулевая специфичность — любое правило стекла сильнее */
+  :where(.hero__count) {
+    background-color: rgba(18, 18, 21, 0.82);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+  }
+  .hero__count-icons { display: inline-flex; }
+  .hero__count-icons :global(img) {
+    width: 20px;
+    height: 20px;
+    padding: 1px;
+    border-radius: 50%;
+    background: var(--surface-1);
+    box-shadow: 0 0 0 1.5px var(--bg);
+  }
+  .hero__count-icons :global(img + img) { margin-left: -6px; }
   .hero__title { font-size: clamp(32px, 4.6vw, 60px); line-height: 1.08; text-wrap: balance; letter-spacing: -0.02em; }
   .hero__cta { display: flex; flex-wrap: wrap; gap: 12px; }
   .hero__services {
@@ -155,5 +227,6 @@ const LOGO_VIEWBOX = logoRaw.match(/viewBox="([^"]+)"/)?.[1] ?? '0 0 100 100'
   }
   @media (prefers-reduced-motion: reduce) {
     .hero__services li:hover { transform: none; }
+    .hero__count { transition: none; }
   }
 </style>

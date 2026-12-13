@@ -28,48 +28,50 @@ const NAV = [
 
 <header class="hdr" data-header>
   <div class="hdr__bar wrap">
-    <a class="hdr__brand" href={href(lang, '/')} aria-label={t('Sonar — на главную')}>
-      <Logo size={26} />
-      <span>Sonar</span>
-    </a>
-
-    <nav class="hdr__nav" aria-label={t('Разделы')}>
-      <ul role="list">
-        {
-          NAV.map((item) => (
-            <li>
-              <a href={href(lang, item.path)} aria-current={item.path === path ? 'page' : undefined}>
-                {item.label}
-              </a>
-            </li>
-          ))
-        }
-      </ul>
-    </nav>
-
-    <div class="hdr__end">
-      <a class="hdr__login" href={accountHref} aria-current={path === '/account' ? 'page' : undefined}>
-        <Icon name="mc:user-3-line" size={18} />
-        <span class="hdr__login-text">{t('Войти')}</span>
+    <div class="hdr__pill" data-glass>
+      <a class="hdr__brand" href={href(lang, '/')} aria-label={t('Sonar — на главную')}>
+        <Logo size={26} />
+        <span>Sonar</span>
       </a>
-      <a
-        class="hdr__me"
-        href={accountHref}
-        aria-label={t('Кабинет')}
-        title={t('Кабинет')}
-        aria-current={path === '/account' ? 'page' : undefined}
-        data-hdr-me
-        data-label={t('Кабинет · @{nick}')}
-      >
-        <span class="hdr__me-circle">
-          <span class="hdr__me-letter" data-hdr-letter aria-hidden="true"></span>
-          <img class="hdr__me-img" data-hdr-img alt="" width="32" height="32" decoding="async" hidden />
-        </span>
-      </a>
-      <LangSwitch lang={lang} path={path} />
-      <button class="hdr__burger" type="button" aria-expanded="false" aria-label={t('Меню')} data-burger>
-        <span></span><span></span>
-      </button>
+
+      <nav class="hdr__nav" aria-label={t('Разделы')}>
+        <ul role="list">
+          {
+            NAV.map((item) => (
+              <li>
+                <a href={href(lang, item.path)} aria-current={item.path === path ? 'page' : undefined}>
+                  {item.label}
+                </a>
+              </li>
+            ))
+          }
+        </ul>
+      </nav>
+
+      <div class="hdr__end">
+        <a class="hdr__login" href={accountHref} aria-current={path === '/account' ? 'page' : undefined}>
+          <Icon name="mc:user-3-line" size={18} />
+          <span class="hdr__login-text">{t('Войти')}</span>
+        </a>
+        <a
+          class="hdr__me"
+          href={accountHref}
+          aria-label={t('Кабинет')}
+          title={t('Кабинет')}
+          aria-current={path === '/account' ? 'page' : undefined}
+          data-hdr-me
+          data-label={t('Кабинет · @{nick}')}
+        >
+          <span class="hdr__me-circle">
+            <span class="hdr__me-letter" data-hdr-letter aria-hidden="true"></span>
+            <img class="hdr__me-img" data-hdr-img alt="" width="32" height="32" decoding="async" hidden />
+          </span>
+        </a>
+        <LangSwitch lang={lang} path={path} />
+        <button class="hdr__burger" type="button" aria-expanded="false" aria-label={t('Меню')} data-burger>
+          <span></span><span></span>
+        </button>
+      </div>
     </div>
   </div>
 </header>
@@ -80,26 +82,43 @@ const NAV = [
     top: 0;
     z-index: 50;
     height: var(--header-h);
-    transition:
-      background-color var(--t) var(--ease),
-      border-color var(--t) var(--ease),
-      backdrop-filter var(--t) var(--ease);
-    border-bottom: 1px solid transparent;
   }
 
-  .hdr.is-scrolled,
-  .hdr.is-open {
-    background: rgba(5, 5, 6, 0.78);
-    backdrop-filter: saturate(140%) blur(16px);
-    -webkit-backdrop-filter: saturate(140%) blur(16px);
-    border-bottom-color: var(--border);
-  }
-
+  /* шапка — плавающая стеклянная панель; стекло (`data-glass`) даёт global.css, в Chromium — ещё liquid-glass.ts */
   .hdr__bar {
     height: 100%;
     display: flex;
     align-items: center;
+  }
+
+  .hdr__pill {
+    position: relative;
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    align-items: center;
     gap: 24px;
+    height: calc(var(--header-h) - 16px);
+    padding: 0 8px 0 18px;
+    border-radius: var(--r-pill);
+    background-color: transparent;
+    transition: background-color var(--t) var(--ease);
+  }
+
+  .hdr.is-scrolled .hdr__pill,
+  .hdr.is-open .hdr__pill {
+    background-color: rgba(10, 10, 12, 0.62);
+  }
+
+  /* «Меньше прозрачности»: плотный фон без размытия, чтобы ссылки читались над любым содержимым */
+  @media (prefers-reduced-transparency: reduce) {
+    .hdr__pill,
+    .hdr.is-scrolled .hdr__pill,
+    .hdr.is-open .hdr__pill {
+      background-color: rgba(18, 18, 21, 0.92) !important;
+      backdrop-filter: none !important;
+      -webkit-backdrop-filter: none !important;
+    }
   }
 
   .hdr__brand {
@@ -305,7 +324,7 @@ const NAV = [
   }
 
   @media (max-width: 880px) {
-    .hdr__bar {
+    .hdr__pill {
       justify-content: space-between;
     }
 
@@ -315,14 +334,15 @@ const NAV = [
 
     .hdr__nav {
       position: absolute;
-      top: 100%;
+      /* панель с backdrop-filter — «корень фона»: блюр внутри неё фон страницы не видит, поэтому меню плотное */
+      top: calc(100% + 8px);
       left: 0;
       right: 0;
-      padding: 8px var(--gutter) 20px;
-      background: rgba(5, 5, 6, 0.94);
-      backdrop-filter: blur(16px);
-      -webkit-backdrop-filter: blur(16px);
-      border-bottom: 1px solid var(--border);
+      padding: 8px 8px 12px;
+      background: rgba(18, 18, 21, 0.96);
+      border: 1px solid var(--border-strong);
+      border-radius: var(--r-xl);
+      box-shadow: 0 16px 40px -12px rgba(0, 0, 0, 0.6);
       opacity: 0;
       visibility: hidden;
       transform: translateY(-8px);
@@ -364,8 +384,11 @@ const NAV = [
 <script>
   import { REF_STORAGE_KEY, readRef, readWho, refToStore, withRefStart } from '../lib/header-session'
   import { applyWho } from '../scripts/header-who'
+  import { initLiquidGlass } from '../scripts/liquid-glass'
 
   const SCROLL_EDGE = 8
+
+  initLiquidGlass()
 
   // ---- вошёл ли (cookie `sonar_who`) ----
 

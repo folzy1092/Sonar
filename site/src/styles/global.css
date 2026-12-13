@@ -193,6 +193,45 @@ p { margin: 0; text-wrap: pretty; }
   transform: none;
 }
 
+/* ——— жидкое стекло ———
+   `.glass`, `[data-glass]` и `.btn--ghost`. Запас для всех браузеров — обычный блюр; в Chromium
+   scripts/liquid-glass.ts поверх ставит inline `backdrop-filter` с SVG-фильтром, который преломляет края. */
+.glass,
+[data-glass],
+.btn--ghost,
+.btn--ghost:hover {
+  background-image: linear-gradient(135deg, rgba(255, 255, 255, 0.05), rgba(255, 255, 255, 0.016) 60%, rgba(255, 255, 255, 0.03));
+  box-shadow:
+    inset 0 0 0 1px rgba(255, 255, 255, 0.1),
+    inset 1.5px 1.5px 2px -1px rgba(255, 255, 255, 0.3),
+    inset -1.5px -1.5px 2px -1px rgba(255, 255, 255, 0.15),
+    0 12px 32px -12px rgba(0, 0, 0, 0.55);
+  backdrop-filter: blur(14px) saturate(1.6) brightness(1.02);
+  -webkit-backdrop-filter: blur(14px) saturate(1.6) brightness(1.02);
+}
+/* у стекла границу рисует inset-тень, обычная рамка кнопки была бы второй линией */
+.btn--ghost,
+.btn--ghost:hover { border-color: transparent; }
+.btn--ghost:hover {
+  background-color: transparent;
+  background-image:
+    linear-gradient(rgba(255, 255, 255, 0.07), rgba(255, 255, 255, 0.07)),
+    linear-gradient(135deg, rgba(255, 255, 255, 0.05), rgba(255, 255, 255, 0.016) 60%, rgba(255, 255, 255, 0.03));
+}
+.btn--ghost:disabled,
+.btn--ghost[aria-disabled='true'] { box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.1); }
+/* «Меньше прозрачности» — плотный фон, без блюра (inline-стиль скрипта перебиваем через !important) */
+@media (prefers-reduced-transparency: reduce) {
+  .glass,
+  [data-glass],
+  .btn--ghost,
+  .btn--ghost:hover {
+    background-color: rgba(18, 18, 21, 0.92);
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+  }
+}
+
 .card {
   background: var(--surface-0);
   border: 1px solid var(--border);

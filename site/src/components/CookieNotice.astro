@@ -1,0 +1,82 @@
+---
+// Плашка про cookie (владелец 2026-12-13). Информационная, без выбора «принять / отклонить»: рекламных и аналитических
+// cookie на сайте нет, служебные ставятся только после входа в кабинет — выбирать нечего. «Понятно» запоминается в
+// localStorage браузера (`lib/cookie-notice.ts`). Скрыта по умолчанию: показывает скрипт после проверки, без мигания.
+import { href, useT, type Lang } from '../i18n'
+
+interface Props {
+  lang: Lang
+}
+
+const { lang } = Astro.props
+const { t } = useT(lang)
+---
+
+<div class="cookie" data-glass data-cookie-notice role="region" aria-label={t('Уведомление о cookie')} hidden>
+  <p class="cookie__text">
+    {t('Используем только cookie, без которых сайт не работает: они появляются после входа в кабинет. Аналитики и рекламы нет.')}
+  </p>
+  <div class="cookie__actions">
+    <a class="link cookie__more" href={href(lang, '/privacy#cookies')}>{t('Подробнее')}</a>
+    <button type="button" class="btn btn--primary cookie__ok" data-cookie-ok>{t('Понятно')}</button>
+  </div>
+</div>
+
+<script>
+  import { initCookieNotice } from '../scripts/cookie-notice'
+
+  const root = document.querySelector<HTMLElement>('[data-cookie-notice]')
+  if (root) initCookieNotice(root)
+</script>
+
+<style>
+  .cookie {
+    position: fixed;
+    inset-inline: 0;
+    bottom: max(12px, env(safe-area-inset-bottom));
+    z-index: 45;
+    width: min(720px, calc(100vw - 24px));
+    margin-inline: auto;
+    display: flex;
+    align-items: center;
+    gap: 12px 20px;
+    padding: 14px 16px 14px 22px;
+    border-radius: 20px;
+    opacity: 0;
+    transform: translateY(16px);
+    pointer-events: none;
+    transition: opacity var(--t) var(--ease), transform var(--t) var(--ease);
+  }
+  .cookie.is-open { opacity: 1; transform: none; pointer-events: auto; }
+
+  /* запас на случай, пока у `data-glass` нет своего стиля: нулевая специфичность, любое правило стекла сильнее */
+  :where(.cookie) {
+    background-color: rgba(18, 18, 21, 0.82);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+  }
+
+  .cookie__text { flex: 1; min-width: 0; font-size: 14px; line-height: 1.45; color: var(--text-2); }
+  .cookie__actions { display: flex; align-items: center; gap: 16px; flex: none; }
+  .cookie__more { font-size: 14px; white-space: nowrap; }
+  .cookie__ok { min-height: 40px; padding: 0 20px; font-size: 14px; }
+
+  /* на узком экране — сверху под шапкой: снизу у страниц свои панели (шторка /pay, кнопки /t и /p, плашка подписки в кабинете) */
+  @media (max-width: 719px) {
+    .cookie {
+      top: calc(var(--header-h) + 8px);
+      bottom: auto;
+      transform: translateY(-8px);
+    }
+  }
+
+  @media (max-width: 560px) {
+    .cookie { flex-direction: column; align-items: stretch; padding: 16px; gap: 12px; }
+    .cookie__actions { justify-content: space-between; }
+    .cookie__ok { flex: 1; }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .cookie { transform: none; transition: none; }
+  }
+</style>
