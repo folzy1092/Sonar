@@ -233,6 +233,10 @@ final class PlaybackEngine {
     @ObservationIgnored private var pendingStart: (ref: String, seconds: Double)?
     @ObservationIgnored private let snapshotFile = PlaybackSnapshotFile()
     @ObservationIgnored private var lastSnapshot = Date.distantPast
+    /// Трек загружен, но звук ещё не пошёл: снимок «сейчас играет» при загрузке уходит с позицией 0, а звук идёт позже
+    /// (замена с другого сервиса грузится секунд пять) — бот отстаёт на эту задержку. Первый тик с идущим звуком
+    /// шлёт снимок ещё раз, уже с настоящей позицией.
+    @ObservationIgnored private var startPushPending = false
     /// Последние применённые качество и «SoundCloud через Яндекс» — чтобы не дёргать MusicCore зря.
     @ObservationIgnored private var appliedQuality: (kbps: Int, viaYandex: Bool, youTubeHigh: Bool, fallback: FallbackSettings)?
     /// Сведение (docs/BLEND.md §13): контроллер, деки поверх элементов и «держим скорость и тон» на время перехода.
@@ -871,6 +875,7 @@ final class PlaybackEngine {
                 }
                 self.updateFades()
                 RemovedTracks.shared.mark(track.ref, false)
+                self.startPushPending = autoplay
                 self.saveSnapshot(force: true)
                 if autoplay, !self.holdForUpdate {
                     self.activateSession()
@@ -1017,7 +1022,12 @@ final class PlaybackEngine {
         guard deck == active, seconds.isFinite, currentItem != nil, player.currentItem === currentItem else { return }
         listened(at: seconds)
         position = seconds
-        saveSnapshot()
+        if startPushPending, isPlaying, seconds > 0.2, !inRoom {
+            startPushPending = false
+            saveSnapshot(force: true)
+        } else {
+            saveSnapshot()
+        }
         guard duration > 0 else { return }
         // сведение ведёт переход само — обычная подгрузка и кроссфейд не нужны
         if considerBlend(seconds: seconds) { return }

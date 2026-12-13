@@ -392,7 +392,7 @@ struct PlaylistScreen: View {
     /// пропускаются), нет цветных — один розово-красный. Скачанные — зелёный, Недавние — синий.
     private var systemGlow: [Color]? {
         switch source {
-        case .liked: likedGlow.isEmpty ? [Color(red: 0.86, green: 0.22, blue: 0.32)] : likedGlow
+        case .liked: likedGlow.isEmpty ? [Theme.accent] : likedGlow
         case .downloaded: [Color(red: 0.16, green: 0.66, blue: 0.48)]
         case .recent: [Color(red: 0.28, green: 0.46, blue: 0.92)]
         case .service, .sonar, .mix: nil

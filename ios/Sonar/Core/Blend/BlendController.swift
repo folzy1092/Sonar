@@ -160,9 +160,12 @@ final class BlendController {
     static let gainSettleSec = 2.0
     static let shiftSettleBars = 8.0
     static let aRestSec = 1.0
-    /// Скорость дека меняем, только если она ушла больше чем на 0,1 % от новой: `AVPlayer.rate` на каждом тике
+    /// Скорость дека меняем, только если она ушла больше чем на 0,3 % от новой: `AVPlayer.rate` на каждом тике
     /// (до 20 раз в секунду) дёргает звук. На ПК — абсолютный `RATE_EPS`, у `<audio>` такого дёрганья нет.
-    static let rateEpsRel = 1e-3
+    static let rateEpsRel = 3e-3
+    /// Скорость дека — не чаще раза за столько секунд (если отличие меньше `rateJump`).
+    static let rateHoldSec = 1.0
+    static let rateJump = 0.02
     /// Провал громкости B перед перемоткой, с — как `DIP_SEC` в `controller.svelte.ts`. В AVPlayer перемотка
     /// идёт сразу после провала, поэтому цель сдвинута на `base * dipSec`: за это время B «ушёл» бы вперёд.
     static let dipSec = 0.01
@@ -258,6 +261,8 @@ final class BlendController {
 
     @ObservationIgnored private unowned let host: any BlendHost
     @ObservationIgnored private var pair: Pair?
+    /// Что и когда мы последний раз записали в скорость дека (`setRate`).
+    @ObservationIgnored private var rateMemo: [ObjectIdentifier: (value: Double, at: Double)] = [:]
     @ObservationIgnored private var live: Live?
     @ObservationIgnored private var failed: String?
     @ObservationIgnored private var options: [TransitionPlan] = []
@@ -352,7 +357,7 @@ final class BlendController {
             later(Self.cancelSec) { [weak self] in self?.host.release(deckB) }
         }
         pair.deckA.blendRamp(.values(pair.curves.rest, seconds: Self.cancelSec))
-        setRate(pair.deckA, pair.rateA)
+        setRate(pair.deckA, pair.rateA, immediate: true)
         reset()
     }
 
@@ -472,6 +477,7 @@ final class BlendController {
 
     private func setPair(_ p: Pair?) {
         pair = p
+        if p == nil { rateMemo = [:] }
         next = p.map { p in
             BlendNext(
                 from: p.a, to: p.b, plan: p.plan,
@@ -539,7 +545,7 @@ final class BlendController {
             echoDelaySec: pair.curves.echoDelaySec
         )
         deck.preservesPitch = !pair.soundB.linked
-        setRate(deck, rateB(pair, bar: max(0, pair.bStartBar)))
+        setRate(deck, rateB(pair, bar: max(0, pair.bStartBar)), immediate: true)
         deck.blendShift(Self.ratio(semitones: pair.plan.shift))
     }
 
@@ -841,7 +847,7 @@ final class BlendController {
             let trim = BlendTimeline.trim(pair.curves, side: .b, bar: l.bar, gainMul: pair.gainMul)
             deckB.blendRamp(.values(pair.curves.rest.with(.gain, trim), seconds: sec))
             if trim != 1 { deckB.blendRamp(.gain(1, seconds: Self.gainSettleSec)) }
-            setRate(deckB, pair.soundB.rate)
+            setRate(deckB, pair.soundB.rate, immediate: true)
         }
         host.hold(false)
         l.settleFrom = host.now()
@@ -900,7 +906,18 @@ final class BlendController {
         if held { host.hold(false) }
     }
 
-    private func setRate(_ deck: any BlendDeckControl, _ rate: Double) {
-        if abs(deck.rate - rate) > rate * Self.rateEpsRel { deck.rate = rate }
+    /// Скорость дека. Плавная смена темпа по плану («лесенка», жалоба владельца 2026-12-13 в четвёртый раз): каждая запись
+    /// `AVPlayer.rate` на играющем деке — микродыра, а рамп темпа раньше давал их по полтора десятка в секунду. Теперь
+    /// ступенька не меньше `rateEpsRel` и не чаще раза в `rateHoldSec`; большой скачок и установка «с места»
+    /// (`immediate`) идут сразу. Чужую запись (скорость дека сменили не мы) тоже не задерживаем.
+    private func setRate(_ deck: any BlendDeckControl, _ rate: Double, immediate: Bool = false) {
+        let diff = abs(deck.rate - rate)
+        guard diff > rate * Self.rateEpsRel else { return }
+        let id = ObjectIdentifier(deck)
+        let now = host.now()
+        if !immediate, diff < rate * Self.rateJump, let memo = rateMemo[id],
+           abs(memo.value - deck.rate) < 1e-4, now - memo.at < Self.rateHoldSec { return }
+        deck.rate = rate
+        rateMemo[id] = (value: rate, at: now)
     }
 }

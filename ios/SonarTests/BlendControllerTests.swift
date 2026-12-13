@@ -490,20 +490,20 @@ final class BlendControllerTests: XCTestCase {
         XCTAssertGreaterThan(s.ctl.phaseErrMs, 300)
     }
 
-    /// Скорость дека не трогаем при разнице меньше 0,1 %: `AVPlayer.rate` на каждом тике дёргает звук.
-    func testRateIsSetOnlyWhenOffByMoreThanTenthOfPercent() throws {
+    /// Скорость дека не трогаем при разнице меньше 0,3 %: `AVPlayer.rate` на каждом тике дёргает звук.
+    func testRateIsSetOnlyWhenOffByMoreThanThirdOfPercent() throws {
         let s = Rig()
         try s.toPreroll()
         try s.until { s.bPlaying }
         s.advance(1)
         let b = try XCTUnwrap(s.deckB)
         let base = b.rate
-        b.rate = base * 1.0005
+        b.rate = base * 1.002
         let written = b.rateWrites
         s.advance(step)
         XCTAssertEqual(b.rateWrites, written)
-        XCTAssertEqual(b.rate, base * 1.0005)
-        b.rate = base * 1.002
+        XCTAssertEqual(b.rate, base * 1.002)
+        b.rate = base * 1.006
         s.advance(step)
         XCTAssertEqual(b.rate, base, accuracy: base * 1e-6)
     }
