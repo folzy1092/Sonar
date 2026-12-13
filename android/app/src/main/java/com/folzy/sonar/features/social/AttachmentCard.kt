@@ -44,8 +44,8 @@ import com.folzy.sonar.ui.theme.Theme
 import com.folzy.sonar.ui.theme.TypeScale
 
 // Вложение в сообщении — одна карточка для ЛС и групповых чатов (`AttachmentCard.swift` iPhone). Трек: тап — играет, долгое
-// нажатие — «Меню трека». Плейлист: тап — общий плейлист по коду. Комната: комнат на телефоне нет — просто строка без вида
-// кнопки. Что делает тап, решает `AttachmentAction` ядра.
+// нажатие — «Меню трека». Плейлист: тап — общий плейлист по коду. Комната: тап — экран комнат (приглашение там же, в
+// «Приглашения ко мне»). Что делает тап, решает `AttachmentAction` ядра.
 
 private val CardMaxWidth = 260.dp
 private val CoverSide = Ctl.l - Sp.s1
@@ -54,6 +54,7 @@ private const val CARD_PRESS = 0.97f
 /**
  * @param context откуда играет трек (подпись очереди).
  * @param onOpenShared открыть общий плейлист по коду.
+ * @param onOpenRooms открыть экран комнат (тап по приглашению в комнату).
  * @param onDelete «Удалить» своё сообщение: меню карточки заменяет меню пузыря, без него удалить сообщение из одного трека
  *   было бы нечем; `null` — удалять нельзя.
  */
@@ -63,16 +64,12 @@ fun AttachmentCard(
     context: String,
     player: PlayerController,
     onOpenShared: (String) -> Unit,
+    onOpenRooms: () -> Unit,
     modifier: Modifier = Modifier,
     onDelete: (() -> Unit)? = null,
 ) {
     when (attachment) {
-        is DMAttachment.Room -> Text(
-            t("Приглашение в комнату: {title}", mapOf("title" to attachment.title)),
-            style = TypeScale.small.style(),
-            color = Theme.textSecondary,
-            modifier = modifier,
-        )
+        is DMAttachment.Room -> RoomCard(attachment, onOpenRooms, modifier, onDelete)
         is DMAttachment.Track -> TrackCard(attachment, context, player, modifier, onDelete)
         is DMAttachment.Playlist -> PlaylistCard(attachment, onOpenShared, modifier, onDelete)
     }
@@ -109,6 +106,30 @@ private fun PlaylistCard(attachment: DMAttachment.Playlist, onOpenShared: (Strin
     ) {
         val count = attachment.count
         CardRow(attachment.coverUrl, attachment.title, "$count " + tn(count, "трек", "трека", "треков"), R.drawable.ic_chevron_right)
+    }
+}
+
+@Composable
+private fun RoomCard(attachment: DMAttachment.Room, onOpenRooms: () -> Unit, modifier: Modifier, onDelete: (() -> Unit)?) {
+    val action = AttachmentAction.of(attachment)
+    val items = if (onDelete != null) listOf(MenuItem(t("Удалить"), onClick = onDelete, destructive = true)) else emptyList()
+    CardBox(
+        modifier = modifier.semantics { contentDescription = t("Открыть комнату") + ": " + attachment.title },
+        clickable = action.isClickable,
+        items = items,
+        onClick = { if (action is AttachmentAction.OpenRoom) onOpenRooms() },
+    ) {
+        Row(horizontalArrangement = Arrangement.spacedBy(Sp.s3), verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                t("Приглашение в комнату: {title}", mapOf("title" to attachment.title)),
+                style = TypeScale.small.style(),
+                color = Theme.text,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+            Icon(painterResource(R.drawable.ic_chevron_right), contentDescription = null, tint = Theme.text, modifier = Modifier.size(IconSize.s))
+        }
     }
 }
 

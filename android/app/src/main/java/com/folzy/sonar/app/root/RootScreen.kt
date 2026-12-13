@@ -36,6 +36,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -309,14 +310,17 @@ private fun RootContent(
         SharedListInbox.take(code)
     }
 
-    // «Войти» в тосте комнат: на «Главную» и экран комнат (`router.push(.rooms, on: .home)` iPhone); хук лежит в `SocialGraph`,
-    // комнаты при этом не создаются. Второй `Route.Rooms` подряд `NavStacks.push` не кладёт; снимаем только свой хук
+    // на «Главную» и экран комнат (`router.push(.rooms, on: .home)` iPhone): «Войти» в тосте комнат и тап по карточке
+    // приглашения в чате (`AttachmentAction.OpenRoom`). Второй `Route.Rooms` подряд `NavStacks.push` не кладёт
+    val openRooms: () -> Unit = {
+        playerOpen = false
+        chrome.select(Tab.home)
+        nav.push(Tab.home, Route.Rooms)
+    }
+    val openRoomsLatest by rememberUpdatedState(openRooms)
+    // хук тоста лежит в `SocialGraph`, комнаты при этом не создаются; снимаем только свой хук
     DisposableEffect(Unit) {
-        val hook: () -> Unit = {
-            playerOpen = false
-            chrome.select(Tab.home)
-            nav.push(Tab.home, Route.Rooms)
-        }
+        val hook: () -> Unit = { openRoomsLatest() }
         SonarApp.setRoomOpenHook(hook)
         onDispose { SonarApp.clearRoomOpenHook(hook) }
     }
@@ -548,6 +552,7 @@ private fun RootContent(
                         threadId = route.id,
                         player = player,
                         onOpenShared = { nav.push(tab, Route.SharedList(it)) },
+                        onOpenRooms = openRooms,
                         modifier = env.modifier,
                     )
                     Route.Community -> CommunityScreen(
@@ -566,6 +571,7 @@ private fun RootContent(
                             chat = chat,
                             player = player,
                             onOpenShared = { nav.push(tab, Route.SharedList(it)) },
+                            onOpenRooms = openRooms,
                             modifier = env.modifier,
                         )
                     }

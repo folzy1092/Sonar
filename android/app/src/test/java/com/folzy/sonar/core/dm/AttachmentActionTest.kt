@@ -32,9 +32,14 @@ class AttachmentActionTest {
     }
 
     @Test
-    fun roomHasNoClickWhileThereAreNoRooms() {
+    fun roomInviteOpensRoomsScreen() {
         val action = AttachmentAction.of(DMAttachment.Room("r42", "ann", "Тусовка"))
-        assertEquals(AttachmentAction.None, action)
-        assertFalse(action.isClickable)
+        assertEquals(AttachmentAction.OpenRoom, action)
+        assertTrue(action.isClickable)
+    }
+
+    @Test
+    fun roomInviteOpensRoomsEvenWithoutTitle() {
+        assertEquals(AttachmentAction.OpenRoom, AttachmentAction.of(DMAttachment.Room("r42", "ann", "")))
     }
 }

@@ -12,7 +12,10 @@ sealed interface AttachmentAction {
     /** Плейлист по коду из `sonar://playlist/<код>` — экран общего списка. */
     data class OpenShared(val code: String) : AttachmentAction
 
-    /** Клика нет: пустой ref или код, а приглашение в комнату — пока комнат на телефоне нет. */
+    /** Приглашение в комнату — экран комнат (комнату выбирает владелец экрана, как вкладка «Комната» на ПК). */
+    data object OpenRoom : AttachmentAction
+
+    /** Клика нет: пустой ref или код плейлиста. */
     data object None : AttachmentAction
 
     val isClickable: Boolean get() = this != None
@@ -21,7 +24,7 @@ sealed interface AttachmentAction {
         fun of(attachment: DMAttachment): AttachmentAction = when (attachment) {
             is DMAttachment.Track -> if (attachment.ref.isEmpty()) None else PlayTrack(attachment.ref)
             is DMAttachment.Playlist -> if (attachment.id.isEmpty()) None else OpenShared(attachment.id)
-            is DMAttachment.Room -> None
+            is DMAttachment.Room -> OpenRoom
         }
     }
 }

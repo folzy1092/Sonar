@@ -17,7 +17,7 @@ const h = vi.hoisted(() => ({
 }))
 vi.mock('../../player/player.svelte', () => ({ player: h.player }))
 
-import { currentRef, planPlayback } from './room-playback'
+import { canResync, currentRef, planPlayback } from './room-playback'
 import { RoomPlayback } from './room-playback.svelte'
 import { START_DELAY_MS, type Room } from './room-core'
 import { isRoomContext, repeatIn, roomContext } from './room-context'
@@ -88,10 +88,60 @@ describe('план плеера под комнату', () => {
     expect(planPlayback(back, { ref: 'sc:1', positionMs: 0, durationMs: 60_000, playing: false }, 71_000)).toMatchObject({ play: true, seekMs: 6000 })
   })
 
+  it('«Синхронизировать»: расхождение мелкое — всё равно перемотка на якорь, скорость 1×', () => {
+    // якорь 10 с, часы 12 с → цель 2000; мы на 2100
+    const local = { ref: 'sc:1', positionMs: 2100, durationMs: 0, playing: true }
+    expect(planPlayback(room(), local, 12_000).seekMs).toBeNull()
+    expect(planPlayback(room(), local, 12_000, true)).toMatchObject({ seekMs: 2000, play: true, rate: 1, startInMs: null })
+  })
+
+  it('«Синхронизировать»: подстройка скоростью заменяется перемоткой', () => {
+    const p = planPlayback(room(), { ref: 'sc:1', positionMs: 1000, durationMs: 0, playing: true }, 12_000, true)
+    expect(p).toMatchObject({ seekMs: 2000, rate: 1, play: true })
+  })
+
+  it('«Синхронизировать» на паузе комнаты: встаём на позицию и остаёмся на паузе', () => {
+    const paused = room({ playing: false, anchor: { server_ts_ms: 10_000, position_ms: 30_000 } })
+    expect(planPlayback(paused, { ref: 'sc:1', positionMs: 30_000, durationMs: 0, playing: false }, 40_000, true)).toMatchObject({ seekMs: 30_000, play: false })
+  })
+
+  it('«Синхронизировать»: загрузка трека, будущий якорь и конец трека — как были', () => {
+    expect(planPlayback(room(), { ref: 'sc:9', positionMs: 0, durationMs: 0, playing: false }, 12_000, true)).toMatchObject({ load: 'sc:1', seekMs: null })
+    const next = room({ anchor: { server_ts_ms: 20_000 + START_DELAY_MS, position_ms: 0 } })
+    expect(planPlayback(next, { ref: 'sc:1', positionMs: 0, durationMs: 0, playing: false }, 20_000, true)).toMatchObject({ play: false, startInMs: START_DELAY_MS, seekMs: null })
+    expect(planPlayback(room(), { ref: 'sc:1', positionMs: 59_900, durationMs: 60_000, playing: true }, 71_000, true)).toMatchObject({ play: false, seekMs: null })
+  })
+
   it('закрытая или пустая комната — трека нет, звук не нужен', () => {
     expect(currentRef(room({ closed: true }))).toBeNull()
     expect(currentRef(room({ queue: [] }))).toBeNull()
     expect(planPlayback(room({ closed: true }), { ref: 'sc:1', positionMs: 0, durationMs: 0, playing: true }, 0)).toMatchObject({ load: null, play: false })
+  })
+})
+
+describe('кнопка «Синхронизировать» — кому видна', () => {
+  const withMembers = (over: Partial<Room> = {}) =>
+    room({
+      leader: 'ann',
+      host: 'ann',
+      members: ['ann', 'bob', 'cat'].map((username) => ({ username, display_name: username, avatar_url: null })),
+      ...over,
+    })
+
+  it('слушатель с текущим треком — да', () => {
+    expect(canResync(withMembers(), 'bob')).toBe(true)
+    expect(canResync(withMembers({ leader: 'bob' }), 'cat')).toBe(true)
+  })
+
+  it('ведущий и не участник — нет', () => {
+    expect(canResync(withMembers(), 'ann')).toBe(false)
+    expect(canResync(withMembers({ leader: 'bob' }), 'bob')).toBe(false)
+    expect(canResync(withMembers(), 'zed')).toBe(false)
+  })
+
+  it('нет текущего трека или комната закрыта — нет', () => {
+    expect(canResync(withMembers({ queue: [], pos: 0 }), 'bob')).toBe(false)
+    expect(canResync(withMembers({ closed: true }), 'bob')).toBe(false)
   })
 })
 
@@ -154,6 +204,55 @@ describe('плеер под комнату: не трогаем чужое', () 
     expect(h.player.setRoomRate).toHaveBeenLastCalledWith(null)
     expect(h.player.context).toBeNull()
     expect(h.player.contextTitle).toBeNull()
+  })
+
+  it('resyncNow: перематывает на якорь сразу и один раз, дальше шаги обычные', async () => {
+    Object.assign(h.player, { context: 'room:r1', current: { ref: 'sc:1' }, positionMs: 2100, durationMs: 60_000, playing: true })
+    follower.follow(room()) // цель 2000, расхождение мелкое
+    await flush()
+    expect(h.player.seek).not.toHaveBeenCalled()
+    follower.resyncNow()
+    await flush()
+    expect(h.player.seek).toHaveBeenCalledTimes(1)
+    expect(h.player.seek).toHaveBeenCalledWith(2000)
+    expect(h.player.setRoomRate).toHaveBeenLastCalledWith(1)
+    follower.follow(room({ rev: 2 })) // следующий шаг — обычный: перемотки по кругу нет
+    await flush()
+    expect(h.player.seek).toHaveBeenCalledTimes(1)
+  })
+
+  it('resyncNow: трек ещё грузится — просьба ждёт и выполняется, когда трек в плеере', async () => {
+    h.player.playList.mockImplementation(async (list: { ref: string }[], _i: number, ctx: string) => {
+      Object.assign(h.player, { context: ctx, current: list[0], positionMs: 2100, playing: true })
+    })
+    follower.follow(room()) // в плеере пусто — грузим sc:1
+    follower.resyncNow() // попали во время загрузки: просьба не теряется
+    await flush()
+    expect(h.player.playList).toHaveBeenCalled()
+    expect(h.player.seek).toHaveBeenCalledWith(2000)
+  })
+
+  it('resyncNow: трек комнаты не нашли — просьба не копится и не срабатывает позже', async () => {
+    resolve.mockResolvedValueOnce(null as never)
+    follower.follow(room()) // в плеере пусто, sc:1 не нашли — он «пропавший»
+    await flush()
+    follower.resyncNow() // шаг выходит по `missing`: флаг гасится
+    await flush()
+    Object.assign(h.player, { context: 'room:r1', current: { ref: 'sc:1' }, positionMs: 2100, durationMs: 60_000, playing: true })
+    follower.follow(room({ rev: 2 })) // трек появился в плеере сам: перемотки по старой просьбе нет
+    await flush()
+    expect(h.player.seek).not.toHaveBeenCalled()
+  })
+
+  it('resyncNow до follow и после stop — ничего не трогает', async () => {
+    Object.assign(h.player, { context: 'room:r1', current: { ref: 'sc:1' }, positionMs: 2100, playing: true })
+    follower.resyncNow()
+    follower.follow(room())
+    follower.stop()
+    h.player.seek.mockClear()
+    follower.resyncNow()
+    await flush()
+    expect(h.player.seek).not.toHaveBeenCalled()
   })
 
   it('stop при чужой музыке: не паузим и контекст не трогаем', () => {

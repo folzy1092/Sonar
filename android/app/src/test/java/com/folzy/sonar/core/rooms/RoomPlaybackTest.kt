@@ -123,6 +123,39 @@ class RoomPlaybackTest {
     }
 
     @Test
+    fun forcedPlanSeeksToAnchorEvenWhenInSync() {
+        // цель 4000, мы на 4100 — обычно ничего не трогаем, «Синхронизировать» всё равно перематывает
+        assertNull(RoomPlan.make(room(), local(at = 4100, playing = true), 5000).seekMs)
+        val plan = RoomPlan.make(room(), local(at = 4100, playing = true), 5000, force = true)
+        assertEquals(4000L, plan.seekMs)
+        assertTrue(plan.play)
+        assertEquals(1.0, plan.rate)
+    }
+
+    @Test
+    fun forcedPlanReplacesNudgeWithSeek() {
+        val plan = RoomPlan.make(room(), local(at = 3000, playing = true), 5000, force = true) // отстаём на 1 с
+        assertEquals(4000L, plan.seekMs)
+        assertEquals(1.0, plan.rate)
+        assertTrue(plan.play)
+    }
+
+    @Test
+    fun forcedPlanOnPausedRoomSeeksAndStaysPaused() {
+        val plan = RoomPlan.make(room(playing = false, position = 12_000), local(at = 12_000), 30_000, force = true)
+        assertEquals(12_000L, plan.seekMs)
+        assertFalse(plan.play)
+    }
+
+    @Test
+    fun forcedPlanKeepsLoadWaitAndTrackEnd() {
+        assertEquals("sc:1", RoomPlan.make(room(), local("sc:9"), 5000, force = true).load)
+        assertEquals(1000L, RoomPlan.make(room(serverTs = 7000), local(at = 0), 6000, force = true).startInMs)
+        val end = RoomPlan.make(room(), local(at = 3000, duration = 3000, playing = true), 5000, force = true)
+        assertEquals(RoomPlan.idle, end)
+    }
+
+    @Test
     fun planWaitsForFutureAnchor() {
         val plan = RoomPlan.make(room(serverTs = 7000), local(at = 0), 6000)
         assertEquals(1000L, plan.startInMs)
@@ -404,6 +437,79 @@ class RoomPlaybackTest {
         val playback = follow(room(playing = false), player)
         assertTrue("pause" in player.calls)
         playback.stop()
+    }
+
+    @Test
+    fun resyncNowSeeksToAnchorOnceWithoutWaitingForTick() = runTest {
+        val player = FakePlayer()
+        player.state = RoomLocal(ref = "sc:1", positionMs = 4100, durationMs = 200_000, playing = true)
+        val playback = follow(room(), player, serverNow = 5000) // цель 4000: расхождение мелкое, seek не нужен
+        assertFalse(player.calls.any { it.startsWith("seek") })
+        playback.resyncNow()
+        runCurrent()
+        assertEquals(1, player.calls.count { it == "seek:4000" })
+        // следующий шаг — обычный: перемотки по кругу нет
+        player.calls.clear()
+        playback.run()
+        assertFalse(player.calls.any { it.startsWith("seek") })
+        playback.stop()
+    }
+
+    @Test
+    fun resyncNowWaitsWhilePlayerOpensTrack() = runTest {
+        val player = FakePlayer()
+        player.state = RoomLocal(ref = "sc:1", positionMs = 4100, durationMs = 200_000, playing = true)
+        player.opening = true
+        val playback = follow(room(), player, serverNow = 5000)
+        playback.resyncNow()
+        runCurrent()
+        assertFalse(player.calls.any { it.startsWith("seek") }) // плеер занят — просьба ждёт
+        player.opening = false
+        playback.run()
+        assertTrue("seek:4000" in player.calls)
+        playback.stop()
+    }
+
+    @Test
+    fun resyncNowLiftsOutsidePauseAndResumes() = runTest {
+        val player = FakePlayer()
+        player.state = RoomLocal(ref = "sc:1", positionMs = 4100, durationMs = 200_000, playing = false)
+        player.pausedOutsideRoom = true // человек поставил на паузу сам (наушники, звонок)
+        val playback = follow(room(), player, serverNow = 5000)
+        assertFalse("resume" in player.calls) // комната чужую паузу не снимает
+        playback.resyncNow()
+        runCurrent()
+        assertTrue("release" in player.calls)
+        assertTrue("seek:4000" in player.calls)
+        assertTrue("resume" in player.calls)
+        playback.stop()
+    }
+
+    @Test
+    fun resyncNowIsDroppedWhenRoomTrackIsMissing() = runTest {
+        val player = FakePlayer()
+        player.state = RoomLocal(ref = "sc:9", positionMs = 0, durationMs = 200_000, playing = true) // в плеере чужой трек
+        val playback = follow(room(), player, serverNow = 5000, found = false) // sc:1 не нашли — он «пропавший»
+        playback.resyncNow()
+        runCurrent() // шаг выходит по `missing`: флаг гасится
+        // трек комнаты появился в плеере сам: перемотки по старой просьбе нет
+        player.state = RoomLocal(ref = "sc:1", positionMs = 4100, durationMs = 200_000, playing = true)
+        player.calls.clear()
+        playback.run()
+        assertFalse(player.calls.any { it.startsWith("seek") })
+        playback.stop()
+    }
+
+    @Test
+    fun resyncNowAfterStopDoesNothing() = runTest {
+        val player = FakePlayer()
+        player.state = RoomLocal(ref = "sc:1", positionMs = 0, durationMs = 200_000, playing = true)
+        val playback = follow(room(), player, serverNow = 5000)
+        playback.stop()
+        player.calls.clear()
+        playback.resyncNow()
+        runCurrent()
+        assertEquals(emptyList(), player.calls)
     }
 
     // --- цикл раз в секунду и таймер старта (виртуальное время)

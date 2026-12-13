@@ -11,6 +11,7 @@
   import { offline } from '../../lib/offline.svelte'
   import type { Track } from '../../lib/api'
   import { anchorPosition, canControl, canEditQueue, canManageRoles, mainRole, type Room, type RoomOp, type RoomRole } from '../../lib/rooms/room-core'
+  import { canResync } from '../../lib/rooms/room-playback'
   import type { RoomSuggestion } from '../../lib/rooms/room-live.svelte'
   import type { Member } from '../../lib/friends-core'
 
@@ -29,11 +30,13 @@
     serverNow: () => number
     onop: (op: RoomOp) => void
     onleave: () => void
+    /** «Синхронизировать»: плеер встаёт на якорь комнаты сейчас. */
+    onresync: () => void
     oninvite: (username: string, name: string) => void
     onsuggestion: (s: RoomSuggestion, toQueue: boolean) => void
     onnew: () => void
   }
-  let { room, viewer, byRef, names, title, capacity, friends, suggestions, serverNow, onop, onleave, oninvite, onsuggestion, onnew }: Props = $props()
+  let { room, viewer, byRef, names, title, capacity, friends, suggestions, serverNow, onop, onleave, onresync, oninvite, onsuggestion, onnew }: Props = $props()
 
   let now = $state(untrack(() => serverNow()))
   onMount(() => {
@@ -45,6 +48,7 @@
   const duration = $derived(current?.duration_ms ?? 0)
   const position = $derived(Math.min(duration, anchorPosition(room, now)))
   const control = $derived(canControl(room, viewer))
+  const resync = $derived(canResync(room, viewer))
   const editQueue = $derived(canEditQueue(room, viewer))
   const manage = $derived(canManageRoles(room, viewer))
   const nameOf = (u: string) => names.get(u) ?? u
@@ -100,6 +104,10 @@
         <small class="hint">
           {control ? t('Пульт у тебя: пауза и перемотка — у всех сразу') : t('Пультом управляет {name}', { name: nameOf(room.leader) })}
         </small>
+        {#if resync}
+          <!-- слушатель уехал от лидера (пауза, звонок, плохая сеть) — встать на его позицию сейчас, не ждать подстройки -->
+          <button class="pill press sync" onclick={onresync}>{t('Синхронизировать')}</button>
+        {/if}
       </div>
     </section>
 
@@ -315,6 +323,10 @@
     align-items: center;
     justify-content: space-between;
     gap: 8px;
+  }
+  .sync {
+    align-self: flex-start;
+    margin-top: 6px;
   }
   .controls {
     display: flex;

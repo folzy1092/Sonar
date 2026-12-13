@@ -36,6 +36,21 @@ class RoomsLogicTest {
     private val names = { u: String -> if (u == "bob") "Боб" else u }
 
     @Test
+    fun `resync button is for listeners only`() {
+        assertTrue(RoomsLogic.canResync(room(), "bob")) // ведёт ann
+        assertTrue(RoomsLogic.canResync(room(leader = "bob"), "cat"))
+        assertFalse(RoomsLogic.canResync(room(), "ann")) // я ведущий
+        assertFalse(RoomsLogic.canResync(room(leader = "bob"), "bob"))
+        assertFalse(RoomsLogic.canResync(room(), "zed")) // не участник
+    }
+
+    @Test
+    fun `resync button is hidden when there is nothing to play`() {
+        assertFalse(RoomsLogic.canResync(room(queue = emptyList(), pos = 0), "bob"))
+        assertFalse(RoomsLogic.canResync(room(closed = true), "bob"))
+    }
+
+    @Test
     fun `content follows iPhone order of conditions`() {
         assertEquals(RoomsLogic.Content.Unavailable, RoomsLogic.content(false, room(), true))
         assertEquals(RoomsLogic.Content.Room, RoomsLogic.content(true, room(), false))

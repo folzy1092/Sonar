@@ -1,7 +1,9 @@
 // Что делать плееру под состояние комнаты (docs/ROOMS.md §2): чистая функция без плеера и сети — её гоняет vitest,
 // исполняет `room-playback.svelte.ts`. Решение «ничего / подстроить скорость / перемотать» — `syncAction`.
+// Менять в обоих местах: android core/rooms/RoomPlayback.kt, ios Core/Rooms/RoomPlayback.swift (правило «Синхронизировать»:
+// `force` — слушатель просит встать на якорь сейчас, `canResync` — кому показывать кнопку).
 import { syncAction } from './room-sync'
-import { anchorPosition, type Room } from './room-core'
+import { anchorPosition, canControl, type Room } from './room-core'
 
 /** Что сейчас у нас в плеере. */
 export interface LocalPlayer {
@@ -30,7 +32,19 @@ const IDLE: PlaybackPlan = { load: null, play: false, seekMs: null, rate: 1, sta
 /** Играющий трек комнаты (`queue[pos]`), закрытая или пустая комната — null. */
 export const currentRef = (room: Pick<Room, 'queue' | 'pos' | 'closed'>): string | null => (room.closed ? null : (room.queue[room.pos]?.ref ?? null))
 
-export function planPlayback(room: Room, local: LocalPlayer, serverNow: number): PlaybackPlan {
+/**
+ * «Синхронизировать» видна слушателю: он в комнате, пульт не у него (у ведущего якорь — он сам) и в комнате есть что играть.
+ * Менять в обоих местах: android `RoomsLogic.canResync`.
+ */
+export const canResync = (room: Room, me: string): boolean =>
+  room.members.some((m) => m.username === me) && !canControl(room, me) && currentRef(room) !== null
+
+/**
+ * @param force «Синхронизировать»: слушатель просит встать на якорь прямо сейчас — даже если расхождение мелкое (тогда
+ *   подстройка скоростью и «всё хорошо» заменяются перемоткой на позицию лидера, скорость 1×). Загрузка трека, будущий
+ *   якорь и конец трека остаются как есть.
+ */
+export function planPlayback(room: Room, local: LocalPlayer, serverNow: number, force = false): PlaybackPlan {
   const ref = currentRef(room)
   if (!ref) return IDLE
   if (local.ref !== ref) return { ...IDLE, load: ref, play: false }
@@ -44,8 +58,8 @@ export function planPlayback(room: Room, local: LocalPlayer, serverNow: number):
     case 'seek':
       return { ...IDLE, play: room.playing, seekMs: act.position_ms }
     case 'nudge':
-      return { ...IDLE, play: true, rate: act.rate }
+      return force ? { ...IDLE, play: true, seekMs: anchorPosition(room, serverNow) } : { ...IDLE, play: true, rate: act.rate }
     case 'none':
-      return { ...IDLE, play: room.playing }
+      return { ...IDLE, play: room.playing, seekMs: force ? anchorPosition(room, serverNow) : null }
   }
 }

@@ -9,6 +9,7 @@ import com.folzy.sonar.core.rooms.RoomLimit
 import com.folzy.sonar.core.rooms.RoomLive
 import com.folzy.sonar.core.rooms.RoomMember
 import com.folzy.sonar.core.rooms.RoomOp
+import com.folzy.sonar.core.rooms.RoomPlan
 import com.folzy.sonar.core.rooms.RoomSuggestion
 import com.folzy.sonar.core.social.FriendMember
 
@@ -75,6 +76,13 @@ object RoomsLogic {
         } else {
             t("Пультом управляет {name}", mapOf("name" to nameOf(room.leader)))
         }
+
+    /**
+     * «Синхронизировать» — только у слушателя (пульт не у меня) и пока в комнате есть что играть: у ведущего якорь —
+     * он сам, подстраиваться не к чему.
+     */
+    fun canResync(room: Room, me: String): Boolean =
+        room.isMember(me) && !RoomCore.canControl(room, me) && RoomPlan.currentRef(room) != null
 
     private fun durationOf(track: Track?): Long = (track?.durationMs ?: 0).toLong()
 

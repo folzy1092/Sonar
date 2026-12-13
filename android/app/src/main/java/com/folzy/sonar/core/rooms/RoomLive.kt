@@ -40,6 +40,9 @@ interface RoomFollower {
     fun follow(room: Room)
 
     fun stop()
+
+    /** «Синхронизировать»: встать на якорь комнаты прямо сейчас. Подделкам в тестах не нужно — по умолчанию ничего. */
+    fun resyncNow() {}
 }
 
 /** Всё, что [RoomLive] берёт снаружи: аккаунт, сеть, часы и таймеры. Тесты подставляют своё. */
@@ -496,6 +499,12 @@ class RoomLive(
     fun decline(id: String) {
         dismissed = dismissed + id
         _invites.update { list -> list.filter { it.roomId != id } }
+    }
+
+    /** «Синхронизировать» у слушателя: плеер встаёт на якорь комнаты сразу (`RoomPlayback.resyncNow`). */
+    fun resyncNow() {
+        if (_room.value == null) return
+        follower?.resyncNow()
     }
 
     /** Выйти из комнаты (хост — закрывает её: так решает сервер). */

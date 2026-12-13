@@ -82,7 +82,12 @@ data class RoomPlan(
             return room.queue[room.pos].ref
         }
 
-        fun make(room: Room, local: RoomLocal, serverNow: Long): RoomPlan {
+        /**
+         * @param force «Синхронизировать»: слушатель просит встать на якорь прямо сейчас — даже если расхождение мелкое
+         *   (тогда подстройка скоростью и «всё хорошо» заменяются перемоткой на позицию лидера, скорость 1×). Будущий
+         *   якорь и конец трека остаются как есть.
+         */
+        fun make(room: Room, local: RoomLocal, serverNow: Long, force: Boolean = false): RoomPlan {
             val ref = currentRef(room) ?: return idle
             if (local.ref != ref) return idle.copy(load = ref)
             // трек у лидера доиграл (а следующего ещё нет или лидер не успел нажать): стоим на конце, трек не перезагружаем
@@ -98,8 +103,12 @@ data class RoomPlan(
                     startInMs = action.startIn,
                 )
                 is SyncAction.Seek -> idle.copy(play = room.playing, seekMs = action.position)
-                is SyncAction.Nudge -> idle.copy(play = true, rate = action.rate)
-                is SyncAction.None -> idle.copy(play = room.playing)
+                is SyncAction.Nudge ->
+                    if (force) idle.copy(play = true, seekMs = RoomCore.anchorPosition(room, serverNow))
+                    else idle.copy(play = true, rate = action.rate)
+                is SyncAction.None ->
+                    if (force) idle.copy(play = room.playing, seekMs = RoomCore.anchorPosition(room, serverNow))
+                    else idle.copy(play = room.playing)
             }
         }
     }
@@ -170,6 +179,9 @@ class RoomPlayback(
     private var busy = false
     private var again = false
 
+    /** «Синхронизировать» нажата: ближайший шаг перематывает на якорь, даже если расхождение мелкое. */
+    private var forceSeek = false
+
     /** Ref, который не удалось найти: не долбим сервис каждую секунду, пока трек в комнате не сменится. */
     private var missing: String? = null
 
@@ -196,9 +208,19 @@ class RoomPlayback(
         scope.launch { run() }
     }
 
+    /** Жёсткая подстройка прямо сейчас: на якорь лидера, не дожидаясь секундного тика (кнопка «Синхронизировать»). */
+    override fun resyncNow() {
+        if (room == null) return
+        // нажатие — явное желание вернуться в комнату: чужую паузу (наушники, звонок) снимаем, как при новом состоянии комнаты
+        player.releaseRoomHold()
+        forceSeek = true
+        scope.launch { run() }
+    }
+
     /** Вышли из комнаты или её закрыли: плеер останавливаем, если он играл под комнату. */
     override fun stop() {
         room = null
+        forceSeek = false
         stalled = null
         ticker?.cancel()
         ticker = null
@@ -236,7 +258,10 @@ class RoomPlayback(
             room,
             local = local ?: RoomLocal(ref = null, positionMs = 0, durationMs = 0, playing = false),
             serverNow = serverNow(),
+            force = forceSeek,
         )
+        // флаг гасим, когда шаг дошёл до плеера: пока грузим трек или плеер открывает его, просьба ждёт
+        if (plan.load == null) forceSeek = false
         // нечего грузить, а в плеере не комната (комната пустая, лидер ждёт): чужую музыку не трогаем
         if (plan.load == null && local == null) return
         plan.load?.let { ref ->
@@ -277,11 +302,16 @@ class RoomPlayback(
     }
 
     private suspend fun load(ref: String, room: Room) {
-        if (ref == missing) return
+        // трека не достать (не нашли / плеер не взял) — просьба «Синхронизировать» уходит вместе с ним, а не ждёт до следующего трека
+        if (ref == missing) {
+            forceSeek = false
+            return
+        }
         val track = resolve(ref)
         if (this.room?.id != room.id) return // пока искали, комната сменилась
         if (track == null) {
             missing = ref
+            forceSeek = false
             return
         }
         missing = null
@@ -289,7 +319,10 @@ class RoomPlayback(
         when (player.open(track, room.id)) {
             RoomOpen.Opened -> again = true
             RoomOpen.Queued -> Unit
-            RoomOpen.Failed -> missing = ref
+            RoomOpen.Failed -> {
+                missing = ref
+                forceSeek = false
+            }
         }
     }
 

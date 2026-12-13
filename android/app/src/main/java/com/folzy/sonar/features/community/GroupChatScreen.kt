@@ -54,6 +54,7 @@ import kotlinx.coroutines.launch
 /**
  * @param chat какой чат.
  * @param onOpenShared открыть общий плейлист из карточки вложения.
+ * @param onOpenRooms открыть экран комнат из приглашения.
  */
 @Composable
 fun GroupChatScreen(
@@ -61,6 +62,7 @@ fun GroupChatScreen(
     chat: GroupId,
     player: PlayerController,
     onOpenShared: (String) -> Unit,
+    onOpenRooms: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val groups = SonarApp.groups
@@ -114,6 +116,7 @@ fun GroupChatScreen(
                 context = t(chat.title),
                 player = player,
                 onOpenShared = onOpenShared,
+                onOpenRooms = onOpenRooms,
                 author = nameOf(message.from),
                 canDelete = SocialLogic.canDelete(message, me),
                 onDelete = { chatScope.launch { groups.delete(message) } },

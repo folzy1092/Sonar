@@ -160,6 +160,7 @@
           serverNow={() => roomLive.now()}
           onop={(op) => roomLive.op(op)}
           onleave={() => roomLive.leave()}
+          onresync={() => roomLive.resyncNow()}
           oninvite={(u, name) => roomLive.invite(u, name)}
           onsuggestion={(s, toQueue) => roomLive.resolveSuggestion(s, toQueue)}
           onnew={createRoom}

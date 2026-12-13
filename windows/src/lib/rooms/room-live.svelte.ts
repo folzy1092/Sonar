@@ -500,6 +500,12 @@ class RoomLive {
     this.invites = this.invites.filter((i) => i.room_id !== roomId)
   }
 
+  /** «Синхронизировать» у слушателя: плеер встаёт на якорь комнаты сразу (`RoomPlayback.resyncNow`); вне комнаты — ничего. */
+  resyncNow() {
+    if (!this.room || this.room.closed) return
+    this.playback.resyncNow()
+  }
+
   /** Выйти из комнаты (хост — закрывает её: так решает сервер). */
   leave() {
     const id = this.roomId

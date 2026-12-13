@@ -7,6 +7,7 @@ const h = vi.hoisted(() => ({
   go: vi.fn(),
   follow: vi.fn(),
   stop: vi.fn(),
+  resyncNow: vi.fn(),
   /** Карточки треков, которые «знает» кэш (ref → длительность). */
   cards: {} as Record<string, number>,
   session: { signedIn: true, user: { username: 'me' } },
@@ -36,6 +37,7 @@ vi.mock('./room-playback.svelte', () => ({
   RoomPlayback: class {
     follow = h.follow
     stop = h.stop
+    resyncNow = h.resyncNow
   },
 }))
 
@@ -75,6 +77,7 @@ beforeEach(async () => {
   h.go.mockReset()
   h.follow.mockReset()
   h.stop.mockReset()
+  h.resyncNow.mockReset()
   h.cards = {}
   h.session.signedIn = true
   h.offline.on = false
@@ -216,6 +219,28 @@ describe('операции: предсказание и откат', () => {
     h.invoke.mockClear()
     roomLive.op({ type: 'play' })
     expect(sent()).toEqual([])
+  })
+})
+
+describe('«Синхронизировать»', () => {
+  it('уходит в плеер, только пока мы в комнате', async () => {
+    roomLive.resyncNow()
+    expect(h.resyncNow).not.toHaveBeenCalled() // комнаты ещё нет
+    await roomLive.accept('r1')
+    live({ type: 'room.state', room: room() })
+    roomLive.resyncNow()
+    expect(h.resyncNow).toHaveBeenCalledTimes(1)
+    live({ type: 'room.error', room: 'r1', code: 'not_member' }) // убрали из комнаты
+    roomLive.resyncNow()
+    expect(h.resyncNow).toHaveBeenCalledTimes(1)
+  })
+
+  it('закрытая комната на экране — плеер уже отпущен, просьба не уходит', async () => {
+    await roomLive.accept('r1')
+    live({ type: 'room.state', room: room() })
+    live({ type: 'room.state', room: room({ rev: 2, closed: true }) })
+    roomLive.resyncNow()
+    expect(h.resyncNow).not.toHaveBeenCalled()
   })
 })
 

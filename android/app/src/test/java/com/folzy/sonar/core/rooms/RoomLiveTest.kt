@@ -49,9 +49,14 @@ class RoomLiveTest {
     private class Follower : RoomFollower {
         val followed = mutableListOf<Room>()
         var stops = 0
+        var resyncs = 0
 
         override fun follow(room: Room) {
             followed += room
+        }
+
+        override fun resyncNow() {
+            resyncs += 1
         }
 
         override fun stop() {
@@ -299,6 +304,16 @@ class RoomLiveTest {
         val rig = joined()
         rig.live.receive(state(room().copy(id = "zzz", rev = 9)))
         assertEquals("r1", rig.live.room.value?.id)
+    }
+
+    @Test
+    fun resyncNowGoesToFollowerOnlyInsideRoom() = runTest {
+        val rig = joined()
+        rig.live.resyncNow()
+        assertEquals(1, rig.follower.resyncs)
+        rig.live.receive("""{"type":"room.error","room":"r1","code":"not_member"}""")
+        rig.live.resyncNow()
+        assertEquals(1, rig.follower.resyncs)
     }
 
     // --- not_member, закрытие, выход из аккаунта

@@ -118,6 +118,7 @@ internal fun MessageBubble(
     context: String,
     player: PlayerController,
     onOpenShared: (String) -> Unit,
+    onOpenRooms: () -> Unit,
     modifier: Modifier = Modifier,
     author: String? = null,
     quote: String? = null,
@@ -143,7 +144,7 @@ internal fun MessageBubble(
         if (quote != null) Quote(quote)
         if (message.text.isNotEmpty()) TextBubble(message, mine, canDelete, onDelete)
         for (attachment in message.attachments) {
-            AttachmentCard(attachment, context, player, onOpenShared, onDelete = if (canDelete) onDelete else null)
+            AttachmentCard(attachment, context, player, onOpenShared, onOpenRooms, onDelete = if (canDelete) onDelete else null)
         }
     }
 }

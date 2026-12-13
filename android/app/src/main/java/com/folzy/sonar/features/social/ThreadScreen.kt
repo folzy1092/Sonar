@@ -41,6 +41,7 @@ private const val CONTEXT_FROM_MESSAGES = "Из сообщений"
 /**
  * @param threadId id треда (`DMThread.id`).
  * @param onOpenShared открыть общий плейлист из карточки вложения.
+ * @param onOpenRooms открыть экран комнат из приглашения.
  */
 @Composable
 fun ThreadScreen(
@@ -48,6 +49,7 @@ fun ThreadScreen(
     threadId: String,
     player: PlayerController,
     onOpenShared: (String) -> Unit,
+    onOpenRooms: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val dm = SonarApp.dm
@@ -85,6 +87,7 @@ fun ThreadScreen(
                 context = t(CONTEXT_FROM_MESSAGES),
                 player = player,
                 onOpenShared = onOpenShared,
+                onOpenRooms = onOpenRooms,
                 quote = SocialLogic.quoteOf(message, feed),
                 canDelete = SocialLogic.canDelete(message, state.me),
                 onDelete = { chatScope.launch { dm.delete(message) } },

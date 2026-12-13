@@ -236,6 +236,10 @@ internal fun NowPlayingCard(room: Room, track: Track?, live: RoomLive) {
                 }
             }
             NowPlayingProgress(room, track, control, live)
+            if (RoomsLogic.canResync(room, live.me)) {
+                // слушатель уехал от ведущего (пауза, звонок, плохая сеть) — встать на его позицию сейчас, не ждать подстройки
+                RoomChip(t("Синхронизировать"), on = false, onClick = { live.resyncNow() })
+            }
         }
     }
 }
