@@ -12,6 +12,7 @@ from starlette.middleware.gzip import GZipMiddleware
 from . import auth, community, diag, dm, eq, errors, friends, groups, home, inbox, integrations, lyrics, me, misc, pay, playlists, public, reports, rooms, services, share, status, sync, telemetry, updates, web, web_account, web_security, web_support, webhooks
 from .. import live
 from .deps import API_PER_IP, AUTH_PER_IP, ORDERS_PER_IP, ORDERS_WINDOW_S, WINDOW_S, Limiter, client_ip
+from .body_limit import BodyLimit
 from .errors import PREFIX, error, is_api
 
 # Из браузера API зовёт только сайт; приложениям CORS не нужен.
@@ -67,6 +68,7 @@ def install(app: FastAPI) -> None:
     app.add_middleware(CORSMiddleware, allow_origins=SITE_ORIGINS, allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
                        allow_headers=["Authorization", "Content-Type"], max_age=600)
     app.add_middleware(ApiGZip)
+    app.add_middleware(BodyLimit)
 
     for router in (misc.router, status.router, auth.router, me.router, sync.router, services.router,
                    integrations.router, public.router, updates.router, updates.builds_router, diag.router, lyrics.router, share.router, reports.router,

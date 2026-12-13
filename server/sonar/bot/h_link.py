@@ -94,7 +94,16 @@ async def link_button(q: CallbackQuery, ctx: Ctx) -> None:
         return await ctx.shower.edit(q.message, S.link_done(f"Вход разрешён: {h(sessions.DeviceInfo.parse(link.data, internal=True).label())}"))
     if action == "t" and link.kind == "tg_link":
         owner = ctx.accounts.by_id(link.user_id)
-        if owner is None or not sessions.decide(con, link, "approved"):
+        if owner is None:
+            return await ctx.shower.edit(q.message, S.link_done(LINK_GONE, ok=False))
+        # Этот Telegram уже в другом аккаунте — молча не переносим: ссылку мог прислать кто угодно.
+        held = ctx.accounts.by_tg(q.from_user.id)
+        if held is not None and held.id != owner.id:
+            sessions.decide(con, link, "rejected")
+            return await ctx.shower.edit(q.message, S.link_done(
+                "Этот Telegram уже привязан к другому аккаунту. Чтобы перенести его, сначала отвяжи Telegram там, "
+                "в «Аккаунте» → «Telegram», и привяжи снова.", ok=False))
+        if not sessions.decide(con, link, "approved"):
             return await ctx.shower.edit(q.message, S.link_done(LINK_GONE, ok=False))
         ctx.accounts.link_tg(owner, q.from_user.id, q.from_user.username)
         return await ctx.shower.edit(q.message, S.success_linked(owner.login))

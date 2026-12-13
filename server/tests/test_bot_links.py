@@ -255,3 +255,15 @@ def test_countdown_has_iteration_cap_when_clock_jumps(ctx, acc, con, run, monkey
     monkeypatch.setattr(HL.asyncio, "sleep", sleep)
     run(HL.count_down_approve(ctx, SimpleNamespace(), "mira", "iPhone", code, 3))
     assert len(slept) <= APPROVE_DELAY_MS // 1000 + 2
+
+
+def test_telegram_held_by_another_account_is_not_moved(ctx, acc, con, run):
+    mine = run(acc.register("mira", "secret-pass"))
+    other = run(acc.register("liza", "secret-pass"))
+    acc.link_tg(other, 555, "liza_tg")
+    code, _ = sessions.new_link(con, "tg_link", {}, mine.id)
+    run(H.link_button(query(f"lk:t:{code}", tg(555, "liza_tg")), ctx))
+    assert acc.by_tg(555).id == other.id
+    assert acc.by_id(mine.id).tg_id is None
+    assert "уже привязан к другому" in ctx.shower.shown[-1].html
+    assert sessions.get_link(con, code).status == "rejected"
