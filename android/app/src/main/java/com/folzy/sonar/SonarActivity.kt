@@ -1,5 +1,6 @@
 package com.folzy.sonar
 
+import android.Manifest
 import android.content.Intent
 import android.graphics.Color as AndroidColor
 import android.os.Bundle
@@ -8,12 +9,16 @@ import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.lifecycleScope
 import com.folzy.sonar.app.RemoteGraph
 import com.folzy.sonar.app.root.RootScreen
+import com.folzy.sonar.core.home.ReleaseLinkInbox
+import com.folzy.sonar.core.home.ReleaseNotices
+import com.folzy.sonar.core.home.ReleaseNotifier
 import com.folzy.sonar.core.i18n.I18n
 import com.folzy.sonar.core.i18n.t
 import com.folzy.sonar.core.remote.RemotePairLink
@@ -33,6 +38,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 
 class SonarActivity : ComponentActivity() {
+    // разрешение на уведомления (Android 13+) для «Новинок исполнителей»: просит `ReleaseNotifier`, один раз
+    private val notificationsPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        ReleaseNotifier.onPermissionResult(granted)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         // тема только тёмная (светлая и «как в системе» — вместе с настройкой Вида): светлые значки панелей не нужны
         enableEdgeToEdge(
@@ -73,7 +83,8 @@ class SonarActivity : ComponentActivity() {
      * («Система → Пульт»): привязка к ПК и подключение пульта (`RemoteController.pair`), разбираем первой; `sonar://auth/<код>` — окно подтверждения входа
      * (не вошли — подсказка); `sonar://playlist/<код>` и `try-sonar.ru[/язык]/p/<код>` — экран «Плейлист по ссылке»
      * (`SharedListInbox` → корень, пока не вошли — ждёт ворот входа); `sonar://play/<liked|wave|capsule>` — ярлыки значка и
-     * кнопки виджета — явный intent без внешнего фильтра (`PlayLinkInbox` → `PlayLinkHost`). Чужое и битое — молча.
+     * кнопки виджета — явный intent без внешнего фильтра (`PlayLinkInbox` → `PlayLinkHost`); `sonar://album|track/<ref>` — тап по
+     * уведомлению «Новинки исполнителей», тоже явный intent (`ReleaseLinkInbox` → `RootScreen`). Чужое и битое — молча.
      */
     private fun handleLink(intent: Intent?) {
         // открыли из «Недавних»: намерение старое, ссылка уже использована
@@ -84,6 +95,8 @@ class SonarActivity : ComponentActivity() {
         val code = ApproveLoginLogic.codeFromLink(uri.scheme, uri.host, uri.path)
         if (code == null) {
             PlayTarget.fromLink(uri.scheme, uri.host, uri.path)?.let { PlayLinkInbox.offer(it); return }
+            // тап по уведомлению о новинке: `sonar://album/<ref>` открывает альбом, `sonar://track/<ref>` играет трек
+            ReleaseNotices.parseLink(uri.toString())?.let { ReleaseLinkInbox.offer(it); return }
             SharedList.codeFromLink(uri.toString())?.let(SharedListInbox::offer)
             return
         }
@@ -97,10 +110,12 @@ class SonarActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         SoundCloudRelogin.attach(this)
+        ReleaseNotifier.requestPermission = { notificationsPermission.launch(Manifest.permission.POST_NOTIFICATIONS) }
     }
 
     override fun onStop() {
         SoundCloudRelogin.detach(this)
+        ReleaseNotifier.requestPermission = null
         super.onStop()
     }
 }

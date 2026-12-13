@@ -61,6 +61,9 @@ import com.folzy.sonar.app.nav.PageEnv
 import com.folzy.sonar.app.nav.Route
 import com.folzy.sonar.app.nav.isFullScreen
 import com.folzy.sonar.core.community.GroupId
+import com.folzy.sonar.core.home.ReleaseLink
+import com.folzy.sonar.core.home.ReleaseLinkInbox
+import com.folzy.sonar.core.home.ReleaseNotifier
 import com.folzy.sonar.core.i18n.t
 import com.folzy.sonar.core.importer.CoreImportBackend
 import com.folzy.sonar.core.onboarding.OnboardingCore
@@ -308,6 +311,21 @@ private fun RootContent(
         playerOpen = false
         nav.push(tab, Route.SharedList(code))
         SharedListInbox.take(code)
+    }
+    // тап по уведомлению «Новинки исполнителей» (`sonar://album|track/<ref>`): альбом открывается, трек играет — из сохранённой
+    // ленты (`ReleaseNotifier`). Ссылку забираем в конце: `take` меняет ключ эффекта и оборвал бы его на середине
+    val releaseLink by ReleaseLinkInbox.pending.collectAsState()
+    LaunchedEffect(releaseLink) {
+        val link = releaseLink ?: return@LaunchedEffect
+        when (link.kind) {
+            ReleaseLink.Kind.Album -> {
+                val title = ReleaseNotifier.albumTitle(rootContext, link.ref)
+                playerOpen = false
+                nav.push(tab, Route.Album(link.ref, title))
+            }
+            ReleaseLink.Kind.Track -> ReleaseNotifier.track(rootContext, link.ref)?.let { player.play(listOf(it), 0, t("Новинки")) }
+        }
+        ReleaseLinkInbox.take(link)
     }
 
     // на «Главную» и экран комнат (`router.push(.rooms, on: .home)` iPhone): «Войти» в тосте комнат и тап по карточке

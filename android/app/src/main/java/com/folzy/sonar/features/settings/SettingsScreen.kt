@@ -24,6 +24,7 @@ import com.folzy.sonar.SonarApp
 import com.folzy.sonar.features.update.UpdatesLinkRow
 import com.folzy.sonar.core.account.AccountState
 import com.folzy.sonar.core.account.SonarDeep
+import com.folzy.sonar.core.home.ReleaseNotifier
 import com.folzy.sonar.core.i18n.t
 import com.folzy.sonar.features.player.EqualizerLogic
 import com.folzy.sonar.features.player.EqualizerSheet
@@ -120,6 +121,7 @@ fun SettingsScreen(
             }
         }
         item { NetworkSection() }
+        item { NotificationsSection() }
         item { SettingsCard { StorageLinkRow(onClick = onOpenStorage) } }
         item { SettingsCard { UpdatesLinkRow(onClick = onOpenUpdates) } }
         (accountState as? AccountState.SignedIn)?.let { signedIn ->
@@ -133,6 +135,28 @@ fun SettingsScreen(
         item { ReportLogSection() }
     }
     if (showSignIn) SignInDialog(account, onDismiss = { showSignIn = false })
+}
+
+/**
+ * Раздел «Уведомления» (Система → Общее на iPhone): «Новинки исполнителей» — `notify.releases`, общий ключ с ПК и iPhone, по
+ * умолчанию включено. Включили — один раз спросим разрешение на уведомления и проверим сразу (`ReleaseNotifier.setEnabled`).
+ */
+@Composable
+private fun NotificationsSection() {
+    val context = LocalContext.current
+    var on by remember { mutableStateOf(ReleaseNotifier.isEnabled(context)) }
+    SettingsSection(title = t("Уведомления")) {
+        ToggleRow(
+            icon = R.drawable.ic_bell,
+            title = t("Новинки исполнителей"),
+            subtitle = t("Если у исполнителя, на которого ты подписан или чьи треки лайкаешь, вышел трек, сингл или альбом, покажем при запуске и раз в 3 часа"),
+            checked = on,
+            onChange = {
+                on = it
+                ReleaseNotifier.setEnabled(context, it)
+            },
+        )
+    }
 }
 
 /** Раздел «Звук»: строка «Эквалайзер» со сводкой («Выключен» · «Ровно» · пресет · «Своя кривая») — тап открывает лист. */

@@ -62,6 +62,14 @@ class BlendControllerTest {
         assertEquals("a", s.ctl.done?.from)
         assertEquals("b", s.ctl.done?.to)
         assertEquals(plan.kind, s.ctl.done?.kind)
+        // сведения для суточной сводки (RELEASE_1.0 §Д): вид, длина, «бит в бит», темпы и тона
+        val stat = need(s.ctl.done).stat
+        assertEquals(plan.kind.raw, stat.kind)
+        assertEquals(plan.bars * 240.0 / plan.tempoA, stat.lenSec, 1e-9)
+        assertEquals(plan.sync, stat.beatmatch)
+        assertEquals(128.0, stat.bpmA)
+        assertEquals(128.0, stat.bpmB)
+        assertEquals(plan.shift, stat.shift, 0.0)
         assertTrue(s.deckA.currentTime * 1000 >= plan.endAMs - 60)
         s.advance(1.0)
         assertTrue(s.released.any { it === s.deckA })
@@ -288,8 +296,13 @@ class BlendControllerTest {
     @Test
     fun lateLoadFallsBackToCrossfade() {
         val s = Rig(RigSetup(loadDelaySec = 12.0))
+        val fallbacks = ArrayList<com.folzy.sonar.core.telemetry.TransitionStat>()
+        s.ctl.onFallback = { fallbacks.add(it) }
         s.toPreroll()
         s.until { s.ctl.phase == BlendPhase.FALLBACK }
+        // в суточную сводку уходит один сброс в кроссфейд, с планом, который не вышел
+        assertEquals(1, fallbacks.size)
+        assertEquals(BlendKind.BASS.raw, fallbacks.first().kind)
         assertTrue(s.promoted.isEmpty())
         assertEquals(listOf(true, false), s.held)
         assertEquals(1, s.released.size)

@@ -106,8 +106,15 @@ class ListeningRecorder(
      * Трек сменился ([manualSkip] — пользователь сам перешёл). Пишет дослушанный / пропуск; вернёт полную оценку исхода для
      * волны, null — ничего не слушали.
      */
-    fun end(manualSkip: Boolean): Double? {
+    fun end(manualSkip: Boolean): Double? = endWithListened(manualSkip)?.reward
+
+    /** То же, что [end], и сколько реально прослушано, мс (для суточной сводки Sonar Mix — исход трека). */
+    fun endWithListened(manualSkip: Boolean): EndedReward? {
         val done = meter.finish() ?: return null
-        return history.ended(done.track, done.listenedMs, manualSkip, liked = isLiked(done.track), disliked = isDisliked(done.track.ref))
+        val reward = history.ended(done.track, done.listenedMs, manualSkip, liked = isLiked(done.track), disliked = isDisliked(done.track.ref))
+        return EndedReward(reward, done.listenedMs)
     }
 }
+
+/** Оценка исхода трека для волны и сколько он наиграл, мс. */
+data class EndedReward(val reward: Double, val listenedMs: Int)

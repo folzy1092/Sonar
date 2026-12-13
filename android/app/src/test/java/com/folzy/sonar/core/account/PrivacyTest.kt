@@ -77,7 +77,66 @@ class PrivacyTest {
             PrivacyKey.all,
         )
         assertFalse("privacy.hidden_playlists" in PrivacyKey.all, "это не выбор «кому», а список")
-        assertEquals(PrivacyKey.all + "privacy.hidden_playlists", PrivacyKey.stored, "но телефон его хранит и синхронизирует")
+        assertFalse("privacy.improve_mix" in PrivacyKey.all, "и «помогать улучшать Mix» — не выбор «кому», а да / нет")
+        assertEquals(
+            PrivacyKey.all + "privacy.hidden_playlists" + "privacy.improve_mix",
+            PrivacyKey.stored,
+            "но телефон их хранит и синхронизирует",
+        )
+    }
+
+    // --- «Помогать улучшать Sonar Mix и сведение» (RELEASE_1.0 §Д)
+
+    @Test
+    fun improveMixIsOnByDefaultAndReadsOnlyRealBooleans() {
+        assertTrue(PrivacyKey.improveMix(null), "значения нет — включено")
+        assertTrue(PrivacyKey.improveMix(JsonNull))
+        assertTrue(PrivacyKey.improveMix(JsonPrimitive(true)))
+        assertFalse(PrivacyKey.improveMix(JsonPrimitive(false)))
+        assertTrue(PrivacyKey.improveMix(JsonPrimitive("false")), "строка — не значение: остаётся умолчание")
+        assertTrue(PrivacyKey.accepts("privacy.improve_mix", JsonPrimitive(false)))
+        assertFalse(PrivacyKey.accepts("privacy.improve_mix", JsonPrimitive("false")))
+        assertFalse(PrivacyKey.accepts("privacy.improve_mix", JsonPrimitive("everyone")))
+        assertFalse(PrivacyKey.accepts("privacy.improve_mix", JsonArray(emptyList())))
+        assertFalse(PrivacyKey.accepts("privacy.improve_mix", JsonNull))
+    }
+
+    @Test
+    fun improveMixSetPersistsNotifiesOnceAndSurvivesSignOut() {
+        val persistence = MemoryPersistence()
+        val store = PrivacyStore(persistence)
+        var notified = 0
+        store.onChange = { notified++ }
+        assertTrue(store.improveMix())
+
+        store.setImproveMix(false)
+        store.setImproveMix(false)
+        assertFalse(store.improveMix())
+        assertEquals(JsonPrimitive(false), store.value("privacy.improve_mix"))
+        assertEquals(1, notified, "то же значение второй раз — не правка")
+        assertFalse(PrivacyStore(persistence).improveMix(), "после перезапуска на месте")
+
+        store.set("privacy.likes", "friends")
+        store.clear()
+        assertNull(store.value("privacy.likes"), "выбор «кому» при выходе стирается")
+        assertFalse(store.improveMix(), "а выключенное «помогать улучшать» остаётся до следующего входа")
+    }
+
+    @Test
+    fun improveMixFromServerIsStoredWithoutNotifyAndWrongShapeIgnored() {
+        val store = PrivacyStore(MemoryPersistence())
+        var notified = 0
+        store.onChange = { notified++ }
+
+        store.applySynced("privacy.improve_mix", JsonPrimitive(false))
+        assertFalse(store.improveMix())
+        store.applySynced("privacy.improve_mix", JsonPrimitive("friends"))
+        assertFalse(store.improveMix(), "строка вместо true / false — мимо")
+        store.applySynced("privacy.improve_mix", JsonNull)
+        assertTrue(store.improveMix(), "удалено на сервере — снова умолчание")
+        store.set("privacy.improve_mix", "friends")
+        assertNull(store.value("privacy.improve_mix"), "строкой «кому» это не пишется")
+        assertEquals(0, notified)
     }
 
     @Test

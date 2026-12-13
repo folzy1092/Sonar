@@ -80,6 +80,9 @@ class BlendRatings(
     var answer: Int? = null
         private set
 
+    /** Оценка записалась — суточная сводка дописывает её в запись перехода (`TelemetryLive`). */
+    var onRated: ((BlendDone, Int) -> Unit)? = null
+
     private var entries: List<BlendRatingEntry> = saved
     private var closer: BlendTimer? = null
     private val viewFlow = MutableStateFlow(BlendRatingView())
@@ -124,6 +127,7 @@ class BlendRatings(
         }
         entries = next
         reload()
+        onRated?.invoke(current, score)
     }
 
     /** Оценки стёрты (Хранилище → «Сведение»). */

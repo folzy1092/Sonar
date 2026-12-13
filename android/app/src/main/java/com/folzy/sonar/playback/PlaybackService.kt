@@ -158,7 +158,13 @@ class PlaybackService : MediaLibraryService() {
     }
 
     // волна Sonar Mix (A6): подбор и правила — `WaveDriver`, здесь только короткие вызовы
-    private val waveDriver by lazy { WaveDriver(this, scope, waveHost, MyWave(SonarWaveSource(), SonarWaveInputs())) }
+    private val waveDriver by lazy { WaveDriver(this, scope, waveHost, newWave()) }
+
+    // волна пишет в обезличенную суточную сводку (`privacy.improve_mix`): выдачу и исходы треков; темп и тон — из кэша анализа сведения
+    private fun newWave() = MyWave(
+        SonarWaveSource(), SonarWaveInputs(),
+        telemetry = SonarApp.telemetry, analysis = { ref -> SonarApp.blend.peek(ref) },
+    )
 
     // музыка итогов и доступ волны к очереди (A6): `ServiceHosts.kt`
     private val recap = RecapSession(ServiceRecapHost(this))
@@ -853,7 +859,12 @@ class PlaybackService : MediaLibraryService() {
      */
     internal fun onDecksPromoted(deck: BlendPlayerDeck, listenedMs: Long = 0) {
         // сведение дошло до B — спросить «Как прошлый переход?» (кроссфейд и обычный переход оценок не открывают)
-        if (decks.blend.phase == BlendPhase.PROMOTING) decks.blend.done?.let { SonarApp.blendRatings.open(it) }
+        if (decks.blend.phase == BlendPhase.PROMOTING) {
+            decks.blend.done?.let {
+                SonarApp.blendRatings.open(it)
+                SonarApp.telemetry.blendDone(it)
+            }
+        }
         val target = QueueMath.nextPos(pos, order.size, repeat, manual = false)
         if (target != null) pos = target
         attempt = Attempt.Plain
@@ -894,8 +905,8 @@ class PlaybackService : MediaLibraryService() {
     /** Трек сменился (вызывать до смены позиции): дослушан или пропущен — в историю, оценка исхода — волне ([toWave]). */
     internal fun endListening(manualSkip: Boolean, toWave: Boolean = true) {
         val track = currentTrack
-        val reward = guardHistory { listening.end(manualSkip) }
-        if (toWave && track != null && reward != null) waveDriver.ended(track, reward, manualSkip)
+        val outcome = guardHistory { listening.endWithListened(manualSkip) }
+        if (toWave && track != null && outcome != null) waveDriver.ended(track, outcome.reward, manualSkip, outcome.listenedMs)
     }
 
     // сбой диска или истории не должен ронять плеер

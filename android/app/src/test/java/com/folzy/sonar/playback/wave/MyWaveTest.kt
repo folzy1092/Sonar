@@ -6,6 +6,7 @@ import com.folzy.sonar.core.model.Track
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
@@ -82,6 +83,72 @@ class MyWaveTest {
         assertTrue("следующая порция без выданного", more.map { it.ref }.toSet().intersect(first.map { it.ref }.toSet()).isEmpty())
     }
 
+    /** Приёмник суточной сводки: что волна в него записала (RELEASE_1.0 §Д). */
+    private class FakeSink : com.folzy.sonar.core.telemetry.TelemetrySink {
+        val served = ArrayList<Pair<String, Int>>()
+        val ended = ArrayList<com.folzy.sonar.core.telemetry.DailySummary.TrackInput>()
+
+        override fun mixServed(mode: String, n: Int) {
+            served.add(mode to n)
+        }
+
+        override fun mixEnded(input: com.folzy.sonar.core.telemetry.DailySummary.TrackInput) {
+            ended.add(input)
+        }
+
+        override fun blendDone(done: com.folzy.sonar.core.blend.BlendDone) = Unit
+
+        override fun blendFallback(stat: com.folzy.sonar.core.telemetry.TransitionStat) = Unit
+
+        override fun blendRated(done: com.folzy.sonar.core.blend.BlendDone, score: Int) = Unit
+    }
+
+    @Test
+    fun waveReportsServedEndedAndUnservedToTelemetry() = runBlocking {
+        val source = FakeSource()
+        val inputs = FakeInputs()
+        inputs.liked = listOf(makeTrack("sc:liked", "Fav"))
+        source.similarByRef["sc:liked"] = (0 until 30).map { makeTrack("sc:s$it", "Artist${it % 15}", plays = 10_000) }
+        val sink = FakeSink()
+        val wave = MyWave(source, inputs, random = zero, now = { 0L }, telemetry = sink)
+
+        val first = wave.start(null, WaveMode.Calm)
+        assertEquals("порция выдана в режиме Mix", listOf("calm" to first.size), sink.served)
+        wave.unserve(first.take(2))
+        assertEquals("выдача отменена — минус", "calm" to -2, sink.served.last())
+        wave.unserve(emptyList())
+        assertEquals("пустой список — ничего не пишем", 2, sink.served.size)
+
+        wave.ended(makeTrack("sc:x1", "X"), -1.0, true, listenedMs = 10_000)
+        val input = sink.ended.single()
+        assertEquals("calm", input.mode)
+        assertEquals("sc:x1", input.ref)
+        assertEquals(10_000, input.listenedMs)
+        assertEquals(200_000, input.durationMs)
+        assertTrue(input.skipped)
+        assertNull("анализа в кэше нет — темп неизвестен", input.bpm)
+    }
+
+    @Test
+    fun waveByTrackReportsSeedModeAndAnalysisOfEndedTrack() = runBlocking {
+        val source = FakeSource()
+        val seed = makeTrack("ym:seed", "Seed")
+        source.similarByRef["ym:seed"] = (0 until 12).map { makeTrack("ym:s$it", "A$it") }
+        val sink = FakeSink()
+        val bpmOf = { ref: String -> if (ref == "ym:seed") 128.0 else null }
+        val wave = MyWave(
+            source, FakeInputs(), random = zero, now = { 0L }, telemetry = sink,
+            analysis = { ref -> bpmOf(ref)?.let { com.folzy.sonar.core.blend.BlendFixtures.an(ref, -10.0, it).copy(key = 21) } },
+        )
+
+        val list = wave.start(seed)
+        assertEquals("«волна по треку» — свой режим seed", setOf("seed"), sink.served.map { it.first }.toSet())
+        assertEquals("сид и порция — вместе", list.size, sink.served.sumOf { it.second })
+        wave.ended(seed, 1.0, false, listenedMs = 190_000)
+        assertEquals(128.0, sink.ended.single().bpm)
+        assertEquals(21, sink.ended.single().key)
+    }
+
     @Test
     fun waveByTrackPlaysSeedFirst() = runBlocking {
         val source = FakeSource()
@@ -132,11 +199,11 @@ class MyWaveTest {
         val wave = wave(source, inputs) { nowMs }
         wave.start(null)
 
-        assertFalse(wave.ended(makeTrack("sc:x1", "X"), -1.0, true))
-        assertTrue("две ранние подряд — пересборка", wave.ended(makeTrack("sc:x2", "Y"), -1.0, true))
+        assertFalse(wave.ended(makeTrack("sc:x1", "X"), -1.0, true, listenedMs = 5_000))
+        assertTrue("две ранние подряд — пересборка", wave.ended(makeTrack("sc:x2", "Y"), -1.0, true, listenedMs = 5_000))
         assertTrue("x" in wave.session.skippedArtists)
         nowMs += 10
-        wave.ended(makeTrack("sc:g", "Good"), 1.0, false)
+        wave.ended(makeTrack("sc:g", "Good"), 1.0, false, listenedMs = 190_000)
         assertEquals(listOf("sc:g"), wave.session.good.map { it.ref })
     }
 

@@ -6,6 +6,8 @@
 // синкаются между устройствами: пришедшее с сервера объединяется с локальным, не затирает его — store/sync.rs):
 // localStorage WebView их не удерживал, и одна и та же плашка вылезала при каждом запуске.
 // Выключатель — Уведомления → «Новинки исполнителей».
+// Зеркала: iPhone — `ios/Sonar/App/ReleaseNotifier.swift`, Android — `android/app/src/main/java/com/folzy/sonar/core/home/ReleaseNotifier.kt`
+// (уведомление вместо тоста); правила менять во всех местах.
 import { tasteAuto } from './taste-auto.svelte'
 import { api, type ReleaseItem } from './api'
 import { settings } from './settings.svelte'

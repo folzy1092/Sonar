@@ -5,6 +5,7 @@ import com.folzy.sonar.app.SocialGraph
 import com.folzy.sonar.core.home.CapsuleStore
 import com.folzy.sonar.core.home.HomeFeed
 import com.folzy.sonar.core.home.HomeServer
+import com.folzy.sonar.core.home.ReleaseNotifier
 import com.folzy.sonar.core.home.capsuleStore
 import com.folzy.sonar.core.home.homeSource
 import com.folzy.sonar.core.library.ArtistPrefs
@@ -20,6 +21,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
 import com.folzy.sonar.core.account.AccountAPI
+import com.folzy.sonar.core.account.AccountState
 import com.folzy.sonar.core.account.AccountStore
 import com.folzy.sonar.core.account.ApiClient
 import com.folzy.sonar.core.account.CredentialSwitch
@@ -32,6 +34,7 @@ import com.folzy.sonar.core.account.NowPusher
 import com.folzy.sonar.core.account.ServerAddress
 import com.folzy.sonar.core.account.SessionHooks
 import com.folzy.sonar.core.account.PrefsPrivacyPersistence
+import com.folzy.sonar.core.account.PrivacyKey
 import com.folzy.sonar.core.account.PrivacyStore
 import com.folzy.sonar.core.account.SyncSwitch
 import com.folzy.sonar.core.account.SessionVault
@@ -97,6 +100,7 @@ import com.folzy.sonar.core.sync.SyncEngine
 import com.folzy.sonar.core.sync.SyncService
 import com.folzy.sonar.core.sync.SyncTransport
 import com.folzy.sonar.core.sync.TrackPrefsSyncAdapter
+import com.folzy.sonar.core.telemetry.TelemetryLive
 import com.folzy.sonar.features.widget.WidgetUpdater
 import com.folzy.sonar.playback.PlaybackService
 import com.folzy.sonar.playback.PlayerController
@@ -118,6 +122,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
@@ -303,7 +308,32 @@ class SonarApp : Application() {
     /** Оценки переходов 👍/👎 (`filesDir/blend/ratings.json`): баланс видов для планировщика, вопрос после перехода. */
     val blendRatings: BlendRatings by lazy {
         val file = BlendRatingsFile.inside(filesDir)
-        BlendRatings(saved = file.load(), after = { sec, run -> BlendCoroutineTimer(appScope, sec, run) }, write = file::write)
+        BlendRatings(saved = file.load(), after = { sec, run -> BlendCoroutineTimer(appScope, sec, run) }, write = file::write).also { ratings ->
+            // оценка 👍/👎 дописывается в запись перехода в суточной сводке для обучения
+            ratings.onRated = { done, score -> telemetry.blendRated(done, score) }
+        }
+    }
+
+    /**
+     * Обезличенная суточная сводка Sonar Mix и сведения (RELEASE_1.0 §Д, `core/telemetry/`): копится в `filesDir/telemetry/daily.json`,
+     * раз в сутки уходит `POST /telemetry/daily`. Копим и шлём, только пока вошли в аккаунт и включено `privacy.improve_mix`;
+     * офлайн — копим, не шлём. Запускает `connectTelemetry`; хуки — волна, сведение, оценки переходов.
+     */
+    val telemetry: TelemetryLive by lazy {
+        TelemetryLive(
+            file = TelemetryLive.fileInside(filesDir),
+            scope = telemetryScope,
+            enabled = { privacy.improveMix() },
+            signedIn = { accountStore.signedIn },
+            offline = { OfflineFlag.isOn },
+            version = BuildConfig.VERSION_NAME,
+            send = { body -> apiClient.call("POST", "telemetry/daily", body.toJson()) },
+            enabledChanges = improveMixChanges(),
+            readyChanges = combine(improveMixChanges(), accountStore.state, OfflineFlag.state) { on, account, offline ->
+                on && account is AccountState.SignedIn && !offline
+            }.distinctUntilChanged(),
+            log = { Log.w(TAG, it) },
+        )
     }
 
     /** Мост сета и «Свести в сет» к плееру: очередь, позиция, настройки сведения. */
@@ -411,6 +441,7 @@ class SonarApp : Application() {
 
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val downloadScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val telemetryScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     // обмен входами читает ключи из Keystore каждый цикл — не на главном потоке
     private val syncScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -566,8 +597,11 @@ class SonarApp : Application() {
         // доходят до `SonarApp.downloads`
         connectDownloads()
         connectPlayer()
+        connectTelemetry()
         RemoteGraph.init(this, notice = ::showToast)
         connectLifecycle()
+        // новинки исполнителей: проверка при открытии (раз в 3 ч) и фоновая задача WorkManager
+        ReleaseNotifier.start(this)
         appScope.launch(Dispatchers.IO) { lyricsStore.prune() }
     }
 
@@ -700,6 +734,21 @@ class SonarApp : Application() {
         }
     }
 
+    private fun improveMixChanges() = privacy.values.map { PrivacyKey.improveMix(it[PrivacyKey.IMPROVE_MIX]) }.distinctUntilChanged()
+
+    /** Сводка для обучения Sonar Mix и сведения: первая отправка через ~30 с после каждого перехода в «можно слать», дальше раз в час; слежение за `privacy.improve_mix`. */
+    private fun connectTelemetry() {
+        appScope.launch(Dispatchers.IO) {
+            try {
+                telemetry.start()
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (error: Exception) {
+                Log.w(TAG, "запуск сводки для обучения не прошёл: ${error.javaClass.simpleName}")
+            }
+        }
+    }
+
     /** Блокировка аккаунта: музыку останавливаем — играет, грузится или нет (команды плееру идут на главный поток сами). */
     private fun pausePlayback() {
         PlaybackService.commands.pause()
@@ -791,6 +840,9 @@ class SonarApp : Application() {
 
         /** Настройки приватности `privacy.*`. */
         val privacy: PrivacyStore get() = instance.privacy
+
+        /** Суточная сводка Sonar Mix и сведения: хуки волны, сведения и оценок переходов. */
+        val telemetry: TelemetryLive get() = instance.telemetry
 
         /** Удалённые на SoundCloud треки: ✕ в строке трека. */
         val removedTracks: RemovedTracks get() = instance.removedTracks

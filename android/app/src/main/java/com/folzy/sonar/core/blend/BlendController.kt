@@ -1,5 +1,6 @@
 package com.folzy.sonar.core.blend
 
+import com.folzy.sonar.core.telemetry.TransitionStat
 import kotlin.math.max
 import kotlin.math.pow
 
@@ -66,6 +67,9 @@ class BlendController(internal val host: BlendHost) {
         internal set
     var done: BlendDone? = null
         internal set
+
+    /** Переход не состоялся — обычный кроссфейд (плана нет или B не успел загрузиться): сводка для обучения (`TelemetryLive`). */
+    var onFallback: ((TransitionStat) -> Unit)? = null
 
     /** Сколько раз B перемотали в текущем переходе — для журнала. */
     val seekCount: Int get() = live?.seeks ?: 0
@@ -246,6 +250,7 @@ class BlendController(internal val host: BlendHost) {
         if (plan == null) {
             choosePair(null)
             failed = pairKey
+            onFallback?.invoke(stat(null, anA, anB))
             return true
         }
         choosePair(Pairing(c.a, b, c.deckA, anA, anB, key, settings, c.rateA, soundB, plan))
@@ -269,6 +274,18 @@ class BlendController(internal val host: BlendHost) {
     }
 
     companion object {
+        /** Сведения о переходе для суточной сводки (`statOf` в `controller.svelte.ts`); без плана — кроссфейд (`kind: "none"`). */
+        fun stat(plan: TransitionPlan?, anA: BlendAnalysis, anB: BlendAnalysis): TransitionStat = TransitionStat(
+            kind = plan?.kind?.raw ?: "none",
+            lenSec = if (plan != null && plan.tempoA > 0) plan.bars * 240.0 / plan.tempoA else 0.0,
+            beatmatch = plan?.sync ?: false,
+            bpmA = anA.bpm,
+            bpmB = anB.bpm,
+            keyA = anA.key,
+            keyB = anB.key,
+            shift = plan?.shift ?: 0.0,
+        )
+
         const val TICK_SEC = 0.05
         const val PREROLL_SEC = 8.0
         const val MIN_LEAD_SEC = 1.5

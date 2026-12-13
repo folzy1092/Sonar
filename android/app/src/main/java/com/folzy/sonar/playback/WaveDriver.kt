@@ -123,10 +123,10 @@ internal class WaveDriver(
     }
 
     /** Исход трека волны (`reward` — оценка исхода `PlayHistory.ended`). Серия ранних пропусков — пересборка «Далее». */
-    fun ended(track: Track, reward: Double, manualSkip: Boolean) {
+    fun ended(track: Track, reward: Double, manualSkip: Boolean, listenedMs: Int) {
         if (!active) return
         notice = null
-        if (!wave.ended(track, reward, manualSkip)) return
+        if (!wave.ended(track, reward, manualSkip, listenedMs)) return
         // позицию плеер сменит сразу после этого вызова — пересборка следующим шагом главного потока
         scope.launch(Dispatchers.Main) { rebuild() }
     }

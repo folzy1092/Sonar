@@ -22,8 +22,8 @@ import kotlinx.serialization.json.JsonElement
 // `windows/src/lib/new-releases.svelte.ts`, `release-groups.ts` (`group` — общий пример `release-groups.fixture.json`) и
 // `commands.rs` `release_feed`. **Правила менять во всех местах: ПК, iPhone, Android.**
 // Чистая часть (`ReleaseMath`) от истории прослушиваний и от сети не зависит: список исполнителей ленты приходит параметром.
-// `freshReleases` («Свежее» Sonar Mix) — `playback/wave/WaveFresh.kt`. Не перенесено: `ReleaseNotifier` (фоновая проверка, память
-// «увидел / уведомили», файл `releases.json`) — отдельные шаги A6/A7.
+// `freshReleases` («Свежее» Sonar Mix) — `playback/wave/WaveFresh.kt`. Уведомления, фоновая проверка, память «увидел / уведомили»
+// и файл `releases.json` — `core/home/ReleaseNotifier.kt`, `ReleasesWorker.kt`.
 
 /**
  * Новинка исполнителя: альбом или сингл ([Kind.Album], по тапу — страница альбома) либо трек SoundCloud ([Kind.Track], по

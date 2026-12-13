@@ -10,6 +10,7 @@ import com.folzy.sonar.core.blend.BlendSound
 import com.folzy.sonar.core.blend.BlendTimer
 import com.folzy.sonar.core.model.StreamSource
 import com.folzy.sonar.core.model.Track
+import com.folzy.sonar.core.telemetry.TransitionStat
 import com.folzy.sonar.playback.blend.BlendAnalysisHub
 import com.folzy.sonar.playback.blend.BlendPlayerBridge
 import com.folzy.sonar.playback.blend.BlendPlayerDeck
@@ -127,6 +128,8 @@ internal class ServiceDeckHost(
     override fun holdRate(on: Boolean) = service.holdRate(on)
 
     override fun blendChanged(state: BlendUiState) = PlaybackService.publishBlend(state)
+
+    override fun blendFallback(stat: TransitionStat) = SonarApp.telemetry.blendFallback(stat)
 
     private companion object {
         const val NANOS_IN_SEC = 1_000_000_000.0

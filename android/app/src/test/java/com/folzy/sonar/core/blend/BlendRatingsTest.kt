@@ -65,6 +65,21 @@ class BlendRatingsTest {
     }
 
     @Test
+    fun ratedAnswerIsReportedOnceAndFailedWriteIsNot() {
+        val r = make()
+        val got = ArrayList<Pair<BlendDone, Int>>()
+        r.onRated = { done, score -> got.add(done to score) }
+        r.open(ab)
+        writeOk = false
+        r.rate(1)
+        assertTrue(got.isEmpty(), "не записалось — сводке не сообщаем")
+        writeOk = true
+        r.rate(-1)
+        r.rate(1)
+        assertEquals(listOf(ab to -1), got, "оценка — один раз, для суточной сводки")
+    }
+
+    @Test
     fun failedWriteLetsAnswerAgain() {
         val r = make()
         r.open(ab)

@@ -1,5 +1,7 @@
 package com.folzy.sonar.core.blend
 
+import com.folzy.sonar.core.telemetry.TransitionStat
+
 // Типы контроллера сведения (docs/BLEND.md §6, §13) — порт верхней части
 // `ios/Sonar/Core/Blend/BlendController.swift` ↔ типы и `BlendSettings` / `BlendHost` из
 // `windows/src/player/blend/controller.svelte.ts`; менять во всех местах и в тестах. Интерфейсы — без Android API:
@@ -100,4 +102,10 @@ data class BlendNext(
     val total: Int,
 )
 
-data class BlendDone(val from: String, val to: String, val kind: BlendKind)
+data class BlendDone(
+    val from: String,
+    val to: String,
+    val kind: BlendKind,
+    /** Сведения для суточной сводки (`DailySummary`, RELEASE_1.0 §Д); у `BlendDone` без плана (тесты) — пустые. */
+    val stat: TransitionStat = TransitionStat.none,
+)

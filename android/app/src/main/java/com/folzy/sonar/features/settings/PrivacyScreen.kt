@@ -26,7 +26,8 @@ import com.folzy.sonar.ui.theme.Theme
 // кто может позвать в друзья и что видят друзья, кто что видит по ссылке на профиль, кто может писать и звать в комнату.
 // Это настройки `privacy.*`; правила и ключи — `core/account/Privacy.kt`, на сервер едут синком (`core/sync/PrivacySync.kt`),
 // поэтому выбор работает и без сети: уйдёт при следующем обмене. Строка «Открыть друзей» ведёт на экран друзей, «Как это
-// будет выглядеть» (секция «Комнаты и сообщения») — на экран комнат.
+// будет выглядеть» (секция «Комнаты и сообщения») — на экран комнат. Секция «Данные для улучшения» — переключатель
+// `privacy.improve_mix` (обезличенная суточная сводка Sonar Mix и сведения, RELEASE_1.0 §Д).
 
 @Composable
 fun PrivacyScreen(onOpenFriends: () -> Unit, onOpenRooms: () -> Unit, contentPadding: PaddingValues, modifier: Modifier = Modifier) {
@@ -77,6 +78,18 @@ fun PrivacyScreen(onOpenFriends: () -> Unit, onOpenRooms: () -> Unit, contentPad
                 }
                 RowDivider()
                 LinkRow(R.drawable.ic_user_heart, t("Как это будет выглядеть"), null, onOpenRooms)
+            }
+        }
+        item {
+            // выключили — накопленная сводка стирается сразу: `TelemetryLive` следит за значением (`core/telemetry/`)
+            SettingsSection(title = t("Данные для улучшения"), footer = t("Раз в сутки — обезличенная сводка: без названий треков, логина и IP")) {
+                ToggleRow(
+                    icon = R.drawable.ic_shield,
+                    title = t("Помогать улучшать Sonar Mix и сведение"),
+                    subtitle = null,
+                    checked = PrivacyKey.improveMix(values[PrivacyKey.IMPROVE_MIX]),
+                    onChange = privacy::setImproveMix,
+                )
             }
         }
     }

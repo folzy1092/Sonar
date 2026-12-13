@@ -6,10 +6,10 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 
 // Настройки `privacy.*` в синке (`setting`, API.md §6) — часть `SettingsSyncAdapter` iPhone (`StoreAdapters.swift`): общего
-// хранилища настроек на Android пока нет (A7), поэтому адаптер берёт только ключи приватности ([PrivacyKey.stored]: выбор «кому» и список `privacy.hidden_playlists`). Остальные
+// хранилища настроек на Android пока нет (A7), поэтому адаптер берёт только ключи приватности ([PrivacyKey.stored]: выбор «кому», список `privacy.hidden_playlists` и `privacy.improve_mix`). Остальные
 // `setting` с ПК и iPhone он не принимает (`false`) — они остаются в журнале «чужими», как раньше, и вернутся на сервер как есть.
 // **Формат значений — как у ПК и iPhone: строка `everyone` / `friends` / `fof` / `nobody` (старое «да / нет» читается);
-// `privacy.hidden_playlists` — массив строк-id.**
+// `privacy.hidden_playlists` — массив строк-id; `privacy.improve_mix` («Помогать улучшать Sonar Mix и сведение») — true / false.**
 
 /** `setting` / `privacy.*` ↔ [PrivacyStore]. */
 class PrivacySyncAdapter(private val privacy: PrivacyStore) : SyncAdapter {

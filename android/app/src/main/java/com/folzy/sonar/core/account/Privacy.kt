@@ -74,6 +74,14 @@ object PrivacyKey {
     /** Список id плейлистов, скрытых от других (массив строк, не аудитория). */
     const val HIDDEN_PLAYLISTS = "privacy.hidden_playlists"
 
+    /**
+     * «Помогать улучшать Sonar Mix и сведение» (RELEASE_1.0 §Д, `core/telemetry/`): раз в сутки обезличенная сводка на сервер.
+     * Булево, не «кому»; умолчание — вкл; едет синком, как остальные `privacy.*`. В [all] не входит, а выход из аккаунта его
+     * не стирает ([PrivacyStore.clear]; как iPhone, `PrivacyKey.improveMix`): без входа сводка и так не копится.
+     * Менять в обоих местах: ПК (`settings.svelte.ts`), iPhone (`SettingsDefaults+System.swift`), Android.
+     */
+    const val IMPROVE_MIX = "privacy.improve_mix"
+
     /** Строка выбора «кому». `title` и `hint` — ключи перевода (`t(...)`). */
     data class Row(
         val key: String,
@@ -116,15 +124,23 @@ object PrivacyKey {
         (rows + presence + social).forEach { add(it.key) }
     }
 
-    /** Все ключи, которые телефон хранит и синхронизирует: выбор «кому» и список скрытых плейлистов. */
-    val stored: Set<String> = all + HIDDEN_PLAYLISTS
+    /** Все ключи, которые телефон хранит и синхронизирует: выбор «кому», список скрытых плейлистов и «помогать улучшать Mix». */
+    val stored: Set<String> = all + HIDDEN_PLAYLISTS + IMPROVE_MIX
 
-    /** Подходит ли значение ключу: у `hidden_playlists` — массив, у остальных — строка или старое «да / нет». */
+    /**
+     * Подходит ли значение ключу: у `hidden_playlists` — массив, у `improve_mix` — настоящее true / false (не строка), у остальных —
+     * строка или старое «да / нет».
+     */
     fun accepts(key: String, value: JsonElement): Boolean = when (key) {
         HIDDEN_PLAYLISTS -> value is JsonArray
+        IMPROVE_MIX -> value is JsonPrimitive && value !is JsonNull && !value.isString && value.booleanOrNull != null
         in all -> value is JsonPrimitive && value !is JsonNull
         else -> false
     }
+
+    /** Помогать улучшать Mix: значения ещё нет — да (общее умолчание ПК, iPhone и Android). */
+    fun improveMix(raw: JsonElement?): Boolean =
+        (raw as? JsonPrimitive)?.takeIf { it !is JsonNull && !it.isString }?.booleanOrNull ?: true
 
     /**
      * Что показать в строке выбора (iPhone `PrivacySettingsView.audience`). Значения у ключа ещё нет — берётся умолчание
@@ -191,8 +207,18 @@ class PrivacyStore(private val persistence: PrivacyPersistence) {
     /** Человек выбрал значение «кому». Чужой ключ не пишем: сюда идут только [PrivacyKey.all]. */
     fun set(key: String, value: String) {
         if (key !in PrivacyKey.all) return
+        put(key, JsonPrimitive(value))
+    }
+
+    /** «Помогать улучшать Sonar Mix и сведение»: выключили — сводка для обучения стирается (`TelemetryLive` следит за значением). */
+    fun improveMix(): Boolean = PrivacyKey.improveMix(flow.value[PrivacyKey.IMPROVE_MIX])
+
+    fun setImproveMix(on: Boolean) {
+        put(PrivacyKey.IMPROVE_MIX, JsonPrimitive(on))
+    }
+
+    private fun put(key: String, next: JsonElement) {
         val changed = synchronized(lock) {
-            val next = JsonPrimitive(value)
             if (flow.value[key] == next) return@synchronized false
             write(flow.value + (key to next))
             true
@@ -217,9 +243,15 @@ class PrivacyStore(private val persistence: PrivacyPersistence) {
         return hiddenNow
     }
 
-    /** Выход из аккаунта: значения — копия настроек аккаунта, стираются. Не «правка»: `onChange` не зовём (движок уже отцеплен). */
+    /**
+     * Выход из аккаунта: значения — копия настроек аккаунта, стираются. Не «правка»: `onChange` не зовём (движок уже отцеплен).
+     * Кроме «помогать улучшать Mix»: выключенное остаётся выключенным до следующего входа (как iPhone) — с сервера придёт настоящее.
+     */
     fun clear() {
-        synchronized(lock) { if (flow.value.isNotEmpty()) write(emptyMap()) }
+        synchronized(lock) {
+            val kept = flow.value.filterKeys { it == PrivacyKey.IMPROVE_MIX }
+            if (flow.value.size != kept.size) write(kept)
+        }
     }
 
     /** Пришло с сервера (`null` или `JsonNull` — удалено): без уведомления синку, это не правка человека. */

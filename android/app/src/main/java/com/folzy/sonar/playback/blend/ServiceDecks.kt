@@ -14,6 +14,7 @@ import com.folzy.sonar.core.blend.BlendSettings
 import com.folzy.sonar.core.blend.BlendSound
 import com.folzy.sonar.core.blend.BlendTimer
 import com.folzy.sonar.core.model.Track
+import com.folzy.sonar.core.telemetry.TransitionStat
 import com.folzy.sonar.playback.PRELOAD_LEAD_MS
 import com.folzy.sonar.playback.PRELOAD_RETRY_MS
 import kotlinx.coroutines.CoroutineScope
@@ -117,6 +118,9 @@ internal interface DecksHost {
 
     /** Состояние сведения поменялось — обновить [BlendUiState] для экранов. */
     fun blendChanged(state: BlendUiState)
+
+    /** Сведение не состоялось — обычный кроссфейд: в суточную сводку для обучения (`TelemetryLive`). */
+    fun blendFallback(stat: TransitionStat) {}
 }
 
 /** Что экран сведения читает с плеера (то, что на iPhone — `engine.blend`). */
@@ -153,7 +157,7 @@ internal class ServiceDecks(
     private class FadeIn(val startSec: Double, val span: Double)
 
     private val blendHost = BlendHostImpl()
-    val blend = BlendController(blendHost)
+    val blend = BlendController(blendHost).also { it.onFallback = host::blendFallback }
 
     private var prepared: Prepared? = null
     private var preparing = false

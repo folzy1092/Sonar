@@ -48,6 +48,7 @@ private fun BlendController.loaded(stamp: Int, deck: BlendDeckControl?) {
         failed = p.pairKey
         reset()
         phase = BlendPhase.FALLBACK
+        onFallback?.invoke(BlendController.stat(p.plan, p.anA, p.anB))
         return
     }
     l.deckB = deck
@@ -185,7 +186,7 @@ internal fun BlendController.promote() {
     val deckA = p.deckA
     l.promoted = true
     phase = BlendPhase.PROMOTING
-    done = BlendDone(p.a, p.b, p.plan.kind)
+    done = BlendDone(p.a, p.b, p.plan.kind, BlendController.stat(p.plan, p.anA, p.anB))
     host.promote(deckB, (host.now() - l.bStartedAt) * 1000)
     later(CANCEL_SEC) { releaseA(l, deckA) }
 }
