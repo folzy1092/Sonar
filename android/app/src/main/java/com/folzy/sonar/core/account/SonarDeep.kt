@@ -156,7 +156,7 @@ object SonarDeep {
         val enforced: Boolean = false,
     )
 
-    /** Ники разработчиков Sonar (без «@», в нижнем регистре) — как ПК `DEV_USERNAMES`. */
+    /** Ники разработчиков Sonar (без «@», в нижнем регистре) — как ПК `DEV_USERNAMES`. Только для значка «Dev» у чужих профилей. */
     val devUsernames: Set<String> = setOf("folzy")
 
     /** Ник для сравнения: без пробелов по краям, без «@» в начале, в нижнем регистре (ПК `normalizeUsername`). */
@@ -164,13 +164,13 @@ object SonarDeep {
 
     /**
      * Подписка аккаунта — единственное место, где она решается (порт ПК `subscriptionOf`): поле `subscription` из `GET /me`
-     * (живое после оплаты на сайте); ник разработчика (`folzy`) — «Dev» всегда. Пределы и замки включает сервер (`limits`).
+     * (живое после оплаты на сайте); «Dev» — флаг `dev` с сервера. Пределы и замки включает сервер (`limits`).
      * Срок с сервера уже прошёл, а `/me` ещё не перечитан — Deep не действует.
      */
     fun subscriptionOf(username: String?, server: ServerSubscription? = null, now: Long = System.currentTimeMillis()): Subscription {
         val enforced = server?.limits == true
         val nick = normalizeUsername(username)
-        if (nick.isNotEmpty() && nick in devUsernames) {
+        if (server?.dev == true || (server == null && nick.isNotEmpty() && nick in devUsernames)) {
             return Subscription(Tier.Dev, deep = true, unlimited = true, enforced = enforced)
         }
         val expired = server?.until?.let { it <= now } ?: false
@@ -188,9 +188,9 @@ object SonarDeep {
         )
     }
 
-    /** Подписка вошедшего аккаунта (iPhone `SonarDeep.mine()`); без аккаунта — бесплатная. */
+    /** Подписка вошедшего аккаунта (iPhone `SonarDeep.mine()`) с проверкой подписи сервера; без аккаунта — бесплатная. */
     fun mine(user: AccountUser?, now: Long = System.currentTimeMillis()): Subscription =
-        subscriptionOf(user?.username, user?.subscription, now)
+        subscriptionOf(null, SubscriptionSignature.verified(user), now)
 
     /** «5 декабря 2026» на языке интерфейса (iPhone `date.formatted(date: .long, time: .omitted)`). */
     fun dateText(millis: Long, locale: Locale): String =

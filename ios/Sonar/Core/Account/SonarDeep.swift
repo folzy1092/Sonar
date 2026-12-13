@@ -137,9 +137,15 @@ enum SonarDeep {
         var until: Int64?
         var via: String?
         var limits: Bool?
+        /// Аккаунт разработчика (`users.dev` на сервере): статус «Dev» — только отсюда, не по нику.
+        var dev: Bool?
+        /// Время выдачи и подпись сервера (`SubscriptionSignature`).
+        var iat: Int64?
+        var sig: String?
     }
 
-    /// Ники разработчиков Sonar (без «@», в нижнем регистре) — как ПК `DEV_USERNAMES`.
+    /// Ники разработчиков Sonar (без «@», в нижнем регистре) — как ПК `DEV_USERNAMES`. Только для значка «Dev» у чужих профилей;
+    /// своя подписка берёт статус с сервера (`ServerSubscription.dev`).
     static let devUsernames: Set<String> = ["folzy"]
 
     static let freeSubscription = Subscription(tier: .free, deep: false, unlimited: false, until: nil)
@@ -152,12 +158,13 @@ enum SonarDeep {
 
     /// Подписка аккаунта — ЕДИНСТВЕННОЕ место, где она решается (порт ПК `subscriptionOf`): поле `subscription`
     /// из `GET /me` (живое после оплаты на сайте); ник разработчика (`folzy`) — «Dev» всегда. Пределы и замки
-    /// включает сервер (`limits`). Чужие профили (значок «Dev») — только по нику, `server` = nil.
+    /// включает сервер (`limits`). Чужие профили (значок «Dev») — только по нику, `server` = nil. Своя подписка приходит уже
+    /// проверенной (`SonarDeep.verified`).
     /// Срок с сервера уже прошёл, а `/me` ещё не перечитан — Deep не действует (ПК `subscriptionOf(…, now)`).
     static func subscriptionOf(username: String?, server: ServerSubscription? = nil, now: Date = Date()) -> Subscription {
         let enforced = server?.limits == true
         let nick = normalizeUsername(username)
-        if !nick.isEmpty, devUsernames.contains(nick) {
+        if server?.dev == true || (server == nil && !nick.isEmpty && devUsernames.contains(nick)) {
             return Subscription(tier: .dev, deep: true, unlimited: true, until: nil, enforced: enforced)
         }
         let expired = server?.until.map { Double($0) / 1000 <= now.timeIntervalSince1970 } ?? false

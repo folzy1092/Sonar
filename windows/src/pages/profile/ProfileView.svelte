@@ -29,7 +29,7 @@
   import type { ProfileLook } from '../../lib/profile-look'
   import { subscriptionOf } from '../../lib/subscription'
   import { deepBadgeText } from '../../lib/profile-badges'
-  import { myPaidSubscription } from '../../lib/my-subscription.svelte'
+  import { myPaidSubscription, mySubscription } from '../../lib/my-subscription.svelte'
   import { cascade } from '../../lib/cascade'
   import { dateLong, tracksText } from '../../lib/format'
   import { t, tn } from '../../lib/i18n.svelte'
@@ -46,8 +46,8 @@
   }: { profile: PublicProfile; loading: boolean; look?: ProfileLook | null; taste?: TasteBlock | null; own?: boolean } = $props()
 
   const initial = $derived(profileInitial(profile))
-  // значок «Dev» (справа от строки @ника) у разработчика — по нику (`subscriptionOf`), сервер признак не отдаёт
-  const dev = $derived(subscriptionOf({ username: profile.username }).tier === 'dev')
+  // значок «Dev» (справа от строки @ника): свой — флаг аккаунта с сервера, чужой — по нику (`subscriptionOf`)
+  const dev = $derived(own ? mySubscription().tier === 'dev' : subscriptionOf({ username: profile.username }).tier === 'dev')
   // значок подписки Sonar Deep у имени: свой профиль — по своей подписке, чужой — по `deep` с сервера (lib/profile-badges.ts)
   const deep = $derived(own ? deepBadgeText(myPaidSubscription()) : deepBadgeText(null, profile.deep === true))
   const since = $derived(profile.created_at ? dateLong(new Date(profile.created_at).toISOString().slice(0, 10)) : null)

@@ -37,7 +37,7 @@
   import Taste from './settings/Taste.svelte'
   import { NAV, navSub, settingsPanel, type SettingsTab } from './settings-section.svelte'
   import { profileInitial } from '../lib/public-profile'
-  import { subscriptionOf } from '../lib/subscription'
+  import { mySubscription } from '../lib/my-subscription.svelte'
   import DevBadge from '../components/profile/DevBadge.svelte'
   import { cleanUsername } from '../lib/avatar'
   import { t } from '../lib/i18n.svelte'
@@ -56,7 +56,7 @@
   const name = $derived(settings.get('profile.name').trim())
   const username = $derived(cleanUsername(settings.get('profile.username')))
   const avatar = $derived(settings.get('profile.avatar'))
-  const dev = $derived(subscriptionOf({ username }).tier === 'dev')
+  const dev = $derived(mySubscription().tier === 'dev')
   const initial = $derived(profileInitial({ display_name: name, username: username || null }))
 
   function go(tab: SettingsTab, s: string) {

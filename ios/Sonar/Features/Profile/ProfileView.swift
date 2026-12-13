@@ -171,9 +171,9 @@ struct ProfileView: View {
         return account.enabled() ? t("Нет входа в аккаунт Sonar") : t("Аккаунт Sonar выключен")
     }
 
-    /// Разработчик Sonar — значок «Dev» справа от строки @ника (`SonarDeep.subscriptionOf`, пока — по нику).
-    private var isDev: Bool {
-        SonarDeep.subscriptionOf(username: settings.string(LookKey.profileUsername)).tier == .dev
+    /// Разработчик Sonar — значок «Dev» справа от строки @ника (флаг аккаунта с сервера).
+    @MainActor private var isDev: Bool {
+        SonarDeep.mine().tier == .dev
     }
 
     /// Значок подписки Sonar Deep справа от большого имени (решение владельца 2026-12-06): тариф или «Deep»;

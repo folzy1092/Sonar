@@ -5,6 +5,7 @@
 // утверждал; зеркало — `site/src/data/plans.json` (тест сайта сверяет).
 // Помесячные цены утвердил владелец 2026-11-18; скидки за срок — черновик.
 import { SITE_URL } from './site'
+import { verifiedSubscription } from './subscription-signature'
 
 export type PlanId = 'ping' | 'echo' | 'pod' | 'fleet'
 
@@ -86,9 +87,14 @@ export interface ServerSubscription {
   until: number | null
   via: 'own' | 'seat' | null
   limits?: boolean
+  /** Аккаунт разработчика (`users.dev` на сервере): статус «Dev» — только отсюда, не по нику. */
+  dev?: boolean
+  /** Время выдачи и подпись сервера (`subscription-signature.ts`). */
+  iat?: number
+  sig?: string
 }
 
-/** Ники разработчиков (без «@», строчными): статус «Dev», пока подписку не отдаёт `GET /me`. */
+/** Ники разработчиков (без «@», строчными): только значок «Dev» у чужих профилей; своя подписка берёт статус с сервера (`dev`). */
 export const DEV_USERNAMES: readonly string[] = ['folzy']
 
 export const FREE_SUBSCRIPTION: Readonly<Subscription> = Object.freeze({
@@ -104,16 +110,18 @@ export const normalizeUsername = (raw: string | null | undefined): string => (ra
 const PLAN_IDS = new Set<string>(['ping', 'echo', 'pod', 'fleet'])
 
 /** Подписка профиля — ЕДИНСТВЕННОЕ место, где это решается; все проверки Sonar Deep и пределов идут через неё.
- *  Источник — поле `subscription` из `GET /me` (живое после оплаты на сайте). Ник разработчика (`@folzy`) — «Dev»
- *  всегда; чужие профили (значок «Dev» у друга) решаются только по нику. Пределы и замки включает сервер. */
+ *  Источник — поле `subscription` из `GET /me` (живое после оплаты на сайте) вошедшего аккаунта (`id` задан): блок
+ *  проверяется подписью сервера, «Dev» — его флаг `dev`, ник ничего не даёт. Чужие профили (значок «Dev» у друга;
+ *  `id` нет) решаются только по нику. Пределы и замки включает сервер. */
 export function subscriptionOf(
-  profile: { username?: string | null; subscription?: ServerSubscription | null } | null | undefined,
+  profile: { id?: string | null; username?: string | null; subscription?: ServerSubscription | null; paidOnly?: boolean } | null | undefined,
   now: number = Date.now(),
 ): Readonly<Subscription> {
-  const server = profile?.subscription ?? null
+  const account = typeof profile?.id === 'string' && profile.id !== ''
+  const server = account ? verifiedSubscription(profile.id as string, profile?.subscription) : (profile?.subscription ?? null)
   const enforced = server?.limits === true
   const nick = normalizeUsername(profile?.username)
-  if (nick && DEV_USERNAMES.includes(nick)) return { ...DEV_SUBSCRIPTION, enforced }
+  if ((server?.dev === true && !profile?.paidOnly) || (!account && !server && nick && DEV_USERNAMES.includes(nick))) return { ...DEV_SUBSCRIPTION, enforced }
   if (!server?.deep || expired(server, now)) return { ...FREE_SUBSCRIPTION, enforced }
   return {
     tier: 'deep',

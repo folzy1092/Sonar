@@ -52,9 +52,9 @@ struct BlendSheet: View {
         .scrollIndicators(.hidden)
     }
 
-    private var showDebug: Bool {
+    @MainActor private var showDebug: Bool {
         engine.blendOn && settings.bool("audio.blend_debug")
-            && SonarDeep.subscriptionOf(username: settings.string(LookKey.profileUsername)).tier == .dev
+            && SonarDeep.mine().tier == .dev
     }
 
     // MARK: - Включить

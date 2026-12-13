@@ -139,7 +139,9 @@ final class SonarDeepTests: XCTestCase {
         XCTAssertEqual(seat.plan, "echo")
         XCTAssertEqual(seat.until, Date(timeIntervalSince1970: 1_800_000_000))
         XCTAssertFalse(SonarDeep.locked(seat))
-        XCTAssertEqual(SonarDeep.subscriptionOf(username: "@folzy", server: .init(deep: false, plan: nil, until: nil, via: nil, limits: true)).tier, .dev)
+        // статус «Dev» своего аккаунта — флаг с сервера, ник при ответе сервера ничего не даёт
+        XCTAssertEqual(SonarDeep.subscriptionOf(username: "@folzy", server: .init(deep: false, plan: nil, until: nil, via: nil, limits: true)).tier, .free)
+        XCTAssertEqual(SonarDeep.subscriptionOf(username: "ann", server: .init(deep: false, plan: nil, until: nil, via: nil, limits: true, dev: true)).tier, .dev)
     }
 
     /// Срок с сервера прошёл, а `/me` ещё старый — Deep уже не действует (как ПК `subscriptionOf(…, now)`).

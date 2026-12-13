@@ -165,18 +165,18 @@ struct ProfileEditView: View {
                         .transition(.opacity)
                 }
             }
-            // справа от строки @ника — «Dev» разработчика, по нику, который сейчас вписан (`SonarDeep.subscriptionOf`)
+            // справа от строки @ника — «Dev» разработчика, флаг аккаунта с сервера (`SonarDeep.mine`)
             HStack(spacing: 6) {
                 Text(LocalProfile.cleanUsername(username).isEmpty ? "без @username" : "@\(LocalProfile.cleanUsername(username))")
                     .sonarFont(.small)
                     .foregroundStyle(Theme.textSecondary)
                     .contentTransition(.opacity)
-                if SonarDeep.subscriptionOf(username: username).tier == .dev {
+                if SonarDeep.mine().tier == .dev {
                     DevBadge(size: 9)
                         .transition(.opacity)
                 }
             }
-            .animation(Motion.spring, value: SonarDeep.subscriptionOf(username: username).tier)
+            .animation(Motion.spring, value: SonarDeep.mine().tier)
             if hasAvatar {
                 Button("Убрать аватар") {
                     settings.set(LookKey.profileAvatar, .string(""))

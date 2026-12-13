@@ -49,6 +49,11 @@ data class ServerSubscription(
     val via: String? = null,
     /** Сервер включил оплату (`PAYMENTS_ENABLED`) — пределы и замки Deep действуют. */
     val limits: Boolean? = null,
+    /** Аккаунт разработчика (`users.dev` на сервере): статус «Dev» — только отсюда, не по нику. */
+    val dev: Boolean? = null,
+    /** Время выдачи и подпись сервера (`SubscriptionSignature`). */
+    val iat: Long? = null,
+    val sig: String? = null,
 )
 
 /** Пользователь (`GET /me`, ответ входа и регистрации). */
