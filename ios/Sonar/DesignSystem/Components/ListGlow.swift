@@ -12,7 +12,7 @@ struct ListGlow: View {
         if covers.isEmpty { gradient } else { ListMelt(covers: covers) }
     }
 
-    private var gradient: some View {
+    @ViewBuilder private var gradient: some View {
         let peak = Theme.isLight ? 0.40 : 0.62
         let row = colors.count > 1 ? colors : [colors.first ?? .clear, colors.first ?? .clear]
         LinearGradient(colors: row, startPoint: .leading, endPoint: .trailing)
