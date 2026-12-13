@@ -323,6 +323,24 @@ extension View {
     }
 }
 
+/// «Глубина» (Эхо, IOS_LOOK_R6): оттенок обложки и изобаты поверх фона приложения. Сама читает трек и настройку фона,
+/// поэтому при смене трека пересчитывается только она, а не большой экран, на который её повесили. Кладётся на корень
+/// вкладки так: `.background { DepthLayer() }` СРАЗУ ПЕРЕД `.pageBackground()` — тогда она рисуется над ним.
+/// Нужна именно на экранах: у каждого свой непрозрачный `pageBackground()`, общий слой в `RootView` он бы закрыл.
+/// Только при фоне «Стандартный» и «Цвет обложки»: поверх обложки и своей картинки линии лишние.
+struct DepthLayer: View {
+    @Environment(PlaybackEngine.self) private var engine
+    @Environment(SettingsStore.self) private var settings
+
+    var body: some View {
+        let mode = BackdropMode(rawValue: settings.string(LookKey.background)) ?? .coverColor
+        if mode == .standard || mode == .coverColor {
+            DepthBackdrop(seed: Echo.seed(for: engine.current?.ref))
+                .ignoresSafeArea()
+        }
+    }
+}
+
 /// Страница по маршруту.
 struct RouteScreen: View {
     let route: Route
@@ -379,6 +397,15 @@ struct BottomChrome: View {
     @Environment(Router.self) private var router
     @Environment(SettingsStore.self) private var settings
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// Сколько раз вкладка становилась выбранной: счётчик — запуск эхо значка (`TabIcon.pulse`).
+    @State private var pulses: [Tab: Int] = [:]
+
+    /// Кольцо выбранной вкладки (только iPhone, Эхо): диаметр, с подписями — меньше, и точка-«контакт».
+    static let ring: CGFloat = 42
+    static let ringTitled: CGFloat = 30
+    /// С подписями значок стоит выше середины панели (значок + подпись по центру): кольцо поднимается к значку.
+    static let ringTitledLift: CGFloat = -7.5
+    static let contactDot: CGFloat = 4
 
     static let barHeight: CGFloat = 52
     static let circle: CGFloat = 52
@@ -416,6 +443,7 @@ struct BottomChrome: View {
         let collapsed = Self.isCollapsed(chrome.collapsed, hasMini: hasMini, nested: nested,
                                          allowed: settings.bool(LookKey.tabsCollapse))
         let tint: Color? = settings.bool(LookKey.tabsAdapt) ? Theme.tint : nil
+        let animationsOn = settings.bool(LookKey.animations)
         GeometryReader { geo in
             let w = geo.size.width
             let h = geo.size.height
@@ -453,15 +481,26 @@ struct BottomChrome: View {
                     .frame(width: collapsed ? Self.circle : barW, height: collapsed ? Self.circle : barH + extra)
                     .position(x: collapsed ? leftX : w / 2, y: collapsed ? rowCenterY : barCenterY + extra / 2)
 
-                // подсветка выбранной вкладки — едет за выбором
-                Capsule()
-                    .fill(Theme.text.opacity(0.09))
-                    .frame(width: collapsed ? Self.circle - 8 : cell - 12, height: collapsed ? Self.circle - 8 : barH - 12)
-                    .position(collapsed
-                        ? CGPoint(x: leftX, y: rowCenterY)
-                        : CGPoint(x: barLeft + cell * (CGFloat(selectedIndex) + 0.5), y: barCenterY))
-                    .opacity(collapsed ? 0 : 1)
-                    .allowsHitTesting(false)
+                // выбранная вкладка (Эхо, IOS_LOOK_R6): кольцо 1 pt цветом акцента вокруг значка и точка-«контакт» внутри
+                // кольца снизу — едут за выбором. С подписями кольцо меньше и стоит вокруг самого значка, точки нет
+                // (она налезла бы на подпись). В свёрнутом виде кольца нет.
+                let ringSize = titles ? Self.ringTitled : Self.ring
+                ZStack {
+                    Circle()
+                        .stroke(Theme.accent, lineWidth: Echo.ringWidth)
+                    if !titles {
+                        Circle()
+                            .fill(Theme.accent)
+                            .frame(width: Self.contactDot, height: Self.contactDot)
+                            .offset(y: ringSize / 2 - Self.contactDot / 2 - 2.5)
+                    }
+                }
+                .frame(width: ringSize, height: ringSize)
+                .position(collapsed
+                    ? CGPoint(x: leftX, y: rowCenterY)
+                    : CGPoint(x: barLeft + cell * (CGFloat(selectedIndex) + 0.5), y: barCenterY + (titles ? Self.ringTitledLift : 0)))
+                .opacity(collapsed ? 0 : 1)
+                .allowsHitTesting(false)
 
                 // круг поиска: вырастает из лупы панели
                 BarSurface(top: r, bottom: r, tint: tint, solid: true)
@@ -477,7 +516,8 @@ struct BottomChrome: View {
                     let selected = chrome.tab == tab
                     let toRight = collapsed && tab == .search && !selected
                     let visible = !collapsed || selected || toRight
-                    TabIcon(tab: tab, selected: selected, title: titles, small: style == .compact || titles)
+                    TabIcon(tab: tab, selected: selected, title: titles, small: style == .compact || titles,
+                            pulse: pulses[tab, default: 0], echo: animationsOn && !titles)
                         .frame(width: collapsed ? Self.circle : cell, height: collapsed ? Self.circle : barH)
                         .contentShape(Rectangle())
                         // подсказка первого запуска: значок виден (не спрятан в круг) и панель не ушла вниз
@@ -516,6 +556,11 @@ struct BottomChrome: View {
         .animation(Self.morph, value: hasMini)
         .animation(reduceMotion ? .easeInOut(duration: 0.2) : Self.morph, value: nested)
         .onChange(of: nested, initial: true) { _, value in chrome.nested = value }
+        // эхо — только от значка, который стал выбранным (не от того, с которого ушли); «Анимации» выключены или
+        // стиль с подписями — эхо гасит сам значок (`TabIcon.echo`)
+        .onChange(of: chrome.tab) { _, new in
+            pulses[new, default: 0] += 1
+        }
         .animation(reduceMotion ? .easeInOut(duration: 0.2) : Self.morph, value: style)
     }
 
@@ -554,10 +599,16 @@ private struct TabIcon: View {
     let selected: Bool
     var title = false
     var small = false
+    /// Счётчик «вкладка стала выбранной» — по смене кольцо-эхо от значка (Echo).
+    var pulse = 0
+
+    /// Эхо включено: «Анимации» вкл и подписей нет (с подписями кольцо прошло бы по тексту).
+    var echo = true
 
     var body: some View {
         VStack(spacing: 3) {
             SonarIcon(tab.icon, filled: selected, size: small ? 24 : 27)
+                .echoPulse(on: pulse, enabled: echo)
             if title {
                 Text(tab.title)
                     .font(.system(size: 10, weight: .semibold))

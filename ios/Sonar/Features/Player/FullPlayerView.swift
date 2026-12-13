@@ -34,6 +34,9 @@ struct FullPlayerView: View {
     @State private var playerSize: CGSize = .zero
     /// Большое сердце по двойному тапу.
     @State private var likeBurst = 0
+    /// Сколько раз лайк поставили (кнопка, двойной тап, свайп) — запуск эхо от сердца; растёт в `onChange` флага лайка,
+    /// снятие лайка и смена трека не считаются.
+    @State private var likePulse = 0
     @State private var burstShown = false
     /// Пластинка: угол, накопленный до последней паузы, и когда снова закрутилась.
     @State private var spinBase: Double = 0
@@ -245,6 +248,10 @@ struct FullPlayerView: View {
         }
         // другой трек — выбранные строки уже не его
         .onChange(of: engine.current?.ref) { _, _ in LyricPick.shared.cancel() }
+        // эхо лайка: переход «не лайк → лайк» у того же трека (кнопка, двойной тап, свайп — любой способ, и только удавшийся)
+        .onChange(of: currentLike) { old, new in
+            if old.ref == new.ref, !old.liked, new.liked { likePulse += 1 }
+        }
         .onDisappear { LyricPick.shared.cancel() }
         // простой ~2,5 с в тексте — по таймеру, а не только по смене строки: в проигрыше и у текста
         // без времени строки не меняются
@@ -444,7 +451,7 @@ struct FullPlayerView: View {
             case .standard:
                 // смена трека кнопкой — без «отскока» и затухания (IOS_COMPACT Э5); свайпом — карусель (Э9)
                 carousel { page in
-                    CoverImage(url: page.url, cornerRadius: 22)
+                    CoverImage(url: page.url, cornerRadius: Self.standardCoverRadius)
                         .aspectRatio(1, contentMode: .fit)
                         .shadow(color: .black.opacity(0.45), radius: 24, y: 12)
                         .padding(.horizontal, 10)
@@ -457,11 +464,48 @@ struct FullPlayerView: View {
             }
         }
         .padding(.vertical, style == .large ? 0 : 18)
+        .background {
+            // кольца режутся рамкой области обложки — под шапку и название не заходят
+            coverRings
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .clipped()
+        }
         .contentShape(Rectangle())
         .scaleEffect(tapSqueeze ? CoverTapFeedback.scale : 1)
         .gesture(coverTaps)
         .overlay { likeBurstView }
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.space)) } action: { coverFrame = $0 }
+    }
+
+    /// Расходящиеся кольца за обложкой, пока играет (Эхо, IOS_LOOK_R6). Сторона обложки — как её раскладывает `coverArea`:
+    /// «Обычный» — квадрат по меньшему из ширины (поля 10) и высоты (поля 18 сверху и снизу), «Пластинка» — то же с полями 6.
+    /// У «Большого» обложка — фон на весь экран, колец нет. «Анимации» выключены — колец нет; «Меньше движения» — в самом `EchoRings`.
+    /// У квадратной обложки («Обычный») кольца — скруглённые квадраты с её радиусом, у «Пластинки» — круги.
+    @ViewBuilder
+    private var coverRings: some View {
+        if coverSide > 0, engine.current != nil, settings.bool(LookKey.animations) {
+            EchoRings(
+                playing: engine.isPlaying, coverSide: coverSide,
+                cornerRadius: style == .standard ? Self.standardCoverRadius : nil)
+        }
+    }
+
+    /// Трек и его флаг лайка — для эха: сравниваем пару, чтобы смена трека не считалась лайком.
+    private struct LikeState: Equatable {
+        let ref: String?
+        let liked: Bool
+    }
+
+    private var currentLike: LikeState {
+        LikeState(ref: engine.current?.ref, liked: engine.current.map { library.isLiked($0) } ?? false)
+    }
+
+    /// Радиус квадратной обложки «Обычного» вида: и сама обложка, и кольца за ней.
+    private static let standardCoverRadius: CGFloat = 22
+
+    /// Сторона обложки по тем же правилам, что и поле колонки под ней (`CoverColumn`); у «Большого» — 0.
+    private var coverSide: CGFloat {
+        CoverColumn.coverSide(area: coverFrame.size, style: style) ?? 0
     }
 
     /// «Пластинка»: просто круглая обложка во всю площадь, медленно вращается, пока играет — без диска,
@@ -523,7 +567,9 @@ struct FullPlayerView: View {
         guard action != .off, let track = engine.current else { return }
         if action == .like {
             // двойной тап ставит лайк (не снимает) — как в соцсетях; сердце вспыхивает
-            if !library.isLiked(track) { library.toggleLike(track) }
+            if !library.isLiked(track) {
+                library.toggleLike(track)
+            }
             Haptics.hold()
             likeBurst += 1
             return
@@ -1112,9 +1158,12 @@ struct FullPlayerView: View {
     private func trackButtons(_ track: Track, _ layout: PlayerControlsLayout) -> some View {
         let cell = groupCell(layout)
         let liked = library.isLiked(track)
-        Button { withAnimation(Motion.spring) { library.toggleLike(track) } } label: {
+        Button {
+            withAnimation(Motion.spring) { library.toggleLike(track) }
+        } label: {
             SonarIcon(.heart, filled: liked, size: layout.groupIcon)
                 .foregroundStyle(liked ? Theme.accent : Theme.text)
+                .echoPulse(on: likePulse, enabled: settings.bool(LookKey.animations))
                 .scaleEffect(liked ? 1.08 : 1)
                 .frame(width: cell.width, height: cell.height)
                 .contentShape(Rectangle())

@@ -54,6 +54,8 @@ struct ProfileView: View {
         }
         .onAppear { router.profileOnTop = instance }
         .onDisappear { if router.profileOnTop == instance { router.profileOnTop = nil } }
+        // «глубина» (Р6): background, поставленный до pageBackground, рисуется НАД фоном приложения
+        .background { DepthLayer() }
         .pageBackground()
         .toolbar(.hidden, for: .navigationBar)
         .animation(Motion.spring, value: checker.available)

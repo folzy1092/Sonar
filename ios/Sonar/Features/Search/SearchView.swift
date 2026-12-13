@@ -140,6 +140,8 @@ struct SearchView: View {
                 if chrome.tab == .search { chrome.scrolled(to: offset) }
             }
         }
+        // «глубина» (Р6): background, поставленный до pageBackground, рисуется НАД фоном приложения
+        .background { DepthLayer() }
         .pageBackground()
         .onChange(of: query) {
             search(immediately: query == acceptedQuery)

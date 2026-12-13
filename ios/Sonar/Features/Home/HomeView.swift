@@ -52,6 +52,8 @@ struct HomeView: View {
         .pullRefresh(enabled: !offline.isOn) { await feed.refresh(force: true) }
         .animation(Motion.spring, value: engine.waveMode)
         .animation(Motion.spring, value: offline.isOn)
+        // «глубина» (Р6): background, поставленный до pageBackground, рисуется НАД фоном приложения
+        .background { DepthLayer() }
         .pageBackground()
         .task(id: offline.isOn) {
             capsule.refresh()
