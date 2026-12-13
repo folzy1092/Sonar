@@ -895,8 +895,6 @@ const pl: Dict = {
   "Для работы": "Do pracy",
   "Друзья, чаты и то, что слушают в Sonar": "Znajomi, czaty i to, czego słuchają w Sonar",
   "Чарты Sonar": "Listy przebojów Sonar",
-  "Город засыпает,": "Miasto zasypia,",
-  "а свет в окне горит": "a w oknie wciąż się świeci",
   "Данные для улучшения Sonar Mix и сведения": "Dane do ulepszania Sonar Mix i przejść",
   "Раз в сутки приложение отправляет обезличенную сводку: сколько треков Sonar Mix выдал, пропустил и дослушал по режимам, темп, тональность, жанр и сервис треков (без названий и идентификаторов), а по переходам сведения — вид, длину, «бит в бит» или нет, темп и тональность до и после, сдвиг тона, сброс в кроссфейд и оценку «нравится / не нравится».": "Raz na dobę aplikacja wysyła podsumowanie bez powiązania z kontem: ile utworów wydał Sonar Mix, ile pominięto, a ile odsłuchano do końca w poszczególnych trybach, oraz tempo, tonację, gatunek i serwis utworów (bez tytułów i identyfikatorów); a przy przejściach między utworami — rodzaj, długość, czy „beat w beat”, tempo i tonację przed i po, przesunięcie tonacji, powrót do przenikania oraz ocenę „podoba się / nie podoba się”.",
   "Сводка отправляется вместе с сессией входа — так сервер отсеивает спам, — но аккаунт к ней не записывается. Хранятся только платформа, версия приложения и день. Логин, названия треков и IP-адрес в сводку не записываются. Сводки лежат на сервере 30 дней.": "Podsumowanie jest wysyłane razem z sesją logowania, żeby serwer mógł odsiewać spam, ale konto nie jest z nim zapisywane. Zapisywane są tylko platforma, wersja aplikacji i dzień. Login, tytuły utworów i adres IP nie są zapisywane w podsumowaniu. Podsumowania leżą na serwerze 30 dni.",
