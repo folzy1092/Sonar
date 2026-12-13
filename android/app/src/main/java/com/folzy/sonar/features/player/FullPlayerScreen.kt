@@ -32,6 +32,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
@@ -147,11 +148,19 @@ private fun LocalFullPlayerScreen(
     Box(
         modifier
             .fillMaxSize()
-            .background(Brush.verticalGradient(0f to Theme.tint, BACKGROUND_FADE to Theme.background, 1f to Theme.background))
+            // вид «Большой»: обложка на весь экран (`PlayerLargeBackdrop`); при тексте песни — прежний градиент (на светлой обложке текст нечитаем)
+            .then(
+                if (lyricsOpen) {
+                    Modifier.background(Brush.verticalGradient(0f to Theme.tint, BACKGROUND_FADE to Theme.background, 1f to Theme.background))
+                } else {
+                    Modifier.background(Color.Black)
+                },
+            )
             // тапы не проваливаются на экран под плеером
             .pointerInput(Unit) { detectTapGestures { } }
             .then(closeDrag.modifier),
     ) {
+        if (!lyricsOpen) PlayerLargeBackdrop(track.coverUrl, Modifier.fillMaxSize())
         Column(
             Modifier
                 .fillMaxSize()
@@ -189,6 +198,7 @@ private fun LocalFullPlayerScreen(
                         }
                     },
                     modifier = Modifier.weight(1f).fillMaxWidth().padding(top = CoverTopGap),
+                    showCard = false,
                 )
                 PlayerTitleBlock(
                     track = track,

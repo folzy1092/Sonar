@@ -7,6 +7,7 @@ import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
@@ -54,6 +55,8 @@ private const val CHANGE_WAIT_MS = 300L
  * @param ref ссылка играющего трека: сменилась — обложка тут же встаёт на место.
  * @param canGo есть ли трек в эту сторону; нет — обложка тянется с сопротивлением и возвращается.
  * @param onSwipe свайп засчитан.
+ * @param showCard рисовать ли карточку-обложку. Вид «Большой»: нет — обложка уже на весь экран (`PlayerLargeBackdrop`), а здесь
+ * остаётся только прозрачная область под свайп соседних треков.
  */
 @Composable
 fun PlayerCover(
@@ -62,6 +65,7 @@ fun PlayerCover(
     canGo: (SwipeDirection) -> Boolean,
     onSwipe: (SwipeDirection) -> Unit,
     modifier: Modifier = Modifier,
+    showCard: Boolean = true,
 ) {
     val scope = rememberCoroutineScope()
     val currentCanGo by rememberUpdatedState(canGo)
@@ -103,8 +107,7 @@ fun PlayerCover(
         }
         val shape = RoundedCornerShape(CoverRadius)
         Box(
-            Modifier
-                .size(side)
+            (if (showCard) Modifier.size(side) else Modifier.fillMaxSize())
                 .draggable(
                     state = dragState,
                     orientation = Orientation.Horizontal,
@@ -130,19 +133,21 @@ fun PlayerCover(
                     },
                 ),
         ) {
-            val shown = if (shiftRef == ref) shiftPx else 0f
-            Box(
-                Modifier
-                    .size(side)
-                    .graphicsLayer { translationX = shown }
-                    .shadow(
-                        ShadowElevation,
-                        shape,
-                        ambientColor = Color.Black.copy(alpha = SHADOW_ALPHA),
-                        spotColor = Color.Black.copy(alpha = SHADOW_ALPHA),
-                    ),
-            ) {
-                CoverImage(coverUrl, side, CoverRadius)
+            if (showCard) {
+                val shown = if (shiftRef == ref) shiftPx else 0f
+                Box(
+                    Modifier
+                        .size(side)
+                        .graphicsLayer { translationX = shown }
+                        .shadow(
+                            ShadowElevation,
+                            shape,
+                            ambientColor = Color.Black.copy(alpha = SHADOW_ALPHA),
+                            spotColor = Color.Black.copy(alpha = SHADOW_ALPHA),
+                        ),
+                ) {
+                    CoverImage(coverUrl, side, CoverRadius)
+                }
             }
         }
     }
