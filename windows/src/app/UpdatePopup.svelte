@@ -29,7 +29,7 @@
         <b>{updater.mandatory ? t('Нужно обновиться') : t('Доступно обновление')}</b>
         <small>
           Sonar {updater.version}
-          {#if p === 'downloading'}· {t('загрузка {percent}%', { percent: Math.round(updater.progress * 100) })}{:else if p === 'ready'}· {t('скачано')}{/if}
+          {#if p === 'downloading'}· <span class="num">{t('загрузка {percent}%', { percent: Math.round(updater.progress * 100) })}</span>{:else if p === 'ready'}· {t('скачано')}{/if}
         </small>
       </div>
       {#if !updater.mandatory}
@@ -43,8 +43,8 @@
       </ul>
     {/if}
 
-    {#if p === 'downloading'}
-      <div class="bar"><i style:transform="scaleX({updater.progress})"></i></div>
+    {#if p === 'downloading' || p === 'ready' || p === 'installing'}
+      <div class="bar"><i style:transform="scaleX({p === 'downloading' ? updater.progress : 1})"></i></div>
     {/if}
 
     <div class="btns">
@@ -103,6 +103,10 @@
   .txt small {
     font-size: calc(12px * var(--fs, 1));
     color: var(--text-3);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+  .num {
     font-variant-numeric: tabular-nums;
   }
   .x {

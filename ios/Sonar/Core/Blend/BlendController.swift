@@ -139,8 +139,14 @@ final class BlendController {
     static let rateStepMax = 0.005
     /// B тише этого усиления — «тихий»: его ещё можно перематывать. Слышимого B не перематываем никогда.
     static let audibleGain = 0.1
-    /// Перемотка тихого B кончается через сотни мс — тишина должна оставаться тихой и к её концу.
+    /// Перемотка тихого B кончается через сотни мс — тишина должна оставаться тихой и к её концу. Не меньше этого;
+    /// на медленной сети окно растёт с оценкой задержки (`seekLookahead(latencyEst:)`).
     static let seekLookaheadSec = 0.8
+
+    /// Окно «тихого B» вперёд: провал + две оценки задержки перемотки (с запасом на разброс), но не меньше 0,8 с.
+    static func seekLookahead(latencyEst: Double) -> Double {
+        max(seekLookaheadSec, dipSec + 2 * latencyEst)
+    }
     /// За сколько секунд до старта B ставим его на место (cue). С запасом на перемотку 0,3–0,7 с и задержку старта.
     static let cueLeadSec = 2.0
     /// Границы и вес замеренной задержки старта `play()` → первый рост времени.
@@ -721,7 +727,7 @@ final class BlendController {
         let now = host.now()
         if abs(errMs) > Self.phaseSeekMs && wantMs >= 0 {
             // тихий сейчас и к концу перемотки (кривая может и падать, не только расти)
-            let ahead = bar + Self.seekLookaheadSec / max(1e-3, secPerBar)
+            let ahead = bar + Self.seekLookahead(latencyEst: seekLatencyEstSec) / max(1e-3, secPerBar)
             let quiet = max(gainB(pair, bar: bar), gainB(pair, bar: ahead)) < Self.audibleGain
             if quiet && l.seeks < Self.maxSeeks && now - l.lastSeekAt >= Self.seekHoldSec {
                 l.seeks += 1

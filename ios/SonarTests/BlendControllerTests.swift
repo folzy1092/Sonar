@@ -933,4 +933,12 @@ final class BlendControllerTests: XCTestCase {
         XCTAssertEqual(BlendController.ratio(semitones: 12), 2, accuracy: 1e-12)
         XCTAssertEqual(BlendController.ratio(semitones: 0), 1)
     }
+
+    /// Окно «тихого B» не меньше 0,8 с и растёт с оценкой задержки перемотки (медленная сеть).
+    func testQuietLookaheadGrowsWithSeekLatency() {
+        XCTAssertEqual(BlendController.seekLookahead(latencyEst: 0.05), BlendController.seekLookaheadSec)
+        XCTAssertEqual(BlendController.seekLookahead(latencyEst: 0.3), BlendController.seekLookaheadSec)
+        XCTAssertEqual(BlendController.seekLookahead(latencyEst: 1.5), BlendController.dipSec + 3, accuracy: 1e-9)
+        XCTAssertGreaterThan(BlendController.seekLookahead(latencyEst: 0.6), BlendController.seekLookaheadSec)
+    }
 }

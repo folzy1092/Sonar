@@ -10,6 +10,44 @@ vi.mock('./account.svelte', () => ({ account: { user: null } }))
 
 const { updater } = await import('./updater.svelte')
 
+describe('скачивание обновления', () => {
+  it('прогресс обновляет только цифры: версия и заметки не меняются, `got` — не чаще раза в 150 мс', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(1_000_000)
+    const notes = ['Раз', 'Два']
+    updater.version = '0.2.0'
+    updater.notes = [...notes]
+    updater.phase = 'available'
+    const seen: number[] = []
+    ;(updater as unknown as { update: unknown }).update = {
+      download: async (cb: (e: unknown) => void) => {
+        cb({ event: 'Started', data: { contentLength: 1000 } })
+        cb({ event: 'Progress', data: { chunkLength: 100 } })
+        seen.push(updater.got)
+        cb({ event: 'Progress', data: { chunkLength: 100 } }) // тот же момент — в интерфейс не идёт
+        seen.push(updater.got)
+        vi.advanceTimersByTime(200)
+        cb({ event: 'Progress', data: { chunkLength: 100 } })
+        seen.push(updater.got)
+        cb({ event: 'Progress', data: { chunkLength: 700 } }) // хвост в пределах окна — дойдёт по завершении
+        seen.push(updater.got)
+        expect(updater.phase).toBe('downloading')
+        expect(updater.version).toBe('0.2.0')
+        expect(updater.notes).toEqual(notes)
+      },
+    }
+    await updater.download()
+    vi.useRealTimers()
+    expect(seen).toEqual([100, 100, 300, 300])
+    expect(updater.got).toBe(1000)
+    expect(updater.progress).toBe(1)
+    expect(updater.phase).toBe('ready')
+    expect(updater.version).toBe('0.2.0')
+    expect(updater.notes).toEqual(notes)
+    ;(updater as unknown as { update: unknown }).update = null
+  })
+})
+
 describe('установка обновления', () => {
   it('нечего ставить (нет настоящего обновления) — фаза не залипает на «installing»', async () => {
     updater.phase = 'ready'

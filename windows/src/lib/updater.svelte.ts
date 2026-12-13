@@ -22,6 +22,8 @@ const CHANGELOG_URL = 'https://raw.githubusercontent.com/folzy1092/Sonar/main/up
 const RELEASES_URL = 'https://api.github.com/repos/folzy1092/Sonar/releases?per_page=60'
 const EVERY = 6 * 3_600_000
 const FIRST_DELAY = 8_000
+/** Как часто мегабайты и полоса в карточке обновляются при скачивании, мс. */
+const PROGRESS_EVERY = 150
 
 class Updater {
   phase = $state<UpdatePhase>('idle')
@@ -44,6 +46,9 @@ class Updater {
   private update: Update | null = null
   private timer: ReturnType<typeof setInterval> | null = null
   private started = false
+  /** Сколько байт реально пришло; в `got` (его читает интерфейс) попадает не чаще раза в `PROGRESS_EVERY`. */
+  private received = 0
+  private shownAt = 0
 
   get progress() {
     return this.total ? Math.min(1, this.got / this.total) : 0
@@ -111,13 +116,16 @@ class Updater {
     if (!this.update && isTauri) return void this.check()
     this.phase = 'downloading'
     this.got = 0
+    this.received = 0
+    this.shownAt = 0
     this.total = null
     try {
       if (this.update) {
         await this.update.download((e) => {
           if (e.event === 'Started') this.total = e.data.contentLength ?? null
-          else if (e.event === 'Progress') this.got += e.data.chunkLength
+          else if (e.event === 'Progress') this.onProgress(e.data.chunkLength)
         })
+        this.got = this.received
       } else await fakeDownload(this)
       this.phase = 'ready'
     } catch (e) {
@@ -125,6 +133,16 @@ class Updater {
       this.failedAt = 'download'
       this.error = humanError(e)
     }
+  }
+
+  /** Чанки приходят сотнями в секунду — каждый тик перерисовывал карточку и она мерцала. Цифры обновляем не чаще
+   *  раза в `PROGRESS_EVERY`, остальное (версия, заметки, кнопки) прогресс не трогает вовсе. */
+  private onProgress(chunk: number) {
+    this.received += chunk
+    const now = Date.now()
+    if (now - this.shownAt < PROGRESS_EVERY) return
+    this.shownAt = now
+    this.got = this.received
   }
 
   /** Ставит скачанное: установщик NSIS в тихом режиме закрывает Sonar и запускает новую версию. */
