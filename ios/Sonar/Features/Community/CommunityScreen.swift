@@ -25,17 +25,12 @@ struct CommunityScreen: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: Sp.s6) {
-                // кнопка и заголовок одной строкой, как у остальных вложенных экранов: без пустой полосы сверху
-                HStack(spacing: Sp.s3) {
-                    CircleButton(icon: .back, label: "Назад") { dismiss() }
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(t("Сообщество")).sonarFont(.h2).lineLimit(1)
-                        Text(t("Друзья, чаты и то, что слушают в Sonar")).sonarFont(.meta).foregroundStyle(Theme.textSecondary)
-                            .lineLimit(1).minimumScaleFactor(0.85)
-                    }
-                    Spacer(minLength: 0)
-                }
-                .padding(.top, Sp.s2)
+                // «‹» и название — в закреплённой панели (`pinnedTopBar` ниже); здесь место под неё и подпись
+                PinnedBarSlot(width: nil)
+                    .padding(.top, 8)
+                Text(t("Друзья, чаты и то, что слушают в Sonar")).sonarFont(.meta).foregroundStyle(Theme.textSecondary)
+                    .lineLimit(2)
+                    .padding(.top, -Sp.s3)
                 if !store.available {
                     Text(OfflineFlag.isOn ? t("Включён офлайн-режим: «Сообщество» появится, когда вернётся сеть.")
                                           : t("Друзья, чаты и слушатели живут на сервере Sonar. Войди в аккаунт."))
@@ -50,6 +45,13 @@ struct CommunityScreen: View {
             }
             .padding(.horizontal, Sp.gutter)
             .padding(.bottom, BottomChrome.nestedListInset)
+        }
+        // «‹» и название закреплены поверх прокрутки: из длинного списка выйти, не мотая наверх
+        .pinnedTopBar {
+            HStack(spacing: 12) {
+                CircleButton(icon: .back, label: "Назад") { dismiss() }
+                HeaderTitleCapsule(title: t("Сообщество"))
+            }
         }
         .pageBackground()
         .statusBarBackdrop(page: true)

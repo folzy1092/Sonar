@@ -21,11 +21,8 @@ struct FriendsScreen: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: Sp.s4) {
-                HStack {
-                    CircleButton(icon: .back, label: "Назад") { dismiss() }
-                    Spacer()
-                }
-                SectionTitle(t("Друзья"))
+                PinnedBarSlot(width: nil)
+                    .padding(.top, 8)
                 NavigationLink {
                     MessagesScreen().toolbar(.hidden, for: .navigationBar)
                 } label: {
@@ -94,6 +91,13 @@ struct FriendsScreen: View {
             }
             .padding(.horizontal, Sp.s4)
             .padding(.bottom, 120)
+        }
+        // «‹» и название закреплены поверх прокрутки: из длинного списка выйти, не мотая наверх
+        .pinnedTopBar {
+            HStack(spacing: 12) {
+                CircleButton(icon: .back, label: "Назад") { dismiss() }
+                HeaderTitleCapsule(title: t("Друзья"))
+            }
         }
         .statusBarBackdrop(page: true)
         .task { await store.refresh() }
@@ -257,10 +261,8 @@ struct UserProfileScreen: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: Sp.s4) {
-                HStack {
-                    CircleButton(icon: .back, label: "Назад") { dismiss() }
-                    Spacer()
-                }
+                PinnedBarSlot(width: nil)
+                    .padding(.top, 8)
                 FriendAvatar(member: FriendMember(username: username, displayName: profile?.displayName ?? username,
                                                   avatarURL: profile?.avatarURL), size: 96)
                 HStack(spacing: 8) {
@@ -363,6 +365,13 @@ struct UserProfileScreen: View {
             }
             .padding(.horizontal, Sp.s4)
             .padding(.bottom, 120)
+        }
+        // «‹» и название закреплены поверх прокрутки: из длинного списка выйти, не мотая наверх
+        .pinnedTopBar {
+            HStack(spacing: 12) {
+                CircleButton(icon: .back, label: "Назад") { dismiss() }
+                Spacer()
+            }
         }
         .statusBarBackdrop(page: true)
         .task { await load() }

@@ -8,11 +8,8 @@ struct MessagesScreen: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: Sp.s3) {
-                HStack {
-                    CircleButton(icon: .back, label: "Назад") { dismiss() }
-                    Spacer()
-                }
-                SectionTitle(t("Сообщения"))
+                PinnedBarSlot(width: nil)
+                    .padding(.top, 8)
                 if !store.available {
                     Text(t("Друзья живут на сервере: без входа их не увидеть.")).sonarFont(.small).foregroundStyle(Theme.textSecondary)
                 } else if !store.loaded {
@@ -35,6 +32,13 @@ struct MessagesScreen: View {
             }
             .padding(.horizontal, Sp.s4)
             .padding(.bottom, 120)
+        }
+        // «‹» и название закреплены поверх прокрутки: из длинного списка выйти, не мотая наверх
+        .pinnedTopBar {
+            HStack(spacing: 12) {
+                CircleButton(icon: .back, label: "Назад") { dismiss() }
+                HeaderTitleCapsule(title: t("Сообщения"))
+            }
         }
         .statusBarBackdrop(page: true)
         .task { await store.run() }

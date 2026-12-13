@@ -65,11 +65,8 @@ struct SharedListScreen: View {
                     }
                     .padding(.top, Sp.s4)
                 } else {
-                    HStack {
-                        CircleButton(icon: .back, label: t("Назад")) { dismiss() }
-                        Spacer()
-                    }
-                    .padding(.top, 8)
+                    PinnedBarSlot(width: nil)
+                        .padding(.top, 8)
                     if let opened {
                         notice(opened).padding(.top, 30).transition(.opacity)
                     } else {
@@ -82,6 +79,13 @@ struct SharedListScreen: View {
             .animation(Motion.quick, value: opened)
         }
         .scrollIndicators(.hidden)
+        // «‹» и название закреплены поверх прокрутки: из длинного списка выйти, не мотая наверх
+        .pinnedTopBar {
+            HStack(spacing: 12) {
+                CircleButton(icon: .back, label: "Назад") { dismiss() }
+                Spacer()
+            }
+        }
         .pageBackground()
         .statusBarBackdrop(page: true)
         .confirmationDialog(t("Сохранить плейлист не целиком?"), isPresented: $confirmPartialSave, titleVisibility: .visible) {
