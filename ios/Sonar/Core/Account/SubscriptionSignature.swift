@@ -7,7 +7,7 @@ import os
 /// **Строку и проверку менять во всех клиентах сразу** (ПК `subscription-signature.ts`, Android `SubscriptionSignature.kt`).
 enum SubscriptionSignature {
     /// Открытый ключ сервера, base64url, 32 байта.
-    static let publicKey = "REPLACE_WITH_SERVER_KEY"
+    static let publicKey = "RVmRbG_wvSS8GGvT10yveMW4EbXdYDZQE0xmj5BHtKI"
 
     static func message(userID: String, sub: SonarDeep.ServerSubscription) -> Data {
         func flag(_ value: Bool?) -> String { value == true ? "1" : "0" }

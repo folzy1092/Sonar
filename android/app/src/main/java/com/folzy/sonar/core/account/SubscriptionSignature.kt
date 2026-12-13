@@ -10,7 +10,7 @@ import java.util.Base64
 // (iPhone `SubscriptionSignature.swift`, ПК `subscription-signature.ts`).
 object SubscriptionSignature {
     /** Открытый ключ сервера, base64url, 32 байта (`GET /api/sub-key`). */
-    const val PUBLIC_KEY = "REPLACE_WITH_SERVER_KEY"
+    const val PUBLIC_KEY = "RVmRbG_wvSS8GGvT10yveMW4EbXdYDZQE0xmj5BHtKI"
 
     private val TWO: BigInteger = BigInteger.valueOf(2)
     private val P = TWO.pow(255) - BigInteger.valueOf(19)

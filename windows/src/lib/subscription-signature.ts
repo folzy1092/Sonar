@@ -5,7 +5,7 @@
 import type { ServerSubscription } from './subscription'
 
 /** Открытый ключ сервера, base64url, 32 байта (`GET /api/sub-key`). */
-export const SUB_PUBLIC_KEY = 'REPLACE_WITH_SERVER_KEY'
+export const SUB_PUBLIC_KEY = 'RVmRbG_wvSS8GGvT10yveMW4EbXdYDZQE0xmj5BHtKI'
 
 const P = (1n << 255n) - 19n
 const Q = (1n << 252n) + 27742317777372353535851937790883648493n
