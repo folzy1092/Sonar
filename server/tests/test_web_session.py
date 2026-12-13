@@ -109,7 +109,10 @@ def test_me_with_cookie_then_logout(client, con):
     cookie = web_cookie(login)
     r = client.get("/api/web/me", headers=cookie)
     device_id = con.execute("SELECT device_id FROM sessions WHERE platform = 'browser'").fetchone()[0]
-    assert r.status_code == 200 and r.json() == {"user": login.json()["user"], "device_id": device_id}
+    got, want = r.json(), login.json()["user"]
+    for user in (got["user"], want):   # подпись подписки зависит от времени выдачи (проверка — test_subsign.py)
+        user["subscription"].pop("sig"), user["subscription"].pop("iat")
+    assert r.status_code == 200 and got == {"user": want, "device_id": device_id}
     out = client.post("/api/web/logout", headers={**ORIGIN, **cookie})
     assert out.status_code == 204 and "max-age=0" in out.headers["set-cookie"].lower()   # cookie стёрта
     assert client.get("/api/web/me", headers=cookie).status_code == 401
