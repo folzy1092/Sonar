@@ -48,17 +48,23 @@ private struct PinnedTopBar<Bar: View>: ViewModifier {
             .overlay(alignment: .top) {
                 if visible {
                     ZStack(alignment: .top) {
-                        Rectangle()
-                            .fill(.ultraThinMaterial)
-                            .mask(
-                                LinearGradient(stops: [.init(color: .black, location: 0),
-                                                       .init(color: .black, location: 0.6),
-                                                       .init(color: .clear, location: 1)],
-                                               startPoint: .top, endPoint: .bottom)
-                            )
-                            .frame(height: Self.scrimHeight)
-                            .opacity(scrolled ? 1 : 0)
-                            .allowsHitTesting(false)
+                        // подложка начинается от самого верха экрана, а не от границы безопасной зоны: иначе под часами
+                        // она есть, а ниже — нет, и на цветном фоне виден шов по прямоугольнику
+                        GeometryReader { proxy in
+                            Rectangle()
+                                .fill(.ultraThinMaterial)
+                                .mask(
+                                    LinearGradient(stops: [.init(color: .black, location: 0),
+                                                           .init(color: .black, location: 0.6),
+                                                           .init(color: .clear, location: 1)],
+                                                   startPoint: .top, endPoint: .bottom)
+                                )
+                                .frame(height: Self.scrimHeight + proxy.safeAreaInsets.top)
+                                .offset(y: -proxy.safeAreaInsets.top)
+                        }
+                        .frame(height: Self.scrimHeight)
+                        .opacity(scrolled ? 1 : 0)
+                        .allowsHitTesting(false)
                         bar
                             .padding(.horizontal, Theme.gutter)
                             .padding(.top, 8)

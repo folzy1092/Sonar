@@ -42,26 +42,6 @@ struct ListGlow: View {
     }
 }
 
-/// Тот же цвет в полосе строки состояния: `statusBarBackdrop(page: true)` закрашивает её плоским фоном приложения,
-/// поэтому цвет дорисовывается поверх с той же геометрией (кадр экрана вместе с безопасными зонами), без шва под часами.
-struct ListGlowStrip: View {
-    let colors: [Color]
-    var covers: [String] = []
-    var scroll: CGFloat = 0
-
-    var body: some View {
-        GeometryReader { proxy in
-            let insets = proxy.safeAreaInsets
-            ListGlow(colors: colors, covers: covers, scroll: scroll)
-                .frame(width: proxy.size.width, height: proxy.size.height + insets.top + insets.bottom)
-                .frame(height: insets.top, alignment: .top)
-                .clipped()
-                .offset(y: -insets.top)
-        }
-        .allowsHitTesting(false)
-    }
-}
-
 /// «Расплав» (макет владельца 2026-12-13): настоящие обложки, сильно размытые, перетекают друг в друга сверху страницы
 /// и тают в фон у кнопки «Слушать». Только обложки пользователя, без пятен и свечений от себя.
 struct ListMelt: View {
@@ -112,13 +92,8 @@ struct ScrollingGlow: View {
     let colors: [Color]
     var covers: [String] = []
     let scroll: GlowScroll
-    var strip = false
 
     var body: some View {
-        if strip {
-            ListGlowStrip(colors: colors, covers: covers, scroll: scroll.y)
-        } else {
-            ListGlow(colors: colors, covers: covers, scroll: scroll.y).ignoresSafeArea()
-        }
+        ListGlow(colors: colors, covers: covers, scroll: scroll.y).ignoresSafeArea()
     }
 }

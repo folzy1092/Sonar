@@ -8,9 +8,12 @@ extension View {
     /// `page: true` — для экранов на фоне приложения (`.pageBackground()` или прозрачных поверх `AppBackdrop` в
     /// `RootView`): в полосе рисуется тот же `AppBackdrop` с той же геометрией, что и под экраном, — свечение или
     /// картинка идут под часами без шва. Плоский `Theme.background` (`page: false`) — для экранов с обычным фоном.
-    func statusBarBackdrop(page: Bool = false) -> some View {
+    /// `enabled: false` — полосу не закрашивать (страница с цветом сверху: под часами видно её же цвет, без шва).
+    func statusBarBackdrop(page: Bool = false, enabled: Bool = true) -> some View {
         overlay(alignment: .top) {
-            if page {
+            if !enabled {
+                EmptyView()
+            } else if page {
                 PageStatusBarStrip()
             } else {
                 Theme.background

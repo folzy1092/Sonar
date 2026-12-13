@@ -211,8 +211,7 @@ struct PlaylistScreen: View {
         }
         .background { if let glow = systemGlow { ScrollingGlow(colors: glow, covers: meltCovers, scroll: glowScroll) } }
         .pageBackground()
-        .statusBarBackdrop(page: true)
-        .overlay(alignment: .top) { if let glow = systemGlow { ScrollingGlow(colors: glow, covers: meltCovers, scroll: glowScroll, strip: true) } }
+        .statusBarBackdrop(page: true, enabled: systemGlow == nil)
         .overlay(alignment: .bottom) {
             if editing {
                 selectionPanel
