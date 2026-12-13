@@ -6,7 +6,7 @@
 // жанр-метка (если есть), сервис-источник и параметры перехода.
 //
 // Менять в обоих местах: iPhone — ios/Sonar/Core/Telemetry/DailySummary.swift,
-// Android — android/app/src/main/java/com/folzy/sonar/core/telemetry/DailySummary.kt (будущие файлы).
+// Android — android/app/src/main/java/com/folzy/sonar/core/telemetry/DailySummary.kt
 import { camelotName } from '../player/blend/camelot'
 import { sessionEnded } from './account-ban'
 import { serviceOf } from './services'

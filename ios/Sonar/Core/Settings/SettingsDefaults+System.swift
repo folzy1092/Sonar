@@ -53,5 +53,7 @@ extension SettingsDefaults {
         "privacy.messages": .string("friends"),
         "privacy.room_invites": .string("friends"),
         "privacy.room_visible": .string("friends"),
+        // «Помогать улучшать Sonar Mix и сведение» (RELEASE_1.0 §Д): обезличенная суточная сводка, `Core/Telemetry/`
+        "privacy.improve_mix": .bool(true),
     ]
 }

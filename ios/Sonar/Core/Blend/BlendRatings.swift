@@ -70,6 +70,8 @@ final class BlendRatings {
     @ObservationIgnored var after: @MainActor (Double, @escaping @MainActor () -> Void) -> BlendTimer = { BlendTaskTimer($0, $1) }
     /// Запись на диск; false — не вышло (ответ сбрасывается, можно ответить ещё раз).
     @ObservationIgnored var write: @MainActor (Data, URL) -> Bool = { BlendRatings.writeFile($0, $1) }
+    /// Оценка записалась — суточная сводка дописывает её в запись перехода (`TelemetryLive`).
+    @ObservationIgnored var onRated: (@MainActor (BlendDone, Int) -> Void)?
 
     init(file: URL? = nil) {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
@@ -109,6 +111,7 @@ final class BlendRatings {
         }
         entries = next
         reload()
+        onRated?(ask, score)
     }
 
     /// Оценки стёрты (Хранилище → «Сведение»).

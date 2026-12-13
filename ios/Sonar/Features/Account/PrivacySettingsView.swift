@@ -58,7 +58,22 @@ struct PrivacySettingsView: View {
                 .buttonStyle(PressableStyle(scale: 0.99))
             }
             .cascade(2)
+            SystemSection(title: t("Данные для улучшения"), footer: t("Раз в сутки — обезличенная сводка: без названий треков, логина и IP")) {
+                SystemToggle(icon: .shield, title: t("Помогать улучшать Sonar Mix и сведение"), isOn: improveMix)
+            }
+            .cascade(3)
         }
+    }
+
+    /// Выключили — накопленная сводка стирается сразу.
+    private var improveMix: Binding<Bool> {
+        Binding(
+            get: { settings.bool(PrivacyKey.improveMix) },
+            set: { on in
+                settings.set(PrivacyKey.improveMix, .bool(on))
+                if !on { TelemetryLive.shared.wipe() }
+            }
+        )
     }
 
     private var friendRequests: Binding<FriendRequests> {

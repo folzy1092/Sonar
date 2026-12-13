@@ -198,7 +198,7 @@ final class PlaybackEngine {
     @ObservationIgnored private var autoplayLoading = false
     /// Очередь, для которой похожих не нашлось, — не долбить сервис, пока она не изменится.
     @ObservationIgnored private var deadQueue = ""
-    @ObservationIgnored private lazy var wave = MyWave(source: MusicCore.shared, library: .shared, history: .shared)
+    @ObservationIgnored private lazy var wave = MyWave(source: MusicCore.shared, library: .shared, history: .shared, telemetry: .shared)
     @ObservationIgnored private var waveMoreLoading = false
     /// «Прогулка» от исполнителя (`ArtistWalkFeed`): пока не nil, конец очереди добирает она, а не «Авто похожие».
     @ObservationIgnored private var walk: ArtistWalkFeed?
@@ -227,7 +227,11 @@ final class PlaybackEngine {
     /// Последние применённые качество и «SoundCloud через Яндекс» — чтобы не дёргать MusicCore зря.
     @ObservationIgnored private var appliedQuality: (kbps: Int, viaYandex: Bool, youTubeHigh: Bool, fallback: FallbackSettings)?
     /// Сведение (docs/BLEND.md §13): контроллер, деки поверх элементов и «держим скорость и тон» на время перехода.
-    @ObservationIgnored private(set) lazy var blend = BlendController(host: self)
+    @ObservationIgnored private(set) lazy var blend: BlendController = {
+        let controller = BlendController(host: self)
+        controller.onFallback = { TelemetryLive.shared.blendFallback($0) }
+        return controller
+    }()
     @ObservationIgnored private var blendHold = false
     @ObservationIgnored private var blendDecks: [ObjectIdentifier: BlendPlayerDeck] = [:]
 
@@ -1346,7 +1350,7 @@ final class PlaybackEngine {
                 self.waveSeed = seed
                 self.waveReasons = self.wave.reasons
                 self.refreshWaveCache()
-                if self.wave.takeFreshNote() { self.message = t("Свежего мало — добавил незнакомое") }
+                if self.wave.takeFreshNote() { self.message = t("Свежего мало, добавил незнакомое") }
             } catch {
                 self.message = t(error.localizedDescription)
             }
@@ -1373,7 +1377,7 @@ final class PlaybackEngine {
                 self.order.append(self.tracks.count - 1)
             }
             self.waveReasons = self.wave.reasons
-            if self.wave.takeFreshNote() { self.message = t("Свежего мало — добавил незнакомое") }
+            if self.wave.takeFreshNote() { self.message = t("Свежего мало, добавил незнакомое") }
             self.refreshWaveCache()
         }
     }
@@ -2007,7 +2011,10 @@ extension PlaybackEngine: BlendHost {
         self.listenedMs = listenedMs
         isPlaying = true
         updateFades()
-        if let done = blend.done { BlendRatings.shared.open(done) }
+        if let done = blend.done {
+            BlendRatings.shared.open(done)
+            TelemetryLive.shared.blendDone(done)
+        }
     }
 
     func release(_ deck: any BlendDeckControl) {

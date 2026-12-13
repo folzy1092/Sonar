@@ -110,6 +110,8 @@ struct BlendDone: Hashable, Sendable {
     var from: String
     var to: String
     var kind: BlendKind
+    /// Сведения для суточной сводки (`DailySummary`); у `BlendDone` без плана (тесты) — пустые.
+    var stat = TransitionStat.none
 }
 
 @Observable
@@ -245,6 +247,8 @@ final class BlendController {
     /// Сколько раз B перемотали в текущем переходе — для журнала (`PlaybackEngine.traceBlend`).
     var seekCount: Int { live?.seeks ?? 0 }
     private(set) var done: BlendDone?
+    /// Переход не состоялся — обычный кроссфейд (плана нет или B не успел загрузиться): сводка для обучения (`TelemetryLive`).
+    @ObservationIgnored var onFallback: (@MainActor (TransitionStat) -> Void)?
 
     @ObservationIgnored private unowned let host: any BlendHost
     @ObservationIgnored private var pair: Pair?
@@ -263,6 +267,18 @@ final class BlendController {
 
     init(host: any BlendHost) {
         self.host = host
+    }
+
+    /// Сведения о переходе для суточной сводки (`statOf` в `controller.svelte.ts`); без плана — кроссфейд (`kind: "none"`).
+    static func stat(of plan: TransitionPlan?, _ anA: BlendAnalysis, _ anB: BlendAnalysis) -> TransitionStat {
+        TransitionStat(
+            kind: plan?.kind.rawValue ?? "none",
+            lenSec: plan.map { $0.tempoA > 0 ? Double($0.bars) * 240 / $0.tempoA : 0 } ?? 0,
+            beatmatch: plan?.sync ?? false,
+            bpmA: anA.bpm, bpmB: anB.bpm,
+            keyA: anA.key, keyB: anB.key,
+            shift: plan?.shift ?? 0
+        )
     }
 
     static func ratio(semitones: Double) -> Double {
@@ -433,6 +449,7 @@ final class BlendController {
         guard let plan = wanted ?? fits.first else {
             setPair(nil)
             failed = pairKey
+            onFallback?(Self.stat(of: nil, anA, anB))
             return true
         }
         let chosen = Pair(
@@ -503,6 +520,7 @@ final class BlendController {
             failed = pair.pairKey
             reset()
             phase = .fallback
+            onFallback?(Self.stat(of: pair.plan, pair.anA, pair.anB))
             return
         }
         l.deckB = deck
@@ -792,7 +810,7 @@ final class BlendController {
         flushStalls(l)
         l.promoted = true
         phase = .promoting
-        done = BlendDone(from: pair.a, to: pair.b, kind: pair.plan.kind)
+        done = BlendDone(from: pair.a, to: pair.b, kind: pair.plan.kind, stat: Self.stat(of: pair.plan, pair.anA, pair.anB))
         host.promote(deckB, listenedMs: (host.now() - l.bStartedAt) * 1000)
         later(Self.cancelSec) { [weak self] in self?.releaseA(l, deckA) }
     }

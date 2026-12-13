@@ -622,14 +622,22 @@ final class MyWave {
     private let log: WaveEventLog?
     /// Сессия журнала: новая на каждый `start`.
     private(set) var sessionId = UUID().uuidString.lowercased()
+    /// Обезличенная суточная сводка (`privacy.improve_mix`); nil — не пишем (подбор впрок, тесты).
+    private let telemetry: TelemetryLive?
 
     init(source: MusicSource, library: LibraryStore, history: PlayHistory, log: WaveEventLog? = .shared,
-         random: @escaping () -> Double = { Double.random(in: 0 ..< 1) }) {
+         telemetry: TelemetryLive? = nil, random: @escaping () -> Double = { Double.random(in: 0 ..< 1) }) {
         self.source = source
         self.library = library
         self.history = history
         self.log = log
+        self.telemetry = telemetry
         self.random = random
+    }
+
+    /// Режим для суточной сводки: «волна по треку» — своим режимом `seed`, иначе настроение.
+    private var statMode: String {
+        session.seed != nil ? "seed" : session.mode.rawValue
     }
 
     /// Новая сессия и первая порция. seed — «Волна по треку»: он играет первым; mode — режим волны.
@@ -643,6 +651,7 @@ final class MyWave {
             list.removeAll { $0.ref == seed.ref }
             list.insert(seed, at: 0)
             session.serve(seed)
+            telemetry?.mixServed(mode: statMode)
             log?.served(sessionId: sessionId, mode: mode.rawValue, items: [(seed, "seed", nil)])
             reasons[seed.ref] = "С него началась волна"
         }
@@ -658,10 +667,18 @@ final class MyWave {
     /// Исход трека волны. true — пора пересобрать «Далее».
     func ended(_ track: Track, reward: Double, manualSkip: Bool, listenedMs: Int = 0, now: Date = Date()) -> Bool {
         log?.finish(sessionId: sessionId, ref: track.ref, reward: reward, listenedMs: listenedMs)
+        // исход, темп и тон из анализа сведения, если он есть в кэше; без названий и id. Жанра у трека нет — nil
+        if let telemetry {
+            let analysis = BlendAnalysisHub.shared.peek(track.ref)
+            telemetry.mixEnded(DailySummary.TrackInput(
+                mode: statMode, ref: track.ref, listenedMs: listenedMs, durationMs: track.durationMs, skipped: manualSkip,
+                bpm: analysis?.bpm, key: analysis?.key, genre: nil
+            ))
+        }
         return session.ended(track, reward: reward, manualSkip: manualSkip, now: now)
     }
 
-    /// «Свежего мало — добавил незнакомое»: true один раз за сессию, если в порции был добор.
+    /// «Свежего мало, добавил незнакомое»: true один раз за сессию, если в порции был добор.
     func takeFreshNote() -> Bool {
         guard freshShort, !freshNoted else { return false }
         freshNoted = true
@@ -685,6 +702,7 @@ final class MyWave {
     /// Выданные треки так и не прозвучали — вернуть в пул.
     func unserve(_ tracks: [Track]) {
         for track in tracks { session.unserve(track) }
+        if !tracks.isEmpty { telemetry?.mixServed(mode: statMode, n: -tracks.count) }
     }
 
     /// «Почему этот трек» для порции: от какого сида (трек или артист) волна его взяла.
@@ -795,6 +813,7 @@ final class MyWave {
             out = WaveMath.insertLiked(out, liked: forgotten)
         }
         for track in out { session.serve(track) }
+        if !out.isEmpty { telemetry?.mixServed(mode: statMode, n: out.count) }
         let forgottenRefs = Set(forgotten.map(\.ref))
         log?.served(sessionId: sessionId, mode: mode.rawValue, items: out.map { track in
             forgottenRefs.contains(track.ref) ? (track, "liked", nil) : (track, "similar", origin.seedOf[track.ref])
@@ -802,7 +821,7 @@ final class MyWave {
         explain(out, origin: origin, taste: taste, liked: liked, candidates: candidates, forgotten: forgotten)
         if mode == .fresh {
             let freshRefs = Set(fresh.map(\.ref))
-            for track in out where freshRefs.contains(track.ref) { reasons[track.ref] = "Свежий релиз — ты его ещё не слышал" }
+            for track in out where freshRefs.contains(track.ref) { reasons[track.ref] = "Свежий релиз: ты его ещё не слышал" }
             freshShort = out.contains { !freshRefs.contains($0.ref) }
         } else {
             freshShort = false

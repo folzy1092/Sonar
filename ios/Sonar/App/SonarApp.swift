@@ -68,6 +68,8 @@ struct SonarApp: App {
                     // Last.fm убран (docs/LASTFM_EXIT.md): прежний вход и очередь стираются один раз
                     RetiredIntegrations.forgetOnDevice()
                     AppOpen.record(now: AppOpen.nowMs())
+                    // обезличенная суточная сводка Sonar Mix и сведения (privacy.improve_mix): через ~30 с и раз в час
+                    TelemetryLive.shared.start()
                     // офлайн: ни входа в SoundCloud, ни синка — включат сеть, синк стартует сам (OfflineMode.set)
                     if !offline.isOn {
                         // SoundCloud: тихий вход и плашка «Войди заново», если ключи перестали работать

@@ -137,6 +137,10 @@ enum HiddenPlaylists {
 /// Ключи и строки экрана «Приватность» — порядок как на ПК.
 enum PrivacyKey {
     static let friendRequests = "privacy.friend_requests"
+    /// «Помогать улучшать Sonar Mix и сведение» (RELEASE_1.0 §Д, `Core/Telemetry/`): раз в сутки обезличенная сводка
+    /// на сервер. Умолчание — вкл; едет синком, как остальные `privacy.*`. В `all` не входит: выход из аккаунта его не стирает
+    /// (без входа сводка и так не копится).
+    static let improveMix = "privacy.improve_mix"
 
     /// Все ключи, которые телефон хранит и синхронизирует (при выходе из аккаунта стираются — `AccountStore.signedOut`).
     static var all: Set<String> {
