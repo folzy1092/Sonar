@@ -198,7 +198,7 @@ final class PlaybackEngine {
     @ObservationIgnored private var autoplayLoading = false
     /// Очередь, для которой похожих не нашлось, — не долбить сервис, пока она не изменится.
     @ObservationIgnored private var deadQueue = ""
-    @ObservationIgnored private lazy var wave = MyWave(source: MusicCore.shared, library: .shared, history: .shared, telemetry: .shared)
+    @ObservationIgnored private lazy var wave = MyWave(source: MusicCore.shared, library: .shared, history: .shared, telemetry: TelemetryLive.shared)
     @ObservationIgnored private var waveMoreLoading = false
     /// «Прогулка» от исполнителя (`ArtistWalkFeed`): пока не nil, конец очереди добирает она, а не «Авто похожие».
     @ObservationIgnored private var walk: ArtistWalkFeed?
