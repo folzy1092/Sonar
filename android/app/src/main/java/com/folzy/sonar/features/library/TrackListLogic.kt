@@ -52,6 +52,16 @@ object TrackListLogic {
     }
 
     /** Пустой экран: что сказать — отдельно от слов, их ставит экран через `t()`. */
+    /** Номера треков, что видны при поиске по названию и исполнителю и фильтре по сервису; без условий — все по порядку. */
+    fun view(tracks: List<Track>, query: String, source: SourceFilter): List<Int> {
+        val q = query.trim()
+        if (q.isEmpty() && source == SourceFilter.All) return tracks.indices.toList()
+        return tracks.indices.filter { i ->
+            val track = tracks[i]
+            source.keeps(track.ref) && (q.isEmpty() || track.title.contains(q, ignoreCase = true) || track.artist.contains(q, ignoreCase = true))
+        }
+    }
+
     fun emptyKind(tracks: List<Track>, liked: Boolean): ListEmpty? =
         if (tracks.isNotEmpty()) null else if (liked) ListEmpty.Liked else ListEmpty.Playlist
 

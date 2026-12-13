@@ -151,7 +151,7 @@ private fun BarIcon(icon: Int, description: String, tint: Color, onClick: () -> 
 }
 
 @Composable
-private fun sourceTitle(source: SourceFilter): String = when (source) {
+internal fun sourceTitle(source: SourceFilter): String = when (source) {
     SourceFilter.All -> t("Все сервисы")
     else -> source.service?.let { ServiceRegistry.info(it).name }.orEmpty()
 }
@@ -164,7 +164,7 @@ private fun sortTitle(sort: LibrarySort): String = when (sort) {
 
 /** Поле поиска по медиатеке: фильтрует плитки на ходу, фокус — с первого кадра. */
 @Composable
-fun LibrarySearchField(query: String, onQuery: (String) -> Unit, modifier: Modifier = Modifier) {
+fun LibrarySearchField(query: String, onQuery: (String) -> Unit, modifier: Modifier = Modifier, hint: String = t("Найти в медиатеке")) {
     val requester = remember { FocusRequester() }
     LaunchedEffect(Unit) { requester.requestFocus() }
     Row(
@@ -179,7 +179,7 @@ fun LibrarySearchField(query: String, onQuery: (String) -> Unit, modifier: Modif
         Icon(painterResource(R.drawable.ic_search), contentDescription = null, tint = Theme.textSecondary, modifier = Modifier.size(20.dp))
         Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
             if (query.isEmpty()) {
-                Text(t("Найти в медиатеке"), style = TypeScale.body.style(), color = Theme.textTertiary, maxLines = 1)
+                Text(hint, style = TypeScale.body.style(), color = Theme.textTertiary, maxLines = 1)
             }
             BasicTextField(
                 value = query,

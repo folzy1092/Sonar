@@ -65,7 +65,7 @@ private val FormGap = Sp.s3
 
 /** Карточка аккаунта: вошёл — логин и «Выйти из аккаунта», не вошёл — «Войти или создать аккаунт». */
 @Composable
-internal fun AccountCard(account: AccountStore, state: AccountState, onSignIn: () -> Unit) {
+internal fun AccountCard(account: AccountStore, state: AccountState, onSignIn: () -> Unit, tint: Color? = null) {
     val scope = rememberCoroutineScope()
     var confirmLogout by remember { mutableStateOf(false) }
     when (state) {
@@ -75,6 +75,7 @@ internal fun AccountCard(account: AccountStore, state: AccountState, onSignIn: (
                 title = AccountSettingsText.accountTitle(state.user),
                 subtitle = AccountSettingsText.accountSubtitle(state.user),
                 value = AccountSettingsText.accountNumber(state.user),
+                tint = tint,
             )
             RowDivider()
             ActionRow(title = t("Выйти из аккаунта"), color = Theme.danger, onClick = { confirmLogout = true })
@@ -299,15 +300,15 @@ private fun LinkingRow(onCancel: () -> Unit) {
 
 /** Строка без перехода: значок, название, подпись и значение справа (`SystemRow` iPhone). */
 @Composable
-internal fun InfoRow(icon: Int, title: String, subtitle: String?, value: String?, modifier: Modifier = Modifier) {
+internal fun InfoRow(icon: Int, title: String, subtitle: String?, value: String?, modifier: Modifier = Modifier, tint: Color? = null) {
     Row(
         modifier.fillMaxWidth().heightIn(min = InfoRowHeight).padding(horizontal = Sp.s4, vertical = Sp.s2),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(Sp.s4),
     ) {
-        Icon(painterResource(icon), contentDescription = null, tint = Theme.textSecondary, modifier = Modifier.size(IconSide))
+        Icon(painterResource(icon), contentDescription = null, tint = tint ?: Theme.textSecondary, modifier = Modifier.size(IconSide))
         Column(Modifier.weight(1f)) {
-            Text(title, style = TypeScale.body.style(), color = Theme.text, maxLines = 1)
+            Text(title, style = TypeScale.body.style(), color = tint ?: Theme.text, maxLines = 1)
             if (subtitle != null) Text(subtitle, style = TypeScale.small.style(), color = Theme.textSecondary, maxLines = 1)
         }
         if (value != null) {

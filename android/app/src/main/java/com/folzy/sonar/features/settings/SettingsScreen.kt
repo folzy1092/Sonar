@@ -2,6 +2,7 @@ package com.folzy.sonar.features.settings
 
 import android.content.Context
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.calculateEndPadding
@@ -16,6 +17,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -61,8 +63,10 @@ fun SettingsScreen(
     val accountState by account.state.collectAsState()
     var showSignIn by remember { mutableStateOf(false) }
     val direction = LocalLayoutDirection.current
+    Box(modifier.fillMaxSize()) {
+    ProfileBackdrop(Modifier.align(Alignment.TopStart))
     LazyColumn(
-        modifier = modifier.fillMaxSize(),
+        modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(
             start = Theme.gutter + contentPadding.calculateStartPadding(direction),
             end = Theme.gutter + contentPadding.calculateEndPadding(direction),
@@ -79,7 +83,7 @@ fun SettingsScreen(
                 modifier = Modifier.padding(start = Sp.s1, top = Sp.s2),
             )
         }
-        item { AccountCard(account, accountState, onSignIn = { showSignIn = true }) }
+        item { AccountCard(account, accountState, onSignIn = { showSignIn = true }, tint = profileTint()) }
         item {
             SettingsSection(title = t("Аккаунт")) {
                 LinkRow(icon = R.drawable.ic_stats, title = t("Статистика"), value = null, onClick = onOpenStats)
@@ -133,6 +137,7 @@ fun SettingsScreen(
             }
         }
         item { ReportLogSection() }
+    }
     }
     if (showSignIn) SignInDialog(account, onDismiss = { showSignIn = false })
 }

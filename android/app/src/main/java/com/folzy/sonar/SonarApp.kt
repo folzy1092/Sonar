@@ -95,6 +95,8 @@ import com.folzy.sonar.core.sync.HttpSyncTransport
 import com.folzy.sonar.core.sync.LikesSyncAdapter
 import com.folzy.sonar.core.sync.PlaylistSyncAdapter
 import com.folzy.sonar.core.sync.PrivacySyncAdapter
+import com.folzy.sonar.core.sync.ProfileLookSyncAdapter
+import com.folzy.sonar.core.account.ProfileLookStore
 import com.folzy.sonar.core.sync.SyncAdapter
 import com.folzy.sonar.core.sync.SyncEngine
 import com.folzy.sonar.core.sync.SyncService
@@ -170,6 +172,9 @@ class SonarApp : Application() {
 
     /** Настройки `privacy.*` (Аккаунт → Приватность): в `SharedPreferences` "settings", с сервером едут синком (`PrivacySyncAdapter`). */
     val privacy: PrivacyStore by lazy { PrivacyStore(PrefsPrivacyPersistence(getSharedPreferences(SETTINGS_PREFS, Context.MODE_PRIVATE))) }
+
+    /** Оформление профиля с ПК (`profile.background`, `profile.color`): только читаем, едет синком (`ProfileLookSyncAdapter`). */
+    val profileLook: ProfileLookStore by lazy { ProfileLookStore(File(filesDir, "profile_look.json")) }
 
     /**
      * Треки, которые SoundCloud удалил (метка ✕ в строке). Помнятся в `SharedPreferences` — как iOS `UserDefaults` в
@@ -499,6 +504,7 @@ class SonarApp : Application() {
             syncService.stopAndForget()
             // `privacy.*` — копия настроек аккаунта: движок уже отцеплен (onChange снят), стираем без отправки; после входа pull вернёт настоящие
             privacy.clear()
+            profileLook.clear()
         }
     }
 
@@ -515,6 +521,7 @@ class SonarApp : Application() {
             TrackPrefsSyncAdapter(library),
             PlaylistSyncAdapter(playlists, now),
             PrivacySyncAdapter(privacy),
+            ProfileLookSyncAdapter(profileLook),
         )
         return SyncEngine(
             deviceId = sessionVault.deviceId,
@@ -840,6 +847,9 @@ class SonarApp : Application() {
 
         /** Настройки приватности `privacy.*`. */
         val privacy: PrivacyStore get() = instance.privacy
+
+        /** Оформление профиля с ПК: фон и цвет. */
+        val profileLook: ProfileLookStore get() = instance.profileLook
 
         /** Суточная сводка Sonar Mix и сведения: хуки волны, сведения и оценок переходов. */
         val telemetry: TelemetryLive get() = instance.telemetry

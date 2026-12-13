@@ -11,7 +11,9 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
@@ -27,6 +29,7 @@ import com.folzy.sonar.ui.components.ListGlow
 import com.folzy.sonar.ui.components.ListGlowSpec
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.collectAsState
@@ -333,6 +336,8 @@ fun NavHost(
         holder.SaveableStateProvider(page.key) {
             val nested = page.entry.id != NavStacks.rootEntry(page.tab).id
             val animating = transition.isRunning
+            val slot = remember { HeaderSlot() }
+            CompositionLocalProvider(LocalHeaderSlot provides slot) {
             Box(
                 Modifier
                     .fillMaxSize()
@@ -348,10 +353,12 @@ fun NavHost(
                         title = headerTitle(page.entry.route),
                         capsule = capsuleTitle(page.entry.route),
                         glow = glow,
+                        slot = slot,
                         onBack = onBack,
                         statusBar = statusBar,
                     )
                 }
+            }
             }
         }
     }
@@ -393,19 +400,19 @@ private fun threadTitle(id: String): String? {
 }
 
 @Composable
-private fun NavHeader(title: String?, capsule: String?, glow: ListGlowSpec?, onBack: () -> Unit, statusBar: Dp) {
+private fun NavHeader(title: String?, capsule: String?, glow: ListGlowSpec?, slot: HeaderSlot, onBack: () -> Unit, statusBar: Dp) {
     // шапка закрашена фоном, чтобы строки под ней не просвечивали; у страниц с цветом сверху поверх фона — тот же цвет,
     // он стоит наверху страницы, швов под строкой состояния нет (как `ListGlowStrip` на iPhone)
     Box(Modifier.fillMaxWidth().background(Theme.background)) {
         if (glow != null) {
             Box(Modifier.matchParentSize().clipToBounds()) { ListGlow(glow, Modifier.wrapContentHeight(align = Alignment.Top, unbounded = true)) }
         }
-        NavHeaderRow(title, capsule, onBack, statusBar)
+        NavHeaderRow(title, capsule, slot, onBack, statusBar)
     }
 }
 
 @Composable
-private fun NavHeaderRow(title: String?, capsule: String?, onBack: () -> Unit, statusBar: Dp) {
+private fun NavHeaderRow(title: String?, capsule: String?, slot: HeaderSlot, onBack: () -> Unit, statusBar: Dp) {
     Row(
         Modifier
             .fillMaxWidth()
@@ -443,6 +450,12 @@ private fun NavHeaderRow(title: String?, capsule: String?, onBack: () -> Unit, s
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(start = Sp.s3),
             )
+        }
+        // кнопки справа, которые экран положил через `HeaderActions` (меню списка, поиск)
+        val actions = slot.content
+        if (actions != null) {
+            if (capsule == null) Spacer(Modifier.weight(1f))
+            Row(Modifier.padding(start = Sp.s3), horizontalArrangement = Arrangement.spacedBy(Sp.s2), verticalAlignment = Alignment.CenterVertically) { actions() }
         }
     }
 }

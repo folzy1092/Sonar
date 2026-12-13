@@ -30,6 +30,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import com.folzy.sonar.app.nav.HeaderActions
+import com.folzy.sonar.ui.components.MenuItem
+import com.folzy.sonar.ui.components.PopupMenu
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -67,6 +72,7 @@ class ListUndo(val text: String, val visibleMs: Long = UNDO_VISIBLE_MS, val onUn
  * @param removeInMenu «Удалить из плейлиста» в меню трека (свой плейлист); убирает так же, как свайп, с «Отменить».
  * @param placeholder вместо строк и «пусто»: каркас или ошибка, пока треки читаются (плейлист сервиса).
  * @param titleInHeader название уже в капсуле шапки (`capsuleTitle`): крупного заголовка в теле нет, как у обычных плейлистов iPhone.
+ * @param headerMenu «⋯» списка: стоит справа в шапке страницы (у iPhone — закреплённая панель «‹ название ⋯»), не в ряду кнопок.
  * @param kicker строка между названием и числом треков (умный плейлист: «из Любимых · 2 условия»); `null` — нет.
  */
 @Composable
@@ -87,6 +93,7 @@ fun TrackListScreen(
     placeholder: (@Composable () -> Unit)? = null,
     kicker: String? = null,
     titleInHeader: Boolean = false,
+    headerMenu: (@Composable (showUndo: (ListUndo) -> Unit) -> Unit)? = null,
     actions: @Composable RowScope.(showUndo: (ListUndo) -> Unit) -> Unit = {},
 ) {
     val listState = rememberLazyListState()
@@ -95,7 +102,15 @@ fun TrackListScreen(
     val showRemoval = { removal: UndoRemoval? ->
         undo = removal?.let { ListUndo(t("Убрано из «{name}»", mapOf("name" to title))) { onUndo(it) } }
     }
-    val keys = remember(tracks) { TrackListLogic.keys(tracks) }
+    var searching by remember { mutableStateOf(false) }
+    var query by remember { mutableStateOf("") }
+    var source by remember { mutableStateOf(SourceFilter.All) }
+    // что видно при поиске и фильтре сервиса: номера в полном списке (убирать и «Отменить» работают по ним)
+    val view = remember(tracks, query, source, searching) { TrackListLogic.view(tracks, if (searching) query else "", source) }
+    val shown = remember(view, tracks) { view.map { tracks[it] } }
+    val filtering = view.size != tracks.size
+    val keys = remember(shown) { TrackListLogic.keys(shown) }
+    if (headerMenu != null) HeaderActions { headerMenu { undo = it } }
     Box(modifier.fillMaxSize()) {
         LazyColumn(
             state = listState,
@@ -103,26 +118,44 @@ fun TrackListScreen(
             contentPadding = PaddingValues(top = env.padding.calculateTopPadding(), bottom = env.padding.calculateBottomPadding()),
         ) {
             item(key = "header") {
-                ListHeader(title, titleInHeader, subtitle, kicker, art, tracks, onPlay, actions, { undo = it }, Modifier.padding(horizontal = PageGutter))
+                ListHeader(
+                    title, titleInHeader, subtitle, kicker, art, tracks, onPlay, actions, { undo = it },
+                    find = if (tracks.isNotEmpty() && placeholder == null) {
+                        FindState(searching, query, source, { searching = !searching; if (!searching) query = "" }, { query = it }, { source = it })
+                    } else {
+                        null
+                    },
+                    modifier = Modifier.padding(horizontal = PageGutter),
+                )
             }
             if (placeholder != null) {
                 item(key = "placeholder") { placeholder() }
             } else if (empty != null) {
                 item(key = "empty") { EmptyList(empty, Modifier.padding(horizontal = PageGutter)) }
+            } else if (filtering && shown.isEmpty()) {
+                item(key = "nothing") {
+                    Text(
+                        text = t("Ничего не нашлось"),
+                        style = TypeScale.small.style(),
+                        color = Theme.textSecondary,
+                        modifier = Modifier.padding(horizontal = PageGutter).padding(top = Sp.s6),
+                    )
+                }
             } else {
                 item(key = "gap") { Box(Modifier.height(ListGap)) }
-                items(tracks.size, key = { keys[it] }) { index ->
-                    val track = tracks[index]
+                items(shown.size, key = { keys[it] }) { index ->
+                    val track = shown[index]
+                    val origin = view[index]
                     val row = @Composable {
                         TrackRow(
                             track,
-                            onClick = { onPlay(tracks, index) },
+                            onClick = { onPlay(shown, index) },
                             playing = track.ref == currentRef,
-                            onRemove = if (removeInMenu) ({ showRemoval(onRemove(index, track)) }) else null,
+                            onRemove = if (removeInMenu) ({ showRemoval(onRemove(origin, track)) }) else null,
                             modifier = Modifier.background(Theme.background).padding(horizontal = PageGutter),
                         )
                     }
-                    if (removable) SwipeToRemove(onRemove = { showRemoval(onRemove(index, track)) }, content = row) else row()
+                    if (removable) SwipeToRemove(onRemove = { showRemoval(onRemove(origin, track)) }, content = row) else row()
                 }
             }
         }
@@ -157,6 +190,7 @@ private fun ListHeader(
     onPlay: (List<Track>, Int) -> Unit,
     actions: @Composable RowScope.(showUndo: (ListUndo) -> Unit) -> Unit,
     showUndo: (ListUndo) -> Unit,
+    find: FindState?,
     modifier: Modifier = Modifier,
 ) {
     Column(modifier.fillMaxWidth()) {
@@ -181,14 +215,23 @@ private fun ListHeader(
                 modifier = Modifier.padding(top = Sp.s1),
             )
         }
-        Text(
-            text = subtitle,
-            style = TypeScale.small.style(),
-            color = Theme.textSecondary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(top = if (titleInHeader) Sp.s4 else Sp.s1),
-        )
+        Row(
+            Modifier.fillMaxWidth().padding(top = if (titleInHeader) Sp.s4 else Sp.s1),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = subtitle,
+                style = TypeScale.small.style(),
+                color = Theme.textSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            if (find != null) FindButtons(find)
+        }
+        if (find != null && find.searching) {
+            LibrarySearchField(find.query, find.onQuery, Modifier.padding(top = Sp.s3), hint = t("Найти в списке"))
+        }
         Row(
             Modifier.fillMaxWidth().padding(top = Sp.s5),
             horizontalArrangement = Arrangement.spacedBy(Sp.s3),
@@ -270,6 +313,59 @@ internal fun UndoBar(text: String, onUndo: () -> Unit, modifier: Modifier = Modi
         )
         Box(Modifier.height(Ctl.m).pressable(scale = 0.95f, onClick = onUndo).padding(horizontal = Sp.s3), contentAlignment = Alignment.Center) {
             Text(text = actionLabel, style = TypeScale.small.style(FontWeight.SemiBold), color = Theme.accent, maxLines = 1)
+        }
+    }
+}
+
+/** Поиск по списку и фильтр по сервису: состояние живёт в экране списка. */
+private class FindState(
+    val searching: Boolean,
+    val query: String,
+    val source: SourceFilter,
+    val onToggle: () -> Unit,
+    val onQuery: (String) -> Unit,
+    val onSource: (SourceFilter) -> Unit,
+)
+
+/** Две кнопки справа от «N треков»: фильтр по сервису (акцентом, если включён) и поиск. */
+@Composable
+private fun FindButtons(find: FindState) {
+    var open by remember { mutableStateOf(false) }
+    Row(horizontalArrangement = Arrangement.spacedBy(Sp.s1), verticalAlignment = Alignment.CenterVertically) {
+        Box {
+            Box(
+                Modifier
+                    .size(Ctl.m)
+                    .pressable(scale = 0.9f, onClick = { open = true })
+                    .semantics { contentDescription = t("Фильтр по сервису") },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    painterResource(R.drawable.ic_sort_lines),
+                    contentDescription = null,
+                    tint = if (find.source == SourceFilter.All) Theme.text else Theme.accent,
+                    modifier = Modifier.size(24.dp),
+                )
+            }
+            PopupMenu(
+                expanded = open,
+                onDismiss = { open = false },
+                items = SourceFilter.entries.map { MenuItem(sourceTitle(it), onClick = { find.onSource(it) }, selected = it == find.source) },
+            )
+        }
+        Box(
+            Modifier
+                .size(Ctl.m)
+                .pressable(scale = 0.9f, onClick = find.onToggle)
+                .semantics { contentDescription = if (find.searching) t("Закрыть") else t("Поиск в списке") },
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                painterResource(if (find.searching) R.drawable.ic_close else R.drawable.ic_search),
+                contentDescription = null,
+                tint = if (find.searching) Theme.accent else Theme.text,
+                modifier = Modifier.size(24.dp),
+            )
         }
     }
 }

@@ -97,9 +97,9 @@ fun ServicePlaylistScreen(
             titleInHeader = true,
             removable = false,
             placeholder = placeholderFor(state, model::retry),
+            headerMenu = { showUndo -> if (loaded != null) ListToolsMenu(shownTitle, tracks, dupes = null, showUndo = showUndo) },
             actions = {
                 DownloadAllButton(tracks)
-                if (loaded != null) ListToolsMenu(shownTitle, tracks, dupes = null)
                 if (loaded != null && !offline && ServicePlaylistLogic.canSave(tracks.size)) {
                     SaveToMineButton(store, ref, shownTitle, tracks, onOpenPlaylist, onSaved = { saved = it })
                 }

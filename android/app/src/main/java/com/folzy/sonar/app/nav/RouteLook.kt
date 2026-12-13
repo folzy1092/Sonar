@@ -1,8 +1,13 @@
 package com.folzy.sonar.app.nav
 
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
 import com.folzy.sonar.SonarApp
@@ -43,4 +48,22 @@ fun listGlowFor(route: Route): ListGlowSpec? = when (route) {
     }
     Route.Downloaded -> ListGlowSpec(listOf(DownloadedGreen))
     else -> null
+}
+
+/** Место справа в шапке страницы: экран кладёт туда кнопки через [HeaderActions] (у iPhone это закреплённая панель «‹ … ⋯»). */
+class HeaderSlot {
+    var content by mutableStateOf<(@Composable () -> Unit)?>(null)
+}
+
+val LocalHeaderSlot = staticCompositionLocalOf<HeaderSlot?> { null }
+
+/** Кнопки справа в шапке этой страницы; пока экран на месте — они там, ушёл — пропали. Вне навигации ничего не делает. */
+@Composable
+fun HeaderActions(content: @Composable () -> Unit) {
+    val slot = LocalHeaderSlot.current ?: return
+    val latest by rememberUpdatedState(content)
+    DisposableEffect(slot) {
+        slot.content = { latest() }
+        onDispose { slot.content = null }
+    }
 }

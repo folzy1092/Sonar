@@ -95,8 +95,8 @@ fun PlaylistScreen(
         removable = !offline,
         titleInHeader = true,
         removeInMenu = !offline,
-        actions = { showUndo ->
-            DownloadAllButton(tracks)
+        actions = { DownloadAllButton(tracks) },
+        headerMenu = { showUndo ->
             when {
                 current == null -> Unit
                 // свой плейлист: «⋯» с правками и инструментами списка

@@ -155,6 +155,8 @@ fun SmartPlaylistScreen(
         placeholder = if (outcome is SmartOutcome.Tracks && tracks.isNotEmpty()) null else ({ SmartPlaceholder(outcome) }),
         actions = {
             CircleButton(R.drawable.ic_sliders, t("Изменить правила"), onClick = ::openEditor, size = Ctl.l)
+        },
+        headerMenu = {
             Box {
                 CircleButton(R.drawable.ic_more_h, t("Ещё"), onClick = { menu = true }, size = Ctl.l)
                 PopupMenu(
