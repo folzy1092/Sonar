@@ -1,7 +1,7 @@
 ---
 // Макет экранов `#shots` (RELEASE_1.0 §С1; SITE.md §3.2): вместо картинок — живая HTML/CSS-копия ПК и двух iPhone.
 // Компоновка та же: ПК крупно, два iPhone внахлёст справа внизу поверх него; на узком экране ПК сверху, телефоны под ним.
-// Обложки — градиенты (`.mk-cv--N`), треки и исполнители выдуманные. Весь макет декоративный: одна подпись для скринридера.
+// Обложки — настоящие (`.mk-cv--N` → `public/shots/cv-N.jpg`), треки и исполнители тоже настоящие. Весь макет декоративный: одна подпись для скринридера.
 import { useT, type Lang } from '../../i18n'
 import MockPc from './mock/MockPc.astro'
 import MockPhoneHome from './mock/MockPhoneHome.astro'
@@ -61,15 +61,18 @@ const { t } = useT(lang)
     box-shadow: 0 24px 60px -18px rgba(0, 0, 0, 0.85), 0 0 0 3px var(--surface-2);
   }
 
-  /* Обложки макета: только градиенты, приглушённые, у каждой своя форма. */
-  :global(.mk-cv--1) { background: radial-gradient(circle at 68% 32%, rgba(255, 255, 255, 0.24) 0 20%, transparent 21%), linear-gradient(150deg, #3f5280, #19213b); }
-  :global(.mk-cv--2) { background: repeating-linear-gradient(115deg, rgba(255, 255, 255, 0.1) 0 9%, transparent 9% 18%), linear-gradient(160deg, #80503f, #2b1813); }
-  :global(.mk-cv--3) { background: radial-gradient(circle at 30% 100%, rgba(255, 255, 255, 0.2) 0 38%, transparent 39%), linear-gradient(160deg, #35705e, #132b25); }
-  :global(.mk-cv--4) { background: radial-gradient(circle at 50% 50%, transparent 0 22%, rgba(255, 255, 255, 0.16) 23% 40%, transparent 41%), linear-gradient(135deg, #6f3d5f, #25131f); }
-  :global(.mk-cv--5) { background: linear-gradient(135deg, #7a7140 0 50%, #3b3719 50%); }
-  :global(.mk-cv--6) { background: radial-gradient(circle at 80% 85%, rgba(255, 255, 255, 0.2) 0 30%, transparent 31%), linear-gradient(200deg, #50407a, #1a1430); }
-  :global(.mk-cv--7) { background: repeating-linear-gradient(0deg, rgba(255, 255, 255, 0.09) 0 8%, transparent 8% 16%), linear-gradient(135deg, #3d6a7a, #14262d); }
-  :global(.mk-cv--8) { background: radial-gradient(circle at 25% 25%, rgba(255, 255, 255, 0.2) 0 24%, transparent 25%), linear-gradient(135deg, #7a4a4a, #2c1818); }
+  /* Обложки макета: настоящие обложки треков SoundCloud (public/shots/cv-N.jpg, 360 px). */
+  :global(.mk-cv) { background-color: var(--surface-2); background-size: cover; background-position: center; }
+  :global(.mk-cv--1) { background-image: url('/shots/cv-1.jpg'); }
+  :global(.mk-cv--2) { background-image: url('/shots/cv-2.jpg'); }
+  :global(.mk-cv--3) { background-image: url('/shots/cv-3.jpg'); }
+  :global(.mk-cv--4) { background-image: url('/shots/cv-4.jpg'); }
+  :global(.mk-cv--5) { background-image: url('/shots/cv-5.jpg'); }
+  :global(.mk-cv--6) { background-image: url('/shots/cv-6.jpg'); }
+  :global(.mk-cv--7) { background-image: url('/shots/cv-7.jpg'); }
+  :global(.mk-cv--8) { background-image: url('/shots/cv-8.jpg'); }
+  :global(.mk-cv--9) { background-image: url('/shots/cv-9.jpg'); }
+  :global(.mk-cv--10) { background-image: url('/shots/cv-10.jpg'); }
   :global(.mk-cv--fav) { background: linear-gradient(135deg, #6a6a76, #2a2a31); }
 
   /* Широкий экран: телефоны поверх ПК, справа внизу, второй чуть правее и ниже. */

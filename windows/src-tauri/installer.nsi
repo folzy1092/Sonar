@@ -1069,22 +1069,6 @@ Function CreateOrUpdateStartMenuShortcut
     Return
   ${EndIf}
 
-  ; Обновление поверх: уже существующий ярлык пересоздаём, чтобы Windows перечитала
-  ; sonar.VisualElementsManifest.xml (плитка «Пуска» кэшируется по ярлыку, RELEASE_1.0 §Б3)
-  ${If} $UpdateMode = 1
-    !if "${STARTMENUFOLDER}" != ""
-      ${If} ${FileExists} "$SMPROGRAMS\$AppStartMenuFolder\${PRODUCTNAME}.lnk"
-        CreateShortcut "$SMPROGRAMS\$AppStartMenuFolder\${PRODUCTNAME}.lnk" "$INSTDIR\${MAINBINARYNAME}.exe"
-        !insertmacro SetLnkAppUserModelId "$SMPROGRAMS\$AppStartMenuFolder\${PRODUCTNAME}.lnk"
-      ${EndIf}
-    !else
-      ${If} ${FileExists} "$SMPROGRAMS\${PRODUCTNAME}.lnk"
-        CreateShortcut "$SMPROGRAMS\${PRODUCTNAME}.lnk" "$INSTDIR\${MAINBINARYNAME}.exe"
-        !insertmacro SetLnkAppUserModelId "$SMPROGRAMS\${PRODUCTNAME}.lnk"
-      ${EndIf}
-    !endif
-  ${EndIf}
-
   ; Skip creating shortcut if in update mode or no shortcut mode
   ; but always create if migrating from wix
   ${If} $WixMode = 0

@@ -13,9 +13,9 @@ const { lang } = Astro.props
 const { t } = useT(lang)
 
 const charts = [
-  { name: t('Свет в окне'), artist: t('Серебряный день'), cv: 1 },
-  { name: t('Тёплые стены'), artist: t('Тёплый шум'), cv: 2 },
-  { name: t('Малый прибой'), artist: t('Малые волны'), cv: 4 },
+  { name: 'gates', artist: 'cowboyclicker', cv: 1 },
+  { name: 'coinflip', artist: 'cowboyclicker', cv: 2 },
+  { name: 'eyes on tv', artist: '#keyoo', cv: 5 },
 ]
 const tabs = [
   { name: t('Главная'), icon: 'mc:home-4-fill' },
@@ -61,7 +61,7 @@ const tabs = [
 
   <div class="mini">
     <span class="mini__cv mk-cv mk-cv--1"></span>
-    <span class="mini__tx"><b>{t('Свет в окне')}</b><i>{t('Серебряный день')}</i></span>
+    <span class="mini__tx"><b>gates</b><i>cowboyclicker</i></span>
     <span class="mini__play"><span class="ic"><Icon name="mc:play-fill" size={16} /></span></span>
   </div>
 
