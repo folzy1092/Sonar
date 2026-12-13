@@ -840,21 +840,43 @@ struct FullPlayerView: View {
     }
 
     /// Обложка на весь экран, к низу — в чёрный.
+    /// Вид «Большой»: обложка на весь экран. От места, где начинается название (`largeBlurStart` — доля высоты), под ней
+    /// проявляется её же размытая копия, к низу — сильнее, плюс лёгкое затемнение под кнопки (просьба владельца 2026-12-13:
+    /// «на весь экран, а снизу размытие примерно на 50%»).
     private var background: some View {
         GeometryReader { proxy in
-            ZStack(alignment: .bottom) {
+            let cover = CoverImage(url: engine.current?.coverURL, cornerRadius: 0)
+                .frame(width: proxy.size.width, height: proxy.size.height)
+                // фон «Большой» и есть обложка: при свайпе едет чуть-чуть, а смена трека — сразу, без затухания (Э5)
+                .offset(x: coverShift * 0.2)
+                .id(engine.current?.ref)
+            ZStack {
                 Color.black
-                CoverImage(url: engine.current?.coverURL, cornerRadius: 0)
-                    .frame(width: proxy.size.width, height: proxy.size.height * 0.72)
-                    .frame(maxHeight: .infinity, alignment: .top)
-                    // фон «Большой» и есть обложка: при свайпе едет чуть-чуть, а смена трека — сразу, без затухания (Э5)
-                    .offset(x: coverShift * 0.2)
-                    .id(engine.current?.ref)
-                LinearGradient(colors: [.clear, .black.opacity(0.6), .black], startPoint: .init(x: 0.5, y: 0.35), endPoint: .init(x: 0.5, y: 0.78))
+                cover
+                cover
+                    .blur(radius: Self.largeBlurRadius)
+                    // край размытия не должен светлеть прозрачной каймой
+                    .scaleEffect(1.06)
+                    .mask(
+                        LinearGradient(
+                            stops: [.init(color: .clear, location: Self.largeBlurStart),
+                                    .init(color: .black.opacity(Self.largeBlurBottom), location: 1)],
+                            startPoint: .top, endPoint: .bottom)
+                    )
+                LinearGradient(colors: [.clear, .black.opacity(Self.largeShade)],
+                               startPoint: .init(x: 0.5, y: Self.largeBlurStart), endPoint: .bottom)
             }
+            .frame(width: proxy.size.width, height: proxy.size.height)
+            .clipped()
         }
         .ignoresSafeArea()
     }
+
+    /// С какой доли высоты экрана начинается размытие (там название), сила размытия внизу (0…1), радиус и затемнение низа.
+    private static let largeBlurStart: CGFloat = 0.58
+    private static let largeBlurBottom: Double = 0.85
+    private static let largeBlurRadius: CGFloat = 22
+    private static let largeShade: Double = 0.8
 
     private var topBar: some View {
         HStack {

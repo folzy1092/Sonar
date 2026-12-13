@@ -1,6 +1,6 @@
 ---
-// Макет iPhone «Плеер» кодом (RELEASE_1.0 §С1) — по настоящему экрану `FullPlayerView`, вид «Стандартный»: обложка
-// по центру в рамке на размытом фоне из неё; шапка (свернуть, чип «откуда играет», ⋮); название, исполнитель с аватаром,
+// Макет iPhone «Плеер» кодом (RELEASE_1.0 §С1) — по настоящему экрану `FullPlayerView`, вид «Большой»: обложка на
+// весь экран, от названия вниз под ней проявляется её размытая копия (`FullPlayerView.background`); шапка (свернуть, чип «откуда играет», ⋮); название, исполнитель с аватаром,
 // плашка качества, строка текста; полоска, время, «Далее»; капсула транспорта и две капсулы-группы.
 // Размеры — доли ширины (`--u` = 1/300). Декоративный: родитель — `aria-hidden`. Трек и обложка настоящие.
 import { useT, type Lang } from '../../../i18n'
@@ -15,7 +15,9 @@ const { t } = useT(lang)
 ---
 
 <div class="ph">
-  <div class="bd"><div class="bd__img mk-cv mk-cv--4"></div></div>
+  <div class="art mk-cv mk-cv--4"></div>
+  <div class="art art--blur mk-cv mk-cv--4"></div>
+  <div class="shade"></div>
 
   <div class="top">
     <span class="top__btn"><span class="ic"><Icon name="mc:down-line" size={28} /></span></span>
@@ -26,8 +28,6 @@ const { t } = useT(lang)
     </span>
     <span class="top__btn"><span class="ic"><Icon name="mc:more-2-fill" size={26} /></span></span>
   </div>
-
-  <div class="stage"><div class="cover mk-cv mk-cv--4"></div></div>
 
   <div class="low">
     <div class="meta">
@@ -92,10 +92,15 @@ const { t } = useT(lang)
   .ic { display: inline-flex; width: 1em; height: 1em; }
   .ic :global(svg) { width: 100%; height: 100%; }
 
-  /* Фон — размытая обложка, как `player.background = cover_blur`: крупно, размыто, поверх тёмный переход вниз. */
-  .bd { position: absolute; inset: 0; overflow: hidden; background: #0a0a0b; }
-  .bd__img { position: absolute; inset: -25% -25%; opacity: 0.7; filter: blur(calc(var(--u) * 28)) saturate(1.2); }
-  .bd::after { content: ''; position: absolute; inset: 0; background: linear-gradient(to bottom, rgba(0, 0, 0, 0.2), rgba(0, 0, 0, 0.45), rgba(0, 0, 0, 0.8)); }
+  /* Фон «Большой»: обложка на весь экран; от 58% высоты (там название) проявляется размытая копия, внизу — сильнее. */
+  .art { position: absolute; inset: 0; }
+  .art--blur {
+    inset: -3%;
+    filter: blur(calc(var(--u) * 7));
+    -webkit-mask-image: linear-gradient(to bottom, transparent 58%, rgba(0, 0, 0, 0.85) 100%);
+    mask-image: linear-gradient(to bottom, transparent 58%, rgba(0, 0, 0, 0.85) 100%);
+  }
+  .shade { position: absolute; inset: 0; background: linear-gradient(to bottom, transparent 40%, rgba(0, 0, 0, 0.55) 62%, rgba(0, 0, 0, 0.88)); }
 
   .top {
     position: relative;
@@ -122,12 +127,9 @@ const { t } = useT(lang)
   .ic--xs { font-size: calc(var(--u) * 9); }
   .ic--dim { color: var(--text-2); }
 
-  .stage { position: relative; flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; padding: calc(var(--u) * 10) calc(var(--u) * 22); }
-  .cover { height: 100%; max-width: 100%; aspect-ratio: 1; border-radius: calc(var(--u) * 17); box-shadow: 0 calc(var(--u) * 9) calc(var(--u) * 18) rgba(0, 0, 0, 0.45); }
-
   .low {
     position: relative;
-    margin: 0 calc(var(--u) * 22);
+    margin: auto calc(var(--u) * 22) 0;
     padding-bottom: calc(var(--u) * 12);
   }
 
