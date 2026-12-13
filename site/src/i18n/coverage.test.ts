@@ -1,5 +1,5 @@
 // Каждая строка интерфейса сайта переведена на en, uk, es, de и pl: тест собирает ключи из `t('…')` / `tn(n, '…')` в
-// исходниках и из данных (FAQ, документы, тарифы, скриншоты, статус) и сверяет со словарями.
+// исходниках и из данных (FAQ, документы, тарифы, статус) и сверяет со словарями.
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, test } from 'vitest'
@@ -10,7 +10,6 @@ import { LICENSE_GROUPS } from '../content/licenses'
 import { SERVICE_NAMES } from '../lib/services'
 import { PERKS } from '../lib/plans'
 import { SERVICE_GROUPS, SONAR_ROWS } from '../lib/status'
-import shots from '../../data/shots.json'
 
 const SRC = join(__dirname, '..')
 const CYRILLIC = /[А-Яа-яЁёІіЇїЄєҐґ]/
@@ -48,7 +47,6 @@ function dataKeys(): string[] {
     ...LICENSE_GROUPS.flatMap((g) => [g.title, ...g.items.flatMap((i) => (i.note ? [i.note] : []))]),
     ...Object.values(SERVICE_NAMES),
     ...PERKS,
-    ...shots.shots.map((s) => s.alt),
     ...SONAR_ROWS.map((r) => r.name),
     ...SERVICE_GROUPS.flatMap((g) => [g.title, ...g.rows.map((r) => r.name)]),
   ]

@@ -23,10 +23,10 @@ const LOGO_VIEWBOX = logoRaw.match(/viewBox="([^"]+)"/)?.[1] ?? '0 0 100 100'
     <div class="hero__text">
       <p class="eyebrow hero__kicker" data-reveal>{t('Музыкальный плеер для Windows, iPhone и Android')}</p>
       <h1 id="hero-title" class="hero__title" data-reveal style="--i: 1">
-        {t('Вся твоя музыка — в одном плеере')}
+        {t('Все твои музыкальные сервисы — в одном плеере')}
       </h1>
       <p class="lead hero__lead" data-reveal style="--i: 2">
-        {t('SoundCloud, Яндекс Музыка, YouTube Music и Spotify — в одном поиске, а лайки и плейлисты свои: треки из разных сервисов в одном списке.')}
+        {t('SoundCloud, Яндекс Музыка, YouTube Music и Spotify: поиск сразу везде, а лайки и плейлисты свои, с треками из разных сервисов в одном списке.')}
       </p>
 
       <div class="hero__cta" data-reveal style="--i: 3">
@@ -105,7 +105,7 @@ const LOGO_VIEWBOX = logoRaw.match(/viewBox="([^"]+)"/)?.[1] ?? '0 0 100 100'
     gap: clamp(24px, 4vw, 56px);
   }
   .hero__text { display: grid; gap: 22px; justify-items: start; }
-  .hero__title { font-size: clamp(36px, 6.2vw, 72px); letter-spacing: -0.02em; }
+  .hero__title { font-size: clamp(32px, 4.6vw, 60px); line-height: 1.08; text-wrap: balance; letter-spacing: -0.02em; }
   .hero__cta { display: flex; flex-wrap: wrap; gap: 12px; }
   .hero__services {
     display: flex;

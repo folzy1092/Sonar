@@ -95,7 +95,7 @@ const STAT_BARS = [34, 52, 41, 68, 59, 86, 72, 48, 64, 92, 77, 58]
   <div class="wrap">
     <div class="features__head" data-reveal>
       <p class="eyebrow">{t('Возможности')}</p>
-      <h2 id="features-title" class="h2">{t('Один плеер вместо пяти')}</h2>
+      <h2 id="features-title" class="h2">{t('Что есть в Sonar')}</h2>
       <p class="lead">{t('Поиск, очередь и медиатека общие для всех сервисов. Остальное — то, чего нам не хватало в их приложениях.')}</p>
     </div>
 
@@ -162,13 +162,17 @@ const STAT_BARS = [34, 52, 41, 68, 59, 86, 72, 48, 64, 92, 77, 58]
               {f.art === 'fallback' && (
                 <div class="fb">
                   <svg class="fb__lines" viewBox="0 0 240 120" preserveAspectRatio="none" focusable="false">
-                    {/* Sonar → вниз до середины, там развилка наискось: к SoundCloud оборвано, к Яндексу — рабочий путь (владелец 2026-12-07) */}
-                    <path class="fb__cut" d="M120 64 L100.7 77.4 M89.1 85.5 L71 98" />
-                    <path class="fb__cross" d="M89 74.5 L96 81.5 M96 74.5 L89 81.5" />
-                    <path class="fb__ok" d="M120 38 L120 64 L169 98" />
+                    {/* Sonar → вниз, ниже развилка наискось: к SoundCloud оборвано (длинный красный пунктир), к Яндексу — рабочий путь (владелец 2026-12-07, правка 2026-12-13) */}
+                    <path class="fb__cut" d="M110 56 L46 87" />
+                    <path class="fb__ok" d="M110 36 L110 56 L153 87" />
                   </svg>
                   <span class="fb__node fb__sonar"><Logo size={20} /></span>
-                  <span class="fb__node fb__src"><ServiceIcon id="sc" size={26} /></span>
+                  <span class="fb__node fb__src">
+                    <ServiceIcon id="sc" size={26} />
+                    <span class="fb__x">
+                      <svg viewBox="0 0 10 10" focusable="false"><path d="M2 2 L8 8 M8 2 L2 8" /></svg>
+                    </span>
+                  </span>
                   <span class="fb__node fb__dst"><ServiceIcon id="ym" size={26} /></span>
                 </div>
               )}
@@ -384,14 +388,14 @@ const STAT_BARS = [34, 52, 41, 68, 59, 86, 72, 48, 64, 92, 77, 58]
   .style__aa { font-family: var(--font-display); font-size: 30px; font-weight: 700; color: var(--text-2); }
 
   /* резерв */
-  /* Схема 240×120: Sonar сверху, под ним два сервиса. От Sonar линия идёт вниз до середины и расходится наискось: к первому
-     оборвана (красный пунктир, крест в разрыве линии), ко второму цела (зелёная). Размер держит пропорция, поэтому на телефоне схема просто уменьшается. */
-  .art-fallback { padding-block: 14px; }
+  /* Схема 240×120: Sonar сверху, под ним два сервиса, вся схема сдвинута влево. От Sonar линия идёт вниз и расходится наискось: к первому
+     оборвана (длинный красный пунктир, крест над плашкой упавшего сервиса — вне иконки), ко второму цела (зелёная). Размер держит пропорция,
+     поэтому на телефоне схема просто уменьшается. */
+  .art-fallback { padding-block: 10px 16px; }
   .fb { position: relative; height: 100%; aspect-ratio: 2 / 1; }
   .fb__lines { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
   .fb__lines path { fill: none; stroke-linecap: round; vector-effect: non-scaling-stroke; }
   .fb__cut { stroke: var(--down); stroke-width: 2; stroke-dasharray: 2 6; }
-  .fb__cross { stroke: var(--down); stroke-width: 2; }
   .fb__ok { stroke: var(--ok); stroke-width: 2.5; stroke-linejoin: round; }
   .fb__node {
     position: absolute;
@@ -402,11 +406,27 @@ const STAT_BARS = [34, 52, 41, 68, 59, 86, 72, 48, 64, 92, 77, 58]
     background: var(--surface-1);
     border: 1px solid var(--border);
   }
-  .fb__sonar { left: 50%; top: 16.7%; width: 38px; height: 36px; color: var(--text); }
-  .fb__src, .fb__dst { top: 81.7%; width: 42px; height: 42px; }
-  .fb__src { left: 20.8%; border-color: color-mix(in srgb, var(--down) 55%, transparent); }
-  .fb__src :global(img) { opacity: 0.4; filter: grayscale(1); }
-  .fb__dst { left: 79.2%; border-color: color-mix(in srgb, var(--ok) 55%, transparent); box-shadow: 0 0 0 4px color-mix(in srgb, var(--ok) 12%, transparent); }
+  .fb__sonar { left: 45.8%; top: 15%; width: 38px; height: 36px; color: var(--text); }
+  .fb__src, .fb__dst { top: 83.3%; width: 42px; height: 42px; }
+  .fb__src { left: 10%; border-color: color-mix(in srgb, var(--down) 55%, transparent); }
+  .fb__src :global(img) { opacity: 0.35; filter: grayscale(1); }
+  .fb__dst { left: 73.3%; border-color: color-mix(in srgb, var(--ok) 55%, transparent); box-shadow: 0 0 0 4px color-mix(in srgb, var(--ok) 12%, transparent); }
+  .fb__x {
+    position: absolute;
+    left: 50%;
+    bottom: calc(100% + 4px);
+    transform: translateX(-50%);
+    display: grid;
+    place-items: center;
+    width: 18px;
+    height: 18px;
+    border-radius: var(--r-pill);
+    background: var(--surface-1);
+    border: 1px solid var(--down);
+    color: var(--down);
+  }
+  .fb__x svg { width: 8px; height: 8px; }
+  .fb__x path { fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; }
 
   /* импорт */
   .imp { width: 100%; max-width: 300px; display: grid; gap: 14px; justify-items: center; }

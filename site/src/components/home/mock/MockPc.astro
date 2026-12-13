@@ -1,0 +1,329 @@
+---
+// Макет ПК-экрана «Главная» кодом (RELEASE_1.0 §С1): без картинок, размеры в долях ширины (`--u` = 1/1000 ширины),
+// поэтому масштабируется целиком. Декоративный: родитель — `aria-hidden`, кнопок нет, только span / div.
+import { useT, type Lang } from '../../../i18n'
+import Icon from '../../Icon.astro'
+import Logo from '../../Logo.astro'
+
+interface Props {
+  lang: Lang
+}
+
+const { lang } = Astro.props
+const { t, tn } = useT(lang)
+
+const tabs = [t('Главная'), t('Плеер'), t('Медиатека'), t('Вместе')]
+const cards = [
+  { name: t('Утренний микс'), sub: t('Обновлено сегодня'), cells: [1, 3, 5, 2] },
+  { name: t('Дорога домой'), sub: t('Из твоих лайков'), cells: [4, 6, 2, 7] },
+  { name: t('Тихий вечер'), sub: t('Обновлено сегодня'), cells: [8, 1, 6, 3] },
+  { name: t('Новое у друзей'), sub: t('От друзей'), cells: [5, 7, 4, 1] },
+  { name: t('Редкие находки'), sub: t('Из твоих лайков'), cells: [2, 8, 3, 6] },
+  { name: t('Для работы'), sub: t('Обновлено сегодня'), cells: [7, 4, 8, 5] },
+]
+---
+
+<div class="pc">
+  <div class="pc__ui">
+    <div class="bar">
+      <span class="logo"><Logo size={18} /></span>
+      <div class="tabs">
+        {tabs.map((name, i) => <span class={`tab${i === 0 ? ' tab--on' : ''}`}>{name}</span>)}
+      </div>
+      <div class="search">
+        <span class="ic ic--s"><Icon name="mc:search-line" size={14} /></span>
+        <span class="search__text">{t('Трек, исполнитель, команда…')}</span>
+        <span class="kbd">Ctrl K</span>
+      </div>
+    </div>
+
+    <div class="body">
+      <div class="hero">
+        <div class="hero__text">
+          <p class="hero__title"><span>{t('Мягкие ритмы для')}</span> <em>{t('вечера')}</em></p>
+          <p class="hero__cap">{t('Sonar Mix · Обычное')}</p>
+          <div class="hero__act">
+            <span class="listen"><span class="ic ic--s"><Icon name="mc:play-fill" size={14} /></span>{t('Слушать')}</span>
+            <span class="gear"><span class="ic ic--m"><Icon name="mc:settings-3-line" size={16} /></span></span>
+          </div>
+        </div>
+        <div class="hero__wave"><canvas data-mock-wave data-cols="34"></canvas></div>
+      </div>
+
+      <div>
+        <p class="sec">{t('Закреплённое')}</p>
+        <div class="pins">
+          <div class="pin">
+            <span class="pin__cv mk-cv mk-cv--fav"><span class="ic ic--m"><Icon name="mc:heart-fill" size={16} /></span></span>
+            <span class="pin__tx"><b>{t('Любимые')}</b><i>{tn(1284, '{n} трек|{n} трека|{n} треков')}</i></span>
+          </div>
+          <div class="pin">
+            <span class="pin__cv mk-cv mk-cv--3"></span>
+            <span class="pin__tx"><b>{t('Ночные маршруты')}</b><i>{t('Альбом · Серебряный день')}</i></span>
+          </div>
+        </div>
+      </div>
+
+      <div>
+        <p class="sec">{t('Для тебя')}</p>
+        <div class="rail">
+          {
+            cards.map((c) => (
+              <div class="card">
+                <span class="mosaic">{c.cells.map((n) => <span class={`mk-cv mk-cv--${n}`} />)}</span>
+                <b>{c.name}</b>
+                <i>{c.sub}</i>
+              </div>
+            ))
+          }
+        </div>
+      </div>
+    </div>
+
+    <div class="mini">
+      <div class="mini__now">
+        <span class="mini__cv mk-cv mk-cv--1"></span>
+        <span class="mini__tx"><b>{t('Свет в окне')}</b><i>{t('Серебряный день')}</i></span>
+      </div>
+      <div class="mini__mid">
+        <div class="mini__btns">
+          <span class="rb"><span class="ic ic--m ic--flip"><Icon name="mc:skip-forward-fill" size={16} /></span></span>
+          <span class="rb rb--play"><span class="ic ic--m"><Icon name="mc:play-fill" size={16} /></span></span>
+          <span class="rb"><span class="ic ic--m"><Icon name="mc:skip-forward-fill" size={16} /></span></span>
+        </div>
+        <div class="mini__prog"><i>1:24</i><span class="track"><span class="track__fill"></span></span><i>3:40</i></div>
+      </div>
+      <div class="mini__end"></div>
+    </div>
+  </div>
+</div>
+
+<style>
+  .pc {
+    container-type: inline-size;
+    position: relative;
+    aspect-ratio: 1296 / 811;
+    overflow: hidden;
+    background: var(--surface-0);
+    border: 1px solid var(--border);
+    border-radius: var(--r-xl);
+    box-shadow: 0 30px 80px -40px rgba(0, 0, 0, 0.9);
+    color: var(--text);
+    user-select: none;
+  }
+  .pc__ui {
+    --u: calc(100cqw / 1000);
+    display: flex;
+    flex-direction: column;
+    width: 100%;
+    height: 100%;
+    font-size: calc(var(--u) * 12);
+    line-height: 1.25;
+  }
+  b, i, em { font-style: normal; }
+  b { font-weight: 600; }
+
+  /* значки: размер задаёт обёртка */
+  .ic { display: inline-flex; flex: none; }
+  .ic :global(svg) { width: 100%; height: 100%; }
+  .ic--s { width: calc(var(--u) * 14); height: calc(var(--u) * 14); }
+  .ic--m { width: calc(var(--u) * 16); height: calc(var(--u) * 16); }
+  .ic--flip { transform: scaleX(-1); }
+
+  .bar {
+    display: flex;
+    align-items: center;
+    gap: calc(var(--u) * 22);
+    height: calc(var(--u) * 46);
+    padding: 0 calc(var(--u) * 20);
+    border-bottom: 1px solid var(--border);
+    flex: none;
+  }
+  .logo { display: inline-flex; height: calc(var(--u) * 18); }
+  .logo :global(svg) { height: 100%; width: auto; }
+  .tabs { display: flex; gap: calc(var(--u) * 4); }
+  .tab { padding: calc(var(--u) * 6) calc(var(--u) * 12); border-radius: var(--r-pill); color: var(--text-2); font-weight: 500; }
+  .tab--on { background: rgba(255, 255, 255, 0.09); color: var(--text); }
+  .search {
+    margin-left: auto;
+    display: flex;
+    align-items: center;
+    gap: calc(var(--u) * 8);
+    width: calc(var(--u) * 270);
+    height: calc(var(--u) * 28);
+    padding: 0 calc(var(--u) * 8) 0 calc(var(--u) * 12);
+    border-radius: var(--r-pill);
+    background: rgba(255, 255, 255, 0.06);
+    color: var(--text-3);
+    font-size: calc(var(--u) * 11.5);
+  }
+  .search__text { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .kbd {
+    padding: calc(var(--u) * 1) calc(var(--u) * 6);
+    border: 1px solid var(--border-strong);
+    border-radius: calc(var(--u) * 5);
+    font-size: calc(var(--u) * 9.5);
+    color: var(--text-3);
+    white-space: nowrap;
+  }
+
+  .body {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    gap: calc(var(--u) * 14);
+    padding: calc(var(--u) * 18) calc(var(--u) * 24) 0;
+    overflow: hidden;
+  }
+  .sec { margin: 0 0 calc(var(--u) * 8); font-size: calc(var(--u) * 13); font-weight: 600; }
+
+  .hero {
+    position: relative;
+    flex: none;
+    height: calc(var(--u) * 172);
+    display: flex;
+    align-items: center;
+    padding: 0 calc(var(--u) * 30);
+    border-radius: calc(var(--u) * 18);
+    background: var(--surface-1);
+    border: 1px solid var(--border);
+    overflow: hidden;
+  }
+  .hero__text { position: relative; z-index: 1; width: 52%; }
+  .hero__title {
+    margin: 0;
+    font-family: var(--font-display);
+    font-size: calc(var(--u) * 25);
+    font-weight: 600;
+    line-height: 1.18;
+    letter-spacing: -0.02em;
+    text-wrap: balance;
+  }
+  .hero__title span { color: rgba(245, 245, 246, 0.5); }
+  .hero__title em { color: #fff; }
+  .hero__cap { margin: calc(var(--u) * 10) 0 calc(var(--u) * 14); font-size: calc(var(--u) * 11); color: var(--text-3); }
+  .hero__act { display: flex; align-items: center; gap: calc(var(--u) * 10); }
+  .listen {
+    display: inline-flex;
+    align-items: center;
+    gap: calc(var(--u) * 6);
+    height: calc(var(--u) * 32);
+    padding: 0 calc(var(--u) * 16) 0 calc(var(--u) * 12);
+    border-radius: var(--r-pill);
+    background: #e6e6e9;
+    color: #0a0a0b;
+    font-weight: 600;
+    transition: background 160ms var(--ease), transform 160ms var(--ease);
+  }
+  .listen:hover { background: #fff; }
+  .listen:active { transform: scale(0.95); }
+  .gear {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: calc(var(--u) * 32);
+    height: calc(var(--u) * 32);
+    border-radius: 50%;
+    background: rgba(255, 255, 255, 0.08);
+    color: var(--text-2);
+    transition: background 160ms var(--ease), transform 160ms var(--ease);
+  }
+  .gear:hover { background: rgba(255, 255, 255, 0.15); color: var(--text); }
+  .gear:active { transform: scale(0.92); }
+  .hero__wave {
+    position: absolute;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    width: 54%;
+    color: rgba(245, 245, 246, 0.85);
+    -webkit-mask-image: linear-gradient(90deg, transparent, #000 28%);
+    mask-image: linear-gradient(90deg, transparent, #000 28%);
+  }
+  .hero__wave canvas { display: block; width: 100%; height: 100%; }
+
+  .pins { display: grid; grid-template-columns: 1fr 1fr; gap: calc(var(--u) * 10); }
+  .pin {
+    display: flex;
+    align-items: center;
+    gap: calc(var(--u) * 10);
+    height: calc(var(--u) * 50);
+    padding: 0 calc(var(--u) * 6);
+    border-radius: calc(var(--u) * 12);
+    background: var(--surface-1);
+    border: 1px solid var(--border);
+  }
+  .pin__cv {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: none;
+    width: calc(var(--u) * 38);
+    height: calc(var(--u) * 38);
+    border-radius: calc(var(--u) * 8);
+    color: #fff;
+  }
+  .pin__tx { display: grid; min-width: 0; }
+  .pin__tx b { font-size: calc(var(--u) * 12); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .pin__tx i { font-size: calc(var(--u) * 10.5); color: var(--text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+  .rail { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: calc(var(--u) * 12); }
+  .card {
+    display: grid;
+    min-width: 0;
+    transition: transform 200ms var(--ease);
+  }
+  .card:hover { transform: scale(1.04); }
+  .mosaic {
+    display: grid;
+    grid-template: 1fr 1fr / 1fr 1fr;
+    gap: calc(var(--u) * 2);
+    aspect-ratio: 1;
+    margin-bottom: calc(var(--u) * 7);
+    border-radius: calc(var(--u) * 10);
+    overflow: hidden;
+    background: var(--surface-2);
+  }
+  .card b { font-size: calc(var(--u) * 11.5); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .card i { font-size: calc(var(--u) * 10); color: var(--text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+  .mini {
+    flex: none;
+    display: grid;
+    grid-template-columns: 1fr auto 1fr;
+    align-items: center;
+    height: calc(var(--u) * 58);
+    padding: 0 calc(var(--u) * 20);
+    border-top: 1px solid var(--border);
+    background: rgba(255, 255, 255, 0.025);
+  }
+  .mini__now { display: flex; align-items: center; gap: calc(var(--u) * 10); min-width: 0; }
+  .mini__cv { flex: none; width: calc(var(--u) * 38); height: calc(var(--u) * 38); border-radius: calc(var(--u) * 7); }
+  .mini__tx { display: grid; min-width: 0; }
+  .mini__tx b { font-size: calc(var(--u) * 12); white-space: nowrap; }
+  .mini__tx i { font-size: calc(var(--u) * 10.5); color: var(--text-3); white-space: nowrap; }
+  .mini__mid { display: grid; justify-items: center; gap: calc(var(--u) * 5); }
+  .mini__btns { display: flex; align-items: center; gap: calc(var(--u) * 14); }
+  .rb {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: calc(var(--u) * 24);
+    height: calc(var(--u) * 24);
+    border-radius: 50%;
+    color: var(--text-2);
+    transition: background 160ms var(--ease), color 160ms var(--ease), transform 160ms var(--ease);
+  }
+  .rb:hover { background: rgba(255, 255, 255, 0.1); color: var(--text); }
+  .rb:active { transform: scale(0.88); }
+  .rb--play { background: #e6e6e9; color: #0a0a0b; }
+  .rb--play:hover { background: #fff; color: #0a0a0b; }
+  .mini__prog { display: flex; align-items: center; gap: calc(var(--u) * 8); font-size: calc(var(--u) * 9.5); color: var(--text-3); }
+  .track { width: calc(var(--u) * 190); height: calc(var(--u) * 3); border-radius: 99px; background: rgba(255, 255, 255, 0.14); overflow: hidden; }
+  .track__fill { display: block; width: 38%; height: 100%; background: var(--text); border-radius: 99px; }
+
+  @media (prefers-reduced-motion: reduce) {
+    .listen, .gear, .card, .rb { transition: none; }
+  }
+</style>
