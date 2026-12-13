@@ -150,6 +150,7 @@ fun SmartPlaylistScreen(
         onPlay = { list, index -> onPlay(list, index, title) },
         onRemove = { _, _ -> null },
         onUndo = {},
+        titleInHeader = true,
         removable = false,
         placeholder = if (outcome is SmartOutcome.Tracks && tracks.isNotEmpty()) null else ({ SmartPlaceholder(outcome) }),
         actions = {

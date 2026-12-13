@@ -5,6 +5,7 @@ name: Android
 # и `android-latest` на GitHub (по образцу ios.yml). Без секрета job пропускается. Выпускает сборку владелец
 # в админке / боте, как у iPhone; на PR релиз не делается.
 on:
+  workflow_dispatch:
   push:
     branches: [main]
     paths:

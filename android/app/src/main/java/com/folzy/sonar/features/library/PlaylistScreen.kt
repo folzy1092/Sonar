@@ -93,6 +93,7 @@ fun PlaylistScreen(
         onRemove = { index, track -> TrackListLogic.undoFor(backend.remove(index, track)) },
         onUndo = { backend.restore(it.spots) },
         removable = !offline,
+        titleInHeader = true,
         removeInMenu = !offline,
         actions = { showUndo ->
             DownloadAllButton(tracks)

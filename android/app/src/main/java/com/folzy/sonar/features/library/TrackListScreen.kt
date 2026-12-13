@@ -66,6 +66,7 @@ class ListUndo(val text: String, val visibleMs: Long = UNDO_VISIBLE_MS, val onUn
  * @param removable свайп «убрать» у строк; у чужого плейлиста сервиса его нет.
  * @param removeInMenu «Удалить из плейлиста» в меню трека (свой плейлист); убирает так же, как свайп, с «Отменить».
  * @param placeholder вместо строк и «пусто»: каркас или ошибка, пока треки читаются (плейлист сервиса).
+ * @param titleInHeader название уже в капсуле шапки (`capsuleTitle`): крупного заголовка в теле нет, как у обычных плейлистов iPhone.
  * @param kicker строка между названием и числом треков (умный плейлист: «из Любимых · 2 условия»); `null` — нет.
  */
 @Composable
@@ -85,6 +86,7 @@ fun TrackListScreen(
     removeInMenu: Boolean = false,
     placeholder: (@Composable () -> Unit)? = null,
     kicker: String? = null,
+    titleInHeader: Boolean = false,
     actions: @Composable RowScope.(showUndo: (ListUndo) -> Unit) -> Unit = {},
 ) {
     val listState = rememberLazyListState()
@@ -101,7 +103,7 @@ fun TrackListScreen(
             contentPadding = PaddingValues(top = env.padding.calculateTopPadding(), bottom = env.padding.calculateBottomPadding()),
         ) {
             item(key = "header") {
-                ListHeader(title, subtitle, kicker, art, tracks, onPlay, actions, { undo = it }, Modifier.padding(horizontal = PageGutter))
+                ListHeader(title, titleInHeader, subtitle, kicker, art, tracks, onPlay, actions, { undo = it }, Modifier.padding(horizontal = PageGutter))
             }
             if (placeholder != null) {
                 item(key = "placeholder") { placeholder() }
@@ -147,6 +149,7 @@ fun TrackListScreen(
 @Composable
 private fun ListHeader(
     title: String,
+    titleInHeader: Boolean,
     subtitle: String,
     kicker: String?,
     art: @Composable () -> Unit,
@@ -158,14 +161,16 @@ private fun ListHeader(
 ) {
     Column(modifier.fillMaxWidth()) {
         Box(Modifier.fillMaxWidth().padding(top = Sp.s5), contentAlignment = Alignment.Center) { art() }
-        Text(
-            text = title,
-            style = TypeScale.display.style(),
-            color = Theme.text,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(top = Sp.s5),
-        )
+        if (!titleInHeader) {
+            Text(
+                text = title,
+                style = TypeScale.display.style(),
+                color = Theme.text,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(top = Sp.s5),
+            )
+        }
         if (kicker != null) {
             Text(
                 text = kicker,
@@ -182,7 +187,7 @@ private fun ListHeader(
             color = Theme.textSecondary,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(top = Sp.s1),
+            modifier = Modifier.padding(top = if (titleInHeader) Sp.s4 else Sp.s1),
         )
         Row(
             Modifier.fillMaxWidth().padding(top = Sp.s5),

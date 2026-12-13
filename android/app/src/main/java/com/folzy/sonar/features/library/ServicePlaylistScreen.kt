@@ -94,6 +94,7 @@ fun ServicePlaylistScreen(
             onPlay = { list, index -> onPlay(list, index, shownTitle) },
             onRemove = { _, _ -> null },
             onUndo = {},
+            titleInHeader = true,
             removable = false,
             placeholder = placeholderFor(state, model::retry),
             actions = {

@@ -20,6 +20,11 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.wrapContentHeight
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.draw.clipToBounds
+import com.folzy.sonar.ui.components.ListGlow
+import com.folzy.sonar.ui.components.ListGlowSpec
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -335,8 +340,18 @@ fun NavHost(
                     .then(if (animating) Modifier.swallowTouches() else Modifier),
             ) {
                 val header = nested && !page.entry.route.isFullScreen
+                val glow = listGlowFor(page.entry.route)
+                if (glow != null) ListGlow(glow, Modifier.align(Alignment.TopStart))
                 content(page.entry, if (header) statusBar + HeaderHeight + HeaderTop else statusBar)
-                if (header) NavHeader(title = headerTitle(page.entry.route), onBack = onBack, statusBar = statusBar)
+                if (header) {
+                    NavHeader(
+                        title = headerTitle(page.entry.route),
+                        capsule = capsuleTitle(page.entry.route),
+                        glow = glow,
+                        onBack = onBack,
+                        statusBar = statusBar,
+                    )
+                }
             }
         }
     }
@@ -378,18 +393,48 @@ private fun threadTitle(id: String): String? {
 }
 
 @Composable
-private fun NavHeader(title: String?, onBack: () -> Unit, statusBar: Dp) {
+private fun NavHeader(title: String?, capsule: String?, glow: ListGlowSpec?, onBack: () -> Unit, statusBar: Dp) {
+    // шапка закрашена фоном, чтобы строки под ней не просвечивали; у страниц с цветом сверху поверх фона — тот же цвет,
+    // он стоит наверху страницы, швов под строкой состояния нет (как `ListGlowStrip` на iPhone)
+    Box(Modifier.fillMaxWidth().background(Theme.background)) {
+        if (glow != null) {
+            Box(Modifier.matchParentSize().clipToBounds()) { ListGlow(glow, Modifier.wrapContentHeight(align = Alignment.Top, unbounded = true)) }
+        }
+        NavHeaderRow(title, capsule, onBack, statusBar)
+    }
+}
+
+@Composable
+private fun NavHeaderRow(title: String?, capsule: String?, onBack: () -> Unit, statusBar: Dp) {
     Row(
         Modifier
             .fillMaxWidth()
-            .background(Theme.background)
             .padding(top = statusBar + HeaderTop)
             .height(HeaderHeight - HeaderTop)
             .padding(horizontal = Sp.gutter),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         CircleButton(R.drawable.ic_back, t("навигация::Назад"), onBack, size = Ctl.m, iconSize = 20.dp)
-        if (title != null) {
+        if (capsule != null) {
+            // название страницы в капсуле, как у `HeaderTitleCapsule` iPhone
+            Box(
+                Modifier
+                    .padding(start = Sp.s3)
+                    .weight(1f)
+                    .height(Ctl.m)
+                    .background(Theme.raised, CircleShape)
+                    .padding(horizontal = Sp.s4),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = capsule,
+                    style = TypeScale.sub.style(FontWeight.SemiBold),
+                    color = Theme.text,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        } else if (title != null) {
             Text(
                 text = title,
                 style = TypeScale.sub.style(FontWeight.SemiBold),
