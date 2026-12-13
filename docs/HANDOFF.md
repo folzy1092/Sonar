@@ -23,7 +23,8 @@
   Android пока в прошлом виде (ANDROID_PARITY).
 - **1.0.0:** версии ПК, iPhone, Android; «Что нового» ПК по разделам в `updates/changelog.json`.
 - CI iOS: при падении выкладывает сырой лог xcodebuild артефактом (xcbeautify прятал падение компилятора). Swift 6.1
-  падал в SILGen на `lazy var wave = MyWave(…)` — обход в `PlaybackEngine.makeWave`.
+  падал в SILGen на `lazy var wave = MyWave(…)` — обход в `PlaybackEngine.makeWave`. Р6 (`22e5cb4`) на iOS CI зелёный;
+  1.0.0 (`8e01fe4`) — Windows, Android, сайт зелёные.
 
 ## Вопросы владельцу
 1. Р6: посмотреть вид «Эхо» на телефоне. Нравится — переносим на Android; нет — что убрать (кольцо вкладки, эхо,
