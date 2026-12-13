@@ -61,21 +61,12 @@ struct SmartPlaylistScreen: View {
                 artwork
                     .frame(maxWidth: .infinity)
                     .padding(.top, 34)
-                HStack(alignment: .firstTextBaseline, spacing: 10) {
-                    SonarIcon(.sliders, filled: true, size: 30)
-                        .foregroundStyle(Theme.accent)
-                    Text(title)
-                        .font(.system(size: 44, weight: .bold))
-                        .foregroundStyle(Theme.text)
-                        .lineLimit(2)
-                        .minimumScaleFactor(0.6)
-                }
-                .padding(.top, 44)
+                // название — в шапке («‹ Название ⋯»), как на экранах настроек
                 Text(subtitle)
                     .font(.system(size: 15))
                     .foregroundStyle(Theme.textSecondary)
                     .lineLimit(2)
-                    .padding(.top, 2)
+                    .padding(.top, 24)
                 Text(countLine)
                     .font(.system(size: 17))
                     .foregroundStyle(Theme.textSecondary)
@@ -121,7 +112,7 @@ struct SmartPlaylistScreen: View {
     private var topBar: some View {
         HStack(spacing: 12) {
             CircleButton(icon: .back, label: t("Назад")) { dismiss() }
-            Spacer()
+            HeaderTitleCapsule(title: title)
             CircleButton(icon: searching ? .close : .search, label: t("Найти")) {
                 searching.toggle()
                 if searching { searchFocused = true } else { query = "" }

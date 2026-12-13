@@ -165,17 +165,21 @@ struct PlaylistScreen: View {
                 artwork
                     .frame(maxWidth: .infinity)
                     .padding(.top, editing ? 24 : 34)
-                Text(title)
-                    .font(.system(size: 44, weight: .bold))
-                    .foregroundStyle(Theme.text)
-                    .lineLimit(2)
-                    .minimumScaleFactor(0.6)
-                    .padding(.top, editing ? 18 : 44)
+                // у обычного плейлиста название уже в шапке («‹ Название ⋯»); крупный заголовок — у Любимых, Скачанных,
+                // Недавних и в режиме выбора
+                if hasBigTitle {
+                    Text(title)
+                        .font(.system(size: 44, weight: .bold))
+                        .foregroundStyle(Theme.text)
+                        .lineLimit(2)
+                        .minimumScaleFactor(0.6)
+                        .padding(.top, editing ? 18 : 44)
+                }
                 Text(countLine)
                     .font(.system(size: 17))
                     .foregroundStyle(Theme.textSecondary)
                     .contentTransition(.numericText())
-                    .padding(.top, 2)
+                    .padding(.top, hasBigTitle ? 2 : 20)
                 if !editing {
                     actions
                         .padding(.top, 20)
@@ -197,7 +201,7 @@ struct PlaylistScreen: View {
         .pinnedTopBar(visible: !editing) {
             HStack(spacing: 12) {
                 CircleButton(icon: .back, label: "Назад") { dismiss() }
-                Spacer()
+                if isSystemList { Spacer() } else { HeaderTitleCapsule(title: title) }
                 CircleButton(icon: .more, label: "Меню списка") { showMenu = true }
             }
         }
@@ -353,27 +357,51 @@ struct PlaylistScreen: View {
                 CircleButton(icon: .check, label: "Готово") { finishEditing(apply: true) }
                     .transition(.scale.combined(with: .opacity))
             } else {
-                // «‹» и «⋯» рисует закреплённая панель (`pinnedTopBar` на ScrollView); здесь — место под них
+                // «‹» и «⋯» (и название в капсуле у обычного плейлиста) рисует закреплённая панель
+                // (`pinnedTopBar` на ScrollView); здесь — место под них
                 PinnedBarSlot()
                 Spacer()
-                CircleButton(icon: searching ? .close : .search, label: "Поиск в списке") {
-                    searching.toggle()
-                    if searching { searchFocused = true } else { query = "" }
+                if isSystemList {
+                    searchButton
+                    filterMenu
+                    PinnedBarSlot()
+                } else {
+                    PinnedBarSlot()
                 }
-                Menu {
-                    Picker("Сервис", selection: $filter) {
-                        ForEach(LibraryView.SourceFilter.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                    }
-                } label: {
-                    SonarIcon(.filter, filled: filter != .all, size: 22)
-                        .foregroundStyle(filter == .all ? Theme.text : Theme.accent)
-                        .frame(width: 52, height: 52)
-                        .background(Theme.raised.opacity(0.92), in: Circle())
-                }
-                .accessibilityLabel("Фильтр")
-                PinnedBarSlot()
             }
         }
+    }
+
+    /// Любимые, Скачанные, Недавние: крупная иконка, крупный заголовок, кнопки сверху (как просил владелец, 2026-12-13).
+    /// Остальные списки — шапка «‹ Название ⋯» как на экранах настроек.
+    private var isSystemList: Bool {
+        switch source {
+        case .liked, .downloaded, .recent: true
+        case .service, .sonar, .mix: false
+        }
+    }
+
+    private var hasBigTitle: Bool { isSystemList || editing }
+
+    private var searchButton: some View {
+        CircleButton(icon: searching ? .close : .search, label: "Поиск в списке") {
+            searching.toggle()
+            if searching { searchFocused = true } else { query = "" }
+        }
+    }
+
+    private var filterMenu: some View {
+        Menu {
+            Picker("Сервис", selection: $filter) {
+                ForEach(LibraryView.SourceFilter.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+            }
+        } label: {
+            SonarIcon(.filter, filled: filter != .all, size: 22)
+                .foregroundStyle(filter == .all ? Theme.text : Theme.accent)
+                .frame(width: 52, height: 52)
+                .background(Theme.raised.opacity(0.92), in: Circle())
+        }
+        .accessibilityLabel("Фильтр")
     }
 
     private var searchField: some View {
@@ -437,7 +465,7 @@ struct PlaylistScreen: View {
 
     /// Сколько круглых кнопок в `secondaryActions` (условия — те же, что там).
     private var circleCount: Int {
-        1 + (editable ? 1 : 0) + (canSaveMine ? 1 : 0) + (tracks.isEmpty ? 0 : 1)
+        1 + (editable ? 1 : 0) + (canSaveMine ? 1 : 0) + (tracks.isEmpty ? 0 : 1) + (isSystemList ? 0 : 2)
     }
 
     private var listenButton: some View {
@@ -455,6 +483,11 @@ struct PlaylistScreen: View {
     private var secondaryActions: some View {
         CircleButton(icon: .shuffle, label: t("Перемешать")) { play(shuffle: true) }
             .disabled(tracks.isEmpty)
+        // у обычного плейлиста поиск и фильтр не в шапке, а рядом со «Слушать»
+        if !isSystemList {
+            searchButton
+            filterMenu
+        }
         if editable {
             CircleButton(icon: .edit, label: "Редактировать", action: startEditing)
                 .disabled(tracks.isEmpty)

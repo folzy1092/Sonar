@@ -32,6 +32,24 @@ struct ScreenHeader: View {
     }
 }
 
+/// Название страницы в капсуле между «‹» и «⋯» — та же капсула, что у `ScreenHeader`, но высотой с круглые кнопки
+/// списков (`ListenCapsuleMetrics.circleSide`), чтобы стоять с ними в одном ряду.
+struct HeaderTitleCapsule: View {
+    let title: String
+
+    var body: some View {
+        Text(title)
+            .sonarFont(.body, weight: .semibold)
+            .foregroundStyle(Theme.text)
+            .lineLimit(1)
+            .padding(.horizontal, 16)
+            .frame(maxWidth: .infinity, minHeight: ListenCapsuleMetrics.circleSide)
+            .background(.ultraThinMaterial, in: Capsule())
+            .overlay(Capsule().strokeBorder(Theme.line))
+            .accessibilityAddTraits(.isHeader)
+    }
+}
+
 /// Экран настроек: своя шапка, прокрутка, отступ снизу под таб-бар и мини-плеер.
 struct SettingsScreen<Content: View>: View {
     let title: String
