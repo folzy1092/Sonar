@@ -357,3 +357,14 @@ ROADMAP — «Блок O». **ПК сделан 2026-11-23 (этапы 0–1):**
   `bundle.resources`, PNG пересобирать после `tauri icon` — `brand/README.md`); при обновлении `installer.nsi` пересоздаёт ярлык
   (кэш плитки). При открытых настройках ПК слой эффектов рисует только внутри панели (`fx-layer.ts` `outsidePanel`,
   `data-fx-panel`), фон панели — непрозрачный `--surface-0-solid`.
+- 2026-12-13: сбор данных для обучения Sonar Mix и сведения (RELEASE_1.0 §Д) — сервер `server/sonar/telemetry.py` +
+  `api/telemetry.py` (`POST /api/telemetry/daily`, API.md §5е, 30 дней, CSV в админке), клиенты: ПК `lib/telemetry*.ts`,
+  iPhone `Core/Telemetry/`, Android `core/telemetry/` (правила сводки **менять во всех местах**), настройка
+  `privacy.improve_mix` (вкл). Комнаты: приглашение из ЛС → `OpenRoom` / `.openRoom`, «Синхронизировать» —
+  `resyncNow` / `canResync` (ПК `room-playback.ts`, iPhone `RoomPlayback.swift`, Android `RoomPlayback.kt`).
+  Android «Новинки исполнителей» — `core/home/ReleaseNotifier.kt` + `ReleasesWorker.kt` (WorkManager, 3 ч).
+  Бот «Версии» разбирает пост на разделы (`bot/s_releases.py` `notes_html`, `builds._parse_notes`).
+- 2026-12-13: Р6 — вид iPhone «Эхо» (решение владельца 2026-12-12: без прототипа, делает агент): спек
+  `docs/IOS_LOOK_R6.md`, компоненты `ios/Sonar/DesignSystem/Echo.swift` (`echoPulse`, `EchoRings`, `DepthBackdrop`),
+  фон «глубина» — `DepthLayer` в `RootView.swift`, ставится на каждый корневой экран до `.pageBackground()`.
+  Android — после того, как владелец посмотрит.
