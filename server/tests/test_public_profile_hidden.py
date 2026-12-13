@@ -71,3 +71,15 @@ def test_hidden_playlists_junk_in_setting_does_not_break(con):
     p = build(con)
     assert [s["ref"] for s in p["showcase"]] == ["pl_ok"]
     assert [x["id"] for x in p["playlists"]] == ["pl_ok"]
+
+
+def test_hidden_playlists_as_json_string_still_hidden(con):
+    """Телефон хранит массив строкой (`HiddenPlaylists`): если она дошла до сервера как есть — плейлист всё равно скрыт."""
+    make_user(con)
+    fill(con)
+    put(con, "setting", "privacy.hidden_playlists", json.dumps(["pl_priv"]))
+    p = build(con)
+    assert [x["id"] for x in p["playlists"]] == ["pl_ok"]
+    assert [s["ref"] for s in p["showcase"]] == ["pl_ok", "sc:1"]
+    put(con, "setting", "privacy.hidden_playlists", "не json")   # мусор строкой — не падаем, скрытых просто нет
+    assert {x["id"] for x in build(con)["playlists"]} == {"pl_ok", "pl_priv"}

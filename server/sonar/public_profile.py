@@ -127,6 +127,11 @@ def hidden_playlists(con: sqlite3.Connection, user_id: str, settings: dict) -> s
     их приватность ведёт владелец). Единое место: правило раньше жило в четырёх копиях, и витрина о двух из трёх забывала."""
     from .collab import member_playlists   # не наверху: collab → friends → public_profile
     ids = settings.get("privacy.hidden_playlists")
+    if isinstance(ids, str):   # на телефоне массив лежит JSON-строкой (`HiddenPlaylists`); синк обычно переводит, но не гадаем
+        try:
+            ids = json.loads(ids)
+        except ValueError:
+            ids = None
     hidden = {i for i in ids if isinstance(i, str)} if isinstance(ids, list) else set()
     hidden |= member_playlists(con, user_id)
     hidden |= {pid for pid, v in _rows(con, user_id, "playlist") if v.get("hidden")}

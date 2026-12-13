@@ -667,7 +667,8 @@ function showcase(ctx: Ctx, items: readonly ShowcaseItem[]): HTMLElement {
   const grid = el('ul', 'pf-cards pf-cards--show')
   const panel = playlistPanel(ctx)
   items.forEach((s, i) => {
-    const art = cover(s.coverUrl, s.title, 'pf-cover pf-cover--sq')
+    // у плейлиста и альбома без обложки — нота, а не первая буква названия; буква — только у трека и исполнителя
+    const art = cover(s.coverUrl, s.kind === 'playlist' || s.kind === 'album' ? '' : s.title, 'pf-cover pf-cover--sq')
     if (s.kind === 'playlist' && s.ref) {
       grid.append(playlistCard(ctx, panel, i, s.ref, s.title, art, s.subtitle))
       return
