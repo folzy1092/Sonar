@@ -213,7 +213,9 @@ async def post_button(q: CallbackQuery, rest: str, state: FSMContext, ctx: Ctx):
         try:
             await send_post(ctx, q.message.chat.id, d)
         except Exception as err:  # noqa: BLE001 — подпись с подвалом длиннее 1024 знаков, пост удалён
-            await q.answer(f"Не вышло: {err}"[:190], show_alert=True)
+            await q.answer("Предпросмотр не отправился, причина в чате", show_alert=True)
+            # плашка быстро пропадает, а причину надо видеть целиком
+            await ctx.bot.send_message(q.message.chat.id, f"Предпросмотр не отправился:\n{err}"[:3500])
         return await ctx.shower.send(q.message.chat.id, S.post_builder(d, channel, chat_url))
     if action == "ask":
         return await edit(S.post_confirm(channel, len(d.buttons)))
