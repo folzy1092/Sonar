@@ -296,3 +296,17 @@ def test_listeners_carry_nick_style_only_when_set(client, con):
     items = get(client, me).json()["items"]
     assert items[0]["user"]["nick"] == {"color": "pink", "nick_effect": "neon"}, "чужой шрифт отброшен"
     assert "nick" not in items[1]["user"], "у ника без стиля поля нет"
+
+
+def test_playlists_skip_hidden_playlist_by_source(client, con):
+    owner, a = reg(client, "mira"), reg(client, "anna")
+    client.post("/api/share", headers=owner, json={**SNAP, "name": "Скрытый", "source": "pl:p1"})
+    client.post("/api/share", headers=owner, json={**SNAP, "name": "Открытый", "source": "pl:p2"})
+    names = lambda: sorted(i["title"] for i in client.get("/api/community/playlists", headers=a).json()["items"])
+    assert names() == ["Открытый", "Скрытый"]
+    con.execute("INSERT INTO sync_rows (user_id, type, key, value_json, rev, client_ts) VALUES (?, 'setting', 'privacy.hidden_playlists', ?, 1, 0)",
+                (uid(con, "mira"), '["p1"]'))
+    assert names() == ["Открытый"]
+    # на телефоне массив лежит строкой
+    con.execute("UPDATE sync_rows SET value_json = ? WHERE key = 'privacy.hidden_playlists'", ('"[\\"p2\\"]"',))
+    assert names() == ["Скрытый"]

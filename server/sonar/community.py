@@ -12,7 +12,7 @@
 `opens` / `saves`); к ним добавляются снимки, созданные за эти 7 суток (с нулём — в конце, по свежести). Один снимок на
 пару (автор, название): с лучшим счётом, при равенстве свежий. Не показываем забаненных авторов, авторов с закрытыми
 плейлистами (`privacy.playlists` ≠ `everyone`, нет значения — открыто, как в `public_profile._open`) и тех, кто
-заблокировал смотрящего. `privacy.hidden_playlists` не учитывается: клиент не шлёт id плейлиста в снимке.
+заблокировал смотрящего. Спрятанные от других плейлисты (`privacy.hidden_playlists`, «Скрыть» из «Все», чужие совместные) в «Популярных» не показываются — по `source` живой ссылки (`pl:<id>`); у снимка без `source` id неизвестен, его не отсеять.
 Заблокировавших смотрящего убираем после кэша (рейтинг общий), места пересчитываем.
 """
 from __future__ import annotations
@@ -177,14 +177,24 @@ def playlists(con: sqlite3.Connection, period: str = "week", limit: int = 24, vi
     rows = con.execute(
         f"SELECT * FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY user_id, json_extract(data_json, '$.name')"
         f" ORDER BY w_opens + {SAVE_WEIGHT} * w_saves DESC, created_at DESC) AS rn FROM ("
-        f"SELECT l.code, l.kind, l.data_json, l.user_id, l.created_at, u.username, u.display_name, {cols}"
+        f"SELECT l.code, l.kind, l.data_json, l.user_id, l.source, l.created_at, u.username, u.display_name, {cols}"
         " FROM list_shares l JOIN users u ON u.id = l.user_id"
         f" WHERE u.banned = 0 AND {_open_sql('privacy.playlists', ('everyone',))}"
         " AND l.user_id NOT IN (SELECT user_id FROM user_blocks WHERE blocked_id = ?)"
         f"{fresh})) WHERE rn = 1 ORDER BY w_opens + {SAVE_WEIGHT} * w_saves DESC, created_at DESC LIMIT ?",
-        (*args, viewer_id or "", *fresh_args, limit)).fetchall()
+        (*args, viewer_id or "", *fresh_args, limit * 4)).fetchall()
+    from . import public_profile   # не наверху: public_profile → … → community
     items = []
+    hidden: dict[str, set[str]] = {}   # автор → его скрытые плейлисты, читаем один раз
     for r in rows:
+        if len(items) >= limit:
+            break
+        source = r["source"] or ""
+        if source.startswith("pl:"):
+            if r["user_id"] not in hidden:
+                hidden[r["user_id"]] = public_profile.hidden_of(con, r["user_id"])
+            if source[3:] in hidden[r["user_id"]]:
+                continue
         try:
             data = json.loads(r["data_json"])
         except ValueError:

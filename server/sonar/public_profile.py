@@ -138,6 +138,11 @@ def hidden_playlists(con: sqlite3.Connection, user_id: str, settings: dict) -> s
     return hidden
 
 
+def hidden_of(con: sqlite3.Connection, user_id: str) -> set[str]:
+    """`hidden_playlists` по сохранённым настройкам человека — для мест, где настроек под рукой нет («Популярные»)."""
+    return hidden_playlists(con, user_id, _settings(con, user_id))
+
+
 def _open_cards(con: sqlite3.Connection, user_id: str, settings: dict):
     """Карточки треков пользователя, которые гостю и так открыты: Любимые — если открыты, плейлисты — открытые и не
     спрятанные. (запасной ref из ключа лайка, карточка)."""
