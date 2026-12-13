@@ -510,6 +510,8 @@ final class BlendController {
         guard let pair else { return }
         flush()
         phase = .prerolling
+        let p = pair.plan
+        host.blendNote("переход: \(p.kind.rawValue) · \(p.sync ? "синк" : "без синка") · тактов \(p.bars) · темп \(Int(p.tempoA.rounded()))→\(Int(p.tempoB.rounded())) ×\(p.beatRatio) · сдвиг тона \(String(format: "%.1f", p.shift))")
         current = BlendCurrent(from: pair.a, to: pair.b, plan: pair.plan)
         live = Live(bar: barOfA(pair), lastNow: host.now())
         host.hold(true)
@@ -608,7 +610,7 @@ final class BlendController {
             let rate = pair.deckA.rate
             return BlendPlanner.barMs(pair.anA) / 1000 / (rate > 0 ? rate : 1)
         }
-        let secPerBar = 240 / (BlendMix.tempoAt(pair.plan, bar: l.bar) ?? pair.plan.tempoA)
+        let secPerBar = 240 / (Self.heldTempo(pair.plan) ?? pair.plan.tempoA)
         l.bar += (now - l.lastNow) / secPerBar
         l.lastNow = now
         return secPerBar
@@ -618,13 +620,23 @@ final class BlendController {
         (pair.deckA.currentTime * 1000 - pair.plan.outMs) / BlendPlanner.barMs(pair.anA)
     }
 
+    /// Темп перехода на iPhone — ровный, без плавного хода от темпа A к темпу B, который на ПК даёт `BlendMix.tempoAt`.
+    /// Каждая смена `AVPlayer.rate` на играющем деке — дыра в звуке (журнал сборки 1352: дек вставал на 160–490 мс
+    /// на каждой ступеньке, это и есть «лесенка»), а плавный ход давал по шесть ступенек на дек. Поэтому оба дека
+    /// идут на темпе A: A не трогаем вовсе, B с самого начала ставится на темп A (пока он тихий) и держит его до
+    /// конца перехода; свою скорость B берёт после перехода (`hold(false)` → `applyRate`) — одна ступенька.
+    /// Менять только вместе с `docs/BLEND.md` §6 (на ПК плавный ход остаётся: `<audio>` дыр не даёт).
+    static func heldTempo(_ plan: TransitionPlan) -> Double? {
+        plan.sync ? plan.tempoA : nil
+    }
+
     private func syncA(_ pair: Pair, bar: Double) {
-        guard let tempo = BlendMix.tempoAt(pair.plan, bar: bar) else { return }
+        guard let tempo = Self.heldTempo(pair.plan) else { return }
         setRate(pair.deckA, tempo / pair.anA.bpm)
     }
 
     private func rateB(_ pair: Pair, bar: Double) -> Double {
-        guard let tempo = BlendMix.tempoAt(pair.plan, bar: bar) else { return pair.soundB.rate }
+        guard let tempo = Self.heldTempo(pair.plan) else { return pair.soundB.rate }
         return tempo * pair.plan.beatRatio / pair.anB.bpm
     }
 
@@ -752,6 +764,11 @@ final class BlendController {
                 setRate(deck, base * (1 - l.corr))
                 return
             }
+        }
+        // Слышимого B скоростью не подстраиваем: каждая ступенька — дыра. Лучше чуть не в бит, чем провал звука.
+        guard gainB(pair, bar: bar) < Self.audibleGain else {
+            setRate(deck, base * (1 - l.corr))
+            return
         }
         regulate(l, deck, base: base, errMs: errMs, now: now)
     }

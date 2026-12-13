@@ -411,18 +411,22 @@ final class BlendControllerTests: XCTestCase {
         XCTAssertEqual(b.rateWrites, written)
     }
 
-    /// Дрейф 60 мс — за зоной: скорость подстраивается медленными шагами, и фаза возвращается в зону без перемотки.
-    func testDriftOutsideDeadZoneConvergesBySlowRateSteps() throws {
+    /// Дрейф 60 мс при слышимом B: скорость не трогаем совсем, перемотки тоже нет. Любая смена `AVPlayer.rate`
+    /// на играющем деке — дыра в звуке (журнал сборки 1352), а чуть не в бит лучше провала.
+    func testDriftOfAudibleBIsNotChased() throws {
         let s = Rig()
         try s.toPreroll()
         try s.until { s.bPlaying }
-        s.advance(0.5)
+        s.advance(1.5)
         let b = try XCTUnwrap(s.deckB)
+        XCTAssertGreaterThanOrEqual(b.gain, BlendController.audibleGain)
         b.nudge(0.06)
-        s.advance(3.5)
-        // расчёт по шагам регулятора: 60 → 55 → 45 → 30 → ~25 мс к концу, без перемотки
+        s.advance(step)
+        let written = b.rateWrites
+        s.advance(1.5)
         XCTAssertTrue(s.promoted.isEmpty)
-        XCTAssertLessThanOrEqual(abs(s.ctl.phaseErrMs), BlendController.deadZoneMs)
+        XCTAssertEqual(b.rateWrites, written)
+        XCTAssertGreaterThan(abs(s.ctl.phaseErrMs), BlendController.deadZoneMs)
         XCTAssertTrue(b.seekTargets.isEmpty)
     }
 
@@ -556,7 +560,9 @@ final class BlendControllerTests: XCTestCase {
         try s.toPreroll()
         try s.until { s.bPlaying }
         s.advance(3)
-        XCTAssertNotEqual(s.deckA.rate, 1)
+        // A не трогаем, B стоит на темпе A
+        XCTAssertEqual(s.deckA.rate, 1)
+        XCTAssertNotEqual(try XCTUnwrap(s.deckB).rate, 1)
         s.ctl.cancel()
         XCTAssertEqual(s.ctl.phase, .idle)
         XCTAssertEqual(s.held.last, false)
@@ -858,40 +864,50 @@ final class BlendControllerTests: XCTestCase {
         XCTAssertEqual(b.seekTargets.count, 1)
     }
 
-    /// Регулятор скорости: мёртвая зона, шаг ≤ 0,5 %, не чаще раза в секунду, без смены знака внутри зоны.
-    func testRateRegulatorDeadZoneSlowStepsNoSignFlipInsideZone() throws {
+    /// Пока B слышен, скорость B не пишется ни разу (дрейф 2 % регулятор не гонит): ни ступенек, ни перемоток.
+    func testRateOfAudibleBIsNeverWritten() throws {
         let s = Rig(.init(speedError: 1.02))
         try s.toPreroll()
         try s.until { s.bPlaying }
         let b = try XCTUnwrap(s.deckB)
-        var lastRate = b.rate
-        var lastChangeAt: Double?
+        var lastWrites = b.rateWrites
         var tickNo = 0
-        var changes = 0
-        var maxErr = 0.0
+        var audibleTicks = 0
         while s.promoted.isEmpty {
             s.advance(step)
             tickNo += 1
             if tickNo > 2000 { throw Timeout() }
-            // промоут сам ставит B на скорость после перехода — это не шаг регулятора
             if !s.promoted.isEmpty { break }
-            maxErr = max(maxErr, abs(s.ctl.phaseErrMs))
-            guard b.rate != lastRate else { continue }
-            let at = Double(tickNo) * step
-            if let prev = lastChangeAt { XCTAssertGreaterThanOrEqual(at - prev, 0.95, "смена скорости чаще раза в секунду") }
-            XCTAssertLessThanOrEqual(abs(b.rate - lastRate), 0.005 + 1e-9, "шаг больше 0,5 %")
-            let oldSign = (lastRate - 1).signum(eps: 1e-6)
-            let newSign = (b.rate - 1).signum(eps: 1e-6)
-            if abs(s.ctl.phaseErrMs) <= BlendController.deadZoneMs {
-                XCTAssertFalse(oldSign * newSign < 0, "смена знака поправки внутри мёртвой зоны")
+            if b.gain >= BlendController.audibleGain {
+                audibleTicks += 1
+                XCTAssertEqual(b.rateWrites, lastWrites, "скорость слышимого B менялась на тике \(tickNo)")
             }
-            lastRate = b.rate
-            lastChangeAt = at
-            changes += 1
+            lastWrites = b.rateWrites
         }
-        XCTAssertGreaterThan(changes, 0, "дрейф 2 % регулятор должен был поймать")
+        XCTAssertGreaterThan(audibleTicks, 20)
         XCTAssertTrue(b.seekTargets.isEmpty)
-        XCTAssertLessThan(maxErr, BlendController.phaseSeekMs)
+    }
+
+    /// Темп перехода ровный: A на скорости не трогается вовсе, B с первого же тика стоит на темпе A и держит его.
+    func testTempoIsHeldNotGlided() throws {
+        let s = Rig(.init(bpmB: 124))
+        try s.toPreroll()
+        let plan = try XCTUnwrap(s.ctl.current).plan
+        XCTAssertTrue(plan.sync)
+        try s.until { s.bPlaying }
+        let b = try XCTUnwrap(s.deckB)
+        let matched = b.rate
+        let aWrites = s.deckA.rateWrites
+        var tickNo = 0
+        while s.promoted.isEmpty {
+            s.advance(step)
+            tickNo += 1
+            if tickNo > 2000 { throw Timeout() }
+            if !s.promoted.isEmpty { break }
+            XCTAssertEqual(b.rate, matched, accuracy: 1e-9)
+        }
+        XCTAssertEqual(s.deckA.rateWrites, aWrites, "A менял скорость во время перехода")
+        XCTAssertEqual(matched, plan.tempoA * plan.beatRatio / 124, accuracy: 1e-6)
     }
 
     /// Остановка дека пишется в журнал одной строкой на эпизод.
