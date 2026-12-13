@@ -205,8 +205,10 @@ struct PlaylistScreen: View {
                 CircleButton(icon: .more, label: "Меню списка") { showMenu = true }
             }
         }
+        .background { if let glow = systemGlow { ListGlow(color: glow).ignoresSafeArea() } }
         .pageBackground()
         .statusBarBackdrop(page: true)
+        .overlay(alignment: .top) { if let glow = systemGlow { ListGlowStrip(color: glow) } }
         .overlay(alignment: .bottom) {
             if editing {
                 selectionPanel
@@ -382,6 +384,16 @@ struct PlaylistScreen: View {
     }
 
     private var hasBigTitle: Bool { isSystemList || editing }
+
+    /// Свой цвет у каждого системного списка: Любимые — розово-красный, Скачанные — зелёный, Недавние — синий.
+    private var systemGlow: Color? {
+        switch source {
+        case .liked: Color(red: 0.86, green: 0.22, blue: 0.32)
+        case .downloaded: Color(red: 0.16, green: 0.66, blue: 0.48)
+        case .recent: Color(red: 0.28, green: 0.46, blue: 0.92)
+        case .service, .sonar, .mix: nil
+        }
+    }
 
     private var searchButton: some View {
         CircleButton(icon: searching ? .close : .search, label: "Поиск в списке") {
