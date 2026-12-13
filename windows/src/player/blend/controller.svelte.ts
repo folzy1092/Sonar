@@ -5,6 +5,7 @@
 import type { BlendAnalysis } from './analysis'
 import { type ChainLike, deckValues, freezeDeck, rampDeck, scheduleDeck, setDeck, trimAt } from './automation'
 import { type BlendCurves, curvesFor, tempoAt } from './curves'
+import type { TransitionStat } from '../../lib/telemetry'
 import { barMs, type BlendKind, type BlendType, plan as planTransitions, type TransitionPlan } from './planner'
 
 /** То, что контроллер трогает у `<audio>`. */
@@ -157,7 +158,9 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
   /** Последняя ошибка фазы, мс (отладка). */
   phaseErrMs = $state(0)
   /** Последний доведённый переход (B стал текущим) — его просят оценить 👍/👎. Новый объект на каждый переход. */
-  done = $state.raw<{ from: T; to: T; kind: BlendKind } | null>(null)
+  done = $state.raw<{ from: T; to: T; kind: BlendKind; stat: TransitionStat } | null>(null)
+  /** Переход не состоялся — обычный кроссфейд (плана нет или B не успел загрузиться): сводка для обучения (lib/telemetry.ts). */
+  onFallback: ((stat: TransitionStat) => void) | null = null
 
   private pair: Pair<T, D> | null = null
   private live: Live<D> | null = null
@@ -300,7 +303,10 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
         const pair = this.choose({ ...c, b }, key, anA, anB, soundB)
         this.setPair(pair)
         if (pair) this.phase = 'planned'
-        else this.failed = pairKey
+        else {
+          this.failed = pairKey
+          this.onFallback?.(statOf(null, anA, anB))
+        }
       })
     return true
   }
@@ -418,6 +424,7 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
       this.failed = `${p.a.ref}>${p.b.ref}`
       this.reset()
       this.phase = 'fallback'
+      this.onFallback?.(statOf(p.plan, p.anA, p.anB))
       return
     }
     live.deckB = deck
@@ -540,7 +547,8 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
     const deckA = this.pair!.deckA
     live.promoted = true
     this.phase = 'promoting'
-    this.done = { from: this.pair!.a, to: this.pair!.b, kind: this.pair!.plan.kind }
+    const p = this.pair!
+    this.done = { from: p.a, to: p.b, kind: p.plan.kind, stat: statOf(p.plan, p.anA, p.anB) }
     this.host.promote(live.deckB!, (this.host.now() - live.bStartedAt) * 1000)
     this.later(CANCEL_SEC, () => this.releaseA(live, deckA))
   }
@@ -623,6 +631,20 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
     this.phase = 'idle'
     this.phaseErrMs = 0
     if (held) this.host.hold(false)
+  }
+}
+
+/** Сведения о переходе для суточной сводки (lib/telemetry.ts); без плана — кроссфейд (`kind: 'none'`). */
+function statOf(plan: TransitionPlan | null, anA: BlendAnalysis, anB: BlendAnalysis): TransitionStat {
+  return {
+    kind: plan?.kind ?? 'none',
+    lenSec: plan && plan.tempoA > 0 ? (plan.bars * 240) / plan.tempoA : 0,
+    beatmatch: plan?.sync ?? false,
+    bpmA: anA.bpm,
+    bpmB: anB.bpm,
+    keyA: anA.key,
+    keyB: anB.key,
+    shift: plan?.shift ?? 0,
   }
 }
 

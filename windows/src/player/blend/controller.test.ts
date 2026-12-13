@@ -281,6 +281,15 @@ describe('BlendController', () => {
     // доведённый переход просят оценить
     expect(s.ctl.done?.kind).toBe(plan.kind)
     expect(s.ctl.done?.to).toBe(s.ctl.current?.to)
+    // сведения для суточной сводки: вид, длина, «бит в бит», темп и тон A/B, сдвиг тона — без названий и ref
+    const stat = s.ctl.done!.stat
+    expect(stat.kind).toBe(plan.kind)
+    expect(stat.beatmatch).toBe(plan.sync)
+    expect(stat.lenSec).toBeCloseTo((plan.bars * 240) / plan.tempoA, 5)
+    expect(stat.shift).toBe(plan.shift)
+    expect(stat.bpmA).toBeGreaterThan(0)
+    expect(stat.bpmB).toBeGreaterThan(0)
+    expect(Object.keys(stat).sort()).toEqual(['beatmatch', 'bpmA', 'bpmB', 'keyA', 'keyB', 'kind', 'lenSec', 'shift'])
     expect(s.deckA.el.currentTime * 1000).toBeGreaterThanOrEqual(plan.endAMs - 60)
     await s.advance(1)
     expect(s.log.released).toContain(s.deckA)
@@ -419,7 +428,11 @@ describe('BlendController', () => {
   it('B загрузился позже старта — откат на обычный кроссфейд', async () => {
     const s = setup({ loadDelaySec: 12 })
     await s.toPreroll()
+    const fallbacks: { kind: string; beatmatch: boolean }[] = []
+    s.ctl.onFallback = (stat) => fallbacks.push(stat)
     await s.until(() => s.ctl.phase === 'fallback')
+    expect(fallbacks).toHaveLength(1)
+    expect(fallbacks[0].kind).toBe('bass')
     expect(s.log.promoted).toHaveLength(0)
     expect(s.log.held).toEqual([true, false])
     expect(s.log.released).toHaveLength(1)

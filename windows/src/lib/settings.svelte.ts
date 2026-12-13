@@ -91,6 +91,11 @@ export const DEFAULTS = {
   'privacy.room_visible': 'friends' as 'everyone' | 'friends' | 'nobody',
   /** Плейлисты, скрытые ото всех (меню плейлиста → «Скрыть от других»). */
   'privacy.hidden_playlists': [] as string[],
+  /** «Помогать улучшать Sonar Mix и сведение»: раз в сутки — обезличенная сводка без названий, логина и IP
+   *  (`lib/telemetry.ts`, RELEASE_1.0 §Д). Выключили — ничего не копится и не шлётся, накопленное стирается. */
+  'privacy.improve_mix': true,
+  /** Накопитель сводки по дням (JSON, `lib/telemetry.ts`). Только это устройство (префикс `system.`). */
+  'system.telemetry': '' as string,
   'appearance.cover_theme': true,
   /** Насколько тема идёт за обложкой: поверхности темнее / светлее (palette.ts COVER_STRENGTH). */
   'appearance.cover_strength': 'medium' as CoverStrength,

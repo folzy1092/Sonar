@@ -63,6 +63,7 @@
   import { blendAnalysis } from './player/blend/analyze.svelte'
   import { party } from './player/blend/party.svelte'
   import { blendRatings } from './player/blend/ratings.svelte'
+  import { telemetry } from './lib/telemetry.svelte'
   import { wave } from './player/my-wave.svelte'
   import { autoplay } from './player/autoplay.svelte'
   import { initTrackFx } from './lib/track-fx.svelte'
@@ -145,6 +146,10 @@
     blendAnalysis.init()
     party.init()
     blendRatings.init(() => player.blend.done)
+    // суточная обезличенная сводка Sonar Mix и сведения (privacy.improve_mix, lib/telemetry.svelte.ts)
+    telemetry.init(() => player.blend.done)
+    blendRatings.onRated = (d, score) => telemetry.blendRated(d, score)
+    player.blend.onFallback = (stat) => telemetry.blendFallback(stat)
     void library.load()
     updater.init()
     hotkeys.init()

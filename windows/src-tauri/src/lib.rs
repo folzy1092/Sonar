@@ -279,6 +279,7 @@ pub fn run() {
       account::account_link_decide,
       account::account_share,
       account::account_share_get,
+      account::account_telemetry,
       account::update_history,
       account::eq_headphones,
       account::eq_headphone,

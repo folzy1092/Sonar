@@ -25,6 +25,8 @@ class BlendRatings {
   ask = $state.raw<DoneTransition | null>(null)
   /** Что ответили на текущий вопрос. */
   answer = $state<1 | -1 | null>(null)
+  /** Оценка записалась — суточная сводка дописывает её в запись перехода (lib/telemetry.svelte.ts). */
+  onRated: ((d: DoneTransition, score: 1 | -1) => void) | null = null
   #timer: ReturnType<typeof setTimeout> | null = null
   #started = false
 
@@ -69,6 +71,7 @@ class BlendRatings {
       console.warn('сведение: оценка перехода не записалась', e)
       return
     }
+    this.onRated?.(d, score)
     await this.load()
   }
 

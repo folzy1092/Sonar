@@ -394,5 +394,6 @@
  "Не удалось прочитать звук трека": "No se pudo leer el audio de la pista",
  "Трек пропал из очереди": "La pista salió de la cola",
  "Не удалось скачать трек для анализа": "No se pudo descargar la pista para analizarla",
- "Играет ПК: переходами управляет он": "Suena en el PC: él controla las transiciones"
+ "Играет ПК: переходами управляет он": "Suena en el PC: él controla las transiciones",
+ "Открыть комнату": "Abrir sala"
 }

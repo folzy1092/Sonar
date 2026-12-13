@@ -58,6 +58,20 @@ describe('оценки переходов', () => {
     expect(blendRatings.answer).toBeNull()
   })
 
+  it('записанная оценка сообщается сводке (суточная сводка дописывает её в переход), неудачная — нет', async () => {
+    const seen: [unknown, number][] = []
+    blendRatings.onRated = (d, score) => seen.push([d, score])
+    api.blendRate.mockRejectedValueOnce(new Error('db'))
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    blendRatings.open(done)
+    await blendRatings.rate(1)
+    expect(seen).toEqual([])
+    await blendRatings.rate(-1)
+    expect(seen).toEqual([[done, -1]])
+    blendRatings.onRated = null
+    warn.mockRestore()
+  })
+
   it('без вопроса оценка не пишется', async () => {
     await blendRatings.rate(1)
     expect(api.blendRate).not.toHaveBeenCalled()

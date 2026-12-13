@@ -3,6 +3,7 @@
   // Скрытое не попадает в `PublicProfile` вовсе (lib/public-profile.ts); сервер потом — по тем же ключам.
   import Group from '../../components/settings/Group.svelte'
   import Choice from '../../components/settings/Choice.svelte'
+  import Switch from '../../components/settings/Switch.svelte'
   import Icon from '../../components/Icon.svelte'
   import { settings } from '../../lib/settings.svelte'
   import { t, tn } from '../../lib/i18n.svelte'
@@ -101,6 +102,15 @@
       <button class="link" onclick={() => settings.set('privacy.hidden_playlists', [])}>{t('Открыть все')}</button>
     </p>
   {/if}
+</Group>
+
+<Group title={t('Данные для улучшения')}>
+  <Switch
+    title={t('Помогать улучшать Sonar Mix и сведение')}
+    hint={t('Раз в сутки — обезличенная сводка: без названий треков, логина и IP')}
+    on={settings.get('privacy.improve_mix')}
+    onchange={(v) => settings.set('privacy.improve_mix', v)}
+  />
 </Group>
 
 <button class="see press" onclick={preview}>

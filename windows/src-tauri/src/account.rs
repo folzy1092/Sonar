@@ -758,6 +758,23 @@ pub async fn account_share_get(core: State<'_, std::sync::Arc<Core>>, db: State<
   }
 }
 
+/// Сводка не по контракту (`400`, `413`, `422 invalid_summary`): повторять бессмысленно — день стирается без отправки.
+fn telemetry_rejected(status: u16) -> bool {
+  matches!(status, 400 | 413 | 422)
+}
+
+/// Суточная обезличенная сводка Sonar Mix и сведения (RELEASE_1.0 §Д, `POST /telemetry/daily`, API.md). Через `account_api`
+/// нельзя: фронту нужно отличить «выбросить» (`dropped`) от «повторить позже» (сеть, 5xx, 429 — ошибка как обычно).
+/// Ответ: `sent` — сервер принял (204), `dropped` — сводку не по контракту больше не слать.
+#[tauri::command]
+pub async fn account_telemetry(core: State<'_, std::sync::Arc<Core>>, db: State<'_, Db>, body: Value) -> Res<&'static str> {
+  match request(&core, &db.0, reqwest::Method::POST, "telemetry/daily", Some(body), true, TIMEOUT).await {
+    Ok(_) => Ok("sent"),
+    Err(CallError::Api(e)) if telemetry_rejected(e.status) => Ok("dropped"),
+    Err(e) => Err(e.into_front()),
+  }
+}
+
 /// Путь истории обновлений Windows (`GET /updates/windows/history`, API.md §8): значения проверены — в запрос уходит
 /// только версия, канал и двухбуквенный язык. `None` — что-то не так.
 pub fn update_history_path(since: &str, channel: &str, lang: &str) -> Option<String> {
@@ -1291,6 +1308,13 @@ mod tests {
     assert_eq!(c.local(&st, Duration::ZERO, std::time::Instant::now()), Local::Missing);
     assert_eq!(c.state().token, None);
     assert_eq!(c.local(&st, Duration::ZERO, std::time::Instant::now()), Local::Missing);
+  }
+
+  #[test]
+  fn telemetry_drops_only_bad_summaries() {
+    assert!(telemetry_rejected(422) && telemetry_rejected(400) && telemetry_rejected(413));
+    // сеть, 5xx и 429 — повтор позже; 401 — не слать совсем (`signed_out` из `to_front`)
+    assert!(!telemetry_rejected(429) && !telemetry_rejected(500) && !telemetry_rejected(502) && !telemetry_rejected(401));
   }
 
   #[test]

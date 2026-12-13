@@ -21,6 +21,7 @@ import { SkipSeries } from './skip-series'
 import { offline } from '../lib/offline.svelte'
 import { RECAP_CONTEXT } from '../lib/recap-music'
 import { isRoomContext } from '../lib/rooms/room-context'
+import { telemetry } from '../lib/telemetry.svelte'
 
 export const WAVE_CONTEXT = 'wave'
 
@@ -352,6 +353,12 @@ class Wave {
   private serve(t: Track) {
     this.served.add(t.ref)
     this.servedArtists.push(artistKey(t))
+    telemetry.mixServed(this.statMode())
+  }
+
+  /** Режим для суточной сводки: «волна по треку» — своим режимом `seed`, иначе настроение. */
+  private statMode(): string {
+    return this.seed ? 'seed' : this.mode
   }
 
   /** Обратное `serve`: трек так и не прозвучал. */
@@ -359,6 +366,7 @@ class Wave {
     this.served.delete(t.ref)
     const i = this.servedArtists.lastIndexOf(artistKey(t))
     if (i >= 0) this.servedArtists.splice(i, 1)
+    telemetry.mixServed(this.statMode(), -1)
   }
 
   private onEnd(t: Track, listened: number, skipped: boolean) {
@@ -370,6 +378,18 @@ class Wave {
       manualSkip: skipped,
       liked: library.isLiked(t.ref),
       disliked: this.disliked.has(t.ref),
+    })
+    // обезличенная суточная сводка (privacy.improve_mix): исход, темп и тон из анализа сведения, если он есть в кэше; без названий и id
+    const an = player.blendAnalysisOf?.(t.ref) ?? null
+    telemetry.mixEnded({
+      mode: this.statMode(),
+      ref: t.ref,
+      listenedMs: listened,
+      durationMs: t.duration_ms,
+      skipped,
+      bpm: an?.bpm ?? null,
+      key: an?.key ?? null,
+      genre: null, // у трека на ПК жанра нет (`Track` без тегов)
     })
     // исход каждого трека волны — в журнал `wave_events` (по нему `wave_stats` и подбор весов)
     if (this.sid) void api.waveFeedback('end', t, listened, { sessionId: this.sid, reward: r }).catch(() => {})

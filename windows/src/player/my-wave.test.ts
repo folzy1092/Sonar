@@ -43,6 +43,9 @@ const api = vi.hoisted(() => ({
   waveFeedback: vi.fn(async (..._args: unknown[]) => {}),
 }))
 
+const telemetry = vi.hoisted(() => ({ mixServed: vi.fn(), mixEnded: vi.fn() }))
+
+vi.mock('../lib/telemetry.svelte', () => ({ telemetry }))
 vi.mock('./player.svelte', () => ({ player }))
 vi.mock('../lib/api', () => ({ api, errorText: (e: unknown) => String(e) }))
 vi.mock('../lib/toast.svelte', () => ({ toast: { show: () => {} } }))
@@ -68,6 +71,8 @@ function skip(ms = 5_000) {
 beforeEach(async () => {
   api.wavePortion.mockReset()
   api.waveFeedback.mockClear()
+  telemetry.mixServed.mockClear()
+  telemetry.mixEnded.mockClear()
   player.context = null
   wave.init()
   vi.useRealTimers()
@@ -227,5 +232,47 @@ describe('Sonar Mix: режим из быстрого окна', () => {
     await wave.setMode('calm')
     expect(player.context).toBeNull()
     expect(api.wavePortion).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('Sonar Mix: суточная сводка (privacy.improve_mix)', () => {
+  it('выданные треки считаются по режиму, убранные при пересборке — вычитаются', async () => {
+    api.wavePortion.mockResolvedValueOnce(batch('a')).mockResolvedValueOnce(batch('b', 6))
+    await wave.start()
+    expect(telemetry.mixServed).toHaveBeenCalledTimes(10)
+    expect(telemetry.mixServed.mock.calls.every((c) => c[0] === 'own' && c[1] === undefined)).toBe(true)
+    skip()
+    skip()
+    await flush()
+    const back = telemetry.mixServed.mock.calls.filter((c) => c[1] === -1)
+    expect(back).toHaveLength(6)
+  })
+
+  it('исход трека уходит в сводку без названия и ссылки: режим, секунды, темп и тон из анализа', async () => {
+    api.wavePortion.mockResolvedValue(batch('a'))
+    await wave.start()
+    ;(player as unknown as { blendAnalysisOf: unknown }).blendAnalysisOf = (ref: string) => (ref === 'a0' ? { bpm: 128, key: 21 } : null)
+    skip(4_000)
+    expect(telemetry.mixEnded).toHaveBeenLastCalledWith({
+      mode: 'own',
+      ref: 'a0',
+      listenedMs: 4_000,
+      durationMs: 200_000,
+      skipped: true,
+      bpm: 128,
+      key: 21,
+      genre: null,
+    })
+    player.hook!(player.current as never, 200_000, false)
+    // анализа нет — темп и тон null, а не 0
+    expect(telemetry.mixEnded).toHaveBeenLastCalledWith(expect.objectContaining({ ref: 'a1', skipped: false, bpm: null, key: null }))
+  })
+
+  it('«волна по треку» — своим режимом seed', async () => {
+    api.wavePortion.mockResolvedValue(batch('a'))
+    await wave.start(tr('seed1'))
+    expect(telemetry.mixServed).toHaveBeenCalledWith('seed')
+    skip()
+    expect(telemetry.mixEnded).toHaveBeenLastCalledWith(expect.objectContaining({ mode: 'seed' }))
   })
 })

@@ -394,5 +394,6 @@
  "Не удалось прочитать звук трека": "Couldn’t read the track’s audio",
  "Трек пропал из очереди": "The track left the queue",
  "Не удалось скачать трек для анализа": "Couldn’t download the track for analysis",
- "Играет ПК: переходами управляет он": "Playing on the PC: it controls the transitions"
+ "Играет ПК: переходами управляет он": "Playing on the PC: it controls the transitions",
+ "Открыть комнату": "Open room"
 }
