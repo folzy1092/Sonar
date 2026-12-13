@@ -19,6 +19,7 @@ describe('скачивание обновления', () => {
     updater.notes = [...notes]
     updater.phase = 'available'
     const seen: number[] = []
+    const during: [string, string, string[]][] = []
     ;(updater as unknown as { update: unknown }).update = {
       download: async (cb: (e: unknown) => void) => {
         cb({ event: 'Started', data: { contentLength: 1000 } })
@@ -31,20 +32,23 @@ describe('скачивание обновления', () => {
         seen.push(updater.got)
         cb({ event: 'Progress', data: { chunkLength: 700 } }) // хвост в пределах окна — дойдёт по завершении
         seen.push(updater.got)
-        expect(updater.phase).toBe('downloading')
-        expect(updater.version).toBe('0.2.0')
-        expect(updater.notes).toEqual(notes)
+        during.push([updater.phase, updater.version, [...updater.notes]])
       },
     }
-    await updater.download()
-    vi.useRealTimers()
+    try {
+      await updater.download()
+    } finally {
+      vi.useRealTimers()
+      ;(updater as unknown as { update: unknown }).update = null
+    }
+    // expect внутри download() глотает catch стора — проверяем снаружи
+    expect(during).toEqual([['downloading', '0.2.0', notes]])
     expect(seen).toEqual([100, 100, 300, 300])
     expect(updater.got).toBe(1000)
     expect(updater.progress).toBe(1)
     expect(updater.phase).toBe('ready')
     expect(updater.version).toBe('0.2.0')
     expect(updater.notes).toEqual(notes)
-    ;(updater as unknown as { update: unknown }).update = null
   })
 })
 

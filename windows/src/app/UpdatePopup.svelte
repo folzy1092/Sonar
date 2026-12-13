@@ -29,7 +29,7 @@
         <b>{updater.mandatory ? t('Нужно обновиться') : t('Доступно обновление')}</b>
         <small>
           Sonar {updater.version}
-          {#if p === 'downloading'}· <span class="num">{t('загрузка {percent}%', { percent: Math.round(updater.progress * 100) })}</span>{:else if p === 'ready'}· {t('скачано')}{/if}
+          {#if p === 'downloading'}· {t('загрузка {percent}%', { percent: Math.round(updater.progress * 100) })}{:else if p === 'ready'}· {t('скачано')}{/if}
         </small>
       </div>
       {#if !updater.mandatory}
@@ -105,9 +105,8 @@
     color: var(--text-3);
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
-  }
-  .num {
-    font-variant-numeric: tabular-nums;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
   .x {
     display: grid;
