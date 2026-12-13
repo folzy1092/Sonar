@@ -1,6 +1,8 @@
 ---
-// Макет iPhone «Плеер» кодом (RELEASE_1.0 §С1): пилюля плейлиста, обложка, название, строка текста, прогресс,
-// капсула управления. Размеры — доли ширины (`--u` = 1/300). Декоративный: родитель — `aria-hidden`.
+// Макет iPhone «Плеер» кодом (RELEASE_1.0 §С1) — по настоящему экрану `FullPlayerView`, вид «Стандартный»: обложка
+// по центру в рамке на размытом фоне из неё; шапка (свернуть, чип «откуда играет», ⋮); название, исполнитель с аватаром,
+// плашка качества, строка текста; полоска, время, «Далее»; капсула транспорта и две капсулы-группы.
+// Размеры — доли ширины (`--u` = 1/300). Декоративный: родитель — `aria-hidden`. Трек и обложка настоящие.
 import { useT, type Lang } from '../../../i18n'
 import Icon from '../../Icon.astro'
 
@@ -13,28 +15,61 @@ const { t } = useT(lang)
 ---
 
 <div class="ph">
-  <div class="pill"><span class="ic"><Icon name="mc:heart-fill" size={14} /></span>{t('Любимые')}</div>
+  <div class="bd"><div class="bd__img mk-cv mk-cv--4"></div></div>
 
-  <div class="cover mk-cv mk-cv--4"></div>
-
-  <div class="meta">
-    <span class="meta__tx"><b>thunderbird</b><i>ONDA ANDAR</i></span>
-    <span class="fav"><span class="ic"><Icon name="mc:heart-fill" size={20} /></span></span>
+  <div class="top">
+    <span class="top__btn"><span class="ic"><Icon name="mc:down-line" size={28} /></span></span>
+    <span class="chip">
+      <span class="ic ic--s"><Icon name="mc:heart-fill" size={14} /></span>
+      <span>{t('Любимые')}</span>
+      <span class="ic ic--xs ic--dim"><Icon name="mc:down-line" size={12} /></span>
+    </span>
+    <span class="top__btn"><span class="ic"><Icon name="mc:more-2-fill" size={26} /></span></span>
   </div>
 
-  <p class="lyric"><span>Птицей улечу,</span> когда вернусь, не знаю</p>
+  <div class="stage"><div class="cover mk-cv mk-cv--4"></div></div>
 
-  <div class="prog">
+  <div class="low">
+    <div class="meta">
+      <b class="title">thunderbird</b>
+      <span class="artist"><img src="/shots/av-onda.jpg" alt="" width="20" height="20" decoding="async" />ONDA ANDAR</span>
+      <span class="quality">AAC 160</span>
+    </div>
+
+    <p class="peek">Птицей улечу, когда вернусь, не знаю</p>
+
     <span class="track"><span class="track__fill"></span></span>
-    <span class="times"><i>1:40</i><i>2:06</i></span>
-  </div>
+    <div class="times">
+      <i>1:40</i>
+      <span class="next"><span class="next__cv mk-cv mk-cv--6"></span><em>badger</em><u>{t('Далее')}</u></span>
+      <i>2:06</i>
+    </div>
 
-  <div class="ctrl">
-    <span class="cb"><span class="ic"><Icon name="mc:repeat-line" size={20} /></span></span>
-    <span class="cb"><span class="ic ic--flip"><Icon name="mc:skip-forward-fill" size={22} /></span></span>
-    <span class="cb cb--play"><span class="ic"><Icon name="mc:pause-fill" size={24} /></span></span>
-    <span class="cb"><span class="ic"><Icon name="mc:skip-forward-fill" size={22} /></span></span>
-    <span class="cb"><span class="ic"><Icon name="mc:shuffle-2-line" size={20} /></span></span>
+    <div class="transport">
+      <span class="tg"><span class="ic"><Icon name="mc:repeat-line" size={24} /></span></span>
+      <span class="sk"><span class="ic"><Icon name="mc:skip-previous-fill" size={30} /></span></span>
+      <span class="play"><span class="ic"><Icon name="mc:pause-fill" size={34} /></span></span>
+      <span class="sk"><span class="ic"><Icon name="mc:skip-forward-fill" size={30} /></span></span>
+      <span class="tg"><span class="ic"><Icon name="mc:shuffle-2-line" size={24} /></span></span>
+    </div>
+
+    <div class="groups">
+      <div class="group">
+        <span class="gb"><span class="ic"><Icon name="mc:heart-fill" size={22} /></span></span>
+        <span class="gb"><span class="ic"><Icon name="mc:add-line" size={22} /></span></span>
+      </div>
+      <div class="group">
+        <span class="gb">
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="currentColor" aria-hidden="true"><path d="M11 6H5a1 1 0 0 1 0-2h14a1 1 0 0 1 0 2h-6v14a1 1 0 0 1-2 0z" /></svg>
+        </span>
+        <span class="gb">
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 7h9M19 7h1M4 17h1M11 17h9" /><circle cx="16" cy="7" r="2.2" /><circle cx="8" cy="17" r="2.2" /></svg>
+        </span>
+        <span class="gb">
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="currentColor" aria-hidden="true"><path d="M6.379 17 8.207 18.828c.796.908-.222 2.142-1.207 1.574l-.207-.159-3.536-3.536a1 1 0 0 1 0-1.414l3.536-3.536.207-.159c.985-.568 2.003.666 1.207 1.574L6.379 15H16a1 1 0 0 1 0 2zM17.621 9H8a1 1 0 0 1 0-2h9.621l-1.828-1.828c-.796-.908.222-2.142 1.207-1.574l.207.159 3.536 3.536a1 1 0 0 1 0 1.414l-3.536 3.536-.207.159c-.985.568-2.003-.666-1.207-1.574z" /></svg>
+        </span>
+      </div>
+    </div>
   </div>
 </div>
 
@@ -45,82 +80,105 @@ const { t } = useT(lang)
     width: 100%;
     height: 100%;
     overflow: hidden;
-    background: var(--surface-0);
+    background: #000;
     color: var(--text);
     user-select: none;
+    display: flex;
+    flex-direction: column;
   }
   .ph > * { --u: calc(100cqw / 300); }
-  b, i { font-style: normal; }
+  b, i, em, u { font-style: normal; text-decoration: none; }
   b { font-weight: 700; }
   .ic { display: inline-flex; width: 1em; height: 1em; }
   .ic :global(svg) { width: 100%; height: 100%; }
-  .ic--flip { transform: scaleX(-1); }
 
-  .pill {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    gap: calc(var(--u) * 6);
-    width: max-content;
-    margin: calc(var(--u) * 30) auto 0;
-    padding: calc(var(--u) * 6) calc(var(--u) * 14);
-    border-radius: var(--r-pill);
-    background: var(--surface-2);
-    font-size: calc(var(--u) * 12);
-    font-weight: 600;
-  }
-  .pill .ic { font-size: calc(var(--u) * 14); }
+  /* Фон — размытая обложка, как `player.background = cover_blur`: крупно, размыто, поверх тёмный переход вниз. */
+  .bd { position: absolute; inset: 0; overflow: hidden; background: #0a0a0b; }
+  .bd__img { position: absolute; inset: -25% -25%; opacity: 0.7; filter: blur(calc(var(--u) * 28)) saturate(1.2); }
+  .bd::after { content: ''; position: absolute; inset: 0; background: linear-gradient(to bottom, rgba(0, 0, 0, 0.2), rgba(0, 0, 0, 0.45), rgba(0, 0, 0, 0.8)); }
 
-  .cover {
-    margin: calc(var(--u) * 22) calc(var(--u) * 26) 0;
-    aspect-ratio: 1;
-    border-radius: calc(var(--u) * 18);
-    box-shadow: 0 calc(var(--u) * 18) calc(var(--u) * 40) calc(var(--u) * -14) rgba(0, 0, 0, 0.8);
-  }
-
-  .meta { display: flex; align-items: center; justify-content: space-between; gap: calc(var(--u) * 10); margin: calc(var(--u) * 20) calc(var(--u) * 26) 0; }
-  .meta__tx { display: grid; gap: calc(var(--u) * 2); min-width: 0; }
-  .meta__tx b { font-size: calc(var(--u) * 19); line-height: 1.15; }
-  .meta__tx i { font-size: calc(var(--u) * 13); color: var(--text-2); }
-  .fav { display: inline-flex; font-size: calc(var(--u) * 20); color: var(--text); transition: transform 160ms var(--ease); }
-  .fav:active { transform: scale(0.88); }
-
-  .lyric { margin: calc(var(--u) * 16) calc(var(--u) * 26) 0; font-size: calc(var(--u) * 15); font-weight: 600; line-height: 1.3; color: rgba(245, 245, 246, 0.4); }
-  .lyric span { color: var(--text); }
-
-  .prog { margin: calc(var(--u) * 16) calc(var(--u) * 26) 0; }
-  .track { display: block; height: calc(var(--u) * 4); border-radius: 99px; background: rgba(255, 255, 255, 0.14); overflow: hidden; }
-  .track__fill { display: block; width: 79%; height: 100%; border-radius: 99px; background: var(--text); }
-  .times { display: flex; justify-content: space-between; margin-top: calc(var(--u) * 6); font-size: calc(var(--u) * 10); color: var(--text-3); }
-
-  .ctrl {
+  .top {
+    position: relative;
     display: flex;
     align-items: center;
     justify-content: space-between;
-    margin: calc(var(--u) * 16) calc(var(--u) * 26) 0;
-    padding: 0 calc(var(--u) * 12);
-    height: calc(var(--u) * 58);
-    border-radius: var(--r-pill);
-    background: var(--surface-2);
+    margin: calc(var(--u) * 26) calc(var(--u) * 10) 0;
   }
-  .cb {
+  .top__btn { display: inline-flex; align-items: center; justify-content: center; width: calc(var(--u) * 34); height: calc(var(--u) * 34); font-size: calc(var(--u) * 22); color: var(--text); }
+  .chip {
     display: inline-flex;
     align-items: center;
-    justify-content: center;
-    width: calc(var(--u) * 36);
-    height: calc(var(--u) * 36);
-    border-radius: 50%;
-    color: var(--text-2);
-    transition: background 160ms var(--ease), color 160ms var(--ease), transform 160ms var(--ease);
+    gap: calc(var(--u) * 5);
+    height: calc(var(--u) * 27);
+    padding: 0 calc(var(--u) * 11);
+    border-radius: var(--r-pill);
+    background: rgba(40, 40, 44, 0.55);
+    -webkit-backdrop-filter: blur(12px);
+    backdrop-filter: blur(12px);
+    font-size: calc(var(--u) * 11);
+    font-weight: 600;
   }
-  .cb .ic { font-size: calc(var(--u) * 20); }
-  .cb:hover { background: rgba(255, 255, 255, 0.1); color: var(--text); }
-  .cb:active { transform: scale(0.9); }
-  .cb--play { width: calc(var(--u) * 44); height: calc(var(--u) * 44); background: #e6e6e9; color: #0a0a0b; }
-  .cb--play .ic { font-size: calc(var(--u) * 24); }
-  .cb--play:hover { background: #fff; color: #0a0a0b; }
+  .ic--s { font-size: calc(var(--u) * 11); }
+  .ic--xs { font-size: calc(var(--u) * 9); }
+  .ic--dim { color: var(--text-2); }
 
-  @media (prefers-reduced-motion: reduce) {
-    .cb, .fav { transition: none; }
+  .stage { position: relative; flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; padding: calc(var(--u) * 10) calc(var(--u) * 22); }
+  .cover { height: 100%; max-width: 100%; aspect-ratio: 1; border-radius: calc(var(--u) * 17); box-shadow: 0 calc(var(--u) * 9) calc(var(--u) * 18) rgba(0, 0, 0, 0.45); }
+
+  .low {
+    position: relative;
+    margin: 0 calc(var(--u) * 22);
+    padding-bottom: calc(var(--u) * 12);
   }
+
+  .meta { display: grid; justify-items: center; gap: calc(var(--u) * 3); text-align: center; }
+  .title { font-size: calc(var(--u) * 17); line-height: 1.15; }
+  .artist { display: inline-flex; align-items: center; gap: calc(var(--u) * 5); font-size: calc(var(--u) * 12); color: var(--text-2); }
+  .artist img { width: calc(var(--u) * 15); height: calc(var(--u) * 15); border-radius: 50%; object-fit: cover; }
+  .quality { padding: calc(var(--u) * 2) calc(var(--u) * 6); border-radius: var(--r-pill); background: rgba(255, 255, 255, 0.1); font-size: calc(var(--u) * 8.5); font-weight: 600; color: var(--text-2); }
+
+  .peek { margin: calc(var(--u) * 6) 0 0; height: calc(var(--u) * 30); display: flex; align-items: center; justify-content: center; text-align: center; font-size: calc(var(--u) * 12); font-weight: 600; line-height: 1.25; color: var(--text-2); }
+
+  .track { display: block; margin-top: calc(var(--u) * 8); height: calc(var(--u) * 3.5); border-radius: 99px; background: rgba(255, 255, 255, 0.2); overflow: hidden; }
+  .track__fill { display: block; width: 79%; height: 100%; border-radius: 99px; background: var(--text); }
+
+  .times { display: flex; align-items: center; justify-content: space-between; margin-top: calc(var(--u) * 6); font-size: calc(var(--u) * 9.5); font-family: var(--font-mono, ui-monospace, monospace); color: var(--text-2); }
+  .next {
+    display: inline-flex;
+    align-items: center;
+    gap: calc(var(--u) * 5);
+    height: calc(var(--u) * 23);
+    padding: 0 calc(var(--u) * 8);
+    border-radius: var(--r-pill);
+    background: rgba(40, 40, 44, 0.55);
+    -webkit-backdrop-filter: blur(12px);
+    backdrop-filter: blur(12px);
+    font-family: var(--font, inherit);
+    font-size: calc(var(--u) * 10);
+    font-weight: 500;
+    color: var(--text);
+  }
+  .next__cv { width: calc(var(--u) * 15); height: calc(var(--u) * 15); border-radius: calc(var(--u) * 3); }
+  .next u { color: var(--text-2); }
+
+  .transport {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-top: calc(var(--u) * 12);
+    height: calc(var(--u) * 49);
+    padding: 0 calc(var(--u) * 4);
+    border-radius: var(--r-pill);
+    background: rgba(30, 30, 34, 0.75);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+  }
+  .tg, .sk { display: inline-flex; align-items: center; justify-content: center; width: calc(var(--u) * 36); height: calc(var(--u) * 36); color: var(--text); }
+  .tg { font-size: calc(var(--u) * 18); color: var(--text-2); }
+  .sk { font-size: calc(var(--u) * 23); }
+  .play { display: inline-flex; align-items: center; justify-content: center; width: calc(var(--u) * 43); height: calc(var(--u) * 43); border-radius: 50%; background: #fff; color: #000; font-size: calc(var(--u) * 26); box-shadow: 0 calc(var(--u) * 3) calc(var(--u) * 9) rgba(0, 0, 0, 0.25); }
+
+  .groups { display: flex; align-items: center; justify-content: space-between; margin-top: calc(var(--u) * 8); }
+  .group { display: inline-flex; align-items: center; height: calc(var(--u) * 37); padding: 0 calc(var(--u) * 3); border-radius: var(--r-pill); background: rgba(30, 30, 34, 0.75); border: 1px solid rgba(255, 255, 255, 0.08); }
+  .gb { display: inline-flex; align-items: center; justify-content: center; width: calc(var(--u) * 37); height: calc(var(--u) * 37); font-size: calc(var(--u) * 17); color: var(--text); }
+  .gb svg { width: 1em; height: 1em; }
 </style>
