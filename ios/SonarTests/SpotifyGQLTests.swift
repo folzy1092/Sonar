@@ -66,6 +66,22 @@ final class SpotifyGQLTests: XCTestCase {
         XCTAssertNotNil(page.total)
         XCTAssertTrue(page.rows.allSatisfy { $0.artist == "Eminem" && $0.ref.hasPrefix("spalb:") && $0.year != nil })
         XCTAssertEqual(page.rows[0].released, "2026-11-13")
+        XCTAssertEqual(page.rows.map(\.kind), ["single", "single", "ep"])
+    }
+
+    func testReleaseKindMapsKnownAndIgnoresUnknown() throws {
+        func release(_ type: JSONValue?) -> Album? {
+            var fields: [String: JSONValue] = ["uri": .string("spotify:album:abc"), "name": .string("X")]
+            fields["type"] = type
+            return SpotifyGQL.album(.object(fields))
+        }
+        XCTAssertEqual(release(.string("ALBUM"))?.kind, "album")
+        XCTAssertEqual(release(.string("SINGLE"))?.kind, "single")
+        XCTAssertEqual(release(.string("EP"))?.kind, "ep")
+        XCTAssertEqual(release(.string("COMPILATION"))?.kind, "compilation")
+        XCTAssertNil(try XCTUnwrap(release(.string("MIXTAPE"))).kind)
+        XCTAssertNil(try XCTUnwrap(release(.null)).kind)
+        XCTAssertNil(try XCTUnwrap(release(nil)).kind)
     }
 
     func testAlbumTracksTakeOuterAlbum() throws {
@@ -73,6 +89,7 @@ final class SpotifyGQLTests: XCTestCase {
         XCTAssertEqual(found.album.title, "The Marshall Mathers LP")
         XCTAssertEqual(found.album.released, "2000-05-23")
         XCTAssertEqual(found.album.trackCount, 18)
+        XCTAssertEqual(found.album.kind, "album")
         XCTAssertEqual(found.page.seen, 3)
         XCTAssertEqual(found.page.total, 18)
         XCTAssertEqual(found.page.rows[0].album?.title, "The Marshall Mathers LP")

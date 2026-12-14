@@ -182,7 +182,18 @@ object SpotifyGQL {
             ref = "spalb:$id", title = title, artist = joined(artists), artists = artists,
             coverUrl = bestSource(v.at("coverArt", "sources")), year = year, released = released,
             trackCount = v.at("tracks", "totalCount").int ?: v.at("tracksV2", "totalCount").int ?: 0, url = webUrl("album", id),
+            kind = releaseKind(v["type"].string),
         )
+    }
+
+    /** Тип релиза Spotify (`ALBUM` / `SINGLE` / `EP` / `COMPILATION`) → `album` / `single` / `ep` / `compilation`; чужое — `null`.
+     *  Менять в обоих местах: ПК `spotify_gql.rs` (`release_kind`), iPhone `SpotifyGQL.swift` (`releaseKind`). */
+    private fun releaseKind(type: String?): String? = when (type) {
+        "ALBUM" -> "album"
+        "SINGLE" -> "single"
+        "EP" -> "ep"
+        "COMPILATION" -> "compilation"
+        else -> null
     }
 
     fun artist(v: JsonElement): Artist? {

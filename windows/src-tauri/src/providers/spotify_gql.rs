@@ -364,6 +364,7 @@ pub fn album(v: &Value) -> Option<Album> {
 }
 
 /// Тип релиза Spotify (`ALBUM` / `SINGLE` / `EP` / `COMPILATION`) → `album` / `single` / `ep` / `compilation`; чужое — `None`.
+/// Менять в обоих местах: iPhone `SpotifyGQL.swift` (`releaseKind`), Android `SpotifyGQL.kt` (`releaseKind`).
 fn release_kind(t: Option<&str>) -> Option<String> {
   match t? {
     "ALBUM" => Some("album"),

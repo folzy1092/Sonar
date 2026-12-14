@@ -250,21 +250,13 @@ struct ArtistScreen: View {
                         }
                         if MusicCore.hasAllTracks(page.artist.ref) { allTracksLink(page.artist) }
                     }
-                    if !page.albums.isEmpty {
-                        SectionTitle(t("Альбомы и синглы"))
-                        ScrollView(.horizontal) {
-                            HStack(alignment: .top, spacing: 16) {
-                                ForEach(Array(page.albums.enumerated()), id: \.element.ref) { index, album in
-                                    ReleaseCard(album: album) {
-                                        router.push(.album(ref: album.ref, title: album.title), on: chrome.tab, chrome: chrome)
-                                    }
-                                }
-                            }
-                            .scrollTargetLayout()
-                        }
-                        .scrollIndicators(.hidden)
-                        .scrollClipDisabled()
-                        .scrollTargetBehavior(.viewAligned)
+                    let releases = ArtistAlbums.group(page.albums)
+                    if releases.singles.isEmpty {
+                        // без синглов — одна полка; дубли с известным видом релиза уже склеены, без kind ничего не меняется
+                        if !releases.albums.isEmpty { releaseShelf(t("Альбомы и синглы"), releases.albums) }
+                    } else {
+                        if !releases.albums.isEmpty { releaseShelf(t("Альбомы"), releases.albums) }
+                        releaseShelf(t("Синглы и EP"), releases.singles)
                     }
                     if !reposts.isEmpty {
                         repostsSection(artist: page.artist)
@@ -488,6 +480,26 @@ struct ArtistScreen: View {
     private func similarArtists(_ artist: Artist) -> [Artist] {
         let own = SimilarArtists.fromTracks(library.liked + PlayHistory.shared.recent, artistRef: artist.ref).map(\.artist)
         return SimilarArtists.merge(own: own, service: serviceSimilar, artistRef: artist.ref)
+    }
+
+    /// Полка релизов: заголовок и горизонтальный ряд карточек.
+    private func releaseShelf(_ title: String, _ albums: [Album]) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            SectionTitle(title)
+            ScrollView(.horizontal) {
+                HStack(alignment: .top, spacing: Sp.s4) {
+                    ForEach(albums, id: \.ref) { album in
+                        ReleaseCard(album: album) {
+                            router.push(.album(ref: album.ref, title: album.title), on: chrome.tab, chrome: chrome)
+                        }
+                    }
+                }
+                .scrollTargetLayout()
+            }
+            .scrollIndicators(.hidden)
+            .scrollClipDisabled()
+            .scrollTargetBehavior(.viewAligned)
+        }
     }
 
     /// «Похожие» — полка квадратных аватаров 132, под каждым ник и число подписчиков.

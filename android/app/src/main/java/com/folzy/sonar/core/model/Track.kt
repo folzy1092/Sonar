@@ -96,6 +96,8 @@ data class Album(
     val released: String? = null,
     @SerialName("track_count") val trackCount: Int = 0,
     val url: String? = null,
+    /** Вид релиза: `album` / `single` / `ep` / `compilation`; знает только Spotify, у остальных сервисов `null`. */
+    val kind: String? = null,
 )
 
 @Serializable

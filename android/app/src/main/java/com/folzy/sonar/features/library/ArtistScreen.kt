@@ -23,6 +23,7 @@ import com.folzy.sonar.core.i18n.I18n
 import com.folzy.sonar.core.i18n.t
 import com.folzy.sonar.core.model.Album
 import com.folzy.sonar.core.model.Artist
+import com.folzy.sonar.core.model.ArtistAlbums
 import com.folzy.sonar.core.model.Service
 import com.folzy.sonar.core.model.Track
 import com.folzy.sonar.core.providers.ArtistTrack
@@ -35,7 +36,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flowOf
 
 // Страница исполнителя — порт `ArtistScreen` iPhone после IOS_COMPACT Э6 (`ios/Sonar/Features/Library/ArtistAlbumScreens.swift`):
-// шапка с квадратным аватаром, строкой чисел и подпиской; «Популярное» — 5 строк и «Все треки · N ›»; «Альбомы и синглы»;
+// шапка с квадратным аватаром, строкой чисел и подпиской; «Популярное» — 5 строк и «Все треки · N ›»; «Альбомы и синглы»
+// (у Spotify, где известен вид релиза, — «Альбомы» и «Синглы и EP» отдельно, без дублей, как на ПК; заголовок при пустых синглах — свой («Альбомы и синглы»));
 // «Репосты» — 3 строки и «Все»; «Похожие» — аватары с подписчиками. Пустой раздел — без заголовка. «Все треки» открываются
 // здесь же, без своего маршрута (локальное состояние + системная «назад»), см. `ArtistTracksScreen.kt`.
 // Позже: «Прогулка по похожим», «потянуть вниз», страница из Любимых, когда сервис не отвечает.
@@ -189,9 +191,21 @@ private fun LazyListScope.loadedItems(
             item(key = "all-tracks") { AllTracksLink(sections.allTracksCount, onOpenAllTracks, Modifier.padding(horizontal = PageGutter)) }
         }
     }
-    if (sections.albums.isNotEmpty()) {
-        item(key = "albums-title") { SectionTitle(t("Альбомы и синглы"), Modifier.padding(horizontal = PageGutter)) }
-        item(key = "albums") { AlbumsShelf(sections.albums, onOpenAlbum) }
+    val releases = ArtistAlbums.group(sections.albums)
+    if (releases.singles.isEmpty()) {
+        // Синглов нет (или сервис не знает вид — у всех, кроме Spotify): одна полка; дубли с известным видом склеены,
+        // без вида список не меняется.
+        if (releases.albums.isNotEmpty()) {
+            item(key = "albums-title") { SectionTitle(t("Альбомы и синглы"), Modifier.padding(horizontal = PageGutter)) }
+            item(key = "albums") { AlbumsShelf(releases.albums, onOpenAlbum) }
+        }
+    } else {
+        if (releases.albums.isNotEmpty()) {
+            item(key = "albums-title") { SectionTitle(t("Альбомы"), Modifier.padding(horizontal = PageGutter)) }
+            item(key = "albums") { AlbumsShelf(releases.albums, onOpenAlbum) }
+        }
+        item(key = "singles-title") { SectionTitle(t("Синглы и EP"), Modifier.padding(horizontal = PageGutter)) }
+        item(key = "singles") { AlbumsShelf(releases.singles, onOpenAlbum) }
     }
     if (sections.reposts.isNotEmpty()) {
         repostsSection(sections.reposts, sections.artistName, sections.repostsOpen, onToggleReposts, sections.playing, onPlay)

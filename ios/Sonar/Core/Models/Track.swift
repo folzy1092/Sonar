@@ -66,9 +66,11 @@ struct Album: Codable, Hashable, Sendable {
     var released: String?
     var trackCount: Int
     var url: String?
+    /// Вид релиза: `album` / `single` / `ep` / `compilation` (пока только Spotify); у остальных сервисов и старых записей — nil.
+    var kind: String? = nil
 
     enum CodingKeys: String, CodingKey {
-        case ref, title, artist, artists, year, released, url
+        case ref, title, artist, artists, year, released, url, kind
         case coverURL = "cover_url"
         case trackCount = "track_count"
     }

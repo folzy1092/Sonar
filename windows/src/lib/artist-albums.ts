@@ -1,4 +1,5 @@
 // Релизы на странице исполнителя: без дублей (explicit и clean одного релиза) и синглы/EP отдельно от альбомов.
+// Менять в обоих местах: iPhone `ios/Sonar/Core/Library/ArtistAlbums.swift` и Android `core/model/ArtistAlbums.kt`.
 import type { Album } from './api'
 
 /** Ключ дубля: заголовок без регистра и пробелов по краям + вид + год + число треков.

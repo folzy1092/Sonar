@@ -191,6 +191,18 @@ enum SpotifyGQL {
         return (year, day)
     }
 
+    /// Тип релиза Spotify (`ALBUM` / `SINGLE` / `EP` / `COMPILATION`) → `album` / `single` / `ep` / `compilation`; чужое — nil.
+    /// Менять в обоих местах: ПК `spotify_gql.rs` (`release_kind`), Android `core/providers/SpotifyGQL.kt`.
+    static func releaseKind(_ type: String?) -> String? {
+        switch type {
+        case "ALBUM": "album"
+        case "SINGLE": "single"
+        case "EP": "ep"
+        case "COMPILATION": "compilation"
+        default: nil
+        }
+    }
+
     static func album(_ v: JSONValue) -> Album? {
         guard isType(v, "Album"), let id = id(v["uri"].string, "album"), let title = v["name"].string else { return nil }
         let artists = artistRefs(v)
@@ -198,7 +210,8 @@ enum SpotifyGQL {
         return Album(
             ref: "spalb:\(id)", title: title, artist: joined(artists), artists: artists,
             coverURL: bestSource(v["coverArt"]["sources"]), year: year, released: released,
-            trackCount: v["tracks"]["totalCount"].int ?? v["tracksV2"]["totalCount"].int ?? 0, url: webURL("album", id)
+            trackCount: v["tracks"]["totalCount"].int ?? v["tracksV2"]["totalCount"].int ?? 0, url: webURL("album", id),
+            kind: releaseKind(v["type"].string)
         )
     }
 

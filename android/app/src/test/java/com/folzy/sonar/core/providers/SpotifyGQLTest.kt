@@ -107,6 +107,21 @@ class SpotifyGQLTest {
         assertNotNull(page.total)
         assertTrue(page.rows.all { it.artist == "Eminem" && it.ref.startsWith("spalb:") && it.year != null })
         assertEquals("2026-11-13", page.rows[0].released)
+        assertEquals(listOf("single", "single", "ep"), page.rows.map { it.kind })
+    }
+
+    @Test
+    fun releaseKindMapsKnownAndIgnoresUnknown() {
+        fun kind(type: String?): String? {
+            val typeField = if (type == null) "" else ",\"type\":\"$type\""
+            return SpotifyGQL.album(json("""{"uri":"spotify:album:5Z01UMMf7V1o0MzF86s6WJ","name":"X"$typeField}"""))!!.kind
+        }
+        assertEquals("album", kind("ALBUM"))
+        assertEquals("single", kind("SINGLE"))
+        assertEquals("ep", kind("EP"))
+        assertEquals("compilation", kind("COMPILATION"))
+        assertNull(kind("MIXTAPE"))
+        assertNull(kind(null))
     }
 
     @Test
@@ -115,6 +130,7 @@ class SpotifyGQLTest {
         assertEquals("The Marshall Mathers LP", found.album.title)
         assertEquals("2000-05-23", found.album.released)
         assertEquals(18, found.album.trackCount)
+        assertEquals("album", found.album.kind)
         assertEquals(3, found.page.seen)
         assertEquals(18, found.page.total)
         assertEquals("The Marshall Mathers LP", found.page.rows[0].album?.title)
@@ -161,7 +177,7 @@ class SpotifyGQLTest {
     @Test
     fun singleTrackJoinsFirstAndOtherArtists() {
         val data = trackData {
-            it["otherArtists"] = artistItems("2YZyLoL8N0Wb9xBt1NhZWg" to "Kendrick Lamar", "1" to "Third")
+            it["otherArtists"] = artistItems("2YZyLoL8N0Wb9xBt1NhZWg" to "Kendrick Lamar", "1111111111111111111111" to "Third")
         }
         val t = assertNotNull(SpotifyGQL.trackUnion(data))
         assertEquals("Travis Scott, Kendrick Lamar, Third", t.artist)
@@ -169,7 +185,7 @@ class SpotifyGQLTest {
         // уже готовый `artists.items` (как в поиске) главнее
         val ready = trackData {
             it["otherArtists"] = artistItems("2YZyLoL8N0Wb9xBt1NhZWg" to "Kendrick Lamar")
-            it["artists"] = artistItems("9" to "Only")
+            it["artists"] = artistItems("9999999999999999999999" to "Only")
         }
         assertEquals("Only", SpotifyGQL.trackUnion(ready)?.artist)
     }
