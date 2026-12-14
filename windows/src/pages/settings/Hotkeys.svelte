@@ -8,7 +8,7 @@
   import Choice from '../../components/settings/Choice.svelte'
   import Icon from '../../components/Icon.svelte'
   import { DEFAULTS, settings } from '../../lib/settings.svelte'
-  import { cascade } from '../../lib/cascade'
+  import { cascadeAll } from '../../lib/cascade'
   import {
     comboFrom,
     comboLabel,
@@ -117,7 +117,7 @@
         <button class="reset-all" onclick={() => hotkeys.resetMap()} transition:slide={{ duration: 180, axis: 'x' }}>{t('Вернуть все')}</button>
       {/if}
     {/snippet}
-    <div class="list" use:cascade={`hotkeys-${g.id}`}>
+    <div class="list" use:cascadeAll={`hotkeys-${g.id}`}>
       {#each HOTKEY_ACTIONS.filter((a) => a.group === g.id) as a (a.id)}
         {@const combo = map[a.id] ?? ''}
         {@const n = note(a.id)}

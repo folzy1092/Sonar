@@ -5,7 +5,7 @@
   import Icon from '../../components/Icon.svelte'
   import Choice from '../../components/settings/Choice.svelte'
   import { indicator } from '../../lib/indicator'
-  import { cascade } from '../../lib/cascade'
+  import { cascadeAll } from '../../lib/cascade'
   import { settings } from '../../lib/settings.svelte'
   import { CUSTOM_PREFIX, FONT_CATEGORIES, FONTS, fontCategory, fontLabel, fontStack, type FontCategory } from '../../theme/look'
   import { saveCustomFont } from '../../theme/custom-font'
@@ -56,7 +56,7 @@
     {/each}
   </div>
   {#key category}
-    <div class="fonts" use:cascade>
+    <div class="fonts" use:cascadeAll>
       {#each shown as f (f)}
         <button class="font" class:on={font === f} title={t(fontLabel(f))} onclick={() => settings.set('appearance.font', f)}>
           <span class="aa" style:font-family={fontStack(f) ?? 'var(--font)'}>Aa</span>

@@ -295,6 +295,20 @@ img.fade-img.loaded {
 .cascade > :nth-child(n + 9) {
   animation: none;
 }
+/* Каскад для коротких наборов (use:cascadeAll — чипы, плитки, результаты поиска): анимируются все дети,
+   номер — в --i (ставит cascade.ts), задержка растёт по 18 мс, но не больше 220 мс */
+.cascade.all > :nth-child(n) {
+  animation: cascade-in 0.42s var(--ease) both;
+  animation-delay: min(calc(var(--i, 0) * 18ms), 220ms);
+}
+@media (prefers-reduced-motion: reduce) {
+  .cascade.all > :nth-child(n) {
+    animation-delay: 0ms;
+  }
+}
+:root.no-motion .cascade.all > :nth-child(n) {
+  animation-delay: 0ms;
+}
 
 /* Экономия ресурсов: окно в фоне — на паузе только бесконечные украшения (класс .idle-pause:
    плавающие обложки, дрейф фона, эквалайзер в строке). Всё остальное (смена строки текста и т.п.)

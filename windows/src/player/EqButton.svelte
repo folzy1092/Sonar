@@ -8,7 +8,7 @@
   import Icon from '../components/Icon.svelte'
   import { pop } from '../lib/motion'
   import { indicator } from '../lib/indicator'
-  import { cascade } from '../lib/cascade'
+  import { cascadeAll } from '../lib/cascade'
   import { holdPreview } from '../lib/hold-preview'
   import { t } from '../lib/i18n.svelte'
   import { EQ_FREQS, EQ_GROUPS, EQ_MAX_DB, PRESET_GROUPS, eq, freqLabel, type EqGroup } from './eq.svelte'
@@ -124,7 +124,7 @@
         </div>
 
         {#key group}
-          <div class="grid" use:cascade>
+          <div class="grid" use:cascadeAll>
             {#each list as p (p.name)}
               <span class="chip" class:on={eq.activePreset === p.name}>
                 <button

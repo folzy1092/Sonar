@@ -2,7 +2,7 @@
   // Найденные настройки (NEXT_PROMPT «Этап 0» п. 4): путь «Раздел · Подраздел», название и подсказка
   // с подсветкой совпадений. Клик — панель открывает раздел и докручивает до пункта (SettingsPanel).
   import Icon from '../Icon.svelte'
-  import { cascade } from '../../lib/cascade'
+  import { cascadeAll } from '../../lib/cascade'
   import { markRanges, searchSettings, type CatalogEntry } from '../../lib/settings-catalog'
   import { SUBS, TABS } from '../../pages/settings-section.svelte'
   import { t } from '../../lib/i18n.svelte'
@@ -23,7 +23,7 @@
 {/snippet}
 
 {#if hits.length}
-  <ul class="hits" use:cascade={query}>
+  <ul class="hits" use:cascadeAll={query}>
     {#each hits as hit (hit.entry)}
       <li>
         <button class="hit" onclick={() => onpick(hit.entry)}>

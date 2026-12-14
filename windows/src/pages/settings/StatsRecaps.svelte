@@ -3,7 +3,7 @@
   // (app/RecapViewer.svelte). Свежие — первыми.
   import Icon from '../../components/Icon.svelte'
   import { api, type RecapPeriod, type RecapPeriods } from '../../lib/api'
-  import { cascade } from '../../lib/cascade'
+  import { cascadeAll } from '../../lib/cascade'
   import { t } from '../../lib/i18n.svelte'
   import { periodTitle } from '../../lib/recap-text'
   import { recap } from '../../lib/recap.svelte'
@@ -28,7 +28,7 @@
 
 {#if years.length || months.length}
   <h2>{t('Итоги')}</h2>
-  <div class="chips" use:cascade>
+  <div class="chips" use:cascadeAll>
     {#each years as p (`y${p.year}`)}
       <button class="chip year" onclick={() => open(p)}>
         <Icon name="chart" size={16} />{t('Итоги года')} · {periodTitle(p)}
