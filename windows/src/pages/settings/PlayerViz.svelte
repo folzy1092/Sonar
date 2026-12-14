@@ -39,7 +39,18 @@
     <span class="lines">
       <i class="l1"></i>
       {#if id === 'slider'}
-        <span class="on-slider">{@render strip(on, 'bars')}</span>
+        <span class="on-slider">
+          {#if vizStyle === 'bars'}
+            <span class="sbars">{#each bars as h, i (i)}<i class:past={i < BAR_COUNT / 2} style:height="{h}%"></i>{/each}</span>
+          {:else}
+            <svg viewBox="0 0 120 20" preserveAspectRatio="none">
+              <clipPath id="sonar-viz-past"><rect x="0" y="0" width="60" height="20" /></clipPath>
+              <path class="rest" d="M0 20 V12 Q 10 4 20 11 T 40 8 T 60 5 T 80 13 T 100 9 T 120 14 V20 Z" />
+              <path class="past" clip-path="url(#sonar-viz-past)" d="M0 20 V12 Q 10 4 20 11 T 40 8 T 60 5 T 80 13 T 100 9 T 120 14 V20 Z" />
+            </svg>
+          {/if}
+          <i class="base"></i>
+        </span>
       {:else}
         <i class="line"></i>
       {/if}
@@ -155,9 +166,50 @@
   .lines > i.line {
     background: linear-gradient(90deg, var(--text-2) 45%, var(--surface-3) 45%);
   }
-  .under,
-  .on-slider {
+  .under {
     height: 11px;
+  }
+  /* «На ползунке»: рисунок и линия прогресса — одна полоса, пройденное акцентом */
+  .on-slider {
+    position: relative;
+    height: 14px;
+  }
+  .on-slider svg {
+    display: block;
+    width: 100%;
+    height: 100%;
+  }
+  .on-slider svg path {
+    stroke: none;
+  }
+  .on-slider .rest {
+    fill: color-mix(in srgb, var(--text) 20%, transparent);
+  }
+  .on-slider .past {
+    fill: var(--accent);
+  }
+  .sbars {
+    display: flex;
+    align-items: flex-end;
+    gap: 1px;
+    height: calc(100% - 2px);
+  }
+  .sbars i {
+    flex: 1;
+    border-radius: 1px;
+    background: color-mix(in srgb, var(--text) 20%, transparent);
+  }
+  .sbars i.past {
+    background: var(--accent);
+  }
+  .on-slider .base {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: 2px;
+    border-radius: 1px;
+    background: linear-gradient(90deg, var(--accent) 50%, color-mix(in srgb, var(--text) 20%, transparent) 50%);
   }
   .big {
     width: 70%;

@@ -7,8 +7,12 @@
 
   interface Props {
     times?: boolean
+    /** Без своего рисунка: только невидимый ползунок поверх визуализатора «На ползунке». */
+    bare?: boolean
+    /** Пока тянут ползунок — куда (мс); после отпускания — null. */
+    onscrub?: (ms: number | null) => void
   }
-  let { times = true }: Props = $props()
+  let { times = true, bare = false, onscrub }: Props = $props()
 
   let dragging = $state(false)
   let dragMs = $state(0)
@@ -21,7 +25,7 @@
   // с заливкой акцентом и свечением. Другой вид в «Плеер → Вид» (тонкий, плавный, волнистый…) — главнее.
   const look = $derived(settings.get('appearance.progress_look'))
   const picked = $derived(settings.get('player.slider'))
-  const style = $derived(picked !== 'normal' ? picked : look === 'wave' ? 'wave_bars' : look === 'groove' ? 'groove' : 'normal')
+  const style = $derived(bare ? 'bare' : picked !== 'normal' ? picked : look === 'wave' ? 'wave_bars' : look === 'groove' ? 'groove' : 'normal')
   const accentBars = $derived(picked === 'normal' && look === 'wave')
   // столбики «волнового» ползунка — постоянные для трека (из ref), чтобы не прыгали
   const bars = $derived.by(() => {
@@ -53,7 +57,7 @@
 
   // заливка едет каждый кадр по часам плеера; пока тянешь — стоит под пальцем
   $effect(() => {
-    if (!input) return
+    if (!input || bare) return
     void duration
     return player.onFrame((ms) => !dragging && paint(ms))
   })
@@ -84,9 +88,19 @@
       dragging = true
       dragMs = Number(e.currentTarget.value)
       paint(dragMs)
+      onscrub?.(dragMs)
+    }}
+    onpointerup={() => {
+      // отпустили на том же месте — `change` не придёт: сбрасываем перетаскивание сами, после `change`, если он будет
+      setTimeout(() => {
+        if (!dragging) return
+        dragging = false
+        onscrub?.(null)
+      }, 0)
     }}
     onchange={(e) => {
       dragging = false
+      onscrub?.(null)
       player.seek(Number(e.currentTarget.value))
     }}
   />
@@ -163,6 +177,19 @@
     width: 7px;
     height: 7px;
     opacity: 0 !important;
+  }
+  /* «На ползунке»: рисунок даёт Wave под ним, здесь остаётся только область для мыши */
+  .s-bare input {
+    height: 100%;
+    background: transparent;
+    box-shadow: none;
+  }
+  .s-bare input::-webkit-slider-thumb {
+    opacity: 0 !important;
+  }
+  .s-bare,
+  .s-bare .track {
+    height: 100%;
   }
   /* Волнистый и волновой: рисунок под прозрачным ползунком (ползунок ловит мышь) */
   .s-wavy input,

@@ -3,11 +3,15 @@
   // басы слева. На паузе плавно опадает. Рисуется только пока страница открыта.
   // Бережёт процессор: не чаще `fps` кадров в секунду, окно в фоне — ни одного. «Меньше движения»
   // (системное или выключенные анимации) — спектр не рисуется вовсе: он весь из движения.
+  // Режим `seek` («На ползунке») — другой: это сама полоса прогресса (seek-viz.ts); при «меньше движения»
+  // она остаётся статичным рисунком трека.
   import { onMount } from 'svelte'
   import { readSpectrum } from './analyser'
   import { settings } from '../lib/settings.svelte'
   import { fx } from '../lib/track-fx.svelte'
   import { reducedMotion } from '../lib/motion'
+  import { player } from './player.svelte'
+  import { createNormalizer, drawSeekViz, seededLevels, type SeekVizColors } from './seek-viz'
 
   interface Props {
     height?: number
@@ -15,8 +19,12 @@
     color?: string
     /** Потолок кадров в секунду. */
     fps?: number
+    /** «На ползунке»: рисунок и прогресс — одна полоса (seek-viz.ts), пройденное акцентом. */
+    seek?: boolean
+    /** Пока тянут ползунок: куда (мс) — метка идёт за пальцем, а не за плеером. */
+    scrubMs?: number | null
   }
-  let { height = 56, color: tint, fps = 60 }: Props = $props()
+  let { height = 56, color: tint, fps = 60, seek = false, scrubMs = null }: Props = $props()
 
   const POINTS = 72
   let canvas: HTMLCanvasElement
@@ -41,24 +49,23 @@
     const io = new IntersectionObserver(([e]) => (onScreen = e.isIntersecting))
     io.observe(canvas)
 
-    const draw = (now = performance.now()) => {
-      frame = requestAnimationFrame(draw)
-      // экономия ресурсов: окно в фоне — не рисуем
-      if (!onScreen || document.documentElement.classList.contains('idle')) return
-      if (now - last < 1000 / fps - 2) return
-      last = now
-      if (reducedMotion()) {
-        if (!still) g.clearRect(0, 0, canvas.width, canvas.height)
-        still = true
-        return
-      }
-      still = false
-      const dpr = window.devicePixelRatio || 1
-      if (canvas.width !== Math.round(w * dpr)) canvas.width = Math.round(w * dpr)
-      if (canvas.height !== Math.round(h * dpr)) canvas.height = Math.round(h * dpr)
-      g.setTransform(dpr, 0, 0, dpr, 0, 0)
-      g.clearRect(0, 0, w, h)
+    // Цвета «На ползунке» берём из темы раз в полсекунды: акцент меняется вместе с обложкой
+    const normalizer = createNormalizer()
+    let colors: SeekVizColors = { played: '#f5f5f6', rest: '#f5f5f6', restAlpha: 0.2, head: '#f5f5f6' }
+    let colorsAt = -Infinity
+    let lastRef: string | undefined
+    let stillKey = ''
+    let silentDrawn = false
+    const refreshColors = (now: number) => {
+      if (now - colorsAt < 500) return
+      colorsAt = now
+      const cs = getComputedStyle(canvas)
+      const accent = cs.getPropertyValue('--accent').trim()
+      colors = { played: accent || '#f5f5f6', rest: cs.color, restAlpha: 0.2, head: cs.color }
+    }
 
+    // спектр → сглаженные уровни полос (общий для всех видов)
+    const updateLevels = (now: number) => {
       // общий анализатор плеера (analyser.ts): null — музыка не играет или графа Web Audio нет
       const spectrum = readSpectrum(now)
       if (spectrum) {
@@ -89,6 +96,83 @@
       }
       let peak = 0
       for (let i = 0; i < POINTS; i++) peak = Math.max(peak, levels[i])
+      return peak
+    }
+
+    const shown = new Float32Array(POINTS)
+    const drawSeek = (now: number, dpr: number) => {
+      const ref = player.current?.ref
+      if (ref !== lastRef) {
+        lastRef = ref
+        normalizer.reset()
+        stillKey = ''
+      }
+      const dur = player.durationMs || player.current?.duration_ms || 0
+      const pos = scrubMs ?? player.frameMs(now)
+      const progress = dur ? pos / dur : 0
+      const px = Math.round(progress * w * dpr)
+      refreshColors(now)
+      const look = settings.get('player.visualizer_style') === 'bars' ? 'bars' : 'area'
+      // перерисовка статичного вида — только когда сдвинулась метка или сменился цвет / вид
+      const key = `${px}|${colors.played}|${colors.rest}|${look}`
+
+      if (reducedMotion() || (!player.playing && ref)) {
+        // «меньше движения» и пауза: постоянный для трека рисунок, а не плоская линия
+        if (key === stillKey && !silentDrawn) return
+        silentDrawn = false
+        stillKey = key
+        levels.fill(0)
+        drawSeekViz(g, w, h, seededLevels(ref ?? '', POINTS), progress, look, colors)
+        return
+      }
+      const peak = updateLevels(now)
+      if (peak < 0.004) {
+        // тишина (или нет трека): одна линия прогресса, и её незачем перерисовывать, пока метка стоит
+        if (silentDrawn && key === stillKey) return
+        silentDrawn = true
+        stillKey = key
+        shown.fill(0)
+        drawSeekViz(g, w, h, shown, progress, look, colors)
+        return
+      }
+      silentDrawn = false
+      stillKey = ''
+      const gain = normalizer.gain(peak, now)
+      for (let i = 0; i < POINTS; i++) shown[i] = Math.min(1, levels[i] * gain)
+      drawSeekViz(g, w, h, shown, progress, look, colors)
+    }
+
+    const draw = (now = performance.now()) => {
+      frame = requestAnimationFrame(draw)
+      // экономия ресурсов: окно в фоне — не рисуем
+      if (!onScreen || document.documentElement.classList.contains('idle')) return
+      if (now - last < 1000 / fps - 2) return
+      last = now
+      const dpr = window.devicePixelRatio || 1
+      if (seek) {
+        // размер холста сменился — он очистился, рисуем заново
+        if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
+          canvas.width = Math.round(w * dpr)
+          canvas.height = Math.round(h * dpr)
+          stillKey = ''
+          silentDrawn = false
+        }
+        g.setTransform(dpr, 0, 0, dpr, 0, 0)
+        drawSeek(now, dpr)
+        return
+      }
+      if (reducedMotion()) {
+        if (!still) g.clearRect(0, 0, canvas.width, canvas.height)
+        still = true
+        return
+      }
+      still = false
+      if (canvas.width !== Math.round(w * dpr)) canvas.width = Math.round(w * dpr)
+      if (canvas.height !== Math.round(h * dpr)) canvas.height = Math.round(h * dpr)
+      g.setTransform(dpr, 0, 0, dpr, 0, 0)
+      g.clearRect(0, 0, w, h)
+
+      const peak = updateLevels(now)
       if (peak < 0.004) return // тишина — без полоски на дне
 
       if (settings.get('player.visualizer_style') === 'bars') {
@@ -130,12 +214,16 @@
   })
 </script>
 
-<canvas bind:this={canvas} style:height="{height}px" aria-hidden="true"></canvas>
+<canvas bind:this={canvas} class:seek style:height="{height}px" aria-hidden="true"></canvas>
 
 <style>
   canvas {
     display: block;
     width: 100%;
     color: rgba(163, 163, 171, 0.55);
+  }
+  /* «На ползунке»: цвет текста темы, прозрачность задаёт сам рисунок */
+  canvas.seek {
+    color: var(--text);
   }
 </style>

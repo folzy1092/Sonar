@@ -42,6 +42,8 @@
   const track = $derived(player.current)
   /** Кнопка скорости — плашка «Свой звук» открывает её всплывашку. */
   let speed: SpeedButton | undefined = $state()
+  /** Пока тянут ползунок при визуализаторе «На ползунке» — куда (мс); метка идёт за пальцем. */
+  let scrubMs = $state<number | null>(null)
   // стиль страницы (Плеер → Вид): обычный — обложка 320 px; большой — на всю колонку; пластинка —
   // круглая наклейка на виниле (≈ 62 % диска)
   const pstyle = $derived(settings.get('player.style'))
@@ -162,12 +164,16 @@
       <NextUp line />
     </div>
 
-    <div class="seek" class:viz-under={settings.get('player.visualizer') === 'slider'}>
+    <div class="seek">
       {#if settings.get('player.visualizer') === 'slider'}
-        <!-- визуализатор прямо под ползунком, за ним -->
-        <span class="viz-slider"><Wave height={34} /></span>
+        <!-- «На ползунке»: рисунок и прогресс — одна полоса, невидимый ползунок лежит поверх -->
+        <div class="seek-viz">
+          <Wave seek height={40} {scrubMs} />
+          <div class="seek-hit"><SeekBar times={false} bare onscrub={(ms) => (scrubMs = ms)} /></div>
+        </div>
+      {:else}
+        <SeekBar times={false} />
       {/if}
-      <SeekBar times={false} />
       <div class="times">
         <span>{formatTime(player.positionMs)}</span>
         <!-- что реально играет и «Свой звук» — маленькими метками у времени окончания -->
@@ -334,16 +340,12 @@
   .viz-cover :global(canvas) {
     color: oklch(1 0 0 / 0.55);
   }
-  .seek.viz-under {
+  .seek-viz {
     position: relative;
   }
-  .viz-slider {
+  .seek-hit {
     position: absolute;
-    left: 0;
-    right: 0;
-    bottom: 50%;
-    pointer-events: none;
-    opacity: 0.7;
+    inset: 0;
   }
 
   /* очередь снизу (как было) или колонкой слева / справа от плеера (Плеер → Очередь) */
