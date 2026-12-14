@@ -37,6 +37,12 @@ class DashArtists(raw: Iterable<String>) {
         }
     }
 
+    /** Имя есть в словаре: такой человек — артист, а не название (регистр и пробелы не важны). */
+    fun knows(name: String): Boolean {
+        val n = TitleSplit.fold(name)
+        return n.isNotEmpty() && n in names
+    }
+
     /** «cowboyclicker-трек» → «cowboyclicker - трек»; не из словаря — как есть. */
     fun compact(title: String): String {
         for (pattern in patterns) {
@@ -117,7 +123,8 @@ object TitleSplit {
         "эдит", "спид", "ап", "найткор", "реверб", "микс", "и",
     )
 
-    private enum class Kind { Split, Swap }
+    /** `Known` — обратный порядок по словарю: справа имя из словаря («wings - onda andar»), оно артист всегда. */
+    private enum class Kind { Split, Swap, Known }
 
     private data class Variant(val artist: String, val title: String, val kind: Kind)
 
@@ -225,17 +232,25 @@ object TitleSplit {
         }
     }
 
-    /** «ТРЕК - АРТИСТ»: только если справа — залившего или слева явный мусор названия. Второе значение — справа залил именно он. */
-    private fun swapVariant(artist: String, uploader: String, left: String, right: String): Pair<Variant, Boolean>? {
-        if (isUploader(left, uploader) || collab.containsMatchIn(left) || isLabel(right)) return null
+    /** Имя — артист из словаря: целиком или первый из «A & B». */
+    private fun isKnown(name: String, dash: DashArtists): Boolean =
+        dash.knows(name) || dash.knows(TrackText.firstArtist(name))
+
+    /**
+     * «ТРЕК - АРТИСТ»: только если справа залививший или имя из словаря, либо слева явный мусор названия.
+     * Слева залививший или имя из словаря — слева артист, разворота нет. Второе значение — уверенно первой.
+     */
+    private fun swapVariant(artist: String, uploader: String, left: String, right: String, dash: DashArtists): Pair<Variant, Boolean>? {
+        if (isUploader(left, uploader) || collab.containsMatchIn(left) || isLabel(right) || isKnown(cleanArtist(left), dash)) return null
         var who = cleanArtist(cleanTitle(right))
         val byUploader = isUploader(who, uploader)
+        val known = isKnown(who, dash)
         val marked = cleanTitle(left) != left
         val fits = looksLikeArtist(who) && length(who) <= SWAP_NAME_MAX && wordCount(who) <= SWAP_WORDS_MAX
-        if (!fits || !(byUploader || marked)) return null
+        if (!fits || !(byUploader || known || marked)) return null
         if (byUploader) who = artist
         val track = cleanTitle(left)
-        return if (usable(who, track)) Variant(who, track, Kind.Swap) to byUploader else null
+        return if (usable(who, track)) Variant(who, track, if (known) Kind.Known else Kind.Swap) to (byUploader || known) else null
     }
 
     private fun collect(rawArtist: String, rawTitle: String, dash: DashArtists): List<Variant> {
@@ -261,8 +276,8 @@ object TitleSplit {
                 raw += Variant(who, right, Kind.Split)
             }
             if (spans.size == 1) {
-                swapVariant(artist, uploader, left, right)?.let { (pair, byUploader) ->
-                    swappedFirst = swappedFirst || byUploader
+                swapVariant(artist, uploader, left, right, dash)?.let { (pair, sure) ->
+                    swappedFirst = swappedFirst || sure
                     swapped += pair
                 }
             }

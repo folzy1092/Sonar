@@ -82,11 +82,13 @@ const LABEL_WORDS: &[&str] = &[
   "эдит", "спид", "ап", "найткор", "реверб", "микс", "и",
 ];
 
-/// Как получена пара: разрез по тире или обратный порядок («ТРЕК - АРТИСТ»).
+/// Как получена пара: разрез по тире, обратный порядок («ТРЕК - АРТИСТ») или обратный порядок по словарю:
+/// справа имя из словаря («wings - onda andar») — оно артист всегда, как бы ни стоял порядок.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
   Split,
   Swap,
+  Known,
 }
 
 /// Пара для поиска: (исполнитель, название).
@@ -97,7 +99,6 @@ pub type Pair = (String, String);
 /// Имена, у которых тире без пробелов — разделитель («cowboyclicker-трек»). Длинные первыми.
 #[derive(Debug, Clone)]
 pub struct DashArtists {
-  #[cfg_attr(not(test), allow(dead_code))]
   names: Vec<String>,
   patterns: Vec<Regex>,
 }
@@ -132,6 +133,12 @@ impl DashArtists {
   #[cfg_attr(not(test), allow(dead_code))]
   pub fn names(&self) -> &[String] {
     &self.names
+  }
+
+  /// Имя есть в словаре: такой человек — артист, а не название (регистр и пробелы не важны).
+  fn knows(&self, name: &str) -> bool {
+    let n = fold(name);
+    !n.is_empty() && self.names.contains(&n)
   }
 
   /// «cowboyclicker-трек» → «cowboyclicker - трек»; только с начала названия, регистр — как был.
@@ -282,24 +289,32 @@ fn drop_lead_tags(title: &str) -> (String, Vec<(usize, usize)>) {
 
 type Variant = (String, String, Kind);
 
-/// Обратная пара «ТРЕК - АРТИСТ» — только с доказательством: справа заливший или слева явный мусор.
-/// `Some((пара, справа_заливший))`.
-fn swap_variant(artist: &str, uploader: &str, left: &str, right: &str) -> Option<(Variant, bool)> {
-  if is_uploader(left, uploader) || COLLAB.is_match(left) || is_label(right) {
+/// Имя — артист из словаря: целиком или первый из «A & B».
+fn is_known(name: &str, dash: &DashArtists) -> bool {
+  dash.knows(name) || dash.knows(&first_artist(name))
+}
+
+/// Обратная пара «ТРЕК - АРТИСТ» — только с доказательством: справа заливший или имя из словаря, либо слева явный
+/// мусор. Слева заливший или имя из словаря — слева артист, разворота нет.
+/// `Some((пара, уверенно_первой))`: уверенно — справа заливший или словарь.
+fn swap_variant(artist: &str, uploader: &str, left: &str, right: &str, dash: &DashArtists) -> Option<(Variant, bool)> {
+  if is_uploader(left, uploader) || COLLAB.is_match(left) || is_label(right) || is_known(&clean_artist(left), dash) {
     return None;
   }
   let who = clean_artist(&clean_title(right));
   let by_uploader = is_uploader(&who, uploader);
+  let known = is_known(&who, dash);
   let marked = clean_title(left) != left;
   let fits = looks_like_artist(&who)
     && who.chars().count() <= SWAP_NAME_MAX
     && who.split_whitespace().count() <= SWAP_WORDS_MAX;
-  if !fits || !(by_uploader || marked) {
+  if !fits || !(by_uploader || known || marked) {
     return None;
   }
   let who = if by_uploader { artist.to_string() } else { who };
   let track = clean_title(left);
-  usable(&who, &track).then_some(((who, track, Kind::Swap), by_uploader))
+  let kind = if known { Kind::Known } else { Kind::Swap };
+  usable(&who, &track).then_some(((who, track, kind), by_uploader || known))
 }
 
 fn collect(artist: &str, title: &str, dash: &DashArtists) -> Vec<Variant> {
@@ -326,8 +341,8 @@ fn collect(artist: &str, title: &str, dash: &DashArtists) -> Vec<Variant> {
       raw.push((who, right.to_string(), Kind::Split));
     }
     if spans.len() == 1 {
-      if let Some((pair, by_uploader)) = swap_variant(artist, &uploader, left, right) {
-        swapped_first |= by_uploader;
+      if let Some((pair, sure)) = swap_variant(artist, &uploader, left, right, dash) {
+        swapped_first |= sure;
         swapped.push(pair);
       }
     }

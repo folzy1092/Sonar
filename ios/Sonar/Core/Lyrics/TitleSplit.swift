@@ -41,6 +41,12 @@ struct DashArtists: Sendable {
         loaded.map { DashArtists($0) } ?? .standard
     }
 
+    /// Имя есть в словаре: такой человек — артист, а не название (регистр и пробелы не важны).
+    func knows(_ name: String) -> Bool {
+        let n = TitleSplit.fold(name)
+        return !n.isEmpty && names.contains(n)
+    }
+
     /// «cowboyclicker-трек» → «cowboyclicker - трек»; не из словаря — как есть.
     func compact(_ title: String) -> String {
         let text = title as NSString
@@ -112,7 +118,8 @@ enum TitleSplit {
         "эдит", "спид", "ап", "найткор", "реверб", "микс", "и",
     ]
 
-    private enum Kind { case split, swap }
+    /// `known` — обратный порядок по словарю: справа имя из словаря («wings - onda andar»), оно артист всегда.
+    private enum Kind { case split, swap, known }
     private struct Variant {
         let artist: String
         let title: String
@@ -245,17 +252,25 @@ enum TitleSplit {
         }
     }
 
-    /// «ТРЕК - АРТИСТ»: только если справа — залившего или слева явный мусор названия.
-    private static func swapVariant(artist: String, uploader: String, left: String, right: String) -> (Variant, Bool)? {
-        if isUploader(left, uploader) || collab.matches(left) || isLabel(right) { return nil }
+    /// Имя — артист из словаря: целиком или первый из «A & B».
+    private static func isKnown(_ name: String, _ dash: DashArtists) -> Bool {
+        dash.knows(name) || dash.knows(TrackText.firstArtist(name))
+    }
+
+    /// «ТРЕК - АРТИСТ»: только если справа залививший или имя из словаря, либо слева явный мусор названия.
+    /// Слева залививший или имя из словаря — слева артист, разворота нет. Второе значение — уверенно первой.
+    private static func swapVariant(artist: String, uploader: String, left: String, right: String, dash: DashArtists) -> (Variant, Bool)? {
+        if isUploader(left, uploader) || collab.matches(left) || isLabel(right) || isKnown(cleanArtist(left), dash) { return nil }
         var who = cleanArtist(cleanTitle(right))
         let byUploader = isUploader(who, uploader)
+        let known = isKnown(who, dash)
         let marked = cleanTitle(left) != left
         let fits = looksLikeArtist(who) && length(who) <= swapNameMax && wordCount(who) <= swapWordsMax
-        guard fits, byUploader || marked else { return nil }
+        guard fits, byUploader || known || marked else { return nil }
         if byUploader { who = artist }
         let track = cleanTitle(left)
-        return usable(who, track) ? (Variant(artist: who, title: track, kind: .swap), byUploader) : nil
+        return usable(who, track)
+            ? (Variant(artist: who, title: track, kind: known ? .known : .swap), byUploader || known) : nil
     }
 
     private static func collect(artist: String, title: String, dash: DashArtists) -> [Variant] {
@@ -278,8 +293,8 @@ enum TitleSplit {
                 if tidy != right { clean.append(Variant(artist: who, title: tidy, kind: .split)) }
                 raw.append(Variant(artist: who, title: right, kind: .split))
             }
-            if spans.count == 1, let (pair, byUploader) = swapVariant(artist: artist, uploader: uploader, left: left, right: right) {
-                swappedFirst = swappedFirst || byUploader
+            if spans.count == 1, let (pair, sure) = swapVariant(artist: artist, uploader: uploader, left: left, right: right, dash: dash) {
+                swappedFirst = swappedFirst || sure
                 swapped.append(pair)
             }
         }
