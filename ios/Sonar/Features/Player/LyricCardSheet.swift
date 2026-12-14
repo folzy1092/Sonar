@@ -8,7 +8,7 @@ struct LyricCardRequest: Identifiable {
     let track: Track
 }
 
-/// Лист карточки строк «как Genius» (docs/PACK_2.md §5): «Лента / Сторис», превью, «Поделиться», «Копировать»,
+/// Лист карточки строк (docs/PACK_2.md §5): «Лента / Сторис», превью, «Поделиться», «Копировать»,
 /// «Сохранить» в «Фото». Как ПК `windows/src/lyrics/LyricCardDialog.svelte`; картинку рисует `LyricCardArt`.
 struct LyricCardSheet: View {
     let request: LyricCardRequest

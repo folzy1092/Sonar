@@ -1,5 +1,5 @@
 <script lang="ts">
-  // Карточка строк «как Genius» (PACK_2 §5): превью PNG, формат «Лента / Сторис», «Копировать» и «Сохранить».
+  // Карточка строк (PACK_2 §5): превью PNG, формат «Лента / Сторис», «Копировать» и «Сохранить».
   // Рисует lib/lyric-card-draw.ts; короткая ссылка трека — мелко внизу, только если сервер ответил.
   import { fade } from 'svelte/transition'
   import { account } from '../lib/account.svelte'

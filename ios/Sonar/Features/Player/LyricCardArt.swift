@@ -1,10 +1,47 @@
 import SwiftUI
 import UIKit
 
-/// Картинка карточки строк «как Genius» (docs/PACK_2.md §5): размытая обложка, строки белыми плашками, внизу
-/// обложка, «Название — Исполнитель», знак Sonar и мелко короткая ссылка. Рисует `Canvas` в px карточки
-/// (1080 × 1350 / 1920), вид — в точках ⅓ размера, `ImageRenderer` со шкалой 3 возвращает px. Числа — как ПК
-/// `windows/src/lib/lyric-card-draw.ts`, раскладка — общий `LyricCardLayout` (менять вместе).
+/// Цвета карточки (ПК `tones` в `lyric-card-draw.ts`): тёмный фон, второй текст и ссылка — оттенок обложки,
+/// серая обложка (или её нет) даёт нейтральный тон. Акцент — `Palette.pickAccent` по обложке 64 × 64, дальше OKLCH.
+struct LyricCardTones: Equatable, Sendable {
+    let dark: RGB
+    let sub: RGB
+    let quiet: RGB
+
+    init(cover: CGImage?) {
+        var hue = 0.0
+        var chroma = 0.0
+        if let cover, let px = Self.pixels(cover), let accent = Palette.pickAccent(px) {
+            let lch = Palette.oklch(accent)
+            hue = lch.h
+            chroma = lch.c
+        }
+        dark = Palette.rgb(Lch(l: 0.17, c: min(chroma * 0.45, 0.045), h: hue))
+        sub = Palette.rgb(Lch(l: 0.84, c: min(chroma * 0.35, 0.05), h: hue))
+        quiet = Palette.rgb(Lch(l: 0.70, c: min(chroma * 0.3, 0.04), h: hue))
+    }
+
+    /// Обложка, сжатая до 64 × 64 пикселей RGBA (по 4 байта), как `probe.drawImage` на ПК.
+    static func pixels(_ image: CGImage) -> [UInt8]? {
+        let side = 64
+        var px = [UInt8](repeating: 0, count: side * side * 4)
+        let drawn: Bool = px.withUnsafeMutableBytes { buffer in
+            guard let context = CGContext(data: buffer.baseAddress, width: side, height: side, bitsPerComponent: 8,
+                                          bytesPerRow: side * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
+            context.interpolationQuality = .medium
+            context.draw(image, in: CGRect(x: 0, y: 0, width: side, height: side))
+            return true
+        }
+        return drawn ? px : nil
+    }
+}
+
+/// Картинка карточки строк (docs/PACK_2.md §5): сверху резкая обложка, она растворяется в тёмный тон её же цвета,
+/// ниже — строки крупным набором слева, в подвале обложка, «Название», «Исполнитель», знак Sonar и тихо короткая
+/// ссылка. Рисует `Canvas` в px карточки (1080 × 1350 / 1920), вид — в точках ⅓ размера, `ImageRenderer` со
+/// шкалой 3 возвращает px. Числа — как ПК `windows/src/lib/lyric-card-draw.ts`, раскладка — общий
+/// `LyricCardLayout` (менять вместе).
 struct LyricCardArt: View {
     let lines: [String]
     let title: String
@@ -20,16 +57,21 @@ struct LyricCardArt: View {
 
     private enum K {
         static let pad = (1080 - LyricCardLayout.textWidth) / 2
-        static let rowLine = 1.32
-        static let platePadX = 0.32
-        static let lineGap = 0.55
-        static let footCover = 120.0
-        static let footBottom = 112.0
-        static let mark = 64.0
-        static let blur = 64.0
-        static let shade = 0.42
-        static let fallback = Color(red: 0x1B / 255, green: 0x1B / 255, blue: 0x1F / 255)
-        static let ink = Color(red: 0x11 / 255, green: 0x11 / 255, blue: 0x11 / 255)
+        static let rowLine = 1.14
+        static let verseGap = 0.5
+        static let footCover = 104.0
+        static let footBottom = 96.0
+        static let mark = 56.0
+        /// Зазор между цитатой и подвалом.
+        static let quoteFootGap = 64.0
+        /// Верхняя часть картинки, куда не заходит цитата.
+        static let topPad = 120.0
+        static let fade = 480.0
+        static let coverRadius = 20.0
+        /// Знак Sonar в `IconShape(name: .logo)`: квадрат 820 × 820, сам знак шириной 632 по центру (viewBox
+        /// `196 102 632 820` из `brand/logo.svg`) — правый край знака стоит на (820 + 632) / 2 от левого края квадрата.
+        static let logoSide = 820.0
+        static let logoWidth = 632.0
     }
 
     nonisolated static func font(_ size: Double, _ weight: UIFont.Weight) -> UIFont {
@@ -62,92 +104,105 @@ struct LyricCardArt: View {
     private func draw(_ context: GraphicsContext, spec: LyricCardLayout.Spec) {
         let w = spec.width
         let h = spec.height
-        background(context, w: w, h: h)
         var g = context
         g.scaleBy(x: 1 / Self.scale, y: 1 / Self.scale)
         let layout = LyricCardLayout.layout(lines, format: format, measure: { Self.measure($0, $1) })
-        // строки — по центру между верхним краем и подвалом
-        let area = h - K.footBottom - K.footCover - 48
-        let top = max(K.pad, (area - blockHeight(layout)) / 2)
-        plates(g, layout: layout, top: top)
-        footer(g, w: w, h: h)
+        let tones = LyricCardTones(cover: cover?.cgImage)
+        g.fill(Path(CGRect(x: 0, y: 0, width: w, height: h)), with: .color(Color(tones.dark)))
+
+        let footTop = h - K.footBottom - K.footCover
+        let height = blockHeight(layout)
+        // с обложкой цитата прижата к подвалу, обложка занимает верх; без неё — цитата по центру между краем и подвалом
+        let bottomTop = footTop - K.quoteFootGap - height
+        if let cover, cover.size.width > 0, cover.size.height > 0 {
+            let coverH = min(max(bottomTop + 140, h * 0.4), h * 0.75)
+            coverFill(g, cover, rect: CGRect(x: 0, y: 0, width: w, height: coverH))
+            fade(g, tones: tones, width: w, bottom: coverH)
+            quote(g, layout: layout, top: bottomTop)
+        } else {
+            quote(g, layout: layout, top: max(K.topPad, (footTop - height) / 2 - 40))
+        }
+        footer(g, tones: tones, w: w, h: h)
     }
 
-    /// Фон — в точках вида: радиус размытия фильтра не зависит от масштаба контекста.
-    private func background(_ context: GraphicsContext, w: Double, h: Double) {
-        let rect = CGRect(x: 0, y: 0, width: w / Self.scale, height: h / Self.scale)
-        context.fill(Path(rect), with: .color(K.fallback))
-        if let cover, cover.size.width > 0, cover.size.height > 0 {
-            // обложка с запасом по краям: размытие иначе тянет внутрь прозрачную кайму
-            let k = max(rect.width / cover.size.width, rect.height / cover.size.height) * 1.15
-            let size = CGSize(width: cover.size.width * k, height: cover.size.height * k)
-            context.drawLayer { layer in
-                layer.addFilter(.blur(radius: K.blur / Self.scale))
-                layer.addFilter(.saturation(1.2))
-                layer.draw(Image(uiImage: cover), in: CGRect(
-                    x: (rect.width - size.width) / 2, y: (rect.height - size.height) / 2,
-                    width: size.width, height: size.height))
-            }
+    /// Обложка на всю область, лишнее по краям обрезано.
+    private func coverFill(_ g: GraphicsContext, _ image: UIImage, rect: CGRect) {
+        let size = image.size
+        let k = max(rect.width / size.width, rect.height / size.height)
+        let dw = size.width * k
+        let dh = size.height * k
+        let dest = CGRect(x: rect.minX + (rect.width - dw) / 2, y: rect.minY + (rect.height - dh) / 2, width: dw, height: dh)
+        g.drawLayer { layer in
+            layer.clip(to: Path(rect))
+            layer.draw(Image(uiImage: image), in: dest)
         }
-        context.fill(Path(rect), with: .color(.black.opacity(K.shade)))
+    }
+
+    /// Затемнение к низу обложки: плавная ступень (smoothstep), без видимого шва, где обложка кончается.
+    private func fade(_ g: GraphicsContext, tones: LyricCardTones, width: Double, bottom: Double) {
+        let stops: [Gradient.Stop] = (0 ... 8).map { i in
+            let x = Double(i) / 8
+            return Gradient.Stop(color: Color(tones.dark).opacity(x * x * (3 - 2 * x)), location: CGFloat(x))
+        }
+        let top = bottom - K.fade
+        g.fill(Path(CGRect(x: 0, y: top, width: width, height: K.fade)),
+               with: .linearGradient(Gradient(stops: stops), startPoint: CGPoint(x: 0, y: top), endPoint: CGPoint(x: 0, y: bottom)))
     }
 
     private func blockHeight(_ layout: LyricCardLayout.Result) -> Double {
-        let rows = layout.plates.reduce(0) { $0 + $1.count }
-        return Double(rows) * layout.size * K.rowLine + Double(max(0, layout.plates.count - 1)) * layout.size * K.lineGap
+        let rows = layout.verses.reduce(0) { $0 + $1.count }
+        return Double(rows) * layout.size * K.rowLine + Double(max(0, layout.verses.count - 1)) * layout.size * K.verseGap
     }
 
-    private func plates(_ g: GraphicsContext, layout: LyricCardLayout.Result, top: Double) {
+    private func quote(_ g: GraphicsContext, layout: LyricCardLayout.Result, top: Double) {
         let size = layout.size
-        let rowH = size * K.rowLine
-        let padX = size * K.platePadX
-        let font = Font(Self.font(size, .bold) as CTFont)
+        let font = Self.font(size, .bold)
         var y = top
-        for plate in layout.plates {
-            for row in plate {
-                let width = Self.measure(row, size)
-                let box = CGRect(x: K.pad - padX, y: y, width: width + padX * 2, height: rowH)
-                g.fill(Path(roundedRect: box, cornerRadius: size * 0.14, style: .continuous), with: .color(.white))
-                let text = g.resolve(Text(row).font(font).foregroundColor(K.ink))
-                g.draw(text, at: CGPoint(x: K.pad, y: y + rowH / 2 + size * 0.04), anchor: .leading)
-                y += rowH
+        for verse in layout.verses {
+            for row in verse {
+                y += size * K.rowLine
+                // базовая линия: середина строки минус пол-высоты знаков
+                text(g, row, font: font, color: .white, x: K.pad, baseline: y - size * (K.rowLine - 0.8) / 2 - size * 0.02)
             }
-            y += size * K.lineGap
+            y += size * K.verseGap
         }
     }
 
-    private func footer(_ g: GraphicsContext, w: Double, h: Double) {
+    private func footer(_ g: GraphicsContext, tones: LyricCardTones, w: Double, h: Double) {
         let top = h - K.footBottom - K.footCover
         let box = CGRect(x: K.pad, y: top, width: K.footCover, height: K.footCover)
-        let clip = Path(roundedRect: box, cornerRadius: 16, style: .continuous)
+        let clip = Path(roundedRect: box, cornerRadius: K.coverRadius)
         if let cover {
             g.drawLayer { layer in
                 layer.clip(to: clip)
                 layer.draw(Image(uiImage: cover), in: box)
             }
         } else {
-            g.fill(clip, with: .color(.white.opacity(0.16)))
+            g.fill(clip, with: .color(.white.opacity(0.12)))
         }
 
-        let x = K.pad + K.footCover + 32
-        let max = w - K.pad - K.mark - 32 - x
-        line(g, title, font: Self.font(38, .bold), color: .white, x: x, baseline: top + 52, max: max)
-        line(g, artist, font: Self.font(32, .medium), color: .white.opacity(0.72), x: x, baseline: top + 98, max: max)
+        let x = K.pad + K.footCover + 28
+        let max = w - K.pad - K.mark - 40 - x
+        let titleFont = Self.font(38, .bold)
+        let artistFont = Self.font(32, .medium)
+        text(g, Self.fit(title, font: titleFont, max: max), font: titleFont, color: .white, x: x, baseline: top + 44)
+        text(g, Self.fit(artist, font: artistFont, max: max), font: artistFont, color: Color(tones.sub), x: x, baseline: top + 88)
 
-        let markBox = CGRect(x: w - K.pad - K.mark, y: top + (K.footCover - K.mark) / 2, width: K.mark, height: K.mark)
-        g.fill(IconShape(name: .logo).path(in: markBox), with: .color(.white), style: FillStyle(eoFill: true))
+        // знак высотой `mark`, правым краем в w - pad: квадрат логотипа шире знака на поля слева и справа
+        let k = K.mark / K.logoSide
+        let markBox = CGRect(x: w - K.pad - (K.logoSide + K.logoWidth) / 2 * k, y: top + (K.footCover - K.mark) / 2,
+                             width: K.mark, height: K.mark)
+        g.fill(IconShape(name: .logo).path(in: markBox), with: .color(.white.opacity(0.9)), style: FillStyle(eoFill: true))
 
         if let link, !link.isEmpty {
-            let font = Self.font(24, .medium)
-            let text = g.resolve(Text(link).font(Font(font as CTFont)).foregroundColor(.white.opacity(0.55)))
-            g.draw(text, at: CGPoint(x: w / 2, y: h - 44 - font.ascender), anchor: .top)
+            text(g, link, font: Self.font(26, .medium), color: Color(tones.quiet).opacity(0.8), x: K.pad, baseline: h - 48)
         }
     }
 
-    /// Строка подвала по базовой линии, как `fillText` на ПК.
-    private func line(_ g: GraphicsContext, _ s: String, font: UIFont, color: Color, x: Double, baseline: Double, max: Double) {
-        let text = g.resolve(Text(Self.fit(s, font: font, max: max)).font(Font(font as CTFont)).foregroundColor(color))
-        g.draw(text, at: CGPoint(x: x, y: baseline - font.ascender), anchor: .topLeading)
+    /// Строка по базовой линии, слева от `x`, как `fillText` на ПК.
+    private func text(_ g: GraphicsContext, _ s: String, font: UIFont, color: Color, x: Double, baseline: Double) {
+        let resolved = g.resolve(Text(s).font(Font(font as CTFont)).foregroundColor(color))
+        g.draw(resolved, at: CGPoint(x: x, y: baseline - font.ascender), anchor: .topLeading)
     }
 }
 

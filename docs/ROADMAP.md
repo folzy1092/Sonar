@@ -773,8 +773,8 @@ SoundCloud — `/resolve`, короткие on.soundcloud.com тоже), ком�
   - [x] §3 перевод и транслитерация ✅ сделано 2026-11-30: сервер `POST /api/lyrics/translate` (Groq, `llm.py`, кэш по тексту,
     30 в сутки), ПК и iPhone — сервер первым, без входа / без ключа — прежний Google; «Транслитерация» в меню текста.
     Нужен `SONAR_GROQ_KEY` в `.env` сервера. Rust/Swift — только CI.
-  - [x] §5 карточка строк «как Genius» ✅ сделано 2026-11-30: выбор до 4 строк в тексте → PNG «Лента / Сторис» (плашки на
-    размытой обложке, подвал с обложкой, знаком и короткой ссылкой); ПК `lib/lyric-card-layout.ts` + `lyric-card-draw.ts` +
+  - [x] §5 карточка строк ✅ сделано 2026-11-30, вид переделан 2026-12-14: выбор до 4 строк в тексте → PNG «Лента / Сторис» (резкая
+    обложка сверху растворяется в тёмный тон, строки крупно слева, подвал с обложкой, знаком и короткой ссылкой); ПК `lib/lyric-card-layout.ts` + `lyric-card-draw.ts` +
     `lyrics/LyricCardDialog.svelte`, iPhone `LyricCardLayout.swift` + `LyricCardArt.swift` + `LyricCardSheet.swift`; общий
     пример `lyric-card.fixture.json`. iPhone — только CI.
   - [x] §6 OBS: строка караоке и стили ✅ сделано 2026-11-30: `obs.style` (Карточка · Остров · Полоска, прежний `obs.size`

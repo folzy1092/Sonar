@@ -51,7 +51,7 @@ struct FullPlayerView: View {
     @State private var chromeHidden = false
     @State private var lastTouch = Date()
     @State private var showLyricsMenu = false
-    /// Карточка строк «как Genius» (PACK_2 §5): выбранные строки ушли в лист.
+    /// Карточка строк (PACK_2 §5): выбранные строки ушли в лист.
     @State private var cardItem: LyricCardRequest?
     /// Т зажата — кнопка чуть проседает, как остальные.
     @State private var lyricsPressed = false

@@ -53,7 +53,7 @@ final class LyricCardLayoutTests: XCTestCase {
         let m = measure(f.measure)
         for c in f.cases {
             let r = LyricCardLayout.layout(c.lines, format: c.format, measure: m)
-            for row in r.plates.joined() { XCTAssertLessThanOrEqual(m(row, r.size), LyricCardLayout.textWidth, c.name) }
+            for row in r.verses.joined() { XCTAssertLessThanOrEqual(m(row, r.size), LyricCardLayout.textWidth, c.name) }
         }
     }
 
@@ -64,8 +64,30 @@ final class LyricCardLayoutTests: XCTestCase {
         XCTAssertEqual(rows.joined(), text)
     }
 
+    /// Слово в 1–2 буквы («и», «я», «за», «в») не стоит последним в строке, кроме последней строки абзаца.
+    func testShortWordNeverEndsRow() throws {
+        let text = "Он шёл по мосту и я шёл за ним в тот день когда всё было иначе"
+        let f = try fixture()
+        let rows = LyricCardLayout.wrap(text, size: 76, width: LyricCardLayout.textWidth, measure: measure(f.measure))
+        XCTAssertGreaterThan(rows.count, 1)
+        for row in rows.dropLast() {
+            let last = row.split(whereSeparator: \.isWhitespace).last.map(String.init) ?? ""
+            XCTAssertFalse(last.count <= 2 && last.allSatisfy(\.isLetter), row)
+        }
+    }
+
+    /// Последняя строка не короче трети первой: перенос выровнен, одинокого слова в конце нет.
+    func testLastRowIsNotShorterThanThirdOfFirst() throws {
+        let f = try fixture()
+        let m = measure(f.measure)
+        let text = "Тишина над городом висит как тяжёлое облако без края"
+        let rows = LyricCardLayout.wrap(text, size: 76, width: LyricCardLayout.textWidth, measure: m)
+        XCTAssertGreaterThan(rows.count, 1)
+        XCTAssertGreaterThan(m(rows[rows.count - 1], 76), m(rows[0], 76) / 3)
+    }
+
     func testBlankSelectionIsEmpty() {
         let r = LyricCardLayout.layout(["", "  "], format: .feed) { s, size in Double(s.count) * size }
-        XCTAssertEqual(r, LyricCardLayout.Result(size: 64, plates: [], truncated: false))
+        XCTAssertEqual(r, LyricCardLayout.Result(size: 76, verses: [], truncated: false))
     }
 }

@@ -26,8 +26,8 @@ describe('карточка строк — раскладка', () => {
 
   it('каждая строка влезает в ширину', () => {
     for (const c of fixture.cases) {
-      const { size, plates } = layoutLyricCard(c.lines, c.format, measure)
-      for (const row of plates.flat()) expect(measure(row, size)).toBeLessThanOrEqual(LYRIC_TEXT_WIDTH)
+      const { size, verses } = layoutLyricCard(c.lines, c.format, measure)
+      for (const row of verses.flat()) expect(measure(row, size)).toBeLessThanOrEqual(LYRIC_TEXT_WIDTH)
     }
   })
 
@@ -38,7 +38,24 @@ describe('карточка строк — раскладка', () => {
     expect(rows.join('')).toBe(text)
   })
 
+  it('предлог в 1–2 буквы не остаётся в конце строки', () => {
+    const rows = wrapLyric('Он шёл по мосту и я шёл за ним в тот день когда всё было иначе', 76, LYRIC_TEXT_WIDTH, measure)
+    for (const row of rows.slice(0, -1)) expect(row).not.toMatch(/(^|\s)\p{L}{1,2}$/u)
+  })
+
+  it('цепочка коротких слов не рвёт слова', () => {
+    const text = 'So I go to my love and it is so on we go up in my head now'
+    const rows = wrapLyric(text, 76, LYRIC_TEXT_WIDTH, measure)
+    expect(rows.join(' ')).toBe(text)
+  })
+
+  it('последняя строка не короче трети первой', () => {
+    const rows = wrapLyric('Тишина над городом висит как тяжёлое облако без края', 76, LYRIC_TEXT_WIDTH, measure)
+    expect(rows.length).toBeGreaterThan(1)
+    expect(measure(rows[rows.length - 1], 76)).toBeGreaterThan(measure(rows[0], 76) / 3)
+  })
+
   it('пустой выбор — пустая карточка без обрезки', () => {
-    expect(layoutLyricCard(['', '  '], 'feed', measure)).toEqual({ size: 64, plates: [], truncated: false })
+    expect(layoutLyricCard(['', '  '], 'feed', measure)).toEqual({ size: 76, verses: [], truncated: false })
   })
 })
