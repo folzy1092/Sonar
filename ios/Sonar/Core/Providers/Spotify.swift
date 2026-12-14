@@ -294,6 +294,13 @@ struct Spotify: Sendable {
         guard let head else { throw ServiceError(message: "Spotify: альбом не найден") }
         return (head, tracks)
     }
+
+    /// Один трек по id (ссылка `open.spotify.com/track/…`).
+    func track(_ id: String) async throws -> Track {
+        let data = try await query(.track, ["uri": "spotify:track:\(id)"])
+        guard let found = SpotifyGQL.trackUnion(data) else { throw ServiceError(message: "Spotify: трек не найден") }
+        return found
+    }
 }
 
 /// Общий кэш токена веб-плеера (как `Core.sp_token` в Rust): один на ключ `sp_dc`.

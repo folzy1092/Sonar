@@ -6,6 +6,7 @@ import type { IconName } from '../components/icons'
 import { api, errorText, looksLikeLink, type Artist, type Track } from './api'
 import { listShareCode } from './list-share'
 import { openImport } from './import.svelte'
+import { isCollectionLink } from './import'
 import { connected, serviceOf, type ServiceId } from './services'
 import { settings } from './settings.svelte'
 import { library } from './library.svelte'
@@ -20,6 +21,7 @@ import { wave, WAVE_MODES, type WaveMode } from '../player/my-wave.svelte'
 import { sleep } from '../player/sleep.svelte'
 import { playStation } from '../player/autoplay.svelte'
 import { router, openRef, type Page } from '../app/router.svelte'
+import { search } from '../app/search.svelte'
 import { settingsPanel, type SettingsTab } from '../pages/settings-section.svelte'
 import { lyrics } from '../lyrics/lyrics.svelte'
 
@@ -288,7 +290,12 @@ function linkItem(link: string): QuickItem {
       leaveOverlays()
       const code = listShareCode(link)
       if (code) router.go('shared', code)
-      else openImport(link)
+      else if (isCollectionLink(link)) openImport(link)
+      else {
+        // трек, артист и прочее — в Поиск: там карточка ссылки (`SearchLink`)
+        search.query = link
+        router.go('search')
+      }
     },
   }
 }

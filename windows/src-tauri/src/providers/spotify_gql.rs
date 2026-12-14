@@ -34,10 +34,11 @@ pub enum Op {
   ArtistOverview,
   Discography,
   Album,
+  Track,
 }
 
 impl Op {
-  pub const ALL: [Op; 10] = [
+  pub const ALL: [Op; 11] = [
     Op::Profile,
     Op::Account,
     Op::SearchTracks,
@@ -48,6 +49,7 @@ impl Op {
     Op::ArtistOverview,
     Op::Discography,
     Op::Album,
+    Op::Track,
   ];
 
   pub fn name(self) -> &'static str {
@@ -62,10 +64,13 @@ impl Op {
       Op::ArtistOverview => "queryArtistOverview",
       Op::Discography => "queryArtistDiscographyAll",
       Op::Album => "getAlbum",
+      Op::Track => "getTrack",
     }
   }
 
-  /// Вшитый хэш — из веб-плеера `web-player.e2037ec6.js` и его кусков, проверен 2026-11-24.
+  /// Вшитый хэш — из веб-плеера `web-player.e2037ec6.js` и его кусков, проверен 2026-11-24
+  /// (`getTrack` — из `web-player.630c22ed.js`, проверен 2026-12-14). Менять в обоих местах: iPhone
+  /// `SpotifyGQL.swift`, Android `SpotifyGQL.kt`.
   fn builtin(self) -> &'static str {
     match self {
       Op::Profile => "08ffb4730af3746e04a8301396f20875dbbce10c75243803091a9274eacc8ac0",
@@ -78,6 +83,7 @@ impl Op {
       Op::ArtistOverview => "eafb1620d783ece118e72fbfede2b0064483e029d3c1aafafa1c2de0e25a89e7",
       Op::Discography => "5e07d323febb57b4a56a42abbf781490e58764aa45feb6e3dc0591564fc56599",
       Op::Album => "0b6ce3511e1b02e4a40fa95440f992acbe85080eb308af9194322d708fc1914f",
+      Op::Track => "e7b1bf4e95cb3d733d48b442f93006e9712fd504e8b88d7a82e6e3bac9306a6b",
     }
   }
 
@@ -309,6 +315,24 @@ pub fn track(v: &Value, outer: Option<&AlbumCtx>) -> Option<Track> {
   })
 }
 
+/// Отдельный трек (`getTrack`): `trackUnion`. Исполнители тут — `firstArtist.items` + `otherArtists.items`,
+/// а не `artists.items`, как в поиске: если `artists.items` есть, берём его, иначе склеиваем и отдаём в `track`.
+/// Менять в обоих местах: iPhone `SpotifyGQL.swift`, Android `SpotifyGQL.kt`.
+pub fn track_union(data: &Value) -> Option<Track> {
+  let u = &data["trackUnion"];
+  if !u.is_object() {
+    return None;
+  }
+  if u["artists"]["items"].is_array() {
+    return track(u, None);
+  }
+  let items: Vec<Value> =
+    ["firstArtist", "otherArtists"].iter().flat_map(|k| u[*k]["items"].as_array().cloned().unwrap_or_default()).collect();
+  let mut v = u.clone();
+  v["artists"] = json!({ "items": items });
+  track(&v, None)
+}
+
 /// Год и полная дата из `date` (`year` или `isoString` с точностью `DAY`).
 fn dates(v: &Value) -> (Option<u32>, Option<String>) {
   let iso = v["isoString"].as_str();
@@ -335,7 +359,20 @@ pub fn album(v: &Value) -> Option<Album> {
     released,
     track_count: count as u32,
     url: Some(web_url("album", id)),
+    kind: release_kind(v["type"].as_str()),
   })
+}
+
+/// Тип релиза Spotify (`ALBUM` / `SINGLE` / `EP` / `COMPILATION`) → `album` / `single` / `ep` / `compilation`; чужое — `None`.
+fn release_kind(t: Option<&str>) -> Option<String> {
+  match t? {
+    "ALBUM" => Some("album"),
+    "SINGLE" => Some("single"),
+    "EP" => Some("ep"),
+    "COMPILATION" => Some("compilation"),
+    _ => None,
+  }
+  .map(str::to_owned)
 }
 
 pub fn artist(v: &Value) -> Option<Artist> {
@@ -496,6 +533,7 @@ mod tests {
       "playlist" => include_str!("fixtures/spotify/playlist.json"),
       "library_tracks" => include_str!("fixtures/spotify/library_tracks.json"),
       "library_v3" => include_str!("fixtures/spotify/library_v3.json"),
+      "track" => include_str!("fixtures/spotify/track.json"),
       "profile" => include_str!("fixtures/spotify/profile.json"),
       "account" => include_str!("fixtures/spotify/account.json"),
       _ => unreachable!(),
@@ -561,6 +599,27 @@ mod tests {
     assert!(!albums.is_empty() && groups > 0 && total.is_some());
     assert!(albums.iter().all(|a| a.artist == "Eminem" && a.ref_.starts_with("spalb:") && a.year.is_some()));
     assert_eq!(albums[0].released.as_deref(), Some("2026-11-13"));
+    let kinds: Vec<_> = albums.iter().map(|a| a.kind.as_deref()).collect();
+    assert_eq!(kinds, [Some("single"), Some("single"), Some("ep")]);
+  }
+
+  #[test]
+  fn release_kind_maps_known_and_ignores_unknown() {
+    let rel = |t: Value| album(&json!({ "uri": "spotify:album:abc", "name": "X", "type": t })).unwrap().kind;
+    assert_eq!(rel(json!("ALBUM")).as_deref(), Some("album"));
+    assert_eq!(rel(json!("SINGLE")).as_deref(), Some("single"));
+    assert_eq!(rel(json!("EP")).as_deref(), Some("ep"));
+    assert_eq!(rel(json!("COMPILATION")).as_deref(), Some("compilation"));
+    assert_eq!(rel(json!("MIXTAPE")), None);
+    assert_eq!(rel(json!(null)), None);
+    let no_type = album(&json!({ "uri": "spotify:album:abc", "name": "X" })).unwrap();
+    assert_eq!(no_type.kind, None);
+    assert_eq!(serde_json::to_value(&no_type).unwrap()["kind"], Value::Null);
+    let old: Album = serde_json::from_value(json!({
+      "ref": "spalb:abc", "title": "X", "artist": "", "artists": [], "cover_url": null, "year": null, "track_count": 0, "url": null
+    }))
+    .unwrap();
+    assert_eq!(old.kind, None, "старые записи без поля читаются");
   }
 
   #[test]
@@ -569,9 +628,68 @@ mod tests {
     assert_eq!(head.title, "The Marshall Mathers LP");
     assert_eq!(head.released.as_deref(), Some("2000-05-23"));
     assert_eq!(head.track_count, 18);
+    assert_eq!(head.kind.as_deref(), Some("album"));
     assert_eq!((n, total), (3, Some(18)));
     assert_eq!(tracks[0].album.as_ref().map(|a| a.title.as_str()), Some("The Marshall Mathers LP"));
     assert_eq!(tracks[0].cover_url, head.cover_url);
+  }
+
+  #[test]
+  fn single_track_live_shape() {
+    let t = track_union(&fx("track")).unwrap();
+    assert_eq!(t.ref_, "sp:6gBFPUFcJLzWGx4lenP6h2");
+    assert_eq!(t.title, "goosebumps");
+    assert_eq!(t.artist, "Travis Scott");
+    assert_eq!(t.artists[0].ref_, "spa:0Y5tJX1MQlPlqiwlOH1tJY");
+    assert_eq!(t.album.as_ref().map(|a| (a.ref_.as_str(), a.title.as_str())), Some(("spalb:42WVQWuf1teDysXiOupIZt", "Birds In The Trap Sing McKnight")));
+    assert!(t.cover_url.as_deref().is_some_and(|u| u.contains("b273")), "640-я обложка");
+    assert_eq!(t.duration_ms, 243_836);
+    assert!(t.explicit);
+    assert_eq!(t.url.as_deref(), Some("https://open.spotify.com/track/6gBFPUFcJLzWGx4lenP6h2"));
+  }
+
+  #[test]
+  fn single_track_joins_first_and_other_artists() {
+    let mut data = fx("track");
+    data["trackUnion"]["otherArtists"] = json!({ "items": [
+      { "uri": "spotify:artist:2YZyLoL8N0Wb9xBt1NhZWg", "profile": { "name": "Kendrick Lamar" } },
+      { "uri": "spotify:artist:1", "profile": { "name": "Third" } },
+    ]});
+    let t = track_union(&data).unwrap();
+    assert_eq!(t.artist, "Travis Scott, Kendrick Lamar, Third");
+    assert_eq!(t.artists.len(), 3);
+    // уже готовый `artists.items` (как в поиске) главнее
+    data["trackUnion"]["artists"] = json!({ "items": [{ "uri": "spotify:artist:9", "profile": { "name": "Only" } }] });
+    assert_eq!(track_union(&data).unwrap().artist, "Only");
+  }
+
+  #[test]
+  fn single_track_only_first_artist() {
+    let mut data = fx("track");
+    data["trackUnion"].as_object_mut().unwrap().remove("otherArtists");
+    assert_eq!(track_union(&data).unwrap().artist, "Travis Scott");
+  }
+
+  #[test]
+  fn single_track_not_a_track_is_none() {
+    let mut data = fx("track");
+    data["trackUnion"]["__typename"] = json!("NotFound");
+    assert!(track_union(&data).is_none());
+    assert!(track_union(&json!({ "trackUnion": null })).is_none());
+    assert!(track_union(&json!({})).is_none());
+  }
+
+  #[test]
+  fn track_op_is_registered() {
+    assert!(Op::ALL.contains(&Op::Track));
+    assert_eq!(Op::Track.name(), "getTrack");
+    assert_eq!(Hashes::default().get(Op::Track), Op::Track.builtin());
+    assert_eq!(Op::Track.builtin().len(), 64);
+    assert_eq!(Op::Track.chunk(), None);
+    let fresh: HashMap<String, String> = [("getTrack".to_owned(), "a".repeat(64))].into();
+    let h = Hashes::default();
+    assert!(h.adopt(&fresh));
+    assert_eq!(h.get(Op::Track), "a".repeat(64));
   }
 
   #[test]

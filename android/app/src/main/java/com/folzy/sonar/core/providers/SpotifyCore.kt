@@ -121,6 +121,9 @@ class SpotifyCore(
 
     suspend fun album(id: String): AlbumPage = client().album(id)
 
+    /** Отдельный трек по id — для ссылки `open.spotify.com/track/ID`. */
+    suspend fun track(id: String): Track = client().track(id)
+
     /** Для Медиатеки: «Любимые треки» первыми, потом плейлисты аккаунта. Не подключён или ошибка — пусто. */
     suspend fun playlists(): List<ServicePlaylist> {
         awaitLoaded()

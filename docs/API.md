@@ -556,7 +556,8 @@ Sonar, после возврата на `music.youtube.com` забираются
 {"ref": "ymalb:9", "title": "Come Over When You're Sober", "artist": "Lil Peep",
  "artists": [{"ref": "yma:7", "name": "Lil Peep", "avatar_url": null}],
  "cover_url": "https://avatars.yandex.net/.../400x400", "year": 2017, "track_count": 7,
- "url": "https://music.yandex.ru/album/9"}
+ "url": "https://music.yandex.ru/album/9", "kind": null}
+// kind — тип релиза: "album" | "single" | "ep" | "compilation"; null — сервис не сообщает (сейчас знает только Spotify)
 
 // Artist — префикс артиста сервиса (§2 «Префиксы ref»): sca:<id пользователя SC> | yma:<id>
 {"ref": "sca:5", "name": "extra", "avatar_url": "...", "followers": 9400, "url": "https://soundcloud.com/extra"}

@@ -111,6 +111,7 @@ class MusicCoreSpotifyTest {
             "queryArtistOverview" -> "artist_overview"
             "queryArtistDiscographyAll" -> "discography_all"
             "getAlbum" -> "album"
+            "getTrack" -> "track"
             else -> return reply(404, "{}")
         }
         return if ((hit.offset ?: 0) > 0) reply(200, """{"data":{}}""") else reply(200, fixture(name))
@@ -301,6 +302,41 @@ class MusicCoreSpotifyTest {
         assertEquals("spa:7dGJo4pcD2V6oG8kP0tJRR", artist.artist.ref)
         assertEquals(2, artist.tracks.size)
         assertTrue(artist.albums.isNotEmpty())
+    }
+
+    @Test
+    fun trackLinkOpensTrackCard() = runBlocking<Unit> {
+        seedSpotify()
+        val core = core()
+
+        for (link in listOf("https://open.spotify.com/track/6gBFPUFcJLzWGx4lenP6h2?si=abc", "spotify:track:6gBFPUFcJLzWGx4lenP6h2")) {
+            val found = assertIs<LinkItem.FoundTrack>(core.resolveLink(link), link)
+            assertEquals("sp:6gBFPUFcJLzWGx4lenP6h2", found.track.ref)
+            assertEquals("goosebumps", found.track.title)
+            assertEquals("Travis Scott", found.track.artist)
+            assertEquals("spalb:42WVQWuf1teDysXiOupIZt", found.track.album?.ref)
+        }
+        val query = hits.first { it.operation == "getTrack" }
+        assertEquals("/gql", query.path)
+    }
+
+    @Test
+    fun trackLinkWithoutSpotifyAsksToConnect() = runBlocking<Unit> {
+        val error = assertFailsWith<ServiceError> { core().resolveLink("https://open.spotify.com/track/6gBFPUFcJLzWGx4lenP6h2") }
+        assertEquals(Spotify.NOT_CONNECTED, error.message)
+        assertEquals(0, gqlHits())
+    }
+
+    @Test
+    fun trackNotFoundIsClearError() = runBlocking<Unit> {
+        seedSpotify()
+        val missing = """{"data":{"trackUnion":{"__typename":"NotFound"}}}"""
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse =
+                if (request.url.encodedPath == "/gql") reply(200, missing) else reply(200, tokenJson())
+        }
+        val error = assertFailsWith<ServiceError> { core().resolveLink("spotify:track:6gBFPUFcJLzWGx4lenP6h2") }
+        assertEquals(Spotify.TRACK_NOT_FOUND, error.message)
     }
 
     @Test

@@ -391,14 +391,16 @@ actor MusicCore {
         }
         switch link {
         case let .ref(ref):
-            // как `resolve_link` на ПК: альбом, исполнитель и плейлист — любого сервиса, трек — только Яндекса
+            // как `resolve_link` на ПК: альбом, исполнитель и плейлист — любого сервиса, трек — Яндекса и Spotify
             let parts = ref.split(separator: ":", maxSplits: 1).map(String.init)
             switch parts[0] {
             case "ym":
                 guard let track = try await yandexClient().tracks([parts[1]]).first else { throw ServiceError(message: "Яндекс Музыка: трек не найден") }
                 return .track(track)
-            case "sp", "yt":
-                let name = ServiceRegistry.info(parts[0] == "sp" ? .sp : .yt).name
+            case "sp":
+                return .track(try await SpotifyCore.shared.track(parts[1]))
+            case "yt":
+                let name = ServiceRegistry.info(.yt).name
                 throw ServiceError(message: "\(name): ссылки на отдельные треки пока не открываются — вставь ссылку на плейлист или альбом")
             case "ymalb", "spalb", "ytalb": return .album(try await album(ref).album)
             case "yma", "spa", "yta": return .artist(try await artist(ref).artist)

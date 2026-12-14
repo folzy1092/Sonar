@@ -297,6 +297,12 @@ class Spotify(
         )
     }
 
+    /** Отдельный трек по id (ссылка `open.spotify.com/track/ID`). */
+    suspend fun track(id: String): Track {
+        val vars = buildJsonObject { put("uri", "spotify:track:${requireId(id)}") }
+        return SpotifyGQL.trackUnion(query(SpotifyGQL.Op.Track, vars)) ?: throw ServiceError(TRACK_NOT_FOUND)
+    }
+
     suspend fun album(id: String): AlbumPage {
         val uri = "spotify:album:${requireId(id)}"
         var head: Album? = null
@@ -365,6 +371,7 @@ class Spotify(
         const val PASTE_SP_DC = "Вставь значение cookie sp_dc с open.spotify.com"
         const val BAD_ID = "Spotify: неверный id"
         const val PLAYLIST_NOT_FOUND = "Spotify: плейлист не найден"
+        const val TRACK_NOT_FOUND = "Spotify: трек не найден"
         const val ALBUM_NOT_FOUND = "Spotify: альбом не найден"
         const val ARTIST_NOT_FOUND = "Spotify: исполнитель не найден"
 

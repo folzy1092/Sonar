@@ -106,6 +106,8 @@ export interface Album {
   year: number | null
   /** Дата выхода `YYYY-MM-DD` (если известна). */
   released?: string | null
+  /** Вид релиза — присылает Spotify; у остальных сервисов нет. */
+  kind?: 'album' | 'single' | 'ep' | 'compilation' | null
   track_count: number
   url: string | null
 }

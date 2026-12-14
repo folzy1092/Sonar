@@ -6,6 +6,7 @@ import {
   fromResult,
   importSummary,
   importTracks,
+  isCollectionLink,
   manualQuery,
   newJobId,
   progressShare,
@@ -98,6 +99,54 @@ describe('итог', () => {
   it('Apple отдала не все треки — сколько не прочиталось', () => {
     expect(unreadCount(started())).toBe(2)
     expect(unreadCount(EMPTY_IMPORT)).toBe(0)
+  })
+})
+
+describe('isCollectionLink', () => {
+  const id = '37i9dQZF1DXcBWIGoYBM5M'
+  it('плейлисты и альбомы — на экран переноса', () => {
+    for (const link of [
+      `https://open.spotify.com/playlist/${id}?si=abc`,
+      `open.spotify.com/intl-de/album/${id}`,
+      `spotify:playlist:${id}`,
+      `spotify:album:${id}`,
+      'https://open.spotify.com/collection/tracks',
+      'https://music.yandex.ru/album/123',
+      'https://music.yandex.ru/users/folzy/playlists/1003',
+      'https://music.youtube.com/playlist?list=PLabc_123',
+      'https://music.youtube.com/browse/MPREb_abc',
+      'https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=PLabc_123',
+      'https://soundcloud.com/folzy/sets/night-drive',
+      'https://music.apple.com/ru/album/housewife/6822497770',
+      'https://music.apple.com/us/playlist/todays-hits/pl.f4d106fed2bd41149aaacabb233eb5eb?l=ru',
+    ]) {
+      expect(isCollectionLink(link), link).toBe(true)
+    }
+  })
+
+  it('трек, артист и неясное — в Поиск', () => {
+    for (const link of [
+      `https://open.spotify.com/track/${id}`,
+      `https://open.spotify.com/intl-de/track/${id}`,
+      `spotify:track:${id}`,
+      `https://open.spotify.com/artist/${id}`,
+      'https://music.yandex.ru/album/123/track/456',
+      'https://music.yandex.ru/track/456',
+      'https://music.yandex.ru/artist/789',
+      'https://youtu.be/dQw4w9WgXcQ',
+      'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+      'https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=RDdQw4w9WgXcQ',
+      'https://music.apple.com/us/artist/tate-mcrae/1446365464',
+      'https://music.apple.com/library/playlist/p.abc',
+      'https://music.apple.com/us/album/housewife',
+      'https://soundcloud.com/folzy/night-drive',
+      'https://soundcloud.com/folzy',
+      'https://soundcloud.com/folzy/sets',
+      'https://on.soundcloud.com/abc123',
+      '',
+    ]) {
+      expect(isCollectionLink(link), link).toBe(false)
+    }
   })
 })
 

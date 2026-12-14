@@ -79,6 +79,67 @@ final class SpotifyGQLTests: XCTestCase {
         XCTAssertEqual(found.page.rows[0].coverURL, found.album.coverURL)
     }
 
+    func testSingleTrackLiveShape() throws {
+        let t = try XCTUnwrap(SpotifyGQL.trackUnion(try fixture("track")))
+        XCTAssertEqual(t.ref, "sp:6gBFPUFcJLzWGx4lenP6h2")
+        XCTAssertEqual(t.title, "goosebumps")
+        XCTAssertEqual(t.artist, "Travis Scott")
+        XCTAssertEqual(t.artists.first?.ref, "spa:0Y5tJX1MQlPlqiwlOH1tJY")
+        XCTAssertEqual(t.album?.ref, "spalb:42WVQWuf1teDysXiOupIZt")
+        XCTAssertEqual(t.album?.title, "Birds In The Trap Sing McKnight")
+        XCTAssertEqual(t.coverURL?.contains("b273"), true, "640-я обложка")
+        XCTAssertEqual(t.durationMs, 243_836)
+        XCTAssertTrue(t.explicit)
+        XCTAssertEqual(t.url, "https://open.spotify.com/track/6gBFPUFcJLzWGx4lenP6h2")
+        XCTAssertEqual(ServiceRegistry.service(of: t.ref), .sp)
+    }
+
+    /// `trackUnion` из образца с подменённым полем.
+    private func trackData(_ change: (inout [String: JSONValue]) -> Void) throws -> JSONValue {
+        guard case var .object(union) = try fixture("track")["trackUnion"] else { throw ServiceError(message: "нет trackUnion") }
+        change(&union)
+        return .object(["trackUnion": .object(union)])
+    }
+
+    func testSingleTrackJoinsFirstAndOtherArtists() throws {
+        func artist(_ id: String, _ name: String) -> JSONValue {
+            .object(["uri": .string("spotify:artist:\(id)"), "profile": .object(["name": .string(name)])])
+        }
+        var data = try trackData { $0["otherArtists"] = .object(["items": .array([artist("2YZyLoL8N0Wb9xBt1NhZWg", "Kendrick Lamar"), artist("1", "Third")])]) }
+        let t = try XCTUnwrap(SpotifyGQL.trackUnion(data))
+        XCTAssertEqual(t.artist, "Travis Scott, Kendrick Lamar, Third")
+        XCTAssertEqual(t.artists.count, 3)
+        // уже готовый `artists.items` (как в поиске) главнее
+        data = try trackData { $0["artists"] = .object(["items": .array([artist("9", "Only")])]) }
+        XCTAssertEqual(SpotifyGQL.trackUnion(data)?.artist, "Only")
+    }
+
+    func testSingleTrackOnlyFirstArtist() throws {
+        let data = try trackData { $0["otherArtists"] = nil }
+        XCTAssertEqual(SpotifyGQL.trackUnion(data)?.artist, "Travis Scott")
+    }
+
+    func testSingleTrackNotATrackIsNil() throws {
+        let data = try trackData { $0["__typename"] = .string("NotFound") }
+        XCTAssertNil(SpotifyGQL.trackUnion(data))
+        XCTAssertNil(SpotifyGQL.trackUnion(.object(["trackUnion": .null])))
+        XCTAssertNil(SpotifyGQL.trackUnion(.object([:])))
+    }
+
+    func testTrackOpIsRegistered() async {
+        XCTAssertTrue(SpotifyGQL.Op.allCases.contains(.track))
+        XCTAssertEqual(SpotifyGQL.Op.track.rawValue, "getTrack")
+        XCTAssertEqual(SpotifyGQL.Op.track.builtin.count, 64)
+        XCTAssertNil(SpotifyGQL.Op.track.chunk)
+        let hashes = SpotifyHashes()
+        let initial = await hashes.hash(.track)
+        XCTAssertEqual(initial, SpotifyGQL.Op.track.builtin)
+        let changed = await hashes.adopt(["getTrack": String(repeating: "a", count: 64)])
+        XCTAssertTrue(changed)
+        let now = await hashes.hash(.track)
+        XCTAssertEqual(now, String(repeating: "a", count: 64))
+    }
+
     func testPlaylistHeadAndRows() throws {
         let (head, page) = SpotifyGQL.playlistPage(try fixture("playlist"))
         XCTAssertEqual(head?.ref, "sppl:3xqcAMgjHGrv3ElA51zZRj")

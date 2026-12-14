@@ -12,8 +12,9 @@
   import ArtistTasteSeg from '../components/ArtistTasteSeg.svelte'
   import TrackRow from '../components/TrackRow.svelte'
   import { api, errorText, type Album, type Artist, type ArtistTrack, type Track } from '../lib/api'
-  import { compact } from '../lib/format'
-  import { t, tn } from '../lib/i18n.svelte'
+  import { compact, dateLong } from '../lib/format'
+  import { groupAlbums } from '../lib/artist-albums'
+  import { lang, t, tn } from '../lib/i18n.svelte'
   import { byId, serviceOf } from '../lib/services'
   import { library } from '../lib/library.svelte'
   import { openRef, router } from '../app/router.svelte'
@@ -51,6 +52,8 @@
   let all = $state.raw<ArtistTrack[] | null>(null)
   let allFailed = $state(false)
   let albums = $state<Album[]>([])
+  const groups = $derived(groupAlbums(albums))
+  const LOCALES = { ru: 'ru-RU', en: 'en-US', uk: 'uk-UA', es: 'es-ES', de: 'de-DE', pl: 'pl-PL' } as const
   /** Что исполнитель репостнул (только SoundCloud): свёрнуто — первые REPOSTS_FOLD, по кнопке — все. */
   let reposts = $state.raw<Track[]>([])
   const REPOSTS_FOLD = 5
@@ -76,12 +79,40 @@
   const followed = $derived(library.isLiked(ref))
   const context = `artist:${ref}`
   const base = $derived<ArtistTrack[]>(all ?? top.map((t) => ({ ...t, likes: null, released: null })))
+  /** Числа прослушиваний нет (Spotify), а даты выхода есть — «Прослушивания» не показываем, по умолчанию «Дата выхода».
+   *  Яндекс тоже без числа, но его порядок уже «по популярности» — для него кнопка остаётся. */
+  const noPlays = $derived(!!all && svc.id !== 'ym' && !all.some((t) => t.plays != null) && all.some((t) => t.released))
   // сортировки, для которых нет данных (лайки у Яндекса), не показываем
   const sorts = $derived(
     SORTS.filter((s) =>
-      !all ? s.id !== 'likes' && s.id !== 'released' : s.id === 'likes' ? all.some((t) => t.likes != null) : s.id === 'released' ? all.some((t) => t.released) : true,
+      !all
+        ? s.id !== 'likes' && s.id !== 'released'
+        : s.id === 'likes'
+          ? all.some((t) => t.likes != null)
+          : s.id === 'released'
+            ? all.some((t) => t.released)
+            : s.id === 'plays'
+              ? !noPlays
+              : true,
     ),
   )
+  /** Сортировку выбрал сам пользователь — пока её кнопка на месте, автоматически не меняем. */
+  let picked = false
+  $effect(() => {
+    // «Прослушивания» могли нажать до загрузки `all`; когда кнопка пропала (`noPlays`), текущая сортировка
+    // не должна оставаться вне `sorts` — иначе ни одна кнопка не подсвечена.
+    if (noPlays && sortId === 'plays' && (!picked || !sorts.some((s) => s.id === 'plays'))) {
+      sortId = 'released'
+      asc = false
+    }
+  })
+  /** Подпись справа в строке под выбранную сортировку: дата выхода или число лайков; остальное в строке и так видно. */
+  function statOf(tr: ArtistTrack): { stat?: string; title?: string } {
+    if (sortId === 'released') return tr.released ? { stat: dateLong(tr.released) } : {}
+    if (sortId === 'likes' && tr.likes != null)
+      return { stat: compact(tr.likes), title: `${tr.likes.toLocaleString(LOCALES[lang()])} ${tn(tr.likes, ['лайк', 'лайка', 'лайков'])}` }
+    return {}
+  }
   const sorted = $derived.by(() => {
     const list = base.slice()
     // у Яндекса нет числа прослушиваний — его порядок уже «по популярности», не трогаем
@@ -109,6 +140,7 @@
   const expanded = $derived(limit > FOLD)
 
   function pickSort(id: SortId) {
+    picked = true
     if (id === sortId) asc = !asc
     else {
       sortId = id
@@ -271,8 +303,9 @@
     {#key `${sortId}${asc}`}
       <div>
         {#each shown as tr, i (tr.ref)}
+          {@const s = statOf(tr)}
           <div in:freshIn={{ fresh, key: tr.ref }}>
-            <TrackRow track={tr} index={i} variant="top" onplay={() => player.playList(sorted, i, context, a.name)} />
+            <TrackRow track={tr} index={i} variant="top" stat={s.stat} statTitle={s.title} onplay={() => player.playList(sorted, i, context, a.name)} />
           </div>
         {:else}
           <p class="none">{t('Треков нет.')}</p>
@@ -287,16 +320,18 @@
     {/if}
   </section>
 
-  {#if albums.length}
+  {#snippet releases(title: string, list: Album[])}
     <section>
-      <h2>{t('Альбомы')}</h2>
+      <h2>{title}</h2>
       <div class="grid" use:cascade>
-        {#each albums as al (al.ref)}
+        {#each list as al (al.ref)}
           <Tile title={al.title} subtitle={al.year ? String(al.year) : al.artist} image={al.cover_url} icon="disc" onclick={() => openRef(al.ref)} />
         {/each}
       </div>
     </section>
-  {/if}
+  {/snippet}
+  {#if groups.albums.length}{@render releases(t('Альбомы'), groups.albums)}{/if}
+  {#if groups.singles.length}{@render releases(t('Синглы и EP'), groups.singles)}{/if}
 
   {#if reposts.length}
     {@const repostCtx = `${context}:reposts`}

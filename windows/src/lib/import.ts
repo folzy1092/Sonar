@@ -24,6 +24,42 @@ export interface ImportHead {
   source: string
 }
 
+/** Ссылка на плейлист или альбом — её можно переносить (экран переноса). Остальное (трек, артист, неясное) —
+ *  в Поиск: там карточка ссылки (`SearchLink`) сама разберётся. Разбор — как `parse` в providers/links.rs;
+ *  сомнительное считаем НЕ набором. */
+export function isCollectionLink(link: string): boolean {
+  const s = link.trim()
+  if (!s) return false
+  if (s.startsWith('spotify:')) return /^spotify:(playlist|album):/.test(s)
+  let url: URL
+  try {
+    url = new URL(/^https?:\/\//.test(s) ? s : `https://${s}`)
+  } catch {
+    return false
+  }
+  const host = url.hostname.replace(/^(www|m)\./, '')
+  const parts = url.pathname.split('/').filter(Boolean)
+  // как `apple()` в providers/links.rs: /<страна>/playlist|album/<имя>/<id>; артист и библиотека — не набор
+  if (host === 'music.apple.com') return (parts[1] === 'playlist' || parts[1] === 'album') && !!parts[3]
+  if (host.endsWith('soundcloud.com')) return parts.indexOf('sets') >= 1 && parts.indexOf('sets') < parts.length - 1
+  if (host.startsWith('music.yandex.')) {
+    if (parts[0] === 'album') return !parts.includes('track')
+    return parts[0] === 'users' && parts[2] === 'playlists'
+  }
+  if (host === 'open.spotify.com' || host === 'play.spotify.com') {
+    const p = parts[0]?.startsWith('intl-') ? parts.slice(1) : parts
+    return p[0] === 'playlist' || p[0] === 'album' || (p[0] === 'collection' && p[1] === 'tracks')
+  }
+  if (host === 'youtube.com' || host === 'music.youtube.com') {
+    const list = url.searchParams.get('list')
+    if (parts[0] === 'playlist') return !!list
+    // трек из плейлиста (`watch?v=…&list=PL…`) — ссылка на плейлист; микс `RD…` — просто трек
+    if (parts[0] === 'watch') return !!list && !list.startsWith('RD')
+    return parts[0] === 'browse' && (parts[1]?.startsWith('MPREb_') || parts[1]?.startsWith('VL') || false)
+  }
+  return false
+}
+
 /** kept — трек сервиса, который сам играет; found — нашлась пара; missing — пары нет. */
 export type StepStatus = 'kept' | 'found' | 'missing'
 

@@ -26,6 +26,12 @@ impl Core {
     self.sp.read().await.clone().ok_or_else(|| anyhow!(spotify::NOT_CONNECTED))
   }
 
+  /// Отдельный трек Spotify по id — для ссылки из строки поиска.
+  pub(super) async fn sp_track(&self, id: &str) -> Result<Track> {
+    let s = self.sp_stored().await?;
+    Spotify { http: &self.http(), creds: &s.creds, secret: &self.sp_totp, cache: &self.sp_token }.track(id).await
+  }
+
   /// Подключить Spotify по `sp_dc` (вставленному или из окна входа): токен, `/me`, keyring.
   pub async fn connect_spotify(&self, raw_sp_dc: &str) -> Result<ServiceStatus> {
     let sp_dc = spotify::normalize_sp_dc(raw_sp_dc).ok_or_else(|| anyhow!("Вставь значение cookie sp_dc с open.spotify.com"))?;

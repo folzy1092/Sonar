@@ -121,6 +121,83 @@ class SpotifyGQLTest {
         assertEquals(found.album.coverUrl, found.page.rows[0].coverUrl)
     }
 
+    /** `trackUnion` образца с подменой полей: [edit] получает изменяемую копию объекта трека. */
+    private fun trackData(edit: (MutableMap<String, JsonElement>) -> Unit = {}): JsonElement {
+        val union = fixture("track")["trackUnion"].jsonObject.toMutableMap().also(edit)
+        return JsonObject(mapOf("trackUnion" to JsonObject(union)))
+    }
+
+    private fun artistItems(vararg pairs: Pair<String, String>): JsonObject = JsonObject(
+        mapOf(
+            "items" to JsonArray(
+                pairs.map { (id, name) ->
+                    JsonObject(
+                        mapOf(
+                            "uri" to JsonPrimitive("spotify:artist:$id"),
+                            "profile" to JsonObject(mapOf("name" to JsonPrimitive(name))),
+                        ),
+                    )
+                },
+            ),
+        ),
+    )
+
+    @Test
+    fun singleTrackLiveShape() {
+        val t = assertNotNull(SpotifyGQL.trackUnion(fixture("track")))
+        assertEquals("sp:6gBFPUFcJLzWGx4lenP6h2", t.ref)
+        assertEquals("goosebumps", t.title)
+        assertEquals("Travis Scott", t.artist)
+        assertEquals("spa:0Y5tJX1MQlPlqiwlOH1tJY", t.artists[0].ref)
+        assertEquals("spalb:42WVQWuf1teDysXiOupIZt", t.album?.ref)
+        assertEquals("Birds In The Trap Sing McKnight", t.album?.title)
+        assertEquals(true, t.coverUrl?.contains("b273"), "640-я обложка")
+        assertEquals(243_836, t.durationMs)
+        assertTrue(t.explicit)
+        assertEquals("https://open.spotify.com/track/6gBFPUFcJLzWGx4lenP6h2", t.url)
+        assertEquals(ServiceID.Sp, ServiceRegistry.serviceOf(t.ref))
+    }
+
+    @Test
+    fun singleTrackJoinsFirstAndOtherArtists() {
+        val data = trackData {
+            it["otherArtists"] = artistItems("2YZyLoL8N0Wb9xBt1NhZWg" to "Kendrick Lamar", "1" to "Third")
+        }
+        val t = assertNotNull(SpotifyGQL.trackUnion(data))
+        assertEquals("Travis Scott, Kendrick Lamar, Third", t.artist)
+        assertEquals(3, t.artists.size)
+        // уже готовый `artists.items` (как в поиске) главнее
+        val ready = trackData {
+            it["otherArtists"] = artistItems("2YZyLoL8N0Wb9xBt1NhZWg" to "Kendrick Lamar")
+            it["artists"] = artistItems("9" to "Only")
+        }
+        assertEquals("Only", SpotifyGQL.trackUnion(ready)?.artist)
+    }
+
+    @Test
+    fun singleTrackOnlyFirstArtist() {
+        val data = trackData { it.remove("otherArtists") }
+        assertEquals("Travis Scott", SpotifyGQL.trackUnion(data)?.artist)
+    }
+
+    @Test
+    fun singleTrackThatIsNotATrackIsNull() {
+        assertNull(SpotifyGQL.trackUnion(trackData { it["__typename"] = JsonPrimitive("NotFound") }))
+        assertNull(SpotifyGQL.trackUnion(json("""{"trackUnion": null}""")))
+        assertNull(SpotifyGQL.trackUnion(json("{}")))
+    }
+
+    @Test
+    fun trackOpIsRegistered() {
+        assertEquals("getTrack", SpotifyGQL.Op.Track.operationName)
+        assertEquals(64, SpotifyGQL.Op.Track.builtin.length)
+        assertNull(SpotifyGQL.Op.Track.chunk)
+        val hashes = SpotifyHashes()
+        assertEquals(SpotifyGQL.Op.Track.builtin, hashes.hash(SpotifyGQL.Op.Track))
+        assertTrue(hashes.adopt(mapOf("getTrack" to "a".repeat(64))))
+        assertEquals("a".repeat(64), hashes.hash(SpotifyGQL.Op.Track))
+    }
+
     @Test
     fun playlistHeadAndRows() {
         val result = SpotifyGQL.playlistPage(fixture("playlist"))

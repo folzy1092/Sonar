@@ -864,6 +864,10 @@ impl Core {
             let track = t.into_iter().next().ok_or_else(|| anyhow!("Яндекс Музыка: трек не найден"))?;
             Ok(LinkItem::Track { track })
           }
+          RefKind::Track if svc.id == ServiceId::Sp => {
+            let (_, id) = split_ref(&r).ok_or_else(|| anyhow!("плохая ссылка"))?;
+            Ok(LinkItem::Track { track: self.sp_track(id).await? })
+          }
           RefKind::Track => bail!("{}: ссылки на отдельные треки пока не открываются — вставь ссылку на плейлист или альбом", svc.name),
         }
       }

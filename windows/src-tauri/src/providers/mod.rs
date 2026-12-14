@@ -66,6 +66,9 @@ pub struct Album {
   pub released: Option<String>,
   pub track_count: u32,
   pub url: Option<String>,
+  /// Тип релиза: `album` / `single` / `ep` / `compilation`, `None` — сервис не знает; на iPhone и Android поле пока не разбирается — при добавлении менять в обоих местах.
+  #[serde(default)]
+  pub kind: Option<String>,
 }
 
 /// Исполнитель (`sca:` — пользователь SoundCloud, `yma:` — артист Яндекса).

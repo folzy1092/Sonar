@@ -24,8 +24,10 @@ enum SpotifyGQL {
         case artistOverview = "queryArtistOverview"
         case discography = "queryArtistDiscographyAll"
         case album = "getAlbum"
+        case track = "getTrack"
 
-        /// Вшитый хэш — из `web-player.e2037ec6.js` и его кусков, проверен 2026-11-24 (как `builtin` в Rust).
+        /// Вшитый хэш — из `web-player.e2037ec6.js` и его кусков, проверен 2026-11-24 (как `builtin` в Rust;
+        /// `getTrack` — из `web-player.630c22ed.js`, проверен 2026-12-14). Менять в обоих местах: ПК `spotify_gql.rs`, Android `SpotifyGQL.kt`.
         var builtin: String {
             switch self {
             case .profile: "08ffb4730af3746e04a8301396f20875dbbce10c75243803091a9274eacc8ac0"
@@ -38,6 +40,7 @@ enum SpotifyGQL {
             case .artistOverview: "eafb1620d783ece118e72fbfede2b0064483e029d3c1aafafa1c2de0e25a89e7"
             case .discography: "5e07d323febb57b4a56a42abbf781490e58764aa45feb6e3dc0591564fc56599"
             case .album: "0b6ce3511e1b02e4a40fa95440f992acbe85080eb308af9194322d708fc1914f"
+            case .track: "e7b1bf4e95cb3d733d48b442f93006e9712fd504e8b88d7a82e6e3bac9306a6b"
             }
         }
 
@@ -165,6 +168,19 @@ enum SpotifyGQL {
             // играет через резервный сервис — для очереди трек доступен
             available: true, plays: nil, tags: nil
         )
+    }
+
+    /// Отдельный трек (`getTrack`): `trackUnion`. Исполнители тут — `firstArtist.items` + `otherArtists.items`,
+    /// а не `artists.items`, как в поиске: если `artists.items` есть, берём его, иначе склеиваем и отдаём в `track`.
+    /// Менять в обоих местах: ПК `spotify_gql.rs` (`track_union`), Android `SpotifyGQL.kt`.
+    static func trackUnion(_ data: JSONValue) -> Track? {
+        let union = data["trackUnion"]
+        guard case var .object(fields) = union else { return nil }
+        if union["artists"]["items"].array == nil {
+            let items = ["firstArtist", "otherArtists"].flatMap { union[$0]["items"].items }
+            fields["artists"] = .object(["items": .array(items)])
+        }
+        return track(.object(fields))
     }
 
     /// Год и полная дата из `date` (`year` или `isoString` с точностью `DAY`).

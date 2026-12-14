@@ -371,6 +371,7 @@ pub fn search_albums(v: &Value) -> Vec<Album> {
         released: None,
         track_count: 0,
         url: Some(album_url(id)),
+        kind: None,
       })
     })
     .collect()
@@ -465,6 +466,7 @@ fn album_from_two_row(item: &Value, me: &ArtistRef) -> Option<Album> {
     released: None,
     track_count: 0,
     url: Some(album_url(id)),
+    kind: None,
   })
 }
 
@@ -492,6 +494,7 @@ pub fn album_page(v: &Value, browse_id: &str) -> Result<(Album, Vec<Track>)> {
     released: None,
     track_count: tracks.len() as u32,
     url: Some(album_url(browse_id)),
+    kind: None,
   };
   Ok((album, tracks))
 }

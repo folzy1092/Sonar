@@ -469,7 +469,7 @@ class MusicCore(
         }
     }
 
-    /** Как `resolve_link` на ПК: альбом, исполнитель и плейлист — любого сервиса, трек — только Яндекса. */
+    /** Как `resolve_link` на ПК: альбом, исполнитель и плейлист — любого сервиса, трек — Яндекса и Spotify (YouTube Music — пока нет). */
     private suspend fun resolveRef(ref: String): LinkItem {
         val parts = ref.split(":", limit = 2)
         return when (parts[0]) {
@@ -478,7 +478,7 @@ class MusicCore(
                     ?: throw ServiceError("Яндекс Музыка: трек не найден")
                 LinkItem.FoundTrack(track)
             }
-            "sp" -> throw ServiceError(SPOTIFY_TRACK_LINK)
+            "sp" -> LinkItem.FoundTrack(spotify.track(parts[1]))
             "yt" -> throw ServiceError(YOUTUBE_TRACK_LINK)
             "ymalb", "spalb", "ytalb" -> LinkItem.FoundAlbum(album(ref).album)
             "yma", "spa", "yta" -> LinkItem.FoundArtist(artist(ref).artist)
@@ -714,8 +714,6 @@ class MusicCore(
         private const val REFRESH_MAX_AGE_MS = 6 * 3600 * 1000L
         private const val VAULT_PREFIX = "service."
         internal const val YANDEX_NOT_CONNECTED = "Яндекс Музыка не подключена — открой Профиль → Сервисы"
-        private const val SPOTIFY_TRACK_LINK =
-            "Spotify: ссылки на отдельные треки пока не открываются — вставь ссылку на плейлист или альбом"
         private const val YOUTUBE_TRACK_LINK =
             "YouTube Music: ссылки на отдельные треки пока не открываются — вставь ссылку на плейлист или альбом"
         private val ALBUM_SET_TYPES = setOf("album", "ep", "single", "compilation")

@@ -83,6 +83,10 @@ actor SpotifyCore {
         try await client().album(id)
     }
 
+    func track(_ id: String) async throws -> Track {
+        try await client().track(id)
+    }
+
     /// Для Медиатеки: «Любимые треки» первыми, потом плейлисты аккаунта. Не подключён или ошибка — пусто.
     func playlists() async -> [ServicePlaylist] {
         guard let stored, let client = try? client() else { return [] }

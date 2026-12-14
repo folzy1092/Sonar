@@ -426,6 +426,12 @@ impl Spotify<'_> {
     Ok(out)
   }
 
+  /// Отдельный трек по id (ссылка `open.spotify.com/track/ID`).
+  pub async fn track(&self, id: &str) -> Result<Track> {
+    let data = self.query(Op::Track, json!({ "uri": format!("spotify:track:{id}") })).await?;
+    gql::track_union(&data).ok_or_else(|| anyhow!("Spotify: трек не найден"))
+  }
+
   pub async fn album(&self, id: &str) -> Result<(Album, Vec<Track>)> {
     let uri = format!("spotify:album:{id}");
     let vars = |offset: u32| json!({ "uri": uri, "locale": "", "offset": offset, "limit": gql::PAGE });

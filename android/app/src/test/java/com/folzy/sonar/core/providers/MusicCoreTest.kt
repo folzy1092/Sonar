@@ -807,8 +807,11 @@ class MusicCoreTest {
         val core = core()
         assertFailsWith<ServiceError> { core.resolveLink("просто текст") }
         assertTrue(assertFailsWith<ServiceError> { core.resolveLink("https://music.apple.com/ru/album/x/123") }.message.contains("Apple Music"))
+        // трек Spotify открывается через ядро Spotify: без входа — просьба подключить; YouTube Music — пока заглушка
         val track = assertFailsWith<ServiceError> { core.resolveLink("https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT") }
-        assertTrue(track.message.contains("ссылки на отдельные треки пока не открываются"))
+        assertEquals(Spotify.NOT_CONNECTED, track.message)
+        val youtube = assertFailsWith<ServiceError> { core.resolveLink("https://music.youtube.com/watch?v=dQw4w9WgXcQ") }
+        assertTrue(youtube.message.contains("ссылки на отдельные треки пока не открываются"))
         // альбом Spotify открывается через ядро Spotify: без входа — просьба подключить, без запросов
         val album = assertFailsWith<ServiceError> { core.resolveLink("https://open.spotify.com/album/4cOdK2wGLETKBW3PvgPWqT") }
         assertEquals(Spotify.NOT_CONNECTED, album.message)

@@ -46,10 +46,14 @@
     selected?: boolean
     /** Отметили или сняли отметку; `shift` — выделить диапазон от прошлой отметки. */
     onselect?: (shift: boolean) => void
+    /** Короткая подпись справа перед длительностью (страница исполнителя: дата выхода, лайки при сортировке). */
+    stat?: string
+    /** Подсказка к `stat`. */
+    statTitle?: string
     onplay: () => void
   }
 
-  let { track, index, variant = 'list', addedAt, playlistId, itemId, queueAt, addedBy, note, selecting = false, selected = false, onselect, onplay }: Props = $props()
+  let { track, index, variant = 'list', addedAt, playlistId, itemId, queueAt, addedBy, note, selecting = false, selected = false, onselect, stat, statTitle, onplay }: Props = $props()
   const isCurrent = $derived(player.current?.ref === track.ref)
   /** Текущий трек Spotify играет из другого сервиса — подпись «играет с SoundCloud» (пока источник не найден — пусто). */
   const playsFrom = $derived(isCurrent ? playsFromLabel(track.ref, player.via, player.source) : null)
@@ -159,6 +163,9 @@
       <span class="plays" title="{track.plays.toLocaleString(LOCALES[lang()])} {tn(track.plays, ['прослушивание', 'прослушивания', 'прослушиваний'])}">
         <Icon name="play" size={11} filled stroke={0} />{compact(track.plays)}
       </span>
+    {/if}
+    {#if stat}
+      <span class="stat" title={statTitle}>{stat}</span>
     {/if}
     {#if addedBy}
       {@const who = addedBy.display_name || addedBy.username}
@@ -467,6 +474,15 @@
     gap: 5px;
     min-width: 54px;
     justify-content: flex-end;
+    font-size: calc(12px * var(--fs, 1));
+    color: var(--text-3);
+    font-variant-numeric: tabular-nums;
+  }
+  .stat {
+    flex: none;
+    min-width: 54px;
+    text-align: right;
+    white-space: nowrap;
     font-size: calc(12px * var(--fs, 1));
     color: var(--text-3);
     font-variant-numeric: tabular-nums;

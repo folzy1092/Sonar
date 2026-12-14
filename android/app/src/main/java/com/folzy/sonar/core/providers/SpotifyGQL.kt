@@ -15,6 +15,7 @@ import com.folzy.sonar.core.model.items
 import com.folzy.sonar.core.model.string
 import com.folzy.sonar.core.net.Http
 import kotlin.coroutines.cancellation.CancellationException
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
@@ -51,6 +52,8 @@ object SpotifyGQL {
         ArtistOverview("queryArtistOverview", "eafb1620d783ece118e72fbfede2b0064483e029d3c1aafafa1c2de0e25a89e7"),
         Discography("queryArtistDiscographyAll", "5e07d323febb57b4a56a42abbf781490e58764aa45feb6e3dc0591564fc56599", "xpui-routes-artist"),
         Album("getAlbum", "0b6ce3511e1b02e4a40fa95440f992acbe85080eb308af9194322d708fc1914f"),
+        /** Отдельный трек (ссылка `open.spotify.com/track/ID`); операция лежит в основном скрипте (`web-player.630c22ed.js`, проверен 2026-12-14). */
+        Track("getTrack", "e7b1bf4e95cb3d733d48b442f93006e9712fd504e8b88d7a82e6e3bac9306a6b"),
     }
 
     /** Тело POST-запроса. */
@@ -144,6 +147,21 @@ object SpotifyGQL {
             // играет через резервный сервис — для очереди трек доступен
             available = true, plays = null, tags = null,
         )
+    }
+
+    /**
+     * Отдельный трек (`getTrack`): `trackUnion`. Исполнители тут — `firstArtist.items` + `otherArtists.items`, а не
+     * `artists.items`, как в поиске: если `artists.items` есть, берём его, иначе склеиваем и отдаём в [track].
+     * **Менять в обоих местах:** ПК `spotify_gql.rs` `track_union`, iPhone `SpotifyGQL.swift`.
+     */
+    fun trackUnion(data: JsonElement): Track? {
+        val union: JsonElement = data["trackUnion"]
+        // Без `as?`/`is JsonObject` до обращений по пути: иначе union приводится к Map и `[key]` уходит в `Map.get`.
+        if (!union.isObject) return null
+        if (union.at("artists", "items") is JsonArray) return track(union)
+        val items = listOf("firstArtist", "otherArtists").flatMap { key -> union.at(key, "items").items }
+        val artists = buildJsonObject { put("items", JsonArray(items)) }
+        return track(JsonObject((union as JsonObject) + ("artists" to artists)))
     }
 
     /** Год и полная дата из `date` (`year` или `isoString` с точностью `DAY`). */
