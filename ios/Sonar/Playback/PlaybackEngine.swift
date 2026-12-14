@@ -151,6 +151,10 @@ final class PlaybackEngine {
     }
     fileprivate var audibleIsCurrent: Bool { audibleDeck === player }
     @ObservationIgnored private var currentItem: AVPlayerItem?
+    /// Настоящая длина YouTube-трека, когда AVPlayer насчитал вдвое больше (`GVideo.trusted`); дальше неё — тишина.
+    @ObservationIgnored private var endCap: Double?
+    /// Страховка по `endCap` уже сработала для этого прохода трека.
+    @ObservationIgnored private var endCapHit = false
     /// Подгруженный следующий: где он (в очереди текущей деки или во второй деке) и что играет.
     private struct Preloaded {
         var pos: Int
@@ -850,6 +854,8 @@ final class PlaybackEngine {
         itemStatus = nil
         position = 0
         duration = Double(track.durationMs) / 1000
+        endCap = nil
+        endCapHit = false
         quality = nil
         servedBy = nil
         servedAlias = nil
@@ -896,6 +902,25 @@ final class PlaybackEngine {
         }
     }
 
+    /// Длина, которой верить: у YouTube-файла (googlevideo или скачанного) AVPlayer иногда насчитывает вдвое больше
+    /// настоящей — тогда берём известную и обрываем элемент на ней (`endCap` страхует `tick`).
+    private func playableDuration(_ item: AVPlayerItem, reported: Double) -> Double {
+        guard let track = current, track.service == .youtube,
+              let url = (item.asset as? AVURLAsset)?.url, GVideo.isGVideo(url) || url.isFileURL else {
+            endCap = nil
+            return reported
+        }
+        let known = GVideo.duration(url) ?? Double(track.durationMs) / 1000
+        let trusted = GVideo.trusted(known: known, reported: reported)
+        if trusted < reported {
+            item.forwardPlaybackEndTime = CMTime(seconds: trusted, preferredTimescale: 600)
+            endCap = trusted
+        } else {
+            endCap = nil
+        }
+        return trusted
+    }
+
     /// Следить за готовностью элемента: не открылся — ещё раз со свежей ссылкой, потом пропуск.
     private func attach(_ item: AVPlayerItem) {
         currentItem = item
@@ -910,7 +935,7 @@ final class PlaybackEngine {
                         // ссылка и буфер есть, звук пошёл — фоновую задачу дальше держит сам звук
                         BackgroundHold.shared.end(&self.loadHold)
                         let seconds = item.duration.seconds
-                        if seconds.isFinite, seconds > 0 { self.duration = seconds }
+                        if seconds.isFinite, seconds > 0 { self.duration = self.playableDuration(item, reported: seconds) }
                         // эквалайзер и выравниватель — у файла (HLS их не пропускает)
                         if !self.isHLS {
                             let deck = self.blendDeck(for: item, on: self.player, hls: false)
@@ -1022,6 +1047,18 @@ final class PlaybackEngine {
         guard deck == active, seconds.isFinite, currentItem != nil, player.currentItem === currentItem else { return }
         listened(at: seconds)
         position = seconds
+        // AVPlayer насчитал длину вдвое больше — после настоящего конца тишина; штатный конец даёт
+        // `forwardPlaybackEndTime`, а если не сработал (+1 с) — обрываем сами
+        if let cap = endCap {
+            if seconds < cap {
+                endCapHit = false
+            } else if seconds >= cap + 1.0, !endCapHit, let currentItem {
+                endCapHit = true
+                if let preloaded, !preloaded.onStandby { player.advanceToNextItem() }
+                itemEnded(ObjectIdentifier(currentItem))
+                return
+            }
+        }
         if startPushPending, isPlaying, seconds > 0.2, !inRoom {
             startPushPending = false
             saveSnapshot(force: true)
@@ -1150,6 +1187,8 @@ final class PlaybackEngine {
         isHLS = next.hls
         if let track = current {
             duration = Double(track.durationMs) / 1000
+            endCap = nil
+            endCapHit = false
             applyTrackSound(for: track.ref)
             nowPlaying.update(artworkFor: track)
         }

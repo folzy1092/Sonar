@@ -19,6 +19,27 @@ enum GVideo {
         return n
     }
 
+    /// Длина трека в секундах из параметра `dur` ссылки (дробная, `dur=200.782`); нет, не число, не конечная или ≤ 0 — nil.
+    static func duration(_ url: URL) -> Double? {
+        let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        guard let raw = items.first(where: { $0.name == "dur" })?.value, let n = Double(raw), n.isFinite, n > 0 else { return nil }
+        return n
+    }
+
+    // AVPlayer на DASH-AAC с googlevideo (itag 140/141) иногда считает длину вдвое больше настоящей
+    // (известная проблема, HysteriaPlayer #99) — после настоящего конца идёт тишина. Если длина трека известна
+    // заранее (`dur` ссылки или метаданные), движок доверяет ей, а не AVPlayer.
+    /// Во сколько раз длина AVPlayer должна превышать известную, чтобы счесть её ошибочной (двукратный сбой — с запасом).
+    static let inflatedRatio = 1.6
+    /// Минимальная разница в секундах: на коротких треках расхождение метаданных — не сбой.
+    static let inflatedGap = 10.0
+
+    /// Какой длине верить: известной, если AVPlayer насчитал заметно больше; иначе длине AVPlayer.
+    static func trusted(known: Double, reported: Double) -> Double {
+        if known > 0, reported >= known * inflatedRatio, reported - known >= inflatedGap { return known }
+        return reported
+    }
+
     /// Файл `total` байт кусками не больше `chunk`: `[0…c-1, c…2c-1, …, …total-1]`.
     static func spans(total: Int64, chunk: Int64 = GVideo.chunk) -> [ClosedRange<Int64>] {
         guard total > 0 else { return [] }

@@ -18,6 +18,23 @@ final class GVideoTests: XCTestCase {
         XCTAssertNil(GVideo.contentLength(try XCTUnwrap(URL(string: "https://rr1---sn-x.googlevideo.com/videoplayback?clen=abc"))))
     }
 
+    func testDurationFromDurParameter() throws {
+        XCTAssertEqual(GVideo.duration(try XCTUnwrap(URL(string: "https://rr1---sn-x.googlevideo.com/videoplayback?itag=140&dur=200.782&clen=5"))), 200.782)
+        XCTAssertNil(GVideo.duration(try XCTUnwrap(URL(string: "https://rr1---sn-x.googlevideo.com/videoplayback?itag=140"))))
+        XCTAssertNil(GVideo.duration(try XCTUnwrap(URL(string: "https://rr1---sn-x.googlevideo.com/videoplayback?dur=abc"))))
+        XCTAssertNil(GVideo.duration(try XCTUnwrap(URL(string: "https://rr1---sn-x.googlevideo.com/videoplayback?dur=0"))))
+        XCTAssertNil(GVideo.duration(try XCTUnwrap(URL(string: "https://rr1---sn-x.googlevideo.com/videoplayback?dur=-5"))))
+    }
+
+    func testTrustedDurationCutsOnlyInflatedLength() {
+        XCTAssertEqual(GVideo.trusted(known: 107.5, reported: 215), 107.5)
+        XCTAssertEqual(GVideo.trusted(known: 200.782, reported: 401), 200.782)
+        XCTAssertEqual(GVideo.trusted(known: 200, reported: 205), 205)
+        XCTAssertEqual(GVideo.trusted(known: 0, reported: 215), 215)
+        XCTAssertEqual(GVideo.trusted(known: 180, reported: 30), 30)
+        XCTAssertEqual(GVideo.trusted(known: 5, reported: 12), 12)
+    }
+
     func testSpansCoverWholeFileWithoutGaps() {
         let mb: Int64 = 1024 * 1024
         let spans = GVideo.spans(total: 20 * mb)
