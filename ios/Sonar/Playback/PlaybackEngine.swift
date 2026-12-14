@@ -902,9 +902,10 @@ final class PlaybackEngine {
         }
     }
 
-    /// Длина, которой верить: у YouTube-файла (googlevideo или скачанного) AVPlayer иногда насчитывает вдвое больше
-    /// настоящей — тогда берём известную и обрываем элемент на ней (`endCap` страхует `tick`).
-    private func playableDuration(_ item: AVPlayerItem, reported: Double) -> Double {
+    /// Длина, которой верить, и заодно обрыв элемента на ней (ставит `forwardPlaybackEndTime` и `endCap`): у YouTube-файла
+    /// (googlevideo или скачанного) AVPlayer иногда насчитывает вдвое больше настоящей — тогда берём известную,
+    /// `endCap` страхует `tick`. Только для iPhone: на Android (ExoPlayer) и ПК так не делать.
+    private func capInflatedDuration(_ item: AVPlayerItem, reported: Double) -> Double {
         guard let track = current, track.service == .youtube,
               let url = (item.asset as? AVURLAsset)?.url, GVideo.isGVideo(url) || url.isFileURL else {
             endCap = nil
@@ -935,7 +936,7 @@ final class PlaybackEngine {
                         // ссылка и буфер есть, звук пошёл — фоновую задачу дальше держит сам звук
                         BackgroundHold.shared.end(&self.loadHold)
                         let seconds = item.duration.seconds
-                        if seconds.isFinite, seconds > 0 { self.duration = self.playableDuration(item, reported: seconds) }
+                        if seconds.isFinite, seconds > 0 { self.duration = self.capInflatedDuration(item, reported: seconds) }
                         // эквалайзер и выравниватель — у файла (HLS их не пропускает)
                         if !self.isHLS {
                             let deck = self.blendDeck(for: item, on: self.player, hls: false)
@@ -1054,7 +1055,8 @@ final class PlaybackEngine {
                 endCapHit = false
             } else if seconds >= cap + 1.0, !endCapHit, let currentItem {
                 endCapHit = true
-                if let preloaded, !preloaded.onStandby { player.advanceToNextItem() }
+                // следующий в очереди этой деки — переходим сами; иначе старая дека не должна дальше играть «тишину»
+                if let preloaded, !preloaded.onStandby { player.advanceToNextItem() } else { player.pause() }
                 itemEnded(ObjectIdentifier(currentItem))
                 return
             }

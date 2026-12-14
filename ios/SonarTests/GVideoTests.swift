@@ -24,6 +24,9 @@ final class GVideoTests: XCTestCase {
         XCTAssertNil(GVideo.duration(try XCTUnwrap(URL(string: "https://rr1---sn-x.googlevideo.com/videoplayback?dur=abc"))))
         XCTAssertNil(GVideo.duration(try XCTUnwrap(URL(string: "https://rr1---sn-x.googlevideo.com/videoplayback?dur=0"))))
         XCTAssertNil(GVideo.duration(try XCTUnwrap(URL(string: "https://rr1---sn-x.googlevideo.com/videoplayback?dur=-5"))))
+        XCTAssertNil(GVideo.duration(try XCTUnwrap(URL(string: "https://rr1---sn-x.googlevideo.com/videoplayback?dur=nan"))))
+        XCTAssertNil(GVideo.duration(try XCTUnwrap(URL(string: "https://rr1---sn-x.googlevideo.com/videoplayback?dur=inf"))))
+        XCTAssertNil(GVideo.duration(try XCTUnwrap(URL(string: "https://rr1---sn-x.googlevideo.com/videoplayback?dur="))))
     }
 
     func testTrustedDurationCutsOnlyInflatedLength() {
@@ -33,6 +36,10 @@ final class GVideoTests: XCTestCase {
         XCTAssertEqual(GVideo.trusted(known: 0, reported: 215), 215)
         XCTAssertEqual(GVideo.trusted(known: 180, reported: 30), 30)
         XCTAssertEqual(GVideo.trusted(known: 5, reported: 12), 12)
+        // границы: ровно 1.6× и +12 с — режем; 1.6×, но меньше +10 с — нет; мусор в известной длине — как есть
+        XCTAssertEqual(GVideo.trusted(known: 20, reported: 32), 20)
+        XCTAssertEqual(GVideo.trusted(known: 16, reported: 25.6), 25.6)
+        XCTAssertEqual(GVideo.trusted(known: .nan, reported: 215), 215)
     }
 
     func testSpansCoverWholeFileWithoutGaps() {
