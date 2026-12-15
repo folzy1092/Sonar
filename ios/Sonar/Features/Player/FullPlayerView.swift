@@ -318,9 +318,9 @@ struct FullPlayerView: View {
     // MARK: - Обложка: стили, жесты
 
     nonisolated private static let space = "player"
-    /// Минимум поля колонки названия и строки текста от `playerEdge` (до Э3).
+    /// Минимальный внутренний отступ колонки названия и строки текста от края обложки.
     private static let belowCoverInset: CGFloat = 10
-    /// Прежнее поле плеера у шапки, обложки и названия (до Э3 / Э4); нижний блок его не использует.
+    /// Поле плеера у обложки и колонки под ней; нижний блок и шапка его не используют.
     private static let playerEdge: CGFloat = 18
     /// Прежний отступ снизу — теперь только у панели выбора строк (`pickBar`).
     private static let playerBottom: CGFloat = 10
@@ -666,7 +666,7 @@ struct FullPlayerView: View {
                         .overlay(alignment: .topTrailing) { downloadMark(engine.current?.ref) }
                         .contentShape(Rectangle())
                 }
-                .buttonStyle(PressableStyle(scale: 0.88))
+                .buttonStyle(PressableStyle(scale: PlayerControlsLayout.pressedScale))
                 .padding(.trailing, more.moreEdge)
                 .accessibilityLabel(menuLabel(engine.current?.ref))
             }
@@ -888,7 +888,7 @@ struct FullPlayerView: View {
                         // без формы кнопка ловит тап только по линиям стрелки, а мимо — полоса «смахнуть вниз» под шапкой
                         .contentShape(Rectangle())
                 }
-                .buttonStyle(PressableStyle(scale: 0.88))
+                .buttonStyle(PressableStyle(scale: PlayerControlsLayout.pressedScale))
                 .padding(.leading, m.backEdge)
                 Spacer(minLength: 0)
                 Button {
@@ -900,7 +900,7 @@ struct FullPlayerView: View {
                         .overlay(alignment: .topTrailing) { downloadMark(engine.current?.ref) }
                         .contentShape(Rectangle())
                 }
-                .buttonStyle(PressableStyle(scale: 0.88))
+                .buttonStyle(PressableStyle(scale: PlayerControlsLayout.pressedScale))
                 .padding(.trailing, m.moreEdge)
                 .disabled(engine.current == nil)
                 .accessibilityLabel(menuLabel(engine.current?.ref))
@@ -947,11 +947,17 @@ struct FullPlayerView: View {
     }
 
     /// Тени текста названия и исполнителя (PLAYER_D4 §2.3): `0 1 3 rgba(0,0,0,.4)` и `0 1 16 rgba(0,0,0,.5)`.
+    /// Только когда текст лежит на картинке (`onArt`); без картинки под текстом теней нет.
+    @ViewBuilder
     private func titleShadowed<Content: View>(_ content: Content) -> some View {
         let m = PlayerMetrics.Title.self
-        return content
-            .shadow(color: .black.opacity(m.shadow1Alpha), radius: m.shadow1Radius, x: 0, y: m.shadow1Y)
-            .shadow(color: .black.opacity(m.shadow2Alpha), radius: m.shadow2Radius, x: 0, y: m.shadow2Y)
+        if onArt {
+            content
+                .shadow(color: .black.opacity(m.shadow1Alpha), radius: m.shadow1Radius, x: 0, y: m.shadow1Y)
+                .shadow(color: .black.opacity(m.shadow2Alpha), radius: m.shadow2Radius, x: 0, y: m.shadow2Y)
+        } else {
+            content
+        }
     }
 
     /// Межстрочие названия: нужная строка 30 минус естественная высота шрифта. Строка системного шрифта 26 bold ≈ 31,
@@ -1082,7 +1088,7 @@ struct FullPlayerView: View {
                 HStack(spacing: m.chipGap) {
                     CoverImage(url: next.coverURL, cornerRadius: m.chipCoverRadius)
                         .frame(width: m.chipCover, height: m.chipCover)
-                    Text("\(lead): \(next.title)")
+                    Text(verbatim: "\(lead): \(next.title)")
                         .lineLimit(1)
                 }
                 .padding(.leading, m.chipLeading)
@@ -1093,7 +1099,11 @@ struct FullPlayerView: View {
             .frame(height: m.chipHeight)
             .background(Theme.accent.opacity(soon ? 0.35 : 0), in: Capsule())
             .background(Color(m.chipFill), in: Capsule())
-            .background(.ultraThinMaterial, in: Capsule())
+            .background {
+                // материал тёмный и в светлой теме, как у капсулы контекста
+                Capsule().fill(.ultraThinMaterial)
+                    .environment(\.colorScheme, .dark)
+            }
         }
         .buttonStyle(PressableStyle())
         .frame(maxWidth: .infinity)
