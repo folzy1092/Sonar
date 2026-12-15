@@ -22,15 +22,19 @@ struct YouTubeLoginSheet: View {
             .padding(.horizontal, 18)
             .frame(height: 52)
             YouTubeWebView(done: done)
-                .ignoresSafeArea(.keyboard, edges: .bottom)
         }
+        // Эксперимент против зависания ввода (вместе с `YouTubeLoginScript`, не доказано): WKWebView сам двигает страницу
+        // над клавиатурой, а лист не должен сжиматься под неё ещё и средствами SwiftUI. Не помогло — убрать оба шага.
+        .ignoresSafeArea(.keyboard, edges: .bottom)
         .background(Theme.background.ignoresSafeArea())
     }
 }
 
 enum YouTubeLoginScript {
     // Google на фокусе поля почты просит ключ доступа (WebAuthn). Подозрение, не доказано: на iOS 27 это подвешивает наше окно
-    // (2026-12, весь экран, даже «Отмена»). Без WebAuthn Google просто просит пароль. Не помогло — убрать и искать дальше.
+    // (2026-12, весь экран, даже «Отмена»). Без WebAuthn Google просит пароль или другой способ; аккаунтам только с ключом
+    // безопасности остаётся ручная вставка cookie. Не помогло — убрать и искать дальше. Подменяем метод на прототипе
+    // `CredentialsContainer` (чтобы не обошли через `.call`), а если его нет — на самом `navigator.credentials`.
     static let noPasskeys = """
     (function () {
       var fail = function () {
@@ -42,11 +46,13 @@ enum YouTubeLoginScript {
       };
       try { delete window.PublicKeyCredential; } catch (x) {}
       try {
-        if (navigator.credentials) {
-          var get = navigator.credentials.get.bind(navigator.credentials);
-          var create = navigator.credentials.create.bind(navigator.credentials);
-          navigator.credentials.get = function (o) { return o && o.publicKey ? fail() : get(o); };
-          navigator.credentials.create = function (o) { return o && o.publicKey ? fail() : create(o); };
+        var proto = window.CredentialsContainer && window.CredentialsContainer.prototype;
+        var target = proto && proto.get && proto.create ? proto : navigator.credentials;
+        if (target && target.get && target.create) {
+          var get = target.get;
+          var create = target.create;
+          target.get = function (o) { return o && o.publicKey ? fail() : get.apply(this, arguments); };
+          target.create = function (o) { return o && o.publicKey ? fail() : create.apply(this, arguments); };
         }
       } catch (x) {}
     })();
