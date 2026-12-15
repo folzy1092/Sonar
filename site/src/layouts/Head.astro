@@ -34,7 +34,10 @@ const canonical = new URL(href(lang, path), SITE_URL).href
 {noindex ? <meta name="robots" content="noindex" /> : <link rel="canonical" href={canonical} />}
 {!noindex && LANGS.map((l) => <link rel="alternate" hreflang={l} href={new URL(href(l, path), SITE_URL).href} />)}
 {!noindex && <link rel="alternate" hreflang="x-default" href={new URL(href('ru', path), SITE_URL).href} />}
-<link rel="icon" type="image/svg+xml" href={favicon} />
+<!-- Поисковики (DuckDuckGo, Brave, Bing) берут значок из /favicon.ico или PNG, SVG им мало. -->
+<link rel="icon" href="/favicon.ico" sizes="48x48" />
+<link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png" />
+<link rel="icon" type="image/svg+xml" sizes="any" href={favicon} />
 <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
 
 <meta property="og:type" content="website" />
