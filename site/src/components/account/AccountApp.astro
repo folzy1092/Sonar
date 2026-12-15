@@ -196,6 +196,9 @@ const strings = {
     display: flex;
     gap: 4px;
     overflow-x: auto;
+    /* без этого второе значение `overflow` становится `auto`, и ряд на айфоне тянется пальцем ещё и вниз-вверх: подписи
+       уезжают и обрезаются снизу */
+    overflow-y: hidden;
     overscroll-behavior-x: contain;
     scrollbar-width: none;
     border-bottom: 1px solid var(--border);
@@ -220,7 +223,7 @@ const strings = {
     position: absolute;
     left: 12px;
     right: 12px;
-    bottom: -1px;
+    bottom: 0;
     height: 2px;
     border-radius: 2px;
     background: var(--text);
