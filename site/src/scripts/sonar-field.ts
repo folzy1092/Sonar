@@ -89,7 +89,7 @@ export function mountField(canvas: HTMLCanvasElement): void {
     canvas.height = Math.round(rect.height * dpr)
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
     // чуть меньше точного шага, чтобы деление с запасом на дробь не потеряло последнюю колонку
-    step = fixedCols ? rect.width / fixedCols - 1e-6 : STEP
+    step = fixedCols && rect.width > 0 ? rect.width / fixedCols - 1e-6 : STEP
     grid = makeGrid(rect.width, rect.height, step)
     logo = quiet ? logo : logoMask(grid, path, vb)
     draw(reduce.matches ? START_TIME : now())

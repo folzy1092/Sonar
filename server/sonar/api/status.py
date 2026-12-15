@@ -22,6 +22,7 @@ INCIDENT_MIN_CHECKS = 3             # столько `down` подряд — с�
 RUN_GAP_MS = 20 * 60_000            # пауза между проверками больше этой рвёт серию: сервер стоял
 ONGOING_MS = 10 * 60_000            # серия дошла до свежей проверки не старше этого — сбой ещё идёт
 INCIDENTS_MAX = 50
+HISTORY_KEEP_DAYS = 30                # столько хранит `status_checks` (`Status.check` стирает старше 30 суток)
 
 
 class HttpState:
@@ -168,6 +169,7 @@ def history(status: Status, con, days: int) -> dict:
 @router.get("/status/history")
 async def get_history(request: Request, response: Response, days: int = Query(90, ge=1, le=90)):
     st = request.app.state
+    days = min(days, HISTORY_KEEP_DAYS)   # старше проверок нет (`Status.check` чистит), ответ тот же, а ключей кэша не больше 30
     cache = getattr(st, "history_cache", None) or {}
     hit = cache.get(days)
     if hit is None or time.monotonic() - hit[0] > HISTORY_CACHE_S:

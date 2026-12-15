@@ -570,7 +570,7 @@ const en: Dict = {
   "Проверяем статус…": "Checking status…",
   "Сервер Sonar проверяет себя и сервисы каждые 5 минут. Музыка играет, даже если он лежит: приложение ходит в сервисы напрямую.": "The Sonar server checks itself and the services every 5 minutes. Music keeps playing even when it’s down: the app talks to the services directly.",
   "Загружаем журнал: каждый сбой появится здесь с тем, что и сколько не работало.": "Loading the log: every outage will show up here with what was down and for how long.",
-  "В журнал попадают перебои от 15 минут. Медленные ответы и отказы чужих сервисов нашему серверу сбоем не считаем.": "The log includes outages of 15 minutes or longer. Slow responses and failures of third-party services don’t count as an outage of our server.",
+  "В журнал попадают перебои от 15 минут. Медленные ответы и отказы чужих сервисов нашему серверу сбоем не считаем.": "The log includes outages of 15 minutes or longer. Slow responses, and third-party services refusing our server’s requests (HTTP 403 and 429), aren’t counted as outages.",
   "Скоро": "Soon",
   "Оплата появится в ближайшем обновлении — о запуске напишем в @SonarUpdates.": "Payment arrives in the next update — we’ll announce it in @SonarUpdates.",
   "Оплата появится в ближайшем обновлении": "Payment arrives in the next update",

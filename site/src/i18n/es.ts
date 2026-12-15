@@ -570,7 +570,7 @@ const es: Dict = {
   "Проверяем статус…": "Comprobando el estado…",
   "Сервер Sonar проверяет себя и сервисы каждые 5 минут. Музыка играет, даже если он лежит: приложение ходит в сервисы напрямую.": "El servidor de Sonar se comprueba a sí mismo y a los servicios cada 5 minutos. La música sigue sonando aunque esté caído: la app se conecta a los servicios directamente.",
   "Загружаем журнал: каждый сбой появится здесь с тем, что и сколько не работало.": "Cargando el registro: cada caída aparecerá aquí con lo que no funcionó y durante cuánto tiempo.",
-  "В журнал попадают перебои от 15 минут. Медленные ответы и отказы чужих сервисов нашему серверу сбоем не считаем.": "En el registro entran las interrupciones de 15 minutos o más. Las respuestas lentas y los fallos de servicios ajenos no cuentan como caída de nuestro servidor.",
+  "В журнал попадают перебои от 15 минут. Медленные ответы и отказы чужих сервисов нашему серверу сбоем не считаем.": "En el registro entran las interrupciones de 15 minutos o más. Las respuestas lentas y las negativas de servicios ajenos a las peticiones de nuestro servidor (HTTP 403 y 429) no se cuentan como caída.",
   "Скоро": "Pronto",
   "Оплата появится в ближайшем обновлении — о запуске напишем в @SonarUpdates.": "El pago llegará en la próxima actualización; lo anunciaremos en @SonarUpdates.",
   "Оплата появится в ближайшем обновлении": "El pago llegará en la próxima actualización",

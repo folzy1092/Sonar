@@ -276,7 +276,10 @@ def test_status_history_per_day(client, con):
             (today + 1000, "soundcloud", "ok"), (today + 1000, "site", "down"),  # сайт ни разу не работал — скрыт
             (today - 200 * DAY, "main", "down"), (today + 1000, "junk", "ok")]
     con.executemany("INSERT INTO status_checks (ts, item, state, ms) VALUES (?,?,?,1)", rows)
-    days = client.get("/api/status/history?days=90").json()["days"]
+    body = client.get("/api/status/history?days=90").json()
+    days = body["days"]
+    # сбой доходит до HTTP-ответа: три `down` подряд у «Основного» (проверки в тесте идут через секунду), закончился давно
+    assert [(i["id"], i["from"], i["to"], i["ongoing"]) for i in body["incidents"]] == [("api", today + 2000, today + 304_000, False)]
     assert [d["items"] for d in days] == [{"api": 100.0}, {"api": 25.0, "soundcloud": 100.0}]    # 3 `down` подряд из 4 проверок дня
     assert days[-1]["date"] == time.strftime("%Y-%m-%d", time.gmtime(today / 1000))
     assert client.get("/api/status/history?days=0").status_code == 400
