@@ -89,7 +89,7 @@ class SocialGraph(
         CommunityStore(api(), isOffline = { OfflineFlag.isOn }, hasSession = hasSession, myUsername = { username().orEmpty() })
     }
 
-    /** Групповые чаты «Общий», «Deep», «Новости» (A9): список с кэшем на диске, ленты, отправка. Живые `group.*` — через [dm]. */
+    /** Групповые чаты «Общий», «Deep» (A9): список с кэшем на диске, ленты, отправка. Живые `group.*` — через [dm]. */
     val groups: GroupsStore by lazy {
         GroupsStore(
             api(),

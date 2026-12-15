@@ -8,18 +8,20 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
-// Групповые чаты «Общий», «Deep», «Новости» (COMMUNITY Э4/Э6, docs/API.md «Групповые чаты») — порт iPhone
+// Групповые чаты «Общий», «Deep» (COMMUNITY Э4/Э6, docs/API.md «Групповые чаты») — порт iPhone
 // `ios/Sonar/Core/Community/GroupsCore.swift` и ПК `windows/src/lib/groups/groups-core.ts`: сообщения переводятся в вид ЛС
 // ([DMMessage], тред `g:<чат>`), чтобы их показывала та же лента. **Правила менять во всех местах: ПК, iPhone, Android**
 // (тесты `GroupsCoreTest` / `CommunityCoreTests` / `groups-core.test.ts`). Без сети — чистая логика.
 
 enum class GroupId(val raw: String, val title: String) {
     Public("public", "Общий"),
-    Deep("deep", "Deep"),
-    News("news", "Новости");
+    Deep("deep", "Deep");
 
     companion object {
         fun of(raw: String): GroupId? = entries.firstOrNull { it.raw == raw }
+
+        /** Неизвестный id (старый кэш, настройки или навигация с убранным чатом) → «Общий». */
+        fun safe(raw: String): GroupId = of(raw) ?: Public
     }
 }
 
@@ -38,10 +40,8 @@ data class GroupsState(
     val mutedUntil: Long?,
 )
 
-/** Почему писать нельзя: «Новости» — только чтение, либо мут. */
+/** Почему писать нельзя: мут. */
 sealed interface GroupLock {
-    data object ReadOnly : GroupLock
-
     data class Muted(val until: Long?) : GroupLock
 }
 
@@ -85,7 +85,7 @@ object GroupsCore {
         GroupMessage(message, author)
     }
 
-    /** Ответ `GET /groups`. Неизвестные чаты пропускаем, порядок — Общий, Deep, Новости. */
+    /** Ответ `GET /groups`. Неизвестные чаты пропускаем, порядок — Общий, Deep. */
     fun parse(raw: String): GroupsState? = with(CommunityJson) {
         val r = CommunityJson.parse(raw) as? JsonObject ?: return null
         val chats = objects(r["chats"]).mapNotNull { o ->
@@ -105,12 +105,14 @@ object GroupsCore {
     /** Тред для ленты: у групп нет собеседника и «прочитано» собеседником. */
     fun thread(chat: GroupChat): DMThread = DMThread(id = thread(chat.id), peer = null, roomId = null, peerReadAt = 0, myReadAt = chat.myReadAt)
 
-    /** Почему писать нельзя: мут (истёк — можно), «Новости» — только чтение. */
+    /** Тред чата с неизвестным id (старый кэш, настройки, убранный чат) → «Общий»; ЛС и известные чаты — как есть. */
+    fun safeThread(thread: String): String = if (isGroup(thread) && chat(thread) == null) thread(GroupId.Public) else thread
+
+    /** Почему писать нельзя: мут (истёк — можно). */
     fun lock(chat: GroupChat?, state: GroupsState, now: Long): GroupLock? {
         if (chat == null) return null
         val until = state.mutedUntil
-        if (state.muted && (until == null || until > now)) return GroupLock.Muted(until)
-        return if (chat.canWrite) null else GroupLock.ReadOnly
+        return if (state.muted && (until == null || until > now)) GroupLock.Muted(until) else null
     }
 
     /** Сообщения только доступных чатов: кончилась подписка — «Deep» пропал из списка вместе с историей. */

@@ -65,7 +65,6 @@ object CommunityLogic {
 
     /** Почему в групповом чате нет поля ввода. */
     fun lockText(lock: GroupLock, locale: Locale, zone: ZoneId = ZoneId.systemDefault()): String = when (lock) {
-        GroupLock.ReadOnly -> t("Здесь пишут только Sonar и модераторы: читай и слушай.")
         is GroupLock.Muted ->
             lock.until?.let { t("Ты в муте в чатах до {date}", mapOf("date" to SocialLogic.muteDate(it, locale, zone))) }
                 ?: t("Ты в муте в чатах")

@@ -252,14 +252,14 @@ class NavTest {
 
     @Test
     fun `chat routes are not full screen and keep their ids through restore`() {
-        for (route in listOf(Route.Messages, Route.Thread("t_1"), Route.Community, Route.Group("news"))) assertFalse(route.isFullScreen)
+        for (route in listOf(Route.Messages, Route.Thread("t_1"), Route.Community, Route.Group("deep"))) assertFalse(route.isFullScreen)
 
         val restored = NavStacks.decode(
-            NavStacks().push(Tab.home, Route.Thread("t_1")).push(Tab.profile, Route.Group("news")).encode(),
+            NavStacks().push(Tab.home, Route.Thread("t_1")).push(Tab.profile, Route.Group("deep")).encode(),
         )
 
         assertEquals(Route.Thread("t_1"), restored.top(Tab.home).route)
-        assertEquals(Route.Group("news"), restored.top(Tab.profile).route)
+        assertEquals(Route.Group("deep"), restored.top(Tab.profile).route)
     }
 
     @Test

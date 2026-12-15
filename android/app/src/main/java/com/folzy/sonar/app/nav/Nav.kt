@@ -177,7 +177,7 @@ sealed interface Route {
     @Serializable
     data object Rooms : Route
 
-    /** Групповой чат («public» · «deep» · «news», `GroupId.raw`); в шапке — его название. */
+    /** Групповой чат («public» · «deep», `GroupId.raw`; неизвестный id — «Общий», `GroupId.safe`); в шапке — его название. */
     @Serializable
     data class Group(val raw: String) : Route
 
@@ -385,7 +385,7 @@ private fun headerTitle(route: Route): String? = when (route) {
     Route.Community -> t("Сообщество")
     Route.Rooms -> t("Комнаты")
     is Route.Thread -> threadTitle(route.id)
-    is Route.Group -> GroupId.of(route.raw)?.let { t(it.title) }
+    is Route.Group -> t(GroupId.safe(route.raw).title)
     Route.Storage -> t("Хранилище")
     Route.Updates -> t("Обновления")
     Route.Update -> t("Обновление")

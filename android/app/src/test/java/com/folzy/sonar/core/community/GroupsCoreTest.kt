@@ -19,12 +19,12 @@ class GroupsCoreTest {
     @Test
     fun threadHelpers() {
         assertEquals("g:deep", GroupsCore.thread(GroupId.Deep))
-        assertTrue(GroupsCore.isGroup("g:news"))
+        assertTrue(GroupsCore.isGroup("g:deep"))
         assertFalse(GroupsCore.isGroup("t_1"))
-        assertEquals(GroupId.News, GroupsCore.chat("g:news"))
+        assertEquals(GroupId.Deep, GroupsCore.chat("g:deep"))
         assertNull(GroupsCore.chat("g:other"))
         assertNull(GroupsCore.chat("t_1"))
-        assertEquals(listOf("Общий", "Deep", "Новости"), GroupId.entries.map { it.title })
+        assertEquals(listOf("Общий", "Deep"), GroupId.entries.map { it.title })
     }
 
     @Test
@@ -62,16 +62,16 @@ class GroupsCoreTest {
     @Test
     fun parseGroupsSortsChatsAndSkipsUnknown() {
         val raw = """{"chats":[
-            {"id":"news","last":null,"unread":2,"my_read_at":5,"can_write":false},
+            {"id":"deep","last":null,"unread":2,"my_read_at":5,"can_write":true},
             {"id":"secret","unread":1},
             {"id":"public","last":{"id":"m_1","chat_id":"public","from":"ann","text":"hi","sent_at":9},"unread":0,"my_read_at":0,"can_write":true}],
             "muted":true,"muted_until":2000}"""
         val s = assertNotNull(GroupsCore.parse(raw))
-        assertEquals(listOf(GroupId.Public, GroupId.News), s.chats.map { it.id })
+        assertEquals(listOf(GroupId.Public, GroupId.Deep), s.chats.map { it.id })
         assertEquals("m_1", s.chats[0].last?.id)
         assertEquals(2, s.chats[1].unread)
         assertEquals(5L, s.chats[1].myReadAt)
-        assertFalse(s.chats[1].canWrite)
+        assertTrue(s.chats[1].canWrite)
         assertTrue(s.muted)
         assertEquals(2000L, s.mutedUntil)
         assertNull(GroupsCore.parse("[]"))
@@ -97,18 +97,32 @@ class GroupsCoreTest {
     @Test
     fun lockRules() {
         val pub = GroupChat(GroupId.Public, null, 0, 0, true)
-        val news = GroupChat(GroupId.News, null, 0, 0, false)
-        val free = GroupsState(listOf(pub, news), muted = false, mutedUntil = null)
+        val deep = GroupChat(GroupId.Deep, null, 0, 0, true)
+        val free = GroupsState(listOf(pub, deep), muted = false, mutedUntil = null)
         assertNull(GroupsCore.lock(pub, free, 1000))
-        assertEquals(GroupLock.ReadOnly, GroupsCore.lock(news, free, 1000))
+        assertNull(GroupsCore.lock(deep, free, 1000))
         assertNull(GroupsCore.lock(null, free, 1000))
         val forever = free.copy(muted = true)
         assertEquals(GroupLock.Muted(null), GroupsCore.lock(pub, forever, 1000))
         val until = free.copy(muted = true, mutedUntil = 2000)
         assertEquals(GroupLock.Muted(2000), GroupsCore.lock(pub, until, 1000))
-        // мут истёк — можно (но «Новости» всё равно только чтение)
+        // мут истёк — можно
         assertNull(GroupsCore.lock(pub, until, 2000))
-        assertEquals(GroupLock.ReadOnly, GroupsCore.lock(news, until, 3000))
+        assertNull(GroupsCore.lock(deep, until, 3000))
+    }
+
+    @Test
+    fun removedNewsChatFallsBackToPublicAndIsNotListed() {
+        // старый кэш или навигация с убранным чатом: сбрасываем на «Общий», в список не попадает
+        assertEquals("g:public", GroupsCore.safeThread("g:news"))
+        assertEquals("g:deep", GroupsCore.safeThread("g:deep"))
+        assertEquals("t_1", GroupsCore.safeThread("t_1"))
+        assertEquals(GroupId.Public, GroupId.safe("news"))
+        assertEquals(GroupId.Deep, GroupId.safe("deep"))
+        assertNull(GroupId.of("news"))
+        val s = assertNotNull(GroupsCore.parse("""{"chats":[{"id":"news","unread":5,"can_write":false},{"id":"public","unread":2,"can_write":true}],"muted":false}"""))
+        assertEquals(listOf(GroupId.Public), s.chats.map { it.id })
+        assertEquals(2, s.chats.sumOf { it.unread })
     }
 
     @Test

@@ -61,7 +61,7 @@ class CommunityLogicTest {
 
     @Test
     fun `group preview ignores messages of other threads`() {
-        val other = DMMessage(id = "x", threadId = "g:news", from = "ann", text = "новость", sentAt = 2)
+        val other = DMMessage(id = "x", threadId = "g:deep", from = "ann", text = "привет", sentAt = 2)
         assertEquals("Пока пусто", CommunityLogic.groupPreview(chat(), listOf(other), "me", names))
     }
 
@@ -97,8 +97,7 @@ class CommunityLogicTest {
     }
 
     @Test
-    fun `lock text covers news, forever mute and timed mute`() {
-        assertTrue("только Sonar" in CommunityLogic.lockText(GroupLock.ReadOnly, ru, ZoneOffset.UTC))
+    fun `lock text covers forever mute and timed mute`() {
         assertEquals("Ты в муте в чатах", CommunityLogic.lockText(GroupLock.Muted(null), ru, ZoneOffset.UTC))
         val timed = CommunityLogic.lockText(GroupLock.Muted(1_796_999_400_000), ru, ZoneOffset.UTC)
         assertTrue(timed.startsWith("Ты в муте в чатах до "), timed)

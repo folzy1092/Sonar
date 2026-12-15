@@ -46,9 +46,9 @@ import java.util.Locale
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-// Групповой чат «Общий» / «Deep» / «Новости» — порт `GroupChatScreen` iPhone (`ios/Sonar/Features/Community/GroupChatScreen.swift`,
-// на ПК — `ChatView` с `lockOf`): лента с подписью автора, карточка трека «Играть», своё удаляется долгим нажатием. «Новости» —
-// только чтение, мут — до срока: вместо поля ввода честная строка. Живые сообщения идут сокетом ЛС (`group.*` → `GroupsStore`,
+// Групповой чат «Общий» / «Deep» — порт `GroupChatScreen` iPhone (`ios/Sonar/Features/Community/GroupChatScreen.swift`,
+// на ПК — `ChatView` с `lockOf`): лента с подписью автора, карточка трека «Играть», своё удаляется долгим нажатием.
+// Мут — до срока: вместо поля ввода честная строка. Живые сообщения идут сокетом ЛС (`group.*` → `GroupsStore`,
 // связка — `LiveWiring`), без сокета ленту перечитывает опрос открытого чата.
 
 /**

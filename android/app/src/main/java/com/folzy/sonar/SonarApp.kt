@@ -932,7 +932,7 @@ class SonarApp : Application() {
         /** «Сообщество»: таблица «Слушатели», популярные плейлисты. */
         val community: CommunityStore get() = instance.social.community
 
-        /** Групповые чаты «Общий», «Deep», «Новости». */
+        /** Групповые чаты «Общий», «Deep». */
         val groups: GroupsStore get() = instance.social.groups
 
         /** Комнаты — совместное прослушивание: создаётся лениво, при первом обращении (экран или приглашение). */

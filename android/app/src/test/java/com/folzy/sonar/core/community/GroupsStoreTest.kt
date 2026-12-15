@@ -73,10 +73,12 @@ class GroupsStoreTest {
         """{"id":"$id","chat_id":"$chat","from":"$from","author":{"username":"$from","display_name":"${from.uppercase()}","avatar_url":null,"deep":false},""" +
             """"text":"$text","attachments":[],"reply_to":null,"sent_at":$sentAt,"edited_at":null,"deleted":$deleted}"""
 
-    private fun groups(lastPublic: String = message("m_1"), unread: Int = 2, deep: Boolean = true, muted: Boolean = false): String {
+    private fun groups(lastPublic: String = message("m_1"), unread: Int = 2, deep: Boolean = true, muted: Boolean = false, oldNews: Boolean = false): String {
         val deepChat = if (deep) """,{"id":"deep","title":"Deep","last":null,"unread":0,"my_read_at":0,"can_write":true}""" else ""
-        return """{"chats":[{"id":"public","title":"Общий","last":$lastPublic,"unread":$unread,"my_read_at":100,"can_write":true},""" +
-            """{"id":"news","title":"Новости","last":null,"unread":0,"my_read_at":0,"can_write":false}$deepChat],"muted":$muted,"muted_until":null}"""
+        // чат «Новости» убран с сервера; в старом кэше он ещё мог остаться
+        val news = if (oldNews) """,{"id":"news","title":"Новости","last":null,"unread":7,"my_read_at":0,"can_write":false}""" else ""
+        return """{"chats":[{"id":"public","title":"Общий","last":$lastPublic,"unread":$unread,"my_read_at":100,"can_write":true}""" +
+            """$deepChat$news],"muted":$muted,"muted_until":null}"""
     }
 
     private fun event(type: String, message: String): JsonObject =
@@ -89,7 +91,7 @@ class GroupsStoreTest {
 
         store.load()
 
-        assertEquals(listOf(GroupId.Public, GroupId.Deep, GroupId.News), store.chats.map { it.id })
+        assertEquals(listOf(GroupId.Public, GroupId.Deep), store.chats.map { it.id })
         assertFalse(store.stale.value)
         assertEquals(listOf("m_1"), store.messages.value.map { it.id })
         assertEquals("KOSTYA", store.name("kostya"))
@@ -122,13 +124,13 @@ class GroupsStoreTest {
         store.load()
 
         assertTrue(store.stale.value)
-        assertEquals(listOf(GroupId.Public, GroupId.Deep, GroupId.News), store.chats.map { it.id })
+        assertEquals(listOf(GroupId.Public, GroupId.Deep), store.chats.map { it.id })
         assertEquals(listOf("m_1"), store.messages.value.map { it.id })
         // следующий удачный ответ снимает пометку
         server.enqueue(ok(groups(deep = false)))
         store.load()
         assertFalse(store.stale.value)
-        assertEquals(listOf(GroupId.Public, GroupId.News), store.chats.map { it.id })
+        assertEquals(listOf(GroupId.Public), store.chats.map { it.id })
     }
 
     @Test
@@ -232,10 +234,10 @@ class GroupsStoreTest {
     fun leavingOldChatDoesNotCloseTheNewOne() {
         val store = store()
         store.setOpenChat(GroupId.Public)
-        store.setOpenChat(GroupId.News)
+        store.setOpenChat(GroupId.Deep)
         store.clearOpenChat(GroupId.Public)
-        assertEquals(GroupId.News, store.openChat.value)
-        store.clearOpenChat(GroupId.News)
+        assertEquals(GroupId.Deep, store.openChat.value)
+        store.clearOpenChat(GroupId.Deep)
         assertEquals(null, store.openChat.value)
     }
 
@@ -371,15 +373,30 @@ class GroupsStoreTest {
     }
 
     @Test
-    fun lockFollowsMuteAndWritePermission() = runBlocking<Unit> {
+    fun lockFollowsMute() = runBlocking<Unit> {
         server.enqueue(ok(groups()))
+        server.enqueue(ok(groups(muted = true)))
         val store = store()
         assertNull(store.lock(GroupId.Public))
 
         store.load()
 
         assertNull(store.lock(GroupId.Public))
-        assertEquals(GroupLock.ReadOnly, store.lock(GroupId.News))
+        assertNull(store.lock(GroupId.Deep))
+        store.load()
+        assertEquals(GroupLock.Muted(null), store.lock(GroupId.Public))
+    }
+
+    @Test
+    fun oldNewsChatFromCacheIsNotListedNorCounted() = runBlocking<Unit> {
+        GroupsCache(cacheFile).write("ann", groups(oldNews = true), 1)
+        server.enqueue(error(502, "x", "шлюз"))
+        val store = store()
+
+        store.load()
+
+        assertEquals(listOf(GroupId.Public, GroupId.Deep), store.chats.map { it.id })
+        assertEquals(2, store.chats.sumOf { store.unread(it.id) })
     }
 
     @Test

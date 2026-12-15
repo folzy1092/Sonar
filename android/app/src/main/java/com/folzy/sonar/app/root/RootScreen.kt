@@ -583,16 +583,14 @@ private fun RootContent(
                         onOpenFriends = { nav.push(tab, Route.Friends) },
                         modifier = env.modifier,
                     )
-                    is Route.Group -> GroupId.of(route.raw)?.let { chat ->
-                        GroupChatScreen(
-                            env = env,
-                            chat = chat,
-                            player = player,
-                            onOpenShared = { nav.push(tab, Route.SharedList(it)) },
-                            onOpenRooms = openRooms,
-                            modifier = env.modifier,
-                        )
-                    }
+                    is Route.Group -> GroupChatScreen(
+                        env = env,
+                        chat = GroupId.safe(route.raw),
+                        player = player,
+                        onOpenShared = { nav.push(tab, Route.SharedList(it)) },
+                        onOpenRooms = openRooms,
+                        modifier = env.modifier,
+                    )
                     Route.Rooms -> RoomsScreen(env = env, modifier = env.modifier)
                     Route.Subscription -> SonarDeepScreen(contentPadding = env.padding, modifier = env.modifier)
                     Route.Taste -> TasteScreen(onPlayMix = player::playMyWave, contentPadding = env.padding, modifier = env.modifier)
