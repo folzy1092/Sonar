@@ -2,6 +2,15 @@
 // после возврата с формы Platega (`GET /api/pay/orders/<id>`). Сервер сам считает сумму; сайт её только показывает.
 // Договор — docs/API.md «Оплата и Sonar Deep». Ключи способов — `payments.METHODS` в server/sonar/payments.py.
 
+import { normalizeUsername } from './plans'
+import { readWho } from './header-session'
+
+/** Ник для поля на /pay: из `?u=` (адрес важнее), иначе из cookie `sonar_who` (вошедший в кабинет), иначе пусто.
+ *  Оба пути — через `normalizeUsername`: правила ника одни. Кривой `?u=` не мешает взять ник из cookie. */
+export function pickUsername(search: string, cookieHeader: string): string {
+  return normalizeUsername(new URLSearchParams(search).get('u')) || normalizeUsername(readWho(cookieHeader))
+}
+
 /** Способы оплаты на сайте — только СБП и криптовалюта (решение владельца 2026-12-15). Остальные ключи от сервера отбрасываются. */
 export const METHOD_KEYS = ['sbp', 'crypto'] as const
 export type MethodKey = (typeof METHOD_KEYS)[number]

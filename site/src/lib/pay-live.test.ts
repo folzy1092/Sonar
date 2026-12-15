@@ -1,7 +1,24 @@
 import { describe, expect, test } from 'vitest'
-import { PAYMENTS_OFF, orderBody, orderFromQuery, readOrder, readPayments } from './pay-live'
+import { PAYMENTS_OFF, orderBody, orderFromQuery, pickUsername, readOrder, readPayments } from './pay-live'
 
 describe('pay-live', () => {
+  test('ник на /pay: адрес важнее cookie, иначе cookie, иначе пусто', () => {
+    expect(pickUsername('?u=Alice', 'a=1; sonar_who=bob')).toBe('alice')
+    expect(pickUsername('?u=@alice', 'sonar_who=bob')).toBe('alice')
+    expect(pickUsername('?plan=pro', 'a=1; sonar_who=bob_2')).toBe('bob_2')
+    expect(pickUsername('', 'sonar_who=bob')).toBe('bob')
+    expect(pickUsername('?plan=pro', '')).toBe('')
+    expect(pickUsername('', 'a=1; b=2')).toBe('')
+  })
+
+  test('кривой ник в cookie или адресе не подставляется', () => {
+    expect(pickUsername('', 'sonar_who=<script>')).toBe('')
+    expect(pickUsername('', 'sonar_who=%E0%A4%A')).toBe('')
+    expect(pickUsername('?u=!!', 'sonar_who=<script>')).toBe('')
+    expect(pickUsername('?u=!!', 'sonar_who=bob')).toBe('bob')
+    expect(pickUsername('?u=ab', 'sonar_who=bob')).toBe('bob')
+  })
+
   test('оплата выключена, если сервер молчит или блок кривой', () => {
     expect(readPayments(null)).toEqual(PAYMENTS_OFF)
     expect(readPayments({})).toEqual(PAYMENTS_OFF)

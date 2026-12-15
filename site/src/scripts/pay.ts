@@ -20,6 +20,7 @@ import {
   POLL_TRIES,
   orderBody,
   orderFromQuery,
+  pickUsername,
   readOrder,
   readPayments,
   type OrderView,
@@ -69,7 +70,10 @@ export function initPay(root: HTMLElement): void {
   const planInputs = [...root.querySelectorAll<HTMLInputElement>('input[name="plan"]')]
   const periodInputs = [...root.querySelectorAll<HTMLInputElement>('input[name="period"]')]
 
-  let sel: PaySelection = parsePayQuery(location.search)
+  // ник: из адреса (`?u=`), иначе из профиля — cookie `sonar_who` у вошедшего в кабинет
+  let sel: PaySelection = { ...parsePayQuery(location.search), username: pickUsername(location.search, document.cookie) }
+  // ник из cookie в адрес не пишем: ссылку перешлют, и у друга в поле окажется чужой аккаунт; ввёл руками или пришёл из ?u= — пишем
+  let nickInUrl = sel.username !== '' && sel.username === parsePayQuery(location.search).username
   // до первого render: он переписывает адрес по выбору, и `?order=` (возврат с формы оплаты) пропал бы
   const order = orderFromQuery(location.search)
 
@@ -105,7 +109,8 @@ export function initPay(root: HTMLElement): void {
         ? escapeHtml(strings.payTo).replace('{u}', `<b>@${escapeHtml(sel.username)}</b>`)
         : escapeHtml(strings.noUser)
     }
-    history.replaceState(history.state, '', `${location.pathname}${payQuery(sel)}${location.hash}`)
+    const shown = nickInUrl ? sel : { ...sel, username: '' }
+    history.replaceState(history.state, '', `${location.pathname}${payQuery(shown)}${location.hash}`)
   }
 
   planInputs.forEach((input) =>
@@ -125,16 +130,22 @@ export function initPay(root: HTMLElement): void {
     userInput.value = sel.username
     const ok = root.querySelector<HTMLElement>('[data-hint-ok]')
     const bad = root.querySelector<HTMLElement>('[data-hint-bad]')
-    userInput.addEventListener('input', () => {
+    // подсказки по тексту в поле; вызывается и при старте (подставленный ник), и на каждый ввод
+    const refreshHints = (): string => {
       const raw = userInput.value.trim().replace(/^@+/, '')
       const username = normalizeUsername(raw)
       const invalid = raw.length > 0 && !username
       userInput.setAttribute('aria-invalid', String(invalid))
       if (ok) ok.hidden = invalid
       if (bad) bad.hidden = !invalid
-      sel = { ...sel, username }
+      return username
+    }
+    userInput.addEventListener('input', () => {
+      nickInUrl = true
+      sel = { ...sel, username: refreshHints() }
       render()
     })
+    refreshHints()
   }
 
   initSheet(root)
