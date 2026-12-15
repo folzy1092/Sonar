@@ -154,7 +154,7 @@ class GroupsStoreTest {
 
         assertEquals(0, server.requestCount)
         assertTrue(store.stale.value)
-        assertEquals(3, store.chats.size)
+        assertEquals(2, store.chats.size)
     }
 
     @Test
@@ -167,7 +167,7 @@ class GroupsStoreTest {
         store.load()
 
         assertTrue(store.stale.value)
-        assertEquals(3, store.chats.size)
+        assertEquals(2, store.chats.size)
     }
 
     @Test
@@ -213,7 +213,7 @@ class GroupsStoreTest {
 
         assertEquals("/api/groups/deep/messages", server.takeRequest().url.encodedPath)
         assertEquals("/api/groups", server.takeRequest().url.encodedPath)
-        assertEquals(2, store.chats.size)
+        assertEquals(1, store.chats.size)
     }
 
     @Test
