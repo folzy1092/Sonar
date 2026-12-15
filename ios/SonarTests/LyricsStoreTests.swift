@@ -181,6 +181,21 @@ final class LyricsStoreTests: XCTestCase {
         XCTAssertEqual(cache.get("sc:dirty")?.lyrics?.lines.first?.text, "Я, а")
     }
 
+    func testCacheFromOlderParserIsSearchedAgain() throws {
+        let cache = LyricsCache(directory: tempDirectory())
+        let lyrics = Lyrics(lines: [LyricLine(id: 0, start: 1, end: 2, text: "They're not like you", words: [])],
+                            synced: true, source: Lyrics.lrclib)
+        cache.put("sc:old", lyrics)
+        XCTAssertFalse(cache.lookup("sc:old") == nil, "запись текущего разбора — из кэша")
+        // файл без версии — как записала сборка до версий разбора
+        let url = cache.file(for: "sc:old")
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        json["v"] = nil
+        try JSONSerialization.data(withJSONObject: json).write(to: url)
+        XCTAssertTrue(cache.lookup("sc:old") == nil, "старый разбор — искать заново")
+        XCTAssertNotNil(cache.get("sc:old"), "а без сети годится и он")
+    }
+
     func testShowingExtendsCacheLife() {
         let dir = tempDirectory()
         let cache = LyricsCache(directory: dir)

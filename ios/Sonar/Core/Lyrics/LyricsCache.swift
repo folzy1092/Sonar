@@ -11,12 +11,19 @@ struct LyricsCache: Sendable {
     static let keep: TimeInterval = 7 * 86_400
     static let keepLiked: TimeInterval = 14 * 86_400
 
+    /// Версия разбора текста (`LyricsParser`, `Lyricsfile`): запись, сохранённая старым разбором, в `lookup` считается
+    /// устаревшей и ищется заново (текст с глухо склеенными словами жил бы в кэше до двух недель — показ продлевает
+    /// срок). Поднимать при любой правке разбора, меняющей результат. Только iPhone: на ПК кэш — таблица БД.
+    static let parseVersion = 2
+
     struct Entry: Codable, Equatable, Sendable {
         var ref: String
         /// nil — «не найдено».
         var lyrics: Lyrics?
         var fetchedAt: Date
         var usedAt: Date
+        /// Версия разбора на момент записи; nil — файл из сборки до версий.
+        var v: Int? = nil
     }
 
     let directory: URL
@@ -44,7 +51,7 @@ struct LyricsCache: Sendable {
         if let data = try? Self.encoder.encode(entry) { try? data.write(to: file(for: entry.ref), options: .atomic) }
     }
 
-    /// Запись из кэша; попадание продлевает срок хранения.
+    /// Запись из кэша любой версии (офлайн и скачанное годятся и со старым разбором); попадание продлевает срок хранения.
     func get(_ ref: String, now: Date = Date()) -> Entry? {
         guard var entry = read(file(for: ref)), entry.ref == ref else { return nil }
         // файл, записанный старым разбором, мог хранить таймкоды в тексте — чистим при чтении (и перезаписываем чистым)
@@ -57,13 +64,13 @@ struct LyricsCache: Sendable {
     /// Что показать из кэша: `.some(lyrics)` — текст, `.some(nil)` — «не найдено» ещё свежее,
     /// `nil` — идти в сеть (нет записи или «не найдено» устарело).
     func lookup(_ ref: String, now: Date = Date()) -> Lyrics?? {
-        guard let entry = get(ref, now: now) else { return nil }
+        guard let entry = get(ref, now: now), entry.v == Self.parseVersion else { return nil }
         if let lyrics = entry.lyrics { return .some(lyrics) }
         return now.timeIntervalSince(entry.fetchedAt) < Self.recheck ? .some(nil) : nil
     }
 
     func put(_ ref: String, _ lyrics: Lyrics?, now: Date = Date()) {
-        write(Entry(ref: ref, lyrics: lyrics, fetchedAt: now, usedAt: now))
+        write(Entry(ref: ref, lyrics: lyrics, fetchedAt: now, usedAt: now, v: Self.parseVersion))
     }
 
     func remove(_ ref: String) {
