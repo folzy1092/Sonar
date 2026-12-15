@@ -36,17 +36,12 @@ const seatsNote = (seats: number): string => {
 }
 const monthsLabel = (months: number) => tn(months, '{n} месяц|{n} месяца|{n} месяцев')
 
-/** Способы Platega: что из них открыто магазину, сервер скажет в `/api/config`; «На форме» — выбор у Platega. */
-const METHODS: Record<MethodKey | 'any', { icon: string; name: string }> = {
-  any: { icon: 'mc:card-pay-line', name: t('Выбрать на странице оплаты') },
+/** Способы оплаты — только СБП и криптовалюта; что из них открыто магазину, сервер скажет в `/api/config`. */
+const METHODS: Record<MethodKey, { icon: string; name: string }> = {
   sbp: { icon: 'mc:qrcode-line', name: t('СБП') },
-  card: { icon: 'mc:bank-card-line', name: t('Карта российского банка') },
-  intl_card: { icon: 'mc:world-2-line', name: t('Зарубежная карта') },
-  sberpay: { icon: 'mc:wallet-line', name: 'SberPay' },
-  erip: { icon: 'mc:bank-line', name: t('ЕРИП') },
   crypto: { icon: 'mc:coin-line', name: t('Криптовалюта') },
 }
-const METHOD_ORDER = ['any', ...METHOD_KEYS] as const
+const METHOD_ORDER = METHOD_KEYS
 
 const plan = findPlan(DEFAULT_PLAN)
 const period = findPeriod(DEFAULT_PERIOD)
@@ -184,7 +179,7 @@ const strings = {
         }
       </div>
       <div class="method" data-pay-soon>
-        <span class="method__icon"><Icon name="mc:bank-card-line" /></span>
+        <span class="method__icon"><Icon name="mc:time-line" /></span>
         <span>
           <span class="method__name">{t('Скоро')}</span>
           <span class="method__text muted">{t('Оплата появится в ближайшем обновлении — о запуске напишем в @SonarUpdates.')}</span>

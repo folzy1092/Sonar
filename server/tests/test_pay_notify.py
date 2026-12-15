@@ -322,7 +322,7 @@ def test_text_has_no_email_or_secrets(client, app, con, bot):
 
 def test_deleted_account_text(con, app, bot):
     bob = add_user(con, "bob")
-    o = payments.create(con, bob, "echo", "3m", None, (2,))
-    con.execute("UPDATE payments SET user_id = NULL WHERE id = ?", (o.id,))
+    o = payments.create(con, bob, "echo", "3m", 2, (2,))
+    con.execute("UPDATE payments SET user_id = NULL, method = NULL WHERE id = ?", (o.id,))   # старый заказ без способа
     assert asyncio.run(pay_notify.announce(app.state, o.id, "mismatch")) is True
     assert "аккаунт удалён" in bot.sent[0]["text"] and "способ не выбран" in bot.sent[0]["text"]

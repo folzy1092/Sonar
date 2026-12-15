@@ -238,8 +238,8 @@ def pay_available(st) -> bool:
 
 def public_payments(con: sqlite3.Connection, settings: Settings) -> dict:
     """`GET /config` → `payments`: включена ли оплата и какие способы показать на `/pay`, с учётом переключателя и
-    отключённых способов. `any` — включены все способы из `PLATEGA_METHODS`: только тогда сайт предлагает «выбрать на
-    форме кассы» (форма кассы показала бы и отключённые)."""
+    отключённых способов. `any` — всегда `False`: «выбрать на форме кассы» убрано (оплата только СБП и крипта), ключ
+    оставлен для старых клиентов."""
     off = {"enabled": False, "methods": [], "any": False}
     if not settings.payments_enabled or not pay_switch_on(con):
         return off
@@ -247,4 +247,4 @@ def public_payments(con: sqlite3.Connection, settings: Settings) -> dict:
     if not methods:
         return off
     return {"enabled": True, "methods": [{"id": m, "key": payments.METHODS.get(m, "other")} for m in methods],
-            "any": len(methods) == len(settings.platega_methods)}
+            "any": False}

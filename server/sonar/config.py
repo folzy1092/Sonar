@@ -67,7 +67,7 @@ class Settings:
     platega_merchant_id: str = ""
     platega_secret: str = ""
     platega_base_url: str = "https://api.payplatform.cc"
-    platega_methods: tuple[int, ...] = (2, 11, 12, 13)   # СБП, карты РФ, международные карты, крипта — что открыто магазину
+    platega_methods: tuple[int, ...] = (2, 13)   # СБП, крипта — что открыто магазину
     # Закрытая группа подписчиков в Telegram: бот — её админ (выдаёт ссылки-заявки, одобряет своих и выгоняет по окончании Deep).
     deep_chat_id: int | None = None
 

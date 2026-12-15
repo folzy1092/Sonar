@@ -77,7 +77,8 @@ def test_receipt_without_group_has_no_lounge(con, acc):
 
 def test_receipt_unknown_method_is_platega(con, acc):
     uid = add_user(con, "ann")
-    order = paid_order(con, uid, method=None)
+    order = paid_order(con, uid)
+    con.execute("UPDATE payments SET method = NULL WHERE id = ?", (order.id,))   # старый заказ «выбрать на форме»
     ctx = make_ctx(acc)
     asyncio.run(bot_deep.payment_notice(ctx, order.id, "paid"))
     assert "Способ: Platega" in ctx.shower.sent[0][1].html

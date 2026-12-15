@@ -156,11 +156,8 @@ async function getJson(url: string, init?: RequestInit): Promise<{ ok: boolean; 
 async function initLive(root: HTMLElement, strings: PayStrings, selection: () => PaySelection, order: string): Promise<void> {
   if (order) void watchOrder(root, strings, order)
   let live: PaymentsLive
-  let anyMethod = true
   try {
-    const config = (await getJson('/api/config')).data
-    live = readPayments(config)
-    anyMethod = allowsAnyMethod(config)
+    live = readPayments((await getJson('/api/config')).data)
   } catch (err) {
     console.warn('pay: /api/config недоступен — оплата остаётся выключенной', err)
     return
@@ -173,45 +170,33 @@ async function initLive(root: HTMLElement, strings: PayStrings, selection: () =>
     const plain = el.parentElement?.querySelector<HTMLElement>('[data-free-plain]')
     if (plain) plain.hidden = true
   })
-  enableForm(root, strings, live, selection, anyMethod)
+  enableForm(root, strings, live, selection)
 }
 
-/** «Выбрать на форме кассы» показывает и отключённые в админке способы, поэтому сервер при отключённых ставит
- *  `payments.any: false`. Старый сервер флага не шлёт — тогда показываем, как раньше. */
-function allowsAnyMethod(config: unknown): boolean {
-  const raw = config && typeof config === 'object' ? (config as Record<string, unknown>).payments : null
-  return !(raw && typeof raw === 'object' && (raw as Record<string, unknown>).any === false)
-}
-
-function enableForm(
-  root: HTMLElement,
-  strings: PayStrings,
-  live: PaymentsLive,
-  selection: () => PaySelection,
-  anyMethod: boolean,
-): void {
+function enableForm(root: HTMLElement, strings: PayStrings, live: PaymentsLive, selection: () => PaySelection): void {
   const box = root.querySelector<HTMLElement>('[data-pay-methods]')
   const btn = root.querySelector<HTMLButtonElement>('[data-pay-btn]')
   const btnText = root.querySelector<HTMLElement>('[data-pay-btn-text]')
   const agree = root.querySelector<HTMLInputElement>('[data-agree]')
   const error = root.querySelector<HTMLElement>('[data-pay-error]')
   const methodRow = root.querySelector<HTMLElement>('[data-sum-method]')
-  const ids = new Map<string, number | null>([...(anyMethod ? [['any', null] as const] : []), ...live.methods.map((m) => [m.key, m.id] as const)])
+  const ids = new Map<string, number>(live.methods.map((m) => [m.key, m.id]))
   root.querySelectorAll<HTMLElement>('[data-method]').forEach((el) => (el.hidden = !ids.has(el.dataset.method ?? '')))
   const radios = [...root.querySelectorAll<HTMLInputElement>('input[name="method"]')].filter((i) => ids.has(i.value))
-  const first = radios.find((i) => i.value !== 'any') ?? radios[0]
-  if (first) first.checked = true
+  // первый доступный способ выбран сразу; ни одного нет — выбора нет, кнопка неактивна
+  if (radios[0]) radios[0].checked = true
   show(box, true)
   show(root.querySelector('[data-pay-soon]'), false)
   show(root.querySelector('[data-pay-agree]'), true)
   if (btnText) btnText.textContent = strings.go
 
-  const current = () => radios.find((i) => i.checked)?.value ?? 'any'
+  const current = () => radios.find((i) => i.checked)?.value ?? ''
   let busy = false
   const sync = () => {
     if (methodRow) methodRow.textContent = strings.methods[current()] ?? ''
     const sel = selection()
-    if (btn) btn.disabled = busy || !sel.username || !agree?.checked
+    const method = ids.get(current())
+    if (btn) btn.disabled = busy || !sel.username || !agree?.checked || method === undefined
     if (btn) btn.title = !sel.username ? strings.needUser : !agree?.checked ? strings.needAgree : ''
   }
   radios.forEach((i) => i.addEventListener('change', sync))
@@ -222,13 +207,14 @@ function enableForm(
 
   btn?.addEventListener('click', async () => {
     const sel = selection()
-    if (busy || !sel.username || !agree?.checked) return
+    const method = ids.get(current())
+    if (busy || !sel.username || !agree?.checked || method === undefined) return
     busy = true
     show(error, false)
     if (btnText) btnText.textContent = strings.going
     sync()
     const lang = strings.locale
-    const body = orderBody({ username: sel.username, plan: sel.plan, period: sel.period, method: ids.get(current()) ?? null, lang })
+    const body = orderBody({ username: sel.username, plan: sel.plan, period: sel.period, method, lang })
     try {
       const { ok, data } = await getJson('/api/pay/orders', { method: 'POST', body, headers: { 'Content-Type': 'application/json' } })
       const url = ok && data && typeof data === 'object' ? (data as { url?: unknown }).url : null

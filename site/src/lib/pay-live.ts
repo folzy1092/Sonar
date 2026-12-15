@@ -2,7 +2,8 @@
 // после возврата с формы Platega (`GET /api/pay/orders/<id>`). Сервер сам считает сумму; сайт её только показывает.
 // Договор — docs/API.md «Оплата и Sonar Deep». Ключи способов — `payments.METHODS` в server/sonar/payments.py.
 
-export const METHOD_KEYS = ['sbp', 'card', 'intl_card', 'sberpay', 'erip', 'crypto'] as const
+/** Способы оплаты на сайте — только СБП и криптовалюта (решение владельца 2026-12-15). Остальные ключи от сервера отбрасываются. */
+export const METHOD_KEYS = ['sbp', 'crypto'] as const
 export type MethodKey = (typeof METHOD_KEYS)[number]
 
 export interface PayMethod {
@@ -19,7 +20,7 @@ export const PAYMENTS_OFF: PaymentsLive = { enabled: false, methods: [] }
 
 const known = new Set<string>(METHOD_KEYS)
 
-/** Разбор `/api/config`: нет блока или кривой — оплата выключена; неизвестные способы отбрасываются. */
+/** Разбор `/api/config`: нет блока или кривой — оплата выключена; неизвестные и снятые способы (карты и т. п.) отбрасываются. */
 export function readPayments(config: unknown): PaymentsLive {
   if (!config || typeof config !== 'object') return PAYMENTS_OFF
   const raw = (config as Record<string, unknown>).payments
@@ -31,7 +32,8 @@ export function readPayments(config: unknown): PaymentsLive {
     const { id, key } = m as Record<string, unknown>
     return Number.isInteger(id) && typeof key === 'string' && known.has(key) ? [{ id: id as number, key: key as MethodKey }] : []
   })
-  return { enabled: true, methods }
+  // сервер включил только способы, которых сайт не показывает (карты и т. п.) — для сайта оплата выключена: «Скоро»
+  return methods.length ? { enabled: true, methods } : PAYMENTS_OFF
 }
 
 /** `returned` — возврат или оспаривание после оплаты, `support` — платёж пришёл, но сумма не сошлась
@@ -81,7 +83,8 @@ export interface OrderRequest {
   readonly username: string
   readonly plan: string
   readonly period: string
-  readonly method: number | null
+  /** Номер способа из `/api/config` — выбор обязателен, сервер на пустой отвечает `bad_method`. */
+  readonly method: number
   readonly lang: string
 }
 

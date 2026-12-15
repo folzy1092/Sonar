@@ -319,7 +319,7 @@ def test_delete_account_wipes_everything_but_keeps_orders(client, con, cookie, a
     client.post("/api/sync/push", headers=bearer(app_token), json={"ops": [
         {"op_id": "o1", "type": "setting", "key": "privacy.likes", "value": "nobody", "client_ts": 5}]})
     sessions.new_link(con, "tg_link", {}, uid)
-    order = payments.create(con, uid, "ping", "1m", None, (2,))
+    order = payments.create(con, uid, "ping", "1m", 2, (2,))
 
     r = delete_account(client, cookie, username="@Mira", password=PASSWORD)
 

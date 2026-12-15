@@ -186,7 +186,7 @@ G. Команда бота `/order <номер или transactionId>`: стат�
 - Переменные `.env` (читает `server/sonar/config.py`, строки 163–172): `PLATEGA_MERCHANT_ID` — ID мерчанта (идёт в заголовок
   `X-MerchantId`); `PLATEGA_SECRET` — API-ключ (заголовок `X-Secret`); `PAYMENTS_ENABLED=1` — включает оплату, и только при
   заданных обоих ключах; необязательные: `PLATEGA_BASE_URL` (по умолчанию `https://api.payplatform.cc`) и `PLATEGA_METHODS`
-  (по умолчанию `2,11,12,13`: СБП, карты РФ, международные карты, крипта). Старые имена `PAYMENT_API_URL/KEY/MERCHANT_ID`
+  (по умолчанию `2,13`: СБП, крипта). Старые имена `PAYMENT_API_URL/KEY/MERCHANT_ID`
   в Sonar не читаются. После правки `.env` нужен рестарт сервера.
 - Callback URL для кабинета Platega (это не переменная, он вписывается в настройках проекта в кабинете):
   `https://try-sonar.ru/api/pay/platega/callback` (метод `POST`, обработчик `platega_callback` в `server/sonar/api/pay.py`).

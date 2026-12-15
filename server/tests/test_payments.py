@@ -105,6 +105,29 @@ def test_order_needs_agreement_and_known_user(client, con):
     assert order(client, plan="gold").json()["error"]["code"] == "bad_plan"
 
 
+def test_default_platega_methods_are_sbp_and_crypto():
+    assert Settings().platega_methods == (2, 13)
+
+
+def test_order_without_method_is_rejected(client, con):
+    uid = add_user(con, "bob")
+    for bad in (None, "2", True, 2.5):
+        r = order(client, method=bad)
+        assert r.status_code == 400 and r.json()["error"]["code"] == "bad_method", bad
+    data = {"username": "bob", "plan": "echo", "period": "3m", "agree": True}      # ключа method нет вовсе
+    r = client.post("/api/pay/orders", json=data)
+    assert r.status_code == 400 and r.json()["error"]["code"] == "bad_method"
+    assert con.execute("SELECT COUNT(*) FROM payments WHERE user_id = ?", (uid,)).fetchone()[0] == 0
+
+
+def test_order_with_default_methods_only_sbp_and_crypto(client, app, con):
+    app.state.settings.platega_methods = Settings().platega_methods
+    add_user(con, "bob")
+    assert order(client, method=11).json()["error"]["code"] == "bad_method"
+    assert order(client, method=2).status_code == 201
+    assert order(client, method=13).status_code == 201
+
+
 def test_order_off_without_keys(con, tmp_path):
     client = TestClient(create_app(con, Settings(data_dir=tmp_path)))
     add_user(con, "bob")
@@ -417,12 +440,12 @@ def test_check_order_marks_last_check_even_for_unknown_payment(client, app, con)
     assert kv_get(con, LAST_CHECK_KEY) is not None
 
 
-def test_config_any_flag_follows_disabled_methods(client, app, con):
+def test_config_any_flag_is_always_false(client, app, con):
     from sonar.admin import prefs
     from sonar.db import kv_set
     app.state.settings.payments_enabled = True
     assert client.get("/api/config").json()["payments"] == {
-        "enabled": True, "methods": [{"id": 2, "key": "sbp"}, {"id": 11, "key": "card"}], "any": True}
+        "enabled": True, "methods": [{"id": 2, "key": "sbp"}, {"id": 11, "key": "card"}], "any": False}
     kv_set(con, "setting:pay_method_2", "0")
     cfg = client.get("/api/config").json()["payments"]
     assert cfg["methods"] == [{"id": 11, "key": "card"}] and cfg["any"] is False
@@ -445,7 +468,7 @@ def test_no_referral_from_banned_referrer(con):
     ref = add_user(con, "alice")
     bob = add_user(con, "bob", referred_by=ref)
     con.execute("UPDATE users SET banned = 1 WHERE id = ?", (ref,))
-    o = payments.create(con, bob, "ping", "1m", None, (2,))
+    o = payments.create(con, bob, "ping", "1m", 2, (2,))
     payments.attach(con, o.id, "tx")
     assert payments.apply(con, o.id, "CONFIRMED", 150, "RUB") == "paid"
     assert payments.balance(con, ref) == 0
@@ -857,5 +880,5 @@ def test_order_over_provider_limit_is_refused(monkeypatch):
     assert max(payments.price(p, per) for p in payments.subs.PLANS for per in payments.PERIODS) <= payments.MAX_ORDER_RUB
     monkeypatch.setattr(payments, "MAX_ORDER_RUB", 100)
     with pytest.raises(payments.PayError) as err:
-        payments.create(sqlite3.connect(":memory:"), "u1", "fleet", "12m", None, ())
+        payments.create(sqlite3.connect(":memory:"), "u1", "fleet", "12m", 2, ())
     assert err.value.code == "too_expensive"

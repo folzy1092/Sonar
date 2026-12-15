@@ -8,9 +8,20 @@ describe('pay-live', () => {
     expect(readPayments({ payments: { enabled: 'yes', methods: [] } })).toEqual(PAYMENTS_OFF)
   })
 
-  test('неизвестные способы отбрасываются', () => {
-    const live = readPayments({ payments: { enabled: true, methods: [{ id: 2, key: 'sbp' }, { id: 99, key: 'other' }, { id: 'x', key: 'card' }] } })
-    expect(live).toEqual({ enabled: true, methods: [{ id: 2, key: 'sbp' }] })
+  test('остались только карточные способы — оплата для сайта выключена', () => {
+    expect(
+      readPayments({ payments: { enabled: true, methods: [{ id: 11, key: 'card' }, { id: 12, key: 'intl_card' }] } }),
+    ).toEqual(PAYMENTS_OFF)
+  })
+
+  test('неизвестные и карточные способы отбрасываются', () => {
+    const live = readPayments({
+      payments: {
+        enabled: true,
+        methods: [{ id: 2, key: 'sbp' }, { id: 99, key: 'other' }, { id: 'x', key: 'crypto' }, { id: 3, key: 'card' }, { id: 4, key: 'intl_card' }, { id: 5, key: 'sberpay' }, { id: 6, key: 'erip' }, { id: 7, key: 'crypto' }],
+      },
+    })
+    expect(live).toEqual({ enabled: true, methods: [{ id: 2, key: 'sbp' }, { id: 7, key: 'crypto' }] })
   })
 
   test('статус заказа сводится к трём состояниям', () => {
@@ -31,8 +42,8 @@ describe('pay-live', () => {
     expect(orderFromQuery('?plan=ping')).toBe('')
   })
 
-  test('тело заказа всегда с согласием и без суммы', () => {
-    const body = JSON.parse(orderBody({ username: 'bob', plan: 'echo', period: '3m', method: null, lang: 'en' }))
-    expect(body).toEqual({ username: 'bob', plan: 'echo', period: '3m', method: null, lang: 'en', agree: true })
+  test('тело заказа всегда с согласием, числовым способом и без суммы', () => {
+    const body = JSON.parse(orderBody({ username: 'bob', plan: 'echo', period: '3m', method: 7, lang: 'en' }))
+    expect(body).toEqual({ username: 'bob', plan: 'echo', period: '3m', method: 7, lang: 'en', agree: true })
   })
 })

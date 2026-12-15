@@ -115,13 +115,13 @@ def _check_not_lower(con: sqlite3.Connection, user_id: str, plan: str, now: int)
         raise PayError(409, "plan_lower", "Тариф меньше текущего откроется, когда кончится подписка")
 
 
-def create(con: sqlite3.Connection, user_id: str, plan: str, period: str, method: int | None,
+def create(con: sqlite3.Connection, user_id: str, plan: str, period: str, method: int,
            allowed_methods: tuple[int, ...], now: int | None = None) -> Order:
     now = now or now_ms()
     amount = price(plan, period)
     if amount > MAX_ORDER_RUB:
         raise PayError(400, "too_expensive", "Сумма больше предела одной оплаты")
-    if method is not None and method not in allowed_methods:
+    if method not in allowed_methods:
         raise PayError(400, "bad_method", "Этот способ оплаты сейчас недоступен")
     _check_not_lower(con, user_id, plan, now)
     open_n = con.execute("SELECT COUNT(*) FROM payments WHERE user_id = ? AND status IN ('created','pending')"

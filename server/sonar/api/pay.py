@@ -98,16 +98,13 @@ async def create_order(request: Request):
     plan, period, method = data.get("plan"), data.get("period"), data.get("method")
     if not isinstance(plan, str) or not isinstance(period, str):
         raise ApiError(400, "bad_plan", "plan и period — строки")
-    if method is not None and (not isinstance(method, int) or isinstance(method, bool)):
-        raise ApiError(400, "bad_method", "method — число или null")
+    if not isinstance(method, int) or isinstance(method, bool):
+        raise ApiError(400, "bad_method", "Выбери способ оплаты")
     lang = data.get("lang") if isinstance(data.get("lang"), str) and LANG_RE.match(data["lang"]) else "ru"
     user = _user_by_name(st.con, data.get("username"))
     allowed = prefs.pay_methods(st.con, st.settings)     # PLATEGA_METHODS минус отключённые в админке
     if not allowed:
         raise ApiError(503, "payments_off", "Оплата пока не подключена")
-    if method is None and len(allowed) < len(st.settings.platega_methods):
-        # «выбрать на форме кассы» показало бы и отключённые способы: при отключённых выбор — только из списка
-        raise ApiError(400, "bad_method", "Этот способ оплаты сейчас недоступен")
     try:
         order = payments.create(st.con, user["id"], plan, period, method, allowed)
     except PayError as err:

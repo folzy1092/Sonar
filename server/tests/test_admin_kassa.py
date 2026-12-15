@@ -319,15 +319,16 @@ def test_disabled_method_is_rejected_and_not_listed(pay, con):
     assert prefs.pay_methods(con, pay.app.state.settings) == (11,)
     r = order(pay.api, method=2)
     assert r.status_code == 400 and r.json()["error"]["code"] == "bad_method"
-    r = order(pay.api, method=None)   # «выбрать на форме кассы» открыл бы и отключённый СБП
+    r = order(pay.api, method=None)   # «выбрать на форме кассы» убрано
     assert r.status_code == 400 and r.json()["error"]["code"] == "bad_method"
     assert pay.platega.created == []
     assert order(pay.api, method=11).status_code == 201
     assert pay.api.get("/api/config").json()["payments"]["methods"] == [{"id": 11, "key": "card"}]
 
 
-def test_method_none_allowed_when_nothing_disabled(pay, con):
-    assert order(pay.api, method=None).status_code == 201
+def test_method_none_rejected_even_when_nothing_disabled(pay, con):
+    r = order(pay.api, method=None)
+    assert r.status_code == 400 and r.json()["error"]["code"] == "bad_method"
 
 
 def test_only_sbp(pay, con):

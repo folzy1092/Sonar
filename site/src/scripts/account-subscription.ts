@@ -102,9 +102,10 @@ export function initSubscription(root: HTMLElement, onSessionLost: () => void): 
     show(body, state === 'body')
   }
 
-  const methodId = (): number | null => {
-    const key = methodInputs.find((i) => i.checked)?.value ?? 'any'
-    return live.methods.find((m) => m.key === key)?.id ?? null
+  /** Номер выбранного способа; выбора нет (сервер не открыл ни одного) — `undefined`, заказ не отправляем. */
+  const methodId = (): number | undefined => {
+    const key = methodInputs.find((i) => i.checked)?.value
+    return live.methods.find((m) => m.key === key)?.id
   }
 
   // ---- отрисовка ----
@@ -156,16 +157,16 @@ export function initSubscription(root: HTMLElement, onSessionLost: () => void): 
     if (summaryEl) summaryEl.textContent = summaryLine(current, currentPeriod, s.periods[currentPeriod.id])
     if (payText) payText.textContent = busy ? s.going : payLabel(s.go, current, currentPeriod)
     if (payBtn) {
-      payBtn.disabled = busy || !agree?.checked
+      payBtn.disabled = busy || !agree?.checked || methodId() === undefined
       payBtn.title = agree?.checked ? '' : s.needAgree
     }
   }
 
-  /** Способы, которые открыл сервер; «На странице оплаты» есть всегда, как на /pay. */
+  /** Способы, которые открыл сервер; первый доступный выбран сразу, как на /pay. */
   function setupMethods(): void {
-    const ids = new Set<string>(['any', ...live.methods.map((m) => m.key)])
+    const ids = new Set<string>(live.methods.map((m) => m.key))
     root.querySelectorAll<HTMLElement>('[data-method]').forEach((el) => (el.hidden = !ids.has(el.dataset.method ?? '')))
-    const first = methodInputs.find((i) => ids.has(i.value) && i.value !== 'any') ?? methodInputs.find((i) => i.value === 'any')
+    const first = methodInputs.find((i) => ids.has(i.value))
     methodInputs.forEach((i) => (i.checked = i === first))
   }
 
@@ -190,12 +191,13 @@ export function initSubscription(root: HTMLElement, onSessionLost: () => void): 
   // ---- заказ ----
 
   payBtn?.addEventListener('click', async () => {
-    if (busy || !session || !live.enabled || !agree?.checked) return
+    const method = methodId()
+    if (busy || !session || !live.enabled || !agree?.checked || method === undefined) return
     busy = true
     setError('')
     render()
     const me = run
-    const body = orderBody({ username: session.username, plan, period, method: methodId(), lang: s.lang })
+    const body = orderBody({ username: session.username, plan, period, method, lang: s.lang })
     try {
       const res = await getJson('/api/pay/orders', { method: 'POST', body, headers: { 'Content-Type': 'application/json' } })
       const url = res.ok && res.data && typeof res.data === 'object' ? (res.data as { url?: unknown }).url : null

@@ -21,16 +21,12 @@ const { t, tn } = useT(lang)
 const monthsLabel = (months: number) => tn(months, '{n} месяц|{n} месяца|{n} месяцев')
 const seatsLabel = (seats: number) => tn(seats, '{n} место|{n} места|{n} мест')
 
-const METHODS: Record<MethodKey | 'any', { icon: string; name: string }> = {
-  any: { icon: 'mc:card-pay-line', name: t('Выбрать на странице оплаты') },
+/** Способы оплаты — только СБП и криптовалюта. */
+const METHODS: Record<MethodKey, { icon: string; name: string }> = {
   sbp: { icon: 'mc:qrcode-line', name: t('СБП') },
-  card: { icon: 'mc:bank-card-line', name: t('Карта российского банка') },
-  intl_card: { icon: 'mc:world-2-line', name: t('Зарубежная карта') },
-  sberpay: { icon: 'mc:wallet-line', name: 'SberPay' },
-  erip: { icon: 'mc:bank-line', name: t('ЕРИП') },
   crypto: { icon: 'mc:coin-line', name: t('Криптовалюта') },
 }
-const METHOD_ORDER = ['any', ...METHOD_KEYS] as const
+const METHOD_ORDER = METHOD_KEYS
 
 /** Подписи для скрипта: он меняет текст без перезагрузки и должен говорить на языке страницы. */
 const strings = {
@@ -124,7 +120,7 @@ const strings = {
     </fieldset>
 
     <div class="method" data-sub-off hidden>
-      <span class="method__icon"><Icon name="mc:bank-card-line" /></span>
+      <span class="method__icon"><Icon name="mc:time-line" /></span>
       <span>
         <span class="method__name">{t('Скоро')}</span>
         <span class="method__text muted">{t('Оплата появится в ближайшем обновлении — о запуске напишем в @SonarUpdates.')}</span>
