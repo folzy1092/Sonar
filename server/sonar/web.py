@@ -25,7 +25,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException
 
-from . import api, builds, config, diag, list_shares, live, payments, public_profile, rooms, shares, webhooks
+from . import api, builds, config, diag, indexnow, list_shares, live, payments, public_profile, rooms, shares, webhooks
 from .accounts import Accounts
 from .admin import prefs
 from .admin.access import AccessVerifier
@@ -282,7 +282,16 @@ def create_app(con: sqlite3.Connection, settings: Settings, status: Status | Non
     async def lifespan(_app: FastAPI):
         # таймеры «хоста нет» живут в памяти: после перезапуска открытые комнаты берём на отсчёт заново (нужен цикл событий)
         rooms.watch_open(con, _app.state.hub)
-        yield
+        # сайт мог обновиться в sync.py ещё до запуска процесса: фоновый пинг IndexNow, только если версия сайта сменилась
+        _app.state.indexnow_task = asyncio.create_task(indexnow.ping_on_start(site or site_dir(settings), con))
+        try:
+            yield
+        finally:
+            _app.state.indexnow_task.cancel()
+            try:
+                await _app.state.indexnow_task
+            except (asyncio.CancelledError, Exception):  # noqa: BLE001 — остановка не должна падать из-за пинга
+                pass
 
     app = FastAPI(title="Sonar", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
     app.state.con, app.state.settings = con, settings
@@ -308,6 +317,8 @@ def create_app(con: sqlite3.Connection, settings: Settings, status: Status | Non
     app.state.admin_auth = AdminAuth(con)
     app.state.github = builds.GitHub(os.getenv("GITHUB_TOKEN"))  # «Сборки» в админке
     app.state.updater = updater or Updater(settings.data_dir)       # «Сервер» в админке; без бота перезапуска нет
+    # после «Обновить сайт» (админка, бот) — пинг IndexNow в фоне
+    app.state.updater.on_site_updated = lambda: indexnow.ping(site or site_dir(settings), con)
     factory_password = app.state.admin_auth.ensure_factory()
     if factory_password:
         # Единственный раз, когда пароль виден: в базе только хэш. Потерял — python -m sonar.admin passwd.

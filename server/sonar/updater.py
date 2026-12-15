@@ -56,6 +56,9 @@ class Updater:
         self._cache: tuple[float, dict] | None = None
         self._lock = asyncio.Lock()
         self._task: asyncio.Task | None = None
+        # Что сделать в фоне после `update_site() == "updated"` (`web.create_app` ставит пинг IndexNow); ошибка не страшна.
+        self.on_site_updated = None
+        self._background: set[asyncio.Task] = set()
         # Перезапуск одной части без перезапуска процесса: опрос бота или HTTP (API и админка). Код и .env при этом
         # не перечитываются — для них нужен полный перезапуск (`request_restart`).
         self.bot_restart = False
@@ -111,7 +114,23 @@ class Updater:
         async with self._lock:
             state = await asyncio.to_thread(lambda: self._module().update_site())
         self.forget()
+        if state == "updated" and self.on_site_updated is not None:
+            self._spawn(self.on_site_updated)
         return state
+
+    def _spawn(self, make) -> None:
+        """Фоновая задача после обновления; ссылку держим, ошибка только в журнал и не ломает ответ."""
+        async def run():
+            try:
+                await make()
+            except Exception:  # noqa: BLE001
+                log.exception("фоновая задача после обновления сайта не удалась")
+        try:
+            task = asyncio.get_running_loop().create_task(run())
+        except RuntimeError:
+            return
+        self._background.add(task)
+        task.add_done_callback(self._background.discard)
 
     # ---- сервер и перезапуск ----
 

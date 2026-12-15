@@ -787,6 +787,7 @@ CREATE TABLE admin_audit (                      -- журнал действий
 --   setting:pay_method_<код>  1/0 — способ оплаты Platega включён (2, 3, 11, 12, 13, 14)
 --   setting:pay_fee_<код>     ставка комиссии кассы по способу, % (оценка выручки в «Оплатах»); pay_fee_none — «выбор на форме кассы»
 --   indexnow:last_ping    секунды (unix) — последняя отправка адресов сайта в IndexNow, не чаще раза в час (indexnow.py)
+--   indexnow:last_version версия сайта (`site/.version`) при последней удачной отправке: при старте процесса шлём, только если она сменилась
 
 CREATE TABLE staff (                            -- помощники владельца, страница «Доступ» (staff.py, 2026-11-26)
   user_id       TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
