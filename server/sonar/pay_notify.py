@@ -66,7 +66,7 @@ def _release(con: sqlite3.Connection, key: str) -> None:
     con.execute("DELETE FROM kv WHERE key = ?", ("paynotify:" + key,))
 
 
-def _clean(text: str, st=None) -> str:
+def clean(text: str, st=None) -> str:
     """Из текста ошибки — почту и ключи Platega долой."""
     s = getattr(st, "settings", None)
     for secret in (getattr(s, "platega_secret", ""), getattr(s, "platega_merchant_id", "")):
@@ -178,10 +178,25 @@ async def recon_error(st, order: payments.Order, err: BaseException) -> bool:
     try:
         # текст ошибки — только у PlategaError (наши фиксированные строки); у остальных исключений — одно имя класса
         reason = str(err) if type(err).__name__ == "PlategaError" else type(err).__name__
-        what = f"ошибка сверки с Platega: {_clean(reason, st)}"
+        what = f"ошибка сверки с Platega: {clean(reason, st)}"
         return await _send(st, f"{order.id}:recon-error", order_text(st.con, order, what), ERROR_EVERY_MS)
     except Exception:  # noqa: BLE001
         log.warning("уведомление об ошибке сверки %s", order.id, exc_info=True)
+        return False
+
+
+async def order_error(st, order: payments.Order, err: BaseException) -> bool:
+    """Касса не создала платёж по новому заказу. Одно сообщение в час на одинаковый текст ошибки (не на заказ:
+    когда касса лежит, на каждого покупателя поддержку не заваливаем). Не бросает."""
+    if getattr(st, "pay_log", None) is None:
+        return False
+    try:
+        reason = str(err) if type(err).__name__ == "PlategaError" else type(err).__name__
+        reason = clean(reason, st)
+        key = "create:" + hashlib.sha1(reason.encode()).hexdigest()[:12]
+        return await _send(st, key, order_text(st.con, order, f"касса не создала платёж: {reason}"), ERROR_EVERY_MS)
+    except Exception:  # noqa: BLE001
+        log.warning("уведомление об ошибке создания заказа %s", order.id, exc_info=True)
         return False
 
 
@@ -191,7 +206,7 @@ async def notify_kassa_error(st, text: str) -> bool:
     if getattr(st, "pay_log", None) is None:
         return False
     try:
-        text = _clean(text, st)
+        text = clean(text, st)
         key = "kassa:" + hashlib.sha1(text.encode()).hexdigest()[:12]
         return await _send(st, key, f"Касса Platega: {text}\nВремя: {_when(now_ms())}", ERROR_EVERY_MS)
     except Exception:  # noqa: BLE001

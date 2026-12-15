@@ -101,7 +101,16 @@ export function payLabel(template: string, plan: Plan, period: Period): string {
   return template.replace('{price}', rub(price(plan, period)))
 }
 
-const ORDER_ERRORS = ['plan_lower', 'too_many_orders', 'payments_off', 'user_not_found'] as const
+const ORDER_ERRORS = [
+  'plan_lower',
+  'bad_method',
+  'agree_required',
+  'bad_plan',
+  'too_expensive',
+  'too_many_orders',
+  'payments_off',
+  'user_not_found',
+] as const
 export type OrderErrorKey = (typeof ORDER_ERRORS)[number] | 'generic'
 
 /** Код ошибки `POST /api/pay/orders` → ключ подписи; незнакомый код — общая ошибка. */

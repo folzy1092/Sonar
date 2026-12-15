@@ -88,11 +88,50 @@ async def _notify_sub(st, user_id: str, kind: str, by: str | None = None) -> Non
 
 # ---- заказ с сайта ----
 
+SAFE_FIELD_RE = re.compile(r"[\w.\-]{1,40}")   # только fullmatch: `$` пропустил бы «\n» в конце
+
+
+def _field(value, at: str = "") -> str:
+    """Поле тела заказа для журнала: как пришло, но безопасно. Нет поля — «-»; короткая строка из букв, цифр, `_.-` и
+    число — как есть; остальное (переводы строк, пробелы, длинное) — через repr и обрезано до 40 знаков, чтобы
+    нельзя было вставить в журнал свою строку; не строка и не число — только имя типа."""
+    if value is None:
+        return "-"
+    if isinstance(value, str):
+        if at:
+            value = value.lstrip(at)    # «@bob» и «bob» — одна учётка, в журнале одинаково
+        return at + value if SAFE_FIELD_RE.fullmatch(value) else repr(value[:40])
+    if isinstance(value, int):
+        return str(value) if -10**15 < value < 10**15 else "<int>"
+    return f"<{type(value).__name__}>"
+
+
+def _order_fields(fields: dict) -> str:
+    return (f"plan={_field(fields.get('plan'))} period={_field(fields.get('period'))} "
+            f"method={_field(fields.get('method'))} user={_field(fields.get('username'), '@')}")
+
+
 @router.post("/pay/orders", status_code=201)
 async def create_order(request: Request):
+    """Любой отказ — одна строка WARNING в журнал (поля тела — как пришли, без ключей и IP); в Telegram — только
+    отказ кассы (`pay_notify.order_error`), ошибки покупателя туда не идут."""
+    fields: dict = {}
+    try:
+        return await _create_order(request, fields)
+    except ApiError as err:
+        log.warning("заказ не создан: %s %s %s", err.status, err.code, _order_fields(fields))
+        raise
+    except Exception as err:
+        # трейсбэк печатает сам сервер («Exception in ASGI application»), здесь — только поля заказа
+        log.error("заказ не создан: 500 unexpected %s: %s", _order_fields(fields), type(err).__name__)
+        raise
+
+
+async def _create_order(request: Request, fields: dict):
     platega = _platega(request)
     st = request.app.state
     data = await body(request)
+    fields.update({k: data.get(k) for k in ("plan", "period", "method", "username")})
     if data.get("agree") is not True:
         raise ApiError(400, "agree_required", "Нужно согласие с условиями Sonar Deep")
     plan, period, method = data.get("plan"), data.get("period"), data.get("method")
@@ -116,8 +155,11 @@ async def create_order(request: Request):
             order_id=order.id, amount=order.amount, method=order.method, return_url=back, failed_url=back,
             description=f"Sonar Deep {name} · {order.months} мес. · @{user['username']}",
             payer=Payer(user["id"], user["number"], user["username"], client_ip(request), user["tg_id"]))
-    except PlategaError:
+    except PlategaError as err:
         payments.fail(st.con, order.id)
+        log.exception("касса не создала платёж: заказ %s %s: %s", order.id[-8:], _order_fields(fields),
+                      pay_notify.clean(str(err), st))
+        await pay_notify.order_error(st, order, err)
         raise ApiError(502, "provider_error", "Платёжный сервис не ответил — попробуй ещё раз через минуту") from None
     payments.attach(st.con, order.id, created.transaction_id)
     return {"order_id": order.id, "url": created.url, "amount": order.amount}
