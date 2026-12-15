@@ -17,6 +17,13 @@ final class PlayerMetricsTests: XCTestCase {
         XCTAssertEqual(PlayerMetrics.titleBlockHeight, 136)
     }
 
+    func testCoverHeaderAndTitleShadows() {
+        // капсула контекста не ближе 12 + 44 к краю экрана; радиус тени SwiftUI — половина CSS-размытия
+        XCTAssertEqual(PlayerMetrics.CoverHeader.contextSideInset, 56)
+        XCTAssertEqual(PlayerMetrics.Title.shadow1Radius, 1.5)
+        XCTAssertEqual(PlayerMetrics.Title.shadow2Radius, 8)
+    }
+
     func testBottomInsetIs186() {
         // капсула на 2 pt ниже безопасной зоны (§2.1): 844 − 624 − 34 = 186
         XCTAssertEqual(PlayerMetrics.LyricsField.bottomInset, 186)

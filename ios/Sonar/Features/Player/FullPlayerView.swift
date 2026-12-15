@@ -113,10 +113,9 @@ struct FullPlayerView: View {
                 // в тексте при простое шапка уходит вместе с кнопками — остаётся только текст
                 // (просьба владельца 2026-11-21); первый тап возвращает всё, тап по шапке не перематывает строку
                 Group {
-                    if showLyrics { lyricsTopBar } else { topBar }
+                    // шапка обложки — свои края 12 и отступ сверху (PLAYER_D4 §2.2); шапка текста пока на прежних полях (Э4)
+                    if showLyrics { lyricsTopBar.padding(.horizontal, Self.playerEdge) } else { topBar }
                 }
-                // шапка, обложка и название пока на прежних полях (их переделывают Э3 / Э4); низ — своими, PLAYER_D4 §2.1
-                .padding(.horizontal, Self.playerEdge)
                 .highPriorityGesture(closeDrag)
                 .opacity(chromeHidden ? 0 : 1)
                 .offset(y: chromeHidden ? -16 : 0)
@@ -132,15 +131,18 @@ struct FullPlayerView: View {
                     if let next = engine.upNext.first {
                         upNextChip(next)
                             .padding(.bottom, PlayerMetrics.Title.chipToTitle)
+                            .layoutPriority(1)
                     }
+                    // блок названия не сжимается: ужимается обложка «Обычный» / «Пластинка» (PLAYER_D4 §2.3)
                     titleBlock(track)
-                        .padding(.horizontal, Self.playerEdge + belowInset)
+                        .padding(.horizontal, titleSideInset)
+                        .layoutPriority(1)
                     // строка текста, которая звучит сейчас, — тихо под названием; тап открывает текст (2026-11-30:
                     // «интерфейс голодает»). Пока текст грузится — держит место, чтобы раскладка не прыгала; текста нет
                     // (или он без времени) — схлопывается, без пустоты под плашкой качества (FIXES Э5б §1.2)
                     if peekHolds(track) {
                         lyricPeek(track)
-                            .padding(.horizontal, Self.playerEdge + belowInset)
+                            .padding(.horizontal, titleSideInset)
                             .padding(.top, Sp.s1) // тот же шаг, что название → артист → плашка
                             .transition(.opacity)
                     }
@@ -328,6 +330,22 @@ struct FullPlayerView: View {
         return CoverColumn.inset(area: area, style: style, minimum: Self.belowCoverInset,
                                  narrowest: PlayerControlsLayout.columnMinimumWidth)
     }
+    /// Фон — картинка («Большой» или открытый текст): цвета макета (#f5f5f5, белый с прозрачностью). В «Обычном» и
+    /// «Пластинке» на обложке фон — тема, там прежние `Theme.text` / `Theme.textSecondary`.
+    private var onArt: Bool { showLyrics || style == .large }
+    private var primaryColor: Color { onArt ? Color(PlayerMetrics.text) : Theme.text }
+    private var secondaryColor: Color { onArt ? Color(PlayerMetrics.inactive) : Theme.textSecondary }
+    /// Значки капсулы — светлые всегда: у капсулы своя тёмная заливка (PLAYER_D4 §2.1).
+    private var capsuleIconColor: Color { Color(PlayerMetrics.inactive) }
+
+    /// Поля названия, исполнителя и строки текста под ними (PLAYER_D4 §2.3): «Большой» — ровно 24; «Обычный» и «Пластинка» —
+    /// по краю обложки (как раньше), но не меньше 24. Решение не из спеки: спека задаёт только вид «Большой».
+    private var titleSideInset: CGFloat {
+        let minimum = PlayerMetrics.Title.sideInset
+        guard style != .large else { return minimum }
+        return max(minimum, Self.playerEdge + belowInset)
+    }
+
     /// Сколько по высоте занимает всё, кроме обложки (шапка, название, строка текста, полоса, кнопки) — оценка с запасом
     /// вниз: на больших iPhone обложка упирается в ширину, и поле = край картинки; на маленьких колонка чуть уже.
     private static let belowCoverReserve: CGFloat = 340
@@ -799,6 +817,14 @@ struct FullPlayerView: View {
                             .init(color: .black.opacity(Self.largeShadeMid), location: Self.largeMidAt),
                             .init(color: .black.opacity(Self.largeShade), location: 1)],
                     startPoint: .top, endPoint: .bottom)
+                // верхнее затемнение под шапкой (макет, PLAYER_D4 §2.4): от самого верха экрана, высота 170;
+                // `background` только у «Большого» — в тексте его нет
+                LinearGradient(
+                    colors: [Color(PlayerMetrics.CoverHeader.topScrimColor),
+                             Color(PlayerMetrics.CoverHeader.topScrimColor).opacity(0)],
+                    startPoint: .top, endPoint: .bottom)
+                    .frame(height: PlayerMetrics.CoverHeader.topScrimHeight)
+                    .frame(maxHeight: .infinity, alignment: .top)
             }
             .frame(width: proxy.size.width, height: proxy.size.height)
             .clipped()
@@ -816,63 +842,93 @@ struct FullPlayerView: View {
     private static let largeShadeMid: Double = 0.65
     private static let largeShade: Double = 0.9
 
+    /// Шапка обложки (PLAYER_D4 §2.2): ⌄ у левого края, ⋮ у правого, капсула контекста ровно по центру экрана (не между
+    /// кнопками) и не шире экрана минус 56 с каждой стороны. Верх шапки на 11 pt ниже верхней безопасной зоны.
     private var topBar: some View {
-        HStack {
-            Button { close() } label: {
-                SonarIcon(.chevronDown, size: 28)
-                    .foregroundStyle(Theme.text)
-                    .frame(width: 44, height: 44)
-                    // без формы кнопка ловит тап только по линиям стрелки, а мимо — полоса «смахнуть вниз» под шапкой
-                    .contentShape(Rectangle())
+        let m = PlayerMetrics.CoverHeader.self
+        return ZStack {
+            contextCapsule
+            HStack(spacing: 0) {
+                Button { close() } label: {
+                    SonarIcon(.chevronDown, size: m.backIcon)
+                        .foregroundStyle(primaryColor)
+                        .frame(width: m.backFrame, height: m.backFrame)
+                        // без формы кнопка ловит тап только по линиям стрелки, а мимо — полоса «смахнуть вниз» под шапкой
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(PressableStyle(scale: 0.88))
+                .padding(.leading, m.backEdge)
+                Spacer(minLength: 0)
+                Button {
+                    if let track = engine.current { trackMenu = TrackMenuItem(track: track) }
+                } label: {
+                    SonarIcon(.more, size: m.moreIcon)
+                        .foregroundStyle(primaryColor)
+                        .frame(width: m.moreFrame, height: m.moreFrame)
+                        .overlay(alignment: .topTrailing) { downloadMark(engine.current?.ref) }
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(PressableStyle(scale: 0.88))
+                .padding(.trailing, m.moreEdge)
+                .disabled(engine.current == nil)
+                .accessibilityLabel(menuLabel(engine.current?.ref))
             }
-            .buttonStyle(PressableStyle(scale: 0.88))
-            Spacer()
-            // чип: откуда играет («Любимые», «Sonar Mix», плейлист, альбом, артист) и ⌄; тап — очередь на текущем
-            Button { showQueue = true } label: {
-                HStack(spacing: 6) {
-                    SonarIcon(PlayerContextIcon.of(context: engine.contextTitle, isWave: engine.isWave), filled: true, size: 14)
+        }
+        .padding(.top, m.topOffset)
+    }
+
+    /// Капсула контекста: значок · название («Любимые», «Sonar Mix», плейлист…) · при перемешивании белый круг. Без «⌄».
+    /// Ширина по содержимому, не больше экрана минус 56 с каждой стороны; тап — очередь.
+    private var contextCapsule: some View {
+        let m = PlayerMetrics.CoverHeader.self
+        return Button { showQueue = true } label: {
+            CappedWidth(limit: max(0, playerSize.width - 2 * m.contextSideInset)) {
+                HStack(spacing: m.contextGap) {
+                    SonarIcon(PlayerContextIcon.of(context: engine.contextTitle, isWave: engine.isWave), filled: true,
+                              size: m.contextIcon)
                     Text(engine.contextLabel)
-                        .sonarFont(.small, weight: .semibold)
+                        .font(.system(size: m.contextFont, weight: .semibold))
                         .lineLimit(1)
-                    SonarIcon(.chevronDown, size: 12)
-                        .foregroundStyle(Theme.textSecondary)
+                        .truncationMode(.tail)
                     if engine.shuffle {
-                        SonarIcon(.shuffle, size: 12)
-                            .foregroundStyle(Theme.accentInk)
-                            .frame(width: 20, height: 20)
-                            .background(Theme.accent, in: Circle())
+                        SonarIcon(.shuffle, size: m.shuffleIcon)
+                            .foregroundStyle(Color(m.shuffleIconColor))
+                            .frame(width: m.shuffleCircle, height: m.shuffleCircle)
+                            .background(Color(m.shuffleCircleFill), in: Circle())
                             .transition(.scale.combined(with: .opacity))
                     }
                 }
-                .foregroundStyle(Theme.text)
-                .padding(.horizontal, 14)
-                .frame(height: Ctl.s)
-                .background(.ultraThinMaterial, in: Capsule())
+                .padding(.leading, m.contextLeading)
+                .padding(.trailing, m.contextTrailing)
             }
-            .buttonStyle(PressableStyle())
-            .animation(Motion.spring, value: engine.shuffle)
-            Spacer()
-            Button {
-                if let track = engine.current { trackMenu = TrackMenuItem(track: track) }
-            } label: {
-                SonarIcon(.more, size: 26)
-                    .foregroundStyle(Theme.text)
-                    .frame(width: 44, height: 44)
-                    .overlay(alignment: .topTrailing) { downloadMark(engine.current?.ref) }
-                    .contentShape(Rectangle())
+            .foregroundStyle(Color(m.foreground))
+            .frame(height: m.contextHeight)
+            .background {
+                // тёмное стекло: заливка поверх размытия, как у капсулы значков внизу (материал тёмный и в светлой теме)
+                Capsule().fill(Color(m.contextFill))
+                    .background(.ultraThinMaterial, in: Capsule())
+                    .environment(\.colorScheme, .dark)
             }
-            .buttonStyle(PressableStyle(scale: 0.88))
-            .disabled(engine.current == nil)
-            .accessibilityLabel(menuLabel(engine.current?.ref))
         }
+        .buttonStyle(PressableStyle())
+        .animation(Motion.spring, value: engine.shuffle)
     }
 
-    /// Строка артиста — по аватару 20 pt.
-    private static let artistRowHeight: CGFloat = 20
+    /// Тени текста названия и исполнителя (PLAYER_D4 §2.3): `0 1 3 rgba(0,0,0,.4)` и `0 1 16 rgba(0,0,0,.5)`.
+    private func titleShadowed<Content: View>(_ content: Content) -> some View {
+        let m = PlayerMetrics.Title.self
+        return content
+            .shadow(color: .black.opacity(m.shadow1Alpha), radius: m.shadow1Radius, x: 0, y: m.shadow1Y)
+            .shadow(color: .black.opacity(m.shadow2Alpha), radius: m.shadow2Radius, x: 0, y: m.shadow2Y)
+    }
 
-    /// Название — 22 bold до двух строк; не влезло — мельче до 18, потом многоточие (IOS_COMPACT Э5).
-    private static let titleLines = 2
-    private static let titleMinScale: CGFloat = 18 / 22
+    /// Межстрочие названия: нужная строка 30 минус естественная высота шрифта. Строка системного шрифта 26 bold ≈ 31,
+    /// то есть разница отрицательная, а отрицательный интервал SwiftUI не применяет — поэтому `max(0, …)`: строки идут
+    /// с естественным шагом ≈ 31 вместо 30 (разница около 1 pt).
+    private static var titleLineSpacing: CGFloat {
+        let m = PlayerMetrics.Title.self
+        return max(0, m.titleLine - UIFont.systemFont(ofSize: m.titleFont, weight: .bold).lineHeight)
+    }
 
     private func titleBlock(_ track: Track) -> some View {
         let align = TitleAlign.current(settings)
@@ -880,16 +936,24 @@ struct FullPlayerView: View {
         let frameAlign: Alignment = align == .left ? .leading : align == .right ? .trailing : .center
         let text: TextAlignment = align == .left ? .leading : align == .right ? .trailing : .center
         // название и артист без кнопок рядом (PACK_3 §3): ♥ — в капсуле «трек» под транспортом; выравнивание — `TitleAlign`
+        let m = PlayerMetrics.Title.self
         return VStack(alignment: horizontal, spacing: Sp.s1) {
             // С открытым текстом песни блока нет — там своя строка трека
-            Text(ReuploadStore.shared.title(for: track))
-                .font(.system(size: 22, weight: .bold))
-                .foregroundStyle(Theme.text)
-                .multilineTextAlignment(text)
-                .lineLimit(Self.titleLines)
-                .minimumScaleFactor(Self.titleMinScale)
-                .textSelection(.enabled)
-            artistLink(track)
+            // название 26 / 30 жирный до двух строк, без сжатия шрифта; исполнитель 16 / 22 в одну строку (PLAYER_D4 §2.3)
+            VStack(alignment: horizontal, spacing: m.titleToArtist) {
+                titleShadowed(
+                    Text(ReuploadStore.shared.title(for: track))
+                        .font(.system(size: m.titleFont, weight: .bold))
+                        .lineSpacing(Self.titleLineSpacing)
+                        .foregroundStyle(primaryColor)
+                        .multilineTextAlignment(text)
+                        .lineLimit(m.titleMaxLines)
+                        .truncationMode(.tail)
+                        // две строки не схлопываются, если места мало: ужимается обложка, а не название
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled))
+                artistLink(track)
+            }
             // трек Spotify играет из другого сервиса: мелкая подпись «играет с SoundCloud», пока источник не найден — нет
             // у резерва сервис уже назван в плашке качества — тут подпись только у Spotify, без повтора
             if ServiceRegistry.service(of: track.ref) == .sp, let from = engine.playsFrom(for: track) {
@@ -943,13 +1007,15 @@ struct FullPlayerView: View {
                 CoverImage(url: avatar, cornerRadius: 10)
                     .frame(width: 20, height: 20)
             }
-            ReuploadStore.shared.artistText(for: track)
-                .sonarFont(.body)
-                .foregroundStyle(Theme.textSecondary)
-                .lineLimit(1)
+            titleShadowed(
+                ReuploadStore.shared.artistText(for: track)
+                    .font(.system(size: PlayerMetrics.Title.artistFont))
+                    .foregroundStyle(onArt ? Color(PlayerMetrics.Title.artistColor) : Theme.textSecondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail))
         }
-        // с аватаром и без (перезалив) — одна высота строки, плеер не прыгает (FIXES Э5б §1.7)
-        .frame(minHeight: Self.artistRowHeight)
+        // с аватаром и без (перезалив) — одна высота строки 22, плеер не прыгает (FIXES Э5б §1.7, PLAYER_D4 §2.3)
+        .frame(minHeight: PlayerMetrics.Title.artistLine)
         .contentShape(Rectangle())
         Group {
             if track.artists.filter({ !$0.ref.isEmpty }).count > 1 {
@@ -1034,7 +1100,7 @@ struct FullPlayerView: View {
                 .layoutPriority(1)
         }
         .font(.system(size: PlayerMetrics.Bottom.timeFont).monospacedDigit())
-        .foregroundStyle(Color(PlayerMetrics.Bottom.timeColor))
+        .foregroundStyle(secondaryColor)
         // строка 16 (PLAYER_D4 §2.1): только два времени
         .frame(height: PlayerMetrics.Bottom.timeRowHeight)
     }
@@ -1104,7 +1170,7 @@ struct FullPlayerView: View {
             Button { withAnimation(Motion.spring) { library.toggleLike(track) } } label: {
                 capsuleCell {
                     SonarIcon(.heart, filled: liked, size: PlayerMetrics.Bottom.IconCapsule.heartIcon)
-                        .foregroundStyle(liked ? Theme.accent : Color(PlayerMetrics.inactive))
+                        .foregroundStyle(liked ? Theme.accent : capsuleIconColor)
                 }
             }
             .accessibilityLabel(t(liked ? "Убрать из Любимых" : "В Любимые"))
@@ -1118,7 +1184,7 @@ struct FullPlayerView: View {
         Button { touched(); addToPlaylist = true } label: {
             capsuleCell {
                 SonarIcon(.plus, size: PlayerMetrics.Bottom.IconCapsule.addIcon)
-                    .foregroundStyle(Color(PlayerMetrics.inactive))
+                    .foregroundStyle(capsuleIconColor)
             }
         }
         .disabled(engine.current == nil)
@@ -1141,7 +1207,7 @@ struct FullPlayerView: View {
                 }
                 SonarIcon(.letterT, size: showLyrics ? c.lyricsActiveIcon : c.lyricsIcon)
                     .foregroundStyle(showLyrics ? Color(c.lyricsActiveIconColor)
-                        : noLyrics ? Theme.textTertiary : Color(PlayerMetrics.inactive))
+                        : noLyrics ? Theme.textTertiary : capsuleIconColor)
             }
         }
         .scaleEffect(lyricsPressed ? PlayerControlsLayout.pressedScale : 1)
@@ -1167,7 +1233,7 @@ struct FullPlayerView: View {
         Button { touched(); showEqualizer = true } label: {
             capsuleCell {
                 SonarIcon(.equalizer, size: PlayerMetrics.Bottom.IconCapsule.equalizerIcon)
-                    .foregroundStyle(Color(PlayerMetrics.inactive))
+                    .foregroundStyle(capsuleIconColor)
             }
         }
         .accessibilityLabel(t("Эквалайзер"))
@@ -1184,7 +1250,7 @@ struct FullPlayerView: View {
                     .font(.system(size: c.speedFont, weight: .semibold).monospacedDigit())
                     .kerning(c.speedTracking)
                     .frame(height: c.speedLine)
-                    .foregroundStyle(changed ? Theme.accent : Color(PlayerMetrics.inactive))
+                    .foregroundStyle(changed ? Theme.accent : capsuleIconColor)
             }
         }
         .accessibilityLabel(t("Скорость и тональность"))
@@ -1230,7 +1296,7 @@ struct FullPlayerView: View {
                     active: engine.repeatMode != .off,
                     stateKey: engine.repeatMode.rawValue,
                     size: m.toggleIcon,
-                    inactiveColor: Color(PlayerMetrics.inactive)
+                    inactiveColor: secondaryColor
                 )
                 .frame(width: m.toggleFrame, height: m.toggleFrame)
                 .contentShape(Rectangle())
@@ -1249,7 +1315,7 @@ struct FullPlayerView: View {
             Spacer(minLength: 0)
             Button { engine.toggleShuffle() } label: {
                 PlayerToggleIcon(icon: .shuffle, active: engine.shuffle, stateKey: "\(engine.shuffle)",
-                                 size: m.toggleIcon, inactiveColor: Color(PlayerMetrics.inactive))
+                                 size: m.toggleIcon, inactiveColor: secondaryColor)
                     .frame(width: m.toggleFrame, height: m.toggleFrame)
                     .contentShape(Rectangle())
             }
@@ -1262,7 +1328,7 @@ struct FullPlayerView: View {
     private func skipIcon(_ icon: IconName) -> some View {
         let m = PlayerMetrics.Bottom.Transport.self
         return SonarIcon(icon, filled: true, size: m.skipIcon)
-            .foregroundStyle(Color(m.skipColor))
+            .foregroundStyle(primaryColor)
             .frame(width: m.skipFrame, height: m.skipFrame)
             .contentShape(Rectangle())
     }
@@ -1278,9 +1344,11 @@ struct FullPlayerView: View {
         case .circle:
             SonarIcon(engine.isPlaying ? .pause : .play, filled: true, size: m.playIcon)
                 .contentTransition(.opacity)
-                .foregroundStyle(Color(m.playIconColor))
+                .foregroundStyle(onArt ? Color(m.playIconColor) : Theme.isLight ? Theme.text : Color.black)
                 .frame(width: m.playCircle, height: m.playCircle)
-                .background(Color(m.playCircleFill), in: Circle())
+                // на картинке — белый круг макета; в «Обычном» и «Пластинке» — как было до Д4 (тема)
+                .background(onArt ? Color(m.playCircleFill) : Theme.isLight ? Color.black.opacity(0.08) : Color.white,
+                            in: Circle())
                 .transition(.scale(scale: 0.8).combined(with: .opacity))
         case .square:
             SonarIcon(engine.isPlaying ? .pause : .play, filled: true, size: 34)

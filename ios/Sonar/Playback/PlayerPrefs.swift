@@ -213,7 +213,8 @@ enum TitleAlign: String, PlayerChoice {
     case left, center, right
 
     static let key = "player.title_align"
-    static let fallback = TitleAlign.center
+    /// По умолчанию слева, как в макете «Д4» (PLAYER_D4 §2.3); сохранённое явно значение не меняется.
+    static let fallback = TitleAlign.left
 
     var title: String {
         switch self {

@@ -28,7 +28,7 @@ final class PlayerSettingsTests: XCTestCase {
         XCTAssertTrue(settings.bool(Equalizer.enabledKey))
         XCTAssertEqual(Equalizer.parse(settings.string(Equalizer.gainsKey)), Equalizer.flat)
         XCTAssertEqual(PlayerStyle.current(settings), .large, "на iPhone — обложка на весь экран, как было")
-        XCTAssertEqual(TitleAlign.current(settings), .center)
+        XCTAssertEqual(TitleAlign.current(settings), .left, "по умолчанию слева, как в макете «Д4»")
         XCTAssertEqual(SliderStyle.current(settings), .normal)
         XCTAssertEqual(PlayButtonStyle.current(settings), .circle)
         XCTAssertTrue(settings.bool("player.artist_avatars"))
@@ -48,6 +48,16 @@ final class PlayerSettingsTests: XCTestCase {
         XCTAssertEqual(SliderStyle.from(""), .normal)
         XCTAssertEqual(PlayerBackground.from("cover_color"), .cover_color)
         XCTAssertEqual(RestoreMode.from("everything"), .queue)
+    }
+
+    func testSavedTitleAlignIsKept() {
+        // умолчание «слева» не трогает тех, у кого выбор сохранён явно
+        let settings = store()
+        TitleAlign.center.save(settings)
+        XCTAssertEqual(TitleAlign.current(settings), .center)
+        TitleAlign.right.save(settings)
+        XCTAssertEqual(TitleAlign.current(settings), .right)
+        XCTAssertEqual(TitleAlign.from("мусор"), .left, "неизвестное значение — умолчание")
     }
 
     func testQualityReadsOldIPhoneValue() {

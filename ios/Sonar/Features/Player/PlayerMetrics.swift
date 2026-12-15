@@ -148,6 +148,11 @@ enum PlayerMetrics {
         static let moreIcon: CGFloat = 26 // PLAYER_D4 §2.2
         /// Верх шапки ниже верхней безопасной зоны.
         static let topOffset: CGFloat = 11 // PLAYER_D4 §2.2
+        /// Капсула контекста не ближе к краю экрана, чем ⌄ / ⋮ (край 12 + рамка 44 = 56): кнопки не задеваются.
+        static var contextSideInset: CGFloat { backEdge + backFrame } // PLAYER_D4 §3.1 (решение для §2.2)
+        /// Верхнее затемнение «Большого» под шапкой: от самого верха экрана `rgba(6,14,24,.7)` → прозрачный.
+        static let topScrimColor = RGBA(6, 14, 24, 0.7) // PLAYER_D4 §2.4 (макет)
+        static let topScrimHeight: CGFloat = 170 // PLAYER_D4 §2.4 (макет)
     }
 
     /// Блок «Далее» + название + исполнитель (PLAYER_D4 §2.3).
@@ -186,6 +191,9 @@ enum PlayerMetrics {
         static let shadow2Y: CGFloat = 1 // PLAYER_D4 §2.3
         static let shadow2Blur: CGFloat = 16 // PLAYER_D4 §2.3
         static let shadow2Alpha: Double = 0.5 // PLAYER_D4 §2.3
+        /// `radius` теней SwiftUI из CSS-размытия макета: радиус — половина размытия.
+        static var shadow1Radius: CGFloat { shadow1Blur / 2 } // PLAYER_D4 §2.3
+        static var shadow2Radius: CGFloat { shadow2Blur / 2 } // PLAYER_D4 §2.3
         /// Зазор до полосы прогресса.
         static let toBar: CGFloat = 27 // PLAYER_D4 §2.3
     }
