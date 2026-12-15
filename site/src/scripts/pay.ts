@@ -1,6 +1,6 @@
 // Живая часть /pay: выбор из `?plan=&period=&u=`, пересчёт цен с анимацией, адрес страницы в такт выбору
 // (ссылкой можно поделиться), шторка сводки на телефоне. Логика цен — `lib/plans.ts` (покрыта тестами).
-import { dayLabel } from '../lib/account'
+import { dayLabel, fillDate } from '../lib/account'
 import { allowedPlan, isPlanLocked, readAccountSession, type AccountSession } from '../lib/account-subscription'
 import { readWho } from '../lib/header-session'
 import { blockReason, ownStatus, type BlockReason } from '../lib/pay-block'
@@ -326,7 +326,7 @@ function resultText(strings: PayStrings, view: OrderView, slow: boolean): string
   if (view.state === 'paid') {
     if (!view.until) return strings.result.paidNoDate.replace('{u}', view.username)
     const date = new Date(view.until).toLocaleDateString(strings.locale, { day: 'numeric', month: 'long', year: 'numeric' })
-    return strings.result.paid.replace('{u}', view.username).replace('{date}', date)
+    return fillDate(strings.result.paid.replace('{u}', view.username), date)
   }
   if (view.state === 'pending') return slow ? strings.result.slow : strings.result.pending
   return strings.result[view.state]

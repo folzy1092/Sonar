@@ -6,6 +6,7 @@ import {
   apiErrorKind,
   avatarLetter,
   dayLabel,
+  fillDate,
   errorCode,
   localImage,
   maskKey,
@@ -223,5 +224,22 @@ describe('даты и ссылки', () => {
     expect(profilePath('pl', '@Folzy')).toBe('/pl/@folzy')
     expect(profilePath('ru', 'не ник!')).toBeNull()
     expect(profilePath('ru', '')).toBeNull()
+  })
+})
+
+describe('fillDate', () => {
+  it('дата с точкой в конце не даёт двух точек', () => {
+    expect(fillDate('до {date}. Дальше', '17 марта 2027 г.')).toBe('до 17 марта 2027 г. Дальше')
+  })
+  it('дата без точки — точка шаблона остаётся', () => {
+    expect(fillDate('until {date}. Restart', 'March 17, 2027')).toBe('until March 17, 2027. Restart')
+  })
+  it('без точки после даты — просто подстановка', () => {
+    expect(fillDate('до {date}: тариф', '17 марта 2027 г.')).toBe('до 17 марта 2027 г.: тариф')
+  })
+  it('настоящая дата ru и uk из dayLabel', () => {
+    const ms = Date.UTC(2027, 2, 17, 12)
+    expect(fillDate('до {date}.', dayLabel(ms, 'ru'))).not.toContain('..')
+    expect(fillDate('до {date}.', dayLabel(ms, 'uk'))).not.toContain('..')
   })
 })

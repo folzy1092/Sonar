@@ -208,6 +208,12 @@ export function dayLabel(ms: number, lang: Lang, timeZone?: string): string {
   return new Intl.DateTimeFormat(lang, { day: 'numeric', month: 'long', year: 'numeric', timeZone }).format(new Date(ms))
 }
 
+/** Подставить дату в шаблон: если дата кончается точкой («17 марта 2027 г.»), а в шаблоне после `{date}` своя
+ *  точка, вторую не ставим — без «г..». */
+export function fillDate(template: string, date: string): string {
+  return template.replace('{date}.', date.endsWith('.') ? date : `${date}.`).replace('{date}', date)
+}
+
 /** Публичный профиль: `/@ник` для русского, `/<язык>/@ник` для остальных; ника нет — `null`. */
 export function profilePath(lang: Lang, username: string): string | null {
   const name = normalizeUsername(username)

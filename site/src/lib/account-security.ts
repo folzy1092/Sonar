@@ -3,7 +3,7 @@
 // проверка ника при удалении. Живая часть — scripts/account-security.ts. Ответам сервера не доверяем: кривое поле —
 // пустое значение, страница не падает.
 import type { Lang } from '../i18n'
-import { dayLabel, errorCode, readTelegramStart, type TelegramStart } from './account'
+import { dayLabel, fillDate, errorCode, readTelegramStart, type TelegramStart } from './account'
 import { readDeepStatus, type DeepStatus } from './account-subscription'
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
@@ -232,5 +232,5 @@ export function nickMatches(typed: string, username: string): boolean {
  *  а также место в чужой — пустая строка (терять нечего). `template` — «… Deep до {date} …». */
 export function deleteDeepNote(deep: DeepStatus, now: number, lang: Lang, template: string): string {
   if (!deep.deep || deep.via !== 'own' || deep.until === null || deep.until <= now) return ''
-  return template.replace('{date}', dayLabel(deep.until, lang))
+  return fillDate(template, dayLabel(deep.until, lang))
 }
