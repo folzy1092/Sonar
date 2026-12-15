@@ -15,12 +15,8 @@ struct FullPlayerView: View {
     @Environment(SettingsStore.self) private var settings
     /// Плеер закрывает флаг в Router, а не `dismiss` окружения — тот в этом месте не срабатывал (плеер не закрывался).
     @Environment(Router.self) private var router
-    /// Карусель обложек (COMMUNITY Э9): сдвиг под пальцем и пружина доезда; соседние обложки — на ±шаг.
-    @State private var coverShift: CGFloat = 0
-    /// Палец на экране: GestureState сам гаснет и при прерванном жесте (без onEnded) — тогда сдвиг возвращаем сами.
+    /// Палец на экране: GestureState сам гаснет и при прерванном жесте (без onEnded) — тогда сдвиг вниз возвращаем сами.
     @GestureState private var dragging = false
-    /// Отпустили и карусель доезжает своей пружиной — «прерванный жест» её не перебивает.
-    @State private var coverSettling = false
     /// Тап по обложке — пауза: обложка чуть сжимается и возвращается.
     @State private var tapSqueeze = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -183,11 +179,8 @@ struct FullPlayerView: View {
                 .onChanged { value in
                     let dx = value.translation.width, dy = value.translation.height
                     if onCover(value.startLocation), abs(dx) > abs(dy), !showLyrics {
-                        // карусель: обложка идёт за пальцем 1:1, с края видна соседняя; соседа нет или жест в эту
-                        // сторону не смена трека — тянется с сопротивлением
-                        let direction: SwipeDirection = dx < 0 ? .left : .right
-                        coverSettling = false
-                        coverShift = CoverCarousel.offset(dx: dx, width: coverFrame.width, free: carouselFree(direction))
+                        // вбок по обложке ничего не едет и соседний трек не виден: засчитанный свайп сменит трек
+                        // плавным затуханием (просьба владельца 2026-12-15)
                         dragDown = 0
                     } else {
                         dragDown = dy
@@ -196,31 +189,25 @@ struct FullPlayerView: View {
                 .onEnded { value in
                     let dx = value.translation.width, dy = value.translation.height
                     if onCover(value.startLocation), !showLyrics, abs(dx) > abs(dy) {
-                        coverReleased(dx: dx, predicted: value.predictedEndTranslation.width, velocity: value.velocity.width)
+                        coverReleased(dx: dx, predicted: value.predictedEndTranslation.width)
                         withAnimation(Motion.spring) { dragDown = 0 }
                         return
                     }
                     if dy > 140, abs(dy) > abs(dx) {
                         close()
                     }
-                    // не дотянули — обложка возвращается пружиной (единственная анимация здесь)
-                    withAnimation(Motion.spring) {
-                        dragDown = 0
-                        coverShift = 0
-                    }
+                    // не дотянули — плеер возвращается пружиной (единственная анимация здесь)
+                    withAnimation(Motion.spring) { dragDown = 0 }
                 },
             // в тексте вертикальный жест — прокрутка строк, закрывать плеер нельзя
             including: showLyrics ? .subviews : .all
         )
         .onChange(of: dragging) { _, now in
             guard !now else { return }
-            // жест прервали без onEnded (смена трека, системный жест) — следующий проход: никто не повёз — на место
+            // жест прервали без onEnded (смена трека, системный жест) — плеер на место
             Task {
-                guard !coverSettling, coverShift != 0 || dragDown != 0 else { return }
-                withAnimation(Motion.spring) {
-                    coverShift = 0
-                    dragDown = 0
-                }
+                guard dragDown != 0 else { return }
+                withAnimation(Motion.spring) { dragDown = 0 }
             }
         }
         .animation(.easeInOut(duration: 0.45), value: showLyrics)
@@ -347,90 +334,32 @@ struct FullPlayerView: View {
         coverFrame.insetBy(dx: -8, dy: -8).contains(point)
     }
 
-    // MARK: - Карусель обложек (COMMUNITY Э9 п.3)
+    // MARK: - Смена трека свайпом по обложке
 
-    /// Страница карусели: id — ref трека, чтобы при смене трека вид соседа становился текущим, а не грузился заново.
-    private struct CoverPage: Identifiable {
-        /// Обычно — ref (при смене трека вид соседа становится текущим и не грузит обложку заново); тот же трек
-        /// соседом (дубль в очереди, повтор из двух) — ref + место, отдельная страница без прыжка.
-        let id: String
-        let url: String?
-        /// −1 — слева, 0 — текущая, 1 — справа.
-        let slot: Int
-    }
+    /// Длительность затухания старой обложки в новую (и фона «Большого»).
+    private static let swipeFade = 0.45
 
-    /// Текущая обложка и соседи по сторонам (куда уйдёт свайп по `Gestures`). «Меньше движения» — без соседей.
-    private var coverPages: [CoverPage] {
-        guard let current = engine.current else { return [] }
-        var pages = [CoverPage(id: current.ref, url: current.coverURL, slot: 0)]
-        guard !reduceMotion else { return pages }
-        for direction in [SwipeDirection.left, .right] {
-            guard let track = engine.neighbor(for: Gestures.action(settings, .player, direction)) else { continue }
-            let slot = CoverCarousel.slot(direction)
-            let id = CoverCarousel.pageID(track.ref, slot: slot, taken: pages.map(\.id))
-            pages.append(CoverPage(id: id, url: track.coverURL, slot: slot))
-        }
-        return pages
-    }
-
-    /// В эту сторону карусель едет свободно: жест — смена трека и сосед есть.
-    private func carouselFree(_ direction: SwipeDirection) -> Bool {
-        engine.neighbor(for: Gestures.action(settings, .player, direction)) != nil
-    }
-
-    /// Обложки каруселью: каждая — на своём шаге от текущей.
-    private func carousel<Page: View>(@ViewBuilder _ page: @escaping (CoverPage) -> Page) -> some View {
-        let step = CoverCarousel.step(width: coverFrame.width)
-        return ZStack {
-            ForEach(coverPages) { item in
-                page(item)
-                    .offset(x: reduceMotion ? 0 : coverShift + CGFloat(Double(item.slot) * step))
-                    .transition(.opacity)
-            }
+    /// Текущая обложка. Смена трека внутри `withAnimation` — прежняя гаснет, новая проявляется (`id` по ref); соседей
+    /// нет и обложка за пальцем не едет (решение владельца 2026-12-15, прежняя карусель убрана).
+    private func coverPage<Page: View>(@ViewBuilder _ page: @escaping (String?) -> Page) -> some View {
+        ZStack {
+            page(engine.current?.coverURL)
+                .id(engine.current?.ref)
+                .transition(.opacity)
         }
     }
 
-    /// Отпустили палец на обложке. Засчитано и есть сосед — трек меняется сразу, а карусель доезжает пружиной со
-    /// скоростью пальца; засчитан лайк — лайк и назад; не засчитано — пружиной на место.
-    private func coverReleased(dx: Double, predicted: Double, velocity: Double) {
-        coverSettling = true
-        let width = coverFrame.width
-        let direction = CoverSwipe.direction(dx: dx, predicted: predicted, width: width)
+    /// Отпустили палец на обложке. Засчитано и есть сосед — трек меняется сразу (звук не ждёт), обложка и фон плавно
+    /// затухают в новые; засчитан лайк — лайк; не засчитано — ничего.
+    private func coverReleased(dx: Double, predicted: Double) {
+        let direction = CoverSwipe.direction(dx: dx, predicted: predicted, width: coverFrame.width)
         let action = direction.map { Gestures.action(settings, .player, $0) } ?? .off
-        if let direction, (action == .next || action == .previous), engine.neighbor(for: action) != nil {
+        if action == .next || action == .previous, engine.neighbor(for: action) != nil {
             Haptics.tap()
-            if reduceMotion {
-                // без сдвига: перекрёстная смена прозрачности
-                coverShift = 0
-                withAnimation(.easeInOut(duration: 0.25)) { engine.swipe(to: action) }
-                coverSettling = false
-                return
-            }
-            // трек — сразу (звук не ждёт анимации); сосед стал текущим там же, где стоял, — без рывка
-            var still = Transaction()
-            still.disablesAnimations = true
-            withTransaction(still) {
-                coverShift = CoverCarousel.rebased(shift: coverShift, direction: direction, width: width)
-                engine.swipe(to: action)
-            }
-            settleCover(velocity: velocity)
+            withAnimation(.easeInOut(duration: Self.swipeFade)) { engine.swipe(to: action) }
             return
         }
         if direction != nil, action == .like { GestureRunner.perform(action, track: engine.current) }
-        settleCover(velocity: velocity)
-    }
-
-    /// Карусель доезжает до 0 пружиной: скорость пальца подхватывается, быстрый бросок — короче.
-    private func settleCover(velocity: Double) {
-        let spring = Animation.interpolatingSpring(
-            duration: CoverCarousel.duration(velocity: velocity), bounce: 0,
-            initialVelocity: CoverCarousel.relativeVelocity(velocity, from: coverShift, to: 0))
-        // следующий проход: смена трека без анимации уже применилась, пружина стартует с места, где стоит обложка
-        Task { @MainActor in
-            withAnimation(spring) { coverShift = 0 }
-            try? await Task.sleep(for: .seconds(CoverCarousel.slowDuration))
-            coverSettling = false
-        }
     }
 
     /// Между шапкой и названием: у «Большого» — прозрачная область поверх обложки-фона, у «Обычного» —
@@ -442,9 +371,9 @@ struct FullPlayerView: View {
                 Color.clear
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             case .standard:
-                // смена трека кнопкой — без «отскока» и затухания (IOS_COMPACT Э5); свайпом — карусель (Э9)
-                carousel { page in
-                    CoverImage(url: page.url, cornerRadius: 22)
+                // смена трека кнопкой — без «отскока» и затухания (IOS_COMPACT Э5); свайпом — затухание
+                coverPage { url in
+                    CoverImage(url: url, cornerRadius: 22)
                         .aspectRatio(1, contentMode: .fit)
                         .shadow(color: .black.opacity(0.45), radius: 24, y: 12)
                         .padding(.horizontal, 10)
@@ -471,9 +400,9 @@ struct FullPlayerView: View {
             let angle = spinBase + (spinStart.map { context.date.timeIntervalSince($0) } ?? 0) * Self.spinSpeed
             GeometryReader { proxy in
                 let side = min(proxy.size.width, proxy.size.height)
-                // соседи в карусели вращаются вместе с текущей — при смене трека пластинка не дёргается
-                carousel { page in
-                    CoverImage(url: page.url, cornerRadius: side / 2)
+                // новая обложка вращается с тем же углом — при смене трека пластинка не дёргается
+                coverPage { url in
+                    CoverImage(url: url, cornerRadius: side / 2)
                         .frame(width: side, height: side)
                         .clipShape(Circle())
                         .rotationEffect(.degrees(angle))
@@ -825,9 +754,9 @@ struct FullPlayerView: View {
         GeometryReader { proxy in
             let cover = CoverImage(url: engine.current?.coverURL, cornerRadius: 0)
                 .frame(width: proxy.size.width, height: proxy.size.height)
-                // фон «Большой» и есть обложка: при свайпе едет чуть-чуть, а смена трека — сразу, без затухания (Э5)
-                .offset(x: coverShift * 0.2)
+                // фон «Большой» и есть обложка: смена трека кнопкой — сразу (Э5), свайпом по обложке — затухание
                 .id(engine.current?.ref)
+                .transition(.opacity)
             ZStack {
                 Color.black
                 cover
