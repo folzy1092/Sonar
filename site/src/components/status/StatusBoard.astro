@@ -36,6 +36,7 @@ const strings = {
   rowUptime: t('Аптайм {pct}'),
   barsLabel: t('{name}: аптайм за 30 дней — {pct}'),
   noIncidents: t('За 30 дней сбоев не было.'),
+  incidentOngoing: t('идёт сейчас'),
 }
 
 const legend = [
@@ -95,10 +96,13 @@ const legend = [
     <div class="card incidents">
       <p class="incidents__empty" data-incidents-empty>
         <Icon name="mc:history-line" size={20} />
-        <span data-incidents-text>{t('Загружаем журнал: каждый день со сбоем появится здесь с тем, что и насколько не работало.')}</span>
+        <span data-incidents-text>{t('Загружаем журнал: каждый сбой появится здесь с тем, что и сколько не работало.')}</span>
       </p>
       <ol class="incidents__list" data-incidents hidden></ol>
     </div>
+    <p class="incidents__note">
+      {t('В журнал попадают перебои от 15 минут. Медленные ответы и отказы чужих сервисов нашему серверу сбоем не считаем.')}
+    </p>
   </section>
 
   <script type="application/json" data-status-strings set:html={JSON.stringify(strings)} />
@@ -162,6 +166,7 @@ const legend = [
   }
 
   .incidents { padding: clamp(16px, 2.4vw, 22px); }
+  .incidents__note { margin: 12px 0 0; font-size: 13px; color: var(--text-3); max-width: 62ch; }
   .incidents__empty { display: flex; gap: 12px; align-items: flex-start; margin: 0; color: var(--text-2); }
   .incidents__empty :global(svg) { flex: none; margin-top: 2px; color: var(--text-3); }
   .incidents__list { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }

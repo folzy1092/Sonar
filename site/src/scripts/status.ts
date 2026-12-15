@@ -3,15 +3,18 @@
 import { pluralIndex, type Lang } from '../i18n'
 import {
   HISTORY_DAYS,
-  UPTIME_OK,
+  UPTIME_DEGRADED,
   averageUptime,
+  formatDuration,
   formatUptime,
   lastDays,
   minutesSince,
   parseHistory,
+  parseIncidents,
   parseStatus,
   uptimeState,
   type HistoryDay,
+  type Incident,
   type State,
   type StatusReport,
 } from '../lib/status'
@@ -27,6 +30,7 @@ interface Strings {
   rowUptime: string
   barsLabel: string
   noIncidents: string
+  incidentOngoing: string
 }
 
 const REFRESH_MS = 60_000
@@ -132,21 +136,64 @@ function renderRow(row: HTMLElement, s: Strings, locale: string, report: StatusR
   })
 }
 
-/** «История сбоев» — дни, где аптайм сервиса ниже нормы, от свежих к старым. */
-function renderIncidents(root: HTMLElement, s: Strings, locale: string, history: readonly HistoryDay[]): void {
+interface IncidentLine {
+  /** Дата начала, `YYYY-MM-DD` (UTC). */
+  readonly date: string
+  readonly text: string
+}
+
+/** Список из `incidents` сервера: порядок серверный, id, которых нет на странице, пропускаются. */
+function incidentLines(
+  incidents: readonly Incident[],
+  names: ReadonlyMap<string, string>,
+  s: Strings,
+  locale: string,
+): IncidentLine[] {
+  return incidents.flatMap((inc): IncidentLine[] => {
+    const name = names.get(inc.id)
+    if (name === undefined) return []
+    const base = `${name} · ${formatDuration(inc.minutes, locale)}`
+    return [
+      {
+        date: new Date(inc.from).toISOString().slice(0, 10),
+        text: inc.ongoing ? `${base} · ${s.incidentOngoing}` : base,
+      },
+    ]
+  })
+}
+
+/** Старый сервер без `incidents`: дни, где аптайм сервиса ниже порога «сбой», от свежих к старым. */
+function incidentLinesFromDays(
+  history: readonly HistoryDay[],
+  names: ReadonlyMap<string, string>,
+  locale: string,
+): IncidentLine[] {
+  return [...history]
+    .sort((a, b) => b.date.localeCompare(a.date))
+    .flatMap((day) =>
+      Object.entries(day.items)
+        // пока сервер не прислал `incidents`: «день с процентом» только для настоящих просадок
+        .filter(([id, pct]) => names.has(id) && pct < UPTIME_DEGRADED)
+        .map(([id, pct]) => ({ date: day.date, text: `${names.get(id) ?? id} — ${formatUptime(pct, locale)}` })),
+    )
+}
+
+/** «История сбоев» — настоящие сбои с длительностью (`incidents`), свежие сверху. */
+function renderIncidents(
+  root: HTMLElement,
+  s: Strings,
+  locale: string,
+  history: readonly HistoryDay[],
+  serverIncidents: readonly Incident[] | null,
+): void {
   const list = root.querySelector<HTMLOListElement>('[data-incidents]')
   const empty = root.querySelector<HTMLElement>('[data-incidents-empty]')
   const emptyText = root.querySelector<HTMLElement>('[data-incidents-text]')
   if (!list || !empty || !emptyText) return
   const names = new Map(rows(root).map((r) => [r.dataset.row ?? '', rowName(r)]))
   const dateFmt = new Intl.DateTimeFormat(locale, { day: 'numeric', month: 'long', timeZone: 'UTC' })
-  const incidents = [...history]
-    .sort((a, b) => b.date.localeCompare(a.date))
-    .flatMap((day) =>
-      Object.entries(day.items)
-        .filter(([id, pct]) => names.has(id) && pct < UPTIME_OK)
-        .map(([id, pct]) => ({ date: day.date, name: names.get(id) ?? id, pct })),
-    )
+  const incidents =
+    serverIncidents === null ? incidentLinesFromDays(history, names, locale) : incidentLines(serverIncidents, names, s, locale)
   list.replaceChildren(
     ...incidents.map((inc, i) => {
       const li = document.createElement('li')
@@ -155,7 +202,7 @@ function renderIncidents(root: HTMLElement, s: Strings, locale: string, history:
       time.dateTime = inc.date
       time.textContent = dateFmt.format(new Date(`${inc.date}T00:00:00Z`))
       const what = document.createElement('span')
-      what.textContent = `${inc.name} — ${formatUptime(inc.pct, locale)}`
+      what.textContent = inc.text
       li.append(time, what)
       return li
     }),
@@ -176,7 +223,7 @@ async function refresh(root: HTMLElement, s: Strings, lang: Lang, locale: string
     const days = parseHistory(history)
     renderBanner(root, s, lang, locale, report)
     for (const row of rows(root)) renderRow(row, s, locale, report, days)
-    renderIncidents(root, s, locale, days)
+    renderIncidents(root, s, locale, days, parseIncidents(history))
   } catch (err) {
     console.warn('Sonar status:', err)
     renderBanner(root, s, lang, locale, null)

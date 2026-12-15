@@ -3,10 +3,12 @@ import {
   SERVICE_GROUPS,
   SONAR_ROWS,
   averageUptime,
+  formatDuration,
   formatUptime,
   lastDays,
   minutesSince,
   parseHistory,
+  parseIncidents,
   parseStatus,
   uptimeState,
 } from './status'
@@ -68,6 +70,65 @@ describe('parseHistory', () => {
   it('returns an empty list for anything else', () => {
     expect(parseHistory(undefined)).toEqual([])
     expect(parseHistory({ days: 'no' })).toEqual([])
+  })
+})
+
+describe('parseIncidents', () => {
+  const valid = { id: 'youtube', from: 1_797_000_000_000, to: 1_797_001_800_000, minutes: 30, ongoing: false }
+
+  it('returns null when the server sent no incidents field or not an array', () => {
+    expect(parseIncidents({ days: [] })).toBeNull()
+    expect(parseIncidents({ days: [], incidents: 'no' })).toBeNull()
+    expect(parseIncidents({ incidents: {} })).toBeNull()
+    expect(parseIncidents(null)).toBeNull()
+  })
+
+  it('reads valid incidents in server order', () => {
+    const second = { ...valid, id: 'api', ongoing: true }
+    expect(parseIncidents({ incidents: [valid, second] })).toEqual([valid, second])
+    expect(parseIncidents({ incidents: [] })).toEqual([])
+  })
+
+  it('drops broken elements', () => {
+    const list = parseIncidents({
+      incidents: [
+        valid,
+        'junk',
+        null,
+        { ...valid, id: 7 },
+        { ...valid, from: 'x' },
+        { ...valid, to: Number.NaN },
+        { ...valid, minutes: -1 },
+        { ...valid, minutes: undefined },
+      ],
+    })
+    expect(list).toEqual([valid])
+  })
+
+  it('treats a missing or non-boolean ongoing as false', () => {
+    const { ongoing: _ongoing, ...noFlag } = valid
+    expect(parseIncidents({ incidents: [noFlag, { ...valid, ongoing: 'yes' }] })?.map((i) => i.ongoing)).toEqual([
+      false,
+      false,
+    ])
+  })
+})
+
+describe('formatDuration', () => {
+  it('shows minutes under an hour', () => {
+    expect(formatDuration(15, 'ru-RU')).toMatch(/15/)
+  })
+
+  it('shows whole hours without a zero-minutes tail', () => {
+    const text = formatDuration(60, 'ru-RU')
+    expect(text).toMatch(/1/)
+    expect(text).not.toMatch(/0\s*мин/)
+  })
+
+  it('shows hours and the remaining minutes', () => {
+    const text = formatDuration(75, 'ru-RU')
+    expect(text).toMatch(/1/)
+    expect(text).toMatch(/15/)
   })
 })
 

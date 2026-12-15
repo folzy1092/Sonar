@@ -133,6 +133,39 @@ export function parseHistory(json: unknown): readonly HistoryDay[] {
   })
 }
 
+/** Сбой сервиса из `incidents` ответа `GET /status/history`: `from`/`to` — мс UTC, `minutes` — длительность. */
+export interface Incident {
+  readonly id: string
+  readonly from: number
+  readonly to: number
+  readonly minutes: number
+  readonly ongoing: boolean
+}
+
+/** Список сбоев из ответа истории; поля нет или оно не массив (старый сервер) — null; битые элементы отбрасываются. */
+export function parseIncidents(json: unknown): readonly Incident[] | null {
+  if (!isRecord(json) || !Array.isArray(json.incidents)) return null
+  return json.incidents.flatMap((inc): Incident[] => {
+    if (!isRecord(inc) || typeof inc.id !== 'string') return []
+    const from = finiteOrNull(inc.from)
+    const to = finiteOrNull(inc.to)
+    const minutes = finiteOrNull(inc.minutes)
+    if (from === null || to === null || minutes === null || minutes < 0) return []
+    return [{ id: inc.id, from, to, minutes, ongoing: inc.ongoing === true }]
+  })
+}
+
+/** «25 мин» или «1 ч 15 мин» — единицы только из Intl. */
+export function formatDuration(minutes: number, locale: string): string {
+  const unit = (n: number, u: 'hour' | 'minute') =>
+    new Intl.NumberFormat(locale, { style: 'unit', unit: u, unitDisplay: 'short' }).format(n)
+  const total = Math.max(0, Math.round(minutes))
+  if (total < 60) return unit(total, 'minute')
+  const hours = Math.floor(total / 60)
+  const rest = total % 60
+  return rest === 0 ? unit(hours, 'hour') : `${unit(hours, 'hour')} ${unit(rest, 'minute')}`
+}
+
 /** Цвет полоски дня по аптайму; дня нет в истории — «Нет данных». */
 export function uptimeState(pct: number | null | undefined): State {
   if (pct === null || pct === undefined) return 'none'
