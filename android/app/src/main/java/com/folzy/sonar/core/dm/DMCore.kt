@@ -90,7 +90,7 @@ object DMCore {
     /** Как `encodeURI` на ПК: буквы, цифры и `;,/?:@&=+$-_.!~*'()#` остаются как есть. */
     private const val URI_KEPT = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789;,/?:@&=+$-_.!~*'()#"
 
-    private val linkPattern = Regex("""(?iU)sonar://(track|album|playlist|room|user)/([^\s<>"'`]+)""")
+    private val linkPattern = Regex("""(?iu)sonar://(track|album|playlist|room|user)/([^\s<>"'`]+)""")
 
     /** Убрать сообщения старше срока хранения — так же их стирает сервер. */
     fun dropExpired(messages: List<DMMessage>, now: Long): List<DMMessage> =
