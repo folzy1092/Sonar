@@ -6,20 +6,21 @@ import Download from '../../components/home/Download.astro'
 import Features from '../../components/home/Features.astro'
 import Hero from '../../components/home/Hero.astro'
 import Shots from '../../components/home/Shots.astro'
-import { langParam, langPaths, useT } from '../../i18n'
+import { langParam, langPaths } from '../../i18n'
 import Base from '../../layouts/Base.astro'
+import { homeSeo } from '../../lib/seo'
 
 export const getStaticPaths = langPaths
 
 const lang = langParam(Astro.params.lang)
-const { t } = useT(lang)
+const seo = homeSeo(lang)
 ---
 
 <Base
   lang={lang}
   path="/"
-  title="Sonar"
-  description={t('Музыкальный плеер для Windows, iPhone и Android: SoundCloud, Яндекс Музыка, YouTube Music и Spotify в одном месте, свои лайки и плейлисты, Sonar Mix и тексты песен.')}
+  title={seo.title}
+  description={seo.description}
 >
   <Hero lang={lang} />
   <Shots lang={lang} />

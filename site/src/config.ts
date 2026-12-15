@@ -14,3 +14,14 @@ export const LINKS = {
   botReport: 'https://t.me/SonarMusicApp?start=report',
   botSupport: 'https://t.me/SonarMusicApp?start=support',
 } as const
+
+/** Постоянные строки для разметки поисковиков (JSON-LD главной, `lib/seo.ts`). */
+export const SITE_NAME = 'Sonar'
+export const SITE_ALT_NAMES = ['Sonar player', 'Sonar плеер', 'Sonar плеєр', 'Sonar music player'] as const
+export const APP_CATEGORY = 'MultimediaApplication'
+export const APP_OS = 'Windows, iOS, Android'
+export const SITE_SAME_AS = [LINKS.channel, LINKS.bot] as const
+
+/** Подтверждение владельца сайта в Google, Яндексе и Bing. Значение вписывает владелец; пустое — тег не выводится.
+ *  Яндекс уже подтверждён файлом `public/yandex_aa8269024316c628.html`, google — `public/google6d691e5e2a659d22.html`. */
+export const VERIFY = { google: '', yandex: '', bing: '' }
