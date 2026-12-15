@@ -4,7 +4,7 @@ import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, test } from 'vitest'
 import { DICTS } from '.'
-import { ADDS, KEEPS } from '../data/together'
+import { COMPARE_ROWS } from '../data/together'
 import { FAQ } from '../content/faq'
 import { LEGAL_DOCS } from '../content/legal'
 import { LICENSE_GROUPS } from '../content/licenses'
@@ -48,8 +48,7 @@ function dataKeys(): string[] {
     ...LICENSE_GROUPS.flatMap((g) => [g.title, ...g.items.flatMap((i) => (i.note ? [i.note] : []))]),
     ...Object.values(SERVICE_NAMES),
     ...PERKS,
-    ...KEEPS,
-    ...ADDS,
+    ...COMPARE_ROWS.map((r) => r.text),
     ...SONAR_ROWS.map((r) => r.name),
     ...SERVICE_GROUPS.flatMap((g) => [g.title, ...g.rows.map((r) => r.name)]),
   ]

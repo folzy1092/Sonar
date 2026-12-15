@@ -1,28 +1,34 @@
 import { describe, expect, it } from 'vitest'
-import { ADDS, KEEPS } from './together'
+import { COMPARE_COLUMNS, COMPARE_ROWS } from './together'
 
-const ALL = [...KEEPS, ...ADDS]
+const TEXTS = COMPARE_ROWS.map((r) => r.text)
 
-describe('блок «Сервисы те же, плеер один»', () => {
-  it('списки не пустые', () => {
-    expect(KEEPS.length).toBeGreaterThan(0)
-    expect(ADDS.length).toBeGreaterThan(0)
+describe('таблица «Сервисы те же, плеер один»', () => {
+  it('строки не пустые и уникальны', () => {
+    expect(TEXTS.length).toBeGreaterThan(0)
+    expect(new Set(TEXTS).size).toBe(TEXTS.length)
   })
 
-  it('все строки уникальны', () => {
-    expect(new Set(ALL).size).toBe(ALL.length)
+  it('в каждой строке заполнены все столбцы', () => {
+    for (const row of COMPARE_ROWS) {
+      expect(Object.keys(row.has).sort(), row.text).toEqual([...COMPARE_COLUMNS].sort())
+      for (const c of COMPARE_COLUMNS) expect(typeof row.has[c], `${row.text} / ${c}`).toBe('boolean')
+    }
   })
 
-  it('нет длинных тире', () => {
-    for (const s of ALL) expect(s, s).not.toMatch(/[—–]/)
+  it('нет длинных тире и точек в конце', () => {
+    for (const s of TEXTS) {
+      expect(s, s).not.toMatch(/[—–]/)
+      expect(s.trim().endsWith('.'), s).toBe(false)
+    }
   })
 
-  it('ни одна строка не кончается точкой', () => {
-    for (const s of ALL) expect(s.trim().endsWith('.'), s).toBe(false)
+  it('не вся таблица про одно «только у Sonar»: есть строка, где то же есть у части сервисов', () => {
+    expect(COMPARE_ROWS.some((r) => r.has.sonar && COMPARE_COLUMNS.some((c) => c !== 'sonar' && r.has[c]))).toBe(true)
   })
 
-  it('все четыре сервиса названы в одном пункте «Добавляет Sonar»', () => {
-    const names = ['SoundCloud', 'Яндекс', 'YouTube Music', 'Spotify']
-    expect(ADDS.some((s) => names.every((n) => s.includes(n)))).toBe(true)
+  it('у Sonar больше половины галочек по строкам', () => {
+    const sonar = COMPARE_ROWS.filter((r) => r.has.sonar).length
+    expect(sonar).toBeGreaterThan(COMPARE_ROWS.length / 2)
   })
 })

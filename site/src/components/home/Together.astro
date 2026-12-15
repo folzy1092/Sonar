@@ -1,10 +1,12 @@
 ---
-// «Сервисы те же, плеер один»: слева что остаётся у самих сервисов, справа что добавляет Sonar. Без таблицы, галочек и
-// крестиков: колонки просто текст. Про чужие сервисы здесь только то, что вписано в `data/together.ts` (решение владельца
-// 2026-12-13: спорное про чужие сервисы не добавлять). Якорь секции прежний, `#compare`.
-import { ADDS, KEEPS } from '../../data/together'
+// «Сервисы те же, плеер один»: таблица, что есть у Sonar и у самих сервисов. Про чужие сервисы здесь только то, что
+// вписано в `data/together.ts` и проверено по их справкам (2026-12-15); где Sonar проигрывает или всё поровну, строки
+// остаются. Якорь секции прежний, `#compare`.
+import { COMPARE_ROWS, type CompareColumn } from '../../data/together'
 import { useT, type Lang } from '../../i18n'
+import Icon from '../Icon.astro'
 import Logo from '../Logo.astro'
+import { SERVICE_NAMES } from '../../lib/services'
 import ServiceIcon, { type ServiceId } from '../ServiceIcon.astro'
 
 interface Props {
@@ -14,7 +16,8 @@ interface Props {
 const { lang } = Astro.props
 const { t } = useT(lang)
 
-const SERVICES: readonly ServiceId[] = ['sc', 'ym', 'yt', 'sp']
+const SERVICES: readonly Exclude<ServiceId, 'am'>[] = ['sc', 'ym', 'yt', 'sp']
+const COLUMNS: readonly CompareColumn[] = ['sonar', ...SERVICES]
 ---
 
 <section id="compare" class="section together" aria-labelledby="together-title">
@@ -27,32 +30,56 @@ const SERVICES: readonly ServiceId[] = ['sc', 'ym', 'yt', 'sp']
       </p>
     </div>
 
-    <div class="together__cols" data-reveal style="--i: 1">
-      <div class="together__col together__col--keeps">
-        <div class="together__title">
-          <span class="together__icons" aria-hidden="true">
-            {SERVICES.map((id) => <ServiceIcon id={id} size={22} />)}
-          </span>
-          <h3>{t('Остаётся у сервиса')}</h3>
-        </div>
-        <ul class="together__list">
-          {KEEPS.map((text) => <li>{t(text)}</li>)}
-        </ul>
-      </div>
-
-      <div class="together__col together__col--adds">
-        <div class="together__title">
-          <span class="together__icons" aria-hidden="true"><Logo size={22} /></span>
-          <h3>{t('Добавляет Sonar')}</h3>
-        </div>
-        <ul class="together__list">
-          {ADDS.map((text) => <li>{t(text)}</li>)}
-        </ul>
-      </div>
+    <div class="cmp" data-reveal style="--i: 1">
+      <table class="cmp__table" aria-labelledby="together-title">
+        <thead>
+          <tr>
+            <th scope="col" class="cmp__what"><span class="sr-only">{t('Возможность')}</span></th>
+            <th scope="col" class="cmp__col cmp__col--sonar">
+              <Logo size={22} />
+              <span class="cmp__name">Sonar</span>
+            </th>
+            {
+              SERVICES.map((id) => (
+                <th scope="col" class="cmp__col">
+                  <ServiceIcon id={id} size={22} />
+                  <span class="cmp__name">{t(SERVICE_NAMES[id])}</span>
+                </th>
+              ))
+            }
+          </tr>
+        </thead>
+        <tbody>
+          {
+            COMPARE_ROWS.map((row) => (
+              <tr>
+                <th scope="row" class="cmp__what">{t(row.text)}</th>
+                {
+                  COLUMNS.map((c) => (
+                    <td class={`cmp__cell${c === 'sonar' ? ' cmp__cell--sonar' : ''}`}>
+                      {row.has[c] ? (
+                        <span class="cmp__yes">
+                          <Icon name="mc:check-line" size={20} />
+                          <span class="sr-only">{t('Есть')}</span>
+                        </span>
+                      ) : (
+                        <span class="cmp__no">
+                          <Icon name="mc:close-line" size={16} />
+                          <span class="sr-only">{t('Нет')}</span>
+                        </span>
+                      )}
+                    </td>
+                  ))
+                }
+              </tr>
+            ))
+          }
+        </tbody>
+      </table>
     </div>
 
     <p class="together__note" data-reveal style="--i: 2">
-      {t('Своего каталога у Sonar нет: музыка играет из твоих сервисов и из твоих файлов. Названия сервисов принадлежат их владельцам.')}
+      {t('Проверено в декабре 2026 по справкам и новостям самих сервисов. Что не удалось подтвердить, в таблицу не вошло. Скорость у Spotify есть только для подкастов и аудиокниг.')}
     </p>
   </div>
 </section>
@@ -60,31 +87,34 @@ const SERVICES: readonly ServiceId[] = ['sc', 'ym', 'yt', 'sp']
 <style>
   .together__head { display: grid; gap: 12px; margin-bottom: clamp(28px, 4vw, 48px); }
 
-  .together__cols { display: grid; grid-template-columns: 1fr; }
-  .together__col { display: grid; align-content: start; gap: 16px; }
-  .together__col--keeps { padding-bottom: 32px; color: var(--text-2); }
-  .together__col--adds { padding-top: 32px; border-top: 1px solid var(--border); color: var(--text); }
+  .cmp { overflow-x: auto; }
+  .cmp__table { width: 100%; min-width: 340px; border-collapse: collapse; table-layout: fixed; }
 
-  .together__title { display: flex; align-items: center; gap: 12px; }
-  .together__icons { display: inline-flex; align-items: center; gap: 8px; flex: none; }
-  .together__title h3 {
-    margin: 0;
-    font-family: var(--font-display);
-    font-size: 18px;
-    font-weight: 600;
-    letter-spacing: -0.01em;
-    line-height: 1.3;
-    color: inherit;
-  }
+  .cmp__what { text-align: left; font-weight: 500; font-size: 15px; line-height: 1.4; color: var(--text); padding: 14px 12px 14px 0; }
+  thead .cmp__what { padding: 0; }
+  tbody tr { border-top: 1px solid var(--border); }
+  tbody tr:last-child { border-bottom: 1px solid var(--border); }
 
-  .together__list { list-style: none; margin: 0; padding: 0; }
-  .together__list li { padding: 16px 0; border-top: 1px solid var(--border); font-size: 16px; line-height: 1.5; }
+  .cmp__col { width: 44px; padding: 0 0 14px; vertical-align: bottom; text-align: center; font-weight: 500; }
+  .cmp__col :global(img),
+  .cmp__col :global(svg) { display: block; margin: 0 auto; }
+  .cmp__name { display: none; margin-top: 6px; font-size: 12px; line-height: 1.2; color: var(--text-2); }
+  .cmp__col--sonar .cmp__name { color: var(--text); }
 
-  .together__note { margin-top: 32px; font-size: 13px; color: var(--text-3); max-width: 62ch; }
+  .cmp__cell { text-align: center; padding: 0; height: 52px; }
+  .cmp__cell--sonar { background: var(--surface-0); }
+  .cmp__col--sonar { background: var(--surface-0); border-radius: var(--r-m) var(--r-m) 0 0; padding-top: 12px; }
+  .cmp__yes, .cmp__no { display: inline-flex; align-items: center; justify-content: center; }
+  .cmp__yes { color: var(--text); }
+  .cmp__no { color: var(--text-3); }
 
-  @media (min-width: 760px) {
-    .together__cols { grid-template-columns: 1fr 1fr; }
-    .together__col--keeps { padding: 0 40px 0 0; }
-    .together__col--adds { padding: 0 0 0 40px; border-top: 0; border-left: 1px solid var(--border); }
+  .together__note { margin-top: 24px; font-size: 13px; color: var(--text-3); max-width: 70ch; }
+  .together__note + .together__note { margin-top: 8px; }
+
+  @media (min-width: 640px) {
+    .cmp__col { width: 104px; }
+    .cmp__name { display: block; }
+    .cmp__what { font-size: 16px; padding-right: 24px; }
+    .cmp__cell { height: 56px; }
   }
 </style>
