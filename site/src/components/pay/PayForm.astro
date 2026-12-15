@@ -60,6 +60,8 @@ const strings = {
   going: t('Открываем оплату…'),
   needUser: t('Сначала укажи аккаунт'),
   needAgree: t('Отметь согласие выше'),
+  lower: t('У тебя {plan} до {date}: тариф ниже откроется, когда она кончится'),
+  lockedNote: t('Тарифы меньше откроются, когда кончится текущая подписка'),
   errors: {
     plan_lower: t('Тариф меньше текущего откроется, когда кончится подписка'),
     bad_method: t('Этот способ оплаты сейчас недоступен — выбери другой'),
@@ -109,6 +111,7 @@ const strings = {
       <p class="seats" aria-live="polite">
         {PLANS.map((p) => <span class="seats__note" data-seats-note={p.id}>{seatsNote(p.seats)}</span>)}
       </p>
+      <p class="seats__locked" data-pay-locked hidden>{strings.lockedNote}</p>
     </fieldset>
 
     <fieldset class="pay__group">
@@ -201,6 +204,7 @@ const strings = {
         <Icon name="mc:lock-line" />
         <span data-pay-btn-text>{t('Оплата появится в ближайшем обновлении')}</span>
       </button>
+      <p class="pay__reason" data-pay-reason aria-live="polite"></p>
       <p class="pay__error" data-pay-error role="alert" hidden></p>
       <p id="pay-terms" class="pay__terms muted">
         {t('Оплачивая, ты принимаешь')}
@@ -314,6 +318,10 @@ const strings = {
   }
   .seg__name { font-family: var(--font-display); font-weight: 700; font-size: 16px; color: var(--text-2); transition: color var(--t) var(--ease); }
   .seg__opt:has(input:checked) .seg__name { color: var(--text); }
+  /* тариф ниже идущей подписки: как в кабинете — бледный, пунктир, не нажимается */
+  .seg__opt[aria-disabled='true'] { opacity: 0.45; cursor: not-allowed; outline: 1px dashed var(--border-strong); outline-offset: -3px; }
+  .seats__locked { margin: 0; font-size: 13px; line-height: 1.4; color: var(--text-3); }
+  .seats__locked[hidden] { display: none; }
   .seg__opt:has(input:focus-visible) { outline: 2px solid var(--text); outline-offset: -2px; }
 
   /* Подпись мест: все четыре строки лежат в одной ячейке — высота по самой длинной, смена без скачка. */
@@ -450,6 +458,8 @@ const strings = {
   .agree { display: flex; gap: 10px; align-items: flex-start; font-size: 14px; color: var(--text-2); cursor: pointer; }
   .agree[hidden] { display: none; }
   .agree input { flex: none; width: 18px; height: 18px; margin-top: 2px; accent-color: var(--text); }
+  /* пустая строка остаётся в DOM (читалка объявит первую причину) и держит высоту, чтобы вёрстка не прыгала */
+  .pay__reason { margin: 0; min-height: 1.4em; font-size: 14px; line-height: 1.4; color: var(--text-2); text-align: center; text-wrap: balance; }
   .pay__error { font-size: 14px; color: var(--down); text-align: center; }
   .pay__result {
     padding: 14px 16px;

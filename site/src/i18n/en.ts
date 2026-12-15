@@ -586,6 +586,7 @@ const en: Dict = {
   "Открываем оплату…": "Opening payment…",
   "Сначала укажи аккаунт": "Enter your account first",
   "Отметь согласие выше": "Tick the consent above",
+  "У тебя {plan} до {date}: тариф ниже откроется, когда она кончится": "You have {plan} until {date}: a smaller plan opens up when it ends",
   "Такого @username в Sonar нет — проверь в профиле приложения": "There’s no such @username in Sonar — check your profile in the app",
   "Слишком много неоплаченных заказов — попробуй через час": "Too many unpaid orders — try again in an hour",
   "Оплата сейчас выключена — попробуй позже": "Payments are off right now — try later",

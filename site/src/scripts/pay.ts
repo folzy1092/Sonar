@@ -1,5 +1,10 @@
 // Живая часть /pay: выбор из `?plan=&period=&u=`, пересчёт цен с анимацией, адрес страницы в такт выбору
 // (ссылкой можно поделиться), шторка сводки на телефоне. Логика цен — `lib/plans.ts` (покрыта тестами).
+import { dayLabel } from '../lib/account'
+import { allowedPlan, isPlanLocked, readAccountSession, type AccountSession } from '../lib/account-subscription'
+import { readWho } from '../lib/header-session'
+import { blockReason, ownStatus, type BlockReason } from '../lib/pay-block'
+import type { Lang } from '../i18n'
 import {
   PERIODS,
   findPeriod,
@@ -39,6 +44,10 @@ interface PayStrings {
   going: string
   needUser: string
   needAgree: string
+  /** «У тебя {plan} до {date}: тариф ниже откроется, когда она кончится» */
+  lower: string
+  /** Подпись под тарифами, когда часть из них закрыта. */
+  lockedNote: string
   errors: Record<string, string>
   result: {
     paid: string
@@ -76,8 +85,25 @@ export function initPay(root: HTMLElement): void {
   let nickInUrl = sel.username !== '' && sel.username === parsePayQuery(location.search).username
   // до первого render: он переписывает адрес по выбору, и `?order=` (возврат с формы оплаты) пропал бы
   const order = orderFromQuery(location.search)
+  // вошедший и его подписка (`GET /api/web/me`); без cookie или без ответа — null, тарифы не закрываем
+  let viewer: AccountSession | null = null
+  const lockedNote = root.querySelector<HTMLElement>('[data-pay-locked]')
 
   const render = () => {
+    // свои тарифы ниже идущей подписки закрыты; ник в поле чужой или пустой — открыто всё
+    const status = ownStatus(sel.username, viewer)
+    const now = Date.now()
+    let anyLocked = false
+    for (const input of planInputs) {
+      const locked = isPlanLocked(input.value as PlanId, status, now)
+      anyLocked ||= locked
+      input.disabled = locked
+      const label = input.closest('label')
+      if (locked) label?.setAttribute('aria-disabled', 'true')
+      else label?.removeAttribute('aria-disabled')
+    }
+    if (lockedNote) lockedNote.hidden = !anyLocked
+
     const plan = findPlan(sel.plan)
     const period = findPeriod(sel.period)
     planInputs.forEach((input, i) => {
@@ -150,7 +176,27 @@ export function initPay(root: HTMLElement): void {
 
   initSheet(root)
   render()
-  void initLive(root, strings, () => sel, order)
+  void loadViewer().then((who) => {
+    if (!who) return
+    viewer = who
+    // выбор подменяем один раз — когда пришёл ответ и в поле свой ник; дальше выбор не трогаем (причина видна под кнопкой)
+    sel = { ...sel, plan: allowedPlan(sel.plan, ownStatus(sel.username, viewer), Date.now()) }
+    render()
+    root.dispatchEvent(new CustomEvent('pay:viewer'))
+  })
+  void initLive(root, strings, () => sel, () => viewer, order)
+}
+
+/** Кто вошёл и какая у него подписка. Cookie нет — не спрашиваем; 401 и сбой — тихо «не вошёл». */
+async function loadViewer(): Promise<AccountSession | null> {
+  if (!readWho(document.cookie)) return null
+  try {
+    const { ok, data } = await getJson('/api/web/me')
+    return ok ? readAccountSession(data) : null
+  } catch (err) {
+    console.warn('pay: /api/web/me недоступен — подписку не проверяем заранее', err)
+    return null
+  }
 }
 
 // ---- живая оплата (lib/pay-live.ts) ----
@@ -164,7 +210,13 @@ async function getJson(url: string, init?: RequestInit): Promise<{ ok: boolean; 
   return { ok: res.ok, data: await res.json().catch(() => null) }
 }
 
-async function initLive(root: HTMLElement, strings: PayStrings, selection: () => PaySelection, order: string): Promise<void> {
+async function initLive(
+  root: HTMLElement,
+  strings: PayStrings,
+  selection: () => PaySelection,
+  viewer: () => AccountSession | null,
+  order: string,
+): Promise<void> {
   if (order) void watchOrder(root, strings, order)
   let live: PaymentsLive
   try {
@@ -181,15 +233,22 @@ async function initLive(root: HTMLElement, strings: PayStrings, selection: () =>
     const plain = el.parentElement?.querySelector<HTMLElement>('[data-free-plain]')
     if (plain) plain.hidden = true
   })
-  enableForm(root, strings, live, selection)
+  enableForm(root, strings, live, selection, viewer)
 }
 
-function enableForm(root: HTMLElement, strings: PayStrings, live: PaymentsLive, selection: () => PaySelection): void {
+function enableForm(
+  root: HTMLElement,
+  strings: PayStrings,
+  live: PaymentsLive,
+  selection: () => PaySelection,
+  viewer: () => AccountSession | null,
+): void {
   const box = root.querySelector<HTMLElement>('[data-pay-methods]')
   const btn = root.querySelector<HTMLButtonElement>('[data-pay-btn]')
   const btnText = root.querySelector<HTMLElement>('[data-pay-btn-text]')
   const agree = root.querySelector<HTMLInputElement>('[data-agree]')
   const error = root.querySelector<HTMLElement>('[data-pay-error]')
+  const reasonEl = root.querySelector<HTMLElement>('[data-pay-reason]')
   const methodRow = root.querySelector<HTMLElement>('[data-sum-method]')
   const ids = new Map<string, number>(live.methods.map((m) => [m.key, m.id]))
   root.querySelectorAll<HTMLElement>('[data-method]').forEach((el) => (el.hidden = !ids.has(el.dataset.method ?? '')))
@@ -203,23 +262,36 @@ function enableForm(root: HTMLElement, strings: PayStrings, live: PaymentsLive, 
 
   const current = () => radios.find((i) => i.checked)?.value ?? ''
   let busy = false
+  const reasonOf = (): BlockReason | null => {
+    const sel = selection()
+    return blockReason({ username: sel.username, agreed: !!agree?.checked, plan: sel.plan, viewer: viewer(), now: Date.now() })
+  }
+  const reasonText = (r: BlockReason): string => {
+    if (r.kind === 'user') return strings.needUser
+    if (r.kind === 'agree') return strings.needAgree
+    return strings.lower.replace('{plan}', findPlan(r.plan).name).replace('{date}', dayLabel(r.until, strings.locale as Lang))
+  }
   const sync = () => {
     if (methodRow) methodRow.textContent = strings.methods[current()] ?? ''
-    const sel = selection()
     const method = ids.get(current())
-    if (btn) btn.disabled = busy || !sel.username || !agree?.checked || method === undefined
-    if (btn) btn.title = !sel.username ? strings.needUser : !agree?.checked ? strings.needAgree : ''
+    const reason = reasonOf()
+    if (btn) btn.disabled = busy || reason !== null || method === undefined
+    // причина видна под кнопкой (на телефоне title не показывается); во время отправки её нет
+    const text = busy || !reason ? '' : reasonText(reason)
+    // строка всегда в DOM, текст пишем только при смене: читалка не повторяет его на каждую букву ника
+    if (reasonEl && reasonEl.textContent !== text) reasonEl.textContent = text
   }
   radios.forEach((i) => i.addEventListener('change', sync))
   agree?.addEventListener('change', sync)
   root.addEventListener('input', sync)
   root.addEventListener('change', sync)
+  root.addEventListener('pay:viewer', sync)
   sync()
 
   btn?.addEventListener('click', async () => {
     const sel = selection()
     const method = ids.get(current())
-    if (busy || !sel.username || !agree?.checked || method === undefined) return
+    if (busy || reasonOf() !== null || method === undefined) return
     busy = true
     show(error, false)
     if (btnText) btnText.textContent = strings.going
