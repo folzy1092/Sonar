@@ -1,0 +1,90 @@
+---
+// «Сервисы те же, плеер один»: слева что остаётся у самих сервисов, справа что добавляет Sonar. Без таблицы, галочек и
+// крестиков: колонки просто текст. Про чужие сервисы здесь только то, что вписано в `data/together.ts` (решение владельца
+// 2026-12-13: спорное про чужие сервисы не добавлять). Якорь секции прежний, `#compare`.
+import { ADDS, KEEPS } from '../../data/together'
+import { useT, type Lang } from '../../i18n'
+import Logo from '../Logo.astro'
+import ServiceIcon, { type ServiceId } from '../ServiceIcon.astro'
+
+interface Props {
+  lang: Lang
+}
+
+const { lang } = Astro.props
+const { t } = useT(lang)
+
+const SERVICES: readonly ServiceId[] = ['sc', 'ym', 'yt', 'sp']
+---
+
+<section id="compare" class="section together" aria-labelledby="together-title">
+  <div class="wrap">
+    <div class="together__head" data-reveal>
+      <p class="eyebrow">{t('Как это работает')}</p>
+      <h2 id="together-title" class="h2">{t('Сервисы те же, плеер один')}</h2>
+      <p class="lead">
+        {t('Каталог, права на музыку и подписки остаются у сервисов. Sonar подключается к твоим аккаунтам и собирает всё в одном плеере.')}
+      </p>
+    </div>
+
+    <div class="together__cols" data-reveal style="--i: 1">
+      <div class="together__col together__col--keeps">
+        <div class="together__title">
+          <span class="together__icons" aria-hidden="true">
+            {SERVICES.map((id) => <ServiceIcon id={id} size={22} />)}
+          </span>
+          <h3>{t('Остаётся у сервиса')}</h3>
+        </div>
+        <ul class="together__list">
+          {KEEPS.map((text) => <li>{t(text)}</li>)}
+        </ul>
+      </div>
+
+      <div class="together__col together__col--adds">
+        <div class="together__title">
+          <span class="together__icons" aria-hidden="true"><Logo size={22} /></span>
+          <h3>{t('Добавляет Sonar')}</h3>
+        </div>
+        <ul class="together__list">
+          {ADDS.map((text) => <li>{t(text)}</li>)}
+        </ul>
+      </div>
+    </div>
+
+    <p class="together__note" data-reveal style="--i: 2">
+      {t('Своего каталога у Sonar нет: музыка играет из твоих сервисов и из твоих файлов. Названия сервисов принадлежат их владельцам.')}
+    </p>
+  </div>
+</section>
+
+<style>
+  .together__head { display: grid; gap: 12px; margin-bottom: clamp(28px, 4vw, 48px); }
+
+  .together__cols { display: grid; grid-template-columns: 1fr; }
+  .together__col { display: grid; align-content: start; gap: 16px; }
+  .together__col--keeps { padding-bottom: 32px; color: var(--text-2); }
+  .together__col--adds { padding-top: 32px; border-top: 1px solid var(--border); color: var(--text); }
+
+  .together__title { display: flex; align-items: center; gap: 12px; }
+  .together__icons { display: inline-flex; align-items: center; gap: 8px; flex: none; }
+  .together__title h3 {
+    margin: 0;
+    font-family: var(--font-display);
+    font-size: 18px;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+    line-height: 1.3;
+    color: inherit;
+  }
+
+  .together__list { list-style: none; margin: 0; padding: 0; }
+  .together__list li { padding: 16px 0; border-top: 1px solid var(--border); font-size: 16px; line-height: 1.5; }
+
+  .together__note { margin-top: 32px; font-size: 13px; color: var(--text-3); max-width: 62ch; }
+
+  @media (min-width: 760px) {
+    .together__cols { grid-template-columns: 1fr 1fr; }
+    .together__col--keeps { padding: 0 40px 0 0; }
+    .together__col--adds { padding: 0 0 0 40px; border-top: 0; border-left: 1px solid var(--border); }
+  }
+</style>
