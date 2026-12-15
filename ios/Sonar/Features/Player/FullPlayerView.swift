@@ -634,7 +634,8 @@ struct FullPlayerView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
-            // строки, ушедшие под шапку, гаснут — шапка читается и не спорит с текстом
+            // строки, ушедшие под шапку, гаснут — шапка читается и не спорит с текстом; внизу тоже гаснут, иначе слой
+            // (он кончается у нижней безопасной зоны) резал бы строку по прямой линии (просьба владельца 2026-12-15)
             .mask {
                 VStack(spacing: 0) {
                     LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .clear, location: 0.35),
@@ -642,6 +643,8 @@ struct FullPlayerView: View {
                                    startPoint: .top, endPoint: .bottom)
                         .frame(height: Self.lyricsFade)
                     Color.black
+                    LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom)
+                        .frame(height: Self.lyricsFadeBottom)
                 }
             }
             .contentShape(Rectangle())
@@ -656,6 +659,9 @@ struct FullPlayerView: View {
 
     /// Высота затухания текста под шапкой (шапка — 52 pt).
     private static let lyricsFade: CGFloat = 110
+
+    /// Высота затухания текста у нижнего края слоя: перекрывает нижнюю безопасную зону (≈ 34 pt), чтобы строка не рубилась.
+    private static let lyricsFadeBottom: CGFloat = 90
 
     /// Шапка в тексте: ⌄ · капсула с треком (тап — обратно к обложке) · ⋮ (меню текста).
     private var lyricsTopBar: some View {
