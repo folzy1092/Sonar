@@ -161,19 +161,17 @@ const STAT_BARS = [34, 52, 41, 68, 59, 86, 72, 48, 64, 92, 77, 58]
               )}
               {f.art === 'fallback' && (
                 <div class="fb">
-                  <svg class="fb__lines" viewBox="0 0 240 120" preserveAspectRatio="none" focusable="false">
-                    {/* Sonar → вниз, ниже развилка наискось: к SoundCloud оборвано (длинный красный пунктир), к Яндексу — рабочий путь (владелец 2026-12-07, правка 2026-12-13) */}
-                    <path class="fb__cut" d="M110 56 L46 87" />
-                    <path class="fb__ok" d="M110 36 L110 56 L153 87" />
-                  </svg>
-                  <span class="fb__node fb__sonar"><Logo size={20} /></span>
-                  <span class="fb__node fb__src">
-                    <ServiceIcon id="sc" size={26} />
-                    <span class="fb__x">
-                      <svg viewBox="0 0 10 10" focusable="false"><path d="M2 2 L8 8 M8 2 L2 8" /></svg>
+                  {/* Схема-оргдерево: Sonar сверху, от него ножка к шине, от шины два спуска к плашкам. Слева SoundCloud — обрыв (красный пунктир, ✕), справа Яндекс Музыка — путь цел (зелёная линия). Размеры фиксированные, линии — псевдоэлементы веток */}
+                  <span class="fb__node fb__sonar"><Logo size={22} /></span>
+                  <div class="fb__br fb__br--cut">
+                    <span class="fb__node fb__src">
+                      <ServiceIcon id="sc" size={26} />
+                      <span class="fb__x"><Icon name="mc:close-line" size={12} /></span>
                     </span>
-                  </span>
-                  <span class="fb__node fb__dst"><ServiceIcon id="ym" size={26} /></span>
+                  </div>
+                  <div class="fb__br fb__br--ok">
+                    <span class="fb__node fb__dst"><ServiceIcon id="ym" size={26} /></span>
+                  </div>
                 </div>
               )}
               {f.art === 'import' && (
@@ -388,33 +386,63 @@ const STAT_BARS = [34, 52, 41, 68, 59, 86, 72, 48, 64, 92, 77, 58]
   .style__aa { font-family: var(--font-display); font-size: 30px; font-weight: 700; color: var(--text-2); }
 
   /* резерв */
-  /* Схема 240×120: Sonar сверху, под ним два сервиса, вся схема сдвинута влево. От Sonar линия идёт вниз и расходится наискось: к первому
-     оборвана (длинный красный пунктир, крест над плашкой упавшего сервиса — вне иконки), ко второму цела (зелёная). Размер держит пропорция,
-     поэтому на телефоне схема просто уменьшается. */
-  .art-fallback { padding-block: 10px 16px; }
-  .fb { position: relative; height: 100%; aspect-ratio: 2 / 1; }
-  .fb__lines { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
-  .fb__lines path { fill: none; stroke-linecap: round; vector-effect: non-scaling-stroke; }
-  .fb__cut { stroke: var(--down); stroke-width: 2; stroke-dasharray: 2 6; }
-  .fb__ok { stroke: var(--ok); stroke-width: 2.5; stroke-linejoin: round; }
+  /* Схема 224×128 px без масштабирования. Сетка 2×112: Sonar (40×40) по центру, от него ножка 2 px вниз к шине (y 56–58), от шины на
+     x 52 и x 172 спуски по 28 px до верхнего края плашек 44×44 (y 84). Слева обрыв: красный пунктир 4+4 px отдельными отрезками
+     (шина и спуск), узор подогнан так, что оба отрезка начинаются и кончаются штрихом; справа цельная зелёная линия. ✕ сидит на спуске. */
+  .feat__art.art-fallback { padding-block: 10px 11px; }
+  .fb {
+    display: grid;
+    grid-template-columns: 112px 112px;
+    grid-template-rows: 40px 88px;
+    width: 224px;
+    height: 128px;
+  }
   .fb__node {
-    position: absolute;
+    position: relative;
     display: grid;
     place-items: center;
-    transform: translate(-50%, -50%);
+    box-sizing: border-box;
     border-radius: var(--r-md);
     background: var(--surface-1);
     border: 1px solid var(--border);
   }
-  .fb__sonar { left: 45.8%; top: 15%; width: 38px; height: 36px; color: var(--text); }
-  .fb__src, .fb__dst { top: 83.3%; width: 42px; height: 42px; }
-  .fb__src { left: 10%; border-color: color-mix(in srgb, var(--down) 55%, transparent); }
+  .fb__sonar { grid-column: 1 / 3; justify-self: center; width: 40px; height: 40px; color: var(--text); }
+  .fb__sonar::after {
+    content: '';
+    position: absolute;
+    left: calc(50% - 1px);
+    top: 100%;
+    width: 2px;
+    height: 18px;
+    background: var(--border-strong);
+    z-index: 1;
+  }
+  .fb__br { position: relative; display: flex; align-items: flex-end; }
+  .fb__br::before, .fb__br::after { content: ''; position: absolute; top: 16px; }
+  .fb__br::before { height: 2px; }
+  .fb__br::after { width: 2px; height: 28px; }
+  .fb__br--cut { padding-left: 30px; }
+  .fb__br--cut::before {
+    left: 51px;
+    width: 60px;
+    background: repeating-linear-gradient(90deg, var(--down) 0 4px, transparent 4px 8px);
+  }
+  .fb__br--cut::after {
+    left: 51px;
+    background: repeating-linear-gradient(180deg, var(--down) 0 4px, transparent 4px 8px);
+  }
+  .fb__br--ok { justify-content: flex-end; padding-right: 30px; }
+  .fb__br--ok::before { left: 0; width: 61px; background: var(--ok); }
+  .fb__br--ok::after { left: 59px; background: var(--ok); }
+  .fb__src, .fb__dst { width: 44px; height: 44px; }
+  .fb__src { border-color: color-mix(in srgb, var(--down) 55%, transparent); }
   .fb__src :global(img) { opacity: 0.35; filter: grayscale(1); }
-  .fb__dst { left: 73.3%; border-color: color-mix(in srgb, var(--ok) 55%, transparent); box-shadow: 0 0 0 4px color-mix(in srgb, var(--ok) 12%, transparent); }
+  .fb__dst { border-color: color-mix(in srgb, var(--ok) 55%, transparent); box-shadow: 0 0 0 4px color-mix(in srgb, var(--ok) 12%, transparent); }
   .fb__x {
     position: absolute;
     left: 50%;
-    bottom: calc(100% + 4px);
+    bottom: calc(100% + 5px);
+    z-index: 2;
     transform: translateX(-50%);
     display: grid;
     place-items: center;
@@ -425,8 +453,6 @@ const STAT_BARS = [34, 52, 41, 68, 59, 86, 72, 48, 64, 92, 77, 58]
     border: 1px solid var(--down);
     color: var(--down);
   }
-  .fb__x svg { width: 8px; height: 8px; }
-  .fb__x path { fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; }
 
   /* импорт */
   .imp { width: 100%; max-width: 300px; display: grid; gap: 14px; justify-items: center; }

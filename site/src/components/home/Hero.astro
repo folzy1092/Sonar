@@ -4,7 +4,7 @@ import { API_URL, LINKS } from '../../config'
 import { href, useT, type Lang } from '../../i18n'
 import Icon from '../Icon.astro'
 import ServiceIcon, { SERVICE_NAMES, type ServiceId } from '../ServiceIcon.astro'
-import logoRaw from '../logo.svg?raw'
+import { LOGO_PATH, LOGO_VIEWBOX } from './logo-field'
 
 interface Props {
   lang: Lang
@@ -14,8 +14,6 @@ const { lang } = Astro.props
 const { t } = useT(lang)
 
 const SERVICES: readonly ServiceId[] = ['sc', 'ym', 'yt', 'sp']
-const LOGO_PATH = logoRaw.match(/\sd="([^"]+)"/)?.[1] ?? ''
-const LOGO_VIEWBOX = logoRaw.match(/viewBox="([^"]+)"/)?.[1] ?? '0 0 100 100'
 ---
 
 <section class="hero" aria-labelledby="hero-title">
