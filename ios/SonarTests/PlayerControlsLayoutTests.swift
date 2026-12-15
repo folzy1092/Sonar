@@ -2,7 +2,7 @@ import XCTest
 @testable import Sonar
 
 /// Кнопки полного плеера (`Features/Player/ControlsLayout.swift`, PACK_3 §3): одна раскладка в обоих режимах,
-/// Т всегда справа, всё влезает даже на iPhone SE. Порядок — общий с ПК (`controls-layout.test.ts`).
+/// капсула из пяти кнопок, всё влезает даже на iPhone SE. Состав iPhone свой (PLAYER_D4 §8), у ПК — `controls-layout.test.ts`.
 final class PlayerControlsLayoutTests: XCTestCase {
     /// iPhone SE / mini: 375 pt минус поля плеера 2 × 28 — и под обложкой, и в тексте (кнопки не переезжают).
     private let narrowestRow: CGFloat = 375 - 56
@@ -41,17 +41,16 @@ final class PlayerControlsLayoutTests: XCTestCase {
         XCTAssertEqual(PlayerControlsLayout.current(lyricsOpen: false), .regular)
     }
 
-    func testOrderMatchesDesktop() {
+    func testCapsuleOrder() {
         XCTAssertEqual(PlayerControlsLayout.transport.map(\.rawValue), ["repeat", "previous", "play", "next", "shuffle"])
-        XCTAssertEqual(PlayerControlsLayout.trackGroup.map(\.rawValue), ["like", "add"]) // на ПК ещё «more»: шапочного «⋯» там нет
-        XCTAssertEqual(PlayerControlsLayout.screenGroup.map(\.rawValue), ["lyrics", "sound", "blend"])
+        XCTAssertEqual(PlayerControlsLayout.capsule.map(\.rawValue), ["like", "add", "lyrics", "equalizer", "speed"])
+        XCTAssertEqual(PlayerControlsLayout.capsule.count, 5)
     }
 
     func testEveryButtonHasOnePlace() {
-        let all = PlayerControlsLayout.transport + PlayerControlsLayout.trackGroup + PlayerControlsLayout.screenGroup
+        let all = PlayerControlsLayout.transport + PlayerControlsLayout.capsule
         XCTAssertEqual(Set(all).count, all.count)
         XCTAssertEqual(Set(all), Set(PlayerControlsLayout.Button.allCases))
-        XCTAssertEqual(PlayerControlsLayout.screenGroup.first, .lyrics, "Т — в правой группе")
     }
 
     func testCompactIsSmallerButTheSameShape() {
@@ -64,10 +63,16 @@ final class PlayerControlsLayoutTests: XCTestCase {
         XCTAssertLessThan(regular.playSide, regular.rowHeight, "⏯ — круг внутри капсулы")
     }
 
+    func testCapsuleFitsNarrowestPhone() {
+        // 375 − поля капсулы 12 × 2
+        XCTAssertLessThanOrEqual(PlayerControlsLayout.capsuleMinimumWidth, 375 - 24)
+        XCTAssertEqual(PlayerControlsLayout.capsuleMinimumWidth, 240)
+    }
+
     func testBothModesFitNarrowestPhone() {
         for layout in [PlayerControlsLayout.regular, .compact] {
             XCTAssertLessThanOrEqual(layout.transportMinimumWidth, narrowestRow)
-            XCTAssertLessThanOrEqual(layout.groupsMinimumWidth, narrowestRow)
+            XCTAssertLessThanOrEqual(layout.columnMinimumWidth, narrowestRow)
         }
     }
 

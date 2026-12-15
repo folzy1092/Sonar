@@ -1,21 +1,18 @@
 import CoreGraphics
 
-/// Кнопки полного плеера (PACK_3 §3): одна раскладка на обложку и текст песни. Транспорт — одной капсулой
-/// `🔁 ⏮ ⏯ ⏭ ⤮`, под ней две капсулы-группы: слева «трек» (♥ ＋), справа «экран и звук» (Т ⚙︎ ⇄): ⇄ — сведение, правее звука (владелец 2026-12-07; на ПК — `BlendButton` в ряду плеера). Т — всегда в правой группе. Меню трека — «⋮» в шапке (там «Скачать» / «Удалить загрузку»), на нём метка скачивания.
-/// С открытым текстом всё то же и на тех же местах, только мельче (капсула 52 вместо 64).
-/// Порядок кнопок — общий с ПК (`windows/src/player/controls-layout.ts`), менять в обоих местах.
+/// Кнопки полного плеера (PACK_3 §3, PLAYER_D4 §2.1): транспорт — `🔁 ⏮ ⏯ ⏭ ⤮`, под ним одна капсула из пяти кнопок.
+/// Меню трека — «⋮» в шапке (там «Скачать» / «Удалить загрузку»), на нём метка скачивания.
+/// Состав кнопок iPhone свой (PLAYER_D4 §8): ♥ ＋ Т эквалайзер «1×»; на ПК — прежние (`windows/src/player/controls-layout.ts`).
+/// Размеры групп ниже (`groupHeight`, `groupIcon`, `compact`) — прежние, их использует `FullPlayerView`; уйдут в Э2.
 struct PlayerControlsLayout: Equatable {
     enum Button: String, CaseIterable {
         case repeatMode = "repeat", previous, play, next, shuffle
-        case like, add
-        case lyrics, sound, blend
+        case like, add, lyrics, equalizer, speed
     }
 
     static let transport: [Button] = [.repeatMode, .previous, .play, .next, .shuffle]
-    /// «⋯» здесь нет (владелец 2026-12-07: «⋯ в двух местах — нелогично»): меню трека — только «⋮» в шапке, на нём и
-    /// метка загрузки. На ПК шапочного «⋯» нет, поэтому там он остаётся в группе (`controls-layout.ts`).
-    static let trackGroup: [Button] = [.like, .add]
-    static let screenGroup: [Button] = [.lyrics, .sound, .blend]
+    /// Капсула значков под транспортом: ♥ ＋ Т эквалайзер «1×» (PLAYER_D4 §2.1). «⋯» нет: меню трека — «⋮» в шапке.
+    static let capsule: [Button] = [.like, .add, .lyrics, .equalizer, .speed]
 
     /// Высота капсулы транспорта.
     let rowHeight: CGFloat
@@ -27,7 +24,7 @@ struct PlayerControlsLayout: Equatable {
     let toggleIcon: CGFloat
     /// Внутренние поля капсулы транспорта.
     let capsulePadding: CGFloat
-    /// Высота капсул-групп; кнопка в них — квадрат этой стороны.
+    /// Прежние капсулы-группы (до Э2): высота; кнопка в них — квадрат этой стороны.
     let groupHeight: CGFloat
     /// Значки в капсулах-группах.
     let groupIcon: CGFloat
@@ -47,8 +44,8 @@ struct PlayerControlsLayout: Equatable {
         transportWidth(step: minimumStep)
     }
 
-    /// Самая узкая колонка под обложкой: в неё влезают и транспорт, и обе группы.
-    var columnMinimumWidth: CGFloat { max(transportMinimumWidth, groupsMinimumWidth) }
+    /// Самая узкая колонка под обложкой: в неё влезают и транспорт, и капсула значков.
+    var columnMinimumWidth: CGFloat { max(transportMinimumWidth, Self.capsuleMinimumWidth) }
 
     /// Ширина кнопок транспорта без промежутков и полей.
     var transportContentWidth: CGFloat {
@@ -79,10 +76,10 @@ struct PlayerControlsLayout: Equatable {
         return fixed + step * 4
     }
 
-    /// Ряд двух капсул-групп без растяжки между ними.
-    var groupsMinimumWidth: CGFloat {
-        let cells = CGFloat(Self.trackGroup.count + Self.screenGroup.count) * groupHeight
-        return cells + Self.groupPadding * 4 + Self.groupGap
+    /// Самая узкая капсула значков: пять кнопок по 44 и поля 10 с обеих сторон (PLAYER_D4 §2.1).
+    static var capsuleMinimumWidth: CGFloat {
+        CGFloat(PlayerMetrics.Bottom.IconCapsule.columns) * PlayerMetrics.Bottom.IconCapsule.button
+            + PlayerMetrics.Bottom.IconCapsule.innerPadding * 2
     }
 
     static let playDrawn: CGFloat = 72
@@ -95,9 +92,9 @@ struct PlayerControlsLayout: Equatable {
     static let minSpacing: CGFloat = 4
     /// Самый большой видимый шаг между значками транспорта.
     static let maxStep: CGFloat = 32
-    /// Поля капсулы-группы слева и справа.
+    /// Прежние капсулы-группы (до Э2): поля слева и справа.
     static let groupPadding: CGFloat = 4
-    /// Самый малый зазор между группами.
+    /// Прежние капсулы-группы (до Э2): самый малый зазор между ними.
     static let groupGap: CGFloat = 12
 }
 
