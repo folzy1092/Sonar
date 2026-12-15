@@ -35,6 +35,8 @@ struct PlayerToggleIcon: View {
     /// Меняется при каждой смене состояния (у повтора их три) — запускает «отскок».
     let stateKey: String
     var size: CGFloat = 26
+    /// Цвет выключенного значка (транспорт Д4 — `PlayerMetrics.inactive`).
+    var inactiveColor: Color = Theme.textSecondary
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -45,7 +47,7 @@ struct PlayerToggleIcon: View {
 
     var body: some View {
         SonarIcon(icon, size: size)
-            .foregroundStyle(active ? Theme.accent : Theme.textSecondary)
+            .foregroundStyle(active ? Theme.accent : inactiveColor)
             .keyframeAnimator(initialValue: 1.0, trigger: reduceMotion ? "" : stateKey) { view, scale in
                 view.scaleEffect(scale)
             } keyframes: { _ in

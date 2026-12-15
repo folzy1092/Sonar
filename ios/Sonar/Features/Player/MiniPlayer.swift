@@ -129,7 +129,7 @@ struct MiniPlayer: View {
             .onTapGesture(perform: open)
             .sheet(isPresented: $showSpeed) {
                 SpeedSheet()
-                    .presentationDetents([.height(settings.bool("player.sleep_button") ? 700 : 600), .large])
+                    .presentationDetents([.height(PlayerMetrics.Sheets.speedHeight), .large])
                     .presentationBackground(.ultraThinMaterial)
             }
             .gesture(

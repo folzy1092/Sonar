@@ -44,6 +44,8 @@ enum PlayerMetrics {
         static let timeToBar: CGFloat = 7 // PLAYER_D4 §2.1
         /// Высота полосы прогресса.
         static let barHeight: CGFloat = 4 // PLAYER_D4 §2.1
+        /// Нижний край капсулы значков ниже нижней безопасной зоны (в макете 812 при зоне 810).
+        static let capsuleBelowSafeArea: CGFloat = 2 // PLAYER_D4 §2.1
         /// Закругление полосы.
         static let barRadius: CGFloat = 2 // PLAYER_D4 §2.1
         /// Заполнение полосы: чистый белый.
@@ -113,6 +115,8 @@ enum PlayerMetrics {
             /// Тень 0 14 40 rgba(0,0,0,.32).
             static let shadowY: CGFloat = 14 // PLAYER_D4 §2.1
             static let shadowBlur: CGFloat = 40 // PLAYER_D4 §2.1
+            /// `radius` тени SwiftUI из CSS-размытия макета: радиус — половина размытия.
+            static var shadowRadius: CGFloat { shadowBlur / 2 } // PLAYER_D4 §2.1
             static let shadowColor = RGBA(0, 0, 0, 0.32) // PLAYER_D4 §2.1
         }
     }
@@ -219,7 +223,7 @@ enum PlayerMetrics {
         static let lineSpacing: CGFloat = 18 // PLAYER_D4 §3.2
         /// Нижний отступ от нижней безопасной зоны при видимых кнопках. Капсула на 2 pt ниже безопасной зоны (§2.1),
         /// поэтому 29 + 159 − 2: 844 − 624 − 34 = 186.
-        static var bottomInset: CGFloat { aboveBar + Bottom.stackHeight - 2 } // PLAYER_D4 §3.2
+        static var bottomInset: CGFloat { aboveBar + Bottom.stackHeight - Bottom.capsuleBelowSafeArea } // PLAYER_D4 §3.2
     }
 
     /// Листы (PLAYER_D4 §4).

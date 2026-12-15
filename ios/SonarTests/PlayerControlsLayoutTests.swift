@@ -1,30 +1,13 @@
 import XCTest
 @testable import Sonar
 
-/// Кнопки полного плеера (`Features/Player/ControlsLayout.swift`, PACK_3 §3): одна раскладка в обоих режимах,
-/// капсула из пяти кнопок, всё влезает даже на iPhone SE. Состав iPhone свой (PLAYER_D4 §8), у ПК — `controls-layout.test.ts`.
+/// Кнопки полного плеера (`Features/Player/ControlsLayout.swift`, PLAYER_D4 §2.1): состав, подпись скорости, цели касания,
+/// ширина колонки. Состав iPhone свой (PLAYER_D4 §8), у ПК — `controls-layout.test.ts`.
 final class PlayerControlsLayoutTests: XCTestCase {
-    /// iPhone SE / mini: 375 pt минус поля плеера 2 × 28 — и под обложкой, и в тексте (кнопки не переезжают).
-    private let narrowestRow: CGFloat = 375 - 56
-
-    func testTransportStepsAreEqualAndBounded() {
-        for layout in [PlayerControlsLayout.regular, .compact] {
-            let width = layout.transportMinimumWidth + 20
-            let s = layout.transportSpacing(width: width)
-            // видимый шаг между значками один: ⟲–⏮ и ⏮–▶
-            XCTAssertEqual(s.toggleSkip + layout.togglePadding + layout.skipPadding, s.skipPlay + layout.skipPadding, accuracy: 0.001)
-            // рамки и промежутки ровно заполняют ширину
-            let filled = layout.capsulePadding * 2 + layout.transportContentWidth + s.toggleSkip * 2 + s.skipPlay * 2
-            XCTAssertEqual(filled, width, accuracy: 0.001)
-            XCTAssertGreaterThanOrEqual(s.toggleSkip, PlayerControlsLayout.minSpacing - 0.001)
-            let wide = layout.transportSpacing(width: 1000)
-            XCTAssertEqual(wide.skipPlay + layout.skipPadding, PlayerControlsLayout.maxStep, accuracy: 0.001,
-                           "широкий экран — капсула не растягивается")
-        }
-    }
+    private typealias Bottom = PlayerMetrics.Bottom
 
     func testColumnFollowsCoverEdge() {
-        let narrowest = PlayerControlsLayout.regular.columnMinimumWidth
+        let narrowest = PlayerControlsLayout.columnMinimumWidth
         // высокий экран — обложка во всю ширину: колонка как раньше, 10 от поля плеера
         XCTAssertEqual(CoverColumn.inset(area: CGSize(width: 339, height: 500), style: .standard, minimum: 10, narrowest: narrowest), 10)
         // обложка ужата высотой — колонка по её краю
@@ -36,15 +19,12 @@ final class PlayerControlsLayoutTests: XCTestCase {
         XCTAssertEqual(CoverColumn.inset(area: CGSize(width: 390, height: 200), style: .large, minimum: 10, narrowest: narrowest), 10)
     }
 
-    func testLyricsOpenPicksCompactRow() {
-        XCTAssertEqual(PlayerControlsLayout.current(lyricsOpen: true), .compact)
-        XCTAssertEqual(PlayerControlsLayout.current(lyricsOpen: false), .regular)
-    }
-
     func testCapsuleOrder() {
         XCTAssertEqual(PlayerControlsLayout.transport.map(\.rawValue), ["repeat", "previous", "play", "next", "shuffle"])
         XCTAssertEqual(PlayerControlsLayout.capsule.map(\.rawValue), ["like", "add", "lyrics", "equalizer", "speed"])
+        XCTAssertEqual(PlayerControlsLayout.transport.count, 5)
         XCTAssertEqual(PlayerControlsLayout.capsule.count, 5)
+        XCTAssertEqual(PlayerControlsLayout.capsule.count, Bottom.IconCapsule.columns)
     }
 
     func testEveryButtonHasOnePlace() {
@@ -53,37 +33,46 @@ final class PlayerControlsLayoutTests: XCTestCase {
         XCTAssertEqual(Set(all), Set(PlayerControlsLayout.Button.allCases))
     }
 
-    func testCompactIsSmallerButTheSameShape() {
-        let compact = PlayerControlsLayout.compact, regular = PlayerControlsLayout.regular
-        XCTAssertEqual(regular.rowHeight, 64)
-        XCTAssertEqual(compact.rowHeight, 52)
-        XCTAssertLessThan(compact.playSide, regular.playSide)
-        XCTAssertLessThan(compact.playScale, regular.playScale)
-        XCTAssertLessThanOrEqual(compact.groupHeight, regular.groupHeight)
-        XCTAssertLessThan(regular.playSide, regular.rowHeight, "⏯ — круг внутри капсулы")
+    func testSpeedLabel() {
+        XCTAssertEqual(PlayerControlsLayout.speedLabel(rate: 1), "1×")
+        XCTAssertEqual(PlayerControlsLayout.speedLabel(rate: 0.75), "0.75×")
+        XCTAssertEqual(PlayerControlsLayout.speedLabel(rate: 1.25), "1.25×")
+        XCTAssertEqual(PlayerControlsLayout.speedLabel(rate: 2), "2×")
+        XCTAssertEqual(PlayerControlsLayout.speedLabel(rate: 0.8), "0.8×")
     }
 
     func testCapsuleFitsNarrowestPhone() {
         // 375 − поля капсулы 12 × 2
-        XCTAssertLessThanOrEqual(PlayerControlsLayout.capsuleMinimumWidth, 375 - 24)
+        XCTAssertLessThanOrEqual(PlayerControlsLayout.capsuleMinimumWidth, 375 - Bottom.capsuleSideInset * 2)
         XCTAssertEqual(PlayerControlsLayout.capsuleMinimumWidth, 240)
     }
 
-    func testBothModesFitNarrowestPhone() {
-        for layout in [PlayerControlsLayout.regular, .compact] {
-            XCTAssertLessThanOrEqual(layout.transportMinimumWidth, narrowestRow)
-            XCTAssertLessThanOrEqual(layout.columnMinimumWidth, narrowestRow)
-        }
+    func testTransportFitsNarrowestPhone() {
+        // 375 − края 24 × 2: пять рамок помещаются, между ними остаются промежутки
+        let row = 375 - Bottom.edgeInset * 2
+        XCTAssertEqual(PlayerControlsLayout.transportContentWidth, 256)
+        XCTAssertLessThan(PlayerControlsLayout.transportContentWidth, row)
+        XCTAssertLessThanOrEqual(PlayerControlsLayout.columnMinimumWidth, row)
     }
 
     func testButtonsStayTappable() {
         // Apple HIG: цель касания не меньше 44 pt
-        for layout in [PlayerControlsLayout.regular, .compact] {
-            XCTAssertGreaterThanOrEqual(layout.groupHeight, 44)
-            XCTAssertGreaterThanOrEqual(layout.playSide, 44)
-            XCTAssertGreaterThanOrEqual(layout.skipIcon + PlayerControlsLayout.skipPad, 44)
-            XCTAssertGreaterThanOrEqual(max(layout.toggleIcon + PlayerControlsLayout.togglePad,
-                                            PlayerControlsLayout.toggleHit), 44)
-        }
+        XCTAssertGreaterThanOrEqual(Bottom.IconCapsule.button, 44)
+        XCTAssertGreaterThanOrEqual(Bottom.Transport.toggleFrame, 44)
+        XCTAssertGreaterThanOrEqual(Bottom.Transport.skipFrame, 52)
+        XCTAssertGreaterThanOrEqual(Bottom.Transport.playCircle, 64)
+        // значок целиком внутри своей рамки
+        XCTAssertLessThanOrEqual(Bottom.Transport.toggleIcon, Bottom.Transport.toggleFrame)
+        XCTAssertLessThanOrEqual(Bottom.Transport.skipIcon, Bottom.Transport.skipFrame)
+        XCTAssertLessThanOrEqual(Bottom.IconCapsule.lyricsActiveCircle, Bottom.IconCapsule.button)
+        // кнопка влезает в капсулу
+        XCTAssertLessThanOrEqual(Bottom.IconCapsule.button, Bottom.capsuleHeight)
+    }
+
+    func testSpeedChanged() {
+        XCTAssertFalse(PlayerControlsLayout.speedChanged(rate: 1, semitones: 0))
+        XCTAssertTrue(PlayerControlsLayout.speedChanged(rate: 0.75, semitones: 0))
+        XCTAssertTrue(PlayerControlsLayout.speedChanged(rate: 1, semitones: 2))
+        XCTAssertTrue(PlayerControlsLayout.speedChanged(rate: 1.25, semitones: -1))
     }
 }

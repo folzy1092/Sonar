@@ -36,7 +36,7 @@ extension I18n {
         "Выбрать, где играет музыка": "Wählen, wo die Musik läuft",
         "Остановить музыку через заданное время": "Musik nach einer festen Zeit stoppen",
         "Включён — нажми, чтобы изменить": "An – tippe zum Ändern",
-        "В меню трека и в листе скорости: выключить музыку через время": "Im Titelmenü und im Tempo-Blatt: Musik nach einer Weile stoppen",
+        "В меню трека: выключить музыку через время": "Im Titelmenü: Musik nach einer Weile stoppen",
         "Меню текста": "Liedtext-Menü",
         "Вход устарел": "Anmeldung abgelaufen",
         "AAC · 128 кбит/с": "AAC · 128 kbit/s",
