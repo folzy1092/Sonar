@@ -191,7 +191,7 @@ const strings = {
   }
   .signed__close:hover { color: var(--text); }
 
-  /* Ряд вкладок прокручивается внутри себя: страница вширь не растёт ни на 375 px, ни на 1280. */
+  /* Ряд вкладок прокручивается внутри себя: страница вширь не растёт на 1280; на телефоне ряд заменяет сетка (ниже). */
   .tabs {
     display: flex;
     gap: 4px;
@@ -232,9 +232,30 @@ const strings = {
   .tab[aria-selected='true']::after { transform: none; }
   .tab:focus-visible { outline-offset: -4px; }
 
+  /* Вкладки на телефоне и узком планшете — сеткой в два-три ряда, а не лентой с прокруткой: все шесть видны сразу, ничего
+     не обрезано. Выбранная — плашкой, подчёркивание в сетке стояло бы посреди рядов. Три колонки: самая длинная подпись
+     («Безопасность», 14 px) ≈ 97 px, колонка на 360 px — 106 px; уже — две. */
+  @media (max-width: 760px) {
+    .tabs {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      overflow: visible;
+      border-bottom: 0;
+    }
+    .tab {
+      min-height: 44px;
+      padding: 0 4px;
+      border-radius: var(--r-md);
+      font-size: 14px;
+    }
+    .tab::after { display: none; }
+    .tab[aria-selected='true'] { background: var(--surface-2); }
+  }
+  @media (max-width: 359px) {
+    .tabs { grid-template-columns: repeat(2, 1fr); }
+  }
   @media (max-width: 520px) {
     .head { align-items: flex-start; }
-    .tab { padding: 0 14px; }
   }
   @media (prefers-reduced-motion: reduce) {
     .tab::after { transition: none; }
