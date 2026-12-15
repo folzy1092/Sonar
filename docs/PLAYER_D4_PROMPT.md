@@ -223,8 +223,10 @@ G. Команда бота `/order <номер или transactionId>`: стат�
 Что сделать:
 1. **Заголовок и описание главной по языкам** (`index.astro`, `Head.astro`): `title` вида «Sonar — музыкальный плеер» /
    «Sonar — music player» / «Sonar — плеєр» и т.д. на каждом из шести языков; в `fullTitle` для главной не оставлять голое
-   «Sonar». Слово «плеер/player/плеєр/odtwarzacz/reproductor/Player» на языке страницы стоит в `title`, в `description` и в
-   заголовке `<h1>` героя ровно по разу, без нагромождения. Латинское «Sonar player» добавь в `description` английской, немецкой,
+   «Sonar». Bing Webmaster (отчёт 2026-12-15) ругается «Title too short»: сейчас `title` главной = «Sonar», это ровно то, что чинится
+   здесь. Длина `title` главной на каждом языке 30–60 знаков, `description` 100–160. Слово «плеер/player/плеєр/odtwarzacz/reproductor/Player»
+   на языке страницы стоит в `title` и в `description` по разу, без нагромождения. `<h1>` героя («Все твои музыкальные сервисы — в одном
+   плеере») и строка над ним («Музыкальный плеер для Windows, iPhone и Android») уже содержат слово: их не менять. Латинское «Sonar player» добавь в `description` английской, немецкой,
    польской и испанской версий как есть. Остальные страницы: title в форме «<страница> — Sonar» не трогать.
 2. **JSON-LD** на главной (`<script type="application/ld+json">` в `Head.astro` или `index.astro`, только когда `path === '/'`):
    `SoftwareApplication` (`name: "Sonar"`, `alternateName: ["Sonar player", "Sonar плеер", "Sonar плеєр", "Sonar music player"]`,
