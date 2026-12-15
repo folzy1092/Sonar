@@ -401,23 +401,30 @@ struct ArtistScreen: View {
     }
 
     /// «Прогулка по похожим» — Sonar Mix от исполнителя по соседям (`ArtistWalkFeed`, как прогулка по карте на ПК).
+    /// Капсула по тексту, как «Подписаться» в шапке, и с отступом от полки «Похожие» (владелец 2026-12-15).
     private func walkLink(_ artist: Artist, neighbors: [Artist]) -> some View {
         Button {
             startWalk(artist, neighbors: neighbors)
         } label: {
             HStack(spacing: Sp.s2) {
-                SonarIcon(.wave, size: 16)
+                SonarIcon(.wave, size: 18)
                 Text(t("Прогулка по похожим"))
-                    .sonarFont(.body, weight: .medium)
+                    .sonarFont(.body, weight: .semibold)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+                    .layoutPriority(1)
                 if walking { ProgressView().controlSize(.small).tint(Theme.textSecondary) }
-                Spacer()
             }
-            .foregroundStyle(Theme.textSecondary)
+            .foregroundStyle(Theme.text)
+            .padding(.horizontal, Sp.s4)
             .frame(height: Ctl.l)
-            .contentShape(Rectangle())
+            .background(Theme.raised.opacity(0.92), in: Capsule())
+            .overlay(Capsule().strokeBorder(Theme.line, lineWidth: 1))
+            .contentShape(Capsule())
         }
-        .buttonStyle(PressableStyle(scale: 0.98, haptic: false))
+        .buttonStyle(PressableStyle(scale: 0.96, haptic: false))
         .disabled(walking)
+        .padding(.top, Sp.s5)
         .animation(Motion.spring, value: walking)
     }
 
