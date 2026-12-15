@@ -22,9 +22,35 @@ struct YouTubeLoginSheet: View {
             .padding(.horizontal, 18)
             .frame(height: 52)
             YouTubeWebView(done: done)
+                .ignoresSafeArea(.keyboard, edges: .bottom)
         }
         .background(Theme.background.ignoresSafeArea())
     }
+}
+
+enum YouTubeLoginScript {
+    // Google на фокусе поля почты просит ключ доступа (WebAuthn). Подозрение, не доказано: на iOS 27 это подвешивает наше окно
+    // (2026-12, весь экран, даже «Отмена»). Без WebAuthn Google просто просит пароль. Не помогло — убрать и искать дальше.
+    static let noPasskeys = """
+    (function () {
+      var fail = function () {
+        var e = typeof DOMException === 'function'
+          ? new DOMException('The operation is not allowed.', 'NotAllowedError')
+          : new Error('The operation is not allowed.');
+        if (!e.name || e.name === 'Error') { try { e.name = 'NotAllowedError'; } catch (x) {} }
+        return Promise.reject(e);
+      };
+      try { delete window.PublicKeyCredential; } catch (x) {}
+      try {
+        if (navigator.credentials) {
+          var get = navigator.credentials.get.bind(navigator.credentials);
+          var create = navigator.credentials.create.bind(navigator.credentials);
+          navigator.credentials.get = function (o) { return o && o.publicKey ? fail() : get(o); };
+          navigator.credentials.create = function (o) { return o && o.publicKey ? fail() : create(o); };
+        }
+      } catch (x) {}
+    })();
+    """
 }
 
 private struct YouTubeWebView: UIViewRepresentable {
@@ -35,6 +61,9 @@ private struct YouTubeWebView: UIViewRepresentable {
     func makeUIView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
+        config.userContentController.addUserScript(
+            WKUserScript(source: YouTubeLoginScript.noPasskeys, injectionTime: .atDocumentStart, forMainFrameOnly: false)
+        )
         let view = WKWebView(frame: .zero, configuration: config)
         // мобильный Safari: «встроенный браузер» Google иногда не пускает
         view.customUserAgent = HTTP.browserAgent
