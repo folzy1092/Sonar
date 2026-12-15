@@ -47,7 +47,7 @@ export default {
   'Эквалайзер': 'Ecualizador',
   'Sonar Mix под себя: тонкая подстройка, свои волны, больше настроений': 'Sonar Mix a tu manera: ajuste fino, tus propias olas, más estados de ánimo',
   'Подробная статистика: история без срока, итоги за любой период, экспорт': 'Estadísticas detalladas: historial sin límite, resúmenes de cualquier periodo, exportación',
-  'Больше устройств и пульт-плюс: очередь и эквалайзер ПК с iPhone, передача трека с той же секунды': 'Más dispositivos y mando plus: la cola y el ecualizador del PC desde el iPhone, pasar la canción desde el mismo segundo',
+  'Больше устройств и пульт-плюс: управление очередью и звуком ПК с iPhone, передача трека с той же секунды': 'Más dispositivos y mando plus: controlar la cola y el sonido del PC desde el iPhone, pasar la canción desde el mismo segundo',
   'Больше умных плейлистов': 'Más listas inteligentes',
   'Свои темы оверлея и OBS-плашки': 'Temas propios para la superposición y el widget de OBS',
   'Приоритет у баг-репортов и идей в боте': 'Prioridad para informes de errores e ideas en el bot',

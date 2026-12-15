@@ -409,7 +409,7 @@ const en: Dict = {
   "Условия подписки Sonar Deep: что входит и что нет, тарифы, оплата без автосписания, возврат, цены, окончание срока.": "Sonar Deep terms: what is and is not included, plans, payment without auto-renewal, refunds, prices, end of term.",
   "Sonar Mix под себя: тонкая подстройка, свои волны, больше настроений": "Sonar Mix your way: fine tuning, your own waves, more moods",
   "Подробная статистика: история без срока, итоги за любой период, экспорт": "Detailed stats: unlimited history, recaps for any period, export",
-  "Больше устройств и пульт-плюс: очередь и эквалайзер ПК с iPhone, передача трека с той же секунды": "More devices and Remote Plus: the PC queue and equalizer from your iPhone, hand off a track from the same second",
+  "Больше устройств и пульт-плюс: управление очередью и звуком ПК с iPhone, передача трека с той же секунды": "More devices and Remote Plus: control the PC queue and sound from your iPhone, hand off a track from the same second",
   "Больше умных плейлистов": "More smart playlists",
   "Свои темы оверлея и OBS-плашки": "Custom themes for the overlay and the OBS widget",
   "Приоритет у баг-репортов и идей в боте": "Priority for bug reports and ideas in the bot",
