@@ -38,3 +38,7 @@ export const coverUrl = (n: number): string => `/shots/cv-${n}.jpg`
 export function artistsOf(cells: readonly number[]): string[] {
   return [...new Set(cells.map((n) => COVER_ARTIST[n]).filter((a): a is string => !!a))]
 }
+
+/** Аватар исполнителя: `public/shots/av/<имя>.jpg` (96 px) — фото из открытых карточек артистов, у cowboyclicker с SoundCloud. */
+export const avatarUrl = (artist: string): string =>
+  `/shots/av/${artist.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')}.jpg`

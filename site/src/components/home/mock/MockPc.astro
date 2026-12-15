@@ -8,7 +8,7 @@ import { useT, type Lang } from '../../../i18n'
 import Icon from '../../Icon.astro'
 import Logo from '../../Logo.astro'
 import { LOGO_PATH, LOGO_VIEWBOX } from '../logo-field'
-import { artistsOf, coverUrl } from './covers'
+import { artistsOf, avatarUrl, coverUrl } from './covers'
 
 interface Props {
   lang: Lang
@@ -113,7 +113,7 @@ const hue = (s: string) => ([...s].reduce((a, c) => a + c.charCodeAt(0), 0) * 47
                 </span>
                 <b>{m.name}</b>
                 <span class="who">
-                  <span class="avs">{m.avatars.map((a) => <span class="av" style={`--h: ${hue(a)}`}>{a[0]}</span>)}</span>
+                  <span class="avs">{m.avatars.map((a) => <img class="av" src={avatarUrl(a)} alt="" width="22" height="22" decoding="async" />)}</span>
                   <i>{m.who}{m.more > 0 && <> {t('и ещё {n}', { n: m.more })}</>}</i>
                 </span>
               </div>
@@ -129,7 +129,7 @@ const hue = (s: string) => ([...s].reduce((a, c) => a + c.charCodeAt(0), 0) * 47
         <span class="mini__cv mk-cv mk-cv--1"></span>
         <span class="mini__tx">
           <b>gates</b>
-          <i><span class="av av--xs" style={`--h: ${hue('cowboyclicker')}`}>c</span>cowboyclicker</i>
+          <i><img class="av av--xs" src={avatarUrl('cowboyclicker')} alt="" width="15" height="15" decoding="async" />cowboyclicker</i>
         </span>
         <span class="rb rb--like"><span class="ic" style="--s: 17"><Icon name="mc:heart-line" size={17} /></span></span>
       </div>
@@ -188,7 +188,7 @@ const hue = (s: string) => ([...s].reduce((a, c) => a + c.charCodeAt(0), 0) * 47
   .ic :global(svg) { width: 100%; height: 100%; display: block; }
 
   /* аватар-заглушка: инициал на тёмном фоне своего оттенка */
-  .me, .av {
+  .me {
     display: inline-flex;
     flex: none;
     align-items: center;
@@ -384,13 +384,17 @@ const hue = (s: string) => ([...s].reduce((a, c) => a + c.charCodeAt(0), 0) * 47
   .who { display: flex; align-items: center; min-width: 0; margin-top: calc(var(--px) * 4); }
   .avs { display: inline-flex; flex: none; padding-left: calc(var(--px) * 6); }
   .av {
+    flex: none;
+    box-sizing: border-box;
     width: calc(var(--px) * 22);
     height: calc(var(--px) * 22);
     margin-left: calc(var(--px) * -6);
     border: calc(var(--px) * 2) solid #0c0c0e;
-    font-size: calc(var(--px) * 10);
+    border-radius: 50%;
+    object-fit: cover;
+    background: var(--surface-2);
   }
-  .av--xs { width: calc(var(--px) * 15); height: calc(var(--px) * 15); margin: 0 calc(var(--px) * 5) 0 0; border: 0; font-size: calc(var(--px) * 8); }
+  .av--xs { width: calc(var(--px) * 15); height: calc(var(--px) * 15); margin: 0 calc(var(--px) * 5) 0 0; border: 0; }
   .who i {
     min-width: 0;
     margin-left: calc(var(--px) * 6);
@@ -418,7 +422,7 @@ const hue = (s: string) => ([...s].reduce((a, c) => a + c.charCodeAt(0), 0) * 47
   .mini__fill {
     position: absolute;
     inset: 0 auto 0 0;
-    width: 38%;
+    width: 24%;
     background: rgba(230, 217, 196, 0.075);
     pointer-events: none;
   }
