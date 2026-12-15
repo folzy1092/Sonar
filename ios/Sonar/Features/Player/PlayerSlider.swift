@@ -28,7 +28,7 @@ struct PlayerSlider: View {
                     .onEnded { _ in onCommit() }
             )
         }
-        .frame(height: style == .wave_bars ? 34 : 24)
+        .frame(height: style == .wave_bars ? PlayerMetrics.LyricsField.waveSliderHeight : 24)
         .animation(Motion.quick, value: scrubbing)
         .accessibilityElement()
         .accessibilityLabel("Перемотка")

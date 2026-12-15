@@ -29,6 +29,8 @@ struct FullPlayerView: View {
     /// Поле от обложки качало раскладку по кругу (уже колонка → название в две строки → ниже обложка → шире поле → …):
     /// плеер вис на открытии, вылеты 0x8BADF00D 2026-12-06/07, сборки 1107 и 1108.
     @State private var playerSize: CGSize = .zero
+    /// Нижняя безопасная зона плеера: на экранах без неё (iPhone SE) капсула значков не уходит вниз за край.
+    @State private var safeBottom: CGFloat = 0
     /// Большое сердце по двойному тапу.
     @State private var likeBurst = 0
     @State private var burstShown = false
@@ -113,8 +115,8 @@ struct FullPlayerView: View {
                 // в тексте при простое шапка уходит вместе с кнопками — остаётся только текст
                 // (просьба владельца 2026-11-21); первый тап возвращает всё, тап по шапке не перематывает строку
                 Group {
-                    // шапка обложки — свои края 12 и отступ сверху (PLAYER_D4 §2.2); шапка текста пока на прежних полях (Э4)
-                    if showLyrics { lyricsTopBar.padding(.horizontal, Self.playerEdge) } else { topBar }
+                    // обе шапки — свои края и отступ сверху (PLAYER_D4 §2.2, §3.1)
+                    if showLyrics { lyricsTopBar } else { topBar }
                 }
                 .highPriorityGesture(closeDrag)
                 .opacity(chromeHidden ? 0 : 1)
@@ -172,6 +174,7 @@ struct FullPlayerView: View {
         .coordinateSpace(.named(Self.space))
         // размер всего плеера не зависит от того, что внутри, — поле колонки от него без обратной связи
         .onGeometryChange(for: CGSize.self) { $0.size } action: { playerSize = $0 }
+        .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.bottom } action: { safeBottom = $0 }
         .offset(y: max(0, dragDown))
         .gesture(
             // вниз — закрыть; вбок по обложке — жест из настроек (следующий / предыдущий / лайк)
@@ -581,8 +584,11 @@ struct FullPlayerView: View {
                         offset: lyricsStore.offset(for: track.ref),
                         look: LyricsLook.current(),
                         translation: lyricsStore.translation,
-                        topInset: 110,
-                        bottomInset: chromeHidden ? 120 : 250,
+                        // слой начинается у верхней и кончается у нижней безопасной зоны (PLAYER_D4 §3.2)
+                        topInset: PlayerMetrics.LyricsField.topInset,
+                        bottomInset: PlayerMetrics.LyricsField.layerBottomInset(
+                            chromeHidden: chromeHidden, waveSlider: SliderStyle.current(settings) == .wave_bars,
+                            safeBottom: safeBottom),
                         onSeek: { engine.seek(to: $0) },
                         onTouch: touched,
                         onLineChange: { _ in lineChanged() }
@@ -612,9 +618,16 @@ struct FullPlayerView: View {
                                    startPoint: .top, endPoint: .bottom)
                         .frame(height: Self.lyricsFade)
                     Color.black
+                    // кнопки видны: затухание 56 кончается ровно на нижнем краю поля (y = 624), ниже — прозрачно
+                    // (макет `D4-Text.html`); спрятаны — как раньше, затухание 90 у края слоя
                     LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom)
-                        .frame(height: Self.lyricsFadeBottom)
+                        .frame(height: chromeHidden ? Self.lyricsFadeBottom : PlayerMetrics.LyricsField.bottomFade)
+                    Color.clear
+                        .frame(height: chromeHidden ? 0 : PlayerMetrics.LyricsField.layerBottomInset(
+                            chromeHidden: false, waveSlider: SliderStyle.current(settings) == .wave_bars,
+                            safeBottom: safeBottom))
                 }
+                .animation(Motion.spring, value: chromeHidden)
             }
             .contentShape(Rectangle())
             .onTapGesture { touched() }
@@ -629,61 +642,80 @@ struct FullPlayerView: View {
     /// Высота затухания текста под шапкой (шапка — 52 pt).
     private static let lyricsFade: CGFloat = 110
 
-    /// Высота затухания текста у нижнего края слоя: перекрывает нижнюю безопасную зону (≈ 34 pt), чтобы строка не рубилась.
+    /// Высота затухания текста у нижнего края слоя, когда кнопки спрятаны (с кнопками — `LyricsField.bottomFade`): перекрывает нижнюю безопасную зону (≈ 34 pt), чтобы строка не рубилась.
     private static let lyricsFadeBottom: CGFloat = 90
 
-    /// Шапка в тексте: ⌄ · капсула с треком (тап — обратно к обложке) · ⋮ (меню текста).
+    /// Шапка в тексте (PLAYER_D4 §3.1): «⌄» слева нет (закрывает смахивание по верхней полосе); капсула с треком ровно по
+    /// центру экрана (тап — обратно к обложке), ⋮ у правого края, их центры по высоте совпадают. Верх капсулы на 9 pt
+    /// ниже верхней безопасной зоны.
     private var lyricsTopBar: some View {
-        HStack(spacing: 10) {
-            Button { close() } label: {
-                SonarIcon(.chevronDown, size: 28)
-                    .foregroundStyle(Theme.text)
-                    .frame(width: 44, height: 44)
-                    // без формы кнопка ловит тап только по линиям стрелки, а мимо — полоса «смахнуть вниз» под шапкой
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(PressableStyle(scale: 0.88))
-            Button { showLyrics = false } label: {
-                HStack(spacing: 10) {
-                    // капсула высотой 52 с полями 6: круг 40 идёт по её дуге (раньше квадрат 38 со скруглением 9 в углы не попадал)
-                    CoverImage(url: engine.current?.coverURL, cornerRadius: 20)
-                        .frame(width: 40, height: 40)
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(engine.current.map { ReuploadStore.shared.title(for: $0) } ?? "")
-                            .font(.system(size: 16, weight: .semibold))
-                            .foregroundStyle(Theme.text)
-                            .lineLimit(1)
-                        (engine.current.map { ReuploadStore.shared.artistText(for: $0) } ?? Text(""))
-                            .font(.system(size: 13))
-                            .foregroundStyle(Theme.textSecondary)
-                            .lineLimit(1)
-                    }
-                    Spacer(minLength: 0)
+        let m = PlayerMetrics.LyricsHeader.self
+        let more = PlayerMetrics.CoverHeader.self
+        return ZStack {
+            lyricsHeaderCapsule
+            HStack(spacing: 0) {
+                Spacer(minLength: 0)
+                // ⋮ — то же меню трека, что и без текста; меню текста (там же перевод) — зажать текст или кнопку T
+                Button {
+                    touched()
+                    if let track = engine.current { trackMenu = TrackMenuItem(track: track) }
+                } label: {
+                    SonarIcon(.more, size: more.moreIcon)
+                        .foregroundStyle(Color(more.foreground))
+                        .frame(width: more.moreFrame, height: more.moreFrame)
+                        .overlay(alignment: .topTrailing) { downloadMark(engine.current?.ref) }
+                        .contentShape(Rectangle())
                 }
-                .padding(.leading, 6)
-                .padding(.trailing, 14)
-                .frame(height: 52)
-                .background(.ultraThinMaterial, in: Capsule())
+                .buttonStyle(PressableStyle(scale: 0.88))
+                .padding(.trailing, more.moreEdge)
+                .accessibilityLabel(menuLabel(engine.current?.ref))
             }
-            .buttonStyle(PressableStyle())
-            .accessibilityLabel("Вернуться к обложке")
-            // ⋮ — то же меню трека, что и без текста; меню текста (там же перевод) — зажать текст или кнопку T
-            Button {
-                touched()
-                if let track = engine.current { trackMenu = TrackMenuItem(track: track) }
-            } label: {
-                SonarIcon(.more, size: 26)
-                    .foregroundStyle(Theme.text)
-                    .frame(width: 44, height: 44)
-                    .overlay(alignment: .topTrailing) { downloadMark(engine.current?.ref) }
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(PressableStyle(scale: 0.88))
-            .accessibilityLabel(menuLabel(engine.current?.ref))
         }
-        // промежутки между кнопками тоже шапка: тап — показать кнопки, а не перемотать строку под ней
+        .padding(.top, m.topOffset)
+        // промежутки шапки тоже шапка: тап — показать кнопки, а не перемотать строку под ней
         .contentShape(Rectangle())
         .onTapGesture { touched() }
+    }
+
+    /// Капсула шапки текста: круглая обложка 40 · название и исполнитель. Ширина по содержимому, не больше экрана
+    /// минус 56 с каждой стороны; дальше многоточие.
+    private var lyricsHeaderCapsule: some View {
+        let m = PlayerMetrics.LyricsHeader.self
+        return Button { showLyrics = false } label: {
+            CappedWidth(limit: PlayerMetrics.headerCapsuleMaxWidth(screenWidth: playerSize.width)) {
+                HStack(spacing: m.gap) {
+                    // капсула высотой 52 с полями 6: круг 40 идёт по её дуге
+                    CoverImage(url: engine.current?.coverURL, cornerRadius: m.cover / 2)
+                        .frame(width: m.cover, height: m.cover)
+                        .layoutPriority(1)
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text(engine.current.map { ReuploadStore.shared.title(for: $0) } ?? "")
+                            .font(.system(size: m.titleFont, weight: .semibold))
+                            .foregroundStyle(Color(m.titleColor))
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                            .frame(height: m.titleLine)
+                        (engine.current.map { ReuploadStore.shared.artistText(for: $0) } ?? Text(""))
+                            .font(.system(size: m.artistFont))
+                            .foregroundStyle(Color(m.artistColor))
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                            .frame(height: m.artistLine)
+                    }
+                }
+                .padding(.leading, m.leading)
+                .padding(.trailing, m.trailing)
+            }
+            .frame(height: m.height)
+            .background {
+                // тёмное стекло: заливка поверх размытия, как у капсулы контекста на обложке
+                Capsule().fill(Color(m.fill))
+                    .background(.ultraThinMaterial, in: Capsule())
+                    .environment(\.colorScheme, .dark)
+            }
+        }
+        .buttonStyle(PressableStyle())
+        .accessibilityLabel(t("Вернуться к обложке"))
     }
 
     /// Касание экрана — кнопки возвращаются, отсчёт простоя сначала.
@@ -882,7 +914,7 @@ struct FullPlayerView: View {
     private var contextCapsule: some View {
         let m = PlayerMetrics.CoverHeader.self
         return Button { showQueue = true } label: {
-            CappedWidth(limit: max(0, playerSize.width - 2 * m.contextSideInset)) {
+            CappedWidth(limit: PlayerMetrics.headerCapsuleMaxWidth(screenWidth: playerSize.width)) {
                 HStack(spacing: m.contextGap) {
                     SonarIcon(PlayerContextIcon.of(context: engine.contextTitle, isWave: engine.isWave), filled: true,
                               size: m.contextIcon)
@@ -1042,11 +1074,11 @@ struct FullPlayerView: View {
     private func upNextChip(_ next: Track) -> some View {
         let m = PlayerMetrics.Title.self
         let left = engine.duration - (scrubbing ?? engine.position)
-        let soon = settings.bool("queue.preview") && engine.duration > 0 && left <= 10 && left > 0
+        let soon = settings.bool("queue.preview") && engine.duration > 0 && left <= m.previewSeconds && left > 0
         let lead = soon ? t("через {n} с", ["n": "\(Int(left.rounded(.up)))"]) : t("Далее")
         return Button { showQueue = true } label: {
             // ширина по тексту, не больше экрана минус 48; название обрезается многоточием
-            CappedWidth(limit: max(0, playerSize.width - m.chipWidthInset)) {
+            CappedWidth(limit: PlayerMetrics.widthLimit(screenWidth: playerSize.width, inset: m.chipWidthInset)) {
                 HStack(spacing: m.chipGap) {
                     CoverImage(url: next.coverURL, cornerRadius: m.chipCoverRadius)
                         .frame(width: m.chipCover, height: m.chipCover)
@@ -1100,7 +1132,7 @@ struct FullPlayerView: View {
                 .layoutPriority(1)
         }
         .font(.system(size: PlayerMetrics.Bottom.timeFont).monospacedDigit())
-        .foregroundStyle(secondaryColor)
+        .foregroundStyle(onArt ? Color(PlayerMetrics.Bottom.timeColor) : Theme.textSecondary)
         // строка 16 (PLAYER_D4 §2.1): только два времени
         .frame(height: PlayerMetrics.Bottom.timeRowHeight)
     }
@@ -1123,7 +1155,7 @@ struct FullPlayerView: View {
                 .padding(.horizontal, m.capsuleSideInset)
         }
         .padding(.top, PlayerMetrics.Title.toBar)
-        .padding(.bottom, -PlayerMetrics.Bottom.capsuleBelowSafeArea)
+        .padding(.bottom, -PlayerMetrics.Bottom.capsuleOverlap(safeBottom: safeBottom))
         .buttonStyle(PressableStyle(scale: PlayerControlsLayout.pressedScale))
     }
 
@@ -1328,7 +1360,7 @@ struct FullPlayerView: View {
     private func skipIcon(_ icon: IconName) -> some View {
         let m = PlayerMetrics.Bottom.Transport.self
         return SonarIcon(icon, filled: true, size: m.skipIcon)
-            .foregroundStyle(primaryColor)
+            .foregroundStyle(onArt ? Color(m.skipColor) : Theme.text)
             .frame(width: m.skipFrame, height: m.skipFrame)
             .contentShape(Rectangle())
     }

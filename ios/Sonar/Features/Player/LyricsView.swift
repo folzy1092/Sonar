@@ -38,7 +38,7 @@ final class SmoothClock {
     }
 }
 
-/// Текст песни (`IMG_6787..6790`): крупные строки слева, текущая — яркая и чёткая, остальные — тише и
+/// Текст песни (`IMG_6787..6790`): крупные строки по центру (PLAYER_D4 §3.2), текущая — яркая и чёткая, остальные — тише и
 /// размыты по расстоянию (формулы `LyricsMotion` = motion.ts ПК-клиента). По словам — слова текущей строки
 /// закрашиваются по мере пения; в паузах — три точки. Текущая строка едет к ~40 % высоты. Тап по строке —
 /// перемотка к ней; любое касание сообщает `onTouch` (полный плеер показывает кнопки).
@@ -70,20 +70,20 @@ struct LyricsView: View {
             let width = geo.size.width
             ScrollViewReader { proxy in
                 ScrollView(.vertical) {
-                    LazyVStack(alignment: .leading, spacing: 26) {
+                    LazyVStack(alignment: .center, spacing: PlayerMetrics.LyricsField.lineSpacing) {
                         ForEach(lyrics.lines) { line in
                             let index = line.id
                             // вступление: «• • •» над первой строкой, пока она не началась
                             if gap, current == nil, index == 0 {
                                 GapDots(progress: gapProgress, time: t)
-                                    .transition(.opacity.combined(with: .scale(scale: 0.8, anchor: .leading)))
+                                    .transition(.opacity.combined(with: .scale(scale: 0.8, anchor: .center)))
                             }
                             lineView(line, index: index, current: current, t: t)
                                 .id(index)
                         }
                     }
-                    .padding(.horizontal, 22)
-                    .frame(width: width, alignment: .leading)
+                    .padding(.horizontal, PlayerMetrics.LyricsField.sideInset)
+                    .frame(width: width, alignment: .center)
                     .padding(.top, topInset)
                     .padding(.bottom, bottomInset)
                 }
@@ -133,7 +133,7 @@ struct LyricsView: View {
         let isCurrent = delta == 0 && lyrics.synced
         let picking = LyricPick.shared.on
         let picked = picking && LyricPick.shared.picked.contains(index)
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .center, spacing: 6) {
             Group {
                 if line.isPause, lyrics.synced {
                     // проигрыш: три точки наливаются, пока он идёт
@@ -147,23 +147,25 @@ struct LyricsView: View {
             }
             .font(.system(size: look.size.points, weight: .bold))
             .tracking(m.letterSpacing * look.size.points)
-            .multilineTextAlignment(.leading)
+            .multilineTextAlignment(.center)
             .fixedSize(horizontal: false, vertical: true)
             // транслитерация с сервера Sonar (PACK_2 §3) — как читается строка, под ней перевод
             if let spelled = LyricsStore.shared.shownTransliteration[line.id], !spelled.isEmpty {
                 Text(spelled)
                     .font(.system(size: look.size.points * 0.5, weight: .medium).italic())
                     .foregroundStyle(Color.white.opacity(0.6))
+                    .multilineTextAlignment(.center)
                     .transition(.opacity)
             }
             if let translated = translation[line.id], !translated.isEmpty {
                 Text(translated)
                     .font(.system(size: look.size.points * 0.55, weight: .semibold))
                     .foregroundStyle(Color.white.opacity(0.7))
+                    .multilineTextAlignment(.center)
                     .transition(.opacity)
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(maxWidth: .infinity, alignment: .center)
         .background {
             // выбранная для карточки строка — подложкой, без сдвига разметки
             RoundedRectangle(cornerRadius: 14, style: .continuous)
@@ -174,9 +176,9 @@ struct LyricsView: View {
         }
         .opacity(picking ? (picked ? 1 : 0.4) : m.opacity)
         .blur(radius: picking ? 0 : m.blur)
-        .scaleEffect(m.scale, anchor: .leading)
+        .scaleEffect(m.scale, anchor: .center)
         .rotation3DEffect(.degrees(m.rotateX), axis: (x: 1, y: 0, z: 0), anchor: .center, perspective: 0.6)
-        .rotationEffect(.degrees(m.rotateZ), anchor: .leading)
+        .rotationEffect(.degrees(m.rotateZ), anchor: .center)
         .offset(x: m.dx, y: m.dy)
         .animation(m.bounce
             ? .spring(response: m.duration, dampingFraction: 0.62)
@@ -228,7 +230,6 @@ struct GapDots: View {
                     .offset(y: -3 * breath)
             }
         }
-        .padding(.leading, 4)
         .animation(.easeOut(duration: 0.2), value: progress)
     }
 }

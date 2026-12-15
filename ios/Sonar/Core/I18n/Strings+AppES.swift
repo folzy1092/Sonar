@@ -38,6 +38,7 @@ extension I18n {
         "Включён — нажми, чтобы изменить": "Activado: toca para cambiar",
         "В меню трека: выключить музыку через время": "En el menú de la pista: detener la música tras un tiempo",
         "Меню текста": "Menú de la letra",
+        "Вернуться к обложке": "Volver a la portada",
         "Вход устарел": "Sesión caducada",
         "AAC · 128 кбит/с": "AAC · 128 kbps",
         "AAC · до 256 кбит/с": "AAC · hasta 256 kbps",

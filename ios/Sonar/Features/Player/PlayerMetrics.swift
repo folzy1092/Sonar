@@ -46,11 +46,15 @@ enum PlayerMetrics {
         static let barHeight: CGFloat = 4 // PLAYER_D4 §2.1
         /// Нижний край капсулы значков ниже нижней безопасной зоны (в макете 812 при зоне 810).
         static let capsuleBelowSafeArea: CGFloat = 2 // PLAYER_D4 §2.1
-        /// Закругление полосы.
+        /// Нижний край капсулы значков ниже безопасной зоны: не больше самой зоны (на экране без неё, iPhone SE, — 0).
+        static func capsuleOverlap(safeBottom: CGFloat) -> CGFloat { // PLAYER_D4 §2.1
+            min(capsuleBelowSafeArea, max(0, safeBottom))
+        }
+        /// Закругление полосы. Не в разметке: ползунок `PlayerSlider` не меняем (§6), он рисует свою полосу (HANDOFF, отклонения).
         static let barRadius: CGFloat = 2 // PLAYER_D4 §2.1
-        /// Заполнение полосы: чистый белый.
+        /// Заполнение полосы: чистый белый. Не в разметке: ползунок не меняем (§6) (HANDOFF, отклонения).
         static let barFill = PlayerMetrics.pureWhite // PLAYER_D4 §2.1
-        /// Фон полосы: белый 28 %.
+        /// Фон полосы: белый 28 %. Не в разметке: ползунок не меняем (§6) (HANDOFF, отклонения).
         static let barTrack = RGBA(255, 255, 255, 0.28) // PLAYER_D4 §2.1
         /// Время и значки транспорта: цвет значков и подписей — `PlayerMetrics.text`, неактивные — `PlayerMetrics.inactive`.
         static let timeColor = PlayerMetrics.inactive // PLAYER_D4 §2.1 (макет)
@@ -107,7 +111,10 @@ enum PlayerMetrics {
             static let speedTracking: CGFloat = -0.3 // PLAYER_D4 §2.1
             /// Тёмное стекло: rgba(14,18,26,.5).
             static let glassFill = RGBA(14, 18, 26, 0.5) // PLAYER_D4 §2.1
+            /// Не в разметке: радиус и насыщенность материала SwiftUI не настраиваются, берём `.ultraThinMaterial`
+            /// (HANDOFF, отклонения).
             static let blurRadius: CGFloat = 24 // PLAYER_D4 §2.1
+            /// Не в разметке: см. `blurRadius` (HANDOFF, отклонения).
             static let blurSaturation: Double = 1.5 // PLAYER_D4 §2.1
             /// Рамка 1 pt rgba(255,255,255,.12).
             static let borderWidth: CGFloat = 1 // PLAYER_D4 §2.1
@@ -149,6 +156,7 @@ enum PlayerMetrics {
         /// Верх шапки ниже верхней безопасной зоны.
         static let topOffset: CGFloat = 11 // PLAYER_D4 §2.2
         /// Капсула контекста не ближе к краю экрана, чем ⌄ / ⋮ (край 12 + рамка 44 = 56): кнопки не задеваются.
+        /// Совпадает с `headerCapsuleSideInset`, тест это проверяет.
         static var contextSideInset: CGFloat { backEdge + backFrame } // PLAYER_D4 §3.1 (решение для §2.2)
         /// Верхнее затемнение «Большого» под шапкой: от самого верха экрана `rgba(6,14,24,.7)` → прозрачный.
         static let topScrimColor = RGBA(6, 14, 24, 0.7) // PLAYER_D4 §2.4 (макет)
@@ -163,8 +171,13 @@ enum PlayerMetrics {
         static let chipTrailing: CGFloat = 16 // PLAYER_D4 §2.3
         static let chipGap: CGFloat = 10 // PLAYER_D4 §2.3
         static let chipFill = RGBA(56, 56, 56, 0.5) // PLAYER_D4 §2.3
+        /// Не в разметке: радиус и насыщенность материала SwiftUI не настраиваются, берём `.ultraThinMaterial`
+        /// (HANDOFF, отклонения).
         static let chipBlur: CGFloat = 24 // PLAYER_D4 §2.3
+        /// Не в разметке: см. `chipBlur` (HANDOFF, отклонения).
         static let chipSaturation: Double = 1.5 // PLAYER_D4 §2.3
+        /// Последние секунды трека, когда чип показывает «через N с» (`queue.preview`).
+        static let previewSeconds: Double = 10 // PLAYER_D4 §2.3
         static let chipFont: CGFloat = 14 // PLAYER_D4 §2.3
         static let chipCover: CGFloat = 26 // PLAYER_D4 §2.3
         static let chipCoverRadius: CGFloat = 7 // PLAYER_D4 §2.3
@@ -212,10 +225,12 @@ enum PlayerMetrics {
         static let artistColor = PlayerMetrics.inactive // PLAYER_D4 §3.1
         /// Название в шапке текста: #f5f5f5.
         static let titleColor = PlayerMetrics.text // PLAYER_D4 §3.1 (макет)
-        /// Капсула не ближе к краю экрана, чем это (кнопка ⋮ не задевается).
-        static let sideInset: CGFloat = 56 // PLAYER_D4 §3.1
+        /// Капсула не ближе к краю экрана, чем это (кнопка ⋮ не задевается): одна константа на обе шапки.
+        static var sideInset: CGFloat { PlayerMetrics.headerCapsuleSideInset } // PLAYER_D4 §3.1
         /// Верх капсулы ниже верхней безопасной зоны.
         static let topOffset: CGFloat = 9 // PLAYER_D4 §3.1
+        /// Заливка капсулы: rgba(40,40,40,.5) поверх размытия.
+        static let fill = RGBA(40, 40, 40, 0.5) // PLAYER_D4 §3.1
     }
 
     /// Поле с текстом (PLAYER_D4 §3.2).
@@ -225,13 +240,31 @@ enum PlayerMetrics {
         static let belowHeader: CGFloat = 16 // PLAYER_D4 §3.2
         /// Нижний край поля выше полосы прогресса.
         static let aboveBar: CGFloat = 29 // PLAYER_D4 §3.2
-        /// Размер L: шрифт и строка, жирный, межстрочие.
+        /// Размер L: шрифт и строка, жирный, межстрочие. Шрифт берёт `LyricsSize.l` (32), тест сверяет; высота строки 38 —
+        /// естественная у шрифта 32 bold, в разметке не задана (HANDOFF, отклонения).
         static let font: CGFloat = 32 // PLAYER_D4 §3.2
+        /// Не в разметке: высота строки естественная у шрифта (HANDOFF, отклонения).
         static let line: CGFloat = 38 // PLAYER_D4 §3.2
         static let lineSpacing: CGFloat = 18 // PLAYER_D4 §3.2
+        /// Затухание текста у нижнего края поля, когда кнопки видны: `linear-gradient(#000 calc(100% - 56px), transparent)`.
+        static let bottomFade: CGFloat = 56 // PLAYER_D4 §3.2 (макет)
         /// Нижний отступ от нижней безопасной зоны при видимых кнопках. Капсула на 2 pt ниже безопасной зоны (§2.1),
         /// поэтому 29 + 159 − 2: 844 − 624 − 34 = 186.
         static var bottomInset: CGFloat { aboveBar + Bottom.stackHeight - Bottom.capsuleBelowSafeArea } // PLAYER_D4 §3.2
+        /// Верхний отступ первой строки от верхней безопасной зоны (слой текста начинается у неё): 9 + 52 + 16 = 77;
+        /// в макете 47 + 77 = 124.
+        static var topInset: CGFloat { LyricsHeader.topOffset + LyricsHeader.height + belowHeader } // PLAYER_D4 §3.2
+        /// Нижний отступ, когда кнопки спрятаны: как было до Д4 (в спеке «как сейчас»).
+        static let bottomInsetChromeHidden: CGFloat = 120 // PLAYER_D4 §3.2
+        /// Высота «Волнового» ползунка (`PlayerSlider`): у остальных стилей полоса 4 (`Bottom.barHeight`).
+        static let waveSliderHeight: CGFloat = 34 // PLAYER_D4 §2.1 (ползунок не из спеки)
+        /// Нижний отступ слоя текста от его нижнего края (у нижней безопасной зоны). Кнопки видны — блок 2.1 выше на
+        /// высоту «Волнового» ползунка минус полоса 4; спрятаны — `bottomInsetChromeHidden`.
+        static func layerBottomInset(chromeHidden: Bool, waveSlider: Bool, safeBottom: CGFloat) -> CGFloat { // PLAYER_D4 §3.2
+            if chromeHidden { return bottomInsetChromeHidden }
+            let stack = aboveBar + Bottom.stackHeight - Bottom.capsuleOverlap(safeBottom: safeBottom)
+            return stack + (waveSlider ? waveSliderHeight - Bottom.barHeight : 0)
+        }
     }
 
     /// Листы (PLAYER_D4 §4).
@@ -240,6 +273,19 @@ enum PlayerMetrics {
         static let equalizerCornerRadius: CGFloat = 30 // PLAYER_D4 §4
         /// Высота листа «Скорость и тональность», всегда.
         static let speedHeight: CGFloat = 600 // PLAYER_D4 §4
+    }
+
+    /// Капсулы шапок (контекст на обложке, трек в тексте) не ближе к краю экрана, чем ⋮ / ⌄ (край 12 + рамка 44).
+    static let headerCapsuleSideInset: CGFloat = 56 // PLAYER_D4 §3.1
+
+    /// Предел ширины для `CappedWidth`: экран минус `inset`. Пока размер плеера не измерен (0), предела нет.
+    static func widthLimit(screenWidth: CGFloat, inset: CGFloat) -> CGFloat { // PLAYER_D4 §2.3
+        screenWidth > 0 ? max(0, screenWidth - inset) : .infinity
+    }
+
+    /// Наибольшая ширина капсулы шапки: экран минус 56 с каждой стороны.
+    static func headerCapsuleMaxWidth(screenWidth: CGFloat) -> CGFloat { // PLAYER_D4 §3.1
+        widthLimit(screenWidth: screenWidth, inset: 2 * headerCapsuleSideInset)
     }
 
     /// Запас под исполнителем: строка качества (4 + 20), «почему этот трек» и прочие строки сверху не считаются.
