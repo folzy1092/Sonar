@@ -156,8 +156,11 @@ async function getJson(url: string, init?: RequestInit): Promise<{ ok: boolean; 
 async function initLive(root: HTMLElement, strings: PayStrings, selection: () => PaySelection, order: string): Promise<void> {
   if (order) void watchOrder(root, strings, order)
   let live: PaymentsLive
+  let anyMethod = true
   try {
-    live = readPayments((await getJson('/api/config')).data)
+    const config = (await getJson('/api/config')).data
+    live = readPayments(config)
+    anyMethod = allowsAnyMethod(config)
   } catch (err) {
     console.warn('pay: /api/config недоступен — оплата остаётся выключенной', err)
     return
@@ -170,17 +173,30 @@ async function initLive(root: HTMLElement, strings: PayStrings, selection: () =>
     const plain = el.parentElement?.querySelector<HTMLElement>('[data-free-plain]')
     if (plain) plain.hidden = true
   })
-  enableForm(root, strings, live, selection)
+  enableForm(root, strings, live, selection, anyMethod)
 }
 
-function enableForm(root: HTMLElement, strings: PayStrings, live: PaymentsLive, selection: () => PaySelection): void {
+/** «Выбрать на форме кассы» показывает и отключённые в админке способы, поэтому сервер при отключённых ставит
+ *  `payments.any: false`. Старый сервер флага не шлёт — тогда показываем, как раньше. */
+function allowsAnyMethod(config: unknown): boolean {
+  const raw = config && typeof config === 'object' ? (config as Record<string, unknown>).payments : null
+  return !(raw && typeof raw === 'object' && (raw as Record<string, unknown>).any === false)
+}
+
+function enableForm(
+  root: HTMLElement,
+  strings: PayStrings,
+  live: PaymentsLive,
+  selection: () => PaySelection,
+  anyMethod: boolean,
+): void {
   const box = root.querySelector<HTMLElement>('[data-pay-methods]')
   const btn = root.querySelector<HTMLButtonElement>('[data-pay-btn]')
   const btnText = root.querySelector<HTMLElement>('[data-pay-btn-text]')
   const agree = root.querySelector<HTMLInputElement>('[data-agree]')
   const error = root.querySelector<HTMLElement>('[data-pay-error]')
   const methodRow = root.querySelector<HTMLElement>('[data-sum-method]')
-  const ids = new Map<string, number | null>([['any', null], ...live.methods.map((m) => [m.key, m.id] as const)])
+  const ids = new Map<string, number | null>([...(anyMethod ? [['any', null] as const] : []), ...live.methods.map((m) => [m.key, m.id] as const)])
   root.querySelectorAll<HTMLElement>('[data-method]').forEach((el) => (el.hidden = !ids.has(el.dataset.method ?? '')))
   const radios = [...root.querySelectorAll<HTMLInputElement>('input[name="method"]')].filter((i) => ids.has(i.value))
   const first = radios.find((i) => i.value !== 'any') ?? radios[0]
