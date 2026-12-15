@@ -271,12 +271,13 @@ def test_public_avatar_of_banned_user_is_hidden(client, con):
 
 def test_status_history_per_day(client, con):
     today = now_ms() // DAY * DAY
-    rows = [(today + 1000, "main", "ok"), (today + 2000, "main", "down"), (today - DAY + 1, "main", "ok"),
+    rows = [(today + 1000, "main", "ok"), (today + 2000, "main", "down"), (today + 3000, "main", "down"),
+            (today + 4000, "main", "down"), (today - DAY + 1, "main", "ok"),
             (today + 1000, "soundcloud", "ok"), (today + 1000, "site", "down"),  # сайт ни разу не работал — скрыт
             (today - 200 * DAY, "main", "down"), (today + 1000, "junk", "ok")]
     con.executemany("INSERT INTO status_checks (ts, item, state, ms) VALUES (?,?,?,1)", rows)
     days = client.get("/api/status/history?days=90").json()["days"]
-    assert [d["items"] for d in days] == [{"api": 100.0}, {"api": 50.0, "soundcloud": 100.0}]
+    assert [d["items"] for d in days] == [{"api": 100.0}, {"api": 25.0, "soundcloud": 100.0}]    # 3 `down` подряд из 4 проверок дня
     assert days[-1]["date"] == time.strftime("%Y-%m-%d", time.gmtime(today / 1000))
     assert client.get("/api/status/history?days=0").status_code == 400
     assert client.get("/api/status/history?days=91").status_code == 400

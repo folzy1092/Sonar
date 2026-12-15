@@ -17,6 +17,11 @@ router = APIRouter()
 CACHE_S = 30
 HISTORY_CACHE_S = 300
 DAY_MS = 86400_000
+CHECK_EVERY_MS = 300_000            # проверки идут раз в 5 минут (`Status.loop`)
+INCIDENT_MIN_CHECKS = 3             # столько `down` подряд — сбой (как `Status._smooth` ставит ❌)
+RUN_GAP_MS = 20 * 60_000            # пауза между проверками больше этой рвёт серию: сервер стоял
+ONGOING_MS = 10 * 60_000            # серия дошла до свежей проверки не старше этого — сбой ещё идёт
+INCIDENTS_MAX = 50
 
 
 class HttpState:
@@ -105,18 +110,59 @@ async def get_status(request: Request, response: Response):
 
 
 def history(status: Status, con, days: int) -> dict:
-    """% успешных проверок по дням (UTC) для публичных пунктов; пункт, ни разу не работавший, не показываем."""
+    """История сбоев для сайта: `days` — % «не сбойных» проверок по дням (UTC), `incidents` — сами сбои.
+
+    Сбой — только серия из `INCIDENT_MIN_CHECKS` (3) и больше проверок `down` подряд, то есть ≈ 15 минут (проверки идут
+    раз в 5 минут); серию рвёт `ok` / `partial` и пауза между проверками больше `RUN_GAP_MS` (сервер стоял). Одиночные
+    `down`, медленные ответы (`partial`) и отказы чужих сервисов для серверов (403 / 429) сбоем не считаются.
+    Процент дня = (все проверки − проверки в сериях-сбоях) / все проверки. Пункт, ни разу не работавший, не показываем."""
     ids = {k: id_ for k, id_, _, _ in INFRA} | {k: k for k, _, _ in PLATFORMS}
     hidden = status.never_ok()
-    since = (now_ms() // DAY_MS - days + 1) * DAY_MS
-    rows = con.execute("SELECT item, ts / ? AS day, COUNT(*) AS n, SUM(state = 'ok') AS ok FROM status_checks"
-                       " WHERE ts >= ? GROUP BY item, day ORDER BY day", (DAY_MS, since)).fetchall()
-    out: dict[int, dict[str, float]] = {}
-    for r in rows:
-        if r["item"] in ids and r["item"] not in hidden:
-            out.setdefault(r["day"], {})[ids[r["item"]]] = round(r["ok"] * 100 / r["n"], 2)
-    return {"days": [{"date": time.strftime("%Y-%m-%d", time.gmtime(day * 86400)), "items": items}
-                     for day, items in out.items()]}
+    keep = [k for k in ids if k not in hidden]
+    now = now_ms()
+    since = (now // DAY_MS - days + 1) * DAY_MS
+    total: dict[int, dict[str, int]] = {}      # день → пункт → все проверки
+    bad: dict[int, dict[str, int]] = {}        # день → пункт → проверки в сериях-сбоях
+    incidents: list[dict] = []
+
+    def close(key: str, run: list[int], latest: bool) -> None:
+        if len(run) < INCIDENT_MIN_CHECKS:
+            return
+        for ts in run:
+            d = bad.setdefault(ts // DAY_MS, {})
+            d[key] = d.get(key, 0) + 1
+        end = run[-1] + CHECK_EVERY_MS
+        incidents.append({"id": ids[key], "from": run[0], "to": end, "minutes": round((end - run[0]) / 60000),
+                          "ongoing": latest and now - run[-1] <= ONGOING_MS})
+
+    if keep:
+        rows = con.execute(f"SELECT item, ts, state FROM status_checks WHERE ts >= ? AND item IN ({','.join('?' * len(keep))})"
+                           " ORDER BY item, ts", (since, *keep)).fetchall()
+        cur, run, prev = None, [], 0
+        for r in rows:
+            item, ts = r["item"], r["ts"]
+            if item != cur:
+                if cur is not None:
+                    close(cur, run, True)       # серия дошла до самой свежей проверки пункта
+                cur, run = item, []
+            elif ts - prev > RUN_GAP_MS:
+                close(cur, run, False)
+                run = []
+            prev = ts
+            d = total.setdefault(ts // DAY_MS, {})
+            d[item] = d.get(item, 0) + 1
+            if r["state"] == DOWN:
+                run.append(ts)
+            else:
+                close(cur, run, False)
+                run = []
+        if cur is not None:
+            close(cur, run, True)
+    out = [{"date": time.strftime("%Y-%m-%d", time.gmtime(day * 86400)),
+            "items": {ids[k]: round((n - bad.get(day, {}).get(k, 0)) * 100 / n, 2) for k, n in per.items()}}
+           for day, per in sorted(total.items())]
+    incidents.sort(key=lambda i: i["from"], reverse=True)
+    return {"days": out, "incidents": incidents[:INCIDENTS_MAX]}
 
 
 @router.get("/status/history")

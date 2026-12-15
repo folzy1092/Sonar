@@ -1,3 +1,5 @@
+import time
+
 from sonar.config import Settings
 from sonar.db import now_ms
 from sonar.status import DOWN, OK, PARTIAL, Item, Status
@@ -224,3 +226,84 @@ def test_gate_is_per_item(con):
     gate = _gate(con)
     assert gate.allow(_change(key="site", old=PARTIAL, new=DOWN))
     assert not gate.allow(_change(key="bot", old=PARTIAL, new=OK, now=Item("bot", OK, 90)))   # у бота сбоя не было
+
+
+# ---- история сбоев: сбой — только ≥3 `down` подряд, медленные ответы и одиночные падения в минус дня не идут ----
+
+HDAY = 86400_000
+HNOW = 20 * HDAY + 12 * 3600_000        # фиксированное «сейчас»: полдень 21-го дня от эпохи (UTC)
+STEP = 300_000
+
+
+def _hist(con, tmp_path, monkeypatch, checks, days=3):
+    """checks: [(ts, state)] для пункта lrclib; плюс одна ok-проверка давно (пункт «хоть раз работал»)."""
+    from sonar.api import status as api
+    monkeypatch.setattr(api, "now_ms", lambda: HNOW)
+    con.execute("INSERT INTO status_checks (ts, item, state) VALUES (?, 'lrclib', 'ok')", (HNOW - 10 * HDAY,))
+    con.executemany("INSERT INTO status_checks (ts, item, state) VALUES (?, 'lrclib', ?)", checks)
+    return api.history(Status(con, tmp_path, Settings()), con, days)
+
+
+def _pct(h, day):
+    return next(d["items"]["lrclib"] for d in h["days"] if d["date"] == time.strftime("%Y-%m-%d", time.gmtime(day * 86400)))
+
+
+def _run(start, n, state="down"):
+    return [(start + i * STEP, state) for i in range(n)]
+
+
+def test_history_short_downs_and_partials_are_not_incidents(con, tmp_path, monkeypatch):
+    base = HNOW - 6 * 3600_000
+    ok = _run(base, 10, "ok")
+    one = [(base + 10 * STEP, "down")]
+    two_start = base + 12 * STEP
+    checks = ok + one + [(base + 11 * STEP, "ok")] + _run(two_start, 2) + [(two_start + 2 * STEP, "ok")] \
+        + _run(base + 20 * STEP, 100, "partial")
+    h = _hist(con, tmp_path, monkeypatch, checks)
+    assert h["incidents"] == []
+    assert {d["items"]["lrclib"] for d in h["days"]} == {100.0}
+
+
+def test_history_three_downs_in_a_row_make_one_incident(con, tmp_path, monkeypatch):
+    start = HNOW - 3 * 3600_000
+    checks = _run(start - 10 * STEP, 10, "ok") + _run(start, 4) + _run(start + 4 * STEP, 6, "ok")   # 20 проверок за сегодня
+    h = _hist(con, tmp_path, monkeypatch, checks)
+    assert h["incidents"] == [{"id": "lrclib", "from": start, "to": start + 4 * STEP, "minutes": 20, "ongoing": False}]
+    assert _pct(h, 20) == 80.0                                  # 4 из 20 проверок дня в сбое
+
+
+def test_history_three_checks_are_fifteen_minutes(con, tmp_path, monkeypatch):
+    start = HNOW - 3 * 3600_000
+    h = _hist(con, tmp_path, monkeypatch, _run(start, 3) + _run(start + 3 * STEP, 1, "ok"))
+    assert [(i["minutes"], i["to"] - i["from"]) for i in h["incidents"]] == [(15, 15 * 60_000)]
+    assert _pct(h, 20) == 25.0                                  # 3 из 4 проверок дня в сбое
+
+
+def test_history_gap_over_20_minutes_breaks_the_run(con, tmp_path, monkeypatch):
+    start = HNOW - 5 * 3600_000
+    h = _hist(con, tmp_path, monkeypatch, _run(start, 2) + _run(start + STEP + 25 * 60_000, 2))   # две и две `down`, тишина 25 минут
+    assert h["incidents"] == []
+
+
+def test_history_pause_up_to_20_minutes_keeps_the_run(con, tmp_path, monkeypatch):
+    start = HNOW - 5 * 3600_000
+    h = _hist(con, tmp_path, monkeypatch, _run(start, 2) + _run(start + STEP + 15 * 60_000, 2))   # пауза 15 минут — не разрыв
+    assert [i["minutes"] for i in h["incidents"]] == [30]
+
+
+def test_history_ongoing_only_when_run_reaches_fresh_check(con, tmp_path, monkeypatch):
+    fresh = _run(HNOW - 3 * STEP, 3)                            # последняя проверка 5 минут назад
+    h = _hist(con, tmp_path, monkeypatch, fresh)
+    assert [i["ongoing"] for i in h["incidents"]] == [True]
+    con.execute("DELETE FROM status_checks WHERE item = 'lrclib' AND state = 'down'")
+    stale = _run(HNOW - 3 * 3600_000, 3)                        # серия последняя, но давняя
+    h = _hist(con, tmp_path, monkeypatch, stale)
+    assert [i["ongoing"] for i in h["incidents"]] == [False]
+
+
+def test_history_incidents_newest_first_and_days_without_checks_absent(con, tmp_path, monkeypatch):
+    a, b = HNOW - 2 * HDAY, HNOW - 3600_000
+    h = _hist(con, tmp_path, monkeypatch, _run(a, 3) + _run(b, 3), days=5)
+    assert [i["from"] for i in h["incidents"]] == [b, a]
+    dates = [d["date"] for d in h["days"]]
+    assert dates == sorted(dates) and len(dates) == 2           # 19-го проверок нет, и дня в ответе нет (20-й — «сейчас»)
