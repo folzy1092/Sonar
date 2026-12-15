@@ -407,14 +407,13 @@ const de: Dict = {
   "Вопросы, просьбы и жалобы — {contact}.": "Fragen, Wünsche und Beschwerden: {contact}.",
   "Чтобы запросить возврат, напиши: {contact}.": "Für eine Erstattung schreib an {contact}.",
   "Условия подписки Sonar Deep: что входит и что нет, тарифы, оплата без автосписания, возврат, цены, окончание срока.": "Sonar-Deep-Bedingungen: was enthalten ist und was nicht, Tarife, Zahlung ohne automatische Verlängerung, Erstattung, Preise, Laufzeitende.",
-  "Эквалайзер": "Equalizer",
   "Sonar Mix под себя: тонкая подстройка, свои волны, больше настроений": "Sonar Mix nach deinem Geschmack: Feinabstimmung, eigene Wellen, mehr Stimmungen",
   "Подробная статистика: история без срока, итоги за любой период, экспорт": "Ausführliche Statistik: unbegrenzter Verlauf, Rückblicke für jeden Zeitraum, Export",
   "Больше устройств и пульт-плюс: очередь и эквалайзер ПК с iPhone, передача трека с той же секунды": "Mehr Geräte und Fernbedienung Plus: Warteschlange und Equalizer des PCs vom iPhone, Titel ab derselben Sekunde übergeben",
   "Больше умных плейлистов": "Mehr smarte Playlists",
   "Свои темы оверлея и OBS-плашки": "Eigene Designs für das Overlay und das OBS-Widget",
   "Приоритет у баг-репортов и идей в боте": "Vorrang für Fehlerberichte und Ideen im Bot",
-  "Скорость Slowed / Sped up и кроссфейд — бесплатно. Эквалайзер, объёмный звук 3D · 8D · 12D · 16D, реверб и сведение как у диджея — в Sonar Deep.": "Slowed / Sped up und Überblendung sind kostenlos. Equalizer, Raumklang 3D · 8D · 12D · 16D, Hall und DJ-Übergänge gibt es in Sonar Deep.",
+  "Скорость Slowed / Sped up и Эквалайзер — бесплатно. Объёмный звук 3D · 8D · 12D · 16D, реверб и сведение как у диджея — в Sonar Deep.": "Slowed / Sped up und Equalizer sind kostenlos. Raumklang 3D · 8D · 12D · 16D, Hall und DJ-Übergänge gibt es in Sonar Deep.",
   // страница трека /t (docs/SPACE_SHARE_PROMPT.md §3)
   "Слушать": "Anhören",
   "Пауза": "Pause",
@@ -920,7 +919,6 @@ const de: Dict = {
   "Скорость воспроизведения для музыки": "Wiedergabegeschwindigkeit für Musik",
   "Реверберация и 3D-эффект (в Sonar Deep)": "Hall und 3D-Effekt (in Sonar Deep)",
   "Текст песни в плеере": "Songtext im Player",
-  "Проверено в декабре 2026 по справкам и новостям самих сервисов. Что не удалось подтвердить, в таблицу не вошло. Скорость у Spotify есть только для подкастов и аудиокниг.": "Im Dezember 2026 anhand der Hilfeseiten und Meldungen der Dienste selbst geprüft. Was sich nicht bestätigen ließ, steht nicht in der Tabelle. Bei Spotify gibt es die Wiedergabegeschwindigkeit nur für Podcasts und Hörbücher.",
   "Каталог, права на музыку и подписки остаются у сервисов. Sonar подключается к твоим аккаунтам и собирает всё в одном плеере.": "Katalog, Musikrechte und Abos bleiben bei den Diensten. Sonar verbindet sich mit deinen Konten und bringt alles in einem Player zusammen.",
   "идёт сейчас": "läuft gerade",
 }
