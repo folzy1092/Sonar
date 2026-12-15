@@ -109,7 +109,6 @@
     if (!isGroupThread(id) || !groups.state) return null
     const lock = lockOf(groups.chats.find((c) => c.id === chatOf(id)), groups.state, Date.now())
     if (!lock) return null
-    if (lock.kind === 'read_only') return t('Здесь пишут только Sonar и модераторы — читай и слушай.')
     // местные дата и время: мут бывает на минуты
     const when = lock.until ? new Date(lock.until).toLocaleString(lang(), { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' }) : ''
     return lock.until ? t('Ты в муте в чатах до {date}', { date: when }) : t('Ты в муте в чатах')

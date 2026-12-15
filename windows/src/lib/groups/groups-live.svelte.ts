@@ -10,7 +10,7 @@ import { toast } from '../toast.svelte'
 import { errorText } from '../api'
 import { clientId, upsert } from '../dm/dm-live.svelte'
 import type { DMMessage } from '../dm/dm-core'
-import { chatOf, GROUP_IDS, parseGroupMessage, parseGroups, readAt, threadOf, unreadIn, visibleMessages, type GroupAuthor, type GroupChat, type GroupId, type GroupsState } from './groups-core'
+import { chatOf, isGroupId, parseGroupMessage, parseGroups, readAt, threadOf, unreadIn, visibleMessages, type GroupAuthor, type GroupChat, type GroupId, type GroupsState } from './groups-core'
 
 class Groups {
   state = $state<GroupsState | null>(null)
@@ -95,8 +95,8 @@ class Groups {
 
   /** → удалось ли: нет — экран возвращает текст в поле ввода (ошибку показывает тост). */
   async send(draft: DMMessage): Promise<boolean> {
-    const chat = chatOf(draft.thread_id) as GroupId
-    if (!GROUP_IDS.includes(chat)) return false
+    const chat = chatOf(draft.thread_id)
+    if (!isGroupId(chat)) return false
     const m = { ...draft, id: draft.id.startsWith('m_') ? draft.id : clientId() }
     this.messages = upsert(this.messages, m)
     try {
@@ -109,7 +109,7 @@ class Groups {
       this.messages = this.messages.filter((x) => x.id !== m.id)
       // сервер отвечает по-русски (слишком часто, ссылки, мут) — тексты есть в словарях (groups.ts), errorText их переводит
       toast.show(errorText(e), 4000)
-      // мут или «только чтение» могли смениться — обновим, что можно
+      // мут мог смениться — обновим, что можно
       void this.load()
       return false
     }

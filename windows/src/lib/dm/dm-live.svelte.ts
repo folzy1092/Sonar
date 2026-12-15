@@ -15,6 +15,7 @@ import { errorText } from '../api'
 import { t } from '../i18n.svelte'
 import type { Member } from '../friends-core'
 import { timeline, type DMMessage, type DMThread } from './dm-core'
+import { safeThread } from '../groups/groups-core'
 
 export const POLL_MS = 15_000
 
@@ -108,6 +109,8 @@ class DMLive {
     let all = this.messages
     for (const th of r.threads) if (th.last) all = upsert(all, th.last)
     this.messages = all
+    // старый тред чата «Новости» (убран 2026-12-15) — на «Общий»
+    this.active = safeThread(this.active)
     // групповой чат (`g:…`, COMMUNITY Э4) открыт — не сбрасываем на первый личный
     if (!this.active || (!this.active.startsWith('g:') && !this.threads.some((th) => th.id === this.active))) this.active = this.threads[0]?.id ?? ''
     if (this.active && !this.active.startsWith('g:')) await this.loadThread(this.active)

@@ -124,7 +124,7 @@
           </div>
           {#if groups.chats.length || chats.length}
             <ul class="chats" use:cascade>
-              <!-- групповые чаты (COMMUNITY Э4) — сверху: «Общий», «Deep» (с подпиской), «Новости» -->
+              <!-- групповые чаты (COMMUNITY Э4) — сверху: «Общий», «Deep» (с подпиской) -->
               {#each groups.chats as g (g.id)}
                 {@const last = groupLast.get(g.id) ?? g.last}
                 {@const unread = groups.unreadOf(g.id, me)}
@@ -322,7 +322,7 @@
     padding: 0;
     list-style: none;
     display: grid;
-    /* колонка не шире карточки: иначе длинное превью чата («Новости») растягивает строку и вылезает за край */
+    /* колонка не шире карточки: иначе длинное превью чата («Общий») растягивает строку и вылезает за край */
     grid-template-columns: minmax(0, 1fr);
     gap: var(--sp-1);
   }

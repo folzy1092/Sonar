@@ -1,10 +1,10 @@
-// Групповые чаты «Общий», «Deep», «Новости» (COMMUNITY Э4, API.md «Групповые чаты»): сервер держит три чата с
+// Групповые чаты «Общий», «Deep» (COMMUNITY Э4, API.md «Групповые чаты»): сервер держит два чата с
 // фиксированными id; клиент показывает их той же перепиской, что ЛС (`ChatView`), поэтому сообщения переводятся в вид
 // `DMMessage` с тредом `g:<chat>`. Без Svelte — с тестами; iPhone — `Core/Community/GroupsCore.swift` (менять в обоих).
 import type { DMAttachment, DMMessage, DMThread } from '../dm/dm-core'
 
-export type GroupId = 'public' | 'deep' | 'news'
-export const GROUP_IDS: GroupId[] = ['public', 'deep', 'news']
+export type GroupId = 'public' | 'deep'
+export const GROUP_IDS: GroupId[] = ['public', 'deep']
 export const GROUP_PREFIX = 'g:'
 
 export interface GroupAuthor {
@@ -32,8 +32,14 @@ export const threadOf = (chat: string) => GROUP_PREFIX + chat
 export const isGroupThread = (thread: string) => thread.startsWith(GROUP_PREFIX)
 export const chatOf = (thread: string) => thread.slice(GROUP_PREFIX.length)
 
+/** Чат известен клиенту: старый id (например, убранный чат из прошлых версий) — нет. */
+export const isGroupId = (chat: string): chat is GroupId => (GROUP_IDS as string[]).includes(chat)
+
+/** Тред чата с неизвестным id (старый кэш, настройки) сбрасывается на «Общий»; личные треды и известные чаты — как есть. */
+export const safeThread = (thread: string) => (isGroupThread(thread) && !isGroupId(chatOf(thread)) ? threadOf('public') : thread)
+
 /** Названия — свои, по id (сервер присылает русские): ключи перевода. */
-export const GROUP_TITLES: Record<GroupId, string> = { public: 'Общий', deep: 'Deep', news: 'Новости' }
+export const GROUP_TITLES: Record<GroupId, string> = { public: 'Общий', deep: 'Deep' }
 
 const str = (v: unknown) => (typeof v === 'string' ? v : '')
 const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : 0)
@@ -79,8 +85,8 @@ export function parseGroups(raw: unknown): GroupsState | null {
   const chats: GroupChat[] = []
   for (const c of Array.isArray(r.chats) ? r.chats : []) {
     const o = c as Record<string, unknown>
-    const id = str(o?.id) as GroupId
-    if (!GROUP_IDS.includes(id)) continue
+    const id = str(o?.id)
+    if (!isGroupId(id)) continue
     chats.push({ id, title: GROUP_TITLES[id], last: parseGroupMessage(o.last)?.message ?? null, unread: num(o.unread), my_read_at: num(o.my_read_at), can_write: o.can_write === true })
   }
   chats.sort((a, b) => GROUP_IDS.indexOf(a.id) - GROUP_IDS.indexOf(b.id))
@@ -92,13 +98,12 @@ export function groupThread(c: GroupChat): DMThread {
   return { id: threadOf(c.id), peer: null, room_id: null, peer_read_at: 0, my_read_at: c.my_read_at }
 }
 
-export type Lock = { kind: 'read_only' } | { kind: 'muted'; until: number | null } | null
+export type Lock = { kind: 'muted'; until: number | null } | null
 
-/** Почему писать нельзя: «Новости» — только чтение; мут — до срока (истёк — можно). */
+/** Почему писать нельзя: мут — до срока (истёк — можно). */
 export function lockOf(c: GroupChat | undefined, state: Pick<GroupsState, 'muted' | 'muted_until'>, now: number): Lock {
   if (!c) return null
   if (state.muted && (state.muted_until === null || state.muted_until > now)) return { kind: 'muted', until: state.muted_until }
-  if (!c.can_write) return { kind: 'read_only' }
   return null
 }
 
