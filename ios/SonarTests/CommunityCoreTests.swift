@@ -78,11 +78,11 @@ final class CommunityCoreTests: XCTestCase {
     }
 
     func testGroupsOrderAndLocks() {
-        let g = GroupsCore.parse(json(["chats": [["id": "news", "can_write": false], ["id": "zzz"], ["id": "public", "can_write": true, "unread": 2]],
+        let g = GroupsCore.parse(json(["chats": [["id": "deep", "can_write": true], ["id": "zzz"], ["id": "public", "can_write": true, "unread": 2]],
                                        "muted": false]))!
-        XCTAssertEqual(g.chats.map(\.id), [.public, .news])
+        XCTAssertEqual(g.chats.map(\.id), [.public, .deep])
         XCTAssertNil(GroupsCore.lock(g.chats[0], state: g, now: 10))
-        XCTAssertEqual(GroupsCore.lock(g.chats[1], state: g, now: 10), .readOnly)
+        XCTAssertNil(GroupsCore.lock(g.chats[1], state: g, now: 10))
         var muted = g
         muted.muted = true
         muted.mutedUntil = 20
@@ -92,6 +92,16 @@ final class CommunityCoreTests: XCTestCase {
         XCTAssertEqual(GroupsCore.lock(g.chats[0], state: muted, now: 30), .muted(until: nil))
         XCTAssertEqual(GroupsCore.chat(of: "g:deep"), .deep)
         XCTAssertNil(GroupsCore.chat(of: "t_abc"))
+    }
+
+    func testRemovedNewsChatFallsBackToPublic() {
+        XCTAssertEqual(GroupsCore.safeThread("g:news"), "g:public")
+        XCTAssertEqual(GroupsCore.safeThread("g:deep"), "g:deep")
+        XCTAssertEqual(GroupsCore.safeThread("t_abc"), "t_abc")
+        XCTAssertNil(GroupsCore.chat(of: "g:news"))
+        let g = GroupsCore.parse(json(["chats": [["id": "news", "unread": 9], ["id": "public", "unread": 1], ["id": "deep", "unread": 2]], "muted": false]))!
+        XCTAssertEqual(g.chats.map(\.id), [.public, .deep])
+        XCTAssertEqual(g.chats.reduce(0) { $0 + $1.unread }, 3)
     }
 
     func testVisibleUnreadAndReadAt() {

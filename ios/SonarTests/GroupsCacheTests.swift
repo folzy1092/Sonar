@@ -18,6 +18,15 @@ final class GroupsCacheTests: XCTestCase {
         XCTAssertEqual(state?.chats.first?.unread, 2)
     }
 
+    func testOldCacheWithRemovedNewsChatStillDecodes() {
+        let body: [String: Any] = ["chats": [["id": "news", "unread": 5, "can_write": false], ["id": "public", "unread": 2, "can_write": true]], "muted": false]
+        let raw = try! JSONSerialization.data(withJSONObject: body)
+        let file = GroupsCache.encode(owner: "me", payload: raw, now: 5)!
+        let state = GroupsCore.parse(GroupsCache.decode(file, owner: "me")!)
+        XCTAssertEqual(state?.chats.map(\.id), [.public])
+        XCTAssertEqual(GroupsCache.resolve(fresh: nil, cached: raw)?.state.chats.count, 1)
+    }
+
     func testOtherAccountAndJunkGiveNothing() {
         let file = GroupsCache.encode(owner: "me", payload: payload(), now: 5)!
         XCTAssertNil(GroupsCache.decode(file, owner: "other"))

@@ -143,7 +143,7 @@ final class GroupsStore {
             messages.removeAll { $0.id == draft.id }
             // сервер отвечает по-русски (слишком часто, ссылки, мут) — тексты есть в словарях (groups.ts ПК)
             lastError = t((error as? APIError)?.message ?? error.localizedDescription)
-            await load() // мут или «только чтение» могли смениться
+            await load() // мут мог смениться
             return false
         }
     }

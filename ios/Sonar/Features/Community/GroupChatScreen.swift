@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// Групповой чат «Общий» / «Deep» / «Новости» (COMMUNITY Э6, как ПК `ChatView` с `lockOf`): лента с подписью автора,
-/// карточка трека «Играть», своё — удалить долгим нажатием. «Новости» — только чтение, мут — до срока: вместо поля
+/// Групповой чат «Общий» / «Deep» (COMMUNITY Э6, как ПК `ChatView` с `lockOf`): лента с подписью автора,
+/// карточка трека «Играть», своё — удалить долгим нажатием. Мут — до срока: вместо поля
 /// ввода честная строка. Живые сообщения — сокетом ЛС (`DMStore.run`, события `group.*` → `GroupsStore`).
 struct GroupChatScreen: View {
     let chat: GroupID
@@ -67,7 +67,6 @@ struct GroupChatScreen: View {
 
     private func lockLine(_ lock: GroupLock) -> some View {
         let text: String = switch lock {
-        case .readOnly: t("Здесь пишут только Sonar и модераторы: читай и слушай.")
         case let .muted(until?):
             t("Ты в муте в чатах до {date}", ["date": Date(timeIntervalSince1970: Double(until) / 1000)
                     .formatted(.dateTime.day().month(.wide).year().hour().minute().locale(currentLang().locale))])

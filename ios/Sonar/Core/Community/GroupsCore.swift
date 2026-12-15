@@ -1,17 +1,16 @@
 import Foundation
 
-// Групповые чаты «Общий», «Deep», «Новости» (COMMUNITY Э4/Э6, API.md «Групповые чаты») — порт ПК
+// Групповые чаты «Общий», «Deep» (COMMUNITY Э4/Э6, API.md «Групповые чаты») — порт ПК
 // `windows/src/lib/groups/groups-core.ts`: сообщения переводятся в вид ЛС (`DMMessage`, тред `g:<чат>`), чтобы их
 // показывала та же лента. Правила менять в обоих местах (тесты `CommunityCoreTests` и `groups-core.test.ts`).
 
 enum GroupID: String, CaseIterable, Sendable {
-    case `public`, deep, news
+    case `public`, deep
     /// Ключ перевода — как на ПК.
     var title: String {
         switch self {
         case .public: "Общий"
         case .deep: "Deep"
-        case .news: "Новости"
         }
     }
 }
@@ -32,7 +31,6 @@ struct GroupsState: Hashable, Sendable {
 }
 
 enum GroupLock: Hashable, Sendable {
-    case readOnly
     case muted(until: Int?)
 }
 
@@ -66,7 +64,7 @@ enum GroupsCore {
         return (msg, author)
     }
 
-    /// Ответ `GET /groups`. Неизвестные чаты пропускаем, порядок — Общий, Deep, Новости.
+    /// Ответ `GET /groups`. Неизвестные чаты пропускаем, порядок — Общий, Deep.
     static func parse(_ data: Data) -> GroupsState? {
         guard let r = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return nil }
         var chats: [GroupChat] = []
@@ -84,11 +82,18 @@ enum GroupsCore {
         DMThread(id: thread(c.id), peer: nil, roomID: nil, peerReadAt: 0, myReadAt: c.myReadAt)
     }
 
-    /// Почему писать нельзя: мут (истёк — можно), «Новости» — только чтение.
+    /// Тред чата с неизвестным id (старый кэш или настройки, чат убран с сервера) → «Общий»; ЛС и известные чаты — как есть.
+    /// Чистая функция, не привязана к актору (как остальной `GroupsCore`).
+    nonisolated static func safeThread(_ thread: String) -> String {
+        guard isGroup(thread), chat(of: thread) == nil else { return thread }
+        return prefix + GroupID.public.rawValue
+    }
+
+    /// Почему писать нельзя: мут (истёк — можно).
     static func lock(_ c: GroupChat?, state: GroupsState, now: Int) -> GroupLock? {
         guard let c else { return nil }
         if state.muted, state.mutedUntil.map({ $0 > now }) ?? true { return .muted(until: state.mutedUntil) }
-        return c.canWrite ? nil : .readOnly
+        return nil
     }
 
     /// Сообщения только доступных чатов: кончилась подписка — «Deep» пропал из списка вместе с историей.
