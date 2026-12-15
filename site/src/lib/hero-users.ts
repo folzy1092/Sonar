@@ -12,3 +12,10 @@ export function usersFromStatus(json: unknown): number | null {
 export function usersText(template: string, n: number, lang: Lang): string {
   return template.replace(/\{n\}/g, new Intl.NumberFormat(lang).format(n))
 }
+
+/** Адреса аватарок из ответа `/status` (до пяти, только https): пусто — в таблетке остаются значки сервисов. */
+export function avatarsFromStatus(json: unknown): string[] {
+  const list = (json as { avatars?: unknown } | null)?.avatars
+  if (!Array.isArray(list)) return []
+  return list.filter((u): u is string => typeof u === 'string' && u.startsWith('https://')).slice(0, 5)
+}

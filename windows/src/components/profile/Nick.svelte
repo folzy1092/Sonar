@@ -103,14 +103,14 @@
      Поэтому у эффектов с ними — поля внутри и такие же отрицательные отступы снаружи: место под
      свечение есть, а текст стоит там же (неон обрывался по краям, у 3D срезалась последняя буква). */
   .fx-neon {
-    padding: 0.4em 0.5em;
-    margin: -0.4em -0.5em;
-    --bleed: 1em;
+    padding: 1.3em 1.5em;
+    margin: -1.3em -1.5em;
+    --bleed: 3em;
     color: color-mix(in srgb, var(--nick) 35%, #fff);
     text-shadow:
-      0 0 4px var(--nick),
-      0 0 12px var(--nick),
-      0 0 24px color-mix(in srgb, var(--nick) 70%, transparent);
+      0 0 0.2em var(--nick),
+      0 0 0.55em var(--nick),
+      0 0 1.05em color-mix(in srgb, var(--nick) 60%, transparent);
   }
   .fx-cartoon {
     padding: 0.06em 0.16em 0.16em 0.06em;
