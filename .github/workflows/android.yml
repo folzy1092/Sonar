@@ -182,7 +182,7 @@ jobs:
           # первой сборке сравнивать не с чем: grep без совпадений не должен ронять шаг (pipefail)
           PREV=$(git tag -l 'android-build-*' --sort=-v:refname | { grep -vx "$TAG" || true; } | head -1)
           RANGE=${PREV:+$PREV..}HEAD
-          git log --no-merges --format='- %s' $RANGE -- . ../.github/workflows/android.yml | head -40 > ../notes.md
+          git log -n 40 --no-merges --format='- %s' $RANGE -- . ../.github/workflows/android.yml > ../notes.md
           [ -s ../notes.md ] || echo "- Сборка $BUILD" > ../notes.md
           { echo "Sonar $VERSION ($BUILD) для Android. Скачай APK и поставь (разреши установку из этого источника);"
             echo "дальше Sonar обновляется сам."

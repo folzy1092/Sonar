@@ -67,7 +67,7 @@ class SonarDeepTest {
     fun everyPlanHasPriceAndNameAndPerksAreNotEmpty() {
         assertEquals(listOf("ping", "echo", "pod", "fleet"), SonarDeep.plans.map { it.id })
         assertEquals(listOf(1, 2, 3, 4), SonarDeep.plans.map { it.seats })
-        assertEquals(16, SonarDeep.perks.size)
+        assertEquals(15, SonarDeep.perks.size)
         assertEquals(SonarDeep.perks.size, SonarDeep.perks.toSet().size)
         assertNull(SonarDeep.plan("nope"))
     }

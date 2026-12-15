@@ -283,7 +283,7 @@ jobs:
           # первой сборке сравнивать не с чем: grep без совпадений не должен ронять шаг (pipefail)
           PREV=$(git tag -l 'ios-build-*' --sort=-v:refname | { grep -vx "$TAG" || true; } | head -1)
           RANGE=${PREV:+$PREV..}HEAD
-          git log --no-merges --format='- %s' $RANGE -- . ../.github/workflows/ios.yml | head -40 > ../notes.md
+          git log -n 40 --no-merges --format='- %s' $RANGE -- . ../.github/workflows/ios.yml > ../notes.md
           [ -s ../notes.md ] || echo "- Сборка $BUILD" > ../notes.md
           { echo "Sonar $VERSION ($BUILD) для iPhone. Ставится через ESign / Feather своей парой P12 + mobileprovision;"
             echo "дальше Sonar обновляется сам (Профиль → Автообновление)."
