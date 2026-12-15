@@ -91,7 +91,7 @@ CI `ios.yml` → неподписанная `Sonar.ipa`, подписывает 
 (`tabs.style = notch`: `app/NotchNav.svelte`, вырез — `lib/notch.ts` `cardCut`) или «Вкладки в заголовке» (`titlebar`,
 `app/TitleBar.svelte`), закрепы при них — `components/PinShelf.svelte`; страница «Вместе» — ПК `pages/CommunityPage.svelte` +
 `lib/community*.ts` = iPhone `Core/Community/CommunityCore.swift` (**правила в обоих**), экран `Features/Community/` (вход —
-карточка на Главной); групповые чаты «Общий» / «Deep» / «Новости» — сервер `groups.py`, ПК `lib/groups/` (тот же `ChatView`),
+карточка на Главной); групповые чаты «Общий» / «Deep» (чат «Новости» убран 2026-12-15, решение владельца: «2 чатов достаточно, а новостей не для чего»; сервер чистит его миграцией `db._drop_news_chat`) — сервер `groups.py`, ПК `lib/groups/` (тот же `ChatView`),
 iPhone `GroupsCore.swift` / `GroupsStore` (живые `group.*` — сокетом ЛС, разбираются до ЛС). Профиль на сайте (Э5) — ритм,
 топ недели, Deep: `public_profile.py` (`listening_rhythm`, `top_tracks`, `deep`), 404 — трек из `GET /api/public/charts/pick`,
 поиск ника, поле точек на указатель (`lib/field.ts` `seek`). Вид профиля с сервера (2026-12-02) — `server/sonar/profile_look.py` (картинки `profile.*` из синка, белые списки
