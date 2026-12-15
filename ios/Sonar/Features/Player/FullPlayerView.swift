@@ -676,8 +676,9 @@ struct FullPlayerView: View {
             .buttonStyle(PressableStyle(scale: 0.88))
             Button { showLyrics = false } label: {
                 HStack(spacing: 10) {
-                    CoverImage(url: engine.current?.coverURL, cornerRadius: 9)
-                        .frame(width: 38, height: 38)
+                    // капсула высотой 52 с полями 6: круг 40 идёт по её дуге (раньше квадрат 38 со скруглением 9 в углы не попадал)
+                    CoverImage(url: engine.current?.coverURL, cornerRadius: 20)
+                        .frame(width: 40, height: 40)
                     VStack(alignment: .leading, spacing: 1) {
                         Text(engine.current.map { ReuploadStore.shared.title(for: $0) } ?? "")
                             .font(.system(size: 16, weight: .semibold))
@@ -1205,9 +1206,9 @@ struct FullPlayerView: View {
             && lyricsStore.trackRef == engine.current?.ref
         SonarIcon(.letterT, size: layout.groupIcon)
             .foregroundStyle(showLyrics ? Theme.accentInk : noLyrics ? Theme.textTertiary : Theme.text)
-            .frame(width: cell.width - Sp.s1, height: cell.height - Sp.s1)
-            .background { if showLyrics { Circle().fill(Theme.accent) } }
             .frame(width: cell.width, height: cell.height)
+            // круг подсветки с запасом от края капсулы: на 2 pt он сливался с её рамкой и читался овалом
+            .background { if showLyrics { Circle().fill(Theme.accent).padding(Sp.s1) } }
             .contentShape(Rectangle())
             .scaleEffect(lyricsPressed ? 0.88 : 1)
             .animation(Motion.spring, value: lyricsPressed)
