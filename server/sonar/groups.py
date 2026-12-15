@@ -1,8 +1,8 @@
-"""Групповые чаты «Общий», «Deep», «Новости» (docs/COMMUNITY.md Э4, API.md «Групповые чаты»): хранение 30 дней,
+"""Групповые чаты «Общий» и «Deep» (docs/COMMUNITY.md Э4, API.md «Групповые чаты»): хранение 30 дней,
 без сквозного шифрования (как у ЛС, dm.py).
 
 - `public` — читают и пишут все вошедшие; `deep` — только с действующей подпиской Sonar Deep (`subs.py`), владелец и
-  помощники (`staff`) — всегда; `news` — читают все, пишут владелец и помощники с правом `moderation`;
+  помощники (`staff`) — всегда;
 - кончилась подписка — чат пропадает из списка, история не отдаётся (403 `deep_required`);
 - лимит: 1 сообщение в `MIN_GAP_S` и `PER_MINUTE` в минуту на человека (429 `too_fast`, `retry_after`);
 - мут (`group_mutes`) — 403 `muted` с `until`; ставят и снимают только модераторы (владелец и `moderation`);
@@ -26,7 +26,7 @@ from . import friends as F
 from .admin.users import audit
 from .db import now_ms, tx
 
-CHATS = {"public": "Общий", "deep": "Deep", "news": "Новости"}
+CHATS = {"public": "Общий", "deep": "Deep"}
 TEXT_MAX = dm.TEXT_MAX
 ATTACH_MAX = dm.ATTACH_MAX
 EDIT_MS = dm.EDIT_MS
@@ -96,12 +96,6 @@ def _need_read(con, user_id, chat, owner_tg_id, now=None) -> None:
         raise GroupError(404, "not_found", "Такого чата нет")
     if not can_read(con, user_id, chat, owner_tg_id, now):
         raise GroupError(403, "deep_required", "Чат открыт только с подпиской Sonar Deep")
-
-
-def _need_write(con, user_id, chat, owner_tg_id, now=None) -> None:
-    _need_read(con, user_id, chat, owner_tg_id, now)
-    if chat == "news" and not is_moderator(con, user_id, owner_tg_id):
-        raise GroupError(403, "read_only", "В «Новостях» пишут только владелец и модераторы")
 
 
 def readers(con: sqlite3.Connection, chat: str, user_ids, owner_tg_id: int | None, now: int | None = None) -> set[str]:
@@ -249,7 +243,7 @@ def chats(con: sqlite3.Connection, me: str, owner_tg_id: int | None) -> list[dic
     con.executemany("INSERT OR IGNORE INTO group_reads (user_id, chat_id, read_at) VALUES (?,?,?)",
                     [(me, c, now) for c in open_])
     read_at = {r[0]: r[1] for r in con.execute("SELECT chat_id, read_at FROM group_reads WHERE user_id = ?", (me,))}
-    # по запросу на чат (их три), отметка — константой: идёт индекс (chat_id, sent_at)
+    # по запросу на чат (их два), отметка — константой: идёт индекс (chat_id, sent_at)
     unread = {c: con.execute("SELECT COUNT(*) FROM group_messages WHERE chat_id = ? AND sent_at > ? AND from_id != ?"
                              " AND deleted = 0" + _NOT_BLOCKED, (c, read_at.get(c, 0), me, me)).fetchone()[0] for c in open_}
     lasts = []
@@ -258,13 +252,8 @@ def chats(con: sqlite3.Connection, me: str, owner_tg_id: int | None) -> list[dic
                           + " ORDER BY sent_at DESC, id DESC LIMIT 1", (c, me)).fetchone()
         lasts.append(row)
     rendered = iter(render_rows(con, [r for r in lasts if r]))
-    can = {c: _can_write(con, me, c, owner_tg_id) for c in open_}
     return [{"id": c, "title": CHATS[c], "last": next(rendered) if lasts[i] else None, "unread": unread.get(c, 0),
-             "my_read_at": read_at.get(c, 0), "can_write": can[c]} for i, c in enumerate(open_)]
-
-
-def _can_write(con, me, chat, owner_tg_id) -> bool:
-    return chat != "news" or is_moderator(con, me, owner_tg_id)
+             "my_read_at": read_at.get(c, 0), "can_write": True} for i, c in enumerate(open_)]
 
 
 def muted_until(con: sqlite3.Connection, user_id: str, now: int | None = None) -> tuple[bool, int | None]:
@@ -311,7 +300,7 @@ def send(con: sqlite3.Connection, me: str, chat: str, body: dict, owner_tg_id: i
     """→ (сообщение, новое ли). Повтор с тем же `id` — то же сообщение, `False`."""
     import json
     now = now or now_ms()
-    _need_write(con, me, chat, owner_tg_id, now)
+    _need_read(con, me, chat, owner_tg_id, now)
     mid = body.get("id")
     if isinstance(mid, str) and _ID.fullmatch(mid):
         old = con.execute("SELECT chat_id, from_id FROM group_messages WHERE id = ?", (mid,)).fetchone()
@@ -354,7 +343,7 @@ def edit(con: sqlite3.Connection, me: str, chat: str, mid: str, text, owner_tg_i
     r = _row(con, mid)
     if r["chat_id"] != chat or r["from_id"] != me:
         raise GroupError(404, "not_found", "Такого сообщения нет")
-    _need_write(con, me, chat, owner_tg_id, now)
+    _need_read(con, me, chat, owner_tg_id, now)
     _need_not_muted(con, me, now)
     if r["deleted"]:
         raise GroupError(409, "deleted", "Сообщение удалено")

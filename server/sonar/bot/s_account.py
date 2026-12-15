@@ -363,8 +363,8 @@ def dm_message(username: str, display: str, msg: dict) -> Screen:
 
 
 def group_message(chat: str, msg: dict, mention: bool) -> Screen:
-    """Групповой чат («Общий» / «Deep» / «Новости»), Sonar закрыт: упомянули (@ник) или включён `notify.group_chats`."""
-    title = {"public": "Общий", "deep": "Deep", "news": "Новости"}.get(chat, chat)
+    """Групповой чат («Общий» / «Deep»), Sonar закрыт: упомянули (@ник) или включён `notify.group_chats`."""
+    title = {"public": "Общий", "deep": "Deep"}.get(chat, chat)
     who = msg.get("author") or {}
     text = (msg.get("text") or "").strip()
     if not text and msg.get("attachments"):

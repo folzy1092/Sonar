@@ -185,13 +185,13 @@ CREATE TABLE IF NOT EXISTS dm_attachments (
   data          TEXT NOT NULL,
   PRIMARY KEY (message_id, idx)
 ) WITHOUT ROWID;
--- групповые чаты «Общий» / «Deep» / «Новости» (groups.py, docs/COMMUNITY.md Э4): хранение 30 дней
+-- групповые чаты «Общий» / «Deep» (groups.py, docs/COMMUNITY.md Э4): хранение 30 дней
 CREATE TABLE IF NOT EXISTS group_chats (
-  id            TEXT PRIMARY KEY,                 -- public | deep | news
+  id            TEXT PRIMARY KEY,                 -- public | deep
   kind          TEXT NOT NULL,
   created_at    INTEGER NOT NULL
 );
-INSERT OR IGNORE INTO group_chats (id, kind, created_at) VALUES ('public', 'public', 0), ('deep', 'deep', 0), ('news', 'news', 0);
+INSERT OR IGNORE INTO group_chats (id, kind, created_at) VALUES ('public', 'public', 0), ('deep', 'deep', 0);
 CREATE TABLE IF NOT EXISTS group_messages (
   id            TEXT PRIMARY KEY,
   chat_id       TEXT NOT NULL REFERENCES group_chats(id) ON DELETE CASCADE,
@@ -692,10 +692,19 @@ def _migrate(con: sqlite3.Connection) -> None:
             con.execute(f"ALTER TABLE {table} ADD COLUMN {col} {decl}")
     _sync_dev(con)
     _tickets_tg_id_nullable(con)
+    _drop_news_chat(con)
     # индекс по добавленной колонке — только после ALTER (в SCHEMA на старой базе колонки ещё нет)
     con.execute("CREATE UNIQUE INDEX IF NOT EXISTS list_shares_source ON list_shares(user_id, source) WHERE source IS NOT NULL")
     for name, on in SUPPORT_INDEXES:
         con.execute(f"CREATE INDEX IF NOT EXISTS {name} ON {on}")
+
+
+def _drop_news_chat(con: sqlite3.Connection) -> None:
+    """Чат «Новости» (`news`) убран 2026-12-15: сообщения, отметки прочтения и сама строка удаляются. Идемпотентно."""
+    with tx(con):
+        con.execute("DELETE FROM group_messages WHERE chat_id = 'news'")
+        con.execute("DELETE FROM group_reads WHERE chat_id = 'news'")
+        con.execute("DELETE FROM group_chats WHERE id = 'news'")
 
 
 def _sync_dev(con: sqlite3.Connection) -> None:

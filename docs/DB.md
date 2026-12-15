@@ -958,7 +958,7 @@ CREATE TABLE support_files (
 ## Групповые чаты (сервер, 2026-11-30, `server/sonar/groups.py`)
 
 ```sql
-CREATE TABLE group_chats (id TEXT PRIMARY KEY, kind TEXT NOT NULL, created_at INTEGER NOT NULL);  -- public | deep | news, заводятся при старте
+CREATE TABLE group_chats (id TEXT PRIMARY KEY, kind TEXT NOT NULL, created_at INTEGER NOT NULL);  -- public | deep, заводятся при старте (чат `news` убран 2026-12-15, миграция `_drop_news_chat` стирает его сообщения)
 CREATE TABLE group_messages (
   id TEXT PRIMARY KEY, chat_id TEXT NOT NULL REFERENCES group_chats(id) ON DELETE CASCADE,
   from_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, text TEXT NOT NULL DEFAULT '', reply_to TEXT,

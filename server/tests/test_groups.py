@@ -1,4 +1,4 @@
-"""Групповые чаты «Общий» / «Deep» / «Новости» (groups.py, api/groups.py, docs/COMMUNITY.md Э4)."""
+"""Групповые чаты «Общий» / «Deep» (groups.py, api/groups.py, docs/COMMUNITY.md Э4)."""
 import pytest
 from fastapi.testclient import TestClient
 
@@ -79,17 +79,17 @@ def settle(done, tries=50):
 
 
 def test_chats_seeded(con):
-    assert [r["id"] for r in con.execute("SELECT id FROM group_chats ORDER BY id")] == ["deep", "news", "public"]
+    assert [r["id"] for r in con.execute("SELECT id FROM group_chats ORDER BY id")] == ["deep", "public"]
 
 
 def test_list_and_deep_access(client, con, tok, clock):
     ids = lambda who: [c["id"] for c in client.get("/api/groups", headers=h(tok[who])).json()["chats"]]
-    assert ids("mira") == ["public", "news"]
+    assert ids("mira") == ["public"]
     r = feed(client, tok, "mira", "deep")
     assert r.status_code == 403 and r.json()["error"]["code"] == "deep_required"
     assert send(client, clock, tok, "mira", "deep", text="я тут").status_code == 403
     give_deep(con, "mira")
-    assert ids("mira") == ["public", "deep", "news"]
+    assert ids("mira") == ["public", "deep"]
     assert send(client, clock, tok, "mira", "deep", text="привет").status_code == 201
     assert feed(client, tok, "mira", "deep").json()["messages"][0]["text"] == "привет"
     # владелец и помощник — без подписки
@@ -111,13 +111,25 @@ def test_unknown_chat(client, tok):
     assert feed(client, tok, "mira", "nope").status_code == 404
 
 
-def test_news_only_moderators_write(client, con, tok, clock):
-    assert send(client, clock, tok, "mira", "news", text="я").json()["error"]["code"] == "read_only"
-    assert send(client, clock, tok, "mod", "news", text="обновление").status_code == 201
-    assert send(client, clock, tok, "owner", "news", text="ещё").status_code == 201
-    assert [m["text"] for m in feed(client, tok, "mira", "news").json()["messages"]] == ["обновление", "ещё"]
-    chats = {c["id"]: c for c in client.get("/api/groups", headers=h(tok["mira"])).json()["chats"]}
-    assert chats["news"]["can_write"] is False and chats["public"]["can_write"] is True
+def test_news_chat_is_gone(client, tok, clock):
+    assert feed(client, tok, "mira", "news").status_code == 404
+    assert send(client, clock, tok, "mod", "news", text="x").status_code == 404
+    chats = client.get("/api/groups", headers=h(tok["mira"])).json()["chats"]
+    assert "news" not in [c["id"] for c in chats] and all(c["can_write"] for c in chats)
+
+
+def test_migration_drops_news(con, tok):
+    from sonar.db import _migrate
+    u = uid(con, "mira")
+    con.execute("INSERT INTO group_chats (id, kind, created_at) VALUES ('news', 'news', 0)")
+    con.execute("INSERT INTO group_messages (id, chat_id, from_id, text, sent_at) VALUES ('n1', 'news', ?, 'старое', 1)", (u,))
+    con.execute("INSERT INTO group_messages (id, chat_id, from_id, text, sent_at) VALUES ('p1', 'public', ?, 'живое', 1)", (u,))
+    con.execute("INSERT INTO group_reads (user_id, chat_id, read_at) VALUES (?, 'news', 5)", (u,))
+    for _ in range(2):
+        _migrate(con)
+    assert [r["id"] for r in con.execute("SELECT id FROM group_chats ORDER BY id")] == ["deep", "public"]
+    assert [r["id"] for r in con.execute("SELECT id FROM group_messages")] == ["p1"]
+    assert con.execute("SELECT COUNT(*) FROM group_reads WHERE chat_id = 'news'").fetchone()[0] == 0
 
 
 def test_message_shape_author_and_attachments(client, con, tok, clock):
@@ -240,7 +252,7 @@ def test_edit_48h_and_ownership(client, con, tok, clock):
     con.execute("UPDATE group_messages SET sent_at = ?", (now_ms() - 49 * 3600_000,))
     assert client.patch(url, headers=h(tok["mira"]), json={"text": "поздно"}).json()["error"]["code"] == "too_old"
     # в другом чате такого сообщения нет
-    assert client.patch(f"/api/groups/news/messages/{m['id']}", headers=h(tok["mira"]), json={"text": "x"}).status_code == 404
+    assert client.patch(f"/api/groups/deep/messages/{m['id']}", headers=h(tok["mira"]), json={"text": "x"}).status_code == 404
 
 
 def test_edit_goes_through_rate_limit(client, tok, clock):

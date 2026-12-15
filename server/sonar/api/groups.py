@@ -1,4 +1,4 @@
-"""Групповые чаты «Общий» / «Deep» / «Новости» (API.md «Групповые чаты», docs/COMMUNITY.md Э4): REST + живые события
+"""Групповые чаты «Общий» / «Deep» (API.md «Групповые чаты», docs/COMMUNITY.md Э4): REST + живые события
 `group.message` / `group.edit` / `group.delete` через `live.Hub`. Правила — в `sonar/groups.py`."""
 from __future__ import annotations
 
