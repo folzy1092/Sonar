@@ -15,6 +15,9 @@ struct FullPlayerView: View {
     @Environment(SettingsStore.self) private var settings
     /// Плеер закрывает флаг в Router, а не `dismiss` окружения — тот в этом месте не срабатывал (плеер не закрывался).
     @Environment(Router.self) private var router
+    /// Куда ушёл последний свайп по обложке: −1 — влево (новая обложка приходит справа), 1 — вправо. Ставится ещё под
+    /// пальцем, до смены трека: убираемая обложка берёт направление из последней отрисовки.
+    @State private var flipDir: CGFloat = -1
     /// Палец на экране: GestureState сам гаснет и при прерванном жесте (без onEnded) — тогда сдвиг вниз возвращаем сами.
     @GestureState private var dragging = false
     /// Тап по обложке — пауза: обложка чуть сжимается и возвращается.
@@ -180,7 +183,8 @@ struct FullPlayerView: View {
                     let dx = value.translation.width, dy = value.translation.height
                     if onCover(value.startLocation), abs(dx) > abs(dy), !showLyrics {
                         // вбок по обложке ничего не едет и соседний трек не виден: засчитанный свайп сменит трек
-                        // плавным затуханием (просьба владельца 2026-12-15)
+                        // коротким сдвигом с затуханием (просьба владельца 2026-12-15); тут только запоминаем сторону
+                        flipDir = dx < 0 ? -1 : 1
                         dragDown = 0
                     } else {
                         dragDown = dy
@@ -336,27 +340,44 @@ struct FullPlayerView: View {
 
     // MARK: - Смена трека свайпом по обложке
 
-    /// Длительность затухания старой обложки в новую (и фона «Большого»).
-    private static let swipeFade = 0.45
+    /// Смена обложки свайпом: старая уходит на шестую часть ширины экрана в сторону свайпа и гаснет, новая приходит с
+    /// другой стороны на столько же и проявляется; между ними на краю виден чёрный фон (как на скрине владельца 2026-12-15).
+    private static let flipDuration = 0.3
+    private static let flipShare: CGFloat = 1.0 / 6
 
-    /// Текущая обложка. Смена трека внутри `withAnimation` — прежняя гаснет, новая проявляется (`id` по ref); соседей
-    /// нет и обложка за пальцем не едет (решение владельца 2026-12-15, прежняя карусель убрана).
+    private struct FlipStep: ViewModifier {
+        var x: CGFloat
+        var opacity: Double
+        func body(content: Content) -> some View { content.offset(x: x).opacity(opacity) }
+    }
+
+    /// Переход обложки: ширина сдвига — шестая часть ширины; «Меньше движения» — только затухание.
+    private func flip(width: CGFloat) -> AnyTransition {
+        let shift = reduceMotion ? 0 : width * Self.flipShare
+        return .asymmetric(
+            insertion: .modifier(active: FlipStep(x: -flipDir * shift, opacity: 0), identity: FlipStep(x: 0, opacity: 1)),
+            removal: .modifier(active: FlipStep(x: flipDir * shift, opacity: 0), identity: FlipStep(x: 0, opacity: 1)))
+    }
+
+    /// Текущая обложка. Смена трека внутри `withAnimation` — прежняя уходит, новая приходит (`id` по ref); соседей нет
+    /// и обложка за пальцем не едет (решение владельца 2026-12-15, прежняя карусель убрана).
     private func coverPage<Page: View>(@ViewBuilder _ page: @escaping (String?) -> Page) -> some View {
         ZStack {
             page(engine.current?.coverURL)
                 .id(engine.current?.ref)
-                .transition(.opacity)
+                .transition(flip(width: playerSize.width))
         }
     }
 
-    /// Отпустили палец на обложке. Засчитано и есть сосед — трек меняется сразу (звук не ждёт), обложка и фон плавно
-    /// затухают в новые; засчитан лайк — лайк; не засчитано — ничего.
+    /// Отпустили палец на обложке. Засчитано и есть сосед — трек меняется сразу (звук не ждёт), обложка и фон коротко
+    /// сдвигаются и гаснут в новые; засчитан лайк — лайк; не засчитано — ничего.
     private func coverReleased(dx: Double, predicted: Double) {
         let direction = CoverSwipe.direction(dx: dx, predicted: predicted, width: coverFrame.width)
         let action = direction.map { Gestures.action(settings, .player, $0) } ?? .off
-        if action == .next || action == .previous, engine.neighbor(for: action) != nil {
+        if let direction, action == .next || action == .previous, engine.neighbor(for: action) != nil {
             Haptics.tap()
-            withAnimation(.easeInOut(duration: Self.swipeFade)) { engine.swipe(to: action) }
+            flipDir = direction == .left ? -1 : 1
+            withAnimation(.easeOut(duration: Self.flipDuration)) { engine.swipe(to: action) }
             return
         }
         if direction != nil, action == .like { GestureRunner.perform(action, track: engine.current) }
@@ -756,7 +777,7 @@ struct FullPlayerView: View {
                 .frame(width: proxy.size.width, height: proxy.size.height)
                 // фон «Большой» и есть обложка: смена трека кнопкой — сразу (Э5), свайпом по обложке — затухание
                 .id(engine.current?.ref)
-                .transition(.opacity)
+                .transition(flip(width: proxy.size.width))
             ZStack {
                 Color.black
                 cover
