@@ -39,10 +39,10 @@ const { t } = useT(lang)
 </section>
 
 <script>
-  import { mountShotsWaves } from '../../scripts/shots-wave'
+  import { mountField } from '../../scripts/sonar-field'
 
-  const stage = document.querySelector<HTMLElement>('.shots__stage')
-  if (stage) mountShotsWaves(stage)
+  // не `data-field`: эти холсты монтирует `Hero.astro`
+  document.querySelectorAll<HTMLCanvasElement>('.shots__stage canvas[data-mock-field]').forEach(mountField)
 </script>
 
 <style>

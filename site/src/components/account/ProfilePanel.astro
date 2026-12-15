@@ -5,6 +5,7 @@
 // На ≥ 960 px под баннером две колонки: слева подписка и ключ, справа приглашения; ниже — одна.
 // Разметка готовая, scripts/account.ts заполняет её данными `GET /api/web/profile`, scripts/account-referral.ts — блок
 // «Приглашения» (`GET /api/web/referral`).
+import Icon from '../Icon.astro'
 import { jsonForScript } from '../../lib/json-for-script'
 import { href, useT, type Lang } from '../../i18n'
 import type { TabId } from '../../lib/account'
@@ -51,11 +52,7 @@ const inviteStrings = {
     <article class="hero card">
       <div class="hero__banner" data-banner hidden><img data-banner-img alt="" decoding="async" /></div>
       <button class="hero__logout" type="button" data-logout data-logout-icon aria-label={t('Выйти')} title={t('Выйти')}>
-        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path d="M9 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h3" />
-          <path d="M16 8l4 4-4 4" />
-          <path d="M20 12H9" />
-        </svg>
+        <Icon name="mc:exit-line" size={20} />
       </button>
       <div class="hero__row">
         <div class="avatar" data-avatar>
@@ -77,9 +74,7 @@ const inviteStrings = {
       <div class="col">
         <article class="plan card">
           <span class="plan__icon" aria-hidden="true">
-            <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M3 12h3l2.5-6 4 12 2.5-6H21" />
-            </svg>
+            <Icon name="mc:heartbeat-line" size={24} />
           </span>
           <div class="plan__text">
             <h3 class="plan__name">Sonar Deep</h3>

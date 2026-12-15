@@ -65,7 +65,11 @@ export function mountField(canvas: HTMLCanvasElement): void {
   const color = getComputedStyle(canvas).color
   const reduce = window.matchMedia('(prefers-reduced-motion: reduce)')
 
-  let grid = makeGrid(0, 0, STEP)
+  // `data-cols` — число колонок вместо фиксированного шага (макет iPhone на сайте: маленькое поле); нет — шаг `STEP`, как у героя
+  const cols = Number(canvas.dataset.cols)
+  const fixedCols = Number.isFinite(cols) && cols > 0 ? Math.round(cols) : 0
+  let step = STEP
+  let grid = makeGrid(0, 0, step)
   let logo: Float32Array = new Float32Array(0)
   let pokes: Poke[] = []
   /** Указатель над 404 (в клетках сетки) — точки вокруг «ищут сигнал»; ушёл — null. */
@@ -84,7 +88,9 @@ export function mountField(canvas: HTMLCanvasElement): void {
     canvas.width = Math.round(rect.width * dpr)
     canvas.height = Math.round(rect.height * dpr)
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
-    grid = makeGrid(rect.width, rect.height, STEP)
+    // чуть меньше точного шага, чтобы деление с запасом на дробь не потеряло последнюю колонку
+    step = fixedCols ? rect.width / fixedCols - 1e-6 : STEP
+    grid = makeGrid(rect.width, rect.height, step)
     logo = quiet ? logo : logoMask(grid, path, vb)
     draw(reduce.matches ? START_TIME : now())
   }
@@ -94,8 +100,8 @@ export function mountField(canvas: HTMLCanvasElement): void {
     if (grid.cols === 0 || grid.rows === 0) return
     pokes = pokes.filter((p) => t - p.time < POKE_LIFE)
     // радиус волны каждого тычка (с запасом на дрейф точки): за ним тычок точку ещё не трогает
-    const reach = pokes.map((p) => (pokeReach(p, t) + STEP) ** 2)
-    const maxR = STEP * 0.5
+    const reach = pokes.map((p) => (pokeReach(p, t) + step) ** 2)
+    const maxR = step * 0.5
     ctx.beginPath()
     for (let row = 0; row < grid.rows; row++) {
       for (let col = 0; col < grid.cols; col++) {
@@ -162,7 +168,7 @@ export function mountField(canvas: HTMLCanvasElement): void {
       const rect = canvas.getBoundingClientRect()
       const x = e.clientX - rect.left
       const y = e.clientY - rect.top
-      pointer = x < 0 || y < 0 || x > rect.width || y > rect.height ? null : { col: x / STEP - 0.5, row: y / STEP - 0.5 }
+      pointer = x < 0 || y < 0 || x > rect.width || y > rect.height ? null : { col: x / step - 0.5, row: y / step - 0.5 }
     }, { passive: true })
     document.documentElement.addEventListener('pointerleave', () => (pointer = null))
     // палец отпустили или прокрутка забрала касание — подсветка не залипает на последнем месте

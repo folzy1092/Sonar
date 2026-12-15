@@ -4,6 +4,7 @@
 import { useT, type Lang } from '../../../i18n'
 import Icon from '../../Icon.astro'
 import Logo from '../../Logo.astro'
+import { LOGO_PATH, LOGO_VIEWBOX } from '../logo-field'
 
 interface Props {
   lang: Lang
@@ -15,7 +16,6 @@ const { t } = useT(lang)
 const charts = [
   { name: 'gates', artist: 'cowboyclicker', cv: 1 },
   { name: 'coinflip', artist: 'cowboyclicker', cv: 2 },
-  { name: 'eyes on tv', artist: '#keyoo', cv: 5 },
 ]
 const tabs = [
   { name: t('Главная'), icon: 'mc:home-4-fill' },
@@ -31,14 +31,15 @@ const tabs = [
     <span class="bell"><span class="ic"><Icon name="mc:notification-line" size={18} /></span></span>
   </div>
 
-  <div class="wave"><canvas data-mock-wave data-cols="30"></canvas></div>
+  <canvas class="field" data-mock-field data-logo={LOGO_PATH} data-viewbox={LOGO_VIEWBOX} data-cols="44"></canvas>
 
   <div class="mix">
-    <div>
+    <div class="mix__tx">
       <p class="mix__title">Sonar Mix</p>
       <p class="mix__cap">{t('Обычное')}</p>
     </div>
-    <span class="play"><span class="ic"><Icon name="mc:play-fill" size={22} /></span></span>
+    <span class="gear"><span class="ic"><Icon name="mc:settings-3-line" size={18} /></span></span>
+    <span class="play"><span class="ic"><Icon name="mc:play-fill" size={26} /></span></span>
   </div>
 
   <div class="together">
@@ -94,33 +95,48 @@ const tabs = [
   .ic { display: inline-flex; width: 1em; height: 1em; }
   .ic :global(svg) { width: 100%; height: 100%; }
 
-  .top { display: flex; align-items: center; justify-content: space-between; padding: calc(var(--u) * 26) calc(var(--u) * 18) 0; }
+  .top { display: flex; align-items: center; justify-content: space-between; padding: calc(var(--u) * 22) calc(var(--u) * 18) 0; }
   .logo { display: inline-flex; height: calc(var(--u) * 17); }
   .logo :global(svg) { height: 100%; width: auto; }
   .bell { display: inline-flex; font-size: calc(var(--u) * 20); color: var(--text-2); }
 
-  .wave {
-    height: calc(var(--u) * 118);
-    margin-top: calc(var(--u) * 4);
+  /* Поле Главной как в приложении: на всю ширину, 290 pt при ширине 390 (≈ 223 --u), без маски по краям. */
+  .field {
+    display: block;
+    width: 100%;
+    height: calc(var(--u) * 223);
+    margin-top: calc(var(--u) * 1);
     color: rgba(245, 245, 246, 0.85);
-    -webkit-mask-image: linear-gradient(90deg, transparent, #000 22%, #000 78%, transparent);
-    mask-image: linear-gradient(90deg, transparent, #000 22%, #000 78%, transparent);
+    pointer-events: none;
   }
-  .wave canvas { display: block; width: 100%; height: 100%; }
 
-  .mix { display: flex; align-items: flex-end; justify-content: space-between; padding: 0 calc(var(--u) * 18); }
-  .mix__title { margin: 0; font-family: var(--font-display); font-size: calc(var(--u) * 27); font-weight: 600; letter-spacing: -0.02em; line-height: 1.1; }
+  .mix { display: flex; align-items: center; gap: calc(var(--u) * 9); padding: calc(var(--u) * 2) calc(var(--u) * 20) 0 calc(var(--u) * 18); }
+  .mix__tx { flex: 1; min-width: 0; }
+  .mix__title { margin: 0; font-family: var(--font-display); font-size: calc(var(--u) * 23); font-weight: 600; letter-spacing: -0.02em; line-height: 1.1; white-space: nowrap; }
   .mix__cap { margin: calc(var(--u) * 4) 0 0; font-size: calc(var(--u) * 12); color: var(--text-3); }
+  .gear {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: none;
+    width: calc(var(--u) * 38);
+    height: calc(var(--u) * 38);
+    border-radius: 50%;
+    background: var(--surface-2);
+    color: var(--text);
+    font-size: calc(var(--u) * 18);
+  }
   .play {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: calc(var(--u) * 46);
-    height: calc(var(--u) * 46);
+    flex: none;
+    width: calc(var(--u) * 54);
+    height: calc(var(--u) * 54);
     border-radius: 50%;
     background: #e6e6e9;
     color: #0a0a0b;
-    font-size: calc(var(--u) * 22);
+    font-size: calc(var(--u) * 26);
     transition: background 160ms var(--ease), transform 160ms var(--ease);
   }
   .play:hover { background: #fff; }
@@ -130,8 +146,8 @@ const tabs = [
     display: flex;
     align-items: center;
     gap: calc(var(--u) * 11);
-    margin: calc(var(--u) * 16) calc(var(--u) * 18) 0;
-    padding: calc(var(--u) * 11) calc(var(--u) * 13);
+    margin: calc(var(--u) * 10) calc(var(--u) * 18) 0;
+    padding: calc(var(--u) * 9) calc(var(--u) * 13);
     border-radius: calc(var(--u) * 16);
     background: var(--surface-1);
     border: 1px solid var(--border);
@@ -151,9 +167,9 @@ const tabs = [
   .together__tx b { font-size: calc(var(--u) * 13); }
   .together__tx i { font-size: calc(var(--u) * 10.5); line-height: 1.3; color: var(--text-3); }
 
-  .charts { margin: calc(var(--u) * 16) calc(var(--u) * 18) 0; }
-  .sec { margin: 0 0 calc(var(--u) * 6); font-size: calc(var(--u) * 14); font-weight: 600; }
-  .row { display: flex; align-items: center; gap: calc(var(--u) * 10); height: calc(var(--u) * 38); }
+  .charts { margin: calc(var(--u) * 8) calc(var(--u) * 18) 0; }
+  .sec { margin: 0 0 calc(var(--u) * 3); font-size: calc(var(--u) * 14); font-weight: 600; }
+  .row { display: flex; align-items: center; gap: calc(var(--u) * 10); height: calc(var(--u) * 34); }
   .row em { width: calc(var(--u) * 10); font-size: calc(var(--u) * 11); color: var(--text-3); text-align: center; }
   .row__cv { flex: none; width: calc(var(--u) * 32); height: calc(var(--u) * 32); border-radius: calc(var(--u) * 7); }
   .row__tx { display: grid; min-width: 0; }
