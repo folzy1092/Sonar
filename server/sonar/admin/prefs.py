@@ -12,6 +12,7 @@ import sqlite3
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
+from .. import payments
 from ..config import Settings
 from ..db import kv_get, kv_set, tx
 
@@ -24,10 +25,49 @@ class Pref:
     key: str
     label: str
     default: str
-    kind: str          # toggle | text | textarea | url | contact
+    kind: str          # toggle | text | textarea | url | contact | percent
     hint: str = ""
     attr: str | None = None   # поле Settings, которое переопределяет
 
+
+FEE_SECTION = "Оплата: комиссия кассы"
+PAY_SWITCH = "payments_on"
+PAY_METHOD_LABELS = {2: "СБП", 3: "ЕРИП", 11: "Карты РФ", 12: "Международные карты", 13: "Криптовалюта", 14: "SberPay"}
+assert set(PAY_METHOD_LABELS) == set(payments.METHODS)   # новый способ в payments.METHODS — и сюда подпись
+
+
+def _pay_method_key(code: int) -> str:
+    return f"pay_method_{code}"
+
+
+PAY_PREFS = [
+    Pref(PAY_SWITCH, "Оплата включена", "1", "toggle",
+         "Только выключает: оплата работает, если в .env стоит PAYMENTS_ENABLED=1 и заданы оба ключа Platega, "
+         "и здесь галочка не снята. Включить оплату этим переключателем нельзя. Уже созданные заказы, колбэк и сверка "
+         "работают и при выключенной оплате."),
+    *[Pref(_pay_method_key(code), f"Способ: {label}", "1", "toggle",
+           "Снять галочку — способ пропадёт с сайта, и заказ с ним не создастся. Показывается только то, что есть в PLATEGA_METHODS."
+           if code == 2 else "")
+      for code, label in PAY_METHOD_LABELS.items()],
+]
+
+# Ставки комиссии кассы, % от суммы платежа (для оценки «чистой» выручки на странице «Оплаты»; на сам платёж не влияют).
+# СБП 7,5 % и крипта 4 % — по условиям кассы (2026-12-15); у остальных способов ставка не задана — 0, пока владелец её не впишет.
+PAY_FEE_DEFAULTS = {2: "7.5", 13: "4"}
+PAY_FEE_NONE = "pay_fee_none"   # способ не выбран при создании заказа — человек выбирал на форме кассы
+
+
+def pay_fee_key(code: int | None) -> str:
+    return PAY_FEE_NONE if code is None else f"pay_fee_{code}"
+
+
+PAY_FEE_PREFS = [
+    *[Pref(pay_fee_key(code), f"Комиссия: {label}, %", PAY_FEE_DEFAULTS.get(code, "0"), "percent",
+           "" if code in PAY_FEE_DEFAULTS else "0 — ставка не задана, комиссия по этому способу в оценке не считается")
+      for code, label in PAY_METHOD_LABELS.items()],
+    Pref(PAY_FEE_NONE, "Комиссия: выбор на форме кассы, %", "0", "percent",
+         "0 — ставка не задана. Так помечены заказы, где способ человек выбрал уже на форме кассы"),
+]
 
 SECTIONS: list[tuple[str, list[Pref]]] = [
     ("Флаги", [
@@ -40,6 +80,8 @@ SECTIONS: list[tuple[str, list[Pref]]] = [
         Pref("yandex_enabled", "Яндекс Музыка доступна", "1", "toggle",
              "Аварийный выключатель (ADMIN.md §5): выключено — клиенты пишут «Яндекс временно недоступен».", "yandex_enabled"),
     ]),
+    ("Оплата", PAY_PREFS),
+    (FEE_SECTION, PAY_FEE_PREFS),
     ("Тексты бота", [
         Pref("bot_notice", "Объявление в главном меню", "", "textarea",
              "Показывается цитатой под приветствием /start. Пусто — ничего. HTML Telegram не нужен — текст как есть.", "bot_notice"),
@@ -65,7 +107,7 @@ SECTIONS: list[tuple[str, list[Pref]]] = [
     ]),
 ]
 ALL = {p.key: p for _, ps in SECTIONS for p in ps}
-MAX_LEN = {"text": 200, "url": 300, "textarea": 1000, "contact": 200}
+MAX_LEN = {"text": 200, "url": 300, "textarea": 1000, "contact": 200, "percent": 8}
 # Контакт на сайте становится ссылкой — пускаем только то, из чего ссылка однозначна.
 # Те же правила — в site/src/lib/legal-live.ts (`TG_RE`, `MAIL_RE`, `HTTPS_RE`), менять в обоих.
 CONTACT_RE = re.compile(r"@[A-Za-z0-9_]{5,32}|[^@\s\ufeff<>\"']+@[^@\s\ufeff<>\"']+\.[A-Za-z]{2,}|https://[^\s\ufeff<>\"']+")
@@ -101,11 +143,38 @@ def parse(form: dict[str, str]) -> dict[str, str]:
             raise PrefError(k, "not_https")
         if p.kind == "url" and not v:
             v = p.default
+        if p.kind == "percent":
+            v = normalize_percent(v, p.default, k)
         if p.kind == "contact" and not v:
             v = p.default
         if p.kind == "contact" and v and not CONTACT_RE.fullmatch(v):
             raise PrefError(k, "bad_contact")
         out[k] = v
+    return out
+
+
+def normalize_percent(raw: str, default: str, key: str) -> str:
+    """«7,5» / «7.5» / «4» → «7.5» / «4»; пусто — умолчание; не число или вне 0…100 — ошибка."""
+    text = raw.strip().replace(",", ".").rstrip("%").strip()
+    if not text:
+        return default
+    try:
+        value = float(text)
+    except ValueError:
+        raise PrefError(key, "bad_percent") from None
+    if not 0 <= value <= 100 or value != value:
+        raise PrefError(key, "bad_percent")
+    return f"{value:g}"
+
+
+def pay_fee_rates(con: sqlite3.Connection) -> dict[int | None, float]:
+    """Ставки комиссии кассы по способам, % (ключ None — «выбор на форме кассы»)."""
+    out: dict[int | None, float] = {}
+    for code in (*PAY_METHOD_LABELS, None):
+        try:
+            out[code] = float(get(con, pay_fee_key(code)))
+        except ValueError:
+            out[code] = 0.0
     return out
 
 
@@ -147,3 +216,35 @@ def legal(v: dict[str, str], updated: str) -> dict[str, str]:
     contact = v["legal_contact"] or ALL["legal_contact"].default   # старая база могла сохранить пустое
     return {"seller": v["legal_seller"], "country": v["legal_country"], "reg_id": v["legal_reg_id"],
             "contact": contact, "refund_contact": v["legal_refund_contact"] or contact, "updated": updated}
+
+
+# ---- оплата: переключатель админки только выключает; .env (флаг и ключи) остаётся обязательным условием ----
+
+def pay_switch_on(con: sqlite3.Connection) -> bool:
+    return get(con, PAY_SWITCH) == "1"
+
+
+def pay_methods(con: sqlite3.Connection, settings: Settings) -> tuple[int, ...]:
+    """Способы, которые можно выбрать при создании заказа: есть в `PLATEGA_METHODS` и не отключены в админке."""
+    return tuple(m for m in settings.platega_methods if _pay_method_key(m) not in ALL or get(con, _pay_method_key(m)) == "1")
+
+
+def pay_available(st) -> bool:
+    """Оплата доступна: `app.state.platega` есть только при `PAYMENTS_ENABLED=1` и обоих ключах, переключатель не снят
+    и включён хотя бы один способ. То же условие у `GET /config` (`payments.enabled`)."""
+    return (getattr(st, "platega", None) is not None and pay_switch_on(st.con)
+            and bool(pay_methods(st.con, st.settings)))
+
+
+def public_payments(con: sqlite3.Connection, settings: Settings) -> dict:
+    """`GET /config` → `payments`: включена ли оплата и какие способы показать на `/pay`, с учётом переключателя и
+    отключённых способов. `any` — включены все способы из `PLATEGA_METHODS`: только тогда сайт предлагает «выбрать на
+    форме кассы» (форма кассы показала бы и отключённые)."""
+    off = {"enabled": False, "methods": [], "any": False}
+    if not settings.payments_enabled or not pay_switch_on(con):
+        return off
+    methods = pay_methods(con, settings)
+    if not methods:
+        return off
+    return {"enabled": True, "methods": [{"id": m, "key": payments.METHODS.get(m, "other")} for m in methods],
+            "any": len(methods) == len(settings.platega_methods)}

@@ -28,7 +28,7 @@ from fastapi.templating import Jinja2Templates
 from .. import bans, build_access, builds, builds_view, lyrics, staff, subs, telemetry
 from ..events import tz
 from ..web_sessions import COOKIE as SITE_COOKIE
-from . import alarm, charts, dashboard, prefs, users
+from . import alarm, charts, dashboard, kassa, payments, prefs, users
 from .auth import PASSWORD_MIN, AdminAuth, AuthError, Session
 
 log = logging.getLogger("sonar.admin")
@@ -62,7 +62,7 @@ MESSAGES = {
     "sub_revoked": "Подписка снята, места друзей погасли", "no_sub": "Подписки нет — снимать нечего",
     "no_confirm": "Поставь галочку, что действительно снимаешь подписку",
     "password_changed": "Пароль изменён, остальные сессии закрыты", "too_long": "Слишком длинно",
-    "not_https": "Ссылка должна начинаться с https://",
+    "not_https": "Ссылка должна начинаться с https://", "bad_percent": "Ставка комиссии — число от 0 до 100, например 7,5",
     "bad_contact": "Контакт — почта, @ник в Telegram или ссылка https://", "bad_period": "Неверный период",
     "device_ended": "Сессия устройства завершена", "logged_out": "Вышел на всех устройствах",
     "sessions_closed": "Остальные сессии админки закрыты",
@@ -94,6 +94,27 @@ MESSAGES = {
     "report_blocked": "Обращения закрыты", "report_unblocked": "Обращения снова открыты",
     "no_access": "Доступ к админке закрыт", "owner": "Это аккаунт владельца — его не трогаем",
     "self": "Себя не блокируем", "admin_login_taken": "Такой логин уже занят другим входом в админку",
+    "pay_no_order": "Такого заказа нет", "pay_off": "Оплата не подключена: ключей Platega на сервере нет, спросить кассу нечем",
+    "pay_no_provider": "У заказа нет номера платежа в кассе, сверять нечего",
+    "pay_no_answer": "Касса не ответила, заказ не тронут. Попробуй позже",
+    "pay_out_paid": "Касса подтвердила оплату: подписка выдана", "pay_out_canceled": "Касса отменила платёж, заказ закрыт",
+    "pay_out_refunded": "У кассы возврат: подписка снята", "pay_out_chargeback": "У кассы чарджбек: подписка снята",
+    "pay_out_disputed": "У кассы спор: деньги заморожены, заказ помечен", "pay_out_released": "Спор снят, заказ снова оплачен",
+    "pay_out_mismatch": "Сумма у кассы не сошлась с заказом: подписку не выдавал, заказ помечен",
+    "pay_out_noop": "Сверка прошла: у кассы то же, что у нас, заказ не изменился",
+    "pay_need_reason": "Причина обязательна: впиши, почему зачитываешь вручную", "pay_reason_long": "Причина длиннее 300 знаков",
+    "pay_already": "Заказ уже оплачен: второй раз не зачитываю", "pay_not_creditable": "Из этого статуса вручную не зачесть",
+    "pay_no_user": "Аккаунт покупателя удалён: зачесть некому", "pay_credited": "Заказ зачтён вручную, подписка выдана",
+    "pay_not_closable": "Закрыть можно только заказ, который ждёт оплаты", "pay_closed": "Заказ закрыт как неудачный",
+    "pay_not_refundable": "Вернуть можно только оплаченный заказ", "pay_refund_sent": "Касса приняла возврат. Подписка снимется, когда касса подтвердит его колбэком (или нажми «Сверить сейчас»)",
+    "pay_refund_running": "Возврат по этому платежу у кассы уже выполняется: второй раз не запускал",
+    "pay_refund_blocked": "Касса не даёт вернуть платёж: чаще всего на балансе кассы не хватает средств. Причина записана в журнал, деньги не двигались",
+    "pay_refund_unknown": "Касса не ответила на возврат: он мог пройти. Повторно не жми, через пару минут нажми «Сверить сейчас»",
+    "pay_no_confirm": "Поставь галочку, что действительно возвращаешь деньги покупателю",
+    "bal_bad_amount": "Сумма — целое число рублей со знаком, например +500 или -200, не больше 100 000",
+    "bal_need_reason": "Причина обязательна: впиши, почему меняешь баланс", "bal_negative": "Баланс не может уйти в минус",
+    "bal_no_user": "Такого пользователя нет", "bal_done": "Баланс изменён, запись в журнале",
+    "kassa_checked": "Касса проверена, итог в блоке «Касса»",
     "staff_saved": "Права сохранены", "staff_revoked": "Права забраны, вход в админку и его сессии удалены",
 }
 ACTIONS = {"login": "Вход в админку", "password": "Смена пароля", "ban": "Блокировка", "unban": "Разблокировка",
@@ -106,6 +127,10 @@ ACTIONS = {"login": "Вход в админку", "password": "Смена пар
            "reset_admin_password": "Сброс пароля админки из бота", "ban_expired": "Срок бана вышел",
            "report_block": "Закрыты обращения", "report_unblock": "Открыты обращения", "update_site": "Обновление сайта", "update_server": "Обновление сервера", "restart_server": "Перезапуск сервера", "restart_bot": "Перезапуск бота", "restart_api": "Перезапуск API",
            "grant_staff": "Выданы права", "revoke_staff": "Забраны права",
+           "pay_reconcile": "Оплата: сверка с кассой", "pay_credit": "Оплата: зачтено вручную", "pay_close": "Оплата: закрыт как неудачный",
+           "pay_refund": "Оплата: возврат отправлен в кассу", "pay_refund_refused": "Оплата: касса отказала в возврате",
+           "balance_adjust": "Баланс: корректировка вручную",
+           "kassa_check": "Проверка кассы",
            "lyrics_set": "Свой текст на трек", "lyrics_removed": "Снят свой текст", "lyrics_rules": "Правила текстов"}
 PERIODS = {"today": 1, "7": 7, "30": 30, "90": 90}
 PAGE_MAX = 1_000_000  # дальше страниц всё равно нет, а огромный OFFSET роняет SQLite
@@ -551,7 +576,10 @@ async def user_page(request: Request, user_id: str):
     c = users.card(_state(request).con, user_id)
     if c is None:
         return _page(request, "404.html", s, status=404, nav="users")
-    return _page(request, "user.html", s, c=c, nav="users", tracks=lyrics.user_tracks(_state(request).con, user_id, 20))
+    con = _state(request).con
+    return _page(request, "user.html", s, c=c, nav="users", tracks=lyrics.user_tracks(con, user_id, 20),
+                 pay=payments.user_block(con, user_id), STATUS_NAMES=payments.STATUS_NAMES,
+                 METHOD_NAMES=payments.METHOD_NAMES, LEDGER_NAMES=payments.LEDGER_NAMES)
 
 
 # Действия в карточке пользователя, доступные помощнику с правом moderation; остальные (логин, подписка) — владельцу.
@@ -625,6 +653,8 @@ async def user_action(request: Request, user_id: str, action: str, background: B
                 return _go(request, path, e="no_confirm")
             users.revoke_sub(con, who, user_id)
             msg = "sub_revoked"
+        elif action == "balance":
+            msg = payments.adjust_balance(con, who, user_id, form.get("amount", ""), form.get("reason", ""))
         elif action == "device":
             users.end_device(con, who, user_id, form.get("device", ""))
             msg = "device_ended"
@@ -635,6 +665,8 @@ async def user_action(request: Request, user_id: str, action: str, background: B
             return _go(request, path)
     except users.UserError as err:
         return _go(request, path, e=err.code)
+    except payments.PayAdminError as err:
+        return _go(request, path, e="bal_need_reason" if err.code == "pay_need_reason" else err.code)
     except bans.ModerationError as err:
         return _go(request, path, e="no_change" if err.code == "no_change" else err.code)
     return _go(request, path, m=msg)
@@ -648,7 +680,8 @@ async def settings_page(request: Request):
     if not isinstance(s, Session):
         return s
     return _page(request, "settings.html", s, sections=prefs.SECTIONS, values=prefs.values(_state(request).con),
-                 bad=request.query_params.get("k"), nav="settings")
+                 pay_state=kassa.state(_state(request)), FEE_SECTION=prefs.FEE_SECTION, bad=request.query_params.get("k"),
+                 nav="settings")
 
 
 @router.post("/settings")
@@ -669,6 +702,102 @@ async def settings_submit(request: Request):
         prefs.apply(st.con, st.settings)
         users.audit(st.con, s.admin.login, "settings", None, changed=changed)
     return _go(request, "/settings", m="saved" if changed else "no_change")
+
+
+# ---- оплаты ----
+
+PAY_ACTIONS = ("check", "credit", "close", "refund")
+
+
+def _pay_query(f: dict[str, str]) -> str:
+    return urlencode({k: v for k, v in f.items() if v})
+
+
+@router.get("/payments", response_class=HTMLResponse)
+async def payments_page(request: Request):
+    s = _guard(request)
+    if not isinstance(s, Session):
+        return s
+    con = _state(request).con
+    f = payments.parse_filters(request.query_params)
+    page = _int(request.query_params.get("page", "1"))
+    rows, total = payments.listing(con, f, page)
+    pages = max(1, (total + payments.PAGE - 1) // payments.PAGE)
+    link = lambda n: _base(request) + "/payments?" + urlencode({**{k: v for k, v in f.items() if v}, "page": n})  # noqa: E731
+    dash = payments.dashboard(con, payments.dash_days(f))
+    return _page(request, "payments.html", s, rows=rows, total=total, f=f, page=page, pages=pages, link=link,
+                 dash=dash, dash_chart=charts.bars(dash["series"], "revenue", "выручка, ₽"), DASH_PERIODS=payments.DASH_PERIODS,
+                 csv_query=_pay_query({k: v for k, v in f.items() if k != "d"}), dash_link=lambda d: _base(request) + "/payments?" + _pay_query({**f, "d": d}),
+                 att=payments.attention(con), STATUS_NAMES=payments.STATUS_NAMES, METHOD_NAMES=payments.METHOD_NAMES,
+                 METHOD_ANY=payments.METHOD_ANY, reason_of=payments.reason_of, nav="pay")
+
+
+@router.get("/payments.csv")
+async def payments_csv(request: Request):
+    """Заказы под те же фильтры, что и список (право `panel`, как у списка). UTF-8 с BOM, без почты и ключей."""
+    s = _guard(request)
+    if not isinstance(s, Session):
+        return s
+    f = payments.parse_filters(request.query_params)
+    iso = lambda ms: datetime.fromtimestamp(ms / 1000, tz()).isoformat(timespec="seconds")  # noqa: E731
+    body = "\ufeff" + payments.export_csv(_state(request).con, f, iso)   # BOM — Excel узнаёт UTF-8
+    return Response(body, media_type="text/csv; charset=utf-8", headers={
+        "Content-Disposition": f'attachment; filename="sonar-payments-{date.today().isoformat()}.csv"', "Cache-Control": "no-store"})
+
+
+@router.get("/payments/{order_id}/refund", response_class=HTMLResponse)
+async def payment_refund_page(request: Request, order_id: str):
+    """Подтверждение возврата: номер заказа и сумма на виду. Только владелец."""
+    s = _guard(request, staff.OWNER)
+    if not isinstance(s, Session):
+        return s
+    c = payments.card(_state(request).con, order_id)
+    if c is None:
+        return _go(request, "/payments", e="pay_no_order")
+    if not c["can_refund"]:
+        return _go(request, f"/payments/{order_id}", e="pay_not_refundable")
+    return _page(request, "payment_refund.html", s, c=c, nav="pay")
+
+
+@router.get("/payments/{order_id}", response_class=HTMLResponse)
+async def payment_page(request: Request, order_id: str):
+    s = _guard(request)
+    if not isinstance(s, Session):
+        return s
+    c = payments.card(_state(request).con, order_id)
+    if c is None:
+        return _go(request, "/payments", e="pay_no_order")
+    return _page(request, "payment.html", s, c=c, STATUS_NAMES=payments.STATUS_NAMES,
+                 METHOD_NAMES=payments.METHOD_NAMES, LEDGER_NAMES=payments.LEDGER_NAMES, nav="pay")
+
+
+@router.post("/payments/{order_id}/{action}")
+async def payment_action(request: Request, order_id: str, action: str):
+    """Деньги — только владельцу (как «Доступ» и «Настройки»). Всё идёт через `payments.apply`, см. admin/payments.py."""
+    s = _guard(request, staff.OWNER)
+    if not isinstance(s, Session):
+        return s
+    path = f"/payments/{order_id}"
+    if action not in PAY_ACTIONS:
+        return _go(request, path)
+    form = await _form(request)
+    if not _csrf_ok(s, form):
+        return _go(request, path, e="csrf")
+    st = _state(request)
+    try:
+        if action == "check":
+            msg = await payments.reconcile(st, s.admin.login, order_id)
+        elif action == "refund":
+            if form.get("confirm") != "1":
+                return _go(request, path, e="pay_no_confirm")
+            msg = await payments.refund(st, s.admin.login, order_id, form.get("reason", ""))
+        elif action == "credit":
+            msg = await payments.credit(st, s.admin.login, order_id, form.get("reason", ""))
+        else:
+            msg = payments.close_failed(st.con, s.admin.login, order_id, form.get("reason", ""))
+    except payments.PayAdminError as err:
+        return _go(request, path, e=err.code)
+    return _go(request, path, m=msg)
 
 
 def _audit_action(request: Request) -> str:
@@ -961,7 +1090,21 @@ async def server_page(request: Request):
     return _page(request, "server.html", s, available=upd.available(), current=upd.current(),
                  http_start=HTTP.last_start_ms, http_restarts=HTTP.restarts_24h(), rss=diag.rss_mb(),
                  st=await upd.check(force=True) if checked and upd.available() else None, checked=checked,
-                 last=upd.last_result(), restarting=upd.restarting, nav="server")
+                 last=upd.last_result(), restarting=upd.restarting, kassa=kassa.page_data(_state(request)), nav="server")
+
+
+@router.post("/server/kassa")
+async def server_kassa(request: Request):
+    """«Проверить» в блоке «Касса»: DNS, HTTPS, ключи, callback; итог сохраняется и виден на странице. Право то же, что у «Сервера»."""
+    s = _guard(request, 'server')
+    if not isinstance(s, Session):
+        return s
+    if not _csrf_ok(s, await _form(request)):
+        return _go(request, "/server", e="csrf")
+    st = _state(request)
+    result = await kassa.run(st)
+    users.audit(st.con, s.admin.login, "kassa_check", None, failed=[i["key"] for i in result["items"] if i["ok"] is False])
+    return _go(request, "/server", m="kassa_checked")
 
 
 @router.post("/server/{part}")

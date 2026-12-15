@@ -8,7 +8,7 @@ from pathlib import Path
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
 
-from .. import builds, events, payments, rooms, subsign
+from .. import builds, events, rooms, subsign
 from ..admin import prefs
 from ..events import Device
 from .deps import client_ip, device
@@ -87,7 +87,7 @@ async def whoami(request: Request):
 
 @router.get("/config")
 async def get_config(request: Request):
-    return {**prefs.public_config(request.app.state.con), "payments": payments.public(request.app.state.settings),
+    return {**prefs.public_config(request.app.state.con), "payments": prefs.public_payments(request.app.state.con, request.app.state.settings),
             "room_limit": rooms.limits()}
 
 

@@ -1,0 +1,105 @@
+{% extends "base.html" %}
+{% block title %}Заказ {{ c.o.id }}{% endblock %}
+{% block main %}
+{% set o = c.o %}
+<div class="head">
+  <div>
+    <h1>Заказ <span class="mono">{{ o.id }}</span> <span class="tag{{ ' bad' if o.status in ('mismatch', 'disputed', 'chargeback') }}{{ ' deep' if o.status == 'paid' }}">{{ STATUS_NAMES.get(o.status, o.status) }}</span></h1>
+    <p>{{ PLAN_NAMES.get(o.plan, o.plan) }}, {{ o.months }} мес. · {{ o.amount | num }} ₽</p>
+  </div>
+  <a class="btn ghost" href="{{ BASE }}/payments">К списку</a>
+</div>
+
+<div class="grid g-main gap-top">
+  <div class="stack">
+    <div class="panel">
+      <h2>Заказ</h2>
+      <dl class="facts">
+        <dt>Покупатель</dt><dd>{% if o.user_id %}<a href="{{ BASE }}/users/{{ o.user_id }}">{{ o.user_name }}</a> <span class="mono muted">{{ o.user_login }} · #{{ o.user_number }}</span>{% else %}аккаунт удалён{% endif %}</dd>
+        <dt>Тариф</dt><dd>{{ PLAN_NAMES.get(o.plan, o.plan) }}, {{ o.months }} мес.</dd>
+        <dt>Сумма</dt><dd class="num">{{ o.amount | num }} ₽</dd>
+        <dt>Способ</dt><dd>{{ METHOD_NAMES.get(o.method, 'выбор на форме кассы' if o.method is none else o.method) }}</dd>
+        <dt>transactionId</dt><dd class="mono">{{ o.provider_id or 'не выдан: касса заказ не приняла' }}</dd>
+        <dt>Подписка</dt><dd>{% if o.sub_id %}строка #{{ o.sub_id }}{% else %}не выдана{% endif %}</dd>
+      </dl>
+    </div>
+    <div class="panel">
+      <h2>Хронология</h2>
+      <dl class="facts">
+        {% for name, at in c.timeline %}<dt>{{ name }}</dt><dd class="num">{{ at | dt }}</dd>{% endfor %}
+      </dl>
+    </div>
+    {% if c.ledger %}
+    <div class="panel">
+      <h2>Баланс по этому заказу</h2>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Когда</th><th>Кому</th><th>Причина</th><th class="n">Сумма</th></tr></thead>
+        <tbody>{% for l in c.ledger %}
+        <tr><td class="num">{{ l.created_at | dt }}</td><td>{{ l.user_login or '—' }}</td>
+            <td class="sub">{{ LEDGER_NAMES.get(l.reason, l.reason) }}</td>
+            <td class="n">{{ l.delta | num }} ₽</td></tr>
+        {% endfor %}</tbody>
+      </table></div>
+    </div>
+    {% endif %}
+    <div class="panel">
+      <h2>Действия админки</h2>
+      {% if c.journal %}
+      <div class="table-wrap"><table>
+        <thead><tr><th>Когда</th><th>Кто</th><th>Что</th><th>Подробности</th></tr></thead>
+        <tbody>{% for j in c.journal %}
+        <tr><td class="num">{{ j.at | dt }}</td><td>{{ j.admin }}</td><td>{{ ACTIONS.get(j.action, j.action) }}</td><td class="mono muted">{{ j.detail or '' }}</td></tr>
+        {% endfor %}</tbody>
+      </table></div>
+      {% else %}<div class="empty">С этим заказом ничего не делали вручную</div>{% endif %}
+    </div>
+  </div>
+
+  <div class="stack">
+    {% if 'owner' in perms %}
+    <div class="panel">
+      <h2>Сверить сейчас</h2>
+      <p class="note">Спросит кассу о статусе платежа и применит ответ так же, как фоновая сверка</p>
+      {% if c.can_check %}
+      <form method="post" action="{{ BASE }}/payments/{{ o.id }}/check">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <button class="btn primary">Сверить сейчас</button>
+      </form>
+      {% else %}<div class="empty">У заказа нет номера платежа в кассе, сверять нечего</div>{% endif %}
+    </div>
+    <div class="panel">
+      <h2>Зачесть вручную</h2>
+      <p class="note">Выдаст подписку без ответа кассы. Только если деньги точно пришли (по выписке или от поддержки Platega). Повторно подписка не выдаётся</p>
+      {% if c.can_credit and o.user_id %}
+      <form method="post" action="{{ BASE }}/payments/{{ o.id }}/credit">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <div class="field"><label for="credit-reason">Причина (попадёт в журнал)</label><input id="credit-reason" name="reason" type="text" maxlength="300" required></div>
+        <button class="btn danger">Зачесть {{ o.amount | num }} ₽ вручную</button>
+      </form>
+      {% elif o.status in ('paid', 'disputed') %}<div class="empty">Заказ уже оплачен</div>
+      {% elif not o.user_id %}<div class="empty">Аккаунт удалён: зачесть некому</div>
+      {% else %}<div class="empty">Из статуса «{{ STATUS_NAMES.get(o.status, o.status) }}» вручную не зачесть</div>{% endif %}
+    </div>
+    <div class="panel">
+      <h2>Закрыть как неудачный</h2>
+      <p class="note">Заказ станет «Отменён». Если деньги потом всё же придут, касса подтвердит платёж, и заказ зачтётся</p>
+      {% if c.can_close %}
+      <form method="post" action="{{ BASE }}/payments/{{ o.id }}/close">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <div class="field"><label for="close-reason">Причина (по желанию)</label><input id="close-reason" name="reason" type="text" maxlength="300"></div>
+        <button class="btn danger">Закрыть заказ</button>
+      </form>
+      {% else %}<div class="empty">Закрыть можно только заказ, который ждёт оплаты</div>{% endif %}
+    </div>
+    <div class="panel">
+      <h2>Возврат</h2>
+      <p class="note">Полный возврат покупателю через кассу. Подписка снимется, когда касса подтвердит возврат. Частичный возврат тут не делается</p>
+      {% if c.can_refund %}<a class="btn danger" href="{{ BASE }}/payments/{{ o.id }}/refund">Вернуть {{ o.amount | num }} ₽…</a>
+      {% else %}<div class="empty">Вернуть можно только оплаченный заказ с номером платежа в кассе</div>{% endif %}
+    </div>
+    {% else %}
+    <div class="panel"><div class="empty">Действия с деньгами доступны только владельцу</div></div>
+    {% endif %}
+  </div>
+</div>
+{% endblock %}

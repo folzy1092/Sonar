@@ -9,6 +9,8 @@
   {% for title, items in sections %}
   <div class="panel">
     <h2>{{ title }}</h2>
+    {% if title == 'Оплата' %}<p class="note">Сейчас: {{ pay_state }}. Флаг <span class="mono">PAYMENTS_ENABLED</span> и ключи Platega задаются только в <span class="mono">.env</span>.</p>{% endif %}
+    {% if title == FEE_SECTION %}<p class="note">Оценка: ставки кассы по способам, % от суммы платежа. Нужны только для «чистой» выручки на странице «Оплаты», на сами платежи не влияют. 0 — ставка не задана.</p>{% endif %}
     <div class="form-grid">
     {% for p in items %}
       {% if p.kind == 'toggle' %}

@@ -41,7 +41,8 @@ HELP = (f"{e('info')} <b>Блокировки</b>\n" + quote(
     "<code>/rban кто [срок] [причина]</code> — закрыть баги и идеи (спам в поддержку)\n"
     "<code>/runban кто</code>\n"
     "<code>/banned</code> — списки\n"
-    "<code>/zerobal кто</code> — обнулить внутренний баланс (накрутка рефералки)\n\n"
+    "<code>/zerobal кто</code> — обнулить внутренний баланс (накрутка рефералки)\n"
+    "<code>/order номер</code> — заказ оплаты (номер целиком, последние 8 знаков или transactionId; право «Админка»)\n\n"
     "кто: логин, <code>@username</code>, <code>#номер</code> или Telegram ID. "
     "Срок: <code>30м</code> <code>2ч</code> <code>3д</code> <code>1н</code> <code>навсегда</code>; не указан — навсегда."))
 

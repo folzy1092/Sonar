@@ -1017,14 +1017,17 @@ iPhone: `Core/Export/PlaylistExport.swift` (те же правила; ключи
 ## 4а. Оплата и Sonar Deep (сервер — 2026-12-02, `server/sonar/payments.py`, `platega.py`, `api/pay.py`)
 
 Оплата — только на сайте (`/pay`), через Platega; включается `PAYMENTS_ENABLED=1` + `PLATEGA_MERCHANT_ID` /
-`PLATEGA_SECRET` (иначе заказ — `503 payments_off`). Сумму считает сервер по тарифу и сроку (зеркало
+`PLATEGA_SECRET` (иначе заказ — `503 payments_off`). Владелец может снять оплату или отдельные способы в админке («Настройки → Оплата»,
+ADMIN.md): переключатель только выключает; выключено — `503 payments_off` на новый заказ, `payments.enabled: false` в `GET /config` и
+`payments_enabled: false` в `GET /me/subscription`, отключённый способ — `400 bad_method` (и `method: null`, пока что-то отключено),
+в `payments.methods` его нет. Колбэк и сверка уже созданных заказов работают и при выключенной оплате. Сумму считает сервер по тарифу и сроку (зеркало
 `windows/src/lib/subscription.ts` и `site/data/plans.json`, тест сверяет), сумма от клиента игнорируется.
 
 | Метод | Путь | Что |
 |---|---|---|
 | POST | `/pay/orders` (без авт.) | `{username, plan, period, method: int \| null, agree: true, lang?}` → 201 `{order_id, url, amount}`; `url` — форма Platega (домен берём из её ответа). `method: null` — способ выбирают на форме. Ошибки: `400 agree_required` · `bad_plan` · `bad_method`, `404 user_not_found`, `409 plan_lower` (у получателя идёт своя подписка с большим числом мест — тариф меньше откроется, когда она кончится; место в чужой подписке не считается), `429 too_many_orders` (5 неоплаченных на аккаунт за час или 10 заказов с одного IP за час, `Retry-After`), `502 provider_error`, `503 payments_off` |
 | GET | `/pay/orders/{id}` (без авт., id — секрет `p_…`) | → `{id, status, plan, period, amount, username, deep_until}`; `status`: created · pending · paid · canceled · failed · refunded · chargeback · disputed · mismatch (деньги пришли, но сумма или валюта не те, или аккаунт удалён — подписка не выдана, разбирается поддержка). Пока `pending` — не чаще раза в 10 с сервер сам спрашивает Platega (вебхук мог потеряться); кроме того, раз в 5 минут сервер сам сверяет заказы, висящие в `pending` дольше 5 минут (до двух суток) |
-| POST | `/pay/platega/callback` | вебхук Platega: заголовки `X-MerchantId` + `X-Secret` = наши (иначе 401); тело `{id, amount, currency, status, payload}`. `CONFIRMED` перепроверяется `GET /transaction/{id}` (Platega недоступна или там статус ещё не `CONFIRMED` — 503, она повторит; не повторит — подберёт фоновая сверка); сумма не та — подписка не выдаётся (`mismatch`, владельцу в бота). Идемпотентен по заказу. Ответ 200 `{ok: true}` |
+| POST | `/pay/platega/callback` | вебхук Platega (адрес в кабинете: `https://try-sonar.ru/api/pay/platega/callback`). Пустой POST (так Platega проверяет адрес при сохранении), не-JSON и запрос без `id` — `200 {ok: true}` без действий, даже при выключенной оплате. Заголовки `X-MerchantId` / `X-Secret` не условие приёма (несовпавшие только пишутся в журнал). Тело `{id, amount, currency, status, paymentMethod, payload}`, у возвратов ещё `refundId`, `refundStatus` (`Succeeded` · `Declined`): статусу из тела не верим — каждый раз `GET /transaction/{id}` своими ключами, результат через `payments.apply`. Платёж Platega не знает или заказ не наш — `200` без действий (в журнал). Platega недоступна или статус у неё не совпал с вебхуком (`CONFIRMED`, а `GET` — `PENDING`/`CANCELED`; `CHARGEBACKED`/`PARTIALLY_REFUNDED`, а `GET` — `PENDING`/`CONFIRMED`) — `503`, она повторит, заказ не меняется; не повторит — подберёт фоновая сверка (для `CONFIRMED`). `DISPUTED` и `PARTIALLY_REFUNDED` принимаются только с верными `X-MerchantId` / `X-Secret` (в `GET` этих статусов нет), без них — `200` без действий. `DISPUTED` — заказ `disputed` (срок не обрывается), повторный `CONFIRMED` из колбэка возвращает `paid` без второй выдачи (сверка по `GET` спор не снимает); `CHARGEBACKED` — срок обрывается, `chargeback`; если по заказу был возврат из админки — `refunded`; `PARTIALLY_REFUNDED` с `refundStatus: Succeeded` — срок обрывается, `refunded`; отклонённый возврат (`Declined`) ничего не меняет. Сумма не та — `mismatch`, подписка не выдаётся. Идемпотентен по заказу (повтор того же `id + status` и того же `refundId` второго зачисления или списания не даёт). Ответ 200 `{ok: true}` |
 | GET | `/me/subscription` | → `{deep, plan, ends_at, via: own \| seat, owner: Member \| null, seats: {total, members: [Member + {active}], candidates: [Member]} \| null, balance, payments_enabled}`. `seats` — только у владельца своей подписки. `candidates` — «Пригласить в подписку»: друзья без Sonar Deep (ни своей подписки, ни места), без места в чужой подписке и не в блокировке; по нику, не больше 100; свободных мест нет — `[]` |
 | POST | `/me/subscription/seats` | `{username}` — отдать место (Echo 1 · Pod 2 · Fleet 3) — **только взаимному другу**. Ошибки: `403 no_subscription` · `not_friends`, `400 self`, `409 already` · `seat_taken` · `no_free_seats` → новое состояние (с обновлёнными `members` и `candidates`) |
 | DELETE | `/me/subscription/seats/{username}` | владелец забирает место; свой ник — уйти с чужого места → новое состояние; `404` — места нет |
@@ -1311,11 +1314,13 @@ JSON, который читают selfbot и внешние виджеты:
  "services": {"yandex": true},
  "links": {"site": "https://try-sonar.ru", "channel": "@SonarUpdates", "windows": "https://…", "ios": "https://…"},
  "legal": {"seller": "", "country": "", "reg_id": "", "contact": "@SonarMusicApp", "refund_contact": "@SonarMusicApp", "updated": ""},
- "payments": {"enabled": true, "methods": [{"id": 2, "key": "sbp"}, {"id": 11, "key": "card"}]},
+ "payments": {"enabled": true, "methods": [{"id": 2, "key": "sbp"}, {"id": 11, "key": "card"}], "any": true},
  "room_limit": {"free": 4, "deep": 8}}
 // room_limit (2026-12-11) — участников в комнате: бесплатно / с Sonar Deep у хоста (docs/ROOMS.md); клиенты до сети держат те же числа в ядре.
-// payments (2026-12-02) — оплата Sonar Deep на сайте: enabled = PAYMENTS_ENABLED=1 и ключи Platega; methods — коды
-// способов Platega (PLATEGA_METHODS) и ключ для подписи на сайте: sbp · card · intl_card · sberpay · erip · crypto.
+// payments (2026-12-02) — оплата Sonar Deep на сайте: enabled = PAYMENTS_ENABLED=1, ключи Platega и не выключено в админке; methods — коды
+// способов Platega (PLATEGA_METHODS) без отключённых в админке и ключ для подписи на сайте: sbp · card · intl_card · sberpay · erip · crypto.
+// any — включены все способы из PLATEGA_METHODS; только тогда сайт показывает «выбрать на форме кассы» (там видны и отключённые способы).
+// Нет поля (старый сервер) — сайт показывает этот вариант, как раньше. Оплата выключена или способов не осталось — `any: false`.
 // maintenance.on — клиент показывает text вместо ошибок; services.yandex = false — «Яндекс временно недоступен».
 // legal — продавец и контакты для юр-страниц сайта (админка «Настройки → Юр-данные сайта», 2026-12-02): contact и
 // refund_contact — «@ник», почта или https://; пустой refund_contact = contact. Сайт (`lib/legal-live.ts`) подменяет

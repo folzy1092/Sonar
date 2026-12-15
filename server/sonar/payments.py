@@ -9,6 +9,7 @@
 """
 from __future__ import annotations
 
+import json
 import logging
 import math
 import secrets
@@ -91,6 +92,22 @@ def by_provider(con: sqlite3.Connection, provider_id: str) -> Order | None:
     return Order.of(con.execute("SELECT * FROM payments WHERE provider_id = ?", (provider_id,)).fetchone())
 
 
+SHORT_ID = 8   # сколько последних знаков номера заказа в чеке и уведомлениях (`pay_notify`)
+
+
+def find(con: sqlite3.Connection, query: str) -> Order | None:
+    """Заказ по полному номеру, `transactionId` кассы или последним 8 знакам номера (как в чеке). Не нашли — None.
+    Короче 8 знаков по хвосту не ищем: слишком много совпадений. Если хвост совпал у нескольких, берём свежий."""
+    q = (query or "").strip()[:64]
+    if not q:
+        return None
+    row = con.execute("SELECT * FROM payments WHERE id = ? OR provider_id = ? LIMIT 1", (q, q)).fetchone()
+    if row is None and len(q) >= SHORT_ID:
+        row = con.execute("SELECT * FROM payments WHERE substr(id, -?) = ? ORDER BY created_at DESC LIMIT 1",
+                          (len(q), q)).fetchone()
+    return Order.of(row)
+
+
 def _check_not_lower(con: sqlite3.Connection, user_id: str, plan: str, now: int) -> None:
     """Живая своя подписка с большим тарифом → 409 plan_lower: меньший откроется, когда она кончится."""
     own = subs.active(con, user_id, now)
@@ -147,10 +164,14 @@ def stale_pending(con: sqlite3.Connection, now: int | None = None) -> list[Order
 
 
 def apply(con: sqlite3.Connection, order_id: str, status: str, amount: float | None, currency: str | None,
-          now: int | None = None) -> str:
+          now: int | None = None, from_callback: bool = False) -> str:
     """Статус Platega → наш заказ. Вернёт, что случилось: paid · canceled · refunded · chargeback · disputed ·
     mismatch (сумма не та или аккаунт удалён — ничего не выдаём, заказ так и помечается: разбирает владелец) ·
-    noop (уже учтено или неизвестный статус)."""
+    released (спор снят, заказ снова paid) · noop (уже учтено или неизвестный статус).
+
+    `from_callback` — статус пришёл колбэком кассы. Спор снимает только колбэк `CONFIRMED`: ответ `GET` у спорного
+    платежа тоже `CONFIRMED`, и сверка (кнопка в админке, фоновая, сайт) заказ из спора не выводит.
+    `CHARGEBACKED` по заказу, который владелец сам вернул из админки, — это `refunded`, а не `chargeback`."""
     now = now or now_ms()
     status = (status or "").upper()
     with tx(con):
@@ -158,7 +179,7 @@ def apply(con: sqlite3.Connection, order_id: str, status: str, amount: float | N
         if order is None:
             return "noop"
         if status == "CONFIRMED":
-            return _on_confirmed(con, order, amount, currency, now)
+            return _on_confirmed(con, order, amount, currency, now, from_callback)
         if status == "CANCELED":
             if order.status not in OPEN:
                 return "noop"
@@ -167,7 +188,8 @@ def apply(con: sqlite3.Connection, order_id: str, status: str, amount: float | N
         if status in ("CHARGEBACKED", "PARTIALLY_REFUNDED", "REFUNDED"):
             if order.status not in PAID:
                 return "noop"
-            outcome = "chargeback" if status == "CHARGEBACKED" else "refunded"
+            own = status == "CHARGEBACKED" and _own_refund(con, order.id)
+            outcome = "chargeback" if status == "CHARGEBACKED" and not own else "refunded"
             _revoke(con, order, outcome, now)
             return outcome
         if status == "DISPUTED" and order.status == "paid":
@@ -176,7 +198,25 @@ def apply(con: sqlite3.Connection, order_id: str, status: str, amount: float | N
     return "noop"
 
 
-def _on_confirmed(con: sqlite3.Connection, order: Order, amount, currency, now: int) -> str:
+def _own_refund(con: sqlite3.Connection, order_id: str) -> bool:
+    """Был ли по заказу возврат, который владелец запустил из админки (запись `pay_refund` в журнале, касса его приняла
+    или он уже выполняется). Тогда `CHARGEBACKED` — итог этого возврата, а не чарджбек."""
+    for (detail,) in con.execute("SELECT detail FROM admin_audit WHERE target = ? AND action = 'pay_refund'", (order_id,)):
+        try:
+            if json.loads(detail or "{}").get("outcome") in ("accepted", "running"):
+                return True
+        except (ValueError, AttributeError):
+            continue
+    return False
+
+
+def _on_confirmed(con: sqlite3.Connection, order: Order, amount, currency, now: int, from_callback: bool = False) -> str:
+    if order.status == "disputed":
+        if not from_callback:
+            return "noop"
+        # проверка снята (DISPUTED → CONFIRMED): деньги остаются у нас, заказ снова «оплачен», второй раз ничего не выдаём
+        _set(con, order.id, "paid", now)
+        return "released"
     # отменённый, а потом подтверждённый заказ — деньги пришли, выдаём (порядок вебхуков не гарантирован)
     if order.status in PAID or order.status in ("refunded", "chargeback", "mismatch"):
         return "noop"
@@ -272,10 +312,3 @@ def reset_balance(con: sqlite3.Connection, user_id: str, now: int | None = None)
             con.execute("INSERT INTO balance_ledger (user_id, delta, reason, created_at) VALUES (?,?,'reset',?)",
                         (user_id, -left, now or now_ms()))
     return max(left, 0)
-
-
-def public(settings) -> dict:
-    """Для `GET /config`: включена ли оплата и какие способы показать на `/pay`."""
-    if not settings.payments_enabled:
-        return {"enabled": False, "methods": []}
-    return {"enabled": True, "methods": [{"id": m, "key": METHODS.get(m, "other")} for m in settings.platega_methods]}

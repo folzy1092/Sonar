@@ -1,4 +1,4 @@
-"""Клиент Platega (docs.platega.io): создать платёж, спросить статус, проверить вебхук.
+"""Клиент Platega (docs.platega.com): создать платёж, спросить статус, сверить заголовки вебхука.
 
 Ключи — из `.env` (`PLATEGA_MERCHANT_ID`, `PLATEGA_SECRET`), в журнал не пишутся. Ссылку на форму оплаты берём из
 ответа каждый раз: домен у Platega меняется.
@@ -27,17 +27,22 @@ class Created:
 
 @dataclass(frozen=True)
 class Payer:
-    """Кто платит — для антифрода Platega. Почты Sonar не собирает, поэтому `metadata.user_email` — постоянный номер
-    пользователя с известным почтовым доменом (`<номер>@mail.ru`, сценарий 3 памятки Platega): один человек — один адрес
-    во всех платежах, по нему Platega видит историю покупателя."""
+    """Кто платит — для антифрода Platega. Почты Sonar не собирает, поэтому `metadata.user_email` — постоянный
+    идентификатор покупателя: у кого привязан Telegram — `<telegram_id>@telegram.org` (сценарий «Telegram» в доке),
+    у остальных — номер в Sonar с известным почтовым доменом (`<номер>@mail.ru`, сценарий «не собираете e-mail»).
+    Один человек — один адрес во всех платежах, по нему Platega видит историю покупателя."""
     user_id: str
     number: int
     username: str
     ip: str
+    tg_id: int | None = None
 
 
-def user_email(number: int) -> str:
-    """Идентификатор покупателя для Platega: тот же номер — тот же адрес в каждом платеже."""
+def user_email(number: int, tg_id: int | None = None) -> str:
+    """Идентификатор покупателя для Platega: тот же человек — тот же адрес в каждом платеже. Только числовой
+    Telegram ID (не @username и не голое число)."""
+    if tg_id:
+        return f"{tg_id}@telegram.org"
     return f"{number}@mail.ru"
 
 
@@ -59,7 +64,7 @@ class Platega:
                      return_url: str, failed_url: str, payer: Payer) -> Created:
         body = {"paymentDetails": {"amount": amount, "currency": "RUB"}, "description": description,
                 "return": return_url, "failedUrl": failed_url, "payload": order_id,
-                "metadata": {"user_email": user_email(payer.number), "userId": payer.user_id,
+                "metadata": {"user_email": user_email(payer.number, payer.tg_id), "userId": payer.user_id,
                              "userName": payer.username, "clientIp": payer.ip}}
         path = "/v2/transaction/process"
         if method is not None:
@@ -75,6 +80,29 @@ class Platega:
         """`{id, status, paymentDetails: {amount, currency}, payload, …}`; None — Platega такого платежа не знает."""
         return await self._call("GET", f"/transaction/{transaction_id}", None, missing_ok=True)
 
+    async def cancel_supported(self, transaction_id: str) -> dict | None:
+        """`GET /transaction/{id}/cancel-supported` (полный возврат): `{supported, totalDeductUsdt, blockReason, …}`.
+        Ничего не меняет и денег не двигает; `supported: false` — не хватает баланса кассы или платёж не возвращается.
+        None — Platega такого платежа не знает."""
+        return await self._call("GET", f"/transaction/{transaction_id}/cancel-supported", None, missing_ok=True)
+
+    async def cancel(self, transaction_id: str) -> dict:
+        """`POST /transaction/{id}/cancel` — вернуть плательщику ВСЮ сумму (тело и сумма не передаются, иначе 400).
+        Ответ: `{transactionId, accepted, manualControlRequired, message, refundOperationId}`; повтор, пока возврат идёт,
+        — `200` c `accepted: false`. Итог приходит колбэком `CHARGEBACKED` (в нём `refundId` = `refundOperationId`)."""
+        return await self._call("POST", f"/transaction/{transaction_id}/cancel", None)
+
+    async def balance_probe(self) -> int:
+        """Лёгкая проверка пары ключей для «Касса» в админке: `GET /balance/all`, вернуть только код ответа
+        (200 — ключи приняты, 401 — нет). Тело не читаем и не логируем: там суммы. Нет связи — PlategaError."""
+        try:
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=TIMEOUT_S)) as http:
+                async with http.get(self.base_url + "/balance/all", headers=self._headers()) as r:
+                    return r.status
+        except (aiohttp.ClientError, TimeoutError) as err:
+            log.warning("Platega balance: %s", type(err).__name__)
+            raise PlategaError("нет связи с Platega") from None
+
     async def _call(self, method: str, path: str, body: dict | None, missing_ok: bool = False) -> dict | None:
         try:
             async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=TIMEOUT_S)) as http:
@@ -84,7 +112,8 @@ class Platega:
                     data = await r.json(content_type=None)
                     if r.status >= 400 or not isinstance(data, dict):
                         code = data.get("code") if isinstance(data, dict) else None
-                        log.warning("Platega %s %s → %s %s", method, path.split("/")[1], r.status, code)
+                        trace = data.get("traceId") if isinstance(data, dict) else None   # по нему поддержка найдёт запрос
+                        log.warning("Platega %s %s → %s %s trace=%s", method, path.split("/")[1], r.status, code, trace)
                         raise PlategaError(f"Platega ответила {r.status}")
                     return data
         except (aiohttp.ClientError, TimeoutError, ValueError) as err:

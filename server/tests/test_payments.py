@@ -109,7 +109,7 @@ def test_order_off_without_keys(con, tmp_path):
     client = TestClient(create_app(con, Settings(data_dir=tmp_path)))
     add_user(con, "bob")
     assert order(client).status_code == 503
-    assert client.get("/api/config").json()["payments"] == {"enabled": False, "methods": []}
+    assert client.get("/api/config").json()["payments"] == {"enabled": False, "methods": [], "any": False}
 
 
 def test_order_created_with_server_price(client, app, con):
@@ -139,6 +139,13 @@ def test_too_many_open_orders(client, con):
     assert order(client).json()["error"]["code"] == "too_many_orders"
 
 
+def test_order_passes_telegram_id_to_payer(client, app, con):
+    bob = add_user(con, "bob")
+    con.execute("UPDATE users SET tg_id = 5512345678 WHERE id = ?", (bob,))
+    assert order(client).status_code == 201
+    assert app.state.platega.created[0]["payer"].tg_id == 5512345678
+
+
 # ---- вебхук ----
 
 def test_callback_confirms_once_and_pays_referrer(client, app, con):
@@ -157,13 +164,54 @@ def test_callback_confirms_once_and_pays_referrer(client, app, con):
     assert client.get(f"/api/pay/orders/{oid}").json()["deep_until"] == deep.ends_at
 
 
-def test_callback_rejects_wrong_secret(client, con):
+def test_callback_empty_post_answers_200(client, app, con):
+    """Platega при сохранении адреса в кабинете шлёт пустой POST и ждёт 200 (без заголовков и тела)."""
     add_user(con, "bob")
     oid = order(client).json()["order_id"]
-    r = client.post("/api/pay/platega/callback", json={"id": "tx-1", "status": "CONFIRMED", "payload": oid},
-                    headers={"X-MerchantId": MERCHANT, "X-Secret": "nope"})
-    assert r.status_code == 401
-    assert payments.get(con, oid).status == "pending"
+    url = "/api/pay/platega/callback"
+    for r in (client.post(url), client.post(url, headers=HOOK), client.post(url, content=b"", headers={"Content-Type": "application/json"}),
+              client.post(url, content=b"not json"), client.post(url, json=[1, 2]), client.post(url, json={})):
+        assert r.status_code == 200 and r.json() == {"ok": True}
+    assert payments.get(con, oid).status == "pending" and app.state.notices == []
+
+
+def test_callback_empty_post_answers_200_with_payments_off(con, tmp_path):
+    """Адрес в кабинете могут сохранить до включения оплаты (нет ключей): всё равно 200."""
+    client = TestClient(create_app(con, Settings(data_dir=tmp_path)))
+    assert client.post("/api/pay/platega/callback").status_code == 200
+
+
+def test_callback_unknown_id_answers_200_and_does_nothing(client, app, con):
+    add_user(con, "bob")
+    oid = order(client).json()["order_id"]
+    r = client.post("/api/pay/platega/callback", json={"id": "tx-other", "status": "CONFIRMED", "payload": "p_nope"})
+    assert r.status_code == 200
+    # чужой id при нашем payload — тоже не наш платёж
+    r = client.post("/api/pay/platega/callback", json={"id": "tx-other", "status": "CONFIRMED", "payload": oid})
+    assert r.status_code == 200 and payments.get(con, oid).status == "pending" and app.state.notices == []
+
+
+def test_callback_headers_are_not_required_nor_trusted(client, app, con):
+    """Без заголовков и с неверными — тот же путь: статус из тела не берём, спрашиваем Platega."""
+    bob = add_user(con, "bob")
+    oid = order(client).json()["order_id"]
+    hook = {"id": "tx-1", "status": "CONFIRMED", "amount": 765, "currency": "RUB", "payload": oid}
+    # Platega говорит «ещё не оплачено» — тело не помогает, ни с заголовками, ни без
+    for headers in (None, {"X-MerchantId": MERCHANT, "X-Secret": "nope"}):
+        assert client.post("/api/pay/platega/callback", json=hook, headers=headers).status_code == 503
+    assert subs.effective(con, bob) is None and payments.get(con, oid).status == "pending"
+    app.state.platega.states["tx-1"]["status"] = "CONFIRMED"
+    assert client.post("/api/pay/platega/callback", json=hook).json() == {"ok": True}   # заголовков нет — всё равно сверка
+    assert subs.effective(con, bob) is not None and app.state.notices == [(oid, "paid")]
+
+
+def test_callback_amount_comes_from_platega_not_from_body(client, app, con):
+    bob = add_user(con, "bob")
+    oid = order(client).json()["order_id"]
+    app.state.platega.states["tx-1"].update(status="CONFIRMED", paymentDetails={"amount": 10, "currency": "RUB"})
+    client.post("/api/pay/platega/callback", json={"id": "tx-1", "status": "CONFIRMED", "amount": 765, "currency": "RUB",
+                                                    "payload": oid})
+    assert subs.effective(con, bob) is None and payments.get(con, oid).status == "mismatch"
 
 
 def test_callback_confirmed_but_not_confirmed_at_platega(client, con):
@@ -197,6 +245,7 @@ def test_chargeback_cuts_subscription_and_referral(client, app, con):
     oid = order(client).json()["order_id"]
     app.state.platega.states["tx-1"]["status"] = "CONFIRMED"
     client.post("/api/pay/platega/callback", json={"id": "tx-1", "status": "CONFIRMED", "payload": oid}, headers=HOOK)
+    app.state.platega.states["tx-1"]["status"] = "CHARGEBACKED"
     client.post("/api/pay/platega/callback", json={"id": "tx-1", "status": "CHARGEBACKED", "amount": 765}, headers=HOOK)
     assert subs.effective(con, bob, now_ms() + 1) is None
     assert payments.balance(con, ref) == 0
@@ -206,11 +255,181 @@ def test_chargeback_cuts_subscription_and_referral(client, app, con):
 def test_canceled_then_late_confirmed_still_pays(client, app, con):
     bob = add_user(con, "bob")
     oid = order(client).json()["order_id"]
+    app.state.platega.states["tx-1"]["status"] = "CANCELED"
     client.post("/api/pay/platega/callback", json={"id": "tx-1", "status": "CANCELED", "payload": oid}, headers=HOOK)
     assert payments.get(con, oid).status == "canceled"
     app.state.platega.states["tx-1"]["status"] = "CONFIRMED"
     client.post("/api/pay/platega/callback", json={"id": "tx-1", "status": "CONFIRMED", "payload": oid}, headers=HOOK)
     assert subs.effective(con, bob) is not None
+
+
+def _paid_order(client, app, con, **kw):
+    bob = add_user(con, "bob", **kw)
+    oid = order(client).json()["order_id"]
+    app.state.platega.states["tx-1"]["status"] = "CONFIRMED"
+    client.post("/api/pay/platega/callback", json={"id": "tx-1", "status": "CONFIRMED", "payload": oid})
+    assert payments.get(con, oid).status == "paid"
+    return bob, oid
+
+
+def hook(client, app, status, platega_status=None, signed=True, **extra):
+    """Вебхук Platega; `platega_status` — что она же ответит на GET /transaction/{id}; `signed` — с заголовками кассы."""
+    tx = app.state.platega.states["tx-1"]
+    tx["status"] = platega_status or status
+    if "refundStatus" in extra:
+        tx["refundStatus"] = extra["refundStatus"]
+    return client.post("/api/pay/platega/callback", json={"id": "tx-1", "status": status, "amount": 765, "currency": "RUB",
+                                                           **extra}, headers=HOOK if signed else None)
+
+
+def test_callback_confirmed_twice_grants_once(client, app, con):
+    bob, oid = _paid_order(client, app, con)
+    for _ in range(3):   # до трёх повторов от Platega
+        assert hook(client, app, "CONFIRMED", payload=oid).status_code == 200
+    assert con.execute("SELECT COUNT(*) FROM subscriptions WHERE user_id = ?", (bob,)).fetchone()[0] == 1
+    assert app.state.notices == [(oid, "paid")]   # одно «оплачено», повторы молчат
+
+
+def test_callback_canceled_then_expired_pending_is_not_paid(client, app, con):
+    """CANCELED (отказ или просрочка) — заказ canceled, подписки нет; повтор ничего не меняет."""
+    bob = add_user(con, "bob")
+    oid = order(client).json()["order_id"]
+    for _ in range(2):
+        assert hook(client, app, "CANCELED", payload=oid).status_code == 200
+    assert payments.get(con, oid).status == "canceled" and subs.effective(con, bob) is None
+
+
+def test_callback_confirmed_but_platega_says_canceled(client, app, con):
+    """Колбэк «оплачено», а касса отвечает CANCELED или PENDING: заказ не трогаем, 503 — касса повторит."""
+    bob = add_user(con, "bob")
+    oid = order(client).json()["order_id"]
+    for real in ("CANCELED", "PENDING"):
+        assert hook(client, app, "CONFIRMED", real, payload=oid).status_code == 503
+        assert payments.get(con, oid).status == "pending" and subs.effective(con, bob) is None
+    assert app.state.notices == []
+
+
+def test_callback_forged_chargeback_does_not_cut_subscription(client, app, con):
+    """Тело говорит CHARGEBACKED, а у Platega платёж подтверждён — подписку не трогаем (пусть повторит)."""
+    bob, oid = _paid_order(client, app, con)
+    assert hook(client, app, "CHARGEBACKED", "CONFIRMED").status_code == 503
+    assert payments.get(con, oid).status == "paid" and subs.effective(con, bob, now_ms() + 1) is not None
+
+
+def test_callback_disputed_then_released_then_chargeback(client, app, con):
+    bob, oid = _paid_order(client, app, con)
+    assert hook(client, app, "DISPUTED", "CONFIRMED").status_code == 200
+    assert payments.get(con, oid).status == "disputed"
+    assert subs.effective(con, bob, now_ms() + 1) is not None          # пока проверка идёт, срок не обрываем
+    assert hook(client, app, "DISPUTED", "CONFIRMED").status_code == 200  # повторный DISPUTED
+    assert hook(client, app, "CONFIRMED").status_code == 200              # проверка снята
+    assert payments.get(con, oid).status == "paid"
+    assert con.execute("SELECT COUNT(*) FROM subscriptions WHERE user_id = ?", (bob,)).fetchone()[0] == 1
+    hook(client, app, "DISPUTED", "CONFIRMED")
+    assert hook(client, app, "CHARGEBACKED").status_code == 200           # проверка закончилась возвратом
+    assert payments.get(con, oid).status == "chargeback" and subs.effective(con, bob, now_ms() + 1) is None
+    assert hook(client, app, "CHARGEBACKED").status_code == 200           # повтор
+    assert payments.get(con, oid).status == "chargeback"
+    assert [o for _, o in app.state.notices] == ["paid", "disputed", "disputed", "chargeback"]   # повторы молчат
+
+
+def test_callback_partial_refund_by_refund_id_once(client, app, con):
+    ref = add_user(con, "alice")
+    bob, oid = _paid_order(client, app, con, referred_by=ref)
+    assert payments.balance(con, ref) == 153
+    for _ in range(2):   # тот же refundId дважды (повтор вебхука)
+        r = hook(client, app, "PARTIALLY_REFUNDED", "CONFIRMED", refundStatus="Succeeded", refundId="r-1", refundAmount=100)
+        assert r.status_code == 200
+    assert payments.get(con, oid).status == "refunded" and subs.effective(con, bob, now_ms() + 1) is None
+    assert payments.balance(con, ref) == 0   # начисление списано один раз
+    r = hook(client, app, "PARTIALLY_REFUNDED", "CONFIRMED", refundStatus="Succeeded", refundId="r-2", refundAmount=50)
+    assert r.status_code == 200 and payments.balance(con, ref) == 0
+
+
+def test_callback_declined_refund_changes_nothing(client, app, con):
+    bob, oid = _paid_order(client, app, con)
+    assert hook(client, app, "PARTIALLY_REFUNDED", "CONFIRMED", refundStatus="Declined", refundId="r-9").status_code == 200
+    assert hook(client, app, "CONFIRMED", refundStatus="Declined", refundId="r-9").status_code == 200
+    assert payments.get(con, oid).status == "paid" and subs.effective(con, bob, now_ms() + 1) is not None
+
+
+def test_callback_partial_refund_not_seen_by_platega_is_not_applied(client, app, con):
+    bob, oid = _paid_order(client, app, con)
+    assert hook(client, app, "PARTIALLY_REFUNDED", "CONFIRMED", refundId="r-1").status_code == 503
+    assert payments.get(con, oid).status == "paid"
+
+
+def test_reconcile_does_not_release_dispute_but_callback_does(client, app, con):
+    """«Сверить сейчас» и фоновая сверка спор не снимают (у спорного платежа `GET` тоже CONFIRMED): только колбэк."""
+    import asyncio
+
+    from sonar.api.pay import check_order
+    bob, oid = _paid_order(client, app, con)
+    assert hook(client, app, "DISPUTED", "CONFIRMED").status_code == 200
+    assert payments.get(con, oid).status == "disputed"
+    app.state.platega.states["tx-1"]["status"] = "CONFIRMED"
+    assert asyncio.run(check_order(app.state, payments.get(con, oid))) == "noop"
+    assert payments.get(con, oid).status == "disputed"
+    assert payments.apply(con, oid, "CONFIRMED", 765, "RUB") == "noop"          # без колбэка спор не снимается
+    assert app.state.notices == [(oid, "paid"), (oid, "disputed")]
+    assert hook(client, app, "CONFIRMED").status_code == 200                   # колбэк CONFIRMED снимает спор
+    assert payments.get(con, oid).status == "paid"
+    assert [o for _, o in app.state.notices] == ["paid", "disputed"]            # «снят» владельцу в бота не шлём
+    assert con.execute("SELECT COUNT(*) FROM subscriptions WHERE user_id = ?", (bob,)).fetchone()[0] == 1
+
+
+def test_reconcile_chargeback_of_disputed_order_still_applies(client, app, con):
+    import asyncio
+
+    from sonar.api.pay import check_order
+    bob, oid = _paid_order(client, app, con)
+    hook(client, app, "DISPUTED", "CONFIRMED")
+    app.state.platega.states["tx-1"]["status"] = "CHARGEBACKED"
+    assert asyncio.run(check_order(app.state, payments.get(con, oid))) == "chargeback"
+    assert subs.effective(con, bob, now_ms() + 1) is None
+
+
+def test_unsigned_dispute_and_partial_refund_are_ignored(client, app, con):
+    """Спора и частичного возврата в `GET` нет: без заголовков кассы такой колбэк — 200 без изменений."""
+    bob, oid = _paid_order(client, app, con)
+    assert hook(client, app, "DISPUTED", "CONFIRMED", signed=False).status_code == 200
+    assert payments.get(con, oid).status == "paid"
+    r = hook(client, app, "PARTIALLY_REFUNDED", "CONFIRMED", signed=False, refundStatus="Succeeded", refundId="r-1")
+    assert r.status_code == 200 and payments.get(con, oid).status == "paid"
+    assert subs.effective(con, bob, now_ms() + 1) is not None and app.state.notices == [(oid, "paid")]
+    wrong = {"X-MerchantId": MERCHANT, "X-Secret": "nope"}
+    r = client.post("/api/pay/platega/callback", headers=wrong,
+                    json={"id": "tx-1", "status": "DISPUTED", "amount": 765, "currency": "RUB"})
+    assert r.status_code == 200 and payments.get(con, oid).status == "paid"
+    assert hook(client, app, "DISPUTED", "CONFIRMED").status_code == 200       # с заголовками — принимается
+    assert payments.get(con, oid).status == "disputed"
+
+
+def test_check_order_marks_last_check_even_for_unknown_payment(client, app, con):
+    import asyncio
+
+    from sonar.api.pay import LAST_CHECK_KEY, check_order
+    from sonar.db import kv_get
+    add_user(con, "bob")
+    oid = order(client).json()["order_id"]
+    app.state.platega.states.clear()           # касса ответила, но такого платежа не знает
+    assert asyncio.run(check_order(app.state, payments.get(con, oid))) == "noop"
+    assert kv_get(con, LAST_CHECK_KEY) is not None
+
+
+def test_config_any_flag_follows_disabled_methods(client, app, con):
+    from sonar.admin import prefs
+    from sonar.db import kv_set
+    app.state.settings.payments_enabled = True
+    assert client.get("/api/config").json()["payments"] == {
+        "enabled": True, "methods": [{"id": 2, "key": "sbp"}, {"id": 11, "key": "card"}], "any": True}
+    kv_set(con, "setting:pay_method_2", "0")
+    cfg = client.get("/api/config").json()["payments"]
+    assert cfg["methods"] == [{"id": 11, "key": "card"}] and cfg["any"] is False
+    assert prefs.pay_available(app.state)
+    kv_set(con, "setting:pay_method_11", "0")
+    assert client.get("/api/config").json()["payments"] == {"enabled": False, "methods": [], "any": False}
+    assert not prefs.pay_available(app.state)                                   # как /config: способов не осталось
 
 
 def test_order_status_polls_platega_when_webhook_lost(client, app, con):
@@ -482,10 +701,14 @@ def test_platega_create_sends_our_mail_and_method():
     kw = dict(order_id="o-1", amount=150, description="d", return_url="r", failed_url="f", payer=payer)
     assert asyncio.run(p.create(method=2, **kw)) == Created("tx-9", "https://pay.example/tx-9")
     assert asyncio.run(p.create(method=None, **kw)).transaction_id == "tx-9"
-    (_, path1, body1), (_, path2, body2) = sent
+    (_, path1, body1), (_, path2, body2) = sent[:2]
     assert path1 == "/transaction/process" and body1["paymentMethod"] == 2
     assert path2 == "/v2/transaction/process" and "paymentMethod" not in body2
     assert body1["metadata"]["user_email"] == "42@mail.ru" and body1["payload"] == "o-1"
+    tg = Payer("u_bob", 42, "bob", "1.2.3.4", 5512345678)   # с Telegram — числовой ID и telegram.org, всегда один и тот же
+    asyncio.run(p.create(method=2, **{**kw, "payer": tg}))
+    asyncio.run(p.create(method=None, **{**kw, "payer": tg, "order_id": "o-2"}))
+    assert sent[2][2]["metadata"]["user_email"] == sent[3][2]["metadata"]["user_email"] == "5512345678@telegram.org"
 
     async def bad_call(method, path, body, missing_ok=False):
         return {"transactionId": "tx-9", "redirect": "http://insecure"}

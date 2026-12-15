@@ -22,6 +22,7 @@ from .bot.inline import router as inline_router
 from .bot.moderation import router as moderation_router
 from .bot.deep import deep_chat_loop, payment_notice, sub_notice
 from .bot.people import broadcast
+from .bot.order_cmd import router as order_router
 from .bot.people import router as people_router
 from .bot.publishing import router as publishing_router
 from .bot.restore import router as restore_router
@@ -29,6 +30,7 @@ from .bot.support import Support
 from .bot.ui import Shower
 from .db import connect, now_ms
 from .logs import LogGroup
+from .pay_notify import PayLog
 from .releases import Releases
 from .status import Status
 from .status_alert import MARKS, AlertGate, alert_lines, alert_title
@@ -53,6 +55,8 @@ async def serve_web(con, settings, status, ctx) -> None:
     app.state.on_reaction = lambda tg_id, item: reaction_notice(ctx, tg_id, item)
     app.state.on_broadcast = lambda html, user_ids: broadcast(ctx, html, user_ids)
     app.state.on_payment = lambda order_id, outcome: payment_notice(ctx, order_id, outcome)
+    # оплата → лог в группу поддержки (pay_notify.py); без темы: в группе темы только у обращений
+    app.state.pay_log = PayLog(ctx.bot, settings.support_group_id) if settings.support_group_id else None
     app.state.on_sub_granted = lambda user_id, kind, by=None: sub_notice(ctx, user_id, kind, by)
     logs = getattr(ctx, "logs", None)
     app.state.on_report = logs.report if logs is not None else None
@@ -236,6 +240,7 @@ async def main() -> Updater:
     dp.include_router(restore_router)      # документ с /restore_likes — раньше moderation_router
     dp.include_router(moderation_router)   # раньше основного: там есть «поймать всё» для личных сообщений
     dp.include_router(publishing_router)
+    dp.include_router(order_router)        # /order: заказ оплаты, раньше основного (там «поймать всё» для личных)
     dp.include_router(people_router)
     dp.include_router(inline_router)
     dp.include_router(router)

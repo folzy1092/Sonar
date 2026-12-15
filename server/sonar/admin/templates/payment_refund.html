@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+{% block title %}Возврат по заказу {{ c.o.id }}{% endblock %}
+{% block main %}
+{% set o = c.o %}
+<div class="head">
+  <div><h1>Возврат по заказу <span class="mono">{{ o.id }}</span></h1><p>{{ PLAN_NAMES.get(o.plan, o.plan) }}, {{ o.months }} мес. · {{ o.amount | num }} ₽</p></div>
+  <a class="btn ghost" href="{{ BASE }}/payments/{{ o.id }}">Назад к заказу</a>
+</div>
+<div class="panel">
+  <h2>Подтверди возврат</h2>
+  <dl class="facts">
+    <dt>Заказ</dt><dd class="mono">{{ o.id }}</dd>
+    <dt>Покупатель</dt><dd>{% if o.user_id %}{{ o.user_name }} <span class="mono muted">{{ o.user_login }} · #{{ o.user_number }}</span>{% else %}аккаунт удалён{% endif %}</dd>
+    <dt>К возврату</dt><dd class="num">{{ o.amount | num }} ₽ (вся сумма)</dd>
+  </dl>
+  <p class="note">Сначала сервер спросит кассу, можно ли вернуть платёж (на балансе кассы должно хватать средств), потом отправит возврат. Подписка и начисление пригласившему откатятся, когда касса подтвердит возврат. Вернуть деньги обратно этой кнопкой нельзя</p>
+  <form method="post" action="{{ BASE }}/payments/{{ o.id }}/refund">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <div class="field"><label for="refund-reason">Причина (попадёт в журнал)</label><input id="refund-reason" name="reason" type="text" maxlength="300" required></div>
+    <div class="field"><label for="refund-ok"><input id="refund-ok" name="confirm" type="checkbox" value="1" required> Да, вернуть {{ o.amount | num }} ₽ по заказу {{ o.id }}</label></div>
+    <button class="btn danger">Вернуть {{ o.amount | num }} ₽</button>
+  </form>
+</div>
+{% endblock %}

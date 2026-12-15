@@ -14,6 +14,36 @@
   <p>Последний старт: {% if http_start %}{{ http_start | dt }}{% else %}—{% endif %} · перезапусков за сутки: <span class="mono">{{ http_restarts }}</span>{% if rss is not none %} · память: <span class="mono">{{ rss }} МБ</span>{% endif %}</p>
   <p class="note">Если HTTP упал сам, процесс поднимает его заново с паузой (5 с, потом вдвое дольше, до минуты); причина — в журнале. Счётчик обнуляется при перезапуске процесса.</p>
 </div>
+<div class="panel" id="kassa">
+  <div class="head" style="margin:0 0 8px">
+    <h2>Касса</h2>
+    <form class="inline" method="post" action="{{ BASE }}/server/kassa"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn ghost">Проверить</button></form>
+  </div>
+  <p>Оплата: <b>{{ kassa.state }}</b> · хост кассы: <span class="mono">{{ kassa.host }}</span></p>
+  {% if kassa.check %}
+  <div class="table-wrap">
+  <table>
+    <thead><tr><th>Проверка</th><th>Итог</th><th></th></tr></thead>
+    <tbody>
+    {% for i in kassa.check['items'] %}
+    <tr>
+      <td>{{ i.label }}</td>
+      <td>{% if i.ok is sameas true %}<span class="tag">ок</span>{% elif i.ok is sameas false %}<span class="tag bad">сбой</span>{% else %}<span class="tag deep">не проверено</span>{% endif %}</td>
+      <td>{{ i.text }}</td>
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  <p class="note">Проверено: {{ kassa.check['at'] | dt }}. Ключи проверяются запросом баланса, суммы и сами ключи здесь не показываются.</p>
+  {% else %}
+  <p class="note">Ещё не проверялась: нажми «Проверить». Проверка идёт до 35 секунд.</p>
+  {% endif %}
+  <p>Последняя успешная сверка с кассой: {% if kassa.last_check %}{{ kassa.last_check | dt }}{% else %}—{% endif %}
+  · последний колбэк: {% if kassa.last_callback %}{{ kassa.last_callback | dt }}{% if kassa.last_callback_code %} · ответ <span class="mono">{{ kassa.last_callback_code }}</span>{% endif %}{% else %}—{% endif %}
+  · требует внимания: <a href="{{ BASE }}/payments">{{ kassa.attention }}</a></p>
+  <p class="note">Адрес для кабинета Platega: <span class="mono">{{ kassa.callback_url }}</span>. Сбой DNS, HTTPS или ключей уходит сообщением в группу поддержки (не чаще раза в час).</p>
+</div>
 {% if not available %}
 <div class="panel"><p class="note">Сервер запущен не через <span class="mono">sync.py</span> (локальная разработка) — обновлять нечем. На хостинге он запускается именно так.</p></div>
 {% else %}

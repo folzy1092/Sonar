@@ -6,14 +6,16 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import re
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Request
 from fastapi.responses import JSONResponse
 
-from .. import friends, payments, subs
-from ..db import now_ms
+from .. import friends, pay_notify, payments, subs
+from ..admin import prefs
+from ..db import kv_set, now_ms
 from ..friends import FriendError
 from ..payments import PayError
 from ..platega import Payer, PlategaError
@@ -27,12 +29,19 @@ router = APIRouter()
 
 RECHECK_MS = 10_000
 LANG_RE = re.compile(r"^[a-z]{2}$")
+LAST_CHECK_KEY = "pay:last_check"          # kv: когда Platega последний раз ответила на сверку, мс
+LAST_CALLBACK_KEY = "pay:last_callback"    # kv: «мс:код ответа» последнего колбэка
+PROBE_HEADER = "x-sonar-probe"             # проверка «Касса» в админке стучится в свой колбэк: метку она не трогает
+UNSIGNED_SKIP = ("DISPUTED", "PARTIALLY_REFUNDED")   # из тела колбэка принимаем только с заголовками кассы
 NOTIFY = ("paid", "refunded", "chargeback", "disputed", "mismatch")
 
 
 def _platega(request: Request):
-    p = getattr(request.app.state, "platega", None)
-    if p is None:
+    """Клиент кассы для нового заказа. Нет его (нет флага или ключей в .env) или оплату выключили в админке — `503
+    payments_off`. Колбэк и сверка уже созданных заказов этой проверки не проходят: деньги не теряются."""
+    st = request.app.state
+    p = getattr(st, "platega", None)
+    if p is None or not prefs.pay_switch_on(st.con):
         raise ApiError(503, "payments_off", "Оплата пока не подключена")
     return p
 
@@ -48,12 +57,15 @@ def _user_by_name(con, username) -> dict:
         r = friends.user_by_name(con, username)
     except FriendError:
         raise ApiError(404, "user_not_found", "Такого @username в Sonar нет") from None
-    number = con.execute("SELECT number FROM users WHERE id = ?", (r["id"],)).fetchone()[0]
-    return {"id": r["id"], "username": r["username"], "display_name": r["display_name"], "number": number}
+    number, tg_id = con.execute("SELECT number, tg_id FROM users WHERE id = ?", (r["id"],)).fetchone()
+    return {"id": r["id"], "username": r["username"], "display_name": r["display_name"], "number": number,
+            "tg_id": tg_id}
 
 
-async def _notify(st, order_id: str, outcome: str) -> None:
-    """Владельцу в бота — оплата, возврат, спор, неверная сумма; оплатившему — ссылка в группу подписчиков."""
+async def _notify(st, order_id: str, outcome: str, key: str | None = None) -> None:
+    """В группу поддержки (`pay_notify`, один раз на `key` = `id + status`, у возвратов `refundId`); владельцу в бота —
+    оплата, возврат, спор, неверная сумма; оплатившему — ссылка в группу подписчиков. Ни то ни другое на заказ не влияет."""
+    await pay_notify.announce(st, order_id, outcome, key)
     hook = getattr(st, "on_payment", None)
     if hook is None or outcome not in NOTIFY:
         return
@@ -90,8 +102,14 @@ async def create_order(request: Request):
         raise ApiError(400, "bad_method", "method — число или null")
     lang = data.get("lang") if isinstance(data.get("lang"), str) and LANG_RE.match(data["lang"]) else "ru"
     user = _user_by_name(st.con, data.get("username"))
+    allowed = prefs.pay_methods(st.con, st.settings)     # PLATEGA_METHODS минус отключённые в админке
+    if not allowed:
+        raise ApiError(503, "payments_off", "Оплата пока не подключена")
+    if method is None and len(allowed) < len(st.settings.platega_methods):
+        # «выбрать на форме кассы» показало бы и отключённые способы: при отключённых выбор — только из списка
+        raise ApiError(400, "bad_method", "Этот способ оплаты сейчас недоступен")
     try:
-        order = payments.create(st.con, user["id"], plan, period, method, st.settings.platega_methods)
+        order = payments.create(st.con, user["id"], plan, period, method, allowed)
     except PayError as err:
         raise _pay_error(err) from None
     back = f"{st.settings.site_url}{'' if lang == 'ru' else '/' + lang}/pay/?order={order.id}"
@@ -100,7 +118,7 @@ async def create_order(request: Request):
         created = await platega.create(
             order_id=order.id, amount=order.amount, method=order.method, return_url=back, failed_url=back,
             description=f"Sonar Deep {name} · {order.months} мес. · @{user['username']}",
-            payer=Payer(user["id"], user["number"], user["username"], client_ip(request)))
+            payer=Payer(user["id"], user["number"], user["username"], client_ip(request), user["tg_id"]))
     except PlategaError:
         payments.fail(st.con, order.id)
         raise ApiError(502, "provider_error", "Платёжный сервис не ответил — попробуй ещё раз через минуту") from None
@@ -121,13 +139,15 @@ async def check_order(st, order: payments.Order) -> str:
     payments.touch(st.con, order.id)
     try:
         tx = await st.platega.status(order.provider_id)
-    except PlategaError:
+    except PlategaError as err:
+        await pay_notify.recon_error(st, order, err)
         return "noop"
+    kv_set(st.con, LAST_CHECK_KEY, str(now_ms()))   # Platega ответила (пусть и «такого нет»): метка для «Оплат» в админке
     if not tx or tx.get("payload") not in (None, order.id):
         return "noop"
     details = tx.get("paymentDetails") if isinstance(tx.get("paymentDetails"), dict) else {}
     outcome = payments.apply(st.con, order.id, str(tx.get("status", "")), details.get("amount"), details.get("currency"))
-    await _notify(st, order.id, outcome)
+    await _notify(st, order.id, outcome, str(tx.get("refundId") or f"{order.provider_id}:{str(tx.get('status', '')).upper()}"))
     return outcome
 
 
@@ -144,8 +164,10 @@ async def reconcile_loop(st, every_s: float = RECONCILE_EVERY_S) -> None:
         for order in payments.stale_pending(st.con):
             try:
                 await check_order(st, order)
-            except Exception:  # noqa: BLE001
+            except Exception as err:  # noqa: BLE001
                 log.exception("сверка заказа %s", order.id)
+                await pay_notify.recon_error(st, order, err)
+        await pay_notify.stuck_orders(st)    # pending дольше часа — по одному сообщению на заказ
 
 
 @router.get("/pay/orders/{order_id}")
@@ -163,37 +185,105 @@ async def get_order(request: Request, order_id: str):
 
 # ---- вебхук Platega ----
 
+async def _hook_json(request: Request) -> dict:
+    """Тело вебхука. Пустой POST (так Platega проверяет адрес при сохранении в кабинете), не JSON и не объект —
+    `{}`: обработчик отвечает 200 и ничего не делает."""
+    try:
+        raw = await request.body()
+        data = json.loads(raw) if raw.strip() else {}
+    except ValueError:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _verified_status(data: dict, tx: dict) -> str | None:
+    """Какой статус применить к заказу. Статусу из тела не верим: за правду берём ответ `GET /transaction/{id}`.
+    `None` — Platega ещё не догнала вебхук или не подтверждает его слов, пусть повторит; заказ не трогаем (не повторит —
+    подберёт фоновая сверка); `""` — событие ничего не меняет (отклонённый возврат).
+
+    В ответе `GET` по доке бывают только PENDING · CANCELED · CONFIRMED · CHARGEBACKED, а в вебхуке ещё DISPUTED
+    и PARTIALLY_REFUNDED: пока `GET` показывает CONFIRMED, спор только отмечаем (деньги заморожены у Platega,
+    подписку он не трогает), а частичный возврат принимаем, если `GET` сам видит успешный возврат (`refundStatus`)."""
+    hooked = str(data.get("status", "")).upper()
+    real = str(tx.get("status", "")).upper()
+    if str(data.get("refundStatus", "")).lower() == "declined":
+        return ""
+    if hooked == real:
+        return real
+    if real == "CONFIRMED" and hooked == "DISPUTED":
+        return "DISPUTED"
+    if real == "CONFIRMED" and hooked == "PARTIALLY_REFUNDED" and str(tx.get("refundStatus", "")).lower() == "succeeded":
+        return "PARTIALLY_REFUNDED"
+    if hooked == "CONFIRMED" and real in ("PENDING", "CANCELED"):
+        return None   # колбэк говорит «оплачено», а касса не подтверждает: отмену по такому колбэку не применяем
+    if hooked in ("CHARGEBACKED", "PARTIALLY_REFUNDED") and real in ("PENDING", "CONFIRMED"):
+        return None
+    return real
+
+
 @router.post("/pay/platega/callback")
 async def platega_callback(request: Request):
-    """Platega шлёт статус (CONFIRMED · CANCELED · CHARGEBACKED · PARTIALLY_REFUNDED · DISPUTED) с нашими
-    X-MerchantId и X-Secret; ответ 200 — принято, иначе повторит до 3 раз. Оплату перепроверяем запросом статуса."""
+    """Обёртка: помнит время и код ответа последнего колбэка (метка для «Оплат» в админке), логика — ниже."""
+    code = 500
+    try:
+        resp = await _platega_callback(request)
+        code = 200
+        return resp
+    except ApiError as err:
+        code = err.status
+        raise
+    finally:
+        if PROBE_HEADER not in request.headers:
+            kv_set(request.app.state.con, LAST_CALLBACK_KEY, f"{now_ms()}:{code}")
+
+
+async def _platega_callback(request: Request):
+    """Platega шлёт статус (CONFIRMED · CANCELED · CHARGEBACKED · PARTIALLY_REFUNDED · DISPUTED); `200` — принято,
+    иначе повторит до 3 раз. Пустой POST (проверка адреса в кабинете) и любой запрос без заказа — `200` без действий.
+    Заголовки `X-MerchantId` / `X-Secret` — не условие приёма: статус из тела не берём, каждый раз спрашиваем
+    `GET /transaction/{id}` своими ключами и применяем через `payments.apply`. Исключение — `DISPUTED` и
+    `PARTIALLY_REFUNDED`: в `GET` их нет, поэтому принимаем их только с верными заголовками кассы. Повтор (тот же
+    `id + status`, у возвратов `refundId`) ничего не удваивает: заказ уже в нужном состоянии."""
     st = request.app.state
-    platega = _platega(request)
-    if not platega.authentic(request.headers):
-        raise ApiError(401, "unauthorized", "Подпись вебхука не совпала")
-    data = await body(request)
+    data = await _hook_json(request)
     tid, payload = data.get("id"), data.get("payload")
-    order = payments.by_provider(st.con, tid) if isinstance(tid, str) else None
-    if order is None and isinstance(payload, str):
+    if not isinstance(tid, str) or not tid.strip():
+        return {"ok": True}
+    platega = getattr(st, "platega", None)
+    order = payments.by_provider(st.con, tid)
+    if order is None and isinstance(payload, str) and payload:
         order = payments.get(st.con, payload)
     if order is None or (order.provider_id and tid != order.provider_id):
-        log.warning("вебхук Platega: заказ не найден (%s)", tid)
+        log.warning("вебхук Platega: заказ не найден (%.64r)", tid)
         return {"ok": True}
-    status = str(data.get("status", "")).upper()
-    amount, currency = data.get("amount"), data.get("currency")
-    if status == "CONFIRMED":
-        try:
-            tx = await platega.status(order.provider_id or tid)
-        except PlategaError:
-            raise ApiError(503, "provider_unavailable", "Не удалось сверить оплату — повтори позже") from None
-        if not tx or str(tx.get("status", "")).upper() != "CONFIRMED":
-            # у Platega статус ещё не обновился — пусть повторит; не повторит — подберёт фоновая сверка
-            log.warning("вебхук Platega %s: CONFIRMED, а статус платежа %s", order.id, tx and tx.get("status"))
-            raise ApiError(503, "provider_unavailable", "Оплата ещё не подтверждена — повтори позже")
-        details = tx.get("paymentDetails") if isinstance(tx.get("paymentDetails"), dict) else {}
-        amount, currency = details.get("amount", amount), details.get("currency", currency)
-    outcome = payments.apply(st.con, order.id, status, amount, currency)
-    await _notify(st, order.id, outcome)
+    if platega is None:
+        raise ApiError(503, "payments_off", "Оплата пока не подключена")
+    hooked = str(data.get("status", "")).upper()
+    if hooked in UNSIGNED_SKIP and not platega.authentic(request.headers):
+        # спор и частичный возврат касса в `GET` не показывает (там их нет), поэтому без заголовков кассы им не верим
+        log.warning("вебхук Platega %s: %s без заголовков кассы — без действий", order.id, hooked)
+        return {"ok": True}
+    if ("x-merchantid" in request.headers or "x-secret" in request.headers) and not platega.authentic(request.headers):
+        log.warning("вебхук Platega %s: заголовки не совпали с нашими — статус сверяем сами", order.id)
+    try:
+        tx = await platega.status(order.provider_id or tid)
+    except PlategaError:
+        raise ApiError(503, "provider_unavailable", "Не удалось сверить оплату — повтори позже") from None
+    if not tx or tx.get("payload") not in (None, "", order.id):
+        log.warning("вебхук Platega %s: Platega такого платежа не знает или он чужой", order.id)
+        return {"ok": True}
+    status = _verified_status(data, tx)
+    if status is None:
+        # у Platega статус ещё не обновился — пусть повторит; не повторит — подберёт фоновая сверка
+        log.warning("вебхук Platega %s: %.32r, а статус платежа %.32r", order.id, data.get("status"), tx.get("status"))
+        raise ApiError(503, "provider_unavailable", "Статус ещё не подтверждён — повтори позже")
+    if not status:
+        log.info("вебхук Platega %s: возврат отклонён (refundId %.64r), без действий", order.id, data.get("refundId"))
+        return {"ok": True}
+    details = tx.get("paymentDetails") if isinstance(tx.get("paymentDetails"), dict) else {}
+    outcome = payments.apply(st.con, order.id, status, details.get("amount", data.get("amount")),
+                             details.get("currency", data.get("currency")), from_callback=True)
+    await _notify(st, order.id, outcome, str(data.get("refundId") or f"{tid}:{status}"))
     return {"ok": True}
 
 
@@ -241,7 +331,7 @@ def subscription_json(request: Request, user_id: str) -> dict:
     return {"deep": deep is not None, "plan": deep.plan if deep else None, "ends_at": deep.ends_at if deep else None,
             "via": deep.via if deep else None, "owner": _member(con, deep.owner_id) if deep and deep.owner_id else None,
             "seats": seats, "balance": payments.balance(con, user_id),
-            "payments_enabled": getattr(request.app.state, "platega", None) is not None}
+            "payments_enabled": prefs.pay_available(request.app.state)}
 
 
 @router.get("/me/subscription")

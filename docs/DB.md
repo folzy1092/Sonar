@@ -723,7 +723,7 @@ CREATE TABLE balance_ledger (                   -- внутренний бала
   id            INTEGER PRIMARY KEY,
   user_id       TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   delta         INTEGER NOT NULL,
-  reason        TEXT NOT NULL,                  -- referral (20 % оплаты приглашённого) · referral_back · spend · reset
+  reason        TEXT NOT NULL,                  -- referral (20 % оплаты приглашённого) · referral_back · spend · reset · admin_adjust (ручная корректировка админки, без заказа)
   payment_id    TEXT,
   from_user     TEXT,
   created_at    INTEGER NOT NULL
@@ -777,6 +777,16 @@ CREATE TABLE admin_audit (                      -- журнал действий
   detail        TEXT                            -- JSON
 );
 -- Настройки без деплоя — в kv под ключами setting:<ключ> (admin/prefs.py), умолчания — в коде.
+-- Остальные служебные ключи kv (оплата и сайт, 2026-12):
+--   pay:last_check        мс — когда касса Platega последний раз ответила на сверку заказа (api/pay.py)
+--   pay:last_callback     «мс:код ответа» последнего колбэка кассы (проверочные запросы админки не считаются)
+--   pay:kassa_check       JSON {at, items} — итог последней проверки «Касса» в админке (admin/kassa.py)
+--   paynotify:<ключ>      метка «сообщение в группу поддержки уже ушло» (pay_notify.py): значение — мс; ключ — id платежа
+--                         кассы + статус, refundId возврата, «<заказ>:stuck», «<заказ>:recon-error», «kassa:<хеш>»
+--   setting:payments_on   1/0 — оплата включена (только выключает; ключи и флаг — в .env)
+--   setting:pay_method_<код>  1/0 — способ оплаты Platega включён (2, 3, 11, 12, 13, 14)
+--   setting:pay_fee_<код>     ставка комиссии кассы по способу, % (оценка выручки в «Оплатах»); pay_fee_none — «выбор на форме кассы»
+--   indexnow:last_ping    секунды (unix) — последняя отправка адресов сайта в IndexNow, не чаще раза в час (indexnow.py)
 
 CREATE TABLE staff (                            -- помощники владельца, страница «Доступ» (staff.py, 2026-11-26)
   user_id       TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
