@@ -83,8 +83,8 @@ async def _send(st, key: str, text: str, window_ms: int | None = None) -> bool:
     try:
         if not _claim(st.con, key, now_ms(), window_ms):
             return False
-    except Exception:  # noqa: BLE001
-        log.warning("уведомление об оплате: дедуп не сработал (%s)", key, exc_info=True)
+    except Exception as exc:  # noqa: BLE001
+        log.warning("уведомление об оплате: дедуп не сработал (%s)", type(exc).__name__)
         return False
     try:
         await asyncio.wait_for(pay_log.send(text), SEND_TIMEOUT_S)
@@ -96,7 +96,7 @@ async def _send(st, key: str, text: str, window_ms: int | None = None) -> bool:
             pass
         if isinstance(e, (asyncio.CancelledError, KeyboardInterrupt, SystemExit)):
             raise
-        log.warning("уведомление об оплате не ушло в группу поддержки (%s): %s: %s", key, type(e).__name__, e)
+        log.warning("уведомление об оплате не ушло в группу поддержки: %s", type(e).__name__)
         return False
 
 
@@ -180,8 +180,8 @@ async def recon_error(st, order: payments.Order, err: BaseException) -> bool:
         reason = str(err) if type(err).__name__ == "PlategaError" else type(err).__name__
         what = f"ошибка сверки с Platega: {clean(reason, st)}"
         return await _send(st, f"{order.id}:recon-error", order_text(st.con, order, what), ERROR_EVERY_MS)
-    except Exception:  # noqa: BLE001
-        log.warning("уведомление об ошибке сверки %s", order.id, exc_info=True)
+    except Exception as exc:  # noqa: BLE001
+        log.warning("уведомление об ошибке сверки %s: %s", order.id[-8:], type(exc).__name__)
         return False
 
 
@@ -195,8 +195,8 @@ async def order_error(st, order: payments.Order, err: BaseException) -> bool:
         reason = clean(reason, st)
         key = "create:" + hashlib.sha1(reason.encode()).hexdigest()[:12]
         return await _send(st, key, order_text(st.con, order, f"касса не создала платёж: {reason}"), ERROR_EVERY_MS)
-    except Exception:  # noqa: BLE001
-        log.warning("уведомление об ошибке создания заказа %s", order.id, exc_info=True)
+    except Exception as exc:  # noqa: BLE001
+        log.warning("уведомление об ошибке создания заказа %s: %s", order.id[-8:], type(exc).__name__)
         return False
 
 

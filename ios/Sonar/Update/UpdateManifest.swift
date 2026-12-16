@@ -58,10 +58,11 @@ enum UpdateFeed {
     static let server = "https://try-sonar.ru"
 
     /// Объявленная в админке сборка канала: dev / beta / release, любое другое значение → release.
-    static func serverURL(channel: String, lang: String) -> URL {
+    static func serverURL(channel: String, lang: String, installed: Int? = nil) -> URL {
         let name = channelOrder.contains(channel) ? channel : "release"
         var components = URLComponents(string: "\(server)/api/updates/ios/\(name).json")!
         components.queryItems = [URLQueryItem(name: "lang", value: lang)]
+        if let installed { components.queryItems?.append(URLQueryItem(name: "installed", value: String(installed))) }
         return components.url!
     }
 
@@ -84,6 +85,9 @@ struct UpdateManifest: Equatable, Sendable {
     var pageURL: URL
     var downloadURL: URL?
     var minimumBuild: Int
+    var publishedAt: Int?
+    var installedAt: Int?
+    var pinned = false
 
     /// Выключенный манифест разбирается тоже (enabled = false), без сборки — «ничего не объявлено».
     static func parse(_ data: Data) -> UpdateManifest? {
@@ -107,7 +111,10 @@ struct UpdateManifest: Equatable, Sendable {
             notes: nonEmpty(object["notes"]) ?? "",
             pageURL: httpsURL(object["url"]) ?? UpdateFeed.pageURL(build: build),
             downloadURL: httpsURL(object["ipa_url"]) ?? UpdateFeed.ipaURL(build: build),
-            minimumBuild: minimumBuild
+            minimumBuild: minimumBuild,
+            publishedAt: object["published_at"] as? Int,
+            installedAt: object["installed_at"] as? Int,
+            pinned: object["pinned"] as? Bool ?? false
         )
     }
 }
@@ -195,7 +202,7 @@ struct ChangelogEntry: Equatable, Sendable, Identifiable {
                 items: changed, newItems: added, fixedItems: fixed, removedItems: removed
             ))
         }
-        return result.isEmpty ? nil : result.sorted { $0.build > $1.build }
+        return result.isEmpty ? nil : result.sorted { $0.date > $1.date }
     }
 
     /// Пункты для экрана: типизированные с метками, остальные — как есть.
@@ -227,6 +234,11 @@ struct ChangelogEntry: Equatable, Sendable, Identifiable {
     /// CFBundleVersion) — только объявленная запись, не вся история. Не больше 20.
     static func changes(installedBuild: Int?, announcedBuild: Int, entries: [ChangelogEntry]) -> [ChangelogEntry] {
         let picked: [ChangelogEntry]
+        if let installedBuild, let start = entries.firstIndex(where: { $0.build == announcedBuild }),
+           let end = entries.firstIndex(where: { $0.build == installedBuild }), start < end,
+           !entries[start].date.isEmpty {
+            return Array(entries[start..<end].prefix(20))
+        }
         if let installedBuild {
             picked = entries.filter { $0.build <= announcedBuild && $0.build > installedBuild }
         } else {
@@ -477,14 +489,14 @@ enum UpdateStatus: Equatable, Sendable {
             pageURL: manifest.pageURL,
             notes: manifest.notes,
             downloadURL: manifest.downloadURL,
-            isRequired: installedBuild.map { $0 < manifest.minimumBuild } ?? false
+            isRequired: !manifest.pinned && (installedBuild.map { $0 < manifest.minimumBuild } ?? false)
         )
-        return from(release: release, installedBuild: installedBuild)
-    }
-
-    static func from(release: UpdateRelease, installedBuild: Int?) -> UpdateStatus {
-        guard let installedBuild else { return .available(release) }
-        return release.build > installedBuild ? .available(release) : .upToDate(release)
+        if release.build == installedBuild { return .upToDate(release) }
+        if manifest.pinned { return .available(release) }
+        let stamp = Bundle.main.object(forInfoDictionaryKey: "SonarReleaseAt") as? String
+        guard let own = manifest.installedAt ?? stamp.flatMap({ Int($0) }).map({ $0 * 1000 }),
+              let published = manifest.publishedAt, published > own else { return .upToDate(release) }
+        return .available(release)
     }
 }
 

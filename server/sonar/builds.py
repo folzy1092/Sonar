@@ -25,7 +25,7 @@ from urllib.parse import quote, urljoin, urlsplit
 import aiohttp
 
 from . import subs
-from .db import now_ms, tx
+from .db import kv_get, kv_set, now_ms, tx
 
 REPO = "folzy1092/Sonar"
 API = f"https://api.github.com/repos/{REPO}"
@@ -89,6 +89,11 @@ class Build:
     rollout: int | None = None                 # процент людей (1…99): видят те, чья корзина `in_rollout` < процента
     on_site: bool = False                      # владелец показывает эту версию на сайте (текущая релизная — всегда)
     deep: bool = False                         # видят подписчики Sonar Deep — те, у кого Deep действует сейчас (не список на день выпуска)
+
+    @property
+    def removed(self) -> bool:
+        """Файлы сборки убрала чистка (`prune`): строка и «Что нового» остались для истории, отдавать нечего (`file = ''`)."""
+        return not self.file
 
     def notes_for(self, lang: str) -> str:
         """Описание на языке клиента; нет такого — английское, потом русское."""
@@ -437,7 +442,8 @@ COLUMNS = ("id, platform, channel, tag, version, build, notes_json, signature, f
 
 
 def listing(con: sqlite3.Connection) -> list[Build]:
-    rows = con.execute(f"SELECT {COLUMNS} FROM builds ORDER BY published_at DESC, id DESC").fetchall()
+    """Выпущенные сборки с файлами (админка, бот): убранные чисткой не предлагаем — их можно выпустить заново."""
+    rows = con.execute(f"SELECT {COLUMNS} FROM builds WHERE file != '' ORDER BY published_at DESC, id DESC").fetchall()
     return [_row(r) for r in rows]
 
 
@@ -447,11 +453,11 @@ def get(con: sqlite3.Connection, build_id: int) -> Build | None:
 
 
 def _latest(con: sqlite3.Connection, platform: str, channel: str, user_id: str | None = None) -> Build | None:
-    # Аудиторию проверяем в Python. Для новых Windows важна исходная дата, независимо от канала.
+    # Аудиторию проверяем в Python. Важна исходная дата, независимо от канала.
     rows = con.execute(f"SELECT {COLUMNS} FROM builds WHERE platform = ? AND channel = ? AND revoked = 0 "
-                       "ORDER BY published_at DESC, id DESC", (platform, channel)).fetchall()
+                       "AND file != '' ORDER BY published_at DESC, id DESC", (platform, channel)).fetchall()
     seen = [b for b in map(_row, rows) if visible_to(b, user_id, con)]
-    return max(seen, key=_version_key) if seen else None
+    return max(seen, key=_release_key) if seen else None
 
 
 _WIN_VERSION = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)(?:\+(\d+))?")
@@ -467,24 +473,49 @@ def windows_key(version: str | None) -> tuple[int, ...]:
     return tuple(nums + [0] * (4 - len(nums)))
 
 
-def _version_key(b: Build) -> tuple[int, ...]:
-    """Телефоны сравниваем по номеру сборки, новые Windows по времени, архивные Windows по версии."""
-    if b.platform == "windows" and b.build is not None:
-        # Windows с датой исходного релиза GitHub. Номер сборки — только для отображения.
-        return (1, b.published_at)
-    if b.build is not None:
-        return (b.build,)
-    return (0, *windows_key(b.version))
+def _pin_key(platform: str, channel: str) -> str:
+    return f"build_pin:{platform}:{channel}"
+
+
+def selected_id(con: sqlite3.Connection, platform: str, channel: str) -> int | None:
+    raw = kv_get(con, _pin_key(platform, channel))
+    return int(raw) if raw else None
+
+
+def _clear_pin(con: sqlite3.Connection, b: Build) -> None:
+    con.execute("DELETE FROM kv WHERE key = ? AND value = ?", (_pin_key(b.platform, b.channel), str(b.id)))
+
+
+def select_build(con: sqlite3.Connection, build_id: int, enable: bool) -> Build:
+    with tx(con):
+        b = get(con, build_id)
+        if b is None or b.revoked or b.removed:
+            raise BuildError("no_build")
+        if enable:
+            kv_set(con, _pin_key(b.platform, b.channel), str(b.id))
+        else:
+            _clear_pin(con, b)
+    return b
+
+
+def _release_key(b: Build) -> tuple[int, int]:
+    return b.published_at, b.id
 
 
 def current(con: sqlite3.Connection, platform: str, channel: str, user_id: str | None = None) -> Build | None:
     """Текущая сборка канала для пользователя (`user_id` — из сессии запроса; без неё — только сборки для всех).
     Канал видит и все младшие: dev — dev, beta и release; beta — beta и release; release — только release. Берём ту,
-    у которой версия выше (при равной — из старшего канала), — хотфикс релиза не перебивает более новую бету.
+    у которой дата выпуска позже (при равной — из старшего канала), — хотфикс релиза не перебивает более новую бету.
     Права на канал здесь не проверяются: запрошенный канал заранее понижает `api/updates.py`."""
+    chosen = selected_id(con, platform, channel)
+    if chosen:
+        b = get(con, chosen)
+        if (b and b.channel == channel and b.platform == platform and not b.revoked
+                and not b.removed and visible_to(b, user_id, con)):
+            return b
     visible = [c for c in CHANNELS if RANK[c] <= RANK.get(channel, 0)]
     found = [(c, b) for c in visible if (b := _latest(con, platform, c, user_id)) is not None]
-    return max(found, key=lambda cb: (_version_key(cb[1]), RANK[cb[0]]))[1] if found else None
+    return max(found, key=lambda cb: (cb[1].published_at, RANK[cb[0]], cb[1].id))[1] if found else None
 
 
 HISTORY_MAX = 50
@@ -492,9 +523,9 @@ HISTORY_MAX = 50
 
 def history(con: sqlite3.Connection, platform: str, channel: str, user_id: str | None = None,
             since: tuple[int, ...] | None = None) -> list[Build]:
-    """История для «Что нового»: сборки платформы новее `since` (ключ как у `_version_key`) и не новее текущей для канала
+    """История для «Что нового»: сборки платформы новее `since` (версия или номер для поиска даты) и не новее текущей для канала
     и пользователя, без отозванных и закрытых от него. Бета видит и релизы; одна версия в обоих каналах — одной записью
-    (релизной). Новые сверху, не больше `HISTORY_MAX`. Хранятся только последние сборки (`KEEP` и «на сайте»), глубже — нет."""
+    (релизной); dev — тоже релизы и бета, сборки CI без описаний в историю не идут. Новые сверху, не больше `HISTORY_MAX`. Берёт и сборки без файла (их убрала `prune`): заметки остаются."""
     top = current(con, platform, channel, user_id)
     if top is None:
         return []
@@ -502,22 +533,18 @@ def history(con: sqlite3.Connection, platform: str, channel: str, user_id: str |
     marks = ",".join("?" * len(channels))
     rows = con.execute(f"SELECT {COLUMNS} FROM builds WHERE platform = ? AND channel IN ({marks}) AND revoked = 0 "
                        "ORDER BY published_at DESC, id DESC", (platform, *channels)).fetchall()
-    if platform == "windows" and since is not None:
-        same = [b for b in map(_row, rows) if windows_key(b.version) == since and visible_to(b, user_id, con)]
-        since = max(map(_version_key, same), default=(0, *since))
-    ceiling = _version_key(top)
-    by_key: dict[tuple[int, ...], Build] = {}
-    for b in map(_row, rows):
-        key = _version_key(b)
-        if not visible_to(b, user_id, con) or key > ceiling or (since is not None and key <= since):
-            continue
-        if key not in by_key or b.channel == "release":
-            by_key[key] = b
-    return [by_key[k] for k in sorted(by_key, reverse=True)][:HISTORY_MAX]
+    available = [b for b in map(_row, rows) if visible_to(b, user_id, con)]
+    start = max((b.published_at for b in available if since is not None and
+                 ((b.build,) if platform in BUILD_NUMBERED else windows_key(b.version)) == since), default=0)
+    by_tag: dict[str, Build] = {}
+    for b in available:
+        if start < b.published_at <= top.published_at and (b.tag not in by_tag or b.channel == "release"):
+            by_tag[b.tag] = b
+    return sorted(by_tag.values(), key=_release_key, reverse=True)[:HISTORY_MAX]
 
 
 def pinned(con: sqlite3.Connection, platform: str, channel: str, tag: str, any_state: bool = False) -> Build | None:
-    revoked = "" if any_state else " AND revoked = 0"
+    revoked = "" if any_state else " AND revoked = 0 AND file != ''"
     r = con.execute(f"SELECT {COLUMNS} FROM builds WHERE platform = ? AND channel = ? AND tag = ?{revoked}",
                     (platform, channel, tag)).fetchone()
     return _row(r) if r else None
@@ -527,10 +554,10 @@ def site_builds(con: sqlite3.Connection, platform: str) -> list[tuple[Build, boo
     """Версии для «Скачать» на сайте (решение владельца 2026-12-06): релизные, не отозванные, для всех (без аудитории и
     процента) — те, что владелец отметил «Показывать на сайте», и всегда текущая релизная. Новые сверху; `True` — текущая."""
     cur = current(con, platform, "release")      # без пользователя — только сборки для всех
-    rows = con.execute(f"SELECT {COLUMNS} FROM builds WHERE platform = ? AND channel = 'release' AND revoked = 0",
-                       (platform,)).fetchall()
+    rows = con.execute(f"SELECT {COLUMNS} FROM builds WHERE platform = ? AND channel = 'release' AND revoked = 0 "
+                       "AND file != ''", (platform,)).fetchall()
     shown = [b for b in map(_row, rows) if visible_to(b, None) and (b.on_site or (cur is not None and b.id == cur.id))]
-    shown.sort(key=_version_key, reverse=True)
+    shown.sort(key=_release_key, reverse=True)
     return [(b, cur is not None and b.id == cur.id) for b in shown]
 
 
@@ -548,18 +575,23 @@ def set_on_site(con: sqlite3.Connection, build_id: int, on_site: bool) -> Build:
     return b
 
 
-def prune(con: sqlite3.Connection, data_dir: Path, platform: str, channel: str, keep: int = KEEP) -> list[str]:
-    """Оставить `keep` последних сборок канала — и всегда последнюю сборку для всех: после нескольких выпусков
-    процентом остальные люди (и «Скачать» на сайте) не должны остаться без сборки. Сборки «на сайте» не трогает."""
-    rows = [_row(r) for r in con.execute(f"SELECT {COLUMNS} FROM builds WHERE platform = ? AND channel = ? "
-                                         "ORDER BY published_at DESC, id DESC", (platform, channel)).fetchall()]
-    public = next((b for b in rows if not b.revoked and visible_to(b, None)), None)
+def prune(con: sqlite3.Connection, data_dir: Path, platform: str, channel: str, keep: int = KEEP,
+          *, published_tag: str | None = None) -> list[str]:
+    """Оставить файлы `keep` последних сборок канала — и всегда последней сборки для всех: после нескольких выпусков
+    процентом остальные люди (и «Скачать» на сайте) не должны остаться без сборки. Сборки «на сайте» не трогает.
+    У остальных удаляются только файлы с диска; строка остаётся с `file = ''` и `size = 0` (решение владельца 2026-12-06:
+    «Что нового» помнит старые версии, `history`), но ни обновления, ни сайт, ни админка её не предлагают."""
+    rows = list(map(_row, con.execute(f"SELECT {COLUMNS} FROM builds WHERE platform = ? AND channel = ? "
+                                      "AND file != '' ORDER BY published_at DESC, id DESC", (platform, channel))))
+    public = max((b for b in rows if not b.revoked and visible_to(b, None)), key=_release_key, default=None)
+    # У восстановленной сборки остаётся исходная дата. До следующего выпуска даём закрепить её на сайте.
     # отмеченные «Показывать на сайте» владелец оставил для выбора версии — их не чистим (2026-12-06),
     # но только пока они реально видны на сайте: отозванная или закрытая сборка с флагом чистится как обычная
+    chosen = selected_id(con, platform, channel)
     old = [(b.id, b.tag) for b in rows[keep:]
-           if b is not public and not (b.on_site and not b.revoked and visible_to(b, None))]
+           if b.id != chosen and b.tag != published_tag and b is not public and not (b.on_site and not b.revoked and visible_to(b, None))]
     with tx(con):
-        con.executemany("DELETE FROM builds WHERE id = ?", [(id_,) for id_, _ in old])
+        con.executemany("UPDATE builds SET file = '', size = 0 WHERE id = ?", [(id_,) for id_, _ in old])
     for _, tag in old:
         shutil.rmtree(build_dir(data_dir, channel, platform, tag), ignore_errors=True)
     return [tag for _, tag in old]
@@ -578,10 +610,20 @@ async def publish(con: sqlite3.Connection, data_dir: Path, gh: GitHub, tag: str,
     release = await gh.release(tag)
     p = plan(release)
     published = None
-    if p.platform == "windows" and p.build is not None:
-        published = int(datetime.fromisoformat(release["published_at"]).timestamp() * 1000)
+    if release.get("published_at"):
+        try:
+            date = datetime.fromisoformat(release["published_at"])
+            if date.tzinfo is None:
+                raise ValueError
+            published = int(date.timestamp() * 1000)
+        except (ValueError, TypeError, OverflowError, OSError) as exc:
+            raise BuildError("github") from exc
     d = build_dir(data_dir, chan, p.platform, tag)
-    fresh = pinned(con, p.platform, chan, tag, any_state=True) is None
+    was = pinned(con, p.platform, chan, tag, any_state=True)
+    if published is None:
+        published = con.execute("SELECT MIN(published_at) FROM builds WHERE platform = ? AND tag = ?",
+                                (p.platform, tag)).fetchone()[0]
+    fresh = was is None or was.removed       # строки с файлами нет — папку при сбое убираем
     d.mkdir(parents=True, exist_ok=True)
     name = FILES[p.platform]
     try:
@@ -604,12 +646,12 @@ async def publish(con: sqlite3.Connection, data_dir: Path, gh: GitHub, tag: str,
             "INSERT INTO builds (platform, channel, tag, version, build, notes_json, signature, file, size, sha256, "
             "published_at, published_by, audience_json, minimum) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
             "ON CONFLICT (platform, channel, tag) DO UPDATE SET version = excluded.version, build = excluded.build, "
-            "notes_json = excluded.notes_json, signature = excluded.signature, file = excluded.file, "
+            "published_at = excluded.published_at, notes_json = excluded.notes_json, signature = excluded.signature, file = excluded.file, "
             "size = excluded.size, sha256 = excluded.sha256, published_by = excluded.published_by, revoked = 0, "
             "audience_json = excluded.audience_json, minimum = excluded.minimum",
             (p.platform, chan, tag, p.version, p.build, json.dumps(clean, ensure_ascii=False), signature, rel, size,
-             sha256, published or now_ms(), admin, _audience_json(audience, rollout, deep), minimum))
-    prune(con, data_dir, p.platform, chan)
+             sha256, published or (was.published_at if was else now_ms()), admin, _audience_json(audience, rollout, deep), minimum))
+    prune(con, data_dir, p.platform, chan, published_tag=tag)
     b = pinned(con, p.platform, chan, tag)
     assert b is not None
     return b
@@ -622,6 +664,7 @@ def remove(con: sqlite3.Connection, data_dir: Path, build_id: int) -> Build:
     if b is None:
         raise BuildError("no_build")
     with tx(con):
+        _clear_pin(con, b)
         con.execute("DELETE FROM builds WHERE id = ?", (build_id,))
     shutil.rmtree(build_dir(data_dir, b.channel, b.platform, b.tag), ignore_errors=True)
     return b
@@ -630,6 +673,8 @@ def remove(con: sqlite3.Connection, data_dir: Path, build_id: int) -> Build:
 def set_revoked(con: sqlite3.Connection, build_id: int, revoked: bool) -> Build:
     """Отозвать (клиенты перестают её видеть, файлы остаются) или вернуть."""
     with tx(con):
+        if revoked and (target := get(con, build_id)):
+            _clear_pin(con, target)
         cur = con.execute("UPDATE builds SET revoked = ? WHERE id = ?", (int(revoked), build_id))
     if cur.rowcount == 0:
         raise BuildError("no_build")
@@ -792,11 +837,11 @@ def promote(con: sqlite3.Connection, data_dir: Path, build_id: int, admin: str, 
             "INSERT INTO builds (platform, channel, tag, version, build, notes_json, signature, file, size, sha256, "
             "published_at, published_by, audience_json, minimum) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
             "ON CONFLICT (platform, channel, tag) DO UPDATE SET notes_json = excluded.notes_json, "
-            "signature = excluded.signature, size = excluded.size, sha256 = excluded.sha256, "
+            "published_at = excluded.published_at, signature = excluded.signature, file = excluded.file, size = excluded.size, sha256 = excluded.sha256, "
             "published_by = excluded.published_by, revoked = 0, audience_json = excluded.audience_json, minimum = excluded.minimum",
             (b.platform, target, b.tag, b.version, b.build, json.dumps(b.notes, ensure_ascii=False), b.signature, rel,
-             b.size, b.sha256, b.published_at if b.platform == "windows" and b.build is not None else now_ms(), admin, audience_json, b.minimum))
-    prune(con, data_dir, b.platform, target)
+             b.size, b.sha256, b.published_at, admin, audience_json, b.minimum))
+    prune(con, data_dir, b.platform, target, published_tag=b.tag)
     out = pinned(con, b.platform, target, b.tag)
     assert out is not None
     return out

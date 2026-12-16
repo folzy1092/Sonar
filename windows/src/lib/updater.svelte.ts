@@ -219,12 +219,13 @@ async function find(): Promise<Found | null> {
     // сервер; значение отдаёт Rust, токен в настройках не лежит).
     const channel = updateChannel(settings.get('update.channel'), account.user)
     const headers: Record<string, string> = { 'X-Sonar-Channel': channel, 'X-Sonar-Lang': lang() }
+    headers['X-Sonar-Installed'] = await getVersion()
     const auth = await invoke<string | null>('account_session_header').catch(() => null)
     if (auth) headers.Authorization = auth
     const u = await check({ timeout: 20_000, headers })
     if (!u) return null
     // пре-релизы (-beta, -rc …) — только не в канале «Для всех»; `+N` (номер сборки CI) — не пре-релиз
-    if (isBeta(u.version) && channel === 'release') return null
+    if (isBeta(u.version) && channel === 'release' && u.rawJson?.pinned !== true) return null
     return { raw: u, rawJson: u.rawJson, version: u.version, date: u.date ?? '', notes: releaseNotes(u.body) }
   }
   // Превью интерфейса в браузере (npm run dev): показываем пример, чтобы видеть все состояния.

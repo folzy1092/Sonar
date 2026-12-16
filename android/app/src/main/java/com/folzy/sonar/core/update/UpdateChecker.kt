@@ -184,7 +184,7 @@ class UpdateChecker(
     /** `withHistory = false` — только сама сборка, без запроса истории («что изменилось» не заполняется). */
     private suspend fun fetchStatus(withHistory: Boolean = true): UpdateStatus {
         val channel = channel()
-        val reply = source.get("updates/android/$channel.json", listOf("lang" to lang()))
+        val reply = source.get("updates/android/$channel.json", listOf("lang" to lang(), "installed" to installedBuild.toString()))
             ?: return UpdateStatus.Failed("Нет связи с сервером обновлений")
         if (reply.code == NOT_FOUND) return UpdateStatus.Failed("Объявленных сборок пока нет")
         if (reply.code !in OK_RANGE) {

@@ -212,12 +212,40 @@ def _feed_newer(feed: dict, b: Build | None) -> bool:
     """Dev: лента Windows с GitHub новее сборки на сервере? (CI объявляет сборки и сюда — `POST /updates/ci`.)"""
     if b is None:
         return True
-    if b.build is not None:
-        try:
-            return int(datetime.fromisoformat(feed["pub_date"]).timestamp() * 1000) > b.published_at
-        except (KeyError, TypeError, ValueError, OverflowError, OSError):
-            return False
-    return builds.windows_key(feed.get("version")) > builds.windows_key(b.version)
+    try:
+        date = datetime.fromisoformat(feed["pub_date"])
+        return date.tzinfo is not None and int(date.timestamp() * 1000) > b.published_at
+    except (KeyError, TypeError, ValueError, OverflowError, OSError):
+        return False
+
+
+def _selected(request: Request, b: Build, chan: str) -> bool:
+    return builds.selected_id(request.app.state.con, b.platform, chan) == b.id
+
+
+def _installed_at(request: Request, platform: str, chan: str) -> int | None:
+    con = request.app.state.con
+    if platform == "windows":
+        version = request.headers.get("x-sonar-installed", "")
+        if not version or len(version) > 80:
+            return None
+        tag = f"windows-v{version}"
+    else:
+        installed = request.query_params.get("installed", "")
+        if not installed.isascii() or not installed.isdigit() or len(installed) > 10:
+            return None
+        tag = f"{platform}-build-{installed}"
+    uid = _viewer_id(request)
+    return min((b.published_at for c in builds.CHANNELS if builds.RANK[c] <= builds.RANK[chan]
+                and (b := builds.pinned(con, platform, c, tag, any_state=True)) is not None
+                and builds.visible_to(b, uid, con)), default=None)
+
+
+def _dates(request: Request, b: Build, chan: str) -> dict:
+    result = {"published_at": b.published_at, "pinned": _selected(request, b, chan)}
+    if "installed" in request.query_params:
+        result["installed_at"] = _installed_at(request, b.platform, chan)
+    return result
 
 
 async def _dev_feed(request: Request, platform: str, chan: str) -> dict | None:
@@ -227,7 +255,7 @@ async def _dev_feed(request: Request, platform: str, chan: str) -> dict | None:
     if feed is None:
         return None
     b = builds.current(request.app.state.con, platform, chan, _viewer_id(request))
-    return feed if _feed_newer(feed, b) else None
+    return feed if (not b or not _selected(request, b, chan)) and _feed_newer(feed, b) else None
 
 
 @router.get("/windows/{channel}.json")
@@ -236,9 +264,18 @@ async def windows_update(request: Request, channel: str):
     if feed := await _dev_feed(request, "windows", chan):
         return JSONResponse(feed, headers=NO_CACHE)
     b = _current(request, "windows", chan)
+    selected = _selected(request, b, chan)
+    if not selected and (_installed_at(request, "windows", chan) or 0) >= b.published_at:
+        return Response(status_code=204, headers=NO_CACHE)
+    url = file_url(request, b)
+    if selected:
+        # Tauri exposes the platform URL but no custom fields in the Rust comparator.
+        url += ("&" if "?" in url else "?") + "sonar_selected=1"
     body = {"version": b.version, "notes": b.notes_for(_lang(request)), "pub_date": _iso(b.published_at),
-            "platforms": {"windows-x86_64": {"signature": b.signature, "url": file_url(request, b)}}}
-    if b.minimum:
+            "platforms": {"windows-x86_64": {"signature": b.signature, "url": url}}}
+    if selected:
+        body["pinned"] = True
+    if b.minimum and not selected:
         body["minimum_version"] = b.minimum   # tauri-plugin-updater лишнее поле не трогает; ПК читает его из rawJson
     if sections := b.sections_for(_lang(request)):
         body["sections"] = sections           # то же `notes` по разделам added / changed / fixed; ПК читает из rawJson
@@ -252,7 +289,7 @@ async def ios_update(request: Request, channel: str):
         return JSONResponse(feed, headers=NO_CACHE)
     b = _current(request, "ios", chan)
     site = request.app.state.settings.site_url
-    body = {"enabled": True, "build": b.build, "version": b.version, "minimum_build": int(b.minimum or 0),
+    body = {**_dates(request, b, chan), "enabled": True, "build": b.build, "version": b.version, "minimum_build": int(b.minimum or 0),
             "title": f"Sonar {b.version}", "notes": b.notes_for(_lang(request)), "ipa_url": file_url(request, b),
             "url": f"{site}/#download"}
     if sections := b.sections_for(_lang(request)):
@@ -266,7 +303,7 @@ async def android_update(request: Request, channel: str):
     chan = _channel(request, channel)
     b = _current(request, "android", chan)
     site = request.app.state.settings.site_url
-    body = {"enabled": True, "build": b.build, "version": b.version, "minimum_build": int(b.minimum or 0),
+    body = {**_dates(request, b, chan), "enabled": True, "build": b.build, "version": b.version, "minimum_build": int(b.minimum or 0),
             "title": f"Sonar {b.version}", "notes": b.notes_for(_lang(request)), "apk_url": file_url(request, b),
             "size": b.size, "url": f"{site}/#download"}
     if sections := b.sections_for(_lang(request)):
@@ -324,7 +361,7 @@ def _site_item(request: Request, b: Build, is_current: bool) -> dict:
 def _viewer_channel_builds(request: Request, platform: str) -> list[Build]:
     """Текущие сборки закрытых каналов зрителя (кроме release), от старшего канала к младшему. Сборку берём так же, как
     лента обновлений (`builds.current` с учётом аудитории и процента этого человека); если «текущая» канала — сборка
-    младшего канала (версия выше у неё), её не дублируем: она уже в списке своего канала."""
+    младшего канала (она выпущена позже), её не дублируем: она уже в списке своего канала."""
     uid = _viewer_id(request)
     found: list[Build] = []
     for chan in _channels(request):

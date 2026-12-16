@@ -15,7 +15,8 @@ android {
         applicationId = "com.folzy.sonar"
         minSdk = 26
         targetSdk = 37
-        // Номер сборки задаёт CI (`SONAR_BUILD`): по нему клиент сравнивает себя с лентой обновлений сервера
+        // Номер сборки задаёт CI (`SONAR_BUILD`): по нему сервер находит дату выпуска установленной сборки
+        buildConfigField("long", "RELEASE_AT", System.currentTimeMillis().toString() + "L")
         versionCode = System.getenv("SONAR_BUILD")?.toIntOrNull() ?: 1
         versionName = "1.0.1"
     }

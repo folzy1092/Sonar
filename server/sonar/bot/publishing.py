@@ -102,11 +102,9 @@ async def _publish(ctx, q, tag: str) -> builds.Build:
 
 
 def _latest(all_builds: list[builds.Build], platform: str, channel: str) -> builds.Build | None:
-    """Самая свежая не отозванная сборка канала: из первой ветки, где такая есть."""
-    for br in builds_view.group(all_builds, platform, channel):
-        if (b := builds_view.fresh(br)) is not None:
-            return b
-    return None
+    """Самая свежая не отозванная сборка канала по дате выпуска."""
+    return max((b for b in all_builds if b.platform == platform and b.channel == channel and not b.revoked),
+               key=lambda b: (b.published_at, b.id), default=None)
 
 
 def _home(ctx) -> S.Screen:

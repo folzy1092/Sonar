@@ -58,6 +58,7 @@ targets:
         CFBundleDisplayName: Sonar
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        SonarReleaseAt: "$(SONAR_RELEASE_AT)"
         LSRequiresIPhoneOS: true
         UILaunchScreen:
           UIColorName: ""

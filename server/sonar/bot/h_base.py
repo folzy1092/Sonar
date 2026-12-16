@@ -126,3 +126,19 @@ async def report_gate(ctx: Ctx, chat_id: int, tg_id: int) -> bool:
         await say(ctx, chat_id, f"{e('info')} У тебя уже открыто обращение <code>#{t['id']}</code> — пиши сюда, всё уйдёт в поддержку.")
         return False
     return True
+
+
+GROUP_CACHE_MAX = 4096
+
+
+def allow_group_reply(last: dict[int, float], chat_id: int, now: float) -> bool:
+    """Записи идут по времени вставки. Активные паузы не вытесняем."""
+    while last:
+        oldest = next(iter(last))
+        if now - last[oldest] < STATUS_GROUP_GAP_S:
+            break
+        del last[oldest]
+    if chat_id in last or len(last) >= GROUP_CACHE_MAX:
+        return False
+    last[chat_id] = now
+    return True

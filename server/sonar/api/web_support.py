@@ -103,11 +103,14 @@ async def _run_notify(support: object, action: Callable[[object], Awaitable[None
         log.exception("обращение с сайта не дошло до Telegram")
 
 
-def _notify_later(request: Request, background: BackgroundTasks, action: Callable[[object], Awaitable[None]]) -> None:
+def _notify_later(request: Request, action: Callable[[object], Awaitable[None]]) -> None:
     """Поставить отправку в Telegram в фон: ответ клиенту уходит раньше, чем начнётся загрузка файлов."""
     support = getattr(request.app.state, "support", None)
     if support is not None:
-        background.add_task(_run_notify, support, action)
+        # Внутренний ответ FastAPI ещё проходит через несколько потоковых middleware.
+        # Отправку запускает внешний ответ в install_access_log.
+        request.state.support_notification = BackgroundTasks()
+        request.state.support_notification.add_task(_run_notify, support, action)
 
 
 def _content_length(request: Request) -> int:
@@ -177,7 +180,7 @@ def _check_new(request: Request, data: dict, user_id: str, tg_id: int | None) ->
 
 
 @router.post("/support/tickets", status_code=201)
-async def create_ticket(request: Request, background: BackgroundTasks, s: Session = Depends(web_session)):
+async def create_ticket(request: Request, s: Session = Depends(web_session)):
     st = request.app.state
     data, tg_id = await body(request), _tg_id(request, s)
     fields = _check_new(request, data, s.user_id, tg_id)
@@ -185,12 +188,12 @@ async def create_ticket(request: Request, background: BackgroundTasks, s: Sessio
     with _api_errors():
         t, files = support_store.create_ticket(st.con, user_id=s.user_id, tg_id=tg_id, **fields)
     user, code_row = st.accounts.by_id(s.user_id), log_codes.lookup(st.con, t["log_code"])
-    _notify_later(request, background, lambda sup: sup.create_web(user, t, fields["text"], files, code_row))
+    _notify_later(request, lambda sup: sup.create_web(user, t, fields["text"], files, code_row))
     return {"id": t["id"]}
 
 
 @router.post("/support/tickets/{tid}/messages", status_code=201)
-async def add_message(tid: str, request: Request, background: BackgroundTasks, s: Session = Depends(web_session)):
+async def add_message(tid: str, request: Request, s: Session = Depends(web_session)):
     st = request.app.state
     t, data = _own(request, s, tid), await body(request)
     text, ids = _text(data), _file_ids(data)
@@ -198,7 +201,7 @@ async def add_message(tid: str, request: Request, background: BackgroundTasks, s
     with _api_errors():
         files = support_store.add_message(st.con, t, s.user_id, text, ids)
     user = st.accounts.by_id(s.user_id)
-    _notify_later(request, background, lambda sup: sup.post_web(user, t, text, files))
+    _notify_later(request, lambda sup: sup.post_web(user, t, text, files))
     return {"ok": True}
 
 

@@ -84,6 +84,9 @@ data class UpdateManifest(
     /** Размер APK в байтах, если сервер его знает — по нему сверяется загрузка. */
     val size: Long?,
     val sections: UpdateSections?,
+    val publishedAt: Long? = null,
+    val installedAt: Long? = null,
+    val pinned: Boolean = false,
 ) {
     companion object {
         const val DEFAULT_PAGE_URL = "https://try-sonar.ru/#download"
@@ -115,6 +118,9 @@ data class UpdateManifest(
                 minimumBuild = minimum,
                 size = root["size"].long?.takeIf { it > 0 },
                 sections = parseSections(root["sections"]),
+                publishedAt = root["published_at"].long,
+                installedAt = root["installed_at"].long,
+                pinned = root["pinned"].bool == true,
             )
         }
     }
@@ -167,12 +173,18 @@ data class UpdateHistoryEntry(
                     removed = sections.removed,
                 )
             }
-            return entries.sortedByDescending { it.build }
+            return if (entries.any { it.publishedAt != null }) entries.sortedByDescending { it.publishedAt }
+            else entries.sortedByDescending { it.build }
         }
 
         /** Новее установленной и не новее объявленной, новые сверху, не больше [LIMIT]. */
         fun between(installedBuild: Int, announcedBuild: Int, entries: List<UpdateHistoryEntry>): List<UpdateHistoryEntry> =
-            entries.filter { it.build in (installedBuild + 1)..announcedBuild }.sortedByDescending { it.build }.take(LIMIT)
+            if (entries.any { it.publishedAt != null }) {
+                // Сервер уже применил since и верхнюю границу канала.
+                entries.filter { it.build != installedBuild }.take(LIMIT)
+            } else {
+                entries.filter { it.build in (installedBuild + 1)..announcedBuild }.sortedByDescending { it.build }.take(LIMIT)
+            }
     }
 }
 
@@ -214,10 +226,14 @@ data class UpdateRelease(
 /** Решение «есть ли обновление» — чистые функции. */
 object UpdateRules {
     /** Лента включена и её сборка новее установленной. */
-    fun isNewer(manifest: UpdateManifest, installedBuild: Int): Boolean = manifest.enabled && manifest.build > installedBuild
+    fun isNewer(manifest: UpdateManifest, installedBuild: Int): Boolean {
+        if (!manifest.enabled || manifest.build == installedBuild) return false
+        val installed = manifest.installedAt ?: com.folzy.sonar.BuildConfig.RELEASE_AT
+        return manifest.pinned || (manifest.publishedAt ?: 0L) > installed
+    }
 
     /** Установленная сборка ниже `minimum_build`: обновление обязательное. */
-    fun isRequired(manifest: UpdateManifest, installedBuild: Int): Boolean = installedBuild < manifest.minimumBuild
+    fun isRequired(manifest: UpdateManifest, installedBuild: Int): Boolean = !manifest.pinned && installedBuild < manifest.minimumBuild
 
     /** Сборка для установки или `null` — новее нет (или лента выключена). */
     fun release(manifest: UpdateManifest, installedBuild: Int): UpdateRelease? =

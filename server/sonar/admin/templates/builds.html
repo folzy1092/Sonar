@@ -43,6 +43,13 @@
 
 <div class="panel">
   <h2>Выпущенные</h2>
+  {% if selected_id %}
+    {% for item in published if item.id == selected_id %}
+    <p class="note">Закреплена {{ item.tag }}. Новые выпуски не заменят её. Ограничения аудитории сохранены.</p>
+    {% endfor %}
+  {% else %}
+    <p class="note">Автоматический выбор по дате выпуска. Можно закрепить старую сборку для её аудитории в этом канале.</p>
+  {% endif %}
   <div class="row" style="margin-top:12px">
     <nav class="seg" aria-label="Платформа">
       {% for plat in BUILD_PLATFORMS %}<a href="{{ BASE }}/builds?p={{ plat }}&amp;c={{ channel }}" class="{{ 'on' if plat == platform }}">{{ PLATFORM_NAMES.get(plat, plat) }}</a>{% endfor %}
@@ -85,6 +92,11 @@
         <td>
           <div class="row">
           {% if not b.revoked %}
+          <form class="inline" method="post" action="{{ BASE }}/builds/{{ b.id }}/{{ 'unpin' if selected_id == b.id else 'pin' }}">
+            <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="p" value="{{ platform }}"><input type="hidden" name="c" value="{{ channel }}">
+            {% if selected_id == b.id %}<span class="tag">Закреплена</span>{% endif %}
+            <button class="btn ghost">{{ 'Вернуть выбор по дате' if selected_id == b.id else 'Закрепить в канале' }}</button>
+          </form>
           {% for target in releasable_to(channel) if target not in br.released_in[b.tag] %}
           <form class="inline" method="post" action="{{ BASE }}/builds/{{ b.id }}/promote"><input type="hidden" name="csrf" value="{{ csrf }}">
             <input type="hidden" name="target" value="{{ target }}"><input type="hidden" name="p" value="{{ platform }}"><input type="hidden" name="c" value="{{ channel }}">

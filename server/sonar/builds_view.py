@@ -1,4 +1,4 @@
-"""Сборки для людей: платформа → канал → ветки версий `X.Y.x` → сборки по Z (WEB_ACCOUNT Э9).
+"""Сборки для людей: платформа → канал → ветки версий `X.Y.x` → сборки по дате (WEB_ACCOUNT Э9).
 
 Чистая группировка без базы: её читают админка (`admin/web.py`) и бот (`bot/publishing.py`).
 Версия `X.Y.Z` — из `Build.version`. Номер сборки CI в ветку и в порядок версий не идёт; он нужен только чтобы
@@ -38,18 +38,8 @@ def branch_of(b: Build) -> str:
     return f"{v[0]}.{v[1]}.x" if v else OTHER
 
 
-def _order(b: Build) -> tuple[int, int, int]:
-    """Свежая сверху: сначала Z, потом номер сборки, потом время выпуска."""
-    v = parse_version(b)
-    return (v[2] if v else 0, build_number(b), b.published_at)
-
-
-def _branch_key(name: str) -> tuple[int, int, int]:
-    """Ветки свежая сверху (`1.10.x` выше `1.9.x`); «прочее» — последнее."""
-    if name == OTHER:
-        return (0, 0, 0)
-    x, y, _ = name.split(".")
-    return (1, int(x), int(y))
+def _order(b: Build) -> tuple[int, int]:
+    return b.published_at, b.id
 
 
 def channels_of(all_builds: Iterable[Build]) -> dict[tuple[str, str], list[str]]:
@@ -74,7 +64,7 @@ def group(all_builds: Iterable[Build], platform: str, channel: str) -> list[dict
     return [{"branch": name,
              "builds": (rows := sorted(by_branch[name], key=_order, reverse=True)),
              "released_in": {b.tag: where.get((platform, b.tag), []) for b in rows}}
-            for name in sorted(by_branch, key=_branch_key, reverse=True)]
+            for name in sorted(by_branch, key=lambda name: max(map(_order, by_branch[name])), reverse=True)]
 
 
 def fresh(branch: dict) -> Build | None:

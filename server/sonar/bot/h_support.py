@@ -21,8 +21,10 @@ async def ack(ctx: Ctx, msg: Message) -> None:
         _albums[msg.media_group_id] = _albums.get(msg.media_group_id, 0) + 1
         if not first:
             return
-        await asyncio.sleep(1.2)
-        n = _albums.pop(msg.media_group_id, 1)
+        try:
+            await asyncio.sleep(1.2)
+        finally:
+            n = _albums.pop(msg.media_group_id, 1)
         return await say(ctx, msg.chat.id, f"{e('attached')} Прикреплено: {n}", reply_to=msg.message_id)
     await say(ctx, msg.chat.id, f"{e('attached')} Прикреплено" if media else f"{e('sent')} Отправлено", reply_to=msg.message_id)
 

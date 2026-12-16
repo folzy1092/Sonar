@@ -13,14 +13,14 @@ def versions(branch):
     return [b.version for b in branch["builds"]]
 
 
-def test_one_branch_sorted_by_z_fresh_first():
+def test_one_branch_sorted_by_date_fresh_first():
     got = V.group([mk("1.2.1", at=1), mk("1.2.3", at=2), mk("1.2.2", at=3)], "windows", "dev")
-    assert [g["branch"] for g in got] == ["1.2.x"] and versions(got[0]) == ["1.2.3", "1.2.2", "1.2.1"]
+    assert [g["branch"] for g in got] == ["1.2.x"] and versions(got[0]) == ["1.2.2", "1.2.3", "1.2.1"]
 
 
 def test_several_branches_fresh_branch_first():
     got = V.group([mk("1.1.4"), mk("1.2.0", at=2), mk("0.9.9", at=3)], "windows", "dev")
-    assert [g["branch"] for g in got] == ["1.2.x", "1.1.x", "0.9.x"]
+    assert [g["branch"] for g in got] == ["0.9.x", "1.2.x", "1.1.x"]
 
 
 def test_branch_1_10_is_above_1_9():
@@ -36,7 +36,7 @@ def test_z_is_compared_as_number():
 def test_windows_build_number_does_not_enter_the_branch():
     got = V.group([mk("1.2.3+45"), mk("1.2.3+50", at=2), mk("1.2.3-b7", at=3)], "windows", "dev")
     assert [g["branch"] for g in got] == ["1.2.x"]
-    assert versions(got[0]) == ["1.2.3+50", "1.2.3+45", "1.2.3-b7"]    # одна версия — по номеру сборки
+    assert versions(got[0]) == ["1.2.3-b7", "1.2.3+50", "1.2.3+45"]
 
 
 def test_ios_same_version_different_builds_by_build_number():
@@ -47,7 +47,7 @@ def test_ios_same_version_different_builds_by_build_number():
 
 def test_old_windows_tags_with_ci_counter_still_group():
     got = V.group([mk("0.4.354"), mk("0.4.12", at=2)], "windows", "dev")
-    assert got[0]["branch"] == "0.4.x" and versions(got[0]) == ["0.4.354", "0.4.12"]
+    assert got[0]["branch"] == "0.4.x" and versions(got[0]) == ["0.4.12", "0.4.354"]
 
 
 def test_filters_by_platform_and_channel():

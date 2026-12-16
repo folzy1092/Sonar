@@ -32,9 +32,9 @@ def site(tmp_path):
     root = tmp_path / "site"
     for d in ("p", "en/p"):
         (root / d).mkdir(parents=True)
-        (root / d / "index.html").write_text(HEAD)
-    (root / "index.html").write_text("<h1>главная</h1>")
-    (root / "404.html").write_text("<h1>нет такой</h1>")
+        (root / d / "index.html").write_text(HEAD, encoding="utf-8")
+    (root / "index.html").write_text("<h1>главная</h1>", encoding="utf-8")
+    (root / "404.html").write_text("<h1>нет такой</h1>", encoding="utf-8")
     return root
 
 

@@ -15,7 +15,7 @@ from ..db import now_ms
 from ..updater import short
 from . import deep
 from . import screens as S
-from .h_base import STATUS_GROUP_GAP_S, Ctx, router
+from .h_base import allow_group_reply, Ctx, router
 from .ui import Btn, Screen
 
 @router.chat_join_request()
@@ -188,11 +188,8 @@ async def cmd_status(msg: Message, ctx: Ctx):
     group = msg.chat.type != "private"
     if group:
         # В группе не чаще одного ответа за 45 с: остальные /status молча игнорируем, чтобы не флудить чат.
-        now = time.monotonic()
-        last = _status_group_last.get(msg.chat.id)
-        if last is not None and now - last < STATUS_GROUP_GAP_S:
+        if not allow_group_reply(_status_group_last, msg.chat.id, time.monotonic()):
             return
-        _status_group_last[msg.chat.id] = now
     await ctx.shower.send(msg.chat.id, await status_screen(ctx, tg_id, group=group),
                           reply_to=msg.message_id if group else None)
 

@@ -15,8 +15,8 @@ FRAME = {"x-frame-options": "DENY", "content-security-policy": "frame-ancestors 
 def client(con, tmp_path):
     root = tmp_path / "site"
     root.mkdir()
-    (root / "index.html").write_text("<h1>главная</h1>")
-    (root / "404.html").write_text("<h1>нет такой</h1>")
+    (root / "index.html").write_text("<h1>главная</h1>", encoding="utf-8")
+    (root / "404.html").write_text("<h1>нет такой</h1>", encoding="utf-8")
     (root / "favicon.svg").write_text("<svg/>")
     data = tmp_path / "data"
     data.mkdir()

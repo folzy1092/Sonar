@@ -61,12 +61,15 @@ pub fn run() {
     // Только одно окно Sonar: повторный запуск сразу завершается, а уже открытое окно
     // разворачивается и выходит вперёд. Плагин должен стоять первым.
     .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| tray::show_main(app)))
-    // автообновление (ROADMAP W6): проверка и установка — из интерфейса. Версия ленты — `X.Y.Z` (старые — `X.Y.Z+N`,
-    // их при равных X.Y.Z решает номер сборки: build_info::is_newer)
+    // Автообновление по дате выпуска или назначению владельца канала.
     .plugin(
       tauri_plugin_updater::Builder::new()
         .default_version_comparator(|current, release| {
-          build_info::should_update(&current, &release.version, release.pub_date.map(|date| date.unix_timestamp()))
+          let selected = release.download_url("windows-x86_64").is_ok_and(|url| {
+            url.scheme() == "https" && url.host_str() == Some("try-sonar.ru")
+              && url.query_pairs().any(|(k, v)| k == "sonar_selected" && v == "1")
+          });
+          build_info::should_update(&current, &release.version, release.pub_date.map(|date| date.unix_timestamp()), selected)
         })
         .build(),
     )

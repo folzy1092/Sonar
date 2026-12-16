@@ -113,8 +113,15 @@ final class UpdateManifestTests: XCTestCase {
         XCTAssertNil(UpdateManifest.parse(json("не json")))
     }
 
-    func testStatusComparesBuilds() throws {
-        let manifest = try XCTUnwrap(UpdateManifest.parse(json(#"{"build": 20, "minimum_build": 15}"#)))
+    func testStatusComparesReleaseDates() throws {
+        let manifest = try XCTUnwrap(UpdateManifest.parse(json(#"{"build": 20, "minimum_build": 15, "published_at": 200, "installed_at": 100}"#)))
+        guard case .available = UpdateStatus.from(manifest: manifest, installedBuild: 30) else { return XCTFail() }
+        var old = manifest
+        old.publishedAt = 50
+        guard case .upToDate = UpdateStatus.from(manifest: old, installedBuild: 10) else { return XCTFail() }
+        old.pinned = true
+        guard case .available = UpdateStatus.from(manifest: old, installedBuild: 30) else { return XCTFail() }
+        guard case .upToDate = UpdateStatus.from(manifest: old, installedBuild: 20) else { return XCTFail() }
         guard case let .available(release) = UpdateStatus.from(manifest: manifest, installedBuild: 12) else {
             return XCTFail("сборка 20 новее 12")
         }

@@ -165,6 +165,9 @@ def test_beta_flag_sees_beta_not_dev(client, con, tmp_path, gh):
 
 
 def test_dev_channel_sees_newest_of_all_channels(con, tmp_path, gh):
+    gh.by_tag["windows-v0.1.13"]["published_at"] = "2026-12-03T00:00:00Z"
+    gh.by_tag["windows-v0.1.11"]["published_at"] = "2026-12-01T00:00:00Z"
+    gh.by_tag["windows-v0.1.12"]["published_at"] = "2026-12-02T00:00:00Z"
     pub(con, tmp_path, gh, "windows-v0.1.13", "release")
     pub(con, tmp_path, gh, "windows-v0.1.11", "beta")
     pub(con, tmp_path, gh, "windows-v0.1.12", "dev")
@@ -277,15 +280,15 @@ def test_windows_ci_uses_original_release_date_across_channels(client, con, tmp_
     assert builds.history(con, "windows", "release", since=builds.windows_key("1.0.418")) == [promoted]
 
 
-def test_older_branch_released_later_does_not_win(tmp_path):
-    """Сборка старой ветки, выпущенная позже, не перебивает более новую версию того же канала."""
+def test_older_branch_released_later_wins(tmp_path):
+    """Сборка старой ветки, выпущенная позже, становится текущей вместо более высокой версии того же канала."""
     from sonar.db import connect
     con = connect(tmp_path / "s.db")
     for i, (tag, ver) in enumerate([("windows-v1.2.0+5", "1.2.0+5"), ("windows-v1.1.4+6", "1.1.4+6")]):
         con.execute("INSERT INTO builds (platform, channel, tag, version, notes_json, file, size, sha256, published_at,"
                     " published_by) VALUES ('windows', 'release', ?, ?, '{}', 'f', 1, 'x', ?, 'folzy')",
                     (tag, ver, 1000 + i))
-    assert builds.current(con, "windows", "release").version == "1.2.0+5"
+    assert builds.current(con, "windows", "release").version == "1.1.4+6"
 
 
 # ---- запасной редирект на *-latest: только dev ----

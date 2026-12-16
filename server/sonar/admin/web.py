@@ -897,6 +897,7 @@ async def builds_page(request: Request):
                  chosen=chosen, out={b.tag for b in published}, names=names, labels=labels,
                  on_site={b.id for b, _ in site}, current_ids={b.id for b, is_current in site if is_current},
                  platform=platform, channel=channel, counts=counts,
+                 selected_id=builds.selected_id(st.con, platform, channel),
                  branches=builds_view.group(published, platform, channel),
                  beta_holders=build_access.beta_holders(st.con), beta_error=beta_error,
                  beta_login=request.query_params.get("bl", "")[:LOGIN_SHOWN_MAX], nav="builds")
@@ -1005,9 +1006,19 @@ async def builds_action(request: Request, build_id: int, action: str):
     back = _back(form)
     if not _csrf_ok(s, form):
         return _go(request, "/builds", e="csrf", **back)
-    if action not in ("revoke", "restore", "promote", "site_show", "site_hide"):
+    if action not in ("revoke", "restore", "promote", "site_show", "site_hide", "pin", "unpin"):
         return _go(request, "/builds", e="no_build", **back)
     st = _state(request)
+    if action in ("pin", "unpin"):
+        try:
+            target = builds.get(st.con, build_id)
+            if not target or (action == "pin" and not builds.file_path(st.settings.data_dir, target).is_file()):
+                raise builds.BuildError("no_build")
+            b = builds.select_build(st.con, build_id, action == "pin")
+        except builds.BuildError as err:
+            return _go(request, "/builds", e=err.code, **back)
+        users.audit(st.con, s.admin.login, f"{action}_build", b.tag, channel=b.channel, platform=b.platform)
+        return _go(request, "/builds", **back)
     if action in ("site_show", "site_hide"):
         try:
             b = builds.set_on_site(st.con, build_id, action == "site_show")

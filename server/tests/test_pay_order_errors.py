@@ -132,11 +132,25 @@ def test_provider_error_is_logged_and_sent_to_support(client, app, con, caplog, 
     assert con.execute("SELECT status FROM payments").fetchone()[0] == "failed"
     line = one_refusal(caplog, 502, "provider_error")
     assert line.endswith("plan=echo period=3m method=2 user=@bob")
-    crashes = [r for r in caplog.records if r.name == LOGGER and r.exc_info]
+    crashes = [r for r in caplog.records if r.name == LOGGER and r.levelno == logging.ERROR]
     assert len(crashes) == 1 and "нет связи" in crashes[0].getMessage()
+    assert crashes[0].exc_info is None
     assert len(bot.sent) == 1
     text = bot.sent[0]["text"]
     assert "касса не создала платёж: нет связи" in text and "@bob" in text and KEY not in text
+
+
+def test_provider_log_redacts_exception_chain(client, app, con, caplog, bot):
+    add_user(con, "bob")
+
+    async def fail(**kwargs):
+        raise PlategaError(f"401 {KEY} merch-0456 a@b.ru") from ValueError("private cause")
+
+    app.state.platega.create = fail
+    assert order(client).status_code == 502
+    for text in (caplog.text, bot.sent[0]["text"]):
+        assert "401" in text
+        assert all(raw not in text for raw in (KEY, "merch-0456", "a@b.ru", "private cause"))
 
 
 def test_provider_error_without_group_is_silent(client, app, con, caplog):
@@ -189,7 +203,7 @@ def test_order_error_dedup_by_text(app, con, bot):
     assert KEY not in bot.sent[1]["text"] and "a@b.ru" not in bot.sent[1]["text"]
 
 
-def test_order_error_without_group_or_with_broken_send(app, con, bot):
+def test_order_error_without_group_or_with_broken_send(app, con, bot, caplog):
     bob = add_user(con, "bob")
     o = payments.create(con, bob, "echo", "3m", 2, (2, 11))
     app.state.pay_log = None
@@ -197,6 +211,8 @@ def test_order_error_without_group_or_with_broken_send(app, con, bot):
 
     class Broken:
         async def send(self, text):
-            raise RuntimeError("Forbidden")
+            raise RuntimeError(f"Forbidden {KEY} private@example.com")
     app.state.pay_log = Broken()
     assert asyncio.run(pay_notify.order_error(app.state, o, PlategaError("x"))) is False
+    assert "RuntimeError" in caplog.text
+    assert KEY not in caplog.text and "private@example.com" not in caplog.text

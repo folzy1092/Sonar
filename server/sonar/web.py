@@ -407,6 +407,11 @@ def install_access_log(app: FastAPI) -> None:
                 _log_request(request, response.status_code, started, sent, finished)
 
         response.body_iterator = counted()
+        notification = getattr(request.state, "support_notification", None)
+        if notification is not None:
+            if response.background is not None:
+                notification.add_task(response.background)
+            response.background = notification
         return response
 
 

@@ -14,7 +14,7 @@ class UpdateFeedTest {
         extra: String = "",
         enabled: Boolean = true,
         apk: String = "https://try-sonar.ru/dl/Sonar.apk?sig=1",
-    ) = """{"enabled":$enabled,"build":$build,"version":"0.1.5","minimum_build":$minimum,"title":"Sonar 0.1.5",
+    ) = """{"published_at":200,"installed_at":100,"enabled":$enabled,"build":$build,"version":"0.1.5","minimum_build":$minimum,"title":"Sonar 0.1.5",
         |"notes":"- Первое\n- Второе","apk_url":"$apk","url":"https://try-sonar.ru/#download"$extra}""".trimMargin()
 
     private fun manifest(build: Int = 20, minimum: Int = 0, extra: String = "") =
@@ -72,7 +72,11 @@ class UpdateFeedTest {
     fun `newer build is an update and the same or older is not`() {
         assertNotNull(UpdateRules.release(manifest(build = 20), installedBuild = 19))
         assertNull(UpdateRules.release(manifest(build = 20), installedBuild = 20))
-        assertNull(UpdateRules.release(manifest(build = 20), installedBuild = 21))
+        assertNotNull(UpdateRules.release(manifest(build = 20), installedBuild = 21))
+        val old = manifest(build = 20).copy(publishedAt = 50)
+        assertNull(UpdateRules.release(old, 19))
+        assertNotNull(UpdateRules.release(old.copy(pinned = true), 21))
+        assertNull(UpdateRules.release(old.copy(pinned = true), 20))
     }
 
     @Test

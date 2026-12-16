@@ -169,10 +169,12 @@ def test_republish_old_build_keeps_newer_current(con, tmp_path, gh):
     assert builds.current(con, "windows", "release").tag == "windows-v0.1.11"
 
 
-def test_beta_keeps_higher_version_after_release_hotfix(con, tmp_path, gh):
+def test_beta_gets_later_release_hotfix(con, tmp_path, gh):
+    gh.by_tag["windows-v0.1.12"]["published_at"] = "2026-12-01T00:00:00Z"
+    gh.by_tag["windows-v0.1.11"]["published_at"] = "2026-12-02T00:00:00Z"
     pub(con, tmp_path, gh, "windows-v0.1.12", "beta")
     pub(con, tmp_path, gh, "windows-v0.1.11", "release")  # хотфикс релиза позже беты
-    assert builds.current(con, "windows", "beta").tag == "windows-v0.1.12"
+    assert builds.current(con, "windows", "beta").tag == "windows-v0.1.11"
     assert builds.current(con, "windows", "release").tag == "windows-v0.1.11"
 
 
@@ -220,7 +222,8 @@ def test_windows_feed_tauri_format_channel_header_and_lang(client, con, tmp_path
 def test_ios_feed_format(client, con, tmp_path, gh):
     pub(con, tmp_path, gh, "ios-build-751")
     j = client.get("/api/updates/ios/release.json?lang=ru").json()
-    assert j == {"enabled": True, "build": 751, "version": "0.2.0", "minimum_build": 0, "title": "Sonar 0.2.0",
+    assert j == {"published_at": builds.current(con, "ios", "release").published_at, "pinned": False,
+                 "enabled": True, "build": 751, "version": "0.2.0", "minimum_build": 0, "title": "Sonar 0.2.0",
                  "notes": "Новое", "ipa_url": "https://try-sonar.ru/downloads/release/ios-build-751/Sonar.ipa",
                  "url": "https://try-sonar.ru/#download"}
 
@@ -331,6 +334,7 @@ LATEST = {"version": "0.2.272", "notes": "CI", "pub_date": "2026-11-26T05:00:00Z
 
 
 def test_owner_gets_github_beta_and_everyone_else_gets_the_release(client, con, tmp_path, gh):
+    gh.by_tag["windows-v0.1.10"]["published_at"] = "2026-11-25T00:00:00Z"
     gh.feeds[builds.BETA_FEEDS["windows"]] = LATEST
     pub(con, tmp_path, gh, "windows-v0.1.10")                                   # то, что выпущено на сайте
     mine = client.get("/api/updates/windows/release.json", headers=beta_headers(con)).json()
@@ -707,13 +711,13 @@ def test_site_current_release_is_listed_without_flag_and_hidden_old_is_not(clien
     assert data["windows"][1]["url"].endswith("/downloads/release/windows-v0.1.10/Sonar-setup.exe")
 
 
-def test_site_sorts_by_version_not_by_date_and_splits_platforms(client, con, tmp_path, gh):
+def test_site_sorts_by_date_and_splits_platforms(client, con, tmp_path, gh):
     for tag in ("windows-v0.1.12", "windows-v0.1.10", "windows-v0.1.11"):
         b = pub(con, tmp_path, gh, tag)
         builds.set_on_site(con, b.id, True)
     pub(con, tmp_path, gh, "ios-build-751")
     data = _site(client)
-    assert [x["version"] for x in data["windows"]] == ["0.1.12", "0.1.11", "0.1.10"]
+    assert [x["version"] for x in data["windows"]] == ["0.1.11", "0.1.10", "0.1.12"]
     assert [x["tag"] for x in data["ios"]] == ["ios-build-751"] and data["ios"][0]["current"] is True
     assert data["ios"][0]["url"].endswith("/downloads/release/ios-build-751/Sonar.ipa")
 
@@ -772,6 +776,33 @@ def test_admin_site_show_hide_changes_flag_and_writes_audit(client, con, tmp_pat
     rows = con.execute("SELECT action, target, admin FROM admin_audit WHERE action LIKE 'site_%' ORDER BY id").fetchall()
     assert [tuple(r) for r in rows] == [("site_show", "windows-v0.1.11", "folzy"), ("site_hide", "windows-v0.1.11", "folzy")]
 
+
+
+def test_prune_preserves_latest_public_date(con, tmp_path, gh):
+    gh.by_tag["windows-v0.1.13"]["published_at"] = "2099-12-01T00:00:00Z"
+    top = pub(con, tmp_path, gh, "windows-v0.1.13")
+    for tag in ("windows-v0.1.10", "windows-v0.1.11", "windows-v0.1.12"):
+        pub(con, tmp_path, gh, tag)
+    assert builds.current(con, "windows", "release").id == top.id
+    assert builds.file_path(tmp_path, top).read_bytes() == EXE
+
+
+@pytest.mark.parametrize("from_beta", [False, True])
+def test_restore_pruned_build(con, tmp_path, gh, from_beta):
+    old = pub(con, tmp_path, gh, "windows-v0.1.10")
+    for tag in ("windows-v0.1.11", "windows-v0.1.12", "windows-v0.1.13"):
+        pub(con, tmp_path, gh, tag)
+    assert builds.pinned(con, "windows", "release", old.tag) is None
+    assert builds.history(con, "windows", "release")[-1].notes == old.notes
+    assert not builds.file_path(tmp_path, old).exists()
+    if from_beta:
+        beta = pub(con, tmp_path, gh, old.tag, "beta")
+        restored = builds.promote(con, tmp_path, beta.id, "folzy")
+    else:
+        restored = pub(con, tmp_path, gh, old.tag)
+    assert restored.id == old.id
+    assert builds.file_path(tmp_path, restored).read_bytes() == EXE
+    assert builds.current(con, "windows", "release").version == "0.1.13"
 
 
 def test_prune_keeps_builds_shown_on_site(con, tmp_path, gh):
@@ -942,7 +973,8 @@ def test_android_feed_format_and_minimum(client, con, tmp_path, gh):
     assert client.get("/api/updates/android/release.json").status_code == 404
     pub(con, tmp_path, gh, "android-build-12")
     j = client.get("/api/updates/android/release.json?lang=ru").json()
-    assert j == {"enabled": True, "build": 12, "version": "0.1.0", "minimum_build": 0, "title": "Sonar 0.1.0",
+    assert j == {"published_at": builds.current(con, "android", "release").published_at, "pinned": False,
+                 "enabled": True, "build": 12, "version": "0.1.0", "minimum_build": 0, "title": "Sonar 0.1.0",
                  "notes": "Новое", "apk_url": "https://try-sonar.ru/downloads/release/android-build-12/Sonar.apk",
                  "size": len(APK), "url": "https://try-sonar.ru/#download"}
     assert client.get("/api/updates/android/release.json?lang=de").json()["notes"] == "Neu"
@@ -1162,3 +1194,41 @@ def test_build_html_for_deep_build_has_no_site_tail(con, tmp_path, gh):
     b = pub(con, tmp_path, gh, "windows-v0.1.13")
     assert "try-sonar.ru" in people.build_html(b)
     assert "try-sonar.ru" not in people.build_html(builds.configure(con, b.id, None, "", deep=True))
+
+
+@pytest.mark.parametrize("platform,tag,lower,make", [
+    ("android", "android-build-12", "android-build-2", android_release),
+    ("ios", "ios-build-751", "ios-build-3", ios_release),
+    ("windows", "windows-v0.1.13", "windows-v0.1.10", win_release),
+])
+def test_date_and_manual_choice(client, con, tmp_path, gh, platform, tag, lower, make):
+    gh.by_tag[tag]["published_at"] = "2026-12-01T10:00:00Z"
+    gh.by_tag[lower] = dict(make(lower), published_at="2026-12-02T10:00:00Z")
+    old = pub(con, tmp_path, gh, tag)
+    new = pub(con, tmp_path, gh, lower)
+    assert builds.current(con, platform, "release") == new
+    if platform == "windows":
+        check = "/api/updates/windows/release.json"
+        assert client.get(check, headers={"X-Sonar-Installed": new.version}).status_code == 204
+        assert client.get(check, headers={"X-Sonar-Installed": old.version}).json()["version"] == new.version
+    token = admin(client, con)
+    path = f"/admin/builds/{old.id}/"
+    client.post(path + "pin", data={"csrf": "bad"})
+    assert builds.current(con, platform, "release") == new
+    client.post(path + "pin", data={"csrf": token})
+    assert builds.current(con, platform, "release") == old
+    assert builds.current(con, platform, "beta") == new
+    feed = client.get(f"/api/updates/{platform}/release.json?installed={new.build}").json()
+    assert feed["pinned"] is True
+    if platform == "windows":
+        assert "sonar_selected=1" in feed["platforms"]["windows-x86_64"]["url"]
+    else:
+        assert feed["installed_at"] == new.published_at > feed["published_at"] == old.published_at
+    builds.prune(con, tmp_path, platform, "release", keep=1)
+    assert builds.file_path(tmp_path, old).is_file()
+    client.post(path + "unpin", data={"csrf": token})
+    assert builds.current(con, platform, "release") == new
+    builds.select_build(con, old.id, True)
+    builds.set_revoked(con, old.id, True)
+    builds.set_revoked(con, old.id, False)
+    assert builds.current(con, platform, "release") == new

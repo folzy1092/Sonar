@@ -157,8 +157,9 @@ async def _create_order(request: Request, fields: dict):
             payer=Payer(user["id"], user["number"], user["username"], client_ip(request), user["tg_id"]))
     except PlategaError as err:
         payments.fail(st.con, order.id)
-        log.exception("касса не создала платёж: заказ %s %s: %s", order.id[-8:], _order_fields(fields),
-                      pay_notify.clean(str(err), st))
+        # traceback повторяет исходный ответ кассы до очистки, включая цепочку исключений.
+        log.error("касса не создала платёж: заказ %s %s: %s", order.id[-8:], _order_fields(fields),
+                  pay_notify.clean(str(err), st))
         await pay_notify.order_error(st, order, err)
         raise ApiError(502, "provider_error", "Платёжный сервис не ответил — попробуй ещё раз через минуту") from None
     payments.attach(st.con, order.id, created.transaction_id)
@@ -204,7 +205,7 @@ async def reconcile_loop(st, every_s: float = RECONCILE_EVERY_S) -> None:
             try:
                 await check_order(st, order)
             except Exception as err:  # noqa: BLE001
-                log.exception("сверка заказа %s", order.id)
+                log.error("сверка заказа %s: %s", order.id[-8:], type(err).__name__)
                 await pay_notify.recon_error(st, order, err)
         await pay_notify.stuck_orders(st)    # pending дольше часа — по одному сообщению на заказ
 

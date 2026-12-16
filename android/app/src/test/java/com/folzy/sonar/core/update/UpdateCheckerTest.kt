@@ -25,7 +25,7 @@ class UpdateCheckerTest {
 
     private fun feed(build: Int) = UpdateReply(
         200,
-        """{"enabled":true,"build":$build,"version":"0.2.0","minimum_build":0,"title":"t","notes":"- Новое",
+        """{"published_at":200,"installed_at":100,"enabled":true,"build":$build,"version":"0.2.0","minimum_build":0,"title":"t","notes":"- Новое",
           |"apk_url":"https://try-sonar.ru/a.apk","url":"https://try-sonar.ru/"}""".trimMargin(),
     )
 
@@ -68,7 +68,7 @@ class UpdateCheckerTest {
         val status = assertIs<UpdateStatus.Available>(checker.status.value)
         assertEquals(30, status.release.build)
         assertEquals("updates/android/beta.json", src.calls.first().first)
-        assertEquals(listOf("lang" to "ru"), src.calls.first().second)
+        assertEquals(listOf("lang" to "ru", "installed" to "10"), src.calls.first().second)
         val history = src.calls[1]
         assertEquals("updates/android/history", history.first)
         assertEquals(listOf("since" to "10", "channel" to "beta", "lang" to "ru"), history.second)

@@ -21,8 +21,8 @@ def site(tmp_path):
     root = tmp_path / "site"
     (root / "_astro").mkdir(parents=True)
     (root / "faq").mkdir()
-    (root / "index.html").write_text("<h1>главная</h1>")
-    (root / "404.html").write_text("<h1>нет такой</h1>")
+    (root / "index.html").write_text("<h1>главная</h1>", encoding="utf-8")
+    (root / "404.html").write_text("<h1>нет такой</h1>", encoding="utf-8")
     (root / "faq" / "index.html").write_text("<h1>faq</h1>")
     (root / "_astro" / "app.abc123.js").write_text("console.log(1)")
     (root / "favicon.svg").write_text("<svg/>")
@@ -229,7 +229,8 @@ def test_public_avatar_from_profile_setting(client, con):
 @pytest.mark.parametrize("value", [
     "", "https://evil.example/a.png", "data:text/html;base64,PGI+", "data:image/svg+xml;base64,PHN2Zz4=",
     "data:image/png;base64,PGh0bWw+", "data:image/png;base64,###", 5, None,
-    "data:image/png;base64," + base64.b64encode(PNG + b"\x00" * (400 * 1024)).decode(),
+    pytest.param("data:image/png;base64," + base64.b64encode(PNG + b"\x00" * (400 * 1024)).decode(),
+                 id="oversized-png"),
 ])
 def test_public_avatar_rejects_what_is_not_a_small_image(client, con, value):
     """Под видом аватара не раздаётся ни HTML, ни SVG, ни чужой адрес, ни большой файл."""
@@ -245,9 +246,9 @@ HEAD = ('<html><head><title>Страница не найдена — Sonar</titl
 
 def test_profile_page_is_200_with_open_graph(client, con, site):
     """`/@ник` существующего человека — страница сайта с ответом 200 и его превью (карточка в Telegram)."""
-    (site / "404.html").write_text(HEAD.format("корень"))
+    (site / "404.html").write_text(HEAD.format("корень"), encoding="utf-8")
     (site / "en" / "404").mkdir(parents=True)
-    (site / "en" / "404" / "index.html").write_text(HEAD.format("english"))
+    (site / "en" / "404" / "index.html").write_text(HEAD.format("english"), encoding="utf-8")
     uid = user_id(con, "pic")
     con.execute("UPDATE users SET display_name = ? WHERE id = ?", ('Пик <b>"x"', uid))
     r = client.get("/@pic")

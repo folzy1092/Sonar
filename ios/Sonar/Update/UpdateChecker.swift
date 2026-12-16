@@ -92,7 +92,7 @@ final class UpdateChecker {
         let channel = UpdateFeed.channel(setting: SettingsStore.shared.string("update.channel"),
                                          allowed: UpdateFeed.allowedChannels(account.user?.buildChannels))
         let token = account.sessionToken
-        if let (data, code) = await Self.fetch(UpdateFeed.serverURL(channel: channel, lang: currentLang().rawValue), token: token) {
+        if let (data, code) = await Self.fetch(UpdateFeed.serverURL(channel: channel, lang: currentLang().rawValue, installed: installed), token: token) {
             if (200 ..< 300).contains(code), let manifest = UpdateManifest.parse(data) {
                 result = .from(manifest: manifest, installedBuild: installed)
             } else if code == 404 {

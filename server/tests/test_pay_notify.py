@@ -276,7 +276,7 @@ def test_reconcile_error_once_per_order_per_hour(client, app, con, bot):
     assert len(bot.sent) == 2
 
 
-def test_reconcile_unexpected_exception_is_reported_by_class_name(client, app, con, bot):
+def test_reconcile_unexpected_exception_is_reported_by_class_name(client, app, con, bot, caplog):
     oid = aged_order(con, client, 10 * 60_000)
 
     async def boom(tid):
@@ -286,6 +286,8 @@ def test_reconcile_unexpected_exception_is_reported_by_class_name(client, app, c
     texts_ = texts(bot)
     assert len(texts_) == 1 and "ValueError" in texts_[0] and oid[-8:] in texts_[0]
     assert "secret-token" not in texts_[0] and "example.com" not in texts_[0]
+    assert "ValueError" in caplog.text and oid[-8:] in caplog.text
+    assert "secret-token" not in caplog.text and "example.com" not in caplog.text
 
 
 # ---- касса ----

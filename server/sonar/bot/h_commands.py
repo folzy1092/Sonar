@@ -9,7 +9,7 @@ from aiogram.fsm.context import FSMContext
 from aiogram.types import Message
 
 from . import screens as S
-from .h_base import STATUS_GROUP_GAP_S, Ctx, home, report_gate, router
+from .h_base import allow_group_reply, Ctx, home, report_gate, router
 from .h_link import start_link
 
 _start_group_last: dict[int, float] = {}   # chat_id → time.monotonic() последнего ответа /start в группе
@@ -19,11 +19,8 @@ _start_group_last: dict[int, float] = {}   # chat_id → time.monotonic() пос
 async def cmd_start_group(msg: Message, ctx: Ctx):
     """В группах (чат «Sonar Chat», комментарии, закрытая группа Deep) меню не открываем: всё в личке.
     Не чаще одного ответа на чат за `STATUS_GROUP_GAP_S`, как у `/status`: иначе любой участник флудит ответами бота."""
-    now = time.monotonic()
-    last = _start_group_last.get(msg.chat.id)
-    if last is not None and now - last < STATUS_GROUP_GAP_S:
+    if not allow_group_reply(_start_group_last, msg.chat.id, time.monotonic()):
         return
-    _start_group_last[msg.chat.id] = now
     await ctx.shower.send(msg.chat.id, S.group_start(ctx.bot_username), reply_to=msg.message_id)
 
 

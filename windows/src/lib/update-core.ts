@@ -37,6 +37,7 @@ export function compareVersions(a: string, b: string): number {
 /** «Обязательное» обновление (админка «Сборки» → «Обязательно ниже», поле `minimum_version` ответа сервера): текущая
  * версия ниже минимальной. Нет поля или мусор — не обязательное. */
 export function isMandatory(current: string, raw: unknown): boolean {
+  if (raw && typeof raw === 'object' && (raw as Record<string, unknown>).pinned === true) return false
   const min = raw && typeof raw === 'object' ? (raw as Record<string, unknown>).minimum_version : null
   return typeof min === 'string' && /^\d+\.\d+\.\d+$/.test(min) && compareVersions(current, min) < 0
 }
@@ -113,7 +114,7 @@ export function parseServerHistory(raw: unknown): ChangelogEntry[] | null {
       sections,
     })
   }
-  return list.length ? list.sort((a, b) => compareVersions(b.version, a.version)) : null
+  return list.length ? list.sort((a, b) => b.date.localeCompare(a.date)) : null
 }
 
 /** Раздел заметок версии: `name` — как назван в источнике («Новое», «Фиксы», «features» …). */
