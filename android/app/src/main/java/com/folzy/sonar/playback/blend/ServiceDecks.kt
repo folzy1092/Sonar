@@ -8,6 +8,7 @@ import com.folzy.sonar.core.blend.BlendDeckControl
 import com.folzy.sonar.core.blend.BlendDeckSnapshot
 import com.folzy.sonar.core.blend.BlendDone
 import com.folzy.sonar.core.blend.BlendHost
+import com.folzy.sonar.core.blend.BlendLogBudget
 import com.folzy.sonar.core.blend.BlendLogLimiter
 import com.folzy.sonar.core.blend.BlendNext
 import com.folzy.sonar.core.blend.BlendPhase
@@ -150,6 +151,7 @@ internal class ServiceDecks(
     private val scope: CoroutineScope,
     first: DeckPlayer,
     second: DeckPlayer,
+    logBudget: BlendLogBudget = BlendLogBudget.process,
 ) {
     /** Дек, который слышно как текущий трек (его плеер — `exo` сервиса). */
     var main: DeckPlayer = first
@@ -185,7 +187,7 @@ internal class ServiceDecks(
     private var traceTrackB: Track? = null
     private var traceActiveBefore = TRACE_A
     private val traceReleased = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<DeckPlayer, Boolean>())
-    private val traceLimiter = BlendLogLimiter()
+    private val traceLimiter = BlendLogLimiter(budget = logBudget)
 
     // монитор звукового тракта работает ещё ~2 с после конца перехода: дыра в момент передачи дека видна позже события
     private var traceTailUntil = Double.NEGATIVE_INFINITY
@@ -574,6 +576,11 @@ internal class ServiceDecks(
 
     // MARK: - журнал перехода (docs/BLEND_DIAG.md)
 
+    /** Строка журнала от хозяина звука (не событие контроллера): пишется, только пока идёт переход. */
+    fun note(name: String, extra: String) {
+        if (blend.traceActive) traceEvent(name, extra)
+    }
+
     private fun opMs(since: Double): Long = Math.round(max(0.0, host.nowSec() - since) * MS_IN_SEC)
 
     private fun label(deck: DeckPlayer): String = if (deck === traceB) TRACE_B else TRACE_A
@@ -603,6 +610,9 @@ internal class ServiceDecks(
             traceTrackB = host.upcoming
             traceActiveBefore = TRACE_A
             traceReleased.clear()
+            // сбросы цепочки между переходами не наблюдали (`tracing` молчит) и они копились: новая точка отсчёта,
+            // иначе первый тик перехода выдаст чужой `AUDIO_GRAPH_RESET`
+            bothDecks.forEach { it.takeGraphResets() }
         }
         val now = host.nowSec()
         if (name == "TRANSITION_COMPLETED" || name == "TRANSITION_FAILED") traceTailUntil = now + TRACE_TAIL_SEC
@@ -615,13 +625,13 @@ internal class ServiceDecks(
         val b = snapshot(traceB, traceTrackB)
         val dropped = if (noisy) traceLimiter.takeDropped() else 0
         val tail = if (dropped > 0) "$rest dropped=$dropped".trim() else rest
-        host.blendLog(
-            BlendTrace.line(
-                name, blend.traceId, Math.round((now - blend.traceStartedAt) * MS_IN_SEC).toInt(), op,
-                traceActiveBefore, activeAfter, listOf(a, b).count { it.playing },
-                BlendTrace.describe(a), BlendTrace.describe(b), tail,
-            ),
+        val line = BlendTrace.line(
+            name, blend.traceId, Math.round((now - blend.traceStartedAt) * MS_IN_SEC).toInt(), op,
+            traceActiveBefore, activeAfter, listOf(a, b).count { it.playing },
+            BlendTrace.describe(a), BlendTrace.describe(b), tail,
         )
+        traceLimiter.charge(BlendLogBudget.sizeOf(line))
+        host.blendLog(line)
         traceActiveBefore = activeAfter
     }
 

@@ -98,11 +98,14 @@ class SoundPrefs(private val store: SoundStore) {
         if (!next.pitchLinked) store.putString(PITCH_KEY, next.pitch.toString())
     }
 
-    /** Связать тон со скоростью. Отвязали — тон остаётся тем, что звучал, и дальше двигается сам. */
+    /**
+     * Связать тон со скоростью. Отвязали — тон остаётся тем, что звучал (от точной скорости дека, не от округлённой для
+     * экрана: после сведения они расходятся), и дальше двигается сам.
+     */
     fun setPitchLinked(on: Boolean) {
         val before = mutableState.value
         if (on == before.pitchLinked) return
-        val next = before.copy(pitchLinked = on, pitch = if (on) before.pitch else SoundMath.linkedSemitones(before.rate))
+        val next = before.copy(pitchLinked = on, pitch = if (on) before.pitch else SoundMath.linkedSemitones(before.exactRate))
         mutableState.value = next
         store.putString(PITCH_KEY, next.pitch.toString())
         store.putBoolean(PITCH_LINKED_KEY, on)

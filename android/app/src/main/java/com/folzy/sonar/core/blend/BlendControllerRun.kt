@@ -67,7 +67,7 @@ private fun BlendController.loaded(stamp: Int, deck: BlendDeckControl?) {
     // не загрузился или загрузился, когда старт B уже прошёл, — обычная смена трека
     if (deck == null || l.bar > p.bStartBar) {
         val late = deck != null
-        event("TRANSITION_PREROLL_COMPLETED", host.now() - l.prerollAt, "ok=0 reason=${if (late) "поздно" else "загрузка_не_вышла"}")
+        event("TRANSITION_PREROLL_COMPLETED", host.now() - l.prerollAt, "ok=0 reason=${if (late) "поздняя_загрузка" else "загрузка_B_не_вышла"}")
         if (deck != null) host.release(deck)
         flushStalls(l)
         fail(if (late) "поздняя_загрузка" else "загрузка_B_не_вышла")
@@ -87,6 +87,8 @@ private fun BlendController.loaded(stamp: Int, deck: BlendDeckControl?) {
         BlendDeckProgram(p.curves, BlendSide.B, p.gainMul, BlendBarMap.b(p.plan, p.anB)),
         p.curves.echoDelaySec,
     )
+    // свой тон B — до старта, пока он тихий: после передачи дека параметры совпадают со звуком пользователя (`SoundFx`)
+    deck.ownPitchRatio = p.soundB.pitchRatio
     deck.preservesPitch = !p.soundB.linked
     setRate(deck, rateB(p), immediate = true)
     deck.blendShift(BlendController.ratio(p.plan.shift))
@@ -430,8 +432,10 @@ private fun BlendController.flush() {
 
 internal fun BlendController.drop(): Boolean {
     live?.deckB?.let { host.release(it) }
-    // переход уже кончился (settle), ждём только отпускания A — `TRANSITION_COMPLETED` напишет `releaseA`, не `FAILED`
-    if (live != null) fail("сброс_плана")
+    // план сбросили до передачи дека — провал; после (переход дошёл, ждём отпускания A) — это не провал: `TRANSITION_COMPLETED`
+    // напишет `releaseA`
+    val l = live
+    if (l != null && l.settleFrom == null && !l.promoted) fail("сброс_плана")
     reset()
     return false
 }

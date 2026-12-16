@@ -77,6 +77,7 @@ internal class BlendPlayerDeck(
     private var savedVolume = 1f
     private var seekJob: Job? = null
     private var pitchPreserved = true
+    private var ownPitch = 1.0
     private val renderWatch = BlendRenderWatch()
     private var underrunListener: ((Int, Long) -> Unit)? = null
 
@@ -157,6 +158,13 @@ internal class BlendPlayerDeck(
             applyParams(rate, value)
         }
 
+    override var ownPitchRatio: Double
+        get() = ownPitch
+        set(value) {
+            ownPitch = value
+            applyParams(rate, pitchPreserved)
+        }
+
     override val isPaused: Boolean get() = !exo.playWhenReady
 
     override fun play() = exo.play()
@@ -226,6 +234,7 @@ internal class BlendPlayerDeck(
         exo.volume = 1f
         exo.playbackParameters = PlaybackParameters.DEFAULT
         pitchPreserved = true
+        ownPitch = 1.0
         exo.repeatMode = Player.REPEAT_MODE_OFF
         exo.setMediaItem(item, startMs.coerceAtLeast(0))
         exo.prepare()
@@ -245,6 +254,7 @@ internal class BlendPlayerDeck(
         exo.volume = 1f
         exo.playbackParameters = PlaybackParameters.DEFAULT
         pitchPreserved = true
+        ownPitch = 1.0
     }
 
     /**
@@ -261,7 +271,8 @@ internal class BlendPlayerDeck(
 
     private fun applyParams(rate: Double, preservesPitch: Boolean) {
         val speed = rate.toFloat()
-        val params = PlaybackParameters(speed, if (preservesPitch) 1f else speed)
+        // тон: связанный идёт за скоростью, иначе — свой (как `SoundMath.playbackParams`, чтобы `SoundFx.apply` ничего не дописывал)
+        val params = PlaybackParameters(speed, if (preservesPitch) ownPitch.toFloat() else speed)
         if (exo.playbackParameters != params) exo.playbackParameters = params
     }
 

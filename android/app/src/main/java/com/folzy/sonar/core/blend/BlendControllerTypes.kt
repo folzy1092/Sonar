@@ -1,6 +1,7 @@
 package com.folzy.sonar.core.blend
 
 import com.folzy.sonar.core.telemetry.TransitionStat
+import com.folzy.sonar.playback.SoundMath
 
 // Типы контроллера сведения (docs/BLEND.md §6, §13) — порт верхней части
 // `ios/Sonar/Core/Blend/BlendController.swift` ↔ типы и `BlendSettings` / `BlendHost` из
@@ -15,6 +16,13 @@ enum class BlendPhase { IDLE, PLANNED, PREROLLING, RUNNING, PROMOTING, FALLBACK 
 
 /** Свой звук трека (`track_pref.sound`): скорость, тон в полутонах, связана ли высота со скоростью. */
 data class BlendSound(val rate: Double, val pitch: Double, val linked: Boolean) {
+    /**
+     * Множитель частоты своего тона для `PlaybackParameters.pitch` дека: связанный тон идёт за скоростью (его ставит
+     * `preservesPitch = false`), у несвязанного — свой. Совпадает с тем, что пишет `SoundFx.apply`, — тогда после
+     * передачи дека `holdRate(false)` честно принимает параметры дека.
+     */
+    val pitchRatio: Double get() = if (linked) 1.0 else SoundMath.pitchRatio(pitch)
+
     companion object {
         val none = BlendSound(rate = 1.0, pitch = 0.0, linked = false)
     }
@@ -33,6 +41,14 @@ interface BlendDeckControl {
     /** Скорость без смены высоты (у связанного трека — как пластинка). */
     var preservesPitch: Boolean
     val isPaused: Boolean
+
+    /**
+     * Свой (несвязанный) тон дека, множитель частоты: действует при `preservesPitch = true`. Ставится вместе со скоростью,
+     * пока дек тихий, — слышимому деку параметры уже не пишем (запись `PlaybackParameters` = обрыв звука).
+     */
+    var ownPitchRatio: Double
+        get() = 1.0
+        set(_) {}
 
     fun play()
 

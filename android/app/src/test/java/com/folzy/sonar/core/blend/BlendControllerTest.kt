@@ -2,6 +2,7 @@ package com.folzy.sonar.core.blend
 
 import kotlin.math.abs
 import kotlin.math.max
+import com.folzy.sonar.playback.SoundMath
 import org.junit.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -679,8 +680,69 @@ class BlendControllerTest {
         s.until { s.ctl.phase == BlendPhase.FALLBACK }
         val ok = s.named("TRANSITION_PREROLL_COMPLETED").single()
         assertEquals("0", fields(ok.extra)["ok"])
-        assertNotNull(fields(ok.extra)["reason"])
+        assertEquals("поздняя_загрузка", fields(ok.extra)["reason"])
         assertEquals("поздняя_загрузка", fields(s.named("TRANSITION_FAILED").single().extra)["reason"])
+    }
+
+    /** B не загрузился вовсе: одна причина и в `PREROLL_COMPLETED`, и в `FAILED` — как на iPhone. */
+    @Test
+    fun failedLoadUsesSameReasonInPrerollAndFailed() {
+        val s = Rig()
+        s.loadFails = true
+        s.deckA.currentTime = 60.0
+        s.advance(RIG_STEP)
+        s.until { s.ctl.phase == BlendPhase.FALLBACK || (s.ctl.phase == BlendPhase.PLANNED && run { s.deckA.currentTime += 0.5; false }) }
+        val ok = s.named("TRANSITION_PREROLL_COMPLETED").single()
+        assertEquals("0", fields(ok.extra)["ok"])
+        assertEquals("загрузка_B_не_вышла", fields(ok.extra)["reason"])
+        assertEquals("загрузка_B_не_вышла", fields(s.named("TRANSITION_FAILED").single().extra)["reason"])
+    }
+
+    /** Свой несвязанный тон B стоит на деке ДО старта (пока он тихий): после передачи параметры совпадают со `SoundFx`. */
+    @Test
+    fun deckBGetsOwnPitchBeforeItStarts() {
+        val s = Rig()
+        s.soundB = BlendSound(rate = 1.0, pitch = 2.0, linked = false)
+        s.toPreroll()
+        s.until { s.bPlaying }
+        val b = need(s.deckB)
+        assertEquals(SoundMath.pitchRatio(2.0), b.pitchAtPlay)
+        assertEquals(true, b.preservesPitchAtPlay)
+        assertEquals(SoundMath.pitchRatio(2.0), b.ownPitchRatio)
+    }
+
+    /** Связанный тон идёт за скоростью (`preservesPitch = false`), своего множителя у него нет. */
+    @Test
+    fun linkedDeckBFollowsSpeedWithoutOwnPitch() {
+        val s = Rig()
+        s.soundB = BlendSound(rate = 1.0, pitch = 2.0, linked = true)
+        s.toPreroll()
+        s.until { s.bPlaying }
+        val b = need(s.deckB)
+        assertEquals(1.0, b.pitchAtPlay)
+        assertEquals(false, b.preservesPitchAtPlay)
+    }
+
+    /** Сброс плана после передачи дека — не провал (как iPhone `drop`): `FAILED` только до промоута. */
+    @Test
+    fun dropAfterPromoteDoesNotFailTransition() {
+        val s = Rig()
+        s.toPreroll()
+        s.until { s.ctl.phase == BlendPhase.PROMOTING }
+        s.ctl.drop()
+        s.advance(2.0, player = false)
+        assertFalse(s.timeline.contains("TRANSITION_FAILED"), "${s.timeline}")
+    }
+
+    /** План сбросили, пока B ещё не стал текущим: `FAILED reason=сброс_плана`. */
+    @Test
+    fun dropBeforePromoteFailsWithPlanReset() {
+        val s = Rig()
+        s.toPreroll()
+        // B ещё грузится/тихий, переход не «started»: выключили сведение — план сброшен
+        s.enabled = false
+        s.consider()
+        assertEquals("сброс_плана", fields(s.named("TRANSITION_FAILED").single().extra)["reason"])
     }
 
     /** Остановка B пишется в журнал одной строкой на эпизод, с ID перехода и скоростью дека. */

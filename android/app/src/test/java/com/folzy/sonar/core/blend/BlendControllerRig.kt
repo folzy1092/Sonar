@@ -48,6 +48,14 @@ class FakeDeck : BlendDeckControl {
     /** Цели перемоток через `blendSeek` (с провалом громкости), с. */
     val seekTargets = ArrayList<Double>()
     override var preservesPitch = true
+
+    /** Свой тон (множитель частоты) и что стояло в момент `play()`: B должен получить его до старта, пока тихий. */
+    override var ownPitchRatio = 1.0
+    var pitchAtPlay: Double? = null
+        private set
+    var preservesPitchAtPlay: Boolean? = null
+        private set
+
     override var isPaused = true
         private set
     var shift = 1.0
@@ -58,6 +66,10 @@ class FakeDeck : BlendDeckControl {
     val gain: Double get() = automation.current.gain
 
     override fun play() {
+        if (pitchAtPlay == null) {
+            pitchAtPlay = ownPitchRatio
+            preservesPitchAtPlay = preservesPitch
+        }
         isPaused = false
     }
 
@@ -168,10 +180,20 @@ class Rig(private val setup: RigSetup = RigSetup()) : BlendHost {
 
     override fun analysis(ref: String): BlendAnalysis? = analyses[ref]
 
-    override fun sound(ref: String): BlendSound = BlendSound.none
+    /** Свой звук B (`track_pref.sound`): тон и связь со скоростью. */
+    var soundB = BlendSound.none
+
+    /** Загрузка B не выходит (`done(null)`). */
+    var loadFails = false
+
+    override fun sound(ref: String): BlendSound = if (ref == "b") soundB else BlendSound.none
 
     override fun load(ref: String, startSec: Double, done: (BlendDeckControl?) -> Unit) {
         loads += 1
+        if (loadFails) {
+            after(setup.loadDelaySec) { done(null) }
+            return
+        }
         val deck = FakeDeck()
         deck.currentTime = startSec
         loaded.add(deck)

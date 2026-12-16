@@ -106,8 +106,40 @@ object BlendTrace {
     private const val HEX_RADIX = 16
 }
 
-/** Ограничитель шума в журнале: не больше [perSec] «шумных» строк в секунду, важные события идут всегда. */
-class BlendLogLimiter(private val perSec: Int = 10) {
+/**
+ * Бюджет байт строк сведения на сессию процесса: журнал (`ReportLog.LOG_MAX`, 480 КБ) делят с ошибками и сбоями, поэтому
+ * сведению — не больше половины. Исчерпан — «шумные» строки не пишем, важные (их мало) пишем всегда.
+ */
+class BlendLogBudget(private val maxBytes: Int = DEFAULT_BYTES) {
+    private var spent = 0
+
+    val exhausted: Boolean get() = spent >= maxBytes
+
+    /** Записана строка длиной [bytes] байт. */
+    fun charge(bytes: Int) {
+        spent += bytes
+    }
+
+    companion object {
+        /** Половина `ReportLog.LOG_MAX`. */
+        const val DEFAULT_BYTES = 240 * 1024
+
+        /** Один на процесс: сервис и его деки могут пересоздаться, а журнал — один. */
+        val process = BlendLogBudget()
+
+        /** Приставка logcat и разделитель к каждой строке сверх её текста. */
+        const val LINE_OVERHEAD = 40
+
+        /** Размер строки в журнале, байт. */
+        fun sizeOf(line: String): Int = line.toByteArray(Charsets.UTF_8).size + LINE_OVERHEAD
+    }
+}
+
+/**
+ * Ограничитель шума в журнале: не больше [perSec] «шумных» строк в секунду (окно считает только их — важные бюджет окна
+ * не едят), и пока не исчерпан [budget] байт на сессию. Важные события идут всегда.
+ */
+class BlendLogLimiter(private val perSec: Int = 10, private val budget: BlendLogBudget = BlendLogBudget.process) {
     private var windowStart = Double.NEGATIVE_INFINITY
     private var inWindow = 0
     private var dropped = 0
@@ -117,18 +149,25 @@ class BlendLogLimiter(private val perSec: Int = 10) {
 
     /** true — строку писать. [noisy] — прогресс, остановки, дыры звука; остальное — важное, не режется. */
     fun allow(now: Double, noisy: Boolean): Boolean {
+        if (!noisy) return true
+        if (budget.exhausted) {
+            dropped += 1
+            return false
+        }
         if (now - windowStart >= 1.0) {
             windowStart = now
             inWindow = 0
         }
         inWindow += 1
-        if (!noisy) return true
         if (inWindow > perSec) {
             dropped += 1
             return false
         }
         return true
     }
+
+    /** Строка записана: [bytes] — её размер (`BlendLogBudget.sizeOf`). */
+    fun charge(bytes: Int) = budget.charge(bytes)
 }
 
 /**

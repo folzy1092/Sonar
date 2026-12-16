@@ -57,7 +57,7 @@ class BlendTraceTest {
 
     @Test
     fun limiterCutsOnlyNoisyLinesAndCountsDropped() {
-        val l = BlendLogLimiter(perSec = 10)
+        val l = BlendLogLimiter(perSec = 10, budget = BlendLogBudget())
         var allowed = 0
         repeat(30) { if (l.allow(1.0 + it * 0.01, noisy = true)) allowed += 1 }
         assertEquals(10, allowed)
@@ -67,6 +67,42 @@ class BlendTraceTest {
         assertTrue(l.allow(1.2, noisy = false))
         // новое окно — шумные снова проходят
         assertTrue(l.allow(2.5, noisy = true))
+    }
+
+    /** Важные строки не съедают бюджет окна: после пачки важных шумные всё равно проходят все 10. */
+    @Test
+    fun importantLinesDoNotEatNoisyWindowBudget() {
+        val l = BlendLogLimiter(perSec = 10, budget = BlendLogBudget())
+        repeat(50) { assertTrue(l.allow(1.0 + it * 0.001, noisy = false)) }
+        var allowed = 0
+        repeat(15) { if (l.allow(1.06 + it * 0.001, noisy = true)) allowed += 1 }
+        assertEquals(10, allowed)
+        assertEquals(5, l.takeDropped())
+    }
+
+    /** Бюджет байт на сессию: исчерпан — шумные не пишем (и считаем выброшенными), важные идут. */
+    @Test
+    fun byteBudgetStopsNoisyLinesButNotImportantOnes() {
+        val budget = BlendLogBudget(maxBytes = 1_000)
+        val l = BlendLogLimiter(perSec = 100, budget = budget)
+        assertTrue(l.allow(1.0, noisy = true))
+        l.charge(600)
+        assertTrue(l.allow(1.1, noisy = true))
+        l.charge(500)
+        assertTrue(budget.exhausted)
+        assertFalse(l.allow(1.2, noisy = true))
+        assertFalse(l.allow(1.3, noisy = true))
+        assertEquals(2, l.takeDropped())
+        assertTrue(l.allow(1.4, noisy = false))
+        // другое окно, другой лимитер, тот же бюджет процесса
+        assertFalse(BlendLogLimiter(budget = budget).allow(50.0, noisy = true))
+    }
+
+    @Test
+    fun lineSizeCountsUtf8BytesAndOverhead() {
+        assertEquals(3 + BlendLogBudget.LINE_OVERHEAD, BlendLogBudget.sizeOf("abc"))
+        assertEquals(6 + BlendLogBudget.LINE_OVERHEAD, BlendLogBudget.sizeOf("абв"))
+        assertEquals(240 * 1024, BlendLogBudget.DEFAULT_BYTES)
     }
 
     /** Сброс цепочки посреди игры — да; после перемотки, на паузе и первый отчёт нового дека — нет. */

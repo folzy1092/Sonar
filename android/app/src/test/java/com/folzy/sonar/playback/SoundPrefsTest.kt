@@ -184,4 +184,16 @@ class SoundPrefsTest {
         prefs.resetRate()
         assertEquals(1.0, prefs.state.value.exactRate)
     }
+
+    /** Отвязали тон после сведения: он берётся от точной скорости дека, а не от округлённой для экрана. */
+    @Test
+    fun unlinkingTakesPitchFromExactDeckRate() {
+        val prefs = SoundPrefs(MemoryStore())
+        prefs.setPitchLinked(true)
+        prefs.adoptRate(1.0449)
+        // экран: 1.04 → 0.7 пт; точная 1.0449 → 0.8 пт
+        prefs.setPitchLinked(false)
+        assertEquals(SoundMath.linkedSemitones(1.0449), prefs.state.value.pitch)
+        assertEquals(0.8, prefs.state.value.pitch)
+    }
 }

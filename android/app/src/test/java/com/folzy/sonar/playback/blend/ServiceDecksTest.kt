@@ -4,6 +4,7 @@ import com.folzy.sonar.core.blend.BlendAnalysis
 import com.folzy.sonar.core.blend.BlendDeckControl
 import com.folzy.sonar.core.blend.BlendDeckProgram
 import com.folzy.sonar.core.blend.BlendFixtures
+import com.folzy.sonar.core.blend.BlendLogBudget
 import com.folzy.sonar.core.blend.BlendPhase
 import com.folzy.sonar.core.blend.BlendRamp
 import com.folzy.sonar.core.blend.BlendSettings
@@ -87,6 +88,11 @@ private class FakeDeck(val name: String) : DeckPlayer {
     }
 
     val anchors = ArrayList<Long>()
+
+    /** Сбросы цепочки звука, накопленные с прошлого `takeGraphResets`. */
+    var graphResets = 0
+
+    override fun takeGraphResets(): Int = graphResets.also { graphResets = 0 }
 
     override fun anchorTo(positionMs: Long) {
         anchors.add(positionMs)
@@ -218,7 +224,7 @@ private class Rig(configure: FakeHost.() -> Unit = {}) {
     val host = FakeHost().apply(configure)
     val first = FakeDeck("first")
     val second = FakeDeck("second")
-    val decks = ServiceDecks(host, CoroutineScope(Dispatchers.Unconfined), first, second)
+    val decks = ServiceDecks(host, CoroutineScope(Dispatchers.Unconfined), first, second, BlendLogBudget())
 
     init {
         first.load(host.tracks[0], 0)
@@ -735,6 +741,11 @@ class ServiceDecksBlendTest {
     /** Гоним переход до конца: A освобождается тишиной и паузой раньше, чем цепочка уходит в обход. */
     private fun runWholeBlend(): Rig {
         val r = rig()
+        runWholeBlendOn(r)
+        return r
+    }
+
+    private fun runWholeBlendOn(r: Rig): List<String> {
         loadedForBlend(r)
         var guard = 0
         while (r.host.promotions.isEmpty() && guard++ < 600) r.run(0.25)
@@ -742,7 +753,7 @@ class ServiceDecksBlendTest {
         guard = 0
         while (r.decks.blend.phase != BlendPhase.IDLE && guard++ < 600) r.run(0.25)
         r.run(1.0)
-        return r
+        return r.host.lines
     }
 
     @Test
@@ -783,6 +794,27 @@ class ServiceDecksBlendTest {
         assertTrue("state=released" in released, released)
         // токенов и ссылок потока в строке нет
         assertTrue(lines.none { "http" in it })
+    }
+
+    /** Сбросы цепочки между переходами не наблюдались и копились: первый тик перехода не пишет чужой `AUDIO_GRAPH_RESET`. */
+    @Test
+    fun resetsBeforeTransitionDoNotShowAsGraphResetOnFirstTick() {
+        val r = rig()
+        r.first.graphResets = 3
+        r.second.graphResets = 2
+        val whole = runWholeBlendOn(r)
+        assertTrue(whole.none { " AUDIO_GRAPH_RESET " in it }, "$whole")
+    }
+
+    /** Сброс посреди перехода — пишется (счётчик после `TRANSITION_STARTED` не глушится). */
+    @Test
+    fun resetsDuringTransitionAreStillReported() {
+        val r = rig()
+        loadedForBlend(r)
+        assertTrue(r.host.lines.any { " TRANSITION_STARTED " in it })
+        r.first.graphResets = 2
+        r.run(0.5)
+        assertTrue(r.host.lines.any { " AUDIO_GRAPH_RESET " in it && "deck=A resets=2" in it }, "${r.host.lines}")
     }
 
     @Test
