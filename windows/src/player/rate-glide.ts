@@ -17,3 +17,19 @@ export function glideRate(from: number, to: number, elapsedMs: number, durationM
 
 /** Нужен ли глайд между этими скоростями. */
 export const needsGlide = (from: number, to: number) => Math.abs(from - to) > GLIDE_MIN_DIFF
+
+/** Что сделать со скоростью дека, когда плеер её выставляет (`applySpeed`). */
+export type SpeedStep = 'set' | 'glide' | 'keep'
+
+/**
+ * Выезд скорости не должен рваться прыжком (обрыв звука на передаче дека, 1.0.1): когда выезд уже идёт, а цель
+ * поменялась — например, приехал свой звук трека B, — плавный выезд идёт дальше от текущей скорости к новой цели.
+ * `going` — цель идущего выезда (`null` — выезда нет), `wantGlide` — вызов просит выезд (конец сведения).
+ */
+export function planSpeed(current: number, target: number, going: number | null, wantGlide: boolean, paused: boolean): SpeedStep {
+  if (going !== null) {
+    if (Math.abs(going - target) < 1e-9) return 'keep'
+    return !paused && needsGlide(current, target) ? 'glide' : 'set'
+  }
+  return wantGlide && !paused && needsGlide(current, target) ? 'glide' : 'set'
+}

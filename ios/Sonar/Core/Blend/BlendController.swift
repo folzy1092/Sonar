@@ -73,10 +73,15 @@ protocol BlendHost: AnyObject {
     func trace()
     /// Строка журнала от контроллера (перемотки, остановки деков). По умолчанию — `CrashLog.note`.
     func blendNote(_ text: String)
+    /// Событие перехода (docs/BLEND_DIAG.md): `name` — `TRANSITION_STARTED`, `PROMOTE_COMPLETED`, `DECK_STALL` …;
+    /// `extra` — поля через пробел, первым идёт `op=<мс>` (сколько длилась операция). ID перехода и время от его
+    /// начала хозяин берёт у контроллера (`traceId`, `traceStartedAt`), снимок деков дописывает сам. По умолчанию — ничего.
+    func blendEvent(_ name: String, _ extra: String)
 }
 
 extension BlendHost {
     func blendNote(_ text: String) { CrashLog.note(text) }
+    func blendEvent(_ name: String, _ extra: String) {}
 }
 
 /// Что плеер знает на каждом тике текущего трека.
@@ -227,6 +232,7 @@ final class BlendController {
         var paused = false
         var bWasPlaying = false
         var seeks = 0
+        var promoteAt = 0.0
         var lastSeekAt = -Double.infinity
         /// B поставлен на место заранее: нет / идёт / готов / не вышел.
         var cue = Cue.idle
@@ -242,6 +248,12 @@ final class BlendController {
         var lastCorrAt = -Double.infinity
         var watchA = Watch()
         var watchB = Watch()
+        /// Журнал перехода (docs/BLEND_DIAG.md): когда начали грузить B, началось ли наложение, когда писали прогресс.
+        var prerollAt = 0.0
+        var crossfadeStarted = false
+        var lastProgressAt = -Double.infinity
+        /// Сведение дошло до конца (settle), но A ещё не отпущен: `TRANSITION_COMPLETED` — после его отпускания.
+        var settled = false
 
         init(bar: Double, lastNow: Double) {
             self.bar = bar
@@ -253,7 +265,7 @@ final class BlendController {
     private(set) var current: BlendCurrent?
     private(set) var next: BlendNext?
     private(set) var phaseErrMs = 0.0
-    /// Сколько раз B перемотали в текущем переходе — для журнала (`PlaybackEngine.traceBlend`).
+    /// Сколько раз B перемотали в текущем переходе — для журнала (`TRANSITION_CROSSFADE_PROGRESS`).
     var seekCount: Int { live?.seeks ?? 0 }
     private(set) var done: BlendDone?
     /// Переход не состоялся — обычный кроссфейд (плана нет или B не успел загрузиться): сводка для обучения (`TelemetryLive`).
@@ -264,6 +276,12 @@ final class BlendController {
     /// Что и когда мы последний раз записали в скорость дека (`setRate`).
     @ObservationIgnored private var rateMemo: [ObjectIdentifier: (value: Double, at: Double)] = [:]
     @ObservationIgnored private var live: Live?
+    /// ID идущего перехода (`t<число>-<4 hex>`), с `preroll` и до его конца; хозяин пишет его в каждую строку журнала.
+    @ObservationIgnored private(set) var traceId = ""
+    /// `host.now()` в момент `TRANSITION_STARTED` — от него считается `+<мс>` в журнале.
+    @ObservationIgnored private(set) var traceStartedAt = 0.0
+    /// События перехода ещё идут: между `TRANSITION_STARTED` и `TRANSITION_COMPLETED` / `TRANSITION_FAILED`.
+    @ObservationIgnored private(set) var traceActive = false
     @ObservationIgnored private var failed: String?
     @ObservationIgnored private var options: [TransitionPlan] = []
     @ObservationIgnored private var prefer: (pairKey: String, plan: TransitionPlan)?
@@ -304,7 +322,7 @@ final class BlendController {
         if started() {
             // очередь поменяли, пока B ещё не текущий: B уже не следующий — переход гасим
             if live?.promoted != true && c.b != pair?.b {
-                cancel()
+                cancel(reason: "очередь_изменена")
                 return false
             }
             return true
@@ -342,7 +360,8 @@ final class BlendController {
     }
 
     /// Отменить переход (перемотка, «Следующий», выключили): A возвращается, B затихает.
-    func cancel() {
+    /// `reason` — только для журнала (`TRANSITION_FAILED reason=…`).
+    func cancel(reason: String = "отмена") {
         guard let pair, let l = live else {
             reset()
             return
@@ -352,6 +371,8 @@ final class BlendController {
             wrapUp(Self.cancelSec)
             return
         }
+        flushStalls(l)
+        fail(reason)
         if let deckB = l.deckB {
             deckB.blendRamp(.gain(0, seconds: Self.cancelSec))
             later(Self.cancelSec) { [weak self] in self?.host.release(deckB) }
@@ -384,6 +405,8 @@ final class BlendController {
         pair.deckA.blendStart(nil, echoDelaySec: 0)
         l.deckB?.blendStart(nil, echoDelaySec: 0)
         l.deckB?.blendShift(1)
+        flushStalls(l)
+        fail("прервано")
         reset()
     }
 
@@ -393,7 +416,7 @@ final class BlendController {
         guard let pair, let l = live else { return false }
         if let deckB = l.deckB, deckB === deck, !l.promoted {
             failed = pair.pairKey
-            cancel()
+            cancel(reason: "ошибка_B")
             return true
         }
         if pair.deckA === deck && l.promoted {
@@ -508,15 +531,24 @@ final class BlendController {
 
     private func preroll() {
         guard let pair else { return }
+        // отложенное прошлого перехода (в т. ч. его `PROMOTE_COMPLETED` / `TRANSITION_COMPLETED`) — до нового ID
         flush()
+        traceActive = false
         phase = .prerolling
         let p = pair.plan
         host.blendNote("переход: \(p.kind.rawValue) · \(p.sync ? "синк" : "без синка") · тактов \(p.bars) · темп \(Int(p.tempoA.rounded()))→\(Int(p.tempoB.rounded())) ×\(p.beatRatio) · сдвиг тона \(String(format: "%.1f", p.shift))")
         current = BlendCurrent(from: pair.a, to: pair.b, plan: pair.plan)
-        live = Live(bar: barOfA(pair), lastNow: host.now())
+        let l = Live(bar: barOfA(pair), lastNow: host.now())
+        l.prerollAt = host.now()
+        live = l
+        traceId = BlendTrace.newId()
+        traceStartedAt = host.now()
+        traceActive = true
+        event("TRANSITION_STARTED", "kind=\(p.kind.rawValue) sync=\(p.sync ? 1 : 0) bars=\(p.bars) tempo=\(Int(p.tempoA.rounded()))→\(Int(p.tempoB.rounded())) shift=\(String(format: "%.1f", p.shift))")
         host.hold(true)
         let token = token
         let startSec = BlendTimeline.expectedB(pair.plan, pair.anB, bar: pair.bStartBar) / 1000
+        event("TRANSITION_PREROLL_STARTED", "startSec=\(String(format: "%.2f", max(0, startSec)))")
         host.load(pair.b, startSec: max(0, startSec)) { [weak self] deck in
             self?.loaded(token, deck)
         }
@@ -530,13 +562,18 @@ final class BlendController {
         }
         // не загрузился или загрузился, когда старт B уже прошёл, — обычная смена трека
         guard let deck, l.bar <= pair.bStartBar else {
+            let late = deck != nil
+            event("TRANSITION_PREROLL_COMPLETED", op: host.now() - l.prerollAt, "ok=0 reason=\(late ? "поздно" : "загрузка_не_вышла")")
             if let deck { host.release(deck) }
+            flushStalls(l)
+            fail(late ? "поздняя_загрузка" : "загрузка_B_не_вышла")
             failed = pair.pairKey
             reset()
             phase = .fallback
             onFallback?(Self.stat(of: pair.plan, pair.anA, pair.anB))
             return
         }
+        event("TRANSITION_PREROLL_COMPLETED", op: host.now() - l.prerollAt, "ok=1")
         l.deckB = deck
         pair.deckA.blendStart(
             BlendDeckProgram(curves: pair.curves, side: .a, gainMul: pair.gainMul, map: .a(pair.plan, pair.anA)),
@@ -576,6 +613,7 @@ final class BlendController {
             return
         }
         let secPerBar = advance(pair, l, now: now)
+        if !l.paused { progress(pair, l, now: now) }
         if !l.promoted { syncA(pair, bar: l.bar) }
         if !l.paused && !l.promoted { watchStall(&l.watchA, "A", pair.deckA, l, now: now) }
         guard let deckB = l.deckB else { return }
@@ -587,6 +625,10 @@ final class BlendController {
             if due { startB(pair, deckB, secPerBar: secPerBar) }
         }
         guard let after = live else { return }
+        if after.bPlaying && !after.crossfadeStarted && after.bar >= 0 {
+            after.crossfadeStarted = true
+            event("TRANSITION_CROSSFADE_STARTED", "bar=\(String(format: "%.2f", after.bar))")
+        }
         if after.bPlaying && !after.bRolling && !after.seeking { checkRolling(after, deckB, now: now) }
         if after.bPlaying && phase == .prerolling && after.bar >= min(0, pair.bStartBar) { phase = .running }
         if after.bPlaying && !after.promoted && after.bRolling {
@@ -600,6 +642,41 @@ final class BlendController {
         if let end = live, end.promoted, end.settleFrom == nil, end.bar >= pair.curves.endBar {
             wrapUp(Self.aRestSec)
         }
+    }
+
+    /// Событие перехода для журнала (docs/BLEND_DIAG.md): `op` — сколько длилась операция, с. Вне перехода молчит.
+    private func event(_ name: String, op: Double = 0, _ extra: String = "") {
+        guard traceActive else { return }
+        let ms = Int((max(0, op) * 1000).rounded())
+        host.blendEvent(name, extra.isEmpty ? "op=\(ms)" : "op=\(ms) \(extra)")
+    }
+
+    /// Переход не состоялся (или сорван): `TRANSITION_FAILED reason=…`, события на этом кончаются.
+    private func fail(_ reason: String) {
+        guard traceActive else { return }
+        event("TRANSITION_FAILED", op: host.now() - traceStartedAt, "reason=\(reason)")
+        traceActive = false
+    }
+
+    private func complete() {
+        guard traceActive else { return }
+        event("TRANSITION_COMPLETED", op: host.now() - traceStartedAt)
+        traceActive = false
+    }
+
+    /// `TRANSITION_CROSSFADE_PROGRESS` раз в секунду (с прогрева B тоже: по полю `phase` видно, что ещё грузим). Заменил
+    /// строку «сведение: …» из `PlaybackEngine.traceBlend`: те же фаза, сдвиг фазы и перемотки; деки — в снимке события.
+    private func progress(_ pair: Pair, _ l: Live, now: Double) {
+        guard traceActive, now - l.lastProgressAt >= 1 else { return }
+        l.lastProgressAt = now
+        let x = BlendMath.clamp(l.bar / max(1e-6, pair.curves.endBar), 0, 1)
+        let gainA = BlendTimeline.deckValue(pair.curves, side: .a, .gain, bar: l.bar, gainMul: pair.gainMul)
+        let gain = gainB(pair, bar: l.bar)
+        event("TRANSITION_CROSSFADE_PROGRESS", """
+        phase=\(phase.rawValue) bar=\(String(format: "%.2f", l.bar)) progress=\(String(format: "%.2f", x)) \
+        gainA=\(String(format: "%.2f", gainA)) gainB=\(String(format: "%.2f", gain)) \
+        phase_ms=\(Int(phaseErrMs.rounded())) seeks=\(l.seeks)
+        """)
     }
 
     /// Такт сейчас: до промоута — по A, после — по часам и темпу перехода. Возвращает секунд на такт.
@@ -624,7 +701,10 @@ final class BlendController {
     /// Каждая смена `AVPlayer.rate` на играющем деке — дыра в звуке (журнал сборки 1352: дек вставал на 160–490 мс
     /// на каждой ступеньке, это и есть «лесенка»), а плавный ход давал по шесть ступенек на дек. Поэтому оба дека
     /// идут на темпе A: A не трогаем вовсе, B с самого начала ставится на темп A (пока он тихий) и держит его до
-    /// конца перехода; свою скорость B берёт после перехода (`hold(false)` → `applyRate`) — одна ступенька.
+    /// конца перехода И ПОСЛЕ него: скорость B контроллер больше не пишет, плеер принимает её как есть (`hold(false)`).
+    /// Прежняя одна ступенька к собственной скорости B в момент передачи дека — и была обрывом звука ~100 мс
+    /// (запись `AVPlayer.rate` на единственном слышимом деке пересчитывает буфер); при одинаковом BPM ступеньки не было.
+    /// iPhone: скорость B после перехода не трогаем — менять в обоих местах (Android `BlendController.kt`).
     /// Менять только вместе с `docs/BLEND.md` §6 (на ПК плавный ход остаётся: `<audio>` дыр не даёт).
     static func heldTempo(_ plan: TransitionPlan) -> Double? {
         plan.sync ? plan.tempoA : nil
@@ -703,6 +783,7 @@ final class BlendController {
         l.bPlaying = true
         l.bStartedAt = now
         deck.play()
+        event("TRANSITION_SECOND_DECK_STARTED", "cue=\(l.cue) bar=\(String(format: "%.2f", l.bar))")
     }
 
     /// После cue-старта: время B пошло — меряем задержку старта (EWMA) и разрешаем следить за фазой.
@@ -829,28 +910,45 @@ final class BlendController {
         w.since = nil
         let ms = max(0, Int(((endAt - since) * 1000).rounded()))
         let rate = String(format: "%.3f", deck.rate)
-        host.blendNote("дек \(name) встал на \(ms) мс (скорость \(rate), перемоток \(l.seeks))")
+        // не через `event`: остановку могут дописать уже после конца перехода (`flushStalls` в `reset`)
+        host.blendEvent("DECK_STALL", "op=\(ms) deck=\(name) ms=\(ms) rate=\(rate) seeks=\(l.seeks)")
     }
 
-    /// B стал текущим: плеер принимает играющий дек; A догорает по кривой и через 300 мс освобождается.
+    /// B стал текущим: плеер принимает играющий дек; A догорает по кривой и освобождается через 300 мс — а у «Эха»
+    /// (`promoteBar < endBar`) его отпускает `wrapUp`: хвост эха A ещё звучит, пауза через 300 мс его оборвала бы.
     private func promote() {
         guard let pair, let l = live, let deckB = l.deckB else { return }
         let deckA = pair.deckA
+        event("TRANSITION_PROMOTING_STARTED", "bar=\(String(format: "%.2f", l.bar))")
+        event("PROMOTE_STARTED", "listened_ms=\(Int(((host.now() - l.bStartedAt) * 1000).rounded()))")
         flushStalls(l)
         l.promoted = true
+        l.promoteAt = host.now()
         phase = .promoting
         done = BlendDone(from: pair.a, to: pair.b, kind: pair.plan.kind, stat: Self.stat(of: pair.plan, pair.anA, pair.anB))
+        // B уже звучит — в снимке его `state` и `vol`
+        event("PROMOTE_NEW_DECK_ACTIVATED")
+        let switchStart = host.now()
         host.promote(deckB, listenedMs: (host.now() - l.bStartedAt) * 1000)
-        later(Self.cancelSec) { [weak self] in self?.releaseA(l, deckA) }
+        event("PROMOTE_PRIMARY_DECK_SWITCHED", op: host.now() - switchStart)
+        if pair.curves.promoteBar >= pair.curves.endBar {
+            later(Self.cancelSec) { [weak self] in self?.releaseA(l, deckA) }
+        }
     }
 
     private func releaseA(_ l: Live, _ deckA: any BlendDeckControl) {
         if l.aReleased { return }
         l.aReleased = true
         host.release(deckA)
+        event("PROMOTE_COMPLETED", op: host.now() - l.promoteAt)
+        // сведение уже доиграло (settle), ждали только отпускания A
+        if l.settled { complete() }
     }
 
-    /// Конец перехода: A уходит в тишину и отпускается, B — в нейтраль и к своей скорости.
+    /// Конец перехода: A уходит в тишину и отпускается, B — в нейтраль. Скорость B НЕ пишем: он доигрывает трек на
+    /// темпе, на котором его свели. Каждая запись `AVPlayer.rate` на играющем деке — обрыв звука на 100–500 мс (раньше
+    /// тут была ступенька к собственной скорости B — «дыра в момент передачи дека», 1.0.1).
+    /// iPhone: скорость B после перехода не трогаем — менять в обоих местах (Android `BlendController.kt`).
     private func wrapUp(_ sec: Double) {
         guard let pair, let l = live else { return }
         let deckA = pair.deckA
@@ -864,7 +962,6 @@ final class BlendController {
             let trim = BlendTimeline.trim(pair.curves, side: .b, bar: l.bar, gainMul: pair.gainMul)
             deckB.blendRamp(.values(pair.curves.rest.with(.gain, trim), seconds: sec))
             if trim != 1 { deckB.blendRamp(.gain(1, seconds: Self.gainSettleSec)) }
-            setRate(deckB, pair.soundB.rate, immediate: true)
         }
         host.hold(false)
         l.settleFrom = host.now()
@@ -906,11 +1003,13 @@ final class BlendController {
     @discardableResult
     private func drop() -> Bool {
         if let deckB = live?.deckB { host.release(deckB) }
+        fail("сброс_плана")
         reset()
         return false
     }
 
     private func reset() {
+        let ended = live
         if let l = live { flushStalls(l) }
         let held = live != nil && live?.settleFrom == nil
         token += 1
@@ -921,6 +1020,14 @@ final class BlendController {
         phase = .idle
         phaseErrMs = 0
         if held { host.hold(false) }
+        // конец перехода: B в нейтрали, удержание снято. Не отпущен A — `TRANSITION_COMPLETED` напишет `releaseA`
+        if traceActive, let ended {
+            if ended.promoted, !ended.aReleased {
+                ended.settled = true
+            } else {
+                complete()
+            }
+        }
     }
 
     /// Скорость дека. Плавная смена темпа по плану («лесенка», жалоба владельца 2026-12-13 в четвёртый раз): каждая запись

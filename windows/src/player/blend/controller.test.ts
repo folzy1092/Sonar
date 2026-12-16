@@ -5,7 +5,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { BlendAnalysis } from './analysis'
 import type { ChainLike } from './automation'
-import { BLEND_DEFAULTS, type BlendDeck, BlendController, type BlendSettings, type MediaLike, startBar } from './controller.svelte'
+import {
+  BLEND_DEFAULTS,
+  type BlendDeck,
+  BlendController,
+  type BlendEventInfo,
+  type BlendSettings,
+  type MediaLike,
+  startBar,
+} from './controller.svelte'
+import { curvesFor } from './curves'
 import { BEATS_PER_BAR, type Phrase } from './structure'
 
 const STEP = 0.05
@@ -47,7 +56,16 @@ class TimelineParam {
 
 class FakeMedia implements MediaLike {
   currentTime = 0
-  playbackRate = 1
+  /** Каждая запись скорости — в журнал теста (прыжки слышимого дека). */
+  rateWrites: { from: number; to: number }[] = []
+  private rate = 1
+  get playbackRate() {
+    return this.rate
+  }
+  set playbackRate(v: number) {
+    this.rateWrites.push({ from: this.rate, to: v })
+    this.rate = v
+  }
   preservesPitch = true
   paused = true
   play() {
@@ -109,6 +127,16 @@ interface Setup {
   loudB?: number
   /** Тональность B (у A — 0): другая даёт сдвиг тона, который снимается после перехода. */
   keyB?: number
+  /** Свой звук B («Для этого трека»). */
+  soundB?: { rate: number; pitch: number; linked: boolean }
+}
+
+interface Ev {
+  name: string
+  extra: string
+  info?: BlendEventInfo<{ ref: string }, Deck>
+  /** Сколько раз к этому событию записали скорость B. */
+  bWrites: number
 }
 
 function setup(over: Setup = {}) {
@@ -144,13 +172,14 @@ function setup(over: Setup = {}) {
     released: [] as Deck[],
     held: [] as boolean[],
     loads: 0,
+    events: [] as Ev[],
   }
   const ctl = new BlendController<Track, Deck>({
     now: clock,
     nyquist: NYQUIST,
     settings: () => ({ ...BLEND_DEFAULTS, type: 'bass', ...over.settings }),
     analysis: (ref) => analyses.get(ref) ?? null,
-    sound: async () => ({ rate: 1, pitch: 0, linked: false }),
+    sound: async () => over.soundB ?? { rate: 1, pitch: 0, linked: false },
     load: (_t, startSec) => {
       log.loads++
       const deck = makeDeck()
@@ -160,15 +189,19 @@ function setup(over: Setup = {}) {
       return new Promise<Deck>((r) => setTimeout(() => r(deck), over.loadDelaySec! * 1000))
     },
     promote: (deck, listenedMs) => log.promoted.push({ deck, listenedMs }),
-    release: (deck) => {
+    release: (deck, onStep) => {
       deck.el.pause()
+      onStep?.('stopped', 1)
       log.released.push(deck)
+      onStep?.('released', 2)
     },
     hold: (on) => log.held.push(on),
+    event: (name, extra, info) => log.events.push({ name, extra, info, bWrites: info?.deckB?.el.rateWrites.length ?? 0 }),
   })
   const deckA = makeDeck()
   deckA.el.paused = false
   const durMs = analyses.get('a')!.durationMs
+  const frozen = new Set<Deck>()
   let enabled = true
   let nextRef = 'b'
   let current: Deck = deckA
@@ -189,7 +222,7 @@ function setup(over: Setup = {}) {
   async function advance(sec: number) {
     for (let i = 0; i < Math.round(sec / STEP); i++) {
       now += STEP
-      for (const d of decks) if (!d.el.paused) d.el.currentTime += STEP * d.el.playbackRate
+      for (const d of decks) if (!d.el.paused && !frozen.has(d)) d.el.currentTime += STEP * d.el.playbackRate
       if (current === deckA) consider()
       await vi.advanceTimersByTimeAsync(STEP * 1000)
       const last = log.promoted.at(-1)
@@ -230,6 +263,8 @@ function setup(over: Setup = {}) {
     toPreroll,
     consider,
     clock,
+    /** Время файла дека встало (`waiting` на ровном месте) — для `DECK_STALL`. */
+    freeze: (d: Deck, on: boolean) => (on ? frozen.add(d) : frozen.delete(d)),
     setEnabled: (v: boolean) => (enabled = v),
     setNext: (ref: string) => (nextRef = ref),
   }
@@ -542,5 +577,140 @@ describe('BlendController', () => {
     await s.advance(STEP)
     expect(s.ctl.phase).toBe('idle')
     expect(s.log.held).toEqual([true, false])
+  })
+  it('синк с разным BPM: после промоута контроллер не пишет скорость B ни разу, до него — без скачков больше поправки фазы', async () => {
+    const s = setup({ bpmB: 124, soundB: { rate: 1.07, pitch: 0, linked: false } })
+    await s.toPreroll()
+    await s.until(s.bPlaying)
+    const b = s.deckB()!.el
+    const first = b.rateWrites.length
+    // перед самым промоутом B чуть отстал: идёт подстройка фазы, скорость B не равна своей — как раз момент прыжка
+    const endMs = s.ctl.current!.plan.endAMs
+    let nudged = false
+    await s.until(() => {
+      if (!nudged && s.deckA.el.currentTime * 1000 >= endMs - 400) {
+        nudged = true
+        b.currentTime -= 0.04
+      }
+      return s.log.promoted.length > 0
+    })
+    expect(nudged).toBe(true)
+    await s.until(() => s.ctl.phase === 'idle')
+    // с первого слышимого B до промоута: только подстройка к сетке (поправка фазы до 2 %)
+    const atPromote = s.log.events.find((e) => e.name === 'PROMOTE_NEW_DECK_ACTIVATED')!.bWrites
+    expect(atPromote).toBeGreaterThan(first)
+    for (const w of b.rateWrites.slice(first, atPromote)) expect(Math.abs(w.to - w.from)).toBeLessThanOrEqual(0.03)
+    // промоут, wrapUp и снятие сдвига: скорость слышимого B контроллер не трогает — к своей её выводит хост плавно
+    expect(b.rateWrites).toHaveLength(atPromote)
+    expect(s.log.held).toEqual([true, false])
+  })
+
+  it('журнал: один id на весь переход, события передачи дека идут по порядку', async () => {
+    const s = setup()
+    await s.toPreroll()
+    await s.until(() => s.ctl.phase === 'idle')
+    await s.advance(1.5)
+    const names = s.log.events.map((e) => e.name)
+    const ids = new Set(s.log.events.map((e) => e.info?.id))
+    expect(ids.size).toBe(1)
+    expect([...ids][0]).toMatch(/^t\d+-[0-9a-f]{4}$/)
+    const order = [
+      'TRANSITION_STARTED',
+      'TRANSITION_PREROLL_STARTED',
+      'TRANSITION_PREROLL_COMPLETED',
+      'TRANSITION_SECOND_DECK_STARTED',
+      'TRANSITION_CROSSFADE_STARTED',
+      'TRANSITION_PROMOTING_STARTED',
+      'PROMOTE_STARTED',
+      'PROMOTE_NEW_DECK_ACTIVATED',
+      'PROMOTE_PRIMARY_DECK_SWITCHED',
+      'PROMOTE_OLD_DECK_STOPPED',
+      'PROMOTE_OLD_DECK_RELEASED',
+      'PROMOTE_COMPLETED',
+    ]
+    // без сдвига тона переход закрывается сразу после wrapUp, а A отпускается чуть позже: порядок между ними не важен
+    expect(names).toContain('TRANSITION_COMPLETED')
+    const at = order.map((n) => names.indexOf(n))
+    expect(at.every((k) => k >= 0)).toBe(true)
+    expect(at).toEqual([...at].sort((x, y) => x - y))
+    // прогресс идёт раз в секунду, пока сводим громкости: ни одного дубля подряд на одной секунде
+    expect(names).toContain('TRANSITION_CROSSFADE_PROGRESS')
+    const progress = s.log.events.find((e) => e.name === 'TRANSITION_CROSSFADE_PROGRESS')!
+    expect(progress.extra).toMatch(/bar=-?[\d.]+ progress=[\d.]+ gainA=[\d.]+ gainB=[\d.]+/)
+    // active: до передачи A, после — B
+    const ev = (n: string) => s.log.events.find((e) => e.name === n)!.info!
+    expect([ev('PROMOTE_NEW_DECK_ACTIVATED').activeFrom, ev('PROMOTE_NEW_DECK_ACTIVATED').activeTo]).toEqual(['A', 'A'])
+    expect([ev('PROMOTE_PRIMARY_DECK_SWITCHED').activeFrom, ev('PROMOTE_PRIMARY_DECK_SWITCHED').activeTo]).toEqual(['A', 'B'])
+    expect(ev('PROMOTE_OLD_DECK_STOPPED').opMs).toBe(1)
+    expect(ev('PROMOTE_OLD_DECK_RELEASED').opMs).toBe(2)
+    expect(ev('TRANSITION_COMPLETED').activeTo).toBe('B')
+    // времена не убывают
+    const since = s.log.events.map((e) => e.info!.sinceMs)
+    expect(since).toEqual([...since].sort((x, y) => x - y))
+  })
+
+  it('эхо: хвост A не режется через 300 мс после промоута — A отпускает wrapUp', async () => {
+    const s = setup({ settings: { type: 'echo' } })
+    await s.toPreroll()
+    const plan = s.ctl.current!.plan
+    const curves = curvesFor(plan, NYQUIST)
+    expect(curves.promoteBar).toBeLessThan(curves.endBar)
+    await s.until(() => s.log.promoted.length > 0)
+    expect(s.log.held).toEqual([true])
+    await s.advance(0.5)
+    // раньше A отпускался ровно здесь — и эхо обрывалось
+    expect(s.log.released).not.toContain(s.deckA)
+    expect(s.log.events.some((e) => e.name === 'PROMOTE_OLD_DECK_STOPPED')).toBe(false)
+    await s.until(() => s.log.held.length === 2)
+    await s.advance(1.1)
+    expect(s.log.released).toContain(s.deckA)
+    expect(s.log.events.some((e) => e.name === 'PROMOTE_COMPLETED')).toBe(true)
+  })
+
+  it('отмена до промоута — TRANSITION_FAILED с причиной и тем же id', async () => {
+    const s = setup()
+    await s.toPreroll()
+    await s.until(s.bPlaying)
+    s.ctl.cancel()
+    const failed = s.log.events.filter((e) => e.name === 'TRANSITION_FAILED')
+    expect(failed).toHaveLength(1)
+    expect(failed[0].extra).toContain('reason=отмена')
+    expect(failed[0].info!.id).toBe(s.log.events[0].info!.id)
+    expect(s.log.events.some((e) => e.name === 'TRANSITION_COMPLETED')).toBe(false)
+  })
+
+  it('ошибка B и поздняя загрузка — TRANSITION_FAILED с причиной', async () => {
+    const s = setup()
+    await s.toPreroll()
+    await s.until(s.bPlaying)
+    s.ctl.onDeckError(s.deckB()!.el)
+    expect(s.log.events.filter((e) => e.name === 'TRANSITION_FAILED').map((e) => e.extra)).toEqual([expect.stringContaining('reason=ошибка B')])
+
+    const late = setup({ loadDelaySec: 12 })
+    await late.toPreroll()
+    await late.until(() => late.ctl.phase === 'fallback')
+    const names = late.log.events.map((e) => e.name)
+    expect(names).toContain('TRANSITION_PREROLL_COMPLETED')
+    const done = late.log.events.find((e) => e.name === 'TRANSITION_PREROLL_COMPLETED')!
+    expect(done.extra).toContain('ok=0')
+    expect(late.log.events.at(-1)!.name).toBe('TRANSITION_FAILED')
+    expect(late.log.events.at(-1)!.extra).toContain('reason=поздняя загрузка')
+  })
+
+  it('DECK_STALL: время B стоит ≥150 мс при играющем деке — строка, потом итог', async () => {
+    const s = setup()
+    await s.toPreroll()
+    await s.until(s.bPlaying)
+    await s.advance(0.3)
+    expect(s.log.events.some((e) => e.name === 'DECK_STALL')).toBe(false)
+    s.freeze(s.deckB()!, true)
+    await s.advance(0.5)
+    const stalls = () => s.log.events.filter((e) => e.name === 'DECK_STALL')
+    expect(stalls()).toHaveLength(1)
+    expect(stalls()[0].extra).toMatch(/^deck=B ms=\d+ rate=[\d.]+ ongoing=1$/)
+    s.freeze(s.deckB()!, false)
+    await s.advance(0.2)
+    expect(stalls()).toHaveLength(2)
+    expect(Number(/ms=(\d+)/.exec(stalls()[1].extra)![1])).toBeGreaterThanOrEqual(300)
   })
 })

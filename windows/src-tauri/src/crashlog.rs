@@ -18,10 +18,13 @@ use std::sync::{Mutex, OnceLock};
 const MAX_LOG: u64 = 1_048_576;
 /// Ошибок интерфейса за сессию пишем не больше — одна ошибка в цикле не должна забить диск.
 const MAX_FRONT_ERRORS: usize = 60;
+/// Строк журнала сведения (уровень info) за сессию — своя копилка, чтобы они не вытеснили ошибки из файла (`MAX_LOG`).
+const MAX_FRONT_INFO: usize = 4000;
 
 static DIR: OnceLock<PathBuf> = OnceLock::new();
 static FILE: Mutex<Option<std::fs::File>> = Mutex::new(None);
 static FRONT_ERRORS: AtomicUsize = AtomicUsize::new(0);
+static FRONT_INFO: AtomicUsize = AtomicUsize::new(0);
 
 fn path(name: &str) -> Option<PathBuf> {
   DIR.get().map(|d| d.join(name))
@@ -116,11 +119,16 @@ fn is_benign(msg: &str) -> bool {
   BENIGN_UI.iter().any(|b| msg.contains(b))
 }
 
+/// Уровень строки журнала — после метки времени (`HH:MM:SS.mmm LEVEL …`), а не где-то в тексте: в названии трека
+/// из строки уровня INFO может оказаться слово «ERROR», это не ошибка.
+fn has_level(line: &str, level: &str) -> bool {
+  line.get(13..).is_some_and(|rest| rest.strip_prefix(level).is_some_and(|r| r.starts_with(' ')))
+}
+
 /// Разобрать прошлый журнал: сколько ошибок, было ли падение, последняя ошибка.
 pub fn summarize(log: &str) -> Pending {
-  let crashed = log.contains(" PANIC ");
-  let errors: Vec<&str> =
-    log.lines().filter(|l| (l.contains(" ERROR ") || l.contains(" PANIC ")) && !is_benign(l)).collect();
+  let crashed = log.lines().any(|l| has_level(l, "PANIC"));
+  let errors: Vec<&str> = log.lines().filter(|l| (has_level(l, "ERROR") || has_level(l, "PANIC")) && !is_benign(l)).collect();
   let last = errors.last().map(|l| l.get(13..).unwrap_or(l).trim().chars().take(140).collect()).unwrap_or_default();
   Pending { crashed, errors: errors.len(), last }
 }
@@ -167,8 +175,16 @@ pub fn frontend(level: &str, msg: &str) {
   if is_benign(msg) {
     return;
   }
-  let level = if level == "error" { "ERROR" } else { "WARN" };
+  let level = match level {
+    "error" => "ERROR",
+    "info" => "INFO",
+    _ => "WARN",
+  };
   if level == "ERROR" && FRONT_ERRORS.fetch_add(1, Ordering::Relaxed) >= MAX_FRONT_ERRORS {
+    return;
+  }
+  // информационное (журнал сведения) — не ошибка: не считается в плашке отчёта, но и не безразмерное
+  if level == "INFO" && FRONT_INFO.fetch_add(1, Ordering::Relaxed) >= MAX_FRONT_INFO {
     return;
   }
   write(level, &format!("[ui] {msg}"));
@@ -425,5 +441,14 @@ mod tests {
     assert_eq!(summarize(log).errors, 0);
     assert!(is_benign("ResizeObserver loop completed with undelivered notifications."));
     assert!(!is_benign("TypeError: x is undefined"));
+  }
+
+  #[test]
+  fn blend_info_lines_are_not_errors() {
+    // уровень INFO из журнала сведения: ни слово ERROR / PANIC в названии трека, ни сам журнал плашку не вызывают
+    let log = "12:00:00.000 INFO  Sonar\n12:00:01.000 INFO  [ui] BLEND TRANSITION_FAILED id=t1-ab12 +900 op=0 active=A→A decks=1 | A: \"Song ERROR Remix\" — PANIC state=playing | B: state=none | reason=отмена\n12:00:02.000 INFO  [ui] BLEND TRANSITION_STARTED id=t2-cd34 +0 op=0";
+    assert_eq!(summarize(log), Pending { crashed: false, errors: 0, last: String::new() });
+    let real = format!("{log}\n12:00:03.000 ERROR [ui] TypeError: x");
+    assert_eq!(summarize(&real).errors, 1);
   }
 }

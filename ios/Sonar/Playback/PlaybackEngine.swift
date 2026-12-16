@@ -139,8 +139,6 @@ final class PlaybackEngine {
     /// Две деки, как на ПК: играет `player`, во второй ждёт следующий трек для кроссфейда (или затихает
     /// ушедший). Без кроссфейда вторая не используется — следующий стоит в очереди той же деки (бесшовно).
     @ObservationIgnored private let decks = [AVQueuePlayer(), AVQueuePlayer()]
-    /// Когда последний раз писали строку сведения в журнал (`traceBlend`).
-    @ObservationIgnored fileprivate var blendTraceAt: Double = 0
     @ObservationIgnored private var active = 0
     private var player: AVQueuePlayer { decks[active] }
     private var standby: AVQueuePlayer { decks[1 - active] }
@@ -250,7 +248,23 @@ final class PlaybackEngine {
         return controller
     }()
     @ObservationIgnored private var blendHold = false
+    /// B уже стал текущим (`promote`), а удержание ещё не снято: дек B играет на скорости сведения.
+    @ObservationIgnored private var blendPromoted = false
+    /// Человек сам менял скорость, пока шёл переход: на `hold(false)` его выбор применяется (как раньше).
+    @ObservationIgnored private var userRateInHold = false
+    /// `rate` — скорость, на которой дек остался после сведения (`hold(false)`), а не сохранённая скорость трека:
+    /// `soundRate` (запись в звук трека при правке EQ / тона) берёт тогда скорость трека, а не сведения.
+    @ObservationIgnored private var rateFromBlend = false
     @ObservationIgnored private var blendDecks: [ObjectIdentifier: BlendPlayerDeck] = [:]
+    /// Журнал переходов (docs/BLEND_DIAG.md): какой физический дек в этом переходе «A» и что в деках по ref.
+    @ObservationIgnored fileprivate var traceDeckA = 0
+    @ObservationIgnored fileprivate var traceRefA = ""
+    @ObservationIgnored fileprivate var traceRefB = ""
+    /// Какой дек («A» / «B») плеер считал текущим на прошлом событии — для `active=<до>→<после>`.
+    @ObservationIgnored fileprivate var traceActiveBefore = "A"
+    @ObservationIgnored fileprivate var traceReleased = [false, false]
+    @ObservationIgnored fileprivate var traceWatchA = BlendRenderWatch()
+    @ObservationIgnored fileprivate var traceWatchB = BlendRenderWatch()
 
     init() {
         waveMode = WaveMode.stored(SettingsStore.shared.string("wave.mode"))
@@ -499,10 +513,15 @@ final class PlaybackEngine {
         applyTrackSound(for: current?.ref)
     }
 
-    private func applyRate(_ value: Float) {
+    /// `user: false` — скорость ставит сам плеер при смене трека (`applyTrackSound`), а не человек.
+    private func applyRate(_ value: Float, user: Bool = true) {
         rate = (min(2, max(0.5, value)) * 100).rounded() / 100
+        // любая запись скорости — уже не «скорость от сведения»
+        rateFromBlend = false
         // скоростью дек сейчас правит сведение — вернётся в `hold(false)`
         guard !blendHold else {
+            // выбор человека во время перехода применим при `hold(false)`; скорость нового трека — нет (дек идёт на темпе сведения)
+            if user { userRateInHold = true }
             nowPlaying.update()
             return
         }
@@ -538,7 +557,8 @@ final class PlaybackEngine {
     /// Связать тон со скоростью. Отвязали — тон остаётся тем, что звучал, и дальше двигается сам.
     func setPitchLinked(_ on: Bool) {
         guard on != pitchLinked else { return }
-        if !on { pitch = TrackSound.linkedSemitones(soundRate) }
+        // тон «как звучал» — от скорости, на которой дек реально идёт (после сведения она не равна скорости трека)
+        if !on { pitch = TrackSound.linkedSemitones(rateFromBlend ? Double(rate) : soundRate) }
         pitchLinked = on
         applyTempo()
         persistTempo()
@@ -611,6 +631,9 @@ final class PlaybackEngine {
 
     /// Новый трек: свой звук — звучит он; иначе общие тон и реверб и 1× (SPEC §4.3).
     private func applyTrackSound(for ref: String?) {
+        // новый трек: прежний выбор скорости человека и «скорость от сведения» к нему не относятся
+        userRateInHold = false
+        rateFromBlend = false
         if let ref, let sound = LibraryStore.shared.sound(for: ref) {
             hasTrackSound = true
             pitch = sound.pitch
@@ -618,7 +641,7 @@ final class PlaybackEngine {
             reverb = sound.reverb
             space = sound.space
             trackEq = sound.eq
-            applyRate(Float(sound.rate))
+            applyRate(Float(sound.rate), user: false)
         } else {
             let settings = SettingsStore.shared
             hasTrackSound = false
@@ -627,10 +650,10 @@ final class PlaybackEngine {
             pitchLinked = settings.bool("player.pitch_linked")
             reverb = settings.double("player.reverb")
             space = SpaceParams.clamp(settings.double("audio.space"))
-            applyRate(1)
+            applyRate(1, user: false)
         }
         // в комнате скорость ведут часы сервера, а не звук трека
-        if inRoom { applyRate(RoomRules.rate(own: rate, inRoom: true, roomRate: roomRate)) }
+        if inRoom { applyRate(RoomRules.rate(own: rate, inRoom: true, roomRate: roomRate), user: false) }
         applyTempo()
     }
 
@@ -652,7 +675,10 @@ final class PlaybackEngine {
 
     /// Скорость звука трека для записи: в комнате `rate` — комнатная, пишем сохранённую скорость трека (или 1×).
     private var soundRate: Double {
-        RoomRules.soundRate(current: rate, inRoom: inRoom, saved: current.flatMap { LibraryStore.shared.sound(for: $0.ref)?.rate })
+        let saved = current.flatMap { LibraryStore.shared.sound(for: $0.ref)?.rate }
+        // дек доигрывает на скорости сведения (`hold(false)`), это не выбор человека — в трек её не пишем
+        if rateFromBlend { return saved ?? 1 }
+        return RoomRules.soundRate(current: rate, inRoom: inRoom, saved: saved)
     }
 
     private func persistTempo() {
@@ -1934,33 +1960,93 @@ extension PlaybackEngine: BlendHost {
         ProcessInfo.processInfo.systemUptime
     }
 
-    /// Журнал перехода раз в секунду: громкость, скорость и состояние обоих деков. Жалоба владельца 2026-12-03 —
-    /// при сведении звук ~7 с то есть, то пропадает «ёлочкой»; по коду корень не найден, нужен лог с телефона.
-    /// Зовёт тик контроллера (`BlendHost.trace`, 50 мс) — не тик текущего дека, тот при паузе молчит.
+    /// Тик контроллера (`BlendHost.trace`, 50 мс) — не тик текущего дека, тот при паузе молчит. Журнал перехода пишет
+    /// сам контроллер событиями (`blendEvent`, docs/BLEND_DIAG.md), здесь — только монитор рендера: дырки между
+    /// блоками тапа (`AUDIO_GAP`) и перестройка графа (`AUDIO_GRAPH_RESET`) собираются со звукового потока.
     func trace() {
         traceBlend()
     }
 
     fileprivate func traceBlend() {
-        // и на прогреве: «ждёт(...)» второго дека до старта перехода — то, что нужно в логе
+        // и на прогреве: второй дек до старта перехода тоже под наблюдением
         guard blend.isActive || blend.phase == .prerolling else { return }
-        let now = ProcessInfo.processInfo.systemUptime
-        guard now - blendTraceAt >= 1 else { return }
-        blendTraceAt = now
-        func describe(_ p: AVQueuePlayer) -> String {
-            let status: String
-            switch p.timeControlStatus {
-            case .playing: status = "играет"
-            case .paused: status = "пауза"
-            case .waitingToPlayAtSpecifiedRate: status = "ждёт(\(p.reasonForWaitingToPlay?.rawValue ?? "-"))"
-            @unknown default: status = "?"
+        let clock = BlendClock.now()
+        for (index, watch) in [(traceDeckA, traceWatchA), (1 - traceDeckA, traceWatchB)] {
+            let label = index == traceDeckA ? "A" : "B"
+            let p = decks[index]
+            let playing = p.timeControlStatus == .playing
+            let deck = p.currentItem.flatMap { blendDecks[ObjectIdentifier($0)] }
+            // без дека или у HLS тапа нет — монитору нечего забирать
+            guard let deck, !deck.hls else {
+                watch.skip(playing: playing, now: clock)
+                continue
             }
-            let t = p.currentTime().seconds
-            let hls = p.currentItem.flatMap { blendDecks[ObjectIdentifier($0)] }.map { $0.hls ? " hls \(String(format: "%.2f", $0.hlsGain))" : "" } ?? " без дека"
-            return "громк \(String(format: "%.2f", p.volume)) скор \(String(format: "%.2f", p.rate)) \(status) t \(t.isFinite ? String(format: "%.1f", t) : "-")\(hls)"
+            for note in watch.drain(deck.dsp, deck: label, playing: playing, now: clock) {
+                blendEvent(note.name, note.extra)
+            }
         }
-        // player — текущий дек: после промоута это уже B
-        CrashLog.note("сведение: \(blend.phase) · фаза \(Int(blend.phaseErrMs)) мс · перемоток \(blend.seekCount) · текущий[\(describe(player))] · второй[\(describe(standby))] · деков \(blendDecks.count)")
+    }
+
+    /// Строка журнала перехода: `BLEND <EVENT> id=… +ms op=… active=… decks=… | A: … | B: … [| extra]`.
+    func blendEvent(_ name: String, _ extra: String) {
+        if name == "TRANSITION_STARTED" {
+            traceDeckA = active
+            traceRefA = blend.current?.from ?? ""
+            traceRefB = blend.current?.to ?? ""
+            traceActiveBefore = "A"
+            traceReleased = [false, false]
+        }
+        let split = BlendTrace.splitOp(extra)
+        let activeAfter = active == traceDeckA ? "A" : "B"
+        let a = blendDeckSnapshot(index: traceDeckA, ref: traceRefA)
+        let b = blendDeckSnapshot(index: 1 - traceDeckA, ref: traceRefB)
+        let sinceMs = Int(((now() - blend.traceStartedAt) * 1000).rounded())
+        CrashLog.note(BlendTrace.line(
+            name, id: blend.traceId, sinceMs: sinceMs, opMs: split.op, activeBefore: traceActiveBefore,
+            activeAfter: activeAfter, decks: [a, b].filter(\.playing).count, a: BlendTrace.describe(a),
+            b: BlendTrace.describe(b), extra: split.rest
+        ))
+        traceActiveBefore = activeAfter
+    }
+
+    /// Снимок физического дека `index` с треком `ref` (без секретов и ссылок потока).
+    fileprivate func blendDeckSnapshot(index: Int, ref: String) -> BlendDeckSnapshot {
+        let p = decks[index]
+        var s = BlendDeckSnapshot()
+        guard !ref.isEmpty else { return s }
+        let track = BlendAnalysisHub.shared.trackOf(ref)
+        s.ref = ref
+        s.title = track?.title
+        s.artist = track?.artist
+        s.bpm = BlendAnalysisHub.shared.peek(ref)?.bpm
+        var via: ServiceID?
+        if ref == current?.ref {
+            via = servedBy
+        } else if let next = preloaded, order.indices.contains(next.pos), tracks[order[next.pos]].ref == ref {
+            via = next.via?.service
+        }
+        if let via, via != ServiceRegistry.service(of: ref) { s.via = via }
+        guard let item = p.currentItem else {
+            s.state = traceReleased[index] ? "released" : "none"
+            return s
+        }
+        let t = p.currentTime().seconds
+        s.pos = t.isFinite ? t : nil
+        let d = item.duration.seconds
+        s.dur = d.isFinite && d > 0 ? d : nil
+        s.rate = Double(p.rate)
+        s.vol = Double(p.volume)
+        switch p.timeControlStatus {
+        case .playing:
+            s.state = "playing"
+            s.playing = true
+        case .paused: s.state = "paused"
+        case .waitingToPlayAtSpecifiedRate:
+            s.state = item.isPlaybackBufferEmpty ? "buffering" : "waiting(\(p.reasonForWaitingToPlay?.rawValue ?? "-"))"
+        @unknown default: s.state = "none"
+        }
+        if blendDecks[ObjectIdentifier(item)]?.hls == true { s.render = "нет(HLS)" }
+        return s
     }
 
     func after(_ sec: Double, _ run: @escaping @MainActor () -> Void) -> BlendTimer {
@@ -2068,6 +2154,7 @@ extension PlaybackEngine: BlendHost {
         preloadStatus = nil
         active = 1 - active
         advance(to: next)
+        blendPromoted = true
         self.listenedMs = listenedMs
         isPlaying = true
         updateFades()
@@ -2083,21 +2170,60 @@ extension PlaybackEngine: BlendHost {
             preloaded = nil
             preloadStatus = nil
         }
-        deck.stop()
+        let started = now()
+        let index = decks.firstIndex { $0 === deck.player }
         // текущий трек не трогаем: отпускают только ушедший A или так и не ставший текущим B
         if deck.item !== currentItem {
-            if deck.player.currentItem === deck.item { deck.player.pause() }
+            // Сначала пауза, потом `stop()`: `stop` кладёт цепочку тапа в обход (громкость 1) — пока дек ещё играет,
+            // тап между этими двумя вызовами мог отдать блок уходящего A на полной громкости (щелчок после промоута).
+            if deck.player.currentItem === deck.item {
+                deck.player.pause()
+                if deck.hls { deck.player.volume = 0 }
+            }
+            deck.stop()
+            if blend.traceActive, let index, index == traceDeckA {
+                blendEvent("PROMOTE_OLD_DECK_STOPPED", "op=\(Int(((now() - started) * 1000).rounded()))")
+            }
             deck.player.remove(deck.item)
+            if let index { traceReleased[index] = true }
+            blendDecks[ObjectIdentifier(deck.item)] = nil
+            if blend.traceActive, let index, index == traceDeckA {
+                blendEvent("PROMOTE_OLD_DECK_RELEASED", "op=\(Int(((now() - started) * 1000).rounded()))")
+            }
+            return
         }
+        deck.stop()
         blendDecks[ObjectIdentifier(deck.item)] = nil
     }
 
     func hold(_ on: Bool) {
         guard on != blendHold else { return }
         blendHold = on
-        guard !on else { return }
-        // переход кончился: скорость и тон — снова те, что выбраны для текущего трека
-        applyRate(rate)
+        guard !on else {
+            blendPromoted = false
+            userRateInHold = false
+            return
+        }
+        // Переход кончился. Скорость дека тут НЕ пишем: каждая запись `AVPlayer.rate` на играющем деке заново оценивает
+        // буфер и роняет звук на сотни мс (журнал сборки 1352) — после промоута это был обрыв ~100 мс.
+        let chosen = userRateInHold
+        userRateInHold = false
+        if chosen {
+            // человек сам менял скорость во время перехода — его действие, применяем как раньше
+            applyRate(rate)
+        } else if blendPromoted {
+            // B доигрывает на скорости, на которой его свели: принимаем её как есть, без округления
+            // (от `rate` считается `rateA` следующего плана) и без записи в плеер
+            rate = player.defaultRate
+            rateFromBlend = abs(Double(rate) - (current.flatMap { LibraryStore.shared.sound(for: $0.ref)?.rate } ?? 1)) > 1e-3
+            nowPlaying.update()
+        } else if abs(Double(player.defaultRate) - Double(rate)) > Double(rate) * BlendController.rateEpsRel {
+            // переход сорван, A играл дальше: скорость вернулась из-за правки больше 0,3 % — возвращаем
+            applyRate(rate)
+        } else {
+            nowPlaying.update()
+        }
+        blendPromoted = false
         applyTempo()
     }
 }

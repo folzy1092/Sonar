@@ -8,11 +8,12 @@ import { api, type StreamUrl, type Track, type TrackSound } from '../../lib/api'
 import { settings } from '../../lib/settings.svelte'
 import { tempo } from '../tempo.svelte'
 import type { BlendAnalysis } from './analysis'
-import type { BlendHost, BlendSettings, OwnSound } from './controller.svelte'
+import type { BlendEventInfo, BlendHost, BlendSettings, OwnSound } from './controller.svelte'
 import { restDeck } from './automation'
 import type { DeckChain } from './deck-chain'
 import { blendRatings } from './ratings.svelte'
 import { blendSettings } from './settings'
+import { type DeckSnap, formatEvent, writeTrace } from './trace'
 
 export interface PlayerDeck {
   el: HTMLAudioElement
@@ -33,6 +34,10 @@ export interface HostSide {
   deckError(el: HTMLAudioElement): void
   /** Поток в дек на паузе с позиции `atSec` (hls.js или файл) — тот же путь, что у своего дека плеера. */
   mount(el: HTMLAudioElement, stream: StreamUrl, atSec: number): Promise<Hls | null>
+  /** Для журнала перехода: `playing` / `paused` / `waiting(<причина>)` / `buffering` по событиям элемента. */
+  deckState?(el: HTMLAudioElement): string
+  /** Для журнала: сервис резерва, если трек этого дека играет не со своего; иначе `null`. */
+  via?(el: HTMLAudioElement): string | null
 }
 
 /** Сколько ждать, пока B будет готов играть, мс: дольше — переход не успеет, будет кроссфейд. */
@@ -103,15 +108,50 @@ function ready(el: HTMLAudioElement, hls: Hls | null): Promise<void> {
 export function createBlendHost(side: HostSide): BlendHost<Track, PlayerDeck> {
   const held = new Map<HTMLAudioElement, Held>()
 
-  function release(deck: PlayerDeck) {
+  function release(deck: PlayerDeck, onStep?: (step: 'stopped' | 'released', opMs: number) => void) {
     const h = held.get(deck.el)
     held.delete(deck.el)
     // плеер уже играет в этот дек (кроссфейд забрал его, пока B грузился): свой поток и ручки не трогаем,
     // снимаем только hls.js B — он чистит `src`, лишь если тот ещё его собственный
     if (side.otherDeck() !== deck.el) return h?.hls?.destroy()
+    const t0 = performance.now()
     stop(deck.el, h?.hls ?? null)
+    onStep?.('stopped', performance.now() - t0)
+    const t1 = performance.now()
     const ctx = side.ctx()
     if (ctx) restDeck(deck.chain, ctx.sampleRate / 2, ctx.currentTime)
+    onStep?.('released', performance.now() - t1)
+  }
+
+  /** Снимок дека для журнала (docs/BLEND_DIAG.md): только то, что есть, остальное — «нет». */
+  function snap(deck: PlayerDeck | null, track: Track): DeckSnap {
+    const ref = track.ref
+    const base = { title: track.title || null, artist: track.artist || null, ref, bpm: side.analysis(ref)?.bpm ?? null }
+    if (!deck) return { ...base, via: null, pos: null, dur: null, rate: null, preserves: null, vol: null, state: 'none' }
+    const el = deck.el
+    // у отпущенного дека нет источника: время файла ничего не значит
+    const loaded = !!(el.currentSrc || el.getAttribute('src'))
+    const dur = Number.isFinite(el.duration) && el.duration > 0 ? el.duration : null
+    const state = !loaded ? 'released' : el.paused ? 'paused' : (side.deckState?.(el) ?? 'playing')
+    return {
+      ...base,
+      via: held.get(el)?.stream?.via?.service ?? side.via?.(el) ?? null,
+      pos: loaded && Number.isFinite(el.currentTime) ? el.currentTime : null,
+      dur: loaded ? dur : null,
+      rate: el.playbackRate,
+      preserves: el.preservesPitch,
+      vol: deck.chain.gain.gain.value,
+      state,
+    }
+  }
+
+  function event(name: string, extra: string, info?: BlendEventInfo<Track, PlayerDeck>) {
+    if (!info) return
+    const a = snap(info.deckA, info.a)
+    const b = snap(info.deckB, info.b)
+    const decks = [info.deckA, info.deckB].filter((d) => d && !d.el.paused).length
+    const line = formatEvent(name, { ...info, decks }, a, b, extra)
+    writeTrace(line, name === 'TRANSITION_CROSSFADE_PROGRESS')
   }
 
   async function load(track: Track, startSec: number): Promise<PlayerDeck | null> {
@@ -174,5 +214,6 @@ export function createBlendHost(side: HostSide): BlendHost<Track, PlayerDeck> {
     },
     release,
     hold: (on) => side.hold(on),
+    event,
   }
 }

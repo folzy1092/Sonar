@@ -200,6 +200,10 @@ private final class Rig: BlendHost {
     private(set) var notes: [String] = []
     private(set) var promoted: [(deck: FakeDeck, listenedMs: Double)] = []
     private(set) var released: [FakeDeck] = []
+    /// События перехода (`blendEvent`): имя, поля и ID перехода на момент события.
+    private(set) var events: [(name: String, extra: String, id: String)] = []
+    /// Имена событий и отпускания деков (`release:A` / `release:B`) в том порядке, в каком они пришли.
+    private(set) var timeline: [String] = []
     var enabled = true
     var nextRef = "b"
     private(set) var ctl: BlendController!
@@ -264,6 +268,7 @@ private final class Rig: BlendHost {
         let d = deck as! FakeDeck
         d.pause()
         released.append(d)
+        timeline.append(d === deckA ? "release:A" : "release:B")
     }
 
     func hold(_ on: Bool) { held.append(on) }
@@ -271,6 +276,25 @@ private final class Rig: BlendHost {
     func trace() { traces += 1 }
 
     func blendNote(_ text: String) { notes.append(text) }
+
+    func blendEvent(_ name: String, _ extra: String) {
+        events.append((name, extra, ctl.traceId))
+        timeline.append(name)
+    }
+
+    /// Поля события: `op=0 deck=B ms=120` → `["op": "0", "deck": "B", "ms": "120"]`.
+    static func fields(_ extra: String) -> [String: String] {
+        var out: [String: String] = [:]
+        for part in extra.split(separator: " ") {
+            let kv = part.split(separator: "=", maxSplits: 1)
+            if kv.count == 2 { out[String(kv[0])] = String(kv[1]) }
+        }
+        return out
+    }
+
+    func stalls(deck: String) -> [(name: String, extra: String, id: String)] {
+        events.filter { $0.name == "DECK_STALL" && Self.fields($0.extra)["deck"] == deck }
+    }
 
     // MARK: ход времени
 
@@ -818,7 +842,7 @@ final class BlendControllerTests: XCTestCase {
         XCTAssertLessThan(abs(s.ctl.phaseErrMs), 50)
         XCTAssertTrue(s.notes.contains { $0.hasPrefix("перемотка B (заранее): не вышла") })
         XCTAssertTrue(s.notes.contains { $0.hasPrefix("перемотка B (старт): запрос → готово 400 мс") })
-        XCTAssertTrue(s.notes.filter { $0.hasPrefix("дек") }.isEmpty)
+        XCTAssertTrue(s.events.filter { $0.name == "DECK_STALL" }.isEmpty)
     }
 
     /// `blendCue` сразу (в том же вызове) отвечает nil, а `load` уже поставил B на нужную секунду: старт — только
@@ -917,17 +941,20 @@ final class BlendControllerTests: XCTestCase {
         try s.until { s.bPlaying }
         s.advance(1)
         let b = try XCTUnwrap(s.deckB)
-        XCTAssertTrue(s.notes.filter { $0.hasPrefix("дек") }.isEmpty)
+        XCTAssertTrue(s.events.filter { $0.name == "DECK_STALL" }.isEmpty)
         // два тика стоит (0,1 с): ошибка фазы −100 мс — меньше порога перемотки, остановка ловится по окну в 150 мс
         b.stall(0.06)
         s.advance(1.5)
-        let lines = s.notes.filter { $0.hasPrefix("дек B встал на") }
-        XCTAssertEqual(lines.count, 1, "\(s.notes)")
-        let ms = try XCTUnwrap(lines.first.flatMap { Int($0.split(separator: " ")[4]) })
+        let lines = s.stalls(deck: "B")
+        XCTAssertEqual(lines.count, 1, "\(s.events)")
+        let ms = try XCTUnwrap(lines.first.flatMap { Int(Rig.fields($0.extra)["ms"] ?? "") })
         XCTAssertGreaterThanOrEqual(ms, 100)
         XCTAssertLessThanOrEqual(ms, 450)
+        // строка несёт ID перехода и скорость дека
+        XCTAssertEqual(lines.first?.id, s.ctl.traceId)
+        XCTAssertNotNil(Rig.fields(lines[0].extra)["rate"])
         XCTAssertTrue(b.seekTargets.isEmpty)
-        XCTAssertTrue(s.notes.filter { $0.hasPrefix("дек A встал") }.isEmpty)
+        XCTAssertTrue(s.stalls(deck: "A").isEmpty)
     }
 
     /// Остановка, которая не успела кончиться к отмене перехода, всё равно попадает в журнал.
@@ -939,10 +966,232 @@ final class BlendControllerTests: XCTestCase {
         let b = try XCTUnwrap(s.deckB)
         b.stall(0.3)
         s.advance(0.2)
-        XCTAssertTrue(s.notes.filter { $0.hasPrefix("дек B встал на") }.isEmpty)
+        XCTAssertTrue(s.stalls(deck: "B").isEmpty)
         s.ctl.cancel()
-        let lines = s.notes.filter { $0.hasPrefix("дек B встал на") }
-        XCTAssertEqual(lines.count, 1, "\(s.notes)")
+        XCTAssertEqual(s.stalls(deck: "B").count, 1, "\(s.events)")
+    }
+
+    // MARK: 1.0.1 — обрыв звука в момент передачи дека и журнал переходов (docs/BLEND_DIAG.md)
+
+    /// Синк с разным BPM: с момента, как B стал слышимым, и до конца перехода (промоут, `wrapUp`, settle) скорость B не
+    /// пишется ни разу. Раньше `wrapUp` писал `soundB.rate` — запись `AVPlayer.rate` на единственном слышимом деке
+    /// обрывала звук на ~100 мс; при одинаковом BPM ступеньки не было.
+    func testRateOfBIsNeverWrittenAfterItBecomesAudibleThroughPromoteAndWrapUp() throws {
+        let s = Rig(.init(bpmB: 124))
+        try s.toPreroll()
+        let plan = try XCTUnwrap(s.ctl.current).plan
+        XCTAssertTrue(plan.sync)
+        try s.until { s.bPlaying }
+        let b = try XCTUnwrap(s.deckB)
+        let matched = b.rate
+        XCTAssertNotEqual(matched, 1, "при разных BPM B стоит на темпе A")
+        var audibleWrites: Int?
+        var promotedSeen = false
+        var tickNo = 0
+        while !(promotedSeen && s.ctl.phase == .idle) {
+            s.advance(step)
+            tickNo += 1
+            if tickNo > 4000 { throw Timeout() }
+            if !s.promoted.isEmpty { promotedSeen = true }
+            if audibleWrites == nil, b.gain >= BlendController.audibleGain { audibleWrites = b.rateWrites }
+            if let writes = audibleWrites {
+                XCTAssertEqual(b.rateWrites, writes, "скорость слышимого B менялась на тике \(tickNo), фаза \(s.ctl.phase)")
+            }
+        }
+        XCTAssertNotNil(audibleWrites)
+        XCTAssertEqual(s.held, [true, false])
+        XCTAssertEqual(b.rate, matched, accuracy: 1e-9)
+        XCTAssertEqual(b.rate, plan.tempoA * plan.beatRatio / 124, accuracy: 1e-6)
+    }
+
+    /// То же при отмене после промоута и при «Следующий» с играющим B: `cancel` / `finishNow` скорость B не пишут.
+    func testCancelAndFinishNowAfterPromoteDoNotWriteRateOfB() throws {
+        for finish in [false, true] {
+            let s = Rig(.init(type: .echo, bpmB: 124))
+            try s.toPreroll()
+            let b: FakeDeck
+            if finish {
+                try s.until { s.bPlaying }
+                s.advance(2)
+                b = try XCTUnwrap(s.deckB)
+                let writes = b.rateWrites
+                XCTAssertTrue(s.ctl.finishNow())
+                s.advance(2, player: false)
+                XCTAssertEqual(b.rateWrites, writes, "finishNow")
+            } else {
+                try s.until { !s.promoted.isEmpty }
+                b = try XCTUnwrap(s.deckB)
+                let writes = b.rateWrites
+                s.ctl.cancel()
+                s.advance(2, player: false)
+                XCTAssertEqual(b.rateWrites, writes, "cancel")
+            }
+            XCTAssertEqual(s.ctl.phase, .idle)
+        }
+    }
+
+    /// «Эхо»: `promoteBar < endBar`, хвост эха A ещё звучит — A не отпускается через 300 мс после промоута, его
+    /// отпускает `wrapUp` (после рампы громкости).
+    func testEchoKeepsDeckAUntilWrapUp() throws {
+        let s = Rig(.init(type: .echo))
+        try s.toPreroll()
+        let plan = try XCTUnwrap(s.ctl.current).plan
+        let curves = BlendMix.curvesFor(plan, nyquist: BlendDeckAutomation.nyquist)
+        XCTAssertLessThan(curves.promoteBar, curves.endBar)
+        try s.until { !s.promoted.isEmpty }
+        var ticks = 0
+        while s.held.count == 1 {
+            XCTAssertFalse(s.released.contains { $0 === s.deckA }, "A отпущен до wrapUp, тик \(ticks)")
+            s.advance(step)
+            ticks += 1
+            if ticks > 2000 { throw Timeout() }
+        }
+        // дольше 300 мс: прежний таймер промоута A уже отпустил бы
+        XCTAssertGreaterThan(ticks, 6)
+        s.advance(BlendController.aRestSec + 0.2)
+        XCTAssertTrue(s.released.contains { $0 === s.deckA })
+        XCTAssertEqual(s.ctl.phase, .idle)
+    }
+
+    /// Порядок событий передачи дека и один ID на весь переход; `TRANSITION_STARTED` — первым.
+    func testTransitionEventsOrderAndSingleId() throws {
+        let s = Rig()
+        try s.toPreroll()
+        try s.until { s.ctl.phase == .idle }
+        s.advance(2)
+        let names = s.timeline
+        XCTAssertEqual(names.first, "TRANSITION_STARTED")
+        let order = [
+            "TRANSITION_STARTED", "TRANSITION_PREROLL_STARTED", "TRANSITION_PREROLL_COMPLETED",
+            "TRANSITION_SECOND_DECK_STARTED", "TRANSITION_CROSSFADE_STARTED", "TRANSITION_PROMOTING_STARTED",
+            "PROMOTE_STARTED", "PROMOTE_NEW_DECK_ACTIVATED", "PROMOTE_PRIMARY_DECK_SWITCHED", "release:A",
+            "PROMOTE_COMPLETED", "TRANSITION_COMPLETED",
+        ]
+        let found = try order.map { name in try XCTUnwrap(names.firstIndex(of: name), name) }
+        XCTAssertEqual(found, found.sorted(), "\(names)")
+        XCTAssertEqual(names.filter { $0 == "TRANSITION_COMPLETED" }.count, 1)
+        XCTAssertTrue(names.contains("TRANSITION_CROSSFADE_PROGRESS"))
+        XCTAssertFalse(names.contains("TRANSITION_FAILED"))
+        let ids = Set(s.events.map(\.id))
+        XCTAssertEqual(ids.count, 1, "\(ids)")
+        let id = try XCTUnwrap(ids.first)
+        XCTAssertTrue(id.hasPrefix("t") && id.contains("-"), id)
+        // каждое событие несёт длительность операции первым полем
+        XCTAssertTrue(s.events.allSatisfy { $0.extra.hasPrefix("op=") })
+        let ok = try XCTUnwrap(s.events.first { $0.name == "TRANSITION_PREROLL_COMPLETED" })
+        XCTAssertEqual(Rig.fields(ok.extra)["ok"], "1")
+    }
+
+    /// Второй переход подряд — свой ID.
+    func testEachTransitionGetsOwnId() throws {
+        let s = Rig()
+        try s.toPreroll()
+        let first = s.ctl.traceId
+        XCTAssertFalse(first.isEmpty)
+        s.ctl.cancel()
+        s.deckA.currentTime = 60
+        s.advance(step)
+        while s.ctl.phase == .planned {
+            s.deckA.currentTime += 0.5
+            s.advance(step)
+        }
+        XCTAssertNotEqual(s.ctl.traceId, first)
+    }
+
+    /// Отмена до промоута — `TRANSITION_FAILED reason=отмена`, без `TRANSITION_COMPLETED` и без событий передачи.
+    func testCancelBeforePromoteEmitsTransitionFailed() throws {
+        let s = Rig()
+        try s.toPreroll()
+        try s.until { s.bPlaying }
+        s.ctl.cancel()
+        s.advance(1, player: false)
+        let failed = s.events.filter { $0.name == "TRANSITION_FAILED" }
+        XCTAssertEqual(failed.count, 1, "\(s.timeline)")
+        XCTAssertEqual(Rig.fields(failed[0].extra)["reason"], "отмена")
+        XCTAssertEqual(failed[0].id, s.events[0].id)
+        XCTAssertEqual(s.events.last?.name, "TRANSITION_FAILED")
+        XCTAssertFalse(s.timeline.contains("TRANSITION_COMPLETED"))
+        XCTAssertFalse(s.timeline.contains { $0.hasPrefix("PROMOTE") })
+    }
+
+    /// B загрузился поздно: `PREROLL_COMPLETED ok=0` и `TRANSITION_FAILED`.
+    func testLateLoadEmitsPrerollFailureAndFailed() throws {
+        let s = Rig(.init(loadDelaySec: 12))
+        try s.toPreroll()
+        try s.until { s.ctl.phase == .fallback }
+        let ok = try XCTUnwrap(s.events.first { $0.name == "TRANSITION_PREROLL_COMPLETED" })
+        XCTAssertEqual(Rig.fields(ok.extra)["ok"], "0")
+        XCTAssertNotNil(Rig.fields(ok.extra)["reason"])
+        let failed = try XCTUnwrap(s.events.first { $0.name == "TRANSITION_FAILED" })
+        XCTAssertEqual(Rig.fields(failed.extra)["reason"], "поздняя_загрузка")
+    }
+
+    /// Строки журнала: формат снимка дека, разбор `op=`, строка события (docs/BLEND_DIAG.md).
+    func testTraceFormatting() {
+        let deck = BlendDeckSnapshot(
+            title: "Song", artist: "Artist", ref: "sc:123", bpm: 128, pos: 61.2, dur: 184, rate: 1.067, vol: 0.84,
+            state: "playing", playing: true
+        )
+        XCTAssertEqual(
+            BlendTrace.describe(deck),
+            "\"Song\" — Artist [SoundCloud sc:123] bpm=128.0 pos=61.20/184.00 rate=1.067 vol=0.84 state=playing"
+        )
+        // нет данных — так и пишем
+        let bare = BlendTrace.describe(BlendDeckSnapshot(ref: "ym:7", state: "paused"))
+        XCTAssertTrue(bare.contains("title=нет") && bare.contains("bpm=нет") && bare.contains("pos=нет"), bare)
+        XCTAssertTrue(bare.contains("[Yandex Music ym:7]"), bare)
+        XCTAssertEqual(BlendTrace.describe(BlendDeckSnapshot()), "state=none")
+        var hls = deck
+        hls.via = .yt
+        hls.render = "нет(HLS)"
+        let text = BlendTrace.describe(hls)
+        XCTAssertTrue(text.contains("[SoundCloud sc:123 via YouTube Music]") && text.hasSuffix("render=нет(HLS)"), text)
+        XCTAssertEqual(BlendTrace.source(of: "local:x"), "файл local:x")
+        XCTAssertEqual(BlendTrace.source(of: "weird"), "weird")
+
+        let split = BlendTrace.splitOp("op=113 deck=B ms=113")
+        XCTAssertEqual(split.op, 113)
+        XCTAssertEqual(split.rest, "deck=B ms=113")
+        XCTAssertEqual(BlendTrace.splitOp("op=0").rest, "")
+        XCTAssertEqual(BlendTrace.splitOp("deck=A").op, 0)
+        XCTAssertEqual(BlendTrace.splitOp("deck=A").rest, "deck=A")
+
+        XCTAssertEqual(
+            BlendTrace.line("PROMOTE_COMPLETED", id: "t1-00ab", sinceMs: 5200, opMs: 3, activeBefore: "A", activeAfter: "B",
+                            decks: 1, a: "state=released", b: "state=playing", extra: "x=1"),
+            "BLEND PROMOTE_COMPLETED id=t1-00ab +5200 op=3 active=A→B decks=1 | A: state=released | B: state=playing | x=1"
+        )
+        let a = BlendTrace.newId(), b = BlendTrace.newId()
+        XCTAssertNotEqual(a, b)
+        XCTAssertTrue(a.hasPrefix("t") && a.split(separator: "-").last?.count == 4, a)
+    }
+
+    /// Монитор рендера: дырка засчитывается, только если дек всё это время играл; пауза, старые дырки и первый отчёт
+    /// нового дека — нет; перестройка графа — только посреди игры.
+    func testRenderWatchCountsOnlyGapsOfPlayingDeck() {
+        let watch = BlendRenderWatch()
+        let dsp = NSObject()
+        let id = ObjectIdentifier(dsp)
+        func report(_ gaps: [BlendRenderGap] = [], prepares: Int = 0, unprepares: Int = 0) -> BlendRenderReport {
+            BlendRenderReport(gaps: gaps, prepares: prepares, unprepares: unprepares)
+        }
+        // первый отчёт — точка отсчёта: накопленное до него не пишем
+        XCTAssertTrue(watch.process(report([BlendRenderGap(endSec: 9.9, ms: 500)]), id: id, deck: "B", playing: true, now: 10).isEmpty)
+        // дырка 120 мс при играющем деке
+        let gap = watch.process(report([BlendRenderGap(endSec: 10.9, ms: 120)]), id: id, deck: "B", playing: true, now: 11)
+        XCTAssertEqual(gap, [BlendRenderWatch.Note(name: "AUDIO_GAP", extra: "deck=B ms=120 source=tap")])
+        // пауза: дек стоял, потом заиграл — длинная «дырка» между блоками не в счёт
+        XCTAssertTrue(watch.process(report(), id: id, deck: "B", playing: false, now: 12).isEmpty)
+        let paused = watch.process(report([BlendRenderGap(endSec: 12.95, ms: 900)]), id: id, deck: "B", playing: true, now: 13)
+        XCTAssertTrue(paused.isEmpty, "\(paused)")
+        // дырка, которую никто не забирал много секунд, — старая
+        XCTAssertTrue(watch.process(report([BlendRenderGap(endSec: 1, ms: 300)]), id: id, deck: "B", playing: true, now: 14).isEmpty)
+        // граф перестроили посреди игры
+        let reset = watch.process(report(prepares: 1, unprepares: 1), id: id, deck: "B", playing: true, now: 15)
+        XCTAssertEqual(reset.map(\.name), ["AUDIO_GRAPH_RESET"])
+        // а на паузе — это обычный старт дека
+        XCTAssertTrue(watch.process(report(prepares: 2, unprepares: 2), id: id, deck: "B", playing: false, now: 16).isEmpty)
+        XCTAssertTrue(watch.process(report(prepares: 2, unprepares: 2), id: id, deck: "B", playing: true, now: 17).isEmpty)
     }
 
     func testSemitoneRatio() {

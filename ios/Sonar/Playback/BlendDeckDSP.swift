@@ -9,8 +9,42 @@ import os
 // Главный поток пишет команды в ящик под замком, звуковой поток забирает их без ожидания (занят — в следующий
 // раз), как `AudioTapParams`.
 
+/// Часы монитора рендера: `mach_absolute_time`, секунды. Одни и для звукового потока (сырые тики), и для главного.
+enum BlendClock {
+    static let timebase: mach_timebase_info_data_t = {
+        var info = mach_timebase_info_data_t()
+        mach_timebase_info(&info)
+        return info.denom == 0 ? mach_timebase_info_data_t(numer: 1, denom: 1) : info
+    }()
+
+    static func seconds(ticks: UInt64) -> Double {
+        Double(ticks) * Double(timebase.numer) / Double(timebase.denom) / 1e9
+    }
+
+    static func now() -> Double {
+        seconds(ticks: mach_absolute_time())
+    }
+}
+
+/// Дырка в звуке, замеренная на звуковом потоке: когда кончилась (`BlendClock`) и сколько длилась, мс.
+struct BlendRenderGap: Sendable, Equatable {
+    var endSec: Double
+    var ms: Double
+}
+
+/// Что монитор рендера накопил с прошлого забора.
+struct BlendRenderReport: Sendable, Equatable {
+    var gaps: [BlendRenderGap] = []
+    var prepares = 0
+    var unprepares = 0
+}
+
 final class BlendDeckDSP: @unchecked Sendable {
     static let subFrames = 64
+    /// Пауза между двумя вызовами `process` дольше длины блока на столько секунд — дырка (`AUDIO_GAP`).
+    static let gapSlackSec = 0.06
+    /// Сколько дырок помещается в кольцо между двумя заборами главного потока (50 мс тик — с огромным запасом).
+    static let gapCapacity = 8
     /// За столько секунд провал уходит в 0 и возвращается в 1 (линейно, по кускам) — `BlendController.dipSec`.
     static let dipSec = 0.01
     /// Хвост эха после выключения посыла — столько задержек (обратная связь ≤ 0,5 — за 8 повторов затихает).
@@ -48,9 +82,26 @@ final class BlendDeckDSP: @unchecked Sendable {
         var mix0: Float = 0, mix1: Float = 0
     }
 
+    /// Монитор рендера: кольцо дырок и счётчики `prepare` / `unprepare`. Массивы созданы заранее и на звуковом потоке
+    /// только перезаписываются по индексу (без аллокаций). Звуковой поток берёт замок `withLockIfAvailable`: занят — пропуск.
+    private struct Monitor: Sendable {
+        var endTicks = [UInt64](repeating: 0, count: BlendDeckDSP.gapCapacity)
+        var millis = [Float](repeating: 0, count: BlendDeckDSP.gapCapacity)
+        var count = 0
+        var next = 0
+        var prepares = 0
+        var unprepares = 0
+    }
+
     private let inbox = OSAllocatedUnfairLock(initialState: Inbox())
+    private let monitor = OSAllocatedUnfairLock(initialState: Monitor())
+    private let ticksNumer: UInt64
+    private let ticksDenom: UInt64
 
     // звуковой поток
+    /// Время прошлого `process` (тики) и длина его блока, с — монитор рендера. 0 — прошлого блока нет (начало, перестройка).
+    private var lastBlockTicks: UInt64 = 0
+    private var lastBlockSec = 0.0
     private var seen = 0
     private var ready = false
     private var fresh = false
@@ -78,6 +129,8 @@ final class BlendDeckDSP: @unchecked Sendable {
     private var shifters: [PitchShifter] = []
 
     init() {
+        ticksNumer = UInt64(BlendClock.timebase.numer)
+        ticksDenom = UInt64(BlendClock.timebase.denom)
         states.initialize(repeating: BiquadState(), count: Self.filterSlots * Self.maxChannels)
     }
 
@@ -125,9 +178,48 @@ final class BlendDeckDSP: @unchecked Sendable {
         }
     }
 
+    /// Забрать накопленное монитором рендера (главный поток): дырки по порядку и счётчики графа. Кольцо очищается.
+    func takeRenderReport() -> BlendRenderReport {
+        let snap = monitor.withLock { (m: inout Monitor) -> Monitor in
+            let out = m
+            m.count = 0
+            m.next = 0
+            return out
+        }
+        var report = BlendRenderReport(prepares: snap.prepares, unprepares: snap.unprepares)
+        let first = snap.count == Self.gapCapacity ? snap.next : 0
+        for k in 0 ..< snap.count {
+            let i = (first + k) % Self.gapCapacity
+            report.gaps.append(BlendRenderGap(endSec: BlendClock.seconds(ticks: snap.endTicks[i]), ms: Double(snap.millis[i])))
+        }
+        return report
+    }
+
     // MARK: звуковой поток
 
+    /// Начало каждого вызова `process` тапа: если после прошлого блока прошло больше его длины + запас — записать дырку.
+    /// Без аллокаций и ожидания: замок — только `withLockIfAvailable`. Паузу плеера отличает от дырки главный поток.
+    func noteBlock(frames: Int) {
+        let now = mach_absolute_time()
+        let previous = lastBlockTicks
+        let expected = lastBlockSec
+        lastBlockTicks = now
+        lastBlockSec = frames > 0 ? Double(frames) / sampleRate : 0
+        guard previous != 0, now > previous, ticksDenom > 0 else { return }
+        let elapsed = Double((now - previous) * ticksNumer / ticksDenom) / 1e9
+        guard elapsed > expected + Self.gapSlackSec else { return }
+        let gapMs = Float((elapsed - expected) * 1000)
+        _ = monitor.withLockIfAvailable { (m: inout Monitor) in
+            m.endTicks[m.next] = now
+            m.millis[m.next] = gapMs
+            m.next = (m.next + 1) % BlendDeckDSP.gapCapacity
+            m.count = min(BlendDeckDSP.gapCapacity, m.count + 1)
+        }
+    }
+
     func prepare(sampleRate rate: Double, channels count: Int, maxFrames: Int) {
+        monitor.withLock { $0.prepares &+= 1 }
+        lastBlockTicks = 0
         sampleRate = rate > 0 ? rate : 44100
         channels = min(max(0, count), Self.maxChannels)
         subs?.deallocate()
@@ -147,6 +239,8 @@ final class BlendDeckDSP: @unchecked Sendable {
     }
 
     func unprepare() {
+        monitor.withLock { $0.unprepares &+= 1 }
+        lastBlockTicks = 0
         ready = false
     }
 

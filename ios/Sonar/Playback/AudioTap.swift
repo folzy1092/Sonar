@@ -248,6 +248,8 @@ private final class TapContext: @unchecked Sendable {
 
     func process(_ list: UnsafeMutablePointer<AudioBufferList>, frames: Int, range: CMTimeRange) {
         guard ready, frames > 0 else { return }
+        // монитор рендера (docs/BLEND_DIAG.md): время вызова — по нему видно дырку между блоками
+        blend?.noteBlock(frames: frames)
         refresh()
         let blending = blend?.begin(startMs: Self.ms(range.start), durationMs: Self.ms(range.duration) ?? 0,
                                     frames: frames) == true

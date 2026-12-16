@@ -505,7 +505,7 @@ export const api = {
   /** «Отправить журнал» в «О приложении»: код `SN-XXXXX` от сервера (менять в обоих местах: iPhone — `AboutSection.swift`). */
   reportSendNow: () => call<string>('report_send_now'),
   reportDismiss: () => call<void>('report_dismiss'),
-  logFrontend: (level: 'error' | 'warn', message: string) => call<void>('log_frontend', { level, message }),
+  logFrontend: (level: 'error' | 'warn' | 'info', message: string) => call<void>('log_frontend', { level, message }),
   syncNow: () => call<{ pushed: number; pulled: number; plays: number }>('sync_now'),
   connectSoundcloud: (clientId: string, oauthToken: string | null) =>
     call<ServiceStatus>('connect_soundcloud', { clientId, oauthToken }),

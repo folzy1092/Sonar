@@ -19,7 +19,7 @@ import { Effects } from './effects'
 import { HeadphoneStage } from './headphones'
 import { headphones } from './headphones.svelte'
 import { pitchRatio, tempo } from './tempo.svelte'
-import { GLIDE_MS, GLIDE_STEP_MS, glideRate, needsGlide } from './rate-glide'
+import { GLIDE_MS, GLIDE_STEP_MS, glideRate, planSpeed } from './rate-glide'
 import { withSpaceReverb } from './space'
 import { mySubscription } from '../lib/my-subscription.svelte'
 import { gatedReverb, gatedSpace } from '../lib/subscription'
@@ -208,7 +208,18 @@ class Player {
       if (!this.blend.onDeckError(el) && el === this.audio) void this.onMediaError('HLS')
     },
     mount: mountStream,
+    deckState: (el) => this.deckState(el),
+    via: (el) => (el === this.audio ? (this.via?.service ?? null) : null),
   })
+  /** Почему дек сейчас не звучит, хотя не на паузе (`waiting` / `stalled`) — для журнала переходов. */
+  private waitReason = new WeakMap<HTMLAudioElement, string>()
+
+  private deckState(el: HTMLAudioElement): string {
+    const why = this.waitReason.get(el)
+    if (why) return `waiting(${why})`
+    return el.readyState < HTMLMediaElement.HAVE_FUTURE_DATA ? 'buffering' : 'playing'
+  }
+
   /** Сведение (DJ-переходы, docs/BLEND.md): ведёт переход вместо кроссфейда, когда есть анализ обоих треков. */
   readonly blend = new BlendController<Track, PlayerDeck>(this.blendHost)
 
@@ -258,6 +269,10 @@ class Player {
         if (a === this.audio) fn(e)
       }
     const addEventListener = (type: string, fn: (e: Event) => void) => a.addEventListener(type, own(fn))
+    // состояние дека для журнала переходов — у обоих деков, не только у активного
+    a.addEventListener('waiting', () => this.waitReason.set(a, 'waiting'))
+    a.addEventListener('stalled', () => this.waitReason.set(a, 'stalled'))
+    for (const type of ['playing', 'pause', 'emptied']) a.addEventListener(type, () => this.waitReason.delete(a))
 
     addEventListener('play', () => this.setPlaying(true))
     addEventListener('pause', () => this.setPlaying(false))
@@ -738,11 +753,18 @@ class Player {
     // в комнате скорость и тон не наши: 1× (или подстройка к лидеру) без смены тона
     const inRoom = this.roomRate !== null && isRoomContext(this.context)
     const rate = inRoom ? (this.roomRate as number) : tempo.rate
-    this.endGlide(false)
-    this.audio.preservesPitch = inRoom || !tempo.linked
-    this.audio.defaultPlaybackRate = rate
-    if (glide && !this.audio.paused && needsGlide(this.audio.playbackRate, rate)) this.startGlide(this.audio, rate)
-    else this.audio.playbackRate = rate
+    const el = this.audio
+    // идущий выезд (конец сведения) не рвём прыжком: приехал свой звук трека — выезд идёт к новой цели от текущей скорости
+    const step = planSpeed(el.playbackRate, rate, this.glide?.el === el ? this.glide.to : null, glide, el.paused)
+    if (step !== 'keep') {
+      this.endGlide(false)
+      // писать в элемент только отличающееся: каждая запись — ещё одна перестройка растяжки у играющего дека
+      const preserve = inRoom || !tempo.linked
+      if (el.preservesPitch !== preserve) el.preservesPitch = preserve
+      if (el.defaultPlaybackRate !== rate) el.defaultPlaybackRate = rate
+      if (step === 'glide') this.startGlide(el, rate)
+      else if (el.playbackRate !== rate) el.playbackRate = rate
+    }
     void this.chains.get(this.audio)?.setUserPitch(inRoom || tempo.linked ? 1 : pitchRatio(tempo.pitch))
   }
 

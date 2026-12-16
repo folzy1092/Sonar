@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { GLIDE_MS, glideRate, needsGlide } from './rate-glide'
+import { GLIDE_MS, glideRate, needsGlide, planSpeed } from './rate-glide'
 
 describe('глайд скорости после сведения', () => {
   it('начало — старая скорость, конец и дальше — цель', () => {
@@ -28,5 +28,27 @@ describe('глайд скорости после сведения', () => {
     expect(needsGlide(1, 1)).toBe(false)
     expect(needsGlide(1.005, 1)).toBe(false)
     expect(needsGlide(1.12, 1)).toBe(true)
+  })
+})
+
+describe('planSpeed — повторный applySpeed во время выезда не прыгает', () => {
+  it('выезда нет: прыжок только без просьбы о выезде или при микро-разнице', () => {
+    expect(planSpeed(0.97, 1, null, true, false)).toBe('glide')
+    expect(planSpeed(0.97, 1, null, false, false)).toBe('set')
+    expect(planSpeed(1.005, 1, null, true, false)).toBe('set')
+    expect(planSpeed(0.9, 1, null, true, true)).toBe('set')
+  })
+
+  it('выезд идёт, цель та же — не трогаем', () => {
+    expect(planSpeed(0.98, 1, 1, false, false)).toBe('keep')
+  })
+
+  it('выезд идёт, приехал свой звук трека (новая цель) — выезд перенаправлен, а не оборван прыжком', () => {
+    expect(planSpeed(0.98, 1.12, 1, false, false)).toBe('glide')
+    expect(planSpeed(0.98, 1.12, 1, true, false)).toBe('glide')
+  })
+
+  it('выезд идёт, новая цель почти равна текущей скорости — ставим сразу (разницу не слышно)', () => {
+    expect(planSpeed(1.003, 1.0, 1.12, false, false)).toBe('set')
   })
 })
