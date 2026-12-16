@@ -26,7 +26,7 @@ internal class BlendPlayerBridge(
     override val positionSec: Double get() = state.positionMs / MS_PER_SEC
     override val durationSec: Double get() = state.durationMs / MS_PER_SEC
     override val blendIdle: Boolean get() = PlaybackService.blendState.value.phase == BlendPhase.IDLE
-    override val rate: Double get() = SoundPrefs.of(context).state.value.rate
+    override val rate: Double get() = SoundPrefs.of(context).state.value.exactRate
     override val pitchLinked: Boolean get() = SoundPrefs.of(context).state.value.pitchLinked
 
     override fun settings(): BlendSettings = settings(DecksPrefs.of(context.getSharedPreferences(SETTINGS_PREFS, Context.MODE_PRIVATE)), ratings())

@@ -85,24 +85,26 @@ class BlendControllerTest {
         assertEquals(1.0, b.gain, 1e-6)
     }
 
+    /** Пока B тихий («Плавный»: первые ~0,8 с он под порогом слышимости), мелкий уход фазы догоняется скоростью. */
     @Test
-    fun phaseConvergesAfterThirtyMsDrift() {
-        val s = Rig(RigSetup(bpmB = 126.0))
+    fun phaseConvergesWhileBIsQuiet() {
+        val s = Rig(RigSetup(type = BlendType.SMOOTH, bpmB = 126.0))
         s.toPreroll()
         s.until { s.bPlaying }
-        s.advance(0.5)
         val b = need(s.deckB)
-        b.currentTime += 0.03
+        b.currentTime += 0.02
         s.advance(step)
-        assertTrue(s.ctl.phaseErrMs > 20)
-        s.advance(3.0)
+        assertTrue(s.ctl.phaseErrMs > 15)
+        s.advance(1.1)
+        assertTrue(b.gain < BlendController.AUDIBLE_GAIN)
         assertTrue(s.promoted.isEmpty())
         assertTrue(abs(s.ctl.phaseErrMs) <= 10)
+        assertTrue(b.seekTargets.isEmpty())
     }
 
     @Test
-    fun bigPhaseErrorSeeksInsteadOfChasingByRate() {
-        val s = Rig()
+    fun bigPhaseErrorSeeksQuietBInsteadOfChasingByRate() {
+        val s = Rig(RigSetup(type = BlendType.SMOOTH))
         s.toPreroll()
         s.until { s.bPlaying }
         val b = need(s.deckB)
@@ -118,7 +120,7 @@ class BlendControllerTest {
      */
     @Test
     fun phaseSeekGoesThroughDipWithTenMsLead() {
-        val s = Rig()
+        val s = Rig(RigSetup(type = BlendType.SMOOTH))
         s.toPreroll()
         s.until { s.bPlaying }
         val b = need(s.deckB)
@@ -132,21 +134,22 @@ class BlendControllerTest {
         assertEquals(BlendController.DIP_SEC * 1000, s.ctl.phaseErrMs, 2.0)
     }
 
-    /** Скорость дека не трогаем при разнице меньше 0,1 %: на каждом тике это дёргает звук. */
+    /** Скорость тихого B не трогаем при разнице меньше 0,3 %: каждая запись — дыра в звуке. */
     @Test
-    fun rateIsSetOnlyWhenOffByMoreThanTenthOfPercent() {
-        val s = Rig()
+    fun rateIsSetOnlyWhenOffByMoreThanThirdOfPercent() {
+        val s = Rig(RigSetup(type = BlendType.SMOOTH))
         s.toPreroll()
         s.until { s.bPlaying }
-        s.advance(1.0)
+        s.advance(0.3)
         val b = need(s.deckB)
+        assertTrue(b.gain < BlendController.AUDIBLE_GAIN)
         val base = b.rate
-        b.rate = base * 1.0005
+        b.rate = base * 1.002
         val written = b.rateWrites
         s.advance(step)
         assertEquals(written, b.rateWrites)
-        assertEquals(base * 1.0005, b.rate, 0.0)
-        b.rate = base * 1.002
+        assertEquals(base * 1.002, b.rate, 0.0)
+        b.rate = base * 1.005
         s.advance(step)
         assertEquals(base, b.rate, base * 1e-6)
     }
@@ -165,7 +168,7 @@ class BlendControllerTest {
     /** Медленная перемотка (0,3 с) не уходит в петлю «перемотка отменяет перемотку»: не больше `MAX_SEEKS`. */
     @Test
     fun slowSeekDoesNotLoopAndCapsSeeks() {
-        val s = Rig()
+        val s = Rig(RigSetup(type = BlendType.SMOOTH))
         s.toPreroll()
         s.until { s.bPlaying }
         val b = need(s.deckB)
@@ -202,11 +205,14 @@ class BlendControllerTest {
         s.toPreroll()
         s.until { s.bPlaying }
         s.advance(3.0)
-        assertNotEquals(1.0, s.deckA.rate)
+        // темп перехода ровный: A на своей скорости весь переход, ему не пишут вовсе
+        assertEquals(1.0, s.deckA.rate, 0.0)
+        assertEquals(0, s.deckA.rateWrites)
         s.ctl.cancel()
         assertEquals(BlendPhase.IDLE, s.ctl.phase)
         assertEquals(false, s.held.last())
         assertEquals(1.0, s.deckA.rate, 0.0)
+        assertEquals(0, s.deckA.rateWrites)
         s.advance(0.3, player = false)
         assertEquals(1.0, s.deckA.gain, 1e-9)
         s.advance(0.1, player = false)
@@ -436,5 +442,281 @@ class BlendControllerTest {
     fun semitoneRatio() {
         assertEquals(2.0, BlendController.ratio(12.0), 1e-12)
         assertEquals(1.0, BlendController.ratio(0.0), 0.0)
+    }
+
+    // MARK: 1.0.1 — обрыв звука в момент передачи дека и журнал переходов (docs/BLEND_DIAG.md)
+
+    private fun fields(extra: String): Map<String, String> =
+        extra.split(' ').mapNotNull { part -> part.split('=', limit = 2).takeIf { it.size == 2 }?.let { it[0] to it[1] } }.toMap()
+
+    /** Темп перехода ровный: A без записей скорости весь переход, B с первого тика стоит на темпе A и держит его. */
+    @Test
+    fun tempoIsHeldNotGlided() {
+        val s = Rig(RigSetup(bpmB = 124.0))
+        s.toPreroll()
+        val plan = need(s.ctl.current).plan
+        assertTrue(plan.sync)
+        s.until { s.bPlaying }
+        val b = need(s.deckB)
+        val matched = b.rate
+        assertEquals(plan.tempoA * plan.beatRatio / 124.0, matched, 1e-6)
+        assertNotEquals(1.0, matched)
+        s.until { s.promoted.isNotEmpty() }
+        assertEquals(matched, b.rate, 1e-9)
+        assertEquals(0, s.deckA.rateWrites, "A менял скорость во время перехода")
+    }
+
+    /**
+     * Синк 128→124: с момента, как B стал слышимым, и до конца перехода (промоут, `wrapUp`, settle) скорость B не пишется
+     * ни разу. Раньше `wrapUp` писал `soundB.rate` — запись `PlaybackParameters` на единственном слышимом деке сливала
+     * цепочку звука и обрывала его.
+     */
+    @Test
+    fun rateOfBIsNeverWrittenAfterItBecomesAudibleThroughPromoteAndWrapUp() {
+        val s = Rig(RigSetup(bpmB = 124.0))
+        s.toPreroll()
+        s.until { s.bPlaying }
+        val b = need(s.deckB)
+        val matched = b.rate
+        var audibleWrites: Int? = null
+        var ticks = 0
+        while (!(s.promoted.isNotEmpty() && s.ctl.phase == BlendPhase.IDLE)) {
+            s.advance(step)
+            ticks += 1
+            if (ticks > 4000) throw RigTimeout()
+            if (audibleWrites == null && b.gain >= BlendController.AUDIBLE_GAIN) audibleWrites = b.rateWrites
+            audibleWrites?.let { assertEquals(it, b.rateWrites, "скорость слышимого B менялась на тике $ticks, фаза ${s.ctl.phase}") }
+        }
+        assertNotNull(audibleWrites)
+        assertEquals(listOf(true, false), s.held)
+        assertEquals(matched, b.rate, 1e-9)
+        assertEquals(0, s.deckA.rateWrites)
+    }
+
+    /** То же при отмене после промоута и при «Следующий» с играющим B. */
+    @Test
+    fun cancelAndFinishNowAfterPromoteDoNotWriteRateOfB() {
+        for (finish in listOf(false, true)) {
+            val s = Rig(RigSetup(type = if (finish) BlendType.BASS else BlendType.ECHO, bpmB = 124.0))
+            s.toPreroll()
+            val b: FakeDeck
+            if (finish) {
+                s.until { s.bPlaying }
+                s.advance(2.0)
+                b = need(s.deckB)
+                val writes = b.rateWrites
+                assertTrue(s.ctl.finishNow())
+                s.advance(2.0, player = false)
+                assertEquals(writes, b.rateWrites, "finishNow")
+            } else {
+                s.until { s.promoted.isNotEmpty() }
+                b = need(s.deckB)
+                val writes = b.rateWrites
+                s.ctl.cancel()
+                s.advance(2.0, player = false)
+                assertEquals(writes, b.rateWrites, "cancel")
+            }
+            assertEquals(BlendPhase.IDLE, s.ctl.phase)
+        }
+    }
+
+    /** Слышимого B не перематываем и скоростью не подстраиваем: даже уход на 300 мс. */
+    @Test
+    fun audibleBIsNeverSeekedNorRateAdjusted() {
+        val s = Rig()
+        s.toPreroll()
+        s.until { s.bPlaying }
+        val b = need(s.deckB)
+        s.until { b.gain >= 0.2 }
+        val writes = b.rateWrites
+        b.currentTime += 0.3
+        s.advance(1.0)
+        assertTrue(b.gain >= BlendController.AUDIBLE_GAIN)
+        assertTrue(b.seekTargets.isEmpty())
+        assertEquals(writes, b.rateWrites)
+    }
+
+    /** B, чей слышимый кусок виден в окне перемотки, не мотаем: окно вперёд (`SEEK_LOOKAHEAD_SEC`) тоже считается. */
+    @Test
+    fun bBecomingAudibleWithinSeekWindowIsNotSeeked() {
+        val s = Rig()
+        s.toPreroll()
+        s.until { s.bPlaying }
+        val b = need(s.deckB)
+        // «Басс»: B стартует на такте 0, к концу окна перемотки (0,8 с) он уже громче порога
+        b.currentTime += 0.5
+        s.advance(0.5)
+        assertTrue(b.seekTargets.isEmpty())
+    }
+
+    /** «Эхо»: `promoteBar < endBar`, хвост эха A ещё звучит — A не отпускается через 300 мс после промоута. */
+    @Test
+    fun echoKeepsDeckAUntilWrapUp() {
+        val s = Rig(RigSetup(type = BlendType.ECHO))
+        s.toPreroll()
+        val plan = need(s.ctl.current).plan
+        val curves = BlendMix.curvesFor(plan, BlendDeckAutomation.NYQUIST)
+        assertTrue(curves.promoteBar < curves.endBar)
+        s.until { s.promoted.isNotEmpty() }
+        var ticks = 0
+        while (s.held.size == 1) {
+            assertFalse(s.released.any { it === s.deckA }, "A отпущен до wrapUp, тик $ticks")
+            s.advance(step)
+            ticks += 1
+            if (ticks > 2000) throw RigTimeout()
+        }
+        // дольше 300 мс: прежний таймер промоута A уже отпустил бы
+        assertTrue(ticks > 6, "$ticks")
+        s.advance(BlendController.A_REST_SEC + 0.2)
+        assertTrue(s.released.any { it === s.deckA })
+        assertEquals(BlendPhase.IDLE, s.ctl.phase)
+    }
+
+    /** Порядок событий передачи дека, один ID на весь переход, `TRANSITION_STARTED` — первым, `TRANSITION_COMPLETED` — последним. */
+    @Test
+    fun transitionEventsOrderAndSingleId() {
+        val s = Rig()
+        s.toPreroll()
+        s.until { s.ctl.phase == BlendPhase.IDLE }
+        s.advance(2.0)
+        val names = s.timeline
+        assertEquals("TRANSITION_STARTED", names.first())
+        assertEquals("TRANSITION_COMPLETED", names.last())
+        val order = listOf(
+            "TRANSITION_STARTED", "TRANSITION_PREROLL_STARTED", "TRANSITION_PREROLL_COMPLETED",
+            "TRANSITION_SECOND_DECK_STARTED", "TRANSITION_CROSSFADE_STARTED", "TRANSITION_PROMOTING_STARTED",
+            "PROMOTE_STARTED", "PROMOTE_NEW_DECK_ACTIVATED", "PROMOTE_PRIMARY_DECK_SWITCHED", "release:A",
+            "PROMOTE_COMPLETED", "TRANSITION_COMPLETED",
+        )
+        val found = order.map { name -> names.indexOf(name).also { assertTrue(it >= 0, "$name: $names") } }
+        assertEquals(found.sorted(), found, "$names")
+        assertEquals(1, names.count { it == "TRANSITION_COMPLETED" })
+        assertTrue(names.contains("TRANSITION_CROSSFADE_PROGRESS"))
+        assertFalse(names.contains("TRANSITION_FAILED"))
+        val ids = s.events.map { it.id }.toSet()
+        assertEquals(1, ids.size, "$ids")
+        val id = ids.first()
+        assertTrue(id.startsWith("t") && id.contains("-"), id)
+        // каждое событие несёт длительность операции первым полем
+        assertTrue(s.events.all { it.extra.startsWith("op=") })
+        assertEquals("1", fields(s.named("TRANSITION_PREROLL_COMPLETED").first().extra)["ok"])
+        assertFalse(s.events.any { "aborted" in it.extra })
+    }
+
+    /** Прогресс — раз в секунду, а не на каждом тике. */
+    @Test
+    fun progressIsWrittenOncePerSecond() {
+        val s = Rig()
+        s.toPreroll()
+        s.until { s.ctl.phase == BlendPhase.IDLE }
+        val progress = s.named("TRANSITION_CROSSFADE_PROGRESS")
+        val startedAt = s.ctl.traceStartedAt
+        val lengthSec = s.now() - startedAt
+        assertTrue(progress.size > 3 && progress.size <= lengthSec.toInt() + 1, "${progress.size} за $lengthSec с")
+        assertTrue(progress.all { "phase=" in it.extra && "gainB=" in it.extra && "phase_ms=" in it.extra })
+    }
+
+    /** Второй переход подряд — свой ID. */
+    @Test
+    fun eachTransitionGetsOwnId() {
+        val s = Rig()
+        s.toPreroll()
+        val first = s.ctl.traceId
+        assertTrue(first.isNotEmpty())
+        s.ctl.cancel()
+        s.deckA.currentTime = 60.0
+        s.advance(step)
+        while (s.ctl.phase == BlendPhase.PLANNED) {
+            s.deckA.currentTime += 0.5
+            s.advance(step)
+        }
+        assertNotEquals(first, s.ctl.traceId)
+    }
+
+    /** Отмена до промоута — `TRANSITION_FAILED reason=отмена`, без `TRANSITION_COMPLETED` и без событий передачи. */
+    @Test
+    fun cancelBeforePromoteEmitsTransitionFailed() {
+        val s = Rig()
+        s.toPreroll()
+        s.until { s.bPlaying }
+        s.ctl.cancel()
+        s.advance(1.0, player = false)
+        val failed = s.named("TRANSITION_FAILED")
+        assertEquals(1, failed.size, "${s.timeline}")
+        assertEquals("отмена", fields(failed[0].extra)["reason"])
+        assertEquals(s.events[0].id, failed[0].id)
+        assertEquals("TRANSITION_FAILED", s.events.last().name)
+        assertFalse(s.timeline.contains("TRANSITION_COMPLETED"))
+        assertFalse(s.timeline.any { it.startsWith("PROMOTE") })
+    }
+
+    /** Прервали после передачи дека — `TRANSITION_COMPLETED aborted=1` после `PROMOTE_COMPLETED`; до передачи — `FAILED reason=прервано`. */
+    @Test
+    fun abortReportsCompletedAbortedAfterPromoteAndFailedBefore() {
+        val after = Rig(RigSetup(type = BlendType.ECHO))
+        after.toPreroll()
+        after.until { after.promoted.isNotEmpty() }
+        after.ctl.abort()
+        val names = after.timeline
+        assertEquals("TRANSITION_COMPLETED", names.last(), "$names")
+        assertTrue(names.indexOf("PROMOTE_COMPLETED") < names.indexOf("TRANSITION_COMPLETED"))
+        assertEquals("1", fields(after.named("TRANSITION_COMPLETED").single().extra)["aborted"])
+        assertFalse(names.contains("TRANSITION_FAILED"))
+
+        val before = Rig()
+        before.toPreroll()
+        before.until { before.bPlaying }
+        before.ctl.abort()
+        assertEquals("прервано", fields(before.named("TRANSITION_FAILED").single().extra)["reason"])
+        assertFalse(before.timeline.contains("TRANSITION_COMPLETED"))
+    }
+
+    /** B загрузился поздно: `PREROLL_COMPLETED ok=0` и `TRANSITION_FAILED`. */
+    @Test
+    fun lateLoadEmitsPrerollFailureAndFailed() {
+        val s = Rig(RigSetup(loadDelaySec = 12.0))
+        s.toPreroll()
+        s.until { s.ctl.phase == BlendPhase.FALLBACK }
+        val ok = s.named("TRANSITION_PREROLL_COMPLETED").single()
+        assertEquals("0", fields(ok.extra)["ok"])
+        assertNotNull(fields(ok.extra)["reason"])
+        assertEquals("поздняя_загрузка", fields(s.named("TRANSITION_FAILED").single().extra)["reason"])
+    }
+
+    /** Остановка B пишется в журнал одной строкой на эпизод, с ID перехода и скоростью дека. */
+    @Test
+    fun stallOfBIsNotedOncePerEpisode() {
+        val s = Rig()
+        s.toPreroll()
+        s.until { s.bPlaying }
+        s.advance(1.0)
+        val b = need(s.deckB)
+        assertTrue(s.named("DECK_STALL").isEmpty())
+        // дек играет, но время файла стоит дольше окна наблюдения
+        b.stallSec = 0.3
+        s.advance(1.5)
+        val stalls = s.named("DECK_STALL")
+        assertEquals(1, stalls.size, "${s.events}")
+        val f = fields(stalls[0].extra)
+        assertEquals("B", f["deck"])
+        assertTrue((f["ms"]?.toInt() ?: 0) >= 150)
+        assertNotNull(f["rate"])
+        assertEquals(s.events[0].id, stalls[0].id)
+    }
+
+    /** Плеер зовёт `consider` и после конца сведения (следующего трека уже нет), пока A ещё не отпущен: это не `FAILED`. */
+    @Test
+    fun considerAfterSettleBeforeReleaseOfADoesNotFailTransition() {
+        val s = Rig()
+        s.toPreroll()
+        s.until { s.ctl.phase == BlendPhase.PROMOTING }
+        s.until { s.ctl.phase == BlendPhase.IDLE }
+        assertFalse(s.released.any { it === s.deckA })
+        s.nextRef = null
+        s.deckA.pause()
+        s.consider()
+        s.advance(2.0, player = false)
+        assertFalse(s.timeline.contains("TRANSITION_FAILED"), "${s.timeline}")
+        assertEquals("TRANSITION_COMPLETED", s.timeline.last())
     }
 }

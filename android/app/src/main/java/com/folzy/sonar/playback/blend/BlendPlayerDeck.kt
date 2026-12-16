@@ -6,10 +6,12 @@ import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.analytics.AnalyticsListener
 import com.folzy.sonar.core.blend.BlendController
 import com.folzy.sonar.core.blend.BlendDeckControl
 import com.folzy.sonar.core.blend.BlendDeckProgram
 import com.folzy.sonar.core.blend.BlendRamp
+import com.folzy.sonar.core.blend.BlendRenderWatch
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -49,6 +51,18 @@ internal interface DeckPlayer : BlendDeckControl {
 
     /** Дек отпущен: стоп, трека нет, обычный звук без кривых. */
     fun reset()
+
+    /** Состояние дека словами для журнала перехода: `playing`, `paused`, `buffering`, `waiting(<причина>)`, `stopped`. */
+    val traceState: String get() = if (isPlaying) "playing" else if (isPaused) "paused" else "waiting(-)"
+
+    /**
+     * Сколько раз с прошлого вызова цепочка звука дека сбрасывалась посреди игры без нашей перемотки
+     * (`AUDIO_GRAPH_RESET`): так видна запись `PlaybackParameters` на играющем деке. Главный поток.
+     */
+    fun takeGraphResets(): Int = 0
+
+    /** Пустой буфер AudioTrack (`AnalyticsListener.onAudioUnderrun`): сколько байт буфера и сколько мс с последней подачи. */
+    fun setUnderrunListener(listener: ((bytes: Int, sinceFeedMs: Long) -> Unit)?) {}
 }
 
 @UnstableApi
@@ -56,12 +70,49 @@ internal class BlendPlayerDeck(
     val exo: ExoPlayer,
     val dsp: BlendDeckDsp,
     private val scope: CoroutineScope,
+    private val clock: () -> Double = { System.nanoTime() / NANOS_IN_SEC },
 ) : DeckPlayer {
     private var seekToken = 0
     private var dipped = false
     private var savedVolume = 1f
     private var seekJob: Job? = null
     private var pitchPreserved = true
+    private val renderWatch = BlendRenderWatch()
+    private var underrunListener: ((Int, Long) -> Unit)? = null
+
+    init {
+        exo.addAnalyticsListener(object : AnalyticsListener {
+            override fun onAudioUnderrun(
+                eventTime: AnalyticsListener.EventTime,
+                bufferSize: Int,
+                bufferSizeMs: Long,
+                elapsedSinceLastFeedMs: Long,
+            ) {
+                underrunListener?.invoke(bufferSize, elapsedSinceLastFeedMs)
+            }
+        })
+    }
+
+    override fun setUnderrunListener(listener: ((bytes: Int, sinceFeedMs: Long) -> Unit)?) {
+        underrunListener = listener
+    }
+
+    override fun takeGraphResets(): Int = renderWatch.resetsMidPlay(dsp.resets, exo.isPlaying, clock())
+
+    override val traceState: String
+        get() = when {
+            exo.isPlaying -> "playing"
+            exo.playbackState == Player.STATE_IDLE || exo.playbackState == Player.STATE_ENDED -> "stopped"
+            !exo.playWhenReady -> "paused"
+            exo.playbackState == Player.STATE_BUFFERING -> "buffering"
+            else -> "waiting(${suppressionName(exo.playbackSuppressionReason)})"
+        }
+
+    private fun suppressionName(reason: Int): String = when (reason) {
+        Player.PLAYBACK_SUPPRESSION_REASON_TRANSIENT_AUDIO_FOCUS_LOSS -> "focus"
+        Player.PLAYBACK_SUPPRESSION_REASON_UNSUITABLE_AUDIO_OUTPUT -> "output"
+        else -> "-"
+    }
 
     override val positionMs: Long get() = exo.currentPosition.coerceAtLeast(0)
 
@@ -83,12 +134,17 @@ internal class BlendPlayerDeck(
         get() = positionMs / MS_IN_SEC
         set(value) {
             val ms = (value.coerceAtLeast(0.0) * MS_IN_SEC)
+            renderWatch.noteSeek(clock())
             exo.seekTo(ms.toLong())
             // якорь — после `seekTo`: `onPositionDiscontinuity` приходит синхронно, а сброс звука в процессоре — позже
             dsp.anchor(ms)
         }
 
-    override fun anchorTo(positionMs: Long) = dsp.anchor(positionMs.coerceAtLeast(0).toDouble())
+    override fun anchorTo(positionMs: Long) {
+        // перемотка, сделанная не нами (пользователь, уведомление): сброс цепочки после неё ожидаем
+        renderWatch.noteSeek(clock())
+        dsp.anchor(positionMs.coerceAtLeast(0).toDouble())
+    }
 
     override var rate: Double
         get() = exo.playbackParameters.speed.toDouble()
@@ -158,6 +214,7 @@ internal class BlendPlayerDeck(
      * называем сразу — он возьмёт его на первом же блоке.
      */
     fun load(item: MediaItem, startMs: Long) {
+        renderWatch.noteSeek(clock())
         seekToken += 1
         seekJob?.cancel()
         seekJob = null
@@ -175,6 +232,7 @@ internal class BlendPlayerDeck(
     }
 
     override fun reset() {
+        renderWatch.noteSeek(clock())
         seekToken += 1
         seekJob?.cancel()
         seekJob = null
@@ -209,6 +267,7 @@ internal class BlendPlayerDeck(
 
     private companion object {
         const val MS_IN_SEC = 1000.0
+        const val NANOS_IN_SEC = 1_000_000_000.0
         const val SEEK_SETTLE_MS = 80L
 
         /** Процессор опережает плеер на буфер вывода: до этого — норма. */

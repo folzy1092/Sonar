@@ -25,7 +25,15 @@ data class SoundState(
     val pitchLinked: Boolean = false,
     val eqGains: List<Double> = EqMath.flat,
     val eqEnabled: Boolean = true,
+    /**
+     * Точная скорость дека после сведения (B доигрывает на темпе перехода): [rate] — она же, округлённая до 0.01 для
+     * экрана, а план следующего перехода и параметры плеера берут [exactRate]. null — скорость выбрана человеком или 1×.
+     */
+    val deckRate: Double? = null,
 ) {
+    /** Скорость, с которой дек играет на самом деле. */
+    val exactRate: Double get() = deckRate ?: rate
+
     val semitones: Double get() = if (pitchLinked) SoundMath.linkedSemitones(rate) else pitch
 }
 
@@ -58,12 +66,24 @@ class SoundPrefs(private val store: SoundStore) {
     /** Скорость 0.5…2, только в памяти. При связи тон идёт за ней. */
     fun setRate(value: Double) {
         val rate = SoundMath.clampRate(value)
-        mutableState.update { it.copy(rate = rate) }
+        mutableState.update { it.copy(rate = rate, deckRate = null) }
+    }
+
+    /**
+     * Скорость, с которой дек реально играет после сведения: B доигрывает на темпе перехода, экран и расчёт следующего
+     * перехода должны видеть её, а не 1×. Как `rate = player.defaultRate` в `PlaybackEngine.hold(false)` на iPhone: экран
+     * видит округлённую до 0.01, точная — в `deckRate`; никуда не пишется (скорость не хранится).
+     */
+    fun adoptRate(value: Double) {
+        mutableState.update {
+            val exact = value.coerceIn(SoundMath.RATE_MIN, SoundMath.RATE_MAX)
+            it.copy(rate = SoundMath.clampRate(exact), deckRate = exact)
+        }
     }
 
     /** Новый трек — скорость 1× (как `applyTrackSound` на iPhone). Не пишет в хранилище; при связи тон идёт за ней. */
     fun resetRate() {
-        mutableState.update { it.copy(rate = 1.0) }
+        mutableState.update { it.copy(rate = 1.0, deckRate = null) }
     }
 
     /**
@@ -73,7 +93,7 @@ class SoundPrefs(private val store: SoundStore) {
     fun setPitch(semitones: Double) {
         val value = SoundMath.clampPitch(semitones)
         val next = mutableState.updateAndGet { now ->
-            if (now.pitchLinked) now.copy(rate = SoundMath.rateForLinkedPitch(value, now.rate)) else now.copy(pitch = value)
+            if (now.pitchLinked) now.copy(rate = SoundMath.rateForLinkedPitch(value, now.rate), deckRate = null) else now.copy(pitch = value)
         }
         if (!next.pitchLinked) store.putString(PITCH_KEY, next.pitch.toString())
     }

@@ -1005,7 +1005,8 @@ final class BlendController {
     @discardableResult
     private func drop() -> Bool {
         if let deckB = live?.deckB { host.release(deckB) }
-        fail("сброс_плана")
+        // план сбросили до передачи дека — провал; после (переход дошёл, ждём отпускания A) — это не провал (как ПК `drop`)
+        if let l = live, l.settleFrom == nil, !l.promoted { fail("сброс_плана") }
         reset()
         return false
     }

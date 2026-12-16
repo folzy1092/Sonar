@@ -24,6 +24,9 @@ class FakeDeck : BlendDeckControl {
     private var time = 0.0
     private var frozen = 0.0
 
+    /** Время файла стоит столько секунд, хотя дек играет (буфер сети): остановка для `DECK_STALL`. */
+    var stallSec = 0.0
+
     override var currentTime: Double
         get() = time
         set(value) {
@@ -83,7 +86,9 @@ class FakeDeck : BlendDeckControl {
     }
 
     fun tick(dt: Double) {
-        if (frozen > 0) {
+        if (stallSec > 0) {
+            stallSec = max(0.0, stallSec - dt)
+        } else if (frozen > 0) {
             frozen = max(0.0, frozen - dt)
         } else if (!isPaused) {
             time += dt * rate
@@ -105,6 +110,9 @@ data class RigSetup(
 
 class Promoted(val deck: FakeDeck, val listenedMs: Double)
 
+/** Событие перехода (`blendEvent`): имя, поля и ID перехода на момент события. */
+class RigEvent(val name: String, val extra: String, val id: String)
+
 /** Плеер и часы вокруг контроллера: A играет трек `a`, следующий — `b`. */
 class Rig(private val setup: RigSetup = RigSetup()) : BlendHost {
     private val analyses = mapOf(
@@ -122,8 +130,14 @@ class Rig(private val setup: RigSetup = RigSetup()) : BlendHost {
         private set
     val promoted = ArrayList<Promoted>()
     val released = ArrayList<FakeDeck>()
+
+    /** События перехода по порядку. */
+    val events = ArrayList<RigEvent>()
+
+    /** Имена событий и отпускания деков (`release:A` / `release:B`) в том порядке, в каком они пришли. */
+    val timeline = ArrayList<String>()
     var enabled = true
-    var nextRef = "b"
+    var nextRef: String? = "b"
     val ctl: BlendController
     private var ticks = 0
     private val timers = LinkedHashMap<Int, Pair<Double, () -> Unit>>()
@@ -172,6 +186,7 @@ class Rig(private val setup: RigSetup = RigSetup()) : BlendHost {
         val d = deck as FakeDeck
         d.pause()
         released.add(d)
+        timeline.add(if (d === deckA) "release:A" else "release:B")
     }
 
     override fun hold(on: Boolean) {
@@ -181,6 +196,14 @@ class Rig(private val setup: RigSetup = RigSetup()) : BlendHost {
     override fun trace() {
         traces += 1
     }
+
+    override fun blendEvent(name: String, extra: String) {
+        events.add(RigEvent(name, extra, ctl.traceId))
+        timeline.add(name)
+    }
+
+    /** События с этим именем. */
+    fun named(name: String): List<RigEvent> = events.filter { it.name == name }
 
     // MARK: ход времени
 

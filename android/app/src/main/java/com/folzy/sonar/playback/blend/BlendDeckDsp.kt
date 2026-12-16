@@ -12,6 +12,7 @@ import com.folzy.sonar.core.blend.BlendRamp
 import com.folzy.sonar.core.blend.DeckValues
 import com.folzy.sonar.playback.fx.Biquad
 import java.nio.ByteBuffer
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.math.PI
 import kotlin.math.abs
@@ -259,6 +260,7 @@ internal class BlendDspCore {
     // MARK: звуковой поток
 
     fun prepare(rate: Double, channelCount: Int) {
+        resetCount.incrementAndGet()
         sampleRate = if (rate > 0) rate else 44_100.0
         channels = min(max(0, channelCount), MAX_CHANNELS)
         delayLength = (BlendChain.ECHO_MAX_SEC * sampleRate).toInt() + 1
@@ -280,8 +282,17 @@ internal class BlendDspCore {
         ready = false
     }
 
+    /**
+     * Сколько раз цепочку сбрасывали с запуска (`flush` — слив потока при перемотке или записи `PlaybackParameters`,
+     * `prepare` — новая настройка). Считает звуковой поток, читает главный: журнал перехода `AUDIO_GRAPH_RESET`.
+     */
+    val resets: Int get() = resetCount.get()
+
+    private val resetCount = AtomicInteger()
+
     /** Перемотка или сбой потока: память фильтров и эха — в ноль; время файла продолжается от последнего известного. */
     fun flush() {
+        resetCount.incrementAndGet()
         baseMs = currentMs() ?: baseMs
         sinceFrames = 0
         clear()
@@ -483,6 +494,9 @@ class BlendDeckDsp : BaseAudioProcessor() {
 
     /** Где процессор в файле, мс; NaN — неизвестно. */
     val positionMs: Double get() = core.positionMs
+
+    /** Сколько раз цепочку сбрасывали с запуска (`AUDIO_GRAPH_RESET` в журнале перехода). */
+    val resets: Int get() = core.resets
 
     override fun onConfigure(inputAudioFormat: AudioFormat): AudioFormat {
         val encoding = inputAudioFormat.encoding

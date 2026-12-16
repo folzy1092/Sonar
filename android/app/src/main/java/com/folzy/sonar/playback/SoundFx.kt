@@ -41,7 +41,7 @@ internal class SoundFx {
 
     fun apply(exo: ExoPlayer, state: SoundState) {
         applyEqualizer(state)
-        val (speed, pitch) = SoundMath.playbackParams(state.rate, state.pitch, state.pitchLinked)
+        val (speed, pitch) = SoundMath.playbackParams(state.exactRate, state.pitch, state.pitchLinked)
         val current = exo.playbackParameters
         if (current.speed != speed || current.pitch != pitch) exo.playbackParameters = PlaybackParameters(speed, pitch)
     }

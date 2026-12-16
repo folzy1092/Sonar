@@ -166,4 +166,22 @@ class SoundPrefsTest {
         assertEquals(-12.0, gains[1])
         assertEquals(0.0, gains[2])
     }
+
+    /** После сведения экран видит скорость дека, округлённую до 0.01, а план следующего перехода — точную; в хранилище ничего. */
+    @Test
+    fun adoptRateShowsRoundedAndKeepsExactWithoutPersisting() {
+        val store = MemoryStore()
+        val prefs = SoundPrefs(store)
+        prefs.adoptRate(0.96774)
+        val state = prefs.state.value
+        assertEquals(0.97, state.rate)
+        assertEquals(0.96774, state.exactRate)
+        assertTrue(store.map.isEmpty())
+        // выбор человека или новый трек — снова обычная скорость
+        prefs.setRate(1.1)
+        assertEquals(1.1, prefs.state.value.exactRate)
+        prefs.adoptRate(0.9)
+        prefs.resetRate()
+        assertEquals(1.0, prefs.state.value.exactRate)
+    }
 }

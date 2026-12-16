@@ -50,7 +50,34 @@ internal class Live(var bar: Double, var lastNow: Double) {
     var bWasPlaying = false
     var seeks = 0
     var lastSeekAt = Double.NEGATIVE_INFINITY
+
+    /** Текущая поправка скорости B к базе (доля): меняется, только пока B тихий. */
+    var corr = 0.0
+    var promoteAt = 0.0
+
+    /** Прервали после передачи дека (пауза, перемотка): `TRANSITION_COMPLETED aborted=1`. */
+    var aborted = false
+
+    /** Журнал перехода (docs/BLEND_DIAG.md): когда начали грузить B, началось ли наложение, когда писали прогресс. */
+    var prerollAt = 0.0
+    var crossfadeStarted = false
+    var lastProgressAt = Double.NEGATIVE_INFINITY
+
+    /** Сведение дошло до конца (settle), но A ещё не отпущен: `TRANSITION_COMPLETED` — после его отпускания. */
+    var settled = false
+    var watchA = BlendWatch()
+    var watchB = BlendWatch()
 }
+
+/** Окно наблюдения за остановками дека: `DECK_STALL` в журнале. */
+internal class BlendWatch {
+    var valid = false
+    var t0 = 0.0
+    var pos0 = 0.0
+    var since: Double? = null
+}
+
+internal class RateMemo(val value: Double, val at: Double)
 
 internal class PreferredMoment(val pairKey: String, val plan: TransitionPlan)
 
@@ -84,6 +111,21 @@ class BlendController(internal val host: BlendHost) {
     internal val jobs = LinkedHashMap<Int, BlendJob>()
     internal var jobSeq = 0
 
+    /** Что и когда мы последний раз записали в скорость дека (`setRate`). */
+    internal val rateMemo = java.util.IdentityHashMap<BlendDeckControl, RateMemo>()
+
+    /** ID идущего перехода (`t<число>-<4 hex>`), с `preroll` и до его конца; хозяин пишет его в каждую строку журнала. */
+    var traceId: String = ""
+        internal set
+
+    /** `host.now()` в момент `TRANSITION_STARTED` — от него считается `+<мс>` в журнале. */
+    var traceStartedAt = 0.0
+        internal set
+
+    /** События перехода ещё идут: между `TRANSITION_STARTED` и `TRANSITION_COMPLETED` / `TRANSITION_FAILED`. */
+    var traceActive = false
+        internal set
+
     // MARK: - снаружи
 
     /** Каждый тик текущего трека. true — переход запланирован или идёт. */
@@ -91,7 +133,7 @@ class BlendController(internal val host: BlendHost) {
         if (started()) {
             // очередь поменяли, пока B ещё не текущий: B уже не следующий — переход гасим
             if (live?.promoted != true && c.b != pair?.b) {
-                cancel()
+                cancel("очередь_изменена")
                 return false
             }
             return true
@@ -128,8 +170,11 @@ class BlendController(internal val host: BlendHost) {
         loop()
     }
 
-    /** Отменить переход (перемотка, «Следующий», выключили): A возвращается, B затихает. */
-    fun cancel() {
+    /**
+     * Отменить переход (перемотка, «Следующий», выключили): A возвращается, B затихает. [reason] — только для журнала
+     * (`TRANSITION_FAILED reason=…`).
+     */
+    fun cancel(reason: String = "отмена") {
         val p = pair
         val l = live
         if (p == null || l == null) {
@@ -141,6 +186,8 @@ class BlendController(internal val host: BlendHost) {
             wrapUp(CANCEL_SEC)
             return
         }
+        flushStalls(l)
+        fail(reason)
         val deckB = l.deckB
         if (deckB != null) {
             deckB.blendRamp(BlendRamp.gain(0.0, CANCEL_SEC))
@@ -163,18 +210,23 @@ class BlendController(internal val host: BlendHost) {
         return true
     }
 
-    /** Жёсткий стоп (трек сменили вручную после промоута): всё в покой сразу. */
+    /**
+     * Жёсткий стоп (трек сменили вручную после промоута): всё в покой сразу. В журнале: до передачи дека —
+     * `TRANSITION_FAILED reason=прервано`, после — `TRANSITION_COMPLETED aborted=1`.
+     */
     fun abort() {
         val p = pair
         val l = live
         if (p == null || l == null || !l.promoted) {
-            cancel()
+            cancel("прервано")
             return
         }
         releaseA(l, p.deckA)
         p.deckA.blendStart(null, 0.0)
         l.deckB?.blendStart(null, 0.0)
         l.deckB?.blendShift(1.0)
+        flushStalls(l)
+        l.aborted = true
         reset()
     }
 
@@ -185,7 +237,7 @@ class BlendController(internal val host: BlendHost) {
         val deckB = l.deckB
         if (deckB != null && deckB === deck && !l.promoted) {
             failed = p.pairKey
-            cancel()
+            cancel("ошибка_B")
             return true
         }
         if (p.deckA === deck && l.promoted) {
@@ -260,6 +312,7 @@ class BlendController(internal val host: BlendHost) {
 
     internal fun choosePair(p: Pairing?) {
         pair = p
+        if (p == null) rateMemo.clear()
         next = p?.let {
             BlendNext(
                 from = it.a, to = it.b, plan = it.plan,
@@ -310,13 +363,39 @@ class BlendController(internal val host: BlendHost) {
         const val SHIFT_SETTLE_BARS = 8.0
         const val A_REST_SEC = 1.0
 
-        /** Скорость дека меняем, только если она ушла больше чем на 0,1 % от новой: дёрганье на каждом тике слышно. */
-        const val RATE_EPS_REL = 1e-3
+        /**
+         * Скорость дека меняем, только если она ушла больше чем на 0,3 % от новой: каждая запись `PlaybackParameters` на
+         * играющем деке сливает цепочку звука (Sonic и фильтры сведения) — это дыра, а не «дёрганье». Как iOS `rateEpsRel`.
+         */
+        const val RATE_EPS_REL = 3e-3
+
+        /** Скорость дека — не чаще раза за столько секунд (если отличие меньше [RATE_JUMP]). */
+        const val RATE_HOLD_SEC = 1.0
+        const val RATE_JUMP = 0.02
+
+        /** B тише этого усиления — «тихий»: его ещё можно перематывать и подстраивать скоростью. Слышимого — никогда. */
+        const val AUDIBLE_GAIN = 0.1
+
+        /** Перемотка тихого B кончается через сотни мс — тишина должна оставаться тихой и к её концу. */
+        const val SEEK_LOOKAHEAD_SEC = 0.8
+        const val STALL_WINDOW_SEC = 0.15
+        const val STALL_RATIO = 0.7
+        const val PROGRESS_EVERY_SEC = 1.0
 
         /** Провал громкости B перед перемоткой, с — как `DIP_SEC` в `controller.svelte.ts`; цель сдвинута на `base * dipSec`. */
         const val DIP_SEC = 0.01
 
         fun ratio(semitones: Double): Double = 2.0.pow(semitones / 12)
+
+        /**
+         * Темп перехода ровный, без плавного хода от темпа A к темпу B (`BlendMix.tempoAt` — на ПК). Каждая запись
+         * `PlaybackParameters` на играющем деке — дыра в звуке: `DefaultAudioSink` сливает цепочку до конца потока, а
+         * `BlendDeckDsp.flush()` обнуляет фильтры, эхо и сдвиг тона. Поэтому оба дека идут на темпе A: A не трогаем
+         * вовсе, B с самого начала ставится на темп A (пока он тихий) и держит его до конца перехода И ПОСЛЕ него:
+         * скорость B контроллер больше не пишет, плеер принимает её как есть (`hold(false)`).
+         * Менять в трёх местах: iPhone `BlendController.swift`, ПК `controller.svelte.ts`, здесь, и в `docs/BLEND.md` §6.
+         */
+        fun heldTempo(plan: TransitionPlan): Double? = if (plan.sync) plan.tempoA else null
 
         fun sameMoment(x: TransitionPlan, y: TransitionPlan): Boolean =
             x.kind == y.kind && x.outMs == y.outMs && x.inMs == y.inMs

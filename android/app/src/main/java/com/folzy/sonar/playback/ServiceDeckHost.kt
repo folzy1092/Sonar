@@ -1,6 +1,7 @@
 package com.folzy.sonar.playback
 
 import android.os.SystemClock
+import android.util.Log
 import androidx.media3.common.util.UnstableApi
 import com.folzy.sonar.SonarApp
 import com.folzy.sonar.core.blend.BlendAnalysis
@@ -131,8 +132,16 @@ internal class ServiceDeckHost(
 
     override fun blendFallback(stat: TransitionStat) = SonarApp.telemetry.blendFallback(stat)
 
+    override fun bpmOf(ref: String): Double? = SonarApp.blend.peek(ref)?.bpm
+
+    // журнал переходов (docs/BLEND_DIAG.md): в `Log`, его читает «Отправить журнал» (`ReportLog`); ссылок потока и токенов тут нет
+    override fun blendLog(line: String) {
+        Log.i(BLEND_TAG, line)
+    }
+
     private companion object {
         const val NANOS_IN_SEC = 1_000_000_000.0
+        const val BLEND_TAG = "SonarBlend"
         const val READY_TIMEOUT_MS = 10_000L
         const val READY_POLL_MS = 100L
     }

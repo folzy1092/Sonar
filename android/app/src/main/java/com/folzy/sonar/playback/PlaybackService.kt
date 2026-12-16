@@ -222,16 +222,63 @@ class PlaybackService : MediaLibraryService() {
             .setWakeMode(C.WAKE_MODE_NETWORK)
             .build()
 
+    // Скорость и тон, которые дек принял после сведения (B доигрывает на темпе перехода): состояние `SoundPrefs`, при котором
+    // они приняты. Пока оно не изменилось, `applySound` скорость и тон не пишет — каждая запись `PlaybackParameters` на
+    // играющем деке сливает цепочку звука (дыра ~100 мс). Сбрасывается на новом треке и при ручной смене скорости или тона.
+    private var heldDeckSound: SoundState? = null
+
+    // B стал текущим во время перехода (`onDecksPromoted` при `PROMOTING`), и состояние `SoundPrefs` сразу после сброса скорости
+    private var promotedInHold = false
+    private var holdBaseline: SoundState? = null
+
     /** Эквалайзер — у обоих плееров, скорость и тон — только у главного (уходящий доигрывает со своей). */
     private fun applySound(own: SoundState = SoundPrefs.of(this).state.value) {
         val state = RoomSound.effective(own, inRoom, room.rate)
         fxByPlayer.values.forEach { it.applyEqualizer(state) }
-        if (!decks.holdingRate) fxByPlayer.getValue(exo).apply(exo, state)
+        // скоростью дека правит сведение: пока идёт переход — не трогаем, потом `holdRate(false)` решает, что делать
+        if (decks.holdingRate) return
+        val accepted = heldDeckSound
+        if (accepted != null) {
+            if (accepted.sameDeckSound(state)) return
+            heldDeckSound = null
+        }
+        fxByPlayer.getValue(exo).apply(exo, state)
     }
 
-    /** Скоростью правит сведение (`hold`): пока идёт переход — не трогаем, потом возвращаем выбранную. */
+    private fun SoundState.sameDeckSound(other: SoundState): Boolean =
+        rate == other.rate && deckRate == other.deckRate && pitch == other.pitch && pitchLinked == other.pitchLinked
+
+    /** Новый трек — скорость 1×; принятая после сведения скорость дека больше не действует. */
+    private fun resetTrackRate() {
+        heldDeckSound = null
+        SoundPrefs.of(this).resetRate()
+    }
+
+    /**
+     * Скоростью правит сведение (`hold`). `hold(false)` после промоута скорость и тон в плеер НЕ пишет: B доигрывает трек на
+     * темпе, на котором его свели (запись `PlaybackParameters` на единственном слышимом деке — обрыв звука), как iPhone
+     * `PlaybackEngine.hold(false)`. Человек сам менял скорость или тон во время перехода — применяем его выбор; переход
+     * сорван, A играет дальше — как раньше (`applySound` пишет, только если скорость разошлась).
+     */
     internal fun holdRate(on: Boolean) {
-        if (!on) applySound()
+        if (on) {
+            promotedInHold = false
+            return
+        }
+        val promoted = promotedInHold
+        promotedInHold = false
+        val prefs = SoundPrefs.of(this)
+        val own = prefs.state.value
+        if (promoted && !inRoom && holdBaseline?.sameDeckSound(own) == true) {
+            // принимаем скорость дека как есть и показываем её: от неё считается следующий переход (`rateA`)
+            val speed = exo.playbackParameters.speed.toDouble().coerceIn(SoundMath.RATE_MIN, SoundMath.RATE_MAX)
+            // принятое состояние — до записи в `SoundPrefs`: подписчик на него может сработать сразу, внутри `adoptRate`
+            heldDeckSound = own.copy(rate = SoundMath.clampRate(speed), deckRate = speed)
+            prefs.adoptRate(speed)
+        } else {
+            heldDeckSound = null
+        }
+        applySound()
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? = session
@@ -532,7 +579,7 @@ class PlaybackService : MediaLibraryService() {
         if (newAttempt == Attempt.Plain) preloadFailedFor = null
         attempt = newAttempt
         // новый трек — скорость 1×; повтор со свежей ссылкой того же трека (`fresh`) не трогает, как `load(fresh:)` на iPhone
-        if (resetRate) SoundPrefs.of(this).resetRate()
+        if (resetRate) resetTrackRate()
         loading = true
         wantPlay = autoplay
         loadStartMs = startMs
@@ -625,7 +672,7 @@ class PlaybackService : MediaLibraryService() {
         pos = target
         attempt = Attempt.Plain
         preloadFailedFor = null
-        SoundPrefs.of(this).resetRate()
+        resetTrackRate()
         invalidatePreload()
         exo.removeMediaItem(0)
         exo.play()
@@ -708,7 +755,7 @@ class PlaybackService : MediaLibraryService() {
             pos = target
             attempt = Attempt.Plain
             preloadFailedFor = null
-            SoundPrefs.of(this@PlaybackService).resetRate()
+            resetTrackRate()
             invalidatePreload()
             val expected = currentTrack?.ref
             if (mediaItem?.mediaId != expected) {
@@ -833,13 +880,13 @@ class PlaybackService : MediaLibraryService() {
 
     private fun decksNeedFastTick(): Boolean {
         if (loading || recap.isActive) return false
-        return decks.needsFastTick(heardSound().rate)
+        return decks.needsFastTick(heardSound().exactRate)
     }
 
     private fun tickDecks() {
         if (loading || recap.isActive) return
         val sound = heardSound()
-        decks.tick(sound.rate, sound.pitchLinked)
+        decks.tick(sound.exactRate, sound.pitchLinked)
         // «Свести в сет»: следующий из пула ставит сет сам; звук на ПК — телефон очередь не ведёт
         if (PlaybackCommands.forwarder?.isActive != true) SonarApp.blendParty.step()
     }
@@ -859,7 +906,8 @@ class PlaybackService : MediaLibraryService() {
      */
     internal fun onDecksPromoted(deck: BlendPlayerDeck, listenedMs: Long = 0) {
         // сведение дошло до B — спросить «Как прошлый переход?» (кроссфейд и обычный переход оценок не открывают)
-        if (decks.blend.phase == BlendPhase.PROMOTING) {
+        val blendPromote = decks.blend.phase == BlendPhase.PROMOTING
+        if (blendPromote) {
             decks.blend.done?.let {
                 SonarApp.blendRatings.open(it)
                 SonarApp.telemetry.blendDone(it)
@@ -872,7 +920,7 @@ class PlaybackService : MediaLibraryService() {
         failures = 0
         failure = null
         invalidatePreload()
-        SoundPrefs.of(this).resetRate()
+        resetTrackRate()
         val old = exo
         old.removeListener(events)
         old.setAudioAttributes(MUSIC_ATTRIBUTES, false)
@@ -881,6 +929,12 @@ class PlaybackService : MediaLibraryService() {
         exo.setAudioAttributes(MUSIC_ATTRIBUTES, true)
         exo.repeatMode = exoRepeatMode()
         session?.player = queuePlayers.getValue(exo)
+        // у сведения дек идёт на темпе перехода: состояние после сброса скорости — точка отсчёта для `holdRate(false)`;
+        // `applySound` под удержанием параметры не пишет
+        if (blendPromote) {
+            promotedInHold = true
+            holdBaseline = SoundPrefs.of(this).state.value
+        }
         applySound()
         // как countListening: итоги не накручивают историю сами себе
         if (listenedMs > 0 && !recap.isActive) currentTrack?.let { track ->

@@ -48,6 +48,13 @@ private class FakeDeck(val name: String) : DeckPlayer {
     override var isPaused = true
         private set
     override var volume = 1f
+        set(value) {
+            field = value
+            calls.add("volume=$value")
+        }
+
+    /** Вызовы, меняющие звук дека, по порядку. */
+    val calls = ArrayList<String>()
     override var ref: String? = null
     override var isReady = false
     override var durationMs = -1L
@@ -64,9 +71,12 @@ private class FakeDeck(val name: String) : DeckPlayer {
 
     override fun pause() {
         isPaused = true
+        calls.add("pause")
     }
 
-    override fun blendStart(program: BlendDeckProgram?, echoDelaySec: Double) = Unit
+    override fun blendStart(program: BlendDeckProgram?, echoDelaySec: Double) {
+        calls.add("blendStart:${program != null}")
+    }
 
     override fun blendRamp(ramp: BlendRamp) = Unit
 
@@ -83,6 +93,7 @@ private class FakeDeck(val name: String) : DeckPlayer {
     }
 
     override fun reset() {
+        calls.add("reset")
         resets += 1
         isPaused = true
         ref = null
@@ -125,6 +136,7 @@ private class FakeHost : DecksHost {
     val activeTimers: Int get() = timers.size
     val promotions = ArrayList<DeckPlayer>()
     val holds = ArrayList<Boolean>()
+    val lines = ArrayList<String>()
     val states = ArrayList<BlendUiState>()
     private val timers = LinkedHashMap<Int, Pair<Double, () -> Unit>>()
     private var seq = 0
@@ -171,6 +183,12 @@ private class FakeHost : DecksHost {
 
     override fun holdRate(on: Boolean) {
         holds.add(on)
+    }
+
+    override fun bpmOf(ref: String): Double? = analyses[ref]?.bpm
+
+    override fun blendLog(line: String) {
+        lines.add(line)
     }
 
     override fun blendChanged(state: BlendUiState) {
@@ -712,6 +730,59 @@ class ServiceDecksBlendTest {
         assertTrue(r.host.prepares.isEmpty())
         assertTrue(r.host.holds.isEmpty())
         assertFalse(r.decks.snapshot().active)
+    }
+
+    /** Гоним переход до конца: A освобождается тишиной и паузой раньше, чем цепочка уходит в обход. */
+    private fun runWholeBlend(): Rig {
+        val r = rig()
+        loadedForBlend(r)
+        var guard = 0
+        while (r.host.promotions.isEmpty() && guard++ < 600) r.run(0.25)
+        assertEquals(1, r.host.promotions.size, "переход не дошёл до промоута")
+        guard = 0
+        while (r.decks.blend.phase != BlendPhase.IDLE && guard++ < 600) r.run(0.25)
+        r.run(1.0)
+        return r
+    }
+
+    @Test
+    fun releasedDeckGoesSilentAndPausedBeforeChainBypass() {
+        val r = runWholeBlend()
+        // A — тот, что был главным (first): тишина и пауза, потом обход цепочки, потом сброс
+        val calls = r.first.calls
+        val silent = calls.lastIndexOf("volume=0.0")
+        assertTrue(silent >= 0, "$calls")
+        val tail = calls.drop(silent)
+        assertEquals(listOf("volume=0.0", "pause", "blendStart:false"), tail.take(3), "$calls")
+        assertTrue("reset" in tail.drop(3))
+    }
+
+    @Test
+    fun transitionLinesShareOneIdAndCarryDecksSnapshot() {
+        val r = runWholeBlend()
+        val lines = r.host.lines
+        assertTrue(lines.isNotEmpty())
+        assertTrue(lines.all { it.startsWith("BLEND ") }, "$lines")
+        val ids = lines.map { Regex("id=(t\\d+-[0-9a-f]{4}) ").find(it)?.groupValues?.get(1) }.toSet()
+        assertEquals(1, ids.size, "$ids")
+        val names = lines.map { it.split(' ')[1] }
+        assertEquals("TRANSITION_STARTED", names.first())
+        assertEquals("TRANSITION_COMPLETED", names.last { it.startsWith("TRANSITION_") })
+        val order = listOf(
+            "PROMOTE_STARTED", "PROMOTE_NEW_DECK_ACTIVATED", "PROMOTE_PRIMARY_DECK_SWITCHED",
+            "PROMOTE_OLD_DECK_STOPPED", "PROMOTE_OLD_DECK_RELEASED", "PROMOTE_COMPLETED", "TRANSITION_COMPLETED",
+        )
+        val found = order.map { n -> names.indexOf(n).also { assertTrue(it >= 0, "$n: $names") } }
+        assertEquals(found.sorted(), found, "$names")
+        // снимок: оба дека, источник по префиксу, bpm из анализа, active меняется после передачи
+        val switched = lines.first { " PROMOTE_PRIMARY_DECK_SWITCHED " in it }
+        assertTrue("active=A→B" in switched, switched)
+        assertTrue("bpm=128.0" in switched && "rate=" in switched && "vol=" in switched && "state=" in switched, switched)
+        val released = lines.first { " PROMOTE_OLD_DECK_RELEASED " in it }
+        assertTrue("A: \"a\" — x [a]" in released, released)
+        assertTrue("state=released" in released, released)
+        // токенов и ссылок потока в строке нет
+        assertTrue(lines.none { "http" in it })
     }
 
     @Test

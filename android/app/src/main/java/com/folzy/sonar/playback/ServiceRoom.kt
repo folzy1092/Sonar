@@ -20,7 +20,7 @@ internal object RoomSound {
     fun effective(state: SoundState, inRoom: Boolean, roomRate: Float?): SoundState {
         if (!inRoom) return state
         val rate = RoomRules.rate(own = state.rate.toFloat(), inRoom = true, roomRate = roomRate).toDouble()
-        return state.copy(rate = rate, pitch = 0.0, pitchLinked = false)
+        return state.copy(rate = rate, pitch = 0.0, pitchLinked = false, deckRate = null)
     }
 }
 

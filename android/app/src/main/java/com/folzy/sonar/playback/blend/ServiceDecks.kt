@@ -5,14 +5,17 @@ import com.folzy.sonar.core.blend.BlendConsider
 import com.folzy.sonar.core.blend.BlendController
 import com.folzy.sonar.core.blend.BlendCurrent
 import com.folzy.sonar.core.blend.BlendDeckControl
+import com.folzy.sonar.core.blend.BlendDeckSnapshot
 import com.folzy.sonar.core.blend.BlendDone
 import com.folzy.sonar.core.blend.BlendHost
+import com.folzy.sonar.core.blend.BlendLogLimiter
 import com.folzy.sonar.core.blend.BlendNext
 import com.folzy.sonar.core.blend.BlendPhase
 import com.folzy.sonar.core.blend.BlendPrefs
 import com.folzy.sonar.core.blend.BlendSettings
 import com.folzy.sonar.core.blend.BlendSound
 import com.folzy.sonar.core.blend.BlendTimer
+import com.folzy.sonar.core.blend.BlendTrace
 import com.folzy.sonar.core.model.Track
 import com.folzy.sonar.core.telemetry.TransitionStat
 import com.folzy.sonar.playback.PRELOAD_LEAD_MS
@@ -121,6 +124,12 @@ internal interface DecksHost {
 
     /** Сведение не состоялось — обычный кроссфейд: в суточную сводку для обучения (`TelemetryLive`). */
     fun blendFallback(stat: TransitionStat) {}
+
+    /** Темп трека из анализа, если он уже есть (без запроса анализа): для снимка дека в журнале перехода. */
+    fun bpmOf(ref: String): Double? = null
+
+    /** Строка журнала перехода (docs/BLEND_DIAG.md): в приложении — `Log.i`, её читает «Отправить журнал». */
+    fun blendLog(line: String) {}
 }
 
 /** Что экран сведения читает с плеера (то, что на iPhone — `engine.blend`). */
@@ -169,6 +178,26 @@ internal class ServiceDecks(
     private var lastOverlap = false
     private var lastPublishSec = Double.NEGATIVE_INFINITY
 
+    // журнал перехода (docs/BLEND_DIAG.md): физические деки A и B перехода и их треки — с `TRANSITION_STARTED`
+    private var traceA: DeckPlayer? = null
+    private var traceB: DeckPlayer? = null
+    private var traceTrackA: Track? = null
+    private var traceTrackB: Track? = null
+    private var traceActiveBefore = TRACE_A
+    private val traceReleased = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<DeckPlayer, Boolean>())
+    private val traceLimiter = BlendLogLimiter()
+
+    // монитор звукового тракта работает ещё ~2 с после конца перехода: дыра в момент передачи дека видна позже события
+    private var traceTailUntil = Double.NEGATIVE_INFINITY
+
+    private val bothDecks = listOf(first, second)
+
+    init {
+        // реальный вывод звукового тракта: пустой буфер AudioTrack у любого из деков, пока идёт переход
+        first.setUnderrunListener { bytes, sinceFeedMs -> onUnderrun(first, bytes, sinceFeedMs) }
+        second.setUnderrunListener { bytes, sinceFeedMs -> onUnderrun(second, bytes, sinceFeedMs) }
+    }
+
     /**
      * Внешняя громкость: таймер сна, итоги, затухание офлайна — один множитель на деку (iOS `sleepFactor * recapGain`).
      * Фейд кроссфейда умножается на него, а не затирает.
@@ -210,6 +239,7 @@ internal class ServiceDecks(
 
     /** Каждый тик играющего трека. true — переход ведёт сведение (обычная подгрузка не нужна). */
     fun tick(rate: Double, linked: Boolean): Boolean {
+        traceGraph(host.nowSec())
         syncMode()
         val track = host.currentTrack
         val durationMs = main.durationMs.takeIf { it > 0 } ?: track?.durationMs?.toLong() ?: 0
@@ -512,9 +542,17 @@ internal class ServiceDecks(
             // текущий трек не трогаем: отпускают только ушедший A или так и не ставший текущим B
             if (target === main) return
             if (target === standby && prepared?.forBlend == true) prepared = null
-            target.blendStart(null, 0.0)
+            val started = host.nowSec()
+            // Сначала тишина и пауза, потом `blendStart(null)`: он кладёт цепочку в обход (громкость 1) — пока дек ещё играет,
+            // между этими вызовами процессор мог отдать блок уходящего A на полной громкости (щелчок после промоута).
+            target.volume = 0f
             target.pause()
+            target.blendStart(null, 0.0)
+            val traced = blend.traceActive && target === traceA
+            if (traced) traceEvent("PROMOTE_OLD_DECK_STOPPED", "op=${opMs(started)}")
             target.reset()
+            traceReleased.add(target)
+            if (traced) traceEvent("PROMOTE_OLD_DECK_RELEASED", "op=${opMs(started)}")
         }
 
         override fun hold(on: Boolean) {
@@ -525,13 +563,89 @@ internal class ServiceDecks(
 
         override fun trace() {
             val now = host.nowSec()
+            traceGraph(now)
             if (now - lastPublishSec < PUBLISH_EVERY_SEC) return
             lastPublishSec = now
             publish()
         }
+
+        override fun blendEvent(name: String, extra: String) = traceEvent(name, extra)
+    }
+
+    // MARK: - журнал перехода (docs/BLEND_DIAG.md)
+
+    private fun opMs(since: Double): Long = Math.round(max(0.0, host.nowSec() - since) * MS_IN_SEC)
+
+    private fun label(deck: DeckPlayer): String = if (deck === traceB) TRACE_B else TRACE_A
+
+    /** Сбросы цепочки звука посреди игры (запись `PlaybackParameters` на играющем деке): раз в тик контроллера. */
+    private fun traceGraph(now: Double) {
+        if (!tracing(now)) return
+        for (deck in bothDecks) {
+            val resets = deck.takeGraphResets()
+            if (resets > 0) traceEvent("AUDIO_GRAPH_RESET", "deck=${label(deck)} resets=$resets")
+        }
+    }
+
+    private fun tracing(now: Double): Boolean = blend.traceActive || now < traceTailUntil
+
+    private fun onUnderrun(deck: DeckPlayer, bytes: Int, sinceFeedMs: Long) {
+        if (!tracing(host.nowSec())) return
+        traceEvent("AUDIO_UNDERRUN", "deck=${label(deck)} bytes=$bytes ms_since_feed=$sinceFeedMs")
+    }
+
+    /** Строка журнала перехода: `BLEND <EVENT> id=… +ms op=… active=… decks=… | A: … | B: … [| extra]`. */
+    private fun traceEvent(name: String, extra: String) {
+        if (name == "TRANSITION_STARTED") {
+            traceA = main
+            traceB = standby
+            traceTrackA = host.currentTrack
+            traceTrackB = host.upcoming
+            traceActiveBefore = TRACE_A
+            traceReleased.clear()
+        }
+        val now = host.nowSec()
+        if (name == "TRANSITION_COMPLETED" || name == "TRANSITION_FAILED") traceTailUntil = now + TRACE_TAIL_SEC
+        // прогресс, остановки и дыры звука могут сыпаться пачкой — режем; события перехода идут всегда
+        val noisy = name in NOISY_EVENTS
+        if (!traceLimiter.allow(now, noisy)) return
+        val (op, rest) = BlendTrace.splitOp(extra)
+        val activeAfter = if (main === traceB) TRACE_B else TRACE_A
+        val a = snapshot(traceA, traceTrackA)
+        val b = snapshot(traceB, traceTrackB)
+        val dropped = if (noisy) traceLimiter.takeDropped() else 0
+        val tail = if (dropped > 0) "$rest dropped=$dropped".trim() else rest
+        host.blendLog(
+            BlendTrace.line(
+                name, blend.traceId, Math.round((now - blend.traceStartedAt) * MS_IN_SEC).toInt(), op,
+                traceActiveBefore, activeAfter, listOf(a, b).count { it.playing },
+                BlendTrace.describe(a), BlendTrace.describe(b), tail,
+            ),
+        )
+        traceActiveBefore = activeAfter
+    }
+
+    /** Снимок физического дека с треком [track] (без секретов и ссылок потока). */
+    private fun snapshot(deck: DeckPlayer?, track: Track?): BlendDeckSnapshot {
+        if (deck == null || track == null) return BlendDeckSnapshot()
+        val base = BlendDeckSnapshot(
+            title = track.title.takeIf { it.isNotBlank() }, artist = track.artist.takeIf { it.isNotBlank() },
+            ref = track.ref, bpm = host.bpmOf(track.ref),
+        )
+        // в деке нет трека перехода (его отпустили или он ещё не загружен)
+        if (deck.ref != track.ref) return base.copy(state = if (deck in traceReleased) "released" else "none")
+        val dur = deck.durationMs
+        return base.copy(
+            pos = deck.positionMs / MS_IN_SEC, dur = if (dur > 0) dur / MS_IN_SEC else null,
+            rate = deck.rate, vol = deck.volume.toDouble(), state = deck.traceState, playing = deck.isPlaying,
+        )
     }
 
     private companion object {
+        const val TRACE_A = "A"
+        const val TRACE_B = "B"
+        const val TRACE_TAIL_SEC = 2.0
+        val NOISY_EVENTS = setOf("TRANSITION_CROSSFADE_PROGRESS", "DECK_STALL", "AUDIO_UNDERRUN", "AUDIO_GRAPH_RESET")
         const val FADE_TICK_SEC = 0.05
         const val MS_IN_SEC = 1000.0
         const val PUBLISH_EVERY_SEC = 0.25
