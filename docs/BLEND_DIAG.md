@@ -22,6 +22,13 @@ BLEND <EVENT> id=<tid> +<ms> op=<ms> active=<A|B>→<A|B> decks=<n> | A: <deck> 
   - `state`: `playing`, `paused`, `waiting(<причина>)`, `buffering`, `stopped`, `released`, `none` (дека нет).
 - `extra` — поля события (`kind=bass sync=1 bars=16 tempo=128→120`, `progress=0.42`, `ms=113` …).
 - Токенов, ссылок на поток, ключей — нет (только ref трека).
+- Значения без пробелов: `reason=поздняя_загрузка`, `reason=ошибка_B` (разбор `key=value`). Источник `local` пишется
+  как `Файл`. Необязательные поля деков (`pitch=keep|follow`, `render=нет(HLS)`, `via`) — где есть данные.
+- Порядок: `TRANSITION_COMPLETED` — последним, после `PROMOTE_COMPLETED` (если A ещё не отпущен — ждёт его).
+- Прервали после передачи дека (пауза или перемотка, пока снимается сдвиг тона) — `TRANSITION_COMPLETED aborted=1`;
+  до передачи — `TRANSITION_FAILED reason=прервано`.
+- Строки сведения — уровень INFO; журнал ограничивает их по байтам (не больше половины файла журнала), чтобы
+  ошибки и сбои в него всегда влезали.
 
 ## События
 
