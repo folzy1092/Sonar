@@ -58,7 +58,7 @@ updates/   update.json и changelog для автообновления
 
 Карта папок — [docs/MAP.md](docs/MAP.md). Что сделано и почему так — [docs/CONTEXT.md](docs/CONTEXT.md) (искать по слову).
 План — [docs/ROADMAP.md](docs/ROADMAP.md), последняя передача — [docs/HANDOFF.md](docs/HANDOFF.md).
-Правила для агентов — [CLAUDE.md](CLAUDE.md).
+Правила для агентов — [AGENTS.md](AGENTS.md).
 
 ## Сборки и выпуск
 
