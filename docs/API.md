@@ -1411,6 +1411,7 @@ JSON, который читают selfbot и внешние виджеты:
 | GET, HEAD | `/downloads/{канал}/{Sonar-setup.exe\|Sonar.ipa\|Sonar.apk}` (без `/api`; `.apk` отдаётся как `application/vnd.android.package-archive`) | текущая сборка; нет — для dev 302 на релизы GitHub, для release и beta 404 |
 | GET, HEAD | `/downloads/{канал}/{тег}/{файл}` (без `/api`) | конкретная сборка (её адрес — в манифестах), отозвана — 404 |
 | GET | `/builds/site` (авт. необязательна — cookie `sonar_web`; гостю и вошедшему без беты `Cache-Control: public, max-age=300`, иначе `private, no-store`) | версии для «Скачать» на сайте (2026-12-06), формат ниже |
+| GET | `/updates/signed/{platform}/{channel}.json?installed={version}` (необязательная Bearer-сессия приложения) | Подписанные метаданные и решение. 204 без подходящей сборки. [Формат и настройки](UPDATE_SIGNING.md) |
 | GET | `/updates/{windows\|ios\|android}/history?since=&channel=&lang=` (без авт.) | история «Что нового»: сборки новее `since`, новые сверху, ≤ 50 (2026-12-06), формат ниже |
 | POST | `/updates/ci` (`Authorization: Bearer $SONAR_CI_TOKEN`) | `{tag}` (`windows-v…`, `ios-build-…`, `android-build-…`) → `202 {queued, tag, channel: "dev"}`: CI объявляет сборку, сервер в фоне качает её в **dev** (без аудитории — канал сам закрыт; объявления в канал / пост нет — только когда владелец выпускает выше); без `SONAR_CI_TOKEN` (≥ 32 символов) в окружении — 404, чужой токен — 401, две загрузки уже идут — 429 |
 

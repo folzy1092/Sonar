@@ -547,6 +547,18 @@ CREATE TABLE IF NOT EXISTS builds (
   on_site       INTEGER NOT NULL DEFAULT 0, -- 1 — версия видна на сайте в «Скачать» (текущая релизная — всегда)
   UNIQUE (platform, channel, tag)
 );
+CREATE TABLE IF NOT EXISTS update_artifacts (
+  tag TEXT PRIMARY KEY,
+  sha256 TEXT NOT NULL,
+  size INTEGER NOT NULL,
+  published_at INTEGER NOT NULL,
+  envelope TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS update_decisions (
+  scope TEXT PRIMARY KEY,
+  target TEXT NOT NULL,
+  revision INTEGER NOT NULL
+);
 -- Перевод текстов песен (PACK_2 §3): кэш по нормализованному тексту (у ремиксов тот же текст), сутки — 30 новых на пользователя.
 CREATE TABLE IF NOT EXISTS lyrics_translations (
   text_hash     TEXT NOT NULL,

@@ -20,11 +20,12 @@ import sqlite3
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from urllib.parse import quote, urljoin, urlsplit
 
 import aiohttp
 
-from . import subs
+from . import subs, update_keys, update_signing
 from .db import kv_get, kv_set, now_ms, tx
 
 REPO = "folzy1092/Sonar"
@@ -45,6 +46,7 @@ IOS_TITLE = re.compile(r"^Sonar (\S{1,32}) \((\d{1,9})\)")
 KEEP = 3  # сборок на (платформу, канал); старше — удаляются с диском
 MAX_BYTES = 200 * 1024 * 1024
 SIG_MAX_BYTES = 64 * 1024
+ARTIFACT_SIGNATURE = "sonar-artifact.jws"
 LANGS = ("ru", "en", "uk", "es", "de", "pl")
 REQUIRED_LANGS = ("ru", "en")
 NOTES_MAX = 4000
@@ -132,8 +134,12 @@ def platform_of(tag: str) -> str:
 
 
 def allowed(url: str) -> bool:
-    parts = urlsplit(url)
-    return parts.scheme == "https" and parts.hostname in DOWNLOAD_HOSTS
+    try:
+        parts = urlsplit(url)
+        return (parts.scheme == "https" and parts.hostname in DOWNLOAD_HOSTS
+                and parts.port in (None, 443) and parts.username is None and parts.password is None)
+    except ValueError:
+        return False
 
 
 def clean_notes(raw: dict[str, str]) -> dict[str, str]:
@@ -609,6 +615,8 @@ async def publish(con: sqlite3.Connection, data_dir: Path, gh: GitHub, tag: str,
     clean = clean_notes(notes)
     release = await gh.release(tag)
     p = plan(release)
+    artifact_url = next((asset.get("url") for asset in release.get("assets", ())
+                         if isinstance(asset, dict) and asset.get("name") == ARTIFACT_SIGNATURE), None)
     published = None
     if release.get("published_at"):
         try:
@@ -623,34 +631,61 @@ async def publish(con: sqlite3.Connection, data_dir: Path, gh: GitHub, tag: str,
     if published is None:
         published = con.execute("SELECT MIN(published_at) FROM builds WHERE platform = ? AND tag = ?",
                                 (p.platform, tag)).fetchone()[0]
-    fresh = was is None or was.removed       # строки с файлами нет — папку при сбое убираем
-    d.mkdir(parents=True, exist_ok=True)
+    d.parent.mkdir(parents=True, exist_ok=True)
     name = FILES[p.platform]
-    try:
-        size, sha256 = await gh.download(p.url, d / name)
+    with TemporaryDirectory(prefix=".import-", dir=d.parent) as temp:
+        stage = Path(temp)
+        size, sha256 = await gh.download(p.url, stage / name)
         if p.size and size != p.size:
             raise BuildError("github")
         signature = None
         if p.sig_url:
-            await gh.download(p.sig_url, d / f"{name}.sig", limit=SIG_MAX_BYTES)
-            signature = (d / f"{name}.sig").read_text("utf-8").strip() or None
+            await gh.download(p.sig_url, stage / f"{name}.sig", limit=SIG_MAX_BYTES)
+            signature = (stage / f"{name}.sig").read_text("utf-8").strip() or None
             if not signature:
                 raise BuildError("no_assets")
-    except BuildError:
-        if fresh:  # строки в базе нет — prune эту папку никогда не найдёт
-            shutil.rmtree(d, ignore_errors=True)
-        raise
-    rel = f"{chan}/{p.platform}/{tag}/{name}"
-    with tx(con):
-        con.execute(
-            "INSERT INTO builds (platform, channel, tag, version, build, notes_json, signature, file, size, sha256, "
-            "published_at, published_by, audience_json, minimum) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
-            "ON CONFLICT (platform, channel, tag) DO UPDATE SET version = excluded.version, build = excluded.build, "
-            "published_at = excluded.published_at, notes_json = excluded.notes_json, signature = excluded.signature, file = excluded.file, "
-            "size = excluded.size, sha256 = excluded.sha256, published_by = excluded.published_by, revoked = 0, "
-            "audience_json = excluded.audience_json, minimum = excluded.minimum",
-            (p.platform, chan, tag, p.version, p.build, json.dumps(clean, ensure_ascii=False), signature, rel, size,
-             sha256, published or (was.published_at if was else now_ms()), admin, _audience_json(audience, rollout, deep), minimum))
+        envelope, signed = None, None
+        if artifact_url is not None:
+            await gh.download(artifact_url, stage / ARTIFACT_SIGNATURE, limit=update_signing.MAX_JWS_LENGTH + 1)
+            try:
+                envelope = (stage / ARTIFACT_SIGNATURE).read_text("ascii").strip()
+                keys = update_keys.artifact_keys()
+                if keys:
+                    signed = update_signing.verify_artifact(envelope, keys)
+                    if (signed["id"], signed["platform"], signed["sha256"], signed["size"]) != (tag, p.platform, sha256, size):
+                        raise update_signing.SigningError("Не совпадают метаданные файла")
+            except (UnicodeError, update_signing.SigningError):
+                raise BuildError("invalid_artifact_signature") from None
+            (stage / ARTIFACT_SIGNATURE).unlink()
+        rel = f"{chan}/{p.platform}/{tag}/{name}"
+        with tx(con):
+            previous = con.execute("SELECT sha256, size, published_at FROM update_artifacts WHERE tag = ?", (tag,)).fetchone()
+            if previous is not None:
+                if (sha256, size) != (previous["sha256"], previous["size"]):
+                    raise BuildError("invalid_artifact_signature")
+                if signed is not None and signed["published_at"] != previous["published_at"]:
+                    raise BuildError("invalid_artifact_signature")
+                published = previous["published_at"]
+            if signed is not None:
+                published = signed["published_at"]
+                con.execute(
+                    "INSERT INTO update_artifacts (tag, sha256, size, published_at, envelope) VALUES (?, ?, ?, ?, ?) "
+                    "ON CONFLICT (tag) DO UPDATE SET envelope = excluded.envelope",
+                    (tag, sha256, size, published, envelope),
+                )
+            d.mkdir(parents=True, exist_ok=True)
+            if p.sig_url:
+                os.replace(stage / f"{name}.sig", d / f"{name}.sig")
+            os.replace(stage / name, d / name)
+            con.execute(
+                "INSERT INTO builds (platform, channel, tag, version, build, notes_json, signature, file, size, sha256, "
+                "published_at, published_by, audience_json, minimum) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT (platform, channel, tag) DO UPDATE SET version = excluded.version, build = excluded.build, "
+                "published_at = excluded.published_at, notes_json = excluded.notes_json, signature = excluded.signature, file = excluded.file, "
+                "size = excluded.size, sha256 = excluded.sha256, published_by = excluded.published_by, revoked = 0, "
+                "audience_json = excluded.audience_json, minimum = excluded.minimum",
+                (p.platform, chan, tag, p.version, p.build, json.dumps(clean, ensure_ascii=False), signature, rel, size,
+                 sha256, published or (was.published_at if was else now_ms()), admin, _audience_json(audience, rollout, deep), minimum))
     prune(con, data_dir, p.platform, chan, published_tag=tag)
     b = pinned(con, p.platform, chan, tag)
     assert b is not None

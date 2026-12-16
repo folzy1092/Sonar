@@ -22,6 +22,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import hmac
+import json
 import logging
 import os
 import re
@@ -34,9 +35,9 @@ from xml.sax.saxutils import escape
 from fastapi import APIRouter, Request
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
 
-from .. import build_access, builds, sessions, web_sessions
+from .. import build_access, builds, sessions, update_keys, update_signing, web_sessions
 from ..builds import FILES, Build, BuildError
-from ..db import now_ms
+from ..db import now_ms, tx
 from .deps import bearer
 from .errors import ApiError
 
@@ -47,6 +48,8 @@ builds_router = APIRouter(tags=["updates"])    # GET /api/builds/site — вер
 downloads = APIRouter(prefix="/downloads", include_in_schema=False)
 
 NO_CACHE = {"Cache-Control": "no-cache"}
+SIGNED_CACHE = {"Cache-Control": "private, no-store"}
+DECISION_TTL_MS = 15 * 60 * 1000
 PLATFORM_BY_FILE = {name: platform for platform, name in FILES.items()}
 MEDIA_TYPES = {"android": "application/vnd.android.package-archive"}
 BUNDLE_RE = re.compile(r"^[A-Za-z0-9.-]{1,100}$")
@@ -246,6 +249,102 @@ def _dates(request: Request, b: Build, chan: str) -> dict:
     if "installed" in request.query_params:
         result["installed_at"] = _installed_at(request, b.platform, chan)
     return result
+
+
+def _update_scope(platform: str, channel: str, user_id: str | None, installed: str | None = None) -> str:
+    account = "guest" if user_id is None else f"account:{user_id}"
+    scope = f"sonar-update-v1\0{account}\0{platform}\0{channel}"
+    if installed is not None:
+        scope += f"\0{installed}"
+    return hashlib.sha256(scope.encode()).hexdigest()
+
+
+def _signed_revision(con, scope: str, target: str) -> int:
+    with tx(con):
+        return con.execute(
+            "INSERT INTO update_decisions (scope, target, revision) VALUES (?, ?, 1) "
+            "ON CONFLICT (scope) DO UPDATE SET revision = update_decisions.revision + (target != excluded.target), "
+            "target = excluded.target RETURNING revision",
+            (scope, target),
+        ).fetchone()[0]
+
+
+@router.get("/signed/{platform}/{channel}.json")
+async def signed_update(request: Request, platform: str, channel: str, installed: str):
+    """Лента для клиентов с проверкой подписей. Выбор канала такой же, как в прежней ленте."""
+    if platform not in FILES or channel not in builds.CHANNELS:
+        return Response(status_code=404, headers=SIGNED_CACHE)
+    tag = f"windows-v{installed}" if platform == "windows" else f"{platform}-build-{installed}"
+    if (len(tag) > 96 or not update_signing.TAG_RE.fullmatch(tag)
+            or (platform != "windows" and str(int(installed)) != installed)):
+        return Response(status_code=400, headers=SIGNED_CACHE)
+
+    st = request.app.state
+    try:
+        trusted = update_keys.artifact_keys()
+        key = update_keys.decision_key()
+    except update_signing.SigningError:
+        log.error("Не удалось подключить ключи для подписанной ленты")
+        return Response(status_code=503, headers=SIGNED_CACHE)
+    if not trusted or key is None:
+        return Response(status_code=404, headers=SIGNED_CACHE)
+
+    uid = _viewer_id(request)
+    chan = _clamp(request, channel)
+    scope = _update_scope(platform, channel, uid)
+    with tx(st.con):
+        b = builds.current(st.con, platform, chan, uid)
+        if b is None:
+            _signed_revision(st.con, scope, "")
+            return Response(status_code=204, headers=SIGNED_CACHE)
+        row = st.con.execute("SELECT envelope FROM update_artifacts WHERE tag = ?", (b.tag,)).fetchone()
+        if row is None:
+            _signed_revision(st.con, scope, "")
+            return Response(status_code=204, headers=SIGNED_CACHE)
+        envelope = row["envelope"]
+        try:
+            meta = update_signing.verify_artifact(envelope, trusted)
+            if (meta["id"], meta["platform"], meta["sha256"], meta["size"], meta["published_at"]) != (
+                b.tag, b.platform, b.sha256, b.size, b.published_at
+            ):
+                raise update_signing.SigningError("Не совпадают метаданные файла")
+        except update_signing.SigningError:
+            _signed_revision(st.con, scope, "")
+            return Response(status_code=204, headers=SIGNED_CACHE)
+
+        selected = _selected(request, b, chan)
+        target = json.dumps([b.channel, b.tag, b.sha256, selected, b.minimum], separators=(",", ":"))
+        revision = _signed_revision(st.con, scope, target)
+        if b.tag == tag or (platform == "android" and int(installed) >= b.build):
+            return Response(status_code=204, headers=SIGNED_CACHE)
+        built = st.con.execute("SELECT published_at FROM update_artifacts WHERE tag = ?", (tag,)).fetchone()
+        if not selected and built and built["published_at"] >= b.published_at:
+            return Response(status_code=204, headers=SIGNED_CACHE)
+        mandatory = False
+        if b.minimum is not None and not selected:
+            if platform == "windows":
+                mandatory = builds.windows_key(installed) < builds.windows_key(b.minimum)
+            else:
+                mandatory = int(installed) < int(b.minimum)
+        decision = {
+            "platform": platform, "artifact_id": b.tag, "sha256": b.sha256, "channel": channel,
+            "audience": _update_scope(platform, channel, uid, installed),
+            "mode": "pinned" if selected else "normal", "mandatory": mandatory,
+            "revision": revision, "expires_at": now_ms() + DECISION_TTL_MS, "url": file_url(request, b),
+        }
+        try:
+            update_signing.validate_download_url(decision, st.settings.site_url)
+            token = update_signing.sign_decision(decision, key)
+        except update_signing.SigningError:
+            log.error("Не удалось сформировать подписанное решение")
+            return Response(status_code=503, headers=SIGNED_CACHE)
+
+    body = {"artifact": envelope, "decision": token, "notes": b.notes_for(_lang(request))}
+    if b.signature:
+        body["signature"] = b.signature
+    if sections := b.sections_for(_lang(request), platform):
+        body["sections"] = sections
+    return JSONResponse(body, headers=SIGNED_CACHE)
 
 
 async def _dev_feed(request: Request, platform: str, chan: str) -> dict | None:

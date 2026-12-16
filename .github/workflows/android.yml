@@ -176,6 +176,8 @@ jobs:
 
       - name: Релиз android-build-${{ env.BUILD }}
         if: env.HAS_KEY == 'true'
+        env:
+          SONAR_UPDATE_CI_PRIVATE_KEY: ${{ secrets.SONAR_UPDATE_CI_PRIVATE_KEY }}
         run: |
           TAG="android-build-$BUILD"
           # заметки — коммиты android/ с прошлой Android-сборки
@@ -189,10 +191,19 @@ jobs:
             echo; cat ../notes.md; } > ../release.md
           # заголовок разбирает сервер: `^Sonar (\S+) \((\d+)\)` (server/sonar/builds.py)
           if gh release view "$TAG" > /dev/null 2>&1; then
+            if [ -n "$SONAR_UPDATE_CI_PRIVATE_KEY" ] || gh release view "$TAG" --json assets --jq '.assets[].name' | grep -Fxq sonar-artifact.jws; then
+              echo "Релиз $TAG уже существует. Подписанный выпуск имеет неизменяемые файлы."
+              exit 0
+            fi
             # перезапуск того же коммита — просто заменить файл
             gh release upload "$TAG" build/Sonar.apk --clobber
           else
-            gh release create "$TAG" build/Sonar.apk --target "$GITHUB_SHA" \
+            ASSETS=(build/Sonar.apk)
+            if [ -n "$SONAR_UPDATE_CI_PRIVATE_KEY" ]; then
+              node ../updates/sign-artifact.mjs android "$TAG" "$(date -u +%s)000" build/Sonar.apk > build/sonar-artifact.jws
+              ASSETS+=(build/sonar-artifact.jws)
+            fi
+            gh release create "$TAG" "${ASSETS[@]}" --target "$GITHUB_SHA" \
               --title "Sonar $VERSION ($BUILD) для Android" --notes-file ../release.md --latest=false
           fi
           # постоянная ссылка на самый свежий APK
