@@ -6,6 +6,33 @@ final class CrashLogTests: XCTestCase {
     private let device = CrashDevice(version: "0.1.0", build: "239", system: "iOS 18.1", model: "iPhone15,2",
                                     imageStart: 0x1_0000_0000, imageEnd: 0x1_0040_0000)
 
+    func testActionsAreBoundedAndBelongToCrashedSession() throws {
+        let dir = tempDirectory()
+        let journal = Journal()
+        journal.start(directory: dir, device: device)
+        for _ in 1...55 { journal.action(.load) }
+        journal.action(.screen, .audio)
+        journal.action(.screen, .audio)
+        journal.flush()
+        let file = dir.appendingPathComponent("actions.log")
+        let raw = try String(contentsOf: file, encoding: .utf8)
+        XCTAssertLessThan(raw.utf8.count, 16384)
+        XCTAssertEqual(raw.split(separator: "\n").count, 50)
+        XCTAssertTrue(raw.hasPrefix("7 +"))
+        XCTAssertEqual(ActionHistory.recover(raw + "57 +1ms secret\n58 +3ms play"), raw)
+        try "signal 6\ntime 1763380000\n".write(to: dir.appendingPathComponent(Journal.markerName), atomically: true, encoding: .utf8)
+        let next = Journal()
+        next.start(directory: dir, device: device)
+        XCTAssertEqual(next.pending?.actions, raw)
+        XCTAssertFalse(next.sessionText().contains("screen audio"))
+        next.action(.play)
+        next.clearActions()
+        next.dismiss()
+        next.flush()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+        XCTAssertNil(next.pending)
+    }
+
     // MARK: - Кольцевой журнал
 
     func testRingKeepsLastLinesInOrder() {
@@ -273,7 +300,16 @@ final class CrashLogTests: XCTestCase {
         let journal = Journal()
         journal.start(directory: dir, device: device)
         let crash = try XCTUnwrap(MetricCrash.parse(Data(metricJSON.utf8)))
-        journal.attach(metric: [crash], from: Date(), to: Date())
+        let date = try XCTUnwrap(journal.pending?.crashedAt)
+        journal.attach(metric: [crash], from: date, to: date)
+        journal.flush()
+        XCTAssertTrue(journal.pending?.metric.isEmpty == true)
+        var matching = crash
+        matching.appBuild = device.build
+        journal.attach(metric: [matching], from: date.addingTimeInterval(60), to: date.addingTimeInterval(120))
+        journal.flush()
+        XCTAssertTrue(journal.pending?.metric.isEmpty == true)
+        journal.attach(metric: [matching], from: date, to: date)
         journal.flush()
         XCTAssertEqual(journal.pending?.cause, .signal(6), "причина — из своего маркера")
         XCTAssertEqual(journal.pending?.metric.count, 1)

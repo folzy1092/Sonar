@@ -243,6 +243,7 @@ class AccountStore(
     }
 
     private fun signedIn(result: AuthResult) {
+        if (user?.id != result.user.id) com.folzy.sonar.Actions.clear()
         vault.save(result.session, result.user, AccountUser.serializer())
         // ожидание первого обмена — до «вошёл»: поток первого запуска читает его, как только увидит вход (не из асинхронного сборщика событий)
         onboarding().beginFirstSync()
@@ -264,6 +265,7 @@ class AccountStore(
     }
 
     private fun end(ban: BanInfo?) {
+        com.folzy.sonar.Actions.clear()
         vault.clear()
         val before = change { it.copy(user = null, banned = ban ?: it.banned) }
         onboarding().reset()

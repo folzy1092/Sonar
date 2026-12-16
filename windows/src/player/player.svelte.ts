@@ -2,6 +2,7 @@
 // через hls.js. Очередь, повтор, перемешивание, громкость, режим скорости, медиа-клавиши,
 // запись player_state и plays в локальную базу (формат API.md §5).
 // Два элемента для бесшовности и кроссфейда, GainNode нормализации — позже (W5).
+import { action } from '../lib/actions'
 import Hls from 'hls.js'
 import { mountFile, playEl, recoverMse, releaseMse } from './mse/mse-stream'
 import { untrack } from 'svelte'
@@ -553,6 +554,7 @@ class Player {
   }
 
   async next(manual = true) {
+    action('next')
     // идёт сведение и B уже звучит — он сразу становится текущим (§6.4)
     if (this.blend.started()) this.finishPlay(manual)
     if (this.blend.finishNow()) return
@@ -600,11 +602,13 @@ class Player {
 
   /** «Играть из» поменяли у играющего трека — тот же трек заново с того же места, уже из выбранного сервиса. */
   async sourceChanged(ref: string) {
+    action('source')
     if (this.current?.ref !== ref) return
     await this.load(this.playing || this.loading, this.positionMs)
   }
 
   async play() {
+    action('play')
     if (!this.audio || !this.current) return
     if (!this.audio.src) return this.load(true, this.positionMs)
     try {
@@ -616,6 +620,7 @@ class Player {
   }
 
   pause() {
+    action('pause')
     this.blend.pause()
     this.endFade()
     this.endGlide(true)
@@ -842,16 +847,19 @@ class Player {
     // перенесённый трек без обложки и длительности — спросить сервис первым (NOW_ACCURACY_PROMPT §2)
     trackBackfill.enqueue([], track)
 
+    action(`load ${token}`)
     try {
       const s = await api.streamUrl(track.ref, track)
-      if (token !== this.loadToken) return
+      if (token !== this.loadToken) return action(`cancel ${token}`)
       this.stage(0.35)
       this.announce(s, track.ref)
       await this.attach(s, token, autoplay, startMs)
+      action(`${token !== this.loadToken ? 'cancel' : s.kind === 'hls' ? 'hls' : 'file'} ${token}`)
       this.localMisses = 0
       removedTracks.mark(track.ref, false)
       this.saveState()
     } catch (e) {
+      action(`${token !== this.loadToken ? "cancel" : "error"} ${token}`)
       // play() отклонён из-за ошибки потока — её уже подхватил onMediaError и ищет резервный сервис
       if (token !== this.loadToken || this.fallbackTried === token) return
       if (isFallbackError(track.ref, e) && this.skipFallback(autoplay, fallbackSkips + 1)) return

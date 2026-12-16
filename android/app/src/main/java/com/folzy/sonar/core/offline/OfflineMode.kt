@@ -1,5 +1,8 @@
 package com.folzy.sonar.core.offline
 
+import com.folzy.sonar.Action
+import com.folzy.sonar.Actions
+
 import android.content.SharedPreferences
 import com.folzy.sonar.core.model.Track
 import com.folzy.sonar.core.net.Http
@@ -107,6 +110,7 @@ class OfflineMode(
         synchronized(lock) {
             if (on == OfflineFlag.isOn) return
             suggestingFlow.value = false
+            Actions.note(if (on) Action.OFFLINE else Action.ONLINE)
             OfflineFlag.set(on)
             store.write(on)
         }

@@ -55,6 +55,7 @@ struct CrashReport: Codable, Equatable, Sendable, Identifiable {
     var journal: String
     var lastErrors: [String]
     var metric: [MetricCrash] = []
+    var actions: String?
 
     /// Подпись под заголовком окна — ключ перевода (`t(report.summary)`).
     var summary: String { cause.summary }
@@ -100,8 +101,11 @@ struct CrashReport: Codable, Equatable, Sendable, Identifiable {
             out.append(crash.text)
             out.append("")
         }
+        if let actions, !actions.isEmpty { out.append("ACTIONS\n" + actions) }
         out.append("== Журнал ==")
-        out.append(journal.isEmpty ? "—" : journal)
+        let head = out.joined(separator: "\n") + "\n"
+        let room = max(0, 480 * 1024 - head.utf8.count - 1)
+        out.append(journal.isEmpty ? "—" : ReportServer.tail(journal, max: room))
         return out.joined(separator: "\n") + "\n"
     }
 

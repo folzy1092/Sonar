@@ -1,5 +1,8 @@
 package com.folzy.sonar.app.root
 
+import com.folzy.sonar.Action
+import com.folzy.sonar.Actions
+
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.compose.animation.AnimatedVisibility
@@ -59,6 +62,7 @@ import com.folzy.sonar.app.nav.NavController
 import com.folzy.sonar.app.nav.NavHost
 import com.folzy.sonar.app.nav.PageEnv
 import com.folzy.sonar.app.nav.Route
+import com.folzy.sonar.app.nav.action
 import com.folzy.sonar.app.nav.isFullScreen
 import com.folzy.sonar.core.community.GroupId
 import com.folzy.sonar.core.home.ReleaseLink
@@ -259,6 +263,9 @@ private fun RootContent(
     val fullScreen = nav.stacks.top(tab).route.isFullScreen
     // полный плеер — слой поверх всего (A5): тап по мини-плееру открывает, ⌄ / свайп вниз / «назад» закрывают
     var playerOpen by rememberSaveable { mutableStateOf(false) }
+    val visible = nav.stacks.top(tab)
+    LaunchedEffect(tab, visible.id) { Actions.note(Action.SCREEN, visible.route.action()) }
+    LaunchedEffect(playerOpen) { Actions.note(if (playerOpen) Action.PLAYER_OPEN else Action.PLAYER_CLOSE) }
     val collapsed = state.isCollapsed(hasMini)
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val chromeHeight by animateFloatAsState(
@@ -633,10 +640,16 @@ private fun RootContent(
                     collapsed = collapsed,
                     mini = mini,
                     onTab = { tapped ->
+                        Actions.note(Action.OPEN, when (tapped) {
+                            Tab.profile -> Action.PROFILE
+                            Tab.home -> Action.HOME
+                            Tab.search -> Action.SEARCH
+                            Tab.library -> Action.LIBRARY
+                        })
                         // повторный тап по активной вкладке с вложенным экраном — к её корню, а не «к началу» списка
                         if (tapped == tab && nested) nav.popToRoot(tab) else chrome.tapped(tapped, hasMini)
                     },
-                    onMiniOpen = { playerOpen = true },
+                    onMiniOpen = { Actions.note(Action.OPEN, Action.PLAYER_OPEN); playerOpen = true },
                     onMiniToggleLike = player::toggleLike,
                     onMiniTogglePlay = if (remoteMini != null) ::remoteMiniToggle else player::toggle,
                     modifier = Modifier.padding(bottom = navBottom + ChromeLayout.EDGE_PADDING.dp).then(behindTips),

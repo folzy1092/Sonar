@@ -595,6 +595,19 @@ class SonarApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        Actions.start(noBackupFilesDir, BuildConfig.VERSION_CODE, android.os.Process.myPid()) { pid, started ->
+            if (android.os.Build.VERSION.SDK_INT < 30) return@start null
+            val manager = getSystemService(android.app.ActivityManager::class.java) ?: return@start null
+            val last = manager.getHistoricalProcessExitReasons(packageName, pid, 1).firstOrNull()
+                ?: return@start null
+            if (last.pid != pid || last.timestamp < started) return@start null
+            when (last.reason) {
+                android.app.ApplicationExitInfo.REASON_CRASH -> ExitCause.CRASH
+                android.app.ApplicationExitInfo.REASON_CRASH_NATIVE -> ExitCause.NATIVE_CRASH
+                android.app.ApplicationExitInfo.REASON_ANR -> ExitCause.ANR
+                else -> null
+            }
+        }
         instance = this
         // офлайн-флаг — самым первым делом, до любого сетевого запроса (docs/OFFLINE.md §4.1)
         OfflineMode.restore(PrefsOfflineFlagStore(getSharedPreferences(SETTINGS_PREFS, Context.MODE_PRIVATE)))

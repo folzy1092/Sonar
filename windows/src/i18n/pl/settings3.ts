@@ -184,6 +184,7 @@ export default {
   'Войди в аккаунт Sonar, лайки и плейлисты будут на всех устройствах': 'Zaloguj się do Sonar, polubienia i playlisty będą na wszystkich urządzeniach',
   'Синхронизировано: отправлено {a}, получено {b}': 'Zsynchronizowano: wysłano {a}, odebrano {b}',
   'Всё уже синхронизировано': 'Wszystko jest już zsynchronizowane',
+  'В журнал войдут последние действия и сведения об ошибках.': 'Dziennik zawiera ostatnie działania i informacje o błędach.',
   'Отправить журнал': 'Wyślij dziennik',
   'Отправляю…': 'Wysyłam…',
   'Код {code} скопирован — вставь его в обращение': 'Kod {code} skopiowany — wklej go do zgłoszenia',

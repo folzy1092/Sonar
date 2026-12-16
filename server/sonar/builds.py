@@ -18,6 +18,7 @@ import secrets
 import shutil
 import sqlite3
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from urllib.parse import quote, urljoin, urlsplit
 
@@ -248,7 +249,9 @@ def plan(release: dict) -> Plan:
         exe = assets.get(sig["name"].removesuffix(".sig")) if sig else None
         if not sig or not exe:
             raise BuildError("no_assets")  # без подписи tauri-plugin-updater обновление не поставит
-        return Plan("windows", tag.removeprefix("windows-v"), None, exe["url"], int(exe.get("size") or 0), sig["url"])
+        number = re.search(r"\(сборка (\d{1,9})\)$", release.get("name") or "")
+        build = int(number[1]) if number and release.get("published_at") else None
+        return Plan("windows", tag.removeprefix("windows-v"), build, exe["url"], int(exe.get("size") or 0), sig["url"])
     package = assets.get(FILES[platform])      # iPhone — ipa, Android — apk; номер сборки — из тега
     title = IOS_TITLE.match(release.get("name") or "")
     if not package:
@@ -444,8 +447,7 @@ def get(con: sqlite3.Connection, build_id: int) -> Build | None:
 
 
 def _latest(con: sqlite3.Connection, platform: str, channel: str, user_id: str | None = None) -> Build | None:
-    # в канале не больше KEEP сборок — аудиторию (люди и процент) проверяем в Python, а не в SQL. Свежая — по версии,
-    # а не по дате выпуска: выпуск сборки старой ветки 1.1.x после 1.2.0 не откатывает людей назад (откат — «Отозвать»)
+    # Аудиторию проверяем в Python. Для новых Windows важна исходная дата, независимо от канала.
     rows = con.execute(f"SELECT {COLUMNS} FROM builds WHERE platform = ? AND channel = ? AND revoked = 0 "
                        "ORDER BY published_at DESC, id DESC", (platform, channel)).fetchall()
     seen = [b for b in map(_row, rows) if visible_to(b, user_id, con)]
@@ -466,10 +468,13 @@ def windows_key(version: str | None) -> tuple[int, ...]:
 
 
 def _version_key(b: Build) -> tuple[int, ...]:
-    """iPhone и Android сравниваем по номеру сборки, Windows — по (X, Y, Z, N) версии (`0.3.12` → (0, 3, 12, 0))."""
+    """Телефоны сравниваем по номеру сборки, новые Windows по времени, архивные Windows по версии."""
+    if b.platform == "windows" and b.build is not None:
+        # Windows с датой исходного релиза GitHub. Номер сборки — только для отображения.
+        return (1, b.published_at)
     if b.build is not None:
         return (b.build,)
-    return windows_key(b.version)
+    return (0, *windows_key(b.version))
 
 
 def current(con: sqlite3.Connection, platform: str, channel: str, user_id: str | None = None) -> Build | None:
@@ -497,6 +502,9 @@ def history(con: sqlite3.Connection, platform: str, channel: str, user_id: str |
     marks = ",".join("?" * len(channels))
     rows = con.execute(f"SELECT {COLUMNS} FROM builds WHERE platform = ? AND channel IN ({marks}) AND revoked = 0 "
                        "ORDER BY published_at DESC, id DESC", (platform, *channels)).fetchall()
+    if platform == "windows" and since is not None:
+        same = [b for b in map(_row, rows) if windows_key(b.version) == since and visible_to(b, user_id, con)]
+        since = max(map(_version_key, same), default=(0, *since))
     ceiling = _version_key(top)
     by_key: dict[tuple[int, ...], Build] = {}
     for b in map(_row, rows):
@@ -567,7 +575,11 @@ async def publish(con: sqlite3.Connection, data_dir: Path, gh: GitHub, tag: str,
         raise BuildError("bad_channel")
     minimum = clean_minimum(platform_of(tag), minimum)
     clean = clean_notes(notes)
-    p = plan(await gh.release(tag))
+    release = await gh.release(tag)
+    p = plan(release)
+    published = None
+    if p.platform == "windows" and p.build is not None:
+        published = int(datetime.fromisoformat(release["published_at"]).timestamp() * 1000)
     d = build_dir(data_dir, chan, p.platform, tag)
     fresh = pinned(con, p.platform, chan, tag, any_state=True) is None
     d.mkdir(parents=True, exist_ok=True)
@@ -596,7 +608,7 @@ async def publish(con: sqlite3.Connection, data_dir: Path, gh: GitHub, tag: str,
             "size = excluded.size, sha256 = excluded.sha256, published_by = excluded.published_by, revoked = 0, "
             "audience_json = excluded.audience_json, minimum = excluded.minimum",
             (p.platform, chan, tag, p.version, p.build, json.dumps(clean, ensure_ascii=False), signature, rel, size,
-             sha256, now_ms(), admin, _audience_json(audience, rollout, deep), minimum))
+             sha256, published or now_ms(), admin, _audience_json(audience, rollout, deep), minimum))
     prune(con, data_dir, p.platform, chan)
     b = pinned(con, p.platform, chan, tag)
     assert b is not None
@@ -783,7 +795,7 @@ def promote(con: sqlite3.Connection, data_dir: Path, build_id: int, admin: str, 
             "signature = excluded.signature, size = excluded.size, sha256 = excluded.sha256, "
             "published_by = excluded.published_by, revoked = 0, audience_json = excluded.audience_json, minimum = excluded.minimum",
             (b.platform, target, b.tag, b.version, b.build, json.dumps(b.notes, ensure_ascii=False), b.signature, rel,
-             b.size, b.sha256, now_ms(), admin, audience_json, b.minimum))
+             b.size, b.sha256, b.published_at if b.platform == "windows" and b.build is not None else now_ms(), admin, audience_json, b.minimum))
     prune(con, data_dir, b.platform, target)
     out = pinned(con, b.platform, target, b.tag)
     assert out is not None

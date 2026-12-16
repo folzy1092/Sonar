@@ -11,6 +11,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material3.Text
+import com.folzy.sonar.Action
+import com.folzy.sonar.Actions
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -177,7 +179,13 @@ private fun SoundSection() {
         EqualizerLogic.summary(sound.eqGains, sound.eqEnabled, EqualizerUserPresets.load(presets)) { t(it) }
     }
     SettingsSection(title = t("Звук")) {
-        LinkRow(icon = R.drawable.ic_sliders, title = t("Эквалайзер"), value = summary, onClick = { open = true })
+        LinkRow(icon = R.drawable.ic_sliders, title = t("Эквалайзер"), value = summary, onClick = {
+            Actions.note(Action.OPEN, Action.EQUALIZER)
+            open = true
+        })
     }
-    if (open) EqualizerSheet(onDismiss = { open = false })
+    if (open) {
+        androidx.compose.runtime.LaunchedEffect(Unit) { Actions.note(Action.SCREEN, Action.EQUALIZER) }
+        EqualizerSheet(onDismiss = { open = false })
+    }
 }

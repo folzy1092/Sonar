@@ -1,5 +1,6 @@
 // Панель настроек (PLATFORMS.md): слева плоская панель, а окно
 // плеера уезжает вправо и поворачивается вглубь на ~15°. Другие экраны могут открыть нужный раздел.
+import { action } from '../lib/actions'
 import type { IconName } from '../components/icons'
 
 export type SettingsTab = 'account' | 'subscription' | 'interface' | 'player' | 'services' | 'integrations' | 'system'
@@ -134,6 +135,7 @@ class SettingsPanel {
   sub = $state('audio')
 
   show(tab?: SettingsTab, sub?: string) {
+    action('open settings')
     if (tab && tab !== this.tab) {
       this.tab = tab
       this.sub = firstSub(tab)
@@ -148,6 +150,7 @@ class SettingsPanel {
   }
 
   toggle() {
+    if (!this.open) action('open settings')
     this.open = !this.open
   }
 }

@@ -48,6 +48,7 @@
   import { account } from './lib/account.svelte'
   import { updater } from './lib/updater.svelte'
   import { listen } from '@tauri-apps/api/event'
+  import { action } from './lib/actions'
   import { isTauri } from './lib/tauri'
   import { mini } from './lib/mini.svelte'
   import { startThumbbar } from './lib/thumbbar.svelte'
@@ -182,6 +183,23 @@
   // Экономия ресурсов (`system.power_saving`): окно свёрнуто (или в фоне) — фоновые анимации и
   // визуализатор на паузе (класс .idle на <html>).
   let hidden = $state(document.hidden)
+  let previousPage = ''
+  let hadSettings = false
+  $effect(() => {
+    const page = router.page
+    if (previousPage === 'player' && page !== 'player') action('close player')
+    action(`screen ${page}`)
+    previousPage = page
+  })
+  $effect(() => {
+    if (settingsPanel.open) {
+      action(`screen ${settingsPanel.tab}`)
+      action(`settings ${settingsPanel.sub}`)
+    } else if (hadSettings) action('close settings')
+    hadSettings = settingsPanel.open
+  })
+  $effect(() => action(hidden ? 'background' : 'foreground'))
+  $effect(() => action(offline.on ? 'offline' : 'online'))
   let focused = $state(document.hasFocus())
   $effect(() => {
     const mode = settings.get('system.power_saving')

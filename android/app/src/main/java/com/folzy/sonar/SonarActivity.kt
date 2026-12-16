@@ -64,6 +64,7 @@ class SonarActivity : ComponentActivity() {
                     RootScreen(rememberPlayer())
                     SoundCloudReloginHost()
                     ApproveLoginHost()
+                    com.folzy.sonar.features.settings.PreviousCrash()
                 }
             }
         }
@@ -109,6 +110,7 @@ class SonarActivity : ComponentActivity() {
     // «Sonar на экране» для тихого входа: скрытое окно можно открыть, только пока активити видно
     override fun onStart() {
         super.onStart()
+        Actions.note(Action.FOREGROUND)
         SoundCloudRelogin.attach(this)
         ReleaseNotifier.requestPermission = { notificationsPermission.launch(Manifest.permission.POST_NOTIFICATIONS) }
     }
@@ -116,6 +118,7 @@ class SonarActivity : ComponentActivity() {
     override fun onStop() {
         SoundCloudRelogin.detach(this)
         ReleaseNotifier.requestPermission = null
+        Actions.note(Action.BACKGROUND)
         super.onStop()
     }
 }

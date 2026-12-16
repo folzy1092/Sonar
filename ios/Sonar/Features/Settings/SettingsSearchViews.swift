@@ -37,6 +37,10 @@ struct SettingsDestination: View {
     let pane: SettingsPane
 
     var body: some View {
+        destination.onAppear { Journal.shared.action(.settings, DiagnosticAction(rawValue: pane.rawValue)) }
+    }
+
+    @ViewBuilder private var destination: some View {
         switch pane {
         case .profile: ProfileEditView()
         case .stats: StatsView()

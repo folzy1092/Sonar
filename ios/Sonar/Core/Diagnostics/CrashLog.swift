@@ -25,6 +25,7 @@ enum CrashLog {
         device.imageEnd = image?.end
         let dir = base.appendingPathComponent("Diagnostics", isDirectory: true)
         Journal.shared.start(directory: dir, device: device, symbol: CrashSignals.symbol)
+        Journal.shared.action(.start)
         CrashSignals.install(markerPath: dir.appendingPathComponent(Journal.markerName).path)
         #if canImport(MetricKit) && os(iOS)
         MetricKitReceiver.shared.start()
@@ -86,6 +87,42 @@ final class Journal: @unchecked Sendable {
     private let lock = NSLock()
     // поля ниже — только на `queue`
     private var ring: LogRing
+    // At most one waiting write, even if the disk stalls.
+    private var actions = ActionHistory()
+    private var writePending = false
+
+    @discardableResult
+    func action(_ event: DiagnosticAction, _ target: DiagnosticAction? = nil, op: Int? = nil) -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        let number = actions.add(event, target, op: op)
+        scheduleActions()
+        return number
+    }
+
+    func clearActions() {
+        lock.lock()
+        actions = ActionHistory()
+        scheduleActions()
+        lock.unlock()
+    }
+
+    private func scheduleActions() {
+        guard !writePending else { return }
+        writePending = true
+        queue.async {
+            self.lock.lock()
+            self.writePending = false
+            let snapshot = self.actions.text
+            self.lock.unlock()
+            guard let file = self.url("actions.log") else { return }
+            if snapshot.isEmpty {
+                try? FileManager.default.removeItem(at: file)
+            } else {
+                try? Data(snapshot.utf8).write(to: file, options: .atomic)
+            }
+        }
+    }
     private var directory: URL?
     private var device: CrashDevice?
     private var handle: FileHandle?
@@ -129,14 +166,19 @@ final class Journal: @unchecked Sendable {
             var report = (try? Data(contentsOf: directory.appendingPathComponent(Self.reportName)))
                 .flatMap { try? decoder.decode(CrashReport.self, from: $0) }
             let markerText = (try? String(contentsOf: directory.appendingPathComponent(Self.markerName), encoding: .utf8)) ?? ""
+            let actionFile = directory.appendingPathComponent("actions.log")
             if let marker = CrashMarker.parse(markerText) {
                 let previous = (try? Data(contentsOf: directory.appendingPathComponent(Self.metaName)))
                     .flatMap { try? decoder.decode(CrashDevice.self, from: $0) } ?? device
                 let journal = (try? String(contentsOf: directory.appendingPathComponent(Self.sessionName), encoding: .utf8)) ?? ""
                 let stack = marker.frames.map { CrashStack.describe($0, crashed: previous, current: device, symbol: symbol) }
                 report = CrashReport.make(marker: marker, device: previous, journal: journal, stack: stack)
+                if let text = try? String(contentsOf: actionFile, encoding: .utf8) {
+                    report?.actions = ActionHistory.recover(text)
+                }
                 save(report)
             }
+            try? fm.removeItem(at: actionFile)
             try? fm.removeItem(at: directory.appendingPathComponent(Self.markerName))
             if let meta = try? JSONEncoder().encode(device) {
                 try? meta.write(to: directory.appendingPathComponent(Self.metaName), options: .atomic)
@@ -184,7 +226,13 @@ final class Journal: @unchecked Sendable {
 
     /// Журнал запуска для ручной отправки: строка устройства (сборка, iOS) и кольцо строк.
     func sessionText() -> String {
-        queue.sync { [device?.line, ring.text].compactMap { $0 }.joined(separator: "\n") }
+        queue.sync {
+            lock.lock()
+            let snapshot = actions.text
+            lock.unlock()
+            return [device?.line, ring.text, snapshot.isEmpty ? nil : "ACTIONS\n" + snapshot]
+                .compactMap { $0 }.joined(separator: "\n")
+        }
     }
 
     private func save(_ report: CrashReport?) {
@@ -220,7 +268,12 @@ final class Journal: @unchecked Sendable {
         queue.async {
             guard let device = self.device else { return }
             if var report = self.pending {
-                let fresh = metric.filter { !report.metric.contains($0) }
+                guard (from...to).contains(report.crashedAt) else { return }
+                let fresh = metric.filter {
+                    ($0.appBuild == nil || $0.appBuild == report.device.build) &&
+                    ($0.appVersion == nil || $0.appVersion == report.device.version) &&
+                    !report.metric.contains($0)
+                }
                 guard !fresh.isEmpty else { return }
                 report.metric += fresh
                 self.save(report)

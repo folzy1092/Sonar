@@ -1,6 +1,7 @@
 // Простой роутер страниц: текущая страница с параметром + история для кнопки «назад».
 // playlist: 'favorites' | 'pl_…' (свой) | 'sm_…' (умный, SmartPlaylistPage) | 'scpl:…' / 'ympl:…' (плейлист сервиса);
 // artist: 'sca:…' / 'yma:…'; album: 'scalb:…' / 'ymalb:…' (префиксы — lib/services).
+import { action } from '../lib/actions'
 import { refKind } from '../lib/services'
 // profile — предпросмотр своего публичного профиля («Как видят мой профиль»);
 // import — перенос плейлиста по ссылке с подбором пар (параметр — ссылка или ref, lib/import.svelte).
@@ -61,6 +62,7 @@ class Router {
 
   go(page: Page, param: string | null = null) {
     if (page === this.route.page && param === this.route.param) return
+    action(`open ${page}`)
     this.stack.push(this.route)
     if (this.stack.length > 50) this.stack.shift()
     this.ahead = []
@@ -71,6 +73,7 @@ class Router {
     const prev = this.stack.pop()
     if (!prev) return
     this.ahead.push(this.route)
+    action(`open ${prev.page}`)
     this.route = prev
   }
 
@@ -78,6 +81,7 @@ class Router {
     const next = this.ahead.pop()
     if (!next) return
     this.stack.push(this.route)
+    action(`open ${next.page}`)
     this.route = next
   }
 }

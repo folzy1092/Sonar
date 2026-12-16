@@ -1,5 +1,8 @@
 package com.folzy.sonar.playback
 
+import com.folzy.sonar.Action
+import com.folzy.sonar.Actions
+
 import android.content.Intent
 import android.util.Log
 import androidx.media3.common.AudioAttributes
@@ -291,6 +294,7 @@ class PlaybackService : MediaLibraryService() {
     // Команды (главный поток)
 
     internal fun startQueue(newTracks: List<Track>, index: Int, newContext: String?) {
+        Actions.note(Action.PLAY)
         if (index !in newTracks.indices) return
         recap.takenOver()
         endListening(manualSkip = true, toWave = false)
@@ -335,6 +339,7 @@ class PlaybackService : MediaLibraryService() {
     }
 
     internal fun pause() {
+        Actions.note(Action.PAUSE)
         if (loading) {
             wantPlay = false
             room.onPlayWanted(false, inRoom)
@@ -348,6 +353,7 @@ class PlaybackService : MediaLibraryService() {
 
     /** Включить, если не играет. */
     internal fun resume() {
+        Actions.note(Action.PLAY)
         if (!isWantingToPlay()) toggle()
     }
 
@@ -384,6 +390,7 @@ class PlaybackService : MediaLibraryService() {
     }
 
     internal fun next() {
+        Actions.note(Action.NEXT)
         // идёт сведение — «Следующий» сразу переводит на B
         if (decks.onNext()) return
         val target = QueueMath.nextPos(pos, order.size, repeat, manual = true) ?: return
@@ -578,11 +585,16 @@ class PlaybackService : MediaLibraryService() {
         val resolver = localFirst(resolve, AppLocalSources)
         val offlineAtStart = OfflineFlag.isOn
         resolveJob = scope.launch {
+            val operation = Actions.note(Action.LOAD)
             val resolved = try {
-                resolver(track, newAttempt.fresh, newAttempt.safe, newAttempt.broken)
+                resolver(track, newAttempt.fresh, newAttempt.safe, newAttempt.broken).also {
+                    Actions.note(Action.READY, if (it is StreamSource.Hls) Action.HLS else Action.FILE, operation)
+                }
             } catch (cancelled: CancellationException) {
+                Actions.note(Action.CANCEL, op = operation)
                 throw cancelled
             } catch (e: Exception) {
+                Actions.note(Action.ERROR, op = operation)
                 Log.w(TAG, "поток ${track.ref} не получен", e)
                 // офлайн включили, пока шла сеть: запрос оборвал сторож — не ошибка трека, не пропускаем и не тостим
                 if (gen == loadGen && OfflineFailurePlan.pausesInstead(offlineAtStart, OfflineFlag.isOn)) {

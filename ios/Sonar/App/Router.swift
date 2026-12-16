@@ -2,6 +2,16 @@ import SwiftUI
 
 /// Куда можно перейти внутри вкладки: страницы плейлистов, артиста, альбома.
 enum Route: Hashable {
+    var diagnostic: DiagnosticAction {
+        switch self {
+        case .artist, .artistTracks: .artist
+        case .album: .album
+        case .friends, .user: .friends
+        case .community: .community
+        case .rooms: .rooms
+        default: .playlist
+        }
+    }
     case liked
     case downloaded
     /// Вся история «Недавнее».
@@ -57,7 +67,7 @@ final class Router {
     /// Запрос для поиска из другого экрана («Искать вручную» при переносе по ссылке): строка поиска берёт его и очищает.
     var searchSeed: String?
     /// Открыт полный плеер.
-    var playerOpen = false { didSet { if playerOpen != oldValue { Haptics.step() } } }
+    var playerOpen = false { didSet { if playerOpen != oldValue { Journal.shared.action(playerOpen ? .open : .close, .player); Haptics.step() } } }
     /// Стек Профиля без пути (экраны настроек открываются ссылками-видами) — к началу его возвращает новый id.
     var profileRoot = UUID() { didSet { Haptics.step() } }
     /// Какой экземпляр корня Профиля сейчас на экране (`nil` — открыт экран настроек поверх или другая вкладка).
@@ -74,6 +84,7 @@ final class Router {
 
     /// Открыть страницу во вкладке; из Профиля — в Медиатеке.
     func push(_ route: Route, on tab: Tab, chrome: ChromeState) {
+        Journal.shared.action(.open, route.diagnostic)
         // из полного плеера (артист, меню трека) — страница под ним, плеер уезжает
         playerOpen = false
         switch tab {

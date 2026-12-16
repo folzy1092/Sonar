@@ -1,6 +1,4 @@
-// Номер сборки CI отдельно от версии. С 2026-12-07 версия сборки — `X.Y.(Z+N)` без «+N» (N — `github.run_number`,
-// CI передаёт его ещё в env SONAR_BUILD, Rust зашивает при сборке). Старые сборки и теги `X.Y.Z+N` ещё бывают в
-// ленте и истории, поэтому сравнение — своё, «+N» понимает.
+// Windows CI подписывает X.Y.Z+N. Версия продукта X.Y.Z и номер сборки N показываются отдельно.
 use semver::Version;
 
 /// Номер сборки, зашитый при компиляции; без SONAR_BUILD (локальная сборка) его нет.
@@ -21,6 +19,19 @@ fn remote_build(remote: &Version) -> u64 {
   remote.build.as_str().parse().unwrap_or(0)
 }
 
+/// CI фиксирует UTC до сборки. Одинаковый релиз не предлагаем повторно, даже если его
+/// перенесли в другой канал позже. Без даты у локальных сборок остаётся старое сравнение.
+pub fn should_update(current: &Version, remote: &Version, published: Option<i64>) -> bool {
+  newer_by_date(current, remote, option_env!("SONAR_RELEASE_AT").and_then(|v| v.parse().ok()), published)
+}
+
+fn newer_by_date(current: &Version, remote: &Version, installed: Option<i64>, published: Option<i64>) -> bool {
+  match installed {
+    Some(own) => current != remote && published.is_some_and(|date| date > own),
+    None => is_newer(current, build_number(), remote),
+  }
+}
+
 /// Нужно ли ставить `remote` поверх текущей версии `current` со своим номером сборки `own_build`.
 /// Сначала обычный порядок semver (без метаданных): новее — ставим, старее — нет. При равных версиях решает номер
 /// сборки: ставим, только если номер в ленте больше своего (нет номера — считается 0).
@@ -38,6 +49,17 @@ mod tests {
 
   fn v(s: &str) -> Version {
     Version::parse(s).unwrap()
+  }
+
+  #[test]
+  fn release_time_wins_over_patch_and_build_number() {
+    let own = v("1.0.418");
+    assert!(newer_by_date(&own, &v("1.0.1+2"), Some(100), Some(101)));
+    assert!(!newer_by_date(&own, &v("9.0.0"), Some(100), Some(99)));
+    assert!(!newer_by_date(&own, &own, Some(100), Some(105)));
+    assert!(!newer_by_date(&own, &v("9.0.0"), Some(100), None));
+    assert!(!newer_by_date(&own, &v("9.0.0"), Some(100), Some(100)));
+    assert!(newer_by_date(&v("1.0.1+50"), &v("1.0.1+1"), Some(100), Some(101)));
   }
 
   #[test]

@@ -73,7 +73,9 @@ final class CrashReportCenter {
         guard let report, phase != .sending else { return }
         guard server != nil else { share(); return }
         phase = .sending
-        if await viaServer(report) {
+        let delivered = await viaServer(report)
+        guard self.report?.id == report.id else { return }
+        if delivered {
             phase = .sent
             dismissStore()
             return
@@ -114,6 +116,7 @@ final class CrashReportCenter {
 
     /// «Закрыть» (и закрытие после «Отправлено ✓»).
     func close() {
+        if let shareFile { try? FileManager.default.removeItem(at: shareFile) }
         if phase != .sent { dismissStore() }
         report = nil
         phase = .idle

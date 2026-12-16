@@ -57,6 +57,7 @@ final class ChromeState {
 
     /// Новая вкладка — панель развёрнута.
     func select(_ tab: Tab) {
+        Journal.shared.action(.open, DiagnosticAction(rawValue: tab.rawValue))
         self.tab = tab
         expand()
     }

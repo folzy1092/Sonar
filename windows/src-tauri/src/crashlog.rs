@@ -150,9 +150,14 @@ pub fn init(dir: &Path, with_logger: bool) {
   let session = dir.join("session.log");
   if let Ok(prev) = std::fs::read_to_string(&session) {
     if summarize(&prev).errors > 0 {
-      let _ = std::fs::write(dir.join("report.log"), prev);
+      let mut body = prev.into_bytes();
+      if let Ok(actions) = std::fs::read_to_string(dir.join("actions.log")) {
+        crate::actions::append(&mut body, &actions);
+      }
+      let _ = std::fs::write(dir.join("report.log"), body);
     }
   }
+  crate::actions::start(dir);
   if let Ok(f) = std::fs::File::create(&session) {
     *FILE.lock().unwrap_or_else(|e| e.into_inner()) = Some(f);
   }
@@ -181,6 +186,7 @@ fn os_line() -> String {
 
 /// Ошибка из интерфейса (необработанное исключение, отказ промиса).
 pub fn frontend(level: &str, msg: &str) {
+  if level == "action" { return crate::actions::note(msg); }
   if is_benign(msg) {
     return;
   }
@@ -332,11 +338,15 @@ pub async fn send(http: &reqwest::Client, server: Option<&Server>, device: &str,
 /// Возвращает код `SN-…`, по которому владелец найдёт журнал. Сервер не ответил или кода нет — ошибка.
 pub async fn send_now(http: &reqwest::Client, server: &Server, device: &str) -> Result<String> {
   let session = path("session.log").ok_or_else(|| anyhow!("журнал не запущен"))?;
-  let body = std::fs::read(&session).map_err(|e| anyhow!("журнал не прочитался: {e}"))?;
+  let mut body = std::fs::read(&session).map_err(|e| anyhow!("журнал не прочитался: {e}"))?;
+  crate::actions::append(&mut body, &crate::actions::snapshot());
   let caption = format!("📤 Журнал из «О приложении» Sonar {} · {}\nустройство {device}", env!("CARGO_PKG_VERSION"), os_line());
   let name = format!("sonar-{}-{}.log", env!("CARGO_PKG_VERSION"), crate::store::now_ms());
   match send_server(http, server, &caption, &name, &body, device).await {
-    Ok(Some(code)) => Ok(code),
+    Ok(Some(code)) => {
+      crate::actions::clear();
+      Ok(code)
+    }
     Ok(None) => {
       write("WARN", "журнал: сервер Sonar не прислал код");
       Err(anyhow!("сервер не прислал код"))

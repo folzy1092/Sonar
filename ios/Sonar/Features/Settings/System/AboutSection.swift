@@ -200,6 +200,9 @@ struct AboutSection: View {
                 }
                 .buttonStyle(PressableStyle(scale: 0.96))
                 .disabled(logSend == .sending)
+                Text(t("В журнал войдут последние действия и сведения об ошибках."))
+                    .sonarFont(.meta)
+                    .foregroundStyle(Theme.textSecondary)
                 if logSend == .failed {
                     Text(t("Не получилось отправить журнал. Проверь интернет и попробуй ещё раз"))
                         .sonarFont(.meta)
@@ -224,6 +227,7 @@ struct AboutSection: View {
         Task {
             do {
                 let code = try await server.sendJournal(text: CrashLog.sessionText(), deviceId: deviceId, build: build, stamp: stamp)
+                Journal.shared.clearActions()
                 UIPasteboard.general.string = code
                 Haptics.success()
                 withAnimation(Motion.spring) { logSend = .sent(code) }

@@ -34,6 +34,7 @@ final class OfflineMode {
     /// выключили — ничего не догоняем пачкой: проверки идут по своему расписанию.
     func set(_ on: Bool) {
         guard on != isOn else { return }
+        Journal.shared.action(on ? .offline : .online)
         isOn = on
         suggesting = false
         OfflineFlag.set(on)

@@ -327,6 +327,7 @@ final class PlaybackEngine {
     /// списке: с выключенным «Добавлять следующие» (`queue.add_following`) играет только он (дальше —
     /// «Авто похожие», если включены). Кнопки «Слушать» / «Перемешать» зовут без tapped — весь список.
     func play(_ list: [Track], at index: Int, context: String, tapped: Bool = false, recap: Bool = false, mix: Bool = false) {
+        Journal.shared.action(.play)
         guard list.indices.contains(index) else { return }
         if tapped, list.count > 1, !SettingsStore.shared.bool("queue.add_following") {
             play([list[index]], at: 0, context: context, mix: mix)
@@ -361,6 +362,7 @@ final class PlaybackEngine {
     }
 
     func resume() {
+        Journal.shared.action(.play)
         guard current != nil, !holdForUpdate else { return }
         pausedOutsideRoom = false
         if currentItem == nil {
@@ -375,6 +377,7 @@ final class PlaybackEngine {
 
     /// Пауза; идёт кроссфейд — уходящий трек замолкает сразу.
     func pause() {
+        Journal.shared.action(.pause)
         pausedOutsideRoom = true
         stopOutgoing()
         // B уже текущий — довести переход сразу, иначе — часы перехода и B на паузу
@@ -383,6 +386,7 @@ final class PlaybackEngine {
     }
 
     func next() {
+        Journal.shared.action(.next)
         // идёт сведение — «Следующий» сразу переводит на B
         if blend.isActive && blend.finishNow() { return }
         guard let target = QueueMath.nextPos(pos, length: order.count, repeat: loopMode, manual: true) else { return }
@@ -618,6 +622,7 @@ final class PlaybackEngine {
 
     /// «Играть из» поменяли у играющего трека — тот же трек заново с того же места, уже из выбранного сервиса.
     func sourceChanged(_ ref: String) {
+        Journal.shared.action(.source)
         guard let track = current, track.ref == ref else { return }
         pendingStart = (track.ref, position)
         load(autoplay: isPlaying || isLoading)
@@ -910,11 +915,16 @@ final class PlaybackEngine {
         // свой звук трека («Для этого трека»), иначе общий тон и реверб и 1× (SPEC §4.3)
         if !fresh { applyTrackSound(for: track.ref) }
         nowPlaying.update()
+        let operation = Journal.shared.action(.load)
         Task {
             do {
                 let playable = try await Self.source(for: track, fresh: fresh, safe: safe, broken: broken, blend: self.blendOn)
-                guard token == self.loadToken else { return }
+                guard token == self.loadToken else {
+                    Journal.shared.action(.cancel, op: operation)
+                    return
+                }
                 let source = playable.source
+                Journal.shared.action(Self.streamsHLS(source) ? .hls : .file, op: operation)
                 self.announce(playable.via, ref: track.ref)
                 let item = self.makeItem(source)
                 self.quality = Self.label(source)
@@ -940,6 +950,7 @@ final class PlaybackEngine {
                 self.topUpAutoplay()
                 self.refreshWaveCache()
             } catch {
+                Journal.shared.action(token == self.loadToken && !(error is CancellationError) ? .error : .cancel, op: operation)
                 guard token == self.loadToken else { return }
                 self.isLoading = false
                 self.player.removeAllItems()

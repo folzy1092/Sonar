@@ -206,6 +206,7 @@ final class AccountStore {
     }
 
     private func signedIn(_ result: AuthResult) {
+        if user?.id != result.user.id { discardDiagnostics() }
         vault.save(result)
         banned = nil
         user = result.user
@@ -213,8 +214,14 @@ final class AccountStore {
         ListShareLive.shared.flushPending()
     }
 
+    private func discardDiagnostics() {
+        Journal.shared.clearActions()
+        CrashReportCenter.shared.close()
+    }
+
     /// Сессия закончилась (выход, 401, завершили с другого устройства).
     func signedOut() {
+        discardDiagnostics()
         vault.clear()
         user = nil
         firstSync = nil

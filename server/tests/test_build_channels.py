@@ -259,6 +259,24 @@ def test_github_release_url_encodes_plus(monkeypatch):
     assert seen == [f"{builds.API}/releases/tags/windows-v1.2.3%2B45"]
 
 
+def test_windows_ci_uses_original_release_date_across_channels(client, con, tmp_path):
+    def release(v, n, day):
+        return {**win_release("windows-v" + v), "name": f"Sonar {v} для Windows (сборка {n})",
+                "published_at": f"2026-12-{day}T08:30:00Z"}
+
+    gh = FakeGitHub([release("1.0.418", 417, 16), release("1.0.1+2", 2, 17), release("9.0.0", 999, 15)])
+    bridge = pub(con, tmp_path, gh, "windows-v1.0.418")
+    fresh = pub(con, tmp_path, gh, "windows-v1.0.1+2", "beta")
+    pub(con, tmp_path, gh, "windows-v9.0.0")
+    assert builds.current(con, "windows", "beta").id == fresh.id
+    assert builds.current(con, "windows", "release").id == bridge.id
+    promoted = builds.promote(con, tmp_path, fresh.id, "folzy")
+    assert promoted.published_at == fresh.published_at
+    feed = client.get(f"{WIN}/release.json").json()
+    assert feed["version"] == "1.0.1+2" and feed["pub_date"] == "2026-12-17T08:30:00Z"
+    assert builds.history(con, "windows", "release", since=builds.windows_key("1.0.418")) == [promoted]
+
+
 def test_older_branch_released_later_does_not_win(tmp_path):
     """Сборка старой ветки, выпущенная позже, не перебивает более новую версию того же канала."""
     from sonar.db import connect

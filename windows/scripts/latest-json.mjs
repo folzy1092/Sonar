@@ -1,9 +1,8 @@
 // CI (windows.yml): собирает latest.json для tauri-plugin-updater из подписанного установщика NSIS.
 // Заметки берутся из updates/changelog.json, иначе из env RELEASE_NOTES. Запуск из windows/:
 //   node scripts/latest-json.mjs <tag> > latest.json
-// `version` в ленте — всегда X.Y.Z из tauri.conf.json (в CI там уже версия сборки X.Y.(Z+N)): без суффикса «+N»,
-// иначе апдейтер отказывается принимать подпись. Установщик ищется по этой же версии. Запись changelog.json —
-// по env SONAR_BASE_VERSION (базовая версия до подстановки CI), без него — по version.
+// Версия в подписи и ленте должна совпасть с tauri.conf.json, включая метаданные +N.
+// SONAR_BASE_VERSION — версия записи в changelog.json без номера сборки.
 import { readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 
@@ -29,11 +28,12 @@ try {
 // авто-версия из CI (нет записи в changelog) — сообщения коммитов с прошлого релиза
 if (!notes && process.env.RELEASE_NOTES) notes = process.env.RELEASE_NOTES.trim()
 
-const asset = exe.replaceAll(' ', '.')
+// CI загружает побайтовую копию под постоянным именем, без преобразования символов GitHub.
+const asset = 'Sonar-setup.exe'
 const out = {
   version,
   notes,
-  pub_date: new Date().toISOString(),
+  pub_date: new Date(process.env.SONAR_RELEASE_AT ? Number(process.env.SONAR_RELEASE_AT) * 1000 : Date.now()).toISOString(),
   platforms: {
     'windows-x86_64': {
       signature,

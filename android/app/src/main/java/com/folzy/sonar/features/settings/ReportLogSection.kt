@@ -5,6 +5,11 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.AlertDialog
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import com.folzy.sonar.Actions
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -62,6 +67,7 @@ internal fun ReportLogSection(modifier: Modifier = Modifier) {
                     enabled = !sending,
                     busy = sending,
                 )
+                Text(t("В журнал войдут последние действия и сведения об ошибках."), style = TypeScale.meta.style(), color = Theme.textTertiary)
                 if (current is LogSend.Failed) {
                     Text(
                         current.text,
@@ -124,20 +130,22 @@ private fun SentCode(code: String, onCopy: () -> Unit) {
  * Собрать журнал и отправить; результат — код. Закрываются токен текущей сессии и входы в сервисы — по значению (всё остальное —
  * по виду). Чтение Keystore, logcat и редакция — не на главном потоке (`rememberCoroutineScope` живёт на нём).
  */
-private suspend fun sendJournal(app: SonarApp): String {
-    val prepared = withContext(Dispatchers.IO) { prepareJournal(app) }
+private suspend fun sendJournal(app: SonarApp, crash: Boolean = false): String {
+    val (generation, actions) = Actions.snapshot(crash)
+    val prepared = withContext(Dispatchers.IO) { prepareJournal(app, actions, crash) }
+    check(Actions.isCurrent(generation))
     return ReportSender(app.apiClient).send(
         caption = ReportLog.caption(prepared.version, prepared.build, prepared.deviceId),
         name = ReportLog.fileName(prepared.build, prepared.nowMs / MS_PER_SECOND),
         log = prepared.text,
         version = prepared.version,
         deviceId = prepared.deviceId,
-    )
+    ).also { Actions.clear(generation, crash) }
 }
 
 private class PreparedJournal(val version: String, val build: Int?, val deviceId: String, val nowMs: Long, val text: String)
 
-private suspend fun prepareJournal(app: SonarApp): PreparedJournal {
+private suspend fun prepareJournal(app: SonarApp, actions: String, previous: Boolean): PreparedJournal {
     val deviceId = SonarApp.account.deviceId
     val device: JsonElement = DeviceInfo.current(app, deviceId)
     val version = device["app_version"].string ?: "0.0.0"
@@ -145,7 +153,34 @@ private suspend fun prepareJournal(app: SonarApp): PreparedJournal {
     val nowMs = System.currentTimeMillis()
     val header = ReportLog.header(version, build, device["os"].string.orEmpty(), device["name"].string.orEmpty(), nowMs)
     val secrets = listOfNotNull(SonarApp.account.sessionToken) + ReportLog.serviceSecrets(app.musicCore.credentialSnapshot().values)
-    return PreparedJournal(version, build, deviceId, nowMs, ReportLog.journalText(header, LogcatJournal.read(), secrets = secrets))
+    return PreparedJournal(version, build, deviceId, nowMs, ReportLog.journalText(header + "\n" + actions, if (previous) "" else LogcatJournal.read(), secrets = secrets))
 }
 
 private const val MS_PER_SECOND = 1_000L
+
+@Composable
+internal fun PreviousCrash() {
+    val pending by Actions.hasCrash.collectAsState()
+    var visible by remember { mutableStateOf(true) }
+    if (!visible || !pending) return
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val controller = remember {
+        ReportLogController(scope, job = { sendJournal(context.applicationContext as SonarApp, crash = true) },
+            onSent = { copyToClipboard(context, it); visible = false })
+    }
+    val state by controller.state.collectAsState()
+    val offline by OfflineFlag.state.collectAsState()
+    val busy = state == LogSend.Sending
+    AlertDialog(
+        onDismissRequest = { if (!busy) visible = false },
+        title = { Text(t("Sonar закрылся с ошибкой")) },
+        text = { Text((state as? LogSend.Failed)?.text ?: t("В журнал войдут последние действия и сведения об ошибках.")) },
+        confirmButton = {
+            TextButton(onClick = controller::send, enabled = !busy && !offline) { Text(t("Отправить журнал")) }
+        },
+        dismissButton = {
+            TextButton(onClick = { Actions.clear(crash = true); visible = false }, enabled = !busy) { Text(t("Удалить")) }
+        },
+    )
+}

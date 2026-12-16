@@ -14,7 +14,7 @@ import { offline } from './offline.svelte'
 import { invoke } from '@tauri-apps/api/core'
 import { account } from './account.svelte'
 import { updateChannel } from './beta'
-import { compareVersions, isBeta, isMandatory, mergeReleases, parseChangelog, parseServerHistory, releaseNotes, type ChangelogEntry } from './update-core'
+import { stripBuild, compareVersions, isBeta, isMandatory, mergeReleases, parseChangelog, parseServerHistory, releaseNotes, type ChangelogEntry } from './update-core'
 
 export type UpdatePhase = 'idle' | 'checking' | 'none' | 'available' | 'downloading' | 'ready' | 'installing' | 'error'
 
@@ -28,7 +28,8 @@ const PROGRESS_EVERY = 150
 class Updater {
   phase = $state<UpdatePhase>('idle')
   current = $state('0.1.0')
-  version = $state('')
+  releaseVersion = $state('')
+  get version() { return stripBuild(this.releaseVersion) }
   date = $state('')
   notes = $state<string[]>([])
   got = $state(0)
@@ -61,7 +62,7 @@ class Updater {
   init() {
     if (this.started) return
     this.started = true
-    if (isTauri) void getVersion().then((v) => (this.current = v)).catch(() => {})
+    if (isTauri) void getVersion().then((v) => (this.current = stripBuild(v))).catch(() => {})
     setTimeout(() => void this.auto(), FIRST_DELAY)
     this.timer = setInterval(() => void this.auto(), EVERY)
   }
@@ -95,13 +96,13 @@ class Updater {
         return
       }
       this.update = u.raw
-      this.version = u.version
+      this.releaseVersion = u.version
       this.date = u.date
       this.notes = u.notes
       this.mandatory = isMandatory(this.current, u.rawJson)
       this.phase = 'available'
       if (settings.get('update.auto_download') || this.mandatory) await this.download()
-      const shown = this.mandatory || (silent && this.version !== this.snoozed)
+      const shown = this.mandatory || (silent && this.releaseVersion !== this.snoozed)
       if (shown && (this.phase === 'available' || this.phase === 'ready')) this.popup = true
     } catch (e) {
       this.phase = silent ? 'idle' : 'error'
@@ -169,7 +170,7 @@ class Updater {
 
   later() {
     if (this.mandatory) return
-    this.snoozed = this.version
+    this.snoozed = this.releaseVersion
     this.popup = false
   }
 

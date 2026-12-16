@@ -72,7 +72,7 @@
 
   const hasUpdate = $derived(['available', 'downloading', 'ready', 'installing'].includes(updater.phase))
   /** Сборка рядом с версией: у найденного обновления — его номер (+N), иначе свой. */
-  const shownBuild = $derived(hasUpdate ? buildOf(updater.version) : build)
+  const shownBuild = $derived(hasUpdate ? buildOf(updater.releaseVersion) : build)
   const status = $derived(
     hasUpdate
       ? t('Доступно обновление')
@@ -245,7 +245,7 @@
         <small>
           {report.phase === 'failed'
             ? t('Не получилось отправить журнал. Проверь интернет и попробуй ещё раз')
-            : t('Конец журнала уйдёт на сервер, а ты получишь код для обращения')}
+            : t('Конец журнала уйдёт на сервер, а ты получишь код для обращения') + ' ' + t('В журнал войдут последние действия и сведения об ошибках.')}
         </small>
       </span>
       {#if report.phase === 'failed'}<span class="num retry">{t('Ещё раз')}</span>{/if}

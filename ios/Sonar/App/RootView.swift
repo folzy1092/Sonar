@@ -188,7 +188,8 @@ struct RootView: View {
         .onChange(of: LookInputs(settings), initial: true) { _, _ in syncTheme() }
         .onChange(of: colorScheme) { _, _ in syncTheme() }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active { syncTheme() }
+            if phase == .active { Journal.shared.action(.foreground); syncTheme() }
+            if phase == .background { Journal.shared.action(.background) }
         }
         .animation(.easeInOut(duration: 0.22), value: chrome.tab)
         .animation(Motion.spring, value: checker.popup)
@@ -230,6 +231,7 @@ struct RootView: View {
         return content
         .fullScreenCover(isPresented: $router.playerOpen) {
             FullPlayerView()
+                .onAppear { Journal.shared.action(.screen, .player) }
         }
         .crashReportSheet()
         .approveLoginOverlay()
@@ -251,7 +253,9 @@ struct RootView: View {
         .onChange(of: LibraryStore.shared.liked.count, initial: true) { _, _ in LikedAutoDownload.fill() }
         .onChange(of: offline.isOn) { _, on in if !on { LikedAutoDownload.fill() } }
         .animation(Motion.spring, value: offline.isOn)
-        .onChange(of: chrome.tab) { _, tab in CrashLog.note("экран: \(tab.rawValue)") }
+        .onChange(of: chrome.tab, initial: true) { _, tab in
+            Journal.shared.action(.screen, DiagnosticAction(rawValue: tab.rawValue))
+        }
         .onChange(of: engine.current?.ref) { _, ref in if let ref { CrashLog.note("трек: \(ref)") } }
         // перезалив «АРТИСТ - ТРЕК»: настоящий артист в плеере (docs/TITLE_SPLIT.md «Показ»)
         .task(id: "\(engine.current?.ref ?? "")|\(engine.current?.artist ?? "")|\(engine.current?.title ?? "")|\(settings.bool(ReuploadDisplay.settingKey))") {
@@ -318,6 +322,7 @@ extension View {
         toolbar(.hidden, for: .navigationBar)
             .navigationDestination(for: Route.self) { route in
                 RouteScreen(route: route)
+                    .onAppear { Journal.shared.action(.screen, route.diagnostic) }
                     .toolbar(.hidden, for: .navigationBar)
             }
     }

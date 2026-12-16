@@ -15,7 +15,7 @@ describe('скачивание обновления', () => {
     vi.useFakeTimers()
     vi.setSystemTime(1_000_000)
     const notes = ['Раз', 'Два']
-    updater.version = '0.2.0'
+    updater.releaseVersion = '1.0.1+417'
     updater.notes = [...notes]
     updater.phase = 'available'
     const seen: number[] = []
@@ -42,12 +42,13 @@ describe('скачивание обновления', () => {
       ;(updater as unknown as { update: unknown }).update = null
     }
     // expect внутри download() глотает catch стора — проверяем снаружи
-    expect(during).toEqual([['downloading', '0.2.0', notes]])
+    expect(during).toEqual([['downloading', '1.0.1', notes]])
     expect(seen).toEqual([100, 100, 300, 300])
     expect(updater.got).toBe(1000)
     expect(updater.progress).toBe(1)
     expect(updater.phase).toBe('ready')
-    expect(updater.version).toBe('0.2.0')
+    expect(updater.version).toBe('1.0.1')
+    expect(updater.releaseVersion).toBe('1.0.1+417')
     expect(updater.notes).toEqual(notes)
   })
 })

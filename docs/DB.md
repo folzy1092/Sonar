@@ -524,13 +524,13 @@ CREATE TABLE dislikes (ref TEXT PRIMARY KEY, added_at INTEGER);
 | `channel` | TEXT | `release` / `beta` / `dev` (2026-12-07, Э9): CI кладёт только в `dev`, дальше — руками владельца (`builds.promote`); старые строки `beta` остались бетой |
 | `tag` | TEXT | релиз GitHub: `windows-v0.3.12`, `ios-build-751` |
 | `version` | TEXT | `0.3.12` |
-| `build` | INTEGER NULL | CFBundleVersion iPhone |
+| `build` | INTEGER NULL | CFBundleVersion iPhone, versionCode Android или номер новой Windows CI. У архивных Windows NULL. |
 | `notes_json` | TEXT | «Что нового» по языкам: `{"ru": "…", "en": "…"}` (ru и en обязательны) |
 | `signature` | TEXT NULL | содержимое `.sig` для `tauri-plugin-updater` (Windows) |
 | `file` | TEXT | путь от `data/builds` |
 | `size` | INTEGER | байты, сверены с релизом |
 | `sha256` | TEXT | хэш скачанного файла |
-| `published_at` | INTEGER | мс |
+| `published_at` | INTEGER | мс. Для новых Windows берётся исходная дата выпуска на GitHub, включая перенос между каналами. |
 | `published_by` | TEXT | логин админа |
 | `revoked` | INTEGER | 1 — отозвана (не отдаётся, `/downloads/…/<тег>/…` → 404) |
 | `audience_json` | TEXT NULL | кому видна: JSON-список id пользователей или словарь `{"ids": [...], "percent": 1…99, "deep": true}` — эти люди, процент людей канала (2026-12-02) и/или подписчики Sonar Deep (2026-12-12; флаг динамический — Deep проверяется по `subs.effective` в момент запроса, а не списком на день выпуска; `percent` и `ids` необязательны, выпуск «только Deep» — `{"ids": [], "deep": true}`). Битые данные — закрыто, а не «всем»: нечитаемый процент у словаря — 0 %, словарь без людей, процента и `deep: true` — тоже 0 % (видят только люди из списка, если они есть). NULL — всем (2026-11-30) |

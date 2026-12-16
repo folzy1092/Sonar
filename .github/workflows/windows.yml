@@ -2,9 +2,8 @@ name: Windows
 
 # Ветка dev — только проверка, тесты и сборка (артефакт), без релиза.
 # Сборка ПК-клиента (Tauri 2) → установщик NSIS. В tauri.conf.json (вместе с Cargo.toml и package.json) лежит база
-# `X.Y.Z`, её ставят руками; CI на время сборки подставляет `X.Y.(Z+N)`, где N — github.run_number (в репозиторий это
-# не коммитится). Эта версия одна на всё: exe, подпись, тег `windows-v<X.Y.Z'>` и лента обновлений — суффикса «+N»
-# нигде нет (апдейтер Tauri его не принимает). Номер сборки N по-прежнему зашивается в приложение (env SONAR_BUILD →
+# `X.Y.Z`. Номер запуска N — отдельная сборка. Временная версия для Tauri, подписи и ленты
+# одинакова (`X.Y.Z+N`). В интерфейсе версия X.Y.Z и сборка N показаны отдельно (SONAR_BUILD →
 # build_info.rs). Каждый пуш в main с изменениями windows/ публикует релиз-кандидат с таким тегом (НЕ Latest) и
 # объявляет его серверу — он попадает только в dev-канал. В бету и всем сборку выпускает владелец в админке «Сборки»;
 # клиенты и сайт берут обновления с сервера (`/api/updates/windows/<канал>.json`), GitHub — запасной источник файла.
@@ -83,10 +82,12 @@ jobs:
         run: |
           BASE=$(node -p "require('./src-tauri/tauri.conf.json').version")
           N=${{ github.run_number }}
-          # версия только X.Y.Z (решение владельца 2026-12-07): Z = Z из tauri.conf.json + номер запуска. Та же версия
-          # уходит в exe, подпись, тег и ленту — иначе апдейтер Tauri отказывается («signed for version 0.5.0 but the
-          # endpoint announced 0.5.0+361»). В репозиторий не коммитится.
-          V=$(node -e "const [a,b,c]='$BASE'.split('.').map(Number);console.log(a+'.'+b+'.'+(c+$N))")
+          # Метаданные ставим ДО подписания. Добавлять +N только в latest.json нельзя.
+          V="$BASE+$N"
+          # Однократный мост с 1.0.417. Старый клиент ещё сравнивает версии.
+          if ! git show-ref --verify --quiet refs/tags/windows-v1.0.418; then V=1.0.418; fi
+          echo "released=$(date -u +%s)" >> "$GITHUB_OUTPUT"
+          echo "product=${V%%+*}" >> "$GITHUB_OUTPUT"
           node -e "const f='src-tauri/tauri.conf.json',fs=require('fs'),c=JSON.parse(fs.readFileSync(f));c.version='$V';fs.writeFileSync(f,JSON.stringify(c,null,2))"
           TAG="windows-v$V"
           echo "Версия $V (в tauri.conf.json $BASE), сборка $N, тег $TAG"
@@ -104,13 +105,13 @@ jobs:
           fi
           # заметки: сообщения коммитов клиента с прошлого windows-релиза, без служебных (объявления сборок iOS,
           # [skip ci], доки, чистка) — тот же фильтр, что cleanChange в src/lib/update-core.ts.
-          # `--sort=-v:refname` упорядочивает версии по числам: 0.5.363 новее 0.5.99
-          PREV=$(git tag -l 'windows-v*' --sort=-v:refname | head -1)
+          # Ближайший тег по истории, включая переход со старой схемы 1.0.417.
+          PREV=$(git describe --tags --match 'windows-v*' --abbrev=0 HEAD^ 2>/dev/null || true)
           RANGE=${PREV:+$PREV..}HEAD
-          # запись changelog.json базы X.Y — только у первой сборки новой X.Y, иначе она повторялась бы в каждой
+          # Запись changelog.json — только у первой сборки новой версии, иначе она повторялась бы в каждой
           # автосборке; дальше заметки — из коммитов
-          PREV_XY=$(echo "${PREV#windows-v}" | cut -d. -f1,2)
-          if [ "$PREV_XY" != "$(echo "$BASE" | cut -d. -f1,2)" ]; then echo "notes_base=$BASE" >> "$GITHUB_OUTPUT"; fi
+          PREV_VERSION=${PREV#windows-v}
+          if [ "${PREV_VERSION%%+*}" != "$BASE" ]; then echo "notes_base=$BASE" >> "$GITHUB_OUTPUT"; fi
           git log "$RANGE" --no-merges --pretty='- %s' -n 60 -- . ../updates \
             | grep -viE '^- (updates|docs|chore|ci|build|test|style)([(:!]|$)|\[skip ci\]' \
             | head -n 30 > ../commit-notes.md || true
@@ -119,6 +120,7 @@ jobs:
         env:
           # номер сборки Rust зашивает через option_env! (build_info.rs): им отличаются сборки одной версии
           SONAR_BUILD: ${{ steps.ver.outputs.build }}
+          SONAR_RELEASE_AT: ${{ steps.ver.outputs.released }}
         run: |
           if [ -n "$TAURI_SIGNING_PRIVATE_KEY" ]; then
             npx tauri build --bundles nsis --config '{"bundle":{"createUpdaterArtifacts":true}}'
@@ -128,7 +130,7 @@ jobs:
 
       - uses: actions/upload-artifact@v5
         with:
-          name: sonar-windows-${{ steps.ver.outputs.version }}-b${{ steps.ver.outputs.build }}
+          name: sonar-windows-${{ steps.ver.outputs.product }}-b${{ steps.ver.outputs.build }}
           path: windows/src-tauri/target/release/bundle/nsis/*.exe*
           if-no-files-found: error
 
@@ -146,7 +148,7 @@ jobs:
           ASSETS=("$EXE" Sonar-setup.exe)
           if [ -n "$TAURI_SIGNING_PRIVATE_KEY" ]; then
             ASSETS+=("$EXE.sig")
-            RELEASE_NOTES="$(cat ../commit-notes.md)" SONAR_BASE_VERSION="$NOTES_BASE" node scripts/latest-json.mjs "$TAG" > latest.json
+            SONAR_RELEASE_AT="${{ steps.ver.outputs.released }}" RELEASE_NOTES="$(cat ../commit-notes.md)" SONAR_BASE_VERSION="$NOTES_BASE" node scripts/latest-json.mjs "$TAG" > latest.json
             node -e "process.stdout.write(require('./latest.json').notes || 'Sonar $V (сборка $N) для Windows')" > notes.md
           else
             echo "Ключа подписи нет в секретах — релиз без автообновления (latest.json не трогаем)"
@@ -158,7 +160,7 @@ jobs:
           fi
           # релиз-кандидат: пользователям его выпускает владелец в админке («Сборки»), Latest на GitHub больше не ставим
           gh release create "$TAG" "${ASSETS[@]}" --target "$GITHUB_SHA" \
-            --title "Sonar $V для Windows" --notes-file notes.md --latest=false
+            --title "Sonar ${{ steps.ver.outputs.product }} для Windows (сборка $N)" --notes-file notes.md --latest=false
           # постоянные адреса последней сборки (Latest на GitHub не ставим, `releases/latest/…` устарел бы):
           # .../releases/download/windows-latest/Sonar-setup.exe — запасная ссылка сервера (`builds.FALLBACK`), пока
           # в админке ничего не выпущено; .../windows-latest/latest.json — лента dev-канала (`builds.BETA_FEEDS`)

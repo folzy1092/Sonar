@@ -270,6 +270,7 @@ extension I18n {
         "В браузере открылась страница Яндекса. Войди и введи код:": "W przeglądarce otworzyła się strona Yandex. Zaloguj się i wpisz kod:",
         "В других сервисах этот трек не нашёлся": "Nie znaleziono tego utworu w innych serwisach",
         "В друзьях": "Znajomi",
+        "В журнал войдут последние действия и сведения об ошибках.": "Dziennik zawiera ostatnie działania i informacje o błędach.",
         "В комнате и из сообщений": "W pokoju i z wiadomości",
         "В комнате нет мест": "Pokój jest pełny",
         "В конец": "Na koniec",

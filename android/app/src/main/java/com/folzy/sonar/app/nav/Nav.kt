@@ -1,5 +1,8 @@
 package com.folzy.sonar.app.nav
 
+import com.folzy.sonar.Action
+import com.folzy.sonar.Actions
+
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.EnterTransition
@@ -264,6 +267,7 @@ class NavController(initial: NavStacks = NavStacks()) {
         private set
 
     fun push(tab: Tab, route: Route) {
+        Actions.note(Action.OPEN, route.action())
         stacks = stacks.push(tab, route)
     }
 
@@ -474,4 +478,24 @@ private fun pageTransition(from: Page, to: Page): ContentTransform {
                 .apply { targetContentZIndex = -1f }
     }
     return transform
+}
+
+internal fun Route.action(): Action = when (this) {
+    Route.Home -> Action.HOME
+    Route.Search -> Action.SEARCH
+    Route.Library -> Action.LIBRARY
+    Route.Settings -> Action.SETTINGS
+    Route.Services -> Action.SERVICES
+    Route.Stats -> Action.STATS
+    Route.Storage -> Action.STORAGE
+    Route.Updates, Route.Update -> Action.UPDATES
+    Route.Taste -> Action.TASTE
+    Route.Privacy -> Action.PRIVACY
+    Route.AppIcon -> Action.ICON
+    Route.Subscription -> Action.SUBSCRIPTION
+    is Route.Album -> Action.ALBUM
+    is Route.Artist -> Action.ARTIST
+    is Route.Playlist, is Route.SmartPlaylist, is Route.ServicePlaylist -> Action.PLAYLIST
+    Route.Friends, Route.Messages, Route.Rooms, Route.Community -> Action.SOCIAL
+    else -> Action.OTHER
 }

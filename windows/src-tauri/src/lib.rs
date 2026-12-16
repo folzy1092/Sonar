@@ -7,6 +7,7 @@ mod background;
 mod blend;
 mod build_info;
 mod commands;
+mod actions;
 mod crashlog;
 mod cred_sync;
 mod discord;
@@ -65,7 +66,7 @@ pub fn run() {
     .plugin(
       tauri_plugin_updater::Builder::new()
         .default_version_comparator(|current, release| {
-          build_info::is_newer(&current, build_info::build_number(), &release.version)
+          build_info::should_update(&current, &release.version, release.pub_date.map(|date| date.unix_timestamp()))
         })
         .build(),
     )

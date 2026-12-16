@@ -212,6 +212,11 @@ def _feed_newer(feed: dict, b: Build | None) -> bool:
     """Dev: лента Windows с GitHub новее сборки на сервере? (CI объявляет сборки и сюда — `POST /updates/ci`.)"""
     if b is None:
         return True
+    if b.build is not None:
+        try:
+            return int(datetime.fromisoformat(feed["pub_date"]).timestamp() * 1000) > b.published_at
+        except (KeyError, TypeError, ValueError, OverflowError, OSError):
+            return False
     return builds.windows_key(feed.get("version")) > builds.windows_key(b.version)
 
 

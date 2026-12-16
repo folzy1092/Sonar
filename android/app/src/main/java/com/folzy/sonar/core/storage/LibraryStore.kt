@@ -372,6 +372,7 @@ class LibraryStore(
         val s = state
         val pin = TrackSourcePlan.pin(service?.raw)
         if (s.sources[ref] == pin) return@mutating
+        com.folzy.sonar.Actions.note(com.folzy.sonar.Action.SOURCE)
         commit(s.copy(sources = if (pin == null) s.sources - ref else s.sources + (ref to pin)))
     }
 

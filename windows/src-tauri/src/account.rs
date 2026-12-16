@@ -434,6 +434,10 @@ fn counts_as_signed_in(local: &Local) -> bool {
 
 fn signed_in(session: &str, user: &Value) -> Res<()> {
   crate::secrets::save(SESSION, &session.to_owned()).map_err(|e| e.to_string())?;
+  if crate::secrets::load::<Value>(USER).as_ref().and_then(|v| v.get("id")) != user.get("id") {
+    crate::actions::clear();
+    crate::crashlog::dismiss();
+  }
   SESSION_CACHE.set(session);
   crate::cred_sync::reset(); // другой аккаунт — прошлый обмен входами ни о чём не говорит
   let _ = crate::secrets::save(USER, user);
@@ -449,6 +453,8 @@ fn forget() {
 
 /// После локального выхода: последний `User`, обмен входами, живое соединение.
 fn after_forget() {
+  crate::actions::clear();
+  crate::crashlog::dismiss();
   let _ = crate::secrets::delete(USER);
   crate::cred_sync::reset();
   crate::live::wake(); // вышли — живое соединение рвём сразу
