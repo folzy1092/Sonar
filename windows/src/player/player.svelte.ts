@@ -19,7 +19,7 @@ import { Effects } from './effects'
 import { HeadphoneStage } from './headphones'
 import { headphones } from './headphones.svelte'
 import { pitchRatio, tempo } from './tempo.svelte'
-import { GLIDE_MS, GLIDE_STEP_MS, glideRate, planSpeed } from './rate-glide'
+import { GLIDE_MS, GLIDE_STEP_MS, glideRate, planSpeed, syncSpeedFlags } from './rate-glide'
 import { withSpaceReverb } from './space'
 import { mySubscription } from '../lib/my-subscription.svelte'
 import { gatedReverb, gatedSpace } from '../lib/subscription'
@@ -756,12 +756,10 @@ class Player {
     const el = this.audio
     // идущий выезд (конец сведения) не рвём прыжком: приехал свой звук трека — выезд идёт к новой цели от текущей скорости
     const step = planSpeed(el.playbackRate, rate, this.glide?.el === el ? this.glide.to : null, glide, el.paused)
+    // тон и базовая скорость — и при `keep`: связь тона могли переключить, пока выезд ещё идёт
+    syncSpeedFlags(el, inRoom || !tempo.linked, rate)
     if (step !== 'keep') {
       this.endGlide(false)
-      // писать в элемент только отличающееся: каждая запись — ещё одна перестройка растяжки у играющего дека
-      const preserve = inRoom || !tempo.linked
-      if (el.preservesPitch !== preserve) el.preservesPitch = preserve
-      if (el.defaultPlaybackRate !== rate) el.defaultPlaybackRate = rate
       if (step === 'glide') this.startGlide(el, rate)
       else if (el.playbackRate !== rate) el.playbackRate = rate
     }

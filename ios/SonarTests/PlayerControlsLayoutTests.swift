@@ -41,6 +41,22 @@ final class PlayerControlsLayoutTests: XCTestCase {
         XCTAssertEqual(PlayerControlsLayout.speedLabel(rate: 0.8), "0.8×")
     }
 
+    /// После сведения `rate` неокруглённый (1.0003): кнопка скорости и «менялась» смотрят на значение до 0,01.
+    func testSpeedButtonUsesRoundedRateAfterBlend() {
+        let afterBlend: Float = 1.0003
+        let shown = PlaybackEngine.displayRate(afterBlend)
+        XCTAssertEqual(shown, 1)
+        XCTAssertEqual(PlayerControlsLayout.speedLabel(rate: shown), "1×")
+        let semitones = PlaybackEngine.displaySemitones(rate: afterBlend, pitch: 0, linked: true)
+        XCTAssertEqual(semitones, 0)
+        XCTAssertFalse(PlayerControlsLayout.speedChanged(rate: shown, semitones: semitones))
+        // пресет «1.25×» подсвечивается и после сведения на 1.2504
+        XCTAssertEqual(PlaybackEngine.displayRate(1.2504), 1.25)
+        // настоящая скорость и свой тон остаются «менялись»
+        XCTAssertTrue(PlayerControlsLayout.speedChanged(rate: PlaybackEngine.displayRate(1.067), semitones: 0))
+        XCTAssertEqual(PlaybackEngine.displaySemitones(rate: 1.0003, pitch: 2, linked: false), 2)
+    }
+
     func testCapsuleFitsNarrowestPhone() {
         // 375 − поля капсулы 12 × 2
         XCTAssertLessThanOrEqual(PlayerControlsLayout.capsuleMinimumWidth, 375 - Bottom.capsuleSideInset * 2)

@@ -36,7 +36,7 @@ const SOURCES: Record<string, string> = {
   sp: 'Spotify',
   yt: 'YouTube Music',
   vk: 'VK',
-  local: 'local',
+  local: 'Файл',
 }
 
 let counter = 0

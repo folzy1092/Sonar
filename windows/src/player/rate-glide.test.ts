@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { GLIDE_MS, glideRate, needsGlide, planSpeed } from './rate-glide'
+import { GLIDE_MS, glideRate, needsGlide, planSpeed, syncSpeedFlags } from './rate-glide'
 
 describe('глайд скорости после сведения', () => {
   it('начало — старая скорость, конец и дальше — цель', () => {
@@ -50,5 +50,34 @@ describe('planSpeed — повторный applySpeed во время выезд
 
   it('выезд идёт, новая цель почти равна текущей скорости — ставим сразу (разницу не слышно)', () => {
     expect(planSpeed(1.003, 1.0, 1.12, false, false)).toBe('set')
+  })
+})
+
+describe('syncSpeedFlags — тон и базовая скорость при любом шаге, в том числе keep', () => {
+  it('выезд идёт к той же цели (keep), а связь тона переключили — preservesPitch обновляется', () => {
+    const el = { preservesPitch: true, defaultPlaybackRate: 1 }
+    expect(planSpeed(0.98, 1.12, 1.12, false, false)).toBe('keep')
+    syncSpeedFlags(el, false, 1.12)
+    expect(el).toEqual({ preservesPitch: false, defaultPlaybackRate: 1.12 })
+  })
+
+  it('совпадающее не пишем: каждая запись — перестройка растяжки', () => {
+    const writes: string[] = []
+    const el = {
+      get preservesPitch() {
+        return true
+      },
+      set preservesPitch(_v: boolean) {
+        writes.push('pitch')
+      },
+      get defaultPlaybackRate() {
+        return 1
+      },
+      set defaultPlaybackRate(_v: number) {
+        writes.push('rate')
+      },
+    }
+    syncSpeedFlags(el, true, 1)
+    expect(writes).toEqual([])
   })
 })

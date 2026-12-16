@@ -30,6 +30,7 @@ final class BlendPlayerDeck: BlendDeckControl {
         self.player = player
         self.item = item
         self.hls = hls
+        dsp.setSpeed(Double(player.defaultRate))
     }
 
     /// Элемент ещё стоит в своём плеере (дек не отпущен и не заменён).
@@ -51,6 +52,7 @@ final class BlendPlayerDeck: BlendDeckControl {
         set {
             let r = Float(newValue)
             player.defaultRate = r
+            dsp.setSpeed(newValue)
             if player.rate != 0 { player.rate = r }
         }
     }
@@ -66,6 +68,7 @@ final class BlendPlayerDeck: BlendDeckControl {
     var isPaused: Bool { player.timeControlStatus == .paused }
 
     func play() {
+        dsp.setSpeed(Double(player.defaultRate))
         player.playImmediately(atRate: player.defaultRate)
     }
 

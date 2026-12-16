@@ -33,3 +33,13 @@ export function planSpeed(current: number, target: number, going: number | null,
   }
   return wantGlide && !paused && needsGlide(current, target) ? 'glide' : 'set'
 }
+
+/**
+ * Тон (`preservesPitch`) и базовая скорость элемента — только если отличаются: каждая запись — ещё одна перестройка
+ * растяжки у играющего дека. Зовётся при любом шаге `planSpeed`, в том числе при `keep` (выезд идёт дальше, а связь
+ * тона за это время могли переключить).
+ */
+export function syncSpeedFlags(el: { preservesPitch: boolean; defaultPlaybackRate: number }, preserve: boolean, rate: number) {
+  if (el.preservesPitch !== preserve) el.preservesPitch = preserve
+  if (el.defaultPlaybackRate !== rate) el.defaultPlaybackRate = rate
+}

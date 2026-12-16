@@ -195,6 +195,8 @@ interface Live<T, D> {
   paused: boolean
   bWasPlaying: boolean
   dipUntil: number
+  /** Сведение дошло до конца (`settle`), но A ещё не отпущен: `TRANSITION_COMPLETED` (с этим extra) — после его отпускания. */
+  settledExtra: string | null
 }
 
 export class BlendController<T extends { ref: string }, D extends BlendDeck> {
@@ -230,7 +232,7 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
     if (this.started()) {
       // очередь поменяли, пока B ещё не текущий: B уже не следующий — переход гасим
       if (!this.live?.promoted && c.b?.ref !== this.pair?.b.ref) {
-        this.cancelWith('очередь изменилась')
+        this.cancelWith('очередь_изменена')
         return false
       }
       return true
@@ -252,6 +254,12 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
     if (!live || live.paused || live.settleFrom !== null) return
     live.paused = true
     this.stopTimer()
+    // дек уже передан, а A ещё звучит (хвост «Эха» или 300 мс до отпускания): на паузе он тянет поток почти без звука — отпускаем
+    if (live.promoted && !live.aReleased) {
+      const { deckA, curves } = this.pair!
+      this.releaseA(live, deckA)
+      setDeck(deckA.chain, curves.rest, this.host.now())
+    }
     this.freeze(this.host.now())
     live.bWasPlaying = !!live.deckB && !live.promoted && !live.deckB.el.paused
     if (live.bWasPlaying) live.deckB!.el.pause()
@@ -311,14 +319,14 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
   /** Плеер грузит другой трек: переход бросить сразу, без хвостов (новый трек играет с чистой цепочки). */
   abort() {
     const { pair, live } = this
-    if (!pair || !live?.promoted) return this.cancel()
+    if (!pair || !live?.promoted) return this.cancelWith('прервано')
     const t = this.host.now()
     this.releaseA(live, pair.deckA)
     setDeck(pair.deckA.chain, pair.curves.rest, t)
     const deckB = live.deckB!
     setDeck(deckB.chain, pair.curves.rest, t)
     void deckB.chain.setShift(1)
-    this.emit(live, 'TRANSITION_COMPLETED', 'abort=1', { active: ['B', 'B'] })
+    this.emit(live, 'TRANSITION_COMPLETED', 'aborted=1', { active: ['B', 'B'] })
     this.reset()
   }
 
@@ -328,7 +336,7 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
     if (!pair || !live) return false
     if (live.deckB?.el === el && !live.promoted) {
       this.failed = `${pair.a.ref}>${pair.b.ref}`
-      this.cancelWith('ошибка B')
+      this.cancelWith('ошибка_B')
       return true
     }
     if (pair.deckA.el === el && live.promoted) {
@@ -469,6 +477,7 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
       paused: false,
       bWasPlaying: false,
       dipUntil: 0,
+      settledExtra: null,
     }
     this.host.hold(true)
     this.emit(this.live, 'TRANSITION_STARTED', `${this.planInfo(p)} shift=${p.plan.shift}`)
@@ -490,7 +499,7 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
     }
     if (!deck || live.bar > p.bStartBar) {
       // не успел к старту — обычный кроссфейд (§6.2)
-      const reason = deck ? 'поздняя загрузка' : 'B не загрузился'
+      const reason = deck ? 'поздняя_загрузка' : 'загрузка_B_не_вышла'
       this.emit(live, 'TRANSITION_PREROLL_COMPLETED', `ok=0 reason=${reason}`, { op: performance.now() - live.tr.prerollAt })
       this.emit(live, 'TRANSITION_FAILED', `reason=${reason} bar=${live.bar.toFixed(2)} start_bar=${p.bStartBar.toFixed(2)}`)
       if (deck) this.host.release(deck)
@@ -700,6 +709,8 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
       this.emit(live, what === 'stopped' ? 'PROMOTE_OLD_DECK_STOPPED' : 'PROMOTE_OLD_DECK_RELEASED', '', { op })
     this.host.release(deckA, promoted ? step : undefined)
     if (promoted) this.emit(live, 'PROMOTE_COMPLETED', '')
+    // сведение уже доиграло (settle), ждали только отпускания A
+    if (promoted && live.settledExtra !== null) this.emit(live, 'TRANSITION_COMPLETED', live.settledExtra, { active: ['B', 'B'] })
   }
 
   /** Конец автоматизации: цепочки в нейтраль, скорость B — своя (плавно, её выезд делает хост), дальше снимаем
@@ -734,7 +745,10 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
     const x = p.plan.shift ? (now - live.settleFrom!) / sec : 1
     void live.deckB!.chain.setShift(x >= 1 ? 1 : ratioOf(p.plan.shift * (1 - x)))
     if (x >= 1) {
-      this.emit(live, 'TRANSITION_COMPLETED', `kind=${p.plan.kind}`, { active: ['B', 'B'] })
+      // A не отпущен — `TRANSITION_COMPLETED` напишет `releaseA` (последним, после `PROMOTE_COMPLETED`)
+      const extra = `kind=${p.plan.kind}`
+      if (live.aReleased) this.emit(live, 'TRANSITION_COMPLETED', extra, { active: ['B', 'B'] })
+      else live.settledExtra = extra
       this.reset()
     }
   }
@@ -789,7 +803,7 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
   /** Тихо забыть план, пока переход не начался (сведение выключили, сменились настройки или пара). */
   private drop(): false {
     const live = this.live
-    if (live && live.settleFrom === null && !live.promoted) this.emit(live, 'TRANSITION_FAILED', `reason=план сброшен bar=${live.bar.toFixed(2)}`)
+    if (live && live.settleFrom === null && !live.promoted) this.emit(live, 'TRANSITION_FAILED', `reason=сброс_плана bar=${live.bar.toFixed(2)}`)
     if (this.live?.deckB) this.host.release(this.live.deckB)
     this.reset()
     return false

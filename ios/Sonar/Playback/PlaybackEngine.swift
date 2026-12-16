@@ -265,6 +265,10 @@ final class PlaybackEngine {
     @ObservationIgnored fileprivate var traceReleased = [false, false]
     @ObservationIgnored fileprivate var traceWatchA = BlendRenderWatch()
     @ObservationIgnored fileprivate var traceWatchB = BlendRenderWatch()
+    /// Монитор рендера ещё 2 с после `TRANSITION_COMPLETED`: цикл контроллера после `reset()` стоит, а дыра в момент передачи
+    /// дека приходит со звукового потока позже. Свой короткий таймер — чтобы она попала в журнал с ID перехода.
+    @ObservationIgnored fileprivate var traceTail = BlendRenderTail()
+    @ObservationIgnored fileprivate var traceTailTask: Task<Void, Never>?
 
     init() {
         waveMode = WaveMode.stored(SettingsStore.shared.string("wave.mode"))
@@ -526,6 +530,8 @@ final class PlaybackEngine {
             return
         }
         player.defaultRate = rate
+        // монитор рендера ждёт блоки тапа реже на замедленном деке
+        currentItem.flatMap { blendDecks[ObjectIdentifier($0)] }?.dsp.setSpeed(Double(rate))
         // элемента нет (идёт загрузка, а прежний ещё лежит в деке до ссылки) — rate запустил бы старый трек
         if isPlaying, currentItem != nil { player.rate = rate }
         nowPlaying.update()
@@ -535,6 +541,21 @@ final class PlaybackEngine {
 
     /// Тон, который звучит: связан — от скорости, иначе свой.
     var semitones: Double { pitchLinked ? TrackSound.linkedSemitones(Double(rate)) : pitch }
+
+    /// Скорость для экрана: после сведения `rate` неокруглённый (от него считается план следующего перехода), а на кнопке
+    /// скорости, подсветке «менялась» и пресетах листа — значение до 0,01, как у скорости, выбранной человеком.
+    var displayRate: Float { Self.displayRate(rate) }
+
+    /// Тон для экрана — от `displayRate` (иначе 1.0003× зажигал бы кнопку скорости ложным сдвигом тона).
+    var displaySemitones: Double { Self.displaySemitones(rate: rate, pitch: pitch, linked: pitchLinked) }
+
+    nonisolated static func displayRate(_ rate: Float) -> Float {
+        (rate * 100).rounded() / 100
+    }
+
+    nonisolated static func displaySemitones(rate: Float, pitch: Double, linked: Bool) -> Double {
+        linked ? TrackSound.linkedSemitones(Double(displayRate(rate))) : pitch
+    }
 
     /// Тон. Связан со скоростью — двигается скорость (как у пластинки): −2 пт ≈ ×0.89.
     func setPitch(_ semitones: Double) {
@@ -1970,6 +1991,25 @@ extension PlaybackEngine: BlendHost {
     fileprivate func traceBlend() {
         // и на прогреве: второй дек до старта перехода тоже под наблюдением
         guard blend.isActive || blend.phase == .prerolling else { return }
+        drainRender()
+    }
+
+    /// Хвост монитора: после `TRANSITION_COMPLETED` раз в 100 мс забираем отчёт ещё `BlendRenderTail.sec`. Новый переход
+    /// (или его прогрев) закрывает хвост — дальше монитор ведёт цикл контроллера.
+    fileprivate func startTraceTail() {
+        traceTail.start(now: BlendClock.now())
+        traceTailTask?.cancel()
+        traceTailTask = Task { @MainActor [weak self] in
+            while let self, !Task.isCancelled, self.traceTail.isOpen(now: BlendClock.now()) {
+                try? await Task.sleep(nanoseconds: 100_000_000)
+                guard !Task.isCancelled, self.traceTail.isOpen(now: BlendClock.now()) else { return }
+                if self.blend.isActive || self.blend.phase == .prerolling { return }
+                self.drainRender()
+            }
+        }
+    }
+
+    fileprivate func drainRender() {
         let clock = BlendClock.now()
         for (index, watch) in [(traceDeckA, traceWatchA), (1 - traceDeckA, traceWatchB)] {
             let label = index == traceDeckA ? "A" : "B"
@@ -1981,6 +2021,8 @@ extension PlaybackEngine: BlendHost {
                 watch.skip(playing: playing, now: clock)
                 continue
             }
+            // скорость дека — монитору: на замедленном деке блоки тапа реже, это не дырка
+            deck.dsp.setSpeed(Double(p.rate != 0 ? p.rate : p.defaultRate))
             for note in watch.drain(deck.dsp, deck: label, playing: playing, now: clock) {
                 blendEvent(note.name, note.extra)
             }
@@ -1990,6 +2032,8 @@ extension PlaybackEngine: BlendHost {
     /// Строка журнала перехода: `BLEND <EVENT> id=… +ms op=… active=… decks=… | A: … | B: … [| extra]`.
     func blendEvent(_ name: String, _ extra: String) {
         if name == "TRANSITION_STARTED" {
+            traceTail.stop()
+            traceTailTask?.cancel()
             traceDeckA = active
             traceRefA = blend.current?.from ?? ""
             traceRefB = blend.current?.to ?? ""
@@ -2007,6 +2051,7 @@ extension PlaybackEngine: BlendHost {
             b: BlendTrace.describe(b), extra: split.rest
         ))
         traceActiveBefore = activeAfter
+        if name == "TRANSITION_COMPLETED" { startTraceTail() }
     }
 
     /// Снимок физического дека `index` с треком `ref` (без секретов и ссылок потока).

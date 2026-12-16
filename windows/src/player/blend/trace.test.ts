@@ -26,7 +26,7 @@ describe('журнал переходов: формат строки (docs/BLEND
   it('источник по префиксу ref', () => {
     expect(sourceOf('sc:1')).toBe('SoundCloud')
     expect(sourceOf('ym:1')).toBe('Yandex Music')
-    expect(sourceOf('local:/a.mp3')).toBe('local')
+    expect(sourceOf('local:/a.mp3')).toBe('Файл')
     expect(sourceOf(null)).toBe('нет')
   })
 

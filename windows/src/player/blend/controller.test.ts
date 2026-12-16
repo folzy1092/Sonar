@@ -429,6 +429,23 @@ describe('BlendController', () => {
     expect(s.deckB()!.gain.at(s.clock())).toBe(1)
     expect(s.deckB()!.shift).toBe(1)
     expect(s.log.held).toEqual([true, false])
+    // прервали после передачи дека: PROMOTE_COMPLETED, потом TRANSITION_COMPLETED aborted=1 (не FAILED)
+    const names = s.log.events.map((e) => e.name)
+    expect(names.at(-1)).toBe('TRANSITION_COMPLETED')
+    expect(names.indexOf('PROMOTE_COMPLETED')).toBeLessThan(names.indexOf('TRANSITION_COMPLETED'))
+    expect(s.log.events.at(-1)!.extra).toContain('aborted=1')
+    expect(names).not.toContain('TRANSITION_FAILED')
+  })
+
+  it('abort() до промоута — TRANSITION_FAILED reason=прервано', async () => {
+    const s = setup()
+    await s.toPreroll()
+    await s.until(s.bPlaying)
+    s.ctl.abort()
+    const failed = s.log.events.filter((e) => e.name === 'TRANSITION_FAILED')
+    expect(failed).toHaveLength(1)
+    expect(failed[0].extra).toContain('reason=прервано')
+    expect(s.log.events.some((e) => e.name === 'TRANSITION_COMPLETED')).toBe(false)
   })
 
   it('отложенное освобождение старого B не трогает дек нового преролла', async () => {
@@ -627,8 +644,9 @@ describe('BlendController', () => {
       'PROMOTE_OLD_DECK_STOPPED',
       'PROMOTE_OLD_DECK_RELEASED',
       'PROMOTE_COMPLETED',
+      'TRANSITION_COMPLETED',
     ]
-    // без сдвига тона переход закрывается сразу после wrapUp, а A отпускается чуть позже: порядок между ними не важен
+    // сведение доиграло раньше, чем отпущен A, — `TRANSITION_COMPLETED` всё равно последний, после `PROMOTE_COMPLETED`
     expect(names).toContain('TRANSITION_COMPLETED')
     const at = order.map((n) => names.indexOf(n))
     expect(at.every((k) => k >= 0)).toBe(true)
@@ -667,6 +685,26 @@ describe('BlendController', () => {
     expect(s.log.events.some((e) => e.name === 'PROMOTE_COMPLETED')).toBe(true)
   })
 
+  it('пауза в окне эха (дек передан, A ещё звучит) — A отпускается сразу, а не тянет поток на паузе', async () => {
+    const s = setup({ settings: { type: 'echo' } })
+    await s.toPreroll()
+    await s.until(() => s.log.promoted.length > 0)
+    expect(s.log.released).not.toContain(s.deckA)
+    s.ctl.pause()
+    expect(s.log.released).toContain(s.deckA)
+    expect(s.deckA.el.paused).toBe(true)
+    const names = s.log.events.map((e) => e.name)
+    expect(names).toContain('PROMOTE_COMPLETED')
+    // дальше всё идёт как обычно: после resume переход доводится, A второй раз не отпускается
+    s.ctl.resume()
+    await s.until(() => s.ctl.phase === 'idle')
+    await s.advance(1.5)
+    expect(s.log.released.filter((d) => d === s.deckA)).toHaveLength(1)
+    const after = s.log.events.map((e) => e.name)
+    expect(after.filter((n) => n === 'PROMOTE_COMPLETED')).toHaveLength(1)
+    expect(after.at(-1)).toBe('TRANSITION_COMPLETED')
+  })
+
   it('отмена до промоута — TRANSITION_FAILED с причиной и тем же id', async () => {
     const s = setup()
     await s.toPreroll()
@@ -684,7 +722,7 @@ describe('BlendController', () => {
     await s.toPreroll()
     await s.until(s.bPlaying)
     s.ctl.onDeckError(s.deckB()!.el)
-    expect(s.log.events.filter((e) => e.name === 'TRANSITION_FAILED').map((e) => e.extra)).toEqual([expect.stringContaining('reason=ошибка B')])
+    expect(s.log.events.filter((e) => e.name === 'TRANSITION_FAILED').map((e) => e.extra)).toEqual([expect.stringContaining('reason=ошибка_B')])
 
     const late = setup({ loadDelaySec: 12 })
     await late.toPreroll()
@@ -694,7 +732,8 @@ describe('BlendController', () => {
     const done = late.log.events.find((e) => e.name === 'TRANSITION_PREROLL_COMPLETED')!
     expect(done.extra).toContain('ok=0')
     expect(late.log.events.at(-1)!.name).toBe('TRANSITION_FAILED')
-    expect(late.log.events.at(-1)!.extra).toContain('reason=поздняя загрузка')
+    expect(late.log.events.at(-1)!.extra).toContain('reason=поздняя_загрузка')
+    expect(done.extra).toContain('reason=поздняя_загрузка')
   })
 
   it('DECK_STALL: время B стоит ≥150 мс при играющем деке — строка, потом итог', async () => {

@@ -638,6 +638,27 @@ final class BlendControllerTests: XCTestCase {
         XCTAssertEqual(b.gain, 1)
         XCTAssertEqual(b.shift, 1)
         XCTAssertEqual(s.held, [true, false])
+        // прервали после передачи дека: PROMOTE_COMPLETED, потом TRANSITION_COMPLETED aborted=1 (не FAILED)
+        let names = s.timeline
+        XCTAssertEqual(names.last, "TRANSITION_COMPLETED", "\(names)")
+        let promoteDone = try XCTUnwrap(names.firstIndex(of: "PROMOTE_COMPLETED"))
+        XCTAssertLessThan(promoteDone, try XCTUnwrap(names.firstIndex(of: "TRANSITION_COMPLETED")))
+        XCTAssertEqual(Rig.fields(try XCTUnwrap(s.events.last).extra)["aborted"], "1")
+        XCTAssertFalse(names.contains("TRANSITION_FAILED"))
+        XCTAssertEqual(names.filter { $0 == "TRANSITION_COMPLETED" }.count, 1)
+    }
+
+    /// abort() до передачи дека — `TRANSITION_FAILED reason=прервано`, без `TRANSITION_COMPLETED`.
+    func testAbortBeforePromoteEmitsFailedInterrupted() throws {
+        let s = Rig()
+        try s.toPreroll()
+        try s.until { s.bPlaying }
+        s.ctl.abort()
+        s.advance(1, player: false)
+        let failed = s.events.filter { $0.name == "TRANSITION_FAILED" }
+        XCTAssertEqual(failed.count, 1, "\(s.timeline)")
+        XCTAssertEqual(Rig.fields(failed[0].extra)["reason"], "прервано")
+        XCTAssertFalse(s.timeline.contains("TRANSITION_COMPLETED"))
     }
 
     func testDelayedReleaseOfOldBDoesNotTouchNewPreroll() throws {
@@ -1121,7 +1142,7 @@ final class BlendControllerTests: XCTestCase {
         try s.until { s.ctl.phase == .fallback }
         let ok = try XCTUnwrap(s.events.first { $0.name == "TRANSITION_PREROLL_COMPLETED" })
         XCTAssertEqual(Rig.fields(ok.extra)["ok"], "0")
-        XCTAssertNotNil(Rig.fields(ok.extra)["reason"])
+        XCTAssertEqual(Rig.fields(ok.extra)["reason"], "поздняя_загрузка")
         let failed = try XCTUnwrap(s.events.first { $0.name == "TRANSITION_FAILED" })
         XCTAssertEqual(Rig.fields(failed.extra)["reason"], "поздняя_загрузка")
     }
@@ -1146,7 +1167,7 @@ final class BlendControllerTests: XCTestCase {
         hls.render = "нет(HLS)"
         let text = BlendTrace.describe(hls)
         XCTAssertTrue(text.contains("[SoundCloud sc:123 via YouTube Music]") && text.hasSuffix("render=нет(HLS)"), text)
-        XCTAssertEqual(BlendTrace.source(of: "local:x"), "файл local:x")
+        XCTAssertEqual(BlendTrace.source(of: "local:x"), "Файл local:x")
         XCTAssertEqual(BlendTrace.source(of: "weird"), "weird")
 
         let split = BlendTrace.splitOp("op=113 deck=B ms=113")
@@ -1192,6 +1213,63 @@ final class BlendControllerTests: XCTestCase {
         // а на паузе — это обычный старт дека
         XCTAssertTrue(watch.process(report(prepares: 2, unprepares: 2), id: id, deck: "B", playing: false, now: 16).isEmpty)
         XCTAssertTrue(watch.process(report(prepares: 2, unprepares: 2), id: id, deck: "B", playing: true, now: 17).isEmpty)
+    }
+
+    /// `reason=` и прочие значения — без пробелов (разбор `key=value`).
+    func testTraceReasonsHaveNoSpaces() throws {
+        let s = Rig()
+        try s.toPreroll()
+        try s.until { s.bPlaying }
+        s.ctl.cancel()
+        let reasons = s.events.compactMap { Rig.fields($0.extra)["reason"] }
+        XCTAssertFalse(reasons.isEmpty)
+        XCTAssertTrue(reasons.allSatisfy { !$0.contains(" ") }, "\(reasons)")
+        XCTAssertEqual(BlendTrace.name(of: .local), "Файл")
+    }
+
+    /// Хвост монитора: после `TRANSITION_COMPLETED` отчёт забирается ещё 2 с, и дыра в момент передачи дека попадает
+    /// в журнал; новый переход хвост закрывает.
+    func testRenderTailKeepsDrainingAfterCompletion() {
+        var tail = BlendRenderTail()
+        XCTAssertFalse(tail.isOpen(now: 100))
+        tail.start(now: 100)
+        XCTAssertTrue(tail.isOpen(now: 100.1))
+        XCTAssertTrue(tail.isOpen(now: 101.9))
+        XCTAssertFalse(tail.isOpen(now: 102.1))
+        tail.start(now: 200)
+        tail.stop()
+        XCTAssertFalse(tail.isOpen(now: 200.1))
+
+        // дыра, пришедшая после конца перехода, но внутри хвоста, засчитывается
+        let watch = BlendRenderWatch()
+        let id = ObjectIdentifier(NSObject())
+        _ = watch.process(BlendRenderReport(), id: id, deck: "B", playing: true, now: 100)
+        let late = watch.process(
+            BlendRenderReport(gaps: [BlendRenderGap(endSec: 100.9, ms: 150)]), id: id, deck: "B", playing: true, now: 101
+        )
+        XCTAssertEqual(late, [BlendRenderWatch.Note(name: "AUDIO_GAP", extra: "deck=B ms=150 source=tap")])
+    }
+
+    /// Монитор в DSP: дырка между блоками попадает в отчёт один раз, а на замедленном деке (блоки идут реже)
+    /// такая же пауза — не дырка. Кольцо после забора пустое.
+    func testDspNoteBlockExpectsSlowedBlocks() throws {
+        let dsp = BlendDeckDSP()
+        dsp.prepare(sampleRate: 44100, channels: 2, maxFrames: 4096)
+        let frames = 4096 // ≈ 93 мс
+        // скорость 1×: пауза 0,3 с между блоками — дырка (≈ 0,3 − 0,093 с)
+        dsp.noteBlock(frames: frames)
+        Thread.sleep(forTimeInterval: 0.3)
+        dsp.noteBlock(frames: frames)
+        let first = dsp.takeRenderReport()
+        XCTAssertEqual(first.gaps.count, 1)
+        XCTAssertEqual(try XCTUnwrap(first.gaps.first).ms, 207, accuracy: 120)
+        XCTAssertTrue(dsp.takeRenderReport().gaps.isEmpty, "кольцо очищено")
+        // скорость 0,25×: блок такой длины приходит раз в ≈ 0,37 с, 0,3 с — в норме
+        dsp.setSpeed(0.25)
+        dsp.noteBlock(frames: frames)
+        Thread.sleep(forTimeInterval: 0.3)
+        dsp.noteBlock(frames: frames)
+        XCTAssertTrue(dsp.takeRenderReport().gaps.isEmpty)
     }
 
     func testSemitoneRatio() {

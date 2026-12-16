@@ -18,7 +18,8 @@ use std::sync::{Mutex, OnceLock};
 const MAX_LOG: u64 = 1_048_576;
 /// Ошибок интерфейса за сессию пишем не больше — одна ошибка в цикле не должна забить диск.
 const MAX_FRONT_ERRORS: usize = 60;
-/// Строк журнала сведения (уровень info) за сессию — своя копилка, чтобы они не вытеснили ошибки из файла (`MAX_LOG`).
+/// Строк журнала сведения (уровень info) за сессию — грубый предохранитель от цикла; главный лимит INFO — по байтам
+/// (`allowed`: не больше половины `MAX_LOG`), он и оставляет место ошибкам.
 const MAX_FRONT_INFO: usize = 4000;
 
 static DIR: OnceLock<PathBuf> = OnceLock::new();
@@ -66,11 +67,19 @@ pub fn mask(msg: &str) -> String {
   out
 }
 
+/// Влезает ли строка этого уровня в журнал, в котором уже `written` байт: INFO (журнал сведения) — только пока
+/// записано не больше половины `MAX_LOG`, остальное (ERROR / WARN / PANIC) — до полного лимита, так что ошибки в файл
+/// влезают всегда.
+fn allowed(level: &str, written: u64) -> bool {
+  let limit = if level == "INFO" { MAX_LOG / 2 } else { MAX_LOG };
+  written <= limit
+}
+
 /// Дописать строку в журнал сессии (UTC-время, уровень, текст). Секреты в тексте закрываются (`mask`).
 pub fn write(level: &str, msg: &str) {
   let mut g = FILE.lock().unwrap_or_else(|e| e.into_inner());
   let Some(f) = g.as_mut() else { return };
-  if f.metadata().map(|m| m.len()).unwrap_or(0) > MAX_LOG {
+  if !allowed(level, f.metadata().map(|m| m.len()).unwrap_or(0)) {
     return;
   }
   let _ = writeln!(f, "{} {level:<5} {}", stamp(), mask(msg).replace('\n', "\n      "));
@@ -183,7 +192,7 @@ pub fn frontend(level: &str, msg: &str) {
   if level == "ERROR" && FRONT_ERRORS.fetch_add(1, Ordering::Relaxed) >= MAX_FRONT_ERRORS {
     return;
   }
-  // информационное (журнал сведения) — не ошибка: не считается в плашке отчёта, но и не безразмерное
+  // информационное (журнал сведения) — не ошибка: не считается в плашке отчёта, по байтам ограничено в `write`
   if level == "INFO" && FRONT_INFO.fetch_add(1, Ordering::Relaxed) >= MAX_FRONT_INFO {
     return;
   }
@@ -441,6 +450,19 @@ mod tests {
     assert_eq!(summarize(log).errors, 0);
     assert!(is_benign("ResizeObserver loop completed with undelivered notifications."));
     assert!(!is_benign("TypeError: x is undefined"));
+  }
+
+  #[test]
+  fn info_stops_at_half_of_the_log_but_errors_keep_fitting() {
+    assert!(allowed("INFO", 0));
+    assert!(allowed("INFO", MAX_LOG / 2));
+    assert!(!allowed("INFO", MAX_LOG / 2 + 1));
+    assert!(!allowed("INFO", MAX_LOG));
+    for level in ["ERROR", "WARN", "PANIC"] {
+      assert!(allowed(level, MAX_LOG / 2 + 1), "{level} после половины журнала");
+      assert!(allowed(level, MAX_LOG));
+      assert!(!allowed(level, MAX_LOG + 1), "{level} за полным лимитом");
+    }
   }
 
   #[test]

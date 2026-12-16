@@ -48,7 +48,7 @@ enum BlendTrace {
         case .sp: return "Spotify"
         case .yt: return "YouTube Music"
         case .vk: return "VK"
-        case .local: return "файл"
+        case .local: return "Файл"
         }
     }
 
@@ -157,5 +157,25 @@ final class BlendRenderWatch {
             out.append(Note(name: "AUDIO_GAP", extra: "deck=\(deck) ms=\(Int(gap.ms.rounded())) source=tap"))
         }
         return out
+    }
+}
+
+/// Окно монитора рендера после `TRANSITION_COMPLETED`: цикл контроллера уже стоит, а дыра в момент передачи дека может
+/// прийти со звукового потока позже. Часы — `BlendClock`, секунды.
+struct BlendRenderTail: Equatable {
+    /// Сколько секунд после конца перехода монитор ещё забирает отчёт.
+    static let sec = 2.0
+    private var until = -Double.infinity
+
+    mutating func start(now: Double) {
+        until = now + Self.sec
+    }
+
+    mutating func stop() {
+        until = -.infinity
+    }
+
+    func isOpen(now: Double) -> Bool {
+        now < until
     }
 }

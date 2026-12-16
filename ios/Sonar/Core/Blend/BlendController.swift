@@ -398,7 +398,7 @@ final class BlendController {
     /// Жёсткий стоп (трек сменили вручную после промоута): всё в покой сразу.
     func abort() {
         guard let pair, let l = live, l.promoted else {
-            cancel()
+            cancel(reason: "прервано")
             return
         }
         releaseA(l, pair.deckA)
@@ -406,7 +406,8 @@ final class BlendController {
         l.deckB?.blendStart(nil, echoDelaySec: 0)
         l.deckB?.blendShift(1)
         flushStalls(l)
-        fail("прервано")
+        // дек уже передан: переход состоялся, но его оборвали — `TRANSITION_COMPLETED aborted=1` (после `PROMOTE_COMPLETED`)
+        complete("aborted=1")
         reset()
     }
 
@@ -563,7 +564,7 @@ final class BlendController {
         // не загрузился или загрузился, когда старт B уже прошёл, — обычная смена трека
         guard let deck, l.bar <= pair.bStartBar else {
             let late = deck != nil
-            event("TRANSITION_PREROLL_COMPLETED", op: host.now() - l.prerollAt, "ok=0 reason=\(late ? "поздно" : "загрузка_не_вышла")")
+            event("TRANSITION_PREROLL_COMPLETED", op: host.now() - l.prerollAt, "ok=0 reason=\(late ? "поздняя_загрузка" : "загрузка_B_не_вышла")")
             if let deck { host.release(deck) }
             flushStalls(l)
             fail(late ? "поздняя_загрузка" : "загрузка_B_не_вышла")
@@ -658,9 +659,10 @@ final class BlendController {
         traceActive = false
     }
 
-    private func complete() {
+    /// `extra` — `aborted=1`, если переход прервали уже после передачи дека (пауза, перемотка, другой трек).
+    private func complete(_ extra: String = "") {
         guard traceActive else { return }
-        event("TRANSITION_COMPLETED", op: host.now() - traceStartedAt)
+        event("TRANSITION_COMPLETED", op: host.now() - traceStartedAt, extra)
         traceActive = false
     }
 

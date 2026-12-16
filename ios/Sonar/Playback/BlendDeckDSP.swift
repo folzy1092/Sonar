@@ -82,26 +82,37 @@ final class BlendDeckDSP: @unchecked Sendable {
         var mix0: Float = 0, mix1: Float = 0
     }
 
-    /// Монитор рендера: кольцо дырок и счётчики `prepare` / `unprepare`. Массивы созданы заранее и на звуковом потоке
-    /// только перезаписываются по индексу (без аллокаций). Звуковой поток берёт замок `withLockIfAvailable`: занят — пропуск.
+    /// Монитор рендера: счётчики кольца дырок, `prepare` / `unprepare` и скорость дека. Сами дырки лежат в буферах,
+    /// выделенных в `init` (`gapEnds`, `gapMillis`): на звуковом потоке они только перезаписываются по индексу — ни массивов
+    /// (копирование при записи — аллокация), ни кучи. Замок защищает и счётчики, и буферы; звуковой поток берёт его
+    /// `withLockIfAvailable` (занят — пропуск), главный — `withLock`.
     private struct Monitor: Sendable {
-        var endTicks = [UInt64](repeating: 0, count: BlendDeckDSP.gapCapacity)
-        var millis = [Float](repeating: 0, count: BlendDeckDSP.gapCapacity)
         var count = 0
         var next = 0
         var prepares = 0
         var unprepares = 0
+        /// Скорость дека (`AVPlayer.rate`), которую главный поток передал сюда: тап стоит до растяжки времени, и на
+        /// 0,5× блоки приходят вдвое реже (`noteBlock`).
+        var speed = 1.0
     }
 
     private let inbox = OSAllocatedUnfairLock(initialState: Inbox())
     private let monitor = OSAllocatedUnfairLock(initialState: Monitor())
     private let ticksNumer: UInt64
     private let ticksDenom: UInt64
+    /// Кольцо дырок: конец (тики) и длина (мс). Пишет звуковой поток, читает главный — оба под замком `monitor`.
+    private let gapEnds = UnsafeMutablePointer<UInt64>.allocate(capacity: BlendDeckDSP.gapCapacity)
+    private let gapMillis = UnsafeMutablePointer<Float>.allocate(capacity: BlendDeckDSP.gapCapacity)
+    /// Копия кольца для главного потока (`takeRenderReport`): под замком кладём сюда, дальше читаем без него.
+    private let snapEnds = UnsafeMutablePointer<UInt64>.allocate(capacity: BlendDeckDSP.gapCapacity)
+    private let snapMillis = UnsafeMutablePointer<Float>.allocate(capacity: BlendDeckDSP.gapCapacity)
 
     // звуковой поток
-    /// Время прошлого `process` (тики) и длина его блока, с — монитор рендера. 0 — прошлого блока нет (начало, перестройка).
+    /// Время прошлого `process` (тики) и длина его блока при скорости 1×, с — монитор рендера. 0 — прошлого блока нет
+    /// (начало, перестройка). `speedSeen` — скорость, которую звуковой поток видел на прошлом блоке.
     private var lastBlockTicks: UInt64 = 0
     private var lastBlockSec = 0.0
+    private var speedSeen = 1.0
     private var seen = 0
     private var ready = false
     private var fresh = false
@@ -132,9 +143,17 @@ final class BlendDeckDSP: @unchecked Sendable {
         ticksNumer = UInt64(BlendClock.timebase.numer)
         ticksDenom = UInt64(BlendClock.timebase.denom)
         states.initialize(repeating: BiquadState(), count: Self.filterSlots * Self.maxChannels)
+        gapEnds.initialize(repeating: 0, count: Self.gapCapacity)
+        gapMillis.initialize(repeating: 0, count: Self.gapCapacity)
+        snapEnds.initialize(repeating: 0, count: Self.gapCapacity)
+        snapMillis.initialize(repeating: 0, count: Self.gapCapacity)
     }
 
     deinit {
+        gapEnds.deallocate()
+        gapMillis.deallocate()
+        snapEnds.deallocate()
+        snapMillis.deallocate()
         states.deallocate()
         subs?.deallocate()
         delay?.deallocate()
@@ -178,19 +197,32 @@ final class BlendDeckDSP: @unchecked Sendable {
         }
     }
 
+    /// Скорость дека для монитора рендера (главный поток; при смене скорости, `play()` и каждом тике монитора). Тап стоит
+    /// до растяжки времени: на 0,5× блоки приходят вдвое реже — это не дыра.
+    func setSpeed(_ speed: Double) {
+        let value = speed.isFinite && speed > 0 ? speed : 1
+        monitor.withLock { $0.speed = value }
+    }
+
     /// Забрать накопленное монитором рендера (главный поток): дырки по порядку и счётчики графа. Кольцо очищается.
+    /// Значения копируются под замком (звуковой поток пишет туда же), массив собирается уже вне замка.
     func takeRenderReport() -> BlendRenderReport {
-        let snap = monitor.withLock { (m: inout Monitor) -> Monitor in
-            let out = m
+        let cap = Self.gapCapacity
+        let taken = monitor.withLock { (m: inout Monitor) -> (count: Int, prepares: Int, unprepares: Int) in
+            let first = m.count == cap ? m.next : 0
+            for k in 0 ..< m.count {
+                let i = (first + k) % cap
+                snapEnds[k] = gapEnds[i]
+                snapMillis[k] = gapMillis[i]
+            }
+            let out = (count: m.count, prepares: m.prepares, unprepares: m.unprepares)
             m.count = 0
             m.next = 0
             return out
         }
-        var report = BlendRenderReport(prepares: snap.prepares, unprepares: snap.unprepares)
-        let first = snap.count == Self.gapCapacity ? snap.next : 0
-        for k in 0 ..< snap.count {
-            let i = (first + k) % Self.gapCapacity
-            report.gaps.append(BlendRenderGap(endSec: BlendClock.seconds(ticks: snap.endTicks[i]), ms: Double(snap.millis[i])))
+        var report = BlendRenderReport(prepares: taken.prepares, unprepares: taken.unprepares)
+        for k in 0 ..< taken.count {
+            report.gaps.append(BlendRenderGap(endSec: BlendClock.seconds(ticks: snapEnds[k]), ms: Double(snapMillis[k])))
         }
         return report
     }
@@ -198,20 +230,25 @@ final class BlendDeckDSP: @unchecked Sendable {
     // MARK: звуковой поток
 
     /// Начало каждого вызова `process` тапа: если после прошлого блока прошло больше его длины + запас — записать дырку.
-    /// Без аллокаций и ожидания: замок — только `withLockIfAvailable`. Паузу плеера отличает от дырки главный поток.
+    /// Длина блока — frames / sampleRate × max(1, 1/скорость): на замедленном деке блоки идут реже (slowed, синк темпа),
+    /// на быстром — не чаще длины блока. Скорость взята меньшая из прошлой и нынешней, чтобы смена скорости не давала
+    /// ложной дырки. Без аллокаций и ожидания: замок — только `withLockIfAvailable`. Паузу плеера отличает от дырки главный поток.
     func noteBlock(frames: Int) {
         let now = mach_absolute_time()
         let previous = lastBlockTicks
-        let expected = lastBlockSec
+        let speed = monitor.withLockIfAvailable { $0.speed } ?? speedSeen
+        let slowest = max(0.25, min(speed, speedSeen))
+        let expected = lastBlockSec * max(1, 1 / slowest)
         lastBlockTicks = now
         lastBlockSec = frames > 0 ? Double(frames) / sampleRate : 0
+        speedSeen = speed
         guard previous != 0, now > previous, ticksDenom > 0 else { return }
         let elapsed = Double((now - previous) * ticksNumer / ticksDenom) / 1e9
         guard elapsed > expected + Self.gapSlackSec else { return }
         let gapMs = Float((elapsed - expected) * 1000)
         _ = monitor.withLockIfAvailable { (m: inout Monitor) in
-            m.endTicks[m.next] = now
-            m.millis[m.next] = gapMs
+            self.gapEnds[m.next] = now
+            self.gapMillis[m.next] = gapMs
             m.next = (m.next + 1) % BlendDeckDSP.gapCapacity
             m.count = min(BlendDeckDSP.gapCapacity, m.count + 1)
         }
