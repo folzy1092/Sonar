@@ -1032,8 +1032,10 @@ final class BlendControllerTests: XCTestCase {
             try s.toPreroll()
             let b: FakeDeck
             if finish {
+                // у «Эха» передача дека близко к старту B: finishNow — сразу после старта, пока дек не передан
                 try s.until { s.bPlaying }
-                s.advance(2)
+                s.advance(step)
+                XCTAssertTrue(s.promoted.isEmpty)
                 b = try XCTUnwrap(s.deckB)
                 let writes = b.rateWrites
                 XCTAssertTrue(s.ctl.finishNow())
