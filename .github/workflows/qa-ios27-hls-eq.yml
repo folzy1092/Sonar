@@ -1,0 +1,83 @@
+name: QA iOS 27 HLS EQ
+
+on:
+  push:
+    branches: [sonar-ios27-hls-eq-qa]
+    paths:
+      - qa/ios27-hls-eq/**
+      - .github/workflows/qa-ios27-hls-eq.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: qa-ios27-hls-eq-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+    working-directory: qa/ios27-hls-eq
+
+jobs:
+  native:
+    name: Simulator iOS 27 / synthetic only
+    runs-on: xcode-27
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check official Apple SDK and fixture tools
+        run: |
+          xcodebuild -version
+          sdk=$(xcrun --sdk iphonesimulator --show-sdk-version)
+          [[ "${sdk%%.*}" == 27 ]]
+          command -v xcodegen || brew install xcodegen
+          command -v ffmpeg || brew install ffmpeg
+      - name: Generate the unencrypted loopback fixture
+        run: |
+          python3 fixture.py generate "$RUNNER_TEMP/sonar-hls"
+          cat "$RUNNER_TEMP/sonar-hls/tones.m3u8"
+          xcodegen generate
+      - name: Test EQ spectrum, four segments, pause and seek
+        run: |
+          dest=$(xcrun simctl list devices available -j | python3 -c "
+          import json, sys
+          devices = json.load(sys.stdin)['devices']
+          choices = [(tuple(int(x) for x in k.split('.iOS-')[-1].split('-')), d['udid'])
+                     for k, entries in devices.items() if '.iOS-27-' in k
+                     for d in entries if d['name'].startswith('iPhone')]
+          print(max(choices)[1])")
+          python3 fixture.py serve "$RUNNER_TEMP/sonar-hls" >"$RUNNER_TEMP/fixture.log" 2>&1 &
+          fixture_pid=$!
+          trap 'kill "$fixture_pid" 2>/dev/null || true; cat "$RUNNER_TEMP/fixture.log"' EXIT
+          curl --retry 8 --retry-connrefused --retry-delay 1 -fsS http://127.0.0.1:18767/tones.m3u8 >/dev/null
+          xcodebuild test -project HLSEQProbe.xcodeproj -scheme HLSEQProbe -destination "id=$dest" \
+            -parallel-testing-enabled NO -derivedDataPath "$RUNNER_TEMP/hls-eq-build" CODE_SIGNING_ALLOWED=NO \
+            >"$RUNNER_TEMP/hls-eq-raw.log" 2>&1 || { tail -n 160 "$RUNNER_TEMP/hls-eq-raw.log"; exit 1; }
+          grep -E 'Test Case|Executed |Segment [0-3]:|Boundary [0-2]:|HLS output format' "$RUNNER_TEMP/hls-eq-raw.log"
+          grep -q 'testNativeHLSEffectAcrossSegments.*passed' "$RUNNER_TEMP/hls-eq-raw.log"
+          grep -q 'testPauseAndSeekOnSameHLSItem.*passed' "$RUNNER_TEMP/hls-eq-raw.log"
+          for i in 0 1 2 3; do
+            grep -Eq "^GET /segment${i}\.ts 20[06]\$" "$RUNNER_TEMP/fixture.log"
+          done
+  legacy:
+    name: Xcode 16 SDK compile guard / no HLS symbols
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Compile fallback without SDK 27
+        env:
+          DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
+        run: |
+          xcodebuild -version
+          command -v xcodegen || brew install xcodegen
+          xcodegen generate
+          xcodebuild build-for-testing -project HLSEQProbe.xcodeproj -scheme HLSEQProbe \
+            -destination 'generic/platform=iOS Simulator' -derivedDataPath "$RUNNER_TEMP/hls-eq-legacy" \
+            CODE_SIGNING_ALLOWED=NO >"$RUNNER_TEMP/hls-eq-legacy.log" 2>&1 \
+            || { tail -n 140 "$RUNNER_TEMP/hls-eq-legacy.log"; exit 1; }

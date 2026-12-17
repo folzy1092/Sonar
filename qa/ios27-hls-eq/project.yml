@@ -1,0 +1,43 @@
+name: HLSEQProbe
+options:
+  deploymentTarget:
+    iOS: "18.0"
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    CODE_SIGNING_ALLOWED: NO
+    GENERATE_INFOPLIST_FILE: YES
+targets:
+  HLSEQProbe:
+    type: application
+    platform: iOS
+    sources: [Sources]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.folzy.sonar.qa.hlseq
+    info:
+      path: build/HLSEQProbe-Info.plist
+      properties:
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+        NSLocalNetworkUsageDescription: "Connects only to the local synthetic HLS QA fixture."
+  HLSEQTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - Tests
+      - ../../ios/Sonar/Playback/PlayerDSP.swift
+    dependencies:
+      - target: HLSEQProbe
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.folzy.sonar.qa.hlseq.tests
+schemes:
+  HLSEQProbe:
+    build:
+      targets:
+        HLSEQProbe: all
+        HLSEQTests: [test]
+    test:
+      targets:
+        - HLSEQTests
