@@ -47,8 +47,9 @@ def _backup_info(con):
         except ValueError:
             return None
 
+    state = kv_get(con, backup_jobs.CURRENT_STATE) or kv_get(con, backup_jobs.STATE)
     return {
-        "state": BACKUP_STATES.get(kv_get(con, backup_jobs.STATE), "Нет данных"),
+        "state": BACKUP_STATES.get(state, "Нет данных"),
         "last": value(backup_jobs.LAST), "duration": value(backup_jobs.DURATION), "verified": value(backup_jobs.VERIFIED),
     }
 

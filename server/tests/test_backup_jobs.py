@@ -227,3 +227,40 @@ def test_failed_notification_is_retried_on_next_cycle(con, tmp_path):
         assert kv_get(con, backup_jobs.STATE) == "unconfigured"
 
     asyncio.run(exercise())
+
+
+def test_stale_status_updates_during_notification_failure_with_retry_and_dedup(con, tmp_path, monkeypatch):
+    async def exercise():
+        reports = []
+
+        async def alert(state, message):
+            reports.append(state)
+            if len(reports) == 1:
+                raise ConnectionError("notification unavailable")
+
+        def run(settings):
+            raise BackupStoreError("upload unavailable")
+
+        monkeypatch.setattr(backup_jobs, "run_backup", run)
+        kv_set(con, backup_jobs.LAST, str(time.time() - backup_jobs.STALE_AFTER_S - 60))
+        kv_set(con, backup_jobs.STATE, "ok")
+        settings = _loop_settings(tmp_path)
+
+        await _run_loop(con, settings, alert)
+        assert kv_get(con, backup_jobs.CURRENT_STATE) == "stale"
+        assert kv_get(con, backup_jobs.STATE) == "ok"
+        assert reports == ["stale"]
+
+        await _run_loop(con, settings, alert)
+        assert reports == ["stale"]  # окно повтора ещё не истекло
+
+        kv_set(con, backup_jobs.RETRY_AT, "0")
+        await _run_loop(con, settings, alert)
+        assert reports == ["stale", "stale"]
+        assert kv_get(con, backup_jobs.STATE) == "stale"
+
+        kv_set(con, backup_jobs.RETRY_AT, "0")
+        await _run_loop(con, settings, alert)
+        assert reports == ["stale", "stale"]  # доставленный статус больше не шлём
+
+    asyncio.run(exercise())
