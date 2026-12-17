@@ -10,7 +10,7 @@ import {
   releaseOnly,
   sizeLabel,
 } from '../lib/builds-live'
-import { versionText } from '../lib/build-version'
+import { versionText, visibleBuild } from '../lib/build-version'
 import type { Platform } from '../lib/releases'
 
 const TIMEOUT_MS = 5000
@@ -29,7 +29,7 @@ async function fetchBuilds(): Promise<SiteBuilds | null> {
   return builds ? releaseOnly(builds) : null
 }
 
-function initPicker(panel: HTMLElement, list: readonly SiteBuild[], lang: string): void {
+function initPicker(panel: HTMLElement, list: readonly SiteBuild[], platform: Platform, lang: string): void {
   const pick = panel.querySelector<HTMLElement>('[data-pick]')
   const select = pick?.querySelector<HTMLSelectElement>('[data-pick-select]')
   const button = panel.querySelector<HTMLAnchorElement>('[data-dl-btn]')
@@ -54,7 +54,7 @@ function initPicker(panel: HTMLElement, list: readonly SiteBuild[], lang: string
   const show = (b: SiteBuild): void => {
     if (versionEl) {
       const { template = '{v}', templateShort = template } = versionEl.dataset
-      versionEl.textContent = versionText(b.version, b.build, template, templateShort)
+      versionEl.textContent = versionText(b.version, visibleBuild(platform, b.build), template, templateShort)
       versionEl.closest<HTMLElement>('[data-meta]')?.removeAttribute('hidden')
     }
     if (sizeEl) {
@@ -88,7 +88,7 @@ export async function initBuildsLive(boxes: readonly HTMLElement[]): Promise<voi
   for (const box of boxes) {
     for (const platform of PLATFORMS) {
       const panel = box.querySelector<HTMLElement>(`[data-panel="${platform}"]`)
-      if (panel) initPicker(panel, builds[platform], lang)
+      if (panel) initPicker(panel, builds[platform], platform, lang)
     }
   }
 }

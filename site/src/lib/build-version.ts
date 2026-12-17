@@ -1,5 +1,10 @@
-// Версия сборки с номером: сервер и манифесты отдают `0.5.0+12` (semver-метка сборки). Пользователю показываем версию
-// без `+N` — `0.5.0`, а номер сборки — отдельной подписью «сборка 12» (общий вывод для главной и кабинета).
+// Сервер и манифесты отдают `0.5.0+12` (semver-метка сборки). На публичных экранах Windows — только версия.
+import type { Platform } from './releases'
+
+/** Точный номер Windows виден в кабинете только в канале разработчика. */
+export function visibleBuild(platform: Platform, build: number | null, dev = false): number | null {
+  return platform === 'windows' && !dev ? null : build
+}
 
 export interface SplitVersion {
   readonly version: string

@@ -73,6 +73,15 @@ class BuildError(Exception):
         self.code = code
 
 
+_WIN_DISPLAY_VERSION = re.compile(r"(\d+\.\d+\.\d+[0-9A-Za-z.-]*)\+([0-9]{1,9})")
+
+
+def windows_display_parts(version: str) -> tuple[str, int | None]:
+    """Только подпись для экрана: номер сборки из +N, если он есть."""
+    match = _WIN_DISPLAY_VERSION.fullmatch(version)
+    return (match[1], int(match[2])) if match else (version, None)
+
+
 @dataclass(frozen=True)
 class Build:
     id: int
@@ -94,6 +103,21 @@ class Build:
     rollout: int | None = None                 # процент людей (1…99): видят те, чья корзина `in_rollout` < процента
     on_site: bool = False                      # владелец показывает эту версию на сайте (текущая релизная — всегда)
     deep: bool = False                         # видят подписчики Sonar Deep — те, у кого Deep действует сейчас (не список на день выпуска)
+
+    @property
+    def display_version(self) -> str:
+        return windows_display_parts(self.version)[0] if self.platform == "windows" else self.version
+
+    @property
+    def display_build(self) -> int | None:
+        if self.platform == "windows":
+            return self.build or windows_display_parts(self.version)[1]
+        return self.build
+
+    @property
+    def display_label(self) -> str:
+        number = self.display_build
+        return f"{self.display_version} ({number})" if number else self.display_version
 
     @property
     def removed(self) -> bool:

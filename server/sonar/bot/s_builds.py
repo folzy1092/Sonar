@@ -1,6 +1,7 @@
 """Экраны бота: выпуск сборок из бота (только владелец, bot/publishing.py; WEB_ACCOUNT Э9)."""
 from __future__ import annotations
 
+from ..builds import windows_display_parts
 from ..builds_view import CHANNEL_LABELS as BUILD_CHANNELS   # одна копия подписей каналов с админкой
 from .emoji import e, h
 from .s_base import BUILD_PLATFORMS, Btn, Screen, quote
@@ -25,6 +26,14 @@ def builds_platforms(new: dict[str, int], error: str | None = None, fresh: list[
     return Screen(html=f"{e('versions')} <b>Сборки с GitHub</b>\n" + quote(body, "Выбери платформу"), kb=kb)
 
 
+def _tag_label(tag: str) -> str:
+    if tag.startswith("windows-v"):
+        version, number = windows_display_parts(tag.removeprefix("windows-v"))
+        if number is not None:
+            return f"{version} ({number})"
+    return tag
+
+
 def builds_list(rows: list[dict], platform: str, error: str | None = None) -> Screen:
     """Сборки с GitHub, шаг 2: сборки одной платформы.
     rows: {tag, platform, version, state} — state: `release` (выпущена), `part` (людям / процентом), `revoked`, `new` (ещё нет на сайте)."""
@@ -32,19 +41,19 @@ def builds_list(rows: list[dict], platform: str, error: str | None = None) -> Sc
     lines = []
     for r in rows:
         mark = {"release": f"{e('ok')} на сайте", "part": f"{e('ok')} части людей", "revoked": f"{e('warning')} отозвана", "new": f"{e('new')} не выпущена"}[r["state"]]
-        lines.append(f"<code>{h(r['tag'])}</code> · {mark}")
+        lines.append(f"<code>{h(_tag_label(r['tag']))}</code> · {mark}")
     body = "\n".join(lines) or "Сборок CI на GitHub не нашлось."
     if error:
         body = f"{e('warning')} {h(error)}\n" + body
     kb = []
     if rows and rows[0]["state"] == "new":
-        kb.append([Btn(f"Выпустить свежую · {rows[0]['tag']}", "download", f"bld:fresh:{platform}", style="success")])
+        kb.append([Btn(f"Выпустить свежую · {_tag_label(rows[0]['tag'])}", "download", f"bld:fresh:{platform}", style="success")])
     for r in rows:
         tag = r["tag"]
         if r["state"] == "new":
-            kb.append([Btn(f"Выпустить {tag}", "download", f"bld:pub:{tag}")])
+            kb.append([Btn(f"Выпустить {_tag_label(tag)}", "download", f"bld:pub:{tag}")])
         else:
-            kb.append([Btn(f"Убрать с сайта {tag}", "cancel", f"bld:del:{tag}")])
+            kb.append([Btn(f"Убрать с сайта {_tag_label(tag)}", "cancel", f"bld:del:{tag}")])
     kb += [[Btn("Обновить список", "refresh", f"bld:gh:{platform}")], [Btn("Назад", "back", "bld:gh")]]
     return Screen(html=f"{e('versions')} <b>Сборки с GitHub · {h(name)}</b>\n"
                        + quote(body, "Последние сборки CI") +
@@ -55,16 +64,15 @@ def builds_list(rows: list[dict], platform: str, error: str | None = None) -> Sc
 
 def builds_fresh_done(done: list, failed: list[tuple[str, str]]) -> Screen:
     """Итог «Выпустить свежую / свежие везде»: что вышло, что нет."""
-    lines = [f"{e('ok')} {BUILD_PLATFORMS.get(b.platform, (b.platform, ''))[0]} <b>{h(b.version)}</b>"
-             + (f" ({b.build})" if b.build else "") for b in done]
-    lines += [f"{e('cancel')} <code>{h(tag)}</code> — {h(why)}" for tag, why in failed]
+    lines = [f"{e('ok')} {BUILD_PLATFORMS.get(b.platform, (b.platform, ''))[0]} <b>{_ver(b)}</b>" for b in done]
+    lines += [f"{e('cancel')} <code>{h(_tag_label(tag))}</code> — {h(why)}" for tag, why in failed]
     head = f"{e('success')} <b>Выпущено</b>" if done and not failed else f"{e('warning')} <b>Выпуск</b>"
     return Screen(html=head + "\n" + quote("\n".join(lines) or "Выпускать нечего — всё свежее уже на сайте."),
                   kb=[[Btn("К сборкам", "back", "bld:list")]])
 
 
 def build_publishing(tag: str) -> Screen:
-    return Screen(html=f"{e('wait')} Скачиваю <code>{h(tag)}</code> с GitHub и выпускаю…")
+    return Screen(html=f"{e('wait')} Скачиваю <code>{h(_tag_label(tag))}</code> с GitHub и выпускаю…")
 
 
 CHANNEL_NOTE = {
@@ -90,17 +98,17 @@ def build_published(b) -> Screen:
             channel += " · только Deep"
             note = "Её видят подписчики Deep; всем — кнопкой «Открыть всем» в карточке сборки."
             kb.append([Btn("Разослать Deep", "sent", f"bld:castd:{b.id}")])
-            kb.append([Btn(f"Открыть всем · {b.version}", "download", f"bld:open:{b.id}")])
+            kb.append([Btn(f"Открыть всем · {_action_version(b)}", "download", f"bld:open:{b.id}")])
         elif _only_part(b):
             note = "Её видит только часть людей; всем — кнопкой «Открыть всем» в карточке сборки."
             kb.append([Btn("Разослать людям", "sent", f"bld:cast:{b.id}")])
-            kb.append([Btn(f"Открыть всем · {b.version}", "download", f"bld:open:{b.id}")])
+            kb.append([Btn(f"Открыть всем · {_action_version(b)}", "download", f"bld:open:{b.id}")])
         else:
             kb += [[Btn("Разослать всем", "sent", f"bld:cast:{b.id}")], [Btn("Разослать только Deep", "sent", f"bld:castd:{b.id}")]]
         kb.append([Btn("Пост в канал", "sent", "post:new")])
     kb.append([Btn("К сборкам", "back", f"bld:list:{b.platform}")])
     return Screen(html=f"{e('success')} <b>Выпущено</b>\n" + quote(
-        f"{name} <b>{h(b.version)}</b>" + (f" ({b.build})" if b.build else "") + f" · {size}\n"
+        f"{name} <b>{_ver(b)}</b> · {size}\n"
         f"Канал: {channel}. {note}"), kb=kb)
 
 
@@ -113,7 +121,7 @@ def build_cast_confirm(b, people: int, who: str = "all") -> Screen:
     name = BUILD_PLATFORMS.get(b.platform, (b.platform, ""))[0]
     ok = f"bld:castdok:{b.id}" if who == "deep" else f"bld:castok:{b.id}"
     return Screen(html=f"{e('warning')} <b>Разослать о выходе?</b>\n" + quote(
-        f"{name} <b>{h(b.version)}</b> — кому: {CAST_WHO.get(who, who)}, получателей: {people}. "
+        f"{name} <b>{_ver(b)}</b> — кому: {CAST_WHO.get(who, who)}, получателей: {people}. "
         "Так же, как галочка «разослать» в админке."),
         kb=[[Btn("Разослать", "success", ok, style="success"), Btn("Отмена", None, f"bld:list:{b.platform}")]])
 
@@ -133,8 +141,12 @@ def build_failed(text: str) -> Screen:
 BRANCH_BUILDS_SHOWN = 8    # кнопок «выдать» в одном списке — Telegram держит до ~100 кнопок, но читать больше незачем
 
 
+def _action_version(b) -> str:
+    return b.display_label if b.platform == "windows" else b.display_version
+
+
 def _ver(b) -> str:
-    return h(b.version) + (f" ({b.build})" if b.build else "")
+    return h(b.display_label)
 
 
 def builds_home(latest: dict) -> Screen:
@@ -164,7 +176,9 @@ def builds_channels(platform: str, counts: dict[str, int], latest: dict) -> Scre
 
 
 def _build_line(b, also: list[str], paused: bool = False) -> str:
-    line = f"<code>{h(b.tag)}</code> · <b>{_ver(b)}</b>"
+    line = f"<b>{_ver(b)}</b>"
+    if _tag_label(b.tag) == b.tag:
+        line = f"<code>{h(b.tag)}</code> · {line}"
     if paused:
         line += f" · {e('warning')} на паузе"
     if b.revoked:
@@ -181,12 +195,12 @@ def _build_buttons(b, channel: str, also: list[str]) -> list[list[Btn]]:
         return []
     rows = []
     if channel == "dev" and "beta" not in also:
-        rows.append([Btn(f"Выдать в бету · {b.version}", "download", f"bld:tobeta:{b.id}")])
+        rows.append([Btn(f"Выдать в бету · {_action_version(b)}", "download", f"bld:tobeta:{b.id}")])
     if channel in ("dev", "beta") and "release" not in also:
-        rows.append([Btn(f"Выпустить всем · {b.version}", "download", f"bld:prom:{b.id}")])
-        rows.append([Btn(f"Выпустить Deep · {b.version}", "download", f"bld:deep:{b.id}")])
+        rows.append([Btn(f"Выпустить всем · {_action_version(b)}", "download", f"bld:prom:{b.id}")])
+        rows.append([Btn(f"Выпустить Deep · {_action_version(b)}", "download", f"bld:deep:{b.id}")])
     if channel == "release" and _only_part(b):
-        rows.append([Btn(f"Открыть всем · {b.version}", "download", f"bld:open:{b.id}")])
+        rows.append([Btn(f"Открыть всем · {_action_version(b)}", "download", f"bld:open:{b.id}")])
     return rows
 
 
@@ -205,8 +219,8 @@ def builds_branch(platform: str, channel: str, branch: dict | None, others: int,
     body = "\n".join(_build_line(b, also[b.tag], b.id in paused) for b in shown)
     kb: list[list[Btn]] = []
     if fresh is not None and channel in ("dev", "beta") and "release" not in branch["released_in"][fresh.tag]:
-        kb.append([Btn(f"Выпустить свежую · {fresh.version}", "download", f"bld:prom:{fresh.id}", style="success")])
-        kb.append([Btn(f"Выпустить Deep · {fresh.version}", "download", f"bld:deep:{fresh.id}")])
+        kb.append([Btn(f"Выпустить свежую · {_action_version(fresh)}", "download", f"bld:prom:{fresh.id}", style="success")])
+        kb.append([Btn(f"Выпустить Deep · {_action_version(fresh)}", "download", f"bld:deep:{fresh.id}")])
     for b in shown:
         kb += _build_buttons(b, channel, also[b.tag])
     if others:

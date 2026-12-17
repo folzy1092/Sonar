@@ -15,7 +15,7 @@ import {
   splitVersions,
   type BuildChannel,
 } from '../lib/account-download'
-import { versionText } from '../lib/build-version'
+import { versionText, visibleBuild } from '../lib/build-version'
 import { dateLabel, isSafeUrl, optionLabel, parseSiteBuilds, sizeLabel, type SiteBuild, type SiteBuilds } from '../lib/builds-live'
 import type { Platform } from '../lib/releases'
 import type { Lang } from '../i18n'
@@ -120,8 +120,8 @@ export function initDownload(root: HTMLElement, onSessionLost: () => void): Down
     return el
   }
 
-  function metaLine(b: SiteBuild): string {
-    const version = versionText(b.version, b.build, s.versionBuild, s.version)
+  function metaLine(platform: Platform, b: SiteBuild): string {
+    const version = versionText(b.version, visibleBuild(platform, b.build, b.channel === 'dev'), s.versionBuild, s.version)
     return [version, dateLabel(b.publishedAt, s.lang), sizeLabel(b.size, s.unit)].filter(Boolean).join(' · ')
   }
 
@@ -185,7 +185,7 @@ export function initDownload(root: HTMLElement, onSessionLost: () => void): Down
     if (source) icon.append(...[...source.childNodes].map((n) => n.cloneNode(true)))
 
     const name = s.names[platform]
-    const meta = metaLine(current)
+    const meta = metaLine(platform, current)
     const info = document.createElement('div')
     info.className = 'plat__text'
     info.append(text('p', 'plat__name', name), text('p', 'plat__meta', meta))

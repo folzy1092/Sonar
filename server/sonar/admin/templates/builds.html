@@ -67,12 +67,12 @@
       <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="target" value="release">
       <input type="hidden" name="p" value="{{ platform }}"><input type="hidden" name="c" value="{{ channel }}">
       <label class="toggle"><input type="checkbox" name="notify" value="1"> разослать в Telegram</label>
-      <button class="btn primary" title="Последняя сборка ветки — всем">Выпустить свежую · {{ fresh.version }}{% if fresh.build %} ({{ fresh.build }}){% endif %}</button>
+      <button class="btn primary" title="Последняя сборка ветки — всем">Выпустить свежую · {{ fresh.display_label }}</button>
     </form>
     {% endif %}
     <div class="table-wrap">
     <table>
-      <thead><tr><th>Сборка</th><th>Версия</th><th>Размер</th><th>Выпущена</th><th></th></tr></thead>
+      <thead><tr><th>Тег</th><th>Версия</th><th>№ сборки</th><th>Размер</th><th>Выпущена</th><th></th></tr></thead>
       <tbody>
       {% for b in br.builds %}
       {% set elsewhere = br.released_in[b.tag] | reject('equalto', channel) | list %}
@@ -94,7 +94,8 @@
             Ожидают исхода: {{ sm.pending }}, исход неизвестен: {{ sm.unknown }}.{% elif not pz.auto %}Причина: вручную.{% endif %}
             Файлы на GitHub пауза не скрывает.</p>
           {% endif %}</td>
-        <td class="num">{{ b.version }}{% if b.build %} ({{ b.build }}){% endif %}</td>
+        <td class="num">{{ b.display_version }}</td>
+        <td class="num">{{ b.display_build or "—" }}</td>
         <td class="num">{{ (b.size / 1048576) | round(1) }} МБ</td>
         <td class="num">{{ b.published_at | dt }} <span class="muted">{{ b.published_by }}</span></td>
         <td>

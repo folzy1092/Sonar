@@ -6,7 +6,7 @@
   import { updater } from '../../lib/updater.svelte'
   import { cascade } from '../../lib/cascade'
   import { lang, t } from '../../lib/i18n.svelte'
-  import { entryGroups, kindTitle } from '../../lib/update-core'
+  import { entryGroups, kindTitle, stripBuild } from '../../lib/update-core'
 
   onMount(() => void updater.loadChangelog())
 
@@ -26,7 +26,7 @@
       {#each updater.changelog as e (e.version)}
         <article class:current={e.version === updater.current}>
           <header>
-            <b>{e.version}</b>
+            <b>{stripBuild(e.version)}</b>
             {#if e.version === updater.current}<span class="tag">{t('У вас')}</span>{/if}
             {#if e.title}<span class="title">{e.title}</span>{/if}
             <small>{dateText(e.date)}</small>

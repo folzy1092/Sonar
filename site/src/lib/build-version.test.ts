@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { splitBuildVersion, versionText } from './build-version'
+import { splitBuildVersion, versionText, visibleBuild } from './build-version'
 
 describe('splitBuildVersion', () => {
   it('режет +N: версия отдельно, сборка числом', () => {
@@ -26,6 +26,13 @@ describe('versionText', () => {
 
   it('с номером сборки — длинный шаблон', () => {
     expect(versionText('0.5.0', 12, withBuild, plain)).toBe('версия 0.5.0, сборка 12')
+  })
+
+  it('на публичном экране Windows только версия, у разработчика остается номер сборки', () => {
+    const { version, build } = splitBuildVersion('1.1.0+423')
+    expect(versionText(version, visibleBuild('windows', build), withBuild, plain)).toBe('версия 1.1.0')
+    expect(visibleBuild('windows', build, true)).toBe(423)
+    expect(visibleBuild('ios', 1484)).toBe(1484)
   })
 
   it('без номера — короткий шаблон', () => {

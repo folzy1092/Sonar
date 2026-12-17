@@ -1,6 +1,6 @@
 <script lang="ts">
   // Приложение → О приложении (SETTINGS_NEXT, отдельный пункт с 2026-11-18): по центру знак и название,
-  // ниже карточки — версия (мелко — номер сборки CI), канал обновлений (только у кого их несколько), приглашения · платежи, ссылки наружу со значком ↗ и сброс
+  // ниже карточки — версия, канал обновлений (только у кого их несколько), приглашения · платежи, ссылки наружу со значком ↗ и сброс
   // настроек. Двойной клик по знаку — проверка обновлений: знак раскручивается, нет новых — на его месте
   // рисуется галочка; есть — открывается раздел «Обновления».
   // «Отправить журнал» — конец журнала на сервер, в ответ код SN-XXXXX: показываем крупно и кладём в буфер
@@ -14,7 +14,7 @@
   import { settings } from '../../lib/settings.svelte'
   import { toast } from '../../lib/toast.svelte'
   import { updater } from '../../lib/updater.svelte'
-  import { buildOf, stripBuild } from '../../lib/update-core'
+  import { stripBuild } from '../../lib/update-core'
   import { settingsPanel } from '../settings-section.svelte'
   import { t } from '../../lib/i18n.svelte'
   import { SITE_URL as SITE } from '../../lib/site'
@@ -22,9 +22,6 @@
   import { onboarding } from '../../lib/onboarding.svelte'
   import { account } from '../../lib/account.svelte'
   import { allowedChannels, channelSetting, showChannelPicker, updateChannel, type Channel } from '../../lib/beta'
-  import { isTauri } from '../../lib/tauri'
-  import { invoke } from '@tauri-apps/api/core'
-  import { onMount } from 'svelte'
 
   const LINKS = [
     { label: 'Сайт', url: SITE },
@@ -47,13 +44,6 @@
   /** idle → sending → done (код получен) | failed */
   let report = $state<{ phase: 'idle' | 'sending' | 'failed' } | { phase: 'done'; code: string; copied: boolean }>({ phase: 'idle' })
 
-  /** Номер сборки CI (мелко рядом с версией); у локальной сборки и вне Tauri — нет. */
-  let build = $state<number | null>(null)
-  onMount(() => {
-    if (!isTauri) return
-    void invoke<number | null>('app_build').then((n) => (build = n)).catch(() => (build = null))
-  })
-
   // слова те же, что в админке «Сборки»
   const CHANNEL_LABELS: Record<Channel, string> = {
     release: t('Для всех'),
@@ -71,8 +61,6 @@
   }
 
   const hasUpdate = $derived(['available', 'downloading', 'ready', 'installing'].includes(updater.phase))
-  /** Сборка рядом с версией: у найденного обновления — его номер (+N), иначе свой. */
-  const shownBuild = $derived(hasUpdate ? buildOf(updater.releaseVersion) : build)
   const status = $derived(
     hasUpdate
       ? t('Доступно обновление')
@@ -193,7 +181,6 @@
     <span class="txt"><b>{status}</b><small>{t('Версия')}</small></span>
     <span class="num">
       {stripBuild(hasUpdate ? updater.version : updater.current)}
-      {#if shownBuild !== null}<small class="build">{t('сборка {n}', { n: shownBuild })}</small>{/if}
     </span>
   </button>
 </Card>
@@ -419,11 +406,6 @@
     display: flex;
     flex-direction: column;
     align-items: flex-end;
-  }
-  .build {
-    font-size: calc(11px * var(--fs, 1));
-    font-weight: 400;
-    color: var(--text-3);
   }
   .out {
     font-size: calc(15px * var(--fs, 1));
