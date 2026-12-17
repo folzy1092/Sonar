@@ -21,8 +21,10 @@ import json
 import re
 import secrets
 import sqlite3
+from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from hashlib import sha256
+from itertools import islice
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
@@ -36,6 +38,10 @@ BODY_MAX = 256 * 1024
 MAX_AGE_DAYS = 7          # сводка за день не старше недели
 SEEN_KEEP_DAYS = 8        # «этот день уже был» помним чуть дольше окна MAX_AGE_DAYS
 CSV_MAX_LINES = 200_000
+PREVIEW_PAGE_SIZE = 25
+PREVIEW_MAX_PAGES = 10
+PREVIEW_MAX_SUMMARIES = 100
+PREVIEW_MAX_CELL_CHARS = 64
 
 KEY = re.compile(r"(?:[1-9]|1[0-2])[AB]")             # Camelot 1A..12B
 NAME = re.compile(r"[a-z0-9_-]{1,32}")
@@ -214,7 +220,7 @@ def prune(con: sqlite3.Connection, now: int | None = None) -> int:
         return con.execute("DELETE FROM telemetry_daily WHERE received_at < ?", (cutoff,)).rowcount
 
 
-# ---- CSV для админки ----
+# ---- выгрузка и просмотр в админке ----
 
 MIX_HEADER = ("day", "platform", "app_version", "row", "mode", "outcome", "bpm", "key", "genre", "source",
               "served", "skipped", "finished")
@@ -222,10 +228,14 @@ BLEND_HEADER = ("day", "platform", "app_version", "kind", "len_s", "beatmatch", 
                 "pitch_shift", "rating", "fallback")
 
 
-def _rows(con: sqlite3.Connection, now: int | None):
+def _rows(con: sqlite3.Connection, now: int | None, *, max_summaries: int | None = None):
     since = (now if now is not None else now_ms()) - RETENTION_MS
-    for r in con.execute("SELECT day, platform, app_version, payload FROM telemetry_daily WHERE received_at >= ?"
-                         " ORDER BY day DESC, id DESC", (since,)):
+    query = "SELECT day, platform, app_version, payload FROM telemetry_daily WHERE received_at >= ? ORDER BY day DESC, id DESC"
+    args = (since,)
+    if max_summaries is not None:
+        query += " LIMIT ?"
+        args += (max_summaries,)
+    for r in con.execute(query, args):
         try:
             yield r, json.loads(r["payload"])
         except ValueError:
@@ -251,25 +261,56 @@ def _csv(header, lines) -> str:
     return out.getvalue()
 
 
+def _mix_lines(rows):
+    for r, p in rows:
+        head = (r["day"], r["platform"], r["app_version"])
+        mix = p.get("mix") or {}
+        for t in mix.get("tracks", ()):
+            yield (*head, "track", t.get("mode"), t.get("outcome"), t.get("bpm"), t.get("key"), t.get("genre"),
+                   t.get("source"), "", "", "")
+        for mode, c in (mix.get("modes") or {}).items():
+            yield (*head, "mode", mode, "", "", "", "", "", c.get("served"), c.get("skipped"), c.get("finished"))
+
+
+def _blend_lines(rows):
+    for r, p in rows:
+        for b in p.get("blend", ()):
+            yield (r["day"], r["platform"], r["app_version"], *(b.get(k) for k in BLEND_HEADER[3:]))
+
+
 def mix_csv(con: sqlite3.Connection, now: int | None = None) -> str:
-    """Строка на трек (`row` = track: режим, исход, темп, тон, жанр, источник) и строка на режим дня
-    (`row` = mode: выдано / пропущено / дослушано) — по одной выгрузке видно и признаки, и общую картину."""
-    def lines():
-        for r, p in _rows(con, now):
-            head = (r["day"], r["platform"], r["app_version"])
-            mix = p.get("mix") or {}
-            for t in mix.get("tracks", ()):
-                yield (*head, "track", t.get("mode"), t.get("outcome"), t.get("bpm"), t.get("key"), t.get("genre"),
-                       t.get("source"), "", "", "")
-            for mode, c in (mix.get("modes") or {}).items():
-                yield (*head, "mode", mode, "", "", "", "", "", c.get("served"), c.get("skipped"), c.get("finished"))
-    return _csv(MIX_HEADER, lines())
+    """Строка на трек (track: режим, исход и признаки) или на режим дня (mode: выдано / пропущено / дослушано)."""
+    return _csv(MIX_HEADER, _mix_lines(_rows(con, now)))
 
 
 def blend_csv(con: sqlite3.Connection, now: int | None = None) -> str:
     """Строка на переход."""
-    def lines():
-        for r, p in _rows(con, now):
-            for b in p.get("blend", ()):
-                yield (r["day"], r["platform"], r["app_version"], *(b.get(k) for k in BLEND_HEADER[3:]))
-    return _csv(BLEND_HEADER, lines())
+    return _csv(BLEND_HEADER, _blend_lines(_rows(con, now)))
+
+
+@dataclass(frozen=True)
+class Preview:
+    header: tuple[str, ...]
+    rows: list[tuple[str, ...]]
+    has_next: bool
+
+
+def _preview_cell(value) -> str:
+    # Не сериализуем вложенные данные и ограничиваем длину на случай поврежденной записи в БД.
+    if not isinstance(value, (str, bool, int, float)):
+        return ""
+    cell = _cell(value)
+    return cell if len(cell) <= PREVIEW_MAX_CELL_CHARS else ""
+
+
+def preview(con: sqlite3.Connection, kind: Literal["mix", "blend"], page: int, now: int | None = None) -> Preview:
+    if kind not in ("mix", "blend") or not 1 <= page <= PREVIEW_MAX_PAGES:
+        raise ValueError("unknown preview or page")
+    header, lines = (MIX_HEADER, _mix_lines) if kind == "mix" else (BLEND_HEADER, _blend_lines)
+    rows = _rows(con, now, max_summaries=PREVIEW_MAX_SUMMARIES)
+    first = (page - 1) * PREVIEW_PAGE_SIZE
+    chunk = list(islice(lines(rows), first, first + PREVIEW_PAGE_SIZE + 1))
+    return Preview(
+        header, [tuple(_preview_cell(v) for v in line) for line in chunk[:PREVIEW_PAGE_SIZE]],
+        page < PREVIEW_MAX_PAGES and len(chunk) > PREVIEW_PAGE_SIZE,
+    )
