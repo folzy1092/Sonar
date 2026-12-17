@@ -164,7 +164,7 @@ final class LyricsStore {
 
     private static func canRefresh(_ old: Lyrics?, with fresh: Lyrics) -> Bool {
         guard let old else { return true }
-        guard !old.synced || fresh.synced else { return false }
+        guard !old.synced || fresh.synced, !old.wordSynced || fresh.wordSynced else { return false }
         // Собственный текст меняется только новым текстом Sonar. Неизвестный источник не подменяем.
         if old.source == LyricsServer.source { return fresh.source == LyricsServer.source }
         return [Lyrics.lrclib, Lyrics.netease, Lyrics.genius].contains(old.source)

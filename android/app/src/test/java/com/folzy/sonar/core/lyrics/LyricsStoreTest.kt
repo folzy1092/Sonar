@@ -296,6 +296,29 @@ class LyricsStoreTest {
     }
 
     @Test
+    fun `repeat search retains word timing in display and positive cache`() = runBlocking {
+        val line = LyricLine(0, 1.0, 2.0, "Тестовая строка", emptyList())
+        val words = listOf(
+            LyricWord(1.0, 1.5, "Тестовая"),
+            LyricWord(1.5, 2.0, "строка", spaceAfter = false),
+        )
+        val timed = Lyrics.build(listOf(line.copy(words = words)), synced = true, source = LyricsServer.SOURCE)
+        val lineOnly = Lyrics.build(listOf(line), synced = true, source = LyricsServer.SOURCE)
+        assertTrue(timed.wordSynced)
+        assertTrue(!lineOnly.wordSynced)
+
+        val provider = Provider { timed }
+        val store = store(provider)
+        store.load(a)
+        provider.answer = { lineOnly }
+        store.reload(a)
+
+        assertEquals(listOf(a.ref, a.ref), provider.finds.toList())
+        assertEquals(LyricsState.Found(timed), store.state.value)
+        assertEquals(timed, cache.snapshot(a.ref))
+    }
+
+    @Test
     fun `repeat search protects curated and unknown sources from external text`() = runBlocking {
         for (source in listOf(LyricsServer.SOURCE, "fixture-import")) {
             cache.remove(a.ref)

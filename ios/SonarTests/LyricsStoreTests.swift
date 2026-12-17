@@ -222,6 +222,32 @@ final class LyricsStoreTests: XCTestCase {
         XCTAssertEqual(store.lyrics, corrected)
     }
 
+    func testReloadPreservesWordTimingInViewAndPositiveCache() async {
+        let dir = tempDirectory()
+        let track = makeTrack("sc:16", "Fixture")
+        let provider = FakeLyricsProvider()
+        let store = makeStore(provider, dir: dir)
+        let plainLine = LyricLine(id: 0, start: 1, end: 2, text: "Тестовая строка", words: [])
+        var timedLine = plainLine
+        timedLine.words = [LyricWord(start: 1, end: 1.5, text: "Тестовая", spaceAfter: true),
+                           LyricWord(start: 1.5, end: 2, text: "строка", spaceAfter: false)]
+        let timed = Lyrics(lines: [timedLine], synced: true, source: LyricsServer.source)
+        let lineOnly = Lyrics(lines: [plainLine], synced: true, source: LyricsServer.source)
+        XCTAssertTrue(timed.wordSynced)
+        XCTAssertFalse(lineOnly.wordSynced)
+
+        provider.byTitle[track.title] = timed
+        await store.load(for: track)
+        provider.byTitle[track.title] = lineOnly
+        await store.reload(for: track)
+
+        XCTAssertEqual(provider.calls("find"), 2)
+        XCTAssertEqual(store.lyrics, timed)
+        XCTAssertNil(store.failed)
+        let disk = LyricsCache(directory: dir.appendingPathComponent("cache"))
+        XCTAssertEqual(disk.snapshot(track.ref), timed)
+    }
+
     func testReloadDiscardsResultAfterSwitchingTrackOrAccount() async {
         for switchTrack in [true, false] {
             let dir = tempDirectory()

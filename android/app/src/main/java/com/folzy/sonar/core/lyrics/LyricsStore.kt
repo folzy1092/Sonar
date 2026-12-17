@@ -395,6 +395,7 @@ class LyricsStore(
     private fun canRefresh(previous: Lyrics?, fresh: Lyrics): Boolean = when {
         previous == null -> true
         previous.synced && !fresh.synced -> false
+        previous.wordSynced && !fresh.wordSynced -> false
         previous.source == LyricsServer.SOURCE -> fresh.source == LyricsServer.SOURCE
         else -> previous.source == Lyrics.LRCLIB || previous.source == Lyrics.GENIUS
     }
