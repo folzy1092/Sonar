@@ -2,6 +2,12 @@
 import type { Dict } from '.'
 
 const pl: Dict = {
+  "Демо без звука: переключай треки, двигай ползунок и ставь лайки.": "Demo bez dźwięku: zmieniaj utwory, przesuwaj suwak i dodawaj polubienia.",
+  "Запустить демо": "Uruchom demo",
+  "Предыдущий трек": "Poprzedni utwór",
+  "Следующий трек": "Następny utwór",
+  "Нравится": "Lubię",
+  "Очередь демо": "Kolejka demo",
   "Скачать": "Pobierz",
   "Связь": "Kontakt",
   "Бот": "Bot",

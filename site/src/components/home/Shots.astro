@@ -1,7 +1,5 @@
 ---
-// Макет экранов `#shots` (RELEASE_1.0 §С1; SITE.md §3.2): вместо картинок — живая HTML/CSS-копия ПК и двух iPhone.
-// Компоновка та же: ПК крупно, два iPhone внахлёст справа внизу поверх него; на узком экране ПК сверху, телефоны под ним.
-// Обложки — настоящие (`.mk-cv--N` → `public/shots/cv-N.jpg`), треки и исполнители тоже настоящие. Весь макет декоративный: одна подпись для скринридера.
+// Interactive iPhone player beside the two read-only home views.
 import { useT, type Lang } from '../../i18n'
 import MockPc from './mock/MockPc.astro'
 import MockPhoneHome from './mock/MockPhoneHome.astro'
@@ -20,19 +18,15 @@ const { t } = useT(lang)
     <div class="shots__head" data-reveal>
       <p class="eyebrow">{t('Интерфейс')}</p>
       <h2 id="shots-title" class="h2">{t('Так выглядит Sonar')}</h2>
+      <p class="demo-hint" id="demo-hint">{t('Демо без звука: переключай треки, двигай ползунок и ставь лайки.')}</p>
     </div>
 
-    <div
-      class="shots__stage"
-      data-reveal
-      style="--i: 1"
-      role="img"
-      aria-label={t('Экраны Sonar: главная на компьютере, главная и плеер на iPhone')}
-    >
-      <div class="shots__pc" aria-hidden="true"><MockPc lang={lang} /></div>
-      <div class="shots__phones" aria-hidden="true">
-        <div class="shots__phone shots__phone--1"><MockPhoneHome lang={lang} /></div>
-        <div class="shots__phone shots__phone--2"><MockPhonePlayer lang={lang} /></div>
+    <div class="shots__stage" data-reveal style="--i: 1" role="group"
+      aria-label={t('Экраны Sonar: главная на компьютере, главная и плеер на iPhone')}>
+      <div class="shots__phone shots__player"><MockPhonePlayer lang={lang} /></div>
+      <div class="shots__reference" aria-hidden="true">
+        <MockPc lang={lang} />
+        <div class="shots__phone shots__home"><MockPhoneHome lang={lang} /></div>
       </div>
     </div>
   </div>
@@ -49,9 +43,11 @@ const { t } = useT(lang)
   .shots__head { margin-bottom: clamp(24px, 4vw, 40px); }
   .shots__head .eyebrow { margin-bottom: 10px; }
 
-  .shots__stage { position: relative; }
-  .shots__pc { display: block; }
-  .shots__phones { display: flex; gap: 12px; }
+  .demo-hint { color: var(--text-2); margin: 12px 0 0; max-width: 46ch; }
+  .shots__stage { display: grid; align-items: center; grid-template-columns: minmax(0, 1fr) clamp(255px, 30vw, 350px); gap: clamp(18px, 3vw, 48px); }
+  .shots__player { grid-column: 2; grid-row: 1; width: 100%; }
+  .shots__reference { grid-column: 1; grid-row: 1; position: relative; min-width: 0; padding: 0 6% 12% 0; }
+  .shots__home { width: 26%; position: absolute; right: 0; bottom: 0; }
   .shots__phone {
     aspect-ratio: 590 / 1207;
     overflow: hidden;
@@ -75,26 +71,9 @@ const { t } = useT(lang)
   :global(.mk-cv--10) { background-image: url('/shots/cv-10.jpg'); }
   :global(.mk-cv--fav) { background: linear-gradient(135deg, #6a6a76, #2a2a31); }
 
-  /* Широкий экран: телефоны поверх ПК, справа внизу, второй чуть правее и ниже. */
-  @media (min-width: 720px) {
-    .shots__stage { padding-bottom: 12%; padding-right: 3%; }
-    .shots__phones {
-      position: absolute;
-      right: 0;
-      bottom: 0;
-      width: 38%;
-      gap: 0;
-      align-items: flex-end;
-    }
-    .shots__phone { width: 51.5%; }
-    .shots__phone--1 { position: relative; z-index: 1; }
-    .shots__phone--2 { margin-left: -3%; position: relative; z-index: 2; }
-  }
-
-  /* Узкий экран (≤ 720px): ПК сверху, два телефона под ним рядом. */
   @media (max-width: 719px) {
-    .shots__stage { display: grid; gap: 14px; }
-    .shots__phones { justify-content: center; }
-    .shots__phone { width: calc(50% - 6px); max-width: 240px; }
+    .shots__stage { display: flex; flex-direction: column; gap: 30px; }
+    .shots__player { width: min(100%, 340px); }
+    .shots__reference { width: 100%; }
   }
 </style>
