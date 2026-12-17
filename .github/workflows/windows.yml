@@ -129,7 +129,7 @@ jobs:
           TAG='${{ steps.ver.outputs.tag }}'
           V='${{ steps.ver.outputs.version }}'
           N='${{ steps.ver.outputs.build }}'
-          python ../server/sonar/release_notes.py windows "${V%%+*}" "$TAG" > notes.md
+          python -X utf8 ../server/sonar/release_notes.py windows "${V%%+*}" "$TAG" > notes.md
           NSIS=src-tauri/target/release/bundle/nsis
           EXE=$(ls "$NSIS"/*"_${V}_"*-setup.exe | head -1)
           # постоянное имя: его ищет сервер в релизе (`builds.FILES`), им же лежит копия в `windows-latest`
