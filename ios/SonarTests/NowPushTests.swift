@@ -1,3 +1,4 @@
+import Foundation
 import XCTest
 @testable import Sonar
 
@@ -132,6 +133,106 @@ final class NowPushTests: XCTestCase {
         guard case let .object(o)? = api.body("PUT /player/state") else { return XCTFail("нет тела") }
         XCTAssertEqual(o["ref"], .string("sc:0"))
         XCTAssertEqual(o["device_id"], .string("d1"))
+    }
+
+    private actor StreamAPI {
+        struct Call: Sendable {
+            let path: String
+            let generation: String?
+            let sequence: String?
+            let body: Data?
+        }
+
+        var calls: [Call] = []
+        var openFailures: Int
+        var putFailures: Int
+        let probeStatus: Int
+        let orderedStatus: Int
+
+        init(probeStatus: Int = 200, orderedStatus: Int = 204, openFailures: Int = 0, putFailures: Int = 0) {
+            self.probeStatus = probeStatus
+            self.orderedStatus = orderedStatus
+            self.openFailures = openFailures
+            self.putFailures = putFailures
+        }
+
+        func fetch(_ request: URLRequest) -> (Data, Int) {
+            let path = "\(request.httpMethod ?? "") \(request.url?.path ?? "")"
+            calls.append(Call(path: path, generation: request.value(forHTTPHeaderField: "X-Sonar-Player-Generation"),
+                              sequence: request.value(forHTTPHeaderField: "X-Sonar-Player-Seq"), body: request.httpBody))
+            switch path {
+            case "GET /api/player/stream":
+                return (Data(#"{"generation":0}"#.utf8), probeStatus)
+            case "POST /api/player/stream":
+                if openFailures > 0 { openFailures -= 1; return (Data(), 502) }
+                return (Data(#"{"generation":1}"#.utf8), 200)
+            case "PUT /api/player/stream/state":
+                if putFailures > 0 { putFailures -= 1; return (Data(), 502) }
+                return (Data(#"{"error":{"code":"player_stream_conflict","message":"Поток сменился"}}"#.utf8), orderedStatus)
+            case "PUT /api/player/state": return (Data(), 204)
+            default: return (Data(), 500)
+            }
+        }
+    }
+
+    private func streamClient(_ server: StreamAPI) -> APIClient {
+        APIClient(base: URL(string: "https://sonar.example/api")!, token: "fake", fetch: { await server.fetch($0) })
+    }
+
+    func testOrderedPusherDoesNotSubmitOlderCaptureEvenIfItsTaskArrivesLater() async throws {
+        let server = StreamAPI()
+        let sender = pusher(Recorder(failLeft: 0))
+        let client = streamClient(server)
+        let first = state(1)
+        await sender.submit(first, client: client, captureSequence: 2)
+        await sender.submit(state(0), client: client, captureSequence: 1)
+        var seek = first
+        seek.positionMs = 10
+        seek.clientTs -= 10000  // перевели часы назад: новый capture всё равно должен уйти
+        await sender.submit(seek, client: client, captureSequence: 3)
+
+        let calls = await server.calls
+        XCTAssertEqual(calls.map(\.path), ["GET /api/player/stream", "POST /api/player/stream",
+                                         "PUT /api/player/stream/state", "PUT /api/player/stream/state"])
+        XCTAssertEqual(calls.compactMap(\.sequence), ["2", "3"])
+        XCTAssertEqual(calls.compactMap(\.generation), ["1", "1"])
+        let payload = try XCTUnwrap(calls.last?.body)
+        guard case let .object(body) = try JSONValue(data: payload) else { return XCTFail("нет снимка") }
+        XCTAssertEqual(body["position_ms"], .int(10))
+        XCTAssertNil(body["generation"])
+    }
+
+    func testOrderedHandshakeAndSnapshotRetriesKeepTheSameIdentity() async {
+        let server = StreamAPI(openFailures: 1, putFailures: 1)
+        let sender = pusher(Recorder(failLeft: 0))
+        await sender.submit(state(0), client: streamClient(server), captureSequence: 8)
+        await waitFor { await server.calls.filter { $0.sequence == "8" }.count == 2 }
+
+        let calls = await server.calls
+        let opens = calls.filter { $0.path == "POST /api/player/stream" }
+        let sends = calls.filter { $0.sequence != nil }
+        XCTAssertEqual(calls.filter { $0.path == "GET /api/player/stream" }.count, 1)
+        XCTAssertEqual(opens.count, 2)
+        XCTAssertEqual(opens.first?.body, opens.last?.body)
+        XCTAssertEqual(sends.compactMap(\.sequence), ["8", "8"])
+        XCTAssertEqual(sends.compactMap(\.generation), ["1", "1"])
+        XCTAssertEqual(sends.first?.body, sends.last?.body)
+    }
+
+    func testOrderedProbeAllowsOldServerButStreamConflictDoesNotDowngrade() async {
+        let old = StreamAPI(probeStatus: 404)
+        let oldSender = pusher(Recorder(failLeft: 0))
+        await oldSender.submit(state(0), client: streamClient(old), captureSequence: 1)
+        let oldCalls = await old.calls
+        XCTAssertEqual(oldCalls.map(\.path), ["GET /api/player/stream", "PUT /api/player/state"])
+
+        let replaced = StreamAPI(orderedStatus: 409)
+        let newSender = pusher(Recorder(failLeft: 0))
+        let client = streamClient(replaced)
+        await newSender.submit(state(0), client: client, captureSequence: 1)
+        await newSender.submit(state(1), client: client, captureSequence: 2)
+        let replacedCalls = await replaced.calls
+        XCTAssertEqual(replacedCalls.map(\.path), ["GET /api/player/stream", "POST /api/player/stream", "PUT /api/player/stream/state"])
     }
 
     // MARK: - Повторы (IOS_COMPACT Б2)

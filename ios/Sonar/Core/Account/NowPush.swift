@@ -2,7 +2,7 @@ import Foundation
 import Observation
 
 /// «Сейчас играет» на сервере (SERVER_PROMPT этап 5, API.md §5 и §7) — порт `now_push.rs` ПК: снимок плеера уходит
-/// `PUT /player/state` вместе с названием трека, из этого сервер собирает `GET /oauth/now` для selfbot.
+/// `PUT /player/state` (legacy) или `/player/stream/state` вместе с названием трека, из этого сервер собирает `GET /oauth/now`.
 /// **Тело и повторы менять во всех местах: Windows, iOS, Android** (`android/.../core/account/NowPush.kt`).
 enum NowPush {
     /// Очередь серверу — окном вокруг текущего трека: длинная волна иначе не влезет в 64 КБ `PlayerState`.
@@ -170,6 +170,29 @@ actor NowPusher {
     private var retryId = 0
     private(set) var status = NowPushStatus()
 
+    private struct Scope: Equatable {
+        let base: URL
+        let token: String? // Только сравнение текущей сессии в памяти, не выводим и не сохраняем.
+    }
+
+    private struct StreamGeneration: Decodable, Sendable { let generation: Int64 }
+
+    private struct OpenStream: Encodable, Sendable {
+        let expectedGeneration: Int64
+        let nonce: String
+        enum CodingKeys: String, CodingKey {
+            case expectedGeneration = "expected_generation", nonce
+        }
+    }
+
+    private enum StreamStage {
+        case probe, opening(OpenStream), active(Int64), legacy, replaced
+    }
+
+    private var scope: Scope?
+    private var streamStage: StreamStage = .probe
+    private var latestCaptureSequence: Int64 = 0
+
     init(sleep: @escaping Sleep = { try await Task.sleep(nanoseconds: UInt64($0 * 1_000_000_000)) },
          hold: @escaping Hold = NowPusher.backgroundHold,
          clock: @escaping @Sendable () -> Date = { Date() },
@@ -189,8 +212,55 @@ actor NowPusher {
         return { await MainActor.run { BackgroundHold.shared.end(token) } }
     }
 
-    func submit(_ state: NowPush.State, client: APIClient) async {
-        await submit(state) { try await client.call("PUT", "player/state", body: $0) }
+    func submit(_ state: NowPush.State, client: APIClient, captureSequence: Int64? = nil) async {
+        guard let sequence = captureSequence else {
+            await submit(state) { try await client.call("PUT", "player/state", body: $0) }
+            return
+        }
+        // Задачи в очереди акторов не гарантируют порядок запуска. Не даём старому захвату вытеснить новый.
+        guard sequence > latestCaptureSequence else { return }
+        latestCaptureSequence = sequence
+        await submit(state) { next in try await self.sendOrdered(next, sequence: sequence, client: client) }
+    }
+
+    private func sendOrdered(_ state: NowPush.State, sequence: Int64, client: APIClient) async throws {
+        let currentScope = Scope(base: client.base, token: client.token)
+        if scope != currentScope {
+            scope = currentScope
+            streamStage = .probe
+        }
+        if case .probe = streamStage {
+            do {
+                let info: StreamGeneration = try await client.send("GET", "player/stream")
+                let nonce = UUID().uuidString.lowercased().replacingOccurrences(of: "-", with: "")
+                streamStage = .opening(OpenStream(expectedGeneration: info.generation, nonce: nonce))
+            } catch let error as APIError where error.status == 404 {
+                streamStage = .legacy  // только явное отсутствие протокола при первом GET
+            }
+        }
+        guard sequence == latestCaptureSequence else { return }  // пока шёл запрос, сняли более новый кадр
+        do {
+            if case let .opening(open) = streamStage {
+                let info: StreamGeneration = try await client.send("POST", "player/stream", body: open)
+                streamStage = .active(info.generation)
+            }
+            guard sequence == latestCaptureSequence else { return }
+            switch streamStage {
+            case let .active(generation):
+                _ = try await client.data("PUT", "player/stream/state", headers: [
+                    ("X-Sonar-Player-Generation", String(generation)), ("X-Sonar-Player-Seq", String(sequence)),
+                ], body: state)
+            case .legacy:
+                try await client.call("PUT", "player/state", body: state)
+            case .replaced:
+                throw APIError(status: 409, code: "player_stream_conflict", message: "Поток плеера уже сменился")
+            case .probe, .opening:
+                throw APIError(status: 200, code: "bad_response", message: "Сервер не открыл поток плеера")
+            }
+        } catch let error as APIError where error.code == "player_stream_conflict" {
+            streamStage = .replaced  // старый отправитель не может перехватить поколение обратно
+            throw error
+        }
     }
 
     func submit(_ state: NowPush.State, send: @escaping Send) async {
