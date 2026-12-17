@@ -131,7 +131,7 @@ fun LyricsPane(player: PlayerController, modifier: Modifier = Modifier) {
             when {
                 loadedRef != current.ref || shown is LyricsState.Loading || shown is LyricsState.Idle -> Spinner()
                 shown is LyricsState.Found -> LyricsList(shown.lyrics, current, player, onMenu = { menuOpen = true })
-                else -> NotFound(onRetry = { scope.launch { store.reload(current) } }, onMenu = { menuOpen = true })
+                else -> NotFound(onRetry = { scope.launch { store.reload(current) { player.state.value.current?.ref == current.ref } } }, onMenu = { menuOpen = true })
             }
         }
     }
@@ -139,7 +139,7 @@ fun LyricsPane(player: PlayerController, modifier: Modifier = Modifier) {
         LyricsMenuSheet(
             track = current,
             store = store,
-            onReload = { scope.launch { store.reload(current) } },
+            onReload = { scope.launch { store.reload(current) { player.state.value.current?.ref == current.ref } } },
             onDismiss = { menuOpen = false },
         )
     }

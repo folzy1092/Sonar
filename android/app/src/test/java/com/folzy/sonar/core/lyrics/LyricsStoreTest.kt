@@ -15,6 +15,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Before
 import org.junit.Test
@@ -74,6 +75,7 @@ class LyricsStoreTest {
         isLiked: (String) -> Boolean = { false },
         initial: Map<String, Int> = emptyMap(),
         pinned: LyricsCache? = null,
+        accountID: () -> String? = { null },
     ) = LyricsStore(
         provider = provider,
         cache = cache,
@@ -84,6 +86,7 @@ class LyricsStoreTest {
         clock = { now },
         io = Dispatchers.Default,
         pinned = pinned,
+        accountID = accountID,
     )
 
     private fun LyricsStore.foundText(): String? = (state.value as? LyricsState.Found)?.lyrics?.lines?.first()?.text
@@ -244,6 +247,119 @@ class LyricsStoreTest {
         assertEquals("новый", store.foundText())
         assertEquals(listOf("sc:1"), provider.rechecked.toList())
         assertEquals(2, provider.finds.size)
+    }
+
+    @Test
+    fun `repeat search keeps visible and disk text on miss or network error`() = runBlocking {
+        val old = lyrics("старая тестовая строка")
+        val provider = Provider { old }
+        val store = store(provider)
+        store.load(a)
+        store.setOffset(1.5, a.ref)
+        val cached = cache.file(a.ref).readBytes().toList()
+        provider.answer = { null }
+        store.reload(a)
+        assertEquals(LyricsState.Found(old), store.state.value)
+        assertEquals(cached, cache.file(a.ref).readBytes().toList())
+
+        provider.answer = { throw IOException("synthetic transport error") }
+        store.reload(a)
+        assertEquals(LyricsState.Found(old), store.state.value)
+        assertEquals(1.5, store.offset(a.ref))
+        assertEquals(cached, cache.file(a.ref).readBytes().toList())
+
+        val offline = store(provider, offline = true)
+        offline.load(a)
+        offline.reload(a)
+        assertEquals(LyricsState.Found(old), offline.state.value)
+        assertEquals(listOf(a.ref, a.ref, a.ref), provider.finds.toList())
+    }
+
+    @Test
+    fun `repeat search skips downloaded cache for fresh synced result with no downgrade`() = runBlocking {
+        val pinned = LyricsCache(File(dir, "pinned"))
+        val plain = lyrics("строка без времени").copy(source = Lyrics.GENIUS, synced = false)
+        val synced = lyrics("строка со временем")
+        val provider = Provider { plain }
+        val store = store(provider, pinned = pinned)
+        store.pin(a)
+        cache.remove(a.ref)
+        store.load(a)
+        provider.answer = { synced }
+        store.reload(a)
+        assertEquals(LyricsState.Found(synced), store.state.value)
+        assertEquals(synced, pinned.snapshot(a.ref))
+        provider.answer = { plain }
+        store.reload(a)
+        assertEquals(LyricsState.Found(synced), store.state.value)
+        assertEquals(synced, pinned.snapshot(a.ref))
+    }
+
+    @Test
+    fun `repeat search protects curated and unknown sources from external text`() = runBlocking {
+        for (source in listOf(LyricsServer.SOURCE, "fixture-import")) {
+            cache.remove(a.ref)
+            val curated = lyrics("своя тестовая строка").copy(source = source)
+            val provider = Provider { curated }
+            val store = store(provider)
+            store.load(a)
+            provider.answer = { lyrics("другая строка") }
+            store.reload(a)
+            assertEquals(LyricsState.Found(curated), store.state.value)
+            assertEquals(curated, cache.snapshot(a.ref))
+            provider.answer = { curated.copy(synced = false) }
+            store.reload(a)
+            assertEquals(LyricsState.Found(curated), store.state.value)
+        }
+    }
+
+    @Test
+    fun `late refresh cannot commit after changing track or account`() = runBlocking {
+        for (switchTrack in listOf(true, false)) {
+            val account = java.util.concurrent.atomic.AtomicReference("fixture-a")
+            val old = lyrics("старая строка")
+            val next = lyrics("строка другого трека")
+            val provider = Provider { old }
+            val store = store(provider, accountID = { account.get() })
+            store.load(a)
+            val entered = CompletableDeferred<Unit>()
+            val release = CompletableDeferred<Unit>()
+            provider.answer = { query ->
+                if (query.key == b.ref) next else {
+                    entered.complete(Unit)
+                    release.await()
+                    lyrics("поздняя строка")
+                }
+            }
+            val search = async { store.reload(a) }
+            withTimeout(2_000) { entered.await() }
+            assertEquals(LyricsState.Found(old), store.state.value)
+            if (switchTrack) store.load(b) else account.set("fixture-b")
+            release.complete(Unit)
+            search.await()
+            assertEquals(LyricsState.Found(if (switchTrack) next else old), store.state.value)
+            assertEquals(old, cache.snapshot(a.ref))
+        }
+    }
+
+    @Test
+    fun `background miss does not erase cached own text`() = runBlocking {
+        val own = lyrics("своя строка").copy(source = LyricsServer.SOURCE)
+        cache.put(a.ref, own, now)
+        val queried = CompletableDeferred<Unit>()
+        val provider = object : LyricsProviding {
+            override suspend fun find(query: LyricsQuery): Lyrics? = null
+            override suspend fun recheckOwn(query: LyricsQuery, cached: Lyrics): Lyrics {
+                queried.complete(Unit)
+                return Lyrics(emptyList(), synced = false, source = "")
+            }
+        }
+        val store = store(provider)
+        store.load(a)
+        withTimeout(2_000) { queried.await() }
+        delay(25)
+        assertEquals(LyricsState.Found(own), store.state.value)
+        assertEquals(own, cache.snapshot(a.ref))
     }
 
     @Test
