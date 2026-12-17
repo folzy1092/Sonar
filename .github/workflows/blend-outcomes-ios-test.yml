@@ -1,0 +1,31 @@
+name: Blend diagnostics iOS simulator QA only
+on:
+  push:
+    branches: [sonar-blend-outcomes-ios-test]
+    paths: ["ios/**", ".github/workflows/blend-outcomes-ios-test.yml"]
+permissions:
+  contents: read
+jobs:
+  test:
+    if: github.ref == 'refs/heads/sonar-blend-outcomes-ios-test'
+    runs-on: macos-15
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+        working-directory: ios
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Xcode 16
+        run: sudo xcode-select -s /Applications/Xcode_16.4.app || sudo xcode-select -s /Applications/Xcode_16.app
+      - name: Generate project
+        run: |
+          brew install xcodegen
+          xcodegen generate
+      - name: Blend tests (no signing or distribution)
+        run: |
+          DEST=$(xcrun simctl list devices available -j | python3 -c "import json,sys; print(next(x['udid'] for k,v in json.load(sys.stdin)['devices'].items() if 'iOS' in k for x in v if 'iPhone' in x['name']))")
+          xcodebuild test -project Sonar.xcodeproj -scheme Sonar -destination "id=$DEST" -only-testing:SonarTests/BlendControllerTests -only-testing:SonarTests/DailySummaryTests -only-testing:SonarTests/TelemetryLiveTests -derivedDataPath build/blend-outcomes-qa CODE_SIGNING_ALLOWED=NO >"$RUNNER_TEMP/blend-outcomes-xcode.log" 2>&1 || { grep -E "error:|failed|Stack dump" "$RUNNER_TEMP/blend-outcomes-xcode.log" | tail -100; tail -65 "$RUNNER_TEMP/blend-outcomes-xcode.log"; exit 1; }
+          grep -E 'ClockStall|BlendClock|BlendDiagnostics|Executed|TEST SUCCEEDED' "$RUNNER_TEMP/blend-outcomes-xcode.log" | tail -70
