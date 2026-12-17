@@ -48,6 +48,7 @@ final class AccountStore {
     private(set) var cachedBuildChannels: [String]?
     /// Каналы обновлений аккаунта для переключателя и выбора пути проверки: кэш /me, иначе профиль из связки.
     var buildChannels: [String]? { cachedBuildChannels ?? user?.buildChannels }
+    private var smartPlaylistScopeKey: String?
     private(set) var devices: [AccountDevice] = []
     /// Код быстрой ссылки, открытой на этом устройстве (`sonar://auth/<code>`) — показать `ApproveLoginSheet`.
     var pendingApproval: String?
@@ -55,6 +56,20 @@ final class AccountStore {
     var message: String?
 
     var signedIn: Bool { user != nil && vault.token != nil }
+
+    /// Профиль без подтверждения адреса (в том числе старая сессия после обновления) не владеет smart.json.
+    var smartPlaylistScope: SmartPlaylistScope {
+        guard signedIn, let base = apiBaseURL, let user,
+              let key = SmartPlaylistScope.accountKey(base: base, userID: user.id),
+              key == smartPlaylistScopeKey else { return .device }
+        return .account(key)
+    }
+
+    private func bindSmartPlaylistScope(base: URL, userID: String) {
+        let key = SmartPlaylistScope.accountKey(base: base, userID: userID)
+        vault.smartPlaylistScopeKey = key
+        smartPlaylistScopeKey = key
+    }
     /// Сервер ответил на `/health` при последней проверке (`checkServer`).
     private(set) var reachable = false
     /// Аккаунт заблокирован: срок и причина для ворот. Входом в другой аккаунт сбрасывается.
@@ -105,6 +120,7 @@ final class AccountStore {
         user = vault.token == nil ? nil : vault.user
         // без сессии кэш чужой (выход мог не дойти до конца) — не показываем
         cachedBuildChannels = vault.token == nil ? nil : BuildChannelsCache.load(self.channelDefaults)
+        smartPlaylistScopeKey = vault.smartPlaylistScopeKey
     }
 
     /// Кэш каналов из удачного /me или входа: поля нет — кэш стирается (сервер решил «только релиз»).
@@ -151,7 +167,7 @@ final class AccountStore {
     }
 
     func login(_ login: String, password: String) async throws {
-        try await entering { try await api().login(login: login, password: password, device: deviceDescriptor) }
+        try await entering { api in try await api.login(login: login, password: password, device: deviceDescriptor) }
     }
 
     func register(_ login: String, password: String) async throws {
@@ -161,7 +177,7 @@ final class AccountStore {
         // метка «создан здесь» — до запроса: иначе поток первого запуска выберет шаг раньше, чем придёт ответ
         OnboardingStore.shared.markCreatedHere()
         do {
-            try await entering { try await api().register(login: login, password: password, device: deviceDescriptor) }
+            try await entering { api in try await api.register(login: login, password: password, device: deviceDescriptor) }
         } catch {
             OnboardingStore.shared.unmarkCreatedHere()
             throw error
@@ -169,9 +185,10 @@ final class AccountStore {
     }
 
     /// Вход или регистрация: заблокированному сервер отвечает `account_banned` — запоминаем срок и причину для ворот.
-    private func entering(_ work: () async throws -> AuthResult) async throws {
+    private func entering(_ work: (AccountAPI) async throws -> AuthResult) async throws {
         do {
-            signedIn(try await work())
+            let client = try api()
+            signedIn(try await work(client), at: client.client.base)
         } catch let error as APIError where error.isBanned {
             banned = BanInfo(error)
             throw APIError(status: error.status, code: error.code, message: t("Учётная запись заблокирована"),
@@ -201,7 +218,7 @@ final class AccountStore {
                 guard let session = poll.session, let user = poll.user else {
                     throw APIError(status: 200, code: "bad_response", message: "Сервер ответил непонятно")
                 }
-                signedIn(AuthResult(session: session, user: user))
+                signedIn(AuthResult(session: session, user: user), at: api.client.base)
                 return .approved
             case .rejected, .expired:
                 return poll.status
@@ -225,9 +242,10 @@ final class AccountStore {
         signedOut()
     }
 
-    private func signedIn(_ result: AuthResult) {
+    private func signedIn(_ result: AuthResult, at base: URL) {
         if user?.id != result.user.id { discardDiagnostics() }
         vault.save(result)
+        bindSmartPlaylistScope(base: base, userID: result.user.id)
         banned = nil
         user = result.user
         DeepAccess.shared.sync(user) // другой аккаунт — тест Free выключается
@@ -246,6 +264,7 @@ final class AccountStore {
     func signedOut() {
         discardDiagnostics()
         vault.clear()
+        smartPlaylistScopeKey = nil
         user = nil
         DeepAccess.shared.sync(nil) // тест Free — только для вошедшего Dev
         rememberBuildChannels(nil)
@@ -320,12 +339,16 @@ final class AccountStore {
     // MARK: профиль, безопасность
 
     func refreshMe() async throws {
-        let me = try await guarded { try await api().me() }
+        let request = try api()
+        let me = try await guarded { try await request.me() }
+        // Ответ старой сессии/адреса после переключения не меняет ни профиль, ни область списков.
+        guard let token = request.client.token, token == vault.token, request.client.base == apiBaseURL else { return }
         let idChanged = user?.id != me.id
         user = me
         DeepAccess.shared.sync(me) // `/me` без `dev` или с неверной подписью — тест Free выключается
         vault.saveUser(me)
         rememberBuildChannels(me.buildChannels)
+        bindSmartPlaylistScope(base: request.client.base, userID: me.id)
         // токен был, а профиль в связке пуст: ключ очереди оставался `local` до выхода — сообщаем, когда id определился или сменился
         if idChanged { onAccountKey?(PlaybackSnapshotStore.accountKey(me.id)) }
     }

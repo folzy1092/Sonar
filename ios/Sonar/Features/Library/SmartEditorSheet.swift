@@ -6,10 +6,11 @@ struct SmartDraft: Identifiable {
     var editing: String?
     var name: String
     var rules: SmartRules
+    let scope: SmartPlaylistScope
 
     @MainActor
     static var blank: SmartDraft {
-        SmartDraft(editing: nil, name: "", rules: .blank)
+        SmartDraft(editing: nil, name: "", rules: .blank, scope: SmartPlaylistStore.shared.activeScope)
     }
 }
 
@@ -17,6 +18,7 @@ struct SmartDraft: Identifiable {
 /// условия (все / любое), порядок и лимит; внизу — сколько треков подходит прямо сейчас.
 struct SmartEditorSheet: View {
     let editing: String?
+    let scope: SmartPlaylistScope
     /// Готово: id созданного / изменённого плейлиста.
     let done: @MainActor (String) -> Void
     @State private var name: String
@@ -29,6 +31,7 @@ struct SmartEditorSheet: View {
 
     init(draft: SmartDraft, done: @escaping @MainActor (String) -> Void) {
         editing = draft.editing
+        scope = draft.scope
         self.done = done
         _name = State(initialValue: draft.name)
         _rules = State(initialValue: draft.rules)
@@ -43,6 +46,9 @@ struct SmartEditorSheet: View {
                 VStack(alignment: .leading, spacing: 22) {
                     if editing == nil { templates }
                     nameField
+                    Text(storageLabel)
+                        .font(.system(size: 13))
+                        .foregroundStyle(Theme.textSecondary)
                     section(t("Откуда брать треки")) { sourcePicker }
                     section(t("Условия")) { conditions }
                     section(t("Порядок и лимит")) { order }
@@ -58,14 +64,22 @@ struct SmartEditorSheet: View {
         }
         .animation(Motion.spring, value: rules)
         .onAppear { history = SmartRunner.history() }
+        .onChange(of: store.activeScope) { _, value in
+            if value != scope { dismiss() }
+        }
     }
 
     // MARK: - Шапка
 
     private var problem: String? { SmartEngine.problem(rules.normalized) }
 
+    private var storageLabel: String {
+        let owner = editing.flatMap { store.ownership(of: $0) } ?? scope
+        return owner == .device ? t("Хранится на этом iPhone") : t("Для этого аккаунта, только на этом iPhone")
+    }
+
     private var canSave: Bool {
-        PlaylistMath.cleanName(name) != nil && problem == nil
+        store.activeScope == scope && PlaylistMath.cleanName(name) != nil && problem == nil
     }
 
     private var header: some View {
@@ -305,10 +319,10 @@ struct SmartEditorSheet: View {
     private func save() {
         let clean = rules.normalized
         if let editing {
-            guard store.update(editing, name: name, rules: clean) else { return }
+            guard store.update(editing, name: name, rules: clean, expecting: scope) else { return }
             done(editing)
         } else {
-            guard let id = store.create(name: name, rules: clean) else { return }
+            guard let id = store.create(name: name, rules: clean, expecting: scope) else { return }
             done(id)
         }
         dismiss()

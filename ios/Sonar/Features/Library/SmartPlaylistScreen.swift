@@ -12,17 +12,22 @@ struct SmartPlaylistScreen: View {
     @Environment(\.dismiss) private var dismiss
 
     @State private var outcome: SmartOutcome?
+    @State private var renderedScope: SmartPlaylistScope?
     @State private var searching = false
     @State private var query = ""
     @State private var editor: SmartDraft?
     @State private var confirmDelete = false
+    @State private var deleteScope: SmartPlaylistScope?
     @FocusState private var searchFocused: Bool
 
     private var store: SmartPlaylistStore { SmartPlaylistStore.shared }
     private var playlists: PlaylistStore { PlaylistStore.shared }
     private var def: SmartPlaylistDef? { store.list(id) }
     private var title: String { def?.name ?? t("Умный плейлист") }
-    private var tracks: [Track] { outcome?.tracks ?? [] }
+    private var tracks: [Track] {
+        guard def != nil, renderedScope == store.activeScope else { return [] }
+        return outcome?.tracks ?? []
+    }
 
     private var shown: [Track] {
         let q = query.trimmingCharacters(in: .whitespaces)
@@ -33,6 +38,7 @@ struct SmartPlaylistScreen: View {
     /// Что меняет итог: правила, журнал прослушиваний, Любимые (и даты лайков), свои плейлисты.
     private var recomputeKey: [String] {
         [
+            store.activeScope.storageKey,
             String(def?.updatedAt ?? 0),
             String(PlayLog.shared.revision),
             library.liked.map(\.ref).joined(separator: ","),
@@ -96,6 +102,11 @@ struct SmartPlaylistScreen: View {
             // умный плейлист удалили — назад
             if gone { dismiss() }
         }
+        .onChange(of: store.activeScope) { _, _ in
+            confirmDelete = false
+            deleteScope = nil
+            editor = nil
+        }
         .alert(t("Удалить плейлист?"), isPresented: $confirmDelete) {
             Button(t("Отмена"), role: .cancel) {}
             Button(t("Удалить"), role: .destructive, action: delete)
@@ -123,7 +134,10 @@ struct SmartPlaylistScreen: View {
                 Button(t("Изменить правила"), action: openEditor)
                 Button(t("Сохранить как обычный плейлист"), action: snapshot)
                     .disabled(tracks.isEmpty)
-                Button(t("Удалить плейлист"), role: .destructive) { confirmDelete = true }
+                Button(t("Удалить плейлист"), role: .destructive) {
+                    deleteScope = store.activeScope
+                    confirmDelete = true
+                }
             } label: {
                 SonarIcon(.more, size: 22)
                     .foregroundStyle(Theme.text)
@@ -186,7 +200,10 @@ struct SmartPlaylistScreen: View {
     /// «Умный плейлист · из Любимых · 2 условия».
     private var subtitle: String {
         var parts = [t("Умный плейлист")]
-        guard let rules = def?.parsed else { return parts[0] }
+        if let scope = store.ownership(of: id) {
+            parts.append(scope == .device ? t("Хранится на этом iPhone") : t("Для этого аккаунта, только на этом iPhone"))
+        }
+        guard let rules = def?.parsed else { return parts.joined(separator: " · ") }
         switch rules.source {
         case .liked: parts.append(t("из Любимых"))
         case .played: parts.append(t("из всего прослушанного"))
@@ -246,8 +263,13 @@ struct SmartPlaylistScreen: View {
     // MARK: - Действия
 
     private func recompute() {
-        guard let def else { return }
+        guard let def else {
+            outcome = nil
+            renderedScope = nil
+            return
+        }
         outcome = SmartRunner.run(def, library: library, playlists: playlists)
+        renderedScope = store.activeScope
     }
 
     private func play(shuffle: Bool) {
@@ -259,7 +281,7 @@ struct SmartPlaylistScreen: View {
 
     private func openEditor() {
         guard let def else { return }
-        editor = SmartDraft(editing: def.id, name: def.name, rules: def.parsed ?? .blank)
+        editor = SmartDraft(editing: def.id, name: def.name, rules: def.parsed ?? .blank, scope: store.activeScope)
     }
 
     /// Снимок: обычный плейлист Sonar с текущими треками в текущем порядке.
@@ -275,7 +297,7 @@ struct SmartPlaylistScreen: View {
 
     private func delete() {
         let name = title
-        store.delete(id)
+        guard let deleteScope, store.delete(id, expecting: deleteScope) else { return }
         router.say(t("Плейлист «{name}» удалён", ["name": name]))
     }
 }
