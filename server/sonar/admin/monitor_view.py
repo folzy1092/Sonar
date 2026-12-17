@@ -14,6 +14,7 @@ PERIODS = {"hour": ("Час", 3600), "day": ("Сутки", 86400), "week": ("Н�
 BACKUP_STATES = {
     "ok": "Сохранена", "unconfigured": "Не настроено", "archive_failed": "Сбой создания",
     "upload_failed": "Сбой отправки", "disk_failed": "Сбой записи", "retention_failed": "Сбой очистки",
+    "stale": "Давно нет успешной копии",
 }
 
 
