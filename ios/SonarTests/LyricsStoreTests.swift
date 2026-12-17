@@ -204,6 +204,24 @@ final class LyricsStoreTests: XCTestCase {
         }
     }
 
+    func testReloadDoesNotDropTimingEvenForSonarToSonarUpdate() async {
+        let dir = tempDirectory()
+        let provider = FakeLyricsProvider()
+        let store = makeStore(provider, dir: dir)
+        let track = makeTrack("sc:15", "Fixture")
+        let synced = Lyrics(lines: sample(["Свой текст со временем"]).lines, synced: true, source: LyricsServer.source)
+        provider.byTitle[track.title] = synced
+        await store.load(for: track)
+        provider.byTitle[track.title] = Lyrics(lines: sample(["Свой текст без времени"]).lines, synced: false, source: LyricsServer.source)
+        await store.reload(for: track)
+        XCTAssertEqual(store.lyrics, synced)
+
+        let corrected = Lyrics(lines: sample(["Своя исправленная строка"]).lines, synced: true, source: LyricsServer.source)
+        provider.byTitle[track.title] = corrected
+        await store.reload(for: track)
+        XCTAssertEqual(store.lyrics, corrected)
+    }
+
     func testReloadDiscardsResultAfterSwitchingTrackOrAccount() async {
         for switchTrack in [true, false] {
             let dir = tempDirectory()

@@ -164,10 +164,10 @@ final class LyricsStore {
 
     private static func canRefresh(_ old: Lyrics?, with fresh: Lyrics) -> Bool {
         guard let old else { return true }
+        guard !old.synced || fresh.synced else { return false }
         // Собственный текст меняется только новым текстом Sonar. Неизвестный источник не подменяем.
         if old.source == LyricsServer.source { return fresh.source == LyricsServer.source }
-        guard [Lyrics.lrclib, Lyrics.netease, Lyrics.genius].contains(old.source) else { return false }
-        return fresh.source == LyricsServer.source || !old.synced || fresh.synced
+        return [Lyrics.lrclib, Lyrics.netease, Lyrics.genius].contains(old.source)
     }
 
     /// Подгрузить текст заранее (следующий трек очереди) — в память и кэш, на экран не выводится.
@@ -278,12 +278,13 @@ final class LyricsStore {
         let token = generation
         let account = accountID()
         Task {
-            guard let fresh = await provider.recheckOwn(query, cached: cached), generation == token,
-                  !OfflineFlag.isOn, account == accountID() else { return }
-            let saved = fresh.lines.isEmpty ? nil : fresh
-            cache.put(ref, saved)
-            remember(ref, saved)
-            if trackRef == ref, let saved { lyrics = saved }
+            // Фоновый промах, в том числе пустой fallback после ответа сервера, не удаляет текст.
+            guard let fresh = Self.nonempty(await provider.recheckOwn(query, cached: cached)),
+                  generation == token, !OfflineFlag.isOn, account == accountID(),
+                  (memory[ref] ?? nil) == cached, Self.canRefresh(cached, with: fresh) else { return }
+            cache.put(ref, fresh)
+            remember(ref, fresh)
+            if trackRef == ref, isCurrent(ref) { lyrics = fresh }
         }
     }
 
