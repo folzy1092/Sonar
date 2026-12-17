@@ -9,7 +9,10 @@ final class HLSAudioTapTests: XCTestCase {
         let (player, item, probe) = try startHLS()
         defer { player.pause(); player.replaceCurrentItem(with: nil) }
 
-        try await waitFor(player: player, item: item, timeout: 25) { player.currentTime().seconds > 7.60 }
+        try await waitFor(player: player, item: item, timeout: 10) { player.currentTime().seconds > 0.25 }
+        let maxStall = try await playbackStall(player: player, item: item)
+        print("HLS maximum media time stall: \(maxStall) s")
+        XCTAssertLessThan(maxStall, 0.35, "Playback timeline must not noticeably stall after starting")
         // Не сравниваем громкость динамика или микрофона: пары PCM взяты до и после
         // in-place обработки в том же callback AVFoundation, который отдаёт звук плееру.
         let stats = probe.snapshot()
@@ -32,6 +35,11 @@ final class HLSAudioTapTests: XCTestCase {
             XCTAssertGreaterThan(boundary.rmsOut, 0.035)
             XCTAssertEqual(boundary.gain250, 9, accuracy: 2)
             XCTAssertEqual(boundary.gain4k, -9, accuracy: 2)
+        }
+        for (index, window) in stats.shortWindows.enumerated() {
+            XCTAssertGreaterThan(window.count, 400, "Missing PCM inside 10 ms window \(index)")
+            XCTAssertGreaterThan(window.rmsIn, 0.03, "Decoded input is silent at 10 ms window \(index)")
+            XCTAssertGreaterThan(window.rmsOut, 0.03, "Processed output is silent at 10 ms window \(index)")
         }
         XCTAssertTrue(player.currentItem === item, "No source switch")
         #else
@@ -88,12 +96,37 @@ final class HLSAudioTapTests: XCTestCase {
         return (player, item, probe)
     }
 
+    @MainActor
+    private func playbackStall(player: AVPlayer, item: AVPlayerItem) async throws -> Double {
+        var lastPosition = player.currentTime().seconds
+        var lastAdvance = ProcessInfo.processInfo.systemUptime
+        let deadline = lastAdvance + 15
+        var longest = 0.0
+        while ProcessInfo.processInfo.systemUptime < deadline {
+            try await Task.sleep(for: .milliseconds(25))
+            if let error = item.error ?? player.error { throw error }
+            let now = ProcessInfo.processInfo.systemUptime
+            let position = player.currentTime().seconds
+            if position > lastPosition + 0.005 {
+                longest = max(longest, now - lastAdvance)
+                lastPosition = position
+                lastAdvance = now
+            }
+            if position > 7.60 { return longest }
+        }
+        throw NSError(domain: "HLSEQProbe.playbackStall", code: 1)
+    }
     #endif
 
     @MainActor
     private func fixtureItem(_ name: String) throws -> AVPlayerItem {
         let fixtureHost = ProcessInfo.processInfo.environment["HLS_EQ_FIXTURE_ORIGIN"] ?? "http://127.0.0.1:18767"
         let origin = try XCTUnwrap(URL(string: fixtureHost))
+        let host = origin.host?.lowercased() ?? ""
+        guard origin.scheme == "http", origin.user == nil, origin.password == nil, origin.query == nil,
+              origin.fragment == nil, host == "127.0.0.1" || host.hasSuffix(".local") else {
+            throw NSError(domain: "HLSEQProbe.localFixtureOnly", code: 1)
+        }
         let item = AVPlayerItem(url: origin.appending(path: name))
         try AVAudioSession.sharedInstance().setCategory(.playback)
         try AVAudioSession.sharedInstance().setActive(true)

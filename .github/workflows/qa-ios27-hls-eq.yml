@@ -43,11 +43,16 @@ jobs:
       - name: Test EQ spectrum, four segments, pause and seek
         run: |
           dest=$(xcrun simctl list devices available -j | python3 -c "
-          import json, sys
+          import json, re, sys
           devices = json.load(sys.stdin)['devices']
-          choices = [(tuple(int(x) for x in k.split('.iOS-')[-1].split('-')), d['udid'])
-                     for k, entries in devices.items() if '.iOS-27-' in k
-                     for d in entries if d['name'].startswith('iPhone')]
+          choices = []
+          for key, entries in devices.items():
+              runtime = re.search(r'[.]iOS-(27)(?:-([0-9]+))?(?:-([0-9]+))?(?:-|$)', key)
+              if runtime:
+                  version = tuple(int(x or 0) for x in runtime.groups())
+                  choices.extend((version, d['udid']) for d in entries if d['name'].startswith('iPhone'))
+          if not choices:
+              sys.exit('No available iPhone simulator with iOS 27')
           print(max(choices)[1])")
           python3 fixture.py serve "$RUNNER_TEMP/sonar-hls" >"$RUNNER_TEMP/fixture.log" 2>&1 &
           fixture_pid=$!
@@ -56,7 +61,7 @@ jobs:
           xcodebuild test -project HLSEQProbe.xcodeproj -scheme HLSEQProbe -destination "id=$dest" \
             -parallel-testing-enabled NO -derivedDataPath "$RUNNER_TEMP/hls-eq-build" CODE_SIGNING_ALLOWED=NO \
             >"$RUNNER_TEMP/hls-eq-raw.log" 2>&1 || { tail -n 160 "$RUNNER_TEMP/hls-eq-raw.log"; exit 1; }
-          grep -E 'Test Case|Executed |Segment [0-3]:|Boundary [0-2]:|HLS output format' "$RUNNER_TEMP/hls-eq-raw.log"
+          grep -E 'Test Case|Executed |Segment [0-3]:|Boundary [0-2]:|HLS output format|HLS maximum media time stall' "$RUNNER_TEMP/hls-eq-raw.log"
           grep -q 'testNativeHLSEffectAcrossSegments.*passed' "$RUNNER_TEMP/hls-eq-raw.log"
           grep -q 'testPauseAndSeekOnSameHLSItem.*passed' "$RUNNER_TEMP/hls-eq-raw.log"
           for i in 0 1 2 3; do

@@ -40,11 +40,28 @@ final class ProbeTap: Sendable {
         var gain4k: Double { 20 * log10(hypot(out4kCos, out4kSin) / hypot(in4kCos, in4kSin)) }
     }
 
+    struct ShortWindow: Sendable {
+        var count = 0
+        var energyIn = 0.0, energyOut = 0.0
+
+        mutating func add(input: Float, output: Float) {
+            let x = Double(input), y = Double(output)
+            count += 1
+            energyIn += x * x
+            energyOut += y * y
+        }
+
+        var rmsIn: Double { (energyIn / Double(max(1, count))).squareRoot() }
+        var rmsOut: Double { (energyOut / Double(max(1, count))).squareRoot() }
+    }
+
     struct Stats: Sendable {
         var prepares = 0
         var frames = 0
         var format = "not called"
         var buckets = Array(repeating: Bucket(), count: ProbeTap.windows.count)
+        // 16 фиксированных окон по 10 мс на каждую границу. Не даём среднему RMS скрыть тишину.
+        var shortWindows = Array(repeating: ShortWindow(), count: 48)
     }
 
     private struct Slot: Sendable {
@@ -112,6 +129,11 @@ final class ProbeTap: Sendable {
                             let time = Double(absoluteFrame) / Self.sampleRate
                             for window in Self.windows.indices where Self.windows[window].contains(time) {
                                 data.stats.buckets[window].add(input: input, output: output, at: absoluteFrame)
+                                if window >= 4 {
+                                    let firstFrame = Int((Self.windows[window].lowerBound * Self.sampleRate).rounded())
+                                    let j = min(15, max(0, (absoluteFrame - firstFrame) / 480))
+                                    data.stats.shortWindows[(window - 4) * 16 + j].add(input: input, output: output)
+                                }
                             }
                         }
                     }
