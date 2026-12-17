@@ -272,3 +272,53 @@ def test_remove_stale_workdirs_respects_age_prefix_and_symlinks(tmp_path):
     assert backup_archive.remove_stale_workdirs(tmp_path) == 1
     assert not stale.exists() and fresh.exists() and foreign.exists()
     assert backup_archive.remove_stale_workdirs(tmp_path / "missing") == 0
+
+
+@pytest.mark.skipif(not backup_archive._restore_cleanup_available(), reason="needs POSIX flock and fd-based rmtree")
+def test_restore_cleanup_only_removes_old_unlocked_sonar_workdirs(tmp_path):
+    module = backup_archive
+    deadline = time.time() - module.STALE_WORKDIR_S - 60
+
+    def workdir(name, old=True, marked=True):
+        stage = tmp_path / name
+        stage.mkdir(mode=0o700)
+        if marked:
+            marker = stage / module.RESTORE_WORK_LEASE
+            marker.write_bytes(module.RESTORE_WORK_MARK)
+            marker.chmod(0o600)
+        (stage / "scratch.zip").write_bytes(b"fixture")
+        if old:
+            os.utime(stage, (deadline, deadline))
+        return stage
+
+    keep = workdir("restored")
+    with module._restore_workdir(tmp_path) as active:
+        os.utime(active, (deadline, deadline))
+        prefix = module.RESTORE_WORK_PREFIX
+        abandoned = workdir(prefix + "abandoned")
+        fresh = workdir(prefix + "fresh", old=False)
+        unmarked = workdir(prefix + "unmarked", marked=False)
+        legacy = workdir(".restore-legacy")
+        symlink = tmp_path / (prefix + "symlink")
+        symlink.symlink_to(keep, target_is_directory=True)
+        marker_link = workdir(prefix + "marker-link", marked=False)
+        (marker_link / module.RESTORE_WORK_LEASE).symlink_to(keep / module.RESTORE_WORK_LEASE)
+        os.utime(marker_link, (deadline, deadline))
+        assert module._remove_abandoned_restore_workdirs(tmp_path) == 1
+        assert not abandoned.exists()
+        assert all(candidate.exists() for candidate in (active, keep, fresh, unmarked, legacy, marker_link))
+        assert symlink.is_symlink() and (keep / "scratch.zip").read_bytes() == b"fixture"
+    assert not active.exists()
+
+
+def test_verify_restore_failed_attempt_leaves_no_new_workdir(tmp_path, monkeypatch):
+    def decrypt_failed(*args):
+        raise BackupError("decrypt_failed")
+
+    monkeypatch.setattr(backup_archive, "_read_identities", lambda _: b"fixture")
+    monkeypatch.setattr(backup_archive, "_decrypt", decrypt_failed)
+    destination = tmp_path / "restored"
+    with pytest.raises(BackupError, match="decrypt_failed"):
+        verify_restore(tmp_path / "copy", tmp_path / "identity", destination)
+    assert not destination.exists()
+    assert not list(tmp_path.glob(".restore-*"))

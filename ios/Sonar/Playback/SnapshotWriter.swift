@@ -18,7 +18,7 @@ final class SnapshotWriter {
     }
 
     private enum Outcome: Sendable {
-        case saved, late, failed, skipped
+        case saved, late, failed, tooLarge, skipped
     }
 
     /// Что стереть при смене аккаунта.
@@ -116,9 +116,12 @@ final class SnapshotWriter {
         let store = deps.store
         inFlight = Task { [weak self] in
             let outcome = await Task.detached(priority: .utility) { () -> Outcome in
-                guard let body = SnapshotCodec.encode(snapshot, account: account, seq: number, savedAt: now) else { return .skipped }
                 do {
+                    guard let body = try SnapshotCodec.encodeFitting(snapshot, account: account, seq: number, savedAt: now)
+                    else { return .skipped }
                     return try store.save(account: account, seq: number, body: body) ? .saved : .late
+                } catch SnapshotCodec.EncodingError.tooLarge {
+                    return .tooLarge
                 } catch {
                     return .failed
                 }
@@ -138,8 +141,10 @@ final class SnapshotWriter {
         case .saved: failing = false
         case .late: lateRejected = true
         case .skipped: break
-        case .failed:
-            if !failing { deps.warn("снимок очереди не записан") }
+        case .failed, .tooLarge:
+            if !failing {
+                deps.warn(outcome == .tooLarge ? "снимок очереди не помещается в лимит даже с одним треком" : "снимок очереди не записан")
+            }
             failing = true
         }
         return epoch != self.epoch

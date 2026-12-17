@@ -1531,7 +1531,7 @@ class Player {
       // пользователь успел запустить своё, пока читали, — не перебиваем, но попытка всё равно дошла до конца
       if (!this.current) {
         if (picked.snapshot) await this.applySnapshot(picked.snapshot, mode)
-        else if (useLegacyRestore(load, legacyDone())) await this.applyLegacy(mode)
+        else if (useLegacyRestore(load, legacyDone())) await this.applyLegacy(mode, key)
       }
       if (load && this.snapAccount === key) await api.playerSnapshotRestored(key)
     } catch {
@@ -1574,11 +1574,13 @@ class Player {
   }
 
   /** Первый запуск после обновления (снимков ещё не было): прежний путь через `player_state` и `queue_extra`. */
-  private async applyLegacy(mode: RestoreMode | null | undefined) {
+  private async applyLegacy(mode: RestoreMode | null | undefined, account: string) {
     const [saved, extra] = await Promise.all([api.loadPlayerState(), api.getSetting<QueueExtra>(QUEUE_EXTRA_KEY)])
-    if (!saved || !saved.tracks.length || this.current) return
+    if (!saved || !saved.tracks.length || this.current || this.snapAccount !== account) return
     const { state } = saved
     const offRefs = (await api.offlineState()) ? new Set(await api.offlineRefs()) : null
+    // Пользователь мог выбрать трек или сменить аккаунт, пока читали офлайн-кэш.
+    if (this.current || this.snapAccount !== account) return
     let tracks = offRefs ? saved.tracks.filter((t) => offRefs.has(t.ref)) : saved.tracks
     if (mode === 'track') tracks = tracks.filter((t) => t.ref === state.ref).slice(0, 1)
     if (!tracks.length) return

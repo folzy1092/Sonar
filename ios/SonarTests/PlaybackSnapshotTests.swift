@@ -95,11 +95,73 @@ final class PlaybackSnapshotTests: XCTestCase {
                                     position: 5, context: "Волна", shuffle: false, repeatMode: .off, autoRefs: ["sc:0", "sc:1100"],
                                     source: .wave)
         let back = try XCTUnwrap(SnapshotCodec.parse(try encoded(long), account: account))
-        XCTAssertEqual(back.order.count, 351, "50 прошлых + текущий + 300 следующих")
+        XCTAssertEqual(back.order.count, 2000)
+        XCTAssertEqual(back.pos, 50)
+        XCTAssertEqual(back.tracks.last?.ref, "sc:2949")
         XCTAssertEqual(back.current?.ref, "sc:1000")
         XCTAssertEqual(back.tracks.first?.ref, "sc:950")
         XCTAssertEqual(back.autoRefs, ["sc:1100"])
         XCTAssertEqual(back.source, .wave)
+    }
+
+    func testWindowBoundariesAndCurrentInShuffledQueue() throws {
+        for (count, pos, expectedPos) in [(500, 0, 0), (2000, 1999, 1999), (2001, 2000, 1999), (3000, 0, 0)] {
+            let original = snapshot(count: count, pos: pos)
+            let back = try XCTUnwrap(SnapshotCodec.parse(try encoded(original), account: account))
+            XCTAssertEqual(back.order.count, min(2000, count))
+            XCTAssertEqual(back.current?.ref, original.current?.ref)
+            XCTAssertEqual(back.pos, expectedPos)
+            let from = pos - expectedPos
+            let expected = original.order[from ..< from + back.order.count].map { original.tracks[$0].ref }
+            XCTAssertEqual(back.order.map { back.tracks[$0].ref }, expected)
+        }
+    }
+
+    func testOversizedMetadataShrinksTheWindowNotTheCurrentTrack() throws {
+        var original = snapshot(count: 2000, pos: 700)
+        let title = String(repeating: "я", count: 1100)
+        for i in original.tracks.indices { original.tracks[i].title = title }
+        let raw = try encoded(original)
+        XCTAssertLessThanOrEqual(raw.utf8.count, SnapshotCodec.maxBodyBytes)
+        let back = try XCTUnwrap(SnapshotCodec.parse(raw, account: account))
+        XCTAssertLessThan(back.order.count, 2000)
+        XCTAssertGreaterThan(back.order.count, 1000)
+        XCTAssertEqual(back.current, original.current.map(SnapshotCodec.sanitized))
+        XCTAssertEqual(back.position, original.position)
+        let from = original.pos - back.pos
+        let expected = original.order[from ..< from + back.order.count].map { original.tracks[$0].ref }
+        XCTAssertEqual(back.order.map { back.tracks[$0].ref }, expected)
+    }
+
+    func testOneTrackOverByteLimitIsDistinguishedFromAnEmptyQueue() {
+        var oversized = snapshot(count: 1, pos: 0)
+        oversized.tracks[0].title = String(repeating: "x", count: SnapshotCodec.maxBodyBytes + 1)
+        XCTAssertThrowsError(try SnapshotCodec.encodeFitting(oversized, account: account, seq: 1, savedAt: Date())) {
+            XCTAssertEqual($0 as? SnapshotCodec.EncodingError, .tooLarge)
+        }
+    }
+
+    func testWriteRejectsTheSameInvalidQueueAsRead() throws {
+        let now = Date()
+        var snap = snapshot()
+        let current = snap.order[snap.pos]
+        let other = try XCTUnwrap(snap.order.first { $0 != current })
+        snap.tracks[other].durationMs = -1
+        XCTAssertThrowsError(try SnapshotCodec.encodeFitting(snap, account: account, seq: 1, savedAt: now)) {
+            XCTAssertEqual($0 as? SnapshotCodec.EncodingError, .invalidSnapshot)
+        }
+        snap.tracks[other].durationMs = 0
+        snap.tracks[other].ref = ""
+        XCTAssertNil(SnapshotCodec.encode(snap, account: account, seq: 1, savedAt: now))
+        snap.tracks[other].ref = snap.tracks[current].ref
+        let body = try encoded(snap)
+        let back = try XCTUnwrap(SnapshotCodec.parse(body, account: account))
+        XCTAssertEqual(back.order.count, snap.order.count, "одинаковый трек с разными индексами допустим")
+        XCTAssertEqual(back.tracks.filter { $0.ref == snap.tracks[current].ref }.count, 2)
+        XCTAssertEqual(back.tracks.filter { $0.durationMs == 0 }.count, 1, "неизвестная длина допустима")
+        snap.order.append(snap.order[snap.pos])
+        XCTAssertNil(SnapshotCodec.encode(snap, account: account, seq: 1, savedAt: now), "один индекс дважды недопустим")
+        XCTAssertNil(SnapshotCodec.encode(snapshot(), account: account, seq: -1, savedAt: now))
     }
 
     func testPositionIsClampedToTrackLengthOnWrite() throws {
@@ -676,6 +738,50 @@ final class SnapshotWriterTests: XCTestCase {
         await writer.idle()
         XCTAssertNotNil(store.load(account: "u_2").cur)
         XCTAssertFalse(store.load(account: account).existed, "очередь не утекла между аккаунтами")
+    }
+
+    func testOversizedCurrentKeepsPreviousValidSaveAndWarnsOnce() async throws {
+        let box = Box()
+        let (writer, store) = make(box)
+        writer.start(lastSeq: nil)
+        box.snapshot = state()
+        writer.schedule()
+        await writer.idle()
+        let previous = try XCTUnwrap(store.load(account: account).cur)
+        var huge = state()
+        huge.tracks[0].title = String(repeating: "я", count: SnapshotCodec.maxBodyBytes / 2 + 1)
+        box.snapshot = huge
+        for _ in 0 ..< 2 {
+            writer.schedule()
+            await writer.idle()
+        }
+        XCTAssertEqual(store.load(account: account).cur, previous)
+        XCTAssertEqual(box.warnings, ["снимок очереди не помещается в лимит даже с одним треком"])
+    }
+
+    func testInvalidQueuesDoNotReplaceLastTwoReadableSnapshots() async throws {
+        let box = Box()
+        let (writer, store) = make(box)
+        writer.start(lastSeq: nil)
+        for _ in 0 ..< 2 {
+            box.snapshot = state()
+            writer.schedule()
+            await writer.idle()
+        }
+        let before = store.load(account: account)
+        XCTAssertNotNil(SnapshotCodec.parse(before.cur, account: account))
+        XCTAssertNotNil(SnapshotCodec.parse(before.prev, account: account))
+        var invalid = state()
+        invalid.tracks[0].durationMs = -1
+        for _ in 0 ..< 2 {
+            box.snapshot = invalid
+            writer.schedule()
+            await writer.idle()
+        }
+        let after = store.load(account: account)
+        XCTAssertEqual(after.cur, before.cur)
+        XCTAssertEqual(after.prev, before.prev)
+        XCTAssertEqual(box.warnings, ["снимок очереди не записан"])
     }
 
     func testStoreFailureWarnsOnceAndKeepsWorking() async throws {
