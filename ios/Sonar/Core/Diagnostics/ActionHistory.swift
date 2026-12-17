@@ -28,7 +28,7 @@ struct ActionHistory: Sendable {
     }
 
     static func recover(_ text: String) -> String {
-        text.split(separator: "\n", omittingEmptySubsequences: false).dropLast().suffix(50).compactMap { line -> String? in
+        text.split(separator: "\n", omittingEmptySubsequences: false).dropLast().reversed().lazy.compactMap { line -> String? in
             let parts = line.split(separator: " ")
             guard line.utf8.count <= 160, (3...5).contains(parts.count), UInt(parts[0]) != nil,
                   parts[1].hasPrefix("+"), parts[1].hasSuffix("ms"), UInt(parts[1].dropFirst().dropLast(2)) != nil,
@@ -36,6 +36,6 @@ struct ActionHistory: Sendable {
                   parts.dropFirst(3).allSatisfy({ DiagnosticAction(rawValue: String($0)) != nil ||
                       ($0.hasPrefix("#") && UInt($0.dropFirst()) != nil) }) else { return nil }
             return String(line) + "\n"
-        }.joined()
+        }.prefix(50).reversed().joined()
     }
 }
