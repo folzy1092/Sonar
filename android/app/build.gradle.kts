@@ -28,7 +28,7 @@ android {
         buildConfigField("String", "SONAR_UPDATE_CI_PUBLIC_KEYS", updatePublicKeys("SONAR_UPDATE_CI_PUBLIC_KEYS"))
         buildConfigField("String", "SONAR_UPDATE_DECISION_PUBLIC_KEYS", updatePublicKeys("SONAR_UPDATE_DECISION_PUBLIC_KEYS"))
         versionCode = System.getenv("SONAR_BUILD")?.toIntOrNull() ?: 1
-        versionName = "1.1.0"
+        versionName = "1.1.1"
     }
 
     // Подпись release — из окружения CI; без пути к хранилищу release остаётся неподписанным (локально не нужен)

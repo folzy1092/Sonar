@@ -286,15 +286,8 @@ jobs:
           SONAR_UPDATE_CI_PRIVATE_KEY: ${{ secrets.SONAR_UPDATE_CI_PRIVATE_KEY }}
         run: |
           TAG="ios-build-$BUILD"
-          # заметки — коммиты ios/ с прошлой iOS-сборки
-          # первой сборке сравнивать не с чем: grep без совпадений не должен ронять шаг (pipefail)
-          PREV=$(git tag -l 'ios-build-*' --sort=-v:refname | { grep -vx "$TAG" || true; } | head -1)
-          RANGE=${PREV:+$PREV..}HEAD
-          git log -n 40 --no-merges --format='- %s' $RANGE -- . ../.github/workflows/ios.yml > ../notes.md
-          [ -s ../notes.md ] || echo "- Сборка $BUILD" > ../notes.md
-          { echo "Sonar $VERSION ($BUILD) для iPhone. Ставится через ESign / Feather своей парой P12 + mobileprovision;"
-            echo "дальше Sonar обновляется сам (Профиль → Автообновление)."
-            echo; cat ../notes.md; } > ../release.md
+          # Публичные заметки из вручную заполненного реестра, без git log.
+          python3 ../server/sonar/release_notes.py ios "$VERSION" "$TAG" > ../release.md
           if gh release view "$TAG" > /dev/null 2>&1; then
             if [ -n "$SONAR_UPDATE_CI_PRIVATE_KEY" ] || gh release view "$TAG" --json assets --jq '.assets[].name' | grep -Fxq sonar-artifact.jws; then
               echo "Релиз $TAG уже существует. Подписанный выпуск имеет неизменяемые файлы."
