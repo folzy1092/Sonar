@@ -30,6 +30,8 @@ RETRY_AT = "backup:encrypted:retry_at"
 # Пауза после 1-й, 2-й и следующих подряд неудач: 10 минут, час, 4 часа.
 RETRY_DELAYS_S = (600, 3600, 4 * 3600)
 STALE_AFTER_S = 26 * 3600
+# Проверка восстановления раз в неделю; ещё сутки на возраст выбранной копии и ежедневное обновление списка.
+VERIFICATION_MAX_AGE_DAYS = 8
 
 
 def last_backup_slot(now: float) -> float:

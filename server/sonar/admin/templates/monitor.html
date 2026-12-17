@@ -61,6 +61,9 @@
   <h2>Резервные копии</h2>
   <p>{{ monitor.backup.state }} · последняя копия {% if monitor.backup.last %}{{ (monitor.backup.last * 1000) | dt }}{% else %}—{% endif %} · длительность {{ amount(monitor.backup.duration, 'с') }}</p>
   <p>Последняя проверенная копия {% if monitor.backup.verified %}{{ (monitor.backup.verified * 1000) | dt }}{% else %}—{% endif %}</p>
+  {% if monitor.backup.verification_overdue %}
+  <p><strong>Проверенная копия устарела.</strong> Возраст больше {{ monitor.backup.verification_max_age_days }} суток.</p>
+  {% endif %}
 </div>
 </div>
 {% endblock %}
