@@ -13,7 +13,7 @@ permissions:
 
 concurrency:
   group: sonar-1.1.0-integration-ci-packages-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
   windows-preview:
@@ -86,11 +86,6 @@ jobs:
           SONAR_UPDATE_DECISION_PUBLIC_KEYS: ${{ vars.SONAR_UPDATE_DECISION_PUBLIC_KEYS }}
         run: npx tauri build --bundles nsis --config '{"bundle":{"createUpdaterArtifacts":false}}'
 
-      - uses: actions/upload-artifact@v5
-        with:
-          name: integration-sonar-windows-${{ steps.ver.outputs.product }}-b${{ steps.ver.outputs.build }}
-          path: windows/src-tauri/target/release/bundle/nsis/*.exe*
-          if-no-files-found: error
 
   ios-tests:
     if: github.event_name == 'push' && github.ref == 'refs/heads/sonar-1.1.0-integration-ci'
@@ -187,11 +182,6 @@ jobs:
           grep -E "(error|fatal error): " -A4 "$RUNNER_TEMP/xcodebuild.log" | head -150 || true
           grep -nE "Stack dump|Segmentation|signal|Abort|Please submit|swift-frontend|SwiftCompile|Command .* failed" "$RUNNER_TEMP/xcodebuild.log" | head -80 || true
           cp "$RUNNER_TEMP/xcodebuild.log" "$RUNNER_TEMP/test.log"
-      - uses: actions/upload-artifact@v4
-        if: failure()
-        with:
-          name: xcodebuild-test
-          path: ${{ runner.temp }}/test.log
 
   ios-ipa:
     if: github.event_name == 'push' && github.ref == 'refs/heads/sonar-1.1.0-integration-ci'
@@ -289,27 +279,12 @@ jobs:
           grep -E "(error|fatal error): " -A4 "$RUNNER_TEMP/xcodebuild.log" | head -150 || true
           grep -nE "Stack dump|Segmentation|signal|Abort|Please submit|swift-frontend|SwiftCompile|Command .* failed" "$RUNNER_TEMP/xcodebuild.log" | head -80 || true
           cp "$RUNNER_TEMP/xcodebuild.log" "$RUNNER_TEMP/build.log"
-      - uses: actions/upload-artifact@v4
-        if: failure()
-        with:
-          name: xcodebuild-build
-          path: ${{ runner.temp }}/build.log
 
-      - uses: actions/upload-artifact@v4
-        with:
-          name: integration-Sonar-ios-${{ env.BUILD }}
-          path: ios/build/Sonar.ipa
 
-      # символы сборки: без них журнал вылета — голые «Sonar + 3283496»; расшифровка — ios/scripts/symbolicate.py
       - name: dSYM
         run: |
           (cd build/Sonar.xcarchive && zip -qry ../Sonar-dSYM.zip dSYMs)
           for d in build/Sonar.xcarchive/dSYMs/*.dSYM; do dwarfdump --uuid "$d"; done
-      - uses: actions/upload-artifact@v4
-        with:
-          name: Sonar-ios-dsym-${{ env.BUILD }}
-          path: ios/build/Sonar-dSYM.zip
-          retention-days: 90
 
   android-scripts:
     if: github.event_name == 'push' && github.ref == 'refs/heads/sonar-1.1.0-integration-ci'
@@ -367,21 +342,4 @@ jobs:
       - name: Тесты и debug-сборка
         run: ./gradlew testDebugUnitTest assembleDebug --no-daemon
 
-      - name: Артефакт — debug-APK
-        uses: actions/upload-artifact@v5
-        with:
-          name: integration-sonar-android-debug-${{ github.run_number }}
-          path: android/app/build/outputs/apk/debug/*.apk
-          if-no-files-found: error
-          retention-days: 14
 
-      - name: Артефакт — отчёты тестов (при падении)
-        if: failure()
-        uses: actions/upload-artifact@v5
-        with:
-          name: sonar-android-test-reports-${{ github.run_number }}
-          path: |
-            android/app/build/reports/tests
-            android/app/build/test-results
-          if-no-files-found: ignore
-          retention-days: 7
