@@ -540,11 +540,12 @@ def history(con: sqlite3.Connection, platform: str, channel: str, user_id: str |
     rows = con.execute(f"SELECT {COLUMNS} FROM builds WHERE platform = ? AND channel IN ({marks}) AND revoked = 0 "
                        "ORDER BY published_at DESC, id DESC", (platform, *channels)).fetchall()
     available = [b for b in map(_row, rows) if visible_to(b, user_id, con)]
-    start = max((b.published_at for b in available if since is not None and
-                 ((b.build,) if platform in BUILD_NUMBERED else windows_key(b.version)) == since), default=0)
+    # одинаковая дата выпуска у нескольких сборок (дата релиза GitHub с точностью до секунды) — порядок по id, как в `_release_key`
+    start = max((_release_key(b) for b in available if since is not None and
+                 ((b.build,) if platform in BUILD_NUMBERED else windows_key(b.version)) == since), default=(0, 0))
     by_tag: dict[str, Build] = {}
     for b in available:
-        if start < b.published_at <= top.published_at and (b.tag not in by_tag or b.channel == "release"):
+        if start < _release_key(b) and b.published_at <= top.published_at and (b.tag not in by_tag or b.channel == "release"):
             by_tag[b.tag] = b
     return sorted(by_tag.values(), key=_release_key, reverse=True)[:HISTORY_MAX]
 
