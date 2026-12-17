@@ -58,7 +58,8 @@ class ClosedReleases:
     async def current(self, ctx, platform: str = "") -> tuple[StagedCandidate, ...]:
         try:
             snapshot = await self.source.snapshot()
-            seen = frozenset(b.tag for b in builds.listing(ctx.accounts.con) if b.channel == "release")
+            # Строка без файла (например, после prune) всё ещё хранит факт выпуска и ограничения аудитории.
+            seen = frozenset(tag for (tag,) in ctx.accounts.con.execute("SELECT tag FROM builds WHERE channel = 'release'"))
             selected = select_for_owner(snapshot.candidates, snapshot.proofs, approved_main_sha=snapshot.main_sha,
                                         published_tags=seen, enabled=True)
         except Exception as error:
@@ -141,17 +142,22 @@ def _message(error: builds.BuildError) -> str:
     )
 
 
-async def _publish(controller: ClosedReleases, ctx, q, candidate: StagedCandidate) -> builds.Build:
+async def _publish(controller: ClosedReleases, ctx, q, candidate: StagedCandidate, deadline: float) -> builds.Build:
     con = ctx.accounts.con
 
     async def still_current() -> None:
-        if not ctx.settings.bot_closed_candidates_enabled or not ctx.is_owner(q.from_user.id):
+        if (not ctx.settings.bot_closed_candidates_enabled or not ctx.is_owner(q.from_user.id)
+                or ctx.closed_releases is not controller or controller.clock() >= deadline):
             raise builds.BuildError("closed_stale")
         # Учитываем состояние после медленной загрузки, включая новую паузу и существующие права.
         if candidate not in await controller.current(ctx, candidate.platform):
             raise builds.BuildError("closed_stale")
-        if any(b.tag == candidate.tag and builds.is_paused(con, b.id) for b in builds.listing(con)):
-            raise builds.BuildError("paused")
+        if controller.clock() >= deadline:
+            raise builds.BuildError("closed_stale")
+        for channel in builds.CHANNELS:
+            existing = builds.pinned(con, candidate.platform, channel, candidate.tag, any_state=True)
+            if existing is not None and builds.is_paused(con, existing.id):
+                raise builds.BuildError("paused")
 
     who = f"telegram:{q.from_user.id}"
     await still_current()
@@ -204,7 +210,7 @@ async def button(ctx, q, edit, act: str, arg: str):
     for candidate in review.candidates:
         await edit(S.build_publishing(candidate.tag))
         try:
-            done.append(await _publish(controller, ctx, q, candidate))
+            done.append(await _publish(controller, ctx, q, candidate, review.deadline))
         except builds.BuildError as error:
             failed.append((candidate.tag, _message(error)))
     return await edit(S.builds_fresh_done(done, failed))

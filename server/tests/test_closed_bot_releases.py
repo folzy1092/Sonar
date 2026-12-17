@@ -192,7 +192,8 @@ def test_default_keeps_legacy_button_even_with_injected_source(ctx, con):
     assert not source.snapshots and not source.git.reads
 
 
-def test_existing_entitlement_cannot_be_overwritten_during_download(ctx, con, monkeypatch):
+@pytest.mark.parametrize("existing_file", ["existing", ""])
+def test_existing_entitlement_cannot_be_overwritten_during_download(ctx, con, monkeypatch, existing_file):
     source = attach(ctx, monkeypatch)
     callback = review(ctx)
     tag = TAGS["ios"]
@@ -206,8 +207,8 @@ def test_existing_entitlement_cannot_be_overwritten_during_download(ctx, con, mo
         con.execute(
             "INSERT INTO builds (platform, channel, tag, version, build, notes_json, signature, file, size, sha256, "
             "published_at, published_by, audience_json, minimum) "
-            "VALUES ('ios', 'release', ?, '1.0.1', 1476, '{}', NULL, 'existing', 1, 'x', ?, 'admin', ?, NULL)",
-            (tag, now, '{"deep":true}'),
+            "VALUES ('ios', 'release', ?, '1.0.1', 1476, '{}', NULL, ?, 1, 'x', ?, 'admin', ?, NULL)",
+            (tag, existing_file, now, '{"deep":true}'),
         )
 
     source.git.after_read = insert_entitled_release
@@ -238,3 +239,14 @@ def test_review_is_time_bound_before_touching_closed_store(ctx, con, monkeypatch
     press(ctx, callback)
     assert C.REVIEW_EXPIRED in ctx.shower.shown[-1].html
     assert not source.git.reads and not builds.listing(con)
+
+
+def test_review_expiring_during_download_does_not_publish(ctx, con, monkeypatch):
+    source = attach(ctx, monkeypatch)
+    tick = [1.0]
+    ctx.closed_releases.clock = lambda: tick[0]
+    callback = review(ctx)
+    source.git.after_read = lambda: tick.__setitem__(0, 301.0)
+    press(ctx, callback)
+    assert source.git.reads and not builds.listing(con)
+    assert C.REVIEW_EXPIRED in ctx.shower.shown[-1].html
