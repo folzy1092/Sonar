@@ -51,7 +51,6 @@ const es: Dict = {
   "Почему так": "Por qué",
   "IPA для iPhone": "IPA para iPhone",
   "iOS {v} и новее": "iOS {v} o posterior",
-  "версия {v}, сборка {b}": "versión {v}, compilación {b}",
   "Скачать IPA": "Descargar IPA",
   "Подробно, с ответами на частые проблемы, —": "Paso a paso, con respuestas a los problemas habituales:",
   "как установить на iPhone": "cómo instalar en iPhone",

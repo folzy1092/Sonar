@@ -1,7 +1,7 @@
 // Выбор версии на странице «Скачать»: какие версии есть, решает сервер (`GET /api/builds/site`, API.md «Версии на
 // сайте»). Здесь только разбор ответа и подписи; DOM — в `scripts/builds.ts`. Нет ответа или версия одна — страница
 // остаётся как была: кнопки ведут на текущую сборку.
-import { splitBuildVersion } from './build-version'
+import { splitBuildVersion, versionText } from './build-version'
 import { megabytes, type Platform } from './releases'
 
 /** Канал сборки: `release` — выпуск для всех, `beta` и `dev` — тестовые, по правам человека. */
@@ -104,7 +104,8 @@ export function dateLabel(publishedAt: number, lang: string, timeZone?: string):
 /** Подпись пункта: «0.4.0 · текущая» или «0.3.2 · 5 дек. 2026»; нет даты — только версия. */
 export function optionLabel(b: SiteBuild, lang: string, currentWord: string, timeZone?: string): string {
   const tail = b.current ? currentWord : dateLabel(b.publishedAt, lang, timeZone)
-  return tail ? `${b.version} · ${tail}` : b.version
+  const version = versionText(b.version)
+  return tail ? `${version} · ${tail}` : version
 }
 
 /** «18.0 МБ»: число и подпись единицы из `t('МБ')`; размер неизвестен — пусто. */

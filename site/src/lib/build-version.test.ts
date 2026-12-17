@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest'
+import { LANGS, translate } from '../i18n'
 import { splitBuildVersion, versionText } from './build-version'
+import { optionLabel, parseSiteBuilds } from './builds-live'
+import { parseAndroidManifest, parseIosManifest, parseUpdateManifest } from './releases'
 
 describe('splitBuildVersion', () => {
   it('режет +N: версия отдельно, сборка числом', () => {
@@ -21,14 +24,32 @@ describe('splitBuildVersion', () => {
 })
 
 describe('versionText', () => {
-  const withBuild = 'версия {v}, сборка {b}'
-  const plain = 'версия {v}'
+  const labels = {
+    ru: 'версия 1.1.0', en: 'version 1.1.0', uk: 'версія 1.1.0',
+    es: 'versión 1.1.0', de: 'Version 1.1.0', pl: 'wersja 1.1.0',
+  }
 
-  it('с номером сборки — длинный шаблон', () => {
-    expect(versionText('0.5.0', 12, withBuild, plain)).toBe('версия 0.5.0, сборка 12')
+  it.each(LANGS)('на языке %s видна только версия всех платформ', (lang) => {
+    const windows = parseUpdateManifest({ version: '1.1.0+423' })!
+    const ios = parseIosManifest({ version: '1.1.0', build: 1484 })!
+    const android = parseAndroidManifest({ version: '1.1.0', build: 1484, size: 20 })!
+    const template = translate(lang, 'версия {v}')
+    for (const raw of [windows, ios.version, android.version]) {
+      expect(versionText(raw, template)).toBe(labels[lang])
+    }
+    expect(splitBuildVersion(windows).build).toBe(423)
+    expect(ios.build).toBe(1484)
+    expect(android.build).toBe(1484)
   })
 
-  it('без номера — короткий шаблон', () => {
-    expect(versionText('0.4.355', null, withBuild, plain)).toBe('версия 0.4.355')
+  it('подписи списка скрывают номер, но исходные ссылки и теги не меняются', () => {
+    const windows = { version: '1.1.0+423', tag: 'windows-v1.1.0+423', url: '/downloads/release/windows-v1.1.0+423/Sonar.exe' }
+    const ios = { version: '1.1.0', tag: 'ios-build-1484', url: '/downloads/release/ios-build-1484/Sonar.ipa' }
+    const android = { version: '1.1.0', tag: 'android-build-1484', url: '/downloads/release/android-build-1484/Sonar.apk' }
+    const builds = parseSiteBuilds({ windows: [windows], ios: [ios], android: [android] })!
+    for (const [platform, raw] of [['windows', windows], ['ios', ios], ['android', android]] as const) {
+      expect(optionLabel(builds[platform][0], 'ru', 'текущая')).toBe('1.1.0')
+      expect(builds[platform][0]).toMatchObject({ url: raw.url, tag: raw.tag })
+    }
   })
 })

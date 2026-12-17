@@ -5,6 +5,7 @@
 import { LINKS } from '../../config'
 import { href, useT, type Lang } from '../../i18n'
 import { iosInstallSteps } from '../../lib/ios-install'
+import { versionText } from '../../lib/build-version'
 import { ANDROID_MIN_OS, IOS, latestEntry } from '../../lib/releases'
 import Icon from '../Icon.astro'
 import VersionPick from './VersionPick.astro'
@@ -19,6 +20,7 @@ const { lang, headingLevel = 2 } = Astro.props
 const { t } = useT(lang)
 const H = headingLevel === 1 ? 'h1' : 'h2'
 const win = latestEntry('windows')
+const versionTemplate = t('версия {v}')
 
 const IOS_STEPS = iosInstallSteps(t)
 ---
@@ -53,8 +55,7 @@ const IOS_STEPS = iosInstallSteps(t)
             <div>
               <p class="dl__name">{t('Установщик для Windows')}</p>
               <p class="muted">
-                {t('Windows 10 и 11, 64 бит')} · <span data-win-version data-template={t('версия {v}, сборка {b}', { v: '{v}', b: '{b}' })} data-template-short={t('версия {v}', { v: '{v}' })}>{win ? t('версия {v}', { v: win.version }) : ''}</span>
-                <span data-win-size data-unit={t('МБ')}></span>
+                {t('Windows 10 и 11, 64 бит')}<span data-meta hidden={!win}> · <span data-win-version data-template={versionTemplate}>{win ? versionText(win.version, versionTemplate) : ''}</span><span data-win-size data-unit={t('МБ')}></span></span>
               </p>
             </div>
             <a class="btn btn--primary" href={LINKS.windowsExe} download data-dl-btn>
@@ -76,7 +77,7 @@ const IOS_STEPS = iosInstallSteps(t)
           <div class="dl__main">
             <div>
               <p class="dl__name">{t('IPA для iPhone')}</p>
-              <p class="muted">{t('iOS {v} и новее', { v: IOS.minOs })} · <span data-ios-version data-template={t('версия {v}, сборка {b}', { v: '{v}', b: '{b}' })} data-template-short={t('версия {v}', { v: '{v}' })}>{t('версия {v}, сборка {b}', { v: IOS.version, b: IOS.build })}</span><span data-ios-size data-unit={t('МБ')}></span></p>
+              <p class="muted">{t('iOS {v} и новее', { v: IOS.minOs })}<span data-meta hidden> · <span data-ios-version data-template={versionTemplate}></span><span data-ios-size data-unit={t('МБ')}></span></span></p>
             </div>
             <a class="btn btn--primary" href={LINKS.iosIpa} download data-dl-btn>
               <Icon name="mc:download-2-line" />
@@ -101,7 +102,7 @@ const IOS_STEPS = iosInstallSteps(t)
           <div class="dl__main">
             <div>
               <p class="dl__name">{t('APK для Android')}</p>
-              <p class="muted">{t('Android {v} и новее', { v: ANDROID_MIN_OS })}<span data-meta hidden> · <span data-android-version data-template={t('версия {v}, сборка {b}', { v: '{v}', b: '{b}' })} data-template-short={t('версия {v}', { v: '{v}' })}></span><span data-android-size data-unit={t('МБ')}></span></span></p>
+              <p class="muted">{t('Android {v} и новее', { v: ANDROID_MIN_OS })}<span data-meta hidden> · <span data-android-version data-template={versionTemplate}></span><span data-android-size data-unit={t('МБ')}></span></span></p>
             </div>
             <a class="btn btn--primary" href={LINKS.androidApk} download data-dl-btn>
               <Icon name="mc:download-2-line" />
@@ -134,7 +135,7 @@ const IOS_STEPS = iosInstallSteps(t)
 <script>
   import { API_URL, LINKS } from '../../config'
   import { browserPlatform } from '../../lib/account-download'
-  import { splitBuildVersion, versionText } from '../../lib/build-version'
+  import { versionText } from '../../lib/build-version'
   import { megabytes, parseAndroidManifest, parseIosManifest, parseUpdateManifest } from '../../lib/releases'
   import { initBuildsLive } from '../../scripts/builds'
 
@@ -198,11 +199,10 @@ const IOS_STEPS = iosInstallSteps(t)
       .then((json) => {
         const raw = parseUpdateManifest(json)
         if (!raw) return
-        const { version, build } = splitBuildVersion(raw)
         versionEls.forEach((el) => {
           if (pickOpen(el)) return
-          const { template = '{v}', templateShort = template } = el.dataset
-          el.textContent = versionText(version, build, template, templateShort)
+          el.textContent = versionText(raw, el.dataset.template)
+          el.closest<HTMLElement>('[data-meta]')?.removeAttribute('hidden')
         })
         // размер — из заголовков самого файла; пока сборки нет, сервер отвечает 302 на сборку CI — это не наш файл, пропускаем
         return fetch(LINKS.windowsExe, { method: 'HEAD', redirect: 'manual' }).then((head) => {
@@ -219,7 +219,7 @@ const IOS_STEPS = iosInstallSteps(t)
       })
   }
 
-  // iPhone — так же: выпущенная в админке сборка (`/api/updates/ios/release.json`), без неё — версия из сборки сайта.
+  // iPhone — только версия выпущенного файла: старый встроенный манифест не описывает текущую загрузку.
   const iosEls = document.querySelectorAll<HTMLElement>('[data-ios-version]')
   if (iosEls.length > 0 && API_URL) {
     const lang = document.documentElement.lang || 'ru'
@@ -230,11 +230,12 @@ const IOS_STEPS = iosInstallSteps(t)
         if (!ios) return
         iosEls.forEach((el) => {
           if (pickOpen(el)) return
-          el.textContent = (el.dataset.template ?? '{v} ({b})').replace('{v}', ios.version).replace('{b}', String(ios.build))
+          el.textContent = versionText(ios.version, el.dataset.template)
+          el.closest<HTMLElement>('[data-meta]')?.removeAttribute('hidden')
         })
       })
       .catch(() => {
-        /* нет сети — показываем версию из сборки */
+        /* нет сети — версию не показываем */
       })
   }
 
@@ -248,7 +249,7 @@ const IOS_STEPS = iosInstallSteps(t)
         if (!apk) return
         androidEls.forEach((el) => {
           if (pickOpen(el)) return
-          el.textContent = (el.dataset.template ?? '{v} ({b})').replace('{v}', apk.version).replace('{b}', String(apk.build))
+          el.textContent = versionText(apk.version, el.dataset.template)
           el.closest<HTMLElement>('[data-meta]')?.removeAttribute('hidden')
         })
         document.querySelectorAll<HTMLElement>('[data-android-size]').forEach((el) => {

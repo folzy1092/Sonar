@@ -53,8 +53,7 @@ function initPicker(panel: HTMLElement, list: readonly SiteBuild[], lang: string
 
   const show = (b: SiteBuild): void => {
     if (versionEl) {
-      const { template = '{v}', templateShort = template } = versionEl.dataset
-      versionEl.textContent = versionText(b.version, b.build, template, templateShort)
+      versionEl.textContent = versionText(b.version, versionEl.dataset.template)
       versionEl.closest<HTMLElement>('[data-meta]')?.removeAttribute('hidden')
     }
     if (sizeEl) {

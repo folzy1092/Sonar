@@ -24,7 +24,6 @@ interface DownloadStrings {
   lang: Lang
   names: Record<Platform, string>
   version: string
-  versionBuild: string
   unit: string
   currentWord: string
   download: string
@@ -121,7 +120,7 @@ export function initDownload(root: HTMLElement, onSessionLost: () => void): Down
   }
 
   function metaLine(b: SiteBuild): string {
-    const version = versionText(b.version, b.build, s.versionBuild, s.version)
+    const version = versionText(b.version, s.version)
     return [version, dateLabel(b.publishedAt, s.lang), sizeLabel(b.size, s.unit)].filter(Boolean).join(' · ')
   }
 
@@ -195,7 +194,7 @@ export function initDownload(root: HTMLElement, onSessionLost: () => void): Down
     button.className = 'btn btn--primary plat__btn'
     button.href = current.url
     button.setAttribute('download', '')
-    button.setAttribute('aria-label', s.downloadLabel.replace('{name}', name).replace('{version}', current.version))
+    button.setAttribute('aria-label', s.downloadLabel.replace('{name}', name).replace('{version}', versionText(current.version)))
     button.textContent = s.download
 
     const li = document.createElement('li')

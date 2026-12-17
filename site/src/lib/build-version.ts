@@ -1,5 +1,5 @@
-// Версия сборки с номером: сервер и манифесты отдают `0.5.0+12` (semver-метка сборки). Пользователю показываем версию
-// без `+N` — `0.5.0`, а номер сборки — отдельной подписью «сборка 12» (общий вывод для главной и кабинета).
+// Версия сборки с номером: сервер и манифесты отдают 0.5.0+12. Номер остается в данных,
+// но при выводе на сайте показываем только пользовательскую версию.
 
 export interface SplitVersion {
   readonly version: string
@@ -17,11 +17,7 @@ export function splitBuildVersion(raw: string): SplitVersion {
   return { version: m[1], build: Number.isSafeInteger(build) ? build : null }
 }
 
-/**
- * Подпись версии по шаблонам из `t()`: с номером сборки — `withBuild` («версия {v}, сборка {b}»), без — `plain`
- * («версия {v}»). Шаблоны приходят из разметки, чтобы переводы оставались там.
- */
-export function versionText(version: string, build: number | null, withBuild: string, plain: string): string {
-  const template = build === null ? plain : withBuild
-  return template.replace('{v}', version).replace('{b}', build === null ? '' : String(build))
+/** Текст сайта: отображаем версию без метаданных сборки, числа в технических данных не меняются. */
+export function versionText(raw: string, template = '{v}'): string {
+  return template.replace('{v}', () => splitBuildVersion(raw).version)
 }
