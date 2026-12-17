@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 
-from ..builds import FILES as BUILD_FILES, _parse_notes
+from ..builds import FILES as BUILD_FILES, Build, _parse_notes
 from ..config import REPO_DIR, Settings
 from ..posts import Draft
 from ..releases import AUDIENCES, NOTES_MAX, Release, target_label
@@ -30,7 +30,7 @@ def download_url(s: Settings, platform: str) -> str:
     return own or f"{s.site_url.rstrip('/')}/downloads/release/{BUILD_FILES[platform]}"
 
 
-def versions(s: Settings, current: dict | None = None, owner: bool = False) -> Screen:
+def versions(s: Settings, current: dict[str, Build | None] | None = None, owner: bool = False) -> Screen:
     """«Версии»: то, что владелец выпустил на сайте (`builds`, канал «релиз»). Ничего не выпущено — так и пишем, а не прочерк.
     `current` — {платформа: Build | None}. Владельцу — кнопка «Выпустить сборку» (`bot/publishing.py`)."""
     cur = current or {}
@@ -39,7 +39,9 @@ def versions(s: Settings, current: dict | None = None, owner: bool = False) -> S
         b = cur.get(platform)
         if b is None:
             return f"{name}: ещё не выпущено"
-        return f"{name}: <b>{h(b.display_version)}</b>" + (f" ({b.display_build})" if b.platform != "windows" and b.display_build else "")
+        if platform == "windows":
+            return f"{name}: <b>{h(b.display_version)}</b>"
+        return f"{name}: <b>{h(b.version)}</b>" + (f" ({b.build})" if b.build else "")
 
     html = f"{e('versions')} <b>Версии</b>\n" + quote("Скачивай свежие сборки. Выбери платформу:")
     html += quote("\n".join([line("windows", "Windows"), line("ios", "iOS"), line("android", "Android")]), "Актуальные версии")

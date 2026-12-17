@@ -3,6 +3,7 @@ from asyncio import run
 import pytest
 
 from sonar.bot import screens as S
+from sonar.builds import Build
 from sonar.config import Settings
 from sonar.releases import ReleaseError, Releases, check_url, parse_targets, version_from_url, visible_to
 
@@ -82,9 +83,10 @@ def test_screens_render(rels, users):
 
 
 def test_versions_android_only_with_current_build():
-    from types import SimpleNamespace
     s = Settings()
-    build = SimpleNamespace(version="0.1.0", build=14, notes_for=lambda lang: "")
+    build = Build(id=1, platform="android", channel="release", tag="android-build-14", version="0.1.0", build=14,
+                  notes={}, signature=None, file="Sonar.apk", size=1, sha256="test", published_at=0,
+                  published_by="test", revoked=False)
     without = S.versions(s, {"windows": None, "ios": None, "android": None})
     assert [b.text for b in without.kb[0]] == ["Windows", "iPhone"]       # APK не выпущен — ссылка дала бы 404
     assert "Android: скачай APK" not in without.html and "Android: ещё не выпущено" in without.html
