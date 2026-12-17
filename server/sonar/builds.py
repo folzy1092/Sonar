@@ -26,7 +26,7 @@ from urllib.parse import quote, urljoin, urlsplit
 
 import aiohttp
 
-from . import subs, update_keys, update_signing
+from . import release_notes, subs, update_keys, update_signing
 from .db import kv_get, kv_set, now_ms, tx
 
 log = logging.getLogger("sonar.builds")
@@ -100,10 +100,22 @@ class Build:
         """Файлы сборки убрала чистка (`prune`): строка и «Что нового» остались для истории, отдавать нечего (`file = ''`)."""
         return not self.file
 
+    def display_notes(self) -> dict[str, str]:
+        """Публичные мобильные заметки поверх старых записей, без перезаписи базы."""
+        if self.channel != "release" or self.platform not in BUILD_NUMBERED:
+            return self.notes
+        if self.tag == f"{self.platform}-build-{self.build}":
+            notes = release_notes.curated_notes(self.platform, self.version, self.tag)
+            if notes is not None:
+                return notes
+        return {lang: text for lang, text in self.notes.items()
+                if not release_notes.legacy_git_notes(text, self.platform, self.version, self.build)}
+
     def notes_for(self, lang: str) -> str:
         """Описание на языке клиента; нет такого — английское, потом русское."""
         lang = (lang or "").lower()[:2]
-        return self.notes.get(lang) or self.notes.get("en") or self.notes.get("ru", "")
+        notes = self.display_notes()
+        return notes.get(lang) or notes.get("en") or notes.get("ru", "")
 
     def sections_for(self, lang: str, platform: str | None = None) -> dict[str, list[str]]:
         """Описание на языке клиента по разделам `added` / `changed` / `fixed` / `removed`; пусто — в тексте нет «Добавлено:»

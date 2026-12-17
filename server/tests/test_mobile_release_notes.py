@@ -1,0 +1,87 @@
+from dataclasses import replace
+
+from sonar import builds, release_notes
+from test_builds import android_release, client, gh, ios_release, pub  # noqa: F401
+
+
+def legacy(platform, version, build):
+    if platform == "ios":
+        title = f"Sonar {version} ({build}) для iPhone. Ставится через ESign / Feather своей парой P12 + mobileprovision;"
+        footer = "дальше Sonar обновляется сам (Профиль → Автообновление)."
+    else:
+        title = f"Sonar {version} ({build}) для Android. Скачай APK и поставь (разреши установку из этого источника);"
+        footer = "дальше Sonar обновляется сам."
+    raw = f"{title}\n{footer}\n\n- release: технический тестовый заголовок\n- iOS: служебная строка"
+    return {"ru": raw, "en": raw}
+
+
+def test_registry_exact_binding_languages_and_empty_sections(monkeypatch, tmp_path):
+    notes = release_notes.curated_notes("ios", "1.1.0", "ios-build-1484")
+    assert set(notes) == {"ru", "en"}
+    assert "Удалённые треки не возвращаются при перемешивании" in notes["ru"]
+    assert notes["en"].startswith("Fixed:\n")
+    assert "1484" not in notes["ru"] and "Добавлено:" not in notes["ru"] and "Удалено:" not in notes["ru"]
+    assert release_notes.curated_notes("ios", "1.1.0", "ios-build-1485") is None
+    assert release_notes.curated_notes("ios", "1.0.1", "ios-build-1484") is None
+    assert release_notes.curated_notes("android", "1.1.0", "ios-build-1484") is None
+    assert release_notes.curated_notes("android", "1.1.0", "android-build-1484") == {}
+
+    bad = tmp_path / "release-notes.json"
+    monkeypatch.setattr(release_notes, "REGISTRY", bad)
+    try:
+        for content in (None, "invalid", "[]", '{"schema_version":2}', '{"schema_version":true}'):
+            if content is not None:
+                bad.write_text(content, encoding="utf-8")
+            release_notes._load.cache_clear()
+            assert release_notes.curated_notes("ios", "1.1.0", "ios-build-1484") is None
+            assert release_notes.github_body("ios", "1.1.0", "ios-build-1484").startswith("К этому выпуску")
+    finally:
+        release_notes._load.cache_clear()
+
+
+def test_public_feed_history_and_site_use_same_curated_notes(client, con, tmp_path, gh, monkeypatch):
+    ios_tag, apk_tag = "ios-build-1484", "android-build-1484"
+    gh.by_tag[ios_tag] = ios_release(ios_tag, "1.1.0")
+    gh.by_tag[apk_tag] = android_release(apk_tag, "1.1.0")
+    gh.by_tag["ios-build-1476"] = ios_release("ios-build-1476", "1.0.1")
+    gh.by_tag["ios-build-1442"] = ios_release("ios-build-1442", "1.0.0")
+
+    raw = legacy("ios", "1.1.0", 1484)
+    old = pub(con, tmp_path, gh, "ios-build-1442", notes={"ru": "Исправлено:\n- Ручная заметка", "en": "Fixed:\n- Curated note"})
+    pub(con, tmp_path, gh, "ios-build-1476", notes=legacy("ios", "1.0.1", 1476))
+    b = pub(con, tmp_path, gh, ios_tag, notes=raw)
+    apk = pub(con, tmp_path, gh, apk_tag, notes=legacy("android", "1.1.0", 1484))
+
+    ios_feed = "/api/updates/ios/release.json?lang=ru"
+    android_feed = "/api/updates/android/release.json?lang=ru"
+    with monkeypatch.context() as m:
+        m.setattr(builds.Build, "display_notes", lambda self: self.notes)
+        baseline = [client.get(path).json() for path in (ios_feed, android_feed)]
+    new_ios, new_apk = [client.get(path).json() for path in (ios_feed, android_feed)]
+    for before, after in zip(baseline, (new_ios, new_apk)):
+        assert {k: v for k, v in before.items() if k not in ("notes", "sections")} == {
+            k: v for k, v in after.items() if k not in ("notes", "sections")
+        }
+    assert len(new_ios["sections"]["fixed"]) == 2 and len(new_ios["sections"]["changed"]) == 1
+    assert "release:" not in new_ios["notes"]
+    assert new_apk["notes"] == "" and "sections" not in new_apk
+    assert builds.get(con, b.id).notes == raw
+    assert builds.get(con, apk.id).notes == apk.notes
+    assert replace(b, channel="dev").notes_for("ru") == raw["ru"]
+
+    hist = client.get("/api/updates/ios/history?lang=ru").json()["items"]
+    by_build = {row["build"]: row for row in hist}
+    assert by_build[1484]["sections"] == new_ios["sections"]
+    assert by_build[1476]["notes"] == "" and "sections" not in by_build[1476]
+    assert by_build[1442]["notes"] == old.notes["ru"]
+    site = client.get("/api/builds/site").json()
+    assert site["ios"][0]["notes"]["ru"] == new_ios["notes"]
+    assert site["ios"][0]["sections"]["ru"] == new_ios["sections"]
+
+
+def test_manual_notes_with_old_install_heading_are_not_hidden():
+    raw = legacy("ios", "1.0.1", 1476)["ru"]
+    manual = raw.partition("\n\n")[0] + "\n\nИсправлено:\n- Текст автора"
+    assert release_notes.legacy_git_notes(raw, "ios", "1.0.1", 1476)
+    assert not release_notes.legacy_git_notes(manual, "ios", "1.0.1", 1476)
+    assert not release_notes.legacy_git_notes(raw, "android", "1.0.1", 1476)
