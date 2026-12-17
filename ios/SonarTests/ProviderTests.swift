@@ -232,8 +232,64 @@ final class AutoplayTests: XCTestCase {
     func testFreshSimilarAlternatesSeeds() {
         let a = [track("s1"), track("q1"), track("s3"), track("s4", available: false)]
         let b = [track("s1"), track("d1"), track("s5"), track("s6")]
-        let out = Autoplay.freshSimilar([a, b], inQueue: ["q1"], disliked: { $0 == "d1" }, limit: 3)
+        let out = Autoplay.freshSimilar([a, b], inQueue: [track("q1")], disliked: { $0 == "d1" }, limit: 3)
         XCTAssertEqual(out.map(\.ref), ["s1", "s3", "s5"])
+    }
+
+    private func recording(_ ref: String, _ artistRef: String, _ artist: String, _ title: String = "Under Your Spell",
+                           duration: Int = 211_000, available: Bool = true) -> Track {
+        Track(ref: ref, title: title, artist: artist, artists: [ArtistRef(ref: artistRef, name: artist, avatarURL: nil)],
+              album: nil, durationMs: duration, coverURL: nil, url: nil, explicit: false, available: available)
+    }
+
+    func testFreshSimilarSkipsMirrorAndCreditedReuploadOfQueuedRecording() {
+        let original = recording("sc:1", "sca:101", "Artist A")
+        let mirror = recording("ym:1", "yma:101", " artist a ", "Under  Your Spell", duration: 214_000)
+        let reupload = recording("sc:2", "sca:202", "Repost Channel", "Artist A — Under Your Spell")
+        let distinct = recording("ym:2", "yma:303", "Artist B")
+        let next = recording("sc:3", "sca:101", "Artist A", "Other Song")
+        let queue = [original, original, original]
+        let out = Autoplay.freshSimilar([[mirror, next], [reupload, distinct]], inQueue: queue, disliked: { _ in false }, limit: 2)
+        XCTAssertEqual(out.map(\.ref), [next.ref, distinct.ref], "дубли не занимают лимит; сиды ещё чередуются")
+        XCTAssertEqual(queue.map(\.ref), [original.ref, original.ref, original.ref])
+        XCTAssertTrue(Autoplay.freshSimilar([[original]], inQueue: [reupload], disliked: { _ in false }, limit: 2).isEmpty)
+    }
+
+    func testFreshSimilarKeepsDistinctVersionsAndAmbiguousCredits() {
+        let original = recording("sc:1", "sca:101", "Artist A")
+        let kai = recording("sc:4", "sca:101", "Artist A", "Under Your Spell (Kai Remix)")
+        let jay = recording("ym:3", "yma:101", "Artist A", "Under Your Spell (Jay Remix)")
+        let slowed = recording("sc:5", "sca:101", "Artist A", "Under Your Spell (Slowed)")
+        let sameNameOtherArtist = recording("sc:6", "sca:606", "Artist A")
+        let sameArtistOtherDuration = recording("ym:4", "yma:101", "Artist A", duration: 214_001)
+        let unknownDuration = recording("ym:5", "yma:101", "Artist A", duration: 0)
+        let unknownArtist = recording("sc:7", "sca:0", "Artist A")
+        let wrongServiceArtist = recording("ym:7", "sca:101", "Artist A")
+        let unexplainedUploader = recording("sc:8", "sca:202", "Repost Channel")
+        let ambiguousCredit = recording("sc:9", "sca:202", "Repost Channel", "Artist A — Under Your Spell — Extra")
+        let entries = [kai, jay, slowed, sameNameOtherArtist, sameArtistOtherDuration, unknownDuration,
+                       unknownArtist, wrongServiceArtist, unexplainedUploader, ambiguousCredit]
+        let out = Autoplay.freshSimilar([entries], inQueue: [original], disliked: { _ in false }, limit: entries.count)
+        XCTAssertEqual(out.map(\.ref), entries.map(\.ref))
+    }
+
+    func testFreshSimilarKeepsUncorroboratedReuploadsButSkipsMirrorInSameBatch() {
+        let first = recording("sc:10", "sca:202", "Repost Channel", "Artist A - Under Your Spell")
+        let second = recording("sc:11", "sca:303", "Archive", "Artist A – Under Your Spell")
+        let original = recording("sc:1", "sca:101", "Artist A")
+        let mirror = recording("yt:1", "yta:101", "Artist A")
+        XCTAssertEqual(Autoplay.freshSimilar([[first, second]], inQueue: [], disliked: { _ in false }, limit: 10).map(\.ref),
+                       [first.ref, second.ref])
+        XCTAssertEqual(Autoplay.freshSimilar([[original], [mirror]], inQueue: [], disliked: { _ in false }, limit: 10).map(\.ref),
+                       [original.ref])
+    }
+
+    func testFreshSimilarUnavailableOrDislikedRecordingDoesNotBlockPlayableMirror() {
+        let queued = recording("sc:1", "sca:101", "Artist A", available: false)
+        let disliked = recording("yt:1", "yta:101", "Artist A")
+        let mirror = recording("ym:1", "yma:101", "Artist A")
+        XCTAssertEqual(Autoplay.freshSimilar([[queued, disliked, mirror]], inQueue: [queued],
+                                             disliked: { $0 == disliked.ref }, limit: 10).map(\.ref), [mirror.ref])
     }
 
     func testSeeds() {

@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
+import type { Track } from '../lib/api'
 
 vi.mock('./player.svelte', () => ({ player: {} }))
 vi.mock('./my-wave.svelte', () => ({ wave: {}, WAVE_CONTEXT: 'wave' }))
@@ -10,19 +11,69 @@ const { autoplaySeeds, freshSimilar } = await import('./autoplay.svelte')
 
 const tr = (ref: string, available = true) =>
   ({ ref, title: ref, artist: 'a', artists: [], album: null, duration_ms: 1, cover_url: null, url: null, explicit: false, available, plays: null, tags: null }) as never
+const recording = (
+  ref: string, artistRef: string, artist: string, title = 'Under Your Spell', duration_ms = 211_000, available = true,
+): Track => ({
+  ref, title, artist, duration_ms, available, artists: [{ ref: artistRef, name: artist, avatar_url: null }],
+  album: null, cover_url: null, url: null, explicit: false,
+})
 const refs = (l: { ref: string }[]) => l.map((t) => t.ref)
 
 describe('freshSimilar', () => {
   it('чередует сиды, без очереди, 👎, недоступных и повторов, не больше n', () => {
     const a = [tr('s1'), tr('q1'), tr('s3'), tr('s4', false)]
     const b = [tr('s1'), tr('d1'), tr('s5'), tr('s6')]
-    const out = freshSimilar([a, b], new Set(['q1']), (r) => r === 'd1', 3)
+    const out = freshSimilar([a, b], [tr('q1')], (r) => r === 'd1', 3)
     expect(refs(out)).toEqual(['s1', 's3', 's5'])
   })
   it('артисты «Никогда» пропускаются, как 👎', () => {
     const a = [tr('s1'), tr('n1'), tr('s2')]
-    const out = freshSimilar([a], new Set(), () => false, 5, (t) => t.ref.startsWith('n'))
+    const out = freshSimilar([a], [], () => false, 5, (t) => t.ref.startsWith('n'))
     expect(refs(out)).toEqual(['s1', 's2'])
+  })
+  it('убирает зеркало и подписанный перезалив из новых похожих, не занимая лимит', () => {
+    const original = recording('sc:1', 'sca:101', 'Artist A')
+    const mirror = recording('ym:1', 'yma:101', ' artist a ', 'Under  Your Spell', 214_000)
+    const reupload = recording('sc:2', 'sca:202', 'Repost Channel', 'Artist A — Under Your Spell')
+    const distinct = recording('ym:2', 'yma:303', 'Artist B')
+    const next = recording('sc:3', 'sca:101', 'Artist A', 'Other Song')
+    const queue = [original, original, original]
+    expect(refs(freshSimilar([[mirror, next], [reupload, distinct]], queue, () => false, 2))).toEqual([next.ref, distinct.ref])
+    expect(refs(queue)).toEqual([original.ref, original.ref, original.ref])
+    expect(freshSimilar([[original]], [reupload], () => false, 2)).toEqual([])
+  })
+
+  it('сохраняет другие версии, различимых исполнителей и неуверенные совпадения', () => {
+    const original = recording('sc:1', 'sca:101', 'Artist A')
+    const kai = recording('sc:4', 'sca:101', 'Artist A', 'Under Your Spell (Kai Remix)')
+    const jay = recording('ym:3', 'yma:101', 'Artist A', 'Under Your Spell (Jay Remix)')
+    const slowed = recording('sc:5', 'sca:101', 'Artist A', 'Under Your Spell (Slowed)')
+    const sameNameOtherArtist = recording('sc:6', 'sca:606', 'Artist A')
+    const sameArtistOtherDuration = recording('ym:4', 'yma:101', 'Artist A', 'Under Your Spell', 214_001)
+    const unknownDuration = recording('ym:5', 'yma:101', 'Artist A', 'Under Your Spell', 0)
+    const unknownArtist = recording('sc:7', 'sca:0', 'Artist A')
+    const wrongServiceArtist = recording('ym:7', 'sca:101', 'Artist A')
+    const unexplainedUploader = recording('sc:8', 'sca:202', 'Repost Channel')
+    const ambiguousCredit = recording('sc:9', 'sca:202', 'Repost Channel', 'Artist A — Under Your Spell — Extra')
+    const entries = [kai, jay, slowed, sameNameOtherArtist, sameArtistOtherDuration, unknownDuration,
+      unknownArtist, wrongServiceArtist, unexplainedUploader, ambiguousCredit]
+    expect(refs(freshSimilar([entries], [original], () => false, entries.length))).toEqual(refs(entries))
+  })
+
+  it('не склеивает два неподтверждённых перезалива, но не допускает зеркало в том же пакете', () => {
+    const first = recording('sc:10', 'sca:202', 'Repost Channel', 'Artist A - Under Your Spell')
+    const second = recording('sc:11', 'sca:303', 'Archive', 'Artist A – Under Your Spell')
+    const original = recording('sc:1', 'sca:101', 'Artist A')
+    const mirror = recording('yt:1', 'yta:101', 'Artist A')
+    expect(refs(freshSimilar([[first, second]], [], () => false, 10))).toEqual([first.ref, second.ref])
+    expect(refs(freshSimilar([[original], [mirror]], [], () => false, 10))).toEqual([original.ref])
+  })
+
+  it('недоступная или оценённая 👎 запись не блокирует доступное зеркало', () => {
+    const queued = recording('sc:1', 'sca:101', 'Artist A', 'Under Your Spell', 211_000, false)
+    const disliked = recording('yt:1', 'yta:101', 'Artist A')
+    const mirror = recording('ym:1', 'yma:101', 'Artist A')
+    expect(refs(freshSimilar([[queued, disliked, mirror]], [queued], (r) => r === disliked.ref, 10))).toEqual([mirror.ref])
   })
 })
 

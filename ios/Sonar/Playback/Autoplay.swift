@@ -21,18 +21,82 @@ enum Autoplay {
         left <= 0 && remaining > 0 && remaining <= lastCallSec
     }
 
+    /// Ключ записи для автоплея; зеркало в `windows/src/player/autoplay.svelte.ts`.
+    /// Сравниваем полные имена и названия: суффиксы ремиксов, версии и знаки не выкидываем.
+    private struct Recording {
+        struct Key: Hashable {
+            let artist: String
+            let title: String
+        }
+
+        let key: Key
+        let duration: Int
+        let service: ServiceID
+        // nil — явно подписанный перезалив, а не независимо подтверждённое имя артиста.
+        let artistRef: String?
+
+        func matches(_ other: Recording) -> Bool {
+            guard abs(duration - other.duration) <= TrackMatch.maxDurationDiffMs else { return false }
+            switch (artistRef, other.artistRef) {
+            case (nil, nil): return false
+            case let (a?, b?): return service != other.service || a == b
+            default: return true
+            }
+        }
+
+        private static let creditSeparator = Pattern(#"\s+[-–—]\s+"#)
+
+        private static func normalized(_ s: String) -> String {
+            s.precomposedStringWithCanonicalMapping.lowercased().split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        }
+
+        static func keys(for track: Track) -> [Recording] {
+            guard track.durationMs > 0, let source = ServiceRegistry.parse(ref: track.ref),
+                  source.kind == .track, source.info.implemented, source.info.id != .local,
+                  let artist = track.artists.first, let credit = ServiceRegistry.parse(ref: artist.ref),
+                  credit.kind == .artist, credit.info.id == source.info.id,
+                  !artist.ref.hasSuffix(":"), !artist.ref.hasSuffix(":0")
+            else { return [] }
+            let name = normalized(artist.name)
+            let title = normalized(track.title)
+            guard !name.isEmpty, !title.isEmpty else { return [] }
+            let service = source.info.id
+
+            var result = [Recording(key: Key(artist: name, title: title), duration: track.durationMs,
+                                    service: service, artistRef: artist.ref)]
+            if service == .sc {
+                // Только один явный «Артист — Трек». Такой разбор должен подтвердить другой трек
+                // с полным совпадением имени и названия, два предположения друг друга не подтверждают.
+                let parts = creditSeparator.split(title)
+                if parts.count == 2, !parts[0].isEmpty, !parts[1].isEmpty {
+                    result.append(Recording(key: Key(artist: parts[0], title: parts[1]), duration: track.durationMs,
+                                            service: service, artistRef: nil))
+                }
+            }
+            return result
+        }
+    }
+
     /// Похожие для продолжения: списки от разных сидов чередуются; без треков из очереди, 👎, артистов
     /// «Никогда» (`never`), недоступных и повторов; не больше n.
-    static func freshSimilar(_ lists: [[Track]], inQueue: Set<String>, disliked: (String) -> Bool, limit n: Int,
+    /// Дубли записи отсеиваем только из новых похожих, не из самой очереди.
+    static func freshSimilar(_ lists: [[Track]], inQueue: [Track], disliked: (String) -> Bool, limit n: Int,
                              never: (Track) -> Bool = { _ in false }) -> [Track] {
-        var seen = inQueue
+        var seen = Set(inQueue.map(\.ref))
+        var recordings: [Recording.Key: [Recording]] = [:]
+        for track in inQueue where track.available {
+            for key in Recording.keys(for: track) { recordings[key.key, default: []].append(key) }
+        }
         var out: [Track] = []
         let longest = lists.map(\.count).max() ?? 0
         for i in 0 ..< longest where out.count < n {
             for list in lists where i < list.count {
                 let track = list[i]
                 if !track.available || disliked(track.ref) || seen.contains(track.ref) || never(track) { continue }
+                let keys = Recording.keys(for: track)
+                if keys.contains(where: { key in recordings[key.key]?.contains(where: key.matches) == true }) { continue }
                 seen.insert(track.ref)
+                for key in keys { recordings[key.key, default: []].append(key) }
                 out.append(track)
                 if out.count >= n { break }
             }
