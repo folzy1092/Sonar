@@ -4,6 +4,10 @@
 <div class="head"><div>
   <h1>{{ title }}: просмотр данных</h1>
   <p>До {{ max_rows }} строк из {{ max_summaries }} последних сводок за 30 дней. Новые сверху.</p>
+  {% if kind == "blend" %}
+  <p><code>len_s</code> — длительность по плану, не время слышимого наложения.
+    <code>fallback=1</code> — резервный сценарий; такую строку не считайте успешным сведением.</p>
+  {% endif %}
 </div><div class="row">
   <a class="btn ghost" href="{{ BASE }}/audit">Журнал</a>
   <a class="btn ghost" href="{{ BASE }}/telemetry/{{ kind }}.csv" download>Скачать CSV</a>

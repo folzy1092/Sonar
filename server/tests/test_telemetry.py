@@ -524,6 +524,26 @@ def test_admin_telemetry_preview_matches_csv_with_safe_html(con, tmp_path):
             assert "&lt;b&gt;тег&lt;/b&gt;" in r.text and "<b>тег</b>" not in r.text
 
 
+def test_admin_blend_preview_explains_planned_length_without_changing_csv(con, tmp_path):
+    data = summary()
+    data["blend"][0].update(kind="smooth", len_s=32, fallback=True)
+    telemetry.store(con, telemetry.Summary.model_validate(data))
+    c = _admin(con, tmp_path)
+    r = c.get("/admin/telemetry/blend/preview")
+    assert r.status_code == 200
+    assert "длительность по плану, не время слышимого наложения" in r.text
+    assert "<code>fallback=1</code>" in r.text
+    assert "длительность по плану" not in c.get("/admin/telemetry/mix/preview").text
+
+    export = c.get("/admin/telemetry/blend.csv")
+    assert export.text == telemetry.blend_csv(con)
+    header, row = list(csv.reader(io.StringIO(export.text.lstrip("\ufeff"))))
+    assert _preview_rows(r) == [row]
+    assert row[header.index("kind")] == "smooth"
+    assert float(row[header.index("len_s")]) == 32
+    assert row[header.index("fallback")] == "1"
+
+
 @pytest.mark.parametrize("kind", ["mix", "blend"])
 def test_admin_telemetry_preview_is_paginated_and_bounded(con, tmp_path, kind):
     data = summary()
