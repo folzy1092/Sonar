@@ -458,7 +458,7 @@ def test_admin_blend_preview_explains_planned_length_without_changing_csv(con, t
     assert "длительность по плану" not in c.get("/admin/telemetry/mix/preview").text
 
     export = c.get("/admin/telemetry/blend.csv")
-    assert export.text == telemetry.blend_csv(con)
+    assert export.content == ("\ufeff" + telemetry.blend_csv(con)).encode("utf-8")
     header, row = list(csv.reader(io.StringIO(export.text.lstrip("\ufeff"))))
     assert _preview_rows(r) == [row]
     assert row[header.index("kind")] == "smooth"
