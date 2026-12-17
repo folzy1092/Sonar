@@ -20,7 +20,7 @@ from aiogram.types import CallbackQuery, Message
 from .. import build_access, builds, builds_view
 from ..admin import users as admin_users
 from ..admin.web import MESSAGES
-from . import people
+from . import closed_releases, people
 from . import screens as S
 from .emoji import e, h
 
@@ -109,7 +109,8 @@ def _latest(all_builds: list[builds.Build], platform: str, channel: str) -> buil
 
 def _home(ctx) -> S.Screen:
     rows = builds.listing(ctx.accounts.con)
-    return S.builds_home({p: {c: _latest(rows, p, c) for c in builds.CHANNELS} for p in BUILD_PLATFORMS})
+    return S.builds_home({p: {c: _latest(rows, p, c) for c in builds.CHANNELS} for p in BUILD_PLATFORMS},
+                         closed=ctx.settings.bot_closed_candidates_enabled)
 
 
 def _channels(ctx, platform: str) -> S.Screen:
@@ -288,6 +289,13 @@ async def bld_button(q: CallbackQuery, ctx):
     await q.answer()
     edit = lambda s: ctx.shower.edit(q.message, s)  # noqa: E731
     act, _, arg = (q.data or "")[4:].partition(":")
+    if ctx.settings.bot_closed_candidates_enabled:
+        if act in ("gh", "fresh", "pub", "closed"):
+            return await closed_releases.button(ctx, q, edit, act, arg)
+        if act in ("prom", "deep"):
+            return await edit(S.build_failed(closed_releases.USE_CLOSED))
+    elif act == "closed":
+        return await edit(S.build_failed(closed_releases.REVIEW_EXPIRED))
     if (screen := _db_screen(ctx, act, arg)) is not None:
         return await edit(screen)
     if act in ("rev", "del") and builds.TAG_RE.match(arg):

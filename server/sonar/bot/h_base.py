@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 from aiogram import Bot, Router
 from aiogram.exceptions import TelegramBadRequest
@@ -24,6 +25,9 @@ from . import screens as S
 from .emoji import e
 from .support import Support
 from .ui import Screen, Shower
+
+if TYPE_CHECKING:
+    from .closed_releases import ClosedReleases
 
 router = Router()
 LINK_TTL_S = 5 * 60
@@ -77,6 +81,7 @@ class Ctx:
     bot_username: str = "SonarMusicApp"
     updater: Updater | None = None
     github: builds.GitHub | None = None     # выпуск сборок из бота (bot/publishing.py)
+    closed_releases: ClosedReleases | None = None  # источник будущего закрытого тестового контура
 
     def is_owner(self, tg_id: int) -> bool:
         return bool(self.settings.owner_tg_id) and tg_id == self.settings.owner_tg_id

@@ -137,7 +137,7 @@ def _ver(b) -> str:
     return h(b.version) + (f" ({b.build})" if b.build else "")
 
 
-def builds_home(latest: dict) -> Screen:
+def builds_home(latest: dict, *, closed: bool = False) -> Screen:
     """Главный экран сборок: платформа → последняя версия в каждом канале. `latest` — {платформа: {канал: Build | None}}."""
     lines = []
     for p, (name, _) in BUILD_PLATFORMS.items():
@@ -147,10 +147,11 @@ def builds_home(latest: dict) -> Screen:
         lines.append(f"<b>{name}</b>: " + " · ".join(per))
     kb = [[Btn(name, icon, f"bld:list:{p}") for p, (name, icon) in BUILD_PLATFORMS.items() if p in latest],
           [Btn("Бета-тестеры", "key", "bld:tst")],
-          [Btn("Сборки с GitHub", "download", "bld:gh")],
+          [Btn("Закрытые кандидаты" if closed else "Сборки с GitHub", "download", "bld:gh")],
           [Btn("Назад", "back", "adm:menu")]]
     return Screen(html=f"{e('versions')} <b>Сборки</b>\n" + quote("\n".join(lines), "Последние в каналах")
-                  + quote("CI кладёт сборки только в «Только мне». Проверил — «Выдать в бету», потом «Выпустить всем»."), kb=kb)
+                  + quote("Проверь кандидатов с main и выпусти из закрытого списка." if closed else
+                           "CI кладёт сборки только в «Только мне». Проверил — «Выдать в бету», потом «Выпустить всем»."), kb=kb)
 
 
 def builds_channels(platform: str, counts: dict[str, int], latest: dict) -> Screen:

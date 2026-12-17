@@ -11,6 +11,7 @@ from dataclasses import dataclass
 _REPO = "folzy1092/Sonar"
 _SHA = re.compile(r"[0-9a-f]{40}")
 _DIGEST = re.compile(r"[0-9a-f]{64}")
+_VERSION = re.compile(r"[0-9A-Za-z][0-9A-Za-z.+-]{0,31}")
 _STORAGE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")
 _WORKFLOWS = {"windows": ".github/workflows/windows.yml", "ios": ".github/workflows/ios.yml",
               "android": ".github/workflows/android.yml"}
@@ -48,6 +49,8 @@ class MainRunProof:
     run_attempt: int
     tag: str
     fingerprints: tuple[FileFingerprint, ...]
+    version: str
+    published_at: int  # миллисекунды из проверенного контракта артефакта
 
 
 @dataclass(frozen=True)
@@ -58,7 +61,10 @@ class StagedCandidate:
     head_sha: str
     run_id: int
     run_attempt: int
+    run_number: int
     fingerprints: tuple[FileFingerprint, ...]
+    version: str
+    published_at: int  # миллисекунды из проверенного контракта артефакта
 
 
 def _files_match(candidate: StagedCandidate, proof: MainRunProof) -> bool:
@@ -81,7 +87,6 @@ def _main_run(proof: MainRunProof, approved_main_sha: str, workflow: str) -> boo
     return (
         proof.head_sha == approved_main_sha and proof.repository == proof.head_repository == _REPO
         and proof.branch == "main" and proof.event == "push" and proof.workflow == workflow
-        and proof.status == "completed" and proof.conclusion == "success"
         and all(type(value) is int and value > 0 for value in (proof.run_id, proof.run_number, proof.run_attempt))
     )
 
@@ -91,6 +96,10 @@ def _matches(candidate: StagedCandidate, proof: MainRunProof, platform: str) -> 
         candidate.platform == platform and _TAGS[platform].fullmatch(candidate.tag)
         and _STORAGE_ID.fullmatch(candidate.storage_id)
         and candidate.tag == proof.tag and candidate.head_sha == proof.head_sha
+        and candidate.version == proof.version and _VERSION.fullmatch(candidate.version)
+        and type(candidate.published_at) is int and 0 < candidate.published_at <= 253402300799999
+        and candidate.published_at == proof.published_at and candidate.run_number == proof.run_number
+        and (platform != "windows" or candidate.tag == f"windows-v{candidate.version}")
         and candidate.run_id == proof.run_id and candidate.run_attempt == proof.run_attempt
         and _files_match(candidate, proof)
     )
@@ -133,7 +142,8 @@ def select_for_owner(
         if len(top) != 1:
             continue
         proof = top.pop()
-        if (proof.run_id, proof.run_attempt) in disputed_runs or proof.tag in published_tags:
+        if ((proof.run_id, proof.run_attempt) in disputed_runs or proof.tag in published_tags
+                or proof.status != "completed" or proof.conclusion != "success"):
             continue
         matches = {candidate for candidate in candidates if _matches(candidate, proof, platform)}
         if len(matches) == 1:

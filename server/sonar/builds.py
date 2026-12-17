@@ -18,9 +18,11 @@ import re
 import secrets
 import shutil
 import sqlite3
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+from typing import Protocol
 from tempfile import TemporaryDirectory
 from urllib.parse import quote, urljoin, urlsplit
 
@@ -273,6 +275,11 @@ def plan(release: dict) -> Plan:
     if not title:
         raise BuildError("no_version")
     return Plan(platform, title.group(1), int(tag.rsplit("-", 1)[1]), package["url"], int(package.get("size") or 0), None)
+
+
+class ReleaseAssets(Protocol):
+    async def release(self, tag: str) -> dict: ...
+    async def download(self, url: str, dest: Path, limit: int = MAX_BYTES) -> tuple[int, str]: ...
 
 
 class GitHub:
@@ -644,9 +651,10 @@ def prune(con: sqlite3.Connection, data_dir: Path, platform: str, channel: str, 
     return [tag for _, tag in old]
 
 
-async def publish(con: sqlite3.Connection, data_dir: Path, gh: GitHub, tag: str, channel: str,
+async def publish(con: sqlite3.Connection, data_dir: Path, gh: ReleaseAssets, tag: str, channel: str,
                   notes: dict[str, str], admin: str, audience: list[str] | None = None,
-                  minimum: str | None = None, rollout: int | None = None, deep: bool = False) -> Build:
+                  minimum: str | None = None, rollout: int | None = None, deep: bool = False, *,
+                  require_signed: bool = False, before_commit: Callable[[], Awaitable[None]] | None = None) -> Build:
     """Скачать сборку `tag` с GitHub и выпустить в канал. Повторный выпуск того же тега обновляет описание,
     перекачивает файлы и снимает отзыв; дата выпуска не меняется — старая сборка не становится «текущей»."""
     chan = channel_of(channel)
@@ -706,6 +714,10 @@ async def publish(con: sqlite3.Connection, data_dir: Path, gh: GitHub, tag: str,
             except (UnicodeError, update_signing.SigningError):
                 raise BuildError("invalid_artifact_signature") from None
             (stage / ARTIFACT_SIGNATURE).unlink()
+        if require_signed and (signed is None or published != signed["published_at"]):
+            raise BuildError("invalid_artifact_signature")
+        if before_commit is not None:
+            await before_commit()
         rel = f"{chan}/{p.platform}/{tag}/{name}"
         with tx(con):
             previous = con.execute("SELECT sha256, size, published_at FROM update_artifacts WHERE tag = ?", (tag,)).fetchone()

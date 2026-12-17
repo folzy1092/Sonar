@@ -52,6 +52,7 @@ class Settings:
     launch_telemetry_hmac_key: str = field(default="", repr=False)
     # Сторож выпуска (rollout_guard.py): off — не считает, warn — только предупреждения, auto — сам ставит паузу сборки.
     rollout_guard_mode: str = "warn"
+    bot_closed_candidates_enabled: bool = False
     port: int = 8080
     # Админка прячется: свой поддомен и секретный путь (SONAR_ADMIN_HOST, SONAR_ADMIN_PATH). Умолчания — для тестов,
     # что собирают Settings руками (путь «admin», любой хост); `load()` без обоих значений админку выключает (путь "").
@@ -111,6 +112,7 @@ def load(env_file: Path | None = None) -> Settings:
         launch_telemetry_enabled=os.getenv("SONAR_LAUNCH_TELEMETRY_ENABLED", "").strip() == "1",
         launch_telemetry_hmac_key=os.getenv("SONAR_LAUNCH_TELEMETRY_HMAC_KEY", "").strip(),
         rollout_guard_mode=_rollout_guard_mode(os.getenv("SONAR_ROLLOUT_GUARD", "")),
+        bot_closed_candidates_enabled=os.getenv("SONAR_BOT_CLOSED_CANDIDATES", "").strip() == "1",
         port=_int("PORT") or 8080,
     )
     _payments(s)
