@@ -198,6 +198,7 @@ final class TelemetryLiveTests: XCTestCase {
         env.signedIn = true
         live.blendDone(done)
         live.blendFallback(measured)
+        live.saveNow()  // обычная запись отложена, тест намеренно проверяет файл сразу
         let disk = try Data(contentsOf: env.file)
         XCTAssertFalse(String(decoding: disk, as: UTF8.self).contains("synthetic"))
         let roundTrip = try XCTUnwrap(DailySummary.parseStore(disk)["2026-12-13"]?.blend)
