@@ -1,6 +1,9 @@
 import time
 
-from sonar import monitoring
+import pytest
+
+from sonar import backup_jobs, monitoring
+from sonar.db import kv_set
 from test_admin import app, client, logged_in
 
 
@@ -33,3 +36,21 @@ def test_monitor_auth_and_panel_with_samples(app, client, con):
     assert page.status_code == 200
     assert "Последний замер" in page.text and "Загрузки файлов" in page.text and "ГиБ" in page.text
     assert "Резервные копии" in page.text and "<svg" in page.text
+
+
+@pytest.mark.parametrize(
+    ("state", "label"),
+    [
+        (None, "Нет данных"),
+        ("stale", "Давно нет успешной копии"),
+        ("ok", "Сохранена"),
+    ],
+)
+def test_monitor_backup_status(app, client, con, state, label):
+    if state is not None:
+        kv_set(con, backup_jobs.STATE, state)
+    logged_in(client)
+
+    page = client.get("/admin/monitor")
+    assert page.status_code == 200
+    assert f"{label} · последняя копия" in page.text
