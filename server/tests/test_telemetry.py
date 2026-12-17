@@ -332,6 +332,66 @@ def test_admin_downloads(con, tmp_path):
     assert "/telemetry/mix.csv" in page and "/telemetry/blend.csv" in page
 
 
+@pytest.mark.parametrize(("kind", "label"), [
+    ("mix", "Открыть Mix CSV текстом"),
+    ("blend", "Открыть Сведение CSV текстом"),
+])
+def test_admin_telemetry_csv_inline_is_same_export(con, tmp_path, monkeypatch, kind, label):
+    data = summary()
+    data["mix"]["tracks"][0]["genre"] = 'электро, "live"'
+    telemetry.store(con, telemetry.Summary.model_validate(data))
+    telemetry.store(con, telemetry.Summary.model_validate(summary(app_version="after_cap", day=today(-2))))
+    telemetry.store(con, telemetry.Summary.model_validate(summary(app_version="outside_retention", day=today())),
+                    now_ms() - 31 * DAY_MS)
+    monkeypatch.setattr(telemetry, "CSV_MAX_LINES", 1)
+    c = _admin(con, tmp_path)
+    path = f"/admin/telemetry/{kind}.csv"
+
+    download = c.get(path)
+    inline = c.get(path, params={"view": "text"})
+    assert download.status_code == inline.status_code == 200
+    assert download.headers["content-type"] == "text/csv; charset=utf-8"
+    assert download.headers["content-disposition"].startswith("attachment; filename=")
+    assert inline.headers["content-type"] == "text/plain; charset=utf-8"
+    assert inline.headers["content-disposition"] == "inline"
+    assert inline.headers["cache-control"] == "no-store"
+    assert inline.headers["x-content-type-options"] == "nosniff"
+    assert inline.headers["content-security-policy"] == c.get("/admin/audit").headers["content-security-policy"]
+    assert inline.content == download.content
+    assert inline.content.startswith(bytes.fromhex("efbbbf"))
+    assert inline.text.endswith("обрезано на 1\r\n")
+    assert "after_cap" not in inline.text and "outside_retention" not in inline.text
+    if kind == "mix":
+        assert 'электро, ""live""' in inline.text
+
+    journal = c.get("/admin/audit").text
+    assert f'href="{path}?view=text">{label}</a>' in journal
+    assert f'href="{path}" download' in journal
+    assert f'href="/admin/telemetry/{kind}/preview"' in journal
+
+
+def test_admin_telemetry_csv_inline_keeps_guard(con, tmp_path):
+    telemetry.store(con, telemetry.Summary.model_validate(summary(app_version="not_a_public_row")))
+    factory = _admin(con, tmp_path, change_password=False)
+    anon = TestClient(factory.app, base_url="http://testserver")
+    for kind in ("mix", "blend"):
+        path = f"/admin/telemetry/{kind}.csv?view=text"
+        for client, dest in ((anon, "/admin/login"), (factory, "/admin/password")):
+            r = client.get(path, follow_redirects=False)
+            assert r.status_code == 303 and r.headers["location"] == dest
+            assert r.headers["cache-control"] == "no-store"
+            assert "not_a_public_row" not in r.text
+
+
+def test_admin_telemetry_csv_inline_rejects_unexpected_kind_or_mode(con, tmp_path):
+    c = _admin(con, tmp_path)
+    for path in ("/other.csv?view=text", "/mix.csv?view=html", "/mix.csv?view=",
+                 "/blend.csv?view=TEXT", "/blend.csv?view=text&view=text"):
+        r = c.get("/admin/telemetry" + path)
+        assert r.status_code == 404 and r.content == b""
+        assert r.headers["cache-control"] == "no-store"
+
+
 def _preview_rows(response):
     body = response.text.split("<tbody>", 1)[1].split("</tbody>", 1)[0]
     return [[unescape(cell) for cell in re.findall(r"<td>(.*?)</td>", row, re.S)]
