@@ -432,6 +432,9 @@ CREATE TABLE IF NOT EXISTS admin_audit (
   detail        TEXT
 );
 CREATE INDEX IF NOT EXISTS admin_audit_target ON admin_audit(target, at);
+-- Журнал: тот же порядок страниц с фильтром действия и без него, без сортировки всей таблицы.
+CREATE INDEX IF NOT EXISTS admin_audit_recent ON admin_audit(at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS admin_audit_action_recent ON admin_audit(action, at DESC, id DESC);
 -- Суточные обезличенные сводки Mix и сведения (telemetry.py, RELEASE_1.0 §Д): без user_id, IP и User-Agent, хранятся 30 дней.
 CREATE TABLE IF NOT EXISTS telemetry_daily (
   id            INTEGER PRIMARY KEY,

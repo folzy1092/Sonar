@@ -89,7 +89,7 @@ def sub_count(con, uid):
 
 
 def audit_rows(con, action):
-    return con.execute("SELECT * FROM admin_audit WHERE action = ?", (action,)).fetchall()
+    return con.execute("SELECT * FROM admin_audit WHERE action = ? ORDER BY id", (action,)).fetchall()
 
 
 # ---- список, фильтры, поиск ----
