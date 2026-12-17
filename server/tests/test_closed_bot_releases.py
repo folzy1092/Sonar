@@ -250,3 +250,103 @@ def test_review_expiring_during_download_does_not_publish(ctx, con, monkeypatch)
     press(ctx, callback)
     assert source.git.reads and not builds.listing(con)
     assert C.REVIEW_EXPIRED in ctx.shower.shown[-1].html
+
+
+def _drift(ctx, source, kind):
+    controller = ctx.closed_releases
+    if kind == "owner":
+        ctx.is_owner = lambda uid: uid == STRANGER
+    elif kind == "flag":
+        ctx.settings.bot_closed_candidates_enabled = False
+    elif kind == "controller":
+        ctx.closed_releases = C.ClosedReleases(source)
+    elif kind == "adapter":
+        controller.source = FakeClosedSource(("ios",))
+    elif kind == "confirmation":
+        controller.invalidate((OWNER, OWNER, 1))
+    elif kind != "unchanged":
+        raise AssertionError(kind)
+
+
+@pytest.mark.parametrize("kind", ["owner", "flag", "controller", "adapter", "confirmation", "unchanged"])
+def test_authority_is_rechecked_after_final_source_response(ctx, con, monkeypatch, kind):
+    source = attach(ctx, monkeypatch)
+    callback = review(ctx)
+    orig = source.snapshot
+    hit = []
+
+    async def snapshot():
+        answer = await orig()
+        # This is the final metadata refresh, after all candidate files were read.
+        if len(source.git.reads) == 2 and not hit:
+            await asyncio.sleep(0)
+            hit.append(kind)
+            _drift(ctx, source, kind)
+        return answer
+
+    monkeypatch.setattr(source, "snapshot", snapshot)
+    press(ctx, callback)
+    assert hit == [kind]
+    if kind == "unchanged":
+        b, = builds.listing(con)
+        assert b.tag == TAGS["ios"] and b.channel == "release"
+        assert con.execute("SELECT COUNT(*) FROM update_artifacts").fetchone()[0] == 1
+    else:
+        assert not builds.listing(con)
+        assert con.execute("SELECT COUNT(*) FROM update_artifacts").fetchone()[0] == 0
+        assert C.REVIEW_EXPIRED in ctx.shower.shown[-1].html
+
+
+@pytest.mark.parametrize("kind", ["owner", "flag", "controller", "adapter"])
+def test_authority_drift_during_review_produces_no_confirmation(ctx, con, monkeypatch, kind):
+    source = attach(ctx, monkeypatch)
+    orig = source.snapshot
+
+    async def snapshot():
+        answer = await orig()
+        await asyncio.sleep(0)
+        _drift(ctx, source, kind)
+        return answer
+
+    monkeypatch.setattr(source, "snapshot", snapshot)
+    press(ctx, "bld:gh")
+    assert C.REVIEW_EXPIRED in ctx.shower.shown[-1].html
+    assert not any(cb.startswith("bld:closed:") for cb in buttons(ctx.shower.shown[-1]))
+    assert not source.git.reads and not builds.listing(con)
+
+
+def test_closed_callback_disabling_mode_during_answer_never_uses_legacy(ctx, con, monkeypatch):
+    source = attach(ctx, monkeypatch)
+    q = query("bld:fresh:all")
+    q.message.chat.type = "private"
+
+    async def answer(*args, **kwargs):
+        await asyncio.sleep(0)
+        ctx.settings.bot_closed_candidates_enabled = False
+
+    q.answer = answer
+    asyncio.run(P.bld_button(q, ctx))
+    assert C.REVIEW_EXPIRED in ctx.shower.shown[-1].html
+    assert not source.git.reads and not builds.listing(con)
+
+
+def test_closed_confirmation_stops_when_adapter_changes_while_reading_asset(ctx, con, monkeypatch):
+    source = attach(ctx, monkeypatch)
+    callback = review(ctx)
+    source.git.after_read = lambda: _drift(ctx, source, "adapter")
+    press(ctx, callback)
+    assert len(source.git.reads) == 1 and not builds.listing(con)
+    assert C.REVIEW_EXPIRED in ctx.shower.shown[-1].html
+
+
+def test_closed_deep_button_is_visibly_blocked_not_promoted_to_all(ctx, con, monkeypatch):
+    dev = asyncio.run(builds.publish(con, ctx.settings.data_dir, ctx.github, "ios-build-776", "dev",
+                                     {"ru": "тест", "en": "test"}, "ci"))
+    source = attach(ctx, monkeypatch)
+    callback = review(ctx)
+    assert "Для всех. Выпуск только для Deep пока недоступен." in ctx.shower.shown[-1].html
+    assert callback.startswith("bld:closed:")
+    press(ctx, f"bld:deep:{dev.id}")
+    assert C.DEEP_BLOCKED in ctx.shower.shown[-1].html
+    assert all(row.channel != "release" for row in builds.listing(con))
+    assert not source.git.reads

@@ -284,15 +284,26 @@ async def _github(ctx, q, edit, act: str, arg: str):
 
 @router.callback_query(F.data.startswith("bld:"))
 async def bld_button(q: CallbackQuery, ctx):
-    if not ctx.is_owner(q.from_user.id):
+    owner = q.from_user.id
+    if not ctx.is_owner(owner):
         return await q.answer("Только для владельца", show_alert=True)
+    closed_at_entry = ctx.settings.bot_closed_candidates_enabled
+    controller = getattr(ctx, "closed_releases", None) if closed_at_entry else None
+    adapter = getattr(controller, "source", None)
     await q.answer()
     edit = lambda s: ctx.shower.edit(q.message, s)  # noqa: E731
     act, _, arg = (q.data or "")[4:].partition(":")
-    if ctx.settings.bot_closed_candidates_enabled:
+    closed_now = ctx.settings.bot_closed_candidates_enabled
+    if closed_at_entry or closed_now:
         if act in ("gh", "fresh", "pub", "closed"):
+            if (not closed_at_entry or not closed_now or q.from_user.id != owner or not ctx.is_owner(owner)
+                    or getattr(ctx, "closed_releases", None) is not controller
+                    or getattr(controller, "source", None) is not adapter):
+                return await edit(S.build_failed(closed_releases.REVIEW_EXPIRED))
             return await closed_releases.button(ctx, q, edit, act, arg)
-        if act in ("prom", "deep"):
+        if act == "deep":
+            return await edit(S.build_failed(closed_releases.DEEP_BLOCKED))
+        if act == "prom":
             return await edit(S.build_failed(closed_releases.USE_CLOSED))
     elif act == "closed":
         return await edit(S.build_failed(closed_releases.REVIEW_EXPIRED))
