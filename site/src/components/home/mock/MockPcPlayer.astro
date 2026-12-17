@@ -1,0 +1,112 @@
+---
+// Windows build +419: Player.svelte and settings.svelte.ts. The standard view has
+// square art on the left, centered metadata, transport beneath the seek bar and queue below.
+import { useT, type Lang } from '../../../i18n'
+import { tracks, clock } from '../../../lib/player-demo'
+import Icon from '../../Icon.astro'
+interface Props { lang: Lang }
+const { t } = useT(Astro.props.lang)
+const first = tracks[0]
+---
+<div class="wp" role="group" data-player-demo="windows" aria-label={`Windows · ${t('Плеер')}`} aria-describedby="demo-hint"
+  data-start={t('Запустить демо')} data-pause={t('Пауза')}>
+  <div class="top">
+    <div class="art">
+      {tracks.map((tr, i) => <img data-bg={i} hidden={i !== 0} src={`/shots/cv-${tr.art}.jpg`} alt="" width="360" height="360" />)}
+    </div>
+    <div class="controls">
+      <div class="meta" aria-live="polite" aria-atomic="true">
+        <strong data-title>{first.title}</strong>
+        <span class="artist">
+          {tracks.map((tr, i) => <img data-avatar={i} hidden={i !== 0} width="16" height="16" src={tr.avatar} alt="" />)}
+          <span data-artist>{first.artist}</span>
+        </span>
+      </div>
+      <input type="range" min="0" max={first.duration} value="0" step="1" disabled data-seek
+        aria-label={t('Перемотка')} aria-valuetext={clock(0)} />
+      <div class="times" aria-hidden="true"><span data-time>0:00</span><span data-duration>{clock(first.duration)}</span></div>
+      <div class="transport">
+        <span class="optional" aria-hidden="true"><Icon name="mc:more-2-fill" /></span>
+        <span class="optional" aria-hidden="true"><Icon name="mc:repeat-line" /></span>
+        <button type="button" disabled data-prev aria-label={t('Предыдущий трек')}><Icon name="mc:skip-previous-fill" /></button>
+        <button type="button" disabled data-play class="play" aria-label={t('Запустить демо')}>
+          <span data-play-icon><Icon name="mc:play-fill" /></span><span hidden data-pause-icon><Icon name="mc:pause-fill" /></span>
+        </button>
+        <button type="button" disabled data-next aria-label={t('Следующий трек')}><Icon name="mc:skip-forward-fill" /></button>
+        <span class="optional" aria-hidden="true"><Icon name="mc:shuffle-2-line" /></span>
+        <button type="button" disabled data-like aria-pressed="false" aria-label={t('Нравится')}>
+          <span data-heart><Icon name="mc:heart-line" /></span><span data-heart-fill hidden><Icon name="mc:heart-fill" /></span>
+        </button>
+      </div>
+      <div class="extra" aria-hidden="true">
+        <span class="vol"><Icon name="mc:volume-line" size={14} /><i></i></span>
+        <span><Icon name="mc:audio-waveform-line" size={14} /> 1× <Icon name="mc:settings-2-line" size={14} /></span>
+      </div>
+    </div>
+  </div>
+  <div class="queue" role="group" aria-label={t('Очередь демо')}>
+    <span class="context"><Icon name="mc:heart-fill" size={13} />{t('Любимые')}</span>
+    {tracks.map((tr, i) => <button type="button" disabled data-select={i} aria-current={i === 0 ? 'true' : undefined}>
+      <img src={`/shots/cv-${tr.art}.jpg`} width="32" height="32" alt="" />
+      <span><b>{tr.title}</b><small>{tr.artist}</small></span><i>{clock(tr.duration)}</i>
+    </button>)}
+  </div>
+</div>
+
+<style>
+  [hidden] { display: none !important; }
+  .wp { height: 100%; overflow: auto; margin: 0; padding: 2.5cqw; border-radius: 12px; color: #efeff1;
+    background: #101013; font: 14px/1.3 system-ui,sans-serif; text-align: left; }
+  .top { display: grid; grid-template-columns: minmax(0, .8fr) minmax(0,1.3fr); gap: 3cqw; align-items: center; }
+  .art { overflow: hidden; width: 100%; max-width: 290px; aspect-ratio: 1; border-radius: 6%; justify-self: center; background: #222; }
+  .art img { display: block; width: 100%; height: 100%; object-fit: cover; }
+  .controls { min-width: 0; }
+  .meta { display: grid; justify-items: center; text-align: center; gap: 4px; }
+  .meta strong { font-size: clamp(18px,3.8cqw,35px); line-height: 1.15; }
+  .artist, .context, .extra, .extra > span { display: flex; align-items: center; gap: 6px; }
+  .artist { color: #c3c3c7; font-size: clamp(12px,1.8cqw,16px); }
+  .artist img { border-radius: 50%; }
+  button { cursor: pointer; border: 0; color: inherit; background: transparent; padding: 0; font: inherit; }
+  button:disabled,input:disabled { cursor: default; }
+  button:focus-visible,input:focus-visible { outline: 2px solid #fff; outline-offset: 1px; }
+  button:enabled:hover { background-color: #ffffff16; }
+  input { display: block; appearance: none; width: 100%; height: 28px; margin: 4px 0 0; background: transparent; cursor: pointer; }
+  input::-webkit-slider-runnable-track { height: 4px; border-radius: 2px; background: linear-gradient(to right,#e6d9c4 var(--progress,0%),#ffffff30 var(--progress,0%)); }
+  input::-webkit-slider-thumb { appearance: none; width: 10px; height: 10px; margin-top: -3px; border-radius: 50%; background: #eee; }
+  input::-moz-range-track { height: 4px; border-radius: 2px; background: #ffffff30; }
+  input::-moz-range-progress { height: 4px; background: #e6d9c4; }
+  input::-moz-range-thumb { width: 9px; height: 9px; background: white; border: 0; }
+  .times { display: flex; justify-content: space-between; font: 11px/1 ui-monospace,monospace; color: #bfbfc4; }
+  .transport, .extra > span, .queue { border: 1px solid #ffffff0f; background: #ffffff08; border-radius: 12px; }
+  .transport { display: flex; justify-content: space-around; align-items: center; gap: 2px; padding: 4px; margin-top: 9px; }
+  .transport button { width: clamp(32px,5cqw,44px); height: clamp(32px,5cqw,44px); border-radius: 50%; display: grid; place-items: center; }
+  .transport button span { display: grid; place-items: center; }
+  .transport .play { color: #161619; background: #eee; }
+  .transport .play:hover { background: white; }
+  .transport button[aria-pressed=true] { color: #ffaecb; }
+  .optional { color: #aaa; }
+  .optional :global(svg) { width: 15px; }
+  .extra { gap: 8px; margin-top: 7px; color: #bdbdc1; font-size: 11px; }
+  .extra > span { justify-content: space-around; flex: 1; padding: 6px; }
+  .vol i { height: 3px; width: 65%; background: linear-gradient(to right,#aaa 75%,#333 75%); border-radius: 5px; }
+  .queue { display: grid; padding: 8px; margin-top: 2.6cqw; }
+  .context { justify-self: start; font-size: 12px; margin: 1px 5px 5px; }
+  .queue button { display: flex; align-items: center; gap: 9px; text-align: left; padding: 4px 8px; min-height: 40px; border-radius: 6px; }
+  .queue button[aria-current] { background: #ffffff12; }
+  .queue img { border-radius: 4px; }
+  .queue button span { display: grid; }
+  .queue small, .queue i { color: #c4c4c6; font-size: 11px; }
+  .queue i { margin-left: auto; font-style: normal; font-variant-numeric: tabular-nums; }
+  @container (max-width: 560px) {
+    .top { grid-template-columns: minmax(0, .7fr) minmax(0, 1fr); gap: 10px; }
+    .optional { display: none; }
+    .extra { display: none; }
+    .queue button { min-height: 44px; }
+  }
+  @container (max-width: 410px) {
+    .top { grid-template-columns: 1fr; gap: 6px; }
+    .art { width: 100px; }
+    .transport button { width: 44px; height: 44px; }
+    .queue { margin-top: 8px; }
+  }
+</style>

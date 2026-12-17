@@ -11,6 +11,13 @@ describe('silent showcase', () => {
     d.step(1); expect(d.liked).toBe(true); d.like(); expect(d.liked).toBe(false)
     expect(createDemo().liked).toBe(false)
   })
+  it('keeps the Windows and iPhone previews independent', () => {
+    const phone = createDemo(), windows = createDemo()
+    windows.step(1); windows.like(); windows.toggle(); windows.tick()
+    expect(phone.index).toBe(0); expect(phone.liked).toBe(false)
+    expect(phone.playing).toBe(false); expect(phone.seconds).toBe(0)
+    phone.step(1); expect(phone.liked).toBe(false); expect(windows.liked).toBe(true)
+  })
   it('clamps a seek, advances at the end, and stops at the last track', () => {
     const d = createDemo(); d.seek(-5); expect(d.seconds).toBe(0); d.seek(Infinity); expect(d.seconds).toBe(0)
     d.seek(99999); expect(d.seconds).toBe(d.track.duration); d.toggle(); d.tick()

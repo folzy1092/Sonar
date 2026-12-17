@@ -1,5 +1,5 @@
 ---
-// Interactive iPhone player beside the two read-only home views.
+// Two independent silent players; the iPhone home view is an optional reference.
 import { useT, type Lang } from '../../i18n'
 import MockPc from './mock/MockPc.astro'
 import MockPhoneHome from './mock/MockPhoneHome.astro'
@@ -24,9 +24,9 @@ const { t } = useT(lang)
     <div class="shots__stage" data-reveal style="--i: 1" role="group"
       aria-label={t('Экраны Sonar: главная на компьютере, главная и плеер на iPhone')}>
       <div class="shots__phone shots__player"><MockPhonePlayer lang={lang} /></div>
-      <div class="shots__reference" aria-hidden="true">
+      <div class="shots__reference">
         <MockPc lang={lang} />
-        <div class="shots__phone shots__home"><MockPhoneHome lang={lang} /></div>
+        <details class="shots__extra"><summary>iPhone · {t('Главная')}</summary><div class="shots__phone shots__home" aria-hidden="true"><MockPhoneHome lang={lang} /></div></details>
       </div>
     </div>
   </div>
@@ -34,6 +34,9 @@ const { t } = useT(lang)
 
 <script>
   import { mountField } from '../../scripts/sonar-field'
+
+  import { mountDemo } from '../../scripts/player-demo'
+  document.querySelectorAll<HTMLElement>('[data-player-demo]').forEach(mountDemo)
 
   // не `data-field`: эти холсты монтирует `Hero.astro`
   document.querySelectorAll<HTMLCanvasElement>('.shots__stage canvas[data-mock-field]').forEach(mountField)
@@ -46,8 +49,10 @@ const { t } = useT(lang)
   .demo-hint { color: var(--text-2); margin: 12px 0 0; max-width: 46ch; }
   .shots__stage { display: grid; align-items: center; grid-template-columns: minmax(0, 1fr) clamp(255px, 30vw, 350px); gap: clamp(18px, 3vw, 48px); }
   .shots__player { grid-column: 2; grid-row: 1; width: 100%; }
-  .shots__reference { grid-column: 1; grid-row: 1; position: relative; min-width: 0; padding: 0 6% 12% 0; }
-  .shots__home { width: 26%; position: absolute; right: 0; bottom: 0; }
+  .shots__reference { grid-column: 1; grid-row: 1; position: relative; min-width: 0;  }
+  .shots__extra { margin-top: 12px; font-size: 13px; color: var(--text-2); }
+  .shots__extra summary { width: fit-content; cursor: pointer; min-height: 32px; }
+  .shots__home { width: min(230px,70%); margin-top: 6px; }
   .shots__phone {
     aspect-ratio: 590 / 1207;
     overflow: hidden;
@@ -71,9 +76,9 @@ const { t } = useT(lang)
   :global(.mk-cv--10) { background-image: url('/shots/cv-10.jpg'); }
   :global(.mk-cv--fav) { background: linear-gradient(135deg, #6a6a76, #2a2a31); }
 
-  @media (max-width: 719px) {
+  @media (max-width: 899px) {
     .shots__stage { display: flex; flex-direction: column; gap: 30px; }
     .shots__player { width: min(100%, 340px); }
-    .shots__reference { width: 100%; }
+    .shots__reference { width: 100%; max-width: 720px; }
   }
 </style>
