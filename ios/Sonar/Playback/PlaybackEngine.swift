@@ -1204,7 +1204,8 @@ final class PlaybackEngine {
                 }
                 playable = again
             }
-            guard token == self.loadToken, self.currentItem === currentItem, self.preloaded == nil, self.outgoing == nil else { return }
+            guard token == self.loadToken, self.currentItem === currentItem, self.preloaded == nil, self.outgoing == nil,
+                  self.sleep?.isEndOfTrack != true else { return }
             self.preloadFailure = nil
             let source = playable.source
             let item = self.makeItem(source)
@@ -1291,27 +1292,30 @@ final class PlaybackEngine {
 
     private func itemEnded(_ id: ObjectIdentifier?) {
         guard let id, let currentItem, ObjectIdentifier(currentItem) == id else { return }
-        // A доиграл посреди сведения — сразу на B
-        if blend.isActive && blend.finishNow() { return }
+        let end = QueueMath.naturalEnd(pos: pos, length: order.count, repeat: loopMode, sleepAtEnd: sleep?.isEndOfTrack == true)
+        // A доиграл посреди сведения — на B, если таймер не попросил остановиться.
+        if sleep?.isEndOfTrack != true, blend.isActive && blend.finishNow() { return }
         finishPlay(skipped: false)
-        if loopMode == .one {
-            seek(to: 0)
-            player.playImmediately(atRate: rate)
-            return
-        }
-        // таймер сна «конец трека»: следующий — на паузе
-        if sleep?.isEndOfTrack == true {
+        switch end {
+        case let .pause(target):
             sleep = nil
+            blend.abort()
             dropPreload()
-            if let target = QueueMath.nextPos(pos, length: order.count, repeat: loopMode, manual: false) {
+            if let target, target != pos {
                 pos = target
                 load(autoplay: false)
             } else {
                 player.pause()
                 seek(to: 0)
-                queueEnded = true
+                queueEnded = target == nil
             }
             return
+        case .replay:
+            seek(to: 0)
+            player.playImmediately(atRate: rate)
+            return
+        case .advance:
+            break
         }
         if let next = preloaded {
             preloaded = nil

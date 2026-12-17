@@ -41,6 +41,18 @@ enum QueueMath {
         return (sorted, newPos)
     }
 
+    enum NaturalEnd: Equatable {
+        case pause(at: Int?)
+        case replay
+        case advance
+    }
+
+    /// «До конца трека» гасит воспроизведение даже при повторе одного; сам режим повтора не меняется.
+    static func naturalEnd(pos: Int, length: Int, repeat mode: RepeatMode, sleepAtEnd: Bool) -> NaturalEnd {
+        if sleepAtEnd { return .pause(at: nextPos(pos, length: length, repeat: mode, manual: false)) }
+        return mode == .one ? .replay : .advance
+    }
+
     /// Следующая позиция в порядке. manual — нажали «вперёд» (повтор трека не держит). nil — очередь кончилась.
     static func nextPos(_ pos: Int, length: Int, repeat mode: RepeatMode, manual: Bool) -> Int? {
         guard length > 0 else { return nil }
