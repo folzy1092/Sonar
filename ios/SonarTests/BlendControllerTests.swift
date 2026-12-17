@@ -44,6 +44,10 @@ private final class FakeDeck: BlendDeckControl {
     var speedError = 1.0
     /// `blendCue` сразу отвечает «не вышел» (в том же вызове).
     var cueFails = false
+    /// The media clock may advance without a renderer reporting PCM.
+    var suppressOutput = false
+    private var renderedThisTick = false
+    private(set) var nonemptyPrograms = 0
     private(set) var seeks = 0
     private var time = 0.0
     private var frozen = 0.0
@@ -82,11 +86,15 @@ private final class FakeDeck: BlendDeckControl {
 
     var gain: Double { automation.current.gain }
 
+    func outputConfirmed() -> Bool { renderedThisTick && !suppressOutput && !isPaused }
+
     func play() {
         if isPaused { startWait = startDelaySec }
+        renderedThisTick = false
         isPaused = false
     }
-    func pause() { isPaused = true }
+
+    func pause() { isPaused = true; renderedThisTick = false }
 
     /// Сдвинуть время файла без перемотки (дрейф): не считается перемоткой.
     func nudge(_ sec: Double) { time += sec }
@@ -94,6 +102,7 @@ private final class FakeDeck: BlendDeckControl {
     func stall(_ sec: Double) { frozen = sec }
 
     func blendStart(_ program: BlendDeckProgram?, echoDelaySec: Double) {
+        if program != nil { nonemptyPrograms += 1 }
         automation.start(program)
         // как `BlendDeckDSP`: новая программа сразу со своего значения, B не хлопает на старте
         _ = automation.step(ms: currentTime * 1000, dt: 0)
@@ -144,6 +153,7 @@ private final class FakeDeck: BlendDeckControl {
 
     func tick(_ dt: Double) {
         clock += dt
+        renderedThisTick = false
         if let p = pending, clock >= p.due - 1e-9 {
             pending = nil
             dipped = false
@@ -158,6 +168,7 @@ private final class FakeDeck: BlendDeckControl {
                 startWait -= dt
             } else {
                 time += dt * rate * speedError
+                renderedThisTick = true
             }
         }
         _ = automation.step(ms: currentTime * 1000, dt: dt)
@@ -200,6 +211,7 @@ private final class Rig: BlendHost {
     private(set) var notes: [String] = []
     private(set) var promoted: [(deck: FakeDeck, listenedMs: Double)] = []
     private(set) var released: [FakeDeck] = []
+    private(set) var plainNext: [FakeDeck] = []
     /// События перехода (`blendEvent`): имя, поля и ID перехода на момент события.
     private(set) var events: [(name: String, extra: String, id: String)] = []
     /// Имена событий и отпускания деков (`release:A` / `release:B`) в том порядке, в каком они пришли.
@@ -271,6 +283,13 @@ private final class Rig: BlendHost {
         d.pause()
         released.append(d)
         timeline.append(d === deckA ? "release:A" : "release:B")
+    }
+
+    func preparePlainNext(_ deck: any BlendDeckControl) {
+        let d = deck as! FakeDeck
+        d.pause()
+        d.currentTime = 0
+        plainNext.append(d)
     }
 
     func hold(_ on: Bool) { held.append(on) }
@@ -617,6 +636,7 @@ final class BlendControllerTests: XCTestCase {
         let s = Rig()
         try s.toPreroll()
         try s.until { s.bPlaying }
+        try s.untilRolling(try XCTUnwrap(s.deckB))
         XCTAssertTrue(s.ctl.finishNow())
         XCTAssertEqual(s.promoted.count, 1)
         XCTAssertEqual(s.deckA.ramps.last, .gain(0, seconds: BlendController.cancelSec))
@@ -626,6 +646,87 @@ final class BlendControllerTests: XCTestCase {
         s.advance(0.25, player: false)
         XCTAssertTrue(s.released.contains { $0 === s.deckA })
         XCTAssertTrue(s.deckA.isPaused)
+    }
+
+    func testClockMovesWithoutOutputKeepsAAndFallsBackOnce() throws {
+        let s = Rig()
+        try s.toPreroll()
+        try s.until { s.bPlaying }
+        let b = try XCTUnwrap(s.deckB)
+        b.suppressOutput = true
+        let cue = b.currentTime
+        b.nudge(0.5) // A seek or player clock is not rendered sound.
+        s.advance(0.3)
+        XCTAssertGreaterThan(b.currentTime, cue + 0.49)
+        XCTAssertEqual(s.deckA.nonemptyPrograms, 0)
+        XCTAssertEqual(s.deckA.gain, 1)
+        XCTAssertTrue(s.promoted.isEmpty)
+
+        try s.until(maxSec: 2) { !s.plainNext.isEmpty }
+        XCTAssertEqual(s.ctl.phase, .fallback)
+        XCTAssertEqual(s.plainNext.count, 1)
+        XCTAssertTrue(s.plainNext.first === b)
+        XCTAssertTrue(b.isPaused)
+        XCTAssertEqual(b.currentTime, 0)
+        XCTAssertTrue(s.released.isEmpty)
+        b.suppressOutput = false // A later old callback cannot promote it.
+        s.advance(2)
+        XCTAssertTrue(s.promoted.isEmpty)
+        XCTAssertEqual(s.plainNext.count, 1)
+        XCTAssertFalse(s.deckA.isPaused)
+    }
+
+    func testFreshOutputArmsAOnceAfterAClockOnlyStart() throws {
+        let s = Rig()
+        try s.toPreroll()
+        try s.until { s.bPlaying }
+        let b = try XCTUnwrap(s.deckB)
+        b.suppressOutput = true
+        b.nudge(0.01)
+        s.advance(0.3)
+        XCTAssertEqual(s.deckA.nonemptyPrograms, 0)
+        b.suppressOutput = false
+        try s.until(maxSec: 0.3) { s.deckA.nonemptyPrograms == 1 }
+        try s.until { !s.promoted.isEmpty }
+        XCTAssertEqual(s.deckA.nonemptyPrograms, 1)
+        XCTAssertEqual(s.promoted.count, 1)
+        XCTAssertTrue(s.plainNext.isEmpty)
+    }
+
+    func testNaturalEndDoesNotWaitForUnconfirmedOutputOrReleaseAAgain() throws {
+        let s = Rig()
+        try s.toPreroll()
+        try s.until { s.bPlaying }
+        let b = try XCTUnwrap(s.deckB)
+        XCTAssertFalse(s.ctl.finishNow(naturalEnd: true))
+        XCTAssertFalse(s.ctl.finishNow(naturalEnd: true))
+        XCTAssertEqual(s.plainNext.count, 1)
+        XCTAssertTrue(s.plainNext.first === b)
+        XCTAssertTrue(s.promoted.isEmpty)
+        XCTAssertTrue(s.released.isEmpty)
+        XCTAssertEqual(s.deckA.nonemptyPrograms, 0)
+    }
+
+    func testRouteChangeInvalidatesUnconfirmedDeckBeforeDelayedPCM() throws {
+        let s = Rig()
+        try s.toPreroll()
+        try s.until { s.bPlaying }
+        s.ctl.invalidateHandoff("смена_выхода")
+        s.advance(2)
+        XCTAssertEqual(s.plainNext.count, 1)
+        XCTAssertTrue(s.promoted.isEmpty)
+        XCTAssertEqual(s.deckA.nonemptyPrograms, 0)
+    }
+
+    func testRenderGateRejectsPrerollOldBlocksAndStalledCallbacks() {
+        var gate = BlendRenderGate()
+        XCTAssertFalse(gate.accept(block: 100, age: 0.01))
+        XCTAssertFalse(gate.accept(block: 100, age: 0.03))
+        XCTAssertFalse(gate.accept(block: 101, age: 0.26))
+        XCTAssertTrue(gate.accept(block: 102, age: 0.01))
+        gate.reset()
+        XCTAssertFalse(gate.accept(block: 102, age: 0.01))
+        XCTAssertTrue(gate.accept(block: 103, age: 0.02))
     }
 
     func testNextAfterPromoteAbortRestsBothChains() throws {
@@ -1083,9 +1184,9 @@ final class BlendControllerTests: XCTestCase {
             if finish {
                 // у «Эха» передача дека близко к старту B: finishNow — сразу после старта, пока дек не передан
                 try s.until { s.bPlaying }
-                s.advance(step)
-                XCTAssertTrue(s.promoted.isEmpty)
                 b = try XCTUnwrap(s.deckB)
+                try s.untilRolling(b)
+                XCTAssertTrue(s.promoted.isEmpty)
                 let writes = b.rateWrites
                 XCTAssertTrue(s.ctl.finishNow())
                 s.advance(2, player: false)
