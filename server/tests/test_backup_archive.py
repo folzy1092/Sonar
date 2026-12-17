@@ -19,12 +19,18 @@ from sonar.bot import restore
 def age_keys(tmp_path):
     if not shutil.which("age") or not shutil.which("age-keygen"):
         pytest.skip("age and age-keygen are required for an encrypted round trip")
+    # age 1.4 switched the default to PQ; Sonar currently supports classic X25519 recipients.
+    help_text = subprocess.run(["age-keygen", "--help"], check=False, stdout=subprocess.PIPE,
+                               stderr=subprocess.STDOUT, text=True).stdout
+    keygen = ["age-keygen", "-pq=false"] if "-pq=false" in help_text else ["age-keygen"]
     identities = [tmp_path / "identity-a", tmp_path / "identity-b", tmp_path / "identity-other"]
     recipients = []
     for identity in identities:
-        subprocess.run(["age-keygen", "-o", str(identity)], check=True, stdout=subprocess.DEVNULL,
+        subprocess.run([*keygen, "-o", str(identity)], check=True, stdout=subprocess.DEVNULL,
                        stderr=subprocess.DEVNULL)
-        recipients.append(subprocess.check_output(["age-keygen", "-y", str(identity)], text=True).strip())
+        recipient = subprocess.check_output(["age-keygen", "-y", str(identity)], text=True).strip()
+        assert backup_archive.RECIPIENT.fullmatch(recipient), "Expected a classic X25519 age recipient"
+        recipients.append(recipient)
     return identities, tuple(recipients)
 
 
