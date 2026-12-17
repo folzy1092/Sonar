@@ -1,121 +1,179 @@
 ---
-// Construction mirrors the released iOS client at ios-build-1476: PlayerPrefs.swift
-// (large, left, normal, circle) and FullPlayerView.swift (context, next chip, transport,
-// five-item capsule). A silent, local interaction model, not an embedded audio player.
+// Макет iPhone «Плеер» кодом (RELEASE_1.0 §С1) — по настоящему экрану `FullPlayerView`, вид «Большой»: обложка на
+// весь экран, от названия вниз под ней проявляется её размытая копия (`FullPlayerView.background`); шапка (свернуть, чип «откуда играет», ⋮); название, исполнитель с аватаром,
+// плашка качества, строка текста; полоска, время, «Далее»; капсула транспорта и две капсулы-группы.
+// Размеры — доли ширины (`--u` = 1/300). Декоративный: родитель — `aria-hidden`. Трек и обложка настоящие.
 import { useT, type Lang } from '../../../i18n'
-import { tracks, clock } from '../../../lib/player-demo'
 import Icon from '../../Icon.astro'
-interface Props { lang: Lang }
-const { t } = useT(Astro.props.lang)
-const first = tracks[0]
+
+interface Props {
+  lang: Lang
+}
+
+const { lang } = Astro.props
+const { t } = useT(lang)
 ---
-<div class="phone" data-player-demo="iphone" role="group" aria-label={`iPhone · ${t('Плеер')}`} aria-describedby="demo-hint"
-  data-start={t('Запустить демо')} data-pause={t('Пауза')}>
-  {tracks.map((tr, i) => <img class="backdrop" data-bg={i} src={`/shots/cv-${tr.art}.jpg`} alt="" width="360" height="360" hidden={i !== 0} />)}
-  <div class="shade" aria-hidden="true"></div>
+
+<div class="ph">
+  <div class="art mk-cv mk-cv--4"></div>
+  <div class="art art--blur mk-cv mk-cv--4"></div>
+  <div class="shade"></div>
+
   <div class="top">
-    <span aria-hidden="true"><Icon name="mc:down-line" /></span>
-    <button class="context" type="button" disabled data-queue aria-haspopup="dialog" aria-label={t('Очередь демо')}>
-      <Icon name="mc:heart-fill" size={16} /> {t('Любимые')}
-    </button>
-    <span aria-hidden="true"><Icon name="mc:more-2-fill" /></span>
+    <span class="top__btn"><span class="ic"><Icon name="mc:down-line" size={28} /></span></span>
+    <span class="chip">
+      <span class="ic ic--s"><Icon name="mc:heart-fill" size={14} /></span>
+      <span>{t('Любимые')}</span>
+      <span class="ic ic--xs ic--dim"><Icon name="mc:down-line" size={12} /></span>
+    </span>
+    <span class="top__btn"><span class="ic"><Icon name="mc:more-2-fill" size={26} /></span></span>
   </div>
-  <div class="lower">
-    <button class="next" type="button" disabled data-queue aria-haspopup="dialog" aria-label={t('Очередь демо')}>
-      {tracks.map((tr, i) => <img data-chip-cover={i} hidden={i !== 1} src={`/shots/cv-${tr.art}.jpg`} width="18" height="18" alt="" />)}
-      {t('Далее')}: <span data-next-title>{tracks[1].title}</span>
-    </button>
-    <div class="meta" aria-live="polite" aria-atomic="true">
-      <strong data-title>{first.title}</strong>
-      <span class="artist">
-        {tracks.map((tr, i) => <img data-avatar={i} hidden={i !== 0} width="20" height="20" src={tr.avatar} alt="" />)}
-        <span data-artist>{first.artist}</span>
-      </span>
+
+  <div class="low">
+    <div class="meta">
+      <b class="title">thunderbird</b>
+      <span class="artist"><img src="/shots/av-onda.jpg" alt="" width="20" height="20" decoding="async" />ONDA ANDAR</span>
+      <span class="quality">AAC 160</span>
     </div>
-    <div class="seek">
-      <input type="range" min="0" max={first.duration} value="0" step="1" disabled data-seek
-        aria-label={t('Перемотка')} aria-valuetext={clock(0)} />
-      <div class="times" aria-hidden="true"><span data-time>0:00</span><span data-duration>{clock(first.duration)}</span></div>
+
+    <p class="peek">Птицей улечу, когда вернусь, не знаю</p>
+
+    <span class="track"><span class="track__fill"></span></span>
+    <div class="times">
+      <i>1:40</i>
+      <span class="next"><span class="next__cv mk-cv mk-cv--6"></span><em>badger</em><u>{t('Далее')}</u></span>
+      <i>2:06</i>
     </div>
+
     <div class="transport">
-      <span class="sub-icon" aria-hidden="true"><Icon name="mc:repeat-line" /></span>
-      <button type="button" data-prev disabled aria-label={t('Предыдущий трек')}><Icon name="mc:skip-previous-fill" /></button>
-      <button type="button" data-play disabled class="play" aria-label={t('Запустить демо')}>
-        <span data-play-icon><Icon name="mc:play-fill" /></span><span data-pause-icon hidden><Icon name="mc:pause-fill" /></span>
-      </button>
-      <button type="button" data-next disabled aria-label={t('Следующий трек')}><Icon name="mc:skip-forward-fill" /></button>
-      <span class="sub-icon" aria-hidden="true"><Icon name="mc:shuffle-2-line" /></span>
+      <span class="tg"><span class="ic"><Icon name="mc:repeat-line" size={24} /></span></span>
+      <span class="sk"><span class="ic"><Icon name="mc:skip-previous-fill" size={30} /></span></span>
+      <span class="play"><span class="ic"><Icon name="mc:pause-fill" size={34} /></span></span>
+      <span class="sk"><span class="ic"><Icon name="mc:skip-forward-fill" size={30} /></span></span>
+      <span class="tg"><span class="ic"><Icon name="mc:shuffle-2-line" size={24} /></span></span>
     </div>
-    <div class="capsule">
-      <button type="button" data-like disabled aria-pressed="false" aria-label={t('Нравится')}>
-        <span data-heart><Icon name="mc:heart-line" /></span><span data-heart-fill hidden><Icon name="mc:heart-fill" /></span>
-      </button>
-      <span aria-hidden="true"><Icon name="mc:add-line" /></span><span aria-hidden="true">T</span>
-      <span aria-hidden="true"><Icon name="mc:settings-2-line" /></span><span aria-hidden="true">1×</span>
+
+    <div class="groups">
+      <div class="group">
+        <span class="gb"><span class="ic"><Icon name="mc:heart-fill" size={22} /></span></span>
+        <span class="gb"><span class="ic"><Icon name="mc:add-line" size={22} /></span></span>
+      </div>
+      <div class="group">
+        <span class="gb"><span class="ic"><Icon name="mc:text-line" size={22} /></span></span>
+        <span class="gb"><span class="ic"><Icon name="mc:settings-2-line" size={22} /></span></span>
+        <span class="gb"><span class="ic"><Icon name="mc:transfer-3-line" size={22} /></span></span>
+      </div>
     </div>
   </div>
-  <dialog aria-labelledby="demo-queue-title">
-    <h3 id="demo-queue-title">{t('Очередь демо')}</h3>
-    <div class="list">
-      {tracks.map((tr, i) => <button type="button" data-select={i} aria-current={i === 0 ? 'true' : undefined}>
-        <img src={`/shots/cv-${tr.art}.jpg`} width="40" height="40" alt="" />
-        <span><b>{tr.title}</b><small>{tr.artist}</small></span><i>{clock(tr.duration)}</i>
-      </button>)}
-    </div>
-    <form method="dialog"><button class="close" type="submit">{t('Закрыть')}</button></form>
-  </dialog>
 </div>
 
-
-
 <style>
-  .phone { position: relative; isolation: isolate; display: flex; flex-direction: column; height: 100%; color: #f5f5f5; background: #101015; container-type: inline-size; font-family: system-ui, sans-serif; }
-  [hidden] { display: none !important; }
-  .backdrop, .shade { position: absolute; inset: 0; width: 100%; height: 100%; z-index: -2; object-fit: cover; }
-  .shade { z-index: -1; background: linear-gradient(180deg,#0007 0%,transparent 34%,#060609ae 60%,#08080af5 100%); }
-  button { cursor: pointer; border: 0; padding: 0; background: transparent; color: inherit; font: inherit; }
-  button:disabled, input:disabled { cursor: default; }
-  button:focus-visible, input:focus-visible { outline: 3px solid #fff; outline-offset: 2px; box-shadow: 0 0 0 5px #121218; }
-  button:enabled:hover { filter: brightness(1.2); }
-  .top, .transport, .capsule, .times, .next, .artist { display: flex; align-items: center; }
-  .top { justify-content: space-between; padding: 10cqw 4cqw 0; }
-  .top > span { display: grid; place-items: center; width: 32px; }
-  .context, .next { min-height: 32px; border-radius: 100px; padding: 0 12px; background: #17171bd9; font-size: clamp(11px,3.35cqw,14px); gap: 5px; }
-  .context { display: flex; align-items: center; justify-content: center; font-weight: 600; }
-  .lower { margin-top: auto; margin-bottom: 7.5cqw; }
-  .next { margin: 0 auto 3.5cqw; }
-  .next img, .artist img { object-fit: cover; border-radius: 4px; }
-  .meta, .seek, .transport { margin-inline: 6.15cqw; }
-  .meta { display: grid; gap: .8cqw; }
-  .meta strong { font-size: clamp(20px,6.65cqw,30px); line-height: 1.15; }
-  .artist { gap: 6px; color: #eee; font-size: clamp(13px,4cqw,18px); }
-  .artist img { border-radius: 50%; }
-  .seek { margin-top: 3.7cqw; }
-  input { display: block; appearance: none; width: 100%; height: 28px; margin: 0; background: transparent; cursor: pointer; }
-  input::-webkit-slider-runnable-track { height: 4px; border-radius: 2px; background: linear-gradient(to right,#fff var(--progress,0%),#ffffff60 var(--progress,0%)); }
-  input::-webkit-slider-thumb { appearance: none; margin-top: -3px; width: 10px; height: 10px; border-radius: 50%; background: #fff; }
-  input::-moz-range-track { height: 4px; border-radius: 2px; background: #ffffff60; }
-  input::-moz-range-progress { height: 4px; background: white; }
-  input::-moz-range-thumb { width: 9px; height: 9px; background: white; border: 0; }
-  .times { justify-content: space-between; font: 12px/1.2 ui-monospace, monospace; color: #ddd; }
-  .transport { justify-content: space-between; margin-block: 4px 3.8cqw; }
-  .transport button, .capsule > *, .play span { display: grid; place-items: center; }
-  .transport button { width: 44px; height: 44px; border-radius: 50%; }
-  .transport button :global(svg) { width: 26px; height: 26px; }
-  .sub-icon { color: #c4c4c7; }
-  .transport .play { width: max(44px,16.4cqw); height: max(44px,16.4cqw); color: #0a0a0a; background: white; }
-  .capsule { justify-content: space-around; margin-inline: 3.1cqw; padding-inline: 2cqw; background: #232328eb; border: 1px solid #ffffff23; border-radius: 100px; }
-  .capsule > * { width: 20%; height: max(44px,12cqw); font-size: 15px; font-weight: 650; }
-  .capsule button { border-radius: 50px; }
-  .capsule button[aria-pressed=true] { color: #ffaecb; }
-  dialog { box-sizing: border-box; position: fixed; inset: 0; margin: auto; width: min(340px,calc(100vw - 32px)); max-height: 85dvh; overflow-y: auto; padding: 20px; border-radius: 20px; background: #202025; color: #fff; border: 1px solid #ffffff30; }
-  dialog::backdrop { background: #000a; }
-  dialog h3 { margin: 0 0 15px; font-size: 20px; }
-  .list button { display: flex; align-items: center; text-align: left; gap: 10px; padding: 8px; width: 100%; min-height: 48px; border-radius: 8px; }
-  .list button[aria-current] { background: #ffffff17; }
-  .list img { border-radius: 5px; }
-  .list span { display: grid; gap: 3px; }
-  .list i { margin-left: auto; color: #ccc; font: 12px ui-monospace,monospace; }
-  .list small { color: #ccc; }
-  .close { margin-top: 14px; padding: 10px 16px; height: 44px; border-radius: 30px; background: #fff; color: #151519; }
+  .ph {
+    container-type: inline-size;
+    position: relative;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: #000;
+    color: var(--text);
+    user-select: none;
+    display: flex;
+    flex-direction: column;
+  }
+  .ph > * { --u: calc(100cqw / 300); }
+  b, i, em, u { font-style: normal; text-decoration: none; }
+  b { font-weight: 700; }
+  .ic { display: inline-flex; width: 1em; height: 1em; }
+  .ic :global(svg) { width: 100%; height: 100%; }
+
+  /* Фон «Большой»: обложка на весь экран; от 58% высоты (там название) проявляется размытая копия, внизу — сильнее. */
+  .art { position: absolute; inset: 0; }
+  .art--blur {
+    inset: -3%;
+    filter: blur(calc(var(--u) * 7));
+    -webkit-mask-image: linear-gradient(to bottom, transparent 58%, rgba(0, 0, 0, 0.85) 100%);
+    mask-image: linear-gradient(to bottom, transparent 58%, rgba(0, 0, 0, 0.85) 100%);
+  }
+  .shade { position: absolute; inset: 0; background: linear-gradient(to bottom, transparent 40%, rgba(0, 0, 0, 0.55) 62%, rgba(0, 0, 0, 0.88)); }
+
+  .top {
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin: calc(var(--u) * 26) calc(var(--u) * 10) 0;
+  }
+  .top__btn { display: inline-flex; align-items: center; justify-content: center; width: calc(var(--u) * 34); height: calc(var(--u) * 34); font-size: calc(var(--u) * 22); color: var(--text); }
+  .chip {
+    display: inline-flex;
+    align-items: center;
+    gap: calc(var(--u) * 5);
+    height: calc(var(--u) * 27);
+    padding: 0 calc(var(--u) * 11);
+    border-radius: var(--r-pill);
+    background: rgba(40, 40, 44, 0.55);
+    -webkit-backdrop-filter: blur(12px);
+    backdrop-filter: blur(12px);
+    font-size: calc(var(--u) * 11);
+    font-weight: 600;
+  }
+  .ic--s { font-size: calc(var(--u) * 11); }
+  .ic--xs { font-size: calc(var(--u) * 9); }
+  .ic--dim { color: var(--text-2); }
+
+  .low {
+    position: relative;
+    margin: auto calc(var(--u) * 22) 0;
+    padding-bottom: calc(var(--u) * 12);
+  }
+
+  .meta { display: grid; justify-items: center; gap: calc(var(--u) * 3); text-align: center; }
+  .title { font-size: calc(var(--u) * 17); line-height: 1.15; }
+  .artist { display: inline-flex; align-items: center; gap: calc(var(--u) * 5); font-size: calc(var(--u) * 12); color: var(--text-2); }
+  .artist img { width: calc(var(--u) * 15); height: calc(var(--u) * 15); border-radius: 50%; object-fit: cover; }
+  .quality { padding: calc(var(--u) * 2) calc(var(--u) * 6); border-radius: var(--r-pill); background: rgba(255, 255, 255, 0.1); font-size: calc(var(--u) * 8.5); font-weight: 600; color: var(--text-2); }
+
+  .peek { margin: calc(var(--u) * 6) 0 0; height: calc(var(--u) * 30); display: flex; align-items: center; justify-content: center; text-align: center; font-size: calc(var(--u) * 12); font-weight: 600; line-height: 1.25; color: var(--text-2); }
+
+  .track { display: block; margin-top: calc(var(--u) * 8); height: calc(var(--u) * 3.5); border-radius: 99px; background: rgba(255, 255, 255, 0.2); overflow: hidden; }
+  .track__fill { display: block; width: 79%; height: 100%; border-radius: 99px; background: var(--text); }
+
+  .times { display: flex; align-items: center; justify-content: space-between; margin-top: calc(var(--u) * 6); font-size: calc(var(--u) * 9.5); font-family: var(--font-mono, ui-monospace, monospace); color: var(--text-2); }
+  .next {
+    display: inline-flex;
+    align-items: center;
+    gap: calc(var(--u) * 5);
+    height: calc(var(--u) * 23);
+    padding: 0 calc(var(--u) * 8);
+    border-radius: var(--r-pill);
+    background: rgba(40, 40, 44, 0.55);
+    -webkit-backdrop-filter: blur(12px);
+    backdrop-filter: blur(12px);
+    font-family: var(--font, inherit);
+    font-size: calc(var(--u) * 10);
+    font-weight: 500;
+    color: var(--text);
+  }
+  .next__cv { width: calc(var(--u) * 15); height: calc(var(--u) * 15); border-radius: calc(var(--u) * 3); }
+  .next u { color: var(--text-2); }
+
+  .transport {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-top: calc(var(--u) * 12);
+    height: calc(var(--u) * 49);
+    padding: 0 calc(var(--u) * 4);
+    border-radius: var(--r-pill);
+    background: rgba(30, 30, 34, 0.75);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+  }
+  .tg, .sk { display: inline-flex; align-items: center; justify-content: center; width: calc(var(--u) * 36); height: calc(var(--u) * 36); color: var(--text); }
+  .tg { font-size: calc(var(--u) * 18); color: var(--text-2); }
+  .sk { font-size: calc(var(--u) * 23); }
+  .play { display: inline-flex; align-items: center; justify-content: center; width: calc(var(--u) * 43); height: calc(var(--u) * 43); border-radius: 50%; background: #fff; color: #000; font-size: calc(var(--u) * 26); box-shadow: 0 calc(var(--u) * 3) calc(var(--u) * 9) rgba(0, 0, 0, 0.25); }
+
+  .groups { display: flex; align-items: center; justify-content: space-between; margin-top: calc(var(--u) * 8); }
+  .group { display: inline-flex; align-items: center; height: calc(var(--u) * 37); padding: 0 calc(var(--u) * 3); border-radius: var(--r-pill); background: rgba(30, 30, 34, 0.75); border: 1px solid rgba(255, 255, 255, 0.08); }
+  .gb { display: inline-flex; align-items: center; justify-content: center; width: calc(var(--u) * 37); height: calc(var(--u) * 37); font-size: calc(var(--u) * 17); color: var(--text); }
 </style>

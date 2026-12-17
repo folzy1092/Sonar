@@ -3,9 +3,8 @@
 // заголовок окна со вкладками и поиском, герой без рамки с приветствием и полем точек, «Закреплённое»,
 // подборки «Для тебя» и плеер внизу капсулой — прогресс заливкой, а не полосой. Размеры — `--px` = 1/1296 ширины
 // окна (так же, как в приложении при ширине 1296), поэтому масштабируется целиком.
-// Домашний вид декоративный; вкладка плеера открывает независимое интерактивное демо Windows.
+// Декоративный: родитель — `aria-hidden`, кнопок нет, только span / div.
 import { useT, type Lang } from '../../../i18n'
-import MockPcPlayer from './MockPcPlayer.astro'
 import Icon from '../../Icon.astro'
 import Logo from '../../Logo.astro'
 import { LOGO_PATH, LOGO_VIEWBOX } from '../logo-field'
@@ -47,21 +46,21 @@ const mixes = [
 const hue = (s: string) => ([...s].reduce((a, c) => a + c.charCodeAt(0), 0) * 47) % 360
 ---
 
-<div class="pc" data-pc-shell>
+<div class="pc">
   <div class="win">
     <div class="tb">
       <div class="tb__l">
         <span class="brand"><span class="brand__logo"><Logo size={18} /></span></span>
         <div class="tabs">
-          {tabs.map((name, i) => i < 2 ? <button class={`tab${i === 1 ? ' tab--on' : ''}`} type="button" data-pc-tab={i} aria-pressed={i === 1 ? 'true' : 'false'} disabled>{name}</button> : <span class="tab" aria-hidden="true">{name}</span>)}
+          {tabs.map((name, i) => <span class={`tab${i === 0 ? ' tab--on' : ''}`}>{name}</span>)}
         </div>
       </div>
-      <div class="search" aria-hidden="true">
+      <div class="search">
         <span class="ic" style="--s: 15"><Icon name="mc:search-line" size={15} /></span>
         <span class="search__text">{t('Трек, исполнитель, команда…')}</span>
         <span class="kbd">Ctrl K</span>
       </div>
-      <div class="tb__r" aria-hidden="true">
+      <div class="tb__r">
         <span class="nb"><span class="ic" style="--s: 20"><Icon name="mc:globe-2-line" size={20} /></span></span>
         <span class="nb"><span class="ic" style="--s: 20"><Icon name="mc:settings-3-line" size={20} /></span></span>
         <span class="me" style={`--h: ${hue('Alex')}`}>A</span>
@@ -71,8 +70,7 @@ const hue = (s: string) => ([...s].reduce((a, c) => a + c.charCodeAt(0), 0) * 47
       </div>
     </div>
 
-    <div class="pc-player" data-pc-page="1"><MockPcPlayer lang={lang} /></div>
-    <div class="page" data-pc-page="0" aria-hidden="true" hidden>
+    <div class="page">
       <div class="hero">
         <div class="hero__text">
           <p class="hello"><span class="me me--s" style={`--h: ${hue('Alex')}`}>A</span>{t('Добрый вечер')}, Alex</p>
@@ -95,7 +93,7 @@ const hue = (s: string) => ([...s].reduce((a, c) => a + c.charCodeAt(0), 0) * 47
                 {p.cv === undefined ? (
                   <span class="pin__cv mk-cv mk-cv--fav"><span class="ic" style="--s: 20"><Icon name="mc:heart-fill" size={20} /></span></span>
                 ) : (
-                  <img class="pin__cv" src={coverUrl(p.cv)} width="40" height="40" alt="" decoding="async" />
+                  <span class="pin__cv mk-cv" style={`background-image: url(${coverUrl(p.cv)})`} />
                 )}
                 <span class="pin__tx"><b>{p.name}</b><i>{p.sub}</i></span>
               </div>
@@ -111,7 +109,7 @@ const hue = (s: string) => ([...s].reduce((a, c) => a + c.charCodeAt(0), 0) * 47
             mixes.map((m) => (
               <div class="mixc">
                 <span class="art">
-                  {m.cells.map((n) => <img src={coverUrl(n)} width="120" height="120" alt="" decoding="async" />)}
+                  {m.cells.map((n) => <span class="mk-cv" style={`background-image: url(${coverUrl(n)})`} />)}
                 </span>
                 <b>{m.name}</b>
                 <span class="who">
@@ -125,7 +123,7 @@ const hue = (s: string) => ([...s].reduce((a, c) => a + c.charCodeAt(0), 0) * 47
       </section>
     </div>
 
-    <div class="mini" aria-hidden="true" data-pc-page="0" hidden>
+    <div class="mini">
       <span class="mini__fill"></span>
       <div class="mini__now">
         <span class="mini__cv mk-cv mk-cv--1"></span>
@@ -155,39 +153,7 @@ const hue = (s: string) => ([...s].reduce((a, c) => a + c.charCodeAt(0), 0) * 47
   </div>
 </div>
 
-<script>
-  for (const shell of document.querySelectorAll<HTMLElement>('[data-pc-shell]')) {
-    const tabs = shell.querySelectorAll<HTMLButtonElement>('[data-pc-tab]')
-    tabs.forEach(tab => {
-      tab.disabled = false
-      tab.addEventListener('click', () => {
-        tabs.forEach(b => {
-          b.classList.toggle('tab--on', b === tab)
-          b.setAttribute('aria-pressed', String(b === tab))
-        })
-        shell.querySelectorAll<HTMLElement>('[data-pc-page]').forEach(page => {
-          page.hidden = page.dataset.pcPage !== tab.dataset.pcTab
-          if (page.hidden) page.querySelector('[data-player-demo]')?.dispatchEvent(new Event('demo-hide'))
-        })
-      })
-    })
-  }
-</script>
-
 <style>
-  [hidden] { display: none !important; }
-  .pc { width: 100%; max-width: 100%; min-width: 0; min-height: 415px; }
-  .art img { display: block; width: 100%; height: 100%; min-width: 0; min-height: 0; object-fit: cover; }
-  img.pin__cv { object-fit: cover; }
-  .pc-player { grid-row: 2 / 4; min-height: 0; }
-  .tabs button { appearance: none; border: 0; font: inherit; color: inherit; background: transparent; cursor: pointer; min-height: 30px; }
-  .tabs button:focus-visible { outline: 2px solid #fff; outline-offset: -2px; }
-  @container (max-width: 560px) {
-    .pc .win { grid-template-rows: 36px minmax(0,1fr) 22px; }
-    .pc .tb { grid-template-columns: 1fr auto; }
-    .pc .search { display: none; }
-    .pc .tab { font-size: 11px; padding-inline: 8px; }
-  }
   .pc {
     --px: calc(100cqw / 1296);
     --ac: #e6d9c4;
