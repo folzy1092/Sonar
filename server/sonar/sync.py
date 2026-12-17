@@ -14,8 +14,9 @@ import logging
 import sqlite3
 from dataclasses import dataclass, field
 
-from . import collab, profile_look
+from . import collab, player_order, profile_look
 from .db import kv_get, kv_set, now_ms, tx
+from .sessions import Session
 
 log = logging.getLogger("sonar.sync")
 
@@ -376,13 +377,26 @@ def add_plays(con: sqlite3.Connection, user_id: str, plays) -> int:
 STATE_MAX = 64 * 1024
 
 
-def put_player_state(con: sqlite3.Connection, user_id: str, device_id: str, state) -> dict | None:
+def put_player_state(con: sqlite3.Connection, user_id: str, device_id: str, state, *,
+                     ordering: tuple[Session, int, int] | None = None) -> dict | None:
     """→ карточка трека, если он только что начал играть (сменился и играет) — для вебхука `track.started`."""
     if not isinstance(state, dict):
         raise SyncError("PlayerState — объект")
     raw = json.dumps(state, ensure_ascii=False)
     if len(raw) > STATE_MAX:
         raise SyncError("PlayerState больше 64 КБ")
+    if ordering is not None:
+        s, generation, seq = ordering
+        if (s.user_id, s.device_id) != (user_id, device_id):
+            raise player_order.StreamConflict()
+        with tx(con):
+            if not player_order.advance(con, s, generation, seq):
+                return None  # подтверждаем повтор без пульса, смены трека или события
+            return _write_player_state(con, user_id, device_id, state, raw)
+    return _write_player_state(con, user_id, device_id, state, raw)
+
+
+def _write_player_state(con: sqlite3.Connection, user_id: str, device_id: str, state: dict, raw: str) -> dict | None:
     now = now_ms()
     playing = bool(state.get("is_playing"))
     con.execute("INSERT INTO player_state (user_id, is_playing, heartbeat_at, device_id, state_json) VALUES (?,?,?,?,?)"

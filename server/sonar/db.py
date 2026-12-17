@@ -325,6 +325,13 @@ CREATE TABLE IF NOT EXISTS sessions (
   UNIQUE (user_id, device_id)
 );
 CREATE INDEX IF NOT EXISTS sessions_user ON sessions(user_id, last_seen_at);
+-- Опциональный порядок снимков плеера: одна короткая запись на login-сессию.
+CREATE TABLE IF NOT EXISTS player_streams (
+  session_id    TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+  generation    INTEGER NOT NULL,
+  nonce         TEXT NOT NULL,
+  seq           INTEGER NOT NULL DEFAULT 0
+) WITHOUT ROWID;
 -- События клиентов для дашборда (API.md «POST /events», DB.md «events»): open — открыл плеер, play — включил трек.
 CREATE TABLE IF NOT EXISTS events (
   id            INTEGER PRIMARY KEY,
