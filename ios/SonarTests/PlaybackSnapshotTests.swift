@@ -95,11 +95,26 @@ final class PlaybackSnapshotTests: XCTestCase {
                                     position: 5, context: "Волна", shuffle: false, repeatMode: .off, autoRefs: ["sc:0", "sc:1100"],
                                     source: .wave)
         let back = try XCTUnwrap(SnapshotCodec.parse(try encoded(long), account: account))
-        XCTAssertEqual(back.order.count, 351, "50 прошлых + текущий + 300 следующих")
+        XCTAssertEqual(back.order.count, 2000)
+        XCTAssertEqual(back.pos, 50)
+        XCTAssertEqual(back.tracks.last?.ref, "sc:2949")
         XCTAssertEqual(back.current?.ref, "sc:1000")
         XCTAssertEqual(back.tracks.first?.ref, "sc:950")
         XCTAssertEqual(back.autoRefs, ["sc:1100"])
         XCTAssertEqual(back.source, .wave)
+    }
+
+    func testWindowBoundariesAndCurrentInShuffledQueue() throws {
+        for (count, pos, expectedPos) in [(500, 0, 0), (2000, 1999, 1999), (2001, 2000, 1999), (3000, 0, 0)] {
+            let original = snapshot(count: count, pos: pos)
+            let back = try XCTUnwrap(SnapshotCodec.parse(try encoded(original), account: account))
+            XCTAssertEqual(back.order.count, min(2000, count))
+            XCTAssertEqual(back.current?.ref, original.current?.ref)
+            XCTAssertEqual(back.pos, expectedPos)
+            let from = pos - expectedPos
+            let expected = original.order[from ..< from + back.order.count].map { original.tracks[$0].ref }
+            XCTAssertEqual(back.order.map { back.tracks[$0].ref }, expected)
+        }
     }
 
     func testPositionIsClampedToTrackLengthOnWrite() throws {

@@ -30,6 +30,17 @@ enum QueueMath {
         return [current] + rest
     }
 
+    /// Перемешивает только оставшиеся *вхождения*, а не все треки исходного списка.
+    /// При выключении возвращаем исходный порядок оставшихся индексов, сохраняя текущий.
+    static func toggledOrder(_ order: [Int], pos: Int, shuffle: Bool) -> (order: [Int], pos: Int)? {
+        guard order.indices.contains(pos) else { return nil }
+        let current = order[pos]
+        if shuffle { return ([current] + order.filter { $0 != current }.shuffled(), 0) }
+        let sorted = order.sorted()
+        guard let newPos = sorted.firstIndex(of: current) else { return nil }
+        return (sorted, newPos)
+    }
+
     /// Следующая позиция в порядке. manual — нажали «вперёд» (повтор трека не держит). nil — очередь кончилась.
     static func nextPos(_ pos: Int, length: Int, repeat mode: RepeatMode, manual: Bool) -> Int? {
         guard length > 0 else { return nil }

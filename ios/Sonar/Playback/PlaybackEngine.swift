@@ -477,10 +477,9 @@ final class PlaybackEngine {
     func toggleShuffle() {
         touch()
         shuffle.toggle()
-        guard order.indices.contains(pos) else { return }
-        let index = order[pos]
-        order = QueueMath.makeOrder(length: tracks.count, current: index, shuffle: shuffle)
-        pos = shuffle ? 0 : index
+        guard let next = QueueMath.toggledOrder(order, pos: pos, shuffle: shuffle) else { return }
+        order = next.order
+        pos = next.pos
         dropPreload()
         saveSnapshot(force: true)
     }

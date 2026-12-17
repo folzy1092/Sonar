@@ -47,11 +47,13 @@ struct PlaybackSnapshot: Equatable, Sendable {
         }
     }
 
-    /// Очередь бывает длинной (волна, «Авто похожие»): храним не больше 50 прошлых и 300 следующих.
-    func trimmed(past: Int = 50, ahead: Int = 300) -> PlaybackSnapshot {
+    /// Как на Windows и Android: до 2000 вхождений оставляем целиком. В длинной очереди
+    /// оставляем 50 прошлых и заполняем окно следующими; у конца добираем предыдущие.
+    func trimmed() -> PlaybackSnapshot {
         guard order.indices.contains(pos) else { return self }
-        let from = max(0, pos - past)
-        let to = min(order.count, pos + 1 + ahead)
+        let limit = 2000
+        let from = max(0, min(pos - 50, order.count - limit))
+        let to = min(order.count, from + limit)
         let kept = Array(order[from ..< to])
         // переиндексируем: в списке только треки, которые остались в порядке (их взаимный порядок прежний)
         var remap: [Int: Int] = [:]
