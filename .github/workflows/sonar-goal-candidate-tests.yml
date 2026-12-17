@@ -1,0 +1,37 @@
+name: iOS candidate tests only
+
+on:
+  push:
+    branches: [sonar-goal-candidate]
+    paths:
+      - '.github/workflows/sonar-goal-candidate-tests.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  ios-simulator:
+    if: github.ref == 'refs/heads/sonar-goal-candidate'
+    runs-on: macos-15
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: bash
+        working-directory: ios
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: sudo xcode-select -s /Applications/Xcode_16.4.app || sudo xcode-select -s /Applications/Xcode_16.app
+      - run: brew install xcodegen
+      - run: xcodegen generate
+      - name: Playback Swift tests (simulator, no signing)
+        run: |
+          set -o pipefail
+          DEST=$(xcrun simctl list devices available -j | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; print(next(x['udid'] for k,v in d.items() if 'iOS' in k for x in v if 'iPhone' in x['name']))")
+          xcodebuild test -project Sonar.xcodeproj -scheme Sonar -destination "id=$DEST" \
+            -derivedDataPath "$RUNNER_TEMP/sonar-ios-candidate" CODE_SIGNING_ALLOWED=NO \
+            -only-testing:SonarTests/PlaybackExtrasTests \
+            -only-testing:SonarTests/PlaybackSnapshotTests \
+            -only-testing:SonarTests/SnapshotWriterTests \
+            -only-testing:SonarTests/PlayerSettingsTests
