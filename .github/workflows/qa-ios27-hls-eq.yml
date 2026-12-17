@@ -30,6 +30,10 @@ jobs:
           persist-credentials: false
       - name: Check official Apple SDK and fixture tools
         run: |
+          if [[ -d /Applications/Xcode_27.3.app/Contents/Developer ]]; then
+            echo "DEVELOPER_DIR=/Applications/Xcode_27.3.app/Contents/Developer" >> "$GITHUB_ENV"
+            export DEVELOPER_DIR=/Applications/Xcode_27.3.app/Contents/Developer
+          fi
           xcodebuild -version
           sdk=$(xcrun --sdk iphonesimulator --show-sdk-version)
           [[ "${sdk%%.*}" == 27 ]]
@@ -61,7 +65,7 @@ jobs:
           xcodebuild test -project HLSEQProbe.xcodeproj -scheme HLSEQProbe -destination "id=$dest" \
             -parallel-testing-enabled NO -derivedDataPath "$RUNNER_TEMP/hls-eq-build" CODE_SIGNING_ALLOWED=NO \
             >"$RUNNER_TEMP/hls-eq-raw.log" 2>&1 || { tail -n 160 "$RUNNER_TEMP/hls-eq-raw.log"; exit 1; }
-          grep -E 'Test Case|Executed |Segment [0-3]:|Boundary [0-2]:|HLS output format|HLS maximum media time stall' "$RUNNER_TEMP/hls-eq-raw.log"
+          grep -E 'Test Case|Executed |Segment [0-3]:|Boundary [0-2]:|HLS output format|HLS maximum media time stall|HLS probe diagnostics' "$RUNNER_TEMP/hls-eq-raw.log"
           grep -q 'testNativeHLSEffectAcrossSegments.*passed' "$RUNNER_TEMP/hls-eq-raw.log"
           grep -q 'testPauseAndSeekOnSameHLSItem.*passed' "$RUNNER_TEMP/hls-eq-raw.log"
           for i in 0 1 2 3; do
