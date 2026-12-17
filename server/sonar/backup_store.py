@@ -126,7 +126,7 @@ class BackupStore:
                 self._run("deletefile", self._object(name + VERIFIED), error="Не удалось обновить отметки о проверке")
         return deleted
 
-    def mark_verified(self, encrypted: Path, *, expected_sha256: str) -> None:
+    def mark_verified(self, encrypted: Path, *, expected_sha256: str, duration_s: float | None = None) -> None:
         """Вызывать после локальной проверки восстановления того же файла."""
         encrypted = Path(encrypted)
         if _archive_time(encrypted.name) is None:
@@ -150,7 +150,8 @@ class BackupStore:
         try:
             with TemporaryDirectory(prefix="sonar-verified-") as directory:
                 marker = Path(directory) / "verified"
-                marker.write_text(digest + "\n", encoding="ascii")
+                note = "" if duration_s is None else f"duration_s={duration_s:.2f}\n"
+                marker.write_text(digest + "\n" + note, encoding="ascii")
                 self._run(
                     "copyto", "--immutable", str(marker), self._object(encrypted.name + VERIFIED),
                     error="Не удалось сохранить отметку о проверке",

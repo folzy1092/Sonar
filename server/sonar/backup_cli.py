@@ -32,7 +32,7 @@ def main(argv: list[str] | None = None) -> int:
         else:
             store = BackupStore(args.remote or "", args.rclone_config)
             metadata = verify_restore(args.archive, args.identity, output=None)
-            store.mark_verified(args.archive, expected_sha256=metadata.archive_sha256)
+            store.mark_verified(args.archive, expected_sha256=metadata.archive_sha256, duration_s=metadata.duration_s)
     except BackupError as error:
         print(f"Не удалось проверить копию ({error.code})", file=sys.stderr)
         return 1

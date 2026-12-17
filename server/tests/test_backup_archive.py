@@ -1,8 +1,10 @@
 import hashlib
+import os
 import shutil
 import sqlite3
 import subprocess
 import threading
+import time
 import zipfile
 from types import SimpleNamespace
 
@@ -230,3 +232,43 @@ def test_disk_full_and_foreign_key_errors_are_specific(source, tmp_path, monkeyp
     con.execute("INSERT INTO sync_rows VALUES ('ghost', 'like', 'sc:1', '{}', 100, 1)")
     with pytest.raises(BackupError, match="^sqlite_foreign_keys$"):
         create_archive(database, root, output, (recipient,))
+
+
+def test_snapshot_drops_caches_and_monitoring_but_keeps_user_data(source, tmp_path):
+    root, database, con = source
+    con.execute("INSERT INTO public_lyrics_cache (key, plain, at) VALUES ('a|b', 'text', 1)")
+    con.execute("INSERT INTO lyrics_translations (text_hash, lang, json, at) VALUES ('h', 'en', '[]', 1)")
+    con.execute("INSERT INTO status_checks (ts, item, state) VALUES (1, 'api', 'ok')")
+    con.execute("INSERT INTO client_checks (user_id, service, ok, at) VALUES ('listener', 'yandex', 1, 1)")
+    con.execute("INSERT INTO monitoring_samples (at, resources_json, traffic_json) VALUES (1, '{}', '{}')")
+    con.execute("INSERT INTO monitoring_alerts (kind, active, changed_at) VALUES ('disk', 1, 1)")
+    con.execute("INSERT INTO lyrics_misses (ref, first_at, last_at) VALUES ('sc:9', 1, 1)")
+    stage = tmp_path / "stage"
+    stage.mkdir()
+    counts = backup_archive._pack(stage, database, root, db.now_ms())
+    with zipfile.ZipFile(stage / "archive.zip") as archive:
+        archive.extract("sonar.db", tmp_path / "unpacked")
+    with sqlite3.connect(tmp_path / "unpacked" / "sonar.db") as restored:
+        for table in backup_archive.TRANSIENT_TABLES:
+            assert restored.execute(f"SELECT count(*) FROM {table}").fetchone()[0] == 0, table
+        assert restored.execute("SELECT count(*) FROM users").fetchone()[0] == 1
+        assert restored.execute("SELECT count(*) FROM lyrics_misses").fetchone()[0] == 1
+    assert counts["likes"] == 1
+    # Живая база не тронута.
+    assert con.execute("SELECT count(*) FROM public_lyrics_cache").fetchone()[0] == 1
+
+
+def test_remove_stale_workdirs_respects_age_prefix_and_symlinks(tmp_path):
+    old = time.time() - 3 * 3600
+    stale = tmp_path / ".backup-old"
+    stale.mkdir()
+    (stale / "sonar.db").write_bytes(b"x")
+    fresh = tmp_path / ".sonar-backup-fresh"
+    fresh.mkdir()
+    foreign = tmp_path / "builds"
+    foreign.mkdir()
+    for directory in (stale, foreign):
+        os.utime(directory, (old, old))
+    assert backup_archive.remove_stale_workdirs(tmp_path) == 1
+    assert not stale.exists() and fresh.exists() and foreign.exists()
+    assert backup_archive.remove_stale_workdirs(tmp_path / "missing") == 0

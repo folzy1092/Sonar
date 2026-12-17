@@ -28,6 +28,16 @@ RESOURCE_FIELDS = ("cpu_process_pct", "cpu_container_pct", "cpu_host_pct", "rss_
 VOLUME_FIELDS = ("free_bytes", "total_bytes", "free_pct")
 VOLUMES = ("db", "files", "backups")
 
+# Пороги предупреждений. Срабатывание и восстановление разведены (гистерезис), чтобы значение у границы не дребезжало.
+DISK_ALERT_FREE_PCT = 15       # сработало: свободно меньше 15 %
+DISK_RECOVER_FREE_PCT = 17     # восстановилось: свободно больше 17 %
+CPU_ALERT_PCT = 90             # сработало: десять минут подряд больше 90 %
+CPU_RECOVER_PCT = 85           # восстановилось: хотя бы одна точка окна десяти минут ниже 85 %
+API_P95_ALERT_MS = 1000        # сработало: p95 за пять минут больше 1000 мс
+API_P95_RECOVER_MS = 800       # восстановилось: p95 за пять минут меньше 800 мс
+API_P95_MIN_REQUESTS = 20
+ALERT_UNITS = {"disk": "%", "cpu": "%", "api_p95": "мс"}
+
 
 @dataclass
 class _Counts:
@@ -170,15 +180,41 @@ def open_existing(path: Path) -> sqlite3.Connection:
     return sqlite3.connect(path.absolute().as_uri() + "?mode=rw", uri=True, timeout=2, isolation_level=None)
 
 
+def _dump_traffic(merged: dict[tuple[str, str], _Counts]) -> list:
+    """Строки для хранения. Если меток больше лимита, лишние маршруты сливаются в «other» своего вида."""
+    named = sorted(key for key in merged if key[1] != "other")
+    keep = set(named[:MAX_LABELS - len(KINDS)])
+    folded: dict[tuple[str, str], _Counts] = {}
+    for key, counts in merged.items():
+        target = key if key[1] == "other" or key in keep else (key[0], "other")
+        folded.setdefault(target, _Counts()).merge(counts)
+    return [[kind, route, counts.errors, counts.max_ms, counts.histogram]
+            for (kind, route), counts in sorted(folded.items())]
+
+
+def _stored_traffic(row: tuple | None) -> dict[tuple[str, str], _Counts]:
+    if row is None:
+        return {}
+    try:
+        return {(kind, route): counts for kind, route, counts in _load_traffic(json.loads(row[0]))}
+    except (TypeError, ValueError):
+        return {}
+
+
 def record_sample(con: sqlite3.Connection, at: int | float, resource_dict: dict, traffic_buckets: list) -> None:
-    """Записывает один замер на интервал UTC. Старые данные удаляются в той же транзакции."""
+    """Записывает замер в интервал UTC. Если интервал уже занят, счётчики и гистограммы суммируются,
+    ресурсы берутся из нового замера. Старые данные удаляются в той же транзакции."""
     slot = _slot(at)
-    _load_traffic(traffic_buckets)
+    incoming = _load_traffic(traffic_buckets)
     resources = json.dumps(_resources(resource_dict), separators=(",", ":"), allow_nan=False)
-    traffic = json.dumps(traffic_buckets, separators=(",", ":"), allow_nan=False)
-    if len(traffic) + len(resources) > MAX_SAMPLE_BYTES:
-        raise ValueError("Monitoring sample too large")
     with tx(con):
+        merged = _stored_traffic(
+            con.execute("SELECT traffic_json FROM monitoring_samples WHERE at = ?", (slot,)).fetchone())
+        for kind, route, counts in incoming:
+            merged.setdefault((kind, route), _Counts()).merge(counts)
+        traffic = json.dumps(_dump_traffic(merged), separators=(",", ":"), allow_nan=False)
+        if len(traffic) + len(resources) > MAX_SAMPLE_BYTES:
+            raise ValueError("Monitoring sample too large")
         con.execute(
             "INSERT INTO monitoring_samples (at, resources_json, traffic_json) VALUES (?, ?, ?) "
             "ON CONFLICT(at) DO UPDATE SET resources_json=excluded.resources_json, traffic_json=excluded.traffic_json",
@@ -203,28 +239,83 @@ def _decode(row: tuple) -> tuple[int, dict, list] | None:
         return None
 
 
+def _peak(values: Iterable, pick=max):
+    present = [value for value in values if value is not None]
+    return pick(present) if present else None
+
+
+# Свёртка замеров одного интервала графика: пики для нагрузки, сумма для счётчиков.
+# Для «свободно» пик — минимум: худшее значение, а не самое свободное.
+_MIN_RESOURCES = {"memory_available_bytes"}
+_MIN_VOLUME_FIELDS = {"free_bytes", "free_pct"}
+
+
+def _fold_resources(items: list[dict]) -> dict:
+    folded = {name: _peak((item[name] for item in items), min if name in _MIN_RESOURCES else max)
+              for name in RESOURCE_FIELDS}
+    folded["volumes"] = {
+        role: {name: _peak((item["volumes"][role][name] for item in items if role in item["volumes"]),
+                           min if name in _MIN_VOLUME_FIELDS else max)
+               for name in VOLUME_FIELDS}
+        for role in VOLUMES if any(role in item["volumes"] for item in items)
+    }
+    return folded
+
+
+def _fold_summaries(items: list[dict]) -> dict:
+    folded = {name: sum(item[name] for item in items) for name in ("requests", "errors")}
+    for name in ("p50_ms", "p95_ms", "p99_ms"):
+        folded[name] = _peak(item[name] for item in items)
+    return folded
+
+
+def _fold_samples(batch: list[tuple[int, dict, list]]) -> dict:
+    totals = {kind: [] for kind in KINDS}
+    routes: dict[tuple[str, str], list[dict]] = {}
+    for _, _, traffic in batch:
+        sample_totals, sample_routes = _summary(traffic)
+        for kind, summary in sample_totals.items():
+            totals[kind].append(summary)
+        for item in sample_routes:
+            routes.setdefault((item["kind"], item["route"]), []).append(item)
+    return {
+        "at": batch[-1][0],
+        "resources": _fold_resources([resources for _, resources, _ in batch]),
+        "totals": {kind: _fold_summaries(items) for kind, items in totals.items()},
+        "routes": [{"kind": kind, "route": route, **_fold_summaries(items)}
+                   for (kind, route), items in sorted(routes.items())],
+    }
+
+
 def history(con: sqlite3.Connection, since: int | float, max_points: int = 240) -> list[dict]:
-    """Последний замер в каждом интервале графика. Периоды без замеров не подменяются нулями."""
+    """Точки графика: в каждом интервале пики CPU, памяти и задержек, суммы запросов и ошибок.
+    Периоды без замеров не подменяются нулями."""
     max_points = max(1, min(max_points, MAX_HISTORY_POINTS))
     start, end = con.execute("SELECT MIN(at), MAX(at) FROM monitoring_samples WHERE at >= ?", (since,)).fetchone()
     if start is None:
         return []
     width = max(INTERVAL_S, (end - start + INTERVAL_S + max_points - 1) // max_points)
     rows = con.execute(
-        "SELECT at, resources_json, traffic_json FROM monitoring_samples WHERE at IN ("
-        "SELECT MAX(at) FROM monitoring_samples WHERE at >= ? GROUP BY (at - ?) / ?) ORDER BY at",
-        (since, start, width),
-    )
+        "SELECT at, resources_json, traffic_json FROM monitoring_samples WHERE at >= ? ORDER BY at", (since,))
     snapshots = []
+    batch: list[tuple[int, dict, list]] = []
+    group = None
     for row in rows:
-        if (sample := _decode(row)) is not None:
-            at, resources, traffic = sample
-            totals, routes = _summary(traffic)
-            snapshots.append({"at": at, "resources": resources, "totals": totals, "routes": routes})
+        if (sample := _decode(row)) is None:
+            continue
+        key = (sample[0] - start) // width
+        if batch and key != group:
+            snapshots.append(_fold_samples(batch))
+            batch = []
+        group = key
+        batch.append(sample)
+    if batch:
+        snapshots.append(_fold_samples(batch))
     return snapshots
 
 
-def _alert_values(con: sqlite3.Connection, now: int | float) -> dict[str, tuple[bool, int | float]]:
+def _alert_values(con: sqlite3.Connection, now: int | float) -> dict[str, int | float]:
+    """Текущие значения метрик для предупреждений. Метрика без достаточных данных в словарь не попадает."""
     now_slot = _slot(now)
     rows = con.execute(
         "SELECT at, resources_json, traffic_json FROM monitoring_samples WHERE at BETWEEN ? AND ? ORDER BY at",
@@ -240,7 +331,7 @@ def _alert_values(con: sqlite3.Connection, now: int | float) -> dict[str, tuple[
         if volume["free_pct"] is not None and 0 <= volume["free_pct"] <= 100
     ]
     if free:
-        values["disk"] = min(free) < 15, min(free)
+        values["disk"] = min(free)
     cpu = []
     for at in range(latest - 600, latest + INTERVAL_S, INTERVAL_S):
         if at not in samples:
@@ -253,7 +344,7 @@ def _alert_values(con: sqlite3.Connection, now: int | float) -> dict[str, tuple[
             break
         cpu.append(percent)
     else:
-        values["cpu"] = min(cpu) > 90, min(cpu)
+        values["cpu"] = min(cpu)
     totals = _Counts()
     for at in range(latest - 300 + INTERVAL_S, latest + INTERVAL_S, INTERVAL_S):
         if at not in samples:
@@ -263,25 +354,49 @@ def _alert_values(con: sqlite3.Connection, now: int | float) -> dict[str, tuple[
                 totals.merge(counts)
     else:
         summary = totals.summary()
-        if summary["requests"] >= 20:
-            p95 = summary["p95_ms"]
-            values["api_p95"] = p95 > 1000, p95
+        if summary["requests"] >= API_P95_MIN_REQUESTS:
+            values["api_p95"] = summary["p95_ms"]
     return values
 
 
-def evaluate_alerts(con: sqlite3.Connection, now: int | float) -> list[dict]:
-    """Сохраняет переходы порогов. Недостаток данных не закрывает действующее предупреждение."""
+# Для каждой метрики: (сработало, восстановилось). Между границами состояние не меняется.
+_ALERT_RULES = {
+    "disk": (lambda value: value < DISK_ALERT_FREE_PCT, lambda value: value > DISK_RECOVER_FREE_PCT),
+    "cpu": (lambda value: value > CPU_ALERT_PCT, lambda value: value < CPU_RECOVER_PCT),
+    "api_p95": (lambda value: value > API_P95_ALERT_MS, lambda value: value < API_P95_RECOVER_MS),
+}
+
+
+def format_alert_value(kind: str, value: int | float) -> str:
+    """Значение для текста предупреждения: с единицей измерения."""
+    unit = ALERT_UNITS.get(kind, "")
+    return f"{value:.0f} {unit}".strip()
+
+
+def evaluate_alerts(con: sqlite3.Connection, now: int | float, *, persist: bool = True) -> list[dict]:
+    """Переходы порогов с гистерезисом. Недостаток данных не закрывает действующее предупреждение.
+
+    persist=False ничего не пишет: вызывающий сохраняет переход через confirm_alert после отправки,
+    иначе при сбое отправки переход потерялся бы. Неподтверждённый переход вернётся на следующем вызове."""
     events = []
-    values = _alert_values(con, now)
-    with tx(con):
-        for kind, (active, value) in values.items():
-            saved = con.execute("SELECT active FROM monitoring_alerts WHERE kind = ?", (kind,)).fetchone()
-            if active == (bool(saved[0]) if saved else False):
-                continue
-            con.execute(
-                "INSERT INTO monitoring_alerts (kind, active, changed_at) VALUES (?, ?, ?) "
-                "ON CONFLICT(kind) DO UPDATE SET active=excluded.active, changed_at=excluded.changed_at",
-                (kind, int(active), int(now)),
-            )
+    for kind, value in _alert_values(con, now).items():
+        saved = con.execute("SELECT active FROM monitoring_alerts WHERE kind = ?", (kind,)).fetchone()
+        was_active = bool(saved[0]) if saved else False
+        triggered, recovered = _ALERT_RULES[kind]
+        active = not recovered(value) if was_active else triggered(value)
+        if active != was_active:
             events.append({"kind": kind, "active": active, "at": int(now), "value": value})
+    if persist:
+        for event in events:
+            confirm_alert(con, event)
     return events
+
+
+def confirm_alert(con: sqlite3.Connection, event: dict) -> None:
+    """Запоминает переход, о котором уже сообщено."""
+    with tx(con):
+        con.execute(
+            "INSERT INTO monitoring_alerts (kind, active, changed_at) VALUES (?, ?, ?) "
+            "ON CONFLICT(kind) DO UPDATE SET active=excluded.active, changed_at=excluded.changed_at",
+            (event["kind"], int(event["active"]), event["at"]),
+        )

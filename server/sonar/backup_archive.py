@@ -33,6 +33,14 @@ IDENTITY = re.compile(rb"AGE-SECRET-KEY-1[02-9AC-HJ-NP-Z]{58}")
 ATTACHMENT_ID = re.compile(r"[0-9a-f]{16}")
 DIGEST = re.compile(r"[0-9a-f]{64}")
 LIVE_ATTACHMENTS = "expires_at > ? AND (ticket_id IS NOT NULL OR created_at > ?)"
+RUN_PREFIX = ".sonar-backup-"
+WORK_PREFIX = ".backup-"
+STALE_WORKDIR_S = 2 * 3600
+# Кэши и данные мониторинга: после восстановления наполняются заново, в копию не входят.
+TRANSIENT_TABLES = (
+    "public_lyrics_cache", "lyrics_translations", "status_checks", "client_checks",
+    "monitoring_samples", "monitoring_alerts",
+)
 
 
 class BackupError(Exception):
@@ -182,6 +190,39 @@ def _collect_attachments(snapshot: sqlite3.Connection, source: Path, data_dir: P
     return files
 
 
+def _clear_transient(snapshot: sqlite3.Connection) -> None:
+    existing = {name for (name,) in snapshot.execute("SELECT name FROM sqlite_schema WHERE type = 'table'")}
+    for table in TRANSIENT_TABLES:
+        if table in existing:
+            snapshot.execute(f"DELETE FROM {table}")
+
+
+def remove_stale_workdirs(data_dir: Path, max_age_s: float = STALE_WORKDIR_S) -> int:
+    """Удаляет рабочие каталоги копии, оставшиеся после убитого процесса: в них лежит незашифрованная база.
+
+    Только настоящие каталоги с точным префиксом прямо в data_dir; символические ссылки не трогаем и не проходим.
+    """
+    removed = 0
+    deadline = time.time() - max_age_s
+    try:
+        entries = list(os.scandir(data_dir))
+    except OSError:
+        return 0
+    for entry in entries:
+        if not entry.name.startswith((RUN_PREFIX, WORK_PREFIX)):
+            continue
+        try:
+            if entry.is_symlink() or not entry.is_dir(follow_symlinks=False):
+                continue
+            if entry.stat(follow_symlinks=False).st_mtime > deadline:
+                continue
+            shutil.rmtree(entry.path)
+            removed += 1
+        except OSError:
+            continue
+    return removed
+
+
 def _file_metadata(path: Path, limit: int) -> dict[str, int | str]:
     with path.open("rb") as stream:
         return _copy_and_hash(stream, None, limit)
@@ -194,6 +235,7 @@ def _pack(stage: Path, source: Path, data_dir: Path, created: int) -> dict[str, 
         with closing(sqlite3.connect(db)) as con, con:
             con.execute("PRAGMA trusted_schema = OFF")
             _check_database(con)
+            _clear_transient(con)
             attachments = _collect_attachments(con, source, data_dir, archive, created)
             counts = _counts(con)
         files = {DB_NAME: _file_metadata(db, MAX_DB_BYTES), **attachments}
@@ -242,7 +284,7 @@ def create_archive(db_path: Path, data_dir: Path, output: Path, recipients: tupl
     if output.exists() or output.is_symlink():
         raise BackupError("output_exists")
     try:
-        with TemporaryDirectory(prefix=".backup-", dir=data_dir) as work:
+        with TemporaryDirectory(prefix=WORK_PREFIX, dir=data_dir) as work:
             stage = Path(work)
             counts = _pack(stage, db_path, data_dir, created)
             with TemporaryDirectory(prefix=".backup-publish-", dir=output.parent) as pending:

@@ -162,3 +162,14 @@ def test_rclone_local_remote_checks_exact_ciphertext_before_marking(tmp_path):
     local.write_bytes((remote / local.name).read_bytes())
     store.mark_verified(local, expected_sha256=expected)
     assert len(marker.read_text().strip()) == 64
+
+
+def test_cli_mark_verified_passes_restore_duration(tmp_path, monkeypatch, capsys):
+    encrypted = _archive(tmp_path)
+    saved = {}
+
+    monkeypatch.setattr(backup_cli, "verify_restore", lambda *a, **k: BackupMetadata(1, 3.456, {}, 0, 100, "1" * 64))
+    monkeypatch.setattr(BackupStore, "mark_verified", lambda self, path, **kwargs: saved.update(kwargs))
+    assert backup_cli.main(["mark-verified", str(encrypted), "--identity", str(tmp_path / "id"),
+                            "--remote", "backup:sonar"]) == 0
+    assert saved == {"expected_sha256": "1" * 64, "duration_s": 3.456}
