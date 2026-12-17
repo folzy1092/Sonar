@@ -58,6 +58,11 @@ import com.folzy.sonar.core.update.PrefsUpdatePopupMemory
 import com.folzy.sonar.core.update.PrefsUpdateSettings
 import com.folzy.sonar.core.update.SignedUpdateReplayStore
 import com.folzy.sonar.core.update.SignedUpdateVerifier
+import com.folzy.sonar.core.flags.FeatureFlags
+import com.folzy.sonar.core.flags.FileFlagsStorage
+import com.folzy.sonar.core.flags.RemoteFlags
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import com.folzy.sonar.core.update.ApkFiles
 import com.folzy.sonar.core.update.UpdateChannels
 import com.folzy.sonar.core.update.UpdateChecker
@@ -387,14 +392,40 @@ class SonarApp : Application() {
         )
     }
 
+    /**
+     * Дистанционное отключение функций (RELIABILITY_7 п. 6, `core/flags/RemoteFlags.kt`): подписанный документ из
+     * `GET /config`, ключи решений — те же, что у обновлений; нет ключей — флаги не действуют. Запрос при запуске, после
+     * выхода из офлайна и не чаще раза в 30 минут; в офлайне запросов нет. Запускает `onCreate`.
+     */
+    val remoteFlags: RemoteFlags by lazy {
+        RemoteFlags(
+            storage = FileFlagsStorage.inside(filesDir),
+            verify = {
+                SignedUpdateVerifier.configuration()?.let { verifier ->
+                    { token: String, purpose: String -> verifier.verifiedDecisionBody(token, purpose) }
+                }
+            },
+            fetch = {
+                val field = apiClient.send("GET", "config", JsonObject.serializer())["feature_flags"] as? JsonPrimitive
+                field?.takeIf { it.isString }?.content
+            },
+            offline = { OfflineFlag.isOn },
+            log = { Log.w(TAG, it) },
+        )
+    }
+
     /** Мост сета и «Свести в сет» к плееру: очередь, позиция, настройки сведения. */
     internal val blendBridge: BlendPlayerBridge by lazy { BlendPlayerBridge(this) { blendRatings } }
 
     /** Сет-билдер (кривая энергии): живёт, пока открыт лист; «Играть со сведением» включает `audio.blend`. */
     val blendSets: BlendSetStore by lazy {
-        BlendSetStore(blendHub) {
-            getSharedPreferences(SETTINGS_PREFS, Context.MODE_PRIVATE).edit().putBoolean(BlendKeyNames.ENABLED, true).apply()
-        }
+        BlendSetStore(
+            hub = blendHub,
+            enableBlend = {
+                getSharedPreferences(SETTINGS_PREFS, Context.MODE_PRIVATE).edit().putBoolean(BlendKeyNames.ENABLED, true).apply()
+            },
+            blendOff = { remoteFlags.isOff(FeatureFlags.BLEND) },
+        )
     }
 
     /** «Свести в сет» из очереди: следующий трек выбирается по плану перехода; тик зовёт `PlaybackService`. */
@@ -683,6 +714,7 @@ class SonarApp : Application() {
         connectPlayer()
         connectTelemetry()
         startLaunchTelemetry()
+        startRemoteFlags()
         RemoteGraph.init(this, notice = ::showToast)
         connectLifecycle()
         // новинки исполнителей: проверка при открытии (раз в 3 ч) и фоновая задача WorkManager
@@ -843,6 +875,15 @@ class SonarApp : Application() {
         }
     }
 
+    /** Единственная точка запуска флагов функций: сохранённое читается сразу, запросы — на IO после выхода из офлайна. */
+    private fun startRemoteFlags() {
+        try {
+            remoteFlags.start(telemetryScope, OfflineFlag.state.map { !it }.distinctUntilChanged())
+        } catch (error: Exception) {
+            Log.w(TAG, "запуск флагов функций не прошёл: ${error.javaClass.simpleName}")
+        }
+    }
+
     /** Блокировка аккаунта: музыку останавливаем — играет, грузится или нет (команды плееру идут на главный поток сами). */
     private fun pausePlayback() {
         PlaybackService.commands.pause()
@@ -985,6 +1026,9 @@ class SonarApp : Application() {
 
         /** Сет-билдер: анализ списка, порядок под кривую энергии. */
         val blendSets: BlendSetStore get() = instance.blendSets
+
+        /** Дистанционное отключение функций (сведение): `isOff(FeatureFlags.BLEND)`. */
+        val remoteFlags: RemoteFlags get() = instance.remoteFlags
 
         /** «Свести в сет» из очереди. */
         val blendParty: BlendPartyStore get() = instance.blendParty

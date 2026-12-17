@@ -1466,3 +1466,6 @@ async def lyrics_track_action(request: Request, ref: str, action: str):
         users.audit(con, s.admin.login, "lyrics_rules", ref, instrumental=form.get("on") == "1")
         return _go(request, "/lyrics/" + ref, m="lyrics_rules")
     return _go(request, "/lyrics/" + ref)
+
+
+from . import flags  # noqa: E402,F401  (страница «Функции»: роуты на этом же `router`, подключается после всех общих помощников)

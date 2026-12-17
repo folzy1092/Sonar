@@ -66,6 +66,7 @@ android {
         unitTests.all {
             it.systemProperty("sonar.assets", file("src/main/assets").absolutePath)
             it.systemProperty("sonar.signingVectors", rootProject.file("../updates/signing-vectors.json").absolutePath)
+            it.systemProperty("sonar.flagsVectors", rootProject.file("../updates/flags-vectors.json").absolutePath)
         }
     }
 }

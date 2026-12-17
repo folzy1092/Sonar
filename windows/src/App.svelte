@@ -66,6 +66,7 @@
   import { blendRatings } from './player/blend/ratings.svelte'
   import { telemetry } from './lib/telemetry.svelte'
   import { reliability } from './lib/reliability.svelte'
+  import { initRemoteFlags } from './lib/remote-flags.svelte'
   import { wave } from './player/my-wave.svelte'
   import { autoplay } from './player/autoplay.svelte'
   import { initTrackFx } from './lib/track-fx.svelte'
@@ -154,6 +155,8 @@
     player.blend.onFallback = (stat) => telemetry.blendFallback(stat)
     // добровольная статистика запусков и сбоев (system.reliability_consent, lib/reliability.svelte.ts)
     reliability.init()
+    // дистанционное отключение функций (сведение; lib/remote-flags.svelte.ts): состояние из файла, запрос при запуске и раз в 30 минут
+    initRemoteFlags()
     void library.load()
     updater.init()
     hotkeys.init()

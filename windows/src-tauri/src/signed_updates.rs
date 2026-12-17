@@ -103,14 +103,14 @@ struct Decision {
   url: String,
 }
 
-type KeySet = BTreeMap<String, [u8; 32]>;
+pub(crate) type KeySet = BTreeMap<String, [u8; 32]>;
 
 pub(crate) struct Trust {
   ci_keys: KeySet,
   decision_keys: KeySet,
 }
 
-fn key_set(keys: &str) -> Result<KeySet, Error> {
+pub(crate) fn key_set(keys: &str) -> Result<KeySet, Error> {
   keys.split(',')
     .map(|key| {
       let raw: [u8; 32] = URL_SAFE_NO_PAD.decode(key.trim()).map_err(|_| Error::Configuration)?
@@ -128,6 +128,11 @@ impl Trust {
       return Ok(None);
     }
     Self::new(ci, decision).map(Some)
+  }
+
+  /// Ключи решений: ими же подписаны и дистанционные флаги функций (`remote_flags.rs`).
+  pub(crate) fn decision_keys(&self) -> &KeySet {
+    &self.decision_keys
   }
 
   fn new(ci: &str, decision: &str) -> Result<Self, Error> {
@@ -195,7 +200,7 @@ impl Trust {
   }
 }
 
-fn verify_jws<T: DeserializeOwned>(token: &str, expected_type: &str, keys: &KeySet) -> Result<T, Error> {
+pub(crate) fn verify_jws<T: DeserializeOwned>(token: &str, expected_type: &str, keys: &KeySet) -> Result<T, Error> {
   if token.len() > MAX_TOKEN_BYTES {
     return Err(Error::Signature);
   }

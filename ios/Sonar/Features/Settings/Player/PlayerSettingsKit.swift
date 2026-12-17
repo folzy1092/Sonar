@@ -143,6 +143,8 @@ struct ChoiceItem: Identifiable, Equatable {
     let icon: IconName
     let title: String
     var subtitle: String?
+    /// Недоступно (дистанционное отключение функции): не нажимается, бледнее; выбранное значение не меняется.
+    var disabled = false
 }
 
 extension PlayerChoice {
@@ -278,6 +280,8 @@ struct ChoiceTiles: View {
                         .strokeBorder(on ? Theme.accent.opacity(0.7) : .clear, lineWidth: 1.5))
                 }
                 .buttonStyle(PressableStyle(scale: 0.95))
+                .disabled(item.disabled)
+                .opacity(item.disabled ? 0.4 : 1)
                 .accessibilityAddTraits(on ? .isSelected : [])
             }
         }

@@ -235,7 +235,19 @@ struct SignedUpdateVerifier: Sendable {
         return url
     }
 
+    /// Подпись и заголовок JWS, подписанного ключом РЕШЕНИЙ, для данных другого типа (флаги функций,
+    /// `RemoteFlags.swift`): тот же набор ключей, что у решений об обновлении, и своё `typ`. Тип решения под чужое
+    /// `typ` не проходит. Содержимое (поля, значения) разбирает вызывающий; на обновления метод не влияет.
+    func decisionPayload(_ token: String, type: String) throws -> Data {
+        try Self.verifiedPayload(token, type: type, keys: decisionKeys)
+    }
+
     private static func verifyToken(_ token: String, type: String, keys: [String: Data]) throws -> [String: JWSObject.Value] {
+        try JWSObject.parse(verifiedPayload(token, type: type, keys: keys))
+    }
+
+    /// Проверка подписи и заголовка; результат — тело (payload) как есть.
+    private static func verifiedPayload(_ token: String, type: String, keys: [String: Data]) throws -> Data {
         guard token.utf8.count <= 8192 else { throw SignedUpdateError.invalidManifest }
         let parts = token.split(separator: ".", omittingEmptySubsequences: false)
         guard parts.count == 3, let protected = decodeBase64URL(String(parts[0])),
@@ -248,7 +260,7 @@ struct SignedUpdateVerifier: Sendable {
               key.isValidSignature(signature, for: Data("\(parts[0]).\(parts[1])".utf8)) else {
             throw SignedUpdateError.invalidSignature
         }
-        return try JWSObject.parse(payload)
+        return payload
     }
 
     private static func encodeBase64URL(_ data: Data) -> String {

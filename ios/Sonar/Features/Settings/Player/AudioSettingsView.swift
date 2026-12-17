@@ -29,6 +29,9 @@ struct AudioSettingsView: View {
         BlendPrefs.transitionMode(blend: settings.bool("audio.blend"), crossfadeSec: Double(crossfade))
     }
 
+    /// Сведение отключено дистанционно (`RemoteFlags`): плитка неактивна, сохранённая настройка не меняется.
+    private var blendOff: Bool { RemoteFlags.shared.isOff(RemoteFlags.blend) }
+
     private var equalizerSummary: String {
         guard settings.bool(Equalizer.enabledKey) else { return "Выключен" }
         let gains = Equalizer.parse(settings.string(Equalizer.gainsKey))
@@ -153,14 +156,16 @@ struct AudioSettingsView: View {
             ChoiceTiles(items: [
                 ChoiceItem(id: TransitionMode.normal.rawValue, icon: .music, title: t("Обычный")),
                 ChoiceItem(id: TransitionMode.crossfade.rawValue, icon: .crossfade, title: t("Кроссфейд")),
-                ChoiceItem(id: TransitionMode.blend.rawValue, icon: .disc, title: t("Сведение")),
+                ChoiceItem(id: TransitionMode.blend.rawValue, icon: .disc, title: t("Сведение"), disabled: blendOff),
             ], selected: mode.rawValue, height: 84) { raw in
-                guard let picked = TransitionMode(rawValue: raw) else { return }
+                guard let picked = TransitionMode(rawValue: raw), !(picked == .blend && blendOff) else { return }
                 let next = BlendPrefs.applyMode(picked, crossfadeSec: Double(crossfade))
                 settings.set("audio.blend", next.blend)
                 settings.set("audio.crossfade", .int(Int(next.crossfade)))
             }
-            Text(t("Обычный: трек за треком. Кроссфейд: затухание. Сведение: переход по долям, как у диджея"))
+            Text(blendOff
+                ? t("Сведение временно отключено. Ваша настройка сохранится.")
+                : t("Обычный: трек за треком. Кроссфейд: затухание. Сведение: переход по долям, как у диджея"))
                 .sonarFont(.meta)
                 .foregroundStyle(Theme.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)

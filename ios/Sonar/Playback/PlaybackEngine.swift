@@ -1944,8 +1944,16 @@ final class PlaybackEngine {
 // shortcut: хост в том же файле, что и движок, — ему нужны закрытые деки, подгрузка и `advance`. Общие тон и реверб
 // `AudioTap.params` на время перехода звучат на обоих деках (на ПК — свои у каждого); свой звук B — со смены.
 extension PlaybackEngine: BlendHost {
-    /// Сведение включено (или идёт сет) — переходам нужен второй дек даже без кроссфейда.
-    var blendOn: Bool { SettingsStore.shared.bool("audio.blend") || BlendPartyStore.shared.isActive }
+    /// Сведение включено (или идёт сет) — переходам нужен второй дек даже без кроссфейда — и не отключено дистанционно.
+    var blendOn: Bool { blendRequested && !blendRemotelyOff }
+
+    /// Что выбрал пользователь: настройка `audio.blend` или сет. Флаг её не меняет — только перекрывает (`blendOn`).
+    var blendRequested: Bool { SettingsStore.shared.bool("audio.blend") || BlendPartyStore.shared.isActive }
+
+    /// Сведение отключено дистанционно (`RemoteFlags`): новый переход не начинается, идущий доигрывает.
+    var blendRemotelyOff: Bool { RemoteFlags.shared.isOff(RemoteFlags.blend) }
+
+    func blendDisabledRemotely() -> Bool { blendRemotelyOff }
 
     /// Длина наложения для обычного перехода: кроссфейд из настроек, а со сведением — запасной, если пара не сложится.
     fileprivate var overlapSec: Double {

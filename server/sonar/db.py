@@ -590,6 +590,15 @@ CREATE TABLE IF NOT EXISTS build_pauses (
   resumed_by  TEXT
 );
 CREATE UNIQUE INDEX IF NOT EXISTS build_pauses_active ON build_pauses(build_id) WHERE resumed_at IS NULL;
+-- Дистанционное отключение функций (feature_flags.py): журнал ревизий, действует последняя (наибольший revision).
+CREATE TABLE IF NOT EXISTS feature_flag_revisions (
+  revision    INTEGER PRIMARY KEY,     -- max(прошлая + 1, мс на момент записи): монотонна и после восстановления БД из копии
+  flags_json  TEXT NOT NULL,           -- {"<имя>": {"platforms": [...], "until": мс}}
+  reason      TEXT NOT NULL,
+  created_by  TEXT NOT NULL,           -- id администратора
+  created_at  INTEGER NOT NULL,
+  rollback_of INTEGER                  -- revision, который откатили; NULL — обычная правка
+);
 -- Уведомления сторожа выпуска: одно на сборку и вид, повторный расчёт не дублирует.
 CREATE TABLE IF NOT EXISTS rollout_alerts (
   build_id   INTEGER NOT NULL,

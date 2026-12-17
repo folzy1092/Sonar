@@ -100,6 +100,12 @@ class SignedUpdateVerifier internal constructor(
         )
     }
 
+    /**
+     * Данные другого подписанного документа ключом РЕШЕНИЙ (флаги функций, `core/flags/RemoteFlags.kt`): подпись и `typ`
+     * проверены, разбор — на вызывающем. Обновлений не касается.
+     */
+    internal fun verifiedDecisionBody(token: String, purpose: String): String = verifiedBody(token, purpose, trustedDecisions)
+
     internal data class Claims(
         val id: String,
         val publishedAt: Long,
@@ -224,7 +230,11 @@ class SignedUpdateVerifier internal constructor(
             return trusted
         }
 
-        private fun verifyJws(token: String, purpose: String, keys: Map<String, Ed25519PublicKeyParameters>): Map<String, Any> {
+        private fun verifyJws(token: String, purpose: String, keys: Map<String, Ed25519PublicKeyParameters>): Map<String, Any> =
+            JwsObject(verifiedBody(token, purpose, keys)).parse()
+
+        /** Заголовок, подпись и `typ` проверены; результат — текст данных (UTF-8) для разбора вызывающим. */
+        private fun verifiedBody(token: String, purpose: String, keys: Map<String, Ed25519PublicKeyParameters>): String {
             valid(token.length <= 8192, "Слишком большой JWS")
             val parts = token.split('.')
             valid(parts.size == 3, "Неверный формат JWS")
@@ -240,7 +250,7 @@ class SignedUpdateVerifier internal constructor(
             verifier.init(false, key)
             verifier.update(signed, 0, signed.size)
             valid(verifier.verifySignature(signature), "Неверная подпись обновления")
-            return JwsObject(decodeUtf8(body)).parse()
+            return decodeUtf8(body)
         }
     }
 }

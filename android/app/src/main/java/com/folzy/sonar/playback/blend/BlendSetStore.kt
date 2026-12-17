@@ -47,6 +47,8 @@ data class BlendSetTake(val name: String, val tracks: List<Track>)
 
 class BlendSetStore(
     private val hub: BlendAnalysisAccess,
+    /** Сведение отключено дистанционно (`core/flags/RemoteFlags.kt`): сет не запускается, настройка не пишется. */
+    private val blendOff: () -> Boolean = { false },
     /** Включить Сведение (`audio.blend = true`): сет играет со сведением, выключить можно у плеера. */
     private val enableBlend: () -> Unit,
 ) {
@@ -129,6 +131,7 @@ class BlendSetStore(
 
     /** Очередь в порядке сета со Сведением (Sonar Deep — как кнопка у плеера; выключить можно там же). */
     fun play(player: BlendSetPlayer) {
+        if (blendOff()) return
         val result = result() ?: return
         val list = rows(result).map { it.track }
         if (list.isEmpty()) return

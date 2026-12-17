@@ -45,6 +45,7 @@ import com.folzy.sonar.app.RemoteGraph
 import com.folzy.sonar.core.i18n.t
 import com.folzy.sonar.features.player.blend.BlendScreensLogic
 import com.folzy.sonar.features.player.blend.BlendSheet
+import com.folzy.sonar.features.player.blend.rememberBlendRemoteOff
 import com.folzy.sonar.features.player.blend.rememberBlendPrefs
 import com.folzy.sonar.playback.PlayerController
 import com.folzy.sonar.ui.components.LocalTrackMenu
@@ -131,6 +132,7 @@ private fun LocalFullPlayerScreen(
     var showBlend by remember { mutableStateOf(false) }
     val blendRating by player.blendRating.collectAsState()
     val (blendPrefs, _) = rememberBlendPrefs()
+    val blendOff = rememberBlendRemoteOff()
     val partyTitle by SonarApp.blendParty.title.collectAsState()
     val track = state.current
 
@@ -222,7 +224,8 @@ private fun LocalFullPlayerScreen(
                 if (!lyricsOpen) PlayerUpNext(upNext, onClick = { showQueue = true })
                 PlayerBottomRow(
                     lyricsOpen = lyricsOpen,
-                    blendOn = BlendScreensLogic.isOn(blendPrefs.enabled, partyTitle, state.context),
+                    blendOn = !blendOff && BlendScreensLogic.isOn(blendPrefs.enabled, partyTitle, state.context),
+                    blendOff = blendOff,
                     ratingWaiting = blendRating.waiting,
                     onLyrics = { lyrics.set(!lyricsOpen) },
                     onSound = { showSound = true },
@@ -235,7 +238,7 @@ private fun LocalFullPlayerScreen(
 
     if (showQueue) QueueSheet(player) { showQueue = false }
     if (showSound) soundSheet { showSound = false }
-    if (showBlend) BlendSheet(player) { showBlend = false }
+    if (showBlend && !blendOff) BlendSheet(player) { showBlend = false }
 }
 
 /** Смахивание плеера вниз: [offset] — текущий сдвиг, [modifier] ловит вертикальный жест (порог — [PlayerClose]). */

@@ -4,14 +4,17 @@ import android.content.Context
 import android.content.SharedPreferences
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
+import com.folzy.sonar.SonarApp
 import com.folzy.sonar.core.blend.BlendKeyNames
 import com.folzy.sonar.core.blend.BlendSettings
 import com.folzy.sonar.core.blend.TransitionMode
+import com.folzy.sonar.core.flags.FeatureFlags
 import com.folzy.sonar.playback.blend.DecksPrefs
 
 // Настройки сведения для экранов: читаются из `SharedPreferences` "settings" теми же ключами и тем же разбором, что у плеера
@@ -84,4 +87,15 @@ internal fun rememberBlendPrefs(): Pair<BlendPrefsSnapshot, BlendPrefsEditor> {
     }
     val snapshot = remember(version, editor) { editor.snapshot() }
     return snapshot to editor
+}
+
+/**
+ * Сведение отключено дистанционно (`core/flags/RemoteFlags.kt`): управление неактивно, а настройка `audio.blend` не меняется.
+ * Перечитывается, когда приходит новый документ или наступает срок (`tick`).
+ */
+@Composable
+internal fun rememberBlendRemoteOff(): Boolean {
+    val flags = SonarApp.remoteFlags
+    val tick by flags.tick.collectAsState()
+    return remember(tick) { flags.isOff(FeatureFlags.BLEND) }
 }

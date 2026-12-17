@@ -30,6 +30,7 @@ import { canReturn, FALLBACK_TOAST_MS, fallbackNotice, type Via } from '../lib/f
 import { t } from '../lib/i18n.svelte'
 import { playableQueue } from '../lib/local'
 import { offline } from '../lib/offline.svelte'
+import { remoteFlags } from '../lib/remote-flags.svelte'
 import { isLocalRef } from '../lib/services'
 import { Clock } from '../lyrics/core/clock'
 import { countsAsPlay, dropUpcoming, enqueue, enqueueAt, fallbackSkipPos, makeOrder, nextPos, nextRepeat, prevPos, queueExtra, restoreQueue, QUEUE_EXTRA_KEY, type QueueExtra } from './queue'
@@ -141,9 +142,11 @@ class Player {
 
   /** «Далее» — треки после текущего в порядке воспроизведения. */
   upNext = $derived(this.order.slice(this.pos + 1).map((i) => this.tracks[i]))
-  /** Сведение включено: тумблером `audio.blend` или само в сете (контекст `party:`). */
+  /** Сведение включено: тумблером `audio.blend` или само в сете (контекст `party:`) — и не отключено дистанционно
+   *  (`remote-flags.svelte.ts`). Флаг только гасит функцию: настройка не меняется, идущий переход контроллер доводит сам
+   *  (`consider` для начатого перехода не смотрит на `enabled`), музыка не останавливается. */
   get blendOn(): boolean {
-    return settings.get('audio.blend') || isPartyContext(this.context)
+    return (settings.get('audio.blend') || isPartyContext(this.context)) && !remoteFlags.off('blend')
   }
 
   /** Активный «дек» — тот, что сейчас звучит и управляется. Реактивный: тексту песни нужно знать,
@@ -211,6 +214,7 @@ class Player {
     mount: mountStream,
     deckState: (el) => this.deckState(el),
     via: (el) => (el === this.audio ? (this.via?.service ?? null) : null),
+    disabledRemotely: () => remoteFlags.off('blend'),
   })
   /** Почему дек сейчас не звучит, хотя не на паузе (`waiting` / `stalled`) — для журнала переходов. */
   private waitReason = new WeakMap<HTMLAudioElement, string>()

@@ -97,4 +97,6 @@ export default {
   'нет анализа': 'brak analizy',
   'фаза {ms} мс': 'faza {ms} ms',
   'анализов {ready} · в очереди {waiting} · считается {running} · ошибок {failed} · посчитано {computed}': 'analiz {ready} · w kolejce {waiting} · liczy się {running} · błędów {failed} · policzono {computed}',
+  // сведение отключено дистанционно (lib/remote-flags.svelte.ts)
+  'Сведение временно отключено. Ваша настройка сохранится.': 'Miksowanie jest tymczasowo wyłączone. Twoje ustawienie zostanie zachowane.',
 }

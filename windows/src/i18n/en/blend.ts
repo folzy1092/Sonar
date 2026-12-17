@@ -97,4 +97,6 @@ export default {
   'нет анализа': 'no analysis',
   'фаза {ms} мс': 'phase {ms} ms',
   'анализов {ready} · в очереди {waiting} · считается {running} · ошибок {failed} · посчитано {computed}': 'analyses {ready} · queued {waiting} · running {running} · errors {failed} · computed {computed}',
+  // сведение отключено дистанционно (lib/remote-flags.svelte.ts)
+  'Сведение временно отключено. Ваша настройка сохранится.': 'Blend is temporarily turned off. Your setting is kept.',
 }

@@ -21,35 +21,50 @@ struct BlendSheet: View {
         ScrollView {
             VStack(spacing: 18) {
                 mainCard
-                if BlendRatings.shared.ask != nil {
-                    BlendRateRow()
-                        .transition(.opacity.combined(with: .move(edge: .top)))
-                }
-                if engine.blendOn {
-                    nextCard
-                        .transition(.opacity.combined(with: .move(edge: .top)))
-                }
-                optionsCard
-                partyButton
-                if engine.blendOn { logButton }
-                // HLS играет мимо `AudioTap`: из перехода слышна только громкость (BLEND §13). Склеенный файл
-                // SoundCloud играет как файл (`isHLS` = false) — тогда подсказки нет
-                if engine.blendOn, engine.isHLS {
-                    HintCard(icon: .info, text: t("Этот трек идёт потоком HLS: в переходе слышна только громкость, без фильтров и эха"))
+                if blendOff {
+                    // отключено дистанционно (`RemoteFlags`): настройки не меняются и ниже не показываются
+                    HintCard(icon: .info, text: t("Сведение временно отключено. Ваша настройка сохранится."))
                         .transition(.opacity)
-                }
-                if showDebug {
-                    BlendDebugCard()
-                        .transition(.opacity)
+                } else {
+                    details
                 }
             }
             .padding(.horizontal, 18)
             .padding(.top, 22)
             .padding(.bottom, 24)
             .animation(Motion.spring, value: engine.blendOn)
+            .animation(Motion.spring, value: blendOff)
             .animation(Motion.spring, value: BlendRatings.shared.ask)
         }
         .scrollIndicators(.hidden)
+    }
+
+    /// Сведение отключено дистанционно: переключатель неактивен, сохранённая настройка не меняется.
+    private var blendOff: Bool { RemoteFlags.shared.isOff(RemoteFlags.blend) }
+
+    @ViewBuilder
+    private var details: some View {
+        if BlendRatings.shared.ask != nil {
+            BlendRateRow()
+                .transition(.opacity.combined(with: .move(edge: .top)))
+        }
+        if engine.blendOn {
+            nextCard
+                .transition(.opacity.combined(with: .move(edge: .top)))
+        }
+        optionsCard
+        partyButton
+        if engine.blendOn { logButton }
+        // HLS играет мимо `AudioTap`: из перехода слышна только громкость (BLEND §13). Склеенный файл
+        // SoundCloud играет как файл (`isHLS` = false) — тогда подсказки нет
+        if engine.blendOn, engine.isHLS {
+            HintCard(icon: .info, text: t("Этот трек идёт потоком HLS: в переходе слышна только громкость, без фильтров и эха"))
+                .transition(.opacity)
+        }
+        if showDebug {
+            BlendDebugCard()
+                .transition(.opacity)
+        }
     }
 
     @MainActor private var showDebug: Bool {
@@ -63,10 +78,12 @@ struct BlendSheet: View {
         BlendToggleRow(
             title: t("Сведение"),
             subtitle: t("Переход по долям, как у диджея, вместо кроссфейда"),
-            isOn: Binding(get: { engine.blendOn }, set: { on in
+            isOn: Binding(get: { engine.blendRequested }, set: { on in
+                guard !blendOff else { return }
                 settings.set("audio.blend", on)
                 if !on, party.isActive { party.end() }
-            })
+            }),
+            disabled: blendOff
         )
         .padding(.horizontal, 14)
         .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
@@ -340,6 +357,8 @@ private struct BlendToggleRow: View {
     let title: String
     let subtitle: String
     let isOn: Binding<Bool>
+    /// Недоступен (дистанционное отключение): не нажимается, значение показывает сохранённую настройку.
+    var disabled = false
 
     var body: some View {
         Toggle(isOn: Binding(get: { isOn.wrappedValue }, set: { value in
@@ -358,6 +377,8 @@ private struct BlendToggleRow: View {
         }
         .tint(Theme.accent)
         .padding(.vertical, 10)
+        .disabled(disabled)
+        .opacity(disabled ? 0.4 : 1)
     }
 }
 

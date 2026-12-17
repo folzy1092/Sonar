@@ -85,6 +85,9 @@ internal interface DecksHost {
     /** Идёт загрузка текущего трека. */
     val isLoading: Boolean
     val blendOn: Boolean
+
+    /** Сведение отключено дистанционно (`RemoteFlags`): контроллер доигрывает уже слышный B, новых планов нет. */
+    val blendDisabledRemotely: Boolean get() = false
     val crossfadeSec: Double
 
     fun blendSettings(): BlendSettings
@@ -211,7 +214,8 @@ internal class ServiceDecks(
     var holdingRate = false
         private set
 
-    val overlapSec: Double get() = CrossfadeMath.overlapSec(host.crossfadeSec, host.blendOn)
+    /** Начатый переход сведения доигрывает, даже если сведение выключили на ходу (в том числе дистанционно). */
+    val overlapSec: Double get() = CrossfadeMath.overlapSec(host.crossfadeSec, host.blendOn || blend.isActive)
 
     /**
      * Тикеру сервиса нужен частый тик: идёт перекрытие или сведение, либо до старта перекрытия считанные секунды.
@@ -496,6 +500,8 @@ internal class ServiceDecks(
         override fun after(sec: Double, run: () -> Unit): BlendTimer = host.after(sec, run)
 
         override fun settings(): BlendSettings = host.blendSettings()
+
+        override fun disabledRemotely(): Boolean = host.blendDisabledRemotely
 
         override fun analysis(ref: String): BlendAnalysis? = host.analysis(ref)
 

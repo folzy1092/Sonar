@@ -9,12 +9,15 @@
   import { indicator } from '../lib/indicator'
   import { cascade } from '../lib/cascade'
   import { pop } from '../lib/motion'
+  import { remoteFlags } from '../lib/remote-flags.svelte'
   import { camelotName } from '../player/blend/camelot'
   import { SET_CURVES } from '../player/blend/set-builder'
   import { CURVE_TEXT, SET_MAX, setBuilder } from '../player/blend/set-builder.svelte'
 
   const open = $derived(setBuilder.open)
   const result = $derived(setBuilder.result)
+  /** Сведение отключено дистанционно (lib/remote-flags.svelte.ts): «Играть со сведением» неактивна. */
+  const blendOff = $derived(remoteFlags.off('blend'))
   const pct = $derived(setBuilder.total ? (setBuilder.done / setBuilder.total) * 100 : 0)
 
   const summary = $derived.by(() => {
@@ -85,12 +88,15 @@
         </ol>
       {/if}
 
+      {#if blendOff}
+        <p class="cut">{t('Сведение временно отключено. Ваша настройка сохранится.')}</p>
+      {/if}
       <footer>
         <button class="btn ghost" onclick={() => setBuilder.close()}>{t('Отмена')}</button>
         <button class="btn ghost" disabled={!result} onclick={() => void setBuilder.save()}>
           <Icon name="addCircle" size={16} />{t('В мои плейлисты')}
         </button>
-        <button class="btn main" disabled={!result} onclick={() => void setBuilder.play()}>
+        <button class="btn main" disabled={!result || blendOff} onclick={() => void setBuilder.play()}>
           <Icon name="vinyl" size={16} />{t('Играть со сведением')}
         </button>
       </footer>

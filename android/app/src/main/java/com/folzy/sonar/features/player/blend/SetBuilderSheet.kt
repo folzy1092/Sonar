@@ -79,6 +79,8 @@ private fun SetBuilderContent(onDismiss: () -> Unit) {
     val context = LocalContext.current
     val result = if (state.analyzing) null else store.result()
     val ready = result != null
+    // отключено дистанционно (`core/flags/RemoteFlags.kt`): «Играть со сведением» неактивна, «В мои плейлисты» работает
+    val blendOff = rememberBlendRemoteOff()
     val savedText = t("Сохранено в мои плейлисты")
     val copyWord = t("копия")
 
@@ -103,8 +105,10 @@ private fun SetBuilderContent(onDismiss: () -> Unit) {
                 itemsIndexed(rows, key = { _, item -> item.track.ref }) { index, item -> SetRow(index, item) }
             }
         }
+        if (blendOff) Text(BlendScreensLogic.remoteOffNote(), style = TypeScale.meta.style(), color = Theme.textTertiary)
         Actions(
             ready = ready,
+            canPlay = ready && !blendOff,
             onPlay = {
                 store.play(SonarApp.blendBridge)
                 onDismiss()
@@ -199,14 +203,14 @@ private fun Tag(text: String, color: androidx.compose.ui.graphics.Color) {
 }
 
 @Composable
-private fun Actions(ready: Boolean, onPlay: () -> Unit, onCancel: () -> Unit, onSave: () -> Unit) {
+private fun Actions(ready: Boolean, canPlay: Boolean, onPlay: () -> Unit, onCancel: () -> Unit, onSave: () -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(Sp.s2)) {
         Box(
             Modifier
                 .fillMaxWidth()
                 .heightIn(min = ACTION_HEIGHT_DP.dp)
-                .alpha(if (ready) 1f else DISABLED_ALPHA)
-                .pressable(scale = 0.96f, enabled = ready, onClick = onPlay)
+                .alpha(if (canPlay) 1f else DISABLED_ALPHA)
+                .pressable(scale = 0.96f, enabled = canPlay, onClick = onPlay)
                 .background(Theme.text, CircleShape),
             contentAlignment = Alignment.Center,
         ) {

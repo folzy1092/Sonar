@@ -1,6 +1,7 @@
 """`GET /health`, `GET /config`, `POST /events` — первые методы API (до /api жили в корне, там остались алиасы)."""
 from __future__ import annotations
 
+import logging
 import os
 import time
 from pathlib import Path
@@ -8,13 +9,14 @@ from pathlib import Path
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
 
-from .. import builds, events, rooms, subsign
+from .. import builds, events, feature_flags, rooms, subsign, update_keys
 from ..admin import prefs
 from ..events import Device
 from .deps import client_ip, device
 from .errors import ApiError
 
 router = APIRouter()
+log = logging.getLogger(__name__)
 
 
 @router.get("/health")
@@ -87,8 +89,24 @@ async def whoami(request: Request):
 
 @router.get("/config")
 async def get_config(request: Request):
-    return {**prefs.public_config(request.app.state.con), "payments": prefs.public_payments(request.app.state.con, request.app.state.settings),
-            "room_limit": rooms.limits()}
+    con = request.app.state.con
+    out = {**prefs.public_config(con), "payments": prefs.public_payments(con, request.app.state.settings),
+           "room_limit": rooms.limits()}
+    flags = _feature_flags(con)
+    if flags is not None:
+        out["feature_flags"] = flags
+    return out
+
+
+def _feature_flags(con) -> str | None:
+    """Подписанный документ флагов (RELIABILITY_7 п. 6). Нет ключа решений, журнал пуст или сбой подписи — None:
+    остальной ответ не страдает, в лог — без деталей."""
+    try:
+        key = update_keys.decision_key()
+        return None if key is None else feature_flags.token(con, key, int(time.time() * 1000))
+    except Exception:
+        log.warning("feature_flags: документ не подписан")
+        return None
 
 
 @router.post("/events")

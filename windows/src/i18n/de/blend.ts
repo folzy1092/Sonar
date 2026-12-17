@@ -97,4 +97,6 @@ export default {
   'нет анализа': 'keine Analyse',
   'фаза {ms} мс': 'Phase {ms} ms',
   'анализов {ready} · в очереди {waiting} · считается {running} · ошибок {failed} · посчитано {computed}': 'Analysen {ready} · wartend {waiting} · laufend {running} · Fehler {failed} · berechnet {computed}',
+  // сведение отключено дистанционно (lib/remote-flags.svelte.ts)
+  'Сведение временно отключено. Ваша настройка сохранится.': 'Der Übergang ist vorübergehend abgeschaltet. Deine Einstellung bleibt erhalten.',
 }

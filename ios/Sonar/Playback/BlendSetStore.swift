@@ -94,7 +94,8 @@ final class BlendSetStore {
 
     /// Очередь в порядке сета со Сведением (Sonar Deep — как кнопка у плеера; выключить можно там же).
     func play(_ engine: PlaybackEngine) {
-        guard let result else { return }
+        // отключено дистанционно (`RemoteFlags`): настройку не пишем и сет не запускаем
+        guard !RemoteFlags.shared.isOff(RemoteFlags.blend), let result else { return }
         let list = rows(result).map(\.track)
         guard !list.isEmpty else { return }
         let context = title

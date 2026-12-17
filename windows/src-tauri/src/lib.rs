@@ -36,6 +36,7 @@ mod obs;
 mod providers;
 mod recent_cache;
 mod remote;
+mod remote_flags;
 mod secrets;
 mod services;
 mod signed_updates;
@@ -263,6 +264,8 @@ pub fn run() {
       launch_marker::reliability_previous,
       launch_marker::reliability_begin,
       launch_marker::reliability_clear,
+      remote_flags::remote_flags_state,
+      remote_flags::remote_flags_refresh,
       update_commands::signed_update_enabled,
       update_commands::signed_update_check,
       update_commands::signed_update_download,

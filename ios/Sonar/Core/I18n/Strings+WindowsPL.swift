@@ -1811,6 +1811,7 @@ extension I18n {
         "Сбросить к стилю «{name}»": "Zresetuj do stylu „{name}”",
         "Сбросить настройки": "Resetuj ustawienia",
         "Сведение": "Miksowanie",
+        "Сведение временно отключено. Ваша настройка сохранится.": "Miksowanie jest tymczasowo wyłączone. Twoje ustawienie zostanie zachowane.",
         "Сведение: DJ-переходы между треками и сеты без пауз": "Miksowanie: przejścia jak u DJ-a między utworami i sety bez przerw",
         "Сведение: {kind}": "Miksowanie: {kind}",
         "Сведение::Вид": "Styl",

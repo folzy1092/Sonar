@@ -11,6 +11,7 @@
   import { indicator } from '../lib/indicator'
   import { pop, scale, slide } from '../lib/motion'
   import { settings } from '../lib/settings.svelte'
+  import { remoteFlags } from '../lib/remote-flags.svelte'
   import { blendAnalysis } from './blend/analyze.svelte'
   import { blendRatings } from './blend/ratings.svelte'
   import { party } from './blend/party.svelte'
@@ -24,6 +25,12 @@
   let down = $state(false)
   let room = $state(600)
 
+  /** Сведение отключено дистанционно (lib/remote-flags.svelte.ts): кнопка неактивна, настройка `audio.blend` не трогается. */
+  const blendOff = $derived(remoteFlags.off('blend'))
+  const offNote = $derived(t('Сведение временно отключено. Ваша настройка сохранится.'))
+  $effect(() => {
+    if (blendOff) open = false
+  })
   const on = $derived(player.blendOn)
   const opts = $derived(
     blendSettings({
@@ -77,12 +84,14 @@
   }
 
   function toggle() {
+    if (blendOff) return
     if (!open) place()
     open = !open
   }
 
   /** Выключили в сете — сет кончается, очередь остаётся. */
   function setOn(v: boolean) {
+    if (blendOff) return
     if (!v && party.active) party.end()
     settings.set('audio.blend', v)
   }
@@ -106,9 +115,10 @@
     class="blend"
     class:active={on}
     class:open
-    title={on ? t('Сведение: {kind}', { kind: t(KIND_TEXT[opts.type].name) }) : t('Сведение')}
-    aria-label={t('Сведение')}
-    aria-expanded={open}
+    disabled={blendOff}
+    title={blendOff ? offNote : on ? t('Сведение: {kind}', { kind: t(KIND_TEXT[opts.type].name) }) : t('Сведение')}
+    aria-label={blendOff ? offNote : t('Сведение')}
+    aria-expanded={open && !blendOff}
     onclick={toggle}
   >
     {#key label}
@@ -121,7 +131,7 @@
     <i class="ask" aria-hidden="true" transition:scale={{ duration: 200, start: 0.4 }}></i>
   {/if}
 
-  {#if open}
+  {#if open && !blendOff}
     <div class="pop" class:down style:max-height="{room}px" role="dialog" aria-label={t('Сведение')} in:pop={{ y: down ? -8 : 8 }} out:pop={{ y: down ? -8 : 8 }}>
       <Switch
         title={t('Сведение')}
@@ -238,7 +248,11 @@
       background var(--normal) var(--ease),
       box-shadow var(--normal) var(--ease);
   }
-  .blend:hover,
+  .blend:disabled {
+    opacity: 0.4;
+    cursor: default;
+  }
+  .blend:hover:not(:disabled),
   .blend.open {
     color: var(--text);
   }

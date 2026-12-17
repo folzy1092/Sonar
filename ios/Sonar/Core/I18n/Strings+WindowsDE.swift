@@ -1811,6 +1811,7 @@ extension I18n {
         "Сбросить к стилю «{name}»": "Auf Stil „{name}“ zurücksetzen",
         "Сбросить настройки": "Einstellungen zurücksetzen",
         "Сведение": "Übergang",
+        "Сведение временно отключено. Ваша настройка сохранится.": "Der Übergang ist vorübergehend abgeschaltet. Deine Einstellung bleibt erhalten.",
         "Сведение: DJ-переходы между треками и сеты без пауз": "Übergang: DJ-Mixe zwischen Titeln und Sets ohne Pausen",
         "Сведение: {kind}": "Übergang: {kind}",
         "Сведение::Вид": "Art",

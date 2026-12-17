@@ -18,11 +18,17 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey,
 
 ARTIFACT_TYPE = "sonar-artifact+jws"
 DECISION_TYPE = "sonar-decision+jws"
+FLAGS_TYPE = "sonar-flags+jws"
 MAX_JWS_LENGTH = 8192
 MAX_JSON_INTEGER = (1 << 53) - 1
 ARTIFACT_FIELDS = {"platform", "id", "published_at", "size", "sha256"}
 DECISION_FIELDS = {"platform", "artifact_id", "sha256", "channel", "audience", "mode", "mandatory",
                    "revision", "expires_at", "url"}
+FLAGS_FIELDS = {"revision", "issued_at", "expires_at", "flags"}
+FLAG_VALUE_FIELDS = {"platforms", "until"}
+FLAGS_MAX = 32
+FLAG_PLATFORMS = ("android", "ios", "windows")   # по алфавиту: так же отсортирован platforms в подписанных данных
+FLAG_NAME_RE = re.compile(r"[a-z][a-z0-9_]{0,31}")
 FILES = {"windows": "Sonar-setup.exe", "ios": "Sonar.ipa", "android": "Sonar.apk"}
 CHANNELS = ("release", "beta", "dev")
 TAG_RE = re.compile(r"(?:windows-v[0-9]+\.[0-9]+\.[0-9]+[0-9A-Za-z.+-]{0,32}|(?:ios|android)-build-[0-9]{1,9})")
@@ -168,6 +174,27 @@ def _validate_decision(payload: dict) -> None:
     validate_download_url(payload)
 
 
+def _validate_flag_value(value: object) -> bool:
+    if type(value) is not dict or value.keys() != FLAG_VALUE_FIELDS or not _integer(value["until"]):
+        return False
+    platforms = value["platforms"]
+    return (type(platforms) is list and bool(platforms) and all(type(item) is str for item in platforms)
+            and platforms == sorted(set(platforms)) and set(platforms) <= set(FLAG_PLATFORMS))
+
+
+def _validate_flags(payload: dict) -> None:
+    """Формат без проверки срока (его решает клиент). Неизвестные имена флагов формат не отвергает."""
+    if (type(payload) is not dict or payload.keys() != FLAGS_FIELDS
+            or not _integer(payload["revision"]) or not _integer(payload["issued_at"])
+            or not _integer(payload["expires_at"]) or payload["expires_at"] <= payload["issued_at"]):
+        raise SigningError("Неверные данные флагов")
+    flags = payload["flags"]
+    if (type(flags) is not dict or len(flags) > FLAGS_MAX
+            or any(not _matches(FLAG_NAME_RE, name) or not _validate_flag_value(value)
+                   for name, value in flags.items())):
+        raise SigningError("Неверные данные флагов")
+
+
 def sign_artifact(payload: dict, private_key: Ed25519PrivateKey) -> str:
     _validate_artifact(payload)
     return _sign(payload, private_key, ARTIFACT_TYPE)
@@ -176,6 +203,18 @@ def sign_artifact(payload: dict, private_key: Ed25519PrivateKey) -> str:
 def sign_decision(payload: dict, private_key: Ed25519PrivateKey) -> str:
     _validate_decision(payload)
     return _sign(payload, private_key, DECISION_TYPE)
+
+
+def sign_flags(payload: dict, private_key: Ed25519PrivateKey) -> str:
+    _validate_flags(payload)
+    return _sign(payload, private_key, FLAGS_TYPE)
+
+
+def verify_flags(token: str, trusted_decision_keys: Mapping[str, Ed25519PublicKey]) -> dict:
+    """Подпись и формат. Срок (`expires_at`), ревизию и `until` проверяет клиент."""
+    payload = _verify(token, trusted_decision_keys, FLAGS_TYPE)
+    _validate_flags(payload)
+    return payload
 
 
 def verify_artifact(token: str, trusted_artifact_keys: Mapping[str, Ed25519PublicKey]) -> dict:
