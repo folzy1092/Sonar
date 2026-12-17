@@ -242,6 +242,64 @@ final class SmartStoreTests: XCTestCase {
         XCTAssertTrue(SmartPlaylistStore(file: file).lists.isEmpty)
     }
 
+    func testAccountScopesDoNotMoveLegacyOrReuseStaleEdits() throws {
+        let dir = tempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("smart.json")
+        let base = try XCTUnwrap(URL(string: "https://first.example/api"))
+        let alternate = try XCTUnwrap(URL(string: "https://second.example/api"))
+        let a = SmartPlaylistScope.account(try XCTUnwrap(SmartPlaylistScope.accountKey(base: base, userID: "u_a")))
+        let b = SmartPlaylistScope.account(try XCTUnwrap(SmartPlaylistScope.accountKey(base: base, userID: "u_b")))
+        let otherServer = SmartPlaylistScope.account(try XCTUnwrap(SmartPlaylistScope.accountKey(base: alternate, userID: "u_a")))
+        var scope: SmartPlaylistScope = .device
+        let store = SmartPlaylistStore(file: file, scope: { scope })
+        let legacy = try XCTUnwrap(store.create(name: "Телефон", rules: .blank, expecting: .device))
+        let original = try Data(contentsOf: file)
+
+        scope = a
+        let privateA = try XCTUnwrap(store.create(name: "Первый", rules: .blank, expecting: a))
+        XCTAssertEqual(store.ownership(of: legacy), .device)
+        XCTAssertEqual(store.ownership(of: privateA), a)
+        XCTAssertEqual(try Data(contentsOf: file), original)
+
+        scope = b
+        XCTAssertNil(store.list(privateA))
+        XCTAssertFalse(store.update(privateA, name: "Нельзя", rules: .blank, expecting: a))
+        XCTAssertFalse(store.delete(privateA, expecting: a))
+        XCTAssertFalse(store.update(legacy, name: "Устаревший редактор", rules: .blank, expecting: a))
+        XCTAssertNil(store.create(name: "Устаревший редактор", rules: .blank, expecting: a))
+        let privateB = try XCTUnwrap(store.create(name: "Второй", rules: .blank, expecting: b))
+        XCTAssertEqual(Set(store.lists.map(\.id)), [legacy, privateB])
+
+        scope = otherServer
+        XCTAssertEqual(store.lists.map(\.id), [legacy])
+        scope = .device
+        XCTAssertEqual(store.lists.map(\.id), [legacy])
+
+        scope = a
+        let reopened = SmartPlaylistStore(file: file, scope: { scope })
+        XCTAssertEqual(Set(reopened.lists.map(\.id)), [legacy, privateA])
+        XCTAssertTrue(reopened.update(legacy, name: "Локальный", rules: .blank, expecting: a))
+        XCTAssertEqual(SmartPlaylistStore(file: file).list(legacy)?.name, "Локальный")
+        XCTAssertTrue(reopened.delete(privateA, expecting: a))
+        XCTAssertNil(SmartPlaylistStore(file: file, scope: { a }).list(privateA))
+        XCTAssertNotNil(SmartPlaylistStore(file: file, scope: { b }).list(privateB))
+    }
+
+    func testSmartScopeSeparatesAccountsAndAPIPathsAndCanonicalizesDefaultPort() throws {
+        let first = try XCTUnwrap(URL(string: "https://TEST.example:443/api/"))
+        let same = try XCTUnwrap(URL(string: "https://test.example/api"))
+        let otherPath = try XCTUnwrap(URL(string: "https://test.example/another-api"))
+        let credentials = try XCTUnwrap(URL(string: "https://test:fixture@test.example/api"))
+        let account = try XCTUnwrap(SmartPlaylistScope.accountKey(base: first, userID: "u_test"))
+        XCTAssertEqual(account.count, 64)
+        XCTAssertEqual(account, SmartPlaylistScope.accountKey(base: same, userID: "u_test"))
+        XCTAssertNotEqual(account, SmartPlaylistScope.accountKey(base: otherPath, userID: "u_test"))
+        XCTAssertNotEqual(account, SmartPlaylistScope.accountKey(base: same, userID: "u_other"))
+        XCTAssertNil(SmartPlaylistScope.accountKey(base: credentials, userID: "u_test"))
+        XCTAssertNil(SmartPlaylistScope.accountKey(base: same, userID: ""))
+    }
+
     func testLikedAtFollowsLikes() {
         let file = tempDirectory().appendingPathComponent("library.json")
         let library = LibraryStore(file: file)

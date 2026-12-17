@@ -37,6 +37,7 @@ struct SessionVault: Sendable {
     static let tokenAccount = "session"
     static let userAccount = "user"
     static let deviceAccount = "device_id"
+    private static let smartAccount = "smart_playlist_scope"
     /// База обмена входами в сервисы (`CredentialSync`): сервис → хэш того, что было на сервере.
     static let credBaseAccount = "cred_base"
 
@@ -49,9 +50,16 @@ struct SessionVault: Sendable {
     }
 
     func save(_ result: AuthResult) {
+        smartPlaylistScopeKey = nil  // старое подтверждение не относится к новой сессии
         secrets.set(result.session, Self.tokenAccount)
         secrets.set(nil, Self.credBaseAccount)
         saveUser(result.user)
+    }
+
+    /// Хэш подтверждённой пары адреса и аккаунта, не токен и не содержимое списков.
+    var smartPlaylistScopeKey: String? {
+        get { secrets.string(Self.smartAccount) }
+        nonmutating set { secrets.set(newValue, Self.smartAccount) }
     }
 
     /// Хэши, не сами ключи. Новая сессия (вход, выход) — база пустая: первый обмен сливает без «удалений».
@@ -74,6 +82,7 @@ struct SessionVault: Sendable {
 
     /// Выход: токен и профиль стираются, id устройства остаётся.
     func clear() {
+        smartPlaylistScopeKey = nil
         secrets.set(nil, Self.tokenAccount)
         secrets.set(nil, Self.userAccount)
         secrets.set(nil, Self.credBaseAccount)

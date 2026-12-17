@@ -138,6 +138,36 @@ final class AccountTests: XCTestCase {
         XCTAssertEqual(again.user?.login, "folzy")
     }
 
+    func testSmartLibraryScopeIsBoundToConfirmedServerAndSession() async throws {
+        let api = FakeAPI()
+        api.on("GET /me", 200, userJSON)
+        api.on("POST /auth/login", 200, #"{"session":"fixture","user":\#(userJSON)}"#)
+        let secrets = MemorySecrets([SessionVault.tokenAccount: "old-fixture", SessionVault.userAccount: userJSON])
+        let config = settings(enabled: true)
+        let base = "https://fixture.example/api"
+        func makeStore() -> AccountStore {
+            AccountStore(settings: config, secrets: secrets, plistURL: base, fetch: api.fetch)
+        }
+
+        let store = makeStore()
+        XCTAssertTrue(store.signedIn)
+        XCTAssertEqual(store.smartPlaylistScope, .device, "старый кэш профиля сам по себе не подтверждает сервер")
+        try await store.refreshMe()
+        let first = store.smartPlaylistScope
+        XCTAssertNotEqual(first, .device)
+        XCTAssertEqual(makeStore().smartPlaylistScope, first, "проверенный ключ доступен при запуске без сети")
+
+        config.set(AccountStore.urlKey, .string("https://other.example/api"))
+        XCTAssertEqual(store.smartPlaylistScope, .device, "изменение адреса не приписывает ему локальные списки")
+        try await store.login("fixture", password: "fixture-password")
+        let second = store.smartPlaylistScope
+        XCTAssertNotEqual(second, .device)
+        XCTAssertNotEqual(second, first, "одинаковый user id на двух серверах не определяет одну область")
+        store.signedOut()
+        XCTAssertEqual(makeStore().smartPlaylistScope, .device)
+        XCTAssertEqual(store.smartPlaylistScope, .device)
+    }
+
     func testServerErrorMessageAndUnauthorizedSignsOut() async throws {
         let api = FakeAPI()
         api.on("POST /auth/login", 401, #"{"error":{"code":"bad_password","message":"Неверный пароль"}}"#)
