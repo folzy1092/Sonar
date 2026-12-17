@@ -161,24 +161,27 @@ enum SnapshotCodec {
         try? encodeFitting(snapshot, account: account, seq: seq, savedAt: savedAt)
     }
 
-    enum EncodingError: Error { case tooLarge }
+    enum EncodingError: Error, Equatable { case invalidSnapshot, tooLarge }
 
     /// nil — нет очереди; ошибка — запись не состоялась, старую ячейку не трогать.
     /// На обычном пути кодируем один раз. Если тело не влезло, выбираем наибольшее
     /// непрерывное окно вокруг текущего вхождения, помещающееся в те же 4 МиБ.
     static func encodeFitting(_ snapshot: PlaybackSnapshot, account: String, seq: Int64, savedAt: Date) throws -> String? {
-        guard !account.isEmpty, snapshot.current != nil,
-              snapshot.order.allSatisfy({ snapshot.tracks.indices.contains($0) }) else { return nil }
+        guard !account.isEmpty, !snapshot.order.isEmpty else { return nil }
+        // Границы проверяем до переиндексации; остальные правила — те же, что при чтении.
+        guard seq >= 0, snapshot.current != nil,
+              snapshot.order.allSatisfy({ snapshot.tracks.indices.contains($0) }) else { throw EncodingError.invalidSnapshot }
         var whole = snapshot.trimmed()
         whole.tracks = whole.tracks.map(sanitized)
-        guard let current = whole.current else { return nil }
+        guard let current = whole.current else { throw EncodingError.invalidSnapshot }
         let limit = current.durationMs > 0 ? Double(current.durationMs) / 1000 : .infinity
-        let position = whole.position.isFinite ? min(max(0, whole.position), limit) : 0
+        whole.position = whole.position.isFinite ? min(max(0, whole.position), limit) : 0
+        guard validated(whole) != nil else { throw EncodingError.invalidSnapshot }
         let encoder = JSONEncoder()
         let timestamp = Int64(savedAt.timeIntervalSince1970 * 1000)
         func fitted(_ window: PlaybackSnapshot) throws -> String? {
             let body = Body(v: version, account: account, seq: seq, savedAt: timestamp,
-                            tracks: window.tracks, order: window.order, pos: window.pos, position: position,
+                            tracks: window.tracks, order: window.order, pos: window.pos, position: window.position,
                             contextTitle: window.context, shuffle: window.shuffle, repeatMode: window.repeatMode,
                             autoRefs: window.autoRefs, source: window.source.rawValue)
             let data = try encoder.encode(body)

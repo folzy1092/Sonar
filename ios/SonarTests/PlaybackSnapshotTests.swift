@@ -137,8 +137,31 @@ final class PlaybackSnapshotTests: XCTestCase {
         var oversized = snapshot(count: 1, pos: 0)
         oversized.tracks[0].title = String(repeating: "x", count: SnapshotCodec.maxBodyBytes + 1)
         XCTAssertThrowsError(try SnapshotCodec.encodeFitting(oversized, account: account, seq: 1, savedAt: Date())) {
-            XCTAssertTrue($0 is SnapshotCodec.EncodingError)
+            XCTAssertEqual($0 as? SnapshotCodec.EncodingError, .tooLarge)
         }
+    }
+
+    func testWriteRejectsTheSameInvalidQueueAsRead() throws {
+        let now = Date()
+        var snap = snapshot()
+        let current = snap.order[snap.pos]
+        let other = try XCTUnwrap(snap.order.first { $0 != current })
+        snap.tracks[other].durationMs = -1
+        XCTAssertThrowsError(try SnapshotCodec.encodeFitting(snap, account: account, seq: 1, savedAt: now)) {
+            XCTAssertEqual($0 as? SnapshotCodec.EncodingError, .invalidSnapshot)
+        }
+        snap.tracks[other].durationMs = 0
+        snap.tracks[other].ref = ""
+        XCTAssertNil(SnapshotCodec.encode(snap, account: account, seq: 1, savedAt: now))
+        snap.tracks[other].ref = snap.tracks[current].ref
+        let body = try encoded(snap)
+        let back = try XCTUnwrap(SnapshotCodec.parse(body, account: account))
+        XCTAssertEqual(back.order.count, snap.order.count, "одинаковый трек с разными индексами допустим")
+        XCTAssertEqual(back.tracks.filter { $0.ref == snap.tracks[current].ref }.count, 2)
+        XCTAssertEqual(back.tracks.filter { $0.durationMs == 0 }.count, 1, "неизвестная длина допустима")
+        snap.order.append(snap.order[snap.pos])
+        XCTAssertNil(SnapshotCodec.encode(snap, account: account, seq: 1, savedAt: now), "один индекс дважды недопустим")
+        XCTAssertNil(SnapshotCodec.encode(snapshot(), account: account, seq: -1, savedAt: now))
     }
 
     func testPositionIsClampedToTrackLengthOnWrite() throws {
@@ -734,6 +757,31 @@ final class SnapshotWriterTests: XCTestCase {
         }
         XCTAssertEqual(store.load(account: account).cur, previous)
         XCTAssertEqual(box.warnings, ["снимок очереди не помещается в лимит даже с одним треком"])
+    }
+
+    func testInvalidQueuesDoNotReplaceLastTwoReadableSnapshots() async throws {
+        let box = Box()
+        let (writer, store) = make(box)
+        writer.start(lastSeq: nil)
+        for _ in 0 ..< 2 {
+            box.snapshot = state()
+            writer.schedule()
+            await writer.idle()
+        }
+        let before = store.load(account: account)
+        XCTAssertNotNil(SnapshotCodec.parse(before.cur, account: account))
+        XCTAssertNotNil(SnapshotCodec.parse(before.prev, account: account))
+        var invalid = state()
+        invalid.tracks[0].durationMs = -1
+        for _ in 0 ..< 2 {
+            box.snapshot = invalid
+            writer.schedule()
+            await writer.idle()
+        }
+        let after = store.load(account: account)
+        XCTAssertEqual(after.cur, before.cur)
+        XCTAssertEqual(after.prev, before.prev)
+        XCTAssertEqual(box.warnings, ["снимок очереди не записан"])
     }
 
     func testStoreFailureWarnsOnceAndKeepsWorking() async throws {
