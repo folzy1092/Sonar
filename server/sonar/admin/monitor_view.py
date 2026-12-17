@@ -47,7 +47,7 @@ def _backup_info(con, now):
         except ValueError:
             return None
 
-    state = kv_get(con, backup_jobs.STATE)
+    state = kv_get(con, backup_jobs.CURRENT_STATE) or kv_get(con, backup_jobs.STATE)
     verified = value(backup_jobs.VERIFIED)
     limit = backup_jobs.VERIFICATION_MAX_AGE_DAYS
     return {

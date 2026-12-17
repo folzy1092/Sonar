@@ -41,16 +41,20 @@ def test_monitor_auth_and_panel_with_samples(app, client, con):
 
 
 @pytest.mark.parametrize(
-    ("state", "label"),
+    ("last_notified", "current", "label"),
     [
-        (None, "Нет данных"),
-        ("stale", "Давно нет успешной копии"),
-        ("ok", "Сохранена"),
+        (None, None, "Нет данных"),
+        ("stale", None, "Давно нет успешной копии"),  # состояние до обновления
+        ("ok", None, "Сохранена"),
+        ("ok", "stale", "Давно нет успешной копии"),  # новое уведомление не доставлено
+        ("stale", "ok", "Сохранена"),
     ],
 )
-def test_monitor_backup_status(app, client, con, state, label):
-    if state is not None:
-        kv_set(con, backup_jobs.STATE, state)
+def test_monitor_backup_status(app, client, con, last_notified, current, label):
+    if last_notified is not None:
+        kv_set(con, backup_jobs.STATE, last_notified)
+    if current is not None:
+        kv_set(con, backup_jobs.CURRENT_STATE, current)
     logged_in(client)
 
     page = client.get("/admin/monitor")

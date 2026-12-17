@@ -21,6 +21,8 @@ MSK = timezone(timedelta(hours=3))
 BACKUP_EVERY_S = 24 * 3600
 LAST = "backup:encrypted:last"
 DURATION = "backup:encrypted:duration"
+# Отдельно: фактический статус для панели и последний статус, обработанный уведомлением.
+CURRENT_STATE = "backup:encrypted:current_state"
 STATE = "backup:encrypted:state"
 VERIFIED = "backup:encrypted:verified"
 FAILURES = "backup:encrypted:failures"
@@ -76,6 +78,7 @@ async def backup_loop(
     notify: Callable[[str, str], Awaitable[None]], check_every_s: int = 600,
 ) -> None:
     async def report(state: str, message: str) -> None:
+        kv_set(con, CURRENT_STATE, state)
         previous = kv_get(con, STATE)
         if previous != state and (state != "ok" or previous is not None):
             if state == "ok":
@@ -84,7 +87,7 @@ async def backup_loop(
                 log.warning("%s", message)
             try:
                 await notify(state, message)
-            except Exception as error:  # уведомление не доставлено — состояние не меняем, повторим в следующем цикле
+            except Exception as error:  # уведомление не доставлено — оставляем старую отметку, чтобы сохранить повтор
                 log.warning("Уведомление о резервной копии не отправлено: %s", type(error).__name__)
                 return
         kv_set(con, STATE, state)
