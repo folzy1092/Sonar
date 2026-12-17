@@ -41,11 +41,18 @@ actor MusicCore {
     /// Ссылки SoundCloud и Яндекса живут минуты — держим чуть меньше, при 403 берём заново.
     static let streamTTL: TimeInterval = 240
 
-    private var soundCloud: StoredService<SoundCloudCreds>?
+    // A pending EQ source belongs to one SoundCloud session, even if it is
+    // disconnected and reconnected while the same catalog track stays in the queue.
+    private var soundCloudEQRevision: UInt64 = 0
+    private var soundCloud: StoredService<SoundCloudCreds>? {
+        didSet { soundCloudEQRevision &+= 1 }
+    }
     /// Яндекс, сырой JSON SoundCloud, `withSoundCloud` — ещё и для резерва в `MusicCore+Fallback.swift` (не private).
     var yandex: StoredService<YandexCreds>?
     /// Публичный client_id с soundcloud.com — когда своих ключей нет (поиск и открытые треки).
-    private var publicClientId: String?
+    private var publicClientId: String? {
+        didSet { soundCloudEQRevision &+= 1 }
+    }
     /// Тихий вход SoundCloud (скрытый WKWebView, `SoundCloudSilentLogin`) — ставит приложение, у ядра
     /// нет WebView. Прежний `oauth_token` → исход (`SoundCloudRepair.Silent`).
     private var soundCloudRelogin: (@Sendable (String?) async -> SoundCloudRepair.Silent)?
@@ -702,6 +709,30 @@ actor MusicCore {
     }
 
     // MARK: - Поток
+
+    /// Source-only probe for a future explicit EQ handoff. Uses the existing SoundCloud
+    /// credentials only: no repair, guest downgrade, cross-service fallback, or download.
+    /// Never use this as the normal source or replace an audible item with its unprepared URL.
+    func soundCloudEQVariant(_ ref: String) async throws -> StreamSource? {
+        guard let id = SoundCloudEQSource.trackID(for: ref), !OfflineFlag.isOn else { return nil }
+        let client: SoundCloud
+        if let soundCloud {
+            client = SoundCloud(clientId: soundCloud.creds.clientId, oauthToken: soundCloud.creds.oauthToken)
+        } else if let publicClientId {
+            client = SoundCloud(clientId: publicClientId)
+        } else {
+            return nil // This optional probe must not discover new credentials.
+        }
+
+        let revision = soundCloudEQRevision
+        let track = try await HTTP.$fresh.withValue(true) { try await client.trackJSON(id) }
+        guard revision == soundCloudEQRevision, !Task.isCancelled, !OfflineFlag.isOn,
+              let variant = SoundCloudEQSource.transcoding(for: ref, track: track)
+        else { return nil }
+        let source = try await client.stream(track, transcoding: variant)
+        guard revision == soundCloudEQRevision, !Task.isCancelled, !OfflineFlag.isOn else { return nil }
+        return SoundCloudEQSource.resolvedFile(source)
+    }
 
     /// Свой поток трека `sc:123` / `ym:456` / `yt:<videoId>` — без резерва (его даёт
     /// `playable`). fresh — не брать из кэша (ссылка протухла). safe — запасной путь, если поток не открылся:

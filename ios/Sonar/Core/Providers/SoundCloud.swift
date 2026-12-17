@@ -281,9 +281,9 @@ struct SoundCloud: Sendable {
     }
 
     /// Прямой mp3 файлом (`progressive`, не превью) — его можно скачать; у многих треков его нет, только HLS.
-    static func pickProgressive(_ track: JSONValue) -> JSONValue? {
+    static func pickProgressive(_ track: JSONValue, accepting: (JSONValue) -> Bool = { _ in true }) -> JSONValue? {
         track["media"]["transcodings"].items.first { t in
-            t["format"]["protocol"].string == "progressive" && t["format"]["mime_type"].string == "audio/mpeg" && t["snipped"].bool != true
+            t["format"]["protocol"].string == "progressive" && t["format"]["mime_type"].string == "audio/mpeg" && t["snipped"].bool != true && accepting(t)
         }
     }
 

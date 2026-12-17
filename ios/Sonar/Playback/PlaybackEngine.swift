@@ -879,6 +879,24 @@ final class PlaybackEngine {
         DownloadStore.shared.localURL(ref) != nil || WaveCache.shared.localURL(ref) != nil || TrackCache.shared.localURL(ref) != nil
     }
 
+    private var soundCloudEQProbeScope: SoundCloudEQSource.ProbeScope? {
+        guard isHLS, !isLoading, !inRoom, !holdForUpdate, !blend.isActive, outgoing == nil,
+              servedBy == nil, let track = current, track.service == .soundcloud,
+              let item = currentItem, player.currentItem === item
+        else { return nil }
+        return .init(ref: track.ref, account: snapAccount, loadToken: loadToken,
+                     queuePosition: pos, item: ObjectIdentifier(item))
+    }
+
+    /// Not hooked up to the EQ sheet: this only resolves a candidate, without changing
+    /// the queue, current item, position, transport intent or playback settings.
+    func probeSoundCloudEQVariant() async -> StreamSource? {
+        guard let scope = soundCloudEQProbeScope else { return nil }
+        let source = try? await MusicCore.shared.soundCloudEQVariant(scope.ref)
+        guard !Task.isCancelled, scope.isCurrent(soundCloudEQProbeScope) else { return nil }
+        return source
+    }
+
     private static func streamsHLS(_ source: StreamSource) -> Bool {
         if case .hls = source { return true }
         return false

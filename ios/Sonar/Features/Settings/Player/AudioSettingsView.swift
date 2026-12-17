@@ -244,8 +244,8 @@ struct EqualizerSheet: View {
             }
 
             if engine.isHLS, engine.current != nil {
-                HintCard(icon: .info, text: "Сейчас играет поток HLS SoundCloud. iPhone проигрывает его мимо эквалайзера. "
-                    + "Треки Яндекса, SoundCloud через Яндекс и скачанные звучат с ним.")
+                HintCard(icon: .info, text: "Сейчас Sonar воспроизводит HLS без эквалайзера. "
+                    + "Формат воспроизведения не меняется автоматически. Эквалайзер работает на поддерживаемых аудиофайлах.")
             }
 
             EqualizerCurveView(gains: shown, active: dragging, enabled: enabled)
