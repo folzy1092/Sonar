@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+{% block title %}{{ title }}: просмотр данных{% endblock %}
+{% block main %}
+<div class="head"><div>
+  <h1>{{ title }}: просмотр данных</h1>
+  <p>До {{ max_rows }} строк из {{ max_summaries }} последних сводок за 30 дней. Новые сверху.</p>
+</div><div class="row">
+  <a class="btn ghost" href="{{ BASE }}/audit">Журнал</a>
+  <a class="btn ghost" href="{{ BASE }}/telemetry/{{ kind }}.csv" download>Скачать CSV</a>
+</div></div>
+{% if data.rows %}
+<div class="table-wrap"><table>
+  <thead><tr>{% for field in data.header %}<th scope="col">{{ field }}</th>{% endfor %}</tr></thead>
+  <tbody>{% for row in data.rows %}
+    <tr>{% for cell in row %}<td>{{ cell }}</td>{% endfor %}</tr>
+  {% endfor %}</tbody>
+</table></div>
+{% else %}<div class="panel empty">На этой странице нет данных.</div>{% endif %}
+<div class="pager">
+  {% if page > 1 %}<a class="btn" href="{{ BASE }}/telemetry/{{ kind }}/preview?page={{ page - 1 }}">Назад</a>{% endif %}
+  <span class="num">Страница {{ page }}</span>
+  {% if data.has_next %}<a class="btn" href="{{ BASE }}/telemetry/{{ kind }}/preview?page={{ page + 1 }}">Дальше</a>{% endif %}
+</div>
+{% endblock %}

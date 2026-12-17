@@ -840,6 +840,27 @@ async def telemetry_csv(request: Request, kind: str):
         "Content-Disposition": f'attachment; filename="sonar-{kind}-{date.today().isoformat()}.csv"', "Cache-Control": "no-store"})
 
 
+@router.get("/telemetry/{kind}/preview", response_class=HTMLResponse)
+async def telemetry_preview(request: Request, kind: str):
+    """Маленькая страница без скачивания файла, с тем же доступом, что у CSV."""
+    s = _guard(request)
+    if not isinstance(s, Session):
+        return s
+    if kind != "mix" and kind != "blend":
+        return _secure(Response(status_code=404))
+    raw = request.query_params.get("page", "1")
+    if len(raw) > len(str(telemetry.PREVIEW_MAX_PAGES)) or not raw.isascii() or not raw.isdecimal():
+        return _secure(Response(status_code=404))
+    page = int(raw)
+    if not 1 <= page <= telemetry.PREVIEW_MAX_PAGES:
+        return _secure(Response(status_code=404))
+    data = telemetry.preview(_state(request).con, kind, page)
+    return _page(request, "telemetry_preview.html", s, nav="audit", kind=kind,
+                 title="Mix" if kind == "mix" else "Сведение", data=data, page=page,
+                 max_rows=telemetry.PREVIEW_PAGE_SIZE * telemetry.PREVIEW_MAX_PAGES,
+                 max_summaries=telemetry.PREVIEW_MAX_SUMMARIES)
+
+
 @router.get("/audit", response_class=HTMLResponse)
 async def audit_page(request: Request):
     s = _guard(request)

@@ -61,7 +61,10 @@ def test_other_paths_on_admin_host_are_site_404(app, path):
     _same_response(_on(app, HOST).get(path), _site_404(app))
 
 
-@pytest.mark.parametrize("path", [f"/{SECRET}/login", f"/{SECRET}/", f"/{SECRET}", "/admin/", f"/{SECRET}/static/admin.css"])
+@pytest.mark.parametrize("path", [
+    f"/{SECRET}/login", f"/{SECRET}/", f"/{SECRET}", "/admin/", f"/{SECRET}/static/admin.css",
+    f"/{SECRET}/telemetry/mix/preview", f"/{SECRET}/telemetry/blend/preview",
+])
 def test_admin_paths_on_other_host_are_site_404(app, path):
     _same_response(_on(app, "try-sonar.example").get(path), _site_404(app))
 
