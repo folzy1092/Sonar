@@ -40,16 +40,21 @@ def _chart(samples, start, end, label, unit, value):
     return {"label": label, "unit": unit, "runs": runs, "peak": round(top, 1), "last": readings[-1][1] if readings else None}
 
 
-def _backup_info(con):
+def _backup_info(con, now):
     def value(key):
         try:
             return _number(float(kv_get(con, key) or 0)) or None
         except ValueError:
             return None
 
+    state = kv_get(con, backup_jobs.STATE)
+    verified = value(backup_jobs.VERIFIED)
+    limit = backup_jobs.VERIFICATION_MAX_AGE_DAYS
     return {
-        "state": BACKUP_STATES.get(kv_get(con, backup_jobs.STATE), "Нет данных"),
-        "last": value(backup_jobs.LAST), "duration": value(backup_jobs.DURATION), "verified": value(backup_jobs.VERIFIED),
+        "state": BACKUP_STATES.get(state, "Нет данных"),
+        "last": value(backup_jobs.LAST), "duration": value(backup_jobs.DURATION), "verified": verified,
+        "verification_overdue": state != "unconfigured" and verified is not None and 0 < verified < now - limit * 86400,
+        "verification_max_age_days": limit,
     }
 
 
@@ -66,7 +71,7 @@ def data(con, period: str, now: int | None = None):
     ]
     for key, label in (("db", "Свободно на томе БД"), ("files", "Свободно на томе файлов"), ("backups", "Свободно на томе копий")):
         charts.append(_chart(samples, start, now, label, "%", lambda s: s["resources"].get("volumes", {}).get(key, {}).get("free_pct")))
-    return {"last": latest, "charts": charts, "backup": _backup_info(con), "periods": PERIODS, "period": period}
+    return {"last": latest, "charts": charts, "backup": _backup_info(con, now), "periods": PERIODS, "period": period}
 
 
 def _mib(value):
