@@ -179,6 +179,7 @@ final class PlaybackEngine {
     @ObservationIgnored private var outgoing: (deck: AVQueuePlayer, start: Date, span: Double, gain: Double)?
     @ObservationIgnored private var fadeIn: (start: Date, span: Double)?
     @ObservationIgnored private var loadToken = 0
+    @ObservationIgnored private var loadIntent: PlaybackLoadIntent = .paused
     @ObservationIgnored private var retried = false
     /// Третья попытка: поток не открылся и со свежей ссылкой — берём попроще (mp3 вместо FLAC, SC без двойника).
     @ObservationIgnored private var safeRetried = false
@@ -379,6 +380,7 @@ final class PlaybackEngine {
         guard current != nil, !holdForUpdate else { return }
         touch()
         pausedOutsideRoom = false
+        loadIntent = .play
         if currentItem == nil {
             load(autoplay: true)
             return
@@ -392,6 +394,7 @@ final class PlaybackEngine {
     /// Пауза; идёт кроссфейд — уходящий трек замолкает сразу.
     func pause() {
         Journal.shared.action(.pause)
+        loadIntent = .paused
         pausedOutsideRoom = true
         stopOutgoing()
         // B уже текущий — довести переход сразу, иначе — часы перехода и B на паузу
@@ -477,10 +480,9 @@ final class PlaybackEngine {
     func toggleShuffle() {
         touch()
         shuffle.toggle()
-        guard order.indices.contains(pos) else { return }
-        let index = order[pos]
-        order = QueueMath.makeOrder(length: tracks.count, current: index, shuffle: shuffle)
-        pos = shuffle ? 0 : index
+        guard let next = QueueMath.toggledOrder(order, pos: pos, shuffle: shuffle) else { return }
+        order = next.order
+        pos = next.pos
         dropPreload()
         saveSnapshot(force: true)
     }
@@ -644,7 +646,7 @@ final class PlaybackEngine {
         Journal.shared.action(.source)
         guard let track = current, track.ref == ref else { return }
         pendingStart = (track.ref, position)
-        load(autoplay: isPlaying || isLoading)
+        load(autoplay: loadIntent.autoplayForReload(isPlaying: isPlaying, isLoading: isLoading))
     }
 
     /// «Для этого трека»: включили — нынешний звук (и кривая эквалайзера) запоминается для трека; выключили —
@@ -901,6 +903,7 @@ final class PlaybackEngine {
         guard let track = current else { return }
         loadToken += 1
         let token = loadToken
+        loadIntent = PlaybackLoadIntent(autoplay: autoplay)
         if !fresh {
             retried = false
             safeRetried = false
@@ -961,9 +964,9 @@ final class PlaybackEngine {
                 }
                 self.updateFades()
                 RemovedTracks.shared.mark(track.ref, false)
-                self.startPushPending = autoplay
+                self.startPushPending = self.loadIntent.autoplay
                 self.saveSnapshot(force: true)
-                if autoplay, !self.holdForUpdate {
+                if self.loadIntent.autoplay, !self.holdForUpdate {
                     self.activateSession()
                     self.player.playImmediately(atRate: self.rate)
                 }
@@ -1029,15 +1032,15 @@ final class PlaybackEngine {
                         guard let track = self.current else { return }
                         if !self.retried {
                             self.retried = true
-                            self.load(autoplay: true, fresh: true)
+                            self.load(autoplay: self.loadIntent.autoplay, fresh: true)
                         } else if !self.safeRetried {
                             self.safeRetried = true
                             self.safeNext = true
-                            self.load(autoplay: true, fresh: true)
+                            self.load(autoplay: self.loadIntent.autoplay, fresh: true)
                         } else if !self.brokenTried {
                             self.brokenTried = true
                             self.brokenNext = true
-                            self.load(autoplay: true, fresh: true)
+                            self.load(autoplay: self.loadIntent.autoplay, fresh: true)
                         } else {
                             BackgroundHold.shared.end(&self.loadHold)
                             self.failed(track, item.error ?? ServiceError(message: "поток не открылся"))
@@ -1079,7 +1082,7 @@ final class PlaybackEngine {
         returnRef = nil
         fallbackShown = nil
         pendingStart = (track.ref, position)
-        load(autoplay: isPlaying || isLoading)
+        load(autoplay: loadIntent.autoplayForReload(isPlaying: isPlaying, isLoading: isLoading))
     }
 
     private func failed(_ track: Track, _ error: Error) {
@@ -1100,7 +1103,7 @@ final class PlaybackEngine {
         if let target = QueueMath.nextPos(pos, length: order.count, repeat: loopMode == .one ? .off : loopMode, manual: true),
            target != pos {
             pos = target
-            load(autoplay: true)
+            load(autoplay: loadIntent.autoplay)
         } else {
             failStreak = 0
         }
@@ -1205,7 +1208,8 @@ final class PlaybackEngine {
                 }
                 playable = again
             }
-            guard token == self.loadToken, self.currentItem === currentItem, self.preloaded == nil, self.outgoing == nil else { return }
+            guard token == self.loadToken, self.currentItem === currentItem, self.preloaded == nil, self.outgoing == nil,
+                  self.sleep?.isEndOfTrack != true else { return }
             self.preloadFailure = nil
             let source = playable.source
             let item = self.makeItem(source)
@@ -1260,6 +1264,7 @@ final class PlaybackEngine {
     private func advance(to next: Preloaded) {
         pos = next.pos
         loadToken += 1
+        loadIntent = .play
         retried = false
         safeRetried = false
         brokenTried = false
@@ -1292,27 +1297,31 @@ final class PlaybackEngine {
 
     private func itemEnded(_ id: ObjectIdentifier?) {
         guard let id, let currentItem, ObjectIdentifier(currentItem) == id else { return }
-        // A доиграл посреди сведения — сразу на B
-        if blend.isActive && blend.finishNow() { return }
+        let end = QueueMath.naturalEnd(pos: pos, length: order.count, repeat: loopMode, sleepAtEnd: sleep?.isEndOfTrack == true)
+        // A доиграл посреди сведения — на B, если таймер не попросил остановиться.
+        if sleep?.isEndOfTrack != true, blend.isActive && blend.finishNow() { return }
         finishPlay(skipped: false)
-        if loopMode == .one {
-            seek(to: 0)
-            player.playImmediately(atRate: rate)
-            return
-        }
-        // таймер сна «конец трека»: следующий — на паузе
-        if sleep?.isEndOfTrack == true {
+        switch end {
+        case let .pause(target):
             sleep = nil
+            loadIntent = .paused
+            blend.abort()
             dropPreload()
-            if let target = QueueMath.nextPos(pos, length: order.count, repeat: loopMode, manual: false) {
+            if let target, target != pos {
                 pos = target
                 load(autoplay: false)
             } else {
                 player.pause()
                 seek(to: 0)
-                queueEnded = true
+                queueEnded = target == nil
             }
             return
+        case .replay:
+            seek(to: 0)
+            player.playImmediately(atRate: rate)
+            return
+        case .advance:
+            break
         }
         if let next = preloaded {
             preloaded = nil
@@ -1615,7 +1624,7 @@ final class PlaybackEngine {
             isPlaying = false
         case .ended?:
             defer { playingBeforeInterruption = false }
-            guard resume, playingBeforeInterruption, !holdForUpdate else { return }
+            guard resume, playingBeforeInterruption, loadIntent.autoplay, !holdForUpdate else { return }
             switch InterruptionMode.current(SettingsStore.shared) {
             case .pause:
                 return
@@ -2012,6 +2021,7 @@ final class PlaybackEngine {
     private func dropQueueInMemory() {
         restoredUntouched = false
         loadToken += 1
+        loadIntent = .paused
         blend.abort()
         dropPreload()
         stopOutgoing()

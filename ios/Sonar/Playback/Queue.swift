@@ -13,6 +13,19 @@ enum RepeatMode: String, Codable, Sendable {
     }
 }
 
+/// Намерение действует и после ошибок загрузки, пока пользователь не меняет его.
+enum PlaybackLoadIntent {
+    case play, paused
+
+    init(autoplay: Bool) { self = autoplay ? .play : .paused }
+
+    var autoplay: Bool { self == .play }
+
+    func autoplayForReload(isPlaying: Bool, isLoading: Bool) -> Bool {
+        autoplay && (isPlaying || isLoading)
+    }
+}
+
 /// Очередь без побочных эффектов — порт `windows/src/player/queue.ts` (с теми же тестами).
 /// Менять во всех местах: Windows (`queue.ts`), iOS (этот файл), Android (`playback/Queue.kt`).
 enum QueueMath {
@@ -28,6 +41,29 @@ enum QueueMath {
             i -= 1
         }
         return [current] + rest
+    }
+
+    /// Перемешивает только оставшиеся *вхождения*, а не все треки исходного списка.
+    /// При выключении возвращаем исходный порядок оставшихся индексов, сохраняя текущий.
+    static func toggledOrder(_ order: [Int], pos: Int, shuffle: Bool) -> (order: [Int], pos: Int)? {
+        guard order.indices.contains(pos) else { return nil }
+        let current = order[pos]
+        if shuffle { return ([current] + order.filter { $0 != current }.shuffled(), 0) }
+        let sorted = order.sorted()
+        guard let newPos = sorted.firstIndex(of: current) else { return nil }
+        return (sorted, newPos)
+    }
+
+    enum NaturalEnd: Equatable {
+        case pause(at: Int?)
+        case replay
+        case advance
+    }
+
+    /// «До конца трека» гасит воспроизведение даже при повторе одного; сам режим повтора не меняется.
+    static func naturalEnd(pos: Int, length: Int, repeat mode: RepeatMode, sleepAtEnd: Bool) -> NaturalEnd {
+        if sleepAtEnd { return .pause(at: nextPos(pos, length: length, repeat: mode, manual: false)) }
+        return mode == .one ? .replay : .advance
     }
 
     /// Следующая позиция в порядке. manual — нажали «вперёд» (повтор трека не держит). nil — очередь кончилась.
