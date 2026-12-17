@@ -196,10 +196,15 @@ jobs:
             ios-ddr-${{ env.XCODE }}-${{ hashFiles('ios/project.yml', 'ios/Packages/**/Package.swift') }}-
 
       - name: Сборка IPA
+        env:
+          SONAR_UPDATE_CI_PUBLIC_KEYS: ${{ vars.SONAR_UPDATE_CI_PUBLIC_KEYS }}
+          SONAR_UPDATE_DECISION_PUBLIC_KEYS: ${{ vars.SONAR_UPDATE_DECISION_PUBLIC_KEYS }}
         run: |
           xcodebuild archive -project Sonar.xcodeproj -scheme Sonar -configuration Release \
             -destination 'generic/platform=iOS' -archivePath build/Sonar.xcarchive -derivedDataPath build/DDR \
-            CODE_SIGNING_ALLOWED=NO SONAR_RELEASE_AT="$(date -u +%s)" CURRENT_PROJECT_VERSION="$BUILD" 2>&1 | tee "$RUNNER_TEMP/xcodebuild.log" | xcbeautify
+            CODE_SIGNING_ALLOWED=NO SONAR_RELEASE_AT="$(date -u +%s)" CURRENT_PROJECT_VERSION="$BUILD" \
+            SONAR_UPDATE_CI_PUBLIC_KEYS="$SONAR_UPDATE_CI_PUBLIC_KEYS" \
+            SONAR_UPDATE_DECISION_PUBLIC_KEYS="$SONAR_UPDATE_DECISION_PUBLIC_KEYS" 2>&1 | tee "$RUNNER_TEMP/xcodebuild.log" | xcbeautify
           mkdir -p build/Payload
           cp -R build/Sonar.xcarchive/Products/Applications/Sonar.app build/Payload/
           # виджет «Домой» встроен в приложение (без него сборка не нужна — ловим сразу)

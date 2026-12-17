@@ -66,6 +66,13 @@ enum UpdateFeed {
         return components.url!
     }
 
+    static func signedURL(channel: String, lang: String, installed: Int) -> URL {
+        var components = URLComponents(url: serverURL(channel: channel, lang: lang, installed: installed),
+                                       resolvingAgainstBaseURL: false)!
+        components.path = components.path.replacingOccurrences(of: "/updates/ios/", with: "/updates/signed/ios/")
+        return components.url!
+    }
+
     /// CI кладёт IPA в каждый релиз под этим именем.
     static func ipaURL(build: Int) -> URL {
         URL(string: "\(repo)/releases/download/\(tagPrefix)\(build)/Sonar.ipa")!
@@ -449,6 +456,7 @@ struct UpdateRelease: Equatable, Sendable {
     var isRequired = false
     /// Изменения всех сборок новее установленной, новые сверху.
     var changelog: [ChangelogEntry] = []
+    var signed: VerifiedSignedUpdate?
 
     /// «Что нового» с установленной сборки до этой: изменения всех пропущенных сборок слиты в три раздела. Записи
     /// объявленной сборки в истории нет (сборка ещё не попала в changelog.json) — вместо неё её заметки с сервера.

@@ -92,7 +92,17 @@ final class UpdateChecker {
         let channel = UpdateFeed.channel(setting: SettingsStore.shared.string("update.channel"),
                                          allowed: UpdateFeed.allowedChannels(account.user?.buildChannels))
         let token = account.sessionToken
-        if let (data, code) = await Self.fetch(UpdateFeed.serverURL(channel: channel, lang: currentLang().rawValue, installed: installed), token: token) {
+        if Self.requiresSignedUpdates {
+            do {
+                if let release = try await Self.signedRelease() {
+                    result = .available(release)
+                } else {
+                    result = .upToDate(nil)
+                }
+            } catch {
+                result = .failed(t("Подпись обновления не сошлась — файл не установлен"))
+            }
+        } else if let (data, code) = await Self.fetch(UpdateFeed.serverURL(channel: channel, lang: currentLang().rawValue, installed: installed), token: token) {
             if (200 ..< 300).contains(code), let manifest = UpdateManifest.parse(data) {
                 result = .from(manifest: manifest, installedBuild: installed)
             } else if code == 404 {
@@ -116,6 +126,45 @@ final class UpdateChecker {
            UpdatePopupRules.shouldShow(release, dismissedBuild: defaults.integer(forKey: Self.dismissedKey)) {
             popup = release
         }
+    }
+
+    static var requiresSignedUpdates: Bool {
+        do { return try SignedUpdateVerifier.configuration() != nil }
+        catch { return true }
+    }
+
+    static func signedRelease() async throws -> UpdateRelease? {
+        guard !OfflineFlag.isOn, let verifier = try SignedUpdateVerifier.configuration(),
+              let installed = installedBuild, installed > 0 else { throw SelfUpdateError.badSignature }
+        let account = AccountStore.shared
+        let accountID = account.user?.id
+        let channel = currentChannel
+        let token = account.sessionToken
+        let url = UpdateFeed.signedURL(channel: channel, lang: currentLang().rawValue, installed: installed)
+        guard let (data, code) = await fetch(url, token: token, signed: true) else { throw SelfUpdateError.badSignature }
+        guard !OfflineFlag.isOn, account.user?.id == accountID, account.sessionToken == token, currentChannel == channel else {
+            throw SelfUpdateError.badSignature
+        }
+        if code == 204 { return nil }
+        guard code == 200, data.count <= 64 * 1024,
+              let body = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let artifact = body["artifact"] as? String, let decision = body["decision"] as? String else {
+            throw SelfUpdateError.badSignature
+        }
+        let envelope = try JSONSerialization.data(withJSONObject: ["artifact": artifact, "decision": decision])
+        let verified = try verifier.verify(envelope, accountID: accountID, channel: channel, installedBuild: installed)
+        try SignedUpdateReplayStore.shared.accept(verified, accountID: accountID, channel: channel, installedBuild: installed)
+        guard verified.build != installed else { return nil }
+        let stamp = Bundle.main.object(forInfoDictionaryKey: "SonarReleaseAt") as? String
+        if !verified.pinned, let own = stamp.flatMap(Int.init), verified.publishedAt <= own * 1000 { return nil }
+        return UpdateRelease(build: verified.build, version: body["version"] as? String, title: nil,
+                             pageURL: url, notes: body["notes"] as? String ?? "", downloadURL: verified.downloadURL,
+                             isRequired: verified.mandatory, signed: verified)
+    }
+
+    static var currentChannel: String {
+        UpdateFeed.channel(setting: SettingsStore.shared.string("update.channel"),
+                           allowed: UpdateFeed.allowedChannels(AccountStore.shared.user?.buildChannels))
     }
 
     /// «Позже» — больше не показывать всплывашку для этой сборки (бейдж остаётся). Обязательную сборку не запоминаем.
@@ -157,7 +206,7 @@ final class UpdateChecker {
 
     /// Параметр-метка мимо кэша CDN raw.githubusercontent (~5 мин): только что объявленная сборка видна сразу.
     /// `token` — сессия Sonar, только своему серверу (`Authorization: Bearer`: бета и сборки с аудиторией); GitHub её не видит.
-    private static func fetch(_ url: URL, token: String? = nil) async -> (Data, Int)? {
+    private static func fetch(_ url: URL, token: String? = nil, signed: Bool = false) async -> (Data, Int)? {
         var components = URLComponents(url: url, resolvingAgainstBaseURL: false)
         var items = components?.queryItems ?? []
         items.append(URLQueryItem(name: "t", value: String(Int(Date().timeIntervalSince1970))))
@@ -165,7 +214,9 @@ final class UpdateChecker {
         var request = URLRequest(url: components?.url ?? url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         if let token, url.host == "try-sonar.ru" { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
-        guard let (data, response) = try? await URLSession.shared.data(for: request) else { return nil }
+        let session = signed ? URLSession(configuration: Net.configuration(), delegate: SignedUpdateRedirectPolicy(), delegateQueue: nil) : .shared
+        defer { if signed { session.finishTasksAndInvalidate() } }
+        guard let (data, response) = try? await session.data(for: request) else { return nil }
         return (data, (response as? HTTPURLResponse)?.statusCode ?? 0)
     }
 }

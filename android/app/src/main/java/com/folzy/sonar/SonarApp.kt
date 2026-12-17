@@ -32,6 +32,7 @@ import com.folzy.sonar.core.account.NowPushGate
 import com.folzy.sonar.core.account.NowPushTrigger
 import com.folzy.sonar.core.account.NowPusher
 import com.folzy.sonar.core.account.ServerAddress
+import com.folzy.sonar.core.account.ApiHttp
 import com.folzy.sonar.core.account.SessionHooks
 import com.folzy.sonar.core.account.PrefsPrivacyPersistence
 import com.folzy.sonar.core.account.PrivacyKey
@@ -55,6 +56,8 @@ import com.folzy.sonar.core.update.ApkInstaller
 import com.folzy.sonar.core.update.PackageSessionInstaller
 import com.folzy.sonar.core.update.PrefsUpdatePopupMemory
 import com.folzy.sonar.core.update.PrefsUpdateSettings
+import com.folzy.sonar.core.update.SignedUpdateReplayStore
+import com.folzy.sonar.core.update.SignedUpdateVerifier
 import com.folzy.sonar.core.update.ApkFiles
 import com.folzy.sonar.core.update.UpdateChecker
 import com.folzy.sonar.core.i18n.I18n
@@ -420,15 +423,29 @@ class SonarApp : Application() {
      * канал берётся из `build_channels` аккаунта, поэтому к ленте идём, когда аккаунт уже прочитан.
      */
     val updateSettings: PrefsUpdateSettings by lazy { PrefsUpdateSettings(getSharedPreferences(SETTINGS_PREFS, Context.MODE_PRIVATE)) }
+    private val signedUpdateReplay by lazy { SignedUpdateReplayStore(this) }
+    private val signedUpdateApi by lazy {
+        ApiClient(
+            sessionVault,
+            baseUrl = ::serverBaseUrl,
+            client = ApiHttp.client.newBuilder().followRedirects(false).followSslRedirects(false).build(),
+            onSessionEnded = { accountStore.sessionEnded(it) },
+        )
+    }
+    private val signedUpdatesRequired: Boolean
+        get() = BuildConfig.SONAR_UPDATE_CI_PUBLIC_KEYS.isNotBlank() || BuildConfig.SONAR_UPDATE_DECISION_PUBLIC_KEYS.isNotBlank()
 
     val updateChecker: UpdateChecker by lazy {
         UpdateChecker(
-            source = ApiUpdateSource { apiClient },
+            source = ApiUpdateSource({ apiClient }, { signedUpdateApi }),
             settings = updateSettings,
             memory = PrefsUpdatePopupMemory(getSharedPreferences(SETTINGS_PREFS, Context.MODE_PRIVATE)),
             installedBuild = BuildConfig.VERSION_CODE,
             allowedChannels = { accountStore.user?.buildChannels },
             lang = { I18n.lang.code },
+            verifier = SignedUpdateVerifier::configuration,
+            accountId = { accountStore.user?.id },
+            acceptDecision = signedUpdateReplay::accept,
         )
     }
 
@@ -436,11 +453,15 @@ class SonarApp : Application() {
     val apkInstaller: ApkInstaller by lazy {
         val client = Http.client.newBuilder().callTimeout(0, java.util.concurrent.TimeUnit.SECONDS).build()
         ApkInstaller(
-            downloader = ApkDownloader(client, File(cacheDir, ApkFiles.DIRECTORY)),
+            downloader = ApkDownloader(client, File(cacheDir, ApkFiles.DIRECTORY), signedUpdatesRequired),
             system = PackageSessionInstaller(this),
             scope = appScope,
             installedBuild = BuildConfig.VERSION_CODE,
             refreshRelease = updateChecker::freshRelease,
+            signedOnly = signedUpdatesRequired,
+            acceptDecision = { verified ->
+                signedUpdateReplay.accept(verified, accountStore.user?.id, updateChecker.channel(), BuildConfig.VERSION_CODE)
+            },
         )
     }
 

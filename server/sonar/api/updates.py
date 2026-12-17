@@ -339,7 +339,7 @@ async def signed_update(request: Request, platform: str, channel: str, installed
             log.error("Не удалось сформировать подписанное решение")
             return Response(status_code=503, headers=SIGNED_CACHE)
 
-    body = {"artifact": envelope, "decision": token, "notes": b.notes_for(_lang(request))}
+    body = {"artifact": envelope, "decision": token, "version": b.version, "notes": b.notes_for(_lang(request))}
     if b.signature:
         body["signature"] = b.signature
     if sections := b.sections_for(_lang(request), platform):

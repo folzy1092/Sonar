@@ -163,6 +163,8 @@ jobs:
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
           SONAR_BUILD: ${{ env.BUILD }}
+          SONAR_UPDATE_CI_PUBLIC_KEYS: ${{ vars.SONAR_UPDATE_CI_PUBLIC_KEYS }}
+          SONAR_UPDATE_DECISION_PUBLIC_KEYS: ${{ vars.SONAR_UPDATE_DECISION_PUBLIC_KEYS }}
         run: |
           test -n "$VERSION" || { echo "::error::нет versionName в app/build.gradle.kts"; exit 1; }
           chmod +x ./gradlew

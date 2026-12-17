@@ -13,6 +13,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 
 // Проверка обновлений (docs/SETTINGS.md «Автообновление»): при запуске и раз в 6 часов, если включено `update.auto_check`.
 // Спрашивает только сервер Sonar (канал `update.channel`, понижается до разрешённого `build_channels`). Нашлась новая сборка —
@@ -29,9 +31,11 @@ interface UpdateSource {
 }
 
 /** Лента через общий клиент сервера: `Authorization: Bearer` и сторож офлайна уже внутри. */
-class ApiUpdateSource(private val api: () -> ApiClient) : UpdateSource {
+class ApiUpdateSource(private val api: () -> ApiClient, private val signedApi: () -> ApiClient = api) : UpdateSource {
     override suspend fun get(path: String, query: List<Pair<String, String>>): UpdateReply? = try {
-        UpdateReply(OK, api().data("GET", path, query).decodeToString())
+        val signed = path.startsWith("updates/signed/")
+        val body = (if (signed) signedApi() else api()).data("GET", path, query).decodeToString()
+        UpdateReply(if (signed && body.isEmpty()) 204 else OK, body)
     } catch (error: ApiError) {
         when (error.kind) {
             ApiError.Kind.NETWORK, ApiError.Kind.SERVER_OFF -> null
@@ -122,6 +126,9 @@ class UpdateChecker(
     private val isOffline: () -> Boolean = { OfflineFlag.isOn },
     private val lang: () -> String = { "ru" },
     private val now: () -> Long = System::currentTimeMillis,
+    private val verifier: () -> SignedUpdateVerifier? = { null },
+    private val accountId: () -> String? = { null },
+    private val acceptDecision: (VerifiedSignedUpdate, String?, String, Int) -> Unit = { _, _, _, _ -> },
 ) {
     private val checking = AtomicBoolean(false)
     private val statusFlow = MutableStateFlow<UpdateStatus?>(null)
@@ -184,13 +191,39 @@ class UpdateChecker(
     /** `withHistory = false` — только сама сборка, без запроса истории («что изменилось» не заполняется). */
     private suspend fun fetchStatus(withHistory: Boolean = true): UpdateStatus {
         val channel = channel()
-        val reply = source.get("updates/android/$channel.json", listOf("lang" to lang(), "installed" to installedBuild.toString()))
+        val scope = accountId()
+        val trust = try {
+            verifier()
+        } catch (_: IllegalArgumentException) {
+            return UpdateStatus.Failed(SIGNATURE_FAILED)
+        }
+        val prefix = if (trust == null) "updates/android" else "updates/signed/android"
+        val reply = source.get("$prefix/$channel.json", listOf("lang" to lang(), "installed" to installedBuild.toString()))
             ?: return UpdateStatus.Failed("Нет связи с сервером обновлений")
+        if (trust != null && reply.code == 204) return UpdateStatus.UpToDate(null)
         if (reply.code == NOT_FOUND) return UpdateStatus.Failed("Объявленных сборок пока нет")
         if (reply.code !in OK_RANGE) {
             return UpdateStatus.Failed("Сервер обновлений ответил {code}", mapOf("code" to "${reply.code}"))
         }
-        val manifest = UpdateManifest.parse(reply.body) ?: return UpdateStatus.Failed("Сервер ответил непонятно")
+        val manifest = if (trust == null) {
+            UpdateManifest.parse(reply.body) ?: return UpdateStatus.Failed("Сервер ответил непонятно")
+        } else {
+            try {
+                require(!isOffline() && scope == accountId() && channel == channel() && reply.body.length <= 64 * 1024)
+                val metadata = kotlinx.serialization.json.Json.parseToJsonElement(reply.body).jsonObject
+                val verified = trust.verify(reply.body, scope, channel, installedBuild)
+                acceptDecision(verified, scope, channel, installedBuild)
+                UpdateManifest(
+                    enabled = true, build = verified.build, version = metadata["version"]?.jsonPrimitive?.content,
+                    title = null, notes = metadata["notes"]?.jsonPrimitive?.content.orEmpty(),
+                    pageUrl = UpdateManifest.DEFAULT_PAGE_URL, apkUrl = verified.downloadUrl,
+                    minimumBuild = 0, size = verified.size, sections = null,
+                    publishedAt = verified.publishedAt, pinned = verified.pinned, signed = verified,
+                )
+            } catch (_: IllegalArgumentException) {
+                return UpdateStatus.Failed(SIGNATURE_FAILED)
+            }
+        }
         val release = UpdateRules.release(manifest, installedBuild) ?: return UpdateStatus.UpToDate(manifest.takeIf { it.enabled })
         if (!withHistory) return UpdateStatus.Available(release)
         // что изменилось с установленной сборки; не скачалось — обновление всё равно показываем
@@ -254,6 +287,7 @@ class UpdateChecker(
     }
 
     companion object {
+        const val SIGNATURE_FAILED = "Подпись обновления не сошлась — файл не установлен"
         /** Раз в 6 часов. */
         const val INTERVAL_MS = 6 * 60 * 60 * 1000L
         private const val NOT_FOUND = 404

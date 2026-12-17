@@ -121,6 +121,8 @@ jobs:
           # номер сборки Rust зашивает через option_env! (build_info.rs): им отличаются сборки одной версии
           SONAR_BUILD: ${{ steps.ver.outputs.build }}
           SONAR_RELEASE_AT: ${{ steps.ver.outputs.released }}
+          SONAR_UPDATE_CI_PUBLIC_KEYS: ${{ vars.SONAR_UPDATE_CI_PUBLIC_KEYS }}
+          SONAR_UPDATE_DECISION_PUBLIC_KEYS: ${{ vars.SONAR_UPDATE_DECISION_PUBLIC_KEYS }}
         run: |
           if [ -n "$TAURI_SIGNING_PRIVATE_KEY" ]; then
             npx tauri build --bundles nsis --config '{"bundle":{"createUpdaterArtifacts":true}}'

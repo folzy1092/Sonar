@@ -37,6 +37,7 @@ mod recent_cache;
 mod remote;
 mod secrets;
 mod services;
+mod signed_updates;
 mod smart;
 #[cfg(feature = "spotify-playback")]
 mod spotify_play;
@@ -47,6 +48,7 @@ mod sync;
 mod thumbbar;
 mod tls;
 mod tray;
+mod update_commands;
 mod wave;
 mod zoom;
 
@@ -237,6 +239,7 @@ pub fn run() {
       app.manage(core);
       app.manage(Db(Mutex::new(db)));
       app.manage(StreamPort(port));
+      app.manage(update_commands::Updates::default());
       app.manage(media::Media(Mutex::new(controls)));
       // пульт с iPhone: сервер стартует, когда интерфейс включит `remote.enabled`
       app.manage(remote::Remote::new(app.handle().clone()));
@@ -253,13 +256,16 @@ pub fn run() {
     })
     .invoke_handler(tauri::generate_handler![
       build_info::app_build,
+      update_commands::signed_update_enabled,
+      update_commands::signed_update_check,
+      update_commands::signed_update_download,
+      update_commands::signed_update_install,
       account::account_status,
       account::account_ping,
       account::account_login,
       account::account_register,
       account::account_logout,
       account::account_me,
-      account::account_session_header,
       account::account_update,
       account::account_password,
       account::account_devices,

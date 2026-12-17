@@ -5,16 +5,15 @@
 // NSIS и ставит его поверх. Проверка — при запуске и раз в 6 ч (`update.auto_check`), скачивание
 // в фоне — `update.auto_download`. Найденное обновление показывает app/UpdatePopup.svelte.
 import { getVersion } from '@tauri-apps/api/app'
-import { check, type Update } from '@tauri-apps/plugin-updater'
 import { relaunch } from '@tauri-apps/plugin-process'
 import { isTauri } from './tauri'
 import { settings } from './settings.svelte'
 import { lang, t } from './i18n.svelte'
 import { offline } from './offline.svelte'
-import { invoke } from '@tauri-apps/api/core'
+import { Channel, invoke } from '@tauri-apps/api/core'
 import { account } from './account.svelte'
 import { updateChannel } from './beta'
-import { stripBuild, compareVersions, isBeta, isMandatory, mergeReleases, parseChangelog, parseServerHistory, releaseNotes, type ChangelogEntry } from './update-core'
+import { stripBuild, compareVersions, isBeta, mergeReleases, parseChangelog, parseServerHistory, releaseNotes, type ChangelogEntry } from './update-core'
 
 export type UpdatePhase = 'idle' | 'checking' | 'none' | 'available' | 'downloading' | 'ready' | 'installing' | 'error'
 
@@ -44,7 +43,7 @@ class Updater {
   /** Версия, которую пользователь отложил кнопкой «Позже» — всплывашка про неё больше не выскочит. */
   private snoozed = ''
   private failedAt: 'check' | 'download' | 'install' = 'check'
-  private update: Update | null = null
+  private hasUpdate = false
   private timer: ReturnType<typeof setInterval> | null = null
   private started = false
   /** Сколько байт реально пришло; в `got` (его читает интерфейс) попадает не чаще раза в `PROGRESS_EVERY`. */
@@ -91,15 +90,15 @@ class Updater {
       const u = await find()
       this.checkedAt = Date.now()
       if (!u) {
-        this.update = null
+        this.hasUpdate = false
         this.phase = 'none'
         return
       }
-      this.update = u.raw
+      this.hasUpdate = isTauri
       this.releaseVersion = u.version
       this.date = u.date
       this.notes = u.notes
-      this.mandatory = isMandatory(this.current, u.rawJson)
+      this.mandatory = u.mandatory
       this.phase = 'available'
       if (settings.get('update.auto_download') || this.mandatory) await this.download()
       const shown = this.mandatory || (silent && this.releaseVersion !== this.snoozed)
@@ -114,24 +113,26 @@ class Updater {
   async download() {
     if (this.phase !== 'available' && this.phase !== 'error') return
     if (offline.on) return void this.check()
-    if (!this.update && isTauri) return void this.check()
+    if (!this.hasUpdate && isTauri) return void this.check()
     this.phase = 'downloading'
     this.got = 0
     this.received = 0
     this.shownAt = 0
     this.total = null
     try {
-      if (this.update) {
-        await this.update.download((e) => {
+      if (this.hasUpdate) {
+        const onProgress = new Channel<DownloadProgress>()
+        onProgress.onmessage = (e) => {
           if (e.event === 'Started') this.total = e.data.contentLength ?? null
           else if (e.event === 'Progress') this.onProgress(e.data.chunkLength)
-        })
+        }
+        await invoke('signed_update_download', { ...updateContext(), onProgress })
         this.got = this.received
       } else await fakeDownload(this)
       this.phase = 'ready'
     } catch (e) {
       this.phase = 'error'
-      this.failedAt = 'download'
+      this.failedAt = needsNewDecision(e) ? 'check' : 'download'
       this.error = humanError(e)
     }
   }
@@ -150,15 +151,15 @@ class Updater {
   async install() {
     if (this.phase !== 'ready') return
     // нечего ставить (превью в браузере, скачивание было «ненастоящим») — остаёмся в «скачано», а не вечное «Устанавливаю…»
-    if (!this.update) return
+    if (!this.hasUpdate) return
     this.phase = 'installing'
     try {
-      await this.update.install()
+      await invoke('signed_update_install', updateContext())
       await relaunch()
     } catch (e) {
       // установщик не запустился — скачанный файл уже не годится, качаем заново
       this.phase = 'error'
-      this.failedAt = 'download'
+      this.failedAt = needsNewDecision(e) ? 'check' : 'download'
       this.error = humanError(e)
     }
   }
@@ -204,40 +205,43 @@ class Updater {
 }
 
 interface Found {
-  raw: Update | null
-  /** Ответ сервера как есть — оттуда `minimum_version`. */
-  rawJson: unknown
   version: string
   date: string
   notes: string[]
+  mandatory: boolean
+}
+
+type DownloadProgress =
+  | { event: 'Started'; data: { contentLength?: number } }
+  | { event: 'Progress'; data: { chunkLength: number } }
+
+function updateContext() {
+  return {
+    channel: updateChannel(settings.get('update.channel'), account.user),
+    accountId: account.user?.id ?? null,
+  }
 }
 
 async function find(): Promise<Found | null> {
   if (isTauri) {
-    // Релиз — всем и только с сайта. Бета и dev — по правам аккаунта (`build_channels`), сборка с аудиторией — только её людям:
-    // сервер решает по сессии, поэтому `Authorization` уходит всегда, когда вошли (адрес в tauri.conf.json — только наш
-    // сервер; значение отдаёт Rust, токен в настройках не лежит).
-    const channel = updateChannel(settings.get('update.channel'), account.user)
-    const headers: Record<string, string> = { 'X-Sonar-Channel': channel, 'X-Sonar-Lang': lang() }
-    headers['X-Sonar-Installed'] = await getVersion()
-    const auth = await invoke<string | null>('account_session_header').catch(() => null)
-    if (auth) headers.Authorization = auth
-    const u = await check({ timeout: 20_000, headers })
+    const context = updateContext()
+    const u = await invoke<{ version: string; date: string; notes: string | null; mandatory: boolean; pinned: boolean } | null>(
+      'signed_update_check', { ...context, lang: lang() },
+    )
     if (!u) return null
     // пре-релизы (-beta, -rc …) — только не в канале «Для всех»; `+N` (номер сборки CI) — не пре-релиз
-    if (isBeta(u.version) && channel === 'release' && u.rawJson?.pinned !== true) return null
-    return { raw: u, rawJson: u.rawJson, version: u.version, date: u.date ?? '', notes: releaseNotes(u.body) }
+    if (isBeta(u.version) && context.channel === 'release' && !u.pinned) return null
+    return { version: u.version, date: u.date, notes: releaseNotes(u.notes), mandatory: u.mandatory }
   }
   // Превью интерфейса в браузере (npm run dev): показываем пример, чтобы видеть все состояния.
   if (!import.meta.env.DEV) return null
   await new Promise((r) => setTimeout(r, 900))
   if (compareVersions('0.1.1', updater.current) <= 0) return null
   return {
-    raw: null,
-    rawJson: null,
     version: '0.1.1',
     date: new Date().toISOString(),
     notes: [t('Пример заметок к обновлению'), t('Видно только в превью интерфейса')],
+    mandatory: false,
   }
 }
 
@@ -269,6 +273,10 @@ function humanError(e: unknown): string {
   if (/network|connect|dns|error sending request/i.test(s)) return t('Нет связи с сервером обновлений')
   if (/404|not found|release json/i.test(s)) return t('Релиз ещё не опубликован')
   return s ? t(s) : t('Не удалось проверить обновления')
+}
+
+function needsNewDecision(error: unknown): boolean {
+  return /expired|scope|revision|not ready|no update|account changed|session changed/i.test(String(error))
 }
 
 export const updater = new Updater()

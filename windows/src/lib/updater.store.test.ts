@@ -1,9 +1,9 @@
 import { describe, expect, it, vi } from 'vitest'
 
 vi.mock('@tauri-apps/api/app', () => ({ getVersion: async () => '0.0.0' }))
-vi.mock('@tauri-apps/plugin-updater', () => ({ check: async () => null }))
 vi.mock('@tauri-apps/plugin-process', () => ({ relaunch: async () => {} }))
-vi.mock('@tauri-apps/api/core', () => ({ invoke: async () => null }))
+const invoke = vi.hoisted(() => vi.fn())
+vi.mock('@tauri-apps/api/core', () => ({ invoke, Channel: class { onmessage = vi.fn() } }))
 vi.mock('./settings.svelte', () => ({ settings: { get: () => false, load: async () => {} } }))
 vi.mock('./offline.svelte', () => ({ offline: { on: false } }))
 vi.mock('./account.svelte', () => ({ account: { user: null } }))
@@ -20,8 +20,11 @@ describe('скачивание обновления', () => {
     updater.phase = 'available'
     const seen: number[] = []
     const during: [string, string, string[]][] = []
-    ;(updater as unknown as { update: unknown }).update = {
-      download: async (cb: (e: unknown) => void) => {
+    const state = updater as unknown as { hasUpdate: boolean }
+    state.hasUpdate = true
+    invoke.mockImplementationOnce(async (command: string, args: { onProgress: { onmessage: (e: unknown) => void } }) => {
+        expect(command).toBe('signed_update_download')
+        const cb = args.onProgress.onmessage
         cb({ event: 'Started', data: { contentLength: 1000 } })
         cb({ event: 'Progress', data: { chunkLength: 100 } })
         seen.push(updater.got)
@@ -33,13 +36,12 @@ describe('скачивание обновления', () => {
         cb({ event: 'Progress', data: { chunkLength: 700 } }) // хвост в пределах окна — дойдёт по завершении
         seen.push(updater.got)
         during.push([updater.phase, updater.version, [...updater.notes]])
-      },
-    }
+    })
     try {
       await updater.download()
     } finally {
       vi.useRealTimers()
-      ;(updater as unknown as { update: unknown }).update = null
+      state.hasUpdate = false
     }
     // expect внутри download() глотает catch стора — проверяем снаружи
     expect(during).toEqual([['downloading', '1.0.1', notes]])
