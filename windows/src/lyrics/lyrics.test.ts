@@ -1,0 +1,152 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import type { Lyrics, LyricsSnapshot } from './core/types'
+import { LyricsLookup, sameTexts } from './core/lookup'
+
+const fake = vi.hoisted(() => ({
+  current: null as { ref: string } | null,
+  lyrics: vi.fn(),
+  offset: vi.fn(),
+  annotations: vi.fn(),
+  translate: vi.fn(),
+  event: null as ((e: { payload: { ref: string; snapshot: LyricsSnapshot } }) => void) | null,
+}))
+
+// Подмена моста Tauri: тестируем настоящее действие меню без живой сети.
+vi.mock('../player/player.svelte', () => ({ player: { get current() { return fake.current }, upNext: [] } }))
+vi.mock('../lib/api', () => ({ api: {
+  lyrics: fake.lyrics, lyricsOffset: fake.offset, lyricsAnnotations: fake.annotations,
+  lyricsTranslate: fake.translate, getSetting: vi.fn().mockResolvedValue(null),
+} }))
+vi.mock('../lib/i18n.svelte', () => ({ lang: () => 'ru', t: (s: string) => s }))
+vi.mock('../lib/toast.svelte', () => ({ toast: { show: vi.fn() } }))
+vi.mock('../lib/tauri', () => ({ isTauri: true }))
+vi.mock('../lib/offline.svelte', () => ({ offline: { on: false } }))
+vi.mock('../lib/account.svelte', () => ({ account: { signedIn: false } }))
+vi.mock('@tauri-apps/api/event', () => ({
+  listen: async (_name: string, handler: typeof fake.event) => { fake.event = handler; return () => {} },
+}))
+
+const snapshot = (text: string, revision: number, synced = false): LyricsSnapshot => ({
+  revision, lyrics: {
+    source: synced ? 'lrclib' : 'genius',
+    isSynced: synced,
+    lines: [{ time: synced ? 3 : 0, duration: 1, text, isBackground: false }],
+  },
+})
+
+function deferred<T>() {
+  let resolve!: (result: T) => void
+  let reject!: (e: unknown) => void
+  const promise = new Promise<T>((a, b) => { resolve = a; reject = b })
+  return { promise, resolve, reject }
+}
+
+const settle = async () => { for (let i = 0; i < 10; i++) await Promise.resolve() }
+// В серверном режиме Vitest эффекты Svelte не запускаются автоматически.
+const track = (store: unknown, ref: string) => {
+  fake.current = { ref }
+  void (store as { loadFor(track: { ref: string }): Promise<void> }).loadFor(fake.current)
+}
+
+describe('снимки текста', () => {
+  it('не кладёт пустой результат в память и не подменяет текст пробелами', async () => {
+    const cache = new LyricsLookup()
+    const saved = snapshot('current', 3)
+    const miss = { revision: 1, lyrics: null }
+    expect(await cache.get('a', false, async () => miss)).toBeNull()
+    expect(await cache.get('a', false, async () => saved)).toEqual(saved.lyrics)
+    expect(await cache.get('a', true, async () => miss)).toEqual(saved.lyrics)
+    expect(cache.accept('a', snapshot(' ', 4))).toEqual(saved.lyrics)
+    expect(sameTexts(saved.lyrics, snapshot('current', 5, true).lyrics)).toBe(true)
+  })
+
+  it('ранний ответ не освобождает слот нового поиска и не заменяет фоновый снимок', async () => {
+    const cache = new LyricsLookup()
+    const old = deferred<LyricsSnapshot>()
+    const fresh = deferred<LyricsSnapshot>()
+    const older = cache.get('a', true, () => old.promise)
+    const pending = cache.get('a', true, () => fresh.promise)
+    old.resolve(snapshot('stale', 1))
+    expect(await older).toBeNull()
+    expect(cache.get('a', false, () => { throw new Error('лишний запрос') })).toBe(pending)
+    cache.accept('a', snapshot('latest', 3, true))
+    fresh.resolve(snapshot('new-ish', 2))
+    expect((await pending)?.lines[0].text).toBe('latest')
+    expect(cache.accept('a', snapshot('previous event', 1))?.lines[0].text).toBe('latest')
+  })
+})
+
+describe('команда «Найти текст заново»', () => {
+  beforeEach(() => {
+    vi.resetModules()
+    fake.current = null
+    fake.event = null
+    fake.lyrics.mockReset()
+    fake.offset.mockReset().mockResolvedValue(0)
+    fake.annotations.mockReset().mockResolvedValue([])
+    fake.translate.mockReset().mockResolvedValue({ source: 'en', lines: ['перевод'] })
+  })
+
+  it('сохраняет экран и перевод при пустом ответе, ошибке и повторном неизменном результате', async () => {
+    const original = snapshot('first lyrics', 1)
+    fake.lyrics.mockResolvedValueOnce(original)
+    const { lyrics } = await import('./lyrics.svelte')
+    lyrics.init()
+    track(lyrics, 'sc:a')
+    await settle()
+    expect(lyrics.status).toBe('ready')
+    lyrics.toggleTranslate()
+    await settle()
+    expect(lyrics.translation).toEqual(['перевод'])
+
+    const pending = deferred<LyricsSnapshot>()
+    fake.lyrics.mockReturnValueOnce(pending.promise)
+    lyrics.reload()
+    expect(lyrics.data).toEqual(original.lyrics)
+    expect(lyrics.status).toBe('ready')
+    pending.resolve({ lyrics: null, revision: 2 })
+    await settle()
+    fake.lyrics.mockRejectedValueOnce(new Error('offline'))
+    lyrics.reload()
+    await settle()
+    fake.lyrics.mockResolvedValueOnce(original)
+    lyrics.reload()
+    await settle()
+
+    expect(lyrics.data).toEqual(original.lyrics)
+    expect(lyrics.translation).toEqual(['перевод'])
+    expect(fake.annotations).toHaveBeenCalledTimes(1)
+    expect(fake.translate).toHaveBeenCalledTimes(1)
+    expect(fake.lyrics.mock.calls.map((args) => args[1])).toEqual([false, true, true, true])
+  })
+
+  it('при A → B → A принимает последний поиск и сохраняет перевод при улучшении только тайминга', async () => {
+    const previous = snapshot('A', 1)
+    fake.lyrics.mockResolvedValueOnce(previous)
+    const { lyrics } = await import('./lyrics.svelte')
+    lyrics.init()
+    track(lyrics, 'sc:a')
+    await settle()
+    lyrics.toggleTranslate()
+    await settle()
+    const old = deferred<LyricsSnapshot>()
+    const latest = deferred<LyricsSnapshot>()
+    fake.lyrics.mockReturnValueOnce(old.promise).mockReturnValueOnce(latest.promise)
+    lyrics.reload()
+    lyrics.reload()
+    fake.lyrics.mockResolvedValueOnce(snapshot('B', 1))
+    track(lyrics, 'sc:b')
+    await settle()
+    track(lyrics, 'sc:a')
+    expect(lyrics.data?.lines[0].text).toBe('A')
+    old.resolve(snapshot('stale', 2))
+    await settle()
+    expect(lyrics.data?.lines[0].text).toBe('A')
+    const synced = snapshot('A', 3, true)
+    latest.resolve(synced)
+    await settle()
+    fake.event?.({ payload: { ref: 'sc:a', snapshot: snapshot('out-of-order event', 2) } })
+    expect(lyrics.data?.isSynced).toBe(true)
+    expect(lyrics.translation).toEqual(['перевод'])
+  })
+})

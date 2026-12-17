@@ -366,6 +366,7 @@ pub fn new_id(prefix: &str) -> String {
 
 pub struct Store {
   db: Connection,
+  pub(crate) lyrics_jobs: crate::lyrics::cache::Jobs,
   /// Копия настроек рядом с базой (`settings-backup.json`): таблица настроек оказалась пустой —
   /// настройки восстанавливаются из неё (жалоба владельца 2026-11-16: «после обновления слетели»).
   backup: Option<std::path::PathBuf>,
@@ -394,7 +395,7 @@ impl Store {
     for (i, sql) in MIGRATIONS.iter().enumerate().skip(version as usize) {
       db.execute_batch(&format!("BEGIN; {sql} PRAGMA user_version = {}; COMMIT;", i + 1))?;
     }
-    let store = Self { db, backup: None };
+    let store = Self { db, lyrics_jobs: Default::default(), backup: None };
     // у устройства свой id (журнал волны и синк знают, откуда событие); старые события — с него же
     let device = store.device_id()?;
     store.db.execute("UPDATE wave_events SET device_id = ?1 WHERE device_id = ''", [&device])?;
@@ -907,12 +908,17 @@ impl Store {
   }
 
   pub fn put_lyrics(&self, r: &str, json: Option<&str>, source: Option<&str>) -> Result<()> {
+    self.put_lyrics_with_translation(r, json, source, false)
+  }
+
+  /// Если изменились только метки времени/источник, сохранённый перевод всё ещё относится к тем же строкам.
+  pub(crate) fn put_lyrics_with_translation(&self, r: &str, json: Option<&str>, source: Option<&str>, same_words: bool) -> Result<()> {
     self.db.execute(
       "INSERT INTO lyrics_cache (ref, json, source, fetched_at, used_at) VALUES (?1, ?2, ?3, ?4, ?4)
        ON CONFLICT(ref) DO UPDATE SET
-         translations = CASE WHEN json IS ?2 THEN translations ELSE NULL END,
-         json = ?2, source = ?3, fetched_at = ?4, used_at = ?4",
-      params![r, json, source, now_ms()],
+         translations = CASE WHEN ?5 OR json IS ?2 THEN translations ELSE NULL END,
+         json = ?2, source = ?3, fetched_at = MAX(fetched_at + 1, ?4), used_at = ?4",
+      params![r, json, source, now_ms(), same_words],
     )?;
     Ok(())
   }
@@ -933,11 +939,6 @@ impl Store {
     let mut map: serde_json::Map<String, serde_json::Value> = raw.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
     map.insert(lang.to_owned(), value.clone());
     self.db.execute("UPDATE lyrics_cache SET translations = ?2 WHERE ref = ?1", params![r, serde_json::Value::Object(map).to_string()])?;
-    Ok(())
-  }
-
-  pub fn clear_lyrics(&self, r: &str) -> Result<()> {
-    self.db.execute("DELETE FROM lyrics_cache WHERE ref = ?1", [r])?;
     Ok(())
   }
 

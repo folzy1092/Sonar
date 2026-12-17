@@ -224,13 +224,22 @@ async fn download(app: &AppHandle, core: &Core, track: &Track) -> Outcome {
 
 /// Текст в кэш, если его там нет. «Текста нет» тоже запоминается — в офлайне не будет вечного поиска.
 async fn pin_lyrics(app: &AppHandle, core: &Core, track: &Track) -> anyhow::Result<()> {
-  let cached = app.state::<Db>().0.lock().unwrap().lyrics_cached(&track.ref_)?;
-  if cached.is_some() {
-    return Ok(());
-  }
+  let db = app.state::<Db>();
+  let job = {
+    let store = db.0.lock().unwrap();
+    if crate::offline::is_on() || store.lyrics_cached(&track.ref_)?.is_some() {
+      return Ok(());
+    }
+    let Some(job) = crate::lyrics::cache::begin(&store, &track.ref_, false) else { return Ok(()) };
+    job
+  };
   let found = crate::lyrics::fetch_track(&core.http(), track, false).await?;
-  let json = found.as_ref().map(serde_json::to_string).transpose()?;
-  app.state::<Db>().0.lock().unwrap().put_lyrics(&track.ref_, json.as_deref(), found.as_ref().map(|l| l.source.as_str()))?;
+  if !crate::offline::is_on() {
+    let (snapshot, changed) = crate::lyrics::cache::finish(&db.0.lock().unwrap(), &track.ref_, &job, found, true)?;
+    if changed {
+      crate::commands::emit_lyrics_snapshot(app, &track.ref_, &snapshot);
+    }
+  }
   Ok(())
 }
 

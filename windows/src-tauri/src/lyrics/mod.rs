@@ -2,6 +2,7 @@
 //! NetEase (пословный YRC) → Genius. Порт `selfbot/code/lyrics.py` + Genius-часть `ai_lyrics.py`, те же шаги и имена
 //! (`fetch_any`, `fetch`, `genius_text`, `genius_queries`). На выходе всегда `Lyrics` из §1.
 
+pub(crate) mod cache;
 pub mod display;
 pub mod genius;
 pub mod lrclib;
@@ -28,7 +29,7 @@ pub const UPGRADE_TTL_MS: i64 = 3 * 24 * 3600 * 1000;
 /// Пора ли искать синхронную замену тексту из кэша, которому `age_ms`.
 /// Свой текст из Sonar (`server.rs`) не меняем на lrclib: его выбрал владелец.
 pub fn wants_synced_upgrade(l: &Lyrics, age_ms: i64) -> bool {
-  !l.is_synced && l.source != server::SOURCE && age_ms >= UPGRADE_TTL_MS
+  !l.is_synced && cache::uses_provider_fallback(Some(l)) && age_ms >= UPGRADE_TTL_MS
 }
 /// Последняя строка длится до конца трека, но не дольше 10 с.
 const LAST_LINE_MAX: f64 = 10.0;

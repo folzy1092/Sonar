@@ -61,6 +61,7 @@ impl Store {
       "DELETE FROM lyrics_cache WHERE ref NOT IN (SELECT ref FROM offline_tracks WHERE kind = ?1)",
       [super::OFFLINE_KIND_PINNED],
     )?;
+    crate::lyrics::cache::cancel_pending(self);
     Ok(())
   }
 

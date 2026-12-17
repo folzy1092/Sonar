@@ -841,11 +841,11 @@ pub fn discord_status(discord: State<'_, Arc<crate::discord::Discord>>) -> serde
 
 // ——— тексты песен (SPEC §3.7б, docs/LYRICS.md) ———
 
-/// Фоновая перепроверка нашла синхронный текст: `{ ref, lyrics }` — панель подменяет текст без перезагрузки.
+/// Изменился текст на диске: панель получает такой же снимок, как по прямому запросу.
 pub const LYRICS_UPGRADED_EVENT: &str = "lyrics:upgraded";
 
-/// Текст трека: кэш в базе → свой текст Sonar (сервер) → lrclib → Genius. `None` — «Текст не найден»
-/// («нет» перепроверяется через 30 мин, текст без времени — раз в 3 дня ищет синхронный фоном). `refresh` — выбросить кэш и искать заново.
+/// Текст трека: SQLite → Sonar → lrclib и другие источники. «Найти заново» обходит кэш
+/// поставщиков, но не удаляет последний рабочий текст: меняем его только после пригодного ответа.
 #[tauri::command]
 pub async fn lyrics(
   app: tauri::AppHandle,
@@ -853,101 +853,104 @@ pub async fn lyrics(
   db: State<'_, Db>,
   track: Track,
   refresh: Option<bool>,
-) -> Res<Option<Lyrics>> {
-  // кэш читаем отдельно: блокировка базы не должна дожить до `await` ниже
-  let cached = if refresh == Some(true) {
-    db.0.lock().unwrap().clear_lyrics(&track.ref_).map_err(err)?;
-    None
-  } else {
-    db.0.lock().unwrap().lyrics_cached(&track.ref_).map_err(err)?
-  };
-  if let Some((json, at)) = cached {
-    match json {
-      Some(j) => {
-        if let Ok(mut l) = serde_json::from_str::<Lyrics>(&j) {
-          // кэш мог записать старый разбор с таймкодами в тексте
-          lyrics::sanitize(&mut l);
-          // свой текст могли добавить, поменять или снять в админке — сверяем фоном, кэш отдаём сразу
-          if !crate::offline::is_on() && lyrics::server::take_recheck(&track.ref_, crate::store::now_ms()) {
-            tauri::async_runtime::spawn(recheck_own(app.clone(), core.inner().clone(), track.clone(), l.clone()));
-          }
-          if !lyrics::wants_synced_upgrade(&l, crate::store::now_ms() - at) {
-            return Ok(Some(l));
-          }
-          // текст без времени и давно — вдруг на lrclib появился синхронный. Прежний текст отдаём сразу
-          // (аудит п. 9), а lrclib спрашиваем фоном. fetched_at сдвигаем заранее: повторный вызов
-          // (предзагрузка, возврат к треку) не запустит вторую проверку.
-          db.0.lock().unwrap().put_lyrics(&track.ref_, Some(&j), Some(l.source.as_str())).map_err(err)?;
-          tauri::async_runtime::spawn(upgrade_to_synced(app, core.inner().clone(), track));
-          return Ok(Some(l));
-        }
-      }
-      None if crate::store::now_ms() - at < lyrics::RECHECK_TTL_MS => return Ok(None),
-      None => {}
-    }
-  }
-  // офлайн: только кэш (выше); нет в кэше — «Текст не найден», без ошибки
-  if crate::offline::is_on() {
-    return Ok(None);
-  }
-  // свой текст из Sonar (админка «Тексты») — раньше lrclib и Genius; не нашлось нигде — промах серверу
-  let found = match lyrics::server::own(&core.http(), &db.0, &track).await {
-    Some(own) => Some(own),
-    None => {
-      let found = lyrics::fetch_track(&core.http(), &track, refresh == Some(true)).await.map_err(err)?;
-      if found.is_none() {
-        lyrics::server::report_miss(&core.http(), &db.0, &track);
-      }
-      found
-    }
-  };
-  let json = found.as_ref().map(|l| serde_json::to_string(l)).transpose().map_err(err)?;
-  db.0
-    .lock()
-    .unwrap()
-    .put_lyrics(&track.ref_, json.as_deref(), found.as_ref().map(|l| l.source.as_str()))
-    .map_err(err)?;
-  Ok(found)
-}
-
-/// Фон для `lyrics`: текст из кэша против своего текста на сервере (PACK_1 §5). Появился или поменялся свой — в кэш
-/// и событие [`LYRICS_UPGRADED_EVENT`]; свой сняли — ищем как обычно; сервер не ответил — кэш как был.
-async fn recheck_own(app: tauri::AppHandle, core: Arc<Core>, track: Track, cached: Lyrics) {
-  let db = app.state::<Db>();
-  let fresh = match lyrics::server::ask(&core.http(), &db.0, &track).await {
-    lyrics::server::Own::Found(own) if own != cached => Some(own),
-    lyrics::server::Own::Missing if cached.source == lyrics::server::SOURCE => {
-      match lyrics::fetch_track(&core.http(), &track, false).await {
-        Ok(found) => Some(found.unwrap_or(Lyrics { is_synced: false, source: String::new(), lines: vec![] })),
-        Err(_) => None,
-      }
-    }
-    _ => None,
-  };
-  let Some(fresh) = fresh else { return };
-  let json = (!fresh.lines.is_empty()).then(|| serde_json::to_string(&fresh).ok()).flatten();
-  if let Err(e) = db.0.lock().unwrap().put_lyrics(&track.ref_, json.as_deref(), json.as_ref().map(|_| fresh.source.as_str())) {
-    return log::warn!("[lyrics] не сохранил свой текст {}: {e}", track.ref_);
-  }
-  let _ = app.emit(LYRICS_UPGRADED_EVENT, serde_json::json!({ "ref": track.ref_, "lyrics": fresh }));
-}
-
-/// Фон для `lyrics`: синхронный текст нашёлся — в кэш и событие [`LYRICS_UPGRADED_EVENT`]; нет — остаётся прежний.
-async fn upgrade_to_synced(app: tauri::AppHandle, core: Arc<Core>, track: Track) {
-  let fresh = match lyrics::fetch_track(&core.http(), &track, false).await {
-    Ok(Some(l)) if l.is_synced => l,
-    Ok(_) => return,
-    Err(e) => return log::warn!("[lyrics] фоновая перепроверка {}: {e}", track.ref_),
-  };
-  let saved = serde_json::to_string(&fresh).map_err(err).and_then(|json| {
-    let db = app.state::<Db>();
+) -> Res<lyrics::cache::Snapshot> {
+  let refresh = refresh == Some(true);
+  let (before, job) = {
     let store = db.0.lock().unwrap();
-    store.put_lyrics(&track.ref_, Some(&json), Some(fresh.source.as_str())).map_err(err)
-  });
-  if let Err(e) = saved {
-    return log::warn!("[lyrics] не сохранил синхронный текст {}: {e}", track.ref_);
+    let row = store.lyrics_cached(&track.ref_).map_err(err)?;
+    let before = lyrics::cache::decode(row.as_ref());
+    let offline = crate::offline::is_on();
+    if refresh {
+      // Даже офлайн ручной поиск отменяет прежний незаконченный поиск.
+      let job = lyrics::cache::begin(&store, &track.ref_, true).expect("ручной поиск получает новый запрос");
+      if offline {
+        return Ok(before);
+      }
+      (before, job)
+    } else {
+      if offline {
+        return Ok(before);
+      }
+      let now = crate::store::now_ms();
+      if let Some(cached) = &before.lyrics {
+        if let Some(job) = lyrics::cache::begin(&store, &track.ref_, false) {
+          let own = lyrics::server::asks_server(&track.ref_) && lyrics::server::take_recheck(&track.ref_, now);
+          let upgrade = lyrics::wants_synced_upgrade(cached, now - before.revision);
+          if upgrade {
+            if let Some((Some(json), _)) = row.as_ref() {
+              store.put_lyrics(&track.ref_, Some(json), Some(&cached.source)).map_err(err)?;
+            }
+          }
+          if own || upgrade {
+            tauri::async_runtime::spawn(recheck_lyrics(app.clone(), core.inner().clone(), track.clone(), job, own, upgrade));
+          }
+        }
+        return Ok(before);
+      }
+      if matches!(&row, Some((None, at)) if now - *at < lyrics::RECHECK_TTL_MS) {
+        return Ok(before);
+      }
+      // Открытый трек важнее фоновой предзагрузки для скачивания.
+      let job = lyrics::cache::begin(&store, &track.ref_, true).expect("поиск на экране получает новый запрос");
+      (before, job)
+    }
+  };
+
+  let found = match lyrics::server::ask(&core.http(), &db.0, &track).await {
+    lyrics::server::Own::Found(own) => Ok(Some(own)),
+    _ if lyrics::cache::uses_provider_fallback(before.lyrics.as_ref()) && !crate::offline::is_on() => {
+      lyrics::fetch_track(&core.http(), &track, refresh).await
+    }
+    _ => Ok(None),
+  };
+  if crate::offline::is_on() {
+    return lyrics::cache::fallback(&db.0.lock().unwrap(), &track.ref_).map_err(err);
   }
-  let _ = app.emit(LYRICS_UPGRADED_EVENT, serde_json::json!({ "ref": track.ref_, "lyrics": fresh }));
+  let found = match found {
+    Ok(value) => value,
+    Err(e) => {
+      let latest = lyrics::cache::fallback(&db.0.lock().unwrap(), &track.ref_).map_err(err)?;
+      return if latest.lyrics.is_some() { Ok(latest) } else { Err(err(e)) };
+    }
+  };
+  let miss = found.is_none() && before.lyrics.is_none();
+  let (snapshot, changed) =
+    lyrics::cache::finish(&db.0.lock().unwrap(), &track.ref_, &job, found, miss).map_err(err)?;
+  if changed {
+    emit_lyrics_snapshot(&app, &track.ref_, &snapshot);
+  }
+  if miss && snapshot.lyrics.is_none() && lyrics::cache::owns(&db.0.lock().unwrap(), &track.ref_, &job) {
+    lyrics::server::report_miss(&core.http(), &db.0, &track);
+  }
+  Ok(snapshot)
+}
+
+pub(crate) fn emit_lyrics_snapshot(app: &tauri::AppHandle, track_ref: &str, snapshot: &lyrics::cache::Snapshot) {
+  let _ = app.emit(LYRICS_UPGRADED_EVENT, serde_json::json!({ "ref": track_ref, "snapshot": snapshot }));
+}
+
+/// Фоновый приоритет: выбранный в Sonar текст, затем только синхронное улучшение, никогда промах.
+async fn recheck_lyrics(app: tauri::AppHandle, core: Arc<Core>, track: Track, job: lyrics::cache::Job, own: bool, upgrade: bool) {
+  let db = app.state::<Db>();
+  let curated = if own { lyrics::server::own(&core.http(), &db.0, &track).await } else { None };
+  let fresh = if curated.is_some() {
+    curated
+  } else if upgrade && !crate::offline::is_on() {
+    match lyrics::fetch_track(&core.http(), &track, false).await {
+      Ok(l) => l.filter(|l| l.is_synced),
+      Err(e) => return log::warn!("[lyrics] фоновая перепроверка {}: {e}", track.ref_),
+    }
+  } else {
+    None
+  };
+  if fresh.is_some() && !crate::offline::is_on() {
+    let saved = lyrics::cache::finish(&db.0.lock().unwrap(), &track.ref_, &job, fresh, false);
+    match saved {
+      Ok((snapshot, true)) => emit_lyrics_snapshot(&app, &track.ref_, &snapshot),
+      Ok(_) => {}
+      Err(e) => log::warn!("[lyrics] не сохранил текст {}: {e}", track.ref_),
+    }
+  }
 }
 
 /// Показ перезалива (TITLE_SPLIT «Показ»): настоящий артист и чистое название или `None` — показывать как есть.
@@ -983,16 +986,26 @@ pub async fn lyrics_translate(core: State<'_, Arc<Core>>, lines: Vec<String>, to
 /// нет сети / входа — ошибка (фронт берёт прежний перевод Google).
 #[tauri::command]
 pub async fn lyrics_translate_server(core: State<'_, Arc<Core>>, db: State<'_, Db>, track_ref: String, lang: String, lines: Vec<String>) -> Res<serde_json::Value> {
-  let saved = db.0.lock().unwrap().lyrics_translation(&track_ref, &lang).map_err(err)?;
+  let saved = {
+    let store = db.0.lock().unwrap();
+    if lyrics::cache::matches_translation(&store, &track_ref, &lines).map_err(err)? {
+      store.lyrics_translation(&track_ref, &lang).map_err(err)?
+    } else {
+      None
+    }
+  };
   if let Some(v) = saved.filter(|v| v["lines"].as_array().is_some_and(|a| a.len() == lines.len())) {
     return Ok(v);
   }
-  let body = serde_json::json!({ "ref": track_ref, "lang": lang, "lines": lines });
+  let body = serde_json::json!({ "ref": track_ref, "lang": lang, "lines": &lines });
   // Groq на длинный текст отвечает дольше обычных 15 с — как на iPhone, 45 с
   let wait = std::time::Duration::from_secs(45);
   let v = crate::account::call_with(&core, &db.0, reqwest::Method::POST, "lyrics/translate", Some(body), true, wait).await?;
   if v["lines"].as_array().is_some_and(|a| a.len() == lines.len()) {
-    let _ = db.0.lock().unwrap().put_lyrics_translation(&track_ref, &lang, &v);
+    let store = db.0.lock().unwrap();
+    if lyrics::cache::matches_translation(&store, &track_ref, &lines).unwrap_or(false) {
+      let _ = store.put_lyrics_translation(&track_ref, &lang, &v);
+    }
   }
   Ok(v)
 }
