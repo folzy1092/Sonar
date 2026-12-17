@@ -1,65 +1,73 @@
-// Служба очереди статистики. Сетевой мост и получение подтверждённого исхода предоставляет платформа.
-import { acknowledge, emptyQueue, enqueue, identityFor, parseQueue, validEvent, type CrashCategory, type LaunchEvent, type LaunchQueue } from './reliability'
+// Служба очереди статистики запусков. Сетевой мост, маркер прошлого запуска и записи на диск даёт платформа.
+import {
+  acknowledge, batchBody, emptyQueue, enqueue, openObservation, outcomeEvent, parseQueue, pruneEvents, startEvent, takeBatch,
+  type LaunchEvent, type LaunchQueue, type MarkerOutcome, type StartMetadata,
+} from './reliability'
 
-export type LaunchMetadata = Pick<LaunchEvent, 'app_version' | 'build_id' | 'channel' | 'os_major'>
-export type ConfirmedOutcome = ({ kind: 'clean' } | { kind: 'crash'; category: CrashCategory; fingerprint: string }) & { observation_id: string; occurred_at: number }
+export type LaunchMetadata = StartMetadata
+/** Маркер прошлого запуска (`reliability_previous`); `outcome: null` — исход неизвестен. */
+export type PreviousLaunch = { observation_id: string; started_at: number; outcome: MarkerOutcome | null }
+/** `sent` — сервер ответил 200 (принятые и `rejected` одинаково не нужны очереди); `rejected` — вся пачка не по контракту. */
+export type SendResult = { status: 'sent'; rejected: string[] } | { status: 'rejected' }
 export type ReliabilityDriver = {
   now(): number
   uuid(): string
   consent(): boolean
+  /** Можно ли сейчас слать: вошли в аккаунт и нет офлайн-режима. */
   online(): boolean
   save(value: string): Promise<void>
-  send(body: { v: 1; events: LaunchEvent[] }): Promise<'sent' | 'rejected'>
+  /** Бросает при 429, 5xx, сети, `consent_required`: события остаются в очереди. */
+  send(body: { v: 2; events: LaunchEvent[] }): Promise<SendResult>
+  /** Записать маркер нового наблюдения (`reliability_begin`). */
+  begin(observationId: string, startedAt: number): Promise<void>
 }
 
-/** Один сериализованный снимок содержит очередь и активное наблюдение. */
+/** За один проход отправки; лимит аккаунта на сервере — 60 запросов в час, очередь вмещает 100 событий. */
+const MAX_BATCHES_PER_FLUSH = 5
+
+/** Один сериализованный снимок содержит очередь и открытое наблюдение. */
 export class ReliabilityService {
   private queue: LaunchQueue = emptyQueue()
   private active: LaunchEvent | null = null
   private writes: Promise<void> = Promise.resolve()
   private generation = 0
   private sending = false
+  private running = false
 
   constructor(private readonly driver: ReliabilityDriver) {}
 
-  /** Снимок ещё до начала нового запуска. Без подтверждённого маркера старый исход остаётся неизвестным. */
-  async start(raw: string, metadata: LaunchMetadata, previous: ConfirmedOutcome | null): Promise<void> {
+  /**
+   * Начало запуска. `metadata === null` (локальная сборка) — ничего не собираем. Порядок: исход прошлого запуска и новый
+   * старт кладутся в очередь, снимок сохраняется, и только потом пишется маркер. Если запись маркера не удалась, у нового
+   * старта просто не будет исхода; обратный порядок мог бы дать маркер, чей старт в очереди так и не появился.
+   */
+  async start(raw: string, metadata: LaunchMetadata | null, previous: PreviousLaunch | null): Promise<void> {
     if (!this.driver.consent()) return this.clear()
-    let saved: unknown
-    try { saved = JSON.parse(raw) } catch { saved = null }
-    const object = saved && typeof saved === 'object' && !Array.isArray(saved) ? saved as Record<string, unknown> : {}
-    this.queue = parseQueue(JSON.stringify(object.queue ?? null), true, this.driver.now())
-    const old = object.active
-    this.active = validEvent(old, this.driver.now()) && old.kind === 'start' ? old : null
-    if (previous && this.active) this.finish(previous)
-    this.active = null
-    const identity = identityFor(this.queue, metadata.build_id, this.driver.now(), () => this.driver.uuid())
-    if (identity) {
-      const startedAt = this.driver.now()
-      const event: LaunchEvent = {
-        event_id: this.driver.uuid(), observation_id: this.driver.uuid(), installation_id: identity.installation_id,
-        kind: 'start', occurred_at: startedAt, observation_started_at: startedAt, platform: 'windows', device_family: 'windows_pc', ...metadata,
-      }
-      if (enqueue(this.queue, event, true, this.driver.now())) this.active = event
-    }
+    if (!metadata) return
+    const now = this.driver.now()
+    const saved = parseSnapshot(raw)
+    this.queue = parseQueue(JSON.stringify(saved.queue), true, now)
+    const open = openObservation(saved.active, now) ? saved.active : null
+    if (previous?.outcome) this.finishPrevious(previous, previous.outcome, open, now)
+    const observationId = this.driver.uuid()
+    const event = startEvent(metadata, this.driver.uuid(), observationId, now)
+    const next = enqueue(this.queue, event, true, now)
+    this.active = next ? event : null
+    if (next) this.queue = next
+    this.running = true
     await this.persist()
+    if (!this.active) return
+    try { await this.driver.begin(observationId, now) } catch (e) { console.warn('статистика запусков: маркер не записан', e) }
   }
 
-  /** Использовать только при подтверждённом исходе. При обычном исчезновении процесса исход неизвестен. */
-  async complete(outcome: ConfirmedOutcome): Promise<void> {
-    if (!this.driver.consent()) return this.clear()
-    if (this.finish(outcome)) await this.persist()
-  }
-
-  private finish(outcome: ConfirmedOutcome): boolean {
-    if (!this.active || outcome.observation_id !== this.active.observation_id
-      || !Number.isSafeInteger(outcome.occurred_at) || outcome.occurred_at < this.active.occurred_at
-      || outcome.occurred_at > this.driver.now() || this.driver.now() - this.active.occurred_at > 7 * 86400_000
-      || outcome.occurred_at - this.active.occurred_at > 7 * 86400_000) return false
-    const event: LaunchEvent = { ...this.active, event_id: this.driver.uuid(), ...outcome }
-    if (!enqueue(this.queue, event, true, this.driver.now())) return false
-    this.active = null
-    return true
+  /** Старт берём у открытого наблюдения или из очереди; исход не должен появиться без своего старта. */
+  private finishPrevious(previous: PreviousLaunch, outcome: MarkerOutcome, open: LaunchEvent | null, now: number): void {
+    const start = [open, ...this.queue.events].find((e) => e?.kind === 'start' && e.observation_id === previous.observation_id)
+    if (!start || start.observation_started_at !== previous.started_at) return
+    if (this.queue.events.some((e) => e.observation_id === start.observation_id && e.kind !== 'start')) return
+    const event = outcomeEvent(start, outcome, this.driver.uuid(), now)
+    const next = event && enqueue(this.queue, event, true, now)
+    if (next) this.queue = next
   }
 
   /** Последовательные записи не дадут старому снимку перезаписать удаление после отзыва согласия. */
@@ -70,8 +78,10 @@ export class ReliabilityService {
     return write
   }
 
+  /** Согласия нет: очередь и открытое наблюдение стираются сразу. */
   async clear(): Promise<void> {
     this.generation++
+    this.running = false
     this.queue = emptyQueue()
     this.active = null
     const write = this.writes.catch(() => {}).then(() => this.driver.save(''))
@@ -79,33 +89,38 @@ export class ReliabilityService {
     await write
   }
 
-  /** Только после записи на диск; при сети/429 данные остаются до следующей попытки. */
+  /**
+   * Отправка очереди пачками. После ответа сервера (`sent` — принятые и отклонённые, `rejected` — вся пачка) события пачки
+   * снимаются: повтор ничего бы не изменил. Ошибка драйвера пробрасывается, очередь остаётся до следующей попытки.
+   */
   async flush(): Promise<void> {
-    if (this.sending || !this.driver.consent() || !this.driver.online()) return
+    if (this.sending || !this.running || !this.driver.consent() || !this.driver.online()) return
     this.sending = true
     const generation = this.generation
     try {
       await this.writes
-      if (!this.driver.consent() || !this.driver.online() || generation !== this.generation) return
-      this.queue = parseQueue(JSON.stringify(this.queue), true, this.driver.now())
-      const events = this.queue.events.slice(0, 25)
-      if (!events.length) return
-      // Сервер обрабатывает пачку атомарно. Постоянный отказ делим до одиночного
-      // события, чтобы одна неверная запись не блокировала остальные. Повторы безопасны.
-      const sendPart = async (part: LaunchEvent[]): Promise<void> => {
+      for (let i = 0; i < MAX_BATCHES_PER_FLUSH; i++) {
         if (!this.driver.consent() || !this.driver.online() || generation !== this.generation) return
-        const result = await this.driver.send({ v: 1, events: part })
+        const now = this.driver.now()
+        this.queue = { v: 2, events: pruneEvents(this.queue.events, now) }
+        const batch = takeBatch(this.queue.events)
+        if (!batch.length) return
+        await this.driver.send(batchBody(batch))
         if (!this.driver.consent() || generation !== this.generation) return
-        if (result === 'rejected' && part.length > 1) {
-          const mid = Math.floor(part.length / 2)
-          await sendPart(part.slice(0, mid))
-          await sendPart(part.slice(mid))
-          return
-        }
-        acknowledge(this.queue, part.map((e) => e.event_id))
+        this.queue = acknowledge(this.queue, batch.map((e) => e.event_id))
         await this.persist()
       }
-      await sendPart(events)
     } finally { this.sending = false }
   }
+}
+
+function parseSnapshot(raw: string): { queue: unknown; active: unknown } {
+  try {
+    const value: unknown = JSON.parse(raw)
+    if (value && typeof value === 'object' && !Array.isArray(value)) {
+      const { queue, active } = value as Record<string, unknown>
+      return { queue: queue ?? null, active: active ?? null }
+    }
+  } catch { /* повреждённый снимок — начинаем с пустого */ }
+  return { queue: null, active: null }
 }

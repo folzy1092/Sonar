@@ -24,6 +24,7 @@ mod glass;
 mod gvideo;
 mod hotkeys;
 mod import_link;
+mod launch_marker;
 mod track_cache;
 mod mini;
 mod net;
@@ -88,6 +89,8 @@ pub fn run() {
       // журнал ошибок сессии и отчёт после сбоя (в отладке логгер ставит tauri-plugin-log)
       if let Ok(dir) = app.path().app_log_dir() {
         crashlog::init(&dir, !cfg!(debug_assertions));
+        // маркер наблюдения запуска лежит рядом с журналом; прошлый читаем до того, как новый запуск что-то запишет
+        launch_marker::init(&dir);
       }
       if cfg!(debug_assertions) {
         app.handle().plugin(
@@ -256,6 +259,10 @@ pub fn run() {
     })
     .invoke_handler(tauri::generate_handler![
       build_info::app_build,
+      launch_marker::reliability_context,
+      launch_marker::reliability_previous,
+      launch_marker::reliability_begin,
+      launch_marker::reliability_clear,
       update_commands::signed_update_enabled,
       update_commands::signed_update_check,
       update_commands::signed_update_download,
@@ -464,8 +471,14 @@ pub fn run() {
       dupes::commands::remove_duplicates,
       dupes::commands::restore_duplicates,
     ])
-    .run(tauri::generate_context!())
-    .expect("error while building tauri application");
+    .build(tauri::generate_context!())
+    .expect("error while building tauri application")
+    .run(|_app, event| {
+      // обычный выход приложения — штатное завершение наблюдения запуска (API.md §5ж)
+      if matches!(event, tauri::RunEvent::Exit) {
+        launch_marker::record_clean();
+      }
+    });
 }
 
 /// Ответ схемы `sonarcover`: обложка из кэша или 404.

@@ -1,6 +1,85 @@
 {% extends "base.html" %}
-{% block title %}Сбои по версиям{% endblock %}
+{% block title %}Статистика запусков{% endblock %}
 {% block main %}
-<div class="head"><div><h1>Сбои по версиям</h1></div></div>
-<div class="stack"><div class="panel"><p>Статистика пока недоступна.</p></div></div>
+{% set dim_names = {'platform': 'Платформа', 'app_version': 'Версия', 'build_id': 'Сборка', 'channel': 'Канал', 'os_major': 'Версия ОС', 'device_family': 'Тип устройства'} %}
+<div class="head">
+  <div><h1>Статистика запусков</h1>
+  <p>Сбор только с согласия пользователя. Сырые события хранятся до 15 суток, агрегаты — 90 суток.</p></div>
+  <div class="row">
+  {% for d in periods %}
+    <a class="btn {{ 'primary' if d == stats.days else 'ghost' }}" href="{{ BASE }}/launch-stats?days={{ d }}{% for k, v in filters.items() %}&amp;{{ k }}={{ v | urlencode }}{% endfor %}">{{ d }} дней</a>
+  {% endfor %}
+  </div>
+</div>
+<div class="stack">
+<form class="filters" method="get" action="{{ BASE }}/launch-stats">
+  <input type="hidden" name="days" value="{{ stats.days }}">
+  {% for dim in dimensions %}
+  <select name="{{ dim }}" aria-label="{{ dim_names[dim] }}">
+    <option value="">{{ dim_names[dim] }}: все</option>
+    {% for value in stats.filter_values[dim] %}
+    <option value="{{ value }}" {{ 'selected' if filters.get(dim) == value | string }}>{{ dim_names[dim] }}: {{ value }}</option>
+    {% endfor %}
+  </select>
+  {% endfor %}
+  <button class="btn" type="submit">Применить</button>
+  <a class="btn ghost" href="{{ BASE }}/launch-stats?days={{ stats.days }}">Сбросить</a>
+</form>
+
+<div class="grid g-stats">
+  <div class="stat"><div class="label">Старты</div><div class="figure">{{ stats.starts | num }}</div></div>
+  <div class="stat"><div class="label">Чистые завершения</div><div class="figure">{{ stats.clean | num }}</div></div>
+  <div class="stat"><div class="label">Сбои</div><div class="figure">{{ stats.crashes | num }}</div></div>
+  <div class="stat"><div class="label">Ожидают исхода</div><div class="figure">{{ stats.pending | num }}</div><div class="cmp">старт моложе 7 суток</div></div>
+  <div class="stat"><div class="label">Исход неизвестен</div><div class="figure">{{ stats.unknown | num }}</div><div class="cmp">старт старше 7 суток</div></div>
+  <div class="stat"><div class="label">Доля без сбоев</div>
+    {% if stats.crash_free.value is not none %}
+    <div class="figure key">{{ '%.1f' | format(stats.crash_free.value * 100) }}%</div>
+    <div class="cmp">{{ stats.crash_free.numerator | num }} из {{ stats.crash_free.denominator | num }}</div>
+    {% else %}<div class="figure">—</div><div class="cmp">нет завершённых запусков</div>{% endif %}
+  </div>
+  <div class="stat"><div class="label">Затронутые установки</div>
+    {% if stats.affected_installations is not none %}<div class="figure">{{ stats.affected_installations | num }}</div>
+    {% else %}<div class="figure">н/д</div><div class="cmp">в окне архивные дни</div>{% endif %}
+  </div>
+</div>
+
+<div class="panel">
+  <h2>По дням (UTC)</h2>
+  <div class="table-wrap"><table>
+    <thead><tr><th>День</th><th class="n">Старты</th><th class="n">Чистые</th><th class="n">Сбои</th><th class="n">Ожидают</th><th class="n">Неизвестно</th></tr></thead>
+    <tbody>{% for d in stats.daily %}
+    <tr><td class="num">{{ d.label }}</td><td class="n">{{ d.starts | num }}</td><td class="n">{{ d.clean | num }}</td><td class="n">{{ d.crashes | num }}</td><td class="n">{{ d.pending | num }}</td><td class="n">{{ d.unknown | num }}</td></tr>
+    {% endfor %}</tbody>
+  </table></div>
+</div>
+
+<div class="panel">
+  <h2>Группы сбоев по отпечатку</h2>
+  {% if stats.groups or stats.other %}
+  <div class="table-wrap"><table>
+    <thead><tr><th>Категория</th><th>Отпечаток</th><th class="n">События</th><th class="n">Установки</th></tr></thead>
+    <tbody>{% for g in stats.groups %}
+    <tr><td>{{ g.category }}</td><td class="mono" title="{{ g.fingerprint }}">{{ g.fingerprint[:12] }}</td><td class="n">{{ g.events | num }}</td><td class="n">{{ g.installations | num }}</td></tr>
+    {% endfor %}</tbody>
+  </table></div>
+  {% else %}<div class="empty">Сбоев за период нет</div>{% endif %}
+  {% if stats.other %}<p class="note">прочее: {{ stats.other.events | num }} событий в {{ stats.other.groups | num }} группах</p>{% endif %}
+  <p class="note">Группы меньше 3 установок или 5 событий не показываются отдельно, а входят в «прочее».</p>
+</div>
+
+<div class="panel">
+  <h2>Новые отпечатки</h2>
+  {% if not stats.new_fingerprints_comparable %}
+  <div class="empty">сравнение недоступно: предыдущий период старше хранения</div>
+  {% elif stats.new_fingerprints %}
+  <div class="table-wrap"><table>
+    <thead><tr><th>Категория</th><th>Отпечаток</th><th class="n">События</th><th class="n">Установки</th></tr></thead>
+    <tbody>{% for g in stats.new_fingerprints %}
+    <tr><td>{{ g.category }}</td><td class="mono" title="{{ g.fingerprint }}">{{ g.fingerprint[:12] }}</td><td class="n">{{ g.events | num }}</td><td class="n">{{ g.installations | num }}</td></tr>
+    {% endfor %}</tbody>
+  </table></div>
+  {% else %}<div class="empty">Новых отпечатков нет: все были и в предыдущем периоде</div>{% endif %}
+</div>
+</div>
 {% endblock %}

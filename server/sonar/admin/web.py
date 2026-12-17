@@ -19,7 +19,7 @@ import secrets
 import time
 import socket
 import threading
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from pathlib import Path
 from urllib.parse import urlencode, urlsplit
 
@@ -1107,15 +1107,35 @@ async def server_page(request: Request):
                  last=upd.last_result(), restarting=upd.restarting, kassa=kassa.page_data(_state(request)), nav="server")
 
 
+LAUNCH_FILTER_MAX_LEN = 64
+
+
+def _launch_query(request: Request) -> tuple[int, dict[str, str]]:
+    """Период и фильтры из query: только белый список измерений, невалидный период — 7 суток."""
+    from .. import launch_stats
+    raw_days = request.query_params.get("days", "")
+    days = int(raw_days) if raw_days.isdigit() and int(raw_days) in launch_stats.PERIOD_DAYS else launch_stats.PERIOD_DAYS[0]
+    filters = {}
+    for dim in launch_stats.DIMENSIONS:
+        value = request.query_params.get(dim, "").strip()
+        if value and len(value) <= LAUNCH_FILTER_MAX_LEN:
+            filters[dim] = value
+    return days, filters
+
+
 @router.get("/launch-stats", response_class=HTMLResponse)
 async def launch_stats_page(request: Request):
     session = _guard(request, staff.OWNER)
     if not isinstance(session, Session):
         return session
-    # Срезы временно не выдаём: текущие псевдонимы могут смениться внутри суток,
-    # а поздние события изменяют ячейки между запросами. Ни фильтры, ни агрегаты
-    # не передаются в шаблон до появления закрытых безопасных ячеек.
-    return _page(request, "launch_stats.html", session, nav="launch_stats")
+    from .. import launch_stats
+    from ..db import now_ms
+    days, filters = _launch_query(request)
+    data = launch_stats.summary(_state(request).con, now_ms(), days=days, filters=filters)
+    data["daily"] = [{**d, "label": datetime.fromtimestamp(d["day"] / 1000, timezone.utc).strftime("%d.%m")}
+                     for d in data["daily"]]
+    return _page(request, "launch_stats.html", session, stats=data, filters=filters, periods=launch_stats.PERIOD_DAYS,
+                 dimensions=launch_stats.DIMENSIONS, nav="launch_stats")
 
 
 @router.get("/monitor", response_class=HTMLResponse)

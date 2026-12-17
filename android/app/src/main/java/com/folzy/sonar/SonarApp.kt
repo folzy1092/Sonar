@@ -59,6 +59,7 @@ import com.folzy.sonar.core.update.PrefsUpdateSettings
 import com.folzy.sonar.core.update.SignedUpdateReplayStore
 import com.folzy.sonar.core.update.SignedUpdateVerifier
 import com.folzy.sonar.core.update.ApkFiles
+import com.folzy.sonar.core.update.UpdateChannels
 import com.folzy.sonar.core.update.UpdateChecker
 import com.folzy.sonar.core.i18n.I18n
 import com.folzy.sonar.core.net.Http
@@ -105,6 +106,10 @@ import com.folzy.sonar.core.sync.SyncEngine
 import com.folzy.sonar.core.sync.SyncService
 import com.folzy.sonar.core.sync.SyncTransport
 import com.folzy.sonar.core.sync.TrackPrefsSyncAdapter
+import com.folzy.sonar.core.telemetry.LaunchPlatform
+import com.folzy.sonar.core.telemetry.LaunchTelemetry
+import com.folzy.sonar.core.telemetry.LaunchTelemetryLive
+import com.folzy.sonar.core.telemetry.ReliabilityConsent
 import com.folzy.sonar.core.telemetry.TelemetryLive
 import com.folzy.sonar.features.widget.WidgetUpdater
 import com.folzy.sonar.playback.PlaybackService
@@ -338,6 +343,44 @@ class SonarApp : Application() {
             send = { body -> apiClient.call("POST", "telemetry/daily", body.toJson()) },
             enabledChanges = improveMixChanges(),
             readyChanges = combine(improveMixChanges(), accountStore.state, OfflineFlag.state) { on, account, offline ->
+                on && account is AccountState.SignedIn && !offline
+            }.distinctUntilChanged(),
+            log = { Log.w(TAG, it) },
+        )
+    }
+
+    /** `system.reliability_consent` («Статистика запусков и сбоев»): по умолчанию выключено, хранится на этом устройстве. */
+    val reliabilityConsent: ReliabilityConsent by lazy {
+        ReliabilityConsent(getSharedPreferences(SETTINGS_PREFS, Context.MODE_PRIVATE))
+    }
+
+    /**
+     * Добровольная статистика запусков и сбоев (API.md §5ж, `core/telemetry/LaunchTelemetryLive.kt`): наблюдение запуска
+     * и исход прошлого, очередь в `filesDir/telemetry/launches.json`, `POST /telemetry/launches` после старта и раз в час.
+     * Только при согласии; шлём при входе и вне офлайна. Запускает `onCreate` (`start()` ставит и обработчик сбоев).
+     */
+    internal val launchTelemetry: LaunchTelemetryLive by lazy {
+        LaunchTelemetryLive(
+            queueFile = LaunchTelemetryLive.queueInside(filesDir),
+            markerFile = LaunchTelemetryLive.markerInside(filesDir),
+            scope = telemetryScope,
+            consent = { reliabilityConsent.enabled },
+            signedIn = { accountStore.signedIn },
+            offline = { OfflineFlag.isOn },
+            metadata = {
+                LaunchTelemetry.metadata(
+                    versionName = BuildConfig.VERSION_NAME,
+                    versionCode = BuildConfig.VERSION_CODE,
+                    channel = UpdateChannels.channel(updateSettings.channel, accountStore.user?.buildChannels),
+                    release = android.os.Build.VERSION.RELEASE,
+                    smallestWidthDp = LaunchPlatform.smallestWidthDp(this),
+                )
+            },
+            exits = { LaunchPlatform.exitRecords(this) },
+            sdk = android.os.Build.VERSION.SDK_INT,
+            send = { batch -> apiClient.call("POST", "telemetry/launches", LaunchTelemetry.batchJson(batch)) },
+            consentChanges = reliabilityConsent.state,
+            readyChanges = combine(reliabilityConsent.state, accountStore.state, OfflineFlag.state) { on, account, offline ->
                 on && account is AccountState.SignedIn && !offline
             }.distinctUntilChanged(),
             log = { Log.w(TAG, it) },
@@ -639,6 +682,7 @@ class SonarApp : Application() {
         connectDownloads()
         connectPlayer()
         connectTelemetry()
+        startLaunchTelemetry()
         RemoteGraph.init(this, notice = ::showToast)
         connectLifecycle()
         // новинки исполнителей: проверка при открытии (раз в 3 ч) и фоновая задача WorkManager
@@ -790,6 +834,15 @@ class SonarApp : Application() {
         }
     }
 
+    /** Единственная точка запуска статистики запусков: обработчик сбоев ставится сразу, остальное — на IO. */
+    private fun startLaunchTelemetry() {
+        try {
+            launchTelemetry.start()
+        } catch (error: Exception) {
+            Log.w(TAG, "запуск статистики запусков не прошёл: ${error.javaClass.simpleName}")
+        }
+    }
+
     /** Блокировка аккаунта: музыку останавливаем — играет, грузится или нет (команды плееру идут на главный поток сами). */
     private fun pausePlayback() {
         PlaybackService.commands.pause()
@@ -887,6 +940,9 @@ class SonarApp : Application() {
 
         /** Суточная сводка Sonar Mix и сведения: хуки волны, сведения и оценок переходов. */
         val telemetry: TelemetryLive get() = instance.telemetry
+
+        /** Согласие на статистику запусков и сбоев (`system.reliability_consent`). */
+        val reliabilityConsent: ReliabilityConsent get() = instance.reliabilityConsent
 
         /** Удалённые на SoundCloud треки: ✕ в строке трека. */
         val removedTracks: RemovedTracks get() = instance.removedTracks

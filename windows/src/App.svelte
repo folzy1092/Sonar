@@ -65,6 +65,7 @@
   import { party } from './player/blend/party.svelte'
   import { blendRatings } from './player/blend/ratings.svelte'
   import { telemetry } from './lib/telemetry.svelte'
+  import { reliability } from './lib/reliability.svelte'
   import { wave } from './player/my-wave.svelte'
   import { autoplay } from './player/autoplay.svelte'
   import { initTrackFx } from './lib/track-fx.svelte'
@@ -151,6 +152,8 @@
     telemetry.init(() => player.blend.done)
     blendRatings.onRated = (d, score) => telemetry.blendRated(d, score)
     player.blend.onFallback = (stat) => telemetry.blendFallback(stat)
+    // добровольная статистика запусков и сбоев (system.reliability_consent, lib/reliability.svelte.ts)
+    reliability.init()
     void library.load()
     updater.init()
     hotkeys.init()

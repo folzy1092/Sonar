@@ -1,13 +1,24 @@
 """`POST /api/telemetry/daily` — суточная обезличенная сводка Mix и сведения (RELEASE_1.0 §Д, API.md, `telemetry.py`).
 
 Сессия нужна только против спама: user_id в базу не пишется, повтор дня с того же устройства сервер узнаёт по HMAC в памяти
-процесса. Ошибка схемы — 422 с первым же неподошедшим полем."""
+процесса. Ошибка схемы — 422 с первым же неподошедшим полем.
+
+`POST /api/telemetry/launches` — наблюдения запусков и сбоев (контракт v2, API.md §5ж): конверт `{v: 2, events}`,
+поштучная проверка (неподошедшие — в `rejected`), псевдоним установки считает сервер."""
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, Request, Response
-from pydantic import ValidationError
+import hashlib
+import hmac
+import json
+import secrets
+from typing import Any, Literal
+from uuid import UUID
 
-from .. import telemetry
+from fastapi import APIRouter, Depends, Request, Response
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
+
+from .. import builds, launch_stats, telemetry
+from ..db import now_ms, tx
 from ..events import Device
 from .deps import Limiter, device
 from .errors import ApiError
@@ -53,70 +64,45 @@ async def daily(request: Request, dev: Device = Depends(device)) -> Response:
         telemetry.remember(dev.user_id, dev.device_id, summary.day)
     return Response(status_code=204)
 
-# Наблюдения запусков — отдельный контракт: ручные отчёты и суточные сводки не меняются.
-from typing import Literal
-import hashlib
-import hmac
-import json
-from uuid import UUID
-import re
+# --- Наблюдения запусков (контракт v2, docs/API.md §5ж): отдельно от ручных отчётов и суточных сводок ---
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
-from ..db import now_ms, tx
-
-_LAUNCH_BODY_MAX = 32768
-_LAUNCH_RETENTION_MS = 14 * 86400 * 1000
-_LAUNCH_HOUR_MS = 3600 * 1000
-_LAUNCH_EPOCH_MS = 14 * 86400 * 1000
+LAUNCH_BODY_MAX = 32 * 1024
+LAUNCH_EVENTS_MAX = 50
+LAUNCH_VERSION = 2
+LAUNCH_FUTURE_MS = 5 * 60 * 1000          # событие не позже «сейчас + 5 минут»
+LAUNCH_DAILY_LIMIT = 200                  # стартов и исходов в UTC-сутки на псевдоним
+_LAUNCH_HOUR_MS = launch_stats.HOUR_MS
 _launch_limit = Limiter(limit=60, window_s=3600)
 
 
 class LaunchEvent(BaseModel):
+    """Одно событие. Идентификатора установки у клиента нет: псевдоним считает сервер."""
     model_config = ConfigDict(extra="forbid", strict=True)
     event_id: str
     observation_id: str
-    installation_id: str
     kind: Literal["start", "clean", "crash"]
     occurred_at: int
     observation_started_at: int
     platform: Literal["windows", "ios", "android"]
-    app_version: str = Field(max_length=32)
-    build_id: str = Field(max_length=20)
+    app_version: str = Field(max_length=32, pattern=r"^[0-9]{1,9}(\.[0-9]{1,9}){1,3}$")
+    build_id: str = Field(max_length=20, pattern=r"^[0-9]{1,20}$")
     channel: Literal["release", "beta", "dev"]
     os_major: int = Field(ge=0, le=999)
     device_family: Literal["windows_pc", "iphone", "ipad", "android_phone", "android_tablet", "other"]
     category: Literal["native", "managed", "fatal", "other"] | None = None
-    fingerprint: str | None = None
+    fingerprint: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
 
-    @field_validator("event_id", "observation_id", "installation_id")
+    @field_validator("event_id", "observation_id")
     @classmethod
     def valid_uuid(cls, value: str) -> str:
-        try:
-            parsed = UUID(value)
-            if parsed.version != 4 or str(parsed) != value:
-                raise ValueError()
-        except (ValueError, AttributeError):
-            raise ValueError("ожидается случайный UUID v4") from None
-        return value
-
-    @field_validator("app_version")
-    @classmethod
-    def valid_version(cls, value: str) -> str:
-        if not re.fullmatch(r"[0-9]{1,9}(?:\.[0-9]{1,9}){1,3}", value):
-            raise ValueError("неверная версия")
-        return value
-
-    @field_validator("build_id")
-    @classmethod
-    def valid_build(cls, value: str) -> str:
-        if not re.fullmatch(r"[0-9]{1,20}", value):
-            raise ValueError("неверная сборка")
+        if not _is_uuid4(value):
+            raise ValueError("ожидается случайный UUID v4")
         return value
 
     @model_validator(mode="after")
     def valid_error(self):
         if self.kind == "crash":
-            if self.category is None or self.fingerprint is None or not re.fullmatch(r"[0-9a-f]{64}", self.fingerprint):
+            if self.category is None or self.fingerprint is None:
                 raise ValueError("сбой требует категорию и отпечаток")
         elif self.category is not None or self.fingerprint is not None:
             raise ValueError("ошибка разрешена только для сбоя")
@@ -127,86 +113,167 @@ class LaunchEvent(BaseModel):
         return self
 
 
-class LaunchBatch(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
-    v: Literal[1]
-    events: list[LaunchEvent] = Field(min_length=1, max_length=50)
+def _is_uuid4(value: Any) -> bool:
+    if not isinstance(value, str):
+        return False
+    try:
+        parsed = UUID(value)
+    except ValueError:
+        return False
+    return parsed.version == 4 and str(parsed) == value
 
 
-def _store_launches(con, events: list[LaunchEvent], now: int) -> None:
-    # Проверка всей пачки и запись в одной транзакции. Повтор того же события безопасен.
-    fields = ("installation_id", "observation_started_at", "platform", "app_version", "build_id", "channel", "os_major", "device_family")
-    cols = ("event_id", "observation_id", "installation_id", "kind", "occurred_at", "observation_started_at", "platform", "app_version",
-            "build_id", "channel", "os_major", "device_family", "category", "fingerprint")
+def _event_ref(raw: Any, index: int) -> str:
+    """Что вернуть в `rejected`: читаемый `event_id`, иначе позиция события."""
+    if isinstance(raw, dict) and _is_uuid4(raw.get("event_id")):
+        return raw["event_id"]
+    return f"#{index}"
+
+
+def _in_window(e: LaunchEvent, now: int) -> bool:
+    started = e.observation_started_at
+    if started > e.occurred_at or e.occurred_at - started > launch_stats.MAX_DURATION_MS:
+        return False
+    if e.kind == "start" and started != e.occurred_at:
+        return False
+    return e.occurred_at <= now + LAUNCH_FUTURE_MS and now - started <= launch_stats.DELIVERY_MS
+
+
+def _build_released(con, platform: str, build_id: str, channel: str) -> bool:
+    """Сборка выпущена и не отозвана в канале события или в младшем (как `builds.current`: beta видит и релизы).
+
+    iPhone и Android — колонка `build`; у ПК номер CI-сборки N — в `build` (из названия релиза) или в версии `X.Y.Z+N`."""
+    if len(build_id) > 9:
+        return False
+    number = int(build_id)
+    channels = [c for c in builds.CHANNELS if builds.RANK[c] <= builds.RANK[channel]]
+    marks = ",".join("?" * len(channels))
+    if platform != "windows":
+        return con.execute(f"SELECT 1 FROM builds WHERE platform = ? AND build = ? AND revoked = 0 AND channel IN ({marks}) LIMIT 1",
+                           (platform, number, *channels)).fetchone() is not None
+    rows = con.execute(f"SELECT version, build FROM builds WHERE platform = 'windows' AND revoked = 0 AND channel IN ({marks})",
+                       tuple(channels)).fetchall()
+    return number > 0 and any(number in (r["build"], builds.windows_key(r["version"])[3]) for r in rows)
+
+
+def _salt(con, epoch: int) -> bytes:
+    """Соль эпохи: создаётся при первом событии эпохи; INSERT OR IGNORE + SELECT — атомарно при параллельных запросах."""
+    con.execute("INSERT OR IGNORE INTO telemetry_launch_salts (epoch, salt) VALUES (?, ?)", (epoch, secrets.token_bytes(32)))
+    return bytes(con.execute("SELECT salt FROM telemetry_launch_salts WHERE epoch = ?", (epoch,)).fetchone()[0])
+
+
+def _pseudonym(con, key: bytes, dev: Device, e: LaunchEvent) -> str:
+    salt = _salt(con, e.observation_started_at // launch_stats.EPOCH_MS)
+    scope = json.dumps([salt.hex(), dev.user_id, dev.device_id, e.platform, e.build_id, e.channel],
+                       ensure_ascii=True, separators=(",", ":")).encode("utf-8")
+    return hmac.new(key, scope, hashlib.sha256).hexdigest()
+
+
+_COLUMNS = ("event_id", "observation_id", "installation_id", "kind", "occurred_at", "observation_started_at", "platform",
+            "app_version", "build_id", "channel", "os_major", "device_family", "category", "fingerprint")
+_OBSERVATION_FIELDS = ("installation_id", "observation_started_at", "platform", "app_version", "build_id", "channel",
+                       "os_major", "device_family")
+
+
+def _compatible(con, d: dict) -> str:
+    """Как событие соотносится с уже записанным: `new` — записать, `same` — повтор того же события, `conflict`."""
+    existing = con.execute("SELECT * FROM telemetry_launch_events WHERE event_id = ?", (d["event_id"],)).fetchone()
+    if existing:
+        return "same" if all(existing[k] == d[k] for k in _COLUMNS) else "conflict"
+    for other in con.execute("SELECT * FROM telemetry_launch_events WHERE observation_id = ?", (d["observation_id"],)):
+        if any(other[k] != d[k] for k in _OBSERVATION_FIELDS):
+            return "conflict"
+        if (other["kind"] == "start") == (d["kind"] == "start"):
+            return "conflict"            # второй старт или второй исход наблюдения с новым event_id
+        start_at, outcome_at = ((d["occurred_at"], other["occurred_at"]) if d["kind"] == "start"
+                                else (other["occurred_at"], d["occurred_at"]))
+        if not 0 <= outcome_at - start_at <= launch_stats.MAX_DURATION_MS:
+            return "conflict"
+    return "new"
+
+
+def _over_daily_limit(con, pseudonym: str, kind: str, now: int) -> bool:
+    day_start = now // launch_stats.DAY_MS * launch_stats.DAY_MS
+    used = con.execute("SELECT count(*) FROM telemetry_launch_events WHERE installation_id = ? AND received_at >= ? "
+                       "AND (kind = 'start') = ?", (pseudonym, day_start, kind == "start")).fetchone()[0]
+    return used >= LAUNCH_DAILY_LIMIT
+
+
+def _store_launches(con, raw_events: list, dev: Device, key: bytes, now: int) -> tuple[int, list[str]]:
+    """Каждое событие проверяется и пишется отдельно; вся пачка — в одной транзакции. → (принято, отклонённые)."""
+    accepted, rejected = 0, []
+    known_builds: dict[tuple[str, str, str], bool] = {}
     with tx(con):
-        for e in events:
-            if e.occurred_at < now - _LAUNCH_RETENTION_MS or e.occurred_at > now + _LAUNCH_HOUR_MS:
-                raise ApiError(422, "invalid_launch", "Событие за пределами допустимого времени")
-            if (e.observation_started_at > e.occurred_at or
-                e.occurred_at - e.observation_started_at > 7 * 86400 * 1000 or
-                (e.kind == "start" and e.observation_started_at != e.occurred_at)):
-                raise ApiError(422, "invalid_launch", "Событие за пределами окна наблюдения")
+        for index, raw in enumerate(raw_events):
+            try:
+                e = LaunchEvent.model_validate(raw)
+            except ValidationError:
+                rejected.append(_event_ref(raw, index))
+                continue
+            build_key = (e.platform, e.build_id, e.channel)
+            if build_key not in known_builds:
+                known_builds[build_key] = _build_released(con, *build_key)
+            if e.platform != dev.platform or not _in_window(e, now) or not known_builds[build_key]:
+                rejected.append(e.event_id)
+                continue
             d = e.model_dump()
+            d["installation_id"] = _pseudonym(con, key, dev, e)
             d["occurred_at"] -= d["occurred_at"] % _LAUNCH_HOUR_MS
             d["observation_started_at"] -= d["observation_started_at"] % _LAUNCH_HOUR_MS
-            existing = con.execute("SELECT * FROM telemetry_launch_events WHERE event_id = ?", (e.event_id,)).fetchone()
-            if existing:
-                if any(existing[k] != d[k] for k in cols):
-                    raise ApiError(409, "launch_conflict", "Идентификатор события уже используется")
+            state = _compatible(con, d)
+            if state == "conflict":
+                rejected.append(e.event_id)
                 continue
-            other = con.execute("SELECT * FROM telemetry_launch_events WHERE observation_id = ? LIMIT 1",
-                                (e.observation_id,)).fetchone()
-            if other and any(other[k] != d[k] for k in fields):
-                raise ApiError(409, "launch_conflict", "Данные наблюдения не совпадают")
-            if other and ((e.kind == "start") != (other["kind"] == "start")):
-                start_at = d["occurred_at"] if e.kind == "start" else other["occurred_at"]
-                outcome_at = other["occurred_at"] if e.kind == "start" else d["occurred_at"]
-                if not 0 <= outcome_at - start_at <= 7 * 86400 * 1000:
-                    raise ApiError(422, "invalid_launch", "Исход за пределами окна наблюдения")
-            same = con.execute("SELECT * FROM telemetry_launch_events WHERE observation_id = ? AND "
-                               + ("kind = 'start'" if e.kind == "start" else "kind != 'start'"),
-                               (e.observation_id,)).fetchone()
-            if same:
-                # Повторный исход с новым ID не может изменить результат.
-                raise ApiError(409, "launch_conflict", "Исход наблюдения уже записан")
-            con.execute("INSERT INTO telemetry_launch_events (" + ",".join(cols) + ",received_at) VALUES (" +
-                        ",".join("?" for _ in range(len(cols) + 1)) + ")",
-                        tuple(d[k] for k in cols) + (now - now % _LAUNCH_HOUR_MS,))
+            accepted += 1
+            # Сверх суточного лимита событие считается принятым, но не пишется: зациклившийся клиент не будет повторять.
+            if state == "same" or _over_daily_limit(con, d["installation_id"], e.kind, now):
+                continue
+            con.execute(f"INSERT INTO telemetry_launch_events ({','.join(_COLUMNS)},received_at) "
+                        f"VALUES ({','.join('?' * (len(_COLUMNS) + 1))})",
+                        tuple(d[k] for k in _COLUMNS) + (now - now % _LAUNCH_HOUR_MS,))
+    return accepted, rejected
 
 
-@router.post("/telemetry/launches", status_code=204)
-async def launches(request: Request, dev: Device = Depends(device)) -> Response:
-    settings = request.app.state.settings
-    if not settings.launch_telemetry_enabled or len(settings.launch_telemetry_hmac_key.encode("utf-8")) < 32:
-        raise ApiError(503, "launch_telemetry_disabled", "Приём наблюдений отключён")
-    if not _launch_limit.take(dev.user_id):
-        raise ApiError(429, "too_many", "Слишком много событий", headers={"Retry-After": "3600"})
+def _envelope(raw: bytes) -> list:
+    """Тело → список событий; неверный конверт — 422."""
+    try:
+        body = json.loads(raw)
+    except (ValueError, RecursionError):
+        body = None
+    events = body.get("events") if isinstance(body, dict) else None
+    if (not isinstance(body, dict) or set(body) != {"v", "events"} or type(body["v"]) is not int
+            or body["v"] != LAUNCH_VERSION or not isinstance(events, list) or not 1 <= len(events) <= LAUNCH_EVENTS_MAX):
+        raise ApiError(422, "invalid_launch", "Конверт не по контракту v2")
+    return events
+
+
+async def _launch_body(request: Request) -> bytes:
+    """Тело не длиннее `LAUNCH_BODY_MAX`: сначала заголовок (тело не читаем), потом фактический размер."""
+    try:
+        declared = int(request.headers.get("content-length") or 0)
+    except ValueError:
+        declared = 0
+    if declared > LAUNCH_BODY_MAX:
+        raise ApiError(413, "too_large", "Слишком много данных")
     raw = bytearray()
     async for chunk in request.stream():
         raw.extend(chunk)
-        if len(raw) > _LAUNCH_BODY_MAX:
+        if len(raw) > LAUNCH_BODY_MAX:
             raise ApiError(413, "too_large", "Слишком много данных")
-    try:
-        batch = LaunchBatch.model_validate_json(bytes(raw))
-    except ValidationError as e:
-        if any(err["type"] in ("json_invalid", "json_type") for err in e.errors()):
-            raise ApiError(400, "bad_json", "Тело — JSON-объект") from None
-        # Не возвращаем введённые данные даже в ошибке.
-        raise ApiError(422, "invalid_launch", "Событие не по контракту") from None
-    if any(e.platform != dev.platform for e in batch.events):
-        raise ApiError(422, "invalid_launch", "Платформа не соответствует устройству")
-    # Клиентское поле installation_id не является доказательством отдельной установки.
-    # Эпоха вычисляется по старту, поэтому задержанный исход связывается так же.
+    return bytes(raw)
+
+
+@router.post("/telemetry/launches")
+async def launches(request: Request, dev: Device = Depends(device)) -> dict:
+    settings = request.app.state.settings
     key = settings.launch_telemetry_hmac_key.encode("utf-8")
-    events = []
-    for event in batch.events:
-        scope = json.dumps([dev.user_id, dev.device_id, event.platform, event.build_id, event.channel,
-                            event.observation_started_at // _LAUNCH_EPOCH_MS],
-                           ensure_ascii=True, separators=(",", ":")).encode("utf-8")
-        pseudonym = hmac.new(key, scope, hashlib.sha256).hexdigest()
-        events.append(event.model_copy(update={"installation_id": pseudonym}))
+    if not settings.launch_telemetry_enabled or len(key) < 32:
+        raise ApiError(503, "launch_telemetry_disabled", "Приём наблюдений отключён")
+    if not _launch_limit.take(dev.user_id):
+        raise ApiError(429, "too_many", "Слишком много событий", headers={"Retry-After": "3600"})
+    events = _envelope(await _launch_body(request))
     at = now_ms()
-    _store_launches(request.app.state.con, events, at)
-    from .. import launch_stats
-    launch_stats.compact(request.app.state.con, at)
-    return Response(status_code=204)
+    con = request.app.state.con
+    accepted, rejected = _store_launches(con, events, dev, key, at)
+    launch_stats.maybe_compact(con, at)
+    return {"accepted": accepted, "rejected": rejected}

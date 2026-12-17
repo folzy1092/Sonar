@@ -774,17 +774,20 @@ pub async fn account_telemetry(core: State<'_, std::sync::Arc<Core>>, db: State<
   }
 }
 
-/// Добровольная статистика запусков: только при отдельном локальном согласии и через общий клиент.
+/// Добровольная статистика запусков (API.md §5ж): только при отдельном локальном согласии и через общий клиент. Тело
+/// `{v: 2, events}` уходит как есть. Ответ: `{"status":"sent","rejected":[…]}` — сервер ответил `200`, в `rejected`
+/// события, которые он не принял (их повторять нечего); `{"status":"rejected"}` — вся пачка не по контракту
+/// (`400`, `413`, `422`), её выбросить; ошибка — `429`, `5xx`, сеть, `409`: события оставить и повторить позже.
 #[tauri::command]
-pub async fn account_launch_telemetry(core: State<'_, std::sync::Arc<Core>>, db: State<'_, Db>, body: Value) -> Res<&'static str> {
+pub async fn account_launch_telemetry(core: State<'_, std::sync::Arc<Core>>, db: State<'_, Db>, body: Value) -> Res<Value> {
   let consent = db.0.lock().unwrap_or_else(|e| e.into_inner())
     .setting("system.reliability_consent").ok().flatten().and_then(|v| v.as_bool()).unwrap_or(false);
   if !consent {
     return Err("consent_required".into());
   }
   match request(&core, &db.0, reqwest::Method::POST, "telemetry/launches", Some(body), true, TIMEOUT).await {
-    Ok(_) => Ok("sent"),
-    Err(CallError::Api(e)) if matches!(e.status, 400 | 409 | 413 | 422) => Ok("rejected"),
+    Ok(server) => Ok(crate::launch_marker::sent_response(&server)),
+    Err(CallError::Api(e)) if matches!(e.status, 400 | 413 | 422) => Ok(json!({"status": "rejected"})),
     Err(e) => Err(e.into_front()),
   }
 }

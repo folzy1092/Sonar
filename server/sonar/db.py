@@ -454,6 +454,13 @@ CREATE TABLE IF NOT EXISTS telemetry_launch_events (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS telemetry_launch_one_outcome ON telemetry_launch_events(observation_id) WHERE kind != 'start';
 CREATE INDEX IF NOT EXISTS telemetry_launch_time ON telemetry_launch_events(occurred_at);
+CREATE INDEX IF NOT EXISTS telemetry_launch_install ON telemetry_launch_events(installation_id, received_at);
+
+-- Случайная соль 14-дневной эпохи старта для псевдонимов установок; удаляется, когда свёрнуты все дни эпохи (launch_stats.compact).
+CREATE TABLE IF NOT EXISTS telemetry_launch_salts (
+  epoch INTEGER PRIMARY KEY,   -- начало наблюдения // 14 суток
+  salt  BLOB NOT NULL          -- 32 случайных байта
+);
 
 -- Исторические агрегаты не содержат event_id, псевдонимы установок и время приёма.
 CREATE TABLE IF NOT EXISTS telemetry_launch_daily (

@@ -65,7 +65,13 @@ enum CrashLog {
     /// Сбои от MetricKit — к ждущему отчёту или отдельным отчётом.
     static func attach(metric: [MetricCrash], from: Date, to: Date) {
         Journal.shared.attach(metric: metric, from: min(from, to), to: max(from, to))
+        // и к статистике запусков (только при согласии): поздний отчёт о сбое незакрытого наблюдения
+        LaunchTelemetryLive.metricCrashes(metric, from: min(from, to), to: max(from, to))
     }
+
+    /// Сбой прошлого запуска по `crash.marker` — статистика запусков читает его после `start()` (сам маркер к этому
+    /// времени уже удалён). `nil` — прошлый запуск не оставил маркера.
+    static var previousLaunchCrash: PreviousLaunchCrash? { Journal.shared.previousLaunchCrash }
 
     /// Пост на главном потоке, когда ждущий отчёт появился, изменился или снят.
     static let didChange = Notification.Name("SonarCrashReportDidChange")
@@ -129,6 +135,7 @@ final class Journal: @unchecked Sendable {
     private var written = 0
     // под `lock`
     private var pendingReport: CrashReport?
+    private var launchCrash: PreviousLaunchCrash?
     /// Вызывается на главном потоке при смене ждущего отчёта (по умолчанию — уведомление).
     var onChange: @Sendable () -> Void = {
         NotificationCenter.default.post(name: CrashLog.didChange, object: nil)
@@ -142,6 +149,13 @@ final class Journal: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return pendingReport
+    }
+
+    /// Сбой прошлого запуска для статистики запусков (не зависит от того, отправили ли отчёт и закрыли ли окно).
+    var previousLaunchCrash: PreviousLaunchCrash? {
+        lock.lock()
+        defer { lock.unlock() }
+        return launchCrash
     }
 
     private func setPending(_ report: CrashReport?) {
@@ -173,6 +187,9 @@ final class Journal: @unchecked Sendable {
                 let journal = (try? String(contentsOf: directory.appendingPathComponent(Self.sessionName), encoding: .utf8)) ?? ""
                 let stack = marker.frames.map { CrashStack.describe($0, crashed: previous, current: device, symbol: symbol) }
                 report = CrashReport.make(marker: marker, device: previous, journal: journal, stack: stack)
+                lock.lock()
+                launchCrash = PreviousLaunchCrash(marker: marker, stack: stack)
+                lock.unlock()
                 if let text = try? String(contentsOf: actionFile, encoding: .utf8) {
                     report?.actions = ActionHistory.recover(text)
                 }

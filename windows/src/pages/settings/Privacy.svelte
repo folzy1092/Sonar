@@ -111,6 +111,12 @@
     on={settings.get('privacy.improve_mix')}
     onchange={(v) => settings.set('privacy.improve_mix', v)}
   />
+  <Switch
+    title={t('Статистика запусков и сбоев')}
+    hint={t('Уходят версия и сборка Sonar, платформа, версия ОС, исход запуска и отпечаток сбоя. Сообщения, пути и треки не уходят. По умолчанию выключено')}
+    on={settings.get('system.reliability_consent')}
+    onchange={(v) => settings.set('system.reliability_consent', v)}
+  />
 </Group>
 
 <button class="see press" onclick={preview}>
