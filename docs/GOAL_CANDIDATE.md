@@ -30,14 +30,15 @@
 
 ## Передать кандидата в `dev` без force
 
-При сверке `dev` уже содержала [раздельные релизные гейты](https://github.com/folzy1092/Sonar/commit/f3bbaed4bb46b480ce2e26c54d58293dce2ac0b8) и разошлась с кандидатом. Сухое локальное слияние продуктового дерева прошло чисто; релизные workflow в результате не менялись относительно `dev`. Оркестратору: после фиксации результата iOS работать на чистой копии `dev`, сначала синхронизировать ее с `origin/dev`, затем обычным merge собрать с актуальной проверенной веткой кандидата, прогоны — уже для собранного `dev`. Пример (не выполнять с чужими незакоммиченными правками):
+При сверке `dev` уже содержала [раздельные релизные гейты](https://github.com/folzy1092/Sonar/commit/f3bbaed4bb46b480ce2e26c54d58293dce2ac0b8) и разошлась с кандидатом. Сухое локальное слияние продуктового дерева прошло чисто; релизные workflow в результате не менялись относительно `dev`. Оркестратору: использовать чистый продуктовый SHA до создания разового workflow как второго родителя слияния. Документы взять из итоговой ветки кандидата отдельно, чтобы даже промежуточный workflow не вошел в историю `dev`. Пример, только из чистой копии:
 
 ```sh
 git fetch origin dev sonar-goal-candidate
 git switch dev
 git merge --ff-only origin/dev &&
-  git merge --no-ff origin/sonar-goal-candidate
-# Проверить diff, сохранить SHA, запустить тесты; затем обычный push:
+  git merge --no-ff --no-commit f207dc086ea02bff51aa9bb1c543180a4f507b4f
+git restore --source origin/sonar-goal-candidate --staged --worktree -- docs/GOAL_CANDIDATE.md docs/SONAR_CONTRIBUTING.md
+# Проверить staged diff и гейты, закоммитить, прогнать тесты; затем обычный push:
 git push origin HEAD:dev
 ```
 
