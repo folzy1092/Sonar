@@ -254,6 +254,7 @@ jobs:
 
   release:
     needs: [test, build]
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     # секрет SONAR_CI_TOKEN (объявление сборки в бету) — в окружении default, как у windows.yml
     environment: default
