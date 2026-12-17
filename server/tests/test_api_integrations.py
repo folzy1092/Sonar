@@ -2,7 +2,9 @@
 import pytest
 from fastapi.testclient import TestClient
 
+from sonar import db, sync
 from sonar.api import auth as api_auth
+from sonar.api import integrations
 from sonar.api.integrations import STALE_MS, now_json
 from sonar.config import Settings
 from sonar.web import create_app
@@ -74,6 +76,65 @@ def test_now_from_player_state(client, sess):
     assert (t["duration"], t["duration_ms"], t["context"]) == (123, 123000, "favorites")
     assert t["cover_art"].endswith("t500x500.png")
     assert 1000 <= now["position_ms"] <= 123000
+
+
+def _ordered_fixture(client, sess, monkeypatch):
+    # Настоящий API, две auth-сессии и SQLite; подменены только часы и доставка событий.
+    phone = {"id": "phone-qa-2", "name": "Synthetic iPhone", "platform": "ios"}
+    second = client.post("/api/auth/login", json={"login": "mira", "password": "secret-pass", "device": phone}).json()["session"]
+    key = client.post("/api/integrations/api-key", headers=h(sess)).json()["key"]
+    events = []
+    monkeypatch.setattr(client.app.state.webhooks, "emit", lambda uid, ev, card: events.append((ev, card["ref"])))
+    server_ms = [1_800_000_000_000]
+    for module in (db, sync, integrations):
+        monkeypatch.setattr(module, "now_ms", lambda: server_ms[0])
+    return second, key, events, server_ms
+
+
+@pytest.mark.parametrize("same_device", [True, False])
+def test_legacy_first_seen_late_pause_characterizes_current_routing(client, sess, monkeypatch, same_device):
+    """Диагностический baseline, не требование к будущему упорядоченному протоколу."""
+    second, key, events, t = _ordered_fixture(client, sess, monkeypatch)
+    b = {**STATE, "ref": "sc:B", "position_ms": 45000, "client_ts": 10400}
+    a = {**STATE, "ref": "sc:A", "is_playing": False, "position_ms": 9000, "client_ts": 10000}
+    # A ещё не был принят. Ни одно поле тела не подтверждает, кто отправитель и какой запрос старее.
+    assert client.put("/api/player/state", headers=h(sess), json=b).status_code == 204
+    b_at = t[0]
+    before = client.get("/api/oauth/now", headers=h(key)).json()
+    assert (before["track"]["id"], before["state"], before["position_ms"], before["updated_at"]) == (
+        "B", "playing", 45000, b_at)
+
+    t[0] += 5000
+    sender = sess if same_device else second
+    assert client.put("/api/player/state", headers=h(sender), json=a).status_code == 204
+    after = client.get("/api/oauth/now", headers=h(key)).json()
+    assert (after["track"]["id"], after["state"], after["position_ms"], after["updated_at"]) == (
+        "A", "paused", 9000, t[0])
+    assert events == [("track.started", "sc:B")]
+
+    # «Продолжить» смотрит play_json, а не state_json. Пауза того же отправителя
+    # пишет A; пауза чужого устройства сохраняет B, хотя виджет уже показывал A.
+    elsewhere = client.get("/api/player/elsewhere", headers=h(second)).json()
+    assert (elsewhere["state"]["ref"], elsewhere["updated_at"]) == (
+        ("sc:A", t[0]) if same_device else ("sc:B", b_at))
+
+
+def test_legacy_clock_reset_and_real_backward_seek_are_valid(client, sess, monkeypatch):
+    _, key, events, t = _ordered_fixture(client, sess, monkeypatch)
+    a = {**STATE, "ref": "sc:A", "position_ms": 0, "client_ts": 10000}
+    b = {**STATE, "ref": "sc:B", "position_ms": 45000, "client_ts": 10400}
+    seek = {**b, "position_ms": 9000, "client_ts": 9900}
+
+    for body, expected in ((a, ("A", 0)), (b, ("B", 45000)), (seek, ("B", 9000)), (a, ("A", 0))):
+        t[0] += 1000
+        assert client.put("/api/player/state", headers=h(sess), json=body).status_code == 204
+        now = client.get("/api/oauth/now", headers=h(key)).json()
+        assert (now["track"]["id"], now["position_ms"]) == expected
+        assert now["updated_at"] == t[0]
+
+    # Последнее A может быть как повтором сети, так и намеренным выбором с тем же client_ts;
+    # по legacy JSON и auth-сессии эти варианты не различить.
+    assert events == [("track.started", "sc:A"), ("track.started", "sc:B"), ("track.started", "sc:A")]
 
 
 def test_now_json_rules():
