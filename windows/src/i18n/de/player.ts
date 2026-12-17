@@ -26,6 +26,8 @@ export default {
   'Подпись обновления не сошлась — файл не установлен': 'Die Signatur des Updates stimmt nicht — die Datei wurde nicht installiert',
   'Сервер обновлений не ответил': 'Der Update-Server hat nicht geantwortet',
   'Нет связи с сервером обновлений': 'Keine Verbindung zum Update-Server',
+  'Решение об обновлении устарело — проверь ещё раз': 'Die Update-Entscheidung ist abgelaufen – prüfe erneut',
+  'Обновление отменено или заменено — проверь ещё раз': 'Das Update wurde zurückgezogen oder ersetzt – prüfe erneut',
   'Релиз ещё не опубликован': 'Die Version ist noch nicht veröffentlicht',
   'Не удалось проверить обновления': 'Updates konnten nicht geprüft werden',
   'Пример заметок к обновлению': 'Beispiel für Update-Hinweise',

@@ -207,9 +207,8 @@ class ApkDownloader(
                     coroutineContext.ensureActive()
                     val read = source.read(buffer)
                     if (read < 0) break
-                    if (signedOnly && (read > total - written || OfflineFlag.isOn)) {
-                        throw ApkDownloadException(UpdateChecker.SIGNATURE_FAILED)
-                    }
+                    if (signedOnly && OfflineFlag.isOn) throw ApkDownloadException(UpdateChecker.OFFLINE)
+                    if (signedOnly && read > total - written) throw ApkDownloadException(UpdateChecker.SIGNATURE_FAILED)
                     sink.write(buffer, 0, read)
                     written += read
                     if (written - lastReport >= REPORT_STEP_BYTES) {
@@ -292,6 +291,7 @@ class ApkInstaller(
     private val refreshRelease: suspend (build: Int) -> UpdateRelease? = { null },
     private val signedOnly: Boolean = false,
     private val acceptDecision: (VerifiedSignedUpdate) -> Unit = {},
+    private val now: () -> Long = System::currentTimeMillis,
 ) {
     private val stageFlow = MutableStateFlow<InstallStage>(InstallStage.Idle)
     private var job: Job? = null
@@ -315,8 +315,13 @@ class ApkInstaller(
 
     fun start(release: UpdateRelease) {
         if (isRunning || isHandedOver) return
-        if (signedOnly && (release.manifest.signed == null || release.build <= installedBuild)) {
+        if (signedOnly && release.manifest.signed == null) {
             stageFlow.value = InstallStage.Failed(UpdateChecker.SIGNATURE_FAILED)
+            return
+        }
+        if (signedOnly && release.build <= installedBuild) {
+            // эта сборка уже стоит или старее установленной: решение устарело, подпись тут ни при чём
+            stageFlow.value = InstallStage.Failed(UpdateChecker.DECISION_REPLACED)
             return
         }
         val url = release.manifest.apkUrl
@@ -356,16 +361,7 @@ class ApkInstaller(
             } else {
                 download(url, release) { received, total -> publish(self, InstallStage.Downloading(received, total)) }
             }
-            if (signed != null) {
-                try {
-                    withContext(io) { signed.verifyApk(file) }
-                    require(!OfflineFlag.isOn)
-                    acceptDecision(signed)
-                } catch (_: IllegalArgumentException) {
-                    withContext(io) { file.delete() }
-                    throw ApkDownloadException(UpdateChecker.SIGNATURE_FAILED)
-                }
-            }
+            if (signed != null) confirmDownloaded(signed, file)
             publish(self, InstallStage.Confirming)
             try {
                 withContext(io) { system.commit(file) }
@@ -387,11 +383,44 @@ class ApkInstaller(
         }
     }
 
+    /**
+     * Файл скачан: сверяем содержимое с подписанным решением, затем само решение. Срок решения (15 минут) мог кончиться,
+     * пока качался большой файл, — тогда берём свежее решение и, если оно про тот же файл, продолжаем с этим же APK.
+     * «Подпись не сошлась» — только если не сошлось содержимое. Офлайн и сбой сети файл не трогают: он уже проверен
+     * по хешу, повтор возьмёт его с диска. Свежего решения нет или оно про другой файл — файл удаляется.
+     */
+    private suspend fun confirmDownloaded(decision: VerifiedSignedUpdate, file: File) {
+        try {
+            withContext(io) { decision.verifyApk(file) }
+        } catch (_: IllegalArgumentException) {
+            withContext(io) { file.delete() }
+            throw ApkDownloadException(UpdateChecker.SIGNATURE_FAILED)
+        }
+        var current = decision
+        if (SignedDecisionRules.isExpired(decision, now())) {
+            // `refreshRelease` сам бросит `ApkDownloadException` при сбое сети или ленты — файл остаётся
+            val fresh = refreshRelease(decision.build)?.manifest?.signed
+            current = SignedDecisionRules.renewed(decision, fresh) ?: run {
+                withContext(io) { file.delete() }
+                throw ApkDownloadException(UpdateChecker.DECISION_REPLACED)
+            }
+        }
+        if (OfflineFlag.isOn) throw ApkDownloadException(UpdateChecker.OFFLINE)
+        try {
+            acceptDecision(current)
+        } catch (_: IllegalArgumentException) {
+            // ревизия старее принятой или область другая: решение заменено, а не подпись подделана
+            withContext(io) { file.delete() }
+            throw ApkDownloadException(UpdateChecker.DECISION_REPLACED)
+        }
+    }
+
     private suspend fun freshDecision(release: UpdateRelease): VerifiedSignedUpdate {
         val original = release.manifest.signed ?: throw ApkDownloadException(UpdateChecker.SIGNATURE_FAILED)
         val current = refreshRelease(release.build)?.manifest?.signed
         if (current == null || current.sha256 != original.sha256 || current.audience != original.audience) {
-            throw ApkDownloadException(UpdateChecker.SIGNATURE_FAILED)
+            // в ленте уже другая сборка или решение снято: файл ещё не качали, подпись тут ни при чём
+            throw ApkDownloadException(UpdateChecker.DECISION_REPLACED)
         }
         return current
     }

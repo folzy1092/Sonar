@@ -54,6 +54,19 @@ class VerifiedSignedUpdate internal constructor(
     }
 }
 
+/** Правила решения, у которого срок мог кончиться, пока качался файл. Чистые функции: проверяются юнит-тестами на JVM. */
+object SignedDecisionRules {
+    fun isExpired(decision: VerifiedSignedUpdate, nowMs: Long): Boolean = decision.expiresAt <= nowMs
+
+    /** Тот же файл: артефакт, SHA-256 и размер совпали (ревизия, срок и ссылка у свежего решения могут быть другими). */
+    fun sameArtifact(downloaded: VerifiedSignedUpdate, fresh: VerifiedSignedUpdate): Boolean =
+        downloaded.artifactId == fresh.artifactId && downloaded.sha256 == fresh.sha256 && downloaded.size == fresh.size
+
+    /** Свежее решение для скачанного файла; `null` — решения нет или оно про другой файл (отменено или заменено). */
+    fun renewed(downloaded: VerifiedSignedUpdate, fresh: VerifiedSignedUpdate?): VerifiedSignedUpdate? =
+        fresh?.takeIf { sameArtifact(downloaded, it) }
+}
+
 /** Compact JWS EdDSA (RFC 7515/8037); в Android 8 подпись проверяет lightweight API Bouncy Castle. */
 class SignedUpdateVerifier internal constructor(
     artifactKeys: List<String>,

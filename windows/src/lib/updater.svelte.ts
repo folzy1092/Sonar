@@ -13,7 +13,7 @@ import { offline } from './offline.svelte'
 import { Channel, invoke } from '@tauri-apps/api/core'
 import { account } from './account.svelte'
 import { updateChannel } from './beta'
-import { stripBuild, compareVersions, isBeta, mergeReleases, parseChangelog, parseServerHistory, releaseNotes, type ChangelogEntry } from './update-core'
+import { stripBuild, compareVersions, humanUpdateError, needsNewDecision, isBeta, mergeReleases, parseChangelog, parseServerHistory, releaseNotes, type ChangelogEntry } from './update-core'
 
 export type UpdatePhase = 'idle' | 'checking' | 'none' | 'available' | 'downloading' | 'ready' | 'installing' | 'error'
 
@@ -106,7 +106,7 @@ class Updater {
     } catch (e) {
       this.phase = silent ? 'idle' : 'error'
       this.failedAt = 'check'
-      this.error = humanError(e)
+      this.error = humanUpdateError(e)
     }
   }
 
@@ -133,7 +133,7 @@ class Updater {
     } catch (e) {
       this.phase = 'error'
       this.failedAt = needsNewDecision(e) ? 'check' : 'download'
-      this.error = humanError(e)
+      this.error = humanUpdateError(e)
     }
   }
 
@@ -160,7 +160,7 @@ class Updater {
       // установщик не запустился — скачанный файл уже не годится, качаем заново
       this.phase = 'error'
       this.failedAt = needsNewDecision(e) ? 'check' : 'download'
-      this.error = humanError(e)
+      this.error = humanUpdateError(e)
     }
   }
 
@@ -264,19 +264,6 @@ async function fakeDownload(u: Updater) {
     await new Promise((r) => setTimeout(r, 60))
     u.got = Math.min(u.total, u.got + 600_000)
   }
-}
-
-function humanError(e: unknown): string {
-  const s = String(e instanceof Error ? e.message : e)
-  if (/signature/i.test(s)) return t('Подпись обновления не сошлась — файл не установлен')
-  if (/timed? ?out|timeout/i.test(s)) return t('Сервер обновлений не ответил')
-  if (/network|connect|dns|error sending request/i.test(s)) return t('Нет связи с сервером обновлений')
-  if (/404|not found|release json/i.test(s)) return t('Релиз ещё не опубликован')
-  return s ? t(s) : t('Не удалось проверить обновления')
-}
-
-function needsNewDecision(error: unknown): boolean {
-  return /expired|scope|revision|not ready|no update|account changed|session changed/i.test(String(error))
 }
 
 export const updater = new Updater()

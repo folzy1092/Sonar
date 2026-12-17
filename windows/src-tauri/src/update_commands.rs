@@ -10,16 +10,19 @@ use tauri_plugin_updater::{Update, UpdaterExt};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use tokio::sync::Mutex;
 
-use crate::signed_updates::{SignedFeed, Trust, VerifiedUpdate};
+use crate::signed_updates::{Error as SignedError, SignedFeed, Trust, VerifiedUpdate};
 
 const ORIGIN: &str = "https://try-sonar.ru";
 const CHECK_TIMEOUT: Duration = Duration::from_secs(20);
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 const MAX_FEED_BYTES: usize = 256 * 1024;
-const NETWORK: &str = "Update network request failed";
-const SIGNATURE: &str = "Update signature verification failed";
-const CONTEXT: &str = "Update scope changed; check again";
-const NOT_READY: &str = "Update is no longer ready; check again";
+// Окно различает причины по коду `update:<код>:` в начале текста (`humanError` в updater.svelte.ts), а не по словам в нём:
+// mismatch — не сошлись подпись или содержимое файла; expired / replaced — решение просрочено, снято или заменено;
+// network — нет связи; scope / not_ready — изменилась область (аккаунт, канал) или проверенное решение уже не годится.
+const NETWORK: &str = "update:network: Update network request failed";
+const SIGNATURE: &str = "update:mismatch: Update signature verification failed";
+const CONTEXT: &str = "update:scope: Update scope changed; check again";
+const NOT_READY: &str = "update:not_ready: Update is no longer ready; check again";
 
 type Res<T> = Result<T, String>;
 
@@ -71,6 +74,33 @@ impl Candidate {
       policy.check_context(account_id, channel, &installed(app), now_ms()).map_err(message)?;
       policy.accept_revision(&revisions_path(app)?).map_err(message)?;
     }
+    Ok(())
+  }
+
+  /// После загрузки. Срок решения (15 минут) мог кончиться, пока качался большой файл: тогда берём свежее подписанное
+  /// решение тем же путём, что и первичная проверка, и продолжаем, только если оно про тот же файл. Нет свежего,
+  /// оно про другой файл или нет связи — ошибка со своим кодом, не «подпись не сошлась».
+  async fn confirm_after_download(&mut self, app: &AppHandle, channel: &str, account_id: Option<&str>) -> Res<()> {
+    let expired = match &self.policy {
+      Some(policy) => tolerate_expiry(policy.check_context(account_id, channel, &installed(app), now_ms()))?,
+      None => false,
+    };
+    if !expired {
+      return self.check_context(app, channel, account_id);
+    }
+    self.binding.check(channel, account_id)?;
+    crate::offline::guard()?;
+    let trust = Trust::embedded().map_err(message)?.ok_or(SIGNATURE)?;
+    let token = crate::account::token();
+    let checked = check_signed(app, &trust, &self.binding, "ru", token.as_deref()).await?;
+    let (update, fresh) = checked.map_or((None, None), |(update, policy, _)| (Some(update), policy));
+    let renewed = self.policy.as_ref().ok_or(NOT_READY)?.renew(fresh).map_err(message)?;
+    let update = update.ok_or_else(|| message(SignedError::Replaced))?;
+    self.binding.check(channel, account_id)?;
+    renewed.check_context(account_id, channel, &installed(app), now_ms()).map_err(message)?;
+    crate::offline::guard()?;
+    self.update = update;
+    self.policy = Some(renewed);
     Ok(())
   }
 }
@@ -292,7 +322,10 @@ pub(crate) async fn signed_update_download(
   } else {
     download_legacy(&current.update, &on_progress).await?
   };
-  current.check_context(&app, &channel, account_id.as_deref())?;
+  current.confirm_after_download(&app, &channel, account_id.as_deref()).await?;
+  if let Some(policy) = &current.policy {
+    policy.verify_bytes(&bytes).map_err(message)?;
+  }
   current.update.verify(&bytes).map_err(|_| SIGNATURE)?;
   current.downloaded = Some(bytes);
   let _ = on_progress.send(DownloadEvent::Finished);
@@ -360,27 +393,41 @@ pub(crate) async fn signed_update_install(
   let mut state = state.0.lock().await;
   let current = state.as_mut().ok_or(NOT_READY)?;
   let bytes = current.downloaded.take().ok_or(NOT_READY)?;
-  current.check_context(&app, &channel, account_id.as_deref())?;
+  current.binding.check(&channel, account_id.as_deref())?;
   if let Some(policy) = &current.policy {
-    policy.verify_bytes(&bytes).map_err(|_| SIGNATURE)?;
+    // Срок решения (15 минут) мог кончиться между загрузкой и нажатием «Установить»: это не ошибка, свежее решение
+    // запрашиваем ниже в любом случае. Остальные несоответствия области по-прежнему останавливают установку.
+    let expired = tolerate_expiry(policy.check_context(account_id.as_deref(), &channel, &installed(&app), now_ms()))?;
+    if !expired {
+      policy.accept_revision(&revisions_path(&app)?).map_err(message)?;
+    }
+    policy.verify_bytes(&bytes).map_err(message)?;
     // Перед запуском проверяем отзыв или смену назначения. Уже скачанный файл используем
-    // только если свежий ответ по-прежнему предлагает тот же артефакт.
+    // только если свежий ответ по-прежнему предлагает тот же артефакт (id, SHA-256, размер).
     crate::offline::guard()?;
     let trust = Trust::embedded().map_err(message)?.ok_or(SIGNATURE)?;
     let token = crate::account::token();
-    let Some((update, Some(fresh), _)) = check_signed(&app, &trust, &current.binding, "ru", token.as_deref()).await? else {
-      return Err(NOT_READY.into());
-    };
-    if fresh.version != policy.version {
-      return Err(NOT_READY.into());
-    }
-    fresh.verify_bytes(&bytes).map_err(|_| SIGNATURE)?;
+    let checked = check_signed(&app, &trust, &current.binding, "ru", token.as_deref()).await?;
+    let (update, fresh) = checked.map_or((None, None), |(update, policy, _)| (Some(update), policy));
+    let fresh = policy.renew(fresh).map_err(message)?;
+    let update = update.ok_or_else(|| message(SignedError::Replaced))?;
+    fresh.verify_bytes(&bytes).map_err(message)?;
     current.binding.check(&channel, account_id.as_deref())?;
     fresh.check_context(account_id.as_deref(), &channel, &installed(&app), now_ms()).map_err(message)?;
     crate::offline::guard()?;
     return update.install(bytes).map_err(|_| SIGNATURE.into());
   }
   current.update.install(bytes).map_err(|_| SIGNATURE.into())
+}
+
+/// Просроченное решение — не ошибка там, где всё равно берём свежее (после загрузки и перед установкой):
+/// `true` — срок вышел, нужно свежее решение; любое другое несоответствие (область, ревизия) — ошибка с кодом.
+fn tolerate_expiry(check: Result<(), SignedError>) -> Res<bool> {
+  match check {
+    Ok(()) => Ok(false),
+    Err(SignedError::Expired) => Ok(true),
+    Err(error) => Err(message(error)),
+  }
 }
 
 fn installed(app: &AppHandle) -> String {
@@ -401,13 +448,42 @@ fn now_ms() -> u64 {
   crate::store::now_ms().max(0) as u64
 }
 
-fn message(error: crate::signed_updates::Error) -> String {
-  error.to_string()
+/// Текст ошибки с кодом причины для окна (см. комментарий у `NETWORK`).
+fn message(error: SignedError) -> String {
+  let code = match error {
+    SignedError::Expired => "expired",
+    SignedError::Replaced | SignedError::Revision => "replaced",
+    SignedError::Scope => "scope",
+    SignedError::Signature | SignedError::Metadata | SignedError::Content | SignedError::Configuration => "mismatch",
+    SignedError::Storage => return error.to_string(),
+  };
+  format!("update:{code}: {error}")
 }
 
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn expired_decision_goes_to_a_fresh_one_on_install_other_scope_errors_stop() {
+    assert_eq!(tolerate_expiry(Ok(())), Ok(false));
+    assert_eq!(tolerate_expiry(Err(SignedError::Expired)), Ok(true));
+    assert!(tolerate_expiry(Err(SignedError::Scope)).unwrap_err().starts_with("update:scope:"));
+    assert!(tolerate_expiry(Err(SignedError::Revision)).unwrap_err().starts_with("update:replaced:"));
+  }
+
+  #[test]
+  fn error_codes_separate_expiry_replacement_and_mismatch() {
+    assert!(message(SignedError::Expired).starts_with("update:expired:"));
+    assert!(message(SignedError::Replaced).starts_with("update:replaced:"));
+    assert!(message(SignedError::Revision).starts_with("update:replaced:"));
+    assert!(message(SignedError::Content).starts_with("update:mismatch:"));
+    assert!(message(SignedError::Signature).starts_with("update:mismatch:"));
+    assert!(SIGNATURE.starts_with("update:mismatch:"));
+    assert!(NETWORK.starts_with("update:network:"));
+    // «нет свежего решения» — это замена, а не ошибка подписи
+    assert!(!message(SignedError::Replaced).starts_with("update:mismatch:"));
+  }
 
   #[test]
   fn legacy_minimum_ignores_build_and_only_accepts_plain_minimum() {

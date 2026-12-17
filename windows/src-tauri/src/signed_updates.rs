@@ -33,6 +33,8 @@ pub(crate) enum Error {
   Revision,
   Content,
   Storage,
+  /// Свежее решение не подтвердило скачанный файл: решение снято или выпущено другое.
+  Replaced,
 }
 
 impl fmt::Display for Error {
@@ -46,6 +48,7 @@ impl fmt::Display for Error {
       Self::Revision => "Update signature revision is stale or conflicting",
       Self::Content => "Update file does not match its signed content",
       Self::Storage => "Update revision could not be saved",
+      Self::Replaced => "Update decision was cancelled or replaced",
     })
   }
 }
@@ -293,6 +296,15 @@ impl VerifiedUpdate {
     Ok(())
   }
 
+  /// Решение просрочилось, пока качался файл: годится свежее решение о том же артефакте (id, SHA-256 и размер).
+  /// Нет свежего решения или оно про другой файл — `Replaced`, а не ошибка подписи.
+  pub(crate) fn renew(&self, fresh: Option<Self>) -> Result<Self, Error> {
+    fresh
+      .filter(|fresh| fresh.version.to_string() == self.version.to_string()
+        && fresh.sha256 == self.sha256 && fresh.size == self.size)
+      .ok_or(Error::Replaced)
+  }
+
   pub(crate) fn verify_bytes(&self, bytes: &[u8]) -> Result<(), Error> {
     if bytes.len() as u64 != self.size || format!("{:x}", Sha256::digest(bytes)) != self.sha256 {
       return Err(Error::Content);
@@ -412,6 +424,57 @@ mod tests {
         assert_eq!(verified.verify_bytes(&bytes), Err(Error::Content));
         assert_eq!(verified.tauri_manifest(&feed(case))["version"], "1.2.3");
       }
+    }
+  }
+
+  fn verified_windows_case() -> VerifiedUpdate {
+    let (trust, vectors) = windows_vectors();
+    let case = &vectors.cases[0];
+    let root = format!("{}/downloads/", vectors.origin);
+    trust.verify_for(&feed(case), &case.expected_audience, &case.expected_channel, vectors.now_ms, &root).unwrap()
+  }
+
+  #[test]
+  fn expired_decision_is_renewed_by_a_fresh_one_for_the_same_file() {
+    let mut old = verified_windows_case();
+    let (_, vectors) = windows_vectors();
+    old.expires_at = vectors.now_ms - 1;
+    assert_eq!(old.check_scope(&old.audience, &old.channel, vectors.now_ms), Err(Error::Expired));
+    let mut fresh = verified_windows_case();
+    fresh.revision += 1;
+    fresh.expires_at += 900_000;
+    let renewed = old.renew(Some(fresh)).unwrap();
+    assert_eq!(renewed.revision, old.revision + 1);
+    assert_eq!(renewed.verify_bytes(b"x"), Err(Error::Content));
+  }
+
+  #[test]
+  fn install_after_expiry_keeps_the_downloaded_bytes_only_for_the_same_file() {
+    let (_, vectors) = windows_vectors();
+    let bytes = URL_SAFE_NO_PAD.decode(&vectors.assets["windows"]).unwrap();
+    let mut old = verified_windows_case();
+    old.expires_at = vectors.now_ms - 1;
+    old.verify_bytes(&bytes).unwrap();
+    let renewed = old.renew(Some(verified_windows_case())).unwrap();
+    renewed.verify_bytes(&bytes).unwrap();
+    renewed.check_scope(&renewed.audience, &renewed.channel, vectors.now_ms).unwrap();
+    let mut other = verified_windows_case();
+    other.sha256 = "f".repeat(64);
+    assert_eq!(old.renew(Some(other)).err(), Some(Error::Replaced));
+  }
+
+  #[test]
+  fn renewal_for_another_file_or_without_a_decision_is_replaced_not_a_signature_error() {
+    let old = verified_windows_case();
+    assert_eq!(old.renew(None).err(), Some(Error::Replaced));
+    for change in [
+      |fresh: &mut VerifiedUpdate| fresh.sha256 = "0".repeat(64),
+      |fresh: &mut VerifiedUpdate| fresh.size += 1,
+      |fresh: &mut VerifiedUpdate| fresh.version = Version::parse("9.9.9").unwrap(),
+    ] {
+      let mut fresh = verified_windows_case();
+      change(&mut fresh);
+      assert_eq!(old.renew(Some(fresh)).err(), Some(Error::Replaced));
     }
   }
 

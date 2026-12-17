@@ -347,3 +347,40 @@ export function sizeText(got: number, total: number | null): string {
   const mb = (b: number) => (b / 1_048_576).toFixed(1)
   return total ? t('{got} из {total} МБ', { got: mb(got), total: mb(total) }) : t('{n} МБ', { n: mb(got) })
 }
+
+/** Причина ошибки обновления из Rust (`update_commands.rs`): код стоит в начале текста — `update:<код>: …`. */
+export type UpdateErrorCode = 'mismatch' | 'expired' | 'replaced' | 'network' | 'scope' | 'not_ready'
+
+const UPDATE_ERROR_CODES: readonly string[] = ['mismatch', 'expired', 'replaced', 'network', 'scope', 'not_ready']
+
+/** Код причины или `null`, если ошибка пришла без него. По слову «signature» в тексте причину не определяем. */
+export function updateErrorCode(error: unknown): UpdateErrorCode | null {
+  const text = String(error instanceof Error ? error.message : error)
+  const code = /^update:([a-z_]+):/.exec(text)?.[1]
+  return code && UPDATE_ERROR_CODES.includes(code) ? (code as UpdateErrorCode) : null
+}
+
+/** После ошибки нужна новая проверка (свежее решение), а не повтор загрузки. */
+export function needsNewDecision(error: unknown): boolean {
+  const code = updateErrorCode(error)
+  if (code) return code === 'expired' || code === 'replaced' || code === 'scope' || code === 'not_ready'
+  return /expired|scope|revision|not ready|no update|account changed|session changed/i.test(String(error))
+}
+
+/** Текст ошибки обновления для карточки. «Подпись не сошлась» — только код `mismatch`. */
+export function humanUpdateError(error: unknown): string {
+  const s = String(error instanceof Error ? error.message : error)
+  switch (updateErrorCode(error)) {
+    case 'mismatch': return t('Подпись обновления не сошлась — файл не установлен')
+    case 'expired': return t('Решение об обновлении устарело — проверь ещё раз')
+    case 'replaced':
+    case 'scope':
+    case 'not_ready': return t('Обновление отменено или заменено — проверь ещё раз')
+    case 'network': return t('Нет связи с сервером обновлений')
+    default:
+  }
+  if (/timed? ?out|timeout/i.test(s)) return t('Сервер обновлений не ответил')
+  if (/network|connect|dns|error sending request/i.test(s)) return t('Нет связи с сервером обновлений')
+  if (/404|not found|release json/i.test(s)) return t('Релиз ещё не опубликован')
+  return s ? t(s) : t('Не удалось проверить обновления')
+}
