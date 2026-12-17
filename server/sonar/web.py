@@ -74,9 +74,11 @@ def site_dir(settings: Settings) -> Path:
     return Path(os.environ.get("SONAR_SITE_DIR") or settings.data_dir.parent / "site")
 
 
-def _cache_control(path: str, media_type: str | None) -> str:
+def _cache_control(path: str, media_type: str | None, status: int) -> str:
     if path.startswith("/_astro/"):
-        return IMMUTABLE
+        # A stale HTML document or in-flight deploy can reference a missing asset.
+        # Do not let a temporary error acquire the normal immutable asset lifetime.
+        return "no-store" if status >= 400 else IMMUTABLE
     return NO_CACHE if (media_type or "").startswith("text/html") else ASSET_CACHE
 
 
@@ -207,7 +209,7 @@ def install_site(app: FastAPI, directory: Path) -> None:
             query = f"?{request.url.query}" if request.url.query else ""
             page.headers["location"] = f"{path}/{query}"
             return page
-        page.headers["Cache-Control"] = _cache_control(path, page.media_type)
+        page.headers["Cache-Control"] = _cache_control(path, page.media_type, page.status_code)
         return page
 
 

@@ -305,6 +305,21 @@ def test_site_served_from_root(client):
     assert client.get("/../../etc/passwd").status_code == 404
 
 
+@pytest.mark.parametrize("method", ["GET", "HEAD"])
+def test_missing_hashed_asset_is_not_cached_as_immutable(client, site, method):
+    asset = "/_astro/rollout.7db.js"
+    missing = client.request(method, asset)
+    assert missing.status_code == 404
+    assert missing.headers["cache-control"] == "no-store"
+
+    # A new extraction can add the asset after a transient miss. Only the successful
+    # representation may get a one-year immutable cache entry.
+    (site / asset.lstrip("/")).write_text("console.log('ready')")
+    available = client.request(method, asset)
+    assert available.status_code == 200
+    assert available.headers["cache-control"] == IMMUTABLE
+
+
 def test_site_slash_redirect_keeps_scheme(client):
     # За прокси хостинга uvicorn видит http: абсолютный адрес в редиректе уводил бы с https на http.
     r = client.get("/faq?x=1", follow_redirects=False)
