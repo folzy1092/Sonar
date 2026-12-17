@@ -36,6 +36,10 @@ class SigningError(ValueError):
     """Некорректный манифест. Сообщение не включает содержимое или URL."""
 
 
+class UntrustedKeyError(SigningError):
+    """Подпись сделана ключом, которого нет среди доверенных (например, после ротации ключа CI)."""
+
+
 def _b64(data: bytes) -> str:
     return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
 
@@ -95,7 +99,7 @@ def _verify(token: str, keys: Mapping[str, Ed25519PublicKey], purpose: str) -> d
     kid = header["kid"]
     key = keys.get(kid) if isinstance(kid, str) else None
     if not isinstance(key, Ed25519PublicKey) or key_id(key) != kid:
-        raise SigningError("Недоверенный ключ JWS")
+        raise UntrustedKeyError("Недоверенный ключ JWS")
     body = _unb64(payload)
     try:
         key.verify(_unb64(signature), f"{protected}.{payload}".encode("ascii"))

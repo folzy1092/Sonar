@@ -1,4 +1,5 @@
 import hashlib
+import logging
 
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -7,7 +8,15 @@ from sonar import builds, update_keys, update_signing
 from sonar.api.updates import _update_scope
 from sonar.db import now_ms
 
-from test_builds import EXE, NOTES, TAGS, beta_headers, client, gh, pub
+from test_builds import EXE, IPA, NOTES, TAGS, beta_headers, client, gh, pub
+
+
+def known_build(con, platform, tag, published_at, version, build=None):
+    """Сборка, выпущенная до подписи: есть в `builds` (в dev — чтобы не стать текущей в release), записи в `update_artifacts` нет."""
+    con.execute(
+        "INSERT INTO builds (platform, channel, tag, version, build, notes_json, signature, file, size, sha256, "
+        "published_at, published_by, audience_json, minimum) VALUES (?, 'dev', ?, ?, ?, '{}', NULL, 'old', 1, 'x', ?, "
+        "'folzy', NULL, NULL)", (platform, tag, version, build, published_at))
 
 
 @pytest.fixture
@@ -21,12 +30,12 @@ def signed_releases(gh, monkeypatch):
     envelopes = {}
     download = gh.download
 
-    def add(tag, at, file=EXE):
+    def add(tag, at, file=EXE, platform="windows", signer=ci, raw=None):
         url = f"https://api.github.com/a/{tag}/artifact"
         gh.by_tag[tag]["assets"].append({"name": builds.ARTIFACT_SIGNATURE, "url": url})
-        envelopes[url] = update_signing.sign_artifact(
-            {"platform": "windows", "id": tag, "published_at": at,
-             "size": len(file), "sha256": hashlib.sha256(file).hexdigest()}, ci
+        envelopes[url] = raw if raw is not None else update_signing.sign_artifact(
+            {"platform": platform, "id": tag, "published_at": at,
+             "size": len(file), "sha256": hashlib.sha256(file).hexdigest()}, signer
         ).encode()
 
     async def download_asset(url, dest, limit=builds.MAX_BYTES):
@@ -48,6 +57,7 @@ def test_pinned_rollback_and_repeated_checks(client, con, tmp_path, gh, signed_r
     older = pub(con, tmp_path, gh, TAGS[0])
     pub(con, tmp_path, gh, TAGS[1])
     installed = "0.1.9"
+    known_build(con, "windows", f"windows-v{installed}", 500, installed)
     url = f"/api/updates/signed/windows/release.json?installed={installed}"
 
     def manifest():
@@ -80,6 +90,7 @@ def test_signed_feed_respects_account_and_channel(client, con, tmp_path, gh, sig
     pub(con, tmp_path, gh, TAGS[0])
     pub(con, tmp_path, gh, TAGS[1], "dev")
     installed = "0.1.0"
+    known_build(con, "windows", f"windows-v{installed}", 500, installed)
     url = f"/api/updates/signed/windows/dev.json?installed={installed}"
     guest = update_signing.verify_decision(client.get(url).json()["decision"], server, now_ms=now_ms())
     assert guest["artifact_id"] == TAGS[0]
@@ -106,3 +117,52 @@ def test_feed_does_not_offer_unsigned_release(client, con, tmp_path, gh, signed_
     pub(con, tmp_path, gh, TAGS[0])
     assert client.get("/api/updates/signed/windows/release.json?installed=0.1.0").status_code == 204
     assert client.get("/api/updates/windows/release.json").status_code == 200
+
+
+WINDOWS_CASES = ("windows", TAGS[1], 2000, "/api/updates/signed/windows/release.json?installed=",
+                 lambda con, n, at: known_build(con, "windows", f"windows-v{n}", at, n))
+IOS_CASES = ("ios", TAGS[4], 2000, "/api/updates/signed/ios/release.json?installed=",
+             lambda con, n, at: known_build(con, "ios", f"ios-build-{n}", at, "0.2.0", int(n)))
+
+
+@pytest.mark.parametrize("platform, tag, at, url, known, newer, unknown, older", [
+    (*WINDOWS_CASES, "0.1.12", "0.1.5", "0.1.9"),
+    (*IOS_CASES, "752", "700", "750"),
+])
+def test_normal_decision_never_rolls_back(client, con, tmp_path, gh, signed_releases,
+                                          platform, tag, at, url, known, newer, unknown, older):
+    add, _, server = signed_releases
+    file = EXE if platform == "windows" else IPA
+    add(tag, at, file=file, platform=platform)
+    pub(con, tmp_path, gh, tag)
+    known(con, newer, at + 1000)
+    known(con, older, at - 1000)
+
+    assert client.get(url + newer).status_code == 204       # установленная новее текущей подписанной
+    assert client.get(url + unknown).status_code == 204     # серверу неизвестна
+    response = client.get(url + older)                      # установленная старше — как раньше
+    assert response.status_code == 200
+    decision = update_signing.verify_decision(response.json()["decision"], server, now_ms=now_ms())
+    assert decision["artifact_id"] == tag and decision["mode"] == "normal"
+
+
+def test_import_with_untrusted_key_skips_signed_record(con, tmp_path, gh, signed_releases, caplog):
+    add, _, _ = signed_releases
+    add(TAGS[0], 1000, signer=Ed25519PrivateKey.generate())
+    with caplog.at_level(logging.WARNING, logger="sonar.builds"):
+        b = pub(con, tmp_path, gh, TAGS[0])
+    assert builds.file_path(tmp_path, b).read_bytes() == EXE
+    assert con.execute("SELECT COUNT(*) FROM update_artifacts WHERE tag = ?", (TAGS[0],)).fetchone()[0] == 0
+    warnings = [r for r in caplog.records if r.levelno == logging.WARNING and r.name == "sonar.builds"]
+    assert len(warnings) == 1 and "eyJ" not in warnings[0].getMessage()
+
+
+def test_import_with_bad_signature_from_trusted_key_is_rejected(con, tmp_path, gh, signed_releases):
+    add, _, _ = signed_releases
+    add(TAGS[0], 1000, file=b"other")                       # sha и size не совпадают с файлом
+    with pytest.raises(builds.BuildError, match="invalid_artifact_signature"):
+        pub(con, tmp_path, gh, TAGS[0])
+    add(TAGS[1], 1000, raw=b"not-a-jws")
+    with pytest.raises(builds.BuildError, match="invalid_artifact_signature"):
+        pub(con, tmp_path, gh, TAGS[1])
+    assert con.execute("SELECT COUNT(*) FROM update_artifacts").fetchone()[0] == 0

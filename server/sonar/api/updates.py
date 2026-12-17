@@ -244,6 +244,17 @@ def _installed_at(request: Request, platform: str, chan: str) -> int | None:
                 and builds.visible_to(b, uid, con)), default=None)
 
 
+def _installed_published_at(con, platform: str, tag: str) -> int | None:
+    """Дата выпуска установленной сборки: подписанная запись, иначе самая ранняя строка `builds` с этим тегом
+    (сборки до подписи в `update_artifacts` не попадают). `None` — сборка серверу неизвестна."""
+    row = con.execute("SELECT published_at FROM update_artifacts WHERE tag = ?", (tag,)).fetchone()
+    if row is not None:
+        return row["published_at"]
+    row = con.execute("SELECT MIN(published_at) AS at FROM builds WHERE platform = ? AND tag = ?",
+                      (platform, tag)).fetchone()
+    return row["at"]
+
+
 def _dates(request: Request, b: Build, chan: str) -> dict:
     result = {"published_at": b.published_at, "pinned": _selected(request, b, chan)}
     if "installed" in request.query_params:
@@ -317,9 +328,11 @@ async def signed_update(request: Request, platform: str, channel: str, installed
         revision = _signed_revision(st.con, scope, target)
         if b.tag == tag or (platform == "android" and int(installed) >= b.build):
             return Response(status_code=204, headers=SIGNED_CACHE)
-        built = st.con.execute("SELECT published_at FROM update_artifacts WHERE tag = ?", (tag,)).fetchone()
-        if not selected and built and built["published_at"] >= b.published_at:
-            return Response(status_code=204, headers=SIGNED_CACHE)
+        if not selected and platform != "android":
+            # Откат в обычном режиме не предлагаем; установленная сборка неизвестна серверу — тоже.
+            installed_at = _installed_published_at(st.con, platform, tag)
+            if installed_at is None or installed_at >= b.published_at:
+                return Response(status_code=204, headers=SIGNED_CACHE)
         mandatory = False
         if b.minimum is not None and not selected:
             if platform == "windows":

@@ -12,6 +12,7 @@ from __future__ import annotations
 import hashlib
 import html
 import json
+import logging
 import os
 import re
 import secrets
@@ -27,6 +28,8 @@ import aiohttp
 
 from . import subs, update_keys, update_signing
 from .db import kv_get, kv_set, now_ms, tx
+
+log = logging.getLogger("sonar.builds")
 
 REPO = "folzy1092/Sonar"
 API = f"https://api.github.com/repos/{REPO}"
@@ -655,6 +658,11 @@ async def publish(con: sqlite3.Connection, data_dir: Path, gh: GitHub, tag: str,
                     signed = update_signing.verify_artifact(envelope, keys)
                     if (signed["id"], signed["platform"], signed["sha256"], signed["size"]) != (tag, p.platform, sha256, size):
                         raise update_signing.SigningError("Не совпадают метаданные файла")
+            except update_signing.UntrustedKeyError:
+                # Ключ CI сменили, а доверенные ключи сервера ещё старые: выпуск не блокируем, но и подписанную
+                # запись не храним — строгие клиенты её не получат, переходные получат обычную ленту.
+                log.warning("Сборка %s подписана недоверенным ключом, подписанная запись не сохранена", tag)
+                signed = None
             except (UnicodeError, update_signing.SigningError):
                 raise BuildError("invalid_artifact_signature") from None
             (stage / ARTIFACT_SIGNATURE).unlink()
