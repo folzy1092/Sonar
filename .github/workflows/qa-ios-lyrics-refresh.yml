@@ -1,0 +1,44 @@
+name: QA iOS lyrics refresh
+
+on:
+  push:
+    branches: ["qa/ios-lyrics-refresh-checks"]
+    paths:
+      - ".github/workflows/qa-ios-lyrics-refresh.yml"
+      - "ios/**"
+
+permissions:
+  contents: read
+
+jobs:
+  fixture-tests:
+    runs-on: macos-15
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+        working-directory: ios
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Select Xcode and generate project
+        run: |
+          sudo xcode-select -s /Applications/Xcode_16.4.app || sudo xcode-select -s /Applications/Xcode_16.app
+          xcodebuild -version
+          command -v xcodegen || brew install xcodegen
+          xcodegen generate
+      - name: Run local synthetic lyrics store tests
+        run: |
+          dest=$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          devices = json.load(sys.stdin)["devices"]
+          udids = [d["udid"] for k, ds in sorted(devices.items(), reverse=True) if ".iOS-" in k for d in ds if d["name"].startswith("iPhone")]
+          if not udids:
+              sys.exit("No available iPhone simulator")
+          print(udids[0])')
+          xcodebuild test -project Sonar.xcodeproj -scheme Sonar -destination "id=$dest" \
+            -only-testing:SonarTests/LyricsStoreTests -parallel-testing-enabled NO CODE_SIGNING_ALLOWED=NO \
+            -derivedDataPath "$RUNNER_TEMP/sonar-lyrics-build" >"$RUNNER_TEMP/lyrics-tests.log" 2>&1 \
+            || { tail -n 160 "$RUNNER_TEMP/lyrics-tests.log"; exit 1; }
+          grep -E 'Test Case|Executed |TEST SUCCEEDED' "$RUNNER_TEMP/lyrics-tests.log"
