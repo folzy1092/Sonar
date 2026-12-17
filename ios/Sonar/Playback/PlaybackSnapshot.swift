@@ -47,11 +47,14 @@ struct PlaybackSnapshot: Equatable, Sendable {
         }
     }
 
-    /// Очередь бывает длинной (волна, «Авто похожие»): храним не больше 50 прошлых и 300 следующих.
-    func trimmed(past: Int = 50, ahead: Int = 300) -> PlaybackSnapshot {
+    /// Как на Windows и Android: до 2000 вхождений оставляем целиком. В длинной очереди
+    /// оставляем 50 прошлых и заполняем окно следующими; у конца добираем предыдущие.
+    func trimmed(limit: Int = 2000) -> PlaybackSnapshot {
         guard order.indices.contains(pos) else { return self }
-        let from = max(0, pos - past)
-        let to = min(order.count, pos + 1 + ahead)
+        let limit = max(1, min(2000, limit))
+        let past = min(50, (limit - 1) / 2)
+        let from = max(0, min(pos - past, order.count - limit))
+        let to = min(order.count, from + limit)
         let kept = Array(order[from ..< to])
         // переиндексируем: в списке только треки, которые остались в порядке (их взаимный порядок прежний)
         var remap: [Int: Int] = [:]
@@ -155,19 +158,49 @@ enum SnapshotCodec {
     /// Состояние плеера → тело (строка JSON). Пустая или битая очередь — nil (писать нечего). Окно вокруг текущего,
     /// позиция не дальше длины трека (AVPlayer иногда насчитывает больше — парсер такое отвергает).
     static func encode(_ snapshot: PlaybackSnapshot, account: String, seq: Int64, savedAt: Date) -> String? {
-        // индексы мимо списка — до `trimmed()`, он по ним ходит
-        guard !account.isEmpty, snapshot.current != nil,
-              snapshot.order.allSatisfy({ snapshot.tracks.indices.contains($0) }) else { return nil }
-        let trimmed = snapshot.trimmed()
-        guard let current = trimmed.current else { return nil }
+        try? encodeFitting(snapshot, account: account, seq: seq, savedAt: savedAt)
+    }
+
+    enum EncodingError: Error, Equatable { case invalidSnapshot, tooLarge }
+
+    /// nil — нет очереди; ошибка — запись не состоялась, старую ячейку не трогать.
+    /// На обычном пути кодируем один раз. Если тело не влезло, выбираем наибольшее
+    /// непрерывное окно вокруг текущего вхождения, помещающееся в те же 4 МиБ.
+    static func encodeFitting(_ snapshot: PlaybackSnapshot, account: String, seq: Int64, savedAt: Date) throws -> String? {
+        guard !account.isEmpty, !snapshot.order.isEmpty else { return nil }
+        // Границы проверяем до переиндексации; остальные правила — те же, что при чтении.
+        guard seq >= 0, snapshot.current != nil,
+              snapshot.order.allSatisfy({ snapshot.tracks.indices.contains($0) }) else { throw EncodingError.invalidSnapshot }
+        var whole = snapshot.trimmed()
+        whole.tracks = whole.tracks.map(sanitized)
+        guard let current = whole.current else { throw EncodingError.invalidSnapshot }
         let limit = current.durationMs > 0 ? Double(current.durationMs) / 1000 : .infinity
-        let position = trimmed.position.isFinite ? min(max(0, trimmed.position), limit) : 0
-        let body = Body(v: version, account: account, seq: seq, savedAt: Int64(savedAt.timeIntervalSince1970 * 1000),
-                        tracks: trimmed.tracks.map(sanitized), order: trimmed.order, pos: trimmed.pos, position: position,
-                        contextTitle: trimmed.context, shuffle: trimmed.shuffle, repeatMode: trimmed.repeatMode,
-                        autoRefs: trimmed.autoRefs, source: trimmed.source.rawValue)
-        guard let data = try? JSONEncoder().encode(body), data.count <= maxBodyBytes else { return nil }
-        return String(data: data, encoding: .utf8)
+        whole.position = whole.position.isFinite ? min(max(0, whole.position), limit) : 0
+        guard validated(whole) != nil else { throw EncodingError.invalidSnapshot }
+        let encoder = JSONEncoder()
+        let timestamp = Int64(savedAt.timeIntervalSince1970 * 1000)
+        func fitted(_ window: PlaybackSnapshot) throws -> String? {
+            let body = Body(v: version, account: account, seq: seq, savedAt: timestamp,
+                            tracks: window.tracks, order: window.order, pos: window.pos, position: window.position,
+                            contextTitle: window.context, shuffle: window.shuffle, repeatMode: window.repeatMode,
+                            autoRefs: window.autoRefs, source: window.source.rawValue)
+            let data = try encoder.encode(body)
+            return data.count <= maxBodyBytes ? String(decoding: data, as: UTF8.self) : nil
+        }
+        if let result = try fitted(whole) { return result }
+        var low = 1, high = whole.order.count - 1
+        var best: String?
+        while low <= high {
+            let mid = low + (high - low) / 2
+            if let result = try fitted(whole.trimmed(limit: mid)) {
+                best = result
+                low = mid + 1
+            } else {
+                high = mid - 1
+            }
+        }
+        guard let best else { throw EncodingError.tooLarge }
+        return best
     }
 
     /// Строка из хранилища → проверенный снимок. Не тот формат, чужой аккаунт, выход за границы, битый JSON — nil.

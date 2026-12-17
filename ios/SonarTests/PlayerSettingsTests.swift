@@ -101,6 +101,19 @@ final class PlayerSettingsTests: XCTestCase {
         XCTAssertEqual(QueueMath.removeUpcoming(order: order, pos: 1, offset: -1), order, "текущий не трогаем")
     }
 
+    func testToggleShuffleDoesNotReviveRemovedOccurrence() throws {
+        // [A, B, B, C]: удаляем только первое вхождение B; два B имеют одинаковый ref.
+        let tracks = ["A", "B", "B", "C"]
+        let afterRemoval = QueueMath.removeUpcoming(order: [0, 1, 2, 3], pos: 0, offset: 0)
+        let on = try XCTUnwrap(QueueMath.toggledOrder(afterRemoval, pos: 1, shuffle: true))
+        XCTAssertEqual(on.order.sorted(), [0, 2, 3])
+        XCTAssertEqual(on.order[on.pos], 2)
+        XCTAssertEqual(on.order.filter { tracks[$0] == "B" }.count, 1)
+        let off = try XCTUnwrap(QueueMath.toggledOrder(on.order, pos: on.pos, shuffle: false))
+        XCTAssertEqual(off.order, [0, 2, 3])
+        XCTAssertEqual(off.pos, 1)
+    }
+
     func testMoveUpcoming() {
         let order = [0, 1, 2, 3, 4]
         XCTAssertEqual(QueueMath.moveUpcoming(order: order, pos: 1, offset: 2, toEnd: false), [0, 1, 4, 2, 3], "следующим")
@@ -138,16 +151,16 @@ final class PlayerSettingsTests: XCTestCase {
         XCTAssertNil(broken.restored(.track))
     }
 
-    func testTrimKeepsWindowAroundCurrent() {
+    func testTrimKeepsQueueOf500AndItsCurrent() {
         let tracks = (0 ..< 500).map { track("sc:\($0)") }
         let long = PlaybackSnapshot(tracks: tracks, order: Array(0 ..< 500), pos: 200, position: 1, context: "Волна",
                                     shuffle: false, repeatMode: .off, autoRefs: ["sc:0", "sc:210"])
-        let trimmed = long.trimmed(past: 50, ahead: 100)
-        XCTAssertEqual(trimmed.order.count, 151)
-        XCTAssertEqual(trimmed.tracks.count, 151)
+        let trimmed = long.trimmed()
+        XCTAssertEqual(trimmed.order, long.order)
+        XCTAssertEqual(trimmed.tracks.count, 500)
         XCTAssertEqual(trimmed.current?.ref, "sc:200")
-        XCTAssertEqual(trimmed.tracks.first?.ref, "sc:150")
-        XCTAssertEqual(trimmed.autoRefs, ["sc:210"], "похожие за окном отпали")
+        XCTAssertEqual(trimmed.tracks.first?.ref, "sc:0")
+        XCTAssertEqual(trimmed.autoRefs, ["sc:0", "sc:210"])
     }
 
     func testSnapshotFileRoundTrip() throws {

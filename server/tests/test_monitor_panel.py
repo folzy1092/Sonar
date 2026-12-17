@@ -1,6 +1,11 @@
 import time
+from types import SimpleNamespace
 
-from sonar import monitoring
+import pytest
+
+from sonar import backup_jobs, monitoring
+from sonar.admin import monitor_view
+from sonar.db import kv_set
 from test_admin import app, client, logged_in
 
 
@@ -33,3 +38,53 @@ def test_monitor_auth_and_panel_with_samples(app, client, con):
     assert page.status_code == 200
     assert "Последний замер" in page.text and "Загрузки файлов" in page.text and "ГиБ" in page.text
     assert "Резервные копии" in page.text and "<svg" in page.text
+
+
+@pytest.mark.parametrize(
+    ("last_notified", "current", "label"),
+    [
+        (None, None, "Нет данных"),
+        ("stale", None, "Давно нет успешной копии"),  # состояние до обновления
+        ("ok", None, "Сохранена"),
+        ("ok", "stale", "Давно нет успешной копии"),  # новое уведомление не доставлено
+        ("stale", "ok", "Сохранена"),
+    ],
+)
+def test_monitor_backup_status(app, client, con, last_notified, current, label):
+    if last_notified is not None:
+        kv_set(con, backup_jobs.STATE, last_notified)
+    if current is not None:
+        kv_set(con, backup_jobs.CURRENT_STATE, current)
+    logged_in(client)
+
+    page = client.get("/admin/monitor")
+    assert page.status_code == 200
+    assert f"{label} · последняя копия" in page.text
+
+
+@pytest.mark.parametrize(
+    ("state", "verified_age", "overdue"),
+    [
+        ("ok", 9 * 86400, True),
+        ("retention_failed", 9 * 86400, True),
+        ("ok", 8 * 86400 + 1, True),
+        ("ok", 8 * 86400, False),
+        ("ok", None, False),
+        ("unconfigured", 9 * 86400, False),
+    ],
+)
+def test_monitor_verified_copy_age_is_separate_from_last_upload(app, client, con, monkeypatch, state, verified_age, overdue):
+    now = 1_800_000_000
+    monkeypatch.setattr(monitor_view, "time", SimpleNamespace(time=lambda: now))
+    kv_set(con, backup_jobs.CURRENT_STATE, state)
+    kv_set(con, backup_jobs.LAST, str(now - 3600))
+    if verified_age is not None:
+        kv_set(con, backup_jobs.VERIFIED, str(now - verified_age))
+    logged_in(client)
+
+    page = client.get("/admin/monitor")
+    assert page.status_code == 200
+    assert "Последняя проверенная копия" in page.text
+    assert ("Проверенная копия устарела." in page.text) is overdue
+    if state == "ok":
+        assert "Сохранена · последняя копия" in page.text
