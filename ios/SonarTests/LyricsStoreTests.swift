@@ -8,6 +8,7 @@ final class FakeLyricsProvider: LyricsProviding, @unchecked Sendable {
     var byTitle: [String: Lyrics] = [:]
     var annotations: [LyricsAnnotation] = []
     var failFind = false
+    var onFind: (@Sendable (LyricsQuery) async throws -> Lyrics?)?
     var translation: (lines: [String], source: String)?
     private var counts: [String: Int] = [:]
 
@@ -25,6 +26,7 @@ final class FakeLyricsProvider: LyricsProviding, @unchecked Sendable {
 
     func find(_ query: LyricsQuery) async throws -> Lyrics? {
         hit("find")
+        if let onFind { return try await onFind(query) }
         if failFind { throw LyricsSourceError(status: 503, message: "нет сети") }
         return byTitle[query.title]
     }
@@ -41,6 +43,26 @@ final class FakeLyricsProvider: LyricsProviding, @unchecked Sendable {
     }
 }
 
+private actor LyricsReloadGate {
+    private var released = false
+    private var waiter: CheckedContinuation<Void, Never>?
+    private(set) var started = false
+
+    func waitForResult(_ result: Lyrics) async -> Lyrics {
+        started = true
+        if !released {
+            await withCheckedContinuation { waiter = $0 }
+        }
+        return result
+    }
+
+    func release() {
+        released = true
+        waiter?.resume()
+        waiter = nil
+    }
+}
+
 @MainActor
 final class LyricsStoreTests: XCTestCase {
     private func sample(_ texts: [String] = ["Раз", "", "Два"]) -> Lyrics {
@@ -48,11 +70,13 @@ final class LyricsStoreTests: XCTestCase {
                synced: true, source: "lrclib")
     }
 
-    private func makeStore(_ provider: FakeLyricsProvider, dir: URL, liked: Set<String> = []) -> LyricsStore {
+    private func makeStore(_ provider: FakeLyricsProvider, dir: URL, liked: Set<String> = [],
+                           accountID: @escaping @MainActor () -> String? = { nil }) -> LyricsStore {
         let settings = SettingsStore(storage: UserDefaults(suiteName: "lyrics-\(UUID().uuidString)")!)
         return LyricsStore(provider: provider, cache: LyricsCache(directory: dir.appendingPathComponent("cache")),
                            pinned: LyricsCache(directory: dir.appendingPathComponent("pinned")),
-                           offsetsFile: dir.appendingPathComponent("offsets.json"), settings: settings, isLiked: { liked.contains($0) })
+                           offsetsFile: dir.appendingPathComponent("offsets.json"), settings: settings, isLiked: { liked.contains($0) },
+                           accountID: accountID)
     }
 
     /// Скачанный трек: текст рядом, переживает чистку кэша и в офлайне берётся без сети.
@@ -103,6 +127,122 @@ final class LyricsStoreTests: XCTestCase {
         await again.reload(for: track)
         XCTAssertEqual(again.lyrics?.lines.map(\.text), ["Новый"])
         XCTAssertEqual(provider.calls("find"), 2)
+    }
+
+    func testReloadMissOrErrorKeepsVisibleAndCachedText() async {
+        let dir = tempDirectory()
+        let provider = FakeLyricsProvider()
+        let store = makeStore(provider, dir: dir)
+        let track = makeTrack("sc:10", "Fixture")
+        let old = sample(["Старая тестовая строка"])
+        provider.byTitle[track.title] = old
+        await store.load(for: track)
+        store.mode = .lines
+        store.setOffset(1.5, for: track.ref)
+        let disk = LyricsCache(directory: dir.appendingPathComponent("cache"))
+        let before = try? Data(contentsOf: disk.file(for: track.ref))
+
+        provider.byTitle[track.title] = nil
+        await store.reload(for: track)
+        XCTAssertEqual(store.lyrics, old)
+        XCTAssertNil(store.failed)
+        XCTAssertEqual(try? Data(contentsOf: disk.file(for: track.ref)), before)
+
+        provider.onFind = { _ in throw LyricsSourceError(status: 401, message: "fixture") }
+        await store.reload(for: track)
+        XCTAssertEqual(store.lyrics, old)
+        XCTAssertNil(store.failed)
+        XCTAssertFalse(store.loading)
+        XCTAssertEqual(store.mode, .lines)
+        XCTAssertEqual(store.offset(for: track.ref), 1.5)
+        XCTAssertEqual(try? Data(contentsOf: disk.file(for: track.ref)), before)
+
+        await makeStore(provider, dir: dir).load(for: track)
+        XCTAssertEqual(provider.calls("find"), 3, "положительный кэш сохранился между запусками")
+    }
+
+    func testReloadReallySearchesPastDownloadedTextAndUpgradesToSynced() async {
+        let dir = tempDirectory()
+        let provider = FakeLyricsProvider()
+        let store = makeStore(provider, dir: dir)
+        let track = makeTrack("sc:11", "Fixture")
+        let old = Lyrics(lines: sample(["Тест без тайминга"]).lines, synced: false, source: Lyrics.genius)
+        provider.byTitle[track.title] = old
+        await store.pin(track)
+        try? FileManager.default.removeItem(at: dir.appendingPathComponent("cache"))
+        await store.load(for: track)
+
+        let fresh = sample(["Тест с таймингом"])
+        provider.byTitle[track.title] = fresh
+        await store.reload(for: track)
+        XCTAssertEqual(provider.calls("find"), 2)
+        XCTAssertEqual(store.lyrics, fresh)
+        let pinned = LyricsCache(directory: dir.appendingPathComponent("pinned"))
+        XCTAssertEqual(pinned.snapshot(track.ref), fresh)
+
+        provider.byTitle[track.title] = old
+        await store.reload(for: track)
+        XCTAssertEqual(store.lyrics, fresh, "не заменяем синхронный текст на обычный при промахе лучшего источника")
+        XCTAssertEqual(pinned.snapshot(track.ref), fresh)
+    }
+
+    func testReloadDoesNotOverwriteOwnOrUnknownSource() async {
+        for protectedSource in [LyricsServer.source, "fixture-import"] {
+            let dir = tempDirectory()
+            let provider = FakeLyricsProvider()
+            let store = makeStore(provider, dir: dir)
+            let track = makeTrack("sc:12", "Fixture")
+            let old = Lyrics(lines: sample(["Своя тестовая строка"]).lines, synced: false, source: protectedSource)
+            provider.byTitle[track.title] = old
+            await store.load(for: track)
+
+            provider.byTitle[track.title] = sample(["Внешняя тестовая строка"])
+            await store.reload(for: track)
+            XCTAssertEqual(store.lyrics, old)
+            let disk = LyricsCache(directory: dir.appendingPathComponent("cache"))
+            XCTAssertEqual(disk.snapshot(track.ref), old)
+        }
+    }
+
+    func testReloadDiscardsResultAfterSwitchingTrackOrAccount() async {
+        for switchTrack in [true, false] {
+            let dir = tempDirectory()
+            let provider = FakeLyricsProvider()
+            var account = "fixture-account-a"
+            let store = makeStore(provider, dir: dir, accountID: { account })
+            let oldTrack = makeTrack("sc:13", "Fixture")
+            let nextTrack = makeTrack("sc:14", "Fixture")
+            let old = sample(["Кэш старого трека"])
+            let next = sample(["Кэш нового трека"])
+            provider.byTitle[oldTrack.title] = old
+            await store.load(for: oldTrack)
+
+            let gate = LyricsReloadGate()
+            let fresh = sample(["Опоздавший результат"])
+            provider.onFind = { query in
+                if query.key == nextTrack.ref { return next }
+                return await gate.waitForResult(fresh)
+            }
+            let pending = Task { await store.reload(for: oldTrack) }
+            for _ in 0..<1_000 {
+                if await gate.started { break }
+                try? await Task.sleep(for: .milliseconds(2))
+            }
+            let started = await gate.started
+            XCTAssertTrue(started, "ручной поиск ждёт ответа")
+            if switchTrack {
+                await store.load(for: nextTrack)
+                XCTAssertEqual(store.trackRef, nextTrack.ref)
+            } else {
+                account = "fixture-account-b"
+            }
+            await gate.release()
+            await pending.value
+
+            XCTAssertEqual(store.lyrics, switchTrack ? next : old)
+            let disk = LyricsCache(directory: dir.appendingPathComponent("cache"))
+            XCTAssertEqual(disk.snapshot(oldTrack.ref), old)
+        }
     }
 
     /// Скачали трек без текста — текст, найденный позже, тоже ложится рядом с ним.

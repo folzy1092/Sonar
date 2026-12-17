@@ -7,7 +7,8 @@ import Observation
 @MainActor
 @Observable
 final class LyricsStore {
-    static let shared = LyricsStore()
+    static let shared = LyricsStore(accountID: { AccountStore.shared.user?.id },
+                                    isCurrent: { PlaybackEngine.shared.current?.ref == $0 })
 
     /// Текст для `trackRef`. nil — грузится или не найден (`loading` / `failed`).
     private(set) var lyrics: Lyrics?
@@ -61,12 +62,19 @@ final class LyricsStore {
     @ObservationIgnored private var serverTranslateOff = false
     /// Растёт при каждой смене трека — устаревшие ответы не применяются.
     @ObservationIgnored private var generation = 0
+    @ObservationIgnored private var refreshToken: Int?
+    @ObservationIgnored private let accountID: @MainActor () -> String?
+    @ObservationIgnored private let isCurrent: @MainActor (String) -> Bool
 
     /// `isLiked` — трек в Любимых (кэш у них живёт две недели). Без аргументов — общие хранилища приложения.
     init(provider: LyricsProviding = ServerFirstLyrics(), cache: LyricsCache = LyricsCache(), pinned: LyricsCache? = nil,
-         offsetsFile: URL? = nil, settings: SettingsStore? = nil, isLiked: ((String) -> Bool)? = nil) {
+         offsetsFile: URL? = nil, settings: SettingsStore? = nil, isLiked: ((String) -> Bool)? = nil,
+         accountID: @escaping @MainActor () -> String? = { nil },
+         isCurrent: @escaping @MainActor (String) -> Bool = { _ in true }) {
         self.provider = provider
         self.cache = cache
+        self.accountID = accountID
+        self.isCurrent = isCurrent
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? URL(fileURLWithPath: NSTemporaryDirectory())
         self.pinned = pinned ?? LyricsCache(directory: base.appendingPathComponent("Sonar/Downloads/lyrics", isDirectory: true))
@@ -85,17 +93,81 @@ final class LyricsStore {
     /// Текст трека: память → кэш → скачанное → сеть. Повторный вызов для того же трека — из памяти, без запроса.
     func load(for track: Track) async {
         if track.ref == trackRef, lyrics != nil || loading || failed != nil { return }
-        await show(track, refresh: false)
+        await show(track)
     }
 
-    /// «Найти заново»: мимо памяти и кэша.
+    /// «Найти заново»: ищем мимо кэшей, но меняем старый текст только после успешного поиска.
     func reload(for track: Track) async {
-        cache.remove(track.ref)
-        forget(track.ref)
-        inflight[track.ref]?.cancel()
-        inflight[track.ref] = nil
-        await provider.recheck(track.ref)
-        await show(track, refresh: true)
+        let ref = track.ref
+        guard trackRef == ref, isCurrent(ref), refreshToken != generation else { return }
+        let downloaded = Self.nonempty(pinned.snapshot(ref))
+        let previous = Self.nonempty(lyrics) ?? Self.nonempty(memory[ref] ?? nil)
+            ?? Self.nonempty(cache.snapshot(ref)) ?? downloaded
+        if let previous {
+            lyrics = previous
+            failed = nil
+        }
+        guard !OfflineFlag.isOn else { return }
+
+        generation += 1
+        let token = generation
+        let account = accountID()
+        refreshToken = token
+        loading = previous == nil
+        translating = false
+        defer {
+            if refreshToken == token { refreshToken = nil }
+            if generation == token { loading = false }
+        }
+
+        inflight.removeValue(forKey: ref)?.cancel()
+        await provider.recheck(ref)
+        guard generation == token, trackRef == ref, isCurrent(ref), account == accountID(),
+              !OfflineFlag.isOn, !Task.isCancelled else { return }
+        let result = try? await provider.find(LyricsQuery(track))
+        guard generation == token, trackRef == ref, isCurrent(ref), account == accountID(),
+              !OfflineFlag.isOn, !Task.isCancelled else { return }
+
+        guard let fresh = Self.nonempty(result),
+              Self.canRefresh(previous, with: fresh), Self.canRefresh(downloaded, with: fresh) else {
+            if previous == nil { failed = Self.notFound }
+            return
+        }
+        cache.put(ref, fresh)
+        if FileManager.default.fileExists(atPath: pinned.file(for: ref).path) { pinned.put(ref, fresh) }
+        remember(ref, fresh)
+        guard fresh != previous else { return }
+        notesCache[ref] = nil
+        translationCache = translationCache.filter { !$0.key.hasPrefix("\(ref)|") }
+        translitCache = translitCache.filter { !$0.key.hasPrefix("\(ref)|") }
+        notes = [:]
+        translation = [:]
+        transliteration = [:]
+        failed = nil
+        lyrics = fresh
+        loading = false
+        Task { await loadNotes(track, fresh, token: token) }
+        if let language = translationLanguage {
+            Task {
+                guard token == generation, translationLanguage == language else { return }
+                await translate(to: language, quiet: true)
+            }
+        }
+    }
+
+    private static func nonempty(_ lyrics: Lyrics?) -> Lyrics? {
+        guard let lyrics, lyrics.lines.contains(where: {
+            !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }) else { return nil }
+        return lyrics
+    }
+
+    private static func canRefresh(_ old: Lyrics?, with fresh: Lyrics) -> Bool {
+        guard let old else { return true }
+        // Собственный текст меняется только новым текстом Sonar. Неизвестный источник не подменяем.
+        if old.source == LyricsServer.source { return fresh.source == LyricsServer.source }
+        guard [Lyrics.lrclib, Lyrics.netease, Lyrics.genius].contains(old.source) else { return false }
+        return fresh.source == LyricsServer.source || !old.synced || fresh.synced
     }
 
     /// Подгрузить текст заранее (следующий трек очереди) — в память и кэш, на экран не выводится.
@@ -116,7 +188,7 @@ final class LyricsStore {
         transliteration = [:]
     }
 
-    private func show(_ track: Track, refresh: Bool) async {
+    private func show(_ track: Track) async {
         generation += 1
         let token = generation
         let ref = track.ref
@@ -153,6 +225,8 @@ final class LyricsStore {
     /// Память → кэш → скачанное → сеть (одновременные запросы одного трека — один поиск).
     private func fetch(_ track: Track) async throws -> Lyrics? {
         let ref = track.ref
+        // Предзагрузка/скачивание не запускают второй поиск, пока пользователь уже ищет этот текст.
+        if trackRef == ref, refreshToken == generation { return lyrics }
         if let hit = memory[ref] {
             touch(ref)
             if let hit { recheckOwn(track, cached: hit) }
@@ -180,7 +254,13 @@ final class LyricsStore {
         inflight[ref] = task
         defer { if inflight[ref] == task { inflight[ref] = nil } }
         let found = try await task.value
-        let saved = found?.lines.isEmpty == false ? found : nil
+        // Отменённый или заменённый запрос не должен записать результат поверх ручного поиска.
+        guard inflight[ref] == task else { throw CancellationError() }
+        let saved = Self.nonempty(found)
+        if saved == nil, let previous = Self.nonempty(cache.snapshot(ref)) {
+            remember(ref, previous)
+            return previous
+        }
         cache.put(ref, saved)
         if FileManager.default.fileExists(atPath: pinned.file(for: ref).path) { pinned.put(ref, saved) }
         remember(ref, saved)
@@ -190,12 +270,16 @@ final class LyricsStore {
     /// Свой текст могли добавить, поменять или снять в админке (PACK_1 §5): кэш показываем сразу, сверяем фоном.
     private func recheckOwn(_ track: Track, cached: Lyrics) {
         let ref = track.ref
-        guard !OfflineFlag.isOn, LyricsServer.recheckDue(last: ownChecked[ref], now: Date()) else { return }
+        guard !OfflineFlag.isOn, refreshToken != generation,
+              LyricsServer.recheckDue(last: ownChecked[ref], now: Date()) else { return }
         ownChecked[ref] = Date()
         let provider = provider
         let query = LyricsQuery(track)
+        let token = generation
+        let account = accountID()
         Task {
-            guard let fresh = await provider.recheckOwn(query, cached: cached) else { return }
+            guard let fresh = await provider.recheckOwn(query, cached: cached), generation == token,
+                  !OfflineFlag.isOn, account == accountID() else { return }
             let saved = fresh.lines.isEmpty ? nil : fresh
             cache.put(ref, saved)
             remember(ref, saved)
@@ -227,13 +311,6 @@ final class LyricsStore {
     private func touch(_ ref: String) {
         memoryOrder.removeAll { $0 == ref }
         memoryOrder.append(ref)
-    }
-
-    private func forget(_ ref: String) {
-        memory[ref] = nil
-        memoryOrder.removeAll { $0 == ref }
-        notesCache[ref] = nil
-        translationCache = translationCache.filter { !$0.key.hasPrefix("\(ref)|") }
     }
 
     // MARK: аннотации Genius
