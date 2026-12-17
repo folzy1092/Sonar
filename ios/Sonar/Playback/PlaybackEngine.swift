@@ -179,6 +179,7 @@ final class PlaybackEngine {
     @ObservationIgnored private var outgoing: (deck: AVQueuePlayer, start: Date, span: Double, gain: Double)?
     @ObservationIgnored private var fadeIn: (start: Date, span: Double)?
     @ObservationIgnored private var loadToken = 0
+    @ObservationIgnored private var loadIntent: PlaybackLoadIntent = .paused
     @ObservationIgnored private var retried = false
     /// Третья попытка: поток не открылся и со свежей ссылкой — берём попроще (mp3 вместо FLAC, SC без двойника).
     @ObservationIgnored private var safeRetried = false
@@ -379,6 +380,7 @@ final class PlaybackEngine {
         guard current != nil, !holdForUpdate else { return }
         touch()
         pausedOutsideRoom = false
+        loadIntent = .play
         if currentItem == nil {
             load(autoplay: true)
             return
@@ -392,6 +394,7 @@ final class PlaybackEngine {
     /// Пауза; идёт кроссфейд — уходящий трек замолкает сразу.
     func pause() {
         Journal.shared.action(.pause)
+        loadIntent = .paused
         pausedOutsideRoom = true
         stopOutgoing()
         // B уже текущий — довести переход сразу, иначе — часы перехода и B на паузу
@@ -643,7 +646,7 @@ final class PlaybackEngine {
         Journal.shared.action(.source)
         guard let track = current, track.ref == ref else { return }
         pendingStart = (track.ref, position)
-        load(autoplay: isPlaying || isLoading)
+        load(autoplay: loadIntent.autoplayForReload(isPlaying: isPlaying, isLoading: isLoading))
     }
 
     /// «Для этого трека»: включили — нынешний звук (и кривая эквалайзера) запоминается для трека; выключили —
@@ -900,6 +903,7 @@ final class PlaybackEngine {
         guard let track = current else { return }
         loadToken += 1
         let token = loadToken
+        loadIntent = PlaybackLoadIntent(autoplay: autoplay)
         if !fresh {
             retried = false
             safeRetried = false
@@ -960,9 +964,9 @@ final class PlaybackEngine {
                 }
                 self.updateFades()
                 RemovedTracks.shared.mark(track.ref, false)
-                self.startPushPending = autoplay
+                self.startPushPending = self.loadIntent.autoplay
                 self.saveSnapshot(force: true)
-                if autoplay, !self.holdForUpdate {
+                if self.loadIntent.autoplay, !self.holdForUpdate {
                     self.activateSession()
                     self.player.playImmediately(atRate: self.rate)
                 }
@@ -1028,15 +1032,15 @@ final class PlaybackEngine {
                         guard let track = self.current else { return }
                         if !self.retried {
                             self.retried = true
-                            self.load(autoplay: true, fresh: true)
+                            self.load(autoplay: self.loadIntent.autoplay, fresh: true)
                         } else if !self.safeRetried {
                             self.safeRetried = true
                             self.safeNext = true
-                            self.load(autoplay: true, fresh: true)
+                            self.load(autoplay: self.loadIntent.autoplay, fresh: true)
                         } else if !self.brokenTried {
                             self.brokenTried = true
                             self.brokenNext = true
-                            self.load(autoplay: true, fresh: true)
+                            self.load(autoplay: self.loadIntent.autoplay, fresh: true)
                         } else {
                             BackgroundHold.shared.end(&self.loadHold)
                             self.failed(track, item.error ?? ServiceError(message: "поток не открылся"))
@@ -1078,7 +1082,7 @@ final class PlaybackEngine {
         returnRef = nil
         fallbackShown = nil
         pendingStart = (track.ref, position)
-        load(autoplay: isPlaying || isLoading)
+        load(autoplay: loadIntent.autoplayForReload(isPlaying: isPlaying, isLoading: isLoading))
     }
 
     private func failed(_ track: Track, _ error: Error) {
@@ -1099,7 +1103,7 @@ final class PlaybackEngine {
         if let target = QueueMath.nextPos(pos, length: order.count, repeat: loopMode == .one ? .off : loopMode, manual: true),
            target != pos {
             pos = target
-            load(autoplay: true)
+            load(autoplay: loadIntent.autoplay)
         } else {
             failStreak = 0
         }
@@ -1260,6 +1264,7 @@ final class PlaybackEngine {
     private func advance(to next: Preloaded) {
         pos = next.pos
         loadToken += 1
+        loadIntent = .play
         retried = false
         safeRetried = false
         brokenTried = false
@@ -1299,6 +1304,7 @@ final class PlaybackEngine {
         switch end {
         case let .pause(target):
             sleep = nil
+            loadIntent = .paused
             blend.abort()
             dropPreload()
             if let target, target != pos {
@@ -1618,7 +1624,7 @@ final class PlaybackEngine {
             isPlaying = false
         case .ended?:
             defer { playingBeforeInterruption = false }
-            guard resume, playingBeforeInterruption, !holdForUpdate else { return }
+            guard resume, playingBeforeInterruption, loadIntent.autoplay, !holdForUpdate else { return }
             switch InterruptionMode.current(SettingsStore.shared) {
             case .pause:
                 return
@@ -2015,6 +2021,7 @@ final class PlaybackEngine {
     private func dropQueueInMemory() {
         restoredUntouched = false
         loadToken += 1
+        loadIntent = .paused
         blend.abort()
         dropPreload()
         stopOutgoing()

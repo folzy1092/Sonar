@@ -105,6 +105,20 @@ final class PlaybackExtrasTests: XCTestCase {
         XCTAssertEqual(QueueMath.naturalEnd(pos: 1, length: 3, repeat: .one, sleepAtEnd: minutes.isEndOfTrack), .replay)
     }
 
+    func testSleepPausedLoadDoesNotResumeDuringRecoveryOrSourceReload() {
+        var intent = PlaybackLoadIntent(autoplay: false)
+        XCTAssertFalse(intent.autoplay, "загрузка следующего после таймера на паузе")
+        XCTAssertFalse(intent.autoplayForReload(isPlaying: false, isLoading: true))
+        XCTAssertFalse(intent.autoplayForReload(isPlaying: true, isLoading: false), "запаздывающее состояние деки не включает звук")
+        intent = PlaybackLoadIntent(autoplay: intent.autoplay)
+        XCTAssertFalse(intent.autoplay, "повторы загрузки и переход при ошибке сохраняют паузу")
+        intent = .play
+        XCTAssertTrue(intent.autoplay, "явный Play отменяет паузу")
+        XCTAssertTrue(intent.autoplayForReload(isPlaying: false, isLoading: true), "обычная загрузка восстанавливается с автозапуском")
+        XCTAssertTrue(intent.autoplayForReload(isPlaying: true, isLoading: false))
+        XCTAssertFalse(intent.autoplayForReload(isPlaying: false, isLoading: false))
+    }
+
     func testSleepOptionsAndLabel() {
         XCTAssertEqual(SleepOption.all, [.minutes(15), .minutes(30), .minutes(45), .minutes(60), .minutes(90), .endOfTrack])
         XCTAssertEqual(Set(SleepOption.all.map(\.id)).count, SleepOption.all.count)

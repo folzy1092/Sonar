@@ -13,6 +13,19 @@ enum RepeatMode: String, Codable, Sendable {
     }
 }
 
+/// Намерение действует и после ошибок загрузки, пока пользователь не меняет его.
+enum PlaybackLoadIntent {
+    case play, paused
+
+    init(autoplay: Bool) { self = autoplay ? .play : .paused }
+
+    var autoplay: Bool { self == .play }
+
+    func autoplayForReload(isPlaying: Bool, isLoading: Bool) -> Bool {
+        autoplay && (isPlaying || isLoading)
+    }
+}
+
 /// Очередь без побочных эффектов — порт `windows/src/player/queue.ts` (с теми же тестами).
 /// Менять во всех местах: Windows (`queue.ts`), iOS (этот файл), Android (`playback/Queue.kt`).
 enum QueueMath {
