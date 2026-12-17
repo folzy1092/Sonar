@@ -13,10 +13,15 @@ import subprocess
 import time
 import zipfile
 import zlib
-from contextlib import closing
+from contextlib import ExitStack, closing, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from tempfile import TemporaryDirectory
+from tempfile import TemporaryDirectory, gettempdir
+
+try:
+    import fcntl
+except ImportError:  # Windows: обычная очистка TemporaryDirectory, без удаления брошенных каталогов.
+    fcntl = None
 
 from .support_store import EXT_MIME, FOLDER, MAX_FILE_BYTES, ORPHAN_TTL_MS
 
@@ -35,6 +40,9 @@ DIGEST = re.compile(r"[0-9a-f]{64}")
 LIVE_ATTACHMENTS = "expires_at > ? AND (ticket_id IS NOT NULL OR created_at > ?)"
 RUN_PREFIX = ".sonar-backup-"
 WORK_PREFIX = ".backup-"
+RESTORE_WORK_PREFIX = ".restore-sonar-"
+RESTORE_WORK_LEASE = ".sonar-restore-lease"
+RESTORE_WORK_MARK = b"sonar-restore-v1\n"
 STALE_WORKDIR_S = 2 * 3600
 # Кэши и данные мониторинга: после восстановления наполняются заново, в копию не входят.
 TRANSIENT_TABLES = (
@@ -408,15 +416,85 @@ def _decrypt(encrypted: Path, key: Path, zipped: Path) -> dict[str, int | str]:
         return meta
 
 
+def _restore_cleanup_available() -> bool:
+    # Не подменяем файловую блокировку эвристикой по PID или возрасту, если платформа её не поддерживает.
+    return fcntl is not None and shutil.rmtree.avoids_symlink_attacks
+
+
+def _remove_abandoned_restore_workdirs(parent: Path, max_age_s: float = STALE_WORKDIR_S) -> int:
+    """Чистим только приватные каталоги нашего формата с маркером и свободной блокировкой."""
+    if not _restore_cleanup_available():
+        return 0
+    removed = 0
+    deadline = time.time() - max_age_s
+    try:
+        parent_fd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY)
+    except OSError:
+        return 0
+    try:
+        scope = os.fstat(parent_fd)
+        # В чужом родителе без защиты нельзя надёжно привязать имя к проверенному каталогу.
+        if scope.st_uid not in (0, os.geteuid()) or (scope.st_mode & 0o022 and not scope.st_mode & stat.S_ISVTX):
+            return 0
+        for name in os.listdir(parent_fd):
+            if not name.startswith(RESTORE_WORK_PREFIX):
+                continue
+            try:
+                entry = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
+                if (not stat.S_ISDIR(entry.st_mode) or entry.st_uid != os.geteuid() or entry.st_mode & 0o077
+                        or entry.st_mtime > deadline):
+                    continue
+                work_fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent_fd)
+                try:
+                    if not os.path.samestat(os.fstat(work_fd), entry):
+                        continue
+                    lease_fd = os.open(RESTORE_WORK_LEASE, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=work_fd)
+                    with os.fdopen(lease_fd, "rb") as lease:
+                        marker = os.fstat(lease.fileno())
+                        if (not stat.S_ISREG(marker.st_mode) or marker.st_uid != os.geteuid() or marker.st_mode & 0o077
+                                or lease.read(len(RESTORE_WORK_MARK) + 1) != RESTORE_WORK_MARK):
+                            continue
+                        fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        if not os.path.samestat(os.stat(name, dir_fd=parent_fd, follow_symlinks=False), entry):
+                            continue
+                        shutil.rmtree(name, dir_fd=parent_fd)
+                        removed += 1
+                finally:
+                    os.close(work_fd)
+            except OSError:
+                continue  # нет маркера, идёт восстановление или каталог уже исчез
+    except OSError:
+        pass  # уборка не должна мешать проверке самой копии
+    finally:
+        os.close(parent_fd)
+    return removed
+
+
+@contextmanager
+def _restore_workdir(parent: Path):
+    _remove_abandoned_restore_workdirs(parent)
+    # Временный каталог убирается раньше закрытия файла блокировки.
+    with ExitStack() as leases, TemporaryDirectory(prefix=RESTORE_WORK_PREFIX, dir=parent) as work:
+        stage = Path(work)
+        if _restore_cleanup_available():
+            try:
+                fd = os.open(stage / RESTORE_WORK_LEASE, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                lease = leases.enter_context(os.fdopen(fd, "wb", buffering=0))
+                fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                lease.write(RESTORE_WORK_MARK)
+            except OSError:
+                pass  # без целой метки автоматическая очистка никогда не возьмёт этот каталог
+        yield stage
+
+
 def verify_restore(encrypted: Path, identity: Path, output: Path | None = None) -> BackupMetadata:
     """Проверяет и при необходимости восстанавливает в новый каталог. Не запускает приложение и не ходит в сеть."""
     started = time.monotonic()
     if output is not None and (output.exists() or output.is_symlink()):
         raise BackupError("output_exists")
     try:
-        parent = output.parent if output is not None else None
-        with TemporaryDirectory(prefix=".restore-", dir=parent) as work:
-            stage = Path(work)
+        parent = output.parent if output is not None else Path(gettempdir())
+        with _restore_workdir(parent) as stage:
             key = stage / "identity"
             fd = os.open(key, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
             with os.fdopen(fd, "wb") as stream:
