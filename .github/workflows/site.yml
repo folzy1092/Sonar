@@ -16,7 +16,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: site
@@ -24,6 +24,9 @@ concurrency:
 
 jobs:
   build:
+    if: github.ref == 'refs/heads/main'
+    permissions:
+      contents: write
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -62,3 +65,34 @@ jobs:
           gh release upload site-latest ../site.tar.gz --clobber
           gh release edit site-latest --latest=false \
             --notes "Служебный релиз: архив собранного сайта из ${GITHUB_SHA::7}. Сервер забирает его при перезапуске."
+
+  preview:
+    if: github.ref != 'refs/heads/main'
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: site
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: site/package-lock.json
+
+      - run: npm ci
+
+      # типы TS и .astro (astro check)
+      - run: npm run check
+
+      # тесты сверяют цены с windows/src/lib/subscription.ts и переводы en / uk
+      - run: npm test
+
+      # карточки превью страниц (pages/og) рисует sharp системным шрифтом — DejaVu с кириллицей
+      - run: fc-list | grep -qi "DejaVu Sans" || (sudo apt-get update -qq && sudo apt-get install -y -qq fonts-dejavu-core)
+      - run: npm run build
