@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { Track } from './api'
 import {
+  applyQueueControl,
   buildState,
   likeNeedsToggle,
   parseCommand,
@@ -126,4 +127,31 @@ it('лайк переключается только когда нужно', () 
   expect(likeNeedsToggle(false, undefined)).toBe(true)
   expect(likeNeedsToggle(true, true)).toBe(false)
   expect(likeNeedsToggle(true, false)).toBe(true)
+})
+
+describe('команды режимов очереди', () => {
+  it('принимает только два новых действия без дополнительных полей, не меняет старые команды', () => {
+    expect(parseCommand({ type: 'queue_cycle_repeat' })).toEqual({ type: 'queue_cycle_repeat' })
+    expect(parseCommand({ type: 'queue_toggle_shuffle' })).toEqual({ type: 'queue_toggle_shuffle' })
+    expect(parseCommand({ type: 'queue_cycle_repeat', value: 'all' })).toBeNull()
+    expect(parseCommand({ type: 'queue_toggle_shuffle', device_id: 'p2' })).toBeNull()
+    expect(parseCommand({ type: 'next' })).toEqual({ type: 'next' })
+  })
+
+  it('вызывает те же методы плеера и отправляет их текущие режимы в обычном снимке', () => {
+    const calls: string[] = []
+    const player = {
+      repeat: 'off' as PlayerSnapshot['repeat'],
+      shuffle: false,
+      cycleRepeat() { calls.push('cycle'); this.repeat = 'all' },
+      toggleShuffle() { calls.push('shuffle'); this.shuffle = !this.shuffle },
+    }
+    const before = buildState(snap(), 1000)
+    applyQueueControl('queue_cycle_repeat', player)
+    applyQueueControl('queue_toggle_shuffle', player)
+    expect(calls).toEqual(['cycle', 'shuffle'])
+    const after = buildState(snap({ repeat: player.repeat, shuffle: player.shuffle }), 1100)
+    expect(shouldSend(after, before, 1100)).toBe(true)
+    expect(after).toEqual({ ...before, position_at: 1100, repeat: 'all', shuffle: true })
+  })
 })

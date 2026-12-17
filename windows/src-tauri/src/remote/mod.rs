@@ -161,6 +161,16 @@ impl Remote {
       Incoming::Ping => Some(protocol::pong(re)),
       Incoming::Hello { .. } | Incoming::Pair { .. } => Some(protocol::error("already_paired", re)),
       Incoming::Command(c) => {
+        // Не принимать новые команды после выключения пульта или отзыва привязки,
+        // даже если сокет ещё заканчивает отправку bye.
+        if c.changes_queue_modes() {
+          let mut g = self.inner.lock().unwrap();
+          if g.running.is_none() || !g.vault().has(device_id) {
+            return Some(protocol::error("not_paired", re));
+          }
+          let _ = self.app.emit("remote-command", &c);
+          return None;
+        }
         let _ = self.app.emit("remote-command", &c);
         None
       }

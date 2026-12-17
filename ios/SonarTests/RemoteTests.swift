@@ -54,6 +54,16 @@ final class RemoteTests: XCTestCase {
                        #"{"body":{"ms":61000},"id":"i5","type":"seek","v":1}"#)
     }
 
+    func testQueueControlCommandsHaveNoBody() {
+        XCTAssertEqual(RemoteOutgoing.command(.cycleRepeat).encoded(id: "i6"),
+                       #"{"id":"i6","type":"queue_cycle_repeat","v":1}"#)
+        XCTAssertEqual(RemoteOutgoing.command(.toggleShuffle).encoded(id: "i7"),
+                       #"{"id":"i7","type":"queue_toggle_shuffle","v":1}"#)
+        XCTAssertTrue(RemoteCommand.cycleRepeat.requiresQueueControls)
+        XCTAssertTrue(RemoteCommand.toggleShuffle.requiresQueueControls)
+        XCTAssertFalse(RemoteCommand.next.requiresQueueControls)
+    }
+
     func testCommandTypes() {
         XCTAssertEqual(RemoteCommand.toggle.type, "toggle")
         XCTAssertEqual(RemoteCommand.prev.type, "prev")
@@ -108,6 +118,23 @@ final class RemoteTests: XCTestCase {
     func testDecodePaired() throws {
         let text = #"{"v":1,"type":"paired","body":{"pc":{"id":"pc-1","name":"PC"},"key":"\#(key)"}}"#
         XCTAssertEqual(try RemoteProtocol.decode(text).message, .paired(RemotePCInfo(id: "pc-1", name: "PC"), key: key))
+    }
+
+    func testQueueControlsRequireHandshakeCapability() throws {
+        let old = #"{"v":1,"type":"welcome","body":{"pc":{"id":"pc-1"}}}"#
+        let otherFeature = #"{"v":1,"type":"welcome","body":{"pc":{"id":"pc-1"},"features":["future"]}}"#
+        let malformed = #"{"v":1,"type":"welcome","body":{"pc":{"id":"pc-1"},"features":"queue_controls_v1"}}"#
+        for text in [old, otherFeature, malformed] {
+            guard case let .welcome(pc) = try RemoteProtocol.decode(text).message else { return XCTFail("не welcome") }
+            XCTAssertFalse(pc.supportsQueueControls)
+        }
+        let welcome = #"{"v":1,"type":"welcome","body":{"pc":{"id":"pc-1"},"features":["future","queue_controls_v1"]}}"#
+        guard case let .welcome(pc) = try RemoteProtocol.decode(welcome).message else { return XCTFail("не welcome") }
+        XCTAssertTrue(pc.supportsQueueControls)
+        let paired = #"{"v":1,"type":"paired","body":{"pc":{"id":"pc-1"},"key":"\#(key)","features":["queue_controls_v1"]}}"#
+        guard case let .paired(newPC, receivedKey) = try RemoteProtocol.decode(paired).message else { return XCTFail("не paired") }
+        XCTAssertEqual(receivedKey, key)
+        XCTAssertTrue(newPC.supportsQueueControls)
     }
 
     func testDecodePairedRejectsBadKey() {

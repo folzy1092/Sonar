@@ -182,15 +182,13 @@ struct RemotePlayerView: View {
     private func controls(_ state: RemoteState?) -> some View {
         let playing = state?.playing ?? false
         let repeatMode = state?.repeatMode ?? .off
-        return HStack {
-            // повтор и перемешивание меняют на ПК — здесь только видно, что включено
-            SonarIcon(repeatMode == .one ? .repeatOne : .repeatAll, size: 24)
-                .foregroundStyle(repeatMode == .off ? Theme.textTertiary : Theme.accent)
-                .accessibilityLabel(repeatMode == .off ? t("Повтор выключен") : t("Повтор включён"))
-            Spacer()
+        return HStack(spacing: 0) {
+            queueControl(.cycleRepeat, icon: repeatMode == .one ? .repeatOne : .repeatAll, selected: repeatMode != .off,
+                         title: repeatMode == .off ? t("Повтор выключен") : t("Повтор включён"))
+            Spacer(minLength: 0)
             Button { remote.send(.prev) } label: { SonarIcon(.prev, filled: true, size: 30) }
                 .accessibilityLabel(t("Предыдущий"))
-            Spacer()
+            Spacer(minLength: 0)
             Button { remote.send(.toggle) } label: {
                 SonarIcon(playing ? .pause : .play, filled: true, size: 34)
                     .contentTransition(.opacity)
@@ -200,13 +198,12 @@ struct RemotePlayerView: View {
                     .shadow(color: Theme.glow.opacity(0.4), radius: 16, y: 4)
             }
             .accessibilityLabel(playing ? t("Пауза") : t("Играть"))
-            Spacer()
+            Spacer(minLength: 0)
             Button { remote.send(.next) } label: { SonarIcon(.next, filled: true, size: 30) }
                 .accessibilityLabel(t("Следующий"))
-            Spacer()
-            SonarIcon(.shuffle, size: 24)
-                .foregroundStyle(state?.shuffle == true ? Theme.accent : Theme.textTertiary)
-                .accessibilityLabel(state?.shuffle == true ? t("Перемешивание включено") : t("Перемешивание выключено"))
+            Spacer(minLength: 0)
+            queueControl(.toggleShuffle, icon: .shuffle, selected: state?.shuffle == true,
+                         title: state?.shuffle == true ? t("Перемешивание включено") : t("Перемешивание выключено"))
         }
         .foregroundStyle(Theme.text)
         .buttonStyle(PressableStyle(scale: 0.88))
@@ -216,6 +213,21 @@ struct RemotePlayerView: View {
         .disabled(!remote.isConnected)
         .opacity(remote.isConnected ? 1 : 0.6)
         .animation(Motion.spring, value: playing)
+    }
+
+    @ViewBuilder
+    private func queueControl(_ command: RemoteCommand, icon: IconName, selected: Bool, title: String) -> some View {
+        let image = SonarIcon(icon, size: 24)
+            .foregroundStyle(selected ? Theme.accent : Theme.textTertiary)
+            .frame(width: 44, height: 44)
+            .contentShape(Rectangle())
+        if remote.canChangeQueueControls {
+            Button { remote.send(command) } label: { image }
+                .accessibilityLabel(title)
+        } else {
+            // Старый ПК — те же индикаторы, но без отправки неподдерживаемой команды.
+            image.accessibilityElement(children: .ignore).accessibilityLabel(title)
+        }
     }
 
     private func volumeRow(_ state: RemoteState?) -> some View {

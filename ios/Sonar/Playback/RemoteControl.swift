@@ -42,6 +42,8 @@ final class RemoteControl {
     private(set) var rttMs: Double?
     @ObservationIgnored private var pingSentAt: Date?
     var isConnected: Bool { phase == .connected }
+    private var pcSupportsQueueControls = false
+    var canChangeQueueControls: Bool { isConnected && !measuring && pcSupportsQueueControls }
     var pcName: String { state?.device?.name ?? target?.name ?? "" }
 
     @ObservationIgnored private var browser: RemoteBrowser?
@@ -133,6 +135,7 @@ final class RemoteControl {
     // MARK: - Команды
 
     func send(_ command: RemoteCommand) {
+        guard !command.requiresQueueControls || canChangeQueueControls else { return }
         guard isConnected, let connection else {
             if target != nil { PlaybackEngine.shared.message = t("Нет связи с {name}", ["name": pcName]) }
             return
@@ -203,6 +206,7 @@ final class RemoteControl {
     }
 
     private func disconnect() {
+        pcSupportsQueueControls = false
         pingTask?.cancel()
         pingTask = nil
         rttMs = nil
@@ -256,6 +260,7 @@ final class RemoteControl {
         // без входа в аккаунт синк идёт с этим ПК (SyncService → LANSyncTransport)
         RemoteSyncPC.save(RemoteSyncPC(id: pc.id, name: pc.name))
         SyncService.shared.start()
+        pcSupportsQueueControls = pc.supportsQueueControls
         phase = .connected
         retries = 0
         codeError = nil

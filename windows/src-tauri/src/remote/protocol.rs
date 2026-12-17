@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Версия протокола: несовместимая правка формата — новая версия.
 pub const VERSION: u32 = 1;
+const QUEUE_CONTROLS_FEATURE: &str = "queue_controls_v1";
 /// Сколько треков «Далее» уходит в `state`.
 pub const QUEUE_LIMIT: usize = 50;
 /// Самое длинное сообщение с телефона (трек с обложкой и артистами — пара килобайт).
@@ -122,6 +123,8 @@ pub enum Command {
   Toggle,
   Next,
   Prev,
+  QueueCycleRepeat,
+  QueueToggleShuffle,
   Seek {
     ms: u64,
   },
@@ -156,6 +159,13 @@ pub enum Command {
   QueuePlayIndex {
     index: usize,
   },
+}
+
+impl Command {
+  /// Режимы очереди доступны только при активном пульте и действующей привязке.
+  pub fn changes_queue_modes(&self) -> bool {
+    matches!(self, Self::QueueCycleRepeat | Self::QueueToggleShuffle)
+  }
 }
 
 // ——— разбор ———
@@ -213,6 +223,12 @@ fn parse_body(kind: &str, body: &Value) -> Result<Incoming, ParseError> {
     "toggle" => cmd(Command::Toggle),
     "next" => cmd(Command::Next),
     "prev" => cmd(Command::Prev),
+    "queue_cycle_repeat" | "queue_toggle_shuffle" => {
+      if !body.is_null() && !body.as_object().is_some_and(Map::is_empty) {
+        return Err(ParseError::BadBody("queue_mode"));
+      }
+      cmd(if kind == "queue_cycle_repeat" { Command::QueueCycleRepeat } else { Command::QueueToggleShuffle })
+    }
     "seek" => {
       let ms = body.get("ms").and_then(Value::as_f64).filter(|m| m.is_finite() && *m >= 0.0).ok_or(ParseError::BadBody("ms"))?;
       cmd(Command::Seek { ms: (ms as u64).min(MAX_SEEK_MS) })
@@ -365,12 +381,12 @@ pub struct PcInfo {
 }
 
 pub fn welcome(pc: &PcInfo, re: Option<&str>) -> String {
-  message("welcome", json!({ "pc": pc }), re)
+  message("welcome", json!({ "pc": pc, "features": [QUEUE_CONTROLS_FEATURE] }), re)
 }
 
 /// Привязка прошла: постоянный ключ — телефон кладёт его в Keychain. Ключ живёт только в этом ответе.
 pub fn paired(pc: &PcInfo, key: &str, re: Option<&str>) -> String {
-  message("paired", json!({ "pc": pc, "key": key }), re)
+  message("paired", json!({ "pc": pc, "key": key, "features": [QUEUE_CONTROLS_FEATURE] }), re)
 }
 
 pub fn error(code: &str, re: Option<&str>) -> String {
@@ -430,6 +446,42 @@ mod tests {
       Incoming::Sync(r) => Ok(r),
       other => panic!("не синк: {other:?}"),
     }
+  }
+
+  #[test]
+  fn queue_mode_commands_have_no_payload_and_keep_existing_envelope() {
+    for (name, action) in [
+      ("queue_cycle_repeat", Command::QueueCycleRepeat),
+      ("queue_toggle_shuffle", Command::QueueToggleShuffle),
+    ] {
+      for body in [Value::Null, json!({})] {
+        assert_eq!(cmd(name, body).unwrap(), action);
+      }
+      let no_body = json!({ "v": 1, "type": name, "id": "m1" }).to_string();
+      assert_eq!(parse(&no_body).unwrap().1, Incoming::Command(action.clone()));
+      assert_eq!(serde_json::to_value(&action).unwrap(), json!({ "type": name }));
+      assert!(action.changes_queue_modes());
+      for body in [json!({"value": true}), json!(false), json!([])] {
+        assert_eq!(cmd(name, body).unwrap_err(), ParseError::BadBody("queue_mode"));
+      }
+    }
+    assert_eq!(cmd("next", Value::Null).unwrap(), Command::Next);
+    assert!(!Command::Next.changes_queue_modes());
+  }
+
+  #[test]
+  fn queue_capability_augments_both_successful_handshakes() {
+    let pc = PcInfo { id: "p1".into(), name: "Test PC".into() };
+    let messages = [welcome(&pc, Some("m1")), paired(&pc, "test-fixture-key", Some("m1"))];
+    for message in messages {
+      let env: Envelope = serde_json::from_str(&message).unwrap();
+      assert_eq!(env.v, 1);
+      assert_eq!(env.re.as_deref(), Some("m1"));
+      assert_eq!(env.body["pc"], json!({ "id": "p1", "name": "Test PC" }));
+      assert_eq!(env.body["features"], json!([QUEUE_CONTROLS_FEATURE]));
+    }
+    let old: Envelope = serde_json::from_str(r#"{"v":1,"type":"welcome","id":"p0","body":{"pc":{"id":"p1","name":"Old PC"}}}"#).unwrap();
+    assert!(old.body.get("features").is_none());
   }
 
   #[test]
