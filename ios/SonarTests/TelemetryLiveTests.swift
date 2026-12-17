@@ -182,6 +182,89 @@ final class TelemetryLiveTests: XCTestCase {
         XCTAssertEqual(live.store?["2026-12-13"]?.blend.last?.fallback, true)
     }
 
+    func testBlendClockDiagnosticUsesTheSameConsentAndNeverSerializesTheTrackReferences() throws {
+        let env = Env()
+        let live = env.make()
+        var measured = stat
+        measured.bClockStall = true
+        let done = BlendDone(from: "sc:syntheticA", to: "ym:syntheticB", kind: .bass, stat: measured)
+
+        env.enabled = false
+        live.blendDone(done)
+        env.enabled = true
+        env.signedIn = false
+        live.blendDone(done)
+        XCTAssertNil(live.store)
+        env.signedIn = true
+        live.blendDone(done)
+        live.blendFallback(measured)
+        let disk = try Data(contentsOf: env.file)
+        XCTAssertFalse(String(decoding: disk, as: UTF8.self).contains("synthetic"))
+        let roundTrip = try XCTUnwrap(DailySummary.parseStore(disk)["2026-12-13"]?.blend)
+        XCTAssertEqual(roundTrip.map(\.bClockStall), [true, nil])
+        XCTAssertEqual(roundTrip.map(\.fallback), [false, true])
+    }
+
+    func testBlendDiagnosticsOnNewAndOldServerKeepTheOriginalSummary() async throws {
+        var measured = stat
+        measured.bClockStall = false
+        let entry = DailySummary.blendEntry(measured, fallback: false)
+        let body = SummaryBody(appVersion: "1.1.0", day: "2026-12-12", blend: [entry])
+        let diag = "POST /telemetry/daily/blend-diagnostics"
+        let legacy = "POST /telemetry/daily"
+        let base = URL(string: "https://sonar.example/api")!
+
+        let new = FakeAPI()
+        new.on(diag, 204, "")
+        try await TelemetryLive.sendSummary(body, client: APIClient(base: base, fetch: new.fetch))
+        XCTAssertEqual(new.count(diag), 1)
+        XCTAssertEqual(new.count(legacy), 0)
+        XCTAssertEqual(new.body(diag), try JSONValue(data: APIClient.encoder.encode(body)))
+
+        let old = FakeAPI()  // неизвестный путь отдаёт именно JSON-ошибку Sonar `not_found`
+        old.on(legacy, 204, "")
+        try await TelemetryLive.sendSummary(body, client: APIClient(base: base, fetch: old.fetch))
+        XCTAssertEqual(old.count(diag), 1)
+        XCTAssertEqual(old.count(legacy), 1)
+        XCTAssertEqual(old.body(legacy), try JSONValue(data: APIClient.encoder.encode(body.withoutBlendDiagnostics())))
+        guard case let .object(legacyBody)? = old.body(legacy), case let .array(blends)? = legacyBody["blend"],
+              case let .object(row)? = blends.first else { return XCTFail("нет строки сводки") }
+        XCTAssertNil(row["b_clock_stall"])
+        XCTAssertEqual(row["fallback"], .bool(false))
+
+        let knownLegacy = FakeAPI()
+        knownLegacy.on(legacy, 204, "")
+        try await TelemetryLive.sendSummary(body.withoutBlendDiagnostics(), client: APIClient(base: base, fetch: knownLegacy.fetch))
+        XCTAssertEqual(knownLegacy.count(diag), 0)
+        XCTAssertEqual(knownLegacy.count(legacy), 1)
+    }
+
+    func testBlendDiagnosticsNeverRetriesAsLegacyAfterAnAmbiguousResponse() async {
+        var measured = stat
+        measured.bClockStall = true
+        let entry = DailySummary.blendEntry(measured, fallback: false)
+        let body = SummaryBody(appVersion: "1.1.0", day: "2026-12-12", blend: [entry])
+        let diag = "POST /telemetry/daily/blend-diagnostics"
+        let legacy = "POST /telemetry/daily"
+        let base = URL(string: "https://sonar.example/api")!
+        for status in [404, 502, 0] {
+            let api = FakeAPI()
+            api.on(diag, status == 0 ? 204 : status, "<html>Unknown</html>")
+            let client = APIClient(base: base, fetch: { request in
+                let response = try await api.fetch(request)
+                if status == 0 { throw URLError(.timedOut) }  // мог потеряться ответ уже после записи
+                return response
+            })
+            do {
+                try await TelemetryLive.sendSummary(body, client: client)
+                XCTFail("Сводка не должна считаться доставленной: \(status)")
+            } catch {
+                XCTAssertEqual(api.count(diag), 1)
+                XCTAssertEqual(api.count(legacy), 0, "Нельзя посылать старый вариант при неопределённом исходе")
+            }
+        }
+    }
+
     func testFlushSendsFinishedDaysAndKeepsToday() async {
         let env = Env()
         let live = env.make()

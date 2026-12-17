@@ -252,6 +252,8 @@ final class BlendController {
         var lastCorrAt = -Double.infinity
         var watchA = Watch()
         var watchB = Watch()
+        /// Флаг от существующего наблюдателя хода B до передачи, не детектор тишины.
+        var bClockStall: Bool?
         /// Журнал перехода (docs/BLEND_DIAG.md): когда начали грузить B, началось ли наложение, когда писали прогресс.
         var prerollAt = 0.0
         var crossfadeStarted = false
@@ -896,10 +898,15 @@ final class BlendController {
         let windowStart = w.t0
         w.t0 = now
         w.pos0 = pos
+        let rate = deck.rate
+        let slow = grown < Self.stallRatio * dt * rate
+        if name == "B", grown.isFinite, grown >= 0, dt.isFinite, rate.isFinite, rate > 0 {
+            l.bClockStall = l.bClockStall == true || slow
+        }
         if grown < 0 {
             // перемотка назад — не остановка
             closeStall(&w, name, deck, l, endAt: windowStart)
-        } else if grown < Self.stallRatio * dt * deck.rate {
+        } else if slow {
             if w.since == nil { w.since = windowStart }
         } else {
             closeStall(&w, name, deck, l, endAt: windowStart)
@@ -933,7 +940,9 @@ final class BlendController {
         l.promoted = true
         l.promoteAt = host.now()
         phase = .promoting
-        done = BlendDone(from: pair.a, to: pair.b, kind: pair.plan.kind, stat: Self.stat(of: pair.plan, pair.anA, pair.anB))
+        var stat = Self.stat(of: pair.plan, pair.anA, pair.anB)
+        stat.bClockStall = l.bClockStall
+        done = BlendDone(from: pair.a, to: pair.b, kind: pair.plan.kind, stat: stat)
         // B уже звучит — в снимке его `state` и `vol`
         event("PROMOTE_NEW_DECK_ACTIVATED")
         let switchStart = host.now()
