@@ -13,6 +13,7 @@
   import { deviceIcon } from '../../lib/device-icon'
   import { slide } from '../../lib/motion'
   import { dateLong } from '../../lib/format'
+  import { stripBuild } from '../../lib/update-core'
   import { t } from '../../lib/i18n.svelte'
 
   const user = $derived(account.user)
@@ -259,7 +260,7 @@
                 <b>{d.name}{#if d.current}<em>{t('это устройство')}</em>{/if}</b>
               {/if}
               <small>
-                {[d.os, d.app_version ? `Sonar ${d.app_version}` : null].filter(Boolean).join(' · ')}
+                {[d.os, d.app_version ? `Sonar ${d.platform === 'windows' ? stripBuild(d.app_version) : d.app_version}` : null].filter(Boolean).join(' · ')}
                 · {t('вход {date}', { date: day(d.created_at) })}
               </small>
             </span>

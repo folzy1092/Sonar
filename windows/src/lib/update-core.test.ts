@@ -249,6 +249,17 @@ describe('«Что нового» накопительно (общий прим�
 })
 
 describe('история с сервера (общий пример с iPhone — update-history.fixture.json)', () => {
+  it('технические идентификаторы сборок защищены от форматирования в истории', () => {
+    const notes = { sections: { fixed: ['Исправлено'] } }
+    const log = parseServerHistory({ items: [
+      { version: '1.1.0+423', build: 423, published_at: 300, ...notes },
+      { version: '1.1.0+422', published_at: 200, ...notes },
+      { version: '1.0.418', published_at: 100, ...notes },
+    ] }) ?? []
+    expect(log.map((e) => e.version)).toEqual(['1.1.0+423', '1.1.0+422', '1.0.418'])
+    expect(log.map((e) => stripBuild(e.version))).toEqual(['1.1.0', '1.1.0', '1.0.418'])
+  })
+
   it('ответ сервера → записи, новые сверху, разделы сервера идут как есть', () => {
     const log = parseServerHistory(history.response) ?? []
     const sectionItems = (e: (typeof log)[number], name: string) => e.sections?.find((s) => s.name === name)?.items ?? []

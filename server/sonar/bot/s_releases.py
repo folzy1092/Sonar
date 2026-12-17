@@ -39,7 +39,7 @@ def versions(s: Settings, current: dict | None = None, owner: bool = False) -> S
         b = cur.get(platform)
         if b is None:
             return f"{name}: ещё не выпущено"
-        return f"{name}: <b>{h(b.version)}</b>" + (f" ({b.build})" if b.build else "")
+        return f"{name}: <b>{h(b.display_version)}</b>" + (f" ({b.display_build})" if b.platform != "windows" and b.display_build else "")
 
     html = f"{e('versions')} <b>Версии</b>\n" + quote("Скачивай свежие сборки. Выбери платформу:")
     html += quote("\n".join([line("windows", "Windows"), line("ios", "iOS"), line("android", "Android")]), "Актуальные версии")
