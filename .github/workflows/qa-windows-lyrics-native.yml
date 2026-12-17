@@ -1,0 +1,60 @@
+name: QA Windows lyrics (exact snapshot)
+
+on:
+  push:
+    branches: ['qa/windows-lyrics-native-ci']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: qa-windows-lyrics-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  native:
+    name: Tauri check and SQLite regressions
+    runs-on: windows-latest
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: bash
+        working-directory: windows/src-tauri
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: 'f98242c7fb58247ec2d2d97bd53f32d0d33f03a4'
+          persist-credentials: false
+      - name: Verify the tested commit
+        run: test "$(git rev-parse HEAD)" = "f98242c7fb58247ec2d2d97bd53f32d0d33f03a4"
+      - name: Stable Rust
+        run: |
+          rustup update stable --no-self-update
+          rustup default stable
+      - name: Native Tauri check
+        run: cargo check --locked
+      - name: Native lyrics cache tests with SQLite
+        run: cargo test --locked --lib lyrics::cache::tests
+
+  interface:
+    name: Svelte types and lyrics tests
+    runs-on: windows-latest
+    timeout-minutes: 12
+    defaults:
+      run:
+        shell: bash
+        working-directory: windows
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: 'f98242c7fb58247ec2d2d97bd53f32d0d33f03a4'
+          persist-credentials: false
+      - name: Verify the tested commit
+        run: test "$(git rev-parse HEAD)" = "f98242c7fb58247ec2d2d97bd53f32d0d33f03a4"
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npm run check
+      - run: npm test -- src/lyrics
