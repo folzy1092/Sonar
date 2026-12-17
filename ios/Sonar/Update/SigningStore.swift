@@ -21,7 +21,7 @@ final class SigningStore: Sendable {
             switch self {
             case .unreadable: "Не удалось прочитать файл."
             case .tooLarge: "Файл слишком большой для сертификата или профиля."
-            case .notProfile: "Это не .mobileprovision: в файле нет Team ID или App ID."
+            case .notProfile: "Проверь .mobileprovision: App ID, его префикс или Team ID отсутствуют либо не совпадают."
             }
         }
     }

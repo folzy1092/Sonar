@@ -30,12 +30,14 @@ final class SigningModel {
 
     var isConfigured: Bool { hasCertificate && hasProfile }
 
+    var identityPlan: UpdateIdentityPlan { UpdateIdentityPolicy.plan(installed: .current(), profile: profile) }
+
     /// «Готов» / «Не выбран» — в строке «Сертификат для подписи».
     var summary: String {
         if !isConfigured { return "Не выбран" }
         switch check {
         case .failed: return "Не подходит"
-        default: return profile?.isExpired() == true ? "Профиль истёк" : "Готов"
+        default: return identityPlan.block == nil ? "Готов" : "Проверь App ID"
         }
     }
 
@@ -234,18 +236,24 @@ struct SigningPairView: View {
 /// Что внутри профиля: команда, App ID, срок (истёк — красным), устройства, подходит ли к установленному id.
 private struct ProfileFacts: View {
     let profile: ProvisioningProfile
-    private let installedId = Bundle.main.bundleIdentifier ?? ""
+    private let installed = InstalledUpdateIdentity.current()
+    private var plan: UpdateIdentityPlan { UpdateIdentityPolicy.plan(installed: installed, profile: profile) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             fact("Команда", profile.teamName.isEmpty ? profile.teamId : "\(profile.teamName) (\(profile.teamId))")
-            fact("App ID", profile.applicationIdentifier)
+            fact("App ID профиля", profile.applicationIdentifier)
+            fact("Префикс App ID", profile.appIDPrefix)
+            fact("Текущий Bundle ID", installed.bundleID ?? "Не определен")
+            fact("Целевой Bundle ID", plan.targetBundleID ?? "Не определен")
+            fact("Подписанный App ID этой копии", installed.signedApplicationID ?? "Не подтвержден")
+            if let target = plan.targetApplicationID { fact("Целевой App ID", target) }
             if let date = profile.expirationDate {
                 fact("Действует до", date.formatted(date: .long, time: .omitted), color: profile.isExpired() ? Theme.danger : nil)
             }
             fact("Устройства", profile.provisionsAllDevices ? "все" : "\(profile.deviceCount)")
-            if !installedId.isEmpty, !profile.allows(bundleId: installedId) {
-                Label("Профиль не подходит к установленному Sonar (\(installedId)). iOS не примет обновление.", systemImage: "exclamationmark.triangle")
+            if let reason = plan.block?.errorDescription {
+                Label(reason, systemImage: "exclamationmark.triangle")
                     .sonarFont(.meta)
                     .foregroundStyle(Theme.danger)
             }
@@ -314,7 +322,7 @@ private struct CheckRow: View {
         switch state {
         case .idle: "Пара не проверена"
         case .checking: "Проверяю пару…"
-        case .ok: "Пара подходит"
+        case .ok: "Сертификат подходит к профилю"
         case .failed: "Пара не подходит"
         }
     }

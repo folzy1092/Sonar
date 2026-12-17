@@ -212,6 +212,7 @@ final class SelfUpdateCoreTests: XCTestCase {
             "Name": "Sonar Dev",
             "TeamName": "Folzy Team",
             "TeamIdentifier": ["ABCDE12345"],
+            "ApplicationIdentifierPrefix": ["ABCDE12345"],
             "ExpirationDate": expires,
             "ProvisionedDevices": ["dev1", "dev2"],
             "DeveloperCertificates": certificates,
@@ -242,6 +243,26 @@ final class SelfUpdateCoreTests: XCTestCase {
         XCTAssertFalse(exact.allows(bundleId: "com.folzy.sonar2"))
 
         XCTAssertNil(ProvisioningProfile.parse(Data("нет plist".utf8)))
+    }
+
+    func testPrepareStopsBeforeUnpackingWhenInstalledIdentityIsUnknownOrDifferent() throws {
+        let store = SigningStore(directory: temp)
+        try Self.profileData().write(to: store.profileURL)
+        // Маркеры, не сертификат и не IPA: если код дойдет до них, тест упадет.
+        try Data([0]).write(to: store.certificateURL)
+        let archive = temp.appendingPathComponent("untouched.ipa")
+        try Data([1]).write(to: archive)
+        let id = "com.folzy.sonar"
+        for (signed, reason) in [(nil as String?, UpdateIdentityBlock.unverifiedInstalled),
+                                 ("OTHER12345." + id, .otherSignedID)] {
+            XCTAssertThrowsError(try SelfUpdater.prepare(
+                downloaded: archive, work: temp, build: 42, installed: .init(bundleId: id, plugIns: [], hasWatch: false),
+                identity: .init(bundleID: id, signedApplicationID: signed), store: store,
+                cancelled: { false }, progress: { _ in XCTFail("Подготовка не должна начинаться") }
+            )) { XCTAssertEqual($0 as? UpdateIdentityBlock, reason) }
+            XCTAssertEqual(try Data(contentsOf: archive), Data([1]))
+            XCTAssertFalse(FileManager.default.fileExists(atPath: temp.appendingPathComponent("package").path))
+        }
     }
 
     func testRebase() {

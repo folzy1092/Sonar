@@ -89,8 +89,15 @@ struct UpdateView: View {
     private func mainAction(_ release: UpdateRelease) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             if signing.isConfigured {
-                PrimaryButton(title: "Обновить до \(release.label)", icon: "arrow.down.circle") {
-                    updater.start(release)
+                if let reason = signing.identityPlan.block?.errorDescription {
+                    Text(reason)
+                        .sonarFont(.small)
+                        .foregroundStyle(Theme.textSecondary)
+                    NavigationLink { SigningPairView() } label: { Label("Сравнить App ID", systemImage: "key") }
+                } else {
+                    PrimaryButton(title: "Обновить до \(release.label)", icon: "arrow.down.circle") {
+                        updater.start(release)
+                    }
                 }
             } else {
                 if !UpdateChecker.requiresSignedUpdates {
@@ -101,7 +108,7 @@ struct UpdateView: View {
                 NavigationLink {
                     SigningPairView()
                 } label: {
-                    Label("Добавь сертификат — и Sonar будет обновляться сам", systemImage: "key")
+                    Label("Настроить сертификат и проверить App ID", systemImage: "key")
                         .font(.system(size: 14, weight: .medium))
                         .foregroundStyle(Theme.accent)
                         .frame(maxWidth: .infinity)

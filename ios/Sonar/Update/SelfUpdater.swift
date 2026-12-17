@@ -42,8 +42,7 @@ enum SelfUpdateStage: Equatable, Sendable {
 
 /// «Обновить»: качает объявленную IPA, делает её похожей на установленную копию (`BundlePreparer`),
 /// подписывает на устройстве парой из «Обновлений» (zsign), упаковывает и отдаёт iOS через
-/// `itms-services` с локального сервера. iOS заменяет приложение; контейнер с данными остаётся, потому что
-/// bundle id и команда те же. Порт ShadowSelfUpdater на async/await.
+/// `itms-services` с локального сервера только при подтвержденном подписанном App ID.
 ///
 /// Установка — как «Semi Local» в IPA Hub (Feather): IPA на http://127.0.0.1, манифест — со своего
 /// сервера (запасные — api.palera.in и plist из репо), страница в Safari передаёт ссылку iOS. Что видела установка — в `diagnostics`.
@@ -110,11 +109,16 @@ final class SelfUpdater {
         runId += 1
         let run = runId
         cleanUp()
-        keepAwake.begin()
         build = release.build
         version = release.version
         signedIPA = nil
         diagnostics = nil
+        let identity = InstalledUpdateIdentity.current()
+        do {
+            guard SigningStore.shared.isConfigured else { throw SelfUpdateError.notConfigured }
+            _ = try UpdateIdentityPolicy.plan(installed: identity, profile: SigningStore.shared.profile).requireInPlace()
+        } catch { fail(error); return }
+        keepAwake.begin()
         stage = .downloading(received: 0, total: 0)
         let flag = CancelFlag()
         cancelFlag = flag
@@ -168,7 +172,7 @@ final class SelfUpdater {
                 }
                 let prepared = try await Task.detached(priority: .userInitiated) {
                     try SelfUpdater.prepare(downloaded: destination, work: work, build: build, installed: installed,
-                                            store: .shared, cancelled: { flag.isSet }, progress: progress)
+                                            identity: identity, store: .shared, cancelled: { flag.isSet }, progress: progress)
                 }.value
                 guard self.runId == run else { return }
                 let confirmed = try await Self.confirmDecision(afterDownload)
@@ -244,11 +248,20 @@ final class SelfUpdater {
         work: URL,
         build: Int,
         installed: BundlePreparer.Installed,
+        identity: InstalledUpdateIdentity,
         store: SigningStore,
         cancelled: @Sendable () -> Bool,
         progress: @escaping @Sendable (SelfUpdateStage) -> Void
     ) throws -> (ipa: URL, bundleVersion: String) {
         guard store.isConfigured else { throw SelfUpdateError.notConfigured }
+        guard let profileData = try? Data(contentsOf: store.profileURL),
+              let profile = ProvisioningProfile.parse(profileData) else { throw UpdateIdentityBlock.unreadableProfile }
+        guard installed.bundleId == identity.bundleID else { throw UpdateIdentityBlock.otherBundle }
+        let expected = try UpdateIdentityPolicy.plan(installed: identity, profile: profile).requireInPlace()
+        // Зафиксировать именно те байты, которые проверены: профиль в настройках могут заменить во время загрузки.
+        let selectedProfile = work.appendingPathComponent("selected.mobileprovision")
+        try profileData.write(to: selectedProfile, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        defer { try? FileManager.default.removeItem(at: selectedProfile) }
         let root = work.appendingPathComponent("package", isDirectory: true)
         try? FileManager.default.removeItem(at: root)
         progress(.unpacking(0))
@@ -271,11 +284,14 @@ final class SelfUpdater {
             throw unzipError ?? SelfUpdateError.badArchive
         }
         // профиль на «*» подходит и к виджету — его можно оставить, даже если раньше его не было
-        try BundlePreparer.prepare(app: app, installed: installed, profileURL: store.profileURL,
-                                   keepNewPlugIns: store.profile?.isWildcard ?? false)
+        try BundlePreparer.prepare(app: app, installed: installed, profileURL: selectedProfile,
+                                   keepNewPlugIns: profile.isWildcard)
 
         progress(.signing)
-        try AppSigner.sign(app: app, store: store)
+        try AppSigner.sign(app: app, profile: selectedProfile, p12: store.certificateURL, password: store.password ?? "")
+        // Успех zsign проверяет выполнение операции, но не подписанные entitlements ее результата.
+        // Не публикуем файл, пока на iPhone нет проверенного независимого источника этих данных.
+        try UpdateIdentityPolicy.requireVerifiedResult(expected: expected, verifiedApplicationID: nil)
         guard !cancelled() else { throw SelfUpdateError.cancelled }
         let bundleVersion = Bundle(url: app)?.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "\(build)"
 

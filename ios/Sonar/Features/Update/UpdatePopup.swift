@@ -54,9 +54,11 @@ struct UpdatePopup: View {
             }
             HStack(spacing: 10) {
                 SecondaryButton(title: "Подробнее") { open() }
-                PrimaryButton(title: "Обновить") {
-                    if signing.isConfigured { updater.start(release) }
-                    open()
+                if !signing.isConfigured || signing.identityPlan.block == nil {
+                    PrimaryButton(title: "Обновить") {
+                        if signing.isConfigured { updater.start(release) }
+                        open()
+                    }
                 }
             }
         }

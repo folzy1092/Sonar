@@ -7,7 +7,9 @@ struct ProvisioningProfile: Equatable, Sendable {
     var name: String
     var teamId: String
     var teamName: String
-    /// "TEAMID.bundle.id" или "TEAMID.*".
+    /// Префикс App ID может отличаться от Team ID у старых учётных записей Apple.
+    let appIDPrefix: String
+    /// "PREFIX.bundle.id" или "PREFIX.*".
     var applicationIdentifier: String
     var expirationDate: Date?
     var deviceCount: Int
@@ -16,10 +18,25 @@ struct ProvisioningProfile: Equatable, Sendable {
     /// DER каждого сертификата, которому профиль разрешает подписывать.
     var developerCertificates: [Data]
 
-    /// Шаблон bundle id без Team ID: "com.folzy.sonar" или "*".
-    var bundleIdPattern: String {
-        let prefix = teamId + "."
-        return applicationIdentifier.hasPrefix(prefix) ? String(applicationIdentifier.dropFirst(prefix.count)) : applicationIdentifier
+    /// Разделитель и обе части уже проверены при чтении профиля.
+    var bundleIdPattern: String { String(applicationIdentifier.dropFirst(appIDPrefix.count + 1)) }
+
+    private static func validAppleID(_ id: String) -> Bool {
+        id.utf8.count == 10 && id.utf8.allSatisfy { (65...90).contains($0) || (48...57).contains($0) }
+    }
+
+    static func validBundleID(_ id: String) -> Bool {
+        let segments = id.split(separator: ".", omittingEmptySubsequences: false)
+        return !id.isEmpty && segments.allSatisfy { segment in
+            !segment.isEmpty && segment.utf8.allSatisfy {
+                (65...90).contains($0) || (97...122).contains($0) || (48...57).contains($0) || $0 == 45
+            }
+        }
+    }
+
+    private static func validPattern(_ pattern: String) -> Bool {
+        if pattern == "*" { return true }
+        return validBundleID(pattern.hasSuffix(".*") ? String(pattern.dropLast(2)) : pattern)
     }
 
     var isWildcard: Bool {
@@ -33,6 +50,7 @@ struct ProvisioningProfile: Equatable, Sendable {
 
     /// Подходит ли профиль к bundle id установленной копии (ESign мог переименовать id).
     func allows(bundleId: String) -> Bool {
+        guard Self.validBundleID(bundleId) else { return false }
         let pattern = bundleIdPattern
         if pattern == "*" { return true }
         if pattern.hasSuffix(".*") { return bundleId.hasPrefix(String(pattern.dropLast())) }
@@ -53,14 +71,22 @@ struct ProvisioningProfile: Equatable, Sendable {
             return nil
         }
         let entitlements = plist["Entitlements"] as? [String: Any] ?? [:]
-        guard let teamId = (plist["TeamIdentifier"] as? [String])?.first, !teamId.isEmpty,
-              let applicationIdentifier = entitlements["application-identifier"] as? String, !applicationIdentifier.isEmpty else {
-            return nil
-        }
+        guard let teams = plist["TeamIdentifier"] as? [String], teams.count == 1,
+              let teamId = teams.first, validAppleID(teamId),
+              let prefixes = plist["ApplicationIdentifierPrefix"] as? [String], !prefixes.isEmpty,
+              prefixes.allSatisfy(validAppleID),
+              let applicationIdentifier = entitlements["application-identifier"] as? String,
+              let dot = applicationIdentifier.firstIndex(of: ".") else { return nil }
+        let prefix = String(applicationIdentifier[..<dot])
+        let pattern = String(applicationIdentifier[applicationIdentifier.index(after: dot)...])
+        guard prefixes.contains(prefix), validPattern(pattern) else { return nil }
+        if let declaredTeam = entitlements["com.apple.developer.team-identifier"],
+           declaredTeam as? String != teamId { return nil }
         return ProvisioningProfile(
             name: plist["Name"] as? String ?? "",
             teamId: teamId,
             teamName: plist["TeamName"] as? String ?? "",
+            appIDPrefix: prefix,
             applicationIdentifier: applicationIdentifier,
             expirationDate: plist["ExpirationDate"] as? Date,
             deviceCount: (plist["ProvisionedDevices"] as? [String])?.count ?? 0,
