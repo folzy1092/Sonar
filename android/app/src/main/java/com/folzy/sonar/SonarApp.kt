@@ -118,6 +118,7 @@ import com.folzy.sonar.core.telemetry.ReliabilityConsent
 import com.folzy.sonar.core.telemetry.TelemetryLive
 import com.folzy.sonar.features.widget.WidgetUpdater
 import com.folzy.sonar.playback.PlaybackService
+import com.folzy.sonar.playback.PlaybackSnapshotStore
 import com.folzy.sonar.playback.PlayerController
 import com.folzy.sonar.playback.ServiceRoomPlayer
 import com.folzy.sonar.playback.PlaybackState
@@ -198,6 +199,11 @@ class SonarApp : Application() {
         RemovedTracks(RemovedTracks.load(prefs.getString(RemovedTracks.PREFS_KEY, null))) { order ->
             prefs.edit().putString(RemovedTracks.PREFS_KEY, RemovedTracks.save(order)).apply()
         }
+    }
+
+    /** Снимки очереди плеера для восстановления после аварии (`filesDir/player/<аккаунт>/`): файлы читает и пишет только фоновый поток. */
+    val playbackSnapshots: PlaybackSnapshotStore by lazy {
+        PlaybackSnapshotStore(File(filesDir, PLAYER_SNAPSHOT_DIR)) { Log.w(TAG, it) }
     }
 
     /** Сессия Sonar (токен, профиль, id устройства) — в Android Keystore, отдельно от токенов сервисов. */
@@ -685,6 +691,8 @@ class SonarApp : Application() {
             resetSocial = social::resetSocial,
             dm = social.dm,
             resetCommunity = social::resetCommunity,
+            resetPlayback = ::forgetPlayback,
+            adoptPlayback = ::adoptPlayback,
         )
     }
 
@@ -810,6 +818,8 @@ class SonarApp : Application() {
 
             override fun onStop(owner: LifecycleOwner) {
                 social.appForeground(false)
+                // ушли в фон — процесс могут убить: снимок очереди на диск сейчас
+                PlaybackService.commands.flushSnapshot()
                 if (syncServiceDelegate.isInitialized()) syncService.appWillLeave()
                 // в фоне сокет ЛС закрыт и опроса нет; вернулись — `onStart` поднимет заново
                 social.dmForeground(false)
@@ -889,6 +899,18 @@ class SonarApp : Application() {
         PlaybackService.commands.pause()
     }
 
+    /** Вход из «без аккаунта»: очередь остаётся; снимок `local` стираем (сервис — по порядку со своими записями, здесь — если он не поднят). */
+    private fun adoptPlayback() {
+        PlaybackService.commands.adoptAccount()
+        appScope.launch(Dispatchers.IO) { playbackSnapshots.clear(PlaybackService.LOCAL_ACCOUNT) }
+    }
+
+    /** Выход из аккаунта: очередь сервиса и все снимки очереди на диске — прочь (сервис после своих записей чистит ещё раз). */
+    private fun forgetPlayback() {
+        PlaybackService.commands.forgetQueue()
+        appScope.launch(Dispatchers.IO) { playbackSnapshots.clearAll() }
+    }
+
     /**
      * Хуки `PlaybackService` (см. KDoc сервиса, п. 4). Резерв включён с порядком по умолчанию — `MusicCore.configure` не
      * нужен, пока нет настроек (A7). Сервис может подняться раньше окна, поэтому хуки ставятся в `Application.onCreate`.
@@ -953,6 +975,7 @@ class SonarApp : Application() {
     companion object {
         private const val TAG = "SonarApp"
         private const val COLLECTIONS_FILE = "collections.json"
+        private const val PLAYER_SNAPSHOT_DIR = "player"
         private const val SYNC_FILE = "sync.json"
         private const val SYNC_BLOBS = "sync-blobs"
         private const val REMOVED_PREFS = "removed_tracks"
@@ -987,6 +1010,9 @@ class SonarApp : Application() {
 
         /** Удалённые на SoundCloud треки: ✕ в строке трека. */
         val removedTracks: RemovedTracks get() = instance.removedTracks
+
+        /** Снимки очереди плеера (восстановление после аварии). */
+        val playbackSnapshots: PlaybackSnapshotStore get() = instance.playbackSnapshots
 
         /** Аккаунт Sonar: вход, ворота, события входа / выхода. */
         val account: AccountStore get() = instance.accountStore

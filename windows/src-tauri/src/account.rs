@@ -438,14 +438,18 @@ fn signed_in(session: &str, user: &Value) -> Res<()> {
   Ok(())
 }
 
-fn forget() {
+fn forget(db: &Mutex<Store>) {
   if SESSION_CACHE.forget_if(&KeyringSession, None) {
-    after_forget();
+    after_forget(db);
   }
 }
 
 /// После локального выхода: последний `User`, обмен входами, живое соединение.
-fn after_forget() {
+fn after_forget(db: &Mutex<Store>) {
+  // снимки очереди — чужому следующему входу не отдаём; замок берётся на один DELETE и только при выходе
+  if let Err(e) = db.lock().unwrap_or_else(|e| e.into_inner()).snapshot_clear(None) {
+    log::warn!("аккаунт: снимки плеера при выходе не стёрлись: {e}");
+  }
   crate::actions::clear();
   crate::crashlog::dismiss();
   let _ = crate::secrets::delete(USER);
@@ -547,7 +551,7 @@ pub(crate) async fn request(
     match judge(&SESSION_CACHE, &KeyringSession, auth, &e, sent.as_deref()) {
       Verdict::Keep => {}
       Verdict::Erased => {
-        after_forget();
+        after_forget(db);
         log::warn!("аккаунт: сервер ответил {} на {head}/… ({}) — выхожу из Sonar", e.status, e.code);
       }
       Verdict::Superseded => {
@@ -649,7 +653,7 @@ pub async fn account_register(core: State<'_, std::sync::Arc<Core>>, db: State<'
 pub async fn account_logout(core: State<'_, std::sync::Arc<Core>>, db: State<'_, Db>) -> Res<()> {
   // Выйти локально нужно в любом случае — даже без сети; сервер забудет сессию, если дозвонимся.
   let _ = call(&core, &db.0, reqwest::Method::POST, "auth/logout", None, true).await;
-  forget();
+  forget(&db.0);
   let _ = db.0.lock().unwrap().clear_app_opens(); // открытия этого аккаунта не уйдут от имени следующего
   Ok(())
 }

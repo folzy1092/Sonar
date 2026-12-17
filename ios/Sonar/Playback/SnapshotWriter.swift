@@ -1,0 +1,155 @@
+import Foundation
+
+/// Последовательная запись снимков очереди (docs/RELIABILITY_7.md п.7). Запросы схлопываются: пока запись идёт, новые
+/// не копятся, а снимок собирается заново в момент записи (самое свежее состояние). Тело кодируется и пишется на
+/// фоновой задаче; главный актор не ждёт диск. Смена аккаунта (`stop`) отбрасывает ожидающее, а запись, которая уже
+/// ушла, после ответа стирает снимок старого аккаунта — иначе она воскресила бы его после выхода.
+/// Зеркало Windows: `SnapshotWriter` в `windows/src/player/snapshot.ts`.
+@MainActor
+final class SnapshotWriter {
+    struct Deps {
+        var store: PlaybackSnapshotStore
+        /// Аккаунт, которому сейчас принадлежит очередь в памяти.
+        var account: @MainActor () -> String
+        /// Что писать сейчас; nil — писать нечего (очередь пуста).
+        var build: @MainActor () -> PlaybackSnapshot?
+        var now: @MainActor () -> Date = { Date() }
+        var warn: @MainActor (String) -> Void = { CrashLog.warn($0) }
+    }
+
+    private enum Outcome: Sendable {
+        case saved, late, failed, skipped
+    }
+
+    /// Что стереть при смене аккаунта.
+    enum Erase: Sendable, Equatable {
+        case all
+        case account(String)
+    }
+
+    private let deps: Deps
+    private var inFlight: Task<Void, Never>?
+    private var switching: Task<Void, Never>?
+    private var writing = false
+    private var dirty = false
+    private var blocked = true
+    private var epoch = 0
+    private var seq: Int64 = 0
+    private var failing = false
+    /// Хранилище отвечало «запоздалая запись» — без шума в журнале.
+    private(set) var lateRejected = false
+
+    init(_ deps: Deps) {
+        self.deps = deps
+    }
+
+    /// Номер записи: растёт всегда, даже если часы откатились, — хранилище отбрасывает запоздалые записи по нему.
+    nonisolated static func nextSeq(last: Int64, now: Date) -> Int64 {
+        max(last + 1, Int64(now.timeIntervalSince1970 * 1000))
+    }
+
+    /// Разрешить запись: `lastSeq` — `curSeq` из `load` этого аккаунта.
+    func start(lastSeq: Int64?) {
+        seq = lastSeq ?? 0
+        blocked = false
+    }
+
+    /// Попросить записать снимок (смена трека, правка очереди, перемотка, таймер, уход в фон).
+    func schedule() {
+        guard !blocked else { return }
+        if writing {
+            dirty = true
+            return
+        }
+        begin()
+    }
+
+    /// Аккаунт сменился или вышел: ожидающее отброшено, уже идущая запись после ответа сотрёт свой аккаунт.
+    /// Запись закрыта до следующего `start`.
+    func stop() {
+        epoch += 1
+        blocked = true
+        dirty = false
+    }
+
+    /// Смена аккаунта (`PlaybackEngine`): сначала `stop()` (поколение выросло — запоздалые записи отсечены), потом стирание
+    /// и чтение номера нового аккаунта — на фоне, главный не ждёт замка хранилища; затем `start` и запись текущей очереди.
+    /// Номер берётся из хранилища: при часах, ушедших назад, новые записи иначе отвергались бы как запоздалые.
+    /// Следующая смена до конца этой её отменяет (стирание всё равно доходит — оно про прежний аккаунт).
+    func switchAccount(erase: Erase?) {
+        stop()
+        let generation = epoch
+        let account = deps.account()
+        let store = deps.store
+        switching = Task { [weak self] in
+            let last = await Task.detached(priority: .utility) { () -> Int64? in
+                switch erase {
+                case .all: store.clearAll()
+                case .account(let old): store.clear(account: old)
+                case nil: break
+                }
+                return store.curSeq(account: account)
+            }.value
+            guard let self, self.epoch == generation else { return }
+            self.start(lastSeq: last)
+            self.schedule()
+        }
+    }
+
+    /// Дождаться записей, поставленных в очередь (тесты, выгрузка).
+    func idle() async {
+        while let task = switching {
+            switching = nil
+            await task.value
+        }
+        while writing, let task = inFlight { await task.value }
+    }
+
+    private func begin() {
+        let account = deps.account()
+        guard let snapshot = deps.build() else { return }
+        let now = deps.now()
+        let number = Self.nextSeq(last: seq, now: now)
+        seq = number
+        writing = true
+        let epoch = epoch
+        let store = deps.store
+        inFlight = Task { [weak self] in
+            let outcome = await Task.detached(priority: .utility) { () -> Outcome in
+                guard let body = SnapshotCodec.encode(snapshot, account: account, seq: number, savedAt: now) else { return .skipped }
+                do {
+                    return try store.save(account: account, seq: number, body: body) ? .saved : .late
+                } catch {
+                    return .failed
+                }
+            }.value
+            guard let self else { return }
+            // пока писали, аккаунт ушёл: снимок прошлого аккаунта стираем (на фоне — замок хранилища главный не держит)
+            if self.record(outcome, epoch: epoch) {
+                await Task.detached(priority: .utility) { store.clear(account: account) }.value
+            }
+            self.finish()
+        }
+    }
+
+    /// Итог записи в счётчики; true — аккаунт за время записи сменился (снимок прошлого надо стереть).
+    private func record(_ outcome: Outcome, epoch: Int) -> Bool {
+        switch outcome {
+        case .saved: failing = false
+        case .late: lateRejected = true
+        case .skipped: break
+        case .failed:
+            if !failing { deps.warn("снимок очереди не записан") }
+            failing = true
+        }
+        return epoch != self.epoch
+    }
+
+    private func finish() {
+        writing = false
+        if dirty, !blocked {
+            dirty = false
+            begin()
+        }
+    }
+}

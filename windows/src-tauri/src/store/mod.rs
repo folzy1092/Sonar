@@ -22,6 +22,7 @@ mod recap;
 mod search;
 mod smart;
 mod smart_rules;
+mod snapshot;
 mod stats;
 mod sync;
 mod system;
@@ -45,6 +46,7 @@ pub use sync::MASS_DELETE_WINDOW_MS;
 pub use search::SearchEntry;
 pub use smart::{SmartPlaylist, SmartPreview};
 pub use smart_rules::Rules as SmartRules;
+pub use snapshot::SnapshotLoad;
 pub use track_moods::{mood_fits, MOOD_KEYS};
 pub use track_sound::TrackSound;
 pub use wave::Taste;
@@ -216,6 +218,12 @@ ALTER TABLE track_prefs ADD COLUMN source TEXT;
 ALTER TABLE lyrics_cache ADD COLUMN translations TEXT;
 "#, r#"
 ALTER TABLE track_prefs ADD COLUMN moods TEXT;
+"#, r#"
+CREATE TABLE player_snapshots (
+  account TEXT NOT NULL, slot TEXT NOT NULL CHECK (slot IN ('cur', 'prev')), seq INTEGER NOT NULL,
+  body TEXT NOT NULL, sha256 TEXT NOT NULL, saved_at INTEGER NOT NULL, PRIMARY KEY (account, slot)
+);
+CREATE TABLE player_snapshot_meta (account TEXT PRIMARY KEY, attempts INTEGER NOT NULL DEFAULT 0);
 "#];
 
 pub fn now_ms() -> i64 {

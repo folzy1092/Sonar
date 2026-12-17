@@ -200,6 +200,15 @@ class NowPushTest {
         assertTrue(trigger.shouldPush(PlaybackState(), now + 2), "сервис закрылся — остановлено")
     }
 
+    @Test
+    fun triggerStaysSilentUntilHumanTouchesRestoredQueue() {
+        val trigger = NowPushTrigger()
+        val restored = snap(2, pos = 0, playing = false).copy(fromSnapshot = true)
+        assertFalse(trigger.shouldPush(restored, now), "поднятое из снимка серверу не шлём")
+        assertFalse(trigger.shouldPush(restored.copy(positionMs = 90_000), now + 60_000))
+        assertTrue(trigger.shouldPush(restored.copy(fromSnapshot = false, isPlaying = true), now + 61_000), "первое действие — шлём")
+    }
+
     // Повторы
 
     private class Recorder(var failLeft: Int = 0, val failWith: () -> Exception = { NowPushHttpError(0, "network", "нет связи", "таймаут") }) {

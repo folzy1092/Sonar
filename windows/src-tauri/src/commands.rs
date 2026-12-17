@@ -5,7 +5,7 @@ use crate::media::{self, Media, MediaInfo};
 use crate::providers::registry::{by_key, is_kind, likes_ref, RefKind, ServiceId, ServiceInfo};
 use crate::providers::{soundcloud, yandex, AlbumPage, ArtistPage, SearchResults, ServicePlaylist, Source, Track};
 use crate::services::{Core, PlaylistPage, ServiceEntry, ServiceStatus, ServicesStatus};
-use crate::store::{like_kind, ListTrack, Play, PlayerState, Playlist, Store};
+use crate::store::{like_kind, ListTrack, Play, PlayerState, Playlist, SnapshotLoad, Store};
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::Ordering;
@@ -460,6 +460,30 @@ pub fn save_player_state(app: tauri::AppHandle, db: State<'_, Db>, state: Player
   db.0.lock().unwrap().save_player_state(&state).map_err(err)?;
   crate::now_push::spawn(app, state, duration_ms);
   Ok(())
+}
+
+/// Снимок плеера для восстановления после аварии (docs/RELIABILITY_7.md): `false` — запись запоздала.
+#[tauri::command(async)]
+pub fn player_snapshot_save(db: State<'_, Db>, account: String, seq: u64, body: String) -> Res<bool> {
+  db.0.lock().unwrap().snapshot_save(&account, seq, &body).map_err(err)
+}
+
+/// Обе ячейки снимка и счётчик попыток (значение до увеличения; вызов сам прибавляет 1).
+#[tauri::command(async)]
+pub fn player_snapshot_load(db: State<'_, Db>, account: String) -> Res<SnapshotLoad> {
+  db.0.lock().unwrap().snapshot_load(&account).map_err(err)
+}
+
+/// Восстановление удалось — счётчик попыток в ноль.
+#[tauri::command(async)]
+pub fn player_snapshot_restored(db: State<'_, Db>, account: String) -> Res<()> {
+  db.0.lock().unwrap().snapshot_restored(&account).map_err(err)
+}
+
+/// Стереть снимки одного аккаунта или (без аргумента) всех.
+#[tauri::command(async)]
+pub fn player_snapshot_clear(db: State<'_, Db>, account: Option<String>) -> Res<()> {
+  db.0.lock().unwrap().snapshot_clear(account.as_deref()).map_err(err)
 }
 
 /// Сколько ref берём за один вызов `fill_tracks` (фронт шлёт пачки по 20).

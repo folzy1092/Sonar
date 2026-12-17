@@ -33,6 +33,8 @@ import { offline } from '../lib/offline.svelte'
 import { remoteFlags } from '../lib/remote-flags.svelte'
 import { isLocalRef } from '../lib/services'
 import { Clock } from '../lyrics/core/clock'
+import { account } from '../lib/account.svelte'
+import { accountChange, accountKeyOf, buildSnapshot, orderOf, pickSnapshot, restorableQueue, SnapshotWriter, SNAPSHOT_INTERVAL_MS, useLegacyRestore, type SnapshotBody } from './snapshot'
 import { countsAsPlay, dropUpcoming, enqueue, enqueueAt, fallbackSkipPos, makeOrder, nextPos, nextRepeat, prevPos, queueExtra, restoreQueue, QUEUE_EXTRA_KEY, type QueueExtra } from './queue'
 import { toast } from '../lib/toast.svelte'
 import { trackBackfill } from '../lib/track-backfill-run'
@@ -42,6 +44,25 @@ import { isRoomContext, repeatIn } from '../lib/rooms/room-context'
 import { recentWindow } from './recent-window'
 import { isCutShort, isShortStream } from './truncated'
 
+
+type RestoreMode = 'none' | 'track' | 'queue'
+
+/** Флаг: одноразовая миграция со старого `player_state` уже была (см. `useLegacyRestore`). */
+const LEGACY_DONE_KEY = 'sonar.snapshot.legacyDone'
+const legacyDone = (): boolean => {
+  try {
+    return localStorage.getItem(LEGACY_DONE_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+const markLegacyDone = () => {
+  try {
+    localStorage.setItem(LEGACY_DONE_KEY, '1')
+  } catch {
+    // нет хранилища — миграция просто повторится
+  }
+}
 
 const HEARTBEAT_MS = 30_000
 /** Затухание текущего трека, когда включили офлайн, а его нет на диске (с). */
@@ -172,6 +193,25 @@ class Player {
   private startedAt = 0
   private lastTick = 0
   private heartbeat: ReturnType<typeof setInterval> | null = null
+  /** Снимок очереди для восстановления после аварии (`snapshot.ts`): запись по таймеру, на смене состояния и в фон. */
+  private snapTimer: ReturnType<typeof setInterval> | null = null
+  /** Аккаунт, которому принадлежит очередь в памяти (id или 'local'); null — ещё не известен. */
+  private snapAccount: string | null = null
+  private keyWaiters: Array<(key: string) => void> = []
+  /** Очередь только что поднята из снимка и пользователь её ещё не трогал: серверу состояние не шлём (`saveState`) —
+   *  иначе восстановленное старое состояние перезатрёт то, что успело записать другое устройство. Локальный снимок пишем. */
+  private restoredUntouched = false
+  private readonly snap = new SnapshotWriter({
+    save: async (acc, seq, body) => {
+      const ok = await api.playerSnapshotSave(acc, seq, body)
+      markLegacyDone() // снимки пошли — старый путь больше не нужен
+      return ok
+    },
+    clear: (acc) => api.playerSnapshotClear(acc),
+    account: () => this.snapAccount,
+    build: (acc, seq) => this.snapshotBody(acc, seq),
+    warn: (message, error) => console.warn(message, error),
+  })
   /** Часы таймлайна (PlaybackClock): между редкими timeupdate позиция идёт от якоря
    *  по performance.now() с учётом скорости, полосы прогресса рисуются каждый кадр. */
   private clock = new Clock()
@@ -351,6 +391,8 @@ class Player {
 
     this.offOffline = offline.onChange((on) => on && this.goOffline())
     this.offBackfill = trackBackfill.subscribe((fresh) => this.applyBackfill(fresh))
+    document.addEventListener('visibilitychange', this.onVisibility)
+    window.addEventListener('pagehide', this.onPageHide)
     void this.restore()
     void eq.load()
     // нормализация громкости — включается и выключается сразу, без перезапуска трека
@@ -358,6 +400,11 @@ class Player {
       $effect(() => {
         const on = settings.get('audio.normalize')
         untrack(() => this.leveler?.setEnabled(on))
+      })
+      // другой аккаунт или выход: очередь прошлого не остаётся следующему
+      $effect(() => {
+        const key = this.accountKey()
+        untrack(() => this.onAccountKey(key))
       })
       // меню скорости: любое изменение — сразу в звук
       $effect(() => {
@@ -382,6 +429,11 @@ class Player {
     this.fading = null
     this.audio = null
     if (this.heartbeat) clearInterval(this.heartbeat)
+    if (this.snapTimer) clearInterval(this.snapTimer)
+    this.snapTimer = null
+    this.snap.schedule()
+    document.removeEventListener('visibilitychange', this.onVisibility)
+    window.removeEventListener('pagehide', this.onPageHide)
     cancelAnimationFrame(this.raf)
     this.raf = 0
     this.offMedia?.()
@@ -438,6 +490,7 @@ class Player {
     // пропавшие файлы с компьютера в очередь не идут — на них плеер встал бы с ошибкой; в офлайне — и то, чего нет на диске
     const { tracks, index } = playableQueue(all, start, offline.allows)
     if (!tracks.length) return
+    this.touch()
     this.finishPlay()
     this.tracks = tracks
     this.entryIds = this.freshIds(tracks.length)
@@ -463,6 +516,7 @@ class Player {
     const { tracks } = playableQueue(all, 0, offline.allows)
     if (!tracks.length) return
     if (!this.current) return this.playList(tracks, 0, 'queue')
+    this.touch()
     void api.cacheTracks(tracks).catch(() => {})
     let order = this.order
     const pos = this.pos
@@ -489,6 +543,7 @@ class Player {
     const at = this.pos + 1 + upNextIndex
     const idx = this.order[at]
     if (idx === undefined) return
+    this.touch()
     this.dropEntries((_, i) => i === idx)
     this.saveState()
   }
@@ -497,6 +552,7 @@ class Player {
   dropAuto() {
     const auto = this.autoRefs
     if (!auto.size) return
+    this.touch()
     this.dropEntries((t) => auto.has(t.ref))
     this.autoRefs = new Set()
     this.saveState()
@@ -505,15 +561,24 @@ class Player {
   /** Убрать из «Далее» ещё не игравшие треки, подходящие под `drop`, кроме `keep` ближайших
    *  (волна после серии пропусков: очередь подбиралась под вкус, которого сейчас нет). Вернёт убранные. */
   dropUpNext(keep: number, drop: (t: Track) => boolean): Track[] {
+    return this.dropUpNextImpl(keep, drop, true)
+  }
+
+  /** `byUser` — действие пользователя: снимает «не слать серверу после восстановления». Автоматическая чистка
+   *  (уход в офлайн) флаг не трогает. */
+  private dropUpNextImpl(keep: number, drop: (t: Track) => boolean, byUser: boolean): Track[] {
     const dropped = this.dropEntries(drop, keep)
-    if (dropped.length) this.saveState()
+    if (dropped.length) {
+      if (byUser) this.touch()
+      this.saveState()
+    }
     return dropped
   }
 
   /** Включили офлайн-режим: из «Далее» уходит то, чего нет на диске; текущий такой трек затухает и встаёт
    *  на паузу (следующий сам не включается — `docs/OFFLINE.md` §15). */
   private goOffline() {
-    this.dropUpNext(0, (t) => !offline.allows(t))
+    this.dropUpNextImpl(0, (t) => !offline.allows(t), false)
     const cur = this.current
     if (!cur || offline.allows(cur) || !this.playing) return
     this.gainTo(this.audio, 0, OFFLINE_FADE_SEC)
@@ -552,6 +617,7 @@ class Player {
   /** Сыграть трек с позиции `p` в порядке воспроизведения (строки «Ранее» и «Далее» в очереди). */
   async playPos(p: number) {
     if (!Number.isInteger(p) || p < 0 || p >= this.order.length) return
+    this.touch()
     this.finishPlay(true)
     this.pos = p
     await this.load(true)
@@ -559,6 +625,7 @@ class Player {
 
   async next(manual = true) {
     action('next')
+    this.touch()
     // идёт сведение и B уже звучит — он сразу становится текущим (§6.4)
     if (this.blend.started()) this.finishPlay(manual)
     if (this.blend.finishNow()) return
@@ -577,6 +644,7 @@ class Player {
   }
 
   async prev() {
+    this.touch()
     if (this.positionMs > 3000) return this.seek(0)
     // на первой позиции — только в начало трека: без перезагрузки, «пропуска» и разворота на конец
     if (this.pos <= 0) {
@@ -590,6 +658,7 @@ class Player {
   }
 
   toggleShuffle() {
+    this.touch()
     this.shuffle = !this.shuffle
     const cur = this.order[this.pos] ?? 0
     this.order = makeOrder(this.tracks.length, cur, this.shuffle)
@@ -598,6 +667,7 @@ class Player {
   }
 
   cycleRepeat() {
+    this.touch()
     this.repeat = nextRepeat(this.repeat)
     this.saveState()
   }
@@ -614,6 +684,7 @@ class Player {
   async play() {
     action('play')
     if (!this.audio || !this.current) return
+    this.touch()
     if (!this.audio.src) return this.load(true, this.positionMs)
     try {
       await playEl(this.audio)
@@ -638,6 +709,7 @@ class Player {
 
   seek(ms: number) {
     if (!this.audio) return
+    this.touch()
     const max = this.durationMs || this.current?.duration_ms || 0
     const t = Math.max(0, Math.min(ms, max))
     this.blend.cancel()
@@ -711,6 +783,7 @@ class Player {
 
   /** Вернуть очередь из снимка: тот же трек, позиция и порядок, всегда на паузе. */
   async restoreQueue(snap: QueueSnapshot) {
+    this.touch()
     try {
       this.finishPlay()
       this.tracks = snap.tracks.slice()
@@ -1194,6 +1267,9 @@ class Player {
     if (on) this.error = null
     if (this.heartbeat) clearInterval(this.heartbeat)
     this.heartbeat = on ? setInterval(() => this.saveState(), HEARTBEAT_MS) : null
+    // позиция в снимок — чаще, чем сетевое состояние (`player_state`): отдельный таймер
+    if (this.snapTimer) clearInterval(this.snapTimer)
+    this.snapTimer = on ? setInterval(() => this.snap.schedule(), SNAPSHOT_INTERVAL_MS) : null
     this.saveState()
     this.updateMedia()
   }
@@ -1233,6 +1309,8 @@ class Player {
   private saveState() {
     // очередь итогов не сохраняем: закрыли приложение посреди итогов — вернётся то, что играло до них
     if (!this.current || this.context === RECAP_CONTEXT) return
+    this.snap.schedule()
+    if (this.restoredUntouched) return // восстановленное состояние на сервер не шлём, пока пользователь ничего не сделал
     // длительность плеера — для «сейчас играет», если в кэше трека 0
     void api.savePlayerState(this.state(), this.durationMs).catch(() => {})
     // порядок и отметки автоплея — локально, отдельной настройкой (на сервер не уходит); пишем, только если изменились
@@ -1244,6 +1322,12 @@ class Player {
   }
 
   private lastExtra = ''
+
+  /** Первое действие пользователя после восстановления (play, смена трека, правка очереди, seek): дальше состояние
+   *  уходит на сервер как обычно. */
+  private touch() {
+    this.restoredUntouched = false
+  }
 
   /** Свежие обложка и длительность (у перенесённых треков их нет) — в очередь; у текущего ещё карточка в
    *  медиа-сессии и состояние на сервер сразу, не дожидаясь следующего сохранения. */
@@ -1286,48 +1370,235 @@ class Player {
       .catch(() => {})
   }
 
-  /** Настройки и последнее состояние: тот же трек и позиция, на паузе (`general.restore`). */
-  private async restore() {
+  // ——— снимок очереди и аккаунт ———
+
+  private onVisibility = () => {
+    if (document.visibilityState === 'hidden') this.snap.schedule()
+  }
+  private onPageHide = () => this.snap.schedule()
+
+  /** Тело снимка из текущего состояния; итоги и пустой плеер не пишем (как `saveState`). */
+  private snapshotBody(acc: string, seq: number): SnapshotBody | null {
+    if (!this.current || this.context === RECAP_CONTEXT) return null
+    if (settings.get('general.restore') === 'none') return null // «При запуске: ничего» — снимков не ведём
+    return buildSnapshot({
+      account: acc,
+      seq,
+      savedAt: Date.now(),
+      tracks: this.tracks,
+      order: this.order,
+      pos: this.pos,
+      positionMs: this.positionMs,
+      shuffle: this.shuffle,
+      repeat: this.repeat,
+      context: this.context,
+      contextTitle: this.contextTitle,
+      autoRefs: this.autoRefs,
+    })
+  }
+
+  /** Чей аккаунт сейчас: id пользователя, без входа — 'local'; пока статус не пришёл или вошли, а `/me` ещё нет — null. */
+  private accountKey(): string | null {
+    return accountKeyOf({ user: account.user, signedIn: account.signedIn, checked: account.checked })
+  }
+
+  private waitAccountKey(): Promise<string> {
+    const key = this.accountKey()
+    if (key) return Promise.resolve(key)
+    return new Promise((resolve) => this.keyWaiters.push(resolve))
+  }
+
+  private onAccountKey(key: string | null) {
+    if (!key) return
+    const waiters = this.keyWaiters
+    this.keyWaiters = []
+    for (const resolve of waiters) resolve(key)
+    const change = accountChange(this.snapAccount, key)
+    if (key === null || change === 'none' || change === 'adopt') return
+    if (change === 'keep') this.keepAcrossAccount(key)
+    else this.leaveAccount(key)
+  }
+
+  /** `local → пользователь` (вошли с играющей очередью): музыка не прерывается, очередь остаётся, пишем уже под новым id. */
+  private keepAcrossAccount(next: string) {
+    const prev = this.snapAccount
+    void this.snap.stop()
+    this.snapAccount = next
+    void this.resumeWriter(next, prev)
+  }
+
+  /** `cur_seq` аккаунта из хранилища. `load` растит счётчик попыток восстановления, а это не восстановление — сбрасываем. */
+  private async storedSeq(acc: string): Promise<number | null> {
+    const load = await api.playerSnapshotLoad(acc)
+    await api.playerSnapshotRestored(acc)
+    return load?.cur_seq ?? null
+  }
+
+  /** Открыть запись снимков под аккаунтом `acc` с номером, не меньшим уже лежащего (иначе при часах, ушедших назад,
+   *  записи молча отбрасывались бы как запоздалые). `clearPrev` — снимок прежнего ключа (его очередь переехала). */
+  private async resumeWriter(acc: string, clearPrev?: string | null) {
+    let seq: number | null = null
     try {
-      const [volume, , saved, mode, output, extra] = await Promise.all([
+      if (clearPrev) await api.playerSnapshotClear(clearPrev)
+      seq = await this.storedSeq(acc)
+    } catch (e) {
+      console.warn('номер снимка не прочитан', e)
+    }
+    if (this.snapAccount !== acc) return // аккаунт успел смениться ещё раз
+    this.snap.start(seq)
+    this.snap.schedule()
+  }
+
+  /** Вышли или вошёл другой пользователь: стоп, очередь из памяти — прочь, под новым аккаунтом ничего не пишем.
+   *  Снимки прошлого стирает Rust на выходе; запись, что уже ушла, `snap` стирает сам, когда она вернётся. */
+  private leaveAccount(next: string) {
+    void this.snap.stop()
+    if (this.snapTimer) clearInterval(this.snapTimer)
+    this.snapTimer = null
+    this.snapAccount = next
+    this.blend.abort()
+    this.endFade()
+    this.endGlide(false)
+    this.loadToken++
+    this.hls?.destroy()
+    this.hls = null
+    for (const d of this.decks) {
+      d.pause()
+      releaseMse(d)
+      d.removeAttribute('src')
+      d.load()
+    }
+    this.startedAt = 0
+    this.listenedMs = 0
+    this.tracks = []
+    this.order = []
+    this.entryIds = []
+    this.pos = 0
+    this.autoRefs = new Set()
+    this.context = null
+    this.contextTitle = null
+    this.lastExtra = ''
+    this.positionMs = 0
+    this.durationMs = 0
+    this.loading = false
+    this.loadProgress = null
+    this.error = null
+    this.ended = false
+    this.restoredUntouched = false
+    this.setPlaying(false)
+    // писать можно, как только у нового аккаунта появится очередь; номер — с последнего у него
+    void this.resumeWriter(next)
+  }
+
+  /** Настройки и последнее состояние: тот же трек и позиция, на паузе (`general.restore`). Очередь — из локального
+   *  снимка аккаунта (`snapshot.ts`); старое `player_state` — только при первом запуске после обновления. */
+  private async restore() {
+    let key: string | null = null
+    let startedEarly = false
+    let lastSeq: number | null = null
+    try {
+      const [volume, , mode, output] = await Promise.all([
         api.getSetting<number>('player.volume'),
         tempo.load(),
-        api.loadPlayerState(),
-        api.getSetting<'none' | 'track' | 'queue'>('general.restore'),
+        api.getSetting<RestoreMode>('general.restore'),
         api.getSetting<string>('audio.output_device'),
-        api.getSetting<QueueExtra>(QUEUE_EXTRA_KEY),
       ])
       if (output) void this.setOutput(output)
       if (typeof volume === 'number') this.volume = volume
       this.applyVolume()
       this.applySpeed()
-      if (!saved || !saved.tracks.length || this.current || mode === 'none') return
-      const { state } = saved
-      // в офлайне очередь — только из того, что играет без сети (зеркало `offline` ещё может не прогрузиться)
-      const offRefs = (await api.offlineState()) ? new Set(await api.offlineRefs()) : null
-      let tracks = offRefs ? saved.tracks.filter((t) => offRefs.has(t.ref)) : saved.tracks
-      // «При запуске: трек» — только сам трек, без очереди
-      if (mode === 'track') tracks = tracks.filter((t) => t.ref === state.ref).slice(0, 1)
-      if (!tracks.length) return
-      const found = tracks.findIndex((t) => t.ref === state.ref)
-      const index = Math.max(0, found)
-      this.tracks = tracks
-      this.entryIds = this.freshIds(tracks.length)
-      this.context = state.context
-      this.repeat = state.repeat
-      this.shuffle = state.shuffle
-      const q = restoreQueue(tracks, state.queue, state.queue_index, state.shuffle, mode === 'track' ? null : extra)
-      this.order = q.order
-      this.pos = q.pos
-      this.autoRefs = q.autoRefs
-      this.lastExtra = JSON.stringify(queueExtra(this.order, this.autoRefs))
-      this.durationMs = tracks[index].duration_ms
-      this.place(found >= 0 ? state.position_ms : 0)
-      this.updateMedia()
-      trackBackfill.enqueue([], this.current)
+      key = await this.waitAccountKey()
+      this.snapAccount = key
+      // что-то уже запустили, пока ждали аккаунт — не перебиваем
+      startedEarly = !!this.current
+      if (mode === 'none') {
+        await api.playerSnapshotClear(key) // «Ничего»: снимков не ведём и старые стираем
+        return
+      }
+      if (startedEarly) {
+        lastSeq = await this.storedSeq(key)
+        return
+      }
+      const load = await api.playerSnapshotLoad(key)
+      lastSeq = load?.cur_seq ?? null
+      const picked = pickSnapshot(load, key)
+      if (picked.clear) {
+        lastSeq = null
+        await api.playerSnapshotClear(key)
+        return
+      }
+      if (this.snapAccount !== key) return
+      // пользователь успел запустить своё, пока читали, — не перебиваем, но попытка всё равно дошла до конца
+      if (!this.current) {
+        if (picked.snapshot) await this.applySnapshot(picked.snapshot, mode)
+        else if (useLegacyRestore(load, legacyDone())) await this.applyLegacy(mode)
+      }
+      if (load && this.snapAccount === key) await api.playerSnapshotRestored(key)
     } catch {
-      // вне приложения (npm run dev) — просто пустой плеер
+      // вне приложения (npm run dev) — просто пустой плеер; сбой посреди восстановления счётчик попыток не сбрасывает
+    } finally {
+      markLegacyDone() // после первой же попытки восстановления (любой исход) старый путь закрыт
+      if (key !== null && this.snapAccount === key) {
+        this.snap.start(lastSeq)
+        if (startedEarly) this.snap.schedule()
+      }
     }
+  }
+
+  /** Поднять очередь из снимка на паузе: недоступный текущий — ближайший доступный, остальная очередь цела. */
+  private async applySnapshot(body: SnapshotBody, mode: RestoreMode | null | undefined) {
+    // в офлайне играет только то, что есть на диске (зеркало `offline` ещё может не прогрузиться)
+    const offRefs = (await api.offlineState()) ? new Set(await api.offlineRefs()) : null
+    if (this.current || this.snapAccount !== body.account) return
+    const { order, pos } = orderOf(body)
+    const playable = (t: Track) => (offRefs ? offRefs.has(t.ref) : t.available !== false)
+    const q = restorableQueue(body.tracks, order, pos, !!offRefs, playable)
+    if (!q) return
+    // «При запуске: трек» — только сам трек, без очереди
+    const only = mode === 'track'
+    this.tracks = only ? [q.tracks[q.order[q.pos]]] : q.tracks
+    this.entryIds = this.freshIds(this.tracks.length)
+    this.order = only ? [0] : q.order
+    this.pos = only ? 0 : q.pos
+    this.context = body.context
+    this.contextTitle = body.context_title
+    this.repeat = body.repeat
+    this.shuffle = body.shuffle
+    this.autoRefs = only ? new Set() : new Set(body.auto ?? [])
+    this.lastExtra = JSON.stringify(queueExtra(this.order, this.autoRefs))
+    this.durationMs = this.tracks[this.order[this.pos]]?.duration_ms ?? 0
+    this.place(q.moved ? 0 : body.position_ms)
+    this.restoredUntouched = true
+    this.updateMedia()
+    trackBackfill.enqueue([], this.current)
+  }
+
+  /** Первый запуск после обновления (снимков ещё не было): прежний путь через `player_state` и `queue_extra`. */
+  private async applyLegacy(mode: RestoreMode | null | undefined) {
+    const [saved, extra] = await Promise.all([api.loadPlayerState(), api.getSetting<QueueExtra>(QUEUE_EXTRA_KEY)])
+    if (!saved || !saved.tracks.length || this.current) return
+    const { state } = saved
+    const offRefs = (await api.offlineState()) ? new Set(await api.offlineRefs()) : null
+    let tracks = offRefs ? saved.tracks.filter((t) => offRefs.has(t.ref)) : saved.tracks
+    if (mode === 'track') tracks = tracks.filter((t) => t.ref === state.ref).slice(0, 1)
+    if (!tracks.length) return
+    const found = tracks.findIndex((t) => t.ref === state.ref)
+    const index = Math.max(0, found)
+    this.tracks = tracks
+    this.entryIds = this.freshIds(tracks.length)
+    this.context = state.context
+    this.repeat = state.repeat
+    this.shuffle = state.shuffle
+    const q = restoreQueue(tracks, state.queue, state.queue_index, state.shuffle, mode === 'track' ? null : extra)
+    this.order = q.order
+    this.pos = q.pos
+    this.autoRefs = q.autoRefs
+    this.lastExtra = JSON.stringify(queueExtra(this.order, this.autoRefs))
+    this.durationMs = tracks[index].duration_ms
+    this.place(found >= 0 ? state.position_ms : 0)
+    this.restoredUntouched = true
+    this.updateMedia()
+    trackBackfill.enqueue([], this.current)
   }
 }
 

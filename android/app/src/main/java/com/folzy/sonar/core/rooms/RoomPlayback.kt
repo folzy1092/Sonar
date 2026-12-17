@@ -33,8 +33,8 @@ object RoomRules {
     fun loop(mode: RepeatMode, inRoom: Boolean): RepeatMode = if (inRoom) RepeatMode.Off else mode
 
     /**
-     * Контекст из снимка очереди: комнаты там не бывает (комната живёт только пока мы в ней) — срезаем. На Android не
-     * вызывается: очередь после запуска не восстанавливается, оставлено для паритета с iPhone и ПК.
+     * Контекст из снимка очереди: комнаты там не бывает (комната живёт только пока мы в ней) — срезаем. Зовёт
+     * `PlaybackSnapshot.pick` при восстановлении очереди после запуска (как на iPhone и ПК).
      */
     fun restoredContext(context: String): String = if (RoomContext.isRoom(context)) "" else context
 

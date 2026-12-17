@@ -126,8 +126,8 @@ final class PlayerSettingsTests: XCTestCase {
         XCTAssertEqual(single?.tracks.map(\.ref), ["sc:2"])
         XCTAssertEqual(single?.order, [0])
         XCTAssertEqual(single?.position, 42, "с той же секунды")
-        XCTAssertEqual(single?.repeatMode, .off)
-        XCTAssertEqual(single?.shuffle, false)
+        XCTAssertEqual(single?.repeatMode, .all, "повтор в режиме «Трек» сохраняется")
+        XCTAssertEqual(single?.shuffle, true, "шаффл в режиме «Трек» сохраняется")
     }
 
     func testBrokenSnapshotIsIgnored() {
@@ -150,13 +150,17 @@ final class PlayerSettingsTests: XCTestCase {
         XCTAssertEqual(trimmed.autoRefs, ["sc:210"], "похожие за окном отпали")
     }
 
-    func testSnapshotFileRoundTrip() {
-        let file = PlaybackSnapshotFile(url: URL(fileURLWithPath: NSTemporaryDirectory())
-            .appendingPathComponent("player-state-\(UUID().uuidString)/state.json"))
-        XCTAssertNil(file.load())
-        file.save(snapshot())
-        XCTAssertEqual(file.load(), snapshot())
-        file.save(nil)
-        XCTAssertNil(file.load())
+    func testSnapshotFileRoundTrip() throws {
+        let dir = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("player-state-\(UUID().uuidString)")
+        addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
+        let store = PlaybackSnapshotStore(root: dir.appendingPathComponent("player"), legacyFile: dir.appendingPathComponent("player-state.json"))
+        XCTAssertNil(store.load(account: "u_1").cur)
+        let body = try XCTUnwrap(SnapshotCodec.encode(snapshot(), account: "u_1", seq: 1, savedAt: Date()))
+        XCTAssertTrue(try store.save(account: "u_1", seq: 1, body: body))
+        let restored = SnapshotCodec.parse(store.load(account: "u_1").cur, account: "u_1")
+        XCTAssertEqual(restored?.order, snapshot().order)
+        XCTAssertEqual(restored?.tracks.map(\.ref), snapshot().tracks.map(\.ref))
+        store.clear(account: "u_1")
+        XCTAssertNil(store.load(account: "u_1").cur)
     }
 }

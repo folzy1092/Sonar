@@ -55,7 +55,15 @@ class SessionHooks(
     private val dm: DMSwitch = DMSwitch.None,
     /** Выход — таблица «Слушатели», плейлисты «Сообщества», групповые чаты и их кэш на диске (`CommunityStore.reset`, `GroupsStore.reset`). */
     private val resetCommunity: () -> Unit = {},
+    /** Выход — очередь плеера и снимки очереди на диске прежнего пользователя не должны достаться следующему (`SonarApp.forgetPlayback`). */
+    private val resetPlayback: () -> Unit = {},
+    /** Вход из «без аккаунта»: очередь остаётся и дальше пишется под id нового пользователя; снимок `local` стирается (`SonarApp.adoptPlayback`). */
+    private val adoptPlayback: () -> Unit = {},
 ) {
+    /** Аккаунт, под которым сейчас играем; null — без входа (или сессия ещё не поднята). */
+    @Volatile
+    private var activeAccount: String? = null
+
     fun handle(event: SessionEvent) {
         when (event) {
             is SessionEvent.SignedIn -> signedIn(event)
@@ -64,6 +72,14 @@ class SessionHooks(
     }
 
     private fun signedIn(event: SessionEvent.SignedIn) {
+        // другой пользователь без выхода между ними — очередь прежнего не достаётся новому; из «без входа» — очередь остаётся
+        when (AccountSwitch.decide(activeAccount, event.user.id)) {
+            AccountSwitch.Action.ERASE -> resetPlayback()
+            // восстановленная сессия при запуске — очередь ещё не поднята, переписывать нечего
+            AccountSwitch.Action.ADOPT -> if (!event.restored) adoptPlayback()
+            AccountSwitch.Action.KEEP -> Unit
+        }
+        activeAccount = event.user.id
         NowPushGate.deviceId = deviceId()
         NowPushGate.sender = send
         credentials.start()
@@ -74,6 +90,7 @@ class SessionHooks(
     }
 
     private fun signedOut(event: SessionEvent.SignedOut) {
+        activeAccount = null
         NowPushGate.sender = null
         NowPushGate.deviceId = null
         // сокет прошлого аккаунта — первым: иначе его события лягут в только что очищенные сторы
@@ -84,6 +101,7 @@ class SessionHooks(
         resetLyrics()
         resetSocial()
         resetCommunity()
+        resetPlayback()
         // блокировка — музыку остановить без условий (играет, грузится или стоит на паузе — стоп всегда безопасен)
         if (event.ban != null) stopPlayback()
     }

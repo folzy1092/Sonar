@@ -233,7 +233,17 @@ final class PlaybackEngine {
     @ObservationIgnored private var playingBeforeInterruption = false
     /// Восстановленный трек (ref) начнётся с этой секунды; другой трек — с начала.
     @ObservationIgnored private var pendingStart: (ref: String, seconds: Double)?
-    @ObservationIgnored private let snapshotFile = PlaybackSnapshotFile()
+    @ObservationIgnored private let snapshotStore = PlaybackSnapshotStore()
+    /// Запись снимка очереди на диск: последовательная, по номерам (`SnapshotWriter`); открывается в `restore()`.
+    @ObservationIgnored private lazy var snapshotWriter = SnapshotWriter(.init(
+        store: snapshotStore,
+        account: { [weak self] in self?.snapAccount ?? PlaybackSnapshotStore.localAccount },
+        build: { [weak self] in self?.snapshotToPersist() }))
+    /// Аккаунт, которому принадлежит очередь в памяти (id пользователя, без входа `local`); меняется в `accountChanged`.
+    @ObservationIgnored private var snapAccount = PlaybackSnapshotStore.accountKey(AccountStore.shared.user?.id)
+    /// Очередь только что поднята из снимка и пользователь её ещё не трогал: серверу состояние не шлём (`saveSnapshot`) —
+    /// иначе восстановленное старое состояние перезатрёт то, что успело записать другое устройство. Локальный снимок пишем.
+    @ObservationIgnored private var restoredUntouched = false
     @ObservationIgnored private var lastSnapshot = Date.distantPast
     /// Трек загружен, но звук ещё не пошёл: снимок «сейчас играет» при загрузке уходит с позицией 0, а звук идёт позже
     /// (замена с другого сервиса грузится секунд пять) — бот отстаёт на эту задержку. Первый тик с идущим звуком
@@ -273,6 +283,8 @@ final class PlaybackEngine {
     init() {
         waveMode = WaveMode.stored(SettingsStore.shared.string("wave.mode"))
         restore()
+        AccountStore.shared.onSignedOut = { [weak self] in self?.accountSignedOut() }
+        AccountStore.shared.onAccountKey = { [weak self] key in self?.accountChanged(to: key) }
         observeSettings()
         observeSubscription()
         BlendAnalysisHub.shared.trackOf = { [weak self] ref in
@@ -329,6 +341,7 @@ final class PlaybackEngine {
     func play(_ list: [Track], at index: Int, context: String, tapped: Bool = false, recap: Bool = false, mix: Bool = false) {
         Journal.shared.action(.play)
         guard list.indices.contains(index) else { return }
+        touch()
         if tapped, list.count > 1, !SettingsStore.shared.bool("queue.add_following") {
             play([list[index]], at: 0, context: context, mix: mix)
             return
@@ -364,6 +377,7 @@ final class PlaybackEngine {
     func resume() {
         Journal.shared.action(.play)
         guard current != nil, !holdForUpdate else { return }
+        touch()
         pausedOutsideRoom = false
         if currentItem == nil {
             load(autoplay: true)
@@ -445,6 +459,7 @@ final class PlaybackEngine {
     }
 
     func seek(to seconds: Double) {
+        touch()
         position = max(0, min(seconds, duration))
         // восстановленный трек ещё не загружен — начнётся с этой секунды
         if currentItem == nil, let track = current { pendingStart = (track.ref, position) }
@@ -460,17 +475,21 @@ final class PlaybackEngine {
     }
 
     func toggleShuffle() {
+        touch()
         shuffle.toggle()
         guard order.indices.contains(pos) else { return }
         let index = order[pos]
         order = QueueMath.makeOrder(length: tracks.count, current: index, shuffle: shuffle)
         pos = shuffle ? 0 : index
         dropPreload()
+        saveSnapshot(force: true)
     }
 
     func cycleRepeat() {
+        touch()
         repeatMode = repeatMode.next
         dropPreload()
+        saveSnapshot(force: true)
     }
 
     /// Выбрали трек (в списке, у артиста, в очереди) — лёгкий отклик, если включён (`general.haptics`).
@@ -742,6 +761,7 @@ final class PlaybackEngine {
     /// «Следующим» / «В очередь».
     func enqueue(_ track: Track, next: Bool) {
         if RemoteControl.shared.forwardEnqueue(track, next: next) { return }
+        touch()
         tracks.append(track)
         order = QueueMath.enqueue(order: order, pos: pos, newIndex: tracks.count - 1, next: next)
         if next { dropPreload() }
@@ -756,6 +776,7 @@ final class PlaybackEngine {
     func removeUpcoming(_ offset: Int) {
         let next = QueueMath.removeUpcoming(order: order, pos: pos, offset: offset)
         guard next != order else { return }
+        touch()
         dropPreload()
         order = next
         saveSnapshot(force: true)
@@ -765,6 +786,7 @@ final class PlaybackEngine {
     func moveUpcoming(_ offset: Int, toEnd: Bool) {
         let next = QueueMath.moveUpcoming(order: order, pos: pos, offset: offset, toEnd: toEnd)
         guard next != order else { return }
+        touch()
         dropPreload()
         order = next
         saveSnapshot(force: true)
@@ -868,6 +890,7 @@ final class PlaybackEngine {
 
     /// Загрузить трек на позиции pos. fresh — ссылка протухла, взять новую.
     private func load(autoplay: Bool, fresh: Bool = false) {
+        if autoplay { touch() }
         queueEnded = false
         guard let wanted = current else { return }
         // волна без сети: этого трека на телефоне нет — сразу к ближайшему подкачанному
@@ -1818,7 +1841,8 @@ final class PlaybackEngine {
     func currentSnapshot() -> PlaybackSnapshot? {
         guard current != nil else { return nil }
         return PlaybackSnapshot(tracks: tracks, order: order, pos: pos, position: position, context: contextTitle,
-                                shuffle: shuffle, repeatMode: repeatMode, autoRefs: Array(autoRefs))
+                                shuffle: shuffle, repeatMode: repeatMode, autoRefs: Array(autoRefs),
+                                source: isWave ? .wave : (isMix ? .mix : .queue))
     }
 
     /// Запомнить, что играло до итогов (один раз, пока не вернули). Зовут до `playRecap`.
@@ -1876,9 +1900,46 @@ final class PlaybackEngine {
         load(autoplay: false)
     }
 
-    /// Вернуть очередь с прошлого запуска (`general.restore`) — на паузе, с той же секунды.
+    /// Вернуть очередь с прошлого запуска (`general.restore`) — на паузе, с той же секунды, без прослушивания в истории.
+    /// Снимок — аккаунта, который вошёл (`local` без входа): свежий, при порче или после незавершённой попытки —
+    /// предыдущий, после двух сбоев подряд — без восстановления (`SnapshotPick`). Читается на фоне, применяется на главном.
     private func restore() {
-        guard let snapshot = snapshotFile.load()?.restored(RestoreMode.current(SettingsStore.shared)) else { return }
+        let account = snapAccount
+        let mode = RestoreMode.current(SettingsStore.shared)
+        let store = snapshotStore
+        Task { [weak self] in
+            let read = await Task.detached(priority: .userInitiated) {
+                store.startup(account: account, mode: mode)
+            }.value
+            self?.finishRestore(read, account: account, mode: mode)
+        }
+    }
+
+    private func finishRestore(_ read: PlaybackSnapshotStore.Startup, account: String, mode: RestoreMode) {
+        // пока читали, аккаунт сменился — писателя открывает смена аккаунта, а эта очередь уже не его
+        guard snapAccount == account else { return }
+        // человек успел запустить своё — не перебиваем, но попытка всё равно дошла до конца
+        let startedEarly = current != nil
+        if !startedEarly, let snapshot = read.snapshot { apply(snapshot, mode: mode) }
+        if read.loaded {
+            let store = snapshotStore
+            Task.detached(priority: .utility) { store.restored(account: account) }
+        }
+        snapshotWriter.start(lastSeq: read.lastSeq)
+        if startedEarly { snapshotWriter.schedule() }
+    }
+
+    /// Поднять очередь из снимка на паузе. Недоступный текущий — ближайший доступный (остальная очередь цела); в офлайне
+    /// остаётся только то, что есть на телефоне.
+    private func apply(_ saved: PlaybackSnapshot, mode: RestoreMode) {
+        let offline = OfflineFlag.isOn
+        guard let queue = SnapshotRestore.queue(tracks: saved.tracks, order: saved.order, pos: saved.pos, offline: offline,
+                                                isAvailable: { offline ? Self.isLocal($0.ref) : $0.available }) else { return }
+        let candidate = PlaybackSnapshot(tracks: queue.tracks, order: queue.order, pos: queue.pos,
+                                     position: queue.moved ? 0 : saved.position, context: saved.context,
+                                     shuffle: saved.shuffle, repeatMode: saved.repeatMode, autoRefs: saved.autoRefs,
+                                     source: saved.source)
+        guard let snapshot = candidate.restored(mode) else { return }
         tracks = snapshot.tracks
         order = snapshot.order
         pos = snapshot.pos
@@ -1886,7 +1947,10 @@ final class PlaybackEngine {
         shuffle = snapshot.shuffle
         repeatMode = snapshot.repeatMode
         autoRefs = Set(snapshot.autoRefs)
+        // волна без новой сессии не продолжается (`SnapshotSource`): поднимается обычной очередью с тем же названием
+        isMix = snapshot.source == .mix
         queueId += 1
+        restoredUntouched = true
         if let track = current {
             duration = Double(track.durationMs) / 1000
             position = max(0, min(snapshot.position, duration - 1))
@@ -1895,21 +1959,99 @@ final class PlaybackEngine {
         }
     }
 
+    /// Что писать в снимок: итоги идут своей очередью — в файл тогда то, что играло до них (закрыли приложение — вернётся оно).
+    private func snapshotToPersist() -> PlaybackSnapshot? {
+        // «При запуске: ничего» — снимков не ведём
+        guard RestoreMode.current(SettingsStore.shared) != .none else { return nil }
+        return isRecapQueue ? recapBefore : currentSnapshot()
+    }
+
+    /// Пользователь что-то сделал с плеером: восстановленное состояние теперь его, и на сервер оно уходит как обычно.
+    private func touch() {
+        restoredUntouched = false
+    }
+
     /// Запомнить, что играет: при смене трека и паузе сразу, во время игры — раз в 10 с.
     private func saveSnapshot(force: Bool = false) {
         guard force || Date().timeIntervalSince(lastSnapshot) > 10 else { return }
         lastSnapshot = Date()
-        let snapshot = current == nil ? nil : PlaybackSnapshot(tracks: tracks, order: order, pos: pos, position: position,
-                                                               context: contextTitle, shuffle: shuffle,
-                                                               repeatMode: repeatMode, autoRefs: Array(autoRefs))
-        // посреди итогов в файл идёт то, что играло до них, — закрыли приложение, вернётся оно
-        if isRecapQueue {
-            if let recapBefore { snapshotFile.save(recapBefore) }
-        } else {
-            snapshotFile.save(snapshot)
-        }
+        snapshotWriter.schedule()
         // в итогах на сервер ничего не уходит (как на ПК)
-        if !isRecapQueue { pushNowPlaying(snapshot) }
+        if !isRecapQueue, !restoredUntouched { pushNowPlaying(currentSnapshot()) }
+    }
+
+    /// Вышли из аккаунта (`AccountStore.signedOut`): звук стоп, очередь в памяти пуста, снимки стёрты (на фоне), запоздалая
+    /// запись старого аккаунта не воскреснет (`SnapshotWriter`). Следующему пользователю очередь не достаётся.
+    func accountSignedOut() {
+        snapAccount = PlaybackSnapshotStore.localAccount
+        snapshotWriter.switchAccount(erase: .all)
+        dropQueueInMemory()
+    }
+
+    /// Вошли в аккаунт (`AccountStore.signedIn`): правило смены одно на трёх платформах (`AccountChange`).
+    /// `local → пользователь` — очередь остаётся и пишется под новым id, снимок `local` стирается;
+    /// другой пользователь — стоп, очередь и снимки прежнего прочь.
+    func accountChanged(to next: String) {
+        let prev = snapAccount
+        switch AccountChange.decide(prev: prev, next: next) {
+        case .none:
+            return
+        case .adopt:
+            snapAccount = next
+        case .keep:
+            snapAccount = next
+            snapshotWriter.switchAccount(erase: .account(prev))
+        case .reset:
+            snapAccount = next
+            snapshotWriter.switchAccount(erase: .account(prev))
+            dropQueueInMemory()
+        }
+    }
+
+    /// Звук стоп и очередь из памяти — прочь (выход, другой пользователь).
+    private func dropQueueInMemory() {
+        restoredUntouched = false
+        loadToken += 1
+        blend.abort()
+        dropPreload()
+        stopOutgoing()
+        fadeIn = nil
+        for deck in decks {
+            deck.pause()
+            deck.removeAllItems()
+        }
+        BackgroundHold.shared.end(&loadHold)
+        currentItem = nil
+        itemStatus = nil
+        isPlaying = false
+        isLoading = false
+        queueEnded = false
+        endCap = nil
+        endCapHit = false
+        quality = nil
+        servedBy = nil
+        servedAlias = nil
+        pendingStart = nil
+        walk = nil
+        isWave = false
+        isMix = false
+        waveSeed = nil
+        waveReasons = [:]
+        isRecapQueue = false
+        recapBefore = nil
+        recapHolding = false
+        recapWave = nil
+        tracks = []
+        order = []
+        pos = 0
+        position = 0
+        duration = 0
+        contextTitle = ""
+        autoRefs = []
+        deadQueue = ""
+        queueId += 1
+        resetListening()
+        nowPlaying.update()
     }
 
     /// Трек без обложки или длины (перенесённый трек) — добить у сервиса (`TrackBackfill`), обновить очередь,

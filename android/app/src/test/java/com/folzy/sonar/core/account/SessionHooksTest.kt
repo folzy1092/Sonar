@@ -65,6 +65,8 @@ class SessionHooksTest {
     private val dm = FakeDm()
     private var paused = AtomicInteger()
     private val lyricsResets = AtomicInteger()
+    private val playbackResets = AtomicInteger()
+    private val playbackAdopts = AtomicInteger()
     private val hooks = SessionHooks(
         deviceId = { "device-1" },
         send = {},
@@ -73,6 +75,8 @@ class SessionHooksTest {
         sync = sync,
         resetLyrics = { lyricsResets.incrementAndGet() },
         dm = dm,
+        resetPlayback = { playbackResets.incrementAndGet() },
+        adoptPlayback = { playbackAdopts.incrementAndGet() },
     )
 
     @Before
@@ -126,6 +130,60 @@ class SessionHooksTest {
 
         ShareLinks.shared.quick(track, "ru", { calls++; "aB3dE9z" }, who)
         assertEquals(2, calls)
+    }
+
+    @Test
+    fun signOutAndBanForgetQueueButSignInDoesNot() {
+        hooks.handle(SessionEvent.SignedIn(user))
+        assertEquals(0, playbackResets.get())
+
+        hooks.handle(SessionEvent.SignedOut())
+        hooks.handle(SessionEvent.SignedOut(BanInfo.of(null, "спам")))
+
+        assertEquals(2, playbackResets.get())
+    }
+
+    @Test
+    fun signInFromLocalKeepsQueueAndRewritesSnapshot() {
+        hooks.handle(SessionEvent.SignedIn(user))
+
+        assertEquals(0, playbackResets.get())
+        assertEquals(1, playbackAdopts.get())
+    }
+
+    @Test
+    fun restoredSessionAtLaunchNeitherErasesNorRewrites() {
+        hooks.handle(SessionEvent.SignedIn(user, restored = true))
+
+        assertEquals(0, playbackResets.get())
+        assertEquals(0, playbackAdopts.get())
+    }
+
+    @Test
+    fun switchingFromOneAccountToAnotherErasesQueue() {
+        hooks.handle(SessionEvent.SignedIn(user))
+        hooks.handle(SessionEvent.SignedIn(user.copy(id = "u2", login = "friend")))
+
+        assertEquals(1, playbackResets.get())
+        assertEquals(1, playbackAdopts.get(), "переписали только вход из «без аккаунта»")
+    }
+
+    @Test
+    fun signingInAgainAsSameAccountKeepsQueue() {
+        hooks.handle(SessionEvent.SignedIn(user))
+        hooks.handle(SessionEvent.SignedIn(user))
+
+        assertEquals(0, playbackResets.get())
+    }
+
+    @Test
+    fun signInAfterSignOutAdoptsWhatWasPlayedWithoutAccount() {
+        hooks.handle(SessionEvent.SignedIn(user))
+        hooks.handle(SessionEvent.SignedOut())
+        hooks.handle(SessionEvent.SignedIn(user.copy(id = "u2", login = "friend")))
+
+        assertEquals(1, playbackResets.get(), "стёрли только на выходе")
+        assertEquals(2, playbackAdopts.get())
     }
 
     @Test

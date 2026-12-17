@@ -1,0 +1,159 @@
+package com.folzy.sonar.playback
+
+import com.folzy.sonar.core.model.Track
+import java.io.File
+import java.nio.file.Files
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.CopyOnWriteArrayList
+import kotlin.test.assertEquals
+import kotlin.test.assertTrue
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import org.junit.After
+import org.junit.Before
+import org.junit.Test
+
+// Восстановление при запуске сервиса: ждущие команды выполняются только после того, как очередь поднята (RELIABILITY_7 п.7).
+class ServiceSnapshotTest {
+    private class FakeHost : SnapshotHost {
+        override var tracks: List<Track> = emptyList()
+        override var order: List<Int> = emptyList()
+        override var pos = 0
+        override var shuffle = false
+        override var ownRepeat = RepeatMode.Off
+        override var context: String? = null
+        override val snapshotAllowed = true
+        override val wantsToPlay = false
+        override val isIdleAndEmpty: Boolean get() = order.isEmpty()
+
+        val events = CopyOnWriteArrayList<String>()
+
+        override fun snapshotPositionMs() = 0L
+
+        override fun applyRestored(queue: RestoredQueue) {
+            tracks = queue.tracks
+            order = queue.order
+            pos = queue.pos
+            events += "restored"
+        }
+
+        override fun clearQueueForSignOut() = Unit
+    }
+
+    private lateinit var root: File
+    private lateinit var store: PlaybackSnapshotStore
+    private val host = FakeHost()
+    private val created = mutableListOf<ServiceSnapshot>()
+
+    @Before
+    fun setUp() {
+        root = Files.createTempDirectory("service-snapshot").toFile()
+        store = PlaybackSnapshotStore(File(root, "player"))
+    }
+
+    @After
+    fun tearDown() {
+        created.forEach { it.close() }
+        root.deleteRecursively()
+    }
+
+    private fun service(mode: RestoreMode = RestoreMode.QUEUE, account: () -> String = { "u1" }) =
+        ServiceSnapshot(host, store, CoroutineScope(Dispatchers.Unconfined), account, { mode }, { false }, { false }).also { created += it }
+
+    private fun saveSnapshot() {
+        val tracks = listOf(Track(ref = "sc:1", title = "a", artist = "x", durationMs = 100_000), Track(ref = "sc:2", title = "b", artist = "x", durationMs = 100_000))
+        val snapshot = PlaybackSnapshot.build("u1", 1, 1, tracks, listOf(0, 1), 1, 5_000, false, RepeatMode.Off, null)!!
+        assertTrue(store.save("u1", 1, PlaybackSnapshot.encode(snapshot)))
+    }
+
+    private fun restore(service: ServiceSnapshot) {
+        val done = CountDownLatch(1)
+        service.restoreAtStart {
+            host.events += "attach"
+            done.countDown()
+        }
+        assertTrue(done.await(5, TimeUnit.SECONDS), "onDone не вызван")
+    }
+
+    @Test
+    fun queueIsRestoredBeforeWaitingCommandsRun() {
+        saveSnapshot()
+        restore(service())
+
+        assertEquals(listOf("restored", "attach"), host.events)
+        assertEquals(1, host.pos)
+        assertEquals(2, host.order.size)
+    }
+
+    @Test
+    fun commandsAreReleasedWhenThereIsNothingToRestore() {
+        restore(service())
+        assertEquals(listOf("attach"), host.events)
+    }
+
+    @Test
+    fun noneModeReleasesCommandsAndWipesSnapshot() {
+        saveSnapshot()
+        restore(service(RestoreMode.NONE))
+
+        assertEquals(listOf("attach"), host.events)
+        assertEquals(false, store.hasSnapshot("u1"))
+    }
+
+    @Test
+    fun queueStartedByHumanIsNotOverwrittenByRestore() {
+        saveSnapshot()
+        host.order = listOf(0)
+        host.tracks = listOf(Track(ref = "sc:9", title = "own", artist = "x"))
+        restore(service())
+
+        assertEquals(listOf("attach"), host.events)
+        assertEquals(listOf("sc:9"), host.tracks.map { it.ref })
+    }
+
+    @Test
+    fun accountThatThrowsStillReleasesCommandsExactlyOnce() {
+        saveSnapshot()
+        restore(service(account = { throw IllegalStateException("keystore") }))
+
+        assertEquals(listOf("attach"), host.events)
+    }
+
+    @Test
+    fun snapshotIsNotAppliedWhenAccountChangedWhileReading() {
+        saveSnapshot()
+        var calls = 0
+        // первый вызов — чтение под u1, дальше уже вошёл u2
+        restore(service(account = { if (calls++ == 0) "u1" else "u2" }))
+
+        assertEquals(listOf("attach"), host.events)
+        assertTrue(host.order.isEmpty())
+    }
+
+    @Test
+    fun adoptingFromLocalErasesLocalSnapshotAndWritesUnderNewAccount() {
+        val tracks = listOf(Track(ref = "sc:1", title = "a", artist = "x", durationMs = 100_000))
+        val local = PlaybackSnapshot.build("local", 1, 1, tracks, listOf(0), 0, 0, false, RepeatMode.Off, null)!!
+        assertTrue(store.save("local", 1, PlaybackSnapshot.encode(local)))
+        host.tracks = tracks
+        host.order = listOf(0)
+        val service = service()
+
+        service.adoptFrom("local")
+        val deadline = System.currentTimeMillis() + 5_000
+        while (System.currentTimeMillis() < deadline && (store.hasSnapshot("local") || !store.hasSnapshot("u1"))) Thread.sleep(20)
+
+        assertEquals(false, store.hasSnapshot("local"))
+        assertEquals(true, store.hasSnapshot("u1"))
+    }
+
+    @Test
+    fun restoreGateAppliesOnlyForSameAccountAndGeneration() {
+        assertTrue(RestoreGate.canApply("u1", "u1", 0, 0, true))
+        assertEquals(false, RestoreGate.canApply("u1", "u2", 0, 0, true))
+        assertEquals(false, RestoreGate.canApply("u1", "u1", 0, 1, true))
+        assertEquals(false, RestoreGate.canApply("u1", "u1", 0, 0, false))
+        assertEquals(false, RestoreGate.canApply(null, null, 0, 0, true))
+    }
+}

@@ -497,6 +497,28 @@ CREATE TABLE dislikes (ref TEXT PRIMARY KEY, added_at INTEGER);
 `library.sqlite` в `filesDir`. Лайки из старого `LikeStore` (SharedPreferences, A2) переезжают один раз (`LegacyLikes`).
 Плейлисты — `collections.json`, как на iPhone.
 
+## Снимок очереди плеера (клиенты, RELIABILITY_7 п.7, 2026-12-17)
+
+Только на устройстве, на сервер не уходит. По аккаунту (`id` пользователя, без входа — `local`) две ячейки: `cur` —
+последняя запись, `prev` — предыдущая; у каждой SHA-256 тела и `seq` (растёт, запись с `seq` ≤ текущей отвергается).
+Счётчик `attempts` — сколько запусков подряд начали восстановление и не дошли до конца: 0 → `cur`, 1 → `prev`, ≥ 2 →
+снимки аккаунта стираются, запуск без восстановления. Тело — JSON `v:2`: треки (без временных адресов потока и токенов),
+порядок игры, текущий, позиция, шаффл, повтор, контекст и его заголовок. Выход из аккаунта стирает всё.
+
+**Windows** (`store/mod.rs`, миграция 22, `windows/src-tauri/src/store/snapshot.rs`):
+
+```sql
+CREATE TABLE player_snapshots (
+  account TEXT NOT NULL, slot TEXT NOT NULL CHECK (slot IN ('cur', 'prev')), seq INTEGER NOT NULL,
+  body TEXT NOT NULL, sha256 TEXT NOT NULL, saved_at INTEGER NOT NULL, PRIMARY KEY (account, slot)
+);
+CREATE TABLE player_snapshot_meta (account TEXT PRIMARY KEY, attempts INTEGER NOT NULL DEFAULT 0);
+```
+
+**iPhone** — `Application Support/Sonar/player/<sha256(account)>/{cur,prev,attempts}` (`PlaybackSnapshotStore.swift`);
+старый `player-state.json` переезжает один раз. **Android** — `filesDir/player/<sha256(account)>/{cur.json,prev.json,attempts}`
+(`PlaybackSnapshotStore.kt`). Запись атомарная (временный файл → rename).
+
 ## releases — проверенные версии (бот, BOT.md §2.6г, 2026-11-17)
 
 | Поле | Тип | Что |
