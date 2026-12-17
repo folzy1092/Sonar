@@ -7,7 +7,9 @@
 </div><div class="row">
   <a class="btn ghost" href="{{ BASE }}/audit">Журнал</a>
   <a class="btn ghost" href="{{ BASE }}/telemetry/{{ kind }}.csv" download>Скачать CSV</a>
+  {% if kind == 'blend' %}<a class="btn ghost" href="{{ BASE }}/telemetry/blend.csv?schema=diagnostic" download>CSV с диагностикой дека B</a>{% endif %}
 </div></div>
+{% if kind == 'blend' %}<p class="note">В диагностическом файле <code>b_clock_stall</code> показывает ход часов дека B на iPhone до его передачи плееру: 1 — ход замедлился или остановился, 0 — в измеренных окнах не заметили, пусто — нет измерения. Это не замер тишины и не диагноз.</p>{% endif %}
 {% if data.rows %}
 <div class="table-wrap"><table>
   <thead><tr>{% for field in data.header %}<th scope="col">{{ field }}</th>{% endfor %}</tr></thead>

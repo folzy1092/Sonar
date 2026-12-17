@@ -45,7 +45,7 @@ log = logging.getLogger("sonar.web")
 # /api/diag/payload — страница /diag за прогон дёргает его 30 раз; итог виден на самой странице.
 QUIET = {"/health", "/api/health", "/api/player/state", "/api/status/report", "/api/oauth/now", "/oauth/now",
          "/api/diag/payload",
-         "/api/telemetry/daily", "/api/telemetry/launches"}   # сводки для обучения: IP и User-Agent рядом с временем приёма в журнал не пишем
+         "/api/telemetry/daily", "/api/telemetry/daily/blend-diagnostics", "/api/telemetry/launches"}   # сводки: IP и User-Agent рядом с временем приёма не пишем
 UA_MAX = 40
 # Код входа в пути опроса — ключ к чужому входу: в журнал доступа он не пишется (маска вместо кода).
 SECRET_POLL_PATH = re.compile(r"^((?:/api)?/(?:auth|web)/telegram/(?:link/)?poll/)[^/]+")

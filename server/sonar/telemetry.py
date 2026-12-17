@@ -25,9 +25,9 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from hashlib import sha256
 from itertools import islice
-from typing import Literal
+from typing import Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 from .db import now_ms, tx
 
@@ -126,6 +126,11 @@ class BlendRow(_Strict):
     _keys = field_validator("key_a", "key_b")(_key)
 
 
+class BlendDiagnosticRow(BlendRow):
+    # None — не наблюдали; не аудиодетектор и не причина сбоя.
+    b_clock_stall: bool | None = None
+
+
 class Summary(_Strict):
     v: Literal[1]
     platform: Literal["windows", "ios", "android"]
@@ -162,9 +167,20 @@ class Summary(_Strict):
         return not (self.mix.modes or self.mix.tracks or self.blend)
 
 
-def parse(raw: bytes) -> Summary:
+class BlendDiagnosticSummary(Summary):
+    blend: list[BlendDiagnosticRow] = Field(default_factory=list, max_length=300)
+
+    @model_validator(mode="after")
+    def _completed_ios_only(self) -> Self:
+        if any(row.b_clock_stall is not None and (self.platform != "ios" or row.fallback) for row in self.blend):
+            raise ValueError("b_clock_stall доступно только для перехода iOS, который передал дек B")
+        return self
+
+
+def parse(raw: bytes, *, blend_diagnostics: bool = False) -> Summary:
     """Тело запроса → проверенная сводка. Не JSON и не по контракту — `ValidationError` (у не-JSON тип ошибки `json_invalid`)."""
-    return Summary.model_validate_json(raw)
+    model = BlendDiagnosticSummary if blend_diagnostics else Summary
+    return model.model_validate_json(raw)
 
 
 # ---- «этот день от этого аккаунта уже был» — только в памяти процесса ----
@@ -201,6 +217,10 @@ def reset_seen() -> None:
 
 def compact(s: Summary) -> str:
     data = s.model_dump(exclude={"platform", "app_version", "day"})
+    if isinstance(s, BlendDiagnosticSummary):
+        for row in data["blend"]:
+            if row.get("b_clock_stall") is None:
+                row.pop("b_clock_stall", None)
     return json.dumps(data, ensure_ascii=False, separators=(",", ":"))
 
 
@@ -226,6 +246,7 @@ MIX_HEADER = ("day", "platform", "app_version", "row", "mode", "outcome", "bpm",
               "served", "skipped", "finished")
 BLEND_HEADER = ("day", "platform", "app_version", "kind", "len_s", "beatmatch", "bpm_a", "bpm_b", "key_a", "key_b",
                 "pitch_shift", "rating", "fallback")
+BLEND_DIAGNOSTIC_HEADER = (*BLEND_HEADER, "b_clock_stall")
 
 
 def _rows(con: sqlite3.Connection, now: int | None, *, max_summaries: int | None = None):
@@ -272,10 +293,10 @@ def _mix_lines(rows):
             yield (*head, "mode", mode, "", "", "", "", "", c.get("served"), c.get("skipped"), c.get("finished"))
 
 
-def _blend_lines(rows):
+def _blend_lines(rows, header=BLEND_HEADER):
     for r, p in rows:
         for b in p.get("blend", ()):
-            yield (r["day"], r["platform"], r["app_version"], *(b.get(k) for k in BLEND_HEADER[3:]))
+            yield (r["day"], r["platform"], r["app_version"], *(b.get(k) for k in header[3:]))
 
 
 def mix_csv(con: sqlite3.Connection, now: int | None = None) -> str:
@@ -283,9 +304,10 @@ def mix_csv(con: sqlite3.Connection, now: int | None = None) -> str:
     return _csv(MIX_HEADER, _mix_lines(_rows(con, now)))
 
 
-def blend_csv(con: sqlite3.Connection, now: int | None = None) -> str:
-    """Строка на переход."""
-    return _csv(BLEND_HEADER, _blend_lines(_rows(con, now)))
+def blend_csv(con: sqlite3.Connection, now: int | None = None, *, diagnostic: bool = False) -> str:
+    """Строка на переход. Обычный CSV сохраняет прежние столбцы и значения."""
+    header = BLEND_DIAGNOSTIC_HEADER if diagnostic else BLEND_HEADER
+    return _csv(header, _blend_lines(_rows(con, now), header))
 
 
 @dataclass(frozen=True)
