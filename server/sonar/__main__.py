@@ -60,6 +60,17 @@ async def serve_web(con, settings, status, ctx) -> None:
     app.state.on_sub_granted = lambda user_id, kind, by=None: sub_notice(ctx, user_id, kind, by)
     logs = getattr(ctx, "logs", None)
     app.state.on_report = logs.report if logs is not None else None
+
+    async def monitor_alert(alert: dict) -> None:
+        names = {"disk": "Место на диске", "cpu": "Загрузка CPU", "api_p95": "Задержка API"}
+        title = names.get(alert["kind"], "Состояние сервера")
+        if alert["active"]:
+            await logs.event("⚠️", title, lines=[f"Текущее значение {alert['value']:.0f}"], error=True)
+        else:
+            await logs.event("✅", f"{title} в норме")
+
+    if logs is not None:
+        app.state.on_monitor_alert = monitor_alert
     box = AlarmBox() if logs is not None else None     # тревога о входах в админку: сразу или сводкой (admin/alarm.py)
     app.state.on_admin_alarm = admin_alarm_hook(box, logs) if box is not None else None
     app.state.support = getattr(ctx, "support", None)       # обращения с сайта → тема в группе поддержки (bot/support.py `create_web`)

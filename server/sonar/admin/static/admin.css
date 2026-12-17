@@ -232,3 +232,6 @@ table.plain tbody tr:hover { background: none; }
   border-radius: var(--r-sm); font-size: 13px; color: var(--text-2); }
 .sess.on { color: var(--text); background: var(--surface-1); }
 .sess small { display: block; color: var(--text-3); font-size: 12px; max-width: 32ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.monitor-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(240px,1fr)); gap:16px; }
+.monitor-grid figure { margin:0; }
+.monitor-grid svg { display:block; width:100%; margin-top:4px; }

@@ -1,0 +1,66 @@
+{% extends "base.html" %}
+{% block title %}Мониторинг{% endblock %}
+{% macro amount(value, unit='') -%}
+{% if value is not none %}{{ value | round(1) }}{% if unit %} {{ unit }}{% endif %}{% else %}—{% endif %}
+{%- endmacro %}
+{% block main %}
+<div class="head">
+  <div><h1>Мониторинг</h1><p>Последний замер {% if monitor.last %}{{ (monitor.last.at * 1000) | dt }}{% else %}ещё не сделан{% endif %}</p></div>
+  <div class="row">
+  {% for name, info in monitor.periods.items() %}
+    <a class="btn {{ 'primary' if name == monitor.period else 'ghost' }}" href="{{ BASE }}/monitor?period={{ name }}">{{ info[0] }}</a>
+  {% endfor %}
+  </div>
+</div>
+<div class="stack">
+{% if monitor.last %}
+<div class="panel">
+  <h2>Запросы за последний интервал</h2>
+  <div class="table-wrap">
+  <table>
+    <thead><tr><th>Маршрут</th><th>Запросы</th><th>5xx</th><th>p50, мс</th><th>p95, мс</th><th>p99, мс</th></tr></thead>
+    <tbody>
+      {% for kind, stat in monitor.last.totals.items() %}
+      <tr><th>{{ 'API' if kind == 'api' else 'Загрузки файлов' }}</th><td>{{ stat.requests }}</td><td>{{ stat.errors }}</td><td>{{ amount(stat.p50_ms) }}</td><td>{{ amount(stat.p95_ms) }}</td><td>{{ amount(stat.p99_ms) }}</td></tr>
+      {% endfor %}
+      {% for stat in monitor.last.routes %}
+      <tr><td class="mono">{{ stat.route }}</td><td>{{ stat.requests }}</td><td>{{ stat.errors }}</td><td>{{ amount(stat.p50_ms) }}</td><td>{{ amount(stat.p95_ms) }}</td><td>{{ amount(stat.p99_ms) }}</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  </div>
+</div>
+<div class="panel">
+  <h2>Ресурсы</h2>
+  {% set resources = monitor.last.resources %}
+  <p>CPU контейнера {{ amount(resources.cpu_container_pct, '%') }} · доступно памяти {{ amount(resources.memory_available_bytes / 2**20 if resources.memory_available_bytes is not none else none, 'МиБ') }} · лимит {{ amount(resources.memory_limit_bytes / 2**20 if resources.memory_limit_bytes is not none else none, 'МиБ') }}</p>
+  {% for role, volume in resources.volumes.items() %}
+  <p>{{ {'db': 'Том базы данных', 'files': 'Том вложений', 'backups': 'Том временных копий'}.get(role, role) }} · свободно {{ amount(volume.free_pct, '%') }} ({{ amount(volume.free_bytes / 2**30 if volume.free_bytes is not none else none, 'ГиБ') }})</p>
+  {% endfor %}
+</div>
+<div class="panel">
+  <h2>Графики за выбранный период</h2>
+  <div class="monitor-grid">
+    {% for chart in monitor.charts %}
+    <figure>
+      <figcaption>{{ chart.label }} · {{ amount(chart.last, chart.unit) }}</figcaption>
+      {% if chart.runs %}
+      <svg viewBox="0 0 360 96" role="img" aria-label="{{ chart.label }}, верхняя граница {{ chart.peak }} {{ chart.unit }}">
+        <path d="M0 94H360" stroke="currentColor" opacity=".3"/>
+        {% for points in chart.runs %}<polyline points="{{ points }}" stroke="currentColor" stroke-width="2" fill="none"/>{% endfor %}
+      </svg>
+      {% else %}<p class="note">Нет замеров за период.</p>{% endif %}
+    </figure>
+    {% endfor %}
+  </div>
+</div>
+{% else %}
+<div class="panel"><p>За выбранный период замеров нет.</p></div>
+{% endif %}
+<div class="panel">
+  <h2>Резервные копии</h2>
+  <p>{{ monitor.backup.state }} · последняя копия {% if monitor.backup.last %}{{ (monitor.backup.last * 1000) | dt }}{% else %}—{% endif %} · длительность {{ amount(monitor.backup.duration, 'с') }}</p>
+  <p>Последняя проверенная копия {% if monitor.backup.verified %}{{ (monitor.backup.verified * 1000) | dt }}{% else %}—{% endif %}</p>
+</div>
+</div>
+{% endblock %}

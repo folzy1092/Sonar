@@ -26,6 +26,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException
 
 from . import api, builds, config, diag, indexnow, list_shares, live, payments, public_profile, rooms, shares, webhooks
+from . import monitoring
 from .accounts import Accounts
 from .admin import prefs
 from .admin.access import AccessVerifier
@@ -35,6 +36,7 @@ from .config import Settings
 from .db import kv_set
 from .api.errors import is_api
 from .platega import Platega
+from .monitor_runner import monitor_loop
 from .status import Status
 from .updater import Updater
 
@@ -278,15 +280,22 @@ def create_app(con: sqlite3.Connection, settings: Settings, status: Status | Non
                admin_access: AccessVerifier | None = None) -> FastAPI:
     """status и accounts — общие с ботом (`python -m sonar`): одни лимиты входа и одна сводка статуса.
     Без них (`python -m sonar.web`, тесты) — свои; `/api/status` тогда читает последние проверки из базы."""
+    database_path = next((Path(row[2]) for row in con.execute("PRAGMA database_list") if row[1] == "main" and row[2]), None)
+
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         # таймеры «хоста нет» живут в памяти: после перезапуска открытые комнаты берём на отсчёт заново (нужен цикл событий)
         rooms.watch_open(con, _app.state.hub)
         # сайт мог обновиться в sync.py ещё до запуска процесса: фоновый пинг IndexNow, только если версия сайта сменилась
         _app.state.indexnow_task = asyncio.create_task(indexnow.ping_on_start(site or site_dir(settings), con))
+        traffic = _app.state.monitor_traffic
+        monitor = asyncio.create_task(monitor_loop(_app, database_path, traffic, settings.data_dir)) if database_path and traffic else None
         try:
             yield
         finally:
+            if monitor is not None:
+                monitor.cancel()
+                await asyncio.gather(monitor, return_exceptions=True)
             _app.state.indexnow_task.cancel()
             try:
                 await _app.state.indexnow_task
@@ -332,6 +341,8 @@ def create_app(con: sqlite3.Connection, settings: Settings, status: Status | Non
         return HTMLResponse(DIAG_PAGE, headers=DIAG_HEADERS)
 
     api.install(app)
+    app.state.monitor_db_path = database_path
+    app.state.monitor_traffic = monitoring.Traffic() if settings.monitor_enabled else None
     install_site(app, site or site_dir(settings))
     if app.state.admin_base:
         access = admin_access or (AccessVerifier(settings.admin_access_team, settings.admin_access_aud)
@@ -389,10 +400,25 @@ def install_access_log(app: FastAPI) -> None:
         diag.MONITOR.start(asyncio.get_running_loop())    # один раз на loop
         diag.REQUESTS.hit()
         started = time.monotonic()
+        traffic = request.app.state.monitor_traffic
+        path = request.scope.get("path", "")
+        kind = "api" if path.startswith("/api/") else "download" if path.startswith("/downloads/") else None
+
+        def finish(status: int, sent: int, finished: bool) -> None:
+            if traffic is not None and kind is not None:
+                route = getattr(request.scope.get("route"), "path", None)
+                if route and kind == "api" and not route.startswith("/api/"):
+                    route = f"/api{route}"
+                try:
+                    traffic.record(kind, route, status, time.monotonic() - started, registered=route is not None)
+                except Exception:
+                    pass
+            _log_request(request, status, started, sent, finished)
+
         try:
             response = await call_next(request)
         except Exception:
-            _log_request(request, 500, started, 0, True)
+            finish(500, 0, True)
             raise
         body = response.body_iterator
 
@@ -404,7 +430,7 @@ def install_access_log(app: FastAPI) -> None:
                     yield chunk
                 finished = True
             finally:
-                _log_request(request, response.status_code, started, sent, finished)
+                finish(response.status_code, sent, finished)
 
         response.body_iterator = counted()
         notification = getattr(request.state, "support_notification", None)

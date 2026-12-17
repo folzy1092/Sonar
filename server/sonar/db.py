@@ -559,6 +559,16 @@ CREATE TABLE IF NOT EXISTS update_decisions (
   target TEXT NOT NULL,
   revision INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS monitoring_samples (
+  at INTEGER PRIMARY KEY,
+  resources_json TEXT NOT NULL,
+  traffic_json TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS monitoring_alerts (
+  kind TEXT PRIMARY KEY,
+  active INTEGER NOT NULL CHECK (active IN (0, 1)),
+  changed_at INTEGER NOT NULL
+);
 -- Перевод текстов песен (PACK_2 §3): кэш по нормализованному тексту (у ремиксов тот же текст), сутки — 30 новых на пользователя.
 CREATE TABLE IF NOT EXISTS lyrics_translations (
   text_hash     TEXT NOT NULL,

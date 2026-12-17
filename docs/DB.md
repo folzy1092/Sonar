@@ -1063,3 +1063,7 @@ CREATE TABLE dm_attachments (
   PRIMARY KEY (message_id, idx)
 );
 ```
+
+## monitoring_samples и monitoring_alerts
+
+`monitoring_samples` хранит семидневную историю ресурсов и гистограмм HTTP по 30-секундным интервалам. Хранятся шаблоны маршрутов без параметров запроса и идентификаторов. `monitoring_alerts` сохраняет состояние предупреждений между перезапусками. Таблицы создаются при открытии существующей базы.

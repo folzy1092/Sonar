@@ -47,6 +47,7 @@ class Settings:
     backup_remote: str = ""
     backup_recipients: tuple[str, ...] = ()
     backup_rclone_config: Path | None = None
+    monitor_enabled: bool = True
     port: int = 8080
     # Админка прячется: свой поддомен и секретный путь (SONAR_ADMIN_HOST, SONAR_ADMIN_PATH). Умолчания — для тестов,
     # что собирают Settings руками (путь «admin», любой хост); `load()` без обоих значений админку выключает (путь "").
@@ -88,6 +89,7 @@ def load(env_file: Path | None = None) -> Settings:
         log_chat_id=_int("SONAR_LOG_CHAT_ID") or LOG_CHAT_ID,
         backup_remote=os.getenv("SONAR_BACKUP_REMOTE", "").strip(),
         backup_recipients=tuple(value.strip() for value in os.getenv("SONAR_BACKUP_RECIPIENTS", "").split(",") if value.strip()),
+        monitor_enabled=os.getenv("SONAR_MONITOR_ENABLED", "1").strip() != "0",
         port=_int("PORT") or 8080,
     )
     _payments(s)

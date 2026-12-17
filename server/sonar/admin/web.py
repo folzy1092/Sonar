@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 
+import asyncio
 import base64
 import contextlib
 import hashlib
@@ -1103,6 +1104,23 @@ async def server_page(request: Request):
                  http_start=HTTP.last_start_ms, http_restarts=HTTP.restarts_24h(), rss=diag.rss_mb(),
                  st=await upd.check(force=True) if checked and upd.available() else None, checked=checked,
                  last=upd.last_result(), restarting=upd.restarting, kassa=kassa.page_data(_state(request)), nav="server")
+
+
+@router.get("/monitor", response_class=HTMLResponse)
+async def monitor_page(request: Request):
+    session = _guard(request, staff.OWNER)
+    if not isinstance(session, Session):
+        return session
+    from . import monitor_view
+    state = _state(request)
+    period = request.query_params.get("period", "hour")
+    if period not in monitor_view.PERIODS:
+        period = "hour"
+    if state.monitor_db_path is None:
+        data = monitor_view.data(state.con, period)
+    else:
+        data = await asyncio.to_thread(monitor_view.read_path, state.monitor_db_path, period)
+    return _page(request, "monitor.html", session, monitor=data, nav="monitor")
 
 
 @router.post("/server/kassa")
