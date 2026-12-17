@@ -14,6 +14,7 @@ import inspect
 import ipaddress
 import logging
 import os
+import re
 import secrets
 import time
 import socket
@@ -1104,6 +1105,17 @@ async def server_page(request: Request):
                  http_start=HTTP.last_start_ms, http_restarts=HTTP.restarts_24h(), rss=diag.rss_mb(),
                  st=await upd.check(force=True) if checked and upd.available() else None, checked=checked,
                  last=upd.last_result(), restarting=upd.restarting, kassa=kassa.page_data(_state(request)), nav="server")
+
+
+@router.get("/launch-stats", response_class=HTMLResponse)
+async def launch_stats_page(request: Request):
+    session = _guard(request, staff.OWNER)
+    if not isinstance(session, Session):
+        return session
+    # Срезы временно не выдаём: текущие псевдонимы могут смениться внутри суток,
+    # а поздние события изменяют ячейки между запросами. Ни фильтры, ни агрегаты
+    # не передаются в шаблон до появления закрытых безопасных ячеек.
+    return _page(request, "launch_stats.html", session, nav="launch_stats")
 
 
 @router.get("/monitor", response_class=HTMLResponse)

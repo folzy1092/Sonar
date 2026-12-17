@@ -14,7 +14,7 @@ from aiogram.types import BotCommand
 
 from . import config
 from .accounts import Accounts
-from . import backup_jobs, bans, builds, live, log_codes, support_store, telemetry
+from . import backup_jobs, bans, builds, launch_stats, live, log_codes, support_store, telemetry
 from .admin.alarm import DIGEST_EVERY_S, AlarmBox
 from .bot.chatmod import router as chatmod_router
 from .bot.handlers import Ctx, announce_part, announce_update, router
@@ -223,6 +223,7 @@ async def prune_loop(con, every_s: float = PRUNE_EVERY_S) -> None:
     while True:
         try:
             files, codes, summaries = support_store.prune(con), log_codes.prune(con), telemetry.prune(con)
+            launch_stats.compact(con)
             if files or codes or summaries:
                 log.info("чистка: файлов обращений %s, кодов журнала %s, сводок обучения %s", files, codes, summaries)
         except Exception:  # noqa: BLE001 — сбой чистки не должен ронять цикл

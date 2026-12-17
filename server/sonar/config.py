@@ -48,6 +48,8 @@ class Settings:
     backup_recipients: tuple[str, ...] = ()
     backup_rclone_config: Path | None = None
     monitor_enabled: bool = True
+    launch_telemetry_enabled: bool = False
+    launch_telemetry_hmac_key: str = field(default="", repr=False)
     port: int = 8080
     # Админка прячется: свой поддомен и секретный путь (SONAR_ADMIN_HOST, SONAR_ADMIN_PATH). Умолчания — для тестов,
     # что собирают Settings руками (путь «admin», любой хост); `load()` без обоих значений админку выключает (путь "").
@@ -90,6 +92,8 @@ def load(env_file: Path | None = None) -> Settings:
         backup_remote=os.getenv("SONAR_BACKUP_REMOTE", "").strip(),
         backup_recipients=tuple(value.strip() for value in os.getenv("SONAR_BACKUP_RECIPIENTS", "").split(",") if value.strip()),
         monitor_enabled=os.getenv("SONAR_MONITOR_ENABLED", "1").strip() != "0",
+        launch_telemetry_enabled=os.getenv("SONAR_LAUNCH_TELEMETRY_ENABLED", "").strip() == "1",
+        launch_telemetry_hmac_key=os.getenv("SONAR_LAUNCH_TELEMETRY_HMAC_KEY", "").strip(),
         port=_int("PORT") or 8080,
     )
     _payments(s)

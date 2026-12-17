@@ -21,6 +21,7 @@
       {% if 'owner' in perms %}<a href="{{ BASE }}/builds" class="{{ 'on' if nav == 'builds' }}">Сборки</a>{% endif %}
       {% if 'owner' in perms %}<a href="{{ BASE }}/broadcast" class="{{ 'on' if nav == 'broadcast' }}">Рассылка</a>{% endif %}
       {% if 'server' in perms %}<a href="{{ BASE }}/server" class="{{ 'on' if nav == 'server' }}">Сервер</a>{% endif %}
+      {% if 'owner' in perms %}<a href="{{ BASE }}/launch-stats" class="{{ 'on' if nav == 'launch_stats' }}">Сбои</a>{% endif %}
       {% if 'owner' in perms %}<a href="{{ BASE }}/monitor" class="{{ 'on' if nav == 'monitor' }}">Мониторинг</a>{% endif %}
       {% if 'owner' in perms %}<a href="{{ BASE }}/settings" class="{{ 'on' if nav == 'settings' }}">Настройки</a>{% endif %}
       <a href="{{ BASE }}/audit" class="{{ 'on' if nav == 'audit' }}">Журнал</a>

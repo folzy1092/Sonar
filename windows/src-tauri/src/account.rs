@@ -774,6 +774,21 @@ pub async fn account_telemetry(core: State<'_, std::sync::Arc<Core>>, db: State<
   }
 }
 
+/// Добровольная статистика запусков: только при отдельном локальном согласии и через общий клиент.
+#[tauri::command]
+pub async fn account_launch_telemetry(core: State<'_, std::sync::Arc<Core>>, db: State<'_, Db>, body: Value) -> Res<&'static str> {
+  let consent = db.0.lock().unwrap_or_else(|e| e.into_inner())
+    .setting("system.reliability_consent").ok().flatten().and_then(|v| v.as_bool()).unwrap_or(false);
+  if !consent {
+    return Err("consent_required".into());
+  }
+  match request(&core, &db.0, reqwest::Method::POST, "telemetry/launches", Some(body), true, TIMEOUT).await {
+    Ok(_) => Ok("sent"),
+    Err(CallError::Api(e)) if matches!(e.status, 400 | 409 | 413 | 422) => Ok("rejected"),
+    Err(e) => Err(e.into_front()),
+  }
+}
+
 /// Путь истории обновлений Windows (`GET /updates/windows/history`, API.md §8): значения проверены — в запрос уходит
 /// только версия, канал и двухбуквенный язык. `None` — что-то не так.
 pub fn update_history_path(since: &str, channel: &str, lang: &str) -> Option<String> {

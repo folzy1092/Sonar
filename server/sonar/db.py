@@ -442,6 +442,31 @@ CREATE TABLE IF NOT EXISTS telemetry_daily (
   payload       TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS telemetry_daily_received ON telemetry_daily(received_at);
+
+-- Обезличенные наблюдения запусков, без аккаунта, IP и текстов ошибок.
+CREATE TABLE IF NOT EXISTS telemetry_launch_events (
+  event_id TEXT PRIMARY KEY, observation_id TEXT NOT NULL, installation_id TEXT NOT NULL,
+  kind TEXT NOT NULL, occurred_at INTEGER NOT NULL, observation_started_at INTEGER NOT NULL, platform TEXT NOT NULL,
+  app_version TEXT NOT NULL, build_id TEXT NOT NULL, channel TEXT NOT NULL,
+  os_major INTEGER NOT NULL, device_family TEXT NOT NULL, category TEXT, fingerprint TEXT,
+  received_at INTEGER NOT NULL,
+  UNIQUE (observation_id, kind)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS telemetry_launch_one_outcome ON telemetry_launch_events(observation_id) WHERE kind != 'start';
+CREATE INDEX IF NOT EXISTS telemetry_launch_time ON telemetry_launch_events(occurred_at);
+
+-- Исторические агрегаты не содержат event_id, псевдонимы установок и время приёма.
+CREATE TABLE IF NOT EXISTS telemetry_launch_daily (
+  day INTEGER NOT NULL, platform TEXT NOT NULL, app_version TEXT NOT NULL,
+  build_id TEXT NOT NULL, channel TEXT NOT NULL, os_major INTEGER NOT NULL,
+  device_family TEXT NOT NULL, category TEXT NOT NULL, fingerprint TEXT NOT NULL,
+  starts INTEGER NOT NULL, clean INTEGER NOT NULL, crashes INTEGER NOT NULL, unknown INTEGER NOT NULL,
+  installations INTEGER NOT NULL, clean_installations INTEGER NOT NULL,
+  crashes_installations INTEGER NOT NULL, unknown_installations INTEGER NOT NULL,
+  PRIMARY KEY(day, platform, app_version, build_id, channel, os_major, device_family, category, fingerprint)
+) WITHOUT ROWID;
+
+
 -- Помощники владельца (staff.py, ADMIN.md «Доступ»): права через запятую — panel, server, moderation.
 CREATE TABLE IF NOT EXISTS staff (
   user_id       TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
@@ -658,6 +683,7 @@ def connect(path: Path | str) -> sqlite3.Connection:
 
 # Колонки, добавленные после первого запуска: CREATE TABLE IF NOT EXISTS их в старую базу не добавит.
 COLUMNS = [
+    ("telemetry_launch_events", "observation_started_at", "INTEGER NOT NULL DEFAULT 0"),
     ("users", "ban_reason", "TEXT"),
     ("users", "banned_at", "INTEGER"),
     ("users", "ban_until", "INTEGER"),   # NULL при banned = 1 — навсегда (bans.py)
