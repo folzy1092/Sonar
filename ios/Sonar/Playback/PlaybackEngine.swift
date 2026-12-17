@@ -28,6 +28,8 @@ import UIKit
 @Observable
 final class PlaybackEngine {
     static let shared = PlaybackEngine()
+    /// Общий для всех снимков процесса; назначаем синхронно на MainActor, до сетевой задачи.
+    private static var nowCaptureSequence: Int64 = 0
 
     /// За сколько секунд до конца подгрузить следующий трек (IOS_COMPACT Б1: на мобильной сети 15 с бывает мало).
     static let preloadLead: Double = 30
@@ -2340,7 +2342,9 @@ final class PlaybackEngine {
         if let served = servedAlias, served.ref == snapshot?.current?.ref { alias = (ref: served.via.ref, url: served.via.url) }
         let state = NowPush.state(snapshot, isPlaying: isPlaying, deviceId: account.vault.deviceId, now: Date(),
                                   playerDurationMs: Int(duration * 1000), playedAlias: alias)
-        Task { await NowPusher.shared.submit(state, client: APIClient(base: base, token: token)) }
+        Self.nowCaptureSequence += 1
+        let sequence = Self.nowCaptureSequence
+        Task { await NowPusher.shared.submit(state, client: APIClient(base: base, token: token), captureSequence: sequence) }
     }
 }
 
